@@ -10,7 +10,7 @@
 **基线**：`origin/main` @ `bcbe6a1b`（2026-11-27，PR #206 / #208 合入第 3 片、PR #179 / #210 / #211 收口 CI 与契约检查后）。
 `CONTRACT_VERSION = "1.15"`，`PRAGMA user_version = 8`，Catalyst 基线：总数 **2034**、UIKit-gated **103** 行。
 
-> **上游状态说明**：P1c-1B 已由 D113 取消；第 1 片 §8-Q13（`结算入账失败` 弹窗诚实退出）已随 `2026-09-01-finalize-alert-truthful-exit.md` 独立闭环。本片是六片依赖链 `1 → 2 → 3 → 4 → 5 → 6` 的**第 4 片**，承接第 1 片、第 2 片交接给本片的全部 9 项议题（Q8 / Q10 / Q12 / Q14 / Q15 / Q16 / Q17 / Q18 / Q21 / Q23 / Q24）。
+> **上游状态说明**：P1c-1B 已由 D113 取消；第 1 片 §8-Q13（`结算入账失败` 弹窗诚实退出）已随 `2026-09-01-finalize-alert-truthful-exit.md` 独立闭环。本片是六片依赖链 `1 → 2 → 3 → 4 → 5 → 6` 的**第 4 片**，承接第 1 片、第 2 片交接给本片的全部 11 项议题（Q8 / Q10 / Q12 / Q14 / Q15 / Q16 / Q17 / Q18 / Q21 / Q23 / Q24）。
 
 ---
 
@@ -162,9 +162,9 @@
 ### D149　跨工具默认样式不变量：中立解码 + 消费/显示投影（收口 Q17 + Q18）
 
 1. **Q17 — 工具中立解码（`Models/DrawingEnums.swift` + `KlineTrainerPersistence/Internal/DrawingDefaultStyleColumn.swift`）**：
-   - 在 `DrawingDefaultStyle` 扩展增加 `public func sanitizedToolNeutral() -> DrawingDefaultStyle`：
-     仅把 `thickness` clamp 到 `Self.thicknessRange`，**绝不按任何工具规则改写 `lineSubType` 与 `labelMode`**。
-   - `DrawingDefaultStyleColumn.decode`（`:31` 与 `:44`）两处 `sanitized(for: .horizontal)` 全部改为 `sanitizedToolNeutral()`。
+   - 在 `DrawingDefaultStyle` 扩展增加无参工具中立夹取 `public func sanitized() -> DrawingDefaultStyle`：
+     仅把 `thickness` clamp 到 `Self.thicknessRange`，**绝不按任何工具规则改写 `lineSubType` 与 `labelMode`**；既有 `sanitized(for toolType:)` 复用 `self.sanitized()` 消除重复 clamp。
+   - `DrawingDefaultStyleColumn.decode`（`:31` 与 `:44`）两处 `sanitized(for: .horizontal)` 全部改为 `sanitized()`（兼容既有 `g5c` 守卫）。
    - 效果：合法的 `.trend` 默认值 `.segment`（或带有 `.right` 标注的规范默认）无论通过 `pending_training` 还是 `pending_replay` 落盘再读回，均逐字段无损存活。
 2. **Q18 — 消费点投影，不改写规范值**：
    - **落线消费点（`DrawingSession.commitPending(panelPosition:)`，`:314`）**：
@@ -310,6 +310,8 @@
 | 11 | `Render/DrawingInteractionUISourceGuardTests.swift:34-55, 90-99` | `:36-44` 检查 `setMode(` 在 `TrainingView.swift`；`:48-55, 90-99` 检查 `DrawingTypeOverlay` 内 `isDrawMode` 绑定 | `:36-44` 更新为：`setMode(` 与 `.activate(tool:` 均唯一收敛于 `DrawingEditRouter.selectOrToggleTool`，`TrainingView.swift` 零直调；`:48-99` 检查 `DrawingTypeOverlay` 按 `[.horizontal, .trend]` 各自绑定 `isLit`（禁止 `activeDrawingTool`） |
 | 12 | `Render/ChartContainerViewDrawingSessionTests.swift:81` | 用 `.trend` 作为未实现工具测「跨面板或未达锚数不提交」 | 改用未实现工具 `.channel` 保持该测试原语义；另有专门多锚 `.trend` 测试 |
 | 13 | `Render/DrawingTapHitShieldTests.swift:341-435, 180` | `:341-435` 四个测试壳调用旧签名 `ChartPanelsContainer`；`:180` 仅查水平线标签 | 更新 `ChartPanelsContainer` 新参数传入 `activeTool` / `toolType` / `onSelectTool`；`:182` 追加 `.accessibilityLabel("趋势线")` 检查 |
+| 14 | `KlineTrainerPersistenceTests/PendingDefaultStyleColumnTests.swift:168-174` | `segment_on_disk_is_sanitized_on_read` 断言磁盘上的 `.segment` 读回后被改成 `.straight` | **Q17 语义反转**：断言两张表读回后均保留 `lineSubType == .segment` 且同时保留 `.right` 标注、仅 `thickness` 被 clamp 到 `1...5` |
+| 15 | `Render/DrawingLayoutInvariantTests.swift:79-88` | 使用旧签名调用 `ChartPanelsContainer`（含 `onToggleMode:`） | 同步更新为 `ChartPanelsContainer` 新签名（传 `toolType` / `activeTool` / `onSelectTool`） |
 
 ---
 
@@ -352,9 +354,9 @@
 | # | 守卫 | 反假绿自检 |
 |---|---|---|
 | **G1** | **Q12 单一真相**：全 `Sources/` 中 `minAnchors(` 出现 **0** 次；`DefaultDrawingInputController.swift` 出现 `DrawingToolRegistry.tools[` 且不出现 `styleRules` | 反向自检：命中已知锚点 `func shouldCommit(` |
-| **G2** | **D120 有效性隔离**：沿 `DrawingToolStyleMatrixGuardTests.t2b` 验证 `isRenderableSubType(` 仅出现在原四文件，且 `UI/` 零命中；同时验证 `DrawingStyleParams.swift` 只含 `uiLineSubTypeEnabled(` 与 `uiLabelModeEnabled(` | 反向自检：逐个断言三处写入闸各自命中 |
+| **G2** | **D120 有效性隔离**：沿 `DrawingToolStyleMatrixGuardTests.t2b` 验证 `isRenderableSubType(` 仅出现在原四文件，且 `UI/` 零命中；同时验证 `DrawingStyleParams.swift` 的灰态判据走 `uiLineSubTypeEnabled(` / `uiLabelModeEnabled(`（连同 D148 面板② 所需的 `hasAnyEnabledLabelMode(` 与三参 `normalizedLabelMode(current:lineSubType:toolType:)`，且绝不调用 `isRenderableSubType(`） | 反向自检：逐个断言三处写入闸各自命中 |
 | **G3** | **Q16 路由去横线化**：`DrawingEditRouter.swift` 中 `HorizontalLineTool.visibleGeometry(` 出现 **0** 次，`isDrawingVisible(` 在 `:50` / `:249` / `:382` 对应路由各命中 1 次且调用 `DrawingToolRegistry.tools[` | 反向自检：确认 `isDrawingVisible(` 定义体与三个调用点均命中 |
-| **G4** | **样式面板无横线专用泄漏**：`DrawingStyleParams.swift` 不出现 `horizontalLineSubTypeEnabled(`、`horizontalLabelModeEnabled(`，且两参 `normalizedLabelMode(` 在 `UI/` 中命中 **0** 次 | 反向自检：确认存在 `uiLineSubTypeEnabled(`、`uiLabelModeEnabled(` 与三参 `normalizedLabelMode(current:` |
+| **G4** | **样式面板无横线专用泄漏**：`DrawingStyleParams.swift` 不出现 `horizontalLineSubTypeEnabled(`、`horizontalLabelModeEnabled(`，且两参 `normalizedLabelMode(` 在 `UI/` 中命中 **0** 次 | 反向自检：确认存在 `uiLineSubTypeEnabled(`、`uiLabelModeEnabled(`、`hasAnyEnabledLabelMode(` 与三参 `normalizedLabelMode(current:` |
 | **G5** | **D106 订阅与四集等式**：`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors` 与 `pendingAnchorPanel`；四集等式 `implemented == Set(DrawingToolRegistry.tools.keys) == toolsWithStyleMatrix == toolsWithNodes` 成立 | 反向自检：位置关系用索引 `<` 严格比较（同 `DrawingSessionSourceGuardTests:183`） |
 
 ### 5.4 变异验证矩阵（plan 实施阶段逐条实跑、登记红掉的精确测试名）
