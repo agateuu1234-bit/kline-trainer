@@ -105,7 +105,7 @@
 3. **跨平台纯几何投影 `DrawingPendingGeometry`（`Drawing/DrawingPendingGeometry.swift`，CoreGraphics-only，host 全覆盖）**：
    - 提供 `@MainActor public enum DrawingPendingGeometry`，复用 `DrawingNodeGeometry` 的同款溢出守卫（`subtractingReportingOverflow`）、有限性检查与主图框边界规则：
      - 仅在主图内的锚点产出 `.real(index: i, at: p)`，左/右越界产出 `.proxy`（绝不把出屏锚点 clamp 为 `.real`，与 D123 一致），y 出界或坐标非有限跳过该点。
-     - `segments` 仅当相邻两个已落锚点均在坐标溢出/有限性守卫内时，用同套 Liang-Barsky 裁剪生成主图内线段。**1 个 pending 锚点恒输出 `marks.count == 1, segments.count == 0`**，锁定 **D106 / P1c-4-N3（无橡皮筋预览）**。
+     - `segments` 仅当相邻两个已落锚点均在坐标溢出/有限性守卫内时，恒按 `.segment` 语义（仅连接相邻两个已落锚点，不随工具 `lineSubType` 向外做直线/射线延伸，严守 D106 零橡皮筋预览边界）用同套 Liang-Barsky 裁剪生成主图内线段。**1 个 pending 锚点恒输出 `marks.count == 1, segments.count == 0`**，锁定 **D106 / P1c-4-N3（无橡皮筋预览）**。
 4. **UIKit 绘制接管（`Render/KLineView+Drawing.swift` + `Render/KLineView.swift`）**：
    - 新增 `drawPendingDrawing(ctx:mapper:pendingAnchors:scheme:colorToken:thickness:lineStyle:)`，先绘制已落线段，再复用 `DrawingNodeRenderer.draw(ctx:marks:scheme:clipTo:)` 画节点圆点（日黑 / 夜白，无描边，D107）。
    - 在 `KLineView.draw(_:)` 中与 `drawSelectionNodes` 同层（在 `drawMarkers` / `drawAxisLabels` 之后、`drawCrosshair` 之前）调用。
