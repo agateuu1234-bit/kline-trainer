@@ -197,7 +197,7 @@
      - `onSelectTool: (DrawingToolType) -> Void`
      - `onTogglePosition: () -> Void`
    - 按钮状态语义：对工具 `t`，点亮条件为 `let isLit = isDrawMode && activeTool == t`；选中点亮呈浅蓝框（`Color.accentColor`），未点亮/选择态呈灰框（`Color.secondary.opacity(0.35)`）。
-   - 趋势线图标：使用 SF Symbol `Image(systemName: "line.diagonal")`，无障碍标签 `.accessibilityLabel("趋势线")`，`.accessibilityValue(isLit ? "画线态" : "选择态")`（水平线保持 `"水平线"`）。
+   - 趋势线图标：使用 SF Symbol `Image(systemName: "line.diagonal")`，无障碍标签 `.accessibilityLabel("趋势线")`（水平线保持 `.accessibilityLabel("水平线")`）；两个图标的无障碍状态值均区分会话态与激活态：`.accessibilityValue(isDrawMode ? (isLit ? "画线态（当前工具）" : "画线态（未激活）") : "选择态")`（避免画线态下未点亮图标误报为「选择态」）。
    - ⛔ 本视图内部仍**不得出现** `activeDrawingTool` 标识符或直接读取 `DrawingSession`，状态完全由外部参数注入。
 3. **Host 可测点击分发单点（`DrawingEditRouter.selectOrToggleTool(_ tool: DrawingToolType, engine: TrainingEngine)`）**：
    - 从 `TrainingView` 的旧闭包下沉至 `DrawingEditRouter`（无 UIKit、host 全单测覆盖）：
