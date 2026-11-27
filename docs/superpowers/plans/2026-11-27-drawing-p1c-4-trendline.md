@@ -43,6 +43,7 @@
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingStyleAvailability.swift:13-108`
 - Modify: `ios/Contracts/Sources/KlineTrainerPersistence/Internal/DrawingDefaultStyleColumn.swift:25-46`
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/TrendLineToolTests.swift`
+- Create: `ios/Contracts/Tests/KlineTrainerPersistenceTests/TrendLinePersistenceRoundtripTests.swift`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolTypeCaseIterableTests.swift:29`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingUndoStackTests.swift:223`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolStyleMatrixTests.swift:29, 42-102`
@@ -54,22 +55,24 @@
 - Consumes: `DrawingTool` 协议、`HorizontalLineTool.lineWidth(forThickness:)`、`HorizontalLineTool.dashPattern(for:)`、`DrawingColorResolver.resolve(_:scheme:)`、`CoordinateMapper`、`DrawingDefaultStyle.thicknessRange`。
 - Produces:
   - `@MainActor public enum DrawingToolRegistry { public static let tools: [DrawingToolType: any DrawingTool] }`
-  - `@MainActor public struct TrendLineTool: DrawingTool { public static var type: DrawingToolType { .trend }; public var requiredAnchors: ClosedRange<Int> { 2...2 }; nonisolated static func visibleSegment(for drawing: DrawingObject, mapper: CoordinateMapper) -> (start: CGPoint, end: CGPoint)? }`
+  - `@MainActor public struct TrendLineTool: DrawingTool { public static var type: DrawingToolType { .trend }; public var requiredAnchors: ClosedRange<Int> { 2...2 }; nonisolated static func clipSegmentPoints(p1: CGPoint, p2: CGPoint, subType: LineSubType, frame: CGRect) -> (start: CGPoint, end: CGPoint)?; nonisolated static func visibleSegment(for drawing: DrawingObject, mapper: CoordinateMapper) -> (start: CGPoint, end: CGPoint)? }`
   - `DrawingDefaultStyle.sanitized() -> DrawingDefaultStyle`
   - `DrawingStyleAvailability.ToolStyleRules.uiLineSubTypeEnabled: @Sendable (LineSubType) -> Bool`
   - `DrawingStyleAvailability.uiLineSubTypeEnabled(_ sub: LineSubType, toolType: DrawingToolType) -> Bool`
   - `DrawingStyleAvailability.uiLabelModeEnabled(_ mode: LabelMode, lineSubType: LineSubType, toolType: DrawingToolType) -> Bool`
   - `DrawingStyleAvailability.hasAnyEnabledLabelMode(for toolType: DrawingToolType) -> Bool`
 
-- [ ] **Step 1: 编写失败测试覆盖 `TrendLineTool`（N7 / Review Focus #1）、`DrawingDefaultStyle.sanitized()`（Q17-1）、UI/有效性分叉（Q14-1）与 §4 #1/#2/#3/#5/#14/#16**
+- [ ] **Step 1: 编写失败测试覆盖 `TrendLineTool`（N7 / `clipSegmentPoints` / Review Focus #1）、`DrawingDefaultStyle.sanitized()`（Q17-1）、UI/有效性分叉（Q14-1）、三路径持久化（N10）与 §4 #1/#2/#3/#5/#14/#16**
 
 在 `TrendLineToolTests.swift` 新增测试覆盖：
-- `N7`: `.segment` / `.ray` / `.straight` 三档裁剪端点，含：
+- `clipSegmentPoints` 与 `N7`: `.segment` / `.ray` / `.straight` 三档裁剪端点，含：
   - p1→p2 延长线超过 p2 的点：`.ray` / `.straight` 命中，`.segment` 不命中；
   - p1 反向延长线上的点：`.straight` 命中，`.ray` / `.segment` 均不命中；
   - 垂直两锚（同 `candleIndex` 不同 `price`）、水平两锚（同 `price` 不同 `candleIndex`）、反向射线（`a1.candleIndex < a0.candleIndex`）；
   - 主图框外脱靶与角点相切（`t0 >= t1`）返回 `nil`；
   - 两锚屏幕坐标重合（`dx == 0 && dy == 0`）与 `anchors.count < 2`、`subtractingReportingOverflow` 溢出、空 `mainChartFrame` 均 fail-closed 返回 `nil`。
+在 `TrendLinePersistenceRoundtripTests.swift` 新增 `N10`：
+- 2 锚 `.trend`（`.segment`）分别经 `finalize`（`drawings` 表）、`pending`（`pending_training` & `pending_replay` JSON blob）、`review`（`appendReviewDrawing` + `review_archive`）存 → 读，深度逐一断言 `anchors.count == 2` 及每锚的 `period` / `candleIndex` / `price`。
 在既有测试更新 §4 #1/#2/#3/#5/#14/#16：
 - `DrawingToolTypeCaseIterableTests.swift:29`: `[.horizontal, .trend]`；
 - `DrawingUndoStackTests.swift:223`: 未实现工具改用 `.channel`；
@@ -95,7 +98,8 @@ Expected: FAIL（`TrendLineTool` / `DrawingToolRegistry` / `uiLineSubTypeEnabled
    - 新增 `uiLineSubTypeEnabled(_ sub:toolType:)`、`uiLabelModeEnabled(_ mode:lineSubType:toolType:)`、`hasAnyEnabledLabelMode(for toolType:)`（后者检查 `LineSubType.allCases` 下是否存在非 `.hidden` 且 `rules.labelModeEnabled(mode, sub)` 为真）；表外工具一律 fail-closed 返回 `false`。
    - 原 `horizontalLineSubTypeEnabled`、`horizontalLabelModeEnabled` 与两参 `normalizedLabelMode` 原样保留。
 5. `TrendLineTool.swift`（仅 `import CoreGraphics`）：
-   - 实现 `visibleSegment(for drawing: DrawingObject, mapper: CoordinateMapper) -> (start: CGPoint, end: CGPoint)?` 按 spec D146 第 2 条执行前置校验（`anchors.count >= 2`、溢出、`isFinite`、`dx == 0 && dy == 0`、`frame` 非空）与 Liang-Barsky 四边界裁剪（`.segment: 0...1`、`.ray: 0...∞`、`.straight: -∞...∞`、裁剪后 `t0 < t1`）；
+   - 实现 `nonisolated static func clipSegmentPoints(p1: CGPoint, p2: CGPoint, subType: LineSubType, frame: CGRect) -> (start: CGPoint, end: CGPoint)?` 执行有限性、`frame` 非空、`dx == 0 && dy == 0` 退化检查与 Liang-Barsky 四边界裁剪（`.segment: 0...1`、`.ray: 0...∞`、`.straight: -∞...∞`、裁剪后 `t0 < t1`）；
+   - `visibleSegment(for drawing: DrawingObject, mapper: CoordinateMapper)` 按 spec D146 第 2 条完成 `anchors.count >= 2` 与 `subtractingReportingOverflow` 守卫并换算 `(p1, p2)` 后，委托 `clipSegmentPoints` 返回裁剪线段；
    - `render` 调用 `visibleSegment`，颜色用 `DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)`（不因 `isSelected` 变蓝），线宽/虚线直接调用 `HorizontalLineTool.lineWidth` / `dashPattern`，`strokePath()`；
    - `hitTest` 调用 `visibleSegment`，计算点到 `[start, end]` 线段最短欧氏距离 `<= Self.hitTolerance`（`8`pt）；
    - `isVisible` 返回 `Self.visibleSegment(for: drawing, mapper: mapper) != nil`。
@@ -104,7 +108,7 @@ Expected: FAIL（`TrendLineTool` / `DrawingToolRegistry` / `uiLineSubTypeEnabled
 
 - [ ] **Step 4: 运行 Task 1 全部测试验证转绿**
 
-Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|DrawingToolTypeCaseIterableTests|DrawingUndoStackTests|DrawingToolStyleMatrixTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests|PersistenceDecoderBoundaryGuardTests"`
+Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|TrendLinePersistenceRoundtripTests|DrawingToolTypeCaseIterableTests|DrawingUndoStackTests|DrawingToolStyleMatrixTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests|PersistenceDecoderBoundaryGuardTests"`
 Expected: PASS（0 failures，编译器零 `error:`）。
 
 - [ ] **Step 5: 提交 Task 1**
@@ -117,7 +121,8 @@ git add ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift \
   ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingStyleAvailability.swift \
   ios/Contracts/Sources/KlineTrainerPersistence/Internal/DrawingDefaultStyleColumn.swift \
   ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/ \
-  ios/Contracts/Tests/KlineTrainerPersistenceTests/PendingDefaultStyleColumnTests.swift
+  ios/Contracts/Tests/KlineTrainerPersistenceTests/PendingDefaultStyleColumnTests.swift \
+  ios/Contracts/Tests/KlineTrainerPersistenceTests/TrendLinePersistenceRoundtripTests.swift
 git commit -m "feat(drawing): add TrendLineTool, DrawingToolRegistry, tool-neutral style decode and UI rules"
 ```
 
@@ -136,9 +141,9 @@ git commit -m "feat(drawing): add TrendLineTool, DrawingToolRegistry, tool-neutr
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingNodeDragGeometryTests.swift`
 
 **Interfaces:**
-- Consumes: `DrawingToolRegistry.tools`、`TrendLineTool.visibleSegment`（同套 Liang-Barsky 裁剪工具方法）、`DrawingNodeGeometry.NodeMark`、`HorizontalLineTool.lineWidth` / `dashPattern`。
+- Consumes: `DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints(p1:p2:subType:frame:)`、`DrawingNodeGeometry.NodeMark`、`HorizontalLineTool.lineWidth` / `dashPattern`。
 - Produces:
-  - `@MainActor public enum DrawingPendingGeometry { public struct Elements: Equatable, Sendable { public let marks: [DrawingNodeGeometry.NodeMark]; public let segments: [(start: CGPoint, end: CGPoint)] }; public static func elements(anchors: [DrawingAnchor], mapper: CoordinateMapper) -> Elements }`（或内部 `CGPoint` 对结构，含等值比较以便测试）
+  - `@MainActor public enum DrawingPendingGeometry { public struct Segment: Equatable { public let start: CGPoint; public let end: CGPoint }; public struct Elements: Equatable { public let marks: [DrawingNodeGeometry.NodeMark]; public let segments: [Segment] }; public static func elements(anchors: [DrawingAnchor], mapper: CoordinateMapper) -> Elements }`
   - `DefaultDrawingInputController.shouldCommit(current:tool:)` 读取 `DrawingToolRegistry.tools[tool]?.requiredAnchors.lowerBound`
   - `DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend]`
 
@@ -165,8 +170,8 @@ Expected: FAIL。
 1. `DefaultDrawingInputController.swift:42-52`: 删除 `minAnchors(for:)`，按 spec D145 第 3 条更新 `shouldCommit(current:tool:)` 查询 `DrawingToolType.implemented.contains(tool)` 与 `DrawingToolRegistry.tools[tool]` 的 `requiredAnchors.lowerBound`。
 2. `DrawingNodeGeometry.swift:25`: `toolsWithNodes` 改为 `[.horizontal, .trend]`（检查 `DrawingNodeDrag.swift` 如存在 `.horizontal` 硬编码则同样收口为通用 `tool.isVisible` / `toolsWithNodes`）。
 3. `DrawingPendingGeometry.swift`（仅 `import CoreGraphics`）：
-   - `Segment: Equatable, Sendable { public let start: CGPoint; public let end: CGPoint }`
-   - `Elements: Equatable, Sendable { public let marks: [DrawingNodeGeometry.NodeMark]; public let segments: [Segment] }`
+   - `Segment: Equatable { public let start: CGPoint; public let end: CGPoint }`
+   - `Elements: Equatable { public let marks: [DrawingNodeGeometry.NodeMark]; public let segments: [Segment] }`
    - 遍历 `anchors` 复用 `subtractingReportingOverflow` 与 `isFinite`、按主图 `x` 内外区分 `.real` vs `.proxy`（y 出界或非有限跳过）；
    - 相邻合法锚点 `(i, i+1)` 统一调用 `TrendLineTool.clipSegmentPoints(p1:p2:subType: .segment, frame: mainChartFrame)` 生成线段，**严禁按外延线型投影（D106）**。
 
@@ -190,7 +195,7 @@ git commit -m "feat(drawing): generalize input anchors, node registry and D106 p
 ### Task 3：`DrawingEditRouter` 注册表化、消费投影、`selectOrToggleTool` 与 `DrawingLabelLayout` 边界
 
 **Files:**
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift:50, 184-194, 249, 299-348, 366-391`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift:17, 50, 184-194, 249, 299-348, 366-391`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingSession.swift:303-326`（严守无 `public func` 守卫）
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/TrendLineEditRouterTests.swift`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingLabelLayoutTests.swift`
@@ -229,7 +234,7 @@ Expected: FAIL。
 1. `DrawingSession.swift:314`（`commitPending`）：保持 `self.defaultStyle` 原样不变，落线构造使用 `let s = defaultStyle.sanitized(for: tool)` 再传给 `base.withStyle(s)`（遵守 `base.withStyle(s)` 源码守卫）。
 2. `DrawingEditRouter.swift`：
    - 新增 `private static func isDrawingVisible(_ drawing: DrawingObject, mapper: CoordinateMapper) -> Bool` 查 `DrawingToolRegistry.tools[drawing.toolType]?.isVisible(drawing: drawing, mapper: mapper) ?? false`；
-   - 将 `:50`、`249`、`382` 三处 `HorizontalLineTool.visibleGeometry(for:mapper:) != nil` 替换为 `isDrawingVisible(...)`（严格保持各处既有 `mapper` 来源与 `candidate` 顺序）；
+   - 将 `:50`、`249`、`382` 三处 `HorizontalLineTool.visibleGeometry(for:mapper:) != nil` 替换为 `isDrawingVisible(...)`（严格保持各处既有 `mapper` 来源与 `candidate` 顺序），并同步更新文件 `:17` 头部注释（将「判据复用 HorizontalLineTool.visibleGeometry」改为说明经 `DrawingToolRegistry.tools[drawing.toolType]?.isVisible` 统一派发、`isDrawingVisible`）；
    - 新增 `static func panelToolType(engine: TrainingEngine) -> DrawingToolType`（`.select` + 非空 `uniqueSelected` 返回 `d.toolType`，否则 `session.activeDrawingTool ?? .horizontal`）；
    - 更新 `panelStyle(engine:)` 默认分支返 `engine.drawingSession.defaultStyle.sanitized(for: panelToolType(engine: engine))`；
    - 检查 `applyPanelStyleMutation`（`.draw` 分支仅改写规范 `session.defaultStyle` 后再对当前选中新线最佳努力投影或沿用既有实现保证 Q18 ⑧ / ⑨）：在 `.draw` 分支给选中新线 `d` 套 mutation 时，`mutate` 套到 `d` 的风格上并经 `d.withStyle` 校验，不反向把水平线投影写回 `session.defaultStyle`；
@@ -426,7 +431,7 @@ git commit -m "chore(drawing): sync Catalyst baselines and add P1c-4 acceptance 
 1. **Spec 覆盖（D145–D156、§4 #1–#16、N1–N10、Q-series、G1–G5、§5.4 变异）**：
    - D145 / Q12 / Q16：Tasks 1, 2, 3；
    - D146 / N7：Task 1；
-   - D147 / N1–N6 / D106：Tasks 2, 4；
+   - D147 / N1–N6 / D106：Tasks 2, 4；N10：Task 1；
    - D148 / Q8 / Q14 / Q15：Tasks 1, 5；
    - D149 / Q17 / Q18（全 9 档）：Tasks 1, 3；
    - D150 / Q10：Task 3；
@@ -436,6 +441,6 @@ git commit -m "chore(drawing): sync Catalyst baselines and add P1c-4 acceptance 
    - D154（§4 #1–#16）：#1/#2/#3/#5/#14/#16 → Task 1，#4/#6 → Task 2，#9/#10 → Task 3，#8/#12 → Task 4，#7/#11/#13/#15 → Task 5；
    - D155（G1–G5 & 15 变异）& D156（三绿门 / 基线四同步 / 中文验收单）：Tasks 1–6。无遗漏。
 2. **Step 粒度扫描**：无 "TBD" / "handle edge cases" 空泛表述，也未抄录完整长函数体；关键算法、签名与精确断言值全部落位。
-3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
+3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints` / `visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.Segment` / `Elements` / `elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
 4. **Review Focus 落地核对**：5 条风险分别在 Task 1（Liang-Barsky 退化/边界）、Tasks 1 & 3（中立解码与 `hasAnyEnabledLabelMode` 投影隔离）、Tasks 2 & 4（`.segment`-only pending 与清丢）、Tasks 1–4（Q24 原下标与 `.horizontal` 标签边界）、Tasks 3 & 5（双图标 3 态 `accessibilityValue` 与撤销栈保留）有显式测试钉死。
-5. **篇幅与行长比例**：约 230 行 vs spec 432 行，精炼无代码抄录，单行全远低于 1500 字符。
+5. **篇幅与行长比例**：实测 446 行 vs spec 432 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。
