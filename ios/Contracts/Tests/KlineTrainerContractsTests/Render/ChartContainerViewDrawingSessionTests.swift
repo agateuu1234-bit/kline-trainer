@@ -631,7 +631,7 @@ struct ChartContainerViewDrawingSessionTests {
     // MARK: - P1c-4：.trend 第 1 锚即时进 renderState、第 2 锚提交选中；N6 跨面板落第 2 锚丢第 1 锚
 
     @Test("P1c-4 N1 / N2 / N6: .trend 第 1 下不提交且 renderState 带出 pendingAnchors，第 2 下提交并选中，跨面板落第 2 锚丢第 1 锚")
-    func trendTwoTapCommitAndCrossPanelDiscard() {
+    func trendTwoTapCommitAndCrossPanelDiscard() throws {
         let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
         engine.beginDrawingSession(tool: .trend)
 
@@ -642,7 +642,8 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(lowerV.renderState.pendingAnchors.isEmpty)
 
         // N6：切去下面板落第 2 锚 → 上面板第 1 锚丢弃、仍不提交、下面板 renderState 带 1 锚
-        lowerC.handleDrawingTapForTesting(at: mainChartPoint(lowerV))
+        let pLower1 = mainChartPoint(lowerV)
+        lowerC.handleDrawingTapForTesting(at: pLower1)
         #expect(engine.drawings.isEmpty)
         #expect(engine.drawingSession.pendingAnchors.count == 1)
         #expect(engine.drawingSession.pendingAnchorPanel == .lower)
@@ -650,14 +651,14 @@ struct ChartContainerViewDrawingSessionTests {
         upperC.rebuildRenderState(bounds: bounds)
         #expect(upperV.renderState.pendingAnchors.isEmpty)
 
-        // 在下面板再落第 2 锚 → 满 2 锚提交 + 清 pending + 自动选中
-        let f = lowerV.renderState.viewport.mainChartFrame
-        let p2 = CGPoint(x: f.minX + f.width * 0.25, y: f.midY)
-        lowerC.handleDrawingTapForTesting(at: p2)
+        // 在下面板同一可见 K 线不同价位落第 2 锚 → 满 2 锚提交 + 清 pending + 自动选中
+        let pLower2 = CGPoint(x: pLower1.x, y: pLower1.y + 24)
+        lowerC.handleDrawingTapForTesting(at: pLower2)
         #expect(engine.drawings.count == 1)
-        #expect(engine.drawings[0].toolType == .trend)
+        let first = try #require(engine.drawings.first)
+        #expect(first.toolType == .trend)
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
-        #expect(engine.drawingSession.selectedDrawingID == engine.drawings[0].id)
+        #expect(engine.drawingSession.selectedDrawingID == first.id)
         #expect(lowerV.renderState.pendingAnchors.isEmpty)
     }
 }
