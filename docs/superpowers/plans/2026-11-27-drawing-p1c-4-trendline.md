@@ -8,12 +8,12 @@
 
 **Tech Stack:** Swift 6 (`swift-testing` / XCTest)、CoreGraphics、SwiftUI/UIKit（`#if canImport(UIKit)` 条件编译 + Mac Catalyst 测试门）、SQLite (`KlineTrainerPersistence`)。
 
-**Spec:** [`docs/superpowers/specs/2026-11-27-drawing-tools-P1c-4-trendline-design.md`](../specs/2026-11-27-drawing-tools-P1c-4-trendline-design.md) @ `71292988ad166ed5cf80440822d0f0e1d362dd94`
-- **Gate 1 独立对抗评审记录**：Kimi R1（`e6252232`）指出 2 处 `[low]` → 修于 `2d4dae58`；Antigravity Claude Opus 5.5 部分审阅（429 前）指出 2 处 §4 漏项 → 修于 `5db54abc`；Kimi R2 核实 F1–F15 与基线并指出 D151 无障碍态误报 `[low]` → 修于 `4aebfddc`；Kimi R3 确认零 high/medium 且建议 D147 明确中间态 `.segment` 语义 → 修于 `71292988`（随 Gate 2 `--base 4aebfddc` 一并复核）。
+**Spec:** [`docs/superpowers/specs/2026-11-27-drawing-tools-P1c-4-trendline-design.md`](../specs/2026-11-27-drawing-tools-P1c-4-trendline-design.md)
+- **Gate 1 / D147 对齐记录**：Kimi R1（`e6252232`）指出 2 处 `[low]` → 修于 `2d4dae58`；Antigravity Claude Opus 5.5 部分审阅（429 前）指出 2 处 §4 漏项 → 修于 `5db54abc`；Kimi R2 核实 F1–F15 与基线并指出 D151 无障碍态误报 `[low]` → 修于 `4aebfddc`；Kimi R3 确认零 high/medium 且建议 D147 明确中间态 `.segment` 语义 → 修于 `71292988`；D147 `KLineRenderState.pendingStyle` 对齐提交随 Gate 2 `--base 4aebfddc` 一并经 Kimi 复核。
 
 ## Global Constraints
 
-- 严守 `DrawingSessionSourceGuardTests`：`DrawingSession.swift` 禁止出现任何 `public func`（所有变更方法保持 `internal`）；`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors` 与 `pendingAnchorPanel`。
+- 严守 `DrawingSessionSourceGuardTests`：`DrawingSession.swift` 禁止出现任何 `public func`（所有变更方法保持 `internal`）；`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors`、`pendingAnchorPanel`、`defaultStyle`、`activeDrawingTool` 与 `mode`。
 - 严守 `DrawingObjectStyleEditTests` N5：`DrawingStyleAvailability.swift` 保留 `horizontalLineSubTypeEnabled(`（1 处）、`horizontalLabelModeEnabled(`（1 处）及两版 `normalizedLabelMode(` 定义（共 2 处），仅停止由 `UI/` 调用横线专用函数。
 - 严守 `DrawingStylePanelSourceGuardTests` G5 / G5b：全 `Sources/` 中 `1...5` 字面量仅存在于 `DrawingEnums.swift:46`（`thicknessRange`）；`TrendLineTool` 复用 `HorizontalLineTool.lineWidth(forThickness:)` 与 `dashPattern(for:)`。
 - 严守 `DrawingStylePanelSourceGuardTests` T2b / spec G2：`isRenderableSubType(` 仅出现在既有 4 文件且 `UI/` 零命中；`DrawingStyleParams.swift` 灰态仅走 `uiLineSubTypeEnabled(` 与 `uiLabelModeEnabled(`。
@@ -83,7 +83,7 @@
 
 - [ ] **Step 2: 运行定向 `swift test` 验证上述测试失败（红灯）**
 
-Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|DrawingToolTypeCaseIterableTests|DrawingToolStyleMatrixTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests"`
+Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|TrendLinePersistenceRoundtripTests|DrawingToolTypeCaseIterableTests|DrawingToolStyleMatrixTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests"`
 Expected: FAIL（`TrendLineTool` / `DrawingToolRegistry` / `uiLineSubTypeEnabled` / `sanitized()` 尚未实现，且 §4 旧断言已变更）。
 
 - [ ] **Step 3: 实现 `TrendLineTool`、`DrawingToolRegistry`、`DrawingToolType.implemented`、`DrawingDefaultStyle.sanitized()`、`DrawingDefaultStyleColumn.decode` 与 `DrawingStyleAvailability` 扩展**
@@ -132,7 +132,7 @@ git commit -m "feat(drawing): add TrendLineTool, DrawingToolRegistry, tool-neutr
 
 **Files:**
 - Create: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingPendingGeometry.swift`
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DefaultDrawingInputController.swift:42-52`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DefaultDrawingInputController.swift:4, 38-52`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingNodeGeometry.swift:25`
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingPendingGeometryTests.swift`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DefaultDrawingInputControllerTests.swift`
@@ -167,7 +167,7 @@ Expected: FAIL。
 
 - [ ] **Step 3: 实现 `DefaultDrawingInputController`、`DrawingPendingGeometry` 与 `DrawingNodeGeometry.toolsWithNodes`**
 
-1. `DefaultDrawingInputController.swift:42-52`: 删除 `minAnchors(for:)`，按 spec D145 第 3 条更新 `shouldCommit(current:tool:)` 查询 `DrawingToolType.implemented.contains(tool)` 与 `DrawingToolRegistry.tools[tool]` 的 `requiredAnchors.lowerBound`。
+1. `DefaultDrawingInputController.swift:4, 38-52`: 删除 `minAnchors(for:)`，按 spec D145 第 3 条更新 `shouldCommit(current:tool:)` 查询 `DrawingToolType.implemented.contains(tool)` 与 `DrawingToolRegistry.tools[tool]` 的 `requiredAnchors.lowerBound`，并同步更新 `:4` 与 `:38` 头部/方法注释（去掉「显式 enum→最小锚数 / requiredAnchors 非 enum 可达」过时辩护，说明改为查询 `DrawingToolRegistry.tools[tool]?.requiredAnchors` 单一真相）。
 2. `DrawingNodeGeometry.swift:25`: `toolsWithNodes` 改为 `[.horizontal, .trend]`（检查 `DrawingNodeDrag.swift` 如存在 `.horizontal` 硬编码则同样收口为通用 `tool.isVisible` / `toolsWithNodes`）。
 3. `DrawingPendingGeometry.swift`（仅 `import CoreGraphics`）：
    - `Segment: Equatable { public let start: CGPoint; public let end: CGPoint }`
@@ -267,23 +267,26 @@ git commit -m "feat(drawing): route visibility, style projection and tool toggle
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/ChartContainerView.swift:186-244, 360-385`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/KLineViewCompileTests.swift:39-45`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerViewDrawingSessionTests.swift:81`
+- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingSessionSourceGuardTests.swift`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/RenderStateBuilderTests.swift`（如无则创建 `RenderStatePendingAnchorsTests.swift`）
 
 **Interfaces:**
 - Consumes: `DrawingToolRegistry.tools`、`DrawingPendingGeometry.elements`、`DrawingNodeRenderer.draw`、`HorizontalLineTool.lineWidth` / `dashPattern`、`DrawingColorResolver.resolve`、`DrawingDefaultStyle.sanitized(for:)`.
 - Produces:
   - `KLineRenderState.pendingAnchors: [DrawingAnchor]`（默认 `[]`，`.empty` 为 `[]`）
+  - `KLineRenderState.pendingStyle: DrawingDefaultStyle`（默认 `DrawingDefaultStyle()`，`.empty` 为 `DrawingDefaultStyle()`）
   - `RenderStateBuilder.visiblePendingAnchors(engine: TrainingEngine, panel: PanelId) -> [DrawingAnchor]`
   - `KLineView.drawingTools: [DrawingToolType: any DrawingTool]`（只读转发 `DrawingToolRegistry.tools`）
   - `KLineView.drawPendingDrawing(ctx:mapper:pendingAnchors:scheme:colorToken:thickness:lineStyle:)`
 
-- [ ] **Step 1: 编写失败测试（N6 跨面板丢 pending / `RenderStateBuilder.visiblePendingAnchors` / §4 #8/#12 / G5 `pendingAnchors` 订阅）**
+- [ ] **Step 1: 编写失败测试（N6 跨面板丢 pending / `RenderStateBuilder.visiblePendingAnchors` & `pendingStyle` / §4 #8/#12 / G5 订阅）**
 
 - `KLineViewCompileTests.swift:39-45`（§4 #8）：翻转断言 `.horizontal` 与 `.trend` 均已在 `DrawingToolRegistry.tools` / `KLineView.drawingTools` 中，而未实现的 `.channel` 为 `nil`。
 - `ChartContainerViewDrawingSessionTests.swift:81`（§4 #12）：未实现工具改用 `.channel`；新增 Catalyst/UIKit 测试验证 `.trend` 第 1 下不提交且 `renderState.pendingAnchors.count == 1`，第 2 下提交（N1 / N2）并选中，跨面板落第 2 锚丢弃第 1 锚（N6）。
 - `RenderStatePendingAnchorsTests.swift`（host 可跑）：
   - `visiblePendingAnchors` 在 `.draw` + 同面板 + 同周期返回 `pendingAnchors`，在 `.select` / `drawingModeActive == false` / 异面板 / 混周期返回 `[]`；
-  - 新增 `DrawingSessionSourceGuardTests` 扩充断言 **G5**：`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors` 与 `pendingAnchorPanel`（索引严格 `<` 比较）。
+  - `RenderStateBuilder.make` 在 `pendingAnchors` 非空时把 `pendingStyle` 设为 `defaultStyle.sanitized(for: activeDrawingTool ?? .horizontal)`，为空时设为 `DrawingDefaultStyle()`；
+  - `DrawingSessionSourceGuardTests` 扩充断言 **G5**：`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors`、`pendingAnchorPanel`、`defaultStyle`、`activeDrawingTool` 与 `mode`（索引严格 `<` 比较）。
 
 - [ ] **Step 2: 运行测试验证失败（红灯）**
 
@@ -292,12 +295,12 @@ Expected: FAIL。
 
 - [ ] **Step 3: 实现 `KLineRenderState`、`RenderStateBuilder`、`KLineView`、`KLineView+Drawing` 与 `ChartContainerView` 改动**
 
-1. `KLineRenderState.swift`: 增加 `public let pendingAnchors: [DrawingAnchor]`，向后兼容 `init(..., pendingAnchors: [DrawingAnchor] = [])`，`.empty` 传 `[]`。
-2. `RenderStateBuilder.swift`: 实现 `@MainActor static func visiblePendingAnchors(engine: TrainingEngine, panel: PanelId) -> [DrawingAnchor]` 按 spec D147 第 2 条，写入 `make`。
-3. `KLineView.swift:67`: `static var drawingTools: [DrawingToolType: any DrawingTool] { DrawingToolRegistry.tools }`；在 `draw(_:)` 中 `drawSelectionNodes` 之后、`drawCrosshair` 之前传入 projected `defaultStyle` 调用 `drawPendingDrawing`（若 `renderState.pendingAnchors` 非空）。
+1. `KLineRenderState.swift`: 增加 `public let pendingAnchors: [DrawingAnchor]` 与 `public let pendingStyle: DrawingDefaultStyle`，向后兼容 `init(..., pendingAnchors: [DrawingAnchor] = [], pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle())`，`.empty` 传 `[]` / `DrawingDefaultStyle()`。
+2. `RenderStateBuilder.swift`: 实现 `@MainActor static func visiblePendingAnchors(engine: TrainingEngine, panel: PanelId) -> [DrawingAnchor]` 按 spec D147 第 2 条，在 `make` 中写入 `pendingAnchors`，并将 `pendingStyle` 写为 `pendingAnchors.isEmpty ? DrawingDefaultStyle() : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)`。
+3. `KLineView.swift:67`: `static var drawingTools: [DrawingToolType: any DrawingTool] { DrawingToolRegistry.tools }`；在 `draw(_:)` 中 `drawSelectionNodes` 之后、`drawCrosshair` 之前直接读取 `renderState.pendingStyle`（`colorToken` / `thickness` / `lineStyle`）调用 `drawPendingDrawing`（若 `renderState.pendingAnchors` 非空，不新增非 `renderState` 通道）。
 4. `KLineView+Drawing.swift`: 新增 `drawPendingDrawing(...)` 调用 `DrawingPendingGeometry.elements(anchors: pendingAnchors, mapper: mapper)`，依次用 `DrawingColorResolver` + `HorizontalLineTool.lineWidth` / `dashPattern` 绘制 `elements.segments`，再调 `DrawingNodeRenderer.draw(ctx:marks:scheme:clipTo:)`（保持 `drawSelectionNodes` 与 `drawing.toolType == .horizontal` 标签绘制不动）。
 5. `ChartContainerView.swift`:
-   - `rebuildRenderState`: 在 `guard bounds.width > 0, bounds.height > 0` **之前** 读取 `_ = engine.drawingSession.pendingAnchors` 与 `_ = engine.drawingSession.pendingAnchorPanel`；
+   - `rebuildRenderState`: 在 `guard bounds.width > 0, bounds.height > 0` **之前** 读取 `_ = engine.drawingSession.pendingAnchors`、`_ = engine.drawingSession.pendingAnchorPanel`、`_ = engine.drawingSession.defaultStyle`、`_ = engine.drawingSession.activeDrawingTool` 与 `_ = engine.drawingSession.mode`；
    - `handleDrawingTap` `.draw` 分支：当 `!inputController.shouldCommit(current: session.pendingAnchors, tool: tool)` 时先调用 `rebuildRenderState(bounds: view.bounds)` 再 `return`。
 
 - [ ] **Step 4: 运行 host 测试验证通过（绿灯）**
@@ -441,6 +444,6 @@ git commit -m "chore(drawing): sync Catalyst baselines and add P1c-4 acceptance 
    - D154（§4 #1–#16）：#1/#2/#3/#5/#14/#16 → Task 1，#4/#6 → Task 2，#9/#10 → Task 3，#8/#12 → Task 4，#7/#11/#13/#15 → Task 5；
    - D155（G1–G5 & 15 变异）& D156（三绿门 / 基线四同步 / 中文验收单）：Tasks 1–6。无遗漏。
 2. **Step 粒度扫描**：无 "TBD" / "handle edge cases" 空泛表述，也未抄录完整长函数体；关键算法、签名与精确断言值全部落位。
-3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints` / `visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.Segment` / `Elements` / `elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
+3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints` / `visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.Segment` / `Elements` / `elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`KLineRenderState.pendingAnchors` / `pendingStyle`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
 4. **Review Focus 落地核对**：5 条风险分别在 Task 1（Liang-Barsky 退化/边界）、Tasks 1 & 3（中立解码与 `hasAnyEnabledLabelMode` 投影隔离）、Tasks 2 & 4（`.segment`-only pending 与清丢）、Tasks 1–4（Q24 原下标与 `.horizontal` 标签边界）、Tasks 3 & 5（双图标 3 态 `accessibilityValue` 与撤销栈保留）有显式测试钉死。
-5. **篇幅与行长比例**：实测 446 行 vs spec 432 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。
+5. **篇幅与行长比例**：实测 449 行 vs spec 432 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。

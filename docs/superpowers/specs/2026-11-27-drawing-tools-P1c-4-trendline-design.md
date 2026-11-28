@@ -97,20 +97,20 @@
 ### D147　D106 画制中间态渲染（多锚未成形前：已落锚点 + 已落线段，零橡皮筋预览）
 
 1. **渲染态扩充（`Render/KLineRenderState.swift`）**：
-   - `KLineRenderState` 新增 `public let pendingAnchors: [DrawingAnchor]`（`init` 默认 `= []`，`.empty` 取 `[]`，保持既有 caller 源码兼容）。
+   - `KLineRenderState` 新增 `public let pendingAnchors: [DrawingAnchor]` 与 `public let pendingStyle: DrawingDefaultStyle`（`init` 默认 `= []` / `= DrawingDefaultStyle()`，`.empty` 取 `[]` / `DrawingDefaultStyle()`，保持 `Equatable, Sendable` 与既有 caller 源码兼容）。
 2. **结构性过滤唯一真相（`Render/RenderStateBuilder.swift`）**：
    - 新增 `@MainActor static func visiblePendingAnchors(engine: TrainingEngine, panel: PanelId) -> [DrawingAnchor]`：
      - 仅当 `session.drawingModeActive && session.mode == .draw && session.pendingAnchorPanel == panel && !session.pendingAnchors.isEmpty` 且 `session.pendingAnchors.allSatisfy { $0.period == panelState.period }` 时返回 `session.pendingAnchors`，否则返回 `[]`。
-   - `RenderStateBuilder.make` 将结果写入 `KLineRenderState.pendingAnchors`。
+   - `RenderStateBuilder.make` 将 `visible` 写入 `KLineRenderState.pendingAnchors`，并将 `pendingStyle` 写为 `visible.isEmpty ? DrawingDefaultStyle() : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)`。
 3. **跨平台纯几何投影 `DrawingPendingGeometry`（`Drawing/DrawingPendingGeometry.swift`，CoreGraphics-only，host 全覆盖）**：
    - 提供 `@MainActor public enum DrawingPendingGeometry`，复用 `DrawingNodeGeometry` 的同款溢出守卫（`subtractingReportingOverflow`）、有限性检查与主图框边界规则：
      - 仅在主图内的锚点产出 `.real(index: i, at: p)`，左/右越界产出 `.proxy`（绝不把出屏锚点 clamp 为 `.real`，与 D123 一致），y 出界或坐标非有限跳过该点。
      - `segments` 仅当相邻两个已落锚点均在坐标溢出/有限性守卫内时，恒按 `.segment` 语义（仅连接相邻两个已落锚点，不随工具 `lineSubType` 向外做直线/射线延伸，严守 D106 零橡皮筋预览边界）用同套 Liang-Barsky 裁剪生成主图内线段。**1 个 pending 锚点恒输出 `marks.count == 1, segments.count == 0`**，锁定 **D106 / P1c-4-N3（无橡皮筋预览）**。
 4. **UIKit 绘制接管（`Render/KLineView+Drawing.swift` + `Render/KLineView.swift`）**：
    - 新增 `drawPendingDrawing(ctx:mapper:pendingAnchors:scheme:colorToken:thickness:lineStyle:)`，先绘制已落线段，再复用 `DrawingNodeRenderer.draw(ctx:marks:scheme:clipTo:)` 画节点圆点（日黑 / 夜白，无描边，D107）。
-   - 在 `KLineView.draw(_:)` 中与 `drawSelectionNodes` 同层（在 `drawMarkers` / `drawAxisLabels` 之后、`drawCrosshair` 之前）调用。
+   - 在 `KLineView.draw(_:)` 中与 `drawSelectionNodes` 同层（在 `drawMarkers` / `drawAxisLabels` 之后、`drawCrosshair` 之前）直接读取 `renderState.pendingAnchors` 与 `renderState.pendingStyle`（`colorToken` / `thickness` / `lineStyle`）调用，**不给 `KLineView` 新增任何非 `renderState` 输入通道**。
 5. **观测订阅与即时刷新（`Render/ChartContainerView.swift`）**：
-   - `rebuildRenderState` 中在 `guard bounds.width > 0, bounds.height > 0` **之前**，读取 `_ = engine.drawingSession.pendingAnchors` 与 `_ = engine.drawingSession.pendingAnchorPanel`（确保切工具、切周期丢 pending 时即使无其他状态变也触发重绘清除）。
+   - `rebuildRenderState` 中在 `guard bounds.width > 0, bounds.height > 0` **之前**，读取 `_ = engine.drawingSession.pendingAnchors`、`_ = engine.drawingSession.pendingAnchorPanel`、`_ = engine.drawingSession.defaultStyle`、`_ = engine.drawingSession.activeDrawingTool` 与 `_ = engine.drawingSession.mode`（确保切工具、切周期丢 pending 或 pending 挂屏期间改默认样式时，即使无其他状态变也触发重绘）。
    - `handleDrawingTap` 的 `.draw` 分支中，当 `guard inputController.shouldCommit(...)` 为 `false`（第 1 锚落定、等待第 2 锚）前/时，调用 `rebuildRenderState(bounds: view.bounds)` 立即把第 1 锚点刷上屏幕。
 
 ---
@@ -358,7 +358,7 @@
 | **G2** | **D120 有效性隔离**：沿 `DrawingToolStyleMatrixGuardTests.t2b` 验证 `isRenderableSubType(` 仅出现在原四文件，且 `UI/` 零命中；同时验证 `DrawingStyleParams.swift` 的灰态判据走 `uiLineSubTypeEnabled(` / `uiLabelModeEnabled(`（连同 D148 面板② 所需的 `hasAnyEnabledLabelMode(` 与三参 `normalizedLabelMode(current:lineSubType:toolType:)`，且绝不调用 `isRenderableSubType(`） | 反向自检：逐个断言三处写入闸各自命中 |
 | **G3** | **Q16 路由去横线化**：`DrawingEditRouter.swift` 中 `HorizontalLineTool.visibleGeometry(` 出现 **0** 次，`isDrawingVisible(` 在 `:50` / `:249` / `:382` 对应路由各命中 1 次且调用 `DrawingToolRegistry.tools[` | 反向自检：确认 `isDrawingVisible(` 定义体与三个调用点均命中 |
 | **G4** | **样式面板无横线专用泄漏**：`DrawingStyleParams.swift` 不出现 `horizontalLineSubTypeEnabled(`、`horizontalLabelModeEnabled(`，且两参 `normalizedLabelMode(` 在 `UI/` 中命中 **0** 次 | 反向自检：确认存在 `uiLineSubTypeEnabled(`、`uiLabelModeEnabled(`、`hasAnyEnabledLabelMode(` 与三参 `normalizedLabelMode(current:` |
-| **G5** | **D106 订阅与四集等式**：`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors` 与 `pendingAnchorPanel`；四集等式 `implemented == Set(DrawingToolRegistry.tools.keys) == toolsWithStyleMatrix == toolsWithNodes` 成立 | 反向自检：位置关系用索引 `<` 严格比较（同 `DrawingSessionSourceGuardTests:183`） |
+| **G5** | **D106 订阅与四集等式**：`ChartContainerView.swift` 在 `guard bounds.width > 0` 之前读取 `pendingAnchors`、`pendingAnchorPanel`、`defaultStyle`、`activeDrawingTool` 与 `mode`；四集等式 `implemented == Set(DrawingToolRegistry.tools.keys) == toolsWithStyleMatrix == toolsWithNodes` 成立 | 反向自检：位置关系逐字段用索引 `<` 严格比较（同 `DrawingSessionSourceGuardTests:183`） |
 
 ### 5.4 变异验证矩阵（plan 实施阶段逐条实跑、登记红掉的精确测试名）
 
