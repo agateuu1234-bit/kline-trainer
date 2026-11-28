@@ -45,21 +45,24 @@ public extension DrawingDefaultStyle {
     /// ⚠️ 禁止任何地方再写 `1...5`（源码守卫 G5 钉死）。
     static let thicknessRange: ClosedRange<Int> = 1...5
 
-    /// 把一份**可能来自磁盘 / 来自未来版本**的默认样式收敛成本构建一定能用的值。
-    /// 三条规则各自复用既有单一真相，本函数**不新写任何判据**：
-    ///   - `lineSubType` → `DrawingStyleAvailability.isRenderableSubType(_:toolType:)`
-    ///   - `thickness`   → `thicknessRange`
-    ///   - `labelMode`   → `DrawingStyleAvailability.normalizedLabelMode(current:lineSubType:toolType:)`
-    /// ⚠️ **两处都必须用带 `toolType` 的重载**：两参版是**水平线专用**的，
-    ///    对非水平工具套它会把合法的 `.show`/`.left` 静默改写成 `.hidden`
-    ///    （`DrawingStyleAvailability` 里那个重载的头注逐字记录了这个后果）。
-    func sanitized(for toolType: DrawingToolType) -> DrawingDefaultStyle {
+    /// 工具中立解码清洗（D149）：仅把 `thickness` clamp 到 `Self.thicknessRange`，
+    /// 原样保留 `lineSubType` 与 `labelMode` 规范值（供持久化解码端跨工具无损往返）。
+    func sanitized() -> DrawingDefaultStyle {
         var out = self
+        out.thickness = min(max(out.thickness, Self.thicknessRange.lowerBound),
+                            Self.thicknessRange.upperBound)
+        return out
+    }
+
+    /// 把默认样式按具体 `toolType` 投影成该工具下一定合法的值：
+    ///   - `thickness`   → 复用 `sanitized()`（`thicknessRange` 唯一字面源）
+    ///   - `lineSubType` → `DrawingStyleAvailability.isRenderableSubType(_:toolType:)`
+    ///   - `labelMode`   → `DrawingStyleAvailability.normalizedLabelMode(current:lineSubType:toolType:)`
+    func sanitized(for toolType: DrawingToolType) -> DrawingDefaultStyle {
+        var out = sanitized()
         if !DrawingStyleAvailability.isRenderableSubType(out.lineSubType, toolType: toolType) {
             out.lineSubType = .straight
         }
-        out.thickness = min(max(out.thickness, Self.thicknessRange.lowerBound),
-                            Self.thicknessRange.upperBound)
         out.labelMode = DrawingStyleAvailability.normalizedLabelMode(
             current: out.labelMode, lineSubType: out.lineSubType, toolType: toolType)
         return out

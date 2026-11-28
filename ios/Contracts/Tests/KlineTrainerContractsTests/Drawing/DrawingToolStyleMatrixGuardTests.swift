@@ -14,7 +14,7 @@ struct DrawingToolStyleMatrixGuardTests {
         try #require(files.first { $0.hasSuffix(suffix) }, "扫描不到 \(suffix)（路径锚点失效）")
     }
 
-    @Test("T2 单一真相：查表调用恰好 2 处且都在定义文件；工具集由表的键派生")
+    @Test("T2 单一真相：查表调用恰好 5 处且都在定义文件；工具集由表的键派生")
     func t2_singleSourceOfTruth() throws {
         let files = try allSwiftFilesUnderSources()
         #expect(!files.isEmpty)                       // 反向自检：真的扫到文件了
@@ -24,8 +24,8 @@ struct DrawingToolStyleMatrixGuardTests {
             let n = try squeezedSource(path).components(separatedBy: squeeze("styleRules[")).count - 1
             if n > 0 { hits[URL(fileURLWithPath: path).lastPathComponent] = n }
         }
-        // isRenderableSubType 与 normalizedLabelMode(三参) 各查一次，且只许出现在定义文件里
-        #expect(hits == ["DrawingStyleAvailability.swift": 2], "查表点分布异常：\(hits)")
+        // isRenderableSubType / uiLineSubTypeEnabled / uiLabelModeEnabled / hasAnyEnabledLabelMode / normalizedLabelMode(三参) 共 5 处
+        #expect(hits == ["DrawingStyleAvailability.swift": 5], "查表点分布异常：\(hits)")
 
         let availPath = try fileNamed("Drawing/DrawingStyleAvailability.swift", in: files)
         let avail = try squeezedSource(availPath)
@@ -34,6 +34,9 @@ struct DrawingToolStyleMatrixGuardTests {
                 "toolsWithStyleMatrix 必须由表的键派生")
         // 反向自检：这个文件确实含已知锚点（防「路径写对了但读到空文件也全绿」）
         #expect(avail.contains(squeeze("func isRenderableSubType(")))
+        #expect(avail.contains(squeeze("func uiLineSubTypeEnabled(")))
+        #expect(avail.contains(squeeze("func uiLabelModeEnabled(")))
+        #expect(avail.contains(squeeze("func hasAnyEnabledLabelMode(")))
         #expect(avail.contains(squeeze("func horizontalLineSubTypeEnabled(")))
         #expect(avail.contains(squeeze("func horizontalLabelModeEnabled(")))
     }

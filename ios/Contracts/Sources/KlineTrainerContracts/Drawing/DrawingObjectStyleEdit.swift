@@ -32,8 +32,8 @@ extension DrawingObject {
             period: period,
             lineSubType: s.lineSubType, lineStyle: s.lineStyle,
             thickness: s.thickness, colorToken: s.colorToken,
-            // 归一化必须 **tool-aware**（codex plan-R2-F2）：横线规则只对 .horizontal 成立，
-            // 无条件套会把 .trend 等工具的 .show/.left 静默改写成 .hidden（与 .segment over-reject 同族）。
+            // 归一化必须 **tool-aware**（codex plan-R2-F2）：按各自工具在 styleRules 中的矩阵归一化
+            // （如未注册 `.channel` 保留 `.show`/`.left`；`.trend` 无标注按 D148 归 `.hidden`）。
             labelMode: DrawingStyleAvailability.normalizedLabelMode(current: s.labelMode,
                                                                     lineSubType: s.lineSubType,
                                                                     toolType: toolType),

@@ -114,11 +114,11 @@ struct NodeDragPreconditionsTests {
             #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == true)
 
             let period = e.upperPanel.period
-            let trend = DrawingObject(id: "A", toolType: .trend,
-                                      anchors: [DrawingAnchor(period: period, candleIndex: 0, price: 10)],
-                                      isExtended: false, panelPosition: 0, period: period)
-            #expect(DrawingStyleAvailability.isEditableToolType(trend.toolType) == false)
-            e.injectDrawingsForTesting([trend])
+            let unimplemented = DrawingObject(id: "A", toolType: .channel,
+                                              anchors: [DrawingAnchor(period: period, candleIndex: 0, price: 10)],
+                                              isExtended: false, panelPosition: 0, period: period)
+            #expect(DrawingStyleAvailability.isEditableToolType(unimplemented.toolType) == false)
+            e.injectDrawingsForTesting([unimplemented])
             #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == false)
 
             e.injectDrawingsForTesting([makeStyledHLine(id: "A", revealTick: 0, period: period,

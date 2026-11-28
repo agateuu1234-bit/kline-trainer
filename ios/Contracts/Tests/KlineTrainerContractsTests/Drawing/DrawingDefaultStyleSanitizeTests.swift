@@ -39,17 +39,34 @@ struct DrawingDefaultStyleSanitizeTests {
     ///        M15b 变异全程零判别力的根因，已实测确认）。
     @Test func non_horizontal_tool_keeps_its_label() {
         var s = DrawingDefaultStyle(); s.lineSubType = .ray; s.labelMode = .left
-        let out = s.sanitized(for: .trend)
-        #expect(out.labelMode == .left)          // 横线的「射线不能配左」不得外溢（M15b 打这一条）
+        let out = s.sanitized(for: .channel)
+        #expect(out.labelMode == .left)          // 未注册工具：横规则不得外溢
         #expect(out.lineSubType == .ray)
     }
 
-    /// T15b 的第二档（为什么必须拆成两档，见上面 `non_horizontal_tool_keeps_its_label` 的文档注释）。
+    /// T15b 的第二档：未注册工具 `.channel` 保留 `.segment` 与 `.left`；`.trend` 保留 `.segment` 并把 `.left` 归一为 `.hidden`。
     @Test func non_horizontal_tool_keeps_its_subtype() {
         var s = DrawingDefaultStyle(); s.lineSubType = .segment; s.labelMode = .left
-        let out = s.sanitized(for: .trend)
-        #expect(out.lineSubType == .segment)     // 横线的「拒 .segment」不得外溢（M15d 打这一条）
-        #expect(out.labelMode == .left)
+        let outChannel = s.sanitized(for: .channel)
+        #expect(outChannel.lineSubType == .segment)
+        #expect(outChannel.labelMode == .left)
+
+        let outTrend = s.sanitized(for: .trend)
+        #expect(outTrend.lineSubType == .segment)
+        #expect(outTrend.labelMode == .hidden)
+    }
+
+    /// D149：无参工具中立 sanitized() 只夹紧 thickness，原样保留 .segment 与 .right/.left
+    @Test func neutral_sanitized_preserves_subtype_and_label() {
+        var s = DrawingDefaultStyle()
+        s.lineSubType = .segment; s.lineStyle = .dash1; s.thickness = 99
+        s.colorToken = .cyan; s.labelMode = .right
+        let out = s.sanitized()
+        #expect(out.lineSubType == .segment)
+        #expect(out.labelMode == .right)
+        #expect(out.thickness == DrawingDefaultStyle.thicknessRange.upperBound)
+        #expect(out.lineStyle == .dash1)
+        #expect(out.colorToken == .cyan)
     }
 
     /// 正向档：健康值原样穿过（防「全是拒了的套件」掩盖恒回落的实现）

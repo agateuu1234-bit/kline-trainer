@@ -165,11 +165,17 @@ struct PendingDefaultStyleColumnTests {
         }
     }
 
-    /// T6 在持久化侧的落地：磁盘上的 .segment 读出来后必须已被 sanitize
-    @Test func segment_on_disk_is_sanitized_on_read() throws {
+    /// Q17-1：工具中立解码 —— pending_training 与 pending_replay 读回保留 .segment 与 .right，仅 clamp thickness 到 1...5
+    @Test func segment_on_disk_is_preserved_neutrally_on_read() throws {
         for slot in Slot.allCases {
-            let loaded = try seedRowThenReadStyle(slot, column: #"{"lineSubType":"segment"}"#)
-            #expect(loaded??.lineSubType == .straight, "\(slot.table)")
+            let loaded = try seedRowThenReadStyle(
+                slot,
+                column: #"{"lineSubType":"segment","labelMode":"right","thickness":99}"#
+            )
+            let s = try #require(loaded ?? nil, "\(slot.table)")
+            #expect(s.lineSubType == .segment, "\(slot.table)")
+            #expect(s.labelMode == .right, "\(slot.table)")
+            #expect(s.thickness == DrawingDefaultStyle.thicknessRange.upperBound, "\(slot.table)")
         }
     }
 }

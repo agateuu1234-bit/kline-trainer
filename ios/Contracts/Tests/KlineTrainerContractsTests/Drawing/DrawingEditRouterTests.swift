@@ -340,20 +340,20 @@ struct DrawingEditRouterTests {
 
     @Test("PR-2 交接②：谓词必须包含引擎那三道 spec D65 字面没写的门（否则控件亮着点了没反应）")
     func predicateCoversExtraEngineGates() {
-        // ②b 工具已实现：`.trend` 是已知枚举 case，raw-aware 门看不见它，只有 isEditableToolType 挡得住
+        // ②b 工具未实现：`.channel` 是已知枚举 case，raw-aware 门看不见它，只有 isEditableToolType 挡得住
         let e = TrainingEngine.preview()
-        let trend = DrawingObject(id: "T", toolType: .trend,
-                                  anchors: [DrawingAnchor(period: e.upperPanel.period,
-                                                          candleIndex: 0, price: 50)],
-                                  isExtended: false, panelPosition: 0, revealTick: 0,
-                                  period: e.upperPanel.period)
-        e.injectDrawingsForTesting([trend])
+        let unimplemented = DrawingObject(id: "C", toolType: .channel,
+                                          anchors: [DrawingAnchor(period: e.upperPanel.period,
+                                                                  candleIndex: 0, price: 50)],
+                                          isExtended: false, panelPosition: 0, revealTick: 0,
+                                          period: e.upperPanel.period)
+        e.injectDrawingsForTesting([unimplemented])
         e.toggleDrawingMode(); e.drawingSession.setMode(.select)
-        e.drawingSession.setSelection(id: "T", panel: .upper)
+        e.drawingSession.setSelection(id: "C", panel: .upper)
         e.drawingSession.setViewportMapper(mapper(), panel: .upper)
-        #expect(DrawingStyleAvailability.isEditableToolType(.trend) == false)   // 前提坐实
+        #expect(DrawingStyleAvailability.isEditableToolType(.channel) == false)   // 前提坐实
         #expect(DrawingEditRouter.canEditStyle(engine: e) == false,
-                "本构建不懂 .trend 的样式语义，控件必须灰 —— 否则会拿横线假设改写它")
+                "本构建不懂 .channel 的样式语义，控件必须灰 —— 否则会拿已实现工具假设改写它")
     }
 
     // ============ D58 候选预检 ============
