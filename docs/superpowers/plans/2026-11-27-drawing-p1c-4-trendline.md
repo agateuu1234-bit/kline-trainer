@@ -40,7 +40,8 @@
 - Create: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/TrendLineTool.swift`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift:50`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Models/DrawingEnums.swift:43-67`
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingStyleAvailability.swift:13-108`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingStyleAvailability.swift:1-108`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingObjectStyleEdit.swift:35-36`
 - Modify: `ios/Contracts/Sources/KlineTrainerPersistence/Internal/DrawingDefaultStyleColumn.swift:25-46`
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/TrendLineToolTests.swift`
 - Create: `ios/Contracts/Tests/KlineTrainerPersistenceTests/TrendLinePersistenceRoundtripTests.swift`
@@ -102,7 +103,7 @@ Expected: FAIL（`TrendLineTool` / `DrawingToolRegistry` / `uiLineSubTypeEnabled
    - `styleRules` 增加 `.trend: ToolStyleRules(renderableLineSubType: { _ in true }, uiLineSubTypeEnabled: { _ in true }, labelModeEnabled: { _, _ in false })`；
    - `.horizontal` 设 `uiLineSubTypeEnabled: horizontalLineSubTypeEnabled`；
    - 新增 `uiLineSubTypeEnabled(_ sub:toolType:)`、`uiLabelModeEnabled(_ mode:lineSubType:toolType:)`、`hasAnyEnabledLabelMode(for toolType:)`（后者检查 `LineSubType.allCases` 下是否存在非 `.hidden` 且 `rules.labelModeEnabled(mode, sub)` 为真）；表外工具一律 fail-closed 返回 `false`。
-   - 原 `horizontalLineSubTypeEnabled`、`horizontalLabelModeEnabled` 与两参 `normalizedLabelMode` 原样保留。
+   - 原 `horizontalLineSubTypeEnabled`、`horizontalLabelModeEnabled` 与两参 `normalizedLabelMode` 原样保留，同步更新 `:1-3, 52, 84-86` 承载性注释（水平线 + 趋势线；未注册示例改用 `.channel`），并同步更新 `DrawingObjectStyleEdit.swift:35-36` 注释（未注册保留标注的示例改 `.channel`，说明 `.trend` 按矩阵归 `.hidden`）。
 5. `TrendLineTool.swift`（仅 `import CoreGraphics`）：
    - 实现 `nonisolated static func clipSegmentPoints(p1: CGPoint, p2: CGPoint, subType: LineSubType, frame: CGRect) -> (start: CGPoint, end: CGPoint)?` 执行有限性、`frame` 非空、`dx == 0 && dy == 0` 退化检查与 Liang-Barsky 四边界裁剪（`.segment: 0...1`、`.ray: 0...∞`、`.straight: -∞...∞`、裁剪后 `t0 < t1`）；
    - `visibleSegment(for drawing: DrawingObject, mapper: CoordinateMapper)` 按 spec D146 第 2 条完成 `anchors.count >= 2` 与 `subtractingReportingOverflow` 守卫并换算 `(p1, p2)` 后，委托 `clipSegmentPoints` 返回裁剪线段；
@@ -125,6 +126,7 @@ git add ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift \
   ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingToolRegistry.swift \
   ios/Contracts/Sources/KlineTrainerContracts/Drawing/TrendLineTool.swift \
   ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingStyleAvailability.swift \
+  ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingObjectStyleEdit.swift \
   ios/Contracts/Sources/KlineTrainerPersistence/Internal/DrawingDefaultStyleColumn.swift \
   ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/ \
   ios/Contracts/Tests/KlineTrainerContractsTests/TrainingEngineDrawingSessionTests.swift \
@@ -238,7 +240,7 @@ Expected: FAIL。
 
 - [ ] **Step 3: 实现 `DrawingEditRouter`、`DrawingSession.commitPending` 投影与守卫同步**
 
-1. `DrawingSession.swift:314`（`commitPending`）：保持 `self.defaultStyle` 原样不变，落线构造使用 `let s = defaultStyle.sanitized(for: tool)` 再传给 `base.withStyle(s)`（遵守 `base.withStyle(s)` 源码守卫）。
+1. `DrawingSession.swift:303-326`（`commitPending`）：保持 `self.defaultStyle` 原样不变，落线构造使用 `let s = defaultStyle.sanitized(for: tool)` 再传给 `base.withStyle(s)`（遵守 `base.withStyle(s)` 源码守卫），并同步更新 `:308` 注释（去掉「水平线单锚实际触发不到」，说明多锚 `.trend` 下混周期拒绝真实可达）。
 2. `DrawingEditRouter.swift`：
    - 新增 `private static func isDrawingVisible(_ drawing: DrawingObject, mapper: CoordinateMapper) -> Bool` 查 `DrawingToolRegistry.tools[drawing.toolType]?.isVisible(drawing: drawing, mapper: mapper) ?? false`；
    - 将 `:50`、`249`、`382` 三处 `HorizontalLineTool.visibleGeometry(for:mapper:) != nil` 替换为 `isDrawingVisible(...)`（严格保持各处既有 `mapper` 来源与 `candidate` 顺序），并同步更新文件 `:17` 头部注释（将「判据复用 HorizontalLineTool.visibleGeometry」改为说明经 `DrawingToolRegistry.tools[drawing.toolType]?.isVisible` 统一派发、`isDrawingVisible`）；
@@ -269,7 +271,7 @@ git commit -m "feat(drawing): route visibility, style projection and tool toggle
 **Files:**
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/KLineRenderState.swift:1-86`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/RenderStateBuilder.swift:1-303`
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/KLineView.swift:67, 149-155`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/KLineView.swift:63-67, 149-155`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/KLineView+Drawing.swift:1-84`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/ChartContainerView.swift:186-244, 360-385`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/KLineViewCompileTests.swift:39-45`
@@ -304,7 +306,7 @@ Expected: FAIL。
 
 1. `KLineRenderState.swift`: 增加 `public let pendingAnchors: [DrawingAnchor]` 与 `public let pendingStyle: DrawingDefaultStyle`，向后兼容 `init(..., pendingAnchors: [DrawingAnchor] = [], pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle())`，`.empty` 传 `[]` / `DrawingDefaultStyle()`。
 2. `RenderStateBuilder.swift`: 实现 `@MainActor static func visiblePendingAnchors(engine: TrainingEngine, panel: PanelId) -> [DrawingAnchor]` 按 spec D147 第 2 条，在 `make` 中写入 `pendingAnchors`，并将 `pendingStyle` 写为 `pendingAnchors.isEmpty ? DrawingDefaultStyle() : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)`。
-3. `KLineView.swift:67`: `static var drawingTools: [DrawingToolType: any DrawingTool] { DrawingToolRegistry.tools }`；在 `draw(_:)` 中 `drawSelectionNodes` 之后、`drawCrosshair` 之前直接读取 `renderState.pendingStyle`（`colorToken` / `thickness` / `lineStyle`）调用 `drawPendingDrawing`（若 `renderState.pendingAnchors` 非空，不新增非 `renderState` 通道）。
+3. `KLineView.swift:63-67, 149-155`: `static var drawingTools: [DrawingToolType: any DrawingTool] { DrawingToolRegistry.tools }`，并更新 `:63-66` 注释为「只读转发跨平台单一真相 `DrawingToolRegistry.tools`」；在 `draw(_:)` 中 `drawSelectionNodes` 之后、`drawCrosshair` 之前直接读取 `renderState.pendingStyle`（`colorToken` / `thickness` / `lineStyle`）调用 `drawPendingDrawing`（若 `renderState.pendingAnchors` 非空，不新增非 `renderState` 通道）。
 4. `KLineView+Drawing.swift`: 新增 `drawPendingDrawing(...)` 调用 `DrawingPendingGeometry.elements(anchors: pendingAnchors, mapper: mapper)`，依次用 `DrawingColorResolver` + `HorizontalLineTool.lineWidth` / `dashPattern` 绘制 `elements.segments`，再调 `DrawingNodeRenderer.draw(ctx:marks:scheme:clipTo:)`（保持 `drawSelectionNodes` 与 `drawing.toolType == .horizontal` 标签绘制不动）。
 5. `ChartContainerView.swift`:
    - `rebuildRenderState`: 在 `guard bounds.width > 0, bounds.height > 0` **之前** 读取 `_ = engine.drawingSession.pendingAnchors`、`_ = engine.drawingSession.pendingAnchorPanel`、`_ = engine.drawingSession.defaultStyle`、`_ = engine.drawingSession.activeDrawingTool` 与 `_ = engine.drawingSession.mode`；
@@ -329,7 +331,7 @@ git commit -m "feat(render): wire DrawingToolRegistry and D106 pending anchor re
 
 **Files:**
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingStyleParams.swift:12-49, 142`
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift:19-51`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift:1-51`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingStylePanel.swift:15-42`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/TrainingView.swift:641-666, 867-972`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingStylePanelSourceGuardTests.swift:87, 262, 333`
@@ -355,7 +357,7 @@ git commit -m "feat(render): wire DrawingToolRegistry and D106 pending anchor re
   - `setMode(` 与 `.activate(tool:` 收敛在 `DrawingEditRouter.selectOrToggleTool`，`TrainingView.swift` 零直调；
   - `DrawingTypeOverlay.swift` 按 `[.horizontal, .trend]` 各绑定 `isLit`、不含 `activeDrawingTool` 标识符；
   - `panelRoutesByMode`（`:219-220`）把 `TrainingView` 切片终点锚从 `onToggleMode:` 更新为 `onSelectTool:`（因 `onToggleMode:` 已随新回调签名移除）。
-- `DrawingTapHitShieldTests.swift:180, 341-435`（§4 #13）与 `DrawingLayoutInvariantTests.swift:79-88`（§4 #15）：同步 `ChartPanelsContainer` 新参数并检查 `.accessibilityLabel("趋势线")` 及双态 `accessibilityValue`。
+- `DrawingTapHitShieldTests.swift:180, 341-435`（§4 #13）与 `DrawingLayoutInvariantTests.swift:79-88`（§4 #15）：同步 `ChartPanelsContainer` 新参数并检查 `.accessibilityLabel("趋势线")` 及三态 `accessibilityValue`（`"画线态（当前工具）"` / `"画线态（未激活）"` / `"选择态"`）。
 
 - [ ] **Step 2: 运行 host 守卫测试验证先红后改或按 TDD 顺序确认改动点**
 
@@ -369,7 +371,8 @@ Expected: FAIL（源码守卫指向尚未更新的 `UI/` 文件）。
    - `:39` `enabled: { DrawingStyleAvailability.uiLineSubTypeEnabled($0, toolType: toolType) }`；
    - `:46` 切线型回调内先判断 `if DrawingStyleAvailability.hasAnyEnabledLabelMode(for: toolType)` 再调 `normalizedLabelMode(current: $0.labelMode, lineSubType: picked, toolType: toolType)`；
    - `:142` `let on = DrawingStyleAvailability.uiLabelModeEnabled(mode, lineSubType: style.lineSubType, toolType: toolType)`。
-2. `DrawingTypeOverlay.swift`:
+2. `DrawingTypeOverlay.swift:1-51`:
+   - 同步更新 `:1-8, 26` 头部/行间注释（从「仅 1 个水平线图标」改为说明展示已实现双工具 `[.horizontal, .trend]`）；
    - 接收 `activeTool: DrawingToolType?`、`isDrawMode: Bool`、`onSelectTool: (DrawingToolType) -> Void`、`onTogglePosition: () -> Void`（视图内零 `activeDrawingTool` 标识符）；
    - 按 `[.horizontal, .trend]` 渲染两枚按钮：`minus`（`.accessibilityLabel("水平线")`）与 `line.diagonal`（`.accessibilityLabel("趋势线")`），`let isLit = isDrawMode && activeTool == t`，均带 `.accessibilityValue(isDrawMode ? (isLit ? "画线态（当前工具）" : "画线态（未激活）") : "选择态")`。
 3. `DrawingStylePanel.swift` 与 `TrainingView.swift`（`chartPanels` + `ChartPanelsContainer`）：
@@ -454,4 +457,4 @@ git commit -m "chore(drawing): sync Catalyst baselines and add P1c-4 acceptance 
 2. **Step 粒度扫描**：无 "TBD" / "handle edge cases" 空泛表述，也未抄录完整长函数体；关键算法、签名与精确断言值全部落位。
 3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints` / `visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.Segment` / `Elements` / `elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`KLineRenderState.pendingAnchors` / `pendingStyle`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
 4. **Review Focus 落地核对**：5 条风险分别在 Task 1（Liang-Barsky 退化/边界）、Tasks 1 & 3（中立解码与 `hasAnyEnabledLabelMode` 投影隔离）、Tasks 2 & 4（`.segment`-only pending 与清丢）、Tasks 1–4（Q24 原下标与 `.horizontal` 标签边界）、Tasks 3 & 5（双图标 3 态 `accessibilityValue` 与撤销栈保留）有显式测试钉死。
-5. **篇幅与行长比例**：实测 457 行 vs spec 437 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。
+5. **篇幅与行长比例**：实测 460 行 vs spec 440 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。

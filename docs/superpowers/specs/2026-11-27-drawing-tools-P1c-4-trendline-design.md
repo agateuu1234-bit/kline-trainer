@@ -319,6 +319,9 @@
 | 20 | `Drawing/NodeDragPreconditionsTests.swift:111-127` | 以 `.trend` 作为未实现工具且前提断言 `isEditableToolType(.trend) == false` | 改用未实现工具 `.channel` 保持同语义与前提断言 |
 | 21 | `Drawing/UpdateDrawingAnchorTests.swift:177-192` | `unsupportedToolTypeRejectsAnchorEdit` 以 `.trend` 测 `updateDrawingAnchor` 拒绝未实现工具 | 改用未实现工具 `.channel` 保持拒编辑契约；`.trend` 锚点编辑由 Q24-1 / T-Drag 覆盖 |
 
+> **同步更新的承载性注释（避免代码行为与注释矛盾）**：
+> `DrawingStyleAvailability.swift:1-3, 52, 84-86`（补齐 `.trend`，未注册示例改 `.channel`）、`DrawingObjectStyleEdit.swift:35-36`（未注册示例改 `.channel`，说明 `.trend` 按矩阵归 `.hidden`）、`DrawingSession.swift:308`（多锚 `.trend` 下混周期拒绝真实可达）、`KLineView.swift:63-66`（说明只读转发 `DrawingToolRegistry.tools`）、`DrawingTypeOverlay.swift:1-8, 26`（说明显示已实现双工具 `[.horizontal, .trend]`）。
+
 ---
 
 ## 5. 必须存在的测试与守卫（D155）
