@@ -178,4 +178,26 @@ struct PendingDefaultStyleColumnTests {
             #expect(s.thickness == DrawingDefaultStyle.thicknessRange.upperBound, "\(slot.table)")
         }
     }
+
+    /// Q18-7：resume 载入 .segment 默认 → 在 .horizontal 下使用投影落线后不改写规范值，再 save/reload 仍保留 .segment
+    @Test func q18_7_horizontalCommitAfterResumeSaveReloadPreservesSegmentDefault() throws {
+        var canonical = DrawingDefaultStyle()
+        canonical.lineSubType = .segment
+        canonical.labelMode = .right
+        for slot in Slot.allCases {
+            let loaded = try #require(try saveThenLoad(slot, style: canonical))
+            #expect(loaded.lineSubType == .segment)
+            let session = DrawingSession()
+            session.setDefaultStyle(loaded)
+            session.activate(tool: .horizontal)
+            session.addAnchor(DrawingAnchor(period: .m60, candleIndex: 5, price: 15), panel: .upper)
+            let committed = try #require(session.commitPending(panelPosition: 0))
+            #expect(committed.toolType == .horizontal)
+            #expect(committed.lineSubType == .straight)
+            #expect(session.defaultStyle.lineSubType == .segment)
+            let reloaded = try #require(try saveThenLoad(slot, style: session.defaultStyle))
+            #expect(reloaded.lineSubType == .segment, "\(slot.table) save/reload 丢了 .segment")
+            #expect(reloaded.labelMode == .right, "\(slot.table) save/reload 丢了 .right")
+        }
+    }
 }

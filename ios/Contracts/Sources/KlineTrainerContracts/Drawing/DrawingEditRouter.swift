@@ -14,10 +14,15 @@ import CoreGraphics
 enum DrawingEditRouter {
 
     /// 选中线此刻在 `selectedPanel` 上几何可见吗（D63 的「几何性可见」维度）。
-    /// 判据**复用** `HorizontalLineTool.visibleGeometry`（与渲染 / 命中 / 标注同一个实现，D40），
+    /// 判据**复用** `DrawingToolRegistry.tools[drawing.toolType]?.isVisible`（`isDrawingVisible`，与渲染 / 命中同一个实现，D40），
     /// 视口取 `session.viewportMapper(for: selectedPanel)` —— 即那个面板**真实渲染用过**的视口。
-    /// 任何一环缺失（无选中 / 无视口 / 线已不在 `drawings`）一律 **false（fail-closed）**：
+    /// 任何一环缺失（无选中 / 无视口 / 线已不在 `drawings` / 未注册）一律 **false（fail-closed）**：
     /// 判不了就不许动，绝不乐观放行。
+    private static func isDrawingVisible(_ drawing: DrawingObject, mapper: CoordinateMapper) -> Bool {
+        guard let tool = DrawingToolRegistry.tools[drawing.toolType] else { return false }
+        return tool.isVisible(drawing: drawing, mapper: mapper)
+    }
+
     /// 当前选中的那条线（不存在 / 不唯一 / **不在渲染可见集合里** → nil，D66：绝不"取第一条碰到的"）。
     ///
     /// ⚠️ **必须从 `RenderStateBuilder.visibleDrawings` 里取，不能从 `engine.drawings` 里取**
@@ -47,7 +52,7 @@ enum DrawingEditRouter {
         guard let panel = session.selectedPanel,
               let mapper = session.viewportMapper(for: panel),
               let drawing = uniqueSelected(engine: engine) else { return false }
-        return HorizontalLineTool.visibleGeometry(for: drawing, mapper: mapper) != nil
+        return isDrawingVisible(drawing, mapper: mapper)
     }
 
     /// D135d：拖动进行中，选中对象的**所有**写入面一律拒，且控件**真的变灰**。
@@ -181,15 +186,33 @@ enum DrawingEditRouter {
     /// 常驻面板此刻该显示的样式：有选中 → 那条线的当前样式；无选中 → 「下一条线的默认」。
     /// **是每次求值现算的派生值，不是拷贝进某个 @State 的副本**（D49：常驻面板长期存活，
     /// 任何第二份样式状态都会与 `engine.drawings` 里的真值漂移）。
+    /// D148：当前样式面板作用域对应的工具类型。
+    /// 选择态 + 有唯一选中 → 取该选中线自身的 `toolType`；否则取会话激活工具（默认 `.horizontal`）。
+    static func panelToolType(engine: TrainingEngine) -> DrawingToolType {
+        let session = engine.drawingSession
+        if session.mode == .select, let selected = uniqueSelected(engine: engine) {
+            return selected.toolType
+        }
+        return session.activeDrawingTool ?? .horizontal
+    }
+
+    /// D151：类型行工具点击分发单点（点亮工具再点退入 `.select`，切工具进 `.draw` 丢 pending 并保撤销栈）。
+    static func selectOrToggleTool(_ tool: DrawingToolType, engine: TrainingEngine) {
+        guard DrawingToolType.implemented.contains(tool) else { return }
+        let session = engine.drawingSession
+        if session.mode == .draw && session.activeDrawingTool == tool {
+            session.setMode(.select)
+        } else {
+            session.activate(tool: tool)
+        }
+    }
+
     static func panelStyle(engine: TrainingEngine) -> DrawingDefaultStyle {
-        // D86（自动选中 spec §6.1 第一张表）：分流判据是 `session.mode`，不再是「有没有选中」。
-        // 画线态恒显示**本局默认**（=「接下来要画的样式」）。这条规则的自洽性来源是 D38：
-        // 画线态下点图表是落锚、**不做 hitTest** → 画线态下被选中的必然是刚画的那一条；
-        // 提交那一刻两者相等（`commitPending` 就是用 `defaultStyle` 造的线），只在「那条线改不动、
-        // 默认继续改」之后才分叉 —— 而画线态的语义本来就是「我下一笔要画成什么样」。
-        // 这是对 D49 的**有意修订**（§6.5 #3），不是回归。
+        // D86 / D149（Q18）：画线态或无选中时显示默认样式按当前工具投影后的结果，绝不改写 canonical defaultStyle。
         guard engine.drawingSession.mode == .select,
-              let d = uniqueSelected(engine: engine) else { return engine.drawingSession.defaultStyle }
+              let d = uniqueSelected(engine: engine) else {
+            return engine.drawingSession.defaultStyle.sanitized(for: panelToolType(engine: engine))
+        }
         return styleFields(of: d)
     }
 
@@ -246,7 +269,7 @@ enum DrawingEditRouter {
             // 候选对象**必须**用 `withStyle` 造（语义单点 D59），不许自己拼一个 DrawingObject。
             guard let candidate = old.withStyle(style),
                   let mapper = engine.drawingSession.viewportMapper(for: panel),
-                  HorizontalLineTool.visibleGeometry(for: candidate, mapper: mapper) != nil
+                  isDrawingVisible(candidate, mapper: mapper)
             else { return false }
         }
         return engine.updateDrawingStyle(id: id, style: style)                         // ③
@@ -379,7 +402,7 @@ enum DrawingEditRouter {
         //       （spec §5.1 约束 2）：改动前那道门用的就是本次 tap 现算的 mapper；换成 session 里
         //       发布的那一份会在「本面板无 candles」时变成 fail-closed —— 那是对**既有落库门**的
         //       行为改动，不属本片范围。**不得顺手"改进"**。
-        guard HorizontalLineTool.visibleGeometry(for: committed, mapper: mapper) != nil else {
+        guard isDrawingVisible(committed, mapper: mapper) else {
             session.clearSelection()                       // 变异 M14 守这一句（= codex spec-R1 那条 high）
             return
         }

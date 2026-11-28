@@ -70,8 +70,11 @@ struct DrawingSessionSourceGuardTests {
         let tail = String(code[s.upperBound...])
         let e = try #require(tail.range(of: "engine.routeDrawingCommit("), "找不到 routeDrawingCommit")
         let between = String(tail[..<e.lowerBound])
-        #expect(between.contains("HorizontalLineTool.visibleGeometry("))
-        #expect(between.contains("!= nil"))
+        #expect(between.contains("isDrawingVisible("))
+        #expect(!code.contains("HorizontalLineTool.visibleGeometry("),
+                "DrawingEditRouter 不得再直接调用 HorizontalLineTool.visibleGeometry（Q16）")
+        #expect(code.contains("DrawingToolRegistry.tools["),
+                "isDrawingVisible 必须通过 DrawingToolRegistry.tools 分发（G3）")
     }
 
     @Test("#4b：TrainingView 的 activePanel observer **不再**取消画线；toggleDrawingExclusive 已退役")

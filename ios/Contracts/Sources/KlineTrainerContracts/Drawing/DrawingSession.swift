@@ -305,13 +305,14 @@ public final class DrawingSession {
         // D31（1a-iv）：全锚必须同 period。`DrawingObject.init` 只取 `anchors.first.period`（D29 周期绑定），
         // 混 period 的锚集合存下去 = 后续所有锚的 candleIndex 被按错误周期解释的坏数据。
         // 拒交 + **只丢 pending**（保 activeDrawingTool / drawingModeActive，绝不整场取消）。
-        // 本期水平线单锚、落锚即提交，实际触发不到；钩子供 P1c 的多锚工具复用（spec §5.1 #2）。
+        // 多锚工具（`.trend`）在切周期等异常交互下可触达混周期拒交与只丢 pending 保护（D31）。
         guard let anchorPeriod = pendingAnchors.first?.period,
               pendingAnchors.allSatisfy({ $0.period == anchorPeriod }) else {
             discardPendingAnchors()
             return nil
         }
-        let s = defaultStyle
+        // D149（Q18）：仅在落线消费点按当前工具投影，绝不改写 canonical `defaultStyle`。
+        let s = defaultStyle.sanitized(for: tool)
         // D59（切片2）：样式语义闸**单点** —— 派生①②/归一化/可用性全部由 withStyle 承担，
         // 本函数不再自己派生任何字段（否则就有第二份语义，面板归一化一改就漂）。
         // 基对象只带「与样式无关」的部分：锚 / 工具 / 面板位 / period（由 init 从 anchors 取，D29）。

@@ -956,10 +956,10 @@ struct TrainingEngineDrawingSessionTests {
         // 唯一的那处若不验几何，几何完整性同样失守。
         let router = contractsDirForGuards
             .appendingPathComponent("Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift").path
-        #expect(try squeezedContains(router, "HorizontalLineTool.visibleGeometry("),
-                "路由里没有几何判据 —— D58/D65 的门不存在")
+        #expect(try squeezedContains(router, "isDrawingVisible("),
+                "路由里没有通用几何判据 isDrawingVisible —— D58/D65 的门不存在")
         let code = try squeezedSource(router)
-        let geoIdx = try #require(code.range(of: squeeze("HorizontalLineTool.visibleGeometry("))).lowerBound
+        let geoIdx = try #require(code.range(of: squeeze("isDrawingVisible("))).lowerBound
         let callIdx = try #require(code.range(of: squeeze("engine.updateDrawingStyle("))).lowerBound
         #expect(geoIdx < callIdx, "几何判据必须排在 updateDrawingStyle 调用之前")
         // **更强的一层（codex plan-R5-F1）**：连**方法引用**（`let f = engine.updateDrawingStyle`）都要挡——
@@ -1006,7 +1006,7 @@ struct TrainingEngineDrawingSessionTests {
         let router = contractsDirForGuards
             .appendingPathComponent("Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift").path
         let code = try squeezedSource(router)
-        let geoIdx = try #require(code.range(of: squeeze("HorizontalLineTool.visibleGeometry("))).lowerBound
+        let geoIdx = try #require(code.range(of: squeeze("isDrawingVisible("))).lowerBound
         let callIdx = try #require(code.range(of: squeeze("engine.setDrawingLocked("))).lowerBound
         #expect(geoIdx < callIdx, "几何判据必须排在 setDrawingLocked 调用之前")
 
