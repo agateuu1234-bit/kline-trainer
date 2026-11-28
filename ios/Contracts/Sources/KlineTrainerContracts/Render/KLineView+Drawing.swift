@@ -79,6 +79,37 @@ extension KLineView {
         DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme,
                                  clipTo: mapper.viewport.mainChartFrame)
     }
+
+    /// P1c-4（D147 / D106）：正在落点中的 pending 锚与连线预览。
+    func drawPendingDrawing(ctx: CGContext,
+                            mapper: CoordinateMapper,
+                            pendingAnchors: [DrawingAnchor],
+                            scheme: AppColorScheme,
+                            colorToken: DrawingColorToken,
+                            thickness: Int,
+                            lineStyle: LineStyle) {
+        let elements = DrawingPendingGeometry.elements(anchors: pendingAnchors, mapper: mapper)
+        if !elements.segments.isEmpty {
+            let rgba = DrawingColorResolver.resolve(colorToken, scheme: scheme)
+            ctx.saveGState()
+            ctx.clip(to: mapper.viewport.mainChartFrame)
+            ctx.setStrokeColor(red: CGFloat(rgba.red),
+                               green: CGFloat(rgba.green),
+                               blue: CGFloat(rgba.blue),
+                               alpha: CGFloat(rgba.alpha))
+            ctx.setLineWidth(HorizontalLineTool.lineWidth(forThickness: thickness))
+            let dash = HorizontalLineTool.dashPattern(for: lineStyle)
+            ctx.setLineDash(phase: 0, lengths: dash)
+            for seg in elements.segments {
+                ctx.move(to: seg.start)
+                ctx.addLine(to: seg.end)
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        }
+        DrawingNodeRenderer.draw(ctx: ctx, marks: elements.marks, scheme: scheme,
+                                 clipTo: mapper.viewport.mainChartFrame)
+    }
 }
 
 #endif

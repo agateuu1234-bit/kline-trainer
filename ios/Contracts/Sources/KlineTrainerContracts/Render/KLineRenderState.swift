@@ -26,6 +26,9 @@ public struct KLineRenderState: Equatable, Sendable {
     /// `RenderStateBuilder.make` **只在渲染 `selectedPanel` 那个面板时**才带值，其余面板恒 nil
     /// （选中是 `(panel, id)` 二元组；只按 id 判会让切周期迁走的线在用户没选的面板里继续高亮）。
     public let selectedDrawingID: DrawingID?
+    /// D147（P1c-4）：本面板此刻可见且正在绘制中的 pending 锚与按当前工具投影后的暂态预览样式。
+    public let pendingAnchors: [DrawingAnchor]
+    public let pendingStyle: DrawingDefaultStyle
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -37,7 +40,9 @@ public struct KLineRenderState: Equatable, Sendable {
                 drawings: [DrawingObject],
                 crosshairPoint: CGPoint?,
                 previousCloseBeforeVisible: Double? = nil,
-                selectedDrawingID: DrawingID? = nil) {
+                selectedDrawingID: DrawingID? = nil,
+                pendingAnchors: [DrawingAnchor] = [],
+                pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle()) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -49,6 +54,8 @@ public struct KLineRenderState: Equatable, Sendable {
         self.crosshairPoint = crosshairPoint
         self.previousCloseBeforeVisible = previousCloseBeforeVisible
         self.selectedDrawingID = selectedDrawingID
+        self.pendingAnchors = pendingAnchors
+        self.pendingStyle = pendingStyle
     }
 
     public static let empty: KLineRenderState = .init(

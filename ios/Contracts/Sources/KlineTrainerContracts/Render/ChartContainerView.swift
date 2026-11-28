@@ -201,6 +201,11 @@ public struct ChartContainerView: UIViewRepresentable {
             // 把读取留在 make 里就等于首帧不订阅（`:176-185` 记录的那次真机冻结回归就是这么来的）。
             _ = engine.drawingSession.selectedPanel
             _ = engine.drawingSession.selectedDrawingID
+            _ = engine.drawingSession.pendingAnchors
+            _ = engine.drawingSession.pendingAnchorPanel
+            _ = engine.drawingSession.defaultStyle
+            _ = engine.drawingSession.activeDrawingTool
+            _ = engine.drawingSession.mode
             // codex R2-F1：瞬态零尺寸 layout（导航/分屏/旋转过渡）不得改 engine 状态。recordRenderBounds(.zero)
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
@@ -365,7 +370,10 @@ public struct ChartContainerView: UIViewRepresentable {
                 // D83 分支 3 的边界（spec §3.4）：`shouldCommit` 是「还没发起提交」与「已尝试提交」的
                 // 天然分水岭。它之前返回 = 连锚都没成形 → **不动选中**（一次误触不该夺走选中，
                 // 而画线态无法重新选中：D38 画线态恒不做命中判定）。
-                guard inputController.shouldCommit(current: session.pendingAnchors, tool: tool) else { return }
+                guard inputController.shouldCommit(current: session.pendingAnchors, tool: tool) else {
+                    rebuildRenderState(bounds: view.bounds)
+                    return
+                }
                 // D85：整段「尝试提交」收口进路由 —— 四道 guard 变一次调用，UIKit-gated 文件里的判据
                 // **净减少两条**；分支 2 的六条出口从此在同一个函数体内，host `swift test` 就能验。
                 // ⚠️ **不得**在这里另写 clearSelection（spec §3.4 明令）：判据散进三处、其中两处

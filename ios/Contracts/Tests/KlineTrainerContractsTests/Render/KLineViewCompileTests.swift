@@ -36,12 +36,13 @@ struct KLineViewCompileTests {
         #expect(view.renderState.crosshairPoint == CGPoint(x: 10, y: 20))
     }
 
-    @Test("L8c 契约: 生产渲染注册表里确实没有 .trend（L8 的另一半，必须在 Catalyst 上跑）")
+    @Test("D145 / §4 #8: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 .horizontal 与 .trend，无未实现工具）")
     @MainActor
-    func productionRegistryHasNoTrend() {
-        #expect(KLineView.drawingTools[.trend] == nil,
-                "生产注册表里出现了 .trend 渲染器 —— L8 的前提失效，契约理由需重写")
+    func productionRegistryMatchesToolRegistry() {
         #expect(KLineView.drawingTools[.horizontal] != nil, "正向档：水平线必须在注册表里")
+        #expect(KLineView.drawingTools[.trend] != nil, "正向档：P1c-4 起趋势线必须在注册表里")
+        #expect(KLineView.drawingTools[.channel] == nil, "反向档：未实现工具 .channel 不在注册表里")
+        #expect(Set(KLineView.drawingTools.keys) == Set(DrawingToolRegistry.tools.keys))
     }
 }
 #endif
