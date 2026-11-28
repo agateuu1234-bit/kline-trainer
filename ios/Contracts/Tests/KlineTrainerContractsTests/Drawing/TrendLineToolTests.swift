@@ -101,8 +101,10 @@ struct TrendLineToolTests {
             frame: frame
         ) == nil)
 
-        // 两点完全重合（dx == 0 && dy == 0）
-        #expect(TrendLineTool.clipSegmentPoints(p1: p1, p2: p1, subType: .straight, frame: frame) == nil)
+        // 两点完全重合（dx == 0 && dy == 0）对三种线型（含 .segment）一律返回 nil
+        for sub in LineSubType.allCases {
+            #expect(TrendLineTool.clipSegmentPoints(p1: p1, p2: p1, subType: sub, frame: frame) == nil)
+        }
 
         // 空视口 & 非有限坐标
         #expect(TrendLineTool.clipSegmentPoints(p1: p1, p2: p2, subType: .straight, frame: .zero) == nil)
@@ -156,10 +158,12 @@ struct TrendLineToolTests {
 
         // 退化：< 2 锚、重合两锚、subtractingReportingOverflow、空 frame
         #expect(TrendLineTool.visibleSegment(for: makeTrend(anchors: [a0], subType: .straight), mapper: m) == nil)
-        let coincident = makeTrend(anchors: [a0, a0], subType: .straight)
-        #expect(TrendLineTool.visibleSegment(for: coincident, mapper: m) == nil)
-        #expect(tool.isVisible(drawing: coincident, mapper: m) == false)
-        #expect(tool.hitTest(point: p1, mapper: m, drawing: coincident) == false)
+        for sub in LineSubType.allCases {
+            let coincident = makeTrend(anchors: [a0, a0], subType: sub)
+            #expect(TrendLineTool.visibleSegment(for: coincident, mapper: m) == nil)
+            #expect(tool.isVisible(drawing: coincident, mapper: m) == false)
+            #expect(tool.hitTest(point: p1, mapper: m, drawing: coincident) == false)
+        }
 
         let overflowMapper = Self.mapper(startIndex: -1)
         let overflowObj = makeTrend(anchors: [
