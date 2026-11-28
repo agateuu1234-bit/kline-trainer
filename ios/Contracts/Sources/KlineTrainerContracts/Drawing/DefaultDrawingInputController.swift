@@ -1,7 +1,7 @@
 // ios/Contracts/Sources/KlineTrainerContracts/Drawing/DefaultDrawingInputController.swift
 // Spec: docs/superpowers/specs/2026-06-13-wave3-pr4-drawing-mvp-design.md §一.2 + §四
 // Wave 3 顺位 4：具体 DrawingInputController。tapToAnchor 经 CoordinateMapper 逆映射；
-// shouldCommit 经显式 enum→最小锚数映射（requiredAnchors 在 DrawingTool 实例非 enum，评审 R2-L）。
+// shouldCommit 直接查询 DrawingToolRegistry.tools[tool]?.requiredAnchors 单一真相（Q12）。
 //
 // 跨平台：CoreGraphics + 跨平台值类型；无 UIKit。protocol 是 @MainActor → 本类 @MainActor final class。
 
@@ -35,19 +35,11 @@ public final class DefaultDrawingInputController: DrawingInputController {
                       price: mapper.yToPrice(point.y))
     }
 
-    /// MVP 显式映射 enum→最小锚数（requiredAnchors 是 tool 实例属性、非 enum 可达）。
-    /// **单一真相派生（codex whole-branch R2-high）**：非 `.implemented` 的工具恒 `Int.max`
-    /// （永不提交）——不得在此处另写一份工具清单，否则会和 `TrainingEngine.beginDrawingSession`
-    /// 的入口守卫各自维护、必然漂移。真实最小锚数待各工具专属 task 定义（1a-iii/1a-iv）。
-    private func minAnchors(for tool: DrawingToolType) -> Int {
-        guard DrawingToolType.implemented.contains(tool) else { return Int.max }
-        switch tool {
-        case .horizontal: return 1
-        default: return Int.max   // 结构上不可达（implemented 目前只含 .horizontal），留作未来扩容占位
-        }
-    }
-
+    /// Q12（P1c-4）：最小锚数唯一真相在 `DrawingToolRegistry.tools[tool]?.requiredAnchors.lowerBound`
+    /// （结合 `DrawingToolType.implemented` 门槛）；未实现工具一律返回 `false`。
     public func shouldCommit(current: [DrawingAnchor], tool: DrawingToolType) -> Bool {
-        current.count >= minAnchors(for: tool)
+        guard DrawingToolType.implemented.contains(tool),
+              let impl = DrawingToolRegistry.tools[tool] else { return false }
+        return current.count >= impl.requiredAnchors.lowerBound
     }
 }

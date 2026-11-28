@@ -224,4 +224,20 @@ struct DrawingNodeDragClampTests {
             maxAnchors: tool.requiredAnchors.upperBound)
         #expect(hit == 0, "夹取后节点抓不住了（变成 proxy）")
     }
+
+    @Test("T-Drag 重合守卫：趋势线把锚点 0 拖到锚点 1 同屏坐标 → producesRealNode == false（不产出零长度线）")
+    func trendDragCoincidentAnchorFailsClosedInProducesRealNode() {
+        let m = DrawingNodeDragDeltaTests.mapper()
+        let tool = TrendLineTool()
+        let a0 = DrawingAnchor(period: .m15, candleIndex: 20, price: 14)
+        let a1 = DrawingAnchor(period: .m15, candleIndex: 40, price: 18)
+        let trend = DrawingObject(
+            toolType: .trend, anchors: [a0, a1],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m15, lineSubType: .segment
+        )
+        // 正向对照：不同位置产真节点
+        #expect(DrawingNodeDrag.producesRealNode(anchor: a0, in: trend, anchorIndex: 0, mapper: m, tool: tool) == true)
+        // 把 anchor 0 放到与 anchor 1 完全相同坐标 → visibleSegment == nil → fail-closed false
+        #expect(DrawingNodeDrag.producesRealNode(anchor: a1, in: trend, anchorIndex: 0, mapper: m, tool: tool) == false)
+    }
 }
