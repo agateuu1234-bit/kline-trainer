@@ -311,8 +311,9 @@ public final class DrawingSession {
             discardPendingAnchors()
             return nil
         }
-        // D149（Q18）：仅在落线消费点按当前工具投影，绝不改写 canonical `defaultStyle`。
-        let s = defaultStyle.sanitized(for: tool)
+        // D149（Q18）：仅在落线消费点按当前工具投影（不夹取 thickness，保留 withStyle 的 D59 值域闸），
+        // 绝不改写 canonical `defaultStyle`。
+        let s = defaultStyle.projected(for: tool)
         // D59（切片2）：样式语义闸**单点** —— 派生①②/归一化/可用性全部由 withStyle 承担，
         // 本函数不再自己派生任何字段（否则就有第二份语义，面板归一化一改就漂）。
         // 基对象只带「与样式无关」的部分：锚 / 工具 / 面板位 / period（由 init 从 anchors 取，D29）。

@@ -54,17 +54,23 @@ public extension DrawingDefaultStyle {
         return out
     }
 
-    /// 把默认样式按具体 `toolType` 投影成该工具下一定合法的值：
-    ///   - `thickness`   → 复用 `sanitized()`（`thicknessRange` 唯一字面源）
-    ///   - `lineSubType` → `DrawingStyleAvailability.isRenderableSubType(_:toolType:)`
-    ///   - `labelMode`   → `DrawingStyleAvailability.normalizedLabelMode(current:lineSubType:toolType:)`
-    func sanitized(for toolType: DrawingToolType) -> DrawingDefaultStyle {
-        var out = sanitized()
+    /// 仅按 `toolType` 投影跨工具字段（`lineSubType` 与 `labelMode`），**不夹取 `thickness`**。
+    /// 专供 `DrawingSession.commitPending` 在进 `base.withStyle(s)` 之前使用：
+    /// 既兑现 D149/Q18 跨工具 `.segment → .straight` 投影，又完整保留 `withStyle` 对越域 `thickness` 的 D59 值域闸（codex plan-R4-F1）。
+    func projected(for toolType: DrawingToolType) -> DrawingDefaultStyle {
+        var out = self
         if !DrawingStyleAvailability.isRenderableSubType(out.lineSubType, toolType: toolType) {
             out.lineSubType = .straight
         }
         out.labelMode = DrawingStyleAvailability.normalizedLabelMode(
             current: out.labelMode, lineSubType: out.lineSubType, toolType: toolType)
         return out
+    }
+
+    /// 把默认样式按具体 `toolType` 投影成该工具下一定合法的值：
+    ///   - `thickness`   → 复用 `sanitized()`（`thicknessRange` 唯一字面源）
+    ///   - `lineSubType` 与 `labelMode` → 复用 `projected(for:)`
+    func sanitized(for toolType: DrawingToolType) -> DrawingDefaultStyle {
+        sanitized().projected(for: toolType)
     }
 }
