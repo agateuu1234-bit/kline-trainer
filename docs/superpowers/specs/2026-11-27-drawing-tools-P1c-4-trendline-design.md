@@ -298,7 +298,7 @@
 | # | 文件与位置（`Tests/KlineTrainerContractsTests/` 起） | 现断言内容 | 本片翻新后的断言 |
 |---|---|---|---|
 | 1 | `Drawing/DrawingToolTypeCaseIterableTests.swift:29` | `DrawingToolType.implemented == [.horizontal]` | 更新为 `[.horizontal, .trend]` |
-| 2 | `Drawing/DrawingUndoStackTests.swift:223` | `DrawingToolType.implemented == [.horizontal]`（早退前提） | 早退测试的未实现工具改用 `.channel`，前提同步为 `!DrawingToolType.implemented.contains(.channel)`，并保持两处早退语义不变 |
+| 2 | `Drawing/DrawingUndoStackTests.swift:218-225` | `:223` 断言 `DrawingToolType.implemented == [.horizontal]`；`:220-222` 注释点名 `.trend` 且误称 `DrawingToolType` 非 `CaseIterable` | 早退测试的未实现工具改用 `.channel`，前提同步为 `!DrawingToolType.implemented.contains(.channel)`，同步更新 `:220-222` 注释（去掉 `.trend` 与非 `CaseIterable` 误述）并保持两处早退语义不变 |
 | 3 | `Drawing/DrawingToolStyleMatrixTests.swift:29, 42-102` | `toolsWithStyleMatrix == [.horizontal]`；其余 12 个工具（含 `.trend`）全归入「表外」 | `toolsWithStyleMatrix == [.horizontal, .trend]`；非表内工具为剩余 11 个（验证「表外数量 == 11」防空转）；单独对 `.trend` 逐格断言：`renderableLineSubType` 全 `true`、`uiLineSubTypeEnabled` 全 `true`、`normalizedLabelMode` 12 格全回落 `.hidden`、`isEditableToolType(.trend) == true` |
 | 4 | `Drawing/DrawingToolStyleMatrixGuardTests.swift:28, 80-98` | `T2`：`styleRules[` 恰好 2 处；`T1f`：`func minAnchors(` 恰好在 `DefaultDrawingInputController` | `T2`：因 `uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode` 也查 `styleRules[`，更新为确切查表计数 **5**（且全部在 `DrawingStyleAvailability.swift`）；`T1f`：翻转为 **Q12 单一真相守卫**：源码中 `minAnchors(` 出现 **0** 处，`DefaultDrawingInputController.swift` 必调 `DrawingToolRegistry.tools[` 且仍不含 `styleRules` |
 | 5 | `Drawing/DrawingObjectStyleEditTests.swift:56-135` | 把 `.trend` 当作「未实现工具」证明 `isEditableToolType(.trend) == false`，以及在 `withStylePreservesNonHorizontalLabelMode` / `labelModeNormalizationIsToolAware` 中用 `.trend` 测未注册工具 | 改用未实现工具 `.channel` / `.rect` 等测未实现拒编辑与未注册归一化；同时证明 `.horizontal` 与 `.trend` 均为 `isEditableToolType == true`、`normalizedLabelMode(.trend, ...)` 归 `.hidden` 且 `implemented == toolsWithStyleMatrix` 依然相等 |
@@ -320,7 +320,7 @@
 | 21 | `Drawing/UpdateDrawingAnchorTests.swift:177-192` | `unsupportedToolTypeRejectsAnchorEdit` 以 `.trend` 测 `updateDrawingAnchor` 拒绝未实现工具 | 改用未实现工具 `.channel` 保持拒编辑契约；`.trend` 锚点编辑由 Q24-1 / T-Drag 覆盖 |
 
 > **同步更新的承载性注释（避免代码行为与注释矛盾）**：
-> `DrawingStyleAvailability.swift:1-3, 52, 84-86`（补齐 `.trend`，未注册示例改 `.channel`）、`DrawingObjectStyleEdit.swift:35-36`（未注册示例改 `.channel`，说明 `.trend` 按矩阵归 `.hidden`）、`DrawingSession.swift:308`（多锚 `.trend` 下混周期拒绝真实可达）、`KLineView.swift:63-66`（说明只读转发 `DrawingToolRegistry.tools`）、`DrawingTypeOverlay.swift:1-8, 26`（说明显示已实现双工具 `[.horizontal, .trend]`）。
+> `DrawingStyleAvailability.swift:1-3, 43, 52, 84-86`（补齐 `.trend`，未注册示例改 `.channel`）、`DrawingObjectStyleEdit.swift:35-36`（未注册示例改 `.channel`，说明 `.trend` 按矩阵归 `.hidden`）、`DrawingDefaultStyleColumn.swift:39-43`（移除过时的「P1c 必须回来重判 `.horizontal`」警告，改为工具中立解码 + 使用点投影说明）、`DrawingSession.swift:308`（多锚 `.trend` 下混周期拒绝真实可达）、`KLineView.swift:63-66`（说明只读转发 `DrawingToolRegistry.tools`）、`DrawingTypeOverlay.swift:1-8, 26`（说明显示已实现双工具 `[.horizontal, .trend]`）。
 
 ---
 

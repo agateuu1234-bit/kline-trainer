@@ -46,8 +46,9 @@
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/TrendLineToolTests.swift`
 - Create: `ios/Contracts/Tests/KlineTrainerPersistenceTests/TrendLinePersistenceRoundtripTests.swift`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolTypeCaseIterableTests.swift:29`
-- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingUndoStackTests.swift:223`
+- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingUndoStackTests.swift:218-225`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolStyleMatrixTests.swift:29, 42-102`
+- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolStyleMatrixGuardTests.swift:28`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingObjectStyleEditTests.swift:56-135`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingDefaultStyleSanitizeTests.swift:40-53`
 - Modify: `ios/Contracts/Tests/KlineTrainerPersistenceTests/PendingDefaultStyleColumnTests.swift:168-174`
@@ -68,7 +69,7 @@
   - `DrawingStyleAvailability.uiLabelModeEnabled(_ mode: LabelMode, lineSubType: LineSubType, toolType: DrawingToolType) -> Bool`
   - `DrawingStyleAvailability.hasAnyEnabledLabelMode(for toolType: DrawingToolType) -> Bool`
 
-- [ ] **Step 1: 编写失败测试覆盖 `TrendLineTool`（N7 / `clipSegmentPoints` / Review Focus #1）、`DrawingDefaultStyle.sanitized()`（Q17-1）、UI/有效性分叉（Q14-1）、三路径持久化（N10）与 §4 #1/#2/#3/#5/#14/#16/#17/#18/#19/#20/#21**
+- [ ] **Step 1: 编写失败测试覆盖 `TrendLineTool`（N7 / `clipSegmentPoints` / Review Focus #1）、`DrawingDefaultStyle.sanitized()`（Q17-1）、UI/有效性分叉（Q14-1）、三路径持久化（N10）与 §4 #1/#2/#3/#4(T2)/#5/#14/#16/#17/#18/#19/#20/#21**
 
 在 `TrendLineToolTests.swift` 新增测试覆盖：
 - `clipSegmentPoints` 与 `N7`: `.segment` / `.ray` / `.straight` 三档裁剪端点，含：
@@ -81,7 +82,8 @@
 - 2 锚 `.trend`（`.segment`）分别经 `finalize`（`drawings` 表）、`pending`（`pending_training` & `pending_replay` JSON blob）、`review`（`appendReviewDrawing` + `review_archive`）存 → 读，深度逐一断言 `anchors.count == 2` 及每锚的 `period` / `candleIndex` / `price`。
 在既有测试更新 §4 #1/#2/#3/#5/#14/#16：
 - `DrawingToolTypeCaseIterableTests.swift:29`: `[.horizontal, .trend]`；
-- `DrawingUndoStackTests.swift:223`: 未实现工具改用 `.channel`；
+- `DrawingUndoStackTests.swift:218-225`: 未实现工具改用 `.channel`，同步更新 `:220-222` 注释（去掉 `.trend` 与「非 `CaseIterable`」过时误述，参见 `Models.swift:37`）；
+- `DrawingToolStyleMatrixGuardTests.swift:28`（§4 #4 T2）：因 `uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode` 新增 3 处查表，将 `styleRules[` 断言计数从 **2** 更新为 **5**（且全部在 `DrawingStyleAvailability.swift`）；
 - `DrawingToolStyleMatrixTests.swift`: `toolsWithStyleMatrix == [.horizontal, .trend]`、表外 11 个、`.trend` 三格 `uiLineSubTypeEnabled == true` / `renderableLineSubType == true` / 12 格 `normalizedLabelMode == .hidden` / `isEditableToolType(.trend) == true`（Q14-1）；
 - `DrawingObjectStyleEditTests.swift:56-135`: 未实现工具改用 `.channel`/`.rect`、证明 `.trend` 可编辑且 `normalizedLabelMode(.trend, ...) == .hidden`；
 - `DrawingDefaultStyleSanitizeTests.swift:40-53`: 未注册工具改用 `.channel`，另测 `.trend` 保留 `.segment` 并归一化 `.left -> .hidden`，测无参 `sanitized()` 保留 `.segment` 与 `.right` 并 clamp `thickness` 到 `1...5`；
@@ -90,20 +92,20 @@
 
 - [ ] **Step 2: 运行定向 `swift test` 验证上述测试失败（红灯）**
 
-Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|TrendLinePersistenceRoundtripTests|DrawingToolTypeCaseIterableTests|DrawingToolStyleMatrixTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests|TrainingEngineDrawingSessionTests|DrawingEditDurabilityGateTests|DrawingEditRouterTests|NodeDragPreconditionsTests|UpdateDrawingAnchorTests"`
+Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|TrendLinePersistenceRoundtripTests|DrawingToolTypeCaseIterableTests|DrawingToolStyleMatrixTests|DrawingToolStyleMatrixGuardTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests|TrainingEngineDrawingSessionTests|DrawingEditDurabilityGateTests|DrawingEditRouterTests|NodeDragPreconditionsTests|UpdateDrawingAnchorTests"`
 Expected: FAIL（`TrendLineTool` / `DrawingToolRegistry` / `uiLineSubTypeEnabled` / `sanitized()` 尚未实现，且 §4 旧断言已变更）。
 
 - [ ] **Step 3: 实现 `TrendLineTool`、`DrawingToolRegistry`、`DrawingToolType.implemented`、`DrawingDefaultStyle.sanitized()`、`DrawingDefaultStyleColumn.decode` 与 `DrawingStyleAvailability` 扩展**
 
 1. `Models.swift:50`: `public static let implemented: Set<DrawingToolType> = [.horizontal, .trend]`。
 2. `DrawingEnums.swift:43-67`: 添加 `public func sanitized() -> DrawingDefaultStyle`（仅对 `thickness` clamp 到 `Self.thicknessRange`，绝不再写 `1...5`）；`sanitized(for toolType:)` 先调 `var out = sanitized()` 再检查 `isRenderableSubType` 与 `normalizedLabelMode`。
-3. `DrawingDefaultStyleColumn.swift:31, 44`: 将两处 `.sanitized(for: .horizontal)` 改为 `.sanitized()`（保留 `sanitized(` 标识符以过 `g5c` 守卫）。
+3. `DrawingDefaultStyleColumn.swift:31, 39-44`: 将 `:31`、`:44` 两处 `.sanitized(for: .horizontal)` 改为 `.sanitized()`（保留 `sanitized(` 标识符以过 `g5c` 守卫），并更新 `:39-43` 警告注释（去掉过时的「P1c 必须回来重判 `.horizontal`」，改为工具中立解码 + 使用点投影说明）。
 4. `DrawingStyleAvailability.swift`:
    - `ToolStyleRules` 增加 `let uiLineSubTypeEnabled: @Sendable (LineSubType) -> Bool`；
    - `styleRules` 增加 `.trend: ToolStyleRules(renderableLineSubType: { _ in true }, uiLineSubTypeEnabled: { _ in true }, labelModeEnabled: { _, _ in false })`；
    - `.horizontal` 设 `uiLineSubTypeEnabled: horizontalLineSubTypeEnabled`；
    - 新增 `uiLineSubTypeEnabled(_ sub:toolType:)`、`uiLabelModeEnabled(_ mode:lineSubType:toolType:)`、`hasAnyEnabledLabelMode(for toolType:)`（后者检查 `LineSubType.allCases` 下是否存在非 `.hidden` 且 `rules.labelModeEnabled(mode, sub)` 为真）；表外工具一律 fail-closed 返回 `false`。
-   - 原 `horizontalLineSubTypeEnabled`、`horizontalLabelModeEnabled` 与两参 `normalizedLabelMode` 原样保留，同步更新 `:1-3, 52, 84-86` 承载性注释（水平线 + 趋势线；未注册示例改用 `.channel`），并同步更新 `DrawingObjectStyleEdit.swift:35-36` 注释（未注册保留标注的示例改 `.channel`，说明 `.trend` 按矩阵归 `.hidden`）。
+   - 原 `horizontalLineSubTypeEnabled`、`horizontalLabelModeEnabled` 与两参 `normalizedLabelMode` 原样保留，同步更新 `:1-3, 43, 52, 84-86` 承载性注释（水平线 + 趋势线；未注册示例改用 `.channel`），并同步更新 `DrawingObjectStyleEdit.swift:35-36` 注释（未注册保留标注的示例改 `.channel`，说明 `.trend` 按矩阵归 `.hidden`）。
 5. `TrendLineTool.swift`（仅 `import CoreGraphics`）：
    - 实现 `nonisolated static func clipSegmentPoints(p1: CGPoint, p2: CGPoint, subType: LineSubType, frame: CGRect) -> (start: CGPoint, end: CGPoint)?` 执行有限性、`frame` 非空、`dx == 0 && dy == 0` 退化检查与 Liang-Barsky 四边界裁剪（`.segment: 0...1`、`.ray: 0...∞`、`.straight: -∞...∞`、裁剪后 `t0 < t1`）；
    - `visibleSegment(for drawing: DrawingObject, mapper: CoordinateMapper)` 按 spec D146 第 2 条完成 `anchors.count >= 2` 与 `subtractingReportingOverflow` 守卫并换算 `(p1, p2)` 后，委托 `clipSegmentPoints` 返回裁剪线段；
@@ -115,7 +117,7 @@ Expected: FAIL（`TrendLineTool` / `DrawingToolRegistry` / `uiLineSubTypeEnabled
 
 - [ ] **Step 4: 运行 Task 1 全部测试验证转绿**
 
-Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|TrendLinePersistenceRoundtripTests|DrawingToolTypeCaseIterableTests|DrawingUndoStackTests|DrawingToolStyleMatrixTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests|PersistenceDecoderBoundaryGuardTests|TrainingEngineDrawingSessionTests|DrawingEditDurabilityGateTests|DrawingEditRouterTests|NodeDragPreconditionsTests|UpdateDrawingAnchorTests"`
+Run（sandbox）: `swift test --package-path ios/Contracts --filter "TrendLineToolTests|TrendLinePersistenceRoundtripTests|DrawingToolTypeCaseIterableTests|DrawingUndoStackTests|DrawingToolStyleMatrixTests|DrawingToolStyleMatrixGuardTests|DrawingObjectStyleEditTests|DrawingDefaultStyleSanitizeTests|PendingDefaultStyleColumnTests|PersistenceDecoderBoundaryGuardTests|TrainingEngineDrawingSessionTests|DrawingEditDurabilityGateTests|DrawingEditRouterTests|NodeDragPreconditionsTests|UpdateDrawingAnchorTests"`
 Expected: PASS（0 failures，编译器零 `error:`；说明：`DrawingNodeGeometryTests` 的 `implemented == toolsWithNodes` 于紧随的 Task 2 同步更新，Task 2/3/5 后跑全量 `swift test`）。
 
 - [ ] **Step 5: 提交 Task 1**
@@ -145,7 +147,7 @@ git commit -m "feat(drawing): add TrendLineTool, DrawingToolRegistry, tool-neutr
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Drawing/DrawingNodeGeometry.swift:25`
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingPendingGeometryTests.swift`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DefaultDrawingInputControllerTests.swift`
-- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolStyleMatrixGuardTests.swift:28, 80-98`
+- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingToolStyleMatrixGuardTests.swift:80-98`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingNodeGeometryTests.swift:30, 127-135`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/DrawingNodeDragGeometryTests.swift`
 
@@ -156,11 +158,9 @@ git commit -m "feat(drawing): add TrendLineTool, DrawingToolRegistry, tool-neutr
   - `DefaultDrawingInputController.shouldCommit(current:tool:)` 读取 `DrawingToolRegistry.tools[tool]?.requiredAnchors.lowerBound`
   - `DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend]`
 
-- [ ] **Step 1: 编写失败测试（Q12 守卫、`DrawingPendingGeometry` N1/N3、Q21/Q24、T-Drag 重合守卫、§4 #4/#6）**
+- [ ] **Step 1: 编写失败测试（Q12 守卫、`DrawingPendingGeometry` N1/N3、Q21/Q24、T-Drag 重合守卫、§4 #4(T1f)/#6）**
 
-- `DrawingToolStyleMatrixGuardTests.swift`（§4 #4）：
-  - `T2` 更新为 `styleRules[` 恰好出现 5 次且全部在 `DrawingStyleAvailability.swift`；
-  - `T1f` 翻转为 **G1**：`Sources/` 全目录 `minAnchors(` == 0，且 `DefaultDrawingInputController.swift` 必调 `DrawingToolRegistry.tools[`、不得出现 `styleRules`。
+- `DrawingToolStyleMatrixGuardTests.swift:80-98`（§4 #4 `T1f` → **G1**）：`Sources/` 全目录 `minAnchors(` == 0，且 `DefaultDrawingInputController.swift` 必调 `DrawingToolRegistry.tools[`、不得出现 `styleRules`（`T2` 已随 Task 1 同步）。
 - `DefaultDrawingInputControllerTests.swift`：`.trend` 1 锚时 `shouldCommit == false`，2 锚时 `true`；未实现 `.channel` 恒 `false`。
 - `DrawingPendingGeometryTests.swift`（N1 / N3）：1 个在屏 pending 锚点 → `marks == [.real(index: 0, at: p)]` 且 `segments.isEmpty`；1 个左出屏 pending 锚点 → `marks == [.proxy(index: 0, ...)]` 且 `segments.isEmpty`；2 个 pending 锚点仅按 `.segment` 语义裁相邻段（不随 `.ray`/`.straight` 外延，D106）。
 - `DrawingNodeGeometryTests.swift`（§4 #6、Q21-1、Q24-1）：
@@ -452,7 +452,7 @@ git commit -m "chore(drawing): sync Catalyst baselines and add P1c-4 acceptance 
    - D151 / T-UI：Tasks 3, 5；
    - D152 / Q21 / Q23 / Q24 / T-Drag：Tasks 2, 3；
    - D153（零迁移）：Global Constraints + Task 1 回归；
-   - D154（§4 #1–#21）：#1/#2/#3/#5/#14/#16/#17/#18/#19/#20/#21 → Task 1，#4/#6 → Task 2，#9/#10 → Task 3，#8/#12 → Task 4，#7/#11/#13/#15 → Task 5；
+   - D154（§4 #1–#21）：#1/#2/#3/#4(T2)/#5/#14/#16/#17/#18/#19/#20/#21 → Task 1，#4(T1f)/#6 → Task 2，#9/#10 → Task 3，#8/#12 → Task 4，#7/#11/#13/#15 → Task 5；
    - D155（G1–G5 & 15 变异）& D156（三绿门 / 基线四同步 / 中文验收单）：Tasks 1–6。无遗漏。
 2. **Step 粒度扫描**：无 "TBD" / "handle edge cases" 空泛表述，也未抄录完整长函数体；关键算法、签名与精确断言值全部落位。
 3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints` / `visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.Segment` / `Elements` / `elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`KLineRenderState.pendingAnchors` / `pendingStyle`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
