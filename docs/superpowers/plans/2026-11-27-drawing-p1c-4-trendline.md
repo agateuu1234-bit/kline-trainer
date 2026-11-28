@@ -333,7 +333,7 @@ git commit -m "feat(render): wire DrawingToolRegistry and D106 pending anchor re
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingStylePanel.swift:15-42`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/TrainingView.swift:641-666, 867-972`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingStylePanelSourceGuardTests.swift:87, 262, 333`
-- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingInteractionUISourceGuardTests.swift:34-99`
+- Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingInteractionUISourceGuardTests.swift:34-99, 205-224`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingTapHitShieldTests.swift:180, 341-435`
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingLayoutInvariantTests.swift:79-88`
 
@@ -342,18 +342,19 @@ git commit -m "feat(render): wire DrawingToolRegistry and D106 pending anchor re
 - Produces:
   - `DrawingStyleParams(style:enabled:toolType:scheme:onChange:)`
   - `DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)`
-  - `DrawingStylePanel(..., onSelectTool: (DrawingToolType) -> Void, ...)`
-  - `ChartPanelsContainer(..., onSelectTool: (DrawingToolType) -> Void, ...)`
+  - `DrawingStylePanel(session:..., toolType: DrawingToolType, ..., onSelectTool: (DrawingToolType) -> Void, ...)`
+  - `ChartPanelsContainer(..., toolType: DrawingToolType, ..., onSelectTool: (DrawingToolType) -> Void, ...)`
 
 - [ ] **Step 1: 更新并编写 UI 源码守卫与容器测试（§4 #7/#11/#13/#15、G2、G4）**
 
 - `DrawingStylePanelSourceGuardTests.swift`（§4 #7 / G2 / G4）：
   - `:87` 改为检查 `uiLabelModeEnabled(` / `uiLineSubTypeEnabled(` / `hasAnyEnabledLabelMode(` / 3-arg `normalizedLabelMode(current:`，并断言 `DrawingStyleParams.swift` **禁止**出现 `horizontalLineSubTypeEnabled(`、`horizontalLabelModeEnabled(`、`isRenderableSubType(` 与 2-arg `normalizedLabelMode(`；
-  - `:262` 对齐新 `DrawingStyleParams(style: style, enabled: styleEnabled, toolType: panelToolType,`；
+  - `:262` 对齐新 `DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,`；
   - `:333` 断言 2 处 `DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,`。
-- `DrawingInteractionUISourceGuardTests.swift:34-99`（§4 #11）：
+- `DrawingInteractionUISourceGuardTests.swift:34-99, 205-224`（§4 #11）：
   - `setMode(` 与 `.activate(tool:` 收敛在 `DrawingEditRouter.selectOrToggleTool`，`TrainingView.swift` 零直调；
-  - `DrawingTypeOverlay.swift` 按 `[.horizontal, .trend]` 各绑定 `isLit`、不含 `activeDrawingTool` 标识符。
+  - `DrawingTypeOverlay.swift` 按 `[.horizontal, .trend]` 各绑定 `isLit`、不含 `activeDrawingTool` 标识符；
+  - `panelRoutesByMode`（`:219-220`）把 `TrainingView` 切片终点锚从 `onToggleMode:` 更新为 `onSelectTool:`（因 `onToggleMode:` 已随新回调签名移除）。
 - `DrawingTapHitShieldTests.swift:180, 341-435`（§4 #13）与 `DrawingLayoutInvariantTests.swift:79-88`（§4 #15）：同步 `ChartPanelsContainer` 新参数并检查 `.accessibilityLabel("趋势线")` 及双态 `accessibilityValue`。
 
 - [ ] **Step 2: 运行 host 守卫测试验证先红后改或按 TDD 顺序确认改动点**
@@ -453,4 +454,4 @@ git commit -m "chore(drawing): sync Catalyst baselines and add P1c-4 acceptance 
 2. **Step 粒度扫描**：无 "TBD" / "handle edge cases" 空泛表述，也未抄录完整长函数体；关键算法、签名与精确断言值全部落位。
 3. **跨任务签名一致性**：`DrawingToolRegistry.tools`、`TrendLineTool.clipSegmentPoints` / `visibleSegment`、`DrawingDefaultStyle.sanitized()`、`DrawingStyleAvailability.uiLineSubTypeEnabled` / `uiLabelModeEnabled` / `hasAnyEnabledLabelMode`、`DrawingPendingGeometry.Segment` / `Elements` / `elements`、`DrawingEditRouter.isDrawingVisible` / `panelToolType` / `selectOrToggleTool`、`KLineRenderState.pendingAnchors` / `pendingStyle`、`DrawingStyleParams(..., toolType:)`、`DrawingTypeOverlay(activeTool:isDrawMode:onSelectTool:onTogglePosition:)` 在相邻任务 `Consumes`/`Produces` 中逐字符对齐。
 4. **Review Focus 落地核对**：5 条风险分别在 Task 1（Liang-Barsky 退化/边界）、Tasks 1 & 3（中立解码与 `hasAnyEnabledLabelMode` 投影隔离）、Tasks 2 & 4（`.segment`-only pending 与清丢）、Tasks 1–4（Q24 原下标与 `.horizontal` 标签边界）、Tasks 3 & 5（双图标 3 态 `accessibilityValue` 与撤销栈保留）有显式测试钉死。
-5. **篇幅与行长比例**：实测 456 行 vs spec 437 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。
+5. **篇幅与行长比例**：实测 457 行 vs spec 437 行，篇幅与 spec 相当、无长函数抄录，单行均远低于 1500 字符。
