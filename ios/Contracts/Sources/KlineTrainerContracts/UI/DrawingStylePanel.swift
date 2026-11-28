@@ -18,26 +18,27 @@ struct DrawingStylePanel: View {
     let position: DrawingStylePanelPosition
     let style: DrawingDefaultStyle          // D49 派生值（调用方算）
     let styleEnabled: Bool                  // D65「改样式可用」
+    let toolType: DrawingToolType           // D148（P1c-4）：作用域工具类型
     /// codex 整支 R3：传**变更意图**（mutation 闭包），不是完整对象——纯转发，见 `DrawingStyleParams.onChange`。
     let onStyleChange: (@escaping (inout DrawingDefaultStyle) -> Void) -> Void
-    let onToggleMode: () -> Void              // 1b-i PR-4：类型行图标短按（画线态 ⇄ 选择态）
+    let onSelectTool: (DrawingToolType) -> Void   // D151：类型行工具点击分发
     let onTogglePosition: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             // 镜像只翻「类型行 ↔ 参数」两大块；参数内部 5 组顺序两态相同、不翻（user 确认）。
             if position == .top {
-                DrawingTypeOverlay(isDrawMode: session.mode == .draw,
-                                   onToggleMode: onToggleMode, onTogglePosition: onTogglePosition)
+                DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
+                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
                 Divider()
-                DrawingStyleParams(style: style, enabled: styleEnabled,
+                DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
                                    scheme: scheme, onChange: onStyleChange)
             } else {
-                DrawingStyleParams(style: style, enabled: styleEnabled,
+                DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
                                    scheme: scheme, onChange: onStyleChange)
                 Divider()
-                DrawingTypeOverlay(isDrawMode: session.mode == .draw,
-                                   onToggleMode: onToggleMode, onTogglePosition: onTogglePosition)
+                DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
+                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
             }
         }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
