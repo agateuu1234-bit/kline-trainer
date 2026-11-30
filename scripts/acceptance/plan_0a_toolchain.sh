@@ -39,11 +39,8 @@ check "PR template has Backend hat"              grep -q "Backend hat" .github/P
 check "PR template has iOS hat"                  grep -q "iOS hat" .github/PULL_REQUEST_TEMPLATE.md
 check "PR template has Data hat"                 grep -q "Data hat" .github/PULL_REQUEST_TEMPLATE.md
 
-check "enforce_admins enabled" bash -c '
-    curl -sfH "Authorization: Bearer ${GITHUB_TOKEN:-$(gh auth token)}" \
-         https://api.github.com/repos/agateuu1234-bit/kline-trainer/branches/main/protection \
-    | python3 -c "import sys,json; d=json.load(sys.stdin); assert d[\"enforce_admins\"][\"enabled\"]"
-'
+check "AGENTS.md exists" test -f AGENTS.md
+check "AGENTS.md non-empty" test -s AGENTS.md
 
 # 3. Xcode 工程 + 依赖锁定
 check "Xcode project exists" test -d ios/KlineTrainer/KlineTrainer.xcodeproj
@@ -51,17 +48,17 @@ check "Package.resolved committed" bash -c '
     git ls-files --error-unmatch ios/KlineTrainer/KlineTrainer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved 2>/dev/null
 '
 
-# 4. Claude hook 验活
-check "guard-git-push hook exists" test -f .claude/hooks/guard-git-push.sh
-check "guard-git-push hook is executable" test -x .claude/hooks/guard-git-push.sh
-check "settings.json references hook" grep -q "guard-git-push" .claude/settings.json
+# 4. Claude hook 验活（secret guard only）
+check "guard-env-read hook exists" test -f .claude/hooks/guard-env-read.sh
+check "guard-env-read hook is executable" test -x .claude/hooks/guard-env-read.sh
+check "settings.json references guard-env-read" grep -q "guard-env-read" .claude/settings.json
 
-# 5. settings.json 权限闭环（gov-bootstrap 版）
+# 5. settings.json 权限闭环（Clean Minimal 安全基线）
 check "gh api NOT in allow (gov-bootstrap sensitive)" bash -c '
     python3 -c "import json; a=json.load(open(\".claude/settings.json\"))[\"permissions\"][\"allow\"]; assert not any(x.startswith(\"Bash(gh api\") for x in a)"
 '
-check "codex-companion pinned path in allow" bash -c '
-    python3 -c "import json; a=json.load(open(\".claude/settings.json\"))[\"permissions\"][\"allow\"]; assert any(\"codex-companion.mjs\" in x for x in a)"
+check "legacy codex companion & attest NOT in allow" bash -c '
+    python3 -c "import json; a=json.load(open(\".claude/settings.json\"))[\"permissions\"][\"allow\"]; assert not any(\"codex-companion.mjs\" in x or \"codex-attest.sh\" in x or \"kimi-attest.sh\" in x for x in a)"
 '
 check "push-to-main in deny list" bash -c '
     python3 -c "import json; d=json.load(open(\".claude/settings.json\"))[\"permissions\"][\"deny\"]; assert any(\"origin main\" in x for x in d)"

@@ -4,9 +4,9 @@
 
 ## Task 0 — §15.3 评审策略前置
 
-- [ ] **局部对抗性评审**（必）：本 plan 子模块 scope 内 codex:adversarial-review；4-5 轮内收敛或 escalate（按 memory `feedback_codex_plan_budget_overshoot`）
-- [ ] **集成层评审**（C8 桥接 + E5 编排所在 PR 必）：codex 对比"契约声明 vs 实际实现"
-- [ ] **性能评审**（Phase 5 磨光 PR 必）：Instruments 数据对照 plan v1.5 §一"单帧 <4ms" 目标，codex 审视性能热点
+- [ ] **局部对抗性评审**（必）：本 plan 子模块 scope 内按全局 `review-routing` v1.7.0 执行独立评审（3 轮软上限 / 6 轮自动硬上限，严格遵循 escalation/fallback 规则）
+- [ ] **集成层评审**（C8 桥接 + E5 编排所在 PR 必）：独立评审对比"契约声明 vs 实际实现"
+- [ ] **性能评审**（Phase 5 磨光 PR 必）：Instruments 数据对照 plan v1.5 §一"单帧 <4ms" 目标，审视性能热点
 
 完成 Task 0 才进 Task 1 实施。
 
