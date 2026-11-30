@@ -25,15 +25,15 @@ jobs:
       # Single-command offline governance suite verifying canonical required checks + runbook + verifier.
       - name: Governance suites (offline; canonical required-check list + runbook + verifier)
         run: bash tests/scripts/governance/run-all.sh
-      # Fail-closed scope check (--no-renames ensures renaming .github/CODEOWNERS away still triggers validation).
+      # Fail-closed path-limited scope check (--no-renames catches renames away without SIGPIPE).
       - name: Decide scope (fast no-op pass when unrelated)
         id: scope
         run: |
           set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          changed=$(git diff --no-renames --name-only "$base" "$head")
-          if printf '%s\n' "$changed" | grep -qE '^\.github/CODEOWNERS$|^\.github/workflows/codeowners-config-check\.yml$'; then
+          changed=$(git diff --no-renames --name-only "$base" "$head" -- .github/CODEOWNERS .github/workflows/codeowners-config-check.yml)
+          if [ -n "$changed" ]; then
             echo "run_check=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_check=false" >> "$GITHUB_OUTPUT"
@@ -44,6 +44,7 @@ jobs:
           python3 - <<'PY'
           import os
           import re
+          import subprocess
           import sys
 
           CANONICAL_OWNER = "@agateuu1234-bit"
@@ -87,8 +88,9 @@ jobs:
           ordered_rules = []
           with open(".github/CODEOWNERS", encoding="utf-8") as f:
               for lineno, raw in enumerate(f, 1):
-                  s = raw.strip()
-                  if not s or s.startswith("#"):
+                  # Strip inline unescaped `#` comments before parsing owner tokens.
+                  s = re.split(r"(?<!\\)#", raw, maxsplit=1)[0].strip()
+                  if not s:
                       continue
                   parts = s.split()
                   if len(parts) < 2:
@@ -162,13 +164,36 @@ jobs:
               elif CANONICAL_OWNER not in eff:
                   errors.append(f"probe {probe}: shadowed/unowned ({eff}), expected {CANONICAL_OWNER}")
 
+          # Check every real tracked file covered by any REQUIRED_GLOBS (when running inside a git checkout).
+          tracked = []
+          if os.path.exists(".git"):
+              tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          for rel in tracked:
+              if any(codeowners_match(g, rel) for g in REQUIRED_GLOBS):
+                  eff = effective_owners(rel)
+                  if eff is None or CANONICAL_OWNER not in eff:
+                      errors.append(f"tracked file {rel}: owners {eff}, expected {CANONICAL_OWNER}")
+
+          # Also reject any rule dropping canonical owner whose pattern sample overlaps any REQUIRED_GLOBS
+          # (catches hypothetical overrides like `/.github/workflows/new.yml @other` for untracked files).
+          for pat, owners in ordered_rules:
+              if CANONICAL_OWNER in owners:
+                  continue
+              pat_sample = pat.lstrip("/").rstrip("/").replace("**", "a/b").replace("*", "x")
+              if pat.endswith("/"):
+                  pat_sample = f"{pat_sample}/x"
+              if any(codeowners_match(g, pat_sample) for g in REQUIRED_GLOBS):
+                  errors.append(
+                      f"rule {pat!r} ({owners}) overlaps required glob without {CANONICAL_OWNER}"
+                  )
+
           if errors:
               for e in errors:
                   print("FAIL:", e)
               sys.exit(1)
           print(
-              f"PASS: all {len(REQUIRED_GLOBS)} required globs and "
-              f"{len(CONCRETE_PROBES)} critical probes resolve to {CANONICAL_OWNER}"
+              f"PASS: all {len(REQUIRED_GLOBS)} required globs, {len(CONCRETE_PROBES)} probes, "
+              f"and overlapping paths resolve to {CANONICAL_OWNER}"
           )
           PY
       - name: No-op pass
