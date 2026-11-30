@@ -42,6 +42,7 @@ jobs:
         if: steps.scope.outputs.run_check == 'true'
         run: |
           python3 - <<'PY'
+          import functools
           import os
           import re
           import subprocess
@@ -148,44 +149,121 @@ jobs:
                       last_match = owners
               return last_match
 
+          MANY = ("MANY",)
+
+          def to_segments(pattern: str) -> tuple:
+              p = pattern
+              dir_only = p.endswith("/")
+              if dir_only:
+                  p = p.rstrip("/")
+              anchored = p.startswith("/") or ("/" in p)
+              core = p.lstrip("/")
+              segs = [] if anchored else [MANY]
+              raw_segs = core.split("/") if core else []
+              for idx, seg in enumerate(raw_segs):
+                  if seg == "**":
+                      # Trailing `/**` requires at least one entry inside the directory.
+                      if idx == len(raw_segs) - 1:
+                          segs.extend(["*", MANY])
+                      else:
+                          segs.append(MANY)
+                  else:
+                      segs.append(seg)
+              if dir_only:
+                  segs.extend(["*", MANY])
+              return tuple(segs)
+
+          @functools.lru_cache(maxsize=None)
+          def seg_glob_intersects(g1: str, g2: str) -> bool:
+              """Return True iff two single-segment wildcards share at least one non-empty filename."""
+              @functools.lru_cache(maxsize=None)
+              def dp(i: int, j: int, non_empty: bool) -> bool:
+                  if i == len(g1) and j == len(g2):
+                      return non_empty
+                  if i < len(g1) and g1[i] == "*":
+                      if dp(i + 1, j, non_empty):
+                          return True
+                      if j < len(g2):
+                          if g2[j] == "*":
+                              return dp(i, j + 1, non_empty) or dp(i, j + 1, True)
+                          return dp(i, j + 1, True)
+                      return False
+                  if j < len(g2) and g2[j] == "*":
+                      if dp(i, j + 1, non_empty):
+                          return True
+                      if i < len(g1):
+                          return dp(i + 1, j, True)
+                      return False
+                  if i < len(g1) and j < len(g2):
+                      if g1[i] == "?" or g2[j] == "?" or g1[i] == g2[j]:
+                          return dp(i + 1, j + 1, True)
+                  return False
+              return dp(0, 0, False)
+
+          def patterns_intersect(pat1: str, pat2: str) -> bool:
+              s1 = to_segments(pat1)
+              s2 = to_segments(pat2)
+              @functools.lru_cache(maxsize=None)
+              def dp(i: int, j: int) -> bool:
+                  if i == len(s1) and j == len(s2):
+                      return True
+                  if i < len(s1) and s1[i] is MANY:
+                      return dp(i + 1, j) or (j < len(s2) and dp(i, j + 1))
+                  if j < len(s2) and s2[j] is MANY:
+                      return dp(i, j + 1) or (i < len(s1) and dp(i + 1, j))
+                  if i < len(s1) and j < len(s2):
+                      return seg_glob_intersects(s1[i], s2[j]) and dp(i + 1, j + 1)
+                  return False
+              return dp(0, 0)
+
+          def canonical_norm(pat: str) -> str:
+              return pat.lstrip("/")
+
           errors = []
+          # 1. Every required broad pattern must itself be explicitly covered by a canonical rule
+          #    (either matching pattern, or catch-all `*`/`**`).
+          canonical_pats = {canonical_norm(pat) for pat, owners in ordered_rules if CANONICAL_OWNER in owners}
+          for g in REQUIRED_GLOBS:
+              ng = canonical_norm(g)
+              if ng not in canonical_pats and "*" not in canonical_pats and "**" not in canonical_pats:
+                  errors.append(
+                      f"required glob {g} is not explicitly covered by any canonical rule for {CANONICAL_OWNER}"
+                  )
+
+          # 2. Sample & concrete anti-shadowing probes.
           for g in REQUIRED_GLOBS:
               sample = g.lstrip("/").replace("**", "a/b").replace("*", "x")
               eff = effective_owners(sample)
-              if eff is None:
-                  errors.append(f"glob {g} (sample {sample}): no matching CODEOWNERS rule")
-              elif CANONICAL_OWNER not in eff:
+              if eff is None or CANONICAL_OWNER not in eff:
                   errors.append(f"glob {g} (sample {sample}): owners {eff}, expected {CANONICAL_OWNER}")
 
           for probe in CONCRETE_PROBES:
               eff = effective_owners(probe)
-              if eff is None:
-                  errors.append(f"probe {probe}: no matching CODEOWNERS rule")
-              elif CANONICAL_OWNER not in eff:
+              if eff is None or CANONICAL_OWNER not in eff:
                   errors.append(f"probe {probe}: shadowed/unowned ({eff}), expected {CANONICAL_OWNER}")
 
-          # Check every real tracked file covered by any REQUIRED_GLOBS (when running inside a git checkout).
+          # 3. Every real tracked file (NUL-delimited so quoted/UTF-8 paths never break).
           tracked = []
           if os.path.exists(".git"):
-              tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+              raw_tracked = subprocess.check_output(["git", "ls-files", "-z"])
+              tracked = [p.decode("utf-8") for p in raw_tracked.split(b"\0") if p]
           for rel in tracked:
               if any(codeowners_match(g, rel) for g in REQUIRED_GLOBS):
                   eff = effective_owners(rel)
                   if eff is None or CANONICAL_OWNER not in eff:
                       errors.append(f"tracked file {rel}: owners {eff}, expected {CANONICAL_OWNER}")
 
-          # Also reject any rule dropping canonical owner whose pattern sample overlaps any REQUIRED_GLOBS
-          # (catches hypothetical overrides like `/.github/workflows/new.yml @other` for untracked files).
+          # 4. Exact segment+glob intersection: reject ANY rule dropping CANONICAL_OWNER
+          #    that can match any path inside any REQUIRED_GLOBS (including wildcards like `*/workflows/**`).
           for pat, owners in ordered_rules:
               if CANONICAL_OWNER in owners:
                   continue
-              pat_sample = pat.lstrip("/").rstrip("/").replace("**", "a/b").replace("*", "x")
-              if pat.endswith("/"):
-                  pat_sample = f"{pat_sample}/x"
-              if any(codeowners_match(g, pat_sample) for g in REQUIRED_GLOBS):
-                  errors.append(
-                      f"rule {pat!r} ({owners}) overlaps required glob without {CANONICAL_OWNER}"
-                  )
+              for g in REQUIRED_GLOBS:
+                  if patterns_intersect(pat, g):
+                      errors.append(
+                          f"rule {pat!r} ({owners}) intersects required glob {g!r} without {CANONICAL_OWNER}"
+                      )
+                      break
 
           if errors:
               for e in errors:
@@ -193,7 +271,7 @@ jobs:
               sys.exit(1)
           print(
               f"PASS: all {len(REQUIRED_GLOBS)} required globs, {len(CONCRETE_PROBES)} probes, "
-              f"and overlapping paths resolve to {CANONICAL_OWNER}"
+              f"{len(tracked)} tracked files checked, zero non-canonical intersections with {CANONICAL_OWNER}"
           )
           PY
       - name: No-op pass
