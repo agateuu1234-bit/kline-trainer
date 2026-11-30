@@ -134,12 +134,16 @@ jobs:
                   return False
               anchored = p.startswith("/") or ("/" in p)
               core = p.lstrip("/")
+              last_seg = core.rsplit("/", 1)[-1]
               rx_core = _glob_to_regex(core)
               prefix = "^" if anchored else "^(?:.+/)?"
               if dir_only:
                   full_rx = f"{prefix}{rx_core}/.+$"
-              else:
+              elif "*" in last_seg or "?" in last_seg:
                   full_rx = f"{prefix}{rx_core}$"
+              else:
+                  # Literal paths (e.g. `/docs/governance`) also match descendants if they name a directory.
+                  full_rx = f"{prefix}{rx_core}(?:/.+)?$"
               return re.match(full_rx, rel_path) is not None
 
           def effective_owners(rel_path: str):
@@ -169,8 +173,12 @@ jobs:
                           segs.append(MANY)
                   else:
                       segs.append(seg)
+              last_seg = core.rsplit("/", 1)[-1] if core else ""
               if dir_only:
                   segs.extend(["*", MANY])
+              elif raw_segs and "*" not in last_seg and "?" not in last_seg:
+                  # Literal directory rules without trailing `/` also apply to nested descendants.
+                  segs.append(MANY)
               return tuple(segs)
 
           @functools.lru_cache(maxsize=None)
@@ -216,16 +224,14 @@ jobs:
                   return False
               return dp(0, 0)
 
-          def canonical_norm(pat: str) -> str:
-              return pat.lstrip("/")
-
           errors = []
           # 1. Every required broad pattern must itself be explicitly covered by a canonical rule
-          #    (either matching pattern, or catch-all `*`/`**`).
-          canonical_pats = {canonical_norm(pat) for pat, owners in ordered_rules if CANONICAL_OWNER in owners}
+          #    (preserving leading `/` anchor semantics; `/*` does NOT cover nested or `**` patterns).
+          canonical_raw = {pat for pat, owners in ordered_rules if CANONICAL_OWNER in owners}
+          has_repo_catchall = bool(canonical_raw & {"*", "**", "/**"})
           for g in REQUIRED_GLOBS:
-              ng = canonical_norm(g)
-              if ng not in canonical_pats and "*" not in canonical_pats and "**" not in canonical_pats:
+              allowed_pats = {g, g.lstrip("/")} if g.startswith("/") else {g, "/" + g}
+              if not has_repo_catchall and not (canonical_raw & allowed_pats):
                   errors.append(
                       f"required glob {g} is not explicitly covered by any canonical rule for {CANONICAL_OWNER}"
                   )
