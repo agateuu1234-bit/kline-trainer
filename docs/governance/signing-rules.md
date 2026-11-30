@@ -22,17 +22,17 @@ SIGNOFF (Data hat): I reviewed fixture/schema/migration changes and the data acc
 | `backend/**`、`schema.sql`、`openapi.yaml`、migration SQL | Backend hat |
 | `ios/**`、`.swift` 文件、Xcode 工程 | iOS hat |
 | `fixtures/**`、`tools/fixtures/**`、训练组 SQLite、CSV、JSON schema | Data hat |
-| `.github/**`、`CLAUDE.md`、`scripts/**` | 全部涉及的 hat |
+| `.github/**`、`AGENTS.md`、`CLAUDE.md`、`scripts/**` | 全部涉及的 hat |
 
 ### 签字前必须完成
 
-1. GitHub PR 页面所有自动检查绿色（如果有 CI）
-2. codex:adversarial-review 的每条 finding 已处理或记录接受风险
+1. GitHub PR 页面所有必需 CI 检查绿色
+2. 已按全局 `review-routing` v1.7.0 完成 Pre-PR 独立评审并取得 `VERDICT: PASS`，最终结论与被审 SHA（`FINAL_SHA`）已记录在 PR 描述中
 3. PR 只包含一个主行为面，无顺手重构
-4. 本人运行验收脚本并看到 PASS
+4. 本人确认验收脚本 / CI 结果 PASS
 5. 本人在 PR 评论里粘贴签字语句
-6. 本人点击 GitHub 网页上的 Merge 按钮
+6. 本人确认 PR head 仍等于已审 `FINAL_SHA` 后执行原子合并（`gh pr merge <PR> --match-head-commit <FINAL_SHA>` 或 GitHub REST merge API 传 `"sha": "<FINAL_SHA>"`；若 head 已变化，须重新完成 Pre-PR 评审与 CI）
 
-### Claude 不能代签
+### 代理不能代签
 
-Claude 不能代替用户签字、不能代替用户点 Merge。
+任何 AI 代理都不能代替用户签字、不能代替用户合并 PR。

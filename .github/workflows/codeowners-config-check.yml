@@ -1,7 +1,6 @@
 # codeowners-config-check.yml
-# Always runs on every PR (F6 fix — no paths filter).
-# Fast no-op pass when CODEOWNERS/rules not changed.
-# Job name = 'codeowners-config-check' (R3.2) — matches branch-protection required-check context.
+# Always runs on every PR (no paths filter).
+# Job name = 'codeowners-config-check' — matches Ruleset 15660830 required-check context.
 name: codeowners-config-check
 on:
   pull_request:
@@ -14,98 +13,273 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           fetch-depth: 0
-      # ── backend-tests.yml 触发器不变量（**不受下面 scope 门控，每个 PR 都跑**）──
-      # 为什么这条检查放在本 workflow 而不是留在 backend-tests.yml 自己那道 job 里：
-      # 那道 job 的判据跑在它自己看守的工作流内。一个「只改 backend-tests.yml、
-      # 同时给 pull_request 和 push 都加上把该文件排除在外的 paths」的 PR，会让那道
-      # 工作流一次都不启动 —— 判据永远执行不到。canonical 清单已把 backend pytest 列为
-      # 必需检查，于是分两种情形：**管理员应用该清单之后**，那种 PR 会卡在
-      # 「Expected — waiting for status」而合不进去；**在应用之前**，它仍能合进去，
-      # 把「只改 scripts/** 或 iOS 契约文件的 PR 不跑后端测试」这个盲区原样放回来。
-      # 两种情形下判据都仍须放在本 workflow：「卡住」不等于「被判定为违规」，
-      # 也给不出可读的失败原因。
-      # （codex R5；详见 docs/superpowers/plans/2026-08-30-ci-paths-suite-external-inputs.md）。
-      # 本 workflow 既是分支保护的**必需检查**、又**无 paths 过滤**，所以那种 PR 在这里
-      # 照样被拦在合并之前；backend-tests.yml 被整个删掉也一样拦得住（判据里有存在性断言）。
-      # 刻意**直接跑那个测试文件本身**，而不是在这里另抄一份判据 —— 免得两份各自漂移。
       - name: Setup Python 3.11
         uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11'
+      - name: Install Python CI test deps
+        run: python -m pip install --quiet pyyaml pytest
+      # Single-command step (never merge with another command) so non-zero exit cannot be masked.
       - name: backend-tests.yml trigger invariant (independent of backend-tests itself)
-        run: |
-          python -m pip install --quiet pyyaml pytest
-          python -m pytest backend/tests/test_backend_tests_workflow_runs_on_every_pr.py -q
-      # ── 治理套件（同样**不受下面 scope 门控**，每个 PR 都跑）──
-      # 为什么必须放在 scope 门控之外：门控内的步骤对「没改 CODEOWNERS/rules」的 PR
-      # 直接 no-op 通过。治理测试若放进去，等于给它开一条静默旁路 —— 而这套测试
-      # 守的恰恰是 canonical 必需检查清单本身，漏一次就可能全仓 PR 死锁。
-      #
-      # 为什么必须是**独立一步、只有一条命令**（而不是追加到上一步末尾）：
-      # 一步里有多条命令时，步骤退出码 = **最后一条**的退出码，中间那条要靠 shell 的
-      # `-e` 才会中止；而工作流级 `defaults: run: shell: bash {0}` 能把 `-e` 拿掉。
-      # 追加到上一步末尾，就会让上面那条 pin 测试不再是最后一条 —— 它变红会被这条
-      # 绿的盖掉。单命令步骤的退出码恒等于该命令，不存在遮盖。
-      # （这正是 PR #191 在 backend-tests.yml 上刚修掉的缺陷类，别在这里重建。）
-      #
-      # 纯离线：三套测试 0 处网络调用，`gh` 全程由 GH_CMD 注入假件；
-      # 外部命令只用到 diff / mktemp / python3 / pytest（pytest 由上一步装好）。
-      # 它堵的洞（2026-09-23 在 main 实测）：把 job 名 + BACKEND_TESTS_CONTEXT +
-      # 单测常量「协同三改」时，CI 原有两道门全绿可合入，而本套件报 SOME FAILED。
+        run: python -m pytest backend/tests/test_backend_tests_workflow_runs_on_every_pr.py -q
+      # Single-command offline governance suite verifying canonical required checks + runbook + verifier.
       - name: Governance suites (offline; canonical required-check list + runbook + verifier)
         run: bash tests/scripts/governance/run-all.sh
+      # Fail-closed path-limited scope check (--no-renames catches renames away without SIGPIPE).
       - name: Decide scope (fast no-op pass when unrelated)
         id: scope
         run: |
+          set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          if git diff --name-only "$base" "$head" | grep -qE '^\.github/CODEOWNERS$|^\.claude/workflow-rules\.json$'; then
+          changed=$(git diff --no-renames --name-only "$base" "$head" -- .github/CODEOWNERS .github/workflows/codeowners-config-check.yml)
+          if [ -n "$changed" ]; then
             echo "run_check=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_check=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Verify effective owner (R4.3 + R5.4 + R6.2 in-order last-match + canonical owner)
+      - name: Verify effective CODEOWNERS coverage & anti-shadowing
         if: steps.scope.outputs.run_check == 'true'
         run: |
           python3 - <<'PY'
-          import json, sys, fnmatch
-          d = json.load(open('.claude/workflow-rules.json'))
-          required = set(d['codeowners_required_globs'])
-          canonical_owner = d.get('canonical_codeowner')
-          if not canonical_owner or not canonical_owner.startswith('@'):
-              print(f'FAIL: canonical_codeowner missing or malformed: {canonical_owner}'); sys.exit(1)
+          import functools
+          import os
+          import re
+          import subprocess
+          import sys
+
+          CANONICAL_OWNER = "@agateuu1234-bit"
+          REQUIRED_GLOBS = [
+              ".claude/**",
+              ".github/**",
+              "/CLAUDE.md",
+              "/AGENTS.md",
+              "docs/governance/**",
+              "docs/superpowers/specs/**",
+              "docs/superpowers/plans/**",
+              "/kline_trainer_modules*.md",
+              "/kline_trainer_plan*.md",
+              "modules/**",
+              "plan/**",
+              "scripts/**",
+              "/Makefile",
+              "/Fastfile",
+              "fastlane/**",
+              "**/*.podspec",
+              "**/Dockerfile",
+          ]
+          CONCRETE_PROBES = [
+              ".claude/settings.json",
+              ".claude/hooks/guard-env-read.sh",
+              ".github/CODEOWNERS",
+              ".github/workflows/app-build.yml",
+              ".github/workflows/backend-tests.yml",
+              ".github/workflows/catalyst-build.yml",
+              ".github/workflows/codeowners-config-check.yml",
+              "CLAUDE.md",
+              "AGENTS.md",
+              "docs/governance/signing-rules.md",
+              "scripts/governance/verify-required-checks.sh",
+          ]
+
+          if not os.path.isfile(".github/CODEOWNERS"):
+              print("FAIL: .github/CODEOWNERS missing")
+              sys.exit(1)
 
           ordered_rules = []
-          with open('.github/CODEOWNERS') as f:
-              for line in f:
-                  s = line.strip()
-                  if not s or s.startswith('#'): continue
+          with open(".github/CODEOWNERS", encoding="utf-8") as f:
+              for lineno, raw in enumerate(f, 1):
+                  # Strip inline unescaped `#` comments before parsing owner tokens.
+                  s = re.split(r"(?<!\\)#", raw, maxsplit=1)[0].strip()
+                  if not s:
+                      continue
                   parts = s.split()
-                  if len(parts) < 2: continue
+                  if len(parts) < 2:
+                      print(f"FAIL: malformed CODEOWNERS line {lineno}: {raw!r}")
+                      sys.exit(1)
                   ordered_rules.append((parts[0], parts[1:]))
 
-          def effective_owners(test_path):
+          if not ordered_rules:
+              print("FAIL: .github/CODEOWNERS contains no active rules")
+              sys.exit(1)
+
+          def _glob_to_regex(pat: str) -> str:
+              out = []
+              i = 0
+              n = len(pat)
+              while i < n:
+                  if pat[i:i + 3] == "**/":
+                      out.append("(?:.+/)?")
+                      i += 3
+                  elif pat[i:i + 2] == "**":
+                      out.append(".*")
+                      i += 2
+                  elif pat[i] == "*":
+                      out.append("[^/]*")
+                      i += 1
+                  elif pat[i] == "?":
+                      out.append("[^/]")
+                      i += 1
+                  else:
+                      out.append(re.escape(pat[i]))
+                      i += 1
+              return "".join(out)
+
+          def codeowners_match(pattern: str, rel_path: str) -> bool:
+              p = pattern
+              dir_only = p.endswith("/")
+              if dir_only:
+                  p = p.rstrip("/")
+              if not p:
+                  return False
+              anchored = p.startswith("/") or ("/" in p)
+              core = p.lstrip("/")
+              last_seg = core.rsplit("/", 1)[-1]
+              rx_core = _glob_to_regex(core)
+              prefix = "^" if anchored else "^(?:.+/)?"
+              if dir_only:
+                  full_rx = f"{prefix}{rx_core}/.+$"
+              elif "*" in last_seg or "?" in last_seg:
+                  full_rx = f"{prefix}{rx_core}$"
+              else:
+                  # Literal paths (e.g. `/docs/governance`) also match descendants if they name a directory.
+                  full_rx = f"{prefix}{rx_core}(?:/.+)?$"
+              return re.match(full_rx, rel_path) is not None
+
+          def effective_owners(rel_path: str):
               last_match = None
               for pat, owners in ordered_rules:
-                  pnorm = pat.lstrip('/')
-                  if fnmatch.fnmatch(test_path, pnorm) or fnmatch.fnmatch(test_path, pat):
+                  if codeowners_match(pat, rel_path):
                       last_match = owners
               return last_match
 
-          wrong = []
-          for r in required:
-              test_path = r.replace('**', 'x').replace('*', 'x').lstrip('/')
-              eff = effective_owners(test_path)
-              if eff is None:
-                  wrong.append(f'{r}: no matching CODEOWNERS rule')
-              elif canonical_owner not in eff:
-                  wrong.append(f'{r}: effective owners {eff}, expected includes {canonical_owner}')
+          MANY = ("MANY",)
 
-          if wrong:
-              for e in wrong: print('FAIL:', e)
+          def to_segments(pattern: str) -> tuple:
+              p = pattern
+              dir_only = p.endswith("/")
+              if dir_only:
+                  p = p.rstrip("/")
+              anchored = p.startswith("/") or ("/" in p)
+              core = p.lstrip("/")
+              segs = [] if anchored else [MANY]
+              raw_segs = core.split("/") if core else []
+              for idx, seg in enumerate(raw_segs):
+                  if seg == "**":
+                      # Trailing `/**` requires at least one entry inside the directory.
+                      if idx == len(raw_segs) - 1:
+                          segs.extend(["*", MANY])
+                      else:
+                          segs.append(MANY)
+                  else:
+                      segs.append(seg)
+              last_seg = core.rsplit("/", 1)[-1] if core else ""
+              if dir_only:
+                  segs.extend(["*", MANY])
+              elif raw_segs and "*" not in last_seg and "?" not in last_seg:
+                  # Literal directory rules without trailing `/` also apply to nested descendants.
+                  segs.append(MANY)
+              return tuple(segs)
+
+          @functools.lru_cache(maxsize=None)
+          def seg_glob_intersects(g1: str, g2: str) -> bool:
+              """Return True iff two single-segment wildcards share at least one non-empty filename."""
+              @functools.lru_cache(maxsize=None)
+              def dp(i: int, j: int, non_empty: bool) -> bool:
+                  if i == len(g1) and j == len(g2):
+                      return non_empty
+                  if i < len(g1) and g1[i] == "*":
+                      if dp(i + 1, j, non_empty):
+                          return True
+                      if j < len(g2):
+                          if g2[j] == "*":
+                              return dp(i, j + 1, non_empty) or dp(i, j + 1, True)
+                          return dp(i, j + 1, True)
+                      return False
+                  if j < len(g2) and g2[j] == "*":
+                      if dp(i, j + 1, non_empty):
+                          return True
+                      if i < len(g1):
+                          return dp(i + 1, j, True)
+                      return False
+                  if i < len(g1) and j < len(g2):
+                      if g1[i] == "?" or g2[j] == "?" or g1[i] == g2[j]:
+                          return dp(i + 1, j + 1, True)
+                  return False
+              return dp(0, 0, False)
+
+          def patterns_intersect(pat1: str, pat2: str) -> bool:
+              s1 = to_segments(pat1)
+              s2 = to_segments(pat2)
+              @functools.lru_cache(maxsize=None)
+              def dp(i: int, j: int) -> bool:
+                  if i == len(s1) and j == len(s2):
+                      return True
+                  if i < len(s1) and s1[i] is MANY:
+                      return dp(i + 1, j) or (j < len(s2) and dp(i, j + 1))
+                  if j < len(s2) and s2[j] is MANY:
+                      return dp(i, j + 1) or (i < len(s1) and dp(i + 1, j))
+                  if i < len(s1) and j < len(s2):
+                      return seg_glob_intersects(s1[i], s2[j]) and dp(i + 1, j + 1)
+                  return False
+              return dp(0, 0)
+
+          errors = []
+          # 1. Every required broad pattern must itself be explicitly covered by a canonical rule
+          #    (preserving leading `/` anchor semantics; `/*` does NOT cover nested or `**` patterns).
+          canonical_raw = {pat for pat, owners in ordered_rules if CANONICAL_OWNER in owners}
+          has_repo_catchall = bool(canonical_raw & {"*", "**", "/**"})
+          for g in REQUIRED_GLOBS:
+              allowed_pats = {g, g.lstrip("/")} if g.startswith("/") else {g, "/" + g}
+              if not has_repo_catchall and not (canonical_raw & allowed_pats):
+                  errors.append(
+                      f"required glob {g} is not explicitly covered by any canonical rule for {CANONICAL_OWNER}"
+                  )
+
+          # 2. Sample & concrete anti-shadowing probes.
+          for g in REQUIRED_GLOBS:
+              sample = g.lstrip("/").replace("**", "a/b").replace("*", "x")
+              eff = effective_owners(sample)
+              if eff is None or CANONICAL_OWNER not in eff:
+                  errors.append(f"glob {g} (sample {sample}): owners {eff}, expected {CANONICAL_OWNER}")
+
+          for probe in CONCRETE_PROBES:
+              eff = effective_owners(probe)
+              if eff is None or CANONICAL_OWNER not in eff:
+                  errors.append(f"probe {probe}: shadowed/unowned ({eff}), expected {CANONICAL_OWNER}")
+
+          # 3. Every real tracked file (NUL-delimited so quoted/UTF-8 paths never break).
+          tracked = []
+          if os.path.exists(".git"):
+              raw_tracked = subprocess.check_output(["git", "ls-files", "-z"])
+              tracked = [p.decode("utf-8") for p in raw_tracked.split(b"\0") if p]
+          for rel in tracked:
+              if any(codeowners_match(g, rel) for g in REQUIRED_GLOBS):
+                  eff = effective_owners(rel)
+                  if eff is None or CANONICAL_OWNER not in eff:
+                      errors.append(f"tracked file {rel}: owners {eff}, expected {CANONICAL_OWNER}")
+
+          # 4. Exact segment+glob intersection: reject ANY rule dropping CANONICAL_OWNER
+          #    that can match any path inside any REQUIRED_GLOBS (including wildcards like `*/workflows/**`).
+          for pat, owners in ordered_rules:
+              if CANONICAL_OWNER in owners:
+                  continue
+              for g in REQUIRED_GLOBS:
+                  if patterns_intersect(pat, g):
+                      errors.append(
+                          f"rule {pat!r} ({owners}) intersects required glob {g!r} without {CANONICAL_OWNER}"
+                      )
+                      break
+
+          if errors:
+              for e in errors:
+                  print("FAIL:", e)
               sys.exit(1)
-          print(f'PASS: every required glob resolves to canonical owner {canonical_owner}')
+          print(
+              f"PASS: all {len(REQUIRED_GLOBS)} required globs, {len(CONCRETE_PROBES)} probes, "
+              f"{len(tracked)} tracked files checked, zero non-canonical intersections with {CANONICAL_OWNER}"
+          )
           PY
       - name: No-op pass
         if: steps.scope.outputs.run_check == 'false'
-        run: echo "No CODEOWNERS/rules changes; no-op pass"
+        run: echo "No CODEOWNERS/workflow changes; no-op pass"
