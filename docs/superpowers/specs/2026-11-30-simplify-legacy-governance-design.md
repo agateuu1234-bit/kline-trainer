@@ -147,3 +147,13 @@ Inspected live via `gh api`:
    - Inspect `gh pr view --json mergeable,mergeStateStatus,headRefOid,statusCheckRollup` and commit attribution. Fix any failing CI check or commit attribution on the PR branch (and re-run review/CI if code changes), or have the owner adjust Ruleset `15660830` via GitHub Settings/API.
    - **Invariant**: Once workflow deletion commits merge to `main`, never restore `collect`, `acceptance`, `check-bootstrap-used-once`, or `branch-protection-config-self-check` into `required_status_checks` unless their producing workflows are restored first.
 4. **Post-merge cleanup** (after PR merges only): delete obsolete `codex-review` Environment and unused `OPENAI_API_KEY` secret.
+
+---
+
+## 6. Spec Review Record (`review-routing` v1.7.0, L3)
+
+- **Reviewed SHA**: `243b2570cb7f442ce6ffd01573085e0cd87be83a`
+- **Outcome**: `VERDICT: PASS`
+- **Reviewer**: `codex_sol_high` (`openai-codex/gpt-6.2-sol`, `high`, `api=openai-codex-responses`, `stopReason=stop`, `reasoningTokens=142`, `OMP_EXIT=0`, `STDERR_BYTES=0`)
+- **Rounds Consumed**: `5 / 3 / 6` (evidence-based soft-limit extensions from 3 → 4 → 5 after narrowing Round 1–4 findings on solo-owner attribution/atomic merge, state-checked both-endpoint recovery, H6 assertion-by-assertion mapping, `CODEOWNERS` anti-shadowing probes, and exact `plan_0a_toolchain.sh` ranges).
+
