@@ -21,16 +21,17 @@
 
 ## Task 2 — Cross-Agent Project Guidance (`AGENTS.md` + `CLAUDE.md`) & Active Templates
 
-1. Create root `AGENTS.md` (natively discovered by Antigravity) documenting only concise project-specific guidance and global governance pointers:
-   - Global governance reference: `~/.gemini/config/GEMINI.md`, Superpowers workflows, and `~/.gemini/config/skills/review-routing/` (v1.7.0 via OMP, PR-description review records tied to commit SHA; explicitly superseding legacy `codex:adversarial-review` / `.claude/workflow-rules.json` references in frozen historical docs `m01`/`m05`).
+1. Create root `AGENTS.md` (natively discovered by Antigravity) documenting concise project-specific guidance and global governance pointers:
+   - Global governance reference: `~/.gemini/config/GEMINI.md`, Superpowers workflows, and `~/.gemini/config/skills/review-routing/` (v1.7.0 via OMP, PR-description review records tied to `FINAL_SHA` with atomic `--match-head-commit`; explicitly superseding legacy `codex:adversarial-review` / `.claude/workflow-rules.json` references in frozen historical docs `m01`/`m05`).
    - Project invariants: non-coder-executable Chinese acceptance checklist per module/phase; explicit user checkpoint confirmation before destructive/memory cleanup; 3-hat signoff convention (`.github/PULL_REQUEST_TEMPLATE.md`, `docs/governance/signing-rules.md`); frozen technical contracts (`docs/governance/m01-*`, `m04-*`, `m05-*`).
    - Retained CI checks overview (`Mac Catalyst build-for-testing on macos-15`, `iOS app build-for-running on macos-15`, `backend pytest (full suite)`, `codeowners-config-check`, plus smoke workflows).
 2. Simplify `CLAUDE.md`: preserve concise coding principles and project invariants aligned with `AGENTS.md`; remove `codex:adversarial-review`, `codex:rescue`, `Skill gate:` line-1 rule, and `.claude/workflow-rules.json` references.
-3. Update active templates while keeping frozen `docs/governance/2026-*`, `m01-*`, `m04-*`, `m05-*`, and `docs/superpowers/**` unmodified:
-   - `docs/governance/adversarial-review-template.md`: replace legacy `codex:adversarial-review` / `.claude/workflow-rules.json` wording with global `review-routing`, preserving the exact heading containing `按阶段评审策略` (`plan_1_m0_1_db_schema.sh:29`).
-   - `docs/governance/signing-rules.md` and `docs/governance/wave1-plan-template.md`: update `codex:adversarial-review` / `codex-attest.sh` references to global `review-routing`.
+3. Update active templates consistently while keeping frozen `docs/governance/2026-*`, `m01-*`, `m04-*`, `m05-*`, and `docs/superpowers/**` unmodified:
+   - `docs/governance/adversarial-review-template.md`: replace `codex:adversarial-review` and `.claude/workflow-rules.json` references (`L3, L14, L53, L75`) with global `review-routing` v1.7.0; rewrite `闭环规则` (`L34–39`) to reflect Pre-PR local OMP review (`review-routing` v1.7.0: 3-round soft / 6-round hard limit, recorded in PR description tied to commit SHA, merged with atomic `--match-head-commit`); preserve exact heading `## 按阶段评审策略（来自 modules v1.4 §15.3）` (`L41`, asserted by `plan_1_m0_1_db_schema.sh:29`).
+   - `docs/governance/signing-rules.md`: update `L30` from `codex:adversarial-review` to global `review-routing` Pre-PR `PASS` record; update `L34` and `L38` to require owner-executed atomic expected-head merge (`gh pr merge <PR> --match-head-commit <FINAL_SHA>` or GitHub REST merge API with `"sha": "<FINAL_SHA>"`, re-running review and CI if head changes).
+   - `docs/governance/wave1-plan-template.md`: update `L7–9` from `codex:adversarial-review` and `4-5 轮` to global `review-routing` v1.7.0 (3-round soft / 6-round hard limit).
 
-**Verification**: Inspect `grep -n '按阶段评审策略' docs/governance/adversarial-review-template.md`; confirm `git diff` touches zero `docs/governance/2026-*` or `docs/governance/m0*` files.
+**Verification**: `grep -n '按阶段评审策略' docs/governance/adversarial-review-template.md` matches; zero matches for `codex:adversarial-review`, `codex-attest`, or `.claude/workflow-rules.json` in `AGENTS.md`, `CLAUDE.md`, and the 3 active templates; `git diff` touches zero `docs/governance/2026-*` or `docs/governance/m0*` files.
 
 ---
 
@@ -51,31 +52,34 @@
 ## Task 4 — Decouple `.github/CODEOWNERS` & `.github/workflows/codeowners-config-check.yml`
 
 1. Update `.github/CODEOWNERS`: replace the `.claude/workflow-rules.json` header note, remove `/codex.pin.json`, add `/AGENTS.md @agateuu1234-bit`, preserve all remaining paths mapped to `@agateuu1234-bit`.
-2. Update `.github/workflows/codeowners-config-check.yml` while preserving:
-   - Exact workflow/job context name `codeowners-config-check` (matching Ruleset `15660830`).
-   - Always-run (no `paths:` filter) single-command step `python -m pytest backend/tests/test_backend_tests_workflow_runs_on_every_pr.py -q`.
-   - Always-run (no `paths:` filter) single-command step `bash tests/scripts/governance/run-all.sh`.
-   - Scoped check triggering on `.github/CODEOWNERS` or `.github/workflows/codeowners-config-check.yml`, using a self-contained Python validator that:
-     - Checks canonical owner `@agateuu1234-bit` and `.github/CODEOWNERS` syntax.
-     - Validates last-match ownership for **all 17 required globs** (`.claude/**`, `.github/**`, `CLAUDE.md`, `AGENTS.md`, `docs/governance/**`, `docs/superpowers/specs/**`, `docs/superpowers/plans/**`, `kline_trainer_modules*.md`, `kline_trainer_plan*.md`, `modules/**`, `plan/**`, `scripts/**`, `Makefile`, `Fastfile`, `fastlane/**`, `**/*.podspec`, `**/Dockerfile`).
-     - Runs **anti-shadowing probes** across concrete critical files (`.claude/settings.json`, `.claude/hooks/guard-env-read.sh`, `.github/CODEOWNERS`, `.github/workflows/app-build.yml`, `.github/workflows/backend-tests.yml`, `.github/workflows/catalyst-build.yml`, `.github/workflows/codeowners-config-check.yml`, `CLAUDE.md`, `AGENTS.md`, `docs/governance/signing-rules.md`, `scripts/governance/verify-required-checks.sh`) using GitHub `CODEOWNERS` last-match rules (supporting directory/trailing-slash/glob matching) so any overriding rule that drops `@agateuu1234-bit` fails CI.
+2. Update `.github/workflows/codeowners-config-check.yml` while preserving job context name `codeowners-config-check` and no `paths:` filter on the workflow:
+   - Step 1: `actions/checkout` (`fetch-depth: 0`)
+   - Step 2: `actions/setup-python` (`3.11`)
+   - Step 3 (**dedicated dependency install step**): `python -m pip install --quiet pyyaml pytest`
+   - Step 4 (**unconditional single-command check**): `python -m pytest backend/tests/test_backend_tests_workflow_runs_on_every_pr.py -q`
+   - Step 5 (**unconditional single-command check**): `bash tests/scripts/governance/run-all.sh`
+   - Step 6 (**fail-closed scope detection**): with `set -euo pipefail`, capture `changed=$(git diff --name-only "$base" "$head")` directly (NOT in a pipeline, so git failure fails the step instead of marking `unrelated`) and match `^\.github/CODEOWNERS$|^\.github/workflows/codeowners-config-check\.yml$`.
+   - Step 7 (scoped CODEOWNERS validator): self-contained Python validator enforcing:
+     - Canonical owner `@agateuu1234-bit` and valid non-empty `.github/CODEOWNERS` entries.
+     - GitHub CODEOWNERS last-match semantics (anchored `/pattern`, trailing `/` directory prefix, `*` catch-all, `?` / `**` / `fnmatch`).
+     - Effective ownership includes `@agateuu1234-bit` for **all 17 required globs** (`.claude/**`, `.github/**`, `CLAUDE.md`, `AGENTS.md`, `docs/governance/**`, `docs/superpowers/specs/**`, `docs/superpowers/plans/**`, `kline_trainer_modules*.md`, `kline_trainer_plan*.md`, `modules/**`, `plan/**`, `scripts/**`, `Makefile`, `Fastfile`, `fastlane/**`, `**/*.podspec`, `**/Dockerfile`) **AND** for **11 concrete anti-shadowing probes** (`.claude/settings.json`, `.claude/hooks/guard-env-read.sh`, `.github/CODEOWNERS`, `.github/workflows/app-build.yml`, `.github/workflows/backend-tests.yml`, `.github/workflows/catalyst-build.yml`, `.github/workflows/codeowners-config-check.yml`, `CLAUDE.md`, `AGENTS.md`, `docs/governance/signing-rules.md`, `scripts/governance/verify-required-checks.sh`).
 
-**Verification**: YAML parse passes; run the validator locally against `.github/CODEOWNERS` (passes) and against a synthetic shadowed `.github/workflows/app-build.yml` override in `/tmp` (must exit 1).
+**Verification**: YAML parse passes; run the extracted validator locally against `.github/CODEOWNERS` (must pass) AND run negative tests in `/tmp` with both a directory rule `.github/workflows/ @other` and a catch-all `* @other` overriding protection (both must exit 1!).
 
 ---
 
 ## Task 5 — Update `scripts/acceptance/plan_0a_toolchain.sh` & Retained Security Tests
 
-1. Update `scripts/acceptance/plan_0a_toolchain.sh`:
-   - Replace lines 42–46 (legacy `/branches/main/protection` `enforce_admins` check) with `AGENTS.md exists` + `AGENTS.md` non-empty check (preserving lines 48–52 `Xcode project exists` and `Package.resolved committed`).
-   - Replace lines 54–56 (`guard-git-push` checks) with `guard-env-read.sh` exists, is executable, and is referenced in `.claude/settings.json`.
-   - Remove lines 63–65 (`codex-companion.mjs` allow check) and replace with asserting `codex-companion.mjs` / `codex-attest.sh` are absent from `permissions.allow` (preserving lines 59–61 `gh api NOT in allow` and lines 67–69 `push-to-main in deny list`).
+1. Update `scripts/acceptance/plan_0a_toolchain.sh` exact blocks:
+   - Replace lines `42–46` (`enforce_admins enabled` probing retired `/branches/main/protection`) with offline `AGENTS.md exists` (`test -f AGENTS.md`) and `AGENTS.md non-empty` (`test -s AGENTS.md`) checks (live Ruleset enforcement is tested authoritatively in Task 7 and `run-all.sh`), preserving lines `48–52` (`Xcode project exists`, `Package.resolved committed`).
+   - Replace lines `54–57` (`# 4. Claude hook 验活` checking `guard-git-push` exists, executable, and referenced in `.claude/settings.json`) cleanly with `guard-env-read` checks (`test -f .claude/hooks/guard-env-read.sh`, `test -x .claude/hooks/guard-env-read.sh`, `grep -q "guard-env-read" .claude/settings.json`).
+   - Replace lines `63–65` (`codex-companion pinned path in allow`) with negative check asserting `codex-companion.mjs` and `codex-attest.sh` are absent from `permissions.allow`, preserving lines `59–61` (`gh api NOT in allow`) and `67–69` (`push-to-main in deny list`).
    - Keep the remaining 17 product `scripts/acceptance/plan_*.sh` scripts untouched.
-2. Update `tests/hooks/conftest.py`: keep `REPO_ROOT` and `run_hook`; simplify `temp_git_repo` to copy ONLY `.claude/hooks/guard-env-read.sh` and create clean temp git repo without deleted scripts or `codex.pin.json` stubs.
-3. Update `tests/hooks/test_settings_json_shape.py`: remove assertions for `codex-attest.sh`, `guard-attest-ledger.sh`, and `ack-drift.sh`; add explicit assertions verifying retired hooks/scripts are absent from `permissions.allow` and `hooks` (and `SessionStart`/`UserPromptSubmit`/`Stop` lifecycle keys are removed), while asserting `Edit(AGENTS.md)`, `Write(AGENTS.md)`, `guard-env-read.sh`, and all Category C secret/exfil rules remain present.
-4. Update `tests/settings/test-deny-final.sh`: update `required` list to the retained Category C self-tamper rules plus `Edit(AGENTS.md)` and `Write(AGENTS.md)`, removing assertions for `.claude/scripts/**`, `.claude/workflow-rules.json`, `codex.pin.json`, and `bootstrap-lock.json`.
+2. Update `tests/hooks/conftest.py`: keep `REPO_ROOT` and `run_hook`; simplify `temp_git_repo` to copy ONLY `.claude/hooks/guard-env-read.sh` and create a clean temp git repo without deleted scripts or `codex.pin.json` stubs.
+3. Update `tests/hooks/test_settings_json_shape.py`: remove assertions for `codex-attest.sh`, `guard-attest-ledger.sh`, and `ack-drift.sh`; add explicit assertions verifying retired hooks/scripts (`codex-attest.sh`, `kimi-attest.sh`, `codex-companion.mjs`, `guard-attest-ledger.sh`, `guard-git-push.sh`, `stop-response-check.sh`, `skill-invoke-check.sh`) are absent from `permissions.allow` and `hooks`, and `SessionStart`/`UserPromptSubmit`/`Stop` keys are removed, while asserting `Edit(AGENTS.md)`, `Write(AGENTS.md)`, `guard-env-read.sh`, and all Category C secret/exfil rules remain present.
+4. Update `tests/settings/test-deny-final.sh`: update `required` list to the retained Category C self-tamper rules (`Edit/Write(.claude/hooks/**)`, `Edit/Write(.claude/state/**)`, `Edit/Write(.github/workflows/**)`, `Edit/Write(.github/CODEOWNERS)`, `Edit/Write(CLAUDE.md)`, `Edit/Write(AGENTS.md)`, `Write/Edit(~/.claude/plugins/cache/openai-codex/**)`, `Bash(* >> .claude/state*)`, `Bash(* >> .claude/hooks*)`, `Bash(* >> .github/workflows*)`, `Bash(tee/sed -i/rm/chmod * .claude/*)`), removing deleted `.claude/scripts/**`, `.claude/workflow-rules.json`, `codex.pin.json`, and `bootstrap-lock.json` assertions.
 
-**Verification**: Run `python -m pytest tests/hooks/ -v` and `bash tests/settings/test-deny-final.sh`.
+**Verification**: `python -m pytest tests/hooks/ -v`, `bash tests/settings/test-deny-final.sh`, and `bash scripts/acceptance/plan_0a_toolchain.sh` all pass.
 
 ---
 
@@ -88,18 +92,30 @@ Run with `PATH="/Users/maziming/Coding/Prj_Kline trainer/.venv/bin:$PATH"`:
 4. `bash tests/scripts/governance/run-all.sh`
 5. `bash tests/settings/test-deny-final.sh`
 6. `bash tests/scripts/test-check-p1-apperror-gate.sh`
-7. Standalone `CODEOWNERS` positive + negative anti-shadowing check.
-8. `bash scripts/acceptance/plan_1_m0_1_db_schema.sh` (`PLAN 1 PASS`) and `bash scripts/acceptance/plan_1f_m0_1_schema_versioning.sh` (`PLAN 1f PASS`).
-9. Audit grep for retired tokens (`OPENAI_API_KEY`, `codex-attest`, `kimi-attest`, `attest-ledger`, `skill-invoke-check`, `stop-response-check`, `hardening_6`, `workflow-rules.json`, `guard-git-push`, `guard-attest-ledger`, `codex.pin.json`, `kimi.pin.json`, `ack-drift`) across `.github/`, `.claude/`, `scripts/`, `tools/`, `tests/`, `AGENTS.md`, `CLAUDE.md` — confirm zero executable references remain (only untouched historical comment in `backend-tests.yml:14`).
-10. Record before/after code footprint and commit (`FINAL_SHA`).
+7. Standalone `CODEOWNERS` positive test + negative directory (`.github/workflows/ @other`) and catch-all (`* @other`) shadowing tests.
+8. `bash scripts/acceptance/plan_0a_toolchain.sh` (`PLAN 0A PASS`).
+9. `bash scripts/acceptance/plan_1_m0_1_db_schema.sh` (`PLAN 1 PASS`) and `bash scripts/acceptance/plan_1f_m0_1_schema_versioning.sh` (`PLAN 1f PASS`).
+10. Full retirement-inventory reference audit across `.github/`, `.claude/`, `scripts/`, `tools/`, `tests/`, `AGENTS.md`, `CLAUDE.md`, `docs/governance/{adversarial-review-template,signing-rules,wave1-plan-template}.md`: inspect every match for `OPENAI_API_KEY`, `codex-attest`, `kimi-attest`, `attest-ledger`, `attest-override`, `ledger-lib`, `resolve-pinned-codex`, `verify-codex-tree`, `codex-companion`, `codex.pin.json`, `kimi.pin.json`, `skill-invoke-check`, `skill-invoke-enforced`, `stop-response-check`, `pre-commit-diff-scan`, `pre-edit-trust-boundary-hint`, `pre-merge-warn`, `session-start`, `user-prompt-skill-reminder`, `hardening_6`, `workflow-rules.json`, `guard-git-push`, `guard-attest-ledger`, `ack-drift`, `check-bootstrap-used-once`, `bootstrap-lock.json`, `branch-protection-config-self-check`, `codex-review-collect`, `codex-review-verify`, `codex-review-rerun` — classify all hits and prove **zero** active executable/config/template invocations or file reads remain (only intentional absence assertions in `test_settings_json_shape.py` and the untouched non-executable comment in `backend-tests.yml:14`).
+11. Record exact before/after code footprint (`origin/main..HEAD` + `.claude/` total lines before vs after) and commit implementation on `chore/simplify-legacy-governance` (`FINAL_SHA`).
 
 ---
 
-## Task 7 — Mandatory L3 Pre-PR Review & Late State-Checked Cutover
+## Task 7 — Mandatory L3 Pre-PR Review, State-Checked Cutover, Atomic Merge & Post-Merge Cleanup
 
-1. Complete **L3 Pre-PR Review** via OMP (`review-routing` v1.7.0, 3-round soft / 6-round hard limit) against full diff `origin/main..$FINAL_SHA`, live Ruleset `15660830` + `rules/branches/main` state, PR #212 attribution (`701aaecf`), preserved `f6edaf1f` record, and local verification results until valid `VERDICT: PASS`.
-2. Export recoverable `before`, normalized `rollback-payload`, and normalized `desired-payload` to scratch artifacts; verify live `rulesets/15660830`, `rules/branches/main`, `verify-required-checks.sh --mode preflight`, and PR #212 (`701aaecf`) before PUT.
-3. Execute `gh api -X PUT /repos/agateuu1234-bit/kline-trainer/rulesets/15660830 --input ...`.
-4. Verify **both** normalized live `rulesets/15660830 == normalized desired` (including `bypass_actors: []` and all `integration_id: 15368`) AND live `rules/branches/main` exposes the exact 4 required checks and preserved rules, plus run `bash scripts/governance/verify-required-checks.sh --mode assert`. Follow §5.3 state-checked recovery on any GET/PUT/diff mismatch (never blindly write `rollback` over unknown/divergent live state).
-5. Push branch and create governance PR with complete inventory, footprint delta, H6 coverage proof, Ruleset semantic diff, `chore/retire-legacy-ai-review-infra@f6edaf1f` (`BLOCKED` 8/8) cross-reference, atomic expected-head merge instruction (`gh pr merge <num> --match-head-commit <FINAL_SHA>`), and all 3 Spec/Plan/Pre-PR review records tied to `FINAL_SHA`.
-6. Verify all 4 required checks pass green on `FINAL_SHA`, commit attribution holds, BOTH the governance PR and PR #212 (`701aaecf` or refreshed evidence) show `MERGEABLE` / `CLEAN` under `bypass_actors: []`, Tag Ruleset `16543330` is untouched, global v1.7.0 SHA-256s are unchanged, and `codex-review` Environment / `OPENAI_API_KEY` remain untouched until post-merge cleanup.
+1. Complete **L3 Pre-PR Review** via OMP (`review-routing` v1.7.0, `codex_sol_high` primary / `kimi_k31_pro_max` fallback, 3-round soft / 6-round hard limit) against full diff `origin/main..$FINAL_SHA`, live Ruleset `15660830` + `rules/branches/main` state, PR #212 attribution (`701aaecf`), preserved `f6edaf1f` record, and local verification results until valid `VERDICT: PASS`.
+2. Export recoverable raw `before`, normalized `rollback-payload` (`PUT_FIELDS`), and normalized `desired-payload` (`PUT_FIELDS`) to `/Users/maziming/.gemini/antigravity-cli/brain/39482227-6c36-4826-9e1f-c14223125733/scratch/ruleset-15660830-clean-{before,rollback-payload,desired-payload}.json`.
+3. **Immediate Pre-PUT Gates**:
+   - Re-read live `rulesets/15660830` and `rules/branches/main`; verify normalized live `rulesets/15660830 == normalized rollback-payload` (all 8 checks with `integration_id: 15368`, exact `bypass_actors`, exact `pull_request`/`deletion`/`non_fast_forward`), AND `rules/branches/main` shows the same 8 effective checks and rules, AND `verify-required-checks.sh --mode preflight` passes.
+   - Verify semantic diff `rollback-payload` → `desired-payload` removes ONLY the 4 retired checks (`collect`, `acceptance`, `check-bootstrap-used-once`, `branch-protection-config-self-check`) and changes `bypass_actors` to `[]`.
+   - Verify local `chore/simplify-legacy-governance` commits match `agateuu1234@gmail.com`, and verify PR #212 head SHA (`701aaecf6f1ced4080ebaaba8ce5bb25f4cc0cd4`, or refreshed head SHA if moved) has GitHub commit attribution and `SUCCESS` on all 4 retained checks.
+4. Execute `gh api -X PUT /repos/agateuu1234-bit/kline-trainer/rulesets/15660830 --input .../ruleset-15660830-clean-desired-payload.json`.
+5. **Post-PUT Both-Endpoint Verification & §5.3 Recovery**:
+   - Re-read BOTH live `rulesets/15660830` (`ruleset-15660830-clean-after.json`) and live `rules/branches/main` (`rules-branches-main-clean-after.json`).
+   - Enforce Spec §5.3 state-checked recovery: if either GET fails, halt without writing; compare normalized live `rulesets/15660830` against normalized `before` and `desired`, and verify `rules/branches/main` exposes the exact 4 effective required checks and preserved rules (`halt without blind overwrite` if partial or concurrently modified). Run `bash scripts/governance/verify-required-checks.sh --mode assert` as supplementary verification.
+6. Push `chore/simplify-legacy-governance` and create governance PR against `main` with full inventory, footprint delta, H6 coverage table, Ruleset semantic diff, `chore/retire-legacy-ai-review-infra@f6edaf1f` (`BLOCKED` 8/8) cross-reference, all 3 Spec/Plan/Pre-PR review records tied to `FINAL_SHA`, and explicit merge gate requiring `gh pr merge <PR> --match-head-commit <FINAL_SHA>`.
+7. **Post-PR & Blocked-PR Guardrails**:
+   - Verify all 4 required checks pass green on `FINAL_SHA`, verify commit attribution on `FINAL_SHA`, and confirm **both** the governance PR (`FINAL_SHA`) and PR #212 (`701aaecf` or refreshed SHA) show `MERGEABLE` / `CLEAN` under `bypass_actors: []`.
+   - If PUT succeeded and the PR cannot merge under `bypass_actors: []`, follow §5.3 item 3 (inspect `mergeable`/`mergeStateStatus`/attribution, fix PR branch & re-review or have owner adjust Ruleset in UI/API; never restore retired contexts once workflow deletions merge).
+   - Verify untouched: `chore/retire-legacy-ai-review-infra@f6edaf1f`, PR #212, Ruleset `16543330`, global v1.7.0 SHA-256s, and `codex-review` Environment / `OPENAI_API_KEY`.
+8. **Post-Merge Action (after owner executes `gh pr merge <PR> --match-head-commit <FINAL_SHA>`)**:
+   - Do not self-merge. Only after merge succeeds (re-reviewing and re-running CI if the PR head SHA changes before merge), delete obsolete `codex-review` Environment and unused `OPENAI_API_KEY` secret once no other workflows reference them.
