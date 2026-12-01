@@ -779,3 +779,321 @@ def test_cli_refuses_writing_into_v1_archive(tmp_path, monkeypatch):
         "--deploy-dir", str(archive),
     ]) != 0
     assert sorted(p.name for p in archive.iterdir()) == ["000001.SZ_1756656000.zip"]
+
+
+def test_generate_all_sql_rejects_template_override_differing_outside_values(tmp_path):
+    """Fix 1：即使外部传入自定义模板路径，非 VALUES 部分偏离仓库基准模板也必须被拒。"""
+    runbooks = _repo_root() / "docs" / "runbooks"
+    manifest = gsql.load_rebuild_manifest(
+        _write_manifest(tmp_path, _make_valid_manifest_dict())
+    )
+    bad_p15 = tmp_path / gsql.P15_FILENAME
+    p15_text = (runbooks / gsql.P15_FILENAME).read_bytes().decode("utf-8")
+    tampered = p15_text.replace(
+        "   SET status = 'unsent',",
+        "   SET schema_version = 1,\n       status = 'unsent',",
+        1,
+    )
+    assert tampered != p15_text
+    bad_p15.write_bytes(tampered.encode("utf-8"))
+
+    with pytest.raises(r.RebuildMismatch) as ei:
+        gsql.generate_all_sql(
+            manifest,
+            p11_template_path=runbooks / gsql.P11_FILENAME,
+            p15_template_path=bad_p15,
+        )
+    assert "基准" in str(ei.value) or "VALUES 之外" in str(ei.value)
+
+
+def test_verify_generated_sql_rejects_p15_extra_set_column_or_non_null_lease():
+    """Fix 1：P15 UPDATE 只能置 status='unsent' 且三列 lease 全 NULL，且 WHERE 严禁被放宽。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    bad_set = sql.replace(
+        "   SET status = 'unsent',",
+        "   SET schema_version = 1,\n       status = 'unsent',",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_set, kind="p15", expected_new=new_rows)
+
+    bad_lease = sql.replace("lease_id = NULL,", "lease_id = gen_random_uuid(),", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_lease, kind="p15", expected_new=new_rows)
+
+    bad_where = sql.replace(
+        " WHERE id IN (SELECT id FROM p15_targets);",
+        " WHERE id IN (SELECT id FROM p15_targets) OR TRUE;",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_where, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
+    """Fix 1：P11 末尾只读 SELECT 不得带 INTO / FOR UPDATE / 异库表。"""
+    sql, new_rows, _ = _render_sample_by_kind("p11")
+    tail = "SELECT id, stock_code, content_hash, status, file_path FROM training_sets ORDER BY id;"
+    assert tail in sql
+
+    for bad_tail in (
+        "SELECT id, stock_code INTO evil_copy FROM training_sets ORDER BY id;",
+        "SELECT id, stock_code FROM training_sets ORDER BY id FOR UPDATE;",
+        "SELECT id, stock_code FROM other_schema.training_sets ORDER BY id;",
+    ):
+        mutated = sql.replace(tail, bad_tail, 1)
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated, kind="p11", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_schema_qualified_relation_or_non_temp_expected_table():
+    """Fix 2：拒绝带 schema 前缀的表（如 other.training_sets）、非 TEMP 表、无 ON COMMIT DROP 或改列类型。"""
+    sql, new_rows, old_rows = _render_sample_by_kind("p11b")
+
+    bad_lock = sql.replace(
+        "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
+        "LOCK TABLE other_schema.training_sets IN ACCESS EXCLUSIVE MODE;",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            bad_lock, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    no_temp = sql.replace("CREATE TEMP TABLE p11b_old_expected", "CREATE TABLE p11b_old_expected", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            no_temp, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    no_drop = sql.replace(") ON COMMIT DROP;\n\nINSERT INTO p11b_old_expected", ");\n\nINSERT INTO p11b_old_expected", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            no_drop, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    bad_type = sql.replace("    stock_code     varchar(10),", "    stock_code     text,", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            bad_type, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+
+def test_verify_generated_sql_rejects_p11b_or_true_where_disabled_do_or_reordered_stmts():
+    """Fix 2：拦截 WHERE OR TRUE、失效的 IF 条件、空置生命周期检查与语句乱序。"""
+    sql, new_rows, old_rows = _render_sample_by_kind("p11b")
+
+    # 1) WHERE t.id = x.id OR TRUE
+    or_true = sql.replace(" WHERE t.id = x.id;", " WHERE t.id = x.id OR TRUE;", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            or_true, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    # 2) UPDATE 右值改字面量 1（不再从 x.new_schema_version 取）
+    bad_rhs = sql.replace("SET schema_version = x.new_schema_version,", "SET schema_version = 1,", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            bad_rhs, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    # 3) 保留 prev_* 标识符但把生命周期中止条件改成 IF FALSE
+    disabled_lc = sql.replace("IF n_lifecycle_changed <> 0 THEN", "IF FALSE AND n_lifecycle_changed <> 0 THEN", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            disabled_lc, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    # 4) 把第 3 个 DO（新复核）挪到 UPDATE 之前（乱序）
+    upd_stmt = (
+        "UPDATE training_sets t\n"
+        "   SET schema_version = x.new_schema_version,\n"
+        "       content_hash   = x.new_content_hash\n"
+        "  FROM p11b_targets x\n"
+        " WHERE t.id = x.id;"
+    )
+    assert upd_stmt in sql
+    reordered = sql.replace(upd_stmt + "\n\n", "", 1).replace("\nCOMMIT;", f"\n{upd_stmt}\n\nCOMMIT;", 1)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            reordered, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+
+def test_template_diff_preserves_crlf_and_rejects_line_ending_drift():
+    """Fix 3：VALUES 之外仅行尾符从 LF 变 CRLF 也必须被结构 diff 拒绝。"""
+    p11_tpl = (_repo_root() / "docs" / "runbooks" / gsql.P11_FILENAME).read_bytes().decode("utf-8")
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    rendered = gsql.render_p11_sql(p11_tpl, new_rows)
+
+    crlf_drift = rendered.replace("BEGIN;\n", "BEGIN;\r\n", 1)
+    with pytest.raises(r.RebuildMismatch) as ei:
+        gsql.assert_template_diff_only_in_values(
+            p11_tpl, crlf_drift, table_names=("p11_expected",)
+        )
+    assert "VALUES 之外" in str(ei.value) or "换行" in str(ei.value)
+
+    # 纯 CRLF 模板在 render_p11_sql 中应保持 VALUES 之外全部 CRLF 不变
+    p11_crlf = p11_tpl.replace("\n", "\r\n")
+    rendered_crlf = gsql.render_p11_sql(p11_crlf, new_rows)
+    assert "BEGIN;\r\n" in rendered_crlf
+    assert "\r\nCOMMIT;" in rendered_crlf
+
+
+def test_load_rebuild_manifest_rejects_duplicate_json_keys_bad_count_keys_and_trailing_newline(
+    tmp_path,
+):
+    """Fix 4：拒绝 JSON 重键、非法 source_counts 键/类型、以及带尾随换行符的 hash。"""
+    # 1) JSON 重键
+    dup_json = tmp_path / "dup.json"
+    raw = json.dumps(_make_valid_manifest_dict(), ensure_ascii=False)
+    dup_raw = raw[:-1] + ', "statements_issued": 99}'
+    dup_json.write_text(dup_raw, encoding="utf-8")
+    with pytest.raises(r.RebuildMismatch) as ei_dup:
+        gsql.load_rebuild_manifest(dup_json)
+    assert "重复键" in str(ei_dup.value)
+
+    # 2) source_counts 键不合法 / bool / 负值
+    d_bad_keys = _make_valid_manifest_dict()
+    d_bad_keys["source_counts_before"] = {"arbitrary": 1}
+    d_bad_keys["source_counts_after"] = {"arbitrary": 1}
+    with pytest.raises(r.RebuildMismatch):
+        gsql.load_rebuild_manifest(_write_manifest(tmp_path, d_bad_keys, "bad_keys.json"))
+
+    d_bool = _make_valid_manifest_dict()
+    d_bool["source_counts_before"]["klines.count"] = True
+    d_bool["source_counts_after"]["klines.count"] = True
+    with pytest.raises(r.RebuildMismatch):
+        gsql.load_rebuild_manifest(_write_manifest(tmp_path, d_bool, "bad_bool.json"))
+
+    # 3) 带尾随 \n 的 content_hash（re.match + $ 的经典绕过）
+    d_nl = _make_valid_manifest_dict()
+    d_nl["new"][0]["content_hash"] = "1111aaaa\n"
+    with pytest.raises(r.RebuildMismatch):
+        gsql.load_rebuild_manifest(_write_manifest(tmp_path, d_nl, "bad_nl.json"))
+
+    bad_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    bad_rows[0]["content_hash"] = "1111aaaa\n"
+    with pytest.raises(r.RebuildMismatch):
+        gsql.format_expected_values(bad_rows)
+
+
+def test_write_sql_bundle_unconditionally_protects_runbooks_and_cli_protects_manifest(
+    tmp_path, monkeypatch
+):
+    """Fix 5：write_sql_bundle 无条件拒绝写入 docs/runbooks；CLI 禁止 --overwrite 覆写清单。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rendered = {
+        gsql.P11_FILENAME: "p11",
+        gsql.P15_FILENAME: "p15",
+        gsql.P11B_FILENAME: "p11b",
+    }
+
+    # 不传 protected_dirs 时也必须无条件拒写 REPO_RUNBOOKS_DIR
+    prot_sub = gsql.REPO_RUNBOOKS_DIR / "unconditional_guard_test"
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, prot_sub, overwrite=True)
+    assert not prot_sub.exists()
+
+    # 清单路径正好命名在 --out-dir/<P11_FILENAME> 下时，即使 --overwrite 也必须拒写
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    manifest_as_p11 = _write_manifest(
+        out_dir, _make_valid_manifest_dict(), name=gsql.P11_FILENAME
+    )
+    orig_bytes = manifest_as_p11.read_bytes()
+    rc = gsql.main([
+        "--manifest", str(manifest_as_p11),
+        "--out-dir", str(out_dir),
+        "--overwrite",
+    ])
+    assert rc != 0
+    assert manifest_as_p11.read_bytes() == orig_bytes
+
+
+def test_write_sql_bundle_rollback_leaves_no_partial_bundle_on_mid_write_failure(
+    tmp_path, monkeypatch
+):
+    """Fix 6：中途写盘失败不得留下半包（新建目录不残留、既有目录清理已挂文件）。"""
+    import os as _os
+
+    rendered = {
+        gsql.P11_FILENAME: "p11",
+        gsql.P15_FILENAME: "p15",
+        gsql.P11B_FILENAME: "p11b",
+    }
+    new_dir = tmp_path / "brand-new-dir"
+    real_fsync = _os.fsync
+    calls = {"n": 0}
+
+    def boom_fsync(fd):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("simulated disk error on 2nd file")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(_os, "fsync", boom_fsync)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, new_dir, overwrite=False)
+    assert not new_dir.exists(), "整包暂存发布失败时不该留下半截输出目录"
+
+    # 对已存在目录（overwrite=False），第 2 个文件挂载失败时必须清理第 1 个文件
+    existing_dir = tmp_path / "existing"
+    existing_dir.mkdir()
+    calls["n"] = 0
+    real_link = _os.link
+    link_calls = {"n": 0}
+
+    def boom_link(src, dst, **kw):
+        link_calls["n"] += 1
+        if link_calls["n"] == 2:
+            raise OSError("simulated link failure on 2nd file")
+        return real_link(src, dst, **kw)
+
+    monkeypatch.setattr(_os, "fsync", real_fsync)
+    monkeypatch.setattr(_os, "link", boom_link)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, existing_dir, overwrite=False)
+    assert list(existing_dir.iterdir()) == [], "已存在目录写入半途失败应回滚已挂文件"
+
+
+def test_assert_sql_copies_byte_identical_rejects_hardlink_symlink_and_stale_expected_content(
+    tmp_path,
+):
+    """Fix 7：拒绝硬链接别名、符号链接别名，以及双副本一致但与已校验渲染内容不符。"""
+    import os as _os
+
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    expected = {fname: f"fresh-{fname}" for fname in gsql.GENERATED_SQL_FILENAMES}
+    for fname, content in expected.items():
+        (dir_a / fname).write_text(content, encoding="utf-8")
+        (dir_b / fname).write_text(content, encoding="utf-8")
+
+    # 正向对照
+    gsql.assert_sql_copies_byte_identical(dir_a, dir_b, expected_contents=expected)
+
+    # 1) 硬链接别名
+    (dir_b / gsql.P11_FILENAME).unlink()
+    _os.link(dir_a / gsql.P11_FILENAME, dir_b / gsql.P11_FILENAME)
+    with pytest.raises(r.RebuildMismatch) as ei_hl:
+        gsql.assert_sql_copies_byte_identical(dir_a, dir_b, expected_contents=expected)
+    assert "硬链接" in str(ei_hl.value) or "同一文件" in str(ei_hl.value)
+
+    # 2) 符号链接别名
+    (dir_b / gsql.P11_FILENAME).unlink()
+    (dir_b / gsql.P11_FILENAME).symlink_to(dir_a / gsql.P11_FILENAME)
+    with pytest.raises(r.RebuildMismatch) as ei_sl:
+        gsql.assert_sql_copies_byte_identical(dir_a, dir_b, expected_contents=expected)
+    assert "符号链接" in str(ei_sl.value)
+
+    # 3) 两副本互相同步但与 expected_contents 不一致
+    (dir_b / gsql.P11_FILENAME).unlink()
+    (dir_a / gsql.P11_FILENAME).write_text("stale", encoding="utf-8")
+    (dir_b / gsql.P11_FILENAME).write_text("stale", encoding="utf-8")
+    with pytest.raises(r.RebuildMismatch) as ei_stale:
+        gsql.assert_sql_copies_byte_identical(dir_a, dir_b, expected_contents=expected)
+    assert "不一致" in str(ei_stale.value)
