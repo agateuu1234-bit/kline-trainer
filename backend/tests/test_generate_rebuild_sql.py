@@ -830,6 +830,14 @@ def test_verify_generated_sql_rejects_p15_extra_set_column_or_non_null_lease():
     with pytest.raises(r.RebuildMismatch):
         gsql.verify_generated_sql(bad_where, kind="p15", expected_new=new_rows)
 
+    bad_any_ne = sql.replace(
+        " WHERE id IN (SELECT id FROM p15_targets);",
+        " WHERE id <> ANY (SELECT id FROM p15_targets);",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_any_ne, kind="p15", expected_new=new_rows)
+
 
 def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
     """Fix 1：P11 末尾只读 SELECT 不得带 INTO / FOR UPDATE / 异库表。"""
@@ -841,6 +849,7 @@ def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
         "SELECT id, stock_code INTO evil_copy FROM training_sets ORDER BY id;",
         "SELECT id, stock_code FROM training_sets ORDER BY id FOR UPDATE;",
         "SELECT id, stock_code FROM other_schema.training_sets ORDER BY id;",
+        "SELECT id, sneaky_write() FROM training_sets ORDER BY id;",
     ):
         mutated = sql.replace(tail, bad_tail, 1)
         with pytest.raises(r.RebuildMismatch):
@@ -903,6 +912,27 @@ def test_verify_generated_sql_rejects_p11b_or_true_where_disabled_do_or_reordere
     with pytest.raises(r.RebuildMismatch):
         gsql.verify_generated_sql(
             disabled_lc, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    # 3b) 保留完整 IF 语句不改，但在 IF 前把结果变量清零（defeats check while leaving IF intact）
+    reset_lc = sql.replace(
+        "    IF n_lifecycle_changed <> 0 THEN",
+        "    n_lifecycle_changed := 0;\n    IF n_lifecycle_changed <> 0 THEN",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            reset_lc, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+
+    reset_extra = sql.replace(
+        "    IF n_total <> 3 OR n_extra <> 0 OR n_missing <> 0 THEN",
+        "    n_extra := 0;\n    IF n_total <> 3 OR n_extra <> 0 OR n_missing <> 0 THEN",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            reset_extra, kind="p11b", expected_new=new_rows, expected_old=old_rows
         )
 
     # 4) 把第 3 个 DO（新复核）挪到 UPDATE 之前（乱序）
@@ -990,11 +1020,23 @@ def test_write_sql_bundle_unconditionally_protects_runbooks_and_cli_protects_man
         gsql.P11B_FILENAME: "p11b",
     }
 
-    # 不传 protected_dirs 时也必须无条件拒写 REPO_RUNBOOKS_DIR
+    # 不传 protected_dirs 时也必须无条件拒写 REPO_RUNBOOKS_DIR（含祖先 symlink 别名与大小写别名）
     prot_sub = gsql.REPO_RUNBOOKS_DIR / "unconditional_guard_test"
     with pytest.raises(r.RebuildMismatch):
         gsql.write_sql_bundle(rendered, prot_sub, overwrite=True)
     assert not prot_sub.exists()
+
+    anc_sym = tmp_path / "runbooks_anc_sym"
+    anc_sym.symlink_to(gsql.REPO_RUNBOOKS_DIR, target_is_directory=True)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, anc_sym / "sub", overwrite=True)
+    assert not (gsql.REPO_RUNBOOKS_DIR / "sub").exists()
+
+    case_alias = Path(str(gsql.REPO_RUNBOOKS_DIR).replace("/runbooks", "/Runbooks"))
+    if case_alias.exists():
+        with pytest.raises(r.RebuildMismatch):
+            gsql.write_sql_bundle(rendered, case_alias / "case_sub", overwrite=True)
+        assert not (gsql.REPO_RUNBOOKS_DIR / "case_sub").exists()
 
     # 清单路径正好命名在 --out-dir/<P11_FILENAME> 下时，即使 --overwrite 也必须拒写
     out_dir = tmp_path / "out"
@@ -1056,6 +1098,14 @@ def test_write_sql_bundle_rollback_leaves_no_partial_bundle_on_mid_write_failure
     with pytest.raises(r.RebuildMismatch):
         gsql.write_sql_bundle(rendered, existing_dir, overwrite=False)
     assert list(existing_dir.iterdir()) == [], "已存在目录写入半途失败应回滚已挂文件"
+
+    # 3) 对已存在目录在 staging 阶段（第 2 个文件 fsync 失败）也不得残留 .sql-*.tmp
+    calls["n"] = 0
+    monkeypatch.setattr(_os, "link", real_link)
+    monkeypatch.setattr(_os, "fsync", boom_fsync)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, existing_dir, overwrite=False)
+    assert list(existing_dir.iterdir()) == [], "已存在目录暂存第 2 个文件失败不应残留 .sql-*.tmp"
 
 
 def test_assert_sql_copies_byte_identical_rejects_hardlink_symlink_and_stale_expected_content(

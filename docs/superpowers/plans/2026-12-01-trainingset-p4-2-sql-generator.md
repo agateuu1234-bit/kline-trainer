@@ -373,7 +373,7 @@ Unresolved blockers: none
 | **B44** | 跳过 `_verify_transaction_and_lock` 的单事务 `len(tx_indices) != 2` 校验 | `test_verify_generated_sql_rejects_missing_begin_or_split_transactions[p11,p15,p11b]` |
 | **B45** | 跳过 `_verify_transaction_and_lock` 的首句 `TRANS_STMT_BEGIN` 校验 | `test_verify_generated_sql_rejects_missing_begin_or_split_transactions[p11,p15,p11b]` |
 | **B48a** | 跳过 `_verify_expected_temp_table` 的 `actual_ordered != expected_ordered` 回环校验 | `test_verify_generated_sql_rejects_partial_expected_columns_or_wrong_values` |
-| **B48b** | 跳过 `assert_sql_copies_byte_identical` 的 `filecmp.cmp` 逐字节比对 | `test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir` |
+| **B48b** | 跳过 `assert_sql_copies_byte_identical` 的新鲜 `read_bytes()` 逐字节比对（`ba != bb`） | `test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir` |
 | **B58** | 跳过 `assert_template_diff_only_in_values` 的全文/VALUES 未变化检查 | `test_assert_template_diff_only_in_values_rejects_non_values_edits_and_identical_output` |
 | **B61** | 跳过 `_strip_and_verify_psql_meta` 的 `not on_error_stop_seen` 检查 | `test_verify_generated_sql_rejects_missing_or_late_on_error_stop[p11,p15,p11b]` |
 | **B62** | 跳过 `_verify_p15_body` 的 `missing_join` 完整七元组连接校验 | `test_verify_generated_sql_rejects_p15_identity_by_content_hash_only` |

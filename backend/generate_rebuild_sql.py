@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -32,6 +33,7 @@ from rebuild_training_sets import (
     PINNED_TARGETS,
     RebuildMismatch,
     _P11_EXPECTED_COLUMNS,
+    _resolve_v1_archive,
     assert_matches_pinned_targets,
     assert_seven_tuple_shape,
     assert_write_target_is_safe,
@@ -779,13 +781,22 @@ def _verify_p11_trailing_select(stmt) -> None:
         raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带 INTO（CREATE TABLE AS）")
     if stmt.lockingClause:
         raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带 FOR UPDATE/SHARE")
+    if stmt.whereClause is not None or stmt.groupClause or stmt.havingClause is not None:
+        raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带 WHERE / GROUP BY / HAVING")
     if not stmt.fromClause or len(stmt.fromClause) != 1:
         raise RebuildMismatch("p11 COMMIT 之后的 SELECT 必须仅从 training_sets 读取")
     _require_unqualified_rel(stmt.fromClause[0], "training_sets", where="p11 尾随查询")
 
+    for rt in stmt.targetList or ():
+        val = getattr(rt, "val", None)
+        if val is None or val.__class__.__name__ != "ColumnRef" or len(val.fields or ()) != 1:
+            raise RebuildMismatch("p11 COMMIT 之后的 SELECT 只能选择简单列名")
+
     class _CheckSelectOnly(Visitor):
         def visit(self, ancestors, node):
             cls = node.__class__.__name__
+            if cls == "FuncCall":
+                raise RebuildMismatch("p11 尾随查询禁止任何函数调用")
             if cls.endswith("Stmt") and cls not in ("SelectStmt", "RawStmt"):
                 raise RebuildMismatch(f"p11 尾随查询包含非 SELECT 语句节点：{cls}")
 
@@ -1079,6 +1090,7 @@ def _verify_p15_where_pk_sublink(where) -> None:
         where is None
         or where.__class__.__name__ != "SubLink"
         or where.subLinkType != SubLinkType.ANY_SUBLINK
+        or where.operName is not None
     ):
         raise RebuildMismatch("p15 UPDATE WHERE 必须严格为 id IN (SELECT id FROM p15_targets)")
     te = where.testexpr
@@ -1336,6 +1348,30 @@ def _verify_p11b_body(
         msg="p11b DO#3 缺少生效的生命周期四列防漂移中止条件",
     )
 
+    tpl_dos = _p11b_template_do_bodies()
+    for label, actual_body, want_body in (
+        ("DO#1", do1, tpl_dos[0]),
+        ("DO#2", do2, tpl_dos[1]),
+        ("DO#3", do3, tpl_dos[2]),
+    ):
+        if " ".join(actual_body.split()) != " ".join(want_body.split()):
+            raise RebuildMismatch(
+                f"p11b {label} 语句体偏离标准受控守卫（禁止注入额外赋值或改写中止逻辑）"
+            )
+
+
+@functools.lru_cache(maxsize=1)
+def _p11b_template_do_bodies() -> tuple[str, str, str]:
+    clean = _strip_and_verify_psql_meta(P11B_TEMPLATE)
+    stmts = [s.stmt for s in parse_sql(clean)]
+    bodies = [
+        _extract_do_body(s, kind="p11b")
+        for s in stmts
+        if s.__class__.__name__ == "DoStmt"
+    ]
+    assert len(bodies) == 3
+    return (bodies[0], bodies[1], bodies[2])
+
 
 def verify_generated_sql(
     sql_text: str,
@@ -1362,6 +1398,14 @@ def verify_generated_sql(
         if expected_old is None:
             raise RebuildMismatch("校验 p11b 必须同时提供 expected_old")
         _verify_p11b_body(inner, expected_old, expected_new)
+        assert_template_diff_only_in_values(
+            P11B_TEMPLATE,
+            sql_text,
+            table_names=("p11b_old_expected", "p11b_new_expected"),
+            expected_old_rows=1,
+            expected_new_rows=len(PINNED_TARGETS),
+            mismatch_context="p11b 偏离标准模板",
+        )
     else:
         raise RebuildMismatch(f"未知 SQL 类型：{kind!r}")
 
@@ -1422,6 +1466,23 @@ def generate_all_sql(
     }
 
 
+def _assert_not_under_protected_dir(path: Path, protected_dir: Path, *, label: str) -> None:
+    real_path = path.resolve()
+    real_prot = protected_dir.resolve()
+    if real_path == real_prot or real_prot in real_path.parents:
+        raise RebuildMismatch(f"禁止写入{label} {real_prot}：{path}")
+    if real_prot.exists():
+        cur = path
+        while True:
+            if cur.exists() and os.path.samefile(cur, real_prot):
+                raise RebuildMismatch(
+                    f"禁止写入{label} {real_prot}（命中别名 {cur}）：{path}"
+                )
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+
+
 def _preflight_output_dir(
     target_dir: Path,
     *,
@@ -1430,20 +1491,21 @@ def _preflight_output_dir(
     overwrite: bool,
 ) -> Path:
     real_dir = assert_write_target_is_safe(target_dir, kind="SQL 输出目录")
-    all_protected_dirs = (REPO_RUNBOOKS_DIR, *protected_dirs)
-    for pdir in all_protected_dirs:
-        real_prot_dir = Path(pdir).resolve()
-        if real_dir == real_prot_dir or real_prot_dir in real_dir.parents:
-            raise RebuildMismatch(
-                f"禁止在真实重建前写入受保护目录 {real_prot_dir}：{target_dir}"
-            )
+    archive = _resolve_v1_archive()
+    _assert_not_under_protected_dir(target_dir, archive, label="v1 审计归档")
+    for pdir in (REPO_RUNBOOKS_DIR, *protected_dirs):
+        _assert_not_under_protected_dir(target_dir, Path(pdir), label="受保护目录")
+
     protected_resolved = {Path(p).resolve() for p in protected_template_paths}
+    protected_existing = [Path(p) for p in protected_template_paths if Path(p).exists()]
     for fname in GENERATED_SQL_FILENAMES:
         dest = target_dir / fname
         real_dest = assert_write_target_is_safe(
             dest, kind=f"SQL 文件 {fname}", must_not_exist=not overwrite
         )
-        if real_dest in protected_resolved:
+        if real_dest in protected_resolved or (
+            dest.exists() and any(os.path.samefile(dest, p) for p in protected_existing)
+        ):
             raise RebuildMismatch(
                 f"禁止覆写受保护输入文件 {dest}（解析路径 {real_dest}）"
             )
@@ -1451,17 +1513,40 @@ def _preflight_output_dir(
 
 
 def _open_verified_dir_fd(dir_path: Path) -> int:
-    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    """从 `/` 起逐层以 `O_NOFOLLOW` 打开并核验目录身份，防止祖先路径符号链接替换 TOCTOU。"""
+    if not dir_path.is_absolute():
+        raise RebuildMismatch(f"目录路径必须为绝对路径：{dir_path}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
-        return os.open(dir_path, flags)
+        expected_stat = os.stat(dir_path)
     except OSError as exc:
+        raise RebuildMismatch(f"无法读取目录状态 {dir_path}：{exc}") from None
+
+    try:
+        cur_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise RebuildMismatch(f"无法打开根目录句柄：{exc}") from None
+
+    try:
+        for part in dir_path.parts[1:]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        fd_stat = os.fstat(cur_fd)
+        if (fd_stat.st_dev, fd_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino):
+            raise RebuildMismatch(f"目录句柄身份在打开期间发生变化：{dir_path}")
+        return cur_fd
+    except RebuildMismatch:
+        os.close(cur_fd)
+        raise
+    except OSError as exc:
+        os.close(cur_fd)
         raise RebuildMismatch(f"无法安全打开目录句柄 {dir_path}：{exc}") from None
 
 
 def _write_staged_files_in_dir_fd(
-    dir_fd: int, rendered: Mapping[str, str]
-) -> dict[str, str]:
-    tmp_names: dict[str, str] = {}
+    dir_fd: int, rendered: Mapping[str, str], tmp_names: dict[str, str]
+) -> None:
     for fname in GENERATED_SQL_FILENAMES:
         tmp_name = f".sql-{fname}-{secrets.token_hex(6)}.tmp"
         fd = os.open(
@@ -1475,7 +1560,6 @@ def _write_staged_files_in_dir_fd(
             fh.write(rendered[fname])
             fh.flush()
             os.fsync(fh.fileno())
-    return tmp_names
 
 
 def write_sql_bundle(
@@ -1524,7 +1608,8 @@ def write_sql_bundle(
             os.mkdir(staging_name, 0o755, dir_fd=parent_fd)
             staging_fd = _open_verified_dir_fd(staging_path)
             try:
-                tmp_names = _write_staged_files_in_dir_fd(staging_fd, rendered)
+                tmp_names: dict[str, str] = {}
+                _write_staged_files_in_dir_fd(staging_fd, rendered, tmp_names)
                 for fname in GENERATED_SQL_FILENAMES:
                     os.rename(
                         tmp_names[fname],
@@ -1558,7 +1643,7 @@ def write_sql_bundle(
     linked: list[str] = []
     try:
         try:
-            tmp_names = _write_staged_files_in_dir_fd(dir_fd, rendered)
+            _write_staged_files_in_dir_fd(dir_fd, rendered, tmp_names)
             if overwrite:
                 for fname in GENERATED_SQL_FILENAMES:
                     os.replace(
