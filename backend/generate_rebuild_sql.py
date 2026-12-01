@@ -12,14 +12,20 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pglast import parse_sql
+from pglast.enums.lockdefs import AccessExclusiveLock
+from pglast.enums.parsenodes import SetOperation, TransactionStmtKind
+from pglast.stream import RawStream
+from pglast.visitors import Visitor
 
 from generate_training_sets import SCHEMA_VERSION
 from rebuild_training_sets import (
     LEGACY_SCHEMA_VERSION,
     PINNED_TARGETS,
     RebuildMismatch,
+    _P11_EXPECTED_COLUMNS,
     assert_matches_pinned_targets,
     assert_seven_tuple_shape,
 )
@@ -315,10 +321,17 @@ def assert_template_diff_only_in_values(
 
 def render_p11_sql(template_text: str, new_rows: Sequence[dict]) -> str:
     """逐字沿用 P11 模板，仅替换 `p11_expected` 的 `VALUES` 3 行并做结构 diff 断言。"""
+    new_list = [dict(r) for r in new_rows]
+    assert_seven_tuple_shape(
+        new_list, where="P11 的 new_rows", expect_schema_version=SCHEMA_VERSION
+    )
+    assert_matches_pinned_targets(new_list, where="P11 的 new_rows")
+    ordered_new = _order_by_pinned_targets(new_list)
+
     rendered = replace_expected_values(
         template_text,
         table_name="p11_expected",
-        rows=new_rows,
+        rows=ordered_new,
         expected_template_rows=len(PINNED_TARGETS),
     )
     assert_template_diff_only_in_values(
@@ -326,17 +339,24 @@ def render_p11_sql(template_text: str, new_rows: Sequence[dict]) -> str:
         rendered,
         table_names=("p11_expected",),
         expected_old_rows=len(PINNED_TARGETS),
-        expected_new_rows=len(new_rows),
+        expected_new_rows=len(ordered_new),
     )
     return rendered
 
 
 def render_p15_sql(template_text: str, new_rows: Sequence[dict]) -> str:
     """逐字沿用 P15 模板，仅替换 `p15_expected` 的 `VALUES` 3 行并做结构 diff 断言。"""
+    new_list = [dict(r) for r in new_rows]
+    assert_seven_tuple_shape(
+        new_list, where="P15 的 new_rows", expect_schema_version=SCHEMA_VERSION
+    )
+    assert_matches_pinned_targets(new_list, where="P15 的 new_rows")
+    ordered_new = _order_by_pinned_targets(new_list)
+
     rendered = replace_expected_values(
         template_text,
         table_name="p15_expected",
-        rows=new_rows,
+        rows=ordered_new,
         expected_template_rows=len(PINNED_TARGETS),
     )
     assert_template_diff_only_in_values(
@@ -344,7 +364,7 @@ def render_p15_sql(template_text: str, new_rows: Sequence[dict]) -> str:
         rendered,
         table_names=("p15_expected",),
         expected_old_rows=len(PINNED_TARGETS),
-        expected_new_rows=len(new_rows),
+        expected_new_rows=len(ordered_new),
     )
     return rendered
 
@@ -527,9 +547,10 @@ BEGIN
     ) AS x;
 
     SELECT count(*) INTO n_lifecycle_changed
-      FROM training_sets t
-      JOIN p11b_targets x ON t.id = x.id
-     WHERE t.status           IS DISTINCT FROM x.prev_status
+      FROM p11b_targets x
+      LEFT JOIN training_sets t ON t.id = x.id
+     WHERE t.id IS NULL
+        OR t.status           IS DISTINCT FROM x.prev_status
         OR t.lease_id         IS DISTINCT FROM x.prev_lease_id
         OR t.lease_expires_at IS DISTINCT FROM x.prev_lease_expires_at
         OR t.reserved_at      IS DISTINCT FROM x.prev_reserved_at;
@@ -597,3 +618,458 @@ def render_p11b_sql(old_rows: Sequence[dict], new_rows: Sequence[dict]) -> str:
         expected_new_rows=len(PINNED_TARGETS),
     )
     return rendered
+
+
+_IMMUTABLE_FIVE_COLUMNS: tuple[str, ...] = (
+    "stock_code",
+    "stock_name",
+    "start_datetime",
+    "end_datetime",
+    "file_path",
+)
+
+
+def _strip_and_verify_psql_meta(sql_text: str) -> str:
+    """校验 psql 元命令（\\set ON_ERROR_STOP on 必须且仅在 BEGIN 之前出现），返回纯 SQL。"""
+    on_error_stop_seen = False
+    sql_started = False
+    clean_lines: list[str] = []
+
+    for line in sql_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("\\"):
+            if stripped != "\\set ON_ERROR_STOP on":
+                raise RebuildMismatch(f"出现未预期的 psql 元命令：{stripped!r}")
+            if on_error_stop_seen:
+                raise RebuildMismatch("\\set ON_ERROR_STOP on 重复出现")
+            if sql_started:
+                raise RebuildMismatch(
+                    "\\set ON_ERROR_STOP on 必须排在 BEGIN 之前（否则遇错将继续 COMMIT）"
+                )
+            on_error_stop_seen = True
+            continue
+        if stripped and not stripped.startswith("--"):
+            sql_started = True
+        clean_lines.append(line)
+
+    if not on_error_stop_seen:
+        raise RebuildMismatch("缺少 \\set ON_ERROR_STOP on（psql 默认遇错继续执行）")
+    return "\n".join(clean_lines)
+
+
+def _verify_transaction_and_lock(
+    stmts: list, *, kind: Literal["p11", "p15", "p11b"]
+) -> tuple[int, list[str]]:
+    """校验单事务 BEGIN..COMMIT 边界与 ACCESS EXCLUSIVE 表锁，返回 (commit_idx, do_bodies)。"""
+    if not stmts:
+        raise RebuildMismatch(f"{kind} SQL 为空")
+
+    first = stmts[0]
+    if (
+        first.__class__.__name__ != "TransactionStmt"
+        or first.kind != TransactionStmtKind.TRANS_STMT_BEGIN
+    ):
+        raise RebuildMismatch(f"{kind} SQL 第一条语句必须是 BEGIN")
+
+    tx_indices = [
+        (i, s.kind) for i, s in enumerate(stmts) if s.__class__.__name__ == "TransactionStmt"
+    ]
+    if len(tx_indices) != 2 or tx_indices[1][1] != TransactionStmtKind.TRANS_STMT_COMMIT:
+        raise RebuildMismatch(
+            f"{kind} SQL 必须由单个 BEGIN..COMMIT 事务包裹（禁止省略 COMMIT 或拆分事务）"
+        )
+    commit_idx = tx_indices[1][0]
+
+    trailing = stmts[commit_idx + 1 :]
+    if kind == "p11":
+        if len(trailing) > 1 or any(
+            s.__class__.__name__ != "SelectStmt" for s in trailing
+        ):
+            raise RebuildMismatch(
+                "p11 在 COMMIT 之后至多允许 1 条只读 SELECT 语句"
+            )
+    elif trailing:
+        raise RebuildMismatch(
+            f"{kind} 在 COMMIT 之后不允许存在任何语句，实际有 {len(trailing)} 条"
+        )
+
+    lock_idx: int | None = None
+    first_mutation_idx: int | None = None
+    do_bodies: list[str] = []
+    for idx in range(1, commit_idx):
+        node = stmts[idx]
+        cls = node.__class__.__name__
+        if cls == "LockStmt":
+            rels = [r.relname for r in (node.relations or ())]
+            if "training_sets" in rels and node.mode == AccessExclusiveLock:
+                if lock_idx is None:
+                    lock_idx = idx
+        elif cls in ("InsertStmt", "UpdateStmt", "DeleteStmt", "DoStmt"):
+            if first_mutation_idx is None:
+                first_mutation_idx = idx
+            if cls == "DoStmt":
+                bodies = [
+                    a.arg.sval
+                    for a in (node.args or ())
+                    if a.defname == "as" and hasattr(a.arg, "sval")
+                ]
+                if not bodies:
+                    raise RebuildMismatch(f"{kind} 存在空 DO 语句")
+                body = "\n".join(bodies)
+                if "RAISE EXCEPTION" not in body:
+                    raise RebuildMismatch(f"{kind} 的 DO 检查块缺少 RAISE EXCEPTION")
+                do_bodies.append(body)
+
+    if lock_idx is None:
+        raise RebuildMismatch(
+            f"{kind} 缺少 LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE"
+        )
+    if first_mutation_idx is not None and lock_idx > first_mutation_idx:
+        raise RebuildMismatch(
+            f"{kind} 的 ACCESS EXCLUSIVE 表锁必须排在校验与写操作之前"
+        )
+    return commit_idx, do_bodies
+
+
+def _verify_expected_temp_table(
+    stmts: list,
+    *,
+    table_name: str,
+    expected_rows: Sequence[dict],
+    expect_schema_version: int,
+) -> None:
+    """用 pglast 校验临时期望表的 7 列 DDL 与 INSERT VALUES 与清单逐字段一致。"""
+    create_nodes = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "CreateStmt"
+        and s.relation
+        and s.relation.relname == table_name
+    ]
+    if len(create_nodes) != 1:
+        raise RebuildMismatch(
+            f"期望表 {table_name} 的 CREATE TEMP TABLE 应出现 1 次，实际 {len(create_nodes)} 次"
+        )
+    cols = tuple(elt.colname for elt in (create_nodes[0].tableElts or ()))
+    if cols != _P11_EXPECTED_COLUMNS:
+        raise RebuildMismatch(
+            f"期望表 {table_name} 列集合不符：实际 {cols}，应为 {_P11_EXPECTED_COLUMNS}"
+        )
+
+    insert_nodes = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "InsertStmt"
+        and s.relation
+        and s.relation.relname == table_name
+    ]
+    if len(insert_nodes) != 1 or not insert_nodes[0].selectStmt or not insert_nodes[0].selectStmt.valuesLists:
+        raise RebuildMismatch(f"期望表 {table_name} 缺少合法的 INSERT VALUES")
+
+    parsed_rows: list[dict] = []
+    for row in insert_nodes[0].selectStmt.valuesLists:
+        vals = [RawStream()(item).strip().strip("'") for item in row]
+        if len(vals) != len(_P11_EXPECTED_COLUMNS):
+            raise RebuildMismatch(
+                f"期望表 {table_name} 的 VALUES 列数不符：实际 {len(vals)}，应为 {len(_P11_EXPECTED_COLUMNS)}"
+            )
+        d = dict(zip(_P11_EXPECTED_COLUMNS, vals))
+        for k in ("start_datetime", "end_datetime", "schema_version"):
+            try:
+                d[k] = int(d[k])
+            except (ValueError, TypeError) as exc:
+                raise RebuildMismatch(
+                    f"期望表 {table_name} 的 {k} 不是整数：{d[k]!r} ({exc})"
+                ) from None
+        parsed_rows.append(d)
+
+    assert_seven_tuple_shape(
+        parsed_rows,
+        where=f"SQL 中的 {table_name}",
+        expect_schema_version=expect_schema_version,
+    )
+    assert_matches_pinned_targets(parsed_rows, where=f"SQL 中的 {table_name}")
+
+    expected_ordered = _order_by_pinned_targets([dict(r) for r in expected_rows])
+    actual_ordered = _order_by_pinned_targets(parsed_rows)
+    if actual_ordered != expected_ordered:
+        raise RebuildMismatch(
+            f"SQL 中的 {table_name} 七元组与清单不一致：\n"
+            f"  实际：{actual_ordered}\n  清单：{expected_ordered}"
+        )
+
+
+def _extract_except_all_pairs(do_bodies: list[str]) -> set[tuple[str, str]]:
+    """从 DO 块中解析 `(SELECT <7列> FROM A EXCEPT ALL SELECT <7列> FROM B)` 并返回 `(A, B)` 集合。"""
+    pairs: set[tuple[str, str]] = set()
+    pattern = re.compile(
+        r"SELECT\s+stock_code\b.*?EXCEPT\s+ALL\s+SELECT\s+stock_code\b.*?\)\s*AS\s+\w+",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for body in do_bodies:
+        for match in pattern.finditer(body):
+            snippet = match.group(0)
+            # 剥离尾部 `) AS alias` 得到合法 SELECT ... EXCEPT ALL SELECT ...
+            inner = re.sub(r"\)\s*AS\s+\w+\s*$", "", snippet, flags=re.IGNORECASE)
+            try:
+                parsed = parse_sql(inner)
+            except Exception:
+                continue
+            if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "SelectStmt":
+                continue
+            sel = parsed[0].stmt
+            if sel.op != SetOperation.SETOP_EXCEPT or not sel.all:
+                continue
+            larg, rarg = sel.larg, sel.rarg
+            if not larg or not rarg:
+                continue
+            lcols = tuple(
+                t.val.fields[-1].sval
+                for t in (larg.targetList or ())
+                if hasattr(t, "val") and hasattr(t.val, "fields")
+            )
+            rcols = tuple(
+                t.val.fields[-1].sval
+                for t in (rarg.targetList or ())
+                if hasattr(t, "val") and hasattr(t.val, "fields")
+            )
+            if lcols != _P11_EXPECTED_COLUMNS or rcols != _P11_EXPECTED_COLUMNS:
+                continue
+            lfrom = larg.fromClause[0].relname if larg.fromClause else None
+            rfrom = rarg.fromClause[0].relname if rarg.fromClause else None
+            if lfrom and rfrom:
+                pairs.add((lfrom, rfrom))
+    return pairs
+
+
+def _collect_join_eq_columns(node) -> set[tuple[tuple[str, str], tuple[str, str]]]:
+    """收集 AST 中所有 `a.col = b.col` 等值连接对（双向标准化）。"""
+    edges: set[tuple[tuple[str, str], tuple[str, str]]] = set()
+
+    class _Visitor(Visitor):
+        def visit_A_Expr(self, ancestors, expr):
+            names = [n.sval for n in (expr.name or ()) if hasattr(n, "sval")]
+            if names != ["="]:
+                return
+            l, r = expr.lexpr, expr.rexpr
+            if (
+                l.__class__.__name__ == "ColumnRef"
+                and r.__class__.__name__ == "ColumnRef"
+                and len(l.fields) == 2
+                and len(r.fields) == 2
+            ):
+                lp = (l.fields[0].sval, l.fields[1].sval)
+                rp = (r.fields[0].sval, r.fields[1].sval)
+                edges.add((lp, rp))
+                edges.add((rp, lp))
+
+    _Visitor()(node)
+    return edges
+
+
+def _alias_map(from_clause) -> dict[str, str]:
+    """提取 FROM/JOIN 子句中的 `表名 -> 别名(或表名)` 映射。"""
+    mapping: dict[str, str] = {}
+
+    class _Visitor(Visitor):
+        def visit_RangeVar(self, ancestors, rv):
+            alias = rv.alias.aliasname if rv.alias else rv.relname
+            mapping[rv.relname] = alias
+
+    for item in from_clause or ():
+        _Visitor()(item)
+    return mapping
+
+
+def _verify_p11_body(stmts: list, do_bodies: list[str]) -> None:
+    joined_do = "\n".join(do_bodies)
+    if "SELECT count(*) INTO n FROM training_sets" not in joined_do or "IF n <> 0" not in joined_do:
+        raise RebuildMismatch("p11 缺少空表前置检查（n <> 0）")
+
+    ts_inserts = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "InsertStmt"
+        and s.relation
+        and s.relation.relname == "training_sets"
+    ]
+    if len(ts_inserts) != 1:
+        raise RebuildMismatch(f"p11 对 training_sets 的 INSERT 应恰好 1 次，实际 {len(ts_inserts)} 次")
+    ins = ts_inserts[0]
+    ins_cols = tuple(c.name for c in (ins.cols or ()))
+    if ins_cols != _P11_EXPECTED_COLUMNS:
+        raise RebuildMismatch(f"p11 插入列清单不完整：{ins_cols}")
+    if not ins.selectStmt or not ins.selectStmt.fromClause or ins.selectStmt.fromClause[0].relname != "p11_expected":
+        raise RebuildMismatch("p11 插入数据必须来自 p11_expected")
+
+    pairs = _extract_except_all_pairs(do_bodies)
+    if ("training_sets", "p11_expected") not in pairs or ("p11_expected", "training_sets") not in pairs:
+        raise RebuildMismatch("p11 缺少 training_sets 与 p11_expected 完整七元组双向 EXCEPT ALL 校验")
+    if "n_bad_state" not in joined_do:
+        raise RebuildMismatch("p11 缺少 unsent / lease 状态后置检查")
+
+
+def _verify_p15_body(stmts: list, do_bodies: list[str]) -> None:
+    pairs = _extract_except_all_pairs(do_bodies)
+    if ("training_sets", "p15_expected") not in pairs or ("p15_expected", "training_sets") not in pairs:
+        raise RebuildMismatch("p15 缺少 training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸")
+
+    target_inserts = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "InsertStmt"
+        and s.relation
+        and s.relation.relname == "p15_targets"
+    ]
+    if len(target_inserts) != 1:
+        raise RebuildMismatch("p15 缺少向 p15_targets 取主键的 INSERT")
+    sel = target_inserts[0].selectStmt
+    aliases = _alias_map(sel.fromClause if sel else ())
+    if "training_sets" not in aliases or "p15_expected" not in aliases:
+        raise RebuildMismatch("p15_targets 必须连接 training_sets 与 p15_expected")
+    edges = _collect_join_eq_columns(sel)
+    t_al, e_al = aliases["training_sets"], aliases["p15_expected"]
+    missing_join = [c for c in _P11_EXPECTED_COLUMNS if ((t_al, c), (e_al, c)) not in edges]
+    if missing_join:
+        raise RebuildMismatch(
+            f"p15 身份匹配连接缺少完整七元组列 {missing_join}（禁止仅用 CRC32 认身份）"
+        )
+
+    updates = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "UpdateStmt"
+        and s.relation
+        and s.relation.relname == "training_sets"
+    ]
+    if len(updates) != 1:
+        raise RebuildMismatch(f"p15 对 training_sets 的 UPDATE 应恰好 1 次，实际 {len(updates)} 次")
+    upd_where = RawStream()(updates[0].whereClause) if updates[0].whereClause else ""
+    if "p15_targets" not in upd_where or "id" not in upd_where:
+        raise RebuildMismatch("p15 的 UPDATE 必须按 p15_targets 主键 id 进行")
+
+    joined_do = "\n".join(do_bodies)
+    if "status <> 'unsent'" not in joined_do or "lease_id IS NOT NULL" not in joined_do:
+        raise RebuildMismatch("p15 缺少复位后 unsent + lease 全空检查")
+
+
+def _verify_p11b_body(stmts: list, do_bodies: list[str]) -> None:
+    forbidden_writes = [
+        s
+        for s in stmts
+        if s.__class__.__name__ in ("InsertStmt", "DeleteStmt")
+        and s.relation
+        and s.relation.relname == "training_sets"
+    ]
+    if forbidden_writes:
+        raise RebuildMismatch("p11b 严禁对 training_sets 执行 INSERT 或 DELETE")
+
+    pairs = _extract_except_all_pairs(do_bodies)
+    if ("training_sets", "p11b_old_expected") not in pairs or ("p11b_old_expected", "training_sets") not in pairs:
+        raise RebuildMismatch("p11b 缺少与 p11b_old_expected 的完整七元组双向 EXCEPT ALL 身份闸")
+    if ("training_sets", "p11b_new_expected") not in pairs or ("p11b_new_expected", "training_sets") not in pairs:
+        raise RebuildMismatch("p11b 缺少与 p11b_new_expected 的完整七元组双向 EXCEPT ALL 后置复核")
+
+    target_inserts = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "InsertStmt"
+        and s.relation
+        and s.relation.relname == "p11b_targets"
+    ]
+    if len(target_inserts) != 1:
+        raise RebuildMismatch("p11b 缺少向 p11b_targets 取主键的 INSERT")
+    sel = target_inserts[0].selectStmt
+    aliases = _alias_map(sel.fromClause if sel else ())
+    if not {"training_sets", "p11b_old_expected", "p11b_new_expected"}.issubset(aliases):
+        raise RebuildMismatch("p11b_targets 必须同时连接 training_sets、p11b_old_expected、p11b_new_expected")
+    edges = _collect_join_eq_columns(sel)
+    t_al = aliases["training_sets"]
+    o_al = aliases["p11b_old_expected"]
+    n_al = aliases["p11b_new_expected"]
+    if any(((t_al, c), (o_al, c)) not in edges for c in _P11_EXPECTED_COLUMNS):
+        raise RebuildMismatch("p11b_targets 与 p11b_old_expected 必须按完整七元组连接")
+    if any(((o_al, c), (n_al, c)) not in edges for c in _IMMUTABLE_FIVE_COLUMNS):
+        raise RebuildMismatch("p11b_targets 中新旧期望表必须按不可变五元组连接")
+
+    updates = [
+        s
+        for s in stmts
+        if s.__class__.__name__ == "UpdateStmt"
+        and s.relation
+        and s.relation.relname == "training_sets"
+    ]
+    if len(updates) != 1:
+        raise RebuildMismatch(f"p11b 对 training_sets 的 UPDATE 应恰好 1 次，实际 {len(updates)} 次")
+    upd = updates[0]
+    target_cols = {rt.name for rt in (upd.targetList or ())}
+    if target_cols != {"schema_version", "content_hash"}:
+        raise RebuildMismatch(
+            f"p11b 仅允许更新 schema_version 与 content_hash 两列，实际更新了：{sorted(target_cols)}"
+        )
+    from_aliases = _alias_map(upd.fromClause)
+    if "p11b_targets" not in from_aliases:
+        raise RebuildMismatch("p11b UPDATE 的 FROM 子句必须来自 p11b_targets")
+    upd_t_al = upd.relation.alias.aliasname if upd.relation.alias else "training_sets"
+    upd_x_al = from_aliases["p11b_targets"]
+    upd_edges = _collect_join_eq_columns(upd.whereClause) if upd.whereClause else set()
+    if ((upd_t_al, "id"), (upd_x_al, "id")) not in upd_edges:
+        raise RebuildMismatch("p11b UPDATE 必须按主键 t.id = x.id 进行")
+
+    joined_do = "\n".join(do_bodies)
+    for col in ("prev_status", "prev_lease_id", "prev_lease_expires_at", "prev_reserved_at"):
+        if col not in joined_do:
+            raise RebuildMismatch(f"p11b 后置复核缺少生命周期列 {col} 不变校验")
+
+
+def verify_generated_sql(
+    sql_text: str,
+    *,
+    kind: Literal["p11", "p15", "p11b"],
+    expected_new: Sequence[dict],
+    expected_old: Sequence[dict] | None = None,
+) -> None:
+    """用 pglast 对生成的 P11 / P15 / P11b SQL 做深度 AST 与承重判据校验。"""
+    clean_sql = _strip_and_verify_psql_meta(sql_text)
+    try:
+        parsed = parse_sql(clean_sql)
+    except Exception as exc:
+        raise RebuildMismatch(f"{kind} SQL 语法解析失败：{exc}") from None
+
+    stmts = [s.stmt for s in parsed]
+    _, do_bodies = _verify_transaction_and_lock(stmts, kind=kind)
+
+    if kind == "p11":
+        _verify_expected_temp_table(
+            stmts,
+            table_name="p11_expected",
+            expected_rows=expected_new,
+            expect_schema_version=SCHEMA_VERSION,
+        )
+        _verify_p11_body(stmts, do_bodies)
+    elif kind == "p15":
+        _verify_expected_temp_table(
+            stmts,
+            table_name="p15_expected",
+            expected_rows=expected_new,
+            expect_schema_version=SCHEMA_VERSION,
+        )
+        _verify_p15_body(stmts, do_bodies)
+    elif kind == "p11b":
+        if expected_old is None:
+            raise RebuildMismatch("校验 p11b 必须同时提供 expected_old")
+        _verify_expected_temp_table(
+            stmts,
+            table_name="p11b_old_expected",
+            expected_rows=expected_old,
+            expect_schema_version=LEGACY_SCHEMA_VERSION,
+        )
+        _verify_expected_temp_table(
+            stmts,
+            table_name="p11b_new_expected",
+            expected_rows=expected_new,
+            expect_schema_version=SCHEMA_VERSION,
+        )
+        _verify_p11b_body(stmts, do_bodies)
+    else:
+        raise RebuildMismatch(f"未知 SQL 类型：{kind!r}")

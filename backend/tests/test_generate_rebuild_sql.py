@@ -334,3 +334,197 @@ def test_render_p11b_sql_diff_only_in_dual_expected_values():
             expected_new_rows=len(r.PINNED_TARGETS),
         )
     assert "VALUES 之外" in str(ei.value) or "结构 diff" in str(ei.value)
+
+
+def _render_sample_by_kind(kind: str) -> tuple[str, list[dict], list[dict]]:
+    runbooks = _repo_root() / "docs" / "runbooks"
+    old_rows = _make_rows(r.LEGACY_SCHEMA_VERSION, _OLD_HASHES)
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    if kind == "p11":
+        tpl = (runbooks / gsql.P11_FILENAME).read_text(encoding="utf-8")
+        return gsql.render_p11_sql(tpl, new_rows), new_rows, old_rows
+    if kind == "p15":
+        tpl = (runbooks / gsql.P15_FILENAME).read_text(encoding="utf-8")
+        return gsql.render_p15_sql(tpl, new_rows), new_rows, old_rows
+    if kind == "p11b":
+        return gsql.render_p11b_sql(old_rows, new_rows), new_rows, old_rows
+    raise AssertionError(f"unknown kind: {kind}")
+
+
+def test_verify_generated_sql_accepts_all_three_rendered_scripts():
+    for kind in ("p11", "p15", "p11b"):
+        sql, new_rows, old_rows = _render_sample_by_kind(kind)
+        gsql.verify_generated_sql(
+            sql,
+            kind=kind,
+            expected_new=new_rows,
+            expected_old=old_rows if kind == "p11b" else None,
+        )
+
+
+@pytest.mark.parametrize("kind", ["p11", "p15", "p11b"])
+def test_verify_generated_sql_rejects_missing_or_late_on_error_stop(kind):
+    """B61：三份脚本均必须有置于 BEGIN 之前的 \\set ON_ERROR_STOP on。"""
+    sql, new_rows, old_rows = _render_sample_by_kind(kind)
+    exp_old = old_rows if kind == "p11b" else None
+
+    # 1) 删掉 \set ON_ERROR_STOP on
+    missing = sql.replace("\\set ON_ERROR_STOP on\n", "")
+    assert missing != sql
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.verify_generated_sql(
+            missing, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "ON_ERROR_STOP" in str(ei1.value)
+
+    # 2) 移到 BEGIN; 之后
+    late = sql.replace("\\set ON_ERROR_STOP on\n", "").replace(
+        "BEGIN;\n", "BEGIN;\n\\set ON_ERROR_STOP on\n", 1
+    )
+    assert late != sql
+    with pytest.raises(r.RebuildMismatch) as ei2:
+        gsql.verify_generated_sql(
+            late, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "ON_ERROR_STOP" in str(ei2.value)
+
+
+@pytest.mark.parametrize("kind", ["p11", "p15", "p11b"])
+def test_verify_generated_sql_rejects_missing_begin_or_split_transactions(kind):
+    """B44 / B45：必须单事务 BEGIN..COMMIT 包裹，禁止拆成多事务或省略 BEGIN/COMMIT。"""
+    sql, new_rows, old_rows = _render_sample_by_kind(kind)
+    exp_old = old_rows if kind == "p11b" else None
+
+    # 1) 省略 BEGIN
+    no_begin = sql.replace("BEGIN;\n", "", 1)
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.verify_generated_sql(
+            no_begin, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "BEGIN" in str(ei1.value)
+
+    # 2) 省略 COMMIT
+    no_commit = sql.replace("COMMIT;", "", 1)
+    with pytest.raises(r.RebuildMismatch) as ei2:
+        gsql.verify_generated_sql(
+            no_commit, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "COMMIT" in str(ei2.value)
+
+    # 3) 中间提前 COMMIT; BEGIN; 拆成两个事务
+    anchor = "CREATE TEMP TABLE"
+    split = sql.replace(anchor, "COMMIT;\nBEGIN;\n" + anchor, 1)
+    with pytest.raises(r.RebuildMismatch) as ei3:
+        gsql.verify_generated_sql(
+            split, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "事务" in str(ei3.value) or "COMMIT" in str(ei3.value)
+
+
+@pytest.mark.parametrize("kind", ["p11", "p15", "p11b"])
+def test_verify_generated_sql_rejects_missing_access_exclusive_lock(kind):
+    """三份脚本事务内均必须有 LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE。"""
+    sql, new_rows, old_rows = _render_sample_by_kind(kind)
+    exp_old = old_rows if kind == "p11b" else None
+
+    no_lock = sql.replace("LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.verify_generated_sql(
+            no_lock, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "ACCESS EXCLUSIVE" in str(ei1.value)
+
+    weak_lock = sql.replace(
+        "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
+        "LOCK TABLE training_sets IN SHARE MODE;",
+    )
+    with pytest.raises(r.RebuildMismatch) as ei2:
+        gsql.verify_generated_sql(
+            weak_lock, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "ACCESS EXCLUSIVE" in str(ei2.value)
+
+
+def test_verify_generated_sql_rejects_partial_expected_columns_or_wrong_values():
+    """B41 / B48 / B58：期望表缺列或期望值与清单不一致均必须被拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p11")
+
+    # 篡改指纹（B48 / B58，使用合法 8 位小写十六进制以直接命中清单不一致判据）
+    wrong_hash = sql.replace(_NEW_HASHES[0], "9999ffff")
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.verify_generated_sql(wrong_hash, kind="p11", expected_new=new_rows)
+    assert "不一致" in str(ei1.value) or "不符" in str(ei1.value)
+
+    # 期望表缺列（B41：比如去掉 file_path 列定义与值）
+    partial = sql.replace("    file_path      text,\n", "").replace(
+        "'/data/training-sets/000001.SZ_1756656000.zip', ", ""
+    ).replace(
+        "'/data/training-sets/600519.SH_1762099200.zip', ", ""
+    ).replace(
+        "'/data/training-sets/000001.SZ_1762099200.zip', ", ""
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(partial, kind="p11", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_identity_by_content_hash_only():
+    """B62：P15 不得退回按 content_hash 认身份，必须按完整七元组精确匹配取主键。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    bad_join = sql.replace(
+        "    ON  e.stock_code     = t.stock_code\n"
+        "    AND e.stock_name     = t.stock_name\n"
+        "    AND e.start_datetime = t.start_datetime\n"
+        "    AND e.end_datetime   = t.end_datetime\n"
+        "    AND e.schema_version = t.schema_version\n"
+        "    AND e.file_path      = t.file_path\n"
+        "    AND e.content_hash   = t.content_hash;",
+        "    ON  e.content_hash   = t.content_hash;",
+    )
+    assert bad_join != sql
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.verify_generated_sql(bad_join, kind="p15", expected_new=new_rows)
+    assert "七元组" in str(ei1.value) or "连接" in str(ei1.value)
+
+    bad_update = sql.replace(
+        " WHERE id IN (SELECT id FROM p15_targets);",
+        " WHERE content_hash IN (SELECT content_hash FROM p15_expected);",
+    )
+    assert bad_update != sql
+    with pytest.raises(r.RebuildMismatch) as ei2:
+        gsql.verify_generated_sql(bad_update, kind="p15", expected_new=new_rows)
+    assert "p15_targets" in str(ei2.value) or "主键" in str(ei2.value)
+
+
+def test_verify_generated_sql_rejects_p11b_updating_lifecycle_columns_or_missing_pk_join():
+    """P11b 只许按主键 id 更新 schema_version 与 content_hash，严禁动生命周期列或跳过双期望校验。"""
+    sql, new_rows, old_rows = _render_sample_by_kind("p11b")
+
+    # 1) UPDATE 偷改 status 列
+    touch_status = sql.replace(
+        "   SET schema_version = x.new_schema_version,\n"
+        "       content_hash   = x.new_content_hash",
+        "   SET schema_version = x.new_schema_version,\n"
+        "       content_hash   = x.new_content_hash,\n"
+        "       status         = 'unsent'",
+    )
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.verify_generated_sql(
+            touch_status, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+    assert "schema_version" in str(ei1.value) or "仅允许更新" in str(ei1.value)
+
+    # 2) UPDATE 去掉 WHERE t.id = x.id
+    no_pk = sql.replace(" WHERE t.id = x.id;", " WHERE t.stock_code = '000001.SZ';")
+    with pytest.raises(r.RebuildMismatch) as ei2:
+        gsql.verify_generated_sql(
+            no_pk, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
+    assert "主键" in str(ei2.value)
+
+    # 3) 删掉 p11b_old_expected 校验（用空 DO 替换第一个 DO 块）
+    no_old_gate = sql.replace("p11b_old_expected\n    ) AS x;", "p11b_new_expected\n    ) AS x;")
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            no_old_gate, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
