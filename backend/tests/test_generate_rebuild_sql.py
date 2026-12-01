@@ -174,3 +174,95 @@ def test_generator_module_never_imports_or_calls_read_legacy_rows():
             assert node.id != "read_legacy_rows", "禁止引用 read_legacy_rows"
         elif isinstance(node, ast.Attribute):
             assert node.attr != "read_legacy_rows", "禁止调用 .read_legacy_rows"
+
+
+def test_format_expected_values_matches_p11_indentation_and_rejects_unsafe_literals():
+    rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    lines = gsql.format_expected_values(rows)
+    assert len(lines) == len(r.PINNED_TARGETS) * 2
+    assert lines[0] == "    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,"
+    assert lines[1] == "     '/data/training-sets/000001.SZ_1756656000.zip', '1111aaaa'),"
+    assert lines[-1] == "     '/data/training-sets/000001.SZ_1762099200.zip', '3333cccc');"
+
+    for bad_val in ("000001'; DROP TABLE", "000001\n.SZ", "a--b", "a/*b", "a\\b"):
+        bad_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+        bad_rows[0]["stock_name"] = bad_val
+        with pytest.raises(r.RebuildMismatch):
+            gsql.format_expected_values(bad_rows)
+
+
+def test_render_p11_and_p15_diff_only_in_expected_values():
+    import difflib
+
+    runbooks = _repo_root() / "docs" / "runbooks"
+    p11_tpl = (runbooks / gsql.P11_FILENAME).read_text(encoding="utf-8")
+    p15_tpl = (runbooks / gsql.P15_FILENAME).read_text(encoding="utf-8")
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+
+    for fn, tpl, table_name, expected_unchanged in (
+        (gsql.render_p11_sql, p11_tpl, "p11_expected", len(p11_tpl.splitlines()) - 6),
+        (gsql.render_p15_sql, p15_tpl, "p15_expected", len(p15_tpl.splitlines()) - 6),
+    ):
+        rendered = fn(tpl, new_rows)
+        diff = list(
+            difflib.unified_diff(
+                tpl.splitlines(), rendered.splitlines(), lineterm="", n=0
+            )
+        )
+        hunk_headers = [l for l in diff if l.startswith("@@")]
+        assert len(hunk_headers) == 1, f"{table_name} diff 超过 1 个 hunk: {diff}"
+        removed = [l[1:] for l in diff if l.startswith("-") and not l.startswith("---")]
+        added = [l[1:] for l in diff if l.startswith("+") and not l.startswith("+++")]
+        assert len(removed) == 6 and len(added) == 6
+        assert added == gsql.format_expected_values(new_rows)
+        same_lines = sum(
+            1
+            for a, b in zip(tpl.splitlines(), rendered.splitlines())
+            if a == b
+        )
+        assert same_lines == expected_unchanged
+
+
+def test_assert_template_diff_only_in_values_rejects_non_values_edits_and_identical_output():
+    p11_tpl = (_repo_root() / "docs" / "runbooks" / gsql.P11_FILENAME).read_text(encoding="utf-8")
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    rendered = gsql.render_p11_sql(p11_tpl, new_rows)
+
+    # 变异 1a：删掉 \set ON_ERROR_STOP on
+    mut1 = rendered.replace("\\set ON_ERROR_STOP on\n", "")
+    with pytest.raises(r.RebuildMismatch) as ei1:
+        gsql.assert_template_diff_only_in_values(
+            p11_tpl, mut1, table_names=("p11_expected",)
+        )
+    assert "VALUES 之外" in str(ei1.value) or "结构 diff" in str(ei1.value)
+
+    # 变异 1b：修改 COMMIT
+    mut2 = rendered.replace("COMMIT;", "COMMIT; -- edited")
+    with pytest.raises(r.RebuildMismatch) as ei2:
+        gsql.assert_template_diff_only_in_values(
+            p11_tpl, mut2, table_names=("p11_expected",)
+        )
+    assert "VALUES 之外" in str(ei2.value) or "结构 diff" in str(ei2.value)
+
+    # 变异 1c：修改空白行
+    mut3 = rendered.replace("\n\nBEGIN;", "\nBEGIN;")
+    with pytest.raises(r.RebuildMismatch) as ei3:
+        gsql.assert_template_diff_only_in_values(
+            p11_tpl, mut3, table_names=("p11_expected",)
+        )
+    assert "VALUES 之外" in str(ei3.value) or "结构 diff" in str(ei3.value)
+
+    # 变异 2：B58 渲染结果与模板完全一致（VALUES 未变化）
+    with pytest.raises(r.RebuildMismatch) as ei4:
+        gsql.assert_template_diff_only_in_values(
+            p11_tpl, p11_tpl, table_names=("p11_expected",)
+        )
+    assert "未变化" in str(ei4.value)
+
+    # 变异 3：模板缺少或重复 INSERT INTO p11_expected VALUES
+    missing_hdr = p11_tpl.replace("INSERT INTO p11_expected VALUES", "-- removed")
+    with pytest.raises(r.RebuildMismatch):
+        gsql.render_p11_sql(missing_hdr, new_rows)
+    dup_hdr = p11_tpl + "\nINSERT INTO p11_expected VALUES\n    ('x');\n"
+    with pytest.raises(r.RebuildMismatch):
+        gsql.render_p11_sql(dup_hdr, new_rows)
