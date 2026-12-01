@@ -14,12 +14,17 @@ struct DrawingNodeRendererTests {
 
     static func render(_ marks: [DrawingNodeGeometry.NodeMark],
                        scheme: AppColorScheme = .light,
-                       clipTo clip: CGRect? = nil) -> [UInt8] {
+                       clipTo clip: CGRect? = nil,
+                       diameter: CGFloat? = nil) -> [UInt8] {
         var data = [UInt8](repeating: 0, count: W * H * 4)
         let ctx = CGContext(data: &data, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme, clipTo: clip ?? frame)
+        if let diameter {
+            DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme, clipTo: clip ?? frame, diameter: diameter)
+        } else {
+            DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme, clipTo: clip ?? frame)
+        }
         return data
     }
 
@@ -96,5 +101,37 @@ struct DrawingNodeRendererTests {
     func emptyMarksDrawNothing() {
         let data = Self.render([])
         #expect((0..<Self.W).allSatisfy { Self.columnInk(data, x: $0) == 0 })
+    }
+
+    @Test("按线粗传入 diameter 后，真节点与代理三角的像素尺寸同步按比例放大；非法直径 fail-closed")
+    func scaledDiameterEnlargesRealAndProxyMarks() {
+        let c = CGPoint(x: 400, y: 180)
+        let thinReal = Self.render([.real(index: 0, at: c)], diameter: DrawingNodeGeometry.visualDiameter(forThickness: 1))
+        let thickDiameter = DrawingNodeGeometry.visualDiameter(forThickness: 5)
+        let thickReal = Self.render([.real(index: 0, at: c)], diameter: thickDiameter)
+
+        let thinCenterInk = Self.columnInk(thinReal, x: 400)
+        let thickCenterInk = Self.columnInk(thickReal, x: 400)
+        #expect(thickCenterInk >= 14 && thickCenterInk <= 18,
+                "最粗档中心列墨量应接近 \(thickDiameter)pt，实得 \(thickCenterInk)")
+        #expect(thickCenterInk > thinCenterInk,
+                "最粗档必须显著大于最细档：thick=\(thickCenterInk) thin=\(thinCenterInk)")
+        #expect(Self.columnInk(thinReal, x: 407) == 0)
+        #expect(Self.columnInk(thickReal, x: 407) > 0, "最粗档半径约 8.17pt，dx=7pt 处应仍有墨")
+        #expect(Self.columnInk(thickReal, x: 415) == 0, "离中心 15pt 处不该有墨")
+
+        let proxyMark = DrawingNodeGeometry.NodeMark.proxy(index: 0, at: CGPoint(x: 0, y: 180), pointingLeft: true)
+        let thinProxy = Self.render([proxyMark], diameter: DrawingNodeGeometry.visualDiameter(forThickness: 1))
+        let thickProxy = Self.render([proxyMark], diameter: thickDiameter)
+        #expect(Self.columnInk(thinProxy, x: 12) == 0)
+        #expect(Self.columnInk(thickProxy, x: 12) >= 10, "最粗档代理三角底边延伸至 ~16.3pt，x=12 处应有墨")
+        #expect(Self.columnInk(thickProxy, x: 1) < Self.columnInk(thickProxy, x: 12),
+                "放大后仍保持尖头朝左、越往右越厚")
+
+        for invalid in [0, -4, CGFloat.nan] {
+            let empty = Self.render([.real(index: 0, at: c)], diameter: invalid)
+            #expect((0..<Self.W).allSatisfy { Self.columnInk(empty, x: $0) == 0 },
+                    "非法 diameter=\(invalid) 必须 fail-closed 不绘制")
+        }
     }
 }

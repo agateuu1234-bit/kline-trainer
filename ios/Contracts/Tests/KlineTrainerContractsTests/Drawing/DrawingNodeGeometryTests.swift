@@ -451,4 +451,29 @@ struct DrawingNodeGeometryTests {
         #expect(DrawingNodeGeometry.hitTestNode(
             point: expectedA1, drawing: d, mapper: m, isVisible: true, maxAnchors: 2) == 1)
     }
+
+    @Test("节点直径按线宽与最细档保持等比例放大，且不超出命中半径")
+    func visualDiameterScalesProportionallyWithThickness() {
+        let baseLineWidth = HorizontalLineTool.lineWidth(forThickness: 1)
+        let baseDiameter = DrawingNodeGeometry.visualDiameter
+        let baseRatio = baseDiameter / baseLineWidth
+
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 1) == baseDiameter)
+
+        var previous: CGFloat = 0
+        for t in 1...5 {
+            let d = DrawingNodeGeometry.visualDiameter(forThickness: t)
+            let w = HorizontalLineTool.lineWidth(forThickness: t)
+            #expect(abs((d / w) - baseRatio) < 1e-9,
+                    "档位 \(t) 的圆/线比例 \(d / w) 应等于最细档比例 \(baseRatio)")
+            #expect(d > previous, "节点直径应随线粗递增：t=\(t) d=\(d) prev=\(previous)")
+            previous = d
+        }
+
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 0) == baseDiameter)
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: -3) == baseDiameter)
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 99) == DrawingNodeGeometry.visualDiameter(forThickness: 5))
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 5) / 2 < DrawingNodeGeometry.hitRadius,
+                "最粗档视觉半径仍须小于 hitRadius，保证节点边缘像素可命中")
+    }
 }

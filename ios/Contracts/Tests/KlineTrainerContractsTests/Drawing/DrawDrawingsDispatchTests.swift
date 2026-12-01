@@ -278,6 +278,77 @@ struct DrawDrawingsDispatchTests {
         #expect(maxRow > 200 || minRow < 39,
                 "线必须有一部分落在主图框外（证明裁剪没波及线）：inkRows=[\(minRow)…\(maxRow)]")
     }
+
+    @Test("drawSelectionNodes 按线粗缩放选中圆点像素尺寸（含水平线与趋势线）")
+    func selectionNodesScaleWithDrawingThickness() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+
+        func centerColumnInk(for drawing: DrawingObject, tools: [DrawingToolType: any DrawingTool]) -> Int {
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            let view = makeViewFixture()
+            view.drawSelectionNodes(ctx: ctx, mapper: mapper, drawings: [drawing],
+                                    scheme: .light, selectedDrawingID: drawing.id, tools: tools)
+            let x = Int(mapper.indexToX(drawing.anchors[0].candleIndex).rounded())
+            return (0..<h).reduce(0) { acc, row in acc + (data[(row * w + x) * 4 + 3] > 76 ? 1 : 0) }
+        }
+
+        let thinH = DrawingObject(id: "H1", toolType: .horizontal,
+                                  anchors: [DrawingAnchor(period: .m60, candleIndex: 10, price: 150)],
+                                  isExtended: false, panelPosition: 0, thickness: 1)
+        let thickH = DrawingObject(id: "H5", toolType: .horizontal,
+                                   anchors: [DrawingAnchor(period: .m60, candleIndex: 10, price: 150)],
+                                   isExtended: false, panelPosition: 0, thickness: 5)
+        let thinHInk = centerColumnInk(for: thinH, tools: [.horizontal: HorizontalLineTool()])
+        let thickHInk = centerColumnInk(for: thickH, tools: [.horizontal: HorizontalLineTool()])
+        #expect(thinHInk >= 5 && thinHInk <= 9, "最细水平线节点直径应 ~7pt，实得 \(thinHInk)")
+        #expect(thickHInk >= 14 && thickHInk <= 18, "最粗水平线节点直径应 ~16.3pt，实得 \(thickHInk)")
+
+        let thinT = DrawingObject(id: "T1", toolType: .trend,
+                                  anchors: [
+                                      DrawingAnchor(period: .m60, candleIndex: 10, price: 150),
+                                      DrawingAnchor(period: .m60, candleIndex: 25, price: 170),
+                                  ],
+                                  isExtended: false, panelPosition: 0, lineSubType: .segment, thickness: 1)
+        let thickT = DrawingObject(id: "T5", toolType: .trend,
+                                  anchors: [
+                                      DrawingAnchor(period: .m60, candleIndex: 10, price: 150),
+                                      DrawingAnchor(period: .m60, candleIndex: 25, price: 170),
+                                  ],
+                                  isExtended: false, panelPosition: 0, lineSubType: .segment, thickness: 5)
+        let thinTInk = centerColumnInk(for: thinT, tools: [.trend: TrendLineTool()])
+        let thickTInk = centerColumnInk(for: thickT, tools: [.trend: TrendLineTool()])
+        #expect(thinTInk >= 5 && thinTInk <= 9, "最细趋势线节点直径应 ~7pt，实得 \(thinTInk)")
+        #expect(thickTInk >= 14 && thickTInk <= 18, "最粗趋势线节点直径应 ~16.3pt，实得 \(thickTInk)")
+    }
+
+    @Test("drawPendingDrawing 单锚预览圆点随 thickness 参数缩放")
+    func pendingAnchorDotScalesWithThickness() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+        let anchor = DrawingAnchor(period: .m60, candleIndex: 10, price: 150)
+
+        func pendingInk(thickness: Int) -> Int {
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            let view = makeViewFixture()
+            view.drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: [anchor],
+                                    scheme: .light, colorToken: .black,
+                                    thickness: thickness, lineStyle: .solid)
+            let x = Int(mapper.indexToX(10).rounded())
+            return (0..<h).reduce(0) { acc, row in acc + (data[(row * w + x) * 4 + 3] > 76 ? 1 : 0) }
+        }
+
+        let thinInk = pendingInk(thickness: 1)
+        let thickInk = pendingInk(thickness: 5)
+        #expect(thinInk >= 5 && thinInk <= 9, "最细待落点圆点直径应 ~7pt，实得 \(thinInk)")
+        #expect(thickInk >= 14 && thickInk <= 18, "最粗待落点圆点直径应 ~16.3pt，实得 \(thickInk)")
+    }
 }
 
 // MARK: - Spies / fixtures

@@ -10,9 +10,17 @@ import CoreGraphics
 @MainActor
 public enum DrawingNodeGeometry {
 
-    /// D124：节点**视觉**直径（pt）。线宽档 1–5 = 1.5…3.5pt ⇒ 7pt 是最粗线的 2 倍，
-    /// 满足 D107「与线连成一体」又看得出是个点。
+    /// D124：节点**视觉**直径基准（pt，对应最细线 `thickness == 1` 的 1.5pt）。
+    /// 粗线按同比例放大见 `visualDiameter(forThickness:)`。
     public static let visualDiameter: CGFloat = 7
+
+    /// 按线宽与最细档（`thickness == 1`，7pt / 1.5pt）的相同比例缩放节点视觉直径，
+    /// 使粗线选中与待落点圆点仍清晰可辨，且最大档半径（≈8.17pt）仍小于 `hitRadius`（11pt）。
+    public static func visualDiameter(forThickness thickness: Int) -> CGFloat {
+        let baseWidth = HorizontalLineTool.lineWidth(forThickness: DrawingDefaultStyle.thicknessRange.lowerBound)
+        let width = HorizontalLineTool.lineWidth(forThickness: thickness)
+        return visualDiameter * (width / baseWidth)
+    }
 
     /// D124：节点**命中**半径（pt）。与线的命中容差（8pt，`HorizontalLineTool.swift:24`）**各自一份** ——
     /// 两者量纲不同：线是一维带宽，节点是二维圆盘。11 ≥ 8 保证「节点附近凡线命中的点、节点也命中」。

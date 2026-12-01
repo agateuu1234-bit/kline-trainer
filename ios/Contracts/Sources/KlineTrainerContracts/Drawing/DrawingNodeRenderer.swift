@@ -20,15 +20,16 @@ public enum DrawingNodeRenderer {
     /// ⛔ 调用方绝不能把线的绘制包进这道裁剪里 —— 线今天就是不裁剪的，给它加上会让贴边的线变细
     ///    （那是本片范围之外的行为改动，`selectionLeavesLinePixelsUntouched` 钉死）。
     public static func draw(ctx: CGContext, marks: [DrawingNodeGeometry.NodeMark],
-                            scheme: AppColorScheme, clipTo frame: CGRect) {
-        guard !marks.isEmpty else { return }
+                            scheme: AppColorScheme, clipTo frame: CGRect,
+                            diameter: CGFloat = DrawingNodeGeometry.visualDiameter) {
+        guard !marks.isEmpty, diameter.isFinite, diameter > 0 else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: frame)
         let c = inkRGBA(scheme: scheme)
         ctx.setFillColor(CGColor(srgbRed: CGFloat(c.red), green: CGFloat(c.green),
                                  blue: CGFloat(c.blue), alpha: CGFloat(c.alpha)))
-        let d = DrawingNodeGeometry.visualDiameter
+        let d = diameter
         for mark in marks {
             switch mark {
             case let .real(_, p):

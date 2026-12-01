@@ -77,7 +77,8 @@ extension KLineView {
         // D125：裁剪只作用于节点与代理标记 —— `DrawingNodeRenderer.draw` 内部自带
         // saveGState/clip/restoreGState，故别处画的线**一点不受影响**。
         DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme,
-                                 clipTo: mapper.viewport.mainChartFrame)
+                                 clipTo: mapper.viewport.mainChartFrame,
+                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: drawing.thickness))
     }
 
     /// P1c-4（D147 / D106）：正在落点中的 pending 锚与连线预览。
@@ -108,7 +109,8 @@ extension KLineView {
             ctx.restoreGState()
         }
         DrawingNodeRenderer.draw(ctx: ctx, marks: elements.marks, scheme: scheme,
-                                 clipTo: mapper.viewport.mainChartFrame)
+                                 clipTo: mapper.viewport.mainChartFrame,
+                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: thickness))
     }
 }
 
