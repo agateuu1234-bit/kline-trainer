@@ -351,7 +351,7 @@ struct DrawDrawingsDispatchTests {
         #expect(thickInk >= 14 && thickInk <= 18, "最粗待落点圆点直径应 ~16.3pt，实得 \(thickInk)")
     }
 
-    @Test("P1c-5 Q6 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内")
+    @Test("P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内")
     func channelToolRendersFillBandAndStrokesClippedToMainChartFrame() {
         let w = 320, h = 240
         let mapper = makeMapperFixture() // mainChartFrame = 320x200
@@ -400,7 +400,7 @@ struct DrawDrawingsDispatchTests {
         #expect(light.belowFrameInk == 0 && dark.belowFrameInk == 0)
     }
 
-    @Test("P1c-5 Q6 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内")
+    @Test("P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内")
     func rectToolRendersFillAndBordersClippedToMainChartFrame() {
         let w = 320, h = 240
         let mapper = makeMapperFixture() // mainChartFrame = 320x200

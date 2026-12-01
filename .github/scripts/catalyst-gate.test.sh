@@ -612,13 +612,18 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   两条节点按线粗缩放 UIKit 像素测试（总 106 条 UIKit-gated），并将 `KLineViewCompileTests` 原 L8c 契约翻转为
 #   `D145 / §4 #8` 双工具注册表校验；host-pure 侧同步新增 2 条节点比例/渲染像素回归。
 #   pass-main-current.log 与 all-passed.tests.json 已用本轮真 Catalyst 构建日志/结果包同步重裁。
+#   【划线 P1c 第 5 片（ChannelTool + RectTool）】total 2061→2085（+24），uikit 106→111（+5）：
+#   新增 `DrawDrawingsDispatchTests` 3 条（Channel/Rect 日夜像素与类型覆盖/样式参数实例化）与
+#   `ChartContainerViewDrawingSessionTests` 2 条（Channel 三击提交+跨面板丢 pending、Rect 两击提交并自动选中），
+#   总计 111 条 UIKit-gated，host-pure 同步新增 19 条几何/编辑路由/持久化往返回归。
+#   pass-main-current.log 与 all-passed.tests.json 已用本轮真冷 Catalyst 构建日志/结果包同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2061" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 106 / total 2061）→ GATE PASS 且回显 2061 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2085" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 111 / total 2085）→ GATE PASS 且回显 2085 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2061，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2085，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

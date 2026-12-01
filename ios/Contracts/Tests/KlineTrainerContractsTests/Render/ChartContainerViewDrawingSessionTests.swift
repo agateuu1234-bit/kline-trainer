@@ -667,12 +667,14 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending")
     func channelThreeTapCommitAndCrossPanelDiscard() throws {
         let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
-        for _ in 0..<5 { _ = engine.advanceTick() }
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
         upperC.rebuildRenderState(bounds: bounds)
         lowerC.rebuildRenderState(bounds: bounds)
         engine.beginDrawingSession(tool: .channel)
 
         let vp = upperV.renderState.viewport
+        #expect(vp.visibleCount >= 2, "前提：推进两步后上面板应至少有 2 根可见 K 线")
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
         let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
         let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
@@ -711,11 +713,13 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中")
     func rectTwoTapCommitAndAutoSelect() throws {
         let (engine, upperC, _, upperV, _) = makeRig()
-        for _ in 0..<5 { _ = engine.advanceTick() }
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
         upperC.rebuildRenderState(bounds: bounds)
         engine.beginDrawingSession(tool: .rect)
 
         let vp = upperV.renderState.viewport
+        #expect(vp.visibleCount >= 2, "前提：推进两步后上面板应至少有 2 根可见 K 线")
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
         let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
         let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
