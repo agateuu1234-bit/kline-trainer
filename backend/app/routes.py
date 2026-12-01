@@ -42,7 +42,7 @@ def current_repository_kind() -> str:
     - 固定字面量而非类名派生：类名派生会得到 "asyncpgleaserepository" 这种。
     - 不写第三个取值：_default_repo 未设的第三态在组合根不可达
       （app/main.py 模块 import 即 set_default_repo(InMemoryLeaseRepository())），
-      按 CLAUDE.md §2 不为不可达场景写分支；isinstance 对 None 自然落到 "inmemory"。
+      不为不可达场景写分支；isinstance 对 None 自然落到 "inmemory"。
     - 刻意读模块全局而非经 Depends(get_repository)：/health 的职责是报**地面真相**
       （这个进程实际装配了什么），而 Depends 是可被 app.dependency_overrides 顶掉的 ——
       走 Depends 就等于允许测试替身把真相遮住，那这个字段也就不再能用来判「真连上没」。

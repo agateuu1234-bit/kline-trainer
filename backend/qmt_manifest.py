@@ -1642,8 +1642,7 @@ def _require_no_progress_rollback(previous: dict | None, payload: dict,
         # `staged_export_log` ——它既是读侧**必需键**（永不缺席、永不为
         # None），又是**冻结字段**（本函数前面的 ① 已经保证 payload 与
         # previous 逐字段相同），所以 `sel is not None` 永远成立，
-        # `nb ≥ 0` 因此必然成立（U12 是它的表征用例）。按 CLAUDE.md §2
-        # 不为不可能的场景写处理。
+        # `nb ≥ 0` 因此必然成立（U12 是它的表征用例；不为不可能的场景写处理）。
         # ⚠️ 这个依据不是永久的：哪天 `staged_export_log` 不再是必需键、
         # 或者不再是冻结字段，这两处前提只要有一处被放宽，这里的「恒真」
         # 就会落空，退款分支就会在负数场景下悄悄放行。
