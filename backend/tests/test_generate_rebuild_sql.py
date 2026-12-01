@@ -662,3 +662,107 @@ def test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir(t
     with pytest.raises(r.RebuildMismatch) as ei_miss:
         gsql.assert_sql_copies_byte_identical(dir_a, dir_b)
     assert gsql.P11B_FILENAME in str(ei_miss.value)
+
+
+def test_cli_generates_two_byte_identical_bundles_from_manifest(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    manifest_path = _write_manifest(tmp_path, _make_valid_manifest_dict())
+    out_dir = tmp_path / "repo-copy"
+    deploy_dir = tmp_path / "deploy-copy"
+
+    rc = gsql.main([
+        "--manifest", str(manifest_path),
+        "--out-dir", str(out_dir),
+        "--deploy-dir", str(deploy_dir),
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    for fname in gsql.GENERATED_SQL_FILENAMES:
+        assert fname in out
+        assert (out_dir / fname).is_file()
+        assert (deploy_dir / fname).is_file()
+    gsql.assert_sql_copies_byte_identical(out_dir, deploy_dir)
+
+
+def test_cli_refuses_same_out_dir_and_deploy_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    manifest_path = _write_manifest(tmp_path, _make_valid_manifest_dict())
+    same_dir = tmp_path / "same"
+
+    rc = gsql.main([
+        "--manifest", str(manifest_path),
+        "--out-dir", str(same_dir),
+        "--deploy-dir", str(same_dir),
+    ])
+    assert rc != 0
+    assert not same_dir.exists()
+
+
+def test_cli_refuses_when_template_and_out_dir_overlap_protecting_repo_v1_sql(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    manifest_path = _write_manifest(tmp_path, _make_valid_manifest_dict())
+    tpl_dir = tmp_path / "tpl"
+    tpl_dir.mkdir()
+    runbooks = _repo_root() / "docs" / "runbooks"
+    p11_copy = tpl_dir / gsql.P11_FILENAME
+    p15_copy = tpl_dir / gsql.P15_FILENAME
+    p11_orig = (runbooks / gsql.P11_FILENAME).read_bytes()
+    p15_orig = (runbooks / gsql.P15_FILENAME).read_bytes()
+    p11_copy.write_bytes(p11_orig)
+    p15_copy.write_bytes(p15_orig)
+
+    rc = gsql.main([
+        "--manifest", str(manifest_path),
+        "--out-dir", str(tpl_dir),
+        "--p11-template", str(p11_copy),
+        "--p15-template", str(p15_copy),
+        "--overwrite",
+    ])
+    assert rc != 0
+    assert p11_copy.read_bytes() == p11_orig
+    assert p15_copy.read_bytes() == p15_orig
+
+
+def test_cli_refuses_writing_into_repo_runbooks_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    manifest_path = _write_manifest(tmp_path, _make_valid_manifest_dict())
+    runbooks = gsql.REPO_RUNBOOKS_DIR
+    p11_orig = (runbooks / gsql.P11_FILENAME).read_bytes()
+    p15_orig = (runbooks / gsql.P15_FILENAME).read_bytes()
+
+    for args in (
+        ["--manifest", str(manifest_path), "--out-dir", str(runbooks), "--overwrite"],
+        [
+            "--manifest", str(manifest_path),
+            "--out-dir", str(tmp_path / "ok"),
+            "--deploy-dir", str(runbooks / "sub"),
+            "--overwrite",
+        ],
+    ):
+        rc = gsql.main(args)
+        assert rc != 0
+
+    assert (runbooks / gsql.P11_FILENAME).read_bytes() == p11_orig
+    assert (runbooks / gsql.P15_FILENAME).read_bytes() == p15_orig
+    assert not (runbooks / gsql.P11B_FILENAME).exists()
+    assert not (runbooks / "sub").exists()
+
+
+def test_cli_refuses_writing_into_v1_archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    archive = tmp_path / "qmt_trial_out"
+    archive.mkdir()
+    (archive / "000001.SZ_1756656000.zip").write_bytes(b"V1")
+    manifest_path = _write_manifest(tmp_path, _make_valid_manifest_dict())
+
+    assert gsql.main(["--manifest", str(manifest_path), "--out-dir", str(archive)]) != 0
+    assert gsql.main([
+        "--manifest", str(manifest_path),
+        "--out-dir", str(tmp_path / "ok"),
+        "--deploy-dir", str(archive),
+    ]) != 0
+    assert sorted(p.name for p in archive.iterdir()) == ["000001.SZ_1756656000.zip"]

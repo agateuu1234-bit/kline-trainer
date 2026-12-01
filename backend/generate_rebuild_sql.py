@@ -7,10 +7,12 @@
 """
 from __future__ import annotations
 
+import argparse
 import filecmp
 import json
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -34,8 +36,6 @@ from rebuild_training_sets import (
     assert_write_target_is_safe,
 )
 
-REPO_RUNBOOKS_DIR: Path = Path(__file__).resolve().parents[1] / "docs" / "runbooks"
-
 P11_FILENAME = "2026-08-24-qmt-nas-p11-insert-training-sets.sql"
 P15_FILENAME = "2026-08-24-qmt-nas-p15-reset-training-sets.sql"
 P11B_FILENAME = "2026-08-24-qmt-nas-p11b-update-training-sets.sql"
@@ -44,6 +44,10 @@ GENERATED_SQL_FILENAMES: tuple[str, ...] = (
     P15_FILENAME,
     P11B_FILENAME,
 )
+
+REPO_RUNBOOKS_DIR: Path = Path(__file__).resolve().parents[1] / "docs" / "runbooks"
+DEFAULT_P11_TEMPLATE_PATH: Path = REPO_RUNBOOKS_DIR / P11_FILENAME
+DEFAULT_P15_TEMPLATE_PATH: Path = REPO_RUNBOOKS_DIR / P15_FILENAME
 
 MANIFEST_REQUIRED_KEYS: frozenset[str] = frozenset({
     "new",
@@ -1134,26 +1138,13 @@ def write_sql_bundle(
         )
 
     out_dir = Path(target_dir)
-    real_dir = assert_write_target_is_safe(out_dir, kind="SQL 输出目录")
-    for pdir in protected_dirs:
-        real_prot_dir = Path(pdir).resolve()
-        if real_dir == real_prot_dir or real_prot_dir in real_dir.parents:
-            raise RebuildMismatch(
-                f"禁止在真实重建前写入受保护目录 {real_prot_dir}：{out_dir}"
-            )
-
-    protected_resolved = {Path(p).resolve() for p in protected_template_paths}
-    dest_map: list[tuple[Path, str]] = []
-    for fname in GENERATED_SQL_FILENAMES:
-        dest = out_dir / fname
-        real_dest = assert_write_target_is_safe(
-            dest, kind=f"SQL 文件 {fname}", must_not_exist=not overwrite
-        )
-        if real_dest in protected_resolved:
-            raise RebuildMismatch(
-                f"禁止覆写源模板文件 {dest}（解析路径 {real_dest}）"
-            )
-        dest_map.append((dest, rendered[fname]))
+    _preflight_output_dir(
+        out_dir,
+        protected_template_paths=protected_template_paths,
+        protected_dirs=protected_dirs,
+        overwrite=overwrite,
+    )
+    dest_map = [(out_dir / fname, rendered[fname]) for fname in GENERATED_SQL_FILENAMES]
 
     if out_dir.exists() and not out_dir.is_dir():
         raise RebuildMismatch(f"SQL 输出路径 {out_dir} 已存在但不是目录")
@@ -1216,3 +1207,120 @@ def assert_sql_copies_byte_identical(dir_a: Path, dir_b: Path) -> None:
             raise RebuildMismatch(
                 f"{fname} 在 {pa} 与 {pb} 两份副本之间存在字节不一致"
             )
+
+
+def _preflight_output_dir(
+    target_dir: Path,
+    *,
+    protected_template_paths: Sequence[Path],
+    protected_dirs: Sequence[Path],
+    overwrite: bool,
+) -> Path:
+    real_dir = assert_write_target_is_safe(target_dir, kind="SQL 输出目录")
+    for pdir in protected_dirs:
+        real_prot_dir = Path(pdir).resolve()
+        if real_dir == real_prot_dir or real_prot_dir in real_dir.parents:
+            raise RebuildMismatch(
+                f"禁止在真实重建前写入受保护目录 {real_prot_dir}：{target_dir}"
+            )
+    protected_resolved = {Path(p).resolve() for p in protected_template_paths}
+    for fname in GENERATED_SQL_FILENAMES:
+        dest = target_dir / fname
+        real_dest = assert_write_target_is_safe(
+            dest, kind=f"SQL 文件 {fname}", must_not_exist=not overwrite
+        )
+        if real_dest in protected_resolved:
+            raise RebuildMismatch(
+                f"禁止覆写源模板文件 {dest}（解析路径 {real_dest}）"
+            )
+    return real_dir
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="切片一 P4 片 2（R3）：由 P4-1 清单 JSON 生成 P11 / P15 / P11b 三份 SQL"
+    )
+    ap.add_argument("--manifest", required=True, help="P4-1 产出的 7 键清单 JSON 路径")
+    ap.add_argument("--out-dir", required=True, help="第一份 SQL 输出目录")
+    ap.add_argument("--deploy-dir", help="可选：第二份（待部署）SQL 输出目录，须与 --out-dir 逐字节一致")
+    ap.add_argument(
+        "--p11-template",
+        default=str(DEFAULT_P11_TEMPLATE_PATH),
+        help="P11 模板 SQL 路径",
+    )
+    ap.add_argument(
+        "--p15-template",
+        default=str(DEFAULT_P15_TEMPLATE_PATH),
+        help="P15 模板 SQL 路径",
+    )
+    ap.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="允许原子覆盖非受保护目标目录中的同名 SQL",
+    )
+    args = ap.parse_args(argv)
+
+    p11_tpl_path = Path(args.p11_template)
+    p15_tpl_path = Path(args.p15_template)
+    protected_tpls = (p11_tpl_path, p15_tpl_path)
+    protected_dirs = (REPO_RUNBOOKS_DIR,)
+    out_dir = Path(args.out_dir)
+    deploy_dir = Path(args.deploy_dir) if args.deploy_dir else None
+
+    try:
+        manifest = load_rebuild_manifest(Path(args.manifest))
+        real_out = _preflight_output_dir(
+            out_dir,
+            protected_template_paths=protected_tpls,
+            protected_dirs=protected_dirs,
+            overwrite=args.overwrite,
+        )
+        if deploy_dir is not None:
+            real_deploy = _preflight_output_dir(
+                deploy_dir,
+                protected_template_paths=protected_tpls,
+                protected_dirs=protected_dirs,
+                overwrite=args.overwrite,
+            )
+            if real_out == real_deploy:
+                raise RebuildMismatch(
+                    f"--out-dir 与 --deploy-dir 解析到同一目录 {real_out}，拒绝自比"
+                )
+
+        rendered = generate_all_sql(
+            manifest,
+            p11_template_path=p11_tpl_path,
+            p15_template_path=p15_tpl_path,
+        )
+        write_sql_bundle(
+            rendered,
+            out_dir,
+            overwrite=args.overwrite,
+            protected_template_paths=protected_tpls,
+            protected_dirs=protected_dirs,
+        )
+        if deploy_dir is not None:
+            write_sql_bundle(
+                rendered,
+                deploy_dir,
+                overwrite=args.overwrite,
+                protected_template_paths=protected_tpls,
+                protected_dirs=protected_dirs,
+            )
+            assert_sql_copies_byte_identical(out_dir, deploy_dir)
+    except RebuildMismatch as exc:
+        print(f"SQL 生成中止：{exc}", file=sys.stderr)
+        return 2
+
+    names = ", ".join(GENERATED_SQL_FILENAMES)
+    if deploy_dir is not None:
+        print(
+            f"已生成并校验三份 SQL（{names}）至 {out_dir} 与 {deploy_dir}（双副本逐字节一致）。"
+        )
+    else:
+        print(f"已生成并校验三份 SQL（{names}）至 {out_dir}。")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
