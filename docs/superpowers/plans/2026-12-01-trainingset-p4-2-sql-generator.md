@@ -379,3 +379,21 @@ Unresolved blockers: none
 | **B62** | 跳过 `_verify_p15_body` 的 `missing_join` 完整七元组连接校验 | `test_verify_generated_sql_rejects_p15_identity_by_content_hash_only` |
 | **B67** | 从 `GENERATED_SQL_FILENAMES` 移除 `P11B_FILENAME` | `test_generate_all_sql_returns_verified_three_files`、`test_write_sql_bundle_overwrite_writes_atomically_and_cleanups_tmp`、`test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir`、`test_cli_generates_two_byte_identical_bundles_from_manifest` |
 | **B68** | 跳过 `load_rebuild_manifest` 对 `old_raw` 的 `LEGACY_SCHEMA_VERSION` 校验 | `test_load_rebuild_manifest_rejects_wrong_generation_and_unchanged_hash` |
+
+---
+
+## Pre-PR Review 记录（Review Routing V1.7.1）
+
+```text
+Review: Pre-PR Review / feat/trainingset-p4-2-sql-generator (reviewed code commit f6f4f6b333d45ecbc5597585592355f161a17a28; base a56ed16c)
+Tier: L3
+Reviewer requested: omp / openai-codex / gpt-6.2-sol / high (codex_sol_high)
+Runtime observed: openai-codex / gpt-6.2-sol (stopReason=stop; Rounds 1-5 tools=read,grep[,glob]; Round 6 text-only evidence verification; 0 errors; effort not separately printed in JSONL)
+Reason: Migration & data-consistency critical gate (R3 P11/P15/P11b SQL generation, transactional & AST guards)
+Outcome: PASS
+Rounds: 6 / 6 / 6
+Failed invocations: 0
+Fallback / escalation: none (retained codex_sol_high across all 6 rounds due to continuous monotonic progress and zero dispute/stagnation)
+Budget extensions: R4 (3->4: close 3 localized Round 3 AST/ancestor-samefile findings); R5 (4->5: close 3 localized Round 4 INSERT/SELECT/case-alias-test findings); R6 (5->6: supply focused APFS case-alias pass/fail run log for Round 5 INSUFFICIENT)
+Unresolved blockers: none
+```
