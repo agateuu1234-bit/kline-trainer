@@ -266,3 +266,71 @@ def test_assert_template_diff_only_in_values_rejects_non_values_edits_and_identi
     dup_hdr = p11_tpl + "\nINSERT INTO p11_expected VALUES\n    ('x');\n"
     with pytest.raises(r.RebuildMismatch):
         gsql.render_p11_sql(dup_hdr, new_rows)
+
+
+def test_render_p11b_sql_contains_dual_expected_tables_and_lifecycle_preservation():
+    old_rows = _make_rows(r.LEGACY_SCHEMA_VERSION, _OLD_HASHES)
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    sql = gsql.render_p11b_sql(old_rows, new_rows)
+
+    for marker in (
+        "\\set ON_ERROR_STOP on",
+        "BEGIN;",
+        "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
+        "CREATE TEMP TABLE p11b_old_expected",
+        "CREATE TEMP TABLE p11b_new_expected",
+        "CREATE TEMP TABLE p11b_targets",
+        "ON COMMIT DROP",
+        "EXCEPT ALL",
+        "UPDATE training_sets",
+        "WHERE t.id = x.id",
+        "prev_status",
+        "prev_lease_id",
+        "prev_lease_expires_at",
+        "prev_reserved_at",
+        "IS DISTINCT FROM",
+        "COMMIT;",
+    ):
+        assert marker in sql, f"P11b 缺少关键标记：{marker}"
+
+    for line in gsql.format_expected_values(old_rows):
+        assert line in sql
+    for line in gsql.format_expected_values(new_rows):
+        assert line in sql
+
+
+def test_render_p11b_sql_rejects_mismatched_old_new_identities():
+    old_rows = _make_rows(r.LEGACY_SCHEMA_VERSION, _OLD_HASHES)
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+
+    # 五元组不匹配
+    bad_new = [dict(row) for row in new_rows]
+    bad_new[0]["file_path"] = "/data/training-sets/OTHER.zip"
+    with pytest.raises(r.RebuildMismatch):
+        gsql.render_p11b_sql(old_rows, bad_new)
+
+    # 指纹未变化
+    same_hash_new = [dict(row) for row in new_rows]
+    same_hash_new[1]["content_hash"] = old_rows[1]["content_hash"]
+    with pytest.raises(r.RebuildMismatch):
+        gsql.render_p11b_sql(old_rows, same_hash_new)
+
+
+def test_render_p11b_sql_diff_only_in_dual_expected_values():
+    old_rows = _make_rows(r.LEGACY_SCHEMA_VERSION, _OLD_HASHES)
+    new_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
+    rendered = gsql.render_p11b_sql(old_rows, new_rows)
+
+    mutated_tpl = gsql.P11B_TEMPLATE.replace(
+        "-- P11b：", "-- P11b（被篡改注释）：", 1
+    )
+    assert mutated_tpl != gsql.P11B_TEMPLATE
+    with pytest.raises(r.RebuildMismatch) as ei:
+        gsql.assert_template_diff_only_in_values(
+            mutated_tpl,
+            rendered,
+            table_names=("p11b_old_expected", "p11b_new_expected"),
+            expected_old_rows=1,
+            expected_new_rows=len(r.PINNED_TARGETS),
+        )
+    assert "VALUES 之外" in str(ei.value) or "结构 diff" in str(ei.value)

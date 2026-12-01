@@ -347,3 +347,253 @@ def render_p15_sql(template_text: str, new_rows: Sequence[dict]) -> str:
         expected_new_rows=len(new_rows),
     )
     return rendered
+
+
+_EXPECTED_COUNT = len(PINNED_TARGETS)
+
+P11B_TEMPLATE: str = f"""-- docs/runbooks/{P11B_FILENAME}
+-- P11b：第 1 代 → 第 2 代训练组元数据单事务就地更新（spec §3.4 R3 / R5）。
+--
+-- ⛔ 非幂等脚本：身份闸按【旧】七元组校验，成功提交一次后库里已是【新】七元组，
+--    不可无条件重跑；若未打印成功，须先按 spec §3.4 三态分诊后再处置。
+-- ⚠️ 只 UPDATE schema_version 与 content_hash 两列，绝不动 status / lease_* 三列。
+
+\\set ON_ERROR_STOP on
+
+BEGIN;
+
+LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;
+
+CREATE TEMP TABLE p11b_old_expected (
+    stock_code     varchar(10),
+    stock_name     varchar(50),
+    start_datetime bigint,
+    end_datetime   bigint,
+    schema_version integer,
+    file_path      text,
+    content_hash   char(8)
+) ON COMMIT DROP;
+
+INSERT INTO p11b_old_expected VALUES
+    ('000000.XX', '000000.XX', 0, 0, 1,
+     '/data/training-sets/PLACEHOLDER_OLD.zip', '00000000');
+
+CREATE TEMP TABLE p11b_new_expected (
+    stock_code     varchar(10),
+    stock_name     varchar(50),
+    start_datetime bigint,
+    end_datetime   bigint,
+    schema_version integer,
+    file_path      text,
+    content_hash   char(8)
+) ON COMMIT DROP;
+
+INSERT INTO p11b_new_expected VALUES
+    ('000000.XX', '000000.XX', 0, 0, 2,
+     '/data/training-sets/PLACEHOLDER_NEW.zip', 'ffffffff');
+
+CREATE TEMP TABLE p11b_targets (
+    id                    integer,
+    new_schema_version    integer,
+    new_content_hash      char(8),
+    prev_status           varchar(10),
+    prev_lease_id         uuid,
+    prev_lease_expires_at timestamptz,
+    prev_reserved_at      timestamptz
+) ON COMMIT DROP;
+
+DO $$
+DECLARE
+    n_old int;
+    n_new int;
+    n_paired int;
+    n_total int;
+    n_extra int;
+    n_missing int;
+BEGIN
+    SELECT count(*) INTO n_old FROM p11b_old_expected;
+    SELECT count(*) INTO n_new FROM p11b_new_expected;
+    IF n_old <> {_EXPECTED_COUNT} OR n_new <> {_EXPECTED_COUNT} THEN
+        RAISE EXCEPTION 'P11B GATE FAIL: 期望表行数被改坏（old=%, new=%，应各为 {_EXPECTED_COUNT} 行）',
+            n_old, n_new;
+    END IF;
+
+    SELECT count(*) INTO n_paired
+      FROM p11b_old_expected o
+      JOIN p11b_new_expected n
+        ON  o.stock_code     = n.stock_code
+        AND o.stock_name     = n.stock_name
+        AND o.start_datetime = n.start_datetime
+        AND o.end_datetime   = n.end_datetime
+        AND o.file_path      = n.file_path
+     WHERE o.schema_version < n.schema_version
+       AND o.content_hash <> n.content_hash;
+    IF n_paired <> {_EXPECTED_COUNT} THEN
+        RAISE EXCEPTION 'P11B GATE FAIL: 新旧期望表五元组配对不完整或指纹/代数未升级（仅 % 对）',
+            n_paired;
+    END IF;
+
+    SELECT count(*) INTO n_total FROM training_sets;
+
+    SELECT count(*) INTO n_extra FROM (
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM training_sets
+        EXCEPT ALL
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM p11b_old_expected
+    ) AS x;
+
+    SELECT count(*) INTO n_missing FROM (
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM p11b_old_expected
+        EXCEPT ALL
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM training_sets
+    ) AS x;
+
+    IF n_total <> {_EXPECTED_COUNT} OR n_extra <> 0 OR n_missing <> 0 THEN
+        RAISE EXCEPTION
+            'P11B GATE FAIL: 表内容不是「恰好待迁移的旧 {_EXPECTED_COUNT} 行」，拒绝更新，一行都没动。'
+            ' 表内共 % 行；表里多出 % 行不在旧期望中；旧期望里有 % 行表里没有。',
+            n_total, n_extra, n_missing;
+    END IF;
+END $$;
+
+INSERT INTO p11b_targets
+    (id, new_schema_version, new_content_hash,
+     prev_status, prev_lease_id, prev_lease_expires_at, prev_reserved_at)
+SELECT t.id,
+       n.schema_version,
+       n.content_hash,
+       t.status,
+       t.lease_id,
+       t.lease_expires_at,
+       t.reserved_at
+  FROM training_sets t
+  JOIN p11b_old_expected o
+    ON  o.stock_code     = t.stock_code
+    AND o.stock_name     = t.stock_name
+    AND o.start_datetime = t.start_datetime
+    AND o.end_datetime   = t.end_datetime
+    AND o.schema_version = t.schema_version
+    AND o.file_path      = t.file_path
+    AND o.content_hash   = t.content_hash
+  JOIN p11b_new_expected n
+    ON  n.stock_code     = o.stock_code
+    AND n.stock_name     = o.stock_name
+    AND n.start_datetime = o.start_datetime
+    AND n.end_datetime   = o.end_datetime
+    AND n.file_path      = o.file_path;
+
+DO $$
+DECLARE n int; n_distinct int;
+BEGIN
+    SELECT count(*), count(DISTINCT id) INTO n, n_distinct FROM p11b_targets;
+    IF n <> {_EXPECTED_COUNT} OR n_distinct <> {_EXPECTED_COUNT} THEN
+        RAISE EXCEPTION 'P11B GATE FAIL: 精确匹配到 % 行 / % 个互异主键，期望 {_EXPECTED_COUNT} 个',
+            n, n_distinct;
+    END IF;
+END $$;
+
+UPDATE training_sets t
+   SET schema_version = x.new_schema_version,
+       content_hash   = x.new_content_hash
+  FROM p11b_targets x
+ WHERE t.id = x.id;
+
+DO $$
+DECLARE
+    n_total int;
+    n_extra int;
+    n_missing int;
+    n_lifecycle_changed int;
+BEGIN
+    SELECT count(*) INTO n_total FROM training_sets;
+
+    SELECT count(*) INTO n_extra FROM (
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM training_sets
+        EXCEPT ALL
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM p11b_new_expected
+    ) AS x;
+
+    SELECT count(*) INTO n_missing FROM (
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM p11b_new_expected
+        EXCEPT ALL
+        SELECT stock_code, stock_name, start_datetime, end_datetime,
+               schema_version, file_path, content_hash FROM training_sets
+    ) AS x;
+
+    SELECT count(*) INTO n_lifecycle_changed
+      FROM training_sets t
+      JOIN p11b_targets x ON t.id = x.id
+     WHERE t.status           IS DISTINCT FROM x.prev_status
+        OR t.lease_id         IS DISTINCT FROM x.prev_lease_id
+        OR t.lease_expires_at IS DISTINCT FROM x.prev_lease_expires_at
+        OR t.reserved_at      IS DISTINCT FROM x.prev_reserved_at;
+
+    IF n_total <> {_EXPECTED_COUNT} OR n_extra <> 0 OR n_missing <> 0 THEN
+        RAISE EXCEPTION
+            'P11B GATE FAIL: 更新后表内容与新期望不符（共 % 行；多 % 行；缺 % 行）',
+            n_total, n_extra, n_missing;
+    END IF;
+    IF n_lifecycle_changed <> 0 THEN
+        RAISE EXCEPTION
+            'P11B GATE FAIL: % 行的生命周期列（status / lease_*）在更新中意外发生变化',
+            n_lifecycle_changed;
+    END IF;
+    RAISE NOTICE 'P11B GATE PASS: 恰好 {_EXPECTED_COUNT} 行已按主键更新为第 2 代且生命周期列完好';
+END $$;
+
+COMMIT;"""
+
+
+def render_p11b_sql(old_rows: Sequence[dict], new_rows: Sequence[dict]) -> str:
+    """照 P15 形状渲染带 `p11b_old_expected` 与 `p11b_new_expected` 双期望表的 P11b SQL。"""
+    old_list = [dict(r) for r in old_rows]
+    new_list = [dict(r) for r in new_rows]
+    assert_seven_tuple_shape(
+        old_list, where="P11b 的 old_rows", expect_schema_version=LEGACY_SCHEMA_VERSION
+    )
+    assert_matches_pinned_targets(old_list, where="P11b 的 old_rows")
+    assert_seven_tuple_shape(
+        new_list, where="P11b 的 new_rows", expect_schema_version=SCHEMA_VERSION
+    )
+    assert_matches_pinned_targets(new_list, where="P11b 的 new_rows")
+
+    ordered_old = _order_by_pinned_targets(old_list)
+    ordered_new = _order_by_pinned_targets(new_list)
+    for old_r, new_r in zip(ordered_old, ordered_new):
+        for col in ("stock_code", "stock_name", "start_datetime", "end_datetime", "file_path"):
+            if old_r[col] != new_r[col]:
+                raise RebuildMismatch(
+                    f"P11b 新旧期望表在 {col} 上不一致：{old_r[col]!r} != {new_r[col]!r}"
+                )
+        if old_r["content_hash"] == new_r["content_hash"]:
+            raise RebuildMismatch(
+                f"P11b {old_r['stock_code']}@{old_r['start_datetime']} 新旧指纹未变化："
+                f"{old_r['content_hash']}"
+            )
+
+    rendered = replace_expected_values(
+        P11B_TEMPLATE,
+        table_name="p11b_old_expected",
+        rows=ordered_old,
+        expected_template_rows=1,
+    )
+    rendered = replace_expected_values(
+        rendered,
+        table_name="p11b_new_expected",
+        rows=ordered_new,
+        expected_template_rows=1,
+    )
+    assert_template_diff_only_in_values(
+        P11B_TEMPLATE,
+        rendered,
+        table_names=("p11b_old_expected", "p11b_new_expected"),
+        expected_old_rows=1,
+        expected_new_rows=len(PINNED_TARGETS),
+    )
+    return rendered
