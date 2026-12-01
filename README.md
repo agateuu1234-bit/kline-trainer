@@ -6,7 +6,12 @@
 
 - [项目计划](./kline_trainer_plan_v1.5.md)
 - [模块文档](./kline_trainer_modules_v1.2.md)
-- [协作规则](./CLAUDE.md)
+
+## 治理与开发流程
+
+- **唯一默认治理**：遵循全局 `~/.gemini/config/GEMINI.md`、`Workflow Routing V1.0.0`、`Review Routing V1.7.1` 与 `Superpowers`。
+- **已退役流程（不再作为项目要求）**：固定强制工作流、无条件项目级审查门、三 Hat 签字（`SIGNOFF`）、强制中文非编码者验收清单格式及内存清理确认流程；原 `AGENTS.md`、`CLAUDE.md`、签字与评审模板已移除。
+- **保留边界与历史记录**：`.claude/` 密钥与防重建/防篡改规则、冻结技术契约（`docs/governance/m01-*`、`m04-*`、`m05-*`）及历史文档（`docs/governance/2026-*`、`docs/acceptance/`、`docs/superpowers/`、`kline_trainer_*`）保持不变；冻结契约与历史记录中的旧流程/评审/签字措辞仅作历史保留，已由上述全局治理替代。
 
 ## Wave 0 契约冻结 v1.4（2026-05-17）
 
