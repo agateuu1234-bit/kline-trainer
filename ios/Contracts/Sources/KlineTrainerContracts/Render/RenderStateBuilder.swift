@@ -53,6 +53,10 @@ public enum RenderStateBuilder {
         // review-redesign Task 3 / Task 10 的渐显与双层叠加语义**原样保留**，只是判据搬进了
         // `visibleDrawings`（D40 单一真相，1b-i PR-3）——渲染方从此原样消费，不再内联过滤。
         let visible = visibleDrawings(engine: engine, panel: panel, tick: tick)
+        let pendingAnchors = visiblePendingAnchors(engine: engine, panel: panel)
+        let pendingStyle = pendingAnchors.isEmpty
+            ? DrawingDefaultStyle()
+            : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)
         return KLineRenderState(
             panel: panelState,
             frames: ChartPanelFrames.split(in: bounds),
@@ -68,7 +72,26 @@ public enum RenderStateBuilder {
             // 那个面板时才带 id 进渲染态。**只带 id 不带 panel 会出错**：D29 下一条线会随切周期迁到
             // 另一个面板，id-only 判据会让它在用户没选的那个面板里继续高亮、继续可操作。
             selectedDrawingID: engine.drawingSession.selectedPanel == panel
-                ? engine.drawingSession.selectedDrawingID : nil)
+                ? engine.drawingSession.selectedDrawingID : nil,
+            pendingAnchors: pendingAnchors,
+            pendingStyle: pendingStyle)
+    }
+
+    /// D147：返回本面板此刻可见且正在落点中的 pending 锚（非 `.draw` / 非属主面板 / 混周期 / 异周期均返回空）。
+    @MainActor
+    static func visiblePendingAnchors(engine: TrainingEngine, panel: PanelId) -> [DrawingAnchor] {
+        let session = engine.drawingSession
+        guard session.drawingModeActive,
+              session.mode == .draw,
+              session.pendingAnchorPanel == panel,
+              !session.pendingAnchors.isEmpty else {
+            return []
+        }
+        let panelPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        guard session.pendingAnchors.allSatisfy({ $0.period == panelPeriod }) else {
+            return []
+        }
+        return session.pendingAnchors
     }
 
     /// **D40（1b-i PR-3）：命中集合 ≡ 渲染集合的唯一真相。** 返回某面板此刻看得见的画线，**按渲染序**

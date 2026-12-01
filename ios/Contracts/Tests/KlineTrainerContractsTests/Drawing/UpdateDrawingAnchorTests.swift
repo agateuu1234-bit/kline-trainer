@@ -174,20 +174,17 @@ struct UpdateDrawingAnchorTests {
 
     // ── ②b 工具门 ──
 
-    @Test("T7-②b 违规：`.trend` 工具线（本构建不懂它的样式/锚点语义）→ updateDrawingAnchor 拒绝")
+    @Test("T7-②b 违规：`.channel` 未实现工具线（本构建不懂它的样式/锚点语义）→ updateDrawingAnchor 拒绝")
     func unsupportedToolTypeRejectsAnchorEdit() throws {
         let e = TrainingEngine.preview()
-        // 造法照抄 DrawingEditDurabilityGateTests.unimplementedToolLineIsPreservedNotEditable
-        // 的既有 `.trend` fixture（同样的锚点值 period:.daily/candleIndex:3/price:10，便于跟
-        // engineWithOneLine() 的对照直接对比）。
-        let trend = DrawingObject(id: "T", toolType: .trend,
-                                  anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
-                                  isExtended: false, panelPosition: 0, period: .daily)
-        #expect(e.appendDrawing(trend) == true)   // 进得来（append 宽松，PR-1 行为）
+        let unimplemented = DrawingObject(id: "C", toolType: .channel,
+                                          anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
+                                          isExtended: false, panelPosition: 0, period: .daily)
+        #expect(e.appendDrawing(unimplemented) == true)   // 进得来（append 宽松，PR-1 行为）
         let before = e.drawings
         let rev = e.drawingsRevision
         let newAnchor = DrawingAnchor(period: .daily, candleIndex: 10, price: 99)
-        #expect(e.updateDrawingAnchor(id: "T", anchorIndex: 0, anchor: newAnchor) == false)
+        #expect(e.updateDrawingAnchor(id: "C", anchorIndex: 0, anchor: newAnchor) == false)
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 

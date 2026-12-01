@@ -368,20 +368,24 @@ struct TrainingEngineDrawingCommitTests {
         #expect(d?.isExtended == true)                       // 派生① 仍成立
     }
 
-    @Test("D59：commitPending 对语义不成立的样式返 nil（水平线 .segment）——不提交、不落库")
-    @MainActor func commitRejectsUnrenderableSubType() {
+    @Test("D149 / D59：commitPending 对水平线+规范 .segment 投影成 .straight 并保留规范默认，同时直接 withStyle 仍拒绝 .segment")
+    @MainActor func commitProjectsCrossToolSubTypeWhilePreservingCanonicalDefaultAndWithStyleGate() throws {
         let e = TrainingEngine.preview()
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
         e.toggleDrawingMode()
         var s = DrawingDefaultStyle()
-        s.lineSubType = .segment                             // 面板里恒灰，但直接设进会话是可达的
+        s.lineSubType = .segment                             // 趋势线合法默认在水平线下的跨工具规范值
         e.drawingSession.setDefaultStyle(s)
         e.drawingSession.addAnchor(DrawingAnchor(period: .m60, candleIndex: 1, price: 10), panel: .upper)
-        #expect(e.drawingSession.commitPending(panelPosition: 0) == nil)
-        #expect(e.drawingSession.pendingAnchors.isEmpty)     // 拒交同样只丢 pending（保工具/保会话，D31）
+        let committed = try #require(e.drawingSession.commitPending(panelPosition: 0))
+        #expect(committed.lineSubType == .straight)
+        #expect(committed.isExtended == false)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
+        #expect(e.drawingSession.pendingAnchors.isEmpty)
         #expect(e.drawingSession.drawingModeActive == true)
         #expect(e.drawingSession.activeDrawingTool == .horizontal)
+        #expect(committed.withStyle(s) == nil, "D59 写入边界直接传入水平线+.segment 仍须 fail-closed")
     }
 
     @Test("D59 值域闸也覆盖新建路径（codex plan-R4-F1）：越域 thickness 的默认样式 → 不提交")

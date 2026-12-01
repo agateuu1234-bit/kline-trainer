@@ -18,6 +18,7 @@ struct DrawingStyleParams: View {
     /// 工具已实现 / 复盘五个分量都在 `DrawingEditRouter.canEditStyle` 里）。
     /// 置灰只降饱和 + `.disabled`，**绝不写任何解释文案**（母 spec §3 逐字）。
     let enabled: Bool
+    let toolType: DrawingToolType
     let scheme: AppColorScheme
     /// D49：写入路由由调用方提供（有选中 → 改那条线；无选中 → 改默认）。
     /// ⚠️ codex 整支 R3（本 PR 引入的回归修复）：传的是**变更意图**（mutation 闭包），不是完整对象。
@@ -36,15 +37,18 @@ struct DrawingStyleParams: View {
         VStack(alignment: .leading, spacing: 6) {
             group("线型") {
                 options(LineSubType.allCases, current: style.lineSubType,
-                        enabled: { DrawingStyleAvailability.horizontalLineSubTypeEnabled($0) },
+                        enabled: { DrawingStyleAvailability.uiLineSubTypeEnabled($0, toolType: toolType) },
                         label: { subTypeAccessibilityLabel($0) },
                         icon: { LineSubTypeIcon(subType: $0) }) { picked in
                     // 切线型即规整依赖的 labelMode（直线选『左』后切射线 → 回落 hidden），
                     // 杜绝「显示为灰却仍作默认被提交」的矛盾组合。规则单一真相在 DrawingStyleAvailability。
                     commit {
                         $0.lineSubType = picked
-                        $0.labelMode = DrawingStyleAvailability.normalizedLabelMode(current: $0.labelMode,
-                                                                                    lineSubType: picked)
+                        if DrawingStyleAvailability.hasAnyEnabledLabelMode(for: toolType) {
+                            $0.labelMode = DrawingStyleAvailability.normalizedLabelMode(current: $0.labelMode,
+                                                                                        lineSubType: picked,
+                                                                                        toolType: toolType)
+                        }
                     }
                 }
             }
@@ -139,7 +143,7 @@ struct DrawingStyleParams: View {
     private var labelModeRow: some View {
         HStack(spacing: 6) {
             ForEach(LabelMode.allCases, id: \.self) { mode in
-                let on = DrawingStyleAvailability.horizontalLabelModeEnabled(mode, lineSubType: style.lineSubType)
+                let on = DrawingStyleAvailability.uiLabelModeEnabled(mode, lineSubType: style.lineSubType, toolType: toolType)
                 Button { commit { $0.labelMode = mode } } label: {
                     Text(labelModeText(mode)).font(.caption)
                         .padding(.horizontal, 8).frame(height: 26)

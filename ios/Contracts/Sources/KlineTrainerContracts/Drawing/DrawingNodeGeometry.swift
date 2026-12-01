@@ -10,9 +10,17 @@ import CoreGraphics
 @MainActor
 public enum DrawingNodeGeometry {
 
-    /// D124：节点**视觉**直径（pt）。线宽档 1–5 = 1.5…3.5pt ⇒ 7pt 是最粗线的 2 倍，
-    /// 满足 D107「与线连成一体」又看得出是个点。
+    /// D124：节点**视觉**直径基准（pt，对应最细线 `thickness == 1` 的 1.5pt）。
+    /// 粗线按同比例放大见 `visualDiameter(forThickness:)`。
     public static let visualDiameter: CGFloat = 7
+
+    /// 按线宽与最细档（`thickness == 1`，7pt / 1.5pt）的相同比例缩放节点视觉直径，
+    /// 使粗线选中与待落点圆点仍清晰可辨，且最大档半径（≈8.17pt）仍小于 `hitRadius`（11pt）。
+    public static func visualDiameter(forThickness thickness: Int) -> CGFloat {
+        let baseWidth = HorizontalLineTool.lineWidth(forThickness: DrawingDefaultStyle.thicknessRange.lowerBound)
+        let width = HorizontalLineTool.lineWidth(forThickness: thickness)
+        return visualDiameter * (width / baseWidth)
+    }
 
     /// D124：节点**命中**半径（pt）。与线的命中容差（8pt，`HorizontalLineTool.swift:24`）**各自一份** ——
     /// 两者量纲不同：线是一维带宽，节点是二维圆盘。11 ≥ 8 保证「节点附近凡线命中的点、节点也命中」。
@@ -22,7 +30,7 @@ public enum DrawingNodeGeometry {
     /// ⚠️ 与 `DrawingToolType.implemented` 的相等由 `nodeTableIsSetEquality` 钉死（集合等式，两个方向）。
     /// ⚠️ **P2 会打破这个等式**：母 spec §6 把周期线 / 斐波那契列为「无节点」工具，它们进 `implemented`
     ///    的那一天，该断言必须连同本表一起重新论证 —— ⛔ 不得简单地把它们塞进本表了事。
-    public static let toolsWithNodes: Set<DrawingToolType> = [.horizontal]
+    public static let toolsWithNodes: Set<DrawingToolType> = [.horizontal, .trend]
 
     /// 一个节点记号。`index` 恒为该锚点在 `drawing.anchors` 里的**原下标**（D131 / §3.5）。
     public enum NodeMark: Equatable {

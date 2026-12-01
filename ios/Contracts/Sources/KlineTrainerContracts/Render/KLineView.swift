@@ -60,11 +60,9 @@ public final class KLineView: UIView {
         UIChartPalette.forScheme(themeController.resolve(trait: traitCollection))
     }
 
-    /// Wave 3 顺位 4：注册具体 DrawingTool。MVP 单工具内联（6 种工具 + 注册表机制属 Phase 4）。
-    /// **唯一**的工具注册表：渲染 dispatch（`draw(_:)`）与命中 dispatch（`ChartContainerView.Coordinator`
-    /// 的 `.select` 分支，1b-i PR-3）**共用它**。D40 要求命中与渲染同源 —— 各持一份注册表就意味着
-    /// 「画得出却命不中」或反之。故这里是 internal 而非 private（`private` 在 Swift 是**文件作用域**）。
-    static let drawingTools: [DrawingToolType: any DrawingTool] = [.horizontal: HorizontalLineTool()]
+    /// 只读转发跨平台单一真相 `DrawingToolRegistry.tools`。
+    /// 渲染 dispatch（`draw(_:)`）与命中 dispatch（`ChartContainerView.Coordinator` `.select` 分支）共用它。
+    static var drawingTools: [DrawingToolType: any DrawingTool] { DrawingToolRegistry.tools }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -152,6 +150,13 @@ public final class KLineView: UIView {
                            scheme: themeController.resolve(trait: traitCollection),
                            selectedDrawingID: renderState.selectedDrawingID,
                            tools: Self.drawingTools)
+        if !renderState.pendingAnchors.isEmpty {
+            drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: renderState.pendingAnchors,
+                               scheme: themeController.resolve(trait: traitCollection),
+                               colorToken: renderState.pendingStyle.colorToken,
+                               thickness: renderState.pendingStyle.thickness,
+                               lineStyle: renderState.pendingStyle.lineStyle)
+        }
         drawCrosshair(ctx: ctx, at: renderState.crosshairPoint, viewport: renderState.viewport)
     }
 }

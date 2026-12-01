@@ -217,11 +217,9 @@ struct DrawingUndoSessionLifecycleTests {
     @Test("N-Q4 被拒的 begin 必须保留栈（未实现工具 → 早退，无任何状态翻转）")
     func rejectedBeginKeepsStack() {
         let e = Self.drawingModeWithNonEmptyStack()
-        // ⚠️ `DrawingToolType` **不是** CaseIterable（Models.swift:37 实测），没有 `allCases`。
-        //    直接点名 `.trend`，并**当场断言它确实不在 implemented 里** —— 将来 P1c 把 .trend
-        //    实现了，本断言会红，逼实施者换一个仍未实现的工具，而不是让本档静默失效。
-        #expect(DrawingToolType.implemented == [.horizontal], "implemented 变了 → 本档的早退前提失效")
-        e.beginDrawingSession(tool: .trend)     // 第一行 guard implemented 早退
+        // `.trend` 已在 P1c-4 实现，改选仍未实现的 `.channel` 测早退，并当场断言它不在 implemented 里。
+        #expect(!DrawingToolType.implemented.contains(.channel), "implemented 变了 → 本档的早退前提失效")
+        e.beginDrawingSession(tool: .channel)   // 第一行 guard implemented 早退
         #expect(e.canUndoDrawing == true, "被拒的 begin 一个状态都没翻，绝不许清栈")
     }
 

@@ -165,11 +165,39 @@ struct PendingDefaultStyleColumnTests {
         }
     }
 
-    /// T6 在持久化侧的落地：磁盘上的 .segment 读出来后必须已被 sanitize
-    @Test func segment_on_disk_is_sanitized_on_read() throws {
+    /// Q17-1：工具中立解码 —— pending_training 与 pending_replay 读回保留 .segment 与 .right，仅 clamp thickness 到 1...5
+    @Test func segment_on_disk_is_preserved_neutrally_on_read() throws {
         for slot in Slot.allCases {
-            let loaded = try seedRowThenReadStyle(slot, column: #"{"lineSubType":"segment"}"#)
-            #expect(loaded??.lineSubType == .straight, "\(slot.table)")
+            let loaded = try seedRowThenReadStyle(
+                slot,
+                column: #"{"lineSubType":"segment","labelMode":"right","thickness":99}"#
+            )
+            let s = try #require(loaded ?? nil, "\(slot.table)")
+            #expect(s.lineSubType == .segment, "\(slot.table)")
+            #expect(s.labelMode == .right, "\(slot.table)")
+            #expect(s.thickness == DrawingDefaultStyle.thicknessRange.upperBound, "\(slot.table)")
+        }
+    }
+
+    /// Q18-7：resume 载入 .segment 默认 → 在 .horizontal 下使用投影落线后不改写规范值，再 save/reload 仍保留 .segment
+    @Test func q18_7_horizontalCommitAfterResumeSaveReloadPreservesSegmentDefault() throws {
+        var canonical = DrawingDefaultStyle()
+        canonical.lineSubType = .segment
+        canonical.labelMode = .right
+        for slot in Slot.allCases {
+            let loaded = try #require(try saveThenLoad(slot, style: canonical))
+            #expect(loaded.lineSubType == .segment)
+            let session = DrawingSession()
+            session.setDefaultStyle(loaded)
+            session.activate(tool: .horizontal)
+            session.addAnchor(DrawingAnchor(period: .m60, candleIndex: 5, price: 15), panel: .upper)
+            let committed = try #require(session.commitPending(panelPosition: 0))
+            #expect(committed.toolType == .horizontal)
+            #expect(committed.lineSubType == .straight)
+            #expect(session.defaultStyle.lineSubType == .segment)
+            let reloaded = try #require(try saveThenLoad(slot, style: session.defaultStyle))
+            #expect(reloaded.lineSubType == .segment, "\(slot.table) save/reload 丢了 .segment")
+            #expect(reloaded.labelMode == .right, "\(slot.table) save/reload 丢了 .right")
         }
     }
 }

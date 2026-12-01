@@ -31,23 +31,26 @@ struct DrawingInteractionUISourceGuardTests {
                 "ChartContainerView 里出现了 makeViewport —— 重推的视口在聚合分支下与屏幕上的不一致（见 renderedViewportDivergesFromReDerivation）")
     }
 
-    @Test("D57/PD4：setMode 在 Sources/ 里恰好 1 处调用，且在类型行 toggle 的接线上（不是 activate/deactivate）")
+    @Test("D57/PD4 / D151：setMode 在 Sources/ 里收敛进 DrawingEditRouter.selectOrToggleTool，TrainingView 零直调 setMode/activate")
     func setModeHasExactlyOneCallSite() throws {
         let sites = try callSiteCount("setMode(")
-        #expect(sites.count == 1 && sites.first?.count == 2,
-                "setMode 应只出现在一个文件里、恰好两次（.draw / .select 两个方向），实际：\(sites)")
-        #expect(sites.first?.file.hasSuffix("/UI/TrainingView.swift") == true,
-                "唯一调用点必须在类型行 toggle 的接线处，实际：\(sites)")
-        // 切回画线态**不得**走 activate（那是「开会话/换工具」的入口，会话本来就开着）。
-        // 否定断言 → 剥注释后判（接线处的注释里正当地提到了 activate）。
-        #expect(!(try code("Sources/KlineTrainerContracts/UI/TrainingView.swift"))
-                    .contains(squeeze(".activate(tool:")), "切回画线态不得开新会话")
+        #expect(sites.count == 1 && sites.first?.count == 1,
+                "setMode 应只出现在 DrawingEditRouter.swift 恰好一次（selectOrToggleTool 切入 .select），实际：\(sites)")
+        #expect(sites.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift") == true,
+                "唯一调用点必须在 DrawingEditRouter.selectOrToggleTool，实际：\(sites)")
+        let tvCode = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(!tvCode.contains("setMode("), "TrainingView 不得直接调用 setMode(")
+        #expect(!tvCode.contains(squeeze(".activate(tool:")), "TrainingView 不得直接调用 .activate(tool:")
+        let routerCode = try code("Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift")
+        #expect(routerCode.contains(squeeze("selectOrToggleTool")))
+        #expect(routerCode.contains(squeeze(".activate(tool:")))
     }
 
-    @Test("D38：图标点亮 == 画线态（判据是 mode，不是 activeDrawingTool 是否为 nil）")
+    @Test("D38 / D151：图标点亮 == 画线态且等于当前激活工具（视图内零 activeDrawingTool 标识符）")
     func typeIconLitMeansDrawMode() throws {
         let overlayCode = try code("Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift")
         #expect(overlayCode.contains("isDrawMode"), "图标亮灭必须由传入的 isDrawMode 决定")
+        #expect(overlayCode.contains("activeTool"), "双工具点亮必须区分传入的 activeTool")
         // 否定断言必须剥注释：本视图的文档注释里**正当地**写着「不是 activeDrawingTool == nil」（D57 的理由），
         // 读原始文本会被自己的注释打红（codex plan-R2-F1）。
         #expect(!overlayCode.contains("activeDrawingTool"),
@@ -87,15 +90,17 @@ struct DrawingInteractionUISourceGuardTests {
     //   不需要渲染就能测——不能把这条也推给 Catalyst）。
     //   两处**分别**断言（不用合并计数）：只改一处不绑 isDrawMode 时，未改的那条断言仍会因为改动的
     //   那一处缺失而单独变红，不依赖总数判据，杜绝「改一处漏网」。
-    @Test("D38 fix round 1：描边色/前景色两处 ternary 都必须绑 isDrawMode（否则退化成恒亮/恒灭，Catalyst 之外无第二层覆盖）")
+    @Test("D38 / D151 fix round 1：描边色/前景色两处 ternary 都必须绑 isLit（= isDrawMode && activeTool == t）")
     func typeOverlayColorTernariesBothBoundToIsDrawMode() throws {
         let overlayCode = try code("Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift")
+        #expect(overlayCode.contains(squeeze("let isLit = isDrawMode && activeTool == t")),
+                "每个工具按钮必须由 isDrawMode && activeTool == t 决定是否点亮")
         #expect(overlayCode.contains(squeeze(
-            ".stroke(isDrawMode ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: 1.5)")),
-            "描边色不是绑 isDrawMode 的三元——被硬编码成常量，图标会恒亮/恒灭")
+            ".stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: 1.5)")),
+            "描边色不是绑 isLit 的三元——被硬编码成常量，图标会恒亮/恒灭")
         #expect(overlayCode.contains(squeeze(
-            ".foregroundStyle(isDrawMode ? Color.accentColor : Color.secondary)")),
-            "前景色不是绑 isDrawMode 的三元——被硬编码成常量，图标会恒亮/恒灭")
+            ".foregroundStyle(isLit ? Color.accentColor : Color.secondary)")),
+            "前景色不是绑 isLit 的三元——被硬编码成常量，图标会恒亮/恒灭")
     }
 
     @Test("1b-ii 撤销 PR：底栏**恰好 5 个按钮**（①类型 ②🔒 ③🗑 ④↩ ⑤↪ = 母 spec §2 的终局形态）")
@@ -216,8 +221,8 @@ struct DrawingInteractionUISourceGuardTests {
         let start = try #require(tv.range(of: squeeze("onStyleChange: { mutate in")),
                                  "找不到 onStyleChange 闭包起点 —— 锚点失效必须报错，不得静默通过")
         let after = String(tv[start.upperBound...])
-        let end = try #require(after.range(of: squeeze("onToggleMode:")),
-                               "找不到闭包终点锚 onToggleMode —— 锚点失效必须报错")
+        let end = try #require(after.range(of: squeeze("onSelectTool:")),
+                               "找不到闭包终点锚 onSelectTool —— 锚点失效必须报错")
         let body = String(after[..<end.lowerBound])
         #expect(!body.contains("selectedDrawingID"),
                 "onStyleChange 里还留着按「有没有选中」的分流 —— 那是 D86 要消灭的第二份判据")

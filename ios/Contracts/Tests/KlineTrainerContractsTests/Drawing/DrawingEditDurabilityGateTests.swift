@@ -124,17 +124,15 @@ struct DrawingEditDurabilityGateTests {
     @Test("工具门端到端（codex plan-R11-F1）：未实现的已知工具线 —— 进得来、但改样式被拒")
     func unimplementedToolLineIsPreservedNotEditable() throws {
         let e = TrainingEngine.preview()
-        // 一条 `.trend` 线（已知枚举、无未来枚举值 → D61 门不命中）；经 append 进来是**合法**的
-        let trend = DrawingObject(id: "T", toolType: .trend,
-                                  anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
-                                  isExtended: false, panelPosition: 0, period: .daily)
-        #expect(e.appendDrawing(trend) == true)              // 进来宽松（PR-1 行为，不得回归）
+        // 一条 `.channel` 线（已知枚举、无未来枚举值 → D61 门不命中）；经 append 进来是**合法**的
+        let unimplemented = DrawingObject(id: "C", toolType: .channel,
+                                          anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
+                                          isExtended: false, panelPosition: 0, period: .daily)
+        #expect(e.appendDrawing(unimplemented) == true)      // 进来宽松（PR-1 行为，不得回归）
         let before = e.drawings
         let rev = e.drawingsRevision
-        #expect(e.updateDrawingStyle(id: "T", style: style(4, .green)) == false)   // 改写保守
+        #expect(e.updateDrawingStyle(id: "C", style: style(4, .green)) == false)   // 改写保守
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
-        // ⚠️ 「仍可整条删」那半条在 **Task 5**（`deleteDrawing(id:)` 到那时才存在；本 Task 是纯测试
-        //    Task，写在这里会编译不过 —— codex plan-R12-F1）。
     }
 
     @Test("N14g: known 独立字色不得被无条件派生抹掉（orange 线 + blue 标签）")
@@ -263,38 +261,41 @@ struct DrawingEditDurabilityGateTests {
         #expect(reloaded.drawings.first(where: { $0.id == "S1" })?.locked == true)
     }
 
-    /// 契约举证（spec §3 第 3 条第 ① 分量）：非水平线在本构建**选不中** ⇒ 路由够不着 ⇒ 用户锁不了它。
-    @Test("L8 契约: .trend 线不出现在命中结果里（无渲染器 ⇒ 选不中）")
+    /// 契约举证（spec §3 第 3 条第 ① 分量）：未实现工具线在本构建**选不中** ⇒ 路由够不着 ⇒ 用户锁不了它。
+    @Test("L8 契约: .channel 线不出现在命中结果里（无渲染器 ⇒ 选不中），已注册 .horizontal/.trend 可命中")
     @MainActor func futureToolTypeIsNotHittable() throws {
-        let trend = DrawingObject(
-            id: "T1", toolType: .trend,
-            anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 10.0),
-                      DrawingAnchor(period: .m3, candleIndex: 5, price: 12.0)],
+        let unimplemented = DrawingObject(
+            id: "C1", toolType: .channel,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 50.0),
+                      DrawingAnchor(period: .m3, candleIndex: 5, price: 50.0)],
             isExtended: false, panelPosition: 0, revealTick: 0, period: .m3,
             lineSubType: .straight, lineStyle: .solid, thickness: 1, colorToken: .orange,
             labelMode: .hidden, locked: false, text: "", fontSize: 14,
             textColorToken: .orange, textForm: .plain, tailAnchor: nil)
-        // mapper：主图 y ∈ [0,100]、价格区间 [0,100]（与 DrawingEditRouterTests:15-22 同款，已实测可编译）
         let mapper = CoordinateMapper(
             viewport: ChartViewport(startIndex: 0, visibleCount: 10, pixelShift: 0,
                                     geometry: ChartGeometry(candleStep: 10, candleWidth: 8, gap: 2),
                                     priceRange: PriceRange(min: 0, max: 100),
                                     mainChartFrame: CGRect(x: 0, y: 0, width: 100, height: 100)),
             displayScale: 2)
-        // ⚠️ **注册表显式传入，不用 `KLineView.drawingTools`** —— `KLineView` 是 UIKit-gated，
-        //    host `swift test` 上根本不编译（codex P-R4-F1）。本条证明的是判据本身：
-        //    「注册表里没有的工具 ⇒ 不命中」。「生产注册表里确实没有 `.trend`」由 L8c 在 Catalyst 上证。
         let hit = DrawingHitTester.firstHit(
-            in: [trend], point: CGPoint(x: 10, y: 10),
-            mapper: mapper, tools: [.horizontal: HorizontalLineTool()])
-        #expect(hit == nil, "注册表里没有 .trend 的渲染器，却命中了 —— 契约论点 ① 不成立")
-        // 同一判据的正向档：同样的点、同样的注册表，一条**水平线**必须命中
-        // （否则「返回 nil」可能只是因为几何/点位不对，与注册表无关 → 本测试就没有判别力）
+            in: [unimplemented], point: CGPoint(x: 10, y: 50),
+            mapper: mapper, tools: DrawingToolRegistry.tools)
+        #expect(hit == nil, "注册表里没有 .channel 的渲染器，却命中了 —— 契约论点 ① 不成立")
         let hline = makeHorizontalDrawing(id: "H1", price: 50)
         #expect(DrawingHitTester.firstHit(in: [hline], point: CGPoint(x: 10, y: 50),
                                           mapper: mapper,
-                                          tools: [.horizontal: HorizontalLineTool()]) != nil,
+                                          tools: DrawingToolRegistry.tools) != nil,
                 "正向档失败 —— 说明 nil 不是因为「注册表里没有」，本测试无判别力")
+        let tline = DrawingObject(
+            id: "T1", toolType: .trend,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 50),
+                      DrawingAnchor(period: .m3, candleIndex: 5, price: 50)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m3)
+        #expect(DrawingHitTester.firstHit(in: [tline], point: CGPoint(x: 30, y: 50),
+                                          mapper: mapper,
+                                          tools: DrawingToolRegistry.tools) != nil,
+                ".trend 应已注册在 DrawingToolRegistry.tools 并可命中")
     }
 
     /// L8b 契约分量②（codex P-R1-F3）：**即便绕过路由直调引擎**，保存后 `toolType` 与全部未来字节

@@ -27,8 +27,8 @@ struct DrawingNodeGeometryTests {
     func nodeTableIsSetEquality() {
         #expect(DrawingToolType.implemented == DrawingNodeGeometry.toolsWithNodes,
                 "有工具画得出却没登记节点（或反之）：implemented=\(DrawingToolType.implemented) nodes=\(DrawingNodeGeometry.toolsWithNodes)")
-        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal],
-                "P1c 第 2 片表里只应有水平线一行（D122）")
+        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend],
+                "P1c 第 4 片节点登记表应包含水平线与趋势线")
     }
 
     /// ⚠️ D132 后语义上是**四态**；对**单锚**工具，「线不可见」与「该锚点自身画不出」
@@ -124,14 +124,14 @@ struct DrawingNodeGeometryTests {
         #expect(!DrawingNodeGeometry.marks(for: Self.line(idx: 5), mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
     }
 
-    @Test("登记表之外的工具不产生任何节点（本片只登记水平线）")
+    @Test("登记表之外的工具不产生任何节点（未实现 .channel 不在 toolsWithNodes 中）")
     func unregisteredToolHasNoNodes() {
         let m = Self.mapper()
-        let trend = DrawingObject(toolType: .trend,
-                                  anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
-                                  isExtended: false, panelPosition: 0)
-        #expect(DrawingNodeGeometry.marks(for: trend, mapper: m, isVisible: true, maxAnchors: 1).isEmpty,
-                ".trend 未登记，不得产生节点")
+        let unimplemented = DrawingObject(toolType: .channel,
+                                          anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
+                                          isExtended: false, panelPosition: 0)
+        #expect(DrawingNodeGeometry.marks(for: unimplemented, mapper: m, isVisible: true, maxAnchors: 2).isEmpty,
+                ".channel 未登记，不得产生节点")
     }
 
     @Test("N5：节点跟着视口走 —— 平移与缩放后各自等于【当时那个 mapper】的投影")
@@ -395,5 +395,85 @@ struct DrawingNodeGeometryTests {
         // 正向对照：同一个点、可见时有答案
         #expect(DrawingNodeGeometry.hitTestNode(point: CGPoint(x: m.indexToX(5), y: m.priceToY(15)),
                                                 drawing: d, mapper: m, isVisible: true, maxAnchors: 1) == 0)
+    }
+
+    @Test("Q21-1: 趋势线 2 锚投影精确等于 indexToX/priceToY，且近邻 2 节点按距离/等距较小下标命中")
+    func q21_trendTwoAnchorProjectionAndTieBreak() {
+        let m = Self.mapper()
+        let d = DrawingObject(
+            toolType: .trend,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: 10, price: 15),
+                      DrawingAnchor(period: .m3, candleIndex: 20, price: 17)],
+            isExtended: false, panelPosition: 0
+        )
+        let marks = DrawingNodeGeometry.marks(for: d, mapper: m, isVisible: true, maxAnchors: 2)
+        #expect(marks.count == 2)
+        #expect(marks[0] == .real(index: 0, at: CGPoint(x: m.indexToX(10), y: m.priceToY(15))))
+        #expect(marks[1] == .real(index: 1, at: CGPoint(x: m.indexToX(20), y: m.priceToY(17))))
+
+        // 相距 4pt（同一 K 线，Δy = 4pt）且都在 hitRadius=11pt 内
+        let dy = Double(4.0) * 10.0 / 360.0
+        let closeTrend = DrawingObject(
+            toolType: .trend,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: 10, price: 15.0),
+                      DrawingAnchor(period: .m3, candleIndex: 10, price: 15.0 - dy)],
+            isExtended: false, panelPosition: 0
+        )
+        let p0 = CGPoint(x: m.indexToX(10), y: m.priceToY(15.0))
+        let p1 = CGPoint(x: m.indexToX(10), y: m.priceToY(15.0 - dy))
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: CGPoint(x: p0.x, y: p0.y - 1),
+            drawing: closeTrend, mapper: m, isVisible: true, maxAnchors: 2) == 0)
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: CGPoint(x: p1.x, y: p1.y + 1),
+            drawing: closeTrend, mapper: m, isVisible: true, maxAnchors: 2) == 1)
+        let midY = (p0.y + p1.y) / 2
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: CGPoint(x: p0.x, y: midY),
+            drawing: closeTrend, mapper: m, isVisible: true, maxAnchors: 2) == 0)
+    }
+
+    @Test("Q24-1: 趋势线 [左出屏 a0, 屏内 a1] 返回 [.proxy(0), .real(1)] 且点击 a1 返回原下标 1")
+    func q24_offscreenPlusOnscreenReturnsOriginalIndexOne() {
+        let m = Self.mapper()
+        let a0 = DrawingAnchor(period: .m3, candleIndex: -20, price: 12)
+        let a1 = DrawingAnchor(period: .m3, candleIndex: 25, price: 16)
+        let d = DrawingObject(toolType: .trend, anchors: [a0, a1], isExtended: false, panelPosition: 0)
+        let marks = DrawingNodeGeometry.marks(for: d, mapper: m, isVisible: true, maxAnchors: 2)
+        #expect(marks.count == 2)
+        if case let .proxy(idx0, _, left) = marks[0] {
+            #expect(idx0 == 0 && left == true)
+        } else {
+            Issue.record("anchors[0] 出屏必须产出 .proxy(0)，实得 \(marks[0])")
+        }
+        let expectedA1 = CGPoint(x: m.indexToX(25), y: m.priceToY(16))
+        #expect(marks[1] == .real(index: 1, at: expectedA1))
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: expectedA1, drawing: d, mapper: m, isVisible: true, maxAnchors: 2) == 1)
+    }
+
+    @Test("节点直径按线宽与最细档保持等比例放大，且不超出命中半径")
+    func visualDiameterScalesProportionallyWithThickness() {
+        let baseLineWidth = HorizontalLineTool.lineWidth(forThickness: 1)
+        let baseDiameter = DrawingNodeGeometry.visualDiameter
+        let baseRatio = baseDiameter / baseLineWidth
+
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 1) == baseDiameter)
+
+        var previous: CGFloat = 0
+        for t in 1...5 {
+            let d = DrawingNodeGeometry.visualDiameter(forThickness: t)
+            let w = HorizontalLineTool.lineWidth(forThickness: t)
+            #expect(abs((d / w) - baseRatio) < 1e-9,
+                    "档位 \(t) 的圆/线比例 \(d / w) 应等于最细档比例 \(baseRatio)")
+            #expect(d > previous, "节点直径应随线粗递增：t=\(t) d=\(d) prev=\(previous)")
+            previous = d
+        }
+
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 0) == baseDiameter)
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: -3) == baseDiameter)
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 99) == DrawingNodeGeometry.visualDiameter(forThickness: 5))
+        #expect(DrawingNodeGeometry.visualDiameter(forThickness: 5) / 2 < DrawingNodeGeometry.hitRadius,
+                "最粗档视觉半径仍须小于 hitRadius，保证节点边缘像素可命中")
     }
 }

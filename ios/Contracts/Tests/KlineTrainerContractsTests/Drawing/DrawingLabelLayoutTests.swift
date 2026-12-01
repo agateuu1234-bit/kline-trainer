@@ -67,7 +67,10 @@ struct DrawingLabelLayoutTests {
         }
         #expect(DrawingLabelLayout.labelContent(for: d(.hidden), lineVisible: true) == nil)   // 隐藏不画
         #expect(DrawingLabelLayout.labelContent(for: d(.left), lineVisible: false) == nil)    // 线不可见（segment/超界射线）→ 标注也不画
-        #expect(DrawingLabelLayout.labelContent(for: d(.left, tool: .trend), lineVisible: true) == nil)  // 本期只水平线接线
+        // D150 / Q10-1：趋势线在任意非隐藏 labelMode 下恒返回 nil（与水平线 .right 对照）
+        for mode in [LabelMode.left, .right, .show] {
+            #expect(DrawingLabelLayout.labelContent(for: d(mode, tool: .trend), lineVisible: true) == nil)
+        }
         let left = DrawingLabelLayout.labelContent(for: d(.left), lineVisible: true)!
         #expect(left.text == "15.00" && left.colorToken == .green && left.mode == .left)
         #expect(DrawingLabelLayout.labelContent(for: d(.show), lineVisible: true)!.mode == .left)   // .show 归左

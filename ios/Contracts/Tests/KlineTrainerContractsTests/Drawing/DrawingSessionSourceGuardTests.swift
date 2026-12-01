@@ -70,8 +70,11 @@ struct DrawingSessionSourceGuardTests {
         let tail = String(code[s.upperBound...])
         let e = try #require(tail.range(of: "engine.routeDrawingCommit("), "找不到 routeDrawingCommit")
         let between = String(tail[..<e.lowerBound])
-        #expect(between.contains("HorizontalLineTool.visibleGeometry("))
-        #expect(between.contains("!= nil"))
+        #expect(between.contains("isDrawingVisible("))
+        #expect(!code.contains("HorizontalLineTool.visibleGeometry("),
+                "DrawingEditRouter 不得再直接调用 HorizontalLineTool.visibleGeometry（Q16）")
+        #expect(code.contains("DrawingToolRegistry.tools["),
+                "isDrawingVisible 必须通过 DrawingToolRegistry.tools 分发（G3）")
     }
 
     @Test("#4b：TrainingView 的 activePanel observer **不再**取消画线；toggleDrawingExclusive 已退役")
@@ -182,6 +185,15 @@ struct DrawingSessionSourceGuardTests {
                                             "找不到 bounds 守卫（结构漂移）")
         #expect(selReadRange.upperBound < boundsGuardRange.lowerBound,
                 "选中态订阅读取必须在 bounds 守卫之前——挪到之后，字符串存在性检查照样全绿，但订阅其实没建立")
+        // P1c-4（G5）：pendingAnchors / pendingAnchorPanel / defaultStyle / activeDrawingTool / mode
+        // 同样必须在 `guard bounds.width > 0` 之前读取建立 observation 订阅，否则首帧 bounds==0 时切工具/落第一锚/改默认样式不触发重绘。
+        for member in ["pendingAnchors", "pendingAnchorPanel", "defaultStyle", "activeDrawingTool", "mode"] {
+            let needle = "engine.drawingSession.\(member)"
+            let r = try #require(code.range(of: needle),
+                                 "rebuildRenderState 缺少 \(needle) 订阅读取（G5）")
+            #expect(r.upperBound < boundsGuardRange.lowerBound,
+                    "G5：\(needle) 读取必须在 guard bounds.width > 0 之前")
+        }
     }
 
     @Test("回归守卫（现象①：隐形卡死）：折叠态浮动钮必须随画线模式变外观 + 点它直接退出画线")

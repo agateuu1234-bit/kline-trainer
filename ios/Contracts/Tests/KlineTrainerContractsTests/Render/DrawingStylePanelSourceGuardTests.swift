@@ -80,11 +80,20 @@ struct DrawingStylePanelSourceGuardTests {
         #expect(code.contains("粗细"), "粗细档位缺语义标签")
     }
 
-    @Test("标注组维持文字 + 灰态（spec §3 表格：唯一保留文字的组）")
+    @Test("标注组维持文字 + 灰态（spec §3 表格：唯一保留文字的组），且工具样式判定统一经 tool-aware Availability")
     func labelGroupStaysTextual() throws {
         let code = try source(params)
         for word in ["隐藏", "显示", "左", "右"] { #expect(code.contains(word)) }
-        #expect(code.contains("horizontalLabelModeEnabled"))
+        #expect(code.contains("uiLabelModeEnabled("))
+        #expect(code.contains("uiLineSubTypeEnabled("))
+        #expect(code.contains("hasAnyEnabledLabelMode("))
+        let sq = try squeezedSource(contractsDirForGuards.appendingPathComponent(params).path)
+        for legacy in ["horizontalLineSubTypeEnabled(", "horizontalLabelModeEnabled(", "isRenderableSubType("] {
+            #expect(!sq.contains(squeeze(legacy)), "G2：DrawingStyleParams 不得残留旧 helper \(legacy)")
+        }
+        // G2：不得调用 2 参 normalizedLabelMode(current:lineSubType:)，只许走含 toolType 的 3 参版本
+        #expect(sq.components(separatedBy: squeeze("normalizedLabelMode(")).count ==
+                sq.components(separatedBy: squeeze("normalizedLabelMode(current:$0.labelMode,lineSubType:picked,toolType:toolType)")).count)
     }
 
     @Test("常驻面板读**调用方算好的派生样式**单一真相（不留本地 @State 镜像，防常驻期漂移）")
@@ -259,7 +268,7 @@ struct DrawingStylePanelSourceGuardTests {
         #expect(panel.contains("position == .top"))                 // 两态分支存在
         // 参数区在两个分支里都是**同一个** DrawingStyleParams 调用 → 组内顺序结构上不可能被翻（结构断言 → 剥注释 + squeeze needle）。
         let panelCode = try squeezedSource(contractsDirForGuards.appendingPathComponent(self.panel).path)
-        #expect(panelCode.contains(squeeze("DrawingStyleParams(style: style, enabled: styleEnabled,")))
+        #expect(panelCode.contains(squeeze("DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,")))
         let overlay = try source("Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift")
         #expect(overlay.contains("onTogglePosition"))
         #expect(overlay.contains("Spacer()"))                       // ⇅ 被 Spacer 推到右端
@@ -326,12 +335,12 @@ struct DrawingStylePanelSourceGuardTests {
     //   call site 实际**传的是什么**。若这里被硬编码成 `isDrawMode: true`（回到改造前恒亮），brief 那 4 条
     //   一条都不会红（DrawingStylePanel.swift 又是 UIKit-gated，host 上没有运行时测试能兜底）——本 Task
     //   的核心交付（toggle 真接线）就会失去测试保护。补一条精确锚定两处 call site 字面文本的守卫。
-    @Test("1b-i PR-4：类型行图标亮灭恰好 2 处（.top/.bottom 两分支）都绑 session.mode == .draw，不许被硬编码成常量")
+    @Test("P1c-4 / G4：类型行图标亮灭恰好 2 处（.top/.bottom 两分支）都绑 activeTool + session.mode == .draw，不许硬编码常量")
     func typeOverlayIsDrawModeBoundToSessionMode() throws {
         let squeezed = squeeze(try source(panel))
         #expect(squeezed.components(
-            separatedBy: squeeze("DrawingTypeOverlay(isDrawMode: session.mode == .draw,")).count == 3, """
-            两处 DrawingTypeOverlay( 调用都必须原样传 isDrawMode: session.mode == .draw —— 硬编码成 \
+            separatedBy: squeeze("DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,")).count == 3, """
+            两处 DrawingTypeOverlay( 调用都必须原样传 activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw —— 硬编码成 \
             true/false 会让图标恒亮/恒灭，且 DrawingStylePanel.swift 是 UIKit-gated、host 上没有别的测试能抓到
             """)
     }

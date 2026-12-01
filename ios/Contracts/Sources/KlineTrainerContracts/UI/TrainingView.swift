@@ -646,6 +646,7 @@ public struct TrainingView: View {
                              // 画线态恒取本局默认；选择态有选中取那条线、无选中取默认）。
                              style: DrawingEditRouter.panelStyle(engine: engine),
                              styleEnabled: DrawingEditRouter.styleControlsEnabled(engine: engine),
+                             toolType: DrawingEditRouter.panelToolType(engine: engine),
                              onStyleChange: { mutate in
                                  // D86：显示 / 置灰 / 写入三件事**统一按 `session.mode` 分流**，
                                  // UI 层**不得再自己判**。这里原先那个
@@ -655,12 +656,7 @@ public struct TrainingView: View {
                                  // 「现取当前真值 + 合并」交给 DrawingEditRouter，不许在这里先读一份快照。
                                  DrawingEditRouter.applyPanelStyleMutation(mutate, engine: engine)
                              },
-                             onToggleMode: {
-                                 // D38/D57：两个方向都走 setMode —— 会话一直开着、工具在选择态恒非 nil（D57），
-                                 // 切回画线态**不是**开会话，不得走 activate（那是 beginDrawingSession 的专属入口）。
-                                 let session = engine.drawingSession
-                                 if session.mode == .draw { session.setMode(.select) } else { session.setMode(.draw) }
-                             },
+                             onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
                              onTogglePosition: { stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom) },
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
@@ -886,9 +882,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     let stylePanelPosition: DrawingStylePanelPosition   // 上/下半区（Task4 已接 ⇅ 真行为：refreshShields() 按当前位置求交两面板）
     let style: DrawingDefaultStyle                 // D49（1b-i PR-4）：面板派生值**每次求值现算**（调用方算）
     let styleEnabled: Bool                          // D65（1b-i PR-4）：改样式可用谓词（UI 版）
+    let toolType: DrawingToolType                   // D148（P1c-4）：面板作用域工具类型
     /// codex 整支 R3：传**变更意图**（mutation 闭包），不是完整对象——纯转发，见 `DrawingStyleParams.onChange`。
     let onStyleChange: (@escaping (inout DrawingDefaultStyle) -> Void) -> Void
-    let onToggleMode: () -> Void                   // 1b-i PR-4：类型行图标短按（画线态 ⇄ 选择态）
+    let onSelectTool: (DrawingToolType) -> Void    // D151：类型行工具点击分发
     let onTogglePosition: () -> Void               // ⇅ 回调（替代已删的 onLongPressType）
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
@@ -915,8 +912,9 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             if stylePanelVisible {
                 DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
                                   position: stylePanelPosition,
-                                  style: style, styleEnabled: styleEnabled, onStyleChange: onStyleChange,
-                                  onToggleMode: onToggleMode, onTogglePosition: onTogglePosition)
+                                  style: style, styleEnabled: styleEnabled, toolType: toolType,
+                                  onStyleChange: onStyleChange,
+                                  onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
                     // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
                     //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
                     .background(GeometryReader { g in Color.clear

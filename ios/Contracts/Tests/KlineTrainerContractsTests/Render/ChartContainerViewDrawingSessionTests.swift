@@ -78,13 +78,12 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#3 D31 跨 Coordinator：上面板 pending + 下面板落锚 → 只丢 pending，工具/会话存活")
     func crossCoordinatorPendingDiscard() {
         let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
-        // 人造多锚工具场景：.trend 需 ≥2 锚（DefaultDrawingInputController.minAnchors 非 .implemented
-        // 恒 Int.max）→ 落一锚不会提交，pending 留得住。公共入口对未实现工具 fail-closed
-        // （whole-branch R2-high），故绕开 beginDrawingSession、直接用内部 API 复现「多锚工具 pending
-        // 跨面板存活」这个 1a-iii 才会真实可达的场景，并手动维持不变量（两面板都武装）。
-        engine.drawingSession.activate(tool: .trend)
-        engine.armPanelForDrawing(.trend, panel: .upper)
-        engine.armPanelForDrawing(.trend, panel: .lower)
+        // 人造未实现多锚占位工具场景：.channel 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
+        // → 落一锚不会提交，pending 留得住。公共入口对未实现工具 fail-closed（whole-branch R2-high），
+        // 故绕开 beginDrawingSession、直接用内部 API 复现跨 Coordinator pending 丢弃，并手动维持两面板武装。
+        engine.drawingSession.activate(tool: .channel)
+        engine.armPanelForDrawing(.channel, panel: .upper)
+        engine.armPanelForDrawing(.channel, panel: .lower)
         upperC.handleDrawingTapForTesting(at: mainChartPoint(upperV))
         #expect(engine.drawingSession.pendingAnchors.count == 1)
         #expect(engine.drawingSession.pendingAnchorPanel == .upper)
@@ -93,7 +92,7 @@ struct ChartContainerViewDrawingSessionTests {
 
         #expect(engine.drawingSession.pendingAnchors.count == 1)        // 上面板那个被丢，只剩下面板的新锚
         #expect(engine.drawingSession.pendingAnchorPanel == .lower)     // ← 私有 pending 时下面板清不掉上面板的
-        #expect(engine.drawingSession.activeDrawingTool == .trend)      // ← 走 discardPendingAnchors，不是 cancel()
+        #expect(engine.drawingSession.activeDrawingTool == .channel)    // ← 走 discardPendingAnchors，不是 cancel()
         #expect(engine.drawingSession.drawingModeActive == true)
         #expect(engine.drawings.isEmpty)                                 // 未成形，不提交
     }
@@ -101,16 +100,16 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#1 D39：反复 sync/updateUIView **不改写**工具（1b-i 的类型行 toggle 不会被撤销）")
     func repeatedSyncNeverRewritesTool() {
         let (engine, upperC, _, upperV, _) = makeRig()
-        // 模拟「未来底栏选了别的工具」：.trend 尚未实现，公共入口 fail-closed（whole-branch R2-high），
-        // 且本测试恰好需要一个 ≠ .horizontal 的工具才能证明 sync 没有把它 re-arm 回 .horizontal ——
+        // 模拟「选了另一工具」：.channel 尚未实现，公共入口 fail-closed（whole-branch R2-high），
+        // 且本测试恰好需要一个 ≠ .horizontal 的未实现工具才能证明 sync 没有把它 re-arm 回 .horizontal ——
         // 借内部 API 直接置容器状态，并手动维持不变量（两面板都武装）。
-        engine.drawingSession.activate(tool: .trend)
-        engine.armPanelForDrawing(.trend, panel: .upper)
-        engine.armPanelForDrawing(.trend, panel: .lower)
+        engine.drawingSession.activate(tool: .channel)
+        engine.armPanelForDrawing(.channel, panel: .upper)
+        engine.armPanelForDrawing(.channel, panel: .lower)
         for _ in 0..<5 {
             upperC.sync(panel: .upper, engine: engine, view: upperV)   // = updateUIView 反复触发
         }
-        #expect(engine.drawingSession.activeDrawingTool == .trend)     // ← 改造前会被 re-arm 成 .horizontal
+        #expect(engine.drawingSession.activeDrawingTool == .channel)   // ← 改造前会被 re-arm 成 .horizontal
         #expect(engine.drawingSession.drawingModeActive == true)
     }
 
@@ -627,6 +626,40 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.viewportMapper(for: .upper) != nil,
                 "bounds 恢复有效后必须能重新发布 mapper —— 早退只影响当帧，不是永久锁死")
         #expect(DrawingEditRouter.canDelete(engine: engine) == true)
+    }
+
+    // MARK: - P1c-4：.trend 第 1 锚即时进 renderState、第 2 锚提交选中；N6 跨面板落第 2 锚丢第 1 锚
+
+    @Test("P1c-4 N1 / N2 / N6: .trend 第 1 下不提交且 renderState 带出 pendingAnchors，第 2 下提交并选中，跨面板落第 2 锚丢第 1 锚")
+    func trendTwoTapCommitAndCrossPanelDiscard() throws {
+        let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
+        engine.beginDrawingSession(tool: .trend)
+
+        let p1 = mainChartPoint(upperV)
+        upperC.handleDrawingTapForTesting(at: p1)
+        #expect(engine.drawings.isEmpty, "第 1 下不提交")
+        #expect(upperV.renderState.pendingAnchors.count == 1, "第 1 下后必须同步重建 renderState 带出 pendingAnchors")
+        #expect(lowerV.renderState.pendingAnchors.isEmpty)
+
+        // N6：切去下面板落第 2 锚 → 上面板第 1 锚丢弃、仍不提交、下面板 renderState 带 1 锚
+        let pLower1 = mainChartPoint(lowerV)
+        lowerC.handleDrawingTapForTesting(at: pLower1)
+        #expect(engine.drawings.isEmpty)
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawingSession.pendingAnchorPanel == .lower)
+        #expect(lowerV.renderState.pendingAnchors.count == 1)
+        upperC.rebuildRenderState(bounds: bounds)
+        #expect(upperV.renderState.pendingAnchors.isEmpty)
+
+        // 在下面板同一可见 K 线不同价位落第 2 锚 → 满 2 锚提交 + 清 pending + 自动选中
+        let pLower2 = CGPoint(x: pLower1.x, y: pLower1.y + 24)
+        lowerC.handleDrawingTapForTesting(at: pLower2)
+        #expect(engine.drawings.count == 1)
+        let first = try #require(engine.drawings.first)
+        #expect(first.toolType == .trend)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawingSession.selectedDrawingID == first.id)
+        #expect(lowerV.renderState.pendingAnchors.isEmpty)
     }
 }
 #endif

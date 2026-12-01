@@ -55,34 +55,24 @@ struct DrawingObjectStyleEditTests {
 
     @Test("工具门（codex plan-R11-F1）：本构建未实现的**已知**工具 → 整条不可编辑（改写保守）")
     func rejectsEditingUnimplementedKnownToolTypes() throws {
-        // `.trend` 是**已知**枚举 case（`Models.swift:39`）→ 高版本写的这类线解码后一切"正常"，
-        // D61 的 raw-aware 门看不见它；不设工具门的话，本构建会拿水平线的样式假设不可逆地改写它。
-        let trend = DrawingObject(id: "t", toolType: .trend,
-                                  anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
-                                  isExtended: false, panelPosition: 0, period: .daily)
-        // ⚠️ `withStyle` **不含**工具门（R15-F2：它也服务新建路径）→ 这里必须**放行**；
-        //    「未实现工具不可编辑」由 `updateDrawingStyle` 落实（Task 4 的引擎级测试钉死）。
-        #expect(trend.withStyle(style(.straight)) != nil)
-        #expect(trend.withStyle(style(.segment)) != nil)       // 横规则也不适用于它
-        #expect(DrawingStyleAvailability.isEditableToolType(.trend) == false)
+        // `.channel` 是**已知**未实现枚举 case → 高版本写的这类线解码后 D61 的 raw-aware 门看不见它；
+        // 不设工具门的话，本构建会不可逆地改写它。
+        let unimplemented = DrawingObject(id: "c", toolType: .channel,
+                                          anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
+                                          isExtended: false, panelPosition: 0, period: .daily)
+        #expect(unimplemented.withStyle(style(.straight)) != nil)
+        #expect(unimplemented.withStyle(style(.segment)) != nil)
+        #expect(DrawingStyleAvailability.isEditableToolType(.channel) == false)
         #expect(DrawingStyleAvailability.isEditableToolType(.horizontal) == true)
-        // 判据 = 既有单一真相 `DrawingToolType.implemented`（能不能画，codex plan-R12-F2：不另立登记表）
-        //        **∧** `toolsWithStyleMatrix`（本构建懂不懂它的样式语义，codex plan-R13-F2）
+        #expect(DrawingStyleAvailability.isEditableToolType(.trend) == true)
         typealias A = DrawingStyleAvailability
-        // ⚠️ 断言**具体期望值**，别复述实现（Opus-F7）：旧写法 `== (implemented ∧ matrix)` 是实现复述，
-        //    改实现它跟着改、永远不红；新写法钉死具体值，任一集合被误扩当场红。
-        //    ⚠️ 但**别过度宣称**（Opus 复核-N4）：两个集合今天恰好相等，`∧` 换成 `∨` 对所有 case 结果一致，
-        //    **没有测试能区分它俩**——维持这个前提靠的是下面那条「两集合相等」的漂移告警。
         #expect(A.isEditableToolType(.horizontal) == true)
-        for t: DrawingToolType in [.trend, .text, .ray, .fib, .rect] {
+        #expect(A.isEditableToolType(.trend) == true)
+        for t: DrawingToolType in [.channel, .text, .ray, .fib, .rect] {
             #expect(A.isEditableToolType(t) == false, "\(t) 本构建没有样式矩阵，不得可编辑")
         }
-        // 漂移告警（fail-closed 方向）：今天两集合恰好相等；P1c 若只把新工具加进 implemented
-        // 而没写样式矩阵，本断言当场红 —— 提醒补矩阵，而不是让它悄悄变成可编辑。
         #expect(DrawingToolType.implemented == A.toolsWithStyleMatrix,
                 "有工具能画却没有样式矩阵（或反之）：implemented=\(DrawingToolType.implemented) matrix=\(A.toolsWithStyleMatrix)")
-        // ⚠️ 与 append 侧**刻意不对称**：同一条 `.trend`+`.segment` 线经 `appendDrawing` 仍必须被接收
-        //    （PR-1 的 `nonHorizontalSegmentAccepted` 钉死，本切片不得回归）——进来宽松、改写保守。
     }
 
     @Test("值域闸（codex plan-R4-F1）：越域 thickness 写不进来，但对象已有的越域值可原样带回")
@@ -105,30 +95,34 @@ struct DrawingObjectStyleEditTests {
         #expect(future.withStyle(style(.straight, .solid, 9)) == nil)
     }
 
-    @Test("归一化 tool-aware 的**行为**（Opus-F1）：非水平工具经 withStyle 后 labelMode 不被横线规则改写")
+    @Test("归一化 tool-aware 的**行为**（Opus-F1）：未注册工具经 withStyle 后 labelMode 不被横线规则改写；.trend 按自身矩阵归 .hidden")
     func withStylePreservesNonHorizontalLabelMode() throws {
-        // R2-F2 那个 bug 的**红绿验**：若 withStyle 改调两参横线版，`.left` 会被归一成 `.hidden`，当场红。
-        // （`withStyle` 不含工具门——工具门在 `updateDrawingStyle`，R15-F2——故 `.trend` 走得到这里。）
+        // 未注册工具（.channel）：不适用横规则或趋势规则，原样保留 .left/.show
+        let channel = DrawingObject(id: "c", toolType: .channel,
+                                    anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
+                                    isExtended: false, panelPosition: 0, period: .daily)
+        #expect(channel.withStyle(style(.ray, .solid, 1, .orange, .left))?.labelMode == .left)
+        #expect(channel.withStyle(style(.straight, .solid, 1, .orange, .show))?.labelMode == .show)
+        // `.trend`（D148 无标注工具）：经 withStyle 按矩阵归一到 `.hidden`
         let trend = DrawingObject(id: "t", toolType: .trend,
                                   anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                   isExtended: false, panelPosition: 0, period: .daily)
-        #expect(trend.withStyle(style(.ray, .solid, 1, .orange, .left))?.labelMode == .left)
-        #expect(trend.withStyle(style(.straight, .solid, 1, .orange, .show))?.labelMode == .show)
+        #expect(trend.withStyle(style(.segment, .solid, 1, .orange, .left))?.labelMode == .hidden)
+        #expect(trend.withStyle(style(.segment, .solid, 1, .orange, .left))?.lineSubType == .segment)
         let h = makeStyledHLine(id: "h")
         #expect(h.withStyle(style(.ray, .solid, 1, .orange, .left))?.labelMode == .hidden)   // 对照：横线仍归一
     }
 
-    @Test("归一化 tool-aware（codex plan-R2-F2）：横规则只对横工具成立")
+    @Test("归一化 tool-aware（codex plan-R2-F2）：按各自工具矩阵查表")
     func labelModeNormalizationIsToolAware() throws {
         typealias A = DrawingStyleAvailability
-        // 直调重载本身（Opus 复核-N5 更正）：`withStyle` **不含**工具门（R15-F2 已挪到 `updateDrawingStyle`），
-        // 故这条规则要在这里单测——它是「P1c 把新工具加进 `DrawingToolType.implemented` 时不会重蹈 R2-F2」的保险。
         #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .horizontal) == .hidden)
         #expect(A.normalizedLabelMode(current: .right, lineSubType: .ray, toolType: .horizontal) == .right)
         #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: .horizontal) == .hidden)
-        #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .trend) == .left)
-        #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: .trend) == .show)
-        // 横线经 withStyle 的实际行为（两道门叠加后）
+        #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .trend) == .hidden)
+        #expect(A.normalizedLabelMode(current: .right, lineSubType: .segment, toolType: .trend) == .hidden)
+        #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .channel) == .left)
+        #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: .channel) == .show)
         let h = makeStyledHLine(id: "h")
         #expect(h.withStyle(style(.ray, .solid, 1, .orange, .left))?.labelMode == .hidden)
         #expect(h.withStyle(style(.straight, .solid, 1, .orange, .show))?.labelMode == .hidden)

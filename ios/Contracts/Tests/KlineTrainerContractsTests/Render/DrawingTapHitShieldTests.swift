@@ -179,7 +179,13 @@ struct DrawingTapHitShieldTests {
     func splitBarsCarryD19D24() throws {
         let overlay = try readSource("UI/DrawingTypeOverlay.swift")
         let bottom  = try readSource("UI/DrawingModeBar.swift")   // DrawingBottomBar 与 DrawingModeBar 同文件
-        #expect(overlay.contains("accessibilityLabel(\"水平线\")"))   // 类型行水平线图标恒亮（不变）
+        #expect(overlay.contains("\"水平线\""))
+        #expect(overlay.contains("\"趋势线\""))
+        #expect(overlay.contains("accessibilityLabel("))
+        #expect(overlay.contains("accessibilityValue("))
+        for stateLabel in ["\"画线态（当前工具）\"", "\"画线态（未激活）\"", "\"选择态\""] {
+            #expect(overlay.contains(stateLabel), "类型行缺少三态 accessibilityValue：\(stateLabel)")
+        }
         // ⭐切片2：长按卡片已被常驻面板取代 → 钩子必须消失（与 DrawingStylePanelSourceGuardTests
         //   .longPressCardRetired 同向，不再自相矛盾）。
         #expect(!overlay.contains("onLongPressType"))
@@ -353,8 +359,8 @@ private struct TrainingShellLayout: View {
             stylePanelVisible: showsTradeButtons && isDrawingActive && typeRowExpanded,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: .bottom,    // 本 task 三个外壳都不带自己的 stylePanelPosition 状态，固定传 .bottom
-            style: DrawingDefaultStyle(), styleEnabled: true, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
-            onToggleMode: {},                // 测试不驱动 toggle
+            style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
+            onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅（Task4 的位置切换靠重新构造外壳值渲染，非回调）
             upperPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: shieldTestUpperPanelHeight) },
             lowerPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: shieldTestLowerPanelHeight) })
@@ -376,8 +382,8 @@ private struct TallPanelsShellLayout: View {
             stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive && typeRowExpanded,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: stylePanelPosition,
-            style: DrawingDefaultStyle(), styleEnabled: true, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
-            onToggleMode: {},                // 测试不驱动 toggle
+            style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
+            onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅（Task4 的位置切换靠重新构造外壳值渲染，非回调）
             upperPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: shieldTestTallPanelHeight) },
             lowerPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: shieldTestTallPanelHeight) })
@@ -397,8 +403,8 @@ private struct ShortUpperShellLayout: View {
             stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive && typeRowExpanded,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: .bottom,    // 本 task 三个外壳都不带自己的 stylePanelPosition 状态，固定传 .bottom
-            style: DrawingDefaultStyle(), styleEnabled: true, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
-            onToggleMode: {},                // 测试不驱动 toggle
+            style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
+            onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅（Task4 的位置切换靠重新构造外壳值渲染，非回调）
             upperPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: shieldTestShortUpperPanelHeight) },
             lowerPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: shieldTestShortLowerPanelHeight) })
@@ -425,8 +431,8 @@ private struct AsymmetricPanelsShellLayout: View {
             stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: stylePanelPosition,
-            style: DrawingDefaultStyle(), styleEnabled: true, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
-            onToggleMode: {},                // 测试不驱动 toggle
+            style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
+            onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅（位置切换靠重新构造外壳值渲染，非回调）
             upperPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: upperHeight) },
             lowerPanel: { Color.clear.frame(width: shieldTestPanelWidth, height: lowerHeight) })
