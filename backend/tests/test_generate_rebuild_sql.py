@@ -846,6 +846,30 @@ def test_verify_generated_sql_rejects_p15_extra_set_column_or_non_null_lease():
     with pytest.raises(r.RebuildMismatch):
         gsql.verify_generated_sql(bad_limit_sub, kind="p15", expected_new=new_rows)
 
+    bad_distinct_sub = sql.replace(
+        " WHERE id IN (SELECT id FROM p15_targets);",
+        " WHERE id IN (SELECT DISTINCT ON (id IS NOT NULL) id FROM p15_targets);",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_distinct_sub, kind="p15", expected_new=new_rows)
+
+    bad_upd_from = sql.replace(
+        " WHERE id IN (SELECT id FROM p15_targets);",
+        " FROM p15_expected WHERE id IN (SELECT id FROM p15_targets);",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_upd_from, kind="p15", expected_new=new_rows)
+
+    bad_tgt_cols = sql.replace(
+        "INSERT INTO p15_targets (id)",
+        "INSERT INTO p15_targets",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_tgt_cols, kind="p15", expected_new=new_rows)
+
 
 def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
     """Fix 1：P11 末尾只读 SELECT 不得带 INTO / FOR UPDATE / 异库表。"""
@@ -859,6 +883,8 @@ def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
         "SELECT id, stock_code FROM other_schema.training_sets ORDER BY id;",
         "SELECT id, sneaky_write() FROM training_sets ORDER BY id;",
         "SELECT id, stock_code FROM training_sets ORDER BY (id + 1);",
+        "SELECT id, stock_code FROM training_sets ORDER BY id USING >;",
+        "SELECT id, stock_code FROM training_sets ORDER BY id DESC;",
         "SELECT id, stock_code FROM training_sets ORDER BY id LIMIT 1;",
         "SELECT id, stock_code FROM training_sets ORDER BY id OFFSET 1;",
     ):
@@ -1045,21 +1071,28 @@ def test_write_sql_bundle_unconditionally_protects_runbooks_and_cli_protects_man
 
     case_alias = Path(str(gsql.REPO_RUNBOOKS_DIR).replace("/runbooks", "/Runbooks"))
     if case_alias.exists():
-        with pytest.raises(r.RebuildMismatch):
+        with pytest.raises(r.RebuildMismatch) as ei_case:
             gsql.write_sql_bundle(rendered, case_alias / "case_sub", overwrite=True)
+        assert "受保护目录" in str(ei_case.value)
         assert not (gsql.REPO_RUNBOOKS_DIR / "case_sub").exists()
 
-        case_sym = tmp_path / "runbooks_case_sym_nonexistent"
+        case_sym = tmp_path / "runbooks_case_sym_alias"
         case_sym.symlink_to(case_alias / "case_sym_target", target_is_directory=True)
-        with pytest.raises(r.RebuildMismatch):
-            gsql.write_sql_bundle(rendered, case_sym, overwrite=True)
+        child_through_case_sym = case_sym / "child_not_symlink"
+        assert not child_through_case_sym.is_symlink()
+        with pytest.raises(r.RebuildMismatch) as ei_csym:
+            gsql.write_sql_bundle(rendered, child_through_case_sym, overwrite=True)
+        assert "受保护目录" in str(ei_csym.value)
         assert not (gsql.REPO_RUNBOOKS_DIR / "case_sym_target").exists()
 
-    # 符号链接指向受保护目录下尚不存在的子目录
+    # 符号链接指向受保护目录，并通过其下非符号链接子路径写入（验证祖先检查而非 out_dir.is_symlink()）
     sym_nonexistent = tmp_path / "runbooks_sym_nonexistent"
     sym_nonexistent.symlink_to(gsql.REPO_RUNBOOKS_DIR / "sym_target", target_is_directory=True)
-    with pytest.raises(r.RebuildMismatch):
-        gsql.write_sql_bundle(rendered, sym_nonexistent, overwrite=True)
+    child_through_sym = sym_nonexistent / "child"
+    assert not child_through_sym.is_symlink()
+    with pytest.raises(r.RebuildMismatch) as ei_sym:
+        gsql.write_sql_bundle(rendered, child_through_sym, overwrite=True)
+    assert "受保护目录" in str(ei_sym.value)
     assert not (gsql.REPO_RUNBOOKS_DIR / "sym_target").exists()
 
     # 清单路径正好命名在 --out-dir/<P11_FILENAME> 下时，即使 --overwrite 也必须拒写

@@ -819,8 +819,15 @@ def _verify_p11_trailing_select(stmt) -> None:
             raise RebuildMismatch("p11 COMMIT 之后的 SELECT 只能选择简单列名")
     for sb in stmt.sortClause or ():
         node = getattr(sb, "node", None)
-        if node is None or node.__class__.__name__ != "ColumnRef" or len(node.fields or ()) != 1:
-            raise RebuildMismatch("p11 COMMIT 之后的 SELECT ORDER BY 只能引用简单列名")
+        if (
+            node is None
+            or node.__class__.__name__ != "ColumnRef"
+            or len(node.fields or ()) != 1
+            or int(sb.sortby_dir) != 0
+            or int(sb.sortby_nulls) != 0
+            or sb.useOp
+        ):
+            raise RebuildMismatch("p11 COMMIT 之后的 SELECT ORDER BY 只能引用默认升序简单列名")
 
     class _CheckSelectOnly(Visitor):
         def visit(self, ancestors, node):
@@ -1067,12 +1074,16 @@ def _verify_select_insert_modifiers(ins, *, where: str) -> None:
     if (
         sel is None
         or sel.op != SetOperation.SETOP_NONE
+        or sel.distinctClause
+        or sel.groupClause
+        or sel.havingClause is not None
+        or sel.sortClause
         or sel.limitCount is not None
         or sel.limitOffset is not None
         or sel.withClause is not None
         or sel.lockingClause
     ):
-        raise RebuildMismatch(f"{where} 的 SELECT 子句禁止带分页/集合运算/WITH/行锁")
+        raise RebuildMismatch(f"{where} 的 SELECT 子句禁止带去重/分组/排序/分页/集合运算/WITH/行锁")
 
 
 def _verify_p11_body(inner: list, expected_new: Sequence[dict]) -> None:
@@ -1104,6 +1115,7 @@ def _verify_p11_body(inner: list, expected_new: Sequence[dict]) -> None:
         raise RebuildMismatch(f"p11 插入列清单不完整：{ins_cols}")
     if (
         not ins.selectStmt
+        or ins.selectStmt.whereClause is not None
         or len(ins.selectStmt.fromClause or ()) != 1
         or ins.selectStmt.fromClause[0].schemaname is not None
         or ins.selectStmt.fromClause[0].relname != "p11_expected"
@@ -1147,6 +1159,7 @@ def _verify_p15_where_pk_sublink(where) -> None:
     if (
         sub is None
         or sub.__class__.__name__ != "SelectStmt"
+        or sub.distinctClause
         or sub.whereClause is not None
         or sub.limitCount is not None
         or sub.limitOffset is not None
@@ -1195,6 +1208,8 @@ def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
     if ins_tgt.__class__.__name__ != "InsertStmt":
         raise RebuildMismatch("p15 缺少向 p15_targets 取主键的 INSERT")
     _require_unqualified_rel(ins_tgt.relation, "p15_targets", where="p15_targets 插入")
+    if tuple(c.name for c in (ins_tgt.cols or ())) != ("id",):
+        raise RebuildMismatch("p15_targets INSERT 必须显式指定目标列 (id)")
     _verify_select_insert_modifiers(ins_tgt, where="p15_targets 插入")
     sel = ins_tgt.selectStmt
     aliases = _alias_map(sel.fromClause if sel else ())
@@ -1221,8 +1236,8 @@ def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
     if upd.__class__.__name__ != "UpdateStmt":
         raise RebuildMismatch("p15 缺少对 training_sets 的 UPDATE 语句")
     _require_unqualified_rel(upd.relation, "training_sets", where="p15 UPDATE")
-    if upd.returningList or upd.withClause is not None:
-        raise RebuildMismatch("p15 UPDATE 禁止带 RETURNING / WITH")
+    if upd.returningList or upd.withClause is not None or upd.fromClause:
+        raise RebuildMismatch("p15 UPDATE 禁止带 FROM / RETURNING / WITH")
     targets_by_col = {rt.name: rt.val for rt in (upd.targetList or ())}
     want_cols = {"status", "lease_id", "lease_expires_at", "reserved_at"}
     if set(targets_by_col.keys()) != want_cols:
@@ -1313,6 +1328,17 @@ def _verify_p11b_body(
     if ins_tgt.__class__.__name__ != "InsertStmt":
         raise RebuildMismatch("p11b 缺少向 p11b_targets 取主键的 INSERT")
     _require_unqualified_rel(ins_tgt.relation, "p11b_targets", where="p11b_targets 插入")
+    want_target_cols = (
+        "id",
+        "new_schema_version",
+        "new_content_hash",
+        "prev_status",
+        "prev_lease_id",
+        "prev_lease_expires_at",
+        "prev_reserved_at",
+    )
+    if tuple(c.name for c in (ins_tgt.cols or ())) != want_target_cols:
+        raise RebuildMismatch(f"p11b_targets INSERT 目标列清单不符：{tuple(c.name for c in (ins_tgt.cols or ()))}")
     _verify_select_insert_modifiers(ins_tgt, where="p11b_targets 插入")
     sel = ins_tgt.selectStmt
     aliases = _alias_map(sel.fromClause if sel else ())
