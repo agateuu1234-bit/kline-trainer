@@ -528,3 +528,137 @@ def test_verify_generated_sql_rejects_p11b_updating_lifecycle_columns_or_missing
         gsql.verify_generated_sql(
             no_old_gate, kind="p11b", expected_new=new_rows, expected_old=old_rows
         )
+
+
+def test_generate_all_sql_returns_verified_three_files(tmp_path):
+    runbooks = _repo_root() / "docs" / "runbooks"
+    manifest = gsql.load_rebuild_manifest(
+        _write_manifest(tmp_path, _make_valid_manifest_dict())
+    )
+    rendered = gsql.generate_all_sql(
+        manifest,
+        p11_template_path=runbooks / gsql.P11_FILENAME,
+        p15_template_path=runbooks / gsql.P15_FILENAME,
+    )
+    assert set(rendered.keys()) == set(gsql.GENERATED_SQL_FILENAMES)
+    gsql.verify_generated_sql(
+        rendered[gsql.P11_FILENAME], kind="p11", expected_new=manifest.new_rows
+    )
+    gsql.verify_generated_sql(
+        rendered[gsql.P15_FILENAME], kind="p15", expected_new=manifest.new_rows
+    )
+    gsql.verify_generated_sql(
+        rendered[gsql.P11B_FILENAME],
+        kind="p11b",
+        expected_new=manifest.new_rows,
+        expected_old=manifest.old_rows,
+    )
+
+
+def test_write_sql_bundle_refuses_v1_archive_existing_files_and_template_paths(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    archive = tmp_path / "qmt_trial_out"
+    archive.mkdir()
+    (archive / "000001.SZ_1756656000.zip").write_bytes(b"V1")
+
+    rendered = {
+        gsql.P11_FILENAME: "p11",
+        gsql.P15_FILENAME: "p15",
+        gsql.P11B_FILENAME: "p11b",
+    }
+
+    # 1) 归档目录与指向归档的 symlink
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, archive)
+    link_dir = tmp_path / "archive-link"
+    link_dir.symlink_to(archive, target_is_directory=True)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, link_dir)
+    assert sorted(p.name for p in archive.iterdir()) == ["000001.SZ_1756656000.zip"]
+
+    # 2) 默认 overwrite=False 拒绝覆盖既有文件且一字节不动
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    existing = out_dir / gsql.P11_FILENAME
+    existing.write_bytes(b"KEEP-ME")
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, out_dir, overwrite=False)
+    assert existing.read_bytes() == b"KEEP-ME"
+
+    # 3) protected_template_paths 即使 overwrite=True 也拒绝覆写
+    tpl_dir = tmp_path / "tpl"
+    tpl_dir.mkdir()
+    tpl_p11 = tpl_dir / gsql.P11_FILENAME
+    tpl_p11.write_bytes(b"ORIGINAL-TEMPLATE")
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(
+            rendered,
+            tpl_dir,
+            overwrite=True,
+            protected_template_paths=(tpl_p11,),
+        )
+    assert tpl_p11.read_bytes() == b"ORIGINAL-TEMPLATE"
+
+    # 4) protected_dirs 拒绝写入受保护目录及其子目录（即使 overwrite=True）
+    prot_sub = gsql.REPO_RUNBOOKS_DIR / "nested_tmp"
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(
+            rendered,
+            prot_sub,
+            overwrite=True,
+            protected_dirs=(gsql.REPO_RUNBOOKS_DIR,),
+        )
+    assert not prot_sub.exists()
+
+
+def test_write_sql_bundle_overwrite_writes_atomically_and_cleanups_tmp(tmp_path):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / gsql.P11_FILENAME).write_bytes(b"OLD")
+    rendered = {
+        gsql.P11_FILENAME: "new-p11",
+        gsql.P15_FILENAME: "new-p15",
+        gsql.P11B_FILENAME: "new-p11b",
+    }
+    written = gsql.write_sql_bundle(rendered, out_dir, overwrite=True)
+    assert len(written) == 3
+    for fname, text in rendered.items():
+        assert (out_dir / fname).read_text(encoding="utf-8") == text
+    assert not [p for p in out_dir.iterdir() if p.name.startswith(".sql-")]
+
+
+def test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir(tmp_path):
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    for fname in gsql.GENERATED_SQL_FILENAMES:
+        (dir_a / fname).write_text(f"content-{fname}", encoding="utf-8")
+        (dir_b / fname).write_text(f"content-{fname}", encoding="utf-8")
+
+    # 正向对照
+    gsql.assert_sql_copies_byte_identical(dir_a, dir_b)
+
+    # 同目录自比 / symlink 自比
+    with pytest.raises(r.RebuildMismatch) as ei_same:
+        gsql.assert_sql_copies_byte_identical(dir_a, dir_a)
+    assert "同一目录" in str(ei_same.value)
+    sym_a = tmp_path / "sym-a"
+    sym_a.symlink_to(dir_a, target_is_directory=True)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.assert_sql_copies_byte_identical(dir_a, sym_a)
+
+    # 单字节漂移（B48）
+    (dir_b / gsql.P15_FILENAME).write_text(f"content-{gsql.P15_FILENAME}!", encoding="utf-8")
+    with pytest.raises(r.RebuildMismatch) as ei_drift:
+        gsql.assert_sql_copies_byte_identical(dir_a, dir_b)
+    assert "不一致" in str(ei_drift.value)
+
+    # 缺失 P11b（B67）
+    (dir_b / gsql.P15_FILENAME).write_text(f"content-{gsql.P15_FILENAME}", encoding="utf-8")
+    (dir_b / gsql.P11B_FILENAME).unlink()
+    with pytest.raises(r.RebuildMismatch) as ei_miss:
+        gsql.assert_sql_copies_byte_identical(dir_a, dir_b)
+    assert gsql.P11B_FILENAME in str(ei_miss.value)

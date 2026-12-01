@@ -7,9 +7,12 @@
 """
 from __future__ import annotations
 
+import filecmp
 import json
+import os
 import re
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -28,7 +31,10 @@ from rebuild_training_sets import (
     _P11_EXPECTED_COLUMNS,
     assert_matches_pinned_targets,
     assert_seven_tuple_shape,
+    assert_write_target_is_safe,
 )
+
+REPO_RUNBOOKS_DIR: Path = Path(__file__).resolve().parents[1] / "docs" / "runbooks"
 
 P11_FILENAME = "2026-08-24-qmt-nas-p11-insert-training-sets.sql"
 P15_FILENAME = "2026-08-24-qmt-nas-p15-reset-training-sets.sql"
@@ -1073,3 +1079,140 @@ def verify_generated_sql(
         _verify_p11b_body(stmts, do_bodies)
     else:
         raise RebuildMismatch(f"未知 SQL 类型：{kind!r}")
+
+
+def _read_template_file(path: Path, *, label: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise RebuildMismatch(f"{label}模板 {path} 读不出来：{exc}") from None
+
+
+def generate_all_sql(
+    manifest: RebuildManifest,
+    *,
+    p11_template_path: Path,
+    p15_template_path: Path,
+) -> dict[str, str]:
+    """由已校验的 7 键清单生成并深度校验 P11 / P15 / P11b 三份 SQL。"""
+    p11_tpl = _read_template_file(p11_template_path, label="P11")
+    p15_tpl = _read_template_file(p15_template_path, label="P15")
+
+    p11_sql = render_p11_sql(p11_tpl, manifest.new_rows)
+    p15_sql = render_p15_sql(p15_tpl, manifest.new_rows)
+    p11b_sql = render_p11b_sql(manifest.old_rows, manifest.new_rows)
+
+    verify_generated_sql(p11_sql, kind="p11", expected_new=manifest.new_rows)
+    verify_generated_sql(p15_sql, kind="p15", expected_new=manifest.new_rows)
+    verify_generated_sql(
+        p11b_sql,
+        kind="p11b",
+        expected_new=manifest.new_rows,
+        expected_old=manifest.old_rows,
+    )
+
+    return {
+        P11_FILENAME: p11_sql,
+        P15_FILENAME: p15_sql,
+        P11B_FILENAME: p11b_sql,
+    }
+
+
+def write_sql_bundle(
+    rendered: Mapping[str, str],
+    target_dir: Path,
+    *,
+    overwrite: bool = False,
+    protected_template_paths: Sequence[Path] = (),
+    protected_dirs: Sequence[Path] = (),
+) -> list[Path]:
+    """原子落盘三份 SQL，并阻止写入 v1 归档、受保护目录及源模板路径。"""
+    if set(rendered.keys()) != set(GENERATED_SQL_FILENAMES):
+        raise RebuildMismatch(
+            f"SQL 产出键集必须精确为 {list(GENERATED_SQL_FILENAMES)}，"
+            f"实际为：{sorted(rendered.keys())}"
+        )
+
+    out_dir = Path(target_dir)
+    real_dir = assert_write_target_is_safe(out_dir, kind="SQL 输出目录")
+    for pdir in protected_dirs:
+        real_prot_dir = Path(pdir).resolve()
+        if real_dir == real_prot_dir or real_prot_dir in real_dir.parents:
+            raise RebuildMismatch(
+                f"禁止在真实重建前写入受保护目录 {real_prot_dir}：{out_dir}"
+            )
+
+    protected_resolved = {Path(p).resolve() for p in protected_template_paths}
+    dest_map: list[tuple[Path, str]] = []
+    for fname in GENERATED_SQL_FILENAMES:
+        dest = out_dir / fname
+        real_dest = assert_write_target_is_safe(
+            dest, kind=f"SQL 文件 {fname}", must_not_exist=not overwrite
+        )
+        if real_dest in protected_resolved:
+            raise RebuildMismatch(
+                f"禁止覆写源模板文件 {dest}（解析路径 {real_dest}）"
+            )
+        dest_map.append((dest, rendered[fname]))
+
+    if out_dir.exists() and not out_dir.is_dir():
+        raise RebuildMismatch(f"SQL 输出路径 {out_dir} 已存在但不是目录")
+    if not out_dir.exists():
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RebuildMismatch(f"无法创建 SQL 输出目录 {out_dir}：{exc}") from None
+
+    written: list[Path] = []
+    for dest, payload in dest_map:
+        fd, tmp_name = tempfile.mkstemp(dir=out_dir, prefix=".sql-", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if overwrite:
+                os.replace(tmp_path, dest)
+            else:
+                try:
+                    os.link(tmp_path, dest)
+                except FileExistsError:
+                    raise RebuildMismatch(
+                        f"目标 SQL {dest} 已存在 —— 拒绝覆盖"
+                    ) from None
+                except OSError as exc:
+                    raise RebuildMismatch(
+                        f"无法写入目标 SQL {dest}：{exc}"
+                    ) from None
+            dfd = os.open(out_dir, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+            written.append(dest)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink()
+    return written
+
+
+def assert_sql_copies_byte_identical(dir_a: Path, dir_b: Path) -> None:
+    """校验两个独立目录中的 P11 / P15 / P11b 三份 SQL 全部存在且逐字节一致。"""
+    pa = Path(dir_a)
+    pb = Path(dir_b)
+    if pa.resolve() == pb.resolve():
+        raise RebuildMismatch(
+            f"双副本逐字节校验禁止同一目录自比：{pa}（解析为 {pa.resolve()}）"
+        )
+    for fname in GENERATED_SQL_FILENAMES:
+        fa = pa / fname
+        fb = pb / fname
+        if not fa.is_file():
+            raise RebuildMismatch(f"目录 {pa} 缺少 {fname}")
+        if not fb.is_file():
+            raise RebuildMismatch(f"目录 {pb} 缺少 {fname}")
+        if not filecmp.cmp(fa, fb, shallow=False):
+            raise RebuildMismatch(
+                f"{fname} 在 {pa} 与 {pb} 两份副本之间存在字节不一致"
+            )
