@@ -36,12 +36,14 @@ struct KLineViewCompileTests {
         #expect(view.renderState.crosshairPoint == CGPoint(x: 10, y: 20))
     }
 
-    @Test("D145 / §4 #8: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 .horizontal 与 .trend，无未实现工具）")
+    @Test("D145 / P1c-5 / §4 #8: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 .horizontal/.trend/.channel/.rect，无未实现工具）")
     @MainActor
     func productionRegistryMatchesToolRegistry() {
         #expect(KLineView.drawingTools[.horizontal] != nil, "正向档：水平线必须在注册表里")
         #expect(KLineView.drawingTools[.trend] != nil, "正向档：P1c-4 起趋势线必须在注册表里")
-        #expect(KLineView.drawingTools[.channel] == nil, "反向档：未实现工具 .channel 不在注册表里")
+        #expect(KLineView.drawingTools[.channel] != nil, "正向档：P1c-5 起通道线必须在注册表里")
+        #expect(KLineView.drawingTools[.rect] != nil, "正向档：P1c-5 起箱体必须在注册表里")
+        #expect(KLineView.drawingTools[.polyline] == nil, "反向档：未实现工具 .polyline 不在注册表里")
         #expect(Set(KLineView.drawingTools.keys) == Set(DrawingToolRegistry.tools.keys))
     }
 }

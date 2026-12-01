@@ -24,8 +24,8 @@ struct DrawingToolTypeCaseIterableTests {
         #expect(Set(DrawingToolType.allCases) == expected)
     }
 
-    @Test("D145 边界：implemented 恰好是 [.horizontal, .trend]")
+    @Test("D145 / P1c-5 边界：implemented 恰好是 [.horizontal, .trend, .channel, .rect]")
     func implementedMatchesSlice() {
-        #expect(DrawingToolType.implemented == [.horizontal, .trend])
+        #expect(DrawingToolType.implemented == [.horizontal, .trend, .channel, .rect])
     }
 }

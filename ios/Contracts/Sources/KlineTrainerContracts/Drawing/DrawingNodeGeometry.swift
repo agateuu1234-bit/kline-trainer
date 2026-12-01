@@ -30,7 +30,7 @@ public enum DrawingNodeGeometry {
     /// ⚠️ 与 `DrawingToolType.implemented` 的相等由 `nodeTableIsSetEquality` 钉死（集合等式，两个方向）。
     /// ⚠️ **P2 会打破这个等式**：母 spec §6 把周期线 / 斐波那契列为「无节点」工具，它们进 `implemented`
     ///    的那一天，该断言必须连同本表一起重新论证 —— ⛔ 不得简单地把它们塞进本表了事。
-    public static let toolsWithNodes: Set<DrawingToolType> = [.horizontal, .trend]
+    public static let toolsWithNodes: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect]
 
     /// 一个节点记号。`index` 恒为该锚点在 `drawing.anchors` 里的**原下标**（D131 / §3.5）。
     public enum NodeMark: Equatable {

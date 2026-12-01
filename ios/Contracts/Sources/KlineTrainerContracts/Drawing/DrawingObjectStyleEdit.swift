@@ -33,7 +33,7 @@ extension DrawingObject {
             lineSubType: s.lineSubType, lineStyle: s.lineStyle,
             thickness: s.thickness, colorToken: s.colorToken,
             // 归一化必须 **tool-aware**（codex plan-R2-F2）：按各自工具在 styleRules 中的矩阵归一化
-            // （如未注册 `.channel` 保留 `.show`/`.left`；`.trend` 无标注按 D148 归 `.hidden`）。
+            // （如未注册 `.polyline` 保留 `.show`/`.left`；`.trend`/`.channel`/`.rect` 无标注按矩阵归 `.hidden`）。
             labelMode: DrawingStyleAvailability.normalizedLabelMode(current: s.labelMode,
                                                                     lineSubType: s.lineSubType,
                                                                     toolType: toolType),
