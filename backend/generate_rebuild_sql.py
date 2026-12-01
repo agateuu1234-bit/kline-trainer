@@ -269,6 +269,27 @@ def _line_eol(line: str) -> str:
     return ""
 
 
+def _verify_plain_values_insert(ins, *, table_name: str, where: str) -> None:
+    if ins.__class__.__name__ != "InsertStmt":
+        raise RebuildMismatch(f"{where} 不是 INSERT 语句")
+    _require_unqualified_rel(ins.relation, table_name, where=where)
+    if ins.cols or ins.returningList or ins.withClause is not None or ins.onConflictClause is not None:
+        raise RebuildMismatch(f"{where} 禁止带列清单/WITH/ON CONFLICT/RETURNING")
+    sel = ins.selectStmt
+    if (
+        sel is None
+        or not sel.valuesLists
+        or sel.op != SetOperation.SETOP_NONE
+        or sel.whereClause is not None
+        or sel.fromClause
+        or sel.limitCount is not None
+        or sel.limitOffset is not None
+        or sel.sortClause
+        or sel.withClause is not None
+    ):
+        raise RebuildMismatch(f"{where} 必须为纯 INSERT ... VALUES 语句")
+
+
 def _locate_values_span(
     lines: list[str], *, table_name: str, expected_rows: int | None = None
 ) -> tuple[int, int]:
@@ -301,15 +322,11 @@ def _locate_values_span(
         raise RebuildMismatch(
             f"模板中 {table_name} 的 INSERT VALUES 语句无法解析：{exc}"
         ) from None
-    if (
-        len(parsed) != 1
-        or parsed[0].stmt.__class__.__name__ != "InsertStmt"
-        or parsed[0].stmt.relation.schemaname is not None
-        or parsed[0].stmt.relation.relname != table_name
-    ):
-        raise RebuildMismatch(
-            f"模板中 {table_name} 的 INSERT VALUES 结构异常"
-        )
+    if len(parsed) != 1:
+        raise RebuildMismatch(f"模板中 {table_name} 的 INSERT VALUES 语句数异常")
+    _verify_plain_values_insert(
+        parsed[0].stmt, table_name=table_name, where=f"模板中 {table_name}"
+    )
     n_tuples = len(parsed[0].stmt.selectStmt.valuesLists)
     if expected_rows is not None and n_tuples != expected_rows:
         raise RebuildMismatch(
@@ -781,8 +798,17 @@ def _verify_p11_trailing_select(stmt) -> None:
         raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带 INTO（CREATE TABLE AS）")
     if stmt.lockingClause:
         raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带 FOR UPDATE/SHARE")
-    if stmt.whereClause is not None or stmt.groupClause or stmt.havingClause is not None:
-        raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带 WHERE / GROUP BY / HAVING")
+    if (
+        stmt.whereClause is not None
+        or stmt.groupClause
+        or stmt.havingClause is not None
+        or stmt.limitCount is not None
+        or stmt.limitOffset is not None
+        or stmt.distinctClause
+        or stmt.withClause is not None
+        or stmt.op != SetOperation.SETOP_NONE
+    ):
+        raise RebuildMismatch("p11 COMMIT 之后的 SELECT 禁止带过滤/分页/去重/WITH/集合运算")
     if not stmt.fromClause or len(stmt.fromClause) != 1:
         raise RebuildMismatch("p11 COMMIT 之后的 SELECT 必须仅从 training_sets 读取")
     _require_unqualified_rel(stmt.fromClause[0], "training_sets", where="p11 尾随查询")
@@ -791,6 +817,10 @@ def _verify_p11_trailing_select(stmt) -> None:
         val = getattr(rt, "val", None)
         if val is None or val.__class__.__name__ != "ColumnRef" or len(val.fields or ()) != 1:
             raise RebuildMismatch("p11 COMMIT 之后的 SELECT 只能选择简单列名")
+    for sb in stmt.sortClause or ():
+        node = getattr(sb, "node", None)
+        if node is None or node.__class__.__name__ != "ColumnRef" or len(node.fields or ()) != 1:
+            raise RebuildMismatch("p11 COMMIT 之后的 SELECT ORDER BY 只能引用简单列名")
 
     class _CheckSelectOnly(Visitor):
         def visit(self, ancestors, node):
@@ -907,12 +937,9 @@ def _verify_expected_temp_table(
 ) -> None:
     """用 pglast 校验临时期望表的 TEMP/ON COMMIT DROP/列类型与类型化常量 VALUES。"""
     _verify_temp_table_ddl(create_stmt, table_name=table_name, expected_cols=_EXPECTED_DDL_TYPES)
-
-    if insert_stmt.__class__.__name__ != "InsertStmt":
-        raise RebuildMismatch(f"期望表 {table_name} 缺少 INSERT VALUES")
-    _require_unqualified_rel(insert_stmt.relation, table_name, where=f"期望表插入 {table_name}")
-    if not insert_stmt.selectStmt or not insert_stmt.selectStmt.valuesLists:
-        raise RebuildMismatch(f"期望表 {table_name} 缺少合法的 INSERT VALUES")
+    _verify_plain_values_insert(
+        insert_stmt, table_name=table_name, where=f"期望表 {table_name}"
+    )
 
     parsed_rows: list[dict] = []
     for row in insert_stmt.selectStmt.valuesLists:
@@ -1033,6 +1060,21 @@ def _require_do_guard_if(body: str, pattern: str, *, msg: str) -> None:
         raise RebuildMismatch(msg)
 
 
+def _verify_select_insert_modifiers(ins, *, where: str) -> None:
+    if ins.returningList or ins.withClause is not None or ins.onConflictClause is not None:
+        raise RebuildMismatch(f"{where} 禁止带 RETURNING / WITH / ON CONFLICT")
+    sel = ins.selectStmt
+    if (
+        sel is None
+        or sel.op != SetOperation.SETOP_NONE
+        or sel.limitCount is not None
+        or sel.limitOffset is not None
+        or sel.withClause is not None
+        or sel.lockingClause
+    ):
+        raise RebuildMismatch(f"{where} 的 SELECT 子句禁止带分页/集合运算/WITH/行锁")
+
+
 def _verify_p11_body(inner: list, expected_new: Sequence[dict]) -> None:
     # 顺序：[0:Lock, 1:Create(p11_expected), 2:Insert(p11_expected), 3:DO(pre), 4:Insert(training_sets), 5:DO(post)]
     if len(inner) != 6:
@@ -1056,6 +1098,7 @@ def _verify_p11_body(inner: list, expected_new: Sequence[dict]) -> None:
     if ins.__class__.__name__ != "InsertStmt":
         raise RebuildMismatch("p11 缺少向 training_sets 插入数据的 INSERT 语句")
     _require_unqualified_rel(ins.relation, "training_sets", where="p11 插入目标")
+    _verify_select_insert_modifiers(ins, where="p11 插入")
     ins_cols = tuple(c.name for c in (ins.cols or ()))
     if ins_cols != _P11_EXPECTED_COLUMNS:
         raise RebuildMismatch(f"p11 插入列清单不完整：{ins_cols}")
@@ -1105,6 +1148,14 @@ def _verify_p15_where_pk_sublink(where) -> None:
         sub is None
         or sub.__class__.__name__ != "SelectStmt"
         or sub.whereClause is not None
+        or sub.limitCount is not None
+        or sub.limitOffset is not None
+        or sub.withClause is not None
+        or sub.groupClause
+        or sub.havingClause is not None
+        or sub.lockingClause
+        or sub.sortClause
+        or sub.op != SetOperation.SETOP_NONE
         or len(sub.targetList or ()) != 1
         or len(sub.fromClause or ()) != 1
     ):
@@ -1144,6 +1195,7 @@ def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
     if ins_tgt.__class__.__name__ != "InsertStmt":
         raise RebuildMismatch("p15 缺少向 p15_targets 取主键的 INSERT")
     _require_unqualified_rel(ins_tgt.relation, "p15_targets", where="p15_targets 插入")
+    _verify_select_insert_modifiers(ins_tgt, where="p15_targets 插入")
     sel = ins_tgt.selectStmt
     aliases = _alias_map(sel.fromClause if sel else ())
     if "training_sets" not in aliases or "p15_expected" not in aliases:
@@ -1169,6 +1221,8 @@ def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
     if upd.__class__.__name__ != "UpdateStmt":
         raise RebuildMismatch("p15 缺少对 training_sets 的 UPDATE 语句")
     _require_unqualified_rel(upd.relation, "training_sets", where="p15 UPDATE")
+    if upd.returningList or upd.withClause is not None:
+        raise RebuildMismatch("p15 UPDATE 禁止带 RETURNING / WITH")
     targets_by_col = {rt.name: rt.val for rt in (upd.targetList or ())}
     want_cols = {"status", "lease_id", "lease_expires_at", "reserved_at"}
     if set(targets_by_col.keys()) != want_cols:
@@ -1259,6 +1313,7 @@ def _verify_p11b_body(
     if ins_tgt.__class__.__name__ != "InsertStmt":
         raise RebuildMismatch("p11b 缺少向 p11b_targets 取主键的 INSERT")
     _require_unqualified_rel(ins_tgt.relation, "p11b_targets", where="p11b_targets 插入")
+    _verify_select_insert_modifiers(ins_tgt, where="p11b_targets 插入")
     sel = ins_tgt.selectStmt
     aliases = _alias_map(sel.fromClause if sel else ())
     if not {"training_sets", "p11b_old_expected", "p11b_new_expected"}.issubset(aliases):
@@ -1287,6 +1342,8 @@ def _verify_p11b_body(
     if upd.__class__.__name__ != "UpdateStmt":
         raise RebuildMismatch("p11b 缺少对 training_sets 的 UPDATE 语句")
     _require_unqualified_rel(upd.relation, "training_sets", where="p11b UPDATE")
+    if upd.returningList or upd.withClause is not None:
+        raise RebuildMismatch("p11b UPDATE 禁止带 RETURNING / WITH")
     targets_by_col = {rt.name: rt.val for rt in (upd.targetList or ())}
     if set(targets_by_col.keys()) != {"schema_version", "content_hash"}:
         raise RebuildMismatch(
@@ -1472,15 +1529,16 @@ def _assert_not_under_protected_dir(path: Path, protected_dir: Path, *, label: s
     if real_path == real_prot or real_prot in real_path.parents:
         raise RebuildMismatch(f"禁止写入{label} {real_prot}：{path}")
     if real_prot.exists():
-        cur = path
-        while True:
-            if cur.exists() and os.path.samefile(cur, real_prot):
-                raise RebuildMismatch(
-                    f"禁止写入{label} {real_prot}（命中别名 {cur}）：{path}"
-                )
-            if cur.parent == cur:
-                break
-            cur = cur.parent
+        for candidate in (path, real_path):
+            cur = candidate
+            while True:
+                if cur.exists() and os.path.samefile(cur, real_prot):
+                    raise RebuildMismatch(
+                        f"禁止写入{label} {real_prot}（命中别名 {cur}）：{path}"
+                    )
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
 
 
 def _preflight_output_dir(

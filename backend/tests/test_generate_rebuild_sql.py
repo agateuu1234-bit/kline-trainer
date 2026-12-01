@@ -838,6 +838,14 @@ def test_verify_generated_sql_rejects_p15_extra_set_column_or_non_null_lease():
     with pytest.raises(r.RebuildMismatch):
         gsql.verify_generated_sql(bad_any_ne, kind="p15", expected_new=new_rows)
 
+    bad_limit_sub = sql.replace(
+        " WHERE id IN (SELECT id FROM p15_targets);",
+        " WHERE id IN (SELECT id FROM p15_targets LIMIT 1);",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(bad_limit_sub, kind="p15", expected_new=new_rows)
+
 
 def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
     """Fix 1：P11 末尾只读 SELECT 不得带 INTO / FOR UPDATE / 异库表。"""
@@ -850,6 +858,9 @@ def test_verify_generated_sql_rejects_p11_unsafe_trailing_select():
         "SELECT id, stock_code FROM training_sets ORDER BY id FOR UPDATE;",
         "SELECT id, stock_code FROM other_schema.training_sets ORDER BY id;",
         "SELECT id, sneaky_write() FROM training_sets ORDER BY id;",
+        "SELECT id, stock_code FROM training_sets ORDER BY (id + 1);",
+        "SELECT id, stock_code FROM training_sets ORDER BY id LIMIT 1;",
+        "SELECT id, stock_code FROM training_sets ORDER BY id OFFSET 1;",
     ):
         mutated = sql.replace(tail, bad_tail, 1)
         with pytest.raises(r.RebuildMismatch):
@@ -1038,6 +1049,19 @@ def test_write_sql_bundle_unconditionally_protects_runbooks_and_cli_protects_man
             gsql.write_sql_bundle(rendered, case_alias / "case_sub", overwrite=True)
         assert not (gsql.REPO_RUNBOOKS_DIR / "case_sub").exists()
 
+        case_sym = tmp_path / "runbooks_case_sym_nonexistent"
+        case_sym.symlink_to(case_alias / "case_sym_target", target_is_directory=True)
+        with pytest.raises(r.RebuildMismatch):
+            gsql.write_sql_bundle(rendered, case_sym, overwrite=True)
+        assert not (gsql.REPO_RUNBOOKS_DIR / "case_sym_target").exists()
+
+    # 符号链接指向受保护目录下尚不存在的子目录
+    sym_nonexistent = tmp_path / "runbooks_sym_nonexistent"
+    sym_nonexistent.symlink_to(gsql.REPO_RUNBOOKS_DIR / "sym_target", target_is_directory=True)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.write_sql_bundle(rendered, sym_nonexistent, overwrite=True)
+    assert not (gsql.REPO_RUNBOOKS_DIR / "sym_target").exists()
+
     # 清单路径正好命名在 --out-dir/<P11_FILENAME> 下时，即使 --overwrite 也必须拒写
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -1147,3 +1171,28 @@ def test_assert_sql_copies_byte_identical_rejects_hardlink_symlink_and_stale_exp
     with pytest.raises(r.RebuildMismatch) as ei_stale:
         gsql.assert_sql_copies_byte_identical(dir_a, dir_b, expected_contents=expected)
     assert "不一致" in str(ei_stale.value)
+
+
+def test_verify_and_diff_reject_insert_returning_with_and_on_conflict():
+    """Fix A：期望表及业务表 INSERT 均拒绝 RETURNING / WITH / ON CONFLICT / LIMIT 注入。"""
+    sql, new_rows, old_rows = _render_sample_by_kind("p11b")
+    target = f"     '/data/training-sets/000001.SZ_1762099200.zip', '{_NEW_HASHES[2]}');"
+    assert sql.count(target) == 1
+    with_ret = sql.replace(
+        target,
+        f"     '/data/training-sets/000001.SZ_1762099200.zip', '{_NEW_HASHES[2]}')\n"
+        "     RETURNING stock_code;",
+        1,
+    )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.assert_template_diff_only_in_values(
+            gsql.P11B_TEMPLATE,
+            with_ret,
+            table_names=("p11b_old_expected", "p11b_new_expected"),
+            expected_old_rows=1,
+            expected_new_rows=len(r.PINNED_TARGETS),
+        )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            with_ret, kind="p11b", expected_new=new_rows, expected_old=old_rows
+        )
