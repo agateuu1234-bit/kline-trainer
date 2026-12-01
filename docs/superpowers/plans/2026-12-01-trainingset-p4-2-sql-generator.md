@@ -359,3 +359,23 @@ Budget extensions: none
 Unresolved blockers: none
 ```
 
+
+
+---
+
+## R3 变异实证记录（B41 / B44 / B45 / B48 / B58 / B61 / B62 / B67 / B68）
+
+以下全部在清除 `__pycache__` 与 `PYTHONDONTWRITEBYTECODE=1` 下对 `backend/generate_rebuild_sql.py` 实测落盘后跑通，再复原并复跑全绿：
+
+| 变异 | 变异手法（`backend/generate_rebuild_sql.py`） | 精确打红的测试 |
+|---|---|---|
+| **B41** | 跳过 `_verify_expected_temp_table` 的 `cols != _P11_EXPECTED_COLUMNS` 七列校验 | `test_verify_generated_sql_rejects_partial_expected_columns_or_wrong_values` |
+| **B44** | 跳过 `_verify_transaction_and_lock` 的单事务 `len(tx_indices) != 2` 校验 | `test_verify_generated_sql_rejects_missing_begin_or_split_transactions[p11,p15,p11b]` |
+| **B45** | 跳过 `_verify_transaction_and_lock` 的首句 `TRANS_STMT_BEGIN` 校验 | `test_verify_generated_sql_rejects_missing_begin_or_split_transactions[p11,p15,p11b]` |
+| **B48a** | 跳过 `_verify_expected_temp_table` 的 `actual_ordered != expected_ordered` 回环校验 | `test_verify_generated_sql_rejects_partial_expected_columns_or_wrong_values` |
+| **B48b** | 跳过 `assert_sql_copies_byte_identical` 的 `filecmp.cmp` 逐字节比对 | `test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir` |
+| **B58** | 跳过 `assert_template_diff_only_in_values` 的全文/VALUES 未变化检查 | `test_assert_template_diff_only_in_values_rejects_non_values_edits_and_identical_output` |
+| **B61** | 跳过 `_strip_and_verify_psql_meta` 的 `not on_error_stop_seen` 检查 | `test_verify_generated_sql_rejects_missing_or_late_on_error_stop[p11,p15,p11b]` |
+| **B62** | 跳过 `_verify_p15_body` 的 `missing_join` 完整七元组连接校验 | `test_verify_generated_sql_rejects_p15_identity_by_content_hash_only` |
+| **B67** | 从 `GENERATED_SQL_FILENAMES` 移除 `P11B_FILENAME` | `test_generate_all_sql_returns_verified_three_files`、`test_write_sql_bundle_overwrite_writes_atomically_and_cleanups_tmp`、`test_assert_sql_copies_byte_identical_passes_and_rejects_drift_or_same_dir`、`test_cli_generates_two_byte_identical_bundles_from_manifest` |
+| **B68** | 跳过 `load_rebuild_manifest` 对 `old_raw` 的 `LEGACY_SCHEMA_VERSION` 校验 | `test_load_rebuild_manifest_rejects_wrong_generation_and_unchanged_hash` |

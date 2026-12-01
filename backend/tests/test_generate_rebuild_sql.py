@@ -420,6 +420,18 @@ def test_verify_generated_sql_rejects_missing_begin_or_split_transactions(kind):
         )
     assert "事务" in str(ei3.value) or "COMMIT" in str(ei3.value)
 
+    # 4) B45：LOCK TABLE 排在 BEGIN 之前（总事务节点数仍为 2，专测第一条语句必须是 BEGIN）
+    lock_stmt = "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;"
+    lock_before_begin = sql.replace(lock_stmt + "\n", "").replace(
+        "BEGIN;\n", lock_stmt + "\nBEGIN;\n", 1
+    )
+    assert lock_before_begin != sql
+    with pytest.raises(r.RebuildMismatch) as ei4:
+        gsql.verify_generated_sql(
+            lock_before_begin, kind=kind, expected_new=new_rows, expected_old=exp_old
+        )
+    assert "第一条语句必须是 BEGIN" in str(ei4.value)
+
 
 @pytest.mark.parametrize("kind", ["p11", "p15", "p11b"])
 def test_verify_generated_sql_rejects_missing_access_exclusive_lock(kind):
@@ -463,8 +475,9 @@ def test_verify_generated_sql_rejects_partial_expected_columns_or_wrong_values()
     ).replace(
         "'/data/training-sets/000001.SZ_1762099200.zip', ", ""
     )
-    with pytest.raises(r.RebuildMismatch):
+    with pytest.raises(r.RebuildMismatch) as ei2:
         gsql.verify_generated_sql(partial, kind="p11", expected_new=new_rows)
+    assert "列集合不符" in str(ei2.value)
 
 
 def test_verify_generated_sql_rejects_p15_identity_by_content_hash_only():
