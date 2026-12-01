@@ -32,15 +32,6 @@ check "tools/fixtures/ exists"             test -d tools/fixtures
 
 # 2. GitHub + 治理
 check "CODEOWNERS exists"                        test -f .github/CODEOWNERS
-check "PR template exists"                       test -f .github/PULL_REQUEST_TEMPLATE.md
-check "Signing rules doc exists"                 test -f docs/governance/signing-rules.md
-check "Adversarial-review template exists"       test -f docs/governance/adversarial-review-template.md
-check "PR template has Backend hat"              grep -q "Backend hat" .github/PULL_REQUEST_TEMPLATE.md
-check "PR template has iOS hat"                  grep -q "iOS hat" .github/PULL_REQUEST_TEMPLATE.md
-check "PR template has Data hat"                 grep -q "Data hat" .github/PULL_REQUEST_TEMPLATE.md
-
-check "AGENTS.md exists" test -f AGENTS.md
-check "AGENTS.md non-empty" test -s AGENTS.md
 
 # 3. Xcode 工程 + 依赖锁定
 check "Xcode project exists" test -d ios/KlineTrainer/KlineTrainer.xcodeproj

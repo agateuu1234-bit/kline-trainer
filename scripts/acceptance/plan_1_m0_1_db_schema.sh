@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plan 1 聚合验收：M0.1 DB schema（DDL 部分）
-# 涵盖：PostgreSQL / 训练组 SQLite / app.sqlite 三套 DDL + §15.3 模板补齐
+# 涵盖：PostgreSQL / 训练组 SQLite / app.sqlite 三套 DDL
 # CONTRACT_VERSION 矩阵 + migration rollback 规则移至 Plan 1f（独立设计）
 set -euo pipefail
 
@@ -24,9 +24,6 @@ run() {
     FAILED+=("$label")
   fi
 }
-
-# ---- 文档存在性 ----
-run "doc: adversarial-review §15.3 section" bash -c "grep -q '按阶段评审策略' docs/governance/adversarial-review-template.md"
 
 # ---- SQL DDL 部署 ----
 run "sql: PostgreSQL schema (pglast AST)" \

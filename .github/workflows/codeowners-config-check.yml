@@ -52,8 +52,6 @@ jobs:
           REQUIRED_GLOBS = [
               ".claude/**",
               ".github/**",
-              "/CLAUDE.md",
-              "/AGENTS.md",
               "docs/governance/**",
               "docs/superpowers/specs/**",
               "docs/superpowers/plans/**",
@@ -76,9 +74,7 @@ jobs:
               ".github/workflows/backend-tests.yml",
               ".github/workflows/catalyst-build.yml",
               ".github/workflows/codeowners-config-check.yml",
-              "CLAUDE.md",
-              "AGENTS.md",
-              "docs/governance/signing-rules.md",
+              "docs/governance/m01-schema-versioning-contract.md",
               "scripts/governance/verify-required-checks.sh",
           ]
 

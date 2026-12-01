@@ -6557,7 +6557,7 @@ def test_r1_u12_negative_refund_is_caught_by_the_intrinsic_check():
     ⚠️ 这是一条**表征用例**：拦住它的是**固有检查**
     （`nb ≥ sum(files) + staged_export_log`），不是退款分支。
     正因为固有检查保证了 `nb ≥ 0`，退款分支里**不需要**再查一次非负
-    —— 那条判据永远执行不到，故本 PR 不实现它（CLAUDE.md §2）。
+    —— 那条判据永远执行不到，故本 PR 不实现它。
     本用例的作用就是把这个依据钉住：哪天固有检查被放宽，它会变红。
     """
     before = _r1_base()
