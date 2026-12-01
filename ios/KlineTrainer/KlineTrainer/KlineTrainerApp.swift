@@ -13,9 +13,21 @@ struct KlineTrainerApp: App {
             let fm = FileManager.default
             let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let caches = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            // 生产（Release）仍然是这个硬编码占位地址 —— PR11-R1 依旧 OPEN，
+            // Release 配置通道（Info.plist / xcconfig）不在本次范围内。
+            let fallbackBackendBaseURL = URL(string: "http://kline-trainer.local")!
+            // debug-only 通道：仅 Debug 构建读 KLINE_BACKEND_BASE_URL，用于真机连 NAS 验收。
+            // 判定逻辑在 KlineTrainerPersistence 里的纯函数（本文件在 app target，测不到）。
+            #if DEBUG
+            let backendBaseURL = AppConfig.resolveBackendBaseURL(
+                environment: ProcessInfo.processInfo.environment,
+                fallback: fallbackBackendBaseURL)
+            #else
+            let backendBaseURL = fallbackBackendBaseURL
+            #endif
             let cfg = AppConfig(dbPath: support.appendingPathComponent("app.sqlite"),
                                 cacheRootDir: caches.appendingPathComponent("training-sets"),
-                                backendBaseURL: URL(string: "http://kline-trainer.local")!)  // TODO(NAS) PR11-R1：部署后替换
+                                backendBaseURL: backendBaseURL)
             // 运行时 opt-in（默认关）：仅 env KLINE_SEED_FIXTURE=1 时 seed fixture，使运行时验收矩阵可在真
             // composition root 跑。seed 在 AppContainer.init 内（SettingsStore 构造前，settings 不 stale）+
             // 全空 guard（不破坏真实数据）。Release 二进制无 seed 代码（AppContainer 内 seed 块 #if DEBUG）。
