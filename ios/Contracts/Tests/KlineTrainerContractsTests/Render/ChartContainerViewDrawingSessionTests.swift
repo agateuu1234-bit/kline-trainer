@@ -661,5 +661,78 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.selectedDrawingID == first.id)
         #expect(lowerV.renderState.pendingAnchors.isEmpty)
     }
+
+    // MARK: - P1c-5：.channel 3 锚与 .rect 2 锚真 Coordinator 落点提交与自动选中
+
+    @Test("P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending")
+    func channelThreeTapCommitAndCrossPanelDiscard() throws {
+        let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
+        for _ in 0..<5 { _ = engine.advanceTick() }
+        upperC.rebuildRenderState(bounds: bounds)
+        lowerC.rebuildRenderState(bounds: bounds)
+        engine.beginDrawingSession(tool: .channel)
+
+        let vp = upperV.renderState.viewport
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        // 第 1 锚
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        // 跨面板落锚丢第 1 锚
+        lowerC.handleDrawingTapForTesting(at: mainChartPoint(lowerV))
+        #expect(engine.drawings.isEmpty)
+        #expect(engine.drawingSession.pendingAnchorPanel == .lower)
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+
+        // 回到上面板连续落满 3 锚
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 2)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 30))
+        #expect(engine.drawings.count == 1)
+        let created = try #require(engine.drawings.first)
+        #expect(created.toolType == .channel)
+        #expect(created.anchors.count == 3)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawingSession.selectedDrawingID == created.id)
+        #expect(upperV.renderState.pendingAnchors.isEmpty)
+    }
+
+    @Test("P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中")
+    func rectTwoTapCommitAndAutoSelect() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        for _ in 0..<5 { _ = engine.advanceTick() }
+        upperC.rebuildRenderState(bounds: bounds)
+        engine.beginDrawingSession(tool: .rect)
+
+        let vp = upperV.renderState.viewport
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 20))
+        #expect(engine.drawings.count == 1)
+        let created = try #require(engine.drawings.first)
+        #expect(created.toolType == .rect)
+        #expect(created.anchors.count == 2)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawingSession.selectedDrawingID == created.id)
+        #expect(upperV.renderState.pendingAnchors.isEmpty)
+    }
 }
 #endif
