@@ -1390,6 +1390,37 @@ def test_cli_reuse_manifest_swap_and_lock_swap_during_reverify_block_holder(
     assert holder_path.stat().st_mtime_ns == holder_mtime_d
     assert run_fetch_calls[0] == 0
 
+    # (e) Lock swapped during Step 6 source check -> caught by final staging & lock check before .holder
+    mf_path.write_text(json.dumps(orig_manifest), encoding="utf-8")
+    holder_before_e = holder_path.read_bytes()
+    holder_mtime_e = holder_path.stat().st_mtime_ns
+    reverify_done = [False]
+
+    def mark_reverify_done(*a, **kw):
+        res = real_reverify(*a, **kw)
+        reverify_done[0] = True
+        return res
+
+    def swap_lock_during_step6_source(*a, **kw):
+        real_asfa(*a, **kw)
+        if reverify_done[0]:
+            (dest / ".staging.lock").unlink()
+            (dest / ".staging.lock").write_bytes(b"")
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fetch_cli, "_reverify_manifest_unchanged", mark_reverify_done)
+        mc.setattr(qmt_source_boundary, "assert_source_fd_still_at", swap_lock_during_step6_source)
+        mc.setattr(qmt_fetch_run, "_run_fetch_for_test", forbid_run_fetch)
+        rc_e, _o, err_e = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
+            **_probe_kwargs(fx),
+        )
+    assert rc_e == 1
+    assert "boundary_lost" in err_e
+    assert holder_path.read_bytes() == holder_before_e
+    assert holder_path.stat().st_mtime_ns == holder_mtime_e
+    assert run_fetch_calls[0] == 0
+
 
 def test_cli_missing_lock_recovery_exception_closes_and_releases_flock(
     tmp_path: Path, monkeypatch

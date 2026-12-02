@@ -872,16 +872,16 @@ def _verify_reuse_boundary_fence(
     escape: Mapping[str, Any] | None,
     probes: _TestProbes | None = None,
 ) -> int | None:
-    """Verify staging fd, lock identity, and source fd against pinned mount id."""
+    """Verify source fd against pinned mount id, then staging fd and lock identity."""
     try:
-        qmt_fsroot.assert_fd_still_at(cfg.norm_dest, stg_fd, label="--dest")
-        qmt_fsroot.assert_lock_still_held(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, lock_fd)
         _call_assert_source_fd_still_at(
             cfg.norm_src,
             src_fd,
             expected_mount_id=src_mnt_id,
             probes=probes,
         )
+        qmt_fsroot.assert_fd_still_at(cfg.norm_dest, stg_fd, label="--dest")
+        qmt_fsroot.assert_lock_still_held(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, lock_fd)
     except MountProbeUnavailableError as exc:
         _emit_admitted_or_plain_err(
             stderr,
