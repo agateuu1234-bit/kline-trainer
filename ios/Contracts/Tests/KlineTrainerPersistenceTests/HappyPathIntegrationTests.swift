@@ -16,8 +16,8 @@ final class HappyPathIntegrationTests: XCTestCase {
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
         opts.candles = [
             (.m3, [(1_000, 0, 0), (1_180, 1, 1), (1_360, 2, 2)]),
-            (.m15, [(1_000, nil, 2)]),
-            (.m60, [(1_000, nil, 2)]),
+            (.m15, [(1_360, nil, 2)]),
+            (.m60, [(1_360, nil, 2)]),
             (.daily, [(1_000, nil, 2)]),
             (.weekly, [(1_000, nil, 2)]),
             (.monthly, [(1_000, nil, 2)]),

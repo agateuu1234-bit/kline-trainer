@@ -116,32 +116,67 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         #expect(candles[.m3]?.first?.globalIndex == 0)
     }
 
-    /// 生成 verifier-valid candles：6 周期共享同一 datetime 网格（datetime = startDT − 30 + e，
-    /// e = end_global_index），使非 m3 的 reader 校验 2 `partitioningIndex{m3.dt>=c.dt}=e <= endgidx=e` 临界成立；
-    /// m3 globalIndex = endGlobalIndex = e 连续从 0。
-    /// - dailyBeforeStart: 0 = 正向（daily e∈0…37 → 30 before + 8 after）；
-    ///   1 = 反向（daily 丢 e=0 → e∈1…37 → 29 before + 8 after，仍保网格对齐过 reader 校验2）。
-    private static func verifierValidCandles(
-        startDT: Int64,
-        dailyBeforeStart: Int = 0
-    ) -> [(Period, [(datetime: Int64, gIdx: Int?, endGIdx: Int)])] {
-        Period.allCases.map { period in
-            let eStart = (period == .daily) ? dailyBeforeStart : 0
-            // e 上界 37 = 38 根（eStart=0 时 30 before [e:0..29] + 8 after [e:30..37]）：
-            // 满足真 verifier monthly after≥8 + 其余 before≥30；改 37 须同步上述阈值。
-            let rows: [(datetime: Int64, gIdx: Int?, endGIdx: Int)] = (eStart...37).map { e in
-                (datetime: startDT - 30 + Int64(e),
-                 gIdx: period == .m3 ? e : nil,
-                 endGIdx: e)
-            }
-            return (period, rows)
-        }
+    private static func ts(_ y: Int, _ m: Int, _ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+        var comps = DateComponents(year: y, month: m, day: d, hour: hh, minute: mm, second: 0)
+        comps.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
+        return Int64(TrainingSetPeriodSemantics.shanghaiCalendar.date(from: comps)!.timeIntervalSince1970)
     }
 
+    private static let calendarStartDT = ts(2026, 4, 1, 0, 0)
+
+    /// 生成合法 v2 日历 candles：6 周期全部满足 `before >= 30` 且 `monthly after >= 8`。
+    private static func verifierValidCandles(
+        dailyBeforeTrim: Int = 0
+    ) -> [(Period, [(datetime: Int64, gIdx: Int?, endGIdx: Int)])] {
+        // 30 根 m3 在 startDT 前（2026-03-31 09:33 起），8 根在 startDT 后各月首个工作日
+        var m3Dts: [Int64] = (0..<30).map { i in ts(2026, 3, 31, 9, 33) + Int64(i) * 180 }
+        let afterDays = [(2026, 4, 6), (2026, 5, 4), (2026, 6, 1), (2026, 7, 6),
+                         (2026, 8, 3), (2026, 9, 7), (2026, 10, 5), (2026, 11, 2)]
+        for (y, m, d) in afterDays { m3Dts.append(ts(y, m, d, 9, 33)) }
+        let m3Rows = m3Dts.enumerated().map { (i, dt) in (dt, Optional(i), i) }
+
+        func derived(_ p: Period, _ dt: Int64) -> Int {
+            TrainingSetPeriodSemantics.derivedEndGlobalIndex(datetime: dt, period: p, m3Datetimes: m3Dts)
+        }
+        let m15Dts: [Int64] = (0..<30).map { i in ts(2026, 3, 27, 9, 45) + Int64(i) * 900 }
+            + afterDays.map { ts($0.0, $0.1, $0.2, 9, 33) }
+        let m60Dts: [Int64] = (0..<30).map { i in ts(2026, 3, 20, 10, 0) + Int64(i) * 3600 }
+            + afterDays.map { ts($0.0, $0.1, $0.2, 9, 33) }
+
+        let preDailyStart = ts(2026, 2, 20)
+        var dailyBeforeDts = (0..<29).map { i in preDailyStart + Int64(i) * 86_400 } + [ts(2026, 3, 31)]
+        if dailyBeforeTrim > 0 { dailyBeforeDts.removeFirst(dailyBeforeTrim) }
+        let dailyDts = dailyBeforeDts + afterDays.map { ts($0.0, $0.1, $0.2) }
+
+        let weeklyStart = ts(2025, 8, 4) // Monday
+        let weeklyPre = (0..<33).map { i in weeklyStart + Int64(i) * 7 * 86_400 } + [ts(2026, 3, 30)]
+        let weeklyAfter = [(2026, 4, 6), (2026, 5, 4), (2026, 6, 1), (2026, 7, 6),
+                           (2026, 8, 3), (2026, 9, 7), (2026, 10, 5), (2026, 11, 2)].map { ts($0.0, $0.1, $0.2) }
+        let weeklyDts = weeklyPre + weeklyAfter
+
+        let cal = TrainingSetPeriodSemantics.shanghaiCalendar
+        let monthlyDts = (-30...7).map { offset -> Int64 in
+            let d = cal.date(byAdding: .month, value: offset, to: Date(timeIntervalSince1970: TimeInterval(ts(2026, 4, 1))))!
+            return Int64(d.timeIntervalSince1970)
+        }
+
+        return [
+            (.m3, m3Rows),
+            (.m15, m15Dts.map { ($0, nil, derived(.m15, $0)) }),
+            (.m60, m60Dts.map { ($0, nil, derived(.m60, $0)) }),
+            (.daily, dailyDts.map { ($0, nil, derived(.daily, $0)) }),
+            (.weekly, weeklyDts.map { ($0, nil, derived(.weekly, $0)) }),
+            (.monthly, monthlyDts.map { ($0, nil, derived(.monthly, $0)) }),
+        ]
+    }
+
+    @MainActor
     @Test func run_realPipeline_withRealVerifier_confirmsAndDownstreamConsumable() async throws {
-        let startDT: Int64 = 1_700_000_000   // == ConfigOptions 默认 meta.startDatetime
+        let startDT = Self.calendarStartDT
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
-        opts.candles = Self.verifierValidCandles(startDT: startDT)
+        opts.meta = TrainingSetMeta(stockCode: "600001", stockName: "测试股票",
+                                    startDatetime: startDT, endDatetime: Self.ts(2026, 11, 2, 15, 0))
+        opts.candles = Self.verifierValidCandles()
         let (sqliteFixtureURL, cleanupSqlite) = try TrainingSetSQLiteFixture.make(opts)
         defer { cleanupSqlite() }
         let sqliteBytes = try Data(contentsOf: sqliteFixtureURL)
@@ -151,14 +186,17 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
         let (zipURL, crcHex) = try ZipFixture.makeMinimalSqliteZip(
-            in: workDir, sqliteFileName: "training.sqlite", sqlitePayload: sqliteBytes)
+            in: workDir, sqliteFileName: "training.db", sqlitePayload: sqliteBytes)
 
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
+        let appDBURL = workDir.appendingPathComponent("app.sqlite")
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
         let journal = InMemoryAcceptanceJournalDAO()
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
-            cache: DefaultFileSystemCacheManager(cacheRoot: cacheRoot),
+            cache: cache,
             dbFactory: DefaultTrainingSetDBFactory(),
             journal: journal,
             integrity: DefaultZipIntegrityVerifier(),
@@ -177,7 +215,6 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         #expect(file.schemaVersion == TRAINING_SET_SCHEMA_VERSION)
         #expect(try journal.listByState(.confirmed).count == 1)
 
-        // 下游可消费 + 复述真 verifier 通过条件（钉死真 verifier 真跑过：每周期 before≥30 / after 足）
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
             file: file.localURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         defer { reader.close() }
@@ -190,13 +227,23 @@ struct DownloadAcceptanceRunnerIntegrationTests {
             #expect(after >= (period == .monthly ? 8 : 1), "\(period) after=\(after) 不足")
         }
         #expect(loaded[.m3]?.first?.globalIndex == 0)
+
+        // Full 6-stage pipeline -> TrainingSessionCoordinator.startNewNormalSession()
+        let coord = TrainingSessionCoordinator(
+            dbFactory: DefaultTrainingSetDBFactory(),
+            recordRepo: appDB, pendingRepo: appDB, pendingReplayRepo: appDB,
+            reviewArchiveRepo: appDB, finalization: appDB, settingsDAO: appDB,
+            cache: cache, settings: SettingsStore(settingsDAO: appDB))
+        let engine = try await coord.startNewNormalSession()
+        #expect(engine.tick.globalTickIndex == 30)
     }
 
     @Test func run_realPipeline_withRealVerifier_rejectsWhenPeriodUnderThirtyBefore() async throws {
-        let startDT: Int64 = 1_700_000_000
+        let startDT = Self.calendarStartDT
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
-        // daily 丢 e=0 → 29 before（仍保 datetime=startDT−30+e 网格对齐，过 reader 校验2）；其余周期 38 根
-        opts.candles = Self.verifierValidCandles(startDT: startDT, dailyBeforeStart: 1)
+        opts.meta = TrainingSetMeta(stockCode: "600001", stockName: "测试股票",
+                                    startDatetime: startDT, endDatetime: Self.ts(2026, 11, 2, 15, 0))
+        opts.candles = Self.verifierValidCandles(dailyBeforeTrim: 1)
         let (sqliteFixtureURL, cleanupSqlite) = try TrainingSetSQLiteFixture.make(opts)
         defer { cleanupSqlite() }
         let sqliteBytes = try Data(contentsOf: sqliteFixtureURL)
@@ -234,6 +281,61 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         // verifier 在 cache.store 前抛错 → cache 无该组 + 无 confirmed journal
         #expect(cache.listAvailable().contains(where: { $0.id == 99 }) == false)
         #expect(try journal.listByState(.confirmed).isEmpty)
+    }
+
+    @Test func run_realPipeline_rejectsV2StaleFormulaPackage_acrossFactoryReaderAndRunner() async throws {
+        // Reject Set B: PRAGMA user_version = 2 but 15m uses stale opening index instead of close label
+        let startDT = Self.calendarStartDT
+        var opts = TrainingSetSQLiteFixture.ConfigOptions()
+        opts.userVersion = 2
+        opts.meta = TrainingSetMeta(stockCode: "600001", stockName: "测试股票",
+                                    startDatetime: startDT, endDatetime: Self.ts(2026, 4, 1, 10, 0))
+        opts.candles = [
+            (.m3, [(Self.ts(2026, 4, 1, 9, 33), 0, 0), (Self.ts(2026, 4, 1, 9, 45), 1, 1)]),
+            (.m15, [(Self.ts(2026, 4, 1, 9, 33), nil, 1)]),
+        ]
+        let (sqliteFixtureURL, cleanupSqlite) = try TrainingSetSQLiteFixture.make(opts)
+        defer { cleanupSqlite() }
+
+        // Layer 1: real factory accepts user_version == 2
+        let factory = DefaultTrainingSetDBFactory()
+        let reader = try factory.openAndVerify(file: sqliteFixtureURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+        // Layer 2: real reader rejects stale formula with .dbCorrupted
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            _ = try reader.loadAllCandles()
+        }
+        reader.close()
+
+        // Layer 3: real DownloadAcceptanceRunner + DefaultTrainingSetDataVerifier rejects without caching
+        let sqliteBytes = try Data(contentsOf: sqliteFixtureURL)
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("P2RejectB-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let (zipURL, crcHex) = try ZipFixture.makeMinimalSqliteZip(
+            in: workDir, sqliteFileName: "rejectb.db", sqlitePayload: sqliteBytes)
+
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let runner = DownloadAcceptanceRunner(
+            api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
+            cache: cache,
+            dbFactory: factory,
+            journal: InMemoryAcceptanceJournalDAO(),
+            integrity: DefaultZipIntegrityVerifier(),
+            extractor: DefaultZipExtractor(),
+            dataVerifier: DefaultTrainingSetDataVerifier(),
+            cleaner: DefaultDownloadAcceptanceCleaner())
+        let meta = TrainingSetMetaItem(
+            id: 102, stockCode: "600001", stockName: "测试股票",
+            filename: "rejectb.zip", schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: crcHex)
+        let result = await runner.run(meta: meta, leaseId: "66666666-6666-6666-6666-666666666666")
+        guard case .rejected(let err) = result else {
+            Issue.record("expected .rejected(.persistence(.dbCorrupted)), got \(result)"); return
+        }
+        #expect(err == .persistence(.dbCorrupted))
+        #expect(cache.listAvailable().contains(where: { $0.id == 102 }) == false)
     }
 
     @Test func run_realPipeline_rejectsV1PackageAsVersionMismatch() async throws {

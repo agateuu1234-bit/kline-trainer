@@ -53,89 +53,10 @@ public final class PreviewTrainingSetReader: TrainingSetReader, @unchecked Senda
         }
     }
 
-    /// mirror of DefaultTrainingSetReader.loadAllCandles validation (line 84-173)
+    /// 镜像 DefaultTrainingSetReader.loadAllCandles 的全部 Slice 2 校验规则（TrainingSetPeriodSemantics.validateAllCandles）。
     /// 任一不变量违反 → AppError.persistence(.dbCorrupted)
     private static func validateCandles(_ data: [Period: [KLineCandle]]) throws {
-        // 1) per-period strictly increasing endGlobalIndex（line 90-93）
-        // 2) OHLC finite + positive + 序关系 + volume nonneg（line 97-105）
-        // 3) optional indicator finite + amount nonneg（line 107-115）
-        // R4 修订（codex round-4 med-1）：候选 c.period 必须 == dict key
-        // production result[period, default:].append(candle) 用同一 row.period 构造 → 必然一致
-        for (period, list) in data {
-            var lastEnd: Int? = nil
-            for c in list {
-                guard c.period == period else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                if let prev = lastEnd, c.endGlobalIndex <= prev {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                lastEnd = c.endGlobalIndex
-
-                guard c.open.isFinite, c.open > 0,
-                      c.high.isFinite, c.high > 0,
-                      c.low.isFinite, c.low > 0,
-                      c.close.isFinite, c.close > 0,
-                      c.high >= max(c.open, c.close, c.low),
-                      c.low <= min(c.open, c.close, c.high),
-                      c.volume >= 0 else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                for opt in [c.amount, c.ma66, c.bollUpper, c.bollMid, c.bollLower,
-                            c.macdDiff, c.macdDea, c.macdBar] {
-                    if let v = opt, !v.isFinite {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-                if let a = c.amount, a < 0 {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-            // 非 m3 endGlobalIndex 非负（line 137-143）
-            if period != .m3 {
-                for c in list {
-                    if c.endGlobalIndex < 0 {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-            }
-        }
-        // 4) m3 global-axis invariants（line 153-160）+ 非 m3 ≤ m3Max（line 162-168）
-        // 5) 非空 result 但缺 m3 → corrupt（line 169-172）
-        if let m3 = data[.m3] {
-            for (i, c) in m3.enumerated() {
-                guard let g = c.globalIndex,
-                      g == c.endGlobalIndex,
-                      g == i else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-            // 校验 1（persistence-scope RFC，镜像 DefaultTrainingSetReader）：.m3 datetime 严格递增。
-            for i in m3.indices.dropFirst() {
-                guard m3[i].datetime > m3[i - 1].datetime else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-            let m3Max = m3.last?.endGlobalIndex ?? -1
-            for (period, list) in data where period != .m3 {
-                for c in list {
-                    if c.endGlobalIndex > m3Max {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-            }
-            // 校验 2（persistence-scope RFC，镜像 DefaultTrainingSetReader）：聚合 open 落 endGlobalIndex 窗口。
-            for (period, list) in data where period != .m3 {
-                for c in list {
-                    let s = m3.partitioningIndex { $0.datetime >= c.datetime }
-                    guard s <= c.endGlobalIndex else {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-            }
-        } else if !data.isEmpty {
-            throw AppError.persistence(.dbCorrupted)
-        }
+        try TrainingSetPeriodSemantics.validateAllCandles(data)
     }
 }
 

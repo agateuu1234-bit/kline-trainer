@@ -208,7 +208,7 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
                               volume: 100, amount: -0.01, ma66: nil,
                               bollUpper: nil, bollMid: nil, bollLower: nil,
                               macdDiff: nil, macdDea: nil, macdBar: nil,
-                              globalIndex: 0, endGlobalIndex: 0)
+                              globalIndex: nil, endGlobalIndex: 0)
         let m3 = [validM3(0)]
         XCTAssertThrowsError(try PreviewTrainingSetReader(
             meta: meta, candles: [.m3: m3, .daily: [bad]]
@@ -231,7 +231,7 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
 
     func test_reader_validation_endGlobalIndex_strictly_increasing_per_period() throws {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
-        // 同 period 两根 endGlobalIndex 相等 → 非严格递增
+        // 仅 .m3 轴要求 globalIndex/endGlobalIndex 严格递增（其它周期在 0 上允许并列）
         let dup1 = validM3(0)
         let dup2 = KLineCandle(period: .m3, datetime: 1,
                                open: 1, high: 2, low: 0.5, close: 1,
@@ -352,21 +352,85 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
         }
     }
 
-    /// pre-window 聚合（datetime 早于 m3[0]、endGlobalIndex=0）→ preview reader load 成功（R1-H1 不回归）
+    /// pre-window 聚合（早于 m3[0] 所属日历日、endGlobalIndex=0）→ preview reader load 成功（R1-H1 不回归）
     func test_reader_validation_preWindowAggregatePasses() throws {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
-        // m3 datetime 10,20,30 严格递增；daily datetime=5 (< m3[0]=10) → s=0 ≤ endGlobalIndex=0
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func ts(_ y: Int, _ m: Int, _ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+            var comps = DateComponents(year: y, month: m, day: d, hour: hh, minute: mm, second: 0)
+            comps.timeZone = cal.timeZone
+            return Int64(cal.date(from: comps)!.timeIntervalSince1970)
+        }
         func m3c(_ i: Int, _ dt: Int64) -> KLineCandle {
             KLineCandle(period: .m3, datetime: dt, open: 1, high: 2, low: 0.5, close: 1.5,
                         volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                         macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
         }
-        let daily = KLineCandle(period: .daily, datetime: 5, open: 1, high: 2, low: 0.5, close: 1.5,
+        let m3 = [m3c(0, ts(2026, 3, 27, 9, 33)), m3c(1, ts(2026, 3, 27, 9, 36)), m3c(2, ts(2026, 3, 27, 9, 45))]
+        let daily = KLineCandle(period: .daily, datetime: ts(2026, 3, 26), open: 1, high: 2, low: 0.5, close: 1.5,
                                 volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                                 macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 0)
-        let r = PreviewTrainingSetReader(meta: meta, candles: [.m3: [m3c(0, 10), m3c(1, 20), m3c(2, 30)], .daily: [daily]])
+        let r = PreviewTrainingSetReader(meta: meta, candles: [.m3: m3, .daily: [daily]])
         let loaded = try r.loadAllCandles()
         XCTAssertEqual(loaded[.daily]?.count, 1)
+    }
+
+    // MARK: - 切片二 V1–V4 边界契约
+
+    func test_reader_v1_nonM3NonNilGlobalIndex_throwsDbCorrupted() throws {
+        let meta = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
+        let m3 = [validM3(0), validM3(1)]
+        let badM15 = KLineCandle(period: .m15, datetime: 1, open: 1, high: 2, low: 0.5, close: 1.5,
+                                 volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                                 macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1)
+        XCTAssertThrowsError(try PreviewTrainingSetReader(meta: meta, candles: [.m3: m3, .m15: [badM15]]).loadAllCandles()) { err in
+            guard case AppError.persistence(.dbCorrupted) = err else { XCTFail("expected dbCorrupted"); return }
+        }
+    }
+
+    func test_reader_v2_v3_v4_closeLabel_preAxisTies_and_corruptRejections() throws {
+        let meta = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func ts(_ y: Int, _ m: Int, _ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+            var comps = DateComponents(year: y, month: m, day: d, hour: hh, minute: mm, second: 0)
+            comps.timeZone = cal.timeZone
+            return Int64(cal.date(from: comps)!.timeIntervalSince1970)
+        }
+        func bar(_ p: Period, _ dt: Int64, gi: Int? = nil, egi: Int) -> KLineCandle {
+            KLineCandle(period: p, datetime: dt, open: 1, high: 2, low: 0.5, close: 1.5,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: gi, endGlobalIndex: egi)
+        }
+        let m3 = [
+            bar(.m3, ts(2026, 3, 27, 10, 24), gi: 0, egi: 0),
+            bar(.m3, ts(2026, 3, 27, 10, 27), gi: 1, egi: 1),
+            bar(.m3, ts(2026, 3, 27, 10, 33), gi: 2, egi: 2),
+        ]
+        // V3 positive: non-aligned grid 10:15 -> 10:30 covers [10:24, 10:27] -> egi=1 + pure pre-axis tie at egi=0
+        let valid15 = [
+            bar(.m15, ts(2026, 3, 26, 15, 0), egi: 0),
+            bar(.m15, ts(2026, 3, 27, 10, 15), egi: 0),
+            bar(.m15, ts(2026, 3, 27, 10, 30), egi: 1),
+        ]
+        let loaded = try PreviewTrainingSetReader(meta: meta, candles: [.m3: m3, .m15: valid15]).loadAllCandles()
+        XCTAssertEqual(loaded[.m15]?.count, 3)
+
+        // V2: Reject B stale formula (10:15 claimed to point to 2) + duplicate monthly calendar bucket
+        XCTAssertThrowsError(try PreviewTrainingSetReader(
+            meta: meta, candles: [.m3: m3, .m15: [bar(.m15, ts(2026, 3, 27, 10, 15), egi: 2)]]
+        ).loadAllCandles())
+        XCTAssertThrowsError(try PreviewTrainingSetReader(
+            meta: meta,
+            candles: [.m3: m3, .monthly: [bar(.monthly, ts(2026, 1, 1), egi: 0), bar(.monthly, ts(2026, 1, 2), egi: 0)]]
+        ).loadAllCandles())
+
+        // V4: non-.m3 unsorted/duplicate datetime -> dbCorrupted
+        XCTAssertThrowsError(try PreviewTrainingSetReader(
+            meta: meta,
+            candles: [.m3: m3, .m15: [bar(.m15, ts(2026, 3, 27, 10, 30), egi: 1), bar(.m15, ts(2026, 3, 27, 10, 15), egi: 0)]]
+        ).loadAllCandles())
     }
 }
 #endif

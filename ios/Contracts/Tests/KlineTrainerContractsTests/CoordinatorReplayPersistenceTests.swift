@@ -92,11 +92,12 @@ struct CoordinatorTestHarness {
     /// 含 m3/m60/daily/weekly 的 candle fixture（weekly 使 switchPeriodCombo(.toLarger) 从 m60/daily → daily/weekly 有效）。
     static func makeCandles(m3Count: Int = 8) -> [Period: [KLineCandle]] {
         func c(_ p: Period, gi: Int, egi: Int, close: Double) -> KLineCandle {
-            KLineCandle(period: p, datetime: 1 + Int64(gi) * 180, open: 10, high: 11, low: 9,
-                        close: close, volume: 1000, amount: nil, ma66: nil,
-                        bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil,
-                        globalIndex: gi, endGlobalIndex: egi)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? egi : gi
+            return KLineCandle(period: p, datetime: 1 + Int64(dtIdx) * 180, open: 10, high: 11, low: 9,
+                               close: close, volume: 1000, amount: nil, ma66: nil,
+                               bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? gi : nil, endGlobalIndex: egi)
         }
         let m3 = (0..<m3Count).map { c(.m3, gi: $0, egi: $0, close: 10 + Double($0) * 0.1) }
         let last = m3Count - 1

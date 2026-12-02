@@ -30,12 +30,12 @@ struct DebugFixtureDataTests {
         let maxM3End = m3.map(\.endGlobalIndex).max()!
         let daily = data.candles.first(where: { $0.period == .daily })!.rows
         #expect(!daily.isEmpty)
-        var prevEnd = -1
+        var prevDt: Int64 = -1
         for c in daily {
             #expect(c.globalIndex == nil)
             #expect(c.endGlobalIndex <= maxM3End)
-            #expect(c.endGlobalIndex > prevEnd)
-            prevEnd = c.endGlobalIndex
+            #expect(c.datetime > prevDt)
+            prevDt = c.datetime
         }
         #expect(daily.last!.endGlobalIndex == maxM3End)
     }
@@ -74,7 +74,7 @@ struct DebugFixtureDataTests {
     }
 
     // codex-13b-R2-F1：全 6 周期非空（make 默认 .m60/.daily + 周期切换 combo 须全覆盖 → fresh start/review/replay 可开）。
-    @Test("全 6 周期非空 + 每周期 end_global_index 单调 <= max m3 end（含 make 默认 .m60/.daily）")
+    @Test("全 6 周期非空 + 满足 v2 reader 语义 <= max m3 end（含 make 默认 .m60/.daily）")
     func allSixPeriods_present_andValid() {
         let data = DebugFixtureData.make(m3Count: 240)
         let maxM3End = data.candles.first(where: { $0.period == .m3 })!.rows.map(\.endGlobalIndex).max()!
@@ -83,12 +83,12 @@ struct DebugFixtureDataTests {
                 Issue.record("周期 \(period) 缺失"); continue
             }
             #expect(!pc.rows.isEmpty, "周期 \(period) 须非空")
-            var prevEnd = -1
+            var prevDt: Int64 = -1
             for c in pc.rows {
                 #expect(c.endGlobalIndex <= maxM3End)
                 if period != .m3 { #expect(c.globalIndex == nil) }
-                #expect(c.endGlobalIndex > prevEnd)   // 单调递增（m3 逐根 / 聚合逐组）
-                prevEnd = c.endGlobalIndex
+                #expect(c.datetime > prevDt)
+                prevDt = c.datetime
             }
         }
         #expect(data.candles.first(where: { $0.period == .m60 })?.rows.isEmpty == false, "make 默认上区 .m60")
@@ -113,25 +113,37 @@ struct DebugFixtureDataTests {
                 "默认下区 .daily 蜡烛数 \(daily) 须 ≥ maxVisibleCount(\(PinchZoomModel.maxVisibleCount))（pinch 最远档满载）")
     }
 
-    // 满载根数（19200）下，既有 reader 结构不变量仍成立（防大 count 触发聚合 off-by-one / end_global_index 越界）。
-    @Test("满载下：全 6 周期 end_global_index 单调递增 + <= max m3 end + 末行 == max m3 end")
+    // 满载根数（19200）下，v2 reader 不变量仍成立（非 .m3 允许 0 桶并列，末行覆盖到 max m3 end）。
+    @Test("满载下：全 6 周期满足 v2 reader 不变量 + <= max m3 end + 末行 == max m3 end")
     func fullLoadFixture_invariantsStillHold() {
         let data = DebugFixtureData.make(m3Count: DebugFixtureData.fullLoadM3Count)
         let maxM3End = data.candles.first(where: { $0.period == .m3 })!.rows.map(\.endGlobalIndex).max()!
+        let m3Rows = data.candles.first(where: { $0.period == .m3 })!.rows
+        let m3Dts = m3Rows.map(\.datetime)
         for period in Period.allCases {
             guard let rows = data.candles.first(where: { $0.period == period })?.rows else {
                 Issue.record("周期 \(period) 缺失于满载 fixture"); continue
             }
             #expect(!rows.isEmpty)
-            var prevEnd = -1
+            var prevDt: Int64 = -1
+            var prevPe: Int64 = -1
             for c in rows {
                 #expect(c.endGlobalIndex <= maxM3End)
-                #expect(c.endGlobalIndex > prevEnd)
-                if period != .m3 { #expect(c.globalIndex == nil) }
-                prevEnd = c.endGlobalIndex
+                #expect(c.datetime > prevDt)
+                prevDt = c.datetime
+                if period != .m3 {
+                    #expect(c.globalIndex == nil)
+                    let pe = TrainingSetPeriodSemantics.periodEnd(datetime: c.datetime, period: period)
+                    #expect(pe > prevPe)
+                    prevPe = pe
+                    #expect(c.endGlobalIndex == TrainingSetPeriodSemantics.derivedEndGlobalIndex(
+                        datetime: c.datetime, period: period, m3Datetimes: m3Dts))
+                }
             }
             #expect(rows.last!.endGlobalIndex == maxM3End, "周期 \(period) 末行 end 须覆盖到 max m3 end")
         }
+        #expect(data.candles.first(where: { $0.period == .weekly })!.rows.filter { $0.endGlobalIndex == 0 }.count >= 1)
+        #expect(data.candles.first(where: { $0.period == .monthly })!.rows.filter { $0.endGlobalIndex == 0 }.count >= 1)
     }
 
     // 监 #7 指标看不到回归：满载下每周期暖机后 MA66/BOLL/MACD 均非 nil（每周期满载根数：m3=19200..monthly=80，均 ≥66/≥20）
@@ -171,22 +183,68 @@ struct DebugFixtureDataTests {
         #expect(daily[65].ma66 != nil, "聚合周期 daily 的 MA66 现应非 nil（旧版为 nil）")
     }
 
-    @Test("满载 before/after 结构：每周期根数 = 权威表 + startDatetime 指起始点")
+    @Test("满载 before/after 结构：真实日历周/月下界 + 权威分/日计数 + startDatetime 指起始点 + 末行覆盖")
     func fullLoadBeforeAfterStructure() {
         let data = DebugFixtureData.make(m3Count: DebugFixtureData.fullLoadM3Count,
                                          beforeM3Count: DebugFixtureData.fullLoadBeforeM3Count)
-        func total(_ p: Period) -> Int { data.candles.first { $0.period == p }!.rows.count }
+        func rows(_ p: Period) -> [DebugFixtureData.CandleRow] { data.candles.first { $0.period == p }!.rows }
+        func total(_ p: Period) -> Int { rows(p).count }
         #expect(total(.m3) == 19_200)
         #expect(total(.m15) == 3_840)
         #expect(total(.m60) == 960)
         #expect(total(.daily) == 240)
-        #expect(total(.weekly) == 120)
-        #expect(total(.monthly) == 80)
+        #expect(total(.weekly) >= 80)
+        #expect(total(.monthly) >= 80)
+        #expect(rows(.weekly).last!.endGlobalIndex == 19_199)
+        #expect(rows(.monthly).last!.endGlobalIndex == 19_199)
         // 起始点 = 第 12000 根 m3 的 datetime（before=12000 根历史在其前）
-        let m3 = data.candles.first { $0.period == .m3 }!.rows
+        let m3 = rows(.m3)
         #expect(data.meta.startDatetime == m3[12_000].datetime)
         // before 段：m3[0..<12000] datetime 严格 < startDatetime
         #expect(m3[11_999].datetime < data.meta.startDatetime)
+        // 真实 Asia/Shanghai A 股交易日历（跳过周六周日）与派生 records 年月
+        let cal = TrainingSetPeriodSemantics.shanghaiCalendar
+        for c in m3 {
+            let wd = cal.component(.weekday, from: Date(timeIntervalSince1970: TimeInterval(c.datetime)))
+            #expect(wd != 1 && wd != 7, "m3 不得落在周末")
+        }
+        let ym = TrainingSetPeriodSemantics.startYearMonth(from: data.meta.startDatetime)
+        #expect(data.records.allSatisfy { $0.startYear == ym.year && $0.startMonth == ym.month })
+    }
+
+    @MainActor
+    @Test("V10 满载 DebugFixtureData：写入 → openAndVerify(2) → loadAllCandles() → startNewNormalSession 烟测")
+    func fullLoadFixture_writeOpenReadAndStartSessionSmoke() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DebugFixtureSmoke-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let seed = DebugFixtureData.make(
+            m3Count: DebugFixtureData.fullLoadM3Count,
+            beforeM3Count: DebugFixtureData.fullLoadBeforeM3Count
+        )
+        let dbURL = dir.appendingPathComponent(seed.trainingSetFilename)
+        try DebugTrainingSetWriter.write(seed: seed, to: dbURL)
+
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(
+            file: dbURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+        let loaded = try reader.loadAllCandles()
+        reader.close()
+        #expect(loaded[.m3]?.count == DebugFixtureData.fullLoadM3Count)
+        #expect((loaded[.monthly]?.count ?? 0) >= 80)
+
+        let db = try DefaultAppDB(dbPath: dir.appendingPathComponent("app.sqlite"))
+        let cache = DefaultFileSystemCacheManager(cacheRoot: dir.appendingPathComponent("cache"))
+        _ = try cache.store(downloadedZip: dbURL, meta: TrainingSetMetaItem(
+            id: 1, stockCode: seed.meta.stockCode, stockName: seed.meta.stockName,
+            filename: seed.trainingSetFilename, schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: "debug"))
+        let coord = TrainingSessionCoordinator(
+            dbFactory: DefaultTrainingSetDBFactory(),
+            recordRepo: db, pendingRepo: db, pendingReplayRepo: db, reviewArchiveRepo: db,
+            finalization: db, settingsDAO: db, cache: cache, settings: SettingsStore(settingsDAO: db))
+        let engine = try await coord.startNewNormalSession()
+        #expect(engine.tick.globalTickIndex == DebugFixtureData.fullLoadBeforeM3Count)
     }
 
     @Test("默认 beforeM3Count=0 → startDatetime 仍为首根（向后兼容）")

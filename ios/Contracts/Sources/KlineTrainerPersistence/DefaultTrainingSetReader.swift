@@ -64,7 +64,7 @@ public final class DefaultTrainingSetReader: TrainingSetReader, @unchecked Senda
                        amount, ma66, boll_upper, boll_mid, boll_lower,
                        macd_diff, macd_dea, macd_bar, global_index, end_global_index
                 FROM klines
-                ORDER BY period, end_global_index
+                ORDER BY period, end_global_index, datetime
                 """)
             }
         } catch let app as AppError {
@@ -77,40 +77,11 @@ public final class DefaultTrainingSetReader: TrainingSetReader, @unchecked Senda
             throw AppError.persistence(.dbCorrupted)
         }
 
-        // 校验 per-period endGlobalIndex 严格递增（per codex round 2 HIGH-2）：
-        // SQL 已 ORDER BY period, end_global_index，但 schema 无 UNIQUE 约束；
-        // 二分查找 (E5 TrainingEngine) 依赖严格递增，duplicate / non-increasing 会污染步进。
-        // Reader 是首道运行时边界，必须 reject malformed training-set file。
+        // 解码按 SQL `(period, end_global_index, datetime)` 次序读入并做未知 period 防护；
+        // 非 `.m3` 允许在 `end_global_index == 0` 上并列，跨日历/语义校验统一交由 `TrainingSetPeriodSemantics.validateAllCandles`。
         var result: [Period: [KLineCandle]] = [:]
-        var lastEnd: [Period: Int] = [:]
         for r in kRows {
             guard let period = Period(rawValue: r.period) else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            if let prev = lastEnd[period], r.endGlobalIndex <= prev {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            lastEnd[period] = r.endGlobalIndex
-            // OHLC 语义校验（per codex round 6 HIGH）：finite + positive + 序关系 + nonnegative volume/amount
-            // + 可选指标 finite。下游 Geometry.PriceRange.calculate 假定正价，
-            // 0 价 / low > high / NaN 会让坐标映射 division-by-zero / NaN 渲染。
-            guard r.open.isFinite, r.open > 0,
-                  r.high.isFinite, r.high > 0,
-                  r.low.isFinite, r.low > 0,
-                  r.close.isFinite, r.close > 0,
-                  r.high >= max(r.open, r.close, r.low),
-                  r.low <= min(r.open, r.close, r.high),
-                  r.volume >= 0 else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            // 可选指标 finite + amount nonnegative
-            for opt in [r.amount, r.ma66, r.bollUpper, r.bollMid, r.bollLower,
-                        r.macdDiff, r.macdDea, r.macdBar] {
-                if let v = opt, !v.isFinite {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-            if let a = r.amount, a < 0 {
                 throw AppError.persistence(.dbCorrupted)
             }
             let candle = KLineCandle(
@@ -132,63 +103,7 @@ public final class DefaultTrainingSetReader: TrainingSetReader, @unchecked Senda
             result[period, default: []].append(candle)
         }
 
-        // 非 m3 endGlobalIndex 非负校验（per codex round 4 MEDIUM）— 提到 m3 if 外，
-        // m3 missing 不影响这层基础 invariant：endGlobalIndex 恒非负。
-        for (period, candles) in result where period != .m3 {
-            for c in candles {
-                if c.endGlobalIndex < 0 {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-        }
-
-        // .m3 是最小周期 = 全局 tick 轴（per codex round 3 HIGH-1 + round 4 MEDIUM
-        // + spec L2242 "global_index/end_global_index 严格递增 + 前后端 assert"）：
-        // - 每根 m3 candle 必须 globalIndex == endGlobalIndex（同一根 K 线起止索引相等）
-        // - m3 globalIndex 必须从 0 开始严格递增 0,1,2,...（无 gap、无 nil）
-        // - 其它周期的 endGlobalIndex 必须落在 m3 范围内（不超过 m3 最大 endGlobalIndex）
-        // 任一不变量违反 → .dbCorrupted。
-        // m3 missing 但 result 非空（只有高周期数据）= 真 corrupt（无 global axis 锚点）→ reject。
-        // m3 missing 且 result 全空（整库无 candles）= plan §4 允许，返回空字典让 caller 处理。
-        if let m3Candles = result[.m3] {
-            for (i, c) in m3Candles.enumerated() {
-                guard let g = c.globalIndex,
-                      g == c.endGlobalIndex,
-                      g == i else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-            // 校验 1（persistence-scope RFC）：.m3 datetime 严格递增。synthesize/candleDatetime 的
-            // partitioningIndex{datetime>=X} 依赖此单调；非单调 → 定位错 start。必须在校验 2 之前
-            // （m3 按 endGlobalIndex 存储，仅此校验证明其 datetime 升序）。
-            for i in m3Candles.indices.dropFirst() {
-                guard m3Candles[i].datetime > m3Candles[i - 1].datetime else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            }
-            let m3Max = m3Candles.last?.endGlobalIndex ?? -1
-            for (period, candles) in result where period != .m3 {
-                for c in candles {
-                    if c.endGlobalIndex > m3Max {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-            }
-            // 校验 2（persistence-scope RFC）：聚合 open 落 endGlobalIndex 窗口。bucket=[s,endGlobalIndex]，
-            // s=首个 datetime>=聚合 datetime 的 m3（= synthesize rawStart）。s>endGlobalIndex = 空 bucket /
-            // open 越窗末 / future-overflow → corrupt。依赖校验 1 已过（m3 datetime 单调 → partitioningIndex 良定义）。
-            for (period, candles) in result where period != .m3 {
-                for c in candles {
-                    let s = m3Candles.partitioningIndex { $0.datetime >= c.datetime }
-                    guard s <= c.endGlobalIndex else {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-            }
-        } else if !result.isEmpty {
-            // 高周期数据存在但无 m3 = 缺全局 tick 轴锚点
-            throw AppError.persistence(.dbCorrupted)
-        }
+        try TrainingSetPeriodSemantics.validateAllCandles(result)
         return result
     }
 

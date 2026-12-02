@@ -9,18 +9,19 @@ struct TrainingSessionPersistenceTests {
     // MARK: - 合法 candle fixture（连续 .m3 轴 0..n + m60/daily 非空，过 make 全校验）
 
     static func validCandles(m3Count: Int = 8) -> [Period: [KLineCandle]] {
-        func c(_ p: Period, gi: Int, egi: Int, close: Double) -> KLineCandle {
-            KLineCandle(period: p, datetime: 1 + Int64(gi) * 180, open: 10, high: 11, low: 9,
+        func c(_ p: Period, dt: Int64, gi: Int? = nil, egi: Int, close: Double) -> KLineCandle {
+            KLineCandle(period: p, datetime: dt, open: 10, high: 11, low: 9,
                         close: close, volume: 1000, amount: nil, ma66: nil,
                         bollUpper: nil, bollMid: nil, bollLower: nil,
                         macdDiff: nil, macdDea: nil, macdBar: nil,
                         globalIndex: gi, endGlobalIndex: egi)
         }
-        let m3 = (0..<m3Count).map { c(.m3, gi: $0, egi: $0, close: 10 + Double($0) * 0.1) }
+        let m3 = (0..<m3Count).map { c(.m3, dt: 1_774_575_180 + Int64($0) * 180, gi: $0, egi: $0, close: 10 + Double($0) * 0.1) }
         let last = m3Count - 1
-        let m60 = [c(.m60, gi: 0, egi: last / 2, close: 10.3),
-                   c(.m60, gi: last / 2 + 1, egi: last, close: 10.7)]
-        let daily = [c(.daily, gi: 0, egi: last, close: 10.7)]
+        let mid = last / 2
+        let m60 = [c(.m60, dt: m3[mid].datetime, egi: mid, close: 10.3),
+                   c(.m60, dt: m3[last].datetime, egi: last, close: 10.7)]
+        let daily = [c(.daily, dt: m3[0].datetime, egi: last, close: 10.7)]
         return [.m3: m3, .m60: m60, .daily: daily]
     }
 
