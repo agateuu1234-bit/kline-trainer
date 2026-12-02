@@ -1026,3 +1026,361 @@ def test_parse_qmt_csv_accepts_named_binary_stream_and_rejects_unnamed(tmp_path)
     unnamed = io.BytesIO(csv_bytes)
     with pytest.raises(TypeError):
         parse_qmt_csv(unnamed, "daily")
+
+
+# ===== QMT Plan 4c-S1 Task 2：import_qmt_stock 公共入口与 *at/O_NOFOLLOW 边界 =====
+
+def _write_minimal_qmt_staging(
+    root_dir: Path,
+    *,
+    stock: str = "000001.SZ",
+    name: str = "平安",
+    daily_ymd: str = "20240102",
+    subdir: str = "nested",
+) -> tuple[Path, Path, Path]:
+    target_dir = root_dir / subdir if subdir else root_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    f_1m = target_dir / f"{stock}_{name}_1分钟K线_前复权.csv"
+    f_daily = target_dir / f"{stock}_{name}_日K线_前复权.csv"
+    f_1m.write_text(
+        "time,open,high,low,close,volume,amount\n"
+        f"{daily_ymd}093100,10.0,10.2,9.9,10.1,100,1010.0\n",
+        encoding="utf-8",
+    )
+    f_daily.write_text(
+        "time,open,high,low,close,volume,amount\n"
+        f"{daily_ymd},10.0,10.2,9.9,10.1,100,1010.0\n",
+        encoding="utf-8",
+    )
+    log_path = root_dir / "export_log.csv"
+    log_path.write_text(
+        "code,period,status,rows,first_time,last_time\n"
+        f"{stock},1m,ok,1,{daily_ymd}093100,{daily_ymd}093100\n"
+        f"{stock},daily,ok,1,{daily_ymd},{daily_ymd}\n",
+        encoding="utf-8",
+    )
+    return f_1m, f_daily, log_path
+
+
+def _stub_ingest_and_write(monkeypatch, *, stock="000001.SZ", daily_epoch=1704153600):
+    import datetime as _dt
+    import types
+    import qmt_ingest
+
+    fake_bundle = types.SimpleNamespace(
+        coverage=types.SimpleNamespace(
+            start_date=_dt.date(2024, 1, 2),
+            end_date=_dt.date(2024, 1, 2),
+            dense_day_count=1,
+        ),
+        records={
+            "daily": [{"datetime": daily_epoch}],
+            "monthly": [{}] * 12,
+            "weekly": [{}],
+            "60m": [{}],
+            "15m": [{}],
+            "3m": [{}],
+        },
+    )
+    seen: dict = {}
+
+    def fake_build_stock_import(s1, sd, *, stock_code, stock_name, entry_1m, entry_daily):
+        seen["s1"] = s1
+        seen["sd"] = sd
+        seen["stock_name"] = stock_name
+        return fake_bundle
+
+    async def fake_write_qmt_stock(dsn, sc, sn, bundle, *, conn=None):
+        seen["write_conn"] = conn
+        seen["write_dsn"] = dsn
+        return {p: len(bundle.records[p]) for p in ("monthly", "weekly", "daily", "60m", "15m", "3m")}
+
+    monkeypatch.setattr(qmt_ingest, "build_stock_import", fake_build_stock_import)
+    monkeypatch.setattr(import_csv, "write_qmt_stock", fake_write_qmt_stock)
+    return fake_bundle, seen
+
+
+def test_import_qmt_stock_returns_import_result_with_pinned_and_default_fd(tmp_path, monkeypatch):
+    import os
+    from import_csv import ImportResult, import_qmt_stock
+    from qmt_fsroot import open_root
+
+    _write_minimal_qmt_staging(tmp_path)
+    fake_bundle, seen = _stub_ingest_and_write(monkeypatch)
+    sentinel_conn = object()
+
+    before_fds = len(os.listdir("/dev/fd"))
+    res_default = asyncio.run(import_qmt_stock(
+        sentinel_conn,
+        staging_dir=tmp_path,
+        stock_code="000001.SZ",
+        export_log_path=tmp_path / "export_log.csv",
+    ))
+    assert len(os.listdir("/dev/fd")) == before_fds
+    assert isinstance(res_default, ImportResult)
+    assert res_default.counts == {p: len(fake_bundle.records[p]) for p in fake_bundle.records}
+    assert res_default.coverage is fake_bundle.coverage
+    assert res_default.stock_name == "平安"
+    assert seen["write_conn"] is sentinel_conn
+
+    pinned_fd = open_root(str(tmp_path))
+    try:
+        res_pinned = asyncio.run(import_qmt_stock(
+            sentinel_conn,
+            staging_dir=tmp_path,
+            stock_code="000001.SZ",
+            export_log_path=tmp_path / "export_log.csv",
+            staging_dir_fd=pinned_fd,
+        ))
+        assert os.fstat(pinned_fd).st_ino == tmp_path.stat().st_ino
+        assert res_pinned == res_default
+    finally:
+        os.close(pinned_fd)
+
+
+def test_import_qmt_stock_pinned_fd_survives_staging_dir_rename(tmp_path, monkeypatch):
+    import datetime as _dt
+    import os
+    from import_csv import import_qmt_stock
+    from qmt_fsroot import open_root
+
+    real_dir = tmp_path / "staging"
+    moved_dir = tmp_path / "staging_moved"
+    _write_minimal_qmt_staging(real_dir, name="原目录", daily_ymd="20240102")
+
+    pinned_fd = open_root(str(real_dir))
+    try:
+        real_dir.rename(moved_dir)
+        # 在原路径放一个内容完全不同的诱饵目录，验证调用不会按路径重开
+        _write_minimal_qmt_staging(real_dir, name="诱饵目录", daily_ymd="20240103")
+
+        _, seen = _stub_ingest_and_write(monkeypatch)
+        res = asyncio.run(import_qmt_stock(
+            object(),
+            staging_dir=real_dir,
+            stock_code="000001.SZ",
+            export_log_path=real_dir / "export_log.csv",
+            staging_dir_fd=pinned_fd,
+        ))
+        assert res.stock_name == "原目录"
+        assert int(seen["sd"].df["datetime"].iloc[0]) == int(
+            _dt.datetime(2024, 1, 2, tzinfo=_dt.timezone(_dt.timedelta(hours=8))).timestamp()
+        )
+    finally:
+        os.close(pinned_fd)
+
+
+@pytest.mark.parametrize("kind", ["subdir_symlink", "dangling_symlink", "leaf_csv_symlink", "export_log_symlink"])
+def test_import_qmt_stock_rejects_symlinked_subdir_and_dangling_symlink(tmp_path, monkeypatch, kind):
+    from import_csv import import_qmt_stock
+    from qmt_fsroot import PathEscapeError
+
+    stg = tmp_path / "stg"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _write_minimal_qmt_staging(stg, subdir="")
+    _stub_ingest_and_write(monkeypatch)
+
+    if kind == "subdir_symlink":
+        ext_sub = outside / "ext_sub"
+        ext_sub.mkdir()
+        (ext_sub / "000001.SZ_平安_1分钟K线_前复权.csv").write_text(
+            "time,open,high,low,close,volume,amount\n", encoding="utf-8"
+        )
+        (stg / "link_sub").symlink_to(ext_sub, target_is_directory=True)
+    elif kind == "dangling_symlink":
+        (stg / "dangling").symlink_to(outside / "does_not_exist")
+    elif kind == "leaf_csv_symlink":
+        f_1m = stg / "000001.SZ_平安_1分钟K线_前复权.csv"
+        ext_csv = outside / "real_1m.csv"
+        f_1m.replace(ext_csv)
+        f_1m.symlink_to(ext_csv)
+    elif kind == "export_log_symlink":
+        log = stg / "export_log.csv"
+        ext_log = outside / "real_log.csv"
+        log.replace(ext_log)
+        log.symlink_to(ext_log)
+
+    with pytest.raises(PathEscapeError):
+        asyncio.run(import_qmt_stock(
+            object(),
+            staging_dir=stg,
+            stock_code="000001.SZ",
+            export_log_path=stg / "export_log.csv",
+        ))
+
+
+def test_import_qmt_stock_export_log_escape_and_cli_external_path(tmp_path, monkeypatch):
+    import os
+    from import_csv import import_qmt_stock
+    from qmt_fsroot import PathDisciplineError, PathEscapeError, open_root
+
+    stg = tmp_path / "stg"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _write_minimal_qmt_staging(stg)
+    ext_log = outside / "custom_log.csv"
+    ext_log.write_text((stg / "export_log.csv").read_text(encoding="utf-8"), encoding="utf-8")
+    _stub_ingest_and_write(monkeypatch)
+
+    pinned_fd = open_root(str(stg))
+    try:
+        with pytest.raises(PathDisciplineError):
+            asyncio.run(import_qmt_stock(
+                object(),
+                staging_dir=stg,
+                stock_code="000001.SZ",
+                export_log_path=ext_log,
+                staging_dir_fd=pinned_fd,
+            ))
+        with pytest.raises(PathDisciplineError):
+            asyncio.run(import_qmt_stock(
+                object(),
+                staging_dir=stg,
+                stock_code="000001.SZ",
+                export_log_path=stg / ".." / "outside" / "custom_log.csv",
+                staging_dir_fd=pinned_fd,
+            ))
+        res_rel = asyncio.run(import_qmt_stock(
+            object(),
+            staging_dir=stg,
+            stock_code="000001.SZ",
+            export_log_path=Path("export_log.csv"),
+            staging_dir_fd=pinned_fd,
+        ))
+        assert res_rel.stock_name == "平安"
+    finally:
+        os.close(pinned_fd)
+
+    # CLI 缺省 fd 模式下允许外部绝对路径，但外部父目录不得含符号链接
+    res_ext = asyncio.run(import_qmt_stock(
+        object(),
+        staging_dir=stg,
+        stock_code="000001.SZ",
+        export_log_path=ext_log,
+    ))
+    assert res_ext.stock_name == "平安"
+
+    sym_parent = tmp_path / "sym_outside"
+    sym_parent.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PathEscapeError):
+        asyncio.run(import_qmt_stock(
+            object(),
+            staging_dir=stg,
+            stock_code="000001.SZ",
+            export_log_path=sym_parent / "custom_log.csv",
+        ))
+
+
+@pytest.mark.parametrize("target_kind", ["export_log", "csv_1m"])
+def test_import_qmt_stock_rejects_fifo_and_non_regular_files(tmp_path, monkeypatch, target_kind):
+    import os
+    from import_csv import import_qmt_stock
+    from qmt_fsroot import NotARegularFileError
+
+    f_1m, _f_daily, log_path = _write_minimal_qmt_staging(tmp_path, subdir="")
+    _stub_ingest_and_write(monkeypatch)
+    target = log_path if target_kind == "export_log" else f_1m
+    target.unlink()
+    os.mkfifo(target)
+
+    before_fds = len(os.listdir("/dev/fd"))
+    with pytest.raises(NotARegularFileError):
+        asyncio.run(import_qmt_stock(
+            object(),
+            staging_dir=tmp_path,
+            stock_code="000001.SZ",
+            export_log_path=log_path,
+        ))
+    assert len(os.listdir("/dev/fd")) == before_fds
+
+
+@pytest.mark.parametrize("exc_kind", [
+    "QmtIngestRejected",
+    InvalidImportBundleError,
+    ImportBusyError,
+    ReimportBlockedError,
+    LegacyImportBlockedError,
+    SchemaDriftError,
+])
+def test_import_qmt_stock_preserves_domain_exceptions_and_closes_owned_fd(tmp_path, monkeypatch, exc_kind):
+    import os
+    import qmt_ingest
+    from import_csv import import_qmt_stock
+    from qmt_normalize import QmtSchemaError
+
+    _write_minimal_qmt_staging(tmp_path)
+    exc_cls = qmt_ingest.QmtIngestRejected if exc_kind == "QmtIngestRejected" else exc_kind
+
+    for target_exc in (exc_cls("boom"), QmtSchemaError("schema boom")):
+        def _boom(*a, **kw):
+            raise target_exc
+
+        monkeypatch.setattr(qmt_ingest, "build_stock_import", _boom)
+        before_fds = len(os.listdir("/dev/fd"))
+        with pytest.raises(type(target_exc)) as ei:
+            asyncio.run(import_qmt_stock(
+                object(),
+                staging_dir=tmp_path,
+                stock_code="000001.SZ",
+                export_log_path=tmp_path / "export_log.csv",
+            ))
+        assert ei.value is target_exc
+        assert len(os.listdir("/dev/fd")) == before_fds
+
+
+def test_amain_qmt_import_is_thin_shell_calling_import_qmt_stock(tmp_path, monkeypatch, capsys):
+    import datetime as _dt
+    import types
+    from import_csv import ImportResult
+    from qmt_fsroot import PathEscapeError
+
+    calls: dict = {}
+    _install_fake_asyncpg_for_schema_check(monkeypatch, data_type="double precision", calls=calls)
+
+    captured: dict = {}
+
+    async def spy_import_qmt_stock(conn, *, staging_dir, stock_code, export_log_path, staging_dir_fd=None):
+        captured["conn"] = conn
+        captured["staging_dir"] = staging_dir
+        captured["stock_code"] = stock_code
+        captured["export_log_path"] = export_log_path
+        captured["staging_dir_fd"] = staging_dir_fd
+        return ImportResult(
+            counts={"monthly": 12, "weekly": 1, "daily": 1, "60m": 1, "15m": 1, "3m": 1},
+            coverage=types.SimpleNamespace(
+                start_date=_dt.date(2020, 1, 1),
+                end_date=_dt.date(2020, 12, 31),
+                dense_day_count=250,
+            ),
+            stock_name="平安",
+            daily_first_date=_dt.date(2020, 1, 2),
+            daily_last_date=_dt.date(2020, 12, 31),
+            month_count=12,
+        )
+
+    monkeypatch.setattr(import_csv, "import_qmt_stock", spy_import_qmt_stock)
+    rc = import_csv.main(_qmt_argv(tmp_path))
+    assert rc == 0
+    assert captured["staging_dir"] == tmp_path
+    assert captured["stock_code"] == "000001.SZ"
+    assert captured["export_log_path"] == tmp_path / "export_log.csv"
+    assert captured["staging_dir_fd"] is None
+
+    out = capsys.readouterr().out
+    assert "[B1] period=monthly rows=12" in out
+    assert "[B1] dense 1m 覆盖：2020-01-01 ~ 2020-12-31（dense_day_count=250）" in out
+    assert "[B1] 日线：2020-01-02 ~ 2020-12-31，月边界数=12" in out
+    assert "[B1] 000001.SZ QMT 导入完成" in out
+
+    # 故意收紧（R75-F2）：符号链接 --input 走真实 import_qmt_stock 应返回 rc=2 并打印拒绝原因
+    monkeypatch.undo()
+    _install_fake_asyncpg_for_schema_check(monkeypatch, data_type="double precision", calls=calls)
+    real_in = tmp_path / "real_in"
+    _write_minimal_qmt_staging(real_in)
+    sym_in = tmp_path / "sym_in"
+    sym_in.symlink_to(real_in, target_is_directory=True)
+    rc_sym = import_csv.main(_qmt_argv(sym_in))
+    assert rc_sym == 2
+    err_sym = capsys.readouterr().err
+    assert "拒绝导入" in err_sym and "普通目录" in err_sym

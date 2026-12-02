@@ -144,8 +144,24 @@ def to_kline_records(df: pd.DataFrame, stock_code: str, period: str) -> list[dic
 # ===== 薄写库壳 + CLI（D14：不单测，B3/NAS 集成 scope）=====
 import argparse
 import asyncio
+import contextlib
+import errno as _errno
+import fnmatch
 import os
+import posixpath
+import stat
 import sys
+from dataclasses import dataclass
+
+from qmt_fsroot import (
+    NotARegularFileError,
+    PathDisciplineError,
+    PathEscapeError,
+    open_regular_probe,
+    open_root,
+    split_components,
+    split_relative_components,
+)
 
 _KLINE_INSERT = """
 INSERT INTO klines (stock_code, period, datetime, open, high, low, close,
@@ -499,65 +515,294 @@ async def _amain_qmt(args) -> int:
         await conn.close()
 
 
-async def _amain_qmt_import(args, conn) -> int:
-    """R9-F1：在调用方（_amain_qmt）已持有该股 session 锁的连接上跑 glob→parse→build→
-    write_qmt_stock。锁在本函数返回后才由 _amain_qmt 释放，故整个解析/装配/写窗口都在锁内。"""
-    # ---- 递归定位该股的两个 QMT CSV ----
-    input_dir = Path(args.input)
-    f_1m_matches = sorted(input_dir.rglob(f"{args.stock}_*_1分钟K线_前复权.csv"))
-    f_daily_matches = sorted(input_dir.rglob(f"{args.stock}_*_日K线_前复权.csv"))
-    if len(f_1m_matches) != 1:
-        print(f"[B1] 拒绝导入：{args.stock} 的 1 分钟K线 CSV 在 {input_dir} 下命中 "
-              f"{len(f_1m_matches)} 个（期望恰好 1 个）", file=sys.stderr)
-        return 2
-    if len(f_daily_matches) != 1:
-        print(f"[B1] 拒绝导入：{args.stock} 的日K线 CSV 在 {input_dir} 下命中 "
-              f"{len(f_daily_matches)} 个（期望恰好 1 个）", file=sys.stderr)
-        return 2
-    f_1m, f_daily = f_1m_matches[0], f_daily_matches[0]
+@dataclass(frozen=True)
+class ImportResult:
+    """`import_qmt_stock` 返回的结构化导入结果（4c spec §4.1 公共入口）。
+
+    保留 `(counts, coverage, stock_name)` 三个必选位置字段；附加可选默认字段供 CLI
+    薄壳输出日线首末与月边界数，保持既有 CLI stdout 逐字一致且向后兼容。
+    """
+    counts: dict[str, int]
+    coverage: Any
+    stock_name: str
+    daily_first_date: Optional[_dt.date] = None
+    daily_last_date: Optional[_dt.date] = None
+    month_count: Optional[int] = None
+
+
+def _close_fd_or_note(fd: int, pending: Optional[BaseException]) -> None:
+    """关闭描述符，且绝不让收尾错误顶替在途异常。"""
+    try:
+        os.close(fd)
+    except Exception as exc:
+        if pending is None:
+            raise
+        pending.add_note(f"关描述符失败（fd={fd}）——{type(exc).__name__}: {exc}")
+
+
+class _CloseFd:
+    """异常安全地持有并关闭一个独立 fd。"""
+
+    __slots__ = ("_fd",)
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def __enter__(self) -> int:
+        return self._fd
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        _close_fd_or_note(self._fd, exc)
+        return False
+
+
+class _NamedBinaryStream:
+    """为 `os.fdopen` 打开的只读二进制流补充字符串 `.name`，兼容 `parse_qmt_csv`。"""
+
+    def __init__(self, raw, name: str) -> None:
+        self._raw = raw
+        self.name = name
+
+    def __getattr__(self, attr: str):
+        return getattr(self._raw, attr)
+
+    def __iter__(self):
+        return iter(self._raw)
+
+
+@contextlib.contextmanager
+def _open_regular_stream(dir_fd: int, relpath: str, *, basename: str):
+    """经 `open_regular_probe` 无跟随打开普通文件，非普通文件先关 fd 再抛错。"""
+    fd, st = open_regular_probe(dir_fd, relpath, flags=os.O_RDONLY)
+    if not stat.S_ISREG(st.st_mode):
+        exc = NotARegularFileError(basename, st)
+        _close_fd_or_note(fd, exc)
+        raise exc
+    try:
+        raw = os.fdopen(fd, "rb")
+    except BaseException as exc:
+        _close_fd_or_note(fd, exc)
+        raise
+    with raw:
+        yield _NamedBinaryStream(raw, basename)
+
+
+def _scan_qmt_csv_relpaths(root_fd: int, stock_code: str) -> tuple[list[str], list[str]]:
+    """基于 `os.scandir(fd)` 逐层 `O_DIRECTORY|O_NOFOLLOW` 定位该股 1m/daily CSV。
+
+    遇到任何符号链接（含悬空目录链接或叶子文件链接）一律抛 `PathEscapeError`，
+    绝不静默跳过以免把 `staging_path_escape` 降级为单股 0 命中。
+    """
+    pat_1m = f"{stock_code}_*_1分钟K线_前复权.csv"
+    pat_daily = f"{stock_code}_*_日K线_前复权.csv"
+    matches_1m: list[str] = []
+    matches_daily: list[str] = []
+
+    def _walk(cur_fd: int, prefix: str) -> None:
+        with os.scandir(cur_fd) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            rel = f"{prefix}/{entry.name}" if prefix else entry.name
+            if entry.is_symlink():
+                raise PathEscapeError(
+                    relative_path=rel, component=entry.name, errno=_errno.ELOOP
+                )
+            if entry.is_dir(follow_symlinks=False):
+                try:
+                    sub_fd = os.open(
+                        entry.name,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=cur_fd,
+                    )
+                except OSError as exc:
+                    if exc.errno in (_errno.ELOOP, _errno.ENOTDIR):
+                        raise PathEscapeError(
+                            relative_path=rel, component=entry.name, errno=exc.errno
+                        ) from exc
+                    raise
+                with _CloseFd(sub_fd):
+                    _walk(sub_fd, rel)
+            else:
+                if fnmatch.fnmatchcase(entry.name, pat_1m):
+                    matches_1m.append(rel)
+                if fnmatch.fnmatchcase(entry.name, pat_daily):
+                    matches_daily.append(rel)
+
+    _walk(root_fd, "")
+    return matches_1m, matches_daily
+
+
+@contextlib.contextmanager
+def _open_export_log_stream(
+    root_fd: int,
+    staging_dir: Path,
+    export_log_path: Path,
+    *,
+    allow_external: bool,
+):
+    """按词法路径无跟随打开 `export_log_path`（绝不 `resolve()`）。"""
+    exp_path = Path(export_log_path)
+    stg_path = Path(staging_dir)
+    try:
+        if not exp_path.is_absolute():
+            parts = split_relative_components(exp_path.as_posix())
+            rel = "/".join(parts)
+            with _open_regular_stream(root_fd, rel, basename=parts[-1]) as stream:
+                yield stream
+            return
+
+        log_comps = split_components(str(exp_path))
+        stg_comps = split_components(str(stg_path))
+        if len(log_comps) > len(stg_comps) and log_comps[:len(stg_comps)] == stg_comps:
+            rel_parts = log_comps[len(stg_comps):]
+            rel = "/".join(rel_parts)
+            with _open_regular_stream(root_fd, rel, basename=rel_parts[-1]) as stream:
+                yield stream
+            return
+
+        if not allow_external:
+            raise PathDisciplineError(
+                f"export_log_path {exp_path} 落在 staging_dir {stg_path} 之外"
+            )
+        if not log_comps:
+            raise PathDisciplineError(f"export_log_path 非法：{exp_path}")
+        parent_str = "/" + "/".join(log_comps[:-1]) if len(log_comps) > 1 else "/"
+        parent_fd = open_root(parent_str)
+        with _CloseFd(parent_fd):
+            with _open_regular_stream(
+                parent_fd, log_comps[-1], basename=log_comps[-1]
+            ) as stream:
+                yield stream
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"export_log 文件不存在：{exp_path}（--export-log 或默认 <input>/export_log.csv）"
+        ) from exc
+
+
+async def import_qmt_stock(
+    conn,
+    *,
+    staging_dir: Path,
+    stock_code: str,
+    export_log_path: Path,
+    staging_dir_fd: Optional[int] = None,
+) -> ImportResult:
+    """glob → parse → build_stock_import → write_qmt_stock（复用调用方已持按股锁的 conn）。"""
+    if conn is None:
+        raise ValueError("import_qmt_stock 需要非空且已持有按股 session 锁的 conn")
 
     # qmt_ingest 符号一律局部 import（防环——qmt_ingest 顶层 import 了 import_csv 的
     # clean/compute_indicators/to_kline_records；import_csv 若顶层 import qmt_ingest，
     # 会在 import_csv 自身加载期间去加载半初始化的 qmt_ingest，循环崩溃）。
     # parse_qmt_csv/parse_qmt_filename 来自 qmt_normalize，无环，一并局部 import。
     from qmt_ingest import QmtIngestRejected, build_stock_import, parse_export_log
-    from qmt_normalize import QmtSchemaError, parse_qmt_csv, parse_qmt_filename
+    from qmt_normalize import parse_qmt_csv, parse_qmt_filename
 
-    export_log_path = Path(args.export_log) if args.export_log else input_dir / "export_log.csv"
-    if not export_log_path.exists():
-        print(f"[B1] 拒绝导入：export_log 文件不存在：{export_log_path}"
-              "（--export-log 或默认 <input>/export_log.csv）", file=sys.stderr)
-        return 2
+    stg_path = Path(staging_dir)
+    owns_fd = staging_dir_fd is None
+    root_fd = open_root(str(stg_path)) if owns_fd else staging_dir_fd
+    cm = _CloseFd(root_fd) if owns_fd else contextlib.nullcontext(root_fd)
 
-    try:
-        s1 = parse_qmt_csv(f_1m, "1m")
-        sd = parse_qmt_csv(f_daily, "daily")
-        _code, stock_name, _period = parse_qmt_filename(f_1m.name)
-        entries = parse_export_log(export_log_path)
+    with cm:
+        f_1m_matches, f_daily_matches = _scan_qmt_csv_relpaths(root_fd, stock_code)
+        if len(f_1m_matches) != 1:
+            raise QmtIngestRejected(
+                f"{stock_code} 的 1 分钟K线 CSV 在 {stg_path} 下命中 "
+                f"{len(f_1m_matches)} 个（期望恰好 1 个）"
+            )
+        if len(f_daily_matches) != 1:
+            raise QmtIngestRejected(
+                f"{stock_code} 的日K线 CSV 在 {stg_path} 下命中 "
+                f"{len(f_daily_matches)} 个（期望恰好 1 个）"
+            )
+        rel_1m, rel_daily = f_1m_matches[0], f_daily_matches[0]
+        base_1m = posixpath.basename(rel_1m)
+        base_daily = posixpath.basename(rel_daily)
+
+        with _open_regular_stream(root_fd, rel_1m, basename=base_1m) as s1_stream:
+            s1 = parse_qmt_csv(s1_stream, "1m")
+        with _open_regular_stream(root_fd, rel_daily, basename=base_daily) as sd_stream:
+            sd = parse_qmt_csv(sd_stream, "daily")
+        _code, stock_name, _period = parse_qmt_filename(base_1m)
+
+        with _open_export_log_stream(
+            root_fd,
+            stg_path,
+            export_log_path,
+            allow_external=owns_fd,
+        ) as log_stream:
+            entries = parse_export_log(log_stream)
+
         # 缺 export_log 条目须是干净拒绝，不是裸 KeyError/traceback（Task1 review 遗留缺口）。
-        missing = [f"{args.stock}/{p}" for p in ("1m", "daily") if (args.stock, p) not in entries]
+        missing = [
+            f"{stock_code}/{p}" for p in ("1m", "daily") if (stock_code, p) not in entries
+        ]
         if missing:
             raise QmtIngestRejected(f"export_log 缺条目: {', '.join(missing)}")
-        bundle = build_stock_import(s1, sd, stock_code=args.stock, stock_name=stock_name,
-                                    entry_1m=entries[(args.stock, "1m")],
-                                    entry_daily=entries[(args.stock, "daily")])
-        counts = await write_qmt_stock(args.dsn, args.stock, stock_name, bundle, conn=conn)
-    except (QmtIngestRejected, InvalidImportBundleError, ImportBusyError,
-            ReimportBlockedError, LegacyImportBlockedError, QmtSchemaError,
-            SchemaDriftError) as e:
+
+        bundle = build_stock_import(
+            s1,
+            sd,
+            stock_code=stock_code,
+            stock_name=stock_name,
+            entry_1m=entries[(stock_code, "1m")],
+            entry_daily=entries[(stock_code, "daily")],
+        )
+        # conn 非空时 write_qmt_stock 不使用 dsn；本函数不持有 dsn 参数（spec §4.1）
+        counts = await write_qmt_stock("", stock_code, stock_name, bundle, conn=conn)
+
+    daily_recs = bundle.records["daily"]
+    first_date = trading_date(daily_recs[0]["datetime"]) if daily_recs else None
+    last_date = trading_date(daily_recs[-1]["datetime"]) if daily_recs else None
+    month_count = len(bundle.records["monthly"])
+    return ImportResult(
+        counts=counts,
+        coverage=bundle.coverage,
+        stock_name=stock_name,
+        daily_first_date=first_date,
+        daily_last_date=last_date,
+        month_count=month_count,
+    )
+
+
+async def _amain_qmt_import(args, conn) -> int:
+    """R9-F1：在调用方（_amain_qmt）已持有该股 session 锁的连接上委托 `import_qmt_stock`。"""
+    from qmt_ingest import QmtIngestRejected
+    from qmt_normalize import QmtSchemaError
+
+    input_dir = Path(args.input)
+    export_log_path = Path(args.export_log) if args.export_log else input_dir / "export_log.csv"
+    try:
+        res = await import_qmt_stock(
+            conn,
+            staging_dir=input_dir,
+            stock_code=args.stock,
+            export_log_path=export_log_path,
+        )
+    except (
+        QmtIngestRejected,
+        InvalidImportBundleError,
+        ImportBusyError,
+        ReimportBlockedError,
+        LegacyImportBlockedError,
+        QmtSchemaError,
+        SchemaDriftError,
+        FileNotFoundError,
+        IsADirectoryError,
+        NotARegularFileError,
+        PathEscapeError,
+        PathDisciplineError,
+    ) as e:
         print(f"[B1] 拒绝导入：{e}", file=sys.stderr)
         return 2
 
-    for per, rows in counts.items():
+    for per, rows in res.counts.items():
         print(f"[B1] period={per} rows={rows}")
-    cov = bundle.coverage
+    cov = res.coverage
     print(f"[B1] dense 1m 覆盖：{cov.start_date} ~ {cov.end_date}"
           f"（dense_day_count={cov.dense_day_count}）")
-    daily_recs = bundle.records["daily"]
-    first_date = trading_date(daily_recs[0]["datetime"])
-    last_date = trading_date(daily_recs[-1]["datetime"])
-    month_count = len(bundle.records["monthly"])
-    print(f"[B1] 日线：{first_date} ~ {last_date}，月边界数={month_count}")
+    month_count = res.month_count if res.month_count is not None else res.counts.get("monthly", 0)
+    print(f"[B1] 日线：{res.daily_first_date} ~ {res.daily_last_date}，月边界数={month_count}")
     print(f"[B1] {args.stock} QMT 导入完成")
     return 0
 
