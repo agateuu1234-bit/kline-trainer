@@ -3,8 +3,7 @@
 //
 // #if DEBUG only：确定性（无随机）生成 rich 训练组蜡烛 + records/pending/settings 描述，供
 // AppContainer 全 app fixture provisioning。Release 编译期剔除（整文件 #if DEBUG）。
-// 蜡烛满足 DefaultTrainingSetReader 不变量（0 基严格递增 global==end / 有效 OHLC / volume>=0 /
-// daily end<=max m3 end）。指标：每周期经 FixtureIndicatorMath 复刻后端公式算 MA66/BOLL/MACD（真实值，非 NULL）。
+// 蜡烛满足 DefaultTrainingSetReader 不变量（.m3 0 基严格递增 global==end / 非 .m3 下界与 period_end 上界反算 / 有效 OHLC / volume>=0）。指标：每周期经 FixtureIndicatorMath 复刻后端公式算 MA66/BOLL/MACD（真实值，非 NULL）。
 
 #if DEBUG
 import Foundation
@@ -55,32 +54,66 @@ public enum DebugFixtureData {
     private static let baseEpoch: Int64 = 1_700_000_000
     private static let m3Step: Int64 = 180
 
+    /// 生成真实 A 股交易日（Asia/Shanghai，跳过周六周日）上 `count` 根 `3m` 时间戳：
+    /// 每日 80 根：`09:33..11:30`（40 根）+ `13:03..15:00`（40 根）。
+    private static func makeAShareM3Timestamps(count: Int) -> [Int64] {
+        let cal = TrainingSetPeriodSemantics.shanghaiCalendar
+        let tz = TrainingSetPeriodSemantics.shanghaiTimeZone
+        var anchorComps = DateComponents(year: 2023, month: 1, day: 2) // 2023-01-02 Monday
+        anchorComps.timeZone = tz
+        var day = cal.date(from: anchorComps)!
+
+        var result: [Int64] = []
+        result.reserveCapacity(count)
+        while result.count < count {
+            let wd = cal.component(.weekday, from: day)
+            if wd != 1 && wd != 7 {
+                let ymd = cal.dateComponents([.year, .month, .day], from: day)
+                var amStartComps = ymd; amStartComps.timeZone = tz; amStartComps.hour = 9; amStartComps.minute = 33; amStartComps.second = 0
+                var pmStartComps = ymd; pmStartComps.timeZone = tz; pmStartComps.hour = 13; pmStartComps.minute = 3; pmStartComps.second = 0
+                let amStart = Int64(cal.date(from: amStartComps)!.timeIntervalSince1970)
+                let pmStart = Int64(cal.date(from: pmStartComps)!.timeIntervalSince1970)
+                for k in 0..<40 where result.count < count {
+                    result.append(amStart + Int64(k) * m3Step)
+                }
+                for k in 0..<40 where result.count < count {
+                    result.append(pmStart + Int64(k) * m3Step)
+                }
+            }
+            day = cal.date(byAdding: .day, value: 1, to: day)!
+        }
+        return result
+    }
+
     public static func make(m3Count: Int = 240, beforeM3Count: Int = 0) -> Seed {
         precondition(beforeM3Count >= 0 && beforeM3Count < m3Count,
                      "beforeM3Count 须在 [0, m3Count)（防 m3Rows[beforeM3Count] 越界）")
         let filename = "debug-fixture-600001.sqlite"
 
-        // m3 原始 OHLCV 由确定性均值回复种子游走生成（替换旧正弦）；先建无指标骨架。
+        // m3 原始 OHLCV 与真实 Asia/Shanghai 交易日历时间戳
         let ohlcv = FixturePriceSeries.generate(count: m3Count)
+        let m3Dts = makeAShareM3Timestamps(count: m3Count)
         var m3Rows: [CandleRow] = []
+        m3Rows.reserveCapacity(m3Count)
         for i in 0..<m3Count {
             let c = ohlcv[i]
             m3Rows.append(CandleRow(
-                datetime: baseEpoch + Int64(i) * m3Step,
+                datetime: m3Dts[i],
                 open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume,
                 ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                 macdDiff: nil, macdDea: nil, macdBar: nil,
                 globalIndex: i, endGlobalIndex: i))
         }
-        // 其余 5 周期按 span 聚合（与既有逻辑同：global_index=nil、end=组末 m3 index）；指标稍后逐周期填。
-        func aggregate(span: Int) -> [CandleRow] {
+
+        // 收盘标注周期（15m = 每 5 根，60m = 每 20 根）：datetime == 组末根 m3.datetime
+        func aggregateCloseLabelled(span: Int) -> [CandleRow] {
             var rows: [CandleRow] = []
             var start = 0
             while start < m3Count {
                 let end = min(start + span - 1, m3Count - 1)
                 let slice = m3Rows[start...end]
                 rows.append(CandleRow(
-                    datetime: m3Rows[start].datetime,
+                    datetime: m3Rows[end].datetime,
                     open: slice.first!.open, high: slice.map(\.high).max()!,
                     low: slice.map(\.low).min()!, close: slice.last!.close,
                     volume: slice.map(\.volume).reduce(0, +),
@@ -91,6 +124,72 @@ public enum DebugFixtureData {
             }
             return rows
         }
+
+        // 开盘侧日历周期（daily / weekly / monthly）：按 Asia/Shanghai 周期末分桶，datetime 为该周期首日 00:00
+        let cal = TrainingSetPeriodSemantics.shanghaiCalendar
+        func aggregateCalendar(_ period: Period, minTotalCount: Int) -> [CandleRow] {
+            var axisRows: [CandleRow] = []
+            var idx = 0
+            while idx < m3Count {
+                let bucketEnd = TrainingSetPeriodSemantics.periodEnd(datetime: m3Rows[idx].datetime, period: period)
+                var end = idx
+                while end + 1 < m3Count,
+                      TrainingSetPeriodSemantics.periodEnd(datetime: m3Rows[end + 1].datetime, period: period) == bucketEnd {
+                    end += 1
+                }
+                let slice = m3Rows[idx...end]
+                let repDate = Date(timeIntervalSince1970: TimeInterval(m3Rows[idx].datetime))
+                let dt: Int64
+                if period == .monthly {
+                    var comps = cal.dateComponents([.year, .month], from: repDate)
+                    comps.day = 1; comps.hour = 0; comps.minute = 0; comps.second = 0
+                    dt = Int64(cal.date(from: comps)!.timeIntervalSince1970)
+                } else {
+                    dt = Int64(cal.startOfDay(for: repDate).timeIntervalSince1970)
+                }
+                axisRows.append(CandleRow(
+                    datetime: dt,
+                    open: slice.first!.open, high: slice.map(\.high).max()!,
+                    low: slice.map(\.low).min()!, close: slice.last!.close,
+                    volume: slice.map(\.volume).reduce(0, +),
+                    ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                    macdDiff: nil, macdDea: nil, macdBar: nil,
+                    globalIndex: nil,
+                    endGlobalIndex: TrainingSetPeriodSemantics.derivedEndGlobalIndex(
+                        datetime: dt, period: period, m3Datetimes: m3Dts)))
+                idx = end + 1
+            }
+
+            let preCount = max(0, minTotalCount - axisRows.count)
+            guard preCount > 0, let firstDt = axisRows.first?.datetime else { return axisRows }
+            let preOhlcv = FixturePriceSeries.generate(count: preCount)
+            let firstDate = Date(timeIntervalSince1970: TimeInterval(firstDt))
+            var preRows: [CandleRow] = []
+            preRows.reserveCapacity(preCount)
+            for offset in stride(from: preCount, through: 1, by: -1) {
+                let b = preOhlcv[preCount - offset]
+                let preDate: Date
+                switch period {
+                case .weekly:
+                    preDate = cal.date(byAdding: .day, value: -7 * offset, to: firstDate)!
+                case .monthly:
+                    preDate = cal.date(byAdding: .month, value: -offset, to: firstDate)!
+                default:
+                    preDate = cal.date(byAdding: .day, value: -offset, to: firstDate)!
+                }
+                let dt = Int64(cal.startOfDay(for: preDate).timeIntervalSince1970)
+                preRows.append(CandleRow(
+                    datetime: dt,
+                    open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume,
+                    ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                    macdDiff: nil, macdDea: nil, macdBar: nil,
+                    globalIndex: nil,
+                    endGlobalIndex: TrainingSetPeriodSemantics.derivedEndGlobalIndex(
+                        datetime: dt, period: period, m3Datetimes: m3Dts)))
+            }
+            return preRows + axisRows
+        }
+
         // 逐周期：对该周期 close 序列复刻后端公式算 MA66/BOLL/MACD，装回新 CandleRow（修 D4：聚合周期亦填 ma66）。
         func withIndicators(_ rows: [CandleRow]) -> [CandleRow] {
             let closes = rows.map(\.close)
@@ -106,13 +205,14 @@ public enum DebugFixtureData {
                     globalIndex: rows[i].globalIndex, endGlobalIndex: rows[i].endGlobalIndex)
             }
         }
+        let minCalRows = (m3Count >= Self.fullLoadM3Count) ? 80 : 0
         let candles = [
             PeriodCandles(period: .m3, rows: withIndicators(m3Rows)),
-            PeriodCandles(period: .m15, rows: withIndicators(aggregate(span: 5))),
-            PeriodCandles(period: .m60, rows: withIndicators(aggregate(span: 20))),
-            PeriodCandles(period: .daily, rows: withIndicators(aggregate(span: 80))),
-            PeriodCandles(period: .weekly, rows: withIndicators(aggregate(span: 160))),
-            PeriodCandles(period: .monthly, rows: withIndicators(aggregate(span: 240))),
+            PeriodCandles(period: .m15, rows: withIndicators(aggregateCloseLabelled(span: 5))),
+            PeriodCandles(period: .m60, rows: withIndicators(aggregateCloseLabelled(span: 20))),
+            PeriodCandles(period: .daily, rows: withIndicators(aggregateCalendar(.daily, minTotalCount: minCalRows))),
+            PeriodCandles(period: .weekly, rows: withIndicators(aggregateCalendar(.weekly, minTotalCount: minCalRows))),
+            PeriodCandles(period: .monthly, rows: withIndicators(aggregateCalendar(.monthly, minTotalCount: minCalRows))),
         ]
 
         let meta = TrainingSetMeta(
@@ -162,14 +262,15 @@ public enum DebugFixtureData {
                            createdAt: baseEpoch + 86_400),
         ]
         let record2Profit = Double(sh2) * (pS2 - pB2)   // record1Profit 已上移（record2 起始本金依赖它）
+        let (recStartYear, recStartMonth) = TrainingSetPeriodSemantics.startYearMonth(from: meta.startDatetime)
         let records = [
             TrainingRecord(id: nil, trainingSetFilename: filename, createdAt: baseEpoch,
-                           stockCode: "600001", stockName: "示例训练股", startYear: 2023, startMonth: 11,
+                           stockCode: "600001", stockName: "示例训练股", startYear: recStartYear, startMonth: recStartMonth,
                            totalCapital: 100_000, profit: record1Profit, returnRate: record1Profit / 100_000,
                            maxDrawdown: -0.05,
                            buyCount: 1, sellCount: 1, feeSnapshot: fees, finalTick: m3Count - 1),
             TrainingRecord(id: nil, trainingSetFilename: filename, createdAt: baseEpoch + 86_400,
-                           stockCode: "600001", stockName: "示例训练股", startYear: 2023, startMonth: 11,
+                           stockCode: "600001", stockName: "示例训练股", startYear: recStartYear, startMonth: recStartMonth,
                            totalCapital: record2StartingCapital, profit: record2Profit,
                            returnRate: record2Profit / record2StartingCapital,
                            maxDrawdown: -0.08,

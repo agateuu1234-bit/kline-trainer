@@ -14,10 +14,18 @@ extension KLineView {
                      viewport: ChartViewport,
                      mapper: CoordinateMapper,
                      markers: [TradeMarker],
+                     resolvedMarkers: [ResolvedMarker]? = nil,
                      candles: ArraySlice<KLineCandle>) {
-        guard !markers.isEmpty, !candles.isEmpty else { return }
-        let placements = MarkersLayout.markerPlacements(
-            mapper: mapper, markers: markers, candles: candles)
+        guard !candles.isEmpty else { return }
+        let placements: [MarkerPlacement]
+        if let resolved = resolvedMarkers {
+            placements = MarkersLayout.resolvedPlacements(
+                mapper: mapper, resolvedMarkers: resolved, candles: candles)
+        } else {
+            guard !markers.isEmpty else { return }
+            placements = MarkersLayout.markerPlacements(
+                mapper: mapper, markers: markers, candles: candles)
+        }
         guard !placements.isEmpty else { return }
 
         ctx.saveGState()

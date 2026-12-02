@@ -9,7 +9,7 @@ import KlineTrainerContracts
 /// - 写入完成后 DatabaseQueue 显式作用域结束，触发 ARC 释放 + 文件句柄释放
 enum TrainingSetSQLiteFixture {
     struct ConfigOptions {
-        var userVersion: Int = 1
+        var userVersion: Int = 2
         var meta: TrainingSetMeta? = TrainingSetMeta(
             stockCode: "600001",
             stockName: "测试股票",

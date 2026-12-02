@@ -92,11 +92,12 @@ struct CoordinatorTestHarness {
     /// 含 m3/m60/daily/weekly 的 candle fixture（weekly 使 switchPeriodCombo(.toLarger) 从 m60/daily → daily/weekly 有效）。
     static func makeCandles(m3Count: Int = 8) -> [Period: [KLineCandle]] {
         func c(_ p: Period, gi: Int, egi: Int, close: Double) -> KLineCandle {
-            KLineCandle(period: p, datetime: 1 + Int64(gi) * 180, open: 10, high: 11, low: 9,
-                        close: close, volume: 1000, amount: nil, ma66: nil,
-                        bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil,
-                        globalIndex: gi, endGlobalIndex: egi)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? egi : gi
+            return KLineCandle(period: p, datetime: 1 + Int64(dtIdx) * 180, open: 10, high: 11, low: 9,
+                               close: close, volume: 1000, amount: nil, ma66: nil,
+                               bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? gi : nil, endGlobalIndex: egi)
         }
         let m3 = (0..<m3Count).map { c(.m3, gi: $0, egi: $0, close: 10 + Double($0) * 0.1) }
         let last = m3Count - 1
@@ -361,6 +362,100 @@ struct CoordinatorReplayPersistenceTests {
         }
         // 槽仍在（failNext 已消费，本次 load 成功）
         #expect(try h.pendingReplayRepo.loadReplay() != nil)
+    }
+
+    @Test func resumePendingReplay_corruptTrainingSet_clearFails_preservesCacheAndSlotThenRecoversOnRetry() async throws {
+        struct OpenCorruptFactory: TrainingSetDBFactory {
+            func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+                throw AppError.persistence(.dbCorrupted)
+            }
+        }
+        final class LoadCorruptReader: TrainingSetReader, @unchecked Sendable {
+            private(set) var closed = false
+            func loadMeta() throws -> TrainingSetMeta {
+                TrainingSetMeta(stockCode: "000001", stockName: "股", startDatetime: 1_700_000_000, endDatetime: 1_700_001_260)
+            }
+            func loadAllCandles() throws -> [Period: [KLineCandle]] {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            func close() { closed = true }
+        }
+        struct LoadCorruptFactory: TrainingSetDBFactory {
+            let reader: LoadCorruptReader
+            func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader { reader }
+        }
+
+        // Phase A: openAndVerify fails with corrupt training set error; clearReplay fails transiently once.
+        let hA = try CoordinatorTestHarness.make()
+        let seedEngineA = try await hA.coordinator.replay(recordId: hA.seededRecordId)
+        seedEngineA.holdOrObserve(panel: .upper)
+        try await hA.coordinator.saveProgress(engine: seedEngineA)
+        await hA.coordinator.endSession()
+
+        let cacheA = InMemoryCacheManager()
+        cacheA._seedForTesting([TrainingSetFile(id: 1, filename: "set.sqlite",
+                                                localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+                                                schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)])
+        let coordA = TrainingSessionCoordinator(
+            dbFactory: OpenCorruptFactory(),
+            recordRepo: hA.recordRepo,
+            pendingRepo: hA.pendingRepo,
+            pendingReplayRepo: hA.pendingReplayRepo,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: hA.recordRepo, pending: hA.pendingRepo),
+            settingsDAO: InMemorySettingsDAO(),
+            cache: cacheA,
+            settings: SettingsStore(settingsDAO: InMemorySettingsDAO()))
+        hA.pendingReplayRepo.failNextClearReplay = .persistence(.ioError("transient clear"))
+        do {
+            _ = try await coordA.resumePendingReplay(recordId: hA.seededRecordId)
+            Issue.record("expected transient clear error on corrupt openAndVerify")
+        } catch let err as AppError {
+            #expect(err == .persistence(.ioError("transient clear")))
+        }
+        #expect(cacheA.listAvailable().count == 1)
+        #expect(try hA.pendingReplayRepo.loadReplay() != nil)
+        let retryA = try await coordA.resumePendingReplay(recordId: hA.seededRecordId)
+        #expect(retryA == nil)
+        #expect(cacheA.listAvailable().isEmpty)
+        #expect(try hA.pendingReplayRepo.loadReplay() == nil)
+
+        // Phase B: loadAllCandles fails with corrupt error; clearReplay fails transiently once.
+        let hB = try CoordinatorTestHarness.make()
+        let seedEngineB = try await hB.coordinator.replay(recordId: hB.seededRecordId)
+        seedEngineB.holdOrObserve(panel: .upper)
+        try await hB.coordinator.saveProgress(engine: seedEngineB)
+        await hB.coordinator.endSession()
+
+        let cacheB = InMemoryCacheManager()
+        cacheB._seedForTesting([TrainingSetFile(id: 1, filename: "set.sqlite",
+                                                localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+                                                schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)])
+        let badReader = LoadCorruptReader()
+        let coordB = TrainingSessionCoordinator(
+            dbFactory: LoadCorruptFactory(reader: badReader),
+            recordRepo: hB.recordRepo,
+            pendingRepo: hB.pendingRepo,
+            pendingReplayRepo: hB.pendingReplayRepo,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: hB.recordRepo, pending: hB.pendingRepo),
+            settingsDAO: InMemorySettingsDAO(),
+            cache: cacheB,
+            settings: SettingsStore(settingsDAO: InMemorySettingsDAO()))
+        hB.pendingReplayRepo.failNextClearReplay = .persistence(.ioError("transient clear"))
+        do {
+            _ = try await coordB.resumePendingReplay(recordId: hB.seededRecordId)
+            Issue.record("expected transient clear error on corrupt loadAllCandles")
+        } catch let err as AppError {
+            #expect(err == .persistence(.ioError("transient clear")))
+        }
+        #expect(badReader.closed == true)
+        #expect(cacheB.listAvailable().count == 1)
+        #expect(try hB.pendingReplayRepo.loadReplay() != nil)
+        let retryB = try await coordB.resumePendingReplay(recordId: hB.seededRecordId)
+        #expect(retryB == nil)
+        #expect(cacheB.listAvailable().isEmpty)
+        #expect(try hB.pendingReplayRepo.loadReplay() == nil)
     }
 
     // MARK: - A6: replaySettlementPayload async + fence + conditional clear

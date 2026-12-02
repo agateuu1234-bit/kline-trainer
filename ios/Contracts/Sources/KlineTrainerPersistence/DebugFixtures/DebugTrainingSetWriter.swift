@@ -1,7 +1,7 @@
 // ios/Contracts/Sources/KlineTrainerPersistence/DebugFixtures/DebugTrainingSetWriter.swift
 // Kline Trainer — debug fixture 训练组 sqlite 写入（Wave 3 PR 13b §C）
 //
-// #if DEBUG only：把 DebugFixtureData.Seed 的蜡烛 + meta 写成符合训练组 schema（user_version=1 +
+// #if DEBUG only：把 DebugFixtureData.Seed 的蜡烛 + meta 写成符合训练组 schema（user_version=2 +
 // meta + klines）的 sqlite，供 cache.store 直注。schema 对齐 TrainingSetSQLiteFixture / DefaultTrainingSetDBFactory。
 
 #if DEBUG

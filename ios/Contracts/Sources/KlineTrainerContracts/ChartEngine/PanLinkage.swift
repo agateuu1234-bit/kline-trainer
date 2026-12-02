@@ -13,35 +13,40 @@ import CoreGraphics
 
 enum PanLinkage {
 
-    /// forward：leader 当前 offset → 其右缘可见候选的 `endGlobalIndex`（= 右缘 tick）。
-    /// 内部经 geometryCore 派生 step/visibleCount/currentIdx（与 makeViewport 同源）。
-    /// `wholeShift=floor(offset/step)`；右缘候选 idx = clamp(currentIdx-wholeShift, oldestRightEdge, currentIdx)，
-    /// 其中 oldestRightEdge=min(visibleCount-1,currentIdx)（startIndex==0 时右缘）。
-    static func rightEdgeTick(offset: CGFloat, candles: [KLineCandle],
-                             rawVisible: Int, bounds: CGRect, tick: Int) -> Int {
-        guard !candles.isEmpty else { return 0 }
+    /// forward：leader 当前 offset → 其右缘可见候选的 `coverageEnd`（毫秒/秒 timestamp）。
+    /// 当 `candles` 为空或 leader 尚无任何已开始覆盖 `tick` 的 K 线时返回 `nil`（绝不退化到 epoch `0`）。
+    static func rightEdgeCoverageEnd(offset: CGFloat, candles: [KLineCandle], m3: [KLineCandle],
+                                     rawVisible: Int, bounds: CGRect, tick: Int) -> Int64? {
+        guard !candles.isEmpty,
+              let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+                  candles: candles, tick: tick, m3: m3
+              ) else { return nil }
         let mainW = ChartPanelFrames.split(in: bounds).mainChart.width
-        let currentIdx = RenderStateBuilder.currentCandleIndex(candles: candles, tick: tick)
         let core = RenderStateBuilder.geometryCore(mainFrameWidth: mainW, rawVisible: rawVisible,
-                                                  candleCount: candles.count, currentIdx: currentIdx)
-        guard core.candleStep.isFinite, core.candleStep > 0 else { return candles[currentIdx].endGlobalIndex }
+                                                   candleCount: candles.count, currentIdx: currentIdx)
+        guard core.candleStep.isFinite, core.candleStep > 0 else {
+            return TrainingSetPeriodSemantics.coverageEnd(candle: candles[currentIdx], m3: m3)
+        }
         let wholeShift = Int((offset / core.candleStep).rounded(.down))
         let oldestRightEdge = min(core.visibleCount - 1, currentIdx)
         let idx = min(max(currentIdx - wholeShift, oldestRightEdge), currentIdx)
-        return candles[idx].endGlobalIndex
+        return TrainingSetPeriodSemantics.coverageEnd(candle: candles[idx], m3: m3)
     }
 
-    /// inverse：目标 tick → follower offset（右缘候选 endGlobalIndex 首个 ≥ targetTick），clamp[0,maxOffset]。
-    /// **M1：clamp 是 load-bearing 安全网**——follower 不同周期数组，currentCandleIndex(_, targetTick) 钳 count-1
-    /// 时可致 targetIdx>currentIdx → wholeShift 负 → offset 负 → 被 clamp 兜回 0。
-    static func followerOffset(targetTick: Int, candles: [KLineCandle],
-                              rawVisible: Int, bounds: CGRect, tick: Int) -> CGFloat {
-        guard !candles.isEmpty else { return 0 }
+    /// inverse：目标 `coverageEnd` → follower offset（首个 `coverageEnd >= targetCoverageEnd`），clamp `[minOffset, maxOffset]`。
+    static func followerOffset(targetCoverageEnd: Int64, candles: [KLineCandle], m3: [KLineCandle],
+                               rawVisible: Int, bounds: CGRect, tick: Int) -> CGFloat {
+        guard !candles.isEmpty,
+              let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+                  candles: candles, tick: tick, m3: m3
+              ) else { return 0 }
         let mainW = ChartPanelFrames.split(in: bounds).mainChart.width
-        let currentIdx = RenderStateBuilder.currentCandleIndex(candles: candles, tick: tick)
-        let targetIdx = RenderStateBuilder.currentCandleIndex(candles: candles, tick: targetTick)
+        let rawTargetIdx = candles.partitioningIndex {
+            TrainingSetPeriodSemantics.coverageEnd(candle: $0, m3: m3) >= targetCoverageEnd
+        }
+        let targetIdx = min(rawTargetIdx, candles.count - 1)
         let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: mainW, rawVisible: rawVisible,
-                                                candleCount: candles.count, currentIdx: currentIdx)
+                                                 candleCount: candles.count, currentIdx: currentIdx)
         guard ob.candleStep.isFinite, ob.candleStep > 0 else { return 0 }
         let wholeShift = currentIdx - targetIdx
         let raw = CGFloat(wholeShift) * ob.candleStep

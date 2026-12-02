@@ -141,7 +141,8 @@ public final class KLineView: UIView {
                      selectedDrawingID: renderState.selectedDrawingID,
                      tools: Self.drawingTools)
         drawMarkers(ctx: ctx, viewport: renderState.viewport, mapper: mapper,
-                    markers: renderState.markers, candles: renderState.visibleCandles)
+                    markers: renderState.markers, resolvedMarkers: renderState.resolvedMarkers,
+                    candles: renderState.visibleCandles)
         drawAxisLabels(ctx: ctx, resolved: axisGrid)
 
         // P1c 第 2 片：选中态节点画在所有**持久**内容之上（K 线 / 画线 / 交易标记 / 轴标签），

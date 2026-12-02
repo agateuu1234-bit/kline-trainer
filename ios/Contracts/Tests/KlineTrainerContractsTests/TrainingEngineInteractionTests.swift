@@ -190,9 +190,11 @@ import CoreGraphics
         final class Box { var fakes: [FakeFrameDriver] = [] }
         let box = Box()
         func candle(_ p: Period, start: Int, end: Int) -> KLineCandle {
-            KLineCandle(period: p, datetime: Int64(start) * 180, open: 10, high: 11, low: 9, close: 10,
-                        volume: 1, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: start, endGlobalIndex: end)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? end : start
+            return KLineCandle(period: p, datetime: Int64(dtIdx) * 180, open: 10, high: 11, low: 9, close: 10,
+                               volume: 1, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? start : nil, endGlobalIndex: end)
         }
         let m3 = (0..<8).map { candle(.m3, start: $0, end: $0) }
         let m15 = [candle(.m15, start: 0, end: 3), candle(.m15, start: 4, end: 7)]

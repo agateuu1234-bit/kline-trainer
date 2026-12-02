@@ -249,27 +249,35 @@ public final class TrainingSessionCoordinator {
     public func startNewNormalSession() async throws -> TrainingEngine {
         let fees = try settings.snapshotFeesIfReady()        // D2 fail-closed：loadError → throw（reader 未开）
         let start = try startingCapital()                    // app.sqlite source；reader 未开，throw 无副作用
-        // §4.7f provenance：选训练组 → 打开；损坏（source=训练组只读 DB）→ 删 + 重试另一文件。
+        // §4.7f provenance：选训练组 → 打开并读取验证；损坏（source=训练组只读 DB）→ 关闭/删/重试另一文件。
         var attempts = cache.listAvailable().count + 1       // 有界（即便 delete 静默失败仍终止）
-        var opened: (reader: any TrainingSetReader, file: TrainingSetFile)?
-        while attempts > 0, opened == nil {
+        var loaded: (reader: any TrainingSetReader, file: TrainingSetFile,
+                     allCandles: [Period: [KLineCandle]], meta: TrainingSetMeta, maxTick: Int)?
+        while attempts > 0, loaded == nil {
             attempts -= 1
             guard let file = cache.pickRandom() else {
                 throw AppError.trainingSet(.fileNotFound)    // 缓存耗尽 → caller 重下
             }
+            var openedReader: (any TrainingSetReader)?
             do {
-                opened = (try openReader(for: file), file)
+                let r = try openReader(for: file)
+                openedReader = r
+                let allCandles = try r.loadAllCandles()
+                let meta = try r.loadMeta()                  // F2：起始点 tick 派生
+                let mt = try maxTick(from: allCandles)       // D3
+                loaded = (r, file, allCandles, meta, mt)
             } catch where isCorruptTrainingSet(error) {
-                try? cache.delete(file)   // best-effort 删损坏训练组（可弃）：.fileNotFound=已删 / .diskFull=留待下次；均不阻重试
+                openedReader?.close()
+                evictCorruptFileClearingMatchingSlots(file)   // 先清指向同文件的 pending/replay 槽，再删损坏训练组（瞬态 DB 错则保可重试）
+            } catch {
+                openedReader?.close()
+                throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
             }
         }
-        guard let (reader, file) = opened else {
+        guard let (reader, file, allCandles, meta, mt) = loaded else {
             throw AppError.trainingSet(.fileNotFound)
         }
         do {
-            let allCandles = try reader.loadAllCandles()
-            let meta = try reader.loadMeta()                  // F2：起始点 tick 派生
-            let mt = try maxTick(from: allCandles)            // D3
             let startTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)
             let engine = try TrainingEngine.make(
                 .normal(fees: fees, maxTick: mt),
@@ -302,13 +310,25 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
+            try clearMatchingSlots(forFilename: file.filename) // durable 原子清（含同文件 pending/replay 槽；若瞬态失败→抛错保留槽与文件可重试）
             try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏，孤儿 pending 不可恢复
-            try pendingRepo.clearPending()                   // durable 清（app.sqlite 写，非删）
             return nil                                       // 首页降级到新局
         }
+        let allCandles: [Period: [KLineCandle]]
+        let mt: Int
         do {
-            let allCandles = try reader.loadAllCandles()
-            let mt = try maxTick(from: allCandles)
+            allCandles = try reader.loadAllCandles()
+            mt = try maxTick(from: allCandles)
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            try clearMatchingSlots(forFilename: file.filename)
+            try? cache.delete(file)
+            return nil
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+        do {
             let position = try decodePosition(pending.positionData)
             // codex WB R8 finding 2：load 时归一化重复/空已知 id——单一 chokepoint，使 engine 携带的
             // loadedDrawingsLossy/drawings 恒无 dup/empty id，autosave（saveProgress）的
@@ -487,15 +507,26 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
-            try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏；record 仍在 app.sqlite（不删）
+            evictCorruptFileClearingMatchingSlots(file)      // 先清同文件名 pending/replay 槽，再删损坏训练组；record 仍在 app.sqlite（不删）
             throw AppError.persistence(.dbCorrupted)         // 无法替代，surface
         }
-        let engine: TrainingEngine
+        let allCandles: [Period: [KLineCandle]]
+        let meta: TrainingSetMeta
         do {
             // maxTick 由 .review(record) 内部据 record.finalTick 派生；make 亦校验 .m3 非空 +
             // m3.last.endGlobalIndex >= finalTick，故此处不重复 maxTick(from:)（D3 / LOW#8）。
-            let allCandles = try reader.loadAllCandles()
-            let meta = try reader.loadMeta()                  // B3：起始点 tick 派生（review 从训练起点重演）
+            allCandles = try reader.loadAllCandles()
+            meta = try reader.loadMeta()                  // B3：起始点 tick 派生（review 从训练起点重演）
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            evictCorruptFileClearingMatchingSlots(file)
+            throw AppError.persistence(.dbCorrupted)
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+        let engine: TrainingEngine
+        do {
             let metaStartTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)
             // codex whole-branch R6（high）：R5 在 `resumePendingReview` 加的 guard 只挡 `w.stepTick`
             // 越出 `0...finalTick`，未验下界——`metaStartTick`（训练组起点，可 >0）才是 `ReviewFlow.
@@ -568,13 +599,25 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
-            try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏；record 仍在 app.sqlite（不删）
+            evictCorruptFileClearingMatchingSlots(file)      // 先清同文件名 pending/replay 槽，再删损坏训练组；record 仍在 app.sqlite（不删）
             throw AppError.persistence(.dbCorrupted)         // 无法替代，surface
         }
+        let allCandles: [Period: [KLineCandle]]
+        let meta: TrainingSetMeta
+        let mt: Int
         do {
-            let allCandles = try reader.loadAllCandles()
-            let meta = try reader.loadMeta()                  // F2：起始点 tick 派生（replay 从头）
-            let mt = try maxTick(from: allCandles)
+            allCandles = try reader.loadAllCandles()
+            meta = try reader.loadMeta()                  // F2：起始点 tick 派生（replay 从头）
+            mt = try maxTick(from: allCandles)
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            evictCorruptFileClearingMatchingSlots(file)
+            throw AppError.persistence(.dbCorrupted)
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+        do {
             let startTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)
             let engine = try TrainingEngine.make(
                 .replay(fees: record.feeSnapshot, maxTick: mt),
@@ -848,7 +891,11 @@ public final class TrainingSessionCoordinator {
     /// review-redesign Task 11：当前 replay 续局单槽归属的 recordId（供首页"再次训练中"角标）。
     /// 镜像 `hasResumableReplay`：轻量 `loadReplaySlotInfo`（不解码 payload），try? 兜底 nil。
     public func replaySlotRecordId() -> Int64? {
-        ((try? pendingReplayRepo.loadReplaySlotInfo()) ?? nil)?.recordId
+        try? replaySlotRecordIdThrowing()
+    }
+
+    func replaySlotRecordIdThrowing() throws -> Int64? {
+        try pendingReplayRepo.loadReplaySlotInfo()?.recordId
     }
 
     /// 新需求10：续局 replay。元数据先判归属→本记录全量解码→校验记录/文件名→open reader→按存档 tick/状态重建。
@@ -891,8 +938,8 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
+            try clearMatchingSlots(forFilename: file.filename) // durable 原子清（含同文件 pending/replay 槽；若瞬态失败→抛错保留槽与文件可重试）
             try? cache.delete(file)                 // best-effort：训练组损坏，孤儿槽不可恢复
-            try pendingReplayRepo.clearReplay()      // durable 清（唯一清档点）
             return nil                               // 调用方回退从头 replay
         }
         let allCandles: [Period: [KLineCandle]]
@@ -900,6 +947,11 @@ public final class TrainingSessionCoordinator {
         do {
             allCandles = try reader.loadAllCandles()
             mt = try maxTick(from: allCandles)
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            try clearMatchingSlots(forFilename: file.filename)
+            try? cache.delete(file)
+            return nil
         } catch {
             reader.close()
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))
@@ -1084,7 +1136,11 @@ public final class TrainingSessionCoordinator {
 
     /// 批量加载全部复盘存档标记（供首页角标）。try? 兜底 [:]。
     public func loadReviewMarkers() -> [Int64: ReviewMarker] {
-        (try? reviewArchiveRepo.loadMarkers()) ?? [:]
+        (try? loadReviewMarkersThrowing()) ?? [:]
+    }
+
+    func loadReviewMarkersThrowing() throws -> [Int64: ReviewMarker] {
+        try reviewArchiveRepo.loadMarkers()
     }
 
     /// codex whole-branch R5（high）+ codex WB R8 finding 1 + codex WB R9 finding 2：复盘净改动统一判定——
@@ -1359,9 +1415,7 @@ public final class TrainingSessionCoordinator {
 
     /// D8：按 M0.1 schema 版本打开训练组（每次新 reader 实例，spec L1830）。
     private func openReader(for file: TrainingSetFile) throws -> TrainingSetReader {
-        // M0.1 TRAINING_SET_SCHEMA_VERSION = 1（modules L1847/L2202）。E6a 硬编码避免与并行
-        // 顺位 6 P2 PR 重复定义共享常量致编译冲突；shared-constant 单一 owner 见 PR body（residual E6a-R1）。
-        try dbFactory.openAndVerify(file: file.localURL, expectedSchemaVersion: 1)
+        try dbFactory.openAndVerify(file: file.localURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
     }
 
     /// D3：从已校验 candle 取 maxTick = .m3 末根 endGlobalIndex（连续轴 = count-1）。
@@ -1400,14 +1454,9 @@ public final class TrainingSessionCoordinator {
         return -(absolute / peak)
     }
 
-    /// D7：训练组起始 Unix 秒(UTC) → 年/月，按北京时 UTC+8（与 CrosshairLayout 显示口径一致；后端 UTC 存储）。
-    /// 28800 在 TimeZone 合法范围（±64800）→ 强解包永不 nil。
+    /// D7：训练组起始 Unix 秒(UTC) → 年/月，按 Asia/Shanghai tz 数据库计算（与 TrainingSetPeriodSemantics 共用）。
     static func startYearMonth(from startDatetime: Int64) -> (year: Int, month: Int) {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
-        let comps = cal.dateComponents([.year, .month],
-                                       from: Date(timeIntervalSince1970: TimeInterval(startDatetime)))
-        return (comps.year ?? 0, comps.month ?? 0)
+        TrainingSetPeriodSemantics.startYearMonth(from: startDatetime)
     }
 
     /// D9 M0.4 边界：PositionManager 序列化（saveProgress 唯一编码点）。in-memory 不变量保证 finite，
@@ -1444,6 +1493,42 @@ public final class TrainingSessionCoordinator {
              .trainingSet(.crcFailed), .trainingSet(.unzipFailed): return true
         default: return false                      // fileNotFound/diskFull/internalError 不删
         }
+    }
+
+    /// 原子清掉 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。
+    /// 若双方共处同一实现且遵守 `PendingSlotAtomicEvicting`（生产 `DefaultAppDB`），走单事务 SQLite DELETE；
+    /// 若为分离仓储（无跨表事务），先只读读取两者：若双槽同时命中则先 fail-closed 拒清（零副作用），
+    /// 仅单槽命中时安全清除对应槽位。
+    private func clearMatchingSlots(forFilename filename: String) throws {
+        if let atomic = pendingRepo as? any PendingSlotAtomicEvicting,
+           (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
+            try atomic.clearPendingSlots(matchingFilename: filename)
+            return
+        }
+        let pendingSnapshot = try pendingRepo.loadPending()
+        let replayInfo = try pendingReplayRepo.loadReplaySlotInfo()
+        let matchesPending = pendingSnapshot?.trainingSetFilename == filename
+        let matchesReplay = replayInfo?.trainingSetFilename == filename
+        if matchesPending && matchesReplay {
+            throw AppError.internalError(module: "E6", detail: "non-atomic dual pending slot eviction")
+        }
+        if matchesPending {
+            try pendingRepo.clearPending()
+        } else if matchesReplay {
+            try pendingReplayRepo.clearReplay()
+        }
+    }
+
+    /// 淘汰已验证损坏的训练组文件；若 `pending_training` 或 `pending_replay` 正指向同一文件名，
+    /// 须先原子清掉对应槽位再删文件，避免产生孤儿槽把首页卡死在 `.fileNotFound`。
+    /// 若读取或清槽遇到瞬态 DB 失败或槽损坏，保留文件与槽位不删（下次可重试恢复），绝不误删无关槽位。
+    private func evictCorruptFileClearingMatchingSlots(_ file: TrainingSetFile) {
+        do {
+            try clearMatchingSlots(forFilename: file.filename)
+        } catch {
+            return
+        }
+        try? cache.delete(file)
     }
 }
 

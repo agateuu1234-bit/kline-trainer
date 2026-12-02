@@ -16,15 +16,15 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
     func test_openAndVerify_userVersionMismatch_throwsVersionMismatch() throws {
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
-        opts.userVersion = 2
+        opts.userVersion = 1
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
-            guard case AppError.trainingSet(.versionMismatch(expected: 1, got: 2)) = err else {
-                return XCTFail("Expected .trainingSet(.versionMismatch(1, 2)), got \(err)")
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+            guard case AppError.trainingSet(.versionMismatch(expected: 2, got: 1)) = err else {
+                return XCTFail("Expected .trainingSet(.versionMismatch(2, 1)), got \(err)")
             }
         }
     }
@@ -37,7 +37,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: nonexistent, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: nonexistent, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             guard case AppError.trainingSet(.fileNotFound) = err else {
                 return XCTFail("Expected .trainingSet(.fileNotFound), got \(err)")
             }
@@ -54,7 +54,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             guard case AppError.trainingSet(.emptyData) = err else {
                 return XCTFail("Expected .trainingSet(.emptyData), got \(err)")
             }
@@ -68,7 +68,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
         cleanups.append(cleanup)
         let factory = DefaultTrainingSetDBFactory()
 
-        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         let meta = try reader.loadMeta()
 
         XCTAssertEqual(meta.stockCode, "600001")
@@ -89,7 +89,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             // SQLite "no such table: meta" → DatabaseError.SQLITE_ERROR → .persistence(.ioError("sqlite_error_<code>"))
             // 精确 assert（不松绑 case AppError.persistence | .trainingSet）
             guard case AppError.persistence(.ioError(let token)) = err else {
@@ -110,7 +110,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
             }
@@ -145,7 +145,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
         }
 
         let factory = DefaultTrainingSetDBFactory()
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
             }
@@ -173,7 +173,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
             let factory = DefaultTrainingSetDBFactory()
             XCTAssertThrowsError(
-                try factory.openAndVerify(file: url, expectedSchemaVersion: 1),
+                try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION),
                 "Expected throw for case stockCode='\(c.stockCode)' start=\(c.start) end=\(c.end)"
             ) { err in
                 guard case AppError.persistence(.dbCorrupted) = err else {
@@ -208,7 +208,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
         }
 
         let factory = DefaultTrainingSetDBFactory()
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
             }
@@ -228,10 +228,10 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
             // 必须先抛 versionMismatch，不能 fallthrough 到 .ioError("sqlite_error_*")
-            guard case AppError.trainingSet(.versionMismatch(expected: 1, got: 999)) = err else {
-                return XCTFail("Expected .trainingSet(.versionMismatch(1, 999)), got \(err)")
+            guard case AppError.trainingSet(.versionMismatch(expected: 2, got: 999)) = err else {
+                return XCTFail("Expected .trainingSet(.versionMismatch(2, 999)), got \(err)")
             }
         }
     }

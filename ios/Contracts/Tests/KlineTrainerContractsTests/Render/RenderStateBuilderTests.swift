@@ -841,12 +841,12 @@ struct RenderStateBuilderTests {
                         bollUpper: nil, bollMid: nil, bollLower: nil, macdDiff: nil, macdDea: nil, macdBar: nil,
                         globalIndex: i, endGlobalIndex: i)
         }
-        func m60(_ dtIdx: Int, end: Int) -> KLineCandle {
-            KLineCandle(period: .m60, datetime: Int64(dtIdx) * 180, open: 5, high: m60FutureHigh, low: -9999,
+        func m60(_ end: Int) -> KLineCandle {
+            KLineCandle(period: .m60, datetime: Int64(end) * 180, open: 5, high: m60FutureHigh, low: -9999,
                         close: 5, volume: 999_999, amount: nil, ma66: 8, bollUpper: 8, bollMid: 8, bollLower: 8,
                         macdDiff: 8, macdDea: 8, macdBar: 8, globalIndex: nil, endGlobalIndex: end)
         }
-        let m60s = [m60(0, end: 3), m60(4, end: 7), m60(8, end: 11)]
+        let m60s = [m60(3), m60(7), m60(11)]
         return TrainingEngine(
             flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 11),
             allCandles: [.m3: m3, .m60: m60s],
@@ -930,7 +930,7 @@ struct RenderStateBuilderTests {
                         globalIndex: i, endGlobalIndex: i)
         }
         let m60 = (0..<100).map { k in
-            KLineCandle(period: .m60, datetime: Int64(3 * k) * 180, open: 5, high: 9999, low: -9999,
+            KLineCandle(period: .m60, datetime: Int64(3 * k + 2) * 180, open: 5, high: 9999, low: -9999,
                         close: 5, volume: 999_999, amount: nil, ma66: 8, bollUpper: 8, bollMid: 8, bollLower: 8,
                         macdDiff: 8, macdDea: 8, macdBar: 8, globalIndex: nil, endGlobalIndex: 3 * k + 2)
         }
@@ -963,7 +963,7 @@ struct RenderStateBuilderTests {
                         globalIndex: i, endGlobalIndex: i)
         }
         let m15 = (0..<1000).map { k in
-            KLineCandle(period: .m15, datetime: Int64(5 * k) * 180, open: 5, high: 6, low: 4, close: 5,
+            KLineCandle(period: .m15, datetime: Int64(5 * k + 4) * 180, open: 5, high: 6, low: 4, close: 5,
                         volume: 1, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                         macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 5 * k + 4)
         }
@@ -1235,7 +1235,7 @@ struct RenderStateBuilderTests {
     }
 
     @MainActor
-    @Test("N7：选中态绝不落盘 —— 选中前后 DrawingObject 逐字段一致、契约仍 1.15")
+    @Test("N7：选中态绝不落盘 —— 选中前后 DrawingObject 逐字段一致、契约仍 1.16")
     func selectionNeverPersists() {
         let e = TrainingEngine.preview()
         let a = DrawingAnchor(period: .m60, candleIndex: 0, price: 10.3)
@@ -1257,7 +1257,7 @@ struct RenderStateBuilderTests {
         #expect(e.drawings == before, "选中不得改动任何 DrawingObject")
         #expect(e.drawings.map(\.id) == before.map(\.id))
         #expect(e.drawingsRevision == revBefore, "选中不是内容变更，绝不能 bump revision（否则会触发 autosave）")
-        #expect(CONTRACT_VERSION == "1.15")
+        #expect(CONTRACT_VERSION == "1.16")
     }
 
     // MARK: - PR-4 Step 6b：PD1 前提（codex plan-R3-F2）
@@ -1294,12 +1294,13 @@ struct RenderStateBuilderTests {
     @MainActor
     private func makeAggregateDivergenceEngine() -> TrainingEngine {
         func candle(_ p: Period, start: Int, end: Int, high: Double, low: Double) -> KLineCandle {
-            KLineCandle(period: p, datetime: Int64(start) * 3600,
-                        open: 10, high: high, low: low, close: 10,
-                        volume: 1000, amount: nil, ma66: nil,
-                        bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil,
-                        globalIndex: start, endGlobalIndex: end)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? end : start
+            return KLineCandle(period: p, datetime: Int64(dtIdx) * 3600,
+                               open: 10, high: high, low: low, close: 10,
+                               volume: 1000, amount: nil, ma66: nil,
+                               bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? start : nil, endGlobalIndex: end)
         }
         let m3 = (0..<8).map { candle(.m3, start: $0, end: $0, high: 11, low: 9) }      // 窄
         let m60 = [candle(.m60, start: 0, end: 3, high: 30, low: 1),                    // 宽（未走完）
@@ -1331,5 +1332,139 @@ struct PrevCloseBeforeVisibleTests {
         let arr = cs([10, 20, 30, 40, 50])
         #expect(RenderStateBuilder.previousCloseBeforeVisible(candles: arr, startIndex: 3) == 30)
         #expect(RenderStateBuilder.previousCloseBeforeVisible(candles: arr, startIndex: 0) == nil)
+    }
+}
+
+@Suite("RenderStateBuilder V8 跨周期/月线并列/周洞/未开盘")
+struct RenderStateBuilderV8Tests {
+
+    private static func ts(_ y: Int, _ m: Int, _ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+        var comps = DateComponents(year: y, month: m, day: d, hour: hh, minute: mm, second: 0)
+        comps.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
+        return Int64(TrainingSetPeriodSemantics.shanghaiCalendar.date(from: comps)!.timeIntervalSince1970)
+    }
+
+    @MainActor
+    @Test("V8 999002.SZ 形态: monthly [0,0,17,23] 在 tick==0 渲染 2026-03 且画线锁定范围 == 0..<3")
+    func monthlyZeroBucketTie_rendersActiveMonthAndMatchesArmSnapshot() {
+        let marM3: [KLineCandle] = (0..<18).map { i in
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 2, 9, 33) + Int64(i) * 180,
+                        open: 10, high: 11, low: 9, close: 10 + Double(i) * 0.1, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        }
+        let aprM3: [KLineCandle] = (18..<24).map { i in
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 4, 1, 9, 33) + Int64(i - 18) * 180,
+                        open: 12, high: 13, low: 11, close: 12 + Double(i - 18) * 0.1, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        }
+        let m3: [KLineCandle] = marM3 + aprM3
+        func mo(_ y: Int, _ m: Int, egi: Int, close: Double) -> KLineCandle {
+            KLineCandle(period: .monthly, datetime: Self.ts(y, m, 1), open: 10, high: 12, low: 9, close: close,
+                        volume: 1000, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: egi)
+        }
+        let months = [mo(2026, 1, egi: 0, close: 9.1), mo(2026, 2, egi: 0, close: 9.2),
+                      mo(2026, 3, egi: 17, close: 11.7), mo(2026, 4, egi: 23, close: 12.5)]
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 23),
+            allCandles: [.m3: m3, .monthly: months], maxTick: 23, initialTick: 0,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .monthly, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+
+        let bounds = RenderStateBuilderTests.bounds
+        e.recordRenderBounds(bounds, panel: .upper)
+        #expect(RenderStateBuilder.effectiveCurrentCandleIndex(candles: months, tick: 0, m3: m3) == 2)
+        let rs = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+        #expect(rs.viewport.startIndex == 0 && rs.viewport.visibleCount == 3)
+        #expect(rs.visibleCandles.count == 3)
+        #expect(rs.visibleCandles.last?.datetime == Self.ts(2026, 3, 1))
+        #expect(rs.visibleCandles.last?.endGlobalIndex == 0)
+
+        e.armPanelForDrawing(.horizontal, panel: .upper)
+        guard case .drawing(let snap) = e.upperPanel.interactionMode else {
+            Issue.record("expected .drawing mode"); return
+        }
+        #expect(snap.frozen.candleRange == 0..<3)
+    }
+
+    @MainActor
+    @Test("V8 跨界周洞: tick 落入被删周洞时停在洞前已完成周线 w0，不合成未来 w1")
+    func weeklyHole_stopsAtPriorCompletedWeekWithoutSynthesizingFutureWeek() {
+        let m3 = [
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 2, 9, 33), open: 10, high: 11, low: 9, close: 10.2,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 9, 9, 33), open: 20, high: 21, low: 19, close: 20.5,
+                        volume: 200, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 16, 9, 33), open: 30, high: 31, low: 29, close: 30.8,
+                        volume: 300, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 2, endGlobalIndex: 2),
+        ]
+        // weekly 缺 3/9 那周（周洞），仅有 w0(3/2, egi=0) 与 w1(3/16, egi=2)
+        let weekly = [
+            KLineCandle(period: .weekly, datetime: Self.ts(2026, 3, 2), open: 10, high: 11, low: 9, close: 10.2,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 0),
+            KLineCandle(period: .weekly, datetime: Self.ts(2026, 3, 16), open: 30, high: 31, low: 29, close: 30.8,
+                        volume: 300, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 2),
+        ]
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 2),
+            allCandles: [.m3: m3, .weekly: weekly], maxTick: 2, initialTick: 1,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .weekly, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+
+        #expect(RenderStateBuilder.effectiveCurrentCandleIndex(candles: weekly, tick: 1, m3: m3) == 0)
+        let rs = RenderStateBuilder.make(engine: e, panel: .upper, bounds: RenderStateBuilderTests.bounds)
+        #expect(rs.visibleCandles.count == 1)
+        #expect(rs.visibleCandles.last?.datetime == Self.ts(2026, 3, 2))
+        #expect(rs.visibleCandles.last?.close == 10.2)
+    }
+
+    @MainActor
+    @Test("V8 未开盘面板: effectiveCurrentCandleIndex==nil → .empty / 0..<0 / applyPinch 安全 no-op")
+    func unstartedPanel_returnsEmptyAndPinchSafelyNoOps() {
+        let m3 = [
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 4, 1, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 5, 4, 9, 33), open: 12, high: 13, low: 11, close: 12,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1),
+        ]
+        // monthly 只含未来 5 月（tick==0 在 4 月，尚未开始覆盖）
+        let futureMonthly = [
+            KLineCandle(period: .monthly, datetime: Self.ts(2026, 5, 1), open: 12, high: 13, low: 11, close: 12,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 1),
+        ]
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 1),
+            allCandles: [.m3: m3, .monthly: futureMonthly], maxTick: 1, initialTick: 0,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .monthly, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+
+        let bounds = RenderStateBuilderTests.bounds
+        #expect(RenderStateBuilder.effectiveCurrentCandleIndex(candles: futureMonthly, tick: 0, m3: m3) == nil)
+        #expect(RenderStateBuilder.visibleCandleRange(
+            panelState: e.upperPanel, candles: futureMonthly, tick: 0, bounds: bounds, m3: m3) == 0..<0)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds) == .empty)
+        #expect(RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: bounds) ==
+                RenderStateBuilder.OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: 0))
+
+        // Arm drawing to exercise .freeScrolling/.drawing pinch branch without NaN/Inf.
+        e.recordRenderBounds(bounds, panel: .upper)
+        e.armPanelForDrawing(.horizontal, panel: .upper)
+        e.applyPinch(scale: 1.0, focusX: 100, phase: .began, panel: .upper)
+        e.applyPinch(scale: 1.5, focusX: 100, phase: .changed, panel: .upper)
+        e.applyPinch(scale: 1.5, focusX: 100, phase: .ended, panel: .upper)
+        #expect(e.upperPanel.offset.isFinite)
     }
 }

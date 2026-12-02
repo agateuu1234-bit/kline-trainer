@@ -15,11 +15,12 @@ struct CoordinatorCapitalIntegrationTests {
     /// 合法 candle fixture（连续 m3 0..n + m60/daily 覆盖 maxTick），close 由闭包给定。
     static func candles(m3Count: Int = 8, close: (Int) -> Double) -> [Period: [KLineCandle]] {
         func c(_ p: Period, gi: Int, egi: Int, cl: Double) -> KLineCandle {
-            KLineCandle(period: p, datetime: 1 + Int64(gi) * 180, open: cl, high: cl, low: cl,
-                        close: cl, volume: 1000, amount: nil, ma66: nil,
-                        bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil,
-                        globalIndex: gi, endGlobalIndex: egi)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? egi : gi
+            return KLineCandle(period: p, datetime: 1 + Int64(dtIdx) * 180, open: cl, high: cl, low: cl,
+                               close: cl, volume: 1000, amount: nil, ma66: nil,
+                               bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? gi : nil, endGlobalIndex: egi)
         }
         let m3 = (0..<m3Count).map { c(.m3, gi: $0, egi: $0, cl: close($0)) }
         let last = m3Count - 1

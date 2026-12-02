@@ -6,11 +6,12 @@ struct TrainingSessionStartTickIntegrationTests {
     // m3 datetime = 1 + i*180 → [1,181,361,541,721,901,1081,1261]；含 before（< startDatetime）。
     static func candles(m3Count: Int = 8) -> [Period: [KLineCandle]] {
         func c(_ p: Period, gi: Int, egi: Int) -> KLineCandle {
-            KLineCandle(period: p, datetime: 1 + Int64(gi) * 180, open: 10, high: 11, low: 9,
-                        close: 10, volume: 1, amount: nil, ma66: nil,
-                        bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil,
-                        globalIndex: p == .m3 ? gi : nil, endGlobalIndex: egi)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? egi : gi
+            return KLineCandle(period: p, datetime: 1 + Int64(dtIdx) * 180, open: 10, high: 11, low: 9,
+                               close: 10, volume: 1, amount: nil, ma66: nil,
+                               bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? gi : nil, endGlobalIndex: egi)
         }
         let last = m3Count - 1
         return [.m3: (0..<m3Count).map { c(.m3, gi: $0, egi: $0) },
