@@ -12,7 +12,7 @@ import generate_rebuild_sql as gsql
 import generate_training_sets as g
 import rebuild_training_sets as r
 
-_OLD_HASHES = ("851f9444", "32892a5f", "150d8d6c")
+_OLD_HASHES = ("dead1111", "dead2222", "dead3333")
 _NEW_HASHES = ("1111aaaa", "2222bbbb", "3333cccc")
 
 
@@ -203,24 +203,35 @@ def test_render_p11_and_p15_diff_only_in_expected_values():
         (gsql.render_p11_sql, p11_tpl, "p11_expected", len(p11_tpl.splitlines()) - 6),
         (gsql.render_p15_sql, p15_tpl, "p15_expected", len(p15_tpl.splitlines()) - 6),
     ):
+        kind = "p11" if table_name == "p11_expected" else "p15"
         rendered = fn(tpl, new_rows)
+        # AST + 区间逐行等式：VALUES 之外逐字节相等，且 pglast 解析回环精确匹配 new_rows
+        gsql.assert_template_diff_only_in_values(
+            tpl,
+            rendered,
+            table_names=(table_name,),
+            expected_old_rows=len(r.PINNED_TARGETS),
+            expected_new_rows=len(r.PINNED_TARGETS),
+        )
+        gsql.verify_generated_sql(rendered, kind=kind, expected_new=new_rows)
         diff = list(
             difflib.unified_diff(
                 tpl.splitlines(), rendered.splitlines(), lineterm="", n=0
             )
         )
         hunk_headers = [l for l in diff if l.startswith("@@")]
-        assert len(hunk_headers) == 1, f"{table_name} diff 超过 1 个 hunk: {diff}"
+        assert len(hunk_headers) in (1, 3), f"{table_name} diff hunk 数异常: {diff}"
         removed = [l[1:] for l in diff if l.startswith("-") and not l.startswith("---")]
         added = [l[1:] for l in diff if l.startswith("+") and not l.startswith("+++")]
-        assert len(removed) == 6 and len(added) == 6
-        assert added == gsql.format_expected_values(new_rows)
+        assert len(removed) in (3, 6) and len(added) == len(removed)
+        want_lines = gsql.format_expected_values(new_rows)
+        assert added in (want_lines, [want_lines[1], want_lines[3], want_lines[5]])
         same_lines = sum(
             1
             for a, b in zip(tpl.splitlines(), rendered.splitlines())
             if a == b
         )
-        assert same_lines == expected_unchanged
+        assert same_lines == len(tpl.splitlines()) - len(removed)
 
 
 def test_assert_template_diff_only_in_values_rejects_non_values_edits_and_identical_output():
@@ -746,6 +757,7 @@ def test_cli_refuses_writing_into_repo_runbooks_dir(tmp_path, monkeypatch):
     runbooks = gsql.REPO_RUNBOOKS_DIR
     p11_orig = (runbooks / gsql.P11_FILENAME).read_bytes()
     p15_orig = (runbooks / gsql.P15_FILENAME).read_bytes()
+    p11b_orig = (runbooks / gsql.P11B_FILENAME).read_bytes()
 
     for args in (
         ["--manifest", str(manifest_path), "--out-dir", str(runbooks), "--overwrite"],
@@ -761,7 +773,7 @@ def test_cli_refuses_writing_into_repo_runbooks_dir(tmp_path, monkeypatch):
 
     assert (runbooks / gsql.P11_FILENAME).read_bytes() == p11_orig
     assert (runbooks / gsql.P15_FILENAME).read_bytes() == p15_orig
-    assert not (runbooks / gsql.P11B_FILENAME).exists()
+    assert (runbooks / gsql.P11B_FILENAME).read_bytes() == p11b_orig
     assert not (runbooks / "sub").exists()
 
 

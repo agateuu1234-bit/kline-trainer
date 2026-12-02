@@ -43,8 +43,17 @@ _ARCHIVE_NOTE_MARKERS = ("~/qmt_trial_out/", "历史记述，非判据")
 #    最终评审 I1：本片原先的订正只落在两行中的一行，而新规则偏偏把操作者指向了**未订正的那一行**。
 _NAS_ARCHIVE_NOTE_MARKERS = ("kline-trainer-handoff-20260814", "历史记述，非判据")
 
-# ⛔ 新规则必须带**前置条件**，不能无条件地把 handoff 目录指定为来源。
-_P4_PRECONDITION_MARKERS = ("同样是 v1 包", "P4 重建完成", "不得作为第 2 代产物的来源")
+# ⛔ 新规则禁止使用未重建的 v1 归档副本，且必须显式要求经 R4 核验/匹配 §2.5-e 后 active v2 handoff 目录才可作 P7 来源。
+_P4_PRECONDITION_MARKERS = (
+    "active v2 handoff",
+    "v1 审计归档",
+    "不得再 scp 到部署目录",
+    "仅当 R4 复核/重出货均已完成且确认 active v2 handoff 目录匹配 §2.5-e 后方可作为 P7 来源",
+)
+
+
+def _find_p7_precondition_hits(lines: list[str]) -> list[str]:
+    return [l for l in lines if all(m in l for m in _P4_PRECONDITION_MARKERS)]
 
 
 def _scope_files():
@@ -124,15 +133,23 @@ def test_nas_handoff_copy_archive_note_is_present():
 
 
 def test_p7_source_rule_carries_the_p4_precondition():
-    """守卫①的**正向对照（其四）**：那条「只能从 handoff 取」的规则必须带 **P4 前置条件**。
-
-    ⚠️ **最终评审 I1 的核心**：规则给出的理由（v1 包与新指纹对不上）**逐字适用于它自己指定的
-       那个替代来源**。不带前置条件的话，P4 之后照新规则做会产生**同一个**故障，而且这次
-       带着权威背书 —— 比订正之前更糟（操作者会以为自己拿到了背书）。
-    ⛔ 本条**必须独立成测试**：与上面几条合并会互相掩盖（本仓成文教训）。
-    """
+    """守卫①的**正向对照（其四）**：那条「只能从 handoff 取」的规则必须带 **P4 前置条件**。"""
     lines = NAS_DESIGN.read_text(encoding="utf-8").splitlines()
-    hit = [l for l in lines if all(m in l for m in _P4_PRECONDITION_MARKERS)]
+    hit = _find_p7_precondition_hits(lines)
     assert len(hit) == 1, (
-        f"「P7 只能从 handoff 取」这条规则应带 P4 前置条件且恰好 1 行，实测 {len(hit)} 行 —— "
-        f"0 行 = 规则又变回无条件，会把操作者指向同样是 v1 的那份副本")
+        f"「P7 只能从 active v2 handoff 取」规则应带完整 R4 校验前置条件且恰好 1 行，实测 {len(hit)} 行"
+    )
+
+
+def test_p7_source_rule_rejects_deleted_r4_verification_clause():
+    """负向对照：若把「仅当 R4 复核/重出货均已完成...匹配 §2.5-e 后方可作为 P7 来源」删掉，守卫必须当场失败。"""
+    lines = NAS_DESIGN.read_text(encoding="utf-8").splitlines()
+    mutated = [
+        l.replace(
+            "仅当 R4 复核/重出货均已完成且确认 active v2 handoff 目录匹配 §2.5-e 后方可作为 P7 来源",
+            "",
+        )
+        for l in lines
+    ]
+    assert mutated != lines, "变异体锚点漂移"
+    assert _find_p7_precondition_hits(mutated) == []
