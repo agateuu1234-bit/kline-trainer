@@ -1347,17 +1347,19 @@ struct RenderStateBuilderV8Tests {
     @MainActor
     @Test("V8 999002.SZ 形态: monthly [0,0,17,23] 在 tick==0 渲染 2026-03 且画线锁定范围 == 0..<3")
     func monthlyZeroBucketTie_rendersActiveMonthAndMatchesArmSnapshot() {
-        let m3 = (0..<18).map { i in
+        let marM3: [KLineCandle] = (0..<18).map { i in
             KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 2, 9, 33) + Int64(i) * 180,
                         open: 10, high: 11, low: 9, close: 10 + Double(i) * 0.1, volume: 100,
                         amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                         macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
-        } + (18..<24).map { i in
+        }
+        let aprM3: [KLineCandle] = (18..<24).map { i in
             KLineCandle(period: .m3, datetime: Self.ts(2026, 4, 1, 9, 33) + Int64(i - 18) * 180,
                         open: 12, high: 13, low: 11, close: 12 + Double(i - 18) * 0.1, volume: 100,
                         amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                         macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
         }
+        let m3: [KLineCandle] = marM3 + aprM3
         func mo(_ y: Int, _ m: Int, egi: Int, close: Double) -> KLineCandle {
             KLineCandle(period: .monthly, datetime: Self.ts(y, m, 1), open: 10, high: 12, low: 9, close: close,
                         volume: 1000, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
