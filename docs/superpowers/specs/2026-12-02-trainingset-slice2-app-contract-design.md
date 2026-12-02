@@ -336,3 +336,25 @@ App 侧直接承接以下已冻结语义，不再重演：
 2. 不实现运行期能力协商或双格式过渡版 App（当前未上架、单用户单机，次序受 §1.2 强门禁控制；若日后公开上架须重新评估）；
 3. 不放宽 `DefaultTrainingSetDataVerifier.verifyNonEmpty` 对全周期 `before >= 30` 的要求（承接 TS-R4）；
 4. 不触碰轨道 A/B/C 隔离禁区文件（含 `RenderStateBuilder.swift` 画线渲染段），不操作真实 NAS 或启回 `api` / `scheduler`。
+
+---
+
+## 8. 独立评审记录（Review Routing）
+
+```text
+Review: Spec Review · docs/superpowers/specs/2026-12-02-trainingset-slice2-app-contract-design.md (bf73b8d6)
+Tier: L3
+Reviewer requested: omp / openai-codex / gpt-6.2-sol / high (codex_sol_high, read-only read,grep,glob)
+Runtime observed: provider=openai-codex, model=gpt-6.2-sol, exit=0, stderr=0 bytes, stopReason=stop, agent_end across Rounds 1-6 (effort not independently emitted in JSONL)
+Reason: Cross-boundary App reader validation, v1->v2 schema gate cutover, render/synthesis/marker/linkage consumer alignment, top-level CONTRACT_VERSION bump, and tri-party guard convergence
+Outcome: 0 Blocker / 0 Critical / 0 Major; 2 non-blocking Minors recorded (R6 literal verdict CHANGES_REQUIRED per zero-Minor prompt); User approved Option 1 on 2026-12-02 to proceed to writing-plans and absorb both Minors in Plan & TDD
+Rounds: 6 / 6 / 6 (R1 91396fb9: 5M+2m -> R2 39214da3: 3M+3m -> R3 188bd2ab: 3M+1m -> R4 8623d86d: 2M+1m -> R5 356e6ef4: 1M+2m -> R6 bf73b8d6: 0M+2m)
+Failed invocations: 0
+Fallback / escalation: none (retained codex_sol_high; monotonic convergence across all rounds with zero stagnation or unresolved material disputes)
+Budget extensions: Rounds 4, 5, and 6 authorized one-by-one for evidenced Major findings with concrete Spec revisions
+Unresolved blockers: none
+```
+
+**纳入 Plan & TDD 的 2 项非阻断 Minor**：
+1. **`V8` `resolvedMarkers == []` 不可回退子档**：在 `w1` 可见下额外构造仅含洞内 `.sell` 标记的用例，验证 `RenderStateBuilder.make` → `KLineView.draw(_:)` 不绘制洞内绿点，而同一切片把 `resolvedMarkers` 设为 `nil` 时绘出 `.sell` 绿点；
+2. **§6.2 #2/#3 `set -o pipefail`**：两条 `xcodebuild ... | tee ...` 门禁命令在同一 shell 内显式启用 `set -o pipefail` 并要求管道退出码为 `0` 后再验日志或同步 Catalyst 基线。
