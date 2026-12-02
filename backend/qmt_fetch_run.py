@@ -37,6 +37,14 @@ from qmt_manifest import (
     RunLedger,
 )
 
+__all__ = [
+    "run_fetch",
+    "RunReport",
+    "DEFAULT_MAX_BYTES",
+    "STAGING_OWNER_MARKER",
+    "STAGING_LOCK_NAME",
+]
+
 DEFAULT_MAX_BYTES = 3 * 1024 * 1024 * 1024  # 3 GiB (§2.1 / spec §4.4)
 STAGING_OWNER_MARKER = ".staging_owner.json"
 STAGING_LOCK_NAME = ".staging.lock"
@@ -1234,6 +1242,8 @@ def _report_for_escape(
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
+    batch_added: Sequence[str] = (),
+    batch_skipped: Sequence[str] = (),
     batch_failed: Sequence[dict] = (),
     inflight_recovered: dict | None = None,
     extra_notes: Sequence[str] = (),
@@ -1270,6 +1280,8 @@ def _report_for_escape(
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
             recheck_verdict=recheck_verdict,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
             batch_failed=batch_failed,
             inflight_recovered=inflight_recovered,
             primary_exc=exc,
@@ -1278,6 +1290,8 @@ def _report_for_escape(
     return _build_run_report(
         status=escape_kind,
         manifest=(last_committed_manifest if last_committed_manifest is not None else manifest),
+        batch_added=batch_added,
+        batch_skipped=batch_skipped,
         batch_failed=batch_failed,
         inflight_recovered=inflight_recovered,
         diagnostics=_collect_exception_diagnostics(exc),
@@ -1432,6 +1446,10 @@ def _assert_boundary_or_report(
     src_fd: int | None = None,
     *,
     manifest: dict | None = None,
+    batch_added: Sequence[str] = (),
+    batch_skipped: Sequence[str] = (),
+    batch_failed: Sequence[dict] = (),
+    inflight_recovered: dict | None = None,
 ) -> RunReport | None:
     """Re-verify boundary locks/fds and return a ``boundary_lost`` RunReport on failure."""
     try:
@@ -1447,6 +1465,10 @@ def _assert_boundary_or_report(
         return _build_run_report(
             status="boundary_lost",
             manifest=manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
             diagnostics=_collect_exception_diagnostics(exc),
         )
 
@@ -3001,12 +3023,13 @@ def _build_reconcile_batch_entry(
     }
 
 
-def _upsert_rollback_failure(
+def _upsert_failure_entry(
     failures: Sequence[dict],
     *,
     code: str,
     market: str,
     universe_idx: int,
+    reason: str,
 ) -> tuple[list[dict], dict]:
     updated: list[dict] = []
     target_entry: dict | None = None
@@ -3018,7 +3041,7 @@ def _upsert_rollback_failure(
                 "stock_code": code,
                 "market": market,
                 "universe_idx": universe_idx,
-                "reason": "fetch_interrupted_rollback",
+                "reason": reason,
                 "attempts": new_att,
             }
             updated.append(target_entry)
@@ -3029,11 +3052,27 @@ def _upsert_rollback_failure(
             "stock_code": code,
             "market": market,
             "universe_idx": universe_idx,
-            "reason": "fetch_interrupted_rollback",
+            "reason": reason,
             "attempts": 1,
         }
         updated.append(target_entry)
     return updated, target_entry
+
+
+def _upsert_rollback_failure(
+    failures: Sequence[dict],
+    *,
+    code: str,
+    market: str,
+    universe_idx: int,
+) -> tuple[list[dict], dict]:
+    return _upsert_failure_entry(
+        failures,
+        code=code,
+        market=market,
+        universe_idx=universe_idx,
+        reason="fetch_interrupted_rollback",
+    )
 
 
 def _precheck_recovery_paths(
@@ -3790,6 +3829,7 @@ def _recover_inflight(
     recheck_verdict: Literal["passed", "failed"] | None = None,
     resolved_quota: Mapping[str, int] | None = None,
     state: _StartupState | None = None,
+    batch_failed_out: list[dict] | None = None,
 ) -> tuple[dict, dict | None, set[tuple[str, int]], RunReport | None]:
     """Execute D-S4b-2 3x3 idempotent crash recovery and 3-tier recovery engine."""
     cur_manifest = copy.deepcopy(state.manifest if state is not None else manifest)
@@ -3852,10 +3892,1104 @@ def _recover_inflight(
 
     if rec_state is not None:
         excluded, rep = _replay_inflight_recovery(ctx, rec_state, marker, marker_digest)
+        if rep is None and batch_failed_out is not None:
+            batch_failed_out.extend(copy.deepcopy(ctx.batch_failed))
         return ctx.cur_manifest, ctx.inflight_recovered, excluded, rep
 
     assert marker is not None and marker_digest is not None
     excluded, rep = _first_time_inflight_recovery(
         ctx, marker, marker_digest, budget, eff_quota
     )
+    if rep is None and batch_failed_out is not None:
+        batch_failed_out.extend(copy.deepcopy(ctx.batch_failed))
     return ctx.cur_manifest, ctx.inflight_recovered, excluded, rep
+
+
+# ── Task 5: Source Index, Reconciliation, Scheduler, D6 Gate & run_fetch ──
+
+_PART_TMP_LEAF_RE = re.compile(r"^.+?\.part\.\d+\.[0-9a-f]{12}\.tmp\Z", re.ASCII)
+
+
+class _SourceAmbiguousError(ValueError):
+    """Internal marker when a stock has >1 source files in the same period."""
+
+
+def _reconcile_pool_and_failures(
+    stg_fd: int,
+    manifest: dict,
+    *,
+    ledger: RunLedger,
+    last_committed_manifest: dict,
+    norm_stg_abs: str,
+    lock_fd: int,
+    resolved_quota: Mapping[str, int],
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    batch_failed: Sequence[dict] = (),
+    inflight_recovered: dict | None = None,
+) -> tuple[dict, dict, RunReport | None]:
+    """Remove self-proved pooled stocks from ``failures`` and record ``batches`` (D-S4b-4 step 1)."""
+    failures = manifest.get("failures", [])
+    if not failures:
+        return manifest, last_committed_manifest, None
+
+    file_counts: dict[str, int] = {}
+    for rec in manifest.get("files", []):
+        if isinstance(rec, dict) and isinstance(rec.get("stock_code"), str):
+            sc = rec["stock_code"]
+            file_counts[sc] = file_counts.get(sc, 0) + 1
+
+    pooled_by_market: dict[str, set[str]] = {}
+    for mk in qmt_manifest.MARKETS:
+        pooled_by_market[mk] = {
+            item["code"]
+            for item in manifest.get("pool_order", {}).get(mk, [])
+            if isinstance(item, dict) and isinstance(item.get("code"), str)
+        }
+
+    reconciled_codes: list[str] = []
+    for f in failures:
+        if not isinstance(f, dict):
+            continue
+        code = f.get("stock_code")
+        market = f.get("market")
+        if (
+            isinstance(code, str)
+            and isinstance(market, str)
+            and market in pooled_by_market
+            and code in pooled_by_market[market]
+            and file_counts.get(code, 0) == 2
+        ):
+            reconciled_codes.append(code)
+
+    if not reconciled_codes:
+        return manifest, last_committed_manifest, None
+
+    reconciled_set = set(reconciled_codes)
+    payload = copy.deepcopy(manifest)
+    payload["failures"] = [
+        f
+        for f in payload.get("failures", [])
+        if not (isinstance(f, dict) and f.get("stock_code") in reconciled_set)
+    ]
+
+    already_in_batches = {
+        c
+        for b in payload.get("batches", [])
+        if isinstance(b, dict) and isinstance(b.get("added"), list)
+        for c in b["added"]
+        if isinstance(c, str)
+    }
+    codes_to_add = [c for c in reconciled_codes if c not in already_in_batches]
+    if codes_to_add:
+        batches = list(payload.get("batches", []))
+        batches.append(_build_reconcile_batch_entry(payload, codes_to_add, resolved_quota))
+        payload["batches"] = batches
+
+    committed = _commit_stock_checked(
+        stg_fd,
+        payload,
+        ledger=ledger,
+        last_committed_manifest=last_committed_manifest,
+        norm_stg_abs=norm_stg_abs,
+        lock_fd=lock_fd,
+        norm_src_abs=norm_src_abs,
+        src_fd=src_fd,
+        batch_failed=batch_failed,
+        inflight_recovered=inflight_recovered,
+    )
+    if isinstance(committed, RunReport):
+        return manifest, last_committed_manifest, committed
+    return committed, copy.deepcopy(committed), None
+
+
+def _build_source_index(
+    src_fd: int,
+    stg_fd: int,
+    manifest: dict,
+    *,
+    ledger: RunLedger,
+    last_committed_manifest: dict,
+    norm_stg_abs: str,
+    lock_fd: int,
+    norm_src_abs: str | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+    batch_failed: Sequence[dict] = (),
+    inflight_recovered: dict | None = None,
+) -> tuple[dict[tuple[str, str], list[str]], RunReport | None]:
+    """Scan fixed source period directories once preserving ``src_fd`` ownership (D-S4b-3)."""
+    index: dict[tuple[str, str], list[str]] = {}
+    for period_dir, expected_period in zip(PERIOD_DIRS, qmt_manifest.PERIODS):
+        try:
+            dir_fd = qmt_fsroot.open_under(
+                src_fd,
+                period_dir,
+                flags=os.O_RDONLY | os.O_DIRECTORY,
+                create_dirs=False,
+            )
+        except FileNotFoundError:
+            continue
+        except PathEscapeError as exc:
+            return {}, _report_for_escape(
+                exc,
+                escape_kind="source_path_escape",
+                fallback_rel=period_dir,
+                stg_fd=stg_fd,
+                ledger=ledger,
+                last_committed_manifest=last_committed_manifest,
+                manifest=manifest,
+                norm_stg_abs=norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict=recheck_verdict,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+        except OSError as exc:
+            return {}, _build_run_report(
+                status="os_error",
+                manifest=last_committed_manifest,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+
+        try:
+            pending: BaseException | None = None
+            try:
+                with os.scandir(dir_fd) as entries:
+                    for entry in entries:
+                        try:
+                            code, _name, period = qmt_normalize.parse_qmt_filename(
+                                entry.name
+                            )
+                        except qmt_normalize.QmtSchemaError:
+                            continue
+                        if period != expected_period:
+                            continue
+                        rel = f"{period_dir}/{entry.name}"
+                        qmt_fsroot.split_relative_components(rel)
+                        index.setdefault((code, period), []).append(rel)
+            except BaseException as exc:
+                pending = exc
+                raise
+            finally:
+                qmt_fetch._close_or_note(dir_fd, pending)
+        except OSError as exc:
+            return {}, _build_run_report(
+                status="os_error",
+                manifest=last_committed_manifest,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+
+    for paths in index.values():
+        paths.sort()
+    return index, None
+
+
+def _resolve_slot_paths(
+    slot: qmt_pool.Slot,
+    manifest: dict,
+    source_index: Mapping[tuple[str, str], Sequence[str]],
+) -> tuple[
+    Literal["paths", "missing", "ambiguous"],
+    tuple[str, str] | tuple[list[str], list[str]],
+]:
+    """Resolve ``(rel_1m, rel_daily)`` reusing manifest paths for tracked stocks (D-S4b-3)."""
+    by_period: dict[str, dict] = {}
+    for rec in manifest.get("files", []):
+        if isinstance(rec, dict) and rec.get("stock_code") == slot.code:
+            period = rec.get("period")
+            if isinstance(period, str):
+                by_period[period] = rec
+    rec_1m = by_period.get("1m")
+    rec_daily = by_period.get("daily")
+    if rec_1m is not None and rec_daily is not None:
+        return "paths", (rec_1m["relative_path"], rec_daily["relative_path"])
+
+    hits_1m = list(source_index.get((slot.code, "1m"), ()))
+    hits_daily = list(source_index.get((slot.code, "daily"), ()))
+    if len(hits_1m) > 1 or len(hits_daily) > 1:
+        return "ambiguous", (hits_1m, hits_daily)
+    if len(hits_1m) == 0 or len(hits_daily) == 0:
+        return "missing", (hits_1m, hits_daily)
+    return "paths", (hits_1m[0], hits_daily[0])
+
+
+def _schedule_worklist(
+    manifest: dict,
+    resolved_quota: Mapping[str, int],
+    *,
+    excluded_slots: set[tuple[str, int]] | frozenset[tuple[str, int]] = frozenset(),
+) -> tuple[list[qmt_pool.Slot], list[qmt_pool.Slot], list[qmt_pool.Slot], dict[str, set[int]]]:
+    """Split ``plan_batch`` into Stage 1 retries and Stage 2 slots with reduced-quota deferral."""
+    universe = manifest["source_snapshot"]["universe"]
+    cursor = manifest["cursor"]
+    failures = manifest.get("failures", [])
+    raw = qmt_pool.plan_batch(
+        universe, cursor, dict(resolved_quota), failures=failures
+    )
+    filtered = [
+        s for s in raw if (s.market, s.universe_idx) not in excluded_slots
+    ]
+
+    exhausted_idxs: dict[str, set[int]] = {mk: set() for mk in qmt_manifest.MARKETS}
+    for f in failures:
+        if (
+            isinstance(f, dict)
+            and isinstance(f.get("market"), str)
+            and f["market"] in exhausted_idxs
+            and _is_nonbool_int(f.get("universe_idx"))
+            and _is_nonbool_int(f.get("attempts"))
+            and f["attempts"] >= qmt_pool.RETRY_LIMIT
+        ):
+            exhausted_idxs[f["market"]].add(f["universe_idx"])
+
+    stage1 = [s for s in filtered if s.universe_idx < cursor[s.market]]
+    stage2_dispatchable: list[qmt_pool.Slot] = []
+    deferred: list[qmt_pool.Slot] = []
+
+    for mk in qmt_manifest.MARKETS:
+        stage2_mk = sorted(
+            (s for s in filtered if s.market == mk and s.universe_idx >= cursor[mk]),
+            key=lambda s: s.universe_idx,
+        )
+        sim_cur = cursor[mk]
+        for idx_pos, slot in enumerate(stage2_mk):
+            if slot.universe_idx > sim_cur and any(
+                j not in exhausted_idxs[mk] for j in range(sim_cur, slot.universe_idx)
+            ):
+                deferred.extend(stage2_mk[idx_pos:])
+                break
+            stage2_dispatchable.append(slot)
+            sim_cur = max(sim_cur, slot.universe_idx + 1)
+
+    return stage1, stage2_dispatchable, deferred, exhausted_idxs
+
+
+def _check_revisited_fatal_path(
+    src_fd: int,
+    stg_fd: int,
+    ledger: RunLedger,
+) -> bool:
+    """Evaluate O2-F7 default-False ``revisited_fatal_path`` truth table (D-S4b-4 step 4)."""
+    fatal = ledger.lifecycle.get("fetch_fatal_error")
+    if fatal is None:
+        return False
+
+    fatal_kind = fatal["kind"]
+    relpath = fatal["relative_path"]
+    root_fd = src_fd if fatal_kind == "source_path_escape" else stg_fd
+    comps = qmt_fsroot.split_relative_components(relpath)
+
+    cur_fd = root_fd
+    opened: list[int] = []
+    pending: BaseException | None = None
+    try:
+        for d in comps[:-1]:
+            try:
+                nxt = os.open(
+                    d,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=cur_fd,
+                )
+            except FileNotFoundError:
+                return False
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    pe = PathEscapeError(
+                        relative_path=relpath, component=d, errno=exc.errno
+                    )
+                    pe.escape_kind = fatal_kind
+                    raise pe from exc
+                raise
+            opened.append(nxt)
+            cur_fd = nxt
+
+        leaf = comps[-1]
+        if leaf in PERIOD_DIRS:
+            try:
+                leaf_fd = os.open(
+                    leaf,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=cur_fd,
+                )
+            except FileNotFoundError:
+                return False
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    pe = PathEscapeError(
+                        relative_path=relpath, component=leaf, errno=exc.errno
+                    )
+                    pe.escape_kind = fatal_kind
+                    raise pe from exc
+                raise
+            qmt_fetch._close_or_note(leaf_fd, None)
+            return True
+
+        try:
+            st = os.stat(leaf, dir_fd=cur_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            is_approved_transient = fatal_kind == "staging_path_escape" and (
+                relpath == qmt_fetch.INFLIGHT
+                or leaf.endswith(qmt_fetch.PART)
+                or _PART_TMP_LEAF_RE.match(leaf) is not None
+            )
+            return is_approved_transient
+
+        if stat.S_ISLNK(st.st_mode):
+            pe = PathEscapeError(
+                relative_path=relpath, component=leaf, errno=errno.ELOOP
+            )
+            pe.escape_kind = fatal_kind
+            raise pe
+        if stat.S_ISREG(st.st_mode):
+            return True
+        return False
+    except BaseException as exc:
+        pending = exc
+        raise
+    finally:
+        _close_fds_or_note(list(reversed(opened)), pending)
+
+
+def _handle_copy_stock_exception(
+    exc: BaseException,
+    *,
+    slot: qmt_pool.Slot,
+    src_fd: int,
+    stg_fd: int,
+    lock_fd: int,
+    args: _ValidatedRunArgs,
+    ledger: RunLedger,
+    manifest: dict,
+    last_committed_manifest: dict,
+    pre_call_digest: str,
+    recheck_verdict: Literal["passed", "failed"] | None,
+    batch_added: Sequence[str],
+    batch_skipped: Sequence[str],
+    batch_failed: Sequence[dict],
+    inflight_recovered: dict | None,
+) -> tuple[Literal["halt"], RunReport] | tuple[Literal["continue"], dict, dict, dict]:
+    """Route ``copy_stock`` exceptions in strict order: Step 0 -> 1 -> 2 (D6) -> 3."""
+    # Step 0: Boundary / lock loss priority gate
+    if isinstance(exc, (LockDisciplineError, BoundaryError)):
+        report_manifest = last_committed_manifest
+        extra_notes: list[str] = []
+        excs: list[BaseException] = [exc]
+        if ledger.digest != pre_call_digest:
+            reread_result, reread_exc = _single_reread_manifest(stg_fd)
+            if reread_exc is not None:
+                excs.append(reread_exc)
+                extra_notes.append(
+                    f"reread_error={type(reread_exc).__name__}: {reread_exc}"
+                )
+                extra_notes.append(
+                    "commit_durability=durable_at_ledger_digest; disk_state=unverified"
+                )
+            elif reread_result is None:
+                extra_notes.append("reread_manifest_missing=true")
+                extra_notes.append(
+                    "commit_durability=durable_at_ledger_digest; disk_state=unverified"
+                )
+            elif reread_result[1] == ledger.digest:
+                report_manifest = reread_result[0]
+                extra_notes.append(
+                    "commit_durability=durable_at_ledger_digest; disk_matches_ledger=true"
+                )
+            else:
+                extra_notes.append(
+                    "commit_durability=durable_at_ledger_digest; disk_state=diverged_from_ledger"
+                )
+        return "halt", _build_run_report(
+            status="boundary_lost",
+            manifest=report_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_diagnostics_many(excs),
+            extra_notes=extra_notes,
+        )
+
+    # Step 1: Unified escape scan with staging_path_escape severity priority
+    diag = _collect_exception_diagnostics(exc)
+    if diag.escapes:
+        selected_pe, selected_kind = next(
+            ((pe, k) for pe, k in diag.escapes if k == "staging_path_escape"),
+            diag.escapes[0],
+        )
+        target_manifest = last_committed_manifest
+        extra_notes_s1: list[str] = []
+        if ledger.digest != pre_call_digest:
+            reread_result, reread_exc = _single_reread_manifest(stg_fd)
+            if reread_result is not None and reread_result[1] == ledger.digest:
+                target_manifest = copy.deepcopy(reread_result[0])
+            elif reread_exc is not None:
+                extra_notes_s1.append(
+                    f"reread_error={type(reread_exc).__name__}: {reread_exc}"
+                )
+        comp = (
+            selected_pe.component
+            or selected_pe.relative_path.rsplit("/", 1)[-1]
+            or selected_pe.relative_path
+        )
+        return "halt", _finalize_run(
+            stg_fd,
+            target_manifest,
+            outcome=qmt_manifest.escape_stop(
+                kind=selected_kind,
+                relative_path=selected_pe.relative_path,
+                component=comp,
+                errno=_escape_errno_name(selected_pe.errno),
+            ),
+            ledger=ledger,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=recheck_verdict,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            primary_exc=exc,
+            current_escape=diag.current_escape,
+            extra_notes=extra_notes_s1,
+        )
+
+    # Step 2: D6 position gate (bypassed only on proven pre-write InflightMarkerTooLargeError)
+    is_prewrite_marker_too_large = ledger.digest == pre_call_digest and (
+        isinstance(exc, qmt_fetch.InflightMarkerTooLargeError)
+        or (
+            isinstance(exc, qmt_fetch.RollbackIncomplete)
+            and isinstance(exc.original, qmt_fetch.InflightMarkerTooLargeError)
+        )
+    )
+    if not is_prewrite_marker_too_large:
+        probe, probe_exc = qmt_fetch.probe_inflight_marker(stg_fd)
+        if probe != "absent" or ledger.digest != pre_call_digest:
+            reread_result, reread_exc = _single_reread_manifest(stg_fd)
+            d6_notes: list[str] = []
+            if probe_exc is not None:
+                _tag_manifest_escape(probe_exc, rel=qmt_fetch.INFLIGHT)
+                d6_notes.append(
+                    f"inflight_probe_error={type(probe_exc).__name__}: {probe_exc}"
+                )
+            if reread_exc is not None:
+                _tag_manifest_escape(reread_exc, rel=MANIFEST_NAME)
+                d6_notes.append(
+                    f"reread_error={type(reread_exc).__name__}: {reread_exc}"
+                )
+            elif reread_result is None:
+                d6_notes.append("reread_manifest_missing=true")
+
+            if ledger.digest == pre_call_digest:
+                marker_state = "pending" if probe == "present" else "probe_unavailable"
+                default_status = "post_marker_error"
+                if reread_result is not None and reread_exc is None:
+                    if reread_result[1] == pre_call_digest:
+                        d6_manifest = last_committed_manifest
+                        durability_note = (
+                            "manifest_changed=false; "
+                            f"manifest_durability=pre_commit_or_unchanged; marker_cleanup={marker_state}"
+                        )
+                    else:
+                        d6_manifest = reread_result[0]
+                        durability_note = (
+                            "manifest_changed=true; "
+                            f"manifest_durability=uncertain; marker_cleanup={marker_state}"
+                        )
+                else:
+                    d6_manifest = last_committed_manifest
+                    durability_note = (
+                        "disk_state=unverified; "
+                        f"manifest_durability=uncertain; marker_cleanup={marker_state}"
+                    )
+            else:
+                if probe == "present":
+                    marker_state = "failed_marker_retained"
+                    default_status = "post_marker_error"
+                elif probe == "probe_error":
+                    marker_state = "probe_unavailable"
+                    default_status = "post_marker_error"
+                else:
+                    marker_state = "unlinked_dir_sync_uncertain"
+                    default_status = "post_commit_cleanup_error"
+
+                if reread_result is not None and reread_exc is None:
+                    if reread_result[1] == ledger.digest:
+                        d6_manifest = reread_result[0]
+                        durability_note = (
+                            "commit_durability=durable_at_ledger_digest; "
+                            f"disk_matches_ledger=true; marker_cleanup={marker_state}"
+                        )
+                    else:
+                        d6_manifest = last_committed_manifest
+                        durability_note = (
+                            "commit_durability=durable_at_ledger_digest; "
+                            f"disk_state=diverged_from_ledger; marker_cleanup={marker_state}"
+                        )
+                else:
+                    d6_manifest = last_committed_manifest
+                    durability_note = (
+                        "commit_durability=durable_at_ledger_digest; "
+                        f"disk_state=unverified; marker_cleanup={marker_state}"
+                    )
+
+            d6_notes.append(durability_note)
+            merged_diag = _collect_diagnostics_many(
+                [e for e in (exc, probe_exc, reread_exc) if e is not None]
+            )
+            status = (
+                merged_diag.current_escape["kind"]
+                if merged_diag.current_escape is not None
+                else default_status
+            )
+            return "halt", _build_run_report(
+                status=status,
+                manifest=d6_manifest,
+                current_escape=merged_diag.current_escape,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=merged_diag,
+                extra_notes=d6_notes,
+            )
+
+    # Step 3: Confirmed pre-marker failure routing
+    if isinstance(exc, qmt_fetch.StockCopyFailed):
+        in_pool = any(
+            isinstance(item, dict) and item.get("code") == slot.code
+            for mk in qmt_manifest.MARKETS
+            for item in manifest.get("pool_order", {}).get(mk, [])
+        )
+        in_files = any(
+            isinstance(f, dict) and f.get("stock_code") == slot.code
+            for f in manifest.get("files", [])
+        )
+        if in_pool or in_files:
+            status_2a = (
+                "tracked_target_corrupted"
+                if exc.reason == "untracked_target_file"
+                else "tracked_target_repair_failed"
+            )
+            return "halt", _build_run_report(
+                status=status_2a,
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=diag,
+            )
+
+        fail_payload = copy.deepcopy(manifest)
+        new_failures, f_entry = _upsert_failure_entry(
+            fail_payload.get("failures", []),
+            code=slot.code,
+            market=slot.market,
+            universe_idx=slot.universe_idx,
+            reason=exc.reason,
+        )
+        fail_payload["failures"] = new_failures
+        fail_payload["cursor"][slot.market] = max(
+            fail_payload["cursor"][slot.market], slot.universe_idx + 1
+        )
+        committed_fail = _commit_stock_checked(
+            stg_fd,
+            fail_payload,
+            ledger=ledger,
+            last_committed_manifest=last_committed_manifest,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+        )
+        if isinstance(committed_fail, RunReport):
+            return "halt", committed_fail
+        return "continue", committed_fail, copy.deepcopy(committed_fail), f_entry
+
+    if isinstance(exc, qmt_fetch.SourceChangedMidRun):
+        return "halt", _build_run_report(
+            status="source_changed_mid_run",
+            manifest=last_committed_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=diag,
+        )
+
+    if isinstance(exc, qmt_fetch.MaxBytesExhausted):
+        if diag.rollback_errors:
+            return "halt", _build_run_report(
+                status="rollback_incomplete",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=diag,
+            )
+        return "halt", _finalize_run(
+            stg_fd,
+            last_committed_manifest,
+            outcome=qmt_manifest.max_bytes_stop(),
+            ledger=ledger,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=recheck_verdict,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            primary_exc=exc,
+        )
+
+    if isinstance(exc, qmt_fetch.RollbackIncomplete):
+        return "halt", _build_run_report(
+            status="rollback_incomplete",
+            manifest=last_committed_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=diag,
+        )
+
+    if isinstance(exc, (qmt_fetch.InflightMarkerTooLargeError, ValueError)):
+        return "halt", _build_run_report(
+            status="startup_rejected",
+            manifest=last_committed_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=diag,
+        )
+
+    if isinstance(exc, OSError):
+        return "halt", _build_run_report(
+            status="os_error",
+            manifest=last_committed_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=diag,
+        )
+
+    raise exc
+
+
+def run_fetch(
+    src_fd: int,
+    stg_fd: int,
+    *,
+    lock_fd: int,
+    stg_abs_path: str,
+    seed: str,
+    source_mount: Mapping[str, object],
+    quota: Mapping[str, int] | None = None,
+    max_bytes: int | None = DEFAULT_MAX_BYTES,
+    skip_existing_verify: bool = False,
+    src_abs_path: str | None = None,
+) -> RunReport:
+    """Execute full S4b fetch orchestration from boundary gate to finalization."""
+    args = _validate_run_args(
+        src_fd,
+        stg_fd,
+        lock_fd=lock_fd,
+        stg_abs_path=stg_abs_path,
+        seed=seed,
+        source_mount=source_mount,
+        quota=quota,
+        max_bytes=max_bytes,
+        skip_existing_verify=skip_existing_verify,
+        src_abs_path=src_abs_path,
+    )
+
+    last_committed_manifest: dict | None = None
+    batch_added: list[str] = []
+    batch_skipped: list[str] = []
+    batch_failed: list[dict] = []
+    inflight_recovered: dict | None = None
+
+    try:
+        startup_res = _run_startup(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=stg_abs_path,
+            seed=seed,
+            source_mount=source_mount,
+            quota=quota,
+            max_bytes=max_bytes,
+            skip_existing_verify=skip_existing_verify,
+            src_abs_path=src_abs_path,
+        )
+        if isinstance(startup_res, RunReport):
+            return startup_res
+        state = startup_res
+        manifest = state.manifest
+        last_committed_manifest = state.last_committed_manifest
+        ledger = state.ledger
+        budget = state.budget
+
+        recovered_manifest, inflight_recovered, excluded_slots, rec_report = (
+            _recover_inflight(
+                stg_fd,
+                manifest,
+                ledger=ledger,
+                budget=budget,
+                norm_stg_abs=args.norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                last_committed_manifest=last_committed_manifest,
+                recheck_verdict=state.recheck_verdict,
+                resolved_quota=args.quota,
+                state=state,
+                batch_failed_out=batch_failed,
+            )
+        )
+        if rec_report is not None:
+            return rec_report
+        manifest = recovered_manifest
+        last_committed_manifest = state.last_committed_manifest
+
+        manifest, last_committed_manifest, reconcile_report = (
+            _reconcile_pool_and_failures(
+                stg_fd,
+                manifest,
+                ledger=ledger,
+                last_committed_manifest=last_committed_manifest,
+                norm_stg_abs=args.norm_stg_abs,
+                lock_fd=lock_fd,
+                resolved_quota=args.quota,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+        )
+        if reconcile_report is not None:
+            return reconcile_report
+        state.manifest = manifest
+        state.last_committed_manifest = last_committed_manifest
+
+        source_index, index_report = _build_source_index(
+            src_fd,
+            stg_fd,
+            manifest,
+            ledger=ledger,
+            last_committed_manifest=last_committed_manifest,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            recheck_verdict=state.recheck_verdict,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+        )
+        if index_report is not None:
+            return index_report
+
+        stage1_slots, stage2_slots, _deferred_slots, exhausted_idxs = (
+            _schedule_worklist(manifest, args.quota, excluded_slots=excluded_slots)
+        )
+        executable_worklist = [*stage1_slots, *stage2_slots]
+
+        if executable_worklist and args.max_bytes is not None and budget.used > args.max_bytes:
+            return _finalize_run(
+                stg_fd,
+                last_committed_manifest,
+                outcome=qmt_manifest.max_bytes_stop(),
+                ledger=ledger,
+                norm_stg_abs=args.norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict=state.recheck_verdict,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+
+        def _checkpoint_cb(_stage: str) -> None:
+            _assert_boundary(
+                args.norm_stg_abs,
+                stg_fd,
+                lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                wrap_oserror=True,
+            )
+
+        deferred_markets: set[str] = set()
+        for slot in executable_worklist:
+            is_stage2 = slot.universe_idx >= manifest["cursor"][slot.market]
+            if is_stage2:
+                if slot.market in deferred_markets:
+                    continue
+                cur_mk = manifest["cursor"][slot.market]
+                if slot.universe_idx > cur_mk and any(
+                    j not in exhausted_idxs[slot.market]
+                    for j in range(cur_mk, slot.universe_idx)
+                ):
+                    deferred_markets.add(slot.market)
+                    continue
+
+            resolved_kind, resolved_val = _resolve_slot_paths(
+                slot, manifest, source_index
+            )
+            if resolved_kind == "ambiguous":
+                err_amb = _SourceAmbiguousError(
+                    f"源目录中 {slot.code!r} 同一周期存在多个文件：{resolved_val!r}"
+                )
+                return _build_run_report(
+                    status="source_ambiguous",
+                    manifest=last_committed_manifest,
+                    batch_added=batch_added,
+                    batch_skipped=batch_skipped,
+                    batch_failed=batch_failed,
+                    inflight_recovered=inflight_recovered,
+                    diagnostics=_collect_exception_diagnostics(err_amb),
+                )
+            if resolved_kind == "missing":
+                miss_payload = copy.deepcopy(manifest)
+                new_failures, f_entry = _upsert_failure_entry(
+                    miss_payload.get("failures", []),
+                    code=slot.code,
+                    market=slot.market,
+                    universe_idx=slot.universe_idx,
+                    reason="fetch_missing_file",
+                )
+                miss_payload["failures"] = new_failures
+                miss_payload["cursor"][slot.market] = max(
+                    miss_payload["cursor"][slot.market], slot.universe_idx + 1
+                )
+                committed_miss = _commit_stock_checked(
+                    stg_fd,
+                    miss_payload,
+                    ledger=ledger,
+                    last_committed_manifest=last_committed_manifest,
+                    norm_stg_abs=args.norm_stg_abs,
+                    lock_fd=lock_fd,
+                    norm_src_abs=args.norm_src_abs,
+                    src_fd=src_fd,
+                    batch_added=batch_added,
+                    batch_skipped=batch_skipped,
+                    batch_failed=batch_failed,
+                    inflight_recovered=inflight_recovered,
+                )
+                if isinstance(committed_miss, RunReport):
+                    return committed_miss
+                manifest = committed_miss
+                last_committed_manifest = copy.deepcopy(committed_miss)
+                state.manifest = manifest
+                state.last_committed_manifest = last_committed_manifest
+                batch_failed.append(copy.deepcopy(f_entry))
+                continue
+
+            rel_1m, rel_daily = resolved_val  # type: ignore[misc]
+            boundary_rep = _assert_boundary_or_report(
+                args.norm_stg_abs,
+                stg_fd,
+                lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+            if boundary_rep is not None:
+                return boundary_rep
+
+            pre_call_digest = ledger.digest
+            was_in_pool = any(
+                isinstance(item, dict) and item.get("code") == slot.code
+                for item in manifest["pool_order"][slot.market]
+            )
+            call_manifest = copy.deepcopy(manifest)
+            if "committed_bytes" not in call_manifest:
+                call_manifest["committed_bytes"] = _manifest_committed_bytes(
+                    last_committed_manifest
+                )
+
+            def _prepare_commit(
+                new_manifest: dict,
+                newly_pooled: bool,
+                *,
+                _code: str = slot.code,
+            ) -> dict:
+                out = copy.deepcopy(new_manifest)
+                if newly_pooled:
+                    batches = list(out.get("batches", []))
+                    batches.append(
+                        {
+                            "seed": args.seed,
+                            "quota": dict(args.quota),
+                            "added": [_code],
+                        }
+                    )
+                    out["batches"] = batches
+                failures_cur = out.get("failures")
+                if isinstance(failures_cur, list) and any(
+                    isinstance(f, dict) and f.get("stock_code") == _code
+                    for f in failures_cur
+                ):
+                    out["failures"] = [
+                        f
+                        for f in failures_cur
+                        if not (isinstance(f, dict) and f.get("stock_code") == _code)
+                    ]
+                return out
+
+            try:
+                copy_status, copy_manifest = qmt_fetch.copy_stock(
+                    src_fd,
+                    stg_fd,
+                    slot,
+                    rel_1m,
+                    rel_daily,
+                    call_manifest,
+                    ledger=ledger,
+                    budget=budget,
+                    checkpoint=_checkpoint_cb,
+                    prepare_commit=_prepare_commit,
+                )
+            except Exception as exc:
+                outcome_res = _handle_copy_stock_exception(
+                    exc,
+                    slot=slot,
+                    src_fd=src_fd,
+                    stg_fd=stg_fd,
+                    lock_fd=lock_fd,
+                    args=args,
+                    ledger=ledger,
+                    manifest=manifest,
+                    last_committed_manifest=last_committed_manifest,
+                    pre_call_digest=pre_call_digest,
+                    recheck_verdict=state.recheck_verdict,
+                    batch_added=batch_added,
+                    batch_skipped=batch_skipped,
+                    batch_failed=batch_failed,
+                    inflight_recovered=inflight_recovered,
+                )
+                if outcome_res[0] == "halt":
+                    return outcome_res[1]
+                _, manifest, last_committed_manifest, f_entry = outcome_res
+                state.manifest = manifest
+                state.last_committed_manifest = last_committed_manifest
+                batch_failed.append(copy.deepcopy(f_entry))
+                continue
+
+            if copy_status == "committed":
+                manifest = copy_manifest
+                last_committed_manifest = copy.deepcopy(copy_manifest)
+                state.manifest = manifest
+                state.last_committed_manifest = last_committed_manifest
+                now_in_pool = any(
+                    isinstance(item, dict) and item.get("code") == slot.code
+                    for item in manifest["pool_order"][slot.market]
+                )
+                if (not was_in_pool) and now_in_pool:
+                    batch_added.append(slot.code)
+            else:
+                manifest = copy.deepcopy(last_committed_manifest)
+                state.manifest = manifest
+                batch_skipped.append(slot.code)
+                if slot.universe_idx >= manifest["cursor"][slot.market]:
+                    skip_payload = copy.deepcopy(manifest)
+                    skip_payload["cursor"][slot.market] = max(
+                        skip_payload["cursor"][slot.market], slot.universe_idx + 1
+                    )
+                    committed_skip = _commit_stock_checked(
+                        stg_fd,
+                        skip_payload,
+                        ledger=ledger,
+                        last_committed_manifest=last_committed_manifest,
+                        norm_stg_abs=args.norm_stg_abs,
+                        lock_fd=lock_fd,
+                        norm_src_abs=args.norm_src_abs,
+                        src_fd=src_fd,
+                        batch_added=batch_added,
+                        batch_skipped=batch_skipped,
+                        batch_failed=batch_failed,
+                        inflight_recovered=inflight_recovered,
+                    )
+                    if isinstance(committed_skip, RunReport):
+                        return committed_skip
+                    manifest = committed_skip
+                    last_committed_manifest = copy.deepcopy(committed_skip)
+                    state.manifest = manifest
+                    state.last_committed_manifest = last_committed_manifest
+
+        # Step 4: Clean finish + revisited_fatal_path check + _finalize_run
+        try:
+            revisited = _check_revisited_fatal_path(src_fd, stg_fd, ledger)
+        except PathEscapeError as exc:
+            fatal = ledger.lifecycle.get("fetch_fatal_error") or {}
+            return _report_for_escape(
+                exc,
+                escape_kind=getattr(exc, "escape_kind", None)
+                or fatal.get("kind", "staging_path_escape"),
+                fallback_rel=fatal.get("relative_path", exc.relative_path),
+                stg_fd=stg_fd,
+                ledger=ledger,
+                last_committed_manifest=last_committed_manifest,
+                manifest=manifest,
+                norm_stg_abs=args.norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict=state.recheck_verdict,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+
+        staging_recheck_arg = "passed" if ledger.owes_staging_recheck else None
+        return _finalize_run(
+            stg_fd,
+            last_committed_manifest,
+            outcome=qmt_manifest.clean_finish(
+                revisited_fatal_path=revisited,
+                staging_recheck=staging_recheck_arg,
+            ),
+            ledger=ledger,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=state.recheck_verdict,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=last_committed_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )

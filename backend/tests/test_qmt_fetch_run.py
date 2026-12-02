@@ -5784,3 +5784,1566 @@ def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_ca
         assert not (stg_path / qmt_fetch.INFLIGHT).exists()
     finally:
         os.close(lock_fd)
+
+
+# ── Task 5: Source Index, Reconciliation, Scheduler, D6 Gate & run_fetch Assembly ──
+
+
+def _make_export_log_for_codes(codes) -> bytes:
+    lines = ["stock,period,status,rows,first_time,last_time"]
+    for code in codes:
+        lines.append(f"{code},1m,ok,100,20230103093100,20240628150000")
+        lines.append(f"{code},1d,ok,100,20200102,20240628")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _write_resume_state(
+    stg_fd: int,
+    stg_path,
+    *,
+    manifest: dict,
+    export_log_bytes: bytes,
+) -> None:
+    mf_path = stg_path / MANIFEST_NAME
+    if mf_path.is_symlink() or mf_path.exists():
+        mf_path.unlink()
+    atomic_write_json(stg_fd, MANIFEST_NAME, manifest, full_sync=False)
+    (stg_path / "export_log.csv").write_bytes(export_log_bytes)
+
+
+def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    assert set(qmt_fetch_run.__all__) == {
+        "run_fetch",
+        "RunReport",
+        "DEFAULT_MAX_BYTES",
+        "STAGING_OWNER_MARKER",
+        "STAGING_LOCK_NAME",
+    }
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task5-source"
+
+    # Pure parameter error raises before touching disk
+    with pytest.raises(ValueError):
+        qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=0,
+            stg_abs_path=norm_stg,
+            seed="",
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+        )
+    assert list(stg_path.iterdir()) == []
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code0, code1 = "600000.SH", "600001.SH"
+        log_bytes = _make_export_log_for_codes([code0, code1])
+        log_sha = hashlib.sha256(log_bytes).hexdigest()
+        _put_source_file(src_path, "export_log.csv", log_bytes)
+
+        old_1m = "1分钟K线_前复权/600000.SH_旧名_1分钟K线_前复权.csv"
+        old_d = "日K线_前复权/600000.SH_旧名_日K线_前复权.csv"
+        new_1m = "1分钟K线_前复权/600000.SH_新名_1分钟K线_前复权.csv"
+        new_d = "日K线_前复权/600000.SH_新名_日K线_前复权.csv"
+        d0_1m = b"old-1m-data"
+        d0_d = b"old-daily-data"
+
+        c1_1m = "1分钟K线_前复权/600001.SH_乙_1分钟K线_前复权.csv"
+        c1_d = "日K线_前复权/600001.SH_乙_日K线_前复权.csv"
+        d1_1m = b"c1-1m-data"
+        d1_d = b"c1-daily-data"
+
+        recs0, pool0 = _make_tracked_manifest_entry(
+            code0, "SH", 0, old_1m, d0_1m, old_d, d0_d
+        )
+        base_manifest = {
+            "manifest_version": 1,
+            "seed": seed,
+            "source_snapshot": {
+                "export_log_sha256": log_sha,
+                "universe": {"SH": [code0, code1], "SZ": [], "BJ": []},
+            },
+            "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+            "pool_order": {"SH": [pool0], "SZ": [], "BJ": []},
+            "cursor": {"SH": 0, "SZ": 0, "BJ": 0},
+            "files": recs0,
+            "staged_export_log": {
+                "relative_path": "export_log.csv",
+                "bytes": len(log_bytes),
+                "sha256": log_sha,
+            },
+            "source_verification": "partial",
+            "source_verification_evidence": {"level": "partial", "passes": []},
+            "committed_bytes": len(log_bytes) + len(d0_1m) + len(d0_d),
+            "failures": [],
+            "batches": [],
+            "inflight_rollbacks": {},
+        }
+
+        # 1a. Renamed source: tracked intact stock reuses manifest relative_path -> TARGET_SKIP
+        _put_source_file(stg_path, old_1m, d0_1m)
+        _put_source_file(stg_path, old_d, d0_d)
+        _put_source_file(src_path, new_1m, b"renamed-src-1m")
+        _put_source_file(src_path, new_d, b"renamed-src-d")
+        _put_source_file(src_path, c1_1m, d1_1m)
+        _put_source_file(src_path, c1_d, d1_d)
+        _write_resume_state(stg_fd, stg_path, manifest=base_manifest, export_log_bytes=log_bytes)
+
+        rep_skip = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_skip.exit_code == 0
+        assert rep_skip.status == "completed"
+        assert rep_skip.batch_skipped == (code0,)
+        assert rep_skip.batch_added == (code1,)
+        assert [r["relative_path"] for r in rep_skip.manifest["files"] if r["stock_code"] == code0] == [
+            old_1m,
+            old_d,
+        ]
+
+        # 1b. Renamed source + damaged local file on tracked stock -> tracked_target_repair_failed
+        (stg_path / old_1m).write_bytes(b"corrupted-local")
+        _write_resume_state(stg_fd, stg_path, manifest=base_manifest, export_log_bytes=log_bytes)
+        rep_repair_fail = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_repair_fail.exit_code == 1
+        assert rep_repair_fail.status == "tracked_target_repair_failed"
+        assert rep_repair_fail.manifest["failures"] == []
+
+        # 2. >1 files for same stock & period -> source_ambiguous, 0 manifest edits
+        m_untracked = copy.deepcopy(base_manifest)
+        m_untracked["files"] = []
+        m_untracked["pool_order"] = {"SH": [], "SZ": [], "BJ": []}
+        m_untracked["cursor"]["SH"] = 0
+        m_untracked["committed_bytes"] = len(log_bytes)
+        (stg_path / old_1m).unlink()
+        (stg_path / old_d).unlink()
+        _put_source_file(src_path, old_1m, d0_1m)
+        _put_source_file(src_path, old_d, d0_d)
+        _write_resume_state(stg_fd, stg_path, manifest=m_untracked, export_log_bytes=log_bytes)
+        disk_before, dig_before = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+
+        rep_ambig = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_ambig.exit_code == 1
+        assert rep_ambig.status == "source_ambiguous"
+        disk_after, dig_after = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert dig_after == dig_before
+        assert disk_after == disk_before
+
+        # 3. ==0 files on unpooled stock -> failures(reason="fetch_missing_file"), advances cursor, continues
+        (src_path / old_1m).unlink()
+        (src_path / new_1m).unlink()
+        (src_path / old_d).unlink()
+        (stg_path / c1_1m).unlink()
+        (stg_path / c1_d).unlink()
+        _write_resume_state(stg_fd, stg_path, manifest=m_untracked, export_log_bytes=log_bytes)
+        rep_miss = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_miss.exit_code == 0
+        assert rep_miss.status == "completed"
+        assert rep_miss.batch_added == (code1,)
+        assert rep_miss.batch_failed == (
+            {
+                "stock_code": code0,
+                "market": "SH",
+                "universe_idx": 0,
+                "reason": "fetch_missing_file",
+                "attempts": 1,
+            },
+        )
+        assert rep_miss.manifest["cursor"]["SH"] == 2
+        assert rep_miss.manifest["failures"] == list(rep_miss.batch_failed)
+
+        # 4. Source index open_under / os.scandir EIO -> os_error & src_fd stays valid (Review Focus #3)
+        _write_resume_state(stg_fd, stg_path, manifest=m_untracked, export_log_bytes=log_bytes)
+        real_scandir = os.scandir
+
+        def fail_scandir_eio(arg):
+            if isinstance(arg, int) and arg != stg_fd:
+                raise OSError(errno.EIO, "injected source scandir EIO")
+            return real_scandir(arg)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "scandir", fail_scandir_eio)
+            rep_scandir_eio = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 10, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_scandir_eio.status == "os_error"
+        assert rep_scandir_eio.exit_code == 1
+        assert rep_scandir_eio.manifest == m_untracked
+        st_src_after = os.fstat(src_fd)
+        assert stat.S_ISDIR(st_src_after.st_mode)
+
+        real_open_under = qmt_fsroot.open_under
+
+        def fail_open_under_eio(root_fd_, rel_, **kw):
+            if root_fd_ == src_fd and rel_ == "1分钟K线_前复权":
+                raise OSError(errno.EIO, "injected source open_under EIO")
+            return real_open_under(root_fd_, rel_, **kw)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "open_under", fail_open_under_eio)
+            rep_open_eio = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 10, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_open_eio.status == "os_error"
+        assert rep_open_eio.exit_code == 1
+        assert stat.S_ISDIR(os.fstat(src_fd).st_mode)
+
+        # 5. Source index PathEscapeError after P2-F3 recheck pass on legacy manifest (Review Focus #1)
+        m_leg_recheck = copy.deepcopy(m_untracked)
+        del m_leg_recheck["committed_bytes"]
+        m_leg_recheck["stopped_reason"] = "staging_path_escape"
+        m_leg_recheck["fetch_fatal_error"] = {
+            "kind": "staging_path_escape",
+            "relative_path": "1分钟K线_前复权/fixed.csv",
+            "component": "fixed.csv",
+            "errno": "ELOOP",
+        }
+        _write_resume_state(stg_fd, stg_path, manifest=m_leg_recheck, export_log_bytes=log_bytes)
+
+        outside_dir = src_path.parent / "outside_src_period"
+        outside_dir.mkdir()
+        import shutil
+        shutil.rmtree(src_path / "1分钟K线_前复权")
+        (src_path / "1分钟K线_前复权").symlink_to(outside_dir)
+
+        rep_src_esc = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_src_esc.exit_code == 1
+        assert rep_src_esc.status == "source_path_escape"
+        assert rep_src_esc.current_escape is not None
+        assert rep_src_esc.current_escape["kind"] == "source_path_escape"
+        assert rep_src_esc.current_escape["relative_path"] == "1分钟K线_前复权"
+        assert rep_src_esc.current_escape["component"] == "1分钟K线_前复权"
+        assert rep_src_esc.current_escape["errno"] in ("ELOOP", "ENOTDIR")
+        assert rep_src_esc.manifest["committed_bytes"] == len(log_bytes)
+        # resolve_final_lifecycle retains stricter disk staging_path_escape while current_escape reports source_path_escape
+        assert rep_src_esc.manifest["fetch_fatal_error"] == m_leg_recheck["fetch_fatal_error"]
+    finally:
+        os.close(lock_fd)
+
+
+def test_reconciliation_quota_fallback_atomic_batches_and_reduced_quota_deferral(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_pool
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task5-reconcile"
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        # 1. Newly pooled stock persists in `batches` via prepare_commit even when next stock fails
+        sh_codes = [f"60000{i}.SH" for i in range(8)]
+        log_bytes = _make_export_log_for_codes(sh_codes[:2])
+        _put_source_file(src_path, "export_log.csv", log_bytes)
+        for idx, code in enumerate(sh_codes[:2]):
+            _put_source_file(
+                src_path,
+                f"1分钟K线_前复权/{code}_N{idx}_1分钟K线_前复权.csv",
+                f"1m-{idx}".encode(),
+            )
+            _put_source_file(
+                src_path,
+                f"日K线_前复权/{code}_N{idx}_日K线_前复权.csv",
+                f"daily-{idx}".encode(),
+            )
+
+        frozen = qmt_pool.freeze_universe(sh_codes[:2], seed=seed)["SH"]
+        first_code, second_code = frozen[0], frozen[1]
+
+        real_copy_stock = qmt_fetch.copy_stock
+
+        def abort_on_second(src_fd_, stg_fd_, slot_, *args, **kwargs):
+            if slot_.code == second_code:
+                raise qmt_fetch.SourceChangedMidRun("source mutated before second stock")
+            return real_copy_stock(src_fd_, stg_fd_, slot_, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "copy_stock", abort_on_second)
+            rep_mid = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 10, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_mid.status == "source_changed_mid_run"
+        assert rep_mid.exit_code == 1
+        assert rep_mid.batch_added == (first_code,)
+        assert rep_mid.manifest["batches"] == [
+            {"seed": seed, "quota": {"SH": 10, "SZ": 0, "BJ": 0}, "added": [first_code]}
+        ]
+        disk_mid, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert disk_mid["batches"] == rep_mid.manifest["batches"]
+
+        # 2. Startup reconciliation clears legacy pooled + failures into batches with quota: None fallback
+        log_8 = _make_export_log_for_codes(sh_codes)
+        sha_8 = hashlib.sha256(log_8).hexdigest()
+        _put_source_file(src_path, "export_log.csv", log_8)
+        file_payloads: dict[str, tuple[str, bytes, str, bytes]] = {}
+        for i, code in enumerate(sh_codes):
+            r1m = f"1分钟K线_前复权/{code}_S{i}_1分钟K线_前复权.csv"
+            rd = f"日K线_前复权/{code}_S{i}_日K线_前复权.csv"
+            b1m = f"data-1m-{i:02d}".encode()
+            bd = f"data-d-{i:02d}".encode()
+            file_payloads[code] = (r1m, b1m, rd, bd)
+            _put_source_file(src_path, r1m, b1m)
+            _put_source_file(src_path, rd, bd)
+
+        recs0, pool0 = _make_tracked_manifest_entry(
+            sh_codes[0], "SH", 0, *file_payloads[sh_codes[0]]
+        )
+        m_reconcile = {
+            "manifest_version": 1,
+            "seed": seed,
+            "source_snapshot": {
+                "export_log_sha256": sha_8,
+                "universe": {"SH": sh_codes, "SZ": [], "BJ": []},
+                "gmt_token": "@GMT-2026.12.01-12.00.00",
+            },
+            "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+            "pool_order": {"SH": [pool0], "SZ": [], "BJ": []},
+            "cursor": {"SH": 1, "SZ": 0, "BJ": 0},
+            "files": recs0,
+            "staged_export_log": {
+                "relative_path": "export_log.csv",
+                "bytes": len(log_8),
+                "sha256": sha_8,
+            },
+            "source_verification": "full",
+            "source_verification_evidence": {},
+            "operator_attestation": {
+                "no_export_window": True,
+                "recorded_at": "2026-12-01T12:00:00Z",
+            },
+            "quota": None,
+            "failures": [
+                {
+                    "stock_code": sh_codes[0],
+                    "market": "SH",
+                    "universe_idx": 0,
+                    "reason": "fetch_missing_file",
+                    "attempts": 2,
+                }
+            ],
+            "batches": [],
+            "inflight_rollbacks": {},
+        }
+        import qmt_manifest
+        agg_sha_rec = qmt_manifest.aggregate_sha256(
+            qmt_manifest.manifest_members(m_reconcile)
+        )
+        m_reconcile["source_verification_evidence"] = {
+            "level": "full",
+            "passes": [
+                {
+                    "pass": 1,
+                    "files_verified": len(recs0) + 1,
+                    "aggregate_sha256": agg_sha_rec,
+                    "completed_at": "2026-12-01T12:00:05Z",
+                },
+                {
+                    "pass": 2,
+                    "files_verified": len(recs0) + 1,
+                    "aggregate_sha256": agg_sha_rec,
+                    "completed_at": "2026-12-01T12:00:10Z",
+                },
+            ],
+            "passes_agree": True,
+            "mount_check": {"verified_against_mount": True},
+        }
+        # Populate intact staged files for 0 and verify zero-worklist partial projection & reconciliation
+        _put_source_file(stg_path, file_payloads[sh_codes[0]][0], file_payloads[sh_codes[0]][1])
+        _put_source_file(stg_path, file_payloads[sh_codes[0]][2], file_payloads[sh_codes[0]][3])
+        _write_resume_state(stg_fd, stg_path, manifest=m_reconcile, export_log_bytes=log_8)
+
+        # Zero-worklist run on full manifest with quota={"SH": 1} -> reconciles 0 into batches
+        # with quota_source="current_run" and forces partial projection
+        rep_reconcile = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_reconcile.exit_code == 0
+        assert rep_reconcile.status == "completed"
+        assert rep_reconcile.manifest["failures"] == []
+        assert rep_reconcile.manifest["batches"] == [
+            {
+                "seed": seed,
+                "quota": {"SH": 1, "SZ": 0, "BJ": 0},
+                "quota_source": "current_run",
+                "added": [sh_codes[0]],
+                "reconciled": True,
+            }
+        ]
+        assert rep_reconcile.manifest["source_verification"] == "partial"
+        assert rep_reconcile.manifest["source_verification_evidence"] == {
+            "level": "partial",
+            "passes": [],
+        }
+
+        # 3. Legacy repair + "skipped" preserves higher committed_bytes AND repair doesn't duplicate batch_added/batches
+        m_repair_skip = copy.deepcopy(rep_reconcile.manifest)
+        del m_repair_skip["committed_bytes"]
+        recs1, pool1 = _make_tracked_manifest_entry(
+            sh_codes[1], "SH", 1, *file_payloads[sh_codes[1]]
+        )
+        m_repair_skip["files"] = recs0 + recs1
+        m_repair_skip["pool_order"]["SH"] = [pool0, pool1]
+        m_repair_skip["cursor"]["SH"] = 0
+        m_repair_skip["batches"].append(
+            {"seed": seed, "quota": {"SH": 2, "SZ": 0, "BJ": 0}, "added": [sh_codes[1]]}
+        )
+        _put_source_file(stg_path, file_payloads[sh_codes[0]][0], b"corrupted")
+        _put_source_file(stg_path, file_payloads[sh_codes[1]][0], file_payloads[sh_codes[1]][1])
+        _put_source_file(stg_path, file_payloads[sh_codes[1]][2], file_payloads[sh_codes[1]][3])
+        _write_resume_state(stg_fd, stg_path, manifest=m_repair_skip, export_log_bytes=log_8)
+
+        rep_rs = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 2, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_rs.exit_code == 0
+        assert rep_rs.status == "completed"
+        assert rep_rs.batch_added == ()
+        assert rep_rs.batch_skipped == (sh_codes[1],)
+        assert rep_rs.manifest["batches"] == m_repair_skip["batches"]
+        sum_bytes = (
+            len(log_8)
+            + sum(len(file_payloads[c][1]) + len(file_payloads[c][3]) for c in sh_codes[:2])
+        )
+        # Repaired stock 0 wrote 1m bytes again on top of initial sum_bytes
+        assert rep_rs.manifest["committed_bytes"] == sum_bytes + len(file_payloads[sh_codes[0]][1])
+
+        # 4. Reduced quota["SH"]=2 after Tier 3 cursor=2 defers retry slot 7 without skipping 2..6;
+        #    next run quota["SH"]=8 completes 2..7
+        all_recs = []
+        all_pool = []
+        for i in range(7):
+            ri, pi = _make_tracked_manifest_entry(
+                sh_codes[i], "SH", i, *file_payloads[sh_codes[i]]
+            )
+            all_recs.extend(ri)
+            all_pool.append(pi)
+            _put_source_file(stg_path, file_payloads[sh_codes[i]][0], file_payloads[sh_codes[i]][1])
+            _put_source_file(stg_path, file_payloads[sh_codes[i]][2], file_payloads[sh_codes[i]][3])
+        # Damage stock 2 target so .inflight.json triggers Tier 3 and rolls cursor["SH"] -> 2
+        _put_source_file(stg_path, file_payloads[sh_codes[2]][0], b"corrupted-2")
+        _write_valid_marker_json(
+            stg_fd,
+            sh_codes[2],
+            2,
+            file_payloads[sh_codes[2]][0],
+            file_payloads[sh_codes[2]][2],
+        )
+
+        total_0_6 = len(log_8) + sum(r["bytes"] for r in all_recs)
+        m_defer = {
+            "manifest_version": 1,
+            "seed": seed,
+            "source_snapshot": {
+                "export_log_sha256": sha_8,
+                "universe": {"SH": sh_codes, "SZ": [], "BJ": []},
+            },
+            "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+            "pool_order": {"SH": all_pool, "SZ": [], "BJ": []},
+            "cursor": {"SH": 8, "SZ": 0, "BJ": 0},
+            "files": all_recs,
+            "staged_export_log": {
+                "relative_path": "export_log.csv",
+                "bytes": len(log_8),
+                "sha256": sha_8,
+            },
+            "source_verification": "partial",
+            "source_verification_evidence": {"level": "partial", "passes": []},
+            "committed_bytes": total_0_6,
+            "quota": {"SH": 8, "SZ": 0, "BJ": 0},
+            "failures": [
+                {
+                    "stock_code": sh_codes[7],
+                    "market": "SH",
+                    "universe_idx": 7,
+                    "reason": "fetch_missing_file",
+                    "attempts": 1,
+                }
+            ],
+            "batches": [
+                {"seed": seed, "quota": {"SH": 8, "SZ": 0, "BJ": 0}, "added": sh_codes[:7]}
+            ],
+            "inflight_rollbacks": {},
+        }
+        _write_resume_state(stg_fd, stg_path, manifest=m_defer, export_log_bytes=log_8)
+
+        rep_def = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 2, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_def.exit_code == 0
+        assert rep_def.status == "completed"
+        assert rep_def.inflight_recovered is not None
+        assert rep_def.inflight_recovered["tier"] == 3
+        assert rep_def.manifest["cursor"]["SH"] == 2
+        assert rep_def.manifest["failures"] == m_defer["failures"]
+        assert rep_def.batch_added == ()
+        assert rep_def.batch_failed == ()
+
+        # Next run with quota["SH"]=8 completes 2..6 (repairing 2, skipping 3..6) and completes retry slot 7
+        rep_done = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 8, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_done.exit_code == 0
+        assert rep_done.status == "completed"
+        assert rep_done.manifest["cursor"]["SH"] == 8
+        assert rep_done.manifest["failures"] == []
+        assert rep_done.batch_added == (sh_codes[2], sh_codes[7])
+        assert set(rep_done.batch_skipped) == set(sh_codes[3:7])
+
+        # 5. Empty filtered worklist on repaired staging_path_escape manifest traverses Step 4
+        #    revisited_fatal_path + staging_recheck="passed" -> completed (exit_code == 0)
+        m_repaired_esc = copy.deepcopy(rep_done.manifest)
+        m_repaired_esc["stopped_reason"] = "staging_path_escape"
+        m_repaired_esc["fetch_fatal_error"] = {
+            "kind": "staging_path_escape",
+            "relative_path": file_payloads[sh_codes[0]][0],
+            "component": os.path.basename(file_payloads[sh_codes[0]][0]),
+            "errno": "ELOOP",
+        }
+        _write_resume_state(stg_fd, stg_path, manifest=m_repaired_esc, export_log_bytes=log_8)
+        rep_cleared = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 8, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_cleared.exit_code == 0
+        assert rep_cleared.status == "completed"
+        assert rep_cleared.fetch_fatal_error is None
+        assert "fetch_fatal_error" not in rep_cleared.manifest
+
+        # 6. Recovery-committed 3rd rollback preserves fetch_interrupted_rollback in RunReport.batch_failed
+        #    and excludes that slot from immediate retry in the same run
+        m_rb3 = copy.deepcopy(rep_cleared.manifest)
+        m_rb3["inflight_rollbacks"] = {"SH:1": 2}
+        _put_source_file(stg_path, file_payloads[sh_codes[1]][0], b"corrupted-1-for-rb3")
+        _write_valid_marker_json(
+            stg_fd,
+            sh_codes[1],
+            1,
+            file_payloads[sh_codes[1]][0],
+            file_payloads[sh_codes[1]][2],
+        )
+        _write_resume_state(stg_fd, stg_path, manifest=m_rb3, export_log_bytes=log_8)
+        rep_rb3 = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 8, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_rb3.exit_code == 0
+        assert rep_rb3.status == "completed"
+        assert rep_rb3.inflight_recovered["action"] == "rolled_back_and_failed"
+        assert rep_rb3.batch_failed == (
+            {
+                "stock_code": sh_codes[1],
+                "market": "SH",
+                "universe_idx": 1,
+                "reason": "fetch_interrupted_rollback",
+                "attempts": 1,
+            },
+        )
+        assert sh_codes[1] not in rep_rb3.batch_added
+        assert rep_rb3.manifest["failures"] == list(rep_rb3.batch_failed)
+    finally:
+        os.close(lock_fd)
+
+
+def test_checkpoints_d6_position_gate_mixed_escape_and_pre_marker_os_error(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task5-d6"
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code0 = "600000.SH"
+        rel_1m = f"1分钟K线_前复权/{code0}_浦发_1分钟K线_前复权.csv"
+        rel_daily = f"日K线_前复权/{code0}_浦发_日K线_前复权.csv"
+        data_1m = b"d6-1m-data" * 5
+        data_daily = b"d6-daily-data" * 5
+        log_bytes = _make_export_log_for_codes([code0])
+        log_sha = hashlib.sha256(log_bytes).hexdigest()
+        _put_source_file(src_path, "export_log.csv", log_bytes)
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_daily, data_daily)
+
+        base_m = {
+            "manifest_version": 1,
+            "seed": seed,
+            "source_snapshot": {
+                "export_log_sha256": log_sha,
+                "universe": {"SH": [code0], "SZ": [], "BJ": []},
+            },
+            "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+            "pool_order": {"SH": [], "SZ": [], "BJ": []},
+            "cursor": {"SH": 0, "SZ": 0, "BJ": 0},
+            "files": [],
+            "staged_export_log": {
+                "relative_path": "export_log.csv",
+                "bytes": len(log_bytes),
+                "sha256": log_sha,
+            },
+            "source_verification": "partial",
+            "source_verification_evidence": {"level": "partial", "passes": []},
+            "committed_bytes": len(log_bytes),
+            "failures": [],
+            "batches": [],
+            "inflight_rollbacks": {},
+        }
+
+        def _reset_stg(m: dict):
+            for p in (
+                stg_path / qmt_fetch.INFLIGHT,
+                stg_path / rel_1m,
+                stg_path / rel_daily,
+                stg_path / (rel_1m + qmt_fetch.PART),
+                stg_path / (rel_daily + qmt_fetch.PART),
+            ):
+                if p.is_symlink() or p.exists():
+                    p.unlink()
+            _write_resume_state(stg_fd, stg_path, manifest=m, export_log_bytes=log_bytes)
+
+        # 1. before_marker boundary loss -> boundary_lost, 0 .part unlinks
+        _reset_stg(base_m)
+        real_assert_lock = qmt_fsroot.assert_lock_still_held
+        real_unlink = os.unlink
+        part_unlinks: list[str] = []
+
+        def spy_unlink(p, *a, **kw):
+            if isinstance(p, str) and p.endswith(qmt_fetch.PART):
+                part_unlinks.append(p)
+            return real_unlink(p, *a, **kw)
+
+        lock_calls = 0
+
+        def fail_lock_before_marker(stg_fd_, name_, lock_fd_):
+            nonlocal lock_calls
+            lock_calls += 1
+            if (stg_path / (rel_daily + qmt_fetch.PART)).exists():
+                raise qmt_fsroot.LockDisciplineError("lock lost before_marker")
+            return real_assert_lock(stg_fd_, name_, lock_fd_)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "assert_lock_still_held", fail_lock_before_marker)
+            mc.setattr(os, "unlink", spy_unlink)
+            rep_bm = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_bm.status == "boundary_lost"
+        assert rep_bm.exit_code == 1
+        assert part_unlinks == []
+        assert (stg_path / (rel_1m + qmt_fetch.PART)).is_file()
+        assert (stg_path / (rel_daily + qmt_fetch.PART)).is_file()
+
+        # 2. before_remove_marker OSError wrapped in BoundaryError -> boundary_lost
+        #    covering matching ledger.digest, diverged_from_ledger, and unverified
+        for variant in ("match", "diverged", "unverified"):
+            _reset_stg(base_m)
+            swapped_m = copy.deepcopy(base_m)
+            swapped_m["cursor"]["SH"] = 1
+
+            def fail_before_rm_marker(stg_fd_, name_, lock_fd_):
+                # Trigger only after commit_stock replaced manifest (files non-empty)
+                cur_m, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd_)
+                if cur_m["files"]:
+                    if variant == "diverged":
+                        atomic_write_json(stg_fd_, MANIFEST_NAME, swapped_m, full_sync=False)
+                    elif variant == "unverified":
+                        (stg_path / MANIFEST_NAME).unlink()
+                    raise OSError(errno.EIO, f"lock check EIO before_remove_marker ({variant})")
+                return real_assert_lock(stg_fd_, name_, lock_fd_)
+
+            with monkeypatch.context() as mc:
+                mc.setattr(qmt_fsroot, "assert_lock_still_held", fail_before_rm_marker)
+                rep_brm = qmt_fetch_run.run_fetch(
+                    src_fd,
+                    stg_fd,
+                    lock_fd=lock_fd,
+                    stg_abs_path=norm_stg,
+                    seed=seed,
+                    source_mount=_DEFAULT_SOURCE_MOUNT,
+                    quota={"SH": 1, "SZ": 0, "BJ": 0},
+                    src_abs_path=norm_src,
+                )
+            assert rep_brm.status == "boundary_lost"
+            assert rep_brm.exit_code == 1
+            if variant == "match":
+                assert "commit_durability=durable_at_ledger_digest; disk_matches_ledger=true" in rep_brm.notes
+                assert len(rep_brm.manifest["files"]) == 2
+            elif variant == "diverged":
+                assert "commit_durability=durable_at_ledger_digest; disk_state=diverged_from_ledger" in rep_brm.notes
+                assert rep_brm.manifest == base_m
+            else:
+                assert "commit_durability=durable_at_ledger_digest; disk_state=unverified" in rep_brm.notes
+
+        # 3. Legacy manifest partial .part then post-marker escape excludes .part bytes
+        m_legacy = copy.deepcopy(base_m)
+        del m_legacy["committed_bytes"]
+        _reset_stg(m_legacy)
+        outside = stg_path.parent / "outside_d6.bin"
+        outside.write_bytes(b"outside")
+        outside_d_dir = stg_path.parent / "outside_d6_dir"
+        outside_d_dir.mkdir()
+        real_replace = qmt_fetch._replace_part_to_final
+
+        def plant_final_symlink_on_replace(stg_fd_, rel_):
+            if rel_ == rel_daily:
+                import shutil
+                shutil.rmtree(stg_path / "日K线_前复权")
+                (stg_path / "日K线_前复权").symlink_to(outside_d_dir)
+            return real_replace(stg_fd_, rel_)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "_replace_part_to_final", plant_final_symlink_on_replace)
+            rep_leg_esc = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_leg_esc.status == "staging_path_escape"
+        assert rep_leg_esc.exit_code == 1
+        assert rep_leg_esc.manifest["committed_bytes"] == len(log_bytes)
+        (stg_path / "日K线_前复权").unlink()
+        (stg_path / "日K线_前复权").mkdir()
+
+        # 4. Mixed source symlink (period 2) + .part staging symlink (period 1) -> upgrades to staging_path_escape
+        _reset_stg(base_m)
+        src_daily_path = src_path / rel_daily
+        src_daily_path.unlink()
+        src_daily_path.symlink_to(outside)
+        real_copy_one = qmt_fetch.copy_one
+
+        def copy_one_and_plant_part_symlink(sfd, dfd, rel_, budget_):
+            res = real_copy_one(sfd, dfd, rel_, budget_)
+            if rel_ == rel_1m:
+                p1 = stg_path / (rel_1m + qmt_fetch.PART)
+                p1.unlink()
+                p1.symlink_to(outside)
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "copy_one", copy_one_and_plant_part_symlink)
+            rep_mixed = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_mixed.status == "staging_path_escape"
+        assert rep_mixed.exit_code == 1
+        assert rep_mixed.current_escape["kind"] == "staging_path_escape"
+        assert rep_mixed.current_escape["relative_path"] == rel_1m + qmt_fetch.PART
+        assert rep_mixed.error_type == "PathEscapeError"
+        assert rep_mixed.rollback_errors
+        assert rep_mixed.manifest["fetch_fatal_error"]["kind"] == "staging_path_escape"
+        # Restore source daily file for subsequent tests
+        src_daily_path.unlink()
+        _put_source_file(src_path, rel_daily, data_daily)
+
+        # 5. All D6 branches
+        # 5a. commit_stock post-replace sync failure (disk_changed=true, marker pending -> post_marker_error)
+        _reset_stg(base_m)
+
+        def commit_post_replace_eio(stg_fd_, new_m_, *, ledger):
+            atomic_write_json(stg_fd_, MANIFEST_NAME, new_m_, full_sync=False)
+            raise OSError(errno.EIO, "commit_stock post-replace sync EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "commit_stock", commit_post_replace_eio)
+            rep_d6_chg = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_d6_chg.status == "post_marker_error"
+        assert "manifest_changed=true; manifest_durability=uncertain; marker_cleanup=pending" in rep_d6_chg.notes
+        assert len(rep_d6_chg.manifest["files"]) == 2
+
+        # 5b. commit_stock pre-replace failure + probe_error -> post_marker_error + marker_cleanup=probe_unavailable
+        _reset_stg(base_m)
+
+        def fail_commit_pre_replace(stg_fd_, new_m_, *, ledger):
+            raise OSError(errno.EIO, "pre-replace commit EIO")
+
+        def fail_probe_eio(stg_fd_):
+            return ("probe_error", OSError(errno.EIO, "injected marker stat EIO"))
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "commit_stock", fail_commit_pre_replace)
+            mc.setattr(qmt_fetch, "probe_inflight_marker", fail_probe_eio)
+            rep_d6_probe = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_d6_probe.status == "post_marker_error"
+        assert "manifest_changed=false; manifest_durability=pre_commit_or_unchanged; marker_cleanup=probe_unavailable" in rep_d6_probe.notes
+        assert any("inflight_probe_error=OSError" in n for n in rep_d6_probe.notes)
+
+        # 5c. ledger.digest != pre_call_digest + unlink(INFLIGHT) EIO -> post_marker_error + failed_marker_retained
+        _reset_stg(base_m)
+
+        def fail_inflight_unlink_eio(path, *args, **kwargs):
+            if path == qmt_fetch.INFLIGHT:
+                raise OSError(errno.EIO, "unlink inflight EIO")
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", fail_inflight_unlink_eio)
+            rep_d6_ret = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_d6_ret.status == "post_marker_error"
+        assert "commit_durability=durable_at_ledger_digest; disk_matches_ledger=true; marker_cleanup=failed_marker_retained" in rep_d6_ret.notes
+
+        # 5d. ledger.digest != pre_call_digest + unlink succeeds + fsync_dir EIO
+        #     -> post_commit_cleanup_error + unlinked_dir_sync_uncertain + marker_deletion_durability=uncertain
+        _reset_stg(base_m)
+        real_fsync_dir = qmt_fetch.fsync_dir
+
+        def fail_marker_dir_sync(fd_):
+            if fd_ == stg_fd and (stg_path / rel_daily).exists():
+                raise OSError(errno.EIO, "marker post-unlink fsync_dir EIO")
+            return real_fsync_dir(fd_)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "fsync_dir", fail_marker_dir_sync)
+            rep_d6_clean = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_d6_clean.status == "post_commit_cleanup_error"
+        assert "commit_durability=durable_at_ledger_digest; disk_matches_ledger=true; marker_cleanup=unlinked_dir_sync_uncertain" in rep_d6_clean.notes
+        assert "marker_deletion_durability=uncertain" in rep_d6_clean.notes
+
+        # 5e. Post-marker EIO + single D6 reread hitting fetch_manifest.json symlink
+        #     -> staging_path_escape preserving D6 durability & marker_cleanup notes, 1 reread, 0 writes
+        _reset_stg(base_m)
+        reread_calls = 0
+        real_single_reread = qmt_fetch_run._single_reread_manifest
+
+        def spy_reread_d6(fd_):
+            nonlocal reread_calls
+            reread_calls += 1
+            return real_single_reread(fd_)
+
+        def fail_commit_and_plant_manifest_symlink(stg_fd_, new_m_, *, ledger):
+            (stg_path / MANIFEST_NAME).unlink()
+            (stg_path / MANIFEST_NAME).symlink_to(outside)
+            raise OSError(errno.EIO, "post-marker commit EIO before reread symlink")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_single_reread_manifest", spy_reread_d6)
+            mc.setattr(qmt_fetch, "commit_stock", fail_commit_and_plant_manifest_symlink)
+            rep_d6_esc = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_d6_esc.status == "staging_path_escape"
+        assert rep_d6_esc.exit_code == 1
+        assert reread_calls == 1
+        assert rep_d6_esc.current_escape == {
+            "kind": "staging_path_escape",
+            "relative_path": MANIFEST_NAME,
+            "component": MANIFEST_NAME,
+            "errno": "ELOOP",
+        }
+        assert "disk_state=unverified; manifest_durability=uncertain; marker_cleanup=pending" in rep_d6_esc.notes
+
+        # 6. Pre-marker InflightMarkerTooLargeError 3-way routing (Review Focus #5)
+        deep_prefix = "/".join(f"d{i:02d}_" + "a" * 230 for i in range(72))
+        big_1m = f"1分钟K线_前复权/{deep_prefix}/{code0}_x_1分钟K线_前复权.csv"
+        big_d = f"日K线_前复权/{deep_prefix}/{code0}_x_日K线_前复权.csv"
+        src_1m_dir = src_path / "1分钟K线_前复权"
+        src_d_dir = src_path / "日K线_前复权"
+        (src_1m_dir / f"{code0}_浦发_1分钟K线_前复权.csv").unlink()
+        (src_d_dir / f"{code0}_浦发_日K线_前复权.csv").unlink()
+        _put_deep_file_via_fd(src_fd, big_1m, data_1m)
+        _put_deep_file_via_fd(src_fd, big_d, data_daily)
+
+        # Use tracked deep relative_paths so _resolve_slot_paths resolves them natively
+        recs_big, pool_big = _make_tracked_manifest_entry(
+            code0, "SH", 0, big_1m, data_1m, big_d, data_daily
+        )
+        m_big = copy.deepcopy(base_m)
+        m_big["files"] = recs_big
+        m_big["pool_order"]["SH"] = [pool_big]
+        m_big["committed_bytes"] = len(log_bytes) + len(data_1m) + len(data_daily)
+
+        # 6a. Clean rollback even when os.stat(INFLIGHT) raises EIO -> startup_rejected
+        _reset_stg(m_big)
+        real_stat = os.stat
+
+        def fail_stat_inflight(path, *args, **kwargs):
+            if path == qmt_fetch.INFLIGHT and kwargs.get("dir_fd") == stg_fd:
+                raise OSError(errno.EIO, "stat INFLIGHT EIO during too-large rollback")
+            return real_stat(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "stat", fail_stat_inflight)
+            rep_big_ok = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_big_ok.status == "startup_rejected"
+        assert rep_big_ok.exit_code == 1
+        assert not _path_exists_via_fd(stg_fd, big_1m + qmt_fetch.PART)
+        assert not _path_exists_via_fd(stg_fd, big_d + qmt_fetch.PART)
+
+        # 6b. .part symlink during InflightMarkerTooLargeError rollback -> staging_path_escape
+        _reset_stg(m_big)
+        real_encode = qmt_fetch.encode_json
+
+        def plant_part_sym_before_write_marker(marker_obj):
+            if marker_obj.get("code") == code0:
+                pfd, leaf = parent_fd_under(stg_fd, big_1m + qmt_fetch.PART)
+                try:
+                    os.unlink(leaf, dir_fd=pfd)
+                    os.symlink(str(outside), leaf, dir_fd=pfd)
+                finally:
+                    os.close(pfd)
+            return real_encode(marker_obj)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "encode_json", plant_part_sym_before_write_marker)
+            rep_big_sym = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_big_sym.status == "staging_path_escape"
+        assert rep_big_sym.exit_code == 1
+        assert rep_big_sym.current_escape["relative_path"] == big_1m + qmt_fetch.PART
+
+        # Cleanup deep symlinked .part dir before 6c
+        pfd_c, leaf_c = parent_fd_under(stg_fd, big_1m + qmt_fetch.PART)
+        try:
+            os.unlink(leaf_c, dir_fd=pfd_c)
+        finally:
+            os.close(pfd_c)
+
+        # 6c. .part EIO during InflightMarkerTooLargeError rollback -> rollback_incomplete
+        _reset_stg(m_big)
+
+        def fail_part_unlink_eio(path, *args, **kwargs):
+            if isinstance(path, str) and path.endswith(qmt_fetch.PART):
+                raise OSError(errno.EIO, "part unlink EIO during too-large rollback")
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", fail_part_unlink_eio)
+            rep_big_eio = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_big_eio.status == "rollback_incomplete"
+        assert rep_big_eio.exit_code == 1
+        assert any("part unlink EIO during too-large rollback" in rb for rb in rep_big_eio.rollback_errors)
+
+        # Restore normal source files (clean deep tree)
+        pfd_b1, leaf_b1 = parent_fd_under(stg_fd, big_1m + qmt_fetch.PART)
+        os.unlink(leaf_b1, dir_fd=pfd_b1)
+        os.close(pfd_b1)
+        pfd_bd, leaf_bd = parent_fd_under(stg_fd, big_d + qmt_fetch.PART)
+        if _path_exists_via_fd(stg_fd, big_d + qmt_fetch.PART):
+            os.unlink(leaf_bd, dir_fd=pfd_bd)
+        os.close(pfd_bd)
+        import shutil
+        shutil.rmtree(src_1m_dir)
+        shutil.rmtree(src_d_dir)
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_daily, data_daily)
+
+        # 7. Pre-marker bare OSError -> os_error, 0 failures, 0 cursor move
+        _reset_stg(base_m)
+
+        def fail_copy_one_eio(*args, **kwargs):
+            raise OSError(errno.EIO, "pre-marker source read EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "copy_one", fail_copy_one_eio)
+            rep_pre_eio = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_pre_eio.status == "os_error"
+        assert rep_pre_eio.exit_code == 1
+        assert rep_pre_eio.manifest == base_m
+
+        # 8. SourceChangedMidRun -> source_changed_mid_run, 0 writes
+        recs0, pool0 = _make_tracked_manifest_entry(code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily)
+        m_sc = copy.deepcopy(base_m)
+        m_sc["files"] = recs0
+        m_sc["pool_order"]["SH"] = [pool0]
+        m_sc["committed_bytes"] = len(log_bytes) + len(data_1m) + len(data_daily)
+        _reset_stg(m_sc)
+        _put_source_file(stg_path, rel_1m, b"damaged-staging-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _put_source_file(src_path, rel_1m, b"changed-source-1m")
+        disk_sc_before, dig_sc_before = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+
+        rep_sc = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_sc.status == "source_changed_mid_run"
+        assert rep_sc.exit_code == 1
+        disk_sc_after, dig_sc_after = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert dig_sc_after == dig_sc_before
+        assert disk_sc_after == disk_sc_before
+    finally:
+        os.close(lock_fd)
+
+
+def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_path(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task5-2a"
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code0 = "600000.SH"
+        rel_1m = f"1分钟K线_前复权/{code0}_浦发_1分钟K线_前复权.csv"
+        rel_daily = f"日K线_前复权/{code0}_浦发_日K线_前复权.csv"
+        data_1m = b"1m-payload-" * 10
+        data_daily = b"daily-payload-" * 10
+        log_bytes = _make_export_log_for_codes([code0])
+        log_sha = hashlib.sha256(log_bytes).hexdigest()
+        _put_source_file(src_path, "export_log.csv", log_bytes)
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_daily, data_daily)
+
+        recs0, pool0 = _make_tracked_manifest_entry(
+            code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
+        )
+        m_tracked = {
+            "manifest_version": 1,
+            "seed": seed,
+            "source_snapshot": {
+                "export_log_sha256": log_sha,
+                "universe": {"SH": [code0], "SZ": [], "BJ": []},
+            },
+            "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+            "pool_order": {"SH": [pool0], "SZ": [], "BJ": []},
+            "cursor": {"SH": 0, "SZ": 0, "BJ": 0},
+            "files": recs0,
+            "staged_export_log": {
+                "relative_path": "export_log.csv",
+                "bytes": len(log_bytes),
+                "sha256": log_sha,
+            },
+            "source_verification": "partial",
+            "source_verification_evidence": {"level": "partial", "passes": []},
+            "committed_bytes": len(log_bytes) + len(data_1m) + len(data_daily),
+            "failures": [],
+            "batches": [],
+            "inflight_rollbacks": {},
+        }
+
+        def _cleanup_paths():
+            for p in (
+                stg_path / qmt_fetch.INFLIGHT,
+                stg_path / rel_1m,
+                stg_path / rel_daily,
+                stg_path / (rel_1m + qmt_fetch.PART),
+                stg_path / (rel_daily + qmt_fetch.PART),
+            ):
+                if p.is_symlink() or p.exists():
+                    p.unlink()
+
+        # 1a. Extended 2A: pooled stock hitting untracked_target_file -> tracked_target_corrupted
+        _cleanup_paths()
+        _put_source_file(stg_path, rel_daily, data_daily)
+        (stg_path / "1分钟K线_前复权").mkdir(exist_ok=True)
+        os.mkfifo(stg_path / (rel_1m + qmt_fetch.PART))
+        _write_resume_state(stg_fd, stg_path, manifest=m_tracked, export_log_bytes=log_bytes)
+        rep_2a_corr = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_2a_corr.status == "tracked_target_corrupted"
+        assert rep_2a_corr.exit_code == 1
+        assert rep_2a_corr.manifest["failures"] == []
+
+        # 1b. Extended 2A: pooled stock hitting fetch_missing_file -> tracked_target_repair_failed
+        _cleanup_paths()
+        _put_source_file(stg_path, rel_daily, data_daily)
+        (src_path / rel_1m).unlink()
+        _write_resume_state(stg_fd, stg_path, manifest=m_tracked, export_log_bytes=log_bytes)
+        rep_2a_miss = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_2a_miss.status == "tracked_target_repair_failed"
+        assert rep_2a_miss.exit_code == 1
+        assert rep_2a_miss.manifest["failures"] == []
+        _put_source_file(src_path, rel_1m, data_1m)
+
+        # 2. MaxBytesExhausted hitting .part S_ISLNK -> staging_path_escape (symlink preserved)
+        m_unpooled = copy.deepcopy(m_tracked)
+        m_unpooled["files"] = []
+        m_unpooled["pool_order"] = {"SH": [], "SZ": [], "BJ": []}
+        m_unpooled["committed_bytes"] = len(log_bytes)
+        _cleanup_paths()
+        _write_resume_state(stg_fd, stg_path, manifest=m_unpooled, export_log_bytes=log_bytes)
+        outside = stg_path.parent / "outside_max_bytes.bin"
+        outside.write_bytes(b"outside")
+        real_copy_one = qmt_fetch.copy_one
+
+        def plant_1m_part_symlink_then_copy(sfd, dfd, rel_, budget_):
+            res = real_copy_one(sfd, dfd, rel_, budget_)
+            if rel_ == rel_1m:
+                p1 = stg_path / (rel_1m + qmt_fetch.PART)
+                p1.unlink()
+                p1.symlink_to(outside)
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "copy_one", plant_1m_part_symlink_then_copy)
+            rep_mb_sym = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                max_bytes=len(log_bytes) + len(data_1m),
+                src_abs_path=norm_src,
+            )
+        assert rep_mb_sym.status == "staging_path_escape"
+        assert rep_mb_sym.exit_code == 1
+        assert (stg_path / (rel_1m + qmt_fetch.PART)).is_symlink()
+        assert rep_mb_sym.manifest["stopped_reason"] == "staging_path_escape"
+
+        # 3. MaxBytesExhausted on 2nd period hitting .part EIO -> rollback_incomplete, no max_bytes write
+        _cleanup_paths()
+        _write_resume_state(stg_fd, stg_path, manifest=m_unpooled, export_log_bytes=log_bytes)
+        real_unlink = os.unlink
+
+        def fail_1m_part_unlink_eio(path, *args, **kwargs):
+            if isinstance(path, str) and path == os.path.basename(rel_1m + qmt_fetch.PART):
+                raise OSError(errno.EIO, "1m part unlink EIO on max_bytes")
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", fail_1m_part_unlink_eio)
+            rep_mb_eio = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                max_bytes=len(log_bytes) + len(data_1m),
+                src_abs_path=norm_src,
+            )
+        assert rep_mb_eio.status == "rollback_incomplete"
+        assert rep_mb_eio.exit_code == 1
+        assert any("1m part unlink EIO on max_bytes" in rb for rb in rep_mb_eio.rollback_errors)
+        disk_mb_eio, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert disk_mb_eio.get("stopped_reason") is None
+
+        # 4. Source middle-dir & leaf PathEscapeError preserve full relative_path + source_path_escape,
+        #    and root decoy file does NOT clear fatal
+        _cleanup_paths()
+        m_nested = copy.deepcopy(m_unpooled)
+        _write_resume_state(stg_fd, stg_path, manifest=m_nested, export_log_bytes=log_bytes)
+        (src_path / rel_1m).unlink()
+        (src_path / "1分钟K线_前复权" / "sub").symlink_to(outside)
+        # Wait: source index only picks valid filenames directly under period_dir,
+        # so test leaf symlink directly under period_dir AND middle-dir via tracked nested relative_path
+        (src_path / "1分钟K线_前复权" / "sub").unlink()
+        (src_path / rel_1m).symlink_to(outside)
+        rep_src_leaf = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_src_leaf.status == "source_path_escape"
+        assert rep_src_leaf.current_escape == {
+            "kind": "source_path_escape",
+            "relative_path": rel_1m,
+            "component": os.path.basename(rel_1m),
+            "errno": "ELOOP",
+        }
+        # Plant decoy file with same basename at source root, fix nothing in period dir -> fatal retained!
+        (src_path / rel_1m).unlink()
+        (src_path / os.path.basename(rel_1m)).write_bytes(b"decoy")
+        m_done_cursor = copy.deepcopy(rep_src_leaf.manifest)
+        m_done_cursor["cursor"]["SH"] = 1
+        _write_resume_state(stg_fd, stg_path, manifest=m_done_cursor, export_log_bytes=log_bytes)
+        rep_decoy = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_decoy.status == "completed_with_retained_fatal"
+        assert rep_decoy.exit_code == 1
+        assert rep_decoy.fetch_fatal_error is not None
+        (src_path / os.path.basename(rel_1m)).unlink()
+
+        # Source middle-dir escape via tracked nested path
+        outside_src_sub = src_path.parent / "outside_src_sub"
+        outside_src_sub.mkdir()
+        nested_rel = f"1分钟K线_前复权/nested_dir/{code0}_浦发_1分钟K线_前复权.csv"
+        (src_path / "1分钟K线_前复权" / "nested_dir").symlink_to(outside_src_sub)
+        recs_nest, pool_nest = _make_tracked_manifest_entry(
+            code0, "SH", 0, nested_rel, data_1m, rel_daily, data_daily
+        )
+        m_src_mid = copy.deepcopy(m_tracked)
+        m_src_mid["files"] = recs_nest
+        m_src_mid["pool_order"]["SH"] = [pool_nest]
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_resume_state(stg_fd, stg_path, manifest=m_src_mid, export_log_bytes=log_bytes)
+        rep_src_mid = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_src_mid.status == "source_path_escape"
+        assert rep_src_mid.current_escape is not None
+        assert rep_src_mid.current_escape["kind"] == "source_path_escape"
+        assert rep_src_mid.current_escape["relative_path"] == nested_rel
+        assert rep_src_mid.current_escape["component"] == "nested_dir"
+        assert rep_src_mid.current_escape["errno"] in ("ELOOP", "ENOTDIR")
+        (src_path / "1分钟K线_前复权" / "nested_dir").unlink()
+        _put_source_file(src_path, rel_1m, data_1m)
+
+        # 5. revisited_fatal_path boundary matrix
+        def _ledger_with_fatal(kind: str, rel: str, comp: str, err: str = "ELOOP"):
+            m_f = copy.deepcopy(m_unpooled)
+            m_f["cursor"]["SH"] = 1
+            m_f["stopped_reason"] = kind
+            m_f["fetch_fatal_error"] = {
+                "kind": kind,
+                "relative_path": rel,
+                "component": comp,
+                "errno": err,
+            }
+            _write_resume_state(stg_fd, stg_path, manifest=m_f, export_log_bytes=log_bytes)
+            return qmt_manifest.begin_run(stg_fd)
+
+        # 5a. Missing parent -> False
+        led_miss_par = _ledger_with_fatal(
+            "staging_path_escape", "1分钟K线_前复权/missing_parent/a.part", "missing_parent"
+        )
+        assert qmt_fetch_run._check_revisited_fatal_path(src_fd, stg_fd, led_miss_par) is False
+
+        # 5b. Approved transient missing under clean parent -> True (.inflight.json, .part, .part.<pid>.<12hex>.tmp)
+        for transient_rel in (
+            qmt_fetch.INFLIGHT,
+            "1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv.part",
+            "1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv.part.42.0123456789ab.tmp",
+        ):
+            led_tr = _ledger_with_fatal(
+                "staging_path_escape", transient_rel, os.path.basename(transient_rel)
+            )
+            assert qmt_fetch_run._check_revisited_fatal_path(src_fd, stg_fd, led_tr) is True
+
+        # 5c. Non-transient missing (export_log.csv / K-line .csv) -> False
+        _cleanup_paths()
+        for non_tr in (rel_1m,):
+            led_ntr = _ledger_with_fatal("staging_path_escape", non_tr, os.path.basename(non_tr))
+            assert qmt_fetch_run._check_revisited_fatal_path(src_fd, stg_fd, led_ntr) is False
+
+        # Test export_log.csv missing directly via _check_revisited_fatal_path
+        led_exp = _ledger_with_fatal("source_path_escape", "export_log.csv", "export_log.csv")
+        (src_path / "export_log.csv").unlink()
+        assert qmt_fetch_run._check_revisited_fatal_path(src_fd, stg_fd, led_exp) is False
+        _put_source_file(src_path, "export_log.csv", log_bytes)
+
+        # 5d. Period dir replaced by regular file -> re-escapes (ENOTDIR) and halts run_fetch!
+        (stg_path / "1分钟K线_前复权").rmdir()
+        (stg_path / "1分钟K线_前复权").write_bytes(b"regular-file-not-dir")
+        m_pdir = copy.deepcopy(m_unpooled)
+        m_pdir["cursor"]["SH"] = 1
+        m_pdir["stopped_reason"] = "staging_path_escape"
+        m_pdir["fetch_fatal_error"] = {
+            "kind": "staging_path_escape",
+            "relative_path": "1分钟K线_前复权",
+            "component": "1分钟K线_前复权",
+            "errno": "ELOOP",
+        }
+        _write_resume_state(stg_fd, stg_path, manifest=m_pdir, export_log_bytes=log_bytes)
+        rep_pdir_esc = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_pdir_esc.status == "staging_path_escape"
+        assert rep_pdir_esc.exit_code == 1
+        assert rep_pdir_esc.current_escape == {
+            "kind": "staging_path_escape",
+            "relative_path": "1分钟K线_前复权",
+            "component": "1分钟K线_前复权",
+            "errno": "ENOTDIR",
+        }
+        (stg_path / "1分钟K线_前复权").unlink()
+        (stg_path / "1分钟K线_前复权").mkdir()
+
+        # 5e. Global default OSError invariant catches EIO inside _check_revisited_fatal_path
+        m_src_rev_eio = copy.deepcopy(m_unpooled)
+        m_src_rev_eio["cursor"]["SH"] = 1
+        m_src_rev_eio["stopped_reason"] = "source_path_escape"
+        m_src_rev_eio["fetch_fatal_error"] = {
+            "kind": "source_path_escape",
+            "relative_path": rel_1m,
+            "component": os.path.basename(rel_1m),
+            "errno": "ELOOP",
+        }
+        _write_resume_state(stg_fd, stg_path, manifest=m_src_rev_eio, export_log_bytes=log_bytes)
+        real_stat = os.stat
+
+        def fail_revisit_stat(path, *args, **kwargs):
+            if path == os.path.basename(rel_1m):
+                raise OSError(errno.EIO, "injected revisit stat EIO")
+            return real_stat(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "stat", fail_revisit_stat)
+            rep_rev_eio = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_rev_eio.status == "os_error"
+        assert rep_rev_eio.exit_code == 1
+        assert rep_rev_eio.manifest == m_src_rev_eio
+    finally:
+        os.close(lock_fd)
+
