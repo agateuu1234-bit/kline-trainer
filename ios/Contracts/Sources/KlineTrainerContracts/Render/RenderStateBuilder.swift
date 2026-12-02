@@ -73,6 +73,8 @@ public enum RenderStateBuilder {
             // 另一个面板，id-only 判据会让它在用户没选的那个面板里继续高亮、继续可操作。
             selectedDrawingID: engine.drawingSession.selectedPanel == panel
                 ? engine.drawingSession.selectedDrawingID : nil,
+            selectedNodeIndex: (engine.drawingSession.selectedPanel == panel && engine.drawingSession.selectedDrawingID != nil)
+                ? engine.drawingSession.selectedNodeIndex : nil,
             pendingAnchors: pendingAnchors,
             pendingStyle: pendingStyle)
     }

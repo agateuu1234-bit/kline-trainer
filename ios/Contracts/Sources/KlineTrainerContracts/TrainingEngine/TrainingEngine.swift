@@ -1316,6 +1316,47 @@ extension TrainingEngine {
         return true
     }
 
+    /// P1c-6（N7–N10 / 3A）：删除折线的单个锚点，重连剩余节点并记一条 `.replaced` 进主撤销栈。
+    /// 门控（任意不满足 → false + drawingsRevision 零增量）：
+    ///   ⓪ 非复盘模式
+    ///   ① id 非空且唯一匹配
+    ///   ② locked == false
+    ///   ②b 仅 .polyline 且 isEditableToolType
+    ///   ③ 无已知未来未知枚举值或未知顶层字段
+    ///   ④ 3A：删前 `anchors.count > 2`（不得留下单锚折线）且 `anchorIndex` 越界保护
+    @discardableResult
+    func removeDrawingAnchor(id: DrawingID, anchorIndex: Int) -> Bool {
+        guard flow.mode != .review else { return false }
+        guard !id.isEmpty else { return false }
+        let matches = drawings.indices.filter { drawings[$0].id == id }
+        guard matches.count == 1, let i = matches.first else { return false }
+        let old = drawings[i]
+        guard !old.locked else { return false }
+        guard old.toolType == .polyline,
+              DrawingStyleAvailability.isEditableToolType(old.toolType) else { return false }
+        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }
+        guard old.anchors.count > 2, old.anchors.indices.contains(anchorIndex) else { return false }
+
+        var anchors = old.anchors
+        anchors.remove(at: anchorIndex)
+        let updated = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: anchors,
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: old.colorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: old.text, fontSize: old.fontSize,
+            textColorToken: old.textColorToken, textForm: old.textForm,
+            tailAnchor: old.tailAnchor
+        )
+        drawings[i] = updated
+        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+        drawingsRevision += 1
+        return true
+    }
+
     /// review-redesign Task 10：复盘新画线唯一写入面——追加进 `reviewDrawings`（不触碰 `drawings`，
     /// 不污染原训练记录）。`RenderStateBuilder.make` review 模式据此叠加 `drawings + reviewDrawings`。
     /// **whole-branch codex R2-high：返回值 load-bearing** —— 未来做「删旧线 + append 新线」式编辑

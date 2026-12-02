@@ -49,6 +49,8 @@ public final class DrawingSession {
     /// **D55：瞬时 UI 状态，绝不落盘**（`DrawingObject` 不新增字段，本容器不进任何存储路径）。
     public private(set) var selectedDrawingID: DrawingID?
     public private(set) var selectedPanel: PanelId?
+    /// P1c-6（Q20/4A）：`.select` 模式下当前被点击选中的折线节点下标；换线/空白/拖动/退画线均清空。
+    public private(set) var selectedNodeIndex: Int?
 
     /// PR-4（PD1）：某面板**最近一次真实渲染所用**的坐标映射器，由
     /// `ChartContainerView.Coordinator.rebuildRenderState` 在写完 `view.renderState` 后发布。
@@ -133,6 +135,7 @@ public final class DrawingSession {
         endNodeDrag()                              // D135c：「换了选中 ⇒ 不可能有节点拖动」，语义恒等式由构造保证
         selectedDrawingID = id
         selectedPanel = panel
+        selectedNodeIndex = nil
         selectionGeometryVisible = true            // 命中即证明此刻几何可见（hitTest 内部就是 visibleGeometry != nil，D40）
     }
 
@@ -143,7 +146,26 @@ public final class DrawingSession {
         endNodeDrag()                              // D135c：「没有选中 ⇒ 不可能有节点拖动」，节点只存在于选中的线上
         selectedDrawingID = nil
         selectedPanel = nil
+        selectedNodeIndex = nil
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）
+    }
+
+    /// P1c-6（Q20）：设置折线当前选中节点下标（fail-closed：仅在 `.select` 且已选中某条线、下标非负且无节点拖动进行中时有效）。
+    func setSelectedNodeIndex(_ index: Int?) {
+        guard let index else {
+            clearSelectedNode()
+            return
+        }
+        guard tapSelectionAllowed(),
+              drawingModeActive,
+              mode == .select,
+              selectedDrawingID != nil,
+              index >= 0 else { return }
+        selectedNodeIndex = index
+    }
+
+    func clearSelectedNode() {
+        selectedNodeIndex = nil
     }
 
     /// D57：切换画线/选择态。切 `.select` 保留 activeDrawingTool、丢 pending（半成品多锚线不跨态存活）。
@@ -197,6 +219,7 @@ public final class DrawingSession {
 
     /// 占槽。**两半同时赋值**（G15 钉死「同生同死」）。
     func beginNodeDrag(_ owner: NodeDragOwner, anchor: DrawingAnchor) {
+        selectedNodeIndex = nil
         nodeDragOwner = owner
         nodeDragCurrent = anchor
     }

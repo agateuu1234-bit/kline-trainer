@@ -115,8 +115,10 @@ struct DrawingSessionSourceGuardTests {
         for m in ["func activate(", "func deactivate(", "func discardPendingAnchors(",
                   "func addAnchor(", "func commitPending(", "func setDefaultStyle(",
                   "func setSelection(", "func clearSelection(",
+                  "func undoPendingAnchor(", "func redoPendingAnchor(",
+                  "func setSelectedNodeIndex(", "func clearSelectedNode(",
                   "func setViewportMapper(", "func setSelectionGeometryVisible(",
-                  "func clearViewportMapper("] {   // ← PR-4 新增两个 mutator + R2 fix 新增一个
+                  "func clearViewportMapper("] {   // ← PR-4 / P1c-6 新增 mutator
             #expect(code.contains(m), "mutator \(m) 不见了？")                 // 先证明确实扫到了这些方法
             #expect(!code.contains("public " + m),
                     "\(m) 不得为 public —— 包外能直接改会话就绕开了 begin/endDrawingSession，漂移会回来")
@@ -187,7 +189,8 @@ struct DrawingSessionSourceGuardTests {
                 "选中态订阅读取必须在 bounds 守卫之前——挪到之后，字符串存在性检查照样全绿，但订阅其实没建立")
         // P1c-4（G5）：pendingAnchors / pendingAnchorPanel / defaultStyle / activeDrawingTool / mode
         // 同样必须在 `guard bounds.width > 0` 之前读取建立 observation 订阅，否则首帧 bounds==0 时切工具/落第一锚/改默认样式不触发重绘。
-        for member in ["pendingAnchors", "pendingAnchorPanel", "defaultStyle", "activeDrawingTool", "mode"] {
+        for member in ["pendingAnchors", "pendingAnchorPanel", "defaultStyle", "activeDrawingTool", "mode",
+                       "selectedNodeIndex", "isPolylineDraftActive"] {
             let needle = "engine.drawingSession.\(member)"
             let r = try #require(code.range(of: needle),
                                  "rebuildRenderState 缺少 \(needle) 订阅读取（G5）")

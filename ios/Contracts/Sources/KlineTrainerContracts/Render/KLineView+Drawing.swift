@@ -65,6 +65,7 @@ extension KLineView {
                             drawings: [DrawingObject],
                             scheme: AppColorScheme,
                             selectedDrawingID: DrawingID?,
+                            selectedNodeIndex: Int? = nil,
                             tools: [DrawingToolType: any DrawingTool]) {
         guard let id = selectedDrawingID else { return }
         // 数组序即 z-order，重复 id 时取**最后一条**（与既有约定一致：后画的在上）
@@ -78,7 +79,8 @@ extension KLineView {
         // saveGState/clip/restoreGState，故别处画的线**一点不受影响**。
         DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme,
                                  clipTo: mapper.viewport.mainChartFrame,
-                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: drawing.thickness))
+                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: drawing.thickness),
+                                 selectedNodeIndex: selectedNodeIndex)
     }
 
     /// P1c-4（D147 / D106）：正在落点中的 pending 锚与连线预览。

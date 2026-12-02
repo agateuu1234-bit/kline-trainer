@@ -251,7 +251,14 @@ enum DrawingEditRouter {
               let panel = engine.drawingSession.selectedPanel else { return }
         let visible = RenderStateBuilder.visibleDrawings(
             engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-        if !visible.contains(where: { $0.id == id }) { engine.drawingSession.clearSelection() }
+        guard let drawing = visible.last(where: { $0.id == id }) else {
+            engine.drawingSession.clearSelection()
+            return
+        }
+        if let idx = engine.drawingSession.selectedNodeIndex,
+           drawing.toolType != .polyline || !drawing.anchors.indices.contains(idx) {
+            engine.drawingSession.clearSelectedNode()
+        }
     }
 
     /// 改选中线的样式。执行顺序（D65 明写，不得调换）：
@@ -521,7 +528,9 @@ enum DrawingEditRouter {
     static func undo(engine: TrainingEngine) -> Bool {
         guard !nodeDragInFlight(engine: engine) else { return false }   // D135d
         defer { syncSelectionByState(engine: engine) }
-        return engine.undoDrawing()
+        let ok = engine.undoDrawing()
+        if ok { engine.drawingSession.clearSelectedNode() }
+        return ok
     }
 
     /// ⑤↪。同上。
@@ -529,7 +538,9 @@ enum DrawingEditRouter {
     static func redo(engine: TrainingEngine) -> Bool {
         guard !nodeDragInFlight(engine: engine) else { return false }   // D135d
         defer { syncSelectionByState(engine: engine) }
-        return engine.redoDrawing()
+        let ok = engine.redoDrawing()
+        if ok { engine.drawingSession.clearSelectedNode() }
+        return ok
     }
 
     /// **UI 用**：④↩ 是否可用（D78）。
@@ -612,5 +623,96 @@ enum DrawingEditRouter {
     static func redoPolylineAnchor(engine: TrainingEngine) -> Bool {
         guard canRedoPolylineAnchor(engine: engine) else { return false }
         return engine.drawingSession.redoPendingAnchor()
+    }
+
+    // MARK: 节点选中态与折线删单节点（P1c-6，Q20/Q21/3A/N7–N10）
+
+    /// `.select` 模式点击处理（G5 唯一 `setSelection(id:` 调用点）：
+    /// ① 若当前已在本面板选中一条折线且点中其真实节点 → 置 `selectedNodeIndex`；
+    /// ② 否则按全局 `DrawingHitTester.firstHit` 命中画线：命中同一条仅清节点选中态，命中他线切线（附清节点选中态），未命中清空全部选中。
+    static func handleSelectTap(point: CGPoint, panel: PanelId, mapper: CoordinateMapper, engine: TrainingEngine) {
+        guard engine.flow.mode != .review else { return }
+        guard !nodeDragInFlight(engine: engine) else { return }
+        let session = engine.drawingSession
+        guard session.drawingModeActive, session.mode == .select else { return }
+
+        if session.selectedPanel == panel,
+           let selected = uniqueSelected(engine: engine),
+           selected.toolType == .polyline,
+           let polyTool = DrawingToolRegistry.tools[.polyline],
+           let nodeIdx = DrawingNodeGeometry.hitTestNode(
+               point: point,
+               drawing: selected,
+               mapper: mapper,
+               isVisible: polyTool.isVisible(drawing: selected, mapper: mapper),
+               maxAnchors: polyTool.requiredAnchors.upperBound
+           ) {
+            session.setSelectedNodeIndex(nodeIdx)
+            return
+        }
+
+        let ordered = RenderStateBuilder.visibleDrawings(
+            engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
+        if let hit = DrawingHitTester.firstHit(in: ordered, point: point, mapper: mapper,
+                                               tools: DrawingToolRegistry.tools) {
+            if session.selectedDrawingID == hit.id && session.selectedPanel == panel {
+                session.clearSelectedNode()
+            } else {
+                session.setSelection(id: hit.id, panel: panel)
+            }
+        } else {
+            session.clearSelection()
+        }
+    }
+
+    private static func singleNodeDeletableIgnoringGeometry(engine: TrainingEngine) -> Bool {
+        guard editableIgnoringGeometry(engine: engine),
+              let d = uniqueSelected(engine: engine),
+              d.toolType == .polyline,
+              d.anchors.count > 2,
+              let idx = engine.drawingSession.selectedNodeIndex,
+              d.anchors.indices.contains(idx) else { return false }
+        return true
+    }
+
+    /// **UI 用**：点 🗑 时是否应弹出「删单节点 / 删整条 / 取消」三选一对话框（3A：`anchors.count <= 2` 返 `false` 回落普通删除框）。
+    static func shouldOfferSingleNodeDelete(engine: TrainingEngine) -> Bool {
+        deleteButtonEnabled(engine: engine) && singleNodeDeletableIgnoringGeometry(engine: engine)
+    }
+
+    /// **路由用**：删除选中节点前置门（现算几何 + 非几何 + 3A 锚数门）。
+    static func canDeleteSelectedNode(engine: TrainingEngine) -> Bool {
+        canDelete(engine: engine) && singleNodeDeletableIgnoringGeometry(engine: engine)
+    }
+
+    /// 删除当前选中的单个折线节点（N7–N10 / N9b / 3A）：
+    /// 先以去点后的候选对象校验 `isDrawingVisible`，防 `[A, B, A]` 删 B 后退化为不可见 `[A, A]`。
+    @discardableResult
+    static func deleteSelectedNode(engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine) else { return false }
+        defer { syncSelectionByState(engine: engine) }
+        guard canDeleteSelectedNode(engine: engine),
+              let old = uniqueSelected(engine: engine),
+              let idx = engine.drawingSession.selectedNodeIndex,
+              let panel = engine.drawingSession.selectedPanel,
+              let mapper = engine.drawingSession.viewportMapper(for: panel) else { return false }
+
+        var remaining = old.anchors
+        remaining.remove(at: idx)
+        let candidate = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: remaining,
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: old.colorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: old.text, fontSize: old.fontSize,
+            textColorToken: old.textColorToken, textForm: old.textForm,
+            tailAnchor: old.tailAnchor
+        )
+        guard isDrawingVisible(candidate, mapper: mapper) else { return false }
+        let ok = engine.removeDrawingAnchor(id: old.id, anchorIndex: idx)
+        if ok { engine.drawingSession.clearSelectedNode() }
+        return ok
     }
 }
