@@ -64,4 +64,53 @@ struct DrawingBottomBar: View {
         .background(.bar, ignoresSafeAreaEdges: .bottom)
     }
 }
+
+/// P1c-6（Q4/Q5/D159）：折线画制期间临时 4 键底栏（等宽：`[取消划线] [完成划线] [回退] [前进]`）。
+/// 高度与 `DrawingBottomBar` / `TradeActionBar` / `ReviewControlBar` 共享 `BottomBarMetrics.height`。
+struct PolylineDraftBottomBar: View {
+    let cancelEnabled: Bool
+    let finishEnabled: Bool
+    let undoEnabled: Bool
+    let redoEnabled: Bool
+    let onCancel: () -> Void
+    let onFinish: () -> Void
+    let onUndo: () -> Void
+    let onRedo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onCancel) {
+                Text("取消划线")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!cancelEnabled)
+
+            Button(action: onFinish) {
+                Text("完成划线")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!finishEnabled)
+
+            Button(action: onUndo) {
+                Text("回退")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!undoEnabled)
+
+            Button(action: onRedo) {
+                Text("前进")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!redoEnabled)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .font(.system(size: 14).weight(.semibold))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .frame(height: BottomBarMetrics.height)
+        .background(.bar, ignoresSafeAreaEdges: .bottom)
+    }
+}
 #endif

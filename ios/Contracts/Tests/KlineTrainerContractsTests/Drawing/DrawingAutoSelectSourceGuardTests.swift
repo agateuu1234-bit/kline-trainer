@@ -62,13 +62,13 @@ final class DrawingAutoSelectSourceGuardTests: XCTestCase {
                        "自检②失败：定义/注释/另一个入口被误计 —— 守卫会假红")
     }
 
-    // MARK: G5（回归守卫 —— 改动前就已经是绿的，故与生产改动分开落库是合法的）
+    // MARK: G5（回归守卫 → P1c-6 起 `.select` 点击处理统一迁入路由）
 
     func testG5_setSelectionHasExactlyOneCallSiteInChartContainerView() throws {
         // ⚠️ pattern 用**完整调用语法锚** `setSelection(id:`：裸写 `setSelection(` 在字面上不会被
         //    `setCommittedSelection(` 命中（那里 `setS` 不成串），但完整锚同时挡住未来任何改名带来的
         //    子串误命中，是更强也更便宜的写法（spec §8 G5 点名要求边界锚）。
-        try assertExactlyOneSite("setSelection(id:", inFileSuffixed: "Render/ChartContainerView.swift")
+        try assertExactlyOneSite("setSelection(id:", inFileSuffixed: "Drawing/DrawingEditRouter.swift")
     }
 
     func testG5SelfCheck_bothDirections() {

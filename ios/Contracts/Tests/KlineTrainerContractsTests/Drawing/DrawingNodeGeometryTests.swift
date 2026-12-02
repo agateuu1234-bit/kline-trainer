@@ -27,8 +27,8 @@ struct DrawingNodeGeometryTests {
     func nodeTableIsSetEquality() {
         #expect(DrawingToolType.implemented == DrawingNodeGeometry.toolsWithNodes,
                 "有工具画得出却没登记节点（或反之）：implemented=\(DrawingToolType.implemented) nodes=\(DrawingNodeGeometry.toolsWithNodes)")
-        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend, .channel, .rect],
-                "P1c 第 5 片节点登记表应包含水平线、趋势线、通道线与箱体")
+        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline],
+                "P1c 第 6 片节点登记表应包含水平线、趋势线、通道线、箱体与折线")
     }
 
     /// ⚠️ D132 后语义上是**四态**；对**单锚**工具，「线不可见」与「该锚点自身画不出」
@@ -124,14 +124,14 @@ struct DrawingNodeGeometryTests {
         #expect(!DrawingNodeGeometry.marks(for: Self.line(idx: 5), mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
     }
 
-    @Test("登记表之外的工具不产生任何节点（未实现 .polyline 不在 toolsWithNodes 中）")
+    @Test("登记表之外的工具不产生任何节点（未实现 .golden 不在 toolsWithNodes 中）")
     func unregisteredToolHasNoNodes() {
         let m = Self.mapper()
-        let unimplemented = DrawingObject(toolType: .polyline,
+        let unimplemented = DrawingObject(toolType: .golden,
                                           anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
                                           isExtended: false, panelPosition: 0)
         #expect(DrawingNodeGeometry.marks(for: unimplemented, mapper: m, isVisible: true, maxAnchors: 2).isEmpty,
-                ".polyline 未登记，不得产生节点")
+                ".golden 未登记，不得产生节点")
     }
 
     @Test("N5：节点跟着视口走 —— 平移与缩放后各自等于【当时那个 mapper】的投影")
@@ -475,5 +475,58 @@ struct DrawingNodeGeometryTests {
         #expect(DrawingNodeGeometry.visualDiameter(forThickness: 99) == DrawingNodeGeometry.visualDiameter(forThickness: 5))
         #expect(DrawingNodeGeometry.visualDiameter(forThickness: 5) / 2 < DrawingNodeGeometry.hitRadius,
                 "最粗档视觉半径仍须小于 hitRadius，保证节点边缘像素可命中")
+    }
+
+    @Test("Q21：折线 7 锚点投影保留原下标，出屏代理不可命中，近邻两真节点严格取最近与原下标较小者")
+    func q21_polylineMultiNodeProjectionAndNearestHitTieBreak() {
+        let m = Self.mapper(startIndex: 10)
+        let anchors = [
+            DrawingAnchor(period: .m15, candleIndex: 2, price: 12),   // 左出屏 -> proxy(0)
+            DrawingAnchor(period: .m15, candleIndex: 15, price: 14),  // real(1)
+            DrawingAnchor(period: .m15, candleIndex: 25, price: 16),  // real(2)
+            DrawingAnchor(period: .m15, candleIndex: 35, price: 14),  // real(3)
+            DrawingAnchor(period: .m15, candleIndex: 45, price: 16),  // real(4)
+            DrawingAnchor(period: .m15, candleIndex: 45, price: 16),  // real(5) 与 4 重合
+            DrawingAnchor(period: .m15, candleIndex: 95, price: 15),  // 右出屏 -> proxy(6)
+        ]
+        let poly = DrawingObject(
+            id: "poly-q21", toolType: .polyline, anchors: anchors,
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m15,
+            lineSubType: .segment, lineStyle: .solid, thickness: 2,
+            colorToken: .orange, labelMode: .hidden
+        )
+        let tool = PolylineTool()
+        let marks = DrawingNodeGeometry.marks(
+            for: poly, mapper: m,
+            isVisible: tool.isVisible(drawing: poly, mapper: m),
+            maxAnchors: tool.requiredAnchors.upperBound
+        )
+        #expect(marks.count == 7)
+        if case let .proxy(idx0, _, left0) = marks[0] {
+            #expect(idx0 == 0 && left0 == true)
+        } else { Issue.record("marks[0] 应为左代理") }
+        if case let .proxy(idx6, _, left6) = marks[6] {
+            #expect(idx6 == 6 && left6 == false)
+        } else { Issue.record("marks[6] 应为右代理") }
+
+        // 代理标记点处不可命中
+        let frame = m.viewport.mainChartFrame
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: CGPoint(x: frame.minX, y: m.priceToY(12)),
+            drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max
+        ) == nil)
+
+        // 重合节点 4 与 5：精确命中取原下标较小者 4
+        let pt45 = CGPoint(x: m.indexToX(45), y: m.priceToY(16))
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: pt45, drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max
+        ) == 4)
+
+        // 近邻两节点：向 real(2) 偏移 1pt，距离严格近于 real(3) → 命中 2
+        let pt2 = CGPoint(x: m.indexToX(25), y: m.priceToY(16))
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: CGPoint(x: pt2.x + 1, y: pt2.y),
+            drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max
+        ) == 2)
     }
 }

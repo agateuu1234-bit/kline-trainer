@@ -31,9 +31,9 @@ struct TrendLineEditRouterTests {
         return e
     }
 
-    @Test("D145 / P1c-5 四集等价不变量：implemented == Registry == toolsWithStyleMatrix == toolsWithNodes == [.horizontal, .trend, .channel, .rect]")
+    @Test("D145 / P1c-6 四集等价不变量：implemented == Registry == toolsWithStyleMatrix == toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline]")
     func fourSetsAreEqual() {
-        let expected: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect]
+        let expected: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline]
         #expect(DrawingToolType.implemented == expected)
         #expect(Set(DrawingToolRegistry.tools.keys) == expected)
         #expect(DrawingStyleAvailability.toolsWithStyleMatrix == expected)
@@ -147,8 +147,8 @@ struct TrendLineEditRouterTests {
         #expect(e.drawingSession.mode == .draw)
         #expect(e.drawingSession.activeDrawingTool == .trend)
 
-        // 未实现工具 .polyline → no-op
-        DrawingEditRouter.selectOrToggleTool(.polyline, engine: e)
+        // 未实现工具 .golden → no-op
+        DrawingEditRouter.selectOrToggleTool(.golden, engine: e)
         #expect(e.drawingSession.activeDrawingTool == .trend)
         #expect(e.drawingSession.mode == .draw)
         #expect(e.canUndoDrawing == true)

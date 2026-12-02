@@ -49,6 +49,8 @@ public final class DrawingSession {
     /// **D55：瞬时 UI 状态，绝不落盘**（`DrawingObject` 不新增字段，本容器不进任何存储路径）。
     public private(set) var selectedDrawingID: DrawingID?
     public private(set) var selectedPanel: PanelId?
+    /// P1c-6（Q20/4A）：`.select` 模式下当前被点击选中的节点下标（全 5 工具通用）；换线/空白/拖动/退画线均清空。
+    public private(set) var selectedNodeIndex: Int?
 
     /// PR-4（PD1）：某面板**最近一次真实渲染所用**的坐标映射器，由
     /// `ChartContainerView.Coordinator.rebuildRenderState` 在写完 `view.renderState` 后发布。
@@ -133,6 +135,7 @@ public final class DrawingSession {
         endNodeDrag()                              // D135c：「换了选中 ⇒ 不可能有节点拖动」，语义恒等式由构造保证
         selectedDrawingID = id
         selectedPanel = panel
+        selectedNodeIndex = nil
         selectionGeometryVisible = true            // 命中即证明此刻几何可见（hitTest 内部就是 visibleGeometry != nil，D40）
     }
 
@@ -143,7 +146,26 @@ public final class DrawingSession {
         endNodeDrag()                              // D135c：「没有选中 ⇒ 不可能有节点拖动」，节点只存在于选中的线上
         selectedDrawingID = nil
         selectedPanel = nil
+        selectedNodeIndex = nil
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）
+    }
+
+    /// P1c-6（Q20）：设置当前选中节点下标（fail-closed：仅在 `.select` 且已选中某条线、下标非负且无节点拖动进行中时有效）。
+    func setSelectedNodeIndex(_ index: Int?) {
+        guard let index else {
+            clearSelectedNode()
+            return
+        }
+        guard tapSelectionAllowed(),
+              drawingModeActive,
+              mode == .select,
+              selectedDrawingID != nil,
+              index >= 0 else { return }
+        selectedNodeIndex = index
+    }
+
+    func clearSelectedNode() {
+        selectedNodeIndex = nil
     }
 
     /// D57：切换画线/选择态。切 `.select` 保留 activeDrawingTool、丢 pending（半成品多锚线不跨态存活）。
@@ -161,6 +183,14 @@ public final class DrawingSession {
 
     /// D31/D42：pending 锚的**归属面板** = 落锚时被点击的面板。**与 activePanel 无关**。
     public private(set) var pendingAnchorPanel: PanelId?
+
+    /// P1c-6（Q4/D159）：折线是否处于 4 键画制草稿态。首锚落下置 true；
+    /// 回退至 0 锚仍为 true（Q4=1A）；完成/取消/跨面板/切工具/退画线/切周期置 false。
+    public private(set) var isPolylineDraftActive: Bool = false
+
+    /// P1c-6（N4/N6）：折线锚点级独立前进栈（第二套栈，与 DrawingsDelta 严格隔离）。
+    /// 仅在 `undoPendingAnchor` 时入栈，于 `redoPendingAnchor` 时出栈；落新锚或丢草稿立即清空。
+    public private(set) var pendingRedoAnchors: [DrawingAnchor] = []
 
     /// D135（P1c 第 3 片）：节点拖动的**瞬时态**，与 `pendingAnchors` 同族 —— 瞬时、**绝不落盘**、
     /// 退出画线即清。⛔ 拖动期间**不碰** `engine.drawings`：`drawingsRevision` 每 +1 就触发一次
@@ -189,6 +219,7 @@ public final class DrawingSession {
 
     /// 占槽。**两半同时赋值**（G15 钉死「同生同死」）。
     func beginNodeDrag(_ owner: NodeDragOwner, anchor: DrawingAnchor) {
+        selectedNodeIndex = nil
         nodeDragOwner = owner
         nodeDragCurrent = anchor
     }
@@ -278,18 +309,47 @@ public final class DrawingSession {
     func discardPendingAnchors() {
         pendingAnchors = []
         pendingAnchorPanel = nil
+        pendingRedoAnchors = []
+        isPolylineDraftActive = false
     }
 
     /// 落锚。D42：归属 = 被点击的面板。D31：落在 ≠ pendingAnchorPanel 的面板 →
     /// 先只丢 pending（**保工具**），再在新面板起新锚。
     /// 非画线模式 / 无工具 → no-op（fail-closed：「没有工具却攒着 pending」不可表达）。
     func addAnchor(_ anchor: DrawingAnchor, panel: PanelId) {
-        guard drawingModeActive, activeDrawingTool != nil, mode == .draw else { return }   // 选择态恒不落锚
+        guard drawingModeActive, let tool = activeDrawingTool, mode == .draw else { return }   // 选择态恒不落锚
         if let owner = pendingAnchorPanel, owner != panel {
             discardPendingAnchors()
         }
         pendingAnchors.append(anchor)
         pendingAnchorPanel = panel
+        pendingRedoAnchors = []
+        if tool == .polyline {
+            isPolylineDraftActive = true
+        }
+    }
+
+    /// P1c-6：折线锚点级回退（第二套独立撤销栈）。
+    /// Q4=1A：即使回退到 0 锚仍保留 `isPolylineDraftActive` 与 `pendingAnchorPanel`。
+    @discardableResult
+    func undoPendingAnchor() -> Bool {
+        guard drawingModeActive, mode == .draw, activeDrawingTool == .polyline, isPolylineDraftActive else {
+            return false
+        }
+        guard let last = pendingAnchors.popLast() else { return false }
+        pendingRedoAnchors.append(last)
+        return true
+    }
+
+    /// P1c-6：折线锚点级前进（从独立前进栈恢复最近回退的锚点）。
+    @discardableResult
+    func redoPendingAnchor() -> Bool {
+        guard drawingModeActive, mode == .draw, activeDrawingTool == .polyline, isPolylineDraftActive else {
+            return false
+        }
+        guard let next = pendingRedoAnchors.popLast() else { return false }
+        pendingAnchors.append(next)
+        return true
     }
 
     /// pending → DrawingObject。**DrawingObject 的唯一写入点**：先造裸对象（锚/工具/面板位，与样式无关），

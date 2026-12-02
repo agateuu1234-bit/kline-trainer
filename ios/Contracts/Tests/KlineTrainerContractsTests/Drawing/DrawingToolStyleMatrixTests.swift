@@ -5,28 +5,28 @@
 import Testing
 @testable import KlineTrainerContracts
 
-@Suite("T1 / D148 / Q14 样式矩阵真值表（水平线 + 趋势线 + 通道线 + 箱体）")
+@Suite("T1 / D148 / Q14 样式矩阵真值表（水平线 + 趋势线 + 通道线 + 箱体 + 折线）")
 struct DrawingToolStyleMatrixTests {
     typealias A = DrawingStyleAvailability
 
-    private static let registeredTools: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect]
+    private static let registeredTools: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline]
 
-    /// 除已登记矩阵的 [.horizontal, .trend, .channel, .rect] 外的 9 个表外工具。⚠️ 遍历源**必须**是生产枚举（D118）。
+    /// 除已登记矩阵的 5 个已实现工具外的 8 个表外工具。⚠️ 遍历源**必须**是生产枚举（D118）。
     private var unimplementedTools: [DrawingToolType] {
         DrawingToolType.allCases.filter { !Self.registeredTools.contains($0) }
     }
 
     // MARK: - 防空转三条（spec §5-T1「防空转」，缺一不可）
 
-    @Test("防空转①：遍历源是生产枚举，且规模正确（13 / 表外 9）")
+    @Test("防空转①：遍历源是生产枚举，且规模正确（13 / 表外 8）")
     func enumerationIsNotVacuous() {
         #expect(DrawingToolType.allCases.count == 13)
-        #expect(unimplementedTools.count == 9)
+        #expect(unimplementedTools.count == 8)
         #expect(LineSubType.allCases.count == 3)
         #expect(LabelMode.allCases.count == 4)
     }
 
-    @Test("防空转②：表的键恰好是 {.horizontal, .trend, .channel, .rect}")
+    @Test("防空转②：表的键恰好是 {.horizontal, .trend, .channel, .rect, .polyline}")
     func tableHasExpectedRows() {
         #expect(A.toolsWithStyleMatrix == Self.registeredTools)
     }
@@ -62,23 +62,25 @@ struct DrawingToolStyleMatrixTests {
         }
     }
 
-    @Test("Q14-2 / P1c-5-N9 · 箱体两维正交：线型三档有效性全 true、UI 线型全 false、标注 12 格全 false")
-    func q14_rectMatrixAndUiRules() {
-        var checked = 0
-        for sub in LineSubType.allCases {
-            #expect(A.isRenderableSubType(sub, toolType: .rect))
-            #expect(!A.uiLineSubTypeEnabled(sub, toolType: .rect))
-            for mode in LabelMode.allCases {
-                #expect(!A.uiLabelModeEnabled(mode, lineSubType: sub, toolType: .rect))
-                #expect(A.normalizedLabelMode(current: mode, lineSubType: sub, toolType: .rect) == .hidden)
-                checked += 1
+    @Test("Q14-2 / P1c-5-N9 / P1c-6 · 箱体与折线两维正交：线型三档有效性全 true、UI 线型全 false、标注 12 格全 false")
+    func q14_rectAndPolylineMatrixAndUiRules() {
+        for tool in [DrawingToolType.rect, .polyline] {
+            var checked = 0
+            for sub in LineSubType.allCases {
+                #expect(A.isRenderableSubType(sub, toolType: tool))
+                #expect(!A.uiLineSubTypeEnabled(sub, toolType: tool))
+                for mode in LabelMode.allCases {
+                    #expect(!A.uiLabelModeEnabled(mode, lineSubType: sub, toolType: tool))
+                    #expect(A.normalizedLabelMode(current: mode, lineSubType: sub, toolType: tool) == .hidden)
+                    checked += 1
+                }
             }
+            #expect(checked == 12)
+            #expect(A.hasAnyEnabledLabelMode(for: tool) == false)
         }
-        #expect(checked == 12)
-        #expect(A.hasAnyEnabledLabelMode(for: .rect) == false)
     }
 
-    @Test("T1b 有效性 · 其余 9 个表外工具 × 3 种线型 恒 true（27 格）")
+    @Test("T1b 有效性 · 其余 8 个表外工具 × 3 种线型 恒 true（24 格）")
     func t1b_renderableUnimplemented() {
         var checked = 0
         for t in unimplementedTools {
@@ -88,7 +90,7 @@ struct DrawingToolStyleMatrixTests {
                 checked += 1
             }
         }
-        #expect(checked == 27)
+        #expect(checked == 24)
     }
 
     // MARK: - T1c/T1d 标注归一化列
@@ -113,7 +115,7 @@ struct DrawingToolStyleMatrixTests {
         #expect(checked == 12)
     }
 
-    @Test("T1d 归一化 · 其余 9 个表外工具：恒原样返回 current（108 格），UI 判据全 false")
+    @Test("T1d 归一化 · 其余 8 个表外工具：恒原样返回 current（96 格），UI 判据全 false")
     func t1d_normalizedUnimplemented() {
         var checked = 0
         for t in unimplementedTools {
@@ -128,15 +130,15 @@ struct DrawingToolStyleMatrixTests {
                 }
             }
         }
-        #expect(checked == 108)
+        #expect(checked == 96)
     }
 
     // MARK: - T1e 可编辑性
 
-    @Test("T1e 可编辑：水平线 / 趋势线 / 通道线 / 箱体 ✅，其余 9 个 ❌（13 格）")
+    @Test("T1e 可编辑：水平线 / 趋势线 / 通道线 / 箱体 / 折线 ✅，其余 8 个 ❌（13 格）")
     func t1e_editable() {
         var checked = 0
-        for tool in [DrawingToolType.horizontal, .trend, .channel, .rect] {
+        for tool in [DrawingToolType.horizontal, .trend, .channel, .rect, .polyline] {
             #expect(A.isEditableToolType(tool))
             checked += 1
         }

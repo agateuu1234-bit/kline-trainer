@@ -78,12 +78,12 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#3 D31 跨 Coordinator：上面板 pending + 下面板落锚 → 只丢 pending，工具/会话存活")
     func crossCoordinatorPendingDiscard() {
         let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
-        // 人造未实现多锚占位工具场景：.polyline 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
+        // 人造未实现多锚占位工具场景：.golden 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
         // → 落一锚不会提交，pending 留得住。公共入口对未实现工具 fail-closed（whole-branch R2-high），
         // 故绕开 beginDrawingSession、直接用内部 API 复现跨 Coordinator pending 丢弃，并手动维持两面板武装。
-        engine.drawingSession.activate(tool: .polyline)
-        engine.armPanelForDrawing(.polyline, panel: .upper)
-        engine.armPanelForDrawing(.polyline, panel: .lower)
+        engine.drawingSession.activate(tool: .golden)
+        engine.armPanelForDrawing(.golden, panel: .upper)
+        engine.armPanelForDrawing(.golden, panel: .lower)
         upperC.handleDrawingTapForTesting(at: mainChartPoint(upperV))
         #expect(engine.drawingSession.pendingAnchors.count == 1)
         #expect(engine.drawingSession.pendingAnchorPanel == .upper)
@@ -92,7 +92,7 @@ struct ChartContainerViewDrawingSessionTests {
 
         #expect(engine.drawingSession.pendingAnchors.count == 1)        // 上面板那个被丢，只剩下面板的新锚
         #expect(engine.drawingSession.pendingAnchorPanel == .lower)     // ← 私有 pending 时下面板清不掉上面板的
-        #expect(engine.drawingSession.activeDrawingTool == .polyline)   // ← 走 discardPendingAnchors，不是 cancel()
+        #expect(engine.drawingSession.activeDrawingTool == .golden)   // ← 走 discardPendingAnchors，不是 cancel()
         #expect(engine.drawingSession.drawingModeActive == true)
         #expect(engine.drawings.isEmpty)                                 // 未成形，不提交
     }
@@ -100,16 +100,16 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#1 D39：反复 sync/updateUIView **不改写**工具（1b-i 的类型行 toggle 不会被撤销）")
     func repeatedSyncNeverRewritesTool() {
         let (engine, upperC, _, upperV, _) = makeRig()
-        // 模拟「选了另一工具」：.polyline 尚未实现，公共入口 fail-closed（whole-branch R2-high），
+        // 模拟「选了另一工具」：.golden 尚未实现，公共入口 fail-closed（whole-branch R2-high），
         // 且本测试恰好需要一个 ≠ .horizontal 的未实现工具才能证明 sync 没有把它 re-arm 回 .horizontal ——
         // 借内部 API 直接置容器状态，并手动维持不变量（两面板都武装）。
-        engine.drawingSession.activate(tool: .polyline)
-        engine.armPanelForDrawing(.polyline, panel: .upper)
-        engine.armPanelForDrawing(.polyline, panel: .lower)
+        engine.drawingSession.activate(tool: .golden)
+        engine.armPanelForDrawing(.golden, panel: .upper)
+        engine.armPanelForDrawing(.golden, panel: .lower)
         for _ in 0..<5 {
             upperC.sync(panel: .upper, engine: engine, view: upperV)   // = updateUIView 反复触发
         }
-        #expect(engine.drawingSession.activeDrawingTool == .polyline)  // ← 改造前会被 re-arm 成 .horizontal
+        #expect(engine.drawingSession.activeDrawingTool == .golden)  // ← 改造前会被 re-arm 成 .horizontal
         #expect(engine.drawingSession.drawingModeActive == true)
     }
 
@@ -737,6 +737,82 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
         #expect(engine.drawingSession.selectedDrawingID == created.id)
         #expect(upperV.renderState.pendingAnchors.isEmpty)
+    }
+
+    @Test("P1c-6: .polyline 第 1/2/3 下不自动提交且激活 4 键画制草稿态，finishPolylineDraft 后提交选中并退出草稿")
+    func polylineMultiTapPendingAndFinishCommit() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+        engine.beginDrawingSession(tool: .polyline)
+
+        let vp = upperV.renderState.viewport
+        #expect(vp.visibleCount >= 2)
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 15))
+        #expect(engine.drawings.isEmpty)
+        #expect(engine.drawingSession.isPolylineDraftActive == true)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 15))
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 25))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 3)
+
+        #expect(DrawingEditRouter.finishPolylineDraft(engine: engine) == true)
+        upperC.rebuildRenderState(bounds: bounds)
+        #expect(engine.drawings.count == 1)
+        let created = try #require(engine.drawings.first)
+        #expect(created.toolType == .polyline)
+        #expect(created.anchors.count == 3)
+        #expect(engine.drawingSession.isPolylineDraftActive == false)
+        #expect(engine.drawingSession.selectedDrawingID == created.id)
+        #expect(upperV.renderState.pendingAnchors.isEmpty)
+    }
+
+    @Test("P1c-6 同墨外环全工具生效：.draw 提交后 renderState 标示最新锚点；.select 点趋势线节点切选中态且禁删单节点")
+    func drawCommitAndSelectNodeHighlightAcrossNonPolylineTools() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+
+        // 1) .draw 水平线提交后，renderState.selectedNodeIndex == 0（同时 session.selectedNodeIndex 仍为 nil）
+        engine.beginDrawingSession(tool: .horizontal)
+        upperC.handleDrawingTapForTesting(at: mainChartPoint(upperV))
+        try #require(engine.drawings.count == 1)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+
+        // 2) .draw 趋势线落 1 锚后提交第 2 锚，renderState.selectedNodeIndex == 1
+        engine.beginDrawingSession(tool: .trend)
+        let vp = upperV.renderState.viewport
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(upperV.renderState.selectedNodeIndex == nil) // 落新 pending 时旧线外环已清
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 20))
+        try #require(engine.drawings.count == 2)
+        #expect(upperV.renderState.selectedNodeIndex == 1)
+
+        // 3) .select 态点趋势线先选中线、再点节点 0 → 置 selectedNodeIndex == 0，但删单节点仍禁止
+        engine.drawingSession.setMode(.select)
+        upperC.rebuildRenderState(bounds: bounds)
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawingSession.selectedDrawingID == engine.drawings[1].id)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawingSession.selectedNodeIndex == 0)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        #expect(!DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine))
     }
 }
 #endif

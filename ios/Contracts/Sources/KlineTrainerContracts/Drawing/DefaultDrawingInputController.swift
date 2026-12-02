@@ -35,11 +35,14 @@ public final class DefaultDrawingInputController: DrawingInputController {
                       price: mapper.yToPrice(point.y))
     }
 
-    /// Q12（P1c-4）：最小锚数唯一真相在 `DrawingToolRegistry.tools[tool]?.requiredAnchors.lowerBound`
-    /// （结合 `DrawingToolType.implemented` 门槛）；未实现工具一律返回 `false`。
+    /// Q12（P1c-4）与 D159（P1c-6）：最小锚数唯一真相在 `DrawingToolRegistry.tools[tool]?.requiredAnchors`；
+    /// 固定锚工具（`lowerBound == upperBound`）达标即自动提交，不定锚工具（`lowerBound < upperBound`）
+    /// 单击永远只追加锚点、靠显式完成收尾；未实现工具一律返回 `false`。
     public func shouldCommit(current: [DrawingAnchor], tool: DrawingToolType) -> Bool {
         guard DrawingToolType.implemented.contains(tool),
               let impl = DrawingToolRegistry.tools[tool] else { return false }
-        return current.count >= impl.requiredAnchors.lowerBound
+        let range = impl.requiredAnchors
+        guard range.lowerBound == range.upperBound else { return false }
+        return current.count >= range.lowerBound
     }
 }

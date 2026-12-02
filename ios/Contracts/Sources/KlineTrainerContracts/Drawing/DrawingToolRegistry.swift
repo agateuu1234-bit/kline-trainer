@@ -12,5 +12,6 @@ public enum DrawingToolRegistry {
         .trend: TrendLineTool(),
         .channel: ChannelTool(),
         .rect: RectTool(),
+        .polyline: PolylineTool(),
     ]
 }

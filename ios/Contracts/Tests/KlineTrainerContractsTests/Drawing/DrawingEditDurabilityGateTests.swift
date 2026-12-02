@@ -124,14 +124,14 @@ struct DrawingEditDurabilityGateTests {
     @Test("工具门端到端（codex plan-R11-F1）：未实现的已知工具线 —— 进得来、但改样式被拒")
     func unimplementedToolLineIsPreservedNotEditable() throws {
         let e = TrainingEngine.preview()
-        // 一条 `.polyline` 线（已知枚举、无未来枚举值 → D61 门不命中）；经 append 进来是**合法**的
-        let unimplemented = DrawingObject(id: "P", toolType: .polyline,
+        // 一条 `.golden` 线（已知枚举、无未来枚举值 → D61 门不命中）；经 append 进来是**合法**的
+        let unimplemented = DrawingObject(id: "G", toolType: .golden,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(e.appendDrawing(unimplemented) == true)      // 进来宽松（PR-1 行为，不得回归）
         let before = e.drawings
         let rev = e.drawingsRevision
-        #expect(e.updateDrawingStyle(id: "P", style: style(4, .green)) == false)   // 改写保守
+        #expect(e.updateDrawingStyle(id: "G", style: style(4, .green)) == false)   // 改写保守
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 
@@ -262,10 +262,10 @@ struct DrawingEditDurabilityGateTests {
     }
 
     /// 契约举证（spec §3 第 3 条第 ① 分量）：未实现工具线在本构建**选不中** ⇒ 路由够不着 ⇒ 用户锁不了它。
-    @Test("L8 契约: .polyline 线不出现在命中结果里（无渲染器 ⇒ 选不中），已注册 .horizontal/.trend/.channel/.rect 可命中")
+    @Test("L8 契约: .golden 线不出现在命中结果里（无渲染器 ⇒ 选不中），已注册 .horizontal/.trend/.channel/.rect/.polyline 可命中")
     @MainActor func futureToolTypeIsNotHittable() throws {
         let unimplemented = DrawingObject(
-            id: "P1", toolType: .polyline,
+            id: "G1", toolType: .golden,
             anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 50.0),
                       DrawingAnchor(period: .m3, candleIndex: 5, price: 50.0)],
             isExtended: false, panelPosition: 0, revealTick: 0, period: .m3,
@@ -281,7 +281,7 @@ struct DrawingEditDurabilityGateTests {
         let hit = DrawingHitTester.firstHit(
             in: [unimplemented], point: CGPoint(x: 10, y: 50),
             mapper: mapper, tools: DrawingToolRegistry.tools)
-        #expect(hit == nil, "注册表里没有 .polyline 的渲染器，却命中了 —— 契约论点 ① 不成立")
+        #expect(hit == nil, "注册表里没有 .golden 的渲染器，却命中了 —— 契约论点 ① 不成立")
         let hline = makeHorizontalDrawing(id: "H1", price: 50)
         #expect(DrawingHitTester.firstHit(in: [hline], point: CGPoint(x: 10, y: 50),
                                           mapper: mapper,
@@ -315,6 +315,15 @@ struct DrawingEditDurabilityGateTests {
                                           mapper: mapper,
                                           tools: DrawingToolRegistry.tools) != nil,
                 ".rect 应已注册在 DrawingToolRegistry.tools 并可命中")
+        let polyline = DrawingObject(
+            id: "P1", toolType: .polyline,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 50),
+                      DrawingAnchor(period: .m3, candleIndex: 5, price: 50)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m3)
+        #expect(DrawingHitTester.firstHit(in: [polyline], point: CGPoint(x: 30, y: 50),
+                                          mapper: mapper,
+                                          tools: DrawingToolRegistry.tools) != nil,
+                ".polyline 应已注册在 DrawingToolRegistry.tools 并可命中")
     }
 
     /// L8b 契约分量②（codex P-R1-F3）：**即便绕过路由直调引擎**，保存后 `toolType` 与全部未来字节

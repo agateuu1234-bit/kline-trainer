@@ -134,4 +134,56 @@ struct DrawingNodeRendererTests {
                     "非法 diameter=\(invalid) 必须 fail-closed 不绘制")
         }
     }
+
+    @Test("Q20(4A): selectedNodeIndex 仅对匹配真实节点绘同色靶环(1.5pt/2pt间隔)，日/夜无蓝染，proxy 与未选中节点无外环")
+    func q20_selectedNodeIndexDrawsSameInkTargetRingOnlyOnSelectedRealNode() {
+        func renderSelected(
+            _ marks: [DrawingNodeGeometry.NodeMark],
+            selectedNodeIndex: Int?,
+            scheme: AppColorScheme = .light,
+            clip: CGRect = CGRect(x: 0, y: 0, width: Self.W, height: Self.H)
+        ) -> [UInt8] {
+            var data = [UInt8](repeating: 0, count: Self.W * Self.H * 4)
+            let ctx = CGContext(
+                data: &data, width: Self.W, height: Self.H,
+                bitsPerComponent: 8, bytesPerRow: Self.W * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            DrawingNodeRenderer.draw(
+                ctx: ctx, marks: marks, scheme: scheme,
+                clipTo: clip, selectedNodeIndex: selectedNodeIndex
+            )
+            return data
+        }
+
+        let marks: [DrawingNodeGeometry.NodeMark] = [
+            .real(index: 0, at: CGPoint(x: 150, y: 180)),
+            .real(index: 1, at: CGPoint(x: 400, y: 180)),
+            .proxy(index: 2, at: CGPoint(x: 0, y: 180), pointingLeft: true)
+        ]
+
+        // 日间选中 node 1：node 1 半径 d/2≈3.5，环距中心约 3.5+2+0.75=6.25 → dx=6 处应有墨，node 0 dx=6 处无墨
+        let light = renderSelected(marks, selectedNodeIndex: 1, scheme: .light)
+        #expect(Self.columnInk(light, x: 406) > 0, "选中节点 1 外 6pt 处应有同色靶环")
+        #expect(Self.columnInk(light, x: 156) == 0, "未选中节点 0 外 6pt 处不得有环")
+        if let ringPx = Self.pixel(light, x: 406, y: 180) {
+            #expect(ringPx.r < 0.05 && ringPx.g < 0.05 && ringPx.b < 0.05, "日间靶环必须纯黑同墨，无蓝染")
+        } else {
+            Issue.record("日间靶环 (406, 180) 像素未命中")
+        }
+
+        // 夜间选中 node 1：纯白同墨
+        let dark = renderSelected(marks, selectedNodeIndex: 1, scheme: .dark)
+        if let ringPx = Self.pixel(dark, x: 406, y: 180) {
+            #expect(ringPx.r > 0.95 && ringPx.g > 0.95 && ringPx.b > 0.95, "夜间靶环必须纯白同墨")
+        } else {
+            Issue.record("夜间靶环 (406, 180) 像素未命中")
+        }
+
+        // 选中 proxy(index: 2)：不画外环（与未选中相同）
+        let proxySelected = renderSelected(marks, selectedNodeIndex: 2, scheme: .light)
+        let noneSelected = renderSelected(marks, selectedNodeIndex: nil, scheme: .light)
+        #expect(proxySelected == noneSelected, "代理标记不得绘制靶环")
+    }
 }

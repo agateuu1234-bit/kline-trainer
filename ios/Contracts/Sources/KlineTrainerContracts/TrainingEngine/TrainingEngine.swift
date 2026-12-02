@@ -446,7 +446,9 @@ public final class TrainingEngine {
     ///    （同 `beginDrawingSession` 的事务性先例），绝不留「铅笔钮亮着、点图没反应」的裂脑态。
     private func restoreDrawingSessionAfterPeriodChange() {
         guard drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool else { return }
-        if !drawingSession.pendingAnchors.isEmpty { drawingSession.discardPendingAnchors() }
+        if !drawingSession.pendingAnchors.isEmpty || drawingSession.isPolylineDraftActive || !drawingSession.pendingRedoAnchors.isEmpty {
+            drawingSession.discardPendingAnchors()
+        }
         // P1c 第 3 片 Task 11（N8）：周期组合真的变了 ⇒ 正在进行的节点拖动**作废**（D138 末行，
         // 与「第二根手指落下→就地定住」刻意不同）——新周期下写进去的锚点与旧周期坐标系对不上，
         // 正是 N8 禁止的混周期坏数据，作废不写。⚠️ 下面 `clearSelection()` 内部本就会连带调
@@ -1308,6 +1310,47 @@ extension TrainingEngine {
         // ⑥ D80：**短路的条件是「相等」**（生产范式 `guard updated != old else { return true }`，`:1219`）。
         // ⛔ 写反成「不相等就短路」会恰好覆盖所有真正改变锚点的拖动 ⇒ 松手报成功却没写、线当场弹回。
         guard updated != old else { return true }
+        drawings[i] = updated
+        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+        drawingsRevision += 1
+        return true
+    }
+
+    /// P1c-6（N7–N10 / 3A）：删除折线的单个锚点，重连剩余节点并记一条 `.replaced` 进主撤销栈。
+    /// 门控（任意不满足 → false + drawingsRevision 零增量）：
+    ///   ⓪ 非复盘模式
+    ///   ① id 非空且唯一匹配
+    ///   ② locked == false
+    ///   ②b 仅 .polyline 且 isEditableToolType
+    ///   ③ 无已知未来未知枚举值或未知顶层字段
+    ///   ④ 3A：删前 `anchors.count > 2`（不得留下单锚折线）且 `anchorIndex` 越界保护
+    @discardableResult
+    func removeDrawingAnchor(id: DrawingID, anchorIndex: Int) -> Bool {
+        guard flow.mode != .review else { return false }
+        guard !id.isEmpty else { return false }
+        let matches = drawings.indices.filter { drawings[$0].id == id }
+        guard matches.count == 1, let i = matches.first else { return false }
+        let old = drawings[i]
+        guard !old.locked else { return false }
+        guard old.toolType == .polyline,
+              DrawingStyleAvailability.isEditableToolType(old.toolType) else { return false }
+        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }
+        guard old.anchors.count > 2, old.anchors.indices.contains(anchorIndex) else { return false }
+
+        var anchors = old.anchors
+        anchors.remove(at: anchorIndex)
+        let updated = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: anchors,
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: old.colorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: old.text, fontSize: old.fontSize,
+            textColorToken: old.textColorToken, textForm: old.textForm,
+            tailAnchor: old.tailAnchor
+        )
         drawings[i] = updated
         recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
         drawingsRevision += 1

@@ -174,17 +174,17 @@ struct UpdateDrawingAnchorTests {
 
     // ── ②b 工具门 ──
 
-    @Test("T7-②b 违规：`.polyline` 未实现工具线（本构建不懂它的样式/锚点语义）→ updateDrawingAnchor 拒绝")
+    @Test("T7-②b 违规：`.golden` 未实现工具线（本构建不懂它的样式/锚点语义）→ updateDrawingAnchor 拒绝")
     func unsupportedToolTypeRejectsAnchorEdit() throws {
         let e = TrainingEngine.preview()
-        let unimplemented = DrawingObject(id: "P", toolType: .polyline,
+        let unimplemented = DrawingObject(id: "G", toolType: .golden,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(e.appendDrawing(unimplemented) == true)   // 进得来（append 宽松，PR-1 行为）
         let before = e.drawings
         let rev = e.drawingsRevision
         let newAnchor = DrawingAnchor(period: .daily, candleIndex: 10, price: 99)
-        #expect(e.updateDrawingAnchor(id: "P", anchorIndex: 0, anchor: newAnchor) == false)
+        #expect(e.updateDrawingAnchor(id: "G", anchorIndex: 0, anchor: newAnchor) == false)
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 
