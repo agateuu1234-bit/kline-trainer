@@ -446,7 +446,9 @@ public final class TrainingEngine {
     ///    （同 `beginDrawingSession` 的事务性先例），绝不留「铅笔钮亮着、点图没反应」的裂脑态。
     private func restoreDrawingSessionAfterPeriodChange() {
         guard drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool else { return }
-        if !drawingSession.pendingAnchors.isEmpty { drawingSession.discardPendingAnchors() }
+        if !drawingSession.pendingAnchors.isEmpty || drawingSession.isPolylineDraftActive || !drawingSession.pendingRedoAnchors.isEmpty {
+            drawingSession.discardPendingAnchors()
+        }
         // P1c 第 3 片 Task 11（N8）：周期组合真的变了 ⇒ 正在进行的节点拖动**作废**（D138 末行，
         // 与「第二根手指落下→就地定住」刻意不同）——新周期下写进去的锚点与旧周期坐标系对不上，
         // 正是 N8 禁止的混周期坏数据，作废不写。⚠️ 下面 `clearSelection()` 内部本就会连带调

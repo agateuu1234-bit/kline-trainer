@@ -544,4 +544,73 @@ enum DrawingEditRouter {
     static func redoButtonEnabled(engine: TrainingEngine) -> Bool {
         !nodeDragInFlight(engine: engine) && engine.canRedoDrawing   // D135d
     }
+
+    // MARK: 折线画制草稿与锚点级独立撤销栈（P1c-6，Q4/Q5/D159）
+
+    /// UI 与路由共享：是否处于折线 4 键画制底栏态（含 Q4 回退至 0 锚点的草稿存活期）。
+    static func isPolylineDraftBarActive(engine: TrainingEngine) -> Bool {
+        let s = engine.drawingSession
+        return s.drawingModeActive && s.mode == .draw && s.activeDrawingTool == .polyline && s.isPolylineDraftActive
+    }
+
+    static func canCancelPolylineDraft(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine) && isPolylineDraftBarActive(engine: engine)
+    }
+
+    /// Q5=2A：至少 2 个已落锚点才允许点击「完成划线」。
+    static func canFinishPolylineDraft(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && isPolylineDraftBarActive(engine: engine)
+            && engine.drawingSession.pendingAnchors.count >= 2
+    }
+
+    static func canUndoPolylineAnchor(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && isPolylineDraftBarActive(engine: engine)
+            && !engine.drawingSession.pendingAnchors.isEmpty
+    }
+
+    static func canRedoPolylineAnchor(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && isPolylineDraftBarActive(engine: engine)
+            && !engine.drawingSession.pendingRedoAnchors.isEmpty
+    }
+
+    /// 取消划线：清 pending 与前进栈，退回常规底栏并保留 `.polyline` `.draw` 态。
+    static func cancelPolylineDraft(engine: TrainingEngine) {
+        guard canCancelPolylineDraft(engine: engine) else { return }
+        engine.drawingSession.discardPendingAnchors()
+    }
+
+    /// 完成划线：Q5=2A `< 2` 锚 fail-closed 返回 `false` 并保留既有首锚；`>= 2` 锚经统一 `commitPendingAndSelect` 提交与可见性门控。
+    @discardableResult
+    static func finishPolylineDraft(engine: TrainingEngine) -> Bool {
+        guard canFinishPolylineDraft(engine: engine) else { return false }
+        let s = engine.drawingSession
+        guard let panel = s.pendingAnchorPanel, let mapper = s.viewportMapper(for: panel) else {
+            s.discardPendingAnchors()
+            s.clearSelection()
+            return false
+        }
+        let beforeReviewCount = engine.reviewDrawings.count
+        let beforeRevision = engine.drawingsRevision
+        commitPendingAndSelect(panel: panel, mapper: mapper, engine: engine)
+        return engine.flow.mode == .review
+            ? engine.reviewDrawings.count > beforeReviewCount
+            : engine.drawingsRevision != beforeRevision
+    }
+
+    /// 回退（锚点级独立撤销栈）。
+    @discardableResult
+    static func undoPolylineAnchor(engine: TrainingEngine) -> Bool {
+        guard canUndoPolylineAnchor(engine: engine) else { return false }
+        return engine.drawingSession.undoPendingAnchor()
+    }
+
+    /// 前进（锚点级独立重做栈）。
+    @discardableResult
+    static func redoPolylineAnchor(engine: TrainingEngine) -> Bool {
+        guard canRedoPolylineAnchor(engine: engine) else { return false }
+        return engine.drawingSession.redoPendingAnchor()
+    }
 }
