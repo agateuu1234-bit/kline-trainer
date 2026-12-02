@@ -132,7 +132,7 @@ public struct TrendLineTool: DrawingTool {
         Self.visibleSegment(for: drawing, mapper: mapper) != nil
     }
 
-    nonisolated private static func distanceFromPoint(
+    nonisolated static func distanceFromPoint(
         _ p: CGPoint,
         toSegmentStart a: CGPoint,
         end b: CGPoint

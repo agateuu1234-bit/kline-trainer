@@ -10,6 +10,7 @@ import CoreGraphics
 @testable import KlineTrainerContracts
 
 #if canImport(UIKit)
+import SwiftUI
 
 @MainActor
 struct DrawDrawingsDispatchTests {
@@ -348,6 +349,124 @@ struct DrawDrawingsDispatchTests {
         let thickInk = pendingInk(thickness: 5)
         #expect(thinInk >= 5 && thinInk <= 9, "最细待落点圆点直径应 ~7pt，实得 \(thinInk)")
         #expect(thickInk >= 14 && thickInk <= 18, "最粗待落点圆点直径应 ~16.3pt，实得 \(thickInk)")
+    }
+
+    @Test("P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内")
+    func channelToolRendersFillBandAndStrokesClippedToMainChartFrame() {
+        let w = 320, h = 240
+        let mapper = makeMapperFixture() // mainChartFrame = 320x200
+        let ch = DrawingObject(
+            id: "CH-PX",
+            toolType: .channel,
+            anchors: [
+                DrawingAnchor(period: .m60, candleIndex: 5, price: 130),
+                DrawingAnchor(period: .m60, candleIndex: 25, price: 130),
+                DrawingAnchor(period: .m60, candleIndex: 15, price: 170),
+            ],
+            isExtended: false, panelPosition: 0, lineSubType: .segment, thickness: 2, colorToken: .blue
+        )
+
+        func renderAndMeasure(scheme: AppColorScheme) -> (fillAlpha: UInt8, edgeAlpha: UInt8, outsideAlpha: UInt8, belowFrameInk: Int) {
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [ch], period: .m60,
+                scheme: scheme, selectedDrawingID: nil, tools: [.channel: ChannelTool()]
+            )
+            func alphaAt(x: Int, cgY: Int) -> UInt8 {
+                let row = h - 1 - cgY
+                return data[(row * w + x) * 4 + 3]
+            }
+            let midX = Int(mapper.indexToX(15).rounded())
+            let midY = Int(mapper.priceToY(150).rounded())
+            let edgeY = Int(mapper.priceToY(130).rounded())
+            let outX = Int(mapper.indexToX(35).rounded())
+            // mainChartFrame maxY=200 → CG bottom-up row 0..<39 位于主图外
+            let belowInk = (0..<39).reduce(0) { acc, row in
+                acc + (0..<w).reduce(0) { $0 + (data[(row * w + $1) * 4 + 3] > 0 ? 1 : 0) }
+            }
+            return (alphaAt(x: midX, cgY: midY), alphaAt(x: midX, cgY: edgeY), alphaAt(x: outX, cgY: midY), belowInk)
+        }
+
+        let light = renderAndMeasure(scheme: .light)
+        let dark = renderAndMeasure(scheme: .dark)
+        #expect(light.fillAlpha >= 18 && light.fillAlpha <= 38)
+        #expect(dark.fillAlpha >= 52 && dark.fillAlpha <= 72)
+        #expect(dark.fillAlpha > light.fillAlpha)
+        #expect(light.edgeAlpha > 200 && dark.edgeAlpha > 200)
+        #expect(light.outsideAlpha == 0 && dark.outsideAlpha == 0)
+        #expect(light.belowFrameInk == 0 && dark.belowFrameInk == 0)
+    }
+
+    @Test("P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内")
+    func rectToolRendersFillAndBordersClippedToMainChartFrame() {
+        let w = 320, h = 240
+        let mapper = makeMapperFixture() // mainChartFrame = 320x200
+        let rectObj = DrawingObject(
+            id: "R-PX",
+            toolType: .rect,
+            anchors: [
+                DrawingAnchor(period: .m60, candleIndex: 5, price: 130),
+                DrawingAnchor(period: .m60, candleIndex: 25, price: 170),
+            ],
+            isExtended: false, panelPosition: 0, lineSubType: .straight, thickness: 2, colorToken: .red
+        )
+
+        func renderAndMeasure(scheme: AppColorScheme) -> (fillAlpha: UInt8, borderAlpha: UInt8, outsideAlpha: UInt8) {
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [rectObj], period: .m60,
+                scheme: scheme, selectedDrawingID: nil, tools: [.rect: RectTool()]
+            )
+            func alphaAt(x: Int, cgY: Int) -> UInt8 {
+                let row = h - 1 - cgY
+                return data[(row * w + x) * 4 + 3]
+            }
+            let midX = Int(mapper.indexToX(15).rounded())
+            let midY = Int(mapper.priceToY(150).rounded())
+            let topY = Int(mapper.priceToY(170).rounded())
+            let outX = Int(mapper.indexToX(35).rounded())
+            return (alphaAt(x: midX, cgY: midY), alphaAt(x: midX, cgY: topY), alphaAt(x: outX, cgY: midY))
+        }
+
+        let light = renderAndMeasure(scheme: .light)
+        let dark = renderAndMeasure(scheme: .dark)
+        #expect(light.fillAlpha >= 12 && light.fillAlpha <= 30)
+        #expect(dark.fillAlpha >= 38 && dark.fillAlpha <= 56)
+        #expect(dark.fillAlpha > light.fillAlpha)
+        #expect(light.borderAlpha > 200 && dark.borderAlpha > 200)
+        #expect(light.outsideAlpha == 0 && dark.outsideAlpha == 0)
+    }
+
+    @Test("P1c-5 类型行与样式面板：DrawingTypeOverlay 含通道线/箱体且 DrawingStyleParams(.rect) 正常实例化")
+    func typeOverlayAndStyleParamsInstantiateForChannelAndRect() {
+        let overlayChannel = DrawingTypeOverlay(
+            activeTool: .channel,
+            isDrawMode: true,
+            onSelectTool: { _ in },
+            onTogglePosition: {}
+        )
+        let overlayRect = DrawingTypeOverlay(
+            activeTool: .rect,
+            isDrawMode: true,
+            onSelectTool: { _ in },
+            onTogglePosition: {}
+        )
+        let paramsRect = DrawingStyleParams(
+            style: DrawingDefaultStyle(),
+            enabled: true,
+            toolType: .rect,
+            scheme: .light,
+            onChange: { _ in }
+        )
+        #expect(overlayChannel.activeTool == .channel)
+        #expect(overlayRect.activeTool == .rect)
+        #expect(paramsRect.toolType == .rect)
     }
 }
 

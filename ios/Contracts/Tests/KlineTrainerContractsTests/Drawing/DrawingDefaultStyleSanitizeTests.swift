@@ -39,21 +39,23 @@ struct DrawingDefaultStyleSanitizeTests {
     ///        M15b 变异全程零判别力的根因，已实测确认）。
     @Test func non_horizontal_tool_keeps_its_label() {
         var s = DrawingDefaultStyle(); s.lineSubType = .ray; s.labelMode = .left
-        let out = s.sanitized(for: .channel)
+        let out = s.sanitized(for: .polyline)
         #expect(out.labelMode == .left)          // 未注册工具：横规则不得外溢
         #expect(out.lineSubType == .ray)
     }
 
-    /// T15b 的第二档：未注册工具 `.channel` 保留 `.segment` 与 `.left`；`.trend` 保留 `.segment` 并把 `.left` 归一为 `.hidden`。
+    /// T15b 的第二档：未注册工具 `.polyline` 保留 `.segment` 与 `.left`；`.trend` / `.channel` / `.rect` 保留 `.segment` 并把 `.left` 归一为 `.hidden`。
     @Test func non_horizontal_tool_keeps_its_subtype() {
         var s = DrawingDefaultStyle(); s.lineSubType = .segment; s.labelMode = .left
-        let outChannel = s.sanitized(for: .channel)
-        #expect(outChannel.lineSubType == .segment)
-        #expect(outChannel.labelMode == .left)
+        let outPolyline = s.sanitized(for: .polyline)
+        #expect(outPolyline.lineSubType == .segment)
+        #expect(outPolyline.labelMode == .left)
 
-        let outTrend = s.sanitized(for: .trend)
-        #expect(outTrend.lineSubType == .segment)
-        #expect(outTrend.labelMode == .hidden)
+        for tool in [DrawingToolType.trend, .channel, .rect] {
+            let out = s.sanitized(for: tool)
+            #expect(out.lineSubType == .segment)
+            #expect(out.labelMode == .hidden)
+        }
     }
 
     /// D149：无参工具中立 sanitized() 只夹紧 thickness，原样保留 .segment 与 .right/.left

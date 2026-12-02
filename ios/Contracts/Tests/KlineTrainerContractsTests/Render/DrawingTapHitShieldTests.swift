@@ -181,6 +181,8 @@ struct DrawingTapHitShieldTests {
         let bottom  = try readSource("UI/DrawingModeBar.swift")   // DrawingBottomBar 与 DrawingModeBar 同文件
         #expect(overlay.contains("\"水平线\""))
         #expect(overlay.contains("\"趋势线\""))
+        #expect(overlay.contains("\"通道线\""))
+        #expect(overlay.contains("\"箱体\""))
         #expect(overlay.contains("accessibilityLabel("))
         #expect(overlay.contains("accessibilityValue("))
         for stateLabel in ["\"画线态（当前工具）\"", "\"画线态（未激活）\"", "\"选择态\""] {

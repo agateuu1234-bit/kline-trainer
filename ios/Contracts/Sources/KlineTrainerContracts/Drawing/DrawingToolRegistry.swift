@@ -10,5 +10,7 @@ public enum DrawingToolRegistry {
     public static let tools: [DrawingToolType: any DrawingTool] = [
         .horizontal: HorizontalLineTool(),
         .trend: TrendLineTool(),
+        .channel: ChannelTool(),
+        .rect: RectTool(),
     ]
 }

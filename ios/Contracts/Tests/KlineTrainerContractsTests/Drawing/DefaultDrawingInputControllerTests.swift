@@ -116,13 +116,19 @@ struct DefaultDrawingInputControllerTests {
         #expect(DefaultDrawingInputController().shouldCommit(current: [], tool: .horizontal) == false)
     }
 
-    @Test("shouldCommit: trend 1 锚 → false、2 锚 → true；未实现 .channel 恒 false")
-    func shouldCommitTrendTwoAnchorsAndUnimplementedFalse() {
+    @Test("shouldCommit: trend/rect 2 锚、channel 3 锚提交；未实现 .polyline 恒 false")
+    func shouldCommitMultiAnchorToolsAndUnimplementedFalse() {
         let a0 = DrawingAnchor(period: .m3, candleIndex: 0, price: 10)
         let a1 = DrawingAnchor(period: .m3, candleIndex: 5, price: 12)
+        let a2 = DrawingAnchor(period: .m3, candleIndex: 3, price: 15)
         let ctrl = DefaultDrawingInputController()
         #expect(ctrl.shouldCommit(current: [a0], tool: .trend) == false)
         #expect(ctrl.shouldCommit(current: [a0, a1], tool: .trend) == true)
+        #expect(ctrl.shouldCommit(current: [a0], tool: .rect) == false)
+        #expect(ctrl.shouldCommit(current: [a0, a1], tool: .rect) == true)
+        #expect(ctrl.shouldCommit(current: [a0], tool: .channel) == false)
         #expect(ctrl.shouldCommit(current: [a0, a1], tool: .channel) == false)
+        #expect(ctrl.shouldCommit(current: [a0, a1, a2], tool: .channel) == true)
+        #expect(ctrl.shouldCommit(current: [a0, a1, a2], tool: .polyline) == false)
     }
 }

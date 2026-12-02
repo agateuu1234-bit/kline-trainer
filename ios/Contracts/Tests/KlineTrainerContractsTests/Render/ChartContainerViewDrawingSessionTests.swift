@@ -78,12 +78,12 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#3 D31 跨 Coordinator：上面板 pending + 下面板落锚 → 只丢 pending，工具/会话存活")
     func crossCoordinatorPendingDiscard() {
         let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
-        // 人造未实现多锚占位工具场景：.channel 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
+        // 人造未实现多锚占位工具场景：.polyline 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
         // → 落一锚不会提交，pending 留得住。公共入口对未实现工具 fail-closed（whole-branch R2-high），
         // 故绕开 beginDrawingSession、直接用内部 API 复现跨 Coordinator pending 丢弃，并手动维持两面板武装。
-        engine.drawingSession.activate(tool: .channel)
-        engine.armPanelForDrawing(.channel, panel: .upper)
-        engine.armPanelForDrawing(.channel, panel: .lower)
+        engine.drawingSession.activate(tool: .polyline)
+        engine.armPanelForDrawing(.polyline, panel: .upper)
+        engine.armPanelForDrawing(.polyline, panel: .lower)
         upperC.handleDrawingTapForTesting(at: mainChartPoint(upperV))
         #expect(engine.drawingSession.pendingAnchors.count == 1)
         #expect(engine.drawingSession.pendingAnchorPanel == .upper)
@@ -92,7 +92,7 @@ struct ChartContainerViewDrawingSessionTests {
 
         #expect(engine.drawingSession.pendingAnchors.count == 1)        // 上面板那个被丢，只剩下面板的新锚
         #expect(engine.drawingSession.pendingAnchorPanel == .lower)     // ← 私有 pending 时下面板清不掉上面板的
-        #expect(engine.drawingSession.activeDrawingTool == .channel)    // ← 走 discardPendingAnchors，不是 cancel()
+        #expect(engine.drawingSession.activeDrawingTool == .polyline)   // ← 走 discardPendingAnchors，不是 cancel()
         #expect(engine.drawingSession.drawingModeActive == true)
         #expect(engine.drawings.isEmpty)                                 // 未成形，不提交
     }
@@ -100,16 +100,16 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#1 D39：反复 sync/updateUIView **不改写**工具（1b-i 的类型行 toggle 不会被撤销）")
     func repeatedSyncNeverRewritesTool() {
         let (engine, upperC, _, upperV, _) = makeRig()
-        // 模拟「选了另一工具」：.channel 尚未实现，公共入口 fail-closed（whole-branch R2-high），
+        // 模拟「选了另一工具」：.polyline 尚未实现，公共入口 fail-closed（whole-branch R2-high），
         // 且本测试恰好需要一个 ≠ .horizontal 的未实现工具才能证明 sync 没有把它 re-arm 回 .horizontal ——
         // 借内部 API 直接置容器状态，并手动维持不变量（两面板都武装）。
-        engine.drawingSession.activate(tool: .channel)
-        engine.armPanelForDrawing(.channel, panel: .upper)
-        engine.armPanelForDrawing(.channel, panel: .lower)
+        engine.drawingSession.activate(tool: .polyline)
+        engine.armPanelForDrawing(.polyline, panel: .upper)
+        engine.armPanelForDrawing(.polyline, panel: .lower)
         for _ in 0..<5 {
             upperC.sync(panel: .upper, engine: engine, view: upperV)   // = updateUIView 反复触发
         }
-        #expect(engine.drawingSession.activeDrawingTool == .channel)   // ← 改造前会被 re-arm 成 .horizontal
+        #expect(engine.drawingSession.activeDrawingTool == .polyline)  // ← 改造前会被 re-arm 成 .horizontal
         #expect(engine.drawingSession.drawingModeActive == true)
     }
 
@@ -660,6 +660,83 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
         #expect(engine.drawingSession.selectedDrawingID == first.id)
         #expect(lowerV.renderState.pendingAnchors.isEmpty)
+    }
+
+    // MARK: - P1c-5：.channel 3 锚与 .rect 2 锚真 Coordinator 落点提交与自动选中
+
+    @Test("P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending")
+    func channelThreeTapCommitAndCrossPanelDiscard() throws {
+        let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+        lowerC.rebuildRenderState(bounds: bounds)
+        engine.beginDrawingSession(tool: .channel)
+
+        let vp = upperV.renderState.viewport
+        #expect(vp.visibleCount >= 2, "前提：推进两步后上面板应至少有 2 根可见 K 线")
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        // 第 1 锚
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        // 跨面板落锚丢第 1 锚
+        lowerC.handleDrawingTapForTesting(at: mainChartPoint(lowerV))
+        #expect(engine.drawings.isEmpty)
+        #expect(engine.drawingSession.pendingAnchorPanel == .lower)
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+
+        // 回到上面板连续落满 3 锚
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 2)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 30))
+        #expect(engine.drawings.count == 1)
+        let created = try #require(engine.drawings.first)
+        #expect(created.toolType == .channel)
+        #expect(created.anchors.count == 3)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawingSession.selectedDrawingID == created.id)
+        #expect(upperV.renderState.pendingAnchors.isEmpty)
+    }
+
+    @Test("P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中")
+    func rectTwoTapCommitAndAutoSelect() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+        engine.beginDrawingSession(tool: .rect)
+
+        let vp = upperV.renderState.viewport
+        #expect(vp.visibleCount >= 2, "前提：推进两步后上面板应至少有 2 根可见 K 线")
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawings.isEmpty)
+        #expect(upperV.renderState.pendingAnchors.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 20))
+        #expect(engine.drawings.count == 1)
+        let created = try #require(engine.drawings.first)
+        #expect(created.toolType == .rect)
+        #expect(created.anchors.count == 2)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawingSession.selectedDrawingID == created.id)
+        #expect(upperV.renderState.pendingAnchors.isEmpty)
     }
 }
 #endif

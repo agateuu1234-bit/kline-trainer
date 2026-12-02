@@ -1,7 +1,7 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift
 // 1a-iii 切片1 Task2：类型行改 overlay（不占 chartPanels VStack 高度，浮在图表上方，`.overlay(alignment: .bottom)`
-// 挂在 TrainingView.chartPanels）。P1c-4（D151）扩展为展示全部已实现双工具 `[.horizontal, .trend]`；
-// D19：仍不 ship 未接线工具与 ②–⑤ 槽位。
+// 挂在 TrainingView.chartPanels）。P1c-4（D151）与 P1c-5 扩展为展示全部已实现工具
+// `[.horizontal, .trend, .channel, .rect]`；D19/D22：仍不 ship 未实现工具与未接线槽位。
 // 1a-iii 切片2 Task3：本视图现是 `DrawingStylePanel`（常驻面板，替代长按卡片）的类型行子块——展开与否
 // 已由 `ChartPanelsContainer` 的挂载条件单独决定（面板存在即展开），本视图不再自判 expanded、也不再持有
 // 长按手势（长按弹卡片的设置入口已被常驻面板取代）；第一道命中盾整体上移到 `DrawingStylePanel` 根
@@ -25,17 +25,17 @@ struct DrawingTypeOverlay: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ForEach([DrawingToolType.horizontal, .trend], id: \.self) { t in
+            ForEach([DrawingToolType.horizontal, .trend, .channel, .rect], id: \.self) { t in
                 let isLit = isDrawMode && activeTool == t
                 Button { onSelectTool(t) } label: {
-                    Image(systemName: t == .horizontal ? "minus" : "line.diagonal")
+                    toolIcon(for: t)
                         .frame(width: 40, height: 32)
                         .overlay(RoundedRectangle(cornerRadius: 6)
                             .stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35),
                                     lineWidth: 1.5))
                         .foregroundStyle(isLit ? Color.accentColor : Color.secondary)
                 }
-                .accessibilityLabel(t == .horizontal ? "水平线" : "趋势线")
+                .accessibilityLabel(toolAccessibilityLabel(for: t))
                 .accessibilityValue(isDrawMode ? (isLit ? "画线态（当前工具）" : "画线态（未激活）") : "选择态")
             }
             Spacer()
@@ -49,6 +49,43 @@ struct DrawingTypeOverlay: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func toolIcon(for tool: DrawingToolType) -> some View {
+        switch tool {
+        case .horizontal:
+            Image(systemName: "minus")
+        case .trend:
+            Image(systemName: "line.diagonal")
+        case .channel:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                p.move(to: CGPoint(x: w * 0.14, y: h * 0.80))
+                p.addLine(to: CGPoint(x: w * 0.72, y: h * 0.20))
+                p.move(to: CGPoint(x: w * 0.28, y: h * 0.88))
+                p.addLine(to: CGPoint(x: w * 0.86, y: h * 0.28))
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            }
+            .frame(width: 16, height: 16)
+        case .rect:
+            Image(systemName: "rectangle")
+        default:
+            EmptyView()
+        }
+    }
+
+    private func toolAccessibilityLabel(for tool: DrawingToolType) -> String {
+        switch tool {
+        case .horizontal: return "水平线"
+        case .trend:      return "趋势线"
+        case .channel:    return "通道线"
+        case .rect:       return "箱体"
+        default:          return tool.rawValue
+        }
     }
 }
 #endif
