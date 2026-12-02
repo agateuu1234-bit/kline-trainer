@@ -473,12 +473,12 @@ Unresolved blockers: none
 - **R6③（NAS 生产库 `training_sets` 完整七元组双向 `EXCEPT ALL` 与状态）**：
   - 查询输出：`3|0|0|0`（恰好 3 行：`id=3,4,5`；双向 `EXCEPT ALL` 均为 0；全部 `status='unsent'`、`lease_id/lease_expires_at/reserved_at` 全为 `NULL`）。
 - **R6④（4 模块零 skip `--junitxml` 闭合守卫）**：
-  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit-r2.xml` → **`150 passed in 6.88s`**（`tests=150, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
+  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit-r3.xml` → **`151 passed in 7.10s`**（`tests=151, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
 - **R6⑤（部署 SQL 与清单夹具等价性）**：
   - NAS `$DIR/sql/{P11,P15,P11b}` 与 `docs/runbooks/{P11,P15,P11b}` 三份 `cat | diff -q` 全过；`backend/tests/fixtures/p4_3_v2_manifest_tuples.json` 与 `manifest-v2.json` `old`/`new` 逐项相等。
 - **Task 6 全量测试实测（本机 + 强制 Linux 工作流逐字容器）**：
-  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1805 passed in 221.64s (0:03:41)`**（0 failed, 0 skipped, 0 errored）；
-  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，`COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs` 剥离 macOS 扩展元数据后安装 `backend/requirements-test.txt` 并逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1805 passed, 1 warning in 219.24s (0:03:39)`**，`LINUX_JUNIT_SUMMARY: tests=1805, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
+  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1806 passed in 219.23s (0:03:39)`**（0 failed, 0 skipped, 0 errored）；
+  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，`COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs` 剥离 macOS 扩展元数据后安装 `backend/requirements-test.txt` 并逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1806 passed, 1 warning in 220.73s (0:03:40)`**，`LINUX_JUNIT_SUMMARY: tests=1806, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
   - 并行隔离验证：`git diff --name-only origin/main...HEAD` 零触碰 `ios/**`、`backend/qmt_{fetch,manifest,pool,fsroot}.py` 及对应测试、`docs/runbooks/2026-08-24-qmt-nas-expose.sh`。
 
 ---

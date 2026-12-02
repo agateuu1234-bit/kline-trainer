@@ -323,28 +323,43 @@ def _verify_fixture_scoped_hashes(
     """用 JSON 解析校验夹具中旧指纹仅允许出现在 `old[*].content_hash`。"""
     data = _loads_json_strict(json_text, relpath=relpath)
 
-    if not isinstance(data, dict) or not isinstance(data.get("old"), list) or not isinstance(data.get("new"), list):
+    if not isinstance(data, dict) or set(data.keys()) != {"old", "new"}:
+        got_keys = sorted(data.keys()) if isinstance(data, dict) else type(data).__name__
+        raise ClosureGuardError(f"{relpath} 必须为仅含 'old' 与 'new' 两个顶层键的 JSON 对象，实际：{got_keys}")
+    if not isinstance(data["old"], list) or not isinstance(data["new"], list):
         raise ClosureGuardError(f"{relpath} 必须为含 'old' 与 'new' 列表的 JSON 对象")
 
     bad_paths: list[str] = []
 
-    def _walk_json(obj: object, *, path: str, allow_old_hash: bool = False) -> None:
+    def _format_loc(loc: tuple[str | int, ...]) -> str:
+        out = ""
+        for part in loc:
+            if isinstance(part, int):
+                out += f"[{part}]"
+            else:
+                out = f"{out}.{part}" if out else part
+        return out
+
+    def _walk_json(obj: object, *, loc: tuple[str | int, ...]) -> None:
         if isinstance(obj, dict):
-            for idx, (k, v) in enumerate(obj.items()):
+            for k, v in obj.items():
                 if FORBIDDEN_OLD_HASH_RE.search(str(k)):
-                    bad_paths.append(f"{path}.<key:{k}>")
-                is_allowed_child = (
-                    re.fullmatch(r"old\[\d+\]", path) is not None and k == "content_hash"
-                )
-                _walk_json(v, path=f"{path}.{k}" if path else str(k), allow_old_hash=is_allowed_child)
+                    bad_paths.append(f"{_format_loc(loc)}.<key:{k}>")
+                _walk_json(v, loc=(*loc, str(k)))
         elif isinstance(obj, list):
             for i, item in enumerate(obj):
-                _walk_json(item, path=f"{path}[{i}]", allow_old_hash=False)
+                _walk_json(item, loc=(*loc, i))
         elif isinstance(obj, str):
-            if FORBIDDEN_OLD_HASH_RE.search(obj) and not allow_old_hash:
-                bad_paths.append(f"{path}={obj!r}")
+            is_allowed_old_hash = (
+                len(loc) == 3
+                and loc[0] == "old"
+                and isinstance(loc[1], int)
+                and loc[2] == "content_hash"
+            )
+            if FORBIDDEN_OLD_HASH_RE.search(obj) and not is_allowed_old_hash:
+                bad_paths.append(f"{_format_loc(loc)}={obj!r}")
 
-    _walk_json(data, path="")
+    _walk_json(data, loc=())
     if bad_paths:
         raise ClosureGuardError(f"{relpath} 在 old[*].content_hash 之外泄露旧指纹：{bad_paths}")
 
@@ -487,7 +502,7 @@ def _collect_b50_scope_files(repo_root: Path) -> list[Path]:
 
 
 def check_b50_wording(repo_root: Path) -> int:
-    """B50 文案守卫：运维部署作用域内不得宣称回滚到 v1 后库存/服务可用（含跨行软换行）。"""
+    """B50 文案守卫：运维部署作用域内不得宣称回滚到 v1 后库存/服务可用（含汉字间跨行软换行）。"""
     files = _collect_b50_scope_files(repo_root)
     violations: list[str] = []
     for p in files:
@@ -508,12 +523,16 @@ def check_b50_wording(repo_root: Path) -> int:
                 collapsed = re.sub(r"\s+", " ", para).strip()
                 if not collapsed:
                     continue
+                cjk_joined = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", collapsed)
+                no_ws = re.sub(r"\s+", "", para)
                 for phrase in _B50_FORBIDDEN_SUBSTRINGS:
-                    if phrase in collapsed:
+                    if phrase in collapsed or phrase in cjk_joined:
                         violations.append(f"{rel}:para#{p_idx}: 命中跨行禁用表述 {phrase!r}")
+                        break
                 for pat in _B50_FORBIDDEN_REGEXES:
-                    if pat.search(collapsed):
+                    if any(pat.search(cand) for cand in (collapsed, cjk_joined, no_ws)):
                         violations.append(f"{rel}:para#{p_idx}: 命中跨行禁用模式 {pat.pattern!r}")
+                        break
     if violations:
         raise ClosureGuardError("B50 文案守卫失败：\n  " + "\n  ".join(violations))
     return len(files)
@@ -828,14 +847,53 @@ def test_tmp_fixture_rejects_duplicate_json_key_and_invalid_row_shape(tmp_path: 
         scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
 
 
-def test_tmp_b50_rejects_soft_line_break_split_wording(tmp_path: Path) -> None:
-    """B50 文案守卫：跨软换行的禁止表述同样必须 fail-closed 拦截。"""
-    _build_v2_candidate_tree(tmp_path)
-    dep = tmp_path / "docs" / "runbooks" / "2026-08-24-qmt-nas-deployment.md"
-    dep.write_text(
-        dep.read_text(encoding="utf-8") + "\n遇到故障可回滚到 v1 后\n库存可用。\n",
+def test_tmp_fixture_rejects_spoofed_root_key_and_extra_keys(tmp_path: Path) -> None:
+    """结构化位置授权与顶层白名单守卫：伪造顶层键 `old[0]` 与额外顶层键必须 fail-closed。"""
+    old_rows, new_rows = _build_v2_candidate_tree(tmp_path)
+    fixture_path = tmp_path / DEFAULT_FIXTURE_RELPATH
+
+    # 1. 伪造顶层字面键 "old[0]" 包裹 content_hash 泄露旧指纹
+    fixture_path.write_text(
+        json.dumps(
+            {
+                "old": old_rows,
+                "new": new_rows,
+                "old[0]": {"content_hash": FORBIDDEN_OLD_HASHES[0]},
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
+    with pytest.raises(ClosureGuardError, match="仅含 'old' 与 'new'"):
+        scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
+
+    # 2. 额外顶层键必须 fail-closed 拒绝
+    fixture_path.write_text(
+        json.dumps({"old": old_rows, "new": new_rows, "extra": "note"}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    with pytest.raises(ClosureGuardError, match="仅含 'old' 与 'new'"):
+        scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
+
+
+def test_tmp_b50_rejects_soft_line_break_split_wording(tmp_path: Path) -> None:
+    """B50 文案守卫：词内/词间跨软换行禁止表述必红，跨行否定禁令不得误报。"""
+    _build_v2_candidate_tree(tmp_path)
+    dep = tmp_path / "docs" / "runbooks" / "2026-08-24-qmt-nas-deployment.md"
+    base_text = dep.read_text(encoding="utf-8")
+
+    # 0. 跨行否定禁令放行（无误报）
+    dep.write_text(base_text + "\n不得把 v1 包放回去\n恢复服务。\n", encoding="utf-8")
+    assert check_b50_wording(tmp_path) >= 4
+
+    # 1. 词间跨软换行
+    dep.write_text(base_text + "\n遇到故障可回滚到 v1 后\n库存可用。\n", encoding="utf-8")
+    with pytest.raises(ClosureGuardError, match="B50 文案守卫失败"):
+        check_b50_wording(tmp_path)
+
+    # 2. CJK 词内跨软换行
+    dep.write_text(base_text + "\n遇到故障可回滚到 v1 后库存可\n用。\n", encoding="utf-8")
     with pytest.raises(ClosureGuardError, match="B50 文案守卫失败"):
         check_b50_wording(tmp_path)
 

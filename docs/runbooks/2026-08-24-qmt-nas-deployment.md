@@ -520,7 +520,39 @@ ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -U kline -d kline_tr
 ssh $NAS "grep -qx kline-trainer-deploy $DIR/.kline-trainer-deploy && echo DIR_OK || echo DIR_WRONG"
 ```
 
-NAS 上 `handoff` 目录存放的是由切片一 P4-3 R4 同步更新的第 2 代现行产物（旧第 1 代已改名归档到 `training-sets.v1-archive-*`），直接从现行 `handoff` 目录复制：
+NAS 上 `handoff` 目录存放的是由切片一 P4-3 R4 同步更新的第 2 代现行产物（旧第 1 代已改名归档到 `training-sets.v1-archive-*`）。
+
+**复制前预检（必须先确认已完成 R4 且 active v2 handoff 匹配 §2.5-e 与 `user_version=2`，方可从 `handoff` 复制）**：
+
+```
+ssh $NAS "python3 - <<'PY'
+import io, sqlite3, tempfile, zipfile, zlib
+from pathlib import Path
+
+handoff = Path('/vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets')
+want = {
+    '000001.SZ_1756656000.zip': ('000001.SZ_1756656000.db', 'd05c7a27'),
+    '600519.SH_1762099200.zip': ('600519.SH_1762099200.db', '3ed63584'),
+    '000001.SZ_1762099200.zip': ('000001.SZ_1762099200.db', '3b487658'),
+}
+got = sorted(p.name for p in handoff.glob('*.zip'))
+assert got == sorted(want), f'handoff 集合不符: {got}'
+for fname, (want_db, want_crc) in want.items():
+    raw = (handoff / fname).read_bytes()
+    crc = f'{zlib.crc32(raw) & 0xffffffff:08x}'
+    assert crc == want_crc, f'{fname}: crc={crc} != {want_crc}'
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        assert zf.namelist() == [want_db], f'{fname}: members={zf.namelist()}'
+        with tempfile.NamedTemporaryFile(suffix='.db') as tmp:
+            tmp.write(zf.read(want_db))
+            tmp.flush()
+            ver = sqlite3.connect(tmp.name).execute('PRAGMA user_version').fetchone()[0]
+            assert ver == 2, f'{fname}: user_version={ver} != 2'
+print('P7 HANDOFF PREFLIGHT PASS:', sorted((k, v[1]) for k, v in want.items()))
+PY"
+```
+
+预检通过后，禁止从 Mac `~/qmt_trial_out/` 或任何 `v1-archive-*` 拷贝，仅从已过检的现行 `handoff` 目录复制：
 
 ```
 ssh $NAS "cp /vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/*.zip $DIR/training-sets/ && ls -la $DIR/training-sets/"

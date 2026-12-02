@@ -139,13 +139,13 @@
 
 **e · 第 2 代权威字段值（起点/右端源自 2026-08-24 基线，由切片一 P4-3 R2 从 Mac `kline_trial` 同源重建）**
 
-| id | `stock_code` | `stock_name` | `start_datetime` | `end_datetime` | `schema_version` | `content_hash` | zip 文件名 |
+| NAS 实库 `id` | `stock_code` | `stock_name` | `start_datetime` | `end_datetime` | `schema_version` | `content_hash` | zip 文件名 |
 |---|---|---|---|---|---|---|---|
-| 1 | `000001.SZ` | `000001.SZ` | `1756656000` | `1777996799` | 2 | `d05c7a27` | `000001.SZ_1756656000.zip` |
-| 2 | `600519.SH` | `600519.SH` | `1762099200` | `1782835199` | 2 | `3ed63584` | `600519.SH_1762099200.zip` |
-| 3 | `000001.SZ` | `000001.SZ` | `1762099200` | `1782835199` | 2 | `3b487658` | `000001.SZ_1762099200.zip` |
+| 3 | `000001.SZ` | `000001.SZ` | `1756656000` | `1777996799` | 2 | `d05c7a27` | `000001.SZ_1756656000.zip` |
+| 4 | `600519.SH` | `600519.SH` | `1762099200` | `1782835199` | 2 | `3ed63584` | `600519.SH_1762099200.zip` |
+| 5 | `000001.SZ` | `000001.SZ` | `1762099200` | `1782835199` | 2 | `3b487658` | `000001.SZ_1762099200.zip` |
 
-（`stock_name` 与 `stock_code` 同值 = §11-R5 已接受的残留，真实 QMT 数据本身没带中文名。）
+（全新空库由 `P11` 插入时主键从 `1, 2, 3` 起编；NAS 生产实库保留既有主键 `id = 3, 4, 5` 并由 `P11b` / `P15` 按主键就地维护。`stock_name` 与 `stock_code` 同值 = §11-R5 已接受的残留，真实 QMT 数据本身没带中文名。）
 
 **f · 供应链 digest 实测到手（C1-8 / T6-7 的输入）**
 
@@ -436,13 +436,13 @@ P8 的 `/health` 检查只是一个时间点的快照。后来若 `.env` 丢失/
 | P5 | 写 `.env`（真密码，不入库；`DATABASE_URL` 指向 compose 内网 `db:5432`） | Claude 可跑 | `.env` 不进 git |
 | P6 | `docker compose up -d db`（**必须是全新空卷**，见下方 R5-F2 说明），等就绪后灌 `backend/sql/schema.sql` | Claude 可跑 | ⚠️ `\dt` 出 4 张表**不是充分判据**，见 P6b |
 | **P6b** | **schema 形状硬门**（codex spec-R5 F2；⚠️ **判据于 2026-08-24 收紧，见下方 P6b 补强**）：直接查 NAS 库的实际形状，逐条比对关键列类型与**约束的完整定义** | Claude 可跑 | 见下方「P6b 补强」——⛔ 原判据写的是「四条 CHECK 全部**存在**」，**存在性判据不够**，已作废 |
-| P7 | 从 NAS 现行 active v2 handoff 目录复制 3 个第 2 代 zip 到宿主训练组目录（⛔ 禁从 Mac `~/qmt_trial_out/` 或 `v1-archive` 拷贝） | Claude 可跑 | **NAS 上重算 CRC32 = `d05c7a27` / `3ed63584` / `3b487658`** |
-| P8 | `docker compose up -d api`（在 NAS 上构建镜像） | Claude 可跑 | `curl 127.0.0.1:8010/health` → `repository == "asyncpg"` |
+| P7 | 先在现行 active v2 handoff 目录完成复制前预检（匹配 §2.5-e 3 包 CRC32 与 `user_version=2`），通过后再复制到宿主训练组目录（⛔ 禁从 Mac `~/qmt_trial_out/` 或 `v1-archive-*` 拷贝） | Claude 可跑 | **复制前 `P7 HANDOFF PREFLIGHT PASS` + 复制后 NAS 宿主目录重算 CRC32 = `d05c7a27` / `3ed63584` / `3b487658`（见 runbook P7）** |
+| P8 | **（⚠️ 切片一 P4-3 交付期间保持停止，待切片二解锁后按 runbook P8 启用）** `docker compose build && up -d api` | Claude 可跑 | 切片一保持停止；切片二按 runbook P8 启用后 `curl 127.0.0.1:8010/health` → `repository == "asyncpg"` |
 | **P9** | **§9.2 的 NAS-A/B 真 PG 烟测 8 条（此刻 `training_sets` 表为空，只有烟测自己插的临时行）** | Claude 可跑 | 8 条全过；含 NAS-A.3 的 10 分钟等待 |
 | **P10** | **删光烟测临时行**，并断言表为空 | Claude 可跑 | `SELECT count(*) FROM training_sets` **= 0**（⚠️ 这条断言是 P11 的前置硬门） |
 | P11 | 3 条 INSERT 写 `training_sets`，`file_path` 用 `/data/training-sets/…` | Claude 可跑 | 恰好 3 行、全 `status=unsent`、`content_hash` 与 P7 一致 |
 | **P11b** | **暴露前重新校验 tailnet 暴露面**（codex spec-R3 F2）：跑 `tailscale status --json`，逐节点断言归属者全为 `agateuu1234@`、无 shared/external 节点 | Claude 可跑 | 断言通过；**任一节点归属者不同或出现外部共享 → 停止，不得执行 P12**（须先回到 §11-R8 重新评估） |
-| P12 | `tailscale serve --bg --https=443 http://127.0.0.1:8010`（⛔ **不得用 `funnel`**，见 §4-D1） | Claude 可跑 | Mac 上 `curl https://fnos.tail9dc815.ts.net/health` 成功且证书可验；`tailscale serve status` 输出**不含** funnel |
+| P12 | **（⚠️ 切片一 P4-3 交付期间禁止启用；切片二解锁后按 runbook P12 执行）** 须经受控脚本 `docs/runbooks/2026-08-24-qmt-nas-expose.sh`（含 watchdog / boot-guard / tailnet 归属门）开启，**禁止裸跑 `tailscale serve --bg`**（且严禁 `funnel`，见 §4-D1） | Claude 可跑 | 切片一保持 `No serve config`；切片二按 runbook P12 开启后 Mac 上 `curl https://fnos.tail9dc815.ts.net/health` 可验且 `tailscale serve status` 不含 funnel |
 | **P12b** | **紧邻真机验收前再校验一次暴露面**（同 P11b 判据）——P11b 到 P13 之间隔着装机/签名，可能是几十分钟到几天 | Claude 可跑 | 同 P11b；不通过则不许开始 P13 |
 | P13 | Debug 构建装机 + `devicectl` 带 `KLINE_BACKEND_BASE_URL` 启动 | **user**（需签名，真终端） | App 启动无错 |
 | P14 | 走 §9 验收 | **user**（真机目视） | G1–G4 全过 |
