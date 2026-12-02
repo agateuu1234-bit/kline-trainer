@@ -106,7 +106,7 @@ def _send_signal_verified(pid: int, starttime: str, sig: int) -> None:
 def _wait_pid_gone(pid: int, starttime: str, timeout: float = 8.0) -> None:
     def gone() -> bool:
         info = _proc_stat_fields(pid)
-        return info is None or info[1] != starttime
+        return info is None or info[1] != starttime or info[0] in ("Z", "X")
 
     _wait_until(gone, timeout=timeout, desc=f"pid {pid} ({starttime}) exit")
 
@@ -224,6 +224,9 @@ if sub[:2] == ["serve", "status"]:
     if (ctrl / "fail_serve_status").exists():
         print("SERVE_STATUS_FAIL", file=sys.stderr)
         sys.exit(1)
+    err_ov = ctrl / "serve_status_stderr_override"
+    if err_ov.exists():
+        sys.stderr.write(err_ov.read_text(encoding="utf-8"))
     ov = ctrl / "serve_status_override"
     if ov.exists():
         sys.stdout.write(ov.read_text(encoding="utf-8"))
@@ -247,7 +250,10 @@ if sub[:2] == ["serve", "reset"]:
     if (ctrl / "fail_serve_reset").exists():
         print("SERVE_RESET_FAIL", file=sys.stderr)
         sys.exit(1)
-    for p in (serve_file, ctrl / "serve_status_override"):
+    targets = [serve_file]
+    if not (ctrl / "preserve_status_override_on_reset").exists():
+        targets.append(ctrl / "serve_status_override")
+    for p in targets:
         try:
             p.unlink()
         except FileNotFoundError:
@@ -723,11 +729,51 @@ def test_arm_close_give_up_spawns_background_retry_until_closed(expose_env: Expo
     (expose_env.ctrl_dir / "fail_serve_reset").touch()
     (expose_env.ctrl_dir / "gate_nohup_retry").touch()
 
-    p = expose_env.popen("open", "300", start_new_session=True)
+    pyhook_dir = expose_env.base_dir / "pyhook_prehup"
+    pyhook_dir.mkdir()
+    prefork_gate = expose_env.ctrl_dir / "prefork_vo_gate"
+    prefork_reached = expose_env.ctrl_dir / "prefork_vo_reached"
+    prefork_gate.touch()
+    (pyhook_dir / "sitecustomize.py").write_text(
+        """import os, pathlib, time
+_orig_lstat = os.lstat
+def _hook_lstat(path, *args, **kwargs):
+    target = os.environ.get("EXPOSE_TEST_PREFORK_TARGET")
+    gate = os.environ.get("EXPOSE_TEST_PREFORK_GATE")
+    reached = os.environ.get("EXPOSE_TEST_PREFORK_REACHED")
+    if target and gate and reached and str(path) == target and os.path.exists(gate):
+        pathlib.Path(reached).write_text(f"{os.getpid()} {os.getpgrp()}\\n", encoding="utf-8")
+        while os.path.exists(gate):
+            time.sleep(0.02)
+    return _orig_lstat(path, *args, **kwargs)
+os.lstat = _hook_lstat
+""",
+        encoding="utf-8",
+    )
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    p = expose_env.popen(
+        "open",
+        "300",
+        extra_env={
+            "PYTHONPATH": f"{pyhook_dir}:{existing_pp}" if existing_pp else str(pyhook_dir),
+            "EXPOSE_TEST_PREFORK_TARGET": str(expose_env.verified_open_file),
+            "EXPOSE_TEST_PREFORK_GATE": str(prefork_gate),
+            "EXPOSE_TEST_PREFORK_REACHED": str(prefork_reached),
+        },
+        start_new_session=True,
+    )
+    # 1. Send SIGHUP while still inside spawn_emergency_close_retry() before nohup fork
+    _wait_until(lambda: prefork_reached.exists(), desc="spawn_emergency_close_retry paused before fork")
+    os.killpg(p.pid, signal.SIGHUP)
+    time.sleep(0.1)
+    assert p.poll() is None, "parent died from SIGHUP before nohup fork"
+    prefork_gate.unlink()
+
     out, err = p.communicate(timeout=15)
     assert p.returncode == 1, out + err
     assert "ARM_CLOSE_RETRY_BG" in expose_env.log_file.read_text(encoding="utf-8")
 
+    # 2. Send a second SIGHUP while paused inside nohup stub before /usr/bin/nohup
     info = _wait_until(
         lambda: (expose_env.ctrl_dir / "reached_nohup_retry").read_text(encoding="utf-8")
         if (expose_env.ctrl_dir / "reached_nohup_retry").exists()
@@ -885,8 +931,8 @@ os.lstat = _hook_lstat
     for idx, suffix_fn in enumerate(
         [
             lambda tok: f"garbage {tok}\n".encode("ascii"),
-            lambda tok: f"999999999-999 {tok}\r\n".encode("ascii"),
-            lambda tok: f"999999999-999 {tok}\r".encode("ascii"),
+            lambda tok: f"99999999999999999999-999 {tok}\r\n".encode("ascii"),
+            lambda tok: f"99999999999999999999-999 {tok}\r".encode("ascii"),
         ]
     ):
         env_c = expose_env.new_env(f"sub_c_{idx}")  # type: ignore[attr-defined]
@@ -934,6 +980,35 @@ os.lstat = _hook_lstat
     (env_d.ctrl_dir / "release_close_loop_2").touch()
     _wait_until(lambda: not env_d.serve_state.exists(), desc="subcase d closes Serve")
     env_d.cleanup()
+
+    # Subcase (e): rollback between two valid stamps for the SAME reused token must NEVER retire EMERGENCY
+    env_e = expose_env.new_env("sub_e")  # type: ignore[attr-defined]
+    assert env_e.run("open", "300").returncode == 0
+    _, tok_e1 = env_e.read_state()
+    vo_1 = env_e.verified_open_file.read_bytes()
+    assert env_e.run("open", "300").returncode == 0  # reuses tok_e1 and advances verified_open to vo_2
+    _, tok_e2 = env_e.read_state()
+    assert tok_e2 == tok_e1
+    vo_2 = env_e.verified_open_file.read_bytes()
+    assert vo_2 != vo_1
+    (env_e.ctrl_dir / "serve_status_override").write_text(UNSAFE_FUNNEL_JSON, encoding="utf-8")
+    (env_e.ctrl_dir / "fail_serve_reset").touch()
+    (env_e.ctrl_dir / "fail_mv_state").touch()
+    (env_e.ctrl_dir / "gate_close_loop_per_attempt").touch()
+    assert env_e.run("renew", "600").returncode == 1
+    _wait_until(lambda: (env_e.ctrl_dir / "reached_close_loop_1").exists(), desc="subcase e attempt 1")
+    env_e.verified_open_file.write_bytes(vo_1)
+    log_pos_e = env_e.log_file.stat().st_size
+    (env_e.ctrl_dir / "release_close_loop_1").touch()
+    _wait_until(lambda: (env_e.ctrl_dir / "reached_close_loop_2").exists(), timeout=20.0, desc="subcase e attempt 2")
+    tail_e = env_e.log_file.read_bytes()[log_pos_e:].decode("utf-8", "replace")
+    assert "CLOSE_RETRY" in tail_e
+    assert "EMERGENCY_SUPERSEDED" not in tail_e
+    (env_e.ctrl_dir / "gate_close_loop_per_attempt").unlink()
+    (env_e.ctrl_dir / "fail_serve_reset").unlink()
+    (env_e.ctrl_dir / "release_close_loop_2").touch()
+    _wait_until(lambda: not env_e.serve_state.exists(), desc="subcase e closes Serve")
+    env_e.cleanup()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
@@ -1308,6 +1383,76 @@ def test_targeted_sigterm_prevents_overlap_until_inflight_exits(expose_env: Expo
         lambda: subprocess.run([_system_which("flock"), "-n", str(expose_env.lock_file), "true"]).returncode == 0,
         desc="lock released once orphaned serve reset child exited",
     )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
+def test_close_rejects_contradictory_rc0_serve_status_output(expose_env: ExposeTestEnv):
+    # Subcase (a): rc=0 stderr="No serve config\n" alongside active stdout
+    assert expose_env.run("open", "300").returncode == 0
+    (expose_env.ctrl_dir / "preserve_status_override_on_reset").touch()
+    (expose_env.ctrl_dir / "serve_status_override").write_text(SAFE_SERVE_JSON, encoding="utf-8")
+    (expose_env.ctrl_dir / "serve_status_stderr_override").write_text("No serve config\n", encoding="utf-8")
+
+    res_a = expose_env.run("close")
+    assert res_a.returncode == 1
+    assert "CLOSE_FAILED" in res_a.stdout
+    assert "CLOSE_RETRY" in expose_env.read_log()
+    assert "CLOSE_CONFIRMED" not in expose_env.read_log()
+    assert expose_env.state_file.exists()
+
+    (expose_env.ctrl_dir / "serve_status_stderr_override").unlink()
+    (expose_env.ctrl_dir / "serve_status_override").unlink()
+    (expose_env.ctrl_dir / "preserve_status_override_on_reset").unlink()
+    _wait_until(
+        lambda: (not expose_env.serve_state.exists()) and (not expose_env.state_file.exists()),
+        timeout=20.0,
+        desc="contradictory stderr cleared and EMERGENCY closed Serve",
+    )
+
+    # Subcase (b): rc=0 combined stdout "No serve config\n<active route>\n"
+    env_b = expose_env.new_env("contradict_b")  # type: ignore[attr-defined]
+    assert env_b.run("open", "300").returncode == 0
+    (env_b.ctrl_dir / "preserve_status_override_on_reset").touch()
+    (env_b.ctrl_dir / "serve_status_override").write_text(
+        "No serve config\nhttps://fnos.tail9dc815.ts.net -> http://127.0.0.1:8010\n",
+        encoding="utf-8",
+    )
+
+    res_b = env_b.run("close")
+    assert res_b.returncode == 1
+    assert "CLOSE_FAILED" in res_b.stdout
+    assert "CLOSE_RETRY" in env_b.read_log()
+    assert "CLOSE_CONFIRMED" not in env_b.read_log()
+    assert env_b.state_file.exists()
+
+    (env_b.ctrl_dir / "serve_status_override").unlink()
+    (env_b.ctrl_dir / "preserve_status_override_on_reset").unlink()
+    _wait_until(
+        lambda: (not env_b.serve_state.exists()) and (not env_b.state_file.exists()),
+        timeout=20.0,
+        desc="contradictory multiline stdout cleared and EMERGENCY closed Serve",
+    )
+    env_b.cleanup()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
+def test_boot_guard_rejects_missing_trailing_newline(expose_env: ExposeTestEnv):
+    original = expose_env.boot_guard.read_bytes()
+    assert original.endswith(b"\n")
+    expose_env.boot_guard.write_bytes(original[:-1])
+
+    res_guard = expose_env.run("boot-guard-status")
+    assert res_guard.returncode == 1
+    assert "BOOT_GUARD_MISSING" in res_guard.stdout
+
+    res_open = expose_env.run("open", "300")
+    assert res_open.returncode == 1
+    assert "REFUSING_TO_OPEN" in res_open.stdout
+
+    expose_env.boot_guard.write_bytes(original)
+    res_ok = expose_env.run("boot-guard-status")
+    assert res_ok.returncode == 0
+    assert "BOOT_GUARD_OK" in res_ok.stdout
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")

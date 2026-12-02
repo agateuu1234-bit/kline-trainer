@@ -164,10 +164,38 @@ except Exception:
 ' "$VERIFIED_OPEN" 2>/dev/null || printf '%s\n' "UNREADABLE"
 }
 
-# 「当前确实有一个活着的看门狗，且它就是指定令牌 <tok> 的已接管归属者」
+# 原子写入 verified_open（带严格单调递增序列号 <seq>-<pid> <tok>，防止相同复用令牌的旧戳回滚）。
+write_verified_open() {
+    python3 -c '
+import os, re, stat, sys, time
+p, tok = sys.argv[1], sys.argv[2]
+tmp = p + ".tmp." + str(os.getpid())
+cur_seq = 0
+try:
+    st = os.lstat(p)
+    if stat.S_ISREG(st.st_mode):
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(129)
+        if len(raw) <= 128 and raw.endswith(b"\n"):
+            body = raw[:-1].decode("ascii", "strict")
+            if re.fullmatch(r"[0-9]+-[0-9]+ [0-9]+-[0-9]+", body, flags=re.ASCII):
+                cur_seq = int(body.split(" ", 1)[0].split("-", 1)[0])
+except Exception:
+    cur_seq = 0
+next_seq = max(time.time_ns(), cur_seq + 1)
+with open(tmp, "wb") as f:
+    f.write(f"{next_seq}-{os.getpid()} {tok}\n".encode("ascii"))
+os.replace(tmp, p)
+' "$VERIFIED_OPEN" "$1" 2>/dev/null || true
+}
+
+# 「当前确实有一个活着的看门狗，且它就是当前 STATE 的已接管归属者且令牌为 <tok>」
 watchdog_owns_token() {
     _wot_tok=$1
     [ -n "$_wot_tok" ] || return 1
+    read_state_snapshot || return 1
+    [ "$_ST" = "$_wot_tok" ] || return 1
     _wot_p=$(pid_of "$_wot_tok"); _wot_pt=$(pid_token "$_wot_tok"); _wot_pst=$(pid_starttime "$_wot_tok")
     [ -n "$_wot_p" ] && [ -n "$_wot_pt" ] && [ -n "$_wot_pst" ] || return 1
     [ "$_wot_pt" = "$_wot_tok" ] || return 1
@@ -306,6 +334,9 @@ boot_guard_file_perms_ok() {
 boot_guard_installed() {
     [ -f "$BOOT_GUARD_FILE" ] || return 1
     boot_guard_file_perms_ok "$BOOT_GUARD_FILE" || return 1
+    _bgi_nl=$(printf '\nX'); _bgi_nl=${_bgi_nl%X}
+    _bgi_tail=$(tail -c 1 "$BOOT_GUARD_FILE" 2>/dev/null && printf 'X') || return 1
+    [ "$_bgi_tail" = "${_bgi_nl}X" ] || return 1
     _active=$(grep -vE '^[[:space:]]*(#|$)' "$BOOT_GUARD_FILE" 2>/dev/null)
     _want=$(boot_guard_content | grep -vE '^[[:space:]]*(#|$)')
     [ "$_active" = "$_want" ]
@@ -347,6 +378,21 @@ wait_ready() {
     return 1
 }
 
+# 严格分离 stdout 与 stderr 确认端点关闭：要求 rc=0、stderr 为空、stdout 精确等于 "No serve config\n"。
+serve_is_confirmed_closed() {
+    _SCC_RC=1
+    _scc_dir=$(mktemp -d /tmp/kline-serve-chk.XXXXXX 2>/dev/null) || return 1
+    _scc_nl=$(printf '\nX'); _scc_nl=${_scc_nl%X}
+    timeout 30 docker exec -i "$TS_CTR" tailscale serve status </dev/null >"$_scc_dir/out" 2>"$_scc_dir/err"
+    _SCC_RC=$?
+    _scc_out=$(LC_ALL=C tr '\0' '\1' < "$_scc_dir/out" 2>/dev/null && printf 'X') || { rm -rf "$_scc_dir"; return 1; }
+    _scc_err=$(LC_ALL=C tr '\0' '\1' < "$_scc_dir/err" 2>/dev/null && printf 'X') || { rm -rf "$_scc_dir"; return 1; }
+    rm -rf "$_scc_dir"
+    [ "$_SCC_RC" -eq 0 ] || return 1
+    [ "$_scc_err" = "X" ] || return 1
+    [ "$_scc_out" = "No serve config${_scc_nl}X" ]
+}
+
 # ⭐ **唯一**的关闭实现（codex plan-R8）：反复 reset 并读 status，
 #    只有确认 `No serve config` 才返回 0。`$1` = 最长秒数（0=不限时），`$2` = 可选心搏令牌。
 close_loop() {
@@ -359,8 +405,7 @@ close_loop() {
             printf '%s\n' "$(now)" > "${_cl_hbf}.tmp.$$" 2>/dev/null && mv -f "${_cl_hbf}.tmp.$$" "$_cl_hbf" 2>/dev/null
         fi
         timeout 30 docker exec -i "$TS_CTR" tailscale serve reset </dev/null >>"$LOG" 2>&1
-        _cl_s=$(timeout 30 docker exec -i "$TS_CTR" tailscale serve status </dev/null 2>&1); _cl_rc=$?
-        if [ "$_cl_rc" -eq 0 ] && printf '%s' "$_cl_s" | grep -q 'No serve config'; then
+        if serve_is_confirmed_closed; then
             _cl_tok1=""; read_state_snapshot && _cl_tok1=$_ST
             if { [ -n "$_cl_tok0" ] && [ -n "$_cl_tok1" ] && [ "$_cl_tok1" != "$_cl_tok0" ]; } \
                 || { [ -z "$_cl_tok0" ] && [ -n "$_cl_tok1" ]; }; then
@@ -373,6 +418,7 @@ close_loop() {
             rm -f "$STATE"
             return 0
         fi
+        _cl_rc=$_SCC_RC
         echo "$(stamp) CLOSE_RETRY: 第 ${_cl_try} 次未确认（rc=${_cl_rc}）—— 保持 armed 继续重试" >>"$LOG"
         _cl_back=$((_cl_try * 10)); [ "$_cl_back" -gt 60 ] && _cl_back=60
         if [ "$_cl_limit" -ne 0 ]; then
@@ -386,8 +432,9 @@ close_loop() {
     done
 }
 
-# 在 fork() 之前安装 SIGHUP 忽略，确保即便在调用方挂断/终端关闭瞬间也不退出的后台应急关闭 worker。
+# 在读取 baseline、写日志与 fork() 之前即安装 SIGHUP 忽略，彻底消除挂断竞争窗口。
 spawn_emergency_close_retry() {
+    trap '' HUP
     _prev_vo=$(read_verified_open_baseline)
     [ -n "$_prev_vo" ] || _prev_vo="UNREADABLE"
     echo "$(stamp) ARM_CLOSE_RETRY_BG: 无看门狗保护且有界关闭未确认，拉起免 HUP 后台重试（baseline=${_prev_vo}）" >>"$LOG"
@@ -413,6 +460,7 @@ spawn_emergency_close_retry() {
 }
 
 fail_closed_without_watchdog() {
+    trap '' HUP
     if close_loop "$CLOSE_LOOP_FAIL_LIMIT"; then
         return 0
     fi
@@ -422,9 +470,12 @@ fail_closed_without_watchdog() {
 
 # 把当前窗口**立即到期**，交给看门狗去「关到确认为止」。
 expire_to_watchdog() {
-    if read_state_snapshot && write_state "$(now)" "$_ST" && watchdog_owns_token "$_ST"; then
-        echo "已把关闭交还看门狗（归属令牌已保留；它会重试直到确认 No serve config）"
-        return 0
+    if read_state_snapshot; then
+        _etw_tok=$_ST
+        if write_state "$(now)" "$_etw_tok" && watchdog_owns_token "$_etw_tok"; then
+            echo "已把关闭交还看门狗（归属令牌已保留；它会重试直到确认 No serve config）"
+            return 0
+        fi
     fi
     echo "EXPIRE_FAILED: 交不出去（令牌缺失或归属对不上）—— 改为同步关闭"
     if fail_closed_without_watchdog; then echo "已确认关闭"; return 0; fi
@@ -717,7 +768,7 @@ open)
         fi
         exit 1
     fi
-    printf '%s %s\n' "$(new_token)" "$_ST" > "${VERIFIED_OPEN}.tmp.$$" 2>/dev/null && mv -f "${VERIFIED_OPEN}.tmp.$$" "$VERIFIED_OPEN" 2>/dev/null || true
+    write_verified_open "$_ST"
     echo "EXPOSE_OK"
     ;;
 status)
@@ -787,11 +838,15 @@ renew)
     fi
     ;;
 close)
+    trap '' HUP
     if close_loop "$CLOSE_LOOP_FAIL_LIMIT"; then
         echo "CLOSE_OK"
     else
-        if read_state_snapshot && watchdog_owns_token "$_ST"; then
-            write_state "$(now)" "$_ST" >/dev/null 2>&1 || true
+        if read_state_snapshot; then
+            _cl_st=$_ST
+            if watchdog_owns_token "$_cl_st"; then
+                write_state "$(now)" "$_cl_st" >/dev/null 2>&1 || true
+            fi
         fi
         spawn_emergency_close_retry
         echo "CLOSE_FAILED: ${CLOSE_LOOP_FAIL_LIMIT} 秒内未能确认 No serve config —— 已拉起免 HUP 后台重试；请查 $LOG"
@@ -810,8 +865,11 @@ close-loop)
         if [ -n "$_prev_vo" ] && [ "$_prev_vo" != "ABSENT" ] && [ "$_prev_vo" != "UNREADABLE" ]; then
             _cur_vo=$(read_verified_open_baseline)
             _vo_tok=${_cur_vo#* }
+            _vo_seq=${_cur_vo%% *}; _vo_seq=${_vo_seq%%-*}
+            _prev_seq=${_prev_vo%% *}; _prev_seq=${_prev_seq%%-*}
             if [ -n "$_cur_vo" ] && [ "$_cur_vo" != "ABSENT" ] && [ "$_cur_vo" != "UNREADABLE" ] \
                 && [ "$_cur_vo" != "$_prev_vo" ] && [ "$_vo_tok" != "$_cur_vo" ] && [ -n "$_vo_tok" ] \
+                && python3 -c 'import sys; sys.exit(0 if int(sys.argv[1]) > int(sys.argv[2]) else 1)' "$_vo_seq" "$_prev_seq" 2>/dev/null \
                 && watchdog_owns_token "$_vo_tok"; then
                 echo "$(stamp) EMERGENCY_SUPERSEDED: 检测到后续成功的 open（verified_open=$_cur_vo），本代应急重试退出" >>"$LOG"
                 exit 10
@@ -834,8 +892,7 @@ close-loop)
                 if close_loop "$_lim" "$_wd_tok"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
             fi
         else
-            _s=$(timeout 30 docker exec -i "$TS_CTR" tailscale serve status </dev/null 2>&1); _rc=$?
-            if [ "$_rc" -eq 0 ] && printf '%s' "$_s" | grep -q 'No serve config'; then
+            if serve_is_confirmed_closed; then
                 rm -f "$STATE"
                 echo "$(stamp) WATCHDOG_EXIT_VERIFIED_CLOSED: 锁内复核状态缺失/畸形且端点确认关着（理由=${_wd_reason}），退出" >>"$LOG"
                 exit 0
