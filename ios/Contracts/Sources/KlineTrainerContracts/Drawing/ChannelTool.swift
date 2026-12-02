@@ -41,7 +41,7 @@ public struct ChannelTool: DrawingTool {
 
     /// Q6：通道线填充带昼夜不透明度（与线色同一 colorToken）。
     nonisolated static func fillOpacity(for scheme: AppColorScheme) -> CGFloat {
-        scheme == .dark ? 0.14 : 0.10
+        scheme == .dark ? 0.24 : 0.10
     }
 
     /// 统一可见几何纯函数（render / hitTest / isVisible 三者唯一共用，D131）。

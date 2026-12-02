@@ -46,7 +46,7 @@ struct ChannelToolTests {
         #expect(ChannelTool.type == .channel)
         #expect(ChannelTool().requiredAnchors == 3...3)
         #expect(ChannelTool.fillOpacity(for: .light) == 0.10)
-        #expect(ChannelTool.fillOpacity(for: .dark) == 0.14)
+        #expect(ChannelTool.fillOpacity(for: .dark) == 0.24)
     }
 
     @Test("P1c-5-N3: 平行线同斜率且过 p3（含 p3 超出 [p1, p2] 跨度与垂直主线）")

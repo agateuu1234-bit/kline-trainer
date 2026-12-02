@@ -34,7 +34,7 @@ public struct RectTool: DrawingTool {
 
     /// Q6：箱体极淡填充带昼夜不透明度（与线色同一 colorToken）。
     nonisolated static func fillOpacity(for scheme: AppColorScheme) -> CGFloat {
-        scheme == .dark ? 0.10 : 0.07
+        scheme == .dark ? 0.18 : 0.07
     }
 
     /// 统一可见几何纯函数（render / hitTest / isVisible 三者唯一共用，D131）。

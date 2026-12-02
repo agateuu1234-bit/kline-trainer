@@ -46,7 +46,7 @@ struct RectToolTests {
         #expect(RectTool.type == .rect)
         #expect(RectTool().requiredAnchors == 2...2)
         #expect(RectTool.fillOpacity(for: .light) == 0.07)
-        #expect(RectTool.fillOpacity(for: .dark) == 0.10)
+        #expect(RectTool.fillOpacity(for: .dark) == 0.18)
     }
 
     @Test("P1c-5-N6: 4 种对角组合均产出规范正宽高矩形")
