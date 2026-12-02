@@ -10,11 +10,12 @@ D55 dispatch：selectedDrawingID == nil → 一条都不高亮
 N1：两条同价位重合的线 —— 只有被选中的那条画节点（选中项在数组首/尾各验一次）
 ⭐T10：裁剪只作用于节点 —— 贴主图下沿的粗线必须仍有一部分画在框外
 drawSelectionNodes 按线粗缩放选中圆点像素尺寸（含水平线与趋势线）
-drawPendingDrawing 单锚预览圆点随 thickness 参数缩放
+drawPendingDrawing 单锚预览圆点带 ◎ 同墨外环且随 thickness 参数缩放
 P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内
 P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内
 P1c-5 类型行与样式面板：DrawingTypeOverlay 含通道线/箱体且 DrawingStyleParams(.rect) 正常实例化
 P1c-6 类型行与样式面板：DrawingTypeOverlay(.polyline) 与 DrawingStyleParams(.polyline) 正常实例化，且靶环派发到绘制层
+P1c-6 同墨外环：多锚 pending 绘制时仅最新末尾锚点带 ◎ 外环，先落锚点保持纯实心圆点
 前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
@@ -48,6 +49,7 @@ P1c-4 N1 / N2 / N6: .trend 第 1 下不提交且 renderState 带出 pendingAncho
 P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending
 P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中
 P1c-6: .polyline 第 1/2/3 下不自动提交且激活 4 键画制草稿态，finishPolylineDraft 后提交选中并退出草稿
+P1c-6 同墨外环全工具生效：.draw 提交后 renderState 标示最新锚点；.select 点趋势线节点切选中态且禁删单节点
 布局到有效尺寸后 renderState 重算非空（静态 engine 不依赖 observation 再触发）
 layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复 make）
 布局重算同步 engine bounds → 静态界面后续 pinch 生效（codex R1-F1：不被 stale .zero bounds no-op）
