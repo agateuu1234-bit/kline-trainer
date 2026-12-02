@@ -608,15 +608,23 @@ struct TrainingEngineDrawingSessionTests {
 
         // ⭐夹回界内 + 两面板右缘仍指向同一个 global tick
         #expect(e.upperPanel.offset <= ob.maxOffset)
-        let upperTick = PanLinkage.rightEdgeTick(offset: e.upperPanel.offset,
-                                                 candles: e.allCandles[e.upperPanel.period] ?? [],
-                                                 rawVisible: e.upperPanel.visibleCount,
-                                                 bounds: bounds, tick: e.tick.globalTickIndex)
-        let lowerTick = PanLinkage.rightEdgeTick(offset: e.lowerPanel.offset,
-                                                 candles: e.allCandles[e.lowerPanel.period] ?? [],
-                                                 rawVisible: e.lowerPanel.visibleCount,
-                                                 bounds: bounds, tick: e.tick.globalTickIndex)
-        #expect(upperTick == lowerTick)                              // ⭐无错位（补 propagate 之前这里会不等）
+        let m3 = e.allCandles[.m3] ?? []
+        guard let upperCov = PanLinkage.rightEdgeCoverageEnd(
+                  offset: e.upperPanel.offset,
+                  candles: e.allCandles[e.upperPanel.period] ?? [],
+                  m3: m3,
+                  rawVisible: e.upperPanel.visibleCount,
+                  bounds: bounds, tick: e.tick.globalTickIndex),
+              let lowerCov = PanLinkage.rightEdgeCoverageEnd(
+                  offset: e.lowerPanel.offset,
+                  candles: e.allCandles[e.lowerPanel.period] ?? [],
+                  m3: m3,
+                  rawVisible: e.lowerPanel.visibleCount,
+                  bounds: bounds, tick: e.tick.globalTickIndex) else {
+            Issue.record("expected non-nil coverageEnd")
+            return
+        }
+        #expect(upperCov == lowerCov)                                // ⭐无错位（补 propagate 之前这里会不等）
     }
 
     @Test("1a-iv：拖到越界时两指接管（先 cancelPan 再 pinch.began）—— 夹回后两面板右缘仍对齐同一 tick")
@@ -636,15 +644,23 @@ struct TrainingEngineDrawingSessionTests {
         e.applyPinch(scale: 1.0, focusX: bounds.midX, phase: .began, panel: .upper)
 
         #expect(e.upperPanel.offset <= ob.maxOffset)                 // 夹回界内
-        let upperTick = PanLinkage.rightEdgeTick(offset: e.upperPanel.offset,
-                                                 candles: e.allCandles[e.upperPanel.period] ?? [],
-                                                 rawVisible: e.upperPanel.visibleCount,
-                                                 bounds: bounds, tick: e.tick.globalTickIndex)
-        let lowerTick = PanLinkage.rightEdgeTick(offset: e.lowerPanel.offset,
-                                                 candles: e.allCandles[e.lowerPanel.period] ?? [],
-                                                 rawVisible: e.lowerPanel.visibleCount,
-                                                 bounds: bounds, tick: e.tick.globalTickIndex)
-        #expect(upperTick == lowerTick)                              // ⭐无错位（补 propagate 之前这里会不等）
+        let m3 = e.allCandles[.m3] ?? []
+        guard let upperCov = PanLinkage.rightEdgeCoverageEnd(
+                  offset: e.upperPanel.offset,
+                  candles: e.allCandles[e.upperPanel.period] ?? [],
+                  m3: m3,
+                  rawVisible: e.upperPanel.visibleCount,
+                  bounds: bounds, tick: e.tick.globalTickIndex),
+              let lowerCov = PanLinkage.rightEdgeCoverageEnd(
+                  offset: e.lowerPanel.offset,
+                  candles: e.allCandles[e.lowerPanel.period] ?? [],
+                  m3: m3,
+                  rawVisible: e.lowerPanel.visibleCount,
+                  bounds: bounds, tick: e.tick.globalTickIndex) else {
+            Issue.record("expected non-nil coverageEnd")
+            return
+        }
+        #expect(upperCov == lowerCov)                                // ⭐无错位（补 propagate 之前这里会不等）
     }
 
     // MARK: whole-branch codex R1-high 回归：退出画线会话必须停两面板惯性

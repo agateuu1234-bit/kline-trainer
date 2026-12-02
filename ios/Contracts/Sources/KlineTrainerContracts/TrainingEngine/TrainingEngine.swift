@@ -804,11 +804,16 @@ extension TrainingEngine {
         let lBounds = renderBounds(leader), fBounds = renderBounds(f)
         let lCandles = allCandles[period(of: leader)] ?? []
         let fCandles = allCandles[period(of: f)] ?? []
+        let m3 = allCandles[.m3] ?? []
         guard lBounds.width > 0, fBounds.width > 0, !lCandles.isEmpty, !fCandles.isEmpty else { return }
-        let leaderTick = PanLinkage.rightEdgeTick(offset: panelState(leader).offset, candles: lCandles,
-                            rawVisible: panelState(leader).visibleCount, bounds: lBounds, tick: tick.globalTickIndex)
-        let fTarget = PanLinkage.followerOffset(targetTick: leaderTick, candles: fCandles,
-                            rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex)
+        guard let targetCoverageEnd = PanLinkage.rightEdgeCoverageEnd(
+            offset: panelState(leader).offset, candles: lCandles, m3: m3,
+            rawVisible: panelState(leader).visibleCount, bounds: lBounds, tick: tick.globalTickIndex
+        ) else { return }
+        let fTarget = PanLinkage.followerOffset(
+            targetCoverageEnd: targetCoverageEnd, candles: fCandles, m3: m3,
+            rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex
+        )
         let fCur = panelState(f).offset
         if fTarget != fCur { applyOffsetDelta(fTarget - fCur, panel: f) }   // D6（drawing 态照常驱动，D10 1a-iv 改写）
     }
