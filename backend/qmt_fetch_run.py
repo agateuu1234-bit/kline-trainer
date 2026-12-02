@@ -732,6 +732,20 @@ def _commit_stock_checked(
     extra_notes: Sequence[str] = (),
 ) -> dict | RunReport:
     """Checked standalone ``commit_stock`` wrapper with single-reread failure reporting."""
+    payload_to_write = copy.deepcopy(payload)
+    if recovery is None and last_committed_manifest is not None:
+        if "committed_bytes" not in payload_to_write:
+            if "committed_bytes" in last_committed_manifest:
+                payload_to_write["committed_bytes"] = last_committed_manifest[
+                    "committed_bytes"
+                ]
+            else:
+                payload_to_write["committed_bytes"] = _manifest_committed_bytes(
+                    last_committed_manifest
+                )
+
+    pre_commit_digest = ledger.digest if ledger.existed else None
+
     if preflight is not None:
         try:
             preflight_report = preflight()
@@ -798,19 +812,6 @@ def _commit_stock_checked(
                 extra_notes=extra_notes,
             )
 
-    payload_to_write = copy.deepcopy(payload)
-    if recovery is None and last_committed_manifest is not None:
-        if "committed_bytes" not in payload_to_write:
-            if "committed_bytes" in last_committed_manifest:
-                payload_to_write["committed_bytes"] = last_committed_manifest[
-                    "committed_bytes"
-                ]
-            else:
-                payload_to_write["committed_bytes"] = _manifest_committed_bytes(
-                    last_committed_manifest
-                )
-
-    pre_commit_digest = ledger.digest if ledger.existed else None
     try:
         return qmt_manifest.commit_stock(
             stg_fd, payload_to_write, ledger=ledger, recovery=recovery
@@ -2935,21 +2936,22 @@ def _walk_parent_chain_for_recovery(
     comps = qmt_fsroot.split_relative_components(relpath)
     dirs, leaf = comps[:-1], comps[-1]
     chain: list[int] = [stg_fd]
-    for d in dirs:
-        try:
-            nxt = os.open(
-                d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=chain[-1]
-            )
-        except FileNotFoundError:
-            return chain, leaf, False
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                pe = _new_staging_escape(relpath, d, exc.errno)
-                _close_fds_or_note(list(reversed(chain[1:])), pe)
-                raise pe from exc
-            _close_fds_or_note(list(reversed(chain[1:])), exc)
-            raise
-        chain.append(nxt)
+    try:
+        for d in dirs:
+            try:
+                nxt = os.open(
+                    d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=chain[-1]
+                )
+            except FileNotFoundError:
+                return chain, leaf, False
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise _new_staging_escape(relpath, d, exc.errno) from exc
+                raise
+            chain.append(nxt)
+    except BaseException as exc:
+        _close_fds_or_note(list(reversed(chain[1:])), exc)
+        raise
     return chain, leaf, True
 
 
@@ -3091,27 +3093,30 @@ def _precheck_recovery_paths(
         except Exception as exc:
             return ctx.classify_exc(exc, fallback_rel=rel)
 
-        pending: BaseException | None = None
         try:
+            pending: BaseException | None = None
             try:
-                st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISLNK(st.st_mode):
-                raise _new_staging_escape(rel, leaf, errno.ELOOP)
-            if not stat.S_ISREG(st.st_mode):
-                raise MarkerInvalidError(
-                    f"恢复预检发现非普通文件对象 {rel!r}（st_mode={oct(st.st_mode)}）——拒绝。"
-                )
-            if rel in reject_set:
-                raise MarkerInvalidError(
-                    f"重放恢复阶段检测到已应缺席的终文件 {rel!r} 重新出现——拒绝删除。"
-                )
+                try:
+                    st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    raise _new_staging_escape(rel, leaf, errno.ELOOP)
+                if not stat.S_ISREG(st.st_mode):
+                    raise MarkerInvalidError(
+                        f"恢复预检发现非普通文件对象 {rel!r}（st_mode={oct(st.st_mode)}）——拒绝。"
+                    )
+                if rel in reject_set:
+                    raise MarkerInvalidError(
+                        f"重放恢复阶段检测到已应缺席的终文件 {rel!r} 重新出现——拒绝删除。"
+                    )
+            except BaseException as exc:
+                pending = exc
+                raise
+            finally:
+                qmt_fetch._close_or_note(pfd, pending)
         except Exception as exc:
-            pending = exc
             return ctx.classify_exc(exc, fallback_rel=rel)
-        finally:
-            qmt_fetch._close_or_note(pfd, pending)
     return None
 
 
@@ -3130,32 +3135,35 @@ def _cleanup_recovery_parts(
         except Exception as exc:
             return ctx.classify_exc(exc, fallback_rel=part_rel)
 
-        pending: BaseException | None = None
         try:
+            pending: BaseException | None = None
             try:
-                st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISLNK(st.st_mode):
-                raise _new_staging_escape(part_rel, leaf, errno.ELOOP)
-            if not stat.S_ISREG(st.st_mode):
-                raise MarkerInvalidError(
-                    f"清理残留 {part_rel!r} 时发现非普通对象——拒绝。"
-                )
+                try:
+                    st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    raise _new_staging_escape(part_rel, leaf, errno.ELOOP)
+                if not stat.S_ISREG(st.st_mode):
+                    raise MarkerInvalidError(
+                        f"清理残留 {part_rel!r} 时发现非普通对象——拒绝。"
+                    )
 
-            rep = ctx.boundary(marker_digest)
-            if rep is not None:
-                raise _RecoveryAbortError(rep)
+                rep = ctx.boundary(marker_digest)
+                if rep is not None:
+                    raise _RecoveryAbortError(rep)
 
-            try:
-                os.unlink(leaf, dir_fd=pfd)
-            except FileNotFoundError:
-                pass
+                try:
+                    os.unlink(leaf, dir_fd=pfd)
+                except FileNotFoundError:
+                    pass
+            except BaseException as exc:
+                pending = exc
+                raise
+            finally:
+                qmt_fetch._close_or_note(pfd, pending)
         except Exception as exc:
-            pending = exc
             return ctx.classify_exc(exc, fallback_rel=part_rel)
-        finally:
-            qmt_fetch._close_or_note(pfd, pending)
     return None
 
 
@@ -3213,164 +3221,170 @@ def _run_tier2_recovery(
             pending,
         )
 
-    # Steps 1 & 2: walk chains, open regular probes, verify initial bytes & sha256
-    for target_i, rec_i in pairs_in:
-        try:
-            chain_i, leaf_i, complete_i = _walk_parent_chain_for_recovery(ctx.stg_fd, target_i)
-        except Exception as exc:
-            _close_all(exc)
-            return "report", ctx.classify_exc(exc, fallback_rel=target_i)
-
-        opened_dir_fds.extend(chain_i[1:])
-        if not complete_i:
-            _close_all(None)
-            return "fallback_tier3", None
-
-        try:
-            file_fd_i, st_i = qmt_fsroot.open_regular_probe(
-                chain_i[-1], leaf_i, flags=os.O_RDONLY
-            )
-        except PathEscapeError as exc:
-            exc.relative_path = target_i
-            exc.escape_kind = "staging_path_escape"
-            _close_all(exc)
-            return "report", ctx.escape_report(exc, target_i)
-        except (FileNotFoundError, IsADirectoryError, NotARegularFileError):
-            _close_all(None)
-            return "fallback_tier3", None
-        except OSError as exc:
-            _close_all(exc)
-            return "report", ctx.os_error_report(exc)
-
-        opened_file_fds.append(file_fd_i)
-        try:
-            if not stat.S_ISREG(st_i.st_mode):
-                raise _FileVerifyMismatch(f"{target_i} 非普通文件。")
-            _stream_verify_open_fd(
-                file_fd_i,
-                target_i,
-                expected_bytes=rec_i["bytes"],
-                expected_sha256=rec_i["sha256"],
-            )
-        except _FileVerifyMismatch:
-            _close_all(None)
-            return "fallback_tier3", None
-        except OSError as exc:
-            _close_all(exc)
-            return "report", ctx.os_error_report(exc)
-
-        held.append((target_i, rec_i, chain_i, leaf_i, file_fd_i, st_i))
-
-    # Steps 3, 4, 5 under single controlled fd context
+    # Steps 1-5 under single controlled fd context so BaseException never leaks fds
+    fallback_tier3 = False
+    current_rel = targets[0]
     pending_outer: BaseException | None = None
     try:
         try:
-            # Step 3: boundary -> full_fsync(file_fd) -> lseek/rehash/lstat -> parent chain full_fsync
-            for target_i, rec_i, chain_i, leaf_i, file_fd_i, st_i in held:
-                rep_b = ctx.boundary(marker_digest)
-                if rep_b is not None:
-                    raise _RecoveryAbortError(rep_b)
-
-                qmt_fsroot.full_fsync(file_fd_i)
-                os.lseek(file_fd_i, 0, os.SEEK_SET)
-                st_cur = os.fstat(file_fd_i)
-                if not stat.S_ISREG(st_cur.st_mode):
-                    raise MarkerInvalidError(f"{target_i} 在 full_fsync 后不再是普通文件。")
-                _stream_verify_open_fd(
-                    file_fd_i,
-                    target_i,
-                    expected_bytes=rec_i["bytes"],
-                    expected_sha256=rec_i["sha256"],
+            # Steps 1 & 2: walk chains, open regular probes, verify initial bytes & sha256
+            for target_i, rec_i in pairs_in:
+                current_rel = target_i
+                chain_i, leaf_i, complete_i = _walk_parent_chain_for_recovery(
+                    ctx.stg_fd, target_i
                 )
+                opened_dir_fds.extend(chain_i[1:])
+                if not complete_i:
+                    fallback_tier3 = True
+                    break
 
                 try:
-                    st_after = os.stat(leaf_i, dir_fd=chain_i[-1], follow_symlinks=False)
+                    file_fd_i, st_i = qmt_fsroot.open_regular_probe(
+                        chain_i[-1], leaf_i, flags=os.O_RDONLY
+                    )
                 except PathEscapeError as exc:
                     exc.relative_path = target_i
                     exc.escape_kind = "staging_path_escape"
                     raise
-                except FileNotFoundError as exc:
-                    raise MarkerInvalidError(
-                        f"{target_i} 在档 ② 耐久检查后从目录消失。"
-                    ) from exc
+                except (FileNotFoundError, IsADirectoryError, NotARegularFileError):
+                    fallback_tier3 = True
+                    break
 
-                if stat.S_ISLNK(st_after.st_mode):
-                    raise _new_staging_escape(target_i, leaf_i, errno.ELOOP)
-                if not stat.S_ISREG(st_after.st_mode) or (
-                    st_after.st_dev,
-                    st_after.st_ino,
-                ) != (st_i.st_dev, st_i.st_ino):
-                    raise MarkerInvalidError(
-                        f"{target_i} 在档 ② 耐久检查期间被替换或不再指向原 inode。"
+                opened_file_fds.append(file_fd_i)
+                try:
+                    if not stat.S_ISREG(st_i.st_mode):
+                        raise _FileVerifyMismatch(f"{target_i} 非普通文件。")
+                    _stream_verify_open_fd(
+                        file_fd_i,
+                        target_i,
+                        expected_bytes=rec_i["bytes"],
+                        expected_sha256=rec_i["sha256"],
+                    )
+                except _FileVerifyMismatch:
+                    fallback_tier3 = True
+                    break
+
+                held.append((target_i, rec_i, chain_i, leaf_i, file_fd_i, st_i))
+
+            if not fallback_tier3:
+                # Step 3: boundary -> full_fsync(file_fd) -> lseek/rehash/lstat -> parent chain full_fsync
+                for target_i, rec_i, chain_i, leaf_i, file_fd_i, st_i in held:
+                    current_rel = target_i
+                    rep_b = ctx.boundary(marker_digest)
+                    if rep_b is not None:
+                        raise _RecoveryAbortError(rep_b)
+
+                    qmt_fsroot.full_fsync(file_fd_i)
+                    os.lseek(file_fd_i, 0, os.SEEK_SET)
+                    st_cur = os.fstat(file_fd_i)
+                    if not stat.S_ISREG(st_cur.st_mode):
+                        raise MarkerInvalidError(
+                            f"{target_i} 在 full_fsync 后不再是普通文件。"
+                        )
+                    _stream_verify_open_fd(
+                        file_fd_i,
+                        target_i,
+                        expected_bytes=rec_i["bytes"],
+                        expected_sha256=rec_i["sha256"],
                     )
 
-                for dir_fd in reversed(chain_i):
-                    qmt_fsroot.full_fsync(dir_fd)
-
-            # Step 4.1: Recompute hashes on still-open fds (catches same-inode overwrites)
-            for target_i, rec_i, _chain_i, _leaf_i, file_fd_i, _st_i in held:
-                os.lseek(file_fd_i, 0, os.SEEK_SET)
-                st_cur = os.fstat(file_fd_i)
-                if not stat.S_ISREG(st_cur.st_mode):
-                    raise MarkerInvalidError(f"{target_i} 在终门重算时不再是普通文件。")
-                _stream_verify_open_fd(
-                    file_fd_i,
-                    target_i,
-                    expected_bytes=rec_i["bytes"],
-                    expected_sha256=rec_i["sha256"],
-                )
-
-            # Step 4.2: Full rewalk from stg_fd verifying every ancestor dir & leaf identity
-            for target_i, _rec_i, chain_i, _leaf_i, _file_fd_i, st_i in held:
-                fresh_chain, fresh_leaf, fresh_complete = _walk_parent_chain_for_recovery(
-                    ctx.stg_fd, target_i
-                )
-                pending_fresh: BaseException | None = None
-                try:
-                    if not fresh_complete or len(fresh_chain) != len(chain_i):
-                        raise MarkerInvalidError(
-                            f"{target_i} 在终门重走时父目录链长度或存在性发生变化。"
-                        )
-                    for old_dfd, new_dfd in zip(chain_i, fresh_chain):
-                        old_st = os.fstat(old_dfd)
-                        new_st = os.fstat(new_dfd)
-                        if (old_st.st_dev, old_st.st_ino) != (
-                            new_st.st_dev,
-                            new_st.st_ino,
-                        ):
-                            raise MarkerInvalidError(
-                                f"{target_i} 的祖先目录在恢复期间被替换。"
-                            )
                     try:
-                        st_rewalk = os.stat(
-                            fresh_leaf, dir_fd=fresh_chain[-1], follow_symlinks=False
+                        st_after = os.stat(
+                            leaf_i, dir_fd=chain_i[-1], follow_symlinks=False
                         )
+                    except PathEscapeError as exc:
+                        exc.relative_path = target_i
+                        exc.escape_kind = "staging_path_escape"
+                        raise
                     except FileNotFoundError as exc:
                         raise MarkerInvalidError(
-                            f"{target_i} 在终门重走时已从目录消失。"
+                            f"{target_i} 在档 ② 耐久检查后从目录消失。"
                         ) from exc
-                    if stat.S_ISLNK(st_rewalk.st_mode):
-                        raise _new_staging_escape(target_i, fresh_leaf, errno.ELOOP)
-                    if not stat.S_ISREG(st_rewalk.st_mode) or (
-                        st_rewalk.st_dev,
-                        st_rewalk.st_ino,
+
+                    if stat.S_ISLNK(st_after.st_mode):
+                        raise _new_staging_escape(target_i, leaf_i, errno.ELOOP)
+                    if not stat.S_ISREG(st_after.st_mode) or (
+                        st_after.st_dev,
+                        st_after.st_ino,
                     ) != (st_i.st_dev, st_i.st_ino):
                         raise MarkerInvalidError(
-                            f"{target_i} 在终门重走时 inode 身份不匹配。"
+                            f"{target_i} 在档 ② 耐久检查期间被替换或不再指向原 inode。"
                         )
-                except BaseException as exc:
-                    pending_fresh = exc
-                    raise
-                finally:
-                    _close_fds_or_note(list(reversed(fresh_chain[1:])), pending_fresh)
 
-            # Step 4.3: Final boundary gate immediately prior to remove_inflight_marker
-            rep_final_gate = ctx.boundary(marker_digest)
-            if rep_final_gate is not None:
-                raise _RecoveryAbortError(rep_final_gate)
+                    for dir_fd in reversed(chain_i):
+                        qmt_fsroot.full_fsync(dir_fd)
 
-            # Step 5: Remove marker while all file & parent chain fds remain open
-            qmt_fetch.remove_inflight_marker(ctx.stg_fd, full_sync=True)
+                # Step 4.1: Recompute hashes on still-open fds (catches same-inode overwrites)
+                for target_i, rec_i, _chain_i, _leaf_i, file_fd_i, _st_i in held:
+                    current_rel = target_i
+                    os.lseek(file_fd_i, 0, os.SEEK_SET)
+                    st_cur = os.fstat(file_fd_i)
+                    if not stat.S_ISREG(st_cur.st_mode):
+                        raise MarkerInvalidError(
+                            f"{target_i} 在终门重算时不再是普通文件。"
+                        )
+                    _stream_verify_open_fd(
+                        file_fd_i,
+                        target_i,
+                        expected_bytes=rec_i["bytes"],
+                        expected_sha256=rec_i["sha256"],
+                    )
+
+                # Step 4.2: Full rewalk from stg_fd verifying every ancestor dir & leaf identity
+                for target_i, _rec_i, chain_i, _leaf_i, _file_fd_i, st_i in held:
+                    current_rel = target_i
+                    fresh_chain, fresh_leaf, fresh_complete = (
+                        _walk_parent_chain_for_recovery(ctx.stg_fd, target_i)
+                    )
+                    pending_fresh: BaseException | None = None
+                    try:
+                        if not fresh_complete or len(fresh_chain) != len(chain_i):
+                            raise MarkerInvalidError(
+                                f"{target_i} 在终门重走时父目录链长度或存在性发生变化。"
+                            )
+                        for old_dfd, new_dfd in zip(chain_i, fresh_chain):
+                            old_st = os.fstat(old_dfd)
+                            new_st = os.fstat(new_dfd)
+                            if (old_st.st_dev, old_st.st_ino) != (
+                                new_st.st_dev,
+                                new_st.st_ino,
+                            ):
+                                raise MarkerInvalidError(
+                                    f"{target_i} 的祖先目录在恢复期间被替换。"
+                                )
+                        try:
+                            st_rewalk = os.stat(
+                                fresh_leaf, dir_fd=fresh_chain[-1], follow_symlinks=False
+                            )
+                        except FileNotFoundError as exc:
+                            raise MarkerInvalidError(
+                                f"{target_i} 在终门重走时已从目录消失。"
+                            ) from exc
+                        if stat.S_ISLNK(st_rewalk.st_mode):
+                            raise _new_staging_escape(target_i, fresh_leaf, errno.ELOOP)
+                        if not stat.S_ISREG(st_rewalk.st_mode) or (
+                            st_rewalk.st_dev,
+                            st_rewalk.st_ino,
+                        ) != (st_i.st_dev, st_i.st_ino):
+                            raise MarkerInvalidError(
+                                f"{target_i} 在终门重走时 inode 身份不匹配。"
+                            )
+                    except BaseException as exc:
+                        pending_fresh = exc
+                        raise
+                    finally:
+                        _close_fds_or_note(
+                            list(reversed(fresh_chain[1:])), pending_fresh
+                        )
+
+                current_rel = qmt_fetch.INFLIGHT
+                # Step 4.3: Final boundary gate immediately prior to remove_inflight_marker
+                rep_final_gate = ctx.boundary(marker_digest)
+                if rep_final_gate is not None:
+                    raise _RecoveryAbortError(rep_final_gate)
+
+                # Step 5: Remove marker while all file & parent chain fds remain open
+                qmt_fetch.remove_inflight_marker(ctx.stg_fd, full_sync=True)
         except BaseException as exc:
             pending_outer = exc
             raise
@@ -3378,9 +3392,11 @@ def _run_tier2_recovery(
             _close_all(pending_outer)
     except Exception as exc:
         return "report", ctx.classify_exc(
-            exc, fallback_rel=getattr(exc, "relative_path", None) or qmt_fetch.INFLIGHT
+            exc, fallback_rel=getattr(exc, "relative_path", None) or current_rel
         )
 
+    if fallback_tier3:
+        return "fallback_tier3", None
     return "ok", None
 
 
@@ -3500,9 +3516,11 @@ def _replay_inflight_recovery(
 
     targets, parts = marker["targets"], marker["parts"]
     for step in (
+        lambda: ctx.boundary(marker_digest),
         lambda: _precheck_recovery_paths(
             ctx, (*targets, *parts), reject_existing_targets=targets
         ),
+        lambda: ctx.boundary(marker_digest),
         lambda: ctx.fence_marker(marker_digest),
         lambda: _cleanup_recovery_parts(ctx, parts, marker_digest=marker_digest),
         lambda: _sync_targets_list(
@@ -3648,6 +3666,10 @@ def _first_time_inflight_recovery(
             )
         )
 
+    b_pre = ctx.boundary(marker_digest)
+    if b_pre is not None:
+        return excluded, b_pre
+
     pre_rep = _precheck_recovery_paths(ctx, (*targets, *parts))
     if pre_rep is not None:
         return excluded, pre_rep
@@ -3681,6 +3703,7 @@ def _first_time_inflight_recovery(
             return excluded, rec_rep
 
     for step in (
+        lambda: ctx.boundary(marker_digest),
         lambda: ctx.fence_marker(marker_digest),
         lambda: ctx.boundary(marker_digest),
         lambda: _sync_targets_list(
@@ -4620,6 +4643,7 @@ def run_fetch(
         src_abs_path=src_abs_path,
     )
 
+    state: _StartupState | None = None
     last_committed_manifest: dict | None = None
     batch_added: list[str] = []
     batch_skipped: list[str] = []
@@ -4986,7 +5010,11 @@ def run_fetch(
     except OSError as exc:
         return _build_run_report(
             status="os_error",
-            manifest=last_committed_manifest,
+            manifest=(
+                state.last_committed_manifest
+                if state is not None
+                else last_committed_manifest
+            ),
             batch_added=batch_added,
             batch_skipped=batch_skipped,
             batch_failed=batch_failed,
