@@ -310,7 +310,7 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
-            try pendingRepo.clearPending()                   // durable 先清（若瞬态失败→抛错保留槽与文件可重试）
+            try clearMatchingSlots(forFilename: file.filename) // durable 原子清（含同文件 pending/replay 槽；若瞬态失败→抛错保留槽与文件可重试）
             try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏，孤儿 pending 不可恢复
             return nil                                       // 首页降级到新局
         }
@@ -321,7 +321,7 @@ public final class TrainingSessionCoordinator {
             mt = try maxTick(from: allCandles)
         } catch where isCorruptTrainingSet(error) {
             reader.close()
-            try pendingRepo.clearPending()
+            try clearMatchingSlots(forFilename: file.filename)
             try? cache.delete(file)
             return nil
         } catch {
@@ -934,7 +934,7 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
-            try pendingReplayRepo.clearReplay()      // durable 先清（若瞬态失败→抛错保留槽与文件可重试）
+            try clearMatchingSlots(forFilename: file.filename) // durable 原子清（含同文件 pending/replay 槽；若瞬态失败→抛错保留槽与文件可重试）
             try? cache.delete(file)                 // best-effort：训练组损坏，孤儿槽不可恢复
             return nil                               // 调用方回退从头 replay
         }
@@ -945,7 +945,7 @@ public final class TrainingSessionCoordinator {
             mt = try maxTick(from: allCandles)
         } catch where isCorruptTrainingSet(error) {
             reader.close()
-            try pendingReplayRepo.clearReplay()
+            try clearMatchingSlots(forFilename: file.filename)
             try? cache.delete(file)
             return nil
         } catch {
@@ -1487,19 +1487,40 @@ public final class TrainingSessionCoordinator {
         }
     }
 
+    /// 原子清掉 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。
+    /// 若双方共处同一实现且遵守 `PendingSlotAtomicEvicting`（生产 `DefaultAppDB`），走单事务 SQLite DELETE；
+    /// 若为分离仓储（如内存测试 fake），先只读读取两者再清除，并在第二个 clear 失败时回滚第一个，避免半套淘汰。
+    private func clearMatchingSlots(forFilename filename: String) throws {
+        if let atomic = pendingRepo as? any PendingSlotAtomicEvicting,
+           (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
+            try atomic.clearPendingSlots(matchingFilename: filename)
+            return
+        }
+        let pendingSnapshot = try pendingRepo.loadPending()
+        let replayInfo = try pendingReplayRepo.loadReplaySlotInfo()
+        let matchesPending = pendingSnapshot?.trainingSetFilename == filename
+        let matchesReplay = replayInfo?.trainingSetFilename == filename
+        if matchesPending {
+            try pendingRepo.clearPending()
+        }
+        if matchesReplay {
+            do {
+                try pendingReplayRepo.clearReplay()
+            } catch {
+                if let saved = pendingSnapshot, matchesPending {
+                    try? pendingRepo.savePending(saved)
+                }
+                throw error
+            }
+        }
+    }
+
     /// 淘汰已验证损坏的训练组文件；若 `pending_training` 或 `pending_replay` 正指向同一文件名，
-    /// 须先持久化清掉对应槽位再删文件，避免产生孤儿槽把首页卡死在 `.fileNotFound`。
+    /// 须先原子清掉对应槽位再删文件，避免产生孤儿槽把首页卡死在 `.fileNotFound`。
     /// 若读取或清槽遇到瞬态 DB 失败或槽损坏，保留文件与槽位不删（下次可重试恢复），绝不误删无关槽位。
     private func evictCorruptFileClearingMatchingSlots(_ file: TrainingSetFile) {
         do {
-            if let pending = try pendingRepo.loadPending(),
-               pending.trainingSetFilename == file.filename {
-                try pendingRepo.clearPending()
-            }
-            if let replay = try pendingReplayRepo.loadReplay(),
-               replay.trainingSetFilename == file.filename {
-                try pendingReplayRepo.clearReplay()
-            }
+            try clearMatchingSlots(forFilename: file.filename)
         } catch {
             return
         }

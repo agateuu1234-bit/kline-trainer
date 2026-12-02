@@ -10,7 +10,7 @@ import KlineTrainerContracts
 /// - 4 个 protocol surface 用 4 个 extension 分别实现
 /// - 所有 GRDB 错误在 extension 边界 `try ... catch` 通过 PersistenceErrorMapping.translate
 /// - init 时同步跑 AppDBMigrations.makeMigrator().migrate(queue) → 失败抛 AppError
-public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayRepository, ReviewArchiveRepository {
+public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayRepository, ReviewArchiveRepository, PendingSlotAtomicEvicting {
 
     /// 唯一 GRDB queue；所有 4 个 protocol 方法共享。internal 给 same-target tests 看。
     let dbQueue: DatabaseQueue
@@ -221,6 +221,25 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
             }
         } catch let appErr as AppError { throw appErr }
         catch { throw PersistenceErrorMapping.translate(error) }
+    }
+
+    public func clearPendingSlots(matchingFilename filename: String) throws {
+        do {
+            try dbQueue.write { db in
+                try db.execute(
+                    sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ?",
+                    arguments: [filename]
+                )
+                try db.execute(
+                    sql: "DELETE FROM pending_replay WHERE id = 1 AND training_set_filename = ?",
+                    arguments: [filename]
+                )
+            }
+        } catch let appErr as AppError {
+            throw appErr
+        } catch {
+            throw PersistenceErrorMapping.translate(error)
+        }
     }
 
     // MARK: - ReviewArchiveRepository

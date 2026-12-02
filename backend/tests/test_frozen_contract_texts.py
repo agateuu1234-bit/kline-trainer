@@ -86,13 +86,13 @@ def _find_old_wording_offenders_in_lines(rel: str, lines: list[str]) -> list[str
     for idx, line in enumerate(lines):
         if not _STRICT_RE.search(line):
             continue
-        # 若整条声明在单行出现、或相邻也是非分项列表的注释/文档行（如 Swift 多行 // 注释）则合并上下文窗口检查
+        # 若整条声明在单行出现、或相邻也是同一列表项的延续行（非跨项新 `-` 列表）则合并上下文窗口检查
         win_indices = [idx]
-        if _COMMENT_OR_DOC_PREFIX_RE.match(line) and not _BULLET_COMMENT_RE.match(line):
+        if _COMMENT_OR_DOC_PREFIX_RE.match(line):
             if (
-                idx > 0
+                not _BULLET_COMMENT_RE.match(line)
+                and idx > 0
                 and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx - 1])
-                and not _BULLET_COMMENT_RE.match(lines[idx - 1])
             ):
                 win_indices.insert(0, idx - 1)
             if (
@@ -151,6 +151,8 @@ def test_old_wording_guard_self_test():
         ("all_periods_m3.swift", ["// all periods (e.g. .m3) have strictly increasing endGlobalIndex"]),
         ("inclusive_m3.swift", ["// endGlobalIndex is strictly increasing, including .m3"]),
         ("multiline.swift", ["// Verify per-period strictly increasing", "// endGlobalIndex values on load."]),
+        ("wrapped_bullet_head.swift", ["/// - All periods (e.g. .m3) have strictly increasing", "///   endGlobalIndex values."]),
+        ("wrapped_bullet_tail.swift", ["/// - All periods (e.g. .m3) require", "///   endGlobalIndex to be strictly increasing."]),
         ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
     ]
     for rel, lines in bad_samples:

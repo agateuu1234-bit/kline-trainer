@@ -57,19 +57,31 @@ public final class AppRouter {
                     replaySlotRecordId: nil, reviewMarkers: [:])
     }
 
+    private func buildHomeSnapshot() throws -> ([TrainingRecord], HomeContent) {
+        let recs = try recordRepo.listRecords(limit: nil)
+        let stats = try recordRepo.statistics()
+        let hasPending = (try pendingRepo.loadPending()) != nil
+        let hasCached = !cache.listAvailable().isEmpty
+        let reviewMarkers = coordinator.loadReviewMarkers()
+        let replaySlotId = coordinator.replaySlotRecordId()
+        let content = HomeContent(statistics: stats,
+                                  configuredCapital: settings.settings.totalCapital,
+                                  records: recs, hasPending: hasPending, hasCachedSets: hasCached,
+                                  replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers)
+        return (recs, content)
+    }
+
+    private func refreshHomePreservingSnapshotOnError() {
+        guard let (recs, content) = try? buildHomeSnapshot() else { return }
+        self.records = recs
+        self.homeContent = content
+    }
+
     public func loadHome() async {
         do {
-            let recs = try recordRepo.listRecords(limit: nil)
-            let stats = try recordRepo.statistics()
-            let hasPending = (try pendingRepo.loadPending()) != nil
-            let hasCached = !cache.listAvailable().isEmpty
-            let reviewMarkers = coordinator.loadReviewMarkers()
-            let replaySlotId = coordinator.replaySlotRecordId()
+            let (recs, content) = try buildHomeSnapshot()
             self.records = recs
-            self.homeContent = HomeContent(statistics: stats,
-                                           configuredCapital: settings.settings.totalCapital,
-                                           records: recs, hasPending: hasPending, hasCachedSets: hasCached,
-                                           replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers)
+            self.homeContent = content
         } catch {
             self.records = []
             self.homeContent = AppRouter.emptyHome()
@@ -110,7 +122,7 @@ public final class AppRouter {
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
         } catch {
-            await loadHome()
+            refreshHomePreservingSnapshotOnError()
             setError(error)
         }
     }
@@ -128,7 +140,7 @@ public final class AppRouter {
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
         } catch {
-            await loadHome()
+            refreshHomePreservingSnapshotOnError()
             setError(error)
         }
     }
