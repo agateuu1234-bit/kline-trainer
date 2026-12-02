@@ -34,7 +34,7 @@ def test_constants_have_the_exact_spec_values():
     「新错误码没进任何枚举」（R89 自查补抓到 staging_path_escape 出现 4 次
     却不属于任何枚举）。
     """
-    assert MANIFEST_VERSION == 1
+    assert MANIFEST_VERSION == 2
     assert MANIFEST_NAME == "fetch_manifest.json"
     assert MARKETS == ("SH", "SZ", "BJ")
     assert PERIODS == ("1m", "daily")
@@ -62,7 +62,9 @@ def test_required_keys_is_the_exact_ten_and_excludes_top_level_universe():
         "manifest_version", "seed", "source_snapshot", "source_mount",
         "pool_order", "cursor", "files", "staged_export_log",
         "source_verification", "source_verification_evidence",
+        "committed_bytes",
     }
+    assert len(REQUIRED_KEYS) == 11
     assert "universe" not in REQUIRED_KEYS
 
 
@@ -77,9 +79,9 @@ def test_version_error_is_not_an_invalid_error():
 
 
 def test_version_error_carries_kind_and_actionable_guidance():
-    older = ManifestVersionError(kind="older", found=0, expected=1)
-    newer = ManifestVersionError(kind="newer", found=99, expected=1)
-    assert older.kind == "older" and older.found == 0 and older.expected == 1
+    older = ManifestVersionError(kind="older", found=0, expected=2)
+    newer = ManifestVersionError(kind="newer", found=99, expected=2)
+    assert older.kind == "older" and older.found == 0 and older.expected == 2
     assert newer.kind == "newer"
     # 指引必须不同，且都是操作者能照做的动作
     assert older.guidance != newer.guidance
@@ -135,7 +137,7 @@ from qmt_manifest import check_version
 
 def test_check_version_accepts_current():
     """正向放行档。"""
-    assert check_version({"manifest_version": 1}) == 1
+    assert check_version({"manifest_version": 2}) == 2
 
 
 def test_check_version_missing_is_treated_as_zero_and_reported_as_older():
@@ -145,16 +147,22 @@ def test_check_version_missing_is_treated_as_zero_and_reported_as_older():
         check_version({})
     assert ei.value.kind == "older"
     assert ei.value.found == 0
+    assert ei.value.expected == 2
 
 
 def test_check_version_older_and_newer_are_distinct_kinds():
-    with pytest.raises(ManifestVersionError) as older:
-        check_version({"manifest_version": 0})
-    assert older.value.kind == "older"
+    for v in (0, 1):
+        with pytest.raises(ManifestVersionError) as older:
+            check_version({"manifest_version": v})
+        assert older.value.kind == "older"
+        assert older.value.found == v
+        assert older.value.expected == 2
 
     with pytest.raises(ManifestVersionError) as newer:
-        check_version({"manifest_version": 2})
+        check_version({"manifest_version": 3})
     assert newer.value.kind == "newer"
+    assert newer.value.found == 3
+    assert newer.value.expected == 2
 
 
 def test_check_version_rejects_non_dict_as_invalid_not_version():
@@ -302,7 +310,7 @@ def _valid_manifest(**overrides) -> dict:
     }
     elog_sha = _sha("export_log.csv@2026-08-24")
     m: dict = {
-        "manifest_version": 1,
+        "manifest_version": MANIFEST_VERSION,
         "seed": "s-2026-08-24",
         "source_snapshot": {"export_log_sha256": elog_sha, "universe": universe},
         "source_mount": {
@@ -419,13 +427,14 @@ def test_the_baseline_manifest_passes_everything():
     "manifest_version", "seed", "source_snapshot", "source_mount",
     "pool_order", "cursor", "files", "staged_export_log",
     "source_verification", "source_verification_evidence",
+    "committed_bytes",
 ])
 def test_every_required_key_is_actually_required(missing):
-    """10 个必需键**逐个**删，每个都必须让整份 manifest 被拒。
+    """11 个必需键**逐个**删，每个都必须让整份 manifest 被拒。
 
     判别力：把 REQUIRED_KEYS 里任一项删掉，对应那个参数档必红。
     ⚠️ 缺 manifest_version 那一档抛的是 ManifestVersionError（缺失视为 0），
-    与其余九档不同——这正是「版本与形状是两族」的体现。
+    与其余十档不同——这正是「版本与形状是两族」的体现。
     """
     m = _valid_manifest()
     del m[missing]
@@ -465,7 +474,7 @@ def test_validate_manifest_reports_shape_error_when_version_matches():
     没有这一条，一个「凡缺键就报 VersionError」的实现也能让上一条绿。
     """
     with pytest.raises(ManifestInvalidError):
-        validate_manifest({"manifest_version": 1})      # 版本对，但九个必需键全缺
+        validate_manifest({"manifest_version": MANIFEST_VERSION})      # 版本对，但十个必需键全缺
 
 
 def test_empty_seed_is_rejected():
@@ -1264,11 +1273,14 @@ def test_snapshot_level_requires_a_well_formed_gmt_token():
     for token in (None, "", "@GMT-2026.8.24-4.0.0", "2026.08.24", "@GMT-xxxx"):
         snap = {"export_log_sha256": base["source_snapshot"]["export_log_sha256"],
                 "universe": base["source_snapshot"]["universe"]}
+        sm = dict(base["source_mount"])
         if token is not None:
             snap["gmt_token"] = token
+            sm["gmt_token"] = token
         with pytest.raises(ManifestInvalidError):
             validate_manifest(_valid_manifest(
                 source_snapshot=snap,
+                source_mount=sm,
                 source_verification="snapshot",
                 source_verification_evidence=_evidence(
                     "snapshot", n_pass=1, files_verified=n, agg=agg,
@@ -1279,8 +1291,10 @@ def test_snapshot_level_passes_with_a_valid_token():
     """正向放行档。"""
     base = _valid_manifest()
     snap = dict(base["source_snapshot"], gmt_token=_GMT)
+    sm = dict(base["source_mount"], gmt_token=_GMT)
     m = _valid_manifest(
         source_snapshot=snap,
+        source_mount=sm,
         source_verification="snapshot",
         source_verification_evidence=_evidence(
             "snapshot", n_pass=1, files_verified=len(base["files"]) + 1,
@@ -1318,17 +1332,20 @@ def test_trailing_newline_after_sha256_or_gmt_token_is_rejected():
     with pytest.raises(ManifestInvalidError):
         validate_manifest(m)
 
-    # GMT token：source_snapshot.gmt_token 尾随一个换行。
+    # GMT token：source_snapshot.gmt_token 与 source_mount.gmt_token 均尾随一个换行
+    # （同步给齐 source_mount 与 mount_check，保证只由 _GMT_TOKEN_RE 拒它）。
     base = _valid_manifest()
     n, agg = len(base["files"]) + 1, _agg_of(base)
     snap = dict(base["source_snapshot"], gmt_token=_GMT + "\n")
+    sm = dict(base["source_mount"], gmt_token=_GMT + "\n")
     with pytest.raises(ManifestInvalidError):
         validate_manifest(_valid_manifest(
             source_snapshot=snap,
+            source_mount=sm,
             source_verification="snapshot",
             source_verification_evidence=_evidence(
                 "snapshot", n_pass=1, files_verified=n, agg=agg,
-                mount={"gmt_token": _GMT, "verified_against_mount": True})))
+                mount={"gmt_token": _GMT + "\n", "verified_against_mount": True})))
 
 
 def test_partial_level_needs_no_inputs_at_all():
@@ -1394,6 +1411,7 @@ def test_full_level_rejects_two_passes_with_different_aggregates():
 def test_snapshot_level_requires_exactly_one_pass_and_a_verified_mount_check():
     base = _valid_manifest()
     snap = dict(base["source_snapshot"], gmt_token=_GMT)
+    sm = dict(base["source_mount"], gmt_token=_GMT)
     n, agg = len(base["files"]) + 1, _agg_of(base)
     ok_mount = {"gmt_token": _GMT, "verified_against_mount": True}
     for ev in (
@@ -1404,7 +1422,8 @@ def test_snapshot_level_requires_exactly_one_pass_and_a_verified_mount_check():
     ):
         with pytest.raises(ManifestInvalidError):
             validate_manifest(_valid_manifest(
-                source_snapshot=snap, source_verification="snapshot",
+                source_snapshot=snap, source_mount=sm,
+                source_verification="snapshot",
                 source_verification_evidence=ev))
 
 
@@ -1502,8 +1521,9 @@ def test_valid_pass_numbers_are_accepted_at_snapshot_and_full_level():
     assert validate_manifest(m_full) == m_full
 
     snap = dict(base["source_snapshot"], gmt_token=_GMT)
+    sm = dict(base["source_mount"], gmt_token=_GMT)
     m_snapshot = _valid_manifest(
-        source_snapshot=snap, source_verification="snapshot",
+        source_snapshot=snap, source_mount=sm, source_verification="snapshot",
         source_verification_evidence=_evidence(
             "snapshot", n_pass=1, files_verified=n, agg=agg,
             mount={"gmt_token": _GMT, "verified_against_mount": True}))
@@ -1582,7 +1602,7 @@ def test_unknown_top_level_keys_are_preserved_not_dropped():
                      "added": ["600000.SH"]}],
         "inflight_rollbacks": {"1": 2},
         "quota": {"SH": 120, "SZ": 160, "BJ": 120},
-        "committed_bytes": 4600000,
+        "committed_bytes": 8_000_000,
         "一个将来才会有的字段": {"任意": "结构"},
     }
     m = _valid_manifest(**extras)
@@ -4759,14 +4779,11 @@ def test_growth_without_any_committed_bytes_is_refused(tmp_path):
 #    ——我当时只看了 `files`，没问「这份账本里还有谁占着字节」。
 
 
-@pytest.mark.parametrize("field", ["committed_bytes", "batches", "inflight_rollbacks"])
+@pytest.mark.parametrize("field", ["batches", "inflight_rollbacks"])
 def test_omitting_a_persisted_extension_field_carries_it_forward(tmp_path, field):
-    """⭐ [R15 high A 的正向面] 「省略」不再是**擦除**，而是**原样带过来**。
+    """⭐ [R15 high A 的正向面] 「省略」扩展字段不再是**擦除**，而是**原样带过来**。
 
-    ⚠️ 这三档原本挂在「单调字段不得被抹掉」那组参数里（R10 那轮）——
-    carry-forward 落地后它们**不再是攻击**：省略只会让磁盘上那份被原样保留。
-    真正还需要拦的是**换成错误类型**，那几档留在原处。
-    **每次改动之后要回头问「哪些既有档的语义变了」**，这就是一例。
+    （D-S5-1 起 `committed_bytes` 正式进读侧必需键，省略它必须被拒，见下方测试。）
     """
     d, fd = _staging(tmp_path)
     try:
@@ -4778,6 +4795,22 @@ def test_omitting_a_persisted_extension_field_carries_it_forward(tmp_path, field
         _recompute_evidence(lean)
         commit_stock(fd, lean, ledger=ledger)
         assert read_manifest(fd)[field] == m[field]
+    finally:
+        os.close(fd)
+
+
+def test_omitting_required_committed_bytes_is_rejected_not_carried_forward(tmp_path):
+    """D-S5-1：`committed_bytes` 已入 REQUIRED_KEYS，省略它必须拒为 ManifestInvalidError。"""
+    d, fd = _staging(tmp_path)
+    try:
+        m = _valid_manifest(batches=[{"n": 1}], inflight_rollbacks={"1": 2})
+        _fix_bytes(m, extra=5_000_000)
+        ledger = _committed(fd, m)
+        lean = copy.deepcopy(m)
+        lean.pop("committed_bytes")
+        _recompute_evidence(lean)
+        with pytest.raises(ManifestInvalidError, match="committed_bytes"):
+            commit_stock(fd, lean, ledger=ledger)
     finally:
         os.close(fd)
 
@@ -5870,22 +5903,20 @@ def test_failures_attempts_must_be_a_non_negative_int_when_present(tmp_path, bad
 def test_a_corrupt_previous_monotonic_value_is_refused_not_skipped(tmp_path, field, seed):
     """⭐ 同族第三处：**上一份**的单调计数是坏型时，守卫整条被跳过而不是拒绝。
 
-    「对坏输入要健壮」（S2-F9）指的是**别崩**，**不是别拦** —— 这句话就写在
-    这段代码自己的注释里，而它只落实到了新值那一半。
-
-    ⚠️⚠️ **断言必须用新判据的专属措辞「读到的上一份」**（控制者变异实测）：
-    只写 `match="inflight_rollbacks"` 时本条**零红** —— 关掉新判据后，
-    `_carry_forward_persisted_keys` 把坏值从磁盘带进 payload，于是**旧的那条
-    「新值必须良型」接住了它**，而两条消息里都含字段名。
-    同一族「判据互相掩盖」在本片是第四次，这次是我自己的断言太宽。
-
-    判别力：把新加的「上一份坏型即拒」删掉，本条必红。
+    D-S5-1 起 `committed_bytes` 已进读侧必需键（磁盘读侧先拒）；
+    白盒转移守卫的纵深防御仍照旧守着（与 U21/U22/U23 同体例）。
     """
+    rotten = _valid_manifest()
+    seed(rotten)
+    if field == "committed_bytes":
+        with pytest.raises(ManifestInvalidError):
+            validate_manifest(rotten)
+        with pytest.raises(ManifestInvalidError, match="读到的上一份"):
+            _require_no_progress_rollback(rotten, _valid_manifest(), "corrupt-prev")
+        return
     d, fd = _staging(tmp_path)
     try:
-        rotten = _valid_manifest()
-        seed(rotten)
-        _seed_disk(fd, rotten)                 # 读侧不校验这两个扩展字段 ⇒ 它进得去
+        _seed_disk(fd, rotten)                 # 读侧不校验 inflight_rollbacks 扩展字段
         with pytest.raises(ManifestInvalidError, match="读到的上一份"):
             commit_stock(fd, _valid_manifest(), ledger=begin_run(fd))
     finally:
@@ -6922,21 +6953,16 @@ def test_r1_u20_non_recovery_commit_shrinking_committed_bytes_by_one_byte_reject
 #   U21 = 绕法本身（R4 被跳过）；U23 = 缺基准那条新判据；U22 = 邻居没被误伤。
 
 def _r1_drop_committed_bytes(m, label):
-    """复制一份并摘掉 `committed_bytes` —— 模拟 R-B2 允许的「旧账本」。
+    """先验证基准合法、再复制并摘掉 `committed_bytes` —— 供 R1 白盒守卫单测 U21/U22/U23 使用。
 
-    ⚠️ 必须过一次 `_r1_assert_valid`：这条绕法的全部分量就在于
-    **摘掉这个字段之后它仍然是一份合法账本**（读侧不要求它）。
-    若它其实非法，用例就只是在畸形输入上通过，什么都证明不了。
-
-    注：这里的 `_recompute_evidence` 对本字段其实是**空操作** —— 聚合指纹的成员
-    只有 `files` 与 `staged_export_log`，不含 `committed_bytes`。照样调一次是守
-    「动过 manifest 就重算存根」那条夹具纪律，免得将来有人在这里再动别的字段时
-    忘了（不调的后果是存根判据代为拦截，把变异验证带进假阴性）。
+    D-S5-1 起 `committed_bytes` 已进 `REQUIRED_KEYS`（读侧拒缺该键）；此处保留
+    `_require_no_progress_rollback` 内部对 `ob is None` 的纵深防御白盒验证。
     """
+    _r1_assert_valid(m, f"{label} (base)")
     m2 = _r1_copy.deepcopy(m)
     del m2["committed_bytes"]
     _recompute_evidence(m2)
-    return _r1_assert_valid(m2, label)
+    return m2
 
 
 def test_r1_u21_recovery_on_a_ledger_without_committed_bytes_cannot_smuggle_new_files():
@@ -7046,3 +7072,303 @@ def test_r1_u22_a_ledger_without_committed_bytes_still_passes_a_normal_commit():
     after["committed_bytes"] = full["committed_bytes"] + added
     _r1_assert_valid(after, "U22 after")
     _require_no_progress_rollback(before, after, "U22")   # 不传 recovery；不抛即通过
+
+
+# ═════════════════════════════════════════════════════════════
+# S5 Task 2 (D-S5-1)：v2 bump / committed_bytes / token 对称 / SMB 凭据零回显
+# ═════════════════════════════════════════════════════════════
+
+
+def test_manifest_version_is_2_and_required_keys_exact_11():
+    assert MANIFEST_VERSION == 2
+    assert REQUIRED_KEYS == (
+        "manifest_version", "seed", "source_snapshot", "source_mount",
+        "pool_order", "cursor", "files", "staged_export_log",
+        "source_verification", "source_verification_evidence",
+        "committed_bytes",
+    )
+    assert len(REQUIRED_KEYS) == 11
+    assert "universe" not in REQUIRED_KEYS
+
+
+def test_v1_and_missing_version_rejected_before_shape_checks():
+    for payload, expected_found in (
+        ({"manifest_version": 1}, 1),
+        ({"manifest_version": 1, "files": "bad", "committed_bytes": "bad"}, 1),
+        ({}, 0),
+        ({"files": "bad"}, 0),
+    ):
+        with pytest.raises(ManifestVersionError) as ei:
+            validate_manifest(payload)
+        assert ei.value.kind == "older"
+        assert ei.value.found == expected_found
+        assert ei.value.expected == 2
+
+    with pytest.raises(ManifestVersionError) as ei_newer:
+        validate_manifest({"manifest_version": 3})
+    assert ei_newer.value.kind == "newer"
+    assert ei_newer.value.found == 3
+    assert ei_newer.value.expected == 2
+
+
+def test_validate_committed_bytes_malformed_shapes_raise_manifest_invalid_across_read_and_commit(
+    tmp_path,
+):
+    from qmt_manifest import _validate_committed_bytes
+
+    for non_dict in (None, [], "x", 123):
+        with pytest.raises(ManifestInvalidError):
+            _validate_committed_bytes(non_dict)
+
+    base = _valid_manifest()
+    min_b = _min_bytes(base)
+    assert validate_manifest(_valid_manifest(committed_bytes=min_b)) is not None
+
+    def _drop_cb(m):
+        m.pop("committed_bytes", None)
+
+    def _drop_file_bytes(m):
+        m["files"][0].pop("bytes", None)
+
+    def _drop_sel_bytes(m):
+        m["staged_export_log"].pop("bytes", None)
+
+    mutators = [
+        _drop_cb,
+        lambda m: m.__setitem__("committed_bytes", True),
+        lambda m: m.__setitem__("committed_bytes", False),
+        lambda m: m.__setitem__("committed_bytes", str(min_b)),
+        lambda m: m.__setitem__("committed_bytes", -1),
+        lambda m: m.__setitem__("committed_bytes", min_b - 1),
+        lambda m: m.__setitem__("files", "not-a-list"),
+        lambda m: m.__setitem__("files", None),
+        lambda m: m.__setitem__("files", ["not-a-dict"]),
+        _drop_file_bytes,
+        lambda m: m["files"][0].__setitem__("bytes", True),
+        lambda m: m["files"][0].__setitem__("bytes", "10"),
+        lambda m: m["files"][0].__setitem__("bytes", -1),
+        lambda m: m.__setitem__("staged_export_log", "not-a-dict"),
+        lambda m: m.__setitem__("staged_export_log", None),
+        _drop_sel_bytes,
+        lambda m: m["staged_export_log"].__setitem__("bytes", True),
+        lambda m: m["staged_export_log"].__setitem__("bytes", "10"),
+        lambda m: m["staged_export_log"].__setitem__("bytes", -1),
+    ]
+
+    for idx, mutate in enumerate(mutators):
+        bad = copy.deepcopy(base)
+        mutate(bad)
+
+        with pytest.raises(ManifestInvalidError):
+            _validate_committed_bytes(bad)
+        with pytest.raises(ManifestInvalidError):
+            validate_manifest(bad)
+
+        sub = tmp_path / f"case_{idx}"
+        sub.mkdir()
+        _d, fd = _staging(sub)
+        try:
+            ledger = begin_run(fd)
+            with pytest.raises(ManifestInvalidError):
+                commit_stock(fd, bad, ledger=ledger)
+            with pytest.raises(ManifestInvalidError):
+                commit_final(fd, bad, ledger=ledger, outcome=clean_finish())
+        finally:
+            os.close(fd)
+
+
+def test_gmt_token_symmetric_presence_and_equality_across_all_levels(tmp_path):
+    other_gmt = "@GMT-2026.08.25-04.00.00"
+    base = _valid_manifest()
+    n, agg = len(base["files"]) + 1, _agg_of(base)
+
+    def _make(level, sm_has, sm_val, ss_has, ss_val, mc_val=_GMT):
+        m = _valid_manifest()
+        if sm_has:
+            m["source_mount"]["gmt_token"] = sm_val
+        if ss_has:
+            m["source_snapshot"]["gmt_token"] = ss_val
+        if level == "partial":
+            m["source_verification"] = "partial"
+            m["source_verification_evidence"] = {"level": "partial", "passes": []}
+            m.pop("operator_attestation", None)
+        elif level == "full":
+            pass
+        elif level == "snapshot":
+            m["source_verification"] = "snapshot"
+            m.pop("operator_attestation", None)
+            m["source_verification_evidence"] = _evidence(
+                "snapshot", n_pass=1, files_verified=n, agg=agg,
+                mount={"gmt_token": mc_val, "verified_against_mount": True},
+            )
+        return m
+
+    # Positives: partial/full accept both absent OR symmetric valid token; snapshot accepts all 3 matching.
+    for level in ("partial", "full"):
+        assert validate_manifest(_make(level, False, None, False, None))
+        assert validate_manifest(_make(level, True, _GMT, True, _GMT))
+    assert validate_manifest(_make("snapshot", True, _GMT, True, _GMT, _GMT))
+
+    # Asymmetric / None / malformed / mismatched tokens must fail at every level.
+    bad_pairs = [
+        (True, _GMT, False, None),
+        (False, None, True, _GMT),
+        (True, None, False, None),
+        (False, None, True, None),
+        (True, None, True, None),
+        (True, "@GMT-bad", True, "@GMT-bad"),
+        (True, 123, True, 123),
+        (True, _GMT, True, other_gmt),
+    ]
+    for level in ("partial", "full", "snapshot"):
+        for sm_has, sm_val, ss_has, ss_val in bad_pairs:
+            bad = _make(level, sm_has, sm_val, ss_has, ss_val)
+            with pytest.raises(ManifestInvalidError):
+                validate_manifest(bad)
+            if level in ("partial", "full"):
+                sub = tmp_path / f"{level}_{sm_has}_{ss_has}_{sm_val}_{ss_val}"
+                sub.mkdir(exist_ok=True)
+                _d, fd = _staging(sub)
+                try:
+                    ledger = begin_run(fd)
+                    with pytest.raises(ManifestInvalidError):
+                        commit_stock(fd, bad, ledger=ledger)
+                    with pytest.raises(ManifestInvalidError):
+                        commit_final(fd, bad, ledger=ledger, outcome=clean_finish())
+                finally:
+                    os.close(fd)
+
+    # Snapshot mount_check.gmt_token missing / None / mismatched must fail.
+    for bad_mc in (
+        {"verified_against_mount": True},
+        {"gmt_token": None, "verified_against_mount": True},
+        {"gmt_token": other_gmt, "verified_against_mount": True},
+    ):
+        bad_snap = _make("snapshot", True, _GMT, True, _GMT)
+        bad_snap["source_verification_evidence"]["mount_check"] = bad_mc
+        with pytest.raises(ManifestInvalidError):
+            validate_manifest(bad_snap)
+
+
+def _assert_no_credential_leak(exc: BaseException, forbidden: tuple[str, ...]) -> None:
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        pieces = [
+            str(cur),
+            repr(cur.args),
+            str(getattr(cur, "detail", "")),
+            *map(str, getattr(cur, "__notes__", ()) or ()),
+        ]
+        blob = "\n".join(pieces)
+        for token in forbidden:
+            assert token not in blob, f"Credential token {token!r} leaked in {blob!r}"
+        stack.append(cur.__cause__)
+        stack.append(cur.__context__)
+
+
+def test_check_smb_device_and_validators_never_echo_credentials(tmp_path):
+    from qmt_manifest import (
+        _write_manifest,
+        check_smb_device,
+        redact_device_for_diagnostic,
+        validate_and_canonicalize_smb_device,
+    )
+
+    valid_cases = [
+        ("//agate@host/share/", "//host/share", "//<redacted>@host/share"),
+        ("//DOM;agate@HOST/Share/Sub/", "//host/Share/Sub", "//<redacted>@host/Share/Sub"),
+        ("//别人/share", "//别人/share", "//<redacted>@别人/share"),
+        ("//192.168.5.151/QMT_Export", "//192.168.5.151/QMT_Export", "//<redacted>@192.168.5.151/QMT_Export"),
+        ("//HOST/My Share/", "//host/My Share", "//<redacted>@host/My Share"),
+    ]
+    for raw, expected_canon, expected_redacted in valid_cases:
+        canon, reason = check_smb_device(raw)
+        assert canon == expected_canon and reason is None
+        assert validate_and_canonicalize_smb_device(raw) == expected_canon
+        assert redact_device_for_diagnostic(raw) == expected_redacted
+        m = _valid_manifest()
+        m["source_mount"]["device"] = raw
+        assert validate_manifest(m)["source_mount"]["device"] == raw
+
+    bad_credentialed = [
+        "//u:secret@h/s",
+        "//DOM;u:secret@h/s",
+        "smb://u:secret@h/s",
+        "\\\\u:secret@h\\s",
+        "//u:secret@h/s?a=1",
+        "//u:secret@h/s#frag",
+        "//u:secret@h\n/s",
+        "//u:secret@h:445/s",
+        "//a@secret@h/s",
+        "//u secret@h/s",
+        "//h/secret/../s",
+        "//h/secret/./s",
+        "//h/secret//s",
+        ["//u:secret@h/s"],
+    ]
+    bad_other = [
+        "//h/s/../x",
+        "//h/./s",
+        "//h//s",
+        "//h/",
+        "//h",
+        "///s",
+        "//u@h:445/s",
+        "//;u@h/s",
+        "//DOM;@h/s",
+        "//a;b;c@h/s",
+        "",
+        None,
+        123,
+    ]
+    forbidden = ("secret", "//u:secret@h/s", "//DOM;u:secret@h/s", "smb://u:secret@h/s", "\\\\u:secret@h\\s")
+
+    for bad in bad_credentialed + bad_other:
+        canon, reason = check_smb_device(bad)
+        assert canon is None and isinstance(reason, str) and reason != ""
+        assert redact_device_for_diagnostic(bad) == "<redacted-invalid-device>"
+        for token in forbidden:
+            assert token not in reason
+        if isinstance(bad, str) and bad in bad_credentialed:
+            assert bad not in reason
+
+        with pytest.raises(ManifestInvalidError) as ei_canon:
+            validate_and_canonicalize_smb_device(bad)
+        assert ei_canon.value.__cause__ is None
+        assert ei_canon.value.__context__ is None
+        _assert_no_credential_leak(ei_canon.value, forbidden)
+
+        m = _valid_manifest()
+        m["source_mount"]["device"] = bad
+        with pytest.raises(ManifestInvalidError) as ei_val:
+            validate_manifest(m)
+        assert ei_val.value.__cause__ is None
+        assert ei_val.value.__context__ is None
+        _assert_no_credential_leak(ei_val.value, forbidden)
+
+    for idx, bad in enumerate(bad_credentialed[:5]):
+        sub = tmp_path / f"cred_{idx}"
+        sub.mkdir()
+        _d, fd = _staging(sub)
+        try:
+            m = _valid_manifest()
+            m["source_mount"]["device"] = bad
+            ledger = begin_run(fd)
+            with pytest.raises(ManifestInvalidError) as ei_stock:
+                commit_stock(fd, m, ledger=ledger)
+            _assert_no_credential_leak(ei_stock.value, forbidden)
+
+            with pytest.raises(ManifestInvalidError) as ei_final:
+                commit_final(fd, m, ledger=ledger, outcome=clean_finish())
+            _assert_no_credential_leak(ei_final.value, forbidden)
+
+            with pytest.raises(ManifestInvalidError) as ei_write:
+                _write_manifest(fd, m)
+            _assert_no_credential_leak(ei_write.value, forbidden)
+        finally:
+            os.close(fd)
