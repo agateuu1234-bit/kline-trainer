@@ -19,6 +19,7 @@ P1c-6 同墨外环：多锚 pending 绘制时仅最新末尾锚点带 ◎ 外环
 P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyleParams(.golden/.wave) 正常实例化
 P2a 像素级渲染：黄金率与波浪尺两列比例+股价标注在亮/暗模式下真绘制（显著多于 .hidden）
 P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 根不受 lineStyle=.solid/.dash2 影响）
+D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线
 前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）

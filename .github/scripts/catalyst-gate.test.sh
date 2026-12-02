@@ -623,18 +623,19 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   `DrawingTapHitShieldTests` 1 条（5A 草稿隐面板清盾并恢复），并将 `DrawingBottomBarHeightTests` 两条等高测试由 3 栏升级为 4 栏，
 #   总计 116 条 UIKit-gated；host-pure 侧同步新增 27 条折线几何/草稿独立撤销栈/节点选中与删单节点/Q20/Q21/全工具靶环回归。
 #   pass-main-current.log 与 all-passed.tests.json 已用本轮真冷 Catalyst 构建日志/结果包同步重裁。
-#   【划线 P2a（GoldenRatioTool + WaveRulerTool + DrawingRatioLabelLayout + 7 工具类型行 + projected(for:) 泛化）】total 2117→2146（+29），uikit 116→121（+5）：
-#   新增 `DrawingTapHitShieldTests` 1 条（7 工具单行适配 390/430pt + 屏蔽罩）、`DrawDrawingsDispatchTests` 3 条（黄金率/波浪尺样式实例化、
-#   日夜双列像素渲染、波浪尺恒定虚线 `[6,3]` 正交像素实测）、`ChartContainerViewDrawingSessionTests` 1 条（黄金率 2 锚/波浪尺 3 锚提交），总计 121 条 UIKit-gated；
-#   host-pure 侧同步新增 GoldenRatioToolTests (6)、WaveRulerToolTests (6)、DrawingRatioLabelLayoutTests (6)、projected(for:) D167/D168 (2)、GoldenWaveIntegrationTests (4)。
+#   【划线 P2a（GoldenRatioTool + WaveRulerTool + DrawingRatioLabelLayout + 7 工具类型行 + projected(for:) 泛化 + D174 真机修订）】total 2117→2149（+32），uikit 116→122（+6）：
+#   新增 `DrawingTapHitShieldTests` 1 条（7 工具单行适配 390/430pt + 屏蔽罩）、`DrawDrawingsDispatchTests` 4 条（黄金率/波浪尺样式实例化、
+#   日夜双列像素渲染、波浪尺恒定虚线 `[6,3]` 正交像素实测、D174 黄金率 0/1 与选中 p1–p2 恒定 1pt [2,3] 虚线派发）、
+#   `ChartContainerViewDrawingSessionTests` 1 条（黄金率 2 锚/波浪尺 3 锚提交），总计 122 条 UIKit-gated；
+#   host-pure 侧同步新增 GoldenRatioToolTests (6)、WaveRulerToolTests (6)、DrawingRatioLabelLayoutTests (6)、projected(for:) D167/D168 (2)、GoldenWaveIntegrationTests (5)、NodeDragPreconditionsTests D174-2A (+1)。
 #   pass-main-current.log 与 all-passed.tests.json 已用本轮真冷 Catalyst 构建日志/结果包同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2146" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 121 / total 2146）→ GATE PASS 且回显 2146 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2149" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 122 / total 2149）→ GATE PASS 且回显 2149 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2146，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2149，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
