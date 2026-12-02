@@ -15,7 +15,7 @@
 - `TRAINING_SET_SCHEMA_VERSION = 1` 且 `TrainingSessionCoordinator.swift:1364` 硬编码 `expectedSchemaVersion: 1`，会拒收第 2 代产物（`.versionMismatch`）；
 - 生产与预览两个读取器仍要求全周期 `end_global_index` 严格递增，且缺少非 `.m3` 逐根精确反算、自然周期去重、全周期 `datetime` 严格递增、`global_index` 为 `NULL` 校验与 SQL 次序键；
 - `TrainingSessionCoordinator` 仅在 `openReader` 层回收损坏训练组，5 处 `loadAllCandles()` 抛出 `.dbCorrupted` 时不会淘汰旧公式缓存；
-- 消费方（`PartialAggregateCandle`、`RenderStateBuilder`、`MarkersLayout`、`PanLinkage`、`DebugFixtureData`）未对齐新语义（`15m`/`60m` 收盘标注、`end_global_index == 0` 轴前并列、跨界周洞、日历 `period_end`）。
+- 消费方（`PartialAggregateCandle`、`RenderStateBuilder`、`MarkersLayout`、`KLineRenderState`/`KLineView+Markers`、`PanLinkage`、`DebugFixtureData`）未对齐新语义（`15m`/`60m` 收盘标注、`end_global_index == 0` 轴前并列、跨界周洞、日历 `period_end`）。
 
 **切片二目标**：一次性完成 App 读取边界、缓存回收、渲染/合成/标记/联动消费方、跨端共用 fixture 端到端闭环、顶层 `CONTRACT_VERSION` 收敛及跨语言守卫升级，使 App 能正确消费切片一产出的第 2 代真实训练组。
 
@@ -25,13 +25,13 @@
 - **⛔ 三道独立次序门禁（承接切片一 §§3.4、7 #8、8 #5）**：
   1. **合入 `main` 门禁**：本分支的 Spec、Plan 与编码可与轨道 A/B/C 并行推进；但在 **轨道 B 的切片一 P4-3 正式合入 `main` 且已确认 NAS 库存切换至 v2 的实证证据之前，本分支不得合入 `main`**。
   2. **启回 `api` / 对外入口门禁**：在**切片二合入、兼容 v2 的 App 已部署到设备、跨端共用 fixture 端到端链路通过且获用户明确确认之前，不得启回飞牛 NAS `api` 或打开对外入口**（防止未升级客户端预占 v2 库存并在确认前失败）。
-  3. **启回 `scheduler` / 生成器 CLI 门禁**：即使 `api` 恢复后，**`scheduler` 与生成器 CLI 仍必须保持停止，直至独立的宿主/容器 `file_path` 语义未统一残留（切片一 §§3.4、7 #8）另行解决**（否则自动补货会往库里注册下载必 404 的记录）。
+  3. **启回 `scheduler` / 生成器 CLI 门禁**：**`scheduler` 与生成器 CLI 必须保持停止，直至同时满足两项条件：① 切片二兼容 v2 的 App 已部署完成（独立于 `api`/对外入口放行与否）；② 独立的宿主/容器 `file_path` 语义未统一残留（切片一 §§3.4、7 #8）已另行解决**（缺一则自动补货仍会生产不兼容行或下载必 404 的记录）。
 
 ### 1.3 并行隔离禁区（严禁触碰）
 
 | 轨道 | 严禁修改的文件 / 路径 | 本切片边界说明 |
 |---|---|---|
-| 轨道 A（iOS 画线 P1c-6） | `ios/**/Drawing/*`、`ios/**/UI/Drawing*`、`**/DrawingTypeOverlay.swift` | 放宽 `RenderStateBuilder.swift` 仅限于 K 线周洞/进行中合成/交易标记过滤（`make`、`makeViewport`、`visibleCandleRange`、`offsetBounds(engine:...)`、`currentCandleIndex` / `effectiveCurrentCandleIndex`），**绝不触碰任何画线可见性、节点拖拽、`belongsToPanel` 或 `RenderStateBuilder.swift:80-163` 画线逻辑**；`TrainingEngineDrawingSessionTests.swift` 仅允许同步 `:611-618`、`:639-646` 两处 `PanLinkage` 调用，**不改动或削弱任何断言** |
+| 轨道 A（iOS 画线 P1c-6） | `ios/**/Drawing/*`、`ios/**/UI/Drawing*`、`**/DrawingTypeOverlay.swift` | 放宽 `RenderStateBuilder.swift` 仅限于 K 线周洞/轴前首根覆盖/进行中合成/交易标记解析（`make`、`makeViewport`、`visibleCandleRange`、`offsetBounds(engine:...)`、`currentCandleIndex` / `effectiveCurrentCandleIndex`），**绝不触碰任何画线可见性、节点拖拽、`belongsToPanel` 或 `RenderStateBuilder.swift:80-163` 画线逻辑**；`KLineRenderState.swift` 与 `KLineView+Markers.swift` 仅承载已解析的 `resolvedMarkers` 交易标记（不含画线字段）；`TrainingEngineDrawingSessionTests.swift` 仅允许同步 `:611-618`、`:639-646` 两处 `PanLinkage` 调用，**不改动或削弱任何断言** |
 | 轨道 B（切片一 P4-3） | `docs/runbooks/**`、`backend/rebuild_training_sets.py`、`backend/generate_rebuild_sql.py` | 绝不触碰 |
 | 轨道 C（QMT 4b-S5） | `backend/qmt_fetch*.py`、`backend/qmt_manifest.py`、`backend/qmt_pool.py`、`backend/qmt_fsroot.py` | 绝不触碰 |
 | 真实 NAS / 运维 | 任何 NAS 主机命令、启回 `api` / `scheduler` | 严禁触碰 |
@@ -100,12 +100,15 @@ App 侧直接承接以下已冻结语义，不再重演：
      - 因双读取器校验每个非 `.m3` 周期满足 `periodEnd` 严格递增（每日/每周/每月至多 1 根，同日历桶不会出现两根），且满足下界 `s <= endGlobalIndex` 与上界 `endGlobalIndex == derived`：
      - **轴前被 clamp 到 `0` 的 K 线**（`pe < m3[0].datetime`）：`coverageEnd == min(m3[0].datetime, pe) == pe`，因 `pe` 严格递增，**`coverageEnd` 在 `0` 桶上也严格递增、绝无并列塌缩**；
      - **轴上 K 线**（`pe >= m3[0].datetime`，`derived = k`）：由 `bisect_right(m3, pe) - 1 == k` 得 `m3[k].datetime <= pe`，故 `coverageEnd == m3[k].datetime`（与 `endGlobalIndex` 严格同序；且正索引并列时同由单桶约束排除——两个相邻日/周/月若落入轴内必覆盖不同 `m3` 交易时段，仅当中间存在跨整周期 `m3` 缺口时后续空桶会先被下界 `s <= endGlobalIndex` 拒绝）。
-6. **`candleHasStarted(at index: Int, in candles: [KLineCandle], m3: [KLineCandle], tick: Int) -> Bool`** & **`candleCoversTick(at index: Int, in candles: ArraySlice<KLineCandle>, m3: [KLineCandle], tick: Int) -> Bool`**：
-   - 用于消除跨界周洞导致的未来 K 线提前渲染与交易标记错挂（见 §4.5.1–§4.5.3）：
-   - 当 `m3.indices.contains(tick)` 时记 `tickTime = m3[tick].datetime`：
-     - 先要求 `candles[index].endGlobalIndex >= tick`（或若为已完成最新根的后续检查另由调用方区分）；
-     - **开盘侧标注（`daily` / `weekly` / `monthly`）**：该根已开始当且仅当 `candles[index].datetime <= tickTime`；
-     - **收盘标注（`3m` / `15m` / `60m`）**：该根已开始当且仅当 `index == candles.startIndex || tickTime > candles[index - 1].datetime`。
+6. **候选取址与区间覆盖判据（`resolveCandidateAndCoverage`）**：
+   - 用于消除两类已实证 bug：① `tick == 0` 时 `endGlobalIndex >= 0` 在 `monthly [0, 0, 17, 23]` 上错选已结束的轴前 `0` 桶（如 `2026-01`）而非真正覆盖 `m3[0]` 的 `2026-03`；② 跨界周洞（`weekly` gap）下正 `tick` 错选洞后尚未开始的未来周线 `w1`；
+   - **候选查找起点（当 `m3` 可用且 `m3.indices.contains(tick)`）**：记 `tickTime = m3[tick].datetime`，**在 `candles` 中以 `partitioningIndex { coverageEnd(candle: $0, m3: m3) >= tickTime }` 取首个覆盖结束时刻不早于 `tickTime` 的候选 `candidateIdx`**（不以 `endGlobalIndex >= tick` 为起点！）。
+     - 检验 `999002.SZ` `tick == 0`（`m3[0] = 2026-03-27 09:33`）：`monthly[0]`（`01-31 23:59:59`）与 `monthly[1]`（`02-28 23:59:59`）的 `coverageEnd < tickTime` 均被跳过，精确命中 `monthly[2]`（`2026-03-01`, `coverageEnd = m3[17]`）；
+     - 检验轴上普通 `tick > 0`：因对轴上 K 线 `coverageEnd == m3[endGlobalIndex].datetime`，`coverageEnd >= m3[tick].datetime` 与 `endGlobalIndex >= tick` 逐点等价。
+   - **区间起点归属校验（`candleHasStarted`）**：对 `candidateIdx < candles.endIndex`，检查 `tickTime` 是否落入 `candles[candidateIdx]` 的真实起始侧：
+     - **开盘侧标注（`daily` / `weekly` / `monthly`）**：`candles[candidateIdx].datetime <= tickTime`；
+     - **收盘标注（`3m` / `15m` / `60m`）**：`candidateIdx == candles.startIndex || tickTime > candles[candidateIdx - 1].datetime`。
+   - 仅当 `candidateIdx < candles.endIndex && candleHasStarted(...)` 成立时，`candles[candidateIdx]` 才**真正覆盖 `tick`**；若不成立，说明 `tick` 落在开盘前或被删周洞中。
 
 ---
 
@@ -154,10 +157,10 @@ App 侧直接承接以下已冻结语义，不再重演：
      - **开盘侧标注（`daily` / `weekly` / `monthly`）**：`let s = m3Candles.partitioningIndex { $0.datetime >= c.datetime }`，校验 `s <= c.endGlobalIndex`（拦截整根开盘晚于 `.m3` 末根或整根落入 `.m3` 时间缺口内的空周期）；
      - **收盘标注（`15m` / `60m`）**：
        - 若 `i == 0`（文件内首根保留行、无前驱）：覆盖区间视作 `(-∞, c.datetime]`，下界 `s = 0`（由 `0 <= c.endGlobalIndex` 保证）；
-       - 若 `i > 0`（存在前驱 `prev = candles[i - 1]`）：覆盖区间为 `(prev.datetime, c.datetime]`，下界 `let s = m3Candles.partitioningIndex { $0.datetime > prev.datetime }`，校验 `s <= c.endGlobalIndex`（既让合法的非对齐网格收盘标注 K 线如 `10:30` 在 `m3=[10:24, 10:27, 10:33]` 时正确通过，又拦截空区间或落于 `.m3` 末根之后/时间缺口内的坏 K 线）。
+       - 若 `i > 0`（存在前驱 `prev = candles[i - 1]`）：覆盖区间为 `(prev.datetime, c.datetime]`，下界 `let s = m3Candles.partitioningIndex { $0.datetime > prev.datetime }`，校验 `s <= c.endGlobalIndex`。注：若整段 `(prev.datetime, c.datetime]` 全部早于 `m3[0].datetime`（纯轴前老历史），自然有 `0` 根 `.m3` 成分且 `s == 0 <= endGlobalIndex == 0`，**按设计放行**；仅当 `c.datetime >= m3[0].datetime` 且落入时间缺口或晚于 `m3.last` 致区间无 `.m3` 成分时，`s > endGlobalIndex` 拦截。
 6. **非对称性与注释清理**：
    - **预览读取器非对称性（codex R2-F1）**：`DefaultTrainingSetReader` 依赖 SQL `ORDER BY` 保证输入按 `(end_global_index, datetime)` 排序（行为测试须构造插入乱序库验证 SQL 次序键确实生效）；而 `PreviewTrainingSetReader` 接收内存字典 `[Period: [KLineCandle]]` 且无 SQL 排序，非 `.m3` 周期 `datetime` 乱序/重复、重复日历桶、`endGlobalIndex` 篡改及非 `nil` `globalIndex` 均直接可达，必须配齐对应行为测试；
-   - 清理两文件内所有过时的中文/英文「全周期 `endGlobalIndex` 严格递增」旧表述（`DefaultTrainingSetReader.swift:80, 146` 与 `PreviewTrainingSetReader.swift:59` `per-period strictly increasing endGlobalIndex`），写明允许非 `.m3` 在 `0` 上并列及精确反算依据。
+   - 清理两文件内所有过时的中文/英文「全周期严格递增」旧表述（`DefaultTrainingSetReader.swift:80, 146` 与 `PreviewTrainingSetReader.swift:59` `per-period strictly increasing endGlobalIndex`），写明允许非 `.m3` 在 `0` 上并列及精确反算依据。
 
 ### 4.4 `loadAllCandles()` 损坏缓存回收（`TrainingSessionCoordinator.swift` 全部 5 处）
 
@@ -190,46 +193,53 @@ App 侧直接承接以下已冻结语义，不再重演：
   - **容损 clamp 与 `datetime`**：
     - `let start = min(rawStart, tick)`，`constituents = m3[start...tick]`，保留溢出安全 `volume` 累加；
     - 输出 `datetime`：**当 `rawStart <= tick`（一切合法进行中 K 线，含收盘标注与开盘侧标注）时使用 `original.datetime`**，彻底消除收盘标注进行中 → 完成时的坐标轴/十字光标时间戳跳变（并在注释写明依赖读取器边界校验）；**当 `rawStart > tick`（直接调用绕过读取器的未开始或越界坏数据，兼容 `PartialAggregateCandleTests.malformedAggregateDatetimeClampsNoTrap`）时 fail-closed 取 `constituents.first!.datetime`（即 `m3[tick].datetime`）**，不将未来时间戳带入 HUD。
-- **跨界周洞（`weekly` gap）渲染保护（`RenderStateBuilder.swift`，仅改 K 线/视口/标记逻辑，零触碰画线段）**：
-  - 问题：当 `select_period_window` 删掉某跨界周（保留洞前 `w0` 与洞后 `w1`），普通正 tick 落在被删周内时，`partitioningIndex { $0.endGlobalIndex >= tick }` 会选中未来尚未开始的 `w1`，既导致 `make()` 用 `w1` 合成 1-tick 未来标签假蜡烛，又导致多出未来柱子。
-  - 解法：在 `RenderStateBuilder` 新增 `effectiveCurrentCandleIndex(candles:tick:m3:) -> Int?`（并让 `currentCandleIndex(candles:tick:m3:)`、`makeViewport`、`visibleCandleRange`、`offsetBounds(engine:...)`、`PanLinkage`、`TrainingEngine.applyPinch` 接受 `m3: [KLineCandle]? = nil`，生产路径统一传入 `allCandles[.m3]`）：
-    1. 计算 `rawIdx = candles.partitioningIndex { $0.endGlobalIndex >= tick }`；
-    2. 若 `rawIdx < candles.count`，且传入有效 `m3`（`m3.indices.contains(tick)`）且 `!TrainingSetPeriodSemantics.candleHasStarted(at: rawIdx, in: candles, m3: m3, tick: tick)`：
-       - 若 `rawIdx > 0`：返回 `rawIdx - 1`（停在洞前最后一根已完成周线 `w0`；因 `w0.endGlobalIndex < tick`，`make()` 不会触发 `PartialAggregateCandle.synthesize`，也绝不露出未来 `w1`）；
-       - 若 `rawIdx == 0`：返回 `nil`（本面板尚无任何 K 线开始 → `make()` 返回 `.empty`；`makeViewport`/`visibleCandleRange`/`offsetBounds`/`PanLinkage` 安全退化为空或 `0`）；
-    3. 否则返回 `min(rawIdx, candles.count - 1)`。
-  - 在 `RenderStateBuilder.make` 的 `:41` 传入 `previousCandle: currentIdx > 0 ? candles[currentIdx - 1] : nil`。
+- **跨界周洞（`weekly` gap）与 `tick == 0` 轴前 `0` 并列渲染保护（`RenderStateBuilder.swift`，仅改 K 线/视口/标记逻辑，零触碰画线段）**：
+  - 在 `RenderStateBuilder` 新增 `effectiveCurrentCandleIndex(candles:tick:m3:) -> Int?`（并让 `currentCandleIndex(candles:tick:m3:)`、`makeViewport`、`visibleCandleRange`、`offsetBounds(engine:...)`、`PanLinkage`、`TrainingEngine.applyPinch` 接受 `m3: [KLineCandle]? = nil`，生产路径统一传入 `allCandles[.m3]`）：
+    1. 当传入有效 `m3`（`m3.indices.contains(tick)`）时：按 §3 #6 先用 `coverageEnd >= m3[tick].datetime` 找到候选 `candidateIdx`；若 `candidateIdx < candles.count` 且 `candleHasStarted(at: candidateIdx, in: candles, m3: m3, tick: tick)` 为真，返回 `candidateIdx`；若为假（跨界周洞或开盘前），`candidateIdx > 0` 返回 `candidateIdx - 1`（停在洞前最后一根已完成周线 `w0`，因 `w0.endGlobalIndex < tick`，`make()` 绝不合成未来 `w1`），`candidateIdx == 0` 返回 `nil`；若 `candidateIdx == candles.count`，返回 `candles.count - 1`；
+    2. 当 `m3 == nil`（无 `.m3` 参数的传统单测）：保留 `min(candles.partitioningIndex { $0.endGlobalIndex >= tick }, candles.count - 1)`；
+  - 若 `effectiveCurrentCandleIndex` 返回 `nil`：
+    - `RenderStateBuilder.make` 直接返回 `.empty`；
+    - `RenderStateBuilder.visibleCandleRange` 返回 `0..<0`；
+    - `RenderStateBuilder.makeViewport` / `offsetBounds` 返回零几何安全退化态（不越界）；
+  - 在 `RenderStateBuilder.make` 的 `:41` 传入 `previousCandle: currentIdx > 0 ? candles[currentIdx - 1] : nil`；
+  - **Pinch 安全守卫（`TrainingEngine.swift:1016-1025`）**：在 `applyPinch` 的 `.freeScrolling`/`.drawing` 分支中，先校验 `guard let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(candles: candles, tick: tick.globalTickIndex, m3: allCandles[.m3]) else { return }` 且 `guard vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0 else { return }`，再调用 `PinchZoomModel.rezoomOffset`，避免空当前 K 线或 `.empty` 视口除以零。
 
 #### 4.5.2 `PanLinkage.swift` 与 `TrainingEngine.swift:802-814`
 - **改按 `TrainingSetPeriodSemantics.coverageEnd(candle:m3:)` 对齐**（保持下界查找方向 `>=` —— codex R7-F2）：
-  - `PanLinkage.rightEdgeCoverageEnd(offset:candles:m3:rawVisible:bounds:tick:) -> Int64`：经 `effectiveCurrentCandleIndex(candles:tick:m3:)` 与现有 `geometryCore` 计算右缘可见候选 `idx`，返回 `TrainingSetPeriodSemantics.coverageEnd(candle: candles[idx], m3: m3)`（空或无已开始 K 线返回 `0`）；
+  - `PanLinkage.rightEdgeCoverageEnd(offset:candles:m3:rawVisible:bounds:tick:) -> Int64?`：经 `effectiveCurrentCandleIndex(candles:tick:m3:)` 与现有 `geometryCore` 计算右缘可见候选 `idx`，返回 `TrainingSetPeriodSemantics.coverageEnd(candle: candles[idx], m3: m3)`；**当 `candles` 为空或 `effectiveCurrentCandleIndex` 为 `nil`（leader 尚无任何已开始 K 线）时返回 `nil`（⛔ 绝不返回 epoch `0`）**；
   - `PanLinkage.followerOffset(targetCoverageEnd:candles:m3:rawVisible:bounds:tick:) -> CGFloat`：
     1. 取 `guard let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3)`（无则返回 `0`）；
     2. 在 `candles` 中以 `partitioningIndex { TrainingSetPeriodSemantics.coverageEnd(candle: $0, m3: m3) >= targetCoverageEnd }` 做下界查找并越界钳制 `targetIdx = min(rawTargetIdx, candles.count - 1)`；
     3. 按 `wholeShift = currentIdx - targetIdx` 算 `raw = CGFloat(wholeShift) * ob.candleStep`，经 `[ob.minOffset, ob.maxOffset]` 钳制（M1 安全网）。
-  - `TrainingEngine.propagateLinkage(fromLeader:)`（`:802-814`）传入 `m3: allCandles[.m3] ?? []`；
+  - `TrainingEngine.propagateLinkage(fromLeader:)`（`:802-814`）：`guard let targetCoverageEnd = PanLinkage.rightEdgeCoverageEnd(...) else { return }`，当 leader 尚无已开始 K 线时完全 no-op，绝不把 follower 拖回最老历史；
   - 同步更新 `PanLinkageTests.swift`、`TrainingEnginePanLinkageTests.swift` 及 `TrainingEngineDrawingSessionTests.swift`（仅修改 `:611-618` 与 `:639-646` 两处 `PanLinkage` 调用，**不修改或削弱原有对齐断言**）。
 
-#### 4.5.3 `MarkersLayout.swift` & `TrainingEngine` 其它路径
-- **`MarkersLayout` 跨界周洞保护**：
-  - 给 `MarkersLayout.findCandleIndex(for:in:m3:)` 与 `markerPlacements(mapper:markers:candles:m3:)` 增加可选参数 `m3: [KLineCandle]? = nil`（默认 `nil` 向后兼容现有纯切片单测）；
-  - 当 `m3` 非空且 `m3.indices.contains(marker.globalTick)` 时，二分命中 `idx` 后校验 `TrainingSetPeriodSemantics.candleCoversTick(at: idx, in: candles, m3: m3, tick: marker.globalTick)`（要求候选 `candles[idx]` 的真实覆盖区间确实包含 `m3[marker.globalTick].datetime`）：若该笔交易落入被删周洞中（`m3[t].datetime < w1.datetime`），返回 `nil` 跳过该 marker，绝不误挂到洞后未来周线 `w1` 上；
-  - `RenderStateBuilder.make` 在构造 `KLineRenderState` 时经 `MarkersLayout.filterCoveredMarkers(engine.markers, in: candles, m3: m3)` 过滤 `markers`（不改 `KLineRenderState` 公开字段与 `KLineView` / `KLineView+Markers` 签名）。
+#### 4.5.3 `MarkersLayout.swift`、`KLineRenderState.swift`、`KLineView+Markers.swift` & `TrainingEngine`
+- **消除双重查找（`KLineView+Markers.swift:19`）与跨界周洞/`tick == 0` 误挂**：
+  - `MarkersLayout.findCandleIndex(for:in:m3:)` 与 `markerPlacements(mapper:markers:candles:m3:)` 增加可选参数 `m3: [KLineCandle]? = nil`（默认 `nil` 兼容现有纯切片单测）；
+  - 当 `m3` 非空且 `m3.indices.contains(marker.globalTick)` 时，按 §3 #6 用 `coverageEnd >= m3[marker.globalTick].datetime` 查找候选 `idx`，并校验 `candleHasStarted(at: idx, in: candles, m3: m3, tick: marker.globalTick)`：若不覆盖（如交易发生在被删周洞内，或 `tick == 0` 时跳过了已结束的 `0` 桶轴前历史并精确命中覆盖 `m3[0]` 的月份），分别返回 `nil` 或正确索引 `idx`；
+  - **透传已解析下标至 `KLineView+Markers`**：
+    - 在 `KLineRenderState.swift` 新增 `public struct ResolvedMarker: Equatable, Sendable { public let candleIndex: Int; public let direction: TradeDirection }`（其中 `candleIndex` 为 `candles` / `visibleCandles` 的 base-indexed 下标）与可选字段 `public let resolvedMarkers: [ResolvedMarker]? = nil`（默认 `nil` 保既有构造调用源码兼容）；
+    - `RenderStateBuilder.make` 在构造 `KLineRenderState` 时用完整 `candles` 与 `m3` 解析 `engine.markers`：仅保留 `findCandleIndex(for: marker, in: candles[...], m3: m3)` 命中且落入 `slice.indices` 内的标记为 `resolvedMarkers`（同时 `markers` 字段可原样透传）；
+    - `KLineView+Markers.swift:19` 当 `renderState.resolvedMarkers` 非 `nil` 时直接消费已解析的 `(candleIndex, direction)` 从 `visibleCandles[candleIndex].close` 计算点位（**不再在无 `m3` 条件下重跑 `endGlobalIndex >= tick` 查找**）；仅当 `resolvedMarkers == nil` 时回退 `MarkersLayout.markerPlacements(...)`。
 - **`TrainingEngine`**：
   - `.m3` 轴检查（`:159`, `:278`, `:738-756`）不受非 `.m3` 放宽影响；
   - `stepsForPeriod`（`:545-551`）使用严格 `> current`，在 `0` 桶并列下天然跳过全部 `<= current` 根；
   - `candleDatetime(atTick:)` / `price(in:atTick:)` 仅查 `.m3`，不受影响。
 
-#### 4.5.4 `DebugFixtureData.swift` 与既有测试构造器日历语义化
+#### 4.5.4 `DebugFixtureData.swift` 与全量既有测试夹具/调用方迁移清单
 - **`DebugFixtureData.make(m3Count:beforeM3Count:)`**：
   1. `m3` 序列按**真实 A 股交易日历（Asia/Shanghai，跳过周六周日）**生成：每交易日 80 根 `3m`（`09:33..11:30` 40 根 + `13:03..15:00` 40 根）；
   2. `m15`（每 5 根 `m3`）、`m60`（每 20 根 `m3`）按**收盘标注**取每组末根 `m3.datetime` 与末根下标；
   3. `daily`、`weekly`、`monthly` 按**真实日历周期（Asia/Shanghai）**切组并取交易日 `00:00` 为 `datetime`，用 `TrainingSetPeriodSemantics.derivedEndGlobalIndex(...)` 对齐 `endGlobalIndex`；
   4. 为继续满足 `AppContainerDebugSeedTests` 的满载渲染前提（全 6 周期 `>= defaultVisibleCount(80)` 且 `.m60`/`.daily >= maxVisibleCount(240)`，同时 `fullLoadM3Count = 19,200` 保持不变），为 `weekly` 与 `monthly` 补足**轴前历史**（`end_global_index == 0`，各自按真实日历回溯至 `>= 80` 根），使 debug seed 与真实 v2 QMT 产物形态（大量轴前 `0` 桶 + 真实日历）完全同构；
-  5. **派生 `records` 年月**：`TrainingRecord` 的 `startYear` / `startMonth` 改为调用 `TrainingSetPeriodSemantics.startYearMonth(from: meta.startDatetime)` 派生，移除硬编码的 `2023` / `11`（避免日历化后与 `meta.startDatetime` 脱节）；
+  5. **派生 `records` 年月**：`TrainingRecord` 的 `startYear` / `startMonth` 改为调用 `TrainingSetPeriodSemantics.startYearMonth(from: meta.startDatetime)` 派生，移除硬编码的 `2023` / `11`；
   6. `DebugFixtureDataTests.swift` 更新针对旧伪 span 模型的断言，并新增**满载写入 → 读取 → 开局烟测**（`DebugTrainingSetWriter.write` → `DefaultTrainingSetDBFactory.openAndVerify(expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)` → `DefaultTrainingSetReader.loadAllCandles()` → `TrainingSessionCoordinator.startNewNormalSession`）。
-- **其余测试构造器对齐**：
-  - `DownloadAcceptanceRunnerIntegrationTests.verifierValidCandles`、`DefaultTrainingSetReaderTests.swift`、`PreviewTrainingSetReaderTests.swift`、`HappyPathIntegrationTests.swift`、`TrainingSetSQLiteFixture.swift`（默认 `userVersion = 2`）同步对齐 v2 日历语义与 `globalIndex == nil` 规则。
+- **其余全量测试夹具与调用方迁移（保持所有既有行为断言不削弱）**：
+  - `TrainingSetSQLiteFixture.swift`（默认 `userVersion = 2`、默认合法 v2 日历蜡烛）与 `TrainingSetSQLiteFixtureTests.swift:23`（默认版本号断言改 `2`）；
+  - `DefaultTrainingSetDBFactoryTests.swift`（`:67-71` 及所有非 `.versionMismatch` 用例改为 `TRAINING_SET_SCHEMA_VERSION` / `2`；仅 `.versionMismatch` 测试保留显式 `userVersion = 1` 对 `expectedSchemaVersion: 2`）；
+  - `TrainingSessionPersistenceTests.swift:11-25`（`validCandles` 改为非 `.m3` 的 `globalIndex = nil`、`.m60` 收盘标注、合法 v2 日历时间戳，及 `cachedFile` `schemaVersion = TRAINING_SET_SCHEMA_VERSION`）及其全部下游引用测试（`PersistenceIntegrationFixtures.swift`、`AppRouterTests.swift`、`CoordinatorReplayPersistenceTests.swift`、`ReviewPersistenceTests.swift`、`TrainingSessionCoordinatorConstructionTests.swift`、`TrainingSessionCoordinatorTests.swift`、`TrainingSessionStartTickIntegrationTests.swift`、`CoordinatorCapitalIntegrationTests.swift`、`CoordinatorDefaultStylePersistTests.swift`、`CoordinatorLossyPreserveTests.swift`）；
+  - `DefaultTrainingSetReaderTests.swift`、`PreviewTrainingSetReaderTests.swift`（含 `:234` 注释同步改为仅限 `.m3`）、`HappyPathIntegrationTests.swift`、`DownloadAcceptanceRunnerIntegrationTests.swift`（`verifierValidCandles` 与测试 `meta.schemaVersion`）、`AppContainerDebugSeedTests.swift`。
 
 ---
 
@@ -259,14 +269,14 @@ App 侧直接承接以下已冻结语义，不再重演：
 | 4 | `ios/Contracts/Tests/KlineTrainerPersistenceTests/M01MatrixSyncGuardTests.swift:52, 64-82` | `:52` 断言改 `"1.16"`；`:64-82` 解析器自检样本刷新为 `"1.15"` → `"1.16"` |
 | 5 | `docs/governance/m01-schema-versioning-contract.md` | `:29` 矩阵顶层 cell 改 `"1.16"`；`:31` 撤除训练组行末尾过渡态标注；追加 `"1.15"` → `"1.16"` bump 记录（A 类：读取端语义对齐与跨端 `.db`/v2 支持收敛，三套存储 sub-version 与 Swift 模型版本均不再新增 bump） |
 | 6 | `kline_trainer_modules_v1.4.md` | 撤除 `:146`、`:1882`、`:2239` 三处过渡态标注，保留值 `2` 与 `:2302` R03 新表述 |
-| 7 | `backend/tests/test_frozen_contract_texts.py` | 升级为**三方收敛守卫** + **`ios/` 中英双语旧表述禁令**（见下） |
+| 7 | `backend/tests/test_frozen_contract_texts.py` | 升级为**三方收敛守卫** + **全 `ios/` 中英双语旧表述禁令**（见下） |
 
 **各守卫真实担保面说明**：
 - `backend/tests/test_qmt_pilot_db.py:830-835`：担保 Python `CONTRACT_VERSION` 与 Swift `Models.swift` 字面值**跨语言相等**（不钉死绝对号 `"1.16"`）；
 - `M01MatrixSyncGuardTests.swift`：担保 `m01` 矩阵表格标定行真的等于目标版本（且对 bump 记录引用块免疫）；
 - `ModelsTests.swift` / `RenderStateBuilderTests.swift`：把 Swift `CONTRACT_VERSION` 常量钉死在目标字面值；
 - **`backend/tests/test_frozen_contract_texts.py` 升级细则**：
-  1. **守卫①作用域扩到 `ios/` 且中英双语全扫**：将 `REPO_ROOT / "ios" / "Contracts" / "Sources"` 与 `REPO_ROOT / "ios" / "KlineTrainer"`（扫描 `.swift`）纳入 `_SCOPE_DIRS`。匹配规则同时覆盖中文 `严格递增` 与英文 `strictly increasing`（大小写不敏感）——凡同行（或连续注释/语句逻辑关联行）同时含 `global_index` / `end_global_index` / `endGlobalIndex` 且非「改写后的全契约新表述（含 `其它周期` 与 `允许重复`）」且非「明确仅限定 `.m3` 轴的合法校验」，一律判红（显式抓出 `PreviewTrainingSetReader.swift:59` 的 `per-period strictly increasing endGlobalIndex` 与 `DefaultTrainingSetReader.swift:80, 146`）。同时配自测验证中文旧表述、英文旧表述被抓，且 `.m3` 合法表述被放行；
+  1. **守卫①作用域扩到整个 `ios/`（含 `Tests/`）且中英双语全扫**：将 `REPO_ROOT / "ios"`（扫描全部 `.swift` 文件，跳过 `.build/` 目录）纳入 `_SCOPE_DIRS`。匹配规则同时覆盖中文 `严格递增` 与英文 `strictly increasing`（大小写不敏感），并覆盖全部 4 种字段拼写（`global_index`、`end_global_index`、`globalIndex`、`endGlobalIndex`）——凡同行（或相邻连续注释行组）同时出现严格递增字样与上述任一索引字段名，且非「改写后的全契约新表述（同时点名 `其它周期` 与 `允许重复`）」且非「明确限定仅作用于 `.m3` 轴的合法校验」，一律判红（显式抓出 `PreviewTrainingSetReader.swift:59`、`DefaultTrainingSetReader.swift:80, 146` 与 `PreviewTrainingSetReaderTests.swift:234`）。守卫自测须分别验证：中文旧表述、`per-period strictly increasing endGlobalIndex` 英文旧表述、`globalIndex must be strictly increasing` Swift 拼写旧表述均变红，且 `.m3` / `datetime` / `ticket_index` / 线宽合法表述均放行；
   2. **守卫②升级为三方收敛守卫**：
      - 断言 `kline_trainer_modules_v1.4.md` 三处（`:146`, `:1882`, `:2239`）与 `m01-schema-versioning-contract.md`（`:31`）值均等于从后端 DDL 解析出的 `2`，且**全部 4 处均不再包含旧过渡态标注字样**（`_TRANSITION_NOTE` 命中数为 `0`）；
      - 断言后端 `training_set_schema_v1.sql` 为 `PRAGMA user_version = 2;`、`generate_training_sets.py` 具有 `^SCHEMA_VERSION = 2\b` **且** `_TRAINING_SET_DDL` 内可执行 SQL 行 `^PRAGMA user_version = 2;`（用行首正则 `re.M` 锚定可执行 DDL 语句 `:370`，不再用裸子串避免命中 `:365` 注释造成假绿）；
@@ -282,18 +292,18 @@ App 侧直接承接以下已冻结语义，不再重演：
 |---|---|---|
 | V1 | `.m3` 严格性 & 非 `.m3` `globalIndex == nil` | `.m3` `endGlobalIndex` 重复、`globalIndex != endGlobalIndex`、缺口或 `datetime` 非严格递增 → `.dbCorrupted`；非 `.m3` 的 `globalIndex != nil`（其余字段合法）在双读取器均判 `.dbCorrupted` |
 | V2 | 非 `.m3` 上界精确反算 & 单日历桶 | 拒绝档 B（`user_version = 2` + `15m`/`60m` 旧公式、`endGlobalIndex` 改小致未来泄露、跨界 K 线误标 `0`、洞前周线错落洞内）在双读取器均判 `.dbCorrupted`；手写 `15m`/`60m` 期望测试证明不与生成器共享错公式；同日历桶双行（如 `monthly` 同月两日 `01-01`/`01-02` 在正索引 `1` 并列）在双读取器均判 `.dbCorrupted` |
-| V3 | 周期语义化下界保留 | **正向**：合法非对齐网格收盘标注 K 线（`m3=[10:24, 10:27, 10:33]`、`prev=10:15`、`c=10:30`、`egi=1`）在双读取器放行；**负向**：开盘侧整根晚于 `m3.last` 或落入 `m3` 时间缺口内、以及收盘标注 `i > 0` 在 `(prev.datetime, c.datetime]` 内无任何 `m3` 成分 → 双读取器均判 `.dbCorrupted` |
+| V3 | 周期语义化下界保留 | **正向**：① 合法非对齐网格收盘标注 K 线（`m3=[10:24, 10:27, 10:33]`、`prev=10:15`、`c=10:30`、`egi=1`）放行；② 纯轴前收盘标注（`i > 0`、`c.datetime < m3[0].datetime`、`endGlobalIndex == 0`）按设计放行；**负向**：开盘侧整根晚于 `m3.last` 或落入 `m3` 时间缺口内、以及收盘标注 `i > 0` 且 `c.datetime >= m3[0].datetime` 但 `(prev.datetime, c.datetime]` 内无任何 `m3` 成分 → 双读取器均判 `.dbCorrupted` |
 | V4 | 全周期 `datetime` 严格递增 & SQL 次序键 | 非 `.m3` 周期 `datetime` 乱序/重复 → `PreviewTrainingSetReader` 判 `.dbCorrupted`；SQLite 插入顺序与 `datetime` 升序相反且 `end_global_index` 同为 `0` → `DefaultTrainingSetReader` 因 `ORDER BY period, end_global_index, datetime` 仍按正确时间序读出 |
 | V5 | Zip 扩展名契约 | 单个 `.db` 与单个 `.sqlite`（含大写 `.DB`/`.SQLITE`）放行；`.txt`、`.db` + `.sqlite` 双文件、`.db` + sidecar → `.unzipFailed` |
 | V6 | 版本闸 vs 内容校验分层 | 拒绝档 A（v1 包）→ `.trainingSet(.versionMismatch(expected: 2, got: 1))`；拒绝档 B（v2 + 旧公式）→ `.persistence(.dbCorrupted)`；独立 v2 日历合成 zip 跑通 6 关真管道 `DownloadAcceptanceRunner.run` → `TrainingSessionCoordinator.startNewNormalSession` |
 | V7 | 5 处 `loadAllCandles()` 损坏缓存回收 & 安全红线 | `startNewNormalSession` 分两条测（**确定性先坏后好切到第二候选开局** + **全坏删光耗尽抛 `.fileNotFound`**）；`resumePending`、`buildReviewEngine`、`replay`、`resumePendingReplay` 各喂拒绝档 B 均删除坏缓存并走对各自恢复出口；`loadAllCandles()` 成功后 `app.sqlite` 解码损坏 → 训练组缓存不被删、`app.sqlite` 不被删 |
-| V8 | `PartialAggregateCandle`、跨界周洞渲染与交易标记 | `15m`/`60m` 跨午休、跨日边界成分正确；前一根 `60m` 被 clamp 到 `0` 且 `datetime < m3[0].datetime` 时不丢失 `m3[0]`；进行中 → 完成过渡全程 `datetime == original.datetime`（越界坏数据直调 `synthesize` 仍 fail-closed 返回 `m3[tick].datetime`）；`daily`/`weekly`/`monthly` 跨周洞时合成不变；**周洞渲染 + 标记回归**：洞前 `w0` 与洞后 `w1` 并存且 `tick` 落在被删周内 → `RenderStateBuilder` 停留在 `w0`、绝不合成未来 `w1`，且洞内下单的 `TradeMarker` 不被挂到 `w1` 上 |
-| V9 | `PanLinkage` 覆盖结束对齐 | 非并列跨周期与原 tick 规则逐点一致；大量 `endGlobalIndex == 0` 并列同周期往返不塌缩；跨周期老历史联动落到时间对齐 K 线；边界不对齐（15m → 60m）按 `>=` 选中包含该时刻的粗 K 线；越界钳制首/末根；**合法轴前 `0` 并列**与**洞前 `w0` 对齐** |
-| V10 | 跨端共用 fixture、`DebugFixtureData` 烟测与收敛守卫 | 直接加载 `tests/contract-fixtures/training-set/999002.SZ_1774972800.zip`（禁止另造）过解压/打开/读取/入库/开局；`DebugFixtureData` 满载写库 → `openAndVerify(v2)` → `loadAllCandles()` → 开局烟测且 `records` 年月与 `meta.startDatetime` 一致；`test_frozen_contract_texts.py` 对 `ios/` 中英旧表述违规、任一方版本退回 `1`（含仅回滚可执行 `PRAGMA`）或残留过渡态标注均变红 |
+| V8 | `PartialAggregateCandle`、跨界周洞/`tick == 0` 渲染、标记与空面板保护 | `15m`/`60m` 跨午休/跨日成分正确、前驱被 clamp 到 `0` 不丢 `m3[0]`、进行中 → 完成 `datetime` 不跳（越界坏数据直调 `synthesize` 仍 fail-closed 返回 `m3[tick].datetime`）；**`tick == 0` 回归**：`999002.SZ` `monthly [0, 0, 17, 23]` 形态下，渲染可见最新根为 `2026-03`（下标 `2`）且 `globalTick == 0` 交易标记锚在 `2026-03`（`resolvedMarkers` 与 `drawMarkers` 一致）；**周洞回归**：洞前 `w0` 与洞后 `w1` 并存且 `tick` 落在被删周内 → `RenderStateBuilder` 停留 `w0`、不合成未来 `w1`，且洞内下单 `TradeMarker` 不挂到 `w1`；**无已开始 K 线空面板回归**：拖/捏合无已开始 K 线面板时，各面板 `offset` 不变且有限（无 NaN/Inf/跳回最老历史） |
+| V9 | `PanLinkage` 覆盖结束对齐 | 非并列跨周期与原 tick 规则逐点一致；大量 `endGlobalIndex == 0` 并列同周期往返不塌缩；跨周期老历史联动落到时间对齐 K 线；边界不对齐（15m → 60m）按 `>=` 选中包含该时刻的粗 K 线；越界钳制首/末根；**合法轴前 `0` 并列**与**洞前 `w0` 对齐**；leader 无已开始 K 线时 `rightEdgeCoverageEnd == nil` 且 `propagateLinkage` 不移动 follower |
+| V10 | 跨端共用 fixture、`DebugFixtureData` 烟测与收敛守卫 | 直接加载 `tests/contract-fixtures/training-set/999002.SZ_1774972800.zip`（禁止另造）过解压/打开/读取/入库/开局；`DebugFixtureData` 满载写库 → `openAndVerify(v2)` → `loadAllCandles()` → 开局烟测且 `records` 年月与 `meta.startDatetime` 一致；`test_frozen_contract_texts.py` 对全 `ios/`（含 `Tests/`）中英旧表述与 `globalIndex`/`endGlobalIndex` 四拼写违规、任一方版本退回 `1`（含仅回滚可执行 `PRAGMA`）或残留过渡态标注均变红 |
 
 ### 6.2 必过构建与测试门禁
 
-1. Host Swift 测试：`swift test --package-path ios/Contracts`；
+1. Host Swift 测试：`swift test --package-path ios/Contracts`（含全量迁移后 `DefaultTrainingSetDBFactoryTests`、`TrainingSetSQLiteFixtureTests`、`TrainingSessionPersistenceTests` 等全部已有测试断言绿）；
 2. Mac Catalyst 测试构建与门禁：`.github/scripts/catalyst-gate.sh` 与 `.github/scripts/catalyst-gate.test.sh`；
 3. iOS App 构建校验：`xcodebuild build-for-running`（对齐仓内 CI 配方）；
 4. 后端受影响 pytest：`pytest` 覆盖 `test_frozen_contract_texts.py`、`test_trainingset_contract_fixture.py`、`test_qmt_pilot_db.py`、`test_training_set_ddl_no_drift.py`、`test_insert_schema_version_guard.py` 等。
