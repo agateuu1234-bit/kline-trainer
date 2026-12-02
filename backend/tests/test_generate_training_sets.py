@@ -1317,20 +1317,28 @@ def test_generate_batch_end_to_end_with_real_output_dir_fd(tmp_path):
     })
 
     out_dir = tmp_path / "out_batch"
+    moved_dir = tmp_path / "out_batch_moved"
     out_dir.mkdir()
     pinned_fd = open_root(str(out_dir))
     try:
+        # 钉住后重命名并在原路径置放诱饵目录：若 generate_batch -> generate_one_training_set
+        # -> assemble_from_windows 任一步未透传 output_dir_fd，产物会落进诱饵而非原 inode
+        out_dir.rename(moved_dir)
+        out_dir.mkdir()
         sets = asyncio.run(g.generate_batch(
             conn, 1, out_dir, random.Random(0), output_dir_fd=pinned_fd
         ))
-        assert os.fstat(pinned_fd).st_ino == out_dir.stat().st_ino
+        assert os.fstat(pinned_fd).st_ino == moved_dir.stat().st_ino
     finally:
         os.close(pinned_fd)
 
     assert len(sets) == 1
     gts = sets[0]
-    assert gts.path.is_absolute() and gts.path.parent == out_dir and gts.path.is_file()
-    assert gts.content_hash == crc32_hex(gts.path.read_bytes())
+    assert list(out_dir.iterdir()) == [], "诱饵目录必须保持为空，证明 fd 端到端透传"
+    moved_zip = moved_dir / gts.path.name
+    assert moved_zip.is_file()
+    assert gts.path.is_absolute() and gts.path.parent == out_dir
+    assert gts.content_hash == crc32_hex(moved_zip.read_bytes())
     assert len(conn.registered) == 1
     assert conn.registered[0]["file_path"] == str(gts.path)
     assert conn.registered[0]["content_hash"] == gts.content_hash

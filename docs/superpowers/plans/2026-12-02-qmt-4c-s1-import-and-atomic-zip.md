@@ -4,7 +4,7 @@
 
 **Goal:** Extract `import_qmt_stock` / `ImportResult` in `backend/import_csv.py` using symlink-safe `*at` / `O_NOFOLLOW` traversal, and make `assemble_from_windows` (plus `generate_one_training_set` / `generate_batch`) in `backend/generate_training_sets.py` write zips atomically via a pinned `output_dir_fd`.
 
-**Architecture:** Both entry points accept an optional caller-pinned directory fd (`staging_dir_fd` / `output_dir_fd`). When provided, all directory walks, probes, temporary file creations, CRC32 readbacks, `os.replace`, and `fsync_dir` run strictly relative to that fd without closing it or re-resolving paths; when omitted, each function opens the root directory itself via `qmt_fsroot.open_root` (no-follow from `/`), holds it for the call, and closes it safely without masking in-flight exceptions. Existing CLI (`_amain_qmt_import`), B2/B4 (`app/scheduler.py`), and `rebuild_training_sets.py` callers keep working without signature changes (with intentional R75-F2 hardening: CLI `--input` through a symlinked component now fails closed with `PathEscapeError` -> `rc=2`, and relative `--export-log` resolves under `staging_dir` rather than CWD).
+**Architecture:** Both entry points accept an optional caller-pinned directory fd (`staging_dir_fd` / `output_dir_fd`). When provided, all directory walks, probes, temporary file creations, CRC32 readbacks, `os.replace`, and `fsync_dir` run strictly relative to that fd without closing it or re-resolving paths; when omitted, each function opens the root directory itself via `qmt_fsroot.open_root` (no-follow from `/`), holds it for the call, and closes it safely without masking in-flight exceptions. Existing CLI (`_amain_qmt_import`), B2/B4 (`app/scheduler.py`), and `rebuild_training_sets.py` callers keep working without signature changes (with intentional R75-F2 hardening: CLI relative `--input` and `--export-log` are lexically anchored to `Path.cwd()` without `.resolve()`, and any symlinked component along `--input` / `--export-log` fails closed with `PathEscapeError` -> `rc=2`, while `import_qmt_stock` itself resolves relative `export_log_path` inside `staging_dir`).
 
 **Tech Stack:** Python 3.11 (`/Users/maziming/Coding/Prj_Kline trainer/.venv/bin/python`), `pytest` (9.x, CI zero-skip gate), `os.scandir(fd)` / `os.open` / `os.replace(src_dir_fd=, dst_dir_fd=)`, `qmt_fsroot` (read-only reuse), `zipfile`, `pandas`.
 
@@ -23,11 +23,11 @@
 
 ## Global Constraints
 
-- **No-follow everywhere:** Never call `.resolve()` or `os.path.realpath()` in the new `import_qmt_stock` / `assemble_from_windows` trust-boundary paths; use `qmt_fsroot.open_root` / `open_under` / `open_regular_probe` / `split_components` / `split_relative_components` / `fsync_dir`.
+- **No-follow everywhere:** Never call `.resolve()` or `os.path.realpath()` in the new `import_qmt_stock` / `assemble_from_windows` trust-boundary paths; use `qmt_fsroot.open_root` / `parent_fd_under` / `open_regular_probe` / `split_components` / `split_relative_components` / `fsync_dir`.
 - **No `os.supports_dir_fd` gating (O4-F14):** Call `os.replace(tmp_name, final_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)` directly; `os.replace in os.supports_dir_fd` is `False` on macOS even though `src_dir_fd`/`dst_dir_fd` works.
 - **Symlink handling differs by role:**
   - `import_qmt_stock`: ANY symlink encountered inside `staging_dir` (directory symlink, dangling symlink, or leaf CSV / `export_log` symlink) MUST raise `qmt_fsroot.PathEscapeError` — never silently skip it as 0 matches.
-  - `assemble_from_windows`: Do NOT use `qmt_fsroot.atomic_write_bytes` (which rejects an existing target symlink via `lstat`); use `os.open(tmp_name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o644, dir_fd=dir_fd)` + `os.replace(..., src_dir_fd=dir_fd, dst_dir_fd=dir_fd)` so a pre-planted symlink at `{code}_{start}.zip` is atomically replaced without following.
+  - `assemble_from_windows`: Do NOT use `qmt_fsroot.atomic_write_bytes` (which rejects an existing target symlink via `lstat`); use `os.open(tmp_name, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW, 0o644, dir_fd=dir_fd)` + `os.replace(..., src_dir_fd=dir_fd, dst_dir_fd=dir_fd)` so a pre-planted symlink at `{code}_{start}.zip` is atomically replaced without following.
 - **No circular imports (`test_no_import_cycle`):** `backend/import_csv.py` must NOT top-level import `qmt_ingest` or `generate_training_sets`.
 - **Preserve caller mocks & contracts:** Keep `parse_qmt_csv(path, src_period)` 2-positional-arg call arity in `import_qmt_stock` (4 existing tests in `test_import_csv.py` monkeypatch it with 2-arg functions). Preserve `ImportResult` 3 positional fields `(counts, coverage, stock_name)` and all existing `import_qmt_stock` domain exceptions verbatim (`QmtIngestRejected`, `InvalidImportBundleError`, `ImportBusyError`, `ReimportBlockedError`, `LegacyImportBlockedError`, `QmtSchemaError`, `SchemaDriftError`).
 - **Preserve deterministic zip & DB contracts:** `ZipInfo.date_time=(1980, 1, 1, 0, 0, 0)`, `ZIP_DEFLATED`, `external_attr=(stat.S_IFREG | 0o644) << 16`, member name `<code>_<start>.db`, `content_hash` = `crc32_hex(zip_bytes)`, and `GeneratedTrainingSet.path = output_dir / f"{stock_code}_{start_datetime}.zip"`.
@@ -40,8 +40,8 @@
 1. **Dangling / intermediate directory symlink in `staging_dir`:** If someone replaces a subdirectory (or plants a dangling symlink) inside `staging_dir`, `entry.is_dir(follow_symlinks=False)` is `False` — without checking `entry.is_symlink()` first, traversal would skip it and report 0 CSV matches (`QmtIngestRejected`), silently downgrading `staging_path_escape` to a per-stock skip (violating R89/R90-F1). Pinned by `test_import_qmt_stock_rejects_symlinked_subdir_and_dangling_symlink` in Task 2.
 2. **`export_log_path` lexical vs `.resolve()` escape & external CLI flag:** Calling `.resolve()` on `export_log_path` follows symlinks; conversely, unconditionally requiring `export_log_path` under `staging_dir` breaks CLI `--export-log /external/export_log.csv`. With `staging_dir_fd is not None`, tree-external or `..` paths must raise `PathDisciplineError`; with `staging_dir_fd is None`, external absolute paths must open via `open_root(parent)` + `open_regular_probe` without following symlinks. Pinned by `test_import_qmt_stock_export_log_escape_and_cli_external_path` in Task 2.
 3. **FIFO / socket / non-regular file DoS & fd leak in `staging_dir`:** Opening a CSV or `export_log.csv` without `O_NONBLOCK` (`open_regular_probe`) hangs indefinitely on a FIFO or leaks a bare `OSError` on a Unix socket; and failing `S_ISREG` without closing the opened fd leaks fds across pilot's ~100+ stock loop until `EMFILE`. Pinned by `test_import_qmt_stock_rejects_fifo_and_non_regular_files` (including open fd count invariance) in Task 2.
-4. **Zip CRC32 computed via path after directory rename (`output_dir_fd` pinned):** Reading `zip_path` by path or computing `crc32_hex` before `ZipFile` closes / after `output_dir` is renamed fails or hashes the wrong directory. Reading `tmp_name` via `open_under(dir_fd, tmp_name, flags=os.O_RDONLY)` before `os.replace` guarantees the hash matches the exact bytes moved into `dir_fd`. Pinned by `test_assemble_from_windows_reuses_pinned_fd_across_rename` in Task 3.
-5. **Pre-planted symlink at target `{code}_{start}.zip` + mid-write failure cleanup:** Using `qmt_fsroot.atomic_write_bytes` would reject a symlink at target (wrong behavior per spec §4.1), while `ZipFile(zip_path, "w")` follows the symlink and overwrites external files or truncates existing zips on failure. `O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW` + `os.replace(..., src_dir_fd=, dst_dir_fd=)` + exception `os.unlink(tmp_name, dir_fd=)` replaces the symlink itself without touching the external target and leaves 0 `.tmp` files / preserves existing zip bytes on mid-write failure. Pinned by `test_assemble_from_windows_replaces_target_symlink_without_following` and `test_assemble_from_windows_cleans_tmp_and_preserves_existing_on_error` in Task 3.
+4. **Zip CRC32 computed on the created inode (`output_dir_fd` pinned):** Reading `zip_path` by path or reopening `tmp_name` by name after closing risks hashing a swapped entry or stale path after `output_dir` rename. Opening `tmp_name` with `O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW`, flushing/`os.fsync`-ing, and calling `seek(0)` + `crc32_hex(raw_fh.read())` on the exact created inode fd guarantees inode continuity for the hash before `os.replace`. Pinned by `test_assemble_from_windows_reuses_pinned_fd_across_rename` in Task 3.
+5. **Pre-planted symlink at target `{code}_{start}.zip` + mid-write failure cleanup:** Using `qmt_fsroot.atomic_write_bytes` would reject a symlink at target (wrong behavior per spec §4.1), while `ZipFile(zip_path, "w")` follows the symlink and overwrites external files or truncates existing zips on failure. `O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW` + `os.replace(..., src_dir_fd=, dst_dir_fd=)` + exception `os.unlink(tmp_name, dir_fd=)` replaces the symlink itself without touching the external target and leaves 0 `.tmp` files / preserves existing zip bytes on mid-write failure. Pinned by `test_assemble_from_windows_replaces_target_symlink_without_following` and `test_assemble_from_windows_cleans_tmp_and_preserves_existing_on_error` in Task 3.
    - *Accepted residual (documented):* `backend/rebuild_training_sets.py` (forbidden file) only converts `GenerateSkipException` → `RebuildMismatch`; a swap race between `assert_write_target_is_safe` (`.resolve()`) and `open_root` in `assemble_from_windows` would raise `PathEscapeError` directly. All normal calls pass resolved paths and `test_rebuild_training_sets.py` remains green.
 
 ---
@@ -123,7 +123,7 @@ git commit -m "feat(qmt): allow named binary streams in parse_qmt_csv"
 **Interfaces:**
 - Consumes:
   - `qmt_normalize.parse_qmt_csv(path, src_period: str) -> QmtSource` (Task 1)
-  - `qmt_fsroot` (read-only): `open_root`, `open_regular_probe`, `split_components`, `split_relative_components`, `PathDisciplineError`, `PathEscapeError`, `NotARegularFileError`
+  - `qmt_fsroot` (read-only): `open_root`, `parent_fd_under`, `open_regular_probe`, `split_components`, `split_relative_components`, `PathDisciplineError`, `PathEscapeError`, `NotARegularFileError`
 - Produces:
   - `@dataclass(frozen=True) class ImportResult` with positional fields `(counts: dict[str, int], coverage: Any, stock_name: str)` and optional defaulted fields `daily_first_date: Optional[_dt.date] = None`, `daily_last_date: Optional[_dt.date] = None`, `month_count: Optional[int] = None` *(conscious backward-compatible superset of spec §4.1's 3-field dataclass so `_amain_qmt_import` can stay a pure thin shell printing the exact existing CLI stdout without accessing the raw bundle)*
   - `async def import_qmt_stock(conn, *, staging_dir: Path, stock_code: str, export_log_path: Path, staging_dir_fd: Optional[int] = None) -> ImportResult`
@@ -165,14 +165,14 @@ Key implementation design (do NOT top-level import `qmt_ingest` or `generate_tra
 1. Define `@dataclass(frozen=True) class ImportResult` right above `import_qmt_stock` with fields `counts: dict`, `coverage: Any`, `stock_name: str`, `daily_first_date: Optional[_dt.date] = None`, `daily_last_date: Optional[_dt.date] = None`, `month_count: Optional[int] = None`.
 2. Add small cohesive local helpers in `import_csv.py`:
    - `@contextlib.contextmanager def _open_regular_stream(dir_fd: int, relpath: str, *, basename: str)`:
-     - Calls `fd, st = open_regular_probe(dir_fd, relpath, flags=os.O_RDONLY)`.
+     - Pins the parent directory via `parent_fd, leaf = parent_fd_under(dir_fd, relpath)` so `open_regular_probe(parent_fd, leaf, flags=os.O_RDONLY)` only ever receives a single-component `leaf` (avoiding `qmt_fsroot._open_regular_probe`'s `os.stat(relpath, follow_symlinks=False)` fallback re-walking intermediate symlinks), inside `with _CloseFd(parent_fd):`.
      - Immediately checks `if not stat.S_ISREG(st.st_mode):`: closes `fd` without masking exceptions (via `_close_fd_or_note(fd, exc)`) BEFORE raising `NotARegularFileError(basename, st)`.
-     - Otherwise wraps `fd` with `os.fdopen(fd, "rb")` (closing `fd` if `os.fdopen` itself fails) inside a `with` block, attaches `.name = basename` on a tiny `_NamedBinaryStream` wrapper delegating `read`/`readline`/`seek`/`tell`/`readable`/`__iter__`, and closes the stream cleanly on context-manager exit (both normal return and exception paths).
+     - Otherwise wraps `fd` with `os.fdopen(fd, "rb")` (closing `fd` if `os.fdopen` itself fails) inside a `with` block, attaches `.name = basename` on a tiny `_NamedBinaryStream` wrapper delegating `__getattr__` and `__iter__`, and closes the stream cleanly on context-manager exit (both normal return and exception paths).
    - `_scan_qmt_csv_relpaths(root_fd: int, stock_code: str) -> tuple[list[str], list[str]]`:
      - Uses `os.scandir(cur_fd)` recursively.
      - For each entry: if `entry.is_symlink()` → immediately raise `PathEscapeError(relative_path=rel, component=entry.name, errno=errno.ELOOP)`.
      - If `entry.is_dir(follow_symlinks=False)` → open subdir with `os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd)` (mapping `ELOOP`/`ENOTDIR` to `PathEscapeError`), recurse, and close subdir fd safely (never masking pending exception).
-     - If `entry.is_file(follow_symlinks=False)`: match `fnmatch.fnmatchcase(entry.name, f"{stock_code}_*_1分钟K线_前复权.csv")` and `f"{stock_code}_*_日K线_前复权.csv"`, append sorted relative paths.
+     - Else (non-dir, non-symlink entries including FIFOs/sockets): match `fnmatch.fnmatchcase(entry.name, f"{stock_code}_*_1分钟K线_前复权.csv")` and `f"{stock_code}_*_日K线_前复权.csv"`, append sorted relative paths so `_open_regular_stream` probes them and rejects non-regular files with `NotARegularFileError`.
    - `@contextlib.contextmanager def _open_export_log_stream(root_fd: int, staging_dir: Path, export_log_path: Path, *, allow_external: bool)`:
      - If `not export_log_path.is_absolute()`: validate `split_relative_components(export_log_path.as_posix())` and yield from `_open_regular_stream(root_fd, rel, basename=export_log_path.name)`.
      - Else: compare `split_components(str(staging_dir))` and `split_components(str(export_log_path))` lexically (no `.resolve()`).
@@ -187,8 +187,7 @@ Key implementation design (do NOT top-level import `qmt_ingest` or `generate_tra
    - If `len(f_1m_matches) != 1` or `len(f_daily_matches) != 1`: raise `QmtIngestRejected(...)` with the exact existing diagnostic text.
    - Manage self-opened `staging_dir_fd` via an exception-preserving `_CloseFd` context manager (matching `qmt_fsroot._close_or_note` so closing error never replaces `PathEscapeError` or domain exceptions).
 3. Refactor `_amain_qmt_import(args, conn) -> int` into a thin shell:
-   - `input_dir = Path(args.input)`
-   - `export_log_path = Path(args.export_log) if args.export_log else input_dir / "export_log.csv"`
+   - Anchor relative `args.input` and relative `args.export_log` lexically to `Path.cwd()` (`raw if raw.is_absolute() else Path.cwd() / raw`, never `.resolve()`), defaulting `export_log_path` to `input_dir / "export_log.csv"`.
    - Call `res = await import_qmt_stock(conn, staging_dir=input_dir, stock_code=args.stock, export_log_path=export_log_path)`
    - Catch `(QmtIngestRejected, InvalidImportBundleError, ImportBusyError, ReimportBlockedError, LegacyImportBlockedError, QmtSchemaError, SchemaDriftError, FileNotFoundError, IsADirectoryError, NotARegularFileError, PathEscapeError, PathDisciplineError)` → print `f"[B1] 拒绝导入：{e}"` to `sys.stderr` and return `2`.
    - Print the exact existing stdout lines using `res.counts`, `res.coverage`, `res.daily_first_date`, `res.daily_last_date`, `res.month_count` (and `args.stock`).
@@ -214,7 +213,7 @@ git commit -m "feat(qmt): extract import_qmt_stock with O_NOFOLLOW scandir and o
 - Test: `backend/tests/test_generate_training_sets.py`
 
 **Interfaces:**
-- Consumes: `qmt_fsroot` (read-only): `open_root`, `open_under`, `fsync_dir`, `split_relative_components`
+- Consumes: `qmt_fsroot` (read-only): `PathDisciplineError`, `fsync_dir`, `open_root`, `split_relative_components`
 - Produces:
   - `_build_zip_info(arcname: str) -> zipfile.ZipInfo` (shared by `zip_and_hash` and `assemble_from_windows`)
   - `assemble_from_windows(output_dir: Path, *, stock_code: str, stock_name: str, start_datetime: int, end_datetime: int, windows: dict[str, pd.DataFrame], output_dir_fd: Optional[int] = None) -> GeneratedTrainingSet`
@@ -242,8 +241,8 @@ Add tests covering `output_dir_fd` optional/passed semantics and Review Focus #4
    - Compare bytes and `content_hash` + `ZipInfo` (`date_time == (1980, 1, 1, 0, 0, 0)`, `compress_type == ZIP_DEFLATED`, `external_attr == (S_IFREG | 0o644) << 16`, `namelist == [f"{code}_{start}.db"]`) against `zip_and_hash` output on identical db.
 5. `test_assemble_from_windows_rejects_traversal_stock_code_even_with_pinned_fd(tmp_path)`:
    - Test `stock_code` in `("../evil", "/tmp/evil", "a/b", "a\\b", ".", "..", "")` with both `output_dir_fd=None` and `output_dir_fd=fd` → all raise `GenerateSkipException`.
-6. `test_generate_one_training_set_and_batch_forward_output_dir_fd(monkeypatch, tmp_path)`:
-   - Verify `generate_batch(..., output_dir_fd=123)` forwards `output_dir_fd=123` to `generate_one_training_set`, and `generate_one_training_set(..., output_dir_fd=123)` forwards `output_dir_fd=123` to `assemble_from_windows`.
+6. `test_generate_batch_end_to_end_with_real_output_dir_fd(tmp_path)` + `test_relative_output_dir_rejected_even_with_pinned_fd(tmp_path, monkeypatch)`:
+   - Run `generate_batch(..., output_dir_fd=pinned_fd)` against a renamed pinned directory + decoy directory at original path; assert decoy stays empty, zip lands in original inode, `gts.path` and registered `file_path` are canonical absolute paths matching `content_hash`, and `pinned_fd` remains open; verify relative `output_dir` raises `PathDisciplineError` even when `output_dir_fd` is supplied.
 
 - [ ] **Step 2: Run new tests to verify they fail**
 
@@ -254,16 +253,15 @@ Expected: FAIL with `TypeError: assemble_from_windows() got an unexpected keywor
 
 1. Extract `_build_zip_info(arcname: str) -> zipfile.ZipInfo` and update `zip_and_hash` to call it (DRY: single source of `date_time`, `ZIP_DEFLATED`, `external_attr`).
 2. In `assemble_from_windows(..., output_dir_fd: Optional[int] = None) -> GeneratedTrainingSet`:
-   - Validate `stock_code` and `final_name = f"{fname}.zip"` lexically before any filesystem access:
+   - Validate `stock_code` and `final_name = f"{fname}.zip"` lexically before any filesystem access, and enforce `Path(output_dir).is_absolute()` (raising `PathDisciplineError`) in both `assemble_from_windows` and `generate_one_training_set` regardless of whether `output_dir_fd` is provided:
      - First reject `not stock_code or stock_code in (".", "..") or "/" in stock_code or "\\" in stock_code or "\x00" in stock_code` with `GenerateSkipException(f"{stock_code}: 装配路径逃出 output_dir（拒绝写入，信任边界校验）")` (note: `".._123.zip"`-style names would pass component splitting, so explicitly rejecting `(".", "..", "")` on `stock_code` keeps the guard strict without breaking legacy test codes like `"600519"`, `"X"`, `"Y"`).
      - Also call `split_relative_components(final_name)` (converting `PathDisciplineError` → `GenerateSkipException`) and verify `len(parts) == 1`. Remove the old `.resolve()` check.
    - Build intermediate `.db` inside `tempfile.TemporaryDirectory()` via `build_training_set_sqlite` (unchanged).
    - Acquire `dir_fd`: if `output_dir_fd is None`, `dir_fd = open_root(str(output_dir))` and `owns_fd = True`; else `dir_fd = output_dir_fd`, `owns_fd = False`. Always close `dir_fd` when `owns_fd` without replacing any pending exception.
    - Write zip atomically via `dir_fd`:
      - `tmp_name = f".{final_name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"`
-     - `wfd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)`
-     - Wrap `wfd` with `os.fdopen(wfd, "wb")` (closing `wfd` if `fdopen` itself fails), write `_build_zip_info(db_path.name)` + `db_path.read_bytes()` via `zipfile.ZipFile(raw_fh, "w")`, then `raw_fh.flush()` and `os.fsync(raw_fh.fileno())`.
-     - Read back `tmp_name` via `open_under(dir_fd, tmp_name, flags=os.O_RDONLY)` → `crc32_hex(...)` so the hash is always read from the pinned directory fd.
+     - `wfd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)`
+     - Wrap `wfd` with `os.fdopen(wfd, "w+b")` (closing `wfd` if `fdopen` itself fails), write `_build_zip_info(db_path.name)` + `db_path.read_bytes()` via `zipfile.ZipFile(raw_fh, "w")`, then `raw_fh.flush()`, `os.fsync(raw_fh.fileno())`, `raw_fh.seek(0)`, and compute `content_hash = crc32_hex(raw_fh.read())` directly on the created inode before closing `raw_fh`.
      - Publish with `os.replace(tmp_name, final_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)` (never `os.supports_dir_fd` check, never `atomic_write_bytes`).
      - On any `BaseException` before `os.replace` succeeds: `os.unlink(tmp_name, dir_fd=dir_fd)` (ignoring `FileNotFoundError` and never masking the in-flight exception).
      - After `os.replace` succeeds: call `fsync_dir(dir_fd)`.
