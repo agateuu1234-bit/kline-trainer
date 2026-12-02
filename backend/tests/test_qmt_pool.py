@@ -211,10 +211,10 @@ def test_stats_travel_as_a_non_required_manifest_key():
     assert field == {"total": 1, "rejected_incomplete": 0, "rejected_status": 0,
                      "rejected_daily_span": 0, "rejected_1m_span": 0, "passed": 1}
     assert "prefilter_stats" not in qmt_manifest.REQUIRED_KEYS
-    assert qmt_manifest.MANIFEST_VERSION == 1
+    assert qmt_manifest.MANIFEST_VERSION == 2
 
 
-from qmt_manifest import MARKETS, validate_manifest
+from qmt_manifest import MANIFEST_VERSION, MARKETS, validate_manifest
 from qmt_pool import freeze_universe
 
 
@@ -226,7 +226,7 @@ def _bootstrap_manifest(universe: dict) -> dict:
     """
     elog = "e" * 64
     return {
-        "manifest_version": 1,
+        "manifest_version": MANIFEST_VERSION,
         "seed": "s-2026-09-05",
         "source_snapshot": {"export_log_sha256": elog, "universe": universe},
         "source_mount": {"fstype": "smbfs",
@@ -239,6 +239,7 @@ def _bootstrap_manifest(universe: dict) -> dict:
                               "bytes": 2399554, "sha256": elog},
         "source_verification": "partial",
         "source_verification_evidence": {"level": "partial", "passes": []},
+        "committed_bytes": 2399554,
     }
 
 

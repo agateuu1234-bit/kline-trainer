@@ -1514,3 +1514,9 @@ def copy_stock(
 
     _remove_inflight_marker(stg_fd)
     return "committed", committed
+
+
+if __name__ == "__main__":
+    from qmt_fetch_cli import main
+
+    raise SystemExit(main())
