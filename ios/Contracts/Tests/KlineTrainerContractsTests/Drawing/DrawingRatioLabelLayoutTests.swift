@@ -39,7 +39,7 @@ struct DrawingRatioLabelLayoutTests {
         #expect(DrawingRatioLabelLayout.formatPrice(1750.0) == "1750.00")
     }
 
-    @Test("batch(for:mapper:)：黄金率 7 档 / 波浪尺 9 档；.hidden / .show / .straight / 其他工具 → nil")
+    @Test("batch(for:mapper:)：黄金率仅含中间 5 档（过滤 0/1.0）/ 波浪尺 9 档；.hidden / .show / .straight / 其他工具 → nil")
     func batchExtractionAndFiltering() throws {
         let m = makeMapper()
         let g = DrawingObject(
@@ -52,7 +52,8 @@ struct DrawingRatioLabelLayoutTests {
             lineSubType: .segment, labelMode: .right
         )
         let gBatch = try #require(DrawingRatioLabelLayout.batch(for: g, mapper: m))
-        #expect(gBatch.mode == .right && gBatch.subType == .segment && gBatch.items.count == 7)
+        #expect(gBatch.mode == .right && gBatch.subType == .segment && gBatch.items.count == 5)
+        #expect(gBatch.items.map(\.ratio) == [0.191, 0.382, 0.5, 0.618, 0.809])
 
         let w = DrawingObject(
             toolType: .wave,
@@ -92,16 +93,16 @@ struct DrawingRatioLabelLayoutTests {
         #expect(DrawingRatioLabelLayout.batch(for: hline, mapper: m) == nil)
     }
 
-    @Test(".segment + .right / .left：不等位数价格列内右对齐、比例离线最近左右镜像、极边缘夹取")
+    @Test(".segment + .right / .left：不等位数价格列内右对齐、股价离线最近左右镜像、极边缘夹取")
     func segmentTwoColumnAlignmentAndMirroring() throws {
         // 价格位数不同：9.50 (4位=24pt) 与 1750.00 (7位=42pt)
         let items = [
-            RatioLabelItem(ratio: 0.0, price: 9.50, lineY: 200, lineMinX: 100, lineMaxX: 200, priority: 0),
+            RatioLabelItem(ratio: 0.191, price: 9.50, lineY: 200, lineMinX: 100, lineMaxX: 200, priority: 5),
             RatioLabelItem(ratio: 0.5, price: 879.75, lineY: 120, lineMinX: 100, lineMaxX: 200, priority: 2),
-            RatioLabelItem(ratio: 1.0, price: 1750.00, lineY: 40, lineMinX: 100, lineMaxX: 200, priority: 1),
+            RatioLabelItem(ratio: 0.809, price: 1750.00, lineY: 40, lineMinX: 100, lineMaxX: 200, priority: 6),
         ]
 
-        // .segment + .right：比例在内侧(左)，股价在外侧(右)，垂直居中于 lineY，列内右对齐
+        // .segment + .right：股价在内侧(左贴线)，比例在外侧(右)，垂直居中于 lineY，列内右对齐
         let right = DrawingRatioLabelLayout.layout(
             items: items, mode: .right, subType: .segment, mainChartFrame: Self.frame, measure: Self.measure
         )
@@ -113,13 +114,13 @@ struct DrawingRatioLabelLayoutTests {
         #expect(ratioRightEdges.count == 1)
         #expect(priceRightEdges.count == 1)
         for row in right {
-            #expect(row.ratioOrigin.x < row.priceOrigin.x) // 比例贴线内侧
+            #expect(row.priceOrigin.x < row.ratioOrigin.x) // 股价贴线内侧
             #expect(row.rowBounds.minX == 204) // lineMaxX(200) + edgeGap(4)
             #expect(Self.frame.contains(row.rowBounds))
         }
         #expect(right[0].rowBounds.midY == 40)
 
-        // .segment + .left：股价在外侧(左)，比例在内侧(右贴线)，列内右对齐
+        // .segment + .left：比例在外侧(左)，股价在内侧(右贴线)，列内右对齐
         let left = DrawingRatioLabelLayout.layout(
             items: items, mode: .left, subType: .segment, mainChartFrame: Self.frame, measure: Self.measure
         )
@@ -129,7 +130,7 @@ struct DrawingRatioLabelLayoutTests {
         #expect(leftRatioRight.count == 1)
         #expect(leftPriceRight.count == 1)
         for row in left {
-            #expect(row.priceOrigin.x < row.ratioOrigin.x) // 比例贴线内侧(右)
+            #expect(row.ratioOrigin.x < row.priceOrigin.x) // 股价贴线内侧(右)
             #expect(row.rowBounds.maxX == 96) // lineMinX(100) - edgeGap(4)
             #expect(Self.frame.contains(row.rowBounds))
         }
@@ -159,7 +160,7 @@ struct DrawingRatioLabelLayoutTests {
         )
         #expect(rayRight.count == 2)
         for row in rayRight {
-            #expect(row.ratioOrigin.x < row.priceOrigin.x)
+            #expect(row.priceOrigin.x < row.ratioOrigin.x)
             #expect(row.rowBounds.maxX == Self.frame.maxX - 4) // 贴主图右缘 edgeGap=4
             #expect(Self.frame.contains(row.rowBounds))
         }
@@ -176,7 +177,7 @@ struct DrawingRatioLabelLayoutTests {
             items: rayLeftItems, mode: .left, subType: .ray, mainChartFrame: Self.frame, measure: Self.measure
         )
         #expect(rayLeft.count == 2)
-        #expect(rayLeft[0].rowBounds.minX == 104 && rayLeft[0].ratioOrigin.x < rayLeft[0].priceOrigin.x)
+        #expect(rayLeft[0].rowBounds.minX == 104 && rayLeft[0].priceOrigin.x < rayLeft[0].ratioOrigin.x)
         #expect(rayLeft[1].rowBounds.maxX == Self.frame.maxX)
 
         // .ray 顶边不够放线上方 → 改放下方；极矮框双侧都保不住 gap → fail-closed 跳过
@@ -194,11 +195,12 @@ struct DrawingRatioLabelLayoutTests {
         #expect(squeezedRay.isEmpty) // 上下都不够 gap + height(12) → 不压线，直接跳过
     }
 
-    @Test("极近比例线碰撞：按关键档优先级抽稀（保留 0/0.5/1.0 隐藏 0.191）且绝不挪离对应横线")
+    @Test("极近比例线碰撞：按关键档优先级抽稀（保留 0.191 / 0.500 / 0.809 隐藏 0.382 / 0.618）且绝不挪离对应横线")
     func closeLinesPriorityCullingWithoutDisplacement() {
-        // 黄金率 7 档压缩在 28pt 纵高内：rowH=12, padding=1 -> 需 >= 13pt 间距才能共存
-        let ys: [CGFloat] = [100, 105, 110, 114, 118, 123, 128]
-        let items = zip(GoldenRatioTool.ratios, ys).map { entry, y in
+        // 黄金率中间 5 档压缩在 27pt 纵高内：rowH=12, padding=1 -> 需 >= 13pt 间距才能共存
+        let interiorRatios = GoldenRatioTool.ratios.filter { $0.ratio != 0.0 && $0.ratio != 1.0 }
+        let ys: [CGFloat] = [100, 107, 114, 120, 127]
+        let items = zip(interiorRatios, ys).map { entry, y in
             RatioLabelItem(
                 ratio: entry.ratio,
                 price: 100 + entry.ratio * 10,
@@ -212,8 +214,9 @@ struct DrawingRatioLabelLayoutTests {
             items: items, mode: .right, subType: .segment, mainChartFrame: Self.frame, measure: Self.measure
         )
         let keptRatios = placed.map(\.ratioText)
-        #expect(keptRatios == ["0.000", "0.500", "1.000"])
-        #expect(!keptRatios.contains("0.191"))
+        #expect(keptRatios == ["0.191", "0.500", "0.809"])
+        #expect(!keptRatios.contains("0.382"))
+        #expect(!keptRatios.contains("0.618"))
         // 保留行间距严格 >= 1pt，且每行均未挪离自己的 lineY
         for i in 0..<(placed.count - 1) {
             #expect(placed[i].rowBounds.maxY + 1 <= placed[i + 1].rowBounds.minY)

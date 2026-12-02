@@ -101,11 +101,12 @@ public enum DrawingRatioLabelLayout {
         let items: [RatioLabelItem]
         switch drawing.toolType {
         case .golden:
-            guard let g = GoldenRatioTool.visibleGeometry(for: drawing, mapper: mapper),
-                  !g.lines.isEmpty else {
+            guard let g = GoldenRatioTool.visibleGeometry(for: drawing, mapper: mapper) else {
                 return nil
             }
-            items = g.lines.map {
+            let interiorLines = g.lines.filter { !$0.isBaseline }
+            guard !interiorLines.isEmpty else { return nil }
+            items = interiorLines.map {
                 RatioLabelItem(
                     ratio: $0.ratio,
                     price: $0.price,
@@ -138,7 +139,7 @@ public enum DrawingRatioLabelLayout {
     }
 
     /// 计算两列对齐布局：
-    /// - 比例列永远靠近线体；`.right`（比例在左，股价在右），`.left`（股价在左，比例在右）；两列均列内右对齐。
+    /// - 股价列永远靠近线体；`.right`（股价在左，比例在右），`.left`（比例在左，股价在右）；两列均列内右对齐。
     /// - `.segment` 与横线垂直居中，超出框边缘时夹回框内；`.ray` 优先贴线上方，顶边不够退回下方，双侧皆无法维持间距则 fail-closed 跳过。
     /// - 两线过近时按 `priority` 升序优先保留重要档位，绝不把标签推离原线。
     nonisolated public static func layout(
@@ -246,13 +247,13 @@ public enum DrawingRatioLabelLayout {
             let priceX: CGFloat
             switch (subType, mode) {
             case (.segment, .left):
-                // .segment + .left：股价在外侧(左)，比例在内侧(右贴线)，各自列内右对齐
-                priceX = blockX + maxPriceWidth - cand.priceSize.width
-                ratioX = blockX + maxPriceWidth + columnGap + maxRatioWidth - cand.ratioSize.width
-            default:
-                // .segment + .right / .ray + .left / .ray + .right：比例在左、股价在右，各自列内右对齐
+                // .segment + .left：比例在外侧(左)，股价在内侧(右贴线)，各自列内右对齐
                 ratioX = blockX + maxRatioWidth - cand.ratioSize.width
                 priceX = blockX + maxRatioWidth + columnGap + maxPriceWidth - cand.priceSize.width
+            default:
+                // .segment + .right / .ray + .left / .ray + .right：股价在内侧(左贴线/起点)，比例在外侧(右)，各自列内右对齐
+                priceX = blockX + maxPriceWidth - cand.priceSize.width
+                ratioX = blockX + maxPriceWidth + columnGap + maxRatioWidth - cand.ratioSize.width
             }
 
             let placement = RatioLabelRowPlacement(

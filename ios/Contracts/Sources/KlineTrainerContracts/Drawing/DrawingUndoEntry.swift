@@ -60,6 +60,13 @@ struct DrawingUndoEntry {
 struct DrawingDefaultStyleDelta: Equatable {
     let before: DrawingDefaultStyle
     let after: DrawingDefaultStyle
+    let tool: DrawingToolType?
+
+    init(before: DrawingDefaultStyle, after: DrawingDefaultStyle, tool: DrawingToolType? = nil) {
+        self.before = before
+        self.after = after
+        self.tool = tool
+    }
 }
 
 /// undo / redo 共用同一个执行单点，方向由本枚举表达 —— 两份镜像实现必然漂移（D76 的表格是对称的）。

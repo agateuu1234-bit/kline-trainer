@@ -699,6 +699,82 @@ struct DrawDrawingsDispatchTests {
         #expect(level0Dash2 >= 0.55 && level0Dash2 <= 0.80, "lineStyle=.dash2 下第 0 根仍应保持 [6,3] 恒定虚线，实测 \(level0Dash2)")
         #expect(level1Dash2 < 0.55, "lineStyle=.dash2 下第 1.0 档应为 <55% 密虚线，实测 \(level1Dash2)")
     }
+
+    @Test("D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线")
+    func goldenBaselinesAndSelectedGuideDispatch() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+        let golden = DrawingObject(
+            id: "G-GUIDE", toolType: .golden,
+            anchors: [
+                DrawingAnchor(period: .m60, candleIndex: 2, price: 110),
+                DrawingAnchor(period: .m60, candleIndex: 26, price: 190),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 4, colorToken: .red, labelMode: .hidden
+        )
+
+        func render(selectedID: DrawingID?) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [golden], period: .m60,
+                scheme: .light, selectedDrawingID: selectedID, tools: DrawingToolRegistry.tools
+            )
+            return bytes
+        }
+
+        let unselectedBytes = render(selectedID: nil)
+        let selectedBytes = render(selectedID: golden.id)
+
+        // p1–p2 对角引导线在 t=0.28（远离 0.191 与 0.382 横线）
+        let p1 = CGPoint(x: mapper.indexToX(2), y: mapper.priceToY(110))
+        let p2 = CGPoint(x: mapper.indexToX(26), y: mapper.priceToY(190))
+        let slope = (p2.y - p1.y) / (p2.x - p1.x)
+        let midX = Int((p1.x + (p2.x - p1.x) * 0.28).rounded())
+        let midCgY = Int((p1.y + (p2.y - p1.y) * 0.28).rounded())
+
+        func diagCols(_ bytes: [UInt8]) -> Int {
+            var cols = 0
+            for dx in -8...8 {
+                let x = midX + dx
+                let y = Int((CGFloat(midCgY) + CGFloat(dx) * slope).rounded())
+                var hit = false
+                for dy in -1...1 {
+                    let row = h - 1 - (y + dy)
+                    guard row >= 0, row < h else { continue }
+                    if bytes[(row * w + x) * 4 + 3] > 60 { hit = true; break }
+                }
+                if hit { cols += 1 }
+            }
+            return cols
+        }
+
+        #expect(diagCols(unselectedBytes) == 0)
+        let selectedGuideCols = diagCols(selectedBytes)
+        #expect(selectedGuideCols > 2 && selectedGuideCols < 17)
+
+        // 0 基准线（price=110）即使在 lineStyle=.solid 仍保持 [2,3] 占空比 (<0.55)
+        let y0 = Int(mapper.priceToY(110).rounded())
+        let xStart = Int(p1.x.rounded()) + 10
+        let xEnd = Int(p2.x.rounded()) - 10
+        var lit = 0
+        for x in xStart...xEnd {
+            var hit = false
+            for dy in -1...1 {
+                let row = h - 1 - (y0 + dy)
+                guard row >= 0, row < h else { continue }
+                if selectedBytes[(row * w + x) * 4 + 3] > 60 { hit = true; break }
+            }
+            if hit { lit += 1 }
+        }
+        let duty0 = Double(lit) / Double(xEnd - xStart + 1)
+        #expect(duty0 >= 0.28 && duty0 < 0.55, "0 基准线在 UIKit drawDrawings 下应恒定 [2,3]，实测 \(duty0)")
+    }
 }
 
 // MARK: - Spies / fixtures

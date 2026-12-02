@@ -381,6 +381,24 @@
 
 ---
 
+### D174　真机验收修订（2026-12-02，合入当前 PR）
+
+根据真机/模拟器实测反馈与用户拍板决议，对 P2a 作四项定向增强：
+
+1. **黄金率 `0`/`1.0` 基准线与选中态 `p1–p2` 引导虚线（1A = 固定 `1pt`）**：
+   - `0` 与 `1.0` 两根基准水平线忽略用户 `lineStyle` 与 `thickness`，恒定以 `1pt` 线宽 + 小点虚线（`.dash2` = `[2, 3]`，沿用 `drawing.colorToken`）绘制；中间 5 档（`0.191 / 0.382 / 0.5 / 0.618 / 0.809`）遵循用户所选 `lineStyle` 与 `thickness`。
+   - 仅在 `isSelected == true` 时（黄金率对 D108 的显式具名例外，含拖动节点期间），在第一锚 `p1` 与第二锚 `p2` 之间绘制同款固定 `1pt` + `[2, 3]` 小点虚线引导线，帮助指明节点拖动方向与锚点位置；不参与 `hitTest`，取消选中即隐藏。
+2. **两列标注顺序对调 + 黄金率隐藏 `0`/`1.0` 标注**：
+   - 黄金率与波浪尺共用 `DrawingRatioLabelLayout` 对调两列：改为 **股价离线更近（内侧）、比例数值离线更远（外侧）**，仍各自列内右对齐 + 等宽数字。
+   - 黄金率开启左/右标注时过滤 `0` 与 `1.0` 两档，仅显示 `0.191 / 0.382 / 0.5 / 0.618 / 0.809` 共 5 档；波浪尺保持 9 档完整显示。
+3. **画完即调节点 + 连续画线（2A = 方案 A）**：
+   - 放宽 `DrawingEditRouter.nodeDragPreconditions`：处于 `.draw` 模式、无未完成落锚（`pendingAnchors.isEmpty && !isPolylineDraftActive`）且当前存在自动选中线条时，允许直接按住选中线的黑点节点拖动调整；轻点空白仍正常落新锚连续画线。
+   - `ChartContainerView.handleDrawingTap` 在 `.draw` 分支同步增加 `guard !DrawingEditRouter.nodeDragInFlight(engine: engine)`，防止拖动节点期间误落新锚。
+4. **按工具记忆本局最后样式（3A = 选项 1）**：
+   - `DrawingSession` 在会话内按 `DrawingToolType` 记忆每种划线工具最后选择的 5 项样式（`stylesByTool`，无参数/切走再切回、甚至开关画线模式后仍自动恢复），保持 `defaultStyle` 为当前工具活跃态真值与 `fallbackDefaultStyle` 作未访问工具/续训基线，并让 `DrawingDefaultStyleDelta` 按工具粒度隔离撤销恢复；不修改数据库 schema 与 `TrainingSessionCoordinator`（严格避开轨道 D 隔离禁区）。
+
+---
+
 ## 5. L2 独立 Spec Review 记录（`review-routing` V1.7.1）
 
 ```text

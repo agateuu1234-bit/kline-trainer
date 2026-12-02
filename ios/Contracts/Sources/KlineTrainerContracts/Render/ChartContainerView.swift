@@ -366,6 +366,8 @@ public struct ChartContainerView: UIViewRepresentable {
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
             switch session.mode {
             case .draw:
+                // D174 2A：画线态拖动节点进行中，忽略另一指的误触落锚
+                guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
                 let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
                 guard let anchor = inputController.tapToAnchor(at: point, panel: ps, mapper: mapper) else { return }
                 session.addAnchor(anchor, panel: panel)          // D31：落在 ≠ pendingAnchorPanel 的面板 → 容器内部只丢 pending

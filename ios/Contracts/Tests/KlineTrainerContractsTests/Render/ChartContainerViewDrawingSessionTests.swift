@@ -843,6 +843,28 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.selectedDrawingID == golden.id)
         #expect(upperV.renderState.selectedNodeIndex == 1)
 
+        // D174 2A：画完仍留在 .draw 态，直接按住节点 0 拖动微调，再轻点空白继续下一条
+        #expect(engine.drawingSession.mode == .draw)
+        let node0Pt = CGPoint(x: m.indexToX(golden.anchors[0].candleIndex), y: m.priceToY(golden.anchors[0].price))
+        let originalPrice0 = golden.anchors[0].price
+        upperC.captureNodeDragCandidateForTesting(at: node0Pt)
+        #expect(upperC.acceptNodeDragCandidateForTesting() == true)
+        upperC.handleNodeDragForTesting(translation: .zero, phase: .began)
+        #expect(DrawingEditRouter.nodeDragInFlight(engine: engine) == true)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -20), phase: .changed)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -20), phase: .ended)
+        #expect(DrawingEditRouter.nodeDragInFlight(engine: engine) == false)
+        #expect(engine.drawingSession.mode == .draw)
+        #expect(engine.drawings[0].anchors[0].price > originalPrice0)
+
+        // 再轻点空白即可无缝连续画下一条（落 1 锚期间拖旧节点门控自动关闭）
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 15))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        upperC.captureNodeDragCandidateForTesting(at: node0Pt)
+        #expect(upperC.acceptNodeDragCandidateForTesting() == false)
+        engine.drawingSession.discardPendingAnchors()
+        upperC.rebuildRenderState(bounds: bounds)
+
         // 2) WaveRulerTool (3 锚)
         engine.beginDrawingSession(tool: .wave)
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 30))

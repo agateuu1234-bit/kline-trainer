@@ -236,12 +236,34 @@ public final class DrawingSession {
         nodeDragCurrent = nil
     }
 
-    /// 1a-iii：设置卡片写入的「下一条线」默认样式（单一真相，提交路径读它）。
+    /// 1a-iii：当前活跃工具（或未选工具时的全局基线）默认样式（单一真相，提交路径与 UI 读它）。
     public private(set) var defaultStyle = DrawingDefaultStyle()
+    /// D174 3A（选项 1）：未访问过的新工具回落基线（供初始化与续训/复盘 `setDefaultStyle` 注入），
+    /// 与会话内按工具记住的最近样式字典（切走再切回仍恢复）。
+    private var fallbackDefaultStyle = DrawingDefaultStyle()
+    private var stylesByTool: [DrawingToolType: DrawingDefaultStyle] = [:]
 
-    /// 1a-iii：常驻样式面板（DrawingStyleParams，同包 UI 层；切片2 Task3 替代长按卡片）经此写默认样式。
+    /// 1a-iii：写入默认样式。若传入目标工具则写对应工具记忆（无活动工具时写 `fallbackDefaultStyle`）。
     /// internal——包外不得直改。
-    func setDefaultStyle(_ style: DrawingDefaultStyle) { defaultStyle = style }
+    func setDefaultStyle(_ style: DrawingDefaultStyle) {
+        assignDefaultStyle(style, for: activeDrawingTool)
+    }
+
+    func setDefaultStyle(_ style: DrawingDefaultStyle, for tool: DrawingToolType?) {
+        assignDefaultStyle(style, for: tool)
+    }
+
+    private func assignDefaultStyle(_ style: DrawingDefaultStyle, for tool: DrawingToolType?) {
+        if let tool {
+            stylesByTool[tool] = style
+            if activeDrawingTool == tool {
+                defaultStyle = style
+            }
+        } else {
+            fallbackDefaultStyle = style
+            defaultStyle = style
+        }
+    }
 
     /// 1a-iii 切片2 Task2：某个面板当前的命中屏蔽状态。三态互斥 —— 「面板可见却没有任何屏蔽」这一危险状态
     /// **无法被表达**（它就是 `.pending`，而 `.pending` 一律拒收），故不需要额外的布尔量与守卫（codex 计划-R17-F2）。
@@ -289,7 +311,11 @@ public final class DrawingSession {
         mode = .draw                              // ← 在幂等 guard 之前（D57，否则选择态点回同工具态切不回）
         clearSelection()                          // ← D54 clause 2：跟着 mode 走，同样必须在幂等 guard 之前
         guard activeDrawingTool != tool else { return }
+        if let previous = activeDrawingTool, stylesByTool[previous] == nil {
+            stylesByTool[previous] = defaultStyle
+        }
         activeDrawingTool = tool
+        defaultStyle = stylesByTool[tool] ?? fallbackDefaultStyle
         discardPendingAnchors()
     }
 

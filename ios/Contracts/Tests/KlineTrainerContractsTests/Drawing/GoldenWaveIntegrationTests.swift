@@ -287,22 +287,21 @@ struct GoldenWaveIntegrationTests {
         e.drawingSession.setViewportMapper(m, panel: .upper)
         let p = e.upperPanel.period
 
-        // 默认 .straight + .left
-        e.beginDrawingSession(tool: .horizontal)
-        DrawingEditRouter.applyPanelStyleMutation({ s in
-            s.lineSubType = .straight
-            s.labelMode = .left
-        }, engine: e)
-        #expect(e.drawingSession.defaultStyle.lineSubType == .straight)
-        #expect(e.drawingSession.defaultStyle.labelMode == .left)
+        // 续局 fallback 默认 .straight + .left（选具体工具前注入）
+        var fallback = DrawingDefaultStyle()
+        fallback.lineSubType = .straight
+        fallback.labelMode = .left
+        e.drawingSession.setDefaultStyle(fallback)
 
         // 切到 .golden 并落 2 锚提交
         e.beginDrawingSession(tool: .golden)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .straight)
+        #expect(e.drawingSession.defaultStyle.labelMode == .left)
         e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 20), panel: .upper)
         e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 20, price: 80), panel: .upper)
         DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
 
-        // 自动选中 + 投影成 .segment + .left + 不污染 defaultStyle
+        // 自动选中 + 投影成 .segment + .left + 不污染 golden 规范 .straight + D174 2A 直拖前条件已通
         #expect(e.drawings.count == 1)
         let committed = e.drawings[0]
         #expect(committed.toolType == .golden)
@@ -312,6 +311,14 @@ struct GoldenWaveIntegrationTests {
         #expect(e.drawingSession.selectedDrawingID == committed.id)
         #expect(e.drawingSession.mode == .draw)
         #expect(e.drawingSession.defaultStyle.lineSubType == .straight)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: CGPoint(x: 50, y: 240)) == true)
+
+        // D174 2A：画完立刻直接在 .draw 模式拖动节点 0 无需先切选择态
+        let draggedInDrawMode = try #require(DrawingNodeDrag.draggedAnchor(
+            drawing: committed, anchorIndex: 0, translation: CGPoint(x: 10, y: -30), mapper: m, tool: GoldenRatioTool()
+        ))
+        #expect(e.updateDrawingAnchor(id: committed.id, anchorIndex: 0, anchor: draggedInDrawMode) == true)
+        #expect(e.drawings[0].anchors[0] == draggedInDrawMode)
 
         // 选中线切至 .ray 成功，再强改 .straight 被拒，删除走普通二选一 + undo 恢复
         var rayStyle = DrawingEditRouter.panelStyle(engine: e)
@@ -331,5 +338,78 @@ struct GoldenWaveIntegrationTests {
         #expect(DrawingEditRouter.undo(engine: e) == true)
         #expect(e.drawings.count == 1)
         #expect(e.drawings[0].id == committed.id)
+    }
+
+    @Test("D174 3A：每种工具在本局内独立记忆上次设置（无论是否画线、退出再开仍恢复、跨工具撤销不互覆）")
+    func perToolStyleMemoryWithinSession() throws {
+        let e = Self.makeEngineWithBounds()
+        let m = Self.makeMapper(startIndex: 0, visibleCount: 40)
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+        let p = e.upperPanel.period
+
+        // 1) 在 .horizontal 下修改样式并画一条
+        e.beginDrawingSession(tool: .horizontal)
+        DrawingEditRouter.applyPanelStyleMutation({ s in
+            s.lineSubType = .ray
+            s.lineStyle = .dash1
+            s.thickness = 3
+            s.colorToken = .cyan
+            s.labelMode = .right
+        }, engine: e)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 30), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+
+        // 2) 切到 .trend 修改样式（故意不画线），再切到 .golden 修改样式（画线后触发一次 undo 隔离测试）
+        e.beginDrawingSession(tool: .trend)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .straight) // 新工具不继承水平线的 .ray/.cyan
+        #expect(e.drawingSession.defaultStyle.colorToken == .orange)
+        DrawingEditRouter.applyPanelStyleMutation({ s in
+            s.lineSubType = .segment
+            s.lineStyle = .dash2
+            s.thickness = 4
+            s.colorToken = .purple
+        }, engine: e)
+
+        e.beginDrawingSession(tool: .golden)
+        #expect(e.drawingSession.defaultStyle.colorToken == .orange)
+        DrawingEditRouter.applyPanelStyleMutation({ s in
+            s.lineSubType = .ray
+            s.colorToken = .green
+            s.labelMode = .right
+        }, engine: e)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 10, price: 20), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 20, price: 60), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        // 在已选中新黄金率下改颜色（入同一撤销动作）
+        DrawingEditRouter.applyPanelStyleMutation({ $0.colorToken = .blue }, engine: e)
+        #expect(e.drawingSession.defaultStyle.colorToken == .blue)
+        #expect(e.drawings.last?.colorToken == .blue)
+
+        // 切到 .trend 再撤回上一步：undo 仅恢复 .golden 的 colorToken (.green → 不会覆写 .trend 的 .purple)
+        e.beginDrawingSession(tool: .trend)
+        #expect(e.drawingSession.defaultStyle.colorToken == .purple)
+        #expect(DrawingEditRouter.undo(engine: e) == true)
+        #expect(e.drawingSession.defaultStyle.colorToken == .purple)
+        #expect(e.drawings.last?.colorToken == .green)
+
+        // 3) 关闭画线再重新打开并依次切换各工具，全部记忆值精准保留
+        e.toggleDrawingMode()
+        #expect(e.drawingSession.drawingModeActive == false)
+        e.beginDrawingSession(tool: .horizontal)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .ray)
+        #expect(e.drawingSession.defaultStyle.lineStyle == .dash1)
+        #expect(e.drawingSession.defaultStyle.thickness == 3)
+        #expect(e.drawingSession.defaultStyle.colorToken == .cyan)
+        #expect(e.drawingSession.defaultStyle.labelMode == .right)
+
+        e.beginDrawingSession(tool: .trend)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
+        #expect(e.drawingSession.defaultStyle.lineStyle == .dash2)
+        #expect(e.drawingSession.defaultStyle.thickness == 4)
+        #expect(e.drawingSession.defaultStyle.colorToken == .purple)
+
+        e.beginDrawingSession(tool: .golden)
+        #expect(e.drawingSession.defaultStyle.colorToken == .green)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .ray)
     }
 }

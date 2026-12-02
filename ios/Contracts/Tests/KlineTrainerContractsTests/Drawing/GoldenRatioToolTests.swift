@@ -199,14 +199,95 @@ struct GoldenRatioToolTests {
         #expect(tool.hitTest(point: CGPoint(x: 150, y: geom.lines[3].y), mapper: m, drawing: d) == false)
     }
 
-    @Test("D108 render 像素验证：isSelected true/false 均保留原色（绝不变蓝），夜间 .black 绘纯白")
-    func renderPreservesColorAndDarkInk() throws {
+    @Test("D174 渲染与选中引导线：未选中无对角线像素、选中显 p1–p2 虚线（不入 hitTest）、仍保留原色")
+    func renderBaselinesGuideAndDarkInk() throws {
         let w = 320, h = 200
         let frame = CGRect(x: 0, y: 0, width: w, height: h)
-        let m = Self.mapper(startIndex: 0, visibleCount: 80, priceRange: PriceRange(min: 100, max: 200), frame: frame)
+        let m = Self.mapper(startIndex: 0, visibleCount: 80, priceRange: PriceRange(min: 0, max: 200), frame: frame)
         let tool = GoldenRatioTool()
 
-        func renderPixels(color: DrawingColorToken, scheme: AppColorScheme, isSelected: Bool) -> [UInt8] {
+        let dRed = makeGolden(
+            anchors: [
+                DrawingAnchor(period: .daily, candleIndex: 5, price: 20),
+                DrawingAnchor(period: .daily, candleIndex: 25, price: 180),
+            ],
+            subType: .segment,
+            colorToken: .red
+        )
+        func renderPixels(drawing: DrawingObject, scheme: AppColorScheme, isSelected: Bool) -> [UInt8] {
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            tool.render(ctx: ctx, mapper: m, drawing: drawing, scheme: scheme, isSelected: isSelected)
+            return data
+        }
+
+        let redUnselected = renderPixels(drawing: dRed, scheme: .light, isSelected: false)
+        let redSelected = renderPixels(drawing: dRed, scheme: .light, isSelected: true)
+
+        // p1–p2 倾斜段 t = 0.28 处（远离 0.191 (y=149.4) 与 0.382 (y=118.9) 横线，纵向间隔 > 14pt）
+        let p1 = CGPoint(x: m.indexToX(5), y: m.priceToY(20))
+        let p2 = CGPoint(x: m.indexToX(25), y: m.priceToY(180))
+        let slope = (p2.y - p1.y) / (p2.x - p1.x)
+        let midX = Int((p1.x + (p2.x - p1.x) * 0.28).rounded())
+        let midCgY = Int((p1.y + (p2.y - p1.y) * 0.28).rounded())
+        func diagonalGuideInkCount(_ data: [UInt8]) -> Int {
+            var count = 0
+            for dx in -8...8 {
+                let x = midX + dx
+                guard x >= 0, x < w else { continue }
+                let expectedCgY = Int((CGFloat(midCgY) + CGFloat(dx) * slope).rounded())
+                var hit = false
+                for dy in -1...1 {
+                    let row = h - 1 - (expectedCgY + dy)
+                    guard row >= 0, row < h else { continue }
+                    if data[(row * w + x) * 4 + 3] > 60 { hit = true; break }
+                }
+                if hit { count += 1 }
+            }
+            return count
+        }
+
+        // 选中前对角带像素为 0，选中后沿 p1–p2 绘出 [2,3] 虚线，且 hitTest 仍只认水平线（不认对角引导线）
+        #expect(diagonalGuideInkCount(redUnselected) == 0)
+        let guideCols = diagonalGuideInkCount(redSelected)
+        #expect(guideCols > 2 && guideCols < 17, "选中态 p1–p2 应绘出间断 [2,3] 小点虚线，实测柱数 \(guideCols)")
+        #expect(tool.hitTest(point: CGPoint(x: CGFloat(midX), y: CGFloat(midCgY)), mapper: m, drawing: dRed) == false)
+
+        // 绝不出现蓝色选中通道主导
+        var redDominantCount = 0
+        for px in stride(from: 0, to: redSelected.count, by: 4) where redSelected[px + 3] > 128 {
+            if redSelected[px] > 150 && redSelected[px + 2] < 80 {
+                redDominantCount += 1
+            }
+            #expect(!(redSelected[px + 2] > 150 && redSelected[px] < 80))
+        }
+        #expect(redDominantCount > 100)
+
+        let dDark = makeGolden(
+            anchors: dRed.anchors, subType: .segment, colorToken: .black
+        )
+        let darkInk = renderPixels(drawing: dDark, scheme: .dark, isSelected: false)
+        var whiteCount = 0
+        for px in stride(from: 0, to: darkInk.count, by: 4) where darkInk[px + 3] > 128 {
+            if darkInk[px] > 230 && darkInk[px + 1] > 230 && darkInk[px + 2] > 230 {
+                whiteCount += 1
+            }
+        }
+        #expect(whiteCount > 100)
+    }
+
+    @Test("D174 0/1.0 基准线恒定 1pt + [2,3] 小点虚线（不受 lineStyle/thickness 影响）；中间 5 档随线样式与线粗")
+    func baselineLevelsConstantDash1ptWhileInteriorFollowsStyle() throws {
+        let w = 320, h = 200
+        let frame = CGRect(x: 0, y: 0, width: w, height: h)
+        let m = Self.mapper(startIndex: 0, visibleCount: 80, priceRange: PriceRange(min: 0, max: 200), frame: frame)
+        let tool = GoldenRatioTool()
+
+        func renderAndMeasure(lineStyle: LineStyle, thickness: Int) -> (duty0: Double, duty1: Double, duty500: Double, vertSpan0: Double, vertSpan500: Double) {
             var data = [UInt8](repeating: 0, count: w * h * 4)
             let ctx = CGContext(
                 data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
@@ -215,37 +296,58 @@ struct GoldenRatioToolTests {
             )!
             let d = makeGolden(
                 anchors: [
-                    DrawingAnchor(period: .daily, candleIndex: 10, price: 110),
-                    DrawingAnchor(period: .daily, candleIndex: 60, price: 190),
+                    DrawingAnchor(period: .daily, candleIndex: 5, price: 20),
+                    DrawingAnchor(period: .daily, candleIndex: 25, price: 180),
                 ],
                 subType: .segment,
-                colorToken: color
+                lineStyle: lineStyle,
+                thickness: thickness
             )
-            tool.render(ctx: ctx, mapper: m, drawing: d, scheme: scheme, isSelected: isSelected)
-            return data
-        }
+            tool.render(ctx: ctx, mapper: m, drawing: d, scheme: .light, isSelected: false)
 
-        let redUnselected = renderPixels(color: .red, scheme: .light, isSelected: false)
-        let redSelected = renderPixels(color: .red, scheme: .light, isSelected: true)
-        #expect(redUnselected == redSelected) // D108：选中态像素逐字节一致
+            let y0 = Int(m.priceToY(20).rounded())
+            let y1 = Int(m.priceToY(180).rounded())
+            let y500 = Int(m.priceToY(100).rounded())
+            let sampleRange = 80...220
 
-        var redDominantCount = 0
-        for px in stride(from: 0, to: redSelected.count, by: 4) where redSelected[px + 3] > 128 {
-            if redSelected[px] > 150 && redSelected[px + 2] < 80 {
-                redDominantCount += 1
+            func stats(targetCgY: Int) -> (duty: Double, avgVertPx: Double) {
+                var litCols = 0
+                var totalLitPx = 0
+                for x in sampleRange {
+                    var colPx = 0
+                    for dy in -3...3 {
+                        let row = h - 1 - (targetCgY + dy)
+                        guard row >= 0, row < h else { continue }
+                        if data[(row * w + x) * 4 + 3] > 60 { colPx += 1 }
+                    }
+                    if colPx > 0 {
+                        litCols += 1
+                        totalLitPx += colPx
+                    }
+                }
+                let duty = Double(litCols) / Double(sampleRange.count)
+                let avgSpan = litCols > 0 ? Double(totalLitPx) / Double(litCols) : 0
+                return (duty, avgSpan)
             }
-            // 绝不出现蓝色选中通道主导
-            #expect(!(redSelected[px + 2] > 150 && redSelected[px] < 80))
-        }
-        #expect(redDominantCount > 100)
 
-        let darkInk = renderPixels(color: .black, scheme: .dark, isSelected: false)
-        var whiteCount = 0
-        for px in stride(from: 0, to: darkInk.count, by: 4) where darkInk[px + 3] > 128 {
-            if darkInk[px] > 230 && darkInk[px + 1] > 230 && darkInk[px + 2] > 230 {
-                whiteCount += 1
-            }
+            let s0 = stats(targetCgY: y0)
+            let s1 = stats(targetCgY: y1)
+            let s500 = stats(targetCgY: y500)
+            return (s0.duty, s1.duty, s500.duty, s0.avgVertPx, s500.avgVertPx)
         }
-        #expect(whiteCount > 100)
+
+        // thickness=4 + .solid：0 与 1.0 保持 [2,3] 占空比 (<0.55) 与 1pt 细线（<=2px 抗锯齿跨越）；0.5 为 100% 实线且明显更粗（>=4px）
+        let solidThick = renderAndMeasure(lineStyle: .solid, thickness: 4)
+        #expect(solidThick.duty0 >= 0.28 && solidThick.duty0 < 0.55, "0 基准线应恒定 [2,3]，实测 \(solidThick.duty0)")
+        #expect(solidThick.duty1 >= 0.28 && solidThick.duty1 < 0.55, "1.0 基准线应恒定 [2,3]，实测 \(solidThick.duty1)")
+        #expect(solidThick.duty500 == 1.0, "0.5 档在 .solid 下应为 100% 实线，实测 \(solidThick.duty500)")
+        #expect(solidThick.vertSpan0 <= 2.0 && solidThick.vertSpan500 >= solidThick.vertSpan0 + 1.5,
+                "0 基准线应恒定 1pt 细于粗线：0 跨行=\(solidThick.vertSpan0), 0.5 跨行=\(solidThick.vertSpan500)")
+
+        // 对照组 lineStyle=.dash1 ([6,3]) + thickness=1：0 与 1.0 仍为 [2,3] (<0.55)，0.5 为 [6,3] (0.55..0.80)
+        let dash1Thin = renderAndMeasure(lineStyle: .dash1, thickness: 1)
+        #expect(dash1Thin.duty0 < 0.55)
+        #expect(dash1Thin.duty1 < 0.55)
+        #expect(dash1Thin.duty500 >= 0.55 && dash1Thin.duty500 <= 0.80, "0.5 档在 .dash1 下应为 [6,3]，实测 \(dash1Thin.duty500)")
     }
 }

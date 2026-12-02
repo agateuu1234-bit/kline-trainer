@@ -126,6 +126,28 @@ struct NodeDragPreconditionsTests {
             #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == true)
         }
 
+        // ── ⑦ D174 2A：画线态拖动门控（pending 空可拖；落 1 锚或折线草稿中拒拖；清 pending 后恢复可拖）──
+        do {
+            let e = Self.baseline(id: "A", panel: .upper)
+            let p = e.upperPanel.period
+            e.drawingSession.activate(tool: .golden)
+            e.drawingSession.setCommittedSelection(id: "A", panel: .upper)
+            #expect(e.drawingSession.mode == .draw)
+            #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == true)
+
+            e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 1, price: 11), panel: .upper)
+            #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == false)
+
+            e.drawingSession.discardPendingAnchors()
+            #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == true)
+
+            e.drawingSession.activate(tool: .polyline)
+            e.drawingSession.setCommittedSelection(id: "A", panel: .upper)
+            e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 2, price: 12), panel: .upper)
+            #expect(e.drawingSession.isPolylineDraftActive == true)
+            #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == false)
+        }
+
         // ── ⑥ 复盘 ──
         // `flow.mode` 不可写（各 TrainingFlowController 具体实现在 init 时定型），撤/加成因经
         // `TrainingEngine.preview(mode:)` 两次独立构造表达——同一套 baseline 步骤，只换 mode 参数。
