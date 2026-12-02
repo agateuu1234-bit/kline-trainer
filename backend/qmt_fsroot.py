@@ -22,7 +22,8 @@ import stat
 __all__ = [
     # 异常
     "PathDisciplineError", "PathEscapeError", "DirectoryExistsError",
-    "LockUnavailableError", "LockDisciplineError", "MarkerInvalidError",
+    "LockUnavailableError", "LockDisciplineError", "LockFileMissingError",
+    "MarkerInvalidError",
     "NotARegularFileError",
     "BoundaryError",
     # 路径规则
@@ -33,7 +34,7 @@ __all__ = [
     "fsync_dir", "full_fsync", "atomic_write_json", "atomic_write_bytes",
     "encode_json",
     # 锁
-    "acquire_lock", "probe_unclaimed_dir", "assert_lock_still_held",
+    "acquire_lock", "write_lock_holder", "probe_unclaimed_dir", "assert_lock_still_held",
     # 归属
     "write_owner_marker", "verify_owner_marker", "claim_dir",
     # 边界判据
@@ -111,6 +112,10 @@ class LockUnavailableError(Exception):
 
 class LockDisciplineError(Exception):
     """锁文件不是普通文件（符号链接或其它类型）——拒绝启动，一个字节都不写（R72-F2）。"""
+
+
+class LockFileMissingError(FileNotFoundError):
+    """复用模式（`create=False`）下初始直接打开锁文件时发现其不存在。"""
 
 
 class MarkerInvalidError(Exception):
@@ -646,7 +651,75 @@ def assert_lock_still_held(dir_fd: int, lock_name: str, lock_fd: int) -> None:
         )
 
 
-def acquire_lock(dir_fd: int, lock_name: str, *, tool: str) -> int:
+def write_lock_holder(dir_fd: int, lock_name: str, *, tool: str) -> None:
+    """原子落盘 `{lock_name}.holder` 诊断文件，记录持有者进程信息（仅供人读）。"""
+    _atomic_write_json(dir_fd, lock_name + ".holder", {
+        "tool": tool, "pid": os.getpid(), "hostname": socket.gethostname(),
+    })
+
+
+def _open_lock_for_acquire(
+    dir_fd: int, lock_name: str, *, create: bool
+) -> tuple[int, os.stat_result]:
+    """按 `create` 档位无跟随打开锁文件并返回 `(lock_fd, lock_st)`。
+
+    - `create=True`：走 `_open_regular_probe(O_CREAT | O_RDWR, 0o600)`；
+    - `create=False`：直接调 `open_under(O_RDWR | O_NONBLOCK)`，**仅**当这次直接打开抛
+      `FileNotFoundError` 时转为 `LockFileMissingError`（零新建、零写入）；其它 `OSError`
+      回头做 `lstat` 探测非普通文件（`lstat` 遇 `FileNotFoundError` 竞态则原样重抛原 `OSError`）。
+    """
+    try:
+        if create:
+            return _open_regular_probe(
+                dir_fd, lock_name, flags=os.O_CREAT | os.O_RDWR, mode=0o600
+            )
+        try:
+            lock_fd = open_under(dir_fd, lock_name, flags=os.O_RDWR | os.O_NONBLOCK)
+        except FileNotFoundError as e:
+            raise LockFileMissingError(lock_name) from e
+        except (PathEscapeError, IsADirectoryError):
+            raise
+        except OSError as e:
+            try:
+                probed = os.stat(lock_name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                raise e
+            if not stat.S_ISREG(probed.st_mode):
+                raise LockDisciplineError(
+                    f"锁文件 {lock_name!r} 存在但不是普通文件——拒绝启动，一个字节都不写。"
+                ) from e
+            raise e
+        try:
+            lock_st = os.fstat(lock_fd)
+            if stat.S_ISREG(lock_st.st_mode):
+                cur = fcntl.fcntl(lock_fd, fcntl.F_GETFL)
+                fcntl.fcntl(lock_fd, fcntl.F_SETFL, cur & ~os.O_NONBLOCK)
+            return lock_fd, lock_st
+        except BaseException as e:
+            _close_or_note(lock_fd, e)
+            raise
+    except PathEscapeError as e:
+        raise LockDisciplineError(
+            f"锁文件 {lock_name!r} 不是普通文件（{e}）——拒绝启动，一个字节都不写。"
+        ) from e
+    except IsADirectoryError as e:
+        # ⚠️ 锁名被一个**目录**占住时，`open(O_CREAT|O_RDWR)` / `open(O_RDWR)` 在 `fstat` 之前就抛
+        # `EISDIR` —— 下面那道 `S_ISREG` 检查**根本够不着**。spec R72-F2 只写了
+        # 「ELOOP 或 fstat 类型不符」，照字面实现会在这一档漏出裸 traceback。
+        # （`S_ISREG` 仍然是活的：FIFO 能被 `O_RDWR` 打开成功，由它拦下。）
+        raise LockDisciplineError(
+            f"锁文件 {lock_name!r} 存在但是一个目录——拒绝启动，一个字节都不写。"
+        ) from e
+
+
+def acquire_lock(
+    dir_fd: int,
+    lock_name: str,
+    *,
+    tool: str,
+    write_holder: bool = True,
+    create: bool = True,
+) -> int:
     """取得目录生命周期锁，返回锁 fd（调用方全程持有到最后一次提交之后）。
 
     **锁由内核持有，进程无论正常退出还是被杀都自动释放**（R48-F2）。
@@ -654,30 +727,15 @@ def acquire_lock(dir_fd: int, lock_name: str, *, tool: str) -> int:
     存在性锁（`O_CREAT|O_EXCL`）的释放靠「进程记得删文件」，而 `kill -9` / 断电时
     它删不掉，会与「执行阶段中途崩溃」叠成**死锁**。
 
-    序列：`openat(O_CREAT|O_RDWR|O_NOFOLLOW, 0o600)` → `fstat` 确认**普通文件**
-    → `flock(LOCK_EX|LOCK_NB)` → 写持有者信息。
+    序列：`openat(O_CREAT|O_RDWR|O_NOFOLLOW, 0o600)`（`create=False` 时不带 `O_CREAT`）
+    → `fstat` 确认**普通文件** → `flock(LOCK_EX|LOCK_NB)` → 写持有者信息（`write_holder=True` 时）。
     `ELOOP` 或类型不符 → `LockDisciplineError`（拒绝启动，**一个字节都不写**，R72-F2）。
 
     持有者信息（pid / 主机名 / 工具名）**仅供人读诊断，不参与任何判定**。
     锁文件本身**不进耐久提交协议的闭合清单**（显式豁免：它存在与否不参与判定，
     丢了下次重建即可）。
     """
-    try:
-        lock_fd, lock_st = _open_regular_probe(
-            dir_fd, lock_name, flags=os.O_CREAT | os.O_RDWR, mode=0o600
-        )
-    except PathEscapeError as e:
-        raise LockDisciplineError(
-            f"锁文件 {lock_name!r} 不是普通文件（{e}）——拒绝启动，一个字节都不写。"
-        ) from e
-    except IsADirectoryError as e:
-        # ⚠️ 锁名被一个**目录**占住时，`open(O_CREAT|O_RDWR)` 在 `fstat` 之前就抛
-        # `EISDIR` —— 下面那道 `S_ISREG` 检查**根本够不着**。spec R72-F2 只写了
-        # 「ELOOP 或 fstat 类型不符」，照字面实现会在这一档漏出裸 traceback。
-        # （`S_ISREG` 仍然是活的：FIFO 能被 `O_RDWR` 打开成功，由它拦下。）
-        raise LockDisciplineError(
-            f"锁文件 {lock_name!r} 存在但是一个目录——拒绝启动，一个字节都不写。"
-        ) from e
+    lock_fd, lock_st = _open_lock_for_acquire(dir_fd, lock_name, create=create)
     try:
         if not stat.S_ISREG(lock_st.st_mode):
             raise LockDisciplineError(
@@ -717,7 +775,14 @@ def acquire_lock(dir_fd: int, lock_name: str, *, tool: str) -> int:
         # 它把「静默脑裂」变成「取锁时就被抓住并 fail-closed」。
         # 需要持续保证的调用方（S4/S5 的拷贝循环）应在每次关键提交前
         # 用 `assert_fd_still_at` 再复核一次。
-        assert_lock_still_held(dir_fd, lock_name, lock_fd)
+        try:
+            assert_lock_still_held(dir_fd, lock_name, lock_fd)
+        except FileNotFoundError as e:
+            if not create:
+                raise LockDisciplineError(
+                    f"锁文件 {lock_name!r} 在取锁后消失——目录项已被删除，拒绝。"
+                ) from e
+            raise
 
         # ⚠️ **取锁不改动锁 inode 的任何一个字节**（R8-codex-high）。
         # spec R48-F2 明写锁文件内容「仅供人读诊断，不参与任何判定」——
@@ -730,9 +795,8 @@ def acquire_lock(dir_fd: int, lock_name: str, *, tool: str) -> int:
         # 攻击者链过去的是我们的文件，截断它没有毁掉任何属于别人的数据，
         # harm 被说重了。但它的**另一条建议是对的且更彻底**，故照此重构：
         # 重构之后这个争论本身就不存在了。
-        _atomic_write_json(dir_fd, lock_name + ".holder", {
-            "tool": tool, "pid": os.getpid(), "hostname": socket.gethostname(),
-        })
+        if write_holder:
+            write_lock_holder(dir_fd, lock_name, tool=tool)
         return lock_fd
     except BaseException as e:
         _close_or_note(lock_fd, e)

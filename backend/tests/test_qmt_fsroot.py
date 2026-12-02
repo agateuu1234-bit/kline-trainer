@@ -2248,3 +2248,140 @@ def test_close_all_or_note_lets_keyboard_interrupt_stop_the_loop(
             "顺手咽掉，而不是原样放行")
     finally:
         os.close(root)
+
+
+# ══════════════════════════════════════════════════════════════════
+# S5 Task 1：非创建复用取锁（create=False / write_holder=False）与延迟 holder
+# ══════════════════════════════════════════════════════════════════
+from qmt_fsroot import LockFileMissingError, write_lock_holder  # noqa: E402
+
+
+def test_acquire_lock_create_false_missing_raises_lock_file_missing_with_zero_writes(
+        tmp_path: Path):
+    assert issubclass(LockFileMissingError, FileNotFoundError)
+    root = open_root(str(tmp_path))
+    try:
+        with pytest.raises(LockFileMissingError):
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+    finally:
+        os.close(root)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_acquire_lock_create_false_write_holder_false_succeeds_without_holder(
+        tmp_path: Path):
+    lock_path = tmp_path / ".staging.lock"
+    lock_path.write_bytes(b"")
+    root = open_root(str(tmp_path))
+    root2 = open_root(str(tmp_path))
+    try:
+        lk = acquire_lock(
+            root, ".staging.lock", tool="qmt_fetch",
+            write_holder=False, create=False,
+        )
+        try:
+            assert isinstance(lk, int)
+            assert not (tmp_path / ".staging.lock.holder").exists()
+            with pytest.raises(LockUnavailableError):
+                acquire_lock(
+                    root2, ".staging.lock", tool="qmt_fetch",
+                    write_holder=False, create=False,
+                )
+
+            write_lock_holder(root, ".staging.lock", tool="qmt_fetch")
+            holder_path = tmp_path / ".staging.lock.holder"
+            assert holder_path.exists()
+            info = json.loads(holder_path.read_text(encoding="utf-8"))
+            assert info["tool"] == "qmt_fetch"
+            assert info["pid"] == os.getpid()
+            assert isinstance(info["hostname"], str) and info["hostname"]
+        finally:
+            os.close(lk)
+    finally:
+        os.close(root2)
+        os.close(root)
+
+
+def test_acquire_lock_create_false_post_flock_unlink_raises_lock_discipline_error(
+        tmp_path: Path, monkeypatch):
+    (tmp_path / ".staging.lock").write_bytes(b"")
+    root = open_root(str(tmp_path))
+    real_flock = fcntl.flock
+    locked_fds: list[int] = []
+
+    def racing_flock(fd, op):
+        r = real_flock(fd, op)
+        locked_fds.append(fd)
+        (tmp_path / ".staging.lock").unlink()
+        return r
+
+    monkeypatch.setattr(fcntl, "flock", racing_flock)
+    try:
+        with pytest.raises(LockDisciplineError) as ei:
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+        assert not isinstance(ei.value, LockFileMissingError)
+        assert len(locked_fds) == 1
+        with pytest.raises(OSError) as fd_ei:
+            os.fstat(locked_fds[0])
+        assert fd_ei.value.errno == errno.EBADF
+        assert not (tmp_path / ".staging.lock.holder").exists()
+
+        # 公有 assert_lock_still_held 在锁文件被 unlink 后仍保持原样抛 FileNotFoundError
+        (tmp_path / ".staging.lock").write_bytes(b"")
+        monkeypatch.setattr(fcntl, "flock", real_flock)
+        lk2 = acquire_lock(
+            root, ".staging.lock", tool="qmt_fetch",
+            write_holder=False, create=False,
+        )
+        try:
+            (tmp_path / ".staging.lock").unlink()
+            with pytest.raises(FileNotFoundError) as raw_ei:
+                assert_lock_still_held(root, ".staging.lock", lk2)
+            assert not isinstance(raw_ei.value, LockFileMissingError)
+        finally:
+            os.close(lk2)
+    finally:
+        monkeypatch.setattr(fcntl, "flock", real_flock)
+        os.close(root)
+
+
+def test_acquire_lock_create_false_open_error_plus_stat_race_enoent_reraises_original_oserror(
+        tmp_path: Path, monkeypatch):
+    import qmt_fsroot as M
+
+    root = open_root(str(tmp_path))
+    orig_err = PermissionError(errno.EACCES, "permission denied", ".staging.lock")
+    real_open_under = M.open_under
+    real_stat = os.stat
+
+    def fail_open_under(dir_fd, name, *, flags, mode=0o600, create_dirs=False):
+        if dir_fd == root and name == ".staging.lock":
+            raise orig_err
+        return real_open_under(
+            dir_fd, name, flags=flags, mode=mode, create_dirs=create_dirs,
+        )
+
+    def race_stat(path, *, dir_fd=None, follow_symlinks=True):
+        if dir_fd == root and path == ".staging.lock" and not follow_symlinks:
+            raise FileNotFoundError(errno.ENOENT, "vanished", ".staging.lock")
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(M, "open_under", fail_open_under)
+    monkeypatch.setattr(os, "stat", race_stat)
+    try:
+        with pytest.raises(PermissionError) as ei:
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+        assert ei.value is orig_err
+        assert not isinstance(ei.value, LockFileMissingError)
+    finally:
+        os.close(root)
+
