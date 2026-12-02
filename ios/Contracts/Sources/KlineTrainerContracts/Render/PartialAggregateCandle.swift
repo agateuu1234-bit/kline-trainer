@@ -16,9 +16,29 @@ public enum PartialAggregateCandle {
     ///   越界）可能令 rawStart > tick → 不再于渲染热路径 trap，而是 fail-closed：`m3[start...tick]` 恒有效
     ///   （不崩）+ 成分恒 ⊆ 已揭示 m3（不渲染 vendor 整根、不泄漏未来）。temporal 一致性的强校验属
     ///   reader/persistence trust-boundary（本渲染 RFC 作用域外）；clamp 使渲染路径对其失效亦安全。
-    public static func synthesize(original: KLineCandle, m3: [KLineCandle], tick: Int) -> KLineCandle {
-        let rawStart = m3.partitioningIndex { $0.datetime >= original.datetime }
-        let start = min(rawStart, tick)
+    public static func synthesize(original: KLineCandle,
+                                  previousCandle: KLineCandle? = nil,
+                                  m3: [KLineCandle],
+                                  tick: Int) -> KLineCandle {
+        let start: Int
+        let outDatetime: Int64
+        if TrainingSetPeriodSemantics.isCloseLabelled(original.period) {
+            let rawStart = previousCandle.map { prev in
+                m3.partitioningIndex { $0.datetime > prev.datetime }
+            } ?? 0
+            let isConsistentCloseLabel = rawStart <= tick
+                && m3.indices.contains(original.endGlobalIndex)
+                && original.datetime >= m3[original.endGlobalIndex].datetime
+                && (original.endGlobalIndex + 1 == m3.count
+                    || original.datetime < m3[original.endGlobalIndex + 1].datetime)
+            start = isConsistentCloseLabel ? rawStart : tick
+            outDatetime = isConsistentCloseLabel ? original.datetime : m3[tick].datetime
+        } else {
+            let rawStart = m3.partitioningIndex { $0.datetime >= original.datetime }
+            let isStarted = rawStart <= tick
+            start = isStarted ? rawStart : tick
+            outDatetime = isStarted ? original.datetime : m3[tick].datetime
+        }
         let constituents = m3[start ... tick]
         // 成交量 overflow-safe（codex R2-H）：损坏数据下巨量累加饱和到 Int64.max，不在渲染期 trap。
         var volume: Int64 = 0
@@ -28,9 +48,7 @@ public enum PartialAggregateCandle {
         }
         return KLineCandle(
             period: original.period,
-            // datetime 取已揭示首成分（codex R2-H）：良性数据 == original.datetime（聚合 open 对齐其首根 m3）；
-            // 损坏数据（聚合 datetime 越界）下不把未来时间戳带进 crosshair/HUD（fail-closed）。
-            datetime: constituents.first!.datetime,
+            datetime: outDatetime,
             open: constituents.first!.open,
             high: constituents.map(\.high).max()!,
             low: constituents.map(\.low).min()!,

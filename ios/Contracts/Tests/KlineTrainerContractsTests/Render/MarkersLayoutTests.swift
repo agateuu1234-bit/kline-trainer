@@ -1,6 +1,7 @@
 // Kline Trainer Swift Contracts — C5 MarkersLayout host tests
 // Spec: kline_trainer_modules_v1.4.md §C5 L1298-1313 + plan v1.5 §4.3 L753-771
 import Testing
+import Foundation
 import CoreGraphics
 @testable import KlineTrainerContracts
 
@@ -151,5 +152,66 @@ struct MarkersSentinelTests {
         #expect(placements.count == 2)
         #expect(placements[0].candleIndex == 3)
         #expect(placements[1].candleIndex == 5)
+    }
+
+    @Test("V8: 传 m3 时 monthly [0,0,17,23] 在 tick==0 精确命中覆盖月而非轴前 0 桶")
+    func monthlyZeroBucketTieResolvesActiveMonth() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func ts(_ y: Int, _ m: Int, _ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+            Int64(cal.date(from: DateComponents(timeZone: cal.timeZone, year: y, month: m, day: d, hour: hh, minute: mm))!.timeIntervalSince1970)
+        }
+        let m3 = [
+            KLineCandle(period: .m3, datetime: ts(2026, 3, 2, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+        ]
+        func mo(_ m: Int, egi: Int) -> KLineCandle {
+            KLineCandle(period: .monthly, datetime: ts(2026, m, 1), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: egi)
+        }
+        let months = [mo(1, egi: 0), mo(2, egi: 0), mo(3, egi: 0)]
+        let marker = TradeMarker(globalTick: 0, price: 10, direction: .buy)
+        #expect(MarkersLayout.findCandleIndex(for: marker, in: months[0..<3], m3: m3) == 2)
+    }
+
+    @Test("V8: 传 m3 时周洞内成交返回 nil（不误挂到后续 w1）")
+    func weeklyHoleReturnsNil() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func ts(_ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+            Int64(cal.date(from: DateComponents(timeZone: cal.timeZone, year: 2026, month: 3, day: d, hour: hh, minute: mm))!.timeIntervalSince1970)
+        }
+        let m3 = [
+            KLineCandle(period: .m3, datetime: ts(2, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m3, datetime: ts(9, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1),
+            KLineCandle(period: .m3, datetime: ts(16, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 2, endGlobalIndex: 2),
+        ]
+        func wk(_ d: Int, egi: Int) -> KLineCandle {
+            KLineCandle(period: .weekly, datetime: ts(d), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: egi)
+        }
+        let weeks = [wk(2, egi: 0), wk(16, egi: 2)]   // 3/9 那周被删形成周洞
+        #expect(MarkersLayout.findCandleIndex(for: TradeMarker(globalTick: 0, price: 10, direction: .buy), in: weeks[0..<2], m3: m3) == 0)
+        #expect(MarkersLayout.findCandleIndex(for: TradeMarker(globalTick: 1, price: 10, direction: .sell), in: weeks[0..<2], m3: m3) == nil)
+        #expect(MarkersLayout.findCandleIndex(for: TradeMarker(globalTick: 2, price: 10, direction: .buy), in: weeks[0..<2], m3: m3) == 1)
+    }
+
+    @Test("V8: resolvedPlacements 按给定 candleIndex 投影到 (indexToX, closeY)")
+    func resolvedPlacementsProjectsCoordinates() {
+        let m = makeMapper(count: 2)
+        let candles = [mc(0, endGlobal: 0, close: 20), mc(1, endGlobal: 2, close: 80)]
+        let resolved = [ResolvedMarker(candleIndex: 1, direction: .sell)]
+        let placements = MarkersLayout.resolvedPlacements(mapper: m, resolvedMarkers: resolved, candles: candles[0..<2])
+        #expect(placements == [MarkerPlacement(center: CGPoint(x: m.indexToX(1), y: m.priceToY(80)),
+                                               direction: .sell, candleIndex: 1)])
     }
 }

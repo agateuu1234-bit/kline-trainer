@@ -10,7 +10,7 @@ public struct DefaultZipExtractor: ZipExtracting {
             throw AppError.trainingSet(.fileNotFound)
         }
 
-        // R2: 解压前 inspect Archive entries — 严格 shape (exactly 1 regular .sqlite)，
+        // R2 + 切片二 §4.1：解压前 inspect Archive entries — 严格 shape (exactly 1 regular .sqlite 或 .db)，
         // 不允许任何其它 regular file payload（防 junk sidecar 消耗临时磁盘 / 混淆审计）。
         let archive: Archive
         do {
@@ -23,7 +23,8 @@ public struct DefaultZipExtractor: ZipExtracting {
         var hasOtherRegularFile = false
         for entry in archive {
             guard entry.type == .file else { continue }     // dir/symlink 不计
-            if entry.path.lowercased().hasSuffix(".sqlite") {
+            let lower = entry.path.lowercased()
+            if lower.hasSuffix(".sqlite") || lower.hasSuffix(".db") {
                 sqliteEntries.append(entry)
             } else {
                 hasOtherRegularFile = true

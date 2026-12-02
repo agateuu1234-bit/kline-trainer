@@ -1,6 +1,6 @@
 // ios/Contracts/Tests/KlineTrainerContractsTests/PanLinkageTests.swift
-// Spec: docs/superpowers/specs/2026-06-20-two-panel-pan-linkage-design.md §4.2
-// 平台无关纯逻辑：tick↔offset 跨周期换算的红绿覆盖（host 直跑）。
+// Spec: docs/superpowers/specs/2026-12-02-trainingset-slice2-app-contract-design.md §4.5.2 (V9)
+// 平台无关纯逻辑：coverageEnd↔offset 跨周期换算的红绿覆盖（host 直跑）。
 import Testing
 import Foundation
 import CoreGraphics
@@ -8,95 +8,237 @@ import CoreGraphics
 
 @Suite("PanLinkage routing")
 struct PanLinkageTests {
-    static let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)   // ChartPanelFrames.split 只切 height → mainChart.width = 800；rawVisible=80 → step=10（整除）
+    static let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
     static let rawVisible = 80
 
-    /// 最小 candle：仅 endGlobalIndex 有意义（换算只读它），其余填占位。
-    private func cand(_ end: Int, _ period: Period = .m3) -> KLineCandle {
-        KLineCandle(period: period, datetime: Int64(end), open: 1, high: 1, low: 1, close: 1,
-                    volume: 0, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
-                    macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: end, endGlobalIndex: end)
+    private static func ts(_ y: Int, _ m: Int, _ d: Int, _ hh: Int = 0, _ mm: Int = 0) -> Int64 {
+        var comps = DateComponents(year: y, month: m, day: d, hour: hh, minute: mm, second: 0)
+        comps.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
+        return Int64(TrainingSetPeriodSemantics.shanghaiCalendar.date(from: comps)!.timeIntervalSince1970)
     }
-    /// 连续 endGlobalIndex = 1...n（m3 满轴语义）。
-    private func contiguous(_ n: Int) -> [KLineCandle] { (1...n).map { cand($0) } }
 
-    // MARK: - 同周期 round-trip：forward→inverse 还原到 whole-candle 粒度（核心 killer）
+    private func m3Series(_ count: Int, startDT: Int64 = 1_700_000_000) -> [KLineCandle] {
+        (0..<count).map { i in
+            KLineCandle(period: .m3, datetime: startDT + Int64(i) * 180,
+                        open: 10, high: 11, low: 9, close: 10, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil,
+                        globalIndex: i, endGlobalIndex: i)
+        }
+    }
 
-    @Test("同周期 round-trip：offset → tick → offset 还原（whole-candle 粒度）")
-    func sameRoundTrip() {
-        let c = contiguous(200)
+    private func closeAggSeries(period: Period, from m3: [KLineCandle], groupSize: Int) -> [KLineCandle] {
+        stride(from: groupSize - 1, to: m3.count, by: groupSize).map { end in
+            KLineCandle(period: period, datetime: m3[end].datetime,
+                        open: 10, high: 11, low: 9, close: 10, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil,
+                        globalIndex: nil, endGlobalIndex: end)
+        }
+    }
+
+    // MARK: - 同周期 round-trip
+
+    @Test("同周期 round-trip：offset → coverageEnd → offset 还原（whole-candle 粒度）")
+    func sameRoundTrip() throws {
+        let c = m3Series(200)
         let tick = 150
-        let t = PanLinkage.rightEdgeTick(offset: 300, candles: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
-        let back = PanLinkage.followerOffset(targetTick: t, candles: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
-        // offset=300 = 30·step（整除）→ wholeShift=30 → 还原 offset=300 **精确**（M1：同周期整除应精确，非 1-step 容差掩盖 off-by-one）
+        let cov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: 300, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ))
+        let back = PanLinkage.followerOffset(
+            targetCoverageEnd: cov, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        )
         #expect(abs(back - 300) < 1e-6)
     }
 
-    // MARK: - 同 tick 对齐：offset=0 → 右缘=最新 → follower offset=0
+    // MARK: - offset=0 对齐
 
-    @Test("offset=0 → 右缘 tick = 当前 candle endGlobalIndex；followerOffset 还原 0")
-    func zeroAligns() {
-        let c = contiguous(200)
+    @Test("offset=0 → 右缘 coverageEnd == 当前 candle coverageEnd；followerOffset 还原 0")
+    func zeroAligns() throws {
+        let c = m3Series(200)
         let tick = 150
-        let curIdx = RenderStateBuilder.currentCandleIndex(candles: c, tick: tick)
-        let t = PanLinkage.rightEdgeTick(offset: 0, candles: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
-        #expect(t == c[curIdx].endGlobalIndex)
-        let off = PanLinkage.followerOffset(targetTick: t, candles: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
+        let curIdx = RenderStateBuilder.currentCandleIndex(candles: c, tick: tick, m3: c)
+        let cov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: 0, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ))
+        #expect(cov == TrainingSetPeriodSemantics.coverageEnd(candle: c[curIdx], m3: c))
+        let off = PanLinkage.followerOffset(
+            targetCoverageEnd: cov, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        )
         #expect(off == 0)
     }
 
-    // MARK: - 跨周期：follower 右缘重投影回同一 tick（不硬编码数值的真 killer）
+    // MARK: - 跨周期
 
-    @Test("跨周期：follower offset 使其右缘 tick == leader 右缘 tick（候选粒度内）")
-    func crossPeriodReprojects() {
-        // C1：lower 必须有滚动空间（count=200 > visibleCount=80，且 currentIdx-base>0），否则 maxOffset=0 测试失真。
-        let upper = contiguous(800)                        // 细：endGlobalIndex 1..800（每 tick 一根）
-        let lower = (1...200).map { cand($0 * 4) }          // 粗：endGlobalIndex 4,8,...,800（每 4 tick 一根，200 根）
-        let tick = 400                                      // currentIdx(upper)=399 / currentIdx(lower)=99，两者 base>0
-        let leaderTick = PanLinkage.rightEdgeTick(offset: 250, candles: upper, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
-        let fOff = PanLinkage.followerOffset(targetTick: leaderTick, candles: lower, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
-        let fTick = PanLinkage.rightEdgeTick(offset: fOff, candles: lower, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick)
-        // 实算：leaderTick=375 → fOff=60 → fTick=376（首个覆盖 375 的粗 candle，currentCandleIndex 谓词）
-        #expect(fTick >= leaderTick)
-        #expect(fTick - leaderTick < 4)                    // 落在同一粗 candle 跨度内（4 tick）
-        #expect(fOff > 0)                                   // 坐实真用了滚动空间（非退化钳 0）
+    @Test("跨周期：follower offset 使其右缘 coverageEnd ≥ leader 右缘（候选粒度内）")
+    func crossPeriodReprojects() throws {
+        let upper = m3Series(800)
+        let lower = closeAggSeries(period: .m15, from: upper, groupSize: 4)
+        let tick = 400
+        let leaderCov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: 250, candles: upper, m3: upper, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ))
+        let fOff = PanLinkage.followerOffset(
+            targetCoverageEnd: leaderCov, candles: lower, m3: upper, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        )
+        let fCov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: fOff, candles: lower, m3: upper, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ))
+        #expect(fCov >= leaderCov)
+        #expect(fCov - leaderCov < 4 * 180)
+        #expect(fOff > 0)
     }
 
-    // MARK: - clamp 两端（M1 安全网）
+    // MARK: - clamp 两端
 
-    @Test("M1：targetTick 落 follower 当前右缘 → wholeShift=0 → clamp 0")
+    @Test("M1：targetCoverageEnd 落 follower 当前右缘 → wholeShift=0 → clamp 0")
     func clampNewEnd() {
-        let lower = (1...200).map { cand($0 * 4) }           // 200 根有滚动空间；tick=400 → 右缘 endGlobalIndex=400
-        let off = PanLinkage.followerOffset(targetTick: 400, candles: lower, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 400)
-        #expect(off == 0)                                    // 右缘=最新，offset 钳 0
+        let m3 = m3Series(800)
+        let lower = closeAggSeries(period: .m15, from: m3, groupSize: 4)
+        let off = PanLinkage.followerOffset(
+            targetCoverageEnd: m3[399].datetime, candles: lower, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 399
+        )
+        #expect(off == 0)
     }
 
-    @Test("M1：targetTick 远早于可见 → clamp maxOffset（坐实非退化）")
+    @Test("M1：targetCoverageEnd 远早于可见 → clamp maxOffset")
     func clampOldEnd() {
-        let lower = (1...200).map { cand($0 * 4) }
-        let curIdx = RenderStateBuilder.currentCandleIndex(candles: lower, tick: 400)   // =99
-        let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: 800, rawVisible: Self.rawVisible, candleCount: 200, currentIdx: curIdx)
-        #expect(ob.maxOffset > 0)                            // C2：坐实有滚动空间（maxOffset=200），否则 clamp 分支空洞
-        let off = PanLinkage.followerOffset(targetTick: 4, candles: lower, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 400)
-        #expect(off == ob.maxOffset)                         // raw≈990 被钳到最老边 maxOffset
+        let m3 = m3Series(800)
+        let lower = closeAggSeries(period: .m15, from: m3, groupSize: 4)
+        let curIdx = RenderStateBuilder.currentCandleIndex(candles: lower, tick: 399, m3: m3)
+        let ob = RenderStateBuilder.offsetBounds(
+            mainFrameWidth: 800, rawVisible: Self.rawVisible, candleCount: lower.count, currentIdx: curIdx
+        )
+        #expect(ob.maxOffset > 0)
+        let off = PanLinkage.followerOffset(
+            targetCoverageEnd: m3[3].datetime, candles: lower, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 399
+        )
+        #expect(off == ob.maxOffset)
     }
 
-    // MARK: - FP 非整除 step（roundTripEdge 复用）
+    // MARK: - FP 非整除 step
 
     @Test("FP：非整除 step（1000/21）round-trip 不漂")
-    func fpNonDivisible() {
-        let c = contiguous(120)
+    func fpNonDivisible() throws {
+        let c = m3Series(120)
         let w = CGRect(x: 0, y: 0, width: 1000, height: 600)
-        let t = PanLinkage.rightEdgeTick(offset: 200, candles: c, rawVisible: 21, bounds: w, tick: 100)
-        let back = PanLinkage.followerOffset(targetTick: t, candles: c, rawVisible: 21, bounds: w, tick: 100)
-        #expect(abs(back - 200) < 1000.0 / 21.0 + 1e-6)     // 容差 1 个非整除 step
+        let cov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: 200, candles: c, m3: c, rawVisible: 21, bounds: w, tick: 100
+        ))
+        let back = PanLinkage.followerOffset(
+            targetCoverageEnd: cov, candles: c, m3: c, rawVisible: 21, bounds: w, tick: 100
+        )
+        #expect(abs(back - 200) < 1000.0 / 21.0 + 1e-6)
     }
 
     // MARK: - 退化
 
-    @Test("空 candles → rightEdgeTick 0 / followerOffset 0（不 crash）")
+    @Test("空 candles → rightEdgeCoverageEnd nil / followerOffset 0（不 crash）")
     func emptyDegenerate() {
-        #expect(PanLinkage.rightEdgeTick(offset: 100, candles: [], rawVisible: 80, bounds: Self.bounds, tick: 10) == 0)
-        #expect(PanLinkage.followerOffset(targetTick: 100, candles: [], rawVisible: 80, bounds: Self.bounds, tick: 10) == 0)
+        #expect(PanLinkage.rightEdgeCoverageEnd(offset: 100, candles: [], m3: [], rawVisible: 80, bounds: Self.bounds, tick: 10) == nil)
+        #expect(PanLinkage.followerOffset(targetCoverageEnd: 100, candles: [], m3: [], rawVisible: 80, bounds: Self.bounds, tick: 10) == 0)
+    }
+
+    // MARK: - V9 新增覆盖语义边界
+
+    @Test("V9: 大量 0 桶轴前历史同周期 round-trip 精确还原、跨月日历覆盖不塌缩")
+    func preAxisZeroBucketRoundTripDoesNotCollapse() throws {
+        let m3 = m3Series(120, startDT: Self.ts(2026, 3, 2, 9, 33))
+        let cal = TrainingSetPeriodSemantics.shanghaiCalendar
+        let baseMonth = Date(timeIntervalSince1970: TimeInterval(Self.ts(2026, 3, 1)))
+        // 90 根轴前历史月线（2018-09..2026-02，endGlobalIndex 全为 0）+ 1 根在轴月线（2026-03）
+        var months: [KLineCandle] = (-90..<0).map { offset in
+            let dt = Int64(cal.date(byAdding: .month, value: offset, to: baseMonth)!.timeIntervalSince1970)
+            return KLineCandle(period: .monthly, datetime: dt, open: 10, high: 11, low: 9, close: 10,
+                               volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 0)
+        }
+        months.append(KLineCandle(period: .monthly, datetime: Self.ts(2026, 3, 1), open: 10, high: 11, low: 9, close: 10,
+                                  volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                                  macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 119))
+        // 向左拖 5 个整根进轴前历史（5 * 10 = 50pt），月线右缘落在某个 0 桶老历史月上
+        let offset: CGFloat = 50
+        let cov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: offset, candles: months, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 60
+        ))
+        // 必须精确区分各轴前月份的 periodEnd（不会因 endGlobalIndex==0 塌缩到同一天）
+        let back = PanLinkage.followerOffset(
+            targetCoverageEnd: cov, candles: months, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 60
+        )
+        #expect(abs(back - offset) < 1e-6)
+    }
+
+    @Test("V9: 15m → 60m >= 下界非对齐点与超边界夹取（未来 clamp 0、早于最老 clamp maxOffset）")
+    func m15ToM60LowerBoundAndOutOfBoundsClamp() throws {
+        let m3 = m3Series(1600)
+        let m15 = closeAggSeries(period: .m15, from: m3, groupSize: 2)
+        let m60 = closeAggSeries(period: .m60, from: m3, groupSize: 8)
+        let tick = 1599
+        // m15 拖 5 根（50pt）→ 右缘落在一根 60m 中途，followerOffset 用 >= 找到包含它的 60m
+        let leaderCov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: 50, candles: m15, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ))
+        let fOff = PanLinkage.followerOffset(
+            targetCoverageEnd: leaderCov, candles: m60, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        )
+        let fCov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: fOff, candles: m60, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ))
+        #expect(fOff > 0)
+        #expect(fCov >= leaderCov)
+        #expect(fCov - leaderCov < 8 * 180)
+        // 超未来 clamp 0
+        #expect(PanLinkage.followerOffset(
+            targetCoverageEnd: m3[tick].datetime + 86_400, candles: m15, m3: m3,
+            rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ) == 0)
+        // 早于最老 clamp maxOffset
+        let ob = RenderStateBuilder.offsetBounds(
+            mainFrameWidth: 800, rawVisible: Self.rawVisible, candleCount: m15.count,
+            currentIdx: RenderStateBuilder.currentCandleIndex(candles: m15, tick: tick, m3: m3)
+        )
+        #expect(PanLinkage.followerOffset(
+            targetCoverageEnd: 0, candles: m15, m3: m3,
+            rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+        ) == ob.maxOffset)
+    }
+
+    @Test("V9: 周洞处停留洞前周线 w0、leader 尚未开盘时返回 nil（不退化 epoch 0）")
+    func weeklyHoleAlignsW0AndUnstartedLeaderReturnsNil() throws {
+        let m3 = [
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 2, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 9, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 16, 9, 33), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 2, endGlobalIndex: 2),
+        ]
+        let weeklyWithHole = [
+            KLineCandle(period: .weekly, datetime: Self.ts(2026, 3, 2), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 0),
+            KLineCandle(period: .weekly, datetime: Self.ts(2026, 3, 16), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 2),
+        ]
+        // tick=1 落入 3/9 周洞 → rightEdgeCoverageEnd 停在 w0(3/2) 的 coverageEnd（= m3[0].datetime）
+        let holeCov = try #require(PanLinkage.rightEdgeCoverageEnd(
+            offset: 0, candles: weeklyWithHole, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 1
+        ))
+        #expect(holeCov == m3[0].datetime)
+
+        // leader 只含未来日线（tick=0 在 3/2，尚未覆盖）→ 必返 nil，绝不返 epoch 0
+        let futureDaily = [
+            KLineCandle(period: .daily, datetime: Self.ts(2026, 3, 16), open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 2),
+        ]
+        #expect(PanLinkage.rightEdgeCoverageEnd(
+            offset: 0, candles: futureDaily, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 0
+        ) == nil)
     }
 }

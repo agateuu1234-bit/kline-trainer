@@ -86,6 +86,10 @@ P2a 7 工具类型行布局与屏蔽罩：390pt/430pt 单行不换行不溢出�
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
 D145 / P1c-6 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 5 个已实现工具，无未实现工具）
+V8-1: tick==0 monthly [0,0,17,23] draws globalTick 0 marker on 2026-03 not 2026-01 via KLineView.draw
+V8-2: Review mode hides globalTick 5 marker at tick 3 and draws it at tick 5 via KLineView.draw
+V8-3: Weekly hole visible w1 keeps valid buy red dot when gap sell marker is ordered last
+V8-4: Weekly hole visible w1 with only gap sell marker (resolvedMarkers == []) draws no dot while nil fallback draws green dot
 T12④ 触摸被取消之后候选**仍在**（⛔「取消」不等于「手指抬起」）
 T12⑤ 陈旧候选不泄漏：节点上按下后抬手不拖，再到远处按下 ⇒ 候选被**覆盖**
 G7 行为面：两点触摸 ⇒ 不产生候选（⛔ 只做源码守卫不够，判据写成 >= 1 源码上照样出现）

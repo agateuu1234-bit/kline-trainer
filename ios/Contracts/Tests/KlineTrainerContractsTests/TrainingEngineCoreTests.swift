@@ -179,9 +179,9 @@ import CoreGraphics
         // .m3 at tick 0 close = 10；另塞一根合法 .m60 聚合（endGlobalIndex 2, close 99 = 段末未来价）。
         // 现价/总资金必须取 .m3 的 10，而非聚合 99（codex R4-F2）。
         let m3 = Self.candles([10, 11, 12])[.m3]!     // endGlobalIndex 0,1,2
-        let m60 = [KLineCandle(period: .m60, datetime: 0, open: 99, high: 99, low: 99, close: 99,
+        let m60 = [KLineCandle(period: .m60, datetime: 2 * 180, open: 99, high: 99, low: 99, close: 99,
                                volume: 1, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
-                               macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 2)]
+                               macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 2)]
         let pos = PositionManager(shares: 100, averageCost: 5, totalInvested: 500)
         let e = TrainingEngine(flow: NormalFlow(fees: Self.fees, maxTick: 2),
                                allCandles: [.m3: m3, .m60: m60],

@@ -11,7 +11,7 @@ import Foundation
 
 /// 客户端可读的训练组 sqlite schema 版本（M0.1 共享常量，spec §11.3 L2202）。
 /// 本 PR 是该常量的唯一定义点；P3a / 其它模块 import 复用，勿重复定义。
-public let TRAINING_SET_SCHEMA_VERSION = 1
+public let TRAINING_SET_SCHEMA_VERSION = 2
 
 /// 下载验收的同步结果（spec §P2 L1764-1767）。
 /// 注：`.rejected` 同时覆盖「服务端明确拒收(409/404)」与「网络不确定」两种结局——

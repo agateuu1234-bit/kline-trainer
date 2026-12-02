@@ -129,9 +129,9 @@ struct GoldenWavePersistenceRoundtripTests {
         }
     }
 
-    @Test("零迁移合约与数据库版本：CONTRACT_VERSION == 1.15 且 PRAGMA user_version == 8")
+    @Test("零迁移合约与数据库版本：CONTRACT_VERSION == 1.16 且 PRAGMA user_version == 8")
     func zeroMigrationContractAndSchemaVersion() throws {
-        #expect(CONTRACT_VERSION == "1.15")
+        #expect(CONTRACT_VERSION == "1.16")
         let url = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let queue = try DatabaseQueue(path: url.path)

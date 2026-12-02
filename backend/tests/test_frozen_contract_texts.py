@@ -1,14 +1,19 @@
 # backend/tests/test_frozen_contract_texts.py
-"""冻结契约文本的两条机械守卫（spec §3.3 3c）。
+"""冻结契约与 App 侧三方收敛机械守卫（切片二收敛态）。
 
-⭐ 本片处理的是一个**有意的过渡态**：生产者（后端）已升到第 2 代，而 App 读取端**仍钉在 1**
-   —— 这不是没同步，是切片次序决定的。守卫②把它写成**可断言的事实**，而不是留成矛盾。
-⛔ 本文件只**读** `ios/` 下两处常量，不改 App 一行。
+守卫内容：
+1. 全仓（含 `ios/**/*.swift`、`backend/`、`docs/governance/`、`docs/runbooks/`、
+   `scripts/`、`tests/`、`.github/`、`kline_trainer_modules_v1.4.md`、
+   `kline_trainer_plan_v1.5.md`）禁止出现未分流的「全周期严格递增」旧表述（中英双语 + Swift/SQL 标识符）。
+2. 三方版本收敛：后端生产侧（DDL + `generate_training_sets.py`）、App 侧（`DownloadAcceptanceRunner` +
+   `TrainingSessionCoordinator`）、冻结治理文档（`m01` + `modules`）全部收敛为 `2`，且过渡态标注已全部清除；
+   顶层 `CONTRACT_VERSION` 三方一致为 `"1.16"`。
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -16,186 +21,326 @@ MODULES = REPO_ROOT / "kline_trainer_modules_v1.4.md"
 PLAN15 = REPO_ROOT / "kline_trainer_plan_v1.5.md"
 M01 = REPO_ROOT / "docs" / "governance" / "m01-schema-versioning-contract.md"
 TRAINING_SET_DDL = REPO_ROOT / "backend" / "sql" / "training_set_schema_v1.sql"
+GENERATE_TRAINING_SETS = REPO_ROOT / "backend" / "generate_training_sets.py"
+RUNNER_SWIFT = (
+    REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts"
+    / "DownloadAcceptance/DownloadAcceptanceRunner.swift"
+)
+COORDINATOR_SWIFT = (
+    REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts"
+    / "TrainingEngine/TrainingSessionCoordinator.swift"
+)
+MODELS_SWIFT = REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift"
+QMT_PILOT_DB = REPO_ROOT / "backend/qmt_pilot_db.py"
 
-# ── 守卫①作用域：**后端与治理文档**
-# ⛔ 不得扩成全仓：
-#   · `docs/superpowers/**` 下实测 **20 个文件**逐字引用旧表述（历史记述；含本片的 spec、P1 计划，
-#     以及本片自己的计划文档 —— 所以这个数只会随记述增加而变大，⛔ 不是判据）
-#   · `ios/**` 下的命中**分两类**（⚠️ 早先写「主题全不相干」是错的 —— 那次 grep 加了 `head` 被截断）：
-#     ⛔ **同一条规则、且是生产代码**：`DefaultTrainingSetReader.swift:80` 注释「校验 per-period
-#        endGlobalIndex 严格递增」、`:90-92` **就是执行它的那段代码**
-#        （`if let prev = lastEnd[period], r.endGlobalIndex <= prev { throw .dbCorrupted }`）
-#        —— 它会**拒掉每一个第 2 代产物**（`monthly [0,0,17,23]` 的 `0 <= 0` 当场抛错）；
-#        `:146` 还逐字引用了 R03 原句作为依据。⇒ **切片二要改的正是这里**。
-#     ⚪ 其余（画线图标线宽、datetime 次序等）与本片不相干。
-#   扩成全仓 ⇒ 守卫恒红，要它变绿只能删历史记述或改 App 源文件。
-# 切片二把作用域扩到 `ios/`（spec §8）。
+EXPECTED_CONTRACT_VERSION = "1.16"
+_TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
+
 _SCOPE_FILES = [MODULES, PLAN15]
-# ⭐ 作用域必须覆盖**所有会照这条规则写检查的地方**（最终评审 Important 2）：本片的立论就是
-#    「日后任何照旧规则写的检查，会把每个第 2 代产物判死」，而检查恰恰住在 `scripts/acceptance/`、
-#    `docs/runbooks/`（可执行 SQL 烟测）与 `.github/workflows/` 里。
-#    ⚠️ **精确引用**（复评 Minor）：spec §3.3 自己枚举的「可执行路径」三类是
-#    `backend/**` / `docs/runbooks/**` / `.github/workflows/**`，**不含** `scripts/`。
-#    本守卫另外纳入 `scripts/` 与 `tests/` 是**基于自身理由**：spec 的 3d 项本身讲的就是
-#    `scripts/acceptance/` 里一条陈旧的期望值。实测纳入后**今天零违例** ⇒ 纯粹的加固。
-_SCOPE_DIRS = [REPO_ROOT / "docs" / "governance", REPO_ROOT / "backend",
-               REPO_ROOT / "docs" / "runbooks", REPO_ROOT / "scripts",
-               REPO_ROOT / "tests", REPO_ROOT / ".github"]
+_SCOPE_DIRS = [
+    REPO_ROOT / "docs" / "governance",
+    REPO_ROOT / "backend",
+    REPO_ROOT / "docs" / "runbooks",
+    REPO_ROOT / "scripts",
+    REPO_ROOT / "tests",
+    REPO_ROOT / ".github",
+    REPO_ROOT / "ios",
+]
+_SCOPE_SUFFIXES = {".md", ".py", ".sql", ".sh", ".yml", ".yaml", ".swift"}
+_SKIP_DIR_PARTS = {"__pycache__", ".build", "DerivedData", ".swiftpm"}
 
-_OLD_WORDING = "严格递增"
+_STRICT_RE = re.compile(r"严格递增|strictly\s+increasing", re.IGNORECASE)
+_GLOBAL_TOKEN_RE = re.compile(r"(?:global_index|end_global_index|globalIndex|endGlobalIndex)")
+_M3_SCOPE_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:3m|m3)(?![A-Za-z0-9_])")
+_NON_M3_PERIOD_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:\.?(?:15m|60m|m15|m60|daily|weekly|monthly)|15分钟|60分钟|日线|周线|月线)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_ALL_PERIOD_RE = re.compile(
+    r"全周期|所有周期|各周期|每个周期|其它周期|其他周期|\ball\s+periods?\b|\bevery\s+period\b|\beach\s+period\b|\bper[- ]period\b|\bother\s+periods?\b",
+    re.IGNORECASE,
+)
+_INCLUSIVE_M3_RE = re.compile(r"including\s+\.?(?:3m|m3)|含\s*\.?(?:3m|m3)", re.IGNORECASE)
+_COMMENT_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\*|/\*)")
+_COMMENT_STRIP_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s?")
+_BULLET_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*)\s*[-*]\s")
+_EMPTY_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s*$")
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[。！？])"
+    r"|(?<=[!?])(?=\s|$)"
+    r"|(?<=\.)(?<![A-Za-z]\.[A-Za-z]\.)(?<!\betc\.)(?<!\bvs\.)(?=\s+[A-Z0-9`\u4e00-\u9fff]|\s*$)"
+)
 
-# ⛔ 守卫**不扫自己**：本文件的 docstring 必须能**逐字引用**它所禁止的那句旧表述
-# （不然它就没法说明自己在禁什么），于是天然满足「同行既有『严格递增』又有 global_index」。
-# 用**解析后的自身路径**排除，⛔ 不按文件名字符串（改名后会静默重新自指、红得莫名其妙），
-# ⛔ 也不整目录排除 `backend/tests/`（那等于把一整个目录永久移出作用域）。
 _SELF = Path(__file__).resolve()
 
 
-def _scope_lines():
-    """作用域内所有 (相对路径, 行号, 行文本)。"""
+def _iter_scope_files() -> list[Path]:
     files = list(_SCOPE_FILES)
     for d in _SCOPE_DIRS:
-        files += [p for p in d.rglob("*")
-                  if p.is_file() and p.suffix in (".md", ".py", ".sql", ".sh", ".yml", ".yaml")
-                  and "__pycache__" not in p.parts]
-    for p in files:
-        if p.resolve() == _SELF:
+        if not d.exists():
             continue
+        for p in d.rglob("*"):
+            if any(part in _SKIP_DIR_PARTS for part in p.parts):
+                continue
+            if p.is_file() and p.suffix in _SCOPE_SUFFIXES and p.resolve() != _SELF:
+                files.append(p)
+    return sorted(set(files))
+
+
+def _is_offending_statement(stmt: str) -> bool:
+    """按单条语句判定是否违背分流约束（禁止同一注释块尾部合法语句掩盖前句）。"""
+    if not _STRICT_RE.search(stmt) or not _GLOBAL_TOKEN_RE.search(stmt):
+        return False
+    # 合法新表述：明确点名「其它周期 + 允许重复/并列」
+    if "其它周期" in stmt and ("允许重复" in stmt or "允许并列" in stmt):
+        return False
+    # 合法 .m3 / 3m 专属约束（前提是不含非 .m3 周期名、全周期量词或“含 .m3”并列表述）
+    if (
+        _M3_SCOPE_RE.search(stmt)
+        and not _NON_M3_PERIOD_RE.search(stmt)
+        and not _ALL_PERIOD_RE.search(stmt)
+        and not _INCLUSIVE_M3_RE.search(stmt)
+    ):
+        return False
+    return True
+
+
+def _find_old_wording_offenders_in_lines(rel: str, lines: list[str]) -> list[str]:
+    """检测中英双语「全周期严格递增」旧表述（合并连续注释块后再按句判定）。"""
+    items: list[tuple[int, str]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if _COMMENT_PREFIX_RE.match(line) and not _EMPTY_COMMENT_RE.match(line):
+            start = i
+            parts = [_COMMENT_STRIP_RE.sub("", line).strip()]
+            i += 1
+            while (
+                i < n
+                and _COMMENT_PREFIX_RE.match(lines[i])
+                and not _EMPTY_COMMENT_RE.match(lines[i])
+                and not _BULLET_COMMENT_RE.match(lines[i])
+            ):
+                parts.append(_COMMENT_STRIP_RE.sub("", lines[i]).strip())
+                i += 1
+            items.append((start, re.sub(r"\s+", " ", " ".join(parts)).strip()))
+        else:
+            items.append((i, line))
+            i += 1
+
+    offenders: list[str] = []
+    for line_idx, text in items:
+        for stmt in _SENTENCE_SPLIT_RE.split(text):
+            stmt = stmt.strip()
+            if stmt and _is_offending_statement(stmt):
+                offenders.append(f"{rel}:{line_idx + 1}: {stmt[:120]}")
+                break
+    return offenders
+
+
+def _scan_scope_old_wording(paths: Iterable[Path]) -> list[str]:
+    offenders: list[str] = []
+    for p in paths:
         try:
             text = p.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        for i, line in enumerate(text.splitlines(), start=1):
-            yield p.relative_to(REPO_ROOT).as_posix(), i, line
+        rel = p.relative_to(REPO_ROOT).as_posix()
+        offenders.extend(_find_old_wording_offenders_in_lines(rel, text.splitlines()))
+    return offenders
 
 
 def test_old_all_periods_strictly_increasing_wording_is_gone():
-    """守卫①：作用域内不得再出现「全周期严格递增」这条旧表述（spec §3.3 3c①）。
-
-    ⛔ **判据不是裸的「严格递增」**：作用域内有一条**合法且无关**的命中
-       —— `kline_trainer_modules_v1.4.md:723` 讲的是 `ticket_index`，与本片无关。
-       裸词判据会把它误报成违例，而最省事的「修法」是去改那条无关的行。
-    ⇒ 判据 = 同一行里**既有**「严格递增」**又有** `global_index`，**且不是**改写后的新表述
-      （新表述保留了「`3m` … 严格递增」这半句，属预期命中）。
-    """
-    offenders = []
-    for rel, lineno, line in _scope_lines():
-        if _OLD_WORDING not in line or "global_index" not in line:
-            continue
-        # 改写后的新表述必然同时点名「其它周期」与「允许重复」；旧表述两者皆无。
-        if "其它周期" in line and "允许重复" in line:
-            continue
-        offenders.append(f"{rel}:{lineno}: {line.strip()[:120]}")
+    """守卫①：全仓（含 ios/）不得再出现中英双语「全周期严格递增」旧表述。"""
+    offenders = _scan_scope_old_wording(_iter_scope_files())
     assert not offenders, (
-        "作用域内仍有「全周期严格递增」旧表述（与 spec §2.2 直接矛盾，"
-        "照它写的守卫会把每个第 2 代产物判死）：\n" + "\n".join(offenders))
+        "作用域内仍有「全周期严格递增」旧表述（中/英或 Swift 注释）：\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_old_wording_guard_self_test():
+    """守卫① 自检：正反两向样本钉死中英双语、跨注释行及合法白名单。"""
+    bad_samples = [
+        ("zh.md", ["全周期 end_global_index 严格递增"]),
+        ("zh_mixed.md", ["3m 与日线 end_global_index 严格递增"]),
+        ("zh_inclusive.md", ["含 3m 的 end_global_index 严格递增"]),
+        ("en.swift", ["// per-period strictly increasing endGlobalIndex"]),
+        ("mixed_periods.swift", ["// endGlobalIndex is strictly increasing for .m3 and .daily"]),
+        ("all_periods_m3.swift", ["// all periods (e.g. .m3) have strictly increasing endGlobalIndex"]),
+        ("inclusive_m3.swift", ["// endGlobalIndex is strictly increasing, including .m3"]),
+        ("multiline.swift", ["// Verify per-period strictly increasing", "// endGlobalIndex values on load."]),
+        ("wrapped_bullet_head.swift", ["/// - All periods (e.g. .m3) have strictly increasing", "///   endGlobalIndex values."]),
+        ("wrapped_bullet_tail.swift", ["/// - All periods (e.g. .m3) require", "///   endGlobalIndex to be strictly increasing."]),
+        ("wrapped3_bullet_head.swift", ["/// - All periods require strictly increasing", "///   values for the coverage index", "///   (`endGlobalIndex`)."]),
+        ("wrapped3_bullet_tail.swift", ["/// - All periods require (`endGlobalIndex`)", "///   values for the coverage index", "///   to be strictly increasing."]),
+        ("masking_block.swift", [
+            "/// All periods require strictly increasing endGlobalIndex.",
+            "/// The reader checks this on load.",
+            "/// 3m end_global_index 严格递增；其它周期允许重复。",
+        ]),
+        ("split_strictly_increasing.swift", [
+            "/// - All periods require strictly",
+            "///   increasing endGlobalIndex values.",
+        ]),
+        ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
+        ("eg_backtick_m3.swift", ["/// All periods (e.g. `.m3`) require strictly increasing endGlobalIndex."]),
+        ("ascii_bang_masking.swift", ["/// All periods require strictly increasing endGlobalIndex! 3m end_global_index 严格递增；其它周期允许重复。"]),
+        ("ascii_question_masking.swift", ["/// All periods require strictly increasing endGlobalIndex? 3m end_global_index 严格递增；其它周期允许重复。"]),
+        ("backtick_m3_sentence_masking.swift", ["/// endGlobalIndex is strictly increasing. `.m3` endGlobalIndex is strictly increasing."]),
+    ]
+    for rel, lines in bad_samples:
+        hits = _find_old_wording_offenders_in_lines(rel, lines)
+        assert hits, f"守卫①自检漏报旧表述: {rel} -> {lines}"
+
+    good_samples = [
+        ("m3_only.swift", ["// 仅 .m3 轴要求 globalIndex/endGlobalIndex 严格递增"]),
+        ("datetime.swift", ["// 全部周期要求 datetime 严格递增"]),
+        ("ticket.md", ["`ticket_index` 列严格递增"]),
+        ("linewidth.swift", ["// 粗细 1…5 的墨量严格递增"]),
+        ("rewritten.md", ["3m global_index 严格递增；其它周期允许重复"]),
+    ]
+    for rel, lines in good_samples:
+        hits = _find_old_wording_offenders_in_lines(rel, lines)
+        assert not hits, f"守卫①自检误报合法文本: {rel} -> {hits}"
 
 
 def test_rewritten_clauses_are_present_in_both_root_authorities():
-    """守卫①的**正向对照**：两份根级权威都必须**真的**有改写后的表述。
-
-    ⚠️ 只有上面那条否定式守卫的话，把两行**整行删掉**同样能让它变绿 —— 那不是订正，是删证据。
-    """
+    """守卫①正向对照：modules 与 plan 1.5 都保留唯一 1 条改写后的 R03/Index 表述。"""
     for path in (MODULES, PLAN15):
         text = path.read_text(encoding="utf-8")
-        hits = [l for l in text.splitlines()
-                if "global_index" in l and "其它周期" in l and "允许重复" in l]
+        hits = [
+            l for l in text.splitlines()
+            if "global_index" in l and "其它周期" in l and "允许重复" in l
+        ]
         assert len(hits) == 1, (
-            f"{path.name} 应恰好有 1 行改写后的 Index 预计算表述，实测 {len(hits)} 行 —— "
-            f"0 行 = 被整行删掉（删证据不是订正）；>1 行 = 又抄了一份（两份实现漂移的老毛病）")
+            f"{path.name} 应恰好有 1 行改写后的 Index 预计算表述，实测 {len(hits)} 行"
+        )
 
 
-# ── 守卫②：分阶段版本守卫（spec §3.3 3c②，切片一断言）
+def _check_frozen_docs_converged(modules_text: str, m01_text: str, ddl_version: str) -> None:
+    lines = modules_text.splitlines()
+    value_shapes = (r"\|\s*`2`\s*\|", r"TRAINING_SET_SCHEMA_VERSION\s*=\s*2\b")
+    targets = [
+        l for l in lines
+        if ("PRAGMA user_version" in l or "TRAINING_SET_SCHEMA_VERSION" in l)
+        and any(re.search(s, l) for s in value_shapes)
+    ]
+    assert len(targets) == 3, f"modules 应恰好 3 处版本引用为 2，实测 {len(targets)}"
+    assert _TRANSITION_NOTE not in modules_text, "modules 仍残留切片一过渡态标注"
+    assert "App 侧仍为 1" not in modules_text, "modules 仍残留旧「App 侧仍为 1」陈述"
 
-# ⛔ 按**整句**判，不按「App 侧仍为 1」这 6 个字的子串（最终评审 Important 5 实证：
-#    「旧说法『App 侧仍为 1』已作废，App 侧现已为 2」这种**反义句**同样含该子串、会被放行）。
-#    实测三处标注**逐字同一句**，所以整句匹配可行。
-_TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
-
-
-def test_frozen_contract_version_refs_are_2_with_transition_note():
-    """守卫②前半：冻结契约三处版本引用为 `2`，且**各自带过渡态标注**。
-
-    ⚠️ 它变红有两种含义（同下面那条 App 钉桩守卫）：要么有人把值或标注改回去了，
-       要么**切片二已落地**而本守卫没跟着收敛 —— 那时 spec §8 要求改成「三方同时为 2」、
-       并把过渡态标注一并撤掉。
-    ⛔ **只断言值 = 2 是不够的**（spec 3b2 / 变异 B16）：那样冻结契约会声称「前后端共享 = 2」，
-       而本守卫后半同时把「App 侧 = 1」认证为正确 —— 两条权威互相打脸，正是本片要消灭的形状。
-    """
-    lines = MODULES.read_text(encoding="utf-8").splitlines()
-    # ⛔ 必须**按形状锚定**：原式 `[=|]\s*`?2`?` 会被 `| 2026-10 起…` 这类**日期单元格**满足
-    # （最终评审 Minor 实证：把值改成 `3`、同行带个 2026 开头的日期，整条守卫照样绿）。
-    _VALUE_SHAPES = (r"\|\s*`2`\s*\|",                      # 矩阵值单元格
-                     r"TRAINING_SET_SCHEMA_VERSION\s*=\s*2\b")  # 常量写法
-    targets = [l for l in lines
-               if ("PRAGMA user_version" in l or "TRAINING_SET_SCHEMA_VERSION" in l)
-               and any(re.search(s, l) for s in _VALUE_SHAPES)]
-    assert len(targets) == 3, (
-        f"冻结契约里带版本数值的引用应恰好 3 处且都为 2，实测 {len(targets)} 处：\n"
-        + "\n".join(t.strip()[:110] for t in targets))
-    missing = [t.strip()[:110] for t in targets if _TRANSITION_NOTE not in t]
-    assert not missing, (
-        "这几处改了值但**没带过渡态标注** —— 冻结契约会声称『前后端共享 = 2』，"
-        "而 App 侧实际仍是 1：\n" + "\n".join(missing))
-
-
-def test_app_reader_is_still_pinned_to_generation_one():
-    """守卫②后半：App 读取端**仍显式钉在 1**（切片一的过渡态，切片二才改）。
-
-    ⚠️ 两处**形状不同**，必须分别断言（spec 给的行号 `:1307` 已过期，实测在 `:1360`）：
-      · `DownloadAcceptanceRunner.swift` —— 常量定义 `public let TRAINING_SET_SCHEMA_VERSION = 1`
-      · `TrainingSessionCoordinator.swift` —— **写死的字面量** `expectedSchemaVersion: 1`
-    ⛔ 本条**只读不改** `ios/`。它变红有两种含义：要么有人越界提前改了 App（违反切片次序），
-       要么切片二已落地而这条守卫没跟着收敛（spec §8 要求那时改成「三方同时为 2」）。
-    """
-    runner = (REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts"
-              / "DownloadAcceptance/DownloadAcceptanceRunner.swift").read_text(encoding="utf-8")
-    # ⛔ 用 `\b` 收尾：裸子串 `= 1` 会被 `= 12` 满足（最终评审 Minor）
-    assert re.search(r"public let TRAINING_SET_SCHEMA_VERSION = 1\b", runner), (
-        "DownloadAcceptanceRunner 的 TRAINING_SET_SCHEMA_VERSION 不再是 1 —— "
-        "切片一期间 App 读取端必须仍钉在第 1 代")
-
-    coordinator = (REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts"
-                   / "TrainingEngine/TrainingSessionCoordinator.swift").read_text(encoding="utf-8")
-    assert "expectedSchemaVersion: 1)" in coordinator, (
-        "TrainingSessionCoordinator 里写死的 expectedSchemaVersion 不再是 1 —— 同上")
-
-
-def test_backend_production_side_is_already_generation_two():
-    """守卫②中段：后端生产侧两处均为 `2`（P1 已落地，本条防退化）。"""
-    ddl = (REPO_ROOT / "backend/sql/training_set_schema_v1.sql").read_text(encoding="utf-8")
-    assert "PRAGMA user_version = 2;" in ddl
-    gen = (REPO_ROOT / "backend/generate_training_sets.py").read_text(encoding="utf-8")
-    assert re.search(r"^SCHEMA_VERSION = 2\b", gen, re.M)
-    assert "PRAGMA user_version = 2;" in gen
-
-
-def test_m01_matrix_training_set_row_matches_backend_ddl():
-    """m01 治理矩阵的训练组行 == 后端 DDL 里**真正写着**的那个值，且带过渡态标注。
-
-    ⚠️ 这条不是「让文档好看」：doc=1 / code=2 的漂移**真的发生过** —— #183（P1）把
-       `training_set_schema_v1.sql` 的 `PRAGMA user_version` 改成 2，而 m01 那行没人动，
-       且当时**没有任何测试在读它** ⇒ 漂移安安静静地存在了两周。
-    ⛔ **判据不是「等于字面量 2」**：那样在下一次 bump 时会跟 DDL 一起说谎（两边都改错也全绿）。
-       判据是「等于**从 DDL 解析出来的值**」——它把两个独立来源钉在一起，任一边单独动都会红。
-    ⛔ 也不能只比值：只断言值 = 2 会让 m01 声称「训练组第 2 代」，而 P3a 的守卫**同时**认证
-       「App 读取端 = 1」；谁拿 m01 去写读取端就会直接写 2、越过切片次序（与 spec 3b2 同一形状）。
-    """
-    ddl = TRAINING_SET_DDL.read_text(encoding="utf-8")
-    m = re.search(r"^PRAGMA user_version = (\d+);", ddl, re.M)
-    assert m, "training_set_schema_v1.sql 里找不到 `PRAGMA user_version = N;` 语句"
-    ddl_version = m.group(1)
-
-    rows = [l for l in M01.read_text(encoding="utf-8").splitlines()
-            if l.startswith("|") and "训练组 SQLite `PRAGMA user_version`" in l]
-    assert len(rows) == 1, (
-        f"m01 矩阵里训练组行应恰好 1 行，实测 {len(rows)} 行 —— "
-        f"0 行 = 被整行删掉（删证据不是订正）；>1 行 = 又抄了一份")
-
+    rows = [
+        l for l in m01_text.splitlines()
+        if l.startswith("|") and "训练组 SQLite `PRAGMA user_version`" in l
+    ]
+    assert len(rows) == 1, f"m01 训练组行应恰好 1 行，实测 {len(rows)}"
     cells = [c.strip() for c in rows[0].strip("|").split("|")]
-    assert cells[1] == f"`{ddl_version}`", (
-        f"m01 矩阵训练组行写 {cells[1]}，而后端 DDL 实际是 `{ddl_version}` —— 文档与代码漂移")
+    assert cells[1] == f"`{ddl_version}`", f"m01 矩阵写 {cells[1]} != DDL `{ddl_version}`"
+    assert _TRANSITION_NOTE not in m01_text, "m01 仍残留切片一过渡态标注"
+    assert "App 侧仍为 1" not in rows[0], "m01 矩阵行仍残留「App 侧仍为 1」"
 
-    assert _TRANSITION_NOTE in rows[0], (
-        "m01 训练组行改了值但**没带过渡态标注** —— 治理矩阵会声称「训练组已第 2 代」而不说"
-        "App 读取端仍是 1，谁照它去写读取端就会越过切片次序")
+
+def _check_backend_generation_two(ddl_text: str, gen_text: str) -> str:
+    m = re.search(r"^PRAGMA user_version = (\d+);", ddl_text, re.M)
+    assert m and m.group(1) == "2", "DDL 缺少可执行 PRAGMA user_version = 2;"
+    assert re.search(r"^SCHEMA_VERSION = 2\b", gen_text, re.M), "generate_training_sets.py 缺少 SCHEMA_VERSION = 2"
+    assert re.search(r"^PRAGMA user_version = 2;", gen_text, re.M), "generate_training_sets.py 缺少可执行 PRAGMA user_version = 2;"
+    assert not re.search(r"^PRAGMA user_version = 1;", gen_text, re.M), "generate_training_sets.py 仍含可执行 PRAGMA user_version = 1;"
+    return m.group(1)
+
+
+def _check_app_generation_two(runner_text: str, coordinator_text: str) -> None:
+    assert re.search(r"^public let TRAINING_SET_SCHEMA_VERSION = 2\b", runner_text, re.M), (
+        "DownloadAcceptanceRunner 的 TRAINING_SET_SCHEMA_VERSION 必须为 2"
+    )
+    assert "expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION" in coordinator_text, (
+        "TrainingSessionCoordinator 必须引用 TRAINING_SET_SCHEMA_VERSION"
+    )
+    assert "expectedSchemaVersion: 1" not in coordinator_text, (
+        "TrainingSessionCoordinator 仍残留写死的 expectedSchemaVersion: 1"
+    )
+
+
+def test_tri_party_schema_version_converged_to_two():
+    """守卫②：后端生产 / App 读取 / 冻结治理文档三方同时收敛至第 2 代且过渡态标注清零。"""
+    ddl_ver = _check_backend_generation_two(
+        TRAINING_SET_DDL.read_text(encoding="utf-8"),
+        GENERATE_TRAINING_SETS.read_text(encoding="utf-8"),
+    )
+    _check_frozen_docs_converged(
+        MODULES.read_text(encoding="utf-8"),
+        M01.read_text(encoding="utf-8"),
+        ddl_ver,
+    )
+    _check_app_generation_two(
+        RUNNER_SWIFT.read_text(encoding="utf-8"),
+        COORDINATOR_SWIFT.read_text(encoding="utf-8"),
+    )
+
+
+def test_tri_party_guard_self_test():
+    """守卫② 自检：对照通过基线、再单点变异（可执行 PRAGMA / modules 过渡态 / m01 过渡态）必须准确拦截。"""
+    import pytest
+
+    valid_ddl = "PRAGMA user_version = 2;\n"
+    valid_gen = "SCHEMA_VERSION = 2\nPRAGMA user_version = 2;\n"
+    valid_modules = (
+        "| `PRAGMA user_version` | `2` | x |\n"
+        "expectedSchemaVersion (TRAINING_SET_SCHEMA_VERSION = 2)\n"
+        "`TRAINING_SET_SCHEMA_VERSION = 2` synced\n"
+    )
+    valid_m01 = "| 训练组 SQLite `PRAGMA user_version` | `2` | ok |\n"
+
+    # 正向对照：基线必须完整通过（证明下方 FAIL 来自单点变异而非构造缺项）
+    assert _check_backend_generation_two(valid_ddl, valid_gen) == "2"
+    _check_frozen_docs_converged(valid_modules, valid_m01, "2")
+
+    # 变异 ①：generate_training_sets.py 残留可执行 PRAGMA user_version = 1;
+    with pytest.raises(AssertionError, match=r"PRAGMA user_version = 1;"):
+        _check_backend_generation_two(
+            valid_ddl,
+            valid_gen + "PRAGMA user_version = 1;\n",
+        )
+    # 变异 ②：modules 仍带 3 条 `2` 引用但注入过渡态标注
+    with pytest.raises(AssertionError, match=r"modules 仍残留切片一过渡态标注"):
+        _check_frozen_docs_converged(
+            valid_modules + _TRANSITION_NOTE + "\n",
+            valid_m01,
+            "2",
+        )
+    # 变异 ③：m01 仍写 `2` 但注入过渡态标注
+    with pytest.raises(AssertionError, match=r"m01 仍残留切片一过渡态标注"):
+        _check_frozen_docs_converged(
+            valid_modules,
+            valid_m01 + _TRANSITION_NOTE + "\n",
+            "2",
+        )
+
+
+def test_cross_language_contract_version_converged():
+    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.16。"""
+    models_text = MODELS_SWIFT.read_text(encoding="utf-8")
+    m_swift = re.search(r'^public let CONTRACT_VERSION = "([^"]+)"', models_text, re.M)
+    assert m_swift, "Models.swift 找不到 CONTRACT_VERSION"
+    swift_ver = m_swift.group(1)
+
+    pilot_text = QMT_PILOT_DB.read_text(encoding="utf-8")
+    m_py = re.search(r'^CONTRACT_VERSION = "([^"]+)"', pilot_text, re.M)
+    assert m_py, "qmt_pilot_db.py 找不到 CONTRACT_VERSION"
+    py_ver = m_py.group(1)
+
+    m01_text = M01.read_text(encoding="utf-8")
+    rows = [
+        l for l in m01_text.splitlines()
+        if l.startswith("|") and "`CONTRACT_VERSION`（顶层标识）" in l
+    ]
+    assert len(rows) == 1
+    cells = [c.strip() for c in rows[0].strip("|").split("|")]
+    m01_ver = cells[1].strip('`"')
+
+    assert swift_ver == py_ver == m01_ver == EXPECTED_CONTRACT_VERSION, (
+        f"CONTRACT_VERSION 三方不一致或未收敛至 {EXPECTED_CONTRACT_VERSION}: "
+        f"Swift={swift_ver}, Python={py_ver}, M01={m01_ver}"
+    )

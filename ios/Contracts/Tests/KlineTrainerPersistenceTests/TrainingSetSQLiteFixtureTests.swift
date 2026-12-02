@@ -20,7 +20,7 @@ final class TrainingSetSQLiteFixtureTests: XCTestCase {
         let queue = try DatabaseQueue(path: url.path, configuration: config)
         try queue.read { db in
             let userVersion = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? -1
-            XCTAssertEqual(userVersion, 1)
+            XCTAssertEqual(userVersion, 2)
             let metaCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM meta") ?? -1
             XCTAssertEqual(metaCount, 1)
             let klineCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM klines") ?? -1

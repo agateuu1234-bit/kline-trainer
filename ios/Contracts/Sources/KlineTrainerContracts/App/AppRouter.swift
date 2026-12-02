@@ -57,19 +57,38 @@ public final class AppRouter {
                     replaySlotRecordId: nil, reviewMarkers: [:])
     }
 
+    private func buildHomeSnapshot(throwingOnAuxiliaryReadError: Bool = false) throws -> ([TrainingRecord], HomeContent) {
+        let recs = try recordRepo.listRecords(limit: nil)
+        let stats = try recordRepo.statistics()
+        let hasPending = (try pendingRepo.loadPending()) != nil
+        let hasCached = !cache.listAvailable().isEmpty
+        let reviewMarkers: [Int64: ReviewMarker]
+        let replaySlotId: Int64?
+        if throwingOnAuxiliaryReadError {
+            reviewMarkers = try coordinator.loadReviewMarkersThrowing()
+            replaySlotId = try coordinator.replaySlotRecordIdThrowing()
+        } else {
+            reviewMarkers = coordinator.loadReviewMarkers()
+            replaySlotId = coordinator.replaySlotRecordId()
+        }
+        let content = HomeContent(statistics: stats,
+                                  configuredCapital: settings.settings.totalCapital,
+                                  records: recs, hasPending: hasPending, hasCachedSets: hasCached,
+                                  replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers)
+        return (recs, content)
+    }
+
+    private func refreshHomePreservingSnapshotOnError() {
+        guard let (recs, content) = try? buildHomeSnapshot(throwingOnAuxiliaryReadError: true) else { return }
+        self.records = recs
+        self.homeContent = content
+    }
+
     public func loadHome() async {
         do {
-            let recs = try recordRepo.listRecords(limit: nil)
-            let stats = try recordRepo.statistics()
-            let hasPending = (try pendingRepo.loadPending()) != nil
-            let hasCached = !cache.listAvailable().isEmpty
-            let reviewMarkers = coordinator.loadReviewMarkers()
-            let replaySlotId = coordinator.replaySlotRecordId()
+            let (recs, content) = try buildHomeSnapshot()
             self.records = recs
-            self.homeContent = HomeContent(statistics: stats,
-                                           configuredCapital: settings.settings.totalCapital,
-                                           records: recs, hasPending: hasPending, hasCachedSets: hasCached,
-                                           replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers)
+            self.homeContent = content
         } catch {
             self.records = []
             self.homeContent = AppRouter.emptyHome()
@@ -88,6 +107,8 @@ public final class AppRouter {
         do {
             if let engine = try await coordinator.resumePending() {
                 activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
+            } else {
+                await loadHome()
             }
         } catch { setError(error) }
     }
@@ -107,7 +128,10 @@ public final class AppRouter {
                 engine = try await coordinator.review(recordId: id)   // 从头
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
-        } catch { setError(error) }
+        } catch {
+            refreshHomePreservingSnapshotOnError()
+            setError(error)
+        }
     }
 
     public func replay(id: Int64) async {
@@ -122,7 +146,10 @@ public final class AppRouter {
                 engine = try await coordinator.replay(recordId: id)   // 从头
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
-        } catch { setError(error) }
+        } catch {
+            refreshHomePreservingSnapshotOnError()
+            setError(error)
+        }
     }
 
     /// A7: 透传谓词，避免在 AppRootView 中暴露 private coordinator。

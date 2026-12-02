@@ -16,8 +16,8 @@ final class HappyPathIntegrationTests: XCTestCase {
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
         opts.candles = [
             (.m3, [(1_000, 0, 0), (1_180, 1, 1), (1_360, 2, 2)]),
-            (.m15, [(1_000, nil, 2)]),
-            (.m60, [(1_000, nil, 2)]),
+            (.m15, [(1_360, nil, 2)]),
+            (.m60, [(1_360, nil, 2)]),
             (.daily, [(1_000, nil, 2)]),
             (.weekly, [(1_000, nil, 2)]),
             (.monthly, [(1_000, nil, 2)]),
@@ -33,7 +33,7 @@ final class HappyPathIntegrationTests: XCTestCase {
 
         // act
         let factory = DefaultTrainingSetDBFactory()
-        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         let meta = try reader.loadMeta()
         let candles = try reader.loadAllCandles()
         reader.close()

@@ -18,10 +18,16 @@ struct MarkerPlacement: Equatable, Sendable {
 
 enum MarkersLayout {
 
-    /// 精确二分谓词（spec L1308-1312 字面）：找首个 endGlobalIndex >= marker.globalTick 的 K 线。
-    /// 返回 partitioningIndex == endIndex 视为"无匹配"，统一为 nil（D9 跳过）。
+    /// 精确二分谓词：当提供 m3 且 tick 在界内时按覆盖边界与起点语义定位；
+    /// 否则回退首个 endGlobalIndex >= marker.globalTick（兼容无 m3 纯切片单测）。
     static func findCandleIndex(for marker: TradeMarker,
-                                in candles: ArraySlice<KLineCandle>) -> Int? {
+                                in candles: ArraySlice<KLineCandle>,
+                                m3: [KLineCandle]? = nil) -> Int? {
+        if let m3, m3.indices.contains(marker.globalTick) {
+            return TrainingSetPeriodSemantics.resolveCandidateAndCoverage(
+                in: candles, m3: m3, tick: marker.globalTick
+            )
+        }
         let idx = candles.partitioningIndex { $0.endGlobalIndex >= marker.globalTick }
         return idx < candles.endIndex ? idx : nil
     }
@@ -30,17 +36,36 @@ enum MarkersLayout {
     /// dot center 锚到 (indexToX(idx), priceToY(candle.close))，per D10 + plan v1.5 §4.3 L767。
     static func markerPlacements(mapper: CoordinateMapper,
                                  markers: [TradeMarker],
-                                 candles: ArraySlice<KLineCandle>) -> [MarkerPlacement] {
+                                 candles: ArraySlice<KLineCandle>,
+                                 m3: [KLineCandle]? = nil) -> [MarkerPlacement] {
         var out: [MarkerPlacement] = []
         out.reserveCapacity(markers.count)
         for marker in markers {
-            guard let idx = findCandleIndex(for: marker, in: candles) else { continue }
+            guard let idx = findCandleIndex(for: marker, in: candles, m3: m3) else { continue }
             let candle = candles[idx]
             let center = CGPoint(x: mapper.indexToX(idx),
                                  y: mapper.priceToY(candle.close))
             out.append(MarkerPlacement(center: center,
                                        direction: marker.direction,
                                        candleIndex: idx))
+        }
+        return out
+    }
+
+    /// 将预先解析好的 ResolvedMarker 列表投影到主图坐标（RenderStateBuilder.make 直通路径）。
+    static func resolvedPlacements(mapper: CoordinateMapper,
+                                   resolvedMarkers: [ResolvedMarker],
+                                   candles: ArraySlice<KLineCandle>) -> [MarkerPlacement] {
+        var out: [MarkerPlacement] = []
+        out.reserveCapacity(resolvedMarkers.count)
+        for rm in resolvedMarkers {
+            guard candles.indices.contains(rm.candleIndex) else { continue }
+            let candle = candles[rm.candleIndex]
+            let center = CGPoint(x: mapper.indexToX(rm.candleIndex),
+                                 y: mapper.priceToY(candle.close))
+            out.append(MarkerPlacement(center: center,
+                                       direction: rm.direction,
+                                       candleIndex: rm.candleIndex))
         }
         return out
     }

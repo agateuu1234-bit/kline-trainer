@@ -807,11 +807,16 @@ extension TrainingEngine {
         let lBounds = renderBounds(leader), fBounds = renderBounds(f)
         let lCandles = allCandles[period(of: leader)] ?? []
         let fCandles = allCandles[period(of: f)] ?? []
+        let m3 = allCandles[.m3] ?? []
         guard lBounds.width > 0, fBounds.width > 0, !lCandles.isEmpty, !fCandles.isEmpty else { return }
-        let leaderTick = PanLinkage.rightEdgeTick(offset: panelState(leader).offset, candles: lCandles,
-                            rawVisible: panelState(leader).visibleCount, bounds: lBounds, tick: tick.globalTickIndex)
-        let fTarget = PanLinkage.followerOffset(targetTick: leaderTick, candles: fCandles,
-                            rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex)
+        guard let targetCoverageEnd = PanLinkage.rightEdgeCoverageEnd(
+            offset: panelState(leader).offset, candles: lCandles, m3: m3,
+            rawVisible: panelState(leader).visibleCount, bounds: lBounds, tick: tick.globalTickIndex
+        ) else { return }
+        let fTarget = PanLinkage.followerOffset(
+            targetCoverageEnd: targetCoverageEnd, candles: fCandles, m3: m3,
+            rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex
+        )
         let fCur = panelState(f).offset
         if fTarget != fCur { applyOffsetDelta(fTarget - fCur, panel: f) }   // D6（drawing 态照常驱动，D10 1a-iv 改写）
     }
@@ -1017,11 +1022,13 @@ extension TrainingEngine {
             case .freeScrolling, .drawing:
                 assert(bounds.origin == .zero, "focus 数学假设 view-local bounds 原点 .zero（R1-L6）")
                 let candles = allCandles[ps.period] ?? []
-                guard !candles.isEmpty else { return }
+                let m3 = allCandles[.m3]
+                guard !candles.isEmpty,
+                      let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+                          candles: candles, tick: tick.globalTickIndex, m3: m3) else { return }
                 let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: candles,
-                                                         tick: tick.globalTickIndex, bounds: bounds)
-                let cIdx = RenderStateBuilder.currentCandleIndex(candles: candles,
-                                                                 tick: tick.globalTickIndex)
+                                                         tick: tick.globalTickIndex, bounds: bounds, m3: m3)
+                guard vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0 else { return }
                 let offset = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: cIdx,
                                                          focusX: focusX, newCount: target,
                                                          mainWidth: vp.mainChartFrame.width)
@@ -1112,7 +1119,7 @@ extension TrainingEngine {
         let ps = panelState(panel)                                    // 当前=已冻结+已归一 offset
         let range = RenderStateBuilder.visibleCandleRange(
             panelState: ps, candles: allCandles[ps.period] ?? [],
-            tick: tick.globalTickIndex, bounds: renderBounds(panel))
+            tick: tick.globalTickIndex, bounds: renderBounds(panel), m3: allCandles[.m3])
         _ = reduce(.setDrawingSnapshot(tool: t, baseRevision: baseRev, candleRange: range), on: panel)   // baseRev==revision ✓
     }
 
@@ -1777,12 +1784,13 @@ extension TrainingEngine {
     /// 并为默认面板周期 `.m60`/`.daily` 提供合法聚合（endGlobalIndex ≤ m3Max=7）。
     private static func previewCandles() -> [Period: [KLineCandle]] {
         func candle(_ p: Period, start: Int, end: Int, close: Double) -> KLineCandle {
-            KLineCandle(period: p, datetime: Int64(start) * 3600,
-                        open: 10, high: 11, low: 9, close: close,
-                        volume: 1000, amount: nil, ma66: nil,
-                        bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil,
-                        globalIndex: start, endGlobalIndex: end)
+            let dtIdx = TrainingSetPeriodSemantics.isCloseLabelled(p) ? end : start
+            return KLineCandle(period: p, datetime: Int64(dtIdx) * 3600,
+                               open: 10, high: 11, low: 9, close: close,
+                               volume: 1000, amount: nil, ma66: nil,
+                               bollUpper: nil, bollMid: nil, bollLower: nil,
+                               macdDiff: nil, macdDea: nil, macdBar: nil,
+                               globalIndex: p == .m3 ? start : nil, endGlobalIndex: end)
         }
         let m3 = (0..<previewCandleCount).map { candle(.m3, start: $0, end: $0, close: 10 + Double($0) * 0.1) }
         let m60 = [candle(.m60, start: 0, end: 3, close: 10.3),
