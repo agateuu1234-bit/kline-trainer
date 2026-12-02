@@ -133,7 +133,7 @@ async def main() -> int:
     verify_conn = await asyncpg.connect(dsn)
     try:
         with tempfile.TemporaryDirectory(prefix="verify_qmt_pg_chain_") as _tmp:
-            out_dir = Path(_tmp)
+            out_dir = Path(_tmp).resolve()
 
             # ==============================================================
             # ① 首次导入：真 build_stock_import → 真 write_qmt_stock
