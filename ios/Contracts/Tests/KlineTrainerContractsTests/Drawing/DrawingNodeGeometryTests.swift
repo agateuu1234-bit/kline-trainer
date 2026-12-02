@@ -27,8 +27,8 @@ struct DrawingNodeGeometryTests {
     func nodeTableIsSetEquality() {
         #expect(DrawingToolType.implemented == DrawingNodeGeometry.toolsWithNodes,
                 "有工具画得出却没登记节点（或反之）：implemented=\(DrawingToolType.implemented) nodes=\(DrawingNodeGeometry.toolsWithNodes)")
-        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline],
-                "P1c 第 6 片节点登记表应包含水平线、趋势线、通道线、箱体与折线")
+        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave],
+                "P2a 起节点登记表应包含 7 种已实现工具（.golden / .wave 各自 2/3 个锚点节点）")
     }
 
     /// ⚠️ D132 后语义上是**四态**；对**单锚**工具，「线不可见」与「该锚点自身画不出」
@@ -124,14 +124,14 @@ struct DrawingNodeGeometryTests {
         #expect(!DrawingNodeGeometry.marks(for: Self.line(idx: 5), mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
     }
 
-    @Test("登记表之外的工具不产生任何节点（未实现 .golden 不在 toolsWithNodes 中）")
+    @Test("登记表之外的工具不产生任何节点（未实现 .cycle 不在 toolsWithNodes 中）")
     func unregisteredToolHasNoNodes() {
         let m = Self.mapper()
-        let unimplemented = DrawingObject(toolType: .golden,
+        let unimplemented = DrawingObject(toolType: .cycle,
                                           anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
                                           isExtended: false, panelPosition: 0)
         #expect(DrawingNodeGeometry.marks(for: unimplemented, mapper: m, isVisible: true, maxAnchors: 2).isEmpty,
-                ".golden 未登记，不得产生节点")
+                ".cycle 未登记，不得产生节点")
     }
 
     @Test("N5：节点跟着视口走 —— 平移与缩放后各自等于【当时那个 mapper】的投影")

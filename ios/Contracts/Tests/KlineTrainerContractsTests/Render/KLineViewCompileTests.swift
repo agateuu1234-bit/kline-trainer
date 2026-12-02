@@ -44,7 +44,9 @@ struct KLineViewCompileTests {
         #expect(KLineView.drawingTools[.channel] != nil, "正向档：P1c-5 起通道线必须在注册表里")
         #expect(KLineView.drawingTools[.rect] != nil, "正向档：P1c-5 起箱体必须在注册表里")
         #expect(KLineView.drawingTools[.polyline] != nil, "正向档：P1c-6 起折线必须在注册表里")
-        #expect(KLineView.drawingTools[.golden] == nil, "反向档：未实现工具 .golden 不在注册表里")
+        #expect(KLineView.drawingTools[.golden] is GoldenRatioTool)
+        #expect(KLineView.drawingTools[.wave] is WaveRulerTool)
+        #expect(KLineView.drawingTools[.cycle] == nil, "反向档：未实现工具 .cycle 不在注册表里")
         #expect(Set(KLineView.drawingTools.keys) == Set(DrawingToolRegistry.tools.keys))
     }
 }

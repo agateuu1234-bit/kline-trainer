@@ -22,6 +22,8 @@ public enum DrawingStyleAvailability {
         let uiLineSubTypeEnabled: @Sendable (LineSubType) -> Bool
         /// 【UI + 归一化】该 `labelMode` 在此 `lineSubType` 下可不可用；不可用由 `normalizedLabelMode` 回落 `.hidden`。
         let labelModeEnabled: @Sendable (LabelMode, LineSubType) -> Bool
+        /// 【D167 默认投影线型】全局默认样式在该工具下不可渲染时的安全回落线型（`.golden`/`.wave` -> `.segment`）。
+        let defaultLineSubType: LineSubType
     }
 
     /// 本构建**写得出样式矩阵**的工具表 —— 这些语义的**唯一登记处**。
@@ -29,29 +31,61 @@ public enum DrawingStyleAvailability {
         .horizontal: ToolStyleRules(
             renderableLineSubType: horizontalLineSubTypeEnabled,
             uiLineSubTypeEnabled: horizontalLineSubTypeEnabled,
-            labelModeEnabled: horizontalLabelModeEnabled
+            labelModeEnabled: horizontalLabelModeEnabled,
+            defaultLineSubType: .straight
         ),
         .trend: ToolStyleRules(
             renderableLineSubType: { _ in true },
             uiLineSubTypeEnabled: { _ in true },
-            labelModeEnabled: { _, _ in false }
+            labelModeEnabled: { _, _ in false },
+            defaultLineSubType: .straight
         ),
         .channel: ToolStyleRules(
             renderableLineSubType: { _ in true },
             uiLineSubTypeEnabled: { _ in true },
-            labelModeEnabled: { _, _ in false }
+            labelModeEnabled: { _, _ in false },
+            defaultLineSubType: .straight
         ),
         .rect: ToolStyleRules(
             renderableLineSubType: { _ in true },
             uiLineSubTypeEnabled: { _ in false },
-            labelModeEnabled: { _, _ in false }
+            labelModeEnabled: { _, _ in false },
+            defaultLineSubType: .straight
         ),
         .polyline: ToolStyleRules(
             renderableLineSubType: { _ in true },
             uiLineSubTypeEnabled: { _ in false },
-            labelModeEnabled: { _, _ in false }
+            labelModeEnabled: { _, _ in false },
+            defaultLineSubType: .straight
+        ),
+        .golden: ToolStyleRules(
+            renderableLineSubType: ratioLineSubTypeEnabled,
+            uiLineSubTypeEnabled: ratioLineSubTypeEnabled,
+            labelModeEnabled: ratioLabelModeEnabled,
+            defaultLineSubType: .segment
+        ),
+        .wave: ToolStyleRules(
+            renderableLineSubType: ratioLineSubTypeEnabled,
+            uiLineSubTypeEnabled: ratioLineSubTypeEnabled,
+            labelModeEnabled: ratioLabelModeEnabled,
+            defaultLineSubType: .segment
         ),
     ]
+
+    /// 按工具查当前全局默认 `.lineSubType` 不可渲染时的安全回落目标（D167）。
+    /// 未登记工具保持 `.straight` 不变。
+    public static func defaultRenderableSubType(for toolType: DrawingToolType) -> LineSubType {
+        styleRules[toolType]?.defaultLineSubType ?? .straight
+    }
+
+    nonisolated private static let ratioLineSubTypeEnabled: @Sendable (LineSubType) -> Bool = { subType in
+        subType == .ray || subType == .segment
+    }
+
+    nonisolated private static let ratioLabelModeEnabled: @Sendable (LabelMode, LineSubType) -> Bool = { mode, subType in
+        guard ratioLineSubTypeEnabled(subType) else { return false }
+        return mode == .hidden || mode == .left || mode == .right
+    }
 
     /// D59/D67 共享单点：该 `toolType` 下 `lineSubType` 是否**恒可渲染**（与 viewport 无关）。
     /// append 家族的引擎门、`DrawingObject.withStyle` 的可用性闸与 `sanitized(for:)` 共用它（UI 灰态禁止调用，D120）。

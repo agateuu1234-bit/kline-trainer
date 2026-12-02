@@ -217,9 +217,9 @@ struct DrawingUndoSessionLifecycleTests {
     @Test("N-Q4 被拒的 begin 必须保留栈（未实现工具 → 早退，无任何状态翻转）")
     func rejectedBeginKeepsStack() {
         let e = Self.drawingModeWithNonEmptyStack()
-        // `.polyline` 已在 P1c-6 实现，改选仍未实现的 `.golden` 测早退，并当场断言它不在 implemented 里。
-        #expect(!DrawingToolType.implemented.contains(.golden), "implemented 变了 → 本档的早退前提失效")
-        e.beginDrawingSession(tool: .golden)   // 第一行 guard implemented 早退
+        // `.golden` / `.wave` 已在 P2a 实现，改选仍未实现的 `.cycle` 测早退，并当场断言它不在 implemented 里。
+        #expect(!DrawingToolType.implemented.contains(.cycle), "implemented 变了 → 本档的早退前提失效")
+        e.beginDrawingSession(tool: .cycle)   // 第一行 guard implemented 早退
         #expect(e.canUndoDrawing == true, "被拒的 begin 一个状态都没翻，绝不许清栈")
     }
 

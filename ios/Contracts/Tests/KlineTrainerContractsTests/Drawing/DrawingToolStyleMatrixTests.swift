@@ -5,28 +5,28 @@
 import Testing
 @testable import KlineTrainerContracts
 
-@Suite("T1 / D148 / Q14 样式矩阵真值表（水平线 + 趋势线 + 通道线 + 箱体 + 折线）")
+@Suite("T1 / D148 / Q14 / P2a 样式矩阵真值表（水平线 + 趋势线 + 通道线 + 箱体 + 折线 + 黄金率 + 波浪尺）")
 struct DrawingToolStyleMatrixTests {
     typealias A = DrawingStyleAvailability
 
-    private static let registeredTools: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline]
+    private static let registeredTools: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]
 
-    /// 除已登记矩阵的 5 个已实现工具外的 8 个表外工具。⚠️ 遍历源**必须**是生产枚举（D118）。
+    /// 除已登记矩阵的 7 个已实现工具外的 6 个表外工具。⚠️ 遍历源**必须**是生产枚举（D118）。
     private var unimplementedTools: [DrawingToolType] {
         DrawingToolType.allCases.filter { !Self.registeredTools.contains($0) }
     }
 
     // MARK: - 防空转三条（spec §5-T1「防空转」，缺一不可）
 
-    @Test("防空转①：遍历源是生产枚举，且规模正确（13 / 表外 8）")
+    @Test("防空转①：遍历源是生产枚举，且规模正确（13 / 表外 6）")
     func enumerationIsNotVacuous() {
         #expect(DrawingToolType.allCases.count == 13)
-        #expect(unimplementedTools.count == 8)
+        #expect(unimplementedTools.count == 6)
         #expect(LineSubType.allCases.count == 3)
         #expect(LabelMode.allCases.count == 4)
     }
 
-    @Test("防空转②：表的键恰好是 {.horizontal, .trend, .channel, .rect, .polyline}")
+    @Test("防空转②：表的键恰好是 {.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave}")
     func tableHasExpectedRows() {
         #expect(A.toolsWithStyleMatrix == Self.registeredTools)
     }
@@ -80,7 +80,7 @@ struct DrawingToolStyleMatrixTests {
         }
     }
 
-    @Test("T1b 有效性 · 其余 8 个表外工具 × 3 种线型 恒 true（24 格）")
+    @Test("T1b 有效性 · 其余 6 个表外工具 × 3 种线型 恒 true（18 格）")
     func t1b_renderableUnimplemented() {
         var checked = 0
         for t in unimplementedTools {
@@ -90,7 +90,7 @@ struct DrawingToolStyleMatrixTests {
                 checked += 1
             }
         }
-        #expect(checked == 24)
+        #expect(checked == 18)
     }
 
     // MARK: - T1c/T1d 标注归一化列
@@ -115,7 +115,7 @@ struct DrawingToolStyleMatrixTests {
         #expect(checked == 12)
     }
 
-    @Test("T1d 归一化 · 其余 8 个表外工具：恒原样返回 current（96 格），UI 判据全 false")
+    @Test("T1d 归一化 · 其余 6 个表外工具：恒原样返回 current（72 格），UI 判据全 false")
     func t1d_normalizedUnimplemented() {
         var checked = 0
         for t in unimplementedTools {
@@ -130,15 +130,15 @@ struct DrawingToolStyleMatrixTests {
                 }
             }
         }
-        #expect(checked == 96)
+        #expect(checked == 72)
     }
 
     // MARK: - T1e 可编辑性
 
-    @Test("T1e 可编辑：水平线 / 趋势线 / 通道线 / 箱体 / 折线 ✅，其余 8 个 ❌（13 格）")
+    @Test("T1e 可编辑：水平线 / 趋势线 / 通道线 / 箱体 / 折线 / 黄金率 / 波浪尺 ✅，其余 6 个 ❌（13 格）")
     func t1e_editable() {
         var checked = 0
-        for tool in [DrawingToolType.horizontal, .trend, .channel, .rect, .polyline] {
+        for tool in [DrawingToolType.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave] {
             #expect(A.isEditableToolType(tool))
             checked += 1
         }
@@ -147,5 +147,26 @@ struct DrawingToolStyleMatrixTests {
             checked += 1
         }
         #expect(checked == 13)
+    }
+
+    @Test("D168 / P2a · 黄金率与波浪尺两维正交：线型 .ray/.segment 可用、.straight 禁用；标注 .hidden/.left/.right 可用、.show 灰")
+    func p2a_goldenAndWaveMatrixAndUiRules() {
+        for tool in [DrawingToolType.golden, .wave] {
+            #expect(A.defaultRenderableSubType(for: tool) == .segment)
+            for sub in LineSubType.allCases {
+                let expectedSub = (sub == .ray || sub == .segment)
+                #expect(A.isRenderableSubType(sub, toolType: tool) == expectedSub)
+                #expect(A.uiLineSubTypeEnabled(sub, toolType: tool) == expectedSub)
+                for mode in LabelMode.allCases {
+                    let expectedLabel = expectedSub && (mode == .hidden || mode == .left || mode == .right)
+                    #expect(A.uiLabelModeEnabled(mode, lineSubType: sub, toolType: tool) == expectedLabel)
+                }
+            }
+            #expect(A.hasAnyEnabledLabelMode(for: tool))
+            #expect(A.normalizedLabelMode(current: .show, lineSubType: .ray, toolType: tool) == .hidden)
+            #expect(A.normalizedLabelMode(current: .show, lineSubType: .segment, toolType: tool) == .hidden)
+            #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: tool) == .left)
+            #expect(A.normalizedLabelMode(current: .right, lineSubType: .segment, toolType: tool) == .right)
+        }
     }
 }

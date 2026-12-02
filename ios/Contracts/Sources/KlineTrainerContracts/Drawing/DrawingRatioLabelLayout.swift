@@ -90,7 +90,11 @@ public enum DrawingRatioLabelLayout {
     ) -> RatioLabelBatch? {
         guard drawing.toolType == .golden || drawing.toolType == .wave else { return nil }
         guard drawing.labelMode == .left || drawing.labelMode == .right else { return nil }
-        guard drawing.lineSubType == .ray || drawing.lineSubType == .segment else {
+        guard DrawingStyleAvailability.uiLabelModeEnabled(
+            drawing.labelMode,
+            lineSubType: drawing.lineSubType,
+            toolType: drawing.toolType
+        ) else {
             return nil
         }
 

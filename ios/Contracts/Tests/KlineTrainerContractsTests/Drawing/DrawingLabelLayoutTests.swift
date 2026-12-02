@@ -68,7 +68,7 @@ struct DrawingLabelLayoutTests {
         #expect(DrawingLabelLayout.labelContent(for: d(.hidden), lineVisible: true) == nil)   // 隐藏不画
         #expect(DrawingLabelLayout.labelContent(for: d(.left), lineVisible: false) == nil)    // 线不可见（segment/超界射线）→ 标注也不画
         // D150 / Q10-1：趋势线、通道线、箱体、折线在任意非隐藏 labelMode 下恒返回 nil（与水平线 .right 对照）
-        for tool in [DrawingToolType.trend, .channel, .rect, .polyline] {
+        for tool in [DrawingToolType.trend, .channel, .rect, .polyline, .golden, .wave] {
             for mode in [LabelMode.left, .right, .show] {
                 #expect(DrawingLabelLayout.labelContent(for: d(mode, tool: tool), lineVisible: true) == nil)
             }

@@ -62,7 +62,10 @@ public struct GoldenRatioTool: DrawingTool {
         mapper: CoordinateMapper
     ) -> VisibleGeometry? {
         guard drawing.anchors.count >= 2 else { return nil }
-        guard drawing.lineSubType == .segment || drawing.lineSubType == .ray else { return nil }
+        switch drawing.lineSubType {
+        case .segment, .ray: break
+        case .straight: return nil
+        }
 
         let frame = mapper.viewport.mainChartFrame
         guard frame.width > 0, frame.height > 0 else { return nil }
