@@ -890,3 +890,1258 @@ def test_copy_stock_checkpoint_and_prepare_commit_hooks(roots, monkeypatch):
     assert commit_calls == []
     assert (stg_path / INFLIGHT).is_file()
     assert committed2 == committed_before_abort
+
+
+# ── Task 2: §2.1, §2.2, D-S4b-1 Core Foundation ──────────────────
+
+
+def _snapshot_tree(root_path):
+    snap: dict[str, tuple[str, bytes | None]] = {}
+    for p in sorted(root_path.rglob("*")):
+        rel = str(p.relative_to(root_path))
+        if p.is_symlink():
+            snap[rel] = ("symlink", os.readlink(p).encode("utf-8"))
+        elif p.is_dir():
+            snap[rel] = ("dir", None)
+        elif p.is_file():
+            snap[rel] = ("file", p.read_bytes())
+        else:
+            snap[rel] = ("other", None)
+    return snap
+
+
+def _setup_claimed_staging(stg_fd, stg_path, *, seed: str = "s4b-task2-seed"):
+    lock_fd = qmt_fsroot.acquire_lock(stg_fd, ".staging.lock", tool="qmt_fetch")
+    qmt_fsroot.write_owner_marker(
+        stg_fd,
+        ".staging_owner.json",
+        {"tool": "qmt_fetch", "dest": str(stg_path), "seed": seed},
+    )
+    return lock_fd
+
+
+def test_validate_run_args_rejects_bad_types_and_isolates_caller_dicts(tmp_path):
+    import dataclasses
+    import qmt_fetch_run
+    from qmt_fsroot import PathDisciplineError
+
+    assert qmt_fetch_run.DEFAULT_MAX_BYTES == 3 * 1024 * 1024 * 1024
+    assert qmt_fetch_run.STAGING_OWNER_MARKER == ".staging_owner.json"
+    assert qmt_fetch_run.STAGING_LOCK_NAME == ".staging.lock"
+    assert qmt_fetch_run.PERIOD_DIRS == ("1分钟K线_前复权", "日K线_前复权")
+    assert [f.name for f in dataclasses.fields(qmt_fetch_run.RunReport)] == [
+        "exit_code",
+        "status",
+        "manifest",
+        "stopped_reason",
+        "stopped_reason_secondary",
+        "fetch_fatal_error",
+        "current_escape",
+        "batch_added",
+        "batch_skipped",
+        "batch_failed",
+        "inflight_recovered",
+        "committed_bytes",
+        "error_type",
+        "error_message",
+        "rollback_errors",
+        "notes",
+    ]
+
+    valid_mount = {
+        "fstype": "smbfs",
+        "device": "//user@host/share",
+        "source_root_relative": "",
+        "trace": {"nested": [1, 2]},
+    }
+    valid_quota = {"SH": 5, "SZ": 6, "BJ": 7}
+
+    # Bad fds: non-int / bool / negative
+    for bad_fd in (True, False, "3", 1.5, None, -1):
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                bad_fd,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=valid_mount,
+            )
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                bad_fd,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=valid_mount,
+            )
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=bad_fd,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=valid_mount,
+            )
+
+    # Bad max_bytes / skip_existing_verify
+    for bad_mb in (True, False, -1, "100", 1.2):
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=valid_mount,
+                max_bytes=bad_mb,
+            )
+
+    for bad_skip in ("false", 1, 0, None):
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=valid_mount,
+                skip_existing_verify=bad_skip,
+            )
+
+    # Empty / bad seed
+    for bad_seed in ("", None, 123):
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed=bad_seed,
+                source_mount=valid_mount,
+            )
+
+    # Bad stg_abs_path / src_abs_path
+    for bad_path in ("relative/path", "/tmp/../escape", "/tmp/./dot", "", 123):
+        with pytest.raises((TypeError, ValueError, PathDisciplineError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path=bad_path,
+                seed="s1",
+                source_mount=valid_mount,
+            )
+        with pytest.raises((TypeError, ValueError, PathDisciplineError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                src_abs_path=bad_path,
+                seed="s1",
+                source_mount=valid_mount,
+            )
+
+    # Bad source_mount
+    for bad_mount in (
+        "not-a-mapping",
+        {"device": "//u@h/s", "source_root_relative": ""},
+        {"fstype": "smbfs", "source_root_relative": ""},
+        {"fstype": "smbfs", "device": "//u@h/s"},
+        {"fstype": "", "device": "//u@h/s", "source_root_relative": ""},
+        {"fstype": "smbfs", "device": "", "source_root_relative": ""},
+        {"fstype": "smbfs", "device": "//u@h/s", "source_root_relative": 123},
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=bad_mount,
+            )
+
+    # Invalid quota
+    for bad_quota in (
+        "not-a-mapping",
+        [("SH", 1)],
+        {"HK": 10},
+        {"SH": -1},
+        {"SH": True},
+        {"SH": "5"},
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            qmt_fetch_run._validate_run_args(
+                1,
+                2,
+                lock_fd=3,
+                stg_abs_path="/tmp/stg",
+                seed="s1",
+                source_mount=valid_mount,
+                quota=bad_quota,
+            )
+
+    # Valid normalization & caller mutation isolation
+    validated = qmt_fetch_run._validate_run_args(
+        1,
+        2,
+        lock_fd=3,
+        stg_abs_path="/tmp//stg/",
+        src_abs_path="/tmp//src/",
+        seed="s1",
+        source_mount=valid_mount,
+        quota=valid_quota,
+        max_bytes=0,
+        skip_existing_verify=False,
+    )
+    assert validated.norm_stg_abs == "/tmp/stg"
+    assert validated.norm_src_abs == "/tmp/src"
+    assert validated.quota == {"SH": 5, "SZ": 6, "BJ": 7}
+
+    valid_mount["fstype"] = "mutated"
+    valid_mount["trace"]["nested"].append(999)
+    valid_quota["SH"] = 999
+    assert validated.source_mount["fstype"] == "smbfs"
+    assert validated.source_mount["trace"]["nested"] == [1, 2]
+    assert validated.quota["SH"] == 5
+
+    # RunReport snapshot isolation & frozen attributes
+    manifest, _ = _seed_manifest()
+    fatal = {
+        "kind": "source_path_escape",
+        "relative_path": "1m/x.csv",
+        "component": "x.csv",
+        "errno": "ELOOP",
+    }
+    manifest["stopped_reason"] = "source_path_escape"
+    manifest["fetch_fatal_error"] = fatal
+    failed_entry = {
+        "stock_code": "600000.SH",
+        "market": "SH",
+        "universe_idx": 0,
+        "reason": "fetch_missing_file",
+        "attempts": 1,
+    }
+    recovered = {
+        "code": "600001.SH",
+        "market": "SH",
+        "universe_idx": 1,
+        "tier": 1,
+        "action": "cleaned_uncommitted",
+        "rollback_count": 1,
+        "converted_to_failure": False,
+    }
+    report = qmt_fetch_run._build_run_report(
+        status="completed_with_retained_fatal",
+        manifest=manifest,
+        current_escape=fatal,
+        batch_added=("600002.SH",),
+        batch_skipped=("600003.SH",),
+        batch_failed=(failed_entry,),
+        inflight_recovered=recovered,
+    )
+    assert report.exit_code == 1
+    assert report.committed_bytes == manifest["committed_bytes"]
+
+    # Mutate caller inputs after constructing RunReport
+    manifest["files"].append({"bogus": 1})
+    manifest["fetch_fatal_error"]["kind"] = "mutated"
+    failed_entry["attempts"] = 99
+    recovered["tier"] = 3
+    assert report.manifest["files"] == []
+    assert report.manifest["fetch_fatal_error"]["kind"] == "source_path_escape"
+    assert report.fetch_fatal_error["kind"] == "source_path_escape"
+    assert report.current_escape["kind"] == "source_path_escape"
+    assert report.batch_failed[0]["attempts"] == 1
+    assert report.inflight_recovered["tier"] == 1
+
+    # Mutating report.manifest["fetch_fatal_error"] does not mutate report.fetch_fatal_error
+    report.manifest["fetch_fatal_error"]["component"] = "mutated_component"
+    assert report.fetch_fatal_error["component"] == "x.csv"
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        report.status = "completed"  # type: ignore[misc]
+
+
+def test_startup_boundary_matrix_zero_writes_zero_begin_run(roots, monkeypatch):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-boundary-seed"
+
+    begin_calls = 0
+
+    def forbid_begin_run(*args, **kwargs):
+        nonlocal begin_calls
+        begin_calls += 1
+        raise AssertionError("begin_run must never be called on startup boundary rejection")
+
+    monkeypatch.setattr(qmt_manifest, "begin_run", forbid_begin_run)
+
+    # 1. Missing .staging_owner.json -> startup_rejected
+    lock_fd = qmt_fsroot.acquire_lock(stg_fd, ".staging.lock", tool="qmt_fetch")
+    try:
+        before = _snapshot_tree(stg_path)
+        owner, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed, norm_src_abs=norm_src, src_fd=src_fd
+        )
+        assert owner == {}
+        assert report is not None
+        assert report.status == "startup_rejected"
+        assert report.exit_code == 1
+        assert report.manifest is None
+        assert report.error_type == "MarkerInvalidError"
+        assert _snapshot_tree(stg_path) == before
+
+        # 2. Wrong seed -> startup_rejected
+        qmt_fsroot.write_owner_marker(
+            stg_fd,
+            ".staging_owner.json",
+            {"tool": "qmt_fetch", "dest": norm_stg, "seed": "wrong-seed"},
+        )
+        before = _snapshot_tree(stg_path)
+        _, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed
+        )
+        assert report is not None
+        assert report.status == "startup_rejected"
+        assert report.exit_code == 1
+        assert report.manifest is None
+        assert _snapshot_tree(stg_path) == before
+
+        # 3. Wrong dest self-field -> startup_rejected
+        qmt_fsroot.write_owner_marker(
+            stg_fd,
+            ".staging_owner.json",
+            {"tool": "qmt_fetch", "dest": "/tmp/some-other-dest", "seed": seed},
+        )
+        before = _snapshot_tree(stg_path)
+        _, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed
+        )
+        assert report is not None
+        assert report.status == "startup_rejected"
+        assert report.exit_code == 1
+        assert report.manifest is None
+        assert _snapshot_tree(stg_path) == before
+
+        # 4. NotARegularFileError (with __notes__) -> startup_rejected preserving notes
+        def raise_not_regular(*args, **kwargs):
+            err = qmt_fsroot.NotARegularFileError(".staging_owner.json", os.stat(stg_path))
+            err.add_note("owner probe close note")
+            raise err
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "verify_owner_marker", raise_not_regular)
+            _, report = qmt_fetch_run._check_startup_boundary(
+                norm_stg, stg_fd, lock_fd, seed=seed
+            )
+            assert report is not None
+            assert report.status == "startup_rejected"
+            assert report.exit_code == 1
+            assert report.manifest is None
+            assert report.error_type == "NotARegularFileError"
+            assert "owner probe close note" in report.notes
+
+        # 5. Deeply nested JSON -> real RecursionError -> startup_rejected
+        (stg_path / ".staging_owner.json").unlink()
+        (stg_path / ".staging_owner.json").write_text("[" * 2500 + "]" * 2500, encoding="utf-8")
+        before = _snapshot_tree(stg_path)
+        _, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed
+        )
+        assert report is not None
+        assert report.status == "startup_rejected"
+        assert report.exit_code == 1
+        assert report.manifest is None
+        assert report.error_type == "RecursionError"
+        assert _snapshot_tree(stg_path) == before
+
+        # 5b. os.read EIO + os.close EIO inside verify_owner_marker -> os_error preserving close note
+        (stg_path / ".staging_owner.json").unlink()
+        qmt_fsroot.write_owner_marker(
+            stg_fd,
+            ".staging_owner.json",
+            {"tool": "qmt_fetch", "dest": norm_stg, "seed": seed},
+        )
+        real_read = os.read
+        real_close = os.close
+
+        def failing_owner_read(fd_arg, n_arg):
+            if fd_arg not in (src_fd, stg_fd, lock_fd):
+                raise OSError(errno.EIO, "owner read EIO")
+            return real_read(fd_arg, n_arg)
+
+        def failing_owner_close(fd_arg):
+            if fd_arg not in (src_fd, stg_fd, lock_fd):
+                real_close(fd_arg)
+                raise OSError(errno.EIO, "owner close EIO")
+            return real_close(fd_arg)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "read", failing_owner_read)
+            mc.setattr(os, "close", failing_owner_close)
+            _, report = qmt_fetch_run._check_startup_boundary(
+                norm_stg, stg_fd, lock_fd, seed=seed
+            )
+            assert report is not None
+            assert report.status == "os_error"
+            assert report.exit_code == 1
+            assert report.manifest is None
+            assert report.error_type == "OSError"
+            assert any("owner close EIO" in n for n in report.notes)
+
+        # 6. Symlink .staging_owner.json -> staging_path_escape + current_escape
+        outside = stg_path.parent / "outside_owner.json"
+        outside.write_text('{"tool":"qmt_fetch"}', encoding="utf-8")
+        (stg_path / ".staging_owner.json").unlink()
+        (stg_path / ".staging_owner.json").symlink_to(outside)
+        before = _snapshot_tree(stg_path)
+        _, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed
+        )
+        assert report is not None
+        assert report.status == "staging_path_escape"
+        assert report.exit_code == 1
+        assert report.manifest is None
+        assert report.current_escape == {
+            "kind": "staging_path_escape",
+            "relative_path": ".staging_owner.json",
+            "component": ".staging_owner.json",
+            "errno": "ELOOP",
+        }
+        assert _snapshot_tree(stg_path) == before
+
+        # Restore valid owner marker
+        (stg_path / ".staging_owner.json").unlink()
+        qmt_fsroot.write_owner_marker(
+            stg_fd,
+            ".staging_owner.json",
+            {"tool": "qmt_fetch", "dest": norm_stg, "seed": seed},
+        )
+
+        # 7. Owner EIO -> os_error preserving __notes__
+        def raise_owner_eio(*args, **kwargs):
+            err = OSError(errno.EIO, "owner read EIO")
+            err.add_note("owner eio note")
+            raise err
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "verify_owner_marker", raise_owner_eio)
+            _, report = qmt_fetch_run._check_startup_boundary(
+                norm_stg, stg_fd, lock_fd, seed=seed
+            )
+            assert report is not None
+            assert report.status == "os_error"
+            assert report.exit_code == 1
+            assert report.manifest is None
+            assert report.error_type == "OSError"
+            assert "owner eio note" in report.notes
+
+        # Happy path succeeds
+        owner_ok, report_ok = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed, norm_src_abs=norm_src, src_fd=src_fd
+        )
+        assert report_ok is None
+        assert owner_ok["seed"] == seed
+
+        # 8. Lost lock_fd (replaced lock file) & drifted src_fd -> boundary_lost
+        (stg_path / ".staging.lock").unlink()
+        (stg_path / ".staging.lock").write_text("replaced", encoding="utf-8")
+        _, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed, norm_src_abs=norm_src, src_fd=src_fd
+        )
+        assert report is not None
+        assert report.status == "boundary_lost"
+        assert report.exit_code == 1
+        assert report.manifest is None
+        assert report.error_type == "LockDisciplineError"
+
+        # Verify _assert_boundary(wrap_oserror=True) wraps OSError/FileNotFoundError in BoundaryError
+        (stg_path / ".staging.lock").unlink()
+        with pytest.raises(qmt_fsroot.BoundaryError) as ei_wrap:
+            qmt_fetch_run._assert_boundary(
+                norm_stg, stg_fd, lock_fd, wrap_oserror=True
+            )
+        assert isinstance(ei_wrap.value.__cause__, FileNotFoundError)
+
+        # Restore lock and test drifted src_fd
+        os.close(lock_fd)
+        lock_fd = qmt_fsroot.acquire_lock(stg_fd, ".staging.lock", tool="qmt_fetch")
+        moved_src = src_path.parent / "moved_src"
+        src_path.rename(moved_src)
+        src_path.mkdir()
+        _, report = qmt_fetch_run._check_startup_boundary(
+            norm_stg, stg_fd, lock_fd, seed=seed, norm_src_abs=norm_src, src_fd=src_fd
+        )
+        assert report is not None
+        assert report.status == "boundary_lost"
+        assert report.exit_code == 1
+        assert report.error_type == "BoundaryError"
+    finally:
+        os.close(lock_fd)
+
+    assert begin_calls == 0
+
+
+def test_collect_diagnostics_staging_escape_wins_and_preserves_close_notes(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    _src_fd, stg_fd, _src_path, stg_path = roots
+
+    # 1. _escape_errno_name exact mapping & fail-closed
+    assert qmt_fetch_run._escape_errno_name(errno.ELOOP) == "ELOOP"
+    assert qmt_fetch_run._escape_errno_name(errno.ENOTDIR) == "ENOTDIR"
+    for bad_err in (errno.EIO, True, False, "ELOOP", None):
+        with pytest.raises(ValueError):
+            qmt_fetch_run._escape_errno_name(bad_err)  # type: ignore[arg-type]
+
+    # 2. Cyclic exception graph terminates + staging_path_escape beats source_path_escape
+    src_pe = PathEscapeError(
+        relative_path="1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+        component="600000.SH_x_1分钟K线_前复权.csv",
+        errno=errno.ELOOP,
+    )
+    src_pe.escape_kind = "source_path_escape"
+    src_pe.add_note("primary source note")
+
+    stg_pe = PathEscapeError(
+        relative_path="1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv.part",
+        component="600000.SH_x_1分钟K线_前复权.csv.part",
+        errno=errno.ENOTDIR,
+    )
+    stg_pe.escape_kind = "staging_path_escape"
+    stg_pe.add_note("rollback staging note")
+
+    rb_err = OSError(errno.EIO, "cleanup EIO")
+    rb_err.add_note("shared note")
+    src_pe.add_note("shared note")
+
+    # Plant cycle via __cause__ / __context__ and attach __rollback_errors__
+    cycle_inner = RuntimeError("cyclic cause")
+    cycle_inner.__cause__ = src_pe
+    cycle_inner.add_note("inner cycle note")
+    src_pe.__context__ = cycle_inner
+    src_pe.__rollback_errors__ = (rb_err, stg_pe)
+
+    diag = qmt_fetch_run._collect_exception_diagnostics(src_pe)
+    assert diag.error_type == "PathEscapeError"
+    assert "600000.SH_x_1分钟K线_前复权.csv" in diag.error_message
+    assert diag.current_escape == {
+        "kind": "staging_path_escape",
+        "relative_path": "1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv.part",
+        "component": "600000.SH_x_1分钟K线_前复权.csv.part",
+        "errno": "ENOTDIR",
+    }
+    assert diag.rollback_errors == (
+        f"OSError: {rb_err}",
+        f"PathEscapeError: {stg_pe}",
+    )
+    assert diag.notes == (
+        "primary source note",
+        "shared note",
+        "inner cycle note",
+        "rollback staging note",
+    )
+
+    # 3. Untagged PathEscapeError inside RollbackIncomplete.errors defaults to staging_path_escape
+    untagged_rb_pe = PathEscapeError(
+        relative_path="日K线_前复权/600000.SH_x_日K线_前复权.csv.part",
+        component="600000.SH_x_日K线_前复权.csv.part",
+        errno=errno.ELOOP,
+    )
+    rb_exc = RollbackIncomplete(src_pe, (untagged_rb_pe,))
+    diag_rb = qmt_fetch_run._collect_exception_diagnostics(rb_exc)
+    assert diag_rb.error_type == "RollbackIncomplete"
+    assert diag_rb.current_escape == {
+        "kind": "staging_path_escape",
+        "relative_path": "日K线_前复权/600000.SH_x_日K线_前复权.csv.part",
+        "component": "600000.SH_x_日K线_前复权.csv.part",
+        "errno": "ELOOP",
+    }
+
+    # 4. os.close failure via qmt_fetch._close_or_note in _read_manifest_with_digest
+    #    surfaces in notes without replacing primary error (Review Focus #2)
+    os.mkfifo(stg_path / MANIFEST_NAME)
+    real_close = os.close
+
+    def close_fails_with_eio(fd_arg):
+        if fd_arg != stg_fd:
+            real_close(fd_arg)
+            raise OSError(errno.EIO, "close failed on manifest fd")
+        return real_close(fd_arg)
+
+    monkeypatch.setattr(os, "close", close_fails_with_eio)
+    with pytest.raises(qmt_manifest.ManifestInvalidError) as ei_manifest:
+        qmt_fetch_run._read_manifest_with_digest(stg_fd)
+    diag_close = qmt_fetch_run._collect_exception_diagnostics(ei_manifest.value)
+    assert diag_close.error_type == "ManifestInvalidError"
+    assert any("close failed on manifest fd" in n for n in diag_close.notes)
+    (stg_path / MANIFEST_NAME).unlink()
+
+    # When pending is None (read succeeds), os.close EIO propagates instead of being swallowed
+    (stg_path / MANIFEST_NAME).write_text("{}", encoding="utf-8")
+    with pytest.raises(OSError, match="close failed on manifest fd"):
+        qmt_fetch_run._read_manifest_with_digest(stg_fd)
+
+
+def test_read_manifest_with_digest_size_cap_and_escape_tagging(roots, monkeypatch):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    _src_fd, stg_fd, _src_path, stg_path = roots
+
+    # 1. Missing manifest -> None
+    assert qmt_fetch_run._read_manifest_with_digest(stg_fd) is None
+
+    # 2. Valid manifest -> returns (validated_dict, sha256)
+    manifest, _ = _seed_manifest()
+    raw_valid = encode_json(manifest)
+    (stg_path / MANIFEST_NAME).write_bytes(raw_valid)
+    parsed, digest = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+    assert parsed == manifest
+    assert digest == hashlib.sha256(raw_valid).hexdigest()
+
+    # 3. Non-regular (directory / FIFO) -> ManifestInvalidError
+    (stg_path / MANIFEST_NAME).unlink()
+    (stg_path / MANIFEST_NAME).mkdir()
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run._read_manifest_with_digest(stg_fd)
+    (stg_path / MANIFEST_NAME).rmdir()
+
+    os.mkfifo(stg_path / MANIFEST_NAME)
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run._read_manifest_with_digest(stg_fd)
+    (stg_path / MANIFEST_NAME).unlink()
+
+    with monkeypatch.context() as mc:
+        def raise_not_reg(*args, **kwargs):
+            raise qmt_fsroot.NotARegularFileError(MANIFEST_NAME, os.stat(stg_path))
+
+        mc.setattr(qmt_fsroot, "open_regular_probe", raise_not_reg)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            qmt_fetch_run._read_manifest_with_digest(stg_fd)
+
+    # 4. Empty / non-UTF8 / ValueError (>4300-digit int) / RecursionError -> ManifestInvalidError
+    for bad_bytes in (
+        b"",
+        b"\xff\xfe",
+        b'{"manifest_version": ' + b"9" * 5000 + b"}",
+        b"[" * 2500 + b"]" * 2500,
+    ):
+        (stg_path / MANIFEST_NAME).write_bytes(bad_bytes)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            qmt_fetch_run._read_manifest_with_digest(stg_fd)
+
+    # 5. Exact 64 MiB valid manifest accepted; 64 MiB + 1 rejected without reading past cap
+    (stg_path / MANIFEST_NAME).write_bytes(b"{}")
+    cap = 64 * 1024 * 1024
+    padding = b" " * (cap - len(raw_valid))
+    exact_cap_bytes = raw_valid + padding
+    assert len(exact_cap_bytes) == cap
+
+    read_offset = 0
+
+    def stream_exact_cap(fd_arg, n_arg):
+        nonlocal read_offset
+        if read_offset >= len(exact_cap_bytes):
+            return b""
+        chunk = exact_cap_bytes[read_offset : read_offset + n_arg]
+        read_offset += len(chunk)
+        return chunk
+
+    with monkeypatch.context() as mc:
+        mc.setattr(os, "read", stream_exact_cap)
+        parsed_cap, digest_cap = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert parsed_cap == manifest
+        assert digest_cap == hashlib.sha256(exact_cap_bytes).hexdigest()
+
+    total_requested = 0
+
+    def stream_over_cap(fd_arg, n_arg):
+        nonlocal total_requested
+        total_requested += n_arg
+        return b"x" * n_arg
+
+    with monkeypatch.context() as mc:
+        mc.setattr(os, "read", stream_over_cap)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert total_requested == cap + 1
+
+    # 6. Planted symlink at fetch_manifest.json -> PathEscapeError tagged staging_path_escape
+    outside = stg_path.parent / "outside_manifest.json"
+    outside.write_bytes(raw_valid)
+    (stg_path / MANIFEST_NAME).unlink()
+    (stg_path / MANIFEST_NAME).symlink_to(outside)
+
+    with pytest.raises(PathEscapeError) as ei_sym:
+        qmt_fetch_run._read_manifest_with_digest(stg_fd)
+    assert ei_sym.value.escape_kind == "staging_path_escape"
+    assert ei_sym.value.relative_path == MANIFEST_NAME
+    assert ei_sym.value.component == MANIFEST_NAME
+    assert ei_sym.value.errno == errno.ELOOP
+
+    # 7. Untagged PathEscapeError with empty relative_path gets tagged & relative_path filled
+    def raise_untagged_escape(*args, **kwargs):
+        raise PathEscapeError(relative_path="", component=MANIFEST_NAME, errno=errno.ENOTDIR)
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fsroot, "open_regular_probe", raise_untagged_escape)
+        with pytest.raises(PathEscapeError) as ei_untagged:
+            qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert ei_untagged.value.escape_kind == "staging_path_escape"
+        assert ei_untagged.value.relative_path == MANIFEST_NAME
+
+
+def test_commit_stock_checked_failure_branches(roots, monkeypatch):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed="s4b-task1-test")
+
+    try:
+        # 1. Bootstrap commit: os.replace done + dir sync EIO -> os_error,
+        #    manifest == disk_manifest, 1 reread, durability note
+        init_manifest, _ = _seed_manifest()
+        boot_ledger = begin_run(stg_fd)
+        assert boot_ledger.existed is False
+
+        reread_calls = 0
+        real_reread = qmt_fetch_run._read_manifest_with_digest
+
+        def spy_reread(fd_arg):
+            nonlocal reread_calls
+            reread_calls += 1
+            return real_reread(fd_arg)
+
+        monkeypatch.setattr(qmt_fetch_run, "_read_manifest_with_digest", spy_reread)
+
+        def fail_dir_sync_after_replace(fd_arg):
+            if fd_arg == stg_fd:
+                raise OSError(errno.EIO, "bootstrap dir sync EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", fail_dir_sync_after_replace)
+            res = qmt_fetch_run._commit_stock_checked(
+                stg_fd,
+                init_manifest,
+                ledger=boot_ledger,
+                last_committed_manifest=None,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+            )
+        assert isinstance(res, qmt_fetch_run.RunReport)
+        assert res.status == "os_error"
+        assert res.exit_code == 1
+        assert reread_calls == 1
+        disk_manifest, _ = real_reread(stg_fd)
+        assert res.manifest == disk_manifest
+        assert res.committed_bytes == disk_manifest["committed_bytes"]
+        assert "commit_durability=uncertain; disk_changed=true" in res.notes
+
+        # 2. Resume commit: pre-replace failure -> manifest == last_committed_manifest,
+        #    commit_durability=not_published_or_unchanged; disk_matches_ledger=true
+        resume_ledger = begin_run(stg_fd)
+        last_committed = copy.deepcopy(disk_manifest)
+        next_payload = copy.deepcopy(last_committed)
+        next_payload["cursor"]["SH"] = 1
+
+        reread_calls = 0
+
+        def fail_pre_replace_commit(*args, **kwargs):
+            raise OSError(errno.EIO, "pre-replace EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", fail_pre_replace_commit)
+            res2 = qmt_fetch_run._commit_stock_checked(
+                stg_fd,
+                next_payload,
+                ledger=resume_ledger,
+                last_committed_manifest=last_committed,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+            )
+        assert isinstance(res2, qmt_fetch_run.RunReport)
+        assert res2.status == "os_error"
+        assert res2.exit_code == 1
+        assert reread_calls == 1
+        assert res2.manifest == last_committed
+        assert "commit_durability=not_published_or_unchanged; disk_matches_ledger=true" in res2.notes
+
+        # 3. Resume commit failure where single reread hits planted symlink on fetch_manifest.json
+        outside = stg_path.parent / "outside_commit_manifest.json"
+        outside.write_text("{}", encoding="utf-8")
+        reread_calls = 0
+
+        def fail_and_plant_symlink(*args, **kwargs):
+            (stg_path / MANIFEST_NAME).unlink()
+            (stg_path / MANIFEST_NAME).symlink_to(outside)
+            raise OSError(errno.EIO, "commit failed before reread symlink")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", fail_and_plant_symlink)
+            res3 = qmt_fetch_run._commit_stock_checked(
+                stg_fd,
+                next_payload,
+                ledger=resume_ledger,
+                last_committed_manifest=last_committed,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+            )
+        assert isinstance(res3, qmt_fetch_run.RunReport)
+        assert res3.status == "staging_path_escape"
+        assert res3.exit_code == 1
+        assert reread_calls == 1
+        assert res3.manifest == last_committed
+        assert res3.current_escape == {
+            "kind": "staging_path_escape",
+            "relative_path": MANIFEST_NAME,
+            "component": MANIFEST_NAME,
+            "errno": "ELOOP",
+        }
+        assert "commit_durability=uncertain; disk_state=unverified" in res3.notes
+
+        # 4. Custom preflight runs as sole check (no redundant lock check after preflight)
+        (stg_path / MANIFEST_NAME).unlink()
+        atomic_write_json(stg_fd, MANIFEST_NAME, last_committed, full_sync=False)
+        resume_ledger = begin_run(stg_fd)
+        assert_calls: list[str] = []
+        real_assert_lock = qmt_fsroot.assert_lock_still_held
+
+        def spy_assert_lock(*args, **kwargs):
+            assert_calls.append("assert_lock")
+            return real_assert_lock(*args, **kwargs)
+
+        def custom_preflight():
+            assert_calls.append("custom_preflight")
+            return None
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "assert_lock_still_held", spy_assert_lock)
+            committed = qmt_fetch_run._commit_stock_checked(
+                stg_fd,
+                next_payload,
+                ledger=resume_ledger,
+                last_committed_manifest=last_committed,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                preflight=custom_preflight,
+            )
+        assert isinstance(committed, dict)
+        assert committed["cursor"]["SH"] == 1
+        assert assert_calls == ["custom_preflight"]
+
+        # 5. Bootstrap pre-replace failure -> manifest is None, committed_bytes == 0
+        (stg_path / MANIFEST_NAME).unlink()
+        boot_ledger2 = begin_run(stg_fd)
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", fail_pre_replace_commit)
+            reread_calls = 0
+            res_boot_pre = qmt_fetch_run._commit_stock_checked(
+                stg_fd,
+                init_manifest,
+                ledger=boot_ledger2,
+                last_committed_manifest=None,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+            )
+        assert isinstance(res_boot_pre, qmt_fetch_run.RunReport)
+        assert res_boot_pre.status == "os_error"
+        assert res_boot_pre.manifest is None
+        assert res_boot_pre.committed_bytes == 0
+        assert (
+            "commit_durability=not_published_or_unchanged; disk_matches_ledger=true"
+            in res_boot_pre.notes
+        )
+
+        # 6. Legacy non-recovery commit backfills committed_bytes from last_committed_manifest
+        legacy_m, export_log_bytes = _seed_manifest()
+        del legacy_m["committed_bytes"]
+        atomic_write_json(stg_fd, MANIFEST_NAME, legacy_m, full_sync=False)
+        leg_ledger = begin_run(stg_fd)
+        leg_next = copy.deepcopy(legacy_m)
+        leg_next["cursor"]["SH"] = 1
+        leg_committed = qmt_fetch_run._commit_stock_checked(
+            stg_fd,
+            leg_next,
+            ledger=leg_ledger,
+            last_committed_manifest=legacy_m,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+        )
+        assert isinstance(leg_committed, dict)
+        assert leg_committed["committed_bytes"] == len(export_log_bytes)
+    finally:
+        os.close(lock_fd)
+
+
+def test_finalize_run_all_six_failure_branches_d_s4b_4_criterion_2f(roots, monkeypatch):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed="s4b-task1-test")
+
+    try:
+        base_manifest, export_log_bytes = _seed_manifest()
+        (stg_path / "export_log.csv").write_bytes(export_log_bytes)
+
+        def _reset_manifest(m: dict):
+            if (stg_path / MANIFEST_NAME).is_symlink() or (stg_path / MANIFEST_NAME).exists():
+                (stg_path / MANIFEST_NAME).unlink()
+            atomic_write_json(stg_fd, MANIFEST_NAME, m, full_sync=False)
+            return begin_run(stg_fd), copy.deepcopy(m)
+
+        # Branch 1: clean_finish post-replace dir sync OSError -> exit_code=1, os_error,
+        #           manifest == disk_manifest, final_commit_durability=uncertain; disk_changed=true
+        m_mb = copy.deepcopy(base_manifest)
+        m_mb["stopped_reason"] = "max_bytes"
+        ledger1, last1 = _reset_manifest(m_mb)
+
+        reread_calls = 0
+        real_reread = qmt_fetch_run._read_manifest_with_digest
+
+        def spy_reread(fd_arg):
+            nonlocal reread_calls
+            reread_calls += 1
+            return real_reread(fd_arg)
+
+        monkeypatch.setattr(qmt_fetch_run, "_read_manifest_with_digest", spy_reread)
+
+        def fail_dir_sync(fd_arg):
+            if fd_arg == stg_fd:
+                raise OSError(errno.EIO, "final dir sync EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", fail_dir_sync)
+            rep1 = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last1,
+                outcome=qmt_manifest.clean_finish(),
+                ledger=ledger1,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+            )
+        assert rep1.exit_code == 1
+        assert rep1.status == "os_error"
+        assert reread_calls == 1
+        disk_m1, _ = real_reread(stg_fd)
+        assert rep1.manifest == disk_m1
+        assert rep1.manifest != last1
+        assert "final_commit_durability=uncertain; disk_changed=true" in rep1.notes
+
+        # Branch 2: clean_finish pre-replace failure -> exit_code=1, os_error,
+        #           manifest == last_committed_manifest, disk_matches_ledger=true
+        ledger2, last2 = _reset_manifest(base_manifest)
+        reread_calls = 0
+
+        def fail_commit_final_pre_replace(*args, **kwargs):
+            raise OSError(errno.EIO, "final pre-replace EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", fail_commit_final_pre_replace)
+            rep2 = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last2,
+                outcome=qmt_manifest.clean_finish(),
+                ledger=ledger2,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+            )
+        assert rep2.exit_code == 1
+        assert rep2.status == "os_error"
+        assert reread_calls == 1
+        assert rep2.manifest == last2
+        assert (
+            "final_commit_durability=not_published_or_unchanged; disk_matches_ledger=true"
+            in rep2.notes
+        )
+
+        # Branch 3: max_bytes stop where commit_final hits fetch_manifest.json symlink
+        #           -> Priority 1 wins (staging_path_escape, current_escape filled, max_bytes context retained)
+        outside = stg_path.parent / "outside_final.json"
+        outside.write_text("{}", encoding="utf-8")
+        ledger3, last3 = _reset_manifest(base_manifest)
+        (stg_path / MANIFEST_NAME).unlink()
+        (stg_path / MANIFEST_NAME).symlink_to(outside)
+        reread_calls = 0
+        max_exc = MaxBytesExhausted("limit 100 reached")
+        rep3 = qmt_fetch_run._finalize_run(
+            stg_fd,
+            last3,
+            outcome=qmt_manifest.max_bytes_stop(),
+            ledger=ledger3,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            primary_exc=max_exc,
+        )
+        assert rep3.exit_code == 1
+        assert rep3.status == "staging_path_escape"
+        assert reread_calls == 1
+        assert rep3.current_escape == {
+            "kind": "staging_path_escape",
+            "relative_path": MANIFEST_NAME,
+            "component": MANIFEST_NAME,
+            "errno": "ELOOP",
+        }
+        assert rep3.error_type == "MaxBytesExhausted"
+        assert "limit 100 reached" in (rep3.error_message or "")
+
+        # Branch 4a: staging_recheck_failed where commit_final fails post-replace (disk_changed=true)
+        fatal_stg = {
+            "kind": "staging_path_escape",
+            "relative_path": "1m/x.csv",
+            "component": "x.csv",
+            "errno": "ELOOP",
+        }
+        m_recheck = copy.deepcopy(base_manifest)
+        m_recheck["stopped_reason"] = "staging_path_escape"
+        m_recheck["fetch_fatal_error"] = fatal_stg
+        ledger4a, last4a = _reset_manifest(m_recheck)
+        qmt_manifest.attest_staging_recheck(ledger4a, passed=False)
+        reread_calls = 0
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", fail_dir_sync)
+            rep4a = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last4a,
+                outcome=qmt_manifest.clean_finish(
+                    revisited_fatal_path=False, staging_recheck="failed"
+                ),
+                ledger=ledger4a,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+            )
+        assert rep4a.exit_code == 1
+        assert rep4a.status == "staging_recheck_failed"
+        assert reread_calls == 1
+        disk_m4a, _ = real_reread(stg_fd)
+        assert rep4a.manifest == disk_m4a
+        assert disk_m4a["stopped_reason"] == "staging_recheck_failed"
+        assert "final_commit_durability=uncertain; disk_changed=true" in rep4a.notes
+
+        # Branch 4b: escape_stop where commit_final fails and reread fails -> disk_state=unverified
+        ledger4b, last4b = _reset_manifest(base_manifest)
+        reread_calls = 0
+        src_escape_exc = PathEscapeError(
+            relative_path="1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+            component="600000.SH_x_1分钟K线_前复权.csv",
+            errno=errno.ELOOP,
+        )
+        src_escape_exc.escape_kind = "source_path_escape"
+
+        def fail_reread_eio(fd_arg):
+            nonlocal reread_calls
+            reread_calls += 1
+            raise OSError(errno.EIO, "reread EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", fail_commit_final_pre_replace)
+            mc.setattr(qmt_fetch_run, "_read_manifest_with_digest", fail_reread_eio)
+            rep4b = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last4b,
+                outcome=qmt_manifest.escape_stop(
+                    kind="source_path_escape",
+                    relative_path="1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+                    component="600000.SH_x_1分钟K线_前复权.csv",
+                    errno="ELOOP",
+                ),
+                ledger=ledger4b,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                primary_exc=src_escape_exc,
+            )
+        assert rep4b.exit_code == 1
+        assert rep4b.status == "source_path_escape"
+        assert reread_calls == 1
+        assert rep4b.manifest == last4b
+        assert rep4b.current_escape == {
+            "kind": "source_path_escape",
+            "relative_path": "1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+            "component": "600000.SH_x_1分钟K线_前复权.csv",
+            "errno": "ELOOP",
+        }
+        assert "final_commit_durability=uncertain; disk_state=unverified" in rep4b.notes
+
+        # Branch 5: Pre-commit_final assert_lock_still_held failure -> 0 commit_final, 0 reread,
+        #           boundary_lost, manifest == last_committed_manifest
+        ledger5, last5 = _reset_manifest(m_recheck)
+        commit_final_calls = 0
+        reread_calls = 0
+
+        def forbid_commit_final(*args, **kwargs):
+            nonlocal commit_final_calls
+            commit_final_calls += 1
+            raise AssertionError("commit_final must not be called when pre-final lock lost")
+
+        (stg_path / ".staging.lock").unlink()
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", forbid_commit_final)
+            rep5 = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last5,
+                outcome=qmt_manifest.max_bytes_stop(),
+                ledger=ledger5,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                primary_exc=max_exc,
+            )
+        assert commit_final_calls == 0
+        assert reread_calls == 0
+        assert rep5.status == "boundary_lost"
+        assert rep5.exit_code == 1
+        assert rep5.manifest == last5
+        assert rep5.fetch_fatal_error == fatal_stg
+        assert rep5.error_type == "MaxBytesExhausted"
+        assert any("boundary_error=" in n for n in rep5.notes)
+
+        # Restore lock
+        os.close(lock_fd)
+        lock_fd = qmt_fsroot.acquire_lock(stg_fd, ".staging.lock", tool="qmt_fetch")
+
+        # Branch 6: commit_final raises plain OSError and single diagnostic reread hits
+        #           planted fetch_manifest.json symlink -> upgrades to staging_path_escape
+        ledger6, last6 = _reset_manifest(base_manifest)
+        reread_calls = 0
+        commit_final_calls = 0
+
+        def fail_plain_and_plant_symlink(*args, **kwargs):
+            nonlocal commit_final_calls
+            commit_final_calls += 1
+            (stg_path / MANIFEST_NAME).unlink()
+            (stg_path / MANIFEST_NAME).symlink_to(outside)
+            raise OSError(errno.EIO, "commit_final EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", fail_plain_and_plant_symlink)
+            rep6 = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last6,
+                outcome=qmt_manifest.clean_finish(),
+                ledger=ledger6,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+            )
+        assert commit_final_calls == 1
+        assert reread_calls == 1
+        assert rep6.exit_code == 1
+        assert rep6.status == "staging_path_escape"
+        assert rep6.current_escape == {
+            "kind": "staging_path_escape",
+            "relative_path": MANIFEST_NAME,
+            "component": MANIFEST_NAME,
+            "errno": "ELOOP",
+        }
+        assert "final_commit_durability=uncertain; disk_state=unverified" in rep6.notes
+
+        # Coordinator Pre-Flight Ruling 2: Priority Table Row 3
+        # clean_finish whose [fin_exc, reread_exc] carries source_path_escape
+        # -> status == "source_path_escape", current_escape populated, exit_code == 1
+        ledger_r3, last_r3 = _reset_manifest(base_manifest)
+        reread_calls = 0
+
+        def fail_with_source_escape(*args, **kwargs):
+            pe = PathEscapeError(
+                relative_path="1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+                component="600000.SH_x_1分钟K线_前复权.csv",
+                errno=errno.ENOTDIR,
+            )
+            pe.escape_kind = "source_path_escape"
+            raise pe
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", fail_with_source_escape)
+            rep_r3 = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last_r3,
+                outcome=qmt_manifest.clean_finish(),
+                ledger=ledger_r3,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+            )
+        assert rep_r3.exit_code == 1
+        assert rep_r3.status == "source_path_escape"
+        assert reread_calls == 1
+        assert rep_r3.current_escape == {
+            "kind": "source_path_escape",
+            "relative_path": "1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+            "component": "600000.SH_x_1分钟K线_前复权.csv",
+            "errno": "ENOTDIR",
+        }
+
+        # Legacy manifest without committed_bytes: owes_staging_recheck & recheck != "passed"
+        # -> 0 calls to commit_final; whereas recheck_verdict == "passed" commits with backfill
+        legacy_fatal = copy.deepcopy(m_recheck)
+        del legacy_fatal["committed_bytes"]
+        ledger_leg, last_leg = _reset_manifest(legacy_fatal)
+        commit_final_calls = 0
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", forbid_commit_final)
+            rep_leg_nowrite = qmt_fetch_run._finalize_run(
+                stg_fd,
+                last_leg,
+                outcome=qmt_manifest.clean_finish(
+                    revisited_fatal_path=False, staging_recheck="failed"
+                ),
+                ledger=ledger_leg,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                recheck_verdict="failed",
+            )
+        assert commit_final_calls == 0
+        assert rep_leg_nowrite.status == "staging_recheck_failed"
+        assert rep_leg_nowrite.exit_code == 1
+        assert rep_leg_nowrite.fetch_fatal_error == fatal_stg
+
+        # With recheck_verdict == "passed" (Review Focus #1 shape): commit_final IS called
+        # and backfills committed_bytes; current event is source_path_escape while retained
+        # disk fetch_fatal_error stays staging_path_escape.
+        ledger_pass, last_pass = _reset_manifest(legacy_fatal)
+        qmt_manifest.attest_staging_recheck(ledger_pass, passed=True)
+        rep_leg_pass = qmt_fetch_run._finalize_run(
+            stg_fd,
+            last_pass,
+            outcome=qmt_manifest.escape_stop(
+                kind="source_path_escape",
+                relative_path="1分钟K线_前复权/600000.SH_x_1分钟K线_前复权.csv",
+                component="600000.SH_x_1分钟K线_前复权.csv",
+                errno="ELOOP",
+            ),
+            ledger=ledger_pass,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            recheck_verdict="passed",
+        )
+        assert rep_leg_pass.exit_code == 1
+        assert rep_leg_pass.status == "source_path_escape"
+        assert rep_leg_pass.current_escape["kind"] == "source_path_escape"
+        assert rep_leg_pass.fetch_fatal_error == fatal_stg
+        assert rep_leg_pass.manifest is not None
+        assert rep_leg_pass.manifest["committed_bytes"] == len(export_log_bytes)
+        assert rep_leg_pass.manifest["source_verification"] == "partial"
+    finally:
+        os.close(lock_fd)
