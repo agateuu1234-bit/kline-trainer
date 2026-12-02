@@ -3,8 +3,7 @@
 //
 // #if DEBUG only：确定性（无随机）生成 rich 训练组蜡烛 + records/pending/settings 描述，供
 // AppContainer 全 app fixture provisioning。Release 编译期剔除（整文件 #if DEBUG）。
-// 蜡烛满足 DefaultTrainingSetReader 不变量（0 基严格递增 global==end / 有效 OHLC / volume>=0 /
-// daily end<=max m3 end）。指标：每周期经 FixtureIndicatorMath 复刻后端公式算 MA66/BOLL/MACD（真实值，非 NULL）。
+// 蜡烛满足 DefaultTrainingSetReader 不变量（.m3 0 基严格递增 global==end / 非 .m3 下界与 period_end 上界反算 / 有效 OHLC / volume>=0）。指标：每周期经 FixtureIndicatorMath 复刻后端公式算 MA66/BOLL/MACD（真实值，非 NULL）。
 
 #if DEBUG
 import Foundation

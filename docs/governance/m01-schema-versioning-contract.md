@@ -26,9 +26,9 @@
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.15"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.16"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
 | PostgreSQL schema（`schema.sql` migration id） | `0005_schema_version_fail_closed` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
-| 训练组 SQLite `PRAGMA user_version` | `2` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层（⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地） |
+| 训练组 SQLite `PRAGMA user_version` | `2` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
 | app.sqlite GRDB migration | `0010_v1.13_drawing_default_style` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
 | Swift 模型版本（`M0.3`） | `1.4` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
@@ -64,6 +64,10 @@
 > ⚠️ **本片不碰 NAS 部署手册**（范围缩减，见计划文档）：「怎么在 NAS 上应用这个迁移」整套写在 `backend/sql/migrations/0005_schema_version_fail_closed/README.md` 里。
 >
 > 详见 `docs/superpowers/specs/2026-10-06-ts1r1-schema-version-fail-closed-design.md`。
+
+> **bump 记录（2026-12-02，训练组 ↔ App 契约对齐 · 切片二）**：顶层 `CONTRACT_VERSION` `"1.15"` → `"1.16"`。触发 = A 类「改既有语义 / 跨系统收敛」：App 读取侧 `TRAINING_SET_SCHEMA_VERSION` 由 `1` 升至 `2`（`DownloadAcceptanceRunner.swift` / `TrainingSessionCoordinator.swift`），`DefaultZipExtractor` 放宽至 `.sqlite`/`.db`，双读取器取消非 `.m3` 全周期 `endGlobalIndex` 严格递增改为上界精确反算 + 下界校验，`PartialAggregateCandle` / `RenderStateBuilder` / `MarkersLayout` / `PanLinkage` 全链路按 §2.1/§2.2 覆盖语义收敛；去除切片一过渡态标注。无 DDL 变更，三套存储 sub-version（PG `0005`、训练组 `2`、app.sqlite `0010`）与 Swift 模型 `1.4` 均不变。
+>
+> ⚠️ **连带后果**：`backend/qmt_pilot_db.py` 已同步 `CONTRACT_VERSION = "1.16"`；任何带 `"1.15"` 的既有 QMT pilot 库在闸 1 比对中将被拒（4b `qmt_fetch.py` 未投产）。详见 `docs/superpowers/specs/2026-12-02-trainingset-slice2-app-contract-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 
