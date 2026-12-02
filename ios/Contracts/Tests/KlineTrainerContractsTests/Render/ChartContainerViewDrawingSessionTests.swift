@@ -825,8 +825,7 @@ struct ChartContainerViewDrawingSessionTests {
         let vp = upperV.renderState.viewport
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
         let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
-        let x1 = m.indexToX(vp.startIndex + 2) + vp.geometry.candleStep / 2
-        let x2 = m.indexToX(vp.startIndex + 4) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
         let midY = vp.mainChartFrame.midY
 
         // 1) GoldenRatioTool (2 锚)
@@ -854,7 +853,7 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.pendingAnchors.count == 2)
         #expect(engine.drawings.count == 1)
 
-        upperC.handleDrawingTapForTesting(at: CGPoint(x: x2, y: midY + 10))
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 10))
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
         #expect(engine.drawings.count == 2)
         let wave = try #require(engine.drawings.last)
