@@ -115,7 +115,7 @@
 **Files:**
 - Create: `backend/tests/test_rebuild_closure_guards.py`
 
-- [ ] **Step 1: 实现可复用闭合守卫纯函数 + `tmp_path` 自测（保持当前 v1 仓库绿灯）**
+- [x] **Step 1: 实现可复用闭合守卫纯函数 + `tmp_path` 自测（保持当前 v1 仓库绿灯）**
   - 实现 `scan_old_fingerprints(repo_root, *, expected_old_rows, historical_allowlist, p11b_relpath, fixture_relpath)`：
     - 使用 `os.walk(repo_root, onerror=_raise_walk_error, followlinks=False)`，并在进入树根、每个目录项（`dirnames`）与每个文件项（`filenames`）时**显式执行 `os.path.islink` 校验**：任何顶层/嵌套目录软链接或文件软链接、任何不可读子目录或不可解码/不可读非二进制文件**立即 fail-closed 报错**（避免 `followlinks=False` 将未跟进的目录软链接悄悄跳过）；
     - 断言遍历命中期待顶层目录与关键文件（防止挂载/目录缺失造成空转）；
@@ -143,16 +143,16 @@
 **Interfaces:**
 - Consumes: `backend/sql/schema.sql`, `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`, `backend/rebuild_training_sets.py` (`main`, `PINNED_TARGETS`, `assert_byte_identical`), `backend/generate_rebuild_sql.py` (`main`, `verify_generated_sql`, `assert_sql_copies_byte_identical`), Task 0 的 `backend/tests/test_rebuild_closure_guards.py` 真实守卫函数。
 
-- [ ] **Step 1: 启动一次性本地克隆库，建目标库与真实口径只读源库**
+- [x] **Step 1: 启动一次性本地克隆库，建目标库与真实口径只读源库**
   - 使用 `postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c` 启动容器 `p4-3-clone-rehearsal`（端口 `127.0.0.1:55432:5432`，默认库 `kline_trainer`，用户 `kline`）。
   - 在 `kline_trainer` 灌入 `backend/sql/schema.sql`，运行 `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 确认 `P6b GATE PASS`；原样插入生产 3 行（`id=1,2,3`，完整七元组 + `851f9444`/`32892a5f`/`150d8d6c`，`schema_version=1`，`status='unsent'`）并校准序列。
   - 在同一容器另建 `kline_source_clone` 库，灌入 `backend/sql/schema.sql` 并写入确定性合成全周期源数据（`stocks`、`stock_coverage`、`klines`），使其精确覆盖 `PINNED_TARGETS` 的 3 个 `(stock_code, start_datetime)` 且 `compute_after_end` 严格算出 `1777996799` / `1782835199` / `1782835199`。
 
-- [ ] **Step 2: 准备 `/tmp/p4-3-rehearsal/` 一致 v1 夹具、跑真 R2 CLI 与 R3 SQL**
+- [x] **Step 2: 准备 `/tmp/p4-3-rehearsal/` 一致 v1 夹具、跑真 R2 CLI 与 R3 SQL**
   - **v1 文件夹具**：只读复制 `~/qmt_trial_out/*.zip` 到 `/tmp/p4-3-rehearsal/v1_zips/`（验证字节与 CRC32 精确等于 `851f9444`/`32892a5f`/`150d8d6c` 且内含 `user_version=1`）；⛔ 全程对 `~/qmt_trial_out/` 只读零写入。
   - **真 R2 + R3 演练产物**：调用 `backend/rebuild_training_sets.py`（`--dsn` 指向 `kline_source_clone`，`--p11-sql` 指向仓内 v1 P11）产出第 2 代合成包到 `/tmp/p4-3-rehearsal/out_v2_a` 与保留清单 `/tmp/p4-3-rehearsal/retained/manifest.json`（确认源库 4 表零写入、确定性自证通过）；再调用 `backend/generate_rebuild_sql.py` 生成两份逐字节一致的保留 R3 演练版 `P11` / `P15` / `P11b` 到 `/tmp/p4-3-rehearsal/retained/sql_repo` 与 `sql_deploy`。
 
-- [ ] **Step 3: 逐一实跑 5 种形态 + 全部控制项并记录「怎么造的 / 观察到什么 / 走到哪个出口」**
+- [x] **Step 3: 逐一实跑 5 种形态 + 全部控制项并记录「怎么造的 / 观察到什么 / 走到哪个出口」**
   1. **形态① — R4 中途失败与完整恢复矩阵（①a、①b、①c、①d 与 SQL 恢复）**：
      - **①a（staging 中断，未 rename）**：在 `deploy/training-sets` 与 `handoff/training-sets` 放真 v1 包，在 `deploy/training-sets.new` 仅拷入第 1 个 v2 包后中止 → 查 `kline_trainer` 3 行仍是旧七元组、两根仍为 v1 → 恢复助手识别残缺 `.new` 并删除，从保留 v2 包重新 staging + `os.fsync` 后完成切换。
      - **①b（两次 rename 之间中断，live 目录暂失）**：完成第 1 次 rename（`deploy/training-sets` → `deploy/training-sets.v1-archive`）+ `fsync(deploy)` 后、第 2 次 rename 前中止 → 观察到 `deploy/training-sets` 缺失、库仍为旧七元组 → 校验 `.new` 完整后完成第 2 次 rename + 双根与 `$DIR/sql` 全量无条件 re-`fsync` → 校验通过。
@@ -175,7 +175,7 @@
      - 构造**独立的完整后切过（post-cutover）演练基线**：克隆库已处于第 2 代（v2 库 + 双根 v2 `training-sets` + 双处 `v1-archive`），且完整隔离候选树 `/tmp/p4-3-rehearsal/candidate_repo/` 在复制仓库文件后**完整施加 Task 5 全部预期变更**：第 2 代克隆版 `P11`/`P15`/`P11b`、克隆 `backend/tests/fixtures/p4_3_v2_manifest_tuples.json`、同步更新的 `deployment.md` / `2026-08-14-qmt-nas-deployment-design.md` / `2026-09-01-trainingset-timestamp-semantics-design.md` / 本计划文档、**同步迁移至第 2 代的 `backend/tests/test_generate_rebuild_sql.py` / `test_rebuild_training_sets.py` / `test_deployment_source_texts.py`、以及开启全仓 live test 的 `backend/tests/test_rebuild_closure_guards.py`**；设置 `id=1` 为 `status='sent'` + 完整租约列，并记录两处 `v1-archive` 全部文件的 `(inode, size, mtime_ns, crc32)`；
      - 实测：① 走重出货准入（确认 DB v2 + 双根匹配保留清单，不跑 v1-only 预检）；② 用 `rebuild_training_sets.py --old-snapshot <retained-manifest>` 从 `kline_source_clone` 重跑 R2 产新包到 `out_v2_reissue`；③ 比对 `manifest_reissue.json` `new` 七元组与保留清单一致且 `assert_byte_identical(out_v2_a, out_v2_reissue)`；④ **在 `candidate_repo/backend` 工作目录下执行 `python ./generate_rebuild_sql.py --manifest /tmp/p4-3-rehearsal/retained/manifest.json --out-dir /tmp/p4-3-rehearsal/r3_should_fail`**（`generate_rebuild_sql.py` 无 shebang，须由 `python` 解释器启动并传齐 `--out-dir`，默认模板指向 `candidate_repo` 内第 2 代 `P11`/`P15`），实证本地 R3 返回非零且 **stderr** 诊断精确包含 `VALUES 未变化`（对应 `backend/generate_rebuild_sql.py:386-389`），随后校验并复用保留 R3 SQL 产物；⑤ **额外测试打断后 v2 重出货恢复**：在重出货 R4 将 `deploy/training-sets` 归档为 `v2-archive` 后、提升 `.new` 前中断（live 缺失且 `v1-archive` + `v2-archive` 共存）→ 恢复助手**绝不动两处 `v1-archive`**、验证/重 staging `.new` 后提升为 live 并全量 re-`fsync`；⑥ 在持锁会话带内执行保留的 `P15` 将 `sent` 复位回 `unsent`（lease 三列 NULL）；⑦ 恢复完成后在当前最新状态执行与 Task 5 完全同构的 **R6 ①–⑤ 全部 5 项门禁**：① `deploy` 与 `handoff` 双根 3 包 CRC32 == 保留清单【新值】；② 每包内 `PRAGMA user_version == 2` 且唯一成员名为 `<code>_<start>.db`；③ 克隆库 `training_sets` 恰好 3 行且与保留清单【新值】完整七元组双向 `EXCEPT ALL` 为 0，并全部 `unsent`、lease 三列为 `NULL`；④ 在 `candidate_repo/backend` 内按 `set +e` 执行 4 模块 `--junitxml` 门（`rm -f /tmp/rehearsal-junit.xml && PYTHONDONTWRITEBYTECODE=1 python -m pytest tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/rehearsal-junit.xml; pytest_rc=$?`），同时运行 `ElementTree` 解析 `/tmp/rehearsal-junit.xml` 断言 `0 skipped / 0 failed / 0 errored`（`xml_rc=$?`），要求 **BOTH `pytest_rc == 0` AND `xml_rc == 0`**；⑤ `diff -q` 逐字节比对 `sql_dir` 与 `candidate_repo/docs/runbooks/` 三份 SQL（`P11`/`P15`/`P11b`）且 `candidate_repo` `p4_3_v2_manifest_tuples.json` 与保留清单 `old`/`new` 七元组一致；并断言两处 `v1-archive` 所有文件 `(inode, size, mtime_ns, crc32)` 零变化。
 
-- [ ] **Step 4: 清理克隆容器与临时目录并记录结果**
+- [x] **Step 4: 清理克隆容器与临时目录并记录结果**
   - `docker rm -f p4-3-clone-rehearsal && rm -rf /tmp/p4-3-rehearsal`
   - 将完整实测记录写入本计划文档末尾并提交。
 
@@ -361,7 +361,43 @@ Unresolved blockers: none
 ---
 
 ## 克隆库崩溃恢复演练实测记录（§7 判据 10）
-（待 Task 1 实测完成后逐条记录「怎么造的 / 观察到什么 / 按处方走到哪个出口」）
+
+- **环境与基线（2026-12-02，本地全隔离未碰生产与 `qmt-trial`）**：
+  - 容器：`p4-3-clone-rehearsal`（`postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c`，`127.0.0.1:55432:5432`）；`kline_trainer` 灌入 `backend/sql/schema.sql` 过 `P6b GATE PASS`（62/62）与仓库 v1 `P11`（`P11 GATE PASS`，3 行 `851f9444`/`32892a5f`/`150d8d6c`）；`kline_source_clone` 灌入确定性 6 周期源数据（`klines=80376`, `stocks=2`, `dense_days=871`）；只读复制 `~/qmt_trial_out/*.zip` 验证 CRC32 与 `user_version=1`。
+  - 真 R2 CLI（`rebuild_training_sets.py --p11-sql`）发出 62 条纯读 SQL，确定性自证通过，算出第 2 代合成包（`000001.SZ@1756656000 -> 1777996799, 3668245d`；`600519.SH@1762099200 -> 1782835199, e32c1610`；`000001.SZ@1762099200 -> 1782835199, b6045033`）；真 R3 CLI（`generate_rebuild_sql.py`）产出逐字节一致 `sql_repo` / `sql_deploy`。
+- **形态①a（staging 仅拷入 1 包中断，未 rename）**：
+  - **怎么造的**：双根为 v1，在 `deploy/training-sets.new-20261202` 仅写入 `000001.SZ_1756656000.zip` 后中止。
+  - **观察到什么**：`kline_trainer` 3 行保持 `OLD`（7 元组未动），两根仍为 v1。
+  - **按处方走到哪个出口**：恢复助手删除残缺 `training-sets.new-20261202`，从保留 v2 包重 staging + `os.fsync` 并切换 `deploy` 与 `handoff` 双根至 v2（动作：`removed incomplete staging dir`, `promoted staged v2 -> live`），双根过 R6 ①②。
+- **形态①b（两次 rename 之间中断，live 目录暂失）**：
+  - **怎么造的**：完整 staging `training-sets.new-b` 后完成 rename 1（`training-sets -> training-sets.v1-archive-b`）+ `fsync(parent)` 后、rename 2 前中止。
+  - **观察到什么**：`deploy/training-sets` 缺失，`training-sets.new-b` 完整，DB 保持 `OLD`。
+  - **按处方走到哪个出口**：校验 `.new-b` 完整后执行 rename 2 提升为 `live` 并对双根与 `sql_dir` 无条件全量 `os.fsync`，`v1-archive` 完整保留。
+- **形态①c（单侧 `deploy=v2, handoff=v1` + 部分 SQL `P11b` 篡改）**：
+  - **怎么造的**：`deploy` 切至 v2 而 `handoff` 维持 v1，并篡改 `sql/2026-08-24-qmt-nas-p11b-update-training-sets.sql`。
+  - **观察到什么**：检出 `sql/P11b` 失配、`handoff` 为 v1，DB 为 `OLD`。
+  - **按处方走到哪个出口**：从保留 `sql_deploy` 恢复 `P11b` 并过 `diff -q`，切换 `handoff` 至 v2，并对双 live 根（含原已 v2 根）与 `sql_dir` 无条件全量 `os.fsync`。
+- **形态①d（单侧 `deploy=v1, handoff=v2` + 整目录 `sql_dir` 丢失）**：
+  - **怎么造的**：`handoff` 切至 v2 而 `deploy` 仍为 v1，并 `shutil.rmtree(sql_dir)` 删除整目录。
+  - **观察到什么**：`sql_dir` 不存在、`deploy` 为 v1。
+  - **按处方走到哪个出口**：重建 `sql_dir`（`0755`）并完整恢复全部 **7 个批准 SQL 文件**（`schema.sql`、`2026-08-24-qmt-nas-p6b-schema-shape-check.sql`、`2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql`、`0005_schema_version_fail_closed_forward.sql`、`P11`、`P15`、`P11b`）过 `diff -q`，补切 `deploy` 至 v2 并全量无条件 `os.fsync`。
+- **形态②（`P11b` 未打印成功三态分诊 + 双流协议 + EOF 原后端围栏 + R4 边界失锁 + R7 活会话放锁）**：
+  - **怎么造的**：① 在持锁双向管道 `psql` 会话注入 `pg_sleep(4)` 后强杀本地客户端制造 EOF（远端 `pid=152` 仍存活持锁）；② 造 P11b 身份闸失配回滚模拟支 A；③ 丢弃成功执行的 P11b 输出模拟支 B；④ 改写 `id=1` 为 `851f9444`/`v1` 造 1 旧 + 2 新混合态模拟支 C；⑤ 在真实 R4 `stage_and_switch_root` rename 间隙外部执行 `pg_terminate_backend(254)`。
+  - **观察到什么**：① EOF 后旁路见 `OLD` 但 `pid=152` 仍存活持锁，控制器拒绝当场重试，调用 `pg_terminate_backend(152)` 返回 `True` 并确认 `pg_stat_activity`/`pg_locks` 归零后重开恢复锁重试 `P11b` 成功（stdout 含 `COMMIT`/`SCRIPT_DONE_P11B`/匹配 `pid`，stderr 含 `P11B GATE PASS`）；② 支 B 恢复锁下分诊为 `NEW`，盲目重跑 P11b 返回 `rc=3` 且 0 行改动，按处方跳过 `P11b` 执行 `P15` 后过 R6 ①②③；③ 支 C 检出 `MIXED(old=(3, 2, 2), new=(3, 1, 1))`，P11b 返回 `rc=3` 中止；④ R4 边界失锁立即捕获 `LOCK_LOST_OR_MISMATCH: expected=(254,...), got=[]` 阻断 R5（DB 零修改）；⑤ R7 执行 `pg_advisory_unlock` 返回 `t`，且在 `\q` 退出之前同一旁路查询同时确认原会话仍存活 `1` 行与该锁 `0` 行，`\q` 后全局仍为 `0` 行。
+  - **按处方走到哪个出口**：5 条控制路径严格按 §3.4 双流协议、EOF 围栏与 R7 活会话放锁序收口。
+- **形态③（R2 产物有疑 → 真实 CLI `--old-snapshot` 确定性重跑）**：
+  - **怎么造的**：以 `--old-snapshot /tmp/p4-3-rehearsal/retained/manifest.json` 再次调用真实 `backend/rebuild_training_sets.py` 重跑至 `out_v2_det`。
+  - **观察到什么**：`assert_byte_identical(out_v2_a, out_v2_det)` 与 3 包 CRC32 完全相同，源库 4 表计数前后一致（`{'stocks': 2, 'klines': 80376, 'stock_coverage': 2, 'training_sets': 0}`），0 写入。
+  - **按处方走到哪个出口**：验证任意时刻重跑可复得逐字节一致的第 2 代产物。
+- **形态④（R5 提交后掉电等价模拟 + 延迟父目录 `fsync` 失败阻断 R5）**：
+  - **⚠️ 诚实边界**：本地 macOS/Docker 无法物理断电测试内核页缓存丢弃，本步采用 spec §3.4 定义的等价状态模拟（将在 CP-1 汇报提请用户显式确认）。
+  - **怎么造的**：① R4 故意 `skip_fsync=True` 切换后在锁会话提交 `P11b`，随即把双 live 根退回 v1 夹具并删除 `sql/schema.sql` 模拟掉电丢失目录项；② 另在真实 R4 第 2 次 rename 后注入父目录 `os.fsync` 抛 `OSError(5, 'Injected EIO...')`。
+  - **观察到什么**：① 重启查 R6①②失败而库 7 元组分诊为 `NEW`，按恢复矩阵修复双根+`sql_dir` 并全量无条件 `os.fsync` 后跳过 `P11b` 跑 `P15`，R6 ①②③全绿；② 延迟 `fsync` 抛 `OSError` 直接阻断 R5，DB 维持 `OLD`。
+  - **按处方走到哪个出口**：库侧为 `NEW` 时绝不重跑 `P11b`，修复文件与 `sql_dir` 后执行 `P15` 并过收口闸。
+- **非崩溃形态⑤（曝光后重出货：完整 Task 5 覆写隔离候选树 R1–R6 + 本地 R3 拒签 + 打断后 v2 重出货）**：
+  - **怎么造的**：基于第 2 代克隆库（设 `id=1` 为 `status='sent'` + 完整租约三列）+ 双处 v2 目录 + 双处 `v1-archive`（快照 6 个文件 `(inode, size, mtime_ns, crc32)`）；在 `/tmp/p4-3-rehearsal/candidate_repo/` 完整施加 Task 5 全部预期变更（v2 SQL、`p4_3_v2_manifest_tuples.json`、同步文档、迁移后 3 个测试模块与激活真仓测试的 `test_rebuild_closure_guards.py`）；再造一次重出货 R4 将 `deploy/training-sets` 归档为 `v2-archive` 后、`.new` 提升前中断。
+  - **观察到什么**：① 走重出货准入（DB v2 + 双根匹配保留清单），R2 `--old-snapshot` 产出与 `out_v2_a` 逐字节一致；② 从 `candidate_repo/backend` 执行 `python ./generate_rebuild_sql.py --manifest ... --out-dir /tmp/p4-3-rehearsal/r3_should_fail` 返回非零且 **stderr** 精确打印 `SQL 生成中止：结构 diff 失败：生成结果与模板完全相同、VALUES 未变化（p11_expected）`；③ 打断后恢复助手绝不动两处 `v1-archive`，补齐 `.new -> live` 并全量 re-`fsync`；④ 带内 `P15` 将 `sent` 复位回 `unsent`（lease 三列 `NULL`）；⑤ 跑齐 R6 ①–⑤ 全部 5 项：双根 CRC32 与 `user_version=2`/单成员 `.db` 对齐、`training_sets` 3 行双向 `EXCEPT ALL == 0` 且全 `unsent`/NULL 租约、4 模块 `--junitxml` pytest 门实测 `147 passed in 6.57s`（`tests=147, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）、SQL/manifest 对账一致，且两处 `v1-archive` 共 6 个文件 `(inode, size, mtime_ns, crc32)` 零变化。
+  - **按处方走到哪个出口**：曝光后重出货严格走 R1–R6 再重建一次并保持 `v1-archive` 完整不变，随后清理 `docker rm -f p4-3-clone-rehearsal && rm -rf /tmp/p4-3-rehearsal`，`~/qmt_trial_out/` 三包验证零改动。
 
 ---
 
