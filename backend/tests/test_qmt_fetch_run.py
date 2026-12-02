@@ -2145,3 +2145,63 @@ def test_finalize_run_all_six_failure_branches_d_s4b_4_criterion_2f(roots, monke
         assert rep_leg_pass.manifest["source_verification"] == "partial"
     finally:
         os.close(lock_fd)
+
+
+def test_finalize_run_projects_snapshot_manifest_to_partial(roots):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    _src_fd, stg_fd, _src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed="s4b-task1-test")
+
+    try:
+        snapshot_manifest, export_log_bytes = _seed_manifest()
+        (stg_path / "export_log.csv").write_bytes(export_log_bytes)
+        snapshot_manifest["source_snapshot"]["gmt_token"] = "@GMT-2026.12.01-12.00.00"
+        agg_sha = qmt_manifest.aggregate_sha256(
+            qmt_manifest.manifest_members(snapshot_manifest)
+        )
+        snapshot_manifest["source_verification"] = "snapshot"
+        snapshot_manifest["source_verification_evidence"] = {
+            "level": "snapshot",
+            "passes": [
+                {
+                    "pass": 1,
+                    "files_verified": len(snapshot_manifest["files"]) + 1,
+                    "aggregate_sha256": agg_sha,
+                    "completed_at": "2026-12-01T12:00:05Z",
+                }
+            ],
+            "mount_check": {"verified_against_mount": True},
+        }
+
+        atomic_write_json(stg_fd, MANIFEST_NAME, snapshot_manifest, full_sync=False)
+        ledger = begin_run(stg_fd, skip_existing_verify=False)
+        last_committed = copy.deepcopy(snapshot_manifest)
+
+        report = qmt_fetch_run._finalize_run(
+            stg_fd,
+            last_committed,
+            outcome=qmt_manifest.clean_finish(),
+            ledger=ledger,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+        )
+        assert report.exit_code == 0
+        assert report.status == "completed"
+        assert report.manifest is not None
+        assert report.manifest["source_verification"] == "partial"
+        assert report.manifest["source_verification_evidence"] == {
+            "level": "partial",
+            "passes": [],
+        }
+
+        disk_manifest, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert disk_manifest["source_verification"] == "partial"
+        assert disk_manifest["source_verification_evidence"] == {
+            "level": "partial",
+            "passes": [],
+        }
+    finally:
+        os.close(lock_fd)
