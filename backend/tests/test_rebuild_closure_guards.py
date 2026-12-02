@@ -95,9 +95,17 @@ _B50_FORBIDDEN_SUBSTRINGS: tuple[str, ...] = (
     "恢复 v1 后即可继续服务",
 )
 _B50_FORBIDDEN_REGEXES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"回滚到\s*v?1[^\n。]*?(?:库存|服务|客户端)[^\n。]*?(?:可用|可消费|恢复)"),
-    re.compile(r"(?<!不得)把\s*v1\s*(?:包)?放回去(?:恢复|继续)(?:服务|消费)"),
+    re.compile(
+        r"回滚到\s*v?1(?:\s*包)?\s*(?:后\s*)?[^。\n]*?(?:库存|服务|客户端)[^。\n]*?(?:可用|可消费|恢复)"
+    ),
+    re.compile(r"(?<!不得)把\s*v1\s*(?:包\s*)?放回去\s*(?:恢复|继续)\s*(?:服务|消费)"),
 )
+
+INDEPENDENT_V1_HASH_BY_TARGET: dict[tuple[str, int], str] = {
+    ("000001.SZ", 1756656000): "851f9444",
+    ("600519.SH", 1762099200): "32892a5f",
+    ("000001.SZ", 1762099200): "150d8d6c",
+}
 
 
 class ClosureGuardError(AssertionError):
@@ -115,24 +123,41 @@ def _read_utf8_strict(path: Path, *, rel: str) -> str:
         raise ClosureGuardError(f"非二进制受控文件 {rel} UTF-8 解码失败：{exc}") from exc
 
 
-def _normalize_row(row: Mapping[str, object], *, where: str) -> dict[str, object]:
-    missing = [c for c in r._P11_EXPECTED_COLUMNS if c not in row]
-    if missing:
-        raise ClosureGuardError(f"{where} 缺少必需字段 {missing}")
-    return {
-        "stock_code": str(row["stock_code"]),
-        "stock_name": str(row["stock_name"]),
-        "start_datetime": int(row["start_datetime"]),
-        "end_datetime": int(row["end_datetime"]),
-        "schema_version": int(row["schema_version"]),
-        "file_path": str(row["file_path"]),
-        "content_hash": str(row["content_hash"]),
-    }
+def _loads_json_strict(json_text: str, *, relpath: str) -> object:
+    """严格解析 JSON：拒绝重复键，避免后键静默覆盖导致守卫漏检。"""
+
+    def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ClosureGuardError(f"{relpath} JSON 存在重复键 {key!r}")
+            obj[key] = value
+        return obj
+
+    try:
+        return json.loads(json_text, object_pairs_hook=_no_duplicate_keys)
+    except json.JSONDecodeError as exc:
+        raise ClosureGuardError(f"{relpath} 非合法 JSON：{exc}") from None
 
 
-def _ordered_rows(rows: Sequence[Mapping[str, object]], *, where: str) -> list[dict[str, object]]:
-    norm = [_normalize_row(item, where=where) for item in rows]
-    return gsql._order_by_pinned_targets(norm)
+def _ordered_rows(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    where: str,
+    expect_schema_version: int,
+) -> list[dict[str, object]]:
+    if not isinstance(rows, list):
+        raise ClosureGuardError(f"{where} 必须为 list，实际为 {type(rows).__name__}")
+    try:
+        r.assert_seven_tuple_shape(
+            rows,
+            where=where,
+            expect_schema_version=expect_schema_version,
+        )
+        r.assert_matches_pinned_targets(rows, where=where)
+    except r.RebuildMismatch as exc:
+        raise ClosureGuardError(str(exc)) from exc
+    return gsql._order_by_pinned_targets(rows)
 
 
 def _walk_repo_files(
@@ -272,8 +297,16 @@ def _verify_p11b_scoped_hashes(
             row_dict[col] = val
         parsed_old_rows.append(row_dict)
 
-    want_old = _ordered_rows(expected_old_rows, where="expected_old_rows")
-    got_old = _ordered_rows(parsed_old_rows, where=f"{relpath}:p11b_old_expected")
+    want_old = _ordered_rows(
+        expected_old_rows,
+        where="expected_old_rows",
+        expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+    )
+    got_old = _ordered_rows(
+        parsed_old_rows,
+        where=f"{relpath}:p11b_old_expected",
+        expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+    )
     if got_old != want_old:
         raise ClosureGuardError(
             f"{relpath} p11b_old_expected 七元组与预期 old 不一致：\n"
@@ -288,10 +321,7 @@ def _verify_fixture_scoped_hashes(
     relpath: str,
 ) -> dict[str, object]:
     """用 JSON 解析校验夹具中旧指纹仅允许出现在 `old[*].content_hash`。"""
-    try:
-        data = json.loads(json_text)
-    except json.JSONDecodeError as exc:
-        raise ClosureGuardError(f"{relpath} 非合法 JSON：{exc}") from None
+    data = _loads_json_strict(json_text, relpath=relpath)
 
     if not isinstance(data, dict) or not isinstance(data.get("old"), list) or not isinstance(data.get("new"), list):
         raise ClosureGuardError(f"{relpath} 必须为含 'old' 与 'new' 列表的 JSON 对象")
@@ -318,12 +348,25 @@ def _verify_fixture_scoped_hashes(
     if bad_paths:
         raise ClosureGuardError(f"{relpath} 在 old[*].content_hash 之外泄露旧指纹：{bad_paths}")
 
-    want_old = _ordered_rows(expected_old_rows, where="expected_old_rows")
-    got_old = _ordered_rows(data["old"], where=f"{relpath}:old")
+    want_old = _ordered_rows(
+        expected_old_rows,
+        where="expected_old_rows",
+        expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+    )
+    got_old = _ordered_rows(
+        data["old"],
+        where=f"{relpath}:old",
+        expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+    )
     if got_old != want_old:
         raise ClosureGuardError(
             f"{relpath} old 七元组与预期不一致：\n  实际：{got_old}\n  预期：{want_old}"
         )
+    _ordered_rows(
+        data["new"],
+        where=f"{relpath}:new",
+        expect_schema_version=gsql.SCHEMA_VERSION,
+    )
     return data
 
 
@@ -444,19 +487,33 @@ def _collect_b50_scope_files(repo_root: Path) -> list[Path]:
 
 
 def check_b50_wording(repo_root: Path) -> int:
-    """B50 文案守卫：运维部署作用域内不得宣称回滚到 v1 后库存/服务可用。"""
+    """B50 文案守卫：运维部署作用域内不得宣称回滚到 v1 后库存/服务可用（含跨行软换行）。"""
     files = _collect_b50_scope_files(repo_root)
     violations: list[str] = []
     for p in files:
         rel = p.relative_to(repo_root).as_posix()
         text = _read_utf8_strict(p, rel=rel)
+        line_hit = False
         for lineno, line in enumerate(text.splitlines(), start=1):
             for phrase in _B50_FORBIDDEN_SUBSTRINGS:
                 if phrase in line:
                     violations.append(f"{rel}:{lineno}: 命中禁用表述 {phrase!r}")
+                    line_hit = True
             for pat in _B50_FORBIDDEN_REGEXES:
                 if pat.search(line):
                     violations.append(f"{rel}:{lineno}: 命中禁用模式 {pat.pattern!r}")
+                    line_hit = True
+        if not line_hit:
+            for p_idx, para in enumerate(re.split(r"\n\s*\n", text), start=1):
+                collapsed = re.sub(r"\s+", " ", para).strip()
+                if not collapsed:
+                    continue
+                for phrase in _B50_FORBIDDEN_SUBSTRINGS:
+                    if phrase in collapsed:
+                        violations.append(f"{rel}:para#{p_idx}: 命中跨行禁用表述 {phrase!r}")
+                for pat in _B50_FORBIDDEN_REGEXES:
+                    if pat.search(collapsed):
+                        violations.append(f"{rel}:para#{p_idx}: 命中跨行禁用模式 {pat.pattern!r}")
     if violations:
         raise ClosureGuardError("B50 文案守卫失败：\n  " + "\n  ".join(violations))
     return len(files)
@@ -488,8 +545,16 @@ def verify_sql_bundle_against_manifest(
     p11b_relpath: str = DEFAULT_P11B_RELPATH,
 ) -> None:
     """使用 `generate_rebuild_sql.verify_generated_sql` 对仓库三份 SQL 与清单新旧七元组做 AST 复核。"""
-    norm_old = _ordered_rows(old_rows, where="old_rows")
-    norm_new = _ordered_rows(new_rows, where="new_rows")
+    norm_old = _ordered_rows(
+        old_rows,
+        where="old_rows",
+        expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+    )
+    norm_new = _ordered_rows(
+        new_rows,
+        where="new_rows",
+        expect_schema_version=gsql.SCHEMA_VERSION,
+    )
 
     p11_text = _read_utf8_strict(repo_root / p11_relpath, rel=p11_relpath)
     p15_text = _read_utf8_strict(repo_root / p15_relpath, rel=p15_relpath)
@@ -717,6 +782,64 @@ def test_tmp_b50_and_sql_bundle_verification(tmp_path: Path) -> None:
         verify_sql_bundle_against_manifest(tmp_path, old_rows=old_rows, new_rows=bad_new)
 
 
+def test_tmp_fixture_rejects_duplicate_json_key_and_invalid_row_shape(tmp_path: Path) -> None:
+    """严格契约守卫：fixture JSON 重复键、字符串类型退化或重复 4 行必须 fail-closed。"""
+    old_rows, new_rows = _build_v2_candidate_tree(tmp_path)
+    fixture_path = tmp_path / DEFAULT_FIXTURE_RELPATH
+
+    # 1. new[*] 中出现重复 content_hash 键：后键为新指纹，前键泄露旧指纹
+    dup_key_json = (
+        json.dumps({"old": old_rows, "new": new_rows}, ensure_ascii=False, indent=2)
+        .replace(
+            f'"content_hash": "{_SYN_NEW_HASHES[0]}"',
+            f'"content_hash": "{FORBIDDEN_OLD_HASHES[0]}", "content_hash": "{_SYN_NEW_HASHES[0]}"',
+            1,
+        )
+    )
+    fixture_path.write_text(dup_key_json, encoding="utf-8")
+    with pytest.raises(ClosureGuardError, match="重复键"):
+        scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
+
+    # 2. schema_version 字符串退化（"1" != int 1）必红
+    coerced_old = [dict(row) for row in old_rows]
+    coerced_old[0]["schema_version"] = "1"
+    fixture_path.write_text(
+        json.dumps({"old": coerced_old, "new": new_rows}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    with pytest.raises(ClosureGuardError, match="schema_version 不是整数"):
+        scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
+
+    # 3. 重复第 4 行 & 改换新指纹的第 4 行（4 行 != 3 行）均必红
+    dup_new = [dict(row) for row in new_rows] + [dict(new_rows[0])]
+    fixture_path.write_text(
+        json.dumps({"old": old_rows, "new": dup_new}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    with pytest.raises(ClosureGuardError, match="4 行却只有 3 个不同的 content_hash"):
+        scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
+
+    extra_new = [dict(row) for row in new_rows] + [{**dict(new_rows[0]), "content_hash": "dddddddd"}]
+    fixture_path.write_text(
+        json.dumps({"old": old_rows, "new": extra_new}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    with pytest.raises(ClosureGuardError, match="应有 3 行，实际 4 行"):
+        scan_old_fingerprints(tmp_path, expected_old_rows=old_rows)
+
+
+def test_tmp_b50_rejects_soft_line_break_split_wording(tmp_path: Path) -> None:
+    """B50 文案守卫：跨软换行的禁止表述同样必须 fail-closed 拦截。"""
+    _build_v2_candidate_tree(tmp_path)
+    dep = tmp_path / "docs" / "runbooks" / "2026-08-24-qmt-nas-deployment.md"
+    dep.write_text(
+        dep.read_text(encoding="utf-8") + "\n遇到故障可回滚到 v1 后\n库存可用。\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ClosureGuardError, match="B50 文案守卫失败"):
+        check_b50_wording(tmp_path)
+
+
 def test_repo_b50_operational_docs_are_currently_clean() -> None:
     """当前仓内运维文档（docs/runbooks/** + 2026-08-14 设计文档）B50 文案基线全绿。"""
     assert check_b50_wording(REPO_ROOT) >= 10
@@ -724,13 +847,27 @@ def test_repo_b50_operational_docs_are_currently_clean() -> None:
 
 def test_live_repo_closure_after_v2_cutover() -> None:
     """R6④ 真仓闭合闸：第 2 代切换收官后，真实仓库通过全仓旧指纹扫描、B50、主 spec 回滚清理与 3 份 SQL 校验。"""
-    fixture_data = json.loads(
-        _read_utf8_strict(REPO_ROOT / DEFAULT_FIXTURE_RELPATH, rel=DEFAULT_FIXTURE_RELPATH)
+    fixture_data = _loads_json_strict(
+        _read_utf8_strict(REPO_ROOT / DEFAULT_FIXTURE_RELPATH, rel=DEFAULT_FIXTURE_RELPATH),
+        relpath=DEFAULT_FIXTURE_RELPATH,
     )
-    res = scan_old_fingerprints(REPO_ROOT, expected_old_rows=fixture_data["old"])
+    assert isinstance(fixture_data, dict)
+    expected_old_rows = [
+        {
+            "stock_code": t.stock_code,
+            "stock_name": t.stock_code,
+            "start_datetime": t.start_datetime,
+            "end_datetime": t.expected_end_datetime,
+            "schema_version": r.LEGACY_SCHEMA_VERSION,
+            "file_path": r.container_file_path(t.stock_code, t.start_datetime),
+            "content_hash": INDEPENDENT_V1_HASH_BY_TARGET[(t.stock_code, t.start_datetime)],
+        }
+        for t in r.PINNED_TARGETS
+    ]
+    res = scan_old_fingerprints(REPO_ROOT, expected_old_rows=expected_old_rows)
     assert len(res["allowlist_hits"]) == len(HISTORICAL_OLD_HASH_ALLOWLIST)
     assert check_b50_wording(REPO_ROOT) >= 10
     check_spec_rollback_clean(REPO_ROOT)
     verify_sql_bundle_against_manifest(
-        REPO_ROOT, old_rows=fixture_data["old"], new_rows=fixture_data["new"]
+        REPO_ROOT, old_rows=expected_old_rows, new_rows=fixture_data["new"]
     )

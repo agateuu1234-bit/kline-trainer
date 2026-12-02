@@ -203,7 +203,17 @@ def test_render_p11_and_p15_diff_only_in_expected_values():
         (gsql.render_p11_sql, p11_tpl, "p11_expected", len(p11_tpl.splitlines()) - 6),
         (gsql.render_p15_sql, p15_tpl, "p15_expected", len(p15_tpl.splitlines()) - 6),
     ):
+        kind = "p11" if table_name == "p11_expected" else "p15"
         rendered = fn(tpl, new_rows)
+        # AST + 区间逐行等式：VALUES 之外逐字节相等，且 pglast 解析回环精确匹配 new_rows
+        gsql.assert_template_diff_only_in_values(
+            tpl,
+            rendered,
+            table_names=(table_name,),
+            expected_old_rows=len(r.PINNED_TARGETS),
+            expected_new_rows=len(r.PINNED_TARGETS),
+        )
+        gsql.verify_generated_sql(rendered, kind=kind, expected_new=new_rows)
         diff = list(
             difflib.unified_diff(
                 tpl.splitlines(), rendered.splitlines(), lineterm="", n=0

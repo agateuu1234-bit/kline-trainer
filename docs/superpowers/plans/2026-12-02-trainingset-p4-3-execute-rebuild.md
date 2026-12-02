@@ -145,7 +145,7 @@
 
 - [x] **Step 1: 启动一次性本地克隆库，建目标库与真实口径只读源库**
   - 使用 `postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c` 启动容器 `p4-3-clone-rehearsal`（端口 `127.0.0.1:55432:5432`，默认库 `kline_trainer`，用户 `kline`）。
-  - 在 `kline_trainer` 灌入 `backend/sql/schema.sql`，运行 `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 确认 `P6b GATE PASS`；原样插入生产 3 行（`id=1,2,3`，完整七元组 + `851f9444`/`32892a5f`/`150d8d6c`，`schema_version=1`，`status='unsent'`）并校准序列。
+  - 在 `kline_trainer` 灌入 `backend/sql/schema.sql`，运行 `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 确认 `P6b GATE PASS`；首轮演练以仓内 v1 `P11` 插入 3 行（`id=1,2,3`，完整七元组 + `851f9444`/`32892a5f`/`150d8d6c`，`schema_version=1`，`status='unsent'`）；并在 CP-2 查见 NAS 生产实库为 `id=3,4,5` 后，另起隔离容器 `p4-3-clone-ids` 按精确生产主键（`id=3,4,5` + `setval('training_sets_id_seq', 5)`）补跑了单独支 A 回滚重跑与曝光后 `id=3` 重出货保序核验。
   - 在同一容器另建 `kline_source_clone` 库，灌入 `backend/sql/schema.sql` 并写入确定性合成全周期源数据（`stocks`、`stock_coverage`、`klines`），使其精确覆盖 `PINNED_TARGETS` 的 3 个 `(stock_code, start_datetime)` 且 `compute_after_end` 严格算出 `1777996799` / `1782835199` / `1782835199`。
 
 - [x] **Step 2: 准备 `/tmp/p4-3-rehearsal/` 一致 v1 夹具、跑真 R2 CLI 与 R3 SQL**
@@ -381,10 +381,14 @@ Unresolved blockers: none
   - **怎么造的**：`handoff` 切至 v2 而 `deploy` 仍为 v1，并 `shutil.rmtree(sql_dir)` 删除整目录。
   - **观察到什么**：`sql_dir` 不存在、`deploy` 为 v1。
   - **按处方走到哪个出口**：重建 `sql_dir`（`0755`）并完整恢复全部 **7 个批准 SQL 文件**（`schema.sql`、`2026-08-24-qmt-nas-p6b-schema-shape-check.sql`、`2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql`、`0005_schema_version_fail_closed_forward.sql`、`P11`、`P15`、`P11b`）过 `diff -q`，补切 `deploy` 至 v2 并全量无条件 `os.fsync`。
-- **形态②（`P11b` 未打印成功三态分诊 + 双流协议 + EOF 原后端围栏 + R4 边界失锁 + R7 活会话放锁）**：
-  - **怎么造的**：① 在持锁双向管道 `psql` 会话注入 `pg_sleep(4)` 后强杀本地客户端制造 EOF（远端 `pid=152` 仍存活持锁）；② 造 P11b 身份闸失配回滚模拟支 A；③ 丢弃成功执行的 P11b 输出模拟支 B；④ 改写 `id=1` 为 `851f9444`/`v1` 造 1 旧 + 2 新混合态模拟支 C；⑤ 在真实 R4 `stage_and_switch_root` rename 间隙外部执行 `pg_terminate_backend(254)`。
-  - **观察到什么**：① EOF 后旁路见 `OLD` 但 `pid=152` 仍存活持锁，控制器拒绝当场重试，调用 `pg_terminate_backend(152)` 返回 `True` 并确认 `pg_stat_activity`/`pg_locks` 归零后重开恢复锁重试 `P11b` 成功（stdout 含 `COMMIT`/`SCRIPT_DONE_P11B`/匹配 `pid`，stderr 含 `P11B GATE PASS`）；② 支 B 恢复锁下分诊为 `NEW`，盲目重跑 P11b 返回 `rc=3` 且 0 行改动，按处方跳过 `P11b` 执行 `P15` 后过 R6 ①②③；③ 支 C 检出 `MIXED(old=(3, 2, 2), new=(3, 1, 1))`，P11b 返回 `rc=3` 中止；④ R4 边界失锁立即捕获 `LOCK_LOST_OR_MISMATCH: expected=(254,...), got=[]` 阻断 R5（DB 零修改）；⑤ R7 执行 `pg_advisory_unlock` 返回 `t`，且在 `\q` 退出之前同一旁路查询同时确认原会话仍存活 `1` 行与该锁 `0` 行，`\q` 后全局仍为 `0` 行。
-  - **按处方走到哪个出口**：5 条控制路径严格按 §3.4 双流协议、EOF 围栏与 R7 活会话放锁序收口。
+- **形态②（`P11b` 未打印成功三态分诊 + 双流协议 + EOF 原后端围栏 + 单独支 A + R4 边界失锁 + R7 活会话放锁）**：
+  - **怎么造的**：① 在持锁双向管道 `psql` 会话注入 `pg_sleep(4)` 后强杀本地客户端制造 EOF（远端 `pid=152` 仍存活持锁）；② 单独支 A（见下方 `p4-3-clone-ids` 补证与本轮 `pid` 回滚测试）：篡改待执行 `P11b` 旧期望指纹触发带内事务失败；③ 丢弃成功执行的 `P11b` 输出模拟支 B；④ 改写行 `schema_version=1`/`851f9444` 造 1 旧 + 2 新混合态模拟支 C；⑤ 在真实 R4 `stage_and_switch_root` rename 间隙外部执行 `pg_terminate_backend(254)`。
+  - **观察到什么**：① EOF 后旁路见 `OLD` 但 `pid=152` 仍存活持锁，控制器拒绝当场重试，调用 `pg_terminate_backend(152)` 返回 `True` 并确认 `pg_stat_activity`/`pg_locks` 归零后重开恢复锁重试 `P11b` 成功（stdout 含 `COMMIT`/`SCRIPT_DONE_P11B`/匹配 `pid`，stderr 含 `P11B GATE PASS`）；② 单独支 A 返回 `rc=3` 与 `ERROR: P11B GATE FAIL` 且 DB 零改动，重取恢复锁分诊确认 3 行仍为 `OLD` 后投递真实 `P11b` 与 `P15` 成功；③ 支 B 恢复锁下分诊为 `NEW`，盲目重跑 `P11b` 返回 `rc=3` 且 0 行改动，按处方跳过 `P11b` 执行 `P15` 后过 R6 ①②③；④ 支 C 检出 `MIXED(old=(3, 2, 2), new=(3, 1, 1))`，`P11b` 返回 `rc=3` 中止；⑤ R4 边界失锁立即捕获 `LOCK_LOST_OR_MISMATCH: expected=(254,...), got=[]` 阻断 R5（DB 零修改）；⑥ R7 执行 `pg_advisory_unlock` 返回 `t`，且在 `\q` 退出之前同一旁路查询同时确认原会话仍存活 `1` 行与该锁 `0` 行，`\q` 后全局仍为 `0` 行。
+  - **按处方走到哪个出口**：6 条控制路径严格按 §3.4 双流协议、EOF 围栏、三态分诊与 R7 活会话放锁序收口。
+- **真实生产主键补证（`p4-3-clone-ids`，`id=3,4,5` 精确保序 + 单独支 A + 曝光重出货）**：
+  - **怎么造的**：CP-2 查见 NAS 生产实库主键为 `id=3,4,5`（非早期预估 `1,2,3`）后，另起隔离容器 `p4-3-clone-ids`（`postgres:15.12` 固定 digest，`127.0.0.1:55433:5432`），灌 `schema.sql` + `P6b GATE PASS`（38 列 + 15 约束 + 9 索引），以 `id=3,4,5` + `setval('training_sets_id_seq', 5, true)` 灌入 3 条 v1 旧七元组（`851f9444`/`32892a5f`/`150d8d6c`）；使用真实生产切出的部署副本 `sql_deploy/{P11b,P15}` 先后执行：① 持锁注入篡改 `851f9444 -> 00000000` 的 `P11b`（单独支 A 失败）；② 重新持恢复锁（`pid=128`）查 3 行并执行真 `P11b` → `P15`；③ 将 `id=3` 设为 `status='sent'` + UUID 完整租约三列模拟曝光，再持锁（`pid=141`）执行 `P15` 复位。
+  - **观察到什么**：① 篡改 `P11b` 返回 `rc=3`（`ERROR: P11B GATE FAIL`），`SHOULD_NOT_PRINT_FAIL` 未输出，锁归 `0`；② 恢复锁 `pid=128` 下查见 `id=3,4,5` 仍完整为 v1 `OLD`，执行真 `P11b` 得 stdout `COMMIT`/`SCRIPT_DONE_P11B`/`128` 与 stderr `P11B GATE PASS`，执行 `P15` 得 stdout `COMMIT`/`SCRIPT_DONE_P15`/`128` 与 stderr `P15 GATE PASS`；③ 曝光重出货 `P15` 得 `SCRIPT_DONE_REISSUE_P15`/`141` 与 `P15 GATE PASS`，3 行保持原主键 `id=3,4,5` 更新为第 2 代（`d05c7a27`/`3ed63584`/`3b487658`、`unsent`、lease 三列全 `NULL`），放锁后 `LOCKS_END: 0` 并销毁容器。
+  - **按处方走到哪个出口**：验证 NAS 真实主键 `id=3,4,5` 下 `P11b` 就地更新、`P15` 幂等复位与独立支 A 失败回滚后重跑全路径与 R5 实库行为 100% 等价。
 - **形态③（R2 产物有疑 → 真实 CLI `--old-snapshot` 确定性重跑）**：
   - **怎么造的**：以 `--old-snapshot /tmp/p4-3-rehearsal/retained/manifest.json` 再次调用真实 `backend/rebuild_training_sets.py` 重跑至 `out_v2_det`。
   - **观察到什么**：`assert_byte_identical(out_v2_a, out_v2_det)` 与 3 包 CRC32 完全相同，源库 4 表计数前后一致（`{'stocks': 2, 'klines': 80376, 'stock_coverage': 2, 'training_sets': 0}`），0 写入。
@@ -469,12 +473,12 @@ Unresolved blockers: none
 - **R6③（NAS 生产库 `training_sets` 完整七元组双向 `EXCEPT ALL` 与状态）**：
   - 查询输出：`3|0|0|0`（恰好 3 行：`id=3,4,5`；双向 `EXCEPT ALL` 均为 0；全部 `status='unsent'`、`lease_id/lease_expires_at/reserved_at` 全为 `NULL`）。
 - **R6④（4 模块零 skip `--junitxml` 闭合守卫）**：
-  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit.xml` → **`147 passed in 6.99s`**（`tests=147, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
+  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit-r2.xml` → **`150 passed in 6.88s`**（`tests=150, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
 - **R6⑤（部署 SQL 与清单夹具等价性）**：
   - NAS `$DIR/sql/{P11,P15,P11b}` 与 `docs/runbooks/{P11,P15,P11b}` 三份 `cat | diff -q` 全过；`backend/tests/fixtures/p4_3_v2_manifest_tuples.json` 与 `manifest-v2.json` `old`/`new` 逐项相等。
 - **Task 6 全量测试实测（本机 + 强制 Linux 工作流逐字容器）**：
-  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1802 passed in 228.10s (0:03:48)`**（0 failed, 0 skipped, 0 errored）；
-  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，安装 `backend/requirements-test.txt`，逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1802 passed, 1 warning in 224.35s (0:03:44)`**，`LINUX_JUNIT_SUMMARY: tests=1802, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
+  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1805 passed in 221.64s (0:03:41)`**（0 failed, 0 skipped, 0 errored）；
+  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，`COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs` 剥离 macOS 扩展元数据后安装 `backend/requirements-test.txt` 并逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1805 passed, 1 warning in 219.24s (0:03:39)`**，`LINUX_JUNIT_SUMMARY: tests=1805, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
   - 并行隔离验证：`git diff --name-only origin/main...HEAD` 零触碰 `ios/**`、`backend/qmt_{fetch,manifest,pool,fsroot}.py` 及对应测试、`docs/runbooks/2026-08-24-qmt-nas-expose.sh`。
 
 ---
