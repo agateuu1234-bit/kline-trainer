@@ -65,7 +65,11 @@ _COMMENT_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\*|/\*)")
 _COMMENT_STRIP_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s?")
 _BULLET_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*)\s*[-*]\s")
 _EMPTY_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s*$")
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？])|(?<=\.)(?=\s+[A-Z0-9`\u4e00-\u9fff]|\s*$)")
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[。！？])"
+    r"|(?<=[!?])(?=\s|$)"
+    r"|(?<=\.)(?<![A-Za-z]\.[A-Za-z]\.)(?<!\betc\.)(?<!\bvs\.)(?=\s+[A-Z0-9`\u4e00-\u9fff]|\s*$)"
+)
 
 _SELF = Path(__file__).resolve()
 
@@ -181,6 +185,10 @@ def test_old_wording_guard_self_test():
             "///   increasing endGlobalIndex values.",
         ]),
         ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
+        ("eg_backtick_m3.swift", ["/// All periods (e.g. `.m3`) require strictly increasing endGlobalIndex."]),
+        ("ascii_bang_masking.swift", ["/// All periods require strictly increasing endGlobalIndex! 3m end_global_index 严格递增；其它周期允许重复。"]),
+        ("ascii_question_masking.swift", ["/// All periods require strictly increasing endGlobalIndex? 3m end_global_index 严格递增；其它周期允许重复。"]),
+        ("backtick_m3_sentence_masking.swift", ["/// endGlobalIndex is strictly increasing. `.m3` endGlobalIndex is strictly increasing."]),
     ]
     for rel, lines in bad_samples:
         hits = _find_old_wording_offenders_in_lines(rel, lines)
