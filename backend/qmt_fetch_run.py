@@ -12,7 +12,7 @@ import re
 import stat
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import qmt_fetch
@@ -1234,10 +1234,14 @@ def _report_for_escape(
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
+    batch_failed: Sequence[dict] = (),
+    inflight_recovered: dict | None = None,
+    extra_notes: Sequence[str] = (),
 ) -> RunReport:
     """Normalize ``PathEscapeError`` and route via ``_finalize_run`` when resuming."""
     exc.escape_kind = escape_kind
-    if not getattr(exc, "relative_path", None):
+    cur_rel = getattr(exc, "relative_path", None)
+    if not cur_rel or (cur_rel == getattr(exc, "component", None) and "/" in fallback_rel):
         exc.relative_path = fallback_rel
     rel = exc.relative_path
     comp = exc.component or rel.rsplit("/", 1)[-1] or rel
@@ -1266,12 +1270,18 @@ def _report_for_escape(
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
             recheck_verdict=recheck_verdict,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
             primary_exc=exc,
+            extra_notes=extra_notes,
         )
     return _build_run_report(
         status=escape_kind,
         manifest=(last_committed_manifest if last_committed_manifest is not None else manifest),
+        batch_failed=batch_failed,
+        inflight_recovered=inflight_recovered,
         diagnostics=_collect_exception_diagnostics(exc),
+        extra_notes=extra_notes,
     )
 
 
@@ -2307,3 +2317,1542 @@ def _run_startup(
         budget=budget,
         recheck_verdict=recheck_verdict,
     )
+
+
+# ── Task 4: Crash Recovery Engine (D-S4b-2) ──────────────────────
+
+
+class _RecoveryAbortError(Exception):
+    """Internal control-flow wrapper carrying a boundary/preflight RunReport."""
+
+    def __init__(self, report: RunReport) -> None:
+        super().__init__(report.error_message or report.status)
+        self.report = report
+
+
+def _merge_abort_notes(abort: _RecoveryAbortError) -> RunReport:
+    extra = tuple(getattr(abort, "__notes__", ()) or ())
+    if not extra:
+        return abort.report
+    return replace(
+        abort.report,
+        notes=_dedupe_notes((*abort.report.notes, *extra)),
+    )
+
+
+def _close_fds_or_note(fds: Sequence[int], pending: BaseException | None) -> None:
+    """Close each fd in ``fds`` without masking ``pending`` (Review Focus #2)."""
+    first_exc: Exception | None = None
+    for fd in fds:
+        try:
+            qmt_fetch._close_or_note(fd, pending if pending is not None else first_exc)
+        except Exception as exc:
+            first_exc = exc
+    if first_exc is not None:
+        raise first_exc
+
+
+@dataclass
+class _RecoveryContext:
+    """Mutable orchestration state and uniform failure/commit handlers for D-S4b-2."""
+
+    stg_fd: int
+    ledger: RunLedger
+    norm_stg_abs: str
+    lock_fd: int
+    norm_src_abs: str | None
+    src_fd: int | None
+    recheck_verdict: Literal["passed", "failed"] | None
+    cur_manifest: dict
+    last_committed: dict
+    state: _StartupState | None
+    inflight_recovered: dict | None = None
+    batch_failed: list[dict] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.batch_failed is None:
+            self.batch_failed = []
+
+    def boundary(self, expected_marker_digest: str | None) -> RunReport | None:
+        return _assert_recovery_boundary(
+            self.stg_fd,
+            self.lock_fd,
+            self.norm_stg_abs,
+            expected_manifest_digest=self.ledger.digest,
+            expected_marker_digest=expected_marker_digest,
+            norm_src_abs=self.norm_src_abs,
+            src_fd=self.src_fd,
+            manifest=self.last_committed,
+            ledger=self.ledger,
+            batch_failed=self.batch_failed,
+            inflight_recovered=self.inflight_recovered,
+            recheck_verdict=self.recheck_verdict,
+        )
+
+    def escape_report(self, exc: PathEscapeError, fallback_rel: str) -> RunReport:
+        return _report_for_escape(
+            exc,
+            escape_kind="staging_path_escape",
+            fallback_rel=fallback_rel,
+            stg_fd=self.stg_fd,
+            ledger=self.ledger,
+            last_committed_manifest=self.last_committed,
+            manifest=self.cur_manifest,
+            norm_stg_abs=self.norm_stg_abs,
+            lock_fd=self.lock_fd,
+            norm_src_abs=self.norm_src_abs,
+            src_fd=self.src_fd,
+            recheck_verdict=self.recheck_verdict,
+            batch_failed=self.batch_failed,
+            inflight_recovered=self.inflight_recovered,
+        )
+
+    def reject_report(self, exc: BaseException) -> RunReport:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=self.last_committed,
+            batch_failed=self.batch_failed,
+            inflight_recovered=self.inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    def os_error_report(self, exc: BaseException) -> RunReport:
+        return _build_run_report(
+            status="os_error",
+            manifest=self.last_committed,
+            batch_failed=self.batch_failed,
+            inflight_recovered=self.inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    def classify_exc(self, exc: BaseException, *, fallback_rel: str) -> RunReport:
+        if isinstance(exc, _RecoveryAbortError):
+            return _merge_abort_notes(exc)
+        if isinstance(exc, PathEscapeError):
+            return self.escape_report(exc, fallback_rel)
+        if isinstance(
+            exc,
+            (
+                MarkerInvalidError,
+                NotARegularFileError,
+                ManifestInvalidError,
+                ManifestVersionError,
+                _FileVerifyMismatch,
+            ),
+        ):
+            return self.reject_report(exc)
+        if isinstance(exc, OSError):
+            return self.os_error_report(exc)
+        raise exc
+
+    def commit(
+        self,
+        payload: dict,
+        *,
+        recovery: RecoveryScope | None,
+        expected_marker_digest: str | None,
+    ) -> RunReport | None:
+        exp_manifest_digest = self.ledger.digest
+        res = _commit_stock_checked(
+            self.stg_fd,
+            payload,
+            ledger=self.ledger,
+            last_committed_manifest=self.last_committed,
+            norm_stg_abs=self.norm_stg_abs,
+            lock_fd=self.lock_fd,
+            norm_src_abs=self.norm_src_abs,
+            src_fd=self.src_fd,
+            recovery=recovery,
+            preflight=lambda: _assert_recovery_boundary(
+                self.stg_fd,
+                self.lock_fd,
+                self.norm_stg_abs,
+                expected_manifest_digest=exp_manifest_digest,
+                expected_marker_digest=expected_marker_digest,
+                norm_src_abs=self.norm_src_abs,
+                src_fd=self.src_fd,
+                manifest=self.last_committed,
+                ledger=self.ledger,
+                batch_failed=self.batch_failed,
+                inflight_recovered=self.inflight_recovered,
+                recheck_verdict=self.recheck_verdict,
+            ),
+            batch_failed=self.batch_failed,
+            inflight_recovered=self.inflight_recovered,
+        )
+        if isinstance(res, RunReport):
+            return res
+        self.cur_manifest = res
+        self.last_committed = copy.deepcopy(res)
+        if self.state is not None:
+            self.state.manifest = copy.deepcopy(res)
+            self.state.last_committed_manifest = copy.deepcopy(res)
+        return None
+
+    def fence_marker(self, marker_digest: str) -> RunReport | None:
+        try:
+            _fence_inflight_marker_durable(self.stg_fd, marker_digest)
+        except Exception as exc:
+            return self.classify_exc(exc, fallback_rel=qmt_fetch.INFLIGHT)
+        return None
+
+    def finish_marker_delete_and_clear(self, marker_digest: str) -> RunReport | None:
+        rep_pre_del = self.boundary(marker_digest)
+        if rep_pre_del is not None:
+            return rep_pre_del
+
+        try:
+            qmt_fetch.remove_inflight_marker(self.stg_fd, full_sync=True)
+        except Exception as exc:
+            return self.classify_exc(exc, fallback_rel=qmt_fetch.INFLIGHT)
+
+        clear_payload = copy.deepcopy(self.cur_manifest)
+        clear_payload["inflight_recovery_state"] = None
+        return self.commit(
+            clear_payload, recovery=None, expected_marker_digest=None
+        )
+
+
+def _read_inflight_marker_bytes(
+    stg_fd: int,
+    *,
+    expected_digest: str | None = None,
+    sync_marker_fd: bool = False,
+) -> tuple[bytes, str]:
+    """Stream-read ``.inflight.json`` up to ``INFLIGHT_MAX_BYTES + 1`` with optional full_fsync."""
+    try:
+        fd, st = qmt_fsroot.open_regular_probe(
+            stg_fd, qmt_fetch.INFLIGHT, flags=os.O_RDONLY
+        )
+    except PathEscapeError as exc:
+        exc.relative_path = qmt_fetch.INFLIGHT
+        exc.escape_kind = "staging_path_escape"
+        raise
+    except IsADirectoryError as exc:
+        raise MarkerInvalidError(
+            f"{qmt_fetch.INFLIGHT} 是目录而非普通文件——拒绝。"
+        ) from exc
+
+    pending: BaseException | None = None
+    try:
+        if not stat.S_ISREG(st.st_mode):
+            raise NotARegularFileError(qmt_fetch.INFLIGHT, st)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            remaining = qmt_fetch.INFLIGHT_MAX_BYTES + 1 - total
+            if remaining <= 0:
+                break
+            block = os.read(fd, min(_READ_CHUNK_BYTES, remaining))
+            if not block:
+                break
+            total += len(block)
+            if total > qmt_fetch.INFLIGHT_MAX_BYTES:
+                raise MarkerInvalidError(
+                    f"{qmt_fetch.INFLIGHT} 超过上限 {qmt_fetch.INFLIGHT_MAX_BYTES} 字节——拒绝。"
+                )
+            chunks.append(block)
+        raw = b"".join(chunks)
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected_digest is not None and digest != expected_digest:
+            raise MarkerInvalidError(
+                f"{qmt_fetch.INFLIGHT} 摘要发生变化（期望 {expected_digest}，实际 {digest}）。"
+            )
+        if sync_marker_fd:
+            qmt_fsroot.full_fsync(fd)
+        return raw, digest
+    except BaseException as exc:
+        pending = exc
+        raise
+    finally:
+        qmt_fetch._close_or_note(fd, pending)
+
+
+def _validate_inflight_marker_shape(marker: object, manifest: dict) -> dict:
+    """Validate single-source `.inflight.json` schema and universe anchor (D-S4b-2)."""
+    if not isinstance(marker, dict) or set(marker.keys()) != set(qmt_fetch.INFLIGHT_FIELDS):
+        raise MarkerInvalidError(
+            f"{qmt_fetch.INFLIGHT} 键集合必须为 {qmt_fetch.INFLIGHT_FIELDS}，"
+            f"实际为 {sorted(marker) if isinstance(marker, dict) else type(marker).__name__}。"
+        )
+
+    code = marker["code"]
+    if not isinstance(code, str) or qmt_manifest.STOCK_CODE_RE.match(code) is None:
+        raise MarkerInvalidError(f"{qmt_fetch.INFLIGHT}.code 非法：{code!r}。")
+
+    market = code.rsplit(".", 1)[1]
+    if market not in qmt_manifest.MARKETS:
+        raise MarkerInvalidError(f"{qmt_fetch.INFLIGHT}.code 市场非法：{code!r}。")
+
+    idx = marker["universe_idx"]
+    if not _is_nonbool_int(idx):
+        raise MarkerInvalidError(
+            f"{qmt_fetch.INFLIGHT}.universe_idx 必须是非负整数，收到 {idx!r}。"
+        )
+
+    universe = manifest.get("source_snapshot", {}).get("universe")
+    if not isinstance(universe, dict) or not isinstance(universe.get(market), list):
+        raise MarkerInvalidError(f"manifest 缺少 source_snapshot.universe[{market!r}]。")
+    layer = universe[market]
+    if not (0 <= idx < len(layer)) or layer[idx] != code:
+        raise MarkerInvalidError(
+            f"{qmt_fetch.INFLIGHT} 锚点 ({code!r}, {idx}) 与 universe[{market!r}] 不匹配。"
+        )
+
+    started_at = marker["started_at"]
+    if not isinstance(started_at, str) or not started_at.strip():
+        raise MarkerInvalidError(f"{qmt_fetch.INFLIGHT}.started_at 必须是非空字符串。")
+
+    targets = marker["targets"]
+    parts = marker["parts"]
+    if (
+        not isinstance(targets, list)
+        or len(targets) != 2
+        or not isinstance(parts, list)
+        or len(parts) != 2
+    ):
+        raise MarkerInvalidError(f"{qmt_fetch.INFLIGHT} 的 targets 与 parts 必须各含 2 条路径。")
+
+    for t, exp_period in zip(targets, qmt_manifest.PERIODS):
+        if not isinstance(t, str):
+            raise MarkerInvalidError(f"{qmt_fetch.INFLIGHT}.targets 元素必须是字符串：{t!r}。")
+        try:
+            comps = qmt_fsroot.split_relative_components(t)
+            p_code, _name, period = qmt_normalize.parse_qmt_filename(comps[-1])
+        except (qmt_fsroot.PathDisciplineError, qmt_normalize.QmtSchemaError) as exc:
+            raise MarkerInvalidError(
+                f"{qmt_fetch.INFLIGHT}.targets 元素 {t!r} 不合法：{exc}"
+            ) from exc
+        if p_code != code or period != exp_period:
+            raise MarkerInvalidError(
+                f"{qmt_fetch.INFLIGHT}.targets 元素 {t!r} 解析为 ({p_code!r}, {period!r})，"
+                f"预期 ({code!r}, {exp_period!r})。"
+            )
+
+    for p, t in zip(parts, targets):
+        if not isinstance(p, str):
+            raise MarkerInvalidError(f"{qmt_fetch.INFLIGHT}.parts 元素必须是字符串：{p!r}。")
+        try:
+            qmt_fsroot.split_relative_components(p)
+        except qmt_fsroot.PathDisciplineError as exc:
+            raise MarkerInvalidError(
+                f"{qmt_fetch.INFLIGHT}.parts 元素 {p!r} 不合法：{exc}"
+            ) from exc
+        if p != t + qmt_fetch.PART:
+            raise MarkerInvalidError(
+                f"{qmt_fetch.INFLIGHT}.parts 元素 {p!r} 与 {t + qmt_fetch.PART!r} 不符。"
+            )
+
+    return marker
+
+
+def _read_and_validate_inflight_marker(
+    stg_fd: int,
+    manifest: dict,
+    *,
+    ledger: RunLedger | None = None,
+    last_committed_manifest: dict | None = None,
+    norm_stg_abs: str | None = None,
+    lock_fd: int | None = None,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+) -> tuple[dict | None, str | None, RunReport | None]:
+    """Read and validate `.inflight.json` distinguishing missing / rejected / escape / os_error."""
+    report_manifest = (
+        last_committed_manifest if last_committed_manifest is not None else manifest
+    )
+    try:
+        raw, marker_digest = _read_inflight_marker_bytes(stg_fd)
+    except FileNotFoundError:
+        return None, None, None
+    except PathEscapeError as exc:
+        return (
+            None,
+            None,
+            _report_for_escape(
+                exc,
+                escape_kind="staging_path_escape",
+                fallback_rel=qmt_fetch.INFLIGHT,
+                stg_fd=stg_fd,
+                ledger=ledger,
+                last_committed_manifest=report_manifest,
+                manifest=manifest,
+                norm_stg_abs=norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict=recheck_verdict,
+            ),
+        )
+    except (MarkerInvalidError, NotARegularFileError) as exc:
+        return (
+            None,
+            None,
+            _build_run_report(
+                status="startup_rejected",
+                manifest=report_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            ),
+        )
+    except OSError as exc:
+        return (
+            None,
+            None,
+            _build_run_report(
+                status="os_error",
+                manifest=report_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            ),
+        )
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+        validated = _validate_inflight_marker_shape(parsed, manifest)
+    except (UnicodeDecodeError, ValueError, RecursionError, MarkerInvalidError) as exc:
+        return (
+            None,
+            None,
+            _build_run_report(
+                status="startup_rejected",
+                manifest=report_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            ),
+        )
+
+    return validated, marker_digest, None
+
+
+def _fence_inflight_marker_durable(stg_fd: int, expected_marker_digest: str) -> None:
+    """Persist ``.inflight.json`` file & root directory entry before any target deletion."""
+    try:
+        _read_inflight_marker_bytes(
+            stg_fd, expected_digest=expected_marker_digest, sync_marker_fd=True
+        )
+    except FileNotFoundError as exc:
+        raise MarkerInvalidError(
+            f"{qmt_fetch.INFLIGHT} 在预删耐久屏障处缺失——拒绝删除任何文件。"
+        ) from exc
+    qmt_fsroot.full_fsync(stg_fd)
+
+
+def _assert_recovery_boundary(
+    stg_fd: int,
+    lock_fd: int,
+    norm_stg_abs: str,
+    *,
+    expected_manifest_digest: str,
+    expected_marker_digest: str | None,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    manifest: dict | None = None,
+    ledger: RunLedger | None = None,
+    batch_added: Sequence[str] = (),
+    batch_skipped: Sequence[str] = (),
+    batch_failed: Sequence[dict] = (),
+    inflight_recovered: dict | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+    extra_notes: Sequence[str] = (),
+) -> RunReport | None:
+    """Verify lock/fd identity, manifest digest, and marker digest or absence (D-S4b-2)."""
+    try:
+        _assert_boundary(
+            norm_stg_abs,
+            stg_fd,
+            lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+        )
+    except (LockDisciplineError, BoundaryError, OSError) as exc:
+        return _build_run_report(
+            status="boundary_lost",
+            manifest=manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+            extra_notes=extra_notes,
+        )
+
+    try:
+        seen = _read_manifest_with_digest(stg_fd)
+    except PathEscapeError as exc:
+        return _report_for_escape(
+            exc,
+            escape_kind="staging_path_escape",
+            fallback_rel=MANIFEST_NAME,
+            stg_fd=stg_fd,
+            ledger=ledger,
+            last_committed_manifest=manifest,
+            manifest=manifest,
+            norm_stg_abs=norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=recheck_verdict,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            extra_notes=extra_notes,
+        )
+    except (ManifestInvalidError, ManifestVersionError) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+            extra_notes=extra_notes,
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+            extra_notes=extra_notes,
+        )
+
+    if seen is None or seen[1] != expected_manifest_digest:
+        err = ManifestInvalidError(
+            f"{MANIFEST_NAME} 在恢复边界处缺失或摘要已变更"
+            f"（期望 {expected_manifest_digest}，实际 {seen[1] if seen is not None else None}）。"
+        )
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(err),
+            extra_notes=extra_notes,
+        )
+
+    if expected_marker_digest is not None:
+        try:
+            _read_inflight_marker_bytes(stg_fd, expected_digest=expected_marker_digest)
+        except PathEscapeError as exc:
+            return _report_for_escape(
+                exc,
+                escape_kind="staging_path_escape",
+                fallback_rel=qmt_fetch.INFLIGHT,
+                stg_fd=stg_fd,
+                ledger=ledger,
+                last_committed_manifest=manifest,
+                manifest=manifest,
+                norm_stg_abs=norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict=recheck_verdict,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                extra_notes=extra_notes,
+            )
+        except (FileNotFoundError, MarkerInvalidError, NotARegularFileError) as exc:
+            return _build_run_report(
+                status="startup_rejected",
+                manifest=manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+                extra_notes=extra_notes,
+            )
+        except OSError as exc:
+            return _build_run_report(
+                status="os_error",
+                manifest=manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+                extra_notes=extra_notes,
+            )
+        return None
+
+    probe, probe_exc = qmt_fetch.probe_inflight_marker(stg_fd)
+    if probe != "absent":
+        msg = (
+            f"{qmt_fetch.INFLIGHT} 在预期缺席边界处重新出现（probe={probe!r}）"
+            if probe_exc is None
+            else f"{qmt_fetch.INFLIGHT} 缺席探针失败（probe={probe!r}）：{probe_exc}"
+        )
+        err = MarkerInvalidError(msg)
+        notes_list = list(extra_notes)
+        if probe_exc is not None:
+            err.__cause__ = probe_exc
+            notes_list.append(f"inflight_probe_error={type(probe_exc).__name__}: {probe_exc}")
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(err),
+            extra_notes=notes_list,
+        )
+
+    return None
+
+
+def _walk_parent_chain_for_recovery(
+    stg_fd: int, relpath: str
+) -> tuple[list[int], str, bool]:
+    """Walk all ancestor dirs of ``relpath`` without following symlinks.
+
+    Returns ``(chain, leaf, complete)`` where ``chain[0] == stg_fd`` and caller owns
+    and must close ``chain[1:]`` (never ``stg_fd``). Converts ``ELOOP``/``ENOTDIR``
+    to ``PathEscapeError(relative_path=relpath, component=..., errno=..., escape_kind="staging_path_escape")``.
+    """
+    comps = qmt_fsroot.split_relative_components(relpath)
+    dirs, leaf = comps[:-1], comps[-1]
+    chain: list[int] = [stg_fd]
+    for d in dirs:
+        try:
+            nxt = os.open(
+                d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=chain[-1]
+            )
+        except FileNotFoundError:
+            return chain, leaf, False
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                pe = _new_staging_escape(relpath, d, exc.errno)
+                _close_fds_or_note(list(reversed(chain[1:])), pe)
+                raise pe from exc
+            _close_fds_or_note(list(reversed(chain[1:])), exc)
+            raise
+        chain.append(nxt)
+    return chain, leaf, True
+
+
+def _sync_target_absence_barrier(
+    stg_fd: int,
+    target_rel: str,
+    *,
+    do_unlink: bool,
+    assert_before_unlink: Callable[[], object] | None,
+) -> None:
+    """Optionally unlink ``target_rel`` after pre-unlink check, then full_fsync all surviving ancestors."""
+    chain, leaf, complete = _walk_parent_chain_for_recovery(stg_fd, target_rel)
+    pending: BaseException | None = None
+    try:
+        if complete and do_unlink:
+            try:
+                st_leaf = os.stat(leaf, dir_fd=chain[-1], follow_symlinks=False)
+            except FileNotFoundError:
+                st_leaf = None
+            if st_leaf is not None:
+                if stat.S_ISLNK(st_leaf.st_mode):
+                    raise _new_staging_escape(target_rel, leaf, errno.ELOOP)
+                if not stat.S_ISREG(st_leaf.st_mode):
+                    raise MarkerInvalidError(
+                        f"恢复清理目标 {target_rel!r} 不是普通文件——拒绝删除。"
+                    )
+            if assert_before_unlink is not None:
+                res = assert_before_unlink()
+                if isinstance(res, RunReport):
+                    raise _RecoveryAbortError(res)
+            try:
+                os.unlink(leaf, dir_fd=chain[-1])
+            except FileNotFoundError:
+                pass
+        for dir_fd in reversed(chain):
+            qmt_fsroot.full_fsync(dir_fd)
+    except BaseException as exc:
+        pending = exc
+        raise
+    finally:
+        _close_fds_or_note(list(reversed(chain[1:])), pending)
+
+
+def _build_reconcile_batch_entry(
+    manifest: dict,
+    reconciled_codes: Sequence[str],
+    resolved_quota: Mapping[str, int],
+) -> dict:
+    hist_quota = manifest.get("quota")
+    valid_hist = (
+        isinstance(hist_quota, Mapping)
+        and set(hist_quota.keys()) == set(qmt_manifest.MARKETS)
+        and all(
+            _is_nonbool_int(hist_quota[mk]) and hist_quota[mk] >= 0
+            for mk in qmt_manifest.MARKETS
+        )
+    )
+    if valid_hist:
+        return {
+            "seed": manifest["seed"],
+            "quota": {mk: hist_quota[mk] for mk in qmt_manifest.MARKETS},
+            "added": list(reconciled_codes),
+            "reconciled": True,
+        }
+    return {
+        "seed": manifest["seed"],
+        "quota": dict(resolved_quota),
+        "quota_source": "current_run",
+        "added": list(reconciled_codes),
+        "reconciled": True,
+    }
+
+
+def _upsert_rollback_failure(
+    failures: Sequence[dict],
+    *,
+    code: str,
+    market: str,
+    universe_idx: int,
+) -> tuple[list[dict], dict]:
+    updated: list[dict] = []
+    target_entry: dict | None = None
+    for item in failures:
+        if isinstance(item, dict) and item.get("stock_code") == code:
+            prev_att = item.get("attempts", 0)
+            new_att = (prev_att + 1) if _is_nonbool_int(prev_att) else 1
+            target_entry = {
+                "stock_code": code,
+                "market": market,
+                "universe_idx": universe_idx,
+                "reason": "fetch_interrupted_rollback",
+                "attempts": new_att,
+            }
+            updated.append(target_entry)
+        else:
+            updated.append(copy.deepcopy(item))
+    if target_entry is None:
+        target_entry = {
+            "stock_code": code,
+            "market": market,
+            "universe_idx": universe_idx,
+            "reason": "fetch_interrupted_rollback",
+            "attempts": 1,
+        }
+        updated.append(target_entry)
+    return updated, target_entry
+
+
+def _precheck_recovery_paths(
+    ctx: _RecoveryContext,
+    paths: Sequence[str],
+    *,
+    reject_existing_targets: Sequence[str] = (),
+) -> RunReport | None:
+    """Pre-check all 4 paths (targets + parts) before any fence or deletion."""
+    reject_set = set(reject_existing_targets)
+    for rel in paths:
+        try:
+            pfd, leaf = qmt_fsroot.parent_fd_under(ctx.stg_fd, rel)
+        except FileNotFoundError:
+            continue
+        except Exception as exc:
+            return ctx.classify_exc(exc, fallback_rel=rel)
+
+        pending: BaseException | None = None
+        try:
+            try:
+                st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                raise _new_staging_escape(rel, leaf, errno.ELOOP)
+            if not stat.S_ISREG(st.st_mode):
+                raise MarkerInvalidError(
+                    f"恢复预检发现非普通文件对象 {rel!r}（st_mode={oct(st.st_mode)}）——拒绝。"
+                )
+            if rel in reject_set:
+                raise MarkerInvalidError(
+                    f"重放恢复阶段检测到已应缺席的终文件 {rel!r} 重新出现——拒绝删除。"
+                )
+        except Exception as exc:
+            pending = exc
+            return ctx.classify_exc(exc, fallback_rel=rel)
+        finally:
+            qmt_fetch._close_or_note(pfd, pending)
+    return None
+
+
+def _cleanup_recovery_parts(
+    ctx: _RecoveryContext,
+    parts: Sequence[str],
+    *,
+    marker_digest: str,
+) -> RunReport | None:
+    """Clean residual `.part` files with per-file pre-unlink boundary checks (dir fsync exempt)."""
+    for part_rel in parts:
+        try:
+            pfd, leaf = qmt_fsroot.parent_fd_under(ctx.stg_fd, part_rel)
+        except FileNotFoundError:
+            continue
+        except Exception as exc:
+            return ctx.classify_exc(exc, fallback_rel=part_rel)
+
+        pending: BaseException | None = None
+        try:
+            try:
+                st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                raise _new_staging_escape(part_rel, leaf, errno.ELOOP)
+            if not stat.S_ISREG(st.st_mode):
+                raise MarkerInvalidError(
+                    f"清理残留 {part_rel!r} 时发现非普通对象——拒绝。"
+                )
+
+            rep = ctx.boundary(marker_digest)
+            if rep is not None:
+                raise _RecoveryAbortError(rep)
+
+            try:
+                os.unlink(leaf, dir_fd=pfd)
+            except FileNotFoundError:
+                pass
+        except Exception as exc:
+            pending = exc
+            return ctx.classify_exc(exc, fallback_rel=part_rel)
+        finally:
+            qmt_fetch._close_or_note(pfd, pending)
+    return None
+
+
+def _stream_verify_open_fd(
+    fd: int,
+    relpath: str,
+    *,
+    expected_bytes: int,
+    expected_sha256: str,
+) -> None:
+    """Stream-verify exact bytes and sha256 from an already-opened regular file fd."""
+    hasher = hashlib.sha256()
+    total = 0
+    while True:
+        remaining = expected_bytes + 1 - total
+        if remaining <= 0:
+            break
+        block = os.read(fd, min(_READ_CHUNK_BYTES, remaining))
+        if not block:
+            break
+        total += len(block)
+        if total > expected_bytes:
+            raise _FileVerifyMismatch(
+                f"{relpath} 实际字节数超过预期 {expected_bytes}。"
+            )
+        hasher.update(block)
+    if total != expected_bytes:
+        raise _FileVerifyMismatch(
+            f"{relpath} 字节数 {total} 与预期 {expected_bytes} 不符。"
+        )
+    digest = hasher.hexdigest()
+    if digest != expected_sha256:
+        raise _FileVerifyMismatch(
+            f"{relpath} sha256 {digest} 与预期 {expected_sha256} 不符。"
+        )
+
+
+def _run_tier2_recovery(
+    ctx: _RecoveryContext,
+    *,
+    targets: Sequence[str],
+    rec_1m: dict,
+    rec_daily: dict,
+    marker_digest: str,
+) -> tuple[Literal["ok", "fallback_tier3", "report"], RunReport | None]:
+    """Execute Tier ② recovery keeping parent chains & file fds open through marker removal."""
+    pairs_in = ((targets[0], rec_1m), (targets[1], rec_daily))
+    opened_dir_fds: list[int] = []
+    opened_file_fds: list[int] = []
+    held: list[tuple[str, dict, list[int], str, int, os.stat_result]] = []
+
+    def _close_all(pending: BaseException | None) -> None:
+        _close_fds_or_note(
+            [*reversed(opened_file_fds), *reversed(opened_dir_fds)],
+            pending,
+        )
+
+    # Steps 1 & 2: walk chains, open regular probes, verify initial bytes & sha256
+    for target_i, rec_i in pairs_in:
+        try:
+            chain_i, leaf_i, complete_i = _walk_parent_chain_for_recovery(ctx.stg_fd, target_i)
+        except Exception as exc:
+            _close_all(exc)
+            return "report", ctx.classify_exc(exc, fallback_rel=target_i)
+
+        opened_dir_fds.extend(chain_i[1:])
+        if not complete_i:
+            _close_all(None)
+            return "fallback_tier3", None
+
+        try:
+            file_fd_i, st_i = qmt_fsroot.open_regular_probe(
+                chain_i[-1], leaf_i, flags=os.O_RDONLY
+            )
+        except PathEscapeError as exc:
+            exc.relative_path = target_i
+            exc.escape_kind = "staging_path_escape"
+            _close_all(exc)
+            return "report", ctx.escape_report(exc, target_i)
+        except (FileNotFoundError, IsADirectoryError, NotARegularFileError):
+            _close_all(None)
+            return "fallback_tier3", None
+        except OSError as exc:
+            _close_all(exc)
+            return "report", ctx.os_error_report(exc)
+
+        opened_file_fds.append(file_fd_i)
+        try:
+            if not stat.S_ISREG(st_i.st_mode):
+                raise _FileVerifyMismatch(f"{target_i} 非普通文件。")
+            _stream_verify_open_fd(
+                file_fd_i,
+                target_i,
+                expected_bytes=rec_i["bytes"],
+                expected_sha256=rec_i["sha256"],
+            )
+        except _FileVerifyMismatch:
+            _close_all(None)
+            return "fallback_tier3", None
+        except OSError as exc:
+            _close_all(exc)
+            return "report", ctx.os_error_report(exc)
+
+        held.append((target_i, rec_i, chain_i, leaf_i, file_fd_i, st_i))
+
+    # Steps 3, 4, 5 under single controlled fd context
+    pending_outer: BaseException | None = None
+    try:
+        try:
+            # Step 3: boundary -> full_fsync(file_fd) -> lseek/rehash/lstat -> parent chain full_fsync
+            for target_i, rec_i, chain_i, leaf_i, file_fd_i, st_i in held:
+                rep_b = ctx.boundary(marker_digest)
+                if rep_b is not None:
+                    raise _RecoveryAbortError(rep_b)
+
+                qmt_fsroot.full_fsync(file_fd_i)
+                os.lseek(file_fd_i, 0, os.SEEK_SET)
+                st_cur = os.fstat(file_fd_i)
+                if not stat.S_ISREG(st_cur.st_mode):
+                    raise MarkerInvalidError(f"{target_i} 在 full_fsync 后不再是普通文件。")
+                _stream_verify_open_fd(
+                    file_fd_i,
+                    target_i,
+                    expected_bytes=rec_i["bytes"],
+                    expected_sha256=rec_i["sha256"],
+                )
+
+                try:
+                    st_after = os.stat(leaf_i, dir_fd=chain_i[-1], follow_symlinks=False)
+                except PathEscapeError as exc:
+                    exc.relative_path = target_i
+                    exc.escape_kind = "staging_path_escape"
+                    raise
+                except FileNotFoundError as exc:
+                    raise MarkerInvalidError(
+                        f"{target_i} 在档 ② 耐久检查后从目录消失。"
+                    ) from exc
+
+                if stat.S_ISLNK(st_after.st_mode):
+                    raise _new_staging_escape(target_i, leaf_i, errno.ELOOP)
+                if not stat.S_ISREG(st_after.st_mode) or (
+                    st_after.st_dev,
+                    st_after.st_ino,
+                ) != (st_i.st_dev, st_i.st_ino):
+                    raise MarkerInvalidError(
+                        f"{target_i} 在档 ② 耐久检查期间被替换或不再指向原 inode。"
+                    )
+
+                for dir_fd in reversed(chain_i):
+                    qmt_fsroot.full_fsync(dir_fd)
+
+            # Step 4.1: Recompute hashes on still-open fds (catches same-inode overwrites)
+            for target_i, rec_i, _chain_i, _leaf_i, file_fd_i, _st_i in held:
+                os.lseek(file_fd_i, 0, os.SEEK_SET)
+                st_cur = os.fstat(file_fd_i)
+                if not stat.S_ISREG(st_cur.st_mode):
+                    raise MarkerInvalidError(f"{target_i} 在终门重算时不再是普通文件。")
+                _stream_verify_open_fd(
+                    file_fd_i,
+                    target_i,
+                    expected_bytes=rec_i["bytes"],
+                    expected_sha256=rec_i["sha256"],
+                )
+
+            # Step 4.2: Full rewalk from stg_fd verifying every ancestor dir & leaf identity
+            for target_i, _rec_i, chain_i, _leaf_i, _file_fd_i, st_i in held:
+                fresh_chain, fresh_leaf, fresh_complete = _walk_parent_chain_for_recovery(
+                    ctx.stg_fd, target_i
+                )
+                pending_fresh: BaseException | None = None
+                try:
+                    if not fresh_complete or len(fresh_chain) != len(chain_i):
+                        raise MarkerInvalidError(
+                            f"{target_i} 在终门重走时父目录链长度或存在性发生变化。"
+                        )
+                    for old_dfd, new_dfd in zip(chain_i, fresh_chain):
+                        old_st = os.fstat(old_dfd)
+                        new_st = os.fstat(new_dfd)
+                        if (old_st.st_dev, old_st.st_ino) != (
+                            new_st.st_dev,
+                            new_st.st_ino,
+                        ):
+                            raise MarkerInvalidError(
+                                f"{target_i} 的祖先目录在恢复期间被替换。"
+                            )
+                    try:
+                        st_rewalk = os.stat(
+                            fresh_leaf, dir_fd=fresh_chain[-1], follow_symlinks=False
+                        )
+                    except FileNotFoundError as exc:
+                        raise MarkerInvalidError(
+                            f"{target_i} 在终门重走时已从目录消失。"
+                        ) from exc
+                    if stat.S_ISLNK(st_rewalk.st_mode):
+                        raise _new_staging_escape(target_i, fresh_leaf, errno.ELOOP)
+                    if not stat.S_ISREG(st_rewalk.st_mode) or (
+                        st_rewalk.st_dev,
+                        st_rewalk.st_ino,
+                    ) != (st_i.st_dev, st_i.st_ino):
+                        raise MarkerInvalidError(
+                            f"{target_i} 在终门重走时 inode 身份不匹配。"
+                        )
+                except BaseException as exc:
+                    pending_fresh = exc
+                    raise
+                finally:
+                    _close_fds_or_note(list(reversed(fresh_chain[1:])), pending_fresh)
+
+            # Step 4.3: Final boundary gate immediately prior to remove_inflight_marker
+            rep_final_gate = ctx.boundary(marker_digest)
+            if rep_final_gate is not None:
+                raise _RecoveryAbortError(rep_final_gate)
+
+            # Step 5: Remove marker while all file & parent chain fds remain open
+            qmt_fetch.remove_inflight_marker(ctx.stg_fd, full_sync=True)
+        except BaseException as exc:
+            pending_outer = exc
+            raise
+        finally:
+            _close_all(pending_outer)
+    except Exception as exc:
+        saved_rec = ctx.inflight_recovered
+        ctx.inflight_recovered = None
+        try:
+            return "report", ctx.classify_exc(
+                exc, fallback_rel=getattr(exc, "relative_path", None) or qmt_fetch.INFLIGHT
+            )
+        finally:
+            ctx.inflight_recovered = saved_rec
+
+    return "ok", None
+
+
+def _sync_targets_list(
+    ctx: _RecoveryContext,
+    targets: Sequence[str],
+    *,
+    do_unlink: bool,
+    marker_digest: str | None,
+) -> RunReport | None:
+    """Run ``_sync_target_absence_barrier`` sequentially for each target."""
+    for target_rel in targets:
+        try:
+            _sync_target_absence_barrier(
+                ctx.stg_fd,
+                target_rel,
+                do_unlink=do_unlink,
+                assert_before_unlink=(
+                    (lambda: ctx.boundary(marker_digest)) if do_unlink else None
+                ),
+            )
+        except Exception as exc:
+            return ctx.classify_exc(exc, fallback_rel=target_rel)
+    return None
+
+
+def _replay_inflight_recovery(
+    ctx: _RecoveryContext,
+    rec_state: dict,
+    marker: dict | None,
+    marker_digest: str | None,
+) -> tuple[set[tuple[str, int]], RunReport | None]:
+    """Handle all replay cells in the D-S4b-2 3x3 matrix."""
+    excluded: set[tuple[str, int]] = set()
+    phase = rec_state["phase"]
+    rb_key = f"{rec_state['market']}:{rec_state['universe_idx']}"
+    rb_count = ctx.cur_manifest["inflight_rollbacks"][rb_key]
+
+    if marker is None:
+        if phase == "refunded":
+            return excluded, ctx.reject_report(
+                ManifestInvalidError(
+                    f"inflight_recovery_state.phase='refunded' 但 {qmt_fetch.INFLIGHT} 缺失——矛盾态拒绝恢复。"
+                )
+            )
+
+        if rb_count >= 3:
+            excluded.add((rec_state["market"], rec_state["universe_idx"]))
+        ctx.inflight_recovered = {
+            "code": rec_state["code"],
+            "market": rec_state["market"],
+            "universe_idx": rec_state["universe_idx"],
+            "tier": rec_state["tier"],
+            "action": "replayed_completed_state_clear",
+            "rollback_count": rb_count,
+            "converted_to_failure": (rb_count >= 3),
+        }
+
+        rep_b = ctx.boundary(None)
+        if rep_b is not None:
+            return excluded, rep_b
+        try:
+            qmt_fsroot.full_fsync(ctx.stg_fd)
+        except OSError as exc:
+            return excluded, ctx.os_error_report(exc)
+
+        clear_payload = copy.deepcopy(ctx.cur_manifest)
+        clear_payload["inflight_recovery_state"] = None
+        return excluded, ctx.commit(
+            clear_payload, recovery=None, expected_marker_digest=None
+        )
+
+    assert marker_digest is not None
+    if marker_digest != rec_state["marker_digest"]:
+        return excluded, ctx.reject_report(
+            ManifestInvalidError(
+                f"{qmt_fetch.INFLIGHT} 摘要 {marker_digest} 与 inflight_recovery_state.marker_digest "
+                f"{rec_state['marker_digest']} 不符——拒绝恢复。"
+            )
+        )
+
+    marker_code = marker["code"]
+    marker_market = marker_code.rsplit(".", 1)[1]
+    marker_idx = marker["universe_idx"]
+    if (
+        rec_state["code"] != marker_code
+        or rec_state["market"] != marker_market
+        or rec_state["universe_idx"] != marker_idx
+    ):
+        return excluded, ctx.reject_report(
+            MarkerInvalidError(
+                f"inflight_recovery_state ({rec_state['code']}, {rec_state['market']}, {rec_state['universe_idx']}) "
+                f"与 {qmt_fetch.INFLIGHT} ({marker_code}, {marker_market}, {marker_idx}) 不一致。"
+            )
+        )
+
+    if phase == "refunded" or rb_count >= 3:
+        excluded.add((rec_state["market"], rec_state["universe_idx"]))
+
+    ctx.inflight_recovered = {
+        "code": rec_state["code"],
+        "market": rec_state["market"],
+        "universe_idx": rec_state["universe_idx"],
+        "tier": (3 if phase == "refunded" else rec_state["tier"]),
+        "action": (
+            "replayed_refunded_to_failure"
+            if phase == "refunded"
+            else "replayed_completed_cleanup"
+        ),
+        "rollback_count": rb_count,
+        "converted_to_failure": (True if phase == "refunded" else (rb_count >= 3)),
+    }
+
+    targets, parts = marker["targets"], marker["parts"]
+    for step in (
+        lambda: _precheck_recovery_paths(
+            ctx, (*targets, *parts), reject_existing_targets=targets
+        ),
+        lambda: ctx.fence_marker(marker_digest),
+        lambda: _cleanup_recovery_parts(ctx, parts, marker_digest=marker_digest),
+        lambda: _sync_targets_list(
+            ctx, targets, do_unlink=False, marker_digest=marker_digest
+        ),
+    ):
+        rep = step()
+        if rep is not None:
+            return excluded, rep
+
+    if phase == "refunded":
+        c2_payload = copy.deepcopy(ctx.cur_manifest)
+        new_failures, f_entry = _upsert_rollback_failure(
+            c2_payload.get("failures", []),
+            code=rec_state["code"],
+            market=rec_state["market"],
+            universe_idx=rec_state["universe_idx"],
+        )
+        c2_payload["failures"] = new_failures
+        c2_payload["cursor"][rec_state["market"]] = max(
+            rec_state["pre_refund_cursor"], rec_state["universe_idx"] + 1
+        )
+        c2_payload["inflight_recovery_state"] = {
+            **rec_state,
+            "phase": "completed",
+            "tier": 3,
+        }
+        c2_rep = ctx.commit(
+            c2_payload, recovery=None, expected_marker_digest=marker_digest
+        )
+        if c2_rep is not None:
+            return excluded, c2_rep
+        ctx.batch_failed.append(copy.deepcopy(f_entry))
+
+    return excluded, ctx.finish_marker_delete_and_clear(marker_digest)
+
+
+def _first_time_inflight_recovery(
+    ctx: _RecoveryContext,
+    marker: dict,
+    marker_digest: str,
+    budget: qmt_fetch.ByteBudget,
+    eff_quota: Mapping[str, int],
+) -> tuple[set[tuple[str, int]], RunReport | None]:
+    """Handle first-time Tier ①/②/③ crash recovery when ``inflight_recovery_state`` is None."""
+    excluded: set[tuple[str, int]] = set()
+    code = marker["code"]
+    market = code.rsplit(".", 1)[1]
+    idx = marker["universe_idx"]
+    targets, parts = marker["targets"], marker["parts"]
+
+    code_records = [
+        f
+        for f in ctx.cur_manifest.get("files", [])
+        if isinstance(f, dict) and f.get("stock_code") == code
+    ]
+    rec_1m = next((f for f in code_records if f.get("period") == "1m"), None)
+    rec_daily = next((f for f in code_records if f.get("period") == "daily"), None)
+    pool_hits = [
+        (mk, item)
+        for mk in qmt_manifest.MARKETS
+        for item in ctx.cur_manifest.get("pool_order", {}).get(mk, [])
+        if isinstance(item, dict) and item.get("code") == code
+    ]
+
+    if len(code_records) == 2 and rec_1m is not None and rec_daily is not None:
+        if [rec_1m.get("relative_path"), rec_daily.get("relative_path")] != targets:
+            return excluded, ctx.reject_report(
+                MarkerInvalidError(
+                    f"{qmt_fetch.INFLIGHT} 的 targets={targets!r} 与 manifest.files 记录路径不符。"
+                )
+            )
+        if pool_hits != [(market, {"code": code, "universe_idx": idx})]:
+            return excluded, ctx.reject_report(
+                MarkerInvalidError(
+                    f"{qmt_fetch.INFLIGHT} 的入池锚点 ({market}, {idx}) 与 pool_order={pool_hits!r} 不符。"
+                )
+            )
+        is_tracked = True
+    elif len(code_records) == 0:
+        if pool_hits:
+            return excluded, ctx.reject_report(
+                MarkerInvalidError(
+                    f"无 files 记录的 {code!r} 却出现在 pool_order={pool_hits!r} 中——拒绝恢复。"
+                )
+            )
+        t0_comps = qmt_fsroot.split_relative_components(targets[0])
+        t1_comps = qmt_fsroot.split_relative_components(targets[1])
+        if (
+            len(t0_comps) != 2
+            or t0_comps[0] != PERIOD_DIRS[0]
+            or len(t1_comps) != 2
+            or t1_comps[0] != PERIOD_DIRS[1]
+        ):
+            return excluded, ctx.reject_report(
+                MarkerInvalidError(
+                    f"未入池股 {code!r} 的 {qmt_fetch.INFLIGHT}.targets={targets!r} 非规范两分量周期路径——拒绝恢复。"
+                )
+            )
+        is_tracked = False
+    else:
+        return excluded, ctx.reject_report(
+            MarkerInvalidError(
+                f"{code!r} 在 manifest.files 中存在异常记录数（{len(code_records)}）——拒绝恢复。"
+            )
+        )
+
+    if is_tracked:
+        assert rec_1m is not None and rec_daily is not None
+        tier2_rec = {
+            "code": code,
+            "market": market,
+            "universe_idx": idx,
+            "tier": 2,
+            "action": "kept_committed",
+            "rollback_count": None,
+            "converted_to_failure": False,
+        }
+        t2_verdict, t2_rep = _run_tier2_recovery(
+            ctx,
+            targets=targets,
+            rec_1m=rec_1m,
+            rec_daily=rec_daily,
+            marker_digest=marker_digest,
+        )
+        if t2_verdict == "ok":
+            ctx.inflight_recovered = tier2_rec
+            return excluded, None
+        if t2_verdict == "report":
+            assert t2_rep is not None
+            return excluded, t2_rep
+
+    tier = 3 if is_tracked else 1
+    if tier == 3 and "committed_bytes" not in ctx.cur_manifest:
+        return excluded, ctx.reject_report(
+            ManifestInvalidError(
+                f"档 ③ 崩溃恢复要求 manifest 必须包含 committed_bytes 基线（{code!r}）。"
+            )
+        )
+
+    pre_rep = _precheck_recovery_paths(ctx, (*targets, *parts))
+    if pre_rep is not None:
+        return excluded, pre_rep
+
+    if tier == 3 and any(
+        isinstance(f, dict) and f.get("stock_code") == code
+        for f in ctx.cur_manifest.get("failures", [])
+    ):
+        reconcile_payload = copy.deepcopy(ctx.cur_manifest)
+        reconcile_payload["failures"] = [
+            f
+            for f in reconcile_payload.get("failures", [])
+            if not (isinstance(f, dict) and f.get("stock_code") == code)
+        ]
+        already_in_batches = any(
+            isinstance(b, dict)
+            and isinstance(b.get("added"), list)
+            and code in b["added"]
+            for b in reconcile_payload.get("batches", [])
+        )
+        if not already_in_batches:
+            batches = list(reconcile_payload.get("batches", []))
+            batches.append(
+                _build_reconcile_batch_entry(reconcile_payload, [code], eff_quota)
+            )
+            reconcile_payload["batches"] = batches
+        rec_rep = ctx.commit(
+            reconcile_payload, recovery=None, expected_marker_digest=marker_digest
+        )
+        if rec_rep is not None:
+            return excluded, rec_rep
+
+    for step in (
+        lambda: ctx.fence_marker(marker_digest),
+        lambda: ctx.boundary(marker_digest),
+        lambda: _sync_targets_list(
+            ctx, targets, do_unlink=True, marker_digest=marker_digest
+        ),
+        lambda: _cleanup_recovery_parts(ctx, parts, marker_digest=marker_digest),
+    ):
+        rep = step()
+        if rep is not None:
+            return excluded, rep
+
+    rb_key = f"{market}:{idx}"
+    rollbacks = dict(ctx.cur_manifest.get("inflight_rollbacks", {}))
+    new_count = rollbacks.get(rb_key, 0) + 1
+    rollbacks[rb_key] = new_count
+    old_cursor = ctx.cur_manifest["cursor"][market]
+
+    if tier == 1:
+        ctx.inflight_recovered = {
+            "code": code,
+            "market": market,
+            "universe_idx": idx,
+            "tier": 1,
+            "action": ("converted_to_failure" if new_count >= 3 else "cleaned_uncommitted"),
+            "rollback_count": new_count,
+            "converted_to_failure": (new_count >= 3),
+        }
+        t1_payload = copy.deepcopy(ctx.cur_manifest)
+        t1_payload["inflight_rollbacks"] = rollbacks
+        t1_payload["inflight_recovery_state"] = {
+            "marker_digest": marker_digest,
+            "phase": "completed",
+            "tier": 1,
+            "pre_refund_cursor": old_cursor,
+            "code": code,
+            "market": market,
+            "universe_idx": idx,
+        }
+        pending_failure_entry: dict | None = None
+        if new_count >= 3:
+            new_failures, pending_failure_entry = _upsert_rollback_failure(
+                t1_payload.get("failures", []),
+                code=code,
+                market=market,
+                universe_idx=idx,
+            )
+            t1_payload["failures"] = new_failures
+            t1_payload["cursor"][market] = max(old_cursor, idx + 1)
+            excluded.add((market, idx))
+        t1_rep = ctx.commit(
+            t1_payload, recovery=None, expected_marker_digest=marker_digest
+        )
+        if t1_rep is not None:
+            return excluded, t1_rep
+        if pending_failure_entry is not None:
+            ctx.batch_failed.append(copy.deepcopy(pending_failure_entry))
+    else:
+        assert rec_1m is not None and rec_daily is not None
+        removed_bytes = rec_1m["bytes"] + rec_daily["bytes"]
+        ob = ctx.cur_manifest["committed_bytes"]
+        ctx.inflight_recovered = {
+            "code": code,
+            "market": market,
+            "universe_idx": idx,
+            "tier": 3,
+            "action": (
+                "rolled_back_and_failed" if new_count >= 3 else "rolled_back_committed"
+            ),
+            "rollback_count": new_count,
+            "converted_to_failure": (new_count >= 3),
+        }
+        refund_payload = copy.deepcopy(ctx.cur_manifest)
+        refund_payload["files"] = [
+            f for f in refund_payload["files"] if f.get("stock_code") != code
+        ]
+        refund_payload["pool_order"][market] = [
+            item
+            for item in refund_payload["pool_order"][market]
+            if not (isinstance(item, dict) and item.get("code") == code)
+        ]
+        refund_payload["cursor"][market] = min(old_cursor, idx)
+        refund_payload["committed_bytes"] = ob - removed_bytes
+        refund_payload["inflight_rollbacks"] = rollbacks
+        refund_payload["inflight_recovery_state"] = {
+            "marker_digest": marker_digest,
+            "phase": "refunded" if new_count >= 3 else "completed",
+            "tier": 3,
+            "pre_refund_cursor": old_cursor,
+            "code": code,
+            "market": market,
+            "universe_idx": idx,
+        }
+        refund_rep = ctx.commit(
+            refund_payload,
+            recovery=RecoveryScope(code, market, idx),
+            expected_marker_digest=marker_digest,
+        )
+        if refund_rep is not None:
+            return excluded, refund_rep
+        budget.refund(removed_bytes)
+
+        if new_count >= 3:
+            excluded.add((market, idx))
+            c2_payload = copy.deepcopy(ctx.cur_manifest)
+            new_failures, f_entry = _upsert_rollback_failure(
+                c2_payload.get("failures", []),
+                code=code,
+                market=market,
+                universe_idx=idx,
+            )
+            c2_payload["failures"] = new_failures
+            c2_payload["cursor"][market] = max(old_cursor, idx + 1)
+            c2_payload["inflight_recovery_state"] = {
+                "marker_digest": marker_digest,
+                "phase": "completed",
+                "tier": 3,
+                "pre_refund_cursor": old_cursor,
+                "code": code,
+                "market": market,
+                "universe_idx": idx,
+            }
+            c2_rep = ctx.commit(
+                c2_payload, recovery=None, expected_marker_digest=marker_digest
+            )
+            if c2_rep is not None:
+                return excluded, c2_rep
+            ctx.batch_failed.append(copy.deepcopy(f_entry))
+
+    return excluded, ctx.finish_marker_delete_and_clear(marker_digest)
+
+
+def _recover_inflight(
+    stg_fd: int,
+    manifest: dict,
+    *,
+    ledger: RunLedger,
+    budget: qmt_fetch.ByteBudget,
+    norm_stg_abs: str,
+    lock_fd: int,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    last_committed_manifest: dict | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+    resolved_quota: Mapping[str, int] | None = None,
+    state: _StartupState | None = None,
+) -> tuple[dict, dict | None, set[tuple[str, int]], RunReport | None]:
+    """Execute D-S4b-2 3x3 idempotent crash recovery and 3-tier recovery engine."""
+    cur_manifest = copy.deepcopy(state.manifest if state is not None else manifest)
+    last_committed = copy.deepcopy(
+        last_committed_manifest
+        if last_committed_manifest is not None
+        else (state.last_committed_manifest if state is not None else cur_manifest)
+    )
+    eff_recheck = (
+        recheck_verdict
+        if recheck_verdict is not None
+        else (state.recheck_verdict if state is not None else None)
+    )
+    eff_quota = (
+        dict(resolved_quota)
+        if resolved_quota is not None
+        else (
+            dict(state.args.quota)
+            if state is not None
+            else qmt_pool.resolve_quota(None)
+        )
+    )
+
+    ctx = _RecoveryContext(
+        stg_fd=stg_fd,
+        ledger=ledger,
+        norm_stg_abs=norm_stg_abs,
+        lock_fd=lock_fd,
+        norm_src_abs=norm_src_abs,
+        src_fd=src_fd,
+        recheck_verdict=eff_recheck,
+        cur_manifest=cur_manifest,
+        last_committed=last_committed,
+        state=state,
+    )
+
+    # Read disk .inflight.json first before consulting inflight_recovery_state
+    marker, marker_digest, marker_report = _read_and_validate_inflight_marker(
+        stg_fd,
+        ctx.cur_manifest,
+        ledger=ledger,
+        last_committed_manifest=ctx.last_committed,
+        norm_stg_abs=norm_stg_abs,
+        lock_fd=lock_fd,
+        norm_src_abs=norm_src_abs,
+        src_fd=src_fd,
+        recheck_verdict=eff_recheck,
+    )
+    if marker_report is not None:
+        return ctx.cur_manifest, None, set(), marker_report
+
+    try:
+        _validate_inflight_recovery_state(ctx.cur_manifest)
+    except ManifestInvalidError as exc:
+        return ctx.cur_manifest, None, set(), ctx.reject_report(exc)
+
+    rec_state = ctx.cur_manifest.get("inflight_recovery_state")
+    if rec_state is None and marker is None:
+        return ctx.cur_manifest, None, set(), None
+
+    if rec_state is not None:
+        excluded, rep = _replay_inflight_recovery(ctx, rec_state, marker, marker_digest)
+        return ctx.cur_manifest, ctx.inflight_recovered, excluded, rep
+
+    assert marker is not None and marker_digest is not None
+    excluded, rep = _first_time_inflight_recovery(
+        ctx, marker, marker_digest, budget, eff_quota
+    )
+    return ctx.cur_manifest, ctx.inflight_recovered, excluded, rep

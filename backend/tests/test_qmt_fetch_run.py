@@ -3547,3 +3547,2167 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
         assert rep_tracked_bad.stopped_reason == "staging_recheck_failed"
     finally:
         os.close(lock_fd)
+
+
+# ── Task 4: D-S4b-2 Crash Recovery Engine ─────────────────────────
+
+
+def _make_tracked_manifest_entry(
+    code: str,
+    market: str,
+    universe_idx: int,
+    rel_1m: str,
+    data_1m: bytes,
+    rel_daily: str,
+    data_daily: bytes,
+) -> tuple[list[dict], dict]:
+    recs = [
+        {
+            "stock_code": code,
+            "period": "1m",
+            "relative_path": rel_1m,
+            "bytes": len(data_1m),
+            "sha256": hashlib.sha256(data_1m).hexdigest(),
+        },
+        {
+            "stock_code": code,
+            "period": "daily",
+            "relative_path": rel_daily,
+            "bytes": len(data_daily),
+            "sha256": hashlib.sha256(data_daily).hexdigest(),
+        },
+    ]
+    pool_entry = {"code": code, "universe_idx": universe_idx}
+    return recs, pool_entry
+
+
+def _write_marker_raw(stg_fd: int, raw: bytes) -> str:
+    fd = os.open(
+        qmt_fetch.INFLIGHT,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+        0o600,
+        dir_fd=stg_fd,
+    )
+    try:
+        view = memoryview(raw)
+        while view:
+            n = os.write(fd, view)
+            view = view[n:]
+    finally:
+        os.close(fd)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _write_valid_marker_json(
+    stg_fd: int,
+    code: str,
+    universe_idx: int,
+    rel_1m: str,
+    rel_daily: str,
+) -> tuple[dict, str]:
+    marker = build_inflight_marker(
+        Slot(code=code, market=code.rsplit(".", 1)[1], universe_idx=universe_idx),
+        rel_1m,
+        rel_daily,
+    )
+    raw = encode_json(marker)
+    digest = _write_marker_raw(stg_fd, raw)
+    return marker, digest
+
+
+def _fd_dev_ino(fd: int) -> tuple[int, int]:
+    st = os.fstat(fd)
+    return (st.st_dev, st.st_ino)
+
+
+def _path_dev_ino(p) -> tuple[int, int]:
+    st = os.stat(p, follow_symlinks=False)
+    return (st.st_dev, st.st_ino)
+
+
+def test_o2f1_marker_fence_and_full_ordering_tiers_1_3_and_missing_parent_chain(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task4-o2f1"
+    _put_source_file(src_path, "export_log.csv", _VALID_EXPORT_LOG_CSV)
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code0 = "600000.SH"
+        rel_1m = "1分钟K线_前复权/600000.SH_浦发_1分钟K线_前复权.csv"
+        rel_daily = "日K线_前复权/600000.SH_浦发_日K线_前复权.csv"
+        data_1m = b"1m-tracked-bytes" * 4
+        data_daily = b"daily-tracked-bytes" * 4
+
+        base_manifest, export_log_bytes = _seed_manifest()
+        base_manifest["seed"] = seed
+        base_manifest["source_snapshot"]["export_log_sha256"] = hashlib.sha256(
+            _VALID_EXPORT_LOG_CSV
+        ).hexdigest()
+        base_manifest["staged_export_log"] = {
+            "relative_path": "export_log.csv",
+            "bytes": len(_VALID_EXPORT_LOG_CSV),
+            "sha256": hashlib.sha256(_VALID_EXPORT_LOG_CSV).hexdigest(),
+        }
+
+        recs0, pool0 = _make_tracked_manifest_entry(
+            code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
+        )
+        m_tier3 = copy.deepcopy(base_manifest)
+        m_tier3["files"] = recs0
+        m_tier3["pool_order"]["SH"] = [pool0]
+        m_tier3["cursor"]["SH"] = 1
+        m_tier3["committed_bytes"] = (
+            len(_VALID_EXPORT_LOG_CSV) + len(data_1m) + len(data_daily)
+        )
+
+        # (i) Tier 3 post-os.replace marker write failure: EIO in fence leaves 0 unlinks + marker intact
+        ledger = _begin_session(stg_fd, stg_path, m_tier3, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _put_source_file(stg_path, rel_1m + PART, b"part1m")
+        _put_source_file(stg_path, rel_daily + PART, b"partd")
+        _marker, _m_digest = _write_valid_marker_json(
+            stg_fd, code0, 0, rel_1m, rel_daily
+        )
+
+        unlink_calls: list[str] = []
+        real_unlink = os.unlink
+        real_full_fsync = qmt_fsroot.full_fsync
+        real_commit_stock = qmt_manifest.commit_stock
+
+        def spy_unlink(path, *args, **kwargs):
+            unlink_calls.append(path if isinstance(path, str) else str(path))
+            return real_unlink(path, *args, **kwargs)
+
+        def fail_fence_fsync(fd: int):
+            if _fd_dev_ino(fd) == _path_dev_ino(stg_path / qmt_fetch.INFLIGHT):
+                raise OSError(errno.EIO, "injected marker full_fsync EIO")
+            return real_full_fsync(fd)
+
+        budget = ByteBudget(limit=None, used=m_tier3["committed_bytes"])
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", spy_unlink)
+            mc.setattr(qmt_fsroot, "full_fsync", fail_fence_fsync)
+            _, _, _, rep_fence_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier3),
+                ledger=ledger,
+                budget=budget,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier3),
+            )
+        assert rep_fence_eio is not None
+        assert rep_fence_eio.status == "os_error"
+        assert rep_fence_eio.exit_code == 1
+        assert unlink_calls == []
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+        assert (stg_path / rel_daily).read_bytes() == data_daily
+
+        # Also EIO in fence stg_fd full_fsync leaves 0 unlinks + marker intact
+        def fail_fence_stg_fsync(fd: int):
+            if _fd_dev_ino(fd) == _fd_dev_ino(stg_fd):
+                raise OSError(errno.EIO, "injected stg_fd fence EIO")
+            return real_full_fsync(fd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", spy_unlink)
+            mc.setattr(qmt_fsroot, "full_fsync", fail_fence_stg_fsync)
+            _, _, _, rep_fence_stg_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier3),
+                ledger=ledger,
+                budget=budget,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier3),
+            )
+        assert rep_fence_stg_eio is not None
+        assert rep_fence_stg_eio.status == "os_error"
+        assert unlink_calls == []
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # (ii-a) Full Tier 3 sequence ordering at qmt_fsroot interface layer
+        events: list[tuple[str, object]] = []
+        marker_ino = _path_dev_ino(stg_path / qmt_fetch.INFLIGHT)
+        stg_ino = _fd_dev_ino(stg_fd)
+        p1m_ino = _path_dev_ino(stg_path / "1分钟K线_前复权")
+        pd_ino = _path_dev_ino(stg_path / "日K线_前复权")
+
+        def label_fd(fd: int) -> str:
+            di = _fd_dev_ino(fd)
+            if di == marker_ino:
+                return "marker_fd"
+            if di == stg_ino:
+                return "stg_fd"
+            if di == p1m_ino:
+                return "dir_1m"
+            if di == pd_ino:
+                return "dir_daily"
+            return f"fd:{di}"
+
+        def trace_full_fsync(fd: int):
+            events.append(("full_fsync", label_fd(fd)))
+            return real_full_fsync(fd)
+
+        def trace_unlink(path, *args, **kwargs):
+            events.append(("unlink", path))
+            return real_unlink(path, *args, **kwargs)
+
+        def trace_commit_stock(stg_fd_, payload_, *, ledger, recovery=None):
+            res = real_commit_stock(stg_fd_, payload_, ledger=ledger, recovery=recovery)
+            events.append(("commit_stock", payload_.get("inflight_recovery_state")))
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", trace_full_fsync)
+            mc.setattr(os, "unlink", trace_unlink)
+            mc.setattr(qmt_manifest, "commit_stock", trace_commit_stock)
+            updated3, rec3, excl3, rep3 = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier3),
+                ledger=ledger,
+                budget=budget,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier3),
+            )
+        assert rep3 is None
+        assert rec3["tier"] == 3
+        assert rec3["action"] == "rolled_back_committed"
+        assert excl3 == set()
+        assert updated3["inflight_recovery_state"] is None
+        assert not (stg_path / qmt_fetch.INFLIGHT).exists()
+
+        idx_fence_m = events.index(("full_fsync", "marker_fd"))
+        idx_fence_s = events.index(("full_fsync", "stg_fd"))
+        idx_unlink_1m = events.index(("unlink", "600000.SH_浦发_1分钟K线_前复权.csv"))
+        idx_sync_1m = events.index(("full_fsync", "dir_1m"))
+        idx_unlink_d = events.index(("unlink", "600000.SH_浦发_日K线_前复权.csv"))
+        idx_sync_d = events.index(("full_fsync", "dir_daily"))
+        idx_commit1 = next(
+            i for i, ev in enumerate(events) if ev[0] == "commit_stock" and ev[1] is not None
+        )
+        idx_unlink_marker = events.index(("unlink", qmt_fetch.INFLIGHT))
+        idx_final_stg_sync = max(
+            i for i, ev in enumerate(events) if ev == ("full_fsync", "stg_fd")
+        )
+        idx_commit_clear = next(
+            i for i, ev in enumerate(events) if ev[0] == "commit_stock" and ev[1] is None
+        )
+
+        assert idx_fence_m < idx_fence_s < idx_unlink_1m
+        assert idx_unlink_1m < idx_sync_1m < idx_unlink_d < idx_sync_d < idx_commit1
+        assert idx_commit1 < idx_unlink_marker < idx_final_stg_sync < idx_commit_clear
+
+        # (ii-b) Full Tier 1 sequence ordering
+        m_tier1 = copy.deepcopy(base_manifest)
+        m_tier1["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+        ledger1 = _begin_session(stg_fd, stg_path, m_tier1, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"uncommitted-1m")
+        _put_source_file(stg_path, rel_daily, b"uncommitted-d")
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        marker_ino1 = _path_dev_ino(stg_path / qmt_fetch.INFLIGHT)
+
+        events1: list[tuple[str, object]] = []
+
+        def trace_full_fsync1(fd: int):
+            di = _fd_dev_ino(fd)
+            lbl = (
+                "marker_fd"
+                if di == marker_ino1
+                else "stg_fd"
+                if di == stg_ino
+                else "dir_1m"
+                if di == p1m_ino
+                else "dir_daily"
+                if di == pd_ino
+                else f"fd:{di}"
+            )
+            events1.append(("full_fsync", lbl))
+            return real_full_fsync(fd)
+
+        def trace_unlink1(path, *args, **kwargs):
+            events1.append(("unlink", path))
+            return real_unlink(path, *args, **kwargs)
+
+        def trace_commit1(stg_fd_, payload_, *, ledger, recovery=None):
+            res = real_commit_stock(stg_fd_, payload_, ledger=ledger, recovery=recovery)
+            events1.append(("commit_stock", payload_.get("inflight_recovery_state")))
+            return res
+
+        budget1 = ByteBudget(limit=None, used=m_tier1["committed_bytes"])
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", trace_full_fsync1)
+            mc.setattr(os, "unlink", trace_unlink1)
+            mc.setattr(qmt_manifest, "commit_stock", trace_commit1)
+            updated1, rec1, _, rep1 = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier1),
+                ledger=ledger1,
+                budget=budget1,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier1),
+            )
+        assert rep1 is None
+        assert rec1["tier"] == 1
+        assert rec1["action"] == "cleaned_uncommitted"
+        assert updated1["inflight_recovery_state"] is None
+        assert not (stg_path / rel_1m).exists()
+        assert not (stg_path / rel_daily).exists()
+        assert events1.index(("full_fsync", "marker_fd")) < events1.index(("full_fsync", "stg_fd"))
+        i_u1 = events1.index(("unlink", "600000.SH_浦发_1分钟K线_前复权.csv"))
+        i_s1 = events1.index(("full_fsync", "dir_1m"))
+        i_u2 = events1.index(("unlink", "600000.SH_浦发_日K线_前复权.csv"))
+        i_s2 = events1.index(("full_fsync", "dir_daily"))
+        i_cm = next(i for i, ev in enumerate(events1) if ev[0] == "commit_stock" and ev[1] is not None)
+        i_um = events1.index(("unlink", qmt_fetch.INFLIGHT))
+        i_fs = max(i for i, ev in enumerate(events1) if ev == ("full_fsync", "stg_fd"))
+        assert events1.index(("full_fsync", "stg_fd")) < i_u1 < i_s1 < i_u2 < i_s2 < i_cm < i_um < i_fs
+
+        # (iii) Nested a/b/c/stock.csv with missing c calls full_fsync on b, a, stg_fd
+        (stg_path / "a" / "b").mkdir(parents=True)
+        ino_a = _path_dev_ino(stg_path / "a")
+        ino_b = _path_dev_ino(stg_path / "a" / "b")
+        synced_order: list[tuple[int, int]] = []
+
+        def spy_nested_fsync(fd: int):
+            synced_order.append(_fd_dev_ino(fd))
+            return real_full_fsync(fd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", spy_nested_fsync)
+            qmt_fetch_run._sync_target_absence_barrier(
+                stg_fd,
+                "a/b/c/stock.csv",
+                do_unlink=True,
+                assert_before_unlink=lambda: None,
+            )
+        assert synced_order == [ino_b, ino_a, stg_ino]
+
+        # End-to-end Tier 3 with nested 1分钟K线_前复权/a/b/c/... where c is missing
+        nested_rel_1m = "1分钟K线_前复权/a/b/c/600000.SH_浦发_1分钟K线_前复权.csv"
+        (stg_path / "1分钟K线_前复权" / "a" / "b").mkdir(parents=True)
+        ino_na = _path_dev_ino(stg_path / "1分钟K线_前复权" / "a")
+        ino_nb = _path_dev_ino(stg_path / "1分钟K线_前复权" / "a" / "b")
+        recs_nested, pool_nested = _make_tracked_manifest_entry(
+            code0, "SH", 0, nested_rel_1m, data_1m, rel_daily, data_daily
+        )
+        m_nested = copy.deepcopy(base_manifest)
+        m_nested["files"] = recs_nested
+        m_nested["pool_order"]["SH"] = [pool_nested]
+        m_nested["cursor"]["SH"] = 1
+        m_nested["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV) + len(data_1m) + len(data_daily)
+        ledger_nested = _begin_session(stg_fd, stg_path, m_nested, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, nested_rel_1m, rel_daily)
+
+        nested_events: list[tuple[str, object]] = []
+
+        def trace_nested_e2e_fsync(fd: int):
+            nested_events.append(("full_fsync", _fd_dev_ino(fd)))
+            return real_full_fsync(fd)
+
+        def trace_nested_commit(stg_fd_, payload_, *, ledger, recovery=None):
+            res = real_commit_stock(stg_fd_, payload_, ledger=ledger, recovery=recovery)
+            nested_events.append(("commit_stock", None))
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", trace_nested_e2e_fsync)
+            mc.setattr(qmt_manifest, "commit_stock", trace_nested_commit)
+            _, rec_n, _, rep_n = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_nested),
+                ledger=ledger_nested,
+                budget=ByteBudget(limit=None, used=m_nested["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_nested),
+            )
+        assert rep_n is None
+        assert rec_n["tier"] == 3
+        first_commit_idx = nested_events.index(("commit_stock", None))
+        pre_commit_fsyncs = [
+            ev[1] for ev in nested_events[:first_commit_idx] if ev[0] == "full_fsync"
+        ]
+        # Must include b -> a -> dir_1m -> stg_fd in exact bottom-up subsequence before commit
+        pos_b = pre_commit_fsyncs.index(ino_nb)
+        pos_a = pre_commit_fsyncs.index(ino_na)
+        pos_p1m = pre_commit_fsyncs.index(p1m_ino)
+        pos_stg = pre_commit_fsyncs.index(stg_ino, pos_p1m + 1)
+        assert pos_b < pos_a < pos_p1m < pos_stg
+
+        # Also verify completed replay on nested 1分钟K线_前复权/a/b/c/... with missing c
+        # calls full_fsync on b -> a -> dir_1m -> stg_fd before unlink(INFLIGHT)
+        _, dig_n_replay = _write_valid_marker_json(stg_fd, code0, 0, nested_rel_1m, rel_daily)
+        m_n_replay = copy.deepcopy(base_manifest)
+        m_n_replay["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+        m_n_replay["inflight_rollbacks"] = {"SH:0": 1}
+        m_n_replay["inflight_recovery_state"] = {
+            "marker_digest": dig_n_replay,
+            "phase": "completed",
+            "tier": 3,
+            "pre_refund_cursor": 0,
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_nr = _begin_session(stg_fd, stg_path, m_n_replay, _VALID_EXPORT_LOG_CSV)
+        nr_events: list[tuple[str, object]] = []
+
+        def trace_nr_fsync(fd: int):
+            nr_events.append(("full_fsync", _fd_dev_ino(fd)))
+            return real_full_fsync(fd)
+
+        def trace_nr_unlink(path, *args, **kwargs):
+            nr_events.append(("unlink", path))
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", trace_nr_fsync)
+            mc.setattr(os, "unlink", trace_nr_unlink)
+            _, rec_nr, _, rep_nr = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_n_replay),
+                ledger=ledger_nr,
+                budget=ByteBudget(limit=None, used=m_n_replay["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_n_replay),
+            )
+        assert rep_nr is None
+        assert rec_nr["action"] == "replayed_completed_cleanup"
+        nr_u_idx = nr_events.index(("unlink", qmt_fetch.INFLIGHT))
+        nr_fsyncs = [ev[1] for ev in nr_events[:nr_u_idx] if ev[0] == "full_fsync"]
+        p_b = nr_fsyncs.index(ino_nb)
+        p_a = nr_fsyncs.index(ino_na)
+        p_1m = nr_fsyncs.index(p1m_ino)
+        p_stg = nr_fsyncs.index(stg_ino, p_1m + 1)
+        assert p_b < p_a < p_1m < p_stg
+
+        # (iv) Mid-walk parent symlink swap converts to PathEscapeError(staging_path_escape),
+        #      preserves marker, and triggers P2-F3 on next run
+        outside_dir = stg_path.parent / "outside_midwalk_dir"
+        outside_dir.mkdir()
+        ledger_sw = _begin_session(stg_fd, stg_path, m_tier3, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+
+        # Direct _walk_parent_chain_for_recovery converts ELOOP to PathEscapeError
+        (stg_path / "日K线_前复权" / "600000.SH_浦发_日K线_前复权.csv").unlink()
+        (stg_path / "日K线_前复权").rmdir()
+        (stg_path / "日K线_前复权").symlink_to(outside_dir)
+        with pytest.raises(PathEscapeError) as ei_walk:
+            qmt_fetch_run._walk_parent_chain_for_recovery(stg_fd, rel_daily)
+        assert ei_walk.value.relative_path == rel_daily
+        assert ei_walk.value.component == "日K线_前复权"
+        assert ei_walk.value.errno in (errno.ELOOP, errno.ENOTDIR)
+        assert getattr(ei_walk.value, "escape_kind", None) == "staging_path_escape"
+
+        # Restore dir and swap parent mid-walk after 4-path precheck passes
+        (stg_path / "日K线_前复权").unlink()
+        _put_source_file(stg_path, rel_daily, data_daily)
+
+        real_fence = qmt_fetch_run._fence_inflight_marker_durable
+
+        def swap_parent_after_fence(stg_fd_, expected_digest_):
+            real_fence(stg_fd_, expected_digest_)
+            (stg_path / "日K线_前复权" / "600000.SH_浦发_日K线_前复权.csv").unlink()
+            (stg_path / "日K线_前复权").rmdir()
+            (stg_path / "日K线_前复权").symlink_to(outside_dir)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(
+                qmt_fetch_run, "_fence_inflight_marker_durable", swap_parent_after_fence
+            )
+            _, _, _, rep_midwalk = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier3),
+                ledger=ledger_sw,
+                budget=ByteBudget(limit=None, used=m_tier3["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier3),
+            )
+        assert rep_midwalk is not None
+        assert rep_midwalk.status == "staging_path_escape"
+        assert rep_midwalk.exit_code == 1
+        assert rep_midwalk.current_escape is not None
+        assert rep_midwalk.current_escape["kind"] == "staging_path_escape"
+        assert rep_midwalk.current_escape["relative_path"] == rel_daily
+        assert rep_midwalk.current_escape["component"] == "日K线_前复权"
+        assert rep_midwalk.current_escape["errno"] in ("ELOOP", "ENOTDIR")
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # Next run sees owes_staging_recheck == True and triggers P2-F3
+        (stg_path / "日K线_前复权").unlink()
+        _put_source_file(stg_path, rel_daily, b"repaired-wrong-bytes")
+        recheck_called = False
+        real_recheck = qmt_fetch_run._run_staging_recheck
+
+        def spy_recheck(*args, **kwargs):
+            nonlocal recheck_called
+            recheck_called = True
+            return real_recheck(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_run_staging_recheck", spy_recheck)
+            rep_next = qmt_fetch_run._run_startup(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                src_abs_path=norm_src,
+            )
+        assert recheck_called is True
+        assert isinstance(rep_next, qmt_fetch_run.RunReport)
+        assert rep_next.status == "staging_recheck_failed"
+    finally:
+        os.close(lock_fd)
+
+
+def test_replay_branches_and_reappearing_target_rejection_and_remove_marker_notes(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task4-replay"
+    _put_source_file(src_path, "export_log.csv", _VALID_EXPORT_LOG_CSV)
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code0 = "600000.SH"
+        rel_1m = "1分钟K线_前复权/600000.SH_浦发_1分钟K线_前复权.csv"
+        rel_daily = "日K线_前复权/600000.SH_浦发_日K线_前复权.csv"
+        data_1m = b"1m-replay-data" * 5
+        data_daily = b"daily-replay-data" * 5
+        base_manifest, _ = _seed_manifest()
+        base_manifest["seed"] = seed
+        base_manifest["source_snapshot"]["export_log_sha256"] = hashlib.sha256(
+            _VALID_EXPORT_LOG_CSV
+        ).hexdigest()
+        base_manifest["staged_export_log"] = {
+            "relative_path": "export_log.csv",
+            "bytes": len(_VALID_EXPORT_LOG_CSV),
+            "sha256": hashlib.sha256(_VALID_EXPORT_LOG_CSV).hexdigest(),
+        }
+
+        real_full_fsync = qmt_fsroot.full_fsync
+        real_unlink = os.unlink
+        stg_ino = _fd_dev_ino(stg_fd)
+
+        # 1. Tier 2 replay after manifest os.replace succeeded (dir full_fsync failed):
+        #    pre-delete barriers run before unlink(INFLIGHT) -> full_fsync(stg_fd), and
+        #    EIO during pre-delete preserves INFLIGHT
+        recs0, pool0 = _make_tracked_manifest_entry(
+            code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
+        )
+        m_tier2 = copy.deepcopy(base_manifest)
+        m_tier2["files"] = recs0
+        m_tier2["pool_order"]["SH"] = [pool0]
+        m_tier2["cursor"]["SH"] = 1
+        m_tier2["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV) + len(data_1m) + len(data_daily)
+        ledger2 = _begin_session(stg_fd, stg_path, m_tier2, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, data_1m)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+
+        f1m_ino = _path_dev_ino(stg_path / rel_1m)
+
+        def fail_tier2_file_sync(fd: int):
+            if _fd_dev_ino(fd) == f1m_ino:
+                raise OSError(errno.EIO, "tier2 pre-delete sync EIO")
+            return real_full_fsync(fd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", fail_tier2_file_sync)
+            _, _, _, rep_t2_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier2),
+                ledger=ledger2,
+                budget=ByteBudget(limit=None, used=m_tier2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier2),
+            )
+        assert rep_t2_eio is not None
+        assert rep_t2_eio.status == "os_error"
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        t2_events: list[tuple[str, object]] = []
+
+        def trace_t2_fsync(fd: int):
+            t2_events.append(("full_fsync", _fd_dev_ino(fd)))
+            return real_full_fsync(fd)
+
+        def trace_t2_unlink(path, *args, **kwargs):
+            t2_events.append(("unlink", path))
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", trace_t2_fsync)
+            mc.setattr(os, "unlink", trace_t2_unlink)
+            _, rec2, _, rep_t2_ok = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_tier2),
+                ledger=ledger2,
+                budget=ByteBudget(limit=None, used=m_tier2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_tier2),
+            )
+        assert rep_t2_ok is None
+        assert rec2 == {
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+            "tier": 2,
+            "action": "kept_committed",
+            "rollback_count": None,
+            "converted_to_failure": False,
+        }
+        assert not (stg_path / qmt_fetch.INFLIGHT).exists()
+        u_idx = t2_events.index(("unlink", qmt_fetch.INFLIGHT))
+        assert ("full_fsync", f1m_ino) in t2_events[:u_idx]
+        assert ("full_fsync", stg_ino) in t2_events[u_idx + 1 :]
+
+        # 2. completed replay (both tier=1 and tier=3) + surviving parent sync when target[0] missing
+        for replay_tier in (1, 3):
+            (stg_path / "1分钟K线_前复权").mkdir(exist_ok=True)
+            (stg_path / "日K线_前复权").mkdir(exist_ok=True)
+            if (stg_path / rel_1m).exists():
+                (stg_path / rel_1m).unlink()
+            if (stg_path / rel_daily).exists():
+                (stg_path / rel_daily).unlink()
+            _, m_dig = _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+            m_comp = copy.deepcopy(base_manifest)
+            m_comp["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+            m_comp["inflight_rollbacks"] = {"SH:0": 3 if replay_tier == 3 else 1}
+            if replay_tier == 3:
+                m_comp["failures"] = [
+                    {
+                        "stock_code": code0,
+                        "market": "SH",
+                        "universe_idx": 0,
+                        "reason": "fetch_interrupted_rollback",
+                        "attempts": 1,
+                    }
+                ]
+                m_comp["cursor"]["SH"] = 1
+            m_comp["inflight_recovery_state"] = {
+                "marker_digest": m_dig,
+                "phase": "completed",
+                "tier": replay_tier,
+                "pre_refund_cursor": 0,
+                "code": code0,
+                "market": "SH",
+                "universe_idx": 0,
+            }
+            ledger_c = _begin_session(stg_fd, stg_path, m_comp, _VALID_EXPORT_LOG_CSV)
+
+            p1m_ino = _path_dev_ino(stg_path / "1分钟K线_前复权")
+            pd_ino = _path_dev_ino(stg_path / "日K线_前复权")
+            comp_events: list[tuple[str, object]] = []
+
+            def trace_c_fsync(fd: int):
+                comp_events.append(("full_fsync", _fd_dev_ino(fd)))
+                return real_full_fsync(fd)
+
+            def trace_c_unlink(path, *args, **kwargs):
+                comp_events.append(("unlink", path))
+                return real_unlink(path, *args, **kwargs)
+
+            with monkeypatch.context() as mc:
+                mc.setattr(qmt_fsroot, "full_fsync", trace_c_fsync)
+                mc.setattr(os, "unlink", trace_c_unlink)
+                upd_c, rec_c, excl_c, rep_c = qmt_fetch_run._recover_inflight(
+                    stg_fd,
+                    copy.deepcopy(m_comp),
+                    ledger=ledger_c,
+                    budget=ByteBudget(limit=None, used=m_comp["committed_bytes"]),
+                    norm_stg_abs=norm_stg,
+                    lock_fd=lock_fd,
+                    norm_src_abs=norm_src,
+                    src_fd=src_fd,
+                    last_committed_manifest=copy.deepcopy(m_comp),
+                )
+            assert rep_c is None
+            assert rec_c["tier"] == replay_tier
+            assert rec_c["action"] == "replayed_completed_cleanup"
+            assert rec_c["converted_to_failure"] is (replay_tier == 3)
+            if replay_tier == 3:
+                assert excl_c == {("SH", 0)}
+            else:
+                assert excl_c == set()
+            assert upd_c["inflight_recovery_state"] is None
+            assert upd_c["inflight_rollbacks"]["SH:0"] == (3 if replay_tier == 3 else 1)
+            uc_idx = comp_events.index(("unlink", qmt_fetch.INFLIGHT))
+            assert ("full_fsync", p1m_ino) in comp_events[:uc_idx]
+            assert ("full_fsync", pd_ino) in comp_events[:uc_idx]
+            assert ("full_fsync", stg_ino) in comp_events[uc_idx + 1 :]
+
+        # 3. Reappearing targets[i] during refunded AND completed replay -> startup_rejected, 0 unlinks, keeps marker
+        for phase_name in ("refunded", "completed"):
+            _, m_dig_re = _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+            _put_source_file(stg_path, rel_1m, b"reappeared-target-1m")
+            m_re = copy.deepcopy(base_manifest)
+            m_re["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+            m_re["inflight_rollbacks"] = {"SH:0": 3}
+            if phase_name == "completed":
+                m_re["failures"] = [
+                    {
+                        "stock_code": code0,
+                        "market": "SH",
+                        "universe_idx": 0,
+                        "reason": "fetch_interrupted_rollback",
+                        "attempts": 1,
+                    }
+                ]
+                m_re["cursor"]["SH"] = 1
+            m_re["inflight_recovery_state"] = {
+                "marker_digest": m_dig_re,
+                "phase": phase_name,
+                "tier": 3,
+                "pre_refund_cursor": 0,
+                "code": code0,
+                "market": "SH",
+                "universe_idx": 0,
+            }
+            ledger_re = _begin_session(stg_fd, stg_path, m_re, _VALID_EXPORT_LOG_CSV)
+            re_unlinks: list[str] = []
+
+            def spy_re_unlink(path, *args, **kwargs):
+                re_unlinks.append(path)
+                return real_unlink(path, *args, **kwargs)
+
+            with monkeypatch.context() as mc:
+                mc.setattr(os, "unlink", spy_re_unlink)
+                _, _, _, rep_re = qmt_fetch_run._recover_inflight(
+                    stg_fd,
+                    copy.deepcopy(m_re),
+                    ledger=ledger_re,
+                    budget=ByteBudget(limit=None, used=m_re["committed_bytes"]),
+                    norm_stg_abs=norm_stg,
+                    lock_fd=lock_fd,
+                    norm_src_abs=norm_src,
+                    src_fd=src_fd,
+                    last_committed_manifest=copy.deepcopy(m_re),
+                )
+            assert rep_re is not None
+            assert rep_re.status == "startup_rejected"
+            assert rep_re.exit_code == 1
+            assert re_unlinks == []
+            assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+            assert (stg_path / rel_1m).is_file()
+            (stg_path / rel_1m).unlink()
+
+        # 4. refunded replay Commit 2 -> remove_inflight_marker -> state clear
+        _, m_dig_ref = _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        m_ref = copy.deepcopy(base_manifest)
+        m_ref["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+        m_ref["inflight_rollbacks"] = {"SH:0": 3}
+        m_ref["inflight_recovery_state"] = {
+            "marker_digest": m_dig_ref,
+            "phase": "refunded",
+            "tier": 3,
+            "pre_refund_cursor": 0,
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_ref = _begin_session(stg_fd, stg_path, m_ref, _VALID_EXPORT_LOG_CSV)
+        upd_ref, rec_ref, excl_ref, rep_ref = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_ref),
+            ledger=ledger_ref,
+            budget=ByteBudget(limit=None, used=m_ref["committed_bytes"]),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_ref),
+        )
+        assert rep_ref is None
+        assert rec_ref == {
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+            "tier": 3,
+            "action": "replayed_refunded_to_failure",
+            "rollback_count": 3,
+            "converted_to_failure": True,
+        }
+        assert excl_ref == {("SH", 0)}
+        assert upd_ref["cursor"]["SH"] == 1
+        assert upd_ref["inflight_rollbacks"]["SH:0"] == 3
+        assert upd_ref["failures"] == [
+            {
+                "stock_code": code0,
+                "market": "SH",
+                "universe_idx": 0,
+                "reason": "fetch_interrupted_rollback",
+                "attempts": 1,
+            }
+        ]
+        assert upd_ref["inflight_recovery_state"] is None
+        assert not (stg_path / qmt_fetch.INFLIGHT).exists()
+
+        # 5. remove_inflight_marker unlink EIO (no durability note, marker retained)
+        #    vs post-unlink full_fsync(stg_fd) EIO (preserves durability note, keeps state)
+        (stg_path / qmt_fetch.INFLIGHT).unlink(missing_ok=True)
+        _, m_dig_rm = _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        m_rm = copy.deepcopy(base_manifest)
+        m_rm["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+        m_rm["inflight_rollbacks"] = {"SH:0": 1}
+        m_rm["inflight_recovery_state"] = {
+            "marker_digest": m_dig_rm,
+            "phase": "completed",
+            "tier": 1,
+            "pre_refund_cursor": 0,
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_rm1 = _begin_session(stg_fd, stg_path, m_rm, _VALID_EXPORT_LOG_CSV)
+
+        def fail_marker_unlink(path, *args, **kwargs):
+            if path == qmt_fetch.INFLIGHT:
+                raise OSError(errno.EIO, "unlink marker EIO")
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", fail_marker_unlink)
+            _, _, _, rep_unlink_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_rm),
+                ledger=ledger_rm1,
+                budget=ByteBudget(limit=None, used=m_rm["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_rm),
+            )
+        assert rep_unlink_eio is not None
+        assert rep_unlink_eio.status == "os_error"
+        assert rep_unlink_eio.exit_code == 1
+        assert "marker_deletion_durability=uncertain" not in rep_unlink_eio.notes
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # Now post-unlink full_fsync(stg_fd) EIO
+        unlink_seen = False
+
+        def trace_unlink_then_fail_sync(path, *args, **kwargs):
+            nonlocal unlink_seen
+            res = real_unlink(path, *args, **kwargs)
+            if path == qmt_fetch.INFLIGHT:
+                unlink_seen = True
+            return res
+
+        def fail_post_unlink_stg_sync(fd: int):
+            if unlink_seen and _fd_dev_ino(fd) == stg_ino:
+                raise OSError(errno.EIO, "post-unlink full_fsync EIO")
+            return real_full_fsync(fd)
+
+        ledger_rm2 = _begin_session(stg_fd, stg_path, m_rm, _VALID_EXPORT_LOG_CSV)
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", trace_unlink_then_fail_sync)
+            mc.setattr(qmt_fsroot, "full_fsync", fail_post_unlink_stg_sync)
+            _, _, _, rep_postsync_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_rm),
+                ledger=ledger_rm2,
+                budget=ByteBudget(limit=None, used=m_rm["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_rm),
+            )
+        assert rep_postsync_eio is not None
+        assert rep_postsync_eio.status == "os_error"
+        assert rep_postsync_eio.exit_code == 1
+        assert "marker_deletion_durability=uncertain" in rep_postsync_eio.notes
+        assert not (stg_path / qmt_fetch.INFLIGHT).exists()
+        disk_after_eio, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert disk_after_eio["inflight_recovery_state"] is not None
+
+        # Next run after post-unlink EIO hits (completed, missing) and clears state cleanly
+        ledger_clr = _begin_session(stg_fd, stg_path, m_rm, _VALID_EXPORT_LOG_CSV)
+        upd_clr, rec_clr, _, rep_clr = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_rm),
+            ledger=ledger_clr,
+            budget=ByteBudget(limit=None, used=m_rm["committed_bytes"]),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_rm),
+        )
+        assert rep_clr is None
+        assert rec_clr == {
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+            "tier": 1,
+            "action": "replayed_completed_state_clear",
+            "rollback_count": 1,
+            "converted_to_failure": False,
+        }
+        assert upd_clr["inflight_recovery_state"] is None
+    finally:
+        os.close(lock_fd)
+
+
+def test_boundary_manifest_and_marker_swaps_and_tier2_rewalk_protection(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task4-swaps"
+    _put_source_file(src_path, "export_log.csv", _VALID_EXPORT_LOG_CSV)
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code0 = "600000.SH"
+        rel_1m = "1分钟K线_前复权/600000.SH_浦发_1分钟K线_前复权.csv"
+        rel_daily = "日K线_前复权/600000.SH_浦发_日K线_前复权.csv"
+        data_1m = b"1m-swap-bytes" * 4
+        data_daily = b"daily-swap-bytes" * 4
+        base_manifest, _ = _seed_manifest()
+        base_manifest["seed"] = seed
+        base_manifest["source_snapshot"]["export_log_sha256"] = hashlib.sha256(
+            _VALID_EXPORT_LOG_CSV
+        ).hexdigest()
+        base_manifest["staged_export_log"] = {
+            "relative_path": "export_log.csv",
+            "bytes": len(_VALID_EXPORT_LOG_CSV),
+            "sha256": hashlib.sha256(_VALID_EXPORT_LOG_CSV).hexdigest(),
+        }
+        base_manifest["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV)
+
+        real_full_fsync = qmt_fsroot.full_fsync
+        real_commit_stock = qmt_manifest.commit_stock
+        real_read_manifest = qmt_fetch_run._read_manifest_with_digest
+
+        # 1. Manifest swapped during targets[0] sync aborts before targets[1]/parts/marker unlink
+        m_t1 = copy.deepcopy(base_manifest)
+        m_swapped_other = copy.deepcopy(m_t1)
+        m_swapped_other["cursor"]["SZ"] = 0
+        m_swapped_other["inflight_rollbacks"] = {"SH:1": 1}
+
+        ledger1 = _begin_session(stg_fd, stg_path, m_t1, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"u1m")
+        _put_source_file(stg_path, rel_daily, b"ud")
+        _put_source_file(stg_path, rel_1m + PART, b"p1m")
+        _put_source_file(stg_path, rel_daily + PART, b"pd")
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        p1m_ino = _path_dev_ino(stg_path / "1分钟K线_前复权")
+        pd_ino = _path_dev_ino(stg_path / "日K线_前复权")
+        swapped_once = False
+
+        def swap_manifest_on_t0_sync(fd: int):
+            nonlocal swapped_once
+            real_full_fsync(fd)
+            if not swapped_once and _fd_dev_ino(fd) == p1m_ino:
+                swapped_once = True
+                atomic_write_json(stg_fd, MANIFEST_NAME, m_swapped_other, full_sync=False)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", swap_manifest_on_t0_sync)
+            _, _, _, rep_mswap = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t1),
+                ledger=ledger1,
+                budget=ByteBudget(limit=None, used=m_t1["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t1),
+            )
+        assert rep_mswap is not None
+        assert rep_mswap.status == "startup_rejected"
+        assert (stg_path / rel_daily).is_file()
+        assert (stg_path / (rel_1m + PART)).is_file()
+        assert (stg_path / (rel_daily + PART)).is_file()
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 2. Marker swapped after targets[1] sync (with parts ABSENT) -> 0 commit_stock, keeps new marker
+        ledger2 = _begin_session(stg_fd, stg_path, m_t1, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"u1m")
+        _put_source_file(stg_path, rel_daily, b"ud")
+        (stg_path / (rel_1m + PART)).unlink(missing_ok=True)
+        (stg_path / (rel_daily + PART)).unlink(missing_ok=True)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        commit_calls_2 = 0
+        swapped_m2 = False
+
+        def swap_marker_on_t1_sync(fd: int):
+            nonlocal swapped_m2
+            real_full_fsync(fd)
+            if not swapped_m2 and _fd_dev_ino(fd) == pd_ino:
+                swapped_m2 = True
+                _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+
+        def spy_commit_2(*args, **kwargs):
+            nonlocal commit_calls_2
+            commit_calls_2 += 1
+            return real_commit_stock(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", swap_marker_on_t1_sync)
+            mc.setattr(qmt_manifest, "commit_stock", spy_commit_2)
+            _, _, _, rep_mkswap = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t1),
+                ledger=ledger2,
+                budget=ByteBudget(limit=None, used=m_t1["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t1),
+            )
+        assert rep_mkswap is not None
+        assert rep_mkswap.status == "startup_rejected"
+        assert commit_calls_2 == 0
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 3. Marker swapped right before refunded replay Commit 2 -> 0 commit_stock, keeps new marker
+        _, dig_ref = _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        m_ref = copy.deepcopy(base_manifest)
+        m_ref["inflight_rollbacks"] = {"SH:0": 3}
+        m_ref["inflight_recovery_state"] = {
+            "marker_digest": dig_ref,
+            "phase": "refunded",
+            "tier": 3,
+            "pre_refund_cursor": 0,
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_ref = _begin_session(stg_fd, stg_path, m_ref, _VALID_EXPORT_LOG_CSV)
+        commit_calls_ref = 0
+        swapped_ref = False
+
+        def swap_marker_before_c2(fd: int):
+            nonlocal swapped_ref
+            real_full_fsync(fd)
+            if not swapped_ref and _fd_dev_ino(fd) == pd_ino:
+                swapped_ref = True
+                _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+
+        def spy_commit_ref(*args, **kwargs):
+            nonlocal commit_calls_ref
+            commit_calls_ref += 1
+            return real_commit_stock(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", swap_marker_before_c2)
+            mc.setattr(qmt_manifest, "commit_stock", spy_commit_ref)
+            _, _, _, rep_ref_sw = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_ref),
+                ledger=ledger_ref,
+                budget=ByteBudget(limit=None, used=m_ref["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_ref),
+            )
+        assert rep_ref_sw is not None
+        assert rep_ref_sw.status == "startup_rejected"
+        assert commit_calls_ref == 0
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 4. completed + missing marker with replanted marker before clear -> startup_rejected, 0 commit_stock
+        (stg_path / qmt_fetch.INFLIGHT).unlink(missing_ok=True)
+        m_comp_miss = copy.deepcopy(base_manifest)
+        m_comp_miss["inflight_rollbacks"] = {"SH:0": 1}
+        m_comp_miss["inflight_recovery_state"] = {
+            "marker_digest": "a" * 64,
+            "phase": "completed",
+            "tier": 1,
+            "pre_refund_cursor": 0,
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_cm = _begin_session(stg_fd, stg_path, m_comp_miss, _VALID_EXPORT_LOG_CSV)
+        stg_ino = _fd_dev_ino(stg_fd)
+        replanted = False
+        commit_calls_cm = 0
+
+        def replant_on_stg_sync(fd: int):
+            nonlocal replanted
+            real_full_fsync(fd)
+            if not replanted and _fd_dev_ino(fd) == stg_ino:
+                replanted = True
+                _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+
+        def spy_commit_cm(*args, **kwargs):
+            nonlocal commit_calls_cm
+            commit_calls_cm += 1
+            return real_commit_stock(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", replant_on_stg_sync)
+            mc.setattr(qmt_manifest, "commit_stock", spy_commit_cm)
+            _, _, _, rep_replant = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_comp_miss),
+                ledger=ledger_cm,
+                budget=ByteBudget(limit=None, used=m_comp_miss["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_comp_miss),
+            )
+        assert rep_replant is not None
+        assert rep_replant.status == "startup_rejected"
+        assert commit_calls_cm == 0
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5. Tier 2 protections
+        recs0, pool0 = _make_tracked_manifest_entry(
+            code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
+        )
+        m_t2 = copy.deepcopy(base_manifest)
+        m_t2["files"] = recs0
+        m_t2["pool_order"]["SH"] = [pool0]
+        m_t2["cursor"]["SH"] = 1
+        m_t2["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV) + len(data_1m) + len(data_daily)
+
+        # 5a. Same-inode equal-length overwrite during full_fsync(file_fd) -> startup_rejected
+        ledger_ow = _begin_session(stg_fd, stg_path, m_t2, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, data_1m)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        f1m_ino = _path_dev_ino(stg_path / rel_1m)
+        overwrote = False
+
+        def overwrite_same_inode_on_sync(fd: int):
+            nonlocal overwrote
+            real_full_fsync(fd)
+            if not overwrote and _fd_dev_ino(fd) == f1m_ino:
+                overwrote = True
+                wfd = os.open(
+                    stg_path / rel_1m, os.O_WRONLY | os.O_NOFOLLOW
+                )
+                try:
+                    os.write(wfd, b"X" * len(data_1m))
+                finally:
+                    os.close(wfd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", overwrite_same_inode_on_sync)
+            _, _, _, rep_ow = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t2),
+                ledger=ledger_ow,
+                budget=ByteBudget(limit=None, used=m_t2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t2),
+            )
+        assert rep_ow is not None
+        assert rep_ow.status == "startup_rejected"
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5b. Ancestor-dir swap with moved SAME inode during pre-delete sync -> startup_rejected
+        ledger_anc = _begin_session(stg_fd, stg_path, m_t2, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, data_1m)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        f1m_ino = _path_dev_ino(stg_path / rel_1m)
+        anc_swapped = False
+
+        def swap_ancestor_preserve_inode(fd: int):
+            nonlocal anc_swapped
+            real_full_fsync(fd)
+            if not anc_swapped and _fd_dev_ino(fd) == f1m_ino:
+                anc_swapped = True
+                old_dir = stg_path / "1分钟K线_前复权"
+                tmp_hold = stg_path.parent / "moved_leaf.csv"
+                os.replace(old_dir / "600000.SH_浦发_1分钟K线_前复权.csv", tmp_hold)
+                old_dir.rmdir()
+                old_dir.mkdir()
+                os.replace(tmp_hold, old_dir / "600000.SH_浦发_1分钟K线_前复权.csv")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", swap_ancestor_preserve_inode)
+            _, _, _, rep_anc = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t2),
+                ledger=ledger_anc,
+                budget=ByteBudget(limit=None, used=m_t2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t2),
+            )
+        assert rep_anc is not None
+        assert rep_anc.status == "startup_rejected"
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5c. Marker swap during final step 4.1 hash recheck -> startup_rejected, new marker kept
+        ledger_mk_recheck = _begin_session(stg_fd, stg_path, m_t2, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, data_1m)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        real_lseek = os.lseek
+        lseek_count = 0
+
+        def swap_marker_during_step4_recheck(fd: int, pos: int, how: int):
+            nonlocal lseek_count
+            res = real_lseek(fd, pos, how)
+            lseek_count += 1
+            if lseek_count == 3:
+                _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "lseek", swap_marker_during_step4_recheck)
+            _, _, _, rep_step4_mk = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t2),
+                ledger=ledger_mk_recheck,
+                budget=ByteBudget(limit=None, used=m_t2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t2),
+            )
+        assert rep_step4_mk is not None
+        assert rep_step4_mk.status == "startup_rejected"
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5d. S_ISLNK planted during full_fsync(file_fd_i) -> staging_path_escape with full target_i
+        outside_file = stg_path.parent / "outside_leaf_sym.csv"
+        outside_file.write_bytes(data_1m)
+        ledger_sym_sync = _begin_session(stg_fd, stg_path, m_t2, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, data_1m)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        f1m_ino = _path_dev_ino(stg_path / rel_1m)
+        planted_sym = False
+
+        def plant_symlink_on_file_sync(fd: int):
+            nonlocal planted_sym
+            real_full_fsync(fd)
+            if not planted_sym and _fd_dev_ino(fd) == f1m_ino:
+                planted_sym = True
+                (stg_path / rel_1m).unlink()
+                (stg_path / rel_1m).symlink_to(outside_file)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", plant_symlink_on_file_sync)
+            _, _, _, rep_sym_sync = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t2),
+                ledger=ledger_sym_sync,
+                budget=ByteBudget(limit=None, used=m_t2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t2),
+            )
+        assert rep_sym_sync is not None
+        assert rep_sym_sync.status == "staging_path_escape"
+        assert rep_sym_sync.fetch_fatal_error is not None
+        assert rep_sym_sync.fetch_fatal_error["relative_path"] == rel_1m
+        assert rep_sym_sync.current_escape["relative_path"] == rel_1m
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5e. Nested PathEscapeError in Tier 2 open_regular_probe preserves full target_i,
+        #     and restoring bytes + rerunning clears sticky fatal via P2-F3 + Tier 2
+        nested_rel = "1分钟K线_前复权/nested_sub/600000.SH_浦发_1分钟K线_前复权.csv"
+        (stg_path / rel_1m).unlink()
+        (stg_path / "1分钟K线_前复权" / "nested_sub").mkdir(parents=True, exist_ok=True)
+        (stg_path / nested_rel).symlink_to(outside_file)
+        recs_n, pool_n = _make_tracked_manifest_entry(
+            code0, "SH", 0, nested_rel, data_1m, rel_daily, data_daily
+        )
+        m_n_t2 = copy.deepcopy(base_manifest)
+        m_n_t2["files"] = recs_n
+        m_n_t2["pool_order"]["SH"] = [pool_n]
+        m_n_t2["cursor"]["SH"] = 1
+        m_n_t2["committed_bytes"] = len(_VALID_EXPORT_LOG_CSV) + len(data_1m) + len(data_daily)
+        ledger_n2 = _begin_session(stg_fd, stg_path, m_n_t2, _VALID_EXPORT_LOG_CSV)
+        _write_valid_marker_json(stg_fd, code0, 0, nested_rel, rel_daily)
+
+        _, _, _, rep_n_esc = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_n_t2),
+            ledger=ledger_n2,
+            budget=ByteBudget(limit=None, used=m_n_t2["committed_bytes"]),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_n_t2),
+        )
+        assert rep_n_esc is not None
+        assert rep_n_esc.status == "staging_path_escape"
+        assert rep_n_esc.current_escape["relative_path"] == nested_rel
+        assert rep_n_esc.fetch_fatal_error["relative_path"] == nested_rel
+
+        # Restore file & rerun startup -> P2-F3 passes -> Tier 2 deletes marker -> clean_finish clears fatal
+        (stg_path / nested_rel).unlink()
+        _put_source_file(stg_path, nested_rel, data_1m)
+        st_rerun = qmt_fetch_run._run_startup(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            src_abs_path=norm_src,
+        )
+        assert isinstance(st_rerun, qmt_fetch_run._StartupState)
+        assert st_rerun.recheck_verdict == "passed"
+        upd_n2, rec_n2, _, rep_n2_ok = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(st_rerun.manifest),
+            ledger=st_rerun.ledger,
+            budget=st_rerun.budget,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(st_rerun.last_committed_manifest),
+            recheck_verdict=st_rerun.recheck_verdict,
+        )
+        assert rep_n2_ok is None
+        assert rec_n2["tier"] == 2
+        assert not (stg_path / qmt_fetch.INFLIGHT).exists()
+        rep_fin = qmt_fetch_run._finalize_run(
+            stg_fd,
+            upd_n2,
+            outcome=qmt_manifest.clean_finish(
+                revisited_fatal_path=True, staging_recheck="passed"
+            ),
+            ledger=st_rerun.ledger,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            recheck_verdict=st_rerun.recheck_verdict,
+        )
+        assert rep_fin.exit_code == 0
+        assert rep_fin.status == "completed"
+        assert rep_fin.fetch_fatal_error is None
+
+        # 5f. Review Focus #2: _close_or_note close error surfacing in RunReport.notes
+        #     during _fence_inflight_marker_durable, _walk_parent_chain_for_recovery, and Tier 2
+        real_close = os.close
+
+        # 5f-1. _fence_inflight_marker_durable EIO + close EIO
+        ledger_fclose = _begin_session(stg_fd, stg_path, m_t2, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        m_ino = _path_dev_ino(stg_path / qmt_fetch.INFLIGHT)
+        fence_sync_failed = False
+
+        def fail_marker_sync_and_close_fsync(fd: int):
+            nonlocal fence_sync_failed
+            if _fd_dev_ino(fd) == m_ino:
+                fence_sync_failed = True
+                raise OSError(errno.EIO, "fence marker sync fail")
+            return real_full_fsync(fd)
+
+        def fail_marker_close(fd: int):
+            if fence_sync_failed and _fd_dev_ino(fd) == m_ino:
+                real_close(fd)
+                raise OSError(errno.EIO, "fence marker close fail")
+            return real_close(fd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", fail_marker_sync_and_close_fsync)
+            mc.setattr(os, "close", fail_marker_close)
+            _, _, _, rep_fc = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t2),
+                ledger=ledger_fclose,
+                budget=ByteBudget(limit=None, used=m_t2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t2),
+            )
+        assert rep_fc is not None
+        assert rep_fc.status == "os_error"
+        assert "fence marker sync fail" in (rep_fc.error_message or "")
+        assert any("fence marker close fail" in n for n in rep_fc.notes)
+
+        # 5f-2. Tier 2 full_fsync(file_fd_0) EIO + close(file_fd_0) EIO
+        _put_source_file(stg_path, rel_1m, data_1m)
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
+        ledger_t2c = _begin_session(stg_fd, stg_path, m_t2, _VALID_EXPORT_LOG_CSV)
+        f1m_ino = _path_dev_ino(stg_path / rel_1m)
+        t2_sync_failed = False
+
+        def fail_t2_sync(fd: int):
+            nonlocal t2_sync_failed
+            if _fd_dev_ino(fd) == f1m_ino:
+                t2_sync_failed = True
+                raise OSError(errno.EIO, "tier2 file sync fail")
+            return real_full_fsync(fd)
+
+        def fail_t2_close(fd: int):
+            if t2_sync_failed and _fd_dev_ino(fd) == f1m_ino:
+                real_close(fd)
+                raise OSError(errno.EIO, "tier2 file close fail")
+            return real_close(fd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fsroot, "full_fsync", fail_t2_sync)
+            mc.setattr(os, "close", fail_t2_close)
+            _, _, _, rep_t2c = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t2),
+                ledger=ledger_t2c,
+                budget=ByteBudget(limit=None, used=m_t2["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t2),
+            )
+        assert rep_t2c is not None
+        assert rep_t2c.status == "os_error"
+        assert "tier2 file sync fail" in (rep_t2c.error_message or "")
+        assert any("tier2 file close fail" in n for n in rep_t2c.notes)
+
+        # 5f-3. _walk_parent_chain_for_recovery ELOOP + intermediate close EIO
+        (stg_path / "1分钟K线_前复权" / "nested_sub" / "deep_bad").unlink() if (stg_path / "1分钟K线_前复权" / "nested_sub" / "deep_bad").is_symlink() else None
+        (stg_path / "1分钟K线_前复权" / "nested_sub" / "deep_bad").symlink_to(outside_file)
+        sub_dir_ino = _path_dev_ino(stg_path / "1分钟K线_前复权" / "nested_sub")
+
+        def fail_subdir_close(fd: int):
+            if _fd_dev_ino(fd) == sub_dir_ino:
+                real_close(fd)
+                raise OSError(errno.EIO, "walk subdir close fail")
+            return real_close(fd)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "close", fail_subdir_close)
+            with pytest.raises(PathEscapeError) as ei_wclose:
+                qmt_fetch_run._walk_parent_chain_for_recovery(
+                    stg_fd,
+                    "1分钟K线_前复权/nested_sub/deep_bad/file.csv",
+                )
+        assert ei_wclose.value.escape_kind == "staging_path_escape"
+        assert any("walk subdir close fail" in n for n in getattr(ei_wclose.value, "__notes__", ()))
+    finally:
+        os.close(lock_fd)
+
+
+def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_cases(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+    import qmt_pool
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s4b-task4-tier3-edges"
+    _put_source_file(src_path, "export_log.csv", _VALID_EXPORT_LOG_CSV)
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        code_sh0 = "600000.SH"
+        code_sh1 = "600001.SH"
+        rel_1m = "1分钟K线_前复权/600000.SH_浦发_1分钟K线_前复权.csv"
+        rel_daily = "日K线_前复权/600000.SH_浦发_日K线_前复权.csv"
+        data_1m = b"1m-overlap-bytes" * 6
+        data_daily = b"daily-overlap-bytes" * 6
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_daily, data_daily)
+
+        base_manifest, _ = _seed_manifest(universe_sh=(code_sh0, code_sh1))
+        base_manifest["seed"] = seed
+        base_manifest["source_snapshot"]["export_log_sha256"] = hashlib.sha256(
+            _VALID_EXPORT_LOG_CSV
+        ).hexdigest()
+        base_manifest["staged_export_log"] = {
+            "relative_path": "export_log.csv",
+            "bytes": len(_VALID_EXPORT_LOG_CSV),
+            "sha256": hashlib.sha256(_VALID_EXPORT_LOG_CSV).hexdigest(),
+        }
+
+        recs0, pool0 = _make_tracked_manifest_entry(
+            code_sh0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
+        )
+        baseline_bytes = len(_VALID_EXPORT_LOG_CSV)
+        with_stock_bytes = baseline_bytes + len(data_1m) + len(data_daily)
+
+        # 1. Legacy overlap (pool_order + files + failures(attempts=2)) with quota=None
+        #    reconciles BEFORE fence/unlink, then Tier 3 refunds & plan_batch + copy_stock succeed same-run!
+        m_overlap = copy.deepcopy(base_manifest)
+        m_overlap["quota"] = None
+        m_overlap["files"] = recs0
+        m_overlap["pool_order"]["SH"] = [pool0]
+        m_overlap["cursor"]["SH"] = 1
+        m_overlap["committed_bytes"] = with_stock_bytes
+        m_overlap["failures"] = [
+            {
+                "stock_code": code_sh0,
+                "market": "SH",
+                "universe_idx": 0,
+                "reason": "fetch_missing_file",
+                "attempts": 2,
+            }
+        ]
+        ledger_ov = _begin_session(stg_fd, stg_path, m_overlap, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-overlap-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+
+        ov_events: list[str] = []
+        real_commit = qmt_manifest.commit_stock
+        real_fence = qmt_fetch_run._fence_inflight_marker_durable
+        real_unlink = os.unlink
+
+        def spy_ov_commit(stg_fd_, payload_, *, ledger, recovery=None):
+            res = real_commit(stg_fd_, payload_, ledger=ledger, recovery=recovery)
+            if recovery is None and payload_.get("batches"):
+                ov_events.append("reconcile_commit")
+            elif recovery is not None:
+                ov_events.append("tier3_refund_commit")
+            return res
+
+        def spy_ov_fence(stg_fd_, dig_):
+            ov_events.append("fence")
+            return real_fence(stg_fd_, dig_)
+
+        def spy_ov_unlink(path, *args, **kwargs):
+            ov_events.append(f"unlink:{path}")
+            return real_unlink(path, *args, **kwargs)
+
+        budget_ov = ByteBudget(limit=None, used=with_stock_bytes)
+        cur_quota = {"SH": 2, "SZ": 2, "BJ": 2}
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", spy_ov_commit)
+            mc.setattr(qmt_fetch_run, "_fence_inflight_marker_durable", spy_ov_fence)
+            mc.setattr(os, "unlink", spy_ov_unlink)
+            upd_ov, rec_ov, excl_ov, rep_ov = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_overlap),
+                ledger=ledger_ov,
+                budget=budget_ov,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_overlap),
+                resolved_quota=cur_quota,
+            )
+        assert rep_ov is None
+        assert rec_ov["tier"] == 3
+        assert rec_ov["action"] == "rolled_back_committed"
+        assert excl_ov == set()
+        assert ov_events.index("reconcile_commit") < ov_events.index("fence")
+        assert ov_events.index("fence") < ov_events.index("tier3_refund_commit")
+        assert any(e.startswith("unlink:") for e in ov_events)
+        assert ov_events.index("fence") < next(
+            i for i, e in enumerate(ov_events) if e.startswith("unlink:")
+        )
+        assert upd_ov["failures"] == []
+        assert upd_ov["batches"] == [
+            {
+                "seed": seed,
+                "quota": cur_quota,
+                "quota_source": "current_run",
+                "added": [code_sh0],
+                "reconciled": True,
+            }
+        ]
+        assert upd_ov["committed_bytes"] == baseline_bytes
+        assert budget_ov.used == baseline_bytes
+        assert upd_ov["cursor"]["SH"] == 0
+
+        # Same-run plan_batch picks up code_sh0 and copy_stock restores exact baseline + stock bytes
+        batch = qmt_pool.plan_batch(
+            upd_ov["source_snapshot"]["universe"],
+            upd_ov["cursor"],
+            cur_quota,
+            failures=upd_ov["failures"],
+        )
+        assert any(s.code == code_sh0 for s in batch)
+        st_refetch, m_refetched = qmt_fetch.copy_stock(
+            src_fd,
+            stg_fd,
+            Slot(code=code_sh0, market="SH", universe_idx=0),
+            rel_1m,
+            rel_daily,
+            upd_ov,
+            ledger=ledger_ov,
+            budget=budget_ov,
+        )
+        assert st_refetch == "committed"
+        assert m_refetched["committed_bytes"] == with_stock_bytes
+
+        # 1b. Overlap with VALID historical quota records historical quota without quota_source
+        m_ov_validq = copy.deepcopy(m_overlap)
+        m_ov_validq["quota"] = {"SH": 7, "SZ": 8, "BJ": 9}
+        ledger_ovq = _begin_session(stg_fd, stg_path, m_ov_validq, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-overlap-q")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+        upd_ovq, rec_ovq, _, rep_ovq = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_ov_validq),
+            ledger=ledger_ovq,
+            budget=ByteBudget(limit=None, used=with_stock_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_ov_validq),
+            resolved_quota=cur_quota,
+        )
+        assert rep_ovq is None
+        assert rec_ovq["tier"] == 3
+        assert upd_ovq["batches"] == [
+            {
+                "seed": seed,
+                "quota": {"SH": 7, "SZ": 8, "BJ": 9},
+                "added": [code_sh0],
+                "reconciled": True,
+            }
+        ]
+
+        # 1c. Same overlap WITHOUT committed_bytes -> rejected by R5 BEFORE reconcile or unlink
+        m_ov_nocb = copy.deepcopy(m_overlap)
+        del m_ov_nocb["committed_bytes"]
+        ledger_nocb = _begin_session(stg_fd, stg_path, m_ov_nocb, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-overlap-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+        nocb_ops: list[str] = []
+
+        def forbid_op(*args, **kwargs):
+            nocb_ops.append("called")
+            raise AssertionError("must reject before reconcile or unlink")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", forbid_op)
+            mc.setattr(qmt_manifest, "commit_stock", forbid_op)
+            _, _, _, rep_nocb = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_ov_nocb),
+                ledger=ledger_nocb,
+                budget=ByteBudget(limit=None, used=with_stock_bytes),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_ov_nocb),
+            )
+        assert rep_nocb is not None
+        assert rep_nocb.status == "startup_rejected"
+        assert nocb_ops == []
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+        assert (stg_path / rel_daily).is_file()
+
+        # 2. Isolated unit test of redundant pool_order anchor gate (Criterion 2(i)):
+        #    stock A tracked at universe_idx=0 with targets[0] missing and targets[1] intact,
+        #    while .inflight.json claims universe_idx=1 -> startup_rejected BEFORE any unlink
+        (stg_path / rel_1m).unlink()
+        _put_source_file(stg_path, rel_daily, data_daily)
+        m_anchor = copy.deepcopy(base_manifest)
+        m_anchor["source_snapshot"]["universe"]["SH"] = [code_sh0, code_sh0]
+        m_anchor["files"] = recs0
+        m_anchor["pool_order"]["SH"] = [{"code": code_sh0, "universe_idx": 0}]
+        m_anchor["cursor"]["SH"] = 1
+        m_anchor["committed_bytes"] = with_stock_bytes
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_anchor, full_sync=False)
+        _write_valid_marker_json(stg_fd, code_sh0, 1, rel_1m, rel_daily)
+
+        anchor_unlinks: list[str] = []
+
+        def spy_anchor_unlink(path, *args, **kwargs):
+            anchor_unlinks.append(path)
+            return real_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", spy_anchor_unlink)
+            _, _, _, rep_anchor = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_anchor),
+                ledger=ledger_nocb,
+                budget=ByteBudget(limit=None, used=with_stock_bytes),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_anchor),
+            )
+        assert rep_anchor is not None
+        assert rep_anchor.status == "startup_rejected"
+        assert anchor_unlinks == []
+        assert (stg_path / rel_daily).read_bytes() == data_daily
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 2b. Tracked stock with targets mismatching manifest["files"] -> startup_rejected, 0 unlinks
+        _put_source_file(stg_path, rel_1m, b"damaged-1m")
+        m_mismatch_paths = copy.deepcopy(base_manifest)
+        m_mismatch_paths["files"] = recs0
+        m_mismatch_paths["pool_order"]["SH"] = [pool0]
+        m_mismatch_paths["cursor"]["SH"] = 1
+        m_mismatch_paths["committed_bytes"] = with_stock_bytes
+        ledger_mmp = _begin_session(stg_fd, stg_path, m_mismatch_paths, _VALID_EXPORT_LOG_CSV)
+        _write_valid_marker_json(
+            stg_fd,
+            code_sh0,
+            0,
+            "1分钟K线_前复权/600000.SH_改名_1分钟K线_前复权.csv",
+            rel_daily,
+        )
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", spy_anchor_unlink)
+            _, _, _, rep_mmp = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_mismatch_paths),
+                ledger=ledger_mmp,
+                budget=ByteBudget(limit=None, used=with_stock_bytes),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_mismatch_paths),
+            )
+        assert rep_mmp is not None
+        assert rep_mmp.status == "startup_rejected"
+        assert anchor_unlinks == []
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 2c. Criterion 2(g): 4th path (parts[1]) symlink OR directory preserves first 3 paths & marker
+        outside_p4 = stg_path.parent / "outside_p4.part"
+        outside_p4.write_bytes(b"out")
+        _put_source_file(stg_path, rel_1m, b"damaged-1m")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _put_source_file(stg_path, rel_1m + PART, b"keep-p0")
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+
+        # parts[1] as symlink -> staging_path_escape, first 3 paths & marker untouched
+        (stg_path / (rel_daily + PART)).unlink(missing_ok=True)
+        (stg_path / (rel_daily + PART)).symlink_to(outside_p4)
+        _, _, _, rep_p4_sym = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_mismatch_paths),
+            ledger=ledger_mmp,
+            budget=ByteBudget(limit=None, used=with_stock_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_mismatch_paths),
+        )
+        assert rep_p4_sym is not None
+        assert rep_p4_sym.status == "staging_path_escape"
+        assert rep_p4_sym.current_escape["relative_path"] == rel_daily + PART
+        assert (stg_path / rel_1m).is_file()
+        assert (stg_path / rel_daily).is_file()
+        assert (stg_path / (rel_1m + PART)).is_file()
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # parts[1] as directory -> startup_rejected, first 3 paths & marker untouched
+        (stg_path / (rel_daily + PART)).unlink()
+        (stg_path / (rel_daily + PART)).mkdir()
+        ledger_mmp2 = _begin_session(stg_fd, stg_path, m_mismatch_paths, _VALID_EXPORT_LOG_CSV)
+        _, _, _, rep_p4_dir = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_mismatch_paths),
+            ledger=ledger_mmp2,
+            budget=ByteBudget(limit=None, used=with_stock_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_mismatch_paths),
+        )
+        assert rep_p4_dir is not None
+        assert rep_p4_dir.status == "startup_rejected"
+        assert (stg_path / rel_1m).is_file()
+        assert (stg_path / rel_daily).is_file()
+        assert (stg_path / (rel_1m + PART)).is_file()
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+        (stg_path / (rel_daily + PART)).rmdir()
+        (stg_path / (rel_1m + PART)).unlink()
+
+        # 3. Exact 64 KiB (65536) accepted vs 64 KiB + 1 (65537) trailing space -> startup_rejected
+        m_limit = copy.deepcopy(base_manifest)
+        m_limit["committed_bytes"] = baseline_bytes
+        marker_obj = build_inflight_marker(
+            Slot(code=code_sh0, market="SH", universe_idx=0), rel_1m, rel_daily
+        )
+        base_raw = encode_json(marker_obj)
+        pad_len = qmt_fetch.INFLIGHT_MAX_BYTES - len(base_raw)
+        assert pad_len > 0
+        exact_64k = base_raw + (b" " * pad_len)
+        assert len(exact_64k) == 65536
+        _write_marker_raw(stg_fd, exact_64k)
+        mk_ok, dig_ok, rep_64k = qmt_fetch_run._read_and_validate_inflight_marker(
+            stg_fd, m_limit
+        )
+        assert rep_64k is None
+        assert mk_ok["code"] == code_sh0
+        assert dig_ok == hashlib.sha256(exact_64k).hexdigest()
+
+        over_64k = exact_64k + b" "
+        assert len(over_64k) == 65537
+        _write_marker_raw(stg_fd, over_64k)
+        mk_bad, dig_bad, rep_64k_over = qmt_fetch_run._read_and_validate_inflight_marker(
+            stg_fd, m_limit
+        )
+        assert mk_bad is None and dig_bad is None
+        assert rep_64k_over is not None
+        assert rep_64k_over.status == "startup_rejected"
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 4. EIO reading .inflight.json -> os_error retaining marker
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+        real_read = os.read
+        marker_ino = _path_dev_ino(stg_path / qmt_fetch.INFLIGHT)
+
+        def fail_marker_read(fd: int, n: int) -> bytes:
+            if _fd_dev_ino(fd) == marker_ino:
+                raise OSError(errno.EIO, "injected marker read EIO")
+            return real_read(fd, n)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "read", fail_marker_read)
+            _, _, rep_read_eio = qmt_fetch_run._read_and_validate_inflight_marker(
+                stg_fd, m_limit, last_committed_manifest=m_limit
+            )
+        assert rep_read_eio is not None
+        assert rep_read_eio.status == "os_error"
+        assert rep_read_eio.manifest == m_limit
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5. EIO inside Tier 1 and Tier 3 targets unlink -> os_error, 0 further deletes/commits/refunds
+        ledger_t1_eio = _begin_session(stg_fd, stg_path, m_limit, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"u1")
+        _put_source_file(stg_path, rel_daily, b"u2")
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+
+        def fail_daily_unlink(path, *args, **kwargs):
+            if isinstance(path, str) and "日K线_前复权" in path:
+                raise OSError(errno.EIO, "injected target daily unlink EIO")
+            return real_unlink(path, *args, **kwargs)
+
+        commit_called_eio = 0
+
+        def spy_no_commit(*args, **kwargs):
+            nonlocal commit_called_eio
+            commit_called_eio += 1
+            return real_commit(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", fail_daily_unlink)
+            mc.setattr(qmt_manifest, "commit_stock", spy_no_commit)
+            _, _, _, rep_t1_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_limit),
+                ledger=ledger_t1_eio,
+                budget=ByteBudget(limit=None, used=m_limit["committed_bytes"]),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_limit),
+            )
+        assert rep_t1_eio is not None
+        assert rep_t1_eio.status == "os_error"
+        assert commit_called_eio == 0
+        assert (stg_path / rel_daily).is_file()
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 5b. EIO inside Tier 3 targets unlink -> os_error, 0 commits, 0 budget.refund, keeps marker
+        m_t3_eio = copy.deepcopy(base_manifest)
+        m_t3_eio["files"] = recs0
+        m_t3_eio["pool_order"]["SH"] = [pool0]
+        m_t3_eio["cursor"]["SH"] = 1
+        m_t3_eio["committed_bytes"] = with_stock_bytes
+        ledger_t3_eio = _begin_session(stg_fd, stg_path, m_t3_eio, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-t3-eio")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+        budget_t3_eio = ByteBudget(limit=None, used=with_stock_bytes)
+        commit_called_t3_eio = 0
+
+        def spy_no_commit_t3(*args, **kwargs):
+            nonlocal commit_called_t3_eio
+            commit_called_t3_eio += 1
+            return real_commit(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(os, "unlink", fail_daily_unlink)
+            mc.setattr(qmt_manifest, "commit_stock", spy_no_commit_t3)
+            _, _, _, rep_t3_eio = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t3_eio),
+                ledger=ledger_t3_eio,
+                budget=budget_t3_eio,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t3_eio),
+            )
+        assert rep_t3_eio is not None
+        assert rep_t3_eio.status == "os_error"
+        assert commit_called_t3_eio == 0
+        assert budget_t3_eio.used == with_stock_bytes
+        assert (stg_path / rel_daily).is_file()
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # 6. Tier 3 Commit 1 post-replace sync failure -> os_error, 0 budget.refund,
+        #    0 marker delete, disk_changed=true (new_count == 3)
+        m_t3_c1_fail = copy.deepcopy(base_manifest)
+        m_t3_c1_fail["files"] = recs0
+        m_t3_c1_fail["pool_order"]["SH"] = [pool0]
+        m_t3_c1_fail["cursor"]["SH"] = 1
+        m_t3_c1_fail["committed_bytes"] = with_stock_bytes
+        m_t3_c1_fail["inflight_rollbacks"] = {"SH:0": 2}
+        ledger_c1 = _begin_session(stg_fd, stg_path, m_t3_c1_fail, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-for-c1")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+
+        def fail_c1_post_replace(stg_fd_, payload_, *, ledger, recovery=None):
+            atomic_write_json(stg_fd_, MANIFEST_NAME, payload_, full_sync=False)
+            raise OSError(errno.EIO, "post-replace Commit 1 sync EIO")
+
+        budget_c1 = ByteBudget(limit=None, used=with_stock_bytes)
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", fail_c1_post_replace)
+            _, _, _, rep_c1_fail = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t3_c1_fail),
+                ledger=ledger_c1,
+                budget=budget_c1,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t3_c1_fail),
+            )
+        assert rep_c1_fail is not None
+        assert rep_c1_fail.status == "os_error"
+        assert rep_c1_fail.exit_code == 1
+        assert budget_c1.used == with_stock_bytes
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+        assert "commit_durability=uncertain; disk_changed=true" in rep_c1_fail.notes
+        assert rep_c1_fail.manifest is not None
+        assert rep_c1_fail.manifest["inflight_recovery_state"]["phase"] == "refunded"
+
+        # 7. SH:0 / SZ:0 telemetry isolation & R1 committed_bytes exact refund
+        m_iso = copy.deepcopy(base_manifest)
+        m_iso["source_snapshot"]["universe"] = {"SH": [code_sh0], "SZ": ["000001.SZ"], "BJ": []}
+        recs_sz, pool_sz = _make_tracked_manifest_entry(
+            "000001.SZ",
+            "SZ",
+            0,
+            "1分钟K线_前复权/000001.SZ_平安_1分钟K线_前复权.csv",
+            b"sz1m",
+            "日K线_前复权/000001.SZ_平安_日K线_前复权.csv",
+            b"szd",
+        )
+        m_iso["files"] = recs0 + recs_sz
+        m_iso["pool_order"] = {"SH": [pool0], "SZ": [pool_sz], "BJ": []}
+        m_iso["cursor"] = {"SH": 1, "SZ": 1, "BJ": 0}
+        m_iso["inflight_rollbacks"] = {"SZ:0": 2}
+        m_iso["committed_bytes"] = with_stock_bytes + len(b"sz1m") + len(b"szd")
+        ledger_iso = _begin_session(stg_fd, stg_path, m_iso, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+
+        budget_iso = ByteBudget(limit=None, used=m_iso["committed_bytes"])
+        upd_iso, rec_iso, _, rep_iso = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_iso),
+            ledger=ledger_iso,
+            budget=budget_iso,
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_iso),
+        )
+        assert rep_iso is None
+        assert rec_iso["tier"] == 3
+        assert upd_iso["inflight_rollbacks"] == {"SZ:0": 2, "SH:0": 1}
+        assert upd_iso["committed_bytes"] == baseline_bytes + len(b"sz1m") + len(b"szd")
+        assert budget_iso.used == baseline_bytes + len(b"sz1m") + len(b"szd")
+
+        # 8. Coordinator Ruling 3: phase == "refunded" + missing marker AND
+        #    phase == "refunded" + mismatched marker_digest both fail-closed startup_rejected
+        (stg_path / qmt_fetch.INFLIGHT).unlink(missing_ok=True)
+        m_ref_miss = copy.deepcopy(base_manifest)
+        m_ref_miss["committed_bytes"] = baseline_bytes
+        m_ref_miss["inflight_rollbacks"] = {"SH:0": 3}
+        m_ref_miss["inflight_recovery_state"] = {
+            "marker_digest": "b" * 64,
+            "phase": "refunded",
+            "tier": 3,
+            "pre_refund_cursor": 0,
+            "code": code_sh0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_rm_miss = _begin_session(stg_fd, stg_path, m_ref_miss, _VALID_EXPORT_LOG_CSV)
+        _, _, _, rep_ref_miss = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_ref_miss),
+            ledger=ledger_rm_miss,
+            budget=ByteBudget(limit=None, used=baseline_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_ref_miss),
+        )
+        assert rep_ref_miss is not None
+        assert rep_ref_miss.status == "startup_rejected"
+        assert rep_ref_miss.exit_code == 1
+
+        # phase == "refunded" + mismatched marker_digest
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+        _, _, _, rep_ref_bad_dig = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_ref_miss),
+            ledger=ledger_rm_miss,
+            budget=ByteBudget(limit=None, used=baseline_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_ref_miss),
+        )
+        assert rep_ref_bad_dig is not None
+        assert rep_ref_bad_dig.status == "startup_rejected"
+        assert rep_ref_bad_dig.exit_code == 1
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # phase == "completed" + mismatched marker_digest -> startup_rejected
+        m_comp_bad_dig = copy.deepcopy(m_ref_miss)
+        m_comp_bad_dig["inflight_recovery_state"]["phase"] = "completed"
+        m_comp_bad_dig["cursor"]["SH"] = 1
+        m_comp_bad_dig["failures"] = [
+            {
+                "stock_code": code_sh0,
+                "market": "SH",
+                "universe_idx": 0,
+                "reason": "fetch_interrupted_rollback",
+                "attempts": 1,
+            }
+        ]
+        ledger_cb_dig = _begin_session(stg_fd, stg_path, m_comp_bad_dig, _VALID_EXPORT_LOG_CSV)
+        _, _, _, rep_comp_bad_dig = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_comp_bad_dig),
+            ledger=ledger_cb_dig,
+            budget=ByteBudget(limit=None, used=baseline_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_comp_bad_dig),
+        )
+        assert rep_comp_bad_dig is not None
+        assert rep_comp_bad_dig.status == "startup_rejected"
+        assert rep_comp_bad_dig.exit_code == 1
+        assert (stg_path / qmt_fetch.INFLIGHT).is_file()
+
+        # Legal non-canonical tracked stock finishing Commit 1 (refunded) -> replay accepts without layout gate
+        (stg_path / qmt_fetch.INFLIGHT).unlink(missing_ok=True)
+        non_canon_1m = "1分钟K线_前复权/custom_sub/600000.SH_浦发_1分钟K线_前复权.csv"
+        non_canon_d = "日K线_前复权/custom_sub/600000.SH_浦发_日K线_前复权.csv"
+        _, dig_nc = _write_valid_marker_json(stg_fd, code_sh0, 0, non_canon_1m, non_canon_d)
+        m_nc = copy.deepcopy(base_manifest)
+        m_nc["committed_bytes"] = baseline_bytes
+        m_nc["inflight_rollbacks"] = {"SH:0": 3}
+        m_nc["inflight_recovery_state"] = {
+            "marker_digest": dig_nc,
+            "phase": "refunded",
+            "tier": 3,
+            "pre_refund_cursor": 0,
+            "code": code_sh0,
+            "market": "SH",
+            "universe_idx": 0,
+        }
+        ledger_nc = _begin_session(stg_fd, stg_path, m_nc, _VALID_EXPORT_LOG_CSV)
+        upd_nc, rec_nc, excl_nc, rep_nc = qmt_fetch_run._recover_inflight(
+            stg_fd,
+            copy.deepcopy(m_nc),
+            ledger=ledger_nc,
+            budget=ByteBudget(limit=None, used=baseline_bytes),
+            norm_stg_abs=norm_stg,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src,
+            src_fd=src_fd,
+            last_committed_manifest=copy.deepcopy(m_nc),
+        )
+        assert rep_nc is None
+        assert rec_nc["action"] == "replayed_refunded_to_failure"
+        assert upd_nc["inflight_recovery_state"] is None
+        assert excl_nc == {("SH", 0)}
+        assert not (stg_path / qmt_fetch.INFLIGHT).exists()
+    finally:
+        os.close(lock_fd)
