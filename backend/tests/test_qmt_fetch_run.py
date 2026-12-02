@@ -31,7 +31,7 @@ from qmt_fsroot import (
     open_root,
     parent_fd_under,
 )
-from qmt_manifest import MANIFEST_NAME, begin_run
+from qmt_manifest import MANIFEST_NAME, MANIFEST_VERSION, begin_run
 from qmt_pool import Slot
 
 
@@ -106,7 +106,7 @@ def _seed_manifest(*, universe_sh=("600000.SH", "600001.SH"), committed_bytes=No
     if committed_bytes is None:
         committed_bytes = len(export_log_bytes)
     manifest = {
-        "manifest_version": 1,
+        "manifest_version": MANIFEST_VERSION,
         "seed": "s4b-task1-test",
         "source_snapshot": {
             "export_log_sha256": export_log_sha,
@@ -114,7 +114,7 @@ def _seed_manifest(*, universe_sh=("600000.SH", "600001.SH"), committed_bytes=No
         },
         "source_mount": {
             "fstype": "smbfs",
-            "device": "//u@h/s",
+            "device": "//user@host/share",
             "source_root_relative": "",
         },
         "pool_order": {"SH": [], "SZ": [], "BJ": []},
@@ -946,6 +946,7 @@ def test_validate_run_args_rejects_bad_types_and_isolates_caller_dicts(tmp_path)
         "error_message",
         "rollback_errors",
         "notes",
+        "failure_code",
     ]
 
     valid_mount = {
@@ -1384,7 +1385,7 @@ def test_startup_boundary_matrix_zero_writes_zero_begin_run(roots, monkeypatch):
         assert report is not None
         assert report.status == "boundary_lost"
         assert report.exit_code == 1
-        assert report.error_type == "BoundaryError"
+        assert report.error_type == "SourceMountForkedError"
     finally:
         os.close(lock_fd)
 
@@ -1772,23 +1773,35 @@ def test_commit_stock_checked_failure_branches(roots, monkeypatch):
             in res_boot_pre.notes
         )
 
-        # 6. Legacy non-recovery commit backfills committed_bytes from last_committed_manifest
-        legacy_m, export_log_bytes = _seed_manifest()
-        del legacy_m["committed_bytes"]
-        atomic_write_json(stg_fd, MANIFEST_NAME, legacy_m, full_sync=False)
-        leg_ledger = begin_run(stg_fd)
-        leg_next = copy.deepcopy(legacy_m)
-        leg_next["cursor"]["SH"] = 1
-        leg_committed = qmt_fetch_run._commit_stock_checked(
+        # 6. Dual-layer v1 / missing-committed_bytes v2 rejection (S5 D-S5-1)
+        v1_m, export_log_bytes = _seed_manifest()
+        v1_m["manifest_version"] = 1
+        atomic_write_json(stg_fd, MANIFEST_NAME, v1_m, full_sync=False)
+        with pytest.raises(qmt_manifest.ManifestVersionError):
+            begin_run(stg_fd)
+
+        v2_no_cb, _ = _seed_manifest()
+        del v2_no_cb["committed_bytes"]
+        atomic_write_json(stg_fd, MANIFEST_NAME, v2_no_cb, full_sync=False)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            begin_run(stg_fd)
+
+        # Valid v2 commit_stock preserves explicit committed_bytes
+        v2_m, _ = _seed_manifest()
+        atomic_write_json(stg_fd, MANIFEST_NAME, v2_m, full_sync=False)
+        v2_ledger = begin_run(stg_fd)
+        v2_next = copy.deepcopy(v2_m)
+        v2_next["cursor"]["SH"] = 1
+        v2_committed = qmt_fetch_run._commit_stock_checked(
             stg_fd,
-            leg_next,
-            ledger=leg_ledger,
-            last_committed_manifest=legacy_m,
+            v2_next,
+            ledger=v2_ledger,
+            last_committed_manifest=v2_m,
             norm_stg_abs=norm_stg,
             lock_fd=lock_fd,
         )
-        assert isinstance(leg_committed, dict)
-        assert leg_committed["committed_bytes"] == len(export_log_bytes)
+        assert isinstance(v2_committed, dict)
+        assert v2_committed["committed_bytes"] == len(export_log_bytes)
     finally:
         os.close(lock_fd)
 
@@ -2092,35 +2105,29 @@ def test_finalize_run_all_six_failure_branches_d_s4b_4_criterion_2f(roots, monke
             "errno": "ENOTDIR",
         }
 
-        # Legacy manifest without committed_bytes: owes_staging_recheck & recheck != "passed"
-        # -> 0 calls to commit_final; whereas recheck_verdict == "passed" commits with backfill
+        # v2 manifest without committed_bytes -> dual-layer rejection in begin_run & run_fetch
         legacy_fatal = copy.deepcopy(m_recheck)
         del legacy_fatal["committed_bytes"]
-        ledger_leg, last_leg = _reset_manifest(legacy_fatal)
-        commit_final_calls = 0
+        atomic_write_json(stg_fd, MANIFEST_NAME, legacy_fatal, full_sync=False)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            begin_run(stg_fd)
+        rep_missing_cb = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed="s4b-task1-test",
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            src_abs_path=norm_src,
+        )
+        assert rep_missing_cb.status == "startup_rejected"
+        assert rep_missing_cb.failure_code == "manifest_invalid"
+        assert rep_missing_cb.exit_code == 1
 
-        with monkeypatch.context() as mc:
-            mc.setattr(qmt_manifest, "commit_final", forbid_commit_final)
-            rep_leg_nowrite = qmt_fetch_run._finalize_run(
-                stg_fd,
-                last_leg,
-                outcome=qmt_manifest.clean_finish(
-                    revisited_fatal_path=False, staging_recheck="failed"
-                ),
-                ledger=ledger_leg,
-                norm_stg_abs=norm_stg,
-                lock_fd=lock_fd,
-                recheck_verdict="failed",
-            )
-        assert commit_final_calls == 0
-        assert rep_leg_nowrite.status == "staging_recheck_failed"
-        assert rep_leg_nowrite.exit_code == 1
-        assert rep_leg_nowrite.fetch_fatal_error == fatal_stg
-
-        # With recheck_verdict == "passed" (Review Focus #1 shape): commit_final IS called
-        # and backfills committed_bytes; current event is source_path_escape while retained
+        # With v2 committed_bytes and recheck_verdict == "passed" (Review Focus #1 shape):
+        # commit_final IS called; current event is source_path_escape while retained
         # disk fetch_fatal_error stays staging_path_escape.
-        ledger_pass, last_pass = _reset_manifest(legacy_fatal)
+        ledger_pass, last_pass = _reset_manifest(m_recheck)
         qmt_manifest.attest_staging_recheck(ledger_pass, passed=True)
         rep_leg_pass = qmt_fetch_run._finalize_run(
             stg_fd,
@@ -2158,7 +2165,9 @@ def test_finalize_run_projects_snapshot_manifest_to_partial(roots):
     try:
         snapshot_manifest, export_log_bytes = _seed_manifest()
         (stg_path / "export_log.csv").write_bytes(export_log_bytes)
-        snapshot_manifest["source_snapshot"]["gmt_token"] = "@GMT-2026.12.01-12.00.00"
+        tok = "@GMT-2026.12.01-12.00.00"
+        snapshot_manifest["source_snapshot"]["gmt_token"] = tok
+        snapshot_manifest["source_mount"]["gmt_token"] = tok
         agg_sha = qmt_manifest.aggregate_sha256(
             qmt_manifest.manifest_members(snapshot_manifest)
         )
@@ -2173,7 +2182,7 @@ def test_finalize_run_projects_snapshot_manifest_to_partial(roots):
                     "completed_at": "2026-12-01T12:00:05Z",
                 }
             ],
-            "mount_check": {"verified_against_mount": True},
+            "mount_check": {"verified_against_mount": True, "gmt_token": tok},
         }
 
         atomic_write_json(stg_fd, MANIFEST_NAME, snapshot_manifest, full_sync=False)
@@ -3332,11 +3341,27 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
         assert rep_rc_rel.stopped_reason == "staging_recheck_failed"
         assert rep_rc_rel.fetch_fatal_error == fatal_stg
 
-        # 3b. Legacy manifest (lacks_cb=True) owing recheck with missing staged export_log.csv
-        #     -> attest_staging_recheck(passed=False) -> staging_recheck_failed WITHOUT commit_final crash
-        m_legacy_recheck = copy.deepcopy(m_recheck)
-        del m_legacy_recheck["committed_bytes"]
-        atomic_write_json(stg_fd, MANIFEST_NAME, m_legacy_recheck, full_sync=False)
+        # 3b. v2 manifest owing recheck with missing staged export_log.csv
+        #     -> attest_staging_recheck(passed=False) -> staging_recheck_failed
+        #     AND missing committed_bytes / v1 manifest -> dual-layer startup_rejected (0 writes/deletes)
+        m_no_cb_recheck = copy.deepcopy(m_recheck)
+        del m_no_cb_recheck["committed_bytes"]
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_no_cb_recheck, full_sync=False)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            begin_run(stg_fd)
+        rep_no_cb_recheck = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            src_abs_path=norm_src,
+        )
+        assert rep_no_cb_recheck.status == "startup_rejected"
+        assert rep_no_cb_recheck.failure_code == "manifest_invalid"
+
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_recheck, full_sync=False)
         (stg_path / "export_log.csv").unlink()
         attest_calls.clear()
         commit_final_calls = 0
@@ -3360,17 +3385,17 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
                 src_abs_path=norm_src,
             )
         assert attest_calls == [False]
-        assert commit_final_calls == 0
+        assert commit_final_calls == 1
         assert isinstance(rep_leg_fail, qmt_fetch_run.RunReport)
         assert rep_leg_fail.status == "staging_recheck_failed"
         assert rep_leg_fail.exit_code == 1
         assert rep_leg_fail.fetch_fatal_error == fatal_stg
 
-        # 4. Review Focus #1: Legacy manifest (lacks_cb=True) owing recheck PASSES P2-F3 recheck
+        # 4. Review Focus #1: v2 manifest owing recheck PASSES P2-F3 recheck
         #    (recheck_verdict == "passed") and then hits source_path_escape -> _finalize_run DOES
-        #    call commit_final with backfilled committed_bytes!
+        #    call commit_final!
         (stg_path / "export_log.csv").write_bytes(export_log_bytes)
-        atomic_write_json(stg_fd, MANIFEST_NAME, m_legacy_recheck, full_sync=False)
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_recheck, full_sync=False)
         attest_calls.clear()
         commit_final_calls = 0
 
@@ -3432,18 +3457,15 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
         disk_after, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
         assert disk_after["committed_bytes"] == expected_cb
 
-        # 5. D-S4b-1 criterion 3(b): Legacy manifest (lacks_cb=True) hitting early source
-        #    export_log.csv escape:
-        #    5a. Without owes_staging_recheck -> backfills committed_bytes & commits escape_stop
-        #    5b. With owes_staging_recheck (recheck != "passed") -> no commit_final, preserves disk fatal
+        # 5. v2 manifest hitting early source export_log.csv escape:
+        #    5a. Without owes_staging_recheck -> commits escape_stop
+        #    5b. With owes_staging_recheck (recheck != "passed") -> commits escape_stop retaining staging_path_escape
         outside_src_log = src_path.parent / "outside_src_export_log.csv"
         outside_src_log.write_bytes(export_log_bytes)
         (src_path / "export_log.csv").unlink()
         (src_path / "export_log.csv").symlink_to(outside_src_log)
 
-        m_legacy_clean = copy.deepcopy(base_manifest)
-        del m_legacy_clean["committed_bytes"]
-        atomic_write_json(stg_fd, MANIFEST_NAME, m_legacy_clean, full_sync=False)
+        atomic_write_json(stg_fd, MANIFEST_NAME, base_manifest, full_sync=False)
         commit_final_calls = 0
         with monkeypatch.context() as mc:
             mc.setattr(qmt_manifest, "commit_final", spy_commit_final)
@@ -3463,7 +3485,7 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
         assert rep_early_clean.manifest is not None
         assert rep_early_clean.manifest["committed_bytes"] == expected_cb
 
-        atomic_write_json(stg_fd, MANIFEST_NAME, m_legacy_recheck, full_sync=False)
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_recheck, full_sync=False)
         commit_final_calls = 0
         with monkeypatch.context() as mc:
             mc.setattr(qmt_manifest, "commit_final", spy_commit_final)
@@ -3476,7 +3498,7 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
                 source_mount=_DEFAULT_SOURCE_MOUNT,
                 src_abs_path=norm_src,
             )
-        assert commit_final_calls == 0
+        assert commit_final_calls == 1
         assert isinstance(rep_early_recheck, qmt_fetch_run.RunReport)
         assert rep_early_recheck.status == "source_path_escape"
         assert rep_early_recheck.exit_code == 1
@@ -3489,7 +3511,7 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
         outside_tracked.write_bytes(tracked_bytes)
         (stg_path / tracked_rel).unlink()
         (stg_path / tracked_rel).symlink_to(outside_tracked)
-        atomic_write_json(stg_fd, MANIFEST_NAME, m_legacy_recheck, full_sync=False)
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_recheck, full_sync=False)
         commit_final_calls = 0
         with monkeypatch.context() as mc:
             mc.setattr(qmt_manifest, "commit_final", spy_commit_final)
@@ -3502,10 +3524,11 @@ def test_resume_staged_export_log_noop_vs_recheck_and_legacy_recheck_pass_then_s
                 source_mount=_DEFAULT_SOURCE_MOUNT,
                 src_abs_path=norm_src,
             )
-        assert commit_final_calls == 0
+        assert commit_final_calls == 1
         assert isinstance(rep_recheck_sym, qmt_fetch_run.RunReport)
         assert rep_recheck_sym.status == "staging_path_escape"
         assert rep_recheck_sym.exit_code == 1
+        assert rep_recheck_sym.fetch_fatal_error == fatal_stg
         assert rep_recheck_sym.current_escape is not None
         assert rep_recheck_sym.current_escape["relative_path"] == tracked_rel
 
@@ -5236,10 +5259,11 @@ def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_ca
             }
         ]
 
-        # 1c. Same overlap WITHOUT committed_bytes -> rejected by R5 BEFORE reconcile or unlink
+        # 1c. Same overlap WITHOUT committed_bytes -> rejected by begin_run AND run_fetch AND _validate_inflight_recovery_state
         m_ov_nocb = copy.deepcopy(m_overlap)
         del m_ov_nocb["committed_bytes"]
-        ledger_nocb = _begin_session(stg_fd, stg_path, m_ov_nocb, _VALID_EXPORT_LOG_CSV)
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_ov_nocb, full_sync=False)
+        (stg_path / "export_log.csv").write_bytes(_VALID_EXPORT_LOG_CSV)
         _put_source_file(stg_path, rel_1m, b"damaged-overlap-1m")
         _put_source_file(stg_path, rel_daily, data_daily)
         _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
@@ -5249,22 +5273,25 @@ def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_ca
             nocb_ops.append("called")
             raise AssertionError("must reject before reconcile or unlink")
 
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            begin_run(stg_fd)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            qmt_fetch_run.validate_resume_manifest_read_only(m_ov_nocb)
+
         with monkeypatch.context() as mc:
             mc.setattr(os, "unlink", forbid_op)
             mc.setattr(qmt_manifest, "commit_stock", forbid_op)
-            _, _, _, rep_nocb = qmt_fetch_run._recover_inflight(
+            rep_nocb = qmt_fetch_run.run_fetch(
+                src_fd,
                 stg_fd,
-                copy.deepcopy(m_ov_nocb),
-                ledger=ledger_nocb,
-                budget=ByteBudget(limit=None, used=with_stock_bytes),
-                norm_stg_abs=norm_stg,
                 lock_fd=lock_fd,
-                norm_src_abs=norm_src,
-                src_fd=src_fd,
-                last_committed_manifest=copy.deepcopy(m_ov_nocb),
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                src_abs_path=norm_src,
             )
-        assert rep_nocb is not None
         assert rep_nocb.status == "startup_rejected"
+        assert rep_nocb.failure_code == "manifest_invalid"
         assert nocb_ops == []
         assert (stg_path / qmt_fetch.INFLIGHT).is_file()
         assert (stg_path / rel_daily).is_file()
@@ -5281,6 +5308,7 @@ def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_ca
         m_anchor["cursor"]["SH"] = 1
         m_anchor["committed_bytes"] = with_stock_bytes
         atomic_write_json(stg_fd, MANIFEST_NAME, m_anchor, full_sync=False)
+        ledger_anchor = begin_run(stg_fd)
         _write_valid_marker_json(stg_fd, code_sh0, 1, rel_1m, rel_daily)
 
         anchor_unlinks: list[str] = []
@@ -5294,7 +5322,7 @@ def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_ca
             _, _, _, rep_anchor = qmt_fetch_run._recover_inflight(
                 stg_fd,
                 copy.deepcopy(m_anchor),
-                ledger=ledger_nocb,
+                ledger=ledger_anchor,
                 budget=ByteBudget(limit=None, used=with_stock_bytes),
                 norm_stg_abs=norm_stg,
                 lock_fd=lock_fd,
@@ -5819,11 +5847,14 @@ def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
 
     assert set(qmt_fetch_run.__all__) == {
         "run_fetch",
+        "validate_resume_manifest_read_only",
         "RunReport",
         "DEFAULT_MAX_BYTES",
         "STAGING_OWNER_MARKER",
         "STAGING_LOCK_NAME",
     }
+    assert "_run_fetch_for_test" not in qmt_fetch_run.__all__
+    assert "_record_admitted_source_escape" not in qmt_fetch_run.__all__
 
     src_fd, stg_fd, src_path, stg_path = roots
     norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
@@ -5865,7 +5896,7 @@ def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
             code0, "SH", 0, old_1m, d0_1m, old_d, d0_d
         )
         base_manifest = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": log_sha,
@@ -5905,6 +5936,7 @@ def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
             seed=seed,
             source_mount=_DEFAULT_SOURCE_MOUNT,
             quota={"SH": 10, "SZ": 0, "BJ": 0},
+            skip_existing_verify=True,
             src_abs_path=norm_src,
         )
         assert rep_skip.exit_code == 0
@@ -5927,6 +5959,7 @@ def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
             seed=seed,
             source_mount=_DEFAULT_SOURCE_MOUNT,
             quota={"SH": 10, "SZ": 0, "BJ": 0},
+            skip_existing_verify=True,
             src_abs_path=norm_src,
         )
         assert rep_repair_fail.exit_code == 1
@@ -6021,15 +6054,16 @@ def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
         st_src_after = os.fstat(src_fd)
         assert stat.S_ISDIR(st_src_after.st_mode)
 
-        real_open_under = qmt_fsroot.open_under
+        import qmt_source_boundary
+        real_open_confined = qmt_source_boundary.open_source_confined
 
-        def fail_open_under_eio(root_fd_, rel_, **kw):
+        def fail_open_confined_eio(root_fd_, rel_, **kw):
             if root_fd_ == src_fd and rel_ == "1分钟K线_前复权":
-                raise OSError(errno.EIO, "injected source open_under EIO")
-            return real_open_under(root_fd_, rel_, **kw)
+                raise OSError(errno.EIO, "injected source open_source_confined EIO")
+            return real_open_confined(root_fd_, rel_, **kw)
 
         with monkeypatch.context() as mc:
-            mc.setattr(qmt_fsroot, "open_under", fail_open_under_eio)
+            mc.setattr(qmt_source_boundary, "open_source_confined", fail_open_confined_eio)
             rep_open_eio = qmt_fetch_run.run_fetch(
                 src_fd,
                 stg_fd,
@@ -6044,9 +6078,8 @@ def test_source_index_resolution_ambiguity_missing_file_and_eio_preserves_fd(
         assert rep_open_eio.exit_code == 1
         assert stat.S_ISDIR(os.fstat(src_fd).st_mode)
 
-        # 5. Source index PathEscapeError after P2-F3 recheck pass on legacy manifest (Review Focus #1)
+        # 5. Source index PathEscapeError after P2-F3 recheck pass on v2 manifest (Review Focus #1)
         m_leg_recheck = copy.deepcopy(m_untracked)
-        del m_leg_recheck["committed_bytes"]
         m_leg_recheck["stopped_reason"] = "staging_path_escape"
         m_leg_recheck["fetch_fatal_error"] = {
             "kind": "staging_path_escape",
@@ -6164,12 +6197,11 @@ def test_reconciliation_quota_fallback_atomic_batches_and_reduced_quota_deferral
             sh_codes[0], "SH", 0, *file_payloads[sh_codes[0]]
         )
         m_reconcile = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": sha_8,
                 "universe": {"SH": sh_codes, "SZ": [], "BJ": []},
-                "gmt_token": "@GMT-2026.12.01-12.00.00",
             },
             "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
             "pool_order": {"SH": [pool0], "SZ": [], "BJ": []},
@@ -6186,6 +6218,7 @@ def test_reconciliation_quota_fallback_atomic_batches_and_reduced_quota_deferral
                 "no_export_window": True,
                 "recorded_at": "2026-12-01T12:00:00Z",
             },
+            "committed_bytes": len(log_8) + sum(r["bytes"] for r in recs0),
             "quota": None,
             "failures": [
                 {
@@ -6257,15 +6290,18 @@ def test_reconciliation_quota_fallback_atomic_batches_and_reduced_quota_deferral
             "passes": [],
         }
 
-        # 3. Legacy repair + "skipped" preserves higher committed_bytes AND repair doesn't duplicate batch_added/batches
+        # 3. Repair + "skipped" preserves committed_bytes AND repair doesn't duplicate batch_added/batches
         m_repair_skip = copy.deepcopy(rep_reconcile.manifest)
-        del m_repair_skip["committed_bytes"]
         recs1, pool1 = _make_tracked_manifest_entry(
             sh_codes[1], "SH", 1, *file_payloads[sh_codes[1]]
         )
         m_repair_skip["files"] = recs0 + recs1
         m_repair_skip["pool_order"]["SH"] = [pool0, pool1]
         m_repair_skip["cursor"]["SH"] = 0
+        m_repair_skip["committed_bytes"] = (
+            len(log_8)
+            + sum(len(file_payloads[c][1]) + len(file_payloads[c][3]) for c in sh_codes[:2])
+        )
         m_repair_skip["batches"].append(
             {"seed": seed, "quota": {"SH": 2, "SZ": 0, "BJ": 0}, "added": [sh_codes[1]]}
         )
@@ -6320,7 +6356,7 @@ def test_reconciliation_quota_fallback_atomic_batches_and_reduced_quota_deferral
 
         total_0_6 = len(log_8) + sum(r["bytes"] for r in all_recs)
         m_defer = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": sha_8,
@@ -6484,7 +6520,7 @@ def test_checkpoints_d6_position_gate_mixed_escape_and_pre_marker_os_error(
         _put_source_file(src_path, rel_daily, data_daily)
 
         base_m = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": log_sha,
@@ -6599,9 +6635,8 @@ def test_checkpoints_d6_position_gate_mixed_escape_and_pre_marker_os_error(
             else:
                 assert "commit_durability=durable_at_ledger_digest; disk_state=unverified" in rep_brm.notes
 
-        # 3. Legacy manifest partial .part then post-marker escape excludes .part bytes
+        # 3. Partial .part then post-marker escape excludes .part bytes
         m_legacy = copy.deepcopy(base_m)
-        del m_legacy["committed_bytes"]
         _reset_stg(m_legacy)
         outside = stg_path.parent / "outside_d6.bin"
         outside.write_bytes(b"outside")
@@ -6641,8 +6676,8 @@ def test_checkpoints_d6_position_gate_mixed_escape_and_pre_marker_os_error(
         src_daily_path.symlink_to(outside)
         real_copy_one = qmt_fetch.copy_one
 
-        def copy_one_and_plant_part_symlink(sfd, dfd, rel_, budget_):
-            res = real_copy_one(sfd, dfd, rel_, budget_)
+        def copy_one_and_plant_part_symlink(sfd, dfd, rel_, budget_, **kwargs):
+            res = real_copy_one(sfd, dfd, rel_, budget_, **kwargs)
             if rel_ == rel_1m:
                 p1 = stg_path / (rel_1m + qmt_fetch.PART)
                 p1.unlink()
@@ -6955,6 +6990,7 @@ def test_checkpoints_d6_position_gate_mixed_escape_and_pre_marker_os_error(
         assert rep_pre_eio.manifest == base_m
 
         # 8. SourceChangedMidRun -> source_changed_mid_run, 0 writes
+        #    (keep source intact through pre-recovery verification, mutate right before copy_stock)
         recs0, pool0 = _make_tracked_manifest_entry(code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily)
         m_sc = copy.deepcopy(base_m)
         m_sc["files"] = recs0
@@ -6963,24 +6999,33 @@ def test_checkpoints_d6_position_gate_mixed_escape_and_pre_marker_os_error(
         _reset_stg(m_sc)
         _put_source_file(stg_path, rel_1m, b"damaged-staging-1m")
         _put_source_file(stg_path, rel_daily, data_daily)
-        _put_source_file(src_path, rel_1m, b"changed-source-1m")
+        _put_source_file(src_path, rel_1m, data_1m)
         disk_sc_before, dig_sc_before = qmt_fetch_run._read_manifest_with_digest(stg_fd)
 
-        rep_sc = qmt_fetch_run.run_fetch(
-            src_fd,
-            stg_fd,
-            lock_fd=lock_fd,
-            stg_abs_path=norm_stg,
-            seed=seed,
-            source_mount=_DEFAULT_SOURCE_MOUNT,
-            quota={"SH": 1, "SZ": 0, "BJ": 0},
-            src_abs_path=norm_src,
-        )
+        real_copy_stock_sc = qmt_fetch.copy_stock
+
+        def mutate_source_before_copy_stock(*args, **kwargs):
+            _put_source_file(src_path, rel_1m, b"changed-source-1m")
+            return real_copy_stock_sc(*args, **kwargs)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "copy_stock", mutate_source_before_copy_stock)
+            rep_sc = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
         assert rep_sc.status == "source_changed_mid_run"
         assert rep_sc.exit_code == 1
         disk_sc_after, dig_sc_after = qmt_fetch_run._read_manifest_with_digest(stg_fd)
         assert dig_sc_after == dig_sc_before
         assert disk_sc_after == disk_sc_before
+        _put_source_file(src_path, rel_1m, data_1m)
     finally:
         os.close(lock_fd)
 
@@ -7013,7 +7058,7 @@ def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_pa
             code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
         )
         m_tracked = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": log_sha,
@@ -7080,6 +7125,7 @@ def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_pa
             seed=seed,
             source_mount=_DEFAULT_SOURCE_MOUNT,
             quota={"SH": 1, "SZ": 0, "BJ": 0},
+            skip_existing_verify=True,
             src_abs_path=norm_src,
         )
         assert rep_2a_miss.status == "tracked_target_repair_failed"
@@ -7098,8 +7144,8 @@ def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_pa
         outside.write_bytes(b"outside")
         real_copy_one = qmt_fetch.copy_one
 
-        def plant_1m_part_symlink_then_copy(sfd, dfd, rel_, budget_):
-            res = real_copy_one(sfd, dfd, rel_, budget_)
+        def plant_1m_part_symlink_then_copy(sfd, dfd, rel_, budget_, **kwargs):
+            res = real_copy_one(sfd, dfd, rel_, budget_, **kwargs)
             if rel_ == rel_1m:
                 p1 = stg_path / (rel_1m + qmt_fetch.PART)
                 p1.unlink()
@@ -7312,6 +7358,7 @@ def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_pa
         (stg_path / "1分钟K线_前复权").mkdir()
 
         # 5e. Global default OSError invariant catches EIO inside _check_revisited_fatal_path
+        import qmt_source_boundary
         m_src_rev_eio = copy.deepcopy(m_unpooled)
         m_src_rev_eio["cursor"]["SH"] = 1
         m_src_rev_eio["stopped_reason"] = "source_path_escape"
@@ -7322,15 +7369,15 @@ def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_pa
             "errno": "ELOOP",
         }
         _write_resume_state(stg_fd, stg_path, manifest=m_src_rev_eio, export_log_bytes=log_bytes)
-        real_stat = os.stat
+        real_open_confined_rev = qmt_source_boundary.open_source_confined
 
-        def fail_revisit_stat(path, *args, **kwargs):
-            if path == os.path.basename(rel_1m):
-                raise OSError(errno.EIO, "injected revisit stat EIO")
-            return real_stat(path, *args, **kwargs)
+        def fail_revisit_confined(sfd_, rel_, **kw):
+            if rel_ == rel_1m:
+                raise OSError(errno.EIO, "injected revisit open_source_confined EIO")
+            return real_open_confined_rev(sfd_, rel_, **kw)
 
         with monkeypatch.context() as mc:
-            mc.setattr(os, "stat", fail_revisit_stat)
+            mc.setattr(qmt_source_boundary, "open_source_confined", fail_revisit_confined)
             rep_rev_eio = qmt_fetch_run.run_fetch(
                 src_fd,
                 stg_fd,
@@ -7621,7 +7668,7 @@ def test_recovery_checks_boundary_before_preflight_and_fence_and_commit_prep(
         _put_source_file(src_path, "export_log.csv", log_bytes)
 
         base_m = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": log_sha,
@@ -7797,27 +7844,27 @@ def test_recovery_checks_boundary_before_preflight_and_fence_and_commit_prep(
             _run_boundary_fault_case(setup_fn, inject_stage="before_preflight")
             _run_boundary_fault_case(setup_fn, inject_stage="before_fence")
 
-        # Verify _commit_stock_checked prepares payload_to_write + committed_bytes BEFORE preflight()
+        # Verify _commit_stock_checked prepares payload_to_write BEFORE preflight()
+        # and missing committed_bytes is rejected at begin_run & commit_stock
         _cleanup_all()
-        m_legacy = copy.deepcopy(base_m)
-        del m_legacy["committed_bytes"]
-        ledger_leg = _begin_session(stg_fd, stg_path, m_legacy, log_bytes)
-        next_payload = copy.deepcopy(m_legacy)
+        m_missing_cb = copy.deepcopy(base_m)
+        del m_missing_cb["committed_bytes"]
+        atomic_write_json(stg_fd, MANIFEST_NAME, m_missing_cb, full_sync=False)
+        with pytest.raises(qmt_manifest.ManifestInvalidError):
+            begin_run(stg_fd)
+
+        ledger_v2 = _begin_session(stg_fd, stg_path, base_m, log_bytes)
+        next_payload = copy.deepcopy(base_m)
         next_payload["cursor"]["SH"] = 1
 
         call_seq: list[str] = []
         real_deepcopy = copy.deepcopy
-        real_cb_calc = qmt_fetch_run._manifest_committed_bytes
         real_commit_stock = qmt_manifest.commit_stock
 
         def spy_deepcopy(obj, *a, **kw):
             if obj is next_payload:
                 call_seq.append("deepcopy_payload")
             return real_deepcopy(obj, *a, **kw)
-
-        def spy_cb_calc(m_):
-            call_seq.append("committed_bytes_calc")
-            return real_cb_calc(m_)
 
         def spy_preflight():
             call_seq.append("preflight")
@@ -7830,13 +7877,12 @@ def test_recovery_checks_boundary_before_preflight_and_fence_and_commit_prep(
 
         with monkeypatch.context() as mc:
             mc.setattr(copy, "deepcopy", spy_deepcopy)
-            mc.setattr(qmt_fetch_run, "_manifest_committed_bytes", spy_cb_calc)
             mc.setattr(qmt_manifest, "commit_stock", spy_commit_final)
             committed = qmt_fetch_run._commit_stock_checked(
                 stg_fd,
                 next_payload,
-                ledger=ledger_leg,
-                last_committed_manifest=m_legacy,
+                ledger=ledger_v2,
+                last_committed_manifest=base_m,
                 norm_stg_abs=norm_stg,
                 lock_fd=lock_fd,
                 preflight=spy_preflight,
@@ -7844,7 +7890,6 @@ def test_recovery_checks_boundary_before_preflight_and_fence_and_commit_prep(
         assert isinstance(committed, dict)
         assert call_seq == [
             "deepcopy_payload",
-            "committed_bytes_calc",
             "preflight",
             "commit_stock",
         ]
@@ -7873,12 +7918,14 @@ def test_tier3_part_cleanup_close_error_after_overlap_reconcile_reports_latest_m
         log_bytes = _make_export_log_for_codes([code0])
         log_sha = hashlib.sha256(log_bytes).hexdigest()
         _put_source_file(src_path, "export_log.csv", log_bytes)
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_daily, data_daily)
 
         recs0, pool0 = _make_tracked_manifest_entry(
             code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
         )
         m_overlap = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": log_sha,
@@ -7998,6 +8045,8 @@ def test_tier2_keyboard_interrupt_during_initial_verify_closes_opened_fds(
         log_bytes = _make_export_log_for_codes([code0])
         log_sha = hashlib.sha256(log_bytes).hexdigest()
         _put_source_file(src_path, "export_log.csv", log_bytes)
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_daily, data_daily)
         _put_source_file(stg_path, rel_1m, data_1m)
         _put_source_file(stg_path, rel_daily, data_daily)
         _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_daily)
@@ -8006,7 +8055,7 @@ def test_tier2_keyboard_interrupt_during_initial_verify_closes_opened_fds(
             code0, "SH", 0, rel_1m, data_1m, rel_daily, data_daily
         )
         m_t2 = {
-            "manifest_version": 1,
+            "manifest_version": MANIFEST_VERSION,
             "seed": seed,
             "source_snapshot": {
                 "export_log_sha256": log_sha,
@@ -8099,3 +8148,1412 @@ def test_tier2_keyboard_interrupt_during_initial_verify_closes_opened_fds(
 
 
 
+# ── S5 / D-S5-3: Pre-Recovery & Final Source Verification, 3-Tier Grading,
+#              v2 Cleanup & Private CLI Escape Helper ───────────
+
+
+def _ro_statvfs_result():
+    class _Vfs:
+        f_flag = getattr(os, "ST_RDONLY", 1)
+
+    return _Vfs()
+
+
+def _make_probe_env(
+    src_path,
+    *,
+    device: str = "//u@host/share",
+    mountpoint=None,
+    fstype: str = "smbfs",
+    gmt_token: str | None = None,
+    mount_id: int | None = None,
+):
+    import qmt_source_boundary
+
+    mp_path = src_path if mountpoint is None else mountpoint
+    mp_norm = qmt_fsroot.normalize_abs_path(str(mp_path))
+    st_mp = os.stat(mp_norm)
+    dev_pair = (os.major(st_mp.st_dev), os.minor(st_mp.st_dev))
+    opts = ("ro",) + ((f"snapshot={gmt_token}",) if gmt_token is not None else ())
+    entry = qmt_source_boundary.MountEntry(
+        device=device,
+        mountpoint=mp_norm,
+        fstype=fstype,
+        options=opts,
+        gmt_token=gmt_token,
+        dev_id=dev_pair if mount_id is not None else None,
+        mount_id=mount_id,
+        fs_root="/" if mount_id is not None else None,
+    )
+
+    def mount_table_reader():
+        return [entry]
+
+    def fd_mount_id_reader(fd: int):
+        return mount_id
+
+    def fstatvfs_fn(fd: int):
+        return _ro_statvfs_result()
+
+    return mount_table_reader, fd_mount_id_reader, fstatvfs_fn
+
+
+def _issue_probe_proof(
+    src_path,
+    stg_fd: int,
+    stg_path,
+    *,
+    mode: str = "baseline",
+    manifest: dict | None = None,
+    device: str = "//u@host/share",
+    mountpoint=None,
+    gmt_token: str | None = None,
+    mount_id: int | None = None,
+):
+    import qmt_source_boundary
+
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    mtr, m_reader, vfs_fn = _make_probe_env(
+        src_path,
+        device=device,
+        mountpoint=mountpoint,
+        gmt_token=gmt_token,
+        mount_id=mount_id,
+    )
+    admitted_fd, identity, proof = qmt_source_boundary._verify_source_boundary_with_probes(
+        norm_src,
+        stg_fd=stg_fd,
+        stg_abs_path=norm_stg,
+        mode=mode,
+        manifest=manifest,
+        snapshot_gmt_token=gmt_token if mode == "baseline" or gmt_token else None,
+        mount_table_reader=mtr,
+        fd_mount_id_reader=m_reader,
+        fstatvfs_fn=vfs_fn,
+    )
+    os.close(admitted_fd)
+    return identity, proof, m_reader
+
+
+def _issue_system_proof(
+    monkeypatch,
+    src_path,
+    stg_fd: int,
+    stg_path,
+    *,
+    mode: str = "baseline",
+    manifest: dict | None = None,
+    device: str = "//u@host/share",
+    mountpoint=None,
+    gmt_token: str | None = None,
+):
+    import qmt_source_boundary
+
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    mp_norm = qmt_fsroot.normalize_abs_path(str(src_path if mountpoint is None else mountpoint))
+    st_mp = os.stat(mp_norm)
+    opts = ("ro",) + ((f"snapshot={gmt_token}",) if gmt_token is not None else ())
+    real_fstatvfs = os.fstatvfs
+    real_mount_id = qmt_source_boundary.default_fd_mount_id_reader(stg_fd)
+    entry = qmt_source_boundary.MountEntry(
+        device=device,
+        mountpoint=mp_norm,
+        fstype="smbfs",
+        options=opts,
+        gmt_token=gmt_token,
+        dev_id=(os.major(st_mp.st_dev), os.minor(st_mp.st_dev)) if real_mount_id is not None else None,
+        mount_id=real_mount_id,
+        fs_root="/" if real_mount_id is not None else None,
+    )
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_source_boundary, "_default_mount_table_reader", lambda: [entry])
+        mc.setattr(os, "fstatvfs", lambda fd_: _ro_statvfs_result() if fd_ != stg_fd else real_fstatvfs(fd_))
+        admitted_fd, identity, proof = qmt_source_boundary.verify_source_boundary(
+            norm_src,
+            stg_fd=stg_fd,
+            stg_abs_path=norm_stg,
+            mode=mode,
+            manifest=manifest,
+            snapshot_gmt_token=gmt_token,
+        )
+    os.close(admitted_fd)
+    return identity, proof
+
+
+def _make_complete_v2_stock_tree(src_path, *, seed: str = "s5-seed", codes=("600000.SH",)):
+    log_bytes = _make_export_log_for_codes(list(codes))
+    _put_source_file(src_path, "export_log.csv", log_bytes)
+    payloads: dict[str, tuple[str, bytes, str, bytes]] = {}
+    for i, code in enumerate(codes):
+        r1m = f"1分钟K线_前复权/{code}_股{i}_1分钟K线_前复权.csv"
+        rd = f"日K线_前复权/{code}_股{i}_日K线_前复权.csv"
+        b1m = f"1m-payload-{code}-{i}".encode() * 4
+        bd = f"daily-payload-{code}-{i}".encode() * 4
+        payloads[code] = (r1m, b1m, rd, bd)
+        _put_source_file(src_path, r1m, b1m)
+        _put_source_file(src_path, rd, bd)
+    return log_bytes, payloads
+
+
+def test_v1_and_missing_committed_bytes_v2_dual_layer_rejection(roots, monkeypatch):
+    import qmt_fetch_run
+    import qmt_manifest
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-v2-reject"
+    log_bytes, _ = _make_complete_v2_stock_tree(src_path, seed=seed)
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        m_v1, _ = _seed_manifest()
+        m_v1["seed"] = seed
+        m_v1["manifest_version"] = 1
+        m_v1["source_snapshot"]["export_log_sha256"] = hashlib.sha256(log_bytes).hexdigest()
+        m_v1["staged_export_log"] = {
+            "relative_path": "export_log.csv",
+            "bytes": len(log_bytes),
+            "sha256": hashlib.sha256(log_bytes).hexdigest(),
+        }
+        m_v1["committed_bytes"] = len(log_bytes)
+        (stg_path / "export_log.csv").write_bytes(log_bytes)
+        (stg_path / INFLIGHT).write_text("{}", encoding="utf-8")
+
+        m_v2_missing_cb = copy.deepcopy(m_v1)
+        m_v2_missing_cb["manifest_version"] = MANIFEST_VERSION
+        del m_v2_missing_cb["committed_bytes"]
+
+        for bad_m, expected_exc, expected_fc in (
+            (m_v1, qmt_manifest.ManifestVersionError, "manifest_version_mismatch"),
+            (m_v2_missing_cb, qmt_manifest.ManifestInvalidError, "manifest_invalid"),
+        ):
+            atomic_write_json(stg_fd, MANIFEST_NAME, bad_m, full_sync=False)
+            with pytest.raises(expected_exc):
+                begin_run(stg_fd)
+
+            before = _snapshot_tree(stg_path)
+            writes = []
+
+            def forbid_write(*args, **kwargs):
+                writes.append("called")
+                raise AssertionError("zero writes/deletes permitted")
+
+            with monkeypatch.context() as mc:
+                mc.setattr(os, "unlink", forbid_write)
+                mc.setattr(qmt_manifest, "commit_stock", forbid_write)
+                mc.setattr(qmt_manifest, "commit_final", forbid_write)
+                rep = qmt_fetch_run.run_fetch(
+                    src_fd,
+                    stg_fd,
+                    lock_fd=lock_fd,
+                    stg_abs_path=norm_stg,
+                    seed=seed,
+                    source_mount=_DEFAULT_SOURCE_MOUNT,
+                    src_abs_path=norm_src,
+                )
+            assert rep.status == "startup_rejected"
+            assert rep.failure_code == expected_fc
+            assert rep.exit_code == 1
+            assert rep.manifest is None
+            assert writes == []
+            assert _snapshot_tree(stg_path) == before
+    finally:
+        os.close(lock_fd)
+
+
+def test_tier_a_and_b_snapshot_full_mount_proof_binding_and_skip_mutual_exclusion(
+    roots, tmp_path, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+    import qmt_source_boundary
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-tier-ab"
+    tok = "@GMT-2026.12.01-12.00.00"
+    tok2 = "@GMT-2026.12.01-13.00.00"
+    log_bytes, _ = _make_complete_v2_stock_tree(src_path, seed=seed)
+
+    # Secondary share root for cross-share / wrong-fd tests
+    share_b = tmp_path / "src_b"
+    share_b.mkdir()
+    _put_source_file(share_b, "export_log.csv", log_bytes)
+    src_b_fd = open_root(str(share_b))
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        # Prepare a valid probe proof (system_verified=False) and a system proof (system_verified=True)
+        ident_probe_snap, proof_probe_snap, _ = _issue_probe_proof(
+            src_path, stg_fd, stg_path, device="//u@host/share_a", gmt_token=tok
+        )
+        ident_probe_plain, proof_probe_plain, _ = _issue_probe_proof(
+            src_path, stg_fd, stg_path, device="//u@host/share_a", gmt_token=None
+        )
+        ident_sys_snap, proof_sys_snap = _issue_system_proof(
+            monkeypatch, src_path, stg_fd, stg_path, device="//u@host/share_a", gmt_token=tok
+        )
+        ident_sys_plain, proof_sys_plain = _issue_system_proof(
+            monkeypatch, src_path, stg_fd, stg_path, device="//u@host/share_a", gmt_token=None
+        )
+        ident_b_snap, proof_b_snap, _ = _issue_probe_proof(
+            share_b, stg_fd, stg_path, device="//u@host/share_b", gmt_token=tok
+        )
+
+        # Tier A: pre-begin_run rejections must never call begin_run or write disk
+        begin_calls = 0
+        real_begin = qmt_manifest.begin_run
+
+        def forbid_begin(*args, **kwargs):
+            nonlocal begin_calls
+            begin_calls += 1
+            raise AssertionError("Tier A must reject before begin_run")
+
+        mount_a = ident_sys_plain.as_manifest_source_mount()
+        mount_a_snap = ident_sys_snap.as_manifest_source_mount()
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "begin_run", forbid_begin)
+
+            # 1. Credential flags without mount_proof -> ValueError
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=tok, mount_proof=None,
+                    src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a, confirm_no_export_window=True, mount_proof=None,
+                    src_abs_path=norm_src,
+                )
+
+            # 2. Mutual exclusion: snapshot + confirm, skip_existing_verify + either
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=tok,
+                    confirm_no_export_window=True, mount_proof=proof_sys_snap,
+                    src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=tok,
+                    skip_existing_verify=True, mount_proof=proof_sys_snap,
+                    src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a, confirm_no_export_window=True,
+                    skip_existing_verify=True, mount_proof=proof_sys_plain,
+                    src_abs_path=norm_src,
+                )
+
+            # 3. source_mount.gmt_token mismatch regardless of expected_mode (including None)
+            m_bad_tok = dict(mount_a)
+            m_bad_tok["gmt_token"] = tok2
+            for mode_arg in (None, "baseline", "comparison"):
+                with pytest.raises(ValueError):
+                    qmt_fetch_run.run_fetch(
+                        src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                        source_mount=m_bad_tok, snapshot_gmt_token=tok,
+                        mount_proof=proof_sys_snap, expected_mode=mode_arg,
+                        src_abs_path=norm_src,
+                    )
+            # Baseline asymmetry: source_mount has gmt_token but snapshot_gmt_token is None
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=None,
+                    mount_proof=proof_sys_snap, expected_mode="baseline",
+                    src_abs_path=norm_src,
+                )
+
+            # 4. Synthetic test proof passed to public run_fetch (even with snapshot_gmt_token=None!)
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a, snapshot_gmt_token=None,
+                    mount_proof=proof_probe_plain, src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=tok,
+                    mount_proof=proof_probe_snap, src_abs_path=norm_src,
+                )
+
+            # 5. Forged proof, wrong src_fd, cross-share proof, non-snapshot proof for snapshot
+            with pytest.raises(ValueError):
+                qmt_source_boundary.SourceMountProof()
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a, mount_proof="forged-proof",  # type: ignore[arg-type]
+                    src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=tok,
+                    mount_proof=proof_sys_snap, src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run._run_fetch_for_test(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a, mount_proof=proof_b_snap,
+                    src_abs_path=norm_src,
+                )
+            with pytest.raises(ValueError):
+                qmt_fetch_run.run_fetch(
+                    src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                    source_mount=mount_a_snap, snapshot_gmt_token=tok,
+                    mount_proof=proof_sys_plain, src_abs_path=norm_src,
+                )
+            # Invalid gmt_token in source_mount (None or malformed)
+            for bad_sm_tok in (None, "bad-token"):
+                m_inv_tok = dict(mount_a)
+                m_inv_tok["gmt_token"] = bad_sm_tok
+                with pytest.raises((TypeError, ValueError)):
+                    qmt_fetch_run.run_fetch(
+                        src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                        source_mount=m_inv_tok, src_abs_path=norm_src,
+                    )
+        assert begin_calls == 0
+
+        # 6. MountProbeUnavailableError during _verify_startup_mount_proof -> boundary_lost / mount_table_unavailable
+        def fail_probe(fd_):
+            raise qmt_source_boundary.MountProbeUnavailableError("fdinfo missing")
+
+        rep_probe_tier_a = qmt_fetch_run._run_fetch_for_test(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_a, mount_proof=None, src_abs_path=norm_src,
+            _fd_mount_id_reader=fail_probe,
+        )
+        assert rep_probe_tier_a.status == "boundary_lost"
+        assert rep_probe_tier_a.failure_code == "mount_table_unavailable"
+        assert rep_probe_tier_a.manifest is None
+
+        # Tier B bootstrap asymmetry (expected_mode=None): source_mount has gmt_token while snapshot_gmt_token=None
+        before_boot = _snapshot_tree(stg_path)
+        rep_boot_asym = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_a_snap, snapshot_gmt_token=None,
+            mount_proof=proof_sys_snap, expected_mode=None,
+            src_abs_path=norm_src,
+        )
+        assert rep_boot_asym.status == "startup_rejected"
+        assert rep_boot_asym.failure_code == "snapshot_token_mismatch"
+        assert rep_boot_asym.manifest is None
+        assert _snapshot_tree(stg_path) == before_boot
+
+        # Tier B frozen-snapshot resume binding
+        # Bootstrap a valid snapshot manifest for share_b first
+        mount_b_snap = ident_b_snap.as_manifest_source_mount()
+        rep_boot_b = qmt_fetch_run._run_fetch_for_test(
+            src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_b_snap, snapshot_gmt_token=tok,
+            mount_proof=proof_b_snap, quota={"SH": 1, "SZ": 0, "BJ": 0},
+            src_abs_path=qmt_fsroot.normalize_abs_path(str(share_b)),
+        )
+        assert rep_boot_b.status == "completed"
+        assert rep_boot_b.manifest["source_verification"] == "snapshot"
+        assert rep_boot_b.manifest["source_snapshot"]["gmt_token"] == tok
+        assert rep_boot_b.manifest["source_mount"]["gmt_token"] == tok
+
+        # Plant .inflight.json to ensure Tier B rejects BEFORE any recovery/deletion
+        (stg_path / INFLIGHT).write_text('{"corrupt": 1}', encoding="utf-8")
+        before_res = _snapshot_tree(stg_path)
+
+        # (a) Missing mount_proof even with snapshot_gmt_token=None on frozen snapshot -> snapshot_token_mismatch
+        rep_no_proof = qmt_fetch_run.run_fetch(
+            src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_b_snap, snapshot_gmt_token=None, mount_proof=None,
+            src_abs_path=qmt_fsroot.normalize_abs_path(str(share_b)),
+        )
+        assert rep_no_proof.status == "startup_rejected"
+        assert rep_no_proof.failure_code == "snapshot_token_mismatch"
+        assert _snapshot_tree(stg_path) == before_res
+
+        # (b) Cross-share real/test proof + source_mount A on frozen share B (even with same token) -> mount_identity_mismatch
+        rep_cross = qmt_fetch_run._run_fetch_for_test(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_a_snap, snapshot_gmt_token=tok, mount_proof=proof_probe_snap,
+            src_abs_path=norm_src,
+        )
+        assert rep_cross.status == "startup_rejected"
+        assert rep_cross.failure_code == "mount_identity_mismatch"
+        assert _snapshot_tree(stg_path) == before_res
+
+        # (c) Missing/mismatched source_mount.gmt_token on frozen snapshot -> snapshot_token_mismatch
+        mount_b_notok = ident_b_snap.as_manifest_source_mount()
+        del mount_b_notok["gmt_token"]
+        _, proof_b_plain, _ = _issue_probe_proof(
+            share_b, stg_fd, stg_path, device="//u@host/share_b", gmt_token=None
+        )
+        rep_missing_sm_tok = qmt_fetch_run._run_fetch_for_test(
+            src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_b_notok, snapshot_gmt_token=None, mount_proof=proof_b_plain,
+            src_abs_path=qmt_fsroot.normalize_abs_path(str(share_b)),
+        )
+        assert rep_missing_sm_tok.status == "startup_rejected"
+        assert rep_missing_sm_tok.failure_code == "snapshot_token_mismatch"
+        assert _snapshot_tree(stg_path) == before_res
+
+        # (d) Proof for share_b WITHOUT gmt_token while source_mount has tok -> snapshot_token_mismatch
+        rep_proof_notok = qmt_fetch_run._run_fetch_for_test(
+            src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_b_snap, snapshot_gmt_token=None, mount_proof=proof_b_plain,
+            src_abs_path=qmt_fsroot.normalize_abs_path(str(share_b)),
+        )
+        assert rep_proof_notok.status == "startup_rejected"
+        assert rep_proof_notok.failure_code == "snapshot_token_mismatch"
+        assert _snapshot_tree(stg_path) == before_res
+
+        # (e) expected_mode / expected_manifest_digest mismatch -> manifest_state_changed
+        rep_mode_chg = qmt_fetch_run._run_fetch_for_test(
+            src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_b_snap, snapshot_gmt_token=tok, mount_proof=proof_b_snap,
+            expected_mode="baseline",
+            src_abs_path=qmt_fsroot.normalize_abs_path(str(share_b)),
+        )
+        assert rep_mode_chg.status == "startup_rejected"
+        assert rep_mode_chg.failure_code == "manifest_state_changed"
+        assert _snapshot_tree(stg_path) == before_res
+
+        rep_dig_chg = qmt_fetch_run._run_fetch_for_test(
+            src_b_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=mount_b_snap, snapshot_gmt_token=tok, mount_proof=proof_b_snap,
+            expected_mode="comparison", expected_manifest_digest="0" * 64,
+            src_abs_path=qmt_fsroot.normalize_abs_path(str(share_b)),
+        )
+        assert rep_dig_chg.status == "startup_rejected"
+        assert rep_dig_chg.failure_code == "manifest_state_changed"
+        assert _snapshot_tree(stg_path) == before_res
+    finally:
+        os.close(src_b_fd)
+        os.close(lock_fd)
+
+
+def test_validate_resume_manifest_read_only_rejects_bad_extensions_and_recovery_state():
+    import qmt_fetch_run
+    import qmt_manifest
+
+    assert "validate_resume_manifest_read_only" in qmt_fetch_run.__all__
+    assert "_run_fetch_for_test" not in qmt_fetch_run.__all__
+    assert "_record_admitted_source_escape" not in qmt_fetch_run.__all__
+
+    valid_m, _ = _seed_manifest(universe_sh=("600000.SH", "600001.SH"))
+    qmt_fetch_run.validate_resume_manifest_read_only(valid_m)
+
+    # Bad extension fields, duplicate universe, v1, missing committed_bytes, asymmetric gmt_token
+    bad_batches = copy.deepcopy(valid_m)
+    bad_batches["batches"] = {}
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_batches)
+
+    bad_failures = copy.deepcopy(valid_m)
+    bad_failures["failures"] = [
+        {"stock_code": "600000.SH", "market": "SH", "universe_idx": 0, "attempts": 1},
+        {"stock_code": "600000.SH", "market": "SH", "universe_idx": 0, "attempts": 2},
+    ]
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_failures)
+
+    bad_rb = copy.deepcopy(valid_m)
+    bad_rb["inflight_rollbacks"] = {"SH:0": -1}
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_rb)
+
+    bad_rec = copy.deepcopy(valid_m)
+    bad_rec["inflight_rollbacks"] = {"SH:1": 1}
+    bad_rec["inflight_recovery_state"] = {
+        "marker_digest": "a" * 64,
+        "phase": "refunded",
+        "tier": 1,  # invalid for refunded
+        "pre_refund_cursor": 0,
+        "code": "600001.SH",
+        "market": "SH",
+        "universe_idx": 1,
+    }
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_rec)
+
+    bad_v1 = copy.deepcopy(valid_m)
+    bad_v1["manifest_version"] = 1
+    with pytest.raises(qmt_manifest.ManifestVersionError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_v1)
+
+    bad_nocb = copy.deepcopy(valid_m)
+    del bad_nocb["committed_bytes"]
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_nocb)
+
+    bad_asym = copy.deepcopy(valid_m)
+    bad_asym["source_snapshot"]["gmt_token"] = "@GMT-2026.12.01-12.00.00"
+    with pytest.raises(qmt_manifest.ManifestInvalidError):
+        qmt_fetch_run.validate_resume_manifest_read_only(bad_asym)
+
+
+def test_run_fetch_device_validation_never_echoes_credentials(roots):
+    import qmt_fetch_run
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-no-echo"
+
+    for bad_device, expected_exc_type in (
+        ("//u:secret@h/s", ValueError),
+        ("//DOMAIN;u:secret@h/s", ValueError),
+        ("smb://u:secret@h/s", ValueError),
+        (r"\\u:secret@h\s", ValueError),
+        (12345, TypeError),
+        (None, TypeError),
+    ):
+        sm = {
+            "fstype": "smbfs",
+            "device": bad_device,
+            "source_root_relative": "",
+        }
+        with pytest.raises(expected_exc_type) as exc_info:
+            qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=0,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=sm,
+                src_abs_path=norm_src,
+            )
+        exc = exc_info.value
+        diag = qmt_fetch_run._collect_exception_diagnostics(exc)
+        assert "secret" not in str(exc)
+        assert "secret" not in repr(exc)
+        assert "secret" not in repr(exc.args)
+        assert exc.__cause__ is None
+        assert exc.__context__ is None
+        assert "secret" not in diag.error_message
+        assert all("secret" not in n for n in diag.notes)
+        if isinstance(bad_device, str):
+            assert bad_device not in str(exc)
+        assert list(stg_path.iterdir()) == []
+
+
+def test_bootstrap_export_log_sha256_mismatch_and_universe_vs_schema_error(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_ingest
+    import qmt_normalize
+    import qmt_pool
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-boot-errs"
+    log_bytes, _ = _make_complete_v2_stock_tree(src_path, seed=seed)
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+
+    def _clean_boot():
+        for name in (MANIFEST_NAME, "export_log.csv", "export_log.csv.part"):
+            p = stg_path / name
+            if p.exists() or p.is_symlink():
+                p.unlink()
+
+    try:
+        # 1. expected_export_log_sha256 mismatch before os.replace -> source_changed_mid_run / export_log_changed_mid_run
+        _clean_boot()
+        rep_exp = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            expected_export_log_sha256="f" * 64,
+            src_abs_path=norm_src,
+        )
+        assert rep_exp.status == "source_changed_mid_run"
+        assert rep_exp.failure_code == "export_log_changed_mid_run"
+        assert rep_exp.exit_code == 1
+        assert rep_exp.manifest is None
+        assert not (stg_path / "export_log.csv.part").exists()
+        assert not (stg_path / "export_log.csv").exists()
+        assert not (stg_path / MANIFEST_NAME).exists()
+
+        # 2. parse_export_log / prefilter QmtSchemaError -> failure_code="export_log_schema_error" (rc=2 in CLI)
+        _clean_boot()
+        (src_path / "export_log.csv").write_bytes(b"bad,header\n1,2\n")
+        rep_schema = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            src_abs_path=norm_src,
+        )
+        assert rep_schema.status == "startup_rejected"
+        assert rep_schema.failure_code == "export_log_schema_error"
+        assert rep_schema.exit_code == 1
+        assert rep_schema.manifest is None
+        assert not (stg_path / MANIFEST_NAME).exists()
+
+        # Also prefilter raising QmtSchemaError -> export_log_schema_error
+        _clean_boot()
+        (src_path / "export_log.csv").write_bytes(log_bytes)
+
+        def fail_prefilter(_entries):
+            raise qmt_normalize.QmtSchemaError("prefilter schema error")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_pool, "prefilter", fail_prefilter)
+            rep_pref = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                src_abs_path=norm_src,
+            )
+        assert rep_pref.status == "startup_rejected"
+        assert rep_pref.failure_code == "export_log_schema_error"
+
+        # 3. freeze_universe failure -> failure_code="bootstrap_universe_invalid" (rc=1 in CLI)
+        _clean_boot()
+
+        def fail_freeze(codes, *, seed):
+            raise ValueError("empty frozen universe")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_pool, "freeze_universe", fail_freeze)
+            rep_univ = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                src_abs_path=norm_src,
+            )
+        assert rep_univ.status == "startup_rejected"
+        assert rep_univ.failure_code == "bootstrap_universe_invalid"
+        assert rep_univ.exit_code == 1
+        assert rep_univ.manifest is None
+        assert not (stg_path / MANIFEST_NAME).exists()
+
+        # 4. Bootstrap max_bytes exhaustion -> zero manifest, status="max_bytes"
+        _clean_boot()
+        rep_mb = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            max_bytes=5,
+            src_abs_path=norm_src,
+        )
+        assert rep_mb.status == "max_bytes"
+        assert rep_mb.exit_code == 1
+        assert rep_mb.manifest is None
+        assert not (stg_path / MANIFEST_NAME).exists()
+        assert not (stg_path / "export_log.csv.part").exists()
+
+        # 5. Bootstrap copy_one MountProbeUnavailableError / SourceMountCrossedError / StockCopyFailed
+        import qmt_source_boundary
+
+        _clean_boot()
+        with monkeypatch.context() as mc:
+            mc.setattr(
+                qmt_fetch,
+                "copy_one",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    qmt_source_boundary.MountProbeUnavailableError("fdinfo lost")
+                ),
+            )
+            rep_boot_probe = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_boot_probe.status == "boundary_lost"
+        assert rep_boot_probe.failure_code == "mount_table_unavailable"
+        assert rep_boot_probe.manifest is None
+
+        _clean_boot()
+        with monkeypatch.context() as mc:
+            mc.setattr(
+                qmt_fetch,
+                "copy_one",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    qmt_source_boundary.SourceMountCrossedError("crossed on export_log")
+                ),
+            )
+            rep_boot_cross = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_boot_cross.status == "boundary_lost"
+        assert rep_boot_cross.failure_code == "source_mount_crossed"
+        assert rep_boot_cross.manifest is None
+
+        _clean_boot()
+        (src_path / "export_log.csv").unlink()
+        rep_boot_miss = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+        )
+        assert rep_boot_miss.status == "startup_rejected"
+        assert rep_boot_miss.failure_code == "source_export_log_invalid"
+        assert rep_boot_miss.manifest is None
+    finally:
+        os.close(lock_fd)
+
+
+def test_pre_recovery_source_verification_routes_vanished_failed_crossed_and_probe_unavailable(
+    roots, tmp_path, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_source_boundary
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-pre-rec"
+    code0, code1 = "600000.SH", "600001.SH"
+    log_bytes, payloads = _make_complete_v2_stock_tree(
+        src_path, seed=seed, codes=(code0, code1)
+    )
+    rel_1m, data_1m, rel_d, data_d = payloads[code0]
+    recs0, pool0 = _make_tracked_manifest_entry(code0, "SH", 0, rel_1m, data_1m, rel_d, data_d)
+    log_sha = hashlib.sha256(log_bytes).hexdigest()
+
+    base_res = {
+        "manifest_version": MANIFEST_VERSION,
+        "seed": seed,
+        "source_snapshot": {
+            "export_log_sha256": log_sha,
+            "universe": {"SH": [code0, code1], "SZ": [], "BJ": []},
+        },
+        "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+        "pool_order": {"SH": [pool0], "SZ": [], "BJ": []},
+        "cursor": {"SH": 1, "SZ": 0, "BJ": 0},
+        "files": recs0,
+        "staged_export_log": {
+            "relative_path": "export_log.csv",
+            "bytes": len(log_bytes),
+            "sha256": log_sha,
+        },
+        "source_verification": "partial",
+        "source_verification_evidence": {"level": "partial", "passes": []},
+        "committed_bytes": len(log_bytes) + len(data_1m) + len(data_d),
+        "failures": [],
+        "batches": [],
+        "inflight_rollbacks": {},
+    }
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        def _reset_with_inflight(manifest_dict):
+            _put_source_file(src_path, "export_log.csv", log_bytes)
+            _put_source_file(src_path, rel_1m, data_1m)
+            _put_source_file(src_path, rel_d, data_d)
+            _put_source_file(stg_path, rel_1m, data_1m)
+            _put_source_file(stg_path, rel_d, data_d)
+            _write_valid_marker_json(stg_fd, code0, 0, rel_1m, rel_d)
+            _write_resume_state(stg_fd, stg_path, manifest=manifest_dict, export_log_bytes=log_bytes)
+
+        # Ensure _recover_inflight never runs when pre-recovery fails
+        def forbid_recover(*args, **kwargs):
+            raise AssertionError("_recover_inflight must not run before pre-recovery verification passes")
+
+        # 1. source_file_vanished -> zero writes/deletes, .inflight.json preserved
+        _reset_with_inflight(base_res)
+        (src_path / rel_1m).unlink()
+        before = _snapshot_tree(stg_path)
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_van = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_van.status == "source_file_vanished"
+        assert rep_van.exit_code == 1
+        assert _snapshot_tree(stg_path) == before
+
+        # 2. source_verification_failed (content drift & non-regular FIFO)
+        _reset_with_inflight(base_res)
+        (src_path / rel_1m).write_bytes(b"drifted-bytes" * 3)
+        before = _snapshot_tree(stg_path)
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_drift = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_drift.status == "source_verification_failed"
+        assert rep_drift.exit_code == 1
+        assert _snapshot_tree(stg_path) == before
+
+        (src_path / rel_1m).unlink()
+        os.mkfifo(src_path / rel_1m)
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_fifo = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_fifo.status == "source_verification_failed"
+        assert rep_fifo.exit_code == 1
+        assert _snapshot_tree(stg_path) == before
+        (src_path / rel_1m).unlink()
+
+        # 3. Same-st_dev different-mount_id bind mount via open_source_confined -> source_mount_crossed
+        _reset_with_inflight(base_res)
+        before = _snapshot_tree(stg_path)
+        src_1m_ino = os.stat(src_path / rel_1m).st_ino
+
+        def reader_bind_mount(fd_: int):
+            if os.fstat(fd_).st_ino == src_1m_ino:
+                return 999
+            return 100
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_bind = qmt_fetch_run._run_fetch_for_test(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+                _fd_mount_id_reader=reader_bind_mount,
+            )
+        assert rep_bind.status == "boundary_lost"
+        assert rep_bind.failure_code == "source_mount_crossed"
+        assert rep_bind.exit_code == 1
+        assert _snapshot_tree(stg_path) == before
+
+        # 4. MountProbeUnavailableError inside open_source_confined -> mount_table_unavailable
+        def reader_probe_lost_on_file(fd_: int):
+            if os.fstat(fd_).st_ino == src_1m_ino:
+                raise qmt_source_boundary.MountProbeUnavailableError("fdinfo gone mid-verify")
+            return 100
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_probe_file = qmt_fetch_run._run_fetch_for_test(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+                _fd_mount_id_reader=reader_probe_lost_on_file,
+            )
+        assert rep_probe_file.status == "boundary_lost"
+        assert rep_probe_file.failure_code == "mount_table_unavailable"
+
+        # 5. Outer _assert_boundary failure: MountProbeUnavailableError vs SourceMountForkedError
+        real_assert_boundary = qmt_fetch_run._assert_boundary
+
+        def fork_on_pre_rec(*a, **kw):
+            # Trigger on calls after _verify_staged_export_log_no_recheck (call count)
+            if fork_calls[0] >= 2:
+                raise qmt_source_boundary.SourceMountForkedError("source forked")
+            fork_calls[0] += 1
+            return real_assert_boundary(*a, **kw)
+
+        fork_calls = [0]
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_assert_boundary", fork_on_pre_rec)
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_fork = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_fork.status == "boundary_lost"
+        assert rep_fork.failure_code is None
+
+        # 6. PathEscapeError preserving staging_path_escape priority on disk
+        outside_src = tmp_path / "outside_prerec.csv"
+        outside_src.write_bytes(data_1m)
+        m_stg_fatal = copy.deepcopy(base_res)
+        m_stg_fatal["stopped_reason"] = "staging_path_escape"
+        m_stg_fatal["fetch_fatal_error"] = {
+            "kind": "staging_path_escape",
+            "relative_path": rel_d,
+            "component": os.path.basename(rel_d),
+            "errno": "ELOOP",
+        }
+        _reset_with_inflight(m_stg_fatal)
+        (src_path / rel_1m).unlink()
+        (src_path / rel_1m).symlink_to(outside_src)
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_recover_inflight", forbid_recover)
+            rep_esc = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            )
+        assert rep_esc.status == "source_path_escape"
+        assert rep_esc.current_escape["relative_path"] == rel_1m
+        # Stricter disk staging_path_escape fatal preserved
+        assert rep_esc.fetch_fatal_error == m_stg_fatal["fetch_fatal_error"]
+        assert (stg_path / INFLIGHT).exists()
+
+        # 7. Missing staged export_log.csv -> startup_rejected / staged_export_log_invalid
+        _reset_with_inflight(base_res)
+        (stg_path / "export_log.csv").unlink()
+        rep_stg_miss = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+        )
+        assert rep_stg_miss.status == "startup_rejected"
+        assert rep_stg_miss.failure_code == "staged_export_log_invalid"
+    finally:
+        os.close(lock_fd)
+
+
+def test_final_three_tier_grading_and_partial_mandatory_recheck(
+    roots, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+    import qmt_source_boundary
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-grading"
+    tok = "@GMT-2026.12.01-12.00.00"
+    codes = ("600000.SH", "600001.SH")
+    log_bytes, payloads = _make_complete_v2_stock_tree(src_path, seed=seed, codes=codes)
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+
+    def _wipe_stg():
+        import shutil
+        for item in stg_path.iterdir():
+            if item.name in (".staging.lock", ".staging.lock.holder", ".staging_owner.json"):
+                continue
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+
+    try:
+        # 1. snapshot grading via public run_fetch with system_verified=True proof -> 1 pass + mount_check
+        ident_sys_snap, proof_sys_snap = _issue_system_proof(
+            monkeypatch, src_path, stg_fd, stg_path, device="//u@host/share", gmt_token=tok
+        )
+        rep_snap = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=ident_sys_snap.as_manifest_source_mount(),
+            snapshot_gmt_token=tok, mount_proof=proof_sys_snap,
+            quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+        )
+        assert rep_snap.status == "completed"
+        assert rep_snap.exit_code == 0
+        assert rep_snap.manifest["source_verification"] == "snapshot"
+        ev_snap = rep_snap.manifest["source_verification_evidence"]
+        assert ev_snap["level"] == "snapshot"
+        assert len(ev_snap["passes"]) == 1
+        assert ev_snap["passes"][0]["files_verified"] == 5
+        assert ev_snap["mount_check"] == {"verified_against_mount": True, "gmt_token": tok}
+
+        # 2. full grading -> 2 passes + passes_agree + operator_attestation
+        _wipe_stg()
+        ident_sys_plain, proof_sys_plain = _issue_system_proof(
+            monkeypatch, src_path, stg_fd, stg_path, device="//u@host/share", gmt_token=None
+        )
+        rep_full = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=ident_sys_plain.as_manifest_source_mount(),
+            confirm_no_export_window=True, mount_proof=proof_sys_plain,
+            quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+        )
+        assert rep_full.status == "completed"
+        assert rep_full.manifest["source_verification"] == "full"
+        ev_full = rep_full.manifest["source_verification_evidence"]
+        assert ev_full["level"] == "full"
+        assert len(ev_full["passes"]) == 2
+        assert ev_full["passes_agree"] is True
+        assert rep_full.manifest["operator_attestation"]["no_export_window"] is True
+        assert rep_full.manifest["operator_attestation"]["recorded_at"]
+
+        # 3. 3a-1 no-credentials partial STILL runs 1 pass and fails closed on drift/vanished after copy
+        _wipe_stg()
+        rel0_1m, data0_1m, _, _ = payloads[codes[0]]
+        real_copy_stock = qmt_fetch.copy_stock
+        copied_all = [False]
+
+        def tamper_source_after_copy(sfd_, dfd_, slot_, *a, **kw):
+            res = real_copy_stock(sfd_, dfd_, slot_, *a, **kw)
+            if res[0] == "committed" and len(res[1]["files"]) == 4:
+                copied_all[0] = True
+                _put_source_file(src_path, rel0_1m, b"late-drifted-bytes" * 4)
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "copy_stock", tamper_source_after_copy)
+            rep_3a1_fail = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+            )
+        assert copied_all[0] is True
+        assert rep_3a1_fail.status == "source_verification_failed"
+        assert rep_3a1_fail.exit_code == 1
+        disk_m_before, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert disk_m_before["source_verification"] == "partial"
+
+        # Restore source and run clean 3a-1 zero-worklist completion -> partial (passes=[])
+        _put_source_file(src_path, rel0_1m, data0_1m)
+        rep_3a1_ok = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+        )
+        assert rep_3a1_ok.status == "completed"
+        assert rep_3a1_ok.manifest["source_verification"] == "partial"
+        assert rep_3a1_ok.manifest["source_verification_evidence"] == {"level": "partial", "passes": []}
+
+        # 4. Zero-worklist upgrade rerun: partial -> full (with mount_proof & confirm_no_export_window)
+        rep_upgrade_full = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=ident_sys_plain.as_manifest_source_mount(),
+            confirm_no_export_window=True, mount_proof=proof_sys_plain,
+            quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+        )
+        assert rep_upgrade_full.status == "completed"
+        assert rep_upgrade_full.manifest["source_verification"] == "full"
+        assert len(rep_upgrade_full.manifest["source_verification_evidence"]["passes"]) == 2
+
+        # 5. Final outer _assert_boundary failure -> boundary_lost (failure_code=None on fork, never source_mount_crossed)
+        real_assert_boundary = qmt_fetch_run._assert_boundary
+
+        def fork_on_final_pass(*a, **kw):
+            # Trigger only when called from final pass after pre-recovery & _build_source_index
+            if final_gate_armed[0]:
+                raise qmt_source_boundary.SourceMountForkedError("final fork")
+            return real_assert_boundary(*a, **kw)
+
+        final_gate_armed = [False]
+        real_revisit = qmt_fetch_run._check_revisited_fatal_path
+
+        def arm_after_revisit(*a, **kw):
+            res = real_revisit(*a, **kw)
+            final_gate_armed[0] = True
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_check_revisited_fatal_path", arm_after_revisit)
+            mc.setattr(qmt_fetch_run, "_assert_boundary", fork_on_final_pass)
+            rep_final_fork = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+            )
+        assert rep_final_fork.status == "boundary_lost"
+        assert rep_final_fork.failure_code is None
+
+        # 6. 3b-1 stock max_bytes skips final verification -> partial (passes=[]) even with confirm_no_export_window=True
+        _wipe_stg()
+        stock0_bytes = len(payloads[codes[0]][1]) + len(payloads[codes[0]][3])
+        rep_3b1 = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=ident_sys_plain.as_manifest_source_mount(),
+            confirm_no_export_window=True, mount_proof=proof_sys_plain,
+            quota={"SH": 10, "SZ": 0, "BJ": 0},
+            max_bytes=len(log_bytes) + stock0_bytes,
+            src_abs_path=norm_src,
+        )
+        assert rep_3b1.status == "max_bytes"
+        assert rep_3b1.manifest["source_verification"] == "partial"
+        assert rep_3b1.manifest["source_verification_evidence"] == {"level": "partial", "passes": []}
+
+        # 7. full two-pass disagreement -> source_verification_failed (no commit_final);
+        #    and partial 3a-1 vanished file -> source_file_vanished
+        _wipe_stg()
+        real_verify_confined = qmt_fetch_run._verify_confined_source_file
+        pass_seen = [0]
+
+        def drift_on_second_final_pass(sfd_, rel_, *a, **kw):
+            res = real_verify_confined(sfd_, rel_, *a, **kw)
+            if rel_ == payloads[codes[0]][0] and len(list((stg_path / "日K线_前复权").glob("*.csv"))) == 2:
+                pass_seen[0] += 1
+                if pass_seen[0] == 2:
+                    raise qmt_fetch_run._FileVerifyMismatch("pass 2 drifted")
+            return res
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_verify_confined_source_file", drift_on_second_final_pass)
+            rep_full_disagree = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=ident_sys_plain.as_manifest_source_mount(),
+                confirm_no_export_window=True, mount_proof=proof_sys_plain,
+                quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+            )
+        assert rep_full_disagree.status == "source_verification_failed"
+        assert rep_full_disagree.exit_code == 1
+        assert rep_full_disagree.manifest["source_verification"] == "partial"
+
+        (src_path / payloads[codes[0]][0]).unlink()
+        rep_partial_vanished = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota={"SH": 10, "SZ": 0, "BJ": 0}, src_abs_path=norm_src,
+        )
+        assert rep_partial_vanished.status == "source_file_vanished"
+        assert rep_partial_vanished.exit_code == 1
+    finally:
+        os.close(lock_fd)
+
+
+def test_confined_source_scan_revisit_bfs_and_private_record_admitted_source_escape(
+    roots, tmp_path, monkeypatch
+):
+    import qmt_fetch_run
+    import qmt_manifest
+    import qmt_source_boundary
+
+    src_fd, stg_fd, src_path, stg_path = roots
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    seed = "s5-confined-revisit"
+    code0 = "600000.SH"
+    log_bytes, payloads = _make_complete_v2_stock_tree(src_path, seed=seed, codes=(code0,))
+    rel_1m, data_1m, rel_d, data_d = payloads[code0]
+    log_sha = hashlib.sha256(log_bytes).hexdigest()
+
+    base_m = {
+        "manifest_version": MANIFEST_VERSION,
+        "seed": seed,
+        "source_snapshot": {
+            "export_log_sha256": log_sha,
+            "universe": {"SH": [code0], "SZ": [], "BJ": []},
+        },
+        "source_mount": dict(_DEFAULT_SOURCE_MOUNT),
+        "pool_order": {"SH": [], "SZ": [], "BJ": []},
+        "cursor": {"SH": 0, "SZ": 0, "BJ": 0},
+        "files": [],
+        "staged_export_log": {
+            "relative_path": "export_log.csv",
+            "bytes": len(log_bytes),
+            "sha256": log_sha,
+        },
+        "source_verification": "partial",
+        "source_verification_evidence": {"level": "partial", "passes": []},
+        "committed_bytes": len(log_bytes),
+        "failures": [],
+        "batches": [],
+        "inflight_rollbacks": {},
+    }
+
+    lock_fd = _setup_claimed_staging(stg_fd, stg_path, seed=seed)
+    try:
+        # 1. Confined _build_source_index detects same-st_dev different-mount_id period dir
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        pdir_ino = os.stat(src_path / "1分钟K线_前复权").st_ino
+        rep_idx_cross = qmt_fetch_run._run_fetch_for_test(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+            _fd_mount_id_reader=lambda fd_: 555 if os.fstat(fd_).st_ino == pdir_ino else 100,
+        )
+        assert rep_idx_cross.status == "boundary_lost"
+        assert rep_idx_cross.failure_code == "source_mount_crossed"
+
+        # 2. Confined _check_revisited_fatal_path: bind mount & probe unavailable -> boundary_lost without commit_final
+        m_rev = copy.deepcopy(base_m)
+        m_rev["cursor"]["SH"] = 1
+        m_rev["stopped_reason"] = "source_path_escape"
+        m_rev["fetch_fatal_error"] = {
+            "kind": "source_path_escape",
+            "relative_path": rel_1m,
+            "component": os.path.basename(rel_1m),
+            "errno": "ELOOP",
+        }
+        _write_resume_state(stg_fd, stg_path, manifest=m_rev, export_log_bytes=log_bytes)
+        file_1m_ino = os.stat(src_path / rel_1m).st_ino
+
+        commit_final_calls = 0
+        real_commit_final = qmt_manifest.commit_final
+
+        def forbid_commit_final(*a, **kw):
+            nonlocal commit_final_calls
+            commit_final_calls += 1
+            raise AssertionError("commit_final must not be called when revisit hits bind mount")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", forbid_commit_final)
+            rep_rev_cross = qmt_fetch_run._run_fetch_for_test(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+                _fd_mount_id_reader=lambda fd_: 777 if os.fstat(fd_).st_ino == file_1m_ino else 100,
+            )
+        assert commit_final_calls == 0
+        assert rep_rev_cross.status == "boundary_lost"
+        assert rep_rev_cross.failure_code == "source_mount_crossed"
+        disk_rev, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        assert disk_rev["fetch_fatal_error"] == m_rev["fetch_fatal_error"]
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", forbid_commit_final)
+            rep_rev_probe = qmt_fetch_run._run_fetch_for_test(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+                _fd_mount_id_reader=lambda fd_: (
+                    (_ for _ in ()).throw(qmt_source_boundary.MountProbeUnavailableError("lost"))
+                    if os.fstat(fd_).st_ino == file_1m_ino
+                    else 100
+                ),
+            )
+        assert commit_final_calls == 0
+        assert rep_rev_probe.status == "boundary_lost"
+        assert rep_rev_probe.failure_code == "mount_table_unavailable"
+
+        # Non-regular leaf in _check_revisited_fatal_path still returns False
+        (src_path / rel_1m).unlink()
+        os.mkfifo(src_path / rel_1m)
+        led_fifo = begin_run(stg_fd)
+        assert qmt_fetch_run._check_revisited_fatal_path(src_fd, stg_fd, led_fifo) is False
+        (src_path / rel_1m).unlink()
+        _put_source_file(src_path, rel_1m, data_1m)
+
+        # 3. BFS priority in _handle_copy_stock_exception: staging_path_escape > BoundaryError > source_path_escape
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        slot0 = Slot(code=code0, market="SH", universe_idx=0)
+        led_bfs = begin_run(stg_fd)
+        args_bfs = qmt_fetch_run._validate_scalar_run_args(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg,
+            seed=seed, source_mount=_DEFAULT_SOURCE_MOUNT, src_abs_path=norm_src,
+        )
+        stg_pe = PathEscapeError(relative_path=rel_1m + ".part", component="x.part", errno=errno.ELOOP)
+        stg_pe.escape_kind = "staging_path_escape"
+        src_pe = PathEscapeError(relative_path=rel_d, component="x.csv", errno=errno.ELOOP)
+        src_pe.escape_kind = "source_path_escape"
+
+        # 3a. SourceMountCrossedError + rollback staging_path_escape -> staging_path_escape wins!
+        mixed_exc = qmt_source_boundary.SourceMountCrossedError("crossed")
+        mixed_exc.__rollback_errors__ = (stg_pe,)
+        act, rep_bfs1 = qmt_fetch_run._handle_copy_stock_exception(
+            mixed_exc, slot=slot0, src_fd=src_fd, stg_fd=stg_fd, lock_fd=lock_fd,
+            args=args_bfs, ledger=led_bfs, manifest=base_m, last_committed_manifest=base_m,
+            pre_call_digest=led_bfs.digest, recheck_verdict=None,
+            batch_added=(), batch_skipped=(), batch_failed=(), inflight_recovered=None,
+        )
+        assert act == "halt"
+        assert rep_bfs1.status == "staging_path_escape"
+
+        # Reset manifest after _finalize_run persisted staging_path_escape
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        led_bfs2 = begin_run(stg_fd)
+
+        # 3b. SourceMountCrossedError + source_path_escape -> boundary_lost (source_mount_crossed) wins!
+        mixed_src_exc = qmt_source_boundary.SourceMountCrossedError("crossed")
+        mixed_src_exc.__cause__ = src_pe
+        act2, rep_bfs2 = qmt_fetch_run._handle_copy_stock_exception(
+            mixed_src_exc, slot=slot0, src_fd=src_fd, stg_fd=stg_fd, lock_fd=lock_fd,
+            args=args_bfs, ledger=led_bfs2, manifest=base_m, last_committed_manifest=base_m,
+            pre_call_digest=led_bfs2.digest, recheck_verdict=None,
+            batch_added=(), batch_skipped=(), batch_failed=(), inflight_recovered=None,
+        )
+        assert act2 == "halt"
+        assert rep_bfs2.status == "boundary_lost"
+        assert rep_bfs2.failure_code == "source_mount_crossed"
+
+        # 4. Private _record_admitted_source_escape
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        _, good_digest = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        esc_dict = {
+            "kind": "source_path_escape",
+            "relative_path": "export_log.csv",
+            "component": "export_log.csv",
+            "errno": "ELOOP",
+        }
+
+        # 4a. Digest mismatch -> zero writes, startup_rejected / manifest_state_changed
+        rep_rec_dig = qmt_fetch_run._record_admitted_source_escape(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, src_abs_path=norm_src,
+            expected_manifest_digest="f" * 64, escape=esc_dict, expected_src_mount_id=None,
+        )
+        assert rep_rec_dig.status == "startup_rejected"
+        assert rep_rec_dig.failure_code == "manifest_state_changed"
+
+        # 4b. MountProbeUnavailableError before write -> boundary_lost / mount_table_unavailable
+        rep_rec_probe = qmt_fetch_run._record_admitted_source_escape(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, src_abs_path=norm_src,
+            expected_manifest_digest=good_digest, escape=esc_dict, expected_src_mount_id=100,
+            _fd_mount_id_reader=lambda fd_: (_ for _ in ()).throw(
+                qmt_source_boundary.MountProbeUnavailableError("probe lost")
+            ),
+        )
+        assert rep_rec_probe.status == "boundary_lost"
+        assert rep_rec_probe.failure_code == "mount_table_unavailable"
+
+        # 4c. Clean success -> passes loaded_manifest to _finalize_run and persists source_path_escape
+        rep_rec_ok = qmt_fetch_run._record_admitted_source_escape(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, src_abs_path=norm_src,
+            expected_manifest_digest=good_digest, escape=esc_dict, expected_src_mount_id=None,
+        )
+        assert rep_rec_ok.status == "source_path_escape"
+        assert rep_rec_ok.exit_code == 1
+        assert rep_rec_ok.fetch_fatal_error == esc_dict
+
+        # 4d. Priority branch: commit_final plain OSError -> keeps source_path_escape + final_commit_durability
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        _, good_digest2 = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        with monkeypatch.context() as mc:
+            mc.setattr(
+                qmt_manifest,
+                "commit_final",
+                lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "final EIO")),
+            )
+            rep_rec_eio = qmt_fetch_run._record_admitted_source_escape(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, src_abs_path=norm_src,
+                expected_manifest_digest=good_digest2, escape=esc_dict, expected_src_mount_id=None,
+            )
+        assert rep_rec_eio.status == "source_path_escape"
+        assert any("final_commit_durability=" in n for n in rep_rec_eio.notes)
+
+        # 4e. Priority branch: commit_final hits fetch_manifest.json symlink -> staging_path_escape
+        outside_mf = tmp_path / "outside_mf.json"
+        outside_mf.write_text("{}", encoding="utf-8")
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        _, good_digest3 = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+
+        def plant_mf_sym(*a, **kw):
+            (stg_path / MANIFEST_NAME).unlink()
+            (stg_path / MANIFEST_NAME).symlink_to(outside_mf)
+            raise OSError(errno.EIO, "hit symlink")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_final", plant_mf_sym)
+            rep_rec_sym = qmt_fetch_run._record_admitted_source_escape(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, src_abs_path=norm_src,
+                expected_manifest_digest=good_digest3, escape=esc_dict, expected_src_mount_id=None,
+            )
+        assert rep_rec_sym.status == "staging_path_escape"
+
+        # 4f. Priority branch 2: boundary lost inside _finalize_run -> boundary_lost (mount_table_unavailable)
+        (stg_path / MANIFEST_NAME).unlink()
+        _write_resume_state(stg_fd, stg_path, manifest=base_m, export_log_bytes=log_bytes)
+        _, good_digest4 = qmt_fetch_run._read_manifest_with_digest(stg_fd)
+        ab_calls = [0]
+        real_ab = qmt_fetch_run._assert_boundary
+
+        def drop_probe_on_second_call(*a, **kw):
+            ab_calls[0] += 1
+            if ab_calls[0] == 2:
+                raise qmt_source_boundary.MountProbeUnavailableError("probe lost in finalize")
+            return real_ab(*a, **kw)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_assert_boundary", drop_probe_on_second_call)
+            rep_rec_fin_probe = qmt_fetch_run._record_admitted_source_escape(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, src_abs_path=norm_src,
+                expected_manifest_digest=good_digest4, escape=esc_dict, expected_src_mount_id=None,
+            )
+        assert rep_rec_fin_probe.status == "boundary_lost"
+        assert rep_rec_fin_probe.failure_code == "mount_table_unavailable"
+    finally:
+        os.close(lock_fd)
