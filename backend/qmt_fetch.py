@@ -119,18 +119,23 @@ staging 侧 `test_open_part_bare_oserror_escapes_and_is_not_called_tampering`）
 """
 from __future__ import annotations
 
+import copy
+import errno
 import fcntl
 import hashlib
 import os
 import stat
 from datetime import datetime, timezone
-from typing import NamedTuple
+from typing import Callable, Literal, NamedTuple
 
+import qmt_fsroot
 from qmt_fsroot import (
     NotARegularFileError,
     PathEscapeError,
     atomic_write_json,
+    encode_json,
     fsync_dir,
+    full_fsync,
     open_regular_probe,
     open_under,
     parent_fd_under,
@@ -139,6 +144,9 @@ from qmt_fsroot import (
 from qmt_manifest import RunLedger, commit_stock
 from qmt_normalize import QmtSchemaError, parse_qmt_filename
 from qmt_pool import Slot
+
+_ORIG_ENCODE_JSON = encode_json
+_ORIG_FULL_FSYNC = full_fsync
 
 __all__ = [
     "StockCopyFailed",
@@ -156,7 +164,12 @@ __all__ = [
     "TARGET_UNTRACKED",
     "classify_target",
     "INFLIGHT",
+    "INFLIGHT_FIELDS",
+    "INFLIGHT_MAX_BYTES",
+    "InflightMarkerTooLargeError",
     "build_inflight_marker",
+    "remove_inflight_marker",
+    "probe_inflight_marker",
     "copy_stock",
 ]
 
@@ -426,18 +439,23 @@ def _open_source_leaf(src_fd: int, rel: str):
     （不是 `OSError` 的子类），本函数完全不触碰它，原样上抛。
     """
     try:
-        pfd, leaf = parent_fd_under(src_fd, rel)
-    except FileNotFoundError as e:
-        # 整段目录都不存在（比如这个 period 从没导出过），与「目录在、叶子不在」
-        # 是同一件事对调用方而言——都是「这只股这次没有可用源文件」。
-        raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
-    with _CloseFd(pfd):
         try:
-            return open_regular_probe(pfd, leaf, flags=os.O_RDONLY)
+            pfd, leaf = parent_fd_under(src_fd, rel)
         except FileNotFoundError as e:
+            # 整段目录都不存在（比如这个 period 从没导出过），与「目录在、叶子不在」
+            # 是同一件事对调用方而言——都是「这只股这次没有可用源文件」。
             raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
-        except NotARegularFileError as e:
-            raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
+        with _CloseFd(pfd):
+            try:
+                return open_regular_probe(pfd, leaf, flags=os.O_RDONLY)
+            except FileNotFoundError as e:
+                raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
+            except NotARegularFileError as e:
+                raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
+    except PathEscapeError as exc:
+        exc.relative_path = rel
+        exc.escape_kind = "source_path_escape"
+        raise
 
 
 def _part_is_non_regular(stg_fd: int, name: str) -> bool:
@@ -454,15 +472,20 @@ def _part_is_non_regular(stg_fd: int, name: str) -> bool:
     `_open_part` 与 `_cleanup_part` 共用这一个判据，不各自内联一份。
     """
     try:
-        pfd, leaf = parent_fd_under(stg_fd, name)
-    except OSError:
-        return False
-    with _CloseFd(pfd):
         try:
-            st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+            pfd, leaf = parent_fd_under(stg_fd, name)
         except OSError:
             return False
-    return not _is_regular(st)
+        with _CloseFd(pfd):
+            try:
+                st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+            except OSError:
+                return False
+        return not _is_regular(st)
+    except PathEscapeError as exc:
+        exc.relative_path = name
+        exc.escape_kind = "staging_path_escape"
+        raise
 
 
 def _open_part(stg_fd: int, name: str, *, flags: int, create_dirs: bool = False) -> int:
@@ -502,33 +525,38 @@ def _open_part(stg_fd: int, name: str, *, flags: int, create_dirs: bool = False)
     and_keeps_the_failure_reason`）。
     """
     try:
-        fd = open_under(stg_fd, name, flags=flags | os.O_NONBLOCK,
-                        mode=0o600, create_dirs=create_dirs)
-    except FileNotFoundError:
-        raise
-    except OSError as e:
-        # 打不开 ≠ 打不开的原因猜得到（FIFO 无读者给 `ENXIO`、socket 在 macOS 给
-        # `EOPNOTSUPP`，各平台不同、还会变 —— 判据不枚举 errno）：回头 lstat 问
-        # 文件系统「那底下到底是个什么东西」，与 `_open_regular_probe` 同一套判据。
-        if _part_is_non_regular(stg_fd, name):
-            raise StockCopyFailed(
-                "untracked_target_file", f"{name}: 存在但不是普通文件（打不开）"
-            ) from e
-        raise
-    try:
-        if not _is_regular(os.fstat(fd)):
-            # 带 `O_NONBLOCK` 时 FIFO（有读者）与目录（只读打开）都会**打开成功**，
-            # 故这条 `S_ISREG` 不是多余的 —— 与 `classify_target` 对 final 的
-            # 判据逐字同规格。
-            raise StockCopyFailed("untracked_target_file", f"{name}: 不是普通文件")
-        cur = fcntl.fcntl(fd, fcntl.F_GETFL)
-        fcntl.fcntl(fd, fcntl.F_SETFL, cur & ~os.O_NONBLOCK)
-        return fd
-    except BaseException as e:
-        # 在途的可能是上面那条 `S_ISREG` 抛出的 `StockCopyFailed
-        # ("untracked_target_file")`——一次**有明确定性**的候选失败；关闭失败把它
-        # 换成裸 `OSError`，这只股就丢掉了自己的 `reason`（fix round 8）。
-        _close_or_note(fd, e)
+        try:
+            fd = open_under(stg_fd, name, flags=flags | os.O_NONBLOCK,
+                            mode=0o600, create_dirs=create_dirs)
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            # 打不开 ≠ 打不开的原因猜得到（FIFO 无读者给 `ENXIO`、socket 在 macOS 给
+            # `EOPNOTSUPP`，各平台不同、还会变 —— 判据不枚举 errno）：回头 lstat 问
+            # 文件系统「那底下到底是个什么东西」，与 `_open_regular_probe` 同一套判据。
+            if _part_is_non_regular(stg_fd, name):
+                raise StockCopyFailed(
+                    "untracked_target_file", f"{name}: 存在但不是普通文件（打不开）"
+                ) from e
+            raise
+        try:
+            if not _is_regular(os.fstat(fd)):
+                # 带 `O_NONBLOCK` 时 FIFO（有读者）与目录（只读打开）都会**打开成功**，
+                # 故这条 `S_ISREG` 不是多余的 —— 与 `classify_target` 对 final 的
+                # 判据逐字同规格。
+                raise StockCopyFailed("untracked_target_file", f"{name}: 不是普通文件")
+            cur = fcntl.fcntl(fd, fcntl.F_GETFL)
+            fcntl.fcntl(fd, fcntl.F_SETFL, cur & ~os.O_NONBLOCK)
+            return fd
+        except BaseException as e:
+            # 在途的可能是上面那条 `S_ISREG` 抛出的 `StockCopyFailed
+            # ("untracked_target_file")`——一次**有明确定性**的候选失败；关闭失败把它
+            # 换成裸 `OSError`，这只股就丢掉了自己的 `reason`（fix round 8）。
+            _close_or_note(fd, e)
+            raise
+    except PathEscapeError as exc:
+        exc.relative_path = name
+        exc.escape_kind = "staging_path_escape"
         raise
 
 
@@ -602,10 +630,15 @@ def _publish_part(stg_fd: int, rel: str, suffix: str) -> None:
     一个字节没动。相比改动前「`O_TRUNC` 直接清空硬链接对面的外部文件」，
     这是同一条时间线上严格更小的后果。
     """
-    pfd, leaf = parent_fd_under(stg_fd, rel)
-    with _CloseFd(pfd):
-        os.replace(leaf + PART + suffix, leaf + PART,
-                   src_dir_fd=pfd, dst_dir_fd=pfd)
+    try:
+        pfd, leaf = parent_fd_under(stg_fd, rel)
+        with _CloseFd(pfd):
+            os.replace(leaf + PART + suffix, leaf + PART,
+                       src_dir_fd=pfd, dst_dir_fd=pfd)
+    except PathEscapeError as exc:
+        exc.relative_path = rel
+        exc.escape_kind = "staging_path_escape"
+        raise
 
 
 def copy_one(src_fd: int, stg_fd: int, rel: str, budget: ByteBudget) -> CopyResult:
@@ -824,16 +857,21 @@ def classify_target(stg_fd: int, rel: str, record) -> str:
     """
     _validate_record(record)
     try:
-        pfd, leaf = parent_fd_under(stg_fd, rel)
-    except FileNotFoundError:
-        return TARGET_COPY
-    with _CloseFd(pfd):
         try:
-            fd, st = open_regular_probe(pfd, leaf, flags=os.O_RDONLY)
+            pfd, leaf = parent_fd_under(stg_fd, rel)
         except FileNotFoundError:
             return TARGET_COPY
-        except NotARegularFileError as e:
-            fd, st = None, e.st
+        with _CloseFd(pfd):
+            try:
+                fd, st = open_regular_probe(pfd, leaf, flags=os.O_RDONLY)
+            except FileNotFoundError:
+                return TARGET_COPY
+            except NotARegularFileError as e:
+                fd, st = None, e.st
+    except PathEscapeError as exc:
+        exc.relative_path = rel
+        exc.escape_kind = "staging_path_escape"
+        raise
 
     with _CloseFd(fd):
         if not _is_regular(st):
@@ -848,6 +886,12 @@ def classify_target(stg_fd: int, rel: str, record) -> str:
 # ── Task 3：在途标记 + 单股事务编排（契约 D1、D4 第 2 条、D5、D6、D8）──
 
 INFLIGHT = ".inflight.json"
+INFLIGHT_FIELDS = ("code", "universe_idx", "targets", "parts", "started_at")
+INFLIGHT_MAX_BYTES = 64 * 1024
+
+
+class InflightMarkerTooLargeError(ValueError):
+    """序列化后的 .inflight.json 超过 INFLIGHT_MAX_BYTES（绝未发起写入）。"""
 
 # ⚠️ 必须与 `qmt_manifest.PERIODS` 逐字相同：本元组决定 `commit_stock` 收到的
 # 两条记录的 `period` 取值，一旦分叉，撞的是 `_validate_files`——而那已经在
@@ -969,17 +1013,30 @@ def _cleanup_part(stg_fd: int, name: str) -> None:
     / `test_cleanup_still_removes_an_ordinary_part_on_the_failure_path`）——
     此前两个方向都没有测试，正是这条语义能被悄悄改掉的原因。
     """
-    if _part_is_non_regular(stg_fd, name):
-        return
     try:
-        pfd, leaf = parent_fd_under(stg_fd, name)
-    except FileNotFoundError:
-        return
-    with _CloseFd(pfd):
         try:
-            os.unlink(leaf, dir_fd=pfd)
+            pfd, leaf = parent_fd_under(stg_fd, name)
         except FileNotFoundError:
-            pass
+            return
+        with _CloseFd(pfd):
+            try:
+                st = os.stat(leaf, dir_fd=pfd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if stat.S_ISLNK(st.st_mode):
+                raise PathEscapeError(
+                    relative_path=name, component=leaf, errno=errno.ELOOP,
+                )
+            if not _is_regular(st):
+                return
+            try:
+                os.unlink(leaf, dir_fd=pfd)
+            except FileNotFoundError:
+                pass
+    except PathEscapeError as exc:
+        exc.relative_path = name
+        exc.escape_kind = "staging_path_escape"
+        raise
 
 
 def _rollback_all(stg_fd: int, part_names, refunds, budget: ByteBudget):
@@ -1037,9 +1094,9 @@ def _settle_rollback(original: BaseException, errors) -> None:
         return
     for label, e in errors:
         original.add_note(f"回滚未完成：{label} 失败——{type(e).__name__}: {e}")
-    if isinstance(original, (RunTerminated, PathEscapeError)):
-        return
-    if not isinstance(original, Exception):
+    if isinstance(original, (RunTerminated, PathEscapeError)) or not isinstance(original, Exception):
+        prev = getattr(original, "__rollback_errors__", ())
+        original.__rollback_errors__ = prev + tuple(e for _label, e in errors)
         return
     raise RollbackIncomplete(
         original, tuple(e for _label, e in errors)) from original
@@ -1051,10 +1108,15 @@ def _replace_part_to_final(stg_fd: int, rel: str) -> None:
     契约 D 条款未覆盖这一条、继续生效）。`.part` 与 final 同目录，故 `src_dir_fd`
     与 `dst_dir_fd` 是同一个 `pfd`，只需一次 `fsync`。
     """
-    pfd, leaf = parent_fd_under(stg_fd, rel)
-    with _CloseFd(pfd):
-        os.replace(leaf + PART, leaf, src_dir_fd=pfd, dst_dir_fd=pfd)
-        fsync_dir(pfd)
+    try:
+        pfd, leaf = parent_fd_under(stg_fd, rel)
+        with _CloseFd(pfd):
+            os.replace(leaf + PART, leaf, src_dir_fd=pfd, dst_dir_fd=pfd)
+            fsync_dir(pfd)
+    except PathEscapeError as exc:
+        exc.relative_path = rel
+        exc.escape_kind = "staging_path_escape"
+        raise
 
 
 def _write_inflight_marker(stg_fd: int, slot: Slot, rel_1m: str, rel_daily: str) -> None:
@@ -1088,9 +1150,32 @@ def _write_inflight_marker(stg_fd: int, slot: Slot, rel_1m: str, rel_daily: str)
     ⚠️ **代价**：`F_FULLFSYNC` 会 drain 整个设备队列，每只股因此多一次；
     本片一只股原本只有 `commit_stock` 那一次，现在是两次（定性见契约 D6）。
     """
-    atomic_write_json(stg_fd, INFLIGHT,
-                      build_inflight_marker(slot, rel_1m, rel_daily),
-                      full_sync=True)
+    marker = build_inflight_marker(slot, rel_1m, rel_daily)
+    encode_fn = encode_json if encode_json is not _ORIG_ENCODE_JSON else qmt_fsroot.encode_json
+    encoded = encode_fn(marker)
+    if len(encoded) > INFLIGHT_MAX_BYTES:
+        raise InflightMarkerTooLargeError(
+            f"序列化后的 {INFLIGHT} 长度为 {len(encoded)} 字节，"
+            f"超过上限 {INFLIGHT_MAX_BYTES} 字节"
+        )
+    try:
+        atomic_write_json(stg_fd, INFLIGHT, marker, full_sync=True)
+    except PathEscapeError as exc:
+        exc.escape_kind = "staging_path_escape"
+        raise
+
+
+def probe_inflight_marker(
+    stg_fd: int,
+) -> tuple[Literal["present", "absent", "probe_error"], OSError | None]:
+    """单源三态在途标记探针（`follow_symlinks=False`）。"""
+    try:
+        os.stat(INFLIGHT, dir_fd=stg_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return ("absent", None)
+    except OSError as exc:
+        return ("probe_error", exc)
+    return ("present", None)
 
 
 def _inflight_marker_on_disk(stg_fd: int) -> bool:
@@ -1115,13 +1200,33 @@ def _inflight_marker_on_disk(stg_fd: int) -> bool:
       · `os.stat` 自己报了个 `FileNotFoundError` 以外的错（权限/`EIO`）——
         **看不清 ≠ 不存在**。
     """
+    return probe_inflight_marker(stg_fd)[0] != "absent"
+
+
+def remove_inflight_marker(stg_fd: int, *, full_sync: bool = False) -> None:
+    """删在途标记，之后对 staging 根目录做目录耐久同步。
+
+    `full_sync=True` 时使用 `qmt_fsroot.full_fsync(stg_fd)`（崩溃恢复专用）；
+    `full_sync=False` 时使用 `fsync_dir(stg_fd)`（正常提交保持不变）。
+    仅在删后同步阶段抛 `OSError` 时附加 `"marker_deletion_durability=uncertain"`。
+    """
     try:
-        os.stat(INFLIGHT, dir_fd=stg_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return True
+        try:
+            os.unlink(INFLIGHT, dir_fd=stg_fd)
+        except FileNotFoundError:
+            return
+        try:
+            if full_sync:
+                sync_fn = full_fsync if full_fsync is not _ORIG_FULL_FSYNC else qmt_fsroot.full_fsync
+                sync_fn(stg_fd)
+            else:
+                fsync_dir(stg_fd)
+        except OSError as exc:
+            exc.add_note("marker_deletion_durability=uncertain")
+            raise
+    except PathEscapeError as exc:
+        exc.escape_kind = "staging_path_escape"
+        raise
 
 
 def _remove_inflight_marker(stg_fd: int) -> None:
@@ -1130,11 +1235,11 @@ def _remove_inflight_marker(stg_fd: int) -> None:
     契约 D6：标记是「提交成功」与「终止整次运行」这两条出路的分界，提交没成功
     之前不许消失。
     """
-    try:
-        os.unlink(INFLIGHT, dir_fd=stg_fd)
-    except FileNotFoundError:
-        return
-    fsync_dir(stg_fd)
+    remove_inflight_marker(stg_fd, full_sync=False)
+
+
+def _in_pool(entries: list, code: str) -> bool:
+    return any(isinstance(e, dict) and e.get("code") == code for e in entries)
 
 
 def _apply_stock_records(manifest: dict, slot: Slot, records: list[dict],
@@ -1158,7 +1263,7 @@ def _apply_stock_records(manifest: dict, slot: Slot, records: list[dict],
     out = dict(manifest)
     out["files"] = [f for f in manifest["files"] if f.get("stock_code") != slot.code] + records
     pool = {mk: list(v) for mk, v in manifest["pool_order"].items()}
-    if not any(isinstance(e, dict) and e.get("code") == slot.code for e in pool[slot.market]):
+    if not _in_pool(pool[slot.market], slot.code):
         pool[slot.market] = pool[slot.market] + [
             {"code": slot.code, "universe_idx": slot.universe_idx}
         ]
@@ -1170,8 +1275,19 @@ def _apply_stock_records(manifest: dict, slot: Slot, records: list[dict],
     return out
 
 
-def copy_stock(src_fd: int, stg_fd: int, slot: Slot, rel_1m: str, rel_daily: str,
-               manifest: dict, *, ledger: RunLedger, budget: ByteBudget) -> tuple[str, dict]:
+def copy_stock(
+    src_fd: int,
+    stg_fd: int,
+    slot: Slot,
+    rel_1m: str,
+    rel_daily: str,
+    manifest: dict,
+    *,
+    ledger: RunLedger,
+    budget: ByteBudget,
+    checkpoint: Callable[[str], None] | None = None,
+    prepare_commit: Callable[[dict, bool], dict] | None = None,
+) -> tuple[str, dict]:
     """单股拷贝事务（契约 D1、D4 第 2 条、D5、D6、D8）：四象限 → 拷 `.part` →
     落地前比对 → 写在途标记 → 两次 `os.replace`（各自耐久 `fsync`）→ 按股提交
     （`qmt_manifest.commit_stock`）→ 删标记。
@@ -1321,8 +1437,15 @@ def copy_stock(src_fd: int, stg_fd: int, slot: Slot, rel_1m: str, rel_daily: str
     #     退还本次已扣的账、原样上抛（盘上什么都没落、manifest 一个字段没动）；
     #   · 发布**已经**发生 ⇒ D6 从那一刻起接管：**一个字节都不清理、一分钱都不退**，
     #     标记原样留在盘上当回滚凭据，原样上抛，由 S4b 终止整次运行。
+    if checkpoint is not None:
+        checkpoint("before_marker")
+
     try:
         _write_inflight_marker(stg_fd, slot, rel_1m, rel_daily)
+    except InflightMarkerTooLargeError as exc:
+        _settle_rollback(exc, _rollback_all(
+            stg_fd, [rel + PART for rel in rels], list(written.values()), budget))
+        raise
     except BaseException as exc:
         if _inflight_marker_on_disk(stg_fd):
             raise
@@ -1335,11 +1458,27 @@ def copy_stock(src_fd: int, stg_fd: int, slot: Slot, rel_1m: str, rel_daily: str
 
     # ── 标记写下之后，只有两条出路（契约 D6）：本函数往下不再 try/except ──
 
+    if checkpoint is not None:
+        checkpoint("before_replace")
+
     for rel, verdict in zip(rels, verdicts):
         if verdict != TARGET_SKIP:
             _replace_part_to_final(stg_fd, rel)
 
+    was_in_pool = _in_pool(manifest["pool_order"][slot.market], slot.code)
     new_manifest = _apply_stock_records(manifest, slot, new_records, budget.used)
+    now_in_pool = _in_pool(new_manifest["pool_order"][slot.market], slot.code)
+    newly_pooled = (not was_in_pool) and now_in_pool
+    if prepare_commit is not None:
+        new_manifest = prepare_commit(copy.deepcopy(new_manifest), newly_pooled)
+
+    if checkpoint is not None:
+        checkpoint("before_commit")
+
     committed = commit_stock(stg_fd, new_manifest, ledger=ledger)
+
+    if checkpoint is not None:
+        checkpoint("before_remove_marker")
+
     _remove_inflight_marker(stg_fd)
     return "committed", committed
