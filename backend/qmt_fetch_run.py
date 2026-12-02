@@ -5,8 +5,10 @@ from __future__ import annotations
 import copy
 import errno
 import hashlib
+import io
 import json
 import os
+import re
 import stat
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -15,7 +17,9 @@ from typing import Any, Literal
 
 import qmt_fetch
 import qmt_fsroot
+import qmt_ingest
 import qmt_manifest
+import qmt_normalize
 import qmt_pool
 from qmt_fsroot import (
     BoundaryError,
@@ -1054,4 +1058,1252 @@ def _finalize_run(
         inflight_recovered=inflight_recovered,
         diagnostics=diag,
         extra_notes=extra_notes,
+    )
+
+
+# ── Task 3: Startup Sequence, Bootstrap Guard & Sweep,
+#           Resume Validation & P2-F3 Staging Recheck (D-S4b-1) ──
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_INFLIGHT_RECOVERY_STATE_KEYS = frozenset({
+    "marker_digest",
+    "phase",
+    "tier",
+    "pre_refund_cursor",
+    "code",
+    "market",
+    "universe_idx",
+})
+_SYSTEM_ADMISSION_FILES = frozenset({
+    STAGING_OWNER_MARKER,
+    STAGING_LOCK_NAME,
+    f"{STAGING_LOCK_NAME}.holder",
+})
+_BOOTSTRAP_ROOT_EXACT_SWEEP = frozenset({
+    "export_log.csv",
+    "export_log.csv.part",
+    qmt_fetch.INFLIGHT,
+})
+_BOOTSTRAP_WRITER_TMP_PATTERNS = (
+    re.compile(r"^export_log\.csv\.part\.\d+\.[0-9a-f]{12}\.tmp\Z", re.ASCII),
+    re.compile(r"^fetch_manifest\.json\.\d+\.[0-9a-f]{12}\.tmp\Z", re.ASCII),
+    re.compile(r"^\.staging\.lock\.holder\.\d+\.[0-9a-f]{12}\.tmp\Z", re.ASCII),
+    re.compile(r"^\.staging_owner\.json\.\d+\.[0-9a-f]{12}\.tmp\Z", re.ASCII),
+)
+
+
+class _BootstrapRejectedError(ValueError):
+    """Internal marker when bootstrap guard or sweep rejects unexpected contents."""
+
+
+class _FileVerifyMismatch(ValueError):
+    """Internal marker when a probed file size, relative_path, or sha256 mismatches."""
+
+
+@dataclass
+class _StartupState:
+    """Validated startup context handed to recovery and run loop."""
+
+    args: _ValidatedRunArgs
+    manifest: dict
+    last_committed_manifest: dict
+    ledger: RunLedger
+    budget: qmt_fetch.ByteBudget
+    recheck_verdict: Literal["passed", "failed"] | None
+
+
+def _is_nonbool_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_bootstrap_root_sweepable(name: str) -> bool:
+    return (
+        name in _BOOTSTRAP_ROOT_EXACT_SWEEP
+        or name.endswith(qmt_fetch.PART)
+        or any(p.match(name) is not None for p in _BOOTSTRAP_WRITER_TMP_PATTERNS)
+    )
+
+
+def _new_staging_escape(relpath: str, component: str, err_int: int) -> PathEscapeError:
+    exc = PathEscapeError(relative_path=relpath, component=component, errno=err_int)
+    exc.escape_kind = "staging_path_escape"
+    return exc
+
+
+def _open_parent_if_nested(root_fd: int, relpath: str) -> tuple[int, str, bool]:
+    """Return ``(parent_fd, leaf, close_parent)`` for ``relpath`` under ``root_fd``."""
+    if "/" not in relpath:
+        return root_fd, relpath, False
+    pfd, leaf = qmt_fsroot.parent_fd_under(root_fd, relpath)
+    return pfd, leaf, True
+
+
+def _stream_verify_regular(
+    root_fd: int,
+    relpath: str,
+    *,
+    escape_kind: str,
+    expected_bytes: int | None = None,
+    expected_sha256: str | None = None,
+    check_st_size: bool = False,
+    return_bytes: bool = False,
+) -> bytes | None:
+    """Probe ``relpath`` safely with O_NOFOLLOW + O_NONBLOCK and stream-verify bytes/sha256."""
+    try:
+        pfd, leaf, close_pfd = _open_parent_if_nested(root_fd, relpath)
+    except PathEscapeError as exc:
+        exc.escape_kind = escape_kind
+        exc.relative_path = relpath
+        raise
+
+    pending_pfd: BaseException | None = None
+    try:
+        try:
+            fd, st = qmt_fsroot.open_regular_probe(pfd, leaf, flags=os.O_RDONLY)
+        except PathEscapeError as exc:
+            exc.escape_kind = escape_kind
+            exc.relative_path = relpath
+            raise
+
+        pending_fd: BaseException | None = None
+        try:
+            if not stat.S_ISREG(st.st_mode):
+                raise NotARegularFileError(relpath, st)
+            if check_st_size and expected_bytes is not None and st.st_size != expected_bytes:
+                raise _FileVerifyMismatch(
+                    f"{relpath} 大小 {st.st_size} 与账本预期 {expected_bytes} 不符。"
+                )
+
+            hasher = hashlib.sha256()
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                if expected_bytes is not None:
+                    remaining = expected_bytes + 1 - total
+                    if remaining <= 0:
+                        break
+                    to_read = min(_READ_CHUNK_BYTES, remaining)
+                else:
+                    to_read = _READ_CHUNK_BYTES
+                block = os.read(fd, to_read)
+                if not block:
+                    break
+                total += len(block)
+                if expected_bytes is not None and total > expected_bytes:
+                    raise _FileVerifyMismatch(
+                        f"{relpath} 实际字节数超过预期 {expected_bytes}。"
+                    )
+                hasher.update(block)
+                if return_bytes:
+                    chunks.append(block)
+
+            if expected_bytes is not None and total != expected_bytes:
+                raise _FileVerifyMismatch(
+                    f"{relpath} 字节数 {total} 与预期 {expected_bytes} 不符。"
+                )
+            digest = hasher.hexdigest()
+            if expected_sha256 is not None and digest != expected_sha256:
+                raise _FileVerifyMismatch(
+                    f"{relpath} sha256 {digest} 与预期 {expected_sha256} 不符。"
+                )
+            return b"".join(chunks) if return_bytes else None
+        except BaseException as exc:
+            pending_fd = exc
+            raise
+        finally:
+            qmt_fetch._close_or_note(fd, pending_fd)
+    except BaseException as exc:
+        pending_pfd = exc
+        raise
+    finally:
+        if close_pfd:
+            qmt_fetch._close_or_note(pfd, pending_pfd)
+
+
+def _report_for_escape(
+    exc: PathEscapeError,
+    *,
+    escape_kind: str,
+    fallback_rel: str,
+    stg_fd: int | None = None,
+    ledger: RunLedger | None = None,
+    last_committed_manifest: dict | None = None,
+    manifest: dict | None = None,
+    norm_stg_abs: str | None = None,
+    lock_fd: int | None = None,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+) -> RunReport:
+    """Normalize ``PathEscapeError`` and route via ``_finalize_run`` when resuming."""
+    exc.escape_kind = escape_kind
+    if not getattr(exc, "relative_path", None):
+        exc.relative_path = fallback_rel
+    rel = exc.relative_path
+    comp = exc.component or rel.rsplit("/", 1)[-1] or rel
+
+    if (
+        ledger is not None
+        and stg_fd is not None
+        and norm_stg_abs is not None
+        and lock_fd is not None
+    ):
+        target_manifest = (
+            last_committed_manifest if last_committed_manifest is not None else manifest
+        )
+        return _finalize_run(
+            stg_fd,
+            target_manifest,
+            outcome=qmt_manifest.escape_stop(
+                kind=escape_kind,
+                relative_path=rel,
+                component=comp,
+                errno=_escape_errno_name(exc.errno),
+            ),
+            ledger=ledger,
+            norm_stg_abs=norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=recheck_verdict,
+            primary_exc=exc,
+        )
+    return _build_run_report(
+        status=escape_kind,
+        manifest=(last_committed_manifest if last_committed_manifest is not None else manifest),
+        diagnostics=_collect_exception_diagnostics(exc),
+    )
+
+
+def _scan_bootstrap_dir(
+    cur_fd: int,
+    prefix: str | None,
+    *,
+    stg_fd: int,
+    sweep_targets: list[tuple[str | None, str]],
+) -> None:
+    """Recursively validate bootstrap staging tree before any deletion (D-S4b-1 step 2)."""
+    with os.scandir(cur_fd) as entries:
+        for entry in entries:
+            rel = entry.name if prefix is None else f"{prefix}/{entry.name}"
+            if entry.is_symlink():
+                raise _new_staging_escape(rel, entry.name, errno.ELOOP)
+            if entry.is_dir(follow_symlinks=False):
+                if prefix is not None:
+                    raise _BootstrapRejectedError(
+                        f"引导态周期目录 {prefix!r} 内出现嵌套子目录 {rel!r}，拒绝清理。"
+                    )
+                if entry.name not in PERIOD_DIRS:
+                    raise _BootstrapRejectedError(
+                        f"引导态根目录出现未知子目录 {rel!r}，拒绝清理。"
+                    )
+                try:
+                    sub_fd = qmt_fsroot.open_under(
+                        stg_fd,
+                        entry.name,
+                        flags=os.O_RDONLY | os.O_DIRECTORY,
+                        create_dirs=False,
+                    )
+                except PathEscapeError as exc:
+                    _tag_manifest_escape(exc, rel=rel)
+                    raise
+                pending: BaseException | None = None
+                try:
+                    _scan_bootstrap_dir(
+                        sub_fd,
+                        entry.name,
+                        stg_fd=stg_fd,
+                        sweep_targets=sweep_targets,
+                    )
+                except BaseException as exc:
+                    pending = exc
+                    raise
+                finally:
+                    qmt_fetch._close_or_note(sub_fd, pending)
+                continue
+
+            st = os.stat(entry.name, dir_fd=cur_fd, follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode):
+                raise _new_staging_escape(rel, entry.name, errno.ELOOP)
+            if stat.S_ISDIR(st.st_mode):
+                raise _BootstrapRejectedError(
+                    f"引导态目录中出现未预期子目录 {rel!r}，拒绝清理。"
+                )
+            if not stat.S_ISREG(st.st_mode):
+                raise _BootstrapRejectedError(
+                    f"引导态路径 {rel!r} 不是普通文件（st_mode={oct(st.st_mode)}），拒绝清理。"
+                )
+
+            try:
+                qmt_normalize.parse_qmt_filename(entry.name)
+            except qmt_normalize.QmtSchemaError:
+                pass
+            else:
+                raise _BootstrapRejectedError(
+                    f"引导态目录中出现完整 QMT K线 CSV {rel!r}，拒绝清理。"
+                )
+
+            if prefix is None:
+                if entry.name in _SYSTEM_ADMISSION_FILES:
+                    continue
+                if _is_bootstrap_root_sweepable(entry.name):
+                    sweep_targets.append((None, entry.name))
+                else:
+                    raise _BootstrapRejectedError(
+                        f"引导态根目录出现未知文件 {rel!r}，拒绝清理。"
+                    )
+            else:
+                if entry.name.endswith(qmt_fetch.PART):
+                    sweep_targets.append((prefix, entry.name))
+                else:
+                    raise _BootstrapRejectedError(
+                        f"引导态周期目录出现未知文件 {rel!r}，拒绝清理。"
+                    )
+
+
+def _sweep_bootstrap_targets(
+    stg_fd: int, sweep_targets: Sequence[tuple[str | None, str]]
+) -> None:
+    """Remove only whitelisted regular files after verifying ``lstat`` S_ISREG."""
+    grouped: dict[str | None, list[str]] = {}
+    for subdir, name in sweep_targets:
+        grouped.setdefault(subdir, []).append(name)
+
+    for subdir, names in grouped.items():
+        if subdir is None:
+            pfd = stg_fd
+            close_pfd = False
+        else:
+            try:
+                pfd = qmt_fsroot.open_under(
+                    stg_fd,
+                    subdir,
+                    flags=os.O_RDONLY | os.O_DIRECTORY,
+                    create_dirs=False,
+                )
+            except FileNotFoundError:
+                continue
+            except PathEscapeError as exc:
+                _tag_manifest_escape(exc, rel=subdir)
+                raise
+            close_pfd = True
+
+        pending: BaseException | None = None
+        try:
+            for name in names:
+                rel = name if subdir is None else f"{subdir}/{name}"
+                try:
+                    st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    raise _new_staging_escape(rel, name, errno.ELOOP)
+                if not stat.S_ISREG(st.st_mode):
+                    raise _BootstrapRejectedError(
+                        f"引导态清理目标 {rel!r} 不是普通文件，拒绝清理。"
+                    )
+                try:
+                    os.unlink(name, dir_fd=pfd)
+                except FileNotFoundError:
+                    pass
+        except BaseException as exc:
+            pending = exc
+            raise
+        finally:
+            if close_pfd:
+                qmt_fetch._close_or_note(pfd, pending)
+
+
+def _assert_boundary_or_report(
+    norm_stg_abs: str,
+    stg_fd: int,
+    lock_fd: int,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    *,
+    manifest: dict | None = None,
+) -> RunReport | None:
+    """Re-verify boundary locks/fds and return a ``boundary_lost`` RunReport on failure."""
+    try:
+        _assert_boundary(
+            norm_stg_abs,
+            stg_fd,
+            lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+        )
+        return None
+    except (LockDisciplineError, BoundaryError, OSError) as exc:
+        return _build_run_report(
+            status="boundary_lost",
+            manifest=manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+
+def _bootstrap_staging(
+    src_fd: int,
+    stg_fd: int,
+    *,
+    ledger: RunLedger,
+    norm_stg_abs: str,
+    lock_fd: int,
+    seed: str,
+    source_mount: Mapping[str, object],
+    quota: Mapping[str, int] | None = None,
+    max_bytes: int | None = DEFAULT_MAX_BYTES,
+    norm_src_abs: str | None = None,
+) -> tuple[dict, RunLedger, qmt_fetch.ByteBudget] | RunReport:
+    """Execute D-S4b-1 step 2: recursive guard, whitelist sweep, atomic export_log, initial commit."""
+    resolved_quota = qmt_pool.resolve_quota(quota)
+    mount_copy = copy.deepcopy(dict(source_mount))
+
+    # 1. Recursive layout & QMT CSV guard (zero deletions if rejected) + whitelist sweep
+    sweep_targets: list[tuple[str | None, str]] = []
+    try:
+        _scan_bootstrap_dir(stg_fd, None, stg_fd=stg_fd, sweep_targets=sweep_targets)
+        boundary_rep = _assert_boundary_or_report(
+            norm_stg_abs, stg_fd, lock_fd, norm_src_abs, src_fd
+        )
+        if boundary_rep is not None:
+            return boundary_rep
+        _sweep_bootstrap_targets(stg_fd, sweep_targets)
+    except PathEscapeError as exc:
+        _tag_manifest_escape(exc)
+        return _build_run_report(
+            status="staging_path_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except _BootstrapRejectedError as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    # 2. Copy source export_log.csv to .part atomically with budget
+    boundary_rep = _assert_boundary_or_report(
+        norm_stg_abs, stg_fd, lock_fd, norm_src_abs, src_fd
+    )
+    if boundary_rep is not None:
+        return boundary_rep
+
+    budget = qmt_fetch.ByteBudget(limit=max_bytes, used=0)
+    try:
+        log_res = qmt_fetch.copy_one(src_fd, stg_fd, "export_log.csv", budget)
+    except Exception as exc:
+        diag = _collect_exception_diagnostics(exc)
+        if diag.has_boundary_error:
+            return _build_run_report(
+                status="boundary_lost", manifest=None, diagnostics=diag
+            )
+        if diag.current_escape is not None:
+            return _build_run_report(
+                status=diag.current_escape["kind"],
+                manifest=None,
+                diagnostics=diag,
+            )
+        if isinstance(exc, qmt_fetch.MaxBytesExhausted):
+            return _build_run_report(
+                status="rollback_incomplete" if diag.rollback_errors else "max_bytes",
+                manifest=None,
+                diagnostics=diag,
+            )
+        if isinstance(exc, qmt_fetch.StockCopyFailed):
+            return _build_run_report(
+                status="startup_rejected", manifest=None, diagnostics=diag
+            )
+        if isinstance(exc, qmt_fetch.SourceChangedMidRun):
+            return _build_run_report(
+                status="source_changed_mid_run", manifest=None, diagnostics=diag
+            )
+        if isinstance(exc, qmt_fetch.RollbackIncomplete):
+            return _build_run_report(
+                status="rollback_incomplete", manifest=None, diagnostics=diag
+            )
+        if isinstance(exc, OSError):
+            return _build_run_report(
+                status="os_error", manifest=None, diagnostics=diag
+            )
+        raise
+
+    # 3. Replace export_log.csv.part -> export_log.csv and fsync_dir
+    boundary_rep = _assert_boundary_or_report(
+        norm_stg_abs, stg_fd, lock_fd, norm_src_abs, src_fd
+    )
+    if boundary_rep is not None:
+        return boundary_rep
+
+    try:
+        os.replace(
+            "export_log.csv.part",
+            "export_log.csv",
+            src_dir_fd=stg_fd,
+            dst_dir_fd=stg_fd,
+        )
+        qmt_fsroot.fsync_dir(stg_fd)
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    # 5. Same-bytes proof + parse/prefilter/freeze_universe
+    try:
+        raw = _stream_verify_regular(
+            stg_fd,
+            "export_log.csv",
+            escape_kind="staging_path_escape",
+            expected_bytes=log_res.n_bytes,
+            expected_sha256=log_res.sha256,
+            check_st_size=False,
+            return_bytes=True,
+        )
+        assert raw is not None
+    except PathEscapeError as exc:
+        return _build_run_report(
+            status="staging_path_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    try:
+        entries = qmt_ingest.parse_export_log(io.BytesIO(raw))
+        codes, prefilter_stats = qmt_pool.prefilter(entries)
+        universe = qmt_pool.freeze_universe(codes, seed=seed)
+    except (qmt_normalize.QmtSchemaError, UnicodeDecodeError, ValueError) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    # 6. Build and commit initial manifest prior to any stock copy
+    init_manifest = {
+        "manifest_version": qmt_manifest.MANIFEST_VERSION,
+        "seed": seed,
+        "source_snapshot": {
+            "export_log_sha256": log_res.sha256,
+            "universe": universe,
+        },
+        "source_mount": mount_copy,
+        "pool_order": {mk: [] for mk in qmt_manifest.MARKETS},
+        "cursor": {mk: 0 for mk in qmt_manifest.MARKETS},
+        "files": [],
+        "staged_export_log": {
+            "relative_path": "export_log.csv",
+            "bytes": log_res.n_bytes,
+            "sha256": log_res.sha256,
+        },
+        "source_verification": "partial",
+        "source_verification_evidence": {"level": "partial", "passes": []},
+        "committed_bytes": log_res.n_bytes,
+        "prefilter_stats": prefilter_stats.as_manifest_field(),
+        "quota": resolved_quota,
+        "failures": [],
+        "batches": [],
+        "inflight_rollbacks": {},
+    }
+
+    committed = _commit_stock_checked(
+        stg_fd,
+        init_manifest,
+        ledger=ledger,
+        last_committed_manifest=None,
+        norm_stg_abs=norm_stg_abs,
+        lock_fd=lock_fd,
+        norm_src_abs=norm_src_abs,
+        src_fd=src_fd,
+    )
+    if isinstance(committed, RunReport):
+        return committed
+    return committed, ledger, budget
+
+
+def _manifest_required_min_bytes(manifest: dict) -> int:
+    files = manifest.get("files")
+    sel = manifest.get("staged_export_log")
+    if not isinstance(files, list) or not isinstance(sel, dict):
+        raise ManifestInvalidError(
+            "manifest 缺少合法的 files 列表或 staged_export_log 对象，无法校验 committed_bytes。"
+        )
+    total = 0
+    for i, f in enumerate(files):
+        if not isinstance(f, dict) or not _is_nonbool_int(f.get("bytes")) or f["bytes"] < 0:
+            raise ManifestInvalidError(f"files[{i}].bytes 非法，无法校验 committed_bytes。")
+        total += f["bytes"]
+    sel_bytes = sel.get("bytes")
+    if not _is_nonbool_int(sel_bytes) or sel_bytes < 0:
+        raise ManifestInvalidError(
+            f"staged_export_log.bytes={sel_bytes!r} 非法，无法校验 committed_bytes。"
+        )
+    total += sel_bytes
+    return total
+
+
+def _validate_inflight_recovery_state(manifest: dict) -> None:
+    """Validate ``manifest['inflight_recovery_state']`` schema, baseline & reachability."""
+    state = manifest.get("inflight_recovery_state")
+    if state is None:
+        return
+
+    if not isinstance(state, dict) or set(state.keys()) != _INFLIGHT_RECOVERY_STATE_KEYS:
+        raise ManifestInvalidError(
+            "inflight_recovery_state 必须是包含精确 7 个键的对象，"
+            f"实际键为 {sorted(state) if isinstance(state, dict) else type(state).__name__}。"
+        )
+
+    md = state["marker_digest"]
+    if not isinstance(md, str) or _SHA256_RE.match(md) is None:
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.marker_digest 必须是 64 位小写 hex，收到 {md!r}。"
+        )
+
+    phase = state["phase"]
+    if not isinstance(phase, str) or phase not in ("refunded", "completed"):
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.phase 必须是 'refunded' 或 'completed'，收到 {phase!r}。"
+        )
+
+    tier = state["tier"]
+    if not _is_nonbool_int(tier) or tier not in (1, 3):
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.tier 必须是 1 或 3，收到 {tier!r}。"
+        )
+
+    market = state["market"]
+    if not isinstance(market, str) or market not in qmt_manifest.MARKETS:
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.market 非法：{market!r}。"
+        )
+
+    need_bytes = _manifest_required_min_bytes(manifest)
+    if "committed_bytes" not in manifest:
+        raise ManifestInvalidError(
+            "非空 inflight_recovery_state 要求 manifest 必须包含 committed_bytes 基线。"
+        )
+    cb = manifest["committed_bytes"]
+    if not _is_nonbool_int(cb) or cb < need_bytes:
+        raise ManifestInvalidError(
+            f"非空 inflight_recovery_state 下 committed_bytes={cb!r} 非法（须 >= {need_bytes}）。"
+        )
+
+    universe = manifest.get("source_snapshot", {}).get("universe")
+    if not isinstance(universe, dict) or not isinstance(universe.get(market), list):
+        raise ManifestInvalidError(
+            f"source_snapshot.universe[{market!r}] 缺失或不是列表。"
+        )
+    layer = universe[market]
+
+    idx = state["universe_idx"]
+    if not _is_nonbool_int(idx) or not (0 <= idx < len(layer)):
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.universe_idx={idx!r} 越界（长度 {len(layer)}）。"
+        )
+
+    code = state["code"]
+    if not isinstance(code, str) or code != layer[idx]:
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.code={code!r} 与 universe[{market}][{idx}]={layer[idx]!r} 不符。"
+        )
+
+    pre_cur = state["pre_refund_cursor"]
+    if not _is_nonbool_int(pre_cur) or not (0 <= pre_cur <= len(layer)):
+        raise ManifestInvalidError(
+            f"inflight_recovery_state.pre_refund_cursor={pre_cur!r} 越界（0..{len(layer)}）。"
+        )
+
+    for rec in manifest.get("files", []):
+        if isinstance(rec, dict) and rec.get("stock_code") == code:
+            raise ManifestInvalidError(
+                f"inflight_recovery_state 指向的 {code!r} 仍存在于 files 中，状态自相矛盾。"
+            )
+    pool_order = manifest.get("pool_order", {})
+    for mk in qmt_manifest.MARKETS:
+        for item in pool_order.get(mk, []):
+            if isinstance(item, dict) and item.get("code") == code:
+                raise ManifestInvalidError(
+                    f"inflight_recovery_state 指向的 {code!r} 仍存在于 pool_order[{mk}] 中，状态自相矛盾。"
+                )
+
+    rb_key = f"{market}:{idx}"
+    rb_map = manifest.get("inflight_rollbacks")
+    if not isinstance(rb_map, dict):
+        raise ManifestInvalidError(
+            "非空 inflight_recovery_state 要求 inflight_rollbacks 必须是对象。"
+        )
+    rb_count = rb_map.get(rb_key)
+    if not _is_nonbool_int(rb_count) or rb_count < 1:
+        raise ManifestInvalidError(
+            f"inflight_rollbacks[{rb_key!r}]={rb_count!r} 不合法（须为 >= 1 的整数）。"
+        )
+
+    cur_cursor = manifest.get("cursor", {}).get(market)
+    if not _is_nonbool_int(cur_cursor):
+        raise ManifestInvalidError(f"cursor[{market!r}] 非法：{cur_cursor!r}。")
+
+    if phase == "refunded":
+        if tier != 3:
+            raise ManifestInvalidError(
+                f"phase='refunded' 仅允许 tier=3，收到 tier={tier!r}。"
+            )
+        if rb_count < 3:
+            raise ManifestInvalidError(
+                f"phase='refunded' 要求 inflight_rollbacks[{rb_key!r}] >= 3，实际为 {rb_count}。"
+            )
+        want_cursor = min(pre_cur, idx)
+        if cur_cursor != want_cursor:
+            raise ManifestInvalidError(
+                f"phase='refunded' 下 cursor[{market}]={cur_cursor} 与预期 min({pre_cur}, {idx})={want_cursor} 不符。"
+            )
+        return
+
+    # phase == "completed"
+    if rb_count >= 3:
+        failures = manifest.get("failures")
+        if not isinstance(failures, list):
+            raise ManifestInvalidError(
+                "phase='completed' 且 rollbacks >= 3 时 failures 必须是列表。"
+            )
+        has_entry = any(
+            isinstance(f, dict)
+            and f.get("stock_code") == code
+            and f.get("reason") == "fetch_interrupted_rollback"
+            and _is_nonbool_int(f.get("attempts"))
+            and f["attempts"] >= 1
+            for f in failures
+        )
+        if not has_entry:
+            raise ManifestInvalidError(
+                f"phase='completed' 且 rollbacks >= 3 时 failures 缺少 {code!r} "
+                "的 reason='fetch_interrupted_rollback' 记录。"
+            )
+        want_cursor = max(pre_cur, idx + 1)
+        if cur_cursor != want_cursor:
+            raise ManifestInvalidError(
+                f"phase='completed' 且 rollbacks >= 3 下 cursor[{market}]={cur_cursor} "
+                f"与预期 max({pre_cur}, {idx + 1})={want_cursor} 不符。"
+            )
+    else:
+        want_cursor = pre_cur if tier == 1 else min(pre_cur, idx)
+        if cur_cursor != want_cursor:
+            raise ManifestInvalidError(
+                f"phase='completed'（tier={tier}, rb={rb_count}）下 "
+                f"cursor[{market}]={cur_cursor} 与预期 {want_cursor} 不符。"
+            )
+
+
+def _validate_resume_manifest(manifest: dict) -> None:
+    """Pre-validate universe uniqueness, extended fields, and recovery state on resume."""
+    qmt_manifest.validate_manifest(manifest)
+
+    universe = manifest["source_snapshot"]["universe"]
+    seen_codes: set[str] = set()
+    for mk in qmt_manifest.MARKETS:
+        for code in universe[mk]:
+            if code in seen_codes:
+                raise ManifestInvalidError(
+                    f"source_snapshot.universe 存在重复股票代码 {code!r}（同层或跨层重复），拒绝启动。"
+                )
+            seen_codes.add(code)
+
+    if "failures" in manifest:
+        failures = manifest["failures"]
+        if not isinstance(failures, list):
+            raise ManifestInvalidError(
+                f"failures 必须是列表，收到 {type(failures).__name__}。"
+            )
+        validated = qmt_pool._validated_failures(universe, failures)
+        seen_failure_codes: set[str] = set()
+        for slot, _attempts in validated:
+            if slot.code in seen_failure_codes:
+                raise ManifestInvalidError(
+                    f"failures 中存在重复股票代码 {slot.code!r}，拒绝启动。"
+                )
+            seen_failure_codes.add(slot.code)
+
+    if "inflight_rollbacks" in manifest:
+        rb = manifest["inflight_rollbacks"]
+        if not isinstance(rb, dict):
+            raise ManifestInvalidError(
+                f"inflight_rollbacks 必须是对象，收到 {type(rb).__name__}。"
+            )
+        for k, v in rb.items():
+            if not isinstance(k, str):
+                raise ManifestInvalidError(
+                    f"inflight_rollbacks 键必须是字符串，收到 {k!r}。"
+                )
+            if not _is_nonbool_int(v) or v < 0:
+                raise ManifestInvalidError(
+                    f"inflight_rollbacks[{k!r}] 必须是非负整数，收到 {v!r}。"
+                )
+
+    if "batches" in manifest and not isinstance(manifest["batches"], list):
+        raise ManifestInvalidError(
+            f"batches 必须是列表，收到 {type(manifest['batches']).__name__}。"
+        )
+
+    need_bytes = _manifest_required_min_bytes(manifest)
+    if "committed_bytes" in manifest:
+        cb = manifest["committed_bytes"]
+        if not _is_nonbool_int(cb) or cb < need_bytes:
+            raise ManifestInvalidError(
+                f"committed_bytes={cb!r} 必须为非负整数且不小于 {need_bytes}。"
+            )
+
+    _validate_inflight_recovery_state(manifest)
+
+
+def _verify_source_export_log(
+    src_fd: int,
+    manifest: dict,
+    *,
+    stg_fd: int | None = None,
+    ledger: RunLedger | None = None,
+    last_committed_manifest: dict | None = None,
+    norm_stg_abs: str | None = None,
+    lock_fd: int | None = None,
+    norm_src_abs: str | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+) -> RunReport | None:
+    """Verify source ``export_log.csv`` matches ``source_snapshot.export_log_sha256`` (R2-F2)."""
+    report_manifest = (
+        last_committed_manifest if last_committed_manifest is not None else manifest
+    )
+    expected_sha = manifest["source_snapshot"]["export_log_sha256"]
+    try:
+        _stream_verify_regular(
+            src_fd,
+            "export_log.csv",
+            escape_kind="source_path_escape",
+            expected_bytes=None,
+            expected_sha256=expected_sha,
+            check_st_size=False,
+            return_bytes=False,
+        )
+        return None
+    except PathEscapeError as exc:
+        return _report_for_escape(
+            exc,
+            escape_kind="source_path_escape",
+            fallback_rel="export_log.csv",
+            stg_fd=stg_fd,
+            ledger=ledger,
+            last_committed_manifest=last_committed_manifest,
+            manifest=manifest,
+            norm_stg_abs=norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=recheck_verdict,
+        )
+    except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+
+def _verify_staged_export_log_no_recheck(
+    stg_fd: int,
+    manifest: dict,
+    *,
+    ledger: RunLedger | None = None,
+    last_committed_manifest: dict | None = None,
+    norm_stg_abs: str | None = None,
+    lock_fd: int | None = None,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+) -> RunReport | None:
+    """Verify staged ``export_log.csv`` when ``not ledger.owes_staging_recheck`` (true no-op)."""
+    report_manifest = (
+        last_committed_manifest if last_committed_manifest is not None else manifest
+    )
+    sel = manifest["staged_export_log"]
+    if sel.get("relative_path") != "export_log.csv":
+        err = ManifestInvalidError(
+            f"staged_export_log.relative_path 必须为 'export_log.csv'，实际为 {sel.get('relative_path')!r}。"
+        )
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    try:
+        _stream_verify_regular(
+            stg_fd,
+            "export_log.csv",
+            escape_kind="staging_path_escape",
+            expected_bytes=sel["bytes"],
+            expected_sha256=sel["sha256"],
+            check_st_size=True,
+            return_bytes=False,
+        )
+        return None
+    except PathEscapeError as exc:
+        return _report_for_escape(
+            exc,
+            escape_kind="staging_path_escape",
+            fallback_rel="export_log.csv",
+            stg_fd=stg_fd,
+            ledger=ledger,
+            last_committed_manifest=last_committed_manifest,
+            manifest=manifest,
+            norm_stg_abs=norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=recheck_verdict,
+        )
+    except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+
+def _run_staging_recheck(
+    stg_fd: int,
+    manifest: dict,
+    *,
+    ledger: RunLedger,
+    last_committed_manifest: dict | None = None,
+    norm_stg_abs: str | None = None,
+    lock_fd: int | None = None,
+    norm_src_abs: str | None = None,
+    src_fd: int | None = None,
+) -> tuple[bool, RunReport | None]:
+    """Run P2-F3 full staging recheck: canonical ``export_log.csv`` first, then ``files``."""
+    report_manifest = (
+        last_committed_manifest if last_committed_manifest is not None else manifest
+    )
+    sel = manifest["staged_export_log"]
+
+    def _fail_recheck(exc: BaseException) -> tuple[bool, RunReport]:
+        qmt_manifest.attest_staging_recheck(ledger, passed=False)
+        if norm_stg_abs is not None and lock_fd is not None:
+            rep = _finalize_run(
+                stg_fd,
+                report_manifest,
+                outcome=qmt_manifest.clean_finish(
+                    revisited_fatal_path=False, staging_recheck="failed"
+                ),
+                ledger=ledger,
+                norm_stg_abs=norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict="failed",
+                primary_exc=exc,
+            )
+            return False, rep
+        return False, _build_run_report(
+            status="staging_recheck_failed",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    if sel.get("relative_path") != "export_log.csv":
+        return _fail_recheck(
+            _FileVerifyMismatch(
+                f"staged_export_log.relative_path={sel.get('relative_path')!r} 非规范路径 'export_log.csv'。"
+            )
+        )
+
+    checks: list[tuple[str, int, str]] = [
+        ("export_log.csv", sel["bytes"], sel["sha256"]),
+        *(
+            (rec["relative_path"], rec["bytes"], rec["sha256"])
+            for rec in manifest["files"]
+        ),
+    ]
+
+    for relpath, exp_bytes, exp_sha in checks:
+        try:
+            _stream_verify_regular(
+                stg_fd,
+                relpath,
+                escape_kind="staging_path_escape",
+                expected_bytes=exp_bytes,
+                expected_sha256=exp_sha,
+                check_st_size=True,
+                return_bytes=False,
+            )
+        except PathEscapeError as exc:
+            return False, _report_for_escape(
+                exc,
+                escape_kind="staging_path_escape",
+                fallback_rel=relpath,
+                stg_fd=stg_fd,
+                ledger=ledger,
+                last_committed_manifest=report_manifest,
+                manifest=manifest,
+                norm_stg_abs=norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src_abs,
+                src_fd=src_fd,
+                recheck_verdict=None,
+            )
+        except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+            return _fail_recheck(exc)
+        except OSError as exc:
+            return False, _build_run_report(
+                status="os_error",
+                manifest=report_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+
+    qmt_manifest.attest_staging_recheck(ledger, passed=True)
+    return True, None
+
+
+def _run_startup(
+    src_fd: int,
+    stg_fd: int,
+    *,
+    lock_fd: int,
+    stg_abs_path: str,
+    seed: str,
+    source_mount: Mapping[str, object],
+    quota: Mapping[str, int] | None = None,
+    max_bytes: int | None = DEFAULT_MAX_BYTES,
+    skip_existing_verify: bool = False,
+    src_abs_path: str | None = None,
+) -> _StartupState | RunReport:
+    """Execute D-S4b-1 steps 1–3 from arg/boundary validation through P2-F3 recheck."""
+    args = _validate_run_args(
+        src_fd,
+        stg_fd,
+        lock_fd=lock_fd,
+        stg_abs_path=stg_abs_path,
+        seed=seed,
+        source_mount=source_mount,
+        quota=quota,
+        max_bytes=max_bytes,
+        skip_existing_verify=skip_existing_verify,
+        src_abs_path=src_abs_path,
+    )
+
+    _owner, boundary_report = _check_startup_boundary(
+        args.norm_stg_abs,
+        stg_fd,
+        lock_fd,
+        args.seed,
+        norm_src_abs=args.norm_src_abs,
+        src_fd=src_fd,
+    )
+    if boundary_report is not None:
+        return boundary_report
+
+    # First state/ledger call: qmt_manifest.begin_run
+    try:
+        ledger = qmt_manifest.begin_run(
+            stg_fd, skip_existing_verify=args.skip_existing_verify
+        )
+    except PathEscapeError as exc:
+        _tag_manifest_escape(exc, rel=MANIFEST_NAME)
+        return _build_run_report(
+            status="staging_path_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except (
+        ManifestInvalidError,
+        ManifestVersionError,
+        qmt_manifest.SkipVerifyWithEscapeError,
+        OSError,
+    ) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    if not ledger.existed:
+        boot = _bootstrap_staging(
+            src_fd,
+            stg_fd,
+            ledger=ledger,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            seed=args.seed,
+            source_mount=args.source_mount,
+            quota=args.quota,
+            max_bytes=args.max_bytes,
+            norm_src_abs=args.norm_src_abs,
+        )
+        if isinstance(boot, RunReport):
+            return boot
+        manifest, ledger, budget = boot
+        return _StartupState(
+            args=args,
+            manifest=manifest,
+            last_committed_manifest=copy.deepcopy(manifest),
+            ledger=ledger,
+            budget=budget,
+            recheck_verdict=None,
+        )
+
+    # Resume path (ledger.existed)
+    try:
+        seen = _read_manifest_with_digest(stg_fd)
+    except PathEscapeError as exc:
+        _tag_manifest_escape(exc, rel=MANIFEST_NAME)
+        return _build_run_report(
+            status="staging_path_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except (ManifestInvalidError, ManifestVersionError) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    if seen is None:
+        err = ManifestInvalidError(
+            f"begin_run() 读到 {MANIFEST_NAME}，但随后重读却消失——拒绝启动。"
+        )
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    manifest, snap_digest = seen
+    if snap_digest != ledger.digest:
+        err = ManifestInvalidError(
+            f"{MANIFEST_NAME} 在 begin_run() 之后摘要发生变化"
+            f"（期望 {ledger.digest}，实际 {snap_digest}）——拒绝启动。"
+        )
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    last_committed_manifest = copy.deepcopy(manifest)
+
+    if manifest.get("seed") != args.seed:
+        err = ManifestInvalidError(
+            f"{MANIFEST_NAME} 的 seed 为 {manifest.get('seed')!r}，"
+            f"与本次 seed {args.seed!r} 不符——拒绝启动。"
+        )
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=last_committed_manifest,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    try:
+        _validate_resume_manifest(manifest)
+    except (ManifestInvalidError, ManifestVersionError) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            manifest=last_committed_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    init_committed = (
+        manifest["committed_bytes"]
+        if "committed_bytes" in manifest
+        else _manifest_committed_bytes(manifest)
+    )
+    budget = qmt_fetch.ByteBudget(limit=args.max_bytes, used=init_committed)
+
+    src_report = _verify_source_export_log(
+        src_fd,
+        manifest,
+        stg_fd=stg_fd,
+        ledger=ledger,
+        last_committed_manifest=last_committed_manifest,
+        norm_stg_abs=args.norm_stg_abs,
+        lock_fd=lock_fd,
+        norm_src_abs=args.norm_src_abs,
+        recheck_verdict=None,
+    )
+    if src_report is not None:
+        return src_report
+
+    recheck_verdict: Literal["passed", "failed"] | None = None
+    if ledger.owes_staging_recheck:
+        passed, recheck_report = _run_staging_recheck(
+            stg_fd,
+            manifest,
+            ledger=ledger,
+            last_committed_manifest=last_committed_manifest,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+        )
+        if not passed:
+            assert recheck_report is not None
+            return recheck_report
+        recheck_verdict = "passed"
+    else:
+        stg_report = _verify_staged_export_log_no_recheck(
+            stg_fd,
+            manifest,
+            ledger=ledger,
+            last_committed_manifest=last_committed_manifest,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+            recheck_verdict=None,
+        )
+        if stg_report is not None:
+            return stg_report
+
+    return _StartupState(
+        args=args,
+        manifest=manifest,
+        last_committed_manifest=last_committed_manifest,
+        ledger=ledger,
+        budget=budget,
+        recheck_verdict=recheck_verdict,
     )
