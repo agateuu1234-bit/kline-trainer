@@ -11,6 +11,16 @@
 import Foundation
 import CoreGraphics
 
+public struct ResolvedMarker: Equatable, Sendable {
+    public let candleIndex: Int
+    public let direction: TradeDirection
+
+    public init(candleIndex: Int, direction: TradeDirection) {
+        self.candleIndex = candleIndex
+        self.direction = direction
+    }
+}
+
 public struct KLineRenderState: Equatable, Sendable {
     public let panel: PanelViewState
     public let frames: ChartPanelFrames
@@ -29,6 +39,7 @@ public struct KLineRenderState: Equatable, Sendable {
     /// D147（P1c-4）：本面板此刻可见且正在绘制中的 pending 锚与按当前工具投影后的暂态预览样式。
     public let pendingAnchors: [DrawingAnchor]
     public let pendingStyle: DrawingDefaultStyle
+    public let resolvedMarkers: [ResolvedMarker]?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -42,7 +53,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 previousCloseBeforeVisible: Double? = nil,
                 selectedDrawingID: DrawingID? = nil,
                 pendingAnchors: [DrawingAnchor] = [],
-                pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle()) {
+                pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle(),
+                resolvedMarkers: [ResolvedMarker]? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -56,6 +68,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.selectedDrawingID = selectedDrawingID
         self.pendingAnchors = pendingAnchors
         self.pendingStyle = pendingStyle
+        self.resolvedMarkers = resolvedMarkers
     }
 
     public static let empty: KLineRenderState = .init(
