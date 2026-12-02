@@ -488,20 +488,20 @@ struct DrawDrawingsDispatchTests {
         #expect(paramsPolyline.toolType == .polyline)
 
         // verify KLineView.drawSelectionNodes forwards selectedNodeIndex without crash on polyline
-        let m = Self.mapper()
+        let m = makeMapperFixture()
         let poly = DrawingObject(
             id: "poly-ring", toolType: .polyline,
             anchors: [
-                DrawingAnchor(period: .daily, candleIndex: 20, price: 50),
-                DrawingAnchor(period: .daily, candleIndex: 40, price: 60),
-                DrawingAnchor(period: .daily, candleIndex: 60, price: 52),
+                DrawingAnchor(period: .m60, candleIndex: 5, price: 140),
+                DrawingAnchor(period: .m60, candleIndex: 15, price: 160),
+                DrawingAnchor(period: .m60, candleIndex: 25, price: 145),
             ],
-            isExtended: false, panelPosition: 0, revealTick: 0, period: .daily
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60
         )
-        let kv = KLineView(frame: CGRect(x: 0, y: 0, width: 800, height: 360))
-        var bytes = [UInt8](repeating: 0, count: 800 * 360 * 4)
+        let kv = KLineView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        var bytes = [UInt8](repeating: 0, count: 320 * 200 * 4)
         let ctx = CGContext(
-            data: &bytes, width: 800, height: 360, bitsPerComponent: 8, bytesPerRow: 800 * 4,
+            data: &bytes, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 320 * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!

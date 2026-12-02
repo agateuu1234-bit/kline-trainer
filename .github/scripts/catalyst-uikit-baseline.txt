@@ -14,6 +14,7 @@ drawPendingDrawing 单锚预览圆点随 thickness 参数缩放
 P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内
 P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内
 P1c-5 类型行与样式面板：DrawingTypeOverlay 含通道线/箱体且 DrawingStyleParams(.rect) 正常实例化
+P1c-6 类型行与样式面板：DrawingTypeOverlay(.polyline) 与 DrawingStyleParams(.polyline) 正常实例化，且靶环派发到绘制层
 前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
@@ -46,6 +47,7 @@ codex R2-M2 fix：瞬态零尺寸 bounds → 该面板 mapper 失效，几何门
 P1c-4 N1 / N2 / N6: .trend 第 1 下不提交且 renderState 带出 pendingAnchors，第 2 下提交并选中，跨面板落第 2 锚丢第 1 锚
 P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending
 P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中
+P1c-6: .polyline 第 1/2/3 下不自动提交且激活 4 键画制草稿态，finishPolylineDraft 后提交选中并退出草稿
 布局到有效尺寸后 renderState 重算非空（静态 engine 不依赖 observation 再触发）
 layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复 make）
 布局重算同步 engine bounds → 静态界面后续 pinch 生效（codex R1-F1：不被 stale .zero bounds no-op）
@@ -53,8 +55,8 @@ layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复
 零尺寸 rebuild（updateUIView 路径）不 clamp offset（codex R3-F1：observation 路径同护）
 D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一次
 对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）
-宽度 390pt：三个底栏等高（≤0.5pt 容差）
-宽度 430pt：三个底栏等高（≤0.5pt 容差）
+宽度 390pt：四个底栏等高（≤0.5pt 容差）
+宽度 430pt：四个底栏等高（≤0.5pt 容差）
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
@@ -72,9 +74,10 @@ D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一
 ⇅ 切位置后旧盾精确清零：下半区 → 上半区，下面板盾必须 == nil，且旧盾位置能重新落线
 codex R2-medium 回归：⇅ 切位置若测出**相同**样式面板几何，两面板必须仍能从 .pending 收敛，面板外的点仍可落线
 codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelPosition) 与 .task(id: stylePanelVisible) 双收敛触发器
+P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
-D145 / P1c-5 / §4 #8: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 .horizontal/.trend/.channel/.rect，无未实现工具）
+D145 / P1c-6 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 5 个已实现工具，无未实现工具）
 T12④ 触摸被取消之后候选**仍在**（⛔「取消」不等于「手指抬起」）
 T12⑤ 陈旧候选不泄漏：节点上按下后抬手不拖，再到远处按下 ⇒ 候选被**覆盖**
 G7 行为面：两点触摸 ⇒ 不产生候选（⛔ 只做源码守卫不够，判据写成 >= 1 源码上照样出现）

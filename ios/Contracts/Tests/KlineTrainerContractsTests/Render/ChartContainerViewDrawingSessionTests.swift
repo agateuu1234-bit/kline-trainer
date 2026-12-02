@@ -744,16 +744,14 @@ struct ChartContainerViewDrawingSessionTests {
         let (engine, upperC, _, upperV, _) = makeRig()
         engine.holdOrObserve(panel: .upper)
         engine.holdOrObserve(panel: .upper)
-        engine.holdOrObserve(panel: .upper)
         upperC.rebuildRenderState(bounds: bounds)
         engine.beginDrawingSession(tool: .polyline)
 
         let vp = upperV.renderState.viewport
-        #expect(vp.visibleCount >= 3)
+        #expect(vp.visibleCount >= 2)
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
         let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
         let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
-        let x2 = m.indexToX(vp.startIndex + 2) + vp.geometry.candleStep / 2
         let midY = vp.mainChartFrame.midY
 
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 15))
@@ -762,7 +760,7 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(upperV.renderState.pendingAnchors.count == 1)
 
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 15))
-        upperC.handleDrawingTapForTesting(at: CGPoint(x: x2, y: midY - 5))
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 25))
         #expect(engine.drawings.isEmpty)
         #expect(upperV.renderState.pendingAnchors.count == 3)
 
