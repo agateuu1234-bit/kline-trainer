@@ -891,7 +891,11 @@ public final class TrainingSessionCoordinator {
     /// review-redesign Task 11：当前 replay 续局单槽归属的 recordId（供首页"再次训练中"角标）。
     /// 镜像 `hasResumableReplay`：轻量 `loadReplaySlotInfo`（不解码 payload），try? 兜底 nil。
     public func replaySlotRecordId() -> Int64? {
-        ((try? pendingReplayRepo.loadReplaySlotInfo()) ?? nil)?.recordId
+        try? replaySlotRecordIdThrowing()
+    }
+
+    func replaySlotRecordIdThrowing() throws -> Int64? {
+        try pendingReplayRepo.loadReplaySlotInfo()?.recordId
     }
 
     /// 新需求10：续局 replay。元数据先判归属→本记录全量解码→校验记录/文件名→open reader→按存档 tick/状态重建。
@@ -1132,7 +1136,11 @@ public final class TrainingSessionCoordinator {
 
     /// 批量加载全部复盘存档标记（供首页角标）。try? 兜底 [:]。
     public func loadReviewMarkers() -> [Int64: ReviewMarker] {
-        (try? reviewArchiveRepo.loadMarkers()) ?? [:]
+        (try? loadReviewMarkersThrowing()) ?? [:]
+    }
+
+    func loadReviewMarkersThrowing() throws -> [Int64: ReviewMarker] {
+        try reviewArchiveRepo.loadMarkers()
     }
 
     /// codex whole-branch R5（high）+ codex WB R8 finding 1 + codex WB R9 finding 2：复盘净改动统一判定——
@@ -1489,7 +1497,8 @@ public final class TrainingSessionCoordinator {
 
     /// 原子清掉 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。
     /// 若双方共处同一实现且遵守 `PendingSlotAtomicEvicting`（生产 `DefaultAppDB`），走单事务 SQLite DELETE；
-    /// 若为分离仓储（如内存测试 fake），先只读读取两者再清除，并在第二个 clear 失败时回滚第一个，避免半套淘汰。
+    /// 若为分离仓储（无跨表事务），先只读读取两者：若双槽同时命中则先 fail-closed 拒清（零副作用），
+    /// 仅单槽命中时安全清除对应槽位。
     private func clearMatchingSlots(forFilename filename: String) throws {
         if let atomic = pendingRepo as? any PendingSlotAtomicEvicting,
            (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
@@ -1500,18 +1509,13 @@ public final class TrainingSessionCoordinator {
         let replayInfo = try pendingReplayRepo.loadReplaySlotInfo()
         let matchesPending = pendingSnapshot?.trainingSetFilename == filename
         let matchesReplay = replayInfo?.trainingSetFilename == filename
+        if matchesPending && matchesReplay {
+            throw AppError.internalError(module: "E6", detail: "non-atomic dual pending slot eviction")
+        }
         if matchesPending {
             try pendingRepo.clearPending()
-        }
-        if matchesReplay {
-            do {
-                try pendingReplayRepo.clearReplay()
-            } catch {
-                if let saved = pendingSnapshot, matchesPending {
-                    try? pendingRepo.savePending(saved)
-                }
-                throw error
-            }
+        } else if matchesReplay {
+            try pendingReplayRepo.clearReplay()
         }
     }
 

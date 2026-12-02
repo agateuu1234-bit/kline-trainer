@@ -63,6 +63,7 @@ _ALL_PERIOD_RE = re.compile(
 _INCLUSIVE_M3_RE = re.compile(r"including\s+\.?(?:3m|m3)|含\s*\.?(?:3m|m3)", re.IGNORECASE)
 _COMMENT_OR_DOC_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\||\*|/\*)")
 _BULLET_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*)\s*[-*]\s")
+_EMPTY_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s*$")
 
 _SELF = Path(__file__).resolve()
 
@@ -86,21 +87,29 @@ def _find_old_wording_offenders_in_lines(rel: str, lines: list[str]) -> list[str
     for idx, line in enumerate(lines):
         if not _STRICT_RE.search(line):
             continue
-        # 若整条声明在单行出现、或相邻也是同一列表项的延续行（非跨项新 `-` 列表）则合并上下文窗口检查
+        # 若整条声明在单行出现、或位于连续非空注释块/同一列表项延续段内，合并完整条目的上下文窗口检查
         win_indices = [idx]
         if _COMMENT_OR_DOC_PREFIX_RE.match(line):
-            if (
-                not _BULLET_COMMENT_RE.match(line)
-                and idx > 0
-                and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx - 1])
+            if not _BULLET_COMMENT_RE.match(line):
+                i = idx - 1
+                while (
+                    i >= 0
+                    and _COMMENT_OR_DOC_PREFIX_RE.match(lines[i])
+                    and not _EMPTY_COMMENT_RE.match(lines[i])
+                ):
+                    win_indices.insert(0, i)
+                    if _BULLET_COMMENT_RE.match(lines[i]):
+                        break
+                    i -= 1
+            j = idx + 1
+            while (
+                j < len(lines)
+                and _COMMENT_OR_DOC_PREFIX_RE.match(lines[j])
+                and not _EMPTY_COMMENT_RE.match(lines[j])
+                and not _BULLET_COMMENT_RE.match(lines[j])
             ):
-                win_indices.insert(0, idx - 1)
-            if (
-                idx + 1 < len(lines)
-                and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx + 1])
-                and not _BULLET_COMMENT_RE.match(lines[idx + 1])
-            ):
-                win_indices.append(idx + 1)
+                win_indices.append(j)
+                j += 1
         window = "\n".join(lines[i] for i in win_indices)
         if not _GLOBAL_TOKEN_RE.search(window):
             continue
@@ -153,6 +162,8 @@ def test_old_wording_guard_self_test():
         ("multiline.swift", ["// Verify per-period strictly increasing", "// endGlobalIndex values on load."]),
         ("wrapped_bullet_head.swift", ["/// - All periods (e.g. .m3) have strictly increasing", "///   endGlobalIndex values."]),
         ("wrapped_bullet_tail.swift", ["/// - All periods (e.g. .m3) require", "///   endGlobalIndex to be strictly increasing."]),
+        ("wrapped3_bullet_head.swift", ["/// - All periods require strictly increasing", "///   values for the coverage index", "///   (`endGlobalIndex`)."]),
+        ("wrapped3_bullet_tail.swift", ["/// - All periods require (`endGlobalIndex`)", "///   values for the coverage index", "///   to be strictly increasing."]),
         ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
     ]
     for rel, lines in bad_samples:

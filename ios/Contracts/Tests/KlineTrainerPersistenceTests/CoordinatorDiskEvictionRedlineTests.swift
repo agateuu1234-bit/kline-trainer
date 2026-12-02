@@ -783,6 +783,39 @@ struct CoordinatorDiskEvictionRedlineTests {
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
                             schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 10, downloadedAt: 10),
         ])
+        final class ThrowingMarkersArchiveProxy: ReviewArchiveRepository, @unchecked Sendable {
+            let base: InMemoryReviewArchiveRepository
+            var failNextLoadMarkers: AppError?
+            init(base: InMemoryReviewArchiveRepository) { self.base = base }
+            func loadArchive(recordId: Int64) throws -> ReviewArchive? { try base.loadArchive(recordId: recordId) }
+            func loadWorking(recordId: Int64) throws -> ReviewWorking? { try base.loadWorking(recordId: recordId) }
+            func loadSaved(recordId: Int64) throws -> [DrawingObject]? { try base.loadSaved(recordId: recordId) }
+            func loadSavedLossy(recordId: Int64) throws -> (lossy: LossyDrawingArray, hiddenIds: [DrawingID], unknownTopLevel: [ReviewArchiveWrapper.UnknownTopLevelEntry])? {
+                try base.loadSavedLossy(recordId: recordId)
+            }
+            func saveWorking(recordId: Int64, stepTick: Int, lossy: LossyDrawingArray, hiddenOriginalIds: [DrawingID], unknownTopLevel: [ReviewArchiveWrapper.UnknownTopLevelEntry]) throws {
+                try base.saveWorking(recordId: recordId, stepTick: stepTick, lossy: lossy, hiddenOriginalIds: hiddenOriginalIds, unknownTopLevel: unknownTopLevel)
+            }
+            func commitSaved(recordId: Int64, lossy: LossyDrawingArray, hiddenOriginalIds: [DrawingID], unknownTopLevel: [ReviewArchiveWrapper.UnknownTopLevelEntry]) throws {
+                try base.commitSaved(recordId: recordId, lossy: lossy, hiddenOriginalIds: hiddenOriginalIds, unknownTopLevel: unknownTopLevel)
+            }
+            func clearWorking(recordId: Int64) throws { try base.clearWorking(recordId: recordId) }
+            func clearSaved(recordId: Int64) throws { try base.clearSaved(recordId: recordId) }
+            func loadMarkers() throws -> [Int64: ReviewMarker] {
+                if let e = failNextLoadMarkers { failNextLoadMarkers = nil; throw e }
+                return try base.loadMarkers()
+            }
+            func reviewMarker(recordId: Int64) throws -> ReviewMarker { try base.reviewMarker(recordId: recordId) }
+        }
+
+        let memReviewArchive = InMemoryReviewArchiveRepository()
+        try memReviewArchive.commitSaved(
+            recordId: sharedRecId,
+            lossy: LossyDrawingArray(elements: []),
+            hiddenOriginalIds: [],
+            unknownTopLevel: []
+        )
+        let archiveProxy = ThrowingMarkersArchiveProxy(base: memReviewArchive)
         let memSettingsDAO = InMemorySettingsDAO()
         let memSettings = SettingsStore(settingsDAO: memSettingsDAO, resetPort: nil)
         let stubFactory = DualStubFactory(corruptFilename: "shared_corrupt.sqlite")
@@ -791,7 +824,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             recordRepo: memRecords,
             pendingRepo: memPending,
             pendingReplayRepo: memReplay,
-            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            reviewArchiveRepo: archiveProxy,
             finalization: InMemorySessionFinalizationPort(records: memRecords, pending: memPending),
             settingsDAO: memSettingsDAO,
             cache: memCache,
@@ -817,11 +850,12 @@ struct CoordinatorDiskEvictionRedlineTests {
         )
 
         await memRouter.loadHome()
-        #expect(memRouter.homeContent.isResuming == true)
-        #expect(memRouter.homeContent.rows.count == 1)
+        let snapshotBefore = memRouter.homeContent
+        #expect(snapshotBefore.isResuming == true)
+        #expect(snapshotBefore.rows.count == 1)
+        #expect(snapshotBefore.rows.first?.reviewMarker == .saved)
 
-        // Sub-case B: second clear (clearReplay) fails after clearPending succeeded -> pending rolled back, file kept!
-        memReplay.failNextClearReplay = .persistence(.ioError("second clear fails"))
+        // Sub-case B: split non-atomic repos matching BOTH slots fail BEFORE clearing either slot (zero partial mutations).
         await #expect(throws: AppError.persistence(.dbCorrupted)) {
             _ = try await memCoord.review(recordId: sharedRecId)
         }
@@ -829,14 +863,29 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(try memPending.loadPending() == savedPending)
         #expect(try memReplay.loadReplay() != nil)
 
-        // Sub-case C: error-path refresh failure preserves existing Home snapshot & route error!
+        // Sub-case C: error-path refresh failure (both pendingRepo and badge read errors) preserves full Home snapshot & exact route error!
+        var expectedRouteMessage = ""
+        do {
+            _ = try memRecords.loadRecordBundle(id: 9999)
+        } catch {
+            expectedRouteMessage = (error as? AppError)?.userMessage ?? "操作失败"
+        }
+        #expect(!expectedRouteMessage.isEmpty)
+        #expect(expectedRouteMessage != AppError.persistence(.ioError("refresh read failed")).userMessage)
+
         memPending.failNextLoadPending = .persistence(.ioError("refresh read failed"))
         await memRouter.review(id: 9999)
         #expect(memPending.failNextLoadPending == nil)
-        #expect(memRouter.homeContent.isResuming == true)
-        #expect(memRouter.homeContent.hasCachedSets == true)
-        #expect(memRouter.homeContent.rows.count == 1)
-        #expect(memRouter.errorMessage != nil)
+        #expect(memRouter.homeContent == snapshotBefore)
+        #expect(memRouter.errorMessage == expectedRouteMessage)
+
+        memRouter.clearError()
+        archiveProxy.failNextLoadMarkers = .persistence(.ioError("badge read failed"))
+        await memRouter.review(id: 9999)
+        #expect(archiveProxy.failNextLoadMarkers == nil)
+        #expect(memRouter.homeContent == snapshotBefore)
+        #expect(memRouter.homeContent.rows.first?.reviewMarker == .saved)
+        #expect(memRouter.errorMessage == expectedRouteMessage)
     }
 }
 #endif

@@ -57,13 +57,20 @@ public final class AppRouter {
                     replaySlotRecordId: nil, reviewMarkers: [:])
     }
 
-    private func buildHomeSnapshot() throws -> ([TrainingRecord], HomeContent) {
+    private func buildHomeSnapshot(throwingOnAuxiliaryReadError: Bool = false) throws -> ([TrainingRecord], HomeContent) {
         let recs = try recordRepo.listRecords(limit: nil)
         let stats = try recordRepo.statistics()
         let hasPending = (try pendingRepo.loadPending()) != nil
         let hasCached = !cache.listAvailable().isEmpty
-        let reviewMarkers = coordinator.loadReviewMarkers()
-        let replaySlotId = coordinator.replaySlotRecordId()
+        let reviewMarkers: [Int64: ReviewMarker]
+        let replaySlotId: Int64?
+        if throwingOnAuxiliaryReadError {
+            reviewMarkers = try coordinator.loadReviewMarkersThrowing()
+            replaySlotId = try coordinator.replaySlotRecordIdThrowing()
+        } else {
+            reviewMarkers = coordinator.loadReviewMarkers()
+            replaySlotId = coordinator.replaySlotRecordId()
+        }
         let content = HomeContent(statistics: stats,
                                   configuredCapital: settings.settings.totalCapital,
                                   records: recs, hasPending: hasPending, hasCachedSets: hasCached,
@@ -72,7 +79,7 @@ public final class AppRouter {
     }
 
     private func refreshHomePreservingSnapshotOnError() {
-        guard let (recs, content) = try? buildHomeSnapshot() else { return }
+        guard let (recs, content) = try? buildHomeSnapshot(throwingOnAuxiliaryReadError: true) else { return }
         self.records = recs
         self.homeContent = content
     }
