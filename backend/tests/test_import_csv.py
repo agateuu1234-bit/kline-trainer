@@ -1000,3 +1000,29 @@ def test_no_import_cycle():
     importlib.import_module("import_csv")
     importlib.import_module("qmt_ingest")
     importlib.import_module("generate_training_sets")
+
+
+def test_parse_qmt_csv_accepts_named_binary_stream_and_rejects_unnamed(tmp_path):
+    import io
+    from qmt_normalize import parse_qmt_csv
+
+    fname = "000001.SZ_平安_日K线_前复权.csv"
+    csv_bytes = (
+        "time,open,high,low,close,volume,amount\n"
+        "20240102,10.0,10.5,9.8,10.2,1000,10200.0\n"
+    ).encode("utf-8")
+    p = tmp_path / fname
+    p.write_bytes(csv_bytes)
+
+    from_path = parse_qmt_csv(p, "daily")
+    stream = io.BytesIO(csv_bytes)
+    stream.name = fname
+    from_stream = parse_qmt_csv(stream, "daily")
+
+    assert from_stream.code == from_path.code == "000001.SZ"
+    assert from_stream.period == from_path.period == "daily"
+    assert from_stream.df.equals(from_path.df)
+
+    unnamed = io.BytesIO(csv_bytes)
+    with pytest.raises(TypeError):
+        parse_qmt_csv(unnamed, "daily")
