@@ -774,5 +774,45 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.selectedDrawingID == created.id)
         #expect(upperV.renderState.pendingAnchors.isEmpty)
     }
+
+    @Test("P1c-6 同墨外环全工具生效：.draw 提交后 renderState 标示最新锚点；.select 点趋势线节点切选中态且禁删单节点")
+    func drawCommitAndSelectNodeHighlightAcrossNonPolylineTools() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+
+        // 1) .draw 水平线提交后，renderState.selectedNodeIndex == 0（同时 session.selectedNodeIndex 仍为 nil）
+        engine.beginDrawingSession(tool: .horizontal)
+        upperC.handleDrawingTapForTesting(at: mainChartPoint(upperV))
+        try #require(engine.drawings.count == 1)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+
+        // 2) .draw 趋势线落 1 锚后提交第 2 锚，renderState.selectedNodeIndex == 1
+        engine.beginDrawingSession(tool: .trend)
+        let vp = upperV.renderState.viewport
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(upperV.renderState.selectedNodeIndex == nil) // 落新 pending 时旧线外环已清
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 20))
+        try #require(engine.drawings.count == 2)
+        #expect(upperV.renderState.selectedNodeIndex == 1)
+
+        // 3) .select 态点趋势线先选中线、再点节点 0 → 置 selectedNodeIndex == 0，但删单节点仍禁止
+        engine.drawingSession.setMode(.select)
+        upperC.rebuildRenderState(bounds: bounds)
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawingSession.selectedDrawingID == engine.drawings[1].id)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
+        #expect(engine.drawingSession.selectedNodeIndex == 0)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        #expect(!DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine))
+    }
 }
 #endif

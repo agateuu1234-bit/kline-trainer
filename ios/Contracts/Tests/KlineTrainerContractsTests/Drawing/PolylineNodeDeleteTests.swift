@@ -316,4 +316,137 @@ struct PolylineNodeDeleteTests {
         #expect(e.drawingSession.selectedDrawingID == nil)
         #expect(e.drawingSession.selectedNodeIndex == nil)
     }
+
+    @Test("全 5 工具 .select 点击节点均置 selectedNodeIndex（供同墨外环渲染），非折线绝不触发删单节点")
+    func allToolsSelectTapHighlightsNodeWithoutEnablingSingleNodeDelete() {
+        let (e, m) = setupSelectSession(drawings: [])
+        let up = e.upperPanel.period
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 360)
+
+        let hline = DrawingObject(
+            id: "h1", toolType: .horizontal,
+            anchors: [DrawingAnchor(period: up, candleIndex: 10, price: 15)],
+            isExtended: true, panelPosition: 0, revealTick: 0, period: up,
+            lineSubType: .straight, lineStyle: .solid, thickness: 2,
+            colorToken: .orange, labelMode: .hidden
+        )
+        let trend = DrawingObject(
+            id: "t1", toolType: .trend,
+            anchors: [
+                DrawingAnchor(period: up, candleIndex: 15, price: 12),
+                DrawingAnchor(period: up, candleIndex: 35, price: 18)
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: up,
+            lineSubType: .segment, lineStyle: .solid, thickness: 2,
+            colorToken: .cyan, labelMode: .hidden
+        )
+        let channel = DrawingObject(
+            id: "c1", toolType: .channel,
+            anchors: [
+                DrawingAnchor(period: up, candleIndex: 20, price: 13),
+                DrawingAnchor(period: up, candleIndex: 40, price: 16),
+                DrawingAnchor(period: up, candleIndex: 25, price: 18)
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: up,
+            lineSubType: .segment, lineStyle: .solid, thickness: 2,
+            colorToken: .purple, labelMode: .hidden
+        )
+        let rect = DrawingObject(
+            id: "r1", toolType: .rect,
+            anchors: [
+                DrawingAnchor(period: up, candleIndex: 45, price: 12),
+                DrawingAnchor(period: up, candleIndex: 60, price: 17)
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: up,
+            lineSubType: .segment, lineStyle: .solid, thickness: 2,
+            colorToken: .green, labelMode: .hidden
+        )
+
+        let samples: [(DrawingObject, Int, CGPoint, CGPoint)] = [
+            (hline, 0,
+             CGPoint(x: m.indexToX(10), y: m.priceToY(15)),
+             CGPoint(x: m.indexToX(50), y: m.priceToY(15))),
+            (trend, 1,
+             CGPoint(x: m.indexToX(35), y: m.priceToY(18)),
+             CGPoint(x: m.indexToX(25), y: m.priceToY(15))),
+            (channel, 2,
+             CGPoint(x: m.indexToX(25), y: m.priceToY(18)),
+             CGPoint(x: m.indexToX(30), y: m.priceToY(14.5))),
+            (rect, 1,
+             CGPoint(x: m.indexToX(60), y: m.priceToY(17)),
+             CGPoint(x: m.indexToX(45), y: m.priceToY(14.5))),
+        ]
+
+        for (drawing, expectedIdx, nodePt, bodyPt) in samples {
+            e.injectDrawingsForTesting([drawing])
+            e.drawingSession.setSelection(id: drawing.id, panel: .upper)
+            #expect(e.drawingSession.selectedNodeIndex == nil)
+
+            // 点击真实节点 → 设置 selectedNodeIndex 且 RenderStateBuilder 透传它
+            DrawingEditRouter.handleSelectTap(point: nodePt, panel: .upper, mapper: m, engine: e)
+            #expect(e.drawingSession.selectedNodeIndex == expectedIdx)
+            let state = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+            #expect(state.selectedNodeIndex == expectedIdx)
+
+            // 非折线严禁触发删单节点确认框与删单节点路由
+            #expect(!DrawingEditRouter.shouldOfferSingleNodeDelete(engine: e))
+            #expect(!DrawingEditRouter.canDeleteSelectedNode(engine: e))
+            #expect(DrawingEditRouter.deleteSelectedNode(engine: e) == false)
+
+            // 样式修改后 syncSelectionByState 保留非折线合法节点选中；再点线体清空
+            var next = DrawingDefaultStyle()
+            next.thickness = 3
+            #expect(DrawingEditRouter.applyStyle(next, engine: e) == true)
+            #expect(e.drawingSession.selectedNodeIndex == expectedIdx)
+
+            DrawingEditRouter.handleSelectTap(point: bodyPt, panel: .upper, mapper: m, engine: e)
+            #expect(e.drawingSession.selectedDrawingID == drawing.id)
+            #expect(e.drawingSession.selectedNodeIndex == nil)
+        }
+    }
+
+    @Test("画线态提交全 5 工具最后落点在 RenderStateBuilder 获 ◎ 外环；新落 pending 锚即清除旧线外环")
+    func drawModeLatestCommittedAnchorTargetRingAcrossAllTools() {
+        let e = TrainingEngine.preview()
+        let up = e.upperPanel.period
+        let m = mapper()
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 360)
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+
+        let cases: [(DrawingToolType, [DrawingAnchor], Int)] = [
+            (.horizontal, [DrawingAnchor(period: up, candleIndex: 10, price: 15)], 0),
+            (.trend, [DrawingAnchor(period: up, candleIndex: 10, price: 12),
+                      DrawingAnchor(period: up, candleIndex: 25, price: 18)], 1),
+            (.channel, [DrawingAnchor(period: up, candleIndex: 10, price: 12),
+                        DrawingAnchor(period: up, candleIndex: 30, price: 15),
+                        DrawingAnchor(period: up, candleIndex: 18, price: 17)], 2),
+            (.rect, [DrawingAnchor(period: up, candleIndex: 12, price: 12),
+                     DrawingAnchor(period: up, candleIndex: 28, price: 17)], 1),
+            (.polyline, [DrawingAnchor(period: up, candleIndex: 5, price: 12),
+                         DrawingAnchor(period: up, candleIndex: 15, price: 16),
+                         DrawingAnchor(period: up, candleIndex: 25, price: 13),
+                         DrawingAnchor(period: up, candleIndex: 35, price: 18)], 3),
+        ]
+
+        for (tool, anchors, expectedLastIdx) in cases {
+            e.beginDrawingSession(tool: tool)
+            for a in anchors {
+                e.drawingSession.addAnchor(a, panel: .upper)
+            }
+            DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+            #expect(e.drawingSession.mode == .draw)
+            #expect(e.drawingSession.selectedNodeIndex == nil) // 仅作用于渲染外环，不污染会话级删除门
+
+            let upperState = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+            let lowerState = RenderStateBuilder.make(engine: e, panel: .lower, bounds: bounds)
+            #expect(upperState.selectedNodeIndex == expectedLastIdx)
+            #expect(lowerState.selectedNodeIndex == nil)
+
+            // 用户开始画下一条线（落新 pending 锚）→ 旧提交线让出 ◎，仅新 pending 最新点显示 ◎
+            e.drawingSession.addAnchor(DrawingAnchor(period: up, candleIndex: 40, price: 14), panel: .upper)
+            let draftingState = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+            #expect(draftingState.selectedNodeIndex == nil)
+            e.drawingSession.discardPendingAnchors()
+        }
+    }
 }

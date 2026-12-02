@@ -112,7 +112,8 @@ extension KLineView {
         }
         DrawingNodeRenderer.draw(ctx: ctx, marks: elements.marks, scheme: scheme,
                                  clipTo: mapper.viewport.mainChartFrame,
-                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: thickness))
+                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: thickness),
+                                 selectedNodeIndex: pendingAnchors.isEmpty ? nil : pendingAnchors.count - 1)
     }
 }
 

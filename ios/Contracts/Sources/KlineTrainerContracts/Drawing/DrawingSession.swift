@@ -49,7 +49,7 @@ public final class DrawingSession {
     /// **D55：瞬时 UI 状态，绝不落盘**（`DrawingObject` 不新增字段，本容器不进任何存储路径）。
     public private(set) var selectedDrawingID: DrawingID?
     public private(set) var selectedPanel: PanelId?
-    /// P1c-6（Q20/4A）：`.select` 模式下当前被点击选中的折线节点下标；换线/空白/拖动/退画线均清空。
+    /// P1c-6（Q20/4A）：`.select` 模式下当前被点击选中的节点下标（全 5 工具通用）；换线/空白/拖动/退画线均清空。
     public private(set) var selectedNodeIndex: Int?
 
     /// PR-4（PD1）：某面板**最近一次真实渲染所用**的坐标映射器，由
@@ -150,7 +150,7 @@ public final class DrawingSession {
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）
     }
 
-    /// P1c-6（Q20）：设置折线当前选中节点下标（fail-closed：仅在 `.select` 且已选中某条线、下标非负且无节点拖动进行中时有效）。
+    /// P1c-6（Q20）：设置当前选中节点下标（fail-closed：仅在 `.select` 且已选中某条线、下标非负且无节点拖动进行中时有效）。
     func setSelectedNodeIndex(_ index: Int?) {
         guard let index else {
             clearSelectedNode()

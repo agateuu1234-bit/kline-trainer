@@ -255,9 +255,12 @@ enum DrawingEditRouter {
             engine.drawingSession.clearSelection()
             return
         }
-        if let idx = engine.drawingSession.selectedNodeIndex,
-           drawing.toolType != .polyline || !drawing.anchors.indices.contains(idx) {
-            engine.drawingSession.clearSelectedNode()
+        if let idx = engine.drawingSession.selectedNodeIndex {
+            let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound ?? 0
+            let consumed = min(drawing.anchors.count, max(0, maxAnchors))
+            if !DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType) || idx < 0 || idx >= consumed {
+                engine.drawingSession.clearSelectedNode()
+            }
         }
     }
 
@@ -638,14 +641,14 @@ enum DrawingEditRouter {
 
         if session.selectedPanel == panel,
            let selected = uniqueSelected(engine: engine),
-           selected.toolType == .polyline,
-           let polyTool = DrawingToolRegistry.tools[.polyline],
+           DrawingNodeGeometry.toolsWithNodes.contains(selected.toolType),
+           let tool = DrawingToolRegistry.tools[selected.toolType],
            let nodeIdx = DrawingNodeGeometry.hitTestNode(
                point: point,
                drawing: selected,
                mapper: mapper,
-               isVisible: polyTool.isVisible(drawing: selected, mapper: mapper),
-               maxAnchors: polyTool.requiredAnchors.upperBound
+               isVisible: tool.isVisible(drawing: selected, mapper: mapper),
+               maxAnchors: tool.requiredAnchors.upperBound
            ) {
             session.setSelectedNodeIndex(nodeIdx)
             return

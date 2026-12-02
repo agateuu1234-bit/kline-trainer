@@ -326,13 +326,13 @@ struct DrawDrawingsDispatchTests {
         #expect(thickTInk >= 14 && thickTInk <= 18, "最粗趋势线节点直径应 ~16.3pt，实得 \(thickTInk)")
     }
 
-    @Test("drawPendingDrawing 单锚预览圆点随 thickness 参数缩放")
+    @Test("drawPendingDrawing 单锚预览圆点带 ◎ 同墨外环且随 thickness 参数缩放")
     func pendingAnchorDotScalesWithThickness() {
         let w = 320, h = 200
         let mapper = makeMapperFixture()
         let anchor = DrawingAnchor(period: .m60, candleIndex: 10, price: 150)
 
-        func pendingInk(thickness: Int) -> Int {
+        func pendingBitmap(thickness: Int) -> [UInt8] {
             var data = [UInt8](repeating: 0, count: w * h * 4)
             let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -341,14 +341,24 @@ struct DrawDrawingsDispatchTests {
             view.drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: [anchor],
                                     scheme: .light, colorToken: .black,
                                     thickness: thickness, lineStyle: .solid)
-            let x = Int(mapper.indexToX(10).rounded())
-            return (0..<h).reduce(0) { acc, row in acc + (data[(row * w + x) * 4 + 3] > 76 ? 1 : 0) }
+            return data
         }
 
-        let thinInk = pendingInk(thickness: 1)
-        let thickInk = pendingInk(thickness: 5)
-        #expect(thinInk >= 5 && thinInk <= 9, "最细待落点圆点直径应 ~7pt，实得 \(thinInk)")
-        #expect(thickInk >= 14 && thickInk <= 18, "最粗待落点圆点直径应 ~16.3pt，实得 \(thickInk)")
+        func columnInk(_ data: [UInt8], x: Int) -> Int {
+            (0..<h).reduce(0) { acc, row in acc + (data[(row * w + x) * 4 + 3] > 76 ? 1 : 0) }
+        }
+
+        let xCenter = Int(mapper.indexToX(10).rounded())
+        let thinBytes = pendingBitmap(thickness: 1)
+        let thickBytes = pendingBitmap(thickness: 5)
+        let thinInk = columnInk(thinBytes, x: xCenter)
+        let thickInk = columnInk(thickBytes, x: xCenter)
+        // 单锚即最新锚点：中心列覆盖实心圆点 + 上下 1.5pt 同墨靶环
+        #expect(thinInk >= 8 && thinInk <= 13, "最细待落点圆点+外环中心墨量应 ~10pt，实得 \(thinInk)")
+        #expect(thickInk >= 17 && thickInk <= 23, "最粗待落点圆点+外环中心墨量应 ~19pt，实得 \(thickInk)")
+        #expect(thickInk > thinInk)
+        // dx = 6pt 处落在最细实心圆点半径(3.5pt)外、靶环环体(~6.25pt)上
+        #expect(columnInk(thinBytes, x: xCenter + 6) > 0, "单锚最新点实心圆外 6pt 处应有同墨靶环")
     }
 
     @Test("P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内")
@@ -511,6 +521,37 @@ struct DrawDrawingsDispatchTests {
             tools: DrawingToolRegistry.tools
         )
         #expect(bytes.contains { $0 > 0 })
+    }
+
+    @Test("P1c-6 同墨外环：多锚 pending 绘制时仅最新末尾锚点带 ◎ 外环，先落锚点保持纯实心圆点")
+    func drawPendingDrawingHighlightsOnlyLatestAnchorWithTargetRing() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+        let a0 = DrawingAnchor(period: .m60, candleIndex: 8, price: 130)
+        let a1 = DrawingAnchor(period: .m60, candleIndex: 24, price: 170)
+
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let view = makeViewFixture()
+        view.drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: [a0, a1],
+                                scheme: .light, colorToken: .orange,
+                                thickness: 1, lineStyle: .solid)
+
+        let y0 = Int(mapper.priceToY(130).rounded())
+        let y1 = Int(mapper.priceToY(170).rounded())
+        let x0 = Int(mapper.indexToX(8).rounded())
+        let x1 = Int(mapper.indexToX(24).rounded())
+        // 各自水平正上方 y - 6 处：直径 7pt 圆点(±3.5)之外、外环(r=6.25±0.75)之上，避免线段横向穿过
+        func hasInk(x: Int, cgY: Int) -> Bool {
+            let row = h - 1 - cgY
+            guard row >= 0, row < h, x >= 0, x < w else { return false }
+            return data[(row * w + x) * 4 + 3] > 76
+        }
+        // 在锚点正上方 6pt（远离连线另一侧）采样：a0 无环，a1 有环
+        #expect(!hasInk(x: x0, cgY: y0 + 6), "先落锚点 a0 实心圆外不得有外环")
+        #expect(hasInk(x: x1, cgY: y1 - 6), "最新锚点 a1 实心圆外应有同墨靶环")
     }
 }
 

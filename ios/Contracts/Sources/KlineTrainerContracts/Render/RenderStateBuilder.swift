@@ -57,6 +57,20 @@ public enum RenderStateBuilder {
         let pendingStyle = pendingAnchors.isEmpty
             ? DrawingDefaultStyle()
             : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)
+        let selectedDrawingID = engine.drawingSession.selectedPanel == panel
+            ? engine.drawingSession.selectedDrawingID : nil
+        let renderSelectedNodeIndex: Int? = {
+            guard let selID = selectedDrawingID else { return nil }
+            if engine.drawingSession.mode == .draw {
+                guard engine.drawingSession.pendingAnchors.isEmpty,
+                      let drawing = visible.last(where: { $0.id == selID }),
+                      let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound
+                else { return nil }
+                let consumed = min(drawing.anchors.count, max(0, maxAnchors))
+                return consumed > 0 ? consumed - 1 : nil
+            }
+            return engine.drawingSession.selectedNodeIndex
+        }()
         return KLineRenderState(
             panel: panelState,
             frames: ChartPanelFrames.split(in: bounds),
@@ -71,10 +85,8 @@ public enum RenderStateBuilder {
             // D41/D55：选中是 `(selectedPanel, selectedDrawingID)` **二元组** —— 只在渲染 `selectedPanel`
             // 那个面板时才带 id 进渲染态。**只带 id 不带 panel 会出错**：D29 下一条线会随切周期迁到
             // 另一个面板，id-only 判据会让它在用户没选的那个面板里继续高亮、继续可操作。
-            selectedDrawingID: engine.drawingSession.selectedPanel == panel
-                ? engine.drawingSession.selectedDrawingID : nil,
-            selectedNodeIndex: (engine.drawingSession.selectedPanel == panel && engine.drawingSession.selectedDrawingID != nil)
-                ? engine.drawingSession.selectedNodeIndex : nil,
+            selectedDrawingID: selectedDrawingID,
+            selectedNodeIndex: renderSelectedNodeIndex,
             pendingAnchors: pendingAnchors,
             pendingStyle: pendingStyle)
     }
