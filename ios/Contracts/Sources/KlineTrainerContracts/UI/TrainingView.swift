@@ -78,6 +78,7 @@ public struct TrainingView: View {
     @State private var toast = ToastState()      // §B.1：latest-wins 调度核（host-tested）
     @State private var confirmingEnd = false
     @State private var confirmingDeleteDrawing = false      // 1b-i PR-4：🗑 的删除确认框
+    @State private var confirmingDeletePolylineNode = false // P1c-6：折线节点选中时 🗑 弹三选一确认框
     @State private var backFailed = false      // §4.7a/§4.6：返回保存失败 → alert 重试/放弃（不丢数据）
     @State private var exitInFlight = false   // 退出路径 in-flight 门（对齐 finalizing 模式）：阻返回/放弃双击并发触发 onExit
     // Q13（codex R2-high）：安全退出**什么都没保住**时的诚实提示（既没落盘、磁盘上也没有旧存档）。
@@ -150,7 +151,7 @@ public struct TrainingView: View {
     // tap 都被 ChartContainerView.handleDrawingTap 拒收（session.shield[k] ?? .unshielded 读到的是
     // .pending），复盘画线永久失效。收敛为单一定义：ChartPanelsContainer 与三个 onChange（见
     // syncPanelShields()）都读这一处。
-    private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded }
+    private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive }
     private func toggleDrawing() {
         // 交易边界（codex rebased-R1-high）：进/出画线**同步**作废未确认买卖框——不依赖会被 SwiftUI
         // coalesce 掉的 .onChange（drawingModeActive 若在一次 update 内 false→true→false，onChange 看不到净变化）。
@@ -339,6 +340,13 @@ public struct TrainingView: View {
             Button("删除", role: .destructive) { DrawingEditRouter.deleteSelected(engine: engine) }
             Button("取消", role: .cancel) {}
         }
+        // P1c-6（N7/N9/3A）：折线选中特定节点且锚数 > 2 时 🗑 弹三选一；否则回落上面的普通删除确认框。
+        .confirmationDialog("删除选项", isPresented: $confirmingDeletePolylineNode,
+                            titleVisibility: .visible) {
+            Button("删除选中节点", role: .destructive) { DrawingEditRouter.deleteSelectedNode(engine: engine) }
+            Button("删除整条划线", role: .destructive) { DrawingEditRouter.deleteSelected(engine: engine) }
+            Button("取消", role: .cancel) {}
+        }
         // review-redesign Task 13：复盘「结束」仅在有净改动时弹（ReviewEndPrompt.shouldPrompt 门控于 action 内）。
         .confirmationDialog("结束复盘", isPresented: $confirmingEndReview, titleVisibility: .visible) {
             Button("保存") { performReviewEnd(.save) }
@@ -388,16 +396,29 @@ public struct TrainingView: View {
             chartPanels
             if showsTradeButtons {
                 if isDrawingActive {
-                    DrawingBottomBar(typeRowExpanded: $typeRowExpanded,
-                                     lockEnabled: DrawingEditRouter.lockButtonEnabled(engine: engine),
-                                     lockIsOn: DrawingEditRouter.lockIsOn(engine: engine),
-                                     onToggleLock: { DrawingEditRouter.toggleLockSelected(engine: engine) },
-                                     deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine),
-                                     onDelete: { confirmingDeleteDrawing = true },
-                                     undoEnabled: DrawingEditRouter.undoButtonEnabled(engine: engine),
-                                     onUndo: { DrawingEditRouter.undo(engine: engine) },
-                                     redoEnabled: DrawingEditRouter.redoButtonEnabled(engine: engine),
-                                     onRedo: { DrawingEditRouter.redo(engine: engine) })
+                    if DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
+                        PolylineDraftBottomBar(
+                            cancelEnabled: DrawingEditRouter.canCancelPolylineDraft(engine: engine),
+                            finishEnabled: DrawingEditRouter.canFinishPolylineDraft(engine: engine),
+                            undoEnabled: DrawingEditRouter.canUndoPolylineAnchor(engine: engine),
+                            redoEnabled: DrawingEditRouter.canRedoPolylineAnchor(engine: engine),
+                            onCancel: { DrawingEditRouter.cancelPolylineDraft(engine: engine) },
+                            onFinish: { DrawingEditRouter.finishPolylineDraft(engine: engine) },
+                            onUndo: { DrawingEditRouter.undoPolylineAnchor(engine: engine) },
+                            onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) }
+                        )
+                    } else {
+                        DrawingBottomBar(typeRowExpanded: $typeRowExpanded,
+                                         lockEnabled: DrawingEditRouter.lockButtonEnabled(engine: engine),
+                                         lockIsOn: DrawingEditRouter.lockIsOn(engine: engine),
+                                         onToggleLock: { DrawingEditRouter.toggleLockSelected(engine: engine) },
+                                         deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine),
+                                         onDelete: { if DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine) { confirmingDeletePolylineNode = true } else { confirmingDeleteDrawing = true } },
+                                         undoEnabled: DrawingEditRouter.undoButtonEnabled(engine: engine),
+                                         onUndo: { DrawingEditRouter.undo(engine: engine) },
+                                         redoEnabled: DrawingEditRouter.redoButtonEnabled(engine: engine),
+                                         onRedo: { DrawingEditRouter.redo(engine: engine) })
+                    }
                 } else {
                     TradeActionBar(
                         content: TradeActionBarContent(price: engine.currentPrice),
@@ -469,6 +490,9 @@ public struct TrainingView: View {
         //   syncPanelShields() 在面板确实会出现时置两面板 .pending 并保持未收敛，直到 refreshShields()
         //   见到 overlay + 两个面板 frame 齐备才开闸；面板根本不会出现（如复盘）则直接清空，不留裸奔窗口。
         .onChange(of: stylePanelPosition) { _, _ in
+            syncPanelShields()
+        }
+        .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
             syncPanelShields()
         }
         .onChange(of: engine.tick.globalTickIndex) { _, _ in

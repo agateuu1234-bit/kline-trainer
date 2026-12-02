@@ -468,6 +468,50 @@ struct DrawDrawingsDispatchTests {
         #expect(overlayRect.activeTool == .rect)
         #expect(paramsRect.toolType == .rect)
     }
+
+    @Test("P1c-6 类型行与样式面板：DrawingTypeOverlay(.polyline) 与 DrawingStyleParams(.polyline) 正常实例化，且靶环派发到绘制层")
+    func polylineOverlayStyleParamsAndTargetRingDispatch() {
+        let overlayPolyline = DrawingTypeOverlay(
+            activeTool: .polyline,
+            isDrawMode: true,
+            onSelectTool: { _ in },
+            onTogglePosition: {}
+        )
+        let paramsPolyline = DrawingStyleParams(
+            style: DrawingDefaultStyle(),
+            enabled: true,
+            toolType: .polyline,
+            scheme: .light,
+            onChange: { _ in }
+        )
+        #expect(overlayPolyline.activeTool == .polyline)
+        #expect(paramsPolyline.toolType == .polyline)
+
+        // verify KLineView.drawSelectionNodes forwards selectedNodeIndex without crash on polyline
+        let m = Self.mapper()
+        let poly = DrawingObject(
+            id: "poly-ring", toolType: .polyline,
+            anchors: [
+                DrawingAnchor(period: .daily, candleIndex: 20, price: 50),
+                DrawingAnchor(period: .daily, candleIndex: 40, price: 60),
+                DrawingAnchor(period: .daily, candleIndex: 60, price: 52),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .daily
+        )
+        let kv = KLineView(frame: CGRect(x: 0, y: 0, width: 800, height: 360))
+        var bytes = [UInt8](repeating: 0, count: 800 * 360 * 4)
+        let ctx = CGContext(
+            data: &bytes, width: 800, height: 360, bitsPerComponent: 8, bytesPerRow: 800 * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        kv.drawSelectionNodes(
+            ctx: ctx, mapper: m, drawings: [poly],
+            scheme: .light, selectedDrawingID: poly.id, selectedNodeIndex: 1,
+            tools: DrawingToolRegistry.tools
+        )
+        #expect(bytes.contains { $0 > 0 })
+    }
 }
 
 // MARK: - Spies / fixtures

@@ -136,7 +136,7 @@ struct DrawingTapHitShieldTests {
         // P1b-1a-iii 回归修复：旧三 bool 逗号门 `showsTradeButtons, isDrawingActive, typeRowExpanded` 已
         // 收敛成单一预测谓词 `stylePanelWillBeVisible`（TrainingView 唯一权威定义），本容器改读传入参数
         // `stylePanelVisible`。断言新形式仍锚定 showsTradeButtons（== 复盘门，天然排除复盘）。
-        #expect(tv.contains("stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded }"))
+        #expect(tv.contains("stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive }"))
         // 切片2 Task3：第一道盾上移到 DrawingStylePanel 根（DrawingTypeOverlay 不再自带 contentShape）。
         let dsp = try readSource("UI/DrawingStylePanel.swift")
         #expect(dsp.contains(".contentShape(Rectangle())"))
@@ -183,6 +183,7 @@ struct DrawingTapHitShieldTests {
         #expect(overlay.contains("\"趋势线\""))
         #expect(overlay.contains("\"通道线\""))
         #expect(overlay.contains("\"箱体\""))
+        #expect(overlay.contains("\"折线\""))
         #expect(overlay.contains("accessibilityLabel("))
         #expect(overlay.contains("accessibilityValue("))
         for stateLabel in ["\"画线态（当前工具）\"", "\"画线态（未激活）\"", "\"选择态\""] {
@@ -381,7 +382,7 @@ private struct TallPanelsShellLayout: View {
     var body: some View {
         ChartPanelsContainer(
             engine: engine,
-            stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive && typeRowExpanded,
+            stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: stylePanelPosition,
             style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
@@ -402,7 +403,7 @@ private struct ShortUpperShellLayout: View {
     var body: some View {
         ChartPanelsContainer(
             engine: engine,
-            stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive && typeRowExpanded,
+            stylePanelVisible: engine.flow.canBuySell() && engine.drawingSession.drawingModeActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: .bottom,    // 本 task 三个外壳都不带自己的 stylePanelPosition 状态，固定传 .bottom
             style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
@@ -836,6 +837,35 @@ extension DrawingTapHitShieldTests {
                 "缺 .task(id: stylePanelPosition) —— 几何不变时切上/下半区会永久卡 .pending")
         #expect(tv.contains(".task(id: stylePanelVisible) { refreshShields() }"),
                 "缺 .task(id: stylePanelVisible) —— 几何不变时切面板可见性会永久卡 .pending")
+    }
+
+    @Test("P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾")
+    func polylineDraftHidesStylePanelAndClearsShieldsThenRestoresOnExit() throws {
+        let (lowerHandle, engine) = makeDrawingActiveChart(
+            panel: .lower, bounds: CGRect(x: 0, y: 0, width: shieldTestPanelWidth, height: shieldTestTallPanelHeight))
+        engine.beginDrawingSession(tool: .polyline)
+        renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
+
+        let initialShield = try #require(shieldRectOf(engine, 1), "进入草稿前（选中 .polyline 但未落锚）下面板应有盾")
+        let inShield = initialShield.intersection(lowerHandle.renderState.viewport.mainChartFrame)
+        try #require(!inShield.isNull && !inShield.isEmpty)
+        let shieldedPoint = CGPoint(x: inShield.midX, y: inShield.midY)
+
+        // 1) 草稿态落第 1 锚（在盾外区）→ isPolylineDraftActive == true → 面板隐藏、两面板清盾
+        lowerHandle.handleDrawingTapForTesting(at: CGPoint(x: 30, y: 30))
+        #expect(engine.drawingSession.isPolylineDraftActive == true)
+        renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
+        #expect(engine.drawingSession.shield.isEmpty, "5A：折线画制期间必须隐藏面板并清盾")
+
+        // 原来被面板遮挡的点此刻可自由落第 2 锚
+        lowerHandle.handleDrawingTapForTesting(at: shieldedPoint)
+        #expect(engine.drawingSession.pendingAnchors.count == 2)
+
+        // 2) 取消草稿退出 4 键态 → 面板与盾立即恢复
+        DrawingEditRouter.cancelPolylineDraft(engine: engine)
+        #expect(engine.drawingSession.isPolylineDraftActive == false)
+        renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
+        #expect(shieldRectOf(engine, 1) != nil, "退出折线草稿后应按 typeRowExpanded 恢复面板与盾")
     }
 }
 #endif

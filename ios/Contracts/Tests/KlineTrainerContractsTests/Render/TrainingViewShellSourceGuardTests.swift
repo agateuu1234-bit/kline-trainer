@@ -35,11 +35,13 @@ struct TrainingViewShellSourceGuardTests {
         let code = try source(tv)
         #expect(code.contains("if showsFloatingDrawingTool"))     // 浮动钮 gated review-only
         #expect(code.contains("画图"))                            // 入口钮 label
-        // DrawingBottomBar 必须挂在「showsTradeButtons → isDrawingActive」分支内（复盘 showsTradeButtons==false
-        // → 天然无底栏，D26/§4.3-1）。锚定其紧邻上文是 isDrawingActive 分支，而非文件任意处（codex plan-R8-medium）。
-        let dmb = try #require(code.range(of: "DrawingBottomBar("), "DrawingBottomBar 未接入")
-        let before = String(code[..<dmb.lowerBound].suffix(120))
-        #expect(before.contains("if isDrawingActive {"))
+        // DrawingBottomBar 与 PolylineDraftBottomBar 必须挂在「showsTradeButtons → isDrawingActive」分支内
+        // （复盘 showsTradeButtons==false → 天然无底栏，D26/§4.3-1）。
+        let tradeActiveBranch = try slice(code, from: "if showsTradeButtons {", to: "TradeActionBar(")
+        let afterDrawGuard = try slice(code, from: "if isDrawingActive {", to: "TradeActionBar(")
+        #expect(tradeActiveBranch.contains("if isDrawingActive {"))
+        #expect(afterDrawGuard.contains("DrawingBottomBar("))
+        #expect(afterDrawGuard.contains("PolylineDraftBottomBar("))
     }
 
     @Test("画线底栏改用单行 DrawingBottomBar，不再在 VStack 直接塞两行 DrawingModeBar")
