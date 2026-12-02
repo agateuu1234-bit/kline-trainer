@@ -24,12 +24,12 @@ struct DrawingTypeOverlay: View {
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
 
     var body: some View {
-        HStack(spacing: 12) {
-            ForEach([DrawingToolType.horizontal, .trend, .channel, .rect, .polyline], id: \.self) { t in
+        HStack(spacing: 6) {
+            ForEach([DrawingToolType.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave], id: \.self) { t in
                 let isLit = isDrawMode && activeTool == t
                 Button { onSelectTool(t) } label: {
                     toolIcon(for: t)
-                        .frame(width: 40, height: 32)
+                        .frame(width: 36, height: 32)
                         .overlay(RoundedRectangle(cornerRadius: 6)
                             .stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35),
                                     lineWidth: 1.5))
@@ -46,7 +46,7 @@ struct DrawingTypeOverlay: View {
             }
             .accessibilityLabel("切换面板位置")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
     }
@@ -86,6 +86,42 @@ struct DrawingTypeOverlay: View {
                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
             .frame(width: 16, height: 16)
+        case .golden:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                p.move(to: CGPoint(x: w * 0.12, y: h * 0.22))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.22))
+                p.move(to: CGPoint(x: w * 0.12, y: h * 0.50))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.50))
+                p.move(to: CGPoint(x: w * 0.12, y: h * 0.78))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.78))
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+            }
+            .frame(width: 16, height: 16)
+        case .wave:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var wave = Path()
+                wave.move(to: CGPoint(x: w * 0.10, y: h * 0.76))
+                wave.addLine(to: CGPoint(x: w * 0.38, y: h * 0.26))
+                wave.addLine(to: CGPoint(x: w * 0.60, y: h * 0.62))
+                ctx.stroke(wave, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round, dash: [2, 1.5]))
+                var ruler = Path()
+                ruler.move(to: CGPoint(x: w * 0.68, y: h * 0.18))
+                ruler.addLine(to: CGPoint(x: w * 0.68, y: h * 0.82))
+                ruler.move(to: CGPoint(x: w * 0.56, y: h * 0.26))
+                ruler.addLine(to: CGPoint(x: w * 0.88, y: h * 0.26))
+                ruler.move(to: CGPoint(x: w * 0.56, y: h * 0.62))
+                ruler.addLine(to: CGPoint(x: w * 0.88, y: h * 0.62))
+                ctx.stroke(ruler, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+            }
+            .frame(width: 16, height: 16)
         default:
             EmptyView()
         }
@@ -98,6 +134,8 @@ struct DrawingTypeOverlay: View {
         case .channel:    return "通道线"
         case .rect:       return "箱体"
         case .polyline:   return "折线"
+        case .golden:     return "黄金率"
+        case .wave:       return "波浪尺"
         default:          return tool.rawValue
         }
     }

@@ -184,6 +184,8 @@ struct DrawingTapHitShieldTests {
         #expect(overlay.contains("\"通道线\""))
         #expect(overlay.contains("\"箱体\""))
         #expect(overlay.contains("\"折线\""))
+        #expect(overlay.contains("\"黄金率\""))
+        #expect(overlay.contains("\"波浪尺\""))
         #expect(overlay.contains("accessibilityLabel("))
         #expect(overlay.contains("accessibilityValue("))
         for stateLabel in ["\"画线态（当前工具）\"", "\"画线态（未激活）\"", "\"选择态\""] {
@@ -866,6 +868,51 @@ extension DrawingTapHitShieldTests {
         #expect(engine.drawingSession.isPolylineDraftActive == false)
         renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
         #expect(shieldRectOf(engine, 1) != nil, "退出折线草稿后应按 typeRowExpanded 恢复面板与盾")
+    }
+
+    @Test("P2a 7 工具类型行布局与屏蔽罩：390pt/430pt 单行不换行不溢出（高 <= 45pt），展开态下屏蔽罩完整覆盖")
+    func sevenToolOverlayCompactSingleRowFits390And430AndKeepsShields() throws {
+        // 1) Intrinsic 宽度不超出 390pt 窄屏可用容器宽 374pt，且单行高 <= 45pt
+        let intrinsicRenderer = ImageRenderer(
+            content: DrawingTypeOverlay(
+                activeTool: .golden,
+                isDrawMode: true,
+                onSelectTool: { _ in },
+                onTogglePosition: {}
+            ).fixedSize()
+        )
+        intrinsicRenderer.scale = 1
+        let intrinsicImage = try #require(intrinsicRenderer.uiImage)
+        #expect(intrinsicImage.size.width <= 374, "7 工具类型行 intrinsic 宽超出 390pt 容器可用宽 374pt: \(intrinsicImage.size.width)")
+        #expect(intrinsicImage.size.height <= 45, "7 工具类型行应为紧凑单行（高 <= 45pt），实测 \(intrinsicImage.size.height)")
+
+        // 2) 在 390pt (374pt 容器) 与 430pt (414pt 容器) 宽度下均保持单行高度 <= 45pt
+        for containerWidth in [CGFloat(374), CGFloat(414)] {
+            let r = ImageRenderer(
+                content: DrawingTypeOverlay(
+                    activeTool: .wave,
+                    isDrawMode: true,
+                    onSelectTool: { _ in },
+                    onTogglePosition: {}
+                ).frame(width: containerWidth)
+            )
+            r.scale = 1
+            let img = try #require(r.uiImage)
+            #expect(img.size.height <= 45, "宽 \(containerWidth) 下高度应 <= 45pt，实测 \(img.size.height)")
+        }
+
+        // 3) 7 工具面板展开态下 ChartPanelsContainer 对下面板屏蔽罩完整覆盖且不穿透
+        let (lowerHandle, engine) = makeDrawingActiveChart(
+            panel: .lower, bounds: CGRect(x: 0, y: 0, width: shieldTestPanelWidth, height: shieldTestTallPanelHeight))
+        engine.beginDrawingSession(tool: .golden)
+        renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
+        let lowerShield = try #require(shieldRectOf(engine, 1), "7 工具展开态下面板应产生屏蔽罩")
+        #expect(lowerShield.height >= 80, "屏蔽罩高度异常偏小：\(lowerShield)")
+        let tapInside = CGPoint(x: lowerShield.midX, y: lowerShield.midY)
+        let beforeCount = engine.drawings.count
+        lowerHandle.handleDrawingTapForTesting(at: tapInside)
+        #expect(engine.drawings.count == beforeCount)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
     }
 }
 #endif

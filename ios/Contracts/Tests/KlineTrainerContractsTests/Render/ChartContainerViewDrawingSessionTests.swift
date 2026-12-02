@@ -814,5 +814,55 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(upperV.renderState.selectedNodeIndex == 0)
         #expect(!DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine))
     }
+
+    @Test("P2a 端到端交互：黄金率 2 锚落点提交（默认 .straight 投影为 .segment + 自动选中）与波浪尺 3 锚落点提交")
+    func goldenTwoAnchorAndWaveThreeAnchorEndToEndCommit() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+
+        let vp = upperV.renderState.viewport
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 2) + vp.geometry.candleStep / 2
+        let x2 = m.indexToX(vp.startIndex + 4) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        // 1) GoldenRatioTool (2 锚)
+        engine.beginDrawingSession(tool: .golden)
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 25))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawings.isEmpty)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY - 25))
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        let golden = try #require(engine.drawings.first)
+        #expect(golden.toolType == .golden)
+        #expect(golden.anchors.count == 2)
+        #expect(golden.lineSubType == .segment)
+        #expect(engine.drawingSession.selectedDrawingID == golden.id)
+        #expect(upperV.renderState.selectedNodeIndex == 1)
+
+        // 2) WaveRulerTool (3 锚)
+        engine.beginDrawingSession(tool: .wave)
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 30))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawings.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY - 20))
+        #expect(engine.drawingSession.pendingAnchors.count == 2)
+        #expect(engine.drawings.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x2, y: midY + 10))
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawings.count == 2)
+        let wave = try #require(engine.drawings.last)
+        #expect(wave.toolType == .wave)
+        #expect(wave.anchors.count == 3)
+        #expect(wave.lineSubType == .segment)
+        #expect(engine.drawingSession.selectedDrawingID == wave.id)
+        #expect(upperV.renderState.selectedNodeIndex == 2)
+    }
 }
 #endif
