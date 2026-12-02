@@ -7347,3 +7347,250 @@ def test_extended_2a_max_bytes_cleanup_errors_source_walk_and_revisited_fatal_pa
     finally:
         os.close(lock_fd)
 
+
+# ── Task 6: Multi-Session E2E Integration ─────────────────────────
+
+
+def test_e2e_multi_session_crash_max_bytes_and_clean_completion(tmp_path, monkeypatch):
+    import qmt_fetch_run
+    import qmt_manifest
+    import qmt_pool
+
+    src_path = tmp_path / "src"
+    src_path.mkdir()
+    stg_path = tmp_path / "stg_e2e"  # must not exist before claim_dir(create_leaf=True)
+
+    norm_src = qmt_fsroot.normalize_abs_path(str(src_path))
+    norm_stg = qmt_fsroot.normalize_abs_path(str(stg_path))
+    seed = "s4b-task6-e2e"
+    quota = {"SH": 3, "SZ": 1, "BJ": 0}
+
+    codes = ["600000.SH", "600001.SH", "600002.SH", "000001.SZ"]
+    frozen = qmt_pool.freeze_universe(codes, seed=seed)
+    sh_order = frozen["SH"]
+    sz_order = frozen["SZ"]
+    assert len(sh_order) == 3 and len(sz_order) == 1
+
+    log_bytes = _make_export_log_for_codes(codes)
+    _put_source_file(src_path, "export_log.csv", log_bytes)
+
+    payloads: dict[str, tuple[str, bytes, str, bytes]] = {}
+    for idx, code in enumerate([*sh_order, *sz_order]):
+        rel_1m = f"1分钟K线_前复权/{code}_S{idx}_1分钟K线_前复权.csv"
+        rel_d = f"日K线_前复权/{code}_S{idx}_日K线_前复权.csv"
+        data_1m = f"1m-e2e-{code}-{idx}-".encode() * 8
+        data_d = f"daily-e2e-{code}-{idx}-".encode() * 8
+        payloads[code] = (rel_1m, data_1m, rel_d, data_d)
+        _put_source_file(src_path, rel_1m, data_1m)
+        _put_source_file(src_path, rel_d, data_d)
+
+    def _stock_size(code: str) -> int:
+        _, b1m, _, bd = payloads[code]
+        return len(b1m) + len(bd)
+
+    # Session 1: fresh bootstrap via claim_dir + open_root -> hit max_bytes after sh_order[0]
+    src_fd = open_root(norm_src)
+    stg_fd, lock_fd = qmt_fsroot.claim_dir(
+        norm_stg,
+        lock_name=qmt_fetch_run.STAGING_LOCK_NAME,
+        marker_name=qmt_fetch_run.STAGING_OWNER_MARKER,
+        marker_payload={"tool": "qmt_fetch", "dest": norm_stg, "seed": seed},
+        tool="qmt_fetch",
+        self_field="dest",
+    )
+    try:
+        max_bytes_s1 = len(log_bytes) + _stock_size(sh_order[0])
+        rep1 = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota=quota,
+            max_bytes=max_bytes_s1,
+            src_abs_path=norm_src,
+        )
+        assert rep1.status == "max_bytes"
+        assert rep1.exit_code == 1
+        assert rep1.stopped_reason == "max_bytes"
+        assert rep1.batch_added == (sh_order[0],)
+        assert rep1.committed_bytes == max_bytes_s1
+        assert rep1.manifest["cursor"] == {"SH": 1, "SZ": 0, "BJ": 0}
+        assert rep1.manifest["batches"] == [
+            {"seed": seed, "quota": quota, "added": [sh_order[0]]}
+        ]
+        assert not (stg_path / INFLIGHT).exists()
+    finally:
+        os.close(lock_fd)
+        os.close(stg_fd)
+        os.close(src_fd)
+
+    # Session 2: resume & simulate post-marker crash (os.replace done before commit_stock) on sh_order[1]
+    src_fd = open_root(norm_src)
+    stg_fd = open_root(norm_stg)
+    lock_fd = qmt_fsroot.acquire_lock(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, tool="qmt_fetch")
+    try:
+        def crash_after_replace_before_commit(stg_fd_, payload_, *, ledger):
+            raise OSError(errno.EIO, "simulated crash after os.replace before commit_stock")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "commit_stock", crash_after_replace_before_commit)
+            rep2 = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota=quota,
+                max_bytes=None,
+                src_abs_path=norm_src,
+            )
+        assert rep2.status == "post_marker_error"
+        assert rep2.exit_code == 1
+        assert (stg_path / INFLIGHT).exists()
+        assert (stg_path / payloads[sh_order[1]][0]).exists()
+        assert (stg_path / payloads[sh_order[1]][2]).exists()
+        assert all(r["stock_code"] != sh_order[1] for r in rep2.manifest["files"])
+        assert rep2.committed_bytes == max_bytes_s1
+    finally:
+        os.close(lock_fd)
+        os.close(stg_fd)
+        os.close(src_fd)
+
+    # Session 3: resume -> Tier 1 recovers sh_order[1], re-copies sh_order[1],
+    # then crashes post-commit before remove_inflight_marker on sh_order[2] (with damaged target on disk -> Tier 3 next)
+    src_fd = open_root(norm_src)
+    stg_fd = open_root(norm_stg)
+    lock_fd = qmt_fsroot.acquire_lock(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, tool="qmt_fetch")
+    try:
+        real_remove_inflight = qmt_fetch.remove_inflight_marker
+        remove_calls = 0
+
+        def crash_before_remove_marker_on_third(stg_fd_, *, full_sync=False):
+            nonlocal remove_calls
+            remove_calls += 1
+            if remove_calls == 1:
+                return real_remove_inflight(stg_fd_, full_sync=full_sync)
+            # 1st copy_stock is sh_order[1] (remove_calls==2); 2nd copy_stock is sh_order[2] (remove_calls==3)
+            if remove_calls == 3:
+                raise OSError(errno.EIO, "simulated crash after commit_stock before remove_inflight_marker")
+            return real_remove_inflight(stg_fd_, full_sync=full_sync)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch, "remove_inflight_marker", crash_before_remove_marker_on_third)
+            rep3 = qmt_fetch_run.run_fetch(
+                src_fd,
+                stg_fd,
+                lock_fd=lock_fd,
+                stg_abs_path=norm_stg,
+                seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT,
+                quota=quota,
+                max_bytes=None,
+                src_abs_path=norm_src,
+            )
+        assert rep3.status == "post_marker_error"
+        assert rep3.exit_code == 1
+        assert any("marker_cleanup=failed_marker_retained" in n for n in rep3.notes)
+        assert rep3.inflight_recovered == {
+            "code": sh_order[1],
+            "market": "SH",
+            "universe_idx": 1,
+            "tier": 1,
+            "action": "cleaned_uncommitted",
+            "rollback_count": 1,
+            "converted_to_failure": False,
+        }
+        assert rep3.batch_added == (sh_order[1],)
+        assert {"seed": seed, "quota": quota, "added": [sh_order[2]]} in rep3.manifest["batches"]
+        assert (stg_path / INFLIGHT).exists()
+        # Simulate torn/damaged 1m target for sh_order[2] so Tier 2 falls back to Tier 3 on next resume
+        (stg_path / payloads[sh_order[2]][0]).write_bytes(b"corrupted-after-crash")
+    finally:
+        os.close(lock_fd)
+        os.close(stg_fd)
+        os.close(src_fd)
+
+    # Session 4: resume -> Tier 3 recovers sh_order[2], refunds + re-fetches sh_order[2],
+    # finishes sz_order[0], reconciles batches + committed_bytes, and completes cleanly.
+    src_fd = open_root(norm_src)
+    stg_fd = open_root(norm_stg)
+    lock_fd = qmt_fsroot.acquire_lock(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, tool="qmt_fetch")
+    try:
+        rep4 = qmt_fetch_run.run_fetch(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=norm_stg,
+            seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT,
+            quota=quota,
+            max_bytes=None,
+            src_abs_path=norm_src,
+        )
+        assert rep4.status == "completed"
+        assert rep4.exit_code == 0
+        assert rep4.stopped_reason is None
+        assert rep4.stopped_reason_secondary is None
+        assert rep4.fetch_fatal_error is None
+        assert rep4.inflight_recovered == {
+            "code": sh_order[2],
+            "market": "SH",
+            "universe_idx": 2,
+            "tier": 3,
+            "action": "rolled_back_committed",
+            "rollback_count": 1,
+            "converted_to_failure": False,
+        }
+        assert rep4.batch_added == (sh_order[2], sz_order[0])
+        assert rep4.batch_skipped == ()
+        assert rep4.batch_failed == ()
+        assert not (stg_path / INFLIGHT).exists()
+
+        expected_total_bytes = len(log_bytes) + sum(_stock_size(c) for c in [*sh_order, *sz_order])
+        assert rep4.committed_bytes == expected_total_bytes
+        assert rep4.manifest["committed_bytes"] == expected_total_bytes
+        assert rep4.manifest["inflight_rollbacks"] == {"SH:1": 1, "SH:2": 1}
+        assert rep4.manifest.get("inflight_recovery_state") is None
+        assert rep4.manifest["cursor"] == {"SH": 3, "SZ": 1, "BJ": 0}
+        assert rep4.manifest["pool_order"] == {
+            "SH": [{"code": c, "universe_idx": i} for i, c in enumerate(sh_order)],
+            "SZ": [{"code": sz_order[0], "universe_idx": 0}],
+            "BJ": [],
+        }
+        assert rep4.manifest["batches"] == [
+            {"seed": seed, "quota": quota, "added": [sh_order[0]]},
+            {"seed": seed, "quota": quota, "added": [sh_order[1]]},
+            {"seed": seed, "quota": quota, "added": [sh_order[2]]},
+            {"seed": seed, "quota": quota, "added": [sh_order[2]]},
+            {"seed": seed, "quota": quota, "added": [sz_order[0]]},
+        ]
+
+        disk_manifest = qmt_manifest.read_manifest(stg_fd)
+        assert disk_manifest == rep4.manifest
+
+        disk_members: list[tuple[str, str]] = [
+            (
+                "export_log.csv",
+                hashlib.sha256((stg_path / "export_log.csv").read_bytes()).hexdigest(),
+            )
+        ]
+        for code in [*sh_order, *sz_order]:
+            r1m, _, rd, _ = payloads[code]
+            disk_members.append(
+                (r1m, hashlib.sha256((stg_path / r1m).read_bytes()).hexdigest())
+            )
+            disk_members.append(
+                (rd, hashlib.sha256((stg_path / rd).read_bytes()).hexdigest())
+            )
+        assert qmt_manifest.aggregate_sha256(
+            qmt_manifest.manifest_members(rep4.manifest)
+        ) == qmt_manifest.aggregate_sha256(disk_members)
+    finally:
+        os.close(lock_fd)
+        os.close(stg_fd)
+        os.close(src_fd)
+
+
