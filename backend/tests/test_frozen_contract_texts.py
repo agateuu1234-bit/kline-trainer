@@ -52,12 +52,17 @@ _SKIP_DIR_PARTS = {"__pycache__", ".build", "DerivedData", ".swiftpm"}
 _STRICT_RE = re.compile(r"严格递增|strictly\s+increasing", re.IGNORECASE)
 _GLOBAL_TOKEN_RE = re.compile(r"(?:global_index|end_global_index|globalIndex|endGlobalIndex)")
 _M3_SCOPE_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:3m|m3)(?![A-Za-z0-9_])")
+_NON_M3_PERIOD_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:\.?(?:15m|60m|m15|m60|daily|weekly|monthly)|15分钟|60分钟|日线|周线|月线)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 _ALL_PERIOD_RE = re.compile(
-    r"全周期|所有周期|各周期|每个周期|\ball\s+periods?\b|\bevery\s+period\b|\beach\s+period\b|\bper[- ]period\b",
+    r"全周期|所有周期|各周期|每个周期|其它周期|其他周期|\ball\s+periods?\b|\bevery\s+period\b|\beach\s+period\b|\bper[- ]period\b|\bother\s+periods?\b",
     re.IGNORECASE,
 )
 _INCLUSIVE_M3_RE = re.compile(r"including\s+\.?(?:3m|m3)|含\s*\.?(?:3m|m3)", re.IGNORECASE)
 _COMMENT_OR_DOC_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\||\*|/\*)")
+_BULLET_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*)\s*[-*]\s")
 
 _SELF = Path(__file__).resolve()
 
@@ -81,22 +86,31 @@ def _find_old_wording_offenders_in_lines(rel: str, lines: list[str]) -> list[str
     for idx, line in enumerate(lines):
         if not _STRICT_RE.search(line):
             continue
-        # 若整条声明在单行出现、或相邻也是注释/文档行（如 Swift 多行 // 注释）则合并上下文窗口检查
+        # 若整条声明在单行出现、或相邻也是非分项列表的注释/文档行（如 Swift 多行 // 注释）则合并上下文窗口检查
         win_indices = [idx]
-        if _COMMENT_OR_DOC_PREFIX_RE.match(line):
-            if idx > 0 and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx - 1]):
+        if _COMMENT_OR_DOC_PREFIX_RE.match(line) and not _BULLET_COMMENT_RE.match(line):
+            if (
+                idx > 0
+                and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx - 1])
+                and not _BULLET_COMMENT_RE.match(lines[idx - 1])
+            ):
                 win_indices.insert(0, idx - 1)
-            if idx + 1 < len(lines) and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx + 1]):
+            if (
+                idx + 1 < len(lines)
+                and _COMMENT_OR_DOC_PREFIX_RE.match(lines[idx + 1])
+                and not _BULLET_COMMENT_RE.match(lines[idx + 1])
+            ):
                 win_indices.append(idx + 1)
         window = "\n".join(lines[i] for i in win_indices)
         if not _GLOBAL_TOKEN_RE.search(window):
             continue
-        # 合法新表述：明确点名「其它周期 + 允许重复」
-        if "其它周期" in window and "允许重复" in window:
+        # 合法新表述：明确点名「其它周期 + 允许重复/并列」
+        if "其它周期" in window and ("允许重复" in window or "允许并列" in window):
             continue
-        # 合法 .m3 / 3m 专属约束（前提是不含全周期量词或“含 .m3”并列表述）
+        # 合法 .m3 / 3m 专属约束（前提是不含非 .m3 周期名、全周期量词或“含 .m3”并列表述）
         if (
             _M3_SCOPE_RE.search(window)
+            and not _NON_M3_PERIOD_RE.search(window)
             and not _ALL_PERIOD_RE.search(window)
             and not _INCLUSIVE_M3_RE.search(window)
         ):
@@ -130,9 +144,12 @@ def test_old_wording_guard_self_test():
     """守卫① 自检：正反两向样本钉死中英双语、跨注释行及合法白名单。"""
     bad_samples = [
         ("zh.md", ["全周期 end_global_index 严格递增"]),
-        ("zh_all_including_m3.md", ["全周期（含 3m）end_global_index 严格递增"]),
+        ("zh_mixed.md", ["3m 与日线 end_global_index 严格递增"]),
+        ("zh_inclusive.md", ["含 3m 的 end_global_index 严格递增"]),
         ("en.swift", ["// per-period strictly increasing endGlobalIndex"]),
-        ("all_including_m3.swift", ["// endGlobalIndex is strictly increasing for all periods, including .m3"]),
+        ("mixed_periods.swift", ["// endGlobalIndex is strictly increasing for .m3 and .daily"]),
+        ("all_periods_m3.swift", ["// all periods (e.g. .m3) have strictly increasing endGlobalIndex"]),
+        ("inclusive_m3.swift", ["// endGlobalIndex is strictly increasing, including .m3"]),
         ("multiline.swift", ["// Verify per-period strictly increasing", "// endGlobalIndex values on load."]),
         ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
     ]

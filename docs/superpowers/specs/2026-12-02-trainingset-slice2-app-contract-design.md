@@ -168,11 +168,11 @@ App 侧直接承接以下已冻结语义，不再重演：
 
 | # | 位置 | 流程 | 窄范围作用域与处置行为 |
 |---|---|---|---|
-| 1 | `startNewNormalSession`（`:270`） | 开新局 | 将 `loadAllCandles()` / `loadMeta()` / `maxTick(from:)` 并入候选循环的 `do/catch where isCorruptTrainingSet(error)`：先 `reader.close()`，再 `try? cache.delete(file)` 并重试下一候选；耗尽抛 `AppError.trainingSet(.fileNotFound)` |
-| 2 | `resumePending`（`:310`） | 续训 | 在 `decodePosition` / `normalizedUniqueIds` **之前**单独包裹 `loadAllCandles()` + `maxTick(from:)`；若命中 `isCorruptTrainingSet`：`reader.close()`、`try? cache.delete(file)`、`try pendingRepo.clearPending()`、返回 `nil` |
-| 3 | `buildReviewEngine`（`:497`） | 复盘 / 续复盘 | 在 `clearWorking` / `TrainingEngine.make` / `ReviewLedger.state` **之前**单独包裹 `loadAllCandles()` + `loadMeta()`；若命中 `isCorruptTrainingSet`：`reader.close()`、`try? cache.delete(file)`、抛出 `AppError.persistence(.dbCorrupted)`（`app.sqlite` 中的 `record` 保留不删） |
-| 4 | `replay`（`:575`） | 重演 | 同复盘：单独包裹 `loadAllCandles()` + `loadMeta()` + `maxTick(from:)`；若命中 `isCorruptTrainingSet`：`reader.close()`、`try? cache.delete(file)`、抛出 `AppError.persistence(.dbCorrupted)`（`record` 不删） |
-| 5 | `resumePendingReplay`（`:901`） | 续重演 | 该处已单独用 `do` 包裹 `loadAllCandles()` + `maxTick(from:)`（`:900-906`，位于 `normalizedUniqueIds` 之前）：补上 `catch where isCorruptTrainingSet(error)` → `reader.close()`、`try? cache.delete(file)`、`try pendingReplayRepo.clearReplay()`、返回 `nil`；其它非训练组损坏仍走原关闭并上抛分支 |
+| 1 | `startNewNormalSession`（`:270`） | 开新局 | 将 `loadAllCandles()` / `loadMeta()` / `maxTick(from:)` 并入候选循环的 `do/catch where isCorruptTrainingSet(error)`：先 `reader.close()`，再通过 `evictCorruptFileClearingMatchingSlots(file)` 先持久化清掉指向同文件名的 `pending_training` / `pending_replay` 槽（遇到瞬态 DB 错误则跳过删文件以保可重试）后 `try? cache.delete(file)` 并重试下一候选；耗尽抛 `AppError.trainingSet(.fileNotFound)` |
+| 2 | `resumePending`（`:310`） | 续训 | 在 `decodePosition` / `normalizedUniqueIds` **之前**单独包裹 `loadAllCandles()` + `maxTick(from:)`；若 `openReader` 或 `loadAllCandles()` 命中 `isCorruptTrainingSet`：先 `reader.close()`（若已开）、**先 durable `try pendingRepo.clearPending()`**、再 `try? cache.delete(file)`、返回 `nil`（保证 `clearPending` 瞬态失败时文件与槽均保留可重试）；`AppRouter.continueTraining()` 在 `nil` 出口调用 `loadHome()` 刷新首页 |
+| 3 | `buildReviewEngine`（`:497`） | 复盘 / 续复盘 | 在 `clearWorking` / `TrainingEngine.make` / `ReviewLedger.state` **之前**单独包裹 `loadAllCandles()` + `loadMeta()`；若命中 `isCorruptTrainingSet`：先 `reader.close()`（若已开），再 `evictCorruptFileClearingMatchingSlots(file)`（先清指向同文件名的 pending/replay 槽再删文件，瞬态 DB 错则保留不删），抛出 `AppError.persistence(.dbCorrupted)`（`app.sqlite` 中的 `record` 保留不删）；`AppRouter.review(id:)` 捕获错误时先 `loadHome()` 再 `setError(error)` |
+| 4 | `replay`（`:575`） | 重演 | 同复盘：单独包裹 `loadAllCandles()` + `loadMeta()` + `maxTick(from:)`；若命中 `isCorruptTrainingSet`：先 `reader.close()`（若已开），再 `evictCorruptFileClearingMatchingSlots(file)`，抛出 `AppError.persistence(.dbCorrupted)`（`record` 不删）；`AppRouter.replay(id:)` 捕获错误时先 `loadHome()` 再 `setError(error)` |
+| 5 | `resumePendingReplay`（`:901`） | 续重演 | 该处已单独用 `do` 包裹 `openReader` 与 `loadAllCandles()` + `maxTick(from:)`（位于 `normalizedUniqueIds` 之前）：若命中 `isCorruptTrainingSet(error)` → 先 `reader.close()`（若已开）、**先 durable `try pendingReplayRepo.clearReplay()`**、再 `try? cache.delete(file)`、返回 `nil`；其它非训练组损坏仍走原关闭并上抛分支 |
 
 - **必配测试**：
   - `startNewNormalSession` 须分别测两条：**① 确定性先挑坏文件（拒绝档 B）→ 自动删坏缓存并切到健康第二个候选开局成功**；**② 仅有坏文件时删光后耗尽抛 `.trainingSet(.fileNotFound)`**；

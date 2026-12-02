@@ -268,7 +268,7 @@ public final class TrainingSessionCoordinator {
                 loaded = (r, file, allCandles, meta, mt)
             } catch where isCorruptTrainingSet(error) {
                 openedReader?.close()
-                try? cache.delete(file)   // best-effort 删损坏训练组（可弃）：.fileNotFound=已删 / .diskFull=留待下次；均不阻重试
+                evictCorruptFileClearingMatchingSlots(file)   // 先清指向同文件的 pending/replay 槽，再删损坏训练组（瞬态 DB 错则保可重试）
             } catch {
                 openedReader?.close()
                 throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
@@ -507,7 +507,7 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
-            try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏；record 仍在 app.sqlite（不删）
+            evictCorruptFileClearingMatchingSlots(file)      // 先清同文件名 pending/replay 槽，再删损坏训练组；record 仍在 app.sqlite（不删）
             throw AppError.persistence(.dbCorrupted)         // 无法替代，surface
         }
         let allCandles: [Period: [KLineCandle]]
@@ -519,7 +519,7 @@ public final class TrainingSessionCoordinator {
             meta = try reader.loadMeta()                  // B3：起始点 tick 派生（review 从训练起点重演）
         } catch where isCorruptTrainingSet(error) {
             reader.close()
-            try? cache.delete(file)
+            evictCorruptFileClearingMatchingSlots(file)
             throw AppError.persistence(.dbCorrupted)
         } catch {
             reader.close()
@@ -599,7 +599,7 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
-            try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏；record 仍在 app.sqlite（不删）
+            evictCorruptFileClearingMatchingSlots(file)      // 先清同文件名 pending/replay 槽，再删损坏训练组；record 仍在 app.sqlite（不删）
             throw AppError.persistence(.dbCorrupted)         // 无法替代，surface
         }
         let allCandles: [Period: [KLineCandle]]
@@ -611,7 +611,7 @@ public final class TrainingSessionCoordinator {
             mt = try maxTick(from: allCandles)
         } catch where isCorruptTrainingSet(error) {
             reader.close()
-            try? cache.delete(file)
+            evictCorruptFileClearingMatchingSlots(file)
             throw AppError.persistence(.dbCorrupted)
         } catch {
             reader.close()
@@ -1485,6 +1485,25 @@ public final class TrainingSessionCoordinator {
              .trainingSet(.crcFailed), .trainingSet(.unzipFailed): return true
         default: return false                      // fileNotFound/diskFull/internalError 不删
         }
+    }
+
+    /// 淘汰已验证损坏的训练组文件；若 `pending_training` 或 `pending_replay` 正指向同一文件名，
+    /// 须先持久化清掉对应槽位再删文件，避免产生孤儿槽把首页卡死在 `.fileNotFound`。
+    /// 若读取或清槽遇到瞬态 DB 失败或槽损坏，保留文件与槽位不删（下次可重试恢复），绝不误删无关槽位。
+    private func evictCorruptFileClearingMatchingSlots(_ file: TrainingSetFile) {
+        do {
+            if let pending = try pendingRepo.loadPending(),
+               pending.trainingSetFilename == file.filename {
+                try pendingRepo.clearPending()
+            }
+            if let replay = try pendingReplayRepo.loadReplay(),
+               replay.trainingSetFilename == file.filename {
+                try pendingReplayRepo.clearReplay()
+            }
+        } catch {
+            return
+        }
+        try? cache.delete(file)
     }
 }
 

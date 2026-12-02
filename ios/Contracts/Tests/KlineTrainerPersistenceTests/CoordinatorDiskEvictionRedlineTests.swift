@@ -286,5 +286,237 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(router.errorMessage == nil)
         await coord.endSession()
     }
+
+    @Test("跨路由淘汰：review 先撞坏文件时清除同文件 pending 并刷新首页；clearPending 瞬态失败时保留文件与槽待续训重试")
+    func crossRouteReviewFirstEviction_clearsMatchingPendingAndPreservesOnTransientIO() async throws {
+        // Phase A: Physical on-disk review-first eviction clears shared corrupt file + pending slot and refreshes Home.
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
+        defer { cleanupHealthy() }
+
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
+        let seededEngine = try await coord.startNewNormalSession()
+        seededEngine.holdOrObserve(panel: .upper)
+        try await coord.saveProgress(engine: seededEngine)
+        await coord.endSession()
+
+        var badOpts = TrainingSetSQLiteFixture.ConfigOptions()
+        badOpts.userVersion = TRAINING_SET_SCHEMA_VERSION
+        badOpts.meta = TrainingSetMeta(
+            stockCode: "600003",
+            stockName: "复盘先撞坏股",
+            startDatetime: Self.baseTimestamp,
+            endDatetime: Self.baseTimestamp + 7 * 180
+        )
+        let m3 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 180, Optional(i), i) }
+        badOpts.candles = [
+            (.m3, m3),
+            (.m60, [(Self.baseTimestamp + 3 * 180, nil, 3), (Self.baseTimestamp + 7 * 180, nil, 7)]),
+            (.daily, [(Self.baseTimestamp, nil, 99)]),
+        ]
+        let (corruptSQLiteURL, cleanupCorrupt) = try TrainingSetSQLiteFixture.make(badOpts)
+        defer { cleanupCorrupt() }
+        let corruptFile = try cache.store(
+            downloadedZip: corruptSQLiteURL,
+            meta: TrainingSetMetaItem(
+                id: 103,
+                stockCode: "600003",
+                stockName: "复盘先撞坏股",
+                filename: "corrupt_shared_v2.zip",
+                schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+                contentHash: "22222222"
+            )
+        )
+        let recordId = try Self.seedRecord(appDB: appDB, filename: corruptFile.filename, stockCode: "600003")
+        try Self.executeRawSQL(
+            at: appDBURL,
+            sql: "UPDATE pending_training SET training_set_filename = ? WHERE id = 1",
+            arguments: [corruptFile.filename]
+        )
+
+        let settings = SettingsStore(settingsDAO: appDB, resetPort: appDB)
+        let acceptance = DownloadAcceptanceRunner(
+            api: DefaultAPIClient(baseURL: URL(string: "http://127.0.0.1")!),
+            cache: cache,
+            dbFactory: DefaultTrainingSetDBFactory(),
+            journal: appDB,
+            integrity: DefaultZipIntegrityVerifier(),
+            extractor: DefaultZipExtractor(),
+            dataVerifier: DefaultTrainingSetDataVerifier(),
+            cleaner: DefaultDownloadAcceptanceCleaner()
+        )
+        let router = AppRouter(
+            coordinator: coord,
+            settings: settings,
+            acceptance: acceptance,
+            recordRepo: appDB,
+            pendingRepo: appDB,
+            cache: cache
+        )
+
+        await router.loadHome()
+        #expect(router.homeContent.isResuming == true)
+        #expect(router.homeContent.primaryActionLabel == "继续训练")
+
+        await router.review(id: recordId)
+        #expect(router.activeTraining == nil)
+        #expect(router.errorMessage != nil)
+        #expect(!FileManager.default.fileExists(atPath: corruptFile.localURL.path))
+        #expect(FileManager.default.fileExists(atPath: healthyFile.localURL.path))
+        #expect(cache.listAvailable().map(\.filename) == [healthyFile.filename])
+        #expect(try appDB.loadPending() == nil)
+        let bundle = try appDB.loadRecordBundle(id: recordId)
+        #expect(bundle.0.id == recordId)
+        #expect(router.homeContent.isResuming == false)
+        #expect(router.homeContent.hasCachedSets == true)
+        #expect(router.homeContent.primaryActionLabel == "开始训练")
+
+        await router.startTraining()
+        #expect(router.activeTraining != nil)
+        await coord.endSession()
+
+        // Phase B: Transient clearPending failure during review-first eviction preserves both file & slot until retry.
+        struct MixedStubFactory: TrainingSetDBFactory {
+            let corruptFilename: String
+            let startTimestamp: Int64
+            let healthyCandles: [Period: [KLineCandle]]
+            func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+                if file.lastPathComponent.contains(corruptFilename) {
+                    throw AppError.persistence(.dbCorrupted)
+                }
+                return PreviewTrainingSetReader(
+                    meta: TrainingSetMeta(
+                        stockCode: "600001", stockName: "健康股",
+                        startDatetime: startTimestamp,
+                        endDatetime: startTimestamp + 7 * 180
+                    ),
+                    candles: healthyCandles
+                )
+            }
+        }
+
+        let healthyCandles: [Period: [KLineCandle]] = [
+            .m3: (0..<8).map { i in
+                KLineCandle(period: .m3, datetime: Self.baseTimestamp + Int64(i) * 180,
+                            open: 10, high: 11, low: 9, close: 10.5, volume: 100,
+                            amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                            macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+            },
+            .m60: [
+                KLineCandle(period: .m60, datetime: Self.baseTimestamp + 3 * 180,
+                            open: 10, high: 11, low: 9, close: 10.5, volume: 400,
+                            amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                            macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 3),
+                KLineCandle(period: .m60, datetime: Self.baseTimestamp + 7 * 180,
+                            open: 10, high: 11, low: 9, close: 10.5, volume: 400,
+                            amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                            macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 7),
+            ],
+            .daily: [
+                KLineCandle(period: .daily, datetime: Self.baseTimestamp,
+                            open: 10, high: 11, low: 9, close: 10.5, volume: 800,
+                            amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                            macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 7),
+            ],
+        ]
+        let memRecords = InMemoryRecordRepository()
+        let sharedRecId = try memRecords.insertRecord(
+            TrainingRecord(
+                id: nil, trainingSetFilename: "shared_corrupt.sqlite", createdAt: 1,
+                stockCode: "600003", stockName: "瞬态股", startYear: 2023, startMonth: 11,
+                totalCapital: 100_000, profit: 0, returnRate: 0, maxDrawdown: 0,
+                buyCount: 0, sellCount: 0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+                finalTick: 7
+            ),
+            ops: [], drawings: []
+        )
+        let memPending = InMemoryPendingTrainingRepository()
+        try memPending.savePending(PendingTraining(
+            trainingSetFilename: "shared_corrupt.sqlite",
+            globalTickIndex: 1, upperPeriod: .m60, lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            tradeOperations: [], lossy: LossyDrawingArray(elements: []), startedAt: 1,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            sessionKey: "shared-corrupt-session"
+        ))
+        let memCache = InMemoryCacheManager()
+        memCache._seedForTesting([
+            TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
+                            localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
+                            schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 10, downloadedAt: 10),
+            TrainingSetFile(id: 2, filename: "healthy_sibling.sqlite",
+                            localURL: URL(fileURLWithPath: "/tmp/healthy_sibling.sqlite"),
+                            schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 1, downloadedAt: 1),
+        ])
+        let memSettingsDAO = InMemorySettingsDAO()
+        let memSettings = SettingsStore(settingsDAO: memSettingsDAO, resetPort: nil)
+        let factory = MixedStubFactory(
+            corruptFilename: "shared_corrupt.sqlite",
+            startTimestamp: Self.baseTimestamp,
+            healthyCandles: healthyCandles
+        )
+        let memCoord = TrainingSessionCoordinator(
+            dbFactory: factory,
+            recordRepo: memRecords,
+            pendingRepo: memPending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: memRecords, pending: memPending),
+            settingsDAO: memSettingsDAO,
+            cache: memCache,
+            settings: memSettings
+        )
+        let memAcceptance = DownloadAcceptanceRunner(
+            api: DefaultAPIClient(baseURL: URL(string: "http://127.0.0.1")!),
+            cache: memCache,
+            dbFactory: factory,
+            journal: InMemoryAcceptanceJournalDAO(),
+            integrity: DefaultZipIntegrityVerifier(),
+            extractor: DefaultZipExtractor(),
+            dataVerifier: DefaultTrainingSetDataVerifier(),
+            cleaner: DefaultDownloadAcceptanceCleaner()
+        )
+        let memRouter = AppRouter(
+            coordinator: memCoord,
+            settings: memSettings,
+            acceptance: memAcceptance,
+            recordRepo: memRecords,
+            pendingRepo: memPending,
+            cache: memCache
+        )
+
+        await memRouter.loadHome()
+        #expect(memRouter.homeContent.isResuming == true)
+
+        memPending.failNextClearPending = .persistence(.ioError("transient"))
+        await memRouter.review(id: sharedRecId)
+        #expect(memRouter.errorMessage != nil)
+        #expect(memCache.listAvailable().map(\.filename).contains("shared_corrupt.sqlite"))
+        #expect(try memPending.loadPending() != nil)
+        #expect(memRouter.homeContent.isResuming == true)
+
+        // Retry via Continue Training after transient DB error clears: cleans pending, evicts corrupt file, and refreshes Home.
+        await memRouter.continueTraining()
+        #expect(memRouter.activeTraining == nil)
+        #expect(memCache.listAvailable().map(\.filename) == ["healthy_sibling.sqlite"])
+        #expect(try memPending.loadPending() == nil)
+        #expect(memRouter.homeContent.isResuming == false)
+        #expect(memRouter.homeContent.hasCachedSets == true)
+        #expect(memRouter.homeContent.primaryActionLabel == "开始训练")
+
+        await memRouter.startTraining()
+        #expect(memRouter.activeTraining != nil)
+        await memCoord.endSession()
+    }
 }
 #endif

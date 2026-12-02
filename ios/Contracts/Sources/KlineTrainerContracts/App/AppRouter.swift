@@ -109,7 +109,10 @@ public final class AppRouter {
                 engine = try await coordinator.review(recordId: id)   // 从头
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
-        } catch { setError(error) }
+        } catch {
+            await loadHome()
+            setError(error)
+        }
     }
 
     public func replay(id: Int64) async {
@@ -124,7 +127,10 @@ public final class AppRouter {
                 engine = try await coordinator.replay(recordId: id)   // 从头
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
-        } catch { setError(error) }
+        } catch {
+            await loadHome()
+            setError(error)
+        }
     }
 
     /// A7: 透传谓词，避免在 AppRootView 中暴露 private coordinator。
