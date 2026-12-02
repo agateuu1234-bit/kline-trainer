@@ -1,7 +1,7 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift
 // 1a-iii 切片1 Task2：类型行改 overlay（不占 chartPanels VStack 高度，浮在图表上方，`.overlay(alignment: .bottom)`
 // 挂在 TrainingView.chartPanels）。P1c-4（D151）与 P1c-5 扩展为展示全部已实现工具
-// `[.horizontal, .trend, .channel, .rect]`；D19/D22：仍不 ship 未实现工具与未接线槽位。
+// `[.horizontal, .trend, .channel, .rect, .polyline]`；D19/D22：仍不 ship 未实现工具与未接线槽位。
 // 1a-iii 切片2 Task3：本视图现是 `DrawingStylePanel`（常驻面板，替代长按卡片）的类型行子块——展开与否
 // 已由 `ChartPanelsContainer` 的挂载条件单独决定（面板存在即展开），本视图不再自判 expanded、也不再持有
 // 长按手势（长按弹卡片的设置入口已被常驻面板取代）；第一道命中盾整体上移到 `DrawingStylePanel` 根
@@ -25,7 +25,7 @@ struct DrawingTypeOverlay: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ForEach([DrawingToolType.horizontal, .trend, .channel, .rect], id: \.self) { t in
+            ForEach([DrawingToolType.horizontal, .trend, .channel, .rect, .polyline], id: \.self) { t in
                 let isLit = isDrawMode && activeTool == t
                 Button { onSelectTool(t) } label: {
                     toolIcon(for: t)
@@ -73,6 +73,19 @@ struct DrawingTypeOverlay: View {
             .frame(width: 16, height: 16)
         case .rect:
             Image(systemName: "rectangle")
+        case .polyline:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                p.move(to: CGPoint(x: w * 0.12, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.38, y: h * 0.25))
+                p.addLine(to: CGPoint(x: w * 0.64, y: h * 0.65))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.22))
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 16, height: 16)
         default:
             EmptyView()
         }
@@ -84,6 +97,7 @@ struct DrawingTypeOverlay: View {
         case .trend:      return "趋势线"
         case .channel:    return "通道线"
         case .rect:       return "箱体"
+        case .polyline:   return "折线"
         default:          return tool.rawValue
         }
     }

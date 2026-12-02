@@ -1,6 +1,6 @@
 // Sources/KlineTrainerContracts/Drawing/DrawingStyleAvailability.swift
-// 设置面板灰态判据与写入语义矩阵（host 可测，非 View）。已实现工具：水平线 + 趋势线 + 通道线 + 箱体（母 spec §3.1）；
-// 其余未实现工具的矩阵待对应 P1c 切片接入——表外工具在持久化侧宽松、在 UI/编辑侧 fail-closed。
+// 设置面板灰态判据与写入语义矩阵（host 可测，非 View）。已实现工具：水平线 + 趋势线 + 通道线 + 箱体 + 折线（母 spec §3.1）；
+// 其余未实现工具的矩阵待对应 P1c/P2 切片接入——表外工具在持久化侧宽松、在 UI/编辑侧 fail-closed。
 public enum DrawingStyleAvailability {
     /// 线型子类：水平线 直线✅/射线✅/线段灰。
     public static func horizontalLineSubTypeEnabled(_ sub: LineSubType) -> Bool {
@@ -46,11 +46,16 @@ public enum DrawingStyleAvailability {
             uiLineSubTypeEnabled: { _ in false },
             labelModeEnabled: { _, _ in false }
         ),
+        .polyline: ToolStyleRules(
+            renderableLineSubType: { _ in true },
+            uiLineSubTypeEnabled: { _ in false },
+            labelModeEnabled: { _, _ in false }
+        ),
     ]
 
     /// D59/D67 共享单点：该 `toolType` 下 `lineSubType` 是否**恒可渲染**（与 viewport 无关）。
     /// append 家族的引擎门、`DrawingObject.withStyle` 的可用性闸与 `sanitized(for:)` 共用它（UI 灰态禁止调用，D120）。
-    /// ⚠️ 横规则**只对水平工具成立**：对非水平工具（如 `.trend` / `.channel` / `.rect` / 未注册 `.polyline`）无条件套它，
+    /// ⚠️ 横规则**只对水平工具成立**：对非水平工具（如 `.trend` / `.channel` / `.rect` / `.polyline`）无条件套它，
     /// 会把合法的 `.segment` 在共享写入边界静默拒掉。
     public static func isRenderableSubType(_ sub: LineSubType, toolType: DrawingToolType) -> Bool {
         guard let rules = styleRules[toolType] else { return true }   // 表里没有 → 放行
@@ -81,7 +86,7 @@ public enum DrawingStyleAvailability {
         }
     }
 
-    /// 本构建**写得出样式矩阵**的工具集（与 `DrawingToolType.implemented` 一致，当前为 `[.horizontal, .trend, .channel, .rect]`）。
+    /// 本构建**写得出样式矩阵**的工具集（与 `DrawingToolType.implemented` 一致，当前为 `[.horizontal, .trend, .channel, .rect, .polyline]`）。
     static var toolsWithStyleMatrix: Set<DrawingToolType> { Set(styleRules.keys) }
 
     /// 该工具的样式语义是否被本构建理解 → **能否编辑**（codex plan-R11-F1）。
@@ -90,8 +95,8 @@ public enum DrawingStyleAvailability {
     }
 
     /// D59 共享单点（tool-aware 版）：写入边界用的 `labelMode` 归一化。
-    /// 未在 `styleRules` 登记的未来/表外工具（如 `.polyline`）原样返回；已登记工具按各自矩阵归一化
-    /// （`.trend`/`.channel`/`.rect` 无标注 → 归 `.hidden`，`.horizontal` 依 `horizontalLabelModeEnabled` 归一化）。
+    /// 未在 `styleRules` 登记的未来/表外工具（如 `.golden`）原样返回；已登记工具按各自矩阵归一化
+    /// （`.trend`/`.channel`/`.rect`/`.polyline` 无标注 → 归 `.hidden`，`.horizontal` 依 `horizontalLabelModeEnabled` 归一化）。
     public static func normalizedLabelMode(current: LabelMode, lineSubType: LineSubType,
                                            toolType: DrawingToolType) -> LabelMode {
         guard let rules = styleRules[toolType] else { return current }
