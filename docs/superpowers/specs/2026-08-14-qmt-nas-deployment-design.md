@@ -145,7 +145,7 @@
 | 4 | `600519.SH` | `600519.SH` | `1762099200` | `1782835199` | 2 | `3ed63584` | `600519.SH_1762099200.zip` |
 | 5 | `000001.SZ` | `000001.SZ` | `1762099200` | `1782835199` | 2 | `3b487658` | `000001.SZ_1762099200.zip` |
 
-（全新空库由 `P11` 插入时主键从 `1, 2, 3` 起编；NAS 生产实库保留既有主键 `id = 3, 4, 5` 并由 `P11b` / `P15` 按主键就地维护。`stock_name` 与 `stock_code` 同值 = §11-R5 已接受的残留，真实 QMT 数据本身没带中文名。）
+（只有 `training_sets_id_seq` 尚未使用过时 `P11` 插入才会落在 `1, 2, 3` —— `P11` 本身不显式指定主键 `id`，全新部署路径的 P9 烟测插入并 P10 删除后不会重置序列；因此 NAS 生产实库沿用既有主键 `id = 3, 4, 5` 并由 `P11b` / `P15` 按主键就地维护。`stock_name` 与 `stock_code` 同值 = §11-R5 已接受的残留，真实 QMT 数据本身没带中文名。）
 
 **f · 供应链 digest 实测到手（C1-8 / T6-7 的输入）**
 
@@ -259,7 +259,7 @@ docker compose 项目 kline-trainer
 3. 用 **3 条手写 INSERT**，不用 `pg_dump`：数据量极小、可读、能在 INSERT 时**直接写入正确的容器内 `file_path`**，一步到位，无需事后 UPDATE，也避开 dump 带 sequence 的麻烦。
 4. **`file_path` = `/data/training-sets/<原文件名>.zip`**（容器内绝对路径）。
    - 已核到落盘边界：DDL 是 `file_path TEXT NOT NULL`（无格式约束），真正执行的读取 SQL 是 `SELECT file_path FROM training_sets WHERE id = $1`，`filename` 由 `rsplit("/", 1)[-1]` 派生 → Linux 绝对路径完全适配（§2.1）。
-5. **从 NAS 现行 active v2 handoff 目录（`kline-trainer-handoff-20260814/training-sets/`）复制第 2 代 zip，严禁从 Mac 归档拷贝；复制后必须在 NAS 上重算第 2 代 CRC32 比对** `d05c7a27` / `3ed63584` / `3b487658`。传坏了或混入 v1 归档的话失败点会落在 App 的完整性校验，症状很难认。
+5. **严格执行受控 runbook P7 门禁流程：复制前先对 NAS 现行 active v2 handoff 目录（`kline-trainer-handoff-20260814/training-sets/`）完成 `P7 HANDOFF PREFLIGHT PASS`（§2.5-e 三包 CRC32、`user_version=2`、单成员 `.db`），通过后再复制到宿主 `$DIR/training-sets/` 并于 NAS 上重算第 2 代 CRC32 比对** `d05c7a27` / `3ed63584` / `3b487658`（严禁从 Mac 归档或 `v1-archive-*` 拷贝）。传坏了或混入 v1 归档的话失败点会落在 App 的完整性校验，症状很难认。
 
 ### D4 · `backendBaseURL` 环境变量的形状
 

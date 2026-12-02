@@ -91,7 +91,6 @@ _B50_FORBIDDEN_SUBSTRINGS: tuple[str, ...] = (
     "回滚到 v1 后库存可用",
     "回滚到 v1 后可服务",
     "回滚到第 1 代后库存可用",
-    "把 v1 放回去恢复服务",
     "恢复 v1 后即可继续服务",
 )
 _B50_FORBIDDEN_REGEXES: tuple[re.Pattern[str], ...] = (
@@ -502,37 +501,24 @@ def _collect_b50_scope_files(repo_root: Path) -> list[Path]:
 
 
 def check_b50_wording(repo_root: Path) -> int:
-    """B50 文案守卫：运维部署作用域内不得宣称回滚到 v1 后库存/服务可用（含汉字间跨行软换行）。"""
+    """B50 文案守卫：运维部署作用域内按段落检查，禁止宣称回滚到 v1 后库存/服务可用（含汉字跨软换行）。"""
     files = _collect_b50_scope_files(repo_root)
     violations: list[str] = []
     for p in files:
         rel = p.relative_to(repo_root).as_posix()
         text = _read_utf8_strict(p, rel=rel)
-        line_hit = False
-        for lineno, line in enumerate(text.splitlines(), start=1):
+        for p_idx, para in enumerate(re.split(r"\n\s*\n", text), start=1):
+            collapsed = re.sub(r"\s+", " ", para).strip()
+            if not collapsed:
+                continue
+            cjk_joined = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", collapsed)
+            no_ws = re.sub(r"\s+", "", para)
             for phrase in _B50_FORBIDDEN_SUBSTRINGS:
-                if phrase in line:
-                    violations.append(f"{rel}:{lineno}: 命中禁用表述 {phrase!r}")
-                    line_hit = True
+                if phrase in cjk_joined:
+                    violations.append(f"{rel}:para#{p_idx}: 命中禁用表述 {phrase!r}")
             for pat in _B50_FORBIDDEN_REGEXES:
-                if pat.search(line):
-                    violations.append(f"{rel}:{lineno}: 命中禁用模式 {pat.pattern!r}")
-                    line_hit = True
-        if not line_hit:
-            for p_idx, para in enumerate(re.split(r"\n\s*\n", text), start=1):
-                collapsed = re.sub(r"\s+", " ", para).strip()
-                if not collapsed:
-                    continue
-                cjk_joined = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", collapsed)
-                no_ws = re.sub(r"\s+", "", para)
-                for phrase in _B50_FORBIDDEN_SUBSTRINGS:
-                    if phrase in collapsed or phrase in cjk_joined:
-                        violations.append(f"{rel}:para#{p_idx}: 命中跨行禁用表述 {phrase!r}")
-                        break
-                for pat in _B50_FORBIDDEN_REGEXES:
-                    if any(pat.search(cand) for cand in (collapsed, cjk_joined, no_ws)):
-                        violations.append(f"{rel}:para#{p_idx}: 命中跨行禁用模式 {pat.pattern!r}")
-                        break
+                if any(pat.search(cand) for cand in (cjk_joined, no_ws)):
+                    violations.append(f"{rel}:para#{p_idx}: 命中禁用模式 {pat.pattern!r}")
     if violations:
         raise ClosureGuardError("B50 文案守卫失败：\n  " + "\n  ".join(violations))
     return len(files)
@@ -878,13 +864,19 @@ def test_tmp_fixture_rejects_spoofed_root_key_and_extra_keys(tmp_path: Path) -> 
 
 
 def test_tmp_b50_rejects_soft_line_break_split_wording(tmp_path: Path) -> None:
-    """B50 文案守卫：词内/词间跨软换行禁止表述必红，跨行否定禁令不得误报。"""
+    """B50 文案守卫：词内/词间跨软换行禁止表述必红，跨行否定禁令（含 `不得\\n把...`）不得误报。"""
     _build_v2_candidate_tree(tmp_path)
     dep = tmp_path / "docs" / "runbooks" / "2026-08-24-qmt-nas-deployment.md"
     base_text = dep.read_text(encoding="utf-8")
 
-    # 0. 跨行否定禁令放行（无误报）
-    dep.write_text(base_text + "\n不得把 v1 包放回去\n恢复服务。\n", encoding="utf-8")
+    # 0. 跨行否定禁令（无论在“不得”后还是“放回去”后折行）均放行
+    dep.write_text(
+        base_text
+        + "\n不得\n把 v1 包放回去恢复服务。\n"
+        + "\n不得\n把 v1 放回去恢复服务。\n"
+        + "\n不得把 v1 包放回去\n恢复服务。\n",
+        encoding="utf-8",
+    )
     assert check_b50_wording(tmp_path) >= 4
 
     # 1. 词间跨软换行
@@ -894,6 +886,11 @@ def test_tmp_b50_rejects_soft_line_break_split_wording(tmp_path: Path) -> None:
 
     # 2. CJK 词内跨软换行
     dep.write_text(base_text + "\n遇到故障可回滚到 v1 后库存可\n用。\n", encoding="utf-8")
+    with pytest.raises(ClosureGuardError, match="B50 文案守卫失败"):
+        check_b50_wording(tmp_path)
+
+    # 3. “把 v1 放回去”跨行恢复服务必红
+    dep.write_text(base_text + "\n出事就把 v1 放回去\n恢复服务。\n", encoding="utf-8")
     with pytest.raises(ClosureGuardError, match="B50 文案守卫失败"):
         check_b50_wording(tmp_path)
 

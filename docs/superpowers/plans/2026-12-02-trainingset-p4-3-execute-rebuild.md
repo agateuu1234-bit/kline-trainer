@@ -59,19 +59,16 @@
      3. 第 2 次 rename：`<parent>/training-sets.new-<ts>` → `<parent>/training-sets`，立即 `os.fsync(<parent>)`；
      4. 对 `<parent>/training-sets/*.zip` 重算 CRC32 校验与清单【新值】一致。
    - **SQL 同步**：将 3 份 SQL 同步到 `$DIR/sql/` 后对其 3 个文件与 `$DIR/sql` 目录执行 `os.fsync` 并 `diff -q` 校验；**任一 `fsync` 或 `diff -q` 失败立即阻断进入 R5**。
-   - **跨双根 + SQL 完整恢复矩阵（先确认写入方启动抑制 + 确认/重建 R0 锁会话并经用户授权）**：
-     - **部分 `$DIR/sql/` 缺失或失配**（`$DIR/sql/` 尚存但 `P11`/`P15`/`P11b` 中部分缺失或校验和失配）：从本地保留并经校验的 R3 部署副本（`~/.local/state/kline-trainer-p4-3/sql_deploy/`）逐字恢复缺失或失配的 `P11`/`P15`/`P11b` 到 `$DIR/sql/`，随后 `diff -q` 逐字比对并 `os.fsync` 已恢复文件及 `$DIR/sql/` 目录；
-     - **整目录 `$DIR/sql/` 丢失或整体损坏**：重建 `$DIR/sql/`（`0755`）并从经核验的仓库来源与保留 R3 部署副本完整恢复全部 **7 个批准 SQL 文件**（`schema.sql`、`2026-08-24-qmt-nas-p6b-schema-shape-check.sql`、`2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql`、`0005_schema_version_fail_closed_forward.sql`、以及保留 R3 `P11`/`P15`/`P11b`），逐一 `diff -q` 验证逐字节一致后，对全部 7 个文件、`$DIR/sql/` 目录与 `$DIR` 父目录执行 `os.fsync`；
-     - **暂存 `.new-<ts>` 校验与重暂存**：提升任何 `.new-<ts>` → `training-sets` 之前，必须校验 `.new-<ts>` 存在且恰好包含清单中 3 个 `.zip`、CRC32 全对且 `user_version=2`；若缺失或残缺，删除 `.new-<ts>` 并从保留的 v2 包（`~/.local/state/kline-trainer-p4-3/out-v2/`）**重新 staging + 校验 + `os.fsync` 文件与 `.new-<ts>`**；
-     - **live `training-sets` 缺失（无论是在首次切过两步 rename 之间，还是在打断后的 v2 重出货 `v1-archive*` + `v2-archive*` 已存在状态）**：⛔ **绝不触碰、改名或删除既有 `v1-archive*`**（保留已存在归档不动），校验（或重新 staging）`.new-<ts>` 后提升为 `training-sets` + `os.fsync(<parent>)`；
-     - **任一或两个根处于 v1/残缺态（含 `(deploy=v1, handoff=v2)`、`(deploy=v2, handoff=v1)`、或双根均 v1 如 Shape ④ 回退态）**：修复**每一个**未达到完整 v2 的根（从保留 v2 包重 staging + 归档[若原为 v1]/替换 + 校验 CRC32）；
-     - ⭐ **无条件全量 re-`fsync` 铁律**：恢复出口在进入 R5（或校验 R6）前，**必须对所有已修复根与表面已正确的根**全部 zip 文件、两个 `training-sets` 目录、两个真实父目录（`$DIR` 与 `kline-trainer-handoff-20260814`）、以及 `$DIR/sql/` 全部 3 份 SQL 文件与 `$DIR/sql` 目录自身无条件重新执行 `os.fsync`，再重算双根 CRC32 与 `$DIR/sql` `diff -q`。
-   - **曝光后重出货准入（v2 → v2 重建）**：当 DB 处于第 2 代（含 `status='sent'` 或 `'reserved'`）且双 live 根与保留清单 v2 一致时，**走重出货入口（不跑首次 v1-only 预检）**：从保留/重跑 R2 产物对齐双根，**保留双处 `training-sets.v1-archive*` 不动（绝不换回也不删除）**，再走 R5 `P15` 复位回 `unsent` + R6 全绿。
-7. **R5 写库边界、带内提交证据与唯一维护恢复处方**：
+   - **跨双根 + `$DIR/sql/` 全部 7 文件完整恢复矩阵（遵循主 spec §3.4「统一持锁恢复决策表」1→2→3）**：
+     - 先确认写入方（`api`、`scheduler`、生成器 CLI）全部停机与锁持状态（若 EOF 先核退原后端/围栏后重启恢复锁）；
+     - **无论表面 R6①–③ 是否看似通过**，一律核查并按需修复双 live 根（`deploy` 与 `handoff`，保留 `v1-archive-*`；清理残缺 `.new`）及 `$DIR/sql/` **全部 7 份批准 SQL 文件**（`schema.sql`、`2026-08-24-qmt-nas-p6b-schema-shape-check.sql`、`2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql`、`0005_schema_version_fail_closed_forward.sql`、以及保留 R3 部署副本 `P11`/`P15`/`P11b`）：缺损任一件即从仓库来源与保留 R3 部署副本（`~/.local/state/kline-trainer-p4-3/sql_deploy/`）重建并逐一 `diff -q` 对账；
+     - ⭐ **无条件全量 re-`fsync` + 持锁门禁**：**必须先完成并确认通过**双 live 根全部 zip 文件 + 两个 `training-sets` 目录 + 两个真实父目录 + `$DIR/sql/` **全部 7 份 SQL 文件** + `$DIR/sql` 目录自身无条件全量 `os.fsync`、7 份 SQL `diff -q` 与 R6①②，**方可进入下方的 DB 分诊与 SQL 执行**（⛔ 不得在 `$DIR/sql/` 全部 7 件与双根 `os.fsync` 未通过前执行 `P11b` 或 `P15`）；
+     - **曝光后重出货准入（v2 → v2 重建）**：当 DB 处于第 2 代（含 `status='sent'` 或 `'reserved'`）且双 live 根与保留清单 v2 一致时，走 R0 锁 + R1/R2（`--old-snapshot <retained-manifest>`）+ **复用已验证 R3 SQL 产物**（不对未变模板重跑 `generate_rebuild_sql.py`）+ R4 双根与 `$DIR/sql/` 全部 7 件核修并全量 `os.fsync`（**保留双处 `v1-archive*` 不动**）+ R5 跳过非幂等 `P11b`、在锁内只跑 `P15` 复位 + 完整 R6①–⑤。
+7. **R5 写库边界、带内提交证据与唯一维护恢复处方（见主 spec §3.4「统一持锁恢复决策表」）**：
    - 在 NAS 生产库**同一持锁持久化 `psql` 会话内**仅执行 `$DIR/sql/` 下的**部署副本 `P11b` → 再执行部署副本 `P15`**（⛔ 会话持续打开直至 R7 活会话放锁，**不在 P15 后退出**）。⛔ **不跑 P10，不跑 P11**，并在实测与交接记录中明写「P11 本轮生成但不执行」为已知残留。
-   - 若 `P11b` 状态存疑：先确认锁状态与原后端确实已死/围栏（按规则 4），在已确认持有的恢复锁下重新读取完整七元组（`SELECT id, stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status FROM training_sets ORDER BY id;`）与清单 `old`/`new` 双向比对分诊：
-     - 全部 == `old`：原尝试已彻底失败且库未改 → 确保文件侧与 `$DIR/sql` 全量完成修复并 re-`fsync` 后重跑 `P11b`；
-     - 全部 == `new`：**严禁重跑 `P11b`** → 完成/复核 `P15`（全部 `unsent` + lease 全 NULL）→ 进 R6；
+   - 若 `P11b` 状态存疑：严格按主 spec §3.4「**统一持锁恢复决策表**（1→2→3）」执行——确认锁与原后端围栏，**先通过规则 6 的双根 + 全部 7 份 `$DIR/sql/` 核修、无条件全量 `os.fsync`、`diff -q` 与 R6①② 门禁**，再在恢复锁下读取完整七元组与生命周期列分诊：
+     - 全部 == `old`：重跑 `P11b` → `P15` → **完整 R6①–⑤**；
+     - 全部 == `new`：**严禁重跑 `P11b`** → 完成/复核 `P15`（全部 `unsent` + lease 全 NULL）→ **完整 R6①–⑤**；
      - 混合/其它：立即停机查明，不动库。
    - ⛔ **本片同步修订主 spec §3.4 (`:349-429`)**，删去与 runbook `:692` 冲突的 `P10 → P11` 人工回滚措辞、更新过时两文件白名单与 pre-P4 P7 表述，统一指向本片唯一维护的恢复规程。
 8. **R7 停服交付状态**：R6 五项全绿并按序显式释放锁后，**`api`、`scheduler`、生成器 CLI 三者全部保持停止**，对外 tailscale 入口不开（`No serve config`），直到切片二落地。
@@ -393,11 +390,11 @@ Unresolved blockers: none
   - **怎么造的**：以 `--old-snapshot /tmp/p4-3-rehearsal/retained/manifest.json` 再次调用真实 `backend/rebuild_training_sets.py` 重跑至 `out_v2_det`。
   - **观察到什么**：`assert_byte_identical(out_v2_a, out_v2_det)` 与 3 包 CRC32 完全相同，源库 4 表计数前后一致（`{'stocks': 2, 'klines': 80376, 'stock_coverage': 2, 'training_sets': 0}`），0 写入。
   - **按处方走到哪个出口**：验证任意时刻重跑可复得逐字节一致的第 2 代产物。
-- **形态④（R5 提交后掉电等价模拟 + 延迟父目录 `fsync` 失败阻断 R5）**：
-  - **⚠️ 诚实边界**：本地 macOS/Docker 无法物理断电测试内核页缓存丢弃，本步采用 spec §3.4 定义的等价状态模拟（将在 CP-1 汇报提请用户显式确认）。
-  - **怎么造的**：① R4 故意 `skip_fsync=True` 切换后在锁会话提交 `P11b`，随即把双 live 根退回 v1 夹具并删除 `sql/schema.sql` 模拟掉电丢失目录项；② 另在真实 R4 第 2 次 rename 后注入父目录 `os.fsync` 抛 `OSError(5, 'Injected EIO...')`。
-  - **观察到什么**：① 重启查 R6①②失败而库 7 元组分诊为 `NEW`，按恢复矩阵修复双根+`sql_dir` 并全量无条件 `os.fsync` 后跳过 `P11b` 跑 `P15`，R6 ①②③全绿；② 延迟 `fsync` 抛 `OSError` 直接阻断 R5，DB 维持 `OLD`。
-  - **按处方走到哪个出口**：库侧为 `NEW` 时绝不重跑 `P11b`，修复文件与 `sql_dir` 后执行 `P15` 并过收口闸。
+- **形态④（R5 提交后掉电等价模拟 + 延迟父目录 `fsync` 失败阻断 R5 + R6①–③ 看似绿但缺 `schema.sql` 补证）**：
+  - **⚠️ 诚实边界**：本地 macOS/Docker 无法物理断电测试内核页缓存丢弃，本步采用 spec §3.4 定义的等价状态模拟（已在 CP-1 获用户显式确认）。
+  - **怎么造的**：① R4 故意 `skip_fsync=True` 切换后在锁会话提交 `P11b`，随即把双 live 根退回 v1 夹具并删除 `sql/schema.sql` 模拟掉电丢失目录项；② 另在真实 R4 第 2 次 rename 后注入父目录 `os.fsync` 抛 `OSError(5, 'Injected EIO...')`；③ 另起隔离容器 `p4-3-clone-powerloss`（`127.0.0.1:55434:5432`）预置 `id=3,4,5` 第 2 代 `NEW` 库行（`d05c7a27`/`3ed63584`/`3b487658`、`unsent`）、双处真实 v2 zip 根与全部 7 份批准 SQL 后**仅删除 `deploy/sql/schema.sql`**，制造「**初始 R6①–③ 全绿但 `$DIR/sql/schema.sql` 缺失**」的场景。
+  - **观察到什么**：① 前两项中，R6①② 失败而库 7 元组分诊为 `NEW`，按统一恢复矩阵修复双根 + `sql_dir` 并全量无条件 `os.fsync` 后跳过 `P11b` 跑 `P15`，R6①–③ 全绿；延迟 `fsync` 抛 `OSError` 直接阻断 R5（DB 维持 `OLD`）；② 在 `p4-3-clone-powerloss` 中，初始检得 `INIT_R6_12_DEPLOY`/`INIT_R6_12_HANDOFF` 均为 `user_version=2` + 正确 CRC32、`INIT_R6_3: 3|0|0|0`（R6①–③ 全绿），而无条件 SQL 巡检立即检出 `DETECTED_SQL_DEFECTS: ['schema.sql']` → 补齐全部 7 份批准 SQL（`ALL_7_SQL_DIFF_Q_PASS: 7/7`）与 `UNCONDITIONAL_ALL7_SQL_AND_DUAL_ROOT_FSYNC_DONE: 7_sqls + 2_roots` → 持锁（`pid=108`）查完整七元组分诊为 `NEW`，跳过 `P11b` 只跑 `P15`（stdout `COMMIT`/`SCRIPT_DONE_P15`/`108`，stderr `NOTICE: P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL`）→ 放锁后复核完整 **R6①–⑤** 全绿（`POST_R6_12_DEPLOY`/`HANDOFF` 吻合、`POST_R6_3: 3|0|0|0`、`POST_R6_5_ALL7_DIFF_Q_AND_REPO_SQL_MATCH: 7/7_AND_3_REPO_SQL`、`LOCKS_END: 0`，R6④ 在宿主同日执行 `pytest` 4 模块零 skip 全绿）。
+  - **按处方走到哪个出口**：无论初始 R6①–③ 是否看似通过，严格按主 spec §3.4「统一持锁恢复决策表（1→2→3）」先修全双根与全部 7 份 SQL 并无条件全量 `os.fsync`，再持锁按七元组分诊（`NEW` 绝不重跑 `P11b`，只执行 `P15`），最终过完整 R6①–⑤ 收口并清理 `p4-3-clone-powerloss`。
 - **非崩溃形态⑤（曝光后重出货：完整 Task 5 覆写隔离候选树 R1–R6 + 本地 R3 拒签 + 打断后 v2 重出货）**：
   - **怎么造的**：基于第 2 代克隆库（设 `id=1` 为 `status='sent'` + 完整租约三列）+ 双处 v2 目录 + 双处 `v1-archive`（快照 6 个文件 `(inode, size, mtime_ns, crc32)`）；在 `/tmp/p4-3-rehearsal/candidate_repo/` 完整施加 Task 5 全部预期变更（v2 SQL、`p4_3_v2_manifest_tuples.json`、同步文档、迁移后 3 个测试模块与激活真仓测试的 `test_rebuild_closure_guards.py`）；再造一次重出货 R4 将 `deploy/training-sets` 归档为 `v2-archive` 后、`.new` 提升前中断。
   - **观察到什么**：① 走重出货准入（DB v2 + 双根匹配保留清单），R2 `--old-snapshot` 产出与 `out_v2_a` 逐字节一致；② 从 `candidate_repo/backend` 执行 `python ./generate_rebuild_sql.py --manifest ... --out-dir /tmp/p4-3-rehearsal/r3_should_fail` 返回非零且 **stderr** 精确打印 `SQL 生成中止：结构 diff 失败：生成结果与模板完全相同、VALUES 未变化（p11_expected）`；③ 打断后恢复助手绝不动两处 `v1-archive`，补齐 `.new -> live` 并全量 re-`fsync`；④ 带内 `P15` 将 `sent` 复位回 `unsent`（lease 三列 `NULL`）；⑤ 跑齐 R6 ①–⑤ 全部 5 项：双根 CRC32 与 `user_version=2`/单成员 `.db` 对齐、`training_sets` 3 行双向 `EXCEPT ALL == 0` 且全 `unsent`/NULL 租约、4 模块 `--junitxml` pytest 门实测 `147 passed in 6.57s`（`tests=147, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）、SQL/manifest 对账一致，且两处 `v1-archive` 共 6 个文件 `(inode, size, mtime_ns, crc32)` 零变化。
@@ -473,12 +470,12 @@ Unresolved blockers: none
 - **R6③（NAS 生产库 `training_sets` 完整七元组双向 `EXCEPT ALL` 与状态）**：
   - 查询输出：`3|0|0|0`（恰好 3 行：`id=3,4,5`；双向 `EXCEPT ALL` 均为 0；全部 `status='unsent'`、`lease_id/lease_expires_at/reserved_at` 全为 `NULL`）。
 - **R6④（4 模块零 skip `--junitxml` 闭合守卫）**：
-  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit-r3.xml` → **`151 passed in 7.10s`**（`tests=151, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
+  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit-r4.xml` → **`151 passed in 6.93s`**（`tests=151, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
 - **R6⑤（部署 SQL 与清单夹具等价性）**：
   - NAS `$DIR/sql/{P11,P15,P11b}` 与 `docs/runbooks/{P11,P15,P11b}` 三份 `cat | diff -q` 全过；`backend/tests/fixtures/p4_3_v2_manifest_tuples.json` 与 `manifest-v2.json` `old`/`new` 逐项相等。
 - **Task 6 全量测试实测（本机 + 强制 Linux 工作流逐字容器）**：
-  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1806 passed in 219.23s (0:03:39)`**（0 failed, 0 skipped, 0 errored）；
-  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，`COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs` 剥离 macOS 扩展元数据后安装 `backend/requirements-test.txt` 并逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1806 passed, 1 warning in 220.73s (0:03:40)`**，`LINUX_JUNIT_SUMMARY: tests=1806, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
+  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1806 passed in 221.39s (0:03:41)`**（0 failed, 0 skipped, 0 errored）；
+  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，`COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs` 剥离 macOS 扩展元数据后安装 `backend/requirements-test.txt` 并逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1806 passed, 1 warning in 224.03s (0:03:44)`**，`LINUX_JUNIT_SUMMARY: tests=1806, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
   - 并行隔离验证：`git diff --name-only origin/main...HEAD` 零触碰 `ios/**`、`backend/qmt_{fetch,manifest,pool,fsroot}.py` 及对应测试、`docs/runbooks/2026-08-24-qmt-nas-expose.sh`。
 
 ---

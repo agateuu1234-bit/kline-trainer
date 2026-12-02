@@ -536,18 +536,26 @@ want = {
     '000001.SZ_1762099200.zip': ('000001.SZ_1762099200.db', '3b487658'),
 }
 got = sorted(p.name for p in handoff.glob('*.zip'))
-assert got == sorted(want), f'handoff 集合不符: {got}'
+if got != sorted(want):
+    raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: 集合不符 {got} != {sorted(want)}')
 for fname, (want_db, want_crc) in want.items():
     raw = (handoff / fname).read_bytes()
     crc = f'{zlib.crc32(raw) & 0xffffffff:08x}'
-    assert crc == want_crc, f'{fname}: crc={crc} != {want_crc}'
+    if crc != want_crc:
+        raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: {fname} crc={crc} != {want_crc}')
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        assert zf.namelist() == [want_db], f'{fname}: members={zf.namelist()}'
+        if zf.namelist() != [want_db]:
+            raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: {fname} members={zf.namelist()} != {[want_db]}')
         with tempfile.NamedTemporaryFile(suffix='.db') as tmp:
             tmp.write(zf.read(want_db))
             tmp.flush()
-            ver = sqlite3.connect(tmp.name).execute('PRAGMA user_version').fetchone()[0]
-            assert ver == 2, f'{fname}: user_version={ver} != 2'
+            conn = sqlite3.connect(tmp.name)
+            try:
+                ver = conn.execute('PRAGMA user_version').fetchone()[0]
+            finally:
+                conn.close()
+            if ver != 2:
+                raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: {fname} user_version={ver} != 2')
 print('P7 HANDOFF PREFLIGHT PASS:', sorted((k, v[1]) for k, v in want.items()))
 PY"
 ```
