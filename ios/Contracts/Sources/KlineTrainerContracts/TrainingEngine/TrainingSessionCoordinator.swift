@@ -249,27 +249,35 @@ public final class TrainingSessionCoordinator {
     public func startNewNormalSession() async throws -> TrainingEngine {
         let fees = try settings.snapshotFeesIfReady()        // D2 fail-closed：loadError → throw（reader 未开）
         let start = try startingCapital()                    // app.sqlite source；reader 未开，throw 无副作用
-        // §4.7f provenance：选训练组 → 打开；损坏（source=训练组只读 DB）→ 删 + 重试另一文件。
+        // §4.7f provenance：选训练组 → 打开并读取验证；损坏（source=训练组只读 DB）→ 关闭/删/重试另一文件。
         var attempts = cache.listAvailable().count + 1       // 有界（即便 delete 静默失败仍终止）
-        var opened: (reader: any TrainingSetReader, file: TrainingSetFile)?
-        while attempts > 0, opened == nil {
+        var loaded: (reader: any TrainingSetReader, file: TrainingSetFile,
+                     allCandles: [Period: [KLineCandle]], meta: TrainingSetMeta, maxTick: Int)?
+        while attempts > 0, loaded == nil {
             attempts -= 1
             guard let file = cache.pickRandom() else {
                 throw AppError.trainingSet(.fileNotFound)    // 缓存耗尽 → caller 重下
             }
+            var openedReader: (any TrainingSetReader)?
             do {
-                opened = (try openReader(for: file), file)
+                let r = try openReader(for: file)
+                openedReader = r
+                let allCandles = try r.loadAllCandles()
+                let meta = try r.loadMeta()                  // F2：起始点 tick 派生
+                let mt = try maxTick(from: allCandles)       // D3
+                loaded = (r, file, allCandles, meta, mt)
             } catch where isCorruptTrainingSet(error) {
+                openedReader?.close()
                 try? cache.delete(file)   // best-effort 删损坏训练组（可弃）：.fileNotFound=已删 / .diskFull=留待下次；均不阻重试
+            } catch {
+                openedReader?.close()
+                throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
             }
         }
-        guard let (reader, file) = opened else {
+        guard let (reader, file, allCandles, meta, mt) = loaded else {
             throw AppError.trainingSet(.fileNotFound)
         }
         do {
-            let allCandles = try reader.loadAllCandles()
-            let meta = try reader.loadMeta()                  // F2：起始点 tick 派生
-            let mt = try maxTick(from: allCandles)            // D3
             let startTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)
             let engine = try TrainingEngine.make(
                 .normal(fees: fees, maxTick: mt),
@@ -306,9 +314,21 @@ public final class TrainingSessionCoordinator {
             try pendingRepo.clearPending()                   // durable 清（app.sqlite 写，非删）
             return nil                                       // 首页降级到新局
         }
+        let allCandles: [Period: [KLineCandle]]
+        let mt: Int
         do {
-            let allCandles = try reader.loadAllCandles()
-            let mt = try maxTick(from: allCandles)
+            allCandles = try reader.loadAllCandles()
+            mt = try maxTick(from: allCandles)
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            try? cache.delete(file)
+            try pendingRepo.clearPending()
+            return nil
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+        do {
             let position = try decodePosition(pending.positionData)
             // codex WB R8 finding 2：load 时归一化重复/空已知 id——单一 chokepoint，使 engine 携带的
             // loadedDrawingsLossy/drawings 恒无 dup/empty id，autosave（saveProgress）的
@@ -490,12 +510,23 @@ public final class TrainingSessionCoordinator {
             try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏；record 仍在 app.sqlite（不删）
             throw AppError.persistence(.dbCorrupted)         // 无法替代，surface
         }
-        let engine: TrainingEngine
+        let allCandles: [Period: [KLineCandle]]
+        let meta: TrainingSetMeta
         do {
             // maxTick 由 .review(record) 内部据 record.finalTick 派生；make 亦校验 .m3 非空 +
             // m3.last.endGlobalIndex >= finalTick，故此处不重复 maxTick(from:)（D3 / LOW#8）。
-            let allCandles = try reader.loadAllCandles()
-            let meta = try reader.loadMeta()                  // B3：起始点 tick 派生（review 从训练起点重演）
+            allCandles = try reader.loadAllCandles()
+            meta = try reader.loadMeta()                  // B3：起始点 tick 派生（review 从训练起点重演）
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            try? cache.delete(file)
+            throw AppError.persistence(.dbCorrupted)
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+        let engine: TrainingEngine
+        do {
             let metaStartTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)
             // codex whole-branch R6（high）：R5 在 `resumePendingReview` 加的 guard 只挡 `w.stepTick`
             // 越出 `0...finalTick`，未验下界——`metaStartTick`（训练组起点，可 >0）才是 `ReviewFlow.
@@ -571,10 +602,22 @@ public final class TrainingSessionCoordinator {
             try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏；record 仍在 app.sqlite（不删）
             throw AppError.persistence(.dbCorrupted)         // 无法替代，surface
         }
+        let allCandles: [Period: [KLineCandle]]
+        let meta: TrainingSetMeta
+        let mt: Int
         do {
-            let allCandles = try reader.loadAllCandles()
-            let meta = try reader.loadMeta()                  // F2：起始点 tick 派生（replay 从头）
-            let mt = try maxTick(from: allCandles)
+            allCandles = try reader.loadAllCandles()
+            meta = try reader.loadMeta()                  // F2：起始点 tick 派生（replay 从头）
+            mt = try maxTick(from: allCandles)
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            try? cache.delete(file)
+            throw AppError.persistence(.dbCorrupted)
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+        do {
             let startTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)
             let engine = try TrainingEngine.make(
                 .replay(fees: record.feeSnapshot, maxTick: mt),
@@ -900,6 +943,11 @@ public final class TrainingSessionCoordinator {
         do {
             allCandles = try reader.loadAllCandles()
             mt = try maxTick(from: allCandles)
+        } catch where isCorruptTrainingSet(error) {
+            reader.close()
+            try? cache.delete(file)
+            try pendingReplayRepo.clearReplay()
+            return nil
         } catch {
             reader.close()
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))

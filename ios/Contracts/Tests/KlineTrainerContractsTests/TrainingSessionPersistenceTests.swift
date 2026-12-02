@@ -1233,4 +1233,233 @@ struct TrainingSessionPersistenceTests {
         #expect(d.revealTick == appended.revealTick)       // routeDrawingCommit 盖的 revealTick 也保真
         #expect(d.colorToken == appended.colorToken && d.labelMode == appended.labelMode)  // 落盘值 == append 时值
     }
+
+    // MARK: - V7：loadAllCandles() 损坏淘汰 + 仅训组可弃红线
+
+    final class LoadThrowingReader: TrainingSetReader, @unchecked Sendable {
+        let meta: TrainingSetMeta
+        let error: AppError
+        private(set) var closed = false
+        init(meta: TrainingSetMeta = TrainingSetMeta(stockCode: "X", stockName: "X",
+                                                     startDatetime: 1, endDatetime: 2),
+             error: AppError = .persistence(.dbCorrupted)) {
+            self.meta = meta
+            self.error = error
+        }
+        func loadMeta() throws -> TrainingSetMeta { meta }
+        func loadAllCandles() throws -> [Period: [KLineCandle]] { throw error }
+        func close() { closed = true }
+    }
+
+    struct RoutingStubFactory: TrainingSetDBFactory {
+        let makeReader: @Sendable (URL) -> TrainingSetReader
+        func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+            makeReader(file)
+        }
+    }
+
+    private static func finishedRecord(filename: String = "set.sqlite") -> TrainingRecord {
+        TrainingRecord(
+            id: nil, trainingSetFilename: filename, createdAt: 1,
+            stockCode: "X", stockName: "X", startYear: 2020, startMonth: 1,
+            totalCapital: 100_000, profit: 0, returnRate: 0, maxDrawdown: 0,
+            buyCount: 0, sellCount: 0,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            finalTick: 7)
+    }
+
+    @Test("V7-1: startNewNormalSession loadAllCandles() 抛 .dbCorrupted 时淘汰坏缓存并回退健康第二候选")
+    func startNewNormalSession_evictsBadLoadAllCandlesAndFallsBackToHealthySecondCandidate() async throws {
+        let badReader = LoadThrowingReader()
+        let healthyReader = MetaSpyReader(candles: Self.validCandles())
+        let cache = InMemoryCacheManager()
+        cache._seedForTesting([
+            Self.cachedFile(id: 1, filename: "a_corrupt.sqlite"),
+            Self.cachedFile(id: 2, filename: "b_healthy.sqlite"),
+        ])
+        cache.pickOverride = { files in files.sorted { $0.filename < $1.filename }.first }
+        let records = InMemoryRecordRepository()
+        let pending = InMemoryPendingTrainingRepository()
+        let coord = TrainingSessionCoordinator(
+            dbFactory: RoutingStubFactory { url in
+                if url.lastPathComponent == "a_corrupt.sqlite" { return badReader }
+                return healthyReader
+            },
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+
+        let engine = try await coord.startNewNormalSession()
+        #expect(badReader.closed == true)
+        #expect(cache.listAvailable().map(\.filename) == ["b_healthy.sqlite"])
+        #expect((coord.activeReader as? MetaSpyReader) === healthyReader)
+        #expect(engine.tick.maxTick == 7)
+        await coord.endSession()
+    }
+
+    @Test("V7-2: startNewNormalSession 全部候选在 loadAllCandles() 损坏时抛 .fileNotFound 且清空缓存")
+    func startNewNormalSession_allCandidatesBadOnLoadAllCandles_throwsFileNotFoundAndEmptiesCache() async throws {
+        let r1 = LoadThrowingReader()
+        let r2 = LoadThrowingReader()
+        let cache = InMemoryCacheManager()
+        cache._seedForTesting([
+            Self.cachedFile(id: 1, filename: "a_bad.sqlite"),
+            Self.cachedFile(id: 2, filename: "b_bad.sqlite"),
+        ])
+        cache.pickOverride = { files in files.sorted { $0.filename < $1.filename }.first }
+        let records = InMemoryRecordRepository()
+        let pending = InMemoryPendingTrainingRepository()
+        let coord = TrainingSessionCoordinator(
+            dbFactory: RoutingStubFactory { url in
+                if url.lastPathComponent == "a_bad.sqlite" { return r1 }
+                return r2
+            },
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+
+        await #expect(throws: AppError.trainingSet(.fileNotFound)) {
+            _ = try await coord.startNewNormalSession()
+        }
+        #expect(r1.closed == true)
+        #expect(r2.closed == true)
+        #expect(cache.listAvailable().isEmpty)
+    }
+
+    @Test("V7-3: resumePending loadAllCandles() 损坏时关 reader、淘汰缓存、清 pending 并返 nil")
+    func resumePending_badLoadAllCandles_evictsCacheClearsPendingReturnsNil() async throws {
+        let badReader = LoadThrowingReader()
+        let records = InMemoryRecordRepository()
+        let pending = InMemoryPendingTrainingRepository()
+        try pending.savePending(try Self.deterministicPending())
+        let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
+        let coord = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: badReader),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+
+        let engine = try await coord.resumePending()
+        #expect(engine == nil)
+        #expect(badReader.closed == true)
+        #expect(cache.listAvailable().isEmpty)
+        #expect(try pending.loadPending() == nil)
+    }
+
+    @Test("V7-4: buildReviewEngine (review) loadAllCandles() 损坏时关 reader、淘汰缓存、抛 .dbCorrupted 且保留 record")
+    func buildReviewEngine_badLoadAllCandles_evictsCacheThrowsDbCorruptedKeepsRecord() async throws {
+        let badReader = LoadThrowingReader()
+        let records = InMemoryRecordRepository()
+        let pending = InMemoryPendingTrainingRepository()
+        let recId = try records.insertRecord(Self.finishedRecord(), ops: [], drawings: [])
+        let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
+        let coord = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: badReader),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+
+        await #expect(throws: AppError.persistence(.dbCorrupted)) {
+            _ = try await coord.review(recordId: recId)
+        }
+        #expect(badReader.closed == true)
+        #expect(cache.listAvailable().isEmpty)
+        let bundle = try records.loadRecordBundle(id: recId)
+        #expect(bundle.0.id == recId)
+    }
+
+    @Test("V7-5: replay loadAllCandles() 损坏时关 reader、淘汰缓存、抛 .dbCorrupted 且保留 record")
+    func replay_badLoadAllCandles_evictsCacheThrowsDbCorruptedKeepsRecord() async throws {
+        let badReader = LoadThrowingReader()
+        let records = InMemoryRecordRepository()
+        let pending = InMemoryPendingTrainingRepository()
+        let recId = try records.insertRecord(Self.finishedRecord(), ops: [], drawings: [])
+        let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
+        let coord = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: badReader),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+
+        await #expect(throws: AppError.persistence(.dbCorrupted)) {
+            _ = try await coord.replay(recordId: recId)
+        }
+        #expect(badReader.closed == true)
+        #expect(cache.listAvailable().isEmpty)
+        let bundle = try records.loadRecordBundle(id: recId)
+        #expect(bundle.0.id == recId)
+    }
+
+    @Test("V7-6: resumePendingReplay loadAllCandles() 损坏时关 reader、淘汰缓存、清 pending_replay、返 nil 且保留 record")
+    func resumePendingReplay_badLoadAllCandles_evictsCacheClearsReplayReturnsNil() async throws {
+        let records = InMemoryRecordRepository()
+        let pending = InMemoryPendingTrainingRepository()
+        let pendingReplay = InMemoryPendingReplayRepository()
+        let recId = try records.insertRecord(Self.finishedRecord(), ops: [], drawings: [])
+        let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
+
+        // First populate a valid PendingReplay slot via healthy coordinator.
+        let healthyReader = MetaSpyReader(candles: Self.validCandles())
+        let healthyCoord = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: healthyReader),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: pendingReplay,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+        let replayEngine = try await healthyCoord.replay(recordId: recId)
+        replayEngine.holdOrObserve(panel: .upper)
+        try await healthyCoord.saveProgress(engine: replayEngine)
+        await healthyCoord.endSession()
+        #expect(try pendingReplay.loadReplay() != nil)
+
+        // Now resume with a corrupt reader failing inside loadAllCandles().
+        let badReader = LoadThrowingReader()
+        let badCoord = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: badReader),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: pendingReplay,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+
+        let resumed = try await badCoord.resumePendingReplay(recordId: recId)
+        #expect(resumed == nil)
+        #expect(badReader.closed == true)
+        #expect(cache.listAvailable().isEmpty)
+        #expect(try pendingReplay.loadReplay() == nil)
+        let bundle = try records.loadRecordBundle(id: recId)
+        #expect(bundle.0.id == recId)
+    }
 }
