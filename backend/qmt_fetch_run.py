@@ -3079,9 +3079,21 @@ class _RecoveryContext:
             inflight_recovered=self.inflight_recovered,
         )
 
-    def reject_report(self, exc: BaseException) -> RunReport:
+    def reject_report(
+        self, exc: BaseException, *, failure_code: str | None = None
+    ) -> RunReport:
+        if failure_code is None:
+            if isinstance(exc, ManifestVersionError):
+                failure_code = "manifest_version_mismatch"
+            elif isinstance(exc, ManifestInvalidError):
+                failure_code = "manifest_invalid"
+            elif isinstance(
+                exc, (MarkerInvalidError, NotARegularFileError, _FileVerifyMismatch)
+            ):
+                failure_code = "inflight_invalid"
         return _build_run_report(
             status="startup_rejected",
+            failure_code=failure_code,
             manifest=self.last_committed,
             batch_failed=self.batch_failed,
             inflight_recovered=self.inflight_recovered,
@@ -5341,6 +5353,11 @@ def _handle_copy_stock_exception(
     if isinstance(exc, (qmt_fetch.InflightMarkerTooLargeError, ValueError)):
         return "halt", _build_run_report(
             status="startup_rejected",
+            failure_code=(
+                "inflight_invalid"
+                if isinstance(exc, qmt_fetch.InflightMarkerTooLargeError)
+                else None
+            ),
             manifest=last_committed_manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,

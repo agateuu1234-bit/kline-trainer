@@ -9797,5 +9797,102 @@ def test_l3_review_fixes_error_tags_downgrade_attestation_schema_except_and_proo
         # code1 was committed during copy loop; final failure must NOT overwrite that disk manifest
         assert json.loads((stg_path / MANIFEST_NAME).read_text(encoding="utf-8"))["cursor"]["SH"] == 2
         assert (stg_path / MANIFEST_NAME).read_bytes() == post_copy_disk_bytes[0]
+
+        # Re-Review Fix #4: _RecoveryContext.reject_report & InflightMarkerTooLargeError failure_code wiring
+        _put_source_file(src_path, rel_1m, data_1m)
+        _wipe_stg()
+        rep_base4 = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT, quota={"SH": 0, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_base4.status == "completed"
+        base_m4 = copy.deepcopy(rep_base4.manifest)
+
+        valid_marker_dict = {
+            "code": code0,
+            "universe_idx": 0,
+            "targets": [rel_1m, rel_d],
+            "parts": [f"{rel_1m}.part", f"{rel_d}.part"],
+            "started_at": "2026-12-01T00:00:00Z",
+        }
+        real_fence = qmt_fetch_run._fence_inflight_marker_durable
+
+        # (i) .inflight.json unlinked right at _fence_inflight_marker_durable -> startup_rejected + inflight_invalid
+        (stg_path / INFLIGHT).write_text(json.dumps(valid_marker_dict), encoding="utf-8")
+
+        def unlink_at_fence(stg_fd_, marker_digest_):
+            (stg_path / INFLIGHT).unlink()
+            return real_fence(stg_fd_, marker_digest_)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_fence_inflight_marker_durable", unlink_at_fence)
+            rep_fence_unlink = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, quota={"SH": 0, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_fence_unlink.status == "startup_rejected"
+        assert rep_fence_unlink.failure_code == "inflight_invalid"
+
+        # (ii) .inflight.json replaced with a FIFO right at _fence_inflight_marker_durable -> startup_rejected + inflight_invalid
+        (stg_path / INFLIGHT).write_text(json.dumps(valid_marker_dict), encoding="utf-8")
+
+        def fifo_at_fence(stg_fd_, marker_digest_):
+            (stg_path / INFLIGHT).unlink()
+            os.mkfifo(stg_path / INFLIGHT)
+            return real_fence(stg_fd_, marker_digest_)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_run, "_fence_inflight_marker_durable", fifo_at_fence)
+            rep_fence_fifo = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, quota={"SH": 0, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_fence_fifo.status == "startup_rejected"
+        assert rep_fence_fifo.failure_code == "inflight_invalid"
+        if (stg_path / INFLIGHT).exists():
+            (stg_path / INFLIGHT).unlink()
+
+        # (iii) contradictory inflight_recovery_state (phase="refunded" with missing .inflight.json) -> startup_rejected + manifest_invalid
+        m_contradict = copy.deepcopy(base_m4)
+        m_contradict["cursor"]["SH"] = 0
+        m_contradict["inflight_rollbacks"] = {"SH:0": 3}
+        m_contradict["inflight_recovery_state"] = {
+            "phase": "refunded",
+            "tier": 3,
+            "code": code0,
+            "market": "SH",
+            "universe_idx": 0,
+            "marker_digest": "a" * 64,
+            "pre_refund_cursor": 0,
+        }
+        (stg_path / MANIFEST_NAME).write_text(json.dumps(m_contradict), encoding="utf-8")
+        rep_contradict = qmt_fetch_run.run_fetch(
+            src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+            source_mount=_DEFAULT_SOURCE_MOUNT, quota={"SH": 0, "SZ": 0, "BJ": 0},
+            src_abs_path=norm_src,
+        )
+        assert rep_contradict.status == "startup_rejected"
+        assert rep_contradict.failure_code == "manifest_invalid"
+
+        # Also verify InflightMarkerTooLargeError in _handle_copy_stock_exception -> startup_rejected + inflight_invalid
+        _wipe_stg()
+        with monkeypatch.context() as mc:
+            mc.setattr(
+                qmt_fetch,
+                "copy_stock",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    qmt_fetch.InflightMarkerTooLargeError("marker too large")
+                ),
+            )
+            rep_too_large = qmt_fetch_run.run_fetch(
+                src_fd, stg_fd, lock_fd=lock_fd, stg_abs_path=norm_stg, seed=seed,
+                source_mount=_DEFAULT_SOURCE_MOUNT, quota={"SH": 1, "SZ": 0, "BJ": 0},
+                src_abs_path=norm_src,
+            )
+        assert rep_too_large.status == "startup_rejected"
+        assert rep_too_large.failure_code == "inflight_invalid"
     finally:
         os.close(lock_fd)

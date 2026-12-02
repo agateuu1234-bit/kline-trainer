@@ -701,20 +701,18 @@ def test_cli_admitted_escape_priorities_and_pre_holder_manifest_swap(
         record_calls[0] += 1
         return real_rec(*a, **kw)
 
-    def swap_manifest_on_admitted_escape(*a, **kw):
-        try:
-            return real_vsb(*a, **kw)
-        except SourceBoundaryError as exc:
-            if exc.admitted_source_root:
-                swapped = json.loads(orig_manifest_text)
-                swapped["cursor"]["SH"] = 1
-                mf_path.write_text(json.dumps(swapped), encoding="utf-8")
-            raise
+    def swap_manifest_in_recheck(*a, **kw):
+        real_asfa(*a, **kw)
+        if admitted_raised[0]:
+            swapped = json.loads(orig_manifest_text)
+            swapped["cursor"]["SH"] = 1
+            mf_path.write_text(json.dumps(swapped), encoding="utf-8")
 
     holder_mtime_before = (dest / ".staging.lock.holder").stat().st_mtime_ns
     holder_bytes_before = (dest / ".staging.lock.holder").read_bytes()
     with monkeypatch.context() as mc:
-        mc.setattr(qmt_source_boundary, "_verify_source_boundary_with_probes", swap_manifest_on_admitted_escape)
+        mc.setattr(qmt_source_boundary, "_verify_source_boundary_with_probes", mark_admitted_escape)
+        mc.setattr(qmt_source_boundary, "assert_source_fd_still_at", swap_manifest_in_recheck)
         mc.setattr(qmt_fetch_run, "_record_admitted_source_escape", spy_record)
         rc4, _o, err4 = qmt_fetch_cli._run_cli_for_test(
             ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
@@ -1328,6 +1326,39 @@ def test_cli_reuse_manifest_swap_and_lock_swap_during_reverify_block_holder(
     assert holder_path.stat().st_mtime_ns == holder_mtime_b
     assert run_fetch_calls[0] == 0
 
+    # (c) Manifest swapped during Step 4 assert_source_fd_still_at on ordinary existing-lock reuse -> blocks .holder
+    mf_path.write_text(json.dumps(orig_manifest), encoding="utf-8")
+    holder_before_c = holder_path.read_bytes()
+    holder_mtime_c = holder_path.stat().st_mtime_ns
+    real_asfa = qmt_source_boundary.assert_source_fd_still_at
+    vsb_done = [False]
+
+    def mark_vsb_done(*a, **kw):
+        res = real_vsb(*a, **kw)
+        vsb_done[0] = True
+        return res
+
+    def swap_manifest_during_step4(*a, **kw):
+        real_asfa(*a, **kw)
+        if vsb_done[0]:
+            swapped = copy.deepcopy(orig_manifest)
+            swapped["cursor"]["SH"] = 1
+            mf_path.write_text(json.dumps(swapped), encoding="utf-8")
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_source_boundary, "_verify_source_boundary_with_probes", mark_vsb_done)
+        mc.setattr(qmt_source_boundary, "assert_source_fd_still_at", swap_manifest_during_step4)
+        mc.setattr(qmt_fetch_run, "_run_fetch_for_test", forbid_run_fetch)
+        rc_c, _o, err_c = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
+            **_probe_kwargs(fx),
+        )
+    assert rc_c == 1
+    assert "FAIL_MANIFEST_INVALID" in err_c and "manifest_state_changed" in err_c
+    assert holder_path.read_bytes() == holder_before_c
+    assert holder_path.stat().st_mtime_ns == holder_mtime_c
+    assert run_fetch_calls[0] == 0
+
 
 def test_cli_missing_lock_recovery_exception_closes_and_releases_flock(
     tmp_path: Path, monkeypatch
@@ -1492,3 +1523,28 @@ def test_cli_end_to_end_declared_error_tags_bootstrap_inflight_and_recovery_fenc
         )
     assert rc3 == 1
     assert "FAIL_MANIFEST_INVALID" in err3 and "manifest_state_changed" in err3
+
+    # 4. Unlink .inflight.json right at _fence_inflight_marker_durable -> FAIL_MANIFEST_INVALID + inflight_invalid
+    fx4, dest4 = _bootstrap_valid_staging(tmp_path / "fence_unlink_inf", seed="s4", quota="SH=0,SZ=0,BJ=0")
+    rel4_1m, _, rel4_d, _ = fx4["payloads"]["600000.SH"]
+    marker_payload4 = {
+        "code": "600000.SH",
+        "universe_idx": 0,
+        "targets": [rel4_1m, rel4_d],
+        "parts": [f"{rel4_1m}.part", f"{rel4_d}.part"],
+        "started_at": "2026-12-01T00:00:00Z",
+    }
+    (dest4 / qmt_fetch.INFLIGHT).write_text(json.dumps(marker_payload4), encoding="utf-8")
+
+    def unlink_inflight_at_fence(stg_fd_, marker_digest_):
+        (dest4 / qmt_fetch.INFLIGHT).unlink()
+        return real_fence(stg_fd_, marker_digest_)
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fetch_run, "_fence_inflight_marker_durable", unlink_inflight_at_fence)
+        rc4, _o, err4 = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx4["norm_src"], "--dest", qmt_fsroot.normalize_abs_path(str(dest4)), "--seed", "s4"],
+            **_probe_kwargs(fx4),
+        )
+    assert rc4 == 1
+    assert "FAIL_MANIFEST_INVALID" in err4 and "inflight_invalid" in err4

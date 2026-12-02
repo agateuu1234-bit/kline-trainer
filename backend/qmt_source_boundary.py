@@ -638,9 +638,9 @@ def resolve_mount_identity(
     src_mnt_id = reader(src_fd)
 
     if src_mnt_id is not None:
-        if entries and not any(e.mount_id is not None for e in entries):
+        if not any(e.mount_id is not None for e in entries):
             raise MountProbeUnavailableError(
-                "挂载表缺少 mount_id 字段（可能回退到了不含 mountinfo 元数据的 mount 输出），无法完成内核挂载实例绑定"
+                "挂载表为空或缺少 mount_id 字段（可能回退到了不含 mountinfo 元数据的 mount 输出），无法完成内核挂载实例绑定"
             )
         matches = [e for e in entries if e.mount_id == src_mnt_id]
         if len(matches) != 1:

@@ -1499,6 +1499,30 @@ def test_linux_mount_fallback_missing_mountinfo_with_fdinfo_fails_mount_table_un
         assert exc_info.value.error_code == "mount_table_unavailable"
         assert exc_info.value.gate == "gate_4"
 
+        # Empty /bin/mount stdout when /proc/self/mountinfo missing & fdinfo mnt_id present -> mount_table_unavailable
+        with monkeypatch.context() as mc:
+            mc.setattr(
+                qmt_source_boundary.subprocess,
+                "run",
+                lambda cmd, **kw: (
+                    SimpleNamespace(stdout="")
+                    if cmd in (["/bin/mount"], ["/usr/bin/mount"])
+                    else (_ for _ in ()).throw(AssertionError(f"unexpected cmd: {cmd!r}"))
+                ),
+            )
+            with pytest.raises(SourceBoundaryError) as empty_exc:
+                _verify_source_boundary_with_probes(
+                    str(src),
+                    stg_fd=stg_fd,
+                    stg_abs_path=str(stg),
+                    mode="baseline",
+                    mount_table_reader=None,
+                    fd_mount_id_reader=None,
+                    fstatvfs_fn=lambda _fd: _make_statvfs(os.ST_RDONLY),
+                )
+        assert empty_exc.value.error_code == "mount_table_unavailable"
+        assert empty_exc.value.gate == "gate_4"
+
         # Real mountinfo entries carrying mount_id that do not match src_mnt_id still emit mount_identity_mismatch
         with pytest.raises(SourceBoundaryError) as mis_exc:
             _verify_source_boundary_with_probes(
