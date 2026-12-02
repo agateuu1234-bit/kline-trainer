@@ -521,3 +521,25 @@ git commit -m "chore(contracts): bump CONTRACT_VERSION to 1.16, upgrade tri-part
 After commit, verify `git status --short` is clean, then run BOTH isolation audits on the committed branch:
 1. `git diff --name-only origin/main..HEAD` → confirm ZERO files under `ios/**/Drawing/*`, `ios/**/UI/Drawing*`, `**/DrawingTypeOverlay.swift`, `docs/runbooks/**`, `backend/rebuild_training_sets.py`, `backend/generate_rebuild_sql.py`, `backend/qmt_fetch*.py`, `backend/qmt_manifest.py`, `backend/qmt_pool.py`, `backend/qmt_fsroot.py`.
 2. `git diff -U0 origin/main..HEAD -- ios/Contracts/Sources/KlineTrainerContracts/Render/RenderStateBuilder.swift ios/Contracts/Sources/KlineTrainerContracts/Render/KLineView.swift` → confirm ZERO hunks inside `RenderStateBuilder.swift:80-163` and ZERO hunks outside `:143-144` in `KLineView.swift`.
+
+---
+
+## Independent Plan Review Record (Review Routing)
+
+```text
+Review: Plan Review · docs/superpowers/plans/2026-12-02-trainingset-slice2-app-contract.md (987ebd48)
+Tier: L2
+Reviewer requested: R1-R2 omp / openai-codex / gpt-6.2-sol / medium (codex_sol_medium); R3 fallback omp / opencode-go / glm-5.3 / high (go_glm53)
+Runtime observed: R1-R2: provider=openai-codex, model=gpt-6.2-sol, exit=0, stderr=0, stopReason=stop, agent_end; R3: provider=opencode-go, model=glm-5.3, exit=0, stderr=0, stopReason=stop, agent_end (effort not independently emitted in JSONL)
+Reason: Cross-module SwiftPM + Python guard + Catalyst/Xcode baseline implementation plan following approved L3 Spec
+Outcome: PASS
+Rounds: 3 / 3 / 6 (R1 a5cf409a: 8M+2m -> R2 ad9eaa6b: 4M+0m -> R3 987ebd48: 0M+0m+2S)
+Failed invocations: 2 (R3 codex_sol_medium: usage_limit_reached; R3 kimi_k31_pro_high: 429 exceeded_current_quota_error)
+Fallback / escalation: Fallback across L2 quota pools chatgpt_codex -> kimi_code -> opencode_go (go_glm53)
+Budget extensions: none
+Unresolved blockers: none
+```
+
+**Non-blocking Suggestions recorded from Round 3 (to follow during implementation):**
+1. **Task 4 (`CoordinatorDiskEvictionRedlineTests` Case 2):** Use a moderate deterministic tamper delta (e.g., `profit + 1_000`) when corrupting `records.profit` so it exceeds the `1e-4` ledger guard without making `totalCapital + profit` invalid for `TrainingEngine.make`.
+2. **Task 5 / 6 / 8 (`catalyst-total-baseline.txt`):** Stage `catalyst-total-baseline.txt` only when refreshed due to total count shifting outside the G7 `±30` delta (if unmodified, `git add` on it is a no-op).
