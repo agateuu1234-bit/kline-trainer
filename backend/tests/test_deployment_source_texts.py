@@ -43,8 +43,8 @@ _ARCHIVE_NOTE_MARKERS = ("~/qmt_trial_out/", "历史记述，非判据")
 #    最终评审 I1：本片原先的订正只落在两行中的一行，而新规则偏偏把操作者指向了**未订正的那一行**。
 _NAS_ARCHIVE_NOTE_MARKERS = ("kline-trainer-handoff-20260814", "历史记述，非判据")
 
-# ⛔ 新规则必须带**前置条件**，不能无条件地把 handoff 目录指定为来源。
-_P4_PRECONDITION_MARKERS = ("同样是 v1 包", "P4 重建完成", "不得作为第 2 代产物的来源")
+# ⛔ 新规则禁止使用未重建的 v1 归档副本，且要求 active v2 handoff 目录已由 P4-3 R4 更新并匹配第 2 代判据。
+_P4_PRECONDITION_MARKERS = ("active v2 handoff", "v1 审计归档", "不得再 scp 到部署目录")
 
 
 def _scope_files():

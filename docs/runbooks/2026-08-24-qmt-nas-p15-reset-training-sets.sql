@@ -47,12 +47,12 @@ CREATE TEMP TABLE p15_expected (
 ) ON COMMIT DROP;
 
 INSERT INTO p15_expected VALUES
-    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 1,
-     '/data/training-sets/000001.SZ_1756656000.zip', '851f9444'),
-    ('600519.SH', '600519.SH', 1762099200, 1782835199, 1,
-     '/data/training-sets/600519.SH_1762099200.zip', '32892a5f'),
-    ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 1,
-     '/data/training-sets/000001.SZ_1762099200.zip', '150d8d6c');
+    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,
+     '/data/training-sets/000001.SZ_1756656000.zip', 'd05c7a27'),
+    ('600519.SH', '600519.SH', 1762099200, 1782835199, 2,
+     '/data/training-sets/600519.SH_1762099200.zip', '3ed63584'),
+    ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 2,
+     '/data/training-sets/000001.SZ_1762099200.zip', '3b487658');
 
 CREATE TEMP TABLE p15_targets (id integer) ON COMMIT DROP;
 

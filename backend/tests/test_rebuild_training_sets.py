@@ -364,15 +364,39 @@ def test_manifest_row_is_the_seven_tuple(bundle, tmp_path):
     assert row["file_path"] == f"/data/training-sets/{_CODE}_{target.start_datetime}.zip"
 
 
-def test_legacy_rows_are_parsed_from_the_real_sql_by_a_real_parser():
-    """旧七元组由 **pglast**（真 PostgreSQL 解析器）从 p11 SQL 解析出来，
-    ⛔ 不是人手抄的字面量 —— 手抄的边界就是抄写者的想象力。"""
-    rows = r.read_legacy_rows(_repo_root() / _P11)
+_SYNTHETIC_OLD_HASHES = ("dead1111", "dead2222", "dead3333")
+
+
+def _write_synthetic_v1_p11(tmp_dir: Path) -> Path:
+    """由仓库第 2 代 P11 SQL 构造合成第 1 代模板副本，供 read_legacy_rows / CLI 离线单测使用。"""
+    src = (_repo_root() / _P11).read_text(encoding="utf-8")
+    fx = json.loads(
+        (_repo_root() / "backend" / "tests" / "fixtures" / "p4_3_v2_manifest_tuples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    out = src
+    for old_r, new_r, syn_h in zip(fx["old"], fx["new"], _SYNTHETIC_OLD_HASHES):
+        out = out.replace(
+            f"{int(new_r['end_datetime'])}, 2,",
+            f"{int(old_r['end_datetime'])}, 1,",
+        ).replace(new_r["content_hash"], syn_h)
+    q = tmp_dir / "synthetic-v1-p11.sql"
+    q.write_text(out, encoding="utf-8")
+    return q
+
+
+def test_legacy_rows_are_parsed_from_the_real_sql_by_a_real_parser(tmp_path):
+    """旧七元组由 **pglast**（真 PostgreSQL 解析器）从 p11 SQL 解析出来；
+    P4-3 收官后仓库 `_P11` 已升至第 2 代，`read_legacy_rows` 必须 fail-closed 拒绝它，
+    并以合成第 1 代 P11 验证完整解析与形状检查。"""
+    with pytest.raises(r.RebuildMismatch, match="已经被重新生成过"):
+        r.read_legacy_rows(_repo_root() / _P11)
+
+    rows = r.read_legacy_rows(_write_synthetic_v1_p11(tmp_path))
     assert len(rows) == 3, f"p11_expected 里应有 3 行，解析出 {len(rows)} 行"
-    assert {x["content_hash"] for x in rows} == {"851f9444", "32892a5f", "150d8d6c"}
-    assert {x["schema_version"] for x in rows} == {1}, (
-        "库存三行仍应是第 1 代 —— 若这里变成 2，说明 P11 已被重新生成过，"
-        "⛔ 旧值已经没有落脚点了，停下来查清楚")
+    assert {x["content_hash"] for x in rows} == set(_SYNTHETIC_OLD_HASHES)
+    assert {x["schema_version"] for x in rows} == {1}
 
 
 def test_read_legacy_rows_refuses_a_regenerated_p11(tmp_path):
@@ -381,10 +405,10 @@ def test_read_legacy_rows_refuses_a_regenerated_p11(tmp_path):
     ⭐ 这条是 codex 评审第 1 轮 finding 2 逼出来的：实测证明，不加这道闸时
     `read_legacy_rows` 会把**新**七元组原样当成「旧值」返回，而调用方看不出任何异常。
     """
-    src = (_repo_root() / _P11).read_text(encoding="utf-8")
-    fake = (src.replace("851f9444", "aaaa1111")
-               .replace("32892a5f", "bbbb2222")
-               .replace("150d8d6c", "cccc3333")
+    src = _write_synthetic_v1_p11(tmp_path).read_text(encoding="utf-8")
+    fake = (src.replace(_SYNTHETIC_OLD_HASHES[0], "aaaa1111")
+               .replace(_SYNTHETIC_OLD_HASHES[1], "bbbb2222")
+               .replace(_SYNTHETIC_OLD_HASHES[2], "cccc3333")
                .replace("1756656000, 1777996799, 1,", "1756656000, 1777996799, 2,")
                .replace("1762099200, 1782835199, 1,", "1762099200, 1782835199, 2,"))
     assert fake != src and "aaaa1111" in fake, "变异体没造出来 —— 替换锚点漂了，停下来查"
@@ -435,7 +459,7 @@ def test_read_legacy_rows_refuses_unparsable_sql(tmp_path):
 def test_read_legacy_rows_refuses_a_non_integer_column(tmp_path):
     """评审 Important：该是整数的列被塞了非数字字面量 ⇒ 拒绝，
     ⛔ 不能让裸 `ValueError` 漏出去；消息必须点名是哪一列、实际值是什么。"""
-    src = (_repo_root() / _P11).read_text(encoding="utf-8")
+    src = _write_synthetic_v1_p11(tmp_path).read_text(encoding="utf-8")
     anchor = "1777996799, 1,"
     assert src.count(anchor) == 1, "替换锚点漂了（不是恰好 1 处），停下来查"
     fake = src.replace(anchor, "1777996799, 'x',")
@@ -485,15 +509,14 @@ _HOLES = {
 
 
 def _legacy_shaped_rows() -> list[dict]:
-    """一份**完整合法**的旧七元组（三个真指纹，与 p11 SQL 一致）。"""
+    """一份**完整合法**的合成旧七元组。"""
     return [{"stock_code": t.stock_code, "stock_name": t.stock_code,
              "start_datetime": t.start_datetime,
              "end_datetime": t.expected_end_datetime,
              "schema_version": r.LEGACY_SCHEMA_VERSION,
              "file_path": r.container_file_path(t.stock_code, t.start_datetime),
              "content_hash": h}
-            for t, h in zip(r.PINNED_TARGETS,
-                            ("851f9444", "32892a5f", "150d8d6c"))]
+            for t, h in zip(r.PINNED_TARGETS, _SYNTHETIC_OLD_HASHES)]
 
 
 def test_seven_tuple_shape_accepts_a_complete_legacy_snapshot():
@@ -534,13 +557,13 @@ def test_read_old_snapshot_rejects_an_incomplete_snapshot_file(tmp_path):
 
 
 def test_pinned_targets_match_the_authority_row_for_row():
-    """spec §7 判据 9③：新一批的 (stock_code, start_datetime) 与旧三个**逐一相同**。
-
-    ⭐ 判据两侧都指向**活数据**：左边是代码里的 PINNED_TARGETS，右边是真解析器从
-    p11 SQL 现读出来的。⛔ 不写成「等于某三个字面量」—— 那只是把同一份手抄值抄了第三遍。
-    ⭐ 用**集合等式**而不是「这几个各自存在」：后者抓不住「多出来的第四个」。
-    """
-    rows = r.read_legacy_rows(_repo_root() / _P11)
+    """spec §7 判据 9③：PINNED_TARGETS 与 fixture old/new 及仓库第 2 代 P11 SQL 逐一相同。"""
+    fx = json.loads(
+        (_repo_root() / "backend" / "tests" / "fixtures" / "p4_3_v2_manifest_tuples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    rows = fx["old"]
     authority = {(x["stock_code"], x["start_datetime"], x["end_datetime"]) for x in rows}
     pinned = {(t.stock_code, t.start_datetime, t.expected_end_datetime)
               for t in r.PINNED_TARGETS}
@@ -640,7 +663,7 @@ def _cli(tmp_path, scratch, **over) -> list:
         "--scratch-dir": str(scratch),
         "--out-dir": str(tmp_path / "out"),
         "--manifest": str(tmp_path / "m.json"),
-        "--p11-sql": str(_repo_root() / _P11),
+        "--p11-sql": str(_write_synthetic_v1_p11(tmp_path)),
     }
     for k, v in over.items():
         key = "--" + k.replace("_", "-")

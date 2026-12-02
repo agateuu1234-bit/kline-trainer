@@ -137,8 +137,10 @@ rsync -av "$WT/backend/sql/schema.sql" $NAS:$DIR/sql/
 ```
 
 ```
-rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql" $NAS:$DIR/sql/
+rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11b-update-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql" $NAS:$DIR/sql/
 ```
+
+> ⚠️ **同名区分**：这里的 `2026-08-24-qmt-nas-p11b-update-training-sets.sql` 是切片一 P4-2/P4-3 的就地更新数据库第 2 代产物脚本；下方 `## P11b · 暴露之前，重新核一遍谁能连进这个 tailnet` 是 Tailscale 暴露前节点检查步骤，二者作用不同。
 
 ```
 rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-expose.sh" "$WT/docs/runbooks/2026-08-24-qmt-nas-verify-backup.sh" $NAS:$DIR/ && ssh $NAS "chmod +x $DIR/2026-08-24-qmt-nas-expose.sh $DIR/2026-08-24-qmt-nas-verify-backup.sh && echo CHMOD_OK"
@@ -518,7 +520,7 @@ ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -U kline -d kline_tr
 ssh $NAS "grep -qx kline-trainer-deploy $DIR/.kline-trainer-deploy && echo DIR_OK || echo DIR_WRONG"
 ```
 
-NAS 上本来就有一份备份（2026-08-24 复核过指纹三个全对），直接从那里复制最省事：
+NAS 上 `handoff` 目录存放的是由切片一 P4-3 R4 同步更新的第 2 代现行产物（旧第 1 代已改名归档到 `training-sets.v1-archive-*`），直接从现行 `handoff` 目录复制：
 
 ```
 ssh $NAS "cp /vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/*.zip $DIR/training-sets/ && ls -la $DIR/training-sets/"
@@ -530,12 +532,12 @@ ssh $NAS "cp /vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/*
 ssh $NAS "cd $DIR/training-sets && for f in *.zip; do printf '%s  %s\n' \"\$(python3 -c \"import zlib,sys;print('%08x'%(zlib.crc32(open(sys.argv[1],'rb').read())&0xffffffff))\" \"\$f\")\" \"\$f\"; done"
 ```
 
-- ✅ 通过：三行**逐字**等于
+- ✅ 通过：三行**逐字**等于（第 2 代权威指纹）
 
 ```
-851f9444  000001.SZ_1756656000.zip
-150d8d6c  000001.SZ_1762099200.zip
-32892a5f  600519.SH_1762099200.zip
+d05c7a27  000001.SZ_1756656000.zip
+3b487658  000001.SZ_1762099200.zip
+3ed63584  600519.SH_1762099200.zip
 ```
 
 ⚠️ 传坏了的话，失败点会落在手机端的完整性校验上，症状非常难认 —— 所以在这里先拦一道。
@@ -701,7 +703,7 @@ ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -v ON_ERROR_STOP=1 -
 ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p11-insert-training-sets.sql"
 ```
 
-- ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `851f9444` / `32892a5f` / `150d8d6c`
+- ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `d05c7a27` / `3ed63584` / `3b487658`（注：存量生产库就地升级走 P11b，仅全新空表重灌才跑 P11）
 - ❌ 非零退出：**停止**（表非空时它会拒绝插入，不会往已有内容上叠加）
 
 > ⚠️ 判据是**完整七元组双向比对**（股票代码 / 名称 / 起止时间 / schema 版本 / 文件路径 / 指纹），不是「3 行 + 路径前缀对」。理由见 P15 那一节 —— 指纹只有 8 位且表上没有唯一约束，单靠它认不出身份。

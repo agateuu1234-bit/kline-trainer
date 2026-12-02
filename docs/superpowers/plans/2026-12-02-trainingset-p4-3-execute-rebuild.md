@@ -273,17 +273,17 @@
 - Modify: `backend/tests/test_rebuild_training_sets.py`
 - Modify: `backend/tests/test_rebuild_closure_guards.py`（激活真仓闭环测试）
 
-- [ ] **Step 1: R4 前 NAS 生产预检与持久锁复核**
+- [x] **Step 1: R4 前 NAS 生产预检与持久锁复核**
   - 复核全宿主机写入方启动抑制仍在；向 R0 持久 `psql` 会话发心跳并旁路核实 `pg_locks` / `pg_stat_activity` 仍属同一 `(pid, backend_start)`（失活/EOF 按锁状态未知处置）；
   - 核实 NAS 生产库 `training_sets` 当前 3 行与 `manifest-v2.json` 的 `old` 完整七元组双向 `EXCEPT ALL` 为 0，且部署根 `$DIR/training-sets/` 与 `handoff/training-sets/` 当前 3 包 CRC32 均仍为 `851f9444`/`32892a5f`/`150d8d6c`（若偏离正常基线则按完整 R4 恢复矩阵核准处置）。
 
-- [ ] **Step 2: R4 双根文件切换、`$DIR/sql/` 同步与逐层 `fsync`**
+- [x] **Step 2: R4 双根文件切换、`$DIR/sql/` 同步与逐层 `fsync`**
   - 过 `$DIR/.kline-trainer-deploy` 身份门；
   - 对部署根 `$DIR/training-sets` 与 handoff 根 `/vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets` 分别执行：上传至 `training-sets.new-<ts>` → 校验 3 包 CRC32 & `user_version=2` → `os.fsync` 3 个文件与该新目录 → rename 旧 `training-sets` 为 `training-sets.v1-archive-<ts>` + `os.fsync(<parent>)` → rename 新目录为 `training-sets` + `os.fsync(<parent>)`（每次 rename 前后均立即复核写入抑制仍在且 R0 锁会话仍属同一 `(pid, backend_start)`；若在 rename 后发现锁失活则**立即中止于 R5 之前**）；
   - 将 `~/.local/state/kline-trainer-p4-3/sql_deploy/` 三份部署副本 SQL（`P11`/`P15`/`P11b`）同步到 `$DIR/sql/`，对 3 份文件与 `$DIR/sql` 目录本身执行 `os.fsync`；
   - 复查部署根 CRC32、handoff 根 CRC32 与 `$DIR/sql/` 三份 SQL `diff -q` 逐字节一致。任一 `fsync` 或校验失败直接阻断 R5。
 
-- [ ] **Step 3: R5 在同一持锁专用会话内经双流带内协议执行部署副本 `P11b` → `P15`**
+- [x] **Step 3: R5 在同一持锁专用会话内经双流带内协议执行部署副本 `P11b` → `P15`**
   - 复核写入方抑制仍在、双根与 `$DIR/sql` 均就位落盘、且 R0 持久锁仍属同一 `(pid, backend_start)`；确认绝不执行 P10、绝不执行 P11。
   - **在 R0 同一持久 `psql` 会话内**流式投递经 `diff -q` 核验后的宿主机 `$DIR/sql/2026-08-24-qmt-nas-p11b-update-training-sets.sql` + `\echo SCRIPT_DONE_P11B` + `SELECT pg_backend_pid();`：
     - 要求 **stdout** 含 `COMMIT`、`SCRIPT_DONE_P11B` 与同一 `pid`，**stderr** 含 `P11B GATE PASS` 且无 `ERROR:`/`FATAL:`，且 `psql` 进程仍存活；
@@ -292,7 +292,7 @@
     - 要求 **stdout** 含 `COMMIT`、`SCRIPT_DONE_P15` 与同一 `pid`，**stderr** 含 `P15 GATE PASS` 且无 `ERROR:`/`FATAL:`，且**会话继续保持存活打开直到 R7 活会话放锁**；
     - 紧接旁路只读查询确认 3 行全部 `unsent` 且 lease 三列全 `NULL`。
 
-- [ ] **Step 4: 同步仓库 SQL、文档、CI R2 夹具并激活 `test_rebuild_closure_guards.py` 真仓校验（R7 放锁前完成并跑通）**
+- [x] **Step 4: 同步仓库 SQL、文档、CI R2 夹具并激活 `test_rebuild_closure_guards.py` 真仓校验（R7 放锁前完成并跑通）**
   - 将 `~/.local/state/kline-trainer-p4-3/sql_repo/` 三份副本写入 `docs/runbooks/`，并写入 `backend/tests/fixtures/p4_3_v2_manifest_tuples.json`（只含非敏感 `old` 与 `new` 完整七元组，核对与 `manifest-v2.json` 一致）。
   - 修改 `docs/superpowers/specs/2026-09-01-trainingset-timestamp-semantics-design.md` §3.4 (`:349-429`)：
     - `:349-395` 收敛到唯一维护的恢复规程（覆盖锁失活与 EOF 原后端围栏、双根+`$DIR/sql` 完整修复与无条件 re-`fsync`、完整七元组 DB 分诊、`P15` 复核、Shape ④ 等价边界说明），并删除 `:391` 已废 `P10 → P11` 人工回滚配方；
@@ -305,7 +305,7 @@
   - 迁移 `backend/tests/test_generate_rebuild_sql.py`（`:15` `_OLD_HASHES` 替换为合成 8-hex 字面量；`:194-223` `test_render_p11_and_p15_diff_only_in_expected_values` 改为断言 diff 严格仅限 `VALUES` 块且 `pglast` 解析回环等于 `new_rows`）与 `backend/tests/test_rebuild_training_sets.py`（替换 `:372,385-387,496` 旧指纹字面量为合成 8-hex，更新直接读取仓内 P11 为第 1 代的测试）。
   - 在 Task 0 建立的 `backend/tests/test_rebuild_closure_guards.py` 中启用针对真实 `REPO_ROOT` 与 `backend/tests/fixtures/p4_3_v2_manifest_tuples.json` 的全仓闭环测试（明确具名 Task 0 STEP 1 列出的 7 个历史白名单相对路径及各自 B13 依据 + `p11b`/夹具结构化作用域校验 + B50 + 3 份 SQL 独立校验）。
 
-- [ ] **Step 5: 执行 R6 五项收口闸全绿 → R7 活会话放锁序并核查停服状态**
+- [x] **Step 5: 执行 R6 五项收口闸全绿 → R7 活会话放锁序并核查停服状态**
   - **R6 五项收口闸**：
     1. NAS `$DIR/training-sets/*.zip` 与 `handoff/training-sets/*.zip` 3 包 CRC32 == 清单【新值】；
     2. NAS `$DIR/training-sets/*.zip` 每包内 `PRAGMA user_version == 2` 且唯一成员名为 `<code>_<start>.db`；
@@ -323,7 +323,7 @@
 **Files:**
 - Modify: `docs/superpowers/plans/2026-12-02-trainingset-p4-3-execute-rebuild.md`
 
-- [ ] **Step 1: 本机与强制 Linux 工作流逐字 `--junitxml` 零 skip 验证 + 并行隔离检查**
+- [x] **Step 1: 本机与强制 Linux 工作流逐字 `--junitxml` 零 skip 验证 + 并行隔离检查**
   - 确认 `git diff --name-only origin/main...HEAD` 绝不触碰 `ios/**`、`backend/qmt_{fetch,manifest,pool,fsroot}.py` 及对应测试、`docs/runbooks/2026-08-24-qmt-nas-expose.sh`。
   - 清除 `__pycache__` 后以 `PYTHONDONTWRITEBYTECODE=1` 跑本机全套 `backend/tests/`（**0 failed, 0 skipped, 0 errored**）。
   - **强制执行工作流逐字等价 Linux 容器全套测试**：启动基于 `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` 的 Linux 容器（安装 `backend/requirements-test.txt`，复制包含全部新增与修改文件的完整工作树至容器内，不依赖 `.git`），固定设置 `export RUNNER_TEMP=/tmp` 并先 `rm -f "$RUNNER_TEMP/pytest-report.xml"`，在容器 `backend/` 目录运行与 `.github/workflows/backend-tests.yml:54-74` **逐字等价**的命令（`set +e` 下运行 `pytest` 并保存 `pytest_rc=$?`，随后运行 `ElementTree` 解析新鲜 `"$RUNNER_TEMP/pytest-report.xml"` 断言 `0 skipped / 0 failed / 0 errored` 并单独保存 `xml_rc=$?`，打印两项退出码并在 `pytest_rc != 0 || xml_rc != 0` 时返回非零以防止 XML 校验掩盖原始 pytest 失败），要求两者均为 `0` 并保留完整输出。
@@ -449,17 +449,40 @@ Unresolved blockers: none
 - **P11 来源头注释订正 + R3 SQL 生成**：
   - 先修订 `docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql:4-5` 来源头注释（第 1 代 `VALUES` 不动），再执行 `backend/generate_rebuild_sql.py` 生成第 2 代 `P11` / `P15` / `P11b` 至 `~/.local/state/kline-trainer-p4-3/{sql_repo,sql_deploy}`；三份 SQL 双副本 `diff -q` 逐字节一致，`p11` 仅替换了 `p11_expected VALUES`；
   - 复核 NAS R0 持久锁（`pid=620`）心跳 `ok=True` 且旁路 `pg_locks` 仍在持有（`granted=t`）。
-- （R4–R7 待 CP-5 用户授权后执行与补充）
+- **R4 双根切换与 `$DIR/sql/` 同步（2026-12-02，时间戳 `20261202T124100`）**：
+  - 预检：`DIR_OK`、`api=exited`、`No serve config`、`NO_PROCS`、`EXCEPT ALL` 对 `old` 为 `3|0|0`，R0 锁 `pid=620` 存活；
+  - 对部署根 `/vol1/1000/agate1234/kline-trainer` 与 handoff 根 `/vol1/1000/agate1234/kline-trainer-handoff-20260814` 依次 staging `training-sets.new-20261202T124100` → 校验 3 包 CRC32/`user_version=2`/单 `.db` 成员并文件与目录 `os.fsync` → rename 旧目录为 `training-sets.v1-archive-20261202T124100`（不删除，原 3 个 v1 zip `851f9444`/`150d8d6c`/`32892a5f` 完整保留）+ `os.fsync(<parent>)` → rename `.new` 为 `training-sets` + `os.fsync(<parent>)`；rename 前/中/后连续 7 次心跳与旁路 `pg_locks` 确认均属同一 `pid=620`；
+  - 同步部署副本 `P11`/`P15`/`P11b` 至 `$DIR/sql/` 并对 3 文件、`sql` 目录与 `$DIR` 全量 `os.fsync`，`diff -q` 逐字节一致。
+- **R5 同会话写库（`pid=620` 内经双流协议投递 `P11b` → `P15`，不跑 P10/P11）**：
+  - `P11b`：stdout 打印 `COMMIT`、`SCRIPT_DONE_P11B`、`620`，stderr 打印 `NOTICE: P11B GATE PASS: 恰好 3 行已按主键更新为第 2 代且生命周期列完好`（无 ERROR/FATAL，`lock_state_unknown=false`）；
+  - `P15`：stdout 打印 `COMMIT`、`SCRIPT_DONE_P15`、`620`，stderr 打印 `NOTICE: P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL`（无 ERROR/FATAL）；旁路查 `EXCEPT ALL` 对 `new` 为 `3|0|0|0`。
+- **R7 活会话放锁与停服交付状态**：
+  - R6 五项全绿后，保持 `pid=620` 会话存活执行 `pg_advisory_unlock(1110727918)` 返回 `t`；**在 `\q` 退出之前**同一旁路查询确认 `(pid=620, backend_start='2026-12-02 03:13:09.571836 UTC')` 仍存活 `1` 行且 `pg_locks` 该键为 `0` 行；`\q` 优雅退出（`rc=0`）后全局 `pg_locks` 为 `0` 行；
+  - 终态核查：`kline-trainer-api-1` 保持 `exited`、`8010` 无监听、`scheduler`/`uvicorn`/生成器 CLI 零进程、`tailscale serve status` 为 `No serve config`。
 
 ---
 
 ## R6 五项收口闸实测输出
-（待 Task 5 完成后记录）
+- **R6① & R6②（NAS 双根 zip 指纹、代际与单成员）**：
+  - `/vol1/1000/agate1234/kline-trainer/training-sets`：`('000001.SZ_1756656000.zip', 'd05c7a27', '000001.SZ_1756656000.db', 2)`、`('000001.SZ_1762099200.zip', '3b487658', '000001.SZ_1762099200.db', 2)`、`('600519.SH_1762099200.zip', '3ed63584', '600519.SH_1762099200.db', 2)`；
+  - `/vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets`：三项完全相同。
+- **R6③（NAS 生产库 `training_sets` 完整七元组双向 `EXCEPT ALL` 与状态）**：
+  - 查询输出：`3|0|0|0`（恰好 3 行：`id=3,4,5`；双向 `EXCEPT ALL` 均为 0；全部 `status='unsent'`、`lease_id/lease_expires_at/reserved_at` 全为 `NULL`）。
+- **R6④（4 模块零 skip `--junitxml` 闭合守卫）**：
+  - 实跑：`tests/test_rebuild_closure_guards.py tests/test_generate_rebuild_sql.py tests/test_rebuild_training_sets.py tests/test_deployment_source_texts.py -q -rs --junitxml=/tmp/r6-junit.xml` → **`147 passed in 6.99s`**（`tests=147, skipped=0, failures=0, errors=0`，`pytest_rc=0, xml_rc=0`）。
+- **R6⑤（部署 SQL 与清单夹具等价性）**：
+  - NAS `$DIR/sql/{P11,P15,P11b}` 与 `docs/runbooks/{P11,P15,P11b}` 三份 `cat | diff -q` 全过；`backend/tests/fixtures/p4_3_v2_manifest_tuples.json` 与 `manifest-v2.json` `old`/`new` 逐项相等。
+- **Task 6 全量测试实测（本机 + 强制 Linux 工作流逐字容器）**：
+  - 本机（clean `__pycache__`, `PYTHONDONTWRITEBYTECODE=1`）：`pytest tests/ -q -rs` → **`1802 passed in 228.10s (0:03:48)`**（0 failed, 0 skipped, 0 errored）；
+  - Linux 容器（`python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39`，无 `.git`，安装 `backend/requirements-test.txt`，逐字执行 `.github/workflows/backend-tests.yml:54-74`）：**`1802 passed, 1 warning in 224.35s (0:03:44)`**，`LINUX_JUNIT_SUMMARY: tests=1802, skipped=0, failures=0, errors=0`（`pytest_rc=0, xml_rc=0`）；
+  - 并行隔离验证：`git diff --name-only origin/main...HEAD` 零触碰 `ios/**`、`backend/qmt_{fetch,manifest,pool,fsroot}.py` 及对应测试、`docs/runbooks/2026-08-24-qmt-nas-expose.sh`。
 
 ---
 
 ## 已知残留
-（待 Task 5–6 完成后记录，含「P11 本轮生成但不执行」、Shape ④ macOS/Docker 等价演练边界说明等）
+1. **`P11` 本轮生成但不执行**：第 2 代 `docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql`（及 NAS `$DIR/sql/` 副本）已从 R2 真实清单重新生成并过 AST/模板 diff 校验；因 NAS 生产库已有存量 3 行（`id=3,4,5`），R5 严格执行 `P11b` 就地更新、`P15` 复位，**未执行 `P10` 与 `P11`**（`P11` 仅留作全新空表重建脚本，已如实记录）。
+2. **形态④掉电等价边界**：本地 macOS/Docker 无法模拟物理掉电内核页缓存丢弃，CP-1 采用 spec §3.4 定义的「`skip_fsync` 切换 + `P11b COMMIT` + 目录项回退恢复」等价状态模拟，已于 CP-1 获用户显式确认。
+3. **v1 审计归档保留与服务停机交付口径**：Mac `~/qmt_trial_out/` 三包（`851f9444`/`150d8d6c`/`32892a5f`）只读零修改；NAS 双根旧目录已改名保留在 `training-sets.v1-archive-20261202T124100`（不删除，待切片二真机验收通过后再行处置）；`kline-trainer-api-1`、`scheduler`、生成器 CLI 与 Tailscale 对外入口均保持停止（仅可声明「切片一收官：日内与周线形成时刻已订正、NAS 3 个产物已重建切换至第 2 代」，绝不声称手机可用或真实链路已打通）。
 
 ---
 

@@ -720,3 +720,17 @@ def test_tmp_b50_and_sql_bundle_verification(tmp_path: Path) -> None:
 def test_repo_b50_operational_docs_are_currently_clean() -> None:
     """当前仓内运维文档（docs/runbooks/** + 2026-08-14 设计文档）B50 文案基线全绿。"""
     assert check_b50_wording(REPO_ROOT) >= 10
+
+
+def test_live_repo_closure_after_v2_cutover() -> None:
+    """R6④ 真仓闭合闸：第 2 代切换收官后，真实仓库通过全仓旧指纹扫描、B50、主 spec 回滚清理与 3 份 SQL 校验。"""
+    fixture_data = json.loads(
+        _read_utf8_strict(REPO_ROOT / DEFAULT_FIXTURE_RELPATH, rel=DEFAULT_FIXTURE_RELPATH)
+    )
+    res = scan_old_fingerprints(REPO_ROOT, expected_old_rows=fixture_data["old"])
+    assert len(res["allowlist_hits"]) == len(HISTORICAL_OLD_HASH_ALLOWLIST)
+    assert check_b50_wording(REPO_ROOT) >= 10
+    check_spec_rollback_clean(REPO_ROOT)
+    verify_sql_bundle_against_manifest(
+        REPO_ROOT, old_rows=fixture_data["old"], new_rows=fixture_data["new"]
+    )
