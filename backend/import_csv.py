@@ -159,6 +159,7 @@ from qmt_fsroot import (
     PathEscapeError,
     open_regular_probe,
     open_root,
+    parent_fd_under,
     split_components,
     split_relative_components,
 )
@@ -572,19 +573,25 @@ class _NamedBinaryStream:
 
 @contextlib.contextmanager
 def _open_regular_stream(dir_fd: int, relpath: str, *, basename: str):
-    """经 `open_regular_probe` 无跟随打开普通文件，非普通文件先关 fd 再抛错。"""
-    fd, st = open_regular_probe(dir_fd, relpath, flags=os.O_RDONLY)
-    if not stat.S_ISREG(st.st_mode):
-        exc = NotARegularFileError(basename, st)
-        _close_fd_or_note(fd, exc)
-        raise exc
-    try:
-        raw = os.fdopen(fd, "rb")
-    except BaseException as exc:
-        _close_fd_or_note(fd, exc)
-        raise
-    with raw:
-        yield _NamedBinaryStream(raw, basename)
+    """先用 `parent_fd_under` 逐段无跟随钉住父目录，再仅传单分量 `leaf` 给 `open_regular_probe`。
+
+    避免多层 `relpath` 在普通 open 失败后触发 `qmt_fsroot._open_regular_probe` 的
+    `os.stat(name, follow_symlinks=False)` 回退路径穿过中间目录符号链接。
+    """
+    parent_fd, leaf = parent_fd_under(dir_fd, relpath)
+    with _CloseFd(parent_fd):
+        fd, st = open_regular_probe(parent_fd, leaf, flags=os.O_RDONLY)
+        if not stat.S_ISREG(st.st_mode):
+            exc = NotARegularFileError(basename, st)
+            _close_fd_or_note(fd, exc)
+            raise exc
+        try:
+            raw = os.fdopen(fd, "rb")
+        except BaseException as exc:
+            _close_fd_or_note(fd, exc)
+            raise
+        with raw:
+            yield _NamedBinaryStream(raw, basename)
 
 
 def _scan_qmt_csv_relpaths(root_fd: int, stock_code: str) -> tuple[list[str], list[str]]:
@@ -770,8 +777,14 @@ async def _amain_qmt_import(args, conn) -> int:
     from qmt_ingest import QmtIngestRejected
     from qmt_normalize import QmtSchemaError
 
-    input_dir = Path(args.input)
-    export_log_path = Path(args.export_log) if args.export_log else input_dir / "export_log.csv"
+    raw_input = Path(args.input)
+    # 相对 --input 词法锚定到 CWD（绝不 resolve()），保留原 CLI 相对路径兼容性同时不跟随符号链接
+    input_dir = raw_input if raw_input.is_absolute() else Path.cwd() / raw_input
+    if args.export_log:
+        raw_log = Path(args.export_log)
+        export_log_path = raw_log if raw_log.is_absolute() else Path.cwd() / raw_log
+    else:
+        export_log_path = input_dir / "export_log.csv"
     try:
         res = await import_qmt_stock(
             conn,

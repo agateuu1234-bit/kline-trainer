@@ -1088,6 +1088,8 @@ def _stub_ingest_and_write(monkeypatch, *, stock="000001.SZ", daily_epoch=170415
         seen["s1"] = s1
         seen["sd"] = sd
         seen["stock_name"] = stock_name
+        seen["entry_1m"] = entry_1m
+        seen["entry_daily"] = entry_daily
         return fake_bundle
 
     async def fake_write_qmt_stock(dsn, sc, sn, bundle, *, conn=None):
@@ -1163,9 +1165,11 @@ def test_import_qmt_stock_pinned_fd_survives_staging_dir_rename(tmp_path, monkey
             staging_dir_fd=pinned_fd,
         ))
         assert res.stock_name == "原目录"
-        assert int(seen["sd"].df["datetime"].iloc[0]) == int(
+        expected_ts = int(
             _dt.datetime(2024, 1, 2, tzinfo=_dt.timezone(_dt.timedelta(hours=8))).timestamp()
         )
+        assert int(seen["sd"].df["datetime"].iloc[0]) == expected_ts
+        assert seen["entry_daily"].first_time == expected_ts
     finally:
         os.close(pinned_fd)
 
@@ -1275,6 +1279,8 @@ def test_import_qmt_stock_export_log_escape_and_cli_external_path(tmp_path, monk
 @pytest.mark.parametrize("target_kind", ["export_log", "csv_1m"])
 def test_import_qmt_stock_rejects_fifo_and_non_regular_files(tmp_path, monkeypatch, target_kind):
     import os
+    import subprocess
+    import sys
     from import_csv import import_qmt_stock
     from qmt_fsroot import NotARegularFileError
 
@@ -1283,6 +1289,27 @@ def test_import_qmt_stock_rejects_fifo_and_non_regular_files(tmp_path, monkeypat
     target = log_path if target_kind == "export_log" else f_1m
     target.unlink()
     os.mkfifo(target)
+
+    # 先用带 5 秒超时的子进程验证非阻塞拒绝（防止 O_NONBLOCK 回归把整个 pytest 挂死）
+    probe_code = (
+        "import asyncio, pathlib, import_csv\n"
+        "from qmt_fsroot import NotARegularFileError\n"
+        f"stg = pathlib.Path({str(tmp_path)!r})\n"
+        f"logp = pathlib.Path({str(log_path)!r})\n"
+        "try:\n"
+        "    asyncio.run(import_csv.import_qmt_stock(object(), staging_dir=stg, "
+        "stock_code='000001.SZ', export_log_path=logp))\n"
+        "except NotARegularFileError:\n"
+        "    print('FIFO_REJECTED_NONBLOCK')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert proc.returncode == 0 and "FIFO_REJECTED_NONBLOCK" in proc.stdout, proc.stderr
 
     before_fds = len(os.listdir("/dev/fd"))
     with pytest.raises(NotARegularFileError):
@@ -1293,6 +1320,61 @@ def test_import_qmt_stock_rejects_fifo_and_non_regular_files(tmp_path, monkeypat
             export_log_path=log_path,
         ))
     assert len(os.listdir("/dev/fd")) == before_fds
+
+
+def test_open_regular_stream_pins_nested_parent_before_probe(tmp_path, monkeypatch):
+    import os
+    import socket
+    from qmt_fsroot import NotARegularFileError, PathEscapeError, open_root
+
+    seen_probe_names: list[str] = []
+    real_probe = import_csv.open_regular_probe
+
+    def spy_probe(dir_fd, name, *, flags, mode=0o600):
+        seen_probe_names.append(name)
+        return real_probe(dir_fd, name, flags=flags, mode=mode)
+
+    monkeypatch.setattr(import_csv, "open_regular_probe", spy_probe)
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    f = nested / "leaf.csv"
+    f.write_text("x\n", encoding="utf-8")
+
+    root_fd = open_root(str(tmp_path))
+    try:
+        with import_csv._open_regular_stream(root_fd, "a/b/leaf.csv", basename="leaf.csv") as st:
+            assert st.name == "leaf.csv"
+            assert st.read() == b"x\n"
+        assert seen_probe_names == ["leaf.csv"]  # 只传单分量basename，绝不传多层 relpath
+
+        # 嵌套目录下放 Unix socket：parent_fd_under 走后 open_regular_probe 仍正确报 NotARegularFileError
+        # macOS AF_UNIX 路径上限 ~104 字节，切到 nested 下用相对名 bind
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            old_cwd = os.getcwd()
+            os.chdir(nested)
+            try:
+                srv.bind("sock.csv")
+            finally:
+                os.chdir(old_cwd)
+            with pytest.raises(NotARegularFileError):
+                with import_csv._open_regular_stream(root_fd, "a/b/sock.csv", basename="sock.csv"):
+                    pass
+        finally:
+            srv.close()
+
+        # 中间目录换成符号链接时，parent_fd_under 在进入 probe 前即拒为 PathEscapeError
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "sock.csv").write_text("ext\n", encoding="utf-8")
+        (tmp_path / "sym_a").symlink_to(outside, target_is_directory=True)
+        seen_probe_names.clear()
+        with pytest.raises(PathEscapeError):
+            with import_csv._open_regular_stream(root_fd, "sym_a/sock.csv", basename="sock.csv"):
+                pass
+        assert seen_probe_names == []
+    finally:
+        os.close(root_fd)
 
 
 @pytest.mark.parametrize("exc_kind", [
@@ -1384,3 +1466,40 @@ def test_amain_qmt_import_is_thin_shell_calling_import_qmt_stock(tmp_path, monke
     assert rc_sym == 2
     err_sym = capsys.readouterr().err
     assert "拒绝导入" in err_sym and "普通目录" in err_sym
+
+
+def test_amain_qmt_relative_input_and_relative_export_log(tmp_path, monkeypatch):
+    calls: dict = {}
+    _install_fake_asyncpg_for_schema_check(monkeypatch, data_type="double precision", calls=calls)
+    _stub_ingest_and_write(monkeypatch)
+
+    stg = tmp_path / "staging"
+    _write_minimal_qmt_staging(stg)
+    sub_log = stg / "logs" / "inner.csv"
+    sub_log.parent.mkdir()
+    sub_log.write_text((stg / "export_log.csv").read_text(encoding="utf-8"), encoding="utf-8")
+
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    ext_log = ext_dir / "outer.csv"
+    ext_log.write_text((stg / "export_log.csv").read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+
+    # 1) 相对 --input + 缺省 export_log
+    assert import_csv.main(["--input", "staging", "--stock", "000001.SZ", "--dsn", "postgres://x", "--qmt"]) == 0
+    # 2) 相对 --input + 相对内嵌 --export-log
+    assert import_csv.main([
+        "--input", "staging", "--stock", "000001.SZ", "--dsn", "postgres://x", "--qmt",
+        "--export-log", "staging/logs/inner.csv",
+    ]) == 0
+    # 3) 相对 --input + 相对外部 --export-log
+    assert import_csv.main([
+        "--input", "staging", "--stock", "000001.SZ", "--dsn", "postgres://x", "--qmt",
+        "--export-log", "ext/outer.csv",
+    ]) == 0
+    # 4) 相对 --input 若指向符号链接仍必须拒绝
+    (tmp_path / "sym_stg").symlink_to(stg, target_is_directory=True)
+    assert import_csv.main([
+        "--input", "sym_stg", "--stock", "000001.SZ", "--dsn", "postgres://x", "--qmt",
+    ]) == 2

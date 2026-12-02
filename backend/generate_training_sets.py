@@ -42,7 +42,6 @@ from qmt_fsroot import (
     PathDisciplineError,
     fsync_dir,
     open_root,
-    open_under,
     split_relative_components,
 )
 from qmt_normalize import is_valid_stock_code, trading_date
@@ -490,17 +489,20 @@ def _validate_zip_target_name(stock_code: str, final_name: str) -> None:
 
 
 def _atomic_write_zip_at(dir_fd: int, db_path: Path, final_name: str) -> str:
-    """经已钉住的 dir_fd 原子写入 zip 并返回 CRC32（不跟随目标符号链接，R19-F3/R57-F1）。"""
+    """经已钉住的 dir_fd 原子写入 zip 并从同一新建 inode 描述符计算 CRC32（R19-F3/R57-F1）。
+
+    以 O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW 创建独占临时文件后直接 seek(0) 回读计算哈希，
+    消除关后再按名重开带来的路径回读窗口；os.replace 仍按既有契约假设同目录内无外部写者调包临时名。"""
     tmp_name = f".{final_name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
     wfd = os.open(
         tmp_name,
-        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+        os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
         0o644,
         dir_fd=dir_fd,
     )
     try:
         try:
-            raw_fh = os.fdopen(wfd, "wb")
+            raw_fh = os.fdopen(wfd, "w+b")
         except BaseException as exc:
             _close_fd_or_note(wfd, exc)
             raise
@@ -509,14 +511,8 @@ def _atomic_write_zip_at(dir_fd: int, db_path: Path, final_name: str) -> str:
                 zf.writestr(_build_zip_info(db_path.name), db_path.read_bytes())
             raw_fh.flush()
             os.fsync(raw_fh.fileno())
-        rfd = open_under(dir_fd, tmp_name, flags=os.O_RDONLY)
-        try:
-            rf = os.fdopen(rfd, "rb")
-        except BaseException as exc:
-            _close_fd_or_note(rfd, exc)
-            raise
-        with rf:
-            content_hash = crc32_hex(rf.read())
+            raw_fh.seek(0)
+            content_hash = crc32_hex(raw_fh.read())
         # 直接传 dir_fd（禁 os.supports_dir_fd 探测，O4-F14）；replace 不跟随目标符号链接
         os.replace(tmp_name, final_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException as exc:
@@ -561,11 +557,17 @@ def assemble_from_windows(output_dir: Path, *, stock_code: str, stock_name: str,
     fname = f"{stock_code}_{start_datetime}"
     final_name = f"{fname}.zip"
     _validate_zip_target_name(stock_code, final_name)
+    out_path = Path(output_dir)
+    if not out_path.is_absolute():
+        raise PathDisciplineError(
+            f"output_dir 必须是绝对路径（收到 {output_dir!r}），"
+            "否则返回的 file_path 会按调用方 cwd 解析（与 open_root 同契约）"
+        )
     windows = assign_global_indices(windows)
-    zip_path = output_dir / final_name
+    zip_path = out_path / final_name
 
     owns_fd = output_dir_fd is None
-    dir_fd = open_root(str(output_dir)) if owns_fd else output_dir_fd
+    dir_fd = open_root(str(out_path)) if owns_fd else output_dir_fd
     cm = _CloseFd(dir_fd) if owns_fd else contextlib.nullcontext(dir_fd)
 
     # 中间 .db 建在**临时目录**（codex PF2-R5-F1）：它是纯构建中间产物——从不登记、
@@ -763,6 +765,11 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
     if not is_valid_stock_code(stock_code):
         raise GenerateSkipException(
             f"{stock_code}: 非法 stock_code，拒绝写入（信任边界校验）")
+    if not Path(output_dir).is_absolute():
+        raise PathDisciplineError(
+            f"output_dir 必须是绝对路径（收到 {output_dir!r}），"
+            "否则登记进 training_sets.file_path 的路径会按 web 进程的 cwd 解析、导致下载 404"
+        )
 
     # Plan 3 Task4：按股 session 级 advisory lock，最外层——早于 coverage/RR 快照。
     # 与 B1 导入共用同一把 (IMPORT_GEN_LOCK_KEY, stock_lock_key(code))：某股正被

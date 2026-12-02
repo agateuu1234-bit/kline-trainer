@@ -1293,9 +1293,11 @@ def test_assemble_from_windows_rejects_traversal_stock_code_even_with_pinned_fd(
         os.close(fd)
 
 
-def test_generate_one_training_set_and_batch_forward_output_dir_fd(monkeypatch, tmp_path):
+def test_generate_batch_end_to_end_with_real_output_dir_fd(tmp_path):
     import asyncio
+    import os
     import generate_training_sets as g
+    from qmt_fsroot import open_root
     from tests._qmt_fixtures import gen_valid_sources
     from tests.test_b2_reconnect_integration import _FakeConn
     from qmt_ingest import build_stock_import
@@ -1314,29 +1316,71 @@ def test_generate_one_training_set_and_batch_forward_output_dir_fd(monkeypatch, 
         "dense_day_count": cov.dense_day_count,
     })
 
-    seen_assemble: list = []
-    real_assemble = g.assemble_from_windows
+    out_dir = tmp_path / "out_batch"
+    out_dir.mkdir()
+    pinned_fd = open_root(str(out_dir))
+    try:
+        sets = asyncio.run(g.generate_batch(
+            conn, 1, out_dir, random.Random(0), output_dir_fd=pinned_fd
+        ))
+        assert os.fstat(pinned_fd).st_ino == out_dir.stat().st_ino
+    finally:
+        os.close(pinned_fd)
 
-    def spy_assemble(output_dir, *, stock_code, stock_name, start_datetime, end_datetime,
-                     windows, output_dir_fd=None):
-        seen_assemble.append(output_dir_fd)
-        return real_assemble(
-            output_dir, stock_code=stock_code, stock_name=stock_name,
-            start_datetime=start_datetime, end_datetime=end_datetime,
-            windows=windows, output_dir_fd=None,
-        )
+    assert len(sets) == 1
+    gts = sets[0]
+    assert gts.path.is_absolute() and gts.path.parent == out_dir and gts.path.is_file()
+    assert gts.content_hash == crc32_hex(gts.path.read_bytes())
+    assert len(conn.registered) == 1
+    assert conn.registered[0]["file_path"] == str(gts.path)
+    assert conn.registered[0]["content_hash"] == gts.content_hash
 
-    monkeypatch.setattr(g, "assemble_from_windows", spy_assemble)
-    asyncio.run(g.generate_one_training_set(conn, code, tmp_path, random.Random(0),
-                                            output_dir_fd=123))
-    assert seen_assemble == [123]
 
-    seen_one: list = []
+def test_relative_output_dir_rejected_even_with_pinned_fd(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    from pathlib import Path
+    import generate_training_sets as g
+    from qmt_fsroot import PathDisciplineError, open_root
+    from tests._qmt_fixtures import gen_valid_sources
+    from tests.test_b2_reconnect_integration import _FakeConn
+    from qmt_ingest import build_stock_import
 
-    async def spy_one(c, sc, out_dir, rng=None, max_retries=8, output_dir_fd=None):
-        seen_one.append(output_dir_fd)
-        raise GenerateSkipException("stop")
+    out_dir = tmp_path / "rel_out"
+    out_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
 
-    monkeypatch.setattr(g, "generate_one_training_set", spy_one)
-    asyncio.run(g.generate_batch(conn, 1, tmp_path, random.Random(0), output_dir_fd=456))
-    assert seen_one == [456]
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+
+    pinned_fd = open_root(str(out_dir))
+    try:
+        with pytest.raises(PathDisciplineError):
+            g.assemble_from_windows(
+                Path("rel_out"), stock_code="000001.SZ", stock_name="平安",
+                start_datetime=start, end_datetime=end, windows=windows,
+                output_dir_fd=pinned_fd,
+            )
+
+        code = "000001.SZ"
+        s1, sd, e1, ed = gen_valid_sources(code)
+        bundle = build_stock_import(s1, sd, stock_code=code, stock_name="平安",
+                                    entry_1m=e1, entry_daily=ed)
+        bars = {p: pd.DataFrame(bundle.records[p]).sort_values("datetime").reset_index(drop=True)
+                for p in g.PERIODS}
+        cov = bundle.coverage
+        conn = _FakeConn(code, bars, {
+            "dense_1m_start_date": cov.start_date,
+            "dense_1m_end_date": cov.end_date,
+            "dropped_1m_dates": json.dumps([d.isoformat() for d in cov.dropped_dates]),
+            "dense_day_count": cov.dense_day_count,
+        })
+        with pytest.raises(PathDisciplineError):
+            asyncio.run(g.generate_one_training_set(
+                conn, code, Path("rel_out"), random.Random(0), output_dir_fd=pinned_fd
+            ))
+        assert conn.registered == []
+        assert list(out_dir.iterdir()) == []
+    finally:
+        os.close(pinned_fd)
