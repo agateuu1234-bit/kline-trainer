@@ -744,8 +744,6 @@ def _commit_stock_checked(
                     last_committed_manifest
                 )
 
-    pre_commit_digest = ledger.digest if ledger.existed else None
-
     if preflight is not None:
         try:
             preflight_report = preflight()
@@ -812,6 +810,7 @@ def _commit_stock_checked(
                 extra_notes=extra_notes,
             )
 
+    pre_commit_digest = ledger.digest if ledger.existed else None
     try:
         return qmt_manifest.commit_stock(
             stg_fd, payload_to_write, ledger=ledger, recovery=recovery
