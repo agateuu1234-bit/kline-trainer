@@ -26,7 +26,7 @@
 
 ## Review Focus
 
-1. **`resolvedMarkers == []` vs `nil` fallback (`KLineView+Markers`):** With `w1` visible and `engine.markers` containing ONLY an out-of-week deleted `.sell` marker (`resolvedMarkers == []`), `RenderStateBuilder.make → KLineView.draw(_:)` must NOT fall back to `MarkersLayout.markerPlacements` (no green dot on `w1`), whereas the same slice with `resolvedMarkers: nil` renders the green `.sell` dot → pinned in **Task 5** (`V8-4`) & verified under Catalyst in **Task 8**.
+1. **`resolvedMarkers == []` vs `nil` fallback (`KLineView+Markers`):** With `w1` visible and `engine.markers` containing ONLY an out-of-week deleted `.sell` marker (`resolvedMarkers == []`), `RenderStateBuilder.make → KLineView.draw(_:)` must NOT fall back to `MarkersLayout.markerPlacements` (no green dot on `w1`), whereas the same slice with `resolvedMarkers: nil` renders the green `.sell` dot → pinned, Catalyst-verified, and red-proofed in **Task 5** (`V8-4`) & re-verified in **Task 8**.
 2. **Pre-axis close-labelled (`15m`/`60m`) candles vs in-window gaps + full OHLC numeric invariants:** `i > 0`, `c.datetime < m3[0].datetime`, `endGlobalIndex == 0` (`s == 0`) must PASS, while `c.datetime >= m3[0].datetime` in a gap (`s > endGlobalIndex`) or any OHLC ordering (`high < max`, `low > min`) or non-finite/negative `amount` violation must throw `.dbCorrupted` → pinned in **Task 1** & **Task 3**.
 3. **Physical `app.sqlite` & healthy cache isolation red-line:** Under real on-disk `app.sqlite` + real `DefaultFileSystemCacheManager` + real healthy v2 file on disk, corrupted `pending_training.position_data` or tampered `records.profit` throws `.dbCorrupted` while leaving the healthy cached training set untouched and the `records` row readable after re-opening `app.sqlite` → pinned in **Task 4**.
 4. **Cross-year weekly `periodEnd` boundary:** A week spanning Dec 29 – Jan 4 where `yearForWeekOfYear` differs from calendar year must resolve Sunday `23:59:59` in `Asia/Shanghai` without off-by-year errors → pinned in **Task 1**.
@@ -211,6 +211,7 @@ git commit -m "feat(persistence): accept .db zips and upgrade schema version to 
   - Add **Full 6-stage v2 zip → `startNewNormalSession`** integration test using real `DefaultTrainingSetDataVerifier`, `DefaultFileSystemCacheManager`, and `TrainingSessionCoordinator.startNewNormalSession()`.
 - **`DebugFixtureDataTests.swift`:**
   - Replace non-`.m3` `endGlobalIndex > prevEnd` at `:118-135` (`fullLoadFixture_invariantsStillHold`) with v2 checks (`TrainingSetPeriodSemantics.validateAllCandles` equivalence / `endGlobalIndex <= maxM3End`, `weekly`/`monthly` pre-axis `0`-bucket history >= 80, `.m60`/`.daily` >= 240, **preserving** trailing `rows.last!.endGlobalIndex == maxM3End` and `:138-160` MA66/BOLL/MACD finite checks);
+  - Update `fullLoadBeforeAfterStructure` (`:175-190`): retain exact `.m3 == 19_200`, `.m15 == 3_840`, `.m60 == 960`, `.daily == 240`, `meta.startDatetime == m3[12_000].datetime`, and `m3[11_999].datetime < meta.startDatetime`, while updating `.weekly` and `.monthly` assertions from legacy exact pseudo-span counts (`120`/`80`) to real-calendar full-load lower bounds (`total(.weekly) >= 80`, `total(.monthly) >= 80` with pre-axis `0`-bucket history and `rows.last!.endGlobalIndex == 19_199`);
   - Verify 80 `m3`/day weekday-only schedule, `startYear`/`startMonth == TrainingSetPeriodSemantics.startYearMonth(from: seed.meta.startDatetime)`, and full-load `DebugTrainingSetWriter.write` → `openAndVerify(2)` → `loadAllCandles()` → `startNewNormalSession` smoke test.
 - Migrate `TrainingSetSQLiteFixture.swift:19-22`, `HappyPathIntegrationTests.swift:17-24`, `TrainingSessionPersistenceTests.swift:11-41`, and any local reader-fed fixtures in downstream tests.
 
@@ -266,9 +267,10 @@ git commit -m "feat(readers,fixtures): enforce v2 semantics across dual readers,
   4. `buildReviewEngine_badLoadAllCandles_evictsCacheThrowsDbCorruptedKeepsRecord`;
   5. `replay_badLoadAllCandles_evictsCacheThrowsDbCorruptedKeepsRecord`;
   6. `resumePendingReplay_badLoadAllCandles_evictsCacheClearsReplayReturnsNil`.
-- In `CoordinatorDiskEvictionRedlineTests.swift`: use real temp on-disk `app.sqlite` + real `DefaultFileSystemCacheManager` on temp disk directory + real healthy v2 sqlite written via `TrainingSetSQLiteFixture`:
-  1. Corrupt `pending_training.position_data` directly in on-disk `app.sqlite` → `resumePending()` throws `.persistence(.dbCorrupted)`, healthy cached training-set file STILL exists on disk (`FileManager.default.fileExists`), and closing & re-opening `app.sqlite` still reads the DB without auto-deletion;
-  2. Tamper `records.profit` in on-disk `app.sqlite` → `review(recordId:)` throws `.persistence(.dbCorrupted)`, healthy cached training-set file STILL exists on disk, and re-opening `app.sqlite` still reads the `records` row.
+- In `CoordinatorDiskEvictionRedlineTests.swift`: use real temp on-disk `app.sqlite` + real `DefaultFileSystemCacheManager` on temp disk directory + real healthy v2 sqlite written via `TrainingSetSQLiteFixture`, seeding a real `records` row (known `id` and `stockCode`) and real `pending_training` row:
+  1. First prove the healthy on-disk path succeeds (`resumePending()` returns non-nil engine, and `review(recordId:)` returns non-nil engine);
+  2. Case 1 (`pending_training.position_data`): overwrite `position_data` directly in on-disk `app.sqlite` with **valid Base64 encoding invalid `PositionManager` JSON** (`Data("{not-json".utf8).base64EncodedString()`, passing `PendingTrainingRepositoryImpl.loadPending` `:38-41` and `loadAllCandles()`, failing at `decodePosition`) → assert `resumePending()` throws `.persistence(.dbCorrupted)`, healthy cached training-set file STILL exists on disk (`FileManager.default.fileExists`), AND closing + re-opening physical `app.sqlite` reads back the exact preserved original `records` row (`id` & `stockCode`, proving `app.sqlite` was not deleted/recreated empty);
+  3. Case 2 (`records.profit`): tamper `records.profit` in on-disk `app.sqlite` → assert `review(recordId:)` throws `.persistence(.dbCorrupted)`, healthy cached training-set file STILL exists on disk, AND closing + re-opening `app.sqlite` reads back the preserved `records` row (`id` & `stockCode`).
 
 - [ ] **Step 2: Run coordinator V7 & disk red-line tests to confirm failures**
 
@@ -308,6 +310,7 @@ git commit -m "feat(coordinator): evict corrupt training sets on loadAllCandles 
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingEngine.swift:1016-1025,1110-1113,1731-1745`
 - Modify Host Tests: `PartialAggregateCandleTests.swift`, `RenderStateBuilderTests.swift`, `MarkersLayoutTests.swift`, `TrainingEngineCoreTests.swift:182`, `TrainingEngineInteractionTests.swift:198-199`
 - Create UIKit Swift Testing Suite: `ios/Contracts/Tests/KlineTrainerContractsTests/Render/KLineViewMarkerResolutionPixelTests.swift` (leave `NodeDragPixelEvidenceTests.swift:173-185` untouched)
+- Sync Catalyst Baselines Atomically (SAME commit so `.github/scripts/catalyst-gate.test.sh` stays green): `.github/scripts/catalyst-uikit-baseline.txt`, `.github/scripts/fixtures/pass-main-current.log`, `.github/scripts/fixtures/all-passed.tests.json`, `.github/scripts/catalyst-total-baseline.txt` (if delta > ±30), `.github/scripts/catalyst-gate.test.sh:620-628`
 
 **Interfaces:**
 - Consumes: `TrainingSetPeriodSemantics.isCloseLabelled`, `.coverageEnd`, `.candleHasStarted`, `.resolveCandidate`, `.resolveCandidateAndCoverage`
@@ -345,14 +348,27 @@ Expected: FAIL.
 - `KLineView.swift:143-144`: pass `resolvedMarkers: renderState.resolvedMarkers`.
 - `TrainingEngine.swift`: `:1016-1025` (`applyPinch` unstarted-panel & step guard), `:1110-1113` (`armPanelForDrawing` passes `m3: allCandles[.m3]`), `:1731-1745` (`previewCandles()` v2).
 
-- [ ] **Step 4: Run full host Swift test suite and commit**
+- [ ] **Step 4: Run Host tests, Catalyst Red-Proof & Baseline Sync (`set -o pipefail`), and Commit**
 
-Run: `swift test --package-path ios/Contracts`
-Expected: PASS.
+1. Host Swift tests: `swift test --package-path ios/Contracts` → PASS.
+2. Regenerate UIKit baseline list and verify all 4 named `@Test` cases (`V8-1`..`V8-4`) appear verbatim:
+   `python3 .github/scripts/uikit-expected-tests.py > .github/scripts/catalyst-uikit-baseline.txt`
+   `grep -E 'V8-[1-4]:' .github/scripts/catalyst-uikit-baseline.txt` (4 matches).
+3. Run Catalyst TDD Red-Proof (temporarily confirm bypassing week-hole `candleHasStarted` fails `V8-3`/`V8-4`, and treating `resolvedMarkers == []` as `nil` fallback fails `V8-4`, then restore clean implementation).
+4. Run clean Catalyst test build with `set -o pipefail` (exit `0` required):
+   ```bash
+   (cd ios/Contracts && set -o pipefail && xcodebuild test \
+     -scheme KlineTrainerContracts-Package \
+     -destination 'platform=macOS,variant=Mac Catalyst' \
+     -only-testing:KlineTrainerContractsTests \
+     -derivedDataPath /tmp/derived \
+     -resultBundlePath /tmp/catalyst.xcresult 2>&1 | tee /tmp/catalyst-build.log)
+   ```
+5. Verify structured `.xcresult` output (`bash .github/scripts/catalyst-result-tests.sh /tmp/catalyst.xcresult`) lists all 4 `V8-1`..`V8-4` cases as passed; refresh live fixtures `.github/scripts/fixtures/pass-main-current.log` (verbatim trim), `.github/scripts/fixtures/all-passed.tests.json`, `.github/scripts/catalyst-total-baseline.txt` (if > ±30), and `.github/scripts/catalyst-gate.test.sh:620-628`; run BOTH `bash .github/scripts/catalyst-gate.test.sh` and `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` (both exit `0`).
 
 ```bash
-git add ios/Contracts/Sources/KlineTrainerContracts/Render/ ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingEngine.swift ios/Contracts/Tests/KlineTrainerContractsTests/
-git commit -m "feat(render): align partial synthesis, RenderStateBuilder, markers, and UIKit V8 pixel suite with v2 semantics"
+git add ios/Contracts/Sources/KlineTrainerContracts/Render/ ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingEngine.swift ios/Contracts/Tests/KlineTrainerContractsTests/ .github/scripts/catalyst-uikit-baseline.txt .github/scripts/catalyst-total-baseline.txt .github/scripts/catalyst-gate.test.sh .github/scripts/fixtures/pass-main-current.log .github/scripts/fixtures/all-passed.tests.json
+git commit -m "feat(render): align partial synthesis, RenderStateBuilder, markers, UIKit V8 tests, and Catalyst baseline"
 ```
 
 ---
@@ -372,8 +388,8 @@ git commit -m "feat(render): align partial synthesis, RenderStateBuilder, marker
 - [ ] **Step 1: Rebuild `PanLinkageTests`, update `TrainingEnginePanLinkageTests` & `TrainingEngineDrawingSessionTests`, and add V9 tests**
 
 - `PanLinkageTests.swift`: rebuild fixtures on 0-based `.m3` (`datetime = Int64(i) * 180`, `globalIndex = i`, `endGlobalIndex = i`) and genuine coarse periods (`.m15`/`.m60` close-labelled with `globalIndex = nil`; `.daily`/`.weekly`/`.monthly` calendar-aligned), preserving round-trip precision, non-zero displacement, cross-period direction & tolerance criteria; update `emptyDegenerate` (`:98-100`) to assert `rightEdgeCoverageEnd == nil` and `followerOffset == 0`. Add V9 tests for `0`-bucket ties round-trip, old-history cross-period linkage, `15m -> 60m` `>=` non-aligned boundary, out-of-range clamp, legal pre-axis `0` ties, and pre-hole `w0`.
-- `TrainingEnginePanLinkageTests.swift:104-135`: update `makeCrossEngine` `.m15` `datetime = all[.m3]![end].datetime` and `globalIndex = nil`, preserving `#expect(e.lowerPanel.offset > 0)` & `#expect(e.lowerPanel.offset < e.upperPanel.offset)` and `loCov >= upCov && loCov - upCov <= 5 * 180`. ALSO add an engine integration test calling real `e.beginPan(panel: .upper)` + `e.applyPanOffset(deltaPixels: ..., renderBounds: Self.bounds, panel: .upper)` when leader has `effectiveCurrentCandleIndex == nil` (pre-axis unstarted), asserting follower `offset` remains unchanged and finite.
-- `TrainingEngineDrawingSessionTests.swift:611-618, 639-646`: unwrap `let upperCov = try #require(PanLinkage.rightEdgeCoverageEnd(...))` and `let lowerCov = try #require(PanLinkage.rightEdgeCoverageEnd(...))` before `#expect(upperCov == lowerCov)` (prevents `nil == nil` false green; zero other edits).
+- `TrainingEnginePanLinkageTests.swift:104-135`: update `makeCrossEngine` `.m15` `datetime = all[.m3]![end].datetime` and `globalIndex = nil`, preserving `#expect(e.lowerPanel.offset > 0)` & `#expect(e.lowerPanel.offset < e.upperPanel.offset)` and `loCov >= upCov && loCov - upCov <= 5 * 180`. ALSO add an engine integration test where leader (`period == .daily`, pre-axis history > 0 so `effectiveCurrentCandleIndex == nil`) has **BOTH** `e.recordRenderBounds(Self.bounds, panel: .upper)` AND `e.recordRenderBounds(Self.bounds, panel: .lower)` registered, verify lower has scroll space (`offsetBounds(...).maxOffset > 0`) and `PanLinkage.followerOffset(targetCoverageEnd: 0, ...)` *would* return `> 0` (proving epoch-`0` fallback would move follower), then invoke `e.beginPan(panel: .upper)` + `e.applyPanOffset(deltaPixels: ..., renderBounds: Self.bounds, panel: .upper)` and assert `e.lowerPanel.offset` stays unchanged and finite.
+- `TrainingEngineDrawingSessionTests.swift:611-618, 639-646` (keep non-throwing test signatures at `:593, :623` unchanged): unwrap via `guard let upperCov = PanLinkage.rightEdgeCoverageEnd(...), let lowerCov = PanLinkage.rightEdgeCoverageEnd(...) else { Issue.record("expected non-nil coverageEnd"); return }` before `#expect(upperCov == lowerCov)` (prevents `nil == nil` false green; zero other edits).
 
 - [ ] **Step 2: Run linkage tests to verify fail**
 
@@ -385,13 +401,12 @@ Expected: FAIL.
 - `PanLinkage.swift`: implement `rightEdgeCoverageEnd(...) -> Int64?` (`nil` on empty candles or `effectiveCurrentCandleIndex == nil`) and `followerOffset(targetCoverageEnd:...)` (`>= targetCoverageEnd`, `min(raw, count - 1)`, `[minOffset, maxOffset]` clamp).
 - `TrainingEngine.swift:802-814`: `guard let targetCoverageEnd = PanLinkage.rightEdgeCoverageEnd(..., m3: m3) else { return }`, compute follower offset with `.m3`, apply delta if changed.
 
-- [ ] **Step 4: Run full host Swift test suite and commit**
+- [ ] **Step 4: Run full host Swift suite, sync Catalyst live fixture if total changed, and commit**
 
-Run: `swift test --package-path ios/Contracts`
-Expected: PASS.
+Run: `swift test --package-path ios/Contracts` → PASS. Re-run `set -o pipefail` Catalyst `xcodebuild test` + refresh `.github/scripts/fixtures/pass-main-current.log` / `all-passed.tests.json` / `catalyst-total-baseline.txt` / `catalyst-gate.test.sh:620-628` if new Task 6 unit tests alter Catalyst total count, verifying BOTH `bash .github/scripts/catalyst-gate.test.sh` and `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` exit `0`.
 
 ```bash
-git add ios/Contracts/Sources/KlineTrainerContracts/ChartEngine/PanLinkage.swift ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingEngine.swift ios/Contracts/Tests/KlineTrainerContractsTests/PanLinkageTests.swift ios/Contracts/Tests/KlineTrainerContractsTests/TrainingEnginePanLinkageTests.swift ios/Contracts/Tests/KlineTrainerContractsTests/TrainingEngineDrawingSessionTests.swift
+git add ios/Contracts/Sources/KlineTrainerContracts/ChartEngine/PanLinkage.swift ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingEngine.swift ios/Contracts/Tests/KlineTrainerContractsTests/PanLinkageTests.swift ios/Contracts/Tests/KlineTrainerContractsTests/TrainingEnginePanLinkageTests.swift ios/Contracts/Tests/KlineTrainerContractsTests/TrainingEngineDrawingSessionTests.swift .github/scripts/catalyst-total-baseline.txt .github/scripts/catalyst-gate.test.sh .github/scripts/fixtures/pass-main-current.log .github/scripts/fixtures/all-passed.tests.json
 git commit -m "feat(linkage): align PanLinkage on coverageEnd with unstarted-leader engine test and nil safety"
 ```
 
@@ -453,13 +468,9 @@ Expected: FAIL (`_TRANSITION_NOTE` still present / guard transition checks pendi
 - Bump `CONTRACT_VERSION = "1.16"` in `Models.swift:7`, `backend/qmt_pilot_db.py:827`, `ModelsTests.swift:7-8`, `RenderStateBuilderTests.swift:1238,1260`, `M01MatrixSyncGuardTests.swift:52,64-82`, and `m01-schema-versioning-contract.md` (`:29`, Category A `"1.15"` → `"1.16"` record); remove the 4 `_TRANSITION_NOTE` strings (`m01` `:31` + `modules` `:146, :1882, :2239`).
 - Run `swift test --package-path ios/Contracts` and `pytest backend/tests/test_frozen_contract_texts.py backend/tests/test_trainingset_contract_fixture.py backend/tests/test_qmt_pilot_db.py backend/tests/test_training_set_ddl_no_drift.py backend/tests/test_insert_schema_version_guard.py -v` → both MUST PASS 100%.
 
-- [ ] **Step 4: Verify Mac Catalyst UIKit discovery, TDD Red-Proof, sync baselines (`set -o pipefail`), and run Catalyst gates**
+- [ ] **Step 4: Re-run Mac Catalyst final verification (`set -o pipefail`), sync live baselines if needed, and verify both Catalyst gates**
 
-1. Regenerate UIKit baseline list:
-   `python3 .github/scripts/uikit-expected-tests.py > .github/scripts/catalyst-uikit-baseline.txt`
-   Verify all 4 named `@Test` cases (`V8-1`..`V8-4`) appear verbatim: `grep -E 'V8-[1-4]:' .github/scripts/catalyst-uikit-baseline.txt` (4 matches).
-2. Perform TDD Red-Proof under Catalyst `xcodebuild test` (temporarily confirm bypassing week-hole `candleHasStarted` fails `V8-3`/`V8-4`, and treating `resolvedMarkers == []` as `nil` fallback fails `V8-4`, then restore clean implementation).
-3. Run clean Catalyst test build with `set -o pipefail` (exit `0` required before proceeding):
+1. Re-run clean Catalyst test build with `set -o pipefail` (exit `0` required before proceeding):
    ```bash
    (cd ios/Contracts && set -o pipefail && xcodebuild test \
      -scheme KlineTrainerContracts-Package \
@@ -468,8 +479,8 @@ Expected: FAIL (`_TRANSITION_NOTE` still present / guard transition checks pendi
      -derivedDataPath /tmp/derived \
      -resultBundlePath /tmp/catalyst.xcresult 2>&1 | tee /tmp/catalyst-build.log)
    ```
-4. Verify structured `.xcresult` output (`bash .github/scripts/catalyst-result-tests.sh /tmp/catalyst.xcresult`) lists all 4 `V8-1`..`V8-4` cases as passed; sync `.github/scripts/fixtures/pass-main-current.log` (trimmed verbatim from `/tmp/catalyst-build.log`), `.github/scripts/fixtures/all-passed.tests.json`, `.github/scripts/catalyst-total-baseline.txt` (if delta > ±30), and `.github/scripts/catalyst-gate.test.sh:620-628`.
-5. Verify both gates exit `0`:
+2. Verify `uikit-expected-tests.py` matches `.github/scripts/catalyst-uikit-baseline.txt` (still containing `V8-1`..`V8-4`) and `bash .github/scripts/catalyst-result-tests.sh /tmp/catalyst.xcresult` confirms all 4 `V8-1`..`V8-4` cases passed; if total count shifted, sync `.github/scripts/fixtures/pass-main-current.log`, `.github/scripts/fixtures/all-passed.tests.json`, `.github/scripts/catalyst-total-baseline.txt` (if delta > ±30), and `.github/scripts/catalyst-gate.test.sh:620-628`.
+3. Verify both gates exit `0`:
    - `bash .github/scripts/catalyst-gate.test.sh`
    - `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log`
 
