@@ -12,7 +12,7 @@ import re
 import stat
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 import qmt_fetch
@@ -2367,11 +2367,7 @@ class _RecoveryContext:
     last_committed: dict
     state: _StartupState | None
     inflight_recovered: dict | None = None
-    batch_failed: list[dict] = None  # type: ignore[assignment]
-
-    def __post_init__(self) -> None:
-        if self.batch_failed is None:
-            self.batch_failed = []
+    batch_failed: list[dict] = field(default_factory=list)
 
     def boundary(self, expected_marker_digest: str | None) -> RunReport | None:
         return _assert_recovery_boundary(
@@ -3342,14 +3338,9 @@ def _run_tier2_recovery(
         finally:
             _close_all(pending_outer)
     except Exception as exc:
-        saved_rec = ctx.inflight_recovered
-        ctx.inflight_recovered = None
-        try:
-            return "report", ctx.classify_exc(
-                exc, fallback_rel=getattr(exc, "relative_path", None) or qmt_fetch.INFLIGHT
-            )
-        finally:
-            ctx.inflight_recovered = saved_rec
+        return "report", ctx.classify_exc(
+            exc, fallback_rel=getattr(exc, "relative_path", None) or qmt_fetch.INFLIGHT
+        )
 
     return "ok", None
 
@@ -3399,7 +3390,7 @@ def _replay_inflight_recovery(
 
         if rb_count >= 3:
             excluded.add((rec_state["market"], rec_state["universe_idx"]))
-        ctx.inflight_recovered = {
+        completed_clear_rec = {
             "code": rec_state["code"],
             "market": rec_state["market"],
             "universe_idx": rec_state["universe_idx"],
@@ -3419,9 +3410,13 @@ def _replay_inflight_recovery(
 
         clear_payload = copy.deepcopy(ctx.cur_manifest)
         clear_payload["inflight_recovery_state"] = None
-        return excluded, ctx.commit(
+        clr_rep = ctx.commit(
             clear_payload, recovery=None, expected_marker_digest=None
         )
+        if clr_rep is not None:
+            return excluded, clr_rep
+        ctx.inflight_recovered = completed_clear_rec
+        return excluded, None
 
     assert marker_digest is not None
     if marker_digest != rec_state["marker_digest"]:
@@ -3450,7 +3445,7 @@ def _replay_inflight_recovery(
     if phase == "refunded" or rb_count >= 3:
         excluded.add((rec_state["market"], rec_state["universe_idx"]))
 
-    ctx.inflight_recovered = {
+    replay_rec = {
         "code": rec_state["code"],
         "market": rec_state["market"],
         "universe_idx": rec_state["universe_idx"],
@@ -3501,9 +3496,14 @@ def _replay_inflight_recovery(
         )
         if c2_rep is not None:
             return excluded, c2_rep
+        ctx.inflight_recovered = replay_rec
         ctx.batch_failed.append(copy.deepcopy(f_entry))
 
-    return excluded, ctx.finish_marker_delete_and_clear(marker_digest)
+    fin_rep = ctx.finish_marker_delete_and_clear(marker_digest)
+    if fin_rep is not None:
+        return excluded, fin_rep
+    ctx.inflight_recovered = replay_rec
+    return excluded, None
 
 
 def _first_time_inflight_recovery(
@@ -3660,7 +3660,7 @@ def _first_time_inflight_recovery(
     old_cursor = ctx.cur_manifest["cursor"][market]
 
     if tier == 1:
-        ctx.inflight_recovered = {
+        t1_rec = {
             "code": code,
             "market": market,
             "universe_idx": idx,
@@ -3696,13 +3696,14 @@ def _first_time_inflight_recovery(
         )
         if t1_rep is not None:
             return excluded, t1_rep
+        ctx.inflight_recovered = t1_rec
         if pending_failure_entry is not None:
             ctx.batch_failed.append(copy.deepcopy(pending_failure_entry))
     else:
         assert rec_1m is not None and rec_daily is not None
         removed_bytes = rec_1m["bytes"] + rec_daily["bytes"]
         ob = ctx.cur_manifest["committed_bytes"]
-        ctx.inflight_recovered = {
+        t3_rec = {
             "code": code,
             "market": market,
             "universe_idx": idx,
@@ -3769,6 +3770,8 @@ def _first_time_inflight_recovery(
             if c2_rep is not None:
                 return excluded, c2_rep
             ctx.batch_failed.append(copy.deepcopy(f_entry))
+
+        ctx.inflight_recovered = t3_rec
 
     return excluded, ctx.finish_marker_delete_and_clear(marker_digest)
 

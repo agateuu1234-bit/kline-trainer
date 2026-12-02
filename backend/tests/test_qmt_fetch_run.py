@@ -4164,6 +4164,7 @@ def test_replay_branches_and_reappearing_target_rejection_and_remove_marker_note
             )
         assert rep_t2_eio is not None
         assert rep_t2_eio.status == "os_error"
+        assert rep_t2_eio.inflight_recovered is None
         assert (stg_path / qmt_fetch.INFLIGHT).is_file()
 
         t2_events: list[tuple[str, object]] = []
@@ -4330,6 +4331,7 @@ def test_replay_branches_and_reappearing_target_rejection_and_remove_marker_note
             assert rep_re is not None
             assert rep_re.status == "startup_rejected"
             assert rep_re.exit_code == 1
+            assert rep_re.inflight_recovered is None
             assert re_unlinks == []
             assert (stg_path / qmt_fetch.INFLIGHT).is_file()
             assert (stg_path / rel_1m).is_file()
@@ -4425,6 +4427,7 @@ def test_replay_branches_and_reappearing_target_rejection_and_remove_marker_note
         assert rep_unlink_eio is not None
         assert rep_unlink_eio.status == "os_error"
         assert rep_unlink_eio.exit_code == 1
+        assert rep_unlink_eio.inflight_recovered is None
         assert "marker_deletion_durability=uncertain" not in rep_unlink_eio.notes
         assert (stg_path / qmt_fetch.INFLIGHT).is_file()
 
@@ -4461,6 +4464,7 @@ def test_replay_branches_and_reappearing_target_rejection_and_remove_marker_note
         assert rep_postsync_eio is not None
         assert rep_postsync_eio.status == "os_error"
         assert rep_postsync_eio.exit_code == 1
+        assert rep_postsync_eio.inflight_recovered is None
         assert "marker_deletion_durability=uncertain" in rep_postsync_eio.notes
         assert not (stg_path / qmt_fetch.INFLIGHT).exists()
         disk_after_eio, _ = qmt_fetch_run._read_manifest_with_digest(stg_fd)
@@ -4658,6 +4662,7 @@ def test_boundary_manifest_and_marker_swaps_and_tier2_rewalk_protection(
             )
         assert rep_ref_sw is not None
         assert rep_ref_sw.status == "startup_rejected"
+        assert rep_ref_sw.inflight_recovered is None
         assert commit_calls_ref == 0
         assert (stg_path / qmt_fetch.INFLIGHT).is_file()
 
@@ -4707,6 +4712,7 @@ def test_boundary_manifest_and_marker_swaps_and_tier2_rewalk_protection(
             )
         assert rep_replant is not None
         assert rep_replant.status == "startup_rejected"
+        assert rep_replant.inflight_recovered is None
         assert commit_calls_cm == 0
         assert (stg_path / qmt_fetch.INFLIGHT).is_file()
 
@@ -5550,11 +5556,78 @@ def test_tier3_legacy_overlap_reconciliation_pool_anchor_gate_and_matrix_edge_ca
         assert rep_c1_fail is not None
         assert rep_c1_fail.status == "os_error"
         assert rep_c1_fail.exit_code == 1
+        assert rep_c1_fail.inflight_recovered is None
         assert budget_c1.used == with_stock_bytes
         assert (stg_path / qmt_fetch.INFLIGHT).is_file()
         assert "commit_durability=uncertain; disk_changed=true" in rep_c1_fail.notes
         assert rep_c1_fail.manifest is not None
         assert rep_c1_fail.manifest["inflight_recovery_state"]["phase"] == "refunded"
+
+        # 6b. Tier 1 commit_stock failure (new_count == 3) -> inflight_recovered must be None
+        (stg_path / qmt_fetch.INFLIGHT).unlink(missing_ok=True)
+        m_t1_cfail = copy.deepcopy(base_manifest)
+        m_t1_cfail["committed_bytes"] = baseline_bytes
+        m_t1_cfail["inflight_rollbacks"] = {"SH:0": 2}
+        ledger_t1_cfail = _begin_session(stg_fd, stg_path, m_t1_cfail, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"u1-cfail")
+        _put_source_file(stg_path, rel_daily, b"u2-cfail")
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+
+        def fail_pre_replace_commit(stg_fd_, payload_, *, ledger, recovery=None):
+            raise OSError(errno.EIO, "injected pre-replace commit EIO")
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", fail_pre_replace_commit)
+            _, rec_t1_ret, _, rep_t1_cfail = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t1_cfail),
+                ledger=ledger_t1_cfail,
+                budget=ByteBudget(limit=None, used=baseline_bytes),
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t1_cfail),
+            )
+        assert rep_t1_cfail is not None
+        assert rep_t1_cfail.status == "os_error"
+        assert rep_t1_cfail.inflight_recovered is None
+        assert rec_t1_ret is None
+
+        # 6c. Tier 3 Commit 1 succeeds, Commit 2 fails -> inflight_recovered must be None
+        ledger_c2f = _begin_session(stg_fd, stg_path, m_t3_c1_fail, _VALID_EXPORT_LOG_CSV)
+        _put_source_file(stg_path, rel_1m, b"damaged-for-c2f")
+        _put_source_file(stg_path, rel_daily, data_daily)
+        _write_valid_marker_json(stg_fd, code_sh0, 0, rel_1m, rel_daily)
+        budget_c2f = ByteBudget(limit=None, used=with_stock_bytes)
+        c_calls = 0
+
+        def fail_second_commit_only(stg_fd_, payload_, *, ledger, recovery=None):
+            nonlocal c_calls
+            c_calls += 1
+            if c_calls == 2:
+                raise OSError(errno.EIO, "injected Commit 2 EIO")
+            return real_commit(stg_fd_, payload_, ledger=ledger, recovery=recovery)
+
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_manifest, "commit_stock", fail_second_commit_only)
+            _, rec_c2_ret, _, rep_c2f = qmt_fetch_run._recover_inflight(
+                stg_fd,
+                copy.deepcopy(m_t3_c1_fail),
+                ledger=ledger_c2f,
+                budget=budget_c2f,
+                norm_stg_abs=norm_stg,
+                lock_fd=lock_fd,
+                norm_src_abs=norm_src,
+                src_fd=src_fd,
+                last_committed_manifest=copy.deepcopy(m_t3_c1_fail),
+            )
+        assert rep_c2f is not None
+        assert rep_c2f.status == "os_error"
+        assert rep_c2f.inflight_recovered is None
+        assert rec_c2_ret is None
+        assert budget_c2f.used == baseline_bytes
+        assert rep_c2f.manifest["inflight_recovery_state"]["phase"] == "refunded"
 
         # 7. SH:0 / SZ:0 telemetry isolation & R1 committed_bytes exact refund
         m_iso = copy.deepcopy(base_manifest)
