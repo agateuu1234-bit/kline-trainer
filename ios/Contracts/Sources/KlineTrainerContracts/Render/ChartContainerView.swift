@@ -201,11 +201,13 @@ public struct ChartContainerView: UIViewRepresentable {
             // 把读取留在 make 里就等于首帧不订阅（`:176-185` 记录的那次真机冻结回归就是这么来的）。
             _ = engine.drawingSession.selectedPanel
             _ = engine.drawingSession.selectedDrawingID
+            _ = engine.drawingSession.selectedNodeIndex
             _ = engine.drawingSession.pendingAnchors
             _ = engine.drawingSession.pendingAnchorPanel
             _ = engine.drawingSession.defaultStyle
             _ = engine.drawingSession.activeDrawingTool
             _ = engine.drawingSession.mode
+            _ = engine.drawingSession.isPolylineDraftActive
             // codex R2-F1：瞬态零尺寸 layout（导航/分屏/旋转过渡）不得改 engine 状态。recordRenderBounds(.zero)
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
@@ -403,15 +405,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 // ⛔ 只挡 `.select` 这一支（落锚 `.draw` 分支不受影响，超出 D135c 范围）；
                 // ⛔ 复用 Task 5 的既有判据，不新写一份「拖动中」判断。
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
-                // D40：命中集合 ≡ 渲染集合 —— 同一个 `visibleDrawings`、同一张 `drawingTools` 注册表。
-                let ordered = RenderStateBuilder.visibleDrawings(
-                    engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-                if let hit = DrawingHitTester.firstHit(in: ordered, point: point, mapper: mapper,
-                                                       tools: KLineView.drawingTools) {
-                    session.setSelection(id: hit.id, panel: panel)   // 命中 → 选中它（替换原选中）
-                } else {
-                    session.clearSelection()                         // D37：未命中 → 先清空选中，**且不落锚**
-                }
+                DrawingEditRouter.handleSelectTap(point: point, panel: panel, mapper: mapper, engine: engine)
                 // ⚠️ 选中态变了必须**立刻**重建渲染态（codex plan-R3-F2）：本函数开头 `:280` 的
                 //    `rebuildRenderState` 发生在选中改变**之前**，而高亮渲染读的是
                 //    `KLineRenderState.selectedDrawingID` → 不补这一次重建，本帧画出来的还是旧选中。

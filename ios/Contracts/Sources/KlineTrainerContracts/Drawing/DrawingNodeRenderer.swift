@@ -21,19 +21,34 @@ public enum DrawingNodeRenderer {
     ///    （那是本片范围之外的行为改动，`selectionLeavesLinePixelsUntouched` 钉死）。
     public static func draw(ctx: CGContext, marks: [DrawingNodeGeometry.NodeMark],
                             scheme: AppColorScheme, clipTo frame: CGRect,
-                            diameter: CGFloat = DrawingNodeGeometry.visualDiameter) {
+                            diameter: CGFloat = DrawingNodeGeometry.visualDiameter,
+                            selectedNodeIndex: Int? = nil) {
         guard !marks.isEmpty, diameter.isFinite, diameter > 0 else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: frame)
         let c = inkRGBA(scheme: scheme)
-        ctx.setFillColor(CGColor(srgbRed: CGFloat(c.red), green: CGFloat(c.green),
-                                 blue: CGFloat(c.blue), alpha: CGFloat(c.alpha)))
+        let cgColor = CGColor(srgbRed: CGFloat(c.red), green: CGFloat(c.green),
+                              blue: CGFloat(c.blue), alpha: CGFloat(c.alpha))
+        ctx.setFillColor(cgColor)
         let d = diameter
         for mark in marks {
             switch mark {
-            case let .real(_, p):
+            case let .real(index, p):
                 ctx.fillEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d))
+                // Q20(4A)：仅对被选中的真实节点画同墨外环（1.5pt 线宽 + 2pt 间隙，绝不用蓝色）
+                if selectedNodeIndex == index {
+                    let ringStroke: CGFloat = 1.5
+                    let ringRadius = (d / 2) + 2 + ringStroke / 2
+                    ctx.setStrokeColor(cgColor)
+                    ctx.setLineWidth(ringStroke)
+                    ctx.strokeEllipse(in: CGRect(
+                        x: p.x - ringRadius,
+                        y: p.y - ringRadius,
+                        width: ringRadius * 2,
+                        height: ringRadius * 2
+                    ))
+                }
             case let .proxy(_, p, pointingLeft):
                 // 尖头**顶在边框上**（p 就是边框上那个点），底边在**内侧** —— 整个三角都在框内，
                 // 裁剪只作用于 y 方向的溢出。⛔ 尖头不得画到框外，否则会被裁成一根竖条。

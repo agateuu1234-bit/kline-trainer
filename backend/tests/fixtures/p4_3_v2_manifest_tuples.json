@@ -1,0 +1,60 @@
+{
+  "old": [
+    {
+      "content_hash": "851f9444",
+      "end_datetime": 1777996799,
+      "file_path": "/data/training-sets/000001.SZ_1756656000.zip",
+      "schema_version": 1,
+      "start_datetime": 1756656000,
+      "stock_code": "000001.SZ",
+      "stock_name": "000001.SZ"
+    },
+    {
+      "content_hash": "32892a5f",
+      "end_datetime": 1782835199,
+      "file_path": "/data/training-sets/600519.SH_1762099200.zip",
+      "schema_version": 1,
+      "start_datetime": 1762099200,
+      "stock_code": "600519.SH",
+      "stock_name": "600519.SH"
+    },
+    {
+      "content_hash": "150d8d6c",
+      "end_datetime": 1782835199,
+      "file_path": "/data/training-sets/000001.SZ_1762099200.zip",
+      "schema_version": 1,
+      "start_datetime": 1762099200,
+      "stock_code": "000001.SZ",
+      "stock_name": "000001.SZ"
+    }
+  ],
+  "new": [
+    {
+      "content_hash": "d05c7a27",
+      "end_datetime": 1777996799,
+      "file_path": "/data/training-sets/000001.SZ_1756656000.zip",
+      "schema_version": 2,
+      "start_datetime": 1756656000,
+      "stock_code": "000001.SZ",
+      "stock_name": "000001.SZ"
+    },
+    {
+      "content_hash": "3ed63584",
+      "end_datetime": 1782835199,
+      "file_path": "/data/training-sets/600519.SH_1762099200.zip",
+      "schema_version": 2,
+      "start_datetime": 1762099200,
+      "stock_code": "600519.SH",
+      "stock_name": "600519.SH"
+    },
+    {
+      "content_hash": "3b487658",
+      "end_datetime": 1782835199,
+      "file_path": "/data/training-sets/000001.SZ_1762099200.zip",
+      "schema_version": 2,
+      "start_datetime": 1762099200,
+      "stock_code": "000001.SZ",
+      "stock_name": "000001.SZ"
+    }
+  ]
+}

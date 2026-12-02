@@ -72,13 +72,16 @@ struct DrawingInteractionUISourceGuardTests {
             .appendingPathComponent("Sources/KlineTrainerContracts/UI/TrainingView.swift").path
         // 唯一的 toggle 入口在样式面板里，而面板可见性判据天然排除复盘（canBuySell()==false）
         #expect(try squeezedContains(tvPath,
-            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded }"))
+            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive }"))
         #expect(try squeezedContains(tvPath, "private var showsTradeButtons: Bool { engine.flow.canBuySell() }"))
-        // 底栏同理：DrawingBottomBar 挂在 showsTradeButtons → isDrawingActive 分支内。
-        // 邻接断言在**剥注释后**做——否则中间插一段注释就能把两者推开、守卫静默失效。
+        // 底栏同理：DrawingBottomBar / PolylineDraftBottomBar 挂在 showsTradeButtons → isDrawingActive 分支内。
         let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
-        let dmb = try #require(tv.range(of: "DrawingBottomBar("), "DrawingBottomBar 未接入")
-        #expect(String(tv[..<dmb.lowerBound].suffix(60)).contains(squeeze("if isDrawingActive {")))
+        let drawBranchStart = try #require(tv.range(of: squeeze("if isDrawingActive {")))
+        let drawBranchTail = String(tv[drawBranchStart.upperBound...])
+        let tradeBarBoundary = try #require(drawBranchTail.range(of: squeeze("TradeActionBar(")))
+        let drawBranch = String(drawBranchTail[..<tradeBarBoundary.lowerBound])
+        #expect(drawBranch.contains("DrawingBottomBar("), "常规画线 5 键底栏未接在 showsTradeButtons -> isDrawingActive 内")
+        #expect(drawBranch.contains("PolylineDraftBottomBar("), "折线画制 4 键底栏未接在 showsTradeButtons -> isDrawingActive 内")
     }
 
     // ⭐fix round 1（评审变异 3 抓出，本 Task 自己的缺口）：`typeIconLitMeansDrawMode` 只查
@@ -103,12 +106,16 @@ struct DrawingInteractionUISourceGuardTests {
             "前景色不是绑 isLit 的三元——被硬编码成常量，图标会恒亮/恒灭")
     }
 
-    @Test("1b-ii 撤销 PR：底栏**恰好 5 个按钮**（①类型 ②🔒 ③🗑 ④↩ ⑤↪ = 母 spec §2 的终局形态）")
+    @Test("1b-ii 撤销 PR + P1c-6：常规画线底栏恰 5 键，折线画制底栏恰 4 键（取消划线/完成划线/回退/前进）")
     func bottomBarHasExactlyFiveKeys() throws {
-        let bar = try code("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
-        // 结构计数（G-5：不是「禁止图标名」黑名单）—— 锁定 PR 把 2 改成 3，撤销 PR 把 3 改成 5
+        let fullBar = try code("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
+        let splitRange = try #require(fullBar.range(of: squeeze("struct PolylineDraftBottomBar")),
+                                      "找不到 PolylineDraftBottomBar 定义")
+        let bar = String(fullBar[..<splitRange.lowerBound])
+        let draftBar = String(fullBar[splitRange.lowerBound...])
+        // 结构计数（按 struct 各自切片，确保两张底栏按钮数均不被越界污染）
         #expect(bar.components(separatedBy: "Button").count - 1 == 5,
-                "底栏按钮数不是 5 —— 少了就是 ↩ / ↪ 没接进来，多了就是把 P1c 的键提前 ship 了")
+                "常规画线底栏按钮数不是 5")
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!deleteEnabled)")))
         #expect(bar.contains("lockEnabled"), "🔒 必须由传入谓词置灰，不得自己判")
@@ -117,9 +124,18 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(bar.contains(squeeze(".disabled(!undoEnabled)")))
         #expect(bar.contains("redoEnabled"), "↪ 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!redoEnabled)")))
+        // 折线画制 4 键底栏
+        #expect(draftBar.components(separatedBy: "Button").count - 1 == 4,
+                "折线画制底栏按钮数不是 4（取消划线/完成划线/回退/前进）")
+        for pred in ["cancelEnabled", "finishEnabled", "undoEnabled", "redoEnabled"] {
+            #expect(draftBar.contains(pred))
+            #expect(draftBar.contains(squeeze(".disabled(!\(pred))")))
+        }
+        #expect(draftBar.contains("BottomBarMetrics.height"))
         // 底栏不得自己读任何状态 —— 判据必须在路由里
-        #expect(!bar.contains(squeeze("drawing.locked")), "底栏不得自己读 DrawingObject.locked")
-        #expect(!bar.contains(squeeze("canUndoDrawing")), "底栏不得自己读引擎的栈状态")
+        #expect(!fullBar.contains(squeeze("drawing.locked")), "底栏不得自己读 DrawingObject.locked")
+        #expect(!fullBar.contains(squeeze("canUndoDrawing")), "底栏不得自己读引擎的栈状态")
+        #expect(!fullBar.contains(squeeze("pendingRedoAnchors")), "折线底栏不得自己读前进栈")
         #expect(bar.contains("BottomBarMetrics.height"))
         // ★ 用户可见文案 / SF Symbol 名是**字符串字面量** → 必须读原始文本
         let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
@@ -128,11 +144,27 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(barRaw.contains(".accessibilityLabel(\"删除\")"))
         #expect(barRaw.contains("Image(systemName: lockIsOn ? \"lock\" : \"lock.open\")"))
         #expect(barRaw.contains(".accessibilityLabel(lockIsOn ? \"解锁\" : \"锁定\")"))
-        // ④↩ ⑤↪ 本期**必须**渲染（锁定 PR 时这两条是否定断言，撤销 PR 反转过来）
         #expect(barRaw.contains("Image(systemName: \"arrow.uturn.backward\")"), "④↩ 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"撤销\")"))
         #expect(barRaw.contains("Image(systemName: \"arrow.uturn.forward\")"), "⑤↪ 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"前进\")"))
+        for label in ["取消划线", "完成划线", "回退", "前进"] {
+            #expect(barRaw.contains("Text(\"\(label)\")"), "折线 4 键底栏缺少 \(label)")
+        }
+    }
+
+    @Test("P1c-6：TrainingView 必须将折线 4 键画制底栏全数接线到 DrawingEditRouter，不得传常量或空闭包")
+    func trainingViewWiresPolylineDraftBarToRouter() throws {
+        let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(tv.contains(squeeze("if DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {")))
+        #expect(tv.contains(squeeze("cancelEnabled: DrawingEditRouter.canCancelPolylineDraft(engine: engine)")))
+        #expect(tv.contains(squeeze("finishEnabled: DrawingEditRouter.canFinishPolylineDraft(engine: engine)")))
+        #expect(tv.contains(squeeze("undoEnabled: DrawingEditRouter.canUndoPolylineAnchor(engine: engine)")))
+        #expect(tv.contains(squeeze("redoEnabled: DrawingEditRouter.canRedoPolylineAnchor(engine: engine)")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.cancelPolylineDraft(engine: engine)")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.finishPolylineDraft(engine: engine)")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.undoPolylineAnchor(engine: engine)")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.redoPolylineAnchor(engine: engine)")))
     }
 
     /// ⚠️ 只查 `DrawingModeBar.swift` **挡不住**「按钮长得对但根本没接上」——
@@ -167,25 +199,24 @@ struct DrawingInteractionUISourceGuardTests {
                 "🔒 的动作没接路由 —— 可能是空闭包")
     }
 
-    @Test("spec §1.1 #5 / D65 R13-F1：🗑 只弹确认框；真正的删除在「删除」按钮的 action 里走路由")
+    @Test("spec §1.1 #5 / D65 / P1c-6：🗑 只弹确认框（普通二选一与折线节点三选一）；真删除全在确认框 action 走路由")
     func deleteGoesThroughConfirmation() throws {
         // ① 用户可见文案 → 原始文本 + 完整调用语法锚
         let tvRaw = try raw("Sources/KlineTrainerContracts/UI/TrainingView.swift")
         #expect(tvRaw.contains(".confirmationDialog(\"确定删除划线？\""))
         #expect(tvRaw.contains("Button(\"删除\", role: .destructive)"))
+        #expect(tvRaw.contains(".confirmationDialog(\"删除选项\""))
+        #expect(tvRaw.contains("Button(\"删除选中节点\", role: .destructive)"))
+        #expect(tvRaw.contains("Button(\"删除整条划线\", role: .destructive)"))
         #expect(tvRaw.contains("Button(\"取消\", role: .cancel)"))
         // ② 结构断言 → 剥注释后判
         let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
-        // 🗑 的 action **只置标志位**，绝不直接删（弹框有时间窗，线可能滑走 → N19e）。
-        // 整段精确匹配，不用「取后 160 字符再找子串」那种会被排版/注释推偏的邻接判据。
-        #expect(tv.contains(squeeze("onDelete: { confirmingDeleteDrawing = true }")),
-                "🗑 的 action 必须只置标志位；出现别的语句即可能绕过确认框")
-        // 唯一一处 deleteSelected 在确认框的「删除」按钮里
-        #expect(tv.components(separatedBy: squeeze("DrawingEditRouter.deleteSelected(")).count - 1 == 1,
-                "deleteSelected 在 TrainingView 的**代码**里应恰好出现 1 次")
-        // 底栏置灰必须读 UI 观察量（deleteButtonEnabled），不得改用现算的 canDelete——两者语义在
-        // DrawingEditRouter 里刻意分成两条路径（PD2：几何一现算给写入路由，一读 observable 提示给 UI），
-        // canDelete 的几何分量非 @Observable 依赖，平移到线不可见时 SwiftUI 不会重绘、控件停在旧状态。
+        #expect(tv.contains(squeeze("onDelete: { if DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine) { confirmingDeletePolylineNode = true } else { confirmingDeleteDrawing = true } }")),
+                "🗑 的 action 必须仅按 shouldOfferSingleNodeDelete 分流置位对应确认框")
+        #expect(tv.components(separatedBy: squeeze("DrawingEditRouter.deleteSelected(")).count - 1 == 2,
+                "deleteSelected 在 TrainingView 的**代码**里应恰好出现 2 次（普通删除框 + 三选一「删除整条划线」）")
+        #expect(tv.components(separatedBy: squeeze("DrawingEditRouter.deleteSelectedNode(")).count - 1 == 1,
+                "deleteSelectedNode 在 TrainingView 的**代码**里应恰好出现 1 次（三选一「删除选中节点」）")
         #expect(tv.contains(squeeze("deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine)")),
                 "🗑 置灰必须接 deleteButtonEnabled（读提示），不得接 canDelete（现算）")
     }
@@ -322,21 +353,21 @@ struct DrawingInteractionUISourceGuardTests {
     /// G4b：复盘排除依赖的是**整条合取式**。
     /// ⚠️ **不能用 `contains`**（codex plan-P-R1 high②）：`… && typeRowExpanded || isReview`
     ///    仍然包含原子串、照样绿。改为取出定义式右侧、squeeze 后**精确相等**。
-    @Test("Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于三元合取（D90）")
+    @Test("Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于四元合取（D90 + 5A）")
     func stylePanelVisibilityPredicateIsExactlyTheThreeWayConjunction() throws {
         let src = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
         let rhs = try definitionRHS(of: "stylePanelWillBeVisible", in: src)
-        #expect(rhs == squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded"),
-                "stylePanelWillBeVisible 的定义式被改动了，D90 的复盘排除失效，实测：\(rhs)")
+        #expect(rhs == squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive"),
+                "stylePanelWillBeVisible 的定义式被改动了，D90/5A 判据失效，实测：\(rhs)")
     }
 
     /// G4b 的**双向自检**：放宽后的谓词必须被判不合格
     @Test("Task 7 G4b 自检：放宽后的谓词必须被判不合格（防 contains 假绿）")
     func g4bRejectsBroadenedPredicate() throws {
         let fake = squeeze(
-            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded || isReview }")
+            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive || isReview }")
         let rhs = try definitionRHS(of: "stylePanelWillBeVisible", in: fake)
-        #expect(rhs != squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded"))
+        #expect(rhs != squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive"))
     }
 
     /// G4c：样式面板挂载点在 `Sources/` 里**恰好 1 处**（防「另开一条路径」绕过 G4/G4b）。

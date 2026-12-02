@@ -352,82 +352,48 @@ R7 ⛔ 切片一到此结束：api 保持停止、scheduler 与生成器 CLI 保
 ⚠️ **上一版那句「形态只在 §7 处枚举一次、本代码块不重复计数」是假的**（Opus 评审 R17-M1）：本块不但枚举，而且写的是**恢复怎么做**；把它声明成「不是枚举处」，等于宣布它不必与 §7 对齐 —— R17-C2 那种分叉从此变成「预期内的」。
 
 ```
-· R4 中途失败      → 库一个字节都没动、旧目录还在 ⇒ 直接重来
-· P11b 没打印成功  → ⛔ **先分诊，再处置**（Opus 评审 R15-C2）：P11b **不幂等** ——
-                       身份闸按【旧】七元组，成功一次后表里已是【新】七元组，再跑必然失配。
-                       而「事务失败」与「已提交但没看到结果」（ssh 断线 / 终端被杀 / 掉电）
-                       在现场**长得一模一样**。
-                       ```
-                       SELECT id, content_hash, schema_version FROM training_sets ORDER BY id;
-                       · 三行 == 【旧】七元组 ⇒ 事务确实没提交 ⇒ 直接重跑 P11b
-                       · 三行 == 【新】七元组 ⇒ 事务【已经成功】，只是结果没被看到
-                                              ⇒ ⛔ 不要重跑 P11b，直接进 R6 收口闸
-                       · 混合 / 其它          ⇒ ⛔ 停下来查清楚，不要动
-                       ```
-                       ⚠️ 三种情形**完全可判**，因为新旧七元组都在本轮清单里。
-                       ⭐ 单事务的好处仍在：真正的「事务失败」= 整体回滚、库**一行未动**
-                       ⭐ 比上一版（P10 已提交 / P11 失败 ⇒ 表为空）**严格更安全**：
-                       不存在「表被清空、App 拿不到东西」这个中间态
-· R2 产物有疑       → 因为字节确定性，任何时刻重跑 R2 得到同一批包
-                       ⇒ 不需要备份四态、不需要阶段清单
-· R5 提交【之后掉电】 → ⭐ **演练方法**：用「**R4 时故意不 fsync 新目录及其父目录，
-                       再在 P11b `COMMIT` 之后立刻断电 / 强制重启**」这一等价手段模拟。
-                       ⛔ **只 kill 进程不等价** —— 它不触发本形态唯一关注的「目录项未落盘」。
-                       （⚠️ 这句是消重时从 §7 删掉的**独占内容**，R18-C1 打回后补回本块）
-                       PG 默认 synchronous_commit=on，WAL 必落盘；而 NAS 上两次目录
-                       rename 的**目录项未必落盘** ⇒ 可能出现「库是新指纹、文件还是旧目录
-                       或半截状态」。恢复 = 重启后先重跑 R6 收口闸①②③；任一不符 ⇒ 回到
-                       R4 重新就位文件（R2 的字节确定性保证包可重得）
-                       ⛔ **回到 R4 之后不得顺势跑 R5**（Opus 评审 R17-C2）——
-                          本形态的前提就是**库侧已经是新的**。先按上面
-                          「P11b 没打印成功」那条的三态判读确认库侧状态：
-                            · 判为【新】⇒ 文件就位后**直接进 R6 收口闸**，⛔ 不重跑 P11b
-                            · 判为【旧】⇒ 才走 R5
-                       ⛔ 收口闸未全绿不得启回 api
-                       ⚠️ 「R2 可重来」堵不住这一条：它能重新产出【包】，
-                          不会告诉你「库与文件此刻是否一致」
+· 统一持锁恢复决策表（R4 中途失败 / P11b 没打印成功 / R5 提交后掉电 共用同一固定序列）：
+  1. 先确认写入方（`api`、`scheduler`、生成器 CLI）全部停止；若遇 EOF / 管道断线，必须先确认原 `(pid, backend_start)` 已彻底退出或经 `pg_terminate_backend` 围栏并确认 `pg_locks` 归零；若处于 R4 锁失活态先中止于 R5 前，再获取新的授权恢复锁会话。
+  2. **无条件**核查并修复双 live 根（`deploy` 与 `handoff`，保留 `v1-archive-*`；清理残缺 `.new`、补齐未完整切至 v2 的 live 根）与 `$DIR/sql/`（7 份批准 SQL 文件逐一 `diff -q`，缺一补全），并对双 live 根、`$DIR/sql/` 及其各自父目录执行**无条件全量 `os.fsync`**（⛔ 不因 R6①–③ 看似通过而跳过 `$DIR/sql/` 核验或双根 re-fsync）。
+  3. **在恢复锁保护下执行完整七元组 + 生命周期分诊**（P11b 不幂等，严禁跳过 DB 分诊直进 R5）：
+     SELECT id, stock_code, stock_name, start_datetime, end_datetime,
+            schema_version, file_path, content_hash,
+            status, lease_id, lease_expires_at, reserved_at
+     FROM training_sets ORDER BY id;
+     · 三行 == 【旧】七元组 ⇒ 确认双根 + `$DIR/sql/` 全量 `os.fsync` 与 R6①② 通过后 → 跑 `P11b` → 跑 `P15`（全 `unsent` + lease 三列 NULL）→ 完整 R6①–⑤
+     · 三行 == 【新】七元组 ⇒ ⛔ **绝不重跑 P11b**；确认双根 + `$DIR/sql/` 全量 `os.fsync` 与 R6①② 通过后 → 只跑 `P15`（全 `unsent` + lease 三列 NULL）→ 完整 R6①–⑤
+     · 混合 / 其它          ⇒ ⛔ 停下来查清楚，不要动（不得启回 `api`）
+
+· R4 中途失败       → 直接走【统一持锁恢复决策表】（1→2→3）。哪怕现场自认为“只断在文件侧”，也必须按第 2–3 步核全双根 + `$DIR/sql/` 并先持锁分诊 DB，禁止盲目直入 R5。
+· P11b 没打印成功   → 直接走【统一持锁恢复决策表】（1→2→3）。「事务失败回滚（三行 == 旧）」与「已提交但断线/掉电未打印成功（三行 == 新）」在现场外观相同，唯有持锁查完整七元组可判（比 P10 已提交 / P11 失败导致空表更安全，绝不存在表被清空的中间态）。
+· R2 产物有疑       → 因为字节确定性，任何时刻重跑 R2（P11 已更新后改用 `--old-snapshot <retained-manifest>`）得到同一批包 ⇒ 不需要备份四态、不需要阶段清单。
+· R5 提交【之后掉电】 → ⭐ **演练方法**：用 spec 允许的等价状态模拟（Mac/Docker 无物理掉电页缓存边界，在 CP-1 由用户显式确认）：「R4 跳过 `fsync` 切换、锁会话带内 `P11b COMMIT` 后把 `deploy`/`handoff` 退回旧目录项与缺失 SQL」。
+                      ⛔ **只 kill 进程不等价** —— 它不触发本形态唯一关注的「目录项未落盘」。PG 默认 `synchronous_commit=on`，WAL 必落盘；而 NAS 上两次目录 rename 与 `$DIR/sql/` 的目录项未必落盘 ⇒ 可能出现「库是新指纹、文件还是旧目录或 `$DIR/sql/` 缺件」。
+                      重启后先跑 R6①②③（R2 字节确定性保证包可重得），**然后无论 R6①②③ 是否看似通过，一律走【统一持锁恢复决策表】（1→2→3）**：无条件核修双根 + `$DIR/sql/`（7 份 SQL）并全量 re-`fsync`，再持锁按完整七元组分支处置（`NEW` 只跑 `P15` 绝不重跑 `P11b`；`OLD` 跑 `P11b → P15`），过完整 R6①–⑤；收口闸未全绿不得启回 `api`（切片一交付保持停服，待切片二启用）。
 ```
 
-**回滚（人工显式触发）**：把归档目录换回来 → 用**旧的** P11 SQL 重跑 P10 → P11。
+**回滚定位与曝光后重出货规则（P4-3 已统一维护规程，不再使用 `P10 → P11` 人工回滚）**：
 
-⛔ **但它不是服务恢复手段**：**没有任何一代 App 能消费 v1 包** —— 旧 App 只认 zip 里的 `.sqlite` 成员（`DefaultZipExtractor.swift:26`），而真实产物内是 `.db`；切片二的 App 只认 `user_version = 2`。把 v1 放回去再复位，得到的不是「恢复」，而是**一场停机**：行是可下载的，但每个客户端都拒。
-⇒ 回滚的用途只有两个：**重建搞砸时回到已知良好起点以便重来**，与**审计**。
-⇒ **曝光后要重出货 = 再重建一次**（同一条路），⛔ 不得把 v1 放回去。
+⛔ **归档 v1 绝不是服务恢复手段**：**没有任何一代 App 能消费 v1 包** —— 旧 App 只认 zip 里的 `.sqlite` 成员（`DefaultZipExtractor.swift:26`），而真实产物内是 `.db`；切片二的 App 只认 `user_version = 2`。把 v1 放回去得到的不是「恢复」，而是**一场停机**：行是可下载的，但每个客户端都拒。
+⇒ 保留 `v1-archive-*` 的用途只有两个：**审计** 与 **重建事故复核已知起点**，⛔ 不得把 v1 包放回去。
+⇒ **曝光后要重出货 = 基于既有第 2 代重出货一遍**：走 R0 静默持锁 + R1/R2（`--old-snapshot <retained-manifest>` 确定性重建）+ **复用已验证的 R3 SQL 产物（⛔ 不对未变的第 2 代模板重跑 R3 `generate_rebuild_sql.py`，R3 会按设计拒绝无差异模板）** + R4 双根切换与 `$DIR/sql/` 核验并无条件 `os.fsync`（绝不改动 `v1-archive-*`）+ **R5 跳过非幂等的 `P11b`、在锁内只执行 `P15` 复位为 `unsent`/lease NULL** + 完整 R6①–⑤ → R7 放锁维持停服。
 
-**同时必须改的写死值**（全仓 grep `851f9444` / `32892a5f` / `150d8d6c` 得出）：
+**闭合后旧指纹分类盘点（P4-3 R6④ 闭合守卫）**（旧指纹 `851f9444` / `32892a5f` / `150d8d6c` 已从全部必改运行文件与非白名单文档/测试中清除，改为由 `backend/tests/test_rebuild_closure_guards.py` 以纯 `os.walk(..., onerror=..., followlinks=False)` 按文件分类校验）：
 
-| 位置 | 内容 |
-|---|---|
-| `…-p11-insert-training-sets.sql` | 3 处指纹（`:41/:43/:45`）+ 期望七元组里的 `schema_version`（`:40/:42/:44` 各写死 `1`）—— 由 R3 **整份重新生成** |
-| `…-p15-reset-training-sets.sql` | 3 处指纹（`:51/:53/:55`）+ `schema_version`（`:50/:52/:54`）—— 同上 |
-| `2026-08-24-qmt-nas-deployment.md:536-538` | P7 期望 CRC 三行 |
-| 同上 `:704` | P11 期望指纹叙述 |
-| `2026-08-14-qmt-nas-deployment-design.md` | **5 处**：`:55`、`:135`、`:144-146`（权威取值表）、`:262`、`:439` |
-| ⚪ **白名单（历史记述，不改）** | ⛔ **按【文件】整份白名单，不按行号**：`docs/superpowers/specs/2026-08-30-…-design.md`（§8 明写保留为调查记录）、本文件（清单、论证与变异条目必须逐字引用这三个指纹）。**行号会漂，文件名不会。** |
+| 类别 | 精确范围 | 规则 |
+|---|---|---|
+| **必清 0 命中（运行与操作依据）** | `P11` / `P15` / `deployment.md` / `2026-08-14-…-design.md` / `test_generate_rebuild_sql.py` / `test_rebuild_training_sets.py` 及仓库其余全部文件 | 0 命中（B12） |
+| **结构化受控作用域（非盲目放行）** | `docs/runbooks/2026-08-24-qmt-nas-p11b-update-training-sets.sql`、`backend/tests/fixtures/p4_3_v2_manifest_tuples.json` | 仅限 `INSERT INTO p11b_old_expected VALUES` 与 `old[*].content_hash`（`pglast`/JSON 解析验证）；注释与 `new` 侧 0 命中 |
+| **⚪ 历史白名单（精确 7 文件，按文件不按行号，防 B21）** | ① `2026-08-30-…-design.md`（§8 历史调查记录）<br>② `2026-09-01-…-design.md`（本 spec）<br>③ `2026-09-07-…-p3c-version-bump.md`（P3c 历史计划）<br>④ `2026-09-28-…-p4-1-rebuild-tool.md`（P4-1 历史计划）<br>⑤ `docs/acceptance/2026-09-28-trainingset-p4-1-acceptance.md`（P4-1 验收留档）<br>⑥ `docs/superpowers/plans/2026-12-02-trainingset-p4-3-execute-rebuild.md`（P4-3 执行与演练留档）<br>⑦ `backend/tests/test_rebuild_closure_guards.py`（守卫测试本身常量与负向用例） | 按精确相对路径豁免（B13），禁止用行号区间 |
 
-**可复跑命令与当次输出**（计数口径 = **必改的 17 处**；白名单两文件内的命中属论证引用，不计数）：
-```
-$ for f in docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql \
-           docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql \
-           docs/runbooks/2026-08-24-qmt-nas-deployment.md \
-           docs/superpowers/specs/2026-08-14-qmt-nas-deployment-design.md; do
-      echo "$(grep -c '851f9444\|32892a5f\|150d8d6c' $f)  $f"; done
-  3  …-p11-insert-training-sets.sql
-  3  …-p15-reset-training-sets.sql
-  4  …-qmt-nas-deployment.md
-  7  …2026-08-14-qmt-nas-deployment-design.md      ⇒ 合计 17
-```
+### Mac 本地 `~/qmt_trial_out/` 三个 v1 包 —— 明确作废为归档（handoff 目录已由 P4-3 R4 切至第 2 代）
 
-### Mac 本地 `~/qmt_trial_out/` 三个 v1 包 —— 明确作废为归档
+`2026-08-14-qmt-nas-deployment-design.md:138` 曾写着「P7 的 zip 既可从 Mac scp，也可直接用 NAS 上那份」，现已由 P3c 与 P4-3 R4 完全闭环收口：
 
-`2026-08-14-qmt-nas-deployment-design.md:138` 写着「P7 的 zip **既可从 Mac scp，也可直接用 NAS 上那份**」⇒ 重建后任何人按这句从 Mac 拷一次，就会把 **v1 包盖回部署目录**，而库里已是新指纹 ⇒ 完整性校验失败或 404，且收口闸全绿、看不出问题。
-
-**因此（必须在同一个 PR 里做完）**：
-1. Mac 三个 zip **作废为 v1 审计归档**，⛔ 不再是 P7 的可选来源；
-2. 改 `…-design.md:138` → 「P7 **只能**从 NAS handoff 目录取；Mac 副本仅作 v1 审计归档，⛔ 不得再 scp 到部署目录」；
-3. 同文件 `:135` 加标注「历史记述，非判据」；
-4. 配一条**文案守卫**：**作用域 = `docs/runbooks/**` + `docs/superpowers/specs/2026-08-14-*`**，断言其中不再出现「既可从 Mac scp」这一类表述；**白名单 = 本片 spec 与母 spec**（论证段与变异条目必须逐字引用原句）。
-   ⛔ **不得写成「全仓」** —— 实测该表述全仓 4 处命中，其中 **3 处就在本片自己身上**、且都不能删。
+1. Mac 三个 zip 与 NAS `training-sets.v1-archive-*` 均**作废为 v1 审计归档**，⛔ 不再是 P7 的来源；
+2. `2026-08-14-…-design.md:138` 明确规定：P7 **只能**从 NAS active v2 handoff 目录（由 P4-3 R4 更新后的第 2 代产物）取；Mac 副本与 `v1-archive-*` 仅作 v1 审计归档，⛔ 不得再 scp 到部署目录；
+3. 同文件 `:135` / `:136` 加标注「历史记述，非判据」且已移除旧十六进制字面量；
+4. 文案守卫（`backend/tests/test_deployment_source_texts.py` + `test_rebuild_closure_guards.py`）：作用域 `docs/runbooks/**` + `docs/superpowers/specs/2026-08-14-*` 禁止出现「既可从 Mac scp」与 B50「回滚到 v1 后库存可用」一类表述；主 spec 与计划/历史留档不在该运营禁语作用域内。
 
 **其它硬要求**：
 

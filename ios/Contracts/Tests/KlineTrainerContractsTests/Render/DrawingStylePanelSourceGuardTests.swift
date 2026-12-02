@@ -309,10 +309,13 @@ struct DrawingStylePanelSourceGuardTests {
         let typeRowChain = try slice(tv, from: ".onChange(of: typeRowExpanded) { _, _ in",
                                      to: ".onChange(of: stylePanelPosition)")
         let positionChain = try slice(tv, from: ".onChange(of: stylePanelPosition)",
-                                      to: ".onChange(of: engine.tick.globalTickIndex)")
+                                      to: ".onChange(of: engine.drawingSession.isPolylineDraftActive)")
+        let polylineDraftChain = try slice(tv, from: ".onChange(of: engine.drawingSession.isPolylineDraftActive)",
+                                           to: ".onChange(of: engine.tick.globalTickIndex)")
         for (name, chain) in [("drawingModeActive", drawingModeChain),
                                ("typeRowExpanded", typeRowChain),
-                               ("stylePanelPosition", positionChain)] {
+                               ("stylePanelPosition", positionChain),
+                               ("isPolylineDraftActive", polylineDraftChain)] {
             #expect(chain.contains("syncPanelShields()"),
                     "\(name) 的 onChange 未调 syncPanelShields() —— 样式面板不会出现时（如复盘）仍可能被强行置 .pending，堵死后续 tap")
             #expect(!chain.contains("engine.drawingSession.setStylePanelVisible(true)"),

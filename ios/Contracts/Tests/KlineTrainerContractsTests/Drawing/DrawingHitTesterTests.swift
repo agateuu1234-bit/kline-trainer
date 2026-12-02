@@ -66,11 +66,11 @@ struct DrawingHitTesterTests {
         try #require(hits.count == 1, "hitTest 的调用点不是 1 处：\(hits)")
         #expect(hits.first?.file.hasSuffix("/Drawing/DrawingHitTester.swift") == true)
         #expect(hits.first?.count == 1)
-        // ② `firstHit(` 的调用点恰好 1 处 = tap 路由（`ChartContainerView.swift` 的 `.select` 分支）。
+        // ② `firstHit(` 的调用点恰好 1 处 = `.select` 路由入口（P1c-6 起随 G5 迁入 `DrawingEditRouter.swift`）。
         //    PR-4 若要再加一个命中入口，这条当场红 —— 那个入口必须同样先过 `visibleDrawings`。
         let entries = try callSiteCount("firstHit(")
         try #require(entries.count == 1, "firstHit 的调用点不是 1 处：\(entries)")
-        #expect(entries.first?.file.hasSuffix("/Render/ChartContainerView.swift") == true)
+        #expect(entries.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift") == true)
         #expect(entries.first?.count == 1)
         // ③ **只数调用点不够（codex plan-R5-F1）**：`firstHit(in: engine.drawings, …)` 同样只有 1 处调用点，
         //    却绕过了 belongsToPanel + revealTick 过滤 → 能选中本面板根本没渲染的线。故必须钉**入参来源**：

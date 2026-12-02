@@ -55,24 +55,43 @@ struct DrawingBottomBarHeightTests {
         return measuredHeight(bar, width: width)
     }
 
-    @Test("宽度 390pt：三个底栏等高（≤0.5pt 容差）")
+    @MainActor
+    private func polylineDraftBottomBarHeight(width: CGFloat) -> CGFloat {
+        let bar = PolylineDraftBottomBar(
+            cancelEnabled: true,
+            finishEnabled: false,
+            undoEnabled: true,
+            redoEnabled: false,
+            onCancel: {},
+            onFinish: {},
+            onUndo: {},
+            onRedo: {}
+        )
+        return measuredHeight(bar, width: width)
+    }
+
+    @Test("宽度 390pt：四个底栏等高（≤0.5pt 容差）")
     @MainActor
     func equalHeight_390() {
         let trade = tradeActionBarHeight(width: 390)
         let drawing = drawingBottomBarHeight(width: 390)
         let review = reviewControlBarHeight(width: 390)
+        let polyDraft = polylineDraftBottomBarHeight(width: 390)
         #expect(abs(trade - drawing) <= 0.5, "TradeActionBar=\(trade) DrawingBottomBar=\(drawing) @390pt")
         #expect(abs(trade - review) <= 0.5, "TradeActionBar=\(trade) ReviewControlBar=\(review) @390pt")
+        #expect(abs(trade - polyDraft) <= 0.5, "TradeActionBar=\(trade) PolylineDraftBottomBar=\(polyDraft) @390pt")
     }
 
-    @Test("宽度 430pt：三个底栏等高（≤0.5pt 容差）")
+    @Test("宽度 430pt：四个底栏等高（≤0.5pt 容差）")
     @MainActor
     func equalHeight_430() {
         let trade = tradeActionBarHeight(width: 430)
         let drawing = drawingBottomBarHeight(width: 430)
         let review = reviewControlBarHeight(width: 430)
+        let polyDraft = polylineDraftBottomBarHeight(width: 430)
         #expect(abs(trade - drawing) <= 0.5, "TradeActionBar=\(trade) DrawingBottomBar=\(drawing) @430pt")
         #expect(abs(trade - review) <= 0.5, "TradeActionBar=\(trade) ReviewControlBar=\(review) @430pt")
+        #expect(abs(trade - polyDraft) <= 0.5, "TradeActionBar=\(trade) PolylineDraftBottomBar=\(polyDraft) @430pt")
     }
 
     // trashButtonDisabledFollowsPredicate（PR-4，验 🗑 渲染出的 accessibilityTraits 真跟随

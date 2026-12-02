@@ -150,6 +150,7 @@ public final class KLineView: UIView {
         drawSelectionNodes(ctx: ctx, mapper: mapper, drawings: renderState.drawings,
                            scheme: themeController.resolve(trait: traitCollection),
                            selectedDrawingID: renderState.selectedDrawingID,
+                           selectedNodeIndex: renderState.selectedNodeIndex,
                            tools: Self.drawingTools)
         if !renderState.pendingAnchors.isEmpty {
             drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: renderState.pendingAnchors,

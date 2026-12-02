@@ -137,8 +137,10 @@ rsync -av "$WT/backend/sql/schema.sql" $NAS:$DIR/sql/
 ```
 
 ```
-rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql" $NAS:$DIR/sql/
+rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11b-update-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql" $NAS:$DIR/sql/
 ```
+
+> ⚠️ **同名区分**：这里的 `2026-08-24-qmt-nas-p11b-update-training-sets.sql` 是切片一 P4-2/P4-3 的就地更新数据库第 2 代产物脚本；下方 `## P11b · 暴露之前，重新核一遍谁能连进这个 tailnet` 是 Tailscale 暴露前节点检查步骤，二者作用不同。
 
 ```
 rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-expose.sh" "$WT/docs/runbooks/2026-08-24-qmt-nas-verify-backup.sh" $NAS:$DIR/ && ssh $NAS "chmod +x $DIR/2026-08-24-qmt-nas-expose.sh $DIR/2026-08-24-qmt-nas-verify-backup.sh && echo CHMOD_OK"
@@ -518,7 +520,47 @@ ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -U kline -d kline_tr
 ssh $NAS "grep -qx kline-trainer-deploy $DIR/.kline-trainer-deploy && echo DIR_OK || echo DIR_WRONG"
 ```
 
-NAS 上本来就有一份备份（2026-08-24 复核过指纹三个全对），直接从那里复制最省事：
+NAS 上 `handoff` 目录存放的是由切片一 P4-3 R4 同步更新的第 2 代现行产物（旧第 1 代已改名归档到 `training-sets.v1-archive-*`）。
+
+**复制前预检（必须先确认已完成 R4 且 active v2 handoff 匹配 §2.5-e 与 `user_version=2`，方可从 `handoff` 复制）**：
+
+```
+ssh $NAS "python3 - <<'PY'
+import io, sqlite3, tempfile, zipfile, zlib
+from pathlib import Path
+
+handoff = Path('/vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets')
+want = {
+    '000001.SZ_1756656000.zip': ('000001.SZ_1756656000.db', 'd05c7a27'),
+    '600519.SH_1762099200.zip': ('600519.SH_1762099200.db', '3ed63584'),
+    '000001.SZ_1762099200.zip': ('000001.SZ_1762099200.db', '3b487658'),
+}
+got = sorted(p.name for p in handoff.glob('*.zip'))
+if got != sorted(want):
+    raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: 集合不符 {got} != {sorted(want)}')
+for fname, (want_db, want_crc) in want.items():
+    raw = (handoff / fname).read_bytes()
+    crc = f'{zlib.crc32(raw) & 0xffffffff:08x}'
+    if crc != want_crc:
+        raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: {fname} crc={crc} != {want_crc}')
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        if zf.namelist() != [want_db]:
+            raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: {fname} members={zf.namelist()} != {[want_db]}')
+        with tempfile.NamedTemporaryFile(suffix='.db') as tmp:
+            tmp.write(zf.read(want_db))
+            tmp.flush()
+            conn = sqlite3.connect(tmp.name)
+            try:
+                ver = conn.execute('PRAGMA user_version').fetchone()[0]
+            finally:
+                conn.close()
+            if ver != 2:
+                raise SystemExit(f'P7 HANDOFF PREFLIGHT FAIL: {fname} user_version={ver} != 2')
+print('P7 HANDOFF PREFLIGHT PASS:', sorted((k, v[1]) for k, v in want.items()))
+PY"
+```
+
+预检通过后，禁止从 Mac `~/qmt_trial_out/` 或任何 `v1-archive-*` 拷贝，仅从已过检的现行 `handoff` 目录复制：
 
 ```
 ssh $NAS "cp /vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/*.zip $DIR/training-sets/ && ls -la $DIR/training-sets/"
@@ -530,19 +572,19 @@ ssh $NAS "cp /vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/*
 ssh $NAS "cd $DIR/training-sets && for f in *.zip; do printf '%s  %s\n' \"\$(python3 -c \"import zlib,sys;print('%08x'%(zlib.crc32(open(sys.argv[1],'rb').read())&0xffffffff))\" \"\$f\")\" \"\$f\"; done"
 ```
 
-- ✅ 通过：三行**逐字**等于
+- ✅ 通过：三行**逐字**等于（第 2 代权威指纹）
 
 ```
-851f9444  000001.SZ_1756656000.zip
-150d8d6c  000001.SZ_1762099200.zip
-32892a5f  600519.SH_1762099200.zip
+d05c7a27  000001.SZ_1756656000.zip
+3b487658  000001.SZ_1762099200.zip
+3ed63584  600519.SH_1762099200.zip
 ```
 
 ⚠️ 传坏了的话，失败点会落在手机端的完整性校验上，症状非常难认 —— 所以在这里先拦一道。
 
 ---
 
-## P8 · 起后端服务
+## P8 · 起后端服务（⚠️ 切片一 P4-3 交付期间保持停止，待切片二解锁后启用）
 
 **执行者：Claude**
 
@@ -701,7 +743,7 @@ ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -v ON_ERROR_STOP=1 -
 ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p11-insert-training-sets.sql"
 ```
 
-- ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `851f9444` / `32892a5f` / `150d8d6c`
+- ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `d05c7a27` / `3ed63584` / `3b487658`（注：存量生产库就地升级走 P11b，仅全新空表重灌才跑 P11）
 - ❌ 非零退出：**停止**（表非空时它会拒绝插入，不会往已有内容上叠加）
 
 > ⚠️ 判据是**完整七元组双向比对**（股票代码 / 名称 / 起止时间 / schema 版本 / 文件路径 / 指纹），不是「3 行 + 路径前缀对」。理由见 P15 那一节 —— 指纹只有 8 位且表上没有唯一约束，单靠它认不出身份。
@@ -736,7 +778,7 @@ print('GATE', 'PASS' if not bad else 'FAIL')
 
 ---
 
-## P12 · 打开对外端点（⛔ 只许用 serve，不许用 funnel）
+## P12 · 打开对外端点（⛔ 切片一 P4-3 交付保持关闭 `No serve config`，仅切片二验收期间按需使用 serve，不许用 funnel）
 
 **执行者：Claude**
 
@@ -941,9 +983,10 @@ ssh $NAS "$DIR/2026-08-24-qmt-nas-expose.sh boot-guard-status"
 
 ---
 
-## 本次交付**不**代表的事（措辞纪律，spec §1 + §13.0）
+## 本次交付**不**代表的事与当前阶段状态（措辞纪律，spec §1 + §13.0 + 切片一 P4-3）
 
-- **不得**说「pilot 已完成」「100 股已出货」「真实数据接入完成」—— 本次只搬 3 个片段做端到端链路验收。
-- **不得**说「PR11-R1 已关闭」「生产后端地址已接通」「backendBaseURL 已可配置」（不带限定）—— Release 构建**仍然**是硬编码占位地址，上架阻塞依然存在。本次打通的是 **debug-only** 通道。
+- **当前切片一 P4-3 状态**：NAS 3 个产物与 `training_sets` 已重建切换至第 2 代（见 `2026-08-14-qmt-nas-deployment-design.md §2.5-e`），`kline-trainer-api-1`、`scheduler`、生成器 CLI 与 Tailscale 对外入口 **P8/P12 当前全部保持停止关闭**（`No serve config`），直到切片二落地并完成真机验收。下文提及的「debug-only 通道」「手机端链路验收」均指 **2026-08 历史基线或切片二待解锁步骤**，不代表当前已对外开放或手机端可用。
+- **不得**说「pilot 已完成」「100 股已出货」「真实数据接入完成」「手机已经能用了」—— P4-3 仅收官第 2 代产物与时间戳语义重建。
+- **不得**说「PR11-R1 已关闭」「生产后端地址已接通」「backendBaseURL 已可配置」（不带限定）—— Release 构建**仍然**是硬编码占位地址，上架阻塞依然存在；历史 v1 验收所用通道亦仅限 debug-only（且目前未对第 2 代开放）。
 - 这 3 组数据是在**本地副本上做了临时转换**后生成的、**不是**走生产流水线产出的（残留 W1-R2 只能标「部分满足」）。
 - ⚠️ 顺带更正一句常被引用的旧说法：生产路径上那两个缺陷（导出日志里周期列写 `1d` 而代码只认 `daily`，日线被静默跳过；一只股的坏行让整份日志读不了）**已经在 2026-08-24 由 PR #173 修掉了**。但这不改变上一条 —— 这 3 组数据**没有**在修复后的生产路径上重跑过，「生产流水线现在能跑通」仍需另行验证。
