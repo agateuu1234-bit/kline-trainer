@@ -326,7 +326,7 @@
   - **强制执行工作流逐字等价 Linux 容器全套测试**：启动基于 `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` 的 Linux 容器（安装 `backend/requirements-test.txt`，复制包含全部新增与修改文件的完整工作树至容器内，不依赖 `.git`），固定设置 `export RUNNER_TEMP=/tmp` 并先 `rm -f "$RUNNER_TEMP/pytest-report.xml"`，在容器 `backend/` 目录运行与 `.github/workflows/backend-tests.yml:54-74` **逐字等价**的命令（`set +e` 下运行 `pytest` 并保存 `pytest_rc=$?`，随后运行 `ElementTree` 解析新鲜 `"$RUNNER_TEMP/pytest-report.xml"` 断言 `0 skipped / 0 failed / 0 errored` 并单独保存 `xml_rc=$?`，打印两项退出码并在 `pytest_rc != 0 || xml_rc != 0` 时返回非零以防止 XML 校验掩盖原始 pytest 失败），要求两者均为 `0` 并保留完整输出。
   - 回填全部实测记录（NAS `0005`、R0–R7、新旧对照表、R6 五项实测输出、Linux JUnit 结果、已知残留「P11 本轮生成但不执行」与 Shape ④ 等价边界说明）到本计划文档末尾。
 
-- [ ] **Step 2: 独立 L3 Pre-PR Review（`Review Routing V1.7.1`）**
+- [x] **Step 2: 独立 L3 Pre-PR Review（`Review Routing V1.7.1`）**
   - 按 `review-routing` + `review-models.yaml` 在 `repository_read_only` 模式下对整支分支相对于 `origin/main` 的 diff 与实测记录执行 L3 独立评审，直到 `PASS`，将 Review 记录写入本计划文档及 PR 说明，并清理临时捕捉文件。
 
 ---
@@ -488,4 +488,23 @@ Unresolved blockers: none
 ---
 
 ## Pre-PR Review 记录（Review Routing V1.7.1）
-（待 Task 6 完成后记录）
+
+```text
+Review: Pre-PR Review / feat/trainingset-p4-3-execute-rebuild vs origin/main (merge-base 2a298ca21fc417d98ccf842a388aecc8f7d80737)
+Tier: L3
+Reviewer requested: omp / openai-codex / gpt-6.2-sol / high (codex_sol_high)
+Runtime observed: openai-codex / gpt-6.2-sol (OMP_RC=0, ERRORS=[], Round 1..5 tools=[glob, grep, read, report_issue]; Round 5: 112 events, tools=[read]; reasoning effort not separately emitted in OMP JSONL)
+Reason: W3/L3 real production NAS cutover (R0-R7), 0005 schema fail-closed check, v2 SQL generation/in-place update, crash recovery, and Slice 1 closure guards
+Outcome: PASS (Round 5 on commit 2bcba165b0782734a12646ad0efa605db192608b)
+Rounds: 5 / 5 / 6
+Failed invocations: 0
+Fallback / escalation: none (retained codex_sol_high across Rounds 1-5; monotonic convergence, zero dispute or stagnation)
+Budget extensions: R4 (3->4, justified for evidenced Round 3 blockers + clone-DB proof); R5 (4->5, justified for single remaining Round 4 Major 1 locked trace ordering)
+Unresolved blockers: none
+```
+
+- **Round 1（`248b23b48c69c65a90f448d6966105f26952b8b6`）→ `CHANGES_REQUIRED`**：5 Major + 2 Minor（spec §3.4 旧 R4/3 列/缺 P15 措辞、closure guards 严格度与自指校验、P7 来源防删守卫、`id=3,4,5` 与单独支 A 克隆复核、未提交变更/分支隔离、P11/P15 diff AST 检查、deployment P8/P12 切片二留白）。已全部修复。
+- **Round 2（`0d98fb173c1a3037108260e40af5e25dd91d8e3a`）→ `CHANGES_REQUIRED`**：4 Major + 1 Minor + scope 原始命令输出要求（统一持锁恢复决策表与 v2 重出货流程、fixture 顶层双键与结构位置授权、B50 汉字跨软换行归一、deployment design 与 runbook P7 复制前预检/P8/P12/`id=3,4,5` 对齐）。已全部修复并注入原生 `subprocess` git 输出。
+- **Round 3（`6f2b0f5ce753060234cafe4e6a8457308051d98c`）→ `CHANGES_REQUIRED`**：Major 2 已闭环、P8/P12 切片一口径已对齐；余 3 Major + 1 Minor（计划与 spec §3.4 `:62-75` 全 7 SQL 门禁对齐 + 缺 `schema.sql` 时初始 R6①–③ 看似绿恢复补证、B50 `不得\n把...` 跨行否定误报、P7 预检 `-O` 免疫与 D3 指针、`1,2,3` 序列说明）。已全部修复并完成 `p4-3-clone-powerloss` 与 `python3 -O` 负向实测。
+- **Round 4（`59b3ffdf076abfb7436189d810bf991f77846352`）→ `CHANGES_REQUIRED`**：Major 3 / Major 4 / Minor 1 均已闭环；仅余 Major 1 一项：`p4-3-clone-powerloss` 需在「修前取锁 → 持锁修全双根与 7 SQL 并 `os.fsync` → 分诊前 R6①② & 7/7 `diff -q` → 持锁 `P15` → 持锁过完整 R6①–⑤ → R7 活会话放锁」严格时序下留痕。已严格按序重跑实测并更新至 `形态④`。
+- **Round 5（`2bcba165b0782734a12646ad0efa605db192608b`）→ `PASS`**：复核 `#L62-L75`、`#L305` 与 `#L393-L401` 有序持锁演练全轨迹后通过（zero unresolved blockers）。
