@@ -55,7 +55,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
 
         let meta = TrainingSetMetaItem(
             id: 42, stockCode: "600001", stockName: "测试股票",
-            filename: "training.zip", schemaVersion: 1, contentHash: crcHex)
+            filename: "training.zip", schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: crcHex)
 
         let result = await runner.run(meta: meta, leaseId: "11111111-1111-1111-1111-111111111111")
 
@@ -98,7 +98,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
             cleaner: DefaultDownloadAcceptanceCleaner())
         let meta = TrainingSetMetaItem(
             id: 77, stockCode: "600001", stockName: "测试股票",
-            filename: "training.zip", schemaVersion: 1, contentHash: crcHex)
+            filename: "training.zip", schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: crcHex)
 
         let result = await runner.run(meta: meta, leaseId: "22222222-2222-2222-2222-222222222222")
         guard case .confirmed(let file) = result else {
@@ -167,7 +167,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
             cleaner: DefaultDownloadAcceptanceCleaner())
         let meta = TrainingSetMetaItem(
             id: 88, stockCode: "600001", stockName: "测试股票",
-            filename: "training.zip", schemaVersion: 1, contentHash: crcHex)
+            filename: "training.zip", schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: crcHex)
 
         let result = await runner.run(meta: meta, leaseId: "33333333-3333-3333-3333-333333333333")
         guard case .confirmed(let file) = result else {
@@ -223,7 +223,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
             cleaner: DefaultDownloadAcceptanceCleaner())
         let meta = TrainingSetMetaItem(
             id: 99, stockCode: "600001", stockName: "测试股票",
-            filename: "training.zip", schemaVersion: 1, contentHash: crcHex)
+            filename: "training.zip", schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: crcHex)
 
         let result = await runner.run(meta: meta, leaseId: "44444444-4444-4444-4444-444444444444")
         guard case .rejected(let err) = result else {
@@ -234,5 +234,42 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         // verifier 在 cache.store 前抛错 → cache 无该组 + 无 confirmed journal
         #expect(cache.listAvailable().contains(where: { $0.id == 99 }) == false)
         #expect(try journal.listByState(.confirmed).isEmpty)
+    }
+
+    @Test func run_realPipeline_rejectsV1PackageAsVersionMismatch() async throws {
+        var opts = TrainingSetSQLiteFixture.ConfigOptions()
+        opts.userVersion = 1
+        let (sqliteFixtureURL, cleanupSqlite) = try TrainingSetSQLiteFixture.make(opts)
+        defer { cleanupSqlite() }
+        let sqliteBytes = try Data(contentsOf: sqliteFixtureURL)
+
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("P2RejectV1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let (zipURL, crcHex) = try ZipFixture.makeMinimalSqliteZip(
+            in: workDir, sqliteFileName: "training.db", sqlitePayload: sqliteBytes)
+
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+        let journal = InMemoryAcceptanceJournalDAO()
+        let runner = DownloadAcceptanceRunner(
+            api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
+            cache: DefaultFileSystemCacheManager(cacheRoot: cacheRoot),
+            dbFactory: DefaultTrainingSetDBFactory(),
+            journal: journal,
+            integrity: DefaultZipIntegrityVerifier(),
+            extractor: DefaultZipExtractor(),
+            dataVerifier: FakeTrainingSetDataVerifier(),
+            cleaner: DefaultDownloadAcceptanceCleaner())
+        let meta = TrainingSetMetaItem(
+            id: 101, stockCode: "600001", stockName: "测试股票",
+            filename: "training.zip", schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: crcHex)
+
+        let result = await runner.run(meta: meta, leaseId: "55555555-5555-5555-5555-555555555555")
+        guard case .rejected(let err) = result else {
+            Issue.record("expected .rejected(.trainingSet(.versionMismatch)), got \(result)"); return
+        }
+        #expect(err == .trainingSet(.versionMismatch(expected: 2, got: 1)))
     }
 }

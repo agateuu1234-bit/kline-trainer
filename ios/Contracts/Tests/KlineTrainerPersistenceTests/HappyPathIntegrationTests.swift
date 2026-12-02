@@ -33,7 +33,7 @@ final class HappyPathIntegrationTests: XCTestCase {
 
         // act
         let factory = DefaultTrainingSetDBFactory()
-        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         let meta = try reader.loadMeta()
         let candles = try reader.loadAllCandles()
         reader.close()

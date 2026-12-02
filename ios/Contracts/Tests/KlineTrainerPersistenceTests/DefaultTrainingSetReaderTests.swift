@@ -22,7 +22,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         let candles = try reader.loadAllCandles()
 
@@ -53,7 +53,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }  // writeQueue 出作用域，ARC 释放
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -66,7 +66,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
     func test_close_thenLoadMeta_throwsInternalError() throws {
         let (url, cleanup) = try TrainingSetSQLiteFixture.make()
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         reader.close()
 
         XCTAssertThrowsError(try reader.loadMeta()) { err in
@@ -81,7 +81,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
     func test_close_isIdempotent() throws {
         let (url, cleanup) = try TrainingSetSQLiteFixture.make()
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         reader.close()
         reader.close()  // 再次 close 不抛
         XCTAssertTrue(true, "close() called twice without crash")
@@ -90,7 +90,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
     func test_close_thenLoadAllCandles_throwsInternalError() throws {
         let (url, cleanup) = try TrainingSetSQLiteFixture.make()
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         reader.close()
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
@@ -134,7 +134,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -173,7 +173,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -192,7 +192,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -215,7 +215,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -237,7 +237,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -256,7 +256,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -275,7 +275,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -323,7 +323,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -340,7 +340,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
@@ -356,7 +356,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         opts.candles = []  // 完全无数据
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
 
         let candles = try reader.loadAllCandles()
         XCTAssertTrue(candles.isEmpty, "Expected empty dict for empty klines table")
@@ -396,7 +396,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -435,7 +435,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -473,7 +473,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -493,7 +493,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -511,7 +511,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -532,7 +532,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -550,7 +550,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
@@ -568,7 +568,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         ]
         let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         cleanups.append(cleanup)
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         let candles = try reader.loadAllCandles()
         XCTAssertEqual(candles[.m3]?.count, 3)
         XCTAssertEqual(candles[.daily]?.count, 1)
@@ -612,7 +612,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
             }
         }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: 1)
+        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
         XCTAssertThrowsError(try reader.loadAllCandles()) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")

@@ -167,6 +167,75 @@ struct DefaultZipExtractorTests {
         }
     }
 
+    @Test func extract_validDbZip_andUppercaseDbSqlite_succeed() throws {
+        let extractor = DefaultZipExtractor()
+        for entryName in ["sample.db", "SAMPLE.DB", "UPPER.SQLITE"] {
+            let dir = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let zipURL = dir.appendingPathComponent("valid-\(entryName).zip")
+            guard let archive = Archive(url: zipURL, accessMode: .create) else {
+                throw NSError(domain: "test", code: 1)
+            }
+            let payload = ZipFixture.sqliteHeaderBytes()
+            try archive.addEntry(
+                with: entryName, type: .file,
+                uncompressedSize: Int64(payload.count),
+                provider: { _, _ in payload }
+            )
+            let resultURL = try extractor.extract(zipURL: zipURL)
+            #expect(resultURL.lastPathComponent == entryName)
+            #expect(FileManager.default.fileExists(atPath: resultURL.path))
+        }
+    }
+
+    @Test func extract_dbPlusSqlite_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = dir.appendingPathComponent("dbplussqlite.zip")
+        guard let archive = Archive(url: zipURL, accessMode: .create) else {
+            throw NSError(domain: "test", code: 1)
+        }
+        let payload = ZipFixture.sqliteHeaderBytes()
+        for name in ["a.db", "b.sqlite"] {
+            try archive.addEntry(
+                with: name, type: .file,
+                uncompressedSize: Int64(payload.count),
+                provider: { _, _ in payload }
+            )
+        }
+        let extractor = DefaultZipExtractor()
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try extractor.extract(zipURL: zipURL)
+        }
+    }
+
+    @Test func extract_dbPlusJunkSidecar_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = dir.appendingPathComponent("dbwithjunk.zip")
+        guard let archive = Archive(url: zipURL, accessMode: .create) else {
+            throw NSError(domain: "test", code: 1)
+        }
+        let dbPayload = ZipFixture.sqliteHeaderBytes()
+        try archive.addEntry(
+            with: "999002.SZ_1774972800.db", type: .file,
+            uncompressedSize: Int64(dbPayload.count),
+            provider: { _, _ in dbPayload }
+        )
+        let junkPayload = Data([UInt8](repeating: 0xFF, count: 512))
+        try archive.addEntry(
+            with: "sidecar.txt", type: .file,
+            uncompressedSize: Int64(junkPayload.count),
+            provider: { _, _ in junkPayload }
+        )
+        let extractor = DefaultZipExtractor()
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try extractor.extract(zipURL: zipURL)
+        }
+    }
+
     private func makeTempDir() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("DefaultZipExtractorTests-\(UUID().uuidString)")

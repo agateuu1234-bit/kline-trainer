@@ -1359,9 +1359,7 @@ public final class TrainingSessionCoordinator {
 
     /// D8：按 M0.1 schema 版本打开训练组（每次新 reader 实例，spec L1830）。
     private func openReader(for file: TrainingSetFile) throws -> TrainingSetReader {
-        // M0.1 TRAINING_SET_SCHEMA_VERSION = 1（modules L1847/L2202）。E6a 硬编码避免与并行
-        // 顺位 6 P2 PR 重复定义共享常量致编译冲突；shared-constant 单一 owner 见 PR body（residual E6a-R1）。
-        try dbFactory.openAndVerify(file: file.localURL, expectedSchemaVersion: 1)
+        try dbFactory.openAndVerify(file: file.localURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
     }
 
     /// D3：从已校验 candle 取 maxTick = .m3 末根 endGlobalIndex（连续轴 = count-1）。
@@ -1400,14 +1398,9 @@ public final class TrainingSessionCoordinator {
         return -(absolute / peak)
     }
 
-    /// D7：训练组起始 Unix 秒(UTC) → 年/月，按北京时 UTC+8（与 CrosshairLayout 显示口径一致；后端 UTC 存储）。
-    /// 28800 在 TimeZone 合法范围（±64800）→ 强解包永不 nil。
+    /// D7：训练组起始 Unix 秒(UTC) → 年/月，按 Asia/Shanghai tz 数据库计算（与 TrainingSetPeriodSemantics 共用）。
     static func startYearMonth(from startDatetime: Int64) -> (year: Int, month: Int) {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
-        let comps = cal.dateComponents([.year, .month],
-                                       from: Date(timeIntervalSince1970: TimeInterval(startDatetime)))
-        return (comps.year ?? 0, comps.month ?? 0)
+        TrainingSetPeriodSemantics.startYearMonth(from: startDatetime)
     }
 
     /// D9 M0.4 边界：PositionManager 序列化（saveProgress 唯一编码点）。in-memory 不变量保证 finite，
