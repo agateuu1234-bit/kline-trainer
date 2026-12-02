@@ -144,6 +144,11 @@ from qmt_fsroot import (
 from qmt_manifest import RunLedger, commit_stock
 from qmt_normalize import QmtSchemaError, parse_qmt_filename
 from qmt_pool import Slot
+from qmt_source_boundary import (
+    BoundaryError,
+    UNSET_MOUNT_ID,
+    open_source_confined,
+)
 
 _ORIG_ENCODE_JSON = encode_json
 _ORIG_FULL_FSYNC = full_fsync
@@ -428,34 +433,33 @@ class _CloseFd:
         return False
 
 
-def _open_source_leaf(src_fd: int, rel: str):
+def _open_source_leaf(
+    src_fd: int,
+    rel: str,
+    *,
+    expected_mount_id: int | None | object = UNSET_MOUNT_ID,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
+):
     """打开源侧叶子，交出 `(fd, st)`；D3 的类型判据由调用方对 `st` 自查 `S_ISREG`。
 
     只把「打不开（不存在）」与「打不开、且 lstat 显示非普通对象（如 socket）」
     这两种**确定**是候选失败的情形折成 `StockCopyFailed("fetch_missing_file")`。
     **不接 `except OSError`**——`PermissionError` 等其它 `OSError` 原样上抛
     （契约 D3：把权限错误也归成 `fetch_missing_file` 是这条判据要防住的坑）。
-    符号链接叶子由 `qmt_fsroot` 自己在逐段无跟随时抛 `PathEscapeError`
-    （不是 `OSError` 的子类），本函数完全不触碰它，原样上抛。
+    符号链接叶子、跨设备或同设备嵌套子挂载由 `qmt_source_boundary.open_source_confined`
+    逐段无跟随与核验 `st_dev`/`mount_id` 时抛 `PathEscapeError` /
+    `SourceMountCrossedError` / `MountProbeUnavailableError`，本函数原样上抛。
     """
     try:
-        try:
-            pfd, leaf = parent_fd_under(src_fd, rel)
-        except FileNotFoundError as e:
-            # 整段目录都不存在（比如这个 period 从没导出过），与「目录在、叶子不在」
-            # 是同一件事对调用方而言——都是「这只股这次没有可用源文件」。
-            raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
-        with _CloseFd(pfd):
-            try:
-                return open_regular_probe(pfd, leaf, flags=os.O_RDONLY)
-            except FileNotFoundError as e:
-                raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
-            except NotARegularFileError as e:
-                raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
-    except PathEscapeError as exc:
-        exc.relative_path = rel
-        exc.escape_kind = "source_path_escape"
-        raise
+        return open_source_confined(
+            src_fd,
+            rel,
+            expected_mount_id=expected_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
+            is_dir=False,
+        )
+    except (FileNotFoundError, NotARegularFileError) as e:
+        raise StockCopyFailed("fetch_missing_file", f"{rel}: {e}") from e
 
 
 def _part_is_non_regular(stg_fd: int, name: str) -> bool:
@@ -641,7 +645,15 @@ def _publish_part(stg_fd: int, rel: str, suffix: str) -> None:
         raise
 
 
-def copy_one(src_fd: int, stg_fd: int, rel: str, budget: ByteBudget) -> CopyResult:
+def copy_one(
+    src_fd: int,
+    stg_fd: int,
+    rel: str,
+    budget: ByteBudget,
+    *,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
+) -> CopyResult:
     """单文件流式拷贝：读源 → 流式 sha256 → 逐块扣账 → 写**一个全新 inode** →
     `fsync` → 对落地的那份重算并与源哈希比对 → `os.replace` 发布成 `<rel>.part`。
 
@@ -694,7 +706,15 @@ def copy_one(src_fd: int, stg_fd: int, rel: str, budget: ByteBudget) -> CopyResu
 
     返回：成功时 `CopyResult(n_bytes=本次真正写盘的字节数, sha256=源内容哈希)`。
     """
-    sfd, st = _open_source_leaf(src_fd, rel)
+    if expected_src_mount_id is UNSET_MOUNT_ID and _fd_mount_id_reader is None:
+        sfd, st = _open_source_leaf(src_fd, rel)
+    else:
+        sfd, st = _open_source_leaf(
+            src_fd,
+            rel,
+            expected_mount_id=expected_src_mount_id,
+            _fd_mount_id_reader=_fd_mount_id_reader,
+        )
     charged = 0
     parts: tuple[str, ...] = ()
     try:
@@ -1094,7 +1114,7 @@ def _settle_rollback(original: BaseException, errors) -> None:
         return
     for label, e in errors:
         original.add_note(f"回滚未完成：{label} 失败——{type(e).__name__}: {e}")
-    if isinstance(original, (RunTerminated, PathEscapeError)) or not isinstance(original, Exception):
+    if isinstance(original, (RunTerminated, PathEscapeError, BoundaryError)) or not isinstance(original, Exception):
         prev = getattr(original, "__rollback_errors__", ())
         original.__rollback_errors__ = prev + tuple(e for _label, e in errors)
         return
@@ -1287,6 +1307,8 @@ def copy_stock(
     budget: ByteBudget,
     checkpoint: Callable[[str], None] | None = None,
     prepare_commit: Callable[[dict, bool], dict] | None = None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
 ) -> tuple[str, dict]:
     """单股拷贝事务（契约 D1、D4 第 2 条、D5、D6、D8）：四象限 → 拷 `.part` →
     落地前比对 → 写在途标记 → 两次 `os.replace`（各自耐久 `fsync`）→ 按股提交
@@ -1401,7 +1423,17 @@ def copy_stock(
             if verdict == TARGET_SKIP:
                 new_records.append(dict(rec))
                 continue
-            result = copy_one(src_fd, stg_fd, rel, budget)
+            if expected_src_mount_id is UNSET_MOUNT_ID and _fd_mount_id_reader is None:
+                result = copy_one(src_fd, stg_fd, rel, budget)
+            else:
+                result = copy_one(
+                    src_fd,
+                    stg_fd,
+                    rel,
+                    budget,
+                    expected_src_mount_id=expected_src_mount_id,
+                    _fd_mount_id_reader=_fd_mount_id_reader,
+                )
             written[rel] = result.n_bytes
             # D4 第 2 条 + D5：任何有记录的格都要在落地前比对（含「有记录 ×
             # 目标不存在」那一格，不只是「重拷」那一格）；不符即终止整次运行，

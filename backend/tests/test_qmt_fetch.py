@@ -25,6 +25,7 @@ import pytest
 
 import qmt_fetch
 import qmt_fsroot
+import qmt_source_boundary
 from qmt_fetch import (
     INFLIGHT,
     PART,
@@ -44,9 +45,10 @@ from qmt_fetch import (
     copy_one,
     copy_stock,
 )
-from qmt_fsroot import PathEscapeError, atomic_write_json, open_root
+from qmt_fsroot import BoundaryError, PathEscapeError, atomic_write_json, open_root
 from qmt_manifest import (
     MANIFEST_NAME,
+    MANIFEST_VERSION,
     PERIODS,
     RecoveryScope,
     begin_run,
@@ -55,6 +57,10 @@ from qmt_manifest import (
 )
 from qmt_normalize import QmtSchemaError
 from qmt_pool import Slot
+from qmt_source_boundary import (
+    MountProbeUnavailableError,
+    SourceMountCrossedError,
+)
 
 
 # ── fixtures ─────────────────────────────────────────────────────
@@ -246,7 +252,7 @@ def test_copy_one_source_socket_is_fetch_missing_file_but_permission_error_is_no
     def fake_probe(dir_fd, name, *, flags, mode=0o600):
         raise PermissionError(errno.EACCES, "打桩：模拟权限错误")
 
-    monkeypatch.setattr(qmt_fetch, "open_regular_probe", fake_probe)
+    monkeypatch.setattr(qmt_source_boundary, "open_regular_probe", fake_probe)
     budget2 = ByteBudget(limit=None)
     with pytest.raises(PermissionError):
         copy_one(src_fd, stg_fd, rel, budget2)
@@ -566,7 +572,7 @@ def _seed_manifest(*, universe_sh=("600000.SH",), committed_bytes=None):
     if committed_bytes is None:
         committed_bytes = len(export_log_bytes)
     manifest = {
-        "manifest_version": 1,
+        "manifest_version": MANIFEST_VERSION,
         "seed": "s4a-task3-test",
         "source_snapshot": {
             "export_log_sha256": export_log_sha,
@@ -1748,7 +1754,7 @@ def test_copy_stock_bare_oserror_from_source_escapes_unclassified(roots, monkeyp
     def denying_probe(dir_fd, name, *, flags, mode=0o600):
         raise PermissionError(errno.EACCES, "打桩：模拟源文件读不了")
 
-    monkeypatch.setattr(qmt_fetch, "open_regular_probe", denying_probe)
+    monkeypatch.setattr(qmt_source_boundary, "open_regular_probe", denying_probe)
 
     with pytest.raises(PermissionError) as ei:
         copy_stock(src_fd, stg_fd, slot, rel_1m, rel_daily, manifest,
@@ -2674,14 +2680,16 @@ def test_open_source_leaf_keeps_path_escape_when_closing_parent_fails(
     _put_source_file(src_path, rel, b"payload" * 20)
 
     parents: dict = {}
-    real_parent_fd_under = qmt_fetch.parent_fd_under
+    real_open_dir = qmt_source_boundary._open_dir_component_nofollow
 
-    def spy_parent(root_fd, relpath, **kwargs):
-        pfd, leaf = real_parent_fd_under(root_fd, relpath, **kwargs)
+    def spy_open_dir(dir_fd, comp, relpath):
+        pfd = real_open_dir(dir_fd, comp, relpath)
         parents["pfd"] = pfd
-        return pfd, leaf
+        return pfd
 
-    monkeypatch.setattr(qmt_fetch, "parent_fd_under", spy_parent)
+    monkeypatch.setattr(
+        qmt_source_boundary, "_open_dir_component_nofollow", spy_open_dir
+    )
 
     boom = PathEscapeError(relative_path=rel, component="1m",
                             errno=errno.ELOOP)
@@ -2689,7 +2697,7 @@ def test_open_source_leaf_keeps_path_escape_when_closing_parent_fails(
     def escaping_probe(pfd, leaf, *, flags):
         raise boom
 
-    monkeypatch.setattr(qmt_fetch, "open_regular_probe", escaping_probe)
+    monkeypatch.setattr(qmt_source_boundary, "open_regular_probe", escaping_probe)
     seen = _explode_close_on(
         monkeypatch, lambda fd: fd == parents.get("pfd"),
         errno.EIO, "打桩：关源侧父目录描述符撞 EIO")
@@ -3253,16 +3261,18 @@ def test_copy_stock_keeps_path_escape_when_an_intermediate_close_fails(
     # `ENOENT`（目录还没建），也走同一个 `_raise_walk_error`，按 fd 号或按次序挑
     # 都会打偏。
     escaped = {"on": False}
-    real_raise = qmt_fsroot._raise_walk_error
+    real_open_dir = qmt_source_boundary._open_dir_component_nofollow
 
-    def spy_raise(*a, **kw):
+    def spy_open_dir(*a, **kw):
         try:
-            real_raise(*a, **kw)
+            return real_open_dir(*a, **kw)
         except PathEscapeError:
             escaped["on"] = True
             raise
 
-    monkeypatch.setattr(qmt_fsroot, "_raise_walk_error", spy_raise)
+    monkeypatch.setattr(
+        qmt_source_boundary, "_open_dir_component_nofollow", spy_open_dir
+    )
     seen = _explode_close_on(
         monkeypatch, lambda fd: escaped["on"],
         errno.EIO, "打桩：关中间目录描述符撞 EIO")
@@ -3288,3 +3298,235 @@ def test_copy_stock_keeps_path_escape_when_an_intermediate_close_fails(
     assert "关描述符失败" in "\n".join(getattr(exc, "__notes__", [])), (
         "关闭失败必须以 `add_note` 诊断的形式留在在途异常上（契约 §4 第 16 条："
         "S4b 写停机报告时除了 `.errors` 还得看 `__notes__`），而不是消失")
+
+
+# ══════════════════════════════════════════════════════════════════
+# S5 Task 4 · Mount-ID 透传与 BoundaryError 回滚保留
+# 契约 §1 #4、D-S5-2 §4、Review Focus #4
+# ══════════════════════════════════════════════════════════════════
+
+def test_copy_one_and_copy_stock_default_sentinel_enforces_linux_mount_id(
+        roots, monkeypatch):
+    src_fd, stg_fd, src_path, stg_path = roots
+    slot = Slot(code="600000.SH", market="SH", universe_idx=0)
+    rel_1m = "1m/600000.SH_x_1分钟K线_前复权.csv"
+    rel_daily = "daily/600000.SH_x_日K线_前复权.csv"
+    _put_source_file(src_path, rel_1m, b"1m-data" * 5)
+    _put_source_file(src_path, rel_daily, b"daily-data" * 5)
+
+    manifest, export_log_bytes = _seed_manifest()
+    ledger = _begin_session(stg_fd, stg_path, manifest, export_log_bytes)
+
+    src_ino = os.fstat(src_fd).st_ino
+    dir_1m_ino = (src_path / "1m").stat().st_ino
+    leaf_1m_ino = (src_path / rel_1m).stat().st_ino
+
+    def _make_reader(crossed_ino: int, calls: list[int]):
+        def _reader(fd: int) -> int:
+            ino = os.fstat(fd).st_ino
+            calls.append(ino)
+            return 202 if ino == crossed_ino else 101
+        return _reader
+
+    # 1. 中间目录在同 st_dev 下跨 mount_id：不传 expected_* 时仍探测 src_fd 并拦截
+    for label, target_ino in (("dir", dir_1m_ino), ("leaf", leaf_1m_ino)):
+        calls_leaf: list[int] = []
+        with pytest.raises(SourceMountCrossedError):
+            qmt_fetch._open_source_leaf(
+                src_fd, rel_1m,
+                _fd_mount_id_reader=_make_reader(target_ino, calls_leaf),
+            )
+        assert src_ino in calls_leaf, f"_open_source_leaf({label}) 未探测 src_fd"
+
+        calls_one: list[int] = []
+        budget_one = ByteBudget(limit=None)
+        with pytest.raises(SourceMountCrossedError):
+            copy_one(
+                src_fd, stg_fd, rel_1m, budget_one,
+                _fd_mount_id_reader=_make_reader(target_ino, calls_one),
+            )
+        assert src_ino in calls_one, f"copy_one({label}) 未探测 src_fd"
+        assert budget_one.used == 0
+
+        calls_stock: list[int] = []
+        budget_stock = ByteBudget(limit=None, used=manifest["committed_bytes"])
+        with pytest.raises(SourceMountCrossedError):
+            copy_stock(
+                src_fd, stg_fd, slot, rel_1m, rel_daily, manifest,
+                ledger=ledger, budget=budget_stock,
+                _fd_mount_id_reader=_make_reader(target_ino, calls_stock),
+            )
+        assert src_ino in calls_stock, f"copy_stock({label}) 未探测 src_fd"
+        assert budget_stock.used == manifest["committed_bytes"]
+
+    # 2. 彻底不传任何新关键字参数，仅由默认 default_fd_mount_id_reader 提供 Linux mount_id
+    calls_default: list[int] = []
+    monkeypatch.setattr(
+        qmt_source_boundary,
+        "default_fd_mount_id_reader",
+        _make_reader(leaf_1m_ino, calls_default),
+    )
+    with pytest.raises(SourceMountCrossedError):
+        copy_one(src_fd, stg_fd, rel_1m, ByteBudget(limit=None))
+    assert src_ino in calls_default
+    with pytest.raises(SourceMountCrossedError):
+        copy_stock(
+            src_fd, stg_fd, slot, rel_1m, rel_daily, manifest,
+            ledger=ledger, budget=ByteBudget(limit=None, used=manifest["committed_bytes"]),
+        )
+
+
+def test_copy_stock_forwards_explicit_mount_id_and_rollback_preserves_boundary_errors(
+        tmp_path, monkeypatch):
+    slot = Slot(code="600000.SH", market="SH", universe_idx=0)
+    rel_1m = "1m/600000.SH_x_1分钟K线_前复权.csv"
+    rel_daily = "daily/600000.SH_x_日K线_前复权.csv"
+
+    def _setup_case(name: str):
+        src_p = tmp_path / name / "src"
+        stg_p = tmp_path / name / "stg"
+        src_p.mkdir(parents=True)
+        stg_p.mkdir(parents=True)
+        _put_source_file(src_p, rel_1m, b"1m-data" * 5)
+        _put_source_file(src_p, rel_daily, b"daily-data" * 5)
+        sfd = open_root(str(src_p))
+        dfd = open_root(str(stg_p))
+        manifest, export_log_bytes = _seed_manifest()
+        ledger = _begin_session(dfd, stg_p, manifest, export_log_bytes)
+        budget = ByteBudget(limit=None, used=manifest["committed_bytes"])
+        return sfd, dfd, src_p, stg_p, manifest, ledger, budget
+
+    # Case A: SourceMountCrossedError + planted symlink at daily .part
+    sfd, dfd, src_p, stg_p, manifest, ledger, budget = _setup_case("crossed")
+    try:
+        baseline = budget.used
+        daily_dir_ino = (src_p / "daily").stat().st_ino
+        probed_src: list[int] = []
+
+        def _crossed_reader(fd: int) -> int:
+            if fd == sfd:
+                probed_src.append(fd)
+                return 999  # 若被误用来探测 src_fd 则暴露
+            return 200 if os.fstat(fd).st_ino == daily_dir_ino else 100
+
+        outside = stg_p / "outside.bin"
+        outside.write_bytes(b"keep-me")
+        (stg_p / "daily").mkdir(parents=True, exist_ok=True)
+        daily_part = stg_p / (rel_daily + PART)
+        daily_part.symlink_to(outside)
+
+        with pytest.raises(SourceMountCrossedError) as ei:
+            copy_stock(
+                sfd, dfd, slot, rel_1m, rel_daily, manifest,
+                ledger=ledger, budget=budget,
+                expected_src_mount_id=100,
+                _fd_mount_id_reader=_crossed_reader,
+            )
+
+        assert probed_src == [], "显式传入 expected_src_mount_id 时不应重新探测 src_fd"
+        exc = ei.value
+        assert isinstance(exc, BoundaryError)
+        assert not isinstance(exc, RollbackIncomplete)
+        rb_errs = getattr(exc, "__rollback_errors__", ())
+        assert len(rb_errs) == 1 and isinstance(rb_errs[0], PathEscapeError)
+        assert "回滚未完成" in "\n".join(getattr(exc, "__notes__", ()))
+        assert daily_part.is_symlink(), "回滚不得删掉被植的 .part 符号链接"
+        assert outside.read_bytes() == b"keep-me"
+        assert not (stg_p / (rel_1m + PART)).exists()
+        assert not (stg_p / INFLIGHT).exists()
+        assert budget.used == baseline
+    finally:
+        os.close(sfd)
+        os.close(dfd)
+
+    # Case B: MountProbeUnavailableError + EIO during rollback _cleanup_part
+    sfd2, dfd2, src_p2, stg_p2, manifest2, ledger2, budget2 = _setup_case("probe_unavail")
+    try:
+        baseline2 = budget2.used
+        daily_leaf_ino = (src_p2 / rel_daily).stat().st_ino
+
+        def _unavail_reader(fd: int) -> int:
+            if os.fstat(fd).st_ino == daily_leaf_ino:
+                raise MountProbeUnavailableError("/proc/self/fdinfo 不可读")
+            return 100
+
+        seen_eio = _explode_unlink_on(
+            monkeypatch,
+            lambda leaf: leaf.endswith(PART),
+            errno.EIO,
+            "打桩：回滚删 .part 撞 EIO",
+        )
+
+        with pytest.raises(MountProbeUnavailableError) as ei2:
+            copy_stock(
+                sfd2, dfd2, slot, rel_1m, rel_daily, manifest2,
+                ledger=ledger2, budget=budget2,
+                expected_src_mount_id=100,
+                _fd_mount_id_reader=_unavail_reader,
+            )
+
+        assert seen_eio, "前提不成立：回滚删 .part 未触发 EIO 注入"
+        exc2 = ei2.value
+        assert isinstance(exc2, BoundaryError)
+        assert not isinstance(exc2, RollbackIncomplete)
+        rb_errs2 = getattr(exc2, "__rollback_errors__", ())
+        assert len(rb_errs2) == 1 and isinstance(rb_errs2[0], OSError)
+        assert rb_errs2[0].errno == errno.EIO
+        assert "回滚未完成" in "\n".join(getattr(exc2, "__notes__", ()))
+        assert not (stg_p2 / INFLIGHT).exists()
+        assert budget2.used == baseline2
+    finally:
+        os.close(sfd2)
+        os.close(dfd2)
+
+
+def test_copy_one_explicit_none_mount_id_allows_macos_mode(roots, monkeypatch):
+    src_fd, stg_fd, src_path, stg_path = roots
+    rel = "1m/600000.SH_x_1分钟K线_前复权.csv"
+    payload = b"macos-mode-data" * 5
+    _put_source_file(src_path, rel, payload)
+
+    reader_calls: list[int] = []
+
+    def _forbid_reader(fd: int) -> int | None:
+        reader_calls.append(fd)
+        raise AssertionError("expected_src_mount_id=None 时不得探测 mount_id")
+
+    budget = ByteBudget(limit=None)
+    res = copy_one(
+        src_fd, stg_fd, rel, budget,
+        expected_src_mount_id=None,
+        _fd_mount_id_reader=_forbid_reader,
+    )
+    assert reader_calls == []
+    assert res.n_bytes == len(payload)
+    assert res.sha256 == hashlib.sha256(payload).hexdigest()
+
+    # 即使 expected_src_mount_id=None 跳过 mount_id 探测，st_dev 约束仍必须生效
+    leaf_ino = (src_path / rel).stat().st_ino
+    real_fstat = os.fstat
+
+    class _FakeStat:
+        def __init__(self, st: os.stat_result, dev: int):
+            self._st = st
+            self.st_dev = dev
+
+        def __getattr__(self, name: str):
+            return getattr(self._st, name)
+
+    def _crossed_dev_fstat(fd: int):
+        st = real_fstat(fd)
+        if st.st_ino == leaf_ino:
+            return _FakeStat(st, st.st_dev + 1)
+        return st
+
+    monkeypatch.setattr(qmt_source_boundary.os, "fstat", _crossed_dev_fstat)
+    budget2 = ByteBudget(limit=None)
+    with pytest.raises(SourceMountCrossedError):
+        copy_one(
+            src_fd, stg_fd, rel, budget2,
+            expected_src_mount_id=None,
+            _fd_mount_id_reader=_forbid_reader,
+        )
+    assert reader_calls == []
+    assert budget2.used == 0
