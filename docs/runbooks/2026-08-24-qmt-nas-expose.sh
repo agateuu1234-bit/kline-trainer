@@ -133,26 +133,31 @@ read_state_snapshot() {
     return 0
 }
 
-# 原子校验 verified_open 基线（拒绝符号链接/悬空链/非正则文件/CRLF/畸形载荷；
-# 仅在父目录存在且 lstat 报 FileNotFoundError 时返回 ABSENT）。
+# 原子非阻塞校验基线/应答文件（直接 O_RDONLY | O_NOFOLLOW | O_NONBLOCK + os.fstat(fd)，
+# 消除 lstat 到 open 间 FIFO/symlink TOCTOU；仅在父目录存在且报 FileNotFoundError 时返回 ABSENT）。
 read_verified_open_baseline() {
+    _rvo_path=${1:-$VERIFIED_OPEN}
     python3 -c '
 import os, re, stat, sys
 p = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+fd = None
 try:
-    st = os.lstat(p)
-except FileNotFoundError:
-    print("ABSENT" if os.path.isdir(os.path.dirname(p) or ".") else "UNREADABLE")
-    sys.exit(0)
-except Exception:
-    print("UNREADABLE")
-    sys.exit(0)
-if not stat.S_ISREG(st.st_mode):
-    print("UNREADABLE")
-    sys.exit(0)
-try:
-    fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(fd, "rb") as f:
+    try:
+        fd = os.open(p, flags)
+    except FileNotFoundError:
+        print("ABSENT" if os.path.isdir(os.path.dirname(p) or ".") else "UNREADABLE")
+        sys.exit(0)
+    except Exception:
+        print("UNREADABLE")
+        sys.exit(0)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        print("UNREADABLE")
+        sys.exit(0)
+    f = os.fdopen(fd, "rb")
+    fd = None
+    with f:
         raw = f.read(129)
     if len(raw) > 128 or not raw.endswith(b"\n"):
         print("UNREADABLE")
@@ -161,21 +166,42 @@ try:
         print(body if re.fullmatch(r"[0-9]+-[0-9]+ [0-9]+-[0-9]+", body, flags=re.ASCII) else "UNREADABLE")
 except Exception:
     print("UNREADABLE")
-' "$VERIFIED_OPEN" 2>/dev/null || printf '%s\n' "UNREADABLE"
+finally:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+' "$_rvo_path" 2>/dev/null || printf '%s\n' "UNREADABLE"
 }
 
-# 原子写入 verified_open（带严格单调递增序列号 <seq>-<pid> <tok>，防止相同复用令牌的旧戳回滚）。
+create_emergency_req() {
+    python3 -c '
+import os, sys
+req_path = sys.argv[1]
+tmp = req_path + ".tmp." + str(os.getpid())
+with open(tmp, "wb") as f:
+    f.write(b"1\n")
+os.replace(tmp, req_path)
+' "$STATE_DIR/req.$1" 2>/dev/null || true
+}
+
+# 原子写入 verified_open（非阻塞打开+fstat防FIFO卡锁），并为所有待应答的 req.<nonce> 原子落盘 ack.<nonce>。
 write_verified_open() {
     python3 -c '
 import os, re, stat, sys, time
-p, tok = sys.argv[1], sys.argv[2]
+p, tok, state_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 tmp = p + ".tmp." + str(os.getpid())
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 cur_seq = 0
+fd = None
 try:
-    st = os.lstat(p)
+    fd = os.open(p, flags)
+    st = os.fstat(fd)
     if stat.S_ISREG(st.st_mode):
-        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as f:
+        f = os.fdopen(fd, "rb")
+        fd = None
+        with f:
             raw = f.read(129)
         if len(raw) <= 128 and raw.endswith(b"\n"):
             body = raw[:-1].decode("ascii", "strict")
@@ -183,11 +209,36 @@ try:
                 cur_seq = int(body.split(" ", 1)[0].split("-", 1)[0])
 except Exception:
     cur_seq = 0
+finally:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 next_seq = max(time.time_ns(), cur_seq + 1)
+payload = f"{next_seq}-{os.getpid()} {tok}\n".encode("ascii")
 with open(tmp, "wb") as f:
-    f.write(f"{next_seq}-{os.getpid()} {tok}\n".encode("ascii"))
+    f.write(payload)
 os.replace(tmp, p)
-' "$VERIFIED_OPEN" "$1" 2>/dev/null || true
+try:
+    with os.scandir(state_dir) as it:
+        for entry in it:
+            m = re.fullmatch(r"req\.([0-9]+-[0-9]+)", entry.name, flags=re.ASCII)
+            if not m or not entry.is_file(follow_symlinks=False):
+                continue
+            nonce = m.group(1)
+            ack_path = os.path.join(state_dir, f"ack.{nonce}")
+            ack_tmp = f"{ack_path}.tmp.{os.getpid()}"
+            with open(ack_tmp, "wb") as af:
+                af.write(payload)
+            os.replace(ack_tmp, ack_path)
+            try:
+                os.unlink(entry.path)
+            except FileNotFoundError:
+                pass
+except Exception:
+    pass
+' "$VERIFIED_OPEN" "$1" "$STATE_DIR" 2>/dev/null || true
 }
 
 # 「当前确实有一个活着的看门狗，且它就是当前 STATE 的已接管归属者且令牌为 <tok>」
@@ -432,12 +483,12 @@ close_loop() {
     done
 }
 
-# 在读取 baseline、写日志与 fork() 之前即安装 SIGHUP 忽略，彻底消除挂断竞争窗口。
+# 在创建 req.<nonce>、写日志与 fork() 之前即安装 SIGHUP 忽略，彻底消除挂断竞争窗口。
 spawn_emergency_close_retry() {
     trap '' HUP
-    _prev_vo=$(read_verified_open_baseline)
-    [ -n "$_prev_vo" ] || _prev_vo="UNREADABLE"
-    echo "$(stamp) ARM_CLOSE_RETRY_BG: 无看门狗保护且有界关闭未确认，拉起免 HUP 后台重试（baseline=${_prev_vo}）" >>"$LOG"
+    _close_nonce=$(new_token)
+    create_emergency_req "$_close_nonce"
+    echo "$(stamp) ARM_CLOSE_RETRY_BG: 无看门狗保护且有界关闭未确认，拉起免 HUP 后台重试（nonce=${_close_nonce}）" >>"$LOG"
     (
         trap '' HUP
         (
@@ -445,16 +496,16 @@ spawn_emergency_close_retry() {
             unset EXPOSE_LOCK_HELD
             exec nohup sh -c '
                 trap "" HUP
-                SELF="$1"; POLL="$2"; PREV_VO="$3"
+                SELF="$1"; POLL="$2"; NONCE="$3"
                 while : ; do
-                    "$SELF" close-loop 30 EMERGENCY "$PREV_VO"
+                    "$SELF" close-loop 30 EMERGENCY "$NONCE"
                     _rc=$?
                     if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 10 ]; then
                         exit 0
                     fi
                     sleep "$POLL"
                 done
-            ' _ "$SELF" "$POLL" "$_prev_vo"
+            ' _ "$SELF" "$POLL" "$_close_nonce"
         ) </dev/null >/dev/null 2>&1 &
     )
 }
@@ -668,6 +719,7 @@ open|renew|close|close-loop|boot-close)
         echo "LOCK_ERROR: 获取互斥锁失败（rc=$_rc）"
         exit "$_rc"
     fi
+    trap '' HUP
     ;;
 esac
 
@@ -861,21 +913,32 @@ close-loop)
     if [ -z "$_wd_tok" ]; then
         if close_loop "$_lim"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
     elif [ "$_wd_tok" = "EMERGENCY" ]; then
-        _prev_vo=$_wd_reason
-        if [ -n "$_prev_vo" ] && [ "$_prev_vo" != "ABSENT" ] && [ "$_prev_vo" != "UNREADABLE" ]; then
-            _cur_vo=$(read_verified_open_baseline)
-            _vo_tok=${_cur_vo#* }
-            _vo_seq=${_cur_vo%% *}; _vo_seq=${_vo_seq%%-*}
-            _prev_seq=${_prev_vo%% *}; _prev_seq=${_prev_seq%%-*}
-            if [ -n "$_cur_vo" ] && [ "$_cur_vo" != "ABSENT" ] && [ "$_cur_vo" != "UNREADABLE" ] \
-                && [ "$_cur_vo" != "$_prev_vo" ] && [ "$_vo_tok" != "$_cur_vo" ] && [ -n "$_vo_tok" ] \
-                && python3 -c 'import sys; sys.exit(0 if int(sys.argv[1]) > int(sys.argv[2]) else 1)' "$_vo_seq" "$_prev_seq" 2>/dev/null \
+        _close_nonce=$_wd_reason
+        _nonce_ok=0
+        case "$_close_nonce" in
+            *[!0-9-]*|''|-*|*-|*-*-*) ;;
+            *-*) _nonce_ok=1 ;;
+        esac
+        if [ "$_nonce_ok" -eq 1 ]; then
+            _ack_f="$STATE_DIR/ack.${_close_nonce}"
+            _req_f="$STATE_DIR/req.${_close_nonce}"
+            _cur_ack=$(read_verified_open_baseline "$_ack_f")
+            _vo_tok=${_cur_ack#* }
+            if [ -n "$_cur_ack" ] && [ "$_cur_ack" != "ABSENT" ] && [ "$_cur_ack" != "UNREADABLE" ] \
+                && [ "$_vo_tok" != "$_cur_ack" ] && [ -n "$_vo_tok" ] \
                 && watchdog_owns_token "$_vo_tok"; then
-                echo "$(stamp) EMERGENCY_SUPERSEDED: 检测到后续成功的 open（verified_open=$_cur_vo），本代应急重试退出" >>"$LOG"
+                rm -f "$_ack_f" "$_req_f"
+                echo "$(stamp) EMERGENCY_SUPERSEDED: 检测到后续 open 的有效应答（nonce=${_close_nonce}, ack=${_cur_ack}），本代应急重试退出" >>"$LOG"
                 exit 10
             fi
         fi
-        if close_loop "$_lim"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
+        if close_loop "$_lim"; then
+            [ "$_nonce_ok" -eq 1 ] && rm -f "$STATE_DIR/ack.${_close_nonce}" "$STATE_DIR/req.${_close_nonce}" 2>/dev/null || true
+            echo "CLOSE_CONFIRMED"
+        else
+            echo "CLOSE_UNCONFIRMED"
+            exit 1
+        fi
     else
         if read_state_snapshot; then
             if [ "$_ST" != "$_wd_tok" ]; then

@@ -736,17 +736,24 @@ def test_arm_close_give_up_spawns_background_retry_until_closed(expose_env: Expo
     prefork_gate.touch()
     (pyhook_dir / "sitecustomize.py").write_text(
         """import os, pathlib, time
-_orig_lstat = os.lstat
-def _hook_lstat(path, *args, **kwargs):
-    target = os.environ.get("EXPOSE_TEST_PREFORK_TARGET")
+_orig_replace = os.replace
+def _hook_replace(src, dst, *args, **kwargs):
+    state_dir = os.environ.get("EXPOSE_TEST_PREFORK_STATEDIR")
     gate = os.environ.get("EXPOSE_TEST_PREFORK_GATE")
     reached = os.environ.get("EXPOSE_TEST_PREFORK_REACHED")
-    if target and gate and reached and str(path) == target and os.path.exists(gate):
+    if (
+        state_dir
+        and gate
+        and reached
+        and os.path.dirname(str(dst)) == state_dir
+        and os.path.basename(str(dst)).startswith("req.")
+        and os.path.exists(gate)
+    ):
         pathlib.Path(reached).write_text(f"{os.getpid()} {os.getpgrp()}\\n", encoding="utf-8")
         while os.path.exists(gate):
             time.sleep(0.02)
-    return _orig_lstat(path, *args, **kwargs)
-os.lstat = _hook_lstat
+    return _orig_replace(src, dst, *args, **kwargs)
+os.replace = _hook_replace
 """,
         encoding="utf-8",
     )
@@ -756,7 +763,7 @@ os.lstat = _hook_lstat
         "300",
         extra_env={
             "PYTHONPATH": f"{pyhook_dir}:{existing_pp}" if existing_pp else str(pyhook_dir),
-            "EXPOSE_TEST_PREFORK_TARGET": str(expose_env.verified_open_file),
+            "EXPOSE_TEST_PREFORK_STATEDIR": str(expose_env.state_dir),
             "EXPOSE_TEST_PREFORK_GATE": str(prefork_gate),
             "EXPOSE_TEST_PREFORK_REACHED": str(prefork_reached),
         },
@@ -804,13 +811,17 @@ def test_open_watchdog_lost_give_up_spawns_background_retry_until_closed(expose_
     _send_signal_verified(wd_pid, wd_st, signal.SIGKILL)
     _wait_pid_gone(wd_pid, wd_st)
 
+    # Send SIGHUP while open is still paused at status gate (after watchdog died, before WATCHDOG_LOST -> retry)
+    os.killpg(p.pid, signal.SIGHUP)
+    time.sleep(0.1)
+    assert p.poll() is None, "open died from SIGHUP at serve status gate"
+
     (expose_env.ctrl_dir / "gate_serve_status").unlink()
     out, err = p.communicate(timeout=15)
     assert p.returncode == 1, out + err
     assert "WATCHDOG_LOST" in out
     assert "ARM_CLOSE_RETRY_BG" in expose_env.log_file.read_text(encoding="utf-8")
 
-    os.killpg(p.pid, signal.SIGHUP)
     (expose_env.ctrl_dir / "fail_serve_reset").unlink()
     _wait_until(lambda: not expose_env.serve_state.exists(), desc="EMERGENCY after WATCHDOG_LOST closes Serve")
 
@@ -843,9 +854,16 @@ def test_renew_unsafe_serve_give_up_spawns_retry_with_live_watchdog(expose_env: 
     _wait_until(lambda: not expose_env.serve_state.exists(), desc="EMERGENCY closes Serve on recovery")
 
 
+def _active_ack_path(env: ExposeTestEnv) -> Path:
+    reqs = sorted(env.state_dir.glob("req.*"))
+    assert len(reqs) == 1, f"Expected 1 pending req.<nonce>, got {reqs!r}"
+    nonce = reqs[0].name.split(".", 1)[1]
+    return env.state_dir / f"ack.{nonce}"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
 def test_emergency_retry_unreadable_verified_open_baseline_never_retires_early(expose_env: ExposeTestEnv):
-    # Subcase (a): one-shot PermissionError(EACCES) during read_verified_open_baseline() -> recovery returning old stamp
+    # Subcase (a): one-shot PermissionError(EACCES) while reading ack.<nonce> -> does NOT retire early
     env_a = expose_env.new_env("sub_a")  # type: ignore[attr-defined]
     assert env_a.run("open", "300").returncode == 0
     old_vo_a = env_a.verified_open_file.read_bytes()
@@ -856,18 +874,23 @@ def test_emergency_retry_unreadable_verified_open_baseline_never_retires_early(e
     flag_file.touch()
     (pyhook_dir / "sitecustomize.py").write_text(
         """import errno, os
-_orig_lstat = os.lstat
-def _hook_lstat(path, *args, **kwargs):
-    target = os.environ.get("EXPOSE_TEST_EACCES_TARGET")
+_orig_open = os.open
+def _hook_open(path, *args, **kwargs):
+    state_dir = os.environ.get("EXPOSE_TEST_EACCES_STATEDIR")
     flag = os.environ.get("EXPOSE_TEST_EACCES_ONCE_FLAG")
-    if target and flag and str(path) == target:
+    if (
+        state_dir
+        and flag
+        and os.path.dirname(str(path)) == state_dir
+        and os.path.basename(str(path)).startswith("ack.")
+    ):
         try:
             os.unlink(flag)
             raise PermissionError(errno.EACCES, "injected EACCES", path)
         except FileNotFoundError:
             pass
-    return _orig_lstat(path, *args, **kwargs)
-os.lstat = _hook_lstat
+    return _orig_open(path, *args, **kwargs)
+os.open = _hook_open
 """,
         encoding="utf-8",
     )
@@ -881,16 +904,18 @@ os.lstat = _hook_lstat
         "600",
         extra_env={
             "PYTHONPATH": f"{pyhook_dir}:{existing_pp}" if existing_pp else str(pyhook_dir),
-            "EXPOSE_TEST_EACCES_TARGET": str(env_a.verified_open_file),
+            "EXPOSE_TEST_EACCES_STATEDIR": str(env_a.state_dir),
             "EXPOSE_TEST_EACCES_ONCE_FLAG": str(flag_file),
         },
     )
     assert res_a.returncode == 1
-    assert not flag_file.exists(), "EACCES hook was not triggered"
     _wait_until(lambda: (env_a.ctrl_dir / "reached_close_loop_1").exists(), desc="subcase a attempt 1")
-    assert env_a.verified_open_file.read_bytes() == old_vo_a
+    ack_a = _active_ack_path(env_a)
+    ack_a.write_bytes(old_vo_a)
     log_pos_a = env_a.log_file.stat().st_size
     (env_a.ctrl_dir / "release_close_loop_1").touch()
+    _wait_until(lambda: not flag_file.exists(), desc="subcase a EACCES hook triggered on attempt 1")
+    ack_a.unlink(missing_ok=True)
     _wait_until(lambda: (env_a.ctrl_dir / "reached_close_loop_2").exists(), timeout=20.0, desc="subcase a attempt 2")
     tail_a = env_a.log_file.read_bytes()[log_pos_a:].decode("utf-8", "replace")
     assert "CLOSE_RETRY" in tail_a
@@ -901,19 +926,19 @@ os.lstat = _hook_lstat
     _wait_until(lambda: not env_a.serve_state.exists(), desc="subcase a closes Serve")
     env_a.cleanup()
 
-    # Subcase (b): dangling symlink during failed renew 600 -> write old stamp to symlink target afterwards
+    # Subcase (b): dangling symlink on ack.<nonce> -> write old stamp to symlink target -> rejected (O_NOFOLLOW)
     env_b = expose_env.new_env("sub_b")  # type: ignore[attr-defined]
     assert env_b.run("open", "300").returncode == 0
     old_vo_b = env_b.verified_open_file.read_bytes()
-    dangling_target = env_b.base_dir / "dangling_vo_target"
-    env_b.verified_open_file.unlink()
-    os.symlink(str(dangling_target), str(env_b.verified_open_file))
     (env_b.ctrl_dir / "serve_status_override").write_text(UNSAFE_FUNNEL_JSON, encoding="utf-8")
     (env_b.ctrl_dir / "fail_serve_reset").touch()
     (env_b.ctrl_dir / "fail_mv_state").touch()
     (env_b.ctrl_dir / "gate_close_loop_per_attempt").touch()
     assert env_b.run("renew", "600").returncode == 1
     _wait_until(lambda: (env_b.ctrl_dir / "reached_close_loop_1").exists(), desc="subcase b attempt 1")
+    ack_b = _active_ack_path(env_b)
+    dangling_target = env_b.base_dir / "dangling_vo_target"
+    os.symlink(str(dangling_target), str(ack_b))
     dangling_target.write_bytes(old_vo_b)
     log_pos_b = env_b.log_file.stat().st_size
     (env_b.ctrl_dir / "release_close_loop_1").touch()
@@ -927,7 +952,7 @@ os.lstat = _hook_lstat
     _wait_until(lambda: not env_b.serve_state.exists(), desc="subcase b closes Serve")
     env_b.cleanup()
 
-    # Subcase (c): fresh isolated env & gated EMERGENCY per malformed payload
+    # Subcase (c): fresh isolated env & gated EMERGENCY per malformed payload on ack.<nonce>
     for idx, suffix_fn in enumerate(
         [
             lambda tok: f"garbage {tok}\n".encode("ascii"),
@@ -944,7 +969,7 @@ os.lstat = _hook_lstat
         (env_c.ctrl_dir / "gate_close_loop_per_attempt").touch()
         assert env_c.run("renew", "600").returncode == 1
         _wait_until(lambda ec=env_c: (ec.ctrl_dir / "reached_close_loop_1").exists(), desc=f"subcase c_{idx} attempt 1")
-        env_c.verified_open_file.write_bytes(suffix_fn(tok1))
+        _active_ack_path(env_c).write_bytes(suffix_fn(tok1))
         log_pos_c = env_c.log_file.stat().st_size
         (env_c.ctrl_dir / "release_close_loop_1").touch()
         _wait_until(lambda ec=env_c: (ec.ctrl_dir / "reached_close_loop_2").exists(), timeout=20.0, desc=f"subcase c_{idx} attempt 2")
@@ -957,7 +982,7 @@ os.lstat = _hook_lstat
         _wait_until(lambda ec=env_c: not ec.serve_state.exists(), desc=f"subcase c_{idx} closes Serve")
         env_c.cleanup()
 
-    # Subcase (d): ABSENT baseline during failed renew -> restored old <vo1> <tok1>
+    # Subcase (d): ABSENT ack.<nonce> + deleted/restored $VERIFIED_OPEN must NOT retire EMERGENCY
     env_d = expose_env.new_env("sub_d")  # type: ignore[attr-defined]
     assert env_d.run("open", "300").returncode == 0
     old_vo_d = env_d.verified_open_file.read_bytes()
@@ -968,6 +993,7 @@ os.lstat = _hook_lstat
     (env_d.ctrl_dir / "gate_close_loop_per_attempt").touch()
     assert env_d.run("renew", "600").returncode == 1
     _wait_until(lambda: (env_d.ctrl_dir / "reached_close_loop_1").exists(), desc="subcase d attempt 1")
+    assert not _active_ack_path(env_d).exists()
     env_d.verified_open_file.write_bytes(old_vo_d)
     log_pos_d = env_d.log_file.stat().st_size
     (env_d.ctrl_dir / "release_close_loop_1").touch()
@@ -981,34 +1007,38 @@ os.lstat = _hook_lstat
     _wait_until(lambda: not env_d.serve_state.exists(), desc="subcase d closes Serve")
     env_d.cleanup()
 
-    # Subcase (e): rollback between two valid stamps for the SAME reused token must NEVER retire EMERGENCY
-    env_e = expose_env.new_env("sub_e")  # type: ignore[attr-defined]
-    assert env_e.run("open", "300").returncode == 0
-    _, tok_e1 = env_e.read_state()
-    vo_1 = env_e.verified_open_file.read_bytes()
-    assert env_e.run("open", "300").returncode == 0  # reuses tok_e1 and advances verified_open to vo_2
-    _, tok_e2 = env_e.read_state()
-    assert tok_e2 == tok_e1
-    vo_2 = env_e.verified_open_file.read_bytes()
-    assert vo_2 != vo_1
-    (env_e.ctrl_dir / "serve_status_override").write_text(UNSAFE_FUNNEL_JSON, encoding="utf-8")
-    (env_e.ctrl_dir / "fail_serve_reset").touch()
-    (env_e.ctrl_dir / "fail_mv_state").touch()
-    (env_e.ctrl_dir / "gate_close_loop_per_attempt").touch()
-    assert env_e.run("renew", "600").returncode == 1
-    _wait_until(lambda: (env_e.ctrl_dir / "reached_close_loop_1").exists(), desc="subcase e attempt 1")
-    env_e.verified_open_file.write_bytes(vo_1)
-    log_pos_e = env_e.log_file.stat().st_size
-    (env_e.ctrl_dir / "release_close_loop_1").touch()
-    _wait_until(lambda: (env_e.ctrl_dir / "reached_close_loop_2").exists(), timeout=20.0, desc="subcase e attempt 2")
-    tail_e = env_e.log_file.read_bytes()[log_pos_e:].decode("utf-8", "replace")
-    assert "CLOSE_RETRY" in tail_e
-    assert "EMERGENCY_SUPERSEDED" not in tail_e
-    (env_e.ctrl_dir / "gate_close_loop_per_attempt").unlink()
-    (env_e.ctrl_dir / "fail_serve_reset").unlink()
-    (env_e.ctrl_dir / "release_close_loop_2").touch()
-    _wait_until(lambda: not env_e.serve_state.exists(), desc="subcase e closes Serve")
-    env_e.cleanup()
+    # Subcase (e1): rollback vo_2 -> vo_1 on $VERIFIED_OPEN never retires EMERGENCY
+    # Subcase (e2): rollback vo_1 BEFORE failed renew -> restore pre-existing vo_2 AFTER failed renew never retires EMERGENCY
+    for tag, pre_rollback in (("e1", False), ("e2", True)):
+        env_e = expose_env.new_env(f"sub_{tag}")  # type: ignore[attr-defined]
+        assert env_e.run("open", "300").returncode == 0
+        _, tok_e1 = env_e.read_state()
+        vo_1 = env_e.verified_open_file.read_bytes()
+        assert env_e.run("open", "300").returncode == 0  # reuses tok_e1 and writes vo_2
+        _, tok_e2 = env_e.read_state()
+        assert tok_e2 == tok_e1
+        vo_2 = env_e.verified_open_file.read_bytes()
+        assert vo_2 != vo_1
+        if pre_rollback:
+            env_e.verified_open_file.write_bytes(vo_1)
+        (env_e.ctrl_dir / "serve_status_override").write_text(UNSAFE_FUNNEL_JSON, encoding="utf-8")
+        (env_e.ctrl_dir / "fail_serve_reset").touch()
+        (env_e.ctrl_dir / "fail_mv_state").touch()
+        (env_e.ctrl_dir / "gate_close_loop_per_attempt").touch()
+        assert env_e.run("renew", "600").returncode == 1
+        _wait_until(lambda ee=env_e: (ee.ctrl_dir / "reached_close_loop_1").exists(), desc=f"subcase {tag} attempt 1")
+        env_e.verified_open_file.write_bytes(vo_2 if pre_rollback else vo_1)
+        log_pos_e = env_e.log_file.stat().st_size
+        (env_e.ctrl_dir / "release_close_loop_1").touch()
+        _wait_until(lambda ee=env_e: (ee.ctrl_dir / "reached_close_loop_2").exists(), timeout=20.0, desc=f"subcase {tag} attempt 2")
+        tail_e = env_e.log_file.read_bytes()[log_pos_e:].decode("utf-8", "replace")
+        assert "CLOSE_RETRY" in tail_e
+        assert "EMERGENCY_SUPERSEDED" not in tail_e
+        (env_e.ctrl_dir / "gate_close_loop_per_attempt").unlink()
+        (env_e.ctrl_dir / "fail_serve_reset").unlink()
+        (env_e.ctrl_dir / "release_close_loop_2").touch()
+        _wait_until(lambda ee=env_e: not ee.serve_state.exists(), desc=f"subcase {tag} closes Serve")
+        env_e.cleanup()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
@@ -1453,6 +1483,58 @@ def test_boot_guard_rejects_missing_trailing_newline(expose_env: ExposeTestEnv):
     res_ok = expose_env.run("boot-guard-status")
     assert res_ok.returncode == 0
     assert "BOOT_GUARD_OK" in res_ok.stdout
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
+def test_fifo_on_verified_open_and_ack_never_blocks_lock(expose_env: ExposeTestEnv):
+    # 1. FIFO on $VERIFIED_OPEN must not block write_verified_open inside `open 300`.
+    expose_env.state_dir.mkdir(exist_ok=True)
+    os.mkfifo(str(expose_env.verified_open_file))
+    res_open = expose_env.run("open", "300", timeout=8.0)
+    assert res_open.returncode == 0, res_open.stdout + res_open.stderr
+    assert "EXPOSE_OK" in res_open.stdout
+    assert expose_env.verified_open_file.is_file() and not expose_env.verified_open_file.is_fifo()
+
+    # 2. FIFO on ack.<nonce> must not block EMERGENCY close-loop and must never retire it early.
+    (expose_env.ctrl_dir / "serve_status_override").write_text(UNSAFE_FUNNEL_JSON, encoding="utf-8")
+    (expose_env.ctrl_dir / "fail_serve_reset").touch()
+    (expose_env.ctrl_dir / "fail_mv_state").touch()
+    (expose_env.ctrl_dir / "gate_close_loop_per_attempt").touch()
+    assert expose_env.run("renew", "600").returncode == 1
+    _wait_until(lambda: (expose_env.ctrl_dir / "reached_close_loop_1").exists(), desc="fifo attempt 1")
+    ack_p = _active_ack_path(expose_env)
+    os.mkfifo(str(ack_p))
+    log_pos = expose_env.log_file.stat().st_size
+    (expose_env.ctrl_dir / "release_close_loop_1").touch()
+    _wait_until(lambda: (expose_env.ctrl_dir / "reached_close_loop_2").exists(), timeout=20.0, desc="fifo attempt 2")
+    tail = expose_env.log_file.read_bytes()[log_pos:].decode("utf-8", "replace")
+    assert "CLOSE_RETRY" in tail
+    assert "EMERGENCY_SUPERSEDED" not in tail
+    (expose_env.ctrl_dir / "gate_close_loop_per_attempt").unlink()
+    (expose_env.ctrl_dir / "fail_serve_reset").unlink()
+    (expose_env.ctrl_dir / "release_close_loop_2").touch()
+    _wait_until(lambda: not expose_env.serve_state.exists(), desc="fifo test EMERGENCY closed Serve")
+
+    # 3. Positive path: genuine subsequent `open 300` acknowledges pending nonce and supersedes EMERGENCY cleanly.
+    env_pos = expose_env.new_env("pos_ack")  # type: ignore[attr-defined]
+    (env_pos.ctrl_dir / "fail_nohup").touch()
+    (env_pos.ctrl_dir / "fail_nohup_watchdog_only").touch()
+    (env_pos.ctrl_dir / "fail_serve_reset").touch()
+    (env_pos.ctrl_dir / "gate_close_loop_before_lock").touch()
+    env_pos.serve_state.write_text(SAFE_SERVE_JSON, encoding="utf-8")
+    assert env_pos.run("open", "300").returncode == 1
+    ack_pos = _active_ack_path(env_pos)
+    (env_pos.ctrl_dir / "fail_nohup").unlink()
+    (env_pos.ctrl_dir / "fail_nohup_watchdog_only").unlink()
+    (env_pos.ctrl_dir / "fail_serve_reset").unlink()
+    res_pos_open = env_pos.run("open", "300")
+    assert res_pos_open.returncode == 0, res_pos_open.stdout + res_pos_open.stderr
+    assert "EXPOSE_OK" in res_pos_open.stdout
+    assert ack_pos.is_file()
+    (env_pos.ctrl_dir / "gate_close_loop_before_lock").unlink()
+    _wait_until(lambda: "EMERGENCY_SUPERSEDED" in env_pos.read_log(), desc="subsequent open retired EMERGENCY")
+    assert env_pos.serve_state.exists(), "superseded EMERGENCY must not close new verified open"
+    env_pos.cleanup()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
