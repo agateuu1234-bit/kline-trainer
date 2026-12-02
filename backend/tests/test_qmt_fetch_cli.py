@@ -1359,6 +1359,37 @@ def test_cli_reuse_manifest_swap_and_lock_swap_during_reverify_block_holder(
     assert holder_path.stat().st_mtime_ns == holder_mtime_c
     assert run_fetch_calls[0] == 0
 
+    # (d) Real filesystem source drift during Step 5 _reverify_manifest_unchanged -> blocks .holder
+    mf_path.write_text(json.dumps(orig_manifest), encoding="utf-8")
+    holder_before_d = holder_path.read_bytes()
+    holder_mtime_d = holder_path.stat().st_mtime_ns
+    moved_src = tmp_path / "src_moved_f1d"
+
+    def swap_source_during_reverify(*a, **kw):
+        res = real_reverify(*a, **kw)
+        fx["src"].rename(moved_src)
+        fx["src"].mkdir()
+        return res
+
+    try:
+        with monkeypatch.context() as mc:
+            mc.setattr(qmt_fetch_cli, "_reverify_manifest_unchanged", swap_source_during_reverify)
+            mc.setattr(qmt_fetch_run, "_run_fetch_for_test", forbid_run_fetch)
+            rc_d, _o, err_d = qmt_fetch_cli._run_cli_for_test(
+                ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
+                **_probe_kwargs(fx),
+            )
+    finally:
+        if moved_src.exists():
+            if fx["src"].exists():
+                fx["src"].rmdir()
+            moved_src.rename(fx["src"])
+    assert rc_d == 1
+    assert "boundary_lost" in err_d
+    assert holder_path.read_bytes() == holder_before_d
+    assert holder_path.stat().st_mtime_ns == holder_mtime_d
+    assert run_fetch_calls[0] == 0
+
 
 def test_cli_missing_lock_recovery_exception_closes_and_releases_flock(
     tmp_path: Path, monkeypatch

@@ -865,26 +865,23 @@ def _verify_reuse_boundary_fence(
     cfg: _CliConfig,
     stg_fd: int,
     lock_fd: int,
+    src_fd: int,
+    src_mnt_id: int | None,
     stderr: TextIO,
     *,
     escape: Mapping[str, Any] | None,
-    src_fd: int | None = None,
-    src_mnt_id: int | None = None,
     probes: _TestProbes | None = None,
-    include_source: bool = False,
 ) -> int | None:
-    """Verify staging fd and lock identity, plus source fd when ``include_source`` is True."""
+    """Verify staging fd, lock identity, and source fd against pinned mount id."""
     try:
         qmt_fsroot.assert_fd_still_at(cfg.norm_dest, stg_fd, label="--dest")
         qmt_fsroot.assert_lock_still_held(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, lock_fd)
-        if include_source:
-            assert src_fd is not None
-            _call_assert_source_fd_still_at(
-                cfg.norm_src,
-                src_fd,
-                expected_mount_id=src_mnt_id,
-                probes=probes,
-            )
+        _call_assert_source_fd_still_at(
+            cfg.norm_src,
+            src_fd,
+            expected_mount_id=src_mnt_id,
+            probes=probes,
+        )
     except MountProbeUnavailableError as exc:
         _emit_admitted_or_plain_err(
             stderr,
@@ -1037,12 +1034,11 @@ def _run_reuse(
             cfg,
             stg_fd,
             lock_fd,
+            src_fd,
+            src_mnt_id,
             stderr,
             escape=admitted_escape,
-            src_fd=src_fd,
-            src_mnt_id=src_mnt_id,
             probes=probes,
-            include_source=True,
         )
         if step4_rc is not None:
             return step4_rc
@@ -1059,14 +1055,16 @@ def _run_reuse(
         if reverify_rc is not None:
             return reverify_rc
 
-        # Step 6: Final local staging & lock identity fence immediately before .holder
+        # Step 6: Final staging, lock, and source identity fence immediately before .holder
         step6_rc = _verify_reuse_boundary_fence(
             cfg,
             stg_fd,
             lock_fd,
+            src_fd,
+            src_mnt_id,
             stderr,
             escape=admitted_escape,
-            include_source=False,
+            probes=probes,
         )
         if step6_rc is not None:
             return step6_rc
