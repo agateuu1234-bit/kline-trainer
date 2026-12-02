@@ -82,5 +82,7 @@ def parse_qmt_csv(path: Path, src_period: str) -> "QmtSource":
             df[col] = pd.to_numeric(df[col])
         except (ValueError, TypeError) as e:
             raise QmtSchemaError(f"QMT CSV {col} 列含非数值: {e}") from e
-    code, _name, period = parse_qmt_filename(Path(path).name)
+    raw_name = getattr(path, "name", None)
+    fname = Path(raw_name).name if isinstance(raw_name, str) else Path(path).name
+    code, _name, period = parse_qmt_filename(fname)
     return QmtSource(code=code, period=period, df=df)
