@@ -186,13 +186,13 @@
 **Files:**
 - Record in: `docs/superpowers/plans/2026-12-02-trainingset-p4-3-execute-rebuild.md`
 
-- [ ] **Step 1: 目录身份门、容器/进程与常规定时只读盘点**
+- [x] **Step 1: 目录身份门、容器/进程与常规定时只读盘点**
   - 仅执行只读 `ssh` 查询（`NAS=agate1234@192.168.5.229`，`DIR=/vol1/1000/agate1234/kline-trainer`）：
     - `grep -qx kline-trainer-deploy $DIR/.kline-trainer-deploy` → 必须 `DIR_OK`；
     - 确认 `docker ps -a --format '{{.Names}} {{.Image}} {{.State}} {{.Status}}'`、`ps -ef`、`ss -lntp`（`8010`）、`docker exec tailscale tailscale serve status`；
     - 常规调度核查：`crontab -l`、`/etc/cron.d/*`（`agate1234` 可读项）与 `systemctl list-timers --all --no-pager` 无 `api`/`scheduler`/`generate_training_sets`/`compose up` 自动拉起项（单用户个人 NAS 边界，见 Global Constraints #4）。
 
-- [ ] **Step 2: 生产库只读检查与 `0005` 三文件/单缺陷准入核查**
+- [x] **Step 2: 生产库只读检查与 `0005` 三文件/单缺陷准入核查**
   - 查询 `training_sets` 现有 3 行（`id, stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status, lease_id`）。
   - 查询 `information_schema.columns` 确认 `training_sets.schema_version` 默认值（`NO_DEFAULT` 还是 `1`）。
   - 查询 `pg_locks WHERE locktype='advisory'`。
@@ -205,7 +205,7 @@
     - 出现任何其它 P6b 不合格项（`FAIL-missing`/`FAIL-type-mismatch`/`FAIL-nullability-drift`/`FAIL-definition-drift`/`FAIL-unexpected`）**立即中止并上报**。
   - 只读计算 NAS `$DIR/training-sets/*.zip` 与 `handoff` 目录 zip 的 CRC32。
 
-- [ ] **Step 3: 汇报 CP-1 + CP-2 结果并等待用户确认**
+- [x] **Step 3: 汇报 CP-1 + CP-2 结果并等待用户确认**
   - 明确列出（CP-2 仅作只读观测；冻结与加锁在 CP-3 实施）：① Shape ④ macOS/Docker 等价演练边界提请用户显式确认；② NAS 容器/进程/端口/常规定时只读核查结果、`pg_locks WHERE locktype='advisory'` 观测结果，以及进入 CP-3 实施操作者启动冻结与加锁的交接说明；③ 上述 3 份 `0005` 部署文件同步需求（任一缺失或失配均于 CP-3 独立补齐）与是否需执行 `0005` DDL（**排在 CP-3 停写入方与持锁之后**以 `lock_timeout='5s'` 执行）的判定。在用户授权前绝不执行任何写命令。
 
 ---
@@ -216,15 +216,15 @@
 - Reference: `backend/sql/migrations/0005_schema_version_fail_closed/README.md`
 - Record in: `docs/superpowers/plans/2026-12-02-trainingset-p4-3-execute-rebuild.md`
 
-- [ ] **Step 1: 停止 `api`、固化启动抑制并核查全部写入方与自动调度停机**
+- [x] **Step 1: 停止 `api`、固化启动抑制并核查全部写入方与自动调度停机**
   - `ssh $NAS "cd $DIR && docker compose stop api"`
   - 验证：① `docker ps -a` 无 `api` 或其它写后端运行；② `8010` 无监听；③ NAS 本机 `curl http://127.0.0.1:8010/health` 连接拒绝；④ `ps -ef` 无 `scheduler_main`、`generate_training_sets`、`uvicorn` 或运行仓内脚本的 `python` 进程；⑤ `tailscale serve status` 为 `No serve config`；⑥ `crontab -l`、`/etc/cron.d/*`（可见项）与 `systemctl list-timers --all --no-pager` 无拉起路径且操作者启动冻结生效。
 
-- [ ] **Step 2: 启动 NAS `kline_trainer` 唯一持久双向管道 `psql` 会话并持 `B2_GENERATION_LOCK_KEY`**
+- [x] **Step 2: 启动 NAS `kline_trainer` 唯一持久双向管道 `psql` 会话并持 `B2_GENERATION_LOCK_KEY`**
   - 启动单个持久化双向管道会话（`ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer"`），经 stdin 发送**一次** `SELECT pg_backend_pid(), (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()), pg_advisory_lock(1110727918);` + `\echo LOCK_ACQUIRED_OK`，记录 `(database_oid, pid, backend_start)` 并保持会话存活直到 R7。
   - 旁路只读查询 `pg_locks`（精确匹配 `database=<oid> AND classid=0 AND objid=1110727918 AND objsubid=1 AND granted=t AND pid=<pid>`）与 `pg_stat_activity` 确认匹配。
 
-- [ ] **Step 3: （条件执行）CP-3 停机持锁后三文件即时复核、按需同步与无条件 `os.fsync`、`0005` DDL 双流带内应用及全分支 P6b 必绿门**
+- [x] **Step 3: （条件执行）CP-3 停机持锁后三文件即时复核、按需同步与无条件 `os.fsync`、`0005` DDL 双流带内应用及全分支 P6b 必绿门**
   - **仅 `rsync` 按需，其余全部无条件执行**：在 CP-3 停 `api` 并持有持久锁之后（不信任较早的 CP-2 历史结果），① **重新对全部 3 份 `0005` 文件执行 `cat | diff -q`**：`$DIR/sql/0005_schema_version_fail_closed_forward.sql` vs 仓内 `backend/sql/migrations/0005_schema_version_fail_closed/forward.sql`、`$DIR/sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` vs 仓内 `p6b`、`$DIR/sql/schema.sql` vs 仓内 `backend/sql/schema.sql`；② **仅当**任一份缺失或不一致时（即使 DB 已过 P6b），用 `rsync` 将缺失/失配文件同步到 `$DIR/sql/`；③ **无条件**（无论本轮是否触发 `rsync`，防止上次 `rsync` 后、`fsync` 前中断造成伪字节一致）对全部 3 份部署 SQL 文件与 `$DIR/sql` 目录（及其父目录 `$DIR`）执行 `os.fsync`；④ **无条件**执行最终三文件 `cat | diff -q` 逐字节校验，断言三项全过（`FORWARD_SYNCED`、`P6B_SNAPSHOT_SYNCED`、`SCHEMA_SYNCED`）后方可进入下一步。
   - 若 CP-2 判定 `training_sets.schema_version` 仍带 `DEFAULT 1`（且无其它 P6b 漂移）：**先**确保 `forward.sql`、`p6b`、`schema.sql` 已同步并过 `diff -q`；随后在 Step 2 **同一个已持锁持久 `psql` 会话内**经双流带内协议投递 `SET lock_timeout = '5s';` + `$DIR/sql/0005_schema_version_fail_closed_forward.sql` 逐字节内容 + `RESET lock_timeout;` + `\echo SCRIPT_DONE_0005` + `SELECT pg_backend_pid();`，要求 stdout 含 `COMMIT`、`SCRIPT_DONE_0005` 与同一 `pid`、stderr 无 `ERROR:`/`FATAL:` 且进程存活；随后旁路查询确认 `NO_DEFAULT` 与锁仍在。
   - **全分支必须**：无论 `0005` DDL 是否刚刚运行，在进入 CP-4 之前，均须在 NAS 执行经同步 `diff -q` 校验的 `$DIR/sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 并验证打印 `P6b GATE PASS`（62/62）。
@@ -412,12 +412,25 @@ Unresolved blockers: none
     - `$DIR/sql/schema.sql`（Oct 15 23:48）→ `SCHEMA_DIFF_OK`；
   - **双根 v1 zip 实算 CRC32**：
     - `$DIR/training-sets/` 与 `/vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/` 均完整存放第 1 代 3 包：`000001.SZ_1756656000.zip` (`851f9444`)、`000001.SZ_1762099200.zip` (`150d8d6c`)、`600519.SH_1762099200.zip` (`32892a5f`)；
-  - **待确认阻塞项**：`kline-trainer-db-1` 当前为 `Exited (255)` 停止态，按禁止私自改动生产环境原则未擅自 `docker start`；需用户确认授权仅启动数据库容器 `kline-trainer-db-1`（保持 `api` 停止），再完成 CP-2 库侧只读核查（`training_sets` 3 行、`schema_version` 默认值、`pg_locks`、stdin 仓库版 `p6b` 62 项）及后续 CP-3（停写入冻结 + 持久锁 + 条件 `0005` DDL）。
+  - **CP-2 库侧只读核查（已授权仅启 `kline-trainer-db-1`，`api` 保持 `exited`）**：
+    - `training_sets` 恰好 3 行（均 `schema_version=1`, `status='unsent'`, lease 三列全 NULL）：
+      - `id=3`: `000001.SZ`, `start=1756656000`, `end=1777996799`, `file_path=/data/training-sets/000001.SZ_1756656000.zip`, `content_hash=851f9444`；
+      - `id=4`: `600519.SH`, `start=1762099200`, `end=1782835199`, `file_path=/data/training-sets/600519.SH_1762099200.zip`, `content_hash=32892a5f`；
+      - `id=5`: `000001.SZ`, `start=1762099200`, `end=1782835199`, `file_path=/data/training-sets/000001.SZ_1762099200.zip`, `content_hash=150d8d6c`；
+    - `information_schema.columns`: `training_sets.schema_version` → `is_nullable=NO`, `col_default=NO_DEFAULT`（`0005` DDL 已于先前应用，无需重跑 DDL）；
+    - `pg_locks WHERE locktype='advisory'`（加锁前）：`0 rows`；
+    - 仓库版 `p6b` stdin 执行输出：`NOTICE: P6b GATE PASS: 38 列 + 15 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项`（62/62 PASS）。
+  - **CP-3 三文件无条件落盘复核与 P6b 终门**：
+    - 在停 `api`（`docker compose stop api`、`8010` 拒绝连接、`curl http://127.0.0.1:8010/health` fail）且持有持久 `B2_GENERATION_LOCK_KEY` 后，对 `$DIR/sql/{0005_schema_version_fail_closed_forward.sql, 2026-08-24-qmt-nas-p6b-schema-shape-check.sql, schema.sql}`、`$DIR/sql` 与 `$DIR` 全部执行无条件 `os.fsync`（全部 `FSYNC_OK`），最终三文件 `cat | diff -q` 全过（`FORWARD_SYNCED` / `P6B_SNAPSHOT_SYNCED` / `SCHEMA_SYNCED`），随后执行 NAS 副本 `$DIR/sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 验证 `P6b GATE PASS`（62/62）。
 
 ---
 
 ## R0–R7 真实执行与新旧对照记录（§7 判据 5/7/8/9/12）
-（待 Task 3–5 完成后记录）
+- **R0 静默期与唯一持久排他锁（2026-12-02）**：
+  - 本地守护控制器 `~/.local/state/kline-trainer-p4-3/lock_controller.py`（`lock_ctl.sock`）持 NAS `kline_trainer` 唯一持久双向管道 `psql` 会话，获取 `pg_advisory_lock(1110727918)` 成功并持续保持存活：
+    - `database_oid=16384`, `pid=620`, `backend_start='2026-12-02 03:13:09.571836 UTC'`, `lock_key=1110727918`；
+    - 旁路查 `pg_locks` + `pg_stat_activity` 精确匹配 1 行（`ExclusiveLock`, `granted=t`, `state=idle`）；控制器 `heartbeat`（`0005` `fsync`/`P6b` 前后两次）均返回 `ok=True, pid=620`。
+- （R1–R7 后续阶段待 CP-4 / CP-5 用户授权后继续执行与补充）
 
 ---
 
