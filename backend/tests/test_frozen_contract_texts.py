@@ -61,9 +61,11 @@ _ALL_PERIOD_RE = re.compile(
     re.IGNORECASE,
 )
 _INCLUSIVE_M3_RE = re.compile(r"including\s+\.?(?:3m|m3)|含\s*\.?(?:3m|m3)", re.IGNORECASE)
-_COMMENT_OR_DOC_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\||\*|/\*)")
+_COMMENT_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\*|/\*)")
+_COMMENT_STRIP_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s?")
 _BULLET_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*)\s*[-*]\s")
 _EMPTY_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s*$")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？])|(?<=\.)(?=\s+[A-Z0-9`\u4e00-\u9fff]|\s*$)")
 
 _SELF = Path(__file__).resolve()
 
@@ -81,50 +83,55 @@ def _iter_scope_files() -> list[Path]:
     return sorted(set(files))
 
 
+def _is_offending_statement(stmt: str) -> bool:
+    """按单条语句判定是否违背分流约束（禁止同一注释块尾部合法语句掩盖前句）。"""
+    if not _STRICT_RE.search(stmt) or not _GLOBAL_TOKEN_RE.search(stmt):
+        return False
+    # 合法新表述：明确点名「其它周期 + 允许重复/并列」
+    if "其它周期" in stmt and ("允许重复" in stmt or "允许并列" in stmt):
+        return False
+    # 合法 .m3 / 3m 专属约束（前提是不含非 .m3 周期名、全周期量词或“含 .m3”并列表述）
+    if (
+        _M3_SCOPE_RE.search(stmt)
+        and not _NON_M3_PERIOD_RE.search(stmt)
+        and not _ALL_PERIOD_RE.search(stmt)
+        and not _INCLUSIVE_M3_RE.search(stmt)
+    ):
+        return False
+    return True
+
+
 def _find_old_wording_offenders_in_lines(rel: str, lines: list[str]) -> list[str]:
-    """检测中英双语「全周期严格递增」旧表述（单行或相邻注释行配对）。"""
-    offenders: list[str] = []
-    for idx, line in enumerate(lines):
-        if not _STRICT_RE.search(line):
-            continue
-        # 若整条声明在单行出现、或位于连续非空注释块/同一列表项延续段内，合并完整条目的上下文窗口检查
-        win_indices = [idx]
-        if _COMMENT_OR_DOC_PREFIX_RE.match(line):
-            if not _BULLET_COMMENT_RE.match(line):
-                i = idx - 1
-                while (
-                    i >= 0
-                    and _COMMENT_OR_DOC_PREFIX_RE.match(lines[i])
-                    and not _EMPTY_COMMENT_RE.match(lines[i])
-                ):
-                    win_indices.insert(0, i)
-                    if _BULLET_COMMENT_RE.match(lines[i]):
-                        break
-                    i -= 1
-            j = idx + 1
+    """检测中英双语「全周期严格递增」旧表述（合并连续注释块后再按句判定）。"""
+    items: list[tuple[int, str]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if _COMMENT_PREFIX_RE.match(line) and not _EMPTY_COMMENT_RE.match(line):
+            start = i
+            parts = [_COMMENT_STRIP_RE.sub("", line).strip()]
+            i += 1
             while (
-                j < len(lines)
-                and _COMMENT_OR_DOC_PREFIX_RE.match(lines[j])
-                and not _EMPTY_COMMENT_RE.match(lines[j])
-                and not _BULLET_COMMENT_RE.match(lines[j])
+                i < n
+                and _COMMENT_PREFIX_RE.match(lines[i])
+                and not _EMPTY_COMMENT_RE.match(lines[i])
+                and not _BULLET_COMMENT_RE.match(lines[i])
             ):
-                win_indices.append(j)
-                j += 1
-        window = "\n".join(lines[i] for i in win_indices)
-        if not _GLOBAL_TOKEN_RE.search(window):
-            continue
-        # 合法新表述：明确点名「其它周期 + 允许重复/并列」
-        if "其它周期" in window and ("允许重复" in window or "允许并列" in window):
-            continue
-        # 合法 .m3 / 3m 专属约束（前提是不含非 .m3 周期名、全周期量词或“含 .m3”并列表述）
-        if (
-            _M3_SCOPE_RE.search(window)
-            and not _NON_M3_PERIOD_RE.search(window)
-            and not _ALL_PERIOD_RE.search(window)
-            and not _INCLUSIVE_M3_RE.search(window)
-        ):
-            continue
-        offenders.append(f"{rel}:{idx + 1}: {line.strip()[:120]}")
+                parts.append(_COMMENT_STRIP_RE.sub("", lines[i]).strip())
+                i += 1
+            items.append((start, re.sub(r"\s+", " ", " ".join(parts)).strip()))
+        else:
+            items.append((i, line))
+            i += 1
+
+    offenders: list[str] = []
+    for line_idx, text in items:
+        for stmt in _SENTENCE_SPLIT_RE.split(text):
+            stmt = stmt.strip()
+            if stmt and _is_offending_statement(stmt):
+                offenders.append(f"{rel}:{line_idx + 1}: {stmt[:120]}")
+                break
     return offenders
 
 
@@ -164,6 +171,15 @@ def test_old_wording_guard_self_test():
         ("wrapped_bullet_tail.swift", ["/// - All periods (e.g. .m3) require", "///   endGlobalIndex to be strictly increasing."]),
         ("wrapped3_bullet_head.swift", ["/// - All periods require strictly increasing", "///   values for the coverage index", "///   (`endGlobalIndex`)."]),
         ("wrapped3_bullet_tail.swift", ["/// - All periods require (`endGlobalIndex`)", "///   values for the coverage index", "///   to be strictly increasing."]),
+        ("masking_block.swift", [
+            "/// All periods require strictly increasing endGlobalIndex.",
+            "/// The reader checks this on load.",
+            "/// 3m end_global_index 严格递增；其它周期允许重复。",
+        ]),
+        ("split_strictly_increasing.swift", [
+            "/// - All periods require strictly",
+            "///   increasing endGlobalIndex values.",
+        ]),
         ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
     ]
     for rel, lines in bad_samples:
