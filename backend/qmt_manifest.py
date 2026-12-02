@@ -2115,6 +2115,8 @@ def commit_stock(stg_fd: int, manifest: dict, *, ledger: RunLedger,
     payload["source_verification"] = "partial"
     payload["source_verification_evidence"] = {"level": "partial", "passes": []}
     _carry_forward_persisted_keys(previous, payload)
+    if payload.get("source_verification") != "full":
+        payload.pop("operator_attestation", None)
     # 唯一正当的回退理由是崩溃恢复（spec §4.4 恢复第③档），且必须**声明范围**；
     # 范围之外的一切不变量照旧强制。
     _require_no_progress_rollback(previous, payload, "per-stock 提交", recovery)
@@ -2535,6 +2537,8 @@ def commit_final(stg_fd: int, manifest: dict, *, outcome: FinalOutcome,
     if ledger.skip_existing_verify:
         payload["source_verification"] = "partial"
         payload["source_verification_evidence"] = {"level": "partial", "passes": []}
+    if payload.get("source_verification") != "full":
+        payload.pop("operator_attestation", None)
     # 收尾提交**永远**没有正当理由回滚进度（崩溃恢复不走这个入口），故无声明可传。
     _require_no_progress_rollback(previous, payload, "收尾提交")
     ledger._advance(_write_manifest(stg_fd, payload), new_lifecycle, payload,

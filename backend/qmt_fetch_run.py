@@ -1130,7 +1130,9 @@ def _finalize_run(
         if source_verification_evidence is not None
         else {"level": "partial", "passes": []}
     )
-    if operator_attestation is not None:
+    if source_verification != "full":
+        payload.pop("operator_attestation", None)
+    elif operator_attestation is not None:
         payload["operator_attestation"] = copy.deepcopy(dict(operator_attestation))
 
     pre_final_digest = ledger.digest
@@ -1898,9 +1900,14 @@ def _bootstrap_staging(
                 diagnostics=diag,
             )
         if isinstance(exc, qmt_fetch.StockCopyFailed):
+            fc = (
+                "source_export_log_invalid"
+                if exc.reason == "fetch_missing_file"
+                else "staged_export_log_invalid"
+            )
             return _build_run_report(
                 status="startup_rejected",
-                failure_code="source_export_log_invalid",
+                failure_code=fc,
                 manifest=None,
                 diagnostics=diag,
             )
@@ -2000,7 +2007,7 @@ def _bootstrap_staging(
     try:
         entries = qmt_ingest.parse_export_log(io.BytesIO(raw))
         codes, prefilter_stats = qmt_pool.prefilter(entries)
-    except (qmt_normalize.QmtSchemaError, UnicodeDecodeError, ValueError) as exc:
+    except (qmt_normalize.QmtSchemaError, UnicodeDecodeError) as exc:
         return _build_run_report(
             status="startup_rejected",
             failure_code="export_log_schema_error",
@@ -2610,16 +2617,17 @@ def _bind_resume_mount_and_proof(
                 manifest=last_committed_manifest,
                 diagnostics=_collect_exception_diagnostics(exc),
             )
-        except ValueError as exc:
-            msg = str(exc)
-            fc = (
-                "snapshot_token_mismatch"
-                if ("gmt_token" in msg or "snapshot" in msg)
-                else "mount_identity_mismatch"
-            )
+        except qmt_source_boundary.SnapshotTokenMismatchError as exc:
             return None, _build_run_report(
                 status="startup_rejected",
-                failure_code=fc,
+                failure_code="snapshot_token_mismatch",
+                manifest=last_committed_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except (qmt_source_boundary.MountIdentityMismatchError, ValueError) as exc:
+            return None, _build_run_report(
+                status="startup_rejected",
+                failure_code="mount_identity_mismatch",
                 manifest=last_committed_manifest,
                 diagnostics=_collect_exception_diagnostics(exc),
             )
@@ -3363,6 +3371,7 @@ def _read_and_validate_inflight_marker(
             None,
             _build_run_report(
                 status="startup_rejected",
+                failure_code="inflight_invalid",
                 manifest=report_manifest,
                 diagnostics=_collect_exception_diagnostics(exc),
             ),
@@ -3387,6 +3396,7 @@ def _read_and_validate_inflight_marker(
             None,
             _build_run_report(
                 status="startup_rejected",
+                failure_code="inflight_invalid",
                 manifest=report_manifest,
                 diagnostics=_collect_exception_diagnostics(exc),
             ),
@@ -3475,8 +3485,14 @@ def _assert_recovery_boundary(
             extra_notes=extra_notes,
         )
     except (ManifestInvalidError, ManifestVersionError) as exc:
+        fc = (
+            "manifest_version_mismatch"
+            if isinstance(exc, ManifestVersionError)
+            else "manifest_invalid"
+        )
         return _build_run_report(
             status="startup_rejected",
+            failure_code=fc,
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -3504,6 +3520,7 @@ def _assert_recovery_boundary(
         )
         return _build_run_report(
             status="startup_rejected",
+            failure_code="manifest_state_changed",
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -3539,6 +3556,7 @@ def _assert_recovery_boundary(
         except (FileNotFoundError, MarkerInvalidError, NotARegularFileError) as exc:
             return _build_run_report(
                 status="startup_rejected",
+                failure_code="inflight_invalid",
                 manifest=manifest,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -3574,6 +3592,7 @@ def _assert_recovery_boundary(
             notes_list.append(f"inflight_probe_error={type(probe_exc).__name__}: {probe_exc}")
         return _build_run_report(
             status="startup_rejected",
+            failure_code="inflight_invalid",
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,

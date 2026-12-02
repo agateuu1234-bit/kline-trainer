@@ -7,7 +7,9 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import posixpath
 import re
+import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -357,6 +359,7 @@ def _handle_unclaimed_dir(stg_fd: int, norm_dest: str, stderr: TextIO) -> int:
         return 1
 
     if kind == "vacuum":
+        quoted_dest = shlex.quote(norm_dest)
         try:
             entries = sorted(os.listdir(stg_fd))
         except OSError as exc:
@@ -366,13 +369,13 @@ def _handle_unclaimed_dir(stg_fd: int, norm_dest: str, stderr: TextIO) -> int:
             _emit_err(
                 stderr,
                 f"unclaimed_dir=vacuum: 目录 {norm_dest} 为空且缺少合法归属标记（可能是上次建目录后尚未建锁即中断）。",
-                f"建议操作：确认目录确实无用后可执行 `rmdir {norm_dest}` 后重试。",
+                f"建议操作：确认无活跃写者运行且目录确实无用后可执行 `rmdir {quoted_dest}` 后重试。",
             )
         else:
             _emit_err(
                 stderr,
                 f"unclaimed_dir=vacuum: 目录 {norm_dest} 缺少合法归属标记且无锁文件，但目录非空（内容: {entries[:10]!r}）。",
-                "请先人工核对目录内容，切勿盲目删除。",
+                "请先确认无活跃写者运行并人工核对目录内容，切勿盲目删除。",
             )
     elif kind == "busy":
         _emit_err(
@@ -380,15 +383,22 @@ def _handle_unclaimed_dir(stg_fd: int, norm_dest: str, stderr: TextIO) -> int:
             f"unclaimed_dir=busy: 另一次运行正在认领目录 {norm_dest}，请等待或确认。",
         )
     else:
+        quoted_dest = shlex.quote(norm_dest)
         try:
             entries = sorted(os.listdir(stg_fd))
-        except OSError:
-            entries = [qmt_fetch_run.STAGING_LOCK_NAME]
+        except OSError as exc:
+            _emit_err(
+                stderr,
+                f"unclaimed_dir=stale: 目录 {norm_dest} 存在残留锁文件但缺少合法归属标记，且读取目录内容失败（内容未知: {exc}）。",
+                f"建议操作：请先确认无活跃写者运行，并人工核对目录内容（例如 `ls -la {quoted_dest}`）后再决定处置，切勿直接删除。",
+            )
+            return 1
+        quoted_lock = shlex.quote(posixpath.join(norm_dest, qmt_fetch_run.STAGING_LOCK_NAME))
         _emit_err(
             stderr,
             f"unclaimed_dir=stale: 目录 {norm_dest} 存在残留锁文件但缺少合法归属标记（内容: {entries!r}）。",
-            f"建议操作：请先列出目录内容核对（`ls -la {norm_dest}`），若确认除锁文件外为空："
-            f"`rm -f {norm_dest}/{qmt_fetch_run.STAGING_LOCK_NAME} && rmdir {norm_dest}`。",
+            f"建议操作：请先确认无活跃写者运行并列出目录内容核对（`ls -la {quoted_dest}`），若确认无活跃写者且除锁文件外为空："
+            f"`rm -f {quoted_lock} && rmdir {quoted_dest}`。",
         )
     return 1
 
@@ -832,19 +842,23 @@ def _recreate_missing_lock_post_admission(
         _emit_admitted_or_plain_err(stderr, "os_error", f"重建锁失败: {exc}", escape=escape)
         return None, 1
 
-    err_rc = _verify_owner_post_lock(stg_fd, cfg, stderr, escape=escape)
-    if err_rc is not None:
-        return lock_fd, err_rc
-
     try:
-        qmt_fsroot.assert_lock_still_held(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, lock_fd)
-    except (BoundaryError, LockDisciplineError, OSError) as exc:
-        _emit_admitted_or_plain_err(
-            stderr, "boundary_lost", f"{type(exc).__name__}: {exc}", escape=escape
-        )
-        return lock_fd, 1
+        err_rc = _verify_owner_post_lock(stg_fd, cfg, stderr, escape=escape)
+        if err_rc is not None:
+            return lock_fd, err_rc
 
-    return lock_fd, None
+        try:
+            qmt_fsroot.assert_lock_still_held(stg_fd, qmt_fetch_run.STAGING_LOCK_NAME, lock_fd)
+        except (BoundaryError, LockDisciplineError, OSError) as exc:
+            _emit_admitted_or_plain_err(
+                stderr, "boundary_lost", f"{type(exc).__name__}: {exc}", escape=escape
+            )
+            return lock_fd, 1
+
+        return lock_fd, None
+    except BaseException as exc:
+        _close_fds((lock_fd,), exc)
+        raise
 
 
 def _run_reuse(
@@ -960,7 +974,10 @@ def _run_reuse(
             except MountProbeUnavailableError as exc:
                 _emit_err(stderr, f"FAIL_SOURCE_BOUNDARY: mount_table_unavailable: {exc}")
                 return 1
-            except ValueError as exc:
+            except qmt_source_boundary.SnapshotTokenMismatchError as exc:
+                _emit_err(stderr, f"FAIL_SOURCE_BOUNDARY: snapshot_token_mismatch: {exc}")
+                return 1
+            except (qmt_source_boundary.MountIdentityMismatchError, ValueError) as exc:
                 _emit_err(stderr, f"FAIL_SOURCE_BOUNDARY: mount_identity_mismatch: {exc}")
                 return 1
 
@@ -971,7 +988,19 @@ def _run_reuse(
             if rec_rc is not None:
                 return rec_rc
 
-        # Step 4: Pre-.holder boundary, lock, and source re-verification using pinned src_mnt_id
+        # Step 4: Unconditional post-admission manifest re-verification under lock
+        reverify_rc = _reverify_manifest_unchanged(
+            stg_fd,
+            cfg,
+            stderr,
+            expected_mode=mode,
+            expected_digest=existing_digest,
+            escape=admitted_escape,
+        )
+        if reverify_rc is not None:
+            return reverify_rc
+
+        # Step 5: Final pre-.holder boundary, lock, and source re-verification using pinned src_mnt_id
         assert lock_fd is not None and src_fd is not None
         try:
             qmt_fsroot.assert_fd_still_at(cfg.norm_dest, stg_fd, label="--dest")
@@ -998,19 +1027,6 @@ def _run_reuse(
                 escape=admitted_escape,
             )
             return 1
-
-        # Step 5 (admitted escape) & missing-lock post-lock manifest consistency recheck
-        if missing_lock or admitted_escape is not None:
-            reverify_rc = _reverify_manifest_unchanged(
-                stg_fd,
-                cfg,
-                stderr,
-                expected_mode=mode,
-                expected_digest=existing_digest,
-                escape=admitted_escape,
-            )
-            if reverify_rc is not None:
-                return reverify_rc
 
         # All admission gates, manifest validations, and boundary checks passed -> publish .holder
         try:

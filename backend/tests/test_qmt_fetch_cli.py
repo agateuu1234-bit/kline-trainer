@@ -563,7 +563,6 @@ def test_cli_post_admission_verify_mount_proof_probe_unavailable_closes_fd_with_
     # 4a. Existing-lock reuse: MountProbeUnavailableError during immediate verify_mount_proof
     captured_fds: list[int] = []
     real_verify = qmt_source_boundary._verify_source_boundary_with_probes
-    real_vmp = qmt_source_boundary.verify_mount_proof
 
     def capture_src_fd(*a, **kw):
         src_fd, ident, proof = real_verify(*a, **kw)
@@ -663,7 +662,6 @@ def test_cli_post_admission_verify_mount_proof_probe_unavailable_closes_fd_with_
     assert "FAIL_SOURCE_BOUNDARY" in err4 and "mount_table_unavailable" in err4
     assert _snapshot_dir(dest) == before_preholder
     assert run_fetch_calls[0] == 0
-    _ = real_vmp  # keep flake clean
 
 
 # ── 5. Admitted Escape Priorities & Pre-.holder Manifest Swap ────────────────
@@ -703,18 +701,20 @@ def test_cli_admitted_escape_priorities_and_pre_holder_manifest_swap(
         record_calls[0] += 1
         return real_rec(*a, **kw)
 
-    def swap_manifest_in_recheck(*a, **kw):
-        real_asfa(*a, **kw)
-        if admitted_raised[0]:
-            swapped = json.loads(orig_manifest_text)
-            swapped["cursor"]["SH"] = 1
-            mf_path.write_text(json.dumps(swapped), encoding="utf-8")
+    def swap_manifest_on_admitted_escape(*a, **kw):
+        try:
+            return real_vsb(*a, **kw)
+        except SourceBoundaryError as exc:
+            if exc.admitted_source_root:
+                swapped = json.loads(orig_manifest_text)
+                swapped["cursor"]["SH"] = 1
+                mf_path.write_text(json.dumps(swapped), encoding="utf-8")
+            raise
 
     holder_mtime_before = (dest / ".staging.lock.holder").stat().st_mtime_ns
     holder_bytes_before = (dest / ".staging.lock.holder").read_bytes()
     with monkeypatch.context() as mc:
-        mc.setattr(qmt_source_boundary, "_verify_source_boundary_with_probes", mark_admitted_escape)
-        mc.setattr(qmt_source_boundary, "assert_source_fd_still_at", swap_manifest_in_recheck)
+        mc.setattr(qmt_source_boundary, "_verify_source_boundary_with_probes", swap_manifest_on_admitted_escape)
         mc.setattr(qmt_fetch_run, "_record_admitted_source_escape", spy_record)
         rc4, _o, err4 = qmt_fetch_cli._run_cli_for_test(
             ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
@@ -1255,3 +1255,240 @@ sys.exit(rc)
     assert manifest_disk["cursor"] == {"SH": 1, "SZ": 0, "BJ": 0}
     assert len(manifest_disk["pool_order"]["SH"]) == 1
     assert len(manifest_disk["files"]) == 2
+
+
+# ── 8. L3 Pre-PR Review Fix-Wave Regression Tests ───────────────────────────
+
+
+def test_cli_reuse_manifest_swap_and_lock_swap_during_reverify_block_holder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Finding 1(a) & 1(b): unconditional _reverify_manifest_unchanged + final boundary fence before .holder."""
+    seed = "cli-l3-f1"
+    fx, dest = _bootstrap_valid_staging(tmp_path, seed=seed)
+    norm_dest = qmt_fsroot.normalize_abs_path(str(dest))
+    mf_path = dest / MANIFEST_NAME
+    holder_path = dest / ".staging.lock.holder"
+    orig_manifest = json.loads(mf_path.read_text(encoding="utf-8"))
+
+    run_fetch_calls = [0]
+
+    def forbid_run_fetch(*a, **kw):
+        run_fetch_calls[0] += 1
+        raise AssertionError("run_fetch must not be called when pre-.holder recheck fails")
+
+    # (a) Manifest swapped during ordinary existing-lock admission -> blocks .holder, FAIL_MANIFEST_INVALID
+    holder_path.write_text('{"sentinel":"f1a"}', encoding="utf-8")
+    holder_before_a = holder_path.read_bytes()
+    holder_mtime_a = holder_path.stat().st_mtime_ns
+    real_vsb = qmt_source_boundary._verify_source_boundary_with_probes
+
+    def swap_manifest_during_admission(*a, **kw):
+        res = real_vsb(*a, **kw)
+        swapped = copy.deepcopy(orig_manifest)
+        swapped["cursor"]["SH"] = 1
+        mf_path.write_text(json.dumps(swapped), encoding="utf-8")
+        return res
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_source_boundary, "_verify_source_boundary_with_probes", swap_manifest_during_admission)
+        mc.setattr(qmt_fetch_run, "_run_fetch_for_test", forbid_run_fetch)
+        rc_a, _o, err_a = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
+            **_probe_kwargs(fx),
+        )
+    assert rc_a == 1
+    assert "FAIL_MANIFEST_INVALID" in err_a and "manifest_state_changed" in err_a
+    assert holder_path.read_bytes() == holder_before_a
+    assert holder_path.stat().st_mtime_ns == holder_mtime_a
+    assert run_fetch_calls[0] == 0
+
+    # (b) Lock swapped during _reverify_manifest_unchanged -> blocks .holder, boundary_lost
+    mf_path.write_text(json.dumps(orig_manifest), encoding="utf-8")
+    holder_before_b = holder_path.read_bytes()
+    holder_mtime_b = holder_path.stat().st_mtime_ns
+    real_reverify = qmt_fetch_cli._reverify_manifest_unchanged
+
+    def swap_lock_during_reverify(*a, **kw):
+        res = real_reverify(*a, **kw)
+        (dest / ".staging.lock").unlink()
+        (dest / ".staging.lock").write_bytes(b"")
+        return res
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fetch_cli, "_reverify_manifest_unchanged", swap_lock_during_reverify)
+        mc.setattr(qmt_fetch_run, "_run_fetch_for_test", forbid_run_fetch)
+        rc_b, _o, err_b = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
+            **_probe_kwargs(fx),
+        )
+    assert rc_b == 1
+    assert "boundary_lost" in err_b
+    assert holder_path.read_bytes() == holder_before_b
+    assert holder_path.stat().st_mtime_ns == holder_mtime_b
+    assert run_fetch_calls[0] == 0
+
+
+def test_cli_missing_lock_recovery_exception_closes_and_releases_flock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Finding 2: unexpected exception after acquire_lock(create=True) must not leak lock_fd."""
+    seed = "cli-l3-f2"
+    fx, dest = _bootstrap_valid_staging(tmp_path, seed=seed)
+    norm_dest = qmt_fsroot.normalize_abs_path(str(dest))
+    (dest / ".staging.lock").unlink()
+    (dest / ".staging.lock.holder").unlink()
+
+    def boom_post_lock(*a, **kw):
+        raise RuntimeError("injected post-lock failure")
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fetch_cli, "_verify_owner_post_lock", boom_post_lock)
+        with pytest.raises(RuntimeError, match="injected post-lock failure"):
+            qmt_fetch_cli._run_cli_for_test(
+                ["--source", fx["norm_src"], "--dest", norm_dest, "--seed", seed],
+                **_probe_kwargs(fx),
+            )
+
+    # Lock file was created, AND its flock fd was closed & released so a new acquire_lock succeeds immediately.
+    stg_fd = qmt_fsroot.open_root(norm_dest, create_leaf=False)
+    try:
+        reacquired_fd = qmt_fsroot.acquire_lock(
+            stg_fd,
+            qmt_fetch_run.STAGING_LOCK_NAME,
+            tool="qmt_fetch",
+            write_holder=False,
+            create=False,
+        )
+        os.close(reacquired_fd)
+    finally:
+        os.close(stg_fd)
+
+
+def test_cli_unclaimed_dir_shell_quoting_active_writer_note_and_listdir_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Finding 3: shlex.quote on paths with spaces/$, active-writer note, and safe stale listdir error."""
+    import shlex
+
+    fx = _setup_source_tree(tmp_path)
+
+    # 1. vacuum with spaces and $ metacharacter
+    d_vac = tmp_path / "vac with $pecial"
+    d_vac.mkdir()
+    norm_vac = qmt_fsroot.normalize_abs_path(str(d_vac))
+    rc_v, _o, err_v = qmt_fetch_cli._run_cli_for_test(
+        ["--source", fx["norm_src"], "--dest", norm_vac, "--seed", "s1"],
+        **_probe_kwargs(fx),
+    )
+    assert rc_v == 1
+    assert f"rmdir {shlex.quote(norm_vac)}" in err_v
+    assert "活跃写者" in err_v
+
+    # 2. stale with spaces and $ metacharacter
+    d_stale = tmp_path / "stale with $pecial"
+    d_stale.mkdir()
+    (d_stale / ".staging.lock").write_bytes(b"")
+    norm_stale = qmt_fsroot.normalize_abs_path(str(d_stale))
+    lock_quoted = shlex.quote(f"{norm_stale}/.staging.lock")
+    dest_quoted = shlex.quote(norm_stale)
+    rc_s, _o, err_s = qmt_fetch_cli._run_cli_for_test(
+        ["--source", fx["norm_src"], "--dest", norm_stale, "--seed", "s1"],
+        **_probe_kwargs(fx),
+    )
+    assert rc_s == 1
+    assert f"ls -la {dest_quoted}" in err_s
+    assert f"rm -f {lock_quoted} && rmdir {dest_quoted}" in err_s
+    assert "活跃写者" in err_s
+
+    # 3. stale when os.listdir(stg_fd) fails -> no rm -f / rmdir advice, no fabricated [STAGING_LOCK_NAME]
+    real_listdir = os.listdir
+
+    def fail_listdir(arg):
+        if isinstance(arg, int):
+            raise OSError(errno.EACCES, "listdir denied")
+        return real_listdir(arg)
+
+    with monkeypatch.context() as mc:
+        mc.setattr(os, "listdir", fail_listdir)
+        rc_err, _o, err_ld = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx["norm_src"], "--dest", norm_stale, "--seed", "s1"],
+            **_probe_kwargs(fx),
+        )
+    assert rc_err == 1
+    assert "stale" in err_ld
+    assert "读取目录内容失败" in err_ld
+    assert "rm -f" not in err_ld
+    assert "rmdir" not in err_ld
+    assert "['.staging.lock']" not in err_ld
+
+
+def test_cli_end_to_end_declared_error_tags_bootstrap_inflight_and_recovery_fence(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Finding 4 (CLI end-to-end): staged_export_log_invalid, inflight_invalid, recovery manifest_state_changed."""
+    # 1. Non-regular export_log.csv.part created during bootstrap -> FAIL_STAGING_INTEGRITY
+    fx1 = _setup_source_tree(tmp_path / "boot_part_fifo")
+    dest1 = tmp_path / "boot_part_fifo" / "dest"
+    norm_dest1 = qmt_fsroot.normalize_abs_path(str(dest1))
+    # First claim directory (fails Gate 1 writable mount, leaving claimed dir without manifest)
+    rc_claim, _o, _e = qmt_fetch_cli._run_cli_for_test(
+        ["--source", fx1["norm_src"], "--dest", norm_dest1, "--seed", "s1"],
+        mount_table_reader=fx1["mount_table_reader"],
+        fd_mount_id_reader=fx1["fd_mount_id_reader"],
+        fstatvfs_fn=lambda _fd: SimpleNamespace(f_flag=0),
+    )
+    assert rc_claim == 1
+    real_copy_one = qmt_fetch.copy_one
+
+    def plant_fifo_part(sfd_, dfd_, rel_, budget_, **kw):
+        if rel_ == "export_log.csv":
+            os.mkfifo(dest1 / "export_log.csv.part")
+        return real_copy_one(sfd_, dfd_, rel_, budget_, **kw)
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fetch, "copy_one", plant_fifo_part)
+        rc1, _o, err1 = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx1["norm_src"], "--dest", norm_dest1, "--seed", "s1"],
+            **_probe_kwargs(fx1),
+        )
+    assert rc1 == 1
+    assert "FAIL_STAGING_INTEGRITY" in err1 and "staged_export_log_invalid" in err1
+
+    # 2. Invalid .inflight.json -> FAIL_MANIFEST_INVALID + inflight_invalid
+    fx2, dest2 = _bootstrap_valid_staging(tmp_path / "bad_inflight", seed="s2")
+    (dest2 / qmt_fetch.INFLIGHT).write_text("{not-valid-json", encoding="utf-8")
+    rc2, _o, err2 = qmt_fetch_cli._run_cli_for_test(
+        ["--source", fx2["norm_src"], "--dest", qmt_fsroot.normalize_abs_path(str(dest2)), "--seed", "s2"],
+        **_probe_kwargs(fx2),
+    )
+    assert rc2 == 1
+    assert "FAIL_MANIFEST_INVALID" in err2 and "inflight_invalid" in err2
+
+    # 3. Corrupted/swapped manifest at _assert_recovery_boundary -> FAIL_MANIFEST_INVALID + manifest_state_changed
+    fx3, dest3 = _bootstrap_valid_staging(tmp_path / "rec_fence", seed="s3", quota="SH=0,SZ=0,BJ=0")
+    rel_1m, _, rel_d, _ = fx3["payloads"]["600000.SH"]
+    marker_payload = {
+        "code": "600000.SH",
+        "universe_idx": 0,
+        "targets": [rel_1m, rel_d],
+        "parts": [f"{rel_1m}.part", f"{rel_d}.part"],
+        "started_at": "2026-12-01T00:00:00Z",
+    }
+    (dest3 / qmt_fetch.INFLIGHT).write_text(json.dumps(marker_payload), encoding="utf-8")
+    real_fence = qmt_fetch_run._fence_inflight_marker_durable
+
+    def swap_manifest_before_recovery_boundary(stg_fd_, marker_digest_):
+        real_fence(stg_fd_, marker_digest_)
+        m = json.loads((dest3 / MANIFEST_NAME).read_text(encoding="utf-8"))
+        m["cursor"]["SH"] = 1
+        (dest3 / MANIFEST_NAME).write_text(json.dumps(m), encoding="utf-8")
+
+    with monkeypatch.context() as mc:
+        mc.setattr(qmt_fetch_run, "_fence_inflight_marker_durable", swap_manifest_before_recovery_boundary)
+        rc3, _o, err3 = qmt_fetch_cli._run_cli_for_test(
+            ["--source", fx3["norm_src"], "--dest", qmt_fsroot.normalize_abs_path(str(dest3)), "--seed", "s3"],
+            **_probe_kwargs(fx3),
+        )
+    assert rc3 == 1
+    assert "FAIL_MANIFEST_INVALID" in err3 and "manifest_state_changed" in err3

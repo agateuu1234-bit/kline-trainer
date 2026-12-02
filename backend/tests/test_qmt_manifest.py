@@ -7372,3 +7372,86 @@ def test_check_smb_device_and_validators_never_echo_credentials(tmp_path):
             _assert_no_credential_leak(ei_write.value, forbidden)
         finally:
             os.close(fd)
+
+
+def test_downgrade_from_full_strips_stale_operator_attestation(tmp_path):
+    """Finding 6: commit_stock & non-full commit_final must strip stale operator_attestation."""
+    from qmt_manifest import commit_final, commit_stock
+
+    def _make_full_manifest():
+        return _valid_manifest()
+
+    # 1. commit_stock starting from a full manifest strips operator_attestation
+    sub_stock = tmp_path / "downgrade_stock"
+    sub_stock.mkdir()
+    _d1, fd1 = _staging(sub_stock, _make_full_manifest())
+    try:
+        led1 = begin_run(fd1)
+        next_m = copy.deepcopy(read_manifest(fd1))
+        next_m["cursor"]["SH"] = 2
+        next_m["pool_order"]["SH"].append({"code": "600004.SH", "universe_idx": 1})
+        rec1 = _file_rec("600004.SH", "白云机场", "1m")
+        rec2 = _file_rec("600004.SH", "白云机场", "daily")
+        next_m["files"].extend([rec1, rec2])
+        next_m["committed_bytes"] += rec1["bytes"] + rec2["bytes"]
+        # Remove from caller payload to also exercise _carry_forward_persisted_keys
+        next_m.pop("operator_attestation", None)
+        committed_stock = commit_stock(fd1, next_m, ledger=led1)
+        assert committed_stock["source_verification"] == "partial"
+        assert "operator_attestation" not in committed_stock
+        assert "operator_attestation" not in read_manifest(fd1)
+    finally:
+        os.close(fd1)
+
+    # 2. commit_final downgraded to partial (both explicit partial & skip_existing_verify=True)
+    for idx, (skip_flag, caller_keeps_att) in enumerate(((False, True), (False, False), (True, True))):
+        sub_part = tmp_path / f"downgrade_partial_{idx}"
+        sub_part.mkdir()
+        _d2, fd2 = _staging(sub_part, _make_full_manifest())
+        try:
+            led2 = begin_run(fd2, skip_existing_verify=skip_flag)
+            payload2 = copy.deepcopy(read_manifest(fd2))
+            if not caller_keeps_att:
+                payload2.pop("operator_attestation", None)
+            if not skip_flag:
+                payload2["source_verification"] = "partial"
+                payload2["source_verification_evidence"] = {"level": "partial", "passes": []}
+            committed_part = commit_final(fd2, payload2, ledger=led2, outcome=clean_finish())
+            assert committed_part["source_verification"] == "partial"
+            assert "operator_attestation" not in committed_part
+            assert "operator_attestation" not in read_manifest(fd2)
+        finally:
+            os.close(fd2)
+
+    # 3. commit_final downgraded from full to snapshot strips operator_attestation
+    sub_snap = tmp_path / "downgrade_snapshot"
+    sub_snap.mkdir()
+    tok = "@GMT-2026.12.01-12.00.00"
+    full_with_tok = _make_full_manifest()
+    full_with_tok["source_snapshot"]["gmt_token"] = tok
+    full_with_tok["source_mount"]["gmt_token"] = tok
+    _d3, fd3 = _staging(sub_snap, full_with_tok)
+    try:
+        led3 = begin_run(fd3)
+        payload3 = copy.deepcopy(read_manifest(fd3))
+        payload3["source_verification"] = "snapshot"
+        agg = aggregate_sha256(manifest_members(payload3))
+        payload3["source_verification_evidence"] = {
+            "level": "snapshot",
+            "mount_check": {"gmt_token": tok, "verified_against_mount": True},
+            "passes": [
+                {
+                    "pass": 1,
+                    "files_verified": len(payload3["files"]) + 1,
+                    "aggregate_sha256": agg,
+                    "completed_at": "2026-12-01T12:00:00+08:00",
+                }
+            ],
+        }
+        # Deliberately keep stale operator_attestation on caller payload too
+        committed_snap = commit_final(fd3, payload3, ledger=led3, outcome=clean_finish())
+        assert committed_snap["source_verification"] == "snapshot"
+        assert "operator_attestation" not in committed_snap
+        assert "operator_attestation" not in read_manifest(fd3)
+    finally:
+        os.close(fd3)

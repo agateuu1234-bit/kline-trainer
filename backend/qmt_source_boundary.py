@@ -43,6 +43,8 @@ __all__ = [
     "SourceMountForkedError",
     "MountProbeUnavailableError",
     "SourceMountCrossedError",
+    "MountIdentityMismatchError",
+    "SnapshotTokenMismatchError",
     "normalize_smb_device",
     "parse_mount_output",
     "default_fd_mount_id_reader",
@@ -74,6 +76,8 @@ SOURCE_BOUNDARY_ERROR_CODES = frozenset(
 
 _MOUNTINFO_OCTAL_RUN_RE = re.compile(r"(?:\\[0-7]{3})+")
 _READ_CHUNK_BYTES = 65536
+_LINUX_MOUNT_BIN = "/bin/mount"
+_LINUX_MOUNT_FALLBACK_BIN = "/usr/bin/mount"
 
 
 class SourceMountForkedError(BoundaryError):
@@ -86,6 +90,14 @@ class MountProbeUnavailableError(BoundaryError):
 
 class SourceMountCrossedError(BoundaryError):
     """Traversing under src_fd crossed a filesystem or mount-instance boundary."""
+
+
+class MountIdentityMismatchError(ValueError):
+    """Mount proof failed non-snapshot mount identity, fd, or registry checks."""
+
+
+class SnapshotTokenMismatchError(ValueError):
+    """Mount proof failed snapshot or gmt_token binding verification."""
 
 
 class SourceBoundaryError(Exception):
@@ -255,26 +267,28 @@ def verify_mount_proof(
 ) -> int | None:
     """Verify all 6 SourceMountProof invariants and return pinned ``src_mnt_id``."""
     if not isinstance(proof, SourceMountProof):
-        raise ValueError(f"mount_proof 必须是 SourceMountProof，收到 {type(proof).__name__}")
+        raise MountIdentityMismatchError(
+            f"mount_proof 必须是 SourceMountProof，收到 {type(proof).__name__}"
+        )
     rec = _PROOF_REGISTRY.get(proof)
     if rec is None:
-        raise ValueError("mount_proof 不在受信任的签发注册表中")
+        raise MountIdentityMismatchError("mount_proof 不在受信任的签发注册表中")
     if not (allow_test_proof or rec.system_verified):
-        raise ValueError("拒绝未通过真实系统探针签发的测试 SourceMountProof")
+        raise MountIdentityMismatchError("拒绝未通过真实系统探针签发的测试 SourceMountProof")
 
     try:
         st = os.fstat(src_fd)
     except OSError as exc:
-        raise ValueError(f"无法检查 src_fd 状态: {exc}") from exc
+        raise MountIdentityMismatchError(f"无法检查 src_fd 状态: {exc}") from exc
 
     if (st.st_dev, st.st_ino) != (rec.src_dev, rec.src_ino):
-        raise ValueError("mount_proof 与当前 src_fd 的 (st_dev, st_ino) 不一致")
+        raise MountIdentityMismatchError("mount_proof 与当前 src_fd 的 (st_dev, st_ino) 不一致")
 
     if rec.src_mnt_id is not None:
         reader = default_fd_mount_id_reader if fd_mount_id_reader is None else fd_mount_id_reader
         actual_mnt_id = reader(src_fd)
         if actual_mnt_id != rec.src_mnt_id:
-            raise ValueError(
+            raise MountIdentityMismatchError(
                 f"mount_proof 与当前 src_fd 的 mount_id 不一致"
                 f"（expected={rec.src_mnt_id}, actual={actual_mnt_id}）"
             )
@@ -283,7 +297,9 @@ def verify_mount_proof(
         rec.canonical_device != expected_canonical_device
         or rec.source_root_relative != expected_source_root_relative
     ):
-        raise ValueError("mount_proof 与预期的 canonical_device 或 source_root_relative 不匹配")
+        raise MountIdentityMismatchError(
+            "mount_proof 与预期的 canonical_device 或 source_root_relative 不匹配"
+        )
 
     if require_snapshot:
         if (
@@ -291,10 +307,12 @@ def verify_mount_proof(
             or expected_gmt_token is None
             or rec.gmt_token != expected_gmt_token
         ):
-            raise ValueError("mount_proof 未完成与挂载条目的 snapshot gmt_token 绑定核验")
+            raise SnapshotTokenMismatchError(
+                "mount_proof 未完成与挂载条目的 snapshot gmt_token 绑定核验"
+            )
 
     if expected_gmt_token is not None and rec.gmt_token != expected_gmt_token:
-        raise ValueError("mount_proof 绑定的 gmt_token 与预期值不一致")
+        raise SnapshotTokenMismatchError("mount_proof 绑定的 gmt_token 与预期值不一致")
 
     return rec.src_mnt_id
 
@@ -501,8 +519,17 @@ def _default_mount_table_reader() -> list[MountEntry]:
             raw = fh.read()
         return parse_mount_output(raw, platform_kind="linux")
     except OSError:
+        mount_bin = (
+            _LINUX_MOUNT_BIN
+            if os.path.exists(_LINUX_MOUNT_BIN)
+            else (
+                _LINUX_MOUNT_FALLBACK_BIN
+                if os.path.exists(_LINUX_MOUNT_FALLBACK_BIN)
+                else _LINUX_MOUNT_BIN
+            )
+        )
         try:
-            proc = subprocess.run(["mount"], capture_output=True, text=True, check=True)
+            proc = subprocess.run([mount_bin], capture_output=True, text=True, check=True)
             return [
                 _parse_linux_mount_cmd_line(line)
                 for raw_line in proc.stdout.splitlines()
@@ -611,6 +638,10 @@ def resolve_mount_identity(
     src_mnt_id = reader(src_fd)
 
     if src_mnt_id is not None:
+        if entries and not any(e.mount_id is not None for e in entries):
+            raise MountProbeUnavailableError(
+                "挂载表缺少 mount_id 字段（可能回退到了不含 mountinfo 元数据的 mount 输出），无法完成内核挂载实例绑定"
+            )
         matches = [e for e in entries if e.mount_id == src_mnt_id]
         if len(matches) != 1:
             raise SourceBoundaryError(

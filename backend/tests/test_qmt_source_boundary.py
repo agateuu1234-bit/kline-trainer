@@ -230,7 +230,7 @@ def test_default_mount_table_reader_linux_fallback(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr("builtins.open", no_mountinfo)
 
     def fake_run(cmd, **kwargs):
-        assert cmd == ["mount"]
+        assert cmd in (["/bin/mount"], ["/usr/bin/mount"])
         return SimpleNamespace(
             stdout="//agate@192.168.5.151/QMT_Export on /mnt/QMT Export type smbfs (ro,snapshot=@GMT-2026.12.01-12.00.00)\n"
         )
@@ -1446,5 +1446,128 @@ def test_macos_mount_binding_stat_fn_and_prod_entrypoint(tmp_path: Path) -> None
                 mode="baseline",
             )
         assert prod_err.value.error_code in SOURCE_BOUNDARY_ERROR_CODES
+    finally:
+        os.close(stg_fd)
+
+
+def test_linux_mount_fallback_missing_mountinfo_with_fdinfo_fails_mount_table_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 5: /proc/self/mountinfo missing + /proc/self/fdinfo mnt_id present -> mount_table_unavailable."""
+    fx = _setup_fixture_tree(tmp_path)
+    mp: Path = fx["mp"]
+    src: Path = fx["src"]
+    stg: Path = fx["stg"]
+
+    monkeypatch.setattr(qmt_source_boundary.sys, "platform", "linux")
+    real_open = open
+    fdinfo_file = tmp_path / "fdinfo_101"
+    fdinfo_file.write_text("pos:\t0\nflags:\t02100000\nmnt_id:\t101\n", encoding="utf-8")
+
+    def fake_open(path, *args, **kwargs):
+        if path == "/proc/self/mountinfo":
+            raise FileNotFoundError(path)
+        if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+            return real_open(fdinfo_file, *args, **kwargs)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr(
+        qmt_source_boundary.subprocess,
+        "run",
+        lambda cmd, **kw: (
+            SimpleNamespace(
+                stdout=f"//agate@192.168.5.151/QMT_Export on {mp} type smbfs (ro)\n"
+            )
+            if cmd in (["/bin/mount"], ["/usr/bin/mount"])
+            else (_ for _ in ()).throw(AssertionError(f"unexpected cmd: {cmd!r}"))
+        ),
+    )
+
+    stg_fd = os.open(stg, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(SourceBoundaryError) as exc_info:
+            _verify_source_boundary_with_probes(
+                str(src),
+                stg_fd=stg_fd,
+                stg_abs_path=str(stg),
+                mode="baseline",
+                mount_table_reader=None,
+                fd_mount_id_reader=None,
+                fstatvfs_fn=lambda _fd: _make_statvfs(os.ST_RDONLY),
+            )
+        assert exc_info.value.error_code == "mount_table_unavailable"
+        assert exc_info.value.gate == "gate_4"
+
+        # Real mountinfo entries carrying mount_id that do not match src_mnt_id still emit mount_identity_mismatch
+        with pytest.raises(SourceBoundaryError) as mis_exc:
+            _verify_source_boundary_with_probes(
+                str(src),
+                stg_fd=stg_fd,
+                stg_abs_path=str(stg),
+                mode="baseline",
+                mount_table_reader=lambda: [_make_linux_entry(mp, fx["dev_pair"], mount_id=999)],
+                fd_mount_id_reader=lambda _fd: 101,
+                fstatvfs_fn=lambda _fd: _make_statvfs(os.ST_RDONLY),
+            )
+        assert mis_exc.value.error_code == "mount_identity_mismatch"
+    finally:
+        os.close(stg_fd)
+
+
+def test_verify_mount_proof_typed_exceptions(tmp_path: Path) -> None:
+    """Finding 9: verify_mount_proof raises SnapshotTokenMismatchError / MountIdentityMismatchError (both ValueError)."""
+    from qmt_source_boundary import MountIdentityMismatchError, SnapshotTokenMismatchError
+
+    assert "MountIdentityMismatchError" in qmt_source_boundary.__all__
+    assert "SnapshotTokenMismatchError" in qmt_source_boundary.__all__
+    assert issubclass(MountIdentityMismatchError, ValueError)
+    assert issubclass(SnapshotTokenMismatchError, ValueError)
+
+    fx = _setup_fixture_tree(tmp_path)
+    mp: Path = fx["mp"]
+    src: Path = fx["src"]
+    stg: Path = fx["stg"]
+    tok = "@GMT-2026.12.01-12.00.00"
+    entry = _make_linux_entry(mp, fx["dev_pair"], mount_id=101, gmt_token=tok)
+
+    stg_fd = os.open(stg, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        src_fd, _id, proof = _verify_source_boundary_with_probes(
+            str(src),
+            stg_fd=stg_fd,
+            stg_abs_path=str(stg),
+            mode="baseline",
+            snapshot_gmt_token=tok,
+            mount_table_reader=lambda: [entry],
+            fd_mount_id_reader=lambda _fd: 101,
+            fstatvfs_fn=lambda _fd: _make_statvfs(os.ST_RDONLY),
+        )
+        try:
+            with pytest.raises(MountIdentityMismatchError):
+                verify_mount_proof(
+                    proof,
+                    src_fd,
+                    expected_canonical_device="//192.168.5.151/WRONG",
+                    expected_source_root_relative="export_root",
+                    expected_gmt_token=tok,
+                    require_snapshot=True,
+                    fd_mount_id_reader=lambda _fd: 101,
+                    allow_test_proof=True,
+                )
+
+            with pytest.raises(SnapshotTokenMismatchError):
+                verify_mount_proof(
+                    proof,
+                    src_fd,
+                    expected_canonical_device="//192.168.5.151/QMT_Export",
+                    expected_source_root_relative="export_root",
+                    expected_gmt_token="@GMT-2026.12.01-13.00.00",
+                    require_snapshot=True,
+                    fd_mount_id_reader=lambda _fd: 101,
+                    allow_test_proof=True,
+                )
+        finally:
+            os.close(src_fd)
     finally:
         os.close(stg_fd)
