@@ -51,6 +51,8 @@ public final class DrawingSession {
     public private(set) var selectedPanel: PanelId?
     /// P1c-6（Q20/4A）：`.select` 模式下当前被点击选中的节点下标（全 5 工具通用）；换线/空白/拖动/退画线均清空。
     public private(set) var selectedNodeIndex: Int?
+    /// D174 2A：`.draw` 模式下最近一次被拖动的节点下标（仅作用于 `.draw` 渲染同心圆 `◎`，换线/清选即清；不影响 `.select` 单节点删除门）。
+    private(set) var drawModeFocusedNodeIndex: Int?
 
     /// PR-4（PD1）：某面板**最近一次真实渲染所用**的坐标映射器，由
     /// `ChartContainerView.Coordinator.rebuildRenderState` 在写完 `view.renderState` 后发布。
@@ -136,6 +138,7 @@ public final class DrawingSession {
         selectedDrawingID = id
         selectedPanel = panel
         selectedNodeIndex = nil
+        drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = true            // 命中即证明此刻几何可见（hitTest 内部就是 visibleGeometry != nil，D40）
     }
 
@@ -147,6 +150,7 @@ public final class DrawingSession {
         selectedDrawingID = nil
         selectedPanel = nil
         selectedNodeIndex = nil
+        drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）
     }
 
@@ -220,6 +224,7 @@ public final class DrawingSession {
     /// 占槽。**两半同时赋值**（G15 钉死「同生同死」）。
     func beginNodeDrag(_ owner: NodeDragOwner, anchor: DrawingAnchor) {
         selectedNodeIndex = nil
+        drawModeFocusedNodeIndex = (mode == .draw) ? owner.anchorIndex : nil
         nodeDragOwner = owner
         nodeDragCurrent = anchor
     }

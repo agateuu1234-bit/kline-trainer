@@ -202,6 +202,8 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.drawingSession.selectedPanel
             _ = engine.drawingSession.selectedDrawingID
             _ = engine.drawingSession.selectedNodeIndex
+            _ = engine.drawingSession.drawModeFocusedNodeIndex
+            _ = engine.drawingSession.nodeDragOwner
             _ = engine.drawingSession.pendingAnchors
             _ = engine.drawingSession.pendingAnchorPanel
             _ = engine.drawingSession.defaultStyle

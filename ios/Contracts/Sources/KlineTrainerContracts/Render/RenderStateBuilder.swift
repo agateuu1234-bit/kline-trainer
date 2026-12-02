@@ -61,13 +61,28 @@ public enum RenderStateBuilder {
             ? engine.drawingSession.selectedDrawingID : nil
         let renderSelectedNodeIndex: Int? = {
             guard let selID = selectedDrawingID else { return nil }
+            if let owner = engine.drawingSession.nodeDragOwner,
+               owner.panel == panel,
+               owner.drawingID == selID,
+               let drawing = visible.last(where: { $0.id == selID }),
+               let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound {
+                let consumed = min(drawing.anchors.count, max(0, maxAnchors))
+                if owner.anchorIndex >= 0 && owner.anchorIndex < consumed {
+                    return owner.anchorIndex
+                }
+            }
             if engine.drawingSession.mode == .draw {
                 guard engine.drawingSession.pendingAnchors.isEmpty,
                       let drawing = visible.last(where: { $0.id == selID }),
                       let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound
                 else { return nil }
                 let consumed = min(drawing.anchors.count, max(0, maxAnchors))
-                return consumed > 0 ? consumed - 1 : nil
+                guard consumed > 0 else { return nil }
+                if let focused = engine.drawingSession.drawModeFocusedNodeIndex,
+                   focused >= 0 && focused < consumed {
+                    return focused
+                }
+                return consumed - 1
             }
             return engine.drawingSession.selectedNodeIndex
         }()

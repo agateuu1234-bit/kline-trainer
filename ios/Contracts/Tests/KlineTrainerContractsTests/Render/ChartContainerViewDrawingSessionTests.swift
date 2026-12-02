@@ -843,7 +843,7 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.selectedDrawingID == golden.id)
         #expect(upperV.renderState.selectedNodeIndex == 1)
 
-        // D174 2A：画完仍留在 .draw 态，直接按住节点 0 拖动微调，再轻点空白继续下一条
+        // D174 2A：画完仍留在 .draw 态，直接按住节点 0 拖动微调，拖动中与松手后均在节点 0 显示 ◎
         #expect(engine.drawingSession.mode == .draw)
         let node0Pt = CGPoint(x: m.indexToX(golden.anchors[0].candleIndex), y: m.priceToY(golden.anchors[0].price))
         let originalPrice0 = golden.anchors[0].price
@@ -851,10 +851,13 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(upperC.acceptNodeDragCandidateForTesting() == true)
         upperC.handleNodeDragForTesting(translation: .zero, phase: .began)
         #expect(DrawingEditRouter.nodeDragInFlight(engine: engine) == true)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
         upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -20), phase: .changed)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
         upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -20), phase: .ended)
         #expect(DrawingEditRouter.nodeDragInFlight(engine: engine) == false)
         #expect(engine.drawingSession.mode == .draw)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
         #expect(engine.drawings[0].anchors[0].price > originalPrice0)
 
         // 再轻点空白即可无缝连续画下一条（落 1 锚期间拖旧节点门控自动关闭）
@@ -884,6 +887,24 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(wave.lineSubType == .segment)
         #expect(engine.drawingSession.selectedDrawingID == wave.id)
         #expect(upperV.renderState.selectedNodeIndex == 2)
+
+        // 3) .select 态拖动波浪尺节点 0：拖动期间 ◎ 跟随节点 0（不污染 session.selectedNodeIndex），松手后清空
+        engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSelection(id: wave.id, panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+        #expect(upperV.renderState.selectedNodeIndex == nil)
+
+        let waveNode0Pt = CGPoint(x: m.indexToX(wave.anchors[0].candleIndex), y: m.priceToY(wave.anchors[0].price))
+        upperC.captureNodeDragCandidateForTesting(at: waveNode0Pt)
+        #expect(upperC.acceptNodeDragCandidateForTesting() == true)
+        upperC.handleNodeDragForTesting(translation: .zero, phase: .began)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -15), phase: .changed)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -15), phase: .ended)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+        #expect(upperV.renderState.selectedNodeIndex == nil)
     }
 }
 #endif

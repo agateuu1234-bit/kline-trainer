@@ -394,6 +394,7 @@
 3. **画完即调节点 + 连续画线（2A = 方案 A）**：
    - 放宽 `DrawingEditRouter.nodeDragPreconditions`：处于 `.draw` 模式、无未完成落锚（`pendingAnchors.isEmpty && !isPolylineDraftActive`）且当前存在自动选中线条时，允许直接按住选中线的黑点节点拖动调整；轻点空白仍正常落新锚连续画线。
    - `ChartContainerView.handleDrawingTap` 在 `.draw` 分支同步增加 `guard !DrawingEditRouter.nodeDragInFlight(engine: engine)`，防止拖动节点期间误落新锚。
+   - 拖动节点期间无论 `.draw`/`.select` 态，渲染层 `◎` 同心圆始终跟随 `nodeDragOwner.anchorIndex`；`.draw` 态松手后由 `drawModeFocusedNodeIndex` 保留在该节点而不弹回末锚。
 4. **按工具记忆本局最后样式（3A = 选项 1）**：
    - `DrawingSession` 在会话内按 `DrawingToolType` 记忆每种划线工具最后选择的 5 项样式（`stylesByTool`，无参数/切走再切回、甚至开关画线模式后仍自动恢复），保持 `defaultStyle` 为当前工具活跃态真值与 `fallbackDefaultStyle` 作未访问工具/续训基线，并让 `DrawingDefaultStyleDelta` 按工具粒度隔离撤销恢复；不修改数据库 schema 与 `TrainingSessionCoordinator`（严格避开轨道 D 隔离禁区）。
 

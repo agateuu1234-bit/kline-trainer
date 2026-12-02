@@ -412,4 +412,56 @@ struct GoldenWaveIntegrationTests {
         #expect(e.drawingSession.defaultStyle.colorToken == .green)
         #expect(e.drawingSession.defaultStyle.lineSubType == .ray)
     }
+
+    @Test("D174 2A：拖动节点期间任意态均显示同心圆 ◎，.draw 态松手留在所拖节点，.select 态不污染单节点删除门")
+    func draggedNodeTargetRingAcrossDrawAndSelectModes() throws {
+        let e = Self.makeEngineWithBounds()
+        let m = Self.makeMapper(startIndex: 0, visibleCount: 40)
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+        let p = e.upperPanel.period
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+        // 1) .draw 态提交黄金率，默认末锚点 1 带 ◎
+        e.beginDrawingSession(tool: .golden)
+        let a0 = DrawingAnchor(period: p, candleIndex: 8, price: 25)
+        let a1 = DrawingAnchor(period: p, candleIndex: 20, price: 55)
+        e.drawingSession.addAnchor(a0, panel: .upper)
+        e.drawingSession.addAnchor(a1, panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        let golden = try #require(e.drawings.first)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 1)
+
+        // 2) .draw 态拖动节点 0：拖中 ◎=0，松手仍留在节点 0，不弹回 1
+        let moved0 = DrawingAnchor(period: p, candleIndex: 9, price: 28)
+        e.drawingSession.beginNodeDrag(
+            .init(panel: .upper, drawingID: golden.id, anchorIndex: 0, grabPoint: .zero),
+            anchor: moved0
+        )
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 0)
+        e.drawingSession.endNodeDrag()
+        _ = e.updateDrawingAnchor(id: golden.id, anchorIndex: 0, anchor: moved0)
+        #expect(e.drawingSession.selectedNodeIndex == nil)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 0)
+
+        // 3) 开始下一条 pending 落锚时清 ◎；提交新线时焦点回到新线末锚
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 25, price: 30), panel: .upper)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == nil)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 32, price: 65), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 1)
+
+        // 4) .select 态拖动节点 1：拖中 ◎=1 且 session.selectedNodeIndex 保持 nil，松手清空 ◎
+        e.drawingSession.setMode(.select)
+        e.drawingSession.setSelection(id: golden.id, panel: .upper)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == nil)
+        e.drawingSession.beginNodeDrag(
+            .init(panel: .upper, drawingID: golden.id, anchorIndex: 1, grabPoint: .zero),
+            anchor: DrawingAnchor(period: p, candleIndex: 21, price: 58)
+        )
+        #expect(e.drawingSession.selectedNodeIndex == nil)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 1)
+        e.drawingSession.endNodeDrag()
+        #expect(e.drawingSession.selectedNodeIndex == nil)
+        #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == nil)
+    }
 }
