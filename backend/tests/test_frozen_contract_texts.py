@@ -52,6 +52,11 @@ _SKIP_DIR_PARTS = {"__pycache__", ".build", "DerivedData", ".swiftpm"}
 _STRICT_RE = re.compile(r"严格递增|strictly\s+increasing", re.IGNORECASE)
 _GLOBAL_TOKEN_RE = re.compile(r"(?:global_index|end_global_index|globalIndex|endGlobalIndex)")
 _M3_SCOPE_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:3m|m3)(?![A-Za-z0-9_])")
+_ALL_PERIOD_RE = re.compile(
+    r"全周期|所有周期|各周期|每个周期|\ball\s+periods?\b|\bevery\s+period\b|\beach\s+period\b|\bper[- ]period\b",
+    re.IGNORECASE,
+)
+_INCLUSIVE_M3_RE = re.compile(r"including\s+\.?(?:3m|m3)|含\s*\.?(?:3m|m3)", re.IGNORECASE)
 _COMMENT_OR_DOC_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\||\*|/\*)")
 
 _SELF = Path(__file__).resolve()
@@ -89,8 +94,12 @@ def _find_old_wording_offenders_in_lines(rel: str, lines: list[str]) -> list[str
         # 合法新表述：明确点名「其它周期 + 允许重复」
         if "其它周期" in window and "允许重复" in window:
             continue
-        # 合法 .m3 / 3m 专属约束（前提是不含 per-period）
-        if _M3_SCOPE_RE.search(window) and "per-period" not in window.lower():
+        # 合法 .m3 / 3m 专属约束（前提是不含全周期量词或“含 .m3”并列表述）
+        if (
+            _M3_SCOPE_RE.search(window)
+            and not _ALL_PERIOD_RE.search(window)
+            and not _INCLUSIVE_M3_RE.search(window)
+        ):
             continue
         offenders.append(f"{rel}:{idx + 1}: {line.strip()[:120]}")
     return offenders
@@ -121,7 +130,9 @@ def test_old_wording_guard_self_test():
     """守卫① 自检：正反两向样本钉死中英双语、跨注释行及合法白名单。"""
     bad_samples = [
         ("zh.md", ["全周期 end_global_index 严格递增"]),
+        ("zh_all_including_m3.md", ["全周期（含 3m）end_global_index 严格递增"]),
         ("en.swift", ["// per-period strictly increasing endGlobalIndex"]),
+        ("all_including_m3.swift", ["// endGlobalIndex is strictly increasing for all periods, including .m3"]),
         ("multiline.swift", ["// Verify per-period strictly increasing", "// endGlobalIndex values on load."]),
         ("swift_ident.swift", ["// endGlobalIndex 必须严格递增"]),
     ]
@@ -216,19 +227,40 @@ def test_tri_party_schema_version_converged_to_two():
 
 
 def test_tri_party_guard_self_test():
-    """守卫② 自检：回退可执行 PRAGMA 或残留过渡态标注必须立刻拦截。"""
+    """守卫② 自检：对照通过基线、再单点变异（可执行 PRAGMA / modules 过渡态 / m01 过渡态）必须准确拦截。"""
     import pytest
 
-    with pytest.raises(AssertionError):
+    valid_ddl = "PRAGMA user_version = 2;\n"
+    valid_gen = "SCHEMA_VERSION = 2\nPRAGMA user_version = 2;\n"
+    valid_modules = (
+        "| `PRAGMA user_version` | `2` | x |\n"
+        "expectedSchemaVersion (TRAINING_SET_SCHEMA_VERSION = 2)\n"
+        "`TRAINING_SET_SCHEMA_VERSION = 2` synced\n"
+    )
+    valid_m01 = "| 训练组 SQLite `PRAGMA user_version` | `2` | ok |\n"
+
+    # 正向对照：基线必须完整通过（证明下方 FAIL 来自单点变异而非构造缺项）
+    assert _check_backend_generation_two(valid_ddl, valid_gen) == "2"
+    _check_frozen_docs_converged(valid_modules, valid_m01, "2")
+
+    # 变异 ①：generate_training_sets.py 残留可执行 PRAGMA user_version = 1;
+    with pytest.raises(AssertionError, match=r"PRAGMA user_version = 1;"):
         _check_backend_generation_two(
-            "PRAGMA user_version = 2;\n",
-            "SCHEMA_VERSION = 2\nPRAGMA user_version = 1;\n",
+            valid_ddl,
+            valid_gen + "PRAGMA user_version = 1;\n",
         )
-    with pytest.raises(AssertionError):
+    # 变异 ②：modules 仍带 3 条 `2` 引用但注入过渡态标注
+    with pytest.raises(AssertionError, match=r"modules 仍残留切片一过渡态标注"):
         _check_frozen_docs_converged(
-            "| `PRAGMA user_version` | `2` | x |\nPRAGMA user_version = 2\nTRAINING_SET_SCHEMA_VERSION = 2 "
-            + _TRANSITION_NOTE,
-            "| 训练组 SQLite `PRAGMA user_version` | `2` | ok |\n",
+            valid_modules + _TRANSITION_NOTE + "\n",
+            valid_m01,
+            "2",
+        )
+    # 变异 ③：m01 仍写 `2` 但注入过渡态标注
+    with pytest.raises(AssertionError, match=r"m01 仍残留切片一过渡态标注"):
+        _check_frozen_docs_converged(
+            valid_modules,
+            valid_m01 + _TRANSITION_NOTE + "\n",
             "2",
         )
 

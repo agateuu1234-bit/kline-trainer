@@ -88,6 +88,8 @@ public final class AppRouter {
         do {
             if let engine = try await coordinator.resumePending() {
                 activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
+            } else {
+                await loadHome()
             }
         } catch { setError(error) }
     }

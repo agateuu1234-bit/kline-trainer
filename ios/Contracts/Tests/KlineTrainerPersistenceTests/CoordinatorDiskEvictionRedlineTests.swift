@@ -195,5 +195,96 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(bundle.0.id == recordId)
         #expect(bundle.0.stockCode == "600001")
     }
+
+    @Test("AppRouter.continueTraining: 磁盘 v2 坏训练组淘汰并清 pending 后刷新首页使「开始训练」立即可用")
+    func routerContinueTraining_corruptV2FileWithHealthySibling_evictsCorruptRefreshesHomeAndAllowsStartTraining() async throws {
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
+        defer { cleanupHealthy() }
+
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
+        let seededEngine = try await coord.startNewNormalSession()
+        seededEngine.holdOrObserve(panel: .upper)
+        try await coord.saveProgress(engine: seededEngine)
+        await coord.endSession()
+
+        // Create a second v2 file on disk whose .daily row still carries a stale-formula endGlobalIndex (99 != 7).
+        var badOpts = TrainingSetSQLiteFixture.ConfigOptions()
+        badOpts.userVersion = TRAINING_SET_SCHEMA_VERSION
+        badOpts.meta = TrainingSetMeta(
+            stockCode: "600002",
+            stockName: "损坏校验股",
+            startDatetime: Self.baseTimestamp,
+            endDatetime: Self.baseTimestamp + 7 * 180
+        )
+        let m3 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 180, Optional(i), i) }
+        badOpts.candles = [
+            (.m3, m3),
+            (.m60, [(Self.baseTimestamp + 3 * 180, nil, 3), (Self.baseTimestamp + 7 * 180, nil, 7)]),
+            (.daily, [(Self.baseTimestamp, nil, 99)]),
+        ]
+        let (corruptSQLiteURL, cleanupCorrupt) = try TrainingSetSQLiteFixture.make(badOpts)
+        defer { cleanupCorrupt() }
+        let corruptMeta = TrainingSetMetaItem(
+            id: 102,
+            stockCode: "600002",
+            stockName: "损坏校验股",
+            filename: "corrupt_v2.zip",
+            schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+            contentHash: "11111111"
+        )
+        let corruptFile = try cache.store(downloadedZip: corruptSQLiteURL, meta: corruptMeta)
+        try Self.executeRawSQL(
+            at: appDBURL,
+            sql: "UPDATE pending_training SET training_set_filename = ? WHERE id = 1",
+            arguments: [corruptFile.filename]
+        )
+
+        let settings = SettingsStore(settingsDAO: appDB, resetPort: appDB)
+        let acceptance = DownloadAcceptanceRunner(
+            api: DefaultAPIClient(baseURL: URL(string: "http://127.0.0.1")!),
+            cache: cache,
+            dbFactory: DefaultTrainingSetDBFactory(),
+            journal: appDB,
+            integrity: DefaultZipIntegrityVerifier(),
+            extractor: DefaultZipExtractor(),
+            dataVerifier: DefaultTrainingSetDataVerifier(),
+            cleaner: DefaultDownloadAcceptanceCleaner()
+        )
+        let router = AppRouter(
+            coordinator: coord,
+            settings: settings,
+            acceptance: acceptance,
+            recordRepo: appDB,
+            pendingRepo: appDB,
+            cache: cache
+        )
+
+        await router.loadHome()
+        #expect(router.homeContent.isResuming == true)
+        #expect(router.homeContent.primaryActionLabel == "继续训练")
+
+        await router.continueTraining()
+        #expect(router.activeTraining == nil)
+        #expect(router.errorMessage == nil)
+        #expect(!FileManager.default.fileExists(atPath: corruptFile.localURL.path))
+        #expect(FileManager.default.fileExists(atPath: healthyFile.localURL.path))
+        #expect(cache.listAvailable().map(\.filename) == [healthyFile.filename])
+        #expect(try appDB.loadPending() == nil)
+        #expect(router.homeContent.isResuming == false)
+        #expect(router.homeContent.hasCachedSets == true)
+        #expect(router.homeContent.primaryActionLabel == "开始训练")
+
+        await router.startTraining()
+        #expect(router.activeTraining != nil)
+        #expect(router.errorMessage == nil)
+        await coord.endSession()
+    }
 }
 #endif

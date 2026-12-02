@@ -236,7 +236,18 @@ struct KLineViewMarkerResolutionPixelTests {
 
     @Test("V8-4: Weekly hole visible w1 with only gap sell marker (resolvedMarkers == []) draws no dot while nil fallback draws green dot")
     func v8_4_emptyResolvedMarkersNeverFallsBackToLegacyPlacement() {
-        // Both candles bullish (open 10 -> close 12 -> drawn red) so only sell marker produces green pixels on w1.
+        // Both m3 and weekly candles bullish (drawn red) so only sell marker produces green pixels on w1.
+        let m3 = [
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 2, 9, 33), open: 10, high: 12, low: 10, close: 12,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 9, 9, 33), open: 10, high: 12, low: 10, close: 12,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1),
+            KLineCandle(period: .m3, datetime: Self.ts(2026, 3, 16, 9, 33), open: 10, high: 12, low: 10, close: 12,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 2, endGlobalIndex: 2),
+        ]
         let weekly = [
             KLineCandle(period: .weekly, datetime: Self.ts(2026, 3, 2), open: 10, high: 12, low: 10, close: 12,
                         volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
@@ -245,39 +256,33 @@ struct KLineViewMarkerResolutionPixelTests {
                         volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                         macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 2),
         ]
-        let gapMarkers = [TradeMarker(globalTick: 1, price: 12, direction: .sell)]
-        let frames = ChartPanelFrames.split(in: Self.viewBounds)
-        let slice = weekly[0..<2]
-        let geom = ChartGeometry(candleStep: frames.mainChart.width / 80,
-                                 candleWidth: (frames.mainChart.width / 80) * 0.7,
-                                 gap: (frames.mainChart.width / 80) * 0.3)
-        let vp = ChartViewport(startIndex: 0, visibleCount: 2, pixelShift: 0,
-                               geometry: geom,
-                               priceRange: PriceRange.calculate(from: slice),
-                               mainChartFrame: frames.mainChart)
-        let panel = PanelViewState(period: .weekly, interactionMode: .autoTracking,
-                                   visibleCount: 80, offset: 0, revision: 0)
-        let volRange = NonDegenerateRange.make(values: [0, 100])
-        let macdRange = NonDegenerateRange.make(values: [])
-
-        let emptyResolvedState = KLineRenderState(
-            panel: panel, frames: frames, viewport: vp, visibleCandles: slice,
-            volumeRange: volRange, macdRange: macdRange,
-            markers: gapMarkers, drawings: [], crosshairPoint: nil,
-            resolvedMarkers: []
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false), maxTick: 2),
+            allCandles: [.m3: m3, .weekly: weekly],
+            maxTick: 2,
+            initialTick: 2,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialMarkers: [TradeMarker(globalTick: 1, price: 12, direction: .sell)],
+            initialUpperPeriod: .weekly,
+            initialLowerPeriod: .m3
         )
-        let emptyView = Self.makeView(renderState: emptyResolvedState)
+        let rs = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.viewBounds)
+        #expect(rs.resolvedMarkers == [])
+        #expect(rs.visibleCandles.count == 2)
+
+        let emptyView = Self.makeView(renderState: rs)
         let emptyData = Self.bitmap(of: emptyView)
-        let mapper = CoordinateMapper(viewport: vp, displayScale: emptyView.traitCollection.displayScale)
+        let mapper = CoordinateMapper(viewport: rs.viewport, displayScale: emptyView.traitCollection.displayScale)
         let w = Int(Self.viewBounds.width), h = Int(Self.viewBounds.height)
         let cx = mapper.indexToX(1), cy = mapper.priceToY(12)
         #expect(!Self.patchHasSellGreen(in: emptyData, width: w, height: h, cx: cx, cy: cy))
 
         let nilResolvedState = KLineRenderState(
-            panel: panel, frames: frames, viewport: vp, visibleCandles: slice,
-            volumeRange: volRange, macdRange: macdRange,
-            markers: gapMarkers, drawings: [], crosshairPoint: nil,
-            resolvedMarkers: nil
+            panel: rs.panel, frames: rs.frames, viewport: rs.viewport, visibleCandles: rs.visibleCandles,
+            volumeRange: rs.volumeRange, macdRange: rs.macdRange,
+            markers: rs.markers, drawings: rs.drawings, crosshairPoint: rs.crosshairPoint,
+            pendingStyle: rs.pendingStyle, resolvedMarkers: nil
         )
         let nilView = Self.makeView(renderState: nilResolvedState)
         let nilData = Self.bitmap(of: nilView)

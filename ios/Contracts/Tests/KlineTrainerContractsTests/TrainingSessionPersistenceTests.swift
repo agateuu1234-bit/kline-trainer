@@ -1462,4 +1462,102 @@ struct TrainingSessionPersistenceTests {
         let bundle = try records.loadRecordBundle(id: recId)
         #expect(bundle.0.id == recId)
     }
+
+    @Test("V7-7: resumePending 在 openReader / loadAllCandles 损坏且 clearPending 瞬态失败时保留缓存文件与槽并可重试恢复")
+    func resumePending_transientClearFailure_preservesCacheAndSlotThenRecoversOnRetry() async throws {
+        // Phase A: openReader throws corrupt training set error; clearPending fails transiently once.
+        let openRecords = InMemoryRecordRepository()
+        let openPending = InMemoryPendingTrainingRepository()
+        let openCache = InMemoryCacheManager(); openCache._seedForTesting([Self.cachedFile()])
+        let openSeed = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: MetaSpyReader(candles: Self.validCandles())),
+            recordRepo: openRecords,
+            pendingRepo: openPending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: openRecords, pending: openPending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: openCache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+        let e1 = try await openSeed.startNewNormalSession()
+        e1.holdOrObserve(panel: .upper)
+        try await openSeed.saveProgress(engine: e1)
+        await openSeed.endSession()
+
+        struct OpenCorruptFactory: TrainingSetDBFactory {
+            func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+                throw AppError.persistence(.dbCorrupted)
+            }
+        }
+        let openBadCoord = TrainingSessionCoordinator(
+            dbFactory: OpenCorruptFactory(),
+            recordRepo: openRecords,
+            pendingRepo: openPending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: openRecords, pending: openPending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: openCache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+        openPending.failNextClearPending = .persistence(.ioError("transient clear"))
+        do {
+            _ = try await openBadCoord.resumePending()
+            Issue.record("expected transient clear error on corrupt openReader")
+        } catch let err as AppError {
+            #expect(err == .persistence(.ioError("transient clear")))
+        }
+        #expect(openCache.listAvailable().count == 1)
+        #expect(try openPending.loadPending() != nil)
+
+        let retriedOpen = try await openBadCoord.resumePending()
+        #expect(retriedOpen == nil)
+        #expect(openCache.listAvailable().isEmpty)
+        #expect(try openPending.loadPending() == nil)
+
+        // Phase B: loadAllCandles throws corrupt error; clearPending fails transiently once.
+        let loadRecords = InMemoryRecordRepository()
+        let loadPending = InMemoryPendingTrainingRepository()
+        let loadCache = InMemoryCacheManager(); loadCache._seedForTesting([Self.cachedFile()])
+        let loadSeed = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: MetaSpyReader(candles: Self.validCandles())),
+            recordRepo: loadRecords,
+            pendingRepo: loadPending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: loadRecords, pending: loadPending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: loadCache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+        let e2 = try await loadSeed.startNewNormalSession()
+        e2.holdOrObserve(panel: .upper)
+        try await loadSeed.saveProgress(engine: e2)
+        await loadSeed.endSession()
+
+        let badReader = LoadThrowingReader()
+        let loadBadCoord = TrainingSessionCoordinator(
+            dbFactory: Self.StubFactory(reader: badReader),
+            recordRepo: loadRecords,
+            pendingRepo: loadPending,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: InMemorySessionFinalizationPort(records: loadRecords, pending: loadPending),
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: loadCache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+        loadPending.failNextClearPending = .persistence(.ioError("transient clear"))
+        do {
+            _ = try await loadBadCoord.resumePending()
+            Issue.record("expected transient clear error on corrupt loadAllCandles")
+        } catch let err as AppError {
+            #expect(err == .persistence(.ioError("transient clear")))
+        }
+        #expect(badReader.closed == true)
+        #expect(loadCache.listAvailable().count == 1)
+        #expect(try loadPending.loadPending() != nil)
+
+        let retriedLoad = try await loadBadCoord.resumePending()
+        #expect(retriedLoad == nil)
+        #expect(loadCache.listAvailable().isEmpty)
+        #expect(try loadPending.loadPending() == nil)
+    }
 }

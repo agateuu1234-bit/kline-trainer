@@ -310,8 +310,8 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
+            try pendingRepo.clearPending()                   // durable 先清（若瞬态失败→抛错保留槽与文件可重试）
             try? cache.delete(file)                          // 同上（best-effort 可弃）：训练组损坏，孤儿 pending 不可恢复
-            try pendingRepo.clearPending()                   // durable 清（app.sqlite 写，非删）
             return nil                                       // 首页降级到新局
         }
         let allCandles: [Period: [KLineCandle]]
@@ -321,8 +321,8 @@ public final class TrainingSessionCoordinator {
             mt = try maxTick(from: allCandles)
         } catch where isCorruptTrainingSet(error) {
             reader.close()
-            try? cache.delete(file)
             try pendingRepo.clearPending()
+            try? cache.delete(file)
             return nil
         } catch {
             reader.close()
@@ -934,8 +934,8 @@ public final class TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file)
         } catch where isCorruptTrainingSet(error) {
+            try pendingReplayRepo.clearReplay()      // durable 先清（若瞬态失败→抛错保留槽与文件可重试）
             try? cache.delete(file)                 // best-effort：训练组损坏，孤儿槽不可恢复
-            try pendingReplayRepo.clearReplay()      // durable 清（唯一清档点）
             return nil                               // 调用方回退从头 replay
         }
         let allCandles: [Period: [KLineCandle]]
@@ -945,8 +945,8 @@ public final class TrainingSessionCoordinator {
             mt = try maxTick(from: allCandles)
         } catch where isCorruptTrainingSet(error) {
             reader.close()
-            try? cache.delete(file)
             try pendingReplayRepo.clearReplay()
+            try? cache.delete(file)
             return nil
         } catch {
             reader.close()

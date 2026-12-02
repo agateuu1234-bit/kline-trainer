@@ -65,7 +65,7 @@
 >
 > 详见 `docs/superpowers/specs/2026-10-06-ts1r1-schema-version-fail-closed-design.md`。
 
-> **bump 记录（2026-12-02，训练组 ↔ App 契约对齐 · 切片二）**：顶层 `CONTRACT_VERSION` `"1.15"` → `"1.16"`。触发 = A 类「改既有语义 / 跨系统收敛」：App 读取侧 `TRAINING_SET_SCHEMA_VERSION` 由 `1` 升至 `2`（`DownloadAcceptanceRunner.swift` / `TrainingSessionCoordinator.swift`），`DefaultZipExtractor` 放宽至 `.sqlite`/`.db`，双读取器取消非 `.m3` 全周期 `endGlobalIndex` 严格递增改为上界精确反算 + 下界校验，`PartialAggregateCandle` / `RenderStateBuilder` / `MarkersLayout` / `PanLinkage` 全链路按 §2.1/§2.2 覆盖语义收敛；去除切片一过渡态标注。无 DDL 变更，三套存储 sub-version（PG `0005`、训练组 `2`、app.sqlite `0010`）与 Swift 模型 `1.4` 均不变。
+> **bump 记录（2026-12-02，训练组 ↔ App 契约对齐 · 切片二）**：顶层 `CONTRACT_VERSION` `"1.15"` → `"1.16"`。触发 = A 类「改既有语义 / 跨系统收敛」：App 读取侧 `TRAINING_SET_SCHEMA_VERSION` 由 `1` 升至 `2`（`DownloadAcceptanceRunner.swift` / `TrainingSessionCoordinator.swift`），`DefaultZipExtractor` 放宽至 `.sqlite`/`.db`，双读取器仅 `.m3` 保留 `endGlobalIndex` 严格递增、其它周期改为上界精确反算 + 下界校验并允许重复，`PartialAggregateCandle` / `RenderStateBuilder` / `MarkersLayout` / `PanLinkage` 全链路按 §2.1/§2.2 覆盖语义收敛；去除切片一过渡态标注。无 DDL 变更，三套存储 sub-version（PG `0005`、训练组 `2`、app.sqlite `0010`）与 Swift 模型 `1.4` 均不变。
 >
 > ⚠️ **连带后果**：`backend/qmt_pilot_db.py` 已同步 `CONTRACT_VERSION = "1.16"`；任何带 `"1.15"` 的既有 QMT pilot 库在闸 1 比对中将被拒（4b `qmt_fetch.py` 未投产）。详见 `docs/superpowers/specs/2026-12-02-trainingset-slice2-app-contract-design.md`。
 
