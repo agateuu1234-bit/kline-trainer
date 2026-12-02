@@ -217,9 +217,6 @@ finally:
             pass
 next_seq = max(time.time_ns(), cur_seq + 1)
 payload = f"{next_seq}-{os.getpid()} {tok}\n".encode("ascii")
-with open(tmp, "wb") as f:
-    f.write(payload)
-os.replace(tmp, p)
 try:
     with os.scandir(state_dir) as it:
         for entry in it:
@@ -229,15 +226,26 @@ try:
             nonce = m.group(1)
             ack_path = os.path.join(state_dir, f"ack.{nonce}")
             ack_tmp = f"{ack_path}.tmp.{os.getpid()}"
-            with open(ack_tmp, "wb") as af:
-                af.write(payload)
-            os.replace(ack_tmp, ack_path)
             try:
-                os.unlink(entry.path)
-            except FileNotFoundError:
-                pass
+                with open(ack_tmp, "wb") as af:
+                    af.write(payload)
+                os.replace(ack_tmp, ack_path)
+            except Exception:
+                try:
+                    os.unlink(ack_tmp)
+                except OSError:
+                    pass
 except Exception:
     pass
+try:
+    with open(tmp, "wb") as f:
+        f.write(payload)
+    os.replace(tmp, p)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
 ' "$VERIFIED_OPEN" "$1" "$STATE_DIR" 2>/dev/null || true
 }
 
@@ -485,7 +493,7 @@ close_loop() {
 
 # 在创建 req.<nonce>、写日志与 fork() 之前即安装 SIGHUP 忽略，彻底消除挂断竞争窗口。
 spawn_emergency_close_retry() {
-    trap '' HUP
+    trap '' HUP PIPE
     _close_nonce=$(new_token)
     create_emergency_req "$_close_nonce"
     echo "$(stamp) ARM_CLOSE_RETRY_BG: 无看门狗保护且有界关闭未确认，拉起免 HUP 后台重试（nonce=${_close_nonce}）" >>"$LOG"
@@ -511,7 +519,7 @@ spawn_emergency_close_retry() {
 }
 
 fail_closed_without_watchdog() {
-    trap '' HUP
+    trap '' HUP PIPE
     if close_loop "$CLOSE_LOOP_FAIL_LIMIT"; then
         return 0
     fi
@@ -719,7 +727,7 @@ open|renew|close|close-loop|boot-close)
         echo "LOCK_ERROR: 获取互斥锁失败（rc=$_rc）"
         exit "$_rc"
     fi
-    trap '' HUP
+    trap '' HUP PIPE
     ;;
 esac
 
@@ -890,7 +898,7 @@ renew)
     fi
     ;;
 close)
-    trap '' HUP
+    trap '' HUP PIPE
     if close_loop "$CLOSE_LOOP_FAIL_LIMIT"; then
         echo "CLOSE_OK"
     else

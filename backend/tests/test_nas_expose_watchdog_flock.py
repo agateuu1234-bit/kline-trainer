@@ -825,6 +825,28 @@ def test_open_watchdog_lost_give_up_spawns_background_retry_until_closed(expose_
     (expose_env.ctrl_dir / "fail_serve_reset").unlink()
     _wait_until(lambda: not expose_env.serve_state.exists(), desc="EMERGENCY after WATCHDOG_LOST closes Serve")
 
+    # Closed stdout pipe (SIGPIPE) + SIGHUP after watchdog death must STILL reach WATCHDOG_LOST -> retry -> close
+    env_pipe = expose_env.new_env("closed_pipe")  # type: ignore[attr-defined]
+    (env_pipe.ctrl_dir / "gate_serve_status").touch()
+    (env_pipe.ctrl_dir / "fail_serve_reset").touch()
+    p_pipe = env_pipe.popen("open", "300", start_new_session=True)
+    _wait_until(lambda: (env_pipe.ctrl_dir / "reached_serve_status").exists(), desc="closed_pipe reached serve status gate")
+    _, tok_pipe = env_pipe.read_state()
+    wpid_p, _, wst_p = env_pipe.read_pid_meta(tok_pipe)
+    _send_signal_verified(wpid_p, wst_p, signal.SIGKILL)
+    _wait_pid_gone(wpid_p, wst_p)
+    assert p_pipe.stdout is not None
+    p_pipe.stdout.close()
+    os.killpg(p_pipe.pid, signal.SIGHUP)
+    time.sleep(0.1)
+    assert p_pipe.poll() is None, "open died from SIGPIPE+SIGHUP before gate release"
+    (env_pipe.ctrl_dir / "gate_serve_status").unlink()
+    assert p_pipe.wait(timeout=15) == 1
+    assert "ARM_CLOSE_RETRY_BG" in env_pipe.read_log()
+    (env_pipe.ctrl_dir / "fail_serve_reset").unlink()
+    _wait_until(lambda: not env_pipe.serve_state.exists(), desc="closed_pipe EMERGENCY closes Serve")
+    env_pipe.cleanup()
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux util-linux flock, dash, and /proc")
 def test_renew_unsafe_serve_give_up_spawns_retry_with_live_watchdog(expose_env: ExposeTestEnv):
@@ -1515,7 +1537,9 @@ def test_fifo_on_verified_open_and_ack_never_blocks_lock(expose_env: ExposeTestE
     (expose_env.ctrl_dir / "release_close_loop_2").touch()
     _wait_until(lambda: not expose_env.serve_state.exists(), desc="fifo test EMERGENCY closed Serve")
 
-    # 3. Positive path: genuine subsequent `open 300` acknowledges pending nonce and supersedes EMERGENCY cleanly.
+    # 3. Positive path + multi-open refresh + directory at $VERIFIED_OPEN:
+    #    a directory at $VERIFIED_OPEN must NOT prevent ack.<nonce> updates, and
+    #    req.<nonce> must stay eligible across multiple subsequent `open` generations.
     env_pos = expose_env.new_env("pos_ack")  # type: ignore[attr-defined]
     (env_pos.ctrl_dir / "fail_nohup").touch()
     (env_pos.ctrl_dir / "fail_nohup_watchdog_only").touch()
@@ -1527,12 +1551,27 @@ def test_fifo_on_verified_open_and_ack_never_blocks_lock(expose_env: ExposeTestE
     (env_pos.ctrl_dir / "fail_nohup").unlink()
     (env_pos.ctrl_dir / "fail_nohup_watchdog_only").unlink()
     (env_pos.ctrl_dir / "fail_serve_reset").unlink()
-    res_pos_open = env_pos.run("open", "300")
-    assert res_pos_open.returncode == 0, res_pos_open.stdout + res_pos_open.stderr
-    assert "EXPOSE_OK" in res_pos_open.stdout
+
+    env_pos.verified_open_file.mkdir(exist_ok=True)
+    res_pos_1 = env_pos.run("open", "300")
+    assert res_pos_1.returncode == 0, res_pos_1.stdout + res_pos_1.stderr
+    assert "EXPOSE_OK" in res_pos_1.stdout
+    _, tok_pos_1 = env_pos.read_state()
+    (env_pos.state_dir / f"adopted.{tok_pos_1}").unlink()
+
+    res_pos_2 = env_pos.run("open", "300")
+    assert res_pos_2.returncode == 0, res_pos_2.stdout + res_pos_2.stderr
+    assert "EXPOSE_OK" in res_pos_2.stdout
+    _, tok_pos_2 = env_pos.read_state()
+    assert tok_pos_2 != tok_pos_1
     assert ack_pos.is_file()
+    assert tok_pos_2 in ack_pos.read_text(encoding="ascii")
+    assert list(env_pos.state_dir.glob("req.*")), "req.<nonce> should stay until EMERGENCY consumes it"
+
     (env_pos.ctrl_dir / "gate_close_loop_before_lock").unlink()
-    _wait_until(lambda: "EMERGENCY_SUPERSEDED" in env_pos.read_log(), desc="subsequent open retired EMERGENCY")
+    _wait_until(lambda: "EMERGENCY_SUPERSEDED" in env_pos.read_log(), desc="subsequent opens retired EMERGENCY")
+    assert not ack_pos.exists()
+    assert not list(env_pos.state_dir.glob("req.*"))
     assert env_pos.serve_state.exists(), "superseded EMERGENCY must not close new verified open"
     env_pos.cleanup()
 
