@@ -402,10 +402,17 @@ Unresolved blockers: none
 ---
 
 ## NAS 0005 只读核验与应用记录
-- **CP-2 初次与复核只读探活（2026-12-02）**：
-  - `arp -n 192.168.5.229` 显示 `c8:ff:bf:5:f8:ac on en0 ifscope [ethernet]`，`route -n get 192.168.5.229` 指向 `en0`（`rtt=9ms`），证实飞牛 NAS 确实在同局域网（`192.168.5.152/24`）在线；
-  - 本 CLI 进程执行 `ssh -o ConnectTimeout=5 -o BatchMode=yes agate1234@192.168.5.229` 持续返回 `ssh: connect to host 192.168.5.229 port 22: No route to host`（exit 255），`ping -c 2 -t 3 192.168.5.229` 100% 丢包，原因为 macOS「本地网络（Local Network）」隐私权限拦截了当前终端/宿主应用进程；且 Tailscale `100.88.157.17 fnos` 显示 `offline, last seen 16d ago`；
-  - （CP-2/CP-3/CP-4/CP-5 挂起等待用户在系统设置开启宿主应用的「本地网络」访问权限或开启 fnOS Tailscale 后执行与记录）
+- **CP-2 宿主机与文件侧只读核验（2026-12-02，SSH 已通，`agate1234@192.168.5.229`）**：
+  - **目录身份门**：`$DIR/.kline-trainer-deploy` → `DIR_OK`；
+  - **容器与进程状态**：`kline-trainer-api-1`、`kline-trainer-db-1`（`Exited (255) 2 weeks ago`）、`kline-postgres`（`Exited (255) 7 months ago`）均处于停止态；`8010` 端口无监听；`tailscale serve status` 为 `No serve config`；`ps -ef` 无 `scheduler_main`/`generate_training_sets`/`uvicorn`/仓内 Python 进程；
+  - **常规定时面**：`crontab -l` 为空；`/etc/cron.d/kline-trainer-boot-guard` 仅含 `@reboot agate1234 .../2026-08-24-qmt-nas-expose.sh boot-close`；`systemctl list-timers --all --no-pager` 仅见 10 项发行版维护定时器；
+  - **`0005` 三文件逐字节核对**：
+    - `$DIR/sql/0005_schema_version_fail_closed_forward.sql`（Oct 15 23:48）→ `FORWARD_DIFF_OK`；
+    - `$DIR/sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`（Oct 15 23:48）→ `P6B_DIFF_OK`；
+    - `$DIR/sql/schema.sql`（Oct 15 23:48）→ `SCHEMA_DIFF_OK`；
+  - **双根 v1 zip 实算 CRC32**：
+    - `$DIR/training-sets/` 与 `/vol1/1000/agate1234/kline-trainer-handoff-20260814/training-sets/` 均完整存放第 1 代 3 包：`000001.SZ_1756656000.zip` (`851f9444`)、`000001.SZ_1762099200.zip` (`150d8d6c`)、`600519.SH_1762099200.zip` (`32892a5f`)；
+  - **待确认阻塞项**：`kline-trainer-db-1` 当前为 `Exited (255)` 停止态，按禁止私自改动生产环境原则未擅自 `docker start`；需用户确认授权仅启动数据库容器 `kline-trainer-db-1`（保持 `api` 停止），再完成 CP-2 库侧只读核查（`training_sets` 3 行、`schema_version` 默认值、`pg_locks`、stdin 仓库版 `p6b` 62 项）及后续 CP-3（停写入冻结 + 持久锁 + 条件 `0005` DDL）。
 
 ---
 
