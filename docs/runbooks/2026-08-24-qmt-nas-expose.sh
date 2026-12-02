@@ -32,6 +32,16 @@
 #   反复 reset 并读 status，**只有确认 `No serve config` 才算关上**，确认前不撤看门狗。
 #   open 的失败路径不再自己关，而是把到期时间设成「现在」，**把关闭交还给看门狗**。
 #
+# 升级切换（Quiesced Locked Atomic Upgrade Cutover — 必读）：
+# - 若旧版看门狗仍活着（持有继承的 flock fd）或仍有旧版 `flock ... expose.sh` 外层包装在排队，
+#   直接原地覆盖脚本会导致新版的 `close-loop 0` 在旧锁上无限等待。上线更新前必须：
+#   1. 暂停所有人工、cron 与自动化调用方；
+#   2. 通过 `ps`/`pgrep` 确认所有旧版看门狗（`.expose-state/watchdog.pid` / `sh -c ...`）与排队中的旧版
+#      `flock ... expose.sh` 进程均已排空退出（必要时终止卡住的旧版看门狗并执行 `tailscale serve reset` 至 `No serve config`）；
+#   3. 将新版放到旁边临时文件（`2026-08-24-qmt-nas-expose.sh.new`，`chmod +x`）；
+#   4. 用 `flock -w 30 /tmp/kline-trainer-expose.lock sh -c '...'` 持锁同时复核「无旧看门狗/包装进程且 No serve config」
+#      并原子执行 `mv -f 2026-08-24-qmt-nas-expose.sh.new 2026-08-24-qmt-nas-expose.sh`，随后恢复调用方。
+#
 # 用法：
 #   expose.sh boot-guard-status        查开机守卫在不在（open 的前置）
 #   expose.sh show-boot-guard-install  打印「装守卫」要 user 跑的那条命令
@@ -41,7 +51,7 @@
 #   expose.sh renew <秒>           验收超时前续期
 #   expose.sh close                关端点 + 撤看门狗（幂等，任何路径都该跑）
 #   expose.sh selftest             判据自检（不碰真实端点）
-#   expose.sh close-loop <秒>      内部：反复关闭直到确认（0=不限时）
+#   expose.sh close-loop <秒> [<令牌> <原因>]  内部：持锁复核后反复关闭直到确认（0=不限时）
 #   expose.sh boot-close           内部：开机守卫用，先等 docker/tailscale 就绪再 close-loop
 
 set -u
@@ -68,13 +78,13 @@ BOOT_GUARD_FILE=/etc/cron.d/kline-trainer-boot-guard
 #    （Ctrl-C / ssh 断），端点就留在开着、没人看管的状态。
 LOCKFILE=/tmp/kline-trainer-expose.lock
 LOCK_WAIT=120
+CLOSE_LOOP_FAIL_LIMIT=120
 
 SELF=$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")
 
 STATE_DIR="${SELF%/*}/.expose-state"
 STATE="$STATE_DIR/deadline"
-PIDFILE="$STATE_DIR/watchdog.pid"
-HEARTBEAT="$STATE_DIR/heartbeat"
+VERIFIED_OPEN="$STATE_DIR/verified_open"
 
 mkdir -p "$STATE_DIR" 2>/dev/null; chmod 700 "$STATE_DIR" 2>/dev/null
 
@@ -82,48 +92,187 @@ ts() { timeout 30 docker exec -i "$TS_CTR" tailscale "$@" </dev/null; }
 now() { date +%s; }
 stamp() { date '+%Y-%m-%d %H:%M:%S'; }
 
-# ── 归属令牌（codex plan-R9 F2）──────────────────────────────────────────
-# 早先 STATE 只存到期时间、PIDFILE 只存 PID，新旧两代看门狗**共用同一个 PIDFILE**，
-# 而每一代退出时都无条件 `rm -f PIDFILE` → 旧的退出会删掉**新的** PID 文件，
-# 于是续期后的存活检查失败 → arm 认为装失败 → disarm 删掉刚续上的状态 →
-# 新看门狗也退出，最终「端点开着、一个看门狗都没有」。
-# 现在：STATE = "<到期时间> <令牌>"，PIDFILE = "<PID> <令牌>"。
-# 看门狗只在「STATE 里的令牌 == 自己的令牌」时行动；退出时也只在令牌仍是自己的
-# 情况下才删 PIDFILE。续期**不再重启进程**，只原子替换到期时间、令牌不变。
+# ── 归属令牌（codex plan-R9 F2 / 按代隔离文件）────────────────────────────
+# 每代看门狗使用独立的 pid.<tok> / heartbeat.<tok> / adopted.<tok>，绝不共享同一文件。
+# STATE = "<到期时间> <令牌>"，pid.<tok> = "<PID> <令牌> <启动时刻>"。
 new_token() { printf '%s-%s' "$(date +%s%N)" "$$"; }
+# 仅保留给 selftest 的 R10 cut 陷阱自检；生产路径一律走 read_state_snapshot。
 state_deadline() { [ -f "$STATE" ] && cut -d' ' -f1 "$STATE" 2>/dev/null || echo ""; }
 state_token()    { [ -f "$STATE" ] && cut -d' ' -f2 "$STATE" 2>/dev/null || echo ""; }
-pid_of()         { [ -f "$PIDFILE" ] && cut -d' ' -f1 "$PIDFILE" 2>/dev/null || echo ""; }
-pid_token()      { [ -f "$PIDFILE" ] && cut -d' ' -f2 "$PIDFILE" 2>/dev/null || echo ""; }
-pid_starttime()  { [ -f "$PIDFILE" ] && cut -d' ' -f3 "$PIDFILE" 2>/dev/null || echo ""; }
+pidfile_for()    { printf '%s/pid.%s' "$STATE_DIR" "$1"; }
+hbfile_for()     { printf '%s/heartbeat.%s' "$STATE_DIR" "$1"; }
+adoptfile_for()  { printf '%s/adopted.%s' "$STATE_DIR" "$1"; }
+pid_of()         { _pf=$(pidfile_for "$1"); [ -f "$_pf" ] && cut -d' ' -f1 "$_pf" 2>/dev/null || echo ""; }
+pid_token()      { _pf=$(pidfile_for "$1"); [ -f "$_pf" ] && cut -d' ' -f2 "$_pf" 2>/dev/null || echo ""; }
+pid_starttime()  { _pf=$(pidfile_for "$1"); [ -f "$_pf" ] && cut -d' ' -f3 "$_pf" 2>/dev/null || echo ""; }
 
-# 进程的**启动时刻**（/proc/<pid>/stat 第 22 字段，单位是内核 tick）。
-# 它与 PID 一起构成**不可复用**的身份：PID 会被回收重用，(PID, 启动时刻) 不会。
-proc_starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null || echo ""; }
-
-write_state() {   # <到期时间> <令牌>  —— 原子替换（先写临时文件再 mv）
-    printf '%s %s\n' "$1" "$2" > "${STATE}.tmp" && mv -f "${STATE}.tmp" "$STATE"
+# 进程的**启动时刻**（先剥掉可能含空格/括号的 `(comm)`，拒绝 Z/X 僵尸或死亡状态，再取第 20 字段即内核 tick starttime）。
+proc_starttime() {
+    awk '{ sub(/^.*\) /, ""); if ($1 == "Z" || $1 == "X") exit 1; print $20 }' "/proc/$1/stat" 2>/dev/null || echo ""
 }
 
-# 「当前确实有一个活着的看门狗，且它就是当前状态的归属者」
-# ⚠️ 光看 `kill -0 <PID>` 会被 **PID 复用**骗过（codex plan-R20 F1）：
-#    看门狗若被强杀（SIGKILL / OOM，不走 EXIT 陷阱），PID 文件会留着；
-#    等这个 PID 被**别的无关进程**复用，kill -0 就成功了 —— status 和
-#    尤其是 renew 会把它当成「看门狗还活着」，于是给一个**其实没有看门狗**
-#    的零认证暴露延期。（这不是空想：本次调试里就多次留下过陈旧 PID 文件。）
-#    现在三重判据：① 令牌一致 ② (PID, 进程启动时刻) 与登记的完全一致
-#    ③ 心跳新鲜（看门狗与它派出的 close-loop 每轮都会刷新）。
-watchdog_owns_state() {
-    _p=$(pid_of); _pt=$(pid_token); _pst=$(pid_starttime); _st=$(state_token)
-    [ -n "$_p" ] && [ -n "$_pt" ] && [ -n "$_pst" ] && [ -n "$_st" ] || return 1
-    [ "$_pt" = "$_st" ] || return 1
-    kill -0 "$_p" 2>/dev/null || return 1
-    # PID 复用防护：启动时刻必须与登记时一致
-    [ "$(proc_starttime "$_p")" = "$_pst" ] || return 1
+write_state() {   # <到期时间> <令牌>  —— 原子替换（先写临时文件再 mv）
+    printf '%s %s\n' "$1" "$2" > "${STATE}.tmp.$$" && mv -f "${STATE}.tmp.$$" "$STATE"
+}
+
+# 单次读取并按字节校验 STATE，设置全局变量 _SD（到期时间戳）与 _ST（归属令牌）。
+# 临时变量带 _rss_* 前缀，避免 dash 动态作用域覆盖调用方变量（如 close_loop 的循环计数）。
+read_state_snapshot() {
+    _SD=""; _ST=""
+    [ -f "$STATE" ] || return 1
+    _rss_nl=$(printf '\nX'); _rss_nl=${_rss_nl%X}
+    _rss_snap=$(LC_ALL=C tr '\0' '\1' < "$STATE" 2>/dev/null && printf 'X') || return 1
+    case "$_rss_snap" in *"${_rss_nl}X") _rss_snap=${_rss_snap%"${_rss_nl}X"} ;; *) return 1 ;; esac
+    case "$_rss_snap" in *" "*) ;; *) return 1 ;; esac
+    _rss_d=${_rss_snap%% *}; _rss_t=${_rss_snap#* }
+    case "$_rss_d" in ''|*[!0-9]*|0?*) return 1 ;; esac
+    [ "${#_rss_d}" -le 18 ] || return 1
+    [ "$_rss_d" -ge 0 ] 2>/dev/null || return 1
+    case "$_rss_t" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+    _SD=$_rss_d; _ST=$_rss_t
+    return 0
+}
+
+# 原子非阻塞校验基线/应答文件（直接 O_RDONLY | O_NOFOLLOW | O_NONBLOCK + os.fstat(fd)，
+# 消除 lstat 到 open 间 FIFO/symlink TOCTOU；仅在父目录存在且报 FileNotFoundError 时返回 ABSENT）。
+read_verified_open_baseline() {
+    _rvo_path=${1:-$VERIFIED_OPEN}
+    python3 -c '
+import os, re, stat, sys
+p = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+fd = None
+try:
+    try:
+        fd = os.open(p, flags)
+    except FileNotFoundError:
+        print("ABSENT" if os.path.isdir(os.path.dirname(p) or ".") else "UNREADABLE")
+        sys.exit(0)
+    except Exception:
+        print("UNREADABLE")
+        sys.exit(0)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        print("UNREADABLE")
+        sys.exit(0)
+    f = os.fdopen(fd, "rb")
+    fd = None
+    with f:
+        raw = f.read(129)
+    if len(raw) > 128 or not raw.endswith(b"\n"):
+        print("UNREADABLE")
+    else:
+        body = raw[:-1].decode("ascii", "strict")
+        print(body if re.fullmatch(r"[0-9]+-[0-9]+ [0-9]+-[0-9]+", body, flags=re.ASCII) else "UNREADABLE")
+except Exception:
+    print("UNREADABLE")
+finally:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+' "$_rvo_path" 2>/dev/null || printf '%s\n' "UNREADABLE"
+}
+
+create_emergency_req() {
+    python3 -c '
+import os, sys
+req_path = sys.argv[1]
+tmp = req_path + ".tmp." + str(os.getpid())
+with open(tmp, "wb") as f:
+    f.write(b"1\n")
+os.replace(tmp, req_path)
+' "$STATE_DIR/req.$1" 2>/dev/null || true
+}
+
+# 原子写入 verified_open（非阻塞打开+fstat防FIFO卡锁），并为所有待应答的 req.<nonce> 原子落盘 ack.<nonce>。
+write_verified_open() {
+    python3 -c '
+import os, re, stat, sys, time
+p, tok, state_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+tmp = p + ".tmp." + str(os.getpid())
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+cur_seq = 0
+fd = None
+try:
+    fd = os.open(p, flags)
+    st = os.fstat(fd)
+    if stat.S_ISREG(st.st_mode):
+        f = os.fdopen(fd, "rb")
+        fd = None
+        with f:
+            raw = f.read(129)
+        if len(raw) <= 128 and raw.endswith(b"\n"):
+            body = raw[:-1].decode("ascii", "strict")
+            if re.fullmatch(r"[0-9]+-[0-9]+ [0-9]+-[0-9]+", body, flags=re.ASCII):
+                cur_seq = int(body.split(" ", 1)[0].split("-", 1)[0])
+except Exception:
+    cur_seq = 0
+finally:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+next_seq = max(time.time_ns(), cur_seq + 1)
+payload = f"{next_seq}-{os.getpid()} {tok}\n".encode("ascii")
+try:
+    with os.scandir(state_dir) as it:
+        for entry in it:
+            m = re.fullmatch(r"req\.([0-9]+-[0-9]+)", entry.name, flags=re.ASCII)
+            if not m or not entry.is_file(follow_symlinks=False):
+                continue
+            nonce = m.group(1)
+            ack_path = os.path.join(state_dir, f"ack.{nonce}")
+            ack_tmp = f"{ack_path}.tmp.{os.getpid()}"
+            try:
+                with open(ack_tmp, "wb") as af:
+                    af.write(payload)
+                os.replace(ack_tmp, ack_path)
+            except Exception:
+                try:
+                    os.unlink(ack_tmp)
+                except OSError:
+                    pass
+except Exception:
+    pass
+try:
+    with open(tmp, "wb") as f:
+        f.write(payload)
+    os.replace(tmp, p)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+' "$VERIFIED_OPEN" "$1" "$STATE_DIR" 2>/dev/null || true
+}
+
+# 「当前确实有一个活着的看门狗，且它就是当前 STATE 的已接管归属者且令牌为 <tok>」
+watchdog_owns_token() {
+    _wot_tok=$1
+    [ -n "$_wot_tok" ] || return 1
+    read_state_snapshot || return 1
+    [ "$_ST" = "$_wot_tok" ] || return 1
+    _wot_p=$(pid_of "$_wot_tok"); _wot_pt=$(pid_token "$_wot_tok"); _wot_pst=$(pid_starttime "$_wot_tok")
+    [ -n "$_wot_p" ] && [ -n "$_wot_pt" ] && [ -n "$_wot_pst" ] || return 1
+    [ "$_wot_pt" = "$_wot_tok" ] || return 1
+    [ -f "$(adoptfile_for "$_wot_tok")" ] || return 1
+    kill -0 "$_wot_p" 2>/dev/null || return 1
+    # PID 复用与僵尸防护：启动时刻必须与登记时一致（且非 Z/X 态）
+    [ "$(proc_starttime "$_wot_p")" = "$_wot_pst" ] || return 1
     # 心跳新鲜度：允许 3 个轮询周期 + 关闭重试的最大退避（60 秒）
-    _hb=$(cat "$HEARTBEAT" 2>/dev/null)
-    [ -n "$_hb" ] || return 1
-    [ $(( $(now) - _hb )) -le $(( POLL * 3 + 60 )) ]
+    _wot_hb=$(cat "$(hbfile_for "$_wot_tok")" 2>/dev/null)
+    case "$_wot_hb" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#_wot_hb}" -le 18 ] || return 1
+    [ $(( $(now) - _wot_hb )) -le $(( POLL * 3 + 60 )) ]
+}
+
+# 返回 0 = 当前存在合法状态且该代看门狗已接管并活着（同时暴露 _SD/_ST）。
+watchdog_owns_state() {
+    read_state_snapshot || return 1
+    watchdog_owns_token "$_ST"
 }
 
 # ── 判据（抽成函数，selftest 直接喂合成文本，无需碰真实端点）────────────────
@@ -244,6 +393,9 @@ boot_guard_file_perms_ok() {
 boot_guard_installed() {
     [ -f "$BOOT_GUARD_FILE" ] || return 1
     boot_guard_file_perms_ok "$BOOT_GUARD_FILE" || return 1
+    _bgi_nl=$(printf '\nX'); _bgi_nl=${_bgi_nl%X}
+    _bgi_tail=$(tail -c 1 "$BOOT_GUARD_FILE" 2>/dev/null && printf 'X') || return 1
+    [ "$_bgi_tail" = "${_bgi_nl}X" ] || return 1
     _active=$(grep -vE '^[[:space:]]*(#|$)' "$BOOT_GUARD_FILE" 2>/dev/null)
     _want=$(boot_guard_content | grep -vE '^[[:space:]]*(#|$)')
     [ "$_active" = "$_want" ]
@@ -285,56 +437,107 @@ wait_ready() {
     return 1
 }
 
+# 严格分离 stdout 与 stderr 确认端点关闭：要求 rc=0、stderr 为空、stdout 精确等于 "No serve config\n"。
+serve_is_confirmed_closed() {
+    _SCC_RC=1
+    _scc_dir=$(mktemp -d /tmp/kline-serve-chk.XXXXXX 2>/dev/null) || return 1
+    _scc_nl=$(printf '\nX'); _scc_nl=${_scc_nl%X}
+    timeout 30 docker exec -i "$TS_CTR" tailscale serve status </dev/null >"$_scc_dir/out" 2>"$_scc_dir/err"
+    _SCC_RC=$?
+    _scc_out=$(LC_ALL=C tr '\0' '\1' < "$_scc_dir/out" 2>/dev/null && printf 'X') || { rm -rf "$_scc_dir"; return 1; }
+    _scc_err=$(LC_ALL=C tr '\0' '\1' < "$_scc_dir/err" 2>/dev/null && printf 'X') || { rm -rf "$_scc_dir"; return 1; }
+    rm -rf "$_scc_dir"
+    [ "$_SCC_RC" -eq 0 ] || return 1
+    [ "$_scc_err" = "X" ] || return 1
+    [ "$_scc_out" = "No serve config${_scc_nl}X" ]
+}
+
 # ⭐ **唯一**的关闭实现（codex plan-R8）：反复 reset 并读 status，
-#    只有确认 `No serve config` 才返回 0。`$1` = 最长秒数，0 表示不限时。
+#    只有确认 `No serve config` 才返回 0。`$1` = 最长秒数（0=不限时），`$2` = 可选心搏令牌。
 close_loop() {
-    _limit=$1; _t=0; _try=0
-    _tok0=$(state_token)   # 进入时的归属，删状态文件前要比对（codex plan-R11）
+    _cl_limit=$1; _cl_hb_tok=${2:-}; _cl_t=0; _cl_try=0
+    _cl_tok0=""; read_state_snapshot && _cl_tok0=$_ST
     while : ; do
-        _try=$((_try + 1))
-        date +%s > "$HEARTBEAT" 2>/dev/null
+        _cl_try=$((_cl_try + 1))
+        if [ -n "$_cl_hb_tok" ]; then
+            _cl_hbf=$(hbfile_for "$_cl_hb_tok")
+            printf '%s\n' "$(now)" > "${_cl_hbf}.tmp.$$" 2>/dev/null && mv -f "${_cl_hbf}.tmp.$$" "$_cl_hbf" 2>/dev/null
+        fi
         timeout 30 docker exec -i "$TS_CTR" tailscale serve reset </dev/null >>"$LOG" 2>&1
-        _s=$(timeout 30 docker exec -i "$TS_CTR" tailscale serve status </dev/null 2>&1); _rc=$?
-        if [ "$_rc" -eq 0 ] && printf '%s' "$_s" | grep -q 'No serve config'; then
-            _tok1=$(state_token)
-            if [ "$_tok1" != "$_tok0" ]; then
+        if serve_is_confirmed_closed; then
+            _cl_tok1=""; read_state_snapshot && _cl_tok1=$_ST
+            if { [ -n "$_cl_tok0" ] && [ -n "$_cl_tok1" ] && [ "$_cl_tok1" != "$_cl_tok0" ]; } \
+                || { [ -z "$_cl_tok0" ] && [ -n "$_cl_tok1" ]; }; then
                 # 归属在本次关闭期间变了 = 有并发方开了新窗口。**绝不删新一代的状态**，
                 # 也不谎称关闭成功（此刻端点很可能已经被对方重新开出来了）。
-                echo "$(stamp) CLOSE_ABORTED_OWNERSHIP_CHANGED: 归属从 [${_tok0}] 变成 [${_tok1}]，不删状态、不宣告成功" >>"$LOG"
+                echo "$(stamp) CLOSE_ABORTED_OWNERSHIP_CHANGED: 归属从 [${_cl_tok0}] 变成 [${_cl_tok1}]，不删状态、不宣告成功" >>"$LOG"
                 return 1
             fi
-            echo "$(stamp) CLOSE_CONFIRMED: No serve config（第 ${_try} 次尝试）" >>"$LOG"
+            echo "$(stamp) CLOSE_CONFIRMED: No serve config（第 ${_cl_try} 次尝试）" >>"$LOG"
             rm -f "$STATE"
             return 0
         fi
-        echo "$(stamp) CLOSE_RETRY: 第 ${_try} 次未确认（rc=${_rc}）—— 保持 armed 继续重试" >>"$LOG"
-        _back=$((_try * 10)); [ "$_back" -gt 60 ] && _back=60
-        if [ "$_limit" -ne 0 ]; then
-            _t=$((_t + _back))
-            if [ "$_t" -ge "$_limit" ]; then
-                echo "$(stamp) CLOSE_GIVE_UP: ${_limit} 秒内未能确认关闭 —— 端点可能仍开着，需人工处理" >>"$LOG"
+        _cl_rc=$_SCC_RC
+        echo "$(stamp) CLOSE_RETRY: 第 ${_cl_try} 次未确认（rc=${_cl_rc}）—— 保持 armed 继续重试" >>"$LOG"
+        _cl_back=$((_cl_try * 10)); [ "$_cl_back" -gt 60 ] && _cl_back=60
+        if [ "$_cl_limit" -ne 0 ]; then
+            _cl_t=$((_cl_t + _cl_back))
+            if [ "$_cl_t" -ge "$_cl_limit" ]; then
+                echo "$(stamp) CLOSE_GIVE_UP: ${_cl_limit} 秒内未能确认关闭 —— 端点可能仍开着，需人工处理" >>"$LOG"
                 return 1
             fi
         fi
-        sleep "$_back"
+        sleep "$_cl_back"
     done
 }
 
-# 把当前窗口**立即到期**，交给看门狗去「关到确认为止」。
-# ⚠️ 必须**保留归属令牌**（codex plan-R10，且这是 R9 修法自己长出来的回归）：
-#    STATE 的格式是 "<到期时间> <令牌>"。三条失败路径原先只写时间戳 ——
-#    看门狗读到的令牌对不上（`cut` 在没有分隔符时会把整行当第 2 字段返回，
-#    于是令牌 == 时间戳），它判定「已被新一代接管」→ **安静退出、什么都不关**，
-#    而脚本还在告诉人「已把关闭交还看门狗」。
-#    写不成或写完归属对不上 → **同步关闭**，绝不假装交出去了。
-expire_to_watchdog() {
-    _tok=$(state_token)
-    if [ -n "$_tok" ] && write_state "$(now)" "$_tok" && watchdog_owns_state; then
-        echo "已把关闭交还看门狗（归属令牌已保留；它会重试直到确认 No serve config）"
+# 在创建 req.<nonce>、写日志与 fork() 之前即安装 SIGHUP 忽略，彻底消除挂断竞争窗口。
+spawn_emergency_close_retry() {
+    trap '' HUP PIPE
+    _close_nonce=$(new_token)
+    create_emergency_req "$_close_nonce"
+    echo "$(stamp) ARM_CLOSE_RETRY_BG: 无看门狗保护且有界关闭未确认，拉起免 HUP 后台重试（nonce=${_close_nonce}）" >>"$LOG"
+    (
+        trap '' HUP
+        (
+            exec 9>&-
+            unset EXPOSE_LOCK_HELD
+            exec nohup sh -c '
+                trap "" HUP
+                SELF="$1"; POLL="$2"; NONCE="$3"
+                while : ; do
+                    "$SELF" close-loop 30 EMERGENCY "$NONCE"
+                    _rc=$?
+                    if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 10 ]; then
+                        exit 0
+                    fi
+                    sleep "$POLL"
+                done
+            ' _ "$SELF" "$POLL" "$_close_nonce"
+        ) </dev/null >/dev/null 2>&1 &
+    )
+}
+
+fail_closed_without_watchdog() {
+    trap '' HUP PIPE
+    if close_loop "$CLOSE_LOOP_FAIL_LIMIT"; then
         return 0
     fi
+    spawn_emergency_close_retry
+    return 1
+}
+
+# 把当前窗口**立即到期**，交给看门狗去「关到确认为止」。
+expire_to_watchdog() {
+    if read_state_snapshot; then
+        _etw_tok=$_ST
+        if write_state "$(now)" "$_etw_tok" && watchdog_owns_token "$_etw_tok"; then
+            echo "已把关闭交还看门狗（归属令牌已保留；它会重试直到确认 No serve config）"
+            return 0
+        fi
+    fi
     echo "EXPIRE_FAILED: 交不出去（令牌缺失或归属对不上）—— 改为同步关闭"
-    if close_loop 120; then echo "已确认关闭"; return 0; fi
+    if fail_closed_without_watchdog; then echo "已确认关闭"; return 0; fi
     echo "⚠️ 未能确认关闭，请立刻查 $LOG 并手动跑 expose.sh close"
     return 1
 }
@@ -345,83 +548,186 @@ disarm() {
     return 0
 }
 
-# 装一个**新一代**看门狗（只有 open 用；renew 不走这里）
+# 装一个**新一代**看门狗（支持同一代安全续期复用；renew 不走这里）
 arm() {
     _secs=$1
+    if watchdog_owns_state; then
+        _reuse_tok=$_ST
+        if write_state "$(( $(now) + _secs ))" "$_reuse_tok" && watchdog_owns_token "$_reuse_tok"; then
+            read_state_snapshot >/dev/null 2>&1 || true
+            echo "WATCHDOG_ARMED 到期时刻=$(date -d "@${_SD}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '%s' "${_SD}")"
+            return 0
+        fi
+    fi
+
     _tok=$(new_token)
-    write_state "$(( $(now) + _secs ))" "$_tok" || { echo "ARM_FAILED: 写不了 $STATE"; return 1; }
+    (
+        trap '' HUP
+        (
+            exec 9>&-
+            unset EXPOSE_LOCK_HELD
+            exec nohup sh -c '
+                STATE="$1"; LOG="$2"; POLL="$3"; STATE_DIR="$4"; SELF="$5"; MYTOK="$6"; CTR="$7"; LOCKFILE="$8"
+                PIDF="$STATE_DIR/pid.$MYTOK"
+                HBF="$STATE_DIR/heartbeat.$MYTOK"
+                ADOPT="$STATE_DIR/adopted.$MYTOK"
+                _nl=$(printf "\nX"); _nl=${_nl%X}
 
-    nohup sh -c '
-        STATE="$1"; LOG="$2"; POLL="$3"; PIDFILE="$4"; SELF="$5"; MYTOK="$6"; CTR="$7"; HEARTBEAT="$8"
-        printf "%s %s %s\n" "$$" "$MYTOK" "$(awk "{print \$22}" /proc/$$/stat 2>/dev/null)" > "$PIDFILE"
-        date +%s > "$HEARTBEAT"
-        trap "[ \"$(cut -d\" \" -f2 \"$PIDFILE\" 2>/dev/null)\" = \"$MYTOK\" ] && rm -f \"$PIDFILE\"" EXIT
-        stamp() { date "+%Y-%m-%d %H:%M:%S"; }
+                write_hb() {
+                    printf "%s\n" "$(date +%s)" > "${HBF}.tmp.$$" 2>/dev/null && mv -f "${HBF}.tmp.$$" "$HBF" 2>/dev/null
+                }
 
-        # ⚠️ 失联即关闭（codex plan-R17）。旧设计把「状态文件不在了」当作
-        #    「用户主动撤销」——可是「主动撤销」与「文件被 /tmp 清理/被别人删掉」
-        #    在这里**长得一模一样**，后者发生时看门狗会安静退出而端点仍开着。
-        #    现在：状态没了 = **情况不明**，先去读真实世界的状态；
-        #    只有确认 `No serve config` 才允许安静退出，否则强制走 close-loop。
-        exit_only_if_closed() {
-            _s=$(timeout 30 docker exec -i "$CTR" tailscale serve status </dev/null 2>&1); _rc=$?
-            if [ "$_rc" -eq 0 ] && printf "%s" "$_s" | grep -q "No serve config"; then
-                echo "$(stamp) WATCHDOG_EXIT_VERIFIED_CLOSED: 状态已撤且端点确认关着，退出" >>"$LOG"
-                exit 0
-            fi
-            echo "$(stamp) WATCHDOG_STATE_LOST_BUT_SERVE_OPEN: 状态没了但端点没关（或读不到状态）—— 强制关闭" >>"$LOG"
-            "$SELF" close-loop 0
-            exit $?
-        }
+                cleanup_pidfile() {
+                    rm -f "$PIDF" "${PIDF}.tmp.$$" "$HBF" "${HBF}.tmp.$$" "$ADOPT" "${ADOPT}.tmp.$$"
+                }
+                trap cleanup_pidfile EXIT
 
-        while : ; do
-            date +%s > "$HEARTBEAT"
-            if [ ! -f "$STATE" ]; then exit_only_if_closed; fi
-            _d=$(cut -d" " -f1 "$STATE" 2>/dev/null)
-            _t=$(cut -d" " -f2 "$STATE" 2>/dev/null)
-            # 内容读不出来 = 情况不明，同样不许当成撤销
-            if [ -z "$_d" ] || [ -z "$_t" ]; then exit_only_if_closed; fi
-            # 状态归了**新一代**（令牌不同但文件在）→ 由新一代负责，本代安静退出
-            if [ "$_t" != "$MYTOK" ]; then
-                echo "$(stamp) WATCHDOG_SUPERSEDED: 状态已归新一代，本代退出" >>"$LOG"
-                exit 0
-            fi
-            if [ "$(date +%s)" -ge "$_d" ]; then
-                "$SELF" close-loop 0
-                _rc=$?
-                [ "$_rc" -eq 0 ] && exit 0
-                echo "$(stamp) WATCHDOG_KEEPS_TRYING: close-loop rc=${_rc}（锁被占或归属有变）—— 仍持有归属，不退出" >>"$LOG"
-            fi
-            sleep "$POLL"
-        done
-    ' _ "$STATE" "$LOG" "$POLL" "$PIDFILE" "$SELF" "$_tok" "$TS_CTR" "$HEARTBEAT" >/dev/null 2>&1 &
+                _st_tick=$(awk '\''{ sub(/^.*\) /, ""); if ($1 == "Z" || $1 == "X") exit 1; print $20 }'\'' "/proc/$$/stat" 2>/dev/null || echo "")
+                printf "%s %s %s\n" "$$" "$MYTOK" "$_st_tick" > "${PIDF}.tmp.$$" && mv -f "${PIDF}.tmp.$$" "$PIDF"
+                write_hb
+                stamp() { date "+%Y-%m-%d %H:%M:%S"; }
 
-    sleep 1
-    if ! watchdog_owns_state; then
-        echo "ARM_FAILED: 看门狗没起来或归属对不上"
-        disarm
+                read_wd_state() {
+                    [ -f "$STATE" ] || return 1
+                    _snap=$(LC_ALL=C tr '\''\0'\'' '\''\1'\'' < "$STATE" 2>/dev/null && printf "X") || return 1
+                    case "$_snap" in *"${_nl}X") _snap=${_snap%"${_nl}X"} ;; *) return 1 ;; esac
+                    case "$_snap" in *" "*) ;; *) return 1 ;; esac
+                    _d=${_snap%% *}; _t=${_snap#* }
+                    case "$_d" in ""|*[!0-9]*|0?*) return 1 ;; esac
+                    [ "${#_d}" -le 18 ] || return 1
+                    [ "$_d" -ge 0 ] 2>/dev/null || return 1
+                    case "$_t" in ""|*[!A-Za-z0-9._-]*) return 1 ;; esac
+                    return 0
+                }
+
+                request_locked_close() {
+                    _reason=$1
+                    "$SELF" close-loop 0 "$MYTOK" "$_reason"
+                    _rc=$?
+                    if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 10 ]; then
+                        exit 0
+                    fi
+                    if [ "$_rc" -eq 11 ]; then
+                        write_hb
+                        return 0
+                    fi
+                    echo "$(stamp) WATCHDOG_KEEPS_TRYING: close-loop rc=${_rc}（锁被占或归属有变）—— 仍持有归属，不退出" >>"$LOG"
+                    return 0
+                }
+
+                # 持锁握手：等待 STATE 提交到 MYTOK；若能拿到锁且 STATE 非 MYTOK，说明父进程未提交即中止。
+                _h=0; _adopted=0
+                while [ "$_h" -lt 10 ]; do
+                    if read_wd_state && [ "$_t" = "$MYTOK" ]; then
+                        : > "${ADOPT}.tmp.$$" 2>/dev/null && mv -f "${ADOPT}.tmp.$$" "$ADOPT" 2>/dev/null
+                        _adopted=1
+                        break
+                    fi
+                    if exec 8>>"$LOCKFILE" 2>/dev/null; then
+                        if flock -n 8 2>/dev/null; then
+                            if read_wd_state && [ "$_t" = "$MYTOK" ]; then
+                                exec 8>&-
+                                : > "${ADOPT}.tmp.$$" 2>/dev/null && mv -f "${ADOPT}.tmp.$$" "$ADOPT" 2>/dev/null
+                                _adopted=1
+                                break
+                            fi
+                            exec 8>&-
+                            exit 0
+                        fi
+                        exec 8>&-
+                    fi
+                    sleep 1
+                    _h=$((_h + 1))
+                done
+                [ "$_adopted" -eq 1 ] || exit 0
+
+                while : ; do
+                    write_hb
+                    if ! read_wd_state; then
+                        request_locked_close "state-lost"
+                        sleep "$POLL"
+                        continue
+                    fi
+                    if [ "$_t" != "$MYTOK" ]; then
+                        request_locked_close "superseded"
+                        sleep "$POLL"
+                        continue
+                    fi
+                    if [ "$(date +%s)" -ge "$_d" ]; then
+                        request_locked_close "expired"
+                    fi
+                    sleep "$POLL"
+                done
+            ' _ "$STATE" "$LOG" "$POLL" "$STATE_DIR" "$SELF" "$_tok" "$TS_CTR" "$LOCKFILE"
+        ) </dev/null >/dev/null 2>&1 &
+    )
+
+    _cand_registered_ok() {
+        _p=$(pid_of "$_tok"); _pt=$(pid_token "$_tok"); _pst=$(pid_starttime "$_tok")
+        [ -n "$_p" ] && [ -n "$_pt" ] && [ -n "$_pst" ] || return 1
+        [ "$_pt" = "$_tok" ] || return 1
+        kill -0 "$_p" 2>/dev/null || return 1
+        [ "$(proc_starttime "$_p")" = "$_pst" ] || return 1
+        _hb=$(cat "$(hbfile_for "$_tok")" 2>/dev/null)
+        case "$_hb" in ''|*[!0-9]*) return 1 ;; esac
+        [ "${#_hb}" -le 18 ] || return 1
+        [ $(( $(now) - _hb )) -le $(( POLL * 3 + 60 )) ]
+    }
+
+    _w=0; _reg=0
+    while [ "$_w" -lt 5 ]; do
+        if _cand_registered_ok; then _reg=1; break; fi
+        sleep 1
+        _w=$((_w + 1))
+    done
+    if [ "$_reg" -ne 1 ]; then
+        echo "ARM_FAILED: 看门狗未完成登记"
+        if ! watchdog_owns_state; then
+            fail_closed_without_watchdog >/dev/null 2>&1 || true
+        fi
         return 1
     fi
-    echo "WATCHDOG_ARMED 到期时刻=$(date -d "@$(state_deadline)" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || state_deadline)"
+
+    if ! write_state "$(( $(now) + _secs ))" "$_tok"; then
+        echo "ARM_FAILED: 写不了 $STATE"
+        if ! watchdog_owns_state; then
+            fail_closed_without_watchdog >/dev/null 2>&1 || true
+        fi
+        return 1
+    fi
+
+    _w=0; _ad=0
+    while [ "$_w" -lt 5 ]; do
+        if watchdog_owns_token "$_tok"; then _ad=1; break; fi
+        sleep 1
+        _w=$((_w + 1))
+    done
+    if [ "$_ad" -ne 1 ]; then
+        echo "ARM_FAILED: 看门狗未确认接管或归属对不上"
+        if ! watchdog_owns_state; then
+            fail_closed_without_watchdog >/dev/null 2>&1 || true
+        fi
+        return 1
+    fi
+    read_state_snapshot >/dev/null 2>&1 || true
+    echo "WATCHDOG_ARMED 到期时刻=$(date -d "@${_SD}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '%s' "${_SD}")"
     return 0
 }
 
-# 需要串行化的子命令：若还没持锁，就先拿锁再把自己重跑一遍。
-# EXPOSE_LOCK_HELD 由持锁的那一层设置，避免自己等自己（重入死锁）。
+# 需要串行化的子命令：直接以描述符 fd 9 持有互斥锁（不设 EXPOSE_LOCK_HELD 绕过开关，不向后台看门狗泄漏 fd 9）。
 case "${1:-}" in
 open|renew|close|close-loop|boot-close)
-    if [ "${EXPOSE_LOCK_HELD:-0}" != "1" ]; then
-        # ⚠️ 不要写成 `if ! cmd; then _rc=$?` —— 在 `!` 取反之后 `$?` 是**取反的结果**（0），
-        #    不是命令本身的退出码。锁超时会因此被吞成 exit 0（又一次「把失败读成成功」，
-        #    自测时抓到的）。故：先无条件跑、立刻取 $?、再判断。
-        # `-E 99` 让「没拿到锁」有一个**专属**退出码，不与子命令自身的 1 混淆。
-        EXPOSE_LOCK_HELD=1 flock -w "$LOCK_WAIT" -E 99 "$LOCKFILE" "$SELF" "$@"
-        _rc=$?
-        if [ "$_rc" -eq 99 ]; then
-            echo "LOCK_TIMEOUT: ${LOCK_WAIT} 秒内没拿到互斥锁（另有一个 open/close/boot-close 在跑）—— 本次什么都没做"
-        fi
+    exec 9>>"$LOCKFILE" || { echo "LOCK_ERROR: 打不开互斥锁 $LOCKFILE"; exit 1; }
+    flock -w "$LOCK_WAIT" -E 99 9
+    _rc=$?
+    if [ "$_rc" -eq 99 ]; then
+        echo "LOCK_TIMEOUT: ${LOCK_WAIT} 秒内没拿到互斥锁（另有一个 open/close/boot-close 在跑）—— 本次什么都没做"
+        exit 99
+    elif [ "$_rc" -ne 0 ]; then
+        echo "LOCK_ERROR: 获取互斥锁失败（rc=$_rc）"
         exit "$_rc"
     fi
+    trap '' HUP PIPE
     ;;
 esac
 
@@ -515,13 +821,14 @@ open)
     #    此刻必须证明「确实有一个活着的看门狗，且它就是当前状态的归属者」。
     if ! watchdog_owns_state; then
         echo "WATCHDOG_LOST: 端点已开但看门狗不在（或归属对不上）—— 立即关闭"
-        if close_loop 120; then
+        if fail_closed_without_watchdog; then
             echo "已确认关闭；请重跑 open"
         else
             echo "⚠️ 未能确认关闭，请立刻查 $LOG 并手动跑 expose.sh close"
         fi
         exit 1
     fi
+    write_verified_open "$_ST"
     echo "EXPOSE_OK"
     ;;
 status)
@@ -531,9 +838,13 @@ status)
     [ "$_strc" -ne 0 ] && echo "⚠️ STATUS_UNVERIFIABLE: 读不到 serve 状态（rc=$_strc）—— 别当成「没开」"
     echo "--- watchdog ---"
     if [ -f "$STATE" ]; then
-        echo "WATCHDOG_ARMED 剩余秒数=$(( $(state_deadline) - $(now) ))"
+        if read_state_snapshot; then
+            echo "WATCHDOG_ARMED 剩余秒数=$(( _SD - $(now) ))"
+        else
+            echo "WATCHDOG_STATE_MALFORMED: 状态文件格式非法"
+        fi
         if watchdog_owns_state; then
-            echo "WATCHDOG_OWNS_STATE pid=$(pid_of)"
+            echo "WATCHDOG_OWNS_STATE pid=$(pid_of "$_ST")"
         else
             echo "WATCHDOG_OWNERSHIP_LOST: 状态文件在但没有归属明确的活看门狗 —— 立刻跑 expose.sh close"
         fi
@@ -550,70 +861,117 @@ renew)
     _secs=${2:-}
     case "$_secs" in ''|*[!0-9]*) echo "USAGE: expose.sh renew <秒>"; exit 2 ;; esac
     if [ "$_secs" -lt "$MIN_SECS" ]; then echo "RENEW_REFUSED: 窗口至少 ${MIN_SECS} 秒"; exit 2; fi
-    # ⚠️ 续期**不重启看门狗**（codex plan-R9 F2）：早先 renew 走 arm —— 删状态 + 起新进程，
-    #    新旧两代共用一个 PID 文件且各自无条件删它，旧的退出会删掉新的，
-    #    连锁导致「端点开着、一个看门狗都没有」。
-    #    现在只**原子替换到期时间**，令牌不变，进程不动。
+    # ⚠️ 续期**不重启看门狗**（codex plan-R9 F2）：只原子替换到期时间，令牌不变，进程不动。
     if watchdog_owns_state; then
-        # ⚠️ 延期之前**必须重新核实端点本身**（codex plan-R19）。
-        #    tailscale 的 serve 配置**不受本脚本这把锁保护** —— open 之后
-        #    有人改了反代目标、或开了 funnel（暴露到公网），renew 若只看
-        #    「看门狗归属还在」，就会打印 RENEW_OK 把这个不安全的暴露**再延长两小时**。
-        #    读不到状态、或形态不是预期 → 一律**失败关闭**，绝不延期。
+        _tok=$_ST
         _st=$(ts serve status --json 2>&1); _strc=$?
         if [ "$_strc" -ne 0 ]; then
             echo "RENEW_REFUSED: 读不到 serve 状态（rc=$_strc）—— 不延期，改为关闭"
             printf '%s\n' "$_st"
-            if close_loop 120; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
+            write_state "$(now)" "$_tok" >/dev/null 2>&1 || true
+            if fail_closed_without_watchdog; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
             exit 1
         fi
         if ! _why=$(serve_json_is_expected "$_st"); then
             echo "RENEW_REFUSED: $_why —— 端点形态已经不是我们开的那个，不延期，改为关闭"
             printf '%s\n' "$_st"
-            if close_loop 120; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
+            write_state "$(now)" "$_tok" >/dev/null 2>&1 || true
+            if fail_closed_without_watchdog; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
             exit 1
         fi
-        _tok=$(state_token)
-        # ⚠️ 写状态失败也要**同步关闭**（与本子命令其它失败路径一致）：
-        #    此刻端点是开着的，写不进新的到期时间 = 没人能保证它按时关。
         if ! write_state "$(( $(now) + _secs ))" "$_tok"; then
             echo "RENEW_FAILED: 写不了状态 —— 端点开着且无法保证按时关，改为立即关闭"
-            if close_loop 120; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
+            if fail_closed_without_watchdog; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
             exit 1
         fi
-        if watchdog_owns_state; then
-            echo "RENEW_OK 新到期时刻=$(date -d "@$(state_deadline)" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || state_deadline)"
+        if read_state_snapshot && watchdog_owns_token "$_tok"; then
+            echo "RENEW_OK 新到期时刻=$(date -d "@${_SD}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '%s' "${_SD}")"
         else
-            # ⚠️ **失败关闭**（codex plan-R24）。原来这里只打印一行就 exit 1 ——
-            #    而此刻：端点开着、到期时间刚被推后、看门狗却已经不在（可能在两次
-            #    归属检查之间被杀）。这正是「无人看管的零认证暴露」，而且是本子命令
-            #    里唯一一条**失败开放**的路径，与其它路径不一致。
             echo "RENEW_FAILED: 写完之后归属对不上（看门狗可能刚被杀）—— 立即关闭"
-            if close_loop 120; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
+            if fail_closed_without_watchdog; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
             exit 1
         fi
     else
-        # 证明不了归属 = 端点可能开着却没人管 → **同步关闭**，不能只报个失败就走
         echo "RENEW_FAILED: 当前没有归属明确的看门狗 —— 立即关闭以免端点无人看管"
-        if close_loop 120; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
+        if fail_closed_without_watchdog; then echo "已确认关闭；要继续验收请重跑 open"; else echo "⚠️ 未能确认关闭，请查 $LOG"; fi
         exit 1
     fi
     ;;
 close)
-    # 走**唯一**的关闭实现：最多重试 120 秒，只有确认 No serve config 才算成功。
-    # ⚠️ 刻意不再「先 disarm 再关」—— 确认关上之前撤掉看门狗，就是把最后一道保证
-    #    在最需要它的时候拆掉（codex plan-R8）。close_loop 确认成功时才删状态文件。
-    if close_loop 120; then
+    trap '' HUP PIPE
+    if close_loop "$CLOSE_LOOP_FAIL_LIMIT"; then
         echo "CLOSE_OK"
     else
-        echo "CLOSE_FAILED: 120 秒内未能确认 No serve config —— 看门狗仍 armed 并继续重试；请查 $LOG"
+        if read_state_snapshot; then
+            _cl_st=$_ST
+            if watchdog_owns_token "$_cl_st"; then
+                write_state "$(now)" "$_cl_st" >/dev/null 2>&1 || true
+            fi
+        fi
+        spawn_emergency_close_retry
+        echo "CLOSE_FAILED: ${CLOSE_LOOP_FAIL_LIMIT} 秒内未能确认 No serve config —— 已拉起免 HUP 后台重试；请查 $LOG"
         exit 1
     fi
     ;;
 close-loop)
     _lim=${2:-0}
+    _wd_tok=${3:-}
+    _wd_reason=${4:-}
     case "$_lim" in ''|*[!0-9]*) echo "USAGE: expose.sh close-loop <秒|0>"; exit 2 ;; esac
-    if close_loop "$_lim"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
+    if [ -z "$_wd_tok" ]; then
+        if close_loop "$_lim"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
+    elif [ "$_wd_tok" = "EMERGENCY" ]; then
+        _close_nonce=$_wd_reason
+        _nonce_ok=0
+        case "$_close_nonce" in
+            *[!0-9-]*|''|-*|*-|*-*-*) ;;
+            *-*) _nonce_ok=1 ;;
+        esac
+        if [ "$_nonce_ok" -eq 1 ]; then
+            _ack_f="$STATE_DIR/ack.${_close_nonce}"
+            _req_f="$STATE_DIR/req.${_close_nonce}"
+            _cur_ack=$(read_verified_open_baseline "$_ack_f")
+            _vo_tok=${_cur_ack#* }
+            if [ -n "$_cur_ack" ] && [ "$_cur_ack" != "ABSENT" ] && [ "$_cur_ack" != "UNREADABLE" ] \
+                && [ "$_vo_tok" != "$_cur_ack" ] && [ -n "$_vo_tok" ] \
+                && watchdog_owns_token "$_vo_tok"; then
+                rm -f "$_ack_f" "$_req_f"
+                echo "$(stamp) EMERGENCY_SUPERSEDED: 检测到后续 open 的有效应答（nonce=${_close_nonce}, ack=${_cur_ack}），本代应急重试退出" >>"$LOG"
+                exit 10
+            fi
+        fi
+        if close_loop "$_lim"; then
+            [ "$_nonce_ok" -eq 1 ] && rm -f "$STATE_DIR/ack.${_close_nonce}" "$STATE_DIR/req.${_close_nonce}" 2>/dev/null || true
+            echo "CLOSE_CONFIRMED"
+        else
+            echo "CLOSE_UNCONFIRMED"
+            exit 1
+        fi
+    else
+        if read_state_snapshot; then
+            if [ "$_ST" != "$_wd_tok" ]; then
+                if watchdog_owns_state; then
+                    echo "$(stamp) WATCHDOG_SUPERSEDED: 锁内复核确认状态已归新一代 [${_ST}]（理由=${_wd_reason}），本代 [${_wd_tok}] 退出" >>"$LOG"
+                    exit 10
+                fi
+                echo "$(stamp) WATCHDOG_SUCCESSOR_DEAD_CLOSING: 状态归 [${_ST}] 但无有效已接管看门狗（理由=${_wd_reason}）—— 强制关闭" >>"$LOG"
+                if close_loop "$_lim" "$_wd_tok"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
+            elif [ "$_SD" -gt "$(now)" ]; then
+                echo "$(stamp) WATCHDOG_RENEWED_WHILE_WAITING: 锁内复核发现窗口已被续期到 ${_SD}（理由=${_wd_reason}），不关闭" >>"$LOG"
+                exit 11
+            else
+                if close_loop "$_lim" "$_wd_tok"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
+            fi
+        else
+            if serve_is_confirmed_closed; then
+                rm -f "$STATE"
+                echo "$(stamp) WATCHDOG_EXIT_VERIFIED_CLOSED: 锁内复核状态缺失/畸形且端点确认关着（理由=${_wd_reason}），退出" >>"$LOG"
+                exit 0
+            fi
+            echo "$(stamp) WATCHDOG_STATE_LOST_BUT_SERVE_OPEN: 锁内复核状态缺失/畸形且端点未确认关闭（理由=${_wd_reason}）—— 强制关闭" >>"$LOG"
+            if close_loop "$_lim" "$_wd_tok"; then echo "CLOSE_CONFIRMED"; else echo "CLOSE_UNCONFIRMED"; exit 1; fi
+        fi
+    fi
     ;;
 boot-close)
     # ⚠️ 开机守卫不能「跑一次 close 就完事」（codex plan-R8 F2）：cron 的 @reboot
@@ -685,31 +1043,155 @@ selftest)
             echo "  FAIL  cut 行为与预期不符（拿到 [$_t]）"; exit 1
         fi
     ) || _fail=1
-    echo "守卫文件属主/权限判据自检（codex plan-R18）："
+    echo "守卫文件属主/权限判据自检（codex plan-R18，隔离临时夹具 + 局部 stat 替身）："
     (
-        # 正向：系统自带的 /etc/cron.d/sysstat 是 root:root 644，cron 认它
-        if [ -f /etc/cron.d/sysstat ]; then
-            if boot_guard_file_perms_ok /etc/cron.d/sysstat; then
-                echo "  pass  root 属主 + 644 → 认可"
-            else
-                echo "  FAIL  root 属主 + 644 却被判不合格"; exit 1
-            fi
+        _ptd=$(mktemp -d /tmp/kline-guard-perm-selftest.XXXXXX) || exit 1
+        trap 'rm -rf "$_ptd"' EXIT
+        mkdir -p "$_ptd/bin" || exit 1
+        : > "$_ptd/ok_root_644"
+        : > "$_ptd/bad_user_644"
+        : > "$_ptd/bad_root_664"
+        : > "$_ptd/bad_root_646"
+        cat > "$_ptd/bin/stat" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *ok_root_644)  printf '%s\n' "root -rw-r--r--" ;;
+    *bad_user_644) printf '%s\n' "nobody -rw-r--r--" ;;
+    *bad_root_664) printf '%s\n' "root -rw-rw-r--" ;;
+    *bad_root_646) printf '%s\n' "root -rw-r--rw-" ;;
+    *) exec /usr/bin/stat "$@" ;;
+esac
+EOF
+        chmod +x "$_ptd/bin/stat"
+        PATH="$_ptd/bin:$PATH"
+        if boot_guard_file_perms_ok "$_ptd/ok_root_644"; then
+            echo "  pass  root 属主 + 644 → 认可"
         else
-            echo "  skip  本机没有 /etc/cron.d/sysstat 可做正向样本"
+            echo "  FAIL  root 属主 + 644 却被判不合格"; exit 1
         fi
-        # 反向：自己建的文件属主不是 root
-        _tf=/tmp/kline-guard-perm-probe.$$
-        : > "$_tf"
-        if boot_guard_file_perms_ok "$_tf"; then
-            echo "  FAIL  非 root 属主竟然被判合格"; rm -f "$_tf"; exit 1
+        if boot_guard_file_perms_ok "$_ptd/bad_user_644"; then
+            echo "  FAIL  非 root 属主竟然被判合格"; exit 1
         fi
         echo "  pass  非 root 属主 → 拒绝"
-        chmod 666 "$_tf"
-        if boot_guard_file_perms_ok "$_tf"; then
-            echo "  FAIL  人人可写竟然被判合格"; rm -f "$_tf"; exit 1
+        if boot_guard_file_perms_ok "$_ptd/bad_root_664"; then
+            echo "  FAIL  组可写竟然被判合格"; exit 1
         fi
-        echo "  pass  人人可写 → 拒绝"
-        rm -f "$_tf"
+        echo "  pass  组可写 → 拒绝"
+        if boot_guard_file_perms_ok "$_ptd/bad_root_646"; then
+            echo "  FAIL  其他人可写竟然被判合格"; exit 1
+        fi
+        echo "  pass  其他人可写 → 拒绝"
+    ) || _fail=1
+    echo "互斥锁释放与看门狗隔离自检（真实 flock + /proc 检查）："
+    (
+        if [ "$(uname -s)" != "Linux" ]; then
+            echo "  skip  仅在 Linux/dash 宿主机执行真实 flock + /proc 看门狗隔离自检"
+            exit 0
+        fi
+        if ! command -v flock >/dev/null 2>&1 || [ ! -r "/proc/$$/stat" ]; then
+            echo "  FAIL  Linux 环境缺少 flock 或 /proc/<pid>/stat"
+            exit 1
+        fi
+        _td=$(mktemp -d /tmp/kline-expose-selftest.XXXXXX) || exit 1
+        _wdpid=""; _wdst=""
+        _cleanup_selftest() {
+            if [ -n "$_wdpid" ] && [ -n "$_wdst" ]; then
+                _cur_st=$(awk '{ sub(/^.*\) /, ""); if ($1 == "Z" || $1 == "X") exit 1; print $20 }' "/proc/$_wdpid/stat" 2>/dev/null || echo "")
+                [ "$_cur_st" = "$_wdst" ] && kill -KILL "$_wdpid" 2>/dev/null || true
+            fi
+            rm -rf "$_td"
+        }
+        trap _cleanup_selftest EXIT
+        mkdir -p "$_td/bin" || exit 1
+        sed \
+            -e "s|^LOG=.*$|LOG=$_td/expose.log|" \
+            -e "s|^LOCKFILE=.*$|LOCKFILE=$_td/expose.lock|" \
+            -e "s|^LOCK_WAIT=120$|LOCK_WAIT=2|" \
+            -e "s|^CLOSE_LOOP_FAIL_LIMIT=120$|CLOSE_LOOP_FAIL_LIMIT=2|" \
+            -e "s|^POLL=5$|POLL=1|" \
+            -e "s|^BOOT_GUARD_FILE=.*$|BOOT_GUARD_FILE=$_td/boot-guard|" \
+            "$SELF" > "$_td/expose-test.sh" || exit 1
+        chmod +x "$_td/expose-test.sh"
+        grep -q "^LOG=$_td/expose.log$" "$_td/expose-test.sh" || exit 1
+        grep -q "^LOCKFILE=$_td/expose.lock$" "$_td/expose-test.sh" || exit 1
+        grep -q "^LOCK_WAIT=2$" "$_td/expose-test.sh" || exit 1
+        grep -q "^CLOSE_LOOP_FAIL_LIMIT=2$" "$_td/expose-test.sh" || exit 1
+        grep -q "^POLL=1$" "$_td/expose-test.sh" || exit 1
+        grep -q "^BOOT_GUARD_FILE=$_td/boot-guard$" "$_td/expose-test.sh" || exit 1
+
+        printf 'PATH=%s\n@reboot %s %s boot-close >>%s 2>&1\n' \
+            "$BOOT_GUARD_PATH" "$(id -un)" "$_td/expose-test.sh" "$_td/expose.log" > "$_td/boot-guard"
+        chmod 644 "$_td/boot-guard"
+
+        cat > "$_td/bin/stat" <<'EOF'
+#!/bin/sh
+for _arg in "$@"; do _last=$_arg; done
+case "$_last" in
+    */boot-guard)
+        case "$*" in
+            *"%U %A"*) printf '%s\n' "root -rw-r--r--"; exit 0 ;;
+        esac
+        ;;
+esac
+exec /usr/bin/stat "$@"
+EOF
+        chmod +x "$_td/bin/stat"
+
+        cat > "$_td/bin/docker" <<EOF
+#!/bin/sh
+_sf="$_td/serve_open"
+case "\$*" in
+    *"serve --bg"*) : > "\$_sf"; printf '%s\n' '{"TCP":{"443":{"HTTPS":true}},"Web":{"fnos.tail9dc815.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8010"}}}}}' > "\$_sf"; exit 0 ;;
+    *"serve status --json"*)
+        if [ -f "\$_sf" ]; then cat "\$_sf"; else echo "No serve config"; fi
+        exit 0
+        ;;
+    *"serve status"*)
+        if [ -f "\$_sf" ]; then cat "\$_sf"; else echo "No serve config"; fi
+        exit 0
+        ;;
+    *"serve reset"*) rm -f "\$_sf"; exit 0 ;;
+    *"tailscale version"*) exit 0 ;;
+    *) exit 1 ;;
+esac
+EOF
+        chmod +x "$_td/bin/docker"
+
+        PATH="$_td/bin:$PATH"
+        _open_out=$(EXPOSE_LOCK_HELD=1 "$_td/expose-test.sh" open 300 2>&1); _orc=$?
+        if [ "$_orc" -ne 0 ] || ! printf '%s' "$_open_out" | grep -q 'EXPOSE_OK'; then
+            echo "  FAIL  selftest open 失败（rc=$_orc）：$_open_out"; exit 1
+        fi
+        _sfile="$_td/.expose-state/deadline"
+        _wtok=$(cut -d' ' -f2 "$_sfile" 2>/dev/null)
+        _wpf="$_td/.expose-state/pid.$_wtok"
+        _wdpid=$(cut -d' ' -f1 "$_wpf" 2>/dev/null)
+        _wdst=$(cut -d' ' -f3 "$_wpf" 2>/dev/null)
+        if [ -z "$_wdpid" ] || ! kill -0 "$_wdpid" 2>/dev/null; then
+            echo "  FAIL  看门狗未登记到 pid.<tok>（wtok=$_wtok wdpid=$_wdpid）"; exit 1
+        fi
+        if flock -n "$_td/expose.lock" true 2>/dev/null; then
+            echo "  pass  open 返回后互斥锁已立即释放（flock -n 立即成功）"
+        else
+            echo "  FAIL  open 返回后互斥锁仍被占用"; exit 1
+        fi
+        if [ ! -d "/proc/$_wdpid/fd" ] || [ ! -r "/proc/$_wdpid/environ" ]; then
+            echo "  FAIL  无法读取 /proc/$_wdpid/fd 或 environ"
+            exit 1
+        fi
+        if ls -l "/proc/$_wdpid/fd" 2>/dev/null | grep -qF "$_td/expose.lock"; then
+            echo "  FAIL  看门狗仍持有互斥锁 fd"; exit 1
+        fi
+        echo "  pass  看门狗未持有锁文件 fd"
+        if tr '\0' '\n' < "/proc/$_wdpid/environ" 2>/dev/null | grep -q '^EXPOSE_LOCK_HELD='; then
+            echo "  FAIL  看门狗继承了 EXPOSE_LOCK_HELD"; exit 1
+        fi
+        echo "  pass  看门狗未继承 EXPOSE_LOCK_HELD"
+        _close_out=$("$_td/expose-test.sh" close 2>&1); _crc=$?
+        if [ "$_crc" -ne 0 ] || ! printf '%s' "$_close_out" | grep -q 'CLOSE_OK'; then
+            echo "  FAIL  暴露窗口期内 close 失败（rc=$_crc）：$_close_out"; exit 1
+        fi
+        echo "  pass  暴露窗口期内 close 正常拿锁完成关闭"
     ) || _fail=1
     if [ "$_fail" -eq 0 ]; then echo "SELFTEST_PASS"; else echo "SELFTEST_FAIL"; exit 1; fi
     ;;
