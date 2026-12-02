@@ -2385,3 +2385,73 @@ def test_acquire_lock_create_false_open_error_plus_stat_race_enoent_reraises_ori
     finally:
         os.close(root)
 
+
+def test_acquire_lock_create_false_refuses_symlinked_lock_file(tmp_path: Path):
+    outside = tmp_path / "outside.lock"
+    outside.write_text("")
+    inside = tmp_path / "root"
+    inside.mkdir()
+    (inside / ".staging.lock").symlink_to(outside)
+    root = open_root(str(inside))
+    try:
+        with pytest.raises(LockDisciplineError):
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+    finally:
+        os.close(root)
+    assert outside.read_text() == ""
+    assert not (inside / ".staging.lock.holder").exists()
+
+
+def test_acquire_lock_create_false_refuses_directory_lock_file(tmp_path: Path):
+    (tmp_path / ".staging.lock").mkdir()
+    root = open_root(str(tmp_path))
+    try:
+        with pytest.raises(LockDisciplineError):
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+    finally:
+        os.close(root)
+    assert [p.name for p in tmp_path.iterdir()] == [".staging.lock"]
+
+
+def test_acquire_lock_create_false_refuses_fifo_lock_file(tmp_path: Path):
+    os.mkfifo(str(tmp_path / ".staging.lock"))
+    root = open_root(str(tmp_path))
+    try:
+        with pytest.raises(LockDisciplineError):
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+    finally:
+        os.close(root)
+    assert not (tmp_path / ".staging.lock.holder").exists()
+
+
+def test_acquire_lock_create_false_refuses_socket_via_stat_probe(
+        tmp_path: Path, monkeypatch):
+    import socket
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    monkeypatch.chdir(tmp_path)
+    try:
+        sock.bind(".staging.lock")
+    finally:
+        sock.close()
+    root = open_root(str(tmp_path))
+    try:
+        with pytest.raises(LockDisciplineError):
+            acquire_lock(
+                root, ".staging.lock", tool="qmt_fetch",
+                write_holder=False, create=False,
+            )
+    finally:
+        os.close(root)
+    assert not (tmp_path / ".staging.lock.holder").exists()
+
+
