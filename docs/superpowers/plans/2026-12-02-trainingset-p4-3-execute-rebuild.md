@@ -238,21 +238,21 @@
 - Reference: `backend/rebuild_training_sets.py`, `backend/generate_rebuild_sql.py`
 - Persistent artifacts (outside repo & outside `~/qmt_trial_out/`): `~/.local/state/kline-trainer-p4-3/`
 
-- [ ] **Step 1: R1 只读检查并启动 Mac `qmt-trial`（唯一操作者冻结豁免）**
+- [x] **Step 1: R1 只读检查并启动 Mac `qmt-trial`（唯一操作者冻结豁免）**
   - 启动 `qmt-trial`，核实 `kline_trial` 端口与连接可用，不执行任何写入/DDL。
 
-- [ ] **Step 2: R2 执行真实重建与确定性自证**
+- [x] **Step 2: R2 执行真实重建与确定性自证**
   - 准备全新输出目录与持久化目录 `~/.local/state/kline-trainer-p4-3/out-v2`、`~/.local/state/kline-trainer-p4-3/scratch` 与 `~/.local/state/kline-trainer-p4-3/manifest-v2.json`。
   - 执行 `backend/rebuild_training_sets.py`（首轮 `--p11-sql docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql`），确认：返回码 `0`、确定性自证通过、`source_counts_before == source_counts_after` 且全为只读 `SELECT`、3 个 `end_datetime` 精确匹配 `1777996799` / `1782835199` / `1782835199`。
 
-- [ ] **Step 3: 完成 §7 判据 5 新旧对照并立即停止 `qmt-trial`**
+- [x] **Step 3: 完成 §7 判据 5 新旧对照并立即停止 `qmt-trial`**
   - 只读打开 `~/qmt_trial_out/` 旧包与 `out-v2` 新包内 `.db`：
     - 验证新包 `PRAGMA user_version == 2` 且成员名为 `<code>_<start>.db`；
     - 逐根比对 `end_global_index` 确认：`daily`/`monthly`/`3m` 逐根不变；`weekly` 变动根数严格为 `0 / 1 / 1`；`15m` 分布为 `差 4: 2573 根, 差 3: 1 根, 差 0: 120 根`；`60m` 分布为 `差 19: 643 根, 差 8: 1 根, 差 0: 142 根`（三个包一致）；
     - 验证新包每根 K 线 `end_global_index` 均严格等于按 spec §2.2 公式反算值。
   - 立即 `docker stop qmt-trial`。
 
-- [ ] **Step 4: 更新 `p11` 模板来源头注释 → R3 生成双副本 SQL 并持久化保存，确认 R0 锁会话仍存活**
+- [x] **Step 4: 更新 `p11` 模板来源头注释 → R3 生成双副本 SQL 并持久化保存，确认 R0 锁会话仍存活**
   - **先于 R3**：修改 `docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql:4-6` 注释，将过时的「从 Mac `kline_trial` 读出第 1 代」说明订正为「起点与右端源自 2026-08-24 基线，第 2 代七元组与指纹由切片一 P4-3 R2 从同源重建并写入 NAS（对应 `2026-08-14-qmt-nas-deployment-design.md §2.5-e`）」，保留其余内容与第 1 代 `VALUES` 不动。
   - 运行 `backend/generate_rebuild_sql.py --manifest ~/.local/state/kline-trainer-p4-3/manifest-v2.json --out-dir ~/.local/state/kline-trainer-p4-3/sql_repo --deploy-dir ~/.local/state/kline-trainer-p4-3/sql_deploy`，验证三份 SQL 两副本逐字节一致且 `p11` 仅替换了 `VALUES`；核实 R0 持久锁会话仍健康存活并向用户汇报结果，等待 CP-5 确认。
 
@@ -430,7 +430,26 @@ Unresolved blockers: none
   - 本地守护控制器 `~/.local/state/kline-trainer-p4-3/lock_controller.py`（`lock_ctl.sock`）持 NAS `kline_trainer` 唯一持久双向管道 `psql` 会话，获取 `pg_advisory_lock(1110727918)` 成功并持续保持存活：
     - `database_oid=16384`, `pid=620`, `backend_start='2026-12-02 03:13:09.571836 UTC'`, `lock_key=1110727918`；
     - 旁路查 `pg_locks` + `pg_stat_activity` 精确匹配 1 行（`ExclusiveLock`, `granted=t`, `state=idle`）；控制器 `heartbeat`（`0005` `fsync`/`P6b` 前后两次）均返回 `ok=True, pid=620`。
-- （R1–R7 后续阶段待 CP-4 / CP-5 用户授权后继续执行与补充）
+- **R1 + R2（Mac `qmt-trial` 只读重建与确定性自证，2026-12-02）**：
+  - 唯一豁免 `docker start qmt-trial`（端口 `55446` → `kline_trial`），运行 `backend/rebuild_training_sets.py --p11-sql ../docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql`，输出至 `~/.local/state/kline-trainer-p4-3/out-v2` 与 `manifest-v2.json`（退出码 `0`）；
+  - **源库只读计数**：`statements_issued = 62`（全纯读 `SELECT`）；`source_counts_before == source_counts_after`（`klines.count = 66356`, `stock_coverage.count = 2`, `stocks.count = 2`, `training_sets.count = 3`, `training_sets.max_id = 3`）；
+  - **确定性自证**：自动二次运行验证目录 `~/.local/state/kline-trainer-p4-3/scratch/rebuild-verify-q36lz8xu` 逐字节完全一致；
+  - **权威第 2 代七元组与 CRC32**：
+    - `000001.SZ`, `start=1756656000`, `end=1777996799`, `schema_version=2`, `/data/training-sets/000001.SZ_1756656000.zip`, `content_hash = d05c7a27`（旧 `851f9444`）；
+    - `600519.SH`, `start=1762099200`, `end=1782835199`, `schema_version=2`, `/data/training-sets/600519.SH_1762099200.zip`, `content_hash = 3ed63584`（旧 `32892a5f`）；
+    - `000001.SZ`, `start=1762099200`, `end=1782835199`, `schema_version=2`, `/data/training-sets/000001.SZ_1762099200.zip`, `content_hash = 3b487658`（旧 `150d8d6c`）。
+- **§7 判据 5 新旧对照 + 立即停容器**：
+  - 只读对照 `~/qmt_trial_out/*.zip`（`user_version=1`）与 `~/.local/state/kline-trainer-p4-3/out-v2/*.zip`（`user_version=2`，成员名均唯一为 `<code>_<start>.db`）：
+    - `daily` / `monthly` / `3m`：三包全部 **0 根变化**；
+    - `weekly`：`000001.SZ_1756656000` 变 **0 根**、`600519.SH_1762099200` 变 **1 根**、`000001.SZ_1762099200` 变 **1 根**（严格 `0 / 1 / 1`）；
+    - `15m`：三包分布均严格为 `{4: 2573, 3: 1, 0: 120}`；
+    - `60m`：三包分布均严格为 `{19: 643, 8: 1, 0: 142}`；
+    - 全包每根 K 线用 `generate_training_sets.period_end` 公式反算 `end_global_index` 100% 匹配。
+  - 随即执行 `docker stop qmt-trial`（`qmt-trial exited`），校验 `~/qmt_trial_out/*.zip` CRC32 原样未动（`851f9444`/`150d8d6c`/`32892a5f`）。
+- **P11 来源头注释订正 + R3 SQL 生成**：
+  - 先修订 `docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql:4-5` 来源头注释（第 1 代 `VALUES` 不动），再执行 `backend/generate_rebuild_sql.py` 生成第 2 代 `P11` / `P15` / `P11b` 至 `~/.local/state/kline-trainer-p4-3/{sql_repo,sql_deploy}`；三份 SQL 双副本 `diff -q` 逐字节一致，`p11` 仅替换了 `p11_expected VALUES`；
+  - 复核 NAS R0 持久锁（`pid=620`）心跳 `ok=True` 且旁路 `pg_locks` 仍在持有（`granted=t`）。
+- （R4–R7 待 CP-5 用户授权后执行与补充）
 
 ---
 
