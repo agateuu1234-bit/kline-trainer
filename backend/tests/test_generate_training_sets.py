@@ -1103,3 +1103,240 @@ def test_generate_one_training_set_uses_shared_load_gating_inputs(monkeypatch, t
     assert seen == [code], (
         f"generate_one_training_set 没有调到模块级的 load_gating_inputs（记录到 {seen}）"
         " —— 说明它还留着一份自己的读库副本，两份会各自漂移")
+
+
+# ===== QMT Plan 4c-S1 Task 3：assemble_from_windows 原子 zip 落地 + output_dir_fd =====
+
+def test_assemble_from_windows_reuses_pinned_fd_across_rename(tmp_path):
+    import os
+    from generate_training_sets import assemble_from_windows
+    from qmt_fsroot import open_root
+
+    real_out = tmp_path / "out"
+    moved_out = tmp_path / "out_moved"
+    real_out.mkdir()
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+
+    pinned_fd = open_root(str(real_out))
+    try:
+        real_out.rename(moved_out)
+        real_out.mkdir()  # 诱饵目录：同名但不是原 inode
+        gts = assemble_from_windows(
+            real_out,
+            stock_code="000001.SZ",
+            stock_name="平安",
+            start_datetime=start,
+            end_datetime=end,
+            windows=windows,
+            output_dir_fd=pinned_fd,
+        )
+        # 调用方 fd 不得被关闭，且写入落在原 inode（moved_out），诱饵目录为空
+        assert os.fstat(pinned_fd).st_ino == moved_out.stat().st_ino
+        assert list(real_out.iterdir()) == []
+        moved_zip = moved_out / f"000001.SZ_{start}.zip"
+        assert moved_zip.is_file()
+        assert gts.path == real_out / f"000001.SZ_{start}.zip"
+        assert gts.content_hash == crc32_hex(moved_zip.read_bytes())
+    finally:
+        os.close(pinned_fd)
+
+
+@pytest.mark.parametrize("use_pinned_fd", [False, True])
+def test_assemble_from_windows_replaces_target_symlink_without_following(tmp_path, use_pinned_fd):
+    import os
+    from generate_training_sets import assemble_from_windows
+    from qmt_fsroot import open_root
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    outside = tmp_path / "outside.zip"
+    outside.write_bytes(b"DO-NOT-TOUCH")
+
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+    target = out_dir / f"000001.SZ_{start}.zip"
+    target.symlink_to(outside)
+
+    fd = open_root(str(out_dir)) if use_pinned_fd else None
+    try:
+        gts = assemble_from_windows(
+            out_dir,
+            stock_code="000001.SZ",
+            stock_name="平安",
+            start_datetime=start,
+            end_datetime=end,
+            windows=windows,
+            output_dir_fd=fd,
+        )
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+    assert outside.read_bytes() == b"DO-NOT-TOUCH"
+    assert target.is_file() and not target.is_symlink()
+    assert gts.content_hash == crc32_hex(target.read_bytes())
+
+
+def test_assemble_from_windows_cleans_tmp_and_preserves_existing_on_error(tmp_path, monkeypatch):
+    import os
+    import generate_training_sets as g
+
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+    final_zip = tmp_path / f"000001.SZ_{start}.zip"
+    final_zip.write_bytes(b"ORIGINAL-VALID-ZIP")
+
+    def boom_replace(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom_replace)
+    with pytest.raises(OSError, match="disk full"):
+        g.assemble_from_windows(
+            tmp_path,
+            stock_code="000001.SZ",
+            stock_name="平安",
+            start_datetime=start,
+            end_datetime=end,
+            windows=windows,
+        )
+
+    assert final_zip.read_bytes() == b"ORIGINAL-VALID-ZIP"
+    assert list(tmp_path.iterdir()) == [final_zip]
+
+
+def test_assemble_from_windows_calls_fsync_dir_and_preserves_determinism(tmp_path, monkeypatch):
+    import os
+    import stat as _st
+    import generate_training_sets as g
+    from qmt_fsroot import open_root
+
+    fsynced: list[int] = []
+    real_fsync_dir = g.fsync_dir
+
+    def spy_fsync_dir(fd: int) -> None:
+        fsynced.append(fd)
+        real_fsync_dir(fd)
+
+    monkeypatch.setattr(g, "fsync_dir", spy_fsync_dir)
+
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    fd_a = open_root(str(dir_a))
+    try:
+        gts_a = g.assemble_from_windows(
+            dir_a, stock_code="000001.SZ", stock_name="平安",
+            start_datetime=start, end_datetime=end, windows=windows, output_dir_fd=fd_a,
+        )
+        assert fsynced == [fd_a]
+    finally:
+        os.close(fd_a)
+
+    gts_b = g.assemble_from_windows(
+        dir_b, stock_code="000001.SZ", stock_name="平安",
+        start_datetime=start, end_datetime=end, windows=windows,
+    )
+    assert len(fsynced) == 2
+
+    # 与 zip_and_hash 直接打包同一 SQLite 对比确定性与 ZipInfo 契约
+    with zipfile.ZipFile(gts_a.path) as zf:
+        assert zf.namelist() == [f"000001.SZ_{start}.db"]
+        info = zf.infolist()[0]
+        assert info.date_time == (1980, 1, 1, 0, 0, 0)
+        assert info.compress_type == zipfile.ZIP_DEFLATED
+        assert info.external_attr == (_st.S_IFREG | 0o644) << 16
+        db_bytes = zf.read(info.filename)
+
+    ref_db = tmp_path / f"000001.SZ_{start}.db"
+    ref_db.write_bytes(db_bytes)
+    ref_zip = tmp_path / "ref.zip"
+    ref_hash = zip_and_hash(ref_db, ref_zip)
+
+    assert gts_a.content_hash == gts_b.content_hash == ref_hash
+    assert gts_a.path.read_bytes() == gts_b.path.read_bytes() == ref_zip.read_bytes()
+
+
+@pytest.mark.parametrize("bad_code", ["../evil", "/tmp/evil", "a/b", "a\\b", ".", "..", ""])
+def test_assemble_from_windows_rejects_traversal_stock_code_even_with_pinned_fd(tmp_path, bad_code):
+    import os
+    from generate_training_sets import assemble_from_windows
+    from qmt_fsroot import open_root
+
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+
+    with pytest.raises(GenerateSkipException):
+        assemble_from_windows(
+            tmp_path, stock_code=bad_code, stock_name="X",
+            start_datetime=start, end_datetime=end, windows=windows,
+        )
+
+    fd = open_root(str(tmp_path))
+    try:
+        with pytest.raises(GenerateSkipException):
+            assemble_from_windows(
+                tmp_path, stock_code=bad_code, stock_name="X",
+                start_datetime=start, end_datetime=end, windows=windows,
+                output_dir_fd=fd,
+            )
+    finally:
+        os.close(fd)
+
+
+def test_generate_one_training_set_and_batch_forward_output_dir_fd(monkeypatch, tmp_path):
+    import asyncio
+    import generate_training_sets as g
+    from tests._qmt_fixtures import gen_valid_sources
+    from tests.test_b2_reconnect_integration import _FakeConn
+    from qmt_ingest import build_stock_import
+
+    code = "000001.SZ"
+    s1, sd, e1, ed = gen_valid_sources(code)
+    bundle = build_stock_import(s1, sd, stock_code=code, stock_name="平安",
+                                entry_1m=e1, entry_daily=ed)
+    bars = {p: pd.DataFrame(bundle.records[p]).sort_values("datetime").reset_index(drop=True)
+            for p in g.PERIODS}
+    cov = bundle.coverage
+    conn = _FakeConn(code, bars, {
+        "dense_1m_start_date": cov.start_date,
+        "dense_1m_end_date": cov.end_date,
+        "dropped_1m_dates": json.dumps([d.isoformat() for d in cov.dropped_dates]),
+        "dense_day_count": cov.dense_day_count,
+    })
+
+    seen_assemble: list = []
+    real_assemble = g.assemble_from_windows
+
+    def spy_assemble(output_dir, *, stock_code, stock_name, start_datetime, end_datetime,
+                     windows, output_dir_fd=None):
+        seen_assemble.append(output_dir_fd)
+        return real_assemble(
+            output_dir, stock_code=stock_code, stock_name=stock_name,
+            start_datetime=start_datetime, end_datetime=end_datetime,
+            windows=windows, output_dir_fd=None,
+        )
+
+    monkeypatch.setattr(g, "assemble_from_windows", spy_assemble)
+    asyncio.run(g.generate_one_training_set(conn, code, tmp_path, random.Random(0),
+                                            output_dir_fd=123))
+    assert seen_assemble == [123]
+
+    seen_one: list = []
+
+    async def spy_one(c, sc, out_dir, rng=None, max_retries=8, output_dir_fd=None):
+        seen_one.append(output_dir_fd)
+        raise GenerateSkipException("stop")
+
+    monkeypatch.setattr(g, "generate_one_training_set", spy_one)
+    asyncio.run(g.generate_batch(conn, 1, tmp_path, random.Random(0), output_dir_fd=456))
+    assert seen_one == [456]

@@ -21,8 +21,10 @@
 from __future__ import annotations
 
 import calendar
+import contextlib
 import datetime as _dt
 import json
+import os
 import random
 import sqlite3
 import stat
@@ -36,6 +38,13 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
+from qmt_fsroot import (
+    PathDisciplineError,
+    fsync_dir,
+    open_root,
+    open_under,
+    split_relative_components,
+)
 from qmt_normalize import is_valid_stock_code, trading_date
 from qmt_normalize import _SH as _SHANGHAI      # ⭐ 刻意复用私有常量而非另建一个 ZoneInfo：
                                                 #    本片的整个主题就是「不要写第二份」，
@@ -419,6 +428,109 @@ def build_training_set_sqlite(db_path: Path, *, stock_code: str, stock_name: str
         conn.close()
 
 
+def _build_zip_info(arcname: str) -> zipfile.ZipInfo:
+    """确定性 ZipInfo（spec §3.4）：固定 mtime、ZIP_DEFLATED 与 S_IFREG|0644。"""
+    info = zipfile.ZipInfo(filename=arcname, date_time=(1980, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    # 固定权限位，避免 umask 影响字节；必须带 S_IFREG 类型位——消费端
+    # （ios DefaultZipExtractor）按 entry.type 分流，缺类型位只能靠解压库的
+    # 兜底启发式（无尾部斜杠猜 .file），不是靠这一位本身。
+    info.external_attr = (stat.S_IFREG | 0o644) << 16
+    return info
+
+
+def _close_fd_or_note(fd: int, pending: Optional[BaseException]) -> None:
+    """关闭描述符，且绝不让收尾错误顶替在途异常。"""
+    try:
+        os.close(fd)
+    except Exception as exc:
+        if pending is None:
+            raise
+        pending.add_note(f"关描述符失败（fd={fd}）——{type(exc).__name__}: {exc}")
+
+
+class _CloseFd:
+    """异常安全地持有并关闭一个独立 fd。"""
+
+    __slots__ = ("_fd",)
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def __enter__(self) -> int:
+        return self._fd
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        _close_fd_or_note(self._fd, exc)
+        return False
+
+
+def _validate_zip_target_name(stock_code: str, final_name: str) -> None:
+    """词法单分量校验（不走 resolve()）：拒绝穿越或绝对路径 stock_code。"""
+    if (
+        not stock_code
+        or stock_code in (".", "..")
+        or "/" in stock_code
+        or "\\" in stock_code
+        or "\x00" in stock_code
+    ):
+        raise GenerateSkipException(
+            f"{stock_code}: 装配路径逃出 output_dir（拒绝写入，信任边界校验）"
+        )
+    try:
+        parts = split_relative_components(final_name)
+    except PathDisciplineError as exc:
+        raise GenerateSkipException(
+            f"{stock_code}: 装配路径逃出 output_dir（拒绝写入，信任边界校验）"
+        ) from exc
+    if len(parts) != 1 or "\\" in final_name or "\x00" in final_name:
+        raise GenerateSkipException(
+            f"{stock_code}: 装配路径逃出 output_dir（拒绝写入，信任边界校验）"
+        )
+
+
+def _atomic_write_zip_at(dir_fd: int, db_path: Path, final_name: str) -> str:
+    """经已钉住的 dir_fd 原子写入 zip 并返回 CRC32（不跟随目标符号链接，R19-F3/R57-F1）。"""
+    tmp_name = f".{final_name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    wfd = os.open(
+        tmp_name,
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+        0o644,
+        dir_fd=dir_fd,
+    )
+    try:
+        try:
+            raw_fh = os.fdopen(wfd, "wb")
+        except BaseException as exc:
+            _close_fd_or_note(wfd, exc)
+            raise
+        with raw_fh:
+            with zipfile.ZipFile(raw_fh, "w") as zf:
+                zf.writestr(_build_zip_info(db_path.name), db_path.read_bytes())
+            raw_fh.flush()
+            os.fsync(raw_fh.fileno())
+        rfd = open_under(dir_fd, tmp_name, flags=os.O_RDONLY)
+        try:
+            rf = os.fdopen(rfd, "rb")
+        except BaseException as exc:
+            _close_fd_or_note(rfd, exc)
+            raise
+        with rf:
+            content_hash = crc32_hex(rf.read())
+        # 直接传 dir_fd（禁 os.supports_dir_fd 探测，O4-F14）；replace 不跟随目标符号链接
+        os.replace(tmp_name, final_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException as exc:
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        except OSError as uexc:
+            exc.add_note(f"清理临时 zip {tmp_name!r} 失败——{type(uexc).__name__}: {uexc}")
+        raise
+    fsync_dir(dir_fd)
+    return content_hash
+
+
 def zip_and_hash(db_path: Path, zip_path: Path) -> str:
     """D3：把 .db 压进 zip → 返回整个 zip 文件字节的 CRC32（8 字符小写）。
 
@@ -427,12 +539,7 @@ def zip_and_hash(db_path: Path, zip_path: Path) -> str:
     而运维侧「产物有疑就重跑、必得同一批包」这条恢复前提完全架在本条上。
     ⛔ 成员名仍是 `db_path.name`（`<code>_<start>.db`），契约不变。
     """
-    info = zipfile.ZipInfo(filename=db_path.name, date_time=(1980, 1, 1, 0, 0, 0))
-    info.compress_type = zipfile.ZIP_DEFLATED
-    # 固定权限位，避免 umask 影响字节；必须带 S_IFREG 类型位——消费端
-    # （ios DefaultZipExtractor）按 entry.type 分流，缺类型位只能靠解压库的
-    # 兜底启发式（无尾部斜杠猜 .file），不是靠这一位本身。
-    info.external_attr = (stat.S_IFREG | 0o644) << 16
+    info = _build_zip_info(db_path.name)
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr(info, db_path.read_bytes())
     return crc32_hex(zip_path.read_bytes())
@@ -440,37 +547,39 @@ def zip_and_hash(db_path: Path, zip_path: Path) -> str:
 
 def assemble_from_windows(output_dir: Path, *, stock_code: str, stock_name: str,
                           start_datetime: int, end_datetime: int,
-                          windows: dict[str, pd.DataFrame]) -> GeneratedTrainingSet:
-    """纯装配（不碰 PG）：已门控的 windows → 赋 index → 建 SQLite → zip → CRC32。
+                          windows: dict[str, pd.DataFrame],
+                          output_dir_fd: Optional[int] = None) -> GeneratedTrainingSet:
+    """纯装配（不碰 PG）：已门控的 windows → 赋 index → 建 SQLite → 原子 zip → CRC32。
 
     **取代 Plan 1 里 fail-closed 停用的 assemble_training_set**（codex PF1-R10-F1）：
     旧函数自带"月线里随机选起点"，绕过 D2 dense 覆盖门与 D9 per-day 硬门；本函数
     **不选起点**——起点/窗口由安全纯入口 build_training_windows 门控后传入，
-    本函数只负责序列化。文件名/end_datetime 语义沿用 PR #74 既有契约（B3 按路径下载）。"""
-    windows = assign_global_indices(windows)
+    本函数只负责序列化。文件名/end_datetime 语义沿用 PR #74 既有契约（B3 按路径下载）。
+
+    `output_dir_fd`（R19-F3/R57-F1/R60-F2）：给了就复用调用方的 fd（且不关闭它）；
+    没给则以 `open_root` 无跟随打开 `output_dir`，并在返回前关闭。"""
     fname = f"{stock_code}_{start_datetime}"
-    zip_path = output_dir / f"{fname}.zip"
-    # 纵深防御（codex R4-F1）：调用方（generate_one_training_set）已校验 stock_code
-    # 规范格式，但本函数本身也被 host pytest 直接以任意 stock_code 调用（纯装配层
-    # 契约）——万一未来有别的调用点跳过了那道校验，这里再断言最终路径确实落在
-    # output_dir 之下。含 `/`、`..` 的坏 stock_code 会让 `output_dir / f"{fname}.zip"`
-    # 目录穿越，甚至（stock_code 本身是绝对路径时）让 `/` 运算符整体丢弃 output_dir，
-    # 都会被这里挡住，而不是真的写到 output_dir 之外。
-    if output_dir.resolve() not in zip_path.resolve().parents:
-        raise GenerateSkipException(
-            f"{stock_code}: 装配路径逃出 output_dir（拒绝写入，信任边界校验）")
+    final_name = f"{fname}.zip"
+    _validate_zip_target_name(stock_code, final_name)
+    windows = assign_global_indices(windows)
+    zip_path = output_dir / final_name
+
+    owns_fd = output_dir_fd is None
+    dir_fd = open_root(str(output_dir)) if owns_fd else output_dir_fd
+    cm = _CloseFd(dir_fd) if owns_fd else contextlib.nullcontext(dir_fd)
+
     # 中间 .db 建在**临时目录**（codex PF2-R5-F1）：它是纯构建中间产物——从不登记、
     # 无人引用。放最终目录会留崩溃残渣，而 `_TRAINING_SET_DDL` 是裸 `CREATE TABLE`
     # （无 IF NOT EXISTS）→ 下次同起点重试撞 `table meta already exists`
     # （`sqlite3.OperationalError`，**不是** GenerateSkipException）→ 中止整轮 sweep。
     # 文件名仍用 `{code}_{start}.db` 以保持 zip 内 arcname 契约不变。
-    # 注：zip 直接写最终路径不受此影响——`ZipFile(path, "w")` 会截断重写，天然自愈。
-    with tempfile.TemporaryDirectory() as _tmp:
-        db_path = Path(_tmp) / f"{fname}.db"
-        build_training_set_sqlite(db_path, stock_code=stock_code, stock_name=stock_name,
-                                  start_datetime=start_datetime, end_datetime=end_datetime,
-                                  windows=windows)
-        content_hash = zip_and_hash(db_path, zip_path)
+    with cm as pinned_fd:
+        with tempfile.TemporaryDirectory() as _tmp:
+            db_path = Path(_tmp) / f"{fname}.db"
+            build_training_set_sqlite(db_path, stock_code=stock_code, stock_name=stock_name,
+                                      start_datetime=start_datetime, end_datetime=end_datetime,
+                                      windows=windows)
+            content_hash = _atomic_write_zip_at(pinned_fd, db_path, final_name)
     return GeneratedTrainingSet(path=zip_path, content_hash=content_hash,
                                 stock_code=stock_code, stock_name=stock_name,
                                 start_datetime=start_datetime, end_datetime=end_datetime,
@@ -480,7 +589,6 @@ def assemble_from_windows(output_dir: Path, *, stock_code: str, stock_name: str,
 # ===== 薄 asyncpg PG 壳 + CLI（D1/D13：不单测，B3/NAS 集成 scope）=====
 import argparse
 import asyncio
-import os
 
 # klines 列：复制进训练组 SQLite 的列（指标由 B1 预计算，D15 B2 不重算）
 _KLINE_SELECT_COLS = ("period, datetime, open, high, low, close, volume, amount, "
@@ -632,7 +740,8 @@ def _stock_name_of(stock_code: str) -> str:
 
 async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
                                     rng: Optional[random.Random] = None,
-                                    max_retries: int = 8) -> GeneratedTrainingSet:
+                                    max_retries: int = 8,
+                                    output_dir_fd: Optional[int] = None) -> GeneratedTrainingSet:
     """D7 + Plan 2b 重接：取各周期 bars → 读 stock_coverage 权威 dense 覆盖 →
     走安全纯入口 build_training_windows（D2 dense 门 + D6 before/after + D9 per-day
     硬门 + bounded retry）→ 纯装配 → 登记。
@@ -741,7 +850,8 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
             gts = assemble_from_windows(output_dir, stock_code=stock_code,
                                         stock_name=_stock_name_of(stock_code),
                                         start_datetime=int(start_datetime),
-                                        end_datetime=int(after_end), windows=windows)
+                                        end_datetime=int(after_end), windows=windows,
+                                        output_dir_fd=output_dir_fd)
 
             # ON CONFLICT DO NOTHING = **最终兜底**（codex 明确要求保留）：上面的写前
             # 检查已覆盖「另一个持有本锁的 B2 session 抢先登记同一起点」这条主路径；
@@ -761,7 +871,8 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
 
 
 async def generate_batch(conn, target_count: int, output_dir: Path,
-                         rng: Optional[random.Random] = None) -> list:
+                         rng: Optional[random.Random] = None,
+                         output_dir_fd: Optional[int] = None) -> list:
     """D10：B4 调度器直接调用。循环生成直到 target_count 个，或**连续一整轮**（len(codes)
     次连续 skip、一次成功都没有）判定确实无进展为止（防死循环）。
 
@@ -785,7 +896,9 @@ async def generate_batch(conn, target_count: int, output_dir: Path,
         code = codes[i % len(codes)]
         i += 1
         try:
-            out.append(await generate_one_training_set(conn, code, output_dir, rng))
+            out.append(await generate_one_training_set(
+                conn, code, output_dir, rng, output_dir_fd=output_dir_fd
+            ))
             consecutive_skips = 0
         except GenerateSkipException as exc:
             consecutive_skips += 1
