@@ -265,20 +265,25 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" HOME=\"\$HOME\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" config --format json | env -u PYTHONOPTIMIZE python3 -c '
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 from urllib.parse import unquote, urlsplit
 d = sys.argv[1]
 cfg = json.load(sys.stdin)
 dsn = cfg[\"services\"][\"api\"][\"environment\"][\"DATABASE_URL\"]
+db_env = cfg[\"services\"][\"db\"][\"environment\"]
+expected_db = db_env[\"POSTGRES_DB\"]
+expected_user = db_env[\"POSTGRES_USER\"]
 u = urlsplit(dsn)
 user = unquote(u.username or \"\")
 pw = unquote(u.password or \"\")
 host = u.hostname or \"\"
 port = str(u.port or \"\")
 db = (u.path or \"\").lstrip(\"/\")
-if host != \"db\" or port != \"5432\":
+if u.scheme not in (\"postgresql\", \"postgres\") or u.query or u.fragment or host != \"db\" or port != \"5432\":
     raise SystemExit(\"BAD_DB_TARGET\")
-if not user or not pw or not db:
+if not re.fullmatch(r\"[A-Za-z0-9_][A-Za-z0-9_-]*\", db) or db != expected_db:
+    raise SystemExit(\"BAD_DB_TARGET\")
+if not re.fullmatch(r\"[A-Za-z0-9_][A-Za-z0-9_-]*\", user) or user != expected_user or not pw:
     raise SystemExit(\"BAD_DB_CRED_FIELDS\")
 clean_env = {\"PATH\": os.environ.get(\"PATH\", \"\"), \"HOME\": os.environ.get(\"HOME\", \"\")}
 cids = subprocess.check_output(

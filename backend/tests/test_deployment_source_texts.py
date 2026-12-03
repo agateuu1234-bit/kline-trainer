@@ -168,7 +168,10 @@ _PIPED_REMOTE_PY_RE = re.compile(
     r"\bdocker\s+compose\b[^\n]*\bconfig\b[^\n]*--format\s+json[^\n]*\|\s*(?:env\s+-u\s+PYTHONOPTIMIZE\s+)?(?:/usr/bin/)?python3\b"
 )
 _PY_COMPOSE_ECHO_RE = re.compile(
-    r"(?:sys\.stdin\.read|json\.dumps\s*\(|print\s*\([^)]*(?:\bcfg\b|\bdsn\b|\bpw\b|DATABASE_URL|POSTGRES_PASSWORD))"
+    r"(?:sys\.stdin\.read|sys\.stdout\.(?:write|writelines)|shutil\.copyfileobj|"
+    r"\bfor\s+\w+\s+in\s+sys\.stdin\b|\b(?:list|tuple)\s*\(\s*sys\.stdin\b|"
+    r"\.join\s*\(\s*sys\.stdin\b|\bjson\.dumps?\s*\(|\bpprint\b|"
+    r"print\s*\([^)]*(?:\bcfg\b|\bdsn\b|\bpw\b|DATABASE_URL|POSTGRES_PASSWORD|sys\.stdin))"
 )
 _PSQL_SECRET_ARGV_RE = re.compile(
     r"\bpsql\b[^\n]*(?:\$\{?(?:DATABASE_URL|POSTGRES_PASSWORD|PW)\}?|postgresql://|postgres://)"
@@ -179,6 +182,9 @@ _REQUIRED_DEPLOYMENT_SENTINELS = (
     "AUTH_POS_OK",
     "AUTH_NEG_OK",
     "BAD_DB_TARGET",
+    "POSTGRES_DB",
+    "POSTGRES_USER",
+    "re.fullmatch",
     "PGPASSWORD",
     "set -o pipefail",
     "grep -qx 'name: kline-trainer' \"$DIR/docker-compose.yml\"",
@@ -259,6 +265,10 @@ def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
             violations.append(
                 f"line {lineno}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{line.strip()[:120]}"
             )
+        if _RAW_COMPOSE_CONFIG_RE.search(line) and _PY_COMPOSE_ECHO_RE.search(line):
+            violations.append(
+                f"line {lineno}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
+            )
         if _PSQL_SECRET_ARGV_RE.search(line):
             violations.append(
                 f"line {lineno}: 禁止把含口令 DATABASE_URL / 口令变量直接放进 psql 命令行参数：{line.strip()[:120]}"
@@ -267,7 +277,7 @@ def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
         block_text = "\n".join(block_lines)
         if _RAW_COMPOSE_CONFIG_RE.search(block_text) and _PY_COMPOSE_ECHO_RE.search(block_text):
             violations.append(
-                f"block@{start_line}: 管道 python3 消费者不得回显完整 stdin / cfg / dsn / pw / json.dumps"
+                f"block@{start_line}: 管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
             )
         if "python3" in block_text and _PY_ASSERT_RE.search(block_text):
             violations.append(
@@ -293,7 +303,7 @@ def test_deployment_has_required_sanitized_gates_and_rollout_sentinels():
 
 
 def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv():
-    """负向对照：裸打印 compose config、python3 管道回显、跨行 psql DSN 参数及内联 assert 均必被守卫抓出。"""
+    """负向对照：裸打印 compose config、围栏内外 python3 管道回显/复制、跨行 psql DSN 参数及内联 assert 均必被守卫抓出。"""
     sample_leaks = [
         "```bash",
         'ssh $NAS "cd $DIR && docker compose config --format json"',
@@ -314,11 +324,23 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
         'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; d=json.load(sys.stdin); print(json.dumps(d))\'"',
         "```",
         "```bash",
+        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import sys; sys.stdout.writelines(sys.stdin)\'"',
+        "```",
+        "```bash",
+        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import shutil,sys; shutil.copyfileobj(sys.stdin, sys.stdout)\'"',
+        "```",
+        "```bash",
         "ssh $NAS \"python3 -c '\nassert True\n'\"",
         "```",
+        # 无围栏单行命令同样必须拦截
+        'ssh $NAS "docker compose config --format json | python3 -c \'import sys; print(sys.stdin.read())\'"',
     ]
     hits = _find_deployment_secret_leaks(sample_leaks)
-    assert len(hits) == 9, f"9 条违规样本应全部命中守卫，实际仅命中 {len(hits)} 条：{hits}"
+    # 5 条 line-only（裸 config x2, psql x3）+ 5 条 fenced python echo（line+block 各记 1 -> 10）+ 1 条 block assert + 1 条 unfenced line echo = 17
+    assert any("line 28:" in h for h in hits), f"未拦截无围栏 python3 管道回显：{hits}"
+    assert any("block@20:" in h for h in hits), f"未拦截围栏内 sys.stdout.writelines(sys.stdin)：{hits}"
+    assert any("block@23:" in h for h in hits), f"未拦截围栏内 shutil.copyfileobj：{hits}"
+    assert len(hits) == 17, f"违规样本命中数异常（实际 {len(hits)} 条）：{hits}"
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
