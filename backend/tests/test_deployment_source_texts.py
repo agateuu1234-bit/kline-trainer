@@ -163,9 +163,13 @@ def test_p7_source_rule_rejects_deleted_r4_verification_clause():
 
 # ── 部署手册口令脱敏、Compose 配置隔离与唯一迁移入口守卫 ─────────────────
 
-_RAW_COMPOSE_CONFIG_RE = re.compile(r"\bdocker\s+compose\b[^\n]*\bconfig\b")
+_CMD_BOUNDARY_RE = re.compile(r"&&|\|\||[;\n|]|(?<![<>])&")
+_RAW_COMPOSE_CONFIG_RE = re.compile(
+    r"\bdocker\s+compose\b(?:(?!&&|\|\||[;\n|]|(?<![<>])&).)*?\bconfig\b"
+)
+_FORMAT_JSON_RE = re.compile(r"--format\s+json(?=\s|$)")
 _PIPED_REMOTE_PY_RE = re.compile(
-    r"\bdocker\s+compose\b[^\n]*\bconfig\b[^\n]*--format\s+json[^\n]*\|\s*(?:env\s+-u\s+PYTHONOPTIMIZE\s+)?(?:/usr/bin/)?python3\b"
+    r"\|\s*(?:env\s+-u\s+PYTHONOPTIMIZE\s+)?(?:/usr/bin/)?python3\b"
 )
 _PY_COMPOSE_ECHO_RE = re.compile(
     r"(?:sys\.stdin\.read|sys\.stdout\.(?:write|writelines)|shutil\.copyfileobj|"
@@ -312,13 +316,27 @@ def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
     return logical
 
 
+def _is_sanitized_compose_config(line: str, config_end: int) -> bool:
+    """校验单次 `docker compose ... config` 调用紧接在当前命令内通过 `--format json | ... python3` 脱敏消费。"""
+    boundary = _CMD_BOUNDARY_RE.search(line, pos=config_end)
+    if boundary is None or boundary.group(0) != "|":
+        return False
+    args_before_pipe = line[config_end:boundary.start()]
+    return bool(
+        _FORMAT_JSON_RE.search(args_before_pipe)
+        and _PIPED_REMOTE_PY_RE.match(line, pos=boundary.start())
+    )
+
+
 def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
     violations: list[str] = []
     for lineno, line in _iter_deployment_command_lines(lines):
-        if _RAW_COMPOSE_CONFIG_RE.search(line) and not _PIPED_REMOTE_PY_RE.search(line):
-            violations.append(
-                f"line {lineno}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{line.strip()[:120]}"
-            )
+        for match in _RAW_COMPOSE_CONFIG_RE.finditer(line):
+            if not _is_sanitized_compose_config(line, match.end()):
+                snippet = line[match.start():].splitlines()[0][:120]
+                violations.append(
+                    f"line {lineno}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{snippet}"
+                )
         if _RAW_COMPOSE_CONFIG_RE.search(line) and _PY_COMPOSE_ECHO_RE.search(line):
             violations.append(
                 f"line {lineno}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
@@ -392,10 +410,100 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
                 "'\"",
             ],
         ),
+        (
+            "fenced_multiline_sanitized_then_raw_config",
+            [
+                "```bash",
+                'ssh $NAS "',
+                "  docker compose --project-name kline-trainer config --format json | env -u PYTHONOPTIMIZE python3 -c '",
+                "import json, sys",
+                'print(\\"PORTS_OK\\")',
+                "'",
+                "  docker compose config --format json",
+                '"',
+                "```",
+            ],
+        ),
+        (
+            "unfenced_multiline_raw_then_sanitized_config",
+            [
+                'ssh $NAS "',
+                "  docker compose config --format json",
+                "  docker compose --project-name kline-trainer config --format json | python3 -c '",
+                "import json, sys",
+                'print(\\"PORTS_OK\\")',
+                "'",
+                '"',
+            ],
+        ),
+        (
+            "sameline_sanitized_and_raw_config",
+            [
+                'ssh $NAS "docker compose config --format json | python3 -c \'print(1)\' && docker compose config --format json"',
+            ],
+        ),
+        (
+            "sameline_raw_then_unrelated_pipe",
+            [
+                'ssh $NAS "docker compose config --format json; echo ok | python3 -c \'print(1)\'"',
+            ],
+        ),
+        (
+            "piped_via_tee_before_python3",
+            [
+                'ssh $NAS "docker compose config --format json | tee /tmp/cfg.json | python3 -c \'print(1)\'"',
+            ],
+        ),
+        (
+            "unfenced_sq_multiline_sanitized_then_raw_config",
+            [
+                "ssh $NAS '",
+                '  docker compose --project-name kline-trainer config --format json | python3 -c "print(\\"PORTS_OK\\")"',
+                "  docker compose config --format json",
+                "'",
+            ],
+        ),
     ]
     for label, snippet in cases:
         hits = _find_deployment_secret_leaks(snippet)
         assert hits, f"负向用例 {label} 未被守卫拦截：{snippet!r}"
+
+    # 混合用例须精确命中 1 条裸调用且不误伤同脚本内合法脱敏管道
+    cases_by_label = dict(cases)
+    for mixed_label in (
+        "fenced_multiline_sanitized_then_raw_config",
+        "unfenced_multiline_raw_then_sanitized_config",
+        "sameline_sanitized_and_raw_config",
+        "unfenced_sq_multiline_sanitized_then_raw_config",
+    ):
+        mixed_hits = _find_deployment_secret_leaks(cases_by_label[mixed_label])
+        assert len(mixed_hits) == 1, f"混合脚本 {mixed_label} 预期仅报 1 条裸调用违规，实际：{mixed_hits}"
+        assert "--project-name kline-trainer" not in mixed_hits[0]
+        assert "docker compose config --format json" in mixed_hits[0]
+
+    # 正向对照：单条跨行反斜杠续行 + 多行 python3 -c 脱敏管道，及管道符后跨行写法均不得误报
+    valid_multiline = [
+        "```bash",
+        'ssh $NAS "cd $DIR && docker compose \\',
+        "  --project-name kline-trainer \\",
+        "  -f $DIR/docker-compose.yml \\",
+        "  config --format json \\",
+        "  | env -u PYTHONOPTIMIZE python3 -c '",
+        "import json, sys",
+        'cfg = json.load(sys.stdin); print(\\"PORTS_OK\\")',
+        "'\"",
+        "```",
+    ]
+    assert _find_deployment_secret_leaks(valid_multiline) == []
+
+    valid_pipe_newline = [
+        'ssh $NAS "cd $DIR && docker compose --project-name kline-trainer config --format json |',
+        "  env -u PYTHONOPTIMIZE python3 -c '",
+        "import json, sys",
+        'print(\\"PORTS_OK\\")',
+        "'\"",
+    ]
+    assert _find_deployment_secret_leaks(valid_pipe_newline) == []
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
