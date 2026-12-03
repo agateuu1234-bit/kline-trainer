@@ -13,20 +13,20 @@
 -- ⚠️ 未来大表在线迁移路径（按 0004 同约定保留说明）：
 --    本表当前仅 3 行，可直接执行全表扫描式 ADD CONSTRAINT。
 --    若未来存量扩展为大表，不得直接持 ACCESS EXCLUSIVE 锁全表扫描，应走在线路径：
---      1. ALTER TABLE training_sets ADD CONSTRAINT ck_training_sets_file_path_relative CHECK (...) NOT VALID;
+--      1. ALTER TABLE public.training_sets ADD CONSTRAINT ck_training_sets_file_path_relative CHECK (...) NOT VALID;
 --      2. 停写/清洗历史非法 file_path（注意：0006/triage.sql 会把 NOT VALID 态判为 S-UNKNOWN）；
---      3. ALTER TABLE training_sets VALIDATE CONSTRAINT ck_training_sets_file_path_relative;
+--      3. ALTER TABLE public.training_sets VALIDATE CONSTRAINT ck_training_sets_file_path_relative;
 
 BEGIN;
 
-ALTER TABLE training_sets
+ALTER TABLE public.training_sets
   ADD CONSTRAINT ck_training_sets_file_path_relative CHECK (
       file_path ~ '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$'
       AND position('..' in file_path) = 0
       AND char_length(file_path) <= 255
   );
 
-COMMENT ON COLUMN training_sets.file_path
+COMMENT ON COLUMN public.training_sets.file_path
   IS '相对训练组根目录的规范单层 .zip 文件名（如 000001.SZ_1756656000.zip）；禁止绝对路径、目录分隔符与 ..。';
 
 COMMIT;

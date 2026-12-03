@@ -10,9 +10,9 @@
 
 BEGIN;
 
-ALTER TABLE training_sets
+ALTER TABLE public.training_sets
   DROP CONSTRAINT IF EXISTS ck_training_sets_file_path_relative;
 
-COMMENT ON COLUMN training_sets.file_path IS NULL;
+COMMENT ON COLUMN public.training_sets.file_path IS NULL;
 
 COMMIT;

@@ -10,8 +10,8 @@ import re
 from pathlib import Path
 
 import pglast
-from pglast.ast import AlterTableStmt, Constraint
-from pglast.enums import AlterTableType, ConstrType, TransactionStmtKind
+from pglast.ast import AlterTableStmt, CommentStmt, Constraint
+from pglast.enums import AlterTableType, ConstrType, ObjectType, TransactionStmtKind
 from pglast.visitors import Visitor
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "sql" / "migrations"
@@ -317,22 +317,30 @@ def test_migration_0006_readme_triage_sql_matches_canonical_file():
 
 
 def test_migration_0006_forward_adds_check_and_comment():
-    """校验 0006/forward.sql CHECK 约束文本、pglast AST 精确大小写正则节点及 NOT VALID 在线注释。"""
+    """校验 0006/forward.sql schema 限定 DDL、CHECK 约束文本、pglast AST 精确大小写正则节点及 NOT VALID 在线注释。"""
     fwd_path = MIG_0006 / "forward.sql"
     sql = _sql_normalized(fwd_path)
-    assert "add constraint ck_training_sets_file_path_relative check" in sql
+    assert "alter table public.training_sets add constraint ck_training_sets_file_path_relative check" in sql
     assert "position('..' in file_path) = 0" in sql
     assert "char_length(file_path) <= 255" in sql
-    assert "comment on column training_sets.file_path is" in sql
+    assert "comment on column public.training_sets.file_path is" in sql
 
     raw_text = fwd_path.read_text(encoding="utf-8")
+    assert "ALTER TABLE public.training_sets ADD CONSTRAINT" in raw_text, "0006/forward.sql 须在在线路径注释中限定 public.training_sets"
+    assert "ALTER TABLE public.training_sets VALIDATE CONSTRAINT" in raw_text, "0006/forward.sql 须在 VALIDATE 步骤中限定 public.training_sets"
     assert "NOT VALID" in raw_text, "0006/forward.sql 须记录大表在线 NOT VALID 路径"
     assert "VALIDATE CONSTRAINT" in raw_text, "0006/forward.sql 须记录 VALIDATE CONSTRAINT 步骤"
 
     stmts = [s.stmt for s in pglast.parse_sql(raw_text)]
     check_constraints: list[Constraint] = []
+    comment_targets: list[list[str]] = []
     for stmt in stmts:
-        if isinstance(stmt, AlterTableStmt) and stmt.relation and stmt.relation.relname == "training_sets":
+        if (
+            isinstance(stmt, AlterTableStmt)
+            and stmt.relation
+            and stmt.relation.schemaname == "public"
+            and stmt.relation.relname == "training_sets"
+        ):
             for cmd in stmt.cmds or ():
                 if (
                     cmd.subtype == AlterTableType.AT_AddConstraint
@@ -341,7 +349,12 @@ def test_migration_0006_forward_adds_check_and_comment():
                     and cmd.def_.conname == "ck_training_sets_file_path_relative"
                 ):
                     check_constraints.append(cmd.def_)
-    assert len(check_constraints) == 1, f"应恰好添加 1 条 ck_training_sets_file_path_relative，实测 {len(check_constraints)}"
+        elif isinstance(stmt, CommentStmt) and stmt.objtype == ObjectType.OBJECT_COLUMN:
+            comment_targets.append([n.sval for n in (stmt.object or ()) if hasattr(n, "sval")])
+    assert len(check_constraints) == 1, f"应恰好对 public.training_sets 添加 1 条 ck_training_sets_file_path_relative，实测 {len(check_constraints)}"
+    assert comment_targets == [["public", "training_sets", "file_path"]], (
+        f"COMMENT ON COLUMN 必须精确限定为 public.training_sets.file_path，实测 {comment_targets!r}"
+    )
 
     regex_nodes: list[tuple[str, str]] = []
 
@@ -367,7 +380,31 @@ def test_migration_0006_forward_adds_check_and_comment():
 
 
 def test_migration_0006_rollback_drops_constraint_and_clears_comment():
-    """0006/rollback.sql 必须删除 ck_training_sets_file_path_relative 并清空 file_path 列注释。"""
-    sql = _sql_normalized(MIG_0006 / "rollback.sql")
-    assert "drop constraint if exists ck_training_sets_file_path_relative" in sql
-    assert "comment on column training_sets.file_path is null" in sql
+    """0006/rollback.sql 必须以 public.training_sets 显式限定删除约束并清空 file_path 列注释。"""
+    rb_path = MIG_0006 / "rollback.sql"
+    sql = _sql_normalized(rb_path)
+    assert "alter table public.training_sets drop constraint if exists ck_training_sets_file_path_relative" in sql
+    assert "comment on column public.training_sets.file_path is null" in sql
+
+    stmts = [s.stmt for s in pglast.parse_sql(rb_path.read_text(encoding="utf-8"))]
+    dropped_on_public = [
+        cmd.name
+        for stmt in stmts
+        if isinstance(stmt, AlterTableStmt)
+        and stmt.relation
+        and stmt.relation.schemaname == "public"
+        and stmt.relation.relname == "training_sets"
+        for cmd in (stmt.cmds or ())
+        if cmd.subtype == AlterTableType.AT_DropConstraint
+    ]
+    assert dropped_on_public == ["ck_training_sets_file_path_relative"], (
+        f"rollback.sql 必须在 public.training_sets 上删除约束，实测 {dropped_on_public!r}"
+    )
+    comment_targets = [
+        [n.sval for n in (stmt.object or ()) if hasattr(n, "sval")]
+        for stmt in stmts
+        if isinstance(stmt, CommentStmt) and stmt.objtype == ObjectType.OBJECT_COLUMN
+    ]
+    assert comment_targets == [["public", "training_sets", "file_path"]], (
+        f"rollback.sql COMMENT ON COLUMN 必须精确限定为 public.training_sets.file_path，实测 {comment_targets!r}"
+    )

@@ -19,9 +19,12 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -167,7 +170,8 @@ def test_p7_source_rule_rejects_deleted_r4_verification_clause():
 # ── 部署手册口令脱敏、Compose 配置隔离与唯一迁移入口守卫 ─────────────────
 
 _SHELL_PUNCT_CHARS = ";&|<>\n()"
-_REDIR_OPS = frozenset({">", ">>", "<", "<<", ">&", "<&", "<>", ">|"})
+_OUTPUT_REDIR_OPS = frozenset({">", ">>", ">|", "<>", ">&", "&>", "&>>"})
+_REDIR_OPS = _OUTPUT_REDIR_OPS | frozenset({"<", "<<", "<&"})
 _SHELL_CONTROL_OPS = frozenset({"&&", "||", ";", "|", "&", "\n", "(", ")"})
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _ENV_ARG_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
@@ -194,6 +198,9 @@ _PSQL_SECRET_ARGV_RE = re.compile(
     r"\bpsql\b[^\n]*(?:\$\{?(?:DATABASE_URL|POSTGRES_PASSWORD|PW)\}?|postgresql://|postgres://)"
 )
 _PY_ASSERT_RE = re.compile(r"^\s*assert\b", re.MULTILINE)
+_COMPOSE_CONFIG_RAW_RE = re.compile(
+    r"(?:^|[\s`($;&|\"'])docker(?:\s+(?:[^\n]*?\s+)?compose|-compose)\s+(?:[^\n]*?\s+)?config(?=$|[\s`)\";&|'])"
+)
 _REQUIRED_DEPLOYMENT_SENTINELS = (
     "PORTS_OK",
     "AUTH_POS_OK",
@@ -620,11 +627,7 @@ def _has_compose_config_text(text: str) -> bool:
     try:
         pipelines = _tokenize_shell_pipelines(text)
     except ValueError:
-        return bool(
-            re.search(r"\bdocker\b", text)
-            and re.search(r"\bcompose\b", text)
-            and re.search(r"\bconfig\b", text)
-        )
+        return bool(_COMPOSE_CONFIG_RAW_RE.search(text))
     for pipeline in pipelines:
         for cmd_tokens in pipeline:
             raw_argv, _ = _strip_redirections(cmd_tokens)
@@ -654,11 +657,7 @@ def _inspect_shell_text_for_compose_leaks(
     try:
         pipelines = _tokenize_shell_pipelines(text)
     except ValueError as exc:
-        if (
-            re.search(r"\bdocker\b", text)
-            and re.search(r"\bcompose\b", text)
-            and re.search(r"\bconfig\b", text)
-        ):
+        if _COMPOSE_CONFIG_RAW_RE.search(text):
             violations.append(
                 f"{context}: 含 docker compose config 的命令存在未闭合引号/转义，无法安全解析：{exc}"
             )
@@ -692,13 +691,16 @@ def _inspect_shell_text_for_compose_leaks(
             local_parsed_count += 1
             parsed_compose_count += 1
             if any(
-                op in {">", ">>", ">|", "<>"}
-                and fd in (None, "1")
-                and target != "/dev/null"
+                (fd in (None, "1") and op in {">", ">>", ">|", "<>", ">&"})
+                or op in {"&>", "&>>"}
+                or (
+                    op in _OUTPUT_REDIR_OPS
+                    and not (fd == "2" and op in {">", ">>", ">|"} and target == "/dev/null")
+                )
                 for fd, op, target in redirs
             ):
                 violations.append(
-                    f"{context}: 禁止将 docker compose config 标准输出重定向落盘：{' '.join(raw_argv)[:120]}"
+                    f"{context}: 禁止对 docker compose config 使用非 2>/dev/null 的输出重定向或文件描述符复制：{' '.join(raw_argv)[:120]}"
                 )
             if not has_fmt_json or idx + 1 >= len(parsed_cmds):
                 violations.append(
@@ -725,7 +727,7 @@ def _inspect_shell_text_for_compose_leaks(
                     f"{context}: 命令行内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
                 )
     local_raw_count = sum(
-        len(re.findall(r"\bdocker\b[^\n]*?\bcompose\b[^\n]*?\bconfig\b", " ".join(ra)))
+        len(_COMPOSE_CONFIG_RAW_RE.findall(" ".join(ra)))
         for ra in local_non_ssh_argvs
     )
     if local_parsed_count < local_raw_count:
@@ -975,6 +977,36 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
                 """ssh $NAS 'cat < "$(docker compose config --format json >&2; printf /dev/null)"'""",
             ],
         ),
+        (
+            "ssh_redirect_stdout_1gt2",
+            [
+                r'''ssh $NAS 'docker compose config --format json 1>&2 | python3 -c "print(\"PORTS_OK\")"' ''',
+            ],
+        ),
+        (
+            "ssh_redirect_stdout_gt_amp_2",
+            [
+                r'''ssh $NAS 'docker compose config --format json >&2 | python3 -c "print(\"PORTS_OK\")"' ''',
+            ],
+        ),
+        (
+            "ssh_redirect_combined_amp_gt",
+            [
+                r'''ssh $NAS 'docker compose config --format json &> /tmp/out | python3 -c "print(\"PORTS_OK\")"' ''',
+            ],
+        ),
+        (
+            "ssh_redirect_stderr_to_file",
+            [
+                r'''ssh $NAS 'docker compose config --format json 2>/tmp/leak.err | python3 -c "print(\"PORTS_OK\")"' ''',
+            ],
+        ),
+        (
+            "ssh_redirect_stdout_to_dev_null",
+            [
+                r'''ssh $NAS 'docker compose config --format json > /dev/null | python3 -c "print(\"PORTS_OK\")"' ''',
+            ],
+        ),
     ]
     for label, snippet in cases:
         hits = _find_deployment_secret_leaks(snippet)
@@ -1045,6 +1077,353 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
         r'''ssh $NAS 'if command -v docker >/dev/null 2>&1; then docker compose config --format json | python3 -c "print(\"PORTS_OK\")"; fi' ''',
     ]
     assert _find_deployment_secret_leaks(valid_if_command_v_docker) == []
+
+    valid_hyphenated_filename_in_redir = [
+        """ssh $NAS 'cat < "/srv/docker-compose-config.md"'""",
+    ]
+    assert _find_deployment_secret_leaks(valid_hyphenated_filename_in_redir) == []
+    assert not _COMPOSE_CONFIG_RAW_RE.search('cat /srv/docker-compose-config.md')
+
+    valid_sanitized_pipefail_devnull = [
+        r'''ssh $NAS '(set -o pipefail; env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock" docker compose config --format json 2>/dev/null | env -u PYTHONOPTIMIZE python3 -c "print(\"PORTS_OK\")")' ''',
+    ]
+    assert _find_deployment_secret_leaks(valid_sanitized_pipefail_devnull) == []
+
+    # 显式验证 raw-count 正则：命令置换/反引号/bash -c 命中 >= 1，字面连字符路径为 0
+    for cmd_sub_sample in (
+        'cat $(docker compose config --format json >&2; printf /dev/null)',
+        'OUT=$(docker compose config --format json)',
+        'OUT=`docker compose config --format json`',
+        "bash -c 'docker compose config --format json'",
+    ):
+        assert len(_COMPOSE_CONFIG_RAW_RE.findall(cmd_sub_sample)) >= 1
+
+
+def _extract_unique_code_block(marker_a: str, marker_b: str) -> str:
+    """从 DEPLOYMENT_MD 提取唯一同时包含两个标记的围栏代码块文本。"""
+    lines = DEPLOYMENT_MD.read_text(encoding="utf-8").splitlines()
+    matches = [
+        "\n".join(block)
+        for _, block in _iter_code_blocks(lines)
+        if marker_a in "\n".join(block) and marker_b in "\n".join(block)
+    ]
+    assert len(matches) == 1, (
+        f"DEPLOYMENT_MD 中同时含 {marker_a!r} 与 {marker_b!r} 的代码块应恰好 1 个，实测 {len(matches)} 个"
+    )
+    return matches[0]
+
+
+def _extract_ssh_remotes_from_block(block: str) -> list[str]:
+    """用 shlex 管线拆分从围栏代码块中提取所有 `ssh` 调用的远端命令文本（不执行下游本地管道）。"""
+    remotes: list[str] = []
+    for pipeline in _tokenize_shell_pipelines(block):
+        for cmd_tokens in pipeline:
+            raw_argv, _ = _strip_redirections(cmd_tokens)
+            argv = _strip_env_and_assignments(raw_argv)
+            if argv and os.path.basename(argv[0]) == "ssh":
+                remote = _extract_ssh_remote_command(argv)
+                if remote:
+                    # shlex(posix=True) 在双引号内保留 `\$`，还原成远端实际看到的 `$`
+                    remotes.append(remote.replace(r"\$", "$"))
+    return remotes
+
+
+def _bash_expand_ssh_remote_cmd(ssh_block: str, *, dir_value: str) -> str:
+    """用真实 bash 对单条 `ssh $NAS "..."` 做本地引号展开，返回精确送达远端的 shell 字符串。"""
+    wrapper = (
+        f"NAS='dummy@nas'; DIR={shlex.quote(dir_value)}; "
+        "ssh() { shift; printf '%s' \"$*\"; };\n"
+        + ssh_block
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", wrapper],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout
+
+
+def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path():
+    """Major 1/2/4：所有 NAS docker/compose 调用须钉死本机 socket（无 HOME/CONTEXT/CONFIG）、项目参数与 search_path=public。"""
+    text = DEPLOYMENT_MD.read_text(encoding="utf-8")
+    lines = text.splitlines()
+
+    assert "sed 's/=.*/=<hidden>/'" not in text, "禁止残留会泄露多行续行的 sed .env 脱敏命令"
+    assert text.count("<redacted-non-kv-line>") >= 2, "P5-pre 与 P5 两处均须使用 fail-closed awk .env 脱敏"
+    assert "BAD_COMPOSE_OR_DSN" in text, "P5-pre 内联 Python 须兜底为固定诊断 BAD_COMPOSE_OR_DSN"
+    assert "BAD_COMPOSE_PORTS" in text, "P8 内联 Python 须兜底为固定诊断 BAD_COMPOSE_PORTS"
+    assert "0005/forward.sql" in text and "search_path=public" in text
+
+    # clean_env 与全部命令均不得保留 HOME / DOCKER_CONTEXT / DOCKER_CONFIG
+    assert '"HOME"' not in text and 'HOME="$HOME"' not in text and 'HOME=\\"$HOME\\"' not in text
+    assert "DOCKER_CONTEXT=" not in text and "DOCKER_CONFIG=" not in text
+
+    expected_pin = 'env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock"'
+    expected_pin_argv = ["env", "-i", "PATH=$PATH", "DOCKER_HOST=unix:///var/run/docker.sock"]
+    expected_compose_flags = (
+        '--project-name kline-trainer --project-directory "$DIR" '
+        '-f "$DIR/docker-compose.yml" --env-file "$DIR/.env"'
+    )
+    expected_compose_argv = [
+        "--project-name", "kline-trainer",
+        "--project-directory", "$DIR",
+        "-f", "$DIR/docker-compose.yml",
+        "--env-file", "$DIR/.env",
+    ]
+
+    # 校验所有代码块内的 ssh 调用：凡调用 docker / docker compose / verify-backup.sh，均须钉死 NAS 本机 daemon 与显式 compose 参数
+    checked_ssh_blocks = 0
+    checked_docker_cmds = 0
+    for start_line, block_lines in _iter_code_blocks(lines):
+        block = "\n".join(block_lines).strip()
+        remotes = _extract_ssh_remotes_from_block(block)
+        if not remotes:
+            continue
+        checked_ssh_blocks += 1
+        for remote in remotes:
+            # 1. 远端文本内任何 $(... docker ...) 命令置换也必须钉死 env -i ... DOCKER_HOST
+            for cmdsub in re.findall(r"\$\([^)]*\bdocker\b[^)]*\)", remote):
+                assert expected_pin in cmdsub, (
+                    f"block@{start_line} 命令置换内 docker 未钉死 {expected_pin!r}：{cmdsub[:140]}"
+                )
+            # 2. 逐条解析远端管线内的简单命令，精确校验每一个 docker / verify-backup.sh 调用
+            for pipeline in _tokenize_shell_pipelines(remote):
+                for cmd_tokens in pipeline:
+                    raw_argv, _ = _strip_redirections(cmd_tokens)
+                    argv = _strip_env_and_assignments(raw_argv)
+                    if not argv:
+                        continue
+                    exe = os.path.basename(argv[0])
+                    if exe in ("docker", "2026-08-24-qmt-nas-verify-backup.sh"):
+                        checked_docker_cmds += 1
+                        trimmed = list(raw_argv)
+                        while trimmed and trimmed[0] in _SHELL_PREFIX_KEYWORDS:
+                            trimmed = trimmed[1:]
+                        assert trimmed[:4] == expected_pin_argv and trimmed[4:5] == [argv[0]], (
+                            f"block@{start_line} 命令未以 {expected_pin_argv!r} 紧接 {argv[0]!r} 开头：{raw_argv!r}"
+                        )
+                        if exe == "docker" and len(argv) > 1 and argv[1] == "compose":
+                            assert argv[2:10] == expected_compose_argv, (
+                                f"block@{start_line} docker compose 缺少显式项目/目录/文件/env 参数：{argv!r}"
+                            )
+                    elif exe == "python3" and "docker" in " ".join(argv):
+                        assert '"DOCKER_HOST": "unix:///var/run/docker.sock"' in " ".join(argv), (
+                            f"block@{start_line} 内联 Python 调用 docker 未钉死 DOCKER_HOST"
+                        )
+    assert checked_ssh_blocks >= 20, f"ssh 代码块数量异常偏少（{checked_ssh_blocks}），防空转"
+    assert checked_docker_cmds >= 25, f"NAS docker/verify-backup 命令校验数异常偏少（{checked_docker_cmds}），防空转"
+
+    # P6 全部迁移与回滚文件命令均须使用 compose exec -T -e PGOPTIONS="-c search_path=public" db psql
+    for sql_rel in (
+        "sql/migrations/0006_training_sets_relative_file_path/triage.sql",
+        "sql/migrations/0005_schema_version_fail_closed/forward.sql",
+        "sql/2026-12-02-qmt-nas-p11c-relativize-file-path.sql",
+        "sql/migrations/0006_training_sets_relative_file_path/forward.sql",
+        "sql/migrations/0006_training_sets_relative_file_path/rollback.sql",
+        "sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql",
+    ):
+        found = False
+        for _, block_lines in _iter_code_blocks(lines):
+            block = "\n".join(block_lines).strip()
+            if sql_rel not in block:
+                continue
+            for remote in _extract_ssh_remotes_from_block(block):
+                if (
+                    expected_pin in remote
+                    and f"docker compose {expected_compose_flags} exec -T -e PGOPTIONS=\"-c search_path=public\" db psql"
+                    in remote
+                    and f"< {sql_rel}" in remote
+                ):
+                    found = True
+                    break
+            if found:
+                break
+        assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS search_path=public 执行 {sql_rel} 的命令块"
+
+
+def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
+    """Major 2：直接从 deployment.md 提取并执行 P5-pre/P8 内联 Python 校验器与 .env awk 脱敏命令，验证零泄露 fail-closed。"""
+    # 1. 提取 P5-pre、P8 与 P5 .env awk 脱敏代码块
+    p5_pre_block = _extract_unique_code_block("AUTH_POS_OK", "AUTH_NEG_OK")
+    p8_block = _extract_unique_code_block("PORTS_OK", "BAD_API_PORT_BIND")
+    awk_block = _extract_unique_code_block("<redacted-non-kv-line>", ".env")
+
+    p5_pre_remote = _bash_expand_ssh_remote_cmd(p5_pre_block, dir_value=str(tmp_path))
+    p8_remote = _bash_expand_ssh_remote_cmd(p8_block, dir_value=str(tmp_path))
+
+    p5_py_match = re.search(r"python3 -c '\n(.*?)\n'", p5_pre_remote, re.DOTALL)
+    p8_py_match = re.search(r"python3 -c '\n(.*?)\n'", p8_remote, re.DOTALL)
+    assert p5_py_match, "未能从 P5-pre 提取内联 Python 脚本"
+    assert p8_py_match, "未能从 P8 提取内联 Python 脚本"
+    p5_py = p5_py_match.group(1)
+    p8_py = p8_py_match.group(1)
+
+    # 2. 直接执行 P5-pre 内联 Python：恶意/畸形含密 DSN 与空 stdin 必非零退出、零 Traceback、零口令泄露
+    malformed_secret_cfg = json.dumps({
+        "services": {
+            "api": {"environment": {"DATABASE_URL": "postgresql://kline:MY_TOP_SECRET@db:MY_TOP_SECRET/kline_trainer"}},
+            "db": {"environment": {"POSTGRES_DB": "kline_trainer", "POSTGRES_USER": "kline"}},
+        }
+    })
+    res_dsn = subprocess.run(
+        [sys.executable, "-c", p5_py, str(tmp_path)],
+        input=malformed_secret_cfg,
+        capture_output=True,
+        text=True,
+    )
+    assert res_dsn.returncode != 0
+    assert res_dsn.stdout == ""
+    assert "MY_TOP_SECRET" not in (res_dsn.stdout + res_dsn.stderr)
+    assert "Traceback" not in (res_dsn.stdout + res_dsn.stderr)
+    assert "BAD_COMPOSE_OR_DSN" in res_dsn.stderr
+
+    res_p5_empty = subprocess.run(
+        [sys.executable, "-c", p5_py, str(tmp_path)],
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    assert res_p5_empty.returncode != 0
+    assert res_p5_empty.stdout == ""
+    assert "Traceback" not in res_p5_empty.stderr
+    assert "BAD_COMPOSE_OR_DSN" in res_p5_empty.stderr
+
+    # 3. 直接执行 P8 内联 Python：空 stdin、非回环绑定与合法 127.0.0.1:8010->8000
+    res_p8_empty = subprocess.run(
+        [sys.executable, "-c", p8_py],
+        input="",
+        capture_output=True,
+        text=True,
+    )
+    assert res_p8_empty.returncode != 0
+    assert res_p8_empty.stdout == ""
+    assert "Traceback" not in res_p8_empty.stderr
+    assert "BAD_COMPOSE_PORTS" in res_p8_empty.stderr
+
+    bad_port_cfg = json.dumps({
+        "services": {"api": {"ports": [{"host_ip": "0.0.0.0", "published": "8010", "target": 8000}]}}
+    })
+    res_bad_port = subprocess.run(
+        [sys.executable, "-c", p8_py],
+        input=bad_port_cfg,
+        capture_output=True,
+        text=True,
+    )
+    assert res_bad_port.returncode != 0
+    assert "BAD_API_PORT_BIND" in res_bad_port.stderr
+    assert "Traceback" not in res_bad_port.stderr
+
+    good_port_cfg = json.dumps({
+        "services": {"api": {"ports": [{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}]}}
+    })
+    res_good_port = subprocess.run(
+        [sys.executable, "-c", p8_py],
+        input=good_port_cfg,
+        capture_output=True,
+        text=True,
+    )
+    assert res_good_port.returncode == 0
+    assert res_good_port.stdout.strip() == "PORTS_OK"
+
+    # 4. 端到端执行完整 P5-pre 与 P8 shell 管道：验证 env -i 清掉 HOME/DOCKER_CONTEXT/DOCKER_CONFIG、2>/dev/null 抑制 stderr 与 pipefail 传播
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    py3_link = bin_dir / "python3"
+    py3_link.symlink_to(sys.executable)
+    fake_docker_impl = tmp_path / "fake_docker.py"
+    fake_docker_impl.write_text(
+        f"""import json, os, pathlib, sys
+for forbidden in ("HOME", "DOCKER_CONTEXT", "DOCKER_CONFIG", "FAKE_DOCKER_MODE"):
+    if forbidden in os.environ:
+        sys.stderr.write(f"LEAKED_ENV={{forbidden}}\\n")
+        raise SystemExit(91)
+if os.environ.get("DOCKER_HOST") != "unix:///var/run/docker.sock":
+    sys.stderr.write("BAD_DOCKER_HOST\\n")
+    raise SystemExit(92)
+mode = pathlib.Path({str(tmp_path / '.fake_docker_mode')!r}).read_text(encoding="utf-8").strip()
+if mode == "fail_with_secret_stderr":
+    sys.stderr.write("COMPOSE_SECRET_ERR=TOP_SECRET_VALUE\\n")
+    raise SystemExit(15)
+if mode == "fail_after_good_stdout":
+    sys.stdout.write(json.dumps({{"services": {{"api": {{"ports": [{{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}}]}}}}}}))
+    sys.stderr.write("COMPOSE_LATE_SECRET=TOP_SECRET_VALUE\\n")
+    raise SystemExit(23)
+sys.stdout.write(json.dumps({{"services": {{"api": {{"ports": [{{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}}]}}}}}}))
+""",
+        encoding="utf-8",
+    )
+    fake_docker = bin_dir / "docker"
+    # shebang 用 #!/bin/sh 再 exec 带引号的 sys.executable，避免路径含空格（Prj_Kline trainer）导致内核 #! 拆分失败
+    fake_docker.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fake_docker_impl))} \"$@\"\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+
+    test_env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": "/tmp/poison-home",
+        "DOCKER_CONTEXT": "poison-context",
+        "DOCKER_CONFIG": "/tmp/poison-config",
+    }
+
+    def _run_ssh_block(block_src: str, *, mode: str) -> subprocess.CompletedProcess[str]:
+        (tmp_path / ".fake_docker_mode").write_text(mode, encoding="utf-8")
+        wrapper = (
+            f"NAS='dummy@nas'; DIR={shlex.quote(str(tmp_path))}; "
+            "ssh() { shift; /bin/bash -c \"$*\"; };\n"
+            + block_src
+        )
+        return subprocess.run(["/bin/bash", "-c", wrapper], env=test_env, capture_output=True, text=True)
+
+    for block_src, expected_diag in (
+        (p5_pre_block, "BAD_COMPOSE_OR_DSN"),
+        (p8_block, "BAD_COMPOSE_PORTS"),
+    ):
+        fail_proc = _run_ssh_block(block_src, mode="fail_with_secret_stderr")
+        assert fail_proc.returncode == 1, f"期望 Python 因空输入以退出码 1 退出，实际 {fail_proc.returncode}"
+        assert expected_diag in fail_proc.stderr
+        assert "TOP_SECRET_VALUE" not in (fail_proc.stdout + fail_proc.stderr)
+        assert "Traceback" not in (fail_proc.stdout + fail_proc.stderr)
+
+    # pipefail：即使 compose 先吐合法 JSON 再以非零(23)退出，整条管道也必须以 23 失败且不泄露 stderr
+    pipefail_proc = _run_ssh_block(p8_block, mode="fail_after_good_stdout")
+    assert pipefail_proc.returncode == 23, f"set -o pipefail 应传播 compose 退出码 23，实际 {pipefail_proc.returncode}"
+    assert "TOP_SECRET_VALUE" not in (pipefail_proc.stdout + pipefail_proc.stderr)
+
+    # 正常情况：env -i 剥离 poison HOME/DOCKER_CONTEXT/DOCKER_CONFIG 且钉死 DOCKER_HOST 后 P8 成功
+    ok_proc = _run_ssh_block(p8_block, mode="ok")
+    assert ok_proc.returncode == 0, f"P8 管道应成功，实际 stderr={ok_proc.stderr!r}"
+    assert ok_proc.stdout.strip() == "PORTS_OK"
+
+    # 5. 执行提取出的 .env awk 脱敏命令：多行续行/非 KV 行均输出 <redacted-non-kv-line>，零口令泄露
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text(
+        "# comment line\n"
+        "\n"
+        "POSTGRES_USER=kline\n"
+        "POSTGRES_PASSWORD=MY_PW_SECRET\n"
+        "DATABASE_URL=postgresql://kline:MY_PW_SECRET@db:5432/kline_trainer\n"
+        "SECRET_CONTINUATION_LINE\n"
+        "  INDENTED_SECRET\n"
+        "BAD-KEY=SHOULD_NOT_LEAK\n",
+        encoding="utf-8",
+    )
+    awk_proc = _run_ssh_block(awk_block, mode="ok")
+    assert awk_proc.returncode == 0, f"awk 脱敏命令失败：{awk_proc.stderr!r}"
+    assert awk_proc.stderr == ""
+    combined_awk = awk_proc.stdout + awk_proc.stderr
+    for secret_tok in ("MY_PW_SECRET", "SECRET_CONTINUATION_LINE", "INDENTED_SECRET", "SHOULD_NOT_LEAK"):
+        assert secret_tok not in combined_awk
+    assert awk_proc.stdout.splitlines() == [
+        "POSTGRES_USER=<hidden>",
+        "POSTGRES_PASSWORD=<hidden>",
+        "DATABASE_URL=<hidden>",
+        "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>",
+    ]
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
