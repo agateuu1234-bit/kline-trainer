@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from pglast import parse_sql
-from pglast.enums import OnCommitAction
+from pglast.enums import A_Expr_Kind, JoinType, OnCommitAction
 from pglast.enums.lockdefs import AccessExclusiveLock
 from pglast.enums.parsenodes import SetOperation, TransactionStmtKind
 from pglast.enums.primnodes import SubLinkType
@@ -29,11 +29,14 @@ from pglast.visitors import Visitor
 
 from generate_training_sets import SCHEMA_VERSION
 from rebuild_training_sets import (
+    CONTAINER_TRAINING_SETS_DIR,
     LEGACY_SCHEMA_VERSION,
     PINNED_TARGETS,
+    FilePathMode,
     RebuildMismatch,
     _P11_EXPECTED_COLUMNS,
     _resolve_v1_archive,
+    _validate_file_path_mode,
     assert_matches_pinned_targets,
     assert_seven_tuple_shape,
     assert_write_target_is_safe,
@@ -136,8 +139,11 @@ def _assert_strict_hex_hashes(rows: Sequence[dict], *, where: str) -> None:
             )
 
 
-def load_rebuild_manifest(manifest_path: Path | str) -> RebuildManifest:
+def load_rebuild_manifest(
+    manifest_path: Path | str, *, file_path_mode: FilePathMode = "relative"
+) -> RebuildManifest:
     """加载并严格校验 P4-1 产出的 7 键清单 JSON。"""
+    mode = _validate_file_path_mode(file_path_mode)
     path = Path(manifest_path)
     try:
         raw_text = path.read_bytes().decode("utf-8")
@@ -183,13 +189,19 @@ def load_rebuild_manifest(manifest_path: Path | str) -> RebuildManifest:
     old_raw = data["old"]
     new_raw = data["new"]
     assert_seven_tuple_shape(
-        old_raw, where=f"{path} 的 old 段", expect_schema_version=LEGACY_SCHEMA_VERSION
+        old_raw,
+        where=f"{path} 的 old 段",
+        expect_schema_version=LEGACY_SCHEMA_VERSION,
+        file_path_mode=mode,
     )
     _assert_strict_hex_hashes(old_raw, where=f"{path} 的 old 段")
     assert_matches_pinned_targets(old_raw, where=f"{path} 的 old 段")
 
     assert_seven_tuple_shape(
-        new_raw, where=f"{path} 的 new 段", expect_schema_version=SCHEMA_VERSION
+        new_raw,
+        where=f"{path} 的 new 段",
+        expect_schema_version=SCHEMA_VERSION,
+        file_path_mode=mode,
     )
     _assert_strict_hex_hashes(new_raw, where=f"{path} 的 new 段")
     assert_matches_pinned_targets(new_raw, where=f"{path} 的 new 段")
@@ -426,17 +438,35 @@ def assert_template_diff_only_in_values(
         )
 
 
-def _prepare_v2_rows(new_rows: Sequence[dict], *, where: str) -> tuple[dict, ...]:
+def _prepare_v2_rows(
+    new_rows: Sequence[dict],
+    *,
+    where: str,
+    file_path_mode: FilePathMode = "relative",
+) -> tuple[dict, ...]:
+    mode = _validate_file_path_mode(file_path_mode)
     new_list = [dict(r) for r in new_rows]
-    assert_seven_tuple_shape(new_list, where=where, expect_schema_version=SCHEMA_VERSION)
+    assert_seven_tuple_shape(
+        new_list,
+        where=where,
+        expect_schema_version=SCHEMA_VERSION,
+        file_path_mode=mode,
+    )
     _assert_strict_hex_hashes(new_list, where=where)
     assert_matches_pinned_targets(new_list, where=where)
     return _order_by_pinned_targets(new_list)
 
 
-def render_p11_sql(template_text: str, new_rows: Sequence[dict]) -> str:
+def render_p11_sql(
+    template_text: str,
+    new_rows: Sequence[dict],
+    *,
+    file_path_mode: FilePathMode = "relative",
+) -> str:
     """逐字沿用 P11 模板，仅替换 `p11_expected` 的 `VALUES` 3 行并做结构 diff 断言。"""
-    ordered_new = _prepare_v2_rows(new_rows, where="P11 的 new_rows")
+    ordered_new = _prepare_v2_rows(
+        new_rows, where="P11 的 new_rows", file_path_mode=file_path_mode
+    )
     rendered = replace_expected_values(
         template_text,
         table_name="p11_expected",
@@ -453,9 +483,16 @@ def render_p11_sql(template_text: str, new_rows: Sequence[dict]) -> str:
     return rendered
 
 
-def render_p15_sql(template_text: str, new_rows: Sequence[dict]) -> str:
+def render_p15_sql(
+    template_text: str,
+    new_rows: Sequence[dict],
+    *,
+    file_path_mode: FilePathMode = "relative",
+) -> str:
     """逐字沿用 P15 模板，仅替换 `p15_expected` 的 `VALUES` 3 行并做结构 diff 断言。"""
-    ordered_new = _prepare_v2_rows(new_rows, where="P15 的 new_rows")
+    ordered_new = _prepare_v2_rows(
+        new_rows, where="P15 的 new_rows", file_path_mode=file_path_mode
+    )
     rendered = replace_expected_values(
         template_text,
         table_name="p15_expected",
@@ -674,17 +711,28 @@ END $$;
 COMMIT;"""
 
 
-def render_p11b_sql(old_rows: Sequence[dict], new_rows: Sequence[dict]) -> str:
+def render_p11b_sql(
+    old_rows: Sequence[dict],
+    new_rows: Sequence[dict],
+    *,
+    file_path_mode: FilePathMode = "relative",
+) -> str:
     """照 P15 形状渲染带 `p11b_old_expected` 与 `p11b_new_expected` 双期望表的 P11b SQL。"""
+    mode = _validate_file_path_mode(file_path_mode)
     old_list = [dict(r) for r in old_rows]
     assert_seven_tuple_shape(
-        old_list, where="P11b 的 old_rows", expect_schema_version=LEGACY_SCHEMA_VERSION
+        old_list,
+        where="P11b 的 old_rows",
+        expect_schema_version=LEGACY_SCHEMA_VERSION,
+        file_path_mode=mode,
     )
     _assert_strict_hex_hashes(old_list, where="P11b 的 old_rows")
     assert_matches_pinned_targets(old_list, where="P11b 的 old_rows")
     ordered_old = _order_by_pinned_targets(old_list)
 
-    ordered_new = _prepare_v2_rows(new_rows, where="P11b 的 new_rows")
+    ordered_new = _prepare_v2_rows(
+        new_rows, where="P11b 的 new_rows", file_path_mode=mode
+    )
 
     for old_r, new_r in zip(ordered_old, ordered_new):
         for col in ("stock_code", "stock_name", "start_datetime", "end_datetime", "file_path"):
@@ -767,14 +815,19 @@ def _strip_and_verify_psql_meta(sql_text: str) -> str:
     return "\n".join(clean_lines)
 
 
-def _require_unqualified_rel(rv, expected_name: str, *, where: str) -> None:
-    if rv is None or rv.schemaname is not None or rv.relname != expected_name:
+def _require_rel(
+    rv, expected_name: str, *, expected_schema: str | None = None, where: str
+) -> None:
+    if rv is None or rv.relname != expected_name or rv.schemaname != expected_schema:
         got = (
             f"{rv.schemaname}.{rv.relname}" if rv and rv.schemaname else getattr(rv, "relname", None)
         )
-        raise RebuildMismatch(
-            f"{where} 必须引用未限定 schema 的 {expected_name}，实际为：{got!r}"
-        )
+        want = f"{expected_schema}.{expected_name}" if expected_schema else f"未限定 schema 的 {expected_name}"
+        raise RebuildMismatch(f"{where} 必须引用 {want}，实际为：{got!r}")
+
+
+def _require_unqualified_rel(rv, expected_name: str, *, where: str) -> None:
+    _require_rel(rv, expected_name, expected_schema=None, where=where)
 
 
 def _extract_do_body(node, *, kind: str) -> str:
@@ -841,7 +894,10 @@ def _verify_p11_trailing_select(stmt) -> None:
 
 
 def _verify_transaction_and_lock(
-    stmts: list, *, kind: Literal["p11", "p15", "p11b"]
+    stmts: list,
+    *,
+    kind: Literal["p11", "p15", "p11b", "p11c", "p11c-rollback"],
+    lock_schema: str | None = None,
 ) -> list:
     """校验单事务 BEGIN..COMMIT 边界与首位 ACCESS EXCLUSIVE 表锁，返回事务内主体语句。"""
     if not stmts:
@@ -874,18 +930,19 @@ def _verify_transaction_and_lock(
             f"{kind} 在 COMMIT 之后不允许存在任何语句，实际有 {len(trailing)} 条"
         )
 
+    lock_target = f"{lock_schema}.training_sets" if lock_schema else "training_sets"
     inner = stmts[1:commit_idx]
     if not inner or inner[0].__class__.__name__ != "LockStmt":
         raise RebuildMismatch(
-            f"{kind} 缺少紧随 BEGIN 后的 LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE"
+            f"{kind} 缺少紧随 BEGIN 后的 LOCK TABLE {lock_target} IN ACCESS EXCLUSIVE MODE"
         )
     lock_stmt = inner[0]
     rels = list(lock_stmt.relations or ())
     if len(rels) != 1 or lock_stmt.mode != AccessExclusiveLock:
         raise RebuildMismatch(
-            f"{kind} 缺少 LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE"
+            f"{kind} 缺少 LOCK TABLE {lock_target} IN ACCESS EXCLUSIVE MODE"
         )
-    _require_unqualified_rel(rels[0], "training_sets", where=f"{kind} 表锁")
+    _require_rel(rels[0], "training_sets", expected_schema=lock_schema, where=f"{kind} 表锁")
     return inner
 
 
@@ -941,8 +998,10 @@ def _verify_expected_temp_table(
     table_name: str,
     expected_rows: Sequence[dict],
     expect_schema_version: int,
+    file_path_mode: FilePathMode = "relative",
 ) -> None:
     """用 pglast 校验临时期望表的 TEMP/ON COMMIT DROP/列类型与类型化常量 VALUES。"""
+    mode = _validate_file_path_mode(file_path_mode)
     _verify_temp_table_ddl(create_stmt, table_name=table_name, expected_cols=_EXPECTED_DDL_TYPES)
     _verify_plain_values_insert(
         insert_stmt, table_name=table_name, where=f"期望表 {table_name}"
@@ -964,11 +1023,19 @@ def _verify_expected_temp_table(
         parsed_rows,
         where=f"SQL 中的 {table_name}",
         expect_schema_version=expect_schema_version,
+        file_path_mode=mode,
     )
     _assert_strict_hex_hashes(parsed_rows, where=f"SQL 中的 {table_name}")
     assert_matches_pinned_targets(parsed_rows, where=f"SQL 中的 {table_name}")
 
-    expected_ordered = _order_by_pinned_targets([dict(r) for r in expected_rows])
+    expected_list = [dict(r) for r in expected_rows]
+    assert_seven_tuple_shape(
+        expected_list,
+        where=f"期望清单中的 {table_name}",
+        expect_schema_version=expect_schema_version,
+        file_path_mode=mode,
+    )
+    expected_ordered = _order_by_pinned_targets(expected_list)
     actual_ordered = _order_by_pinned_targets(parsed_rows)
     if actual_ordered != expected_ordered:
         raise RebuildMismatch(
@@ -977,8 +1044,20 @@ def _verify_expected_temp_table(
         )
 
 
-def _extract_except_all_pairs(do_body: str) -> set[tuple[str, str]]:
+def _extract_except_all_pairs(
+    do_body: str, *, allowed_base_schema: str | None = None
+) -> set[tuple[str, str]]:
     """从单个 DO 块解析 `(SELECT <7列> FROM A EXCEPT ALL SELECT <7列> FROM B)` 并返回 `(A, B)` 集合。"""
+    def _rel_label(rv) -> str | None:
+        schema = getattr(rv, "schemaname", None)
+        if allowed_base_schema is not None and rv.relname == "training_sets":
+            if schema != allowed_base_schema:
+                return None
+            return f"{allowed_base_schema}.training_sets"
+        if schema is not None:
+            return None
+        return rv.relname
+
     pairs: set[tuple[str, str]] = set()
     pattern = re.compile(
         r"SELECT\s+stock_code\b.*?EXCEPT\s+ALL\s+SELECT\s+stock_code\b.*?\)\s*AS\s+\w+",
@@ -1012,10 +1091,11 @@ def _extract_except_all_pairs(do_body: str) -> set[tuple[str, str]]:
             continue
         if len(larg.fromClause or ()) != 1 or len(rarg.fromClause or ()) != 1:
             continue
-        lrv, rrv = larg.fromClause[0], rarg.fromClause[0]
-        if getattr(lrv, "schemaname", None) is not None or getattr(rrv, "schemaname", None) is not None:
+        l_label = _rel_label(larg.fromClause[0])
+        r_label = _rel_label(rarg.fromClause[0])
+        if l_label is None or r_label is None:
             continue
-        pairs.add((lrv.relname, rrv.relname))
+        pairs.add((l_label, r_label))
     return pairs
 
 
@@ -1044,18 +1124,27 @@ def _collect_join_eq_columns(node) -> set[tuple[tuple[str, str], tuple[str, str]
     return edges
 
 
-def _alias_map(from_clause) -> dict[str, str]:
-    """提取 FROM/JOIN 子句中的 `表名 -> 别名(或表名)` 映射，并拒绝带 schema 前缀的表。"""
+def _alias_map(from_clause, *, allowed_base_schema: str | None = None) -> dict[str, str]:
+    """提取 FROM/JOIN 子句中的 `表名 -> 别名(或表名)` 映射，并校验 schema 限定约束。"""
     mapping: dict[str, str] = {}
 
     class _Visitor(Visitor):
         def visit_RangeVar(self, ancestors, rv):
-            if rv.schemaname is not None:
+            if allowed_base_schema is not None and rv.relname == "training_sets":
+                if rv.schemaname != allowed_base_schema:
+                    got = f"{rv.schemaname}.{rv.relname}" if rv.schemaname else rv.relname
+                    raise RebuildMismatch(
+                        f"必须引用 {allowed_base_schema}.training_sets，实际为：{got}"
+                    )
+            elif rv.schemaname is not None:
                 raise RebuildMismatch(
                     f"禁止引用带 schema 前缀的表：{rv.schemaname}.{rv.relname}"
                 )
             alias = rv.alias.aliasname if rv.alias else rv.relname
-            mapping[rv.relname] = alias
+            key = f"{allowed_base_schema}.training_sets" if (
+                allowed_base_schema is not None and rv.relname == "training_sets"
+            ) else rv.relname
+            mapping[key] = alias
 
     for item in from_clause or ():
         _Visitor()(item)
@@ -1086,7 +1175,12 @@ def _verify_select_insert_modifiers(ins, *, where: str) -> None:
         raise RebuildMismatch(f"{where} 的 SELECT 子句禁止带去重/分组/排序/分页/集合运算/WITH/行锁")
 
 
-def _verify_p11_body(inner: list, expected_new: Sequence[dict]) -> None:
+def _verify_p11_body(
+    inner: list,
+    expected_new: Sequence[dict],
+    *,
+    file_path_mode: FilePathMode = "relative",
+) -> None:
     # 顺序：[0:Lock, 1:Create(p11_expected), 2:Insert(p11_expected), 3:DO(pre), 4:Insert(training_sets), 5:DO(post)]
     if len(inner) != 6:
         raise RebuildMismatch(f"p11 事务内语句数应为 6 条，实际 {len(inner)} 条")
@@ -1095,6 +1189,7 @@ def _verify_p11_body(inner: list, expected_new: Sequence[dict]) -> None:
         table_name="p11_expected",
         expected_rows=expected_new,
         expect_schema_version=SCHEMA_VERSION,
+        file_path_mode=file_path_mode,
     )
     if inner[3].__class__.__name__ != "DoStmt":
         raise RebuildMismatch("p11 缺少空表前置 DO 检查")
@@ -1179,7 +1274,12 @@ def _verify_p15_where_pk_sublink(where) -> None:
         raise RebuildMismatch("p15 UPDATE WHERE 子查询必须仅选择 id")
 
 
-def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
+def _verify_p15_body(
+    inner: list,
+    expected_new: Sequence[dict],
+    *,
+    file_path_mode: FilePathMode = "relative",
+) -> None:
     # 顺序：[0:Lock, 1:Create(p15_expected), 2:Insert(p15_expected), 3:Create(p15_targets),
     #        4:DO(gate), 5:Insert(p15_targets), 6:DO(count), 7:Update(training_sets), 8:DO(post)]
     if len(inner) != 9:
@@ -1189,6 +1289,7 @@ def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
         table_name="p15_expected",
         expected_rows=expected_new,
         expect_schema_version=SCHEMA_VERSION,
+        file_path_mode=file_path_mode,
     )
     _verify_temp_table_ddl(inner[3], table_name="p15_targets")
 
@@ -1269,11 +1370,16 @@ def _verify_p15_body(inner: list, expected_new: Sequence[dict]) -> None:
 
 
 def _verify_p11b_body(
-    inner: list, expected_old: Sequence[dict], expected_new: Sequence[dict]
+    inner: list,
+    expected_old: Sequence[dict],
+    expected_new: Sequence[dict],
+    *,
+    file_path_mode: FilePathMode = "relative",
 ) -> None:
     # 顺序（11 条）：
     # [0:Lock, 1:Create(old), 2:Insert(old), 3:Create(new), 4:Insert(new), 5:Create(targets),
     #  6:DO#1(old gate), 7:Insert(targets), 8:DO#2(pk count), 9:Update(training_sets), 10:DO#3(post)]
+    mode = _validate_file_path_mode(file_path_mode)
     if len(inner) != 11:
         raise RebuildMismatch(f"p11b 事务内语句数应为 11 条，实际 {len(inner)} 条")
     for s in inner:
@@ -1289,12 +1395,14 @@ def _verify_p11b_body(
         table_name="p11b_old_expected",
         expected_rows=expected_old,
         expect_schema_version=LEGACY_SCHEMA_VERSION,
+        file_path_mode=mode,
     )
     _verify_expected_temp_table(
         inner[3], inner[4],
         table_name="p11b_new_expected",
         expected_rows=expected_new,
         expect_schema_version=SCHEMA_VERSION,
+        file_path_mode=mode,
     )
     _verify_temp_table_ddl(inner[5], table_name="p11b_targets")
 
@@ -1460,10 +1568,12 @@ def verify_generated_sql(
     sql_text: str,
     *,
     kind: Literal["p11", "p15", "p11b"],
-    expected_new: Sequence[dict],
-    expected_old: Sequence[dict] | None = None,
+    expected_new: Sequence[Mapping[str, object]],
+    expected_old: Sequence[Mapping[str, object]] | None = None,
+    file_path_mode: FilePathMode = "relative",
 ) -> None:
     """用 pglast 对生成的 P11 / P15 / P11b SQL 做有序 AST 与承重判据校验。"""
+    mode = _validate_file_path_mode(file_path_mode)
     clean_sql = _strip_and_verify_psql_meta(sql_text)
     try:
         parsed = parse_sql(clean_sql)
@@ -1474,13 +1584,13 @@ def verify_generated_sql(
     inner = _verify_transaction_and_lock(stmts, kind=kind)
 
     if kind == "p11":
-        _verify_p11_body(inner, expected_new)
+        _verify_p11_body(inner, expected_new, file_path_mode=mode)
     elif kind == "p15":
-        _verify_p15_body(inner, expected_new)
+        _verify_p15_body(inner, expected_new, file_path_mode=mode)
     elif kind == "p11b":
         if expected_old is None:
             raise RebuildMismatch("校验 p11b 必须同时提供 expected_old")
-        _verify_p11b_body(inner, expected_old, expected_new)
+        _verify_p11b_body(inner, expected_old, expected_new, file_path_mode=mode)
         assert_template_diff_only_in_values(
             P11B_TEMPLATE,
             sql_text,
@@ -1491,6 +1601,478 @@ def verify_generated_sql(
         )
     else:
         raise RebuildMismatch(f"未知 SQL 类型：{kind!r}")
+
+
+_P11C_IMMUTABLE_SIX_COLUMNS: tuple[str, ...] = (
+    "stock_code",
+    "stock_name",
+    "start_datetime",
+    "end_datetime",
+    "schema_version",
+    "content_hash",
+)
+_P11C_LIFECYCLE_COLUMN_PAIRS: tuple[tuple[str, str], ...] = (
+    ("status", "prev_status"),
+    ("lease_id", "prev_lease_id"),
+    ("lease_expires_at", "prev_lease_expires_at"),
+    ("reserved_at", "prev_reserved_at"),
+)
+
+
+def _is_col_ref(node, alias: str, col: str) -> bool:
+    return (
+        node is not None
+        and node.__class__.__name__ == "ColumnRef"
+        and [f.sval for f in (node.fields or ()) if hasattr(f, "sval")] == [alias, col]
+    )
+
+
+def _has_prefix_file_path_match(
+    node,
+    o_alias: str,
+    n_alias: str,
+    *,
+    prefix: str = f"{CONTAINER_TRAINING_SETS_DIR}/",
+) -> bool:
+    """AST 核验 `o.file_path = '/data/training-sets/' || n.file_path`（两边顺序可互换）。"""
+    found = False
+
+    def _is_concat_prefix(expr) -> bool:
+        if expr is None or expr.__class__.__name__ != "A_Expr":
+            return False
+        ops = [n.sval for n in (expr.name or ()) if hasattr(n, "sval")]
+        if ops != ["||"]:
+            return False
+        lx, rx = expr.lexpr, expr.rexpr
+        return (
+            lx is not None
+            and lx.__class__.__name__ == "A_Const"
+            and not getattr(lx, "isnull", False)
+            and lx.val.__class__.__name__ == "String"
+            and str(lx.val.sval) == prefix
+            and _is_col_ref(rx, n_alias, "file_path")
+        )
+
+    class _Visitor(Visitor):
+        def visit_A_Expr(self, ancestors, expr):
+            nonlocal found
+            if found or expr.kind != A_Expr_Kind.AEXPR_OP:
+                return
+            ops = [n.sval for n in (expr.name or ()) if hasattr(n, "sval")]
+            if ops != ["="]:
+                return
+            if (_is_col_ref(expr.lexpr, o_alias, "file_path") and _is_concat_prefix(expr.rexpr)) or (
+                _is_col_ref(expr.rexpr, o_alias, "file_path") and _is_concat_prefix(expr.lexpr)
+            ):
+                found = True
+
+    _Visitor()(node)
+    return found
+
+
+def _verify_p11c_pairing_query(do1_body: str, *, kind: str) -> None:
+    match = re.search(
+        r"SELECT\s+count\(\*\)\s+INTO\s+n_paired\b.*?;",
+        do1_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise RebuildMismatch(f"{kind} DO#1 缺少 n_paired 六元组+前缀配对查询")
+    try:
+        parsed = parse_sql(match.group(0))
+    except Exception as exc:
+        raise RebuildMismatch(f"{kind} DO#1 配对查询解析失败：{exc}") from None
+    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "SelectStmt":
+        raise RebuildMismatch(f"{kind} DO#1 配对查询不是单一 SelectStmt")
+    sel = parsed[0].stmt
+    aliases = _alias_map(sel.fromClause)
+    if "p11c_old_expected" not in aliases or "p11c_new_expected" not in aliases:
+        raise RebuildMismatch(f"{kind} DO#1 配对查询必须连接 p11c_old_expected 与 p11c_new_expected")
+    o_al = aliases["p11c_old_expected"]
+    n_al = aliases["p11c_new_expected"]
+    edges = _collect_join_eq_columns(sel)
+    missing_cols = [
+        c for c in _P11C_IMMUTABLE_SIX_COLUMNS if ((o_al, c), (n_al, c)) not in edges
+    ]
+    if missing_cols:
+        raise RebuildMismatch(
+            f"{kind} DO#1 配对查询缺少六元组等值连接列：{missing_cols}"
+        )
+    if not _has_prefix_file_path_match(sel, o_al, n_al):
+        raise RebuildMismatch(
+            f"{kind} DO#1 配对查询缺少 o.file_path = '{CONTAINER_TRAINING_SETS_DIR}/' || n.file_path 校验"
+        )
+
+
+def _verify_p11c_rollback_constraint_guard(do1_body: str) -> None:
+    match = re.search(
+        r"SELECT\s+count\(\*\)\s+INTO\s+n_constraint\b.*?;",
+        do1_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise RebuildMismatch(
+            "p11c-rollback DO#1 缺少对 pg_constraint 检查 ck_training_sets_file_path_relative 不存在的查询"
+        )
+    try:
+        parsed = parse_sql(match.group(0))
+    except Exception as exc:
+        raise RebuildMismatch(
+            f"p11c-rollback DO#1 约束检查查询解析失败：{exc}"
+        ) from None
+    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "SelectStmt":
+        raise RebuildMismatch("p11c-rollback DO#1 约束检查查询不是单一 SelectStmt")
+    sel = parsed[0].stmt
+    aliases = _alias_map(sel.fromClause)
+    for sys_tbl in ("pg_constraint", "pg_class", "pg_namespace"):
+        if sys_tbl not in aliases:
+            raise RebuildMismatch(f"p11c-rollback DO#1 约束检查查询缺少系统目录 {sys_tbl}")
+    str_literals: set[str] = set()
+
+    class _ConstVisitor(Visitor):
+        def visit_A_Const(self, ancestors, node):
+            if not getattr(node, "isnull", False) and node.val.__class__.__name__ == "String":
+                str_literals.add(str(node.val.sval))
+
+    _ConstVisitor()(sel)
+    for req in ("public", "training_sets", "ck_training_sets_file_path_relative"):
+        if req not in str_literals:
+            raise RebuildMismatch(
+                f"p11c-rollback DO#1 约束检查查询缺少精确过滤常量 {req!r}（ck_training_sets_file_path_relative）"
+            )
+    _require_do_guard_if(
+        do1_body,
+        r"IF\s+n_constraint\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
+        msg="p11c-rollback DO#1 缺少 ck_training_sets_file_path_relative 仍存在时中止（IF n_constraint <> 0 THEN RAISE EXCEPTION）",
+    )
+
+
+def _verify_p11c_lifecycle_query(do3_body: str, *, kind: str) -> None:
+    match = re.search(
+        r"SELECT\s+count\(\*\)\s+INTO\s+n_lifecycle_changed\b.*?;",
+        do3_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise RebuildMismatch(f"{kind} DO#3 缺少生命周期 4 列不变性校验查询")
+    try:
+        parsed = parse_sql(match.group(0))
+    except Exception as exc:
+        raise RebuildMismatch(f"{kind} DO#3 生命周期校验查询解析失败：{exc}") from None
+    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "SelectStmt":
+        raise RebuildMismatch(f"{kind} DO#3 生命周期校验查询不是单一 SelectStmt")
+    sel = parsed[0].stmt
+    aliases = _alias_map(sel.fromClause, allowed_base_schema="public")
+    if "p11c_targets" not in aliases or "public.training_sets" not in aliases:
+        raise RebuildMismatch(f"{kind} DO#3 生命周期校验必须连接 p11c_targets 与 public.training_sets")
+    x_al = aliases["p11c_targets"]
+    t_al = aliases["public.training_sets"]
+    has_left_join = False
+
+    class _JoinVisitor(Visitor):
+        def visit_JoinExpr(self, ancestors, node):
+            nonlocal has_left_join
+            if node.jointype == JoinType.JOIN_LEFT:
+                has_left_join = True
+
+    _JoinVisitor()(sel)
+    if not has_left_join:
+        raise RebuildMismatch(f"{kind} DO#3 生命周期校验必须使用 LEFT JOIN public.training_sets")
+
+    distinct_pairs: set[tuple[tuple[str, str], tuple[str, str]]] = set()
+
+    class _DistinctVisitor(Visitor):
+        def visit_A_Expr(self, ancestors, expr):
+            if expr.kind != A_Expr_Kind.AEXPR_DISTINCT:
+                return
+            lx, rx = expr.lexpr, expr.rexpr
+            if (
+                lx.__class__.__name__ == "ColumnRef"
+                and rx.__class__.__name__ == "ColumnRef"
+                and len(lx.fields or ()) == 2
+                and len(rx.fields or ()) == 2
+            ):
+                lp = (lx.fields[0].sval, lx.fields[1].sval)
+                rp = (rx.fields[0].sval, rx.fields[1].sval)
+                distinct_pairs.add((lp, rp))
+
+    _DistinctVisitor()(sel.whereClause)
+    for t_col, prev_col in _P11C_LIFECYCLE_COLUMN_PAIRS:
+        if ((t_al, t_col), (x_al, prev_col)) not in distinct_pairs and (
+            (x_al, prev_col),
+            (t_al, t_col),
+        ) not in distinct_pairs:
+            raise RebuildMismatch(
+                f"{kind} DO#3 缺少生命周期列 {t_col} / {prev_col} 的 IS DISTINCT FROM 不变性校验"
+            )
+    _require_do_guard_if(
+        do3_body,
+        r"IF\s+n_lifecycle_changed\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
+        msg=f"{kind} DO#3 缺少生效的生命周期 4 列防漂移中止条件",
+    )
+
+
+def _verify_p11c_common(
+    sql_text: str,
+    *,
+    kind: Literal["p11c", "p11c-rollback"],
+    expected_old: Sequence[Mapping[str, object]],
+    expected_new: Sequence[Mapping[str, object]],
+) -> None:
+    """共享单事务 / 表锁 / 双期待表 / 6列+prefix配对 / 双向 EXCEPT ALL / 仅改 file_path / 4 生命周期列不变校验。"""
+    old_list = [dict(r) for r in expected_old]
+    new_list = [dict(r) for r in expected_new]
+    assert_seven_tuple_shape(
+        old_list,
+        where=f"{kind} 的 expected_old",
+        expect_schema_version=SCHEMA_VERSION,
+        file_path_mode="container",
+    )
+    assert_seven_tuple_shape(
+        new_list,
+        where=f"{kind} 的 expected_new",
+        expect_schema_version=SCHEMA_VERSION,
+        file_path_mode="relative",
+    )
+    ordered_old = _order_by_pinned_targets(old_list)
+    ordered_new = _order_by_pinned_targets(new_list)
+    for o_row, n_row in zip(ordered_old, ordered_new):
+        for col in _P11C_IMMUTABLE_SIX_COLUMNS:
+            if o_row[col] != n_row[col]:
+                raise RebuildMismatch(
+                    f"{kind} expected_old 与 expected_new 在 {col} 上不一致：{o_row[col]!r} != {n_row[col]!r}"
+                )
+        if o_row["file_path"] != f"{CONTAINER_TRAINING_SETS_DIR}/{n_row['file_path']}":
+            raise RebuildMismatch(
+                f"{kind} expected_old 与 expected_new 的 file_path 未满足容器前缀配对："
+                f"{o_row['file_path']!r} vs {n_row['file_path']!r}"
+            )
+
+    clean_sql = _strip_and_verify_psql_meta(sql_text)
+    try:
+        parsed = parse_sql(clean_sql)
+    except Exception as exc:
+        raise RebuildMismatch(f"{kind} SQL 语法解析失败：{exc}") from None
+
+    stmts = [s.stmt for s in parsed]
+    inner = _verify_transaction_and_lock(stmts, kind=kind, lock_schema="public")
+
+    if len(inner) != 11:
+        raise RebuildMismatch(f"{kind} 事务内语句数应为 11 条，实际 {len(inner)} 条")
+    for s in inner:
+        if (
+            s.__class__.__name__ in ("InsertStmt", "DeleteStmt")
+            and s.relation
+            and s.relation.relname == "training_sets"
+        ):
+            raise RebuildMismatch(f"{kind} 严禁对 training_sets 执行 INSERT 或 DELETE")
+
+    _verify_expected_temp_table(
+        inner[1],
+        inner[2],
+        table_name="p11c_old_expected",
+        expected_rows=ordered_old,
+        expect_schema_version=SCHEMA_VERSION,
+        file_path_mode="container",
+    )
+    _verify_expected_temp_table(
+        inner[3],
+        inner[4],
+        table_name="p11c_new_expected",
+        expected_rows=ordered_new,
+        expect_schema_version=SCHEMA_VERSION,
+        file_path_mode="relative",
+    )
+    _verify_temp_table_ddl(inner[5], table_name="p11c_targets")
+
+    is_forward = kind == "p11c"
+    gate_table = "p11c_old_expected" if is_forward else "p11c_new_expected"
+    post_table = "p11c_new_expected" if is_forward else "p11c_old_expected"
+    target_fp_col = "new_file_path" if is_forward else "old_file_path"
+    fp_source_table = "p11c_new_expected" if is_forward else "p11c_old_expected"
+
+    # DO#1：前置校验（rollback 额外检 pg_constraint 无 ck_training_sets_file_path_relative）
+    if inner[6].__class__.__name__ != "DoStmt":
+        raise RebuildMismatch(f"{kind} 缺少前置校验 DO#1")
+    do1 = _extract_do_body(inner[6], kind=kind)
+    if not is_forward:
+        _verify_p11c_rollback_constraint_guard(do1)
+    _require_do_guard_if(
+        do1,
+        rf"IF\s+n_old\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_new\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+RAISE\s+EXCEPTION",
+        msg=f"{kind} DO#1 缺少新旧期望表行数校验",
+    )
+    _verify_p11c_pairing_query(do1, kind=kind)
+    _require_do_guard_if(
+        do1,
+        rf"IF\s+n_paired\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+RAISE\s+EXCEPTION",
+        msg=f"{kind} DO#1 缺少配对行数中止校验",
+    )
+    pre_pairs = _extract_except_all_pairs(do1, allowed_base_schema="public")
+    if ("public.training_sets", gate_table) not in pre_pairs or (
+        gate_table,
+        "public.training_sets",
+    ) not in pre_pairs:
+        raise RebuildMismatch(
+            f"{kind} DO#1 缺少 public.training_sets 与 {gate_table} 完整七元组双向 EXCEPT ALL 身份闸"
+        )
+    _require_do_guard_if(
+        do1,
+        rf"IF\s+n_total\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_extra\s*<>\s*0\s+OR\s+n_missing\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
+        msg=f"{kind} DO#1 缺少双向 EXCEPT ALL 中止条件",
+    )
+
+    # INSERT INTO p11c_targets
+    ins_tgt = inner[7]
+    if ins_tgt.__class__.__name__ != "InsertStmt":
+        raise RebuildMismatch(f"{kind} 缺少向 p11c_targets 取主键的 INSERT")
+    _require_unqualified_rel(ins_tgt.relation, "p11c_targets", where=f"{kind} p11c_targets 插入")
+    want_target_cols = (
+        "id",
+        target_fp_col,
+        "prev_status",
+        "prev_lease_id",
+        "prev_lease_expires_at",
+        "prev_reserved_at",
+    )
+    if tuple(c.name for c in (ins_tgt.cols or ())) != want_target_cols:
+        raise RebuildMismatch(
+            f"{kind} p11c_targets INSERT 目标列清单不符：{tuple(c.name for c in (ins_tgt.cols or ()))}"
+        )
+    _verify_select_insert_modifiers(ins_tgt, where=f"{kind} p11c_targets 插入")
+    sel = ins_tgt.selectStmt
+    aliases = _alias_map(sel.fromClause if sel else (), allowed_base_schema="public")
+    if not {"public.training_sets", "p11c_old_expected", "p11c_new_expected"}.issubset(aliases):
+        raise RebuildMismatch(
+            f"{kind} p11c_targets 必须同时连接 public.training_sets、p11c_old_expected、p11c_new_expected"
+        )
+    edges = _collect_join_eq_columns(sel)
+    t_al = aliases["public.training_sets"]
+    o_al = aliases["p11c_old_expected"]
+    n_al = aliases["p11c_new_expected"]
+    gate_al = o_al if is_forward else n_al
+    if any(((t_al, c), (gate_al, c)) not in edges for c in _P11_EXPECTED_COLUMNS):
+        raise RebuildMismatch(
+            f"{kind} p11c_targets 与 {gate_table} 必须按完整七元组连接"
+        )
+    if any(((o_al, c), (n_al, c)) not in edges for c in _P11C_IMMUTABLE_SIX_COLUMNS):
+        raise RebuildMismatch(
+            f"{kind} p11c_targets 中新旧期望表必须按不可变六元组连接"
+        )
+    if not _has_prefix_file_path_match(sel, o_al, n_al):
+        raise RebuildMismatch(
+            f"{kind} p11c_targets 中新旧期望表缺少 o.file_path = '{CONTAINER_TRAINING_SETS_DIR}/' || n.file_path 连接条件"
+        )
+    fp_src_al = aliases[fp_source_table]
+    want_select_refs = [
+        (t_al, "id"),
+        (fp_src_al, "file_path"),
+        (t_al, "status"),
+        (t_al, "lease_id"),
+        (t_al, "lease_expires_at"),
+        (t_al, "reserved_at"),
+    ]
+    got_select = list(sel.targetList or ())
+    if len(got_select) != len(want_select_refs) or not all(
+        _is_col_ref(getattr(rt, "val", None), al, col)
+        for rt, (al, col) in zip(got_select, want_select_refs)
+    ):
+        raise RebuildMismatch(
+            f"{kind} p11c_targets SELECT 投影列必须精确为 {want_select_refs}"
+        )
+
+    # DO#2：主键计数闸
+    if inner[8].__class__.__name__ != "DoStmt":
+        raise RebuildMismatch(f"{kind} 缺少主键计数闸 DO#2")
+    do2 = _extract_do_body(inner[8], kind=kind)
+    _require_do_guard_if(
+        do2,
+        rf"SELECT\s+count\(\*\)\s*,\s*count\(DISTINCT\s+id\)\s+INTO\s+n\s*,\s*n_distinct\s+FROM\s+p11c_targets;.*?IF\s+n\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_distinct\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+RAISE\s+EXCEPTION",
+        msg=f"{kind} DO#2 缺少互异主键数量中止检查",
+    )
+
+    # UPDATE public.training_sets（仅允许更新 file_path 一列，按主键 id）
+    upd = inner[9]
+    if upd.__class__.__name__ != "UpdateStmt":
+        raise RebuildMismatch(f"{kind} 缺少对 public.training_sets 的 UPDATE 语句")
+    _require_rel(upd.relation, "training_sets", expected_schema="public", where=f"{kind} UPDATE")
+    if upd.returningList or upd.withClause is not None:
+        raise RebuildMismatch(f"{kind} UPDATE 禁止带 RETURNING / WITH")
+    targets_by_col = {rt.name: rt.val for rt in (upd.targetList or ())}
+    if set(targets_by_col.keys()) != {"file_path"}:
+        raise RebuildMismatch(
+            f"{kind} 仅允许更新 file_path 一列，实际更新了：{sorted(targets_by_col.keys())}"
+        )
+    if len(upd.fromClause or ()) != 1:
+        raise RebuildMismatch(f"{kind} UPDATE 的 FROM 子句必须仅包含 p11c_targets")
+    from_aliases = _alias_map(upd.fromClause)
+    if "p11c_targets" not in from_aliases:
+        raise RebuildMismatch(f"{kind} UPDATE 的 FROM 子句必须来自 p11c_targets")
+    upd_t_al = upd.relation.alias.aliasname if upd.relation.alias else "training_sets"
+    upd_x_al = from_aliases["p11c_targets"]
+    if not _is_col_ref(targets_by_col["file_path"], upd_x_al, target_fp_col):
+        raise RebuildMismatch(
+            f"{kind} UPDATE 列 file_path 右值必须精确为 {upd_x_al}.{target_fp_col}"
+        )
+    wc = upd.whereClause
+    if (
+        wc is None
+        or wc.__class__.__name__ != "A_Expr"
+        or [n.sval for n in (wc.name or ()) if hasattr(n, "sval")] != ["="]
+    ):
+        raise RebuildMismatch(f"{kind} UPDATE WHERE 必须为单一主键等值条件 t.id = x.id")
+    upd_edges = _collect_join_eq_columns(wc)
+    if ((upd_t_al, "id"), (upd_x_al, "id")) not in upd_edges:
+        raise RebuildMismatch(f"{kind} UPDATE 必须按主键 t.id = x.id 进行")
+
+    # DO#3：后置双向 EXCEPT ALL + 生命周期 4 列不变性校验
+    if inner[10].__class__.__name__ != "DoStmt":
+        raise RebuildMismatch(f"{kind} 缺少后置复核 DO#3")
+    do3 = _extract_do_body(inner[10], kind=kind)
+    post_pairs = _extract_except_all_pairs(do3, allowed_base_schema="public")
+    if ("public.training_sets", post_table) not in post_pairs or (
+        post_table,
+        "public.training_sets",
+    ) not in post_pairs:
+        raise RebuildMismatch(
+            f"{kind} DO#3 缺少 public.training_sets 与 {post_table} 完整七元组双向 EXCEPT ALL 后置复核"
+        )
+    _require_do_guard_if(
+        do3,
+        rf"IF\s+n_total\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_extra\s*<>\s*0\s+OR\s+n_missing\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
+        msg=f"{kind} DO#3 缺少双向 EXCEPT ALL 中止条件",
+    )
+    _verify_p11c_lifecycle_query(do3, kind=kind)
+
+
+def verify_p11c_sql(
+    sql_text: str,
+    *,
+    expected_old: Sequence[Mapping[str, object]],
+    expected_new: Sequence[Mapping[str, object]],
+) -> None:
+    """用 pglast 对 P11c 正向迁移 SQL（container → relative）做完整 AST 与门控校验。"""
+    _verify_p11c_common(
+        sql_text,
+        kind="p11c",
+        expected_old=expected_old,
+        expected_new=expected_new,
+    )
+
+
+def verify_p11c_rollback_sql(
+    sql_text: str,
+    *,
+    expected_old: Sequence[Mapping[str, object]],
+    expected_new: Sequence[Mapping[str, object]],
+) -> None:
+    """用 pglast 对 P11c 对称回滚 SQL（relative → container，含 pg_constraint 缺席闸）做完整 AST 校验。"""
+    _verify_p11c_common(
+        sql_text,
+        kind="p11c-rollback",
+        expected_old=expected_old,
+        expected_new=expected_new,
+    )
 
 
 def _read_template_file(path: Path, *, label: str) -> str:
@@ -1505,16 +2087,20 @@ def generate_all_sql(
     *,
     p11_template_path: Path,
     p15_template_path: Path,
+    file_path_mode: FilePathMode = "relative",
 ) -> dict[str, str]:
     """由已校验的 7 键清单生成并深度校验 P11 / P15 / P11b 三份 SQL（锚定仓库批准的 runbook 基准）。"""
+    mode = _validate_file_path_mode(file_path_mode)
     p11_tpl = _read_template_file(p11_template_path, label="P11")
     p15_tpl = _read_template_file(p15_template_path, label="P15")
     baseline_p11 = _read_template_file(DEFAULT_P11_TEMPLATE_PATH, label="P11 基准")
     baseline_p15 = _read_template_file(DEFAULT_P15_TEMPLATE_PATH, label="P15 基准")
 
-    p11_sql = render_p11_sql(p11_tpl, manifest.new_rows)
-    p15_sql = render_p15_sql(p15_tpl, manifest.new_rows)
-    p11b_sql = render_p11b_sql(manifest.old_rows, manifest.new_rows)
+    p11_sql = render_p11_sql(p11_tpl, manifest.new_rows, file_path_mode=mode)
+    p15_sql = render_p15_sql(p15_tpl, manifest.new_rows, file_path_mode=mode)
+    p11b_sql = render_p11b_sql(
+        manifest.old_rows, manifest.new_rows, file_path_mode=mode
+    )
 
     assert_template_diff_only_in_values(
         baseline_p11,
@@ -1533,13 +2119,18 @@ def generate_all_sql(
         mismatch_context="P15 偏离仓库批准基准模板",
     )
 
-    verify_generated_sql(p11_sql, kind="p11", expected_new=manifest.new_rows)
-    verify_generated_sql(p15_sql, kind="p15", expected_new=manifest.new_rows)
+    verify_generated_sql(
+        p11_sql, kind="p11", expected_new=manifest.new_rows, file_path_mode=mode
+    )
+    verify_generated_sql(
+        p15_sql, kind="p15", expected_new=manifest.new_rows, file_path_mode=mode
+    )
     verify_generated_sql(
         p11b_sql,
         kind="p11b",
         expected_new=manifest.new_rows,
         expected_old=manifest.old_rows,
+        file_path_mode=mode,
     )
 
     return {

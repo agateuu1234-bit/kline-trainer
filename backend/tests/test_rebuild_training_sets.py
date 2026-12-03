@@ -361,14 +361,15 @@ def test_manifest_row_is_the_seven_tuple(bundle, tmp_path):
     assert set(row) == {"stock_code", "stock_name", "start_datetime", "end_datetime",
                         "schema_version", "file_path", "content_hash"}
     assert row["schema_version"] == g.SCHEMA_VERSION
-    assert row["file_path"] == f"/data/training-sets/{_CODE}_{target.start_datetime}.zip"
+    assert row["file_path"] == r.canonical_file_path(_CODE, target.start_datetime)
+    assert "/data/training-sets/" not in row["file_path"]
 
 
 _SYNTHETIC_OLD_HASHES = ("dead1111", "dead2222", "dead3333")
 
 
 def _write_synthetic_v1_p11(tmp_dir: Path) -> Path:
-    """由仓库第 2 代 P11 SQL 构造合成第 1 代模板副本，供 read_legacy_rows / CLI 离线单测使用。"""
+    """由仓库第 2 代（相对路径）P11 SQL 构造合成第 1 代（容器路径）模板副本，供 read_legacy_rows / CLI 离线单测使用。"""
     src = (_repo_root() / _P11).read_text(encoding="utf-8")
     fx = json.loads(
         (_repo_root() / "backend" / "tests" / "fixtures" / "p4_3_v2_manifest_tuples.json").read_text(
@@ -377,10 +378,17 @@ def _write_synthetic_v1_p11(tmp_dir: Path) -> Path:
     )
     out = src
     for old_r, new_r, syn_h in zip(fx["old"], fx["new"], _SYNTHETIC_OLD_HASHES):
-        out = out.replace(
-            f"{int(new_r['end_datetime'])}, 2,",
-            f"{int(old_r['end_datetime'])}, 1,",
-        ).replace(new_r["content_hash"], syn_h)
+        rel_fp = r.canonical_file_path(new_r["stock_code"], new_r["start_datetime"])
+        cont_fp = r.container_file_path(old_r["stock_code"], old_r["start_datetime"])
+        out = (
+            out.replace(
+                f"{int(new_r['end_datetime'])}, 2,",
+                f"{int(old_r['end_datetime'])}, 1,",
+            )
+            .replace(f"'{rel_fp}'", f"'{cont_fp}'")
+            .replace(new_r["content_hash"], syn_h)
+        )
+    assert "/data/training-sets/" in out, "合成 v1 P11 必须包含历史容器路径前缀"
     q = tmp_dir / "synthetic-v1-p11.sql"
     q.write_text(out, encoding="utf-8")
     return q
@@ -388,8 +396,8 @@ def _write_synthetic_v1_p11(tmp_dir: Path) -> Path:
 
 def test_legacy_rows_are_parsed_from_the_real_sql_by_a_real_parser(tmp_path):
     """旧七元组由 **pglast**（真 PostgreSQL 解析器）从 p11 SQL 解析出来；
-    P4-3 收官后仓库 `_P11` 已升至第 2 代，`read_legacy_rows` 必须 fail-closed 拒绝它，
-    并以合成第 1 代 P11 验证完整解析与形状检查。"""
+    P4-3 收官后仓库 `_P11` 已升至第 2 代（且切为相对路径），`read_legacy_rows` 必须优先以
+    `"已经被重新生成过"` fail-closed 拒绝它，并以合成第 1 代 P11（container 模式）验证完整解析与形状检查。"""
     with pytest.raises(r.RebuildMismatch, match="已经被重新生成过"):
         r.read_legacy_rows(_repo_root() / _P11)
 
@@ -397,14 +405,19 @@ def test_legacy_rows_are_parsed_from_the_real_sql_by_a_real_parser(tmp_path):
     assert len(rows) == 3, f"p11_expected 里应有 3 行，解析出 {len(rows)} 行"
     assert {x["content_hash"] for x in rows} == set(_SYNTHETIC_OLD_HASHES)
     assert {x["schema_version"] for x in rows} == {1}
+    assert all(x["file_path"].startswith("/data/training-sets/") for x in rows)
 
 
 def test_read_legacy_rows_refuses_a_regenerated_p11(tmp_path):
-    """片 2 把 P11 整份重新生成之后，⛔ 不得再从它取旧身份。
+    """片 2 把 P11 整份重新生成之后（无论容器路径还是相对路径），⛔ 不得再从它取旧身份。
 
     ⭐ 这条是 codex 评审第 1 轮 finding 2 逼出来的：实测证明，不加这道闸时
     `read_legacy_rows` 会把**新**七元组原样当成「旧值」返回，而调用方看不出任何异常。
     """
+    with pytest.raises(r.RebuildMismatch) as ei_live:
+        r.read_legacy_rows(_repo_root() / _P11)
+    assert "已经被重新生成过" in str(ei_live.value)
+
     src = _write_synthetic_v1_p11(tmp_path).read_text(encoding="utf-8")
     fake = (src.replace(_SYNTHETIC_OLD_HASHES[0], "aaaa1111")
                .replace(_SYNTHETIC_OLD_HASHES[1], "bbbb2222")
@@ -508,13 +521,14 @@ _HOLES = {
 #: 都会拿到 dict、炸一个莫名其妙的 `AttributeError`。已改成 `row`，纯改名不改行为。
 
 
-def _legacy_shaped_rows() -> list[dict]:
-    """一份**完整合法**的合成旧七元组。"""
+def _legacy_shaped_rows(*, file_path_mode: str = "container") -> list[dict]:
+    """一份**完整合法**的合成旧七元组（默认历史 container 口径，可选 relative 口径）。"""
+    fp_fn = r.container_file_path if file_path_mode == "container" else r.canonical_file_path
     return [{"stock_code": t.stock_code, "stock_name": t.stock_code,
              "start_datetime": t.start_datetime,
              "end_datetime": t.expected_end_datetime,
              "schema_version": r.LEGACY_SCHEMA_VERSION,
-             "file_path": r.container_file_path(t.stock_code, t.start_datetime),
+             "file_path": fp_fn(t.stock_code, t.start_datetime),
              "content_hash": h}
             for t, h in zip(r.PINNED_TARGETS, _SYNTHETIC_OLD_HASHES)]
 
@@ -522,7 +536,10 @@ def _legacy_shaped_rows() -> list[dict]:
 def test_seven_tuple_shape_accepts_a_complete_legacy_snapshot():
     """⭐ 正向对照，必须排在下面那一堆「拒了」之前看 ——
     ⛔ 一套全是「拒了」的用例掩盖得住一个**恒抛**的校验器。"""
-    r.assert_seven_tuple_shape(_legacy_shaped_rows(), where="正向对照",
+    r.assert_seven_tuple_shape(_legacy_shaped_rows(file_path_mode="container"), where="正向对照(container)",
+                               expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+                               file_path_mode="container")
+    r.assert_seven_tuple_shape(_legacy_shaped_rows(file_path_mode="relative"), where="正向对照(relative)",
                                expect_schema_version=r.LEGACY_SCHEMA_VERSION)
     r.assert_matches_pinned_targets(_legacy_shaped_rows(), where="正向对照")
 
@@ -536,13 +553,27 @@ def test_seven_tuple_shape_rejects_each_known_hole(label):
     ⭐ 每条都断言**红的理由**，⛔ 不只断言「红了」—— 见 `_HOLES` 的注释。
     """
     mutate, expected_reason = _HOLES[label]
-    rows = _legacy_shaped_rows()
+    rows = _legacy_shaped_rows(file_path_mode="container")
     mutate(rows)
     with pytest.raises(r.RebuildMismatch) as ei:
         r.assert_seven_tuple_shape(rows, where="残缺快照",
-                                   expect_schema_version=r.LEGACY_SCHEMA_VERSION)
+                                   expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+                                   file_path_mode="container")
     assert expected_reason in str(ei.value), (
         f"红了，但红的理由不对 —— 期望命中「{expected_reason}」，实际是：{ei.value}")
+
+
+def test_seven_tuple_shape_rejects_invalid_file_path_mode_and_mode_mismatch():
+    """显式覆盖相对模式默认拒绝容器路径，以及非法 file_path_mode 拒绝。"""
+    with pytest.raises(r.RebuildMismatch, match="与它自己的身份对不上"):
+        r.assert_seven_tuple_shape(_legacy_shaped_rows(file_path_mode="container"),
+                                   where="默认相对模式",
+                                   expect_schema_version=r.LEGACY_SCHEMA_VERSION)
+    with pytest.raises(r.RebuildMismatch):
+        r.assert_seven_tuple_shape(_legacy_shaped_rows(file_path_mode="relative"),
+                                   where="非法模式",
+                                   expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+                                   file_path_mode="bogus")  # type: ignore[arg-type]
 
 
 def test_read_old_snapshot_rejects_an_incomplete_snapshot_file(tmp_path):
@@ -1121,12 +1152,24 @@ def test_read_old_snapshot_accepts_a_valid_first_round_manifest(tmp_path):
     """⭐ 正向对照（防一套全是「拒了」的用例掩盖一个**恒抛**的校验器）。
 
     ⛔ 用 `_legacy_shaped_rows()`（三个**真**指纹）——
-    上一版这里自己另造了一份「三行都填 deadbeef」的样本，
-    在「三个指纹必须互不相同」那条规则落地之后**必然失败**（codex 第 5 轮实测）。
-    ⇒ 合法样本只许有**一份**，⛔ 不许各处各造一份。
+    验证 `read_old_snapshot(..., file_path_mode=None)` 对同质容器快照与同质相对快照均原样返回（不隐式改变返回值格式）。
     """
-    assert len(r.read_old_snapshot(_write_snapshot(tmp_path, _legacy_shaped_rows()))) \
-        == len(r.PINNED_TARGETS)
+    cont_rows = _legacy_shaped_rows(file_path_mode="container")
+    got_cont = r.read_old_snapshot(_write_snapshot(tmp_path, cont_rows))
+    assert len(got_cont) == len(r.PINNED_TARGETS)
+    assert all(row["file_path"].startswith("/data/training-sets/") for row in got_cont)
+
+    rel_rows = _legacy_shaped_rows(file_path_mode="relative")
+    got_rel = r.read_old_snapshot(_write_snapshot(tmp_path, rel_rows))
+    assert len(got_rel) == len(r.PINNED_TARGETS)
+    assert all("/" not in row["file_path"] for row in got_rel)
+
+    mixed_rows = _legacy_shaped_rows(file_path_mode="container")
+    mixed_rows[1]["file_path"] = r.canonical_file_path(
+        mixed_rows[1]["stock_code"], mixed_rows[1]["start_datetime"]
+    )
+    with pytest.raises(r.RebuildMismatch, match="混合"):
+        r.read_old_snapshot(_write_snapshot(tmp_path, mixed_rows))
 
 
 def test_read_old_snapshot_refuses_a_second_generation_snapshot(tmp_path):
@@ -1160,3 +1203,200 @@ def test_read_old_snapshot_refuses_wrong_row_count(tmp_path):
     with pytest.raises(r.RebuildMismatch) as ei:
         r.read_old_snapshot(_write_snapshot(tmp_path, rows))
     assert "应有" in str(ei.value) and "行" in str(ei.value), f"红的理由不对：{ei.value}"
+
+
+def test_canonical_file_path_and_project_rows_to_relative():
+    """校验 canonical_file_path 与 project_rows_to_relative 的投影、幂等与 fail-closed 拒绝边界。"""
+    from app.training_set_paths import InvalidTrainingSetPathError
+
+    assert r.canonical_file_path("000001.SZ", 1756656000) == "000001.SZ_1756656000.zip"
+    with pytest.raises(InvalidTrainingSetPathError):
+        r.canonical_file_path("../bad", 1756656000)
+
+    # 1. container -> relative（不原地改输入，其余 6 列逐字段不变）
+    cont_rows = _legacy_shaped_rows(file_path_mode="container")
+    cont_snapshot = [dict(row) for row in cont_rows]
+    projected = r.project_rows_to_relative(cont_rows, source_mode="container")
+    assert cont_rows == cont_snapshot, "project_rows_to_relative 不得原地修改入参"
+    for src, dst in zip(cont_rows, projected):
+        assert dst["file_path"] == r.canonical_file_path(src["stock_code"], src["start_datetime"])
+        for k in ("stock_code", "stock_name", "start_datetime", "end_datetime", "schema_version", "content_hash"):
+            assert dst[k] == src[k]
+
+    # 2. auto 模式同时支持同质 container 与同质 relative（relative 幂等）
+    assert r.project_rows_to_relative(cont_rows, source_mode="auto") == projected
+    assert r.project_rows_to_relative(projected, source_mode="relative") == projected
+    assert r.project_rows_to_relative(projected, source_mode="auto") == projected
+
+    # 3. 混合容器路径与相对路径必拒（auto / container / relative 均拒）
+    mixed = [dict(row) for row in cont_rows]
+    mixed[1]["file_path"] = r.canonical_file_path(mixed[1]["stock_code"], mixed[1]["start_datetime"])
+    for mode in ("auto", "container", "relative"):
+        with pytest.raises(r.RebuildMismatch):
+            r.project_rows_to_relative(mixed, source_mode=mode)  # type: ignore[arg-type]
+
+    # 4. 坏前缀（非 /data/training-sets/ 且非单层文件名）必拒
+    bad_prefix = [dict(row) for row in cont_rows]
+    bad_prefix[0]["file_path"] = "/tmp/wrong/000001.SZ_1756656000.zip"
+    with pytest.raises(r.RebuildMismatch):
+        r.project_rows_to_relative(bad_prefix, source_mode="auto")
+    with pytest.raises(r.RebuildMismatch):
+        r.project_rows_to_relative(bad_prefix, source_mode="container")
+
+    sub_rel = [dict(row) for row in projected]
+    sub_rel[0]["file_path"] = "sub/000001.SZ_1756656000.zip"
+    with pytest.raises(r.RebuildMismatch):
+        r.project_rows_to_relative(sub_rel, source_mode="auto")
+    with pytest.raises(r.RebuildMismatch):
+        r.project_rows_to_relative(sub_rel, source_mode="relative")
+
+
+def test_dual_cli_e2e_from_historical_container_snapshot(tmp_path, monkeypatch):
+    """真实双靶点（000001.SZ + 600519.SH）全 3 个 PINNED_TARGETS 的双 CLI 端到端测试。"""
+    import datetime as dt
+    import types
+    import generate_rebuild_sql as gsql
+    from tests.test_b2_reconnect_integration import _build_pg_fixture, _coverage_row
+
+    # 构造覆盖 2023-01-02 .. 2026-07-31（避开 2026-05-01..05 五一假期，使五月首交易日精确为 2026-05-06）
+    holidays = {dt.date(2026, 5, day) for day in range(1, 6)}
+    days: list[dt.date] = []
+    cur = dt.date(2023, 1, 2)
+    while cur <= dt.date(2026, 7, 31):
+        if cur.weekday() < 5 and cur not in holidays:
+            days.append(cur)
+        cur += dt.timedelta(days=1)
+
+    base_bars = _build_pg_fixture(days)
+    # 600519.SH 使用不同价格序列，确保不同股票指纹独立且仍满足 OHLCV 约束
+    sh_bars = {}
+    for period, df in base_bars.items():
+        shifted = df.copy()
+        for col in ("open", "high", "low", "close", "ma66", "boll_upper", "boll_mid", "boll_lower"):
+            shifted[col] = shifted[col] + 100.0
+        sh_bars[period] = shifted
+
+    bars_by_stock = {"000001.SZ": base_bars, "600519.SH": sh_bars}
+    cov_row = _coverage_row(days)
+    records_cache: dict[tuple[str, str], list[dict]] = {}
+    for code, pmap in bars_by_stock.items():
+        for period, df in pmap.items():
+            records_cache[(code, period)] = df.to_dict("records")
+
+    klines_total = sum(len(df) for pmap in bars_by_stock.values() for df in pmap.values())
+    counts_snapshot = {
+        "SELECT count(*) FROM klines": klines_total,
+        "SELECT count(*) FROM stock_coverage": 2,
+        "SELECT count(*) FROM stocks": 2,
+        "SELECT count(*) FROM training_sets": 3,
+        "SELECT max(id) FROM training_sets": 3,
+    }
+
+    class _FakeReadOnlyTx:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _DualTargetReadOnlyConn:
+        def __init__(self):
+            self.closed = False
+
+        def transaction(self, *, isolation=None, readonly=False):
+            assert isolation == "repeatable_read" and readonly is True
+            return _FakeReadOnlyTx()
+
+        async def fetch(self, query: str, *args):
+            if "FROM klines" in query:
+                stock_code, period = args
+                return records_cache[(stock_code, period)]
+            raise AssertionError(f"未预期的 fetch: {query}")
+
+        async def fetchrow(self, query: str, *args):
+            if "FROM stock_coverage" in query:
+                stock_code = args[0]
+                assert stock_code in bars_by_stock
+                return dict(cov_row)
+            raise AssertionError(f"未预期的 fetchrow: {query}")
+
+        async def fetchval(self, query: str, *args):
+            if query == "SELECT current_setting('transaction_read_only')":
+                return "on"
+            if query in counts_snapshot:
+                return counts_snapshot[query]
+            raise AssertionError(f"未预期的 fetchval: {query}")
+
+        async def execute(self, query: str, *args):
+            raise AssertionError(f"只读重建禁止调用 execute: {query}")
+
+        async def close(self):
+            self.closed = True
+
+    fake_conn = _DualTargetReadOnlyConn()
+
+    async def _fake_asyncpg_connect(dsn, **kwargs):
+        assert kwargs.get("server_settings", {}).get("default_transaction_read_only") == "on"
+        return fake_conn
+
+    monkeypatch.setitem(sys.modules, "asyncpg", types.SimpleNamespace(connect=_fake_asyncpg_connect))
+
+    root = tmp_path.resolve()
+    monkeypatch.setenv("HOME", str(root))
+    scratch_dir = root / "scratch"
+    scratch_dir.mkdir()
+    out_dir = root / "rebuild-out"
+    manifest_path = root / "rebuild-manifest.json"
+    snapshot_path = root / "historical-container-snapshot.json"
+    snapshot_path.write_text(
+        json.dumps({"old": _legacy_shaped_rows(file_path_mode="container")}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    saved_tempdir = tempfile.tempdir
+    try:
+        rc1 = r.main([
+            "--dsn", "postgresql://readonly@localhost/kline_trainer",
+            "--scratch-dir", str(scratch_dir),
+            "--out-dir", str(out_dir),
+            "--manifest", str(manifest_path),
+            "--old-snapshot", str(snapshot_path),
+        ])
+    finally:
+        tempfile.tempdir = saved_tempdir
+
+    assert rc1 == 0
+    assert fake_conn.closed is True
+    assert manifest_path.is_file()
+
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for row in manifest_data["old"]:
+        assert row["file_path"] == r.canonical_file_path(row["stock_code"], row["start_datetime"])
+        assert "/data/training-sets/" not in row["file_path"]
+    for row in manifest_data["new"]:
+        assert row["file_path"] == r.canonical_file_path(row["stock_code"], row["start_datetime"])
+        assert "/data/training-sets/" not in row["file_path"]
+
+    sql_out_dir = root / "sql-out"
+    sql_deploy_dir = root / "sql-deploy"
+    rc2 = gsql.main([
+        "--manifest", str(manifest_path),
+        "--out-dir", str(sql_out_dir),
+        "--deploy-dir", str(sql_deploy_dir),
+    ])
+    assert rc2 == 0
+    gsql.assert_sql_copies_byte_identical(sql_out_dir, sql_deploy_dir)
+
+    loaded = gsql.load_rebuild_manifest(manifest_path, file_path_mode="relative")
+    p11_sql = (sql_out_dir / gsql.P11_FILENAME).read_text(encoding="utf-8")
+    p15_sql = (sql_out_dir / gsql.P15_FILENAME).read_text(encoding="utf-8")
+    p11b_sql = (sql_out_dir / gsql.P11B_FILENAME).read_text(encoding="utf-8")
+    gsql.verify_generated_sql(p11_sql, kind="p11", expected_new=loaded.new_rows, file_path_mode="relative")
+    gsql.verify_generated_sql(p15_sql, kind="p15", expected_new=loaded.new_rows, file_path_mode="relative")
+    gsql.verify_generated_sql(
+        p11b_sql,
+        kind="p11b",
+        expected_new=loaded.new_rows,
+        expected_old=loaded.old_rows,
+        file_path_mode="relative",
+    )
