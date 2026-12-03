@@ -2,9 +2,8 @@
 """Behavior, crash-recovery, budget, FS-whitelist, and redaction tests for qmt_staging."""
 from __future__ import annotations
 
-import builtins
+import ast
 import hashlib
-import io
 import os
 import signal
 import sqlite3
@@ -15,6 +14,8 @@ from pathlib import Path
 import pytest
 
 import qmt_staging
+import qmt_staging_fs
+import qmt_staging_recovery
 
 _ALLOW = qmt_staging.StagingOptions
 
@@ -564,17 +565,21 @@ def test_overlap_cross_device_mount_and_db_path_validation(
     new_dest = tmp_path / "never_made"
 
     # Case-insensitive APFS spelling overlap (or mocked shared ancestor id on Linux)
-    shared_walk = qmt_staging._collect_existing_ancestor_ids(str(src), label="source")
-    orig_collect = qmt_staging._collect_existing_ancestor_ids
+    shared_walk = qmt_staging_fs.collect_existing_ancestor_ids(str(src), label="source")
+    orig_collect = qmt_staging_fs.collect_existing_ancestor_ids
+    collect_calls = 0
 
     def _mock_collect(norm_path: str, *, label: str):
+        nonlocal collect_calls
+        collect_calls += 1
         if label == "staging":
             return False, str(src), shared_walk[2]
         return orig_collect(norm_path, label=label)
 
-    monkeypatch.setattr(qmt_staging, "_collect_existing_ancestor_ids", _mock_collect)
+    monkeypatch.setattr(qmt_staging_fs, "collect_existing_ancestor_ids", _mock_collect)
     with pytest.raises(qmt_staging.StagingBoundaryError, match="重叠"):
         qmt_staging.precheck_readonly(_opts(src, new_dest))
+    assert collect_calls >= 1
     assert not new_dest.exists()
     monkeypatch.undo()
 
@@ -588,9 +593,11 @@ def test_overlap_cross_device_mount_and_db_path_validation(
     mounted_file.write_bytes(b"keep")
     sub_fd = os.open(nested_mnt, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        qmt_staging._clean_dir_contents(sub_fd, label="probe", expected_dev=os.fstat(sub_fd).st_dev)
+        qmt_staging_fs.clean_dir_contents(
+            sub_fd, label="probe", expected_dev=os.fstat(sub_fd).st_dev
+        )
         with pytest.raises(qmt_staging.StagingBoundaryError, match="挂载边界"):
-            qmt_staging._clean_dir_contents(
+            qmt_staging_fs.clean_dir_contents(
                 sub_fd, label="probe", expected_dev=os.fstat(sub_fd).st_dev + 1
             )
     finally:
@@ -601,7 +608,7 @@ def test_overlap_cross_device_mount_and_db_path_validation(
     tmp_fd = os.open(dest / "tmp", os.O_RDONLY | os.O_DIRECTORY)
     try:
         with pytest.raises(qmt_staging.StagingBoundaryError, match="挂载边界"):
-            qmt_staging._clean_dir_contents(
+            qmt_staging_fs.clean_dir_contents(
                 tmp_fd, label="tmp", expected_dev=os.fstat(tmp_fd).st_dev + 1
             )
     finally:
@@ -655,7 +662,7 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
     conn.close()
     sentinel = f_db_dir / "tmp" / "keep.part"
     sentinel.write_text("keep", encoding="utf-8")
-    assert qmt_staging._check_staging_meta_ro(str(db_f)) == "invalid"
+    assert qmt_staging_recovery.check_staging_meta_ro(str(db_f)) == "invalid"
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, f_db_dir))
     assert sentinel.read_text(encoding="utf-8") == "keep"
@@ -676,7 +683,7 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
     c2.close()
     keep2 = incomplete_dir / "tmp" / "keep2.part"
     keep2.write_text("keep2", encoding="utf-8")
-    assert qmt_staging._check_staging_meta_ro(str(db_inc)) == "invalid"
+    assert qmt_staging_recovery.check_staging_meta_ro(str(db_inc)) == "invalid"
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, incomplete_dir))
     assert keep2.read_text(encoding="utf-8") == "keep2"
@@ -690,7 +697,7 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
     c3.commit()
     c3.close()
     assert (
-        qmt_staging._check_staging_meta_ro(str(blank_ts / qmt_staging.SQLITE_DB_NAME))
+        qmt_staging_recovery.check_staging_meta_ro(str(blank_ts / qmt_staging.SQLITE_DB_NAME))
         == "invalid"
     )
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
@@ -715,72 +722,56 @@ def test_wal_mode_foreign_db_immutable_probe_no_sidecars(tmp_path: Path) -> None
         p = wal_dir / f"{qmt_staging.SQLITE_DB_NAME}{suf}"
         if p.exists():
             p.unlink()
-    assert qmt_staging._check_staging_meta_ro(str(db_wal)) == "invalid"
+    assert qmt_staging_recovery.check_staging_meta_ro(str(db_wal)) == "invalid"
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, wal_dir))
     assert not (wal_dir / f"{qmt_staging.SQLITE_DB_NAME}-wal").exists()
     assert not (wal_dir / f"{qmt_staging.SQLITE_DB_NAME}-shm").exists()
 
 
-def test_clean_dir_contents_same_dev_bind_mount_fence(tmp_path: Path, monkeypatch) -> None:
+def test_clean_dir_contents_same_dev_and_parent_fence(tmp_path: Path) -> None:
     root = tmp_path / "parent"
-    sub = root / "child_mnt"
+    sub = root / "child_dir"
+    nested = sub / "deep"
     sibling = tmp_path / "other_parent"
-    sub.mkdir(parents=True)
+    nested.mkdir(parents=True)
     sibling.mkdir()
     precious = sub / "precious.csv"
     precious.write_bytes(b"data")
+    (nested / "inner.csv").write_bytes(b"inner")
 
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     sub_fd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY)
     sib_fd = os.open(sibling, os.O_RDONLY | os.O_DIRECTORY)
     try:
         dev = os.fstat(root_fd).st_dev
-
-        def _spoof_mount(fd: int) -> str:
-            return "100" if fd == root_fd else "200"
-
-        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
-            qmt_staging._clean_dir_contents(
-                root_fd, label="tmp", expected_dev=dev, mount_id_reader=_spoof_mount
-            )
-        assert precious.read_bytes() == b"data"
-
-        # Unavailable mount_id fails closed rather than silently skipping check
-        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
-            qmt_staging._clean_dir_contents(
-                root_fd, label="tmp", expected_dev=dev, mount_id_reader=lambda _fd: None
-            )
-        assert precious.read_bytes() == b"data"
-
-        orig_open = builtins.open
-
-        def _deny_fdinfo(path, *args, **kwargs):
-            if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
-                raise PermissionError("denied")
-            return orig_open(path, *args, **kwargs)
-
-        def _allow_fdinfo(path, *args, **kwargs):
-            if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
-                return io.StringIO("pos:\t0\nmnt_id:\t42\n")
-            return orig_open(path, *args, **kwargs)
-
-        monkeypatch.setattr(qmt_staging.sys, "platform", "linux")
-        monkeypatch.setattr(builtins, "open", _allow_fdinfo)
-        assert qmt_staging._read_fd_mount_id(root_fd) == "42"
-        monkeypatch.setattr(builtins, "open", _deny_fdinfo)
-        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
-            qmt_staging._clean_dir_contents(root_fd, label="tmp", expected_dev=dev)
-        assert precious.read_bytes() == b"data"
-        monkeypatch.undo()
-
+        # Mismatched parent directory (..) or st_dev is rejected before touching child contents
         with pytest.raises(qmt_staging.StagingBoundaryError, match="父目录不匹配"):
-            qmt_staging._assert_child_dir_same_mount(
-                (sib_fd, sub_fd), label="tmp/child_mnt", expected_dev=dev
+            qmt_staging_fs.assert_child_dir_same_dev(
+                (sib_fd, sub_fd), label="tmp/child_dir", expected_dev=dev
             )
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="挂载边界"):
+            qmt_staging_fs.assert_child_dir_same_dev(
+                (root_fd, sub_fd), label="tmp/child_dir", expected_dev=dev + 1
+            )
+        assert precious.read_bytes() == b"data"
     finally:
         for fd in (sib_fd, sub_fd, root_fd):
             qmt_staging.qmt_fsroot.close_fd_or_note(fd, None)
+
+    # Normal cleanup removes nested directories and regular files safely
+    sym = root / "link.csv"
+    sym.symlink_to(sibling)
+    root_fd2 = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        dev2 = os.fstat(root_fd2).st_dev
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="符号链接"):
+            qmt_staging_fs.clean_dir_contents(root_fd2, label="tmp", expected_dev=dev2)
+        sym.unlink()
+        qmt_staging_fs.clean_dir_contents(root_fd2, label="tmp", expected_dev=dev2)
+        assert list(root.iterdir()) == []
+    finally:
+        qmt_staging.qmt_fsroot.close_fd_or_note(root_fd2, None)
 
 
 def test_hot_journal_sqlite_unlinked_still_calls_full_fsync(tmp_path: Path, monkeypatch) -> None:
@@ -979,44 +970,8 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
     )
 
 
-def test_pre_recovery_mount_id_and_copying_universe_idx_guard(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_copying_universe_idx_guard(tmp_path: Path) -> None:
     src = _write_source_tree(tmp_path, codes=("600000.SH", "600001.SH"))
-
-    # Unreadable root mnt_id on Linux must block BEFORE Branch A-journal replays/unlinks files
-    dest_mnt = tmp_path / "stg_pre_mnt"
-    with qmt_staging.open_staging_session(_opts(src, dest_mnt)) as s0:
-        s0.seal_run(status="completed", source_verified=1)
-    j_file = dest_mnt / qmt_staging.SQLITE_JOURNAL_NAME
-    j_file.write_bytes(b"\x00" * 512)
-    b_tmp = dest_mnt / ".staging_bootstrap.json.1234.001122334455.tmp"
-    b_tmp.write_text("keep", encoding="utf-8")
-
-    orig_open = builtins.open
-
-    def _deny_fdinfo(path, *args, **kwargs):
-        if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
-            raise PermissionError("denied")
-        return orig_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(qmt_staging.sys, "platform", "linux")
-    monkeypatch.setattr(builtins, "open", _deny_fdinfo)
-    linux_opts = qmt_staging.StagingOptions(
-        source=str(src),
-        staging_root=str(dest_mnt),
-        seed="seed-1",
-        max_bytes=5_000_000,
-        allow_ephemeral_fs_for_test=True,
-        fs_type_probe=lambda _t: "ext4",
-    )
-    with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
-        qmt_staging.open_staging_session(linux_opts)
-    monkeypatch.undo()
-    assert j_file.read_bytes() == b"\x00" * 512
-    assert b_tmp.read_text(encoding="utf-8") == "keep"
-    j_file.unlink()
-    b_tmp.unlink()
 
     # Forward recovery must reject copying row whose universe_idx maps to a different stock_code
     dest_idx = tmp_path / "stg_copy_idx"
@@ -1047,3 +1002,48 @@ def test_pre_recovery_mount_id_and_copying_universe_idx_guard(
     conn.close()
     with pytest.raises(qmt_staging.StagingIntegrityError, match="run_universe"):
         qmt_staging.open_staging_session(_opts(src, dest_idx))
+
+
+def _collect_qmt_imports(path: Path, modules: set[str]) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    mod = path.stem
+    deps: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods = (alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mods = (node.module.split(".")[0],)
+        else:
+            continue
+        deps.update(top for top in mods if top in modules and top != mod)
+    return deps
+
+
+def _assert_acyclic(edges: dict[str, set[str]]) -> None:
+    state: dict[str, int] = {}
+
+    def _visit(node: str) -> None:
+        state[node] = 1
+        for dep in edges[node]:
+            st = state.get(dep, 0)
+            assert st != 1, f"import cycle detected: {node} -> {dep}"
+            if st == 0:
+                _visit(dep)
+        state[node] = 2
+
+    for mod in sorted(edges):
+        if state.get(mod, 0) == 0:
+            _visit(mod)
+
+
+def test_qmt_module_graph_acyclic() -> None:
+    backend_dir = Path(qmt_staging.__file__).resolve().parent
+    files = sorted(backend_dir.glob("qmt_*.py"))
+    modules = {p.stem for p in files}
+    edges = {p.stem: _collect_qmt_imports(p, modules) for p in files}
+    _assert_acyclic(edges)
+
+
+def test_qmt_staging_public_api_facade() -> None:
+    for sym in qmt_staging.__all__:
+        assert hasattr(qmt_staging, sym), f"missing re-exported symbol {sym}"
