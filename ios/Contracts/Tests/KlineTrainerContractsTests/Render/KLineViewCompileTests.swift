@@ -46,7 +46,10 @@ struct KLineViewCompileTests {
         #expect(KLineView.drawingTools[.polyline] != nil, "正向档：P1c-6 起折线必须在注册表里")
         #expect(KLineView.drawingTools[.golden] is GoldenRatioTool)
         #expect(KLineView.drawingTools[.wave] is WaveRulerTool)
-        #expect(KLineView.drawingTools[.cycle] == nil, "反向档：未实现工具 .cycle 不在注册表里")
+        #expect(KLineView.drawingTools[.cycle] is CycleLineTool)
+        #expect(KLineView.drawingTools[.fib] is FibonacciTimeTool)
+        #expect(KLineView.drawingTools[.timeRuler] is TimeRulerTool)
+        #expect(KLineView.drawingTools[.text] == nil, "反向档：未实现工具 .text 不在注册表里")
         #expect(Set(KLineView.drawingTools.keys) == Set(DrawingToolRegistry.tools.keys))
     }
 }

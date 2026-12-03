@@ -162,6 +162,26 @@ public struct CoordinateMapper: Equatable, Sendable {
         return approx
     }
 
+    /// 就近吸附到最近 K 线中心（同 CrosshairLayout.snappedCandleIndex 语义）。
+    /// 先以 round((x - pixelShift) / candleStep) 定种子，再在 {seed-1, seed, seed+1} 中
+    /// 取距 rounded `indexToX` 最近者（严格 `<`，等距偏向较小 index）。
+    public func nearestIndex(forX x: CGFloat) -> Int {
+        let step = viewport.geometry.candleStep
+        guard step.isFinite, step > 0, x.isFinite else { return viewport.startIndex }
+        let logical = x - viewport.pixelShift
+        let seed = viewport.startIndex + Int((logical / step).rounded(.toNearestOrAwayFromZero))
+        var best = seed - 1
+        var bestDist = abs(indexToX(seed - 1) - x)
+        for cand in [seed, seed + 1] {
+            let d = abs(indexToX(cand) - x)
+            if d < bestDist {
+                best = cand
+                bestDist = d
+            }
+        }
+        return best
+    }
+
     public func yToPrice(_ y: CGFloat) -> Double {
         let frame = viewport.mainChartFrame
         let ratio = Double((frame.maxY - y) / frame.height)

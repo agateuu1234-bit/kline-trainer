@@ -870,12 +870,12 @@ extension DrawingTapHitShieldTests {
         #expect(shieldRectOf(engine, 1) != nil, "退出折线草稿后应按 typeRowExpanded 恢复面板与盾")
     }
 
-    @Test("P2a 7 工具类型行布局与屏蔽罩：390pt/430pt 单行不换行不溢出（高 <= 45pt），展开态下屏蔽罩完整覆盖")
-    func sevenToolOverlayCompactSingleRowFits390And430AndKeepsShields() throws {
-        // 1) Intrinsic 宽度不超出 390pt 窄屏可用容器宽 374pt，且单行高 <= 45pt
+    @Test("P2b 10 工具类型行 6+4 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且三新工具参数面板可用")
+    func tenToolOverlayTwoRowsFit390And430AndKeepShields() throws {
+        // 1) Intrinsic 宽度不超出 390pt 窄屏可用容器宽 374pt，且 6+4 两行紧凑高 <= 86pt
         let intrinsicRenderer = ImageRenderer(
             content: DrawingTypeOverlay(
-                activeTool: .golden,
+                activeTool: .cycle,
                 isDrawMode: true,
                 onSelectTool: { _ in },
                 onTogglePosition: {}
@@ -883,14 +883,14 @@ extension DrawingTapHitShieldTests {
         )
         intrinsicRenderer.scale = 1
         let intrinsicImage = try #require(intrinsicRenderer.uiImage)
-        #expect(intrinsicImage.size.width <= 374, "7 工具类型行 intrinsic 宽超出 390pt 容器可用宽 374pt: \(intrinsicImage.size.width)")
-        #expect(intrinsicImage.size.height <= 45, "7 工具类型行应为紧凑单行（高 <= 45pt），实测 \(intrinsicImage.size.height)")
+        #expect(intrinsicImage.size.width <= 374, "10 工具 6+4 类型行 intrinsic 宽超出 390pt 容器可用宽 374pt: \(intrinsicImage.size.width)")
+        #expect(intrinsicImage.size.height <= 86, "10 工具 6+4 类型行应为紧凑两行（高 <= 86pt），实测 \(intrinsicImage.size.height)")
 
-        // 2) 在 390pt (374pt 容器) 与 430pt (414pt 容器) 宽度下均保持单行高度 <= 45pt
-        for containerWidth in [CGFloat(374), CGFloat(414)] {
+        // 2) 在 390pt (374pt 容器) 与 430pt (414pt 容器) 宽度下均保持高度 <= 86pt
+        for (containerWidth, tool) in [(CGFloat(374), DrawingToolType.fib), (CGFloat(414), DrawingToolType.timeRuler)] {
             let r = ImageRenderer(
                 content: DrawingTypeOverlay(
-                    activeTool: .wave,
+                    activeTool: tool,
                     isDrawMode: true,
                     onSelectTool: { _ in },
                     onTogglePosition: {}
@@ -898,21 +898,46 @@ extension DrawingTapHitShieldTests {
             )
             r.scale = 1
             let img = try #require(r.uiImage)
-            #expect(img.size.height <= 45, "宽 \(containerWidth) 下高度应 <= 45pt，实测 \(img.size.height)")
+            #expect(img.size.height <= 86, "宽 \(containerWidth) 下高度应 <= 86pt，实测 \(img.size.height)")
         }
 
-        // 3) 7 工具面板展开态下 ChartPanelsContainer 对下面板屏蔽罩完整覆盖且不穿透
+        // 3) 10 工具面板展开态下 ChartPanelsContainer 对下面板屏蔽罩完整覆盖且不穿透
         let (lowerHandle, engine) = makeDrawingActiveChart(
             panel: .lower, bounds: CGRect(x: 0, y: 0, width: shieldTestPanelWidth, height: shieldTestTallPanelHeight))
-        engine.beginDrawingSession(tool: .golden)
+        engine.beginDrawingSession(tool: .cycle)
         renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
-        let lowerShield = try #require(shieldRectOf(engine, 1), "7 工具展开态下面板应产生屏蔽罩")
+        let lowerShield = try #require(shieldRectOf(engine, 1), "10 工具展开态下面板应产生屏蔽罩")
         #expect(lowerShield.height >= 80, "屏蔽罩高度异常偏小：\(lowerShield)")
         let tapInside = CGPoint(x: lowerShield.midX, y: lowerShield.midY)
         let beforeCount = engine.drawings.count
         lowerHandle.handleDrawingTapForTesting(at: tapInside)
         #expect(engine.drawings.count == beforeCount)
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
+
+        // 4) 三新工具在 DrawingStyleParams 中可正常渲染，且字号可见性与 Matrix 一致
+        for newTool in [DrawingToolType.cycle, .fib, .timeRuler] {
+            let paramsRenderer = ImageRenderer(
+                content: DrawingStyleParams(
+                    style: DrawingDefaultStyle(),
+                    enabled: true,
+                    toolType: newTool,
+                    scheme: .light,
+                    onChange: { _ in }
+                ).frame(width: 374)
+            )
+            paramsRenderer.scale = 1
+            let paramsImg = try #require(paramsRenderer.uiImage)
+            #expect(paramsImg.size.height > 20, "\(newTool) 参数面板应正常渲染")
+        }
+        #expect(DrawingStyleAvailability.uiLineSubTypeEnabled(.straight, toolType: .cycle) == false)
+        #expect(DrawingStyleAvailability.uiLineSubTypeEnabled(.straight, toolType: .fib) == false)
+        #expect(DrawingStyleAvailability.uiLineSubTypeEnabled(.straight, toolType: .timeRuler) == false)
+        #expect(DrawingStyleAvailability.uiLabelModeEnabled(.show, lineSubType: .straight, toolType: .cycle) == true)
+        #expect(DrawingStyleAvailability.uiLabelModeEnabled(.show, lineSubType: .straight, toolType: .fib) == true)
+        #expect(DrawingStyleAvailability.uiLabelModeEnabled(.show, lineSubType: .straight, toolType: .timeRuler) == false)
+        #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .cycle) == true)
+        #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .fib) == true)
+        #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .timeRuler) == false)
     }
 }
 #endif

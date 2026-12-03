@@ -309,6 +309,37 @@ struct CoordinateMapperTests {
         #expect(m.xToIndex(15.9) == 1)        // floor(15.9/8) = 1
     }
 
+    @Test("nearestIndex 就近吸附 K 线中心（左右对称、中心点等距偏向较小 index）")
+    func nearestIndexSnapsToNearestCandleCenter() {
+        let m = makeMapper(startIndex: 0, candleStep: 10)
+        // index 2 中心 x=20：左侧 [15.1, 20) 与右侧 (20, 24.9] 均吸附到 2
+        #expect(m.nearestIndex(forX: 19.9) == 2)
+        #expect(m.nearestIndex(forX: 15.1) == 2)
+        #expect(m.nearestIndex(forX: 20.0) == 2)
+        #expect(m.nearestIndex(forX: 24.9) == 2)
+        // 精确中点 x=15 距 index 1(10) 与 index 2(20) 均 5pt，严格 < 保留较小 index 1
+        #expect(m.nearestIndex(forX: 15.0) == 1)
+        // round-trip 覆盖分数 step / shift / displayScale
+        for step in [CGFloat(8.2), 10.0, 12.6] {
+            for shift in [CGFloat(0), 0.4, -0.3] {
+                for scale in [CGFloat(1), 2, 3] {
+                    let vp = ChartViewport(
+                        startIndex: 5, visibleCount: 80, pixelShift: shift,
+                        geometry: ChartGeometry(candleStep: step, candleWidth: step * 0.7, gap: step * 0.3),
+                        priceRange: PriceRange(min: 100, max: 200),
+                        mainChartFrame: CGRect(x: 0, y: 0, width: 400, height: 600)
+                    )
+                    let mapper = CoordinateMapper(viewport: vp, displayScale: scale)
+                    for i in [5, 6, 12, 50] {
+                        let cx = mapper.indexToX(i)
+                        #expect(mapper.nearestIndex(forX: cx) == i)
+                        #expect(mapper.nearestIndex(forX: cx - 0.1) == i)
+                    }
+                }
+            }
+        }
+    }
+
     @Test("pixelShift > 0 平移 indexToX 输出（codex R2 finding #1 收敛）")
     func pixelShiftAppliedToIndexToX() {
         // pixelShift 符号契约：pixelShift > 0 = candles 右移
