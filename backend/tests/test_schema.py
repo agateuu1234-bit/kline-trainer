@@ -239,12 +239,14 @@ def test_training_sets_file_path_relative_check_ast():
             assert raw_fname and all(hasattr(n, "sval") for n in raw_fname), (
                 f"unexpected funcname nodes: {raw_fname!r}"
             )
-            fname_parts = [n.sval.lower() for n in raw_fname]
+            fname_parts = [n.sval for n in raw_fname]
             assert not getattr(lexpr, "agg_distinct", False)
             assert not getattr(lexpr, "agg_star", False)
             assert not getattr(lexpr, "func_variadic", False)
             assert getattr(lexpr, "over", None) is None
             assert getattr(lexpr, "agg_filter", None) is None
+            assert not getattr(lexpr, "agg_within_group", False)
+            assert not getattr(lexpr, "agg_order", None)
             fargs = list(lexpr.args or ())
             if (
                 op == "="
