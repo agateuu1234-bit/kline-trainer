@@ -266,14 +266,31 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" env -u PYTHONOPTIMIZE python3 -c '
 import re, sys
+ALLOWED = {
+    \"POSTGRES_USER\",
+    \"POSTGRES_PASSWORD\",
+    \"POSTGRES_DB\",
+    \"DATABASE_URL\",
+    \"TRAINING_SETS_HOST_DIR\",
+    \"TRAINING_SETS_DIR\",
+    \"API_BIND_HOST\",
+    \"DB_BIND_HOST\",
+}
 def step(s, sq, dq):
     i, n, cont = 0, len(s), False
     while i < n:
         c = s[i]
         if sq:
-            if c == chr(39):
-                sq = False
-            i += 1
+            if c == chr(92):
+                if i + 1 < n:
+                    i += 2
+                else:
+                    cont = True
+                    i += 1
+            else:
+                if c == chr(39):
+                    sq = False
+                i += 1
         elif dq:
             if c == chr(92):
                 if i + 1 < n:
@@ -316,7 +333,7 @@ try:
                 continue
             m = re.match(r\"^([A-Za-z_][A-Za-z0-9_]*)=\", raw)
             if m:
-                print(f\"{m.group(1)}=<hidden>\")
+                print(f\"{m.group(1)}=<hidden>\" if m.group(1) in ALLOWED else \"<redacted-unknown-key>\")
                 in_sq, in_dq, in_cont = step(raw[m.end():], in_sq, in_dq)
             else:
                 print(\"<redacted-non-kv-line>\")
@@ -424,14 +441,31 @@ ssh agate1234@192.168.5.229 'set -e; D=/vol1/1000/agate1234/kline-trainer; test 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" env -u PYTHONOPTIMIZE python3 -c '
 import re, sys
+ALLOWED = {
+    \"POSTGRES_USER\",
+    \"POSTGRES_PASSWORD\",
+    \"POSTGRES_DB\",
+    \"DATABASE_URL\",
+    \"TRAINING_SETS_HOST_DIR\",
+    \"TRAINING_SETS_DIR\",
+    \"API_BIND_HOST\",
+    \"DB_BIND_HOST\",
+}
 def step(s, sq, dq):
     i, n, cont = 0, len(s), False
     while i < n:
         c = s[i]
         if sq:
-            if c == chr(39):
-                sq = False
-            i += 1
+            if c == chr(92):
+                if i + 1 < n:
+                    i += 2
+                else:
+                    cont = True
+                    i += 1
+            else:
+                if c == chr(39):
+                    sq = False
+                i += 1
         elif dq:
             if c == chr(92):
                 if i + 1 < n:
@@ -474,7 +508,7 @@ try:
                 continue
             m = re.match(r\"^([A-Za-z_][A-Za-z0-9_]*)=\", raw)
             if m:
-                print(f\"{m.group(1)}=<hidden>\")
+                print(f\"{m.group(1)}=<hidden>\" if m.group(1) in ALLOWED else \"<redacted-unknown-key>\")
                 in_sq, in_dq, in_cont = step(raw[m.end():], in_sq, in_dq)
             else:
                 print(\"<redacted-non-kv-line>\")

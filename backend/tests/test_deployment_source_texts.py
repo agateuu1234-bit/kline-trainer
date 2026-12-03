@@ -1481,7 +1481,7 @@ raise SystemExit(93)
     assert ok_p5.returncode == 0, f"P5-pre 管道应成功，实际 stderr={ok_p5.stderr!r}"
     assert ok_p5.stdout.splitlines() == ["AUTH_POS_OK", "AUTH_NEG_OK"]
 
-    # 5. 执行提取出的 .env 状态机 Python 脱敏命令：双引号/单引号/反斜杠多行续行内的 KEY=val 均输出 <redacted-non-kv-line>，零口令或结构泄露
+    # 5. 执行提取出的 .env 状态机 Python 脱敏命令：双引号/单引号（含 \' 转义与 \\' 闭合）/反斜杠续行内的 KEY=val 均输出 <redacted-non-kv-line>，未知顶层键输出 <redacted-unknown-key>，零口令或键名泄露
     dotenv_path = tmp_path / ".env"
     dotenv_path.write_text(
         "# comment line\n"
@@ -1489,18 +1489,25 @@ raise SystemExit(93)
         "POSTGRES_USER=kline\n"
         "POSTGRES_PASSWORD=MY_PW_SECRET\n"
         "DATABASE_URL=postgresql://kline:MY_PW_SECRET@db:5432/kline_trainer\n"
-        'DQ_MULTI="line1\n'
+        'API_BIND_HOST="127.0.0.1\n'
         "SECRET_KEY=topsecret\n"
         'end"\n'
-        "SQ_MULTI='line1\n"
+        "DB_BIND_HOST='127.0.0.1\n"
         "OTHER_SECRET=val\n"
         "end'\n"
-        "BS_MULTI=part1 \\\n"
+        "TRAINING_SETS_DIR=/data/training-sets \\\n"
         "BS_SECRET=val\n"
-        "OK_HASH=val # 'unmatched quote in comment\n"
-        "AFTER_COMMENT_KEY=secret_val_1\n"
-        "OK_DBL_BS=val\\\\\n"
-        "AFTER_DBL_BS_KEY=secret_val_2\n"
+        "TRAINING_SETS_HOST_DIR=/vol1/sets # 'unmatched quote in comment\n"
+        "POSTGRES_USER=after_comment_secret\n"
+        "API_BIND_HOST=127.0.0.1\\\\\n"
+        "DB_BIND_HOST=after_dbl_bs_secret\n"
+        "POSTGRES_PASSWORD='it\\'s\n"
+        "SECRET_FRAGMENT=example\n"
+        "POSTGRES_DB=fake_inside_sq\n"
+        "'\n"
+        "POSTGRES_PASSWORD='abc\\\\'\n"
+        "POSTGRES_DB=kline_trainer\n"
+        "UNEXPECTED_SECRET_KEY=secretval\n"
         "SECRET_CONTINUATION_LINE\n"
         "  INDENTED_SECRET\n"
         "BAD-KEY=SHOULD_NOT_LEAK\n",
@@ -1516,8 +1523,14 @@ raise SystemExit(93)
         "topsecret",
         "OTHER_SECRET",
         "BS_SECRET",
-        "secret_val_1",
-        "secret_val_2",
+        "after_comment_secret",
+        "after_dbl_bs_secret",
+        "SECRET_FRAGMENT",
+        "example",
+        "fake_inside_sq",
+        "kline_trainer",
+        "UNEXPECTED_SECRET_KEY",
+        "secretval",
         "SECRET_CONTINUATION_LINE",
         "INDENTED_SECRET",
         "SHOULD_NOT_LEAK",
@@ -1527,18 +1540,25 @@ raise SystemExit(93)
         "POSTGRES_USER=<hidden>",
         "POSTGRES_PASSWORD=<hidden>",
         "DATABASE_URL=<hidden>",
-        "DQ_MULTI=<hidden>",
+        "API_BIND_HOST=<hidden>",
         "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
-        "SQ_MULTI=<hidden>",
+        "DB_BIND_HOST=<hidden>",
         "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
-        "BS_MULTI=<hidden>",
+        "TRAINING_SETS_DIR=<hidden>",
         "<redacted-non-kv-line>",
-        "OK_HASH=<hidden>",
-        "AFTER_COMMENT_KEY=<hidden>",
-        "OK_DBL_BS=<hidden>",
-        "AFTER_DBL_BS_KEY=<hidden>",
+        "TRAINING_SETS_HOST_DIR=<hidden>",
+        "POSTGRES_USER=<hidden>",
+        "API_BIND_HOST=<hidden>",
+        "DB_BIND_HOST=<hidden>",
+        "POSTGRES_PASSWORD=<hidden>",
+        "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>",
+        "POSTGRES_PASSWORD=<hidden>",
+        "POSTGRES_DB=<hidden>",
+        "<redacted-unknown-key>",
         "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
