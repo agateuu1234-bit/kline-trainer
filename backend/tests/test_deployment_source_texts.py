@@ -1405,16 +1405,17 @@ def _assert_inline_compose_validators_fail_closed(p5_py: str, p8_py: str, work_d
         assert "Traceback" not in (res.stdout + res.stderr)
         assert "BAD_COMPOSE_OR_DSN" in res.stderr
 
-    for stdin_data, expected_diag in (
-        ("", "BAD_COMPOSE_PORTS"),
-        (
-            json.dumps({"services": {"api": {"ports": [{"host_ip": "0.0.0.0", "published": "8010", "target": 8000}]}}}),
-            "BAD_API_PORT_BIND",
-        ),
-    ):
-        res = subprocess.run([sys.executable, "-c", p8_py], input=stdin_data, capture_output=True, text=True)
-        assert res.returncode != 0 and res.stdout == ""
-        assert "Traceback" not in res.stderr and expected_diag in res.stderr
+    res_p8_empty = subprocess.run([sys.executable, "-c", p8_py], input="", capture_output=True, text=True)
+    assert res_p8_empty.returncode != 0
+    assert res_p8_empty.stdout == ""
+    assert "Traceback" not in res_p8_empty.stderr
+    assert "BAD_COMPOSE_PORTS" in res_p8_empty.stderr
+
+    bad_port_cfg = json.dumps({"services": {"api": {"ports": [{"host_ip": "0.0.0.0", "published": "8010", "target": 8000}]}}})
+    res_bad_port = subprocess.run([sys.executable, "-c", p8_py], input=bad_port_cfg, capture_output=True, text=True)
+    assert res_bad_port.returncode != 0
+    assert "BAD_API_PORT_BIND" in res_bad_port.stderr
+    assert "Traceback" not in res_bad_port.stderr
 
     good_port_cfg = json.dumps({"services": {"api": {"ports": [{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}]}}})
     res_good = subprocess.run([sys.executable, "-c", p8_py], input=good_port_cfg, capture_output=True, text=True)
@@ -1468,7 +1469,8 @@ def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
 
     p5_py = re.search(r"python3 -c '\n(.*?)\n'", _bash_expand_ssh_remote_cmd(p5_pre_block, dir_value=str(tmp_path)), re.DOTALL)
     p8_py = re.search(r"python3 -c '\n(.*?)\n'", _bash_expand_ssh_remote_cmd(p8_block, dir_value=str(tmp_path)), re.DOTALL)
-    assert p5_py and p8_py
+    assert p5_py, "未能从 P5-pre 提取内联 Python 脚本"
+    assert p8_py, "未能从 P8 提取内联 Python 脚本"
     _assert_inline_compose_validators_fail_closed(p5_py.group(1), p8_py.group(1), tmp_path)
 
     test_env = _build_fake_docker_env(tmp_path)
@@ -1480,20 +1482,26 @@ def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
 
     for block_src, expected_diag in ((p5_pre_block, "BAD_COMPOSE_OR_DSN"), (p8_block, "BAD_COMPOSE_PORTS")):
         proc = _run_ssh_block(block_src, mode="fail_with_secret_stderr")
-        assert proc.returncode == 1 and expected_diag in proc.stderr
+        assert proc.returncode == 1, f"期望 Python 因空输入以退出码 1 退出，实际 {proc.returncode}"
+        assert expected_diag in proc.stderr
         assert "TOP_SECRET_VALUE" not in (proc.stdout + proc.stderr)
         assert "Traceback" not in (proc.stdout + proc.stderr)
 
     for block_src, sentinels in ((p8_block, ("PORTS_OK",)), (p5_pre_block, ("AUTH_POS_OK", "AUTH_NEG_OK"))):
         proc = _run_ssh_block(block_src, mode="fail_after_good_stdout")
+        assert proc.returncode == 23, f"set -o pipefail 应传播 compose 退出码 23，实际 {proc.returncode}"
         combined = proc.stdout + proc.stderr
-        assert proc.returncode == 23 and "TOP_SECRET_VALUE" not in combined
-        assert all(s not in combined for s in sentinels)
+        assert "TOP_SECRET_VALUE" not in combined
+        for sentinel in sentinels:
+            assert sentinel not in combined, f"pipefail 失败时不得输出成功哨兵 {sentinel!r}：{combined!r}"
 
     ok_p8 = _run_ssh_block(p8_block, mode="ok")
-    assert ok_p8.returncode == 0 and ok_p8.stdout.splitlines() == ["PORTS_OK"]
+    assert ok_p8.returncode == 0, f"P8 管道应成功，实际 stderr={ok_p8.stderr!r}"
+    assert ok_p8.stdout.splitlines() == ["PORTS_OK"]
+
     ok_p5 = _run_ssh_block(p5_pre_block, mode="ok")
-    assert ok_p5.returncode == 0 and ok_p5.stdout.splitlines() == ["AUTH_POS_OK", "AUTH_NEG_OK"]
+    assert ok_p5.returncode == 0, f"P5-pre 管道应成功，实际 stderr={ok_p5.stderr!r}"
+    assert ok_p5.stdout.splitlines() == ["AUTH_POS_OK", "AUTH_NEG_OK"]
 
     _assert_dotenv_redactor_zero_leak(dotenv_blocks[0], tmp_path, _run_ssh_block)
 

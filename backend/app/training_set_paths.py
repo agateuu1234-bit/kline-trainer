@@ -203,7 +203,7 @@ def _close_stream_or_note(
         if pending is None:
             return close_fh_exc
         pending.add_note(
-            f"关流失败（fd={fd}）——{type(close_fh_exc).__name__}: {close_fh_exc}"
+            f"关闭文件流失败（fd={fd}）——{type(close_fh_exc).__name__}: {close_fh_exc}"
         )
     return pending
 

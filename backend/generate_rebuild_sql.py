@@ -1085,9 +1085,11 @@ def _parse_single_except_all_pair(
         or rarg.whereClause is not None
     ):
         return None
+    lcols = _target_column_names(larg.targetList)
+    rcols = _target_column_names(rarg.targetList)
     if (
-        _target_column_names(larg.targetList) != _P11_EXPECTED_COLUMNS
-        or _target_column_names(rarg.targetList) != _P11_EXPECTED_COLUMNS
+        lcols != _P11_EXPECTED_COLUMNS
+        or rcols != _P11_EXPECTED_COLUMNS
         or len(larg.fromClause or ()) != 1
         or len(rarg.fromClause or ()) != 1
     ):
