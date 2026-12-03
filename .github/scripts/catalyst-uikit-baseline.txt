@@ -1,3 +1,5 @@
+UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32
+三处 .all 收尾兜底路径回归：timeRuler 拖 anchorIndex==1 与 cycle translateAll 均写入完整 nodeDragPayload
 §5.3 #14 drawDrawings with empty list calls no render
 §5.3 #15 registered tool render called once with passed-through drawing
 §5.3 #16 missing tool in dictionary skips silently (Wave 1 default path)
@@ -20,6 +22,8 @@ P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyl
 P2a 像素级渲染：黄金率与波浪尺两列比例+股价标注在亮/暗模式下真绘制（显著多于 .hidden）
 P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 根不受 lineStyle=.solid/.dash2 影响）
 D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线
+P2b UIKit 派发：周期线/斐波那契竖线底部编号标注 + 无节点选中态晕圈与第 2 根柄 + fontSize 边界安全
+P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（timeRulerDays 与 fallback）
 前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
@@ -82,7 +86,7 @@ D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一
 codex R2-medium 回归：⇅ 切位置若测出**相同**样式面板几何，两面板必须仍能从 .pending 收敛，面板外的点仍可落线
 codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelPosition) 与 .task(id: stylePanelVisible) 双收敛触发器
 P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾
-P2a 7 工具类型行布局与屏蔽罩：390pt/430pt 单行不换行不溢出（高 <= 45pt），展开态下屏蔽罩完整覆盖
+P2b 10 工具类型行 6+4 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且三新工具参数面板可用
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
 D145 / P1c-6 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 5 个已实现工具，无未实现工具）
