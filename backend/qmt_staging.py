@@ -172,14 +172,20 @@ def _line_end(text: str, pos: int) -> int:
 
 
 def _consume_nonspace(text: str, pos: int, limit: int, *, stop_gt: bool) -> int:
-    while pos < limit and not text[pos].isspace() and not (stop_gt and text[pos] == ">"):
+    if stop_gt and text.startswith("<redacted>@", pos):
+        pos = min(limit, pos + len("<redacted>@"))
+    while pos < limit and text[pos] != " " and not (stop_gt and text[pos] == ">"):
         pos += 1
     return pos
 
 
 def _has_unsafe_uri_chars(body: str, other_sep: str) -> bool:
     return any(
-        ch in _UNSAFE_URI_CHARS or ch == other_sep or ord(ch) < 32 or ord(ch) == 127
+        ch in _UNSAFE_URI_CHARS
+        or ch == other_sep
+        or ch.isspace()
+        or ord(ch) < 32
+        or ord(ch) == 127
         for ch in body
     )
 
@@ -193,26 +199,24 @@ def _redact_strict_smb_token(prefix: str, body: str, sep: str) -> str | None:
     authority, rest = body[:split_pos], body[split_pos:]
     if _has_unsafe_uri_chars(rest, other_sep):
         return None
+    rest_clean = rest.split("?", 1)[0].split("#", 1)[0]
     if "@" not in authority:
         if (
             ":" not in authority
             and not _has_unsafe_uri_chars(authority, other_sep)
             and _SAFE_HOST_RE.match(authority) is not None
         ):
-            return f"{prefix}{body}"
+            return f"{prefix}{authority}{rest_clean}"
         return None
     if authority.count("@") == 1:
         user_part, host_part = authority.split("@", 1)
         user_ok = user_part == "<redacted>" or not _has_unsafe_uri_chars(user_part, other_sep)
-        host_clean = host_part.split("?", 1)[0].split("#", 1)[0]
         if (
             user_ok
             and not _has_unsafe_uri_chars(host_part, other_sep)
-            and host_clean
-            and _SAFE_HOST_RE.match(host_clean) is not None
+            and _SAFE_HOST_RE.match(host_part) is not None
         ):
-            rest_clean = rest.split("?", 1)[0].split("#", 1)[0]
-            return f"{prefix}<redacted>@{host_clean}{rest_clean}"
+            return f"{prefix}<redacted>@{host_part}{rest_clean}"
     return None
 
 

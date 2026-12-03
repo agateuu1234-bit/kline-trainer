@@ -923,6 +923,11 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         '//alice fragB@nas.local/share trailing-drop',
         'smb://alice:fragA"smb://fragB/share trailing-drop',
         'smb://alice:fragA/fragB fragC/share trailing-drop',
+        'smb://alice:fragA@fragB/fragC\tfragD@nas.local/share trailing-drop',
+        'smb://alice:fragA@fragB/fragC\u00a0fragD@nas.local/share trailing-drop',
+        'smb://alice:fragA@nas.local?fragB/fragC trailing-drop',
+        'smb://alice:fragA@nas.local#fragB/fragC trailing-drop',
+        '<smb://alice:fragA>fragB@nas.local/share> trailing-drop',
         '/user:fragA@fragB"fragC/s',
     )
     for payload in malformed_samples:
@@ -940,10 +945,9 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         qmt_staging.redact_smb_credentials("failed /user:fragA<fragE>@nas.local/s trailing-ok")
         == "failed /<redacted>@nas.local/s trailing-ok"
     )
-    assert (
-        qmt_staging.redact_smb_credentials("ok <smb://alice:secret@nas.local/share> ok")
-        == "ok <smb://<redacted>@nas.local/share> ok"
-    )
+    angle_once = qmt_staging.redact_smb_credentials("ok <smb://alice:secret@nas.local/share> ok")
+    assert angle_once == "ok <smb://<redacted>@nas.local/share> ok"
+    assert qmt_staging.redact_smb_credentials(angle_once) == angle_once
     assert (
         qmt_staging.redact_smb_credentials("//safe.host/share contact bob@example.com")
         == "//safe.host/share contact bob@example.com"
