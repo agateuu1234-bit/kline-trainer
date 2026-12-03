@@ -5,12 +5,16 @@ from __future__ import annotations
 import io
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
 
 import qmt_fetch
+import qmt_fsroot
 import qmt_staging
+
+_DURABLE_FS = "ext4" if sys.platform.startswith("linux") else "apfs"
 
 _NAMES = {
     "600000.SH": "浦发银行",
@@ -25,7 +29,7 @@ class _InjectedCrash(BaseException):
 
 
 def _durable_probe(_target: int | str) -> str:
-    return "apfs"
+    return _DURABLE_FS
 
 
 def _write_csv(path: Path, body: str) -> int:
@@ -104,7 +108,7 @@ def _pair_sizes(src: Path, code: str) -> int:
 
 
 def test_cli_happy_path_and_verify_staging_clean(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(qmt_staging, "detect_fs_type", lambda *_, **__: "apfs")
+    monkeypatch.setattr(qmt_staging, "detect_fs_type", lambda *_, **__: _DURABLE_FS)
     codes = ("600000.SH", "600001.SH", "000001.SZ", "430047.BJ")
     src = _create_source(tmp_path, codes=codes)
     dest = tmp_path / "stg_cli"
@@ -217,12 +221,13 @@ def test_crash_after_rename_forward_promotes_and_rejects_tamper(tmp_path: Path) 
     )
     assert snap.run.cursor_sh == 1
 
-    # Tampered pair in after_rename state -> StagingIntegrityError
+    # Same-length byte mutation in after_rename state -> StagingIntegrityError
     dest_bad = tmp_path / "stg_rename_bad"
     with pytest.raises(_InjectedCrash):
         qmt_fetch.run_fetch(_fetch_opts(src, dest_bad, on_stage=_abort_rename))
     p1 = dest_bad / "committed" / "600000.SH" / "600000.SH_浦发银行_1分钟K线_前复权.csv"
-    p1.write_bytes(b"corrupted")
+    orig_b = p1.read_bytes()
+    p1.write_bytes(orig_b[:-2] + (b"X" if orig_b[-2:-1] != b"X" else b"Y") + orig_b[-1:])
     with pytest.raises(qmt_staging.StagingIntegrityError):
         qmt_fetch.run_fetch(_fetch_opts(src, dest_bad))
 
@@ -247,11 +252,26 @@ def test_before_seal_empty_worklist_drift_and_window_proof(tmp_path: Path) -> No
     res_np = qmt_fetch.run_fetch(_fetch_opts(src, dest_np, confirm=False))
     assert res_np.exit_code == 1 and res_np.status == "failed" and res_np.source_verified == 0
 
-    # Valid --snapshot-gmt-token seals cleanly without --confirm-no-export-window
+    # Plain source directory without matching snapshot token component must fail closed
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="--snapshot-gmt-token"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(src),
+                staging_root=str(tmp_path / "stg_plain_tok"),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+            )
+        )
+
+    # Matching @GMT-... snapshot component seals cleanly without --confirm-no-export-window
+    snap_src = _create_source(tmp_path / "@GMT-2025.08.20-12.00.00", codes=("600000.SH",))
     dest_tok = tmp_path / "stg_gmt_token"
     res_tok = qmt_fetch.run_fetch(
         qmt_fetch.FetchOptions(
-            source=str(src),
+            source=str(snap_src),
             staging_root=str(dest_tok),
             seed="seed-fetch",
             max_bytes=10_000_000,
@@ -365,6 +385,67 @@ def test_scheme1_max_bytes_runtime_cap_exact_cap_and_resume(tmp_path: Path) -> N
     assert set(snap.committed_stocks) == {"600000.SH", "600001.SH"}
 
 
+def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
+    tmp_path: Path, monkeypatch
+) -> None:
+    src = _create_source(tmp_path, codes=("600000.SH", "600001.SH"), payload_repeat=20)
+    log_path = src / qmt_staging.EXPORT_LOG_NAME
+    log_bytes = log_path.stat().st_size
+
+    # Post-precheck export_log.csv growth during bootstrap deletes .part & creates 0 runs rows
+    orig_copy = qmt_staging._copy_or_adopt_export_log
+    grown = False
+
+    def _grow_before_copy(src_fd, tmp_fd, committed_fd, precheck, max_bytes):
+        nonlocal grown
+        if not grown:
+            grown = True
+            log_path.write_text(
+                log_path.read_text(encoding="utf-8") + ("Z" * 100), encoding="utf-8"
+            )
+        return orig_copy(src_fd, tmp_fd, committed_fd, precheck, max_bytes)
+
+    monkeypatch.setattr(qmt_staging, "_copy_or_adopt_export_log", _grow_before_copy)
+    dest_grow = tmp_path / "stg_grow"
+    with pytest.raises(qmt_staging.StagingBudgetError, match="超出"):
+        qmt_fetch.run_fetch(_fetch_opts(src, dest_grow, max_bytes=log_bytes))
+    assert not (dest_grow / "tmp" / qmt_staging.EXPORT_LOG_PART_NAME).exists()
+    conn = sqlite3.connect(str(dest_grow / qmt_staging.SQLITE_DB_NAME))
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+    conn.close()
+    monkeypatch.undo()
+
+    # Runtime overflow spies on _write_all across small 32B chunks: CSV payload never exceeds cap
+    src2 = _create_source(tmp_path / "s2", codes=("600000.SH", "600001.SH"), payload_repeat=20)
+    b2_log = (src2 / qmt_staging.EXPORT_LOG_NAME).stat().st_size
+    c1 = _pair_sizes(src2, "600000.SH")
+    cap = b2_log + c1 + 40
+    monkeypatch.setattr(qmt_staging, "_READ_CHUNK_BYTES", 32)
+    orig_write = qmt_fsroot._write_all
+    written_sizes: list[int] = []
+    in_meta = False
+    orig_marker = qmt_staging._write_bootstrap_marker
+
+    def _spy_write(fd: int, data: bytes) -> None:
+        if not in_meta:
+            written_sizes.append(len(data))
+        orig_write(fd, data)
+
+    def _wrap_marker(stg_fd: int) -> None:
+        nonlocal in_meta
+        in_meta = True
+        try:
+            orig_marker(stg_fd)
+        finally:
+            in_meta = False
+
+    monkeypatch.setattr(qmt_staging, "_write_bootstrap_marker", _wrap_marker)
+    monkeypatch.setattr(qmt_fsroot, "_write_all", _spy_write)
+    r = qmt_fetch.run_fetch(_fetch_opts(src2, tmp_path / "stg_spy", max_bytes=cap))
+    assert r.status == "stopped_cap" and r.cap_hit is True
+    assert sum(written_sizes) <= cap
+
+
 # ---------------------------------------------------------------------------
 # 5. Source boundary (symlink/FIFO), invalid CLI, SMB stderr/DB redaction
 # ---------------------------------------------------------------------------
@@ -391,9 +472,27 @@ def test_source_symlink_and_fifo_fail_closed(tmp_path: Path) -> None:
 def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setattr(qmt_staging, "detect_fs_type", lambda *_, **__: "apfs")
-    # Invalid CLI arguments -> rc=2 cleanly
+    monkeypatch.setattr(qmt_staging, "detect_fs_type", lambda *_, **__: _DURABLE_FS)
+    # Invalid CLI arguments & raw UNC input (never echoed) -> rc=2 cleanly
     d_arg = str(tmp_path / "d")
+    raw_secret = "CliSecret!99"
+    out_unc, err_unc = io.StringIO(), io.StringIO()
+    assert (
+        qmt_fetch.main(
+            [
+                "--source",
+                f"//admin:{raw_secret}@nas.local/share",
+                "--dest",
+                d_arg,
+                "--seed",
+                "s",
+            ],
+            stdout=out_unc,
+            stderr=err_unc,
+        )
+        == 2
+    )
+    assert raw_secret not in err_unc.getvalue()
     bad_cases = [
         [],
         ["--source", str(tmp_path), "--dest", d_arg, "--seed", "s", "--max-bytes", "0"],

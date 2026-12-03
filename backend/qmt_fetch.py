@@ -167,11 +167,18 @@ def parse_args(
             raise _CliArgumentError(
                 "--snapshot-gmt-token 与 --confirm-no-export-window 互斥，只能选其一"
             )
+    norm_err: str | None = None
+    norm_src = ""
+    norm_dest = ""
     try:
+        qmt_staging.reject_raw_smb_path(ns.source, label="--source")
+        qmt_staging.reject_raw_smb_path(ns.dest, label="--dest")
         norm_src = qmt_fsroot.normalize_abs_path(ns.source)
         norm_dest = qmt_fsroot.normalize_abs_path(ns.dest)
-    except qmt_fsroot.PathDisciplineError as exc:
-        raise _CliArgumentError(qmt_staging.redact_smb_credentials(str(exc))) from None
+    except (qmt_staging.StagingBoundaryError, qmt_fsroot.PathDisciplineError) as exc:
+        norm_err = qmt_staging.redact_smb_credentials(str(exc))
+    if norm_err is not None:
+        raise _CliArgumentError(norm_err)
 
     return FetchOptions(
         source=norm_src,
@@ -377,6 +384,15 @@ def _process_one_slot(
     return "committed"
 
 
+def _is_snapshot_token_bound(source: str, token: str | None) -> bool:
+    if token is None:
+        return True
+    if _GMT_TOKEN_RE.match(token) is None:
+        return False
+    norm_src = qmt_fsroot.normalize_abs_path(source)
+    return token in qmt_fsroot.split_components(norm_src)
+
+
 def _seal_batch(
     session: qmt_staging.StagingSession,
     src_fd: int,
@@ -385,6 +401,16 @@ def _seal_batch(
     cap_hit: bool,
 ) -> tuple[int, str, int, str]:
     run_now = session.load_run_state()
+    if options.snapshot_gmt_token is not None and not _is_snapshot_token_bound(
+        options.source, options.snapshot_gmt_token
+    ):
+        session.seal_run(status="failed", source_verified=0)
+        return (
+            1,
+            "failed",
+            0,
+            "--snapshot-gmt-token 与打开的源目录路径不匹配（源路径缺少精确快照分量）",
+        )
     has_window_proof = options.confirm_no_export_window or (
         options.snapshot_gmt_token is not None
     )
@@ -448,6 +474,12 @@ def _execute_plan_slots(
 
 def run_fetch(options: FetchOptions) -> FetchResult:
     """Execute one QMT fetch batch with SQLite staging and batch-end source sealing."""
+    if options.snapshot_gmt_token is not None and not _is_snapshot_token_bound(
+        options.source, options.snapshot_gmt_token
+    ):
+        raise qmt_staging.StagingBoundaryError(
+            "--snapshot-gmt-token 必须与源路径中的 @GMT-YYYY.MM.DD-HH.MM.SS 快照目录分量精确匹配"
+        )
     stg_opts = qmt_staging.StagingOptions(
         source=options.source,
         staging_root=options.staging_root,

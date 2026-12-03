@@ -82,11 +82,18 @@ _LINUX_FS_MAGIC: dict[int, str] = {
     0x65735546: "fuse",
 }
 
+_SMB_SCHEME_SPACE_CRED_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\r\n\"'<>@/]+@[^\s\"'<>]+")
+_UNC_SLASH_SPACE_CRED_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\r\n\"'<>@/]+@[^\s\"'<>]+")
+_UNC_BACKSLASH_SPACE_CRED_RE = re.compile(r"\\\\[^\r\n\"'<>@\\]+@[^\s\"'<>]+")
 _SMB_SCHEME_RE = re.compile(
     r"(?i)\b(?:smbs?|cifs)://[^\s\"'<>]+"
 )
 _UNC_SLASH_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\s\"'<>]+")
 _UNC_BACKSLASH_RE = re.compile(r"\\\\[^\s\"'<>]+")
+_BARE_CRED_HOST_RE = re.compile(
+    r"(?<![A-Za-z0-9_@])[^\s/\\\"'<>:@]+:[^\s/\\\"'<>@]+@([^\s/\\\"'<>]+)"
+)
+_RAW_SMB_PREFIX_RE = re.compile(r"(?i)^(?:(?:smbs?|cifs)://|//|\\\\)")
 _INLINE_CRED_RE = re.compile(
     r"(?i)\b(password|passwd|pwd|pass|secret|token|username|user)\s*=\s*([^\s,;\"'&]+)"
 )
@@ -178,6 +185,14 @@ def _redact_authority_token(
     return raw
 
 
+def reject_raw_smb_path(raw: object, *, label: str) -> None:
+    """Reject direct SMB URI / UNC inputs without ever echoing them."""
+    if isinstance(raw, str) and _RAW_SMB_PREFIX_RE.match(raw) is not None:
+        raise StagingBoundaryError(
+            f"{label} 禁止直接传入 SMB/UNC 路径，请先提供宿主机持久本地挂载路径"
+        )
+
+
 def redact_smb_credentials(text: str) -> str:
     """Strip all well-formed and malformed SMB/UNC credentials from diagnostic text."""
     if not isinstance(text, str) or not text:
@@ -193,9 +208,9 @@ def redact_smb_credentials(text: str) -> str:
 
     def _sub_slash_unc(m: re.Match[str]) -> str:
         tok = m.group(0)
-        body = tok[2:]
-        authority = body.split("/", 1)[0]
-        if "@" not in authority and ":" not in authority:
+        authority = tok[2:].split("/", 1)[0]
+        has_cred = "@" in authority or ":" in authority or any(ch.isspace() for ch in authority)
+        if not has_cred:
             return tok
         return _redact_authority_token(
             tok, prefix="//", sep="/", invalid_token="<redacted-smb-unc>"
@@ -203,17 +218,21 @@ def redact_smb_credentials(text: str) -> str:
 
     def _sub_backslash_unc(m: re.Match[str]) -> str:
         tok = m.group(0)
-        body = tok[2:]
-        authority = body.split("\\", 1)[0]
-        if "@" not in authority and ":" not in authority:
+        authority = tok[2:].split("\\", 1)[0]
+        has_cred = "@" in authority or ":" in authority or any(ch.isspace() for ch in authority)
+        if not has_cred:
             return tok
         return _redact_authority_token(
             tok, prefix="\\\\", sep="\\", invalid_token="<redacted-smb-unc>"
         )
 
-    out = _SMB_SCHEME_RE.sub(_sub_uri, text)
+    out = _SMB_SCHEME_SPACE_CRED_RE.sub(_sub_uri, text)
+    out = _UNC_SLASH_SPACE_CRED_RE.sub(_sub_slash_unc, out)
+    out = _UNC_BACKSLASH_SPACE_CRED_RE.sub(_sub_backslash_unc, out)
+    out = _SMB_SCHEME_RE.sub(_sub_uri, out)
     out = _UNC_SLASH_RE.sub(_sub_slash_unc, out)
     out = _UNC_BACKSLASH_RE.sub(_sub_backslash_unc, out)
+    out = _BARE_CRED_HOST_RE.sub(r"<redacted>@\1", out)
     return _INLINE_CRED_RE.sub(lambda m: f"{m.group(1)}=<redacted>", out)
 
 
@@ -710,22 +729,23 @@ def _validate_branch_c_subdirs(stg_fd: int) -> bool:
     ) and _validate_single_entry_subdir(stg_fd, COMMITTED_DIR_NAME, EXPORT_LOG_NAME)
 
 
-def _check_staging_meta_ro(db_path: str) -> str:
-    """Return 'valid', 'absent', or 'invalid' using SQLite immutable/read-only open."""
-    uri = f"file:{quote(db_path)}?mode=ro"
-    conn: sqlite3.Connection | None = None
+def _inspect_staging_meta_conn(conn: sqlite3.Connection) -> str:
+    """Inspect `staging_meta` strictly; distinguish absent DDL from missing columns."""
     try:
-        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+        has_meta = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'staging_meta'"
+        ).fetchone()
+        if has_meta is None:
+            other_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' LIMIT 1"
+            ).fetchone()
+            return "invalid" if other_tbl is not None else "absent"
         row = conn.execute(
             "SELECT tool, schema_version FROM staging_meta WHERE id = 1"
         ).fetchone()
-    except sqlite3.OperationalError:
-        return "absent"
     except sqlite3.DatabaseError:
         return "invalid"
-    finally:
-        if conn is not None:
-            conn.close()
     if row is None:
         return "absent"
     if row[0] == TOOL_NAME and row[1] == SCHEMA_VERSION:
@@ -733,38 +753,63 @@ def _check_staging_meta_ro(db_path: str) -> str:
     return "invalid"
 
 
+def _check_staging_meta_ro(db_path: str) -> str:
+    """Return 'valid', 'absent', or 'invalid' using SQLite immutable/read-only open."""
+    uri = f"file:{quote(db_path)}?mode=ro"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+        return _inspect_staging_meta_conn(conn)
+    except sqlite3.DatabaseError:
+        return "invalid"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Read-only Precheck (Step 1 of §6.2 — ZERO disk writes on failure)
 # ---------------------------------------------------------------------------
 
 
-def _validate_staging_ancestor_no_symlinks(
-    norm_dest: str,
-) -> tuple[bool, str]:
-    """Walk staging path lexically; reject existing symlinks and return deepest existing dir."""
-    parts = qmt_fsroot.split_components(norm_dest)
-    cur = "/"
-    deepest_existing = "/"
-    for idx, comp in enumerate(parts):
-        nxt = posixpath.join(cur, comp)
-        lstat_err: str | None = None
-        try:
-            st = os.lstat(nxt)
-        except FileNotFoundError:
-            return False, deepest_existing
-        except OSError as exc:
-            lstat_err = f"检查 staging 路径失败：{exc}"
-        if lstat_err is not None:
-            raise_sanitized(StagingBoundaryError, lstat_err)
-        if stat.S_ISLNK(st.st_mode):
-            raise StagingBoundaryError(f"staging 路径包含符号链接分量：{comp!r}")
-        if not stat.S_ISDIR(st.st_mode):
-            raise StagingBoundaryError(f"staging 路径分量不是目录：{comp!r}")
-        deepest_existing = nxt
-        cur = nxt
-        if idx == len(parts) - 1:
-            return True, deepest_existing
-    return True, deepest_existing
+def _collect_existing_ancestor_ids(
+    norm_path: str, *, label: str
+) -> tuple[bool, str, list[tuple[int, int]]]:
+    """Open existing directory components with O_NOFOLLOW; return (exists, deepest, ids)."""
+    parts = qmt_fsroot.split_components(norm_path)
+    cur_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    deepest = "/"
+    ids: list[tuple[int, int]] = []
+    err_msg: str | None = None
+    try:
+        root_st = os.fstat(cur_fd)
+        ids.append((root_st.st_dev, root_st.st_ino))
+        for comp in parts:
+            nxt_fd = -1
+            try:
+                nxt_fd = os.open(
+                    comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur_fd
+                )
+            except FileNotFoundError:
+                return False, deepest, ids
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    err_msg = f"{label} 路径包含符号链接分量：{comp!r}"
+                elif exc.errno == errno.ENOTDIR:
+                    err_msg = f"{label} 路径分量不是目录（或为符号链接）：{comp!r}"
+                else:
+                    err_msg = f"检查 {label} 路径失败：{exc}"
+                break
+            qmt_fsroot.close_fd_or_note(cur_fd, None)
+            cur_fd = nxt_fd
+            st = os.fstat(cur_fd)
+            ids.append((st.st_dev, st.st_ino))
+            deepest = posixpath.join(deepest, comp)
+        if err_msg is None:
+            return True, deepest, ids
+    finally:
+        qmt_fsroot.close_fd_or_note(cur_fd, None)
+    raise_sanitized(StagingBoundaryError, err_msg)
 
 
 def _check_existing_dest_precheck(
@@ -797,13 +842,32 @@ def _check_existing_dest_precheck(
         raise_sanitized(StagingBoundaryError, err_msg)
 
 
+def _assert_no_inode_overlap(
+    norm_src: str, src_fd: int, dest_exists: bool, dest_ids: list[tuple[int, int]]
+) -> None:
+    src_exists, _src_deepest, src_ids = _collect_existing_ancestor_ids(norm_src, label="source")
+    src_st = os.fstat(src_fd)
+    src_leaf = (src_st.st_dev, src_st.st_ino)
+    if not src_exists:
+        raise StagingBoundaryError("源目录不存在或无法解析")
+    if src_leaf in dest_ids:
+        raise StagingBoundaryError("源与目标目录存在节点重叠（staging 落在 source 目录树之内）")
+    if dest_exists and dest_ids and dest_ids[-1] in src_ids:
+        raise StagingBoundaryError("源与目标目录存在节点重叠（source 落在 staging 目录树之内）")
+
+
 def _precheck_source_and_dest(
-    norm_src: str, norm_dest: str, dest_exists: bool, existing_anchor: str, options: StagingOptions
+    norm_src: str,
+    norm_dest: str,
+    dest_walk: tuple[bool, str, list[tuple[int, int]]],
+    options: StagingOptions,
 ) -> tuple[int, str]:
+    dest_exists, existing_anchor, dest_ids = dest_walk
     src_fd = -1
     err_msg: str | None = None
     try:
         src_fd = qmt_fsroot.open_root(norm_src, create_leaf=False)
+        _assert_no_inode_overlap(norm_src, src_fd, dest_exists, dest_ids)
         if dest_exists:
             _check_existing_dest_precheck(norm_dest, src_fd, options)
         else:
@@ -834,6 +898,8 @@ def precheck_readonly(options: StagingOptions) -> PrecheckResult:
         or options.max_bytes <= 0
     ):
         raise StagingBudgetError("--max-bytes 必须是正整数")
+    reject_raw_smb_path(options.source, label="--source")
+    reject_raw_smb_path(options.staging_root, label="--dest")
 
     err_msg: str | None = None
     norm_src = ""
@@ -847,10 +913,8 @@ def precheck_readonly(options: StagingOptions) -> PrecheckResult:
     if err_msg is not None:
         raise_sanitized(StagingBoundaryError, err_msg)
 
-    dest_exists, existing_anchor = _validate_staging_ancestor_no_symlinks(norm_dest)
-    exp_bytes, exp_sha = _precheck_source_and_dest(
-        norm_src, norm_dest, dest_exists, existing_anchor, options
-    )
+    dest_walk = _collect_existing_ancestor_ids(norm_dest, label="staging")
+    exp_bytes, exp_sha = _precheck_source_and_dest(norm_src, norm_dest, dest_walk, options)
     if options.max_bytes < exp_bytes:
         raise StagingBudgetError(
             f"--max-bytes ({options.max_bytes}) 小于 export_log.csv 字节数 ({exp_bytes})"
@@ -984,7 +1048,7 @@ def _open_sqlite_rw(db_path: str) -> sqlite3.Connection:
     return conn
 
 
-def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
+def _init_sqlite_schema(conn: sqlite3.Connection, stg_fd: int) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:
         for stmt in _SCHEMA_STATEMENTS:
@@ -996,6 +1060,7 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
         )
         if conn.in_transaction:
             conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(stg_fd)
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -1044,7 +1109,9 @@ def _check_sqlite_integrity(conn: sqlite3.Connection) -> None:
         raise StagingIntegrityError(f"SQLite integrity_check 失败：{row!r}")
 
 
-def _assert_db_durable_fs(stg_fd: int, options: StagingOptions) -> None:
+def _assert_db_durable_fs(
+    stg_fd: int, options: StagingOptions, *, expected_dev: int | None = None
+) -> None:
     db_fd = -1
     try:
         db_fd, st = qmt_fsroot._open_regular_probe(
@@ -1052,6 +1119,8 @@ def _assert_db_durable_fs(stg_fd: int, options: StagingOptions) -> None:
         )
         if not stat.S_ISREG(st.st_mode):
             raise StagingBoundaryError("staging.sqlite3 不是普通文件")
+        if expected_dev is not None and st.st_dev != expected_dev:
+            raise StagingBoundaryError("staging.sqlite3 跨越了文件系统挂载边界")
         assert_durable_fs(
             db_fd,
             label="staging.sqlite3",
@@ -1084,25 +1153,25 @@ def _recover_branch_a_journal(
             allow_ephemeral_fs_for_test=options.allow_ephemeral_fs_for_test,
             fs_type_probe=options.fs_type_probe,
         )
-        _assert_db_durable_fs(stg_fd, options)
-        db_path = posixpath.join(norm_dest, SQLITE_DB_NAME)
-        conn = _open_sqlite_rw(db_path)
+        stg_dev = os.fstat(stg_fd).st_dev
+        _assert_db_durable_fs(stg_fd, options, expected_dev=stg_dev)
+        conn = _open_sqlite_rw(posixpath.join(norm_dest, SQLITE_DB_NAME))
 
         meta_state = _query_staging_meta_in_rw(conn)
         if meta_state == "valid":
-            _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
-            _cleanup_cold_journal(stg_fd, conn)
             _check_sqlite_integrity(conn)
+            _cleanup_cold_journal(stg_fd, conn)
+            _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
             return lock_fd, conn
         if meta_state == "absent":
             if not _validate_branch_c_subdirs(stg_fd):
                 raise StagingBoundaryError("未建表 staging 的 tmp/committed 含非引导条目")
-            _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
-            _cleanup_cold_journal(stg_fd, conn)
-            _init_sqlite_schema(conn)
             _check_sqlite_integrity(conn)
+            _cleanup_cold_journal(stg_fd, conn)
+            _init_sqlite_schema(conn, stg_fd)
+            _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
             return lock_fd, conn
-        raise StagingIntegrityError("staging_meta 元数据标识不匹配")
+        raise StagingIntegrityError("staging_meta 元数据标识不匹配或结构损坏")
     except BaseException:
         if conn is not None:
             conn.close()
@@ -1113,19 +1182,11 @@ def _recover_branch_a_journal(
 def _query_staging_meta_in_rw(conn: sqlite3.Connection) -> str:
     err_msg: str | None = None
     try:
-        row = conn.execute(
-            "SELECT tool, schema_version FROM staging_meta WHERE id = 1"
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return "absent"
+        return _inspect_staging_meta_conn(conn)
     except sqlite3.DatabaseError as exc:
         err_msg = f"SQLite 恢复查询失败：{exc}"
     if err_msg is not None:
         raise_sanitized(StagingIntegrityError, err_msg)
-    if row is None:
-        return "absent"
-    if row[0] == TOOL_NAME and row[1] == SCHEMA_VERSION:
-        return "valid"
     return "invalid"
 
 
@@ -1136,30 +1197,64 @@ def _recover_branch_b_or_l(
     conn: sqlite3.Connection | None = None
     try:
         snap = _inspect_top_level(stg_fd)
+        allowed_fixed = set(snap.fixed_types) <= {LOCK_FILE_NAME}
         if branch == "B":
-            allowed_fixed = set(snap.fixed_types) <= {LOCK_FILE_NAME}
             if snap.symlinks or snap.unknown or snap.bootstrap_tmps or not allowed_fixed:
                 raise StagingBoundaryError("Branch B 锁内目录核验失败")
-        else:
-            if (
-                snap.symlinks
-                or snap.unknown
-                or not _fixed_types_valid(snap.fixed_types)
-                or set(snap.fixed_types) != {LOCK_FILE_NAME}
-                or snap.lock_size != 0
-            ):
-                raise StagingBoundaryError("Branch L 锁内目录核验失败")
-            _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
+        elif (
+            snap.symlinks
+            or snap.unknown
+            or not _fixed_types_valid(snap.fixed_types)
+            or set(snap.fixed_types) != {LOCK_FILE_NAME}
+            or snap.lock_size != 0
+        ):
+            raise StagingBoundaryError("Branch L 锁内目录核验失败")
+
+        assert_durable_fs(
+            stg_fd,
+            label="staging_root",
+            allow_ephemeral_fs_for_test=options.allow_ephemeral_fs_for_test,
+            fs_type_probe=options.fs_type_probe,
+        )
+        stg_dev = os.fstat(stg_fd).st_dev
         _write_bootstrap_marker(stg_fd)
         conn = _open_sqlite_rw(posixpath.join(norm_dest, SQLITE_DB_NAME))
-        _init_sqlite_schema(conn)
-        _assert_db_durable_fs(stg_fd, options)
+        _assert_db_durable_fs(stg_fd, options, expected_dev=stg_dev)
+        _init_sqlite_schema(conn, stg_fd)
+        if branch == "L":
+            _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
         return lock_fd, conn
     except BaseException:
         if conn is not None:
             conn.close()
         qmt_fsroot.close_fd_or_note(lock_fd, None)
         raise
+
+
+def _validate_branch_a_c_preopen(
+    stg_fd: int, branch: str, snap: _TopLevelSnapshot, options: StagingOptions
+) -> int:
+    if snap.symlinks or snap.unknown or not _fixed_types_valid(snap.fixed_types):
+        raise StagingBoundaryError(f"Branch {branch} 锁内目录核验失败")
+    assert_durable_fs(
+        stg_fd,
+        label="staging_root",
+        allow_ephemeral_fs_for_test=options.allow_ephemeral_fs_for_test,
+        fs_type_probe=options.fs_type_probe,
+    )
+    stg_dev = os.fstat(stg_fd).st_dev
+    if SQLITE_DB_NAME in snap.fixed_types:
+        _assert_db_durable_fs(stg_fd, options, expected_dev=stg_dev)
+    if branch == "C" and (
+        not _is_valid_bootstrap_marker(stg_fd) or not _validate_branch_c_subdirs(stg_fd)
+    ):
+        raise StagingBoundaryError("Branch C 锁内子目录核验失败")
+    if branch == "A":
+        if BOOTSTRAP_MARKER_NAME not in snap.fixed_types:
+            _write_bootstrap_marker(stg_fd)
+        elif not _is_valid_bootstrap_marker(stg_fd):
+            raise StagingBoundaryError("Branch A 存在损坏的 .staging_bootstrap.json")
+    return stg_dev
 
 
 def _recover_branch_a_or_c(
@@ -1169,28 +1264,18 @@ def _recover_branch_a_or_c(
     conn: sqlite3.Connection | None = None
     try:
         snap = _inspect_top_level(stg_fd)
-        if snap.symlinks or snap.unknown or not _fixed_types_valid(snap.fixed_types):
-            raise StagingBoundaryError(f"Branch {branch} 锁内目录核验失败")
-        if branch == "C" and (
-            not _is_valid_bootstrap_marker(stg_fd) or not _validate_branch_c_subdirs(stg_fd)
-        ):
-            raise StagingBoundaryError("Branch C 锁内子目录核验失败")
-        if branch == "A" and BOOTSTRAP_MARKER_NAME in snap.fixed_types:
-            if not _is_valid_bootstrap_marker(stg_fd):
-                raise StagingBoundaryError("Branch A 存在损坏的 .staging_bootstrap.json")
-        elif branch == "A":
-            _write_bootstrap_marker(stg_fd)
-        _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
-        db_path = posixpath.join(norm_dest, SQLITE_DB_NAME)
-        conn = _open_sqlite_rw(db_path)
+        stg_dev = _validate_branch_a_c_preopen(stg_fd, branch, snap, options)
+        conn = _open_sqlite_rw(posixpath.join(norm_dest, SQLITE_DB_NAME))
+        if SQLITE_DB_NAME not in snap.fixed_types:
+            _assert_db_durable_fs(stg_fd, options, expected_dev=stg_dev)
         if branch == "C":
             _cleanup_cold_journal(stg_fd, conn)
-            _init_sqlite_schema(conn)
+            _init_sqlite_schema(conn, stg_fd)
         else:
             if _query_staging_meta_in_rw(conn) != "valid":
                 raise StagingIntegrityError("Branch A staging_meta 校验失败")
-            _check_sqlite_integrity(conn)
-        _assert_db_durable_fs(stg_fd, options)
+        _check_sqlite_integrity(conn)
+        _unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
         return lock_fd, conn
     except BaseException:
         if conn is not None:
@@ -1234,6 +1319,7 @@ def _ensure_subdir(stg_fd: int, name: str, options: StagingOptions) -> int:
     created = False
     err_msg: str | None = None
     fd = -1
+    stg_dev = os.fstat(stg_fd).st_dev
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=stg_fd)
     except FileNotFoundError:
@@ -1245,6 +1331,8 @@ def _ensure_subdir(stg_fd: int, name: str, options: StagingOptions) -> int:
     if err_msg is not None:
         raise_sanitized(StagingBoundaryError, err_msg)
     try:
+        if os.fstat(fd).st_dev != stg_dev:
+            raise StagingBoundaryError(f"子目录 {name!r} 跨越文件系统挂载边界")
         assert_durable_fs(
             fd,
             label=name,
@@ -1259,12 +1347,16 @@ def _ensure_subdir(stg_fd: int, name: str, options: StagingOptions) -> int:
     return fd
 
 
-def _clean_dir_contents(dir_fd: int, *, label: str) -> None:
-    """Safely remove all entries inside tmp/ without following symlinks."""
+def _clean_dir_contents(dir_fd: int, *, label: str, expected_dev: int) -> None:
+    """Safely remove all entries inside tmp/ without crossing mounts or symlinks."""
+    if os.fstat(dir_fd).st_dev != expected_dev:
+        raise StagingBoundaryError(f"{label} 跨越文件系统挂载边界，拒绝清理")
     with os.scandir(dir_fd) as it:
         entries = list(it)
     for entry in entries:
         st = entry.stat(follow_symlinks=False)
+        if st.st_dev != expected_dev:
+            raise StagingBoundaryError(f"{label}/{entry.name} 跨越文件系统挂载边界，拒绝清理")
         if stat.S_ISLNK(st.st_mode):
             raise StagingBoundaryError(f"{label} 下发现符号链接：{entry.name!r}")
         if stat.S_ISDIR(st.st_mode):
@@ -1272,7 +1364,9 @@ def _clean_dir_contents(dir_fd: int, *, label: str) -> None:
                 entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd
             )
             try:
-                _clean_dir_contents(sub_fd, label=f"{label}/{entry.name}")
+                _clean_dir_contents(
+                    sub_fd, label=f"{label}/{entry.name}", expected_dev=expected_dev
+                )
             finally:
                 qmt_fsroot.close_fd_or_note(sub_fd, None)
             os.rmdir(entry.name, dir_fd=dir_fd)
@@ -1368,6 +1462,9 @@ def _copy_or_adopt_export_log(
         qmt_fsroot.full_fsync(committed_fd)
         return c_bytes, c_sha
 
+    budget_err: str | None = None
+    c_bytes = 0
+    c_sha = ""
     try:
         c_bytes, c_sha = _stream_copy_with_budget(
             src_fd,
@@ -1377,7 +1474,9 @@ def _copy_or_adopt_export_log(
             max_chunk_total=max_bytes,
         )
     except MaxBytesReached as exc:
-        raise StagingBudgetError(str(exc)) from None
+        budget_err = str(exc)
+    if budget_err is not None:
+        raise StagingBudgetError(budget_err)
     os.rename(
         EXPORT_LOG_PART_NAME,
         EXPORT_LOG_NAME,
@@ -1434,6 +1533,7 @@ def _bootstrap_initial_run(
             (options.seed, precheck.norm_src, exp_sha, exp_bytes, options.max_bytes, now),
         )
         conn.execute("COMMIT")
+        qmt_fsroot.full_fsync(stg_fd)
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -1517,10 +1617,37 @@ def _verify_one_committed_entry(
             qmt_fsroot.close_fd_or_note(ffd, None)
 
 
+def _validate_stock_record_paths(rec: StockRecord) -> tuple[str, str]:
+    """Validate stored stock_code and relative CSV paths before opening directories."""
+    if not isinstance(rec.stock_code, str) or qmt_pool.STOCK_CODE_RE.match(rec.stock_code) is None:
+        raise StagingIntegrityError(f"stocks.stock_code 非法：{rec.stock_code!r}")
+    if not rec.stock_code.endswith("." + rec.market):
+        raise StagingIntegrityError(
+            f"stocks.stock_code {rec.stock_code!r} 与 market {rec.market!r} 不匹配"
+        )
+    leaves: list[str] = []
+    for rel in (rec.rel_1m, rec.rel_daily):
+        try:
+            parts = qmt_fsroot.split_relative_components(rel)
+        except (qmt_fsroot.PathDisciplineError, qmt_fsroot.PathEscapeError, ValueError) as exc:
+            raise StagingIntegrityError(
+                f"stocks 相对路径非法 ({rec.stock_code}: {rel!r}): {exc}"
+            ) from exc
+        if len(parts) != 2 or parts[0] != rec.stock_code or rel != f"{rec.stock_code}/{parts[1]}":
+            raise StagingIntegrityError(
+                f"stocks 相对路径越界或格式不符：{rec.stock_code!r} -> {rel!r}"
+            )
+        leaves.append(parts[1])
+    if leaves[0] == leaves[1]:
+        raise StagingIntegrityError(f"stocks {rec.stock_code} 的 1m 与 daily 文件名冲突")
+    return leaves[0], leaves[1]
+
+
 def _verify_stock_pair_in_committed(
     committed_fd: int, rec: StockRecord, *, verify_sha: bool, fsync_files: bool
 ) -> bool:
     """Verify committed/<stock_code> pair; return False if directory does not exist."""
+    leaf_1m, leaf_daily = _validate_stock_record_paths(rec)
     err_msg: str | None = None
     stock_fd = -1
     try:
@@ -1537,8 +1664,8 @@ def _verify_stock_pair_in_committed(
         raise_sanitized(StagingIntegrityError, err_msg)
 
     expected = {
-        posixpath.basename(rec.rel_1m): (rec.bytes_1m, rec.sha256_1m),
-        posixpath.basename(rec.rel_daily): (rec.bytes_daily, rec.sha256_daily),
+        leaf_1m: (rec.bytes_1m, rec.sha256_1m),
+        leaf_daily: (rec.bytes_daily, rec.sha256_daily),
     }
     try:
         with os.scandir(stock_fd) as it:
@@ -1565,7 +1692,7 @@ def _verify_stock_pair_in_committed(
 
 
 def _reconcile_copying_rows(
-    conn: sqlite3.Connection, tmp_fd: int, committed_fd: int
+    conn: sqlite3.Connection, stg_fd: int, tmp_fd: int, committed_fd: int
 ) -> None:
     rows = conn.execute(
         """
@@ -1606,6 +1733,7 @@ def _reconcile_copying_rows(
             else:
                 conn.execute("DELETE FROM stocks WHERE stock_code=?", (rec.stock_code,))
             conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(stg_fd)
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -1647,6 +1775,7 @@ def _check_committed_inventory(
 
 def _reconcile_existing_run(
     conn: sqlite3.Connection,
+    stg_fd: int,
     tmp_fd: int,
     committed_fd: int,
     options: StagingOptions,
@@ -1666,7 +1795,7 @@ def _reconcile_existing_run(
     if (c_bytes, c_sha) != (run.export_log_bytes, run.export_log_sha256):
         raise StagingIntegrityError("committed/export_log.csv 与 runs 记录不一致")
 
-    _reconcile_copying_rows(conn, tmp_fd, committed_fd)
+    _reconcile_copying_rows(conn, stg_fd, tmp_fd, committed_fd)
     committed_map = _check_committed_inventory(
         conn, committed_fd, verify_existing=options.verify_existing
     )
@@ -1690,6 +1819,7 @@ def _reconcile_existing_run(
                 (options.max_bytes, _utc_now_iso()),
             )
             conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(stg_fd)
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -1801,6 +1931,7 @@ class StagingSession:
                 (_utc_now_iso(),),
             )
             self.conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(self.stg_fd)
         except BaseException:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
@@ -1856,6 +1987,7 @@ class StagingSession:
                 ),
             )
             self.conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(self.stg_fd)
         except BaseException:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
@@ -1878,6 +2010,7 @@ class StagingSession:
                 (slot.universe_idx + 1, now),
             )
             self.conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(self.stg_fd)
         except BaseException:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
@@ -1914,6 +2047,7 @@ class StagingSession:
                 (slot.universe_idx + 1, now),
             )
             self.conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(self.stg_fd)
         except BaseException:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
@@ -1931,6 +2065,7 @@ class StagingSession:
                 (status, source_verified, _utc_now_iso()),
             )
             self.conn.execute("COMMIT")
+            qmt_fsroot.full_fsync(self.stg_fd)
         except BaseException:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")
@@ -1974,7 +2109,7 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
     try:
         tmp_fd = _ensure_subdir(stg_fd, TMP_DIR_NAME, options)
         committed_fd = _ensure_subdir(stg_fd, COMMITTED_DIR_NAME, options)
-        _clean_dir_contents(tmp_fd, label=TMP_DIR_NAME)
+        _clean_dir_contents(tmp_fd, label=TMP_DIR_NAME, expected_dev=os.fstat(stg_fd).st_dev)
 
         run = _load_run_state_raw(conn)
         if run is None:
@@ -1983,7 +2118,7 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
                 conn, src_fd, (stg_fd, tmp_fd, committed_fd), options, precheck
             )
         else:
-            _reconcile_existing_run(conn, tmp_fd, committed_fd, options)
+            _reconcile_existing_run(conn, stg_fd, tmp_fd, committed_fd, options)
     except BaseException:
         if src_fd >= 0:
             qmt_fsroot.close_fd_or_note(src_fd, None)
@@ -2031,7 +2166,8 @@ def _verify_clean_dirs_and_fs(
         or COMMITTED_DIR_NAME not in snap.fixed_types
     ):
         raise StagingIntegrityError("staging 目录状态不洁净或缺少关键文件")
-    _assert_db_durable_fs(stg_fd, opts)
+    stg_dev = os.fstat(stg_fd).st_dev
+    _assert_db_durable_fs(stg_fd, opts, expected_dev=stg_dev)
     committed_fd = os.open(
         COMMITTED_DIR_NAME,
         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
@@ -2039,6 +2175,8 @@ def _verify_clean_dirs_and_fs(
     )
     tmp_fd = -1
     try:
+        if os.fstat(committed_fd).st_dev != stg_dev:
+            raise StagingBoundaryError("committed 跨越文件系统挂载边界")
         assert_durable_fs(
             committed_fd,
             label=COMMITTED_DIR_NAME,
@@ -2049,6 +2187,8 @@ def _verify_clean_dirs_and_fs(
             tmp_fd = os.open(
                 TMP_DIR_NAME, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=stg_fd
             )
+            if os.fstat(tmp_fd).st_dev != stg_dev:
+                raise StagingBoundaryError("tmp 跨越文件系统挂载边界")
             assert_durable_fs(
                 tmp_fd,
                 label=TMP_DIR_NAME,
@@ -2109,6 +2249,7 @@ def verify_staging_clean(
     fs_type_probe: Callable[[int | str], str] | None = None,
 ) -> CleanStagingSnapshot:
     """Verify sealed staging under shared lock (LOCK_SH|LOCK_NB) with full SHA-256 check."""
+    reject_raw_smb_path(staging_root, label="staging_root")
     norm_err: str | None = None
     norm_dest = ""
     try:

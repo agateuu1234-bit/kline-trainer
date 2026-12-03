@@ -17,8 +17,11 @@ import qmt_staging
 _ALLOW = qmt_staging.StagingOptions
 
 
+_DURABLE_FS = "ext4" if sys.platform.startswith("linux") else "apfs"
+
+
 def _durable_probe(_target: int | str) -> str:
-    return "apfs"
+    return _DURABLE_FS
 
 
 _ROW_1M = "time,open,high,low,close,volume,amount\n20250820150000,10,11,9,10,100,1000\n"
@@ -286,6 +289,26 @@ def test_branch_a_journal_invalid_meta_zero_deletion(tmp_path: Path) -> None:
         qmt_staging.open_staging_session(_opts(src, bad_aj))
     assert keep_tmp.read_text(encoding="utf-8") == "preserve"
 
+    # Missing required column in staging_meta must NOT fall into Branch C & delete .tmp/journal
+    bad_col = tmp_path / "stg_a_journal_missing_col"
+    with qmt_staging.open_staging_session(_opts(src, bad_col)):
+        pass
+    db_col = bad_col / qmt_staging.SQLITE_DB_NAME
+    db_col.unlink()
+    c2 = sqlite3.connect(str(db_col))
+    c2.execute("CREATE TABLE staging_meta (id INTEGER PRIMARY KEY)")
+    c2.execute("INSERT INTO staging_meta VALUES (1)")
+    c2.commit()
+    c2.close()
+    j2 = bad_col / qmt_staging.SQLITE_JOURNAL_NAME
+    j2.write_bytes(b"\x00" * 512)
+    keep_tmp2 = bad_col / ".staging_bootstrap.json.8888.fedcba987654.tmp"
+    keep_tmp2.write_text("keep2", encoding="utf-8")
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="staging_meta"):
+        qmt_staging.open_staging_session(_opts(src, bad_col))
+    assert keep_tmp2.read_text(encoding="utf-8") == "keep2"
+    assert j2.read_bytes() == b"\x00" * 512
+
 
 # ---------------------------------------------------------------------------
 # 2. Read-only precheck zero-write failures
@@ -397,8 +420,8 @@ def test_fs_child_mount_checks_and_real_detect(tmp_path: Path) -> None:
     for bad_ino in (db_ino, tmp_ino, committed_ino):
         def _probe(target: int | str, _bad=bad_ino) -> str:
             if isinstance(target, int):
-                return "smbfs" if os.fstat(target).st_ino == _bad else "apfs"
-            return "apfs"
+                return "smbfs" if os.fstat(target).st_ino == _bad else _DURABLE_FS
+            return _DURABLE_FS
 
         with pytest.raises(qmt_staging.StagingBoundaryError, match="白名单"):
             qmt_staging.open_staging_session(_opts(src, dest, probe=_probe))
@@ -419,10 +442,11 @@ def test_smb_redaction_covers_str_repr_notes_cause_context() -> None:
         f"//{secrets[2]}@server1/share //user:{secrets[2]}@server2/share "
         f"\\\\CORP;u:{secrets[3]}@winhost\\share "
         f"smb://:onlypass@nas.local/s smb://secret@:8080/x "
+        f"smb://CORP;u:my secret@nas.local/qmt /user:collapsedPass@nas.local/s "
         f"password={secrets[4]} pwd=inline_secret"
     )
     redacted = qmt_staging.redact_smb_credentials(sample)
-    for sec in secrets + ["inline_secret", "onlypass"]:
+    for sec in secrets + ["inline_secret", "onlypass", "my secret", "collapsedPass"]:
         assert sec not in redacted
     assert "<redacted>@nas.local:445/qmt/x" in redacted
     assert "<redacted-smb-uri>" in redacted
@@ -519,10 +543,92 @@ def test_budget_lower_resume_rejects_and_verify_staging_clean(tmp_path: Path) ->
             )
         session.seal_run(status="completed", source_verified=1)
 
-    # Tampering committed CSV fails verify_staging_clean
+    # Tampering committed CSV with SAME byte length fails verify_staging_clean (SHA-256 check)
     csv_1m = dest / "committed" / "600000.SH" / "600000.SH_测试0_1分钟K线_前复权.csv"
-    csv_1m.write_bytes(csv_1m.read_bytes() + b"X")
+    orig_bytes = csv_1m.read_bytes()
+    flipped = orig_bytes[:-2] + (b"X" if orig_bytes[-2:-1] != b"X" else b"Y") + orig_bytes[-1:]
+    assert len(flipped) == len(orig_bytes)
+    csv_1m.write_bytes(flipped)
     with pytest.raises(qmt_staging.StagingIntegrityError, match="失配"):
         qmt_staging.verify_staging_clean(
             str(dest), allow_ephemeral_fs_for_test=True, fs_type_probe=_durable_probe
         )
+
+
+def test_overlap_cross_device_mount_and_db_path_validation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    src = _write_source_tree(tmp_path)
+    new_dest = tmp_path / "never_made"
+
+    # Case-insensitive APFS spelling overlap (or mocked shared ancestor id on Linux)
+    shared_walk = qmt_staging._collect_existing_ancestor_ids(str(src), label="source")
+    orig_collect = qmt_staging._collect_existing_ancestor_ids
+
+    def _mock_collect(norm_path: str, *, label: str):
+        if label == "staging":
+            return False, str(src), shared_walk[2]
+        return orig_collect(norm_path, label=label)
+
+    monkeypatch.setattr(qmt_staging, "_collect_existing_ancestor_ids", _mock_collect)
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="重叠"):
+        qmt_staging.precheck_readonly(_opts(src, new_dest))
+    assert not new_dest.exists()
+    monkeypatch.undo()
+
+    # Cross-device mount fence inside tmp/ refuses cleanup & preserves files
+    dest = tmp_path / "stg_xdev"
+    with qmt_staging.open_staging_session(_opts(src, dest)) as session:
+        session.seal_run(status="completed", source_verified=1)
+    nested_mnt = dest / "tmp" / "mounted_sub"
+    nested_mnt.mkdir()
+    mounted_file = nested_mnt / "precious.dat"
+    mounted_file.write_bytes(b"keep")
+    sub_fd = os.open(nested_mnt, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        qmt_staging._clean_dir_contents(sub_fd, label="probe", expected_dev=os.fstat(sub_fd).st_dev)
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="挂载边界"):
+            qmt_staging._clean_dir_contents(
+                sub_fd, label="probe", expected_dev=os.fstat(sub_fd).st_dev + 1
+            )
+    finally:
+        qmt_staging.qmt_fsroot.close_fd_or_note(sub_fd, None)
+    assert (dest / "tmp" / "mounted_sub").exists()
+    # Re-create precious.dat if single-file unlink probe cleared it, verify dir entry guard
+    mounted_file.write_bytes(b"keep")
+    tmp_fd = os.open(dest / "tmp", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="挂载边界"):
+            qmt_staging._clean_dir_contents(
+                tmp_fd, label="tmp", expected_dev=os.fstat(tmp_fd).st_dev + 1
+            )
+    finally:
+        qmt_staging.qmt_fsroot.close_fd_or_note(tmp_fd, None)
+    assert mounted_file.read_bytes() == b"keep"
+
+    # Unvalidated DB stock_code / rel_1m rejected before opening committed paths
+    conn = sqlite3.connect(str(dest / qmt_staging.SQLITE_DB_NAME))
+    conn.execute(
+        "INSERT INTO stocks VALUES ('../escape', 'SH', 0, 1, 'new', '../a.csv', '../b.csv', "
+        "1, 1, 'a', 'b', 'committed', NULL, 'now')"
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="非法"):
+        qmt_staging.verify_staging_clean(
+            str(dest), allow_ephemeral_fs_for_test=True, fs_type_probe=_durable_probe
+        )
+
+
+def test_raw_smb_path_rejected_before_normalization(tmp_path: Path) -> None:
+    src = _write_source_tree(tmp_path)
+    secret = "RawSmbSecret!77"
+    with pytest.raises(qmt_staging.StagingBoundaryError) as exc_info:
+        qmt_staging.precheck_readonly(
+            _opts(src, Path(f"//admin:{secret}@nas.local/share"))
+        )
+    assert secret not in str(exc_info.value)
+    assert exc_info.value.__context__ is None
+    with pytest.raises(qmt_staging.StagingBoundaryError) as v_exc:
+        qmt_staging.verify_staging_clean(f"smb://u:{secret}@nas/share")
+    assert secret not in str(v_exc.value)
