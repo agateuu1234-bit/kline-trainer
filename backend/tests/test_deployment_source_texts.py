@@ -668,9 +668,8 @@ def _inspect_shell_text_for_compose_leaks(
         parsed_cmds = [_strip_redirections(cmd) for cmd in pipeline]
         for idx, (raw_argv, redirs) in enumerate(parsed_cmds):
             argv = _strip_env_and_assignments(raw_argv)
-            if not argv:
-                continue
-            if os.path.basename(argv[0]) == "ssh":
+            redir_targets = [target for _, _, target in redirs if target]
+            if argv and os.path.basename(argv[0]) == "ssh":
                 remote = _extract_ssh_remote_command(argv)
                 if remote:
                     child_echo, child_count, child_err = _inspect_shell_text_for_compose_leaks(
@@ -681,8 +680,12 @@ def _inspect_shell_text_for_compose_leaks(
                     parsed_compose_count += child_count
                     if child_err:
                         had_parse_error = True
+                    if redir_targets:
+                        local_non_ssh_argvs.append(redir_targets)
                     continue
-            local_non_ssh_argvs.append(raw_argv)
+            local_non_ssh_argvs.append(raw_argv + redir_targets)
+            if not argv:
+                continue
             is_cfg, has_fmt_json = _parse_docker_compose_config(argv)
             if not is_cfg:
                 continue
@@ -964,6 +967,12 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
             "ssh_pipe_command_plain_python3",
             [
                 """ssh $NAS "docker compose config --format json | command python3 -c 'print(1)'" """,
+            ],
+        ),
+        (
+            "ssh_redir_target_cmdsub_raw_config",
+            [
+                """ssh $NAS 'cat < "$(docker compose config --format json >&2; printf /dev/null)"'""",
             ],
         ),
     ]
