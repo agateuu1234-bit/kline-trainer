@@ -84,8 +84,9 @@ _LINUX_FS_MAGIC: dict[int, str] = {
 
 _SMB_UNC_START_RE = re.compile(r"(?i)(?:\b(?:smbs?|cifs)://|(?<![A-Za-z0-9_:])//|\\\\)")
 _BARE_CRED_HOST_RE = re.compile(
-    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\]+@([^\s/\\\"'<>]+)"
+    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\]+@([^\s/\\]+)"
 )
+_UNSAFE_URI_CHARS = frozenset({'"', "'", "<", ">"})
 _SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\Z")
 _RAW_SMB_PREFIX_RE = re.compile(r"(?i)^(?:(?:smbs?|cifs)://|//|\\\\)")
 _INLINE_CRED_RE = re.compile(
@@ -153,39 +154,6 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 
 
-def _redact_authority_token(
-    raw: str,
-    *,
-    prefix: str,
-    sep: str,
-    invalid_token: str,
-) -> str:
-    """Redact credentials in SMB URI or UNC authority while preserving safe host/share."""
-    body = raw[len(prefix) :]
-    split_pos = body.find(sep)
-    authority = body if split_pos < 0 else body[:split_pos]
-    rest = "" if split_pos < 0 else body[split_pos:]
-    if not authority:
-        return invalid_token
-    if "@" in authority:
-        _, host_part = authority.rsplit("@", 1)
-        host_clean = host_part.split("?", 1)[0].split("#", 1)[0]
-        if not host_clean or _SAFE_HOST_RE.match(host_clean) is None:
-            return invalid_token
-        rest_clean = rest.split("?", 1)[0].split("#", 1)[0]
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in host_clean + rest_clean):
-            return invalid_token
-        return f"{prefix}<redacted>@{host_clean}{rest_clean}"
-    if (
-        ":" in authority
-        or not rest
-        or _SAFE_HOST_RE.match(authority) is None
-        or any(ch.isspace() for ch in rest)
-    ):
-        return invalid_token
-    return raw
-
-
 def reject_raw_smb_path(raw: object, *, label: str) -> None:
     """Reject direct SMB URI / UNC inputs without ever echoing them."""
     if isinstance(raw, str) and _RAW_SMB_PREFIX_RE.match(raw) is not None:
@@ -194,93 +162,58 @@ def reject_raw_smb_path(raw: object, *, label: str) -> None:
         )
 
 
+def _line_end(text: str, pos: int) -> int:
+    eol = len(text)
+    for nl in ("\n", "\r"):
+        idx = text.find(nl, pos)
+        if idx >= 0:
+            eol = min(eol, idx)
+    return eol
+
+
 def _consume_nonspace(text: str, pos: int, limit: int, *, stop_gt: bool) -> int:
     while pos < limit and not text[pos].isspace() and not (stop_gt and text[pos] == ">"):
         pos += 1
     return pos
 
 
-def _has_cred_across_space(authority: str) -> bool:
-    if "@" in authority:
-        return True
-    for ch in authority:
-        if ch == ":":
-            return True
-        if ch.isspace():
-            return False
-    return False
+def _has_unsafe_uri_chars(body: str, other_sep: str) -> bool:
+    return any(
+        ch in _UNSAFE_URI_CHARS or ch == other_sep or ord(ch) < 32 or ord(ch) == 127
+        for ch in body
+    )
 
 
-def _find_smb_scan_end(text: str, body_start: int) -> int:
-    line_end = len(text)
-    for nl in ("\n", "\r"):
-        idx = text.find(nl, body_start)
-        if idx >= 0:
-            line_end = min(line_end, idx)
-    for m in _SMB_UNC_START_RE.finditer(text, body_start, line_end):
-        if m.start() > body_start and text[m.start() - 1].isspace():
-            return m.start()
-    return line_end
-
-
-def _is_clean_authority(authority: str) -> bool:
-    if not authority or any(ch.isspace() for ch in authority):
-        return False
-    if "@" in authority:
-        host_part = authority.rsplit("@", 1)[1].split("?", 1)[0].split("#", 1)[0]
-        return bool(host_part) and _SAFE_HOST_RE.match(host_part) is not None
-    return ":" not in authority and _SAFE_HOST_RE.match(authority) is not None
-
-
-def _extend_embedded_sep(
-    text: str,
-    body_start: int,
-    first_end: int,
-    scan_end: int,
-    *,
-    sep: str,
-    stop_gt: bool,
-) -> int:
-    head = text[body_start:first_end]
-    if ":" not in head:
-        return first_end
-    next_sep = text.find(sep, first_end, scan_end)
-    if next_sep < 0:
-        return first_end
-    unbalanced = head.count('"') % 2 == 1 or head.count("'") % 2 == 1
-    double_sep = (sep * 2) in head or "<" in head
-    between = text[first_end:next_sep].lstrip()
-    attached_word = bool(between) and not any(ch.isspace() for ch in between)
-    if unbalanced or double_sep or attached_word:
-        return _consume_nonspace(text, next_sep, scan_end, stop_gt=stop_gt)
-    return first_end
-
-
-def _find_smb_token_end(text: str, start: int, body_start: int, sep: str) -> int:
-    scan_end = _find_smb_scan_end(text, body_start)
-    stop_gt = start > 0 and text[start - 1] == "<"
-    seg = text[body_start:scan_end]
-    sep_idx = seg.find(sep)
-    if sep_idx >= 0 and _is_clean_authority(seg[:sep_idx]):
-        return _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
-    at_idx = seg.rfind("@")
-    if at_idx >= 0:
-        if sep_idx > at_idx:
-            anchor = sep_idx
-        else:
-            post_sep = seg.find(sep, at_idx + 1)
-            anchor = post_sep if post_sep >= 0 else at_idx + 1
-        return _consume_nonspace(text, body_start + anchor, scan_end, stop_gt=stop_gt)
-    if sep_idx >= 0:
-        authority = seg[:sep_idx]
-        if not any(ch.isspace() for ch in authority):
-            first_end = _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
-            return _extend_embedded_sep(
-                text, body_start, first_end, scan_end, sep=sep, stop_gt=stop_gt
-            )
-        if _has_cred_across_space(authority):
-            return _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
-    return _consume_nonspace(text, body_start, scan_end, stop_gt=stop_gt)
+def _redact_strict_smb_token(prefix: str, body: str, sep: str) -> str | None:
+    """Redact credentials only for strict, unambiguous SMB/UNC tokens; else None."""
+    other_sep = "\\" if sep == "/" else "/"
+    split_pos = body.find(sep)
+    if split_pos <= 0 or (sep * 2) in body[split_pos:]:
+        return None
+    authority, rest = body[:split_pos], body[split_pos:]
+    if _has_unsafe_uri_chars(rest, other_sep):
+        return None
+    if "@" not in authority:
+        if (
+            ":" not in authority
+            and not _has_unsafe_uri_chars(authority, other_sep)
+            and _SAFE_HOST_RE.match(authority) is not None
+        ):
+            return f"{prefix}{body}"
+        return None
+    if authority.count("@") == 1:
+        user_part, host_part = authority.split("@", 1)
+        user_ok = user_part == "<redacted>" or not _has_unsafe_uri_chars(user_part, other_sep)
+        host_clean = host_part.split("?", 1)[0].split("#", 1)[0]
+        if (
+            user_ok
+            and not _has_unsafe_uri_chars(host_part, other_sep)
+            and host_clean
+            and _SAFE_HOST_RE.match(host_clean) is not None
+        ):
+            rest_clean = rest.split("?", 1)[0].split("#", 1)[0]
+            return f"{prefix}<redacted>@{host_clean}{rest_clean}"
+    return None
 
 
 def _redact_smb_unc_spans(text: str) -> str:
@@ -294,40 +227,43 @@ def _redact_smb_unc_spans(text: str) -> str:
         start = match.start()
         prefix = match.group(0)
         sep = "\\" if prefix == "\\\\" else "/"
-        end = _find_smb_token_end(text, start, match.end(), sep)
+        eol = _line_end(text, match.end())
+        stop_gt = start > 0 and text[start - 1] == "<"
+        tok_end = _consume_nonspace(text, match.end(), eol, stop_gt=stop_gt)
+        body = text[match.end() : tok_end]
         out.append(text[pos:start])
-        tok = text[start:end]
-        if "://" in prefix:
-            out.append(
-                _redact_authority_token(
-                    tok, prefix=prefix, sep="/", invalid_token="<redacted-smb-uri>"
-                )
-            )
+        strict = _redact_strict_smb_token(prefix, body, sep)
+        if strict is not None:
+            out.append(strict)
+            pos = tok_end
+        elif (
+            "://" not in prefix
+            and sep not in body
+            and ":" not in body
+            and "@" not in body
+            and _SAFE_HOST_RE.match(body) is not None
+            and "@" not in text[tok_end:eol]
+        ):
+            out.append(f"{prefix}{body}")
+            pos = tok_end
         else:
-            body = tok[2:]
-            authority = body.split(sep, 1)[0]
-            has_cred = (
-                "@" in authority
-                or ":" in authority
-                or any(ch.isspace() for ch in body)
-                or (_SAFE_HOST_RE.match(authority) is None and "@" in body)
-            )
-            out.append(
-                _redact_authority_token(
-                    tok, prefix=prefix, sep=sep, invalid_token="<redacted-smb-unc>"
-                )
-                if has_cred
-                else tok
-            )
-        pos = end
+            out.append("<redacted-smb-uri>" if "://" in prefix else "<redacted-smb-unc>")
+            pos = eol
+
+
+def _redact_bare_cred(match: re.Match[str]) -> str:
+    host = match.group(1)
+    if _SAFE_HOST_RE.match(host) is not None:
+        return f"<redacted>@{host}"
+    return "<redacted>"
 
 
 def redact_smb_credentials(text: str) -> str:
-    """Strip all well-formed and malformed SMB/UNC credentials from diagnostic text."""
+    """Strip SMB/UNC credentials strictly on safe URIs and fail closed to EOL otherwise."""
     if not isinstance(text, str) or not text:
         return "" if isinstance(text, str) else str(text)
     out = _redact_smb_unc_spans(text)
-    out = _BARE_CRED_HOST_RE.sub(r"<redacted>@\1", out)
+    out = _BARE_CRED_HOST_RE.sub(_redact_bare_cred, out)
     return _INLINE_CRED_RE.sub(lambda m: f"{m.group(1)}=<redacted>", out)
 
 

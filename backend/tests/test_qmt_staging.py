@@ -900,40 +900,46 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         red = qmt_staging.redact_smb_credentials(f"failed '{sample}'")
         assert secret not in red and "ssSecret" not in red
 
-    multi_at = 'smb://alice:fragA@fragB"fragC@nas.local/share'
-    multi_nohost = 'smb://alice:fragA@fragB"fragC/share'
-    space_quote_samples = (
-        'smb://alice:fragA@fragB"fragC fragD/share trailing-ok',
-        'smb://alice:fragA@fragB"fragC@nas.local fragD/share trailing-ok',
-        '//alice:fragA@fragB"fragC fragD/share trailing-ok',
-        r'\\alice:fragA@fragB"fragC fragD\share trailing-ok',
-        'smb://alice:fragA@fragB"fragC fragD<fragE>/share trailing-ok',
-        'smb://alice:fragA@fragB"fragC fragD>fragE/share trailing-ok',
-        '//alice:fragA@fragB"fragC fragD<fragE>/share trailing-ok',
-        r'\\alice:fragA@fragB"fragC fragD<fragE>\share trailing-ok',
-        '<smb://alice:fragA@fragB"fragC fragD<fragE>/share> trailing-ok',
-        'smb://alice:fragA//fragB/share trailing-ok',
-        'smb://alice:fragA"//fragB fragC"@nas.local/share trailing-ok',
-        'smb://alice:fragA@fragB"//fragC fragD"@nas.local/share trailing-ok',
-        'smb://alice:fragA"//fragB fragC"/share trailing-ok',
-        r'\\alice:fragA"\\fragB fragC"@nas.local\share trailing-ok',
-        'smb://alice"//fragB fragC"@nas.local/share trailing-ok',
-        '//alice"//fragB fragC"@nas.local/share trailing-ok',
-        'smb://alice:fragA"smb://fragB/share trailing-ok',
-        'smb://alice:fragA/fragB fragC/share trailing-ok',
-        '/user:fragA<fragE>@nas.local/s trailing-ok',
+    malformed_samples = (
+        'smb://alice:fragA@fragB"fragC@nas.local/share',
+        'smb://alice:fragA@fragB"fragC/share',
+        'smb://alice:fragA@fragB"fragC fragD/share trailing-drop',
+        'smb://alice:fragA@fragB"fragC@nas.local fragD/share trailing-drop',
+        '//alice:fragA@fragB"fragC fragD/share trailing-drop',
+        r'\\alice:fragA@fragB"fragC fragD\share trailing-drop',
+        'smb://alice:fragA@fragB"fragC fragD<fragE>/share trailing-drop',
+        'smb://alice:fragA@fragB"fragC fragD>fragE/share trailing-drop',
+        '//alice:fragA@fragB"fragC fragD<fragE>/share trailing-drop',
+        r'\\alice:fragA@fragB"fragC fragD<fragE>\share trailing-drop',
+        '<smb://alice:fragA@fragB"fragC fragD<fragE>/share> trailing-drop',
+        'smb://alice:fragA//fragB/share trailing-drop',
+        'smb://alice:fragA"//fragB fragC"@nas.local/share trailing-drop',
+        'smb://alice:fragA"@fragB//fragC fragD"@nas.local/share trailing-drop',
+        'smb://alice:fragA@fragB"//fragC fragD"@nas.local/share trailing-drop',
+        'smb://alice:fragA"//fragB fragC"/share trailing-drop',
+        r'\\alice:fragA"\\fragB fragC"@nas.local\share trailing-drop',
+        'smb://alice"//fragB fragC"@nas.local/share trailing-drop',
+        '//alice"//fragB fragC"@nas.local/share trailing-drop',
+        '//alice fragB@nas.local/share trailing-drop',
+        'smb://alice:fragA"smb://fragB/share trailing-drop',
+        'smb://alice:fragA/fragB fragC/share trailing-drop',
+        '/user:fragA@fragB"fragC/s',
     )
-    for payload in (multi_at, multi_nohost, *space_quote_samples):
-        red_direct = qmt_staging.redact_smb_credentials(f"failed {payload}")
-        err_obj = qmt_staging.StagingIntegrityError(f"failed {payload}")
+    for payload in malformed_samples:
+        raw_msg = f"failed {payload}\nnext-line-ok"
+        red_direct = qmt_staging.redact_smb_credentials(raw_msg)
+        err_obj = qmt_staging.StagingIntegrityError(raw_msg)
         rendered = qmt_staging.sanitize_exception_text(err_obj)
-        for frag in ("alice", "fragA", "fragB", "fragC", "fragD", "fragE"):
+        for frag in ("alice", "fragA", "fragB", "fragC", "fragD", "fragE", "trailing-drop"):
             assert frag not in red_direct
             assert frag not in str(err_obj)
             assert frag not in rendered
-        if "trailing-ok" in payload:
-            assert "trailing-ok" in red_direct
-            assert "trailing-ok" in rendered
+        assert red_direct.startswith("failed ") and red_direct.endswith("\nnext-line-ok")
+        assert rendered.startswith("failed ") and rendered.endswith("\nnext-line-ok")
+    assert (
+        qmt_staging.redact_smb_credentials("failed /user:fragA<fragE>@nas.local/s trailing-ok")
+        == "failed /<redacted>@nas.local/s trailing-ok"
+    )
     assert (
         qmt_staging.redact_smb_credentials("ok <smb://alice:secret@nas.local/share> ok")
         == "ok <smb://<redacted>@nas.local/share> ok"
@@ -953,8 +959,14 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         == "//safe.host failed: /tmp/x"
     )
     assert (
-        qmt_staging.redact_smb_credentials("ok smb://alice:secret@nas.local/share")
-        == "ok smb://<redacted>@nas.local/share"
+        qmt_staging.redact_smb_credentials("ok smb://alice:secret@nas.local/share trailing-ok")
+        == "ok smb://<redacted>@nas.local/share trailing-ok"
+    )
+    assert (
+        qmt_staging.redact_smb_credentials(
+            qmt_staging.redact_smb_credentials("failed reading smb://CORP;svc:Secret!88@nas.local/s")
+        )
+        == "failed reading smb://<redacted>@nas.local/s"
     )
 
 
