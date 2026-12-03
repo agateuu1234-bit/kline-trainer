@@ -163,4 +163,22 @@ Round 1 blockers resolved in Round 2:
   - m1–m4, s1: Clarified private-call scope boundaries, full DAG with qmt_ingest/qmt_normalize, ExitStack fd-ownership handoff, full constant/module-attribute facade re-exports, and exclusion of cleanup_cold_journal's bare probe from durable_tx.
 Implementer notes applied in execution:
   - Use module-attribute calls across split modules and thin facade delegation for stream_copy_with_budget so host-module and facade patches intercept cleanly.
+
+Review: QMT P1 Post-Merge Engineering-Quality Refactoring Pre-PR Review (refactor/qmt-p1-rightsizing @ 2b1d5424 vs origin/main @ 9e73650b)
+Tier: L3
+Reviewer requested: omp_review / openai-codex / gpt-6.2-sol / high (repository_read_only)
+Runtime observed: providers=['openai-codex'], models=['gpt-6.2-sol'], tools=['glob','grep','read'], errors=[]
+Reason: Post-merge right-sizing split, Linux static bind-mount fence, ExitStack ownership handoff, traceback chain suppression, and P1 behavioral/crash invariant preservation
+Outcome: PASS
+Rounds: 5 / 5 / 6
+Failed invocations: 0
+Fallback / escalation: none
+Budget extensions: Round 4 & Round 5 authorized to confirm closure of Plan §2.2 line 82 factual accuracy findings on clean_dir_contents entry fdinfo mnt_id check; remaining budget 1/6
+Unresolved blockers: None
+Findings resolved across Rounds 1–4:
+  - Blocker (R1 -> be085d24 + a18aa0b4): Restored fail-closed Linux /proc/self/fdinfo mnt_id check strictly at clean_dir_contents entry and assert_child_dir_same_dev (tmp/ open, subdir recursion, and baseline verify_staging_clean parity), with deterministic unit tests covering flat-dir entry guard & tmp/ open rejection.
+  - Major 1 (R1 -> be085d24): Closed lock_fd/fd/conn/stg_fd on durability/integrity failures in acquire_staging_lock, ensure_subdir, open_sqlite_ro_verified, and open_or_create_staging_root; reversed ExitStack callback order so SQLite closes before releasing flock; moved stack.pop_all() after StagingSession construction; removed redundant query_staging_meta_in_rw wrapper.
+  - Major 2 (R1 -> be085d24): Restored return raise_sanitized(...) at qmt_fetch._open_period_dir, qmt_staging._precheck_source_and_dest, and qmt_staging.verify_staging_clean with active-outer-exception traceback tests.
+  - Minor 1 & Minor 2 (R1/R2/R3/R4 -> be085d24/a18aa0b4/2b1d5424): Asserted 32B partial write before cap hit; pinned 42 supported facade symbols independently of __all__; aligned Plan §2.2 line 82 with exact verify_staging_clean and fail-closed clean_dir_contents behavior.
+Host-level verification note: Real Linux kernel mount --bind test could not run in this macOS host environment (explicitly noted in §3.1 and PR description).
 ```
