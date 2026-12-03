@@ -465,23 +465,37 @@ def _strip_redirections(
     return argv, redirs
 
 
-def _strip_env_and_assignments(argv: list[str]) -> list[str]:
-    """剥离前导 shell 复合/前缀关键字（`if`/`!`/.../`time`/`command`/`exec`）、`VAR=val` 赋值及 `env` 包装参数。"""
+def _strip_env_and_assignments(
+    argv: list[str], *, allow_shell_prefixes: bool = True
+) -> list[str]:
+    """剥离前导 `VAR=val` 赋值、`env` 包装参数，以及（可选）前导 shell 复合/前缀关键字。"""
     idx = 0
     n = len(argv)
     while idx < n:
         tok = argv[idx]
-        if tok in _SHELL_PREFIX_KEYWORDS:
+        if allow_shell_prefixes and tok in _SHELL_PREFIX_KEYWORDS:
+            start_idx = idx
             idx += 1
             if tok == "time":
                 if idx < n and argv[idx] == "-p":
                     idx += 1
             elif tok == "command":
-                while idx < n and argv[idx] in {"-p", "-v", "-V", "--"}:
-                    stop = argv[idx] == "--"
-                    idx += 1
-                    if stop:
+                lookup_only = False
+                while idx < n and argv[idx].startswith("-"):
+                    flag = argv[idx]
+                    if flag == "--":
+                        idx += 1
                         break
+                    if "v" in flag[1:] or "V" in flag[1:]:
+                        lookup_only = True
+                        break
+                    if flag == "-p":
+                        idx += 1
+                        continue
+                    break
+                if lookup_only:
+                    idx = start_idx
+                    break
             elif tok == "exec":
                 while idx < n and argv[idx].startswith("-"):
                     flag = argv[idx]
@@ -489,7 +503,7 @@ def _strip_env_and_assignments(argv: list[str]) -> list[str]:
                         idx += 1
                         break
                     if flag == "-a":
-                        idx += 2
+                        idx += 2 if idx + 1 < n else 1
                         continue
                     idx += 1
             continue
@@ -631,10 +645,12 @@ def _has_compose_config_text(text: str) -> bool:
 def _inspect_shell_text_for_compose_leaks(
     text: str, *, context: str, violations: list[str]
 ) -> tuple[bool, int, bool]:
-    """按 `shlex` 管线递归校验所有 `docker compose config` 调用；返回 `(recorded_echo, parsed_compose_count, had_parse_error)`。"""
+    """按 `shlex` 管线递归校验所有 `docker compose config` 调用；在每一层执行本地 raw-vs-parsed 奇偶守卫。"""
     recorded_echo = False
     parsed_compose_count = 0
+    local_parsed_count = 0
     had_parse_error = False
+    local_non_ssh_argvs: list[list[str]] = []
     try:
         pipelines = _tokenize_shell_pipelines(text)
     except ValueError as exc:
@@ -665,10 +681,12 @@ def _inspect_shell_text_for_compose_leaks(
                     parsed_compose_count += child_count
                     if child_err:
                         had_parse_error = True
-                continue
+                    continue
+            local_non_ssh_argvs.append(raw_argv)
             is_cfg, has_fmt_json = _parse_docker_compose_config(argv)
             if not is_cfg:
                 continue
+            local_parsed_count += 1
             parsed_compose_count += 1
             if any(
                 op in {">", ">>", ">|", "<>"}
@@ -685,7 +703,8 @@ def _inspect_shell_text_for_compose_leaks(
                 )
                 continue
             next_raw_argv, _ = parsed_cmds[idx + 1]
-            next_argv = _strip_env_and_assignments(next_raw_argv)
+            # 下游管道消费者仅允许前导 VAR=val 与 env 包装，绝不允许 command [-v/-V]/shell 关键字冒充 python3
+            next_argv = _strip_env_and_assignments(next_raw_argv, allow_shell_prefixes=False)
             if not next_argv or os.path.basename(next_argv[0]) != "python3":
                 violations.append(
                     f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
@@ -702,23 +721,23 @@ def _inspect_shell_text_for_compose_leaks(
                 violations.append(
                     f"{context}: 命令行内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
                 )
+    local_raw_count = sum(
+        len(re.findall(r"\bdocker\b[^\n]*?\bcompose\b[^\n]*?\bconfig\b", " ".join(ra)))
+        for ra in local_non_ssh_argvs
+    )
+    if local_parsed_count < local_raw_count:
+        violations.append(
+            f"{context}: 存在未被安全管线解析覆盖的 docker compose config 调用（raw={local_raw_count}, parsed={local_parsed_count}）"
+        )
     return recorded_echo, parsed_compose_count, had_parse_error
 
 
 def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
     violations: list[str] = []
     for lineno, line in _iter_deployment_command_lines(lines):
-        preprocessed = _preprocess_shell_for_shlex(line)
-        raw_count = len(
-            re.findall(r"\bdocker\b[^\n]*?\bcompose\b[^\n]*?\bconfig\b", preprocessed)
-        )
-        recorded_echo, parsed_compose_count, had_parse_error = _inspect_shell_text_for_compose_leaks(
+        recorded_echo, _, _ = _inspect_shell_text_for_compose_leaks(
             line, context=f"line {lineno}", violations=violations
         )
-        if not had_parse_error and parsed_compose_count < raw_count:
-            violations.append(
-                f"line {lineno}: 存在未被安全管线解析覆盖的 docker compose config 调用（raw={raw_count}, parsed={parsed_compose_count}）"
-            )
         if not recorded_echo and _has_compose_config_text(line) and _PY_COMPOSE_ECHO_RE.search(line):
             violations.append(
                 f"line {lineno}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
@@ -923,6 +942,30 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
                 """ssh $NAS 'bash -c "docker compose config --format json"'""",
             ],
         ),
+        (
+            "ssh_pipe_command_v_python3",
+            [
+                """ssh $NAS "docker compose config --format json | command -v python3" """,
+            ],
+        ),
+        (
+            "ssh_pipe_command_cap_v_python3",
+            [
+                """ssh $NAS "docker compose config --format json | command -V python3" """,
+            ],
+        ),
+        (
+            "ssh_pipe_command_pv_python3",
+            [
+                """ssh $NAS "docker compose config --format json | command -pv python3" """,
+            ],
+        ),
+        (
+            "ssh_pipe_command_plain_python3",
+            [
+                """ssh $NAS "docker compose config --format json | command python3 -c 'print(1)'" """,
+            ],
+        ),
     ]
     for label, snippet in cases:
         hits = _find_deployment_secret_leaks(snippet)
@@ -974,6 +1017,25 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
         r'''ssh $NAS 'cd /srv/releases#1 && docker compose config --format json | python3 -c "print(\"PORTS_OK\")"' ''',
     ]
     assert _find_deployment_secret_leaks(valid_midword_hash) == []
+
+    valid_ssh_inner_comment_unfenced = [
+        'ssh $NAS "docker compose config --format json | python3 -c \\"print(\'PORTS_OK\')\\"',
+        '# docker compose config is sensitive"',
+    ]
+    assert _find_deployment_secret_leaks(valid_ssh_inner_comment_unfenced) == []
+
+    valid_ssh_inner_comment_fenced = [
+        "```bash",
+        'ssh $NAS "docker compose config --format json | python3 -c \\"print(\'PORTS_OK\')\\"',
+        '# docker compose config is sensitive"',
+        "```",
+    ]
+    assert _find_deployment_secret_leaks(valid_ssh_inner_comment_fenced) == []
+
+    valid_if_command_v_docker = [
+        r'''ssh $NAS 'if command -v docker >/dev/null 2>&1; then docker compose config --format json | python3 -c "print(\"PORTS_OK\")"; fi' ''',
+    ]
+    assert _find_deployment_secret_leaks(valid_if_command_v_docker) == []
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
