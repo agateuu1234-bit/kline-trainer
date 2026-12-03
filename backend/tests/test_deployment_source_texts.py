@@ -1398,12 +1398,18 @@ def _assert_inline_compose_validators_fail_closed(p5_py: str, p8_py: str, work_d
             "db": {"environment": {"POSTGRES_DB": "kline_trainer", "POSTGRES_USER": "kline"}},
         }
     })
-    for stdin_data in (malformed_secret_cfg, ""):
-        res = subprocess.run([sys.executable, "-c", p5_py, str(work_dir)], input=stdin_data, capture_output=True, text=True)
-        assert res.returncode != 0 and res.stdout == ""
-        assert "MY_TOP_SECRET" not in (res.stdout + res.stderr)
-        assert "Traceback" not in (res.stdout + res.stderr)
-        assert "BAD_COMPOSE_OR_DSN" in res.stderr
+    res_dsn = subprocess.run([sys.executable, "-c", p5_py, str(work_dir)], input=malformed_secret_cfg, capture_output=True, text=True)
+    assert res_dsn.returncode != 0
+    assert res_dsn.stdout == ""
+    assert "MY_TOP_SECRET" not in (res_dsn.stdout + res_dsn.stderr)
+    assert "Traceback" not in (res_dsn.stdout + res_dsn.stderr)
+    assert "BAD_COMPOSE_OR_DSN" in res_dsn.stderr
+
+    res_p5_empty = subprocess.run([sys.executable, "-c", p5_py, str(work_dir)], input="", capture_output=True, text=True)
+    assert res_p5_empty.returncode != 0
+    assert res_p5_empty.stdout == ""
+    assert "Traceback" not in res_p5_empty.stderr
+    assert "BAD_COMPOSE_OR_DSN" in res_p5_empty.stderr
 
     res_p8_empty = subprocess.run([sys.executable, "-c", p8_py], input="", capture_output=True, text=True)
     assert res_p8_empty.returncode != 0
@@ -1438,7 +1444,8 @@ def _assert_dotenv_redactor_zero_leak(dotenv_block: str, tmp_path: Path, run_ssh
         encoding="utf-8",
     )
     proc = run_ssh_block(dotenv_block, mode="ok")
-    assert proc.returncode == 0 and proc.stderr == "", f".env 脱敏命令失败：{proc.stderr!r}"
+    assert proc.returncode == 0, f".env 脱敏命令失败：{proc.stderr!r}"
+    assert proc.stderr == ""
     combined = proc.stdout + proc.stderr
     for secret_tok in (
         "MY_PW_SECRET", "SECRET_KEY", "topsecret", "OTHER_SECRET", "BS_SECRET",
