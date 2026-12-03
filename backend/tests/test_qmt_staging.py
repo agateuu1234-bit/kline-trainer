@@ -632,3 +632,196 @@ def test_raw_smb_path_rejected_before_normalization(tmp_path: Path) -> None:
     with pytest.raises(qmt_staging.StagingBoundaryError) as v_exc:
         qmt_staging.verify_staging_clean(f"smb://u:{secret}@nas/share")
     assert secret not in str(v_exc.value)
+
+
+def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> None:
+    src = _write_source_tree(tmp_path)
+
+    # 1) Empty staging_meta + foreign table -> Branch D (zero deletion)
+    f_db_dir = tmp_path / "foreign_empty_meta"
+    f_db_dir.mkdir()
+    conn = sqlite3.connect(str(f_db_dir / qmt_staging.SQLITE_DB_NAME))
+    conn.execute(
+        "CREATE TABLE staging_meta "
+        "(id INTEGER PRIMARY KEY, tool TEXT, schema_version INTEGER, created_at TEXT)"
+    )
+    conn.execute("CREATE TABLE foreign_app (k TEXT PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    sentinel = f_db_dir / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
+        qmt_staging.open_staging_session(_opts(src, f_db_dir))
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+    # 2) Valid staging_meta row but missing core table (`stocks`) -> Branch D / rejected
+    incomplete_dir = tmp_path / "incomplete_tables"
+    incomplete_dir.mkdir()
+    c2 = sqlite3.connect(str(incomplete_dir / qmt_staging.SQLITE_DB_NAME))
+    c2.execute(
+        "CREATE TABLE staging_meta "
+        "(id INTEGER PRIMARY KEY, tool TEXT, schema_version INTEGER, created_at TEXT)"
+    )
+    c2.execute("INSERT INTO staging_meta VALUES (1, 'qmt_staging', 1, '2026-01-01T00:00:00Z')")
+    c2.commit()
+    c2.close()
+    keep2 = incomplete_dir / "keep2.txt"
+    keep2.write_text("keep2", encoding="utf-8")
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
+        qmt_staging.open_staging_session(_opts(src, incomplete_dir))
+    assert keep2.read_text(encoding="utf-8") == "keep2"
+
+    # 3) Empty created_at rejected
+    blank_ts = tmp_path / "blank_created_at"
+    with qmt_staging.open_staging_session(_opts(src, blank_ts)):
+        pass
+    c3 = sqlite3.connect(str(blank_ts / qmt_staging.SQLITE_DB_NAME))
+    c3.execute("UPDATE staging_meta SET created_at = '   ' WHERE id = 1")
+    c3.commit()
+    c3.close()
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
+        qmt_staging.open_staging_session(_opts(src, blank_ts))
+
+    # 4) Foreign WAL-mode DB must be rejected as Branch D WITHOUT creating -wal/-shm sidecars
+    wal_dir = tmp_path / "foreign_wal"
+    wal_dir.mkdir()
+    c4 = sqlite3.connect(str(wal_dir / qmt_staging.SQLITE_DB_NAME))
+    c4.execute("PRAGMA journal_mode=WAL")
+    c4.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    c4.execute("INSERT INTO unrelated VALUES (1)")
+    c4.commit()
+    c4.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    c4.close()
+    for suf in ("-wal", "-shm"):
+        p = wal_dir / f"{qmt_staging.SQLITE_DB_NAME}{suf}"
+        if p.exists():
+            p.unlink()
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
+        qmt_staging.open_staging_session(_opts(src, wal_dir))
+    assert not (wal_dir / f"{qmt_staging.SQLITE_DB_NAME}-wal").exists()
+    assert not (wal_dir / f"{qmt_staging.SQLITE_DB_NAME}-shm").exists()
+
+
+def test_clean_dir_contents_same_dev_bind_mount_fence(tmp_path: Path) -> None:
+    root = tmp_path / "parent"
+    sub = root / "child_mnt"
+    sibling = tmp_path / "other_parent"
+    sub.mkdir(parents=True)
+    sibling.mkdir()
+    precious = sub / "precious.csv"
+    precious.write_bytes(b"data")
+
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    sub_fd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY)
+    sib_fd = os.open(sibling, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        dev = os.fstat(root_fd).st_dev
+
+        def _spoof_mount(fd: int) -> str:
+            return "100" if fd == root_fd else "200"
+
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+            qmt_staging._clean_dir_contents(
+                root_fd, label="tmp", expected_dev=dev, mount_id_reader=_spoof_mount
+            )
+        assert precious.read_bytes() == b"data"
+
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="父目录不匹配"):
+            qmt_staging._assert_child_dir_same_mount(
+                (sib_fd, sub_fd), label="tmp/child_mnt", expected_dev=dev
+            )
+    finally:
+        for fd in (sib_fd, sub_fd, root_fd):
+            qmt_staging.qmt_fsroot.close_fd_or_note(fd, None)
+
+
+def test_hot_journal_sqlite_unlinked_still_calls_full_fsync(tmp_path: Path, monkeypatch) -> None:
+    src = _write_source_tree(tmp_path)
+    dest = tmp_path / "stg_hot_sync"
+    with qmt_staging.open_staging_session(_opts(src, dest)) as session:
+        session.seal_run(status="completed", source_verified=1)
+
+    killer = (
+        "import os, signal, sqlite3\n"
+        "conn = sqlite3.connect(os.environ['DB'], isolation_level=None)\n"
+        "conn.execute('PRAGMA journal_mode=DELETE')\n"
+        "conn.execute('PRAGMA synchronous=FULL')\n"
+        "conn.execute('PRAGMA cache_size=1')\n"
+        "conn.execute('BEGIN IMMEDIATE')\n"
+        "for i in range(40):\n"
+        "    conn.execute(\"INSERT OR REPLACE INTO stocks VALUES "
+        "(?, 'SH', ?, 9, 'failed', 'a', 'b', 1, 1, 'x', 'y', 'copying', ?, 'now')\", "
+        "(f'998{i:03d}.SH', i, 'Q'*500))\n"
+        "os.kill(os.getpid(), signal.SIGKILL)\n"
+    )
+    env = dict(os.environ, DB=str(dest / qmt_staging.SQLITE_DB_NAME))
+    proc = subprocess.run([sys.executable, "-c", killer], env=env, check=False)
+    assert proc.returncode == -signal.SIGKILL
+    journal = dest / qmt_staging.SQLITE_JOURNAL_NAME
+    assert journal.is_file()
+
+    fsync_ids: list[tuple[int, int]] = []
+    orig_full_fsync = qmt_staging.qmt_fsroot.full_fsync
+
+    def _spy_fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        fsync_ids.append((st.st_dev, st.st_ino))
+        orig_full_fsync(fd)
+
+    monkeypatch.setattr(qmt_staging.qmt_fsroot, "full_fsync", _spy_fsync)
+    # Zero stale .tmp files and zero copying rows -> only _cleanup_cold_journal fsyncs stg_fd
+    dest_st = os.stat(dest)
+    with qmt_staging.open_staging_session(_opts(src, dest)):
+        assert not journal.exists()
+        assert (dest_st.st_dev, dest_st.st_ino) in fsync_ids
+
+
+def test_mixed_source_resume_rejected_and_stock_path_secret_redacted(tmp_path: Path) -> None:
+    src_a = _write_source_tree(tmp_path / "src_a", codes=("600000.SH", "000001.SZ"))
+    src_b = _write_source_tree(tmp_path / "src_b", codes=("600000.SH", "000001.SZ"))
+    dest = tmp_path / "stg_mix"
+    empty_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    with qmt_staging.open_staging_session(_opts(src_a, dest)) as session:
+        stock_dir = dest / "committed" / "600000.SH"
+        stock_dir.mkdir()
+        (stock_dir / "600000.SH_1分钟.csv").write_bytes(b"")
+        (stock_dir / "600000.SH_日线.csv").write_bytes(b"")
+        slot = qmt_staging.qmt_pool.Slot(code="600000.SH", market="SH", universe_idx=0)
+        session.record_copying(
+            slot,
+            ("600000.SH/600000.SH_1分钟.csv", "600000.SH/600000.SH_日线.csv"),
+            (0, empty_sha, 0, empty_sha),
+            1,
+        )
+        session.commit_stock(slot)
+        session.seal_run(status="stopped_cap", source_verified=1)
+
+    stale_tmp = dest / "tmp" / "preserve_on_reject.part"
+    stale_tmp.write_text("keep", encoding="utf-8")
+
+    # Different source path even with identical export_log.csv must be rejected cleanly
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="混源"):
+        qmt_staging.open_staging_session(_opts(src_b, dest))
+    assert stale_tmp.read_text(encoding="utf-8") == "keep"
+
+    # Mutated source export_log.csv under same path also rejected
+    (src_a / qmt_staging.EXPORT_LOG_NAME).write_text("mutated\n", encoding="utf-8")
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="混源"):
+        qmt_staging.open_staging_session(_opts(src_a, dest))
+
+    # Tampered stocks.rel_1m with SMB secret -> redacted with no __cause__ or __context__
+    secret = "StockPathSecret!55"
+    conn = sqlite3.connect(str(dest / qmt_staging.SQLITE_DB_NAME))
+    conn.execute(
+        "UPDATE stocks SET rel_1m = ? WHERE stock_code = '600000.SH'",
+        (f"smb://alice:{secret}@nas.local/qmt/600000.SH/a.csv",),
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(qmt_staging.StagingIntegrityError) as err:
+        qmt_staging.verify_staging_clean(
+            str(dest), allow_ephemeral_fs_for_test=True, fs_type_probe=_durable_probe
+        )
+    assert secret not in str(err.value)
+    assert secret not in qmt_staging.sanitize_exception_text(err.value)
+    assert err.value.__cause__ is None and err.value.__context__ is None

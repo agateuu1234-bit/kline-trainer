@@ -97,6 +97,8 @@ _RAW_SMB_PREFIX_RE = re.compile(r"(?i)^(?:(?:smbs?|cifs)://|//|\\\\)")
 _INLINE_CRED_RE = re.compile(
     r"(?i)\b(password|passwd|pwd|pass|secret|token|username|user)\s*=\s*([^\s,;\"'&]+)"
 )
+_REQUIRED_STAGING_TABLES = frozenset({"staging_meta", "run_universe", "runs", "stocks"})
+_STAGING_META_COLUMNS = frozenset({"id", "tool", "schema_version", "created_at"})
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -729,33 +731,53 @@ def _validate_branch_c_subdirs(stg_fd: int) -> bool:
     ) and _validate_single_entry_subdir(stg_fd, COMMITTED_DIR_NAME, EXPORT_LOG_NAME)
 
 
-def _inspect_staging_meta_conn(conn: sqlite3.Connection) -> str:
-    """Inspect `staging_meta` strictly; distinguish absent DDL from missing columns."""
-    try:
-        has_meta = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'staging_meta'"
-        ).fetchone()
-        if has_meta is None:
-            other_tbl = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                "AND name NOT LIKE 'sqlite_%' LIMIT 1"
-            ).fetchone()
-            return "invalid" if other_tbl is not None else "absent"
-        row = conn.execute(
-            "SELECT tool, schema_version FROM staging_meta WHERE id = 1"
-        ).fetchone()
-    except sqlite3.DatabaseError:
+def _classify_staging_meta_state(
+    table_names: set[str], cols: set[str], rows: list[tuple]
+) -> str:
+    if not _STAGING_META_COLUMNS.issubset(cols):
         return "invalid"
-    if row is None:
-        return "absent"
-    if row[0] == TOOL_NAME and row[1] == SCHEMA_VERSION:
+    if not rows:
+        return "absent" if table_names == {"staging_meta"} else "invalid"
+    if len(rows) != 1:
+        return "invalid"
+    row_id, tool, schema_ver, created_at = rows[0]
+    valid_meta = (
+        row_id == 1
+        and tool == TOOL_NAME
+        and schema_ver == SCHEMA_VERSION
+        and isinstance(created_at, str)
+        and bool(created_at.strip())
+    )
+    if valid_meta and _REQUIRED_STAGING_TABLES.issubset(table_names):
         return "valid"
     return "invalid"
 
 
+def _inspect_staging_meta_conn(conn: sqlite3.Connection) -> str:
+    """Inspect `staging_meta` strictly; distinguish absent DDL from missing columns."""
+    try:
+        table_names = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        if "staging_meta" not in table_names:
+            return "absent" if not table_names else "invalid"
+        col_names = {
+            row[1] for row in conn.execute("PRAGMA table_info(staging_meta)").fetchall()
+        }
+        rows = conn.execute(
+            "SELECT id, tool, schema_version, created_at FROM staging_meta"
+        ).fetchall()
+    except sqlite3.DatabaseError:
+        return "invalid"
+    return _classify_staging_meta_state(table_names, col_names, rows)
+
+
 def _check_staging_meta_ro(db_path: str) -> str:
-    """Return 'valid', 'absent', or 'invalid' using SQLite immutable/read-only open."""
-    uri = f"file:{quote(db_path)}?mode=ro"
+    """Return 'valid', 'absent', or 'invalid' using SQLite immutable read-only open."""
+    uri = f"file:{quote(db_path)}?mode=ro&immutable=1"
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(uri, uri=True, isolation_level=None)
@@ -1079,11 +1101,15 @@ def _unlink_bootstrap_tmps(stg_fd: int, names: list[str]) -> None:
         qmt_fsroot.full_fsync(stg_fd)
 
 
-def _cleanup_cold_journal(stg_fd: int, conn: sqlite3.Connection) -> None:
+def _cleanup_cold_journal(
+    stg_fd: int, conn: sqlite3.Connection, *, had_journal: bool = True
+) -> None:
     """Deterministically remove a cold/empty-header rollback journal after hot recovery."""
     try:
         st = os.stat(SQLITE_JOURNAL_NAME, dir_fd=stg_fd, follow_symlinks=False)
     except FileNotFoundError:
+        if had_journal:
+            qmt_fsroot.full_fsync(stg_fd)
         return
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise StagingIntegrityError("staging.sqlite3-journal 不是常规文件")
@@ -1269,7 +1295,9 @@ def _recover_branch_a_or_c(
         if SQLITE_DB_NAME not in snap.fixed_types:
             _assert_db_durable_fs(stg_fd, options, expected_dev=stg_dev)
         if branch == "C":
-            _cleanup_cold_journal(stg_fd, conn)
+            _cleanup_cold_journal(
+                stg_fd, conn, had_journal=(SQLITE_JOURNAL_NAME in snap.fixed_types)
+            )
             _init_sqlite_schema(conn, stg_fd)
         else:
             if _query_staging_meta_in_rw(conn) != "valid":
@@ -1347,10 +1375,68 @@ def _ensure_subdir(stg_fd: int, name: str, options: StagingOptions) -> int:
     return fd
 
 
-def _clean_dir_contents(dir_fd: int, *, label: str, expected_dev: int) -> None:
+def _read_fd_mount_id(fd: int) -> str | None:
+    """Return Linux /proc/self/fdinfo/<fd> mnt_id when available."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="utf-8") as fp:
+            for line in fp:
+                if line.startswith("mnt_id:"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        return None
+    return None
+
+
+def _assert_child_dir_same_mount(
+    fds: tuple[int, int],
+    *,
+    label: str,
+    expected_dev: int,
+    expected_mount_id: str | None = None,
+    mount_id_reader: Callable[[int], str | None] | None = None,
+) -> None:
+    """Verify child_fd is on expected_dev/mount and its '..' matches parent_fd."""
+    parent_fd, child_fd = fds
+    parent_st = os.fstat(parent_fd)
+    child_st = os.fstat(child_fd)
+    if parent_st.st_dev != expected_dev or child_st.st_dev != expected_dev:
+        raise StagingBoundaryError(f"{label} 跨越文件系统挂载边界，拒绝操作")
+    dotdot_fd = -1
+    try:
+        dotdot_fd = os.open(
+            "..", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=child_fd
+        )
+        dotdot_st = os.fstat(dotdot_fd)
+    finally:
+        if dotdot_fd >= 0:
+            qmt_fsroot.close_fd_or_note(dotdot_fd, None)
+    if (dotdot_st.st_dev, dotdot_st.st_ino) != (parent_st.st_dev, parent_st.st_ino):
+        raise StagingBoundaryError(f"{label} 跨越绑定挂载边界（父目录不匹配），拒绝操作")
+    if expected_mount_id is not None:
+        reader = mount_id_reader or _read_fd_mount_id
+        child_mid = reader(child_fd)
+        if not child_mid or child_mid != expected_mount_id:
+            raise StagingBoundaryError(f"{label} 跨越绑定挂载边界（mount_id 不匹配），拒绝操作")
+
+
+def _clean_dir_contents(
+    dir_fd: int,
+    *,
+    label: str,
+    expected_dev: int,
+    expected_mount_id: str | None = None,
+    mount_id_reader: Callable[[int], str | None] | None = None,
+) -> None:
     """Safely remove all entries inside tmp/ without crossing mounts or symlinks."""
     if os.fstat(dir_fd).st_dev != expected_dev:
         raise StagingBoundaryError(f"{label} 跨越文件系统挂载边界，拒绝清理")
+    reader = mount_id_reader or _read_fd_mount_id
+    cur_mid = reader(dir_fd)
+    if expected_mount_id is not None and (not cur_mid or cur_mid != expected_mount_id):
+        raise StagingBoundaryError(f"{label} 跨越绑定挂载边界，拒绝清理")
+    dir_mount_id = expected_mount_id if expected_mount_id is not None else cur_mid
     with os.scandir(dir_fd) as it:
         entries = list(it)
     for entry in entries:
@@ -1364,8 +1450,19 @@ def _clean_dir_contents(dir_fd: int, *, label: str, expected_dev: int) -> None:
                 entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd
             )
             try:
+                _assert_child_dir_same_mount(
+                    (dir_fd, sub_fd),
+                    label=f"{label}/{entry.name}",
+                    expected_dev=expected_dev,
+                    expected_mount_id=dir_mount_id,
+                    mount_id_reader=reader,
+                )
                 _clean_dir_contents(
-                    sub_fd, label=f"{label}/{entry.name}", expected_dev=expected_dev
+                    sub_fd,
+                    label=f"{label}/{entry.name}",
+                    expected_dev=expected_dev,
+                    expected_mount_id=dir_mount_id,
+                    mount_id_reader=reader,
                 )
             finally:
                 qmt_fsroot.close_fd_or_note(sub_fd, None)
@@ -1627,12 +1724,13 @@ def _validate_stock_record_paths(rec: StockRecord) -> tuple[str, str]:
         )
     leaves: list[str] = []
     for rel in (rec.rel_1m, rec.rel_daily):
+        rel_err: str | None = None
         try:
             parts = qmt_fsroot.split_relative_components(rel)
         except (qmt_fsroot.PathDisciplineError, qmt_fsroot.PathEscapeError, ValueError) as exc:
-            raise StagingIntegrityError(
-                f"stocks 相对路径非法 ({rec.stock_code}: {rel!r}): {exc}"
-            ) from exc
+            rel_err = f"stocks 相对路径非法 ({rec.stock_code}: {rel!r}): {exc}"
+        if rel_err is not None:
+            raise_sanitized(StagingIntegrityError, rel_err)
         if len(parts) != 2 or parts[0] != rec.stock_code or rel != f"{rec.stock_code}/{parts[1]}":
             raise StagingIntegrityError(
                 f"stocks 相对路径越界或格式不符：{rec.stock_code!r} -> {rel!r}"
@@ -1773,12 +1871,8 @@ def _check_committed_inventory(
     return committed_map
 
 
-def _reconcile_existing_run(
-    conn: sqlite3.Connection,
-    stg_fd: int,
-    tmp_fd: int,
-    committed_fd: int,
-    options: StagingOptions,
+def _validate_resume_run_identity(
+    conn: sqlite3.Connection, options: StagingOptions, precheck: PrecheckResult
 ) -> RunState:
     run = _load_run_state_raw(conn)
     if run is None:
@@ -1790,6 +1884,27 @@ def _reconcile_existing_run(
         raise StagingIntegrityError(
             f"seed 不匹配：staging={run.seed!r}, requested={options.seed!r}"
         )
+    if run.source_path_norm != precheck.norm_src:
+        raise StagingIntegrityError(
+            "请求源路径与既有 staging 记录不一致，拒绝混源续传："
+            f"staging={run.source_path_norm!r}, requested={precheck.norm_src!r}"
+        )
+    if (precheck.export_log_bytes, precheck.export_log_sha256) != (
+        run.export_log_bytes,
+        run.export_log_sha256,
+    ):
+        raise StagingIntegrityError("源 export_log.csv 与既有 staging 记录不一致，拒绝混源续传")
+    return run
+
+
+def _reconcile_existing_run(
+    conn: sqlite3.Connection,
+    fds: tuple[int, int, int],
+    options: StagingOptions,
+    precheck: PrecheckResult,
+) -> RunState:
+    stg_fd, tmp_fd, committed_fd = fds
+    run = _validate_resume_run_identity(conn, options, precheck)
 
     c_bytes, c_sha = read_regular_file_digest(committed_fd, EXPORT_LOG_NAME)
     if (c_bytes, c_sha) != (run.export_log_bytes, run.export_log_sha256):
@@ -2107,18 +2222,38 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
     committed_fd = -1
     src_fd = -1
     try:
+        stg_dev = os.fstat(stg_fd).st_dev
+        stg_mid = _read_fd_mount_id(stg_fd)
         tmp_fd = _ensure_subdir(stg_fd, TMP_DIR_NAME, options)
+        _assert_child_dir_same_mount(
+            (stg_fd, tmp_fd),
+            label=TMP_DIR_NAME,
+            expected_dev=stg_dev,
+            expected_mount_id=stg_mid,
+        )
         committed_fd = _ensure_subdir(stg_fd, COMMITTED_DIR_NAME, options)
-        _clean_dir_contents(tmp_fd, label=TMP_DIR_NAME, expected_dev=os.fstat(stg_fd).st_dev)
+        _assert_child_dir_same_mount(
+            (stg_fd, committed_fd),
+            label=COMMITTED_DIR_NAME,
+            expected_dev=stg_dev,
+            expected_mount_id=stg_mid,
+        )
 
         run = _load_run_state_raw(conn)
         if run is None:
+            _clean_dir_contents(
+                tmp_fd, label=TMP_DIR_NAME, expected_dev=stg_dev, expected_mount_id=stg_mid
+            )
             src_fd = qmt_fsroot.open_root(precheck.norm_src, create_leaf=False)
             _bootstrap_initial_run(
                 conn, src_fd, (stg_fd, tmp_fd, committed_fd), options, precheck
             )
         else:
-            _reconcile_existing_run(conn, stg_fd, tmp_fd, committed_fd, options)
+            _validate_resume_run_identity(conn, options, precheck)
+            _clean_dir_contents(
+                tmp_fd, label=TMP_DIR_NAME, expected_dev=stg_dev, expected_mount_id=stg_mid
+            )
+            _reconcile_existing_run(conn, (stg_fd, tmp_fd, committed_fd), options, precheck)
     except BaseException:
         if src_fd >= 0:
             qmt_fsroot.close_fd_or_note(src_fd, None)
@@ -2143,7 +2278,7 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
 
 
 def _open_sqlite_ro_verified(norm_dest: str) -> sqlite3.Connection:
-    uri = f"file:{quote(posixpath.join(norm_dest, SQLITE_DB_NAME))}?mode=ro"
+    uri = f"file:{quote(posixpath.join(norm_dest, SQLITE_DB_NAME))}?mode=ro&immutable=1"
     conn = sqlite3.connect(uri, uri=True, isolation_level=None)
     row = conn.execute("PRAGMA integrity_check").fetchone()
     if row != ("ok",):
@@ -2167,6 +2302,7 @@ def _verify_clean_dirs_and_fs(
     ):
         raise StagingIntegrityError("staging 目录状态不洁净或缺少关键文件")
     stg_dev = os.fstat(stg_fd).st_dev
+    stg_mid = _read_fd_mount_id(stg_fd)
     _assert_db_durable_fs(stg_fd, opts, expected_dev=stg_dev)
     committed_fd = os.open(
         COMMITTED_DIR_NAME,
@@ -2175,8 +2311,12 @@ def _verify_clean_dirs_and_fs(
     )
     tmp_fd = -1
     try:
-        if os.fstat(committed_fd).st_dev != stg_dev:
-            raise StagingBoundaryError("committed 跨越文件系统挂载边界")
+        _assert_child_dir_same_mount(
+            (stg_fd, committed_fd),
+            label=COMMITTED_DIR_NAME,
+            expected_dev=stg_dev,
+            expected_mount_id=stg_mid,
+        )
         assert_durable_fs(
             committed_fd,
             label=COMMITTED_DIR_NAME,
@@ -2187,8 +2327,12 @@ def _verify_clean_dirs_and_fs(
             tmp_fd = os.open(
                 TMP_DIR_NAME, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=stg_fd
             )
-            if os.fstat(tmp_fd).st_dev != stg_dev:
-                raise StagingBoundaryError("tmp 跨越文件系统挂载边界")
+            _assert_child_dir_same_mount(
+                (stg_fd, tmp_fd),
+                label=TMP_DIR_NAME,
+                expected_dev=stg_dev,
+                expected_mount_id=stg_mid,
+            )
             assert_durable_fs(
                 tmp_fd,
                 label=TMP_DIR_NAME,

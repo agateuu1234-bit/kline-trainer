@@ -50,6 +50,7 @@ class FetchOptions:
     snapshot_gmt_token: str | None = None
     allow_ephemeral_fs_for_test: bool = False
     fs_type_probe: Callable[[int | str], str] | None = None
+    source_readonly_probe: Callable[[int], bool] | None = None
     on_stage: Callable[[str, str | None], None] | None = None
 
 
@@ -384,13 +385,72 @@ def _process_one_slot(
     return "committed"
 
 
-def _is_snapshot_token_bound(source: str, token: str | None) -> bool:
+def _normalize_path_sanitized(raw: str, *, label: str) -> str:
+    qmt_staging.reject_raw_smb_path(raw, label=label)
+    err_msg: str | None = None
+    try:
+        return qmt_fsroot.normalize_abs_path(raw)
+    except qmt_fsroot.PathDisciplineError as exc:
+        err_msg = f"{label} 路径非法：{exc}"
+    if err_msg is not None:
+        qmt_staging.raise_sanitized(qmt_staging.StagingBoundaryError, err_msg)
+    return ""
+
+
+def _is_snapshot_token_bound(norm_src: str, token: str | None) -> bool:
     if token is None:
         return True
     if _GMT_TOKEN_RE.match(token) is None:
         return False
-    norm_src = qmt_fsroot.normalize_abs_path(source)
     return token in qmt_fsroot.split_components(norm_src)
+
+
+def _is_source_fd_readonly(src_fd: int, options: FetchOptions) -> bool:
+    if options.source_readonly_probe is not None:
+        return bool(options.source_readonly_probe(src_fd))
+    is_ro_mount = bool(os.fstatvfs(src_fd).f_flag & getattr(os, "ST_RDONLY", 0))
+    is_ro_mode = (os.fstat(src_fd).st_mode & 0o222) == 0
+    return is_ro_mount or is_ro_mode
+
+
+def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> None:
+    if options.snapshot_gmt_token is None:
+        return
+    if not _is_snapshot_token_bound(norm_src, options.snapshot_gmt_token):
+        raise qmt_staging.StagingBoundaryError(
+            "--snapshot-gmt-token 必须与源路径中的 @GMT-YYYY.MM.DD-HH.MM.SS 快照目录分量精确匹配"
+        )
+    probe_fd = -1
+    err_msg: str | None = None
+    is_ro = False
+    try:
+        probe_fd = qmt_fsroot.open_root(norm_src, create_leaf=False)
+        is_ro = _is_source_fd_readonly(probe_fd, options)
+    except FileNotFoundError:
+        return
+    except (qmt_fsroot.PathDisciplineError, qmt_fsroot.PathEscapeError, OSError) as exc:
+        err_msg = f"源目录打开失败：{exc}"
+    finally:
+        if probe_fd >= 0:
+            qmt_fsroot.close_fd_or_note(probe_fd, None)
+    if err_msg is not None:
+        qmt_staging.raise_sanitized(qmt_staging.StagingBoundaryError, err_msg)
+    if not is_ro:
+        raise qmt_staging.StagingBoundaryError(
+            "--snapshot-gmt-token 仅允许只读快照目录（当前源目录可写且未处于只读挂载）"
+        )
+
+
+def _check_seal_window_proof(src_fd: int, norm_src: str, options: FetchOptions) -> str | None:
+    if options.snapshot_gmt_token is not None:
+        if not _is_snapshot_token_bound(norm_src, options.snapshot_gmt_token):
+            return "--snapshot-gmt-token 与打开的源目录路径不匹配（源路径缺少精确快照分量）"
+        if not _is_source_fd_readonly(src_fd, options):
+            return "--snapshot-gmt-token 源目录不是只读快照，拒绝封签"
+        return None
+    if not options.confirm_no_export_window:
+        return "缺少 --confirm-no-export-window 或 --snapshot-gmt-token 源稳定性确认"
+    return None
 
 
 def _seal_batch(
@@ -399,29 +459,13 @@ def _seal_batch(
     options: FetchOptions,
     *,
     cap_hit: bool,
+    norm_src: str,
 ) -> tuple[int, str, int, str]:
     run_now = session.load_run_state()
-    if options.snapshot_gmt_token is not None and not _is_snapshot_token_bound(
-        options.source, options.snapshot_gmt_token
-    ):
+    proof_err = _check_seal_window_proof(src_fd, norm_src, options)
+    if proof_err is not None:
         session.seal_run(status="failed", source_verified=0)
-        return (
-            1,
-            "failed",
-            0,
-            "--snapshot-gmt-token 与打开的源目录路径不匹配（源路径缺少精确快照分量）",
-        )
-    has_window_proof = options.confirm_no_export_window or (
-        options.snapshot_gmt_token is not None
-    )
-    if not has_window_proof:
-        session.seal_run(status="failed", source_verified=0)
-        return (
-            1,
-            "failed",
-            0,
-            "缺少 --confirm-no-export-window 或 --snapshot-gmt-token 源稳定性确认",
-        )
+        return 1, "failed", 0, proof_err
 
     err_msg: str | None = None
     cur_bytes = -1
@@ -474,15 +518,12 @@ def _execute_plan_slots(
 
 def run_fetch(options: FetchOptions) -> FetchResult:
     """Execute one QMT fetch batch with SQLite staging and batch-end source sealing."""
-    if options.snapshot_gmt_token is not None and not _is_snapshot_token_bound(
-        options.source, options.snapshot_gmt_token
-    ):
-        raise qmt_staging.StagingBoundaryError(
-            "--snapshot-gmt-token 必须与源路径中的 @GMT-YYYY.MM.DD-HH.MM.SS 快照目录分量精确匹配"
-        )
+    norm_src = _normalize_path_sanitized(options.source, label="--source")
+    norm_dest = _normalize_path_sanitized(options.staging_root, label="--dest")
+    _verify_snapshot_source_preopen(norm_src, options)
     stg_opts = qmt_staging.StagingOptions(
-        source=options.source,
-        staging_root=options.staging_root,
+        source=norm_src,
+        staging_root=norm_dest,
         seed=options.seed,
         max_bytes=options.max_bytes,
         verify_existing=options.verify_existing,
@@ -501,9 +542,7 @@ def run_fetch(options: FetchOptions) -> FetchResult:
         committed_count = failed_count = 0
         cap_hit = False
         executed = False
-        src_fd = qmt_fsroot.open_root(
-            qmt_fsroot.normalize_abs_path(options.source), create_leaf=False
-        )
+        src_fd = qmt_fsroot.open_root(norm_src, create_leaf=False)
         try:
             if plan:
                 executed = True
@@ -518,6 +557,7 @@ def run_fetch(options: FetchOptions) -> FetchResult:
                     src_fd,
                     options,
                     cap_hit=cap_hit or (run_now.status == "stopped_cap" and not executed),
+                    norm_src=norm_src,
                 )
             else:
                 rc, status, verified, msg = 0, run_now.status, run_now.source_verified, ""

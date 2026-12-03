@@ -266,21 +266,70 @@ def test_before_seal_empty_worklist_drift_and_window_proof(tmp_path: Path) -> No
             )
         )
 
-    # Matching @GMT-... snapshot component seals cleanly without --confirm-no-export-window
+    # Writable @GMT-... directory without confirm window or read-only backing must fail closed
     snap_src = _create_source(tmp_path / "@GMT-2025.08.20-12.00.00", codes=("600000.SH",))
+    writable_dest = tmp_path / "stg_gmt_writable"
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="只读快照"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap_src),
+                staging_root=str(writable_dest),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+            )
+        )
+    assert not writable_dest.exists()
+
+    # Read-only @GMT-... snapshot component seals cleanly without --confirm-no-export-window
     dest_tok = tmp_path / "stg_gmt_token"
-    res_tok = qmt_fetch.run_fetch(
+    snap_src.chmod(0o555)
+    try:
+        res_tok = qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap_src),
+                staging_root=str(dest_tok),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+            )
+        )
+    finally:
+        snap_src.chmod(0o755)
+    assert res_tok.exit_code == 0 and res_tok.status == "completed" and res_tok.source_verified == 1
+
+    # Explicit read-only mount probe override (covers read-only CIFS/NFS on root CI)
+    dest_probe = tmp_path / "stg_gmt_probe"
+    res_probe = qmt_fetch.run_fetch(
         qmt_fetch.FetchOptions(
             source=str(snap_src),
-            staging_root=str(dest_tok),
+            staging_root=str(dest_probe),
             seed="seed-fetch",
             max_bytes=10_000_000,
             snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
             allow_ephemeral_fs_for_test=True,
             fs_type_probe=_durable_probe,
+            source_readonly_probe=lambda _fd: True,
         )
     )
-    assert res_tok.exit_code == 0 and res_tok.status == "completed" and res_tok.source_verified == 1
+    assert res_probe.exit_code == 0 and res_probe.source_verified == 1
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="只读快照"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap_src),
+                staging_root=str(tmp_path / "stg_gmt_probe_false"),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+                source_readonly_probe=lambda _fd: False,
+            )
+        )
 
     # Source export_log.csv drift before seal fails with rc=1
     src_d = _create_source(tmp_path / "drift", codes=("600000.SH",))
@@ -476,6 +525,20 @@ def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
     # Invalid CLI arguments & raw UNC input (never echoed) -> rc=2 cleanly
     d_arg = str(tmp_path / "d")
     raw_secret = "CliSecret!99"
+    with pytest.raises(qmt_staging.StagingBoundaryError) as rf_exc:
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=f"smb://alice:{raw_secret}@nas.local/@GMT-2025.08.20-12.00.00",
+                staging_root=d_arg,
+                seed="s",
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+            )
+        )
+    assert raw_secret not in str(rf_exc.value)
+    assert raw_secret not in qmt_staging.sanitize_exception_text(rf_exc.value)
+    assert rf_exc.value.__cause__ is None and rf_exc.value.__context__ is None
     out_unc, err_unc = io.StringIO(), io.StringIO()
     assert (
         qmt_fetch.main(
