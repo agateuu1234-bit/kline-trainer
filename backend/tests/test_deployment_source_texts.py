@@ -18,7 +18,10 @@
 """
 from __future__ import annotations
 
+import io
+import os
 import re
+import shlex
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -163,13 +166,20 @@ def test_p7_source_rule_rejects_deleted_r4_verification_clause():
 
 # ── 部署手册口令脱敏、Compose 配置隔离与唯一迁移入口守卫 ─────────────────
 
-_CMD_BOUNDARY_RE = re.compile(r"&&|\|\||[;\n|]|(?<![<>])&")
-_RAW_COMPOSE_CONFIG_RE = re.compile(
-    r"\bdocker\s+compose\b(?:(?!&&|\|\||[;\n|]|(?<![<>])&).)*?\bconfig\b"
-)
-_FORMAT_JSON_RE = re.compile(r"--format\s+json(?=\s|$)")
-_PIPED_REMOTE_PY_RE = re.compile(
-    r"\|\s*(?:env\s+-u\s+PYTHONOPTIMIZE\s+)?(?:/usr/bin/)?python3\b"
+_SHELL_PUNCT_CHARS = ";&|<>\n()"
+_REDIR_OPS = frozenset({">", ">>", "<", "<<", ">&", "<&", "<>", ">|"})
+_SHELL_CONTROL_OPS = frozenset({"&&", "||", ";", "|", "&", "\n", "(", ")"})
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+_ENV_ARG_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_ENV_BOOL_FLAGS = frozenset({"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"})
+_SSH_ARG_OPTS = frozenset("bcDEeFIiJLlmOopQRSWw")
+_DOCKER_VALUE_FLAGS = frozenset(
+    {
+        "-H", "--host", "-c", "--context", "--config", "-l", "--log-level",
+        "--tlscacert", "--tlscert", "--tlskey",
+        "-f", "--file", "-p", "--project-name", "--project-directory",
+        "--env-file", "--profile", "--ansi", "--progress", "--parallel",
+    }
 )
 _PY_COMPOSE_ECHO_RE = re.compile(
     r"(?:sys\.stdin\.read|sys\.stdout\.(?:write|writelines)|shutil\.copyfileobj|"
@@ -316,28 +326,359 @@ def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
     return logical
 
 
-def _is_sanitized_compose_config(line: str, config_end: int) -> bool:
-    """校验单次 `docker compose ... config` 调用紧接在当前命令内通过 `--format json | ... python3` 脱敏消费。"""
-    boundary = _CMD_BOUNDARY_RE.search(line, pos=config_end)
-    if boundary is None or boundary.group(0) != "|":
+class _TrackedShellStream:
+    """包装字符串流并记录 `shlex` 是否处于未加引号的标点态 (`state == 'c'`)。"""
+
+    def __init__(self, text: str) -> None:
+        self._buf = io.StringIO(text)
+        self.lex: shlex.shlex | None = None
+        self.unquoted_punct = False
+
+    def read(self, n: int = -1) -> str:
+        if self.lex is not None and self.lex.state == "c":
+            self.unquoted_punct = True
+        return self._buf.read(n)
+
+    def readline(self) -> str:
+        return self._buf.readline()
+
+
+def _preprocess_shell_for_shlex(text: str) -> str:
+    """按 POSIX 引号规则折叠单引号外的 `\\\\\\n` 续行，并剥离 `#` 注释正文但保留换行分隔符。"""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_sq = False
+    in_dq = False
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            out.append(ch)
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if in_dq:
+            if ch == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    i += 2
+                    continue
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if ch == "'":
+            in_sq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in _SHELL_PUNCT_CHARS):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _tokenize_shell_pipelines(text: str) -> list[list[list[tuple[str, bool]]]]:
+    """使用 stdlib `shlex` 将 shell 文本拆分为 `[pipeline -> [simple_cmd -> [(tok, unquoted_punct)]]]`。"""
+    stream = _TrackedShellStream(_preprocess_shell_for_shlex(text))
+    lex = shlex.shlex(stream, posix=True, punctuation_chars=_SHELL_PUNCT_CHARS)
+    stream.lex = lex
+    # 保持 $NAS / user@host / PATH=$PATH 为完整词元，同时继续按 ;&|<>\n() 切分未加引号标点
+    lex.whitespace_split = True
+    lex.whitespace = " \t\r"
+    lex.commenters = "#"
+
+    pipelines: list[list[list[tuple[str, bool]]]] = []
+    cur_pipeline: list[list[tuple[str, bool]]] = [[]]
+
+    def _flush_pipeline() -> None:
+        nonlocal cur_pipeline
+        if any(cur_pipeline):
+            pipelines.append(cur_pipeline)
+        cur_pipeline = [[]]
+
+    while True:
+        stream.unquoted_punct = False
+        tok = lex.get_token()
+        if tok is lex.eof:
+            break
+        is_punct = stream.unquoted_punct
+        if is_punct:
+            if tok in _REDIR_OPS:
+                cur_pipeline[-1].append((tok, True))
+                continue
+            if tok.rstrip("\n") == "|":
+                cur_pipeline.append([])
+                continue
+            _flush_pipeline()
+            continue
+        cur_pipeline[-1].append((tok, False))
+    _flush_pipeline()
+    return pipelines
+
+
+def _strip_redirections(
+    tokens: list[tuple[str, bool]],
+) -> tuple[list[str], list[tuple[str | None, str, str]]]:
+    """剥离简单命令中的文件描述符与 I/O 重定向，返回 `(argv, redirs)`。"""
+    argv: list[str] = []
+    redirs: list[tuple[str | None, str, str]] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok, is_punct = tokens[i]
+        if is_punct and tok in _REDIR_OPS:
+            fd = argv.pop() if argv and argv[-1].isdigit() else None
+            target = ""
+            if i + 1 < n and not tokens[i + 1][1]:
+                target = tokens[i + 1][0]
+                i += 2
+            else:
+                i += 1
+            redirs.append((fd, tok, target))
+            continue
+        argv.append(tok)
+        i += 1
+    return argv, redirs
+
+
+def _strip_env_and_assignments(argv: list[str]) -> list[str]:
+    """剥离前导 `VAR=val` 赋值及 `env` 包装参数。"""
+    idx = 0
+    n = len(argv)
+    while idx < n:
+        tok = argv[idx]
+        if _ASSIGNMENT_RE.fullmatch(tok):
+            idx += 1
+            continue
+        if os.path.basename(tok) == "env":
+            idx += 1
+            while idx < n:
+                flag = argv[idx]
+                if flag == "--":
+                    idx += 1
+                    break
+                if flag in _ENV_ARG_FLAGS:
+                    idx += 2
+                    continue
+                if any(flag.startswith(f + "=") for f in _ENV_ARG_FLAGS if f.startswith("--")) or (
+                    flag.startswith(("-u", "-C", "-S")) and len(flag) > 2
+                ):
+                    idx += 1
+                    continue
+                if flag in _ENV_BOOL_FLAGS or (flag.startswith("-") and not _ASSIGNMENT_RE.fullmatch(flag)):
+                    idx += 1
+                    continue
+                break
+            continue
+        break
+    return argv[idx:]
+
+
+def _extract_ssh_remote_command(argv: list[str]) -> str | None:
+    """从已剥离前导 `env`/赋值的 `ssh` 参数列表中提取远端命令文本。"""
+    idx = 1
+    n = len(argv)
+    while idx < n:
+        tok = argv[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if tok.startswith("-") and len(tok) > 1:
+            consumed_next = False
+            for pos, ch in enumerate(tok[1:]):
+                if ch in _SSH_ARG_OPTS:
+                    if pos + 2 < len(tok):
+                        idx += 1
+                    else:
+                        idx += 2
+                    consumed_next = True
+                    break
+            if not consumed_next:
+                idx += 1
+            continue
+        break
+    if idx >= n:
+        return None
+    remote_tokens = argv[idx + 1 :]
+    if not remote_tokens:
+        return None
+    if len(remote_tokens) == 1:
+        return remote_tokens[0]
+    parts: list[str] = []
+    for tok in remote_tokens:
+        if (
+            not any(ch.isspace() for ch in tok)
+            and tok not in _SHELL_CONTROL_OPS
+            and any(ch in _SHELL_PUNCT_CHARS for ch in tok)
+        ):
+            parts.append(shlex.quote(tok))
+        else:
+            parts.append(tok)
+    return " ".join(parts)
+
+
+def _parse_docker_compose_config(argv: list[str]) -> tuple[bool, bool]:
+    """识别 `docker ... compose ... config` 命令，返回 `(is_compose_config, has_format_json)`。"""
+    if not argv or os.path.basename(argv[0]) != "docker":
+        return False, False
+    positional: list[tuple[int, str]] = []
+    i = 1
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok.startswith("-"):
+            if "=" not in tok and tok in _DOCKER_VALUE_FLAGS and i + 1 < n:
+                i += 2
+            else:
+                i += 1
+            continue
+        positional.append((i, tok))
+        i += 1
+    config_idx: int | None = None
+    for k, (idx, subcmd) in enumerate(positional):
+        if subcmd == "compose" and k + 1 < len(positional) and positional[k + 1][1] == "config":
+            config_idx = positional[k + 1][0]
+            break
+    if config_idx is None:
+        return False, False
+    fmt_val: str | None = None
+    j = config_idx + 1
+    while j < n:
+        tok = argv[j]
+        if tok.startswith("--format="):
+            fmt_val = tok.split("=", 1)[1]
+        elif tok == "--format" and j + 1 < n:
+            fmt_val = argv[j + 1]
+            j += 2
+            continue
+        j += 1
+    return True, fmt_val == "json"
+
+
+def _has_compose_config_text(text: str) -> bool:
+    """递归判断一段 shell 文本（含 `ssh` 远端载荷）是否包含 `docker ... compose ... config` 调用。"""
+    try:
+        pipelines = _tokenize_shell_pipelines(text)
+    except ValueError:
+        return bool(
+            re.search(r"\bdocker\b", text)
+            and re.search(r"\bcompose\b", text)
+            and re.search(r"\bconfig\b", text)
+        )
+    for pipeline in pipelines:
+        for cmd_tokens in pipeline:
+            raw_argv, _ = _strip_redirections(cmd_tokens)
+            argv = _strip_env_and_assignments(raw_argv)
+            if not argv:
+                continue
+            if os.path.basename(argv[0]) == "ssh":
+                remote = _extract_ssh_remote_command(argv)
+                if remote and _has_compose_config_text(remote):
+                    return True
+                continue
+            is_cfg, _ = _parse_docker_compose_config(argv)
+            if is_cfg:
+                return True
+    return False
+
+
+def _inspect_shell_text_for_compose_leaks(
+    text: str, *, context: str, violations: list[str]
+) -> bool:
+    """按 `shlex` 管线递归校验所有 `docker compose config` 调用；返回是否已记录 python3 echo 违规。"""
+    recorded_echo = False
+    try:
+        pipelines = _tokenize_shell_pipelines(text)
+    except ValueError as exc:
+        if (
+            re.search(r"\bdocker\b", text)
+            and re.search(r"\bcompose\b", text)
+            and re.search(r"\bconfig\b", text)
+        ):
+            violations.append(
+                f"{context}: 含 docker compose config 的命令存在未闭合引号/转义，无法安全解析：{exc}"
+            )
         return False
-    args_before_pipe = line[config_end:boundary.start()]
-    return bool(
-        _FORMAT_JSON_RE.search(args_before_pipe)
-        and _PIPED_REMOTE_PY_RE.match(line, pos=boundary.start())
-    )
+
+    for pipeline in pipelines:
+        parsed_cmds = [_strip_redirections(cmd) for cmd in pipeline]
+        for idx, (raw_argv, redirs) in enumerate(parsed_cmds):
+            argv = _strip_env_and_assignments(raw_argv)
+            if not argv:
+                continue
+            if os.path.basename(argv[0]) == "ssh":
+                remote = _extract_ssh_remote_command(argv)
+                if remote:
+                    if _inspect_shell_text_for_compose_leaks(
+                        remote, context=context, violations=violations
+                    ):
+                        recorded_echo = True
+                continue
+            is_cfg, has_fmt_json = _parse_docker_compose_config(argv)
+            if not is_cfg:
+                continue
+            if any(
+                op in {">", ">>", ">|", "<>"}
+                and fd in (None, "1")
+                and target != "/dev/null"
+                for fd, op, target in redirs
+            ):
+                violations.append(
+                    f"{context}: 禁止将 docker compose config 标准输出重定向落盘：{' '.join(raw_argv)[:120]}"
+                )
+            if not has_fmt_json or idx + 1 >= len(parsed_cmds):
+                violations.append(
+                    f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
+                )
+                continue
+            next_raw_argv, _ = parsed_cmds[idx + 1]
+            next_argv = _strip_env_and_assignments(next_raw_argv)
+            if not next_argv or os.path.basename(next_argv[0]) != "python3":
+                violations.append(
+                    f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
+                )
+                continue
+            if any(_PY_COMPOSE_ECHO_RE.search(tok) for tok in next_argv) or _PY_COMPOSE_ECHO_RE.search(
+                " ".join(next_argv)
+            ):
+                recorded_echo = True
+                violations.append(
+                    f"{context}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
+                )
+            if any(_PY_ASSERT_RE.search(tok) for tok in next_argv):
+                violations.append(
+                    f"{context}: 命令行内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
+                )
+    return recorded_echo
 
 
 def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
     violations: list[str] = []
     for lineno, line in _iter_deployment_command_lines(lines):
-        for match in _RAW_COMPOSE_CONFIG_RE.finditer(line):
-            if not _is_sanitized_compose_config(line, match.end()):
-                snippet = line[match.start():].splitlines()[0][:120]
-                violations.append(
-                    f"line {lineno}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{snippet}"
-                )
-        if _RAW_COMPOSE_CONFIG_RE.search(line) and _PY_COMPOSE_ECHO_RE.search(line):
+        recorded_echo = _inspect_shell_text_for_compose_leaks(
+            line, context=f"line {lineno}", violations=violations
+        )
+        if not recorded_echo and _has_compose_config_text(line) and _PY_COMPOSE_ECHO_RE.search(line):
             violations.append(
                 f"line {lineno}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
             )
@@ -351,7 +692,7 @@ def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
             )
     for start_line, block_lines in _iter_code_blocks(lines):
         block_text = "\n".join(block_lines)
-        if _RAW_COMPOSE_CONFIG_RE.search(block_text) and _PY_COMPOSE_ECHO_RE.search(block_text):
+        if _has_compose_config_text(block_text) and _PY_COMPOSE_ECHO_RE.search(block_text):
             violations.append(
                 f"block@{start_line}: 管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
             )
@@ -463,6 +804,54 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
                 "'",
             ],
         ),
+        (
+            "ssh_sq_quoted_amp_raw_config",
+            [
+                """ssh $NAS 'docker compose -f "/srv/R&D/compose.yml" config --format json'""",
+            ],
+        ),
+        (
+            "ssh_dq_nested_sq_punct_raw_config",
+            [
+                r'''ssh $NAS "docker compose -f '/srv/R&D/a;b|c.yml' config --format json"''',
+            ],
+        ),
+        (
+            "direct_quoted_amp_raw_config",
+            [
+                r'''docker compose -f "/srv/R&D/compose.yml" config --format json''',
+            ],
+        ),
+        (
+            "ssh_unwrapped_quoted_amp_raw_config",
+            [
+                """ssh $NAS docker compose -f "/srv/R&D/compose.yml" config --format json""",
+            ],
+        ),
+        (
+            "stdout_redirect_to_file_raw_config",
+            [
+                """docker compose config --format json > /tmp/leak.json | python3 -c 'print(1)'""",
+            ],
+        ),
+        (
+            "ssh_streaming_raw_json_to_local_python3",
+            [
+                r'''ssh $NAS "docker compose config --format json" | python3 -c 'print("PORTS_OK")' ''',
+            ],
+        ),
+        (
+            "quoted_pipe_operator_bypass",
+            [
+                r'''ssh $NAS "docker compose config --format json '|' python3 -c 'print(1)'"''',
+            ],
+        ),
+        (
+            "unbalanced_quote_compose_config",
+            [
+                'ssh $NAS "docker compose config --format json',
+            ],
+        ),
     ]
     for label, snippet in cases:
         hits = _find_deployment_secret_leaks(snippet)
@@ -481,7 +870,7 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
         assert "--project-name kline-trainer" not in mixed_hits[0]
         assert "docker compose config --format json" in mixed_hits[0]
 
-    # 正向对照：单条跨行反斜杠续行 + 多行 python3 -c 脱敏管道，及管道符后跨行写法均不得误报
+    # 正向对照：单条跨行反斜杠续行 + 多行 python3 -c 脱敏管道、管道符后跨行写法，以及路径含引号内 & 的合法远端管道均不得误报
     valid_multiline = [
         "```bash",
         'ssh $NAS "cd $DIR && docker compose \\',
@@ -504,6 +893,11 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
         "'\"",
     ]
     assert _find_deployment_secret_leaks(valid_pipe_newline) == []
+
+    valid_quoted_amp = [
+        r'''ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" HOME=\"\$HOME\" docker compose -f \"/srv/R&D/compose.yml\" config --format json | env -u PYTHONOPTIMIZE python3 -c 'print(\"PORTS_OK\")'"''',
+    ]
+    assert _find_deployment_secret_leaks(valid_quoted_amp) == []
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
