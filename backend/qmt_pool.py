@@ -10,12 +10,19 @@ Spec: `2026-07-27-qmt-plan4b-fetch-design.md` §4.2 / §4.3 / §4.4。
 from __future__ import annotations
 
 import random
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Mapping
 
 from qmt_ingest import ExportLogEntry
-from qmt_manifest import MARKETS, STOCK_CODE_RE, ManifestInvalidError
 from qmt_normalize import QmtSchemaError, trading_date
+
+MARKETS: tuple[str, ...] = ("SH", "SZ", "BJ")
+STOCK_CODE_RE = re.compile(r"^\d+\.(SH|SZ|BJ)\Z")
+
+
+class PoolDataError(Exception):
+    """Persisted failure-record or staging pool metadata failed validation."""
 
 # §4.3 的两条月数下界。
 # 39 = 31 + 8：`generate_training_sets.py:128` 的 `if n < 31 + months`。
@@ -262,7 +269,7 @@ def fresh_slots(universe: dict, cursor: dict, quota: dict) -> list[Slot]:
     return out
 
 
-def resolve_quota(overrides: "Mapping[str, int] | None" = None) -> dict[str, int]:
+def resolve_quota(overrides: Mapping[str, int] | None = None) -> dict[str, int]:
     """§4.4 的默认配额 + `--quota SH=..,SZ=..,BJ=..` 覆盖（命令行接线在 S5）。
 
     ⚠️ **配额是「累计目标」，不是「每批数量」**（S3-F3）：`quota[mk]` 表示这个
@@ -284,7 +291,40 @@ def resolve_quota(overrides: "Mapping[str, int] | None" = None) -> dict[str, int
 RETRY_LIMIT = 2
 
 
-def _validated_failures(universe: dict, failures) -> "list[tuple[Slot, int]]":
+def _validate_nonneg_int(where: str, key: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise PoolDataError(f"{where}.{key} 必须是非负整数，读到 {value!r}")
+    return value
+
+
+def _validate_failure_record(
+    universe: dict, i: int, rec: object
+) -> tuple[Slot, int]:
+    where = f"failures[{i}]"
+    if not isinstance(rec, dict):
+        raise PoolDataError(f"{where} 必须是对象，读到 {type(rec).__name__}")
+    for key in ("stock_code", "market", "universe_idx", "attempts"):
+        if key not in rec:
+            raise PoolDataError(f"{where} 缺 {key}")
+
+    code, market = rec["stock_code"], rec["market"]
+    if not isinstance(code, str) or STOCK_CODE_RE.match(code) is None:
+        raise PoolDataError(f"{where}.stock_code 不是合法股票代码：{code!r}")
+    if market not in MARKETS or not code.endswith("." + market):
+        raise PoolDataError(f"{where}.stock_code = {code!r} 的后缀与 market {market!r} 不符")
+
+    idx = _validate_nonneg_int(where, "universe_idx", rec["universe_idx"])
+    attempts = _validate_nonneg_int(where, "attempts", rec["attempts"])
+    layer = universe[market]
+    if idx >= len(layer) or layer[idx] != code:
+        raise PoolDataError(
+            f"{where} 的锚点对不上：universe[{market}][{idx if idx < len(layer) else '?'}]"
+            f" 与记录 {code!r} 不一致。"
+        )
+    return Slot(code=code, market=market, universe_idx=idx), attempts
+
+
+def _validated_failures(universe: dict, failures) -> list[tuple[Slot, int]]:
     """补拉时要先重试的槽位（§4.4 有界重试）。
 
     ⚠️ **读侧校验完全不碰 `failures`**（S2-F64 实测坐实：`validate_manifest` 的
@@ -303,46 +343,11 @@ def _validated_failures(universe: dict, failures) -> "list[tuple[Slot, int]]":
     """
     _require_universe(universe)
     if not isinstance(failures, (list, tuple)):
-        raise ManifestInvalidError(
+        raise PoolDataError(
             f"failures 必须是列表，读到 {type(failures).__name__} —— "
-            "账本里这个字段坏了（读侧 validate_manifest 不校验它，本函数是唯一的门）")
+            "账本里这个字段坏了（本函数是唯一的门）")
 
-    out: list[Slot] = []
-    for i, rec in enumerate(failures):
-        where = f"failures[{i}]"
-        if not isinstance(rec, dict):
-            raise ManifestInvalidError(f"{where} 必须是对象，读到 {type(rec).__name__}")
-        for key in ("stock_code", "market", "universe_idx", "attempts"):
-            if key not in rec:
-                raise ManifestInvalidError(f"{where} 缺 {key}")
-
-        code, market = rec["stock_code"], rec["market"]
-        if not isinstance(code, str) or STOCK_CODE_RE.match(code) is None:
-            raise ManifestInvalidError(f"{where}.stock_code 不是合法股票代码：{code!r}")
-        if market not in MARKETS:
-            raise ManifestInvalidError(
-                f"{where}.market = {market!r} 不在 {list(MARKETS)} 内")
-        if not code.endswith("." + market):
-            raise ManifestInvalidError(
-                f"{where}.stock_code = {code!r} 的后缀与 market {market!r} 不符")
-
-        idx, attempts = rec["universe_idx"], rec["attempts"]
-        for key, value in (("universe_idx", idx), ("attempts", attempts)):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ManifestInvalidError(
-                    f"{where}.{key} 必须是非负整数，读到 {value!r}")
-
-        layer = universe[market]
-        if idx >= len(layer):
-            raise ManifestInvalidError(
-                f"{where}.universe_idx = {idx} 越界（本层冻结名单长度 {len(layer)}）")
-        if layer[idx] != code:
-            raise ManifestInvalidError(
-                f"{where} 的锚点对不上：universe[{market}][{idx}] 是 {layer[idx]!r}，"
-                f"而这条记录自称是 {code!r}。这份 manifest 被编辑过或来自另一次 fetch。")
-
-        out.append((Slot(code=code, market=market, universe_idx=idx), attempts))
-    return out
+    return [_validate_failure_record(universe, i, rec) for i, rec in enumerate(failures)]
 
 
 def retry_slots(universe: dict, failures) -> list[Slot]:

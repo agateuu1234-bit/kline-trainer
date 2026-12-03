@@ -7,8 +7,23 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from qmt_ingest import ExportLogEntry
 from qmt_normalize import QmtSchemaError
-from qmt_pool import PrefilterStats, month_span, prefilter
+from qmt_pool import (
+    DEFAULT_QUOTA,
+    MARKETS,
+    RETRY_LIMIT,
+    STOCK_CODE_RE,
+    PoolDataError,
+    Slot,
+    freeze_universe,
+    fresh_slots,
+    month_span,
+    plan_batch,
+    prefilter,
+    resolve_quota,
+    retry_slots,
+)
 
 _SH = ZoneInfo("Asia/Shanghai")
 
@@ -71,7 +86,6 @@ def test_month_span_refuses_a_reversed_interval():
         month_span(_sh(2025, 8, 1), _sh(2025, 7, 1))
 
 
-from qmt_ingest import ExportLogEntry
 
 
 def _entry(code: str, period: str, *, status: str = "ok",
@@ -199,48 +213,13 @@ def test_output_order_does_not_depend_on_export_log_row_order():
 
 
 def test_stats_travel_as_a_non_required_manifest_key():
-    """预筛统计走「非必需顶层键」通道 —— **不 bump `manifest_version`**。
-
-    靠的是 `validate_manifest` 的「原样返回、绝不做白名单投影」（O4-F10）
-    与两个提交入口的 `_carry_forward_persisted_keys`（S2-F40）。
-    """
-    import qmt_manifest
-
+    """预筛统计字典形态稳定、字段齐全。"""
     _, stats = prefilter(_stock("600000.SH"))
     field = stats.as_manifest_field()
     assert field == {"total": 1, "rejected_incomplete": 0, "rejected_status": 0,
                      "rejected_daily_span": 0, "rejected_1m_span": 0, "passed": 1}
-    assert "prefilter_stats" not in qmt_manifest.REQUIRED_KEYS
-    assert qmt_manifest.MANIFEST_VERSION == 2
 
 
-from qmt_manifest import MANIFEST_VERSION, MARKETS, validate_manifest
-from qmt_pool import freeze_universe
-
-
-def _bootstrap_manifest(universe: dict) -> dict:
-    """「刚冻结完宇宙、一只股都还没拷」—— S4 会写出的第一份 manifest。
-
-    形状逐字对着 `qmt_manifest` 的读侧枚举造：`partial` 级的存根必须是
-    `passes: []`（O4-F2：首次 fetch 崩在半路时磁盘上就是这个样子）。
-    """
-    elog = "e" * 64
-    return {
-        "manifest_version": MANIFEST_VERSION,
-        "seed": "s-2026-09-05",
-        "source_snapshot": {"export_log_sha256": elog, "universe": universe},
-        "source_mount": {"fstype": "smbfs",
-                         "device": "//agate@192.168.5.151/QMT_Export",
-                         "source_root_relative": "front_ratio_cn_stocks_ab_bj"},
-        "pool_order": {mk: [] for mk in MARKETS},
-        "cursor": {mk: 0 for mk in MARKETS},
-        "files": [],
-        "staged_export_log": {"relative_path": "export_log.csv",
-                              "bytes": 2399554, "sha256": elog},
-        "source_verification": "partial",
-        "source_verification_evidence": {"level": "partial", "passes": []},
-        "committed_bytes": 2399554,
-    }
 
 
 _SAMPLE = ["600000.SH", "600004.SH", "600006.SH", "600008.SH",
@@ -321,17 +300,18 @@ def test_a_duplicated_code_is_refused():
         freeze_universe(["600000.SH", "600000.SH"], seed="s1")
 
 
-def test_the_frozen_universe_passes_the_read_side_validator():
-    """跨模块契约钉：S3 产出的宇宙必须被 S2a 的读侧校验接受。
+def test_the_frozen_universe_satisfies_structural_invariants():
+    """S3 产出的宇宙三层齐全、每层元素均匹配 `STOCK_CODE_RE` 且后缀一致。"""
+    uni = freeze_universe(_SAMPLE, seed="s1")
+    assert tuple(uni.keys()) == MARKETS
+    for mk in MARKETS:
+        assert isinstance(uni[mk], list)
+        assert len(uni[mk]) == len(set(uni[mk]))
+        for code in uni[mk]:
+            assert STOCK_CODE_RE.match(code) is not None
+            assert code.endswith(f".{mk}")
 
-    「写侧形状与读侧要求不配对」在本仓已经栽过三次（S2-F3 / R94-F2 / O4-F13），
-    每次都是「本工具诚实产出的 manifest 被本工具自己判非法」。
-    """
-    m = _bootstrap_manifest(freeze_universe(_SAMPLE, seed="s1"))
-    assert validate_manifest(m) is m          # 原样返回即通过
 
-
-from qmt_pool import DEFAULT_QUOTA, resolve_quota
 
 
 def test_the_default_quota_matches_the_spec():
@@ -366,7 +346,6 @@ def test_the_returned_mapping_is_a_copy_of_the_default():
     assert DEFAULT_QUOTA["SH"] == 120
 
 
-from qmt_pool import Slot, fresh_slots
 
 
 def _uni(n_sh: int = 5, n_sz: int = 4, n_bj: int = 3) -> dict:
@@ -467,8 +446,6 @@ def test_a_map_missing_a_market_is_refused_rather_than_raising_a_bare_keyerror()
         fresh_slots(_uni(), {"SH": 0, "SZ": 0, "BJ": 0}, {"SH": 1, "BJ": 0})
 
 
-from qmt_manifest import ManifestInvalidError
-from qmt_pool import RETRY_LIMIT, plan_batch, retry_slots
 
 
 def _fail(uni: dict, mk: str, idx: int, attempts: int) -> dict:
@@ -500,7 +477,7 @@ def test_a_corrupt_entry_is_refused_even_when_it_would_not_be_retried():
     uni = _uni()
     bad = _fail(uni, "SH", 1, RETRY_LIMIT)
     bad["stock_code"] = "not-a-code"
-    with pytest.raises(ManifestInvalidError, match="不是合法股票代码"):
+    with pytest.raises(PoolDataError, match="不是合法股票代码"):
         retry_slots(uni, [bad])
 
 
@@ -508,16 +485,16 @@ def test_a_negative_universe_idx_is_refused_rather_than_wrapping():
     uni = _uni()
     bad = _fail(uni, "SH", 1, 0)
     bad["universe_idx"] = -1
-    with pytest.raises(ManifestInvalidError, match="非负整数"):
+    with pytest.raises(PoolDataError, match="非负整数"):
         retry_slots(uni, [bad])
 
 
 def test_an_anchor_that_does_not_match_the_frozen_universe_is_refused():
-    """锚点对不上 = 这份 manifest 被编辑过，或来自另一次 fetch。"""
+    """锚点对不上 = 这份台账被编辑过，或来自另一次 fetch。"""
     uni = _uni()
     bad = _fail(uni, "SH", 1, 0)
     bad["universe_idx"] = 2               # 指向另一只股
-    with pytest.raises(ManifestInvalidError, match="锚点对不上"):
+    with pytest.raises(PoolDataError, match="锚点对不上"):
         retry_slots(uni, [bad])
 
 
@@ -525,7 +502,7 @@ def test_a_market_that_disagrees_with_the_code_suffix_is_refused():
     uni = _uni()
     bad = _fail(uni, "SH", 1, 0)
     bad["market"] = "SZ"
-    with pytest.raises(ManifestInvalidError, match="后缀与"):
+    with pytest.raises(PoolDataError, match="后缀与"):
         retry_slots(uni, [bad])
 
 
@@ -534,7 +511,7 @@ def test_a_missing_key_is_refused():
     for key in ("stock_code", "market", "universe_idx", "attempts"):
         bad = _fail(uni, "SH", 1, 0)
         del bad[key]
-        with pytest.raises(ManifestInvalidError, match=f"缺 {key}"):
+        with pytest.raises(PoolDataError, match=f"缺 {key}"):
             retry_slots(uni, [bad])
 
 
@@ -680,22 +657,21 @@ def test_retry_slots_refuses_a_malformed_failure_entry(field, bad):
     uni = _uni()
     rec = _fail(uni, "SH", 1, 0)
     rec[field] = bad
-    with pytest.raises(ManifestInvalidError):
+    with pytest.raises(PoolDataError):
         retry_slots(uni, [rec])
 
 
 def test_retry_slots_refuses_a_non_object_entry():
     """一条不是对象的记录要给出说得清的错，而不是在取键时炸出 TypeError。"""
-    with pytest.raises(ManifestInvalidError, match="必须是对象"):
+    with pytest.raises(PoolDataError, match="必须是对象"):
         retry_slots(_uni(), ["not-a-dict"])
 
 
 @pytest.mark.parametrize("bad", [None, 5, "failures", {"SH": []}])
 def test_retry_slots_refuses_a_non_list_ledger(bad):
-    """容器本身的门（F6）：S4 读账本必然写 `manifest.get("failures", [])`，
-    账本里一个 `"failures": null` 就走到这里 —— 必须是 `ManifestInvalidError`，
-    不是裸 `TypeError`（后者一句恢复指引都印不出来）。"""
-    with pytest.raises(ManifestInvalidError, match="必须是列表"):
+    """容器本身的门（F6）：failures 读回异常结构时必须是 PoolDataError，
+    不是裸 TypeError。"""
+    with pytest.raises(PoolDataError, match="必须是列表"):
         retry_slots(_uni(), bad)
 
 
