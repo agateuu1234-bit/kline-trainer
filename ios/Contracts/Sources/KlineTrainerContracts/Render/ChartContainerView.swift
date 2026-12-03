@@ -444,11 +444,30 @@ public struct ChartContainerView: UIViewRepresentable {
                       .last(where: { $0.id == id }),
                   let tool = KLineView.drawingTools[drawing.toolType] else { return }
             let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-            guard let idx = DrawingNodeGeometry.hitTestNode(
-                point: point, drawing: drawing, mapper: mapper,
-                isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
-                maxAnchors: tool.requiredAnchors.upperBound) else { return }
-            nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx, grabPoint: point)
+            if DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType) {
+                guard let idx = DrawingNodeGeometry.hitTestNode(
+                    point: point, drawing: drawing, mapper: mapper,
+                    isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
+                    maxAnchors: tool.requiredAnchors.upperBound) else { return }
+                let dragMode: DrawingSession.NodeDragMode = (drawing.toolType == .timeRuler)
+                    ? .timeRulerHorizontal : .singleAnchor
+                nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
+                                          grabPoint: point, mode: dragMode)
+            } else if drawing.toolType == .cycle {
+                guard let role = CycleLineTool.hitRole(drawing: drawing, point: point, mapper: mapper) else { return }
+                switch role {
+                case .secondLine:
+                    nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 1,
+                                              grabPoint: point, mode: .cycleSpacing)
+                case .otherLine:
+                    nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
+                                              grabPoint: point, mode: .translateAll)
+                }
+            } else if drawing.toolType == .fib {
+                guard FibonacciTimeTool.hitsVisibleLine(drawing: drawing, point: point, mapper: mapper) else { return }
+                nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
+                                          grabPoint: point, mode: .translateAll)
+            }
         }
 
         /// pan `.began` 的 **fail-closed 复核**（D134e）。⛔ **不重做任何几何命中**（D140b）。
@@ -532,22 +551,28 @@ public struct ChartContainerView: UIViewRepresentable {
         /// 收尾的共用写法：**先清槽、再写**（避免覆盖影响写入读到的 `old`）；取不到锚点就只清槽不写
         /// （fail-closed，D138 既有纪律）。`finalizeNodeDragInPlace`（D135b ②）与 `.ended`/`.cancelled`
         /// 的收尾分支**共用**本函数，⛔ 不三处各写一遍。
-        private func finalizeAndCommit(owner: DrawingSession.NodeDragOwner, anchor: DrawingAnchor?) {
+        private func finalizeAndCommit(owner: DrawingSession.NodeDragOwner,
+                                       payload: DrawingSession.NodeDragPayload?) {
             guard let engine else { return }
             engine.drawingSession.endNodeDrag()
-            if let anchor {
+            switch payload {
+            case .single(let anchor):
                 _ = engine.updateDrawingAnchor(id: owner.drawingID, anchorIndex: owner.anchorIndex, anchor: anchor)
+            case .all(let anchors):
+                _ = engine.updateDrawingAnchors(id: owner.drawingID, anchors: anchors)
+            case nil:
+                break
             }
         }
 
         /// 就地定住：写一次、记一条撤销，与抬手**同一条**收尾语义（D138）。用的是**已有的**
-        /// `nodeDragCurrent`（上一帧已夹取好的值），⛔ 不重新算几何——这是「归属已经不对得上」的分支，
+        /// `nodeDragPayload`（上一帧已夹取好的完整载荷），⛔ 不重新算几何——这是「归属已经不对得上」的分支，
         /// 没有可信的「本帧 translation」可用。
         private func finalizeNodeDragInPlace(_ owner: DrawingSession.NodeDragOwner) {
-            finalizeAndCommit(owner: owner, anchor: engine?.drawingSession.nodeDragCurrent)
+            finalizeAndCommit(owner: owner, payload: engine?.drawingSession.nodeDragPayload)
         }
 
-        /// P1c 第 3 片：节点拖动的三个相位。**唯一**调用 `updateDrawingAnchor` 的生产路径。
+        /// P1c 第 3 片：节点拖动的三个相位。**唯一**调用 `updateDrawingAnchor` / `updateDrawingAnchors` 的生产路径。
         private func handleNodeDrag(translation: CGPoint, phase: GesturePhase) {
             guard let engine, let view else { return }
             let session = engine.drawingSession
@@ -563,8 +588,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 // 本相位是否受 Task 10 覆盖影响与此无关（下面那道 fail-closed 兜底才是唯一相关的事）。
                 guard let c = nodeDragCandidate,
                       let (drawing, tool) = committedDraggableDrawing(drawingID: c.drawingID),
-                      let anchor = DrawingNodeDrag.draggedAnchor(
-                          drawing: drawing, anchorIndex: c.anchorIndex, translation: translation,
+                      let payload = DrawingNodeDrag.computePayload(
+                          drawing: drawing, owner: c, translation: translation,
                           mapper: mapper, tool: tool)
                 else { nodeDragCandidate = nil; return }
                 // spec `:236`/`:665-667`：D135c 之后这一支**实际不可达**——B 压根选不中（全局选中
@@ -578,18 +603,18 @@ public struct ChartContainerView: UIViewRepresentable {
                 if let staleOwner = session.nodeDragOwner {
                     finalizeNodeDragInPlace(staleOwner)
                 }
-                session.beginNodeDrag(c, anchor: anchor)
+                session.beginNodeDrag(c, payload: payload)
                 nodeDragCandidate = nil                 // 候选已被消费（D140b 第三行）
                 rebuildRenderState(bounds: view.bounds)
 
             case .changed:
                 guard case .ready(let owner, let drawing, let tool, let mapper) = activeNodeDrag()
                 else { return }
-                guard let anchor = DrawingNodeDrag.draggedAnchor(
-                        drawing: drawing, anchorIndex: owner.anchorIndex, translation: translation,
+                guard let payload = DrawingNodeDrag.computePayload(
+                        drawing: drawing, owner: owner, translation: translation,
                         mapper: mapper, tool: tool) else { return }
-                session.updateNodeDragCurrent(anchor)
-                rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragCurrent 不参与 observation
+                session.updateNodeDragPayload(payload)
+                rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
 
             case .ended, .cancelled:
                 switch activeNodeDrag() {
@@ -598,17 +623,17 @@ public struct ChartContainerView: UIViewRepresentable {
                 case .finalized:
                     return                                // ② 归属不符 —— activeNodeDrag 内部已就地定住 + 清槽
                 case .ready(let owner, let drawing, let tool, let mapper):
-                    // ⭐ 订正 2：无条件终止——先尽力按本帧真实位移算一个锚点，算不出就退回已有的
-                    //   nodeDragCurrent，再清槽、再写（顺序理由同 finalizeAndCommit 头注）。
-                    let anchor = DrawingNodeDrag.draggedAnchor(
-                        drawing: drawing, anchorIndex: owner.anchorIndex, translation: translation,
-                        mapper: mapper, tool: tool) ?? session.nodeDragCurrent
-                    finalizeAndCommit(owner: owner, anchor: anchor)
+                    // ⭐ 订正 2：无条件终止——先尽力按本帧真实位移算一个载荷，算不出就退回已有的
+                    //   nodeDragPayload，再清槽、再写（顺序理由同 finalizeAndCommit 头注）。
+                    let payload = DrawingNodeDrag.computePayload(
+                        drawing: drawing, owner: owner, translation: translation,
+                        mapper: mapper, tool: tool) ?? session.nodeDragPayload
+                    finalizeAndCommit(owner: owner, payload: payload)
                 case .ownedButGeometryUnavailable(let owner):
                     // ⭐⭐ 订正 2（Critical）本体：归属对得上，但 viewport/线/工具这一帧取不到——
                     //   仍必须无条件收尾，⛔ 不许 `return` 丢在这里不管，否则 nodeDragOwner 残留，
                     //   Task 7 的十道写入门把底栏永久锁灰（界面卡死，不是"这次拖动失败"）。
-                    finalizeAndCommit(owner: owner, anchor: session.nodeDragCurrent)
+                    finalizeAndCommit(owner: owner, payload: session.nodeDragPayload)
                 }
                 rebuildRenderState(bounds: view.bounds)
             }

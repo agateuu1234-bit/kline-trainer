@@ -20,7 +20,7 @@ import CoreGraphics   // ← 1a-iii Task2：PanelShield.rect(CGRect)
 
 /// **访问级别是 load-bearing 的（codex plan-R5-high）**：类与**状态**是 `public`（只读，`private(set)`），
 /// 但**所有 mutator 一律 internal**（`activate` / `deactivate` / `addAnchor` / `discardPendingAnchors` /
-/// `commitPending` / `setDefaultStyle` / `beginNodeDrag` / `updateNodeDragCurrent` / `endNodeDrag`
+/// `commitPending` / `setDefaultStyle` / `beginNodeDrag` / `updateNodeDragPayload` / `endNodeDrag`
 /// 前面**没有** `public`，别手贱加上）。理由：`TrainingEngine.drawingSession` 是 `public let`，
 /// 若 mutator 也 public，包外任何 client 都能 `engine.drawingSession.deactivate()` —— 绕过
 /// `beginDrawingSession` / `endDrawingSessionIfActive` 这两个**唯一会同时更新两个面板 reducer** 的入口，
@@ -200,17 +200,32 @@ public final class DrawingSession {
     /// 退出画线即清。⛔ 拖动期间**不碰** `engine.drawings`：`drawingsRevision` 每 +1 就触发一次
     /// `autosave(immediate: true)`（`UI/TrainingView.swift:49-50`）⇒ 逐帧写正式数组 = 每秒约 60 次写盘。
     ///
+    public enum NodeDragMode: Sendable, Equatable {
+        case singleAnchor
+        case cycleSpacing
+        case translateAll
+        case timeRulerHorizontal
+    }
+
+    public enum NodeDragPayload: Sendable, Equatable {
+        case single(DrawingAnchor)
+        case all([DrawingAnchor])
+    }
+
     /// **按「写入频率」拆两半**（⭐ 不是把同一个事实存两份：归属是**每次手势**一个事实，
-    /// 当前锚点是**每帧**一个事实，两者不相交）：
+    /// 当前锚点/多锚载荷是**每帧**一个事实，两者不相交）：
     public struct NodeDragOwner: Equatable, Sendable {
         public let panel: PanelId
         public let drawingID: DrawingID
         public let anchorIndex: Int
         /// D134e：盾判据要用的**按下点**（本面板局部坐标）
         public let grabPoint: CGPoint
-        public init(panel: PanelId, drawingID: DrawingID, anchorIndex: Int, grabPoint: CGPoint) {
+        public let mode: NodeDragMode
+        public init(panel: PanelId, drawingID: DrawingID, anchorIndex: Int, grabPoint: CGPoint,
+                    mode: NodeDragMode = .singleAnchor) {
             self.panel = panel; self.drawingID = drawingID
             self.anchorIndex = anchorIndex; self.grabPoint = grabPoint
+            self.mode = mode
         }
     }
 
@@ -219,26 +234,36 @@ public final class DrawingSession {
     public private(set) var nodeDragOwner: NodeDragOwner?
 
     /// **`@ObservationIgnored` 是 load-bearing 的**：每帧都写，理由与 `viewportMappers`（`:57-59`）逐字相同。
-    @ObservationIgnored public private(set) var nodeDragCurrent: DrawingAnchor?
+    @ObservationIgnored public private(set) var nodeDragPayload: NodeDragPayload?
 
-    /// 占槽。**两半同时赋值**（G15 钉死「同生同死」）。
-    func beginNodeDrag(_ owner: NodeDragOwner, anchor: DrawingAnchor) {
-        selectedNodeIndex = nil
-        drawModeFocusedNodeIndex = (mode == .draw) ? owner.anchorIndex : nil
-        nodeDragOwner = owner
-        nodeDragCurrent = anchor
+    /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚（写盘与 `.all` 兜底须直接读 `nodeDragPayload`）。
+    public var nodeDragCurrent: DrawingAnchor? {
+        switch nodeDragPayload {
+        case .single(let a): return a
+        case .all(let arr): return arr.first
+        case nil:            return nil
+        }
     }
 
-    /// 每帧更新。⛔ 没占槽时 no-op —— fail-closed：「有 current 没有 owner」这个坏状态不可表达。
-    func updateNodeDragCurrent(_ anchor: DrawingAnchor) {
+    /// 占槽。**两半同时赋值**（G15 钉死「同生同死」）。
+    func beginNodeDrag(_ owner: NodeDragOwner, payload: NodeDragPayload) {
+        selectedNodeIndex = nil
+        drawModeFocusedNodeIndex = (mode == .draw && (owner.mode == .singleAnchor || owner.mode == .timeRulerHorizontal))
+            ? owner.anchorIndex : nil
+        nodeDragOwner = owner
+        nodeDragPayload = payload
+    }
+
+    /// 每帧更新。⛔ 没占槽时 no-op —— fail-closed：「有 payload 没有 owner」这个坏状态不可表达。
+    func updateNodeDragPayload(_ payload: NodeDragPayload) {
         guard nodeDragOwner != nil else { return }
-        nodeDragCurrent = anchor
+        nodeDragPayload = payload
     }
 
     /// 清槽。**两半同时清**（G15）。幂等。
     func endNodeDrag() {
         nodeDragOwner = nil
-        nodeDragCurrent = nil
+        nodeDragPayload = nil
     }
 
     /// 1a-iii：当前活跃工具（或未选工具时的全局基线）默认样式（单一真相，提交路径与 UI 读它）。

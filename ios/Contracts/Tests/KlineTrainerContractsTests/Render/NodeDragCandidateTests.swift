@@ -603,7 +603,7 @@ struct NodeDragCandidateTests {
         // 这代表"选中切到 C 之前，B 已经在拖"这个陈旧状态残留下来。
         let ownerB = DrawingSession.NodeDragOwner(panel: .lower, drawingID: "B", anchorIndex: 0, grabPoint: .zero)
         let staleAnchor = DrawingAnchor(period: engine.lowerPanel.period, candleIndex: 0, price: 999)
-        engine.drawingSession.beginNodeDrag(ownerB, anchor: staleAnchor)
+        engine.drawingSession.beginNodeDrag(ownerB, payload: .single(staleAnchor))
 
         // 自检：两个成因**同时**成立——① 来源不符：owner.panel(.lower) != 本次回调来源的 panel(.upper)；
         // ② 归属不符：owner.drawingID("B") != 此刻的 selectedDrawingID("C")。
@@ -648,7 +648,7 @@ struct NodeDragCandidateTests {
         // 槧记的是 A，此刻选中/候选却都是 B。
         let staleOwner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 0, grabPoint: .zero)
         let staleAnchor = DrawingAnchor(period: rig.engine.upperPanel.period, candleIndex: 0, price: 99)
-        rig.engine.drawingSession.beginNodeDrag(staleOwner, anchor: staleAnchor)
+        rig.engine.drawingSession.beginNodeDrag(staleOwner, payload: .single(staleAnchor))
         #expect(rig.engine.drawingSession.nodeDragOwner?.drawingID == "A", "前提：槧确实被强行占成了 A")
 
         let aAnchorBefore = try #require(rig.engine.drawings.first(where: { $0.id == "A" })).anchors[0]

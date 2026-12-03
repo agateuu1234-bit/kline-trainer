@@ -435,7 +435,7 @@ struct GoldenWaveIntegrationTests {
         let moved0 = DrawingAnchor(period: p, candleIndex: 9, price: 28)
         e.drawingSession.beginNodeDrag(
             .init(panel: .upper, drawingID: golden.id, anchorIndex: 0, grabPoint: .zero),
-            anchor: moved0
+            payload: .single(moved0)
         )
         #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 0)
         e.drawingSession.endNodeDrag()
@@ -456,7 +456,7 @@ struct GoldenWaveIntegrationTests {
         #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == nil)
         e.drawingSession.beginNodeDrag(
             .init(panel: .upper, drawingID: golden.id, anchorIndex: 1, grabPoint: .zero),
-            anchor: DrawingAnchor(period: p, candleIndex: 21, price: 58)
+            payload: .single(DrawingAnchor(period: p, candleIndex: 21, price: 58))
         )
         #expect(e.drawingSession.selectedNodeIndex == nil)
         #expect(RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds).selectedNodeIndex == 1)

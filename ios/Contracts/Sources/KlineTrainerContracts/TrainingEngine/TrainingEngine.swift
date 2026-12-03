@@ -1324,6 +1324,38 @@ extension TrainingEngine {
         return true
     }
 
+    /// P2b（D180）：原子替换整组锚点（周期线整移、时间尺同步水平拉动），一次调用 = 撤销栈 1 条 `.replaced`。
+    /// 6 道守卫与 `updateDrawingAnchor` 对齐；仅多要求 `anchors.count == old.anchors.count` 与全部同周期。
+    @discardableResult
+    func updateDrawingAnchors(id: DrawingID, anchors: [DrawingAnchor]) -> Bool {
+        guard flow.mode != .review else { return false }
+        guard !id.isEmpty else { return false }
+        let matches = drawings.indices.filter { drawings[$0].id == id }
+        guard matches.count == 1, let i = matches.first else { return false }
+        let old = drawings[i]
+        guard !old.locked else { return false }
+        guard DrawingStyleAvailability.isEditableToolType(old.toolType) else { return false }
+        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }
+        guard anchors.count == old.anchors.count else { return false }
+        guard anchors.allSatisfy({ $0.period == old.period }) else { return false }
+        let updated = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: anchors,
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: old.colorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: old.text, fontSize: old.fontSize,
+            textColorToken: old.textColorToken, textForm: old.textForm,
+            tailAnchor: old.tailAnchor)
+        guard updated != old else { return true }
+        drawings[i] = updated
+        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+        drawingsRevision += 1
+        return true
+    }
+
     /// P1c-6（N7–N10 / 3A）：删除折线的单个锚点，重连剩余节点并记一条 `.replaced` 进主撤销栈。
     /// 门控（任意不满足 → false + drawingsRevision 零增量）：
     ///   ⓪ 非复盘模式

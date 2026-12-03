@@ -74,12 +74,16 @@ public enum DrawingNodeDrag {
         guard drawing.anchors.indices.contains(anchorIndex) else { return nil }
         var anchors = drawing.anchors
         anchors[anchorIndex] = anchor
+        return candidateWithAnchors(anchors, in: drawing)
+    }
+
+    private static func candidateWithAnchors(_ anchors: [DrawingAnchor], in drawing: DrawingObject) -> DrawingObject {
         // ⚠️ `DrawingObject` **没有** `withAnchors`（实测）⇒ 就地用完整成员 init 逐字段拷贝，
         //    照 `setDrawingLocked`（`TrainingEngine.swift:1230` 起）的范式。
         //    ⛔ 不要为此给 `DrawingObject` 加新 API（YAGNI，且会扩大本片对 Models 的改动面）。
         //    ⚠️ `period` **显式传** `drawing.period`：init 的默认行为是从 `anchors.first?.period` 现取，
         //       候选锚点若周期不同会静默改掉整条线的周期。
-        return DrawingObject(
+        DrawingObject(
             id: drawing.id, toolType: drawing.toolType, anchors: anchors,
             isExtended: drawing.isExtended, panelPosition: drawing.panelPosition,
             revealTick: drawing.revealTick, period: drawing.period,
@@ -181,5 +185,169 @@ public enum DrawingNodeDrag {
             }
         }
         return nil                               // fail-closed：整个窗口都没有合法位置
+    }
+
+    // MARK: - P2b 统一拖动载荷调度（D179）
+
+    /// 计算像素舍入后仍落在 `[frame.minX, frame.maxX]` 内的可见索引闭区间；视口极窄时返回 nil。
+    private static func visibleIndexBounds(mapper: CoordinateMapper) -> ClosedRange<Int>? {
+        let vp = mapper.viewport
+        let frame = vp.mainChartFrame
+        guard frame.width > 0, vp.visibleCount > 0 else { return nil }
+        let lo = vp.startIndex
+        let hi = vp.startIndex + max(0, vp.visibleCount - 1)
+        guard lo <= hi else { return nil }
+        func fits(_ idx: Int) -> Bool {
+            guard !idx.subtractingReportingOverflow(vp.startIndex).overflow else { return false }
+            let x = mapper.indexToX(idx)
+            return x.isFinite && x >= frame.minX && x <= frame.maxX
+        }
+        var minFit: Int?
+        var curLo = lo
+        while curLo <= hi {
+            if fits(curLo) { minFit = curLo; break }
+            curLo += 1
+        }
+        guard let vMin = minFit else { return nil }
+        var maxFit = vMin
+        var curHi = hi
+        while curHi >= vMin {
+            if fits(curHi) { maxFit = curHi; break }
+            curHi -= 1
+        }
+        return vMin...maxFit
+    }
+
+    private static func shiftedAnchors(_ anchors: [DrawingAnchor], by delta: Int) -> [DrawingAnchor]? {
+        var result: [DrawingAnchor] = []
+        result.reserveCapacity(anchors.count)
+        for a in anchors {
+            let (idx, overflow) = a.candleIndex.addingReportingOverflow(delta)
+            guard !overflow else { return nil }
+            result.append(DrawingAnchor(period: a.period, candleIndex: idx, price: a.price))
+        }
+        return result
+    }
+
+    /// 按 `owner.mode` 计算完整拖动载荷；几何退化或越界不可恢复时 fail-closed 返回 `nil`。
+    static func computePayload(
+        drawing: DrawingObject,
+        owner: DrawingSession.NodeDragOwner,
+        translation: CGPoint,
+        mapper: CoordinateMapper,
+        tool: any DrawingTool
+    ) -> DrawingSession.NodeDragPayload? {
+        switch owner.mode {
+        case .singleAnchor:
+            guard let anchor = draggedAnchor(
+                drawing: drawing, anchorIndex: owner.anchorIndex,
+                translation: translation, mapper: mapper, tool: tool
+            ) else { return nil }
+            return .single(anchor)
+
+        case .timeRulerHorizontal:
+            guard drawing.toolType == .timeRuler,
+                  drawing.anchors.count >= 2,
+                  owner.anchorIndex == 0 || owner.anchorIndex == 1,
+                  let d = anchorDelta(translation: translation, mapper: mapper),
+                  let visBounds = visibleIndexBounds(mapper: mapper)
+            else { return nil }
+            let movedIdx = owner.anchorIndex
+            let otherIdx = 1 - movedIdx
+            let movedOld = drawing.anchors[movedIdx]
+            let otherOld = drawing.anchors[otherIdx]
+
+            let rawPriceAnchor = DrawingAnchor(period: movedOld.period, candleIndex: movedOld.candleIndex,
+                                               price: movedOld.price + d.price)
+            let syncedPrice = clampPrice(rawPriceAnchor, in: drawing, anchorIndex: movedIdx,
+                                         mapper: mapper, tool: tool).price
+
+            let (rawIdx, ov) = movedOld.candleIndex.addingReportingOverflow(d.index)
+            let unclamped = ov ? (d.index > 0 ? Int.max : Int.min) : rawIdx
+            var candIdx = min(max(unclamped, visBounds.lowerBound), visBounds.upperBound)
+            if candIdx == otherOld.candleIndex {
+                let sign = d.index >= 0 ? 1 : -1
+                if visBounds.contains(otherOld.candleIndex + sign) {
+                    candIdx = otherOld.candleIndex + sign
+                } else if visBounds.contains(otherOld.candleIndex - sign) {
+                    candIdx = otherOld.candleIndex - sign
+                } else if movedOld.candleIndex != otherOld.candleIndex {
+                    candIdx = movedOld.candleIndex
+                } else {
+                    return nil
+                }
+            }
+            guard candIdx != otherOld.candleIndex else { return nil }
+            let newA0 = DrawingAnchor(
+                period: drawing.anchors[0].period,
+                candleIndex: movedIdx == 0 ? candIdx : drawing.anchors[0].candleIndex,
+                price: syncedPrice
+            )
+            let newA1 = DrawingAnchor(
+                period: drawing.anchors[1].period,
+                candleIndex: movedIdx == 1 ? candIdx : drawing.anchors[1].candleIndex,
+                price: syncedPrice
+            )
+            let candObj = candidateWithAnchors([newA0, newA1], in: drawing)
+            guard tool.isVisible(drawing: candObj, mapper: mapper) else { return nil }
+            return .all([newA0, newA1])
+
+        case .cycleSpacing:
+            guard drawing.toolType == .cycle,
+                  drawing.anchors.count >= 2,
+                  let d = anchorDelta(translation: translation, mapper: mapper),
+                  let visBounds = visibleIndexBounds(mapper: mapper)
+            else { return nil }
+            let a0 = drawing.anchors[0]
+            let a1Old = drawing.anchors[1]
+            let (rawIdx, ov) = a1Old.candleIndex.addingReportingOverflow(d.index)
+            let unclamped = ov ? (d.index > 0 ? Int.max : Int.min) : rawIdx
+            var cand1 = min(max(unclamped, visBounds.lowerBound), visBounds.upperBound)
+            if cand1 == a0.candleIndex {
+                let sign = d.index >= 0 ? 1 : -1
+                if visBounds.contains(a0.candleIndex + sign) {
+                    cand1 = a0.candleIndex + sign
+                } else if visBounds.contains(a0.candleIndex - sign) {
+                    cand1 = a0.candleIndex - sign
+                } else if a1Old.candleIndex != a0.candleIndex {
+                    cand1 = a1Old.candleIndex
+                } else {
+                    return nil
+                }
+            }
+            guard cand1 != a0.candleIndex else { return nil }
+            let newA1 = DrawingAnchor(period: a1Old.period, candleIndex: cand1, price: a1Old.price)
+            return .single(newA1)
+
+        case .translateAll:
+            guard (drawing.toolType == .cycle || drawing.toolType == .fib),
+                  !drawing.anchors.isEmpty,
+                  let d = anchorDelta(translation: translation, mapper: mapper)
+            else { return nil }
+            func validShift(_ anchors: [DrawingAnchor]) -> Bool {
+                let candObj = candidateWithAnchors(anchors, in: drawing)
+                return tool.isVisible(drawing: candObj, mapper: mapper)
+            }
+            if let direct = shiftedAnchors(drawing.anchors, by: d.index), validShift(direct) {
+                return direct.count == 1 ? .single(direct[0]) : .all(direct)
+            }
+            guard validShift(drawing.anchors) else { return nil }
+            let sign = d.index >= 0 ? 1 : -1
+            var lo = 0
+            var hi = abs(d.index)
+            var best = 0
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2
+                if let cand = shiftedAnchors(drawing.anchors, by: sign * mid), validShift(cand) {
+                    best = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            guard let bounded = shiftedAnchors(drawing.anchors, by: sign * best), validShift(bounded)
+            else { return nil }
+            return bounded.count == 1 ? .single(bounded[0]) : .all(bounded)
+        }
     }
 }

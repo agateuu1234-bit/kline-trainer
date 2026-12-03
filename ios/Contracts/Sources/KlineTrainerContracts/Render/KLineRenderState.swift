@@ -42,6 +42,7 @@ public struct KLineRenderState: Equatable, Sendable {
     public let pendingAnchors: [DrawingAnchor]
     public let pendingStyle: DrawingDefaultStyle
     public let resolvedMarkers: [ResolvedMarker]?
+    public let timeRulerDays: [DrawingID: Int]
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -57,7 +58,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 selectedNodeIndex: Int? = nil,
                 pendingAnchors: [DrawingAnchor] = [],
                 pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle(),
-                resolvedMarkers: [ResolvedMarker]? = nil) {
+                resolvedMarkers: [ResolvedMarker]? = nil,
+                timeRulerDays: [DrawingID: Int] = [:]) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -73,6 +75,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.pendingAnchors = pendingAnchors
         self.pendingStyle = pendingStyle
         self.resolvedMarkers = resolvedMarkers
+        self.timeRulerDays = timeRulerDays
     }
 
     public static let empty: KLineRenderState = .init(

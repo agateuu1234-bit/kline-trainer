@@ -372,19 +372,19 @@ struct NodeDragSourceGuardTests {
 
     // MARK: - G15
 
-    @Test("G15 nodeDragOwner 与 nodeDragCurrent 同生同死：beginNodeDrag / endNodeDrag 各自两半一起写，全文件 nodeDragOwner 赋值恰好 2 处")
+    @Test("G15 nodeDragOwner 与 nodeDragPayload 同生同死：beginNodeDrag / endNodeDrag 各自两半一起写，全文件 nodeDragOwner 赋值恰好 2 处")
     func bothHalvesAreAssignedTogether() throws {
         let code = try source(session)
-        guard let begin = body(of: "func beginNodeDrag(_ owner: NodeDragOwner, anchor: DrawingAnchor) {", in: code) else {
+        guard let begin = body(of: "func beginNodeDrag(_ owner: NodeDragOwner, payload: NodeDragPayload) {", in: code) else {
             Issue.record("切片锚点找不到 —— beginNodeDrag 被改名/改签名？守卫失效，必须修"); return
         }
         guard let end = body(of: "func endNodeDrag() {", in: code) else {
             Issue.record("切片锚点找不到 —— endNodeDrag 被改名/改签名？守卫失效，必须修"); return
         }
-        #expect(begin.contains("nodeDragOwner = owner") && begin.contains("nodeDragCurrent = anchor"))
-        #expect(end.contains("nodeDragOwner = nil") && end.contains("nodeDragCurrent = nil"))
+        #expect(begin.contains("nodeDragOwner = owner") && begin.contains("nodeDragPayload = payload"))
+        #expect(end.contains("nodeDragOwner = nil") && end.contains("nodeDragPayload = nil"))
         // 反向自检：全文件对 nodeDragOwner 的字面赋值（`= `，排除 `==`）只应有这两处——
-        // 没有第三处能把两半拆开写（updateNodeDragCurrent 只写 current 那一半，但它守着
+        // 没有第三处能把两半拆开写（updateNodeDragPayload 只写 payload 那一半，但它守着
         // `guard nodeDragOwner != nil` 不触碰 owner，故不计入「赋值」，只计 `nodeDragOwner =` 字面）。
         let ownerAssigns = code.components(separatedBy: "nodeDragOwner = ").count - 1
         #expect(ownerAssigns == 2, "nodeDragOwner 的字面赋值应恰好 2 处，实为 \(ownerAssigns)")

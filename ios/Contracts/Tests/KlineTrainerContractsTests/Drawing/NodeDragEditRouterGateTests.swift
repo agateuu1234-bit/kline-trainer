@@ -80,7 +80,7 @@ struct NodeDragEditRouterGateTests {
             let e = name == "redoButtonEnabled" ? makeDraggableSelected(redoAvailable: true)
                                                  : makeDraggableSelected()
             #expect(probe(e), "\(name) 拖动前就是 false ⇒ 这一档恒真而无意义，样本要改")
-            e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+            e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
             #expect(!probe(e), "\(name) 拖动中没被门挡住")
             e.drawingSession.endNodeDrag()
             #expect(probe(e), "\(name) 拖动后没恢复")
@@ -104,7 +104,7 @@ struct NodeDragEditRouterGateTests {
             let rev = e.drawingsRevision
             let before = e.drawings
             var s2 = DrawingEditRouter.panelStyle(engine: e); s2.thickness = 4
-            e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+            e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
             #expect(DrawingEditRouter.applyStyle(s2, engine: e) == false, "拖动中 applyStyle 必须被拒")
             expectDrawingsUnchanged(e, before, revisionBefore: rev)
             e.drawingSession.endNodeDrag()
@@ -126,7 +126,7 @@ struct NodeDragEditRouterGateTests {
 
             let rev = e.drawingsRevision
             let before = e.drawings
-            e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+            e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
             #expect(DrawingEditRouter.deleteSelected(engine: e) == false, "拖动中 deleteSelected 必须被拒")
             expectDrawingsUnchanged(e, before, revisionBefore: rev)
             e.drawingSession.endNodeDrag()
@@ -145,7 +145,7 @@ struct NodeDragEditRouterGateTests {
 
             let rev = e.drawingsRevision
             let before = e.drawings
-            e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+            e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
             #expect(DrawingEditRouter.toggleLockSelected(engine: e) == false, "拖动中 toggleLockSelected 必须被拒")
             expectDrawingsUnchanged(e, before, revisionBefore: rev)
             e.drawingSession.endNodeDrag()
@@ -168,7 +168,7 @@ struct NodeDragEditRouterGateTests {
 
             let rev = e.drawingsRevision
             let before = e.drawings
-            e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+            e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
             #expect(DrawingEditRouter.undo(engine: e) == false, "拖动中 undo 必须被拒")
             expectDrawingsUnchanged(e, before, revisionBefore: rev)
             e.drawingSession.endNodeDrag()
@@ -191,7 +191,7 @@ struct NodeDragEditRouterGateTests {
 
             let rev = e.drawingsRevision
             let before = e.drawings
-            e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+            e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
             #expect(DrawingEditRouter.redo(engine: e) == false, "拖动中 redo 必须被拒")
             expectDrawingsUnchanged(e, before, revisionBefore: rev)
             e.drawingSession.endNodeDrag()
@@ -218,7 +218,7 @@ struct NodeDragEditRouterGateTests {
 
         // thickness 用 3（值域 1…5 内、且与 makeStyledHLine 的默认值 1 不同）——用越域值会被
         // `withStyle` 的值域闸拒绝，那与被测的拖动门无关，会让下面的「零改动」断言恒真而无意义。
-        e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
+        e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
         DrawingEditRouter.applyPanelStyleMutation({ $0.thickness = 3 }, engine: e)
         e.drawingSession.endNodeDrag()
 
@@ -242,8 +242,8 @@ struct NodeDragEditRouterGateTests {
         let revBefore = e.drawingsRevision
 
         // 拖动已经偏移：占槽 + 已经移动过一次
-        e.drawingSession.beginNodeDrag(owner(), anchor: anchor(of: e))
-        e.drawingSession.updateNodeDragCurrent(DrawingAnchor(period: period, candleIndex: 0, price: 60))
+        e.drawingSession.beginNodeDrag(owner(), payload: .single(anchor(of: e)))
+        e.drawingSession.updateNodeDragPayload(.single(DrawingAnchor(period: period, candleIndex: 0, price: 60)))
 
         // 另一只手点 🔒：必须被 D135d 的新门挡住
         #expect(DrawingEditRouter.toggleLockSelected(engine: e) == false, "拖动中 toggleLockSelected 必须被拒")
@@ -252,7 +252,7 @@ struct NodeDragEditRouterGateTests {
 
         // 继续移动
         let releasedAnchor = DrawingAnchor(period: period, candleIndex: 0, price: 70)
-        e.drawingSession.updateNodeDragCurrent(releasedAnchor)
+        e.drawingSession.updateNodeDragPayload(.single(releasedAnchor))
 
         // 松手：提交最终锚点（D136，Phase B 手势收尾路径调的就是这个引擎 API）
         #expect(e.updateDrawingAnchor(id: "A", anchorIndex: 0, anchor: releasedAnchor) == true,

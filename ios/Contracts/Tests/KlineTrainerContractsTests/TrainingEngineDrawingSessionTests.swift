@@ -118,7 +118,7 @@ struct TrainingEngineDrawingSessionTests {
         // 不需要真实 Coordinator：本测试只关心 `restoreDrawingSessionAfterPeriodChange` 对
         // `nodeDragOwner`/`nodeDragCurrent`/`drawings`/`drawingsRevision` 的影响。
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 0, grabPoint: .zero)
-        e.drawingSession.beginNodeDrag(owner, anchor: DrawingAnchor(period: e.upperPanel.period, candleIndex: 0, price: 99))
+        e.drawingSession.beginNodeDrag(owner, payload: .single(DrawingAnchor(period: e.upperPanel.period, candleIndex: 0, price: 99)))
         #expect(e.drawingSession.nodeDragOwner != nil, "前提：拖动态确实在进行")
         let drawingsBefore = e.drawings
         let revisionBefore = e.drawingsRevision
@@ -1060,7 +1060,7 @@ struct TrainingEngineDrawingSessionTests {
     /// ⚠️ 必须排除 `reviewDrawings`：它以**子串**形式包含 `drawings`，朴素计数会把复盘侧写入
     ///    算进来（假阳性）；而为了迁就它去放宽判据，又会让真正的新写入面溜过去。
     ///    故判据 = 「`drawings` 紧邻的前一个字符不是标识符字符」，与 `bareIdentifierReferences` 同款边界法。
-    @Test("L12b: TrainingEngine 里 drawings 的结构性写入点恰好 12 处（穷尽性，多一处即红）")
+    @Test("L12b: TrainingEngine 里 drawings 的结构性写入点恰好 13 处（穷尽性，多一处即红）")
     @MainActor func engineDrawingsWriteSurfaceIsExhaustive() throws {
         let code = try squeezedSource(trainingEnginePath)
         let n = engineDrawingsStructuralWrites(code)
@@ -1082,10 +1082,11 @@ struct TrainingEngineDrawingSessionTests {
         //                                                会让栈里已存的下标必然错位，故它同时是 U-N3a 的靶子）
         //    **不是**「整体赋值不计入」——那句旧注释本身就是本次要修的缺陷，别再抄。
         // ⚠️ P1c 第 3 片（D136）：10 → 11 —— 新增 `updateDrawingAnchor` 里 `drawings[i] = updated` 那一处
-        //    结构性写入；P1c 第 6 片（N7/N8）：11 → 12 —— 新增 `removeDrawingAnchor` 里 `drawings[i] = updated` 那一处。
-        //    本条与 `DrawingUndoSourceGuardTests.test_uG4_...` 的 `total` 断言是同一个事实的两份副本（均同步为 12）。
-        #expect(n == 12, """
-            drawings 结构性写入点应为 12，实际 \(n)。
+        //    结构性写入；P1c 第 6 片（N7/N8）：11 → 12 —— 新增 `removeDrawingAnchor` 里 `drawings[i] = updated` 那一处；
+        //    P2b（D180）：12 → 13 —— 新增 `updateDrawingAnchors` 里 `drawings[i] = updated` 那一处。
+        //    本条与 `DrawingUndoSourceGuardTests.test_uG4_...` 的 `total` 断言是同一个事实的两份副本（均同步为 13）。
+        #expect(n == 13, """
+            drawings 结构性写入点应为 13，实际 \(n)。
             多了 = 出现了未经分类的新写入面（可能绕过路由/几何/唯一性三道门）；
             少了 = 判据坏了或某个写入面被挪走。两种都必须查清再改期望值，不许直接改数字。
             """)

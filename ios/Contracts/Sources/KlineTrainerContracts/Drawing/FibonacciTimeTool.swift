@@ -138,15 +138,21 @@ public struct FibonacciTimeTool: DrawingTool {
         }
     }
 
-    public func hitTest(point: CGPoint, mapper: CoordinateMapper, drawing: DrawingObject) -> Bool {
+    nonisolated public static func hitsVisibleLine(drawing: DrawingObject,
+                                                   point: CGPoint,
+                                                   mapper: CoordinateMapper) -> Bool {
         let frame = mapper.viewport.mainChartFrame
         guard point.x.isFinite, point.y.isFinite,
-              point.y >= frame.minY - Self.hitTolerance,
-              point.y <= frame.maxY + Self.hitTolerance,
-              let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper) else {
+              point.y >= frame.minY - hitTolerance,
+              point.y <= frame.maxY + hitTolerance,
+              let geom = visibleGeometry(drawing: drawing, mapper: mapper) else {
             return false
         }
-        return geom.lines.contains { abs(point.x - $0.x) <= Self.hitTolerance }
+        return geom.lines.contains { abs(point.x - $0.x) <= hitTolerance }
+    }
+
+    public func hitTest(point: CGPoint, mapper: CoordinateMapper, drawing: DrawingObject) -> Bool {
+        Self.hitsVisibleLine(drawing: drawing, point: point, mapper: mapper)
     }
 
     public func isVisible(drawing: DrawingObject, mapper: CoordinateMapper) -> Bool {
