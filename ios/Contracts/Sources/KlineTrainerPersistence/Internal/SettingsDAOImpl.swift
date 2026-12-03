@@ -3,17 +3,18 @@ import Foundation
 import KlineTrainerContracts
 
 /// SettingsDAO 静态方法实现。
-/// settings 表是 key-value：4 个固定 key（commission_rate / min_commission_enabled / total_capital / display_mode）。
+/// settings 表是 key-value：5 个已知 key（commission_rate / min_commission_enabled / total_capital / initial_capital / display_mode）。
 enum SettingsDAOImpl {
 
     private static let keyCommissionRate = "commission_rate"
     private static let keyMinCommissionEnabled = "min_commission_enabled"
     private static let keyTotalCapital = "total_capital"
+    private static let keyInitialCapital = "initial_capital"
     private static let keyDisplayMode = "display_mode"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
-        // missing = 首次启动 → 默认（capital=10 万 #6，其它 zero-value）
+        // missing = 首次启动 → 默认（capital=100 万，其它 zero-value）
         // malformed = key 存在但 value 不可解析 → AppError.persistence(.dbCorrupted)
         //             静默回退会把损坏的 commission/capital 重置 0，影响财务计算
         let rows = try Row.fetchAll(db, sql: "SELECT key, value FROM settings")
@@ -25,12 +26,14 @@ enum SettingsDAOImpl {
         let commissionRate = try parseDouble(dict[keyCommissionRate], default: 0)
         let minCommissionEnabled = try parseBool(dict[keyMinCommissionEnabled], default: false)
         let totalCapital = try parseDouble(dict[keyTotalCapital], default: AppSettings.defaultTotalCapital)
+        let initialCapital = try parsePositiveDouble(dict[keyInitialCapital], default: AppSettings.defaultTotalCapital)
         let displayMode = try parseDisplayMode(dict[keyDisplayMode], default: .system)
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
                            totalCapital: totalCapital,
-                           displayMode: displayMode)
+                           displayMode: displayMode,
+                           initialCapital: initialCapital)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -38,6 +41,14 @@ enum SettingsDAOImpl {
         guard let v = Double(raw), v.isFinite, v >= 0 else {  // present but malformed / NaN / inf / negative → corrupt
             // R2 修订（codex med-3）：拒 NaN / +inf / -inf —— 这些值会污染 commission/capital 计算
             // R-plan-6-1：commission_rate 与 total_capital 均非负量；负值=腐坏，靠 reset 恢复。
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return v
+    }
+
+    private static func parsePositiveDouble(_ raw: String?, default def: Double) throws -> Double {
+        guard let raw = raw else { return def }
+        guard let v = Double(raw), v.isFinite, v > 0 else {
             throw AppError.persistence(.dbCorrupted)
         }
         return v
@@ -73,9 +84,15 @@ enum SettingsDAOImpl {
                 module: "P4-SettingsDAO",
                 detail: "saveSettings refused: totalCapital invalid (\(s.totalCapital))")
         }
+        guard s.initialCapital.isFinite, s.initialCapital > 0 else {
+            throw AppError.internalError(
+                module: "P4-SettingsDAO",
+                detail: "saveSettings refused: initialCapital invalid (\(s.initialCapital))")
+        }
         let pairs: [(String, String)] = [
             (keyCommissionRate, String(s.commissionRate)),
             (keyMinCommissionEnabled, s.minCommissionEnabled ? "true" : "false"),
+            (keyInitialCapital, String(s.initialCapital)),
             (keyDisplayMode, s.displayMode.rawValue),
             // R-plan-22-1：不再写 total_capital（单写者经 setTotalCapital / finalize / reset / repairAllToDefaults）
         ]
@@ -87,11 +104,17 @@ enum SettingsDAOImpl {
     }
 
     /// 遗留 capital-only 重置（协议兼容；当前 UI 改用 TrainingResetPort 全量重置）。
-    /// 运行时 #1：写值由 "0.0" 改为默认 10 万，避免「未用方法写错值」地雷（与 §6.4 一致）。
+    /// 读取用户自定义 initial_capital（缺失则回退 defaultTotalCapital）写回 total_capital。
     static func resetCapital(_ db: Database) throws {
+        let raw = try String.fetchOne(
+            db,
+            sql: "SELECT value FROM settings WHERE key = ?",
+            arguments: [keyInitialCapital]
+        )
+        let target = try parsePositiveDouble(raw, default: AppSettings.defaultTotalCapital)
         try db.execute(sql:
             "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-            arguments: [keyTotalCapital, String(AppSettings.defaultTotalCapital)])
+            arguments: [keyTotalCapital, String(target)])
     }
 
     /// 参数化写 total_capital（供 TrainingResetPort / finalize 原子事务复用；不改其它 key）。
@@ -115,6 +138,7 @@ enum SettingsDAOImpl {
             (keyCommissionRate, String(d.commissionRate)),
             (keyMinCommissionEnabled, d.minCommissionEnabled ? "true" : "false"),
             (keyTotalCapital, String(d.totalCapital)),
+            (keyInitialCapital, String(d.initialCapital)),
             (keyDisplayMode, d.displayMode.rawValue),
         ]
         for (k, v) in pairs {

@@ -446,17 +446,22 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
     }
 
     public func saveSettings(_ s: AppSettings) throws {
-        // R2 修订（codex round-2 med-2）：mirror production SettingsDAOImpl.saveSettings line 64-73
+        // R2 修订（codex round-2 med-2）：mirror production SettingsDAOImpl.saveSettings
         // 在 lock 外做 guard：拒收时不应锁也不应改字段
-        guard s.commissionRate.isFinite else {
+        guard s.commissionRate.isFinite, s.commissionRate >= 0 else {
             throw AppError.internalError(
                 module: "PR5a-InMemorySettingsDAO",
-                detail: "saveSettings refused: commissionRate not finite (\(s.commissionRate))")
+                detail: "saveSettings refused: commissionRate invalid (\(s.commissionRate))")
         }
-        guard s.totalCapital.isFinite else {
+        guard s.totalCapital.isFinite, s.totalCapital >= 0 else {
             throw AppError.internalError(
                 module: "PR5a-InMemorySettingsDAO",
-                detail: "saveSettings refused: totalCapital not finite (\(s.totalCapital))")
+                detail: "saveSettings refused: totalCapital invalid (\(s.totalCapital))")
+        }
+        guard s.initialCapital.isFinite, s.initialCapital > 0 else {
+            throw AppError.internalError(
+                module: "PR5a-InMemorySettingsDAO",
+                detail: "saveSettings refused: initialCapital invalid (\(s.initialCapital))")
         }
         lock.lock(); defer { lock.unlock() }
         settings = s
@@ -464,11 +469,12 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
 
     public func resetCapital() throws {
         lock.lock(); defer { lock.unlock() }
-        // mirror production: resetCapital→默认 10 万（与 SettingsDAOImpl.resetCapital 一致）
+        // mirror production: resetCapital→用户自定义 initialCapital（与 SettingsDAOImpl.resetCapital 一致）
         settings = AppSettings(commissionRate: settings.commissionRate,
                                minCommissionEnabled: settings.minCommissionEnabled,
-                               totalCapital: AppSettings.defaultTotalCapital,
-                               displayMode: settings.displayMode)
+                               totalCapital: settings.initialCapital,
+                               displayMode: settings.displayMode,
+                               initialCapital: settings.initialCapital)
     }
 
     /// R-plan-24-1：腐坏恢复——写全部键为默认（含 total_capital=默认 10 万）。

@@ -12,11 +12,16 @@ public struct SettingsPanel: View {
     private let cache: any CacheManager
     private let acceptance: DownloadAcceptanceRunner
     /// RFC-A R-plan-7-1：reset 确认后经此闭包路由（调用方注入 router.resetAllProgressAndReload），
-    /// 使 reset 后 homeContent 立即用权威 10 万重建，而非等下一次 loadHome。
+    /// 使 reset 后 homeContent 立即用权威初始资金重建，而非等下一次 loadHome。
     private let onConfirmReset: () async throws -> Void
+    /// 「保存并重置当前资金」经此闭包路由（持久化新 initialCapital、重置当前资金、刷新 home 并关闭面板）。
+    private let onSaveAndResetInitialCapital: (Double) async throws -> Void
 
     @State private var commissionInput = ""
     @State private var showCommissionEditor = false
+    @State private var initialCapitalInput = ""
+    @State private var showInitialCapitalEditor = false
+    @State private var initialCapitalErrorMessage = ""
     @State private var showResetConfirm = false
     @State private var downloadCountInput = ""
     @State private var showDownloadEditor = false
@@ -29,12 +34,14 @@ public struct SettingsPanel: View {
 
     public init(settings: SettingsStore, api: any APIClient,
                 cache: any CacheManager, acceptance: DownloadAcceptanceRunner,
-                onConfirmReset: @escaping () async throws -> Void) {
+                onConfirmReset: @escaping () async throws -> Void,
+                onSaveAndResetInitialCapital: @escaping (Double) async throws -> Void) {
         self.settings = settings
         self.api = api
         self.cache = cache
         self.acceptance = acceptance
         self.onConfirmReset = onConfirmReset
+        self.onSaveAndResetInitialCapital = onSaveAndResetInitialCapital
     }
 
     public var body: some View {
@@ -62,8 +69,19 @@ public struct SettingsPanel: View {
                     Task { try? await settings.update { $0.minCommissionEnabled = newValue } }
                 }))
 
-            // 3. 重置资金（运行时 #1：清记录 + 资金回 10 万）
-            Button(SettingsPanelContent.resetButtonLabel) { showResetConfirm = true }
+            // 3. 自定义初始资金 & 重置资金（保留历史记录 + 恢复至自定义初始资金）
+            Button(SettingsPanelContent.initialCapitalButtonLabel(settings.settings.initialCapital)) {
+                initialCapitalInput = SettingsPanelContent.formatInitialCapitalWan(settings.settings.initialCapital)
+                initialCapitalErrorMessage = ""
+                showInitialCapitalEditor = true
+            }
+            if !initialCapitalErrorMessage.isEmpty {
+                Text(initialCapitalErrorMessage).font(.caption).foregroundStyle(.red)
+            }
+
+            Button(SettingsPanelContent.resetButtonLabel(forInitialCapital: settings.settings.initialCapital)) {
+                showResetConfirm = true
+            }
             if !resetErrorMessage.isEmpty {
                 Text(resetErrorMessage).font(.caption).foregroundStyle(.red)
             }
@@ -97,7 +115,18 @@ public struct SettingsPanel: View {
                 }
             }
         }
-        // 重置资金二次确认（RFC-A 非破坏性：保留历史记录，仅清未完成对局 + 资金回 10 万）
+        // 初始资金编辑
+        .alert(SettingsPanelContent.initialCapitalEditorTitle, isPresented: $showInitialCapitalEditor) {
+            TextField(SettingsPanelContent.initialCapitalPlaceholder, text: $initialCapitalInput)
+            Button("取消", role: .cancel) {}
+            Button(SettingsPanelContent.initialCapitalSaveOnlyButton) { saveInitialCapital(andReset: false) }
+            Button(SettingsPanelContent.initialCapitalSaveAndResetButton, role: .destructive) {
+                saveInitialCapital(andReset: true)
+            }
+        } message: {
+            Text(SettingsPanelContent.initialCapitalEditorMessage)
+        }
+        // 重置资金二次确认（RFC-A 非破坏性：保留历史记录，仅清未完成对局 + 资金恢复至自定义初始资金）
         .alert(SettingsPanelContent.resetConfirmTitle, isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) { resetErrorMessage = "" }
             Button("重置", role: .destructive) {
@@ -107,7 +136,7 @@ public struct SettingsPanel: View {
                 }
             }
         } message: {
-            Text(SettingsPanelContent.resetConfirmMessage)
+            Text(SettingsPanelContent.resetConfirmMessage(forInitialCapital: settings.settings.initialCapital))
         }
         // 离线缓存数量输入
         .alert("下载数量（1~20）", isPresented: $showDownloadEditor) {
@@ -145,6 +174,32 @@ public struct SettingsPanel: View {
                     }
                 }
                 .disabled(isRecovering)
+            }
+        }
+    }
+
+    private func saveInitialCapital(andReset: Bool) {
+        let validation = SettingsPanelContent.validateInitialCapitalWan(initialCapitalInput)
+        guard case .valid(let yuan) = validation else {
+            initialCapitalErrorMessage = SettingsPanelContent.initialCapitalErrorMessage(validation) ?? ""
+            return
+        }
+        Task {
+            if andReset {
+                do {
+                    try await onSaveAndResetInitialCapital(yuan)
+                    initialCapitalErrorMessage = ""
+                    resetErrorMessage = ""
+                } catch {
+                    initialCapitalErrorMessage = "保存并重置失败：\((error as? AppError)?.userMessage ?? "未知错误")"
+                }
+            } else {
+                do {
+                    try await settings.update { $0.initialCapital = yuan }
+                    initialCapitalErrorMessage = ""
+                } catch {
+                    initialCapitalErrorMessage = "保存失败：\((error as? AppError)?.userMessage ?? "未知错误")"
+                }
             }
         }
     }
@@ -207,6 +262,7 @@ private func _previewRunner() -> DownloadAcceptanceRunner {
 #Preview {
     SettingsPanel(settings: .preview(), api: _PreviewSettingsAPIClient(),
                   cache: InMemoryCacheManager(), acceptance: _previewRunner(),
-                  onConfirmReset: { /* preview: no-op */ })
+                  onConfirmReset: { /* preview: no-op */ },
+                  onSaveAndResetInitialCapital: { _ in /* preview: no-op */ })
 }
 #endif

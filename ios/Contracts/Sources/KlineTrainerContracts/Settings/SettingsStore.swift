@@ -31,7 +31,7 @@ public final class SettingsStore {
 
     private static let zeroDefault = AppSettings(
         commissionRate: 0, minCommissionEnabled: false,
-        totalCapital: 0, displayMode: .system)
+        totalCapital: 0, displayMode: .system, initialCapital: 0)
 
     public init(settingsDAO: SettingsDAO, resetPort: TrainingResetPort? = nil) {
         self.settingsDAO = settingsDAO
@@ -79,12 +79,12 @@ public final class SettingsStore {
     }
 
     /// 重置资金(运行时 #1)：经注入端口在单事务内**保留历史训练记录**、仅清未完成对局，
-    /// 并把资金恢复为 AppSettings.defaultTotalCapital（RFC-A：reset 不再删记录）。
+    /// 并把资金恢复为当前配置的 `settings.initialCapital`（RFC-A：reset 不再删记录）。
     /// 复用 loadError 写阻塞 + pendingMutations 串行化（与 update 同机制）。
     public func resetAllProgress() async throws {
         if let e = _loadError { throw e }   // block writes 直到 reload 成功
         // port 在进入 pendingMutations 链前同步取出并守卫（fail-fast：nil 端口立即抛，不排队）；
-        // 端口副作用仍受下方 `guard let self else return` 闸门保护，self 释放即跳过（与 update() 一致）。
+        // capital 校验留在 task 内，保证并发 update 串行生效后再读取最新的 settings.initialCapital。
         guard let port = resetPort else {
             throw AppError.internalError(module: "P6", detail: "resetAllProgress 需注入 TrainingResetPort")
         }
@@ -92,10 +92,48 @@ public final class SettingsStore {
         let task = Task { [weak self] in
             _ = try? await prev?.value
             guard let self = self else { return }
-            try await Task.detached(priority: .userInitiated) { [port] in
-                try port.resetAllTrainingProgress(toCapital: AppSettings.defaultTotalCapital)
+            let target = self.settings.initialCapital
+            guard target.isFinite, target > 0 else {
+                throw AppError.internalError(module: "P6", detail: "resetAllProgress: invalid initialCapital (\(target))")
+            }
+            try await Task.detached(priority: .userInitiated) { [port, target] in
+                try port.resetAllTrainingProgress(toCapital: target)
             }.value
-            self.settings.totalCapital = AppSettings.defaultTotalCapital
+            self.settings.totalCapital = target
+        }
+        pendingMutations = task
+        try await task.value
+    }
+
+    /// 保存自定义初始资金并同步重置当前资金为新值（保留历史训练记录，仅清未完成对局）。
+    /// 串行化于 pendingMutations；先持久化 initial_capital（不改 total_capital），成功即提交内存 initialCapital，
+    /// 再调 TrainingResetPort 重置权威 total_capital，避免 port 失败时内存与 DB 出现 split-brain。
+    public func updateInitialCapitalAndReset(to capital: Double) async throws {
+        if let e = _loadError { throw e }
+        guard capital.isFinite, AppSettings.initialCapitalRange.contains(capital) else {
+            throw AppError.internalError(module: "P6", detail: "initialCapital 超出有效范围 (\(capital))")
+        }
+        guard let port = resetPort else {
+            throw AppError.internalError(module: "P6", detail: "updateInitialCapitalAndReset 需注入 TrainingResetPort")
+        }
+        let prev = pendingMutations
+        let task = Task { [weak self, capital, port] in
+            _ = try? await prev?.value
+            guard let self = self else { return }
+            var copy = self.settings
+            copy.initialCapital = capital
+            let snapshot = copy
+            let dao = self.settingsDAO
+            try await Task.detached(priority: .userInitiated) {
+                try dao.saveSettings(snapshot)
+            }.value
+            var committed = snapshot
+            committed.totalCapital = self.settings.totalCapital
+            self.settings = committed
+            try await Task.detached(priority: .userInitiated) { [port, capital] in
+                try port.resetAllTrainingProgress(toCapital: capital)
+            }.value
+            self.settings.totalCapital = capital
         }
         pendingMutations = task
         try await task.value

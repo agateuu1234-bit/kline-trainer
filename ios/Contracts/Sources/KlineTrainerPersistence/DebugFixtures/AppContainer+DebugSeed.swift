@@ -23,6 +23,7 @@ extension AppContainer {
         let s = try db.loadSettings()
         // #6 修：totalCapital 缺键默认现为 defaultTotalCapital（非 0），pristine 判据相应更新。
         let settingsPristine = s.commissionRate == 0 && s.totalCapital == AppSettings.defaultTotalCapital
+            && s.initialCapital == AppSettings.defaultTotalCapital
             && s.minCommissionEnabled == false && s.displayMode == .system
         guard cache.listAvailable().isEmpty,
               try db.statistics().totalCount == 0,

@@ -70,7 +70,7 @@ struct CoordinatorCapitalIntegrationTests {
         #expect(id != nil)
         // 同一注入 SettingsStore：缓存值 == DB 权威值（无需重启/reload）
         #expect(abs(store.settings.totalCapital - (try appDB.loadSettings().totalCapital)) < 1e-6)
-        #expect(store.settings.totalCapital > 100_000)         // 盈利已并入权威资金（非巧合等于默认）
+        #expect(store.settings.totalCapital > AppSettings.defaultTotalCapital)         // 盈利已并入权威资金（非巧合等于默认）
     }
 
     // codex R-plan-13-1（端到端经协调器）：局终自动强平退化局（净 proceeds 为负、currentTotalCapital<0）
@@ -104,9 +104,9 @@ struct CoordinatorCapitalIntegrationTests {
     }
 
     // codex R-plan-24-1：腐坏 total_capital（负值）→ loadSettings 抛 .dbCorrupted → forceResetAndReload
-    // 经 **repairAllToDefaults**（写全键含 total_capital）真修复 → reload 不抛、total_capital==10万。
+    // 经 **repairAllToDefaults**（写全键含 total_capital / initial_capital）真修复 → reload 不抛、资金为默认。
     // （单写者下 saveSettings 不写 total_capital，旧路径修不掉——本测试钉死 repairAllToDefaults 的必要性。）
-    @Test("腐坏恢复：负 total_capital → forceResetAndReload 经 repairAllToDefaults 修复为 10 万（DB 真修）")
+    @Test("腐坏恢复：负 total_capital → forceResetAndReload 经 repairAllToDefaults 修复为默认（DB 真修）")
     func test_forceReset_repairs_corrupt_total_capital() async throws {
         let (url, appDB) = try Self.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -122,8 +122,11 @@ struct CoordinatorCapitalIntegrationTests {
         try await store.forceResetAndReload(confirmation: SettingsResetConfirmation())   // repairAllToDefaults 修复
 
         #expect(store.loadError == nil)
-        #expect(store.settings.totalCapital == 100_000)        // 缓存修复
-        #expect(try appDB.loadSettings().totalCapital == 100_000)   // DB 真修复（不再抛）
+        #expect(store.settings.totalCapital == AppSettings.defaultTotalCapital)        // 缓存修复
+        #expect(store.settings.initialCapital == AppSettings.defaultTotalCapital)
+        let repaired = try appDB.loadSettings()
+        #expect(repaired.totalCapital == AppSettings.defaultTotalCapital)   // DB 真修复（不再抛）
+        #expect(repaired.initialCapital == AppSettings.defaultTotalCapital)
     }
 }
 #endif

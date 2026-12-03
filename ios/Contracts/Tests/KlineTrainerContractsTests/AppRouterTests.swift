@@ -36,15 +36,29 @@ struct AppRouterTests {
         return [.m3: m3, .m60: m60, .daily: daily]
     }
 
-    struct CapitalDAO: SettingsDAO {
+    final class CapitalDAO: SettingsDAO, @unchecked Sendable {
         let capital: Double
+        let initialCapital: Double
         var loadErr: AppError?
+        private let lock = NSLock()
+        private(set) var savedSettings: AppSettings?
+
+        init(capital: Double, initialCapital: Double = AppSettings.defaultTotalCapital, loadErr: AppError? = nil) {
+            self.capital = capital
+            self.initialCapital = initialCapital
+            self.loadErr = loadErr
+        }
+
         func loadSettings() throws -> AppSettings {
             if let e = loadErr { throw e }
             return AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
-                               totalCapital: capital, displayMode: .system)
+                               totalCapital: capital, displayMode: .system,
+                               initialCapital: initialCapital)
         }
-        func saveSettings(_: AppSettings) throws {}
+        func saveSettings(_ s: AppSettings) throws {
+            lock.lock(); defer { lock.unlock() }
+            savedSettings = s
+        }
         func resetCapital() throws {}
     }
 
@@ -80,11 +94,13 @@ struct AppRouterTests {
     static func makeRouter(
         candles: [Period: [KLineCandle]] = validCandles(),
         capital: Double = 100_000,
+        initialCapital: Double = AppSettings.defaultTotalCapital,
         settingsLoadError: AppError? = nil,
         seedFiles: [TrainingSetFile] = [cachedFile()],
         seedRecords: [TrainingRecord] = [],
         api: any APIClient = CountingAPIClient(),
-        resetPort: (any TrainingResetPort)? = nil
+        resetPort: (any TrainingResetPort)? = nil,
+        settingsDAO: CapitalDAO? = nil
     ) -> (router: AppRouter, records: InMemoryRecordRepository,
           pending: InMemoryPendingTrainingRepository, journal: InMemoryAcceptanceJournalDAO,
           cache: InMemoryCacheManager, api: any APIClient, coordinator: TrainingSessionCoordinator) {
@@ -94,8 +110,8 @@ struct AppRouterTests {
         let journal = InMemoryAcceptanceJournalDAO()
         let cache = InMemoryCacheManager()
         cache._seedForTesting(seedFiles)
-        let settings = SettingsStore(settingsDAO: CapitalDAO(capital: capital, loadErr: settingsLoadError),
-                                     resetPort: resetPort)
+        let dao = settingsDAO ?? CapitalDAO(capital: capital, initialCapital: initialCapital, loadErr: settingsLoadError)
+        let settings = SettingsStore(settingsDAO: dao, resetPort: resetPort)
         let coordinator = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(candles: candles),
             recordRepo: records, pendingRepo: pending,
@@ -322,10 +338,10 @@ struct AppRouterTests {
 
     // MARK: - RFC-A R-plan-7-1：resetAllProgressAndReload
 
-    @Test("resetAndReload：homeContent 即时显权威 10 万，历史记录保留（D6）")
-    func resetAndReload_homeShows100kKeepsRecords() async throws {
+    @Test("resetAndReload：homeContent 即时显权威默认资金，历史记录保留（D6）")
+    func resetAndReload_homeShowsDefaultCapitalKeepsRecords() async throws {
         let port = FakeTrainingResetPort()   // FakeTrainingResetPort 在 SettingsStoreProductionTests.swift 同 target
-        // seed 2 条记录（末条 currentCapital ≠ 10 万），configuredCapital 初始也设大于 10 万
+        // seed 2 条记录（末条 currentCapital ≠ 默认），configuredCapital 初始也设不同于默认
         let f = Self.makeRouter(capital: 200_000,
                                 seedRecords: [Self.record(id: 1, profit: 50_000),
                                               Self.record(id: 2, profit: 80_000)],
@@ -335,11 +351,43 @@ struct AppRouterTests {
         #expect(f.router.homeContent.totalCapital == "¥ 200,000.00")
         // 执行
         try await f.router.resetAllProgressAndReload()
-        // 断言：homeContent 立即显 10 万权威（SettingsStore.resetAllProgress 置 defaultTotalCapital=100_000）
-        #expect(f.router.homeContent.totalCapital == "¥ 100,000.00")
+        // 断言：homeContent 立即显权威默认资金 100 万
+        #expect(f.router.homeContent.totalCapital == "¥ 1,000,000.00")
         // 断言：历史记录保留（FakeTrainingResetPort 不删记录，模拟保留行为）
         #expect(try f.records.listRecords(limit: nil).count == 2)
         // 副作用：port 收到了 resetAllTrainingProgress 调用
         #expect(port.resetToCapital == AppSettings.defaultTotalCapital)
+    }
+
+    @Test("resetAndReload：使用自定义 initialCapital 重置资金并保留历史记录")
+    func resetAndReload_usesCustomInitialCapital_keepsRecords() async throws {
+        let port = FakeTrainingResetPort()
+        let f = Self.makeRouter(capital: 200_000,
+                                initialCapital: 500_000,
+                                seedRecords: [Self.record(id: 1, profit: 50_000),
+                                              Self.record(id: 2, profit: 80_000)],
+                                resetPort: port)
+        await f.router.loadHome()
+        try await f.router.resetAllProgressAndReload()
+        #expect(f.router.homeContent.totalCapital == "¥ 500,000.00")
+        #expect(try f.records.listRecords(limit: nil).count == 2)
+        #expect(port.resetToCapital == 500_000)
+    }
+
+    @Test("updateInitialCapitalAndResetAndReload：持久化新初始资金、重置当前资金、刷新 home 并保留记录")
+    func updateInitialCapitalAndResetAndReload_persistsResetsAndReloads() async throws {
+        let port = FakeTrainingResetPort()
+        let dao = CapitalDAO(capital: 200_000, initialCapital: 1_000_000)
+        let f = Self.makeRouter(capital: 200_000,
+                                seedRecords: [Self.record(id: 1, profit: 50_000),
+                                              Self.record(id: 2, profit: 80_000)],
+                                resetPort: port,
+                                settingsDAO: dao)
+        await f.router.loadHome()
+        try await f.router.updateInitialCapitalAndResetAndReload(2_000_000)
+        #expect(f.router.homeContent.totalCapital == "¥ 2,000,000.00")
+        #expect(port.resetToCapital == 2_000_000)
+        #expect(dao.savedSettings?.initialCapital == 2_000_000)
+        #expect(try f.records.listRecords(limit: nil).count == 2)
     }
 }

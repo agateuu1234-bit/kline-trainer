@@ -146,10 +146,21 @@ final class InMemoryDBFakesTests: XCTestCase {
         try dao.saveSettings(AppSettings(commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 50_000, displayMode: .dark))
         try dao.resetCapital()
         let after = try dao.loadSettings()
-        XCTAssertEqual(after.totalCapital, 100_000)
+        XCTAssertEqual(after.totalCapital, AppSettings.defaultTotalCapital)
+        XCTAssertEqual(after.initialCapital, AppSettings.defaultTotalCapital)
         XCTAssertEqual(after.commissionRate, 0.0003)
         XCTAssertTrue(after.minCommissionEnabled)
         XCTAssertEqual(after.displayMode, .dark)
+    }
+
+    func test_settingsDAO_resetCapital_usesCustomInitialCapital() throws {
+        let dao = InMemorySettingsDAO()
+        try dao.saveSettings(AppSettings(commissionRate: 0.0002, minCommissionEnabled: false,
+                                         totalCapital: 50_000, displayMode: .light, initialCapital: 600_000))
+        try dao.resetCapital()
+        let after = try dao.loadSettings()
+        XCTAssertEqual(after.totalCapital, 600_000)
+        XCTAssertEqual(after.initialCapital, 600_000)
     }
 
     /// R2 修订（codex round-2 med-2）：mirror production saveSettings 拒 NaN / +inf / -inf
@@ -175,6 +186,20 @@ final class InMemoryDBFakesTests: XCTestCase {
 
         for bad in [Double.nan, .infinity, -.infinity] {
             let payload = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: bad, displayMode: .dark)
+            XCTAssertThrowsError(try dao.saveSettings(payload)) { err in
+                guard case AppError.internalError = err else { XCTFail("expected internalError"); return }
+            }
+        }
+        XCTAssertEqual(try dao.loadSettings(), baseline)
+    }
+
+    func test_settingsDAO_saveSettings_rejects_invalid_initialCapital_and_does_not_mutate() throws {
+        let dao = InMemorySettingsDAO()
+        let baseline = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 1000, displayMode: .dark, initialCapital: 500_000)
+        try dao.saveSettings(baseline)
+
+        for bad in [0.0, -1.0, Double.nan, .infinity, -.infinity] {
+            let payload = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 1000, displayMode: .dark, initialCapital: bad)
             XCTAssertThrowsError(try dao.saveSettings(payload)) { err in
                 guard case AppError.internalError = err else { XCTFail("expected internalError"); return }
             }
