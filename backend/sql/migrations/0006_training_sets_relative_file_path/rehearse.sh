@@ -660,6 +660,10 @@ probe_reject_23514 "no_suffix" "'f'"
 probe_reject_23514 "wrong_suffix" "'a.db'"
 probe_reject_23514 "empty_string" "''"
 
+# 探针库（含 4 条非预期探针行，con_any=1, con_valid=1）经同一只读分诊 SQL 必返 S-UNKNOWN
+assert_triage_state "db_probes（4 条探针行，new_extra=4, new_missing=3, con_valid=1）经 triage.sql 精准返回 S-UNKNOWN" \
+  "${DB_PROBES}" "S-UNKNOWN" "4" "4" "3" "1" "1"
+
 # ---------- 场景 4：四组独立干净 3 行 S-UNKNOWN 对照库 ----------
 
 echo ""

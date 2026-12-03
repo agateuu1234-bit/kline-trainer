@@ -104,11 +104,11 @@ BEGIN
             n_paired;
     END IF;
 
-    SELECT count(*) INTO n_total FROM training_sets;
+    SELECT count(*) INTO n_total FROM public.training_sets;
 
     SELECT count(*) INTO n_extra FROM (
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
                schema_version, file_path, content_hash FROM p11c_new_expected
@@ -119,7 +119,7 @@ BEGIN
                schema_version, file_path, content_hash FROM p11c_new_expected
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
     ) AS x;
 
     IF n_total <> 3 OR n_extra <> 0 OR n_missing <> 0 THEN
@@ -139,7 +139,7 @@ SELECT t.id,
        t.lease_id,
        t.lease_expires_at,
        t.reserved_at
-  FROM training_sets t
+  FROM public.training_sets t
   JOIN p11c_new_expected n
     ON  n.stock_code     = t.stock_code
     AND n.stock_name     = t.stock_name
@@ -167,7 +167,7 @@ BEGIN
     END IF;
 END $$;
 
-UPDATE training_sets t
+UPDATE public.training_sets t
    SET file_path = x.old_file_path
   FROM p11c_targets x
  WHERE t.id = x.id;
@@ -179,11 +179,11 @@ DECLARE
     n_missing int;
     n_lifecycle_changed int;
 BEGIN
-    SELECT count(*) INTO n_total FROM training_sets;
+    SELECT count(*) INTO n_total FROM public.training_sets;
 
     SELECT count(*) INTO n_extra FROM (
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
                schema_version, file_path, content_hash FROM p11c_old_expected
@@ -194,12 +194,12 @@ BEGIN
                schema_version, file_path, content_hash FROM p11c_old_expected
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
     ) AS x;
 
     SELECT count(*) INTO n_lifecycle_changed
       FROM p11c_targets x
-      LEFT JOIN training_sets t ON t.id = x.id
+      LEFT JOIN public.training_sets t ON t.id = x.id
      WHERE t.id IS NULL
         OR t.status           IS DISTINCT FROM x.prev_status
         OR t.lease_id         IS DISTINCT FROM x.prev_lease_id

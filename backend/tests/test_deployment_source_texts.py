@@ -165,16 +165,22 @@ def test_p7_source_rule_rejects_deleted_r4_verification_clause():
 
 _RAW_COMPOSE_CONFIG_RE = re.compile(r"\bdocker\s+compose\b[^\n]*\bconfig\b")
 _PIPED_REMOTE_PY_RE = re.compile(
-    r"\bdocker\s+compose\b[^\n]*\bconfig\b[^\n]*--format\s+json[^\n]*\|\s*(?:/usr/bin/)?python3\b"
+    r"\bdocker\s+compose\b[^\n]*\bconfig\b[^\n]*--format\s+json[^\n]*\|\s*(?:env\s+-u\s+PYTHONOPTIMIZE\s+)?(?:/usr/bin/)?python3\b"
+)
+_PY_COMPOSE_ECHO_RE = re.compile(
+    r"(?:sys\.stdin\.read|json\.dumps\s*\(|print\s*\([^)]*(?:\bcfg\b|\bdsn\b|\bpw\b|DATABASE_URL|POSTGRES_PASSWORD))"
 )
 _PSQL_SECRET_ARGV_RE = re.compile(
     r"\bpsql\b[^\n]*(?:\$\{?(?:DATABASE_URL|POSTGRES_PASSWORD|PW)\}?|postgresql://|postgres://)"
 )
+_PY_ASSERT_RE = re.compile(r"^\s*assert\b", re.MULTILINE)
 _REQUIRED_DEPLOYMENT_SENTINELS = (
     "PORTS_OK",
     "AUTH_POS_OK",
     "AUTH_NEG_OK",
+    "BAD_DB_TARGET",
     "PGPASSWORD",
+    "set -o pipefail",
     "grep -qx 'name: kline-trainer' \"$DIR/docker-compose.yml\"",
     "set -C",
     "test ! -e",
@@ -185,20 +191,65 @@ _REQUIRED_DEPLOYMENT_SENTINELS = (
 )
 
 
-def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
-    """提取部署手册代码块内（或行首 shell 调用）的命令行文本（忽略普通散文与 # 注释）。"""
-    out: list[tuple[int, str]] = []
+def _iter_code_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
+    """提取部署手册所有围栏代码块 `(起始行号, 行列表)`。"""
+    blocks: list[tuple[int, list[str]]] = []
     in_fence = False
+    start_line = 0
+    cur: list[str] = []
+    for lineno, raw in enumerate(lines, start=1):
+        if raw.strip().startswith("```"):
+            if in_fence:
+                blocks.append((start_line, cur))
+                cur = []
+                in_fence = False
+            else:
+                in_fence = True
+                start_line = lineno + 1
+            continue
+        if in_fence:
+            cur.append(raw)
+    return blocks
+
+
+def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """提取部署手册代码块内（或行首 shell 调用）的逻辑命令行文本（合并 `\\` 续行，忽略 # 注释）。"""
+    logical: list[tuple[int, str]] = []
+    in_fence = False
+    buf: list[str] = []
+    buf_start = 0
+
+    def _flush() -> None:
+        nonlocal buf, buf_start
+        if buf:
+            logical.append((buf_start, " ".join(buf)))
+            buf = []
+            buf_start = 0
+
     for lineno, raw in enumerate(lines, start=1):
         stripped = raw.strip()
         if stripped.startswith("```"):
+            _flush()
             in_fence = not in_fence
             continue
         if stripped.startswith("#"):
+            _flush()
             continue
-        if in_fence or stripped.startswith(("ssh ", "docker ", "psql ", "rsync ", "curl ")):
-            out.append((lineno, raw))
-    return out
+        is_cmd_line = in_fence or stripped.startswith(("ssh ", "docker ", "psql ", "rsync ", "curl "))
+        if not is_cmd_line and not buf:
+            continue
+        if raw.rstrip().endswith("\\"):
+            if not buf:
+                buf_start = lineno
+            buf.append(raw.rstrip()[:-1].strip())
+            continue
+        if buf:
+            buf.append(stripped)
+            _flush()
+        else:
+            logical.append((lineno, raw))
+    _flush()
+    return logical
 
 
 def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
@@ -212,14 +263,24 @@ def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
             violations.append(
                 f"line {lineno}: 禁止把含口令 DATABASE_URL / 口令变量直接放进 psql 命令行参数：{line.strip()[:120]}"
             )
+    for start_line, block_lines in _iter_code_blocks(lines):
+        block_text = "\n".join(block_lines)
+        if _RAW_COMPOSE_CONFIG_RE.search(block_text) and _PY_COMPOSE_ECHO_RE.search(block_text):
+            violations.append(
+                f"block@{start_line}: 管道 python3 消费者不得回显完整 stdin / cfg / dsn / pw / json.dumps"
+            )
+        if "python3" in block_text and _PY_ASSERT_RE.search(block_text):
+            violations.append(
+                f"block@{start_line}: 内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
+            )
     return violations
 
 
 def test_deployment_commands_never_leak_compose_json_or_dsn_in_psql_argv():
-    """部署手册中所有命令不得裸打 docker compose config 或将 DATABASE_URL/口令放进 psql 命令行参数。"""
+    """部署手册中所有命令不得裸打 docker compose config、回显敏感字段、放行 assert 门控或把 DSN/口令放进 psql 参数。"""
     lines = DEPLOYMENT_MD.read_text(encoding="utf-8").splitlines()
     leaks = _find_deployment_secret_leaks(lines)
-    assert not leaks, "部署手册存在口令/配置泄露风险：\n  " + "\n  ".join(leaks)
+    assert not leaks, "部署手册存在口令/配置泄露或 PYTHONOPTIMIZE 绕过风险：\n  " + "\n  ".join(leaks)
 
 
 def test_deployment_has_required_sanitized_gates_and_rollout_sentinels():
@@ -232,17 +293,32 @@ def test_deployment_has_required_sanitized_gates_and_rollout_sentinels():
 
 
 def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv():
-    """负向对照：裸打印 compose config JSON 或将 $DATABASE_URL 传入 psql 命令行必被守卫抓出。"""
+    """负向对照：裸打印 compose config、python3 管道回显、跨行 psql DSN 参数及内联 assert 均必被守卫抓出。"""
     sample_leaks = [
         "```bash",
         'ssh $NAS "cd $DIR && docker compose config --format json"',
         'ssh $NAS "docker compose -f $DIR/docker-compose.yml config" | head -1',
         'ssh $NAS "docker exec -i kline-trainer-db-1 psql \\"$DATABASE_URL\\" -c \'SELECT 1;\'"',
         'psql "postgresql://kline:$PW@db:5432/kline_trainer" -c "SELECT 1;"',
+        "psql \\",
+        '  "$DATABASE_URL" \\',
+        "  -c 'SELECT 1;'",
+        "```",
+        "```bash",
+        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import sys; print(sys.stdin.read())\'"',
+        "```",
+        "```bash",
+        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; cfg=json.load(sys.stdin); print(cfg)\'"',
+        "```",
+        "```bash",
+        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; d=json.load(sys.stdin); print(json.dumps(d))\'"',
+        "```",
+        "```bash",
+        "ssh $NAS \"python3 -c '\nassert True\n'\"",
         "```",
     ]
     hits = _find_deployment_secret_leaks(sample_leaks)
-    assert len(hits) == 4, f"4 条泄露样本应全部命中守卫，实际仅命中 {len(hits)} 条：{hits}"
+    assert len(hits) == 9, f"9 条违规样本应全部命中守卫，实际仅命中 {len(hits)} 条：{hits}"
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():

@@ -261,11 +261,11 @@ def test_migration_0005_comment_text_is_byte_identical_to_schema_sql():
 _EXPECTED_0006_REGEX = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
 
 
-def _extract_readme_triage_sql(readme_text: str) -> str:
-    """从 0006/README.md 提取权威五态分诊 SQL 代码块，仅剥离首尾围栏而不调用 .strip()。"""
+def _extract_readme_triage_sql_bytes(readme_bytes: bytes) -> bytes:
+    """从 0006/README.md 原始字节提取权威五态分诊 SQL 代码块，仅剥离首尾围栏而不做换行归一化。"""
     matches = re.findall(
-        r"^```sql\n(.*?)^```(?:\n|\Z)",
-        readme_text,
+        rb"^```sql\n(.*?)^```(?:\n|\Z)",
+        readme_bytes,
         flags=re.MULTILINE | re.DOTALL,
     )
     assert len(matches) == 1, (
@@ -307,11 +307,11 @@ def test_migration_0006_forward_rollback_and_triage_are_valid_postgres():
 
 
 def test_migration_0006_readme_triage_sql_matches_canonical_file():
-    """0006/README.md 内联展示的 triage SQL 剥离首尾围栏后必须与 triage.sql 逐字节一致。"""
-    readme_text = (MIG_0006 / "README.md").read_text(encoding="utf-8")
-    extracted = _extract_readme_triage_sql(readme_text)
+    """0006/README.md 内联展示的 triage SQL 剥离首尾围栏后必须与 triage.sql 原始字节逐字节一致。"""
+    readme_bytes = (MIG_0006 / "README.md").read_bytes()
+    extracted_bytes = _extract_readme_triage_sql_bytes(readme_bytes)
     canonical_bytes = (MIG_0006 / "triage.sql").read_bytes()
-    assert extracted.encode("utf-8") == canonical_bytes, (
+    assert extracted_bytes == canonical_bytes, (
         "0006/README.md 中的分诊 SQL 与 0006/triage.sql 存在字节级漂移"
     )
 

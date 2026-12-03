@@ -147,21 +147,25 @@ rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT
 **逐字节一致性核对**（⛔ 必须在执行任何迁移或 P6/P6b 之前通过；不得只看 rsync 输出文件名就放行）：
 
 ```
-for pair in \
-  "sql/schema.sql:backend/sql/schema.sql" \
-  "sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" \
-  "sql/2026-08-24-qmt-nas-p11-insert-training-sets.sql:docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" \
-  "sql/2026-08-24-qmt-nas-p15-reset-training-sets.sql:docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" \
-  "sql/2026-12-02-qmt-nas-p11c-relativize-file-path.sql:docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql" \
-  "sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql:docs/runbooks/2026-12-02-qmt-nas-p11c-rollback-file-path.sql" \
-  "sql/migrations/0005_schema_version_fail_closed/forward.sql:backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" \
-  "sql/migrations/0005_schema_version_fail_closed/rollback.sql:backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" \
-  "sql/migrations/0006_training_sets_relative_file_path/forward.sql:backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" \
-  "sql/migrations/0006_training_sets_relative_file_path/rollback.sql:backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" \
-  "sql/migrations/0006_training_sets_relative_file_path/triage.sql:backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql"; do
-  r="${pair%%:*}"; l="${pair##*:}"
-  ssh $NAS "cat \"$DIR/$r\"" | diff -q - "$WT/$l" || { echo "SYNC_DIFF_FAIL: $r"; break; }
-done && echo ALL_SQL_SYNCED
+(
+  set -o pipefail
+  for pair in \
+    "sql/schema.sql:backend/sql/schema.sql" \
+    "sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" \
+    "sql/2026-08-24-qmt-nas-p11-insert-training-sets.sql:docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" \
+    "sql/2026-08-24-qmt-nas-p15-reset-training-sets.sql:docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" \
+    "sql/2026-12-02-qmt-nas-p11c-relativize-file-path.sql:docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql" \
+    "sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql:docs/runbooks/2026-12-02-qmt-nas-p11c-rollback-file-path.sql" \
+    "sql/migrations/0005_schema_version_fail_closed/forward.sql:backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" \
+    "sql/migrations/0005_schema_version_fail_closed/rollback.sql:backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" \
+    "sql/migrations/0006_training_sets_relative_file_path/forward.sql:backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" \
+    "sql/migrations/0006_training_sets_relative_file_path/rollback.sql:backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" \
+    "sql/migrations/0006_training_sets_relative_file_path/triage.sql:backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql"; do
+    r="${pair%%:*}"; l="${pair##*:}"
+    ssh -n $NAS "test -f \"$DIR/$r\" && cat \"$DIR/$r\"" | diff -q - "$WT/$l" || { echo "SYNC_DIFF_FAIL: $r"; exit 1; }
+  done
+  echo ALL_SQL_SYNCED
+)
 ```
 
 - ✅ 通过：最后打印 `ALL_SQL_SYNCED`（任一文件未同步或字节不符立即打印 `SYNC_DIFF_FAIL` 并停止）
@@ -260,30 +264,59 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
    - 必须保留并脱敏核验既有 `$DIR/.env`（`ssh $NAS "cd $DIR && sed 's/=.*/=<hidden>/' .env"`），确认 `db` 已启动后，在进入任一后续步骤前先执行下方 **零密码回显的正/反双向口令认证校验**（仅输出 `AUTH_POS_OK` / `AUTH_NEG_OK`）：
 
 ```
-ssh $NAS "cd $DIR && NET=\$(docker inspect -f '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}} {{end}}' kline-trainer-db-1) && docker compose config --format json | python3 -c '
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" HOME=\"\$HOME\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" config --format json | env -u PYTHONOPTIMIZE python3 -c '
 import json, os, subprocess, sys
 from urllib.parse import unquote, urlsplit
+d = sys.argv[1]
 cfg = json.load(sys.stdin)
 dsn = cfg[\"services\"][\"api\"][\"environment\"][\"DATABASE_URL\"]
 u = urlsplit(dsn)
 user = unquote(u.username or \"\")
 pw = unquote(u.password or \"\")
-host = u.hostname or \"db\"
-port = str(u.port or 5432)
+host = u.hostname or \"\"
+port = str(u.port or \"\")
 db = (u.path or \"\").lstrip(\"/\")
-net = sys.argv[1].split()[0]
+if host != \"db\" or port != \"5432\":
+    raise SystemExit(\"BAD_DB_TARGET\")
+if not user or not pw or not db:
+    raise SystemExit(\"BAD_DB_CRED_FIELDS\")
+clean_env = {\"PATH\": os.environ.get(\"PATH\", \"\"), \"HOME\": os.environ.get(\"HOME\", \"\")}
+cids = subprocess.check_output(
+    [\"docker\", \"compose\", \"--project-name\", \"kline-trainer\", \"--project-directory\", d,
+     \"-f\", f\"{d}/docker-compose.yml\", \"--env-file\", f\"{d}/.env\", \"ps\", \"-q\", \"db\"],
+    env=clean_env, text=True,
+).splitlines()
+if len(cids) != 1 or not cids[0].strip():
+    raise SystemExit(f\"BAD_DB_CID_COUNT={len(cids)}\")
+db_cid = cids[0].strip()
+nets_raw = subprocess.check_output(
+    [\"docker\", \"inspect\", \"-f\", \"{{json .NetworkSettings.Networks}}\", db_cid],
+    env=clean_env, text=True,
+)
+cand_nets = list((json.loads(nets_raw) or {}).keys())
+proj_nets = []
+for n in cand_nets:
+    net_info = json.loads(subprocess.check_output(
+        [\"docker\", \"network\", \"inspect\", \"-f\", \"{{json .}}\", n], env=clean_env, text=True
+    ))
+    lbls = net_info.get(\"Labels\") or {}
+    if lbls.get(\"com.docker.compose.project\") == \"kline-trainer\":
+        proj_nets.append(n)
+if len(proj_nets) != 1 or proj_nets[0] != \"kline-trainer_default\":
+    raise SystemExit(f\"BAD_DB_NETWORK={proj_nets}\")
+net = proj_nets[0]
 img = \"postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c\"
 base = [\"docker\", \"run\", \"--rm\", \"-i\", \"--network\", net, \"-e\", \"PGPASSWORD\", img,
-        \"psql\", \"-h\", host, \"-p\", port, \"-U\", user, \"-d\", db, \"-tAc\", \"SELECT 1;\"]
-pos = subprocess.run(base, env={**os.environ, \"PGPASSWORD\": pw}, capture_output=True, text=True)
+        \"psql\", \"-h\", \"db\", \"-p\", \"5432\", \"-U\", user, \"-d\", db, \"-tAc\", \"SELECT 1;\"]
+pos = subprocess.run(base, env={**clean_env, \"PGPASSWORD\": pw}, capture_output=True, text=True)
 if pos.returncode != 0 or pos.stdout.strip() != \"1\":
     raise SystemExit(\"AUTH_POS_FAIL\")
 print(\"AUTH_POS_OK\")
-neg = subprocess.run(base, env={**os.environ, \"PGPASSWORD\": \"__WRONG_PW_SENTINEL__\"}, capture_output=True, text=True)
+neg = subprocess.run(base, env={**clean_env, \"PGPASSWORD\": \"__WRONG_PW_SENTINEL__\"}, capture_output=True, text=True)
 if neg.returncode == 0 or \"password authentication failed\" not in (neg.stderr or \"\"):
     raise SystemExit(\"AUTH_NEG_FAIL\")
 print(\"AUTH_NEG_OK\")
-' \"\$NET\""
+' \"$DIR\""
 ```
 
 - ✅ 通过：输出**仅**包含 `AUTH_POS_OK` 与 `AUTH_NEG_OK`（Compose JSON、口令与 `DATABASE_URL` 全程留在 NAS 远端 `python3` 内存中，`psql` 命令行零口令参数、零 stdout/stderr 回显）
@@ -731,13 +764,15 @@ docker save kline-trainer-api:latest | ssh $NAS 'docker load'
 3. **使用与后续 `up` 完全一致的 Compose 调用方式与受控环境**（显式指定 `--project-name kline-trainer --project-directory "$DIR" -f "$DIR/docker-compose.yml" --env-file "$DIR/.env"` 且隔离外部环境变量），在 NAS 远端通过管道 `docker compose config --format json | python3 -c ...` 于内存中校验渲染出的 `services.api.ports` **有且仅有一项绑定**且精确等于 `127.0.0.1:8010->8000`（**严禁打印完整 JSON、口令或 `DATABASE_URL`**，仅输出 `PORTS_OK`）：
 
 ```
-ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" HOME=\"\$HOME\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" config --format json | python3 -c '
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" HOME=\"\$HOME\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" config --format json | env -u PYTHONOPTIMIZE python3 -c '
 import json, sys
 cfg = json.load(sys.stdin)
 ports = cfg[\"services\"][\"api\"][\"ports\"]
-assert len(ports) == 1, f\"BAD_PORTS_LEN={len(ports)}\"
+if not isinstance(ports, list) or len(ports) != 1:
+    raise SystemExit(f\"BAD_PORTS_LEN={len(ports) if isinstance(ports, list) else type(ports).__name__}\")
 p = ports[0]
-assert p.get(\"host_ip\") == \"127.0.0.1\" and str(p.get(\"published\")) == \"8010\" and int(p.get(\"target\")) == 8000, \"BAD_API_PORT_BIND\"
+if p.get(\"host_ip\") != \"127.0.0.1\" or str(p.get(\"published\")) != \"8010\" or int(p.get(\"target\")) != 8000:
+    raise SystemExit(\"BAD_API_PORT_BIND\")
 print(\"PORTS_OK\")
 '"
 ```
@@ -782,13 +817,13 @@ ssh $NAS "docker exec kline-trainer-api-1 sh -c 'ls /data/training-sets && (touc
 **三行回环只读下载烟测（仅在真实 3 行均存在于 `training_sets` 时执行，且不修改租约状态）**：
 
 ```
-ssh $NAS "docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM training_sets ORDER BY id;'" > /tmp/smoke_before.txt && wc -l /tmp/smoke_before.txt
+ssh $NAS "docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK
 ```
 
 对 `/tmp/smoke_before.txt` 中的**全部 3 个 `id`** 在 NAS 回环逐一调用 `GET http://127.0.0.1:8010/training-set/{id}/download`，校验 HTTP `200`、`Content-Type: application/zip`、`Content-MD5` 与下载字节 CRC32 均与库内 `content_hash` 完全一致：
 
 ```
-ssh $NAS "python3 - <<'PY'
+ssh $NAS "env -u PYTHONOPTIMIZE python3 - <<'PY'
 import base64, hashlib, subprocess, urllib.request, zlib
 rows = subprocess.check_output(
     [\"docker\", \"exec\", \"kline-trainer-db-1\", \"psql\", \"-U\", \"kline\", \"-d\", \"kline_trainer\",
@@ -796,17 +831,23 @@ rows = subprocess.check_output(
      \"SELECT id, content_hash FROM training_sets ORDER BY id;\"],
     text=True,
 ).splitlines()
-assert len(rows) == 3, f\"BAD_ROW_COUNT={len(rows)}\"
+if len(rows) != 3:
+    raise SystemExit(f\"BAD_ROW_COUNT={len(rows)}\")
 for line in rows:
     tid, want_crc = line.split(\"|\")
     with urllib.request.urlopen(f\"http://127.0.0.1:8010/training-set/{tid}/download\", timeout=15) as resp:
-        assert resp.status == 200, resp.status
-        assert resp.headers.get(\"Content-Type\", \"\").startswith(\"application/zip\"), resp.headers.get(\"Content-Type\")
+        if resp.status != 200:
+            raise SystemExit(f\"BAD_STATUS id={tid} status={resp.status}\")
+        ctype = resp.headers.get(\"Content-Type\", \"\")
+        if not ctype.startswith(\"application/zip\"):
+            raise SystemExit(f\"BAD_CTYPE id={tid} ctype={ctype}\")
         data = resp.read()
         got_crc = f\"{zlib.crc32(data) & 0xffffffff:08x}\"
-        assert got_crc == want_crc, f\"CRC_MISMATCH id={tid} got={got_crc} want={want_crc}\"
+        if got_crc != want_crc:
+            raise SystemExit(f\"CRC_MISMATCH id={tid} got={got_crc} want={want_crc}\")
         want_md5 = base64.b64encode(hashlib.md5(data).digest()).decode(\"ascii\")
-        assert resp.headers.get(\"Content-MD5\") == want_md5, f\"MD5_MISMATCH id={tid}\"
+        if resp.headers.get(\"Content-MD5\") != want_md5:
+            raise SystemExit(f\"MD5_MISMATCH id={tid}\")
 print(\"LOOPBACK_3ROW_DOWNLOAD_OK\")
 PY"
 ```
@@ -1016,7 +1057,7 @@ ssh $NAS "$DIR/2026-08-24-qmt-nas-expose.sh renew 7200"
 - ⚠️ 若 `status` 报 `WATCHDOG_OWNERSHIP_LOST`，或 `renew` 报 `RENEW_FAILED` —— 说明端点可能开着却没有看门狗，脚本会**当场同步关闭**；⛔ **严禁直接重跑 `open`**，必须严格串联执行 **`P16 close` → `P15` 库侧复位 + 手机删 App 重装（缺一作废 G2/G4）→ 复查 `total_rows = 3 AND reservable_rows = 3` → 当场重跑 `P11b` peer 检查 → 回到 `P12 open`**
 - ⚠️ 看门狗的状态文件放在 `<部署目录>/.expose-state/`（权限 700），**不放 `/tmp`**。原因（codex 评审 R17）：旧设计把「状态文件不在了」当成「你主动撤销了」—— 可是「主动撤销」和「被 `/tmp` 清理掉 / 被误删」**长得一模一样**，后者发生时看门狗会安静退出而端点还开着。现在**状态没了 = 情况不明**：它会先去读端点的真实状态，**只有确认关着才允许退出**，否则强制关闭。
   **实测**：删掉状态文件且端点确实关着 → 记 `WATCHDOG_EXIT_VERIFIED_CLOSED` 后才退出；删掉状态文件且读不到端点状态 → 记 `WATCHDOG_STATE_LOST_BUT_SERVE_OPEN` 并进入关闭重试。
-- ⚠️ 若任何一条命令打印 `LOCK_TIMEOUT` —— 说明**另有一个 open / close / 开机守卫正在跑**，本次**什么都没做**（不是失败，也不是成功）。等它跑完再重试。这把互斥锁是为了防止「一边在关、一边在开」互相拆台（codex 评审 R11）
+- ⚠️ 若任何一条命令打印 `LOCK_TIMEOUT` —— 说明**另有一个 open / close / 开机守卫正在跑**，本次**什么都没做**（不是失败，也不是成功）。对于非 `open` 命令（如 `status`/`close`），可等其跑完后再重试；⛔ **但若 `LOCK_TIMEOUT` 发生在 `P12 open` 上，严禁直接重跑 `open`**：必须先查 `status` / 执行 `P16 close`，并在任何重新开放前完整走完串联重开流程（**`P16 close` → `P15` 库侧复位 + 手机删 App 重装 → 复查 `total_rows = 3 AND reservable_rows = 3` → 当场重跑 `P11b` peer 检查 → 回到 `P12 open`**）。这把互斥锁是为了防止「一边在关、一边在开」互相拆台（codex 评审 R11）
 - ⚠️ 若 `LOCK_TIMEOUT` **反复出现**：多半是有一个「关不掉的关闭」在后台一直重试（它会一直占着锁 —— 这是有意的失败关闭行为）。查 `<部署目录>/.expose-state/` 旁边的日志，看有没有成串的 `CLOSE_RETRY`；那说明 docker 或 tailscale 容器出了问题，先把它修好
 
 ⚠️ **NAS 如果重启过**：看门狗进程会被杀掉，而 tailscale 的 serve 配置是持久的 —— 端点会自己回来却没人看着。`status` 会把这种情况明确报成 `WATCHDOG_PROCESS_MISSING`。看到它就立刻跑 `close`。
