@@ -1,0 +1,54 @@
+# Observation-only SwiftLint configuration (v0.65.1)
+excluded:
+  - .build
+  - .dev
+  - .git
+  - .superpowers
+  - .venv
+  - .worktrees
+  - DerivedData
+  - artifacts
+  - docs
+  - fixtures
+
+disabled_rules:
+  - identifier_name # Chart/indicator math uses short domain names (x, y, ma, k, d, j)
+
+opt_in_rules:
+  - force_unwrapping
+  - unused_closure_parameter
+  - unused_optional_binding
+  - unused_control_flow_label
+  - unused_setter_value
+
+cyclomatic_complexity:
+  warning: 10
+  error: 20
+
+function_body_length:
+  warning: 60
+  error: 120
+
+type_body_length:
+  warning: 350
+  error: 600
+
+file_length:
+  warning: 500
+  error: 1000
+
+nesting:
+  type_level: 2
+  function_level: 3
+
+function_parameter_count:
+  warning: 6
+  error: 8
+
+large_tuple:
+  warning: 3
+  error: 4
+
+line_length:
+  warning: 140
+  error: 200
