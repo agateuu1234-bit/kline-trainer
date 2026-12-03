@@ -144,10 +144,20 @@ def _require_universe(universe: object) -> dict:
         got = sorted(universe) if isinstance(universe, dict) else type(universe).__name__
         raise ValueError(
             f"universe 必须是三层字典，键恰为 {list(MARKETS)}，读到 {got}")
+    seen: set[str] = set()
     for mk in MARKETS:
-        if not isinstance(universe[mk], list):
+        layer = universe[mk]
+        if not isinstance(layer, list):
             raise ValueError(
-                f"universe[{mk}] 必须是列表，读到 {type(universe[mk]).__name__}")
+                f"universe[{mk}] 必须是列表，读到 {type(layer).__name__}")
+        for idx, code in enumerate(layer):
+            if not isinstance(code, str) or STOCK_CODE_RE.match(code) is None:
+                raise ValueError(f"universe[{mk}][{idx}] 不是合法股票代码：{code!r}")
+            if not code.endswith("." + mk):
+                raise ValueError(f"universe[{mk}][{idx}] = {code!r} 后缀与市场不符")
+            if code in seen:
+                raise ValueError(f"universe 出现重复股票代码：{code!r}")
+            seen.add(code)
     return universe
 
 

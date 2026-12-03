@@ -729,3 +729,22 @@ def test_prefilter_checks_both_periods_present_not_just_one():
         entries = {(code, present): full[(code, present)]}
         codes, stats = prefilter(entries)
         assert codes == [] and stats.rejected_incomplete == 1, f"只有 {present} 时没被拦住"
+
+
+@pytest.mark.parametrize(
+    "bad_uni",
+    [
+        {"SH": ["../escape"], "SZ": [], "BJ": []},
+        {"SH": ["000001.SZ"], "SZ": [], "BJ": []},
+        {"SH": ["600000.SH", "600000.SH"], "SZ": [], "BJ": []},
+        {"SH": ["600000.SH"], "SZ": ["600000.SH"], "BJ": []},
+        {"SH": [123], "SZ": [], "BJ": []},
+    ],
+)
+def test_plan_batch_and_fresh_slots_reject_malformed_universe_members(bad_uni):
+    zero = {"SH": 0, "SZ": 0, "BJ": 0}
+    quota = {"SH": 1, "SZ": 1, "BJ": 0}
+    with pytest.raises(ValueError):
+        fresh_slots(bad_uni, zero, quota)
+    with pytest.raises(ValueError):
+        plan_batch(bad_uni, zero, quota)

@@ -89,7 +89,11 @@ class _CliArgumentParser(argparse.ArgumentParser):
         raise _CliArgumentError((message or f"argument error (status={status})").strip())
 
     def error(self, message: str) -> NoReturn:
-        raise _CliArgumentError(message)
+        if "unrecognized arguments:" in message:
+            raise _CliArgumentError("存在未识别的命令行参数")
+        if "invalid " in message and " value:" in message:
+            raise _CliArgumentError("命令行参数值格式非法")
+        raise _CliArgumentError(qmt_staging.redact_smb_credentials(message))
 
 
 def _parse_quota_arg(raw: str | None) -> dict[str, int] | None:
@@ -100,16 +104,16 @@ def _parse_quota_arg(raw: str | None) -> dict[str, int] | None:
     out: dict[str, int] = {}
     for item in raw.split(","):
         if "=" not in item:
-            raise _CliArgumentError(f"--quota 项 {item!r} 缺少 '='，期望 MARKET=INT")
+            raise _CliArgumentError("--quota 项缺少 '='，期望 MARKET=INT")
         mk, val_str = item.split("=", 1)
         if mk not in qmt_pool.MARKETS:
             raise _CliArgumentError(
-                f"--quota 出现未知市场 {mk!r}，只允许 {list(qmt_pool.MARKETS)}"
+                f"--quota 出现未知市场，只允许 {list(qmt_pool.MARKETS)}"
             )
         if mk in out:
             raise _CliArgumentError(f"--quota 市场 {mk!r} 重复")
         if _NONNEG_INT_RE.match(val_str) is None:
-            raise _CliArgumentError(f"--quota[{mk}] 必须是非负整数，收到 {val_str!r}")
+            raise _CliArgumentError(f"--quota[{mk}] 必须是非负整数")
         out[mk] = int(val_str, 10)
     return qmt_pool.resolve_quota(out)
 
@@ -118,7 +122,7 @@ def _parse_max_bytes_arg(raw: str | None) -> int:
     if raw is None:
         return qmt_staging.DEFAULT_MAX_BYTES
     if _NONNEG_INT_RE.match(raw) is None:
-        raise _CliArgumentError(f"--max-bytes 必须是非负整数，收到 {raw!r}")
+        raise _CliArgumentError("--max-bytes 必须是非负整数")
     val = int(raw, 10)
     if val <= 0:
         raise _CliArgumentError("--max-bytes 必须是正整数")
@@ -168,18 +172,20 @@ def parse_args(
             raise _CliArgumentError(
                 "--snapshot-gmt-token 与 --confirm-no-export-window 互斥，只能选其一"
             )
-    norm_err: str | None = None
-    norm_src = ""
-    norm_dest = ""
-    try:
-        qmt_staging.reject_raw_smb_path(ns.source, label="--source")
-        qmt_staging.reject_raw_smb_path(ns.dest, label="--dest")
-        norm_src = qmt_fsroot.normalize_abs_path(ns.source)
-        norm_dest = qmt_fsroot.normalize_abs_path(ns.dest)
-    except (qmt_staging.StagingBoundaryError, qmt_fsroot.PathDisciplineError) as exc:
-        norm_err = qmt_staging.redact_smb_credentials(str(exc))
-    if norm_err is not None:
-        raise _CliArgumentError(norm_err)
+    norm_paths: dict[str, str] = {}
+    for label, raw in (("--source", ns.source), ("--dest", ns.dest)):
+        norm_err: str | None = None
+        try:
+            qmt_staging.reject_raw_smb_path(raw, label=label)
+            norm_paths[label] = qmt_fsroot.normalize_abs_path(raw)
+        except qmt_staging.StagingBoundaryError as exc:
+            norm_err = qmt_staging.redact_smb_credentials(str(exc))
+        except qmt_fsroot.PathDisciplineError:
+            norm_err = f"{label} 必须是合法的 POSIX 绝对路径"
+        if norm_err is not None:
+            raise _CliArgumentError(norm_err)
+    norm_src = norm_paths["--source"]
+    norm_dest = norm_paths["--dest"]
 
     return FetchOptions(
         source=norm_src,
@@ -242,6 +248,8 @@ def _discover_source_pairs(src_fd: int) -> dict[tuple[str, str], list[str]]:
 
 
 def _cleanup_tmp_stock_dir(tmp_fd: int, stock_code: str) -> None:
+    if not isinstance(stock_code, str) or qmt_pool.STOCK_CODE_RE.match(stock_code) is None:
+        raise qmt_staging.StagingIntegrityError(f"非法股票临时目录名：{stock_code!r}")
     try:
         sub_fd = os.open(
             stock_code, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=tmp_fd
@@ -284,11 +292,14 @@ def _copy_pair_to_tmp(
     remaining: int,
 ) -> tuple[int, str, int, str]:
     rel_1m, rel_daily = pair
+    created = False
+    stock_tmp_fd = -1
     os.mkdir(stock_code, mode=0o755, dir_fd=tmp_fd)
-    stock_tmp_fd = os.open(
-        stock_code, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=tmp_fd
-    )
+    created = True
     try:
+        stock_tmp_fd = os.open(
+            stock_code, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=tmp_fd
+        )
         b_1m, s_1m = qmt_staging._stream_copy_with_budget(
             src_fd,
             rel_1m,
@@ -307,9 +318,11 @@ def _copy_pair_to_tmp(
         qmt_fsroot.full_fsync(tmp_fd)
         return b_1m, s_1m, b_daily, s_daily
     except BaseException:
-        qmt_fsroot.close_fd_or_note(stock_tmp_fd, None)
-        stock_tmp_fd = -1
-        _cleanup_tmp_stock_dir(tmp_fd, stock_code)
+        if stock_tmp_fd >= 0:
+            qmt_fsroot.close_fd_or_note(stock_tmp_fd, None)
+            stock_tmp_fd = -1
+        if created:
+            _cleanup_tmp_stock_dir(tmp_fd, stock_code)
         raise
     finally:
         if stock_tmp_fd >= 0:
@@ -351,10 +364,8 @@ def _process_one_slot(
         qmt_fsroot.BoundaryError,
         qmt_fsroot.PathEscapeError,
     ) as exc:
-        _cleanup_tmp_stock_dir(session.tmp_fd, slot.code)
         boundary_msg = qmt_staging.sanitize_exception_text(exc)
     except (OSError, qmt_staging.StagingIntegrityError) as exc:
-        _cleanup_tmp_stock_dir(session.tmp_fd, slot.code)
         session.record_stock_failure(
             slot, attempts=prev_attempts + 1, reason=qmt_staging.sanitize_exception_text(exc)
         )
@@ -408,9 +419,7 @@ def _is_snapshot_token_bound(norm_src: str, token: str | None) -> bool:
 def _is_source_fd_readonly(src_fd: int, options: FetchOptions) -> bool:
     if options.source_readonly_probe is not None:
         return bool(options.source_readonly_probe(src_fd))
-    is_ro_mount = bool(os.fstatvfs(src_fd).f_flag & getattr(os, "ST_RDONLY", 0))
-    is_ro_mode = (os.fstat(src_fd).st_mode & 0o222) == 0
-    return is_ro_mount or is_ro_mode
+    return bool(os.fstatvfs(src_fd).f_flag & getattr(os, "ST_RDONLY", 0))
 
 
 def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> None:
@@ -437,7 +446,7 @@ def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> Non
         qmt_staging.raise_sanitized(qmt_staging.StagingBoundaryError, err_msg)
     if not is_ro:
         raise qmt_staging.StagingBoundaryError(
-            "--snapshot-gmt-token 仅允许只读快照目录（当前源目录可写且未处于只读挂载）"
+            "--snapshot-gmt-token 仅允许只读挂载快照（当前源目录未处于 ST_RDONLY 只读挂载）"
         )
 
 
@@ -544,14 +553,19 @@ def run_fetch(options: FetchOptions) -> FetchResult:
         executed = False
         src_fd = qmt_fsroot.open_root(norm_src, create_leaf=False)
         try:
-            if plan:
+            if plan and not session.source_log_drifted:
                 executed = True
                 committed_count, failed_count, cap_hit = _execute_plan_slots(
                     session, src_fd, plan, options
                 )
             _fire_stage_hook(options, "before_seal", None)
             run_now = session.load_run_state()
-            if executed or run_now.source_verified == 0 or run_now.status == "running":
+            if (
+                executed
+                or session.source_log_drifted
+                or run_now.source_verified == 0
+                or run_now.status == "running"
+            ):
                 rc, status, verified, msg = _seal_batch(
                     session,
                     src_fd,

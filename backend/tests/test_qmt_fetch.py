@@ -232,7 +232,9 @@ def test_crash_after_rename_forward_promotes_and_rejects_tamper(tmp_path: Path) 
         qmt_fetch.run_fetch(_fetch_opts(src, dest_bad))
 
 
-def test_before_seal_empty_worklist_drift_and_window_proof(tmp_path: Path) -> None:
+def test_before_seal_empty_worklist_drift_and_window_proof(
+    tmp_path: Path, monkeypatch
+) -> None:
     src = _create_source(tmp_path, codes=("600000.SH",))
     dest = tmp_path / "stg_seal"
 
@@ -269,7 +271,7 @@ def test_before_seal_empty_worklist_drift_and_window_proof(tmp_path: Path) -> No
     # Writable @GMT-... directory without confirm window or read-only backing must fail closed
     snap_src = _create_source(tmp_path / "@GMT-2025.08.20-12.00.00", codes=("600000.SH",))
     writable_dest = tmp_path / "stg_gmt_writable"
-    with pytest.raises(qmt_staging.StagingBoundaryError, match="只读快照"):
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
         qmt_fetch.run_fetch(
             qmt_fetch.FetchOptions(
                 source=str(snap_src),
@@ -283,23 +285,50 @@ def test_before_seal_empty_worklist_drift_and_window_proof(tmp_path: Path) -> No
         )
     assert not writable_dest.exists()
 
-    # Read-only @GMT-... snapshot component seals cleanly without --confirm-no-export-window
-    dest_tok = tmp_path / "stg_gmt_token"
+    # Both 0o755 and 0o555 dirs on writable mounts must fail closed without ST_RDONLY
     snap_src.chmod(0o555)
     try:
-        res_tok = qmt_fetch.run_fetch(
-            qmt_fetch.FetchOptions(
-                source=str(snap_src),
-                staging_root=str(dest_tok),
-                seed="seed-fetch",
-                max_bytes=10_000_000,
-                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
-                allow_ephemeral_fs_for_test=True,
-                fs_type_probe=_durable_probe,
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
+            qmt_fetch.run_fetch(
+                qmt_fetch.FetchOptions(
+                    source=str(snap_src),
+                    staging_root=str(tmp_path / "stg_gmt_0555"),
+                    seed="seed-fetch",
+                    max_bytes=10_000_000,
+                    snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                    allow_ephemeral_fs_for_test=True,
+                    fs_type_probe=_durable_probe,
+                )
             )
-        )
     finally:
         snap_src.chmod(0o755)
+
+    # Read-only mount (ST_RDONLY via fstatvfs) seals cleanly without --confirm-no-export-window
+    dest_tok = tmp_path / "stg_gmt_token"
+    orig_fstatvfs = os.fstatvfs
+    rdonly_flag = getattr(os, "ST_RDONLY", 1)
+
+    class _RdOnlyVfs:
+        def __init__(self, inner: os.statvfs_result) -> None:
+            self._inner = inner
+            self.f_flag = inner.f_flag | rdonly_flag
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(os, "fstatvfs", lambda fd: _RdOnlyVfs(orig_fstatvfs(fd)))
+    res_tok = qmt_fetch.run_fetch(
+        qmt_fetch.FetchOptions(
+            source=str(snap_src),
+            staging_root=str(dest_tok),
+            seed="seed-fetch",
+            max_bytes=10_000_000,
+            snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+            allow_ephemeral_fs_for_test=True,
+            fs_type_probe=_durable_probe,
+        )
+    )
+    monkeypatch.undo()
     assert res_tok.exit_code == 0 and res_tok.status == "completed" and res_tok.source_verified == 1
 
     # Explicit read-only mount probe override (covers read-only CIFS/NFS on root CI)
@@ -317,7 +346,7 @@ def test_before_seal_empty_worklist_drift_and_window_proof(tmp_path: Path) -> No
         )
     )
     assert res_probe.exit_code == 0 and res_probe.source_verified == 1
-    with pytest.raises(qmt_staging.StagingBoundaryError, match="只读快照"):
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
         qmt_fetch.run_fetch(
             qmt_fetch.FetchOptions(
                 source=str(snap_src),
@@ -620,3 +649,71 @@ def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
     assert rc == 1
     assert "UltraSecret42" not in err.getvalue()
     assert "<redacted>@fileserver/share" in err.getvalue()
+
+
+def test_crash_resume_export_log_drift_seals_failed_and_cleanup_guards(
+    tmp_path: Path, monkeypatch
+) -> None:
+    src = _create_source(tmp_path / "crash_drift", codes=("600000.SH",))
+    dest = tmp_path / "stg_crash_drift"
+
+    def _abort_before_seal(stage: str, _code: str | None) -> None:
+        if stage == "before_seal":
+            raise _InjectedCrash("crash-before-seal")
+
+    with pytest.raises(_InjectedCrash):
+        qmt_fetch.run_fetch(_fetch_opts(src, dest, on_stage=_abort_before_seal))
+
+    conn = sqlite3.connect(str(dest / qmt_staging.SQLITE_DB_NAME))
+    row_mid = conn.execute("SELECT status, source_verified FROM runs WHERE run_id = 1").fetchone()
+    conn.close()
+    assert row_mid == ("running", 0)
+
+    # Mutate export_log.csv on the SAME source path -> empty-plan resume must seal failed
+    exp = src / qmt_staging.EXPORT_LOG_NAME
+    exp.write_text(exp.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    res = qmt_fetch.run_fetch(_fetch_opts(src, dest))
+    assert res.exit_code == 1 and res.status == "failed" and res.source_verified == 0
+
+    conn = sqlite3.connect(str(dest / qmt_staging.SQLITE_DB_NAME))
+    row_after = conn.execute(
+        "SELECT status, source_verified FROM runs WHERE run_id = 1"
+    ).fetchone()
+    conn.close()
+    assert row_after == ("failed", 0)
+
+    # Guard _cleanup_tmp_stock_dir input and verify lookup err skips cleanup
+    probe_dir_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(qmt_staging.StagingIntegrityError):
+            qmt_fetch._cleanup_tmp_stock_dir(probe_dir_fd, "../escape")
+    finally:
+        qmt_staging.qmt_fsroot.close_fd_or_note(probe_dir_fd, None)
+
+    cleanup_calls: list[str] = []
+    monkeypatch.setattr(
+        qmt_fetch, "_cleanup_tmp_stock_dir", lambda _fd, c: cleanup_calls.append(c)
+    )
+    src_miss = _create_source(tmp_path / "miss", codes=("600000.SH",), skip_pair={"600000.SH"})
+    dest_miss = tmp_path / "stg_miss"
+    res_miss = qmt_fetch.run_fetch(_fetch_opts(src_miss, dest_miss))
+    assert res_miss.failed_count == 1
+    assert cleanup_calls == []
+
+
+def test_cli_quote_containing_smb_redacted_and_suppressed(tmp_path: Path) -> None:
+    d_arg = str(tmp_path / "d")
+    pre = "QuoPre77"
+    suf = "QuoSuf88"
+    bad_cred_uri = f'smb://alice:{pre}"{suf}@nas.local/share'
+    cases = [
+        ["--source", bad_cred_uri, "--dest", d_arg, "--seed", "s"],
+        ["--source", str(tmp_path), "--dest", d_arg, "--seed", "s", "--quota", bad_cred_uri],
+        ["--source", str(tmp_path), "--dest", d_arg, "--seed", "s", "--max-bytes", bad_cred_uri],
+        ["--source", str(tmp_path), "--dest", d_arg, "--seed", "s", bad_cred_uri],
+    ]
+    for argv in cases:
+        out, err = io.StringIO(), io.StringIO()
+        assert qmt_fetch.main(argv, stdout=out, stderr=err) == 2
+        text = err.getvalue()
+        assert pre not in text and suf not in text

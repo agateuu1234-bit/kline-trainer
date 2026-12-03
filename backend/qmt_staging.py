@@ -82,16 +82,14 @@ _LINUX_FS_MAGIC: dict[int, str] = {
     0x65735546: "fuse",
 }
 
-_SMB_SCHEME_SPACE_CRED_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\r\n\"'<>@/]+@[^\s\"'<>]+")
-_UNC_SLASH_SPACE_CRED_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\r\n\"'<>@/]+@[^\s\"'<>]+")
-_UNC_BACKSLASH_SPACE_CRED_RE = re.compile(r"\\\\[^\r\n\"'<>@\\]+@[^\s\"'<>]+")
-_SMB_SCHEME_RE = re.compile(
-    r"(?i)\b(?:smbs?|cifs)://[^\s\"'<>]+"
-)
-_UNC_SLASH_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\s\"'<>]+")
-_UNC_BACKSLASH_RE = re.compile(r"\\\\[^\s\"'<>]+")
+_SMB_SCHEME_SPACE_CRED_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\r\n@/]+@[^\s\"'<>]+")
+_UNC_SLASH_SPACE_CRED_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\r\n@/]+@[^\s\"'<>]+")
+_UNC_BACKSLASH_SPACE_CRED_RE = re.compile(r"\\\\[^\r\n@\\]+@[^\s\"'<>]+")
+_SMB_SCHEME_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\s<>]+")
+_UNC_SLASH_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\s<>]+")
+_UNC_BACKSLASH_RE = re.compile(r"\\\\[^\s<>]+")
 _BARE_CRED_HOST_RE = re.compile(
-    r"(?<![A-Za-z0-9_@])[^\s/\\\"'<>:@]+:[^\s/\\\"'<>@]+@([^\s/\\\"'<>]+)"
+    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\<>@]+@([^\s/\\\"'<>]+)"
 )
 _RAW_SMB_PREFIX_RE = re.compile(r"(?i)^(?:(?:smbs?|cifs)://|//|\\\\)")
 _INLINE_CRED_RE = re.compile(
@@ -1389,6 +1387,15 @@ def _read_fd_mount_id(fd: int) -> str | None:
     return None
 
 
+def _resolve_required_mount_id(
+    fd: int, *, label: str, reader: Callable[[int], str | None], required: bool
+) -> str | None:
+    mid = reader(fd)
+    if required and not mid:
+        raise StagingBoundaryError(f"{label} 无法确认 Linux 挂载点 mount_id，拒绝操作")
+    return mid
+
+
 def _assert_child_dir_same_mount(
     fds: tuple[int, int],
     *,
@@ -1414,10 +1421,13 @@ def _assert_child_dir_same_mount(
             qmt_fsroot.close_fd_or_note(dotdot_fd, None)
     if (dotdot_st.st_dev, dotdot_st.st_ino) != (parent_st.st_dev, parent_st.st_ino):
         raise StagingBoundaryError(f"{label} 跨越绑定挂载边界（父目录不匹配），拒绝操作")
-    if expected_mount_id is not None:
+    required = sys.platform.startswith("linux") or (mount_id_reader is not None)
+    if required or expected_mount_id is not None:
         reader = mount_id_reader or _read_fd_mount_id
-        child_mid = reader(child_fd)
-        if not child_mid or child_mid != expected_mount_id:
+        child_mid = _resolve_required_mount_id(
+            child_fd, label=label, reader=reader, required=True
+        )
+        if expected_mount_id is None or child_mid != expected_mount_id:
             raise StagingBoundaryError(f"{label} 跨越绑定挂载边界（mount_id 不匹配），拒绝操作")
 
 
@@ -1433,10 +1443,12 @@ def _clean_dir_contents(
     if os.fstat(dir_fd).st_dev != expected_dev:
         raise StagingBoundaryError(f"{label} 跨越文件系统挂载边界，拒绝清理")
     reader = mount_id_reader or _read_fd_mount_id
-    cur_mid = reader(dir_fd)
-    if expected_mount_id is not None and (not cur_mid or cur_mid != expected_mount_id):
+    required = sys.platform.startswith("linux") or (mount_id_reader is not None)
+    cur_mid = _resolve_required_mount_id(
+        dir_fd, label=label, reader=reader, required=required
+    )
+    if expected_mount_id is not None and cur_mid != expected_mount_id:
         raise StagingBoundaryError(f"{label} 跨越绑定挂载边界，拒绝清理")
-    dir_mount_id = expected_mount_id if expected_mount_id is not None else cur_mid
     with os.scandir(dir_fd) as it:
         entries = list(it)
     for entry in entries:
@@ -1454,15 +1466,15 @@ def _clean_dir_contents(
                     (dir_fd, sub_fd),
                     label=f"{label}/{entry.name}",
                     expected_dev=expected_dev,
-                    expected_mount_id=dir_mount_id,
-                    mount_id_reader=reader,
+                    expected_mount_id=cur_mid,
+                    mount_id_reader=reader if required else None,
                 )
                 _clean_dir_contents(
                     sub_fd,
                     label=f"{label}/{entry.name}",
                     expected_dev=expected_dev,
-                    expected_mount_id=dir_mount_id,
-                    mount_id_reader=reader,
+                    expected_mount_id=cur_mid,
+                    mount_id_reader=reader if required else None,
                 )
             finally:
                 qmt_fsroot.close_fd_or_note(sub_fd, None)
@@ -1871,15 +1883,28 @@ def _check_committed_inventory(
     return committed_map
 
 
+def _parse_and_validate_universe(raw_json: str) -> dict[str, list[str]]:
+    err_msg: str | None = None
+    try:
+        data = json.loads(raw_json)
+        return qmt_pool._require_universe(data)
+    except (json.JSONDecodeError, ValueError, TypeError) as exc:
+        err_msg = f"run_universe 数据损坏：{exc}"
+    if err_msg is not None:
+        raise_sanitized(StagingIntegrityError, err_msg)
+    return {}
+
+
 def _validate_resume_run_identity(
     conn: sqlite3.Connection, options: StagingOptions, precheck: PrecheckResult
-) -> RunState:
+) -> tuple[RunState, bool]:
     run = _load_run_state_raw(conn)
     if run is None:
         raise StagingIntegrityError("runs 缺失")
     uni_row = conn.execute("SELECT universe_json FROM run_universe WHERE run_id = 1").fetchone()
     if uni_row is None:
         raise StagingIntegrityError("run_universe 缺失")
+    _parse_and_validate_universe(uni_row[0])
     if run.seed != options.seed:
         raise StagingIntegrityError(
             f"seed 不匹配：staging={run.seed!r}, requested={options.seed!r}"
@@ -1889,12 +1914,16 @@ def _validate_resume_run_identity(
             "请求源路径与既有 staging 记录不一致，拒绝混源续传："
             f"staging={run.source_path_norm!r}, requested={precheck.norm_src!r}"
         )
-    if (precheck.export_log_bytes, precheck.export_log_sha256) != (
+    drifted = (precheck.export_log_bytes, precheck.export_log_sha256) != (
         run.export_log_bytes,
         run.export_log_sha256,
-    ):
+    )
+    allow_drift_to_seal = run.status == "running" or (
+        run.source_verified == 0 and run.status != "failed"
+    )
+    if drifted and not allow_drift_to_seal:
         raise StagingIntegrityError("源 export_log.csv 与既有 staging 记录不一致，拒绝混源续传")
-    return run
+    return run, drifted
 
 
 def _reconcile_existing_run(
@@ -1904,7 +1933,7 @@ def _reconcile_existing_run(
     precheck: PrecheckResult,
 ) -> RunState:
     stg_fd, tmp_fd, committed_fd = fds
-    run = _validate_resume_run_identity(conn, options, precheck)
+    run, _ = _validate_resume_run_identity(conn, options, precheck)
 
     c_bytes, c_sha = read_regular_file_digest(committed_fd, EXPORT_LOG_NAME)
     if (c_bytes, c_sha) != (run.export_log_bytes, run.export_log_sha256):
@@ -1956,10 +1985,12 @@ class StagingSession:
         norm_dest: str,
         fds: tuple[int, int, int, int],
         conn: sqlite3.Connection,
+        source_log_drifted: bool = False,
     ) -> None:
         self.norm_dest = norm_dest
         self.stg_fd, self.lock_fd, self.tmp_fd, self.committed_fd = fds
         self.conn = conn
+        self.source_log_drifted = source_log_drifted
         self._closed = False
 
     def close(self) -> None:
@@ -1991,7 +2022,7 @@ class StagingSession:
         ).fetchone()
         if row is None:
             raise StagingIntegrityError("run_universe 表为空")
-        return json.loads(row[0])
+        return _parse_and_validate_universe(row[0])
 
     def load_failed_records(self) -> list[dict]:
         rows = self.conn.execute(
@@ -2221,9 +2252,15 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
     tmp_fd = -1
     committed_fd = -1
     src_fd = -1
+    source_log_drifted = False
     try:
         stg_dev = os.fstat(stg_fd).st_dev
-        stg_mid = _read_fd_mount_id(stg_fd)
+        stg_mid = _resolve_required_mount_id(
+            stg_fd,
+            label="staging_root",
+            reader=_read_fd_mount_id,
+            required=sys.platform.startswith("linux"),
+        )
         tmp_fd = _ensure_subdir(stg_fd, TMP_DIR_NAME, options)
         _assert_child_dir_same_mount(
             (stg_fd, tmp_fd),
@@ -2249,7 +2286,7 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
                 conn, src_fd, (stg_fd, tmp_fd, committed_fd), options, precheck
             )
         else:
-            _validate_resume_run_identity(conn, options, precheck)
+            _, source_log_drifted = _validate_resume_run_identity(conn, options, precheck)
             _clean_dir_contents(
                 tmp_fd, label=TMP_DIR_NAME, expected_dev=stg_dev, expected_mount_id=stg_mid
             )
@@ -2269,6 +2306,7 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
         norm_dest=precheck.norm_dest,
         fds=(stg_fd, lock_fd, tmp_fd, committed_fd),
         conn=conn,
+        source_log_drifted=source_log_drifted,
     )
 
 
@@ -2302,7 +2340,12 @@ def _verify_clean_dirs_and_fs(
     ):
         raise StagingIntegrityError("staging 目录状态不洁净或缺少关键文件")
     stg_dev = os.fstat(stg_fd).st_dev
-    stg_mid = _read_fd_mount_id(stg_fd)
+    stg_mid = _resolve_required_mount_id(
+        stg_fd,
+        label="staging_root",
+        reader=_read_fd_mount_id,
+        required=sys.platform.startswith("linux"),
+    )
     _assert_db_durable_fs(stg_fd, opts, expected_dev=stg_dev)
     committed_fd = os.open(
         COMMITTED_DIR_NAME,
@@ -2379,7 +2422,7 @@ def _verify_clean_sqlite_and_files(
         return CleanStagingSnapshot(
             staging_root=norm_dest,
             run=run,
-            universe=json.loads(uni_row[0]),
+            universe=_parse_and_validate_universe(uni_row[0]),
             committed_stocks=committed_stocks,
         )
     finally:

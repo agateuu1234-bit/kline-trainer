@@ -637,10 +637,13 @@ def test_raw_smb_path_rejected_before_normalization(tmp_path: Path) -> None:
 def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> None:
     src = _write_source_tree(tmp_path)
 
-    # 1) Empty staging_meta + foreign table -> Branch D (zero deletion)
+    # 1) Empty staging_meta + foreign table under admissible layout -> SQLite gate -> Branch D
     f_db_dir = tmp_path / "foreign_empty_meta"
-    f_db_dir.mkdir()
-    conn = sqlite3.connect(str(f_db_dir / qmt_staging.SQLITE_DB_NAME))
+    with qmt_staging.open_staging_session(_opts(src, f_db_dir)):
+        pass
+    db_f = f_db_dir / qmt_staging.SQLITE_DB_NAME
+    db_f.unlink()
+    conn = sqlite3.connect(str(db_f))
     conn.execute(
         "CREATE TABLE staging_meta "
         "(id INTEGER PRIMARY KEY, tool TEXT, schema_version INTEGER, created_at TEXT)"
@@ -648,16 +651,20 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
     conn.execute("CREATE TABLE foreign_app (k TEXT PRIMARY KEY)")
     conn.commit()
     conn.close()
-    sentinel = f_db_dir / "keep.txt"
+    sentinel = f_db_dir / "tmp" / "keep.part"
     sentinel.write_text("keep", encoding="utf-8")
+    assert qmt_staging._check_staging_meta_ro(str(db_f)) == "invalid"
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, f_db_dir))
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
-    # 2) Valid staging_meta row but missing core table (`stocks`) -> Branch D / rejected
+    # 2) Valid staging_meta row but missing core table (`stocks`) -> SQLite gate -> Branch D
     incomplete_dir = tmp_path / "incomplete_tables"
-    incomplete_dir.mkdir()
-    c2 = sqlite3.connect(str(incomplete_dir / qmt_staging.SQLITE_DB_NAME))
+    with qmt_staging.open_staging_session(_opts(src, incomplete_dir)):
+        pass
+    db_inc = incomplete_dir / qmt_staging.SQLITE_DB_NAME
+    db_inc.unlink()
+    c2 = sqlite3.connect(str(db_inc))
     c2.execute(
         "CREATE TABLE staging_meta "
         "(id INTEGER PRIMARY KEY, tool TEXT, schema_version INTEGER, created_at TEXT)"
@@ -665,8 +672,9 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
     c2.execute("INSERT INTO staging_meta VALUES (1, 'qmt_staging', 1, '2026-01-01T00:00:00Z')")
     c2.commit()
     c2.close()
-    keep2 = incomplete_dir / "keep2.txt"
+    keep2 = incomplete_dir / "tmp" / "keep2.part"
     keep2.write_text("keep2", encoding="utf-8")
+    assert qmt_staging._check_staging_meta_ro(str(db_inc)) == "invalid"
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, incomplete_dir))
     assert keep2.read_text(encoding="utf-8") == "keep2"
@@ -679,13 +687,22 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
     c3.execute("UPDATE staging_meta SET created_at = '   ' WHERE id = 1")
     c3.commit()
     c3.close()
+    assert (
+        qmt_staging._check_staging_meta_ro(str(blank_ts / qmt_staging.SQLITE_DB_NAME))
+        == "invalid"
+    )
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, blank_ts))
 
-    # 4) Foreign WAL-mode DB must be rejected as Branch D WITHOUT creating -wal/-shm sidecars
+
+def test_wal_mode_foreign_db_immutable_probe_no_sidecars(tmp_path: Path) -> None:
+    src = _write_source_tree(tmp_path)
     wal_dir = tmp_path / "foreign_wal"
-    wal_dir.mkdir()
-    c4 = sqlite3.connect(str(wal_dir / qmt_staging.SQLITE_DB_NAME))
+    with qmt_staging.open_staging_session(_opts(src, wal_dir)):
+        pass
+    db_wal = wal_dir / qmt_staging.SQLITE_DB_NAME
+    db_wal.unlink()
+    c4 = sqlite3.connect(str(db_wal))
     c4.execute("PRAGMA journal_mode=WAL")
     c4.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
     c4.execute("INSERT INTO unrelated VALUES (1)")
@@ -696,13 +713,14 @@ def test_staging_meta_strict_checks_and_wal_immutable_probe(tmp_path: Path) -> N
         p = wal_dir / f"{qmt_staging.SQLITE_DB_NAME}{suf}"
         if p.exists():
             p.unlink()
+    assert qmt_staging._check_staging_meta_ro(str(db_wal)) == "invalid"
     with pytest.raises(qmt_staging.StagingBoundaryError, match="Branch D"):
         qmt_staging.open_staging_session(_opts(src, wal_dir))
     assert not (wal_dir / f"{qmt_staging.SQLITE_DB_NAME}-wal").exists()
     assert not (wal_dir / f"{qmt_staging.SQLITE_DB_NAME}-shm").exists()
 
 
-def test_clean_dir_contents_same_dev_bind_mount_fence(tmp_path: Path) -> None:
+def test_clean_dir_contents_same_dev_bind_mount_fence(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "parent"
     sub = root / "child_mnt"
     sibling = tmp_path / "other_parent"
@@ -725,6 +743,19 @@ def test_clean_dir_contents_same_dev_bind_mount_fence(tmp_path: Path) -> None:
                 root_fd, label="tmp", expected_dev=dev, mount_id_reader=_spoof_mount
             )
         assert precious.read_bytes() == b"data"
+
+        # Unavailable mount_id fails closed rather than silently skipping check
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+            qmt_staging._clean_dir_contents(
+                root_fd, label="tmp", expected_dev=dev, mount_id_reader=lambda _fd: None
+            )
+        assert precious.read_bytes() == b"data"
+
+        monkeypatch.setattr(qmt_staging.sys, "platform", "linux")
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+            qmt_staging._clean_dir_contents(root_fd, label="tmp", expected_dev=dev)
+        assert precious.read_bytes() == b"data"
+        monkeypatch.undo()
 
         with pytest.raises(qmt_staging.StagingBoundaryError, match="父目录不匹配"):
             qmt_staging._assert_child_dir_same_mount(
@@ -825,3 +856,29 @@ def test_mixed_source_resume_rejected_and_stock_path_secret_redacted(tmp_path: P
     assert secret not in str(err.value)
     assert secret not in qmt_staging.sanitize_exception_text(err.value)
     assert err.value.__cause__ is None and err.value.__context__ is None
+
+
+def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Path) -> None:
+    src = _write_source_tree(tmp_path)
+    dest = tmp_path / "stg_bad_uni"
+    with qmt_staging.open_staging_session(_opts(src, dest)):
+        pass
+    conn = sqlite3.connect(str(dest / qmt_staging.SQLITE_DB_NAME))
+    conn.execute(
+        "UPDATE run_universe SET universe_json = ? WHERE run_id = 1",
+        ('{"SH": ["../outside"], "SZ": [], "BJ": []}',),
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="run_universe"):
+        qmt_staging.open_staging_session(_opts(src, dest))
+
+    quote_samples = [
+        ('smb://alice:pa"ssSecret1@nas.local/share', "pa\"ssSecret1"),
+        ("smb://alice:pa'ssSecret2@nas.local/share", "pa'ssSecret2"),
+        ('smb://alice:pa"ssSecret3/share', "pa\"ssSecret3"),
+        ('//alice:pa"ssSecret4/share', "pa\"ssSecret4"),
+    ]
+    for sample, secret in quote_samples:
+        red = qmt_staging.redact_smb_credentials(f"failed '{sample}'")
+        assert secret not in red and "ssSecret" not in red
