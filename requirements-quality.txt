@@ -1,0 +1,5 @@
+# Pinned quality analysis tools (separate from backend/requirements*.txt and root requirements-dev.txt)
+ruff==0.17.6
+vulture==2.16
+lizard==1.26.1
+complexipy==9.0.0
