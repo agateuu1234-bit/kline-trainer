@@ -15,5 +15,8 @@ public enum DrawingToolRegistry {
         .polyline: PolylineTool(),
         .golden: GoldenRatioTool(),
         .wave: WaveRulerTool(),
+        .cycle: CycleLineTool(),
+        .fib: FibonacciTimeTool(),
+        .timeRuler: TimeRulerTool(),
     ]
 }

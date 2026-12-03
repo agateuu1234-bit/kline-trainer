@@ -124,8 +124,8 @@ struct DrawingEditDurabilityGateTests {
     @Test("工具门端到端（codex plan-R11-F1）：未实现的已知工具线 —— 进得来、但改样式被拒")
     func unimplementedToolLineIsPreservedNotEditable() throws {
         let e = TrainingEngine.preview()
-        // 一条 `.cycle` 线（已知枚举、无未来枚举值 → D61 门不命中）；经 append 进来是**合法**的
-        let unimplemented = DrawingObject(id: "C", toolType: .cycle,
+        // 一条 `.text` 线（已知枚举、无未来枚举值 → D61 门不命中）；经 append 进来是**合法**的
+        let unimplemented = DrawingObject(id: "C", toolType: .text,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(e.appendDrawing(unimplemented) == true)      // 进来宽松（PR-1 行为，不得回归）
@@ -262,10 +262,10 @@ struct DrawingEditDurabilityGateTests {
     }
 
     /// 契约举证（spec §3 第 3 条第 ① 分量）：未实现工具线在本构建**选不中** ⇒ 路由够不着 ⇒ 用户锁不了它。
-    @Test("L8 契约: .cycle 线不出现在命中结果里（无渲染器 ⇒ 选不中），已注册工具可命中")
+    @Test("L8 契约: .text 线不出现在命中结果里（无渲染器 ⇒ 选不中），已注册工具可命中")
     @MainActor func futureToolTypeIsNotHittable() throws {
         let unimplemented = DrawingObject(
-            id: "C1", toolType: .cycle,
+            id: "C1", toolType: .text,
             anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 50.0),
                       DrawingAnchor(period: .m3, candleIndex: 5, price: 50.0)],
             isExtended: false, panelPosition: 0, revealTick: 0, period: .m3,
@@ -281,7 +281,7 @@ struct DrawingEditDurabilityGateTests {
         let hit = DrawingHitTester.firstHit(
             in: [unimplemented], point: CGPoint(x: 10, y: 50),
             mapper: mapper, tools: DrawingToolRegistry.tools)
-        #expect(hit == nil, "注册表里没有 .cycle 的渲染器，却命中了 —— 契约论点 ① 不成立")
+        #expect(hit == nil, "注册表里没有 .text 的渲染器，却命中了 —— 契约论点 ① 不成立")
         let hline = makeHorizontalDrawing(id: "H1", price: 50)
         #expect(DrawingHitTester.firstHit(in: [hline], point: CGPoint(x: 10, y: 50),
                                           mapper: mapper,

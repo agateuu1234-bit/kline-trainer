@@ -365,7 +365,7 @@ struct TrainingEngineDrawingSessionTests {
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
 
-        e.beginDrawingSession(tool: .cycle)    // .cycle 未实现（DefaultDrawingInputController）
+        e.beginDrawingSession(tool: .text)    // .text 未实现（DefaultDrawingInputController）
 
         #expect(e.drawingSession.drawingModeActive == false)
         #expect(e.drawingSession.activeDrawingTool == nil)
@@ -381,7 +381,7 @@ struct TrainingEngineDrawingSessionTests {
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
 
-        e.activateDrawingTool(.cycle, panel: .upper)
+        e.activateDrawingTool(.text, panel: .upper)
 
         #expect(e.drawingSession.drawingModeActive == false)
         #expect(e.drawingSession.activeDrawingTool == nil)
@@ -1162,7 +1162,7 @@ struct TrainingEngineDrawingSessionTests {
     @Test("工具门补完（codex plan-R11-F1 + R12-F1）：未实现的已知工具线改不动样式，但**可整条删**")
     @MainActor func unimplementedToolLineIsDeletable() throws {
         let e = TrainingEngine.preview()
-        let unimplemented = DrawingObject(id: "C", toolType: .cycle,
+        let unimplemented = DrawingObject(id: "C", toolType: .text,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(e.appendDrawing(unimplemented) == true)

@@ -23,12 +23,16 @@ struct DrawingNodeGeometryTests {
                       isExtended: sub == .ray, panelPosition: 0, lineSubType: sub)
     }
 
-    @Test("T2：登记表漂移告警是集合等式（两个方向都成立，⛔ 不是存在性检查）")
+    @Test("P2b 互斥完备节点分区：toolsWithNodes(8) ⊔ toolsWithoutNodes(2) == implemented(10)")
     func nodeTableIsSetEquality() {
-        #expect(DrawingToolType.implemented == DrawingNodeGeometry.toolsWithNodes,
-                "有工具画得出却没登记节点（或反之）：implemented=\(DrawingToolType.implemented) nodes=\(DrawingNodeGeometry.toolsWithNodes)")
-        #expect(DrawingNodeGeometry.toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave],
-                "P2a 起节点登记表应包含 7 种已实现工具（.golden / .wave 各自 2/3 个锚点节点）")
+        let withNodes = DrawingNodeGeometry.toolsWithNodes
+        let withoutNodes = DrawingNodeGeometry.toolsWithoutNodes
+        #expect(withNodes.isDisjoint(with: withoutNodes),
+                "有节点表与无节点表不得相交：intersection=\(withNodes.intersection(withoutNodes))")
+        #expect(withNodes.union(withoutNodes) == DrawingToolType.implemented,
+                "两表并集必须恰好等于 implemented：with=\(withNodes) without=\(withoutNodes) implemented=\(DrawingToolType.implemented)")
+        #expect(withNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .timeRuler])
+        #expect(withoutNodes == [.cycle, .fib])
     }
 
     /// ⚠️ D132 后语义上是**四态**；对**单锚**工具，「线不可见」与「该锚点自身画不出」
@@ -124,14 +128,28 @@ struct DrawingNodeGeometryTests {
         #expect(!DrawingNodeGeometry.marks(for: Self.line(idx: 5), mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
     }
 
-    @Test("登记表之外的工具不产生任何节点（未实现 .cycle 不在 toolsWithNodes 中）")
+    @Test("未实现工具(.text)及无节点工具(.cycle/.fib)不产生节点；时间尺(.timeRuler)产出 2 节点")
     func unregisteredToolHasNoNodes() {
         let m = Self.mapper()
-        let unimplemented = DrawingObject(toolType: .cycle,
+        let unimplemented = DrawingObject(toolType: .text,
                                           anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
                                           isExtended: false, panelPosition: 0)
         #expect(DrawingNodeGeometry.marks(for: unimplemented, mapper: m, isVisible: true, maxAnchors: 2).isEmpty,
-                ".cycle 未登记，不得产生节点")
+                ".text 未登记，不得产生节点")
+        let cycle = DrawingObject(toolType: .cycle,
+                                  anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15),
+                                            DrawingAnchor(period: .m3, candleIndex: 10, price: 15)],
+                                  isExtended: false, panelPosition: 0)
+        #expect(DrawingNodeGeometry.marks(for: cycle, mapper: m, isVisible: true, maxAnchors: 2).isEmpty)
+        let fib = DrawingObject(toolType: .fib,
+                                anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
+                                isExtended: false, panelPosition: 0)
+        #expect(DrawingNodeGeometry.marks(for: fib, mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
+        let ruler = DrawingObject(toolType: .timeRuler,
+                                  anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15),
+                                            DrawingAnchor(period: .m3, candleIndex: 10, price: 15)],
+                                  isExtended: false, panelPosition: 0)
+        #expect(DrawingNodeGeometry.marks(for: ruler, mapper: m, isVisible: true, maxAnchors: 2).count == 2)
     }
 
     @Test("N5：节点跟着视口走 —— 平移与缩放后各自等于【当时那个 mapper】的投影")

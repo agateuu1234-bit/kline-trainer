@@ -70,6 +70,24 @@ public enum DrawingStyleAvailability {
             labelModeEnabled: ratioLabelModeEnabled,
             defaultLineSubType: .segment
         ),
+        .cycle: ToolStyleRules(
+            renderableLineSubType: { _ in true },
+            uiLineSubTypeEnabled: { _ in false },
+            labelModeEnabled: verticalTimeLabelModeEnabled,
+            defaultLineSubType: .straight
+        ),
+        .fib: ToolStyleRules(
+            renderableLineSubType: { _ in true },
+            uiLineSubTypeEnabled: { _ in false },
+            labelModeEnabled: verticalTimeLabelModeEnabled,
+            defaultLineSubType: .straight
+        ),
+        .timeRuler: ToolStyleRules(
+            renderableLineSubType: { _ in true },
+            uiLineSubTypeEnabled: { _ in false },
+            labelModeEnabled: { _, _ in false },
+            defaultLineSubType: .straight
+        ),
     ]
 
     /// 按工具查当前全局默认 `.lineSubType` 不可渲染时的安全回落目标（D167）。
@@ -85,6 +103,10 @@ public enum DrawingStyleAvailability {
     nonisolated private static let ratioLabelModeEnabled: @Sendable (LabelMode, LineSubType) -> Bool = { mode, subType in
         guard ratioLineSubTypeEnabled(subType) else { return false }
         return mode == .hidden || mode == .left || mode == .right
+    }
+
+    nonisolated private static let verticalTimeLabelModeEnabled: @Sendable (LabelMode, LineSubType) -> Bool = { mode, _ in
+        mode == .hidden || mode == .show
     }
 
     /// D59/D67 共享单点：该 `toolType` 下 `lineSubType` 是否**恒可渲染**（与 viewport 无关）。

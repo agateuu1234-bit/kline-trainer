@@ -5,28 +5,30 @@
 import Testing
 @testable import KlineTrainerContracts
 
-@Suite("T1 / D148 / Q14 / P2a 样式矩阵真值表（水平线 + 趋势线 + 通道线 + 箱体 + 折线 + 黄金率 + 波浪尺）")
+@Suite("T1 / D148 / Q14 / P2b 样式矩阵真值表（10 已实现工具 + 3 表外工具）")
 struct DrawingToolStyleMatrixTests {
     typealias A = DrawingStyleAvailability
 
-    private static let registeredTools: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]
+    private static let registeredTools: Set<DrawingToolType> = [
+        .horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler,
+    ]
 
-    /// 除已登记矩阵的 7 个已实现工具外的 6 个表外工具。⚠️ 遍历源**必须**是生产枚举（D118）。
+    /// 除已登记矩阵的 10 个已实现工具外的 3 个表外工具（.text / .ray / .time）。⚠️ 遍历源**必须**是生产枚举（D118）。
     private var unimplementedTools: [DrawingToolType] {
         DrawingToolType.allCases.filter { !Self.registeredTools.contains($0) }
     }
 
     // MARK: - 防空转三条（spec §5-T1「防空转」，缺一不可）
 
-    @Test("防空转①：遍历源是生产枚举，且规模正确（13 / 表外 6）")
+    @Test("防空转①：遍历源是生产枚举，且规模正确（13 / 表外 3）")
     func enumerationIsNotVacuous() {
         #expect(DrawingToolType.allCases.count == 13)
-        #expect(unimplementedTools.count == 6)
+        #expect(unimplementedTools.count == 3)
         #expect(LineSubType.allCases.count == 3)
         #expect(LabelMode.allCases.count == 4)
     }
 
-    @Test("防空转②：表的键恰好是 {.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave}")
+    @Test("防空转②：表的键恰好是 10 个已实现工具")
     func tableHasExpectedRows() {
         #expect(A.toolsWithStyleMatrix == Self.registeredTools)
     }
@@ -80,7 +82,7 @@ struct DrawingToolStyleMatrixTests {
         }
     }
 
-    @Test("T1b 有效性 · 其余 6 个表外工具 × 3 种线型 恒 true（18 格）")
+    @Test("T1b 有效性 · 其余 3 个表外工具 × 3 种线型 恒 true（9 格）")
     func t1b_renderableUnimplemented() {
         var checked = 0
         for t in unimplementedTools {
@@ -90,7 +92,7 @@ struct DrawingToolStyleMatrixTests {
                 checked += 1
             }
         }
-        #expect(checked == 18)
+        #expect(checked == 9)
     }
 
     // MARK: - T1c/T1d 标注归一化列
@@ -115,7 +117,7 @@ struct DrawingToolStyleMatrixTests {
         #expect(checked == 12)
     }
 
-    @Test("T1d 归一化 · 其余 6 个表外工具：恒原样返回 current（72 格），UI 判据全 false")
+    @Test("T1d 归一化 · 其余 3 个表外工具：恒原样返回 current（36 格），UI 判据全 false")
     func t1d_normalizedUnimplemented() {
         var checked = 0
         for t in unimplementedTools {
@@ -130,15 +132,15 @@ struct DrawingToolStyleMatrixTests {
                 }
             }
         }
-        #expect(checked == 72)
+        #expect(checked == 36)
     }
 
     // MARK: - T1e 可编辑性
 
-    @Test("T1e 可编辑：水平线 / 趋势线 / 通道线 / 箱体 / 折线 / 黄金率 / 波浪尺 ✅，其余 6 个 ❌（13 格）")
+    @Test("T1e 可编辑：10 个已实现工具 ✅，其余 3 个 ❌（13 格）")
     func t1e_editable() {
         var checked = 0
-        for tool in [DrawingToolType.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave] {
+        for tool in Self.registeredTools {
             #expect(A.isEditableToolType(tool))
             checked += 1
         }
@@ -168,5 +170,36 @@ struct DrawingToolStyleMatrixTests {
             #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: tool) == .left)
             #expect(A.normalizedLabelMode(current: .right, lineSubType: .segment, toolType: tool) == .right)
         }
+    }
+
+    @Test("P2b · 周期线 / 斐波那契 / 时间尺 3×12 全矩阵（线型 UI 全灰，.cycle/.fib 标注隐藏/显示，.timeRuler 无标注）")
+    func p2b_cycleFibAndTimeRulerMatrixAndUiRules() {
+        var checked = 0
+        for tool in [DrawingToolType.cycle, .fib] {
+            #expect(A.defaultRenderableSubType(for: tool) == .straight)
+            #expect(A.hasAnyEnabledLabelMode(for: tool))
+            for sub in LineSubType.allCases {
+                #expect(A.isRenderableSubType(sub, toolType: tool))
+                #expect(!A.uiLineSubTypeEnabled(sub, toolType: tool))
+                for mode in LabelMode.allCases {
+                    let expectedEnabled = (mode == .hidden || mode == .show)
+                    #expect(A.uiLabelModeEnabled(mode, lineSubType: sub, toolType: tool) == expectedEnabled)
+                    #expect(A.normalizedLabelMode(current: mode, lineSubType: sub, toolType: tool) == (expectedEnabled ? mode : .hidden))
+                    checked += 1
+                }
+            }
+        }
+        #expect(A.defaultRenderableSubType(for: .timeRuler) == .straight)
+        #expect(!A.hasAnyEnabledLabelMode(for: .timeRuler))
+        for sub in LineSubType.allCases {
+            #expect(A.isRenderableSubType(sub, toolType: .timeRuler))
+            #expect(!A.uiLineSubTypeEnabled(sub, toolType: .timeRuler))
+            for mode in LabelMode.allCases {
+                #expect(!A.uiLabelModeEnabled(mode, lineSubType: sub, toolType: .timeRuler))
+                #expect(A.normalizedLabelMode(current: mode, lineSubType: sub, toolType: .timeRuler) == .hidden)
+                checked += 1
+            }
+        }
+        #expect(checked == 36)
     }
 }

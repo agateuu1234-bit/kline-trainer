@@ -31,13 +31,43 @@ struct TrendLineEditRouterTests {
         return e
     }
 
-    @Test("D145 / P2a 四集等价不变量：implemented == Registry == toolsWithStyleMatrix == toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]")
+    @Test("D145 / D183 三集等价 + 节点分区：implemented == Registry == toolsWithStyleMatrix == 10，且 toolsWithNodes(8) ⊔ toolsWithoutNodes(2) == 10")
     func fourSetsAreEqual() {
-        let expected: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]
+        let expected: Set<DrawingToolType> = [
+            .horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler,
+        ]
         #expect(DrawingToolType.implemented == expected)
         #expect(Set(DrawingToolRegistry.tools.keys) == expected)
         #expect(DrawingStyleAvailability.toolsWithStyleMatrix == expected)
-        #expect(DrawingNodeGeometry.toolsWithNodes == expected)
+        #expect(DrawingNodeGeometry.toolsWithNodes.isDisjoint(with: DrawingNodeGeometry.toolsWithoutNodes))
+        #expect(DrawingNodeGeometry.toolsWithNodes.union(DrawingNodeGeometry.toolsWithoutNodes) == expected)
+    }
+
+    @Test("P2b 创建 fail-closed：.cycle(step==0) 与 .timeRuler(同根) 在提交落盘前被 isDrawingVisible 拒收")
+    func p2bCreationFailClosedAndTimeRulerNormalizedHeight() {
+        let m = mapper()
+        let e = engineInDraw(tool: .cycle)
+        let p = e.upperPanel.period
+        // .cycle 两锚同根 (step == 0) → 不提交落盘
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 10, price: 15), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 10, price: 18), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        #expect(e.drawings.isEmpty)
+
+        // .timeRuler 两锚同根 (N < 2) → 不提交落盘
+        e.beginDrawingSession(tool: .timeRuler)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 12, price: 14), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 12, price: 17), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        #expect(e.drawings.isEmpty)
+
+        // .timeRuler 正常两锚不同根 → 提交后两端价位等高（anchor1.price == anchor0.price）
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 12, price: 14), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 20, price: 18), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        #expect(e.drawings.count == 1)
+        #expect(e.drawings[0].anchors[0].price == 14)
+        #expect(e.drawings[0].anchors[1].price == 14)
     }
 
     @Test("Q16-1 & N9: .trend + .segment 提交→选中→改样式→锁定下禁删→解锁→删除 5步端到端")
@@ -147,8 +177,8 @@ struct TrendLineEditRouterTests {
         #expect(e.drawingSession.mode == .draw)
         #expect(e.drawingSession.activeDrawingTool == .trend)
 
-        // 未实现工具 .cycle → no-op
-        DrawingEditRouter.selectOrToggleTool(.cycle, engine: e)
+        // 未实现工具 .text → no-op
+        DrawingEditRouter.selectOrToggleTool(.text, engine: e)
         #expect(e.drawingSession.activeDrawingTool == .trend)
         #expect(e.drawingSession.mode == .draw)
         #expect(e.canUndoDrawing == true)

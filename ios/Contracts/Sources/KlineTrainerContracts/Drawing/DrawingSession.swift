@@ -407,10 +407,20 @@ public final class DrawingSession {
         let s = defaultStyle.projected(for: tool)
         // D59（切片2）：样式语义闸**单点** —— 派生①②/归一化/可用性全部由 withStyle 承担，
         // 本函数不再自己派生任何字段（否则就有第二份语义，面板归一化一改就漂）。
+        // D182：.timeRuler 两端强制共享首锚价位，保证提交即成严格水平时间尺
+        var normalizedAnchors = pendingAnchors
+        if tool == .timeRuler, normalizedAnchors.count >= 2 {
+            let syncedPrice = normalizedAnchors[0].price
+            normalizedAnchors[1] = DrawingAnchor(
+                period: normalizedAnchors[1].period,
+                candleIndex: normalizedAnchors[1].candleIndex,
+                price: syncedPrice
+            )
+        }
         // 基对象只带「与样式无关」的部分：锚 / 工具 / 面板位 / period（由 init 从 anchors 取，D29）。
         let base = DrawingObject(
             toolType: tool,
-            anchors: pendingAnchors,
+            anchors: normalizedAnchors,
             isExtended: false,          // 占位：随后由 withStyle 的派生① 覆盖
             panelPosition: panelPosition,
             revealTick: 0)              // 真值由 engine.routeDrawingCommit 盖
