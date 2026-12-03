@@ -241,9 +241,7 @@ def _precheck_source_and_dest(
     finally:
         if src_fd >= 0:
             qmt_fsroot.close_fd_or_note(src_fd, None)
-    raise StagingBoundaryError(
-        redact_smb_credentials(err_msg or "源目录只读预检失败")
-    )
+    return raise_sanitized(StagingBoundaryError, err_msg or "源目录只读预检失败")
 
 
 def precheck_readonly(options: StagingOptions) -> PrecheckResult:
@@ -903,8 +901,9 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
         lock_fd, conn = qmt_staging_recovery.open_branch_connection(
             stg_fd, precheck.norm_dest, branch, options
         )
-        stack.callback(conn.close)
+        # Register lock_fd before conn so LIFO unwind closes SQLite before releasing flock.
         stack.callback(qmt_fsroot.close_fd_or_note, lock_fd, None)
+        stack.callback(conn.close)
 
         tmp_fd = _open_checked_subdir(stg_fd, TMP_DIR_NAME, stg_dev=stg_dev, options=options)
         stack.callback(qmt_fsroot.close_fd_or_note, tmp_fd, None)
@@ -934,13 +933,14 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
             )
 
         # Ownership of session fds and conn transfers to StagingSession only on success.
-        stack.pop_all()
-        return StagingSession(
+        session = StagingSession(
             norm_dest=precheck.norm_dest,
             fds=(stg_fd, lock_fd, tmp_fd, committed_fd),
             conn=conn,
             source_log_drifted=source_log_drifted,
         )
+        stack.pop_all()
+        return session
 
 
 def _open_verified_ro_subdir(
@@ -1015,7 +1015,7 @@ def _verify_clean_dirs_and_fs(
 def _verify_clean_sqlite_and_files(norm_dest: str, committed_fd: int) -> CleanStagingSnapshot:
     conn = qmt_staging_recovery.open_sqlite_ro_verified(norm_dest)
     try:
-        if qmt_staging_recovery.query_staging_meta_in_rw(conn) != "valid":
+        if qmt_staging_recovery.inspect_staging_meta_conn(conn) != "valid":
             raise StagingIntegrityError("staging_meta 无效")
         run = _load_run_state_raw(conn)
         if run is None or run.source_verified != 1 or run.status not in (
@@ -1090,6 +1090,4 @@ def verify_staging_clean(
             raise
         except (OSError, sqlite3.DatabaseError, ValueError, qmt_fsroot.BoundaryError) as exc:
             err_msg = f"verify_staging_clean 失败：{exc}"
-    raise StagingIntegrityError(
-        redact_smb_credentials(err_msg or "verify_staging_clean 失败")
-    )
+    return raise_sanitized(StagingIntegrityError, err_msg or "verify_staging_clean 失败")

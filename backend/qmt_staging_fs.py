@@ -439,7 +439,11 @@ def acquire_staging_lock(
     mode = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
     _flock_and_recheck(stg_fd, lock_fd, lock_name, st, mode)
     if created:
-        qmt_fsroot.full_fsync(stg_fd)
+        try:
+            qmt_fsroot.full_fsync(stg_fd)
+        except BaseException:
+            qmt_fsroot.close_fd_or_note(lock_fd, None)
+            raise
     return lock_fd, created
 
 
@@ -458,7 +462,7 @@ def ensure_subdir(stg_fd: int, name: str, options: StagingOptions) -> int:
     except OSError as exc:
         err_msg = f"打开子目录 {name!r} 失败：{exc}"
     if err_msg is not None:
-        raise_sanitized(StagingBoundaryError, err_msg)
+        return raise_sanitized(StagingBoundaryError, err_msg)
     try:
         if os.fstat(fd).st_dev != stg_dev:
             raise StagingBoundaryError(f"子目录 {name!r} 跨越文件系统挂载边界")
@@ -468,12 +472,27 @@ def ensure_subdir(stg_fd: int, name: str, options: StagingOptions) -> int:
             allow_ephemeral_fs_for_test=options.allow_ephemeral_fs_for_test,
             fs_type_probe=options.fs_type_probe,
         )
+        if created:
+            qmt_fsroot.full_fsync(stg_fd)
     except BaseException:
         qmt_fsroot.close_fd_or_note(fd, None)
         raise
-    if created:
-        qmt_fsroot.full_fsync(stg_fd)
     return fd
+
+
+def _read_linux_mount_id(fd: int) -> str:
+    err_msg: str | None = None
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("mnt_id:"):
+                    val = line.split(":", 1)[1].strip()
+                    if val:
+                        return val
+        err_msg = f"/proc/self/fdinfo/{fd} 缺少 mnt_id，无法确认是否跨越同设备绑定挂载"
+    except OSError as exc:
+        err_msg = f"无法读取 /proc/self/fdinfo/{fd} mount_id（{exc}），拒绝跨边界操作"
+    return raise_sanitized(StagingBoundaryError, err_msg)
 
 
 def assert_child_dir_same_dev(
@@ -482,7 +501,7 @@ def assert_child_dir_same_dev(
     label: str,
     expected_dev: int,
 ) -> None:
-    """Verify child_fd is on expected_dev and its '..' resolves to parent_fd."""
+    """Verify child_fd is on expected_dev, its '..' matches parent_fd, and same Linux mount."""
     parent_fd, child_fd = fds
     parent_st = os.fstat(parent_fd)
     child_st = os.fstat(child_fd)
@@ -497,6 +516,12 @@ def assert_child_dir_same_dev(
         qmt_fsroot.close_fd_or_note(dotdot_fd, None)
     if (dotdot_st.st_dev, dotdot_st.st_ino) != (parent_st.st_dev, parent_st.st_ino):
         raise StagingBoundaryError(f"{label} 跨越绑定挂载边界（父目录不匹配），拒绝操作")
+    if sys.platform.startswith("linux") and (
+        _read_linux_mount_id(parent_fd) != _read_linux_mount_id(child_fd)
+    ):
+        raise StagingBoundaryError(
+            f"{label} 跨越同设备绑定挂载边界（mount_id 不匹配），拒绝操作"
+        )
 
 
 def _clean_subdir_entry(
@@ -513,9 +538,11 @@ def _clean_subdir_entry(
 
 
 def clean_dir_contents(dir_fd: int, *, label: str, expected_dev: int) -> None:
-    """Safely remove all entries inside dir_fd without crossing st_dev mounts or symlinks."""
+    """Safely remove all entries inside dir_fd without crossing mounts or symlinks."""
     if os.fstat(dir_fd).st_dev != expected_dev:
         raise StagingBoundaryError(f"{label} 跨越文件系统挂载边界，拒绝清理")
+    if sys.platform.startswith("linux"):
+        _read_linux_mount_id(dir_fd)
     with os.scandir(dir_fd) as it:
         entries = list(it)
     for entry in entries:

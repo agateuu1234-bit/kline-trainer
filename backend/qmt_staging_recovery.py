@@ -385,10 +385,13 @@ def open_sqlite_ro_verified(norm_dest: str) -> sqlite3.Connection:
     """Open staging SQLite with ?mode=ro&immutable=1 and verify PRAGMA integrity_check."""
     uri = f"file:{quote(posixpath.join(norm_dest, SQLITE_DB_NAME))}?mode=ro&immutable=1"
     conn = sqlite3.connect(uri, uri=True, isolation_level=None)
-    row = conn.execute("PRAGMA integrity_check").fetchone()
-    if row != ("ok",):
+    try:
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+        if row != ("ok",):
+            raise StagingIntegrityError(f"SQLite integrity_check 失败：{row!r}")
+    except BaseException:
         conn.close()
-        raise StagingIntegrityError(f"SQLite integrity_check 失败：{row!r}")
+        raise
     return conn
 
 
@@ -409,18 +412,6 @@ def check_sqlite_integrity(conn: sqlite3.Connection) -> None:
     row = conn.execute("PRAGMA integrity_check").fetchone()
     if row != ("ok",):
         raise StagingIntegrityError(f"SQLite integrity_check 失败：{row!r}")
-
-
-def query_staging_meta_in_rw(conn: sqlite3.Connection) -> str:
-    """Inspect staging_meta inside an open connection, sanitizing DatabaseError."""
-    err_msg: str | None = None
-    try:
-        return inspect_staging_meta_conn(conn)
-    except sqlite3.DatabaseError as exc:
-        err_msg = f"SQLite 恢复查询失败：{exc}"
-    if err_msg is not None:
-        raise_sanitized(StagingIntegrityError, err_msg)
-    return "invalid"
 
 
 def assert_db_durable_fs(
@@ -539,7 +530,7 @@ def _complete_branch_a_journal(
     )
     conn = open_sqlite_rw(posixpath.join(norm_dest, SQLITE_DB_NAME))
     try:
-        meta_state = query_staging_meta_in_rw(conn)
+        meta_state = inspect_staging_meta_conn(conn)
         if meta_state not in ("valid", "absent"):
             raise StagingIntegrityError("staging_meta 元数据标识不匹配或结构损坏")
         if meta_state == "absent" and not validate_branch_c_subdirs(stg_fd):
@@ -594,7 +585,7 @@ def _complete_branch_a_or_c(
                 stg_fd, conn, had_journal=(SQLITE_JOURNAL_NAME in snap.fixed_types)
             )
             init_sqlite_schema(conn, stg_fd)
-        elif query_staging_meta_in_rw(conn) != "valid":
+        elif inspect_staging_meta_conn(conn) != "valid":
             raise StagingIntegrityError("Branch A staging_meta 校验失败")
         check_sqlite_integrity(conn)
         unlink_bootstrap_tmps(stg_fd, snap.bootstrap_tmps)
@@ -641,17 +632,21 @@ def open_or_create_staging_root(norm_dest: str, options: StagingOptions) -> tupl
     """Open existing staging_root and classify it, or create it cleanly (Branch B)."""
     try:
         stg_fd = qmt_fsroot.open_root(norm_dest, create_leaf=False)
-        branch, _ = classify_existing_dir(stg_fd, norm_dest)
+        created = False
     except FileNotFoundError:
         stg_fd = qmt_fsroot.open_root(norm_dest, create_leaf=True)
-        parent = posixpath.dirname(norm_dest)
-        pfd = qmt_fsroot.open_root(parent, create_leaf=False)
-        try:
-            qmt_fsroot.full_fsync(pfd)
-        finally:
-            qmt_fsroot.close_fd_or_note(pfd, None)
-        branch = "B"
+        created = True
     try:
+        if created:
+            parent = posixpath.dirname(norm_dest)
+            pfd = qmt_fsroot.open_root(parent, create_leaf=False)
+            try:
+                qmt_fsroot.full_fsync(pfd)
+            finally:
+                qmt_fsroot.close_fd_or_note(pfd, None)
+            branch = "B"
+        else:
+            branch, _ = classify_existing_dir(stg_fd, norm_dest)
         qmt_staging_fs.assert_durable_fs(
             stg_fd,
             label="staging_root",

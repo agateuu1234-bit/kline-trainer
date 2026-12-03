@@ -6,6 +6,7 @@ import io
 import os
 import sqlite3
 import sys
+import traceback
 from pathlib import Path
 
 import pytest
@@ -526,8 +527,9 @@ def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
     monkeypatch.setattr(qmt_fsroot, "_write_all", _spy_write)
     r = qmt_fetch.run_fetch(_fetch_opts(src2, tmp_path / "stg_spy", max_bytes=cap))
     assert marker_called
+    assert 32 in written_sizes
     assert r.status == "stopped_cap" and r.cap_hit is True
-    assert sum(written_sizes) <= cap
+    assert b2_log + c1 < sum(written_sizes) <= cap
 
 
 # ---------------------------------------------------------------------------
@@ -882,3 +884,21 @@ def test_snapshot_validates_actual_export_log_fds_in_precheck_and_bootstrap(
 def test_qmt_fetch_uses_no_private_qmt_staging_helpers() -> None:
     fetch_src = Path(qmt_fetch.__file__).read_text(encoding="utf-8")
     assert "qmt_staging._" not in fetch_src
+
+
+def test_open_period_dir_suppresses_active_outer_context(tmp_path: Path) -> None:
+    src = _create_source(tmp_path)
+    (src / "bad_period").write_text("not a dir", encoding="utf-8")
+    src_fd = qmt_fsroot.open_root(str(src), create_leaf=False)
+    secret = "OuterLeak!99"
+    try:
+        with pytest.raises(qmt_staging.StagingBoundaryError) as exc_info:
+            try:
+                raise RuntimeError(f"outer smb://svc:{secret}@nas/share")
+            except RuntimeError:
+                qmt_fetch._open_period_dir(src_fd, "bad_period")
+        err = exc_info.value
+        assert err.__suppress_context__ is True
+        assert secret not in "".join(traceback.format_exception(err))
+    finally:
+        qmt_fsroot.close_fd_or_note(src_fd, None)

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import hashlib
+import io
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 import pytest
@@ -483,6 +486,38 @@ def test_smb_redaction_covers_str_repr_notes_cause_context() -> None:
         assert sec not in str(err)
         assert sec not in repr(err)
         assert all(sec not in n for n in getattr(err, "__notes__", ()))
+
+
+def test_active_outer_exception_suppressed_in_traceback(tmp_path: Path) -> None:
+    src = _write_source_tree(tmp_path)
+    missing_stg = tmp_path / "no_such_staging"
+    outer_secret = "OuterLeak!99"
+    for call in (
+        lambda: qmt_staging.precheck_readonly(
+            _ALLOW(
+                source=str(tmp_path / "missing_src"),
+                staging_root=str(missing_stg),
+                seed="seed-outer",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+            )
+        ),
+        lambda: qmt_staging.verify_staging_clean(
+            str(missing_stg),
+            allow_ephemeral_fs_for_test=True,
+            fs_type_probe=_durable_probe,
+        ),
+    ):
+        with pytest.raises(qmt_staging.StagingError) as exc_info:
+            try:
+                raise RuntimeError(f"outer smb://svc:{outer_secret}@nas/share")
+            except RuntimeError:
+                call()
+        err = exc_info.value
+        assert err.__suppress_context__ is True
+        tb_text = "".join(traceback.format_exception(err))
+        assert outer_secret not in tb_text
+    assert src.exists()
 
 
 def test_check_smb_device_never_echoes_secrets() -> None:
@@ -1045,5 +1080,182 @@ def test_qmt_module_graph_acyclic() -> None:
 
 
 def test_qmt_staging_public_api_facade() -> None:
-    for sym in qmt_staging.__all__:
+    expected_public = {
+        "ALLOWED_TOP_LEVEL_FIXED",
+        "BOOTSTRAP_MARKER_NAME",
+        "BOOTSTRAP_TMP_RE",
+        "COMMITTED_DIR_NAME",
+        "CleanStagingSnapshot",
+        "DARWIN_DURABLE_FS_WHITELIST",
+        "DEFAULT_MAX_BYTES",
+        "EXPORT_LOG_NAME",
+        "EXPORT_LOG_PART_NAME",
+        "LEGACY_4B_MARKERS",
+        "LINUX_DURABLE_FS_WHITELIST",
+        "LOCK_FILE_NAME",
+        "MaxBytesReached",
+        "PrecheckResult",
+        "RunState",
+        "SCHEMA_VERSION",
+        "SQLITE_DB_NAME",
+        "SQLITE_JOURNAL_NAME",
+        "StagingBoundaryError",
+        "StagingBudgetError",
+        "StagingError",
+        "StagingIntegrityError",
+        "StagingLockError",
+        "StagingOptions",
+        "StagingSession",
+        "StockRecord",
+        "TEST_EPHEMERAL_FS_ALLOWLIST",
+        "TMP_DIR_NAME",
+        "TOOL_NAME",
+        "assert_durable_fs",
+        "check_smb_device",
+        "detect_fs_type",
+        "open_staging_session",
+        "precheck_readonly",
+        "raise_sanitized",
+        "read_regular_file_digest",
+        "redact_device_for_diagnostic",
+        "redact_smb_credentials",
+        "reject_raw_smb_path",
+        "sanitize_exception_text",
+        "stream_copy_with_budget",
+        "verify_staging_clean",
+    }
+    assert set(qmt_staging.__all__) == expected_public
+    for sym in expected_public:
         assert hasattr(qmt_staging, sym), f"missing re-exported symbol {sym}"
+
+
+def test_linux_static_bind_mount_fence_at_cleanup_boundary(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "cleanup_parent"
+    sub = root / "bind_sub"
+    sub.mkdir(parents=True)
+    precious = sub / "precious.csv"
+    precious.write_bytes(b"keep-me")
+    orig_open = builtins.open
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+
+    def _mismatch_open(path, *args, **kwargs):
+        if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+            fd_num = int(path.rsplit("/", 1)[1])
+            mid = "100" if fd_num == root_fd else "200"
+            return io.StringIO(f"pos:\t0\nmnt_id:\t{mid}\n")
+        return orig_open(path, *args, **kwargs)
+
+    def _deny_open(path, *args, **kwargs):
+        if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+            raise PermissionError("denied")
+        return orig_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(qmt_staging_fs.sys, "platform", "linux")
+    try:
+        dev = os.fstat(root_fd).st_dev
+        monkeypatch.setattr(builtins, "open", _mismatch_open)
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+            qmt_staging_fs.clean_dir_contents(root_fd, label="tmp", expected_dev=dev)
+        assert precious.read_bytes() == b"keep-me"
+
+        monkeypatch.setattr(builtins, "open", _deny_open)
+        with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+            qmt_staging_fs.clean_dir_contents(root_fd, label="tmp", expected_dev=dev)
+        assert precious.read_bytes() == b"keep-me"
+    finally:
+        qmt_staging.qmt_fsroot.close_fd_or_note(root_fd, None)
+
+
+def test_linux_tmp_mount_fence_on_session_open(tmp_path: Path, monkeypatch) -> None:
+    src = _write_source_tree(tmp_path / "src_mnt")
+    stg = tmp_path / "stg_mnt"
+    with qmt_staging.open_staging_session(_opts(src, stg)) as sess:
+        sess.seal_run(status="completed", source_verified=1)
+    tmp_keep = stg / "tmp" / "operator_file.csv"
+    tmp_keep.write_bytes(b"safe")
+    tmp_ino = (stg / "tmp").stat().st_ino
+    orig_open = builtins.open
+
+    def _by_ino_open(path, *args, **kwargs):
+        if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+            fd_num = int(path.rsplit("/", 1)[1])
+            mid = "22" if os.fstat(fd_num).st_ino == tmp_ino else "11"
+            return io.StringIO(f"pos:\t0\nmnt_id:\t{mid}\n")
+        return orig_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(qmt_staging_fs.sys, "platform", "linux")
+    monkeypatch.setattr(builtins, "open", _by_ino_open)
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+        qmt_staging.open_staging_session(
+            _ALLOW(
+                source=str(src),
+                staging_root=str(stg),
+                seed="seed-1",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=lambda _t: "ext4",
+            )
+        )
+    assert tmp_keep.read_bytes() == b"safe"
+
+
+def test_lock_close_on_fsync_failure_and_session_unwind_order(
+    tmp_path: Path, monkeypatch
+) -> None:
+    stg = tmp_path / "stg_lock"
+    stg.mkdir()
+    stg_fd = os.open(stg, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        monkeypatch.setattr(
+            qmt_staging.qmt_fsroot,
+            "full_fsync",
+            lambda _fd: (_ for _ in ()).throw(OSError("fsync boom")),
+        )
+        with pytest.raises(OSError, match="fsync boom"):
+            qmt_staging_fs.acquire_staging_lock(
+                stg_fd, qmt_staging.LOCK_FILE_NAME, exclusive=True, create=True
+            )
+        monkeypatch.undo()
+        lock_fd, _ = qmt_staging_fs.acquire_staging_lock(
+            stg_fd, qmt_staging.LOCK_FILE_NAME, exclusive=True, create=False
+        )
+        qmt_staging.qmt_fsroot.close_fd_or_note(lock_fd, None)
+    finally:
+        qmt_staging.qmt_fsroot.close_fd_or_note(stg_fd, None)
+
+    src = _write_source_tree(tmp_path / "src_unwind")
+    dest = tmp_path / "stg_unwind"
+    events: list[str] = []
+    orig_branch = qmt_staging_recovery.open_branch_connection
+    orig_close = qmt_staging.qmt_fsroot.close_fd_or_note
+
+    def _spy_branch(*args, **kwargs):
+        lfd, conn = orig_branch(*args, **kwargs)
+
+        class _ConnProxy:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def close(self) -> None:
+                events.append("conn.close")
+                conn.close()
+
+        def _spy_close(fd: int, extra) -> None:
+            if fd == lfd:
+                events.append("lock_fd.close")
+            orig_close(fd, extra)
+
+        monkeypatch.setattr(qmt_staging.qmt_fsroot, "close_fd_or_note", _spy_close)
+        return lfd, _ConnProxy()
+
+    monkeypatch.setattr(qmt_staging_recovery, "open_branch_connection", _spy_branch)
+    monkeypatch.setattr(
+        qmt_staging,
+        "_open_checked_subdir",
+        lambda *_a, **_kw: (_ for _ in ()).throw(qmt_staging.StagingBoundaryError("subdir fail")),
+    )
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="subdir fail"):
+        qmt_staging.open_staging_session(_opts(src, dest))
+    assert "conn.close" in events and "lock_fd.close" in events
+    assert events.index("conn.close") < events.index("lock_fd.close")

@@ -213,8 +213,9 @@ def _open_period_dir(src_fd: int, period_dir: str) -> int | None:
             err_msg = f"源周期目录 {period_dir!r} 非普通目录或存在符号链接"
         else:
             err_msg = f"打开源周期目录 {period_dir!r} 失败：{exc}"
-    raise qmt_staging.StagingBoundaryError(
-        qmt_staging.redact_smb_credentials(err_msg or f"打开源周期目录 {period_dir!r} 失败")
+    return qmt_staging.raise_sanitized(
+        qmt_staging.StagingBoundaryError,
+        err_msg or f"打开源周期目录 {period_dir!r} 失败",
     )
 
 
