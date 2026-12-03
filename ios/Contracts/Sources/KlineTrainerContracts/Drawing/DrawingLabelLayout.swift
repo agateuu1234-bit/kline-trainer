@@ -75,3 +75,73 @@ extension DrawingLabelLayout {
         return DrawingLabelContent(text: text, colorToken: drawing.textColorToken, mode: mode)
     }
 }
+
+// MARK: - P2b 竖线底部标注排版（周期线 / 斐波那契，host 可测纯函数）
+
+public struct VerticalLineLabelItem: Equatable, Sendable {
+    public let lineX: CGFloat
+    public let text: String
+
+    public init(lineX: CGFloat, text: String) {
+        self.lineX = lineX
+        self.text = text
+    }
+}
+
+public struct PlacedVerticalLabel: Equatable, Sendable {
+    public let text: String
+    public let rect: CGRect
+
+    public init(text: String, rect: CGRect) {
+        self.text = text
+        self.rect = rect
+    }
+}
+
+public enum DrawingVerticalLabelLayout {
+    private static let bottomInset: CGFloat = 2
+    private static let sideGap: CGFloat = 3
+    private static let minClearance: CGFloat = 4
+
+    /// 贴主图最底边、默认竖线右侧；贴近右缘且不压线的前提下翻放竖线左侧，
+    /// 并发放全局水平去碰撞检测（不与任何已接纳标签水平间距 < 4pt，不挪位篡改对应竖线）。
+    public static func layout(items: [VerticalLineLabelItem],
+                              mainChartFrame: CGRect,
+                              measure: (String) -> CGSize) -> [PlacedVerticalLabel] {
+        guard mainChartFrame.width > 0, mainChartFrame.height > 0, !items.isEmpty else { return [] }
+        let sorted = items.sorted { $0.lineX < $1.lineX }
+        var accepted: [PlacedVerticalLabel] = []
+
+        for item in sorted {
+            guard item.lineX.isFinite else { continue }
+            let sz = measure(item.text)
+            guard sz.width.isFinite, sz.height.isFinite,
+                  sz.width > 0, sz.height > 0,
+                  sz.width <= mainChartFrame.width,
+                  sz.height + bottomInset <= mainChartFrame.height else {
+                continue
+            }
+            let y = mainChartFrame.maxY - bottomInset - sz.height
+            let rightX = item.lineX + sideGap
+            let x: CGFloat
+            if rightX + sz.width <= mainChartFrame.maxX {
+                x = rightX
+            } else {
+                let leftX = item.lineX - sideGap - sz.width
+                guard leftX >= mainChartFrame.minX, leftX + sz.width <= mainChartFrame.maxX else {
+                    continue
+                }
+                x = leftX
+            }
+            guard x >= mainChartFrame.minX else { continue }
+            let candRect = CGRect(x: x, y: y, width: sz.width, height: sz.height)
+            let collides = accepted.contains { existing in
+                !(candRect.maxX + minClearance <= existing.rect.minX ||
+                  candRect.minX >= existing.rect.maxX + minClearance)
+            }
+            guard !collides else { continue }
+            accepted.append(PlacedVerticalLabel(text: item.text, rect: candRect))
+        }
+        return accepted
+    }
+}
