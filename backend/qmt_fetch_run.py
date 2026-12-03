@@ -13,6 +13,7 @@ import stat
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 import qmt_fetch
@@ -21,6 +22,7 @@ import qmt_ingest
 import qmt_manifest
 import qmt_normalize
 import qmt_pool
+import qmt_source_boundary
 from qmt_fsroot import (
     BoundaryError,
     LockDisciplineError,
@@ -36,9 +38,18 @@ from qmt_manifest import (
     RecoveryScope,
     RunLedger,
 )
+from qmt_source_boundary import (
+    UNSET_MOUNT_ID,
+    MountProbeUnavailableError,
+    SourceBoundaryError,
+    SourceMountCrossedError,
+    SourceMountForkedError,
+    SourceMountProof,
+)
 
 __all__ = [
     "run_fetch",
+    "validate_resume_manifest_read_only",
     "RunReport",
     "DEFAULT_MAX_BYTES",
     "STAGING_OWNER_MARKER",
@@ -62,6 +73,8 @@ VALID_STATUSES = frozenset({
     "staging_path_escape",
     "staging_recheck_failed",
     "source_changed_mid_run",
+    "source_file_vanished",
+    "source_verification_failed",
     "rollback_incomplete",
     "post_marker_error",
     "post_commit_cleanup_error",
@@ -94,6 +107,7 @@ class RunReport:
     error_message: str | None
     rollback_errors: tuple[str, ...]
     notes: tuple[str, ...]
+    failure_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +121,8 @@ class ExceptionDiagnostics:
     current_escape: dict[str, str] | None
     escapes: tuple[tuple[PathEscapeError, str], ...] = ()
     has_boundary_error: bool = False
+    has_mount_crossed: bool = False
+    has_probe_unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,32 +131,23 @@ class _ValidatedRunArgs:
     norm_src_abs: str | None
     seed: str
     source_mount: dict[str, Any]
+    canonical_device: str
     quota: dict[str, int]
     max_bytes: int | None
     skip_existing_verify: bool
+    snapshot_gmt_token: str | None = None
+    confirm_no_export_window: bool = False
+    mount_proof: SourceMountProof | None = None
+    expected_mode: Literal["baseline", "comparison"] | None = None
+    expected_manifest_digest: str | None = None
+    expected_export_log_sha256: str | None = None
 
 
 def _manifest_committed_bytes(manifest: dict | None) -> int:
-    """Compute manifest committed_bytes, falling back to sum(files)+staged_export_log."""
-    if not isinstance(manifest, dict):
+    """Return ``manifest['committed_bytes']`` (or ``0`` when ``manifest is None``)."""
+    if manifest is None:
         return 0
-    cb = manifest.get("committed_bytes")
-    if isinstance(cb, int) and not isinstance(cb, bool) and cb >= 0:
-        return cb
-    total = 0
-    files = manifest.get("files")
-    if isinstance(files, list):
-        for entry in files:
-            if isinstance(entry, dict):
-                b = entry.get("bytes")
-                if isinstance(b, int) and not isinstance(b, bool) and b >= 0:
-                    total += b
-    sel = manifest.get("staged_export_log")
-    if isinstance(sel, dict):
-        b = sel.get("bytes")
-        if isinstance(b, int) and not isinstance(b, bool) and b >= 0:
-            total += b
-    return total
+    return manifest["committed_bytes"]
 
 
 def _dedupe_notes(items: Iterable[str]) -> tuple[str, ...]:
@@ -213,6 +220,8 @@ def _collect_diagnostics_many(roots: Sequence[BaseException]) -> ExceptionDiagno
     escapes: list[tuple[PathEscapeError, str]] = []
     seen_escape_ids: set[int] = set()
     has_boundary_error = False
+    has_mount_crossed = False
+    has_probe_unavailable = False
 
     while queue:
         obj, from_rollback = queue.popleft()
@@ -226,7 +235,13 @@ def _collect_diagnostics_many(roots: Sequence[BaseException]) -> ExceptionDiagno
                 seen_notes.add(note)
                 notes.append(note)
 
-        if isinstance(obj, (BoundaryError, LockDisciplineError)):
+        if isinstance(obj, SourceMountCrossedError):
+            has_mount_crossed = True
+            has_boundary_error = True
+        elif isinstance(obj, MountProbeUnavailableError):
+            has_probe_unavailable = True
+            has_boundary_error = True
+        elif isinstance(obj, (BoundaryError, LockDisciplineError)):
             has_boundary_error = True
 
         if isinstance(obj, PathEscapeError) and oid not in seen_escape_ids:
@@ -267,7 +282,27 @@ def _collect_diagnostics_many(roots: Sequence[BaseException]) -> ExceptionDiagno
         current_escape=selected_escape,
         escapes=tuple(escapes),
         has_boundary_error=has_boundary_error,
+        has_mount_crossed=has_mount_crossed,
+        has_probe_unavailable=has_probe_unavailable,
     )
+
+
+def _outer_boundary_failure_code(exc: BaseException) -> str | None:
+    """Return ``'mount_table_unavailable'`` iff outer boundary check failed on probe loss."""
+    if isinstance(exc, MountProbeUnavailableError):
+        return "mount_table_unavailable"
+    if _collect_exception_diagnostics(exc).has_probe_unavailable:
+        return "mount_table_unavailable"
+    return None
+
+
+def _copy_stock_boundary_failure_code(diag: ExceptionDiagnostics) -> str | None:
+    """Priority order for boundary failure_code in copy_stock/copy_one exception graph."""
+    if diag.has_mount_crossed:
+        return "source_mount_crossed"
+    if diag.has_probe_unavailable:
+        return "mount_table_unavailable"
+    return None
 
 
 def _collect_exception_diagnostics(root_exc: BaseException) -> ExceptionDiagnostics:
@@ -316,6 +351,7 @@ def _build_run_report(
     error_message: str | None = None,
     rollback_errors: Sequence[str] = (),
     extra_notes: Sequence[str] = (),
+    failure_code: str | None = None,
 ) -> RunReport:
     """Construct an isolated ``RunReport`` snapshot with deep-copied mutable payloads."""
     if status not in VALID_STATUSES:
@@ -407,6 +443,7 @@ def _build_run_report(
         error_message=resolved_err_msg,
         rollback_errors=resolved_rb,
         notes=merged_notes,
+        failure_code=failure_code,
     )
 
 
@@ -418,7 +455,17 @@ def _require_nonneg_int_fd(val: object, name: str) -> int:
     return val
 
 
-def _validate_run_args(
+def _validate_optional_sha256_arg(val: object, name: str) -> str | None:
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise TypeError(f"{name} must be str or None, got {type(val).__name__}")
+    if _SHA256_RE.match(val) is None:
+        raise ValueError(f"{name} must be a 64-char lowercase hex sha256")
+    return val
+
+
+def _validate_scalar_run_args(
     src_fd: int,
     stg_fd: int,
     *,
@@ -430,8 +477,14 @@ def _validate_run_args(
     max_bytes: int | None = DEFAULT_MAX_BYTES,
     skip_existing_verify: bool = False,
     src_abs_path: str | None = None,
+    snapshot_gmt_token: str | None = None,
+    confirm_no_export_window: bool = False,
+    mount_proof: SourceMountProof | None = None,
+    expected_mode: Literal["baseline", "comparison"] | None = None,
+    expected_manifest_digest: str | None = None,
+    expected_export_log_sha256: str | None = None,
 ) -> _ValidatedRunArgs:
-    """Pure parameter validation before touching any filesystem state (§2.1)."""
+    """Tier A pure scalar parameter validation before touching fd probes or disk (§1, D-S5-3)."""
     _require_nonneg_int_fd(src_fd, "src_fd")
     _require_nonneg_int_fd(stg_fd, "stg_fd")
     _require_nonneg_int_fd(lock_fd, "lock_fd")
@@ -466,6 +519,34 @@ def _validate_run_args(
             f"skip_existing_verify must be bool, got {skip_existing_verify!r}"
         )
 
+    if not isinstance(confirm_no_export_window, bool):
+        raise TypeError(
+            "confirm_no_export_window must be bool, "
+            f"got {type(confirm_no_export_window).__name__}"
+        )
+
+    if snapshot_gmt_token is not None:
+        if not isinstance(snapshot_gmt_token, str):
+            raise TypeError(
+                "snapshot_gmt_token must be str or None, "
+                f"got {type(snapshot_gmt_token).__name__}"
+            )
+        if qmt_manifest._GMT_TOKEN_RE.match(snapshot_gmt_token) is None:
+            raise ValueError(
+                "snapshot_gmt_token must match @GMT-YYYY.MM.DD-HH.MM.SS"
+            )
+
+    if snapshot_gmt_token is not None and confirm_no_export_window:
+        raise ValueError(
+            "snapshot_gmt_token and confirm_no_export_window are mutually exclusive"
+        )
+    if skip_existing_verify and (
+        snapshot_gmt_token is not None or confirm_no_export_window
+    ):
+        raise ValueError(
+            "skip_existing_verify cannot be combined with snapshot_gmt_token or confirm_no_export_window"
+        )
+
     if quota is not None and not isinstance(quota, Mapping):
         raise TypeError(f"quota must be a Mapping or None, got {type(quota).__name__}")
     resolved_quota = qmt_pool.resolve_quota(quota)
@@ -477,17 +558,83 @@ def _validate_run_args(
     for req_key in ("fstype", "device", "source_root_relative"):
         if req_key not in source_mount:
             raise ValueError(f"source_mount is missing required key {req_key!r}")
-    for non_empty_key in ("fstype", "device"):
-        val = source_mount[non_empty_key]
-        if not isinstance(val, str):
-            raise TypeError(f"source_mount[{non_empty_key!r}] must be str, got {val!r}")
-        if not val:
-            raise ValueError(f"source_mount[{non_empty_key!r}] must be non-empty")
+
+    fstype_val = source_mount["fstype"]
+    if not isinstance(fstype_val, str):
+        raise TypeError(f"source_mount['fstype'] must be str, got {fstype_val!r}")
+    if not fstype_val:
+        raise ValueError("source_mount['fstype'] must be non-empty")
+
+    raw_device = source_mount["device"]
+    canonical_device, safe_device_reason = qmt_manifest.check_smb_device(
+        raw_device, label="source_mount.device"
+    )
+    if canonical_device is None:
+        assert safe_device_reason is not None
+        if not isinstance(raw_device, str):
+            raise TypeError(safe_device_reason)
+        raise ValueError(safe_device_reason)
+
     rel_val = source_mount["source_root_relative"]
     if not isinstance(rel_val, str):
         raise TypeError(
             f"source_mount['source_root_relative'] must be str, got {rel_val!r}"
         )
+
+    if "gmt_token" in source_mount:
+        sm_tok = source_mount["gmt_token"]
+        if not isinstance(sm_tok, str):
+            raise TypeError("source_mount['gmt_token'] must be str when present")
+        if qmt_manifest._GMT_TOKEN_RE.match(sm_tok) is None:
+            raise ValueError(
+                "source_mount['gmt_token'] must match @GMT-YYYY.MM.DD-HH.MM.SS"
+            )
+
+    if expected_mode is not None:
+        if not isinstance(expected_mode, str):
+            raise TypeError(
+                f"expected_mode must be str or None, got {type(expected_mode).__name__}"
+            )
+        if expected_mode not in ("baseline", "comparison"):
+            raise ValueError(
+                f"expected_mode must be 'baseline', 'comparison', or None, got {expected_mode!r}"
+            )
+
+    norm_exp_digest = _validate_optional_sha256_arg(
+        expected_manifest_digest, "expected_manifest_digest"
+    )
+    if expected_mode == "baseline" and norm_exp_digest is not None:
+        raise ValueError(
+            "expected_manifest_digest must be None when expected_mode == 'baseline'"
+        )
+    norm_exp_log_sha = _validate_optional_sha256_arg(
+        expected_export_log_sha256, "expected_export_log_sha256"
+    )
+
+    if (snapshot_gmt_token is not None or confirm_no_export_window) and mount_proof is None:
+        raise ValueError(
+            "mount_proof is required whenever snapshot_gmt_token or confirm_no_export_window is set"
+        )
+    if mount_proof is not None and not isinstance(mount_proof, SourceMountProof):
+        raise ValueError(
+            f"mount_proof must be SourceMountProof or None, got {type(mount_proof).__name__}"
+        )
+
+    if (
+        snapshot_gmt_token is not None
+        and "gmt_token" in source_mount
+        and source_mount["gmt_token"] != snapshot_gmt_token
+    ):
+        raise ValueError(
+            "source_mount['gmt_token'] does not match snapshot_gmt_token"
+        )
+    if expected_mode == "baseline" and (
+        ("gmt_token" in source_mount) != (snapshot_gmt_token is not None)
+    ):
+        raise ValueError(
+            "baseline mode requires source_mount 'gmt_token' presence to match snapshot_gmt_token"
+        )
+
     mount_copy = copy.deepcopy(dict(source_mount))
 
     return _ValidatedRunArgs(
@@ -495,10 +642,57 @@ def _validate_run_args(
         norm_src_abs=norm_src_abs,
         seed=seed,
         source_mount=mount_copy,
+        canonical_device=canonical_device,
         quota=resolved_quota,
         max_bytes=max_bytes,
         skip_existing_verify=skip_existing_verify,
+        snapshot_gmt_token=snapshot_gmt_token,
+        confirm_no_export_window=confirm_no_export_window,
+        mount_proof=mount_proof,
+        expected_mode=expected_mode,
+        expected_manifest_digest=norm_exp_digest,
+        expected_export_log_sha256=norm_exp_log_sha,
     )
+
+
+_validate_run_args = _validate_scalar_run_args
+
+
+def _verify_startup_mount_proof(
+    src_fd: int,
+    args: _ValidatedRunArgs,
+    *,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
+    allow_test_proof: bool = False,
+) -> tuple[int | None, RunReport | None]:
+    """Tier A read-only fd/probe verification strictly prior to ``begin_run``."""
+    try:
+        if args.mount_proof is not None:
+            pinned = qmt_source_boundary.verify_mount_proof(
+                args.mount_proof,
+                src_fd,
+                expected_canonical_device=args.canonical_device,
+                expected_source_root_relative=args.source_mount["source_root_relative"],
+                expected_gmt_token=args.snapshot_gmt_token,
+                require_snapshot=(args.snapshot_gmt_token is not None),
+                fd_mount_id_reader=fd_mount_id_reader,
+                allow_test_proof=allow_test_proof,
+            )
+            return pinned, None
+
+        reader = (
+            qmt_source_boundary.default_fd_mount_id_reader
+            if fd_mount_id_reader is None
+            else fd_mount_id_reader
+        )
+        return reader(src_fd), None
+    except MountProbeUnavailableError as exc:
+        return None, _build_run_report(
+            status="boundary_lost",
+            failure_code="mount_table_unavailable",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
 
 
 def _assert_boundary(
@@ -508,16 +702,29 @@ def _assert_boundary(
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
     *,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     wrap_oserror: bool = False,
 ) -> None:
-    """Re-verify pinned dir fds and exclusive staging lock (§2.1)."""
+    """Re-verify pinned dir fds (mount-aware for --source) and exclusive staging lock."""
+    exp_mnt_id = None if expected_src_mount_id is UNSET_MOUNT_ID else expected_src_mount_id
     try:
         qmt_fsroot.assert_fd_still_at(norm_stg_abs, stg_fd, label="--dest/--staging")
         if norm_src_abs is not None:
             if src_fd is None:
                 raise ValueError("src_fd is required when norm_src_abs is provided")
-            qmt_fsroot.assert_fd_still_at(norm_src_abs, src_fd, label="--source")
+            qmt_source_boundary.assert_source_fd_still_at(
+                norm_src_abs,
+                src_fd,
+                expected_mount_id=exp_mnt_id,  # type: ignore[arg-type]
+                fd_mount_id_reader=fd_mount_id_reader,
+                label="--source",
+            )
         qmt_fsroot.assert_lock_still_held(stg_fd, STAGING_LOCK_NAME, lock_fd)
+    except SourceBoundaryError as exc:
+        if exc.error_code == "mount_table_unavailable":
+            raise MountProbeUnavailableError(str(exc)) from exc
+        raise BoundaryError(str(exc)) from exc
     except (LockDisciplineError, BoundaryError):
         raise
     except OSError as exc:
@@ -533,6 +740,9 @@ def _check_startup_boundary(
     seed: str,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    *,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
 ) -> tuple[dict, RunReport | None]:
     """Read-only startup identity/lock/ownership gate prior to ``begin_run`` (§2.1)."""
     try:
@@ -542,10 +752,13 @@ def _check_startup_boundary(
             lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
         )
     except (LockDisciplineError, BoundaryError, OSError) as exc:
         return {}, _build_run_report(
             status="boundary_lost",
+            failure_code=_outer_boundary_failure_code(exc),
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
@@ -568,6 +781,7 @@ def _check_startup_boundary(
     except (MarkerInvalidError, NotARegularFileError, RecursionError) as exc:
         return {}, _build_run_report(
             status="startup_rejected",
+            failure_code="owner_marker_invalid",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
@@ -585,6 +799,7 @@ def _check_startup_boundary(
         )
         return {}, _build_run_report(
             status="startup_rejected",
+            failure_code="seed_mismatch",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(err),
         )
@@ -723,6 +938,8 @@ def _commit_stock_checked(
     lock_fd: int,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recovery: RecoveryScope | None = None,
     preflight: Callable[[], RunReport | None] | None = None,
     batch_added: Sequence[str] = (),
@@ -733,16 +950,6 @@ def _commit_stock_checked(
 ) -> dict | RunReport:
     """Checked standalone ``commit_stock`` wrapper with single-reread failure reporting."""
     payload_to_write = copy.deepcopy(payload)
-    if recovery is None and last_committed_manifest is not None:
-        if "committed_bytes" not in payload_to_write:
-            if "committed_bytes" in last_committed_manifest:
-                payload_to_write["committed_bytes"] = last_committed_manifest[
-                    "committed_bytes"
-                ]
-            else:
-                payload_to_write["committed_bytes"] = _manifest_committed_bytes(
-                    last_committed_manifest
-                )
 
     if preflight is not None:
         try:
@@ -766,8 +973,14 @@ def _commit_stock_checked(
                 extra_notes=extra_notes,
             )
         except (ManifestInvalidError, ManifestVersionError) as exc:
+            fc = (
+                "manifest_version_mismatch"
+                if isinstance(exc, ManifestVersionError)
+                else "manifest_invalid"
+            )
             return _build_run_report(
                 status="startup_rejected",
+                failure_code=fc,
                 manifest=last_committed_manifest,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -779,6 +992,7 @@ def _commit_stock_checked(
         except (LockDisciplineError, BoundaryError, OSError) as exc:
             return _build_run_report(
                 status="boundary_lost",
+                failure_code=_outer_boundary_failure_code(exc),
                 manifest=last_committed_manifest,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -797,10 +1011,13 @@ def _commit_stock_checked(
                 lock_fd,
                 norm_src_abs=norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
             )
         except (LockDisciplineError, BoundaryError, OSError) as exc:
             return _build_run_report(
                 status="boundary_lost",
+                failure_code=_outer_boundary_failure_code(exc),
                 manifest=last_committed_manifest,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -879,7 +1096,12 @@ def _finalize_run(
     lock_fd: int,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
+    source_verification: str = "partial",
+    source_verification_evidence: Mapping[str, Any] | None = None,
+    operator_attestation: Mapping[str, Any] | None = None,
     batch_added: Sequence[str] = (),
     batch_skipped: Sequence[str] = (),
     batch_failed: Sequence[dict] = (),
@@ -888,7 +1110,7 @@ def _finalize_run(
     current_escape: Mapping[str, object] | None = None,
     extra_notes: Sequence[str] = (),
 ) -> RunReport:
-    """Shared finalization gate enforcing D-S4b-1 priority table and single-reread rules."""
+    """Shared finalization gate enforcing D-S4b-1/D-S5-3 priority table and single-reread rules."""
     if current_escape is not None:
         effective_escape: dict | None = copy.deepcopy(dict(current_escape))
     elif outcome.kind == "escape" and outcome.escape is not None:
@@ -896,44 +1118,22 @@ def _finalize_run(
     else:
         effective_escape = None
 
-    effective_recheck = (
-        recheck_verdict if recheck_verdict is not None else outcome.staging_recheck
-    )
-    lacks_cb = (
-        last_committed_manifest is None
-        or "committed_bytes" not in last_committed_manifest
-    )
-
-    if lacks_cb and ledger.owes_staging_recheck and effective_recheck != "passed":
-        primary_status = _outcome_primary_status(outcome)
-        status = primary_status if primary_status is not None else "completed_with_retained_fatal"
-        diag = (
-            _collect_exception_diagnostics(primary_exc)
-            if primary_exc is not None
-            else None
-        )
-        return _build_run_report(
-            status=status,
-            manifest=last_committed_manifest,
-            current_escape=effective_escape,
-            batch_added=batch_added,
-            batch_skipped=batch_skipped,
-            batch_failed=batch_failed,
-            inflight_recovered=inflight_recovered,
-            diagnostics=diag,
-            extra_notes=extra_notes,
-        )
-
     if last_committed_manifest is None:
         raise ValueError(
             "last_committed_manifest must not be None when calling commit_final"
         )
 
     payload = copy.deepcopy(last_committed_manifest)
-    if "committed_bytes" not in payload:
-        payload["committed_bytes"] = _manifest_committed_bytes(payload)
-    payload["source_verification"] = "partial"
-    payload["source_verification_evidence"] = {"level": "partial", "passes": []}
+    payload["source_verification"] = source_verification
+    payload["source_verification_evidence"] = (
+        copy.deepcopy(dict(source_verification_evidence))
+        if source_verification_evidence is not None
+        else {"level": "partial", "passes": []}
+    )
+    if source_verification != "full":
+        payload.pop("operator_attestation", None)
+    elif operator_attestation is not None:
+        payload["operator_attestation"] = copy.deepcopy(dict(operator_attestation))
 
     pre_final_digest = ledger.digest
     primary_status = _outcome_primary_status(outcome)
@@ -950,6 +1150,8 @@ def _finalize_run(
             lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
         )
     except (LockDisciplineError, BoundaryError, OSError) as boundary_exc:
         excs = [e for e in (primary_exc, boundary_exc) if e is not None]
@@ -962,6 +1164,7 @@ def _finalize_run(
         notes.extend(extra_notes)
         return _build_run_report(
             status="boundary_lost",
+            failure_code=_outer_boundary_failure_code(boundary_exc),
             manifest=last_committed_manifest,
             current_escape=effective_escape,
             batch_added=batch_added,
@@ -1118,10 +1321,16 @@ class _StartupState:
     ledger: RunLedger
     budget: qmt_fetch.ByteBudget
     recheck_verdict: Literal["passed", "failed"] | None
+    resumed: bool = False
+    expected_src_mount_id: int | None = None
 
 
 def _is_nonbool_int(val: object) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _utc_iso_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _is_bootstrap_root_sweepable(name: str) -> bool:
@@ -1144,6 +1353,50 @@ def _open_parent_if_nested(root_fd: int, relpath: str) -> tuple[int, str, bool]:
         return root_fd, relpath, False
     pfd, leaf = qmt_fsroot.parent_fd_under(root_fd, relpath)
     return pfd, leaf, True
+
+
+def _stream_hash_open_fd(
+    fd: int,
+    relpath: str,
+    *,
+    expected_bytes: int | None = None,
+    expected_sha256: str | None = None,
+    return_bytes: bool = False,
+) -> tuple[bytes | None, str]:
+    """Stream-read an open regular fd, check exact bytes/sha256, and return ``(raw, digest)``."""
+    hasher = hashlib.sha256()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        if expected_bytes is not None:
+            remaining = expected_bytes + 1 - total
+            if remaining <= 0:
+                break
+            to_read = min(_READ_CHUNK_BYTES, remaining)
+        else:
+            to_read = _READ_CHUNK_BYTES
+        block = os.read(fd, to_read)
+        if not block:
+            break
+        total += len(block)
+        if expected_bytes is not None and total > expected_bytes:
+            raise _FileVerifyMismatch(
+                f"{relpath} 实际字节数超过预期 {expected_bytes}。"
+            )
+        hasher.update(block)
+        if return_bytes:
+            chunks.append(block)
+
+    if expected_bytes is not None and total != expected_bytes:
+        raise _FileVerifyMismatch(
+            f"{relpath} 字节数 {total} 与预期 {expected_bytes} 不符。"
+        )
+    digest = hasher.hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise _FileVerifyMismatch(
+            f"{relpath} sha256 {digest} 与预期 {expected_sha256} 不符。"
+        )
+    return (b"".join(chunks) if return_bytes else None), digest
 
 
 def _stream_verify_regular(
@@ -1182,39 +1435,14 @@ def _stream_verify_regular(
                     f"{relpath} 大小 {st.st_size} 与账本预期 {expected_bytes} 不符。"
                 )
 
-            hasher = hashlib.sha256()
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                if expected_bytes is not None:
-                    remaining = expected_bytes + 1 - total
-                    if remaining <= 0:
-                        break
-                    to_read = min(_READ_CHUNK_BYTES, remaining)
-                else:
-                    to_read = _READ_CHUNK_BYTES
-                block = os.read(fd, to_read)
-                if not block:
-                    break
-                total += len(block)
-                if expected_bytes is not None and total > expected_bytes:
-                    raise _FileVerifyMismatch(
-                        f"{relpath} 实际字节数超过预期 {expected_bytes}。"
-                    )
-                hasher.update(block)
-                if return_bytes:
-                    chunks.append(block)
-
-            if expected_bytes is not None and total != expected_bytes:
-                raise _FileVerifyMismatch(
-                    f"{relpath} 字节数 {total} 与预期 {expected_bytes} 不符。"
-                )
-            digest = hasher.hexdigest()
-            if expected_sha256 is not None and digest != expected_sha256:
-                raise _FileVerifyMismatch(
-                    f"{relpath} sha256 {digest} 与预期 {expected_sha256} 不符。"
-                )
-            return b"".join(chunks) if return_bytes else None
+            raw, _digest = _stream_hash_open_fd(
+                fd,
+                relpath,
+                expected_bytes=expected_bytes,
+                expected_sha256=expected_sha256,
+                return_bytes=return_bytes,
+            )
+            return raw
         except BaseException as exc:
             pending_fd = exc
             raise
@@ -1226,6 +1454,48 @@ def _stream_verify_regular(
     finally:
         if close_pfd:
             qmt_fetch._close_or_note(pfd, pending_pfd)
+
+
+def _verify_confined_source_file(
+    src_fd: int,
+    relpath: str,
+    *,
+    expected_dev: int | None = None,
+    expected_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
+    expected_bytes: int | None = None,
+    expected_sha256: str | None = None,
+) -> str:
+    """Open ``relpath`` under ``src_fd`` via ``open_source_confined`` and stream-verify."""
+    fd, st = qmt_source_boundary.open_source_confined(
+        src_fd,
+        relpath,
+        expected_dev=expected_dev,
+        expected_mount_id=expected_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
+        is_dir=False,
+    )
+    pending: BaseException | None = None
+    try:
+        if not stat.S_ISREG(st.st_mode):
+            raise NotARegularFileError(relpath, st)
+        if expected_bytes is not None and st.st_size != expected_bytes:
+            raise _FileVerifyMismatch(
+                f"{relpath} 大小 {st.st_size} 与账本预期 {expected_bytes} 不符。"
+            )
+        _, digest = _stream_hash_open_fd(
+            fd,
+            relpath,
+            expected_bytes=expected_bytes,
+            expected_sha256=expected_sha256,
+            return_bytes=False,
+        )
+        return digest
+    except BaseException as exc:
+        pending = exc
+        raise
+    finally:
+        qmt_fetch._close_or_note(fd, pending)
 
 
 def _report_for_escape(
@@ -1241,6 +1511,8 @@ def _report_for_escape(
     lock_fd: int | None = None,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
     batch_added: Sequence[str] = (),
     batch_skipped: Sequence[str] = (),
@@ -1279,6 +1551,8 @@ def _report_for_escape(
             lock_fd=lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             recheck_verdict=recheck_verdict,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -1445,6 +1719,8 @@ def _assert_boundary_or_report(
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
     *,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     manifest: dict | None = None,
     batch_added: Sequence[str] = (),
     batch_skipped: Sequence[str] = (),
@@ -1459,11 +1735,14 @@ def _assert_boundary_or_report(
             lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
         )
         return None
     except (LockDisciplineError, BoundaryError, OSError) as exc:
         return _build_run_report(
             status="boundary_lost",
+            failure_code=_outer_boundary_failure_code(exc),
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -1471,6 +1750,41 @@ def _assert_boundary_or_report(
             inflight_recovered=inflight_recovered,
             diagnostics=_collect_exception_diagnostics(exc),
         )
+
+
+def _cleanup_bootstrap_export_log_part(stg_fd: int) -> RunReport | None:
+    """Safely unlink ``export_log.csv.part`` on bootstrap expected-sha mismatch."""
+    try:
+        st = os.stat("export_log.csv.part", dir_fd=stg_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    if stat.S_ISLNK(st.st_mode):
+        pe = _new_staging_escape(
+            "export_log.csv.part", "export_log.csv.part", errno.ELOOP
+        )
+        return _build_run_report(
+            status="staging_path_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(pe),
+        )
+    if stat.S_ISREG(st.st_mode):
+        try:
+            os.unlink("export_log.csv.part", dir_fd=stg_fd)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            return _build_run_report(
+                status="rollback_incomplete",
+                manifest=None,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+    return None
 
 
 def _bootstrap_staging(
@@ -1485,17 +1799,31 @@ def _bootstrap_staging(
     quota: Mapping[str, int] | None = None,
     max_bytes: int | None = DEFAULT_MAX_BYTES,
     norm_src_abs: str | None = None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
+    snapshot_gmt_token: str | None = None,
+    expected_export_log_sha256: str | None = None,
 ) -> tuple[dict, RunLedger, qmt_fetch.ByteBudget] | RunReport:
-    """Execute D-S4b-1 step 2: recursive guard, whitelist sweep, atomic export_log, initial commit."""
+    """Execute D-S4b-1/D-S5-3 bootstrap: guard, whitelist sweep, atomic export_log, initial commit."""
     resolved_quota = qmt_pool.resolve_quota(quota)
     mount_copy = copy.deepcopy(dict(source_mount))
+    if snapshot_gmt_token is not None:
+        mount_copy["gmt_token"] = snapshot_gmt_token
+    else:
+        mount_copy.pop("gmt_token", None)
 
     # 1. Recursive layout & QMT CSV guard (zero deletions if rejected) + whitelist sweep
     sweep_targets: list[tuple[str | None, str]] = []
     try:
         _scan_bootstrap_dir(stg_fd, None, stg_fd=stg_fd, sweep_targets=sweep_targets)
         boundary_rep = _assert_boundary_or_report(
-            norm_stg_abs, stg_fd, lock_fd, norm_src_abs, src_fd
+            norm_stg_abs,
+            stg_fd,
+            lock_fd,
+            norm_src_abs,
+            src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
         )
         if boundary_rep is not None:
             return boundary_rep
@@ -1520,21 +1848,44 @@ def _bootstrap_staging(
             diagnostics=_collect_exception_diagnostics(exc),
         )
 
-    # 2. Copy source export_log.csv to .part atomically with budget
+    # 2. Copy source export_log.csv to .part atomically with budget & mount confinement
     boundary_rep = _assert_boundary_or_report(
-        norm_stg_abs, stg_fd, lock_fd, norm_src_abs, src_fd
+        norm_stg_abs,
+        stg_fd,
+        lock_fd,
+        norm_src_abs,
+        src_fd,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
     )
     if boundary_rep is not None:
         return boundary_rep
 
     budget = qmt_fetch.ByteBudget(limit=max_bytes, used=0)
     try:
-        log_res = qmt_fetch.copy_one(src_fd, stg_fd, "export_log.csv", budget)
+        if expected_src_mount_id is UNSET_MOUNT_ID and fd_mount_id_reader is None:
+            log_res = qmt_fetch.copy_one(src_fd, stg_fd, "export_log.csv", budget)
+        else:
+            log_res = qmt_fetch.copy_one(
+                src_fd,
+                stg_fd,
+                "export_log.csv",
+                budget,
+                expected_src_mount_id=expected_src_mount_id,
+                _fd_mount_id_reader=fd_mount_id_reader,
+            )
     except Exception as exc:
         diag = _collect_exception_diagnostics(exc)
+        if any(kind == "staging_path_escape" for _, kind in diag.escapes):
+            return _build_run_report(
+                status="staging_path_escape", manifest=None, diagnostics=diag
+            )
         if diag.has_boundary_error:
             return _build_run_report(
-                status="boundary_lost", manifest=None, diagnostics=diag
+                status="boundary_lost",
+                failure_code=_copy_stock_boundary_failure_code(diag),
+                manifest=None,
+                diagnostics=diag,
             )
         if diag.current_escape is not None:
             return _build_run_report(
@@ -1549,8 +1900,16 @@ def _bootstrap_staging(
                 diagnostics=diag,
             )
         if isinstance(exc, qmt_fetch.StockCopyFailed):
+            fc = (
+                "source_export_log_invalid"
+                if exc.reason == "fetch_missing_file"
+                else "staged_export_log_invalid"
+            )
             return _build_run_report(
-                status="startup_rejected", manifest=None, diagnostics=diag
+                status="startup_rejected",
+                failure_code=fc,
+                manifest=None,
+                diagnostics=diag,
             )
         if isinstance(exc, qmt_fetch.SourceChangedMidRun):
             return _build_run_report(
@@ -1566,12 +1925,37 @@ def _bootstrap_staging(
             )
         raise
 
-    # 3. Replace export_log.csv.part -> export_log.csv and fsync_dir
+    # 3. Check expected_export_log_sha256 BEFORE os.replace, then replace + fsync_dir
     boundary_rep = _assert_boundary_or_report(
-        norm_stg_abs, stg_fd, lock_fd, norm_src_abs, src_fd
+        norm_stg_abs,
+        stg_fd,
+        lock_fd,
+        norm_src_abs,
+        src_fd,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
     )
     if boundary_rep is not None:
         return boundary_rep
+
+    if (
+        expected_export_log_sha256 is not None
+        and log_res.sha256 != expected_export_log_sha256
+    ):
+        cleanup_rep = _cleanup_bootstrap_export_log_part(stg_fd)
+        budget.refund(log_res.n_bytes)
+        if cleanup_rep is not None:
+            return cleanup_rep
+        mid_exc = qmt_fetch.SourceChangedMidRun(
+            f"源 export_log.csv 在引导拷贝期间发生变化"
+            f"（expected={expected_export_log_sha256}, actual={log_res.sha256}）。"
+        )
+        return _build_run_report(
+            status="source_changed_mid_run",
+            failure_code="export_log_changed_mid_run",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(mid_exc),
+        )
 
     try:
         os.replace(
@@ -1609,6 +1993,7 @@ def _bootstrap_staging(
     except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
         return _build_run_report(
             status="startup_rejected",
+            failure_code="staged_export_log_invalid",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
@@ -1622,22 +2007,36 @@ def _bootstrap_staging(
     try:
         entries = qmt_ingest.parse_export_log(io.BytesIO(raw))
         codes, prefilter_stats = qmt_pool.prefilter(entries)
-        universe = qmt_pool.freeze_universe(codes, seed=seed)
-    except (qmt_normalize.QmtSchemaError, UnicodeDecodeError, ValueError) as exc:
+    except (qmt_normalize.QmtSchemaError, UnicodeDecodeError) as exc:
         return _build_run_report(
             status="startup_rejected",
+            failure_code="export_log_schema_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    try:
+        universe = qmt_pool.freeze_universe(codes, seed=seed)
+    except (qmt_normalize.QmtSchemaError, ValueError) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="bootstrap_universe_invalid",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
 
     # 6. Build and commit initial manifest prior to any stock copy
+    source_snapshot: dict[str, Any] = {
+        "export_log_sha256": log_res.sha256,
+        "universe": universe,
+    }
+    if snapshot_gmt_token is not None:
+        source_snapshot["gmt_token"] = snapshot_gmt_token
+
     init_manifest = {
         "manifest_version": qmt_manifest.MANIFEST_VERSION,
         "seed": seed,
-        "source_snapshot": {
-            "export_log_sha256": log_res.sha256,
-            "universe": universe,
-        },
+        "source_snapshot": source_snapshot,
         "source_mount": mount_copy,
         "pool_order": {mk: [] for mk in qmt_manifest.MARKETS},
         "cursor": {mk: 0 for mk in qmt_manifest.MARKETS},
@@ -1666,31 +2065,12 @@ def _bootstrap_staging(
         lock_fd=lock_fd,
         norm_src_abs=norm_src_abs,
         src_fd=src_fd,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
     )
     if isinstance(committed, RunReport):
         return committed
     return committed, ledger, budget
-
-
-def _manifest_required_min_bytes(manifest: dict) -> int:
-    files = manifest.get("files")
-    sel = manifest.get("staged_export_log")
-    if not isinstance(files, list) or not isinstance(sel, dict):
-        raise ManifestInvalidError(
-            "manifest 缺少合法的 files 列表或 staged_export_log 对象，无法校验 committed_bytes。"
-        )
-    total = 0
-    for i, f in enumerate(files):
-        if not isinstance(f, dict) or not _is_nonbool_int(f.get("bytes")) or f["bytes"] < 0:
-            raise ManifestInvalidError(f"files[{i}].bytes 非法，无法校验 committed_bytes。")
-        total += f["bytes"]
-    sel_bytes = sel.get("bytes")
-    if not _is_nonbool_int(sel_bytes) or sel_bytes < 0:
-        raise ManifestInvalidError(
-            f"staged_export_log.bytes={sel_bytes!r} 非法，无法校验 committed_bytes。"
-        )
-    total += sel_bytes
-    return total
 
 
 def _validate_inflight_recovery_state(manifest: dict) -> None:
@@ -1729,16 +2109,7 @@ def _validate_inflight_recovery_state(manifest: dict) -> None:
             f"inflight_recovery_state.market 非法：{market!r}。"
         )
 
-    need_bytes = _manifest_required_min_bytes(manifest)
-    if "committed_bytes" not in manifest:
-        raise ManifestInvalidError(
-            "非空 inflight_recovery_state 要求 manifest 必须包含 committed_bytes 基线。"
-        )
-    cb = manifest["committed_bytes"]
-    if not _is_nonbool_int(cb) or cb < need_bytes:
-        raise ManifestInvalidError(
-            f"非空 inflight_recovery_state 下 committed_bytes={cb!r} 非法（须 >= {need_bytes}）。"
-        )
+    qmt_manifest._validate_committed_bytes(manifest, where="inflight_recovery_state")
 
     universe = manifest.get("source_snapshot", {}).get("universe")
     if not isinstance(universe, dict) or not isinstance(universe.get(market), list):
@@ -1845,11 +2216,17 @@ def _validate_inflight_recovery_state(manifest: dict) -> None:
             )
 
 
-def _validate_resume_manifest(manifest: dict) -> None:
-    """Pre-validate universe uniqueness, extended fields, and recovery state on resume."""
-    qmt_manifest.validate_manifest(manifest)
+def validate_resume_manifest_read_only(manifest: Mapping[str, object]) -> None:
+    """Read-only resume validation of schema, universe uniqueness, extensions, and recovery state."""
+    manifest_obj = (
+        manifest
+        if isinstance(manifest, dict)
+        else (dict(manifest) if isinstance(manifest, Mapping) else manifest)
+    )
+    qmt_manifest.validate_manifest(manifest_obj)
+    assert isinstance(manifest_obj, dict)
 
-    universe = manifest["source_snapshot"]["universe"]
+    universe = manifest_obj["source_snapshot"]["universe"]
     seen_codes: set[str] = set()
     for mk in qmt_manifest.MARKETS:
         for code in universe[mk]:
@@ -1859,8 +2236,8 @@ def _validate_resume_manifest(manifest: dict) -> None:
                 )
             seen_codes.add(code)
 
-    if "failures" in manifest:
-        failures = manifest["failures"]
+    if "failures" in manifest_obj:
+        failures = manifest_obj["failures"]
         if not isinstance(failures, list):
             raise ManifestInvalidError(
                 f"failures 必须是列表，收到 {type(failures).__name__}。"
@@ -1874,8 +2251,8 @@ def _validate_resume_manifest(manifest: dict) -> None:
                 )
             seen_failure_codes.add(slot.code)
 
-    if "inflight_rollbacks" in manifest:
-        rb = manifest["inflight_rollbacks"]
+    if "inflight_rollbacks" in manifest_obj:
+        rb = manifest_obj["inflight_rollbacks"]
         if not isinstance(rb, dict):
             raise ManifestInvalidError(
                 f"inflight_rollbacks 必须是对象，收到 {type(rb).__name__}。"
@@ -1890,20 +2267,15 @@ def _validate_resume_manifest(manifest: dict) -> None:
                     f"inflight_rollbacks[{k!r}] 必须是非负整数，收到 {v!r}。"
                 )
 
-    if "batches" in manifest and not isinstance(manifest["batches"], list):
+    if "batches" in manifest_obj and not isinstance(manifest_obj["batches"], list):
         raise ManifestInvalidError(
-            f"batches 必须是列表，收到 {type(manifest['batches']).__name__}。"
+            f"batches 必须是列表，收到 {type(manifest_obj['batches']).__name__}。"
         )
 
-    need_bytes = _manifest_required_min_bytes(manifest)
-    if "committed_bytes" in manifest:
-        cb = manifest["committed_bytes"]
-        if not _is_nonbool_int(cb) or cb < need_bytes:
-            raise ManifestInvalidError(
-                f"committed_bytes={cb!r} 必须为非负整数且不小于 {need_bytes}。"
-            )
+    _validate_inflight_recovery_state(manifest_obj)
 
-    _validate_inflight_recovery_state(manifest)
+
+_validate_resume_manifest = validate_resume_manifest_read_only
 
 
 def _verify_source_export_log(
@@ -1916,24 +2288,39 @@ def _verify_source_export_log(
     norm_stg_abs: str | None = None,
     lock_fd: int | None = None,
     norm_src_abs: str | None = None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
 ) -> RunReport | None:
-    """Verify source ``export_log.csv`` matches ``source_snapshot.export_log_sha256`` (R2-F2)."""
+    """Verify source ``export_log.csv`` matches ``source_snapshot.export_log_sha256`` (R2-F2, D-S5-3)."""
     report_manifest = (
         last_committed_manifest if last_committed_manifest is not None else manifest
     )
     expected_sha = manifest["source_snapshot"]["export_log_sha256"]
     try:
-        _stream_verify_regular(
+        _verify_confined_source_file(
             src_fd,
             "export_log.csv",
-            escape_kind="source_path_escape",
+            expected_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             expected_bytes=None,
             expected_sha256=expected_sha,
-            check_st_size=False,
-            return_bytes=False,
         )
         return None
+    except MountProbeUnavailableError as exc:
+        return _build_run_report(
+            status="boundary_lost",
+            failure_code="mount_table_unavailable",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except SourceMountCrossedError as exc:
+        return _build_run_report(
+            status="boundary_lost",
+            failure_code="source_mount_crossed",
+            manifest=report_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
     except PathEscapeError as exc:
         return _report_for_escape(
             exc,
@@ -1947,11 +2334,14 @@ def _verify_source_export_log(
             lock_fd=lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             recheck_verdict=recheck_verdict,
         )
-    except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+    except (FileNotFoundError, NotARegularFileError, IsADirectoryError, _FileVerifyMismatch) as exc:
         return _build_run_report(
             status="startup_rejected",
+            failure_code="source_export_log_invalid",
             manifest=report_manifest,
             diagnostics=_collect_exception_diagnostics(exc),
         )
@@ -1973,6 +2363,8 @@ def _verify_staged_export_log_no_recheck(
     lock_fd: int | None = None,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
 ) -> RunReport | None:
     """Verify staged ``export_log.csv`` when ``not ledger.owes_staging_recheck`` (true no-op)."""
@@ -1986,6 +2378,7 @@ def _verify_staged_export_log_no_recheck(
         )
         return _build_run_report(
             status="startup_rejected",
+            failure_code="staged_export_log_invalid",
             manifest=report_manifest,
             diagnostics=_collect_exception_diagnostics(err),
         )
@@ -2014,11 +2407,14 @@ def _verify_staged_export_log_no_recheck(
             lock_fd=lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             recheck_verdict=recheck_verdict,
         )
-    except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+    except (FileNotFoundError, NotARegularFileError, IsADirectoryError, _FileVerifyMismatch) as exc:
         return _build_run_report(
             status="startup_rejected",
+            failure_code="staged_export_log_invalid",
             manifest=report_manifest,
             diagnostics=_collect_exception_diagnostics(exc),
         )
@@ -2040,6 +2436,8 @@ def _run_staging_recheck(
     lock_fd: int | None = None,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
 ) -> tuple[bool, RunReport | None]:
     """Run P2-F3 full staging recheck: canonical ``export_log.csv`` first, then ``files``."""
     report_manifest = (
@@ -2061,6 +2459,8 @@ def _run_staging_recheck(
                 lock_fd=lock_fd,
                 norm_src_abs=norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
                 recheck_verdict="failed",
                 primary_exc=exc,
             )
@@ -2110,9 +2510,11 @@ def _run_staging_recheck(
                 lock_fd=lock_fd,
                 norm_src_abs=norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
                 recheck_verdict=None,
             )
-        except (FileNotFoundError, NotARegularFileError, _FileVerifyMismatch) as exc:
+        except (FileNotFoundError, NotARegularFileError, IsADirectoryError, _FileVerifyMismatch) as exc:
             return _fail_recheck(exc)
         except OSError as exc:
             return False, _build_run_report(
@@ -2123,6 +2525,114 @@ def _run_staging_recheck(
 
     qmt_manifest.attest_staging_recheck(ledger, passed=True)
     return True, None
+
+
+def _bind_resume_mount_and_proof(
+    src_fd: int,
+    args: _ValidatedRunArgs,
+    manifest: dict,
+    last_committed_manifest: dict,
+    *,
+    pinned_src_mount_id: int | None,
+    fd_mount_id_reader: Callable[[int], int | None] | None,
+    allow_test_proof: bool,
+) -> tuple[int | None, RunReport | None]:
+    """Bind caller ``source_mount`` & ``mount_proof`` to frozen manifest prior to cleanup/recovery."""
+    frozen_sm = manifest["source_mount"]
+    frozen_ss = manifest["source_snapshot"]
+    frozen_canonical = qmt_manifest.validate_and_canonicalize_smb_device(
+        frozen_sm["device"]
+    )
+    frozen_rel = frozen_sm["source_root_relative"]
+    frozen_fstype = frozen_sm["fstype"]
+    has_frozen_tok = "gmt_token" in frozen_ss
+    frozen_tok = frozen_ss.get("gmt_token")
+
+    if (
+        args.source_mount["fstype"] != frozen_fstype
+        or args.canonical_device != frozen_canonical
+        or args.source_mount["source_root_relative"] != frozen_rel
+    ):
+        err = ValueError(
+            "当前挂载身份与已冻结 manifest.source_mount 不匹配"
+            f"（expected=({frozen_fstype!r}, {frozen_canonical!r}, {frozen_rel!r}), "
+            f"got=({args.source_mount['fstype']!r}, {args.canonical_device!r}, "
+            f"{args.source_mount['source_root_relative']!r})）"
+        )
+        return None, _build_run_report(
+            status="startup_rejected",
+            failure_code="mount_identity_mismatch",
+            manifest=last_committed_manifest,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    has_caller_tok = "gmt_token" in args.source_mount
+    caller_tok = args.source_mount.get("gmt_token")
+    if (
+        has_caller_tok != has_frozen_tok
+        or (has_frozen_tok and caller_tok != frozen_tok)
+        or (
+            args.snapshot_gmt_token is not None
+            and (not has_frozen_tok or frozen_tok != args.snapshot_gmt_token)
+        )
+    ):
+        err = ValueError(
+            "caller source_mount.gmt_token / snapshot_gmt_token 与已冻结快照 token 不一致"
+        )
+        return None, _build_run_report(
+            status="startup_rejected",
+            failure_code="snapshot_token_mismatch",
+            manifest=last_committed_manifest,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    if has_frozen_tok and args.mount_proof is None:
+        err = ValueError(
+            "复用已冻结 snapshot 账本必须持有经过 verify_mount_proof 核验的 mount_proof"
+        )
+        return None, _build_run_report(
+            status="startup_rejected",
+            failure_code="snapshot_token_mismatch",
+            manifest=last_committed_manifest,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
+    if args.mount_proof is not None:
+        try:
+            pinned = qmt_source_boundary.verify_mount_proof(
+                args.mount_proof,
+                src_fd,
+                expected_canonical_device=frozen_canonical,
+                expected_source_root_relative=frozen_rel,
+                expected_gmt_token=frozen_tok,
+                require_snapshot=(args.snapshot_gmt_token is not None),
+                fd_mount_id_reader=fd_mount_id_reader,
+                allow_test_proof=allow_test_proof,
+            )
+            return pinned, None
+        except MountProbeUnavailableError as exc:
+            return None, _build_run_report(
+                status="boundary_lost",
+                failure_code="mount_table_unavailable",
+                manifest=last_committed_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except qmt_source_boundary.SnapshotTokenMismatchError as exc:
+            return None, _build_run_report(
+                status="startup_rejected",
+                failure_code="snapshot_token_mismatch",
+                manifest=last_committed_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except (qmt_source_boundary.MountIdentityMismatchError, ValueError) as exc:
+            return None, _build_run_report(
+                status="startup_rejected",
+                failure_code="mount_identity_mismatch",
+                manifest=last_committed_manifest,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+
+    return pinned_src_mount_id, None
 
 
 def _run_startup(
@@ -2137,20 +2647,52 @@ def _run_startup(
     max_bytes: int | None = DEFAULT_MAX_BYTES,
     skip_existing_verify: bool = False,
     src_abs_path: str | None = None,
+    snapshot_gmt_token: str | None = None,
+    confirm_no_export_window: bool = False,
+    mount_proof: SourceMountProof | None = None,
+    expected_mode: Literal["baseline", "comparison"] | None = None,
+    expected_manifest_digest: str | None = None,
+    expected_export_log_sha256: str | None = None,
+    _validated_args: _ValidatedRunArgs | None = None,
+    _pinned_src_mount_id: int | None | object = _UNSET,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
+    _allow_test_proof: bool = False,
 ) -> _StartupState | RunReport:
-    """Execute D-S4b-1 steps 1–3 from arg/boundary validation through P2-F3 recheck."""
-    args = _validate_run_args(
-        src_fd,
-        stg_fd,
-        lock_fd=lock_fd,
-        stg_abs_path=stg_abs_path,
-        seed=seed,
-        source_mount=source_mount,
-        quota=quota,
-        max_bytes=max_bytes,
-        skip_existing_verify=skip_existing_verify,
-        src_abs_path=src_abs_path,
+    """Execute D-S4b-1 / D-S5-3 startup from arg/proof checks through P2-F3 recheck."""
+    args = (
+        _validated_args
+        if _validated_args is not None
+        else _validate_scalar_run_args(
+            src_fd,
+            stg_fd,
+            lock_fd=lock_fd,
+            stg_abs_path=stg_abs_path,
+            seed=seed,
+            source_mount=source_mount,
+            quota=quota,
+            max_bytes=max_bytes,
+            skip_existing_verify=skip_existing_verify,
+            src_abs_path=src_abs_path,
+            snapshot_gmt_token=snapshot_gmt_token,
+            confirm_no_export_window=confirm_no_export_window,
+            mount_proof=mount_proof,
+            expected_mode=expected_mode,
+            expected_manifest_digest=expected_manifest_digest,
+            expected_export_log_sha256=expected_export_log_sha256,
+        )
     )
+
+    if _pinned_src_mount_id is _UNSET:
+        expected_src_mount_id, proof_report = _verify_startup_mount_proof(
+            src_fd,
+            args,
+            fd_mount_id_reader=_fd_mount_id_reader,
+            allow_test_proof=_allow_test_proof,
+        )
+        if proof_report is not None:
+            return proof_report
+    else:
+        expected_src_mount_id = _pinned_src_mount_id  # type: ignore[assignment]
 
     _owner, boundary_report = _check_startup_boundary(
         args.norm_stg_abs,
@@ -2159,6 +2701,8 @@ def _run_startup(
         args.seed,
         norm_src_abs=args.norm_src_abs,
         src_fd=src_fd,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=_fd_mount_id_reader,
     )
     if boundary_report is not None:
         return boundary_report
@@ -2175,19 +2719,79 @@ def _run_startup(
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
-    except (
-        ManifestInvalidError,
-        ManifestVersionError,
-        qmt_manifest.SkipVerifyWithEscapeError,
-        OSError,
-    ) as exc:
+    except qmt_manifest.SkipVerifyWithEscapeError as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="skip_verify_with_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except ManifestVersionError as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="manifest_version_mismatch",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except ManifestInvalidError as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="manifest_invalid",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
         return _build_run_report(
             status="startup_rejected",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
 
+    if args.expected_mode is not None:
+        if (args.expected_mode == "baseline" and ledger.existed) or (
+            args.expected_mode == "comparison" and not ledger.existed
+        ):
+            err = ManifestInvalidError(
+                f"磁盘账本存在状态（existed={ledger.existed}）与预期模式 "
+                f"{args.expected_mode!r} 不符——拒绝启动。"
+            )
+            return _build_run_report(
+                status="startup_rejected",
+                failure_code="manifest_state_changed",
+                manifest=None,
+                diagnostics=_collect_exception_diagnostics(err),
+            )
+    if args.expected_manifest_digest is not None and (
+        not ledger.existed or ledger.digest != args.expected_manifest_digest
+    ):
+        err = ManifestInvalidError(
+            f"{MANIFEST_NAME} 在启动预判后发生变更"
+            f"（expected={args.expected_manifest_digest}, actual={ledger.digest}）——拒绝启动。"
+        )
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="manifest_state_changed",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(err),
+        )
+
     if not ledger.existed:
+        # Tier B bootstrap token symmetry check before any sweep/write
+        has_sm_tok = "gmt_token" in args.source_mount
+        if has_sm_tok != (args.snapshot_gmt_token is not None) or (
+            args.snapshot_gmt_token is not None
+            and args.source_mount.get("gmt_token") != args.snapshot_gmt_token
+        ):
+            err_tok = ValueError(
+                "引导态 source_mount.gmt_token 与 snapshot_gmt_token 不一致或存在性不对称"
+            )
+            return _build_run_report(
+                status="startup_rejected",
+                failure_code="snapshot_token_mismatch",
+                manifest=None,
+                diagnostics=_collect_exception_diagnostics(err_tok),
+            )
+
         boot = _bootstrap_staging(
             src_fd,
             stg_fd,
@@ -2199,6 +2803,10 @@ def _run_startup(
             quota=args.quota,
             max_bytes=args.max_bytes,
             norm_src_abs=args.norm_src_abs,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
+            snapshot_gmt_token=args.snapshot_gmt_token,
+            expected_export_log_sha256=args.expected_export_log_sha256,
         )
         if isinstance(boot, RunReport):
             return boot
@@ -2210,6 +2818,8 @@ def _run_startup(
             ledger=ledger,
             budget=budget,
             recheck_verdict=None,
+            resumed=False,
+            expected_src_mount_id=expected_src_mount_id,
         )
 
     # Resume path (ledger.existed)
@@ -2222,9 +2832,17 @@ def _run_startup(
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
-    except (ManifestInvalidError, ManifestVersionError) as exc:
+    except ManifestVersionError as exc:
         return _build_run_report(
             status="startup_rejected",
+            failure_code="manifest_version_mismatch",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except ManifestInvalidError as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="manifest_invalid",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(exc),
         )
@@ -2241,18 +2859,23 @@ def _run_startup(
         )
         return _build_run_report(
             status="startup_rejected",
+            failure_code="manifest_state_changed",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(err),
         )
 
     manifest, snap_digest = seen
-    if snap_digest != ledger.digest:
+    if snap_digest != ledger.digest or (
+        args.expected_manifest_digest is not None
+        and snap_digest != args.expected_manifest_digest
+    ):
         err = ManifestInvalidError(
             f"{MANIFEST_NAME} 在 begin_run() 之后摘要发生变化"
-            f"（期望 {ledger.digest}，实际 {snap_digest}）——拒绝启动。"
+            f"（期望 {args.expected_manifest_digest or ledger.digest}，实际 {snap_digest}）——拒绝启动。"
         )
         return _build_run_report(
             status="startup_rejected",
+            failure_code="manifest_state_changed",
             manifest=None,
             diagnostics=_collect_exception_diagnostics(err),
         )
@@ -2266,24 +2889,41 @@ def _run_startup(
         )
         return _build_run_report(
             status="startup_rejected",
+            failure_code="seed_mismatch",
             manifest=last_committed_manifest,
             diagnostics=_collect_exception_diagnostics(err),
         )
 
     try:
-        _validate_resume_manifest(manifest)
-    except (ManifestInvalidError, ManifestVersionError) as exc:
+        validate_resume_manifest_read_only(manifest)
+    except ManifestVersionError as exc:
         return _build_run_report(
             status="startup_rejected",
+            failure_code="manifest_version_mismatch",
+            manifest=last_committed_manifest,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except ManifestInvalidError as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="manifest_invalid",
             manifest=last_committed_manifest,
             diagnostics=_collect_exception_diagnostics(exc),
         )
 
-    init_committed = (
-        manifest["committed_bytes"]
-        if "committed_bytes" in manifest
-        else _manifest_committed_bytes(manifest)
+    expected_src_mount_id, bind_report = _bind_resume_mount_and_proof(
+        src_fd,
+        args,
+        manifest,
+        last_committed_manifest,
+        pinned_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=_fd_mount_id_reader,
+        allow_test_proof=_allow_test_proof,
     )
+    if bind_report is not None:
+        return bind_report
+
+    init_committed = manifest["committed_bytes"]
     budget = qmt_fetch.ByteBudget(limit=args.max_bytes, used=init_committed)
 
     src_report = _verify_source_export_log(
@@ -2295,6 +2935,8 @@ def _run_startup(
         norm_stg_abs=args.norm_stg_abs,
         lock_fd=lock_fd,
         norm_src_abs=args.norm_src_abs,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=_fd_mount_id_reader,
         recheck_verdict=None,
     )
     if src_report is not None:
@@ -2311,6 +2953,8 @@ def _run_startup(
             lock_fd=lock_fd,
             norm_src_abs=args.norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
         )
         if not passed:
             assert recheck_report is not None
@@ -2326,6 +2970,8 @@ def _run_startup(
             lock_fd=lock_fd,
             norm_src_abs=args.norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
             recheck_verdict=None,
         )
         if stg_report is not None:
@@ -2338,6 +2984,8 @@ def _run_startup(
         ledger=ledger,
         budget=budget,
         recheck_verdict=recheck_verdict,
+        resumed=True,
+        expected_src_mount_id=expected_src_mount_id,
     )
 
 
@@ -2390,6 +3038,8 @@ class _RecoveryContext:
     state: _StartupState | None
     inflight_recovered: dict | None = None
     batch_failed: list[dict] = field(default_factory=list)
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID
+    fd_mount_id_reader: Callable[[int], int | None] | None = None
 
     def boundary(self, expected_marker_digest: str | None) -> RunReport | None:
         return _assert_recovery_boundary(
@@ -2400,6 +3050,8 @@ class _RecoveryContext:
             expected_marker_digest=expected_marker_digest,
             norm_src_abs=self.norm_src_abs,
             src_fd=self.src_fd,
+            expected_src_mount_id=self.expected_src_mount_id,
+            fd_mount_id_reader=self.fd_mount_id_reader,
             manifest=self.last_committed,
             ledger=self.ledger,
             batch_failed=self.batch_failed,
@@ -2420,14 +3072,28 @@ class _RecoveryContext:
             lock_fd=self.lock_fd,
             norm_src_abs=self.norm_src_abs,
             src_fd=self.src_fd,
+            expected_src_mount_id=self.expected_src_mount_id,
+            fd_mount_id_reader=self.fd_mount_id_reader,
             recheck_verdict=self.recheck_verdict,
             batch_failed=self.batch_failed,
             inflight_recovered=self.inflight_recovered,
         )
 
-    def reject_report(self, exc: BaseException) -> RunReport:
+    def reject_report(
+        self, exc: BaseException, *, failure_code: str | None = None
+    ) -> RunReport:
+        if failure_code is None:
+            if isinstance(exc, ManifestVersionError):
+                failure_code = "manifest_version_mismatch"
+            elif isinstance(exc, ManifestInvalidError):
+                failure_code = "manifest_invalid"
+            elif isinstance(
+                exc, (MarkerInvalidError, NotARegularFileError, _FileVerifyMismatch)
+            ):
+                failure_code = "inflight_invalid"
         return _build_run_report(
             status="startup_rejected",
+            failure_code=failure_code,
             manifest=self.last_committed,
             batch_failed=self.batch_failed,
             inflight_recovered=self.inflight_recovered,
@@ -2480,6 +3146,8 @@ class _RecoveryContext:
             lock_fd=self.lock_fd,
             norm_src_abs=self.norm_src_abs,
             src_fd=self.src_fd,
+            expected_src_mount_id=self.expected_src_mount_id,
+            fd_mount_id_reader=self.fd_mount_id_reader,
             recovery=recovery,
             preflight=lambda: _assert_recovery_boundary(
                 self.stg_fd,
@@ -2489,6 +3157,8 @@ class _RecoveryContext:
                 expected_marker_digest=expected_marker_digest,
                 norm_src_abs=self.norm_src_abs,
                 src_fd=self.src_fd,
+                expected_src_mount_id=self.expected_src_mount_id,
+                fd_mount_id_reader=self.fd_mount_id_reader,
                 manifest=self.last_committed,
                 ledger=self.ledger,
                 batch_failed=self.batch_failed,
@@ -2674,6 +3344,8 @@ def _read_and_validate_inflight_marker(
     lock_fd: int | None = None,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
 ) -> tuple[dict | None, str | None, RunReport | None]:
     """Read and validate `.inflight.json` distinguishing missing / rejected / escape / os_error."""
@@ -2700,6 +3372,8 @@ def _read_and_validate_inflight_marker(
                 lock_fd=lock_fd,
                 norm_src_abs=norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
                 recheck_verdict=recheck_verdict,
             ),
         )
@@ -2709,6 +3383,7 @@ def _read_and_validate_inflight_marker(
             None,
             _build_run_report(
                 status="startup_rejected",
+                failure_code="inflight_invalid",
                 manifest=report_manifest,
                 diagnostics=_collect_exception_diagnostics(exc),
             ),
@@ -2733,6 +3408,7 @@ def _read_and_validate_inflight_marker(
             None,
             _build_run_report(
                 status="startup_rejected",
+                failure_code="inflight_invalid",
                 manifest=report_manifest,
                 diagnostics=_collect_exception_diagnostics(exc),
             ),
@@ -2763,6 +3439,8 @@ def _assert_recovery_boundary(
     expected_marker_digest: str | None,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = None,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     manifest: dict | None = None,
     ledger: RunLedger | None = None,
     batch_added: Sequence[str] = (),
@@ -2780,10 +3458,13 @@ def _assert_recovery_boundary(
             lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
         )
     except (LockDisciplineError, BoundaryError, OSError) as exc:
         return _build_run_report(
             status="boundary_lost",
+            failure_code=_outer_boundary_failure_code(exc),
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -2808,14 +3489,22 @@ def _assert_recovery_boundary(
             lock_fd=lock_fd,
             norm_src_abs=norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             recheck_verdict=recheck_verdict,
             batch_failed=batch_failed,
             inflight_recovered=inflight_recovered,
             extra_notes=extra_notes,
         )
     except (ManifestInvalidError, ManifestVersionError) as exc:
+        fc = (
+            "manifest_version_mismatch"
+            if isinstance(exc, ManifestVersionError)
+            else "manifest_invalid"
+        )
         return _build_run_report(
             status="startup_rejected",
+            failure_code=fc,
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -2843,6 +3532,7 @@ def _assert_recovery_boundary(
         )
         return _build_run_report(
             status="startup_rejected",
+            failure_code="manifest_state_changed",
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -2868,6 +3558,8 @@ def _assert_recovery_boundary(
                 lock_fd=lock_fd,
                 norm_src_abs=norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
                 recheck_verdict=recheck_verdict,
                 batch_failed=batch_failed,
                 inflight_recovered=inflight_recovered,
@@ -2876,6 +3568,7 @@ def _assert_recovery_boundary(
         except (FileNotFoundError, MarkerInvalidError, NotARegularFileError) as exc:
             return _build_run_report(
                 status="startup_rejected",
+                failure_code="inflight_invalid",
                 manifest=manifest,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -2911,6 +3604,7 @@ def _assert_recovery_boundary(
             notes_list.append(f"inflight_probe_error={type(probe_exc).__name__}: {probe_exc}")
         return _build_run_report(
             status="startup_rejected",
+            failure_code="inflight_invalid",
             manifest=manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -3174,30 +3868,14 @@ def _stream_verify_open_fd(
     expected_sha256: str,
 ) -> None:
     """Stream-verify exact bytes and sha256 from an already-opened regular file fd."""
-    hasher = hashlib.sha256()
-    total = 0
-    while True:
-        remaining = expected_bytes + 1 - total
-        if remaining <= 0:
-            break
-        block = os.read(fd, min(_READ_CHUNK_BYTES, remaining))
-        if not block:
-            break
-        total += len(block)
-        if total > expected_bytes:
-            raise _FileVerifyMismatch(
-                f"{relpath} 实际字节数超过预期 {expected_bytes}。"
-            )
-        hasher.update(block)
-    if total != expected_bytes:
-        raise _FileVerifyMismatch(
-            f"{relpath} 字节数 {total} 与预期 {expected_bytes} 不符。"
-        )
-    digest = hasher.hexdigest()
-    if digest != expected_sha256:
-        raise _FileVerifyMismatch(
-            f"{relpath} sha256 {digest} 与预期 {expected_sha256} 不符。"
-        )
+    # Keep exact wrapper for S4b direct unit tests & Tier 2 recovery monkeypatches
+    _stream_hash_open_fd(
+        fd,
+        relpath,
+        expected_bytes=expected_bytes,
+        expected_sha256=expected_sha256,
+        return_bytes=False,
+    )
 
 
 def _run_tier2_recovery(
@@ -3847,6 +4525,8 @@ def _recover_inflight(
     lock_fd: int,
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     last_committed_manifest: dict | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
     resolved_quota: Mapping[str, int] | None = None,
@@ -3874,6 +4554,11 @@ def _recover_inflight(
             else qmt_pool.resolve_quota(None)
         )
     )
+    eff_mount_id = (
+        state.expected_src_mount_id
+        if expected_src_mount_id is UNSET_MOUNT_ID and state is not None
+        else expected_src_mount_id
+    )
 
     ctx = _RecoveryContext(
         stg_fd=stg_fd,
@@ -3886,6 +4571,8 @@ def _recover_inflight(
         cur_manifest=cur_manifest,
         last_committed=last_committed,
         state=state,
+        expected_src_mount_id=eff_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
     )
 
     # Read disk .inflight.json first before consulting inflight_recovery_state
@@ -3898,6 +4585,8 @@ def _recover_inflight(
         lock_fd=lock_fd,
         norm_src_abs=norm_src_abs,
         src_fd=src_fd,
+        expected_src_mount_id=eff_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
         recheck_verdict=eff_recheck,
     )
     if marker_report is not None:
@@ -3947,6 +4636,8 @@ def _reconcile_pool_and_failures(
     resolved_quota: Mapping[str, int],
     norm_src_abs: str | None = None,
     src_fd: int | None = None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     batch_failed: Sequence[dict] = (),
     inflight_recovered: dict | None = None,
 ) -> tuple[dict, dict, RunReport | None]:
@@ -4017,6 +4708,8 @@ def _reconcile_pool_and_failures(
         lock_fd=lock_fd,
         norm_src_abs=norm_src_abs,
         src_fd=src_fd,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=fd_mount_id_reader,
         batch_failed=batch_failed,
         inflight_recovered=inflight_recovered,
     )
@@ -4035,6 +4728,8 @@ def _build_source_index(
     norm_stg_abs: str,
     lock_fd: int,
     norm_src_abs: str | None = None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
     recheck_verdict: Literal["passed", "failed"] | None = None,
     batch_failed: Sequence[dict] = (),
     inflight_recovered: dict | None = None,
@@ -4043,14 +4738,33 @@ def _build_source_index(
     index: dict[tuple[str, str], list[str]] = {}
     for period_dir, expected_period in zip(PERIOD_DIRS, qmt_manifest.PERIODS):
         try:
-            dir_fd = qmt_fsroot.open_under(
+            dir_fd, _dir_st = qmt_source_boundary.open_source_confined(
                 src_fd,
                 period_dir,
-                flags=os.O_RDONLY | os.O_DIRECTORY,
-                create_dirs=False,
+                expected_mount_id=expected_src_mount_id,  # type: ignore[arg-type]
+                fd_mount_id_reader=fd_mount_id_reader,
+                is_dir=True,
             )
         except FileNotFoundError:
             continue
+        except MountProbeUnavailableError as exc:
+            return {}, _build_run_report(
+                status="boundary_lost",
+                failure_code="mount_table_unavailable",
+                manifest=last_committed_manifest,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except SourceMountCrossedError as exc:
+            return {}, _build_run_report(
+                status="boundary_lost",
+                failure_code="source_mount_crossed",
+                manifest=last_committed_manifest,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
         except PathEscapeError as exc:
             return {}, _report_for_escape(
                 exc,
@@ -4064,6 +4778,8 @@ def _build_source_index(
                 lock_fd=lock_fd,
                 norm_src_abs=norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
                 recheck_verdict=recheck_verdict,
                 batch_failed=batch_failed,
                 inflight_recovered=inflight_recovered,
@@ -4196,6 +4912,9 @@ def _check_revisited_fatal_path(
     src_fd: int,
     stg_fd: int,
     ledger: RunLedger,
+    *,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
 ) -> bool:
     """Evaluate O2-F7 default-False ``revisited_fatal_path`` truth table (D-S4b-4 step 4)."""
     fatal = ledger.lifecycle.get("fetch_fatal_error")
@@ -4204,9 +4923,31 @@ def _check_revisited_fatal_path(
 
     fatal_kind = fatal["kind"]
     relpath = fatal["relative_path"]
-    root_fd = src_fd if fatal_kind == "source_path_escape" else stg_fd
     comps = qmt_fsroot.split_relative_components(relpath)
+    leaf = comps[-1]
 
+    if fatal_kind == "source_path_escape":
+        is_dir_target = leaf in PERIOD_DIRS
+        try:
+            fd, st = qmt_source_boundary.open_source_confined(
+                src_fd,
+                relpath,
+                expected_mount_id=expected_src_mount_id,  # type: ignore[arg-type]
+                fd_mount_id_reader=fd_mount_id_reader,
+                is_dir=is_dir_target,
+            )
+        except (FileNotFoundError, NotARegularFileError, IsADirectoryError):
+            return False
+        except PathEscapeError as exc:
+            if getattr(exc, "escape_kind", None) is None:
+                exc.escape_kind = "source_path_escape"
+            raise
+        qmt_fetch._close_or_note(fd, None)
+        if is_dir_target:
+            return stat.S_ISDIR(st.st_mode)
+        return stat.S_ISREG(st.st_mode)
+
+    root_fd = stg_fd
     cur_fd = root_fd
     opened: list[int] = []
     pending: BaseException | None = None
@@ -4295,10 +5036,65 @@ def _handle_copy_stock_exception(
     batch_skipped: Sequence[str],
     batch_failed: Sequence[dict],
     inflight_recovered: dict | None,
+    expected_src_mount_id: int | None | object = UNSET_MOUNT_ID,
+    fd_mount_id_reader: Callable[[int], int | None] | None = None,
 ) -> tuple[Literal["halt"], RunReport] | tuple[Literal["continue"], dict, dict, dict]:
-    """Route ``copy_stock`` exceptions in strict order: Step 0 -> 1 -> 2 (D6) -> 3."""
-    # Step 0: Boundary / lock loss priority gate
-    if isinstance(exc, (LockDisciplineError, BoundaryError)):
+    """Route ``copy_stock`` exceptions in priority order: staging_escape > boundary > source_escape > D6 > 3."""
+    diag = _collect_exception_diagnostics(exc)
+    staging_escape = next(
+        ((pe, k) for pe, k in diag.escapes if k == "staging_path_escape"), None
+    )
+
+    def _finalize_selected_escape(
+        selected_pe: PathEscapeError, selected_kind: str
+    ) -> RunReport:
+        target_manifest = last_committed_manifest
+        extra_notes_s1: list[str] = []
+        if ledger.digest != pre_call_digest:
+            reread_result, reread_exc = _single_reread_manifest(stg_fd)
+            if reread_result is not None and reread_result[1] == ledger.digest:
+                target_manifest = copy.deepcopy(reread_result[0])
+            elif reread_exc is not None:
+                extra_notes_s1.append(
+                    f"reread_error={type(reread_exc).__name__}: {reread_exc}"
+                )
+        comp = (
+            selected_pe.component
+            or selected_pe.relative_path.rsplit("/", 1)[-1]
+            or selected_pe.relative_path
+        )
+        return _finalize_run(
+            stg_fd,
+            target_manifest,
+            outcome=qmt_manifest.escape_stop(
+                kind=selected_kind,
+                relative_path=selected_pe.relative_path,
+                component=comp,
+                errno=_escape_errno_name(selected_pe.errno),
+            ),
+            ledger=ledger,
+            norm_stg_abs=args.norm_stg_abs,
+            lock_fd=lock_fd,
+            norm_src_abs=args.norm_src_abs,
+            src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
+            recheck_verdict=recheck_verdict,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            primary_exc=exc,
+            current_escape=diag.current_escape,
+            extra_notes=extra_notes_s1,
+        )
+
+    # Step 1a: staging_path_escape takes precedence over everything else
+    if staging_escape is not None:
+        return "halt", _finalize_selected_escape(*staging_escape)
+
+    # Step 1b: Boundary / lock / mount loss takes precedence over source_path_escape
+    if diag.has_boundary_error:
         report_manifest = last_committed_manifest
         extra_notes: list[str] = []
         excs: list[BaseException] = [exc]
@@ -4326,62 +5122,22 @@ def _handle_copy_stock_exception(
                 extra_notes.append(
                     "commit_durability=durable_at_ledger_digest; disk_state=diverged_from_ledger"
                 )
+        merged_boundary_diag = _collect_diagnostics_many(excs)
         return "halt", _build_run_report(
             status="boundary_lost",
+            failure_code=_copy_stock_boundary_failure_code(merged_boundary_diag),
             manifest=report_manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
             batch_failed=batch_failed,
             inflight_recovered=inflight_recovered,
-            diagnostics=_collect_diagnostics_many(excs),
+            diagnostics=merged_boundary_diag,
             extra_notes=extra_notes,
         )
 
-    # Step 1: Unified escape scan with staging_path_escape severity priority
-    diag = _collect_exception_diagnostics(exc)
+    # Step 1c: Remaining escape scan (source_path_escape)
     if diag.escapes:
-        selected_pe, selected_kind = next(
-            ((pe, k) for pe, k in diag.escapes if k == "staging_path_escape"),
-            diag.escapes[0],
-        )
-        target_manifest = last_committed_manifest
-        extra_notes_s1: list[str] = []
-        if ledger.digest != pre_call_digest:
-            reread_result, reread_exc = _single_reread_manifest(stg_fd)
-            if reread_result is not None and reread_result[1] == ledger.digest:
-                target_manifest = copy.deepcopy(reread_result[0])
-            elif reread_exc is not None:
-                extra_notes_s1.append(
-                    f"reread_error={type(reread_exc).__name__}: {reread_exc}"
-                )
-        comp = (
-            selected_pe.component
-            or selected_pe.relative_path.rsplit("/", 1)[-1]
-            or selected_pe.relative_path
-        )
-        return "halt", _finalize_run(
-            stg_fd,
-            target_manifest,
-            outcome=qmt_manifest.escape_stop(
-                kind=selected_kind,
-                relative_path=selected_pe.relative_path,
-                component=comp,
-                errno=_escape_errno_name(selected_pe.errno),
-            ),
-            ledger=ledger,
-            norm_stg_abs=args.norm_stg_abs,
-            lock_fd=lock_fd,
-            norm_src_abs=args.norm_src_abs,
-            src_fd=src_fd,
-            recheck_verdict=recheck_verdict,
-            batch_added=batch_added,
-            batch_skipped=batch_skipped,
-            batch_failed=batch_failed,
-            inflight_recovered=inflight_recovered,
-            primary_exc=exc,
-            current_escape=diag.current_escape,
-            extra_notes=extra_notes_s1,
-        )
+        return "halt", _finalize_selected_escape(*diag.escapes[0])
 
     # Step 2: D6 position gate (bypassed only on proven pre-write InflightMarkerTooLargeError)
     is_prewrite_marker_too_large = ledger.digest == pre_call_digest and (
@@ -4531,6 +5287,8 @@ def _handle_copy_stock_exception(
             lock_fd=lock_fd,
             norm_src_abs=args.norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
             batch_failed=batch_failed,
@@ -4571,6 +5329,8 @@ def _handle_copy_stock_exception(
             lock_fd=lock_fd,
             norm_src_abs=args.norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=fd_mount_id_reader,
             recheck_verdict=recheck_verdict,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -4593,6 +5353,11 @@ def _handle_copy_stock_exception(
     if isinstance(exc, (qmt_fetch.InflightMarkerTooLargeError, ValueError)):
         return "halt", _build_run_report(
             status="startup_rejected",
+            failure_code=(
+                "inflight_invalid"
+                if isinstance(exc, qmt_fetch.InflightMarkerTooLargeError)
+                else None
+            ),
             manifest=last_committed_manifest,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
@@ -4615,7 +5380,171 @@ def _handle_copy_stock_exception(
     raise exc
 
 
-def run_fetch(
+def _verify_source_file_list(
+    src_fd: int,
+    stg_fd: int,
+    lock_fd: int,
+    args: _ValidatedRunArgs,
+    manifest: dict,
+    last_committed_manifest: dict,
+    *,
+    file_records: Sequence[tuple[str, int, str]],
+    expected_src_mount_id: int | None | object,
+    fd_mount_id_reader: Callable[[int], int | None] | None,
+    ledger: RunLedger,
+    check_pass_boundary: bool,
+    recheck_verdict: Literal["passed", "failed"] | None = None,
+    batch_added: Sequence[str] = (),
+    batch_skipped: Sequence[str] = (),
+    batch_failed: Sequence[dict] = (),
+    inflight_recovered: dict | None = None,
+) -> tuple[tuple[str, str] | None, RunReport | None]:
+    """Run one confined source verification pass over ``file_records``."""
+
+    def _outer_boundary_report(exc: BaseException) -> RunReport:
+        return _build_run_report(
+            status="boundary_lost",
+            failure_code=_outer_boundary_failure_code(exc),
+            manifest=last_committed_manifest,
+            batch_added=batch_added,
+            batch_skipped=batch_skipped,
+            batch_failed=batch_failed,
+            inflight_recovered=inflight_recovered,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    if check_pass_boundary:
+        try:
+            _assert_boundary(
+                args.norm_stg_abs,
+                stg_fd,
+                lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
+            )
+        except (LockDisciplineError, BoundaryError, OSError) as exc:
+            return None, _outer_boundary_report(exc)
+
+    observed_members: list[tuple[str, str]] = []
+    for relpath, exp_bytes, exp_sha in file_records:
+        try:
+            _assert_boundary(
+                args.norm_stg_abs,
+                stg_fd,
+                lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
+            )
+        except (LockDisciplineError, BoundaryError, OSError) as exc:
+            return None, _outer_boundary_report(exc)
+
+        try:
+            actual_sha = _verify_confined_source_file(
+                src_fd,
+                relpath,
+                expected_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
+                expected_bytes=exp_bytes,
+                expected_sha256=exp_sha,
+            )
+        except MountProbeUnavailableError as exc:
+            return None, _build_run_report(
+                status="boundary_lost",
+                failure_code="mount_table_unavailable",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except SourceMountCrossedError as exc:
+            return None, _build_run_report(
+                status="boundary_lost",
+                failure_code="source_mount_crossed",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except PathEscapeError as exc:
+            return None, _report_for_escape(
+                exc,
+                escape_kind="source_path_escape",
+                fallback_rel=relpath,
+                stg_fd=stg_fd,
+                ledger=ledger,
+                last_committed_manifest=last_committed_manifest,
+                manifest=manifest,
+                norm_stg_abs=args.norm_stg_abs,
+                lock_fd=lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
+                recheck_verdict=recheck_verdict,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+        except FileNotFoundError as exc:
+            return None, _build_run_report(
+                status="source_file_vanished",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except (NotARegularFileError, IsADirectoryError, _FileVerifyMismatch) as exc:
+            return None, _build_run_report(
+                status="source_verification_failed",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except OSError as exc:
+            return None, _build_run_report(
+                status="os_error",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+
+        observed_members.append((relpath, actual_sha))
+
+    if check_pass_boundary:
+        try:
+            _assert_boundary(
+                args.norm_stg_abs,
+                stg_fd,
+                lock_fd,
+                norm_src_abs=args.norm_src_abs,
+                src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=fd_mount_id_reader,
+            )
+        except (LockDisciplineError, BoundaryError, OSError) as exc:
+            return None, _outer_boundary_report(exc)
+
+    return (qmt_manifest.aggregate_sha256(observed_members), _utc_iso_now()), None
+
+
+def _run_fetch_impl(
     src_fd: int,
     stg_fd: int,
     *,
@@ -4627,9 +5556,17 @@ def run_fetch(
     max_bytes: int | None = DEFAULT_MAX_BYTES,
     skip_existing_verify: bool = False,
     src_abs_path: str | None = None,
+    snapshot_gmt_token: str | None = None,
+    confirm_no_export_window: bool = False,
+    mount_proof: SourceMountProof | None = None,
+    expected_mode: Literal["baseline", "comparison"] | None = None,
+    expected_manifest_digest: str | None = None,
+    expected_export_log_sha256: str | None = None,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
+    _allow_test_proof: bool = False,
 ) -> RunReport:
-    """Execute full S4b fetch orchestration from boundary gate to finalization."""
-    args = _validate_run_args(
+    """Execute full S4b/S5 fetch orchestration from boundary gate to finalization."""
+    args = _validate_scalar_run_args(
         src_fd,
         stg_fd,
         lock_fd=lock_fd,
@@ -4640,6 +5577,12 @@ def run_fetch(
         max_bytes=max_bytes,
         skip_existing_verify=skip_existing_verify,
         src_abs_path=src_abs_path,
+        snapshot_gmt_token=snapshot_gmt_token,
+        confirm_no_export_window=confirm_no_export_window,
+        mount_proof=mount_proof,
+        expected_mode=expected_mode,
+        expected_manifest_digest=expected_manifest_digest,
+        expected_export_log_sha256=expected_export_log_sha256,
     )
 
     state: _StartupState | None = None
@@ -4650,6 +5593,15 @@ def run_fetch(
     inflight_recovered: dict | None = None
 
     try:
+        expected_src_mount_id, proof_report = _verify_startup_mount_proof(
+            src_fd,
+            args,
+            fd_mount_id_reader=_fd_mount_id_reader,
+            allow_test_proof=_allow_test_proof,
+        )
+        if proof_report is not None:
+            return proof_report
+
         startup_res = _run_startup(
             src_fd,
             stg_fd,
@@ -4661,14 +5613,51 @@ def run_fetch(
             max_bytes=max_bytes,
             skip_existing_verify=skip_existing_verify,
             src_abs_path=src_abs_path,
+            snapshot_gmt_token=snapshot_gmt_token,
+            confirm_no_export_window=confirm_no_export_window,
+            mount_proof=mount_proof,
+            expected_mode=expected_mode,
+            expected_manifest_digest=expected_manifest_digest,
+            expected_export_log_sha256=expected_export_log_sha256,
+            _validated_args=args,
+            _pinned_src_mount_id=expected_src_mount_id,
+            _fd_mount_id_reader=_fd_mount_id_reader,
+            _allow_test_proof=_allow_test_proof,
         )
         if isinstance(startup_res, RunReport):
             return startup_res
         state = startup_res
+        expected_src_mount_id = state.expected_src_mount_id
         manifest = state.manifest
         last_committed_manifest = state.last_committed_manifest
         ledger = state.ledger
         budget = state.budget
+
+        if state.resumed and not args.skip_existing_verify and manifest["files"]:
+            pre_records = [
+                (rec["relative_path"], rec["bytes"], rec["sha256"])
+                for rec in manifest["files"]
+            ]
+            _pre_res, pre_report = _verify_source_file_list(
+                src_fd,
+                stg_fd,
+                lock_fd,
+                args,
+                manifest,
+                last_committed_manifest,
+                file_records=pre_records,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
+                ledger=ledger,
+                check_pass_boundary=False,
+                recheck_verdict=state.recheck_verdict,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+            )
+            if pre_report is not None:
+                return pre_report
 
         recovered_manifest, inflight_recovered, excluded_slots, rec_report = (
             _recover_inflight(
@@ -4680,6 +5669,8 @@ def run_fetch(
                 lock_fd=lock_fd,
                 norm_src_abs=args.norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
                 last_committed_manifest=last_committed_manifest,
                 recheck_verdict=state.recheck_verdict,
                 resolved_quota=args.quota,
@@ -4703,6 +5694,8 @@ def run_fetch(
                 resolved_quota=args.quota,
                 norm_src_abs=args.norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
                 batch_failed=batch_failed,
                 inflight_recovered=inflight_recovered,
             )
@@ -4721,6 +5714,8 @@ def run_fetch(
             norm_stg_abs=args.norm_stg_abs,
             lock_fd=lock_fd,
             norm_src_abs=args.norm_src_abs,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
             recheck_verdict=state.recheck_verdict,
             batch_failed=batch_failed,
             inflight_recovered=inflight_recovered,
@@ -4743,6 +5738,8 @@ def run_fetch(
                 lock_fd=lock_fd,
                 norm_src_abs=args.norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
                 recheck_verdict=state.recheck_verdict,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -4757,6 +5754,8 @@ def run_fetch(
                 lock_fd,
                 norm_src_abs=args.norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
                 wrap_oserror=True,
             )
 
@@ -4812,6 +5811,8 @@ def run_fetch(
                     lock_fd=lock_fd,
                     norm_src_abs=args.norm_src_abs,
                     src_fd=src_fd,
+                    expected_src_mount_id=expected_src_mount_id,
+                    fd_mount_id_reader=_fd_mount_id_reader,
                     batch_added=batch_added,
                     batch_skipped=batch_skipped,
                     batch_failed=batch_failed,
@@ -4833,6 +5834,8 @@ def run_fetch(
                 lock_fd,
                 norm_src_abs=args.norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
                 manifest=last_committed_manifest,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -4848,10 +5851,6 @@ def run_fetch(
                 for item in manifest["pool_order"][slot.market]
             )
             call_manifest = copy.deepcopy(manifest)
-            if "committed_bytes" not in call_manifest:
-                call_manifest["committed_bytes"] = _manifest_committed_bytes(
-                    last_committed_manifest
-                )
 
             def _prepare_commit(
                 new_manifest: dict,
@@ -4894,6 +5893,8 @@ def run_fetch(
                     budget=budget,
                     checkpoint=_checkpoint_cb,
                     prepare_commit=_prepare_commit,
+                    expected_src_mount_id=expected_src_mount_id,  # type: ignore[arg-type]
+                    _fd_mount_id_reader=_fd_mount_id_reader,
                 )
             except Exception as exc:
                 outcome_res = _handle_copy_stock_exception(
@@ -4912,6 +5913,8 @@ def run_fetch(
                     batch_skipped=batch_skipped,
                     batch_failed=batch_failed,
                     inflight_recovered=inflight_recovered,
+                    expected_src_mount_id=expected_src_mount_id,
+                    fd_mount_id_reader=_fd_mount_id_reader,
                 )
                 if outcome_res[0] == "halt":
                     return outcome_res[1]
@@ -4950,6 +5953,8 @@ def run_fetch(
                         lock_fd=lock_fd,
                         norm_src_abs=args.norm_src_abs,
                         src_fd=src_fd,
+                        expected_src_mount_id=expected_src_mount_id,
+                        fd_mount_id_reader=_fd_mount_id_reader,
                         batch_added=batch_added,
                         batch_skipped=batch_skipped,
                         batch_failed=batch_failed,
@@ -4962,9 +5967,37 @@ def run_fetch(
                     state.manifest = manifest
                     state.last_committed_manifest = last_committed_manifest
 
-        # Step 4: Clean finish + revisited_fatal_path check + _finalize_run
+        # Step 4: Clean finish + revisited_fatal_path check + 3-tier verification + _finalize_run
         try:
-            revisited = _check_revisited_fatal_path(src_fd, stg_fd, ledger)
+            revisited = _check_revisited_fatal_path(
+                src_fd,
+                stg_fd,
+                ledger,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
+            )
+        except MountProbeUnavailableError as exc:
+            return _build_run_report(
+                status="boundary_lost",
+                failure_code="mount_table_unavailable",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
+        except SourceMountCrossedError as exc:
+            return _build_run_report(
+                status="boundary_lost",
+                failure_code="source_mount_crossed",
+                manifest=last_committed_manifest,
+                batch_added=batch_added,
+                batch_skipped=batch_skipped,
+                batch_failed=batch_failed,
+                inflight_recovered=inflight_recovered,
+                diagnostics=_collect_exception_diagnostics(exc),
+            )
         except PathEscapeError as exc:
             fatal = ledger.lifecycle.get("fetch_fatal_error") or {}
             return _report_for_escape(
@@ -4980,6 +6013,8 @@ def run_fetch(
                 lock_fd=lock_fd,
                 norm_src_abs=args.norm_src_abs,
                 src_fd=src_fd,
+                expected_src_mount_id=expected_src_mount_id,
+                fd_mount_id_reader=_fd_mount_id_reader,
                 recheck_verdict=state.recheck_verdict,
                 batch_added=batch_added,
                 batch_skipped=batch_skipped,
@@ -4988,6 +6023,124 @@ def run_fetch(
             )
 
         staging_recheck_arg = "passed" if ledger.owes_staging_recheck else None
+        will_retain_fatal = (
+            last_committed_manifest.get("fetch_fatal_error") is not None
+            and not revisited
+        )
+        source_verification = "partial"
+        source_verification_evidence: dict[str, Any] = {
+            "level": "partial",
+            "passes": [],
+        }
+        operator_attestation: dict[str, Any] | None = None
+
+        if not (will_retain_fatal or args.skip_existing_verify):
+            sel = last_committed_manifest["staged_export_log"]
+            final_records = [
+                (sel["relative_path"], sel["bytes"], sel["sha256"]),
+                *(
+                    (rec["relative_path"], rec["bytes"], rec["sha256"])
+                    for rec in last_committed_manifest["files"]
+                ),
+            ]
+            expected_agg = qmt_manifest.aggregate_sha256(
+                qmt_manifest.manifest_members(last_committed_manifest)
+            )
+            target_level = (
+                "snapshot"
+                if args.snapshot_gmt_token is not None
+                else ("full" if args.confirm_no_export_window else "partial")
+            )
+            num_passes = 2 if target_level == "full" else 1
+            pass_results: list[tuple[str, str]] = []
+            for _ in range(num_passes):
+                pass_res, pass_report = _verify_source_file_list(
+                    src_fd,
+                    stg_fd,
+                    lock_fd,
+                    args,
+                    manifest,
+                    last_committed_manifest,
+                    file_records=final_records,
+                    expected_src_mount_id=expected_src_mount_id,
+                    fd_mount_id_reader=_fd_mount_id_reader,
+                    ledger=ledger,
+                    check_pass_boundary=True,
+                    recheck_verdict=state.recheck_verdict,
+                    batch_added=batch_added,
+                    batch_skipped=batch_skipped,
+                    batch_failed=batch_failed,
+                    inflight_recovered=inflight_recovered,
+                )
+                if pass_report is not None:
+                    return pass_report
+                assert pass_res is not None
+                agg_sha, completed_at = pass_res
+                if agg_sha != expected_agg:
+                    err = _FileVerifyMismatch(
+                        f"收尾全量源复校聚合摘要 {agg_sha} 与账本预期 {expected_agg} 不符。"
+                    )
+                    return _build_run_report(
+                        status="source_verification_failed",
+                        manifest=last_committed_manifest,
+                        batch_added=batch_added,
+                        batch_skipped=batch_skipped,
+                        batch_failed=batch_failed,
+                        inflight_recovered=inflight_recovered,
+                        diagnostics=_collect_exception_diagnostics(err),
+                    )
+                pass_results.append((agg_sha, completed_at))
+
+            if target_level == "full":
+                if pass_results[0][0] != pass_results[1][0]:
+                    err = _FileVerifyMismatch(
+                        f"full 级两趟源复校聚合摘要不一致：{pass_results[0][0]} != {pass_results[1][0]}。"
+                    )
+                    return _build_run_report(
+                        status="source_verification_failed",
+                        manifest=last_committed_manifest,
+                        batch_added=batch_added,
+                        batch_skipped=batch_skipped,
+                        batch_failed=batch_failed,
+                        inflight_recovered=inflight_recovered,
+                        diagnostics=_collect_exception_diagnostics(err),
+                    )
+                source_verification = "full"
+                source_verification_evidence = {
+                    "level": "full",
+                    "passes": [
+                        {
+                            "pass": idx + 1,
+                            "files_verified": len(final_records),
+                            "aggregate_sha256": agg_sha,
+                            "completed_at": completed_at,
+                        }
+                        for idx, (agg_sha, completed_at) in enumerate(pass_results)
+                    ],
+                    "passes_agree": True,
+                }
+                operator_attestation = {
+                    "no_export_window": True,
+                    "recorded_at": pass_results[1][1],
+                }
+            elif target_level == "snapshot":
+                source_verification = "snapshot"
+                source_verification_evidence = {
+                    "level": "snapshot",
+                    "mount_check": {
+                        "gmt_token": args.snapshot_gmt_token,
+                        "verified_against_mount": True,
+                    },
+                    "passes": [
+                        {
+                            "pass": 1,
+                            "files_verified": len(final_records),
+                            "aggregate_sha256": pass_results[0][0],
+                            "completed_at": pass_results[0][1],
+                        }
+                    ],
+                }
+
         return _finalize_run(
             stg_fd,
             last_committed_manifest,
@@ -5000,7 +6153,12 @@ def run_fetch(
             lock_fd=lock_fd,
             norm_src_abs=args.norm_src_abs,
             src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
             recheck_verdict=state.recheck_verdict,
+            source_verification=source_verification,
+            source_verification_evidence=source_verification_evidence,
+            operator_attestation=operator_attestation,
             batch_added=batch_added,
             batch_skipped=batch_skipped,
             batch_failed=batch_failed,
@@ -5020,3 +6178,234 @@ def run_fetch(
             inflight_recovered=inflight_recovered,
             diagnostics=_collect_exception_diagnostics(exc),
         )
+
+
+def run_fetch(
+    src_fd: int,
+    stg_fd: int,
+    *,
+    lock_fd: int,
+    stg_abs_path: str,
+    seed: str,
+    source_mount: Mapping[str, object],
+    quota: Mapping[str, int] | None = None,
+    max_bytes: int | None = DEFAULT_MAX_BYTES,
+    skip_existing_verify: bool = False,
+    src_abs_path: str | None = None,
+    snapshot_gmt_token: str | None = None,
+    confirm_no_export_window: bool = False,
+    mount_proof: SourceMountProof | None = None,
+    expected_mode: Literal["baseline", "comparison"] | None = None,
+    expected_manifest_digest: str | None = None,
+    expected_export_log_sha256: str | None = None,
+) -> RunReport:
+    """Public S5 production entry point (rejects synthetic test mount proofs)."""
+    return _run_fetch_impl(
+        src_fd,
+        stg_fd,
+        lock_fd=lock_fd,
+        stg_abs_path=stg_abs_path,
+        seed=seed,
+        source_mount=source_mount,
+        quota=quota,
+        max_bytes=max_bytes,
+        skip_existing_verify=skip_existing_verify,
+        src_abs_path=src_abs_path,
+        snapshot_gmt_token=snapshot_gmt_token,
+        confirm_no_export_window=confirm_no_export_window,
+        mount_proof=mount_proof,
+        expected_mode=expected_mode,
+        expected_manifest_digest=expected_manifest_digest,
+        expected_export_log_sha256=expected_export_log_sha256,
+        _fd_mount_id_reader=None,
+        _allow_test_proof=False,
+    )
+
+
+def _run_fetch_for_test(
+    src_fd: int,
+    stg_fd: int,
+    *,
+    lock_fd: int,
+    stg_abs_path: str,
+    seed: str,
+    source_mount: Mapping[str, object],
+    quota: Mapping[str, int] | None = None,
+    max_bytes: int | None = DEFAULT_MAX_BYTES,
+    skip_existing_verify: bool = False,
+    src_abs_path: str | None = None,
+    snapshot_gmt_token: str | None = None,
+    confirm_no_export_window: bool = False,
+    mount_proof: SourceMountProof | None = None,
+    expected_mode: Literal["baseline", "comparison"] | None = None,
+    expected_manifest_digest: str | None = None,
+    expected_export_log_sha256: str | None = None,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
+    _allow_test_proof: bool = True,
+) -> RunReport:
+    """Private test entry point allowing synthetic probe proofs and injected mount_id readers."""
+    return _run_fetch_impl(
+        src_fd,
+        stg_fd,
+        lock_fd=lock_fd,
+        stg_abs_path=stg_abs_path,
+        seed=seed,
+        source_mount=source_mount,
+        quota=quota,
+        max_bytes=max_bytes,
+        skip_existing_verify=skip_existing_verify,
+        src_abs_path=src_abs_path,
+        snapshot_gmt_token=snapshot_gmt_token,
+        confirm_no_export_window=confirm_no_export_window,
+        mount_proof=mount_proof,
+        expected_mode=expected_mode,
+        expected_manifest_digest=expected_manifest_digest,
+        expected_export_log_sha256=expected_export_log_sha256,
+        _fd_mount_id_reader=_fd_mount_id_reader,
+        _allow_test_proof=_allow_test_proof,
+    )
+
+
+def _record_admitted_source_escape(
+    src_fd: int,
+    stg_fd: int,
+    *,
+    lock_fd: int,
+    stg_abs_path: str,
+    src_abs_path: str,
+    expected_manifest_digest: str,
+    escape: Mapping[str, str],
+    expected_src_mount_id: int | None,
+    skip_existing_verify: bool = False,
+    _fd_mount_id_reader: Callable[[int], int | None] | None = None,
+) -> RunReport:
+    """Private CLI helper to persist ``source_path_escape`` only under pre-write boundary & digest binding."""
+    for name, fd_val in (("src_fd", src_fd), ("stg_fd", stg_fd), ("lock_fd", lock_fd)):
+        if not _is_nonbool_int(fd_val) or fd_val < 0:
+            raise ValueError(f"{name} must be a non-negative int, got {fd_val!r}")
+    if not isinstance(skip_existing_verify, bool):
+        raise TypeError(
+            f"skip_existing_verify must be bool, got {type(skip_existing_verify).__name__}"
+        )
+
+    norm_stg_abs = qmt_fsroot.normalize_abs_path(stg_abs_path)
+    norm_src_abs = qmt_fsroot.normalize_abs_path(src_abs_path)
+    norm_exp_digest = _validate_optional_sha256_arg(
+        expected_manifest_digest, "expected_manifest_digest"
+    )
+    if norm_exp_digest is None:
+        raise ValueError("expected_manifest_digest is required")
+
+    if not isinstance(escape, Mapping):
+        raise TypeError(f"escape must be a mapping, got {type(escape).__name__}")
+    esc_kind = escape.get("kind")
+    esc_rel = escape.get("relative_path")
+    if esc_kind != "source_path_escape":
+        raise ValueError(
+            f"escape['kind'] must be 'source_path_escape', got {esc_kind!r}"
+        )
+    if not isinstance(esc_rel, str) or not esc_rel:
+        raise ValueError("escape['relative_path'] must be a non-empty str")
+    esc_comp_raw = escape.get("component")
+    esc_comp = (
+        esc_comp_raw
+        if isinstance(esc_comp_raw, str) and esc_comp_raw
+        else (esc_rel.rsplit("/", 1)[-1] or esc_rel)
+    )
+    esc_errno_raw = escape.get("errno")
+    esc_errno = (
+        esc_errno_raw if isinstance(esc_errno_raw, str) and esc_errno_raw else "ELOOP"
+    )
+
+    try:
+        _assert_boundary(
+            norm_stg_abs,
+            stg_fd,
+            lock_fd,
+            norm_src_abs=norm_src_abs,
+            src_fd=src_fd,
+            expected_src_mount_id=expected_src_mount_id,
+            fd_mount_id_reader=_fd_mount_id_reader,
+        )
+    except (LockDisciplineError, BoundaryError, OSError) as exc:
+        return _build_run_report(
+            status="boundary_lost",
+            failure_code=_outer_boundary_failure_code(exc),
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    try:
+        loaded = _read_manifest_with_digest(stg_fd)
+        if loaded is None:
+            raise ManifestInvalidError(
+                f"{MANIFEST_NAME} 在记录已准入 source_path_escape 前缺失。"
+            )
+        loaded_manifest, loaded_digest = loaded
+        if loaded_digest != norm_exp_digest:
+            raise ManifestInvalidError(
+                f"manifest 摘要与 expected_manifest_digest 不匹配"
+                f"（期望 {norm_exp_digest}，实际 {loaded_digest}）。"
+            )
+        ledger = qmt_manifest.begin_run(
+            stg_fd, skip_existing_verify=skip_existing_verify
+        )
+        if not ledger.existed or ledger.digest != norm_exp_digest:
+            raise ManifestInvalidError(
+                f"begin_run 账本摘要与 expected_manifest_digest 不匹配"
+                f"（existed={ledger.existed}, 期望 {norm_exp_digest}，实际 {ledger.digest}）。"
+            )
+    except PathEscapeError as exc:
+        _tag_manifest_escape(exc, rel=MANIFEST_NAME)
+        return _build_run_report(
+            status="staging_path_escape",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except (ManifestInvalidError, ManifestVersionError) as exc:
+        return _build_run_report(
+            status="startup_rejected",
+            failure_code="manifest_state_changed",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+    except OSError as exc:
+        return _build_run_report(
+            status="os_error",
+            manifest=None,
+            diagnostics=_collect_exception_diagnostics(exc),
+        )
+
+    escape_copy = {
+        "kind": "source_path_escape",
+        "relative_path": esc_rel,
+        "component": esc_comp,
+        "errno": esc_errno,
+    }
+    errno_int = getattr(errno, esc_errno, errno.ELOOP)
+    if not isinstance(errno_int, int):
+        errno_int = errno.ELOOP
+    esc_exc = PathEscapeError(
+        relative_path=esc_rel, component=esc_comp, errno=errno_int
+    )
+    esc_exc.escape_kind = "source_path_escape"
+
+    return _finalize_run(
+        stg_fd,
+        loaded_manifest,
+        outcome=qmt_manifest.escape_stop(
+            kind="source_path_escape",
+            relative_path=esc_rel,
+            component=esc_comp,
+            errno=esc_errno,
+        ),
+        ledger=ledger,
+        norm_stg_abs=norm_stg_abs,
+        lock_fd=lock_fd,
+        norm_src_abs=norm_src_abs,
+        src_fd=src_fd,
+        expected_src_mount_id=expected_src_mount_id,
+        fd_mount_id_reader=_fd_mount_id_reader,
+        primary_exc=esc_exc,
+        current_escape=escape_copy,
+    )

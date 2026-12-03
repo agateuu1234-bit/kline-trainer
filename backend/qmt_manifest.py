@@ -23,6 +23,7 @@ import json
 import os
 import re
 import stat
+import unicodedata
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -40,7 +41,7 @@ from qmt_normalize import QmtSchemaError, parse_qmt_filename
 # ── 版本 ─────────────────────────────────────────────────────
 # 新增任何**必需**字段都必须 bump 本值（spec O2-F8）。可选字段经
 # 「未知顶层键原样保留」通道流转，不需要 bump。
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 
 MANIFEST_NAME = "fetch_manifest.json"
 
@@ -55,6 +56,7 @@ REQUIRED_KEYS = (
     "manifest_version", "seed", "source_snapshot", "source_mount",
     "pool_order", "cursor", "files", "staged_export_log",
     "source_verification", "source_verification_evidence",
+    "committed_bytes",
 )
 
 # `stopped_reason` 的闭合枚举（R87-F1 + R89 自查补 + O4-F3 补第四值）。
@@ -243,6 +245,104 @@ def _require_nonempty_str(value: object, where: str) -> None:
              f"{where} 必须是非空文字，读到 {value!r}")
 
 
+def _require_gmt_token(value: object, where: str) -> None:
+    _require(
+        isinstance(value, str) and _GMT_TOKEN_RE.match(value) is not None,
+        f"{where} 必须形如 @GMT-YYYY.MM.DD-HH.MM.SS，读到 {value!r}",
+    )
+
+
+def check_smb_device(
+    raw_device: object,
+    *,
+    label: str = "source_mount.device",
+) -> tuple[str | None, str | None]:
+    """纯无例外 SMB 设备串核验器（D-S5-1）。
+
+    仅接受非空 ``str`` 的无密码 ``//...`` SMB 形态：
+    ``//host/share[/...]`` 或 ``//[domain;]user@host/share[/...]``
+    （支持 Unicode 主机名如 ``//别人/share``），剥除尾斜杠并返回
+    ``(f"//{host.lower()}/{share_path}", None)``。
+
+    任意违规均不构造或抛出任何异常，仅返回 ``(None, safe_reason)``，
+    且 ``safe_reason`` 绝不回显原始输入串或凭据。
+    """
+    if not isinstance(raw_device, str):
+        return None, f"{label} 必须是字符串（实际类型 {type(raw_device).__name__}）"
+    if raw_device == "":
+        return None, f"{label} 不能为空"
+    if any(
+        ord(ch) < 32 or ord(ch) == 127 or unicodedata.category(ch) in ("Cc", "Zl", "Zp")
+        for ch in raw_device
+    ):
+        return None, f"{label} 不得包含控制字符"
+    if "?" in raw_device or "#" in raw_device or "\\" in raw_device:
+        return None, f"{label} 不得包含 '?'、'#' 或 '\\\\'"
+    if not raw_device.startswith("//"):
+        return None, f"{label} 必须是无协议前缀的 //<server>/<share> 形式"
+
+    rest = raw_device[2:]
+    if "/" not in rest:
+        return None, f"{label} 必须包含共享路径 //<server>/<share>"
+    authority, raw_share = rest.split("/", 1)
+    if not authority:
+        return None, f"{label} 缺少主机名"
+    if any(ch.isspace() for ch in authority):
+        return None, f"{label} 的主机/凭据段不得包含空白字符"
+    at_count = authority.count("@")
+    if at_count > 1:
+        return None, f"{label} 的主机/凭据段不得包含多个 '@'"
+    if at_count == 1:
+        userinfo, host = authority.split("@", 1)
+        if not userinfo:
+            return None, f"{label} 的用户名段不能为空"
+        if ":" in userinfo:
+            return None, f"{label} 不得包含密码（userinfo 中不允许 ':'）"
+        if ";" in userinfo:
+            if userinfo.count(";") > 1:
+                return None, f"{label} 的 domain;user 段格式非法"
+            domain, user = userinfo.split(";", 1)
+            if not domain or not user:
+                return None, f"{label} 的 domain;user 段不能为空"
+    else:
+        host = authority
+
+    if not host or host in (".", ".."):
+        return None, f"{label} 的主机名不合法"
+    if ":" in host:
+        return None, f"{label} 的主机名不得包含 ':'"
+
+    share_path = raw_share.rstrip("/")
+    if not share_path:
+        return None, f"{label} 缺少共享名"
+    parts = share_path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None, f"{label} 的共享路径不得含空、'.' 或 '..' 段"
+
+    return f"//{host.lower()}/{share_path}", None
+
+
+def validate_and_canonicalize_smb_device(
+    raw_device: object,
+    *,
+    label: str = "source_mount.device",
+) -> str:
+    """校验无密码 SMB 设备串并返回规范化形态 ``//host/share[/...]``。"""
+    canonical, safe_reason = check_smb_device(raw_device, label=label)
+    if canonical is None:
+        assert safe_reason is not None
+        raise ManifestInvalidError(safe_reason)
+    return canonical
+
+
+def redact_device_for_diagnostic(raw_device: object) -> str:
+    """仅对合法无密码 SMB 设备串返回 ``//<redacted>@host/share``，其余一律返回占位符。"""
+    canonical, _ = check_smb_device(raw_device)
+    if canonical is None:
+        return "<redacted-invalid-device>"
+    return f"//<redacted>@{canonical[2:]}"
+
+
 def _require_sha256(value: object, where: str) -> None:
     """sha256 必须是 **64 位小写十六进制**。大写不放行——同一份字节两种写法
     会让「逐字相符」这条判据静默失效。"""
@@ -268,6 +368,8 @@ def _validate_source_snapshot(snap: object) -> None:
     _require(isinstance(snap, dict), "source_snapshot 必须是对象")
     _require("export_log_sha256" in snap, "source_snapshot 缺 export_log_sha256")
     _require_sha256(snap["export_log_sha256"], "source_snapshot.export_log_sha256")
+    if "gmt_token" in snap:
+        _require_gmt_token(snap["gmt_token"], "source_snapshot.gmt_token")
     _require("universe" in snap,
              "source_snapshot 缺 universe —— 冻结的候选名单是补拉游标的唯一锚点，"
              "缺了它整棵 staging 无法续跑")
@@ -281,7 +383,7 @@ def _validate_source_snapshot(snap: object) -> None:
 
 
 def _validate_source_mount(mount: object) -> None:
-    """`source_mount` 的形状（S2-F2 更正）。
+    """`source_mount` 的形状（S2-F2 更正 + D-S5-1 不回显设备校验）。
 
     ⚠️ **`source_root_relative` 允许空串**：§4.6 (ii-a) 用实测论证了
     「共享本身就是导出根」时它就是空串。读侧原文的「三子键均为非空 str」
@@ -297,11 +399,80 @@ def _validate_source_mount(mount: object) -> None:
     for key in ("fstype", "device", "source_root_relative"):
         _require(key in mount, f"source_mount 缺 {key}")
     _require_nonempty_str(mount["fstype"], "source_mount.fstype")
-    _require_nonempty_str(mount["device"], "source_mount.device")
+    canonical_device, device_reason = check_smb_device(
+        mount["device"], label="source_mount.device"
+    )
+    _require(canonical_device is not None, device_reason or "source_mount.device 不合法")
     _require(isinstance(mount["source_root_relative"], str),
              "source_mount.source_root_relative 必须是文字"
              f"（允许空串——共享本身即导出根时就是空的），读到 "
              f"{mount['source_root_relative']!r}")
+    if "gmt_token" in mount:
+        _require_gmt_token(mount["gmt_token"], "source_mount.gmt_token")
+
+
+def _validate_gmt_token_symmetry(payload: object, where: str = "manifest") -> None:
+    """全级别严格对称校验 ``source_mount.gmt_token`` 与 ``source_snapshot.gmt_token``。"""
+    _require(isinstance(payload, dict),
+             f"{where} 必须是对象，读到 {type(payload).__name__}")
+    sm = payload.get("source_mount")
+    ss = payload.get("source_snapshot")
+    _require(isinstance(sm, dict), f"{where}.source_mount 必须是对象")
+    _require(isinstance(ss, dict), f"{where}.source_snapshot 必须是对象")
+    has_sm = "gmt_token" in sm
+    has_ss = "gmt_token" in ss
+    _require(
+        has_sm == has_ss,
+        f"{where} 中 source_mount.gmt_token 与 source_snapshot.gmt_token "
+        "必须对称存在或同时省略",
+    )
+    if has_sm:
+        _require_gmt_token(sm["gmt_token"], f"{where}.source_mount.gmt_token")
+        _require_gmt_token(ss["gmt_token"], f"{where}.source_snapshot.gmt_token")
+        _require(
+            sm["gmt_token"] == ss["gmt_token"],
+            f"{where} 中 source_mount.gmt_token 与 source_snapshot.gmt_token 不一致",
+        )
+
+
+def _validate_committed_bytes(payload: object, where: str = "manifest") -> None:
+    """自包含前置形状守卫 + `committed_bytes` 唯一共享下界校验。"""
+    _require(isinstance(payload, dict),
+             f"{where} 必须是对象，读到 {type(payload).__name__}")
+    _require("committed_bytes" in payload,
+             f"{where} 缺少必需字段 'committed_bytes'")
+
+    files = payload.get("files")
+    _require(isinstance(files, list), f"{where}.files 必须是列表")
+    files_total = 0
+    for i, rec in enumerate(files):
+        _require(isinstance(rec, dict), f"{where}.files[{i}] 必须是对象")
+        _require("bytes" in rec, f"{where}.files[{i}] 缺 bytes")
+        fb = rec["bytes"]
+        _require(
+            isinstance(fb, int) and not isinstance(fb, bool) and fb >= 0,
+            f"{where}.files[{i}].bytes 必须是非负整数，读到 {fb!r}",
+        )
+        files_total += fb
+
+    sel = payload.get("staged_export_log")
+    _require(isinstance(sel, dict), f"{where}.staged_export_log 必须是对象")
+    _require("bytes" in sel, f"{where}.staged_export_log 缺 bytes")
+    sb = sel["bytes"]
+    _require(
+        isinstance(sb, int) and not isinstance(sb, bool) and sb >= 0,
+        f"{where}.staged_export_log.bytes 必须是非负整数，读到 {sb!r}",
+    )
+
+    need = files_total + sb
+    cb = payload["committed_bytes"]
+    _require(
+        isinstance(cb, int) and not isinstance(cb, bool) and cb >= 0 and cb >= need,
+        f"{where} 的账本里有 {len(files)} 条 files 记录 + staged "
+        f"export_log {sb} 字节，而 committed_bytes 是 {cb!r}"
+        f"（须为非负整数且不小于两者之和 {need}）——"
+        "缺了它，--max-bytes 这条硬上限就被无限期绕开。",
+    )
 
 
 def _validate_pool_order(pool: object, universe: dict) -> None:
@@ -681,6 +852,11 @@ def _validate_verification_evidence(payload: dict, level: str) -> None:
         _require(mc.get("verified_against_mount") is True,
                  "snapshot 级要求 mount_check.verified_against_mount 为 true"
                  "——否则那个 token 只是一个形状对的字符串，没跟真实挂载核过")
+        expected_tok = payload["source_snapshot"]["gmt_token"]
+        _require(
+            isinstance(mc.get("gmt_token"), str) and mc.get("gmt_token") == expected_tok,
+            "snapshot 级要求 mount_check.gmt_token 与 source_snapshot.gmt_token 一致",
+        )
     else:                                          # full
         _require(ev.get("passes_agree") is True,
                  "full 级要求 passes_agree 为 true")
@@ -719,11 +895,13 @@ def validate_manifest(payload: object) -> dict:
     _require_nonempty_str(payload["seed"], "seed")
     _validate_source_snapshot(payload["source_snapshot"])
     _validate_source_mount(payload["source_mount"])
+    _validate_gmt_token_symmetry(payload, "manifest")
     _validate_pool_order(payload["pool_order"], payload["source_snapshot"]["universe"])
     _validate_cursor(payload["cursor"], payload["source_snapshot"]["universe"])
     _validate_files(payload["files"], payload["pool_order"])
     _validate_staged_export_log(payload["staged_export_log"],
                                  payload["source_snapshot"]["export_log_sha256"])
+    _validate_committed_bytes(payload, "manifest")
     _validate_lifecycle(payload)
     level = _validate_verification_inputs(payload)
     _validate_verification_evidence(payload, level)
@@ -1231,39 +1409,9 @@ def _require_intrinsic_payload_ok(payload: dict, where: str) -> None:
     前者，而补拉是「先重试 `attempts < 2` 的条目」（§4.4:350）——两条同名记录
     能让一个**已耗尽重试的候选被复活**（codex R12 [high]）。
     """
-    # ⚠️ **有 files 就必须带合法的 `committed_bytes`**（codex R15 [high]）。
-    # 本机复现：files 从 4 条涨到 6 条而该字段始终缺席 —— 转移守卫里的配额判据
-    # 一次都没触发，`--max-bytes` 这条硬上限被**无限期**绕开。
-    # ⚠️ 它是**只看这一份 payload** 的性质，所以必须放在这里 ——
-    # 放进转移守卫会被引导态的早退跳过，而引导态正是它最该管的那一档。
-    # ⚠️ **只在写侧强制**：加进读侧必需键构成「新增必需字段」，按 O2-F8 必须
-    # bump `manifest_version` —— 超出本片范围，已在 spec 登记为交给 S4/S5。
-    # ⚠️ **staged `export_log.csv` 也计入 `--max-bytes`**（spec:532，O2-F2：
-    # 它是**唯一的非股级计账对象**）。此前下限只加 `files`，于是：
-    #   ① 引导态账本 `files` 为空 → 整条判据被 `if files:` 跳过，而 export_log
-    #      在**第一份 manifest 之前**就已落盘（spec:538）——盘上已占 240 万字节
-    #      而账本记 0；
-    #   ② 有 files 时把 export_log 那一份漏掉，同样一路放行。
-    # 两者都让下一次运行从一个**被低估的总数**起步，`--max-bytes` 这条硬上限
-    # 被突破正好一份 export_log 的量（codex R16 [high]，本机复现两档）。
-    files = payload.get("files")
-    files = files if isinstance(files, list) else []
-    sel = payload.get("staged_export_log")
-
-    def _bytes_of(rec):
-        b = rec.get("bytes") if isinstance(rec, dict) else None
-        return b if isinstance(b, int) and not isinstance(b, bool) and b >= 0 else 0
-
-    if files or sel is not None:
-        nb = payload.get("committed_bytes")
-        need = sum(_bytes_of(f) for f in files) + _bytes_of(sel)
-        if not isinstance(nb, int) or isinstance(nb, bool) or nb < 0 or nb < need:
-            raise ManifestInvalidError(
-                f"{where} 的账本里有 {len(files)} 条 files 记录 + staged "
-                f"export_log {_bytes_of(sel)} 字节，而 committed_bytes 是 "
-                f"{nb!r}（须为非负整数且不小于两者之和 {need}）——"
-                "缺了它，--max-bytes 这条硬上限就被无限期绕开。"
-            )
+    # D-S5-1：`committed_bytes` 与 `gmt_token` 对称性由写侧固有检查与读侧校验共用。
+    _validate_committed_bytes(payload, where)
+    _validate_gmt_token_symmetry(payload, where)
 
     # ⚠️⚠️ **写侧必须挡住它自己会造出来的坏容器**（独立评审 [medium]）：
     # 上一轮只给**转移守卫**（看 `previous`）加了容器类型检查，而写侧固有检查没加
@@ -1967,6 +2115,8 @@ def commit_stock(stg_fd: int, manifest: dict, *, ledger: RunLedger,
     payload["source_verification"] = "partial"
     payload["source_verification_evidence"] = {"level": "partial", "passes": []}
     _carry_forward_persisted_keys(previous, payload)
+    if payload.get("source_verification") != "full":
+        payload.pop("operator_attestation", None)
     # 唯一正当的回退理由是崩溃恢复（spec §4.4 恢复第③档），且必须**声明范围**；
     # 范围之外的一切不变量照旧强制。
     _require_no_progress_rollback(previous, payload, "per-stock 提交", recovery)
@@ -2387,6 +2537,8 @@ def commit_final(stg_fd: int, manifest: dict, *, outcome: FinalOutcome,
     if ledger.skip_existing_verify:
         payload["source_verification"] = "partial"
         payload["source_verification_evidence"] = {"level": "partial", "passes": []}
+    if payload.get("source_verification") != "full":
+        payload.pop("operator_attestation", None)
     # 收尾提交**永远**没有正当理由回滚进度（崩溃恢复不走这个入口），故无声明可传。
     _require_no_progress_rollback(previous, payload, "收尾提交")
     ledger._advance(_write_manifest(stg_fd, payload), new_lifecycle, payload,
