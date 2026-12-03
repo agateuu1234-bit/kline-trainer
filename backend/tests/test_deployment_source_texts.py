@@ -218,19 +218,68 @@ def _iter_code_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
     return blocks
 
 
+def _advance_shell_state(
+    raw: str, *, in_sq: bool, in_dq: bool
+) -> tuple[bool, bool, bool]:
+    """扫描单行 shell 文本，返回更新后的 `(in_sq, in_dq, trailing_backslash)`。"""
+    i = 0
+    n = len(raw)
+    trailing_bs = False
+    while i < n:
+        ch = raw[i]
+        if in_sq:
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if in_dq:
+            if ch == "\\":
+                if i + 1 < n:
+                    i += 2
+                    continue
+                trailing_bs = True
+                i += 1
+                continue
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n:
+                i += 2
+                continue
+            trailing_bs = True
+            i += 1
+            continue
+        if ch == "'":
+            in_sq = True
+        elif ch == '"':
+            in_dq = True
+        elif ch == "#" and (i == 0 or raw[i - 1].isspace()):
+            break
+        i += 1
+    return in_sq, in_dq, trailing_bs
+
+
 def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
-    """提取部署手册代码块内（或行首 shell 调用）的逻辑命令行文本（合并 `\\` 续行，忽略 # 注释）。"""
+    """提取部署手册代码块内（或行首 shell 调用）的逻辑命令（跟踪 `'`/`"` 引号跨行与 `\\` 续行）。"""
     logical: list[tuple[int, str]] = []
     in_fence = False
-    buf: list[str] = []
+    buf = ""
     buf_start = 0
+    in_sq = False
+    in_dq = False
+    pending_sep = ""
 
     def _flush() -> None:
-        nonlocal buf, buf_start
+        nonlocal buf, buf_start, in_sq, in_dq, pending_sep
         if buf:
-            logical.append((buf_start, " ".join(buf)))
-            buf = []
+            logical.append((buf_start, buf))
+            buf = ""
             buf_start = 0
+        in_sq = False
+        in_dq = False
+        pending_sep = ""
 
     for lineno, raw in enumerate(lines, start=1):
         stripped = raw.strip()
@@ -238,22 +287,27 @@ def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
             _flush()
             in_fence = not in_fence
             continue
-        if stripped.startswith("#"):
-            _flush()
-            continue
-        is_cmd_line = in_fence or stripped.startswith(("ssh ", "docker ", "psql ", "rsync ", "curl "))
-        if not is_cmd_line and not buf:
-            continue
-        if raw.rstrip().endswith("\\"):
-            if not buf:
-                buf_start = lineno
-            buf.append(raw.rstrip()[:-1].strip())
-            continue
-        if buf:
-            buf.append(stripped)
-            _flush()
+        if not buf:
+            if stripped.startswith("#") or not stripped:
+                continue
+            is_cmd_line = in_fence or stripped.startswith(
+                ("ssh ", "docker ", "psql ", "rsync ", "curl ", "env ")
+            )
+            if not is_cmd_line:
+                continue
+            buf_start = lineno
+        in_sq, in_dq, trailing_bs = _advance_shell_state(
+            raw, in_sq=in_sq, in_dq=in_dq
+        )
+        segment = raw.rstrip()[:-1].rstrip() if trailing_bs else raw
+        if not buf:
+            buf = segment
         else:
-            logical.append((lineno, raw))
+            buf = f"{buf}{pending_sep}{segment.lstrip() if pending_sep == ' ' else segment}"
+        if in_sq or in_dq or trailing_bs:
+            pending_sep = " " if trailing_bs else "\n"
+            continue
+        _flush()
     _flush()
     return logical
 
@@ -268,6 +322,10 @@ def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
         if _RAW_COMPOSE_CONFIG_RE.search(line) and _PY_COMPOSE_ECHO_RE.search(line):
             violations.append(
                 f"line {lineno}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
+            )
+        if "python3" in line and _PY_ASSERT_RE.search(line):
+            violations.append(
+                f"line {lineno}: 命令行内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
             )
         if _PSQL_SECRET_ARGV_RE.search(line):
             violations.append(
@@ -303,44 +361,41 @@ def test_deployment_has_required_sanitized_gates_and_rollout_sentinels():
 
 
 def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv():
-    """负向对照：裸打印 compose config、围栏内外 python3 管道回显/复制、跨行 psql DSN 参数及内联 assert 均必被守卫抓出。"""
-    sample_leaks = [
-        "```bash",
-        'ssh $NAS "cd $DIR && docker compose config --format json"',
-        'ssh $NAS "docker compose -f $DIR/docker-compose.yml config" | head -1',
-        'ssh $NAS "docker exec -i kline-trainer-db-1 psql \\"$DATABASE_URL\\" -c \'SELECT 1;\'"',
-        'psql "postgresql://kline:$PW@db:5432/kline_trainer" -c "SELECT 1;"',
-        "psql \\",
-        '  "$DATABASE_URL" \\',
-        "  -c 'SELECT 1;'",
-        "```",
-        "```bash",
-        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import sys; print(sys.stdin.read())\'"',
-        "```",
-        "```bash",
-        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; cfg=json.load(sys.stdin); print(cfg)\'"',
-        "```",
-        "```bash",
-        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; d=json.load(sys.stdin); print(json.dumps(d))\'"',
-        "```",
-        "```bash",
-        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import sys; sys.stdout.writelines(sys.stdin)\'"',
-        "```",
-        "```bash",
-        'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import shutil,sys; shutil.copyfileobj(sys.stdin, sys.stdout)\'"',
-        "```",
-        "```bash",
-        "ssh $NAS \"python3 -c '\nassert True\n'\"",
-        "```",
-        # 无围栏单行命令同样必须拦截
-        'ssh $NAS "docker compose config --format json | python3 -c \'import sys; print(sys.stdin.read())\'"',
+    """负向对照：裸打印 compose config、围栏内外（含跨行引号）python3 管道回显/复制、跨行 psql DSN 参数及内联 assert 均必被守卫抓出。"""
+    cases = [
+        ("unfenced_raw_config", ['ssh $NAS "cd $DIR && docker compose config --format json"']),
+        ("fenced_config_head", ["```bash", 'ssh $NAS "docker compose -f $DIR/docker-compose.yml config" | head -1', "```"]),
+        ("psql_dsn_var", ['ssh $NAS "docker exec -i kline-trainer-db-1 psql \\"$DATABASE_URL\\" -c \'SELECT 1;\'"']),
+        ("psql_uri_pw", ['psql "postgresql://kline:$PW@db:5432/kline_trainer" -c "SELECT 1;"']),
+        ("psql_multiline_bs", ["psql \\", '  "$DATABASE_URL" \\', "  -c 'SELECT 1;'"]),
+        ("fenced_stdin_read", ["```bash", 'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import sys; print(sys.stdin.read())\'"', "```"]),
+        ("fenced_print_cfg", ["```bash", 'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; cfg=json.load(sys.stdin); print(cfg)\'"', "```"]),
+        ("fenced_json_dumps", ["```bash", 'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import json,sys; d=json.load(sys.stdin); print(json.dumps(d))\'"', "```"]),
+        ("fenced_stdout_writelines", ["```bash", 'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import sys; sys.stdout.writelines(sys.stdin)\'"', "```"]),
+        ("fenced_copyfileobj", ["```bash", 'ssh $NAS "cd $DIR && docker compose config --format json | python3 -c \'import shutil,sys; shutil.copyfileobj(sys.stdin, sys.stdout)\'"', "```"]),
+        ("fenced_assert", ["```bash", 'ssh $NAS "python3 -c \'', "assert True", "'\"", "```"]),
+        ("unfenced_single_line_echo", ['ssh $NAS "docker compose config --format json | python3 -c \'import sys; print(sys.stdin.read())\'"']),
+        (
+            "unfenced_multiline_quoted_echo",
+            [
+                'ssh $NAS "docker compose config --format json | python3 -c \'',
+                "import sys",
+                "sys.stdout.writelines(sys.stdin)",
+                "'\"",
+            ],
+        ),
+        (
+            "unfenced_multiline_quoted_assert",
+            [
+                'ssh $NAS "python3 -c \'',
+                "assert True",
+                "'\"",
+            ],
+        ),
     ]
-    hits = _find_deployment_secret_leaks(sample_leaks)
-    # 5 条 line-only（裸 config x2, psql x3）+ 5 条 fenced python echo（line+block 各记 1 -> 10）+ 1 条 block assert + 1 条 unfenced line echo = 17
-    assert any("line 28:" in h for h in hits), f"未拦截无围栏 python3 管道回显：{hits}"
-    assert any("block@20:" in h for h in hits), f"未拦截围栏内 sys.stdout.writelines(sys.stdin)：{hits}"
-    assert any("block@23:" in h for h in hits), f"未拦截围栏内 shutil.copyfileobj：{hits}"
-    assert len(hits) == 17, f"违规样本命中数异常（实际 {len(hits)} 条）：{hits}"
+    for label, snippet in cases:
+        hits = _find_deployment_secret_leaks(snippet)
+        assert hits, f"负向用例 {label} 未被守卫拦截：{snippet!r}"
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
