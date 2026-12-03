@@ -5,14 +5,19 @@ test_schema.py 同约定；真库前向迁移验证属 B3/NAS owner scope。
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 import pglast
+from pglast.ast import AlterTableStmt, Constraint
+from pglast.enums import AlterTableType, ConstrType, TransactionStmtKind
+from pglast.visitors import Visitor
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "sql" / "migrations"
 MIG_0004 = MIGRATIONS_DIR / "0004_qmt_price_double_and_coverage"
 MIG_0005 = MIGRATIONS_DIR / "0005_schema_version_fail_closed"
+MIG_0006 = MIGRATIONS_DIR / "0006_training_sets_relative_file_path"
 
 
 def _sql_normalized(path: Path) -> str:
@@ -143,9 +148,10 @@ def test_rehearse_script_braces_vars_before_cjk():
     """
     import re
     scripts = sorted(MIGRATIONS_DIR.glob("*/rehearse.sh"))
-    assert len(scripts) >= 2, (
-        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004 与 0005 两个，"
+    assert len(scripts) >= 3, (
+        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005 与 0006 三个，"
         "glob 坏了（防空转）")
+    assert "0006_training_sets_relative_file_path" in {p.parent.name for p in scripts}
     bad = [
         (path.parent.name, i, line)
         for path in scripts
@@ -248,3 +254,120 @@ def test_migration_0005_comment_text_is_byte_identical_to_schema_sql():
         "而没有任何闸门查注释。\n"
         f"  schema.sql：{m_schema.group(1)!r}\n"
         f"  forward.sql：{m_fwd.group(1)!r}")
+
+
+# ---- Migration 0006：training_sets.file_path 相对文件名约束与五态分诊 ----
+
+_EXPECTED_0006_REGEX = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
+
+
+def _extract_readme_triage_sql(readme_text: str) -> str:
+    """从 0006/README.md 提取权威五态分诊 SQL 代码块，仅剥离首尾围栏而不调用 .strip()。"""
+    matches = re.findall(
+        r"^```sql\n(.*?)^```(?:\n|\Z)",
+        readme_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert len(matches) == 1, (
+        f"0006/README.md 应恰好包含 1 个 ```sql 五态分诊代码块，实测 {len(matches)} 个"
+    )
+    return matches[0]
+
+
+def test_migration_0006_has_five_piece_set():
+    """0006 五件套（forward/rollback/triage/README/可执行 rehearse.sh）必须齐全。"""
+    for name in ("forward.sql", "rollback.sql", "triage.sql", "README.md", "rehearse.sh"):
+        assert (MIG_0006 / name).is_file(), f"0006 缺少 {name}"
+    assert os.access(MIG_0006 / "rehearse.sh", os.X_OK), "0006/rehearse.sh 必须具备可执行权限"
+
+
+def test_migration_0006_forward_rollback_and_triage_are_valid_postgres():
+    """forward.sql、rollback.sql 与 triage.sql 均为合法 PG15 SQL，且 triage.sql 包在 BEGIN READ ONLY .. ROLLBACK 中。"""
+    for name in ("forward.sql", "rollback.sql"):
+        sql = (MIG_0006 / name).read_text(encoding="utf-8")
+        assert len(pglast.parse_sql(sql)) > 0, f"{name} 解析为空"
+
+    triage_sql = (MIG_0006 / "triage.sql").read_text(encoding="utf-8")
+    triage_stmts = [s.stmt for s in pglast.parse_sql(triage_sql)]
+    assert len(triage_stmts) == 3, f"triage.sql 应为 BEGIN READ ONLY + SELECT + ROLLBACK 三条语句，实测 {len(triage_stmts)}"
+
+    begin_stmt, query_stmt, rollback_stmt = triage_stmts
+    assert begin_stmt.__class__.__name__ == "TransactionStmt"
+    assert begin_stmt.kind == TransactionStmtKind.TRANS_STMT_BEGIN
+    read_only_opts = [
+        opt for opt in (begin_stmt.options or ())
+        if getattr(opt, "defname", None) == "transaction_read_only"
+        and getattr(getattr(opt, "arg", None), "val", None) is not None
+        and getattr(opt.arg.val, "ival", None) == 1
+    ]
+    assert read_only_opts, "triage.sql 首条语句必须显式声明 BEGIN READ ONLY"
+    assert query_stmt.__class__.__name__ == "SelectStmt", "triage.sql 事务内只能有单条只读 SELECT（禁止 CREATE TEMP TABLE）"
+    assert rollback_stmt.__class__.__name__ == "TransactionStmt"
+    assert rollback_stmt.kind == TransactionStmtKind.TRANS_STMT_ROLLBACK
+
+
+def test_migration_0006_readme_triage_sql_matches_canonical_file():
+    """0006/README.md 内联展示的 triage SQL 剥离首尾围栏后必须与 triage.sql 逐字节一致。"""
+    readme_text = (MIG_0006 / "README.md").read_text(encoding="utf-8")
+    extracted = _extract_readme_triage_sql(readme_text)
+    canonical_bytes = (MIG_0006 / "triage.sql").read_bytes()
+    assert extracted.encode("utf-8") == canonical_bytes, (
+        "0006/README.md 中的分诊 SQL 与 0006/triage.sql 存在字节级漂移"
+    )
+
+
+def test_migration_0006_forward_adds_check_and_comment():
+    """校验 0006/forward.sql CHECK 约束文本、pglast AST 精确大小写正则节点及 NOT VALID 在线注释。"""
+    fwd_path = MIG_0006 / "forward.sql"
+    sql = _sql_normalized(fwd_path)
+    assert "add constraint ck_training_sets_file_path_relative check" in sql
+    assert "position('..' in file_path) = 0" in sql
+    assert "char_length(file_path) <= 255" in sql
+    assert "comment on column training_sets.file_path is" in sql
+
+    raw_text = fwd_path.read_text(encoding="utf-8")
+    assert "NOT VALID" in raw_text, "0006/forward.sql 须记录大表在线 NOT VALID 路径"
+    assert "VALIDATE CONSTRAINT" in raw_text, "0006/forward.sql 须记录 VALIDATE CONSTRAINT 步骤"
+
+    stmts = [s.stmt for s in pglast.parse_sql(raw_text)]
+    check_constraints: list[Constraint] = []
+    for stmt in stmts:
+        if isinstance(stmt, AlterTableStmt) and stmt.relation and stmt.relation.relname == "training_sets":
+            for cmd in stmt.cmds or ():
+                if (
+                    cmd.subtype == AlterTableType.AT_AddConstraint
+                    and isinstance(cmd.def_, Constraint)
+                    and cmd.def_.contype == ConstrType.CONSTR_CHECK
+                    and cmd.def_.conname == "ck_training_sets_file_path_relative"
+                ):
+                    check_constraints.append(cmd.def_)
+    assert len(check_constraints) == 1, f"应恰好添加 1 条 ck_training_sets_file_path_relative，实测 {len(check_constraints)}"
+
+    regex_nodes: list[tuple[str, str]] = []
+
+    class _RegexVisitor(Visitor):
+        def visit_A_Expr(self, ancestors, node):  # noqa: N802
+            ops = [n.sval for n in (node.name or ()) if hasattr(n, "sval")]
+            lexpr = node.lexpr
+            rexpr = node.rexpr
+            if (
+                lexpr.__class__.__name__ == "ColumnRef"
+                and [f.sval for f in (lexpr.fields or ()) if hasattr(f, "sval")] == ["file_path"]
+                and ops
+                and any(ch in ops[0] for ch in ("~",))
+            ):
+                assert rexpr.__class__.__name__ == "A_Const" and not getattr(rexpr, "isnull", False)
+                assert rexpr.val.__class__.__name__ == "String"
+                regex_nodes.append((ops[0], str(rexpr.val.sval)))
+
+    _RegexVisitor()(check_constraints[0].raw_expr)
+    assert regex_nodes == [("~", _EXPECTED_0006_REGEX)], (
+        f"CHECK 正则 AST 节点必须精确为 [('~', {_EXPECTED_0006_REGEX!r})]，实测 {regex_nodes!r}"
+    )
+
+
+def test_migration_0006_rollback_drops_constraint_and_clears_comment():
+    """0006/rollback.sql 必须删除 ck_training_sets_file_path_relative 并清空 file_path 列注释。"""
+    sql = _sql_normalized(MIG_0006 / "rollback.sql")
+    assert "drop constraint if exists ck_training_sets_file_path_relative" in sql
+    assert "comment on column training_sets.file_path is null" in sql

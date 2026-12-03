@@ -56,16 +56,18 @@ psql -d <db> -v ON_ERROR_STOP=1 -f forward.sql
 psql -d <db> -v ON_ERROR_STOP=1 -f rollback.sql
 ```
 
-## 怎么在 NAS 上应用（⛔ 整套在这里，不要去部署手册找）
+## 怎么在 NAS 上应用（唯一权威入口已收敛至部署手册）
 
-> ⛔⛔ **部署手册（`docs/runbooks/2026-08-24-qmt-nas-deployment.md`）里没有这一步。**
-> 它的 P6 第一步看到数据卷已存在时，**唯一的出口是 P6-RESET（销毁重建）** ——
-> 要保留数据就**不要走手册那条分支**，照本节做。
-> （给手册补「保留数据 → 应用迁移」这条路是另一片的事，已记为 backlog。）
+> ⛔ **自 Migration `0006` 合入起，NAS 已有生产卷的迁移与验证统一由 [`docs/runbooks/2026-08-24-qmt-nas-deployment.md`](../../../../docs/runbooks/2026-08-24-qmt-nas-deployment.md) 作为唯一权威规程总控**，不再在本节维护独立的「同步 P6b 并在 `0005` 后立刻跑 P6b」步骤。
+>
+> **原因（防 62 项中间库误撞 63 项最终 HEAD P6b）**：
+> - `0005` 合入并经过 `0006` 收口后，仓库 HEAD 的 P6b 闸门校验的是含 `ck_training_sets_file_path_relative` 在内的 **63 项最终形状**（`38 列 + 16 约束 + 9 索引`）；
+> - 对仍带 `DEFAULT 1` 的库（`S-PRE0005`）刚跑完 `0005/forward.sql` 时，数据库处于 **62 项中间状态（`S0`）**，此时**严禁**对它直接执行最终 HEAD 的 63 项 P6b（否则必报 `FAIL-missing`），也严禁在此阶段走破坏性 `P6-RESET`；
+> - 正确流程请直接按 [`docs/runbooks/2026-08-24-qmt-nas-deployment.md`](../../../../docs/runbooks/2026-08-24-qmt-nas-deployment.md)（P4 同步全部迁移与 runbook SQL + 卷身份分流 + P6 唯一有序迁移序列）执行：`0006/triage.sql` 只读五态分诊 → `0005/forward.sql`（若处于 `S-PRE0005`）→ 复诊进 `S0` → `p11c` → 复诊进 `S1` → `0006/forward.sql` → 复诊进 `S2` → 再运行最终 HEAD P6b。
 
-### 第一步：三个变量
+### 变量自检（`$WT` 已与部署手册对齐）
 
-先 `cd` 到**你要部署的那份代码**所在目录（合并之后就是主仓库目录），然后：
+先 `cd` 到**你要部署的那份代码**所在目录，然后：
 
 ```bash
 NAS=agate1234@192.168.5.229
@@ -73,7 +75,7 @@ DIR=/vol1/1000/agate1234/kline-trainer
 WT="$(git rev-parse --show-toplevel)"
 ```
 
-**自检 —— 不只看变量有没有值，还要确认你站的这份代码里真的有本次要部署的改动**：
+**自检 —— 确认 `$WT` 指向仓库根目录且包含本次迁移改动**：
 
 ```bash
 echo "NAS=$NAS"; echo "DIR=$DIR"; echo "WT=$WT"
@@ -86,111 +88,22 @@ echo VARS_OK
 
 - ✅ 三行都有值；三个计数依次是 **2 / 1 / 0**；并打印 `FORWARD_EXISTS` 与 `VARS_OK`
 - ❌ 第二个计数是 0 而第三个是 1 ⇒ 你站的这份代码**还是旧的**，先切到合并后的仓库目录
-- ❌ 变量为空 ⇒ **停止**。空的 `$DIR` 会让下面的 `rsync` 作用到 NAS 的家目录上
+- ❌ 变量为空 ⇒ **停止**。空的 `$DIR` 会让后面的 `rsync` 作用到 NAS 的家目录上
 
 > ⚠️ 自检刻意**正反各问一次**（新那行在不在 + 旧那行在不在）：只问「新的在不在」时，
 > 一份把两行都写进去的畸形文件也会通过。
-> ⚠️ `$WT` 在部署手册里**从未被赋值**（它只在手册 `:119` 被文字描述过，而那句描述
-> 说的是「`backend` 目录」—— 与全部用法 `$WT/backend/...` 自相矛盾，按用法是**仓库根**）。
-> 本节按实际用法给赋值。
+> ℹ️ `docs/runbooks/2026-08-24-qmt-nas-deployment.md` P4 中的 `$WT` 定义现已统一修正为**仓库根目录**（与 `$WT/backend/...`、`$WT/docs/...` 及上式 `git rev-parse --show-toplevel` 完全一致）。
 
-### 第二步：同步三份文件，并逐字节核对
+### 已有 NAS 生产卷的迁移与验证步骤
 
-⚠️ 要同步的是**三份**，不是一份：
+请直接转至 [`docs/runbooks/2026-08-24-qmt-nas-deployment.md`](../../../../docs/runbooks/2026-08-24-qmt-nas-deployment.md) 的 **P4（文件同步与逐字节核对）→ P5-pre（卷身份三路分流与零口令回显认证）→ P6（已有生产卷唯一有序迁移规程）→ P6b（仅在到达 `S2` 终态后执行最终 HEAD P6b）**。
 
-| 文件 | 为什么 |
-|---|---|
-| `0005/forward.sql` | 要执行的迁移脚本 |
-| `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` | ⚠️ **P6b 硬门执行的是 NAS 上那份副本**。它是 `schema.sql` 形状的快照，本片改过它。**不同步 ⇒ 迁移成功之后 P6b 照样红**（旧快照还要求 `DEFAULT 1`） |
-| `backend/sql/schema.sql` | 顺带。本节不用它，但 P6-RESET 之后重建会用 NAS 上那份；不同步的话哪天真做了 RESET，重建出来的库又带回 `DEFAULT 1` |
-
-```bash
-rsync -av "$WT/backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" \
-          "$NAS:$DIR/sql/0005_schema_version_fail_closed_forward.sql"
-```
-
-```bash
-rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" \
-          "$WT/backend/sql/schema.sql" \
-          "$NAS:$DIR/sql/"
-```
-
-**逐字节核对**（⛔ 不要只看 rsync 打印了文件名就算 —— 结论必须由对比派生）：
-
-```bash
-ssh $NAS "cat $DIR/sql/0005_schema_version_fail_closed_forward.sql" \
-  | diff -q - "$WT/backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" \
-  && echo FORWARD_SYNCED
-```
-
-```bash
-ssh $NAS "cat $DIR/sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" \
-  | diff -q - "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" \
-  && echo P6B_SNAPSHOT_SYNCED
-```
-
-```bash
-ssh $NAS "cat $DIR/sql/schema.sql" | diff -q - "$WT/backend/sql/schema.sql" && echo SCHEMA_SYNCED
-```
-
-- ✅ 三条分别打印 `FORWARD_SYNCED` / `P6B_SNAPSHOT_SYNCED` / `SCHEMA_SYNCED`
-- ❌ 哪条没打印出哨兵 ⇒ **停止**，那份文件没同步成功（或 `$DIR` 写错了）
-
-> ⚠️ 用 `diff -q` 而不是比哈希：这台 NAS 是**飞牛（fnOS）**，而我**没有实测过**它上面
-> 有没有 `md5sum` / `sha256sum`（部署手册里从未在 NAS 上跑过这两个命令），
-> 而 `cat` 一定有 —— 所以这里不去赌。`diff` 不一致时退出码非 0 ⇒
-> `&&` 后面的哨兵**不会**被打印 —— 与手册里 `QUERY_OK` / `CHMOD_OK` 是同一个套路。
-
-### 第三步：应用迁移
-
-```bash
-ssh $NAS "cd $DIR && docker exec -i kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/0005_schema_version_fail_closed_forward.sql && echo MIGRATION_0005_OK"
-```
-
-- ✅ 打印 `BEGIN` / `ALTER TABLE` / `COMMENT` / `COMMIT`，**且**最后一行是 `MIGRATION_0005_OK`
-- ❌ 没看到 `MIGRATION_0005_OK` ⇒ **停止**，⛔ 别当成「迁移已应用」就往下走
-
-> ⚠️ 必须有 `MIGRATION_0005_OK` 这个哨兵。`-v ON_ERROR_STOP=1` 让 psql 一遇错就非零退出，
-> 而 `&&` 保证出错时哨兵**不会**被打印。
-> ⚠️ **重复执行是安全的**：`ALTER COLUMN … DROP DEFAULT` 对一个已经没有默认值的列
-> 不报错、不改任何东西（幂等）。拿不准「跑过没跑过」时，再跑一次比不跑安全。
-
-### 第四步：当场确认默认值真的没了
-
-```bash
-ssh $NAS "docker exec -i kline-trainer-db-1 psql -U kline -d kline_trainer -tA -c \"SELECT coalesce(column_default, 'NO_DEFAULT') FROM information_schema.columns WHERE table_name='training_sets' AND column_name='schema_version';\""
-```
-
-- ✅ 打印 `NO_DEFAULT`
-- ❌ 打印 `1` ⇒ 迁移没生效，回第三步看报错，⛔ 不要往下走
-
-### 第五步：跑 P6b 硬门，并按标签归因
-
-P6b 的命令见部署手册的 P6b 一节。**如果它红了，按标签决定去哪，⛔ 不要一律去销毁数据卷**：
-
-- 红的是 **`FAIL-default-drift`** 且不合格的列是 **`training_sets.schema_version`**
-  → 有**两种**可能，先分清，⛔ 否则会来回绕圈：
-  1. **NAS 上的闸门快照是旧的**。重跑第二步那条 `P6B_SNAPSHOT_SYNCED` 核对 ——
-     **没打印哨兵** ⇒ 就是这一种：库其实是对的、快照过期了。
-     回第二步把快照同步上去，再跑 P6b。⛔ 不要再跑一遍迁移。
-  2. 快照是新的（打印了哨兵）⇒ 那才是**迁移真没跑**。回第三步。
-
-  ⛔ **最多往返一次。** 第二次还红就停下来，按下面那条处理。
-- 其它标签（`FAIL-missing` / `FAIL-type-mismatch` / `FAIL-nullability-drift` /
-  `FAIL-definition-drift` / `FAIL-unexpected`）
-  → 说明这个库**比 `0005` 落后更多**（例如连 `0004` 都没跑过）。两条路，**都要人明确点头**：
-  ① 按同样的方式把 `backend/sql/migrations/0004_qmt_price_double_and_coverage/forward.sql`
-     也应用上去（⚠️ 它改列类型、建新表，比 `0005` 重得多，先读它的 `README.md`）；
-  ② 确认这个库的数据不值得保留 → 走手册的 P6-RESET 重建。
-
-  ⛔ **不要反复盲试** —— 每跑一个 `forward.sql` 都是在改一个有数据的库。
-
-> ⚠️ 本仓**没有迁移编排器**（没有「记录哪些迁移已经跑过」的表），`0004` 也是同样形态。
-> 所以「这个库跑过哪些迁移」只能靠人记 + 靠 P6b 事后发现形状不对。
+> ⚠️ 本仓**没有迁移编排器**（没有「记录哪些迁移已经跑过」的表），`0004` 与 `0006` 均遵循同一形态。
+> 对 `0005` / `p11c` / `0006` 的现状判定统一以 [`0006/triage.sql`](../0006_training_sets_relative_file_path/triage.sql) 为唯一只读真源，不得凭记忆跳步，也不得对中间 `S0`/`S1` 态提前执行最终 HEAD 63 项 P6b。
+> 若库比 `0005` 落后更多（例如缺 `0004` 的 `stock_coverage` / `DOUBLE PRECISION`），先停机按 `0004/README.md` 人工确认处置，禁止反复盲试。
 
 ### 要回滚怎么办
 
-照第二、三步的写法把 `rollback.sql` 换上去执行即可。本次回滚**无数据风险**
-（只改列的元数据，不重写任何已有行，已由同目录 `rehearse.sh` 的 Part 3 在真数据库上实证）。
-⚠️ 但回滚之后 P6b 会反过来报 `FAIL-default-drift` —— 因为 NAS 上的闸门快照记的是**新形状**。
+仅回滚 `0005`（在已按 `0006/README.md` 顺序先行回滚 `0006/rollback.sql → p11c-rollback` 回到 `S0` 且需要回退到带 `DEFAULT 1` 的历史形状时）可用 `psql -d <db> -v ON_ERROR_STOP=1 -f rollback.sql` 执行本目录 `rollback.sql`。本次回滚**无数据风险**（只改列的元数据，不重写任何已有行，已由同目录 `rehearse.sh` 的 Part 3 在真数据库上实证）。
+⚠️ 回滚之后仓库 HEAD 的 P6b 会报 `FAIL-default-drift` —— 因为闸门快照记的是**新形状**。
 回滚是「本片的 fail-closed 行为本身导致停机」时的应急手段，不是常规操作。

@@ -18,11 +18,17 @@
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 RUNBOOKS = REPO_ROOT / "docs" / "runbooks"
+DEPLOYMENT_MD = RUNBOOKS / "2026-08-24-qmt-nas-deployment.md"
+MIG_0005_README = (
+    REPO_ROOT / "backend" / "sql" / "migrations"
+    / "0005_schema_version_fail_closed" / "README.md"
+)
 NAS_DESIGN = (REPO_ROOT / "docs" / "superpowers" / "specs"
               / "2026-08-14-qmt-nas-deployment-design.md")
 
@@ -153,3 +159,97 @@ def test_p7_source_rule_rejects_deleted_r4_verification_clause():
     ]
     assert mutated != lines, "变异体锚点漂移"
     assert _find_p7_precondition_hits(mutated) == []
+
+
+# ── 部署手册口令脱敏、Compose 配置隔离与唯一迁移入口守卫 ─────────────────
+
+_RAW_COMPOSE_CONFIG_RE = re.compile(r"\bdocker\s+compose\b[^\n]*\bconfig\b")
+_PIPED_REMOTE_PY_RE = re.compile(
+    r"\bdocker\s+compose\b[^\n]*\bconfig\b[^\n]*--format\s+json[^\n]*\|\s*(?:/usr/bin/)?python3\b"
+)
+_PSQL_SECRET_ARGV_RE = re.compile(
+    r"\bpsql\b[^\n]*(?:\$\{?(?:DATABASE_URL|POSTGRES_PASSWORD|PW)\}?|postgresql://|postgres://)"
+)
+_REQUIRED_DEPLOYMENT_SENTINELS = (
+    "PORTS_OK",
+    "AUTH_POS_OK",
+    "AUTH_NEG_OK",
+    "PGPASSWORD",
+    "grep -qx 'name: kline-trainer' \"$DIR/docker-compose.yml\"",
+    "set -C",
+    "test ! -e",
+    "triage.sql",
+    "S-PRE0005",
+    "S-UNKNOWN",
+    "reservable_rows",
+)
+
+
+def _iter_deployment_command_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """提取部署手册代码块内（或行首 shell 调用）的命令行文本（忽略普通散文与 # 注释）。"""
+    out: list[tuple[int, str]] = []
+    in_fence = False
+    for lineno, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if stripped.startswith("#"):
+            continue
+        if in_fence or stripped.startswith(("ssh ", "docker ", "psql ", "rsync ", "curl ")):
+            out.append((lineno, raw))
+    return out
+
+
+def _find_deployment_secret_leaks(lines: list[str]) -> list[str]:
+    violations: list[str] = []
+    for lineno, line in _iter_deployment_command_lines(lines):
+        if _RAW_COMPOSE_CONFIG_RE.search(line) and not _PIPED_REMOTE_PY_RE.search(line):
+            violations.append(
+                f"line {lineno}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{line.strip()[:120]}"
+            )
+        if _PSQL_SECRET_ARGV_RE.search(line):
+            violations.append(
+                f"line {lineno}: 禁止把含口令 DATABASE_URL / 口令变量直接放进 psql 命令行参数：{line.strip()[:120]}"
+            )
+    return violations
+
+
+def test_deployment_commands_never_leak_compose_json_or_dsn_in_psql_argv():
+    """部署手册中所有命令不得裸打 docker compose config 或将 DATABASE_URL/口令放进 psql 命令行参数。"""
+    lines = DEPLOYMENT_MD.read_text(encoding="utf-8").splitlines()
+    leaks = _find_deployment_secret_leaks(lines)
+    assert not leaks, "部署手册存在口令/配置泄露风险：\n  " + "\n  ".join(leaks)
+
+
+def test_deployment_has_required_sanitized_gates_and_rollout_sentinels():
+    """部署手册必须包含脱敏端口/认证哨兵、noclobber 防覆写、project name 锁死与五态分诊门控。"""
+    text = DEPLOYMENT_MD.read_text(encoding="utf-8")
+    missing = [s for s in _REQUIRED_DEPLOYMENT_SENTINELS if s not in text]
+    assert not missing, f"部署手册缺少必要门控/脱敏哨兵：{missing}"
+    assert "`WT` = 本机仓库**根目录**的绝对路径" in text, "P4 $WT 定义尚未修正为仓库根目录"
+    assert "里 `backend` 目录的绝对路径" not in text, "P4 $WT 仍残留旧误述"
+
+
+def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv():
+    """负向对照：裸打印 compose config JSON 或将 $DATABASE_URL 传入 psql 命令行必被守卫抓出。"""
+    sample_leaks = [
+        "```bash",
+        'ssh $NAS "cd $DIR && docker compose config --format json"',
+        'ssh $NAS "docker compose -f $DIR/docker-compose.yml config" | head -1',
+        'ssh $NAS "docker exec -i kline-trainer-db-1 psql \\"$DATABASE_URL\\" -c \'SELECT 1;\'"',
+        'psql "postgresql://kline:$PW@db:5432/kline_trainer" -c "SELECT 1;"',
+        "```",
+    ]
+    hits = _find_deployment_secret_leaks(sample_leaks)
+    assert len(hits) == 4, f"4 条泄露样本应全部命中守卫，实际仅命中 {len(hits)} 条：{hits}"
+
+
+def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
+    """0005/README.md 必须将 NAS 已有卷迁移重定向至 deployment.md 唯一权威入口，消除 62/63 项 P6b 冲突指引。"""
+    text = MIG_0005_README.read_text(encoding="utf-8")
+    assert "docs/runbooks/2026-08-24-qmt-nas-deployment.md" in text
+    assert "唯一权威" in text
+    assert "不要去部署手册找" not in text
+    assert "唯一的出口是 P6-RESET" not in text
+    assert "按实际用法给赋值" not in text
