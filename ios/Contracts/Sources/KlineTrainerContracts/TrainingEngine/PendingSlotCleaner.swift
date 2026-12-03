@@ -1,0 +1,194 @@
+import Foundation
+
+struct LoadedTrainingSet {
+    let reader: any TrainingSetReader
+    let file: TrainingSetFile
+    let allCandles: [Period: [KLineCandle]]
+    let meta: TrainingSetMeta
+    let maxTick: Int
+}
+
+struct LoadedResumeTrainingSet {
+    let reader: any TrainingSetReader
+    let file: TrainingSetFile
+    let allCandles: [Period: [KLineCandle]]
+    let maxTick: Int
+}
+
+struct LoadedReviewTrainingSet {
+    let allCandles: [Period: [KLineCandle]]
+    let meta: TrainingSetMeta
+}
+
+struct PendingSlotCleaner {
+    let pendingRepo: PendingTrainingRepository
+    let pendingReplayRepo: PendingReplayRepository
+    let cache: CacheManager
+
+    /// 10b-D7（§4.7f）：训练组文件可弃损坏判据（dbFactory.openAndVerify 对坏文件抛的可恢复错误）。
+    /// 仅在 openReader 调用栈内用 → 保证 app.sqlite source 永不命中（安全红线，§4.7f）。
+    func isCorruptTrainingSet(_ error: Error) -> Bool {
+        switch error as? AppError {
+        case .persistence(.dbCorrupted):
+            return true
+        case .trainingSet(.emptyData), .trainingSet(.versionMismatch),
+             .trainingSet(.crcFailed), .trainingSet(.unzipFailed):
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 原子清掉 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。
+    /// 若双方共处同一实现且遵守 `PendingSlotAtomicEvicting`（生产 `DefaultAppDB`），走单事务 SQLite DELETE；
+    /// 若为分离仓储（无跨表事务），先只读读取两者：双槽同时命中时 fail-closed 拒清（零副作用）。
+    func clearMatchingSlots(forFilename filename: String) throws {
+        if let atomic = pendingRepo as? any PendingSlotAtomicEvicting,
+           (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
+            try atomic.clearPendingSlots(matchingFilename: filename)
+            return
+        }
+        let pendingSnapshot = try pendingRepo.loadPending()
+        let replayInfo = try pendingReplayRepo.loadReplaySlotInfo()
+        let matchesPending = pendingSnapshot?.trainingSetFilename == filename
+        let matchesReplay = replayInfo?.trainingSetFilename == filename
+        if matchesPending && matchesReplay {
+            throw AppError.internalError(module: "E6", detail: "non-atomic dual pending slot eviction")
+        }
+        if matchesPending {
+            try pendingRepo.clearPending()
+        } else if matchesReplay {
+            try pendingReplayRepo.clearReplay()
+        }
+    }
+
+    /// 淘汰已验证损坏的训练组文件；瞬态 DB 失败或槽损坏时保留文件与槽位不删（可重试恢复）。
+    func evictCorruptFileClearingMatchingSlots(_ file: TrainingSetFile) {
+        do {
+            try clearMatchingSlots(forFilename: file.filename)
+        } catch {
+            return
+        }
+        try? cache.delete(file)
+    }
+
+    /// 先耐久清除同文件 pending/replay 槽位，再尽力删除损坏训练组；清槽失败时向上抛错且不删文件。
+    func clearMatchingSlotsAndDeleteCorruptFile(_ file: TrainingSetFile) throws {
+        try clearMatchingSlots(forFilename: file.filename)
+        try? cache.delete(file)
+    }
+}
+
+extension TrainingSessionCoordinator {
+    func openAndReadForRecord<T>(
+        file: TrainingSetFile,
+        read: (any TrainingSetReader) throws -> T
+    ) throws -> (reader: any TrainingSetReader, payload: T) {
+        let reader: any TrainingSetReader
+        do {
+            reader = try openReader(for: file)
+        } catch where slotCleaner.isCorruptTrainingSet(error) {
+            slotCleaner.evictCorruptFileClearingMatchingSlots(file)
+            throw AppError.persistence(.dbCorrupted)
+        }
+        do {
+            let payload = try read(reader)
+            return (reader, payload)
+        } catch where slotCleaner.isCorruptTrainingSet(error) {
+            reader.close()
+            slotCleaner.evictCorruptFileClearingMatchingSlots(file)
+            throw AppError.persistence(.dbCorrupted)
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+    }
+
+    func loadTrainingSetForResume(
+        file: TrainingSetFile,
+        errorModule: String
+    ) throws -> LoadedResumeTrainingSet? {
+        let reader: any TrainingSetReader
+        do {
+            reader = try openReader(for: file)
+        } catch where slotCleaner.isCorruptTrainingSet(error) {
+            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file)
+            return nil
+        }
+        do {
+            let allCandles = try reader.loadAllCandles()
+            let mt = try maxTick(from: allCandles)
+            return LoadedResumeTrainingSet(reader: reader, file: file, allCandles: allCandles, maxTick: mt)
+        } catch where slotCleaner.isCorruptTrainingSet(error) {
+            reader.close()
+            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file)
+            return nil
+        } catch {
+            reader.close()
+            throw (error as? AppError) ?? .internalError(module: errorModule, detail: String(describing: error))
+        }
+    }
+
+    func buildSettlementRecord(engine: TrainingEngine, file: TrainingSetFile, meta: TrainingSetMeta) -> TrainingRecord {
+        let starting = engine.initialCapital
+        let (year, month) = Self.startYearMonth(from: meta.startDatetime)
+        return TrainingRecord(
+            id: nil,
+            trainingSetFilename: file.filename,
+            createdAt: now(),
+            stockCode: meta.stockCode,
+            stockName: meta.stockName,
+            startYear: year,
+            startMonth: month,
+            totalCapital: starting,
+            profit: engine.currentTotalCapital - starting,
+            returnRate: engine.returnRate,
+            maxDrawdown: Self.drawdownRatio(
+                absolute: engine.drawdown.maxDrawdown, peak: engine.drawdown.peakCapital
+            ),
+            buyCount: engine.tradeOperations.filter { $0.direction == .buy }.count,
+            sellCount: engine.tradeOperations.filter { $0.direction == .sell }.count,
+            feeSnapshot: engine.fees,
+            finalTick: engine.tick.globalTickIndex
+        )
+    }
+
+    func maxTick(from allCandles: [Period: [KLineCandle]]) throws -> Int {
+        guard let m3 = allCandles[.m3], let last = m3.last else {
+            throw AppError.trainingSet(.emptyData)
+        }
+        return last.endGlobalIndex
+    }
+
+    func cachedFile(filename: String) throws -> TrainingSetFile {
+        guard let file = cache.listAvailable().first(where: { $0.filename == filename }) else {
+            throw AppError.trainingSet(.fileNotFound)
+        }
+        return file
+    }
+
+    func decodePosition(_ data: Data) throws -> PositionManager {
+        do { return try JSONDecoder().decode(PositionManager.self, from: data) } catch {
+            throw AppError.persistence(.dbCorrupted)
+        }
+    }
+
+    func encodePosition(_ position: PositionManager) throws -> Data {
+        do { return try JSONEncoder().encode(position) } catch {
+            throw AppError.internalError(module: "E6b", detail: "position encode failed: \(error)")
+        }
+    }
+
+    static func drawdownRatio(absolute: Double, peak: Double) -> Double {
+        guard peak > 0 else { return 0 }
+        return -(absolute / peak)
+    }
+
+    static func startYearMonth(from startDatetime: Int64) -> (year: Int, month: Int) {
+        TrainingSetPeriodSemantics.startYearMonth(from: startDatetime)
+    }
+
+    func markers(from ops: [TradeOperation]) -> [TradeMarker] {
+        ops.map { TradeMarker(globalTick: $0.globalTick, price: $0.price, direction: $0.direction) }
+    }
+}
