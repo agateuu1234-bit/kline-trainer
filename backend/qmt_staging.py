@@ -82,32 +82,9 @@ _LINUX_FS_MAGIC: dict[int, str] = {
     0x65735546: "fuse",
 }
 
-_SMB_SCHEME_AUTH_PATH_RE = re.compile(
-    r"(?i)\b(?:smbs?|cifs)://(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>@:])*"
-    r"(?:@|:)(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>])*/[^\s<>]*"
-)
-_UNC_SLASH_AUTH_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_:])//(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>@:])*"
-    r"(?:@|:)(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>])*/[^\s<>]*"
-)
-_UNC_BACKSLASH_AUTH_PATH_RE = re.compile(
-    r"\\\\(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n\\<>@:])*"
-    r"(?:@|:)(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n\\<>])*\\[^\s<>]*"
-)
-_SMB_SCHEME_SPACE_CRED_RE = re.compile(
-    r"(?i)\b(?:smbs?|cifs)://(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/])+@[^\s<>]+"
-)
-_UNC_SLASH_SPACE_CRED_RE = re.compile(
-    r"(?<![A-Za-z0-9_:])//(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/])+@[^\s<>]+"
-)
-_UNC_BACKSLASH_SPACE_CRED_RE = re.compile(
-    r"\\\\(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n\\])+@[^\s<>]+"
-)
-_SMB_SCHEME_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\s<>]+")
-_UNC_SLASH_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\s<>]+")
-_UNC_BACKSLASH_RE = re.compile(r"\\\\[^\s<>]+")
+_SMB_UNC_START_RE = re.compile(r"(?i)(?:\b(?:smbs?|cifs)://|(?<![A-Za-z0-9_:])//|\\\\)")
 _BARE_CRED_HOST_RE = re.compile(
-    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\<>]+@([^\s/\\\"'<>]+)"
+    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\]+@([^\s/\\\"'<>]+)"
 )
 _SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\Z")
 _RAW_SMB_PREFIX_RE = re.compile(r"(?i)^(?:(?:smbs?|cifs)://|//|\\\\)")
@@ -212,48 +189,90 @@ def reject_raw_smb_path(raw: object, *, label: str) -> None:
         )
 
 
+def _consume_nonspace(text: str, pos: int, limit: int, *, stop_gt: bool) -> int:
+    while pos < limit and not text[pos].isspace() and not (stop_gt and text[pos] == ">"):
+        pos += 1
+    return pos
+
+
+def _has_cred_across_space(authority: str) -> bool:
+    if "@" in authority:
+        return True
+    for ch in authority:
+        if ch == ":":
+            return True
+        if ch.isspace():
+            return False
+    return False
+
+
+def _find_smb_scan_end(text: str, body_start: int) -> int:
+    line_end = len(text)
+    for nl in ("\n", "\r"):
+        idx = text.find(nl, body_start)
+        if idx >= 0:
+            line_end = min(line_end, idx)
+    for m in _SMB_UNC_START_RE.finditer(text, body_start, line_end):
+        if "://" in m.group(0) or (m.start() > body_start and text[m.start() - 1].isspace()):
+            return m.start()
+    return line_end
+
+
+def _find_smb_token_end(text: str, start: int, body_start: int, sep: str) -> int:
+    scan_end = _find_smb_scan_end(text, body_start)
+    stop_gt = start > 0 and text[start - 1] == "<"
+    seg = text[body_start:scan_end]
+    sep_idx = seg.find(sep)
+    if sep_idx >= 0:
+        authority = seg[:sep_idx]
+        if not any(ch.isspace() for ch in authority) or _has_cred_across_space(authority):
+            return _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
+    at_idx = seg.rfind("@")
+    if at_idx >= 0 and (sep_idx < 0 or at_idx < sep_idx):
+        return _consume_nonspace(text, body_start + at_idx + 1, scan_end, stop_gt=stop_gt)
+    return _consume_nonspace(text, body_start, scan_end, stop_gt=stop_gt)
+
+
+def _redact_smb_unc_spans(text: str) -> str:
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _SMB_UNC_START_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            return "".join(out)
+        start = match.start()
+        prefix = match.group(0)
+        sep = "\\" if prefix == "\\\\" else "/"
+        end = _find_smb_token_end(text, start, match.end(), sep)
+        out.append(text[pos:start])
+        tok = text[start:end]
+        if "://" in prefix:
+            out.append(
+                _redact_authority_token(
+                    tok, prefix=prefix, sep="/", invalid_token="<redacted-smb-uri>"
+                )
+            )
+        else:
+            authority = tok[2:].split(sep, 1)[0]
+            has_cred = (
+                "@" in authority or ":" in authority or any(ch.isspace() for ch in authority)
+            )
+            out.append(
+                _redact_authority_token(
+                    tok, prefix=prefix, sep=sep, invalid_token="<redacted-smb-unc>"
+                )
+                if has_cred
+                else tok
+            )
+        pos = end
+
+
 def redact_smb_credentials(text: str) -> str:
     """Strip all well-formed and malformed SMB/UNC credentials from diagnostic text."""
     if not isinstance(text, str) or not text:
         return "" if isinstance(text, str) else str(text)
-
-    def _sub_uri(m: re.Match[str]) -> str:
-        tok = m.group(0)
-        scheme_end = tok.index("://") + 3
-        prefix = tok[:scheme_end]
-        return _redact_authority_token(
-            tok, prefix=prefix, sep="/", invalid_token="<redacted-smb-uri>"
-        )
-
-    def _sub_slash_unc(m: re.Match[str]) -> str:
-        tok = m.group(0)
-        authority = tok[2:].split("/", 1)[0]
-        has_cred = "@" in authority or ":" in authority or any(ch.isspace() for ch in authority)
-        if not has_cred:
-            return tok
-        return _redact_authority_token(
-            tok, prefix="//", sep="/", invalid_token="<redacted-smb-unc>"
-        )
-
-    def _sub_backslash_unc(m: re.Match[str]) -> str:
-        tok = m.group(0)
-        authority = tok[2:].split("\\", 1)[0]
-        has_cred = "@" in authority or ":" in authority or any(ch.isspace() for ch in authority)
-        if not has_cred:
-            return tok
-        return _redact_authority_token(
-            tok, prefix="\\\\", sep="\\", invalid_token="<redacted-smb-unc>"
-        )
-
-    out = _SMB_SCHEME_AUTH_PATH_RE.sub(_sub_uri, text)
-    out = _UNC_SLASH_AUTH_PATH_RE.sub(_sub_slash_unc, out)
-    out = _UNC_BACKSLASH_AUTH_PATH_RE.sub(_sub_backslash_unc, out)
-    out = _SMB_SCHEME_SPACE_CRED_RE.sub(_sub_uri, out)
-    out = _UNC_SLASH_SPACE_CRED_RE.sub(_sub_slash_unc, out)
-    out = _UNC_BACKSLASH_SPACE_CRED_RE.sub(_sub_backslash_unc, out)
-    out = _SMB_SCHEME_RE.sub(_sub_uri, out)
-    out = _UNC_SLASH_RE.sub(_sub_slash_unc, out)
-    out = _UNC_BACKSLASH_RE.sub(_sub_backslash_unc, out)
+    out = _redact_smb_unc_spans(text)
     out = _BARE_CRED_HOST_RE.sub(r"<redacted>@\1", out)
     return _INLINE_CRED_RE.sub(lambda m: f"{m.group(1)}=<redacted>", out)
 

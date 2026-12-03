@@ -907,18 +907,33 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         'smb://alice:fragA@fragB"fragC@nas.local fragD/share trailing-ok',
         '//alice:fragA@fragB"fragC fragD/share trailing-ok',
         r'\\alice:fragA@fragB"fragC fragD\share trailing-ok',
+        'smb://alice:fragA@fragB"fragC fragD<fragE>/share trailing-ok',
+        'smb://alice:fragA@fragB"fragC fragD>fragE/share trailing-ok',
+        '//alice:fragA@fragB"fragC fragD<fragE>/share trailing-ok',
+        r'\\alice:fragA@fragB"fragC fragD<fragE>\share trailing-ok',
+        '<smb://alice:fragA@fragB"fragC fragD<fragE>/share> trailing-ok',
+        'smb://alice:fragA//fragB/share trailing-ok',
+        '/user:fragA<fragE>@nas.local/s trailing-ok',
     )
     for payload in (multi_at, multi_nohost, *space_quote_samples):
         red_direct = qmt_staging.redact_smb_credentials(f"failed {payload}")
         err_obj = qmt_staging.StagingIntegrityError(f"failed {payload}")
         rendered = qmt_staging.sanitize_exception_text(err_obj)
-        for frag in ("alice", "fragA", "fragB", "fragC", "fragD"):
+        for frag in ("alice", "fragA", "fragB", "fragC", "fragD", "fragE"):
             assert frag not in red_direct
             assert frag not in str(err_obj)
             assert frag not in rendered
         if "trailing-ok" in payload:
             assert "trailing-ok" in red_direct
             assert "trailing-ok" in rendered
+    assert (
+        qmt_staging.redact_smb_credentials("ok <smb://alice:secret@nas.local/share> ok")
+        == "ok <smb://<redacted>@nas.local/share> ok"
+    )
+    assert (
+        qmt_staging.redact_smb_credentials("//safe.host failed: /tmp/x")
+        == "//safe.host failed: /tmp/x"
+    )
     assert (
         qmt_staging.redact_smb_credentials("ok smb://alice:secret@nas.local/share")
         == "ok smb://<redacted>@nas.local/share"
