@@ -120,10 +120,12 @@ def _repo_with_rows():
     return InMemoryLeaseRepository(rows=[
         MetaRow(id=1, stock_code="600519", stock_name="贵州茅台",
                 filename="600519_202001.zip", schema_version=1, content_hash="deadbeef",
-                status="unsent", lease_id=None, lease_expires_at=None, file_path="/tmp/a.zip"),
+                status="unsent", lease_id=None, lease_expires_at=None,
+                file_path="000001.SZ_1756656000.zip"),
         MetaRow(id=2, stock_code="000001", stock_name="平安银行",
                 filename="000001_202103.zip", schema_version=1, content_hash="a0b1c2d3",
-                status="sent", lease_id=LID, lease_expires_at=FUTURE, file_path="/tmp/b.zip"),
+                status="sent", lease_id=LID, lease_expires_at=FUTURE,
+                file_path="600519.SH_1762099200.zip"),
     ])
 
 
@@ -161,5 +163,5 @@ def test_inmemory_confirm_unknown_id_not_found():
 
 def test_inmemory_file_path_lookup():
     repo = _repo_with_rows()
-    assert asyncio.run(repo.get_file_path(1)) == "/tmp/a.zip"
+    assert asyncio.run(repo.get_file_path(1)) == "000001.SZ_1756656000.zip"
     assert asyncio.run(repo.get_file_path(999)) is None

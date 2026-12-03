@@ -50,7 +50,7 @@ class LeaseRepository(ABC):
 
     @abstractmethod
     async def get_file_path(self, id: int) -> Optional[str]:
-        """download 用：返回 zip file_path，行不存在返 None。"""
+        """download 用：返回相对训练组根目录的规范 zip 文件名，行不存在返 None。"""
 
 
 class InMemoryLeaseRepository(LeaseRepository):
@@ -85,6 +85,7 @@ class InMemoryLeaseRepository(LeaseRepository):
         return outcome
 
     async def get_file_path(self, id: int) -> Optional[str]:
+        """返回相对训练组根目录的规范 zip 文件名，行不存在返 None。"""
         r = self._by_id(id)
         return None if r is None else r.file_path
 
@@ -135,7 +136,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
                                lease_expires_at = $2, reserved_at = $3
                          WHERE id = ANY($4)
                         """, lease_id, expires_at, now, ids)
-                # filename = file_path 的 basename（meta 契约要 filename 字段）
+                # 数据库内 file_path 已是相对训练组根目录的规范文件名；保留 rsplit 作防御性 basename 提取
                 return [{
                     "id": r["id"], "stock_code": r["stock_code"], "stock_name": r["stock_name"],
                     "filename": r["file_path"].rsplit("/", 1)[-1],
@@ -157,6 +158,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
                 return outcome
 
     async def get_file_path(self, id: int) -> Optional[str]:
+        """返回相对训练组根目录的规范 zip 文件名（由路由层结合 TRAINING_SETS_DIR 解析），行不存在返 None。"""
         async with self._pool.acquire() as conn:
             return await conn.fetchval(
                 "SELECT file_path FROM training_sets WHERE id = $1", id)

@@ -3,16 +3,22 @@
 跨语言契约门（outline §3.1）：断言响应与共享 tests/contract-fixtures/ 一致。"""
 from __future__ import annotations
 
+import base64
+import errno
+import hashlib
 import json
+import os
 import re
-import tempfile
+import shutil
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
+import pytest
 from fastapi.testclient import TestClient
 
+import app.routes as routes
 from app.main import app
 from app.routes import get_repository
 from app.lease_repo import InMemoryLeaseRepository, MetaRow
@@ -30,17 +36,23 @@ def _load_fixture(name: str) -> dict:
         return json.load(f)
 
 
-def _make_zip() -> str:
-    d = tempfile.mkdtemp()
-    p = Path(d) / "x.zip"
+def _make_zip(
+    ts_dir: Path,
+    filename: str = "x.zip",
+    inner_bytes: bytes = b"hello-db-bytes",
+) -> bytes:
+    p = ts_dir / filename
     with zipfile.ZipFile(p, "w") as zf:
-        zf.writestr("inner.db", b"hello-db-bytes")
-    return str(p)
+        zf.writestr("inner.db", inner_bytes)
+    return p.read_bytes()
 
 
-def _client(rows):
+def _client(rows, training_sets_dir: Path | str | None = None):
     repo = InMemoryLeaseRepository(rows=rows)
     app.dependency_overrides[get_repository] = lambda: repo
+    if training_sets_dir is not None:
+        resolved = str(Path(training_sets_dir).resolve())
+        app.dependency_overrides[routes.get_training_sets_dir] = lambda: resolved
     client = TestClient(app)
     return client, repo
 
@@ -49,10 +61,18 @@ def teardown_function():
     app.dependency_overrides.clear()
 
 
-def _unsent_row(id, code, name, fname, ch):
+def _unsent_row(id, code, name, fname, ch, file_path: str = "x.zip"):
     return MetaRow(id=id, stock_code=code, stock_name=name, filename=fname,
                    schema_version=1, content_hash=ch, status="unsent",
-                   lease_id=None, lease_expires_at=None, file_path=_make_zip())
+                   lease_id=None, lease_expires_at=None, file_path=file_path)
+
+
+def _assert_no_path_leak(resp, *forbidden_paths: Path | str) -> None:
+    headers_blob = "\n".join(f"{k}:{v}" for k, v in resp.headers.items())
+    for raw in forbidden_paths:
+        s = str(raw)
+        assert s not in resp.text, f"response body leaked path {s!r}: {resp.text!r}"
+        assert s not in headers_blob, f"response headers leaked path {s!r}: {headers_blob!r}"
 
 
 # ---- GET /training-sets/meta ----
@@ -151,22 +171,263 @@ def test_confirm_malformed_lease_id_returns_422():
 
 
 # ---- GET /training-set/{id}/download ----
-def test_download_returns_zip_with_content_md5():
-    import base64, hashlib
-    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef")
-    client, _ = _client([row])
+def test_download_returns_zip_with_content_md5(tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    zip_bytes = _make_zip(ts_dir, "600519.SH_1762099200.zip")
+    row = _unsent_row(
+        101,
+        "600519",
+        "贵州茅台",
+        "600519.SH_1762099200.zip",
+        "deadbeef",
+        file_path="600519.SH_1762099200.zip",
+    )
+    client, _ = _client([row], training_sets_dir=ts_dir)
     r = client.get("/training-set/101/download")
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/zip"
-    expected = base64.b64encode(hashlib.md5(Path(row.file_path).read_bytes()).digest()).decode()
+    assert r.content == zip_bytes
+    expected = base64.b64encode(hashlib.md5(zip_bytes).digest()).decode()
     assert r.headers["content-md5"] == expected
 
 
-def test_download_unknown_id_returns_404():
-    client, _ = _client([])
+def test_download_unknown_id_returns_404(tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    client, _ = _client([], training_sets_dir=ts_dir)
     r = client.get("/training-set/999/download")
     assert r.status_code == 404
     assert r.json() == {"error": "not_found"}
+    _assert_no_path_leak(r, ts_dir)
+
+
+def test_download_missing_leaf_on_disk_returns_404(tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    row = _unsent_row(101, "600519", "贵州茅台", "missing.zip", "deadbeef", file_path="missing.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 404
+    assert r.json() == {"error": "not_found"}
+    _assert_no_path_leak(r, ts_dir)
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "../secret.zip",
+        "sub/x.zip",
+        "/tmp/evil.zip",
+        "a..b.zip",
+        "x.zip\n",
+    ],
+)
+def test_download_invalid_db_file_path_returns_404(tmp_path, bad_path):
+    root = tmp_path.resolve()
+    ts_dir = root / "ts"
+    ts_dir.mkdir()
+    (root / "secret.zip").write_bytes(b"secret")
+    (ts_dir / "sub").mkdir()
+    _make_zip(ts_dir / "sub", "x.zip")
+
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path=bad_path)
+    client, _ = _client([row], training_sets_dir=ts_dir)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 404
+    assert r.json() == {"error": "not_found"}
+    _assert_no_path_leak(r, ts_dir, root)
+
+
+def test_download_leaf_symlink_returns_404(tmp_path):
+    root = tmp_path.resolve()
+    ts_dir = root / "ts"
+    ts_dir.mkdir()
+    secret = root / "secret.zip"
+    secret.write_bytes(b"secret")
+    (ts_dir / "x.zip").symlink_to(secret)
+
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 404
+    assert r.json() == {"error": "not_found"}
+    _assert_no_path_leak(r, ts_dir, root)
+
+
+def test_download_leaf_directory_returns_404(tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    (ts_dir / "x.zip").mkdir()
+
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 404
+    assert r.json() == {"error": "not_found"}
+    _assert_no_path_leak(r, ts_dir)
+
+
+def test_download_leaf_fifo_returns_404(tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    os.mkfifo(ts_dir / "x.zip")
+
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 404
+    assert r.json() == {"error": "not_found"}
+    _assert_no_path_leak(r, ts_dir)
+
+
+def test_download_known_id_without_training_sets_dir_returns_500_and_unknown_404():
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=None)
+    app.dependency_overrides[routes.get_training_sets_dir] = lambda: None
+
+    r_known = client.get("/training-set/101/download")
+    assert r_known.status_code == 500
+    assert r_known.json() == {"error": "internal_error"}
+
+    r_unknown = client.get("/training-set/999/download")
+    assert r_unknown.status_code == 404
+    assert r_unknown.json() == {"error": "not_found"}
+
+
+def test_download_returns_500_when_verified_root_deleted_at_runtime(monkeypatch, tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    zip_bytes = _make_zip(ts_dir, "x.zip")
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    app.dependency_overrides[get_repository] = lambda: InMemoryLeaseRepository(rows=[row])
+
+    with TestClient(app) as client:
+        r_ok = client.get("/training-set/101/download")
+        assert r_ok.status_code == 200
+        assert r_ok.content == zip_bytes
+
+        shutil.rmtree(ts_dir)
+        r_err = client.get("/training-set/101/download")
+        assert r_err.status_code == 500
+        assert r_err.json() == {"error": "internal_error"}
+        _assert_no_path_leak(r_err, ts_dir)
+
+
+def test_download_returns_500_when_verified_root_replaced_with_symlink_at_runtime(
+    monkeypatch, tmp_path
+):
+    root = tmp_path.resolve()
+    ts_dir = root / "ts"
+    ts_dir.mkdir()
+    zip_bytes = _make_zip(ts_dir, "x.zip")
+    other_dir = root / "other"
+    other_dir.mkdir()
+    _make_zip(other_dir, "x.zip", inner_bytes=b"other")
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    app.dependency_overrides[get_repository] = lambda: InMemoryLeaseRepository(rows=[row])
+
+    with TestClient(app) as client:
+        r_ok = client.get("/training-set/101/download")
+        assert r_ok.status_code == 200
+        assert r_ok.content == zip_bytes
+
+        shutil.rmtree(ts_dir)
+        ts_dir.symlink_to(other_dir)
+        r_err = client.get("/training-set/101/download")
+        assert r_err.status_code == 500
+        assert r_err.json() == {"error": "internal_error"}
+        _assert_no_path_leak(r_err, ts_dir, other_dir)
+
+
+def test_download_returns_500_when_verified_root_replaced_with_regular_file_at_runtime(
+    monkeypatch, tmp_path
+):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    zip_bytes = _make_zip(ts_dir, "x.zip")
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    app.dependency_overrides[get_repository] = lambda: InMemoryLeaseRepository(rows=[row])
+
+    with TestClient(app) as client:
+        r_ok = client.get("/training-set/101/download")
+        assert r_ok.status_code == 200
+        assert r_ok.content == zip_bytes
+
+        shutil.rmtree(ts_dir)
+        ts_dir.write_bytes(b"not-a-directory")
+        r_err = client.get("/training-set/101/download")
+        assert r_err.status_code == 500
+        assert r_err.json() == {"error": "internal_error"}
+        _assert_no_path_leak(r_err, ts_dir)
+
+
+def test_download_returns_500_when_verified_root_replaced_with_empty_dir_at_runtime(
+    monkeypatch, tmp_path
+):
+    root = tmp_path.resolve()
+    ts_dir = root / "ts"
+    ts_dir.mkdir()
+    zip_bytes = _make_zip(ts_dir, "x.zip")
+    moved = root / "moved"
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    app.dependency_overrides[get_repository] = lambda: InMemoryLeaseRepository(rows=[row])
+
+    with TestClient(app) as client:
+        r_ok = client.get("/training-set/101/download")
+        assert r_ok.status_code == 200
+        assert r_ok.content == zip_bytes
+
+        ts_dir.rename(moved)
+        ts_dir.mkdir()
+        r_err = client.get("/training-set/101/download")
+        assert r_err.status_code == 500
+        assert r_err.json() == {"error": "internal_error"}
+        _assert_no_path_leak(r_err, ts_dir, moved)
+
+
+def test_download_runtime_oserror_eio_returns_500(monkeypatch, tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+
+    def _raise_eio(*args, **kwargs):
+        raise OSError(errno.EIO, f"I/O error at {ts_dir}")
+
+    monkeypatch.setattr(routes, "read_training_set_bytes_from_root", _raise_eio)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 500
+    assert r.json() == {"error": "internal_error"}
+    _assert_no_path_leak(r, ts_dir)
+
+
+def test_download_bare_file_not_found_error_returns_500(monkeypatch, tmp_path):
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+
+    def _raise_bare_fnf(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, f"post-open/close failure at {ts_dir}")
+
+    monkeypatch.setattr(routes, "read_training_set_bytes_from_root", _raise_bare_fnf)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 500
+    assert r.json() == {"error": "internal_error"}
+    _assert_no_path_leak(r, ts_dir)
 
 
 # ---- /health 回归 ----
