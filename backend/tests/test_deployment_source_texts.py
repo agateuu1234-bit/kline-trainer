@@ -354,13 +354,9 @@ class _TrackedShellStream:
 
 
 def _consume_backslash_escape(text: str, i: int, out: list[str]) -> int:
-    """处理反斜杠续行（折叠为紧邻续接）或普通转义字符，返回消费后的新下标。"""
-    if i + 1 >= len(text):
-        out.append(text[i])
-        return i + 1
-    if text[i + 1] == "\n":
-        return i + 2
-    out.append(text[i : i + 2])
+    """处理反斜杠续行（折叠为紧邻续接）或普通转义字符（调用方已保证 `i + 1 < len(text)`）。"""
+    if text[i + 1] != "\n":
+        out.append(text[i : i + 2])
     return i + 2
 
 

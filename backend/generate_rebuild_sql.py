@@ -1830,7 +1830,7 @@ def _assert_p11c_expected_pair(
     expected_new: Sequence[Mapping[str, object]],
     *,
     kind: Literal["p11c", "p11c-rollback"],
-) -> tuple[list[dict], list[dict]]:
+) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
     old_list = [dict(r) for r in expected_old]
     new_list = [dict(r) for r in expected_new]
     assert_seven_tuple_shape(
