@@ -176,7 +176,12 @@ def _redact_authority_token(
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in host_clean + rest_clean):
             return invalid_token
         return f"{prefix}<redacted>@{host_clean}{rest_clean}"
-    if ":" in authority or not rest:
+    if (
+        ":" in authority
+        or not rest
+        or _SAFE_HOST_RE.match(authority) is None
+        or any(ch.isspace() for ch in rest)
+    ):
         return invalid_token
     return raw
 
@@ -213,9 +218,42 @@ def _find_smb_scan_end(text: str, body_start: int) -> int:
         if idx >= 0:
             line_end = min(line_end, idx)
     for m in _SMB_UNC_START_RE.finditer(text, body_start, line_end):
-        if "://" in m.group(0) or (m.start() > body_start and text[m.start() - 1].isspace()):
+        if m.start() > body_start and text[m.start() - 1].isspace():
             return m.start()
     return line_end
+
+
+def _is_clean_authority(authority: str) -> bool:
+    if not authority or any(ch.isspace() for ch in authority):
+        return False
+    if "@" in authority:
+        host_part = authority.rsplit("@", 1)[1].split("?", 1)[0].split("#", 1)[0]
+        return bool(host_part) and _SAFE_HOST_RE.match(host_part) is not None
+    return ":" not in authority and _SAFE_HOST_RE.match(authority) is not None
+
+
+def _extend_embedded_sep(
+    text: str,
+    body_start: int,
+    first_end: int,
+    scan_end: int,
+    *,
+    sep: str,
+    stop_gt: bool,
+) -> int:
+    head = text[body_start:first_end]
+    if ":" not in head:
+        return first_end
+    next_sep = text.find(sep, first_end, scan_end)
+    if next_sep < 0:
+        return first_end
+    unbalanced = head.count('"') % 2 == 1 or head.count("'") % 2 == 1
+    double_sep = (sep * 2) in head or "<" in head
+    between = text[first_end:next_sep].lstrip()
+    attached_word = bool(between) and not any(ch.isspace() for ch in between)
+    if unbalanced or double_sep or attached_word:
+        return _consume_nonspace(text, next_sep, scan_end, stop_gt=stop_gt)
+    return first_end
 
 
 def _find_smb_token_end(text: str, start: int, body_start: int, sep: str) -> int:
@@ -223,13 +261,25 @@ def _find_smb_token_end(text: str, start: int, body_start: int, sep: str) -> int
     stop_gt = start > 0 and text[start - 1] == "<"
     seg = text[body_start:scan_end]
     sep_idx = seg.find(sep)
+    if sep_idx >= 0 and _is_clean_authority(seg[:sep_idx]):
+        return _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
+    at_idx = seg.rfind("@")
+    if at_idx >= 0:
+        if sep_idx > at_idx:
+            anchor = sep_idx
+        else:
+            post_sep = seg.find(sep, at_idx + 1)
+            anchor = post_sep if post_sep >= 0 else at_idx + 1
+        return _consume_nonspace(text, body_start + anchor, scan_end, stop_gt=stop_gt)
     if sep_idx >= 0:
         authority = seg[:sep_idx]
-        if not any(ch.isspace() for ch in authority) or _has_cred_across_space(authority):
+        if not any(ch.isspace() for ch in authority):
+            first_end = _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
+            return _extend_embedded_sep(
+                text, body_start, first_end, scan_end, sep=sep, stop_gt=stop_gt
+            )
+        if _has_cred_across_space(authority):
             return _consume_nonspace(text, body_start + sep_idx, scan_end, stop_gt=stop_gt)
-    at_idx = seg.rfind("@")
-    if at_idx >= 0 and (sep_idx < 0 or at_idx < sep_idx):
-        return _consume_nonspace(text, body_start + at_idx + 1, scan_end, stop_gt=stop_gt)
     return _consume_nonspace(text, body_start, scan_end, stop_gt=stop_gt)
 
 
@@ -254,9 +304,13 @@ def _redact_smb_unc_spans(text: str) -> str:
                 )
             )
         else:
-            authority = tok[2:].split(sep, 1)[0]
+            body = tok[2:]
+            authority = body.split(sep, 1)[0]
             has_cred = (
-                "@" in authority or ":" in authority or any(ch.isspace() for ch in authority)
+                "@" in authority
+                or ":" in authority
+                or any(ch.isspace() for ch in body)
+                or (_SAFE_HOST_RE.match(authority) is None and "@" in body)
             )
             out.append(
                 _redact_authority_token(

@@ -913,6 +913,14 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         r'\\alice:fragA@fragB"fragC fragD<fragE>\share trailing-ok',
         '<smb://alice:fragA@fragB"fragC fragD<fragE>/share> trailing-ok',
         'smb://alice:fragA//fragB/share trailing-ok',
+        'smb://alice:fragA"//fragB fragC"@nas.local/share trailing-ok',
+        'smb://alice:fragA@fragB"//fragC fragD"@nas.local/share trailing-ok',
+        'smb://alice:fragA"//fragB fragC"/share trailing-ok',
+        r'\\alice:fragA"\\fragB fragC"@nas.local\share trailing-ok',
+        'smb://alice"//fragB fragC"@nas.local/share trailing-ok',
+        '//alice"//fragB fragC"@nas.local/share trailing-ok',
+        'smb://alice:fragA"smb://fragB/share trailing-ok',
+        'smb://alice:fragA/fragB fragC/share trailing-ok',
         '/user:fragA<fragE>@nas.local/s trailing-ok',
     )
     for payload in (multi_at, multi_nohost, *space_quote_samples):
@@ -929,6 +937,16 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
     assert (
         qmt_staging.redact_smb_credentials("ok <smb://alice:secret@nas.local/share> ok")
         == "ok <smb://<redacted>@nas.local/share> ok"
+    )
+    assert (
+        qmt_staging.redact_smb_credentials("//safe.host/share contact bob@example.com")
+        == "//safe.host/share contact bob@example.com"
+    )
+    assert (
+        qmt_staging.redact_smb_credentials(
+            "smb://nas.local/@GMT-2025.08.20-12.00.00/export_log.csv"
+        )
+        == "smb://nas.local/@GMT-2025.08.20-12.00.00/export_log.csv"
     )
     assert (
         qmt_staging.redact_smb_credentials("//safe.host failed: /tmp/x")
