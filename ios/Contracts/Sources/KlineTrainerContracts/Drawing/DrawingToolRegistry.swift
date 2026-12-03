@@ -13,5 +13,7 @@ public enum DrawingToolRegistry {
         .channel: ChannelTool(),
         .rect: RectTool(),
         .polyline: PolylineTool(),
+        .golden: GoldenRatioTool(),
+        .wave: WaveRulerTool(),
     ]
 }

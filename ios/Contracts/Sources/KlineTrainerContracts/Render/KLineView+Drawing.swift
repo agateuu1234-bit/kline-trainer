@@ -50,6 +50,30 @@ extension KLineView {
                         UIGraphicsPopContext()
                     }
                 }
+            } else if let batch = DrawingRatioLabelLayout.batch(for: drawing, mapper: mapper) {
+                let rgba = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme)
+                let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedDigitSystemFont(
+                        ofSize: DrawingRatioLabelLayout.ratioFontSize(from: drawing.fontSize),
+                        weight: .regular
+                    ),
+                    .foregroundColor: color,
+                ]
+                let rows = DrawingRatioLabelLayout.layout(
+                    items: batch.items,
+                    mode: batch.mode,
+                    subType: batch.subType,
+                    mainChartFrame: mapper.viewport.mainChartFrame
+                ) { ($0 as NSString).size(withAttributes: attrs) }
+                if !rows.isEmpty {
+                    UIGraphicsPushContext(ctx)
+                    defer { UIGraphicsPopContext() }
+                    for row in rows {
+                        (row.ratioText as NSString).draw(at: row.ratioOrigin, withAttributes: attrs)
+                        (row.priceText as NSString).draw(at: row.priceOrigin, withAttributes: attrs)
+                    }
+                }
             }
         }
     }

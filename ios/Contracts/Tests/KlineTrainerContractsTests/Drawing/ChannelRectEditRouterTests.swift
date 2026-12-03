@@ -188,9 +188,14 @@ struct ChannelRectEditRouterTests {
         canonical.labelMode = .right
         e.drawingSession.setDefaultStyle(canonical)
         DrawingEditRouter.applyPanelStyleMutation({ $0.colorToken = .purple }, engine: e)
-        DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
         #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
         #expect(e.drawingSession.defaultStyle.labelMode == .right)
+        // 切走再切回 .rect：箱体自己的规范 .segment + .right + .purple 完整记忆保留
+        DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
+        DrawingEditRouter.selectOrToggleTool(.rect, engine: e)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
+        #expect(e.drawingSession.defaultStyle.labelMode == .right)
+        #expect(e.drawingSession.defaultStyle.colorToken == .purple)
     }
 
     @Test("Q21 & T-Drag（通道线）：3 锚节点投影、近邻命中与各自拖动（含 p3 跨主线翻转）")

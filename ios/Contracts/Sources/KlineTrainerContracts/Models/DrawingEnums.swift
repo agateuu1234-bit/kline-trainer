@@ -60,7 +60,7 @@ public extension DrawingDefaultStyle {
     func projected(for toolType: DrawingToolType) -> DrawingDefaultStyle {
         var out = self
         if !DrawingStyleAvailability.isRenderableSubType(out.lineSubType, toolType: toolType) {
-            out.lineSubType = .straight
+            out.lineSubType = DrawingStyleAvailability.defaultRenderableSubType(for: toolType)
         }
         out.labelMode = DrawingStyleAvailability.normalizedLabelMode(
             current: out.labelMode, lineSubType: out.lineSubType, toolType: toolType)

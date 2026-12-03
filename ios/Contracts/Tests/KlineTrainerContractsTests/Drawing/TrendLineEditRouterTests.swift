@@ -31,9 +31,9 @@ struct TrendLineEditRouterTests {
         return e
     }
 
-    @Test("D145 / P1c-6 四集等价不变量：implemented == Registry == toolsWithStyleMatrix == toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline]")
+    @Test("D145 / P2a 四集等价不变量：implemented == Registry == toolsWithStyleMatrix == toolsWithNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]")
     func fourSetsAreEqual() {
-        let expected: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline]
+        let expected: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]
         #expect(DrawingToolType.implemented == expected)
         #expect(Set(DrawingToolRegistry.tools.keys) == expected)
         #expect(DrawingStyleAvailability.toolsWithStyleMatrix == expected)
@@ -147,8 +147,8 @@ struct TrendLineEditRouterTests {
         #expect(e.drawingSession.mode == .draw)
         #expect(e.drawingSession.activeDrawingTool == .trend)
 
-        // 未实现工具 .golden → no-op
-        DrawingEditRouter.selectOrToggleTool(.golden, engine: e)
+        // 未实现工具 .cycle → no-op
+        DrawingEditRouter.selectOrToggleTool(.cycle, engine: e)
         #expect(e.drawingSession.activeDrawingTool == .trend)
         #expect(e.drawingSession.mode == .draw)
         #expect(e.canUndoDrawing == true)
@@ -182,7 +182,7 @@ struct TrendLineEditRouterTests {
         #expect(DrawingEditRouter.panelToolType(engine: e) == .trend)
     }
 
-    @Test("Q18-1..6, 8, 9: 跨工具默认样式投影不改写规范值，撤销保留规范，无标注工具不抹除 .right")
+    @Test("Q18-1..6, 8, 9 + D174-3A: 同工具投影保全规范值、跨工具各自独立记忆上次设置、撤销隔离恢复、无标注工具不抹除 .right")
     func q18_projectionAndCanonicalPreservationSuite() {
         let e = engineInDraw(tool: .trend)
         let p = e.upperPanel.period
@@ -199,37 +199,39 @@ struct TrendLineEditRouterTests {
         DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: mapper(), engine: e)
         #expect(e.drawings.last?.lineSubType == .segment)
 
-        // ① + ⑥ 切到 .horizontal：面板回显投影成 .straight，第 1 下直接画出 .straight 水平线，规范值仍保 .segment
+        // D174 3A：切到尚未修改过的 .horizontal 继承 fallbackDefaultStyle（.straight），不污染 .trend 记忆的 .segment
         DrawingEditRouter.selectOrToggleTool(.horizontal, engine: e)
         #expect(DrawingEditRouter.panelStyle(engine: e).lineSubType == .straight)
-        #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
         e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 25, price: 14), panel: .upper)
         DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: mapper(), engine: e)
         #expect(e.drawings.last?.toolType == .horizontal)
         #expect(e.drawings.last?.lineSubType == .straight)
-        #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
 
-        // 切回 .trend → 面板回显立刻恢复高亮 .segment
+        // 切回 .trend → 面板回显立刻恢复高亮 .segment + .right + thickness 3
         DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
         #expect(DrawingEditRouter.panelStyle(engine: e).lineSubType == .segment)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
+        #expect(e.drawingSession.defaultStyle.labelMode == .right)
 
-        // ② 模拟 resume 后 defaultStyle 含 .segment，进 .horizontal 第 1 下可直接画线
-        e.drawingSession.setDefaultStyle(canonical)
-        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: e)
-        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 35, price: 15), panel: .upper)
-        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: mapper(), engine: e)
-        #expect(e.drawings.last?.toolType == .horizontal)
-        #expect(e.drawings.last?.lineSubType == .straight)
+        // ② 模拟 resume 后未激活具体工具的 fallbackDefaultStyle 含 .segment，进未访问工具第 1 下经投影直接可用
+        let fresh = TrainingEngine.preview()
+        fresh.recordRenderBounds(CGRect(x: 0, y: 0, width: 800, height: 400), panel: .upper)
+        fresh.recordRenderBounds(CGRect(x: 0, y: 0, width: 800, height: 400), panel: .lower)
+        fresh.drawingSession.setDefaultStyle(canonical)
+        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: fresh)
+        #expect(DrawingEditRouter.panelStyle(engine: fresh).lineSubType == .straight)
+        fresh.drawingSession.addAnchor(DrawingAnchor(period: fresh.upperPanel.period, candleIndex: 3, price: 10), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: mapper(), engine: fresh)
+        #expect(fresh.drawings.last?.toolType == .horizontal)
+        #expect(fresh.drawings.last?.lineSubType == .straight)
+        #expect(fresh.drawingSession.defaultStyle.lineSubType == .segment)
 
-        // ③ ④ ⑧ 撤销/重做后 defaultStyle 规范值不变，且水平线仍能一击画出
+        // ③ ④ ⑧ 在当前工具下改样式并撤销/重做后 defaultStyle 规范值保持，且不影响已记忆的另一工具
         #expect(DrawingEditRouter.undo(engine: e) == true)
         #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
         #expect(e.drawingSession.defaultStyle.labelMode == .right)
         #expect(DrawingEditRouter.redo(engine: e) == true)
         #expect(e.drawingSession.defaultStyle.lineSubType == .segment)
-        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 40, price: 15), panel: .upper)
-        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: mapper(), engine: e)
-        #expect(e.drawings.last?.toolType == .horizontal)
 
         // ⑨ hasAnyEnabledLabelMode(.trend) == false 保护：在趋势线下按面板规则改线型，不把 .right 抹成 .hidden
         DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
@@ -241,8 +243,11 @@ struct TrendLineEditRouterTests {
                 )
             }
         }, engine: e)
-        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: e)
         #expect(e.drawingSession.defaultStyle.labelMode == .right)
+        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: e)
+        DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
+        #expect(e.drawingSession.defaultStyle.labelMode == .right)
+        #expect(e.drawingSession.defaultStyle.lineSubType == .ray)
     }
 
     @Test("Q24-1 & T-Drag: 1锚出屏+1锚在屏拖动节点1只改anchors[1]；两节点各自入栈；重合拖动fail-closed")

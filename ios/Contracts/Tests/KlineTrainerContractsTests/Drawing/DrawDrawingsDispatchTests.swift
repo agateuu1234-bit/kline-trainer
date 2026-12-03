@@ -553,6 +553,228 @@ struct DrawDrawingsDispatchTests {
         #expect(!hasInk(x: x0, cgY: y0 + 6), "先落锚点 a0 实心圆外不得有外环")
         #expect(hasInk(x: x1, cgY: y1 - 6), "最新锚点 a1 实心圆外应有同墨靶环")
     }
+
+    @Test("P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyleParams(.golden/.wave) 正常实例化")
+    func goldenAndWaveOverlayAndStyleParamsInstantiation() {
+        for tool in [DrawingToolType.golden, .wave] {
+            let overlay = DrawingTypeOverlay(
+                activeTool: tool,
+                isDrawMode: true,
+                onSelectTool: { _ in },
+                onTogglePosition: {}
+            )
+            let params = DrawingStyleParams(
+                style: DrawingDefaultStyle().projected(for: tool),
+                enabled: true,
+                toolType: tool,
+                scheme: .light,
+                onChange: { _ in }
+            )
+            #expect(overlay.activeTool == tool)
+            #expect(params.toolType == tool)
+        }
+    }
+
+    @Test("P2a 像素级渲染：黄金率与波浪尺两列比例+股价标注在亮/暗模式下真绘制（显著多于 .hidden）")
+    func goldenAndWaveRatioLabelPixelRenderLightAndDark() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+
+        func renderAlphaCount(drawing: DrawingObject, scheme: AppColorScheme) -> Int {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [drawing], period: .m60,
+                scheme: scheme, selectedDrawingID: nil, tools: DrawingToolRegistry.tools
+            )
+            return (0..<(w * h)).reduce(0) { $0 + (bytes[$1 * 4 + 3] > 20 ? 1 : 0) }
+        }
+
+        for scheme in [AppColorScheme.light, .dark] {
+            for (sub, mode) in [(LineSubType.segment, LabelMode.right), (.ray, .right)] {
+                let gBase = DrawingObject(
+                    id: "G-HID", toolType: .golden,
+                    anchors: [DrawingAnchor(period: .m60, candleIndex: 5, price: 120),
+                              DrawingAnchor(period: .m60, candleIndex: 20, price: 180)],
+                    isExtended: sub == .ray, panelPosition: 0, revealTick: 0, period: .m60,
+                    lineSubType: sub, lineStyle: .solid, thickness: 1, colorToken: .orange,
+                    labelMode: .hidden, textColorToken: .orange
+                )
+                let gLabeled = DrawingObject(
+                    id: "G-LBL", toolType: .golden,
+                    anchors: gBase.anchors,
+                    isExtended: sub == .ray, panelPosition: 0, revealTick: 0, period: .m60,
+                    lineSubType: sub, lineStyle: .solid, thickness: 1, colorToken: .orange,
+                    labelMode: mode, textColorToken: .orange
+                )
+                let hiddenInk = renderAlphaCount(drawing: gBase, scheme: scheme)
+                let labeledInk = renderAlphaCount(drawing: gLabeled, scheme: scheme)
+                #expect(labeledInk > hiddenInk + 150, "golden \(scheme) \(sub)+\(mode) 应绘出双列比例+股价文字")
+            }
+
+            let wHidden = DrawingObject(
+                id: "W-HID", toolType: .wave,
+                anchors: [DrawingAnchor(period: .m60, candleIndex: 4, price: 115),
+                          DrawingAnchor(period: .m60, candleIndex: 10, price: 145),
+                          DrawingAnchor(period: .m60, candleIndex: 16, price: 125)],
+                isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+                lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .blue,
+                labelMode: .hidden, textColorToken: .blue
+            )
+            let wLabeled = DrawingObject(
+                id: "W-LBL", toolType: .wave,
+                anchors: wHidden.anchors,
+                isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+                lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .blue,
+                labelMode: .right, textColorToken: .blue
+            )
+            #expect(renderAlphaCount(drawing: wLabeled, scheme: scheme) > renderAlphaCount(drawing: wHidden, scheme: scheme) + 150,
+                    "wave \(scheme) .segment+.right 应绘出双列比例+股价文字")
+        }
+    }
+
+    @Test("P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 根不受 lineStyle=.solid/.dash2 影响）")
+    func waveRulerConstantDashPixelOrthogonality() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+
+        // 水平波浪尺 (.segment)：p1=(x:20, y:160 / price=120), p2=(x:84, y:120 / price=140), p3=(x:164, y:160 / price=120)
+        // x0=2*8+4=20, x1=10*8+4=84, x2=20*8+4=164; delta=20 -> level0 price=120 (y=160), level1 price=140 (y=120)
+        // 鱼骨短横线 x in [148, 180]
+        func dutyCycle(lineStyle: LineStyle, sampleXRange: ClosedRange<Int>, targetY: Int) -> Double {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            let wave = DrawingObject(
+                id: "W-DASH", toolType: .wave,
+                anchors: [
+                    DrawingAnchor(period: .m60, candleIndex: 2, price: 120),
+                    DrawingAnchor(period: .m60, candleIndex: 10, price: 140),
+                    DrawingAnchor(period: .m60, candleIndex: 20, price: 120),
+                ],
+                isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+                lineSubType: .segment, lineStyle: lineStyle, thickness: 1, colorToken: .orange, labelMode: .hidden
+            )
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [wave], period: .m60,
+                scheme: .light, selectedDrawingID: nil, tools: DrawingToolRegistry.tools
+            )
+            var hitCount = 0
+            let total = sampleXRange.count
+            for x in sampleXRange {
+                var lit = false
+                for dy in -1...1 {
+                    let row = h - 1 - (targetY + dy)
+                    guard row >= 0, row < h else { continue }
+                    if bytes[(row * w + x) * 4 + 3] > 60 { lit = true; break }
+                }
+                if lit { hitCount += 1 }
+            }
+            return Double(hitCount) / Double(total)
+        }
+
+        // 先精确取 p3 鱼骨横线坐标与 p1-p2 中段斜线存在性
+        let p3x = Int(mapper.indexToX(20).rounded())
+        let y0 = Int(mapper.priceToY(120).rounded())
+        let y1 = Int(mapper.priceToY(140).rounded())
+        // 避开中心 x == p3x（竖脊线经过 p3x）与两端抗锯齿，分别测左/右翼各 12pt，如 [p3x+2, p3x+14]
+        let wingRange = (p3x + 2)...(p3x + 14)
+
+        // lineStyle = .solid：第 0 根保持 [6,3] 虚线节奏（55%..75%），第 1.0 档为 100% 实线
+        let level0Solid = dutyCycle(lineStyle: .solid, sampleXRange: wingRange, targetY: y0)
+        let level1Solid = dutyCycle(lineStyle: .solid, sampleXRange: wingRange, targetY: y1)
+        #expect(level0Solid >= 0.55 && level0Solid <= 0.80, "lineStyle=.solid 下第 0 根应保持 [6,3] 恒定虚线，实测 \(level0Solid)")
+        #expect(level1Solid == 1.0, "lineStyle=.solid 下第 1.0 档应为 100% 实线，实测 \(level1Solid)")
+
+        // lineStyle = .dash2 ([2,3] 40%)：第 0 根仍保持 [6,3]（>= 0.55），第 1.0 档跟随变密短虚线（< 0.55）
+        let level0Dash2 = dutyCycle(lineStyle: .dash2, sampleXRange: wingRange, targetY: y0)
+        let level1Dash2 = dutyCycle(lineStyle: .dash2, sampleXRange: wingRange, targetY: y1)
+        #expect(level0Dash2 >= 0.55 && level0Dash2 <= 0.80, "lineStyle=.dash2 下第 0 根仍应保持 [6,3] 恒定虚线，实测 \(level0Dash2)")
+        #expect(level1Dash2 < 0.55, "lineStyle=.dash2 下第 1.0 档应为 <55% 密虚线，实测 \(level1Dash2)")
+    }
+
+    @Test("D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线")
+    func goldenBaselinesAndSelectedGuideDispatch() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+        let golden = DrawingObject(
+            id: "G-GUIDE", toolType: .golden,
+            anchors: [
+                DrawingAnchor(period: .m60, candleIndex: 2, price: 110),
+                DrawingAnchor(period: .m60, candleIndex: 26, price: 190),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 4, colorToken: .red, labelMode: .hidden
+        )
+
+        func render(selectedID: DrawingID?) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [golden], period: .m60,
+                scheme: .light, selectedDrawingID: selectedID, tools: DrawingToolRegistry.tools
+            )
+            return bytes
+        }
+
+        let unselectedBytes = render(selectedID: nil)
+        let selectedBytes = render(selectedID: golden.id)
+
+        // p1–p2 对角引导线在 t=0.28（远离 0.191 与 0.382 横线）
+        let p1 = CGPoint(x: mapper.indexToX(2), y: mapper.priceToY(110))
+        let p2 = CGPoint(x: mapper.indexToX(26), y: mapper.priceToY(190))
+        let slope = (p2.y - p1.y) / (p2.x - p1.x)
+        let midX = Int((p1.x + (p2.x - p1.x) * 0.28).rounded())
+        let midCgY = Int((p1.y + (p2.y - p1.y) * 0.28).rounded())
+
+        func diagCols(_ bytes: [UInt8]) -> Int {
+            var cols = 0
+            for dx in -8...8 {
+                let x = midX + dx
+                let y = Int((CGFloat(midCgY) + CGFloat(dx) * slope).rounded())
+                var hit = false
+                for dy in -1...1 {
+                    let row = h - 1 - (y + dy)
+                    guard row >= 0, row < h else { continue }
+                    if bytes[(row * w + x) * 4 + 3] > 60 { hit = true; break }
+                }
+                if hit { cols += 1 }
+            }
+            return cols
+        }
+
+        #expect(diagCols(unselectedBytes) == 0)
+        let selectedGuideCols = diagCols(selectedBytes)
+        #expect(selectedGuideCols > 2 && selectedGuideCols < 17)
+
+        // 0 基准线（price=110）即使在 lineStyle=.solid 仍保持 [2,3] 占空比 (<0.55)
+        let y0 = Int(mapper.priceToY(110).rounded())
+        let xStart = Int(p1.x.rounded()) + 10
+        let xEnd = Int(p2.x.rounded()) - 10
+        var lit = 0
+        for x in xStart...xEnd {
+            var hit = false
+            for dy in -1...1 {
+                let row = h - 1 - (y0 + dy)
+                guard row >= 0, row < h else { continue }
+                if selectedBytes[(row * w + x) * 4 + 3] > 60 { hit = true; break }
+            }
+            if hit { lit += 1 }
+        }
+        let duty0 = Double(lit) / Double(xEnd - xStart + 1)
+        #expect(duty0 >= 0.28 && duty0 < 0.55, "0 基准线在 UIKit drawDrawings 下应恒定 [2,3]，实测 \(duty0)")
+    }
 }
 
 // MARK: - Spies / fixtures

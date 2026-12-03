@@ -78,12 +78,12 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#3 D31 跨 Coordinator：上面板 pending + 下面板落锚 → 只丢 pending，工具/会话存活")
     func crossCoordinatorPendingDiscard() {
         let (engine, upperC, lowerC, upperV, lowerV) = makeRig()
-        // 人造未实现多锚占位工具场景：.golden 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
+        // 人造未实现多锚占位工具场景：.cycle 未在 DrawingToolRegistry 注册 → shouldCommit 恒 false
         // → 落一锚不会提交，pending 留得住。公共入口对未实现工具 fail-closed（whole-branch R2-high），
         // 故绕开 beginDrawingSession、直接用内部 API 复现跨 Coordinator pending 丢弃，并手动维持两面板武装。
-        engine.drawingSession.activate(tool: .golden)
-        engine.armPanelForDrawing(.golden, panel: .upper)
-        engine.armPanelForDrawing(.golden, panel: .lower)
+        engine.drawingSession.activate(tool: .cycle)
+        engine.armPanelForDrawing(.cycle, panel: .upper)
+        engine.armPanelForDrawing(.cycle, panel: .lower)
         upperC.handleDrawingTapForTesting(at: mainChartPoint(upperV))
         #expect(engine.drawingSession.pendingAnchors.count == 1)
         #expect(engine.drawingSession.pendingAnchorPanel == .upper)
@@ -92,7 +92,7 @@ struct ChartContainerViewDrawingSessionTests {
 
         #expect(engine.drawingSession.pendingAnchors.count == 1)        // 上面板那个被丢，只剩下面板的新锚
         #expect(engine.drawingSession.pendingAnchorPanel == .lower)     // ← 私有 pending 时下面板清不掉上面板的
-        #expect(engine.drawingSession.activeDrawingTool == .golden)   // ← 走 discardPendingAnchors，不是 cancel()
+        #expect(engine.drawingSession.activeDrawingTool == .cycle)   // ← 走 discardPendingAnchors，不是 cancel()
         #expect(engine.drawingSession.drawingModeActive == true)
         #expect(engine.drawings.isEmpty)                                 // 未成形，不提交
     }
@@ -100,16 +100,16 @@ struct ChartContainerViewDrawingSessionTests {
     @Test("#1 D39：反复 sync/updateUIView **不改写**工具（1b-i 的类型行 toggle 不会被撤销）")
     func repeatedSyncNeverRewritesTool() {
         let (engine, upperC, _, upperV, _) = makeRig()
-        // 模拟「选了另一工具」：.golden 尚未实现，公共入口 fail-closed（whole-branch R2-high），
+        // 模拟「选了另一工具」：.cycle 尚未实现，公共入口 fail-closed（whole-branch R2-high），
         // 且本测试恰好需要一个 ≠ .horizontal 的未实现工具才能证明 sync 没有把它 re-arm 回 .horizontal ——
         // 借内部 API 直接置容器状态，并手动维持不变量（两面板都武装）。
-        engine.drawingSession.activate(tool: .golden)
-        engine.armPanelForDrawing(.golden, panel: .upper)
-        engine.armPanelForDrawing(.golden, panel: .lower)
+        engine.drawingSession.activate(tool: .cycle)
+        engine.armPanelForDrawing(.cycle, panel: .upper)
+        engine.armPanelForDrawing(.cycle, panel: .lower)
         for _ in 0..<5 {
             upperC.sync(panel: .upper, engine: engine, view: upperV)   // = updateUIView 反复触发
         }
-        #expect(engine.drawingSession.activeDrawingTool == .golden)  // ← 改造前会被 re-arm 成 .horizontal
+        #expect(engine.drawingSession.activeDrawingTool == .cycle)  // ← 改造前会被 re-arm 成 .horizontal
         #expect(engine.drawingSession.drawingModeActive == true)
     }
 
@@ -813,6 +813,98 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawingSession.selectedNodeIndex == 0)
         #expect(upperV.renderState.selectedNodeIndex == 0)
         #expect(!DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine))
+    }
+
+    @Test("P2a 端到端交互：黄金率 2 锚落点提交（默认 .straight 投影为 .segment + 自动选中）与波浪尺 3 锚落点提交")
+    func goldenTwoAnchorAndWaveThreeAnchorEndToEndCommit() throws {
+        let (engine, upperC, _, upperV, _) = makeRig()
+        engine.holdOrObserve(panel: .upper)
+        engine.holdOrObserve(panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+
+        let vp = upperV.renderState.viewport
+        let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
+        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let midY = vp.mainChartFrame.midY
+
+        // 1) GoldenRatioTool (2 锚)
+        engine.beginDrawingSession(tool: .golden)
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 25))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawings.isEmpty)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY - 25))
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        let golden = try #require(engine.drawings.first)
+        #expect(golden.toolType == .golden)
+        #expect(golden.anchors.count == 2)
+        #expect(golden.lineSubType == .segment)
+        #expect(engine.drawingSession.selectedDrawingID == golden.id)
+        #expect(upperV.renderState.selectedNodeIndex == 1)
+
+        // D174 2A：画完仍留在 .draw 态，直接按住节点 0 拖动微调，拖动中与松手后均在节点 0 显示 ◎
+        #expect(engine.drawingSession.mode == .draw)
+        let node0Pt = CGPoint(x: m.indexToX(golden.anchors[0].candleIndex), y: m.priceToY(golden.anchors[0].price))
+        let originalPrice0 = golden.anchors[0].price
+        upperC.captureNodeDragCandidateForTesting(at: node0Pt)
+        #expect(upperC.acceptNodeDragCandidateForTesting() == true)
+        upperC.handleNodeDragForTesting(translation: .zero, phase: .began)
+        #expect(DrawingEditRouter.nodeDragInFlight(engine: engine) == true)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -20), phase: .changed)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -20), phase: .ended)
+        #expect(DrawingEditRouter.nodeDragInFlight(engine: engine) == false)
+        #expect(engine.drawingSession.mode == .draw)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        #expect(engine.drawings[0].anchors[0].price > originalPrice0)
+
+        // 再轻点空白即可无缝连续画下一条（落 1 锚期间拖旧节点门控自动关闭）
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 15))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        upperC.captureNodeDragCandidateForTesting(at: node0Pt)
+        #expect(upperC.acceptNodeDragCandidateForTesting() == false)
+        engine.drawingSession.discardPendingAnchors()
+        upperC.rebuildRenderState(bounds: bounds)
+
+        // 2) WaveRulerTool (3 锚)
+        engine.beginDrawingSession(tool: .wave)
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 30))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawings.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY - 20))
+        #expect(engine.drawingSession.pendingAnchors.count == 2)
+        #expect(engine.drawings.count == 1)
+
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 10))
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+        #expect(engine.drawings.count == 2)
+        let wave = try #require(engine.drawings.last)
+        #expect(wave.toolType == .wave)
+        #expect(wave.anchors.count == 3)
+        #expect(wave.lineSubType == .segment)
+        #expect(engine.drawingSession.selectedDrawingID == wave.id)
+        #expect(upperV.renderState.selectedNodeIndex == 2)
+
+        // 3) .select 态拖动波浪尺节点 0：拖动期间 ◎ 跟随节点 0（不污染 session.selectedNodeIndex），松手后清空
+        engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSelection(id: wave.id, panel: .upper)
+        upperC.rebuildRenderState(bounds: bounds)
+        #expect(upperV.renderState.selectedNodeIndex == nil)
+
+        let waveNode0Pt = CGPoint(x: m.indexToX(wave.anchors[0].candleIndex), y: m.priceToY(wave.anchors[0].price))
+        upperC.captureNodeDragCandidateForTesting(at: waveNode0Pt)
+        #expect(upperC.acceptNodeDragCandidateForTesting() == true)
+        upperC.handleNodeDragForTesting(translation: .zero, phase: .began)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -15), phase: .changed)
+        #expect(upperV.renderState.selectedNodeIndex == 0)
+        upperC.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -15), phase: .ended)
+        #expect(engine.drawingSession.selectedNodeIndex == nil)
+        #expect(upperV.renderState.selectedNodeIndex == nil)
     }
 }
 #endif

@@ -44,6 +44,7 @@ public final class TrainingEngine {
     /// ⚠️ 存储属性同上一条理由必须留在**类体本身**——本包的 `performDrawingAction` /
     ///    `recordDrawingUndoDelta` 仍留在 `:745` 起的 extension 里，靠同文件 `private` 可见性访问。
     private struct DrawingActionScope {
+        let tool: DrawingToolType?
         let defaultBefore: DrawingDefaultStyle
         var delta: DrawingUndoEntry.DrawingsDelta?
         var aborted: Bool
@@ -1629,7 +1630,11 @@ extension TrainingEngine {
             return
         }
         drawingActionScope = DrawingActionScope(
-            defaultBefore: drawingSession.defaultStyle, delta: nil, aborted: false)
+            tool: drawingSession.activeDrawingTool,
+            defaultBefore: drawingSession.defaultStyle,
+            delta: nil,
+            aborted: false
+        )
         body()
         let scope = drawingActionScope
         drawingActionScope = nil
@@ -1640,12 +1645,11 @@ extension TrainingEngine {
 
         // D101：`drawings` 没变就不入栈 —— 只改了本局默认的动作**撤不回来**，这是已接受残留。
         guard let delta = scope.delta else {
-            // ⚠️ **但不能就这么放着**（codex plan-R3 high，已核实为真）：
-            //    栈顶那条记录的默认分量说「默认从 X 变成 Y」，而用户刚刚又把默认改成了 Z。
-            //    此后 ↩ 按 X 写回、↪ 按 Y 写回 —— **两个方向都会静默覆盖掉用户刚选的 Z**，
-            //    并经 autosave 落盘。不变量：**默认分量两端必须仍与当前默认值对得上**；
-            //    对不上就把这一半丢掉。`drawings` 那一半照常保留 —— 那条线根本没被碰过。
-            if defaultChanged { drawingUndoEntry?.defaultDelta = nil }
+            // 仅当同一工具（或同为 nil 基线）后续又独立改了默认样式，才让栈顶 defaultDelta 失效；
+            // 切到别的工具改它的记忆样式不得清掉此前这条线的 defaultDelta。
+            if defaultChanged, drawingUndoEntry?.defaultDelta?.tool == scope.tool {
+                drawingUndoEntry?.defaultDelta = nil
+            }
             return
         }
         // ⚠️ 实参顺序 = 声明顺序 `drawingsDelta` → `isUndone` → `defaultDelta`（codex plan-R1）。
@@ -1653,7 +1657,7 @@ extension TrainingEngine {
             drawingsDelta: delta,
             isUndone: false,
             defaultDelta: defaultChanged
-                ? DrawingDefaultStyleDelta(before: scope.defaultBefore, after: after) : nil)
+                ? DrawingDefaultStyleDelta(before: scope.defaultBefore, after: after, tool: scope.tool) : nil)
     }
 
     /// 入栈单点。**唯一**被四个写入 API 的成功路径调用（D75）。
@@ -1744,7 +1748,7 @@ extension TrainingEngine {
         // 写它会经 `DrawingSession.defaultStyle` 的 @Observable 变化触发 autosave
         // （TrainingView 的 DrawingAutosaveTriggersModifier，D94）—— 本片不新增任何触发器。
         if let dd = entry.defaultDelta {
-            drawingSession.setDefaultStyle(direction == .undo ? dd.before : dd.after)
+            drawingSession.setDefaultStyle(direction == .undo ? dd.before : dd.after, for: dd.tool)
         }
         drawingsRevision += 1     // 照常触发 autosave（D56：与四个写入 API 同一个 dirty 信号）
         return true

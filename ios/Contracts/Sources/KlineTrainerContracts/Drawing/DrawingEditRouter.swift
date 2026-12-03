@@ -115,8 +115,10 @@ enum DrawingEditRouter {
     /// （`DrawingSession.swift:223` 注释「面板局部坐标」）和 `handleDrawingTap` 拿到的 `point` 同一空间。
     static func nodeDragPreconditions(engine: TrainingEngine, panel: PanelId, point: CGPoint) -> Bool {
         let session = engine.drawingSession
-        // ① 选择态：画线态下点图表是落锚、恒不做命中判定（D38），节点也不存在
-        guard session.drawingModeActive, session.mode == .select else { return false }
+        // ① 选择态，或 D174 2A：画线态且当前无未成形 pending（如刚提交并自动选中后直接拖节点微调）
+        guard session.drawingModeActive,
+              session.mode == .select || (session.mode == .draw && session.pendingAnchors.isEmpty && !session.isPolylineDraftActive)
+        else { return false }
         // ② 本面板就是 selectedPanel：选中是 (selectedPanel, selectedDrawingID) 二元组（D41）。
         //    ⛔ 少了它，选中在上面板时下面板按同一屏幕位置也会拖动上面板的线。
         guard session.selectedPanel == panel else { return false }

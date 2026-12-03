@@ -24,8 +24,8 @@ struct DrawingToolStyleMatrixGuardTests {
             let n = try squeezedSource(path).components(separatedBy: squeeze("styleRules[")).count - 1
             if n > 0 { hits[URL(fileURLWithPath: path).lastPathComponent] = n }
         }
-        // isRenderableSubType / uiLineSubTypeEnabled / uiLabelModeEnabled / hasAnyEnabledLabelMode / normalizedLabelMode(三参) 共 5 处
-        #expect(hits == ["DrawingStyleAvailability.swift": 5], "查表点分布异常：\(hits)")
+        // isRenderableSubType / uiLineSubTypeEnabled / uiLabelModeEnabled / hasAnyEnabledLabelMode / normalizedLabelMode(三参) / defaultRenderableSubType 共 6 处
+        #expect(hits == ["DrawingStyleAvailability.swift": 6], "查表点分布异常：\(hits)")
 
         let availPath = try fileNamed("Drawing/DrawingStyleAvailability.swift", in: files)
         let avail = try squeezedSource(availPath)

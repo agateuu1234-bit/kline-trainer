@@ -1,4 +1,5 @@
 // DrawingDefaultStyleSanitizeTests.swift
+import Foundation
 import Testing
 @testable import KlineTrainerContracts
 
@@ -39,17 +40,17 @@ struct DrawingDefaultStyleSanitizeTests {
     ///        M15b 变异全程零判别力的根因，已实测确认）。
     @Test func non_horizontal_tool_keeps_its_label() {
         var s = DrawingDefaultStyle(); s.lineSubType = .ray; s.labelMode = .left
-        let out = s.sanitized(for: .golden)
+        let out = s.sanitized(for: .cycle)
         #expect(out.labelMode == .left)          // 未注册工具：横规则不得外溢
         #expect(out.lineSubType == .ray)
     }
 
-    /// T15b 的第二档：未注册工具 `.golden` 保留 `.segment` 与 `.left`；`.trend` / `.channel` / `.rect` / `.polyline` 保留 `.segment` 并把 `.left` 归一为 `.hidden`。
+    /// T15b 的第二档：未注册工具 `.cycle` 保留 `.segment` 与 `.left`；`.trend` / `.channel` / `.rect` / `.polyline` 保留 `.segment` 并把 `.left` 归一为 `.hidden`。
     @Test func non_horizontal_tool_keeps_its_subtype() {
         var s = DrawingDefaultStyle(); s.lineSubType = .segment; s.labelMode = .left
-        let outGolden = s.sanitized(for: .golden)
-        #expect(outGolden.lineSubType == .segment)
-        #expect(outGolden.labelMode == .left)
+        let outCycle = s.sanitized(for: .cycle)
+        #expect(outCycle.lineSubType == .segment)
+        #expect(outCycle.labelMode == .left)
 
         for tool in [DrawingToolType.trend, .channel, .rect, .polyline] {
             let out = s.sanitized(for: tool)
@@ -77,5 +78,38 @@ struct DrawingDefaultStyleSanitizeTests {
         s.lineSubType = .ray; s.lineStyle = .dash2; s.thickness = 3
         s.colorToken = .purple; s.labelMode = .right
         #expect(s.sanitized(for: .horizontal) == s)
+    }
+
+    /// D167 / Q18 双半测试：
+    /// Half 1: 不支持 `.straight` 的工具（`.golden`/`.wave`）从规范默认态或 `.straight` 投影时回落 `.segment`，并归一化 `.show` -> `.hidden`、保留 `.left`/`.right`；
+    /// Half 2: 跨工具 `defaultStyle` 规范值保留无损（`.straight` / `.show` 不被污染，JSON 往返及其他工具 `.horizontal`/`.trend` 各自按规则投影）。
+    @Test func projected_goldenAndWaveFallbackAndLosslessRoundtrip() throws {
+        var canonical = DrawingDefaultStyle()
+        canonical.lineSubType = .straight
+        canonical.labelMode = .show
+
+        for tool in [DrawingToolType.golden, .wave] {
+            let p1 = canonical.projected(for: tool)
+            #expect(p1.lineSubType == .segment)
+            #expect(p1.labelMode == .hidden)
+
+            var withRight = DrawingDefaultStyle()
+            withRight.lineSubType = .straight
+            withRight.labelMode = .right
+            let p2 = withRight.projected(for: tool)
+            #expect(p2.lineSubType == .segment)
+            #expect(p2.labelMode == .right)
+        }
+
+        // Half 2: canonical 本体零污染，经 JSONEncoder/JSONDecoder 往返后 .straight/.show 原样保留，切回 .horizontal/.trend 无损
+        #expect(canonical.lineSubType == .straight)
+        #expect(canonical.labelMode == .show)
+        let data = try JSONEncoder().encode(canonical)
+        let decoded = try JSONDecoder().decode(DrawingDefaultStyle.self, from: data)
+        #expect(decoded.lineSubType == .straight)
+        #expect(decoded.labelMode == .show)
+        #expect(decoded.projected(for: .horizontal).lineSubType == .straight)
+        #expect(decoded.projected(for: .horizontal).labelMode == .hidden)
+        #expect(decoded.projected(for: .trend).lineSubType == .straight)
     }
 }
