@@ -875,8 +875,8 @@ struct DrawDrawingsDispatchTests {
                 DrawingAnchor(period: .m60, candleIndex: 20, price: 150),
             ],
             isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
-            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .amber,
-            labelMode: .hidden, fontSize: 12, textColorToken: .amber
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .orange,
+            labelMode: .hidden, fontSize: 12, textColorToken: .orange
         )
 
         func alphaInRect(daysMap: [DrawingID: Int], cgYRange: ClosedRange<Int>, xRange: ClosedRange<Int>) -> Int {

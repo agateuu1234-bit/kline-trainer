@@ -501,28 +501,34 @@ struct CycleFibTimeRulerUIKitTests {
 
     private static func makeRig(
         drawing: DrawingObject,
-        mode: DrawingSession.Mode = .select
+        mode: DrawingSession.DrawingSessionMode = .select,
+        rebuild: Bool = true
     ) -> (engine: TrainingEngine, coordinator: ChartContainerView.Coordinator, view: KLineView) {
         let (engine, _) = TrainingEngineInteractionTests.engineMultiPeriod()
         engine.injectDrawingsForTesting([drawing])
         engine.beginDrawingSession(tool: drawing.toolType)
         engine.drawingSession.setMode(mode)
-        engine.drawingSession.setSelection(id: drawing.id, panel: .upper)
+        if mode == .draw {
+            engine.drawingSession.setCommittedSelection(id: drawing.id, panel: .upper)
+        } else {
+            engine.drawingSession.setSelection(id: drawing.id, panel: .upper)
+        }
         let coordinator = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
         let view = KLineView(frame: bounds)
         coordinator.attach(to: view)
-        coordinator.rebuildRenderState(bounds: bounds)
+        if rebuild {
+            coordinator.rebuildRenderState(bounds: bounds)
+        }
         return (engine, coordinator, view)
     }
 
     @Test("UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32")
     func cycleHitRoleAndD32Fallback() {
-        // 先用 2 锚在 preview 可见区或 multiPeriod (.m60 有足够多 K 线)
         let cyc = DrawingObject(
             id: "UI-CYC", toolType: .cycle,
             anchors: [
                 DrawingAnchor(period: .m60, candleIndex: 2, price: 10),
-                DrawingAnchor(period: .m60, candleIndex: 5, price: 10),
+                DrawingAnchor(period: .m60, candleIndex: 14, price: 10),
             ],
             isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
             lineSubType: .straight, lineStyle: .solid, thickness: 2, colorToken: .orange, labelMode: .show
@@ -530,8 +536,8 @@ struct CycleFibTimeRulerUIKitTests {
         let (engine, coord, view) = Self.makeRig(drawing: cyc, mode: .draw) // 同时验证 .draw 4A 直拖
         let mapper = CoordinateMapper(viewport: view.renderState.viewport, displayScale: view.traitCollection.displayScale)
         let yMid = mapper.viewport.mainChartFrame.midY
-        let x2 = mapper.indexToX(5)
-        let x3 = mapper.indexToX(8) // k = 2（其它竖线）
+        let x2 = mapper.indexToX(14)
+        let x3 = mapper.indexToX(26) // k = 2（其它竖线）
 
         // 1) 点第 2 根 → .cycleSpacing（anchorIndex == 1）
         coord.captureNodeDragCandidateForTesting(at: CGPoint(x: x2, y: yMid))
@@ -546,11 +552,10 @@ struct CycleFibTimeRulerUIKitTests {
 
         // 3) 空白间隙处 → nil → D32 平移/缩放（acceptNodeDragCandidate == false）
         let blankX = (mapper.indexToX(2) + x2) / 2
-        if abs(blankX - mapper.indexToX(2)) > 12 && abs(blankX - x2) > 12 {
-            coord.captureNodeDragCandidateForTesting(at: CGPoint(x: blankX, y: yMid))
-            #expect(coord.nodeDragCandidateForTesting == nil)
-            #expect(coord.acceptNodeDragCandidateForTesting() == false)
-        }
+        #expect(abs(blankX - mapper.indexToX(2)) > 12 && abs(blankX - x2) > 12)
+        coord.captureNodeDragCandidateForTesting(at: CGPoint(x: blankX, y: yMid))
+        #expect(coord.nodeDragCandidateForTesting == nil)
+        #expect(coord.acceptNodeDragCandidateForTesting() == false)
 
         // 4) 锁定态 → 拒拖（preconditions == false）
         engine.drawingSession.setMode(.select)
@@ -582,9 +587,9 @@ struct CycleFibTimeRulerUIKitTests {
             isExtended: false, panelPosition: 0, revealTick: 0, period: .m60
         )
 
-        // 路径 A：.ownedButGeometryUnavailable（清空 lower/upper 数据导致 geometry 不可用）
+        // 路径 A：.ownedButGeometryUnavailable（view.renderState 仍为 .empty / candleStep == 0）
         do {
-            let (e, coord, view) = Self.makeRig(drawing: ruler)
+            let (e, coord, view) = Self.makeRig(drawing: ruler, rebuild: false)
             let owner = DrawingSession.NodeDragOwner(
                 panel: .upper, drawingID: ruler.id, anchorIndex: 1, grabPoint: .zero, mode: .timeRulerHorizontal
             )
@@ -593,16 +598,16 @@ struct CycleFibTimeRulerUIKitTests {
                 DrawingAnchor(period: .m60, candleIndex: 8, price: 15),
             ]
             e.drawingSession.beginNodeDrag(owner, payload: .all(allAnchors))
-            // 让 view.bounds = .zero 使 geometry unavailable，再触发 .ended 走 ownedButGeometryUnavailable 分支
-            view.bounds = .zero
-            coord.handleNodeDragForTesting(translation: CGPoint(x: 9999, y: 9999), phase: .ended)
+            withExtendedLifetime(view) {
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 9999, y: 9999), phase: .ended)
+            }
             #expect(e.drawingSession.nodeDragOwner == nil)
             #expect(e.drawings[0].anchors == allAnchors)
         }
 
-        // 路径 B：.ended 中 `?? session.nodeDragPayload` 回退（极巨非有限位移使 computePayload 无法产出时退回旧 payload）
+        // 路径 B：.ended 中 `?? session.nodeDragPayload` 回退（NaN 位移使 computePayload 无法产出时退回旧 payload）
         do {
-            let (e, coord, _) = Self.makeRig(drawing: ruler)
+            let (e, coord, view) = Self.makeRig(drawing: ruler)
             let owner = DrawingSession.NodeDragOwner(
                 panel: .upper, drawingID: ruler.id, anchorIndex: 1, grabPoint: .zero, mode: .timeRulerHorizontal
             )
@@ -611,7 +616,9 @@ struct CycleFibTimeRulerUIKitTests {
                 DrawingAnchor(period: .m60, candleIndex: 9, price: 14),
             ]
             e.drawingSession.beginNodeDrag(owner, payload: .all(fallbackAnchors))
-            coord.handleNodeDragForTesting(translation: CGPoint(x: CGFloat.nan, y: 0), phase: .ended)
+            withExtendedLifetime(view) {
+                coord.handleNodeDragForTesting(translation: CGPoint(x: CGFloat.nan, y: 0), phase: .ended)
+            }
             #expect(e.drawingSession.nodeDragOwner == nil)
             #expect(e.drawings[0].anchors == fallbackAnchors)
         }
@@ -626,8 +633,10 @@ struct CycleFibTimeRulerUIKitTests {
                 ],
                 isExtended: false, panelPosition: 0, revealTick: 0, period: .m60
             )
-            let (e, coord, _) = Self.makeRig(drawing: cyc)
+            let (e, coord, view) = Self.makeRig(drawing: cyc)
             e.injectDrawingsForTesting([cyc, otherRuler])
+            // 先切 selectedDrawingID 再 begin staleOwner，构造归属不符的陈旧槽
+            e.drawingSession.setSelection(id: otherRuler.id, panel: .upper)
             let staleOwner = DrawingSession.NodeDragOwner(
                 panel: .upper, drawingID: cyc.id, anchorIndex: 0, grabPoint: .zero, mode: .translateAll
             )
@@ -636,10 +645,9 @@ struct CycleFibTimeRulerUIKitTests {
                 DrawingAnchor(period: .m60, candleIndex: 6, price: 10),
             ]
             e.drawingSession.beginNodeDrag(staleOwner, payload: .all(shiftedCyc))
-            // 强行切换 selectedDrawingID 构造归属不符的陈旧槽
-            e.drawingSession.setMode(.draw)
-            e.drawingSession.setSelection(id: otherRuler.id, panel: .upper)
-            coord.handleNodeDragForTesting(translation: .zero, phase: .ended)
+            withExtendedLifetime(view) {
+                coord.handleNodeDragForTesting(translation: .zero, phase: .ended)
+            }
             #expect(e.drawingSession.nodeDragOwner == nil)
             #expect(e.drawings.first(where: { $0.id == cyc.id })?.anchors == shiftedCyc)
         }
