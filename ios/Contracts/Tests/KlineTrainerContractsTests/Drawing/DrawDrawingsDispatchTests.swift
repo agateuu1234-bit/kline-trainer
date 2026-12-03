@@ -775,6 +775,145 @@ struct DrawDrawingsDispatchTests {
         let duty0 = Double(lit) / Double(xEnd - xStart + 1)
         #expect(duty0 >= 0.28 && duty0 < 0.55, "0 基准线在 UIKit drawDrawings 下应恒定 [2,3]，实测 \(duty0)")
     }
+
+    @Test("P2b UIKit 派发：周期线/斐波那契竖线底部编号标注 + 无节点选中态晕圈与第 2 根柄 + fontSize 边界安全")
+    func cycleAndFibUIKitLabelAndSelectionDispatch() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+
+        func renderBytes(_ drawing: DrawingObject, selectedID: DrawingID?, timeRulerDays: [DrawingID: Int] = [:]) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [drawing], period: .m60,
+                scheme: .light, selectedDrawingID: selectedID,
+                timeRulerDays: timeRulerDays, tools: DrawingToolRegistry.tools
+            )
+            return bytes
+        }
+
+        func bottomBandAlphaCount(_ bytes: [UInt8]) -> Int {
+            var count = 0
+            // 底部 18pt 区域包含底部竖线编号文字
+            for cgY in (h - 20)..<h {
+                let row = h - 1 - cgY
+                guard row >= 0, row < h else { continue }
+                for x in 0..<w where bytes[(row * w + x) * 4 + 3] > 20 { count += 1 }
+            }
+            return count
+        }
+
+        func totalAlphaCount(_ bytes: [UInt8]) -> Int {
+            (0..<(w * h)).reduce(0) { $0 + (bytes[$1 * 4 + 3] > 10 ? 1 : 0) }
+        }
+
+        // 1) 周期线：.show 比 .hidden 在底部文字区多出编号像素；selected 时柔光晕圈 + 第 2 根中点柄像素明显增加
+        let cycHidden = DrawingObject(
+            id: "CYC-UI", toolType: .cycle,
+            anchors: [
+                DrawingAnchor(period: .m60, candleIndex: 2, price: 120),
+                DrawingAnchor(period: .m60, candleIndex: 8, price: 120),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .orange,
+            labelMode: .hidden, fontSize: 12, textColorToken: .orange
+        )
+        let cycShow = DrawingObject(
+            id: cycHidden.id, toolType: .cycle, anchors: cycHidden.anchors,
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .orange,
+            labelMode: .show, fontSize: 12, textColorToken: .orange
+        )
+        #expect(bottomBandAlphaCount(renderBytes(cycShow, selectedID: nil))
+                    > bottomBandAlphaCount(renderBytes(cycHidden, selectedID: nil)) + 40,
+                "周期线 .show 应在主图底部绘制编号 0, 1, 2...")
+        #expect(totalAlphaCount(renderBytes(cycHidden, selectedID: cycHidden.id))
+                    > totalAlphaCount(renderBytes(cycHidden, selectedID: nil)) + 80,
+                "周期线选中态应绘出柔光晕圈与第 2 根双向柄")
+
+        // 2) 斐波那契：.show 底部编号 + 选中柔光晕圈 + 极端 fontSize 不崩溃
+        let fibHidden = DrawingObject(
+            id: "FIB-UI", toolType: .fib,
+            anchors: [DrawingAnchor(period: .m60, candleIndex: 4, price: 130)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .purple,
+            labelMode: .hidden, fontSize: 12, textColorToken: .purple
+        )
+        let fibShow = DrawingObject(
+            id: fibHidden.id, toolType: .fib, anchors: fibHidden.anchors,
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .purple,
+            labelMode: .show, fontSize: -999, textColorToken: .purple
+        )
+        let fibHugeFont = DrawingObject(
+            id: "FIB-HUGE", toolType: .fib, anchors: fibHidden.anchors,
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .purple,
+            labelMode: .show, fontSize: 99_999, textColorToken: .purple
+        )
+        #expect(bottomBandAlphaCount(renderBytes(fibShow, selectedID: nil))
+                    > bottomBandAlphaCount(renderBytes(fibHidden, selectedID: nil)) + 40,
+                "斐波那契 .show 应在底部绘制 0, 1, 2, 3...（fontSize=-999 经 sanitize 后安全可读）")
+        #expect(totalAlphaCount(renderBytes(fibHugeFont, selectedID: nil)) > 0)
+        #expect(totalAlphaCount(renderBytes(fibHidden, selectedID: fibHidden.id))
+                    > totalAlphaCount(renderBytes(fibHidden, selectedID: nil)) + 60,
+                "斐波那契选中态应绘出柔光晕圈")
+    }
+
+    @Test("P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（timeRulerDays 与 fallback）")
+    func timeRulerUIKitLabelDispatch() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+        let ruler = DrawingObject(
+            id: "RULER-UI", toolType: .timeRuler,
+            anchors: [
+                DrawingAnchor(period: .m60, candleIndex: 4, price: 150),
+                DrawingAnchor(period: .m60, candleIndex: 20, price: 150),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            lineSubType: .segment, lineStyle: .solid, thickness: 1, colorToken: .amber,
+            labelMode: .hidden, fontSize: 12, textColorToken: .amber
+        )
+
+        func alphaInRect(daysMap: [DrawingID: Int], cgYRange: ClosedRange<Int>, xRange: ClosedRange<Int>) -> Int {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(
+                data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            makeViewFixture().drawDrawings(
+                ctx: ctx, mapper: mapper, drawings: [ruler], period: .m60,
+                scheme: .light, selectedDrawingID: nil,
+                timeRulerDays: daysMap, tools: DrawingToolRegistry.tools
+            )
+            var count = 0
+            for cgY in cgYRange {
+                let row = h - 1 - cgY
+                guard row >= 0, row < h else { continue }
+                for x in xRange where x >= 0 && x < w && bytes[(row * w + x) * 4 + 3] > 20 {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        // lineY = priceToY(150) = 100；文字在中点上方 y in [75, 96]，水平线在 y in [98, 102]
+        let midX = Int(((mapper.indexToX(4) + mapper.indexToX(20)) / 2).rounded())
+        let linePixels = alphaInRect(daysMap: [ruler.id: 5], cgYRange: 98...102,
+                                     xRange: Int(mapper.indexToX(4))...Int(mapper.indexToX(20)))
+        let textPixelsOverride = alphaInRect(daysMap: [ruler.id: 5], cgYRange: 72...95,
+                                             xRange: (midX - 60)...(midX + 60))
+        let textPixelsFallback = alphaInRect(daysMap: [:], cgYRange: 72...95,
+                                             xRange: (midX - 60)...(midX + 60))
+        #expect(linePixels > 50, "时间尺应渲染水平测量线")
+        #expect(textPixelsOverride > 25, "时间尺应在测量线上方绘出 'N 根 ≈ M 天' 文字")
+        #expect(textPixelsFallback > 25, "未传 timeRulerDays 时应走 fallbackDays 正常绘出标注")
+    }
 }
 
 // MARK: - Spies / fixtures

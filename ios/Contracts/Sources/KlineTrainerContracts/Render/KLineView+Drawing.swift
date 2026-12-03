@@ -19,8 +19,8 @@ extension KLineView {
                       period: Period,
                       scheme: AppColorScheme,
                       selectedDrawingID: DrawingID?,
+                      timeRulerDays: [DrawingID: Int] = [:],
                       tools: [DrawingToolType: any DrawingTool]) {
-        _ = period  // reserved（周期过滤在 RenderStateBuilder，见 Task 6；此处仍不消费）
         for drawing in drawings {
             guard let tool = tools[drawing.toolType] else { continue }
             // D55：逐条按 id 派发选中态。`selectedDrawingID` 已在 `RenderStateBuilder.make` 过了
@@ -73,6 +73,54 @@ extension KLineView {
                         (row.ratioText as NSString).draw(at: row.ratioOrigin, withAttributes: attrs)
                         (row.priceText as NSString).draw(at: row.priceOrigin, withAttributes: attrs)
                     }
+                }
+            } else if drawing.toolType == .cycle || drawing.toolType == .fib,
+                      drawing.labelMode == .show {
+                let items: [VerticalLineLabelItem]
+                if drawing.toolType == .cycle,
+                   let geom = CycleLineTool.visibleGeometry(drawing: drawing, mapper: mapper) {
+                    items = geom.lines.map { VerticalLineLabelItem(lineX: $0.x, text: "\($0.ordinalK)") }
+                } else if drawing.toolType == .fib,
+                          let geom = FibonacciTimeTool.visibleGeometry(drawing: drawing, mapper: mapper) {
+                    items = geom.lines.map { VerticalLineLabelItem(lineX: $0.x, text: "\($0.offset)") }
+                } else {
+                    items = []
+                }
+                if !items.isEmpty {
+                    let rgba = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme)
+                    let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: DrawingLabelLayout.sanitizedFontSize(drawing.fontSize)),
+                        .foregroundColor: color,
+                    ]
+                    let labels = DrawingVerticalLabelLayout.layout(
+                        items: items,
+                        mainChartFrame: mapper.viewport.mainChartFrame
+                    ) { ($0 as NSString).size(withAttributes: attrs) }
+                    if !labels.isEmpty {
+                        UIGraphicsPushContext(ctx)
+                        defer { UIGraphicsPopContext() }
+                        for label in labels {
+                            (label.text as NSString).draw(at: label.rect.origin, withAttributes: attrs)
+                        }
+                    }
+                }
+            } else if drawing.toolType == .timeRuler,
+                      let geom = TimeRulerTool.visibleGeometry(drawing: drawing, mapper: mapper) {
+                let days = timeRulerDays[drawing.id] ?? TimeRulerMetrics.fallbackDays(bars: geom.barCount, period: period)
+                let text = TimeRulerMetrics.formattedText(bars: geom.barCount, days: days)
+                let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+                let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: DrawingLabelLayout.sanitizedFontSize(drawing.fontSize)),
+                    .foregroundColor: color,
+                ]
+                let textSize = (text as NSString).size(withAttributes: attrs)
+                if let rect = TimeRulerMetrics.labelRect(geometry: geom, textSize: textSize,
+                                                         mainChartFrame: mapper.viewport.mainChartFrame) {
+                    UIGraphicsPushContext(ctx)
+                    (text as NSString).draw(at: rect.origin, withAttributes: attrs)
+                    UIGraphicsPopContext()
                 }
             }
         }

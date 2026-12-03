@@ -139,6 +139,7 @@ public final class KLineView: UIView {
                      period: renderState.panel.period,
                      scheme: themeController.resolve(trait: traitCollection),
                      selectedDrawingID: renderState.selectedDrawingID,
+                     timeRulerDays: renderState.timeRulerDays,
                      tools: Self.drawingTools)
         drawMarkers(ctx: ctx, viewport: renderState.viewport, mapper: mapper,
                     markers: renderState.markers, resolvedMarkers: renderState.resolvedMarkers,
