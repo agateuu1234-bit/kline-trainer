@@ -261,7 +261,72 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
    - **仅当确认绝对无历史数据卷且经人工显式确认后**，将旧 `.env` 归档移走（例如 `mv "$DIR/.env" "$DIR/.env.archived.$(date +%Y%m%d-%H%M%S)"`）再重跑 P5。
 3. **已有卷分流（`VOLUME_EXISTS`）**：
    - ⛔ **严禁执行 P5 重新生成密码并覆写 `$DIR/.env`**（会致 PG 认证失败，使后续一切连接拒绝）。
-   - 必须保留并脱敏核验既有 `$DIR/.env`（`ssh $NAS "cd $DIR && awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/{print \$1\"=<hidden>\"; next} /^[[:space:]]*(#|\$)/{next} {print \"<redacted-non-kv-line>\"}' .env"`），确认 `db` 已启动后，在进入任一后续步骤前先执行下方 **零密码回显的正/反双向口令认证校验**（仅输出 `AUTH_POS_OK` / `AUTH_NEG_OK`）：
+   - 必须保留并脱敏核验既有 `$DIR/.env`（使用下方状态机脱敏命令，仅对合法顶层 `KEY=` 打印 `KEY=<hidden>`，跨行单/双引号及反斜杠续行内的任何内容一律输出 `<redacted-non-kv-line>`），确认 `db` 已启动后，在进入任一后续步骤前先执行下方 **零密码回显的正/反双向口令认证校验**（仅在整条 `pipefail` 管线退出码为 `0` 后才输出 `AUTH_POS_OK` / `AUTH_NEG_OK`）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" env -u PYTHONOPTIMIZE python3 -c '
+import re, sys
+def step(s, sq, dq):
+    i, n, cont = 0, len(s), False
+    while i < n:
+        c = s[i]
+        if sq:
+            if c == chr(39):
+                sq = False
+            i += 1
+        elif dq:
+            if c == chr(92):
+                if i + 1 < n:
+                    i += 2
+                else:
+                    cont = True
+                    i += 1
+            else:
+                if c == chr(34):
+                    dq = False
+                i += 1
+        else:
+            if c == chr(92):
+                if i + 1 < n:
+                    i += 2
+                else:
+                    cont = True
+                    i += 1
+            elif c == chr(39):
+                sq = True
+                i += 1
+            elif c == chr(34):
+                dq = True
+                i += 1
+            elif c == chr(35) and (i == 0 or s[i - 1].isspace()):
+                break
+            else:
+                i += 1
+    return sq, dq, cont
+try:
+    in_sq = in_dq = in_cont = False
+    with open(sys.argv[1], encoding=\"utf-8\", errors=\"replace\") as fh:
+        for line in fh:
+            raw = line.rstrip(chr(13) + chr(10))
+            if in_sq or in_dq or in_cont:
+                print(\"<redacted-non-kv-line>\")
+                in_sq, in_dq, in_cont = step(raw, in_sq, in_dq)
+                continue
+            if not raw.strip() or raw.lstrip().startswith(chr(35)):
+                continue
+            m = re.match(r\"^([A-Za-z_][A-Za-z0-9_]*)=\", raw)
+            if m:
+                print(f\"{m.group(1)}=<hidden>\")
+                in_sq, in_dq, in_cont = step(raw[m.end():], in_sq, in_dq)
+            else:
+                print(\"<redacted-non-kv-line>\")
+                in_sq, in_dq, in_cont = step(raw, in_sq, in_dq)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(\"BAD_ENV_FILE\")
+' .env"
+```
 
 ```
 ssh $NAS "cd $DIR && ( set -o pipefail; env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" config --format json 2>/dev/null | env -u PYTHONOPTIMIZE python3 -c '
@@ -320,16 +385,14 @@ try:
     pos = subprocess.run(base, env={**clean_env, \"PGPASSWORD\": pw}, capture_output=True, text=True)
     if pos.returncode != 0 or pos.stdout.strip() != \"1\":
         raise SystemExit(\"AUTH_POS_FAIL\")
-    print(\"AUTH_POS_OK\")
     neg = subprocess.run(base, env={**clean_env, \"PGPASSWORD\": \"__WRONG_PW_SENTINEL__\"}, capture_output=True, text=True)
     if neg.returncode == 0 or \"password authentication failed\" not in (neg.stderr or \"\"):
         raise SystemExit(\"AUTH_NEG_FAIL\")
-    print(\"AUTH_NEG_OK\")
 except SystemExit:
     raise
 except Exception:
     raise SystemExit(\"BAD_COMPOSE_OR_DSN\")
-' \"$DIR\" )"
+' \"$DIR\" ) && printf 'AUTH_POS_OK\nAUTH_NEG_OK\n'"
 ```
 
 - ✅ 通过：输出**仅**包含 `AUTH_POS_OK` 与 `AUTH_NEG_OK`（Compose JSON、口令与 `DATABASE_URL` 全程留在 NAS 远端 `python3` 内存中，`psql` 命令行零口令参数、零 stdout/stderr 回显）
@@ -359,10 +422,71 @@ ssh agate1234@192.168.5.229 'set -e; D=/vol1/1000/agate1234/kline-trainer; test 
 **判据（我来核，只看变量名不看值）**：
 
 ```
-ssh $NAS "cd $DIR && awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/{print \$1\"=<hidden>\"; next} /^[[:space:]]*(#|\$)/{next} {print \"<redacted-non-kv-line>\"}' .env"
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" env -u PYTHONOPTIMIZE python3 -c '
+import re, sys
+def step(s, sq, dq):
+    i, n, cont = 0, len(s), False
+    while i < n:
+        c = s[i]
+        if sq:
+            if c == chr(39):
+                sq = False
+            i += 1
+        elif dq:
+            if c == chr(92):
+                if i + 1 < n:
+                    i += 2
+                else:
+                    cont = True
+                    i += 1
+            else:
+                if c == chr(34):
+                    dq = False
+                i += 1
+        else:
+            if c == chr(92):
+                if i + 1 < n:
+                    i += 2
+                else:
+                    cont = True
+                    i += 1
+            elif c == chr(39):
+                sq = True
+                i += 1
+            elif c == chr(34):
+                dq = True
+                i += 1
+            elif c == chr(35) and (i == 0 or s[i - 1].isspace()):
+                break
+            else:
+                i += 1
+    return sq, dq, cont
+try:
+    in_sq = in_dq = in_cont = False
+    with open(sys.argv[1], encoding=\"utf-8\", errors=\"replace\") as fh:
+        for line in fh:
+            raw = line.rstrip(chr(13) + chr(10))
+            if in_sq or in_dq or in_cont:
+                print(\"<redacted-non-kv-line>\")
+                in_sq, in_dq, in_cont = step(raw, in_sq, in_dq)
+                continue
+            if not raw.strip() or raw.lstrip().startswith(chr(35)):
+                continue
+            m = re.match(r\"^([A-Za-z_][A-Za-z0-9_]*)=\", raw)
+            if m:
+                print(f\"{m.group(1)}=<hidden>\")
+                in_sq, in_dq, in_cont = step(raw[m.end():], in_sq, in_dq)
+            else:
+                print(\"<redacted-non-kv-line>\")
+                in_sq, in_dq, in_cont = step(raw, in_sq, in_dq)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(\"BAD_ENV_FILE\")
+' .env"
 ```
 
-- ✅ 通过：**恰好**打印 5 行，变量名依次是 `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `DATABASE_URL` / `TRAINING_SETS_HOST_DIR`（若出现非 `KEY=VALUE` 续行或杂行，fail-closed 脱敏器仅输出 `<redacted-non-kv-line>` 而不泄露原文，见异常行立即停查 `.env`）
+- ✅ 通过：**恰好**打印 5 行，变量名依次是 `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `DATABASE_URL` / `TRAINING_SETS_HOST_DIR`（任何单/双引号或反斜杠跨行续行及非 `KEY=VALUE` 杂行一律输出 `<redacted-non-kv-line>` 而不泄露键名或原文，见异常行立即停查 `.env`）
 
 ---
 
@@ -802,7 +926,7 @@ docker save kline-trainer-api:latest | ssh $NAS 'env -i PATH="$PATH" DOCKER_HOST
 
 1. 确认 **「轨道 D 切片二已部署」且「共用 fixture 端到端测试已通过」** 两者同时满足（否则即使数据库已完成 `S2`，也必须继续保持 `api` 停止）；
 2. 确认 `tailscale serve status` 输出 `No serve config`、`TRAINING_SETS_HOST_DIR` 目录真实存在且权限受控（与宿主机 B2 CLI / B4 `scheduler` 一致）、已有卷已完成 `S2` 与 P6b PASS（或新卷已完成 F1 / P6b PASS）；
-3. **使用与后续 `up` 完全一致的 Compose 调用方式与受控环境**（显式指定 `--project-name kline-trainer --project-directory "$DIR" -f "$DIR/docker-compose.yml" --env-file "$DIR/.env"` 且用 `env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock"` 钉死 NAS 本机 Docker daemon），在 NAS 远端通过 `( set -o pipefail; ... config --format json 2>/dev/null | env -u PYTHONOPTIMIZE python3 -c ... )` 于内存中校验渲染出的 `services.api.ports` **有且仅有一项绑定**且精确等于 `127.0.0.1:8010->8000`（**严禁打印完整 JSON、口令或 `DATABASE_URL`**，异常兜底仅打印固定非敏感诊断 `BAD_COMPOSE_PORTS`，通过仅输出 `PORTS_OK`）：
+3. **使用与后续 `up` 完全一致的 Compose 调用方式与受控环境**（显式指定 `--project-name kline-trainer --project-directory "$DIR" -f "$DIR/docker-compose.yml" --env-file "$DIR/.env"` 且用 `env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock"` 钉死 NAS 本机 Docker daemon），在 NAS 远端通过 `( set -o pipefail; ... config --format json 2>/dev/null | env -u PYTHONOPTIMIZE python3 -c ... ) && echo PORTS_OK` 于内存中校验渲染出的 `services.api.ports` **有且仅有一项绑定**且精确等于 `127.0.0.1:8010->8000`（**严禁打印完整 JSON、口令或 `DATABASE_URL`**，异常兜底仅打印固定非敏感诊断 `BAD_COMPOSE_PORTS`，且仅当整条 `pipefail` 管线退出码为 `0` 后才输出 `PORTS_OK`）：
 
 ```
 ssh $NAS "cd $DIR && ( set -o pipefail; env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" config --format json 2>/dev/null | env -u PYTHONOPTIMIZE python3 -c '
@@ -815,12 +939,11 @@ try:
     p = ports[0]
     if not isinstance(p, dict) or p.get(\"host_ip\") != \"127.0.0.1\" or str(p.get(\"published\")) != \"8010\" or isinstance(p.get(\"target\"), bool) or int(p.get(\"target\")) != 8000:
         raise SystemExit(\"BAD_API_PORT_BIND\")
-    print(\"PORTS_OK\")
 except SystemExit:
     raise
 except Exception:
     raise SystemExit(\"BAD_COMPOSE_PORTS\")
-' )"
+' ) && echo PORTS_OK"
 ```
 
 - ✅ 通过：输出**恰好**是 `PORTS_OK`（否则当场中止，绝不在启动后再发现暴露到 LAN）

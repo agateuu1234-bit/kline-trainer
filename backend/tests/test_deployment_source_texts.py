@@ -199,7 +199,7 @@ _PSQL_SECRET_ARGV_RE = re.compile(
 )
 _PY_ASSERT_RE = re.compile(r"^\s*assert\b", re.MULTILINE)
 _COMPOSE_CONFIG_RAW_RE = re.compile(
-    r"(?:^|[\s`($;&|\"'])docker(?:\s+(?:[^\n]*?\s+)?compose|-compose)\s+(?:[^\n]*?\s+)?config(?=$|[\s`)\";&|'])"
+    r"(?:^|[\s`($;&|\"'])(?:[^\s\"'`($;&|]+/)?docker(?:\s+(?:[^\n]*?\s+)?compose|-compose)\s+(?:[^\n]*?\s+)?config(?=$|[\s`)\";&|'])"
 )
 _REQUIRED_DEPLOYMENT_SENTINELS = (
     "PORTS_OK",
@@ -1007,6 +1007,24 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
                 r'''ssh $NAS 'docker compose config --format json > /dev/null | python3 -c "print(\"PORTS_OK\")"' ''',
             ],
         ),
+        (
+            "ssh_bash_c_abs_docker_raw_config",
+            [
+                """ssh $NAS "bash -c '/usr/bin/docker compose config --format json'" """,
+            ],
+        ),
+        (
+            "ssh_bash_c_abs_docker_compose_raw_config",
+            [
+                """ssh $NAS "bash -c '/usr/local/bin/docker-compose config --format json'" """,
+            ],
+        ),
+        (
+            "ssh_redir_target_cmdsub_abs_docker_raw_config",
+            [
+                """ssh $NAS 'cat < "$(/usr/bin/docker compose config --format json >&2; printf /dev/null)"'""",
+            ],
+        ),
     ]
     for label, snippet in cases:
         hits = _find_deployment_secret_leaks(snippet)
@@ -1089,24 +1107,32 @@ def test_deployment_secret_guard_rejects_raw_compose_config_and_dsn_in_psql_argv
     ]
     assert _find_deployment_secret_leaks(valid_sanitized_pipefail_devnull) == []
 
-    # 显式验证 raw-count 正则：命令置换/反引号/bash -c 命中 >= 1，字面连字符路径为 0
+    # 显式验证 raw-count 正则：命令置换/反引号/bash -c/绝对路径 docker 命中 >= 1，字面连字符路径为 0
     for cmd_sub_sample in (
         'cat $(docker compose config --format json >&2; printf /dev/null)',
+        'cat $(/usr/bin/docker compose config --format json >&2; printf /dev/null)',
         'OUT=$(docker compose config --format json)',
         'OUT=`docker compose config --format json`',
         "bash -c 'docker compose config --format json'",
+        "bash -c '/usr/bin/docker compose config --format json'",
+        "bash -c '/usr/local/bin/docker-compose config --format json'",
     ):
         assert len(_COMPOSE_CONFIG_RAW_RE.findall(cmd_sub_sample)) >= 1
 
 
-def _extract_unique_code_block(marker_a: str, marker_b: str) -> str:
-    """从 DEPLOYMENT_MD 提取唯一同时包含两个标记的围栏代码块文本。"""
+def _extract_code_blocks(marker_a: str, marker_b: str) -> list[str]:
+    """从 DEPLOYMENT_MD 提取所有同时包含两个标记的围栏代码块文本。"""
     lines = DEPLOYMENT_MD.read_text(encoding="utf-8").splitlines()
-    matches = [
+    return [
         "\n".join(block)
         for _, block in _iter_code_blocks(lines)
         if marker_a in "\n".join(block) and marker_b in "\n".join(block)
     ]
+
+
+def _extract_unique_code_block(marker_a: str, marker_b: str) -> str:
+    """从 DEPLOYMENT_MD 提取唯一同时包含两个标记的围栏代码块文本。"""
+    matches = _extract_code_blocks(marker_a, marker_b)
     assert len(matches) == 1, (
         f"DEPLOYMENT_MD 中同时含 {marker_a!r} 与 {marker_b!r} 的代码块应恰好 1 个，实测 {len(matches)} 个"
     )
@@ -1150,10 +1176,26 @@ def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path
     lines = text.splitlines()
 
     assert "sed 's/=.*/=<hidden>/'" not in text, "禁止残留会泄露多行续行的 sed .env 脱敏命令"
-    assert text.count("<redacted-non-kv-line>") >= 2, "P5-pre 与 P5 两处均须使用 fail-closed awk .env 脱敏"
+    assert "awk -F=" not in text, "禁止残留不感知多行引号/续行状态的 awk .env 脱敏命令"
+    dotenv_blocks = _extract_code_blocks("<redacted-non-kv-line>", ".env")
+    assert len(dotenv_blocks) == 2, f"P5-pre 与 P5 均须提供完整 .env 状态机脱敏代码块，实测 {len(dotenv_blocks)} 个"
+    assert dotenv_blocks[0] == dotenv_blocks[1], "P5-pre 与 P5 的 .env 脱敏代码块必须逐字节一致"
+    assert "env -i PATH=" in dotenv_blocks[0] and "env -u PYTHONOPTIMIZE python3 -c" in dotenv_blocks[0]
     assert "BAD_COMPOSE_OR_DSN" in text, "P5-pre 内联 Python 须兜底为固定诊断 BAD_COMPOSE_OR_DSN"
     assert "BAD_COMPOSE_PORTS" in text, "P8 内联 Python 须兜底为固定诊断 BAD_COMPOSE_PORTS"
     assert "0005/forward.sql" in text and "search_path=public" in text
+
+    p5_pre_block = _extract_unique_code_block("AUTH_POS_OK", "AUTH_NEG_OK")
+    p8_block = _extract_unique_code_block("PORTS_OK", "BAD_API_PORT_BIND")
+    p5_py_match = re.search(r"python3 -c '\n(.*?)\n'", _bash_expand_ssh_remote_cmd(p5_pre_block, dir_value="/tmp/kline-dir"), re.DOTALL)
+    p8_py_match = re.search(r"python3 -c '\n(.*?)\n'", _bash_expand_ssh_remote_cmd(p8_block, dir_value="/tmp/kline-dir"), re.DOTALL)
+    assert p5_py_match and p8_py_match
+    assert "AUTH_POS_OK" not in p5_py_match.group(1) and "AUTH_NEG_OK" not in p5_py_match.group(1), (
+        "P5-pre 必须在 pipefail 管线整体退出 0 之后才打印 AUTH_POS_OK/AUTH_NEG_OK，禁止在内联 Python 中提前打印"
+    )
+    assert "PORTS_OK" not in p8_py_match.group(1), (
+        "P8 必须在 pipefail 管线整体退出 0 之后才打印 PORTS_OK，禁止在内联 Python 中提前打印"
+    )
 
     # clean_env 与全部命令均不得保留 HOME / DOCKER_CONTEXT / DOCKER_CONFIG
     assert '"HOME"' not in text and 'HOME="$HOME"' not in text and 'HOME=\\"$HOME\\"' not in text
@@ -1243,11 +1285,13 @@ def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path
 
 
 def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
-    """Major 2：直接从 deployment.md 提取并执行 P5-pre/P8 内联 Python 校验器与 .env awk 脱敏命令，验证零泄露 fail-closed。"""
-    # 1. 提取 P5-pre、P8 与 P5 .env awk 脱敏代码块
+    """Major 2：直接从 deployment.md 提取并执行 P5-pre/P8 内联 Python 校验器与状态机 .env 脱敏命令，验证零泄露 fail-closed 与 pipefail 后置哨兵。"""
+    # 1. 提取 P5-pre、P8 与 P5 .env 状态机脱敏代码块
     p5_pre_block = _extract_unique_code_block("AUTH_POS_OK", "AUTH_NEG_OK")
     p8_block = _extract_unique_code_block("PORTS_OK", "BAD_API_PORT_BIND")
-    awk_block = _extract_unique_code_block("<redacted-non-kv-line>", ".env")
+    dotenv_blocks = _extract_code_blocks("<redacted-non-kv-line>", ".env")
+    assert len(dotenv_blocks) == 2 and dotenv_blocks[0] == dotenv_blocks[1]
+    dotenv_block = dotenv_blocks[0]
 
     p5_pre_remote = _bash_expand_ssh_remote_cmd(p5_pre_block, dir_value=str(tmp_path))
     p8_remote = _bash_expand_ssh_remote_cmd(p8_block, dir_value=str(tmp_path))
@@ -1289,7 +1333,7 @@ def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
     assert "Traceback" not in res_p5_empty.stderr
     assert "BAD_COMPOSE_OR_DSN" in res_p5_empty.stderr
 
-    # 3. 直接执行 P8 内联 Python：空 stdin、非回环绑定与合法 127.0.0.1:8010->8000
+    # 3. 直接执行 P8 内联 Python：空 stdin、非回环绑定与合法 127.0.0.1:8010->8000（合法时静默退出 0，哨兵由外层 && 打印）
     res_p8_empty = subprocess.run(
         [sys.executable, "-c", p8_py],
         input="",
@@ -1324,9 +1368,9 @@ def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
         text=True,
     )
     assert res_good_port.returncode == 0
-    assert res_good_port.stdout.strip() == "PORTS_OK"
+    assert res_good_port.stdout == ""
 
-    # 4. 端到端执行完整 P5-pre 与 P8 shell 管道：验证 env -i 清掉 HOME/DOCKER_CONTEXT/DOCKER_CONFIG、2>/dev/null 抑制 stderr 与 pipefail 传播
+    # 4. 端到端执行完整 P5-pre 与 P8 shell 管道：验证 env -i 清掉 HOME/DOCKER_CONTEXT/DOCKER_CONFIG、2>/dev/null 抑制 stderr、pipefail 传播及后置哨兵
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     py3_link = bin_dir / "python3"
@@ -1342,14 +1386,43 @@ if os.environ.get("DOCKER_HOST") != "unix:///var/run/docker.sock":
     sys.stderr.write("BAD_DOCKER_HOST\\n")
     raise SystemExit(92)
 mode = pathlib.Path({str(tmp_path / '.fake_docker_mode')!r}).read_text(encoding="utf-8").strip()
-if mode == "fail_with_secret_stderr":
-    sys.stderr.write("COMPOSE_SECRET_ERR=TOP_SECRET_VALUE\\n")
-    raise SystemExit(15)
-if mode == "fail_after_good_stdout":
-    sys.stdout.write(json.dumps({{"services": {{"api": {{"ports": [{{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}}]}}}}}}))
-    sys.stderr.write("COMPOSE_LATE_SECRET=TOP_SECRET_VALUE\\n")
-    raise SystemExit(23)
-sys.stdout.write(json.dumps({{"services": {{"api": {{"ports": [{{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}}]}}}}}}))
+args = sys.argv[1:]
+good_cfg = {{
+    "services": {{
+        "api": {{
+            "environment": {{"DATABASE_URL": "postgresql://kline:MY_GOOD_PW@db:5432/kline_trainer"}},
+            "ports": [{{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}}],
+        }},
+        "db": {{"environment": {{"POSTGRES_DB": "kline_trainer", "POSTGRES_USER": "kline"}}}},
+    }}
+}}
+if "compose" in args and "config" in args:
+    if mode == "fail_with_secret_stderr":
+        sys.stderr.write("COMPOSE_SECRET_ERR=TOP_SECRET_VALUE\\n")
+        raise SystemExit(15)
+    if mode == "fail_after_good_stdout":
+        sys.stdout.write(json.dumps(good_cfg))
+        sys.stderr.write("COMPOSE_LATE_SECRET=TOP_SECRET_VALUE\\n")
+        raise SystemExit(23)
+    sys.stdout.write(json.dumps(good_cfg))
+    raise SystemExit(0)
+if "compose" in args and "ps" in args:
+    sys.stdout.write("db-cid-123\\n")
+    raise SystemExit(0)
+if args[:1] == ["inspect"]:
+    sys.stdout.write(json.dumps({{"kline-trainer_default": {{}}}}))
+    raise SystemExit(0)
+if args[:2] == ["network", "inspect"]:
+    sys.stdout.write(json.dumps({{"Labels": {{"com.docker.compose.project": "kline-trainer"}}}}))
+    raise SystemExit(0)
+if args[:1] == ["run"]:
+    if os.environ.get("PGPASSWORD") == "MY_GOOD_PW":
+        sys.stdout.write("1\\n")
+        raise SystemExit(0)
+    sys.stderr.write('FATAL: password authentication failed for user "kline"\\n')
+    raise SystemExit(2)
+sys.stderr.write(f"UNEXPECTED_DOCKER_ARGS={{args!r}}\\n")
+raise SystemExit(93)
 """,
         encoding="utf-8",
     )
@@ -1387,17 +1460,28 @@ sys.stdout.write(json.dumps({{"services": {{"api": {{"ports": [{{"host_ip": "127
         assert "TOP_SECRET_VALUE" not in (fail_proc.stdout + fail_proc.stderr)
         assert "Traceback" not in (fail_proc.stdout + fail_proc.stderr)
 
-    # pipefail：即使 compose 先吐合法 JSON 再以非零(23)退出，整条管道也必须以 23 失败且不泄露 stderr
-    pipefail_proc = _run_ssh_block(p8_block, mode="fail_after_good_stdout")
-    assert pipefail_proc.returncode == 23, f"set -o pipefail 应传播 compose 退出码 23，实际 {pipefail_proc.returncode}"
-    assert "TOP_SECRET_VALUE" not in (pipefail_proc.stdout + pipefail_proc.stderr)
+    # pipefail：即使 compose 先吐合法 JSON 再以非零(23)退出，整条管道也必须以 23 失败、不泄露 stderr 且绝不打印成功哨兵
+    for block_src, sentinels in (
+        (p8_block, ("PORTS_OK",)),
+        (p5_pre_block, ("AUTH_POS_OK", "AUTH_NEG_OK")),
+    ):
+        pipefail_proc = _run_ssh_block(block_src, mode="fail_after_good_stdout")
+        assert pipefail_proc.returncode == 23, f"set -o pipefail 应传播 compose 退出码 23，实际 {pipefail_proc.returncode}"
+        combined = pipefail_proc.stdout + pipefail_proc.stderr
+        assert "TOP_SECRET_VALUE" not in combined
+        for sentinel in sentinels:
+            assert sentinel not in combined, f"pipefail 失败时不得输出成功哨兵 {sentinel!r}：{combined!r}"
 
-    # 正常情况：env -i 剥离 poison HOME/DOCKER_CONTEXT/DOCKER_CONFIG 且钉死 DOCKER_HOST 后 P8 成功
-    ok_proc = _run_ssh_block(p8_block, mode="ok")
-    assert ok_proc.returncode == 0, f"P8 管道应成功，实际 stderr={ok_proc.stderr!r}"
-    assert ok_proc.stdout.strip() == "PORTS_OK"
+    # 正常情况：env -i 剥离 poison HOME/DOCKER_CONTEXT/DOCKER_CONFIG 且钉死 DOCKER_HOST 后 P8 与 P5-pre 各自输出期望哨兵
+    ok_p8 = _run_ssh_block(p8_block, mode="ok")
+    assert ok_p8.returncode == 0, f"P8 管道应成功，实际 stderr={ok_p8.stderr!r}"
+    assert ok_p8.stdout.splitlines() == ["PORTS_OK"]
 
-    # 5. 执行提取出的 .env awk 脱敏命令：多行续行/非 KV 行均输出 <redacted-non-kv-line>，零口令泄露
+    ok_p5 = _run_ssh_block(p5_pre_block, mode="ok")
+    assert ok_p5.returncode == 0, f"P5-pre 管道应成功，实际 stderr={ok_p5.stderr!r}"
+    assert ok_p5.stdout.splitlines() == ["AUTH_POS_OK", "AUTH_NEG_OK"]
+
+    # 5. 执行提取出的 .env 状态机 Python 脱敏命令：双引号/单引号/反斜杠多行续行内的 KEY=val 均输出 <redacted-non-kv-line>，零口令或结构泄露
     dotenv_path = tmp_path / ".env"
     dotenv_path.write_text(
         "# comment line\n"
@@ -1405,21 +1489,56 @@ sys.stdout.write(json.dumps({{"services": {{"api": {{"ports": [{{"host_ip": "127
         "POSTGRES_USER=kline\n"
         "POSTGRES_PASSWORD=MY_PW_SECRET\n"
         "DATABASE_URL=postgresql://kline:MY_PW_SECRET@db:5432/kline_trainer\n"
+        'DQ_MULTI="line1\n'
+        "SECRET_KEY=topsecret\n"
+        'end"\n'
+        "SQ_MULTI='line1\n"
+        "OTHER_SECRET=val\n"
+        "end'\n"
+        "BS_MULTI=part1 \\\n"
+        "BS_SECRET=val\n"
+        "OK_HASH=val # 'unmatched quote in comment\n"
+        "AFTER_COMMENT_KEY=secret_val_1\n"
+        "OK_DBL_BS=val\\\\\n"
+        "AFTER_DBL_BS_KEY=secret_val_2\n"
         "SECRET_CONTINUATION_LINE\n"
         "  INDENTED_SECRET\n"
         "BAD-KEY=SHOULD_NOT_LEAK\n",
         encoding="utf-8",
     )
-    awk_proc = _run_ssh_block(awk_block, mode="ok")
-    assert awk_proc.returncode == 0, f"awk 脱敏命令失败：{awk_proc.stderr!r}"
-    assert awk_proc.stderr == ""
-    combined_awk = awk_proc.stdout + awk_proc.stderr
-    for secret_tok in ("MY_PW_SECRET", "SECRET_CONTINUATION_LINE", "INDENTED_SECRET", "SHOULD_NOT_LEAK"):
-        assert secret_tok not in combined_awk
-    assert awk_proc.stdout.splitlines() == [
+    redactor_proc = _run_ssh_block(dotenv_block, mode="ok")
+    assert redactor_proc.returncode == 0, f".env 脱敏命令失败：{redactor_proc.stderr!r}"
+    assert redactor_proc.stderr == ""
+    combined_redactor = redactor_proc.stdout + redactor_proc.stderr
+    for secret_tok in (
+        "MY_PW_SECRET",
+        "SECRET_KEY",
+        "topsecret",
+        "OTHER_SECRET",
+        "BS_SECRET",
+        "secret_val_1",
+        "secret_val_2",
+        "SECRET_CONTINUATION_LINE",
+        "INDENTED_SECRET",
+        "SHOULD_NOT_LEAK",
+    ):
+        assert secret_tok not in combined_redactor, f".env 脱敏泄露敏感 token {secret_tok!r}：\n{combined_redactor}"
+    assert redactor_proc.stdout.splitlines() == [
         "POSTGRES_USER=<hidden>",
         "POSTGRES_PASSWORD=<hidden>",
         "DATABASE_URL=<hidden>",
+        "DQ_MULTI=<hidden>",
+        "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>",
+        "SQ_MULTI=<hidden>",
+        "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>",
+        "BS_MULTI=<hidden>",
+        "<redacted-non-kv-line>",
+        "OK_HASH=<hidden>",
+        "AFTER_COMMENT_KEY=<hidden>",
+        "OK_DBL_BS=<hidden>",
+        "AFTER_DBL_BS_KEY=<hidden>",
         "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
