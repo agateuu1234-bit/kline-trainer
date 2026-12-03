@@ -1534,3 +1534,88 @@ def test_import_csv_reexports_kline_transform_and_breaks_cycle():
 
     kt_imports = _imported_tops(backend_dir / "kline_transform.py")
     assert kt_imports & local_mods == set()
+
+
+def test_register_training_set_then_write_qmt_stock_blocked_under_shadow_search_path(valid_bundle, tmp_path):
+    """search_path=shadow,public 下：B2 登记至 public.training_sets 后，write_qmt_stock 必在同一表命中 ReimportBlockedError 且零源表写入。"""
+    import re
+    import generate_training_sets as gts_mod
+
+    class _Tx:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _ShadowSearchPathConn:
+        def __init__(self) -> None:
+            self.schemas: dict[str, list[str]] = {"shadow": [], "public": []}
+            self.klines_deletes = 0
+            self.klines_inserts = 0
+            self.coverage_upserts = 0
+
+        def transaction(self):
+            return _Tx()
+
+        def _target_schema(self, query: str) -> str:
+            if "public.training_sets" in query:
+                return "public"
+            if re.search(r"(?<!\.)\btraining_sets\b", query):
+                # Under search_path=shadow,public, unqualified training_sets resolves to shadow
+                return "shadow"
+            raise AssertionError(f"Unexpected query target: {query}")
+
+        async def fetch(self, query: str, *args):
+            if "information_schema.columns" in query or "pg_attribute" in query:
+                return [{"column_name": c, "data_type": "double precision"}
+                        for c in ("open", "high", "low", "close")]
+            raise AssertionError(f"Unexpected fetch: {query}")
+
+        async def fetchval(self, query: str, *args):
+            if "pg_try_advisory_xact_lock" in query:
+                return True
+            if "to_regclass('stock_coverage')" in query:
+                return "stock_coverage"
+            if "INSERT INTO" in query and "training_sets" in query:
+                schema = self._target_schema(query)
+                self.schemas[schema].append(str(args[0]))
+                return 1
+            if "SELECT 1 FROM" in query and "training_sets" in query:
+                schema = self._target_schema(query)
+                return 1 if str(args[0]) in self.schemas[schema] else None
+            raise AssertionError(f"Unexpected fetchval: {query}")
+
+        async def execute(self, query: str, *args):
+            if "LOCK TABLE" in query:
+                return "LOCK TABLE"
+            if "DELETE FROM klines" in query:
+                self.klines_deletes += 1
+            elif "INSERT INTO stock_coverage" in query:
+                self.coverage_upserts += 1
+            return "OK"
+
+        async def executemany(self, query: str, args_seq):
+            self.klines_inserts += len(list(args_seq))
+
+    conn = _ShadowSearchPathConn()
+    gts = gts_mod.GeneratedTrainingSet(
+        path=tmp_path / "000001.SZ_1756656000.zip",
+        content_hash="d05c7a27",
+        stock_code="000001.SZ",
+        stock_name="平安",
+        start_datetime=1756656000,
+        end_datetime=1777996799,
+        schema_version=2,
+    )
+    reg_id = asyncio.run(gts_mod._register_training_set(conn, gts))
+    assert reg_id == 1
+    assert conn.schemas["public"] == ["000001.SZ"]
+    assert conn.schemas["shadow"] == []
+
+    with pytest.raises(ReimportBlockedError):
+        asyncio.run(write_qmt_stock("postgres://unused", "000001.SZ", "平安", valid_bundle, conn=conn))
+    assert conn.klines_deletes == 0
+    assert conn.klines_inserts == 0
+    assert conn.coverage_upserts == 0
+    assert conn.schemas["shadow"] == []

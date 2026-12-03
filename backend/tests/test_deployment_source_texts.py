@@ -1583,6 +1583,9 @@ def test_p6_reset_barrier_enforces_network_none_and_unix_socket_only():
     sec = m.group(0)
     assert "--network none --name kline-trainer-reset-db" in sec
     assert "-c listen_addresses=''" in sec
+    assert "set -e;" in sec
+    assert "ON_ERROR_STOP=1" in sec
     assert "{{.HostConfig.NetworkMode}}" in sec
     assert "SHOW listen_addresses;" in sec
     assert "pg_stat_activity" in sec
+    assert "BARRIER_OK" in sec

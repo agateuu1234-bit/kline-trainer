@@ -210,3 +210,22 @@ def test_runtime_training_sets_sql_explicitly_qualifies_public_schema():
                 assert "public.training_sets" in sql, f"{node.name} SQL 未限定 public.: {sql!r}"
                 assert not bare_re.search(sql), f"{node.name} SQL 仍含裸 training_sets: {sql!r}"
     assert found_funcs == checked_funcs
+
+    import_src = (backend_dir / "import_csv.py").read_text(encoding="utf-8")
+    import_tree = ast.parse(import_src)
+    write_fn = next(
+        n for n in import_tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "write_qmt_stock"
+    )
+    import_doc = ast.get_docstring(write_fn, clean=False)
+    import_sqls = [
+        c.value for c in ast.walk(write_fn)
+        if isinstance(c, ast.Constant)
+        and isinstance(c.value, str)
+        and c.value != import_doc
+        and "training_sets" in c.value
+    ]
+    assert import_sqls, "write_qmt_stock 缺少 training_sets 互锁 SQL"
+    for sql in import_sqls:
+        assert "public.training_sets" in sql, f"write_qmt_stock SQL 未限定 public.: {sql!r}"
+        assert not bare_re.search(sql), f"write_qmt_stock SQL 仍含裸 training_sets: {sql!r}"

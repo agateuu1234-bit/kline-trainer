@@ -650,11 +650,11 @@ ssh $NAS "for i in \$(seq 1 30); do env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix://
 **2c · 证明写入屏障成立（网络 `none` + 零发布端口 + 仅 Unix socket + 零并发会话，缺一即停）**
 
 ```
-ssh $NAS "echo \"网络模式: \$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker inspect -f '{{.HostConfig.NetworkMode}}' kline-trainer-reset-db)\"; echo \"发布的端口: [\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker port kline-trainer-reset-db 2>&1)]\"; echo \"listen_addresses: [\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -tA -U kline -d kline_trainer -c \"SHOW listen_addresses;\")]\"; echo \"并发会话数: \$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -tA -U kline -d kline_trainer -c \"SELECT count(*) FROM pg_stat_activity WHERE datname='kline_trainer' AND pid <> pg_backend_pid();\")\""
+ssh $NAS "set -e; NM=\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker inspect -f '{{.HostConfig.NetworkMode}}' kline-trainer-reset-db); PT=\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker port kline-trainer-reset-db); LA=\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -v ON_ERROR_STOP=1 -tA -U kline -d kline_trainer -c \"SHOW listen_addresses;\"); CNT=\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -v ON_ERROR_STOP=1 -tA -U kline -d kline_trainer -c \"SELECT count(*) FROM pg_stat_activity WHERE datname='kline_trainer' AND pid <> pg_backend_pid();\"); echo \"网络模式: \$NM\"; echo \"发布的端口: [\$PT]\"; echo \"listen_addresses: [\$LA]\"; echo \"并发会话数: \$CNT\"; [ \"\$NM\" = \"none\" ] && [ -z \"\$PT\" ] && [ -z \"\$LA\" ] && [ \"\$CNT\" = \"0\" ] && echo BARRIER_OK"
 ```
 
-- ✅ 通过：`网络模式: none`、端口列表是**空的** `[]`、`listen_addresses: []`（禁用全部 TCP 监听，仅容器内 Unix socket 可用），且并发会话数打印 `0`
-- ❌ 任一项不符：**立刻停**，屏障没建立起来
+- ✅ 通过：四个探针命令均以 `0` 退出且末尾打印 **`BARRIER_OK`**（`网络模式: none`、端口列表 `[]`、`listen_addresses: []`、`并发会话数: 0`）
+- ❌ 命令失败或未打印 `BARRIER_OK`：**立刻停**，屏障没建立起来
 
 **2d · 看清楚里面有什么**（这些数字等下要给你看）
 

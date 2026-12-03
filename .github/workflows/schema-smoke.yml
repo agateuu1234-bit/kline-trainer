@@ -301,9 +301,23 @@ jobs:
           printf '%s\n' "$P11_OUT"
           printf '%s\n' "$P11_OUT" | grep -q 'P11 GATE PASS' || { echo "FAIL: P11 smoke failed"; exit 1; }
 
+          psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke <<'SQL'
+          UPDATE public.training_sets
+             SET status = 'reserved',
+                 lease_id = '11111111-1111-4111-8111-111111111111'::uuid,
+                 lease_expires_at = NOW() + interval '10 minutes',
+                 reserved_at = NOW()
+           WHERE stock_code = '000001.SZ'
+             AND start_datetime = 1756656000;
+          SQL
+          RESERVED_CNT=$(psql -d kt_p11_p15_smoke -tAc "SELECT count(*) FROM public.training_sets WHERE status='reserved' AND lease_id IS NOT NULL AND lease_expires_at IS NOT NULL AND reserved_at IS NOT NULL;")
+          [[ "$RESERVED_CNT" == "1" ]] || { echo "FAIL: expected 1 seeded reserved row before P15, got $RESERVED_CNT"; exit 1; }
+
           P15_OUT=$(psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke -f docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql 2>&1)
           printf '%s\n' "$P15_OUT"
           printf '%s\n' "$P15_OUT" | grep -q 'P15 GATE PASS' || { echo "FAIL: P15 smoke failed"; exit 1; }
+          RESET_OK_CNT=$(psql -d kt_p11_p15_smoke -tAc "SELECT count(*) FROM public.training_sets WHERE status='unsent' AND lease_id IS NULL AND lease_expires_at IS NULL AND reserved_at IS NULL;")
+          [[ "$RESET_OK_CNT" == "3" ]] || { echo "FAIL: expected 3 unsent rows with NULL lease columns after P15, got $RESET_OK_CNT"; exit 1; }
 
           psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke <<'SQL'
           BEGIN;
