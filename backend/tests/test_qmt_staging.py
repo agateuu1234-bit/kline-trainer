@@ -1164,6 +1164,21 @@ def test_linux_static_bind_mount_fence_at_cleanup_boundary(
         with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
             qmt_staging_fs.clean_dir_contents(root_fd, label="tmp", expected_dev=dev)
         assert precious.read_bytes() == b"keep-me"
+
+        # Flat directory with only a regular file pins the clean_dir_contents entry fdinfo check
+        flat = tmp_path / "flat_dir"
+        flat.mkdir()
+        direct = flat / "direct.csv"
+        direct.write_bytes(b"keep-direct")
+        flat_fd = os.open(flat, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+                qmt_staging_fs.clean_dir_contents(
+                    flat_fd, label="tmp", expected_dev=os.fstat(flat_fd).st_dev
+                )
+        finally:
+            qmt_staging.qmt_fsroot.close_fd_or_note(flat_fd, None)
+        assert direct.read_bytes() == b"keep-direct"
     finally:
         qmt_staging.qmt_fsroot.close_fd_or_note(root_fd, None)
 
