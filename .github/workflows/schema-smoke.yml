@@ -5,6 +5,11 @@ on:
     paths:
       - 'backend/sql/**'
       - 'backend/tests/test_schema.py'
+      - 'docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql'
+      - 'docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql'
+      - 'docs/runbooks/2026-12-02-qmt-nas-p11c-rollback-file-path.sql'
+      - 'docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql'
+      - 'docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql'
       - 'ios/sql/**'
       - '.github/workflows/schema-smoke.yml'
   push:
@@ -42,6 +47,8 @@ jobs:
       PGDATABASE: kt_schema_smoke
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
       - name: Wait for postgres ready
         run: |
           for i in $(seq 1 30); do
@@ -51,6 +58,11 @@ jobs:
           pg_isready -h 127.0.0.1 -p 5432 -U postgres
       - name: Deploy schema.sql
         run: psql -v ON_ERROR_STOP=1 -f backend/sql/schema.sql
+      - name: Verify fresh schema against P6b shape check (63 items)
+        run: |
+          OUT=$(psql -v ON_ERROR_STOP=1 -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          printf '%s\n' "$OUT"
+          printf '%s\n' "$OUT" | grep -q 'P6b GATE PASS: 38 列 + 16 约束' || { echo "FAIL: fresh P6b gate did not pass"; exit 1; }
       - name: Assert 3 application tables
         run: |
           COUNT=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('stocks','klines','training_sets');")
@@ -67,24 +79,219 @@ jobs:
       - name: Assert lease partial indexes
         run: |
           psql -tAc "SELECT indexname FROM pg_indexes WHERE tablename='training_sets' AND indexname IN ('idx_training_sets_lease','idx_training_sets_lease_expire');" | sort | paste -sd, - | grep -q 'idx_training_sets_lease,idx_training_sets_lease_expire'
-      # v1.4 M0.1 runtime invariant smoke tests (codex round 8)
+      # v1.4 M0.1 + 0006 runtime invariant smoke tests (exact SQLSTATE + CONSTRAINT_NAME)
       - name: Reject uppercase content_hash (ck_content_hash_crc32_lowercase)
         run: |
-          ! psql -v ON_ERROR_STOP=1 -c "INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash) VALUES ('X', 'Y', 0, 0, 1, 'f', 'ABCDEF12');"
-      - name: Reject non-enum status (ck_status_enum)
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+              v_state text;
+              v_con   text;
+          BEGIN
+              INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+              VALUES ('X', 'Y', 0, 0, 1, 'f.zip', 'ABCDEF12');
+              RAISE EXCEPTION 'UNEXPECTED_PASS';
+          EXCEPTION
+              WHEN check_violation THEN
+                  GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                  IF v_state <> '23514' OR v_con <> 'ck_content_hash_crc32_lowercase' THEN
+                      RAISE EXCEPTION 'MISMATCH: state=% con=%', v_state, v_con;
+                  END IF;
+          END $$;
+          SQL
+      - name: Reject non-enum status (integration ck_lease_state_invariant + isolated ck_status_enum probe)
         run: |
-          ! psql -v ON_ERROR_STOP=1 -c "INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status) VALUES ('X', 'Y', 0, 0, 1, 'f', 'abcdef12', 'bogus');"
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+              v_state text;
+              v_con   text;
+          BEGIN
+              INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status)
+              VALUES ('X', 'Y', 0, 0, 1, 'f.zip', 'abcdef12', 'bogus');
+              RAISE EXCEPTION 'UNEXPECTED_PASS';
+          EXCEPTION
+              WHEN check_violation THEN
+                  GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                  IF v_state <> '23514' OR v_con <> 'ck_lease_state_invariant' THEN
+                      RAISE EXCEPTION 'MISMATCH: state=% con=%', v_state, v_con;
+                  END IF;
+          END $$;
+
+          BEGIN;
+          CREATE TEMP TABLE ts_status_enum_probe (LIKE public.training_sets INCLUDING CONSTRAINTS INCLUDING DEFAULTS);
+          ALTER TABLE ts_status_enum_probe DROP CONSTRAINT ck_lease_state_invariant;
+          DO $probe$
+          DECLARE
+              v_state text;
+              v_con   text;
+          BEGIN
+              INSERT INTO ts_status_enum_probe(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status)
+              VALUES ('X', 'Y', 0, 0, 1, 'f.zip', 'abcdef12', 'bogus');
+              RAISE EXCEPTION 'UNEXPECTED_PASS';
+          EXCEPTION
+              WHEN check_violation THEN
+                  GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                  IF v_state <> '23514' OR v_con <> 'ck_status_enum' THEN
+                      RAISE EXCEPTION 'MISMATCH_PROBE: state=% con=%', v_state, v_con;
+                  END IF;
+          END $probe$;
+          ROLLBACK;
+          SQL
       - name: Reject unsent row with lease populated (ck_lease_state_invariant)
         run: |
-          ! psql -v ON_ERROR_STOP=1 -c "INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) VALUES ('X', 'Y', 0, 0, 1, 'f', 'abcdef12', 'unsent', '00000000-0000-0000-0000-000000000001', NOW(), NOW());"
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+              v_state text;
+              v_con   text;
+          BEGIN
+              INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at)
+              VALUES ('X', 'Y', 0, 0, 1, 'f.zip', 'abcdef12', 'unsent', '00000000-0000-0000-0000-000000000001', NOW(), NOW());
+              RAISE EXCEPTION 'UNEXPECTED_PASS';
+          EXCEPTION
+              WHEN check_violation THEN
+                  GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                  IF v_state <> '23514' OR v_con <> 'ck_lease_state_invariant' THEN
+                      RAISE EXCEPTION 'MISMATCH: state=% con=%', v_state, v_con;
+                  END IF;
+          END $$;
+          SQL
       - name: Reject reserved row without lease (ck_lease_state_invariant)
         run: |
-          ! psql -v ON_ERROR_STOP=1 -c "INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status) VALUES ('X', 'Y', 0, 0, 1, 'f', 'abcdef12', 'reserved');"
-      - name: Accept a valid unsent row (positive control)
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+              v_state text;
+              v_con   text;
+          BEGIN
+              INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash, status)
+              VALUES ('X', 'Y', 0, 0, 1, 'f.zip', 'abcdef12', 'reserved');
+              RAISE EXCEPTION 'UNEXPECTED_PASS';
+          EXCEPTION
+              WHEN check_violation THEN
+                  GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                  IF v_state <> '23514' OR v_con <> 'ck_lease_state_invariant' THEN
+                      RAISE EXCEPTION 'MISMATCH: state=% con=%', v_state, v_con;
+                  END IF;
+          END $$;
+          SQL
+      - name: Reject invalid relative file_path variants (ck_training_sets_file_path_relative)
         run: |
-          psql -v ON_ERROR_STOP=1 -c "INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash) VALUES ('TEST', 'T', 0, 0, 1, '/tmp/f.zip', 'abcdef12');"
-          COUNT=$(psql -tAc "SELECT count(*) FROM training_sets WHERE stock_code='TEST';")
-          [[ "$COUNT" == "1" ]] || { echo "FAIL: valid insert did not persist"; exit 1; }
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+              v_fp    text;
+              v_state text;
+              v_con   text;
+              bad_paths text[] := ARRAY[
+                  '/data/training-sets/000001.SZ_1756656000.zip',
+                  'sub/000001.SZ_1756656000.zip',
+                  'a..b.zip',
+                  '.hidden.zip',
+                  '000001.SZ_1756656000.ZIP',
+                  'f',
+                  'a.db',
+                  '',
+                  E'a\\b.zip',
+                  E'a.zip\n',
+                  '测试.zip',
+                  repeat('a', 252) || '.zip'
+              ];
+          BEGIN
+              FOREACH v_fp IN ARRAY bad_paths LOOP
+                  BEGIN
+                      INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+                      VALUES ('X', 'Y', 0, 0, 2, v_fp, 'abcdef12');
+                      RAISE EXCEPTION 'UNEXPECTED_PASS for %', v_fp;
+                  EXCEPTION
+                      WHEN check_violation THEN
+                          GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                          IF v_state <> '23514' OR v_con <> 'ck_training_sets_file_path_relative' THEN
+                              RAISE EXCEPTION 'MISMATCH for %: state=% con=%', v_fp, v_state, v_con;
+                          END IF;
+                  END;
+              END LOOP;
+          END $$;
+          SQL
+      - name: Accept valid relative file_path controls
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+          VALUES
+              ('TEST', 'T', 0, 0, 1, 'f.zip', 'abcdef12'),
+              ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2, '000001.SZ_1756656000.zip', 'd05c7a27'),
+              ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 2, repeat('a', 251) || '.zip', '3b487658');
+          SQL
+          COUNT=$(psql -tAc "SELECT count(*) FROM training_sets WHERE stock_code IN ('TEST', '000001.SZ');")
+          [[ "$COUNT" == "3" ]] || { echo "FAIL: expected 3 valid rows, got $COUNT"; exit 1; }
+      - name: Rehearse 0006 migration and rollback in isolated database (kt_mig_rehearsal)
+        run: |
+          createdb kt_mig_rehearsal
+          git show b9ceb359:backend/sql/schema.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal
+
+          psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal <<'SQL'
+          INSERT INTO stocks (code, name)
+          VALUES ('000001.SZ', '000001.SZ'),
+                 ('600519.SH', '600519.SH')
+          ON CONFLICT (code) DO NOTHING;
+
+          INSERT INTO training_sets
+              (stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash,
+               status, lease_id, lease_expires_at, reserved_at)
+          VALUES
+              ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,
+               '/data/training-sets/000001.SZ_1756656000.zip', 'd05c7a27',
+               'unsent', NULL, NULL, NULL),
+              ('600519.SH', '600519.SH', 1762099200, 1782835199, 2,
+               '/data/training-sets/600519.SH_1762099200.zip', '3ed63584',
+               'reserved', '11111111-1111-4111-8111-111111111111'::uuid,
+               TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+              ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 2,
+               '/data/training-sets/000001.SZ_1762099200.zip', '3b487658',
+               'sent', '22222222-2222-4222-8222-222222222222'::uuid,
+               TIMESTAMPTZ '2026-12-03 11:00:00+00', TIMESTAMPTZ '2026-12-03 10:50:00+00');
+          SQL
+
+          SNAP_LIFECYCLE=$(psql -d kt_mig_rehearsal -tAc "SELECT string_agg(id || '|' || status || '|' || COALESCE(lease_id::text,'<NULL>') || '|' || COALESCE(to_char(lease_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'<NULL>') || '|' || COALESCE(to_char(reserved_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'<NULL>'), E'\n' ORDER BY id) FROM public.training_sets;")
+
+          ERR_LOG=$(mktemp)
+          if psql -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -d kt_mig_rehearsal -f backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql 2>"$ERR_LOG"; then
+              cat "$ERR_LOG"
+              rm -f "$ERR_LOG"
+              echo "FAIL: 0006/forward.sql must fail-closed before p11c"
+              exit 1
+          fi
+          cat "$ERR_LOG"
+          grep -q '23514' "$ERR_LOG" && grep -q 'ck_training_sets_file_path_relative' "$ERR_LOG" || {
+              rm -f "$ERR_LOG"
+              echo "FAIL: expected 23514 + ck_training_sets_file_path_relative"
+              exit 1
+          }
+          rm -f "$ERR_LOG"
+
+          psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql
+          psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql
+
+          P6B_NEW=$(psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          printf '%s\n' "$P6B_NEW"
+          printf '%s\n' "$P6B_NEW" | grep -q 'P6b GATE PASS: 38 列 + 16 约束' || { echo "FAIL: post-0006 P6b did not pass"; exit 1; }
+
+          SNAP_AFTER_FWD=$(psql -d kt_mig_rehearsal -tAc "SELECT string_agg(id || '|' || status || '|' || COALESCE(lease_id::text,'<NULL>') || '|' || COALESCE(to_char(lease_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'<NULL>') || '|' || COALESCE(to_char(reserved_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'<NULL>'), E'\n' ORDER BY id) FROM public.training_sets;")
+          [[ "$SNAP_AFTER_FWD" == "$SNAP_LIFECYCLE" ]] || { echo "FAIL: lifecycle columns mutated by forward migration"; exit 1; }
+
+          psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql
+          psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f docs/runbooks/2026-12-02-qmt-nas-p11c-rollback-file-path.sql
+
+          SNAP_AFTER_RB=$(psql -d kt_mig_rehearsal -tAc "SELECT string_agg(id || '|' || status || '|' || COALESCE(lease_id::text,'<NULL>') || '|' || COALESCE(to_char(lease_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'<NULL>') || '|' || COALESCE(to_char(reserved_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'<NULL>'), E'\n' ORDER BY id) FROM public.training_sets;")
+          [[ "$SNAP_AFTER_RB" == "$SNAP_LIFECYCLE" ]] || { echo "FAIL: lifecycle columns mutated by rollback"; exit 1; }
+
+          PATHS_AFTER_RB=$(psql -d kt_mig_rehearsal -tAc "SELECT string_agg(file_path, ',' ORDER BY id) FROM public.training_sets;")
+          [[ "$PATHS_AFTER_RB" == "/data/training-sets/000001.SZ_1756656000.zip,/data/training-sets/600519.SH_1762099200.zip,/data/training-sets/000001.SZ_1762099200.zip" ]] || { echo "FAIL: paths after rollback mismatch: $PATHS_AFTER_RB"; exit 1; }
+
+          P6B_OLD=$(git show b9ceb359:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f - 2>&1)
+          printf '%s\n' "$P6B_OLD"
+          printf '%s\n' "$P6B_OLD" | grep -q 'P6b GATE PASS: 38 列 + 15 约束' || { echo "FAIL: post-rollback historical P6b did not pass"; exit 1; }
 
   sqlite-runtime-smoke:
     name: SQLite training-set + app schemas

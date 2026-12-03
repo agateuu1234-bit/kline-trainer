@@ -159,10 +159,56 @@ def test_training_sets_has_required_check_constraints():
     required = {
         "ck_content_hash_crc32_lowercase",
         "ck_status_enum",
+        "ck_training_sets_file_path_relative",
         "ck_lease_state_invariant",
     }
     missing = required - names
     assert not missing, f"missing CHECK constraints: {missing}; got {names}"
+
+
+def test_training_sets_file_path_relative_check_ast():
+    """schema.sql ck_training_sets_file_path_relative AST: case-sensitive ~ + .. + len <= 255."""
+    from pglast.visitors import Visitor
+
+    stmts = _parse_schema()
+    training_sets = next(
+        s.stmt
+        for s in stmts
+        if isinstance(s.stmt, CreateStmt)
+        and s.stmt.relation.relname == "training_sets"
+    )
+    check = next(
+        c for c in training_sets.tableElts
+        if isinstance(c, Constraint)
+        and c.contype == pglast.enums.ConstrType.CONSTR_CHECK
+        and c.conname == "ck_training_sets_file_path_relative"
+    )
+    regex_nodes: list[tuple[str, str]] = []
+
+    class _RegexVisitor(Visitor):
+        def visit_A_Expr(self, ancestors, node):  # noqa: N802
+            ops = [n.sval for n in (node.name or ()) if hasattr(n, "sval")]
+            lexpr = node.lexpr
+            rexpr = node.rexpr
+            if (
+                lexpr.__class__.__name__ == "ColumnRef"
+                and [f.sval for f in (lexpr.fields or ()) if hasattr(f, "sval")] == ["file_path"]
+                and ops
+                and "~" in ops[0]
+            ):
+                assert rexpr.__class__.__name__ == "A_Const" and not getattr(rexpr, "isnull", False)
+                assert rexpr.val.__class__.__name__ == "String"
+                regex_nodes.append((ops[0], str(rexpr.val.sval)))
+
+    _RegexVisitor()(check.raw_expr)
+    expected_regex = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
+    assert regex_nodes == [("~", expected_regex)], (
+        f"ck_training_sets_file_path_relative regex AST mismatch: {regex_nodes!r}"
+    )
+
+    rendered = pglast.stream.RawStream()(check.raw_expr).lower()
+    assert "pg_catalog.position(file_path, '..') = 0" in rendered
+    assert "char_length(file_path) <= 255" in rendered
 
 
 # ---- Plan 2a：D1 DDL（OHLC DOUBLE / file_path TEXT / stock_coverage）----

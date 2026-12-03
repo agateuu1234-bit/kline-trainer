@@ -255,7 +255,7 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
 按上述输出严格走三路分流（缺 `QUERY_OK` 立即停机查 `ssh`/`docker`）：
 
 1. **全新空卷（`VOLUME_ABSENT` 且 `ENV_ABSENT`）**：
-   - 执行下方 **P5** 生成并写入 `$DIR/.env`（含 `test ! -e "$D/.env"` 与 `set -C` 防覆写，口令永不入屏幕或模型上下文）→ 执行 **P6** 加载 HEAD `schema.sql` 建库 → 直接执行新版 **P6b** 校验（Stage 2 收口后为 63/63 PASS；无存量 3 行，**不跑** `0006/triage.sql`）→ **P7** 复制并校验 3 个第 2 代 ZIP CRC32 → **P8**（仅测 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
+   - 执行下方 **P5** 生成并写入 `$DIR/.env`（含 `test ! -e "$D/.env"` 与 `set -C` 防覆写，口令永不入屏幕或模型上下文）→ 执行 **P6** 加载 HEAD `schema.sql` 建库 → 直接执行新版 **P6b** 校验（38 列 + 16 约束 + 9 索引 = 63/63 PASS；无存量 3 行，**不跑** `0006/triage.sql`）→ **P7** 复制并校验 3 个第 2 代 ZIP CRC32 → **P8**（仅测 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
 2. **冲突现场（`VOLUME_ABSENT` 但 `ENV_EXISTS`）**：
    - ⛔ **立即停机！** 先只读排查是否连错 NAS / Docker context 或误判卷名（核查 `ssh $NAS "hostname; docker context ls; env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker volume ls --format '{{.Name}}'"`）；
    - **仅当确认绝对无历史数据卷且经人工显式确认后**，将旧 `.env` 归档移走（例如 `mv "$DIR/.env" "$DIR/.env.archived.$(date +%Y%m%d-%H%M%S)"`）再重跑 P5。
@@ -581,7 +581,7 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
      **跳过 `p11c`**（严禁重跑），直接续跑上方的 `sql/migrations/0006_training_sets_relative_file_path/forward.sql` → 复跑 `triage.sql` 确认为 **`S2`**；
    - **`S2`**（`n_total=3 AND new_extra=0 AND new_missing=0 AND con_any=1 AND con_valid=1 AND sv_default IS NULL`）：
      **跳过 `p11c` 与 `0006/forward.sql`**，直接进入第 4 步。
-4. **仅在确认进入 `S2` 终态后**，执行下方 **P6b** 硬门校验全部吻合（Stage 2 收口后为 63/63 PASS），随后直接跳至 **P8**（并在 P8 原地做 3 行回环只读下载烟测，跳过 P9–P11）。
+4. **仅在确认进入 `S2` 终态后**，执行下方 **P6b** 硬门校验全部吻合（63/63 PASS），随后直接跳至 **P8**（并在 P8 原地做 3 行回环只读下载烟测，跳过 P9–P11）。
 5. **应急回滚次序**：若因故须回退到仍读取容器路径的旧版镜像，必须严格按序执行 **`0006/rollback.sql` → `p11c-rollback`** 回到 `S0`，复查 `triage.sql == S0` 并用历史 `b9ceb359` 的 62 项 P6b 校验通过后方可启回旧版镜像：
 
 ```
@@ -795,7 +795,7 @@ ssh $NAS "grep -c ERROR /tmp/schema-load.log; echo GREP_DONE"
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
 ```
 
-- ✅ 通过：命令**只打印不合格项**，所以健康库上表格是 `(0 rows)`，末尾出现 `NOTICE: P6b GATE PASS: 38 列 + 15 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项`（注：Stage 2 收口后为 16 约束 / 63 项）
+- ✅ 通过：命令**只打印不合格项**，所以健康库上表格是 `(0 rows)`，末尾出现 `NOTICE: P6b GATE PASS: 38 列 + 16 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项`
 - ❌ 有任何一行被打出来：命令会以**非零码**退出并打印 `P6b GATE FAIL`。**严禁直接默认跳 `P6-RESET`**：
   - 若为**全新空卷**或已获独立销毁授权的重建：停下核查 `schema.sql` 与快照是否对齐或走授权 `P6-RESET`；
   - 若为**半成品新卷**：转回 P5-pre **F1** 核查（`CREATE TABLE IF NOT EXISTS` 仅覆盖缺失表；错表结构需停机授权 `P6-RESET`）；
@@ -807,7 +807,7 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 | 类别 | 查什么 |
 |---|---|
 | 列（38 个） | 每张表每一列的**类型**（含长度精度）、**能不能为空**、**默认值** |
-| 约束（15 条） | **主键 / 外键 / 唯一 / CHECK 全四类**，按「所属表 + 名字」匹配，比对**完整定义原文** |
+| 约束（16 条） | **主键 / 外键 / 唯一 / CHECK 全四类**，按「所属表 + 名字」匹配，比对**完整定义原文** |
 | 索引（9 条） | 完整索引定义，**含部分索引的 `WHERE` 条件与列的顺序** |
 
 六种失败标签各自的含义：

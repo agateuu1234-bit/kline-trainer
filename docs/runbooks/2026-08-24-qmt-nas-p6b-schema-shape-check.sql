@@ -18,7 +18,7 @@
 --   ③ 索引：pg_indexes 的完整 indexdef（**含部分索引的 WHERE 谓词与有序列**）。
 --
 -- ⚠️ 本文件是 backend/sql/schema.sql 在 PostgreSQL 15.12 上产出形状的**快照**：
---    schema.sql md5 = b573b453e6fdaf8e28a00065f8309207
+--    schema.sql md5 = e2a6423778a1d6724318d5155ad9575a
 --    若 schema.sql 变了，本文件必须重新生成（症状：在**全新空卷**上本门也会红 ——
 --    全新卷还红就说明是快照过期，不是部署有问题）。
 --
@@ -80,6 +80,7 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('training_sets', 'ck_content_hash_crc32_lowercase', $p6b$CHECK ((content_hash ~ '^[0-9a-f]{8}$'::text))$p6b$),
     ('training_sets', 'ck_lease_state_invariant', $p6b$CHECK (((((status)::text = 'unsent'::text) AND (lease_id IS NULL) AND (lease_expires_at IS NULL) AND (reserved_at IS NULL)) OR (((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying])::text[])) AND (lease_id IS NOT NULL) AND (lease_expires_at IS NOT NULL) AND (reserved_at IS NOT NULL))))$p6b$),
     ('training_sets', 'ck_status_enum', $p6b$CHECK (((status)::text = ANY ((ARRAY['unsent'::character varying, 'reserved'::character varying, 'sent'::character varying])::text[])))$p6b$),
+    ('training_sets', 'ck_training_sets_file_path_relative', $p6b$CHECK (((file_path ~ '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$'::text) AND (POSITION(('..'::text) IN (file_path)) = 0) AND (char_length(file_path) <= 255)))$p6b$),
     ('training_sets', 'training_sets_pkey', $p6b$PRIMARY KEY (id)$p6b$),
     ('training_sets', 'uq_stock_start', $p6b$UNIQUE (stock_code, start_datetime)$p6b$);
 
@@ -163,7 +164,7 @@ SELECT * FROM p6b_col_report
 UNION ALL SELECT * FROM p6b_con_report
 UNION ALL SELECT * FROM p6b_idx_report;
 
--- 只打印不合格项（合格项 62 条，全打出来会淹没结论）
+-- 只打印不合格项（合格项 63 条，全打出来会淹没结论）
 SELECT kind, name, verdict, left(expected, 70) AS expected_head, left(actual, 70) AS actual_head
 FROM p6b WHERE verdict <> 'pass' ORDER BY kind, name;
 
@@ -173,16 +174,16 @@ BEGIN
     SELECT count(*) INTO n_col FROM p6b_want_col;
     SELECT count(*) INTO n_con FROM p6b_want_con;
     SELECT count(*) INTO n_idx FROM p6b_want_idx;
-    IF n_col <> 38 OR n_con <> 15 OR n_idx <> 9 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/38，约束 %/15，索引 %/9）', n_col, n_con, n_idx;
+    IF n_col <> 38 OR n_con <> 16 OR n_idx <> 9 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/38，约束 %/16，索引 %/9）', n_col, n_con, n_idx;
     END IF;
     SELECT count(*) FILTER (WHERE verdict <> 'pass'), count(*) FILTER (WHERE verdict = 'pass')
       INTO bad, n_pass FROM p6b;
     IF bad > 0 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: % 条不符（见上表）—— 停止，销毁卷重来，不得往下插数据', bad;
+        RAISE EXCEPTION 'P6b GATE FAIL: % 条不符（见上表）—— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请转 0005/0006 只读分诊与迁移恢复', bad;
     END IF;
-    IF n_pass <> 62 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 62 条 —— 判据本身没跑满', n_pass;
+    IF n_pass <> 63 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 63 条 —— 判据本身没跑满', n_pass;
     END IF;
-    RAISE NOTICE 'P6b GATE PASS: 38 列 + 15 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项';
+    RAISE NOTICE 'P6b GATE PASS: 38 列 + 16 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项';
 END $$;

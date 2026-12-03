@@ -408,3 +408,60 @@ def test_migration_0006_rollback_drops_constraint_and_clears_comment():
     assert comment_targets == [["public", "training_sets", "file_path"]], (
         f"rollback.sql COMMENT ON COLUMN 必须精确限定为 public.training_sets.file_path，实测 {comment_targets!r}"
     )
+
+
+def test_migration_0006_comment_text_is_byte_identical_to_schema_sql():
+    """schema.sql 与 0006/forward.sql 的 training_sets.file_path 列注释字面量必须逐字节相等。"""
+    pat = re.compile(
+        r"COMMENT\s+ON\s+COLUMN\s+(?:public\.)?training_sets\.file_path\s+IS\s+'([^']*)'",
+        re.IGNORECASE,
+    )
+    schema_text = (MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8")
+    fwd_text = (MIG_0006 / "forward.sql").read_text(encoding="utf-8")
+    m_schema = pat.search(schema_text)
+    m_fwd = pat.search(fwd_text)
+    assert m_schema, "schema.sql 里找不到 training_sets.file_path 的列注释"
+    assert m_fwd, "0006/forward.sql 里找不到 training_sets.file_path 的列注释"
+    assert m_schema.group(1) == m_fwd.group(1), (
+        "schema.sql 与 0006/forward.sql 的 file_path 列注释文字不一致:\n"
+        f"  schema.sql：{m_schema.group(1)!r}\n"
+        f"  forward.sql：{m_fwd.group(1)!r}"
+    )
+
+
+def test_migration_0006_check_ast_matches_schema_sql():
+    """0006/forward.sql 与 schema.sql 的 ck_training_sets_file_path_relative CHECK AST 必须等价。"""
+    schema_stmts = [s.stmt for s in pglast.parse_sql((MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8"))]
+    schema_ts = next(
+        stmt for stmt in schema_stmts
+        if stmt.__class__.__name__ == "CreateStmt"
+        and stmt.relation
+        and stmt.relation.relname == "training_sets"
+    )
+    schema_check = next(
+        e for e in schema_ts.tableElts
+        if isinstance(e, Constraint)
+        and e.contype == ConstrType.CONSTR_CHECK
+        and e.conname == "ck_training_sets_file_path_relative"
+    )
+
+    fwd_stmts = [s.stmt for s in pglast.parse_sql((MIG_0006 / "forward.sql").read_text(encoding="utf-8"))]
+    fwd_check = next(
+        cmd.def_
+        for stmt in fwd_stmts
+        if isinstance(stmt, AlterTableStmt)
+        and stmt.relation
+        and stmt.relation.schemaname == "public"
+        and stmt.relation.relname == "training_sets"
+        for cmd in (stmt.cmds or ())
+        if cmd.subtype == AlterTableType.AT_AddConstraint
+        and isinstance(cmd.def_, Constraint)
+        and cmd.def_.contype == ConstrType.CONSTR_CHECK
+        and cmd.def_.conname == "ck_training_sets_file_path_relative"
+    )
+
+    schema_expr = pglast.stream.RawStream()(schema_check.raw_expr)
+    fwd_expr = pglast.stream.RawStream()(fwd_check.raw_expr)
+    assert schema_expr == fwd_expr, (
+        f"0006/forward.sql 与 schema.sql CHECK AST 不一致:\n  schema={schema_expr}\n  0006={fwd_expr}"
+    )
