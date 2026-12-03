@@ -10,6 +10,18 @@ from typing import IO, Optional
 # 与 PostgreSQL CHECK 约束严格等价的单层 .zip 文件名正则（全 ASCII）
 _RELATIVE_FILE_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip", re.ASCII)
 _MAX_FILE_PATH_LENGTH = 255
+_LEAF_PROBE_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.ENXIO,
+        errno.EOPNOTSUPP,
+        getattr(errno, "ENOTSUP", None),
+        errno.ENODEV,
+        errno.EISDIR,
+        getattr(errno, "EMLINK", None),
+    )
+    if code is not None
+)
 
 
 class TrainingSetPathError(ValueError):
@@ -160,19 +172,20 @@ def read_training_set_bytes(root_fd: int, file_path: str) -> bytes:
             raise TrainingSetPathEscapeError(
                 f"训练组目标路径拒绝跟随或越界: {valid_name!r} ({exc})"
             ) from exc
-        try:
-            probed = os.stat(valid_name, dir_fd=root_fd, follow_symlinks=False)
-        except OSError:
-            probed = None
-        if probed is not None:
-            if stat.S_ISLNK(probed.st_mode):
-                raise TrainingSetPathEscapeError(
-                    f"训练组目标为符号链接: {valid_name!r}"
-                ) from exc
-            if not stat.S_ISREG(probed.st_mode):
-                raise NotRegularTrainingSetFileError(
-                    f"训练组目标不是普通文件: {valid_name!r}"
-                ) from exc
+        if exc.errno in _LEAF_PROBE_ERRNOS:
+            try:
+                probed = os.stat(valid_name, dir_fd=root_fd, follow_symlinks=False)
+            except OSError:
+                probed = None
+            if probed is not None:
+                if stat.S_ISLNK(probed.st_mode):
+                    raise TrainingSetPathEscapeError(
+                        f"训练组目标为符号链接: {valid_name!r}"
+                    ) from exc
+                if not stat.S_ISREG(probed.st_mode):
+                    raise NotRegularTrainingSetFileError(
+                        f"训练组目标不是普通文件: {valid_name!r}"
+                    ) from exc
         raise
 
     pending: Optional[BaseException] = None

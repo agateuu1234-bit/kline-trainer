@@ -640,7 +640,7 @@ async def _fetch_existing_starts(conn, stock_code: str) -> set:
     """uq_stock_start：该股已登记的所有 start_datetime，作 build_training_windows
     的 exclude_starts（把唯一性变成候选资格，而非事后撞库重来）。"""
     rows = await conn.fetch(
-        "SELECT start_datetime FROM training_sets WHERE stock_code=$1", stock_code)
+        "SELECT start_datetime FROM public.training_sets WHERE stock_code=$1", stock_code)
     return {int(r["start_datetime"]) for r in rows}
 
 
@@ -648,7 +648,7 @@ async def _exists_start(conn, stock_code: str, start_datetime: int) -> bool:
     """D7：幂等预检——schema.sql 有 uq_stock_start UNIQUE(stock_code,start_datetime) 作硬底线；
     本 SELECT 预检让冲突走"重选起始点"的干净 UX（而非撞 UNIQUE 抛 UniqueViolationError）。"""
     row = await conn.fetchrow(
-        "SELECT 1 FROM training_sets WHERE stock_code=$1 AND start_datetime=$2",
+        "SELECT 1 FROM public.training_sets WHERE stock_code=$1 AND start_datetime=$2",
         stock_code, start_datetime)
     return row is not None
 
@@ -662,7 +662,7 @@ async def _register_training_set(conn, gts: GeneratedTrainingSet) -> Optional[in
     asyncpg 抛 UniqueViolationError → **穿出 generate_batch**（它只捕
     GenerateSkipException）→ 中止整轮 sweep，而不是干净跳过这一只股。"""
     return await conn.fetchval(
-        "INSERT INTO training_sets (stock_code, stock_name, start_datetime, end_datetime, "
+        "INSERT INTO public.training_sets (stock_code, stock_name, start_datetime, end_datetime, "
         "schema_version, file_path, content_hash) VALUES ($1,$2,$3,$4,$5,$6,$7) "
         "ON CONFLICT (stock_code, start_datetime) DO NOTHING RETURNING id",
         gts.stock_code, gts.stock_name, gts.start_datetime, gts.end_datetime,

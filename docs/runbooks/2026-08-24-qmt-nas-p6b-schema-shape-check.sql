@@ -15,7 +15,8 @@
 --   ① 列：每张表每一列的 format_type（含长度/精度）、可空性、默认值表达式；
 --   ② 约束：PRIMARY KEY / FOREIGN KEY / UNIQUE / CHECK 全部四类，按 (所属表, 名字)
 --      匹配、比对 pg_get_constraintdef() 完整定义，限定 connamespace='public'；
---   ③ 索引：pg_indexes 的完整 indexdef（**含部分索引的 WHERE 谓词与有序列**）。
+--   ③ 索引：pg_indexes 的完整 indexdef（**含部分索引的 WHERE 谓词与有序列**）；
+--   ④ 表持久性：四张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
 --
 -- ⚠️ 本文件是 backend/sql/schema.sql 在 PostgreSQL 15.12 上产出形状的**快照**：
 --    schema.sql md5 = e2a6423778a1d6724318d5155ad9575a
@@ -169,7 +170,7 @@ SELECT kind, name, verdict, left(expected, 70) AS expected_head, left(actual, 70
 FROM p6b WHERE verdict <> 'pass' ORDER BY kind, name;
 
 DO $$
-DECLARE bad int; n_col int; n_con int; n_idx int; n_pass int;
+DECLARE bad int; n_col int; n_con int; n_idx int; n_pass int; unlogged_tbls text;
 BEGIN
     SELECT count(*) INTO n_col FROM p6b_want_col;
     SELECT count(*) INTO n_con FROM p6b_want_con;
@@ -181,6 +182,17 @@ BEGIN
       INTO bad, n_pass FROM p6b;
     IF bad > 0 THEN
         RAISE EXCEPTION 'P6b GATE FAIL: % 条不符（见上表）—— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请转 0005/0006 只读分诊与迁移恢复', bad;
+    END IF;
+    SELECT string_agg(c.relname || '(' || c.relpersistence::text || ')', ', ' ORDER BY c.relname)
+      INTO unlogged_tbls
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relkind = 'r'
+       AND c.relname IN ('klines', 'stock_coverage', 'stocks', 'training_sets')
+       AND c.relpersistence <> 'p';
+    IF unlogged_tbls IS NOT NULL THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 业务表非持久 logged 表（relpersistence <> p）：% —— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请人工只读排查恢复', unlogged_tbls;
     END IF;
     IF n_pass <> 63 THEN
         RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 63 条 —— 判据本身没跑满', n_pass;

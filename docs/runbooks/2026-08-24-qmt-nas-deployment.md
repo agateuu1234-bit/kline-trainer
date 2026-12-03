@@ -625,7 +625,7 @@ ssh $NAS "grep -qx 'name: kline-trainer' \"$DIR/docker-compose.yml\" && echo PRO
 
 > ⚠️ **这道屏障必须从这里一直保持到卷被删掉**（codex 评审 R23）。
 > 上一版只做了两件不够的事：停掉后端、然后查一次 `pg_stat_activity`。可是那是**一次性快照，不是屏障** —— 查完之后任何人都还能连进来写，那笔写入既不在备份里、又会随卷一起消失；甚至可能在某张表的指纹算完之后才提交，于是校验还报「一致」。
-> 现在的做法：**把整套服务停掉，改用一个不发布任何端口的临时容器挂那个卷**。没有端口发布 = 网络上根本连不进来，这是**能证明**的屏障，而不是一句约定。
+> 现在的做法：**把整套服务停掉，改用一个无网络隔离（`--network none`）且禁 TCP 监听（`listen_addresses=''`，仅容器内 Unix socket 可达）的不发布端口临时容器挂那个卷**。既无容器网络接入、又无 TCP 监听与端口映射 = 网络与同宿其他容器根本连不进来，这是**能证明**的写入屏障，而不是一句约定。
 
 **2a · 停掉整套服务**（连数据库一起停，才能把卷交给临时容器）
 
@@ -635,10 +635,10 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 
 - ✅ 通过：`ps` 输出为空（没有任何服务在跑）
 
-**2b · 用「不发布端口」的临时容器挂上那个卷**
+**2b · 用「无网络隔离（`--network none`）+ 禁 TCP（`listen_addresses=''`）」的临时容器挂上那个卷**
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker run -d --name kline-trainer-reset-db -v kline-trainer_pgdata:/var/lib/postgresql/data postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c && echo STARTED"
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker run -d --network none --name kline-trainer-reset-db -v kline-trainer_pgdata:/var/lib/postgresql/data postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c -c listen_addresses='' && echo STARTED"
 ```
 
 ```
@@ -647,14 +647,14 @@ ssh $NAS "for i in \$(seq 1 30); do env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix://
 
 - ✅ 通过：打印 `accepting connections`
 
-**2c · 证明屏障成立（这一条是判据，不是走过场）**
+**2c · 证明写入屏障成立（网络 `none` + 零发布端口 + 仅 Unix socket + 零并发会话，缺一即停）**
 
 ```
-ssh $NAS "echo \"发布的端口: [\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker port kline-trainer-reset-db 2>&1)]\"; env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -tA -U kline -d kline_trainer -c \"SELECT count(*) FROM pg_stat_activity WHERE datname='kline_trainer' AND pid <> pg_backend_pid();\""
+ssh $NAS "echo \"网络模式: \$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker inspect -f '{{.HostConfig.NetworkMode}}' kline-trainer-reset-db)\"; echo \"发布的端口: [\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker port kline-trainer-reset-db 2>&1)]\"; echo \"listen_addresses: [\$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -tA -U kline -d kline_trainer -c \"SHOW listen_addresses;\")]\"; echo \"并发会话数: \$(env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-reset-db psql -tA -U kline -d kline_trainer -c \"SELECT count(*) FROM pg_stat_activity WHERE datname='kline_trainer' AND pid <> pg_backend_pid();\")\""
 ```
 
-- ✅ 通过：端口列表是**空的** `[]`（网络上不可达），且连接数打印 `0`
-- ❌ 端口不为空、或连接数不是 0：**立刻停**，屏障没建立起来
+- ✅ 通过：`网络模式: none`、端口列表是**空的** `[]`、`listen_addresses: []`（禁用全部 TCP 监听，仅容器内 Unix socket 可用），且并发会话数打印 `0`
+- ❌ 任一项不符：**立刻停**，屏障没建立起来
 
 **2d · 看清楚里面有什么**（这些数字等下要给你看）
 
@@ -668,7 +668,7 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 
 我会把门 2d 看到的**每张表的行数**报给你。⛔ **在你明确回复「销毁」之前，下面的步骤一律不执行。**
 
-⚠️ 等待期间**屏障一直保持着**（那个临时容器没有端口发布，网络上连不进来），所以这段等待**不再产生写入丢失窗口**。
+⚠️ 等待期间**屏障一直保持着**（临时容器处于 `--network none` 且 `listen_addresses=''`，仅允许本机维护者显式 `docker exec` 经 Unix socket 执行只读检查/备份），所以这段等待**不再产生写入丢失窗口**。
 
 **门 4 · 点头之后：备份 → 校验 → 立刻销毁**（屏障全程不撤）
 
@@ -1020,7 +1020,7 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 **三行回环只读下载烟测（仅在真实 3 行均存在于 `training_sets` 时执行，且不修改租约状态）**：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK
 ```
 
 对 `/tmp/smoke_before.txt` 中的**全部 3 个 `id`** 在 NAS 回环逐一调用 `GET http://127.0.0.1:8010/training-set/{id}/download`，校验 HTTP `200`、`Content-Type: application/zip`、`Content-MD5` 与下载字节 CRC32 均与库内 `content_hash` 完全一致：
@@ -1032,7 +1032,7 @@ clean_env = {\"PATH\": os.environ.get(\"PATH\", \"\"), \"DOCKER_HOST\": \"unix:/
 rows = subprocess.check_output(
     [\"docker\", \"exec\", \"kline-trainer-db-1\", \"psql\", \"-U\", \"kline\", \"-d\", \"kline_trainer\",
      \"-v\", \"ON_ERROR_STOP=1\", \"-AtF\", \"|\", \"-c\",
-     \"SELECT id, content_hash FROM training_sets ORDER BY id;\"],
+     \"SELECT id, content_hash FROM public.training_sets ORDER BY id;\"],
     env=clean_env, text=True,
 ).splitlines()
 if len(rows) != 3:
@@ -1059,7 +1059,7 @@ PY"
 烟测后再次只读导出同一 8 列快照并与 `/tmp/smoke_before.txt` 逐字节比对（必须前后 `id` 集合与全部 8 列逐字段一致，任一差异即中止）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM training_sets ORDER BY id;'" > /tmp/smoke_after.txt && diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt && echo SMOKE_8COL_INVARIANT_OK && rm -f /tmp/smoke_before.txt /tmp/smoke_after.txt
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_after.txt && diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt && echo SMOKE_8COL_INVARIANT_OK && rm -f /tmp/smoke_before.txt /tmp/smoke_after.txt
 ```
 
 ---
@@ -1073,7 +1073,7 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 **NAS-A.1** 插入一条临时行：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c \"INSERT INTO training_sets(stock_code,stock_name,start_datetime,end_datetime,schema_version,file_path,content_hash) VALUES('SMOKE-A','SMOKE-A',0,0,1,'none-a.zip','deadbeef') RETURNING id;\""
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c \"INSERT INTO public.training_sets(stock_code,stock_name,start_datetime,end_datetime,schema_version,file_path,content_hash) VALUES('SMOKE-A','SMOKE-A',0,0,1,'none-a.zip','deadbeef') RETURNING id;\""
 ```
 
 - ✅ 记下返回的 `id`（下面叫 `A_ID`）
@@ -1105,7 +1105,7 @@ ssh $NAS "curl -s --max-time 10 'http://127.0.0.1:8010/training-sets/meta?count=
 **NAS-B.1** 再插一条临时行：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c \"INSERT INTO training_sets(stock_code,stock_name,start_datetime,end_datetime,schema_version,file_path,content_hash) VALUES('SMOKE-B','SMOKE-B',0,0,1,'none-b.zip','deadbeef') RETURNING id;\""
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c \"INSERT INTO public.training_sets(stock_code,stock_name,start_datetime,end_datetime,schema_version,file_path,content_hash) VALUES('SMOKE-B','SMOKE-B',0,0,1,'none-b.zip','deadbeef') RETURNING id;\""
 ```
 
 - ✅ 记下 `B_ID`
@@ -1213,7 +1213,7 @@ print('GATE', 'PASS' if not bad else 'FAIL')
 4. **库存精确 3 行且全部可租约门控**：每次打开或重新打开 `P12` 前，查实总行数与当前可租约行数**同时精确等于 `3`**：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT count(*) AS total_rows, count(*) FILTER (WHERE status = 'unsent' OR (status = 'reserved' AND lease_expires_at <= NOW())) AS reservable_rows FROM training_sets;\""
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT count(*) AS total_rows, count(*) FILTER (WHERE status = 'unsent' OR (status = 'reserved' AND lease_expires_at <= NOW())) AS reservable_rows FROM public.training_sets;\""
 ```
 
    - 若 `total_rows <> 3`（即使多出的第 4 行已为 `'sent'`）：**立即停机排查**（否则 P14 G3 与严格 3 行 P15 均会失败）；
@@ -1322,7 +1322,7 @@ xcrun devicectl device process launch --device <你的设备ID> --environment-va
 G3 的命令（我跑）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c 'SELECT id, stock_code, status FROM training_sets ORDER BY id;'"
+ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c 'SELECT id, stock_code, status FROM public.training_sets ORDER BY id;'"
 ```
 
 ### 验收时会看到、但**不是** bug 的两件事

@@ -83,6 +83,8 @@ sv_meta AS (
             AND d.adnum   = a.attnum
      WHERE n.nspname = 'public'
        AND c.relname = 'training_sets'
+       AND c.relkind = 'r'
+       AND c.relpersistence = 'p'
        AND a.attname = 'schema_version'
        AND NOT a.attisdropped
 )

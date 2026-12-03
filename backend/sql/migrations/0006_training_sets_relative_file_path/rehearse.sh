@@ -736,6 +736,23 @@ SQL
 assert_triage_state "(d2) 含 DEFAULT 1 且容器路径行漂移精准返回 S-UNKNOWN（绝非 S-PRE0005）" \
   "${DB_UNK_D2}" "S-UNKNOWN" "3" "3" "3" "0" "0"
 
+# (e) UNLOGGED 持久性漂移对照组（即使 3 行/约束/列定义齐全，UNLOGGED 表绝不能判 S2 或过 P6b）
+DB_UNK_UNLOGGED="rehearse_0006_unk_unlogged"
+pg_query postgres "CREATE DATABASE ${DB_UNK_UNLOGGED} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_UNK_UNLOGGED}" "${PRE_MIG_SCHEMA}" >/dev/null
+seed_v2_relative_unsent_rows "${DB_UNK_UNLOGGED}"
+pg_run_file "${DB_UNK_UNLOGGED}" "${FORWARD_SQL}" >/dev/null
+assert_triage_state "(e) 转为 UNLOGGED 前处于干净 S2" "${DB_UNK_UNLOGGED}" "S2" "3" "0" "0" "1" "1"
+pg_exec "${DB_UNK_UNLOGGED}" >/dev/null <<'SQL'
+ALTER TABLE public.training_sets SET UNLOGGED;
+SQL
+assert_triage_state "(e) UNLOGGED training_sets 经 triage.sql 精准返回 S-UNKNOWN（绝非 S2）" \
+  "${DB_UNK_UNLOGGED}" "S-UNKNOWN" "3" "0" "0" "1" "1"
+if [ "${MODE}" = "full" ]; then
+  assert_file_rejects "(e) UNLOGGED training_sets 被新版 P6b 拒绝" \
+    "${DB_UNK_UNLOGGED}" "${P6B_SQL}" "P6b GATE FAIL" "relpersistence <> p"
+fi
+
 # ---------- 场景 5：db_fresh（仅 Stage 2 全量模式） ----------
 
 if [ "${MODE}" = "full" ]; then

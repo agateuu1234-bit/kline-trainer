@@ -292,6 +292,55 @@ jobs:
           P6B_OLD=$(git show b9ceb359:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_OLD"
           printf '%s\n' "$P6B_OLD" | grep -q 'P6b GATE PASS: 38 列 + 15 约束' || { echo "FAIL: post-rollback historical P6b did not pass"; exit 1; }
+      - name: Verify P11/P15 runbooks and shadow-schema public qualification (kt_p11_p15_smoke)
+        run: |
+          createdb kt_p11_p15_smoke
+          psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke -f backend/sql/schema.sql
+
+          P11_OUT=$(psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke -f docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql 2>&1)
+          printf '%s\n' "$P11_OUT"
+          printf '%s\n' "$P11_OUT" | grep -q 'P11 GATE PASS' || { echo "FAIL: P11 smoke failed"; exit 1; }
+
+          P15_OUT=$(psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke -f docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql 2>&1)
+          printf '%s\n' "$P15_OUT"
+          printf '%s\n' "$P15_OUT" | grep -q 'P15 GATE PASS' || { echo "FAIL: P15 smoke failed"; exit 1; }
+
+          psql -v ON_ERROR_STOP=1 -d kt_p11_p15_smoke <<'SQL'
+          BEGIN;
+          CREATE SCHEMA shadow;
+          CREATE TABLE shadow.training_sets (LIKE public.training_sets INCLUDING DEFAULTS);
+          SET LOCAL search_path TO shadow, public;
+
+          DO $shadow$
+          DECLARE
+              v_state   text;
+              v_con     text;
+              v_pub_cnt int;
+              v_shd_cnt int;
+          BEGIN
+              BEGIN
+                  INSERT INTO public.training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+                  VALUES ('999999.SZ', 'shadow-probe', 1, 2, 2, '/tmp/bad.zip', 'eeeeeeee');
+                  RAISE EXCEPTION 'UNEXPECTED_PASS';
+              EXCEPTION
+                  WHEN check_violation THEN
+                      GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_con = CONSTRAINT_NAME;
+                      IF v_state <> '23514' OR v_con <> 'ck_training_sets_file_path_relative' THEN
+                          RAISE EXCEPTION 'MISMATCH: state=% con=%', v_state, v_con;
+                      END IF;
+              END;
+
+              INSERT INTO public.training_sets(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+              VALUES ('999999.SZ', 'shadow-probe', 1, 2, 2, '999999.SZ_1.zip', 'eeeeeeee');
+
+              SELECT count(*) INTO v_pub_cnt FROM public.training_sets WHERE stock_code = '999999.SZ';
+              SELECT count(*) INTO v_shd_cnt FROM shadow.training_sets;
+              IF v_pub_cnt <> 1 OR v_shd_cnt <> 0 THEN
+                  RAISE EXCEPTION 'SHADOW_ISOLATION_FAIL: pub=% shadow=%', v_pub_cnt, v_shd_cnt;
+              END IF;
+          END $shadow$;
+          ROLLBACK;
+          SQL
 
   sqlite-runtime-smoke:
     name: SQLite training-set + app schemas

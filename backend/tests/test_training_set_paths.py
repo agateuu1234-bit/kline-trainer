@@ -544,7 +544,7 @@ def test_read_training_set_bytes_preserves_open_exc_when_stat_probe_also_fails(
     root_fd = open_training_sets_root(str(root))
     try:
         def _fail_open(path: str, flags: int, dir_fd: int | None = None) -> int:
-            raise PermissionError(errno.EACCES, "original open permission denied")
+            raise OSError(errno.ENOTSUP, "original open unsupported leaf type")
 
         def _fail_stat(path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> os.stat_result:
             raise OSError(errno.EIO, "probe stat failed")
@@ -552,8 +552,46 @@ def test_read_training_set_bytes_preserves_open_exc_when_stat_probe_also_fails(
         monkeypatch.setattr(os, "open", _fail_open)
         monkeypatch.setattr(os, "stat", _fail_stat)
 
-        with pytest.raises(PermissionError, match="original open permission denied"):
+        with pytest.raises(OSError, match="original open unsupported leaf type"):
             read_training_set_bytes(root_fd, "a.zip")
+    finally:
+        os.close(root_fd)
+
+
+@pytest.mark.parametrize(
+    "op_errno",
+    [errno.EIO, errno.EACCES, errno.EMFILE],
+)
+@pytest.mark.parametrize(
+    "probe_mode",
+    [stat.S_IFIFO | 0o600, stat.S_IFDIR | 0o755, stat.S_IFLNK | 0o777],
+)
+def test_read_training_set_bytes_never_probes_or_masks_operational_open_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    op_errno: int,
+    probe_mode: int,
+) -> None:
+    root = tmp_path.resolve() / "ts_root"
+    root.mkdir()
+    root_fd = open_training_sets_root(str(root))
+    stat_calls: list[str] = []
+    try:
+        def _fail_open(path: str, flags: int, dir_fd: int | None = None) -> int:
+            raise OSError(op_errno, f"operational error {op_errno}")
+
+        def _nonregular_stat(path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> object:
+            stat_calls.append(path)
+            return SimpleNamespace(st_mode=probe_mode)
+
+        monkeypatch.setattr(os, "open", _fail_open)
+        monkeypatch.setattr(os, "stat", _nonregular_stat)
+
+        with pytest.raises(OSError) as exc_info:
+            read_training_set_bytes(root_fd, "a.zip")
+        assert not isinstance(exc_info.value, TrainingSetLeafError)
+        assert exc_info.value.errno == op_errno
+        assert stat_calls == []
     finally:
         os.close(root_fd)
 

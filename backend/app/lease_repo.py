@@ -120,7 +120,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
                 rows = await conn.fetch(
                     """
                     SELECT id, stock_code, stock_name, file_path, schema_version, content_hash
-                    FROM training_sets
+                    FROM public.training_sets
                     WHERE status = 'unsent'
                        OR (status = 'reserved' AND lease_expires_at <= $1)
                     ORDER BY created_at
@@ -131,7 +131,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
                 if ids:
                     await conn.execute(
                         """
-                        UPDATE training_sets
+                        UPDATE public.training_sets
                            SET status = 'reserved', lease_id = $1,
                                lease_expires_at = $2, reserved_at = $3
                          WHERE id = ANY($4)
@@ -147,26 +147,26 @@ class AsyncpgLeaseRepository(LeaseRepository):
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 row = await conn.fetchrow(
-                    "SELECT status, lease_id, lease_expires_at FROM training_sets "
+                    "SELECT status, lease_id, lease_expires_at FROM public.training_sets "
                     "WHERE id = $1 FOR UPDATE", id)
                 row_state = None if row is None else RowState(
                     row["status"], row["lease_id"], row["lease_expires_at"])
                 outcome = decide_confirm(row_state, lease_id, now)
                 if outcome is ConfirmOutcome.COMMIT_SENT:
                     await conn.execute(
-                        "UPDATE training_sets SET status = 'sent' WHERE id = $1", id)
+                        "UPDATE public.training_sets SET status = 'sent' WHERE id = $1", id)
                 return outcome
 
     async def get_file_path(self, id: int) -> Optional[str]:
         """返回相对训练组根目录的规范 zip 文件名（由路由层结合 TRAINING_SETS_DIR 解析），行不存在返 None。"""
         async with self._pool.acquire() as conn:
             return await conn.fetchval(
-                "SELECT file_path FROM training_sets WHERE id = $1", id)
+                "SELECT file_path FROM public.training_sets WHERE id = $1", id)
 
     async def count_unsent(self) -> int:
         async with self._pool.acquire() as conn:
             return await conn.fetchval(
-                "SELECT count(*) FROM training_sets WHERE status = 'unsent'")
+                "SELECT count(*) FROM public.training_sets WHERE status = 'unsent'")
 
     async def rollback_expired(self, now: datetime) -> list[int]:
         """B4 职责 1：过期 reserved → unsent，重置 4 列（spec L813 严格 `<`）。
@@ -175,7 +175,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
             async with conn.transaction():
                 rows = await conn.fetch(
                     """
-                    UPDATE training_sets
+                    UPDATE public.training_sets
                        SET status = 'unsent', lease_id = NULL,
                            lease_expires_at = NULL, reserved_at = NULL
                      WHERE status = 'reserved' AND lease_expires_at < $1

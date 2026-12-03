@@ -414,6 +414,43 @@ def test_download_runtime_oserror_eio_returns_500(monkeypatch, tmp_path):
     _assert_no_path_leak(r, ts_dir)
 
 
+@pytest.mark.parametrize("op_errno", [errno.EIO, errno.EACCES, errno.EMFILE])
+def test_download_operational_open_errors_not_masked_to_404_when_leaf_nonregular(
+    monkeypatch,
+    tmp_path,
+    op_errno,
+):
+    import os
+    from types import SimpleNamespace
+    import stat
+
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    (ts_dir / "x.zip").mkdir()  # non-regular leaf on disk
+    row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
+    client, _ = _client([row], training_sets_dir=ts_dir)
+
+    real_open = os.open
+    real_stat = os.stat
+
+    def _op_fail_leaf(path: str, flags: int, dir_fd: int | None = None) -> int:
+        if path == "x.zip":
+            raise OSError(op_errno, f"open failed {op_errno} at {ts_dir}")
+        return real_open(path, flags, dir_fd=dir_fd) if dir_fd is not None else real_open(path, flags)
+
+    def _fake_stat(path, *, dir_fd=None, follow_symlinks=True):
+        if path == "x.zip" and dir_fd is not None:
+            return SimpleNamespace(st_mode=stat.S_IFIFO | 0o600)
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "open", _op_fail_leaf)
+    monkeypatch.setattr(os, "stat", _fake_stat)
+    r = client.get("/training-set/101/download")
+    assert r.status_code == 500
+    assert r.json() == {"error": "internal_error"}
+    _assert_no_path_leak(r, ts_dir)
+
+
 def test_download_bare_file_not_found_error_returns_500(monkeypatch, tmp_path):
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()

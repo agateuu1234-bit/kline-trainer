@@ -171,7 +171,7 @@ class _FakeConn:
                 hit = df.to_dict("records")
                 self._rows_cache[key] = hit
             return hit
-        if "SELECT start_datetime FROM training_sets" in query:
+        if "SELECT start_datetime FROM public.training_sets" in query:
             self.calls.append("fetch:_fetch_existing_starts")
             return [{"start_datetime": r["start_datetime"]} for r in self.registered]
         if "SELECT code FROM stocks" in query:
@@ -182,7 +182,7 @@ class _FakeConn:
         if "FROM stock_coverage" in query:
             self.calls.append("fetch:_fetch_dense_coverage")
             return self.coverage
-        if "FROM training_sets WHERE stock_code" in query:
+        if "FROM public.training_sets WHERE stock_code" in query:
             code, start = args
             hit = any(r["stock_code"] == code and r["start_datetime"] == start
                       for r in self.registered)
@@ -208,7 +208,7 @@ class _FakeConn:
                 "advisory_unlock(IMPORT_GEN)" if len(args) == 2 else "advisory_unlock(B2_GEN)")
             self.lock_calls.append("unlock")
             return True
-        if "INSERT INTO training_sets" in query:
+        if "INSERT INTO public.training_sets" in query:
             assert "ON CONFLICT" in query, (
                 "登记 SQL 必须用 ON CONFLICT DO NOTHING 原子处理 uq_stock_start"
                 "（codex PF2-R2-F2）")
@@ -678,7 +678,7 @@ class _MultiStockFakeConn:
             if df is None or df.empty:
                 return []
             return df.to_dict("records")
-        if "SELECT start_datetime FROM training_sets" in query:
+        if "SELECT start_datetime FROM public.training_sets" in query:
             (code,) = args
             return [{"start_datetime": r["start_datetime"]} for r in self.registered
                     if r["stock_code"] == code]
@@ -688,7 +688,7 @@ class _MultiStockFakeConn:
         if "FROM stock_coverage" in query:
             (code,) = args
             return self.stocks[code]["coverage"]
-        if "FROM training_sets WHERE stock_code" in query:
+        if "FROM public.training_sets WHERE stock_code" in query:
             code, start = args
             hit = any(r["stock_code"] == code and r["start_datetime"] == start
                       for r in self.registered)
@@ -702,7 +702,7 @@ class _MultiStockFakeConn:
         if "pg_advisory_unlock" in query:
             self.lock_calls.append("unlock")
             return True
-        if "INSERT INTO training_sets" in query:
+        if "INSERT INTO public.training_sets" in query:
             assert "ON CONFLICT" in query
             code, start = args[0], args[2]
             if any(r["stock_code"] == code and r["start_datetime"] == start

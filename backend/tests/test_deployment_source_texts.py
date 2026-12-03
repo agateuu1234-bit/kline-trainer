@@ -1573,3 +1573,16 @@ def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
     assert "不要去部署手册找" not in text
     assert "唯一的出口是 P6-RESET" not in text
     assert "按实际用法给赋值" not in text
+
+
+def test_p6_reset_barrier_enforces_network_none_and_unix_socket_only():
+    """P6-RESET 临时容器必须使用 --network none + listen_addresses=''，且门 2c 必须逐项核验四条判据。"""
+    text = DEPLOYMENT_MD.read_text(encoding="utf-8")
+    m = re.search(r"## P6-RESET[\s\S]*?(?=\n## P6b |\Z)", text)
+    assert m, "deployment.md 找不到 P6-RESET 章节"
+    sec = m.group(0)
+    assert "--network none --name kline-trainer-reset-db" in sec
+    assert "-c listen_addresses=''" in sec
+    assert "{{.HostConfig.NetworkMode}}" in sec
+    assert "SHOW listen_addresses;" in sec
+    assert "pg_stat_activity" in sec
