@@ -168,8 +168,6 @@ def test_training_sets_has_required_check_constraints():
 
 def test_training_sets_file_path_relative_check_ast():
     """schema.sql ck_training_sets_file_path_relative AST: case-sensitive ~ + .. + len <= 255."""
-    from pglast.visitors import Visitor
-
     stmts = _parse_schema()
     training_sets = next(
         s.stmt
@@ -183,32 +181,81 @@ def test_training_sets_file_path_relative_check_ast():
         and c.contype == pglast.enums.ConstrType.CONSTR_CHECK
         and c.conname == "ck_training_sets_file_path_relative"
     )
-    regex_nodes: list[tuple[str, str]] = []
+    expr = check.raw_expr
+    assert isinstance(expr, pglast.ast.BoolExpr)
+    assert expr.boolop == pglast.enums.BoolExprType.AND_EXPR
+    assert len(expr.args) == 3
 
-    class _RegexVisitor(Visitor):
-        def visit_A_Expr(self, ancestors, node):  # noqa: N802
-            ops = [n.sval for n in (node.name or ()) if hasattr(n, "sval")]
-            lexpr = node.lexpr
-            rexpr = node.rexpr
-            if (
-                lexpr.__class__.__name__ == "ColumnRef"
-                and [f.sval for f in (lexpr.fields or ()) if hasattr(f, "sval")] == ["file_path"]
-                and ops
-                and "~" in ops[0]
-            ):
-                assert rexpr.__class__.__name__ == "A_Const" and not getattr(rexpr, "isnull", False)
-                assert rexpr.val.__class__.__name__ == "String"
-                regex_nodes.append((ops[0], str(rexpr.val.sval)))
+    def _is_file_path_col(node) -> bool:
+        return (
+            node.__class__.__name__ == "ColumnRef"
+            and [f.sval for f in (node.fields or ()) if hasattr(f, "sval")] == ["file_path"]
+        )
 
-    _RegexVisitor()(check.raw_expr)
+    def _str_const(node) -> str | None:
+        if (
+            node.__class__.__name__ == "A_Const"
+            and not getattr(node, "isnull", False)
+            and node.val.__class__.__name__ == "String"
+        ):
+            return str(node.val.sval)
+        return None
+
+    def _int_const(node) -> int | None:
+        if (
+            node.__class__.__name__ == "A_Const"
+            and not getattr(node, "isnull", False)
+            and node.val.__class__.__name__ == "Integer"
+        ):
+            return int(node.val.ival)
+        return None
+
+    regex_matches: list[tuple[str, str]] = []
+    position_matches: list[tuple[str, int]] = []
+    char_len_matches: list[tuple[str, int]] = []
+
     expected_regex = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
-    assert regex_nodes == [("~", expected_regex)], (
-        f"ck_training_sets_file_path_relative regex AST mismatch: {regex_nodes!r}"
-    )
+    for arg in expr.args:
+        assert arg.__class__.__name__ == "A_Expr", f"unexpected conjunct AST node: {arg!r}"
+        ops = [n.sval for n in (arg.name or ()) if hasattr(n, "sval")]
+        assert len(ops) == 1, f"unexpected operator list: {ops!r}"
+        op = ops[0]
+        lexpr = arg.lexpr
+        rexpr = arg.rexpr
+        if _is_file_path_col(lexpr) and "~" in op:
+            sval = _str_const(rexpr)
+            assert sval is not None
+            regex_matches.append((op, sval))
+        elif lexpr.__class__.__name__ == "FuncCall":
+            fname = lexpr.funcname[-1].sval.lower()
+            fargs = list(lexpr.args or ())
+            if (
+                op == "="
+                and fname == "position"
+                and len(fargs) == 2
+                and _is_file_path_col(fargs[0])
+                and _str_const(fargs[1]) == ".."
+                and _int_const(rexpr) == 0
+            ):
+                position_matches.append((op, 0))
+            elif (
+                op == "<="
+                and fname == "char_length"
+                and len(fargs) == 1
+                and _is_file_path_col(fargs[0])
+                and _int_const(rexpr) == 255
+            ):
+                char_len_matches.append((op, 255))
 
-    rendered = pglast.stream.RawStream()(check.raw_expr).lower()
-    assert "pg_catalog.position(file_path, '..') = 0" in rendered
-    assert "char_length(file_path) <= 255" in rendered
+    assert regex_matches == [("~", expected_regex)], (
+        f"ck_training_sets_file_path_relative regex AST mismatch: {regex_matches!r}"
+    )
+    assert position_matches == [("=", 0)], (
+        f"ck_training_sets_file_path_relative position AST mismatch: {position_matches!r}"
+    )
+    assert char_len_matches == [("<=", 255)], (
+        f"ck_training_sets_file_path_relative char_length AST mismatch: {char_len_matches!r}"
+    )
 
 
 # ---- Plan 2a：D1 DDL（OHLC DOUBLE / file_path TEXT / stock_coverage）----

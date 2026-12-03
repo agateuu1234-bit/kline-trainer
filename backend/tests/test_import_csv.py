@@ -1536,10 +1536,22 @@ def test_import_csv_reexports_kline_transform_and_breaks_cycle():
     assert kt_imports & local_mods == set()
 
 
-def test_register_training_set_then_write_qmt_stock_blocked_under_shadow_search_path(valid_bundle, tmp_path):
+def test_register_training_set_then_write_qmt_stock_blocked_under_shadow_search_path(
+    valid_bundle, tmp_path, monkeypatch
+):
     """search_path=shadow,public 下：B2 登记至 public.training_sets 后，write_qmt_stock 必在同一表命中 ReimportBlockedError 且零源表写入。"""
     import re
+    import sys
+    import types
     import generate_training_sets as gts_mod
+
+    fake_asyncpg = types.ModuleType("asyncpg")
+
+    async def _connect_should_not_be_called(dsn):
+        raise AssertionError("传入 conn 时不应调用 asyncpg.connect")
+
+    fake_asyncpg.connect = _connect_should_not_be_called
+    monkeypatch.setitem(sys.modules, "asyncpg", fake_asyncpg)
 
     class _Tx:
         async def __aenter__(self):
