@@ -344,33 +344,74 @@ def _validate_file_path_mode(file_path_mode: str) -> FilePathMode:
     return file_path_mode  # type: ignore[return-value]
 
 
+def _assert_row_columns(row: object, idx: int, *, where: str) -> dict:
+    """校验单行必须是 dict 且键集合精确等于七元组。"""
+    if not isinstance(row, dict) or set(row) != set(_P11_EXPECTED_COLUMNS):
+        got = sorted(row) if isinstance(row, dict) else type(row).__name__
+        raise RebuildMismatch(
+            f"{where} 第 {idx} 行的字段集合不对\n  实际：{got}\n"
+            f"  应为：{sorted(_P11_EXPECTED_COLUMNS)}")
+    return row
+
+
+def _classify_row_file_path_mode(fp: object, idx: int, *, where: str, container_prefix: str) -> FilePathMode:
+    """识别单行 file_path 口径（容器前缀路径或单层相对文件名），未知形态立即拒绝。"""
+    if not isinstance(fp, str) or not fp:
+        raise RebuildMismatch(f"{where} 第 {idx} 行的 file_path 不是非空字符串：{fp!r}")
+    if fp.startswith(container_prefix):
+        return "container"
+    if "/" not in fp and not fp.startswith("/"):
+        return "relative"
+    raise RebuildMismatch(
+        f"{where} 第 {idx} 行的 file_path 前缀既不是容器目录 {container_prefix} "
+        f"也不是单层相对文件名：{fp!r}")
+
+
 def _infer_homogeneous_file_path_mode(rows, *, where: str) -> FilePathMode:
     """要求整批行同属单一有效 file_path 口径（全容器路径或全单层相对名），禁止新旧混合。"""
     if not isinstance(rows, list) or not rows:
         raise RebuildMismatch(f"{where}: 一行都没有")
-    modes: set[FilePathMode] = set()
     container_prefix = f"{CONTAINER_TRAINING_SETS_DIR}/"
+    modes: set[FilePathMode] = set()
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) != set(_P11_EXPECTED_COLUMNS):
-            got = sorted(row) if isinstance(row, dict) else type(row).__name__
-            raise RebuildMismatch(
-                f"{where} 第 {i} 行的字段集合不对\n  实际：{got}\n"
-                f"  应为：{sorted(_P11_EXPECTED_COLUMNS)}")
-        fp = row["file_path"]
-        if not isinstance(fp, str) or not fp:
-            raise RebuildMismatch(f"{where} 第 {i} 行的 file_path 不是非空字符串：{fp!r}")
-        if fp.startswith(container_prefix):
-            modes.add("container")
-        elif "/" not in fp and not fp.startswith("/"):
-            modes.add("relative")
-        else:
-            raise RebuildMismatch(
-                f"{where} 第 {i} 行的 file_path 前缀既不是容器目录 {container_prefix} "
-                f"也不是单层相对文件名：{fp!r}")
+        row_dict = _assert_row_columns(row, i, where=where)
+        modes.add(_classify_row_file_path_mode(row_dict["file_path"], i, where=where, container_prefix=container_prefix))
     if len(modes) != 1:
         raise RebuildMismatch(
             f"{where}: file_path 混合了容器绝对路径与相对文件名（{sorted(modes)}），禁止新旧混用")
     return next(iter(modes))
+
+
+def _assert_row_field_types_and_hash(row: object, idx: int, *, where: str) -> None:
+    """校验单行七元组字段存在性、标量类型、content_hash 形态与 stock_name 一致性。"""
+    row_dict = _assert_row_columns(row, idx, where=where)
+    for k in ("start_datetime", "end_datetime", "schema_version"):
+        if not isinstance(row_dict[k], int) or isinstance(row_dict[k], bool):
+            raise RebuildMismatch(f"{where} 第 {idx} 行的 {k} 不是整数：{row_dict[k]!r}")
+    for k in ("stock_code", "stock_name", "file_path", "content_hash"):
+        if not isinstance(row_dict[k], str) or not row_dict[k]:
+            raise RebuildMismatch(
+                f"{where} 第 {idx} 行的 {k} 不是非空字符串：{row_dict[k]!r}")
+    if not _CONTENT_HASH_RE.match(row_dict["content_hash"]):
+        raise RebuildMismatch(
+            f"{where} 第 {idx} 行的 content_hash 不是 8 位小写十六进制："
+            f"{row_dict['content_hash']!r}")
+    if row_dict["stock_name"] != row_dict["stock_code"]:
+        raise RebuildMismatch(
+            f"{where} 第 {idx} 行 stock_name({row_dict['stock_name']!r}) "
+            f"!= stock_code({row_dict['stock_code']!r})")
+
+
+def _expected_row_file_path(row: dict, idx: int, *, where: str, mode: FilePathMode) -> str:
+    """按给定模式从行身份计算期望 file_path；相对模式下非法字符转为 RebuildMismatch。"""
+    if mode != "relative":
+        return container_file_path(row["stock_code"], row["start_datetime"])
+    try:
+        return canonical_file_path(row["stock_code"], row["start_datetime"])
+    except ValueError as exc:
+        raise RebuildMismatch(
+            f"{where} 第 {idx} 行的身份无法构成合法相对 file_path：{exc}"
+        ) from None
 
 
 def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
@@ -398,26 +439,7 @@ def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
     if not isinstance(rows, list) or not rows:
         raise RebuildMismatch(f"{where}: 一行都没有")
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) != set(_P11_EXPECTED_COLUMNS):
-            got = sorted(row) if isinstance(row, dict) else type(row).__name__
-            raise RebuildMismatch(
-                f"{where} 第 {i} 行的字段集合不对\n  实际：{got}\n"
-                f"  应为：{sorted(_P11_EXPECTED_COLUMNS)}")
-        for k in ("start_datetime", "end_datetime", "schema_version"):
-            if not isinstance(row[k], int) or isinstance(row[k], bool):
-                raise RebuildMismatch(f"{where} 第 {i} 行的 {k} 不是整数：{row[k]!r}")
-        for k in ("stock_code", "stock_name", "file_path", "content_hash"):
-            if not isinstance(row[k], str) or not row[k]:
-                raise RebuildMismatch(
-                    f"{where} 第 {i} 行的 {k} 不是非空字符串：{row[k]!r}")
-        if not _CONTENT_HASH_RE.match(row["content_hash"]):
-            raise RebuildMismatch(
-                f"{where} 第 {i} 行的 content_hash 不是 8 位小写十六进制："
-                f"{row['content_hash']!r}")
-        if row["stock_name"] != row["stock_code"]:
-            raise RebuildMismatch(
-                f"{where} 第 {i} 行 stock_name({row['stock_name']!r}) "
-                f"!= stock_code({row['stock_code']!r})")
+        _assert_row_field_types_and_hash(row, i, where=where)
     seen = sorted({r["schema_version"] for r in rows})
     if seen != [expect_schema_version]:
         extra = ("—— 说明这份 P11 已经被重新生成过，⛔ 旧身份不能再从它取"
@@ -426,15 +448,7 @@ def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
         raise RebuildMismatch(
             f"{where}: schema_version 是 {seen}，应为 [{expect_schema_version}] {extra}")
     for i, row in enumerate(rows, 1):
-        if mode == "relative":
-            try:
-                want_fp = canonical_file_path(row["stock_code"], row["start_datetime"])
-            except ValueError as exc:
-                raise RebuildMismatch(
-                    f"{where} 第 {i} 行的身份无法构成合法相对 file_path：{exc}"
-                ) from None
-        else:
-            want_fp = container_file_path(row["stock_code"], row["start_datetime"])
+        want_fp = _expected_row_file_path(row, i, where=where, mode=mode)
         if row["file_path"] != want_fp:
             raise RebuildMismatch(
                 f"{where} 第 {i} 行的 file_path 与它自己的身份对不上\n"
@@ -565,7 +579,7 @@ def read_legacy_rows(p11_sql_path, *, file_path_mode: FilePathMode = "container"
     return rows
 
 
-def read_old_snapshot(path, *, file_path_mode: Optional[FilePathMode] = None) -> list[dict]:
+def read_old_snapshot(path, *, file_path_mode: FilePathMode | None = None) -> list[dict]:
     """重跑时从【首轮清单】取旧身份，并逐项验证它确实是迁移前那一代（原样返回经校验的行列表）。
 
     ⛔ 三条验证缺一不可：代数、目标集合、行数。少一条就可能把一份**新**清单

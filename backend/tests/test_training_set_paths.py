@@ -25,7 +25,6 @@ from app.training_set_paths import (
     open_training_sets_root,
     read_training_set_bytes,
     read_training_set_bytes_from_root,
-    stat_root_identity,
     validate_relative_file_path,
     verify_training_sets_root,
 )

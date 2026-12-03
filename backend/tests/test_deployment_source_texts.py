@@ -353,6 +353,17 @@ class _TrackedShellStream:
         return self._buf.readline()
 
 
+def _consume_backslash_escape(text: str, i: int, out: list[str]) -> int:
+    """处理反斜杠续行（折叠为紧邻续接）或普通转义字符，返回消费后的新下标。"""
+    if i + 1 >= len(text):
+        out.append(text[i])
+        return i + 1
+    if text[i + 1] == "\n":
+        return i + 2
+    out.append(text[i : i + 2])
+    return i + 2
+
+
 def _preprocess_shell_for_shlex(text: str) -> str:
     """按 POSIX 引号规则折叠单引号外的 `\\\\\\n` 续行，并剥离 `#` 注释正文但保留换行分隔符。"""
     out: list[str] = []
@@ -368,37 +379,20 @@ def _preprocess_shell_for_shlex(text: str) -> str:
                 in_sq = False
             i += 1
             continue
+        if ch == "\\" and i + 1 < n:
+            i = _consume_backslash_escape(text, i, out)
+            continue
         if in_dq:
-            if ch == "\\" and i + 1 < n:
-                if text[i + 1] == "\n":
-                    i += 2
-                    continue
-                out.append(text[i : i + 2])
-                i += 2
-                continue
             out.append(ch)
             if ch == '"':
                 in_dq = False
             i += 1
             continue
-        if ch == "\\" and i + 1 < n:
-            if text[i + 1] == "\n":
-                i += 2
-                continue
-            out.append(text[i : i + 2])
-            i += 2
-            continue
         if ch == "'":
             in_sq = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == '"':
+        elif ch == '"':
             in_dq = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in _SHELL_PUNCT_CHARS):
+        elif ch == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in _SHELL_PUNCT_CHARS):
             while i < n and text[i] != "\n":
                 i += 1
             continue
@@ -472,6 +466,75 @@ def _strip_redirections(
     return argv, redirs
 
 
+def _consume_command_prefix(argv: list[str], idx: int) -> tuple[int, bool]:
+    """解析 `command [opts]` 前缀；遇到 `-v`/`-V` 查找模式时返回 `(start_idx, True)` 停止剥离。"""
+    start_idx = idx
+    n = len(argv)
+    idx += 1
+    while idx < n and argv[idx].startswith("-"):
+        flag = argv[idx]
+        if flag == "--":
+            return idx + 1, False
+        if "v" in flag[1:] or "V" in flag[1:]:
+            return start_idx, True
+        if flag == "-p":
+            idx += 1
+            continue
+        break
+    return idx, False
+
+
+def _consume_exec_prefix(argv: list[str], idx: int) -> int:
+    """消费 `exec [-cl] [-a name] [--]` 前缀参数。"""
+    n = len(argv)
+    idx += 1
+    while idx < n and argv[idx].startswith("-"):
+        flag = argv[idx]
+        if flag == "--":
+            return idx + 1
+        if flag == "-a":
+            idx += 2 if idx + 1 < n else 1
+            continue
+        idx += 1
+    return idx
+
+
+def _consume_shell_prefix_keyword(argv: list[str], idx: int) -> tuple[int, bool]:
+    """消费一条前导 shell 复合/内建关键字；返回 `(next_idx, should_stop)`。"""
+    tok = argv[idx]
+    if tok == "time":
+        nxt = idx + 1
+        return (nxt + 1 if nxt < len(argv) and argv[nxt] == "-p" else nxt), False
+    if tok == "command":
+        return _consume_command_prefix(argv, idx)
+    if tok == "exec":
+        return _consume_exec_prefix(argv, idx), False
+    return idx + 1, False
+
+
+def _consume_env_flags(argv: list[str], idx: int) -> int:
+    """消费 `env` 包装参数与内置选项，停在被包装可执行文件名下标。"""
+    n = len(argv)
+    idx += 1
+    while idx < n:
+        flag = argv[idx]
+        if flag == "--":
+            return idx + 1
+        if flag in _ENV_ARG_FLAGS:
+            idx += 2
+            continue
+        if any(flag.startswith(f + "=") for f in _ENV_ARG_FLAGS if f.startswith("--")) or (
+            flag.startswith(("-u", "-C", "-S")) and len(flag) > 2
+        ):
+            idx += 1
+            continue
+        if flag in _ENV_BOOL_FLAGS or (flag.startswith("-") and not _ASSIGNMENT_RE.fullmatch(flag)):
+            idx += 1
+            continue
+        break
+    return idx
+
+
 def _strip_env_and_assignments(
     argv: list[str], *, allow_shell_prefixes: bool = True
 ) -> list[str]:
@@ -481,106 +544,55 @@ def _strip_env_and_assignments(
     while idx < n:
         tok = argv[idx]
         if allow_shell_prefixes and tok in _SHELL_PREFIX_KEYWORDS:
-            start_idx = idx
-            idx += 1
-            if tok == "time":
-                if idx < n and argv[idx] == "-p":
-                    idx += 1
-            elif tok == "command":
-                lookup_only = False
-                while idx < n and argv[idx].startswith("-"):
-                    flag = argv[idx]
-                    if flag == "--":
-                        idx += 1
-                        break
-                    if "v" in flag[1:] or "V" in flag[1:]:
-                        lookup_only = True
-                        break
-                    if flag == "-p":
-                        idx += 1
-                        continue
-                    break
-                if lookup_only:
-                    idx = start_idx
-                    break
-            elif tok == "exec":
-                while idx < n and argv[idx].startswith("-"):
-                    flag = argv[idx]
-                    if flag == "--":
-                        idx += 1
-                        break
-                    if flag == "-a":
-                        idx += 2 if idx + 1 < n else 1
-                        continue
-                    idx += 1
+            idx, stop = _consume_shell_prefix_keyword(argv, idx)
+            if stop:
+                break
             continue
         if _ASSIGNMENT_RE.fullmatch(tok):
             idx += 1
             continue
         if os.path.basename(tok) == "env":
-            idx += 1
-            while idx < n:
-                flag = argv[idx]
-                if flag == "--":
-                    idx += 1
-                    break
-                if flag in _ENV_ARG_FLAGS:
-                    idx += 2
-                    continue
-                if any(flag.startswith(f + "=") for f in _ENV_ARG_FLAGS if f.startswith("--")) or (
-                    flag.startswith(("-u", "-C", "-S")) and len(flag) > 2
-                ):
-                    idx += 1
-                    continue
-                if flag in _ENV_BOOL_FLAGS or (flag.startswith("-") and not _ASSIGNMENT_RE.fullmatch(flag)):
-                    idx += 1
-                    continue
-                break
+            idx = _consume_env_flags(argv, idx)
             continue
         break
     return argv[idx:]
 
 
-def _extract_ssh_remote_command(argv: list[str]) -> str | None:
-    """从已剥离前导 `env`/赋值的 `ssh` 参数列表中提取远端命令文本。"""
+def _skip_ssh_options(argv: list[str]) -> int:
+    """跳过 `ssh` 自身选项标志，返回远端 host 目标词元的下标。"""
     idx = 1
     n = len(argv)
     while idx < n:
         tok = argv[idx]
         if tok == "--":
-            idx += 1
+            return idx + 1
+        if not (tok.startswith("-") and len(tok) > 1):
             break
-        if tok.startswith("-") and len(tok) > 1:
-            consumed_next = False
-            for pos, ch in enumerate(tok[1:]):
-                if ch in _SSH_ARG_OPTS:
-                    if pos + 2 < len(tok):
-                        idx += 1
-                    else:
-                        idx += 2
-                    consumed_next = True
-                    break
-            if not consumed_next:
-                idx += 1
-            continue
-        break
-    if idx >= n:
+        arg_pos = next((pos for pos, ch in enumerate(tok[1:]) if ch in _SSH_ARG_OPTS), None)
+        idx += 1 if (arg_pos is None or arg_pos + 2 < len(tok)) else 2
+    return idx
+
+
+def _extract_ssh_remote_command(argv: list[str]) -> str | None:
+    """从已剥离前导 `env`/赋值的 `ssh` 参数列表中提取远端命令文本。"""
+    idx = _skip_ssh_options(argv)
+    if idx >= len(argv):
         return None
     remote_tokens = argv[idx + 1 :]
     if not remote_tokens:
         return None
     if len(remote_tokens) == 1:
         return remote_tokens[0]
-    parts: list[str] = []
-    for tok in remote_tokens:
+    parts = [
+        shlex.quote(tok)
         if (
             not any(ch.isspace() for ch in tok)
             and tok not in _SHELL_CONTROL_OPS
             and any(ch in _SHELL_PUNCT_CHARS for ch in tok)
-        ):
-            parts.append(shlex.quote(tok))
-        else:
-            parts.append(tok)
+        )
+        else tok
+        for tok in remote_tokens
+    ]
     return " ".join(parts)
 
 
@@ -602,7 +614,7 @@ def _parse_docker_compose_config(argv: list[str]) -> tuple[bool, bool]:
         positional.append((i, tok))
         i += 1
     config_idx: int | None = None
-    for k, (idx, subcmd) in enumerate(positional):
+    for k, (_idx, subcmd) in enumerate(positional):
         if subcmd == "compose" and k + 1 < len(positional) and positional[k + 1][1] == "config":
             config_idx = positional[k + 1][0]
             break
@@ -645,6 +657,61 @@ def _has_compose_config_text(text: str) -> bool:
     return False
 
 
+def _has_forbidden_compose_redirection(redirs: list[tuple[str | None, str, str]]) -> bool:
+    """检查是否存在非 `2>/dev/null` 的输出重定向或文件描述符复制。"""
+    return any(
+        (fd in (None, "1") and op in {">", ">>", ">|", "<>", ">&"})
+        or op in {"&>", "&>>"}
+        or (
+            op in _OUTPUT_REDIR_OPS
+            and not (fd == "2" and op in {">", ">>", ">|"} and target == "/dev/null")
+        )
+        for fd, op, target in redirs
+    )
+
+
+def _validate_compose_config_step(
+    parsed_cmds: list[tuple[list[str], list[tuple[str | None, str, str]]]],
+    idx: int,
+    *,
+    has_fmt_json: bool,
+    context: str,
+    violations: list[str],
+) -> bool:
+    """校验单条 `docker compose config` 命令及其紧邻下游 `python3` 脱敏消费者，返回是否命中回显违规。"""
+    raw_argv, redirs = parsed_cmds[idx]
+    if _has_forbidden_compose_redirection(redirs):
+        violations.append(
+            f"{context}: 禁止对 docker compose config 使用非 2>/dev/null 的输出重定向或文件描述符复制：{' '.join(raw_argv)[:120]}"
+        )
+    if not has_fmt_json or idx + 1 >= len(parsed_cmds):
+        violations.append(
+            f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
+        )
+        return False
+    next_raw_argv, _ = parsed_cmds[idx + 1]
+    # 下游管道消费者仅允许前导 VAR=val 与 env 包装，绝不允许 command [-v/-V]/shell 关键字冒充 python3
+    next_argv = _strip_env_and_assignments(next_raw_argv, allow_shell_prefixes=False)
+    if not next_argv or os.path.basename(next_argv[0]) != "python3":
+        violations.append(
+            f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
+        )
+        return False
+    recorded_echo = False
+    if any(_PY_COMPOSE_ECHO_RE.search(tok) for tok in next_argv) or _PY_COMPOSE_ECHO_RE.search(
+        " ".join(next_argv)
+    ):
+        recorded_echo = True
+        violations.append(
+            f"{context}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
+        )
+    if any(_PY_ASSERT_RE.search(tok) for tok in next_argv):
+        violations.append(
+            f"{context}: 命令行内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
+        )
+    return recorded_echo
+
+
 def _inspect_shell_text_for_compose_leaks(
     text: str, *, context: str, violations: list[str]
 ) -> tuple[bool, int, bool]:
@@ -674,11 +741,9 @@ def _inspect_shell_text_for_compose_leaks(
                     child_echo, child_count, child_err = _inspect_shell_text_for_compose_leaks(
                         remote, context=context, violations=violations
                     )
-                    if child_echo:
-                        recorded_echo = True
+                    recorded_echo = recorded_echo or child_echo
                     parsed_compose_count += child_count
-                    if child_err:
-                        had_parse_error = True
+                    had_parse_error = had_parse_error or child_err
                     if redir_targets:
                         local_non_ssh_argvs.append(redir_targets)
                     continue
@@ -690,42 +755,14 @@ def _inspect_shell_text_for_compose_leaks(
                 continue
             local_parsed_count += 1
             parsed_compose_count += 1
-            if any(
-                (fd in (None, "1") and op in {">", ">>", ">|", "<>", ">&"})
-                or op in {"&>", "&>>"}
-                or (
-                    op in _OUTPUT_REDIR_OPS
-                    and not (fd == "2" and op in {">", ">>", ">|"} and target == "/dev/null")
-                )
-                for fd, op, target in redirs
-            ):
-                violations.append(
-                    f"{context}: 禁止对 docker compose config 使用非 2>/dev/null 的输出重定向或文件描述符复制：{' '.join(raw_argv)[:120]}"
-                )
-            if not has_fmt_json or idx + 1 >= len(parsed_cmds):
-                violations.append(
-                    f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
-                )
-                continue
-            next_raw_argv, _ = parsed_cmds[idx + 1]
-            # 下游管道消费者仅允许前导 VAR=val 与 env 包装，绝不允许 command [-v/-V]/shell 关键字冒充 python3
-            next_argv = _strip_env_and_assignments(next_raw_argv, allow_shell_prefixes=False)
-            if not next_argv or os.path.basename(next_argv[0]) != "python3":
-                violations.append(
-                    f"{context}: 未经远端 --format json | python3 脱敏解析直接输出 docker compose config：{' '.join(raw_argv)[:120]}"
-                )
-                continue
-            if any(_PY_COMPOSE_ECHO_RE.search(tok) for tok in next_argv) or _PY_COMPOSE_ECHO_RE.search(
-                " ".join(next_argv)
+            if _validate_compose_config_step(
+                parsed_cmds,
+                idx,
+                has_fmt_json=has_fmt_json,
+                context=context,
+                violations=violations,
             ):
                 recorded_echo = True
-                violations.append(
-                    f"{context}: 命令行管道 python3 消费者不得回显完整 stdin / stdout 复制 / cfg / dsn / pw / json.dump(s) / pprint"
-                )
-            if any(_PY_ASSERT_RE.search(tok) for tok in next_argv):
-                violations.append(
-                    f"{context}: 命令行内联 python3 门控禁止使用可被 PYTHONOPTIMIZE 静默跳过的 assert 语句"
-                )
     local_raw_count = sum(
         len(_COMPOSE_CONFIG_RAW_RE.findall(" ".join(ra)))
         for ra in local_non_ssh_argvs
@@ -1170,6 +1207,76 @@ def _bash_expand_ssh_remote_cmd(ssh_block: str, *, dir_value: str) -> str:
     return proc.stdout
 
 
+_EXPECTED_PIN_STR = 'env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock"'
+_EXPECTED_PIN_ARGV = ["env", "-i", "PATH=$PATH", "DOCKER_HOST=unix:///var/run/docker.sock"]
+_EXPECTED_COMPOSE_FLAGS = (
+    '--project-name kline-trainer --project-directory "$DIR" '
+    '-f "$DIR/docker-compose.yml" --env-file "$DIR/.env"'
+)
+_EXPECTED_COMPOSE_ARGV = [
+    "--project-name", "kline-trainer",
+    "--project-directory", "$DIR",
+    "-f", "$DIR/docker-compose.yml",
+    "--env-file", "$DIR/.env",
+]
+
+
+def _assert_remote_docker_pinning(remote: str, *, start_line: int) -> int:
+    """校验单条 ssh 远端命令中每次 docker / verify-backup.sh 调用的环境清空与 compose 参数，返回校验次数。"""
+    for cmdsub in re.findall(r"\$\([^)]*\bdocker\b[^)]*\)", remote):
+        assert _EXPECTED_PIN_STR in cmdsub, (
+            f"block@{start_line} 命令置换内 docker 未钉死 {_EXPECTED_PIN_STR!r}：{cmdsub[:140]}"
+        )
+    checked = 0
+    for pipeline in _tokenize_shell_pipelines(remote):
+        for cmd_tokens in pipeline:
+            raw_argv, _ = _strip_redirections(cmd_tokens)
+            argv = _strip_env_and_assignments(raw_argv)
+            if not argv:
+                continue
+            exe = os.path.basename(argv[0])
+            if exe in ("docker", "2026-08-24-qmt-nas-verify-backup.sh"):
+                checked += 1
+                trimmed = list(raw_argv)
+                while trimmed and trimmed[0] in _SHELL_PREFIX_KEYWORDS:
+                    trimmed = trimmed[1:]
+                assert trimmed[:4] == _EXPECTED_PIN_ARGV and trimmed[4:5] == [argv[0]], (
+                    f"block@{start_line} 命令未以 {_EXPECTED_PIN_ARGV!r} 紧接 {argv[0]!r} 开头：{raw_argv!r}"
+                )
+                if exe == "docker" and len(argv) > 1 and argv[1] == "compose":
+                    assert argv[2:10] == _EXPECTED_COMPOSE_ARGV, (
+                        f"block@{start_line} docker compose 缺少显式项目/目录/文件/env 参数：{argv!r}"
+                    )
+            elif exe == "python3" and "docker" in " ".join(argv):
+                assert '"DOCKER_HOST": "unix:///var/run/docker.sock"' in " ".join(argv), (
+                    f"block@{start_line} 内联 Python 调用 docker 未钉死 DOCKER_HOST"
+                )
+    return checked
+
+
+def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
+    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public 的 compose exec 执行。"""
+    exec_snippet = (
+        f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public" db psql'
+    )
+    for sql_rel in (
+        "sql/migrations/0006_training_sets_relative_file_path/triage.sql",
+        "sql/migrations/0005_schema_version_fail_closed/forward.sql",
+        "sql/2026-12-02-qmt-nas-p11c-relativize-file-path.sql",
+        "sql/migrations/0006_training_sets_relative_file_path/forward.sql",
+        "sql/migrations/0006_training_sets_relative_file_path/rollback.sql",
+        "sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql",
+    ):
+        found = any(
+            _EXPECTED_PIN_STR in remote and exec_snippet in remote and f"< {sql_rel}" in remote
+            for _, block_lines in _iter_code_blocks(lines)
+            for block in ("\n".join(block_lines).strip(),)
+            if sql_rel in block
+            for remote in _extract_ssh_remotes_from_block(block)
+        )
+        assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS search_path=public 执行 {sql_rel} 的命令块"
+
+
 def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path():
     """Major 1/2/4：所有 NAS docker/compose 调用须钉死本机 socket（无 HOME/CONTEXT/CONFIG）、项目参数与 search_path=public。"""
     text = DEPLOYMENT_MD.read_text(encoding="utf-8")
@@ -1197,184 +1304,30 @@ def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path
         "P8 必须在 pipefail 管线整体退出 0 之后才打印 PORTS_OK，禁止在内联 Python 中提前打印"
     )
 
-    # clean_env 与全部命令均不得保留 HOME / DOCKER_CONTEXT / DOCKER_CONFIG
     assert '"HOME"' not in text and 'HOME="$HOME"' not in text and 'HOME=\\"$HOME\\"' not in text
     assert "DOCKER_CONTEXT=" not in text and "DOCKER_CONFIG=" not in text
 
-    expected_pin = 'env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock"'
-    expected_pin_argv = ["env", "-i", "PATH=$PATH", "DOCKER_HOST=unix:///var/run/docker.sock"]
-    expected_compose_flags = (
-        '--project-name kline-trainer --project-directory "$DIR" '
-        '-f "$DIR/docker-compose.yml" --env-file "$DIR/.env"'
-    )
-    expected_compose_argv = [
-        "--project-name", "kline-trainer",
-        "--project-directory", "$DIR",
-        "-f", "$DIR/docker-compose.yml",
-        "--env-file", "$DIR/.env",
-    ]
-
-    # 校验所有代码块内的 ssh 调用：凡调用 docker / docker compose / verify-backup.sh，均须钉死 NAS 本机 daemon 与显式 compose 参数
     checked_ssh_blocks = 0
     checked_docker_cmds = 0
     for start_line, block_lines in _iter_code_blocks(lines):
-        block = "\n".join(block_lines).strip()
-        remotes = _extract_ssh_remotes_from_block(block)
+        remotes = _extract_ssh_remotes_from_block("\n".join(block_lines).strip())
         if not remotes:
             continue
         checked_ssh_blocks += 1
-        for remote in remotes:
-            # 1. 远端文本内任何 $(... docker ...) 命令置换也必须钉死 env -i ... DOCKER_HOST
-            for cmdsub in re.findall(r"\$\([^)]*\bdocker\b[^)]*\)", remote):
-                assert expected_pin in cmdsub, (
-                    f"block@{start_line} 命令置换内 docker 未钉死 {expected_pin!r}：{cmdsub[:140]}"
-                )
-            # 2. 逐条解析远端管线内的简单命令，精确校验每一个 docker / verify-backup.sh 调用
-            for pipeline in _tokenize_shell_pipelines(remote):
-                for cmd_tokens in pipeline:
-                    raw_argv, _ = _strip_redirections(cmd_tokens)
-                    argv = _strip_env_and_assignments(raw_argv)
-                    if not argv:
-                        continue
-                    exe = os.path.basename(argv[0])
-                    if exe in ("docker", "2026-08-24-qmt-nas-verify-backup.sh"):
-                        checked_docker_cmds += 1
-                        trimmed = list(raw_argv)
-                        while trimmed and trimmed[0] in _SHELL_PREFIX_KEYWORDS:
-                            trimmed = trimmed[1:]
-                        assert trimmed[:4] == expected_pin_argv and trimmed[4:5] == [argv[0]], (
-                            f"block@{start_line} 命令未以 {expected_pin_argv!r} 紧接 {argv[0]!r} 开头：{raw_argv!r}"
-                        )
-                        if exe == "docker" and len(argv) > 1 and argv[1] == "compose":
-                            assert argv[2:10] == expected_compose_argv, (
-                                f"block@{start_line} docker compose 缺少显式项目/目录/文件/env 参数：{argv!r}"
-                            )
-                    elif exe == "python3" and "docker" in " ".join(argv):
-                        assert '"DOCKER_HOST": "unix:///var/run/docker.sock"' in " ".join(argv), (
-                            f"block@{start_line} 内联 Python 调用 docker 未钉死 DOCKER_HOST"
-                        )
+        checked_docker_cmds += sum(
+            _assert_remote_docker_pinning(remote, start_line=start_line) for remote in remotes
+        )
     assert checked_ssh_blocks >= 20, f"ssh 代码块数量异常偏少（{checked_ssh_blocks}），防空转"
     assert checked_docker_cmds >= 25, f"NAS docker/verify-backup 命令校验数异常偏少（{checked_docker_cmds}），防空转"
 
-    # P6 全部迁移与回滚文件命令均须使用 compose exec -T -e PGOPTIONS="-c search_path=public" db psql
-    for sql_rel in (
-        "sql/migrations/0006_training_sets_relative_file_path/triage.sql",
-        "sql/migrations/0005_schema_version_fail_closed/forward.sql",
-        "sql/2026-12-02-qmt-nas-p11c-relativize-file-path.sql",
-        "sql/migrations/0006_training_sets_relative_file_path/forward.sql",
-        "sql/migrations/0006_training_sets_relative_file_path/rollback.sql",
-        "sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql",
-    ):
-        found = False
-        for _, block_lines in _iter_code_blocks(lines):
-            block = "\n".join(block_lines).strip()
-            if sql_rel not in block:
-                continue
-            for remote in _extract_ssh_remotes_from_block(block):
-                if (
-                    expected_pin in remote
-                    and f"docker compose {expected_compose_flags} exec -T -e PGOPTIONS=\"-c search_path=public\" db psql"
-                    in remote
-                    and f"< {sql_rel}" in remote
-                ):
-                    found = True
-                    break
-            if found:
-                break
-        assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS search_path=public 执行 {sql_rel} 的命令块"
+    _assert_p6_sql_uses_controlled_compose_exec(lines)
 
 
-def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
-    """Major 2：直接从 deployment.md 提取并执行 P5-pre/P8 内联 Python 校验器与状态机 .env 脱敏命令，验证零泄露 fail-closed 与 pipefail 后置哨兵。"""
-    # 1. 提取 P5-pre、P8 与 P5 .env 状态机脱敏代码块
-    p5_pre_block = _extract_unique_code_block("AUTH_POS_OK", "AUTH_NEG_OK")
-    p8_block = _extract_unique_code_block("PORTS_OK", "BAD_API_PORT_BIND")
-    dotenv_blocks = _extract_code_blocks("<redacted-non-kv-line>", ".env")
-    assert len(dotenv_blocks) == 2 and dotenv_blocks[0] == dotenv_blocks[1]
-    dotenv_block = dotenv_blocks[0]
-
-    p5_pre_remote = _bash_expand_ssh_remote_cmd(p5_pre_block, dir_value=str(tmp_path))
-    p8_remote = _bash_expand_ssh_remote_cmd(p8_block, dir_value=str(tmp_path))
-
-    p5_py_match = re.search(r"python3 -c '\n(.*?)\n'", p5_pre_remote, re.DOTALL)
-    p8_py_match = re.search(r"python3 -c '\n(.*?)\n'", p8_remote, re.DOTALL)
-    assert p5_py_match, "未能从 P5-pre 提取内联 Python 脚本"
-    assert p8_py_match, "未能从 P8 提取内联 Python 脚本"
-    p5_py = p5_py_match.group(1)
-    p8_py = p8_py_match.group(1)
-
-    # 2. 直接执行 P5-pre 内联 Python：恶意/畸形含密 DSN 与空 stdin 必非零退出、零 Traceback、零口令泄露
-    malformed_secret_cfg = json.dumps({
-        "services": {
-            "api": {"environment": {"DATABASE_URL": "postgresql://kline:MY_TOP_SECRET@db:MY_TOP_SECRET/kline_trainer"}},
-            "db": {"environment": {"POSTGRES_DB": "kline_trainer", "POSTGRES_USER": "kline"}},
-        }
-    })
-    res_dsn = subprocess.run(
-        [sys.executable, "-c", p5_py, str(tmp_path)],
-        input=malformed_secret_cfg,
-        capture_output=True,
-        text=True,
-    )
-    assert res_dsn.returncode != 0
-    assert res_dsn.stdout == ""
-    assert "MY_TOP_SECRET" not in (res_dsn.stdout + res_dsn.stderr)
-    assert "Traceback" not in (res_dsn.stdout + res_dsn.stderr)
-    assert "BAD_COMPOSE_OR_DSN" in res_dsn.stderr
-
-    res_p5_empty = subprocess.run(
-        [sys.executable, "-c", p5_py, str(tmp_path)],
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert res_p5_empty.returncode != 0
-    assert res_p5_empty.stdout == ""
-    assert "Traceback" not in res_p5_empty.stderr
-    assert "BAD_COMPOSE_OR_DSN" in res_p5_empty.stderr
-
-    # 3. 直接执行 P8 内联 Python：空 stdin、非回环绑定与合法 127.0.0.1:8010->8000（合法时静默退出 0，哨兵由外层 && 打印）
-    res_p8_empty = subprocess.run(
-        [sys.executable, "-c", p8_py],
-        input="",
-        capture_output=True,
-        text=True,
-    )
-    assert res_p8_empty.returncode != 0
-    assert res_p8_empty.stdout == ""
-    assert "Traceback" not in res_p8_empty.stderr
-    assert "BAD_COMPOSE_PORTS" in res_p8_empty.stderr
-
-    bad_port_cfg = json.dumps({
-        "services": {"api": {"ports": [{"host_ip": "0.0.0.0", "published": "8010", "target": 8000}]}}
-    })
-    res_bad_port = subprocess.run(
-        [sys.executable, "-c", p8_py],
-        input=bad_port_cfg,
-        capture_output=True,
-        text=True,
-    )
-    assert res_bad_port.returncode != 0
-    assert "BAD_API_PORT_BIND" in res_bad_port.stderr
-    assert "Traceback" not in res_bad_port.stderr
-
-    good_port_cfg = json.dumps({
-        "services": {"api": {"ports": [{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}]}}
-    })
-    res_good_port = subprocess.run(
-        [sys.executable, "-c", p8_py],
-        input=good_port_cfg,
-        capture_output=True,
-        text=True,
-    )
-    assert res_good_port.returncode == 0
-    assert res_good_port.stdout == ""
-
-    # 4. 端到端执行完整 P5-pre 与 P8 shell 管道：验证 env -i 清掉 HOME/DOCKER_CONTEXT/DOCKER_CONFIG、2>/dev/null 抑制 stderr、pipefail 传播及后置哨兵
+def _build_fake_docker_env(tmp_path: Path) -> dict[str, str]:
+    """在 `tmp_path` 下构造假 `docker` 替身（拒收 poison 环境变量并校验 `DOCKER_HOST`），返回测试环境变量。"""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    py3_link = bin_dir / "python3"
-    py3_link.symlink_to(sys.executable)
+    (bin_dir / "python3").symlink_to(sys.executable)
     fake_docker_impl = tmp_path / "fake_docker.py"
     fake_docker_impl.write_text(
         f"""import json, os, pathlib, sys
@@ -1433,136 +1386,120 @@ raise SystemExit(93)
         encoding="utf-8",
     )
     fake_docker.chmod(0o755)
-
-    test_env = {
+    return {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "HOME": "/tmp/poison-home",
         "DOCKER_CONTEXT": "poison-context",
         "DOCKER_CONFIG": "/tmp/poison-config",
     }
 
-    def _run_ssh_block(block_src: str, *, mode: str) -> subprocess.CompletedProcess[str]:
-        (tmp_path / ".fake_docker_mode").write_text(mode, encoding="utf-8")
-        wrapper = (
-            f"NAS='dummy@nas'; DIR={shlex.quote(str(tmp_path))}; "
-            "ssh() { shift; /bin/bash -c \"$*\"; };\n"
-            + block_src
-        )
-        return subprocess.run(["/bin/bash", "-c", wrapper], env=test_env, capture_output=True, text=True)
 
-    for block_src, expected_diag in (
-        (p5_pre_block, "BAD_COMPOSE_OR_DSN"),
-        (p8_block, "BAD_COMPOSE_PORTS"),
+def _assert_inline_compose_validators_fail_closed(p5_py: str, p8_py: str, work_dir: Path) -> None:
+    """直接执行 P5-pre 与 P8 内联 Python 校验器，验证恶意/空 stdin fail-closed 与零敏感输出。"""
+    malformed_secret_cfg = json.dumps({
+        "services": {
+            "api": {"environment": {"DATABASE_URL": "postgresql://kline:MY_TOP_SECRET@db:MY_TOP_SECRET/kline_trainer"}},
+            "db": {"environment": {"POSTGRES_DB": "kline_trainer", "POSTGRES_USER": "kline"}},
+        }
+    })
+    for stdin_data in (malformed_secret_cfg, ""):
+        res = subprocess.run([sys.executable, "-c", p5_py, str(work_dir)], input=stdin_data, capture_output=True, text=True)
+        assert res.returncode != 0 and res.stdout == ""
+        assert "MY_TOP_SECRET" not in (res.stdout + res.stderr)
+        assert "Traceback" not in (res.stdout + res.stderr)
+        assert "BAD_COMPOSE_OR_DSN" in res.stderr
+
+    for stdin_data, expected_diag in (
+        ("", "BAD_COMPOSE_PORTS"),
+        (
+            json.dumps({"services": {"api": {"ports": [{"host_ip": "0.0.0.0", "published": "8010", "target": 8000}]}}}),
+            "BAD_API_PORT_BIND",
+        ),
     ):
-        fail_proc = _run_ssh_block(block_src, mode="fail_with_secret_stderr")
-        assert fail_proc.returncode == 1, f"期望 Python 因空输入以退出码 1 退出，实际 {fail_proc.returncode}"
-        assert expected_diag in fail_proc.stderr
-        assert "TOP_SECRET_VALUE" not in (fail_proc.stdout + fail_proc.stderr)
-        assert "Traceback" not in (fail_proc.stdout + fail_proc.stderr)
+        res = subprocess.run([sys.executable, "-c", p8_py], input=stdin_data, capture_output=True, text=True)
+        assert res.returncode != 0 and res.stdout == ""
+        assert "Traceback" not in res.stderr and expected_diag in res.stderr
 
-    # pipefail：即使 compose 先吐合法 JSON 再以非零(23)退出，整条管道也必须以 23 失败、不泄露 stderr 且绝不打印成功哨兵
-    for block_src, sentinels in (
-        (p8_block, ("PORTS_OK",)),
-        (p5_pre_block, ("AUTH_POS_OK", "AUTH_NEG_OK")),
-    ):
-        pipefail_proc = _run_ssh_block(block_src, mode="fail_after_good_stdout")
-        assert pipefail_proc.returncode == 23, f"set -o pipefail 应传播 compose 退出码 23，实际 {pipefail_proc.returncode}"
-        combined = pipefail_proc.stdout + pipefail_proc.stderr
-        assert "TOP_SECRET_VALUE" not in combined
-        for sentinel in sentinels:
-            assert sentinel not in combined, f"pipefail 失败时不得输出成功哨兵 {sentinel!r}：{combined!r}"
+    good_port_cfg = json.dumps({"services": {"api": {"ports": [{"host_ip": "127.0.0.1", "published": "8010", "target": 8000}]}}})
+    res_good = subprocess.run([sys.executable, "-c", p8_py], input=good_port_cfg, capture_output=True, text=True)
+    assert res_good.returncode == 0 and res_good.stdout == ""
 
-    # 正常情况：env -i 剥离 poison HOME/DOCKER_CONTEXT/DOCKER_CONFIG 且钉死 DOCKER_HOST 后 P8 与 P5-pre 各自输出期望哨兵
-    ok_p8 = _run_ssh_block(p8_block, mode="ok")
-    assert ok_p8.returncode == 0, f"P8 管道应成功，实际 stderr={ok_p8.stderr!r}"
-    assert ok_p8.stdout.splitlines() == ["PORTS_OK"]
 
-    ok_p5 = _run_ssh_block(p5_pre_block, mode="ok")
-    assert ok_p5.returncode == 0, f"P5-pre 管道应成功，实际 stderr={ok_p5.stderr!r}"
-    assert ok_p5.stdout.splitlines() == ["AUTH_POS_OK", "AUTH_NEG_OK"]
-
-    # 5. 执行提取出的 .env 状态机 Python 脱敏命令：双引号/单引号（含 \' 转义与 \\' 闭合）/反斜杠续行内的 KEY=val 均输出 <redacted-non-kv-line>，未知顶层键输出 <redacted-unknown-key>，零口令或键名泄露
-    dotenv_path = tmp_path / ".env"
-    dotenv_path.write_text(
-        "# comment line\n"
-        "\n"
-        "POSTGRES_USER=kline\n"
-        "POSTGRES_PASSWORD=MY_PW_SECRET\n"
+def _assert_dotenv_redactor_zero_leak(dotenv_block: str, tmp_path: Path, run_ssh_block) -> None:
+    """执行 `.env` 状态机脱敏代码块，验证多行引号/反斜杠续行/未知键零泄露。"""
+    (tmp_path / ".env").write_text(
+        "# comment line\n\nPOSTGRES_USER=kline\nPOSTGRES_PASSWORD=MY_PW_SECRET\n"
         "DATABASE_URL=postgresql://kline:MY_PW_SECRET@db:5432/kline_trainer\n"
-        'API_BIND_HOST="127.0.0.1\n'
-        "SECRET_KEY=topsecret\n"
-        'end"\n'
-        "DB_BIND_HOST='127.0.0.1\n"
-        "OTHER_SECRET=val\n"
-        "end'\n"
-        "TRAINING_SETS_DIR=/data/training-sets \\\n"
-        "BS_SECRET=val\n"
+        'API_BIND_HOST="127.0.0.1\nSECRET_KEY=topsecret\nend"\n'
+        "DB_BIND_HOST='127.0.0.1\nOTHER_SECRET=val\nend'\n"
+        "TRAINING_SETS_DIR=/data/training-sets \\\nBS_SECRET=val\n"
         "TRAINING_SETS_HOST_DIR=/vol1/sets # 'unmatched quote in comment\n"
-        "POSTGRES_USER=after_comment_secret\n"
-        "API_BIND_HOST=127.0.0.1\\\\\n"
-        "DB_BIND_HOST=after_dbl_bs_secret\n"
-        "POSTGRES_PASSWORD='it\\'s\n"
-        "SECRET_FRAGMENT=example\n"
-        "POSTGRES_DB=fake_inside_sq\n"
-        "'\n"
-        "POSTGRES_PASSWORD='abc\\\\'\n"
-        "POSTGRES_DB=kline_trainer\n"
-        "UNEXPECTED_SECRET_KEY=secretval\n"
-        "SECRET_CONTINUATION_LINE\n"
-        "  INDENTED_SECRET\n"
-        "BAD-KEY=SHOULD_NOT_LEAK\n",
+        "POSTGRES_USER=after_comment_secret\nAPI_BIND_HOST=127.0.0.1\\\\\nDB_BIND_HOST=after_dbl_bs_secret\n"
+        "POSTGRES_PASSWORD='it\\'s\nSECRET_FRAGMENT=example\nPOSTGRES_DB=fake_inside_sq\n'\n"
+        "POSTGRES_PASSWORD='abc\\\\'\nPOSTGRES_DB=kline_trainer\nUNEXPECTED_SECRET_KEY=secretval\n"
+        "SECRET_CONTINUATION_LINE\n  INDENTED_SECRET\nBAD-KEY=SHOULD_NOT_LEAK\n",
         encoding="utf-8",
     )
-    redactor_proc = _run_ssh_block(dotenv_block, mode="ok")
-    assert redactor_proc.returncode == 0, f".env 脱敏命令失败：{redactor_proc.stderr!r}"
-    assert redactor_proc.stderr == ""
-    combined_redactor = redactor_proc.stdout + redactor_proc.stderr
+    proc = run_ssh_block(dotenv_block, mode="ok")
+    assert proc.returncode == 0 and proc.stderr == "", f".env 脱敏命令失败：{proc.stderr!r}"
+    combined = proc.stdout + proc.stderr
     for secret_tok in (
-        "MY_PW_SECRET",
-        "SECRET_KEY",
-        "topsecret",
-        "OTHER_SECRET",
-        "BS_SECRET",
-        "after_comment_secret",
-        "after_dbl_bs_secret",
-        "SECRET_FRAGMENT",
-        "example",
-        "fake_inside_sq",
-        "kline_trainer",
-        "UNEXPECTED_SECRET_KEY",
-        "secretval",
-        "SECRET_CONTINUATION_LINE",
-        "INDENTED_SECRET",
-        "SHOULD_NOT_LEAK",
+        "MY_PW_SECRET", "SECRET_KEY", "topsecret", "OTHER_SECRET", "BS_SECRET",
+        "after_comment_secret", "after_dbl_bs_secret", "SECRET_FRAGMENT", "example",
+        "fake_inside_sq", "kline_trainer", "UNEXPECTED_SECRET_KEY", "secretval",
+        "SECRET_CONTINUATION_LINE", "INDENTED_SECRET", "SHOULD_NOT_LEAK",
     ):
-        assert secret_tok not in combined_redactor, f".env 脱敏泄露敏感 token {secret_tok!r}：\n{combined_redactor}"
-    assert redactor_proc.stdout.splitlines() == [
-        "POSTGRES_USER=<hidden>",
-        "POSTGRES_PASSWORD=<hidden>",
-        "DATABASE_URL=<hidden>",
-        "API_BIND_HOST=<hidden>",
-        "<redacted-non-kv-line>",
-        "<redacted-non-kv-line>",
-        "DB_BIND_HOST=<hidden>",
-        "<redacted-non-kv-line>",
-        "<redacted-non-kv-line>",
-        "TRAINING_SETS_DIR=<hidden>",
-        "<redacted-non-kv-line>",
-        "TRAINING_SETS_HOST_DIR=<hidden>",
-        "POSTGRES_USER=<hidden>",
-        "API_BIND_HOST=<hidden>",
-        "DB_BIND_HOST=<hidden>",
-        "POSTGRES_PASSWORD=<hidden>",
-        "<redacted-non-kv-line>",
-        "<redacted-non-kv-line>",
-        "<redacted-non-kv-line>",
-        "POSTGRES_PASSWORD=<hidden>",
-        "POSTGRES_DB=<hidden>",
-        "<redacted-unknown-key>",
-        "<redacted-non-kv-line>",
-        "<redacted-non-kv-line>",
+        assert secret_tok not in combined, f".env 脱敏泄露敏感 token {secret_tok!r}：\n{combined}"
+    assert proc.stdout.splitlines() == [
+        "POSTGRES_USER=<hidden>", "POSTGRES_PASSWORD=<hidden>", "DATABASE_URL=<hidden>",
+        "API_BIND_HOST=<hidden>", "<redacted-non-kv-line>", "<redacted-non-kv-line>",
+        "DB_BIND_HOST=<hidden>", "<redacted-non-kv-line>", "<redacted-non-kv-line>",
+        "TRAINING_SETS_DIR=<hidden>", "<redacted-non-kv-line>", "TRAINING_SETS_HOST_DIR=<hidden>",
+        "POSTGRES_USER=<hidden>", "API_BIND_HOST=<hidden>", "DB_BIND_HOST=<hidden>",
+        "POSTGRES_PASSWORD=<hidden>", "<redacted-non-kv-line>", "<redacted-non-kv-line>",
+        "<redacted-non-kv-line>", "POSTGRES_PASSWORD=<hidden>", "POSTGRES_DB=<hidden>",
+        "<redacted-unknown-key>", "<redacted-non-kv-line>", "<redacted-non-kv-line>",
         "<redacted-non-kv-line>",
     ]
+
+
+def test_deployment_validators_and_env_redactor_zero_leak_execution(tmp_path):
+    """Major 2：直接从 deployment.md 提取并执行 P5-pre/P8 内联 Python 校验器与状态机 .env 脱敏命令，验证零泄露 fail-closed 与 pipefail 后置哨兵。"""
+    p5_pre_block = _extract_unique_code_block("AUTH_POS_OK", "AUTH_NEG_OK")
+    p8_block = _extract_unique_code_block("PORTS_OK", "BAD_API_PORT_BIND")
+    dotenv_blocks = _extract_code_blocks("<redacted-non-kv-line>", ".env")
+    assert len(dotenv_blocks) == 2 and dotenv_blocks[0] == dotenv_blocks[1]
+
+    p5_py = re.search(r"python3 -c '\n(.*?)\n'", _bash_expand_ssh_remote_cmd(p5_pre_block, dir_value=str(tmp_path)), re.DOTALL)
+    p8_py = re.search(r"python3 -c '\n(.*?)\n'", _bash_expand_ssh_remote_cmd(p8_block, dir_value=str(tmp_path)), re.DOTALL)
+    assert p5_py and p8_py
+    _assert_inline_compose_validators_fail_closed(p5_py.group(1), p8_py.group(1), tmp_path)
+
+    test_env = _build_fake_docker_env(tmp_path)
+
+    def _run_ssh_block(block_src: str, *, mode: str) -> subprocess.CompletedProcess[str]:
+        (tmp_path / ".fake_docker_mode").write_text(mode, encoding="utf-8")
+        wrapper = f"NAS='dummy@nas'; DIR={shlex.quote(str(tmp_path))}; ssh() {{ shift; /bin/bash -c \"$*\"; }};\n" + block_src
+        return subprocess.run(["/bin/bash", "-c", wrapper], env=test_env, capture_output=True, text=True)
+
+    for block_src, expected_diag in ((p5_pre_block, "BAD_COMPOSE_OR_DSN"), (p8_block, "BAD_COMPOSE_PORTS")):
+        proc = _run_ssh_block(block_src, mode="fail_with_secret_stderr")
+        assert proc.returncode == 1 and expected_diag in proc.stderr
+        assert "TOP_SECRET_VALUE" not in (proc.stdout + proc.stderr)
+        assert "Traceback" not in (proc.stdout + proc.stderr)
+
+    for block_src, sentinels in ((p8_block, ("PORTS_OK",)), (p5_pre_block, ("AUTH_POS_OK", "AUTH_NEG_OK"))):
+        proc = _run_ssh_block(block_src, mode="fail_after_good_stdout")
+        combined = proc.stdout + proc.stderr
+        assert proc.returncode == 23 and "TOP_SECRET_VALUE" not in combined
+        assert all(s not in combined for s in sentinels)
+
+    ok_p8 = _run_ssh_block(p8_block, mode="ok")
+    assert ok_p8.returncode == 0 and ok_p8.stdout.splitlines() == ["PORTS_OK"]
+    ok_p5 = _run_ssh_block(p5_pre_block, mode="ok")
+    assert ok_p5.returncode == 0 and ok_p5.stdout.splitlines() == ["AUTH_POS_OK", "AUTH_NEG_OK"]
+
+    _assert_dotenv_redactor_zero_leak(dotenv_blocks[0], tmp_path, _run_ssh_block)
 
 
 def test_0005_readme_redirects_nas_migration_to_deployment_runbook():
