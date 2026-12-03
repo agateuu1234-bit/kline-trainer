@@ -10,7 +10,7 @@ import pandas as pd
 
 from generate_training_sets import (GenerateSkipException, PERIOD_BEFORE_CAP, PERIODS,
                                     build_training_windows)
-from import_csv import clean, compute_indicators, to_kline_records
+from kline_transform import clean, compute_indicators, to_kline_records
 from qmt_normalize import (QmtSchemaError, parse_qmt_datetime, parse_qmt_filename,
                            trading_date)
 from qmt_resample import (build_intraday, period_boundaries,

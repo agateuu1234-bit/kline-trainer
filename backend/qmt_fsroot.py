@@ -30,6 +30,7 @@ __all__ = [
     "normalize_abs_path", "split_components", "split_relative_components",
     # 逐段无跟随
     "open_root", "open_under", "parent_fd_under", "open_regular_probe",
+    "close_fd_or_note", "CloseFd",
     # 耐久提交
     "fsync_dir", "full_fsync", "atomic_write_json", "atomic_write_bytes",
     "encode_json",
@@ -202,7 +203,7 @@ def _raise_walk_error(relative_path: str, component: str, exc: OSError):
 # docstring 里，此处继承、不重新发明一套。
 
 
-def _close_or_note(fd: int, pending: BaseException | None) -> None:
+def close_fd_or_note(fd: int, pending: BaseException | None) -> None:
     """关一个描述符——**关闭失败绝不顶替在途的那个异常**。
 
     与 `qmt_fetch._close_or_note` 是同一条判据的两份实现（**那边是登记处**，
@@ -241,6 +242,9 @@ def _close_or_note(fd: int, pending: BaseException | None) -> None:
         pending.add_note(f"关描述符失败（fd={fd}）——{type(e).__name__}: {e}")
 
 
+_close_or_note = close_fd_or_note
+
+
 def _close_all_or_note(fds: list[int], pending: BaseException | None) -> None:
     """关一组描述符：**每一个都要被尝试关到**，第一个失败不吃掉后面的。
 
@@ -268,10 +272,10 @@ def _close_all_or_note(fds: list[int], pending: BaseException | None) -> None:
         raise first
 
 
-class _CloseFd:
-    """`with _CloseFd(fd):` —— 离开这段时关掉 `fd`，判据走 `_close_or_note`。
+class CloseFd:
+    """`with CloseFd(fd):` —— 离开这段时关掉 `fd`，判据走 `close_fd_or_note`。
 
-    与 `qmt_fetch._CloseFd` 同规格（那边是登记处），并存的理由见 `_close_or_note`。
+    与 `qmt_fetch._CloseFd` 同规格（那边是登记处），并存的理由见 `close_fd_or_note`。
     取代本模块此前那些 `try: ... finally: os.close(fd)`：`finally` **拿不到**在途
     异常，只能盲目地关，关失败就把它顶替掉。
     """
@@ -285,8 +289,11 @@ class _CloseFd:
         return self._fd
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        _close_or_note(self._fd, exc)
+        close_fd_or_note(self._fd, exc)
         return False
+
+
+_CloseFd = CloseFd
 
 
 class _CloseFds:

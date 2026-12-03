@@ -20,17 +20,17 @@ import math
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-import numpy as np
 import pandas as pd
 
+from kline_transform import (
+    CsvSchemaError,
+    REQUIRED_COLUMNS,
+    _PRICE_COLS,
+    clean,
+    compute_indicators,
+    to_kline_records,
+)
 from qmt_normalize import trading_date
-
-REQUIRED_COLUMNS = ("datetime", "open", "high", "low", "close", "volume")
-_PRICE_COLS = ("open", "high", "low", "close")
-
-
-class CsvSchemaError(ValueError):
-    """CSV 缺必需列 / 无法解析。"""
 
 
 def parse_csv(path: Path) -> pd.DataFrame:
@@ -54,93 +54,6 @@ def _to_unix_seconds(s: pd.Series) -> pd.Series:
     return (dt.astype("int64") // 1_000_000_000).astype("int64")
 
 
-def clean(df: pd.DataFrame) -> pd.DataFrame:
-    """D9：校验必需列 → 丢异常行 → 去重(keep last) → datetime 升序。"""
-    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
-    if missing:
-        raise CsvSchemaError(f"缺必需列: {missing}")
-    out = df.copy()
-    out = out.dropna(subset=list(REQUIRED_COLUMNS))
-    for c in _PRICE_COLS:
-        out = out[out[c] > 0]
-    # codex 对抗评审 high：DOUBLE PRECISION 放宽后 inf 能穿过上面的 >0 校验
-    # （inf > 0 为真），也能穿过下面的 high>=low / high>=max(open,close) 校验
-    # （inf >= inf 为真），进而落库、污染训练组生成与读取（下游拒非有限蜡烛）。
-    # 以前价格列是 DECIMAL 时数据库层会挡；现在必须在这里显式丢非有限行。
-    out = out[np.isfinite(out[list(_PRICE_COLS)]).all(axis=1)]
-    out = out[out["high"] >= out["low"]]
-    out = out[out["high"] >= out[["open", "close"]].max(axis=1)]
-    out = out[out["low"] <= out[["open", "close"]].min(axis=1)]
-    out = out.drop_duplicates(subset=["datetime"], keep="last")
-    out = out.sort_values("datetime").reset_index(drop=True)
-    return out
-
-
-def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """D2-D5：MA66 / BOLL(20,2,ddof=0) / MACD(12,26,9, BAR×2)。返回带指标列的新 df。"""
-    out = df.copy()
-    close = out["close"].astype(float)
-
-    out["ma66"] = close.rolling(window=66, min_periods=66).mean().round(4)
-
-    mid = close.rolling(window=20, min_periods=20).mean()
-    std = close.rolling(window=20, min_periods=20).std(ddof=0)
-    out["boll_mid"] = mid.round(4)
-    out["boll_upper"] = (mid + 2 * std).round(4)
-    out["boll_lower"] = (mid - 2 * std).round(4)
-
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
-    dif = ema12 - ema26
-    dea = dif.ewm(span=9, adjust=False).mean()
-    out["macd_diff"] = dif.round(6)
-    out["macd_dea"] = dea.round(6)
-    out["macd_bar"] = ((dif - dea) * 2).round(6)
-    return out
-
-
-# R1-H2：BIGINT/INTEGER 列必须是 Python int，其余 DECIMAL 列是 Python float。
-# df.iterrows() 会把整行升格成单一 float64 dtype → datetime/volume 变 numpy.float64
-# → asyncpg int8/int4 codec 拒收。故按列显式 cast，不用 iterrows()。
-_INT_COLS = ("datetime", "volume")
-_FLOAT_COLS = ("open", "high", "low", "close", "amount", "ma66",
-               "boll_upper", "boll_mid", "boll_lower",
-               "macd_diff", "macd_dea", "macd_bar")
-
-
-def _int_or_none(v: Any) -> Optional[int]:
-    if v is None:
-        return None
-    if isinstance(v, float) and np.isnan(v):
-        return None
-    return int(v)
-
-
-def _float_or_none(v: Any) -> Optional[float]:
-    if v is None:
-        return None
-    fv = float(v)
-    if np.isnan(fv):
-        return None
-    return fv
-
-
-def to_kline_records(df: pd.DataFrame, stock_code: str, period: str) -> list[dict]:
-    """把带指标的 df 转成入库 record dict 列表。
-    R1-H2：整数列 → Python int，浮点列 → Python float（非 numpy 标量），NaN → None。
-    用 to_dict('records') 保留各列原 dtype，再逐列 cast（避免 iterrows() float64 升格）。"""
-    rows = df.to_dict("records")
-    records: list[dict] = []
-    for row in rows:
-        rec: dict[str, Any] = {"stock_code": stock_code, "period": period}
-        for c in _INT_COLS:
-            rec[c] = _int_or_none(row.get(c))
-        for c in _FLOAT_COLS:
-            rec[c] = _float_or_none(row.get(c))
-        records.append(rec)
-    return records
-
-
 # ===== 薄写库壳 + CLI（D14：不单测，B3/NAS 集成 scope）=====
 import argparse
 import asyncio
@@ -154,9 +67,11 @@ import sys
 from dataclasses import dataclass
 
 from qmt_fsroot import (
+    CloseFd,
     NotARegularFileError,
     PathDisciplineError,
     PathEscapeError,
+    close_fd_or_note,
     open_regular_probe,
     open_root,
     parent_fd_under,
@@ -531,32 +446,6 @@ class ImportResult:
     month_count: Optional[int] = None
 
 
-def _close_fd_or_note(fd: int, pending: Optional[BaseException]) -> None:
-    """关闭描述符，且绝不让收尾错误顶替在途异常。"""
-    try:
-        os.close(fd)
-    except Exception as exc:
-        if pending is None:
-            raise
-        pending.add_note(f"关描述符失败（fd={fd}）——{type(exc).__name__}: {exc}")
-
-
-class _CloseFd:
-    """异常安全地持有并关闭一个独立 fd。"""
-
-    __slots__ = ("_fd",)
-
-    def __init__(self, fd: int) -> None:
-        self._fd = fd
-
-    def __enter__(self) -> int:
-        return self._fd
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        _close_fd_or_note(self._fd, exc)
-        return False
-
-
 class _NamedBinaryStream:
     """为 `os.fdopen` 打开的只读二进制流补充字符串 `.name`，兼容 `parse_qmt_csv`。"""
 
@@ -579,16 +468,16 @@ def _open_regular_stream(dir_fd: int, relpath: str, *, basename: str):
     `os.stat(name, follow_symlinks=False)` 回退路径穿过中间目录符号链接。
     """
     parent_fd, leaf = parent_fd_under(dir_fd, relpath)
-    with _CloseFd(parent_fd):
+    with CloseFd(parent_fd):
         fd, st = open_regular_probe(parent_fd, leaf, flags=os.O_RDONLY)
         if not stat.S_ISREG(st.st_mode):
             exc = NotARegularFileError(basename, st)
-            _close_fd_or_note(fd, exc)
+            close_fd_or_note(fd, exc)
             raise exc
         try:
             raw = os.fdopen(fd, "rb")
         except BaseException as exc:
-            _close_fd_or_note(fd, exc)
+            close_fd_or_note(fd, exc)
             raise
         with raw:
             yield _NamedBinaryStream(raw, basename)
@@ -627,7 +516,7 @@ def _scan_qmt_csv_relpaths(root_fd: int, stock_code: str) -> tuple[list[str], li
                             relative_path=rel, component=entry.name, errno=exc.errno
                         ) from exc
                     raise
-                with _CloseFd(sub_fd):
+                with CloseFd(sub_fd):
                     _walk(sub_fd, rel)
             else:
                 if fnmatch.fnmatchcase(entry.name, pat_1m):
@@ -675,7 +564,7 @@ def _open_export_log_stream(
             raise PathDisciplineError(f"export_log_path 非法：{exp_path}")
         parent_str = "/" + "/".join(log_comps[:-1]) if len(log_comps) > 1 else "/"
         parent_fd = open_root(parent_str)
-        with _CloseFd(parent_fd):
+        with CloseFd(parent_fd):
             with _open_regular_stream(
                 parent_fd, log_comps[-1], basename=log_comps[-1]
             ) as stream:
@@ -698,17 +587,14 @@ async def import_qmt_stock(
     if conn is None:
         raise ValueError("import_qmt_stock 需要非空且已持有按股 session 锁的 conn")
 
-    # qmt_ingest 符号一律局部 import（防环——qmt_ingest 顶层 import 了 import_csv 的
-    # clean/compute_indicators/to_kline_records；import_csv 若顶层 import qmt_ingest，
-    # 会在 import_csv 自身加载期间去加载半初始化的 qmt_ingest，循环崩溃）。
-    # parse_qmt_csv/parse_qmt_filename 来自 qmt_normalize，无环，一并局部 import。
+    # 局部 import：保持纯函数层在模块顶层零 QMT 装配依赖（qmt_ingest 已依赖 kline_transform，无环）。
     from qmt_ingest import QmtIngestRejected, build_stock_import, parse_export_log
     from qmt_normalize import parse_qmt_csv, parse_qmt_filename
 
     stg_path = Path(staging_dir)
     owns_fd = staging_dir_fd is None
     root_fd = open_root(str(stg_path)) if owns_fd else staging_dir_fd
-    cm = _CloseFd(root_fd) if owns_fd else contextlib.nullcontext(root_fd)
+    cm = CloseFd(root_fd) if owns_fd else contextlib.nullcontext(root_fd)
 
     with cm:
         f_1m_matches, f_daily_matches = _scan_qmt_csv_relpaths(root_fd, stock_code)
