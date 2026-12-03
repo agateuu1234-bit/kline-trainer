@@ -28,6 +28,7 @@ import os
 import random
 import sqlite3
 import stat
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -51,6 +52,11 @@ from qmt_normalize import _SH as _SHANGHAI      # ⭐ 刻意复用私有常量�
                                                 #    本片的整个主题就是「不要写第二份」，
                                                 #    tz 对象的单一真相在 qmt_normalize。
 from qmt_resample import period_boundaries
+
+from app.training_set_paths import (
+    InvalidTrainingSetPathError,
+    validate_relative_file_path,
+)
 
 SCHEMA_VERSION = 2
 MIN_PERIOD = "3m"
@@ -134,6 +140,10 @@ class GeneratedTrainingSet:
     start_datetime: int
     end_datetime: int
     schema_version: int = SCHEMA_VERSION
+
+    @property
+    def rel_file_path(self) -> str:
+        return validate_relative_file_path(self.path.name)
 
 
 def crc32_hex(data: bytes) -> str:
@@ -462,6 +472,12 @@ def _validate_zip_target_name(stock_code: str, final_name: str) -> None:
         raise GenerateSkipException(
             f"{stock_code}: 装配路径逃出 output_dir（拒绝写入，信任边界校验）"
         )
+    try:
+        validate_relative_file_path(final_name)
+    except InvalidTrainingSetPathError as exc:
+        raise GenerateSkipException(
+            f"{stock_code}: 装配文件名不符合规范相对路径契约（{exc}）"
+        ) from exc
 
 
 def _atomic_write_zip_at(dir_fd: int, db_path: Path, final_name: str) -> str:
@@ -537,7 +553,7 @@ def assemble_from_windows(output_dir: Path, *, stock_code: str, stock_name: str,
     if not out_path.is_absolute():
         raise PathDisciplineError(
             f"output_dir 必须是绝对路径（收到 {output_dir!r}），"
-            "否则返回的 file_path 会按调用方 cwd 解析（与 open_root 同契约）"
+            "open_root 无跟随打开禁止依赖调用方 cwd"
         )
     windows = assign_global_indices(windows)
     zip_path = out_path / final_name
@@ -624,7 +640,7 @@ async def _fetch_existing_starts(conn, stock_code: str) -> set:
     """uq_stock_start：该股已登记的所有 start_datetime，作 build_training_windows
     的 exclude_starts（把唯一性变成候选资格，而非事后撞库重来）。"""
     rows = await conn.fetch(
-        "SELECT start_datetime FROM training_sets WHERE stock_code=$1", stock_code)
+        "SELECT start_datetime FROM public.training_sets WHERE stock_code=$1", stock_code)
     return {int(r["start_datetime"]) for r in rows}
 
 
@@ -632,7 +648,7 @@ async def _exists_start(conn, stock_code: str, start_datetime: int) -> bool:
     """D7：幂等预检——schema.sql 有 uq_stock_start UNIQUE(stock_code,start_datetime) 作硬底线；
     本 SELECT 预检让冲突走"重选起始点"的干净 UX（而非撞 UNIQUE 抛 UniqueViolationError）。"""
     row = await conn.fetchrow(
-        "SELECT 1 FROM training_sets WHERE stock_code=$1 AND start_datetime=$2",
+        "SELECT 1 FROM public.training_sets WHERE stock_code=$1 AND start_datetime=$2",
         stock_code, start_datetime)
     return row is not None
 
@@ -646,11 +662,11 @@ async def _register_training_set(conn, gts: GeneratedTrainingSet) -> Optional[in
     asyncpg 抛 UniqueViolationError → **穿出 generate_batch**（它只捕
     GenerateSkipException）→ 中止整轮 sweep，而不是干净跳过这一只股。"""
     return await conn.fetchval(
-        "INSERT INTO training_sets (stock_code, stock_name, start_datetime, end_datetime, "
+        "INSERT INTO public.training_sets (stock_code, stock_name, start_datetime, end_datetime, "
         "schema_version, file_path, content_hash) VALUES ($1,$2,$3,$4,$5,$6,$7) "
         "ON CONFLICT (stock_code, start_datetime) DO NOTHING RETURNING id",
         gts.stock_code, gts.stock_name, gts.start_datetime, gts.end_datetime,
-        gts.schema_version, str(gts.path), gts.content_hash)
+        gts.schema_version, gts.rel_file_path, gts.content_hash)
 
 
 @dataclass(frozen=True)
@@ -738,13 +754,13 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
     # `FileNotFoundError` 也不被 generate_batch 捕获（它只捕 GenerateSkipException）
     # → 中止整轮 sweep，而不是跳过这一只股。此检查排在最前——比 stock_coverage
     # 早退检查更早、比六周期全历史加载更早——坏码零额外开销即被拒。
-    if not is_valid_stock_code(stock_code):
+    if not (is_valid_stock_code(stock_code) and stock_code.isascii()):
         raise GenerateSkipException(
             f"{stock_code}: 非法 stock_code，拒绝写入（信任边界校验）")
     if not Path(output_dir).is_absolute():
         raise PathDisciplineError(
             f"output_dir 必须是绝对路径（收到 {output_dir!r}），"
-            "否则登记进 training_sets.file_path 的路径会按 web 进程的 cwd 解析、导致下载 404"
+            "open_root 无跟随打开与落盘必须基于明确绝对根目录"
         )
 
     # Plan 3 Task4：按股 session 级 advisory lock，最外层——早于 coverage/RR 快照。
@@ -901,37 +917,31 @@ async def generate_batch(conn, target_count: int, output_dir: Path,
     return out
 
 
-async def backfill_content_hash(conn) -> int:
-    """D11：v1.3 回迁——重算 status='unsent' AND content_hash IS NULL 行的 CRC32 并回写。返回回填行数。"""
-    rows = await conn.fetch(
-        "SELECT id, file_path FROM training_sets "
-        "WHERE status='unsent' AND content_hash IS NULL")
-    n = 0
-    for r in rows:
-        zip_bytes = Path(r["file_path"]).read_bytes()
-        await conn.execute("UPDATE training_sets SET content_hash=$1 WHERE id=$2",
-                           crc32_hex(zip_bytes), r["id"])
-        n += 1
-    print(f"[B2] backfill：回填 {n} 行 content_hash")
-    return n
+async def backfill_content_hash(conn, *args, **kwargs) -> int:
+    """已退役（fail-closed）：自 v1.4 基线起 training_sets.content_hash 为 NOT NULL。"""
+    raise RuntimeError(
+        "backfill_content_hash 已退役：自 v1.4 基线起 training_sets.content_hash 为 NOT NULL，"
+        "不再存在 v1.3 NULL 回填路径"
+    )
 
 
 async def _amain(args) -> int:
+    if getattr(args, "backfill", False):
+        print(
+            "[B2] 错误：--backfill 已退役（fail-closed）：自 v1.4 基线起 "
+            "training_sets.content_hash 为 NOT NULL，不再提供 v1.3 NULL 回填。",
+            file=sys.stderr,
+        )
+        return 2
     import asyncpg                          # 局部 import：纯装配层不依赖 asyncpg（单测不装也能跑）
     conn = await asyncpg.connect(args.dsn)
     try:
         out_dir = Path(args.output)
-        if args.backfill:
-            await backfill_content_hash(conn)
-            return 0
-        # F3（codex R3）：--output 非绝对路径 → 拒绝。相对路径会被 _register_training_set
-        # 存成相对 file_path，B3 按 web 进程自己的 cwd（而非 CLI 的 cwd）解析，训练组
-        # 已在库却下载 404（同类先例见 scheduler_main.py 的 TRAINING_SETS_DIR 守卫）。
-        # 守卫放在会生成/登记的路径上（backfill 不产训练组、不登记新 file_path，
-        # 只读已登记行，故不受影响、也不需要本守卫）。
+        # F3（codex R3）：--output 非绝对路径 → 拒绝（open_root 与 CLI 落盘均必须基于明确绝对根目录，
+        # 禁止依赖进程 cwd；同类先例见 scheduler_main.py 的 TRAINING_SETS_DIR 守卫）。
         if not out_dir.is_absolute():
             print(f"[B2] 错误：--output 必须是绝对路径（收到 {args.output!r}），"
-                  "否则登记的 file_path 会按 web 进程的 cwd 解析、导致下载 404。")
+                  "open_root 与落盘均禁止依赖进程 cwd。")
             return 1
         out_dir.mkdir(parents=True, exist_ok=True)
         if not await conn.fetchval("SELECT pg_try_advisory_lock($1)",
@@ -955,10 +965,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="生成训练组 SQLite + zip + 登记 training_sets (B2)")
     ap.add_argument("--dsn", default=os.environ.get("DATABASE_URL"), help="PostgreSQL DSN")
     ap.add_argument("--count", type=int, default=100, help="目标生成个数")
-    ap.add_argument("--output", required=True, help="训练组 .zip 输出目录")
+    ap.add_argument("--output", help="训练组 .zip 输出目录")
     ap.add_argument("--seed", type=int, default=None, help="随机种子（可复现）")
-    ap.add_argument("--backfill", action="store_true", help="仅回迁 content_hash（v1.3 迁移）")
+    ap.add_argument(
+        "--backfill",
+        action="store_true",
+        help="已退役（fail-closed 返回退出码 2）：自 v1.4 起 content_hash 为 NOT NULL",
+    )
     args = ap.parse_args(argv)
+    if args.backfill:
+        print(
+            "[B2] 错误：--backfill 已退役（fail-closed）：自 v1.4 基线起 "
+            "training_sets.content_hash 为 NOT NULL，不再提供 v1.3 NULL 回填。",
+            file=sys.stderr,
+        )
+        return 2
+    if not args.output:
+        ap.error("需要 --output")
     if not args.dsn:
         ap.error("需要 --dsn 或环境变量 DATABASE_URL")
     return asyncio.run(_amain(args))

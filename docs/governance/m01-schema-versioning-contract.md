@@ -26,8 +26,8 @@
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.16"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
-| PostgreSQL schema（`schema.sql` migration id） | `0005_schema_version_fail_closed` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.17"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| PostgreSQL schema（`schema.sql` migration id） | `0006_training_sets_relative_file_path` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
 | 训练组 SQLite `PRAGMA user_version` | `2` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
 | app.sqlite GRDB migration | `0010_v1.13_drawing_default_style` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
 | Swift 模型版本（`M0.3`） | `1.4` | Codable 字段 / 枚举 case 变更；联动顶层 |
@@ -68,6 +68,10 @@
 > **bump 记录（2026-12-02，训练组 ↔ App 契约对齐 · 切片二）**：顶层 `CONTRACT_VERSION` `"1.15"` → `"1.16"`。触发 = A 类「改既有语义 / 跨系统收敛」：App 读取侧 `TRAINING_SET_SCHEMA_VERSION` 由 `1` 升至 `2`（`DownloadAcceptanceRunner.swift` / `TrainingSessionCoordinator.swift`），`DefaultZipExtractor` 放宽至 `.sqlite`/`.db`，双读取器仅 `.m3` 保留 `endGlobalIndex` 严格递增、其它周期改为上界精确反算 + 下界校验并允许重复，`PartialAggregateCandle` / `RenderStateBuilder` / `MarkersLayout` / `PanLinkage` 全链路按 §2.1/§2.2 覆盖语义收敛；去除切片一过渡态标注。无 DDL 变更，三套存储 sub-version（PG `0005`、训练组 `2`、app.sqlite `0010`）与 Swift 模型 `1.4` 均不变。
 >
 > ⚠️ **连带后果**：`backend/qmt_pilot_db.py` 已同步 `CONTRACT_VERSION = "1.16"`；任何带 `"1.15"` 的既有 QMT pilot 库在闸 1 比对中将被拒（4b `qmt_fetch.py` 未投产）。详见 `docs/superpowers/specs/2026-12-02-trainingset-slice2-app-contract-design.md`。
+
+> **bump 记录（2026-12-03，`training_sets.file_path` 相对文件名统一）**：顶层 `CONTRACT_VERSION` `"1.16"` → `"1.17"`。触发 = A 类「改既有语义 / 影响 DDL」：PostgreSQL migration `0006_training_sets_relative_file_path` 为 `training_sets` 新增 `ck_training_sets_file_path_relative` CHECK 约束与列注释，并将 `training_sets.file_path` 写入与消费语义统一为相对训练组根目录的单层规范 `.zip` 文件名（例如 `000001.SZ_1756656000.zip`）。三套存储 sub-version 中**仅 PostgreSQL schema** 同步 `0005_schema_version_fail_closed` → `0006_training_sets_relative_file_path`；训练组 SQLite `PRAGMA user_version`（`2`）、app.sqlite GRDB migration（`0010_v1.13_drawing_default_style`）、Swift 模型版本（`1.4`）与 `P2 journal states`（`v2`）均不变。
+>
+> ⚠️ **QMT Pilot 数据库兼容性影响**：因同步更新了 `backend/qmt_pilot_db.py` 中的 `CONTRACT_VERSION`（`"1.16"` → `"1.17"`）、`CANONICAL_SCHEMA_SHA256`（`b3ad4284…` → `050b9f72…`）及 `CANONICAL_BUSINESS_CATALOG_SHA256`（`0e3f46f4…` → `c0918b47…`），以及 `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`（头注释 md5 `b573b453…` → `e2a64237…`，校验总计 63 项），此前版本创建的既有 QMT pilot 数据库会在 `backend/qmt_pilot_db.py:2271-2277` 闸 1 因 schema SHA 与 `contract_version` 均不匹配而 fail-closed 拒绝复用（`schema_fingerprint_mismatch`）；恢复须另行经人工授权执行 `--reset` 重建，本 PR 严禁擅自重置任何 pilot 库状态。详见 `docs/superpowers/specs/2026-12-02-trainingset-relative-file-path-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 

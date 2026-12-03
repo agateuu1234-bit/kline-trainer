@@ -1,7 +1,7 @@
 klines@r:p:heap:default:-:false:false:false:false:false:true:true:2:18
 stock_coverage@r:p:heap:default:-:false:false:false:false:false:false:true:3:5
 stocks@r:p:heap:default:-:false:false:false:false:false:true:true:0:2
-training_sets@r:p:heap:default:-:false:false:false:false:false:false:true:3:13
+training_sets@r:p:heap:default:-:false:false:false:false:false:false:true:4:13
 --columns--
 klines.id:bigint:true
 klines.stock_code:character varying(10):true
@@ -55,6 +55,7 @@ stocks|stocks_pkey|PRIMARY KEY (code)
 training_sets|ck_content_hash_crc32_lowercase|CHECK ((content_hash ~ '^[0-9a-f]{8}$'::text))
 training_sets|ck_lease_state_invariant|CHECK (((((status)::text = 'unsent'::text) AND (lease_id IS NULL) AND (lease_expires_at IS NULL) AND (reserved_at IS NULL)) OR (((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying])::text[])) AND (lease_id IS NOT NULL) AND (lease_expires_at IS NOT NULL) AND (reserved_at IS NOT NULL))))
 training_sets|ck_status_enum|CHECK (((status)::text = ANY ((ARRAY['unsent'::character varying, 'reserved'::character varying, 'sent'::character varying])::text[])))
+training_sets|ck_training_sets_file_path_relative|CHECK (((file_path ~ '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$'::text) AND (POSITION(('..'::text) IN (file_path)) = 0) AND (char_length(file_path) <= 255)))
 training_sets|training_sets_pkey|PRIMARY KEY (id)
 training_sets|uq_stock_start|UNIQUE (stock_code, start_datetime)
 --defaults--

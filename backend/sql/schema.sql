@@ -84,6 +84,11 @@ CREATE TABLE IF NOT EXISTS training_sets (
     -- v1.4 M0.1 runtime invariants (codex round 8 finding)
     CONSTRAINT ck_content_hash_crc32_lowercase CHECK (content_hash ~ '^[0-9a-f]{8}$'),
     CONSTRAINT ck_status_enum CHECK (status IN ('unsent', 'reserved', 'sent')),
+    CONSTRAINT ck_training_sets_file_path_relative CHECK (
+        file_path ~ '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$'
+        AND position('..' in file_path) = 0
+        AND char_length(file_path) <= 255
+    ),
     CONSTRAINT ck_lease_state_invariant CHECK (
         (status = 'unsent'
             AND lease_id IS NULL
@@ -107,6 +112,8 @@ COMMENT ON COLUMN training_sets.content_hash
   IS 'zip 文件 CRC32 十六进制（8 字符，小写），由 B2 生成、P2 校验。';
 COMMENT ON COLUMN training_sets.status
   IS '状态机：unsent → reserved → sent（详见 modules v1.4 M0.1 状态机不变量表）。';
+COMMENT ON COLUMN training_sets.file_path
+  IS '相对训练组根目录的规范单层 .zip 文件名（如 000001.SZ_1756656000.zip）；禁止绝对路径、目录分隔符与 ..。';
 COMMENT ON COLUMN training_sets.schema_version
   IS '产物代号。⛔ 刻意不设默认值：漏填必须当场失败，不能被静默标成第 1 代。';
 

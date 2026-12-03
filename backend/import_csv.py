@@ -328,7 +328,7 @@ async def write_qmt_stock(dsn, stock_code, stock_name, bundle, *, conn=None) -> 
             await _assert_stock_coverage_exists(conn)
             await conn.execute("LOCK TABLE klines, stock_coverage IN ROW EXCLUSIVE MODE")
             await _assert_klines_price_columns_double(conn)
-            if await conn.fetchval("SELECT 1 FROM training_sets WHERE stock_code=$1 LIMIT 1",
+            if await conn.fetchval("SELECT 1 FROM public.training_sets WHERE stock_code=$1 LIMIT 1",
                                    stock_code):
                 raise ReimportBlockedError(
                     f"{stock_code}: 已有训练组，重导入的作废/版本化尚未落地，暂不支持覆盖导入")

@@ -50,9 +50,9 @@ struct PolylinePersistenceRoundtripTests {
         }
     }
 
-    @Test("N12 零迁移合约与数据库版本：CONTRACT_VERSION == 1.16 且 PRAGMA user_version == 8")
+    @Test("N12 零迁移合约与数据库版本：CONTRACT_VERSION == 1.17 且 PRAGMA user_version == 8")
     func zeroMigrationVersionInvariants() throws {
-        #expect(CONTRACT_VERSION == "1.16")
+        #expect(CONTRACT_VERSION == "1.17")
         let queue = try DatabaseQueue()
         try AppDBMigrations.makeMigrator().migrate(queue)
         let uv: Int = try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }

@@ -159,10 +159,122 @@ def test_training_sets_has_required_check_constraints():
     required = {
         "ck_content_hash_crc32_lowercase",
         "ck_status_enum",
+        "ck_training_sets_file_path_relative",
         "ck_lease_state_invariant",
     }
     missing = required - names
     assert not missing, f"missing CHECK constraints: {missing}; got {names}"
+
+
+def test_training_sets_file_path_relative_check_ast():
+    """schema.sql ck_training_sets_file_path_relative AST: case-sensitive ~ + .. + len <= 255."""
+    stmts = _parse_schema()
+    training_sets = next(
+        s.stmt
+        for s in stmts
+        if isinstance(s.stmt, CreateStmt)
+        and s.stmt.relation.relname == "training_sets"
+    )
+    check = next(
+        c for c in training_sets.tableElts
+        if isinstance(c, Constraint)
+        and c.contype == pglast.enums.ConstrType.CONSTR_CHECK
+        and c.conname == "ck_training_sets_file_path_relative"
+    )
+    expr = check.raw_expr
+    assert isinstance(expr, pglast.ast.BoolExpr)
+    assert expr.boolop == pglast.enums.BoolExprType.AND_EXPR
+    assert len(expr.args) == 3
+
+    def _is_file_path_col(node) -> bool:
+        fields = list(getattr(node, "fields", None) or ())
+        return (
+            node.__class__.__name__ == "ColumnRef"
+            and len(fields) == 1
+            and hasattr(fields[0], "sval")
+            and fields[0].sval == "file_path"
+        )
+
+    def _str_const(node) -> str | None:
+        if (
+            node.__class__.__name__ == "A_Const"
+            and not getattr(node, "isnull", False)
+            and node.val.__class__.__name__ == "String"
+        ):
+            return str(node.val.sval)
+        return None
+
+    def _int_const(node) -> int | None:
+        if (
+            node.__class__.__name__ == "A_Const"
+            and not getattr(node, "isnull", False)
+            and node.val.__class__.__name__ == "Integer"
+        ):
+            return int(node.val.ival)
+        return None
+
+    regex_matches: list[tuple[str, str]] = []
+    position_matches: list[tuple[str, int]] = []
+    char_len_matches: list[tuple[str, int]] = []
+
+    expected_regex = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
+    for arg in expr.args:
+        assert arg.__class__.__name__ == "A_Expr", f"unexpected conjunct AST node: {arg!r}"
+        assert arg.kind == pglast.enums.A_Expr_Kind.AEXPR_OP, (
+            f"unexpected A_Expr.kind for conjunct: {arg.kind!r}"
+        )
+        raw_ops = list(arg.name or ())
+        assert len(raw_ops) == 1 and hasattr(raw_ops[0], "sval"), (
+            f"unexpected operator list: {raw_ops!r}"
+        )
+        op = raw_ops[0].sval
+        lexpr = arg.lexpr
+        rexpr = arg.rexpr
+        if _is_file_path_col(lexpr) and "~" in op:
+            sval = _str_const(rexpr)
+            assert sval is not None
+            regex_matches.append((op, sval))
+        elif lexpr.__class__.__name__ == "FuncCall":
+            raw_fname = list(lexpr.funcname or ())
+            assert raw_fname and all(hasattr(n, "sval") for n in raw_fname), (
+                f"unexpected funcname nodes: {raw_fname!r}"
+            )
+            fname_parts = [n.sval for n in raw_fname]
+            assert not getattr(lexpr, "agg_distinct", False)
+            assert not getattr(lexpr, "agg_star", False)
+            assert not getattr(lexpr, "func_variadic", False)
+            assert getattr(lexpr, "over", None) is None
+            assert getattr(lexpr, "agg_filter", None) is None
+            assert not getattr(lexpr, "agg_within_group", False)
+            assert not getattr(lexpr, "agg_order", None)
+            fargs = list(lexpr.args or ())
+            if (
+                op == "="
+                and fname_parts == ["pg_catalog", "position"]
+                and len(fargs) == 2
+                and _is_file_path_col(fargs[0])
+                and _str_const(fargs[1]) == ".."
+                and _int_const(rexpr) == 0
+            ):
+                position_matches.append((op, 0))
+            elif (
+                op == "<="
+                and fname_parts in (["char_length"], ["pg_catalog", "char_length"])
+                and len(fargs) == 1
+                and _is_file_path_col(fargs[0])
+                and _int_const(rexpr) == 255
+            ):
+                char_len_matches.append((op, 255))
+
+    assert regex_matches == [("~", expected_regex)], (
+        f"ck_training_sets_file_path_relative regex AST mismatch: {regex_matches!r}"
+    )
+    assert position_matches == [("=", 0)], (
+        f"ck_training_sets_file_path_relative position AST mismatch: {position_matches!r}"
+    )
+    assert char_len_matches == [("<=", 255)], (
+        f"ck_training_sets_file_path_relative char_length AST mismatch: {char_len_matches!r}"
+    )
 
 
 # ---- Plan 2a：D1 DDL（OHLC DOUBLE / file_path TEXT / stock_coverage）----

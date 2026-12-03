@@ -1335,12 +1335,12 @@ def test_generate_batch_end_to_end_with_real_output_dir_fd(tmp_path):
     assert len(sets) == 1
     gts = sets[0]
     assert list(out_dir.iterdir()) == [], "诱饵目录必须保持为空，证明 fd 端到端透传"
-    moved_zip = moved_dir / gts.path.name
-    assert moved_zip.is_file()
     assert gts.path.is_absolute() and gts.path.parent == out_dir
-    assert gts.content_hash == crc32_hex(moved_zip.read_bytes())
     assert len(conn.registered) == 1
-    assert conn.registered[0]["file_path"] == str(gts.path)
+    assert conn.registered[0]["file_path"] == gts.rel_file_path == gts.path.name
+    moved_zip = moved_dir / conn.registered[0]["file_path"]
+    assert moved_zip.is_file()
+    assert gts.content_hash == crc32_hex(moved_zip.read_bytes())
     assert conn.registered[0]["content_hash"] == gts.content_hash
 
 
@@ -1392,3 +1392,19 @@ def test_relative_output_dir_rejected_even_with_pinned_fd(tmp_path, monkeypatch)
         assert list(out_dir.iterdir()) == []
     finally:
         os.close(pinned_fd)
+
+
+def test_assemble_from_windows_rejects_non_ascii_stock_code_without_orphan_file(tmp_path):
+    """直调 assemble_from_windows 时，非 ASCII 数字 stock_code 必须被写前门拒绝，且不留孤儿 zip。"""
+    from generate_training_sets import assemble_from_windows
+
+    windows = {p: _bars(p, 40) for p in PERIODS}
+    start = int(windows["monthly"]["datetime"].iloc[10])
+    end = int(windows["monthly"]["datetime"].iloc[-1])
+
+    with pytest.raises(GenerateSkipException):
+        assemble_from_windows(
+            tmp_path, stock_code="٠١٢٣٤٥.SZ", stock_name="测试",
+            start_datetime=start, end_datetime=end, windows=windows,
+        )
+    assert list(tmp_path.iterdir()) == [], "写前门拒绝后不得在 output_dir 留下任何孤儿文件"
