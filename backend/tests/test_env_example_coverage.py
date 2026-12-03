@@ -37,6 +37,7 @@ ENV_FILE_KEYS = {
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
     "POSTGRES_DB",
+    "TRAINING_SETS_DIR",  # 训练组根目录（compose 容器固定注入 /data/training-sets；宿主跑进程需设为宿主目录）
 }
 
 # ⚠️ 已知盲区（本 PR 不修，记录在案）：本扫描器**不覆盖** `backend/docker-compose.yml`，
@@ -57,8 +58,6 @@ OUT_OF_SCOPE_KEYS = {
     "QMT_VERIFY_ALLOW_DESTRUCTIVE",
     "QMT_VERIFY_ALLOW_REMOTE",
     "QMT_VERIFY_FORCE_CLEANUP",
-    # B4 调度器本次不部署（spec §5.3）。将来部署调度器时必须重新归类到 ENV_FILE_KEYS。
-    "TRAINING_SETS_DIR",
 }
 
 

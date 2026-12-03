@@ -65,14 +65,16 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
-    # 刻意**不用** env_file：api 只需要 DATABASE_URL 一个变量，
-    # 把整份 .env（含 POSTGRES_PASSWORD）注进 api 容器是不必要的扩散。
+    # 刻意**不用** env_file：api 只需要下面明确列出的变量，
+    # 把整份 .env（含 POSTGRES_PASSWORD / 宿主机 TRAINING_SETS_DIR）注进 api 容器会造成不必要扩散或路径错位。
     # ${...} 的插值本来就自动读项目目录下的 .env，与 env_file 无关。
     environment:
       # 必需变量语法（C1-9）：未设**或空串**都会让 `docker compose up` 当场失败。
       # 不这么写的话，插值得到空串 → app/main.py 静默回落 InMemory 假件 →
       # 服务照样 200 地跑着，手机却一个训练组都拉不到。
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL 未设或为空 —— 后端会静默回落 InMemory 假件，拒绝启动}
+      # 刻意写死容器内挂载目标 /data/training-sets 而非 ${TRAINING_SETS_DIR}，防止宿主 .env 误覆盖容器内路径。
+      TRAINING_SETS_DIR: /data/training-sets
     depends_on:
       # condition 形式（C1-3b）：等 PG 真的能接受连接，不只是「容器起来了」。
       # api 先起 → create_pool 抛错 → FastAPI startup 失败 → 容器退出。
@@ -87,21 +89,17 @@ services:
       # 默认只绑回环（C1-4）。对外暴露由 NAS 上的 tailscale serve 承担，不在这里开。
       - "${API_BIND_HOST:-127.0.0.1}:8010:8000"
     volumes:
-      # 只读挂载（C1-5）。容器内路径固定为 /data/training-sets —— training_sets.file_path
-      # 存的就是这个路径，宿主目录怎么变都不用改数据库（D3）。
-      #
-      # ⚠️ 已知遗留（codex PR2-R2 high，**本切片范围外**，不要以为已解决）：
-      #    `file_path` 存**容器内绝对路径**是 D3 第 4 条的选定；本次部署的 3 行由 runbook P11
-      #    **手写 INSERT** 直接写入正确的容器内路径（D3 第 3 条选它而非 pg_dump 的理由就是这个）。
-      #    但 `generate_training_sets.py` 是在**宿主机**上跑的，它把**宿主机绝对路径**登记进
-      #    `file_path`（它自己那道 `--output` 必须绝对的守卫也只解决「相对 vs 绝对」，
-      #    解决不了「宿主 vs 容器」）。所以：**将来谁直接拿它往这套部署里生成训练组，
-      #    产出的行在容器内会全部 404** —— 生产者与消费者对「路径是谁的路径」没有共识。
-      #    本切片不改：那要动 file_path 语义（牵连 lease_repo / routes / 生成器 / 调度器
-      #    与已在库的 3 行），属 spec 级重新设计，不是容器化。
-      #    推荐方向（codex 给的，认同）：`file_path` 改存**相对训练组根目录**的路径，
-      #    由 API 侧按配置的容器根解析 —— 这样宿主/容器两侧都不用各自记住对方的绝对路径。
-      - ${TRAINING_SETS_HOST_DIR:?TRAINING_SETS_HOST_DIR 未设 —— 训练组 zip 宿主目录必须显式指定}:/data/training-sets:ro
+      # 只读长格式 bind（C1-5）。容器内路径固定为 /data/training-sets（与上方 TRAINING_SETS_DIR 对齐）：
+      # training_sets.file_path 已统一存相对训练组根目录的文件名，宿主目录与容器目录通过各自配置解耦，
+      # 宿主目录怎么变都不用改数据库（D3）。
+      # 显式禁用 create_host_path：防止宿主机 TRAINING_SETS_HOST_DIR 拼错或不存在时
+      # Docker 自动新建空目录，导致 /data/training-sets 打开成功、/health 报 healthy 而下载全 404 的假绿。
+      - type: bind
+        source: ${TRAINING_SETS_HOST_DIR:?TRAINING_SETS_HOST_DIR 未设 —— 训练组 zip 宿主目录必须显式指定}
+        target: /data/training-sets
+        read_only: true
+        bind:
+          create_host_path: false
 
 volumes:
   pgdata:
