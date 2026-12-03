@@ -2,7 +2,9 @@
 """Behavior, crash-recovery, budget, FS-whitelist, and redaction tests for qmt_staging."""
 from __future__ import annotations
 
+import builtins
 import hashlib
+import io
 import os
 import signal
 import sqlite3
@@ -751,7 +753,22 @@ def test_clean_dir_contents_same_dev_bind_mount_fence(tmp_path: Path, monkeypatc
             )
         assert precious.read_bytes() == b"data"
 
+        orig_open = builtins.open
+
+        def _deny_fdinfo(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+                raise PermissionError("denied")
+            return orig_open(path, *args, **kwargs)
+
+        def _allow_fdinfo(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+                return io.StringIO("pos:\t0\nmnt_id:\t42\n")
+            return orig_open(path, *args, **kwargs)
+
         monkeypatch.setattr(qmt_staging.sys, "platform", "linux")
+        monkeypatch.setattr(builtins, "open", _allow_fdinfo)
+        assert qmt_staging._read_fd_mount_id(root_fd) == "42"
+        monkeypatch.setattr(builtins, "open", _deny_fdinfo)
         with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
             qmt_staging._clean_dir_contents(root_fd, label="tmp", expected_dev=dev)
         assert precious.read_bytes() == b"data"
@@ -882,3 +899,78 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
     for sample, secret in quote_samples:
         red = qmt_staging.redact_smb_credentials(f"failed '{sample}'")
         assert secret not in red and "ssSecret" not in red
+
+    multi_at = 'smb://alice:fragA@fragB"fragC@nas.local/share'
+    multi_nohost = 'smb://alice:fragA@fragB"fragC/share'
+    for payload in (multi_at, multi_nohost):
+        err_obj = qmt_staging.StagingIntegrityError(f"failed {payload}")
+        rendered = qmt_staging.sanitize_exception_text(err_obj)
+        for frag in ("fragA", "fragB", "fragC"):
+            assert frag not in str(err_obj)
+            assert frag not in rendered
+
+
+def test_pre_recovery_mount_id_and_copying_universe_idx_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    src = _write_source_tree(tmp_path, codes=("600000.SH", "600001.SH"))
+
+    # Unreadable root mnt_id on Linux must block BEFORE Branch A-journal replays/unlinks files
+    dest_mnt = tmp_path / "stg_pre_mnt"
+    with qmt_staging.open_staging_session(_opts(src, dest_mnt)) as s0:
+        s0.seal_run(status="completed", source_verified=1)
+    j_file = dest_mnt / qmt_staging.SQLITE_JOURNAL_NAME
+    j_file.write_bytes(b"\x00" * 512)
+    b_tmp = dest_mnt / ".staging_bootstrap.json.1234.001122334455.tmp"
+    b_tmp.write_text("keep", encoding="utf-8")
+
+    orig_open = builtins.open
+
+    def _deny_fdinfo(path, *args, **kwargs):
+        if isinstance(path, str) and path.startswith("/proc/self/fdinfo/"):
+            raise PermissionError("denied")
+        return orig_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(qmt_staging.sys, "platform", "linux")
+    monkeypatch.setattr(builtins, "open", _deny_fdinfo)
+    linux_opts = qmt_staging.StagingOptions(
+        source=str(src),
+        staging_root=str(dest_mnt),
+        seed="seed-1",
+        max_bytes=5_000_000,
+        allow_ephemeral_fs_for_test=True,
+        fs_type_probe=lambda _t: "ext4",
+    )
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="mount_id"):
+        qmt_staging.open_staging_session(linux_opts)
+    monkeypatch.undo()
+    assert j_file.read_bytes() == b"\x00" * 512
+    assert b_tmp.read_text(encoding="utf-8") == "keep"
+    j_file.unlink()
+    b_tmp.unlink()
+
+    # Forward recovery must reject copying row whose universe_idx maps to a different stock_code
+    dest_idx = tmp_path / "stg_copy_idx"
+    empty_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    with qmt_staging.open_staging_session(_opts(src, dest_idx)) as s1:
+        cdir = dest_idx / "committed" / "600000.SH"
+        cdir.mkdir()
+        (cdir / "600000.SH_1分钟.csv").write_bytes(b"")
+        (cdir / "600000.SH_日线.csv").write_bytes(b"")
+        uni = s1.load_universe()
+        bad_idx = 1 if uni["SH"][0] == "600000.SH" else 0
+        slot_bad = qmt_staging.qmt_pool.Slot(
+            code="600000.SH", market="SH", universe_idx=bad_idx
+        )
+        s1.record_copying(
+            slot_bad,
+            ("600000.SH/600000.SH_1分钟.csv", "600000.SH/600000.SH_日线.csv"),
+            (0, empty_sha, 0, empty_sha),
+            1,
+        )
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="run_universe"):
+        qmt_staging.open_staging_session(_opts(src, dest_idx))
+    conn = sqlite3.connect(str(dest_idx / qmt_staging.SQLITE_DB_NAME))
+    cur_sh = conn.execute("SELECT cursor_sh FROM runs WHERE run_id = 1").fetchone()[0]
+    conn.close()
+    assert cur_sh == 0

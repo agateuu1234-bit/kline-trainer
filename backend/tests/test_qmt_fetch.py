@@ -610,10 +610,17 @@ def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
     dest = tmp_path / "stg_smb"
     orig_copy = qmt_staging._stream_copy_with_budget
 
-    def _boom_copy(src_dir_fd, src_rel, dst_dir_fd, dst_name, *, max_chunk_total):
+    def _boom_copy(
+        src_dir_fd, src_rel, dst_dir_fd, dst_name, *, max_chunk_total, src_validator=None
+    ):
         if src_rel == qmt_staging.EXPORT_LOG_NAME:
             return orig_copy(
-                src_dir_fd, src_rel, dst_dir_fd, dst_name, max_chunk_total=max_chunk_total
+                src_dir_fd,
+                src_rel,
+                dst_dir_fd,
+                dst_name,
+                max_chunk_total=max_chunk_total,
+                src_validator=src_validator,
             )
         raise OSError("failed reading smb://CORP;svc:MegaSecret!88@nas.local/qmt/600000.SH")
 
@@ -717,3 +724,82 @@ def test_cli_quote_containing_smb_redacted_and_suppressed(tmp_path: Path) -> Non
         assert qmt_fetch.main(argv, stdout=out, stderr=err) == 2
         text = err.getvalue()
         assert pre not in text and suf not in text
+
+
+def test_reverted_drift_and_snapshot_submount_payload_guards(tmp_path: Path) -> None:
+    # 1) Reverted export_log.csv after crash must still force status='failed', source_verified=0
+    src_r = _create_source(tmp_path / "rev_drift", codes=("600000.SH", "600001.SH"))
+    dest_r = tmp_path / "stg_rev_drift"
+
+    def _abort_seal(stage: str, _code: str | None) -> None:
+        if stage == "before_seal":
+            raise _InjectedCrash("crash")
+
+    with pytest.raises(_InjectedCrash):
+        qmt_fetch.run_fetch(
+            _fetch_opts(src_r, dest_r, quota={"SH": 1, "SZ": 0, "BJ": 0}, on_stage=_abort_seal)
+        )
+
+    exp_p = src_r / qmt_staging.EXPORT_LOG_NAME
+    orig_exp = exp_p.read_bytes()
+    exp_p.write_bytes(orig_exp + b" ")
+
+    def _restore_before_seal(stage: str, _code: str | None) -> None:
+        if stage == "before_seal":
+            exp_p.write_bytes(orig_exp)
+
+    res_rev = qmt_fetch.run_fetch(
+        _fetch_opts(
+            src_r,
+            dest_r,
+            quota={"SH": 2, "SZ": 0, "BJ": 0},
+            on_stage=_restore_before_seal,
+        )
+    )
+    assert res_rev.exit_code == 1 and res_rev.status == "failed" and res_rev.source_verified == 0
+    assert res_rev.committed_count == 0
+    conn = sqlite3.connect(str(dest_r / qmt_staging.SQLITE_DB_NAME))
+    assert conn.execute("SELECT status, source_verified FROM runs WHERE run_id = 1").fetchone() == (
+        "failed",
+        0,
+    )
+    conn.close()
+
+    # 2) Writable period subdir / CSV payload under ST_RDONLY @GMT root must fail cleanly
+    snap_sub = _create_source(tmp_path / "@GMT-2025.08.20-12.00.00", codes=("600000.SH",))
+    period_1m_ino = (snap_sub / qmt_fetch.PERIOD_DIRS[0]).stat().st_ino
+    csv_ino = next((snap_sub / qmt_fetch.PERIOD_DIRS[0]).glob("600000.SH*.csv")).stat().st_ino
+
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap_sub),
+                staging_root=str(tmp_path / "stg_writable_period"),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+                source_readonly_probe=lambda fd: os.fstat(fd).st_ino != period_1m_ino,
+            )
+        )
+
+    dest_csv = tmp_path / "stg_writable_csv"
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap_sub),
+                staging_root=str(dest_csv),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+                source_readonly_probe=lambda fd: os.fstat(fd).st_ino != csv_ino,
+            )
+        )
+    conn2 = sqlite3.connect(str(dest_csv / qmt_staging.SQLITE_DB_NAME))
+    assert conn2.execute(
+        "SELECT status, source_verified FROM runs WHERE run_id = 1"
+    ).fetchone() == ("running", 0)
+    conn2.close()

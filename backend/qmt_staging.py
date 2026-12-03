@@ -82,15 +82,22 @@ _LINUX_FS_MAGIC: dict[int, str] = {
     0x65735546: "fuse",
 }
 
-_SMB_SCHEME_SPACE_CRED_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\r\n@/]+@[^\s\"'<>]+")
-_UNC_SLASH_SPACE_CRED_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\r\n@/]+@[^\s\"'<>]+")
-_UNC_BACKSLASH_SPACE_CRED_RE = re.compile(r"\\\\[^\r\n@\\]+@[^\s\"'<>]+")
+_SMB_SCHEME_SPACE_CRED_RE = re.compile(
+    r"(?i)\b(?:smbs?|cifs)://(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/])+@[^\s<>]+"
+)
+_UNC_SLASH_SPACE_CRED_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])//(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/])+@[^\s<>]+"
+)
+_UNC_BACKSLASH_SPACE_CRED_RE = re.compile(
+    r"\\\\(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n\\])+@[^\s<>]+"
+)
 _SMB_SCHEME_RE = re.compile(r"(?i)\b(?:smbs?|cifs)://[^\s<>]+")
 _UNC_SLASH_RE = re.compile(r"(?<![A-Za-z0-9_:])//[^\s<>]+")
 _UNC_BACKSLASH_RE = re.compile(r"\\\\[^\s<>]+")
 _BARE_CRED_HOST_RE = re.compile(
-    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\<>@]+@([^\s/\\\"'<>]+)"
+    r"(?<![A-Za-z0-9_@])[^\s/\\<>:@]+:[^\s/\\<>]+@([^\s/\\\"'<>]+)"
 )
+_SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\Z")
 _RAW_SMB_PREFIX_RE = re.compile(r"(?i)^(?:(?:smbs?|cifs)://|//|\\\\)")
 _INLINE_CRED_RE = re.compile(
     r"(?i)\b(password|passwd|pwd|pass|secret|token|username|user)\s*=\s*([^\s,;\"'&]+)"
@@ -174,7 +181,7 @@ def _redact_authority_token(
     if "@" in authority:
         _, host_part = authority.rsplit("@", 1)
         host_clean = host_part.split("?", 1)[0].split("#", 1)[0]
-        if not host_clean or host_clean.startswith(":"):
+        if not host_clean or _SAFE_HOST_RE.match(host_clean) is None:
             return invalid_token
         rest_clean = rest.split("?", 1)[0].split("#", 1)[0]
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in host_clean + rest_clean):
@@ -602,7 +609,12 @@ def _open_regular_probe_rel(dir_fd: int, relpath: str) -> tuple[int, os.stat_res
         qmt_fsroot.close_fd_or_note(pfd, None)
 
 
-def read_regular_file_digest(dir_fd: int, relpath: str) -> tuple[int, str]:
+def read_regular_file_digest(
+    dir_fd: int,
+    relpath: str,
+    *,
+    fd_validator: Callable[[int, os.stat_result], None] | None = None,
+) -> tuple[int, str]:
     """Open relpath with O_NOFOLLOW|O_NONBLOCK, verify S_ISREG, return (size, sha256)."""
     fd = -1
     err_msg: str | None = None
@@ -611,6 +623,8 @@ def read_regular_file_digest(dir_fd: int, relpath: str) -> tuple[int, str]:
         if not stat.S_ISREG(st.st_mode):
             err_msg = f"{relpath!r} 不是普通文件"
         else:
+            if fd_validator is not None:
+                fd_validator(fd, st)
             return _hash_and_size_regular_fd(fd)
     except (OSError, qmt_fsroot.BoundaryError, qmt_fsroot.PathEscapeError) as exc:
         err_msg = f"读取 {relpath!r} 失败：{exc}"
@@ -1492,6 +1506,7 @@ def _stream_copy_with_budget(
     dst_name: str,
     *,
     max_chunk_total: int,
+    src_validator: Callable[[int, os.stat_result], None] | None = None,
 ) -> tuple[int, str]:
     """Stream-copy src_rel to new O_EXCL dst_name, never writing past max_chunk_total."""
     src_fd = -1
@@ -1502,6 +1517,8 @@ def _stream_copy_with_budget(
         src_fd, src_st = _open_regular_probe_rel(src_dir_fd, src_rel)
         if not stat.S_ISREG(src_st.st_mode):
             raise StagingBoundaryError(f"源文件 {src_rel!r} 不是普通文件")
+        if src_validator is not None:
+            src_validator(src_fd, src_st)
 
         dst_fd = qmt_fsroot.open_under(
             dst_dir_fd,
@@ -1801,8 +1818,27 @@ def _verify_stock_pair_in_committed(
     return True
 
 
+def _assert_copying_record_in_universe(
+    rec: StockRecord, universe: dict[str, list[str]]
+) -> None:
+    layer = universe.get(rec.market)
+    if (
+        layer is None
+        or rec.universe_idx < 0
+        or rec.universe_idx >= len(layer)
+        or layer[rec.universe_idx] != rec.stock_code
+    ):
+        raise StagingIntegrityError(
+            f"copying 记录与 run_universe 不一致：{rec.stock_code!r} idx={rec.universe_idx}"
+        )
+
+
 def _reconcile_copying_rows(
-    conn: sqlite3.Connection, stg_fd: int, tmp_fd: int, committed_fd: int
+    conn: sqlite3.Connection,
+    stg_fd: int,
+    tmp_fd: int,
+    committed_fd: int,
+    universe: dict[str, list[str]],
 ) -> None:
     rows = conn.execute(
         """
@@ -1814,6 +1850,7 @@ def _reconcile_copying_rows(
     ).fetchall()
     for raw in rows:
         rec = _row_to_stock_record(raw)
+        _assert_copying_record_in_universe(rec, universe)
         exists = _verify_stock_pair_in_committed(
             committed_fd, rec, verify_sha=True, fsync_files=True
         )
@@ -1897,14 +1934,14 @@ def _parse_and_validate_universe(raw_json: str) -> dict[str, list[str]]:
 
 def _validate_resume_run_identity(
     conn: sqlite3.Connection, options: StagingOptions, precheck: PrecheckResult
-) -> tuple[RunState, bool]:
+) -> tuple[RunState, bool, dict[str, list[str]]]:
     run = _load_run_state_raw(conn)
     if run is None:
         raise StagingIntegrityError("runs 缺失")
     uni_row = conn.execute("SELECT universe_json FROM run_universe WHERE run_id = 1").fetchone()
     if uni_row is None:
         raise StagingIntegrityError("run_universe 缺失")
-    _parse_and_validate_universe(uni_row[0])
+    universe = _parse_and_validate_universe(uni_row[0])
     if run.seed != options.seed:
         raise StagingIntegrityError(
             f"seed 不匹配：staging={run.seed!r}, requested={options.seed!r}"
@@ -1923,7 +1960,7 @@ def _validate_resume_run_identity(
     )
     if drifted and not allow_drift_to_seal:
         raise StagingIntegrityError("源 export_log.csv 与既有 staging 记录不一致，拒绝混源续传")
-    return run, drifted
+    return run, drifted, universe
 
 
 def _reconcile_existing_run(
@@ -1933,13 +1970,13 @@ def _reconcile_existing_run(
     precheck: PrecheckResult,
 ) -> RunState:
     stg_fd, tmp_fd, committed_fd = fds
-    run, _ = _validate_resume_run_identity(conn, options, precheck)
+    run, _, universe = _validate_resume_run_identity(conn, options, precheck)
 
     c_bytes, c_sha = read_regular_file_digest(committed_fd, EXPORT_LOG_NAME)
     if (c_bytes, c_sha) != (run.export_log_bytes, run.export_log_sha256):
         raise StagingIntegrityError("committed/export_log.csv 与 runs 记录不一致")
 
-    _reconcile_copying_rows(conn, stg_fd, tmp_fd, committed_fd)
+    _reconcile_copying_rows(conn, stg_fd, tmp_fd, committed_fd, universe)
     committed_map = _check_committed_inventory(
         conn, committed_fd, verify_existing=options.verify_existing
     )
@@ -2237,9 +2274,18 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
     precheck = precheck_readonly(options)
     stg_fd, branch = _open_or_create_staging_root(precheck.norm_dest, options)
 
+    stg_dev = -1
+    stg_mid: str | None = None
     lock_fd = -1
     conn: sqlite3.Connection | None = None
     try:
+        stg_dev = os.fstat(stg_fd).st_dev
+        stg_mid = _resolve_required_mount_id(
+            stg_fd,
+            label="staging_root",
+            reader=_read_fd_mount_id,
+            required=sys.platform.startswith("linux"),
+        )
         lock_fd, conn = _open_branch_connection(stg_fd, precheck.norm_dest, branch, options)
     except BaseException:
         if conn is not None:
@@ -2254,13 +2300,6 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
     src_fd = -1
     source_log_drifted = False
     try:
-        stg_dev = os.fstat(stg_fd).st_dev
-        stg_mid = _resolve_required_mount_id(
-            stg_fd,
-            label="staging_root",
-            reader=_read_fd_mount_id,
-            required=sys.platform.startswith("linux"),
-        )
         tmp_fd = _ensure_subdir(stg_fd, TMP_DIR_NAME, options)
         _assert_child_dir_same_mount(
             (stg_fd, tmp_fd),
@@ -2286,7 +2325,7 @@ def open_staging_session(options: StagingOptions) -> StagingSession:
                 conn, src_fd, (stg_fd, tmp_fd, committed_fd), options, precheck
             )
         else:
-            _, source_log_drifted = _validate_resume_run_identity(conn, options, precheck)
+            _, source_log_drifted, _ = _validate_resume_run_identity(conn, options, precheck)
             _clean_dir_contents(
                 tmp_fd, label=TMP_DIR_NAME, expected_dev=stg_dev, expected_mount_id=stg_mid
             )

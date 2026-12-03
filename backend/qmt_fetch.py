@@ -201,7 +201,12 @@ def parse_args(
 
 
 def _scan_period_dir(
-    src_fd: int, period_dir: str, expected_period: str, index: dict[tuple[str, str], list[str]]
+    src_fd: int,
+    period_dir: str,
+    expected_period: str,
+    index: dict[tuple[str, str], list[str]],
+    *,
+    dir_validator: Callable[[int, os.stat_result], None] | None = None,
 ) -> None:
     err_msg: str | None = None
     dir_fd = -1
@@ -220,6 +225,8 @@ def _scan_period_dir(
         qmt_staging.raise_sanitized(qmt_staging.StagingBoundaryError, err_msg)
 
     try:
+        if dir_validator is not None:
+            dir_validator(dir_fd, os.fstat(dir_fd))
         with os.scandir(dir_fd) as it:
             entries = sorted(it, key=lambda e: e.name)
         for entry in entries:
@@ -240,10 +247,16 @@ def _scan_period_dir(
         qmt_fsroot.close_fd_or_note(dir_fd, None)
 
 
-def _discover_source_pairs(src_fd: int) -> dict[tuple[str, str], list[str]]:
+def _discover_source_pairs(
+    src_fd: int,
+    *,
+    dir_validator: Callable[[int, os.stat_result], None] | None = None,
+) -> dict[tuple[str, str], list[str]]:
     index: dict[tuple[str, str], list[str]] = {}
     for period_dir, expected_period in zip(PERIOD_DIRS, ("1m", "daily"), strict=True):
-        _scan_period_dir(src_fd, period_dir, expected_period, index)
+        _scan_period_dir(
+            src_fd, period_dir, expected_period, index, dir_validator=dir_validator
+        )
     return index
 
 
@@ -290,6 +303,8 @@ def _copy_pair_to_tmp(
     stock_code: str,
     pair: tuple[str, str],
     remaining: int,
+    *,
+    src_validator: Callable[[int, os.stat_result], None] | None = None,
 ) -> tuple[int, str, int, str]:
     rel_1m, rel_daily = pair
     created = False
@@ -306,6 +321,7 @@ def _copy_pair_to_tmp(
             stock_tmp_fd,
             posixpath.basename(rel_1m),
             max_chunk_total=remaining,
+            src_validator=src_validator,
         )
         b_daily, s_daily = qmt_staging._stream_copy_with_budget(
             src_fd,
@@ -313,6 +329,7 @@ def _copy_pair_to_tmp(
             stock_tmp_fd,
             posixpath.basename(rel_daily),
             max_chunk_total=remaining - b_1m,
+            src_validator=src_validator,
         )
         qmt_fsroot.full_fsync(stock_tmp_fd)
         qmt_fsroot.full_fsync(tmp_fd)
@@ -340,6 +357,8 @@ def _process_one_slot(
     index: dict[tuple[str, str], list[str]],
     slot: qmt_pool.Slot,
     options: FetchOptions,
+    *,
+    src_validator: Callable[[int, os.stat_result], None] | None = None,
 ) -> str:
     """Copy and commit one slot; return 'committed', 'failed', or 'cap_hit'."""
     existing = session.get_stock_record(slot.code)
@@ -354,7 +373,12 @@ def _process_one_slot(
     try:
         rel_1m, rel_daily = _resolve_pair_relpaths(index, slot.code)
         sizes_and_shas = _copy_pair_to_tmp(
-            src_fd, session.tmp_fd, slot.code, (rel_1m, rel_daily), remaining
+            src_fd,
+            session.tmp_fd,
+            slot.code,
+            (rel_1m, rel_daily),
+            remaining,
+            src_validator=src_validator,
         )
     except qmt_staging.MaxBytesReached:
         return "cap_hit"
@@ -422,6 +446,25 @@ def _is_source_fd_readonly(src_fd: int, options: FetchOptions) -> bool:
     return bool(os.fstatvfs(src_fd).f_flag & getattr(os, "ST_RDONLY", 0))
 
 
+def _validate_snapshot_child_fd(
+    root_dev: int, fd: int, st: os.stat_result, options: FetchOptions
+) -> None:
+    if st.st_dev != root_dev or not _is_source_fd_readonly(fd, options):
+        raise qmt_staging.StagingBoundaryError(
+            "--snapshot-gmt-token 检测到源子目录或载荷文件跨越挂载边界"
+            "或非 ST_RDONLY 只读快照，拒绝读取"
+        )
+
+
+def _make_snapshot_source_validator(
+    src_fd: int, options: FetchOptions
+) -> Callable[[int, os.stat_result], None] | None:
+    if options.snapshot_gmt_token is None:
+        return None
+    root_dev = os.fstat(src_fd).st_dev
+    return lambda fd, st: _validate_snapshot_child_fd(root_dev, fd, st, options)
+
+
 def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> None:
     if options.snapshot_gmt_token is None:
         return
@@ -430,24 +473,31 @@ def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> Non
             "--snapshot-gmt-token 必须与源路径中的 @GMT-YYYY.MM.DD-HH.MM.SS 快照目录分量精确匹配"
         )
     probe_fd = -1
+    exp_fd = -1
     err_msg: str | None = None
-    is_ro = False
     try:
         probe_fd = qmt_fsroot.open_root(norm_src, create_leaf=False)
-        is_ro = _is_source_fd_readonly(probe_fd, options)
+        if not _is_source_fd_readonly(probe_fd, options):
+            raise qmt_staging.StagingBoundaryError(
+                "--snapshot-gmt-token 仅允许只读挂载快照（当前源目录未处于 ST_RDONLY 只读挂载）"
+            )
+        root_dev = os.fstat(probe_fd).st_dev
+        with contextlib.suppress(FileNotFoundError):
+            exp_fd, exp_st = qmt_staging._open_regular_probe_rel(
+                probe_fd, qmt_staging.EXPORT_LOG_NAME
+            )
+            _validate_snapshot_child_fd(root_dev, exp_fd, exp_st, options)
     except FileNotFoundError:
         return
     except (qmt_fsroot.PathDisciplineError, qmt_fsroot.PathEscapeError, OSError) as exc:
         err_msg = f"源目录打开失败：{exc}"
     finally:
+        if exp_fd >= 0:
+            qmt_fsroot.close_fd_or_note(exp_fd, None)
         if probe_fd >= 0:
             qmt_fsroot.close_fd_or_note(probe_fd, None)
     if err_msg is not None:
         qmt_staging.raise_sanitized(qmt_staging.StagingBoundaryError, err_msg)
-    if not is_ro:
-        raise qmt_staging.StagingBoundaryError(
-            "--snapshot-gmt-token 仅允许只读挂载快照（当前源目录未处于 ST_RDONLY 只读挂载）"
-        )
 
 
 def _check_seal_window_proof(src_fd: int, norm_src: str, options: FetchOptions) -> str | None:
@@ -471,17 +521,21 @@ def _seal_batch(
     norm_src: str,
 ) -> tuple[int, str, int, str]:
     run_now = session.load_run_state()
+    if session.source_log_drifted:
+        session.seal_run(status="failed", source_verified=0)
+        return 1, "failed", 0, "续传前检测到源 export_log.csv 发生漂移，拒绝封签"
     proof_err = _check_seal_window_proof(src_fd, norm_src, options)
     if proof_err is not None:
         session.seal_run(status="failed", source_verified=0)
         return 1, "failed", 0, proof_err
 
+    src_validator = _make_snapshot_source_validator(src_fd, options)
     err_msg: str | None = None
     cur_bytes = -1
     cur_sha = ""
     try:
         cur_bytes, cur_sha = qmt_staging.read_regular_file_digest(
-            src_fd, qmt_staging.EXPORT_LOG_NAME
+            src_fd, qmt_staging.EXPORT_LOG_NAME, fd_validator=src_validator
         )
     except qmt_staging.StagingError as exc:
         err_msg = str(exc)
@@ -512,9 +566,12 @@ def _execute_plan_slots(
     if session.remaining_bytes() <= 0:
         return 0, 0, True
 
-    index = _discover_source_pairs(src_fd)
+    src_validator = _make_snapshot_source_validator(src_fd, options)
+    index = _discover_source_pairs(src_fd, dir_validator=src_validator)
     for slot in plan:
-        outcome = _process_one_slot(session, src_fd, index, slot, options)
+        outcome = _process_one_slot(
+            session, src_fd, index, slot, options, src_validator=src_validator
+        )
         if outcome == "committed":
             committed_count += 1
         elif outcome == "failed":
