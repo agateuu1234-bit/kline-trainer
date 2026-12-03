@@ -220,6 +220,30 @@ def _redact_strict_smb_token(prefix: str, body: str, sep: str) -> str | None:
     return None
 
 
+def _next_smb_start(text: str, pos: int, eol: int) -> int:
+    for match in _SMB_UNC_START_RE.finditer(text, pos, eol):
+        m_start = match.start()
+        if m_start > pos and text[m_start - 1] == " ":
+            return m_start
+        if m_start > pos + 1 and text[m_start - 1] == "<" and text[m_start - 2] == " ":
+            return m_start - 1
+    return eol
+
+
+def _has_valid_strict_boundary(
+    text: str, tok_end: int, eol: int, *, stop_gt: bool, has_cred: bool
+) -> bool:
+    if (
+        stop_gt
+        and tok_end < eol
+        and text[tok_end] == ">"
+        and tok_end + 1 < eol
+        and text[tok_end + 1] != " "
+    ):
+        return False
+    return not (has_cred and "@" in text[tok_end : _next_smb_start(text, tok_end, eol)])
+
+
 def _redact_smb_unc_spans(text: str) -> str:
     out: list[str] = []
     pos = 0
@@ -237,7 +261,9 @@ def _redact_smb_unc_spans(text: str) -> str:
         body = text[match.end() : tok_end]
         out.append(text[pos:start])
         strict = _redact_strict_smb_token(prefix, body, sep)
-        if strict is not None:
+        if strict is not None and _has_valid_strict_boundary(
+            text, tok_end, eol, stop_gt=stop_gt, has_cred="<redacted>@" in strict
+        ):
             out.append(strict)
             pos = tok_end
         elif (

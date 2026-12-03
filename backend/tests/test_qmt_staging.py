@@ -928,6 +928,11 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
         'smb://alice:fragA@nas.local?fragB/fragC trailing-drop',
         'smb://alice:fragA@nas.local#fragB/fragC trailing-drop',
         '<smb://alice:fragA>fragB@nas.local/share> trailing-drop',
+        'smb://alice:fragA@fragB/fragC fragD@nas.local/share trailing-drop',
+        '//alice:fragA@fragB/fragC fragD@nas.local/share trailing-drop',
+        r'\\alice:fragA@fragB\fragC fragD@nas.local\share trailing-drop',
+        '<smb://alice:fragA@fragB/fragC>fragD@nas.local/share> trailing-drop',
+        '<smb://alice:fragA@fragB/fragC> fragD@nas.local/share trailing-drop',
         '/user:fragA@fragB"fragC/s',
     )
     for payload in malformed_samples:
