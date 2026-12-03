@@ -638,14 +638,17 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   并更新 `DrawingTapHitShieldTests` 为 10 工具 6+4 两行紧凑布局（<= 86pt）+ 三新工具参数面板，总计 130 条 UIKit-gated；
 #   host-pure 侧同步新增 CycleLineTool + DrawingVerticalLabelLayout (24)、FibonacciTimeTool (5)、TimeRulerMetrics/Tool (4)、
 #   nodeless/TimeRuler drag/D180 updateDrawingAnchors/3 proof groups，总计 2209。
+#   【划线 P2b 真机体验打磨（tap 最近 K 线中心吸附 + 周期线/斐波那契连续拖线预览）】total 2209→2216（+7），uikit 130→131（+1）：
+#   新增 `CoordinateMapper.nearestIndex(forX:)` 与 `NodelessDragPreview`，在 UIKit 侧新增 `NodeDragCandidateTests` 1 条（130→131），
+#   host-pure 侧同步新增 6 条几何/预览/RenderState 单测，总计 2216。
 #   pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建日志/结果包同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2209" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 130 / total 2209）→ GATE PASS 且回显 2209 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2216" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 131 / total 2216）→ GATE PASS 且回显 2216 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2209，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2216，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

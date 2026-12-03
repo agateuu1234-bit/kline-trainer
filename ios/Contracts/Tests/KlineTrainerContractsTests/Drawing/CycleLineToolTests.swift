@@ -175,4 +175,57 @@ struct CycleLineToolTests {
         }
         #expect(handleDiff > 0)
     }
+
+    @Test("NodelessDragPreview：.cycleSpacing 亚根位移按 k×deltaPx 连续平滑展开；.translateAll 整体连续平移")
+    func subCandlePreviewSmoothGeometry() throws {
+        let m = Self.mapper(startIndex: 0, visibleCount: 80) // candleStep = 10
+        let d = makeCycle(a0: 10, a1: 20) // baseX0 = 100, baseStep = 100
+        let baseGeom = try #require(CycleLineTool.visibleGeometry(drawing: d, mapper: m))
+
+        // 1) .cycleSpacing: translationX = +3pt -> line k 按 k*3pt 线性平滑移动
+        let spacingPreview = NodelessDragPreview(
+            drawingID: d.id, mode: .cycleSpacing,
+            baseAnchor0Index: 10, baseAnchor1Index: 20, translationX: 3.0
+        )
+        let spGeom = try #require(CycleLineTool.visibleGeometry(drawing: d, mapper: m, preview: spacingPreview))
+        #expect(spGeom.lines.count >= 4)
+        #expect(abs(spGeom.lines[0].x - baseGeom.lines[0].x) < 1e-6)
+        #expect(abs(spGeom.lines[1].x - (baseGeom.lines[1].x + 3.0)) < 1e-6)
+        #expect(abs(spGeom.lines[2].x - (baseGeom.lines[2].x + 6.0)) < 1e-6)
+        #expect(abs(spGeom.lines[3].x - (baseGeom.lines[3].x + 9.0)) < 1e-6)
+
+        // 2) .translateAll: translationX = +3pt -> 全部可见线统一平移 +3pt
+        let transPreview = NodelessDragPreview(
+            drawingID: d.id, mode: .translateAll,
+            baseAnchor0Index: 10, baseAnchor1Index: 20, translationX: 3.0
+        )
+        let trGeom = try #require(CycleLineTool.visibleGeometry(drawing: d, mapper: m, preview: transPreview))
+        for (line, base) in zip(trGeom.lines, baseGeom.lines) {
+            #expect(abs(line.x - (base.x + 3.0)) < 1e-6)
+        }
+
+        // 3) .cycleSpacing 跨过 a0 时保持 |stepPx| >= candleStep 并翻转
+        let flipPreview = NodelessDragPreview(
+            drawingID: d.id, mode: .cycleSpacing,
+            baseAnchor0Index: 10, baseAnchor1Index: 20, translationX: -102.0 // rawX1 = 98 < baseX0(100)
+        )
+        let flipGeom = try #require(CycleLineTool.visibleGeometry(drawing: d, mapper: m, preview: flipPreview))
+        let flipSecond = try #require(flipGeom.secondLineX)
+        #expect(flipSecond <= m.indexToX(10) - m.viewport.geometry.candleStep + 1e-6)
+
+        // 4) .translateAll 超出右缘时钳停在 frame.maxX 而非突然消失
+        let clampPreview = NodelessDragPreview(
+            drawingID: d.id, mode: .translateAll,
+            baseAnchor0Index: 10, baseAnchor1Index: 20, translationX: 800.0
+        )
+        let clampGeom = try #require(CycleLineTool.visibleGeometry(drawing: d, mapper: m, preview: clampPreview))
+        #expect(clampGeom.lines.first?.x == m.viewport.mainChartFrame.maxX)
+
+        // 5) 不同 drawingID 的 preview 被忽略，走原始整数路径
+        let otherPreview = NodelessDragPreview(
+            drawingID: "OTHER-ID", mode: .cycleSpacing,
+            baseAnchor0Index: 10, baseAnchor1Index: 20, translationX: 3.0
+        )
+        #expect(CycleLineTool.visibleGeometry(drawing: d, mapper: m, preview: otherPreview) == baseGeom)
+    }
 }

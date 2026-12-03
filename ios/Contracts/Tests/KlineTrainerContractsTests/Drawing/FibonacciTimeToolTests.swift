@@ -144,4 +144,39 @@ struct FibonacciTimeToolTests {
         #expect(pixel(selected, x: (x8 + x13) / 2, y: 60).a == 0)
         _ = x0
     }
+
+    @Test("NodelessDragPreview：.translateAll 亚根位移整体平滑平移 + 右缘平滑钳停 + 异 ID 忽略")
+    func subCandlePreviewSmoothGeometry() throws {
+        let m = Self.mapper(startIndex: 0, visibleCount: 80) // candleStep = 10
+        let d = makeFib(a0: 10)
+        let baseGeom = try #require(FibonacciTimeTool.visibleGeometry(drawing: d, mapper: m))
+
+        // 1) translationX = +3pt -> 所有可见 Fib 线整体平滑移动 +3pt
+        let preview = NodelessDragPreview(
+            drawingID: d.id, mode: .translateAll,
+            baseAnchor0Index: 10, baseAnchor1Index: nil, translationX: 3.0
+        )
+        let smoothGeom = try #require(FibonacciTimeTool.visibleGeometry(drawing: d, mapper: m, preview: preview))
+        #expect(smoothGeom.lines.count == baseGeom.lines.count)
+        for (line, base) in zip(smoothGeom.lines, baseGeom.lines) {
+            #expect(line.offset == base.offset)
+            #expect(abs(line.x - (base.x + 3.0)) < 1e-6)
+        }
+
+        // 2) 拖过右缘：钳停在 frame.maxX 保留 offset==0 线
+        let clampPreview = NodelessDragPreview(
+            drawingID: d.id, mode: .translateAll,
+            baseAnchor0Index: 10, baseAnchor1Index: nil, translationX: 900.0
+        )
+        let clampGeom = try #require(FibonacciTimeTool.visibleGeometry(drawing: d, mapper: m, preview: clampPreview))
+        #expect(clampGeom.lines.map(\.offset) == [0])
+        #expect(clampGeom.lines[0].x == m.viewport.mainChartFrame.maxX)
+
+        // 3) 不同 drawingID 忽略
+        let otherPreview = NodelessDragPreview(
+            drawingID: "OTHER-ID", mode: .translateAll,
+            baseAnchor0Index: 10, baseAnchor1Index: nil, translationX: 3.0
+        )
+        #expect(FibonacciTimeTool.visibleGeometry(drawing: d, mapper: m, preview: otherPreview) == baseGeom)
+    }
 }

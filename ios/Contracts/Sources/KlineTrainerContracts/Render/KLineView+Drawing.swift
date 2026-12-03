@@ -20,13 +20,29 @@ extension KLineView {
                       scheme: AppColorScheme,
                       selectedDrawingID: DrawingID?,
                       timeRulerDays: [DrawingID: Int] = [:],
+                      nodelessDragPreview: NodelessDragPreview? = nil,
                       tools: [DrawingToolType: any DrawingTool]) {
         for drawing in drawings {
             guard let tool = tools[drawing.toolType] else { continue }
+            let isSelected = drawing.id == selectedDrawingID
+            let activePreview = (nodelessDragPreview?.drawingID == drawing.id) ? nodelessDragPreview : nil
             // D55：逐条按 id 派发选中态。`selectedDrawingID` 已在 `RenderStateBuilder.make` 过了
             // 二元组门（只有 `selectedPanel` 那个面板才拿得到非 nil），此处不再判 panel。
-            tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
-                        isSelected: drawing.id == selectedDrawingID)
+            if let activePreview {
+                if let cycleTool = tool as? CycleLineTool {
+                    cycleTool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
+                                     isSelected: isSelected, preview: activePreview)
+                } else if let fibTool = tool as? FibonacciTimeTool {
+                    fibTool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
+                                   isSelected: isSelected, preview: activePreview)
+                } else {
+                    tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
+                                isSelected: isSelected)
+                }
+            } else {
+                tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
+                            isSelected: isSelected)
+            }
 
             // KLineView+Drawing.swift —— tool.render 之后画价格标签。UIKit 层【零决策】：画不画/文字/色/对齐全在 labelContent，
             // 位置全在 labelRect，本块只负责机械绘制（文字绘制范式同 KLineView+Markers.swift:46-51 / KLineView+Crosshair.swift:112-123）。
@@ -78,10 +94,10 @@ extension KLineView {
                       drawing.labelMode == .show {
                 let items: [VerticalLineLabelItem]
                 if drawing.toolType == .cycle,
-                   let geom = CycleLineTool.visibleGeometry(drawing: drawing, mapper: mapper) {
+                   let geom = CycleLineTool.visibleGeometry(drawing: drawing, mapper: mapper, preview: activePreview) {
                     items = geom.lines.map { VerticalLineLabelItem(lineX: $0.x, text: "\($0.ordinalK)") }
                 } else if drawing.toolType == .fib,
-                          let geom = FibonacciTimeTool.visibleGeometry(drawing: drawing, mapper: mapper) {
+                          let geom = FibonacciTimeTool.visibleGeometry(drawing: drawing, mapper: mapper, preview: activePreview) {
                     items = geom.lines.map { VerticalLineLabelItem(lineX: $0.x, text: "\($0.offset)") }
                 } else {
                     items = []

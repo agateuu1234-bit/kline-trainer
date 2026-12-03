@@ -54,7 +54,71 @@ public struct FibonacciTimeTool: DrawingTool {
     }
 
     nonisolated public static func visibleGeometry(drawing: DrawingObject,
-                                                   mapper: CoordinateMapper) -> FibTimeGeometry? {
+                                                   mapper: CoordinateMapper,
+                                                   preview: NodelessDragPreview? = nil) -> FibTimeGeometry? {
+        if let preview, preview.drawingID == drawing.id {
+            return previewVisibleGeometry(drawing: drawing, mapper: mapper, preview: preview)
+        }
+        return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+    }
+
+    nonisolated private static func snapPixel(_ raw: CGFloat, displayScale: CGFloat) -> CGFloat {
+        guard displayScale.isFinite, displayScale > 0 else { return raw }
+        return (raw * displayScale).rounded(.toNearestOrAwayFromZero) / displayScale
+    }
+
+    nonisolated private static func previewVisibleGeometry(drawing: DrawingObject,
+                                                          mapper: CoordinateMapper,
+                                                          preview: NodelessDragPreview) -> FibTimeGeometry? {
+        let frame = mapper.viewport.mainChartFrame
+        let candleStep = mapper.viewport.geometry.candleStep
+        guard drawing.toolType == .fib,
+              !drawing.anchors.isEmpty,
+              frame.width > 0,
+              frame.height > 0,
+              candleStep.isFinite,
+              candleStep > 0,
+              preview.translationX.isFinite else {
+            return nil
+        }
+
+        let baseA0 = preview.baseAnchor0Index
+        let startIdx = mapper.viewport.startIndex
+        guard !baseA0.subtractingReportingOverflow(startIdx).overflow else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+
+        let baseX0 = mapper.indexToX(baseA0)
+        guard baseX0.isFinite else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+
+        var originX = baseX0 + preview.translationX
+        if originX > frame.maxX {
+            originX = frame.maxX
+        }
+        let spanCandles = ceil((frame.maxX - originX) / candleStep) + 1
+        guard spanCandles.isFinite, spanCandles >= 0 else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+        let maxOffset = Int(min(spanCandles, Double(Int.max / 2)))
+
+        var visibleLines: [FibLineSegment] = []
+        for offset in offsetsUpTo(maxOffset: maxOffset) {
+            let rawX = originX + CGFloat(offset) * candleStep
+            let x = snapPixel(rawX, displayScale: mapper.displayScale)
+            guard x.isFinite, x >= frame.minX, x <= frame.maxX else { continue }
+            visibleLines.append(FibLineSegment(offset: offset, candleIndex: baseA0, x: x))
+        }
+
+        guard !visibleLines.isEmpty else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+        return FibTimeGeometry(lines: visibleLines)
+    }
+
+    nonisolated private static func integerVisibleGeometry(drawing: DrawingObject,
+                                                          mapper: CoordinateMapper) -> FibTimeGeometry? {
         let frame = mapper.viewport.mainChartFrame
         guard drawing.toolType == .fib,
               let anchor = drawing.anchors.first,
@@ -98,7 +162,16 @@ public struct FibonacciTimeTool: DrawingTool {
                        drawing: DrawingObject,
                        scheme: AppColorScheme,
                        isSelected: Bool) {
-        guard let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper) else { return }
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, isSelected: isSelected, preview: nil)
+    }
+
+    public func render(ctx: CGContext,
+                       mapper: CoordinateMapper,
+                       drawing: DrawingObject,
+                       scheme: AppColorScheme,
+                       isSelected: Bool,
+                       preview: NodelessDragPreview?) {
+        guard let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper, preview: preview) else { return }
         let frame = mapper.viewport.mainChartFrame
         let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
         let strokeColor = CGColor(

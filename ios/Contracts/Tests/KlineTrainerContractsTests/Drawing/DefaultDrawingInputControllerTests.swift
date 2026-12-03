@@ -22,15 +22,26 @@ struct DefaultDrawingInputControllerTests {
                        visibleCount: 80, offset: 0, revision: 0)
     }
 
-    @Test("tapToAnchor: period 取自 panel，candleIndex/price 取自 mapper 逆映射")
+    @Test("tapToAnchor: period 取自 panel，candleIndex/price 取自 mapper 就近逆映射")
     func tapToAnchorMapsCorrectly() throws {
         let m = Self.mapper()
         let p = Self.panel(period: .m60)
         let point = CGPoint(x: 235, y: 144)
         let anchor = try #require(DefaultDrawingInputController().tapToAnchor(at: point, panel: p, mapper: m))
         #expect(anchor.period == .m60)
-        #expect(anchor.candleIndex == m.xToIndex(235))
+        #expect(anchor.candleIndex == m.nearestIndex(forX: 235))
         #expect(anchor.price == m.yToPrice(144))
+    }
+
+    @Test("tapToAnchor: 点在某根 K 线中心略偏左（实体验内）仍就近吸附到该 K 线而非向左跳一整根")
+    func tapToAnchorSlightlyLeftOfCenterSnapsToSameCandle() throws {
+        let m = Self.mapper(pixelShift: 0, startIndex: 0) // step=10，index 15 中心 x=150
+        let p = Self.panel()
+        let ctrl = DefaultDrawingInputController()
+        let slightlyLeft = try #require(ctrl.tapToAnchor(at: CGPoint(x: m.indexToX(15) - 0.5, y: 144), panel: p, mapper: m))
+        let bodyLeft = try #require(ctrl.tapToAnchor(at: CGPoint(x: m.indexToX(15) - 4.9, y: 144), panel: p, mapper: m))
+        #expect(slightlyLeft.candleIndex == 15)
+        #expect(bodyLeft.candleIndex == 15)
     }
 
     @Test("tapToAnchor: round-trip —— 由 anchor 映回的 x/y 落回同一 candle/价位（非零 pixelShift 下）")
@@ -80,13 +91,21 @@ struct DefaultDrawingInputControllerTests {
         #expect(DefaultDrawingInputController().tapToAnchor(at: CGPoint(x: x, y: 144), panel: p, mapper: m) == nil)
     }
 
-    @Test("tapToAnchor: 主图内、但 x 落在首根可见 candle 左侧（pixelShift 右移露出的空白区）→ nil（codex R7-medium）")
+    @Test("tapToAnchor: 主图内、但 x 落在首根可见 candle 左侧（overscroll 右移露出的空白区）→ nil（codex R7-medium）")
     func tapToAnchorBeforeFirstVisibleCandleReturnsNil() {
-        // pixelShift=3 → candles 右移 3px；x=1 → xToIndex = 11 < startIndex=12
+        // pixelShift=15 → candles 右移 15px；首根 candle 12 在 x=15，x=1 → nearestIndex = 11 < startIndex=12
+        let m = Self.mapper(pixelShift: 15, startIndex: 12, visibleCount: 2)
+        let p = Self.panel()
+        #expect(m.nearestIndex(forX: 1) == 11)                               // 前置：确为越界 index
+        #expect(DefaultDrawingInputController().tapToAnchor(at: CGPoint(x: 1, y: 144), panel: p, mapper: m) == nil)
+    }
+
+    @Test("tapToAnchor: 点在首根可见 candle 左半实体内（中心 x=3、tap x=1）→ 就近吸附首根 12")
+    func tapToAnchorLeftHalfOfFirstVisibleCandleAnchors() throws {
         let m = Self.mapper(pixelShift: 3, startIndex: 12, visibleCount: 2)
         let p = Self.panel()
-        #expect(m.xToIndex(1) == 11)                                          // 前置：确为越界 index
-        #expect(DefaultDrawingInputController().tapToAnchor(at: CGPoint(x: 1, y: 144), panel: p, mapper: m) == nil)
+        let anchor = try #require(DefaultDrawingInputController().tapToAnchor(at: CGPoint(x: 1, y: 144), panel: p, mapper: m))
+        #expect(anchor.candleIndex == 12)
     }
 
     @Test("tapToAnchor: 边界内收——末根可见 candle 中心仍可落锚（校验不误伤 in-range）")

@@ -21,6 +21,31 @@ public struct ResolvedMarker: Equatable, Sendable {
     }
 }
 
+public struct NodelessDragPreview: Equatable, Sendable {
+    public enum Mode: Equatable, Sendable {
+        case translateAll
+        case cycleSpacing
+    }
+
+    public let drawingID: DrawingID
+    public let mode: Mode
+    public let baseAnchor0Index: Int
+    public let baseAnchor1Index: Int?
+    public let translationX: CGFloat
+
+    public init(drawingID: DrawingID,
+                mode: Mode,
+                baseAnchor0Index: Int,
+                baseAnchor1Index: Int? = nil,
+                translationX: CGFloat) {
+        self.drawingID = drawingID
+        self.mode = mode
+        self.baseAnchor0Index = baseAnchor0Index
+        self.baseAnchor1Index = baseAnchor1Index
+        self.translationX = translationX
+    }
+}
+
 public struct KLineRenderState: Equatable, Sendable {
     public let panel: PanelViewState
     public let frames: ChartPanelFrames
@@ -43,6 +68,7 @@ public struct KLineRenderState: Equatable, Sendable {
     public let pendingStyle: DrawingDefaultStyle
     public let resolvedMarkers: [ResolvedMarker]?
     public let timeRulerDays: [DrawingID: Int]
+    public let nodelessDragPreview: NodelessDragPreview?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -59,7 +85,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 pendingAnchors: [DrawingAnchor] = [],
                 pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle(),
                 resolvedMarkers: [ResolvedMarker]? = nil,
-                timeRulerDays: [DrawingID: Int] = [:]) {
+                timeRulerDays: [DrawingID: Int] = [:],
+                nodelessDragPreview: NodelessDragPreview? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -76,6 +103,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.pendingStyle = pendingStyle
         self.resolvedMarkers = resolvedMarkers
         self.timeRulerDays = timeRulerDays
+        self.nodelessDragPreview = nodelessDragPreview
     }
 
     public static let empty: KLineRenderState = .init(

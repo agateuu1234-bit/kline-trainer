@@ -235,6 +235,8 @@ public final class DrawingSession {
 
     /// **`@ObservationIgnored` 是 load-bearing 的**：每帧都写，理由与 `viewportMappers`（`:57-59`）逐字相同。
     @ObservationIgnored public private(set) var nodeDragPayload: NodeDragPayload?
+    /// 无节点工具拖动时的瞬态累计横向像素位移（仅渲染期平滑预览；松手由 nodeDragPayload 整数落盘）。
+    @ObservationIgnored public private(set) var nodeDragTranslationX: CGFloat?
 
     /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚（写盘与 `.all` 兜底须直接读 `nodeDragPayload`）。
     public var nodeDragCurrent: DrawingAnchor? {
@@ -260,10 +262,17 @@ public final class DrawingSession {
         nodeDragPayload = payload
     }
 
+    /// 每帧更新无节点拖线累计横向像素位移（仅占槽中生效，fail-closed）。
+    func setNodeDragTranslationX(_ x: CGFloat?) {
+        guard nodeDragOwner != nil else { return }
+        nodeDragTranslationX = x
+    }
+
     /// 清槽。**两半同时清**（G15）。幂等。
     func endNodeDrag() {
         nodeDragOwner = nil
         nodeDragPayload = nil
+        nodeDragTranslationX = nil
     }
 
     /// 1a-iii：当前活跃工具（或未选工具时的全局基线）默认样式（单一真相，提交路径与 UI 读它）。

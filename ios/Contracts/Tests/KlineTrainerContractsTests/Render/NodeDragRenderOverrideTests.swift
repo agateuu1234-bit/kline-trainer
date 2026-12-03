@@ -449,4 +449,67 @@ struct NodeDragRenderOverrideTests {
             缺陷序列=\(buggy.map(\.price))（帧间差 \(buggyDiffs)）
             """)
     }
+
+    @Test("P2b 连续预览：RenderStateBuilder.make 仅对无节点拖动产出平滑 nodelessDragPreview 且锚点取提交值")
+    func renderStateBuildsSmoothNodelessPreviewFromCommittedAnchors() throws {
+        let (engine, _) = TrainingEngineInteractionTests.engineMultiPeriod()
+        let period = engine.upperPanel.period
+        let cyc = DrawingObject(
+            id: "CYC-PREVIEW", toolType: .cycle,
+            anchors: [
+                DrawingAnchor(period: period, candleIndex: 5, price: 10),
+                DrawingAnchor(period: period, candleIndex: 15, price: 10),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: period
+        )
+        engine.injectDrawingsForTesting([cyc])
+        engine.toggleDrawingMode()
+        engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSelection(id: "CYC-PREVIEW", panel: .upper)
+
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+        // 1) .cycleSpacing 占用：payload 被改成 (5, 17)，preview 仍锁定提交锚点 (5, 15)，且子格位移产生不同 renderState
+        let spacingOwner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: "CYC-PREVIEW", anchorIndex: 1, grabPoint: .zero, mode: .cycleSpacing
+        )
+        let movedA1 = DrawingAnchor(period: period, candleIndex: 17, price: 10)
+        engine.drawingSession.beginNodeDrag(spacingOwner, payload: .single(movedA1))
+        engine.drawingSession.setNodeDragTranslationX(1.0)
+        let s1 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        engine.drawingSession.setNodeDragTranslationX(2.0)
+        let s2 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+
+        let p1 = try #require(s1.nodelessDragPreview)
+        let p2 = try #require(s2.nodelessDragPreview)
+        #expect(p1 == NodelessDragPreview(
+            drawingID: "CYC-PREVIEW", mode: .cycleSpacing,
+            baseAnchor0Index: 5, baseAnchor1Index: 15, translationX: 1.0
+        ))
+        #expect(p2.translationX == 2.0)
+        #expect(s1 != s2, "亚根像素递增必须产生不同的 KLineRenderState 触发 KLineView 重绘")
+        #expect(RenderStateBuilder.make(engine: engine, panel: .lower, bounds: bounds).nodelessDragPreview == nil)
+
+        // 2) 清槽后 nodelessDragPreview 立即回 nil
+        engine.drawingSession.endNodeDrag()
+        #expect(RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds).nodelessDragPreview == nil)
+
+        // 3) .singleAnchor / .timeRulerHorizontal 不产出 nodelessDragPreview
+        let ruler = DrawingObject(
+            id: "RULER-NO-PREVIEW", toolType: .timeRuler,
+            anchors: [
+                DrawingAnchor(period: period, candleIndex: 5, price: 10),
+                DrawingAnchor(period: period, candleIndex: 15, price: 10),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: period
+        )
+        engine.injectDrawingsForTesting([ruler])
+        engine.drawingSession.setSelection(id: "RULER-NO-PREVIEW", panel: .upper)
+        let rulerOwner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: "RULER-NO-PREVIEW", anchorIndex: 1, grabPoint: .zero, mode: .timeRulerHorizontal
+        )
+        engine.drawingSession.beginNodeDrag(rulerOwner, payload: .all(ruler.anchors))
+        engine.drawingSession.setNodeDragTranslationX(5.0)
+        #expect(RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds).nodelessDragPreview == nil)
+    }
 }

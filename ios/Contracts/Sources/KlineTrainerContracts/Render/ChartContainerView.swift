@@ -604,6 +604,7 @@ public struct ChartContainerView: UIViewRepresentable {
                     finalizeNodeDragInPlace(staleOwner)
                 }
                 session.beginNodeDrag(c, payload: payload)
+                session.setNodeDragTranslationX(translation.x)
                 nodeDragCandidate = nil                 // 候选已被消费（D140b 第三行）
                 rebuildRenderState(bounds: view.bounds)
 
@@ -614,6 +615,7 @@ public struct ChartContainerView: UIViewRepresentable {
                         drawing: drawing, owner: owner, translation: translation,
                         mapper: mapper, tool: tool) else { return }
                 session.updateNodeDragPayload(payload)
+                session.setNodeDragTranslationX(translation.x)
                 rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
 
             case .ended, .cancelled:

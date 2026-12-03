@@ -25,7 +25,8 @@ public final class DefaultDrawingInputController: DrawingInputController {
         // fail-closed：candleIndex 必须落在可见 slice 的 base 索引区间 `[startIndex, startIndex+visibleCount)`
         // （≡ renderState.visibleCandles.indices；**不可**改用 candle.globalIndex —— 进行中聚合根被
         // PartialAggregateCandle.synthesize 替换后 globalIndex 为 nil），否则不产锚（在源头拒坏数据，非 call-site 补丁）。
-        let candleIndex = mapper.xToIndex(point.x)
+        // 落锚横向就近吸附到最近 K 线中心（nearestIndex），与十字光标一致，避免 floor 导致整根左偏。
+        let candleIndex = mapper.nearestIndex(forX: point.x)
         let vp = mapper.viewport
         guard vp.visibleCount > 0,
               candleIndex >= vp.startIndex,

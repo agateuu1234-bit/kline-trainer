@@ -176,8 +176,8 @@ struct ChartContainerViewDrawingSessionTests {
 
         let settledMapper = CoordinateMapper(viewport: v.renderState.viewport,
                                              displayScale: v.traitCollection.displayScale)
-        let settledIdx = settledMapper.xToIndex(point.x)
-        #expect(settledIdx != staleMapper.xToIndex(point.x))         // 防假绿：stale 与 settled 真的映射到不同 candle
+        let settledIdx = settledMapper.nearestIndex(forX: point.x)
+        #expect(settledIdx != staleMapper.nearestIndex(forX: point.x))         // 防假绿：stale 与 settled 真的映射到不同 candle
         #expect(engine.drawings.count == 1)                          // 线真的落了（没被 fail-closed 守卫吞掉）
         #expect(engine.drawings.first?.anchors.first?.candleIndex == settledIdx)   // ⭐用的是定住后的映射
 

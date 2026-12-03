@@ -104,6 +104,7 @@ public enum RenderStateBuilder {
                 timeRulerDays[d.id] = days
             }
         }
+        let nodelessPreview = makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
         return KLineRenderState(
             panel: panelState,
             frames: ChartPanelFrames.split(in: bounds),
@@ -123,7 +124,50 @@ public enum RenderStateBuilder {
             pendingAnchors: pendingAnchors,
             pendingStyle: pendingStyle,
             resolvedMarkers: resolvedMarkers,
-            timeRulerDays: timeRulerDays)
+            timeRulerDays: timeRulerDays,
+            nodelessDragPreview: nodelessPreview)
+    }
+
+    @MainActor
+    private static func makeNodelessDragPreview(
+        engine: TrainingEngine,
+        panel: PanelId,
+        visible: [DrawingObject]
+    ) -> NodelessDragPreview? {
+        let session = engine.drawingSession
+        guard let owner = session.nodeDragOwner,
+              let tx = session.nodeDragTranslationX,
+              tx.isFinite,
+              owner.panel == panel,
+              owner.panel == session.selectedPanel,
+              owner.drawingID == session.selectedDrawingID,
+              owner.mode == .cycleSpacing || owner.mode == .translateAll,
+              visible.contains(where: { $0.id == owner.drawingID }),
+              let committed = engine.drawings.first(where: { $0.id == owner.drawingID })
+        else { return nil }
+
+        switch committed.toolType {
+        case .cycle:
+            guard committed.anchors.count >= 2 else { return nil }
+            return NodelessDragPreview(
+                drawingID: committed.id,
+                mode: owner.mode == .cycleSpacing ? .cycleSpacing : .translateAll,
+                baseAnchor0Index: committed.anchors[0].candleIndex,
+                baseAnchor1Index: committed.anchors[1].candleIndex,
+                translationX: tx
+            )
+        case .fib:
+            guard !committed.anchors.isEmpty else { return nil }
+            return NodelessDragPreview(
+                drawingID: committed.id,
+                mode: .translateAll,
+                baseAnchor0Index: committed.anchors[0].candleIndex,
+                baseAnchor1Index: nil,
+                translationX: tx
+            )
+        default:
+            return nil
+        }
     }
 
     /// D147：返回本面板此刻可见且正在落点中的 pending 锚（非 `.draw` / 非属主面板 / 混周期 / 异周期均返回空）。

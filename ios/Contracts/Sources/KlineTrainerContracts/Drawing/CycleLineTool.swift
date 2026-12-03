@@ -45,8 +45,129 @@ public struct CycleLineTool: DrawingTool {
 
     /// 单一纯几何入口（host 可测）：render / hitTest / hitRole / isVisible 与底部序号标注共用。
     /// `step == 0`（同根落锚）严格 fail-closed 返回 nil。
+    /// 当传入匹配 `drawing.id` 的 `NodelessDragPreview` 时，仅渲染与底部标注按连续像素偏移平滑预览；
+    /// 命中与持久化仍基于整数提交值（松手吸附落盘）。
     nonisolated public static func visibleGeometry(drawing: DrawingObject,
-                                                   mapper: CoordinateMapper) -> CycleLineGeometry? {
+                                                   mapper: CoordinateMapper,
+                                                   preview: NodelessDragPreview? = nil) -> CycleLineGeometry? {
+        if let preview, preview.drawingID == drawing.id {
+            return previewVisibleGeometry(drawing: drawing, mapper: mapper, preview: preview)
+        }
+        return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+    }
+
+    nonisolated private static func snapPixel(_ raw: CGFloat, displayScale: CGFloat) -> CGFloat {
+        guard displayScale.isFinite, displayScale > 0 else { return raw }
+        return (raw * displayScale).rounded(.toNearestOrAwayFromZero) / displayScale
+    }
+
+    nonisolated private static func previewVisibleGeometry(drawing: DrawingObject,
+                                                          mapper: CoordinateMapper,
+                                                          preview: NodelessDragPreview) -> CycleLineGeometry? {
+        let frame = mapper.viewport.mainChartFrame
+        let candleStep = mapper.viewport.geometry.candleStep
+        guard drawing.toolType == .cycle,
+              frame.width > 0,
+              frame.height > 0,
+              candleStep.isFinite,
+              candleStep > 0,
+              preview.translationX.isFinite,
+              let baseA1 = preview.baseAnchor1Index else {
+            return nil
+        }
+        let baseA0 = preview.baseAnchor0Index
+        guard baseA0 != baseA1 else { return nil }
+
+        let startIdx = mapper.viewport.startIndex
+        guard !baseA0.subtractingReportingOverflow(startIdx).overflow else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+        let (baseDiff, diffOv) = baseA1.subtractingReportingOverflow(baseA0)
+        guard !diffOv else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+
+        let baseX0 = mapper.indexToX(baseA0)
+        let baseStepPx = CGFloat(baseDiff) * candleStep
+        guard baseX0.isFinite, baseStepPx.isFinite else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+
+        let originX: CGFloat
+        let stepPx: CGFloat
+        switch preview.mode {
+        case .cycleSpacing:
+            let rawX1 = baseX0 + baseStepPx + preview.translationX
+            let clampedX1 = min(max(rawX1, frame.minX), frame.maxX)
+            var candidateStep = clampedX1 - baseX0
+            if abs(candidateStep) < candleStep {
+                let preferredSign: CGFloat = rawX1 >= baseX0 ? 1 : -1
+                let primaryX1 = baseX0 + preferredSign * candleStep
+                let fallbackX1 = baseX0 - preferredSign * candleStep
+                if primaryX1 >= frame.minX && primaryX1 <= frame.maxX {
+                    candidateStep = preferredSign * candleStep
+                } else if fallbackX1 >= frame.minX && fallbackX1 <= frame.maxX {
+                    candidateStep = -preferredSign * candleStep
+                } else {
+                    return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+                }
+            }
+            originX = baseX0
+            stepPx = candidateStep
+
+        case .translateAll:
+            stepPx = baseStepPx
+            var shiftedOrigin = baseX0 + preview.translationX
+            if stepPx > 0 && shiftedOrigin > frame.maxX {
+                shiftedOrigin = frame.maxX
+            } else if stepPx < 0 && shiftedOrigin < frame.minX {
+                shiftedOrigin = frame.minX
+            }
+            originX = shiftedOrigin
+        }
+
+        guard stepPx.isFinite, abs(stepPx) > 0, originX.isFinite else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+
+        let dOrigin = Double(originX)
+        let dStep = Double(stepPx)
+        let kLoFloat: Double
+        let kHiFloat: Double
+        if stepPx > 0 {
+            kLoFloat = floor((Double(frame.minX) - dOrigin) / dStep) - 1
+            kHiFloat = ceil((Double(frame.maxX) - dOrigin) / dStep) + 1
+        } else {
+            kLoFloat = floor((Double(frame.maxX) - dOrigin) / dStep) - 1
+            kHiFloat = ceil((Double(frame.minX) - dOrigin) / dStep) + 1
+        }
+        guard kLoFloat.isFinite, kHiFloat.isFinite else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+
+        let kLo = max(0, Int(kLoFloat))
+        let kHiRaw = Int(kHiFloat)
+        let kHi = min(kHiRaw, kLo + 10_000)
+
+        var visibleLines: [CycleLineSegment] = []
+        if kLo <= kHi {
+            for k in kLo...kHi {
+                let rawX = originX + CGFloat(k) * stepPx
+                let x = snapPixel(rawX, displayScale: mapper.displayScale)
+                guard x.isFinite, x >= frame.minX, x <= frame.maxX else { continue }
+                visibleLines.append(CycleLineSegment(ordinalK: k, candleIndex: baseA0, x: x))
+            }
+        }
+
+        guard !visibleLines.isEmpty else {
+            return integerVisibleGeometry(drawing: drawing, mapper: mapper)
+        }
+        let secondX = visibleLines.first(where: { $0.ordinalK == 1 })?.x
+        return CycleLineGeometry(lines: visibleLines, secondLineX: secondX)
+    }
+
+    nonisolated private static func integerVisibleGeometry(drawing: DrawingObject,
+                                                          mapper: CoordinateMapper) -> CycleLineGeometry? {
         let frame = mapper.viewport.mainChartFrame
         guard drawing.toolType == .cycle,
               drawing.anchors.count >= 2,
@@ -146,7 +267,16 @@ public struct CycleLineTool: DrawingTool {
                        drawing: DrawingObject,
                        scheme: AppColorScheme,
                        isSelected: Bool) {
-        guard let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper) else { return }
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, isSelected: isSelected, preview: nil)
+    }
+
+    public func render(ctx: CGContext,
+                       mapper: CoordinateMapper,
+                       drawing: DrawingObject,
+                       scheme: AppColorScheme,
+                       isSelected: Bool,
+                       preview: NodelessDragPreview?) {
+        guard let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper, preview: preview) else { return }
         let frame = mapper.viewport.mainChartFrame
         let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
         let strokeColor = CGColor(
