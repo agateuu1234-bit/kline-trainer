@@ -2455,3 +2455,51 @@ def test_acquire_lock_create_false_refuses_socket_via_stat_probe(
     assert not (tmp_path / ".staging.lock.holder").exists()
 
 
+def test_public_close_fd_and_close_fd_or_note_preserve_semantics(tmp_path: Path, monkeypatch):
+    from qmt_fsroot import CloseFd, close_fd_or_note
+
+    target = tmp_path / "sample.txt"
+    target.write_text("ok", encoding="utf-8")
+
+    # 1) Normal close via CloseFd context manager
+    fd = os.open(target, os.O_RDONLY)
+    with CloseFd(fd) as yielded_fd:
+        assert yielded_fd == fd
+    with pytest.raises(OSError) as closed_ei:
+        os.fstat(fd)
+    assert closed_ei.value.errno == errno.EBADF
+
+    # 2) pending is None -> close error raises as-is
+    real_close = os.close
+
+    def failing_close(arg_fd: int) -> None:
+        real_close(arg_fd)
+        raise OSError(errno.EIO, "simulated close failure")
+
+    fd2 = os.open(target, os.O_RDONLY)
+    monkeypatch.setattr(os, "close", failing_close)
+    with pytest.raises(OSError, match="simulated close failure"):
+        close_fd_or_note(fd2, None)
+
+    # 3) pending exception in flight -> CloseFd preserves original exception and adds note
+    fd3 = os.open(target, os.O_RDONLY)
+    with pytest.raises(ValueError, match="boom") as exc_info, CloseFd(fd3):
+        raise ValueError("boom")
+    assert any(
+        "simulated close failure" in note for note in getattr(exc_info.value, "__notes__", [])
+    )
+
+    # 4) KeyboardInterrupt escapes rather than being attached as a note
+    def interrupt_close(arg_fd: int) -> None:
+        real_close(arg_fd)
+        raise KeyboardInterrupt()
+
+    fd4 = os.open(target, os.O_RDONLY)
+    monkeypatch.setattr(os, "close", interrupt_close)
+    with pytest.raises(KeyboardInterrupt) as ki_info, CloseFd(fd4):
+        raise ValueError("boom")
+    assert not any(
+        "关描述符失败" in note for note in getattr(ki_info.value, "__notes__", [])
+    )
+
+

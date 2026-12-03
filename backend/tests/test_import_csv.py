@@ -1503,3 +1503,34 @@ def test_amain_qmt_relative_input_and_relative_export_log(tmp_path, monkeypatch)
     assert import_csv.main([
         "--input", "sym_stg", "--stock", "000001.SZ", "--dsn", "postgres://x", "--qmt",
     ]) == 2
+
+
+def test_import_csv_reexports_kline_transform_and_breaks_cycle():
+    import ast
+    import kline_transform
+
+    assert import_csv.REQUIRED_COLUMNS is kline_transform.REQUIRED_COLUMNS
+    assert import_csv.CsvSchemaError is kline_transform.CsvSchemaError
+    assert import_csv.clean is kline_transform.clean
+    assert import_csv.compute_indicators is kline_transform.compute_indicators
+    assert import_csv.to_kline_records is kline_transform.to_kline_records
+
+    backend_dir = Path(__file__).resolve().parent.parent
+    local_mods = {p.stem for p in backend_dir.glob("*.py")}
+
+    def _imported_tops(py_path: Path) -> set[str]:
+        tree = ast.parse(py_path.read_text(encoding="utf-8"))
+        tops: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                tops.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                tops.add(node.module.split(".")[0])
+        return tops
+
+    ingest_imports = _imported_tops(backend_dir / "qmt_ingest.py")
+    assert "import_csv" not in ingest_imports
+    assert "kline_transform" in ingest_imports
+
+    kt_imports = _imported_tops(backend_dir / "kline_transform.py")
+    assert kt_imports & local_mods == set()

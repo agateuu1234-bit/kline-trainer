@@ -39,7 +39,9 @@ from typing import Any, Optional, Sequence
 import pandas as pd
 
 from qmt_fsroot import (
+    CloseFd,
     PathDisciplineError,
+    close_fd_or_note,
     fsync_dir,
     open_root,
     split_relative_components,
@@ -438,32 +440,6 @@ def _build_zip_info(arcname: str) -> zipfile.ZipInfo:
     return info
 
 
-def _close_fd_or_note(fd: int, pending: Optional[BaseException]) -> None:
-    """关闭描述符，且绝不让收尾错误顶替在途异常。"""
-    try:
-        os.close(fd)
-    except Exception as exc:
-        if pending is None:
-            raise
-        pending.add_note(f"关描述符失败（fd={fd}）——{type(exc).__name__}: {exc}")
-
-
-class _CloseFd:
-    """异常安全地持有并关闭一个独立 fd。"""
-
-    __slots__ = ("_fd",)
-
-    def __init__(self, fd: int) -> None:
-        self._fd = fd
-
-    def __enter__(self) -> int:
-        return self._fd
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        _close_fd_or_note(self._fd, exc)
-        return False
-
-
 def _validate_zip_target_name(stock_code: str, final_name: str) -> None:
     """词法单分量校验（不走 resolve()）：拒绝穿越或绝对路径 stock_code。"""
     if (
@@ -504,7 +480,7 @@ def _atomic_write_zip_at(dir_fd: int, db_path: Path, final_name: str) -> str:
         try:
             raw_fh = os.fdopen(wfd, "w+b")
         except BaseException as exc:
-            _close_fd_or_note(wfd, exc)
+            close_fd_or_note(wfd, exc)
             raise
         with raw_fh:
             with zipfile.ZipFile(raw_fh, "w") as zf:
@@ -568,7 +544,7 @@ def assemble_from_windows(output_dir: Path, *, stock_code: str, stock_name: str,
 
     owns_fd = output_dir_fd is None
     dir_fd = open_root(str(out_path)) if owns_fd else output_dir_fd
-    cm = _CloseFd(dir_fd) if owns_fd else contextlib.nullcontext(dir_fd)
+    cm = CloseFd(dir_fd) if owns_fd else contextlib.nullcontext(dir_fd)
 
     # 中间 .db 建在**临时目录**（codex PF2-R5-F1）：它是纯构建中间产物——从不登记、
     # 无人引用。放最终目录会留崩溃残渣，而 `_TRAINING_SET_DDL` 是裸 `CREATE TABLE`
