@@ -474,14 +474,14 @@ def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
     orig_copy = qmt_staging._copy_or_adopt_export_log
     grown = False
 
-    def _grow_before_copy(src_fd, tmp_fd, committed_fd, precheck, max_bytes):
+    def _grow_before_copy(*args, **kwargs):
         nonlocal grown
         if not grown:
             grown = True
             log_path.write_text(
                 log_path.read_text(encoding="utf-8") + ("Z" * 100), encoding="utf-8"
             )
-        return orig_copy(src_fd, tmp_fd, committed_fd, precheck, max_bytes)
+        return orig_copy(*args, **kwargs)
 
     monkeypatch.setattr(qmt_staging, "_copy_or_adopt_export_log", _grow_before_copy)
     dest_grow = tmp_path / "stg_grow"
@@ -803,3 +803,67 @@ def test_reverted_drift_and_snapshot_submount_payload_guards(tmp_path: Path) -> 
         "SELECT status, source_verified FROM runs WHERE run_id = 1"
     ).fetchone() == ("running", 0)
     conn2.close()
+
+
+def test_snapshot_validates_actual_export_log_fds_in_precheck_and_bootstrap(
+    tmp_path: Path,
+) -> None:
+    snap = _create_source(tmp_path / "@GMT-2025.08.20-12.00.00", codes=("600000.SH",))
+    exp_ino = (snap / qmt_staging.EXPORT_LOG_NAME).stat().st_ino
+
+    # Case A: precheck export_log.csv fd fails ST_RDONLY after preopen probe passes
+    precheck_calls = 0
+
+    def _fail_precheck_exp_fd(fd: int) -> bool:
+        nonlocal precheck_calls
+        if os.fstat(fd).st_ino == exp_ino:
+            precheck_calls += 1
+            return precheck_calls < 2
+        return True
+
+    dest_pre = tmp_path / "stg_fail_precheck_exp"
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap),
+                staging_root=str(dest_pre),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+                source_readonly_probe=_fail_precheck_exp_fd,
+            )
+        )
+    assert precheck_calls == 2
+    assert not dest_pre.exists()
+
+    # Case B: bootstrap copy export_log.csv fd fails ST_RDONLY after preopen + precheck pass
+    boot_calls = 0
+
+    def _fail_bootstrap_exp_fd(fd: int) -> bool:
+        nonlocal boot_calls
+        if os.fstat(fd).st_ino == exp_ino:
+            boot_calls += 1
+            return boot_calls < 3
+        return True
+
+    dest_boot = tmp_path / "stg_fail_boot_exp"
+    with pytest.raises(qmt_staging.StagingBoundaryError, match="ST_RDONLY"):
+        qmt_fetch.run_fetch(
+            qmt_fetch.FetchOptions(
+                source=str(snap),
+                staging_root=str(dest_boot),
+                seed="seed-fetch",
+                max_bytes=10_000_000,
+                snapshot_gmt_token="@GMT-2025.08.20-12.00.00",
+                allow_ephemeral_fs_for_test=True,
+                fs_type_probe=_durable_probe,
+                source_readonly_probe=_fail_bootstrap_exp_fd,
+            )
+        )
+    assert boot_calls == 3
+    assert not (dest_boot / qmt_staging.COMMITTED_DIR_NAME / qmt_staging.EXPORT_LOG_NAME).exists()
+    conn = sqlite3.connect(str(dest_boot / qmt_staging.SQLITE_DB_NAME))
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+    conn.close()

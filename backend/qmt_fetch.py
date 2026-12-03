@@ -465,6 +465,22 @@ def _make_snapshot_source_validator(
     return lambda fd, st: _validate_snapshot_child_fd(root_dev, fd, st, options)
 
 
+def _make_staging_source_validator(
+    options: FetchOptions,
+) -> Callable[[int, int, os.stat_result], None] | None:
+    if options.snapshot_gmt_token is None:
+        return None
+
+    def _validate(root_fd: int, fd: int, st: os.stat_result) -> None:
+        if not _is_source_fd_readonly(root_fd, options):
+            raise qmt_staging.StagingBoundaryError(
+                "--snapshot-gmt-token 仅允许只读挂载快照（当前源目录未处于 ST_RDONLY 只读挂载）"
+            )
+        _validate_snapshot_child_fd(os.fstat(root_fd).st_dev, fd, st, options)
+
+    return _validate
+
+
 def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> None:
     if options.snapshot_gmt_token is None:
         return
@@ -595,6 +611,7 @@ def run_fetch(options: FetchOptions) -> FetchResult:
         verify_existing=options.verify_existing,
         allow_ephemeral_fs_for_test=options.allow_ephemeral_fs_for_test,
         fs_type_probe=options.fs_type_probe,
+        source_fd_validator=_make_staging_source_validator(options),
     )
     with qmt_staging.open_staging_session(stg_opts) as session:
         run_before = session.load_run_state()

@@ -902,12 +902,27 @@ def test_corrupted_run_universe_and_quote_containing_smb_redaction(tmp_path: Pat
 
     multi_at = 'smb://alice:fragA@fragB"fragC@nas.local/share'
     multi_nohost = 'smb://alice:fragA@fragB"fragC/share'
-    for payload in (multi_at, multi_nohost):
+    space_quote_samples = (
+        'smb://alice:fragA@fragB"fragC fragD/share trailing-ok',
+        'smb://alice:fragA@fragB"fragC@nas.local fragD/share trailing-ok',
+        '//alice:fragA@fragB"fragC fragD/share trailing-ok',
+        r'\\alice:fragA@fragB"fragC fragD\share trailing-ok',
+    )
+    for payload in (multi_at, multi_nohost, *space_quote_samples):
+        red_direct = qmt_staging.redact_smb_credentials(f"failed {payload}")
         err_obj = qmt_staging.StagingIntegrityError(f"failed {payload}")
         rendered = qmt_staging.sanitize_exception_text(err_obj)
-        for frag in ("fragA", "fragB", "fragC"):
+        for frag in ("alice", "fragA", "fragB", "fragC", "fragD"):
+            assert frag not in red_direct
             assert frag not in str(err_obj)
             assert frag not in rendered
+        if "trailing-ok" in payload:
+            assert "trailing-ok" in red_direct
+            assert "trailing-ok" in rendered
+    assert (
+        qmt_staging.redact_smb_credentials("ok smb://alice:secret@nas.local/share")
+        == "ok smb://<redacted>@nas.local/share"
+    )
 
 
 def test_pre_recovery_mount_id_and_copying_universe_idx_guard(
@@ -972,5 +987,9 @@ def test_pre_recovery_mount_id_and_copying_universe_idx_guard(
         qmt_staging.open_staging_session(_opts(src, dest_idx))
     conn = sqlite3.connect(str(dest_idx / qmt_staging.SQLITE_DB_NAME))
     cur_sh = conn.execute("SELECT cursor_sh FROM runs WHERE run_id = 1").fetchone()[0]
-    conn.close()
     assert cur_sh == 0
+    conn.execute("UPDATE stocks SET universe_idx = 0.5 WHERE stock_code = '600000.SH'")
+    conn.commit()
+    conn.close()
+    with pytest.raises(qmt_staging.StagingIntegrityError, match="run_universe"):
+        qmt_staging.open_staging_session(_opts(src, dest_idx))

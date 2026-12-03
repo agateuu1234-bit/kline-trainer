@@ -82,6 +82,18 @@ _LINUX_FS_MAGIC: dict[int, str] = {
     0x65735546: "fuse",
 }
 
+_SMB_SCHEME_AUTH_PATH_RE = re.compile(
+    r"(?i)\b(?:smbs?|cifs)://(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>@:])*"
+    r"(?:@|:)(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>])*/[^\s<>]*"
+)
+_UNC_SLASH_AUTH_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])//(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>@:])*"
+    r"(?:@|:)(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/<>])*/[^\s<>]*"
+)
+_UNC_BACKSLASH_AUTH_PATH_RE = re.compile(
+    r"\\\\(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n\\<>@:])*"
+    r"(?:@|:)(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n\\<>])*\\[^\s<>]*"
+)
 _SMB_SCHEME_SPACE_CRED_RE = re.compile(
     r"(?i)\b(?:smbs?|cifs)://(?:(?!(?:smbs?|cifs)://|//|\\\\)[^\r\n/])+@[^\s<>]+"
 )
@@ -233,7 +245,10 @@ def redact_smb_credentials(text: str) -> str:
             tok, prefix="\\\\", sep="\\", invalid_token="<redacted-smb-unc>"
         )
 
-    out = _SMB_SCHEME_SPACE_CRED_RE.sub(_sub_uri, text)
+    out = _SMB_SCHEME_AUTH_PATH_RE.sub(_sub_uri, text)
+    out = _UNC_SLASH_AUTH_PATH_RE.sub(_sub_slash_unc, out)
+    out = _UNC_BACKSLASH_AUTH_PATH_RE.sub(_sub_backslash_unc, out)
+    out = _SMB_SCHEME_SPACE_CRED_RE.sub(_sub_uri, out)
     out = _UNC_SLASH_SPACE_CRED_RE.sub(_sub_slash_unc, out)
     out = _UNC_BACKSLASH_SPACE_CRED_RE.sub(_sub_backslash_unc, out)
     out = _SMB_SCHEME_RE.sub(_sub_uri, out)
@@ -499,6 +514,7 @@ class StagingOptions:
     verify_existing: bool = True
     allow_ephemeral_fs_for_test: bool = False
     fs_type_probe: Callable[[int | str], str] | None = None
+    source_fd_validator: Callable[[int, int, os.stat_result], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -911,7 +927,12 @@ def _precheck_source_and_dest(
                 allow_ephemeral_fs_for_test=options.allow_ephemeral_fs_for_test,
                 fs_type_probe=options.fs_type_probe,
             )
-        return read_regular_file_digest(src_fd, EXPORT_LOG_NAME)
+        fd_validator = (
+            (lambda fd, st: options.source_fd_validator(src_fd, fd, st))
+            if options.source_fd_validator is not None
+            else None
+        )
+        return read_regular_file_digest(src_fd, EXPORT_LOG_NAME, fd_validator=fd_validator)
     except StagingError:
         raise
     except (OSError, qmt_fsroot.BoundaryError, qmt_fsroot.PathEscapeError) as exc:
@@ -1560,6 +1581,8 @@ def _copy_or_adopt_export_log(
     committed_fd: int,
     precheck: PrecheckResult,
     max_bytes: int,
+    *,
+    src_validator: Callable[[int, os.stat_result], None] | None = None,
 ) -> tuple[int, str]:
     try:
         st = os.stat(EXPORT_LOG_NAME, dir_fd=committed_fd, follow_symlinks=False)
@@ -1598,6 +1621,7 @@ def _copy_or_adopt_export_log(
             tmp_fd,
             EXPORT_LOG_PART_NAME,
             max_chunk_total=max_bytes,
+            src_validator=src_validator,
         )
     except MaxBytesReached as exc:
         budget_err = str(exc)
@@ -1624,8 +1648,18 @@ def _bootstrap_initial_run(
     stg_fd, tmp_fd, committed_fd = fds
     if not _validate_single_entry_subdir(stg_fd, COMMITTED_DIR_NAME, EXPORT_LOG_NAME):
         raise StagingBoundaryError("committed/ 包含非法或非引导期条目，拒绝初始化 runs")
+    src_validator = (
+        (lambda fd, st: options.source_fd_validator(src_fd, fd, st))
+        if options.source_fd_validator is not None
+        else None
+    )
     exp_bytes, exp_sha = _copy_or_adopt_export_log(
-        src_fd, tmp_fd, committed_fd, precheck, options.max_bytes
+        src_fd,
+        tmp_fd,
+        committed_fd,
+        precheck,
+        options.max_bytes,
+        src_validator=src_validator,
     )
     log_fd = -1
     try:
@@ -1824,6 +1858,8 @@ def _assert_copying_record_in_universe(
     layer = universe.get(rec.market)
     if (
         layer is None
+        or isinstance(rec.universe_idx, bool)
+        or not isinstance(rec.universe_idx, int)
         or rec.universe_idx < 0
         or rec.universe_idx >= len(layer)
         or layer[rec.universe_idx] != rec.stock_code
