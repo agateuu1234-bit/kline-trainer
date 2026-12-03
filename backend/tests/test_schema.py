@@ -187,9 +187,12 @@ def test_training_sets_file_path_relative_check_ast():
     assert len(expr.args) == 3
 
     def _is_file_path_col(node) -> bool:
+        fields = list(getattr(node, "fields", None) or ())
         return (
             node.__class__.__name__ == "ColumnRef"
-            and [f.sval for f in (node.fields or ()) if hasattr(f, "sval")] == ["file_path"]
+            and len(fields) == 1
+            and hasattr(fields[0], "sval")
+            and fields[0].sval == "file_path"
         )
 
     def _str_const(node) -> str | None:
@@ -217,9 +220,14 @@ def test_training_sets_file_path_relative_check_ast():
     expected_regex = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
     for arg in expr.args:
         assert arg.__class__.__name__ == "A_Expr", f"unexpected conjunct AST node: {arg!r}"
-        ops = [n.sval for n in (arg.name or ()) if hasattr(n, "sval")]
-        assert len(ops) == 1, f"unexpected operator list: {ops!r}"
-        op = ops[0]
+        assert arg.kind == pglast.enums.A_Expr_Kind.AEXPR_OP, (
+            f"unexpected A_Expr.kind for conjunct: {arg.kind!r}"
+        )
+        raw_ops = list(arg.name or ())
+        assert len(raw_ops) == 1 and hasattr(raw_ops[0], "sval"), (
+            f"unexpected operator list: {raw_ops!r}"
+        )
+        op = raw_ops[0].sval
         lexpr = arg.lexpr
         rexpr = arg.rexpr
         if _is_file_path_col(lexpr) and "~" in op:
@@ -227,11 +235,20 @@ def test_training_sets_file_path_relative_check_ast():
             assert sval is not None
             regex_matches.append((op, sval))
         elif lexpr.__class__.__name__ == "FuncCall":
-            fname = lexpr.funcname[-1].sval.lower()
+            raw_fname = list(lexpr.funcname or ())
+            assert raw_fname and all(hasattr(n, "sval") for n in raw_fname), (
+                f"unexpected funcname nodes: {raw_fname!r}"
+            )
+            fname_parts = [n.sval.lower() for n in raw_fname]
+            assert not getattr(lexpr, "agg_distinct", False)
+            assert not getattr(lexpr, "agg_star", False)
+            assert not getattr(lexpr, "func_variadic", False)
+            assert getattr(lexpr, "over", None) is None
+            assert getattr(lexpr, "agg_filter", None) is None
             fargs = list(lexpr.args or ())
             if (
                 op == "="
-                and fname == "position"
+                and fname_parts == ["pg_catalog", "position"]
                 and len(fargs) == 2
                 and _is_file_path_col(fargs[0])
                 and _str_const(fargs[1]) == ".."
@@ -240,7 +257,7 @@ def test_training_sets_file_path_relative_check_ast():
                 position_matches.append((op, 0))
             elif (
                 op == "<="
-                and fname == "char_length"
+                and fname_parts in (["char_length"], ["pg_catalog", "char_length"])
                 and len(fargs) == 1
                 and _is_file_path_col(fargs[0])
                 and _int_const(rexpr) == 255
