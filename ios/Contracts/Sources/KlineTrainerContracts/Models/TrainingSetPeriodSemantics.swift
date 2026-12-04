@@ -125,83 +125,144 @@ public enum TrainingSetPeriodSemantics: Sendable {
         if data.values.allSatisfy(\.isEmpty) {
             return
         }
+        for (period, candles) in data {
+            try validatePeriodCandles(candles, for: period)
+        }
+        let m3Datetimes = try validatedM3Datetimes(from: data)
+        for (period, candles) in data.filter({ $0.key != .m3 }) {
+            try validateNonM3Coverage(candles, period: period, m3Datetimes: m3Datetimes)
+        }
+    }
 
-        for (period, list) in data {
-            var prevDatetime: Int64?
-            var prevPeriodEnd: Int64?
-            for c in list {
-                guard c.period == period else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                guard c.open.isFinite, c.open > 0,
-                      c.high.isFinite, c.high > 0,
-                      c.low.isFinite, c.low > 0,
-                      c.close.isFinite, c.close > 0,
-                      c.high >= max(c.open, c.close, c.low),
-                      c.low <= min(c.open, c.close, c.high),
-                      c.volume >= 0 else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                for opt in [c.amount, c.ma66, c.bollUpper, c.bollMid, c.bollLower,
-                            c.macdDiff, c.macdDea, c.macdBar] {
-                    if let v = opt, !v.isFinite {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                }
-                if let a = c.amount, a < 0 {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                if let prevDt = prevDatetime, c.datetime <= prevDt {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                prevDatetime = c.datetime
+    private struct PeriodCandleSequenceValidator {
+        let period: Period
+        private var prevDatetime: Int64?
+        private var prevPeriodEnd: Int64?
 
-                guard c.endGlobalIndex >= 0 else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                if period != .m3 {
-                    guard c.globalIndex == nil else {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                    let pe = periodEnd(datetime: c.datetime, period: period)
-                    if let prevPe = prevPeriodEnd, pe <= prevPe {
-                        throw AppError.persistence(.dbCorrupted)
-                    }
-                    prevPeriodEnd = pe
-                }
-            }
+        init(period: Period) {
+            self.period = period
         }
 
-        guard let m3Candles = data[.m3], !m3Candles.isEmpty else {
+        mutating func validate(_ candle: KLineCandle) throws {
+            guard candle.period == period, candle.endGlobalIndex >= 0 else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            try TrainingSetPeriodSemantics.validateNumericFields(candle)
+            try acceptMonotonicTimestamps(candle)
+        }
+
+        private mutating func acceptMonotonicTimestamps(_ candle: KLineCandle) throws {
+            if let prevDatetime, candle.datetime <= prevDatetime {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            prevDatetime = candle.datetime
+            if period == .m3 {
+                return
+            }
+            guard candle.globalIndex == nil else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let currentPeriodEnd = TrainingSetPeriodSemantics.periodEnd(
+                datetime: candle.datetime, period: candle.period
+            )
+            if let prevPeriodEnd, currentPeriodEnd <= prevPeriodEnd {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            prevPeriodEnd = currentPeriodEnd
+        }
+    }
+
+    private static func validateNumericFields(_ candle: KLineCandle) throws {
+        try validateOHLCV(candle)
+        try validateOptionalIndicators(candle)
+    }
+
+    private static func validatePeriodCandles(_ candles: [KLineCandle], for period: Period) throws {
+        var validator = PeriodCandleSequenceValidator(period: period)
+        for candle in candles {
+            try validator.validate(candle)
+        }
+    }
+
+    private static func isValidPositivePrice(_ value: Double) -> Bool {
+        value.isFinite && value > 0
+    }
+
+    private static func validateOHLCV(_ candle: KLineCandle) throws {
+        guard isValidPositivePrice(candle.open),
+              isValidPositivePrice(candle.high),
+              isValidPositivePrice(candle.low),
+              isValidPositivePrice(candle.close),
+              candle.high >= max(candle.open, candle.close, candle.low),
+              candle.low <= min(candle.open, candle.close, candle.high),
+              candle.volume >= 0 else {
             throw AppError.persistence(.dbCorrupted)
         }
-        for (i, c) in m3Candles.enumerated() {
-            guard let g = c.globalIndex, g == c.endGlobalIndex, g == i else {
+    }
+
+    private static func validateOptionalIndicators(_ candle: KLineCandle) throws {
+        let optionals = [
+            candle.amount, candle.ma66, candle.bollUpper, candle.bollMid,
+            candle.bollLower, candle.macdDiff, candle.macdDea, candle.macdBar
+        ]
+        for value in optionals {
+            if let v = value, !v.isFinite {
                 throw AppError.persistence(.dbCorrupted)
             }
         }
-        let m3Dts = m3Candles.map(\.datetime)
-        let m3Max = m3Candles.count - 1
+        if let amount = candle.amount, amount < 0 {
+            throw AppError.persistence(.dbCorrupted)
+        }
+    }
 
-        for (period, candles) in data where period != .m3 {
-            for (i, c) in candles.enumerated() {
-                guard c.endGlobalIndex <= m3Max else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                guard c.endGlobalIndex == derivedEndGlobalIndex(
-                    datetime: c.datetime, period: period, m3Datetimes: m3Dts) else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                let lower: Int
-                if isCloseLabelled(period) {
-                    lower = (i == 0) ? 0 : m3Dts.partitioningIndex { $0 > candles[i - 1].datetime }
-                } else {
-                    lower = m3Dts.partitioningIndex { $0 >= c.datetime }
-                }
-                guard lower <= c.endGlobalIndex else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
+    private static func validatedM3Datetimes(from data: [Period: [KLineCandle]]) throws -> [Int64] {
+        guard let m3Candles = data[.m3], !m3Candles.isEmpty else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        for (index, candle) in m3Candles.enumerated() {
+            guard let globalIndex = candle.globalIndex,
+                  globalIndex == candle.endGlobalIndex,
+                  globalIndex == index else {
+                throw AppError.persistence(.dbCorrupted)
             }
         }
+        return m3Candles.map(\.datetime)
+    }
+
+    private static func validateNonM3Coverage(
+        _ candles: [KLineCandle],
+        period: Period,
+        m3Datetimes: [Int64]
+    ) throws {
+        let m3Max = m3Datetimes.count - 1
+        for (index, candle) in candles.enumerated() {
+            guard candle.endGlobalIndex <= m3Max else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let expectedEnd = derivedEndGlobalIndex(
+                datetime: candle.datetime, period: period, m3Datetimes: m3Datetimes
+            )
+            guard candle.endGlobalIndex == expectedEnd else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let lower = coverageLowerBound(
+                at: index, in: candles, period: period, m3Datetimes: m3Datetimes
+            )
+            guard lower <= candle.endGlobalIndex else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+        }
+    }
+
+    private static func coverageLowerBound(
+        at index: Int,
+        in candles: [KLineCandle],
+        period: Period,
+        m3Datetimes: [Int64]
+    ) -> Int {
+        if isCloseLabelled(period) {
+            return index == 0 ? 0 : m3Datetimes.partitioningIndex { $0 > candles[index - 1].datetime }
+        }
+        return m3Datetimes.partitioningIndex { $0 >= candles[index].datetime }
     }
 }

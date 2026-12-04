@@ -2,6 +2,175 @@
 // working_drawings/saved_drawings 列存 {"drawings":[…],"hiddenIds":[…]}；解码容错裸 [DrawingObject] 数组。
 import Foundation
 
+/// Single-pass byte-range scanner for top-level JSON objects preserving exact raw value bytes.
+private struct JSONByteCursor {
+    private let bytes: [UInt8]
+    private var index = 0
+
+    private var isAtEnd: Bool { index >= bytes.count }
+
+    init(_ data: Data) {
+        self.bytes = [UInt8](data)
+    }
+
+    private static func isWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    private static func isOpenComposite(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[")
+    }
+
+    private static func isCloseComposite(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: "}") || byte == UInt8(ascii: "]")
+    }
+
+    mutating func skipWhitespace() {
+        while !isAtEnd, Self.isWhitespace(bytes[index]) {
+            index += 1
+        }
+    }
+
+    mutating func enterObject() -> Bool {
+        skipWhitespace()
+        guard !isAtEnd, bytes[index] == UInt8(ascii: "{") else { return false }
+        index += 1
+        return true
+    }
+
+    mutating func readNextKeyRange() -> Range<Int>? {
+        skipWhitespace()
+        guard !isAtEnd, bytes[index] != UInt8(ascii: "}") else { return nil }
+        guard bytes[index] == UInt8(ascii: "\"") else { return nil }
+        return skipStringContent()
+    }
+
+    mutating func consumeColon() -> Bool {
+        skipWhitespace()
+        guard !isAtEnd, bytes[index] == UInt8(ascii: ":") else { return false }
+        index += 1
+        return true
+    }
+
+    mutating func readColonAndValueRange() -> Range<Int>? {
+        guard consumeColon() else { return nil }
+        skipWhitespace()
+        return trimmedRange(skipValueRange())
+    }
+
+    mutating func consumeComma() -> Bool {
+        skipWhitespace()
+        guard !isAtEnd, bytes[index] == UInt8(ascii: ",") else { return false }
+        index += 1
+        return true
+    }
+
+    func decodeUTF8(_ range: Range<Int>) -> String {
+        String(decoding: bytes[range], as: UTF8.self)
+    }
+
+    private func trimmedRange(_ range: Range<Int>) -> Range<Int> {
+        var lower = range.lowerBound
+        var upper = range.upperBound
+        while lower < upper, Self.isWhitespace(bytes[lower]) {
+            lower += 1
+        }
+        while upper > lower, Self.isWhitespace(bytes[upper - 1]) {
+            upper -= 1
+        }
+        return lower..<upper
+    }
+
+    private mutating func skipValueRange() -> Range<Int> {
+        guard !isAtEnd else { return index..<index }
+        let start = index
+        switch bytes[index] {
+        case UInt8(ascii: "\""):
+            _ = skipStringContent()
+        case UInt8(ascii: "{"), UInt8(ascii: "["):
+            skipComposite()
+        default:
+            skipPrimitive()
+        }
+        return start..<index
+    }
+
+    private mutating func skipStringContent() -> Range<Int> {
+        index += 1
+        let contentStart = index
+        var escaped = false
+        while !isAtEnd {
+            let byte = bytes[index]
+            index += 1
+            if escaped {
+                escaped = false
+                continue
+            }
+            if byte == UInt8(ascii: "\\") {
+                escaped = true
+            } else if byte == UInt8(ascii: "\"") {
+                return contentStart..<(index - 1)
+            }
+        }
+        return contentStart..<index
+    }
+
+    private mutating func skipComposite() {
+        var depth = 0
+        while !isAtEnd {
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "\"") {
+                _ = skipStringContent()
+                continue
+            }
+            index += 1
+            if Self.isOpenComposite(byte) {
+                depth += 1
+            } else if Self.isCloseComposite(byte) {
+                depth -= 1
+            }
+            if depth == 0 {
+                return
+            }
+        }
+    }
+
+    private mutating func skipPrimitive() {
+        while !isAtEnd {
+            let byte = bytes[index]
+            let isStop = Self.isWhitespace(byte)
+                || byte == UInt8(ascii: ",")
+                || Self.isCloseComposite(byte)
+            if isStop {
+                return
+            }
+            index += 1
+        }
+    }
+
+    /// Dedicated delimiter walk for duplicate-key detection so malformed primitive tokens before a comma still advance.
+    mutating func skipToTopLevelValueEnd() {
+        skipWhitespace()
+        var depth = 0
+        while !isAtEnd {
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "\"") {
+                _ = skipStringContent()
+                continue
+            }
+            if depth == 0 && (Self.isCloseComposite(byte) || byte == UInt8(ascii: ",")) {
+                return
+            }
+            index += 1
+            if Self.isOpenComposite(byte) {
+                depth += 1
+            } else if Self.isCloseComposite(byte) {
+                depth -= 1
+            }
+        }
+    }
+}
+
 /// 顶层 JSON 对象按 key 取【原始值字节文本】（去两侧空白、内部字节原样）；非对象/找不到 → nil。
 /// 让 wrapper 把 drawings 数组值的原始字节喂给 LossyDrawingArray（保真），不经 JSONSerialization 重序列化（codex plan-R2-high）。
 enum JSONObjectScan {
@@ -13,66 +182,23 @@ enum JSONObjectScan {
     /// 反转义失败（非法转义）→ 回退用原始文本（调用方均在整体 JSONSerialization 校验通过后才会走到这里，
     /// 正常路径不会触发回退，此处仅作防御、不新增 fail-closed 面）。
     static func unescapeKey(_ raw: String) -> String {
-        guard let data = "\"\(raw)\"".data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(String.self, from: data) else {
+        let data = Data("\"\(raw)\"".utf8)
+        guard let decoded = try? JSONDecoder().decode(String.self, from: data) else {
             return raw
         }
         return decoded
     }
 
     static func rawValueBytes(_ data: Data, key: String) -> String? {
-        let b = [UInt8](data); let n = b.count; var i = 0
-        func isWS(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
-        func readString(_ i0: Int) -> (Int, Int, Int) {   // (内容start, 内容end, 闭引号后)
-            var j = i0 + 1; let start = j; var esc = false
-            while j < n { let c = b[j]
-                if esc { esc = false } else if c == UInt8(ascii: "\\") { esc = true }
-                else if c == UInt8(ascii: "\"") { return (start, j, j + 1) }
-                j += 1 }
-            return (start, j, j)
-        }
-        func skipValue(_ i0: Int) -> Int {
-            var j = i0; guard j < n else { return j }
-            let c = b[j]
-            if c == UInt8(ascii: "\"") { return readString(j).2 }
-            if c == UInt8(ascii: "{") || c == UInt8(ascii: "[") {
-                var depth = 0, inStr = false, esc = false
-                while j < n { let ch = b[j]
-                    if inStr { if esc { esc = false } else if ch == UInt8(ascii: "\\") { esc = true } else if ch == UInt8(ascii: "\"") { inStr = false } }
-                    else if ch == UInt8(ascii: "\"") { inStr = true }
-                    else if ch == UInt8(ascii: "{") || ch == UInt8(ascii: "[") { depth += 1 }
-                    else if ch == UInt8(ascii: "}") || ch == UInt8(ascii: "]") { depth -= 1; if depth == 0 { return j + 1 } }
-                    j += 1 }
-                return j
+        var cursor = JSONByteCursor(data)
+        guard cursor.enterObject() else { return nil }
+        while let keyRange = cursor.readNextKeyRange() {
+            let candidateKey = cursor.decodeUTF8(keyRange)
+            guard let valueRange = cursor.readColonAndValueRange() else { return nil }
+            if unescapeKey(candidateKey) == key {
+                return cursor.decodeUTF8(valueRange)
             }
-            while j < n { let ch = b[j]   // 数字/true/false/null → 读到分隔符
-                if ch == UInt8(ascii: ",") || ch == UInt8(ascii: "}") || ch == UInt8(ascii: "]") || isWS(ch) { break }
-                j += 1 }
-            return j
-        }
-        while i < n, isWS(b[i]) { i += 1 }
-        guard i < n, b[i] == UInt8(ascii: "{") else { return nil }
-        i += 1
-        while i < n {
-            while i < n, isWS(b[i]) { i += 1 }
-            if i < n, b[i] == UInt8(ascii: "}") { return nil }
-            guard i < n, b[i] == UInt8(ascii: "\"") else { return nil }
-            let (ks, ke, afterKey) = readString(i); i = afterKey
-            let thisKey = String(decoding: b[ks..<ke], as: UTF8.self)
-            while i < n, isWS(b[i]) { i += 1 }
-            guard i < n, b[i] == UInt8(ascii: ":") else { return nil }
-            i += 1
-            while i < n, isWS(b[i]) { i += 1 }
-            let vs = i, ve = skipValue(i)
-            if unescapeKey(thisKey) == key {
-                var a = vs, z = ve
-                while a < z, isWS(b[a]) { a += 1 }
-                while z > a, isWS(b[z - 1]) { z -= 1 }
-                return String(decoding: b[a..<z], as: UTF8.self)
-            }
-            i = ve
-            while i < n, isWS(b[i]) { i += 1 }
-            if i < n, b[i] == UInt8(ascii: ",") { i += 1 } else { break }
+            guard cursor.consumeComma() else { break }
         }
         return nil
     }
@@ -82,57 +208,14 @@ enum JSONObjectScan {
     /// 保证 `encodedColumn` 拼回时逐字节还原。非对象/找不到 → `[]`（重复 key 的 fail-closed 校验由
     /// `requireNoDuplicateTopLevelKeys` 单独把关，此函数只负责枚举、不做校验）。
     static func allTopLevelPairs(_ data: Data) -> [(key: String, rawValue: String)] {
-        let b = [UInt8](data); let n = b.count; var i = 0
-        func isWS(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
-        func readString(_ i0: Int) -> (Int, Int, Int) {   // (内容start, 内容end, 闭引号后)
-            var j = i0 + 1; let start = j; var esc = false
-            while j < n { let c = b[j]
-                if esc { esc = false } else if c == UInt8(ascii: "\\") { esc = true }
-                else if c == UInt8(ascii: "\"") { return (start, j, j + 1) }
-                j += 1 }
-            return (start, j, j)
-        }
-        func skipValue(_ i0: Int) -> Int {
-            var j = i0; guard j < n else { return j }
-            let c = b[j]
-            if c == UInt8(ascii: "\"") { return readString(j).2 }
-            if c == UInt8(ascii: "{") || c == UInt8(ascii: "[") {
-                var depth = 0, inStr = false, esc = false
-                while j < n { let ch = b[j]
-                    if inStr { if esc { esc = false } else if ch == UInt8(ascii: "\\") { esc = true } else if ch == UInt8(ascii: "\"") { inStr = false } }
-                    else if ch == UInt8(ascii: "\"") { inStr = true }
-                    else if ch == UInt8(ascii: "{") || ch == UInt8(ascii: "[") { depth += 1 }
-                    else if ch == UInt8(ascii: "}") || ch == UInt8(ascii: "]") { depth -= 1; if depth == 0 { return j + 1 } }
-                    j += 1 }
-                return j
-            }
-            while j < n { let ch = b[j]
-                if ch == UInt8(ascii: ",") || ch == UInt8(ascii: "}") || ch == UInt8(ascii: "]") || isWS(ch) { break }
-                j += 1 }
-            return j
-        }
-        while i < n, isWS(b[i]) { i += 1 }
-        guard i < n, b[i] == UInt8(ascii: "{") else { return [] }
-        i += 1
+        var cursor = JSONByteCursor(data)
+        guard cursor.enterObject() else { return [] }
         var out: [(key: String, rawValue: String)] = []
-        while i < n {
-            while i < n, isWS(b[i]) { i += 1 }
-            if i < n, b[i] == UInt8(ascii: "}") { return out }
-            guard i < n, b[i] == UInt8(ascii: "\"") else { return out }
-            let (ks, ke, afterKey) = readString(i); i = afterKey
-            let key = String(decoding: b[ks..<ke], as: UTF8.self)
-            while i < n, isWS(b[i]) { i += 1 }
-            guard i < n, b[i] == UInt8(ascii: ":") else { return out }
-            i += 1
-            while i < n, isWS(b[i]) { i += 1 }
-            let vs = i, ve = skipValue(i)
-            var a = vs, z = ve
-            while a < z, isWS(b[a]) { a += 1 }
-            while z > a, isWS(b[z - 1]) { z -= 1 }
-            out.append((key, String(decoding: b[a..<z], as: UTF8.self)))
-            i = ve
-            while i < n, isWS(b[i]) { i += 1 }
-            if i < n, b[i] == UInt8(ascii: ",") { i += 1 } else { break }
+        while let keyRange = cursor.readNextKeyRange() {
+            let key = cursor.decodeUTF8(keyRange)
+            guard let valueRange = cursor.readColonAndValueRange() else { return out }
+            out.append((key, cursor.decodeUTF8(valueRange)))
+            guard cursor.consumeComma() else { break }
         }
         return out
     }
@@ -140,42 +223,16 @@ enum JSONObjectScan {
     /// 顶层对象 key 去重校验（codex R15-medium）：重复的 `drawings`/`hiddenIds` 等顶层 key → `.dbCorrupted`。
     /// （`JSONSerialization` 会静默取最后一个重复 key、而 `rawValueBytes` 取第一个，二者对损坏 blob 会分歧 → fail-closed。）
     static func requireNoDuplicateTopLevelKeys(_ data: Data) throws {
-        let b = [UInt8](data); let n = b.count; var i = 0
-        func isWS(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
-        while i < n, isWS(b[i]) { i += 1 }
-        guard i < n, b[i] == UInt8(ascii: "{") else { return }   // 非对象由 caller 的整体校验拦
-        i += 1
+        var cursor = JSONByteCursor(data)
+        guard cursor.enterObject() else { return }   // 非对象由 caller 的整体校验拦
         var seen = Set<String>()
-        while i < n {
-            while i < n, isWS(b[i]) { i += 1 }
-            if i < n, b[i] == UInt8(ascii: "}") { return }
-            guard i < n, b[i] == UInt8(ascii: "\"") else { return }
-            // 复用 rawValueBytes 的字符串读法读 key
-            var j = i + 1; let ks = j; var esc = false
-            while j < n { let c = b[j]
-                if esc { esc = false } else if c == UInt8(ascii: "\\") { esc = true }
-                else if c == UInt8(ascii: "\"") { break }
-                j += 1 }
+        while let keyRange = cursor.readNextKeyRange() {
             // codex WB R14 finding 1：语义反转义后再判重——转义写法与非转义写法语义同名也算重复。
-            let key = unescapeKey(String(decoding: b[ks..<j], as: UTF8.self))
-            guard seen.insert(key).inserted else { throw AppError.persistence(.dbCorrupted) }   // 重复顶层 key
-            // 跳到该键的值末尾：借 rawValueBytes 定位后从 `,` 继续（简化：整体已由 caller JSONSerialization 验良构，
-            // 这里只需数 key，用括号深度跳过值）
-            i = j + 1
-            while i < n, isWS(b[i]) { i += 1 }
-            guard i < n, b[i] == UInt8(ascii: ":") else { return }
-            i += 1
-            // 跳过值（括号/字符串深度）
-            while i < n, isWS(b[i]) { i += 1 }
-            var depth = 0, inStr = false, e2 = false
-            loop: while i < n { let ch = b[i]
-                if inStr { if e2 { e2 = false } else if ch == UInt8(ascii: "\\") { e2 = true } else if ch == UInt8(ascii: "\"") { inStr = false } }
-                else if ch == UInt8(ascii: "\"") { inStr = true }
-                else if ch == UInt8(ascii: "{") || ch == UInt8(ascii: "[") { depth += 1 }
-                else if ch == UInt8(ascii: "}") || ch == UInt8(ascii: "]") { if depth == 0 { break loop }; depth -= 1 }
-                else if ch == UInt8(ascii: ",") && depth == 0 { break loop }
-                i += 1 }
-            if i < n, b[i] == UInt8(ascii: ",") { i += 1 }
+            let key = unescapeKey(cursor.decodeUTF8(keyRange))
+            guard seen.insert(key).inserted else { throw AppError.persistence(.dbCorrupted) }
+            guard cursor.consumeColon() else { return }
+            cursor.skipToTopLevelValueEnd()
+            _ = cursor.consumeComma()
         }
     }
 }
@@ -188,7 +245,10 @@ public struct ReviewArchiveWrapper: Equatable, Sendable {
     public struct UnknownTopLevelEntry: Equatable, Sendable {
         public let key: String
         public let rawValue: String
-        public init(key: String, rawValue: String) { self.key = key; self.rawValue = rawValue }
+        public init(key: String, rawValue: String) {
+            self.key = key
+            self.rawValue = rawValue
+        }
     }
 
     public let lossy: LossyDrawingArray      // 有序 known/unknownRaw（保序 + 保真）
@@ -198,11 +258,22 @@ public struct ReviewArchiveWrapper: Equatable, Sendable {
     public var drawings: [DrawingObject] { lossy.drawings }
 
     public init(lossy: LossyDrawingArray, hiddenIds: [DrawingID], unknownTopLevel: [UnknownTopLevelEntry] = []) {
-        self.lossy = lossy; self.hiddenIds = hiddenIds; self.unknownTopLevel = unknownTopLevel
+        self.lossy = lossy
+        self.hiddenIds = hiddenIds
+        self.unknownTopLevel = unknownTopLevel
     }
+
     /// 便捷：纯已知条（新写入）。throws（codex whole-branch High fix）：`LossyDrawingArray(drawings:)` 现在 throws。
-    public init(drawings: [DrawingObject], hiddenIds: [DrawingID], unknownTopLevel: [UnknownTopLevelEntry] = []) throws {
-        self.init(lossy: try LossyDrawingArray(drawings: drawings), hiddenIds: hiddenIds, unknownTopLevel: unknownTopLevel)
+    public init(
+        drawings: [DrawingObject],
+        hiddenIds: [DrawingID],
+        unknownTopLevel: [UnknownTopLevelEntry] = []
+    ) throws {
+        self.init(
+            lossy: try LossyDrawingArray(drawings: drawings),
+            hiddenIds: hiddenIds,
+            unknownTopLevel: unknownTopLevel
+        )
     }
 
     public static func decodeColumn(_ json: String) throws -> ReviewArchiveWrapper {
@@ -236,7 +307,10 @@ public struct ReviewArchiveWrapper: Equatable, Sendable {
         // codex WB R14 finding 1：判断「是不是 drawings/hiddenIds」须用语义反转义后的 key 比较（`$0.key`
         // 本身仍是原始未反转义字节，供下面 `UnknownTopLevelEntry` 逐字节保真回写用，不能改）。
         let unknownTopLevel = JSONObjectScan.allTopLevelPairs(data)
-            .filter { JSONObjectScan.unescapeKey($0.key) != "drawings" && JSONObjectScan.unescapeKey($0.key) != "hiddenIds" }
+            .filter {
+                let unescaped = JSONObjectScan.unescapeKey($0.key)
+                return unescaped != "drawings" && unescaped != "hiddenIds"
+            }
             .map { UnknownTopLevelEntry(key: $0.key, rawValue: $0.rawValue) }
         return ReviewArchiveWrapper(lossy: lossy, hiddenIds: hidden, unknownTopLevel: unknownTopLevel)
     }

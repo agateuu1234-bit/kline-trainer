@@ -992,4 +992,38 @@ struct ReviewAutosaveFenceTests {
         #expect(try h.reviewRepo.loadWorking(recordId: h.seededRecordId) == nil)
         #expect(try h.reviewRepo.reviewMarker(recordId: h.seededRecordId) == .none)
     }
+
+    @Test("JSONObjectScan edge semantics")
+    func jsonObjectScanEdgeSemantics() throws {
+        // 1. EOF right after colon must not trap and returns "".
+        #expect(JSONObjectScan.rawValueBytes(Data("{\"a\":".utf8), key: "a") == "")
+
+        // 2. Junk inside primitive before comma still reaches subsequent duplicate key.
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try JSONObjectScan.requireNoDuplicateTopLevelKeys(Data("{\"a\":true junk,\"a\":0}".utf8))
+        }
+
+        // 3. Nested braces/brackets inside string literals preserve raw value bytes and do not corrupt top-level scan.
+        let nested = Data("{\"a\":{\"x\":\"a,}\\\"]\"},\"b\":1}".utf8)
+        #expect(JSONObjectScan.rawValueBytes(nested, key: "b") == "1")
+        let pairs = JSONObjectScan.allTopLevelPairs(nested)
+        #expect(pairs.count == 2)
+        #expect(pairs[0].key == "a" && pairs[0].rawValue == "{\"x\":\"a,}\\\"]\"}")
+        #expect(pairs[1].key == "b" && pairs[1].rawValue == "1")
+
+        // 4. Escaped canonical key duplicate and truncated duplicate key without colon both fail closed.
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try JSONObjectScan.requireNoDuplicateTopLevelKeys(Data("{\"drawings\":[],\"dra\\u0077ings\":[]}".utf8))
+        }
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try JSONObjectScan.requireNoDuplicateTopLevelKeys(Data("{\"a\":1,\"a\"}".utf8))
+        }
+
+        // 5. Invalid UTF-8 byte inside quoted value repairs via U+FFFD while preserving surrounding JSON quotes.
+        let invalidUtf8 = Data([0x7B, 0x22, 0x61, 0x22, 0x3A, 0x22, 0xFF, 0x22, 0x7D])
+        #expect(JSONObjectScan.rawValueBytes(invalidUtf8, key: "a") == "\"\u{FFFD}\"")
+        let utf8Pairs = JSONObjectScan.allTopLevelPairs(invalidUtf8)
+        #expect(utf8Pairs.count == 1)
+        #expect(utf8Pairs[0].key == "a" && utf8Pairs[0].rawValue == "\"\u{FFFD}\"")
+    }
 }
