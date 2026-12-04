@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
 import fcntl
 import gzip
 import hashlib
@@ -20,7 +19,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import sys
@@ -29,7 +27,20 @@ from typing import Any
 from uuid import uuid4
 import zlib
 
-from generate_training_sets import SCHEMA_VERSION
+from publish_manifest import (
+    BUNDLE_ID_RE,
+    MANIFEST_FILENAME,
+    MANIFEST_VERSION,
+    MAX_BUNDLE_MEMBERS,
+    MAX_BUNDLE_TOTAL_BYTES,
+    MAX_MANIFEST_BYTES,
+    PILOT_COMMIT_FILENAME,
+    PILOT_LOCK_FILENAME,
+    READ_CHUNK_BYTES,
+    PublishManifestError,
+    build_manifest,
+    validate_bundle_id,
+)
 from qmt_fsroot import (
     BoundaryError,
     CloseFd,
@@ -51,14 +62,7 @@ from qmt_fsroot import (
 )
 from qmt_pilot_db import CONTRACT_VERSION
 from training_set_validate import (
-    MANIFEST_FILENAME,
-    MANIFEST_FORMAT_VERSION,
-    MAX_BUNDLE_MEMBERS,
-    MAX_BUNDLE_TOTAL_BYTES,
-    MAX_MANIFEST_BYTES,
     MAX_ZIP_BYTES,
-    PILOT_COMMIT_FILENAME,
-    PILOT_LOCK_FILENAME,
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
     ValidatedTrainingSet,
@@ -68,9 +72,16 @@ from training_set_validate import (
 )
 
 REPORT_FILENAME = "pilot_report.json"
-MANIFEST_VERSION = MANIFEST_FORMAT_VERSION
-_READ_CHUNK_BYTES = 64 * 1024
-_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
+
+__all__ = [
+    "MANIFEST_FILENAME",
+    "MANIFEST_VERSION",
+    "REPORT_FILENAME",
+    "ExportResult",
+    "PublishExportError",
+    "export_publish_bundle",
+    "main",
+]
 
 
 class PublishExportError(Exception):
@@ -91,15 +102,16 @@ class ExportResult:
 def _default_bundle_id(report: dict[str, Any]) -> str:
     raw = str(report.get("run_id") or "").strip()
     candidate = f"bundle-{raw}" if raw else f"bundle-{uuid4().hex[:12]}"
-    if _BUNDLE_ID_RE.fullmatch(candidate):
+    if BUNDLE_ID_RE.fullmatch(candidate):
         return candidate
     return f"bundle-{uuid4().hex[:12]}"
 
 
 def _validate_bundle_id(bundle_id: str) -> str:
-    if not isinstance(bundle_id, str) or _BUNDLE_ID_RE.fullmatch(bundle_id) is None:
-        raise PublishExportError(f"非法 bundle_id: {bundle_id!r}")
-    return bundle_id
+    try:
+        return validate_bundle_id(bundle_id)
+    except PublishManifestError as exc:
+        raise PublishExportError(str(exc)) from exc
 
 
 def _verify_pilot_commit_marker(
@@ -241,34 +253,6 @@ def _verify_all_items(
     return verified
 
 
-def _build_manifest(
-    *,
-    bundle_id: str,
-    verified: list[ValidatedTrainingSet],
-) -> dict[str, Any]:
-    return {
-        "format_version": MANIFEST_FORMAT_VERSION,
-        "contract_version": CONTRACT_VERSION,
-        "schema_version": SCHEMA_VERSION,
-        "bundle_id": bundle_id,
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "items": [
-            {
-                "stock_code": v.stock_code,
-                "stock_name": v.stock_name,
-                "start_datetime": v.start_datetime,
-                "end_datetime": v.end_datetime,
-                "schema_version": SCHEMA_VERSION,
-                "content_hash": v.crc32,
-                "relative_path": v.relative_path,
-                "sha256": v.sha256,
-                "bytes": v.size_bytes,
-            }
-            for v in verified
-        ],
-    }
-
-
 class _VerifiedFdStream:
     """Bounded chunked reader verifying size, SHA-256, and CRC32 while streaming."""
 
@@ -294,7 +278,7 @@ class _VerifiedFdStream:
         self._read_bytes = 0
 
     def read(self, size: int = -1) -> bytes:
-        to_read = _READ_CHUNK_BYTES if size < 0 else min(size, _READ_CHUNK_BYTES)
+        to_read = READ_CHUNK_BYTES if size < 0 else min(size, READ_CHUNK_BYTES)
         if to_read == 0:
             return b""
         chunk = os.read(self._fd, to_read)
@@ -332,6 +316,13 @@ class _VerifiedFdStream:
         self.close()
 
 
+def _write_stream_to_fd(stream: _VerifiedFdStream, dst_fd: int) -> None:
+    while chunk := stream.read(READ_CHUNK_BYTES):
+        write_all(dst_fd, chunk)
+    stream.verify_complete()
+    full_fsync(dst_fd)
+
+
 def _copy_verified_zip_to_dir(
     pilot_fd: int, out_fd: int, validated: ValidatedTrainingSet
 ) -> None:
@@ -344,10 +335,7 @@ def _copy_verified_zip_to_dir(
                 mode=0o600,
             )
             with CloseFd(dst_fd):
-                while chunk := stream.read(_READ_CHUNK_BYTES):
-                    write_all(dst_fd, chunk)
-                stream.verify_complete()
-                full_fsync(dst_fd)
+                _write_stream_to_fd(stream, dst_fd)
     except (OSError, BoundaryError, PathEscapeError) as exc:
         raise PublishExportError(
             f"拷贝训练组 {validated.relative_path!r} 失败: {exc}"
@@ -401,6 +389,22 @@ def _add_tar_regular_bytes(tf: tarfile.TarFile, name: str, data: bytes) -> None:
     tf.addfile(_tar_info_regular(name, len(data)), io.BytesIO(data))
 
 
+def _add_verified_tar_member(
+    tf: tarfile.TarFile, pilot_fd: int, validated: ValidatedTrainingSet
+) -> None:
+    try:
+        with _VerifiedFdStream(pilot_fd, validated) as stream:
+            tf.addfile(
+                _tar_info_regular(validated.relative_path, validated.size_bytes),
+                stream,
+            )
+            stream.verify_complete()
+    except (OSError, BoundaryError, PathEscapeError) as exc:
+        raise PublishExportError(
+            f"写入 tar 成员 {validated.relative_path!r} 失败: {exc}"
+        ) from exc
+
+
 def _write_targz_archive(
     raw_handle: Any,
     *,
@@ -413,17 +417,7 @@ def _write_targz_archive(
         tarfile.TarFile(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tf,
     ):
         for validated in verified:
-            try:
-                with _VerifiedFdStream(pilot_fd, validated) as stream:
-                    tf.addfile(
-                        _tar_info_regular(validated.relative_path, validated.size_bytes),
-                        stream,
-                    )
-                    stream.verify_complete()
-            except (OSError, BoundaryError, PathEscapeError) as exc:
-                raise PublishExportError(
-                    f"写入 tar 成员 {validated.relative_path!r} 失败: {exc}"
-                ) from exc
+            _add_verified_tar_member(tf, pilot_fd, validated)
         _add_tar_regular_bytes(tf, MANIFEST_FILENAME, manifest_bytes)
     raw_handle.flush()
     full_fsync(raw_handle.fileno())
@@ -546,7 +540,7 @@ def export_publish_bundle(
             bundle_id if bundle_id is not None else _default_bundle_id(report)
         )
         verified = _verify_all_items(norm_pilot, pilot_fd, report["items"])
-        manifest = _build_manifest(bundle_id=resolved_id, verified=verified)
+        manifest = build_manifest(bundle_id=resolved_id, verified=verified)
         manifest_bytes = encode_json(manifest)
         if len(manifest_bytes) > MAX_MANIFEST_BYTES:
             raise PublishExportError(

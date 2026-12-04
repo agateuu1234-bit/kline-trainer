@@ -36,7 +36,12 @@ if str(BACKEND_DIR) not in sys.path:
 
 from generate_training_sets import crc32_hex  # noqa: E402
 from publish_export import PublishExportError, export_publish_bundle  # noqa: E402
-import publish_import  # noqa: E402
+from publish_reconcile import (  # noqa: E402
+    SELECT_DB_IDENTITY_SQL,
+    SELECT_RECONCILE_AUTHORITY_SQL,
+    SELECT_TX_PROOF_SQL,
+    parse_pg_lsn,
+)
 from publish_import import INCOMING_DIR_NAME, import_publish_bundle  # noqa: E402
 import qmt_fetch  # noqa: E402
 from qmt_fetch import FetchOptions, run_fetch  # noqa: E402
@@ -46,8 +51,6 @@ from qmt_pilot_db import CONTRACT_VERSION, reset_pilot_db  # noqa: E402
 import qmt_staging  # noqa: E402
 from training_set_validate import (  # noqa: E402
     ExpectedTrainingSetSpec,
-    PILOT_COMMIT_FILENAME,
-    PILOT_LOCK_FILENAME,
     validate_training_set_bytes,
     validate_training_set_zip,
 )
@@ -100,6 +103,49 @@ async def _open_pg(dsn: str):
         await conn.close()
 
 
+async def _init_pilot_db_schema_and_grants(admin_dsn: str, db_name: str, app_role: str) -> None:
+    schema_sql = (BACKEND_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
+    pilot_sql = (BACKEND_DIR / "sql" / "pilot_schema.sql").read_text(encoding="utf-8")
+    async with _open_pg(admin_dsn) as adm:
+        await adm.execute(schema_sql)
+        await adm.execute(pilot_sql)
+        await adm.execute(
+            "INSERT INTO public.pilot_meta (key, value) "
+            "VALUES ('role', 'pilot'), ('tool', 'qmt_pilot_db')"
+        )
+        for stmt in (
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+            f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM PUBLIC",
+            f"REVOKE CREATE ON SCHEMA public FROM {app_role}",
+            f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM {app_role}",
+            "REVOKE ALL ON TABLE public.pilot_meta FROM PUBLIC",
+            f"REVOKE ALL ON TABLE public.pilot_meta FROM {app_role}",
+            f"GRANT CONNECT ON DATABASE {db_name} TO {app_role}",
+            f"GRANT USAGE ON SCHEMA public TO {app_role}",
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+            "public.stocks, public.klines, public.stock_coverage, "
+            f"public.training_sets, public.pilot_stock_source TO {app_role}",
+            "GRANT USAGE, SELECT ON SEQUENCE "
+            f"public.klines_id_seq, public.training_sets_id_seq TO {app_role}",
+            f"GRANT SELECT ON TABLE public.pilot_meta TO {app_role}",
+        ):
+            await adm.execute(stmt)
+
+
+async def _drop_disposable_pilot_db(
+    db_name: str, app_role: str, *, created_db: bool, created_role: bool
+) -> None:
+    async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+        if created_db:
+            await sys_conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
+                db_name,
+            )
+            await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
+        if created_role:
+            await sys_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
+
+
 @asynccontextmanager
 async def _disposable_pilot_db():
     """Create a per-test isolated database & restricted role inside Pilot PG 15.12."""
@@ -121,44 +167,13 @@ async def _disposable_pilot_db():
 
         admin_dsn = _db_dsn(db_name)
         app_dsn = _db_dsn(db_name, user=app_role, password=app_pass)
-        schema_sql = (BACKEND_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
-        pilot_sql = (BACKEND_DIR / "sql" / "pilot_schema.sql").read_text(encoding="utf-8")
-        async with _open_pg(admin_dsn) as adm:
-            await adm.execute(schema_sql)
-            await adm.execute(pilot_sql)
-            await adm.execute(
-                "INSERT INTO public.pilot_meta (key, value) "
-                "VALUES ('role', 'pilot'), ('tool', 'qmt_pilot_db')"
-            )
-            for stmt in (
-                "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
-                f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM PUBLIC",
-                f"REVOKE CREATE ON SCHEMA public FROM {app_role}",
-                f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM {app_role}",
-                "REVOKE ALL ON TABLE public.pilot_meta FROM PUBLIC",
-                f"REVOKE ALL ON TABLE public.pilot_meta FROM {app_role}",
-                f"GRANT CONNECT ON DATABASE {db_name} TO {app_role}",
-                f"GRANT USAGE ON SCHEMA public TO {app_role}",
-                "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
-                "public.stocks, public.klines, public.stock_coverage, "
-                f"public.training_sets, public.pilot_stock_source TO {app_role}",
-                "GRANT USAGE, SELECT ON SEQUENCE "
-                f"public.klines_id_seq, public.training_sets_id_seq TO {app_role}",
-                f"GRANT SELECT ON TABLE public.pilot_meta TO {app_role}",
-            ):
-                await adm.execute(stmt)
+        await _init_pilot_db_schema_and_grants(admin_dsn, db_name, app_role)
         yield app_dsn, admin_dsn
     finally:
         if created_db or created_role:
-            async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
-                if created_db:
-                    await sys_conn.execute(
-                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
-                        db_name,
-                    )
-                    await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
-                if created_role:
-                    await sys_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
+            await _drop_disposable_pilot_db(
+                db_name, app_role, created_db=created_db, created_role=created_role
+            )
 
 
 def _df_to_qmt_csv(df, *, is_1m: bool) -> tuple[str, str, str]:
@@ -322,7 +337,8 @@ async def _run_pilot_pg_e2e_scenario(tmp_path: Path) -> None:
 
         async with _open_pg(app_dsn) as conn:
             prov = await conn.fetchrow(
-                "SELECT stock_code, sha_1m, sha_daily FROM public.pilot_stock_source WHERE stock_code = $1",
+                "SELECT stock_code, sha_1m, sha_daily "
+                "FROM public.pilot_stock_source WHERE stock_code = $1",
                 "600000.SH",
             )
             assert prov is not None
@@ -388,13 +404,11 @@ async def _generate_single_pilot_artifact(tmp_path: Path) -> tuple[Path, Path, d
         return base, pilot_out, pilot_res.report["items"][0]
 
 
-def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) -> None:
-    """Real Pilot artifact -> Publish Bundle (.tar.gz) -> import -> unmodified Compose db + api."""
-    _require_pilot_pg_reachable()
-    base, pilot_out, item = asyncio.run(_generate_single_pilot_artifact(tmp_path))
+def _build_shipping_bundle(base: Path, pilot_out: Path, item: dict) -> Path:
+    from publish_manifest import PILOT_COMMIT_FILENAME, PILOT_LOCK_FILENAME
 
-    # Build a shipping-eligible pilot directory wrapping the real Pilot ZIP artifact
-    # (real Pilot generated with custom target=1 returns SUCCESS_NON_SHIPPING; default=100 is covered offline)
+    # Real Pilot with custom target=1 returns SUCCESS_NON_SHIPPING;
+    # default target=100 is covered offline.
     shipping_dir = base / "pilot_ship"
     shipping_dir.mkdir()
     shutil.copy2(pilot_out / item["relative_path"], shipping_dir / item["relative_path"])
@@ -418,18 +432,16 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
             }
         )
     )
-
     bundle_tgz = base / "publish_bundle.tar.gz"
     export_res = export_publish_bundle(shipping_dir, bundle_tgz, bundle_id="e2e-bundle-01")
     assert export_res.item_count == 1
+    return bundle_tgz
 
-    # Isolated Compose stack using unmodified backend/docker-compose.yml + temp override/env
-    target_dir = base / "compose_training_sets"
-    target_dir.mkdir()
+
+def _prepare_compose_stack(base: Path, target_dir: Path) -> tuple[list[str], str, str]:
     db_port = _free_local_port()
     api_port = _free_local_port()
     proj_name = f"kline-e2e-{uuid4().hex[:8]}"
-
     compose_dir = base / "compose_cfg"
     compose_dir.mkdir()
     env_file = compose_dir / "e2e.env"
@@ -463,7 +475,6 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         + "\n",
         encoding="utf-8",
     )
-
     compose_cmd = [
         "docker",
         "compose",
@@ -478,6 +489,150 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
     ]
     host_db_dsn = f"postgresql://kline_user:kline_e2e_pw@127.0.0.1:{db_port}/kline_trainer"
     api_base_url = f"http://127.0.0.1:{api_port}"
+    return compose_cmd, host_db_dsn, api_base_url
+
+
+async def _read_lease_state(host_db_dsn: str, set_id: int) -> dict:
+    async with _open_pg(host_db_dsn) as conn:
+        row = await conn.fetchrow(
+            "SELECT status, lease_id, reserved_at, lease_expires_at, content_hash "
+            "FROM public.training_sets WHERE id = $1",
+            set_id,
+        )
+        assert row is not None
+        return dict(row)
+
+
+def _verify_download_validate_and_confirm(
+    api_base_url: str, set_id: int, lease_id: str, item: dict
+) -> None:
+    dl_status, dl_headers, dl_bytes = _http_get_bytes(
+        f"{api_base_url}/training-set/{set_id}/download"
+    )
+    assert dl_status == 200
+    expected_md5 = base64.b64encode(hashlib.md5(dl_bytes).digest()).decode()
+    assert dl_headers.get("content-md5") == expected_md5
+    assert crc32_hex(dl_bytes) == item["crc32"]
+
+    validate_training_set_bytes(
+        dl_bytes,
+        filename=item["relative_path"],
+        expected=ExpectedTrainingSetSpec(
+            relative_path=item["relative_path"],
+            stock_code=item["stock_code"],
+            stock_name=item["stock_name"],
+            start_datetime=item["start_datetime"],
+            end_datetime=item["end_datetime"],
+            size_bytes=item["size_bytes"],
+            sha256=item["sha256"],
+            crc32=item["crc32"],
+        ),
+    )
+
+    conf_status, conf_payload = _http_post_json(
+        f"{api_base_url}/training-set/{set_id}/confirm?lease_id={lease_id}"
+    )
+    assert conf_status == 200
+    assert conf_payload == {"ok": True}
+
+
+def _verify_compose_import_and_api(
+    bundle_tgz: Path,
+    target_dir: Path,
+    host_db_dsn: str,
+    api_base_url: str,
+    item: dict,
+) -> None:
+    imp1 = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
+    assert imp1.inserted == 1
+    assert imp1.replayed == 0
+    assert not (target_dir / INCOMING_DIR_NAME).exists()
+
+    imp2 = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
+    assert imp2.inserted == 0
+    assert imp2.replayed == 1
+
+    meta_status, meta_payload = _http_get_json(f"{api_base_url}/training-sets/meta?count=10")
+    assert meta_status == 200
+    assert len(meta_payload["sets"]) == 1
+    ts_meta = meta_payload["sets"][0]
+    set_id = int(ts_meta["id"])
+    lease_id = str(meta_payload["lease_id"])
+
+    reserved_before = asyncio.run(_read_lease_state(host_db_dsn, set_id))
+    assert reserved_before["status"] == "reserved"
+    assert str(reserved_before["lease_id"]) == lease_id
+
+    # Replaying an already-reserved row must preserve status/lease columns unchanged
+    imp_reserved = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
+    assert imp_reserved.inserted == 0
+    assert imp_reserved.replayed == 1
+    assert asyncio.run(_read_lease_state(host_db_dsn, set_id)) == reserved_before
+
+    _verify_download_validate_and_confirm(api_base_url, set_id, lease_id, item)
+
+    sent_before = asyncio.run(_read_lease_state(host_db_dsn, set_id))
+    assert str(sent_before["status"]) == "sent"
+    assert str(sent_before["content_hash"]) == item["crc32"]
+
+    # Replaying a sent row must also preserve status and lease columns unchanged
+    imp_sent = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
+    assert imp_sent.inserted == 0
+    assert imp_sent.replayed == 1
+    assert asyncio.run(_read_lease_state(host_db_dsn, set_id)) == sent_before
+
+
+async def _verify_single_conn_tx_proof(conn: asyncpg.Connection) -> None:
+    async with conn.transaction():
+        proof = await conn.fetchrow(SELECT_TX_PROOF_SQL)
+    assert proof is not None
+    assert proof["in_recovery"] is False
+    assert proof["tx_xid"]
+    tx_lsn = parse_pg_lsn(str(proof["tx_lsn"]))
+    assert tx_lsn > (0, 0)
+
+    auth = await conn.fetchrow(SELECT_RECONCILE_AUTHORITY_SQL, str(proof["tx_xid"]))
+    assert auth is not None
+    assert auth["in_recovery"] is False
+    assert parse_pg_lsn(str(auth["current_lsn"])) >= tx_lsn
+    assert auth["xact_status"] == "committed"
+
+
+async def _verify_pg15_tx_proof(host_db_dsn: str) -> None:
+    su_conn = await asyncpg.connect(host_db_dsn)
+    try:
+        await su_conn.execute("DROP ROLE IF EXISTS e2e_nonsuper")
+        await su_conn.execute(
+            "CREATE ROLE e2e_nonsuper LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            "PASSWORD 'e2e_nonsuper_pw'"
+        )
+        ns_conn = await asyncpg.connect(
+            host_db_dsn,
+            user="e2e_nonsuper",
+            password="e2e_nonsuper_pw",
+        )
+        try:
+            id_su = await su_conn.fetchval(SELECT_DB_IDENTITY_SQL)
+            id_ns = await ns_conn.fetchval(SELECT_DB_IDENTITY_SQL)
+            assert id_su and id_su == id_ns
+            await _verify_single_conn_tx_proof(su_conn)
+            await _verify_single_conn_tx_proof(ns_conn)
+        finally:
+            await ns_conn.close()
+    finally:
+        await su_conn.execute("DROP ROLE IF EXISTS e2e_nonsuper")
+        await su_conn.close()
+
+
+def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) -> None:
+    """Real Pilot artifact -> Publish Bundle (.tar.gz) -> import -> unmodified Compose db + api."""
+    _require_pilot_pg_reachable()
+    base, pilot_out, item = asyncio.run(_generate_single_pilot_artifact(tmp_path))
+    bundle_tgz = _build_shipping_bundle(base, pilot_out, item)
+
+    target_dir = base / "compose_training_sets"
+    target_dir.mkdir()
+    compose_cmd, host_db_dsn, api_base_url = _prepare_compose_stack(base, target_dir)
     schema_sql = (BACKEND_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
 
     try:
@@ -486,123 +641,8 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         health = _wait_for_http_health(api_base_url)
         assert health == {"status": "ok", "repository": "asyncpg"}
 
-        imp1 = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
-        assert imp1.inserted == 1
-        assert imp1.replayed == 0
-        assert not (target_dir / INCOMING_DIR_NAME).exists()
-
-        imp2 = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
-        assert imp2.inserted == 0
-        assert imp2.replayed == 1
-
-        meta_status, meta_payload = _http_get_json(f"{api_base_url}/training-sets/meta?count=10")
-        assert meta_status == 200
-        assert len(meta_payload["sets"]) == 1
-        ts_meta = meta_payload["sets"][0]
-        set_id = int(ts_meta["id"])
-        lease_id = str(meta_payload["lease_id"])
-
-        async def _read_lease_state():
-            async with _open_pg(host_db_dsn) as conn:
-                row = await conn.fetchrow(
-                    "SELECT status, lease_id, reserved_at, lease_expires_at, content_hash "
-                    "FROM public.training_sets WHERE id = $1",
-                    set_id,
-                )
-                assert row is not None
-                return dict(row)
-
-        reserved_before = asyncio.run(_read_lease_state())
-        assert reserved_before["status"] == "reserved"
-        assert str(reserved_before["lease_id"]) == lease_id
-
-        # Replaying an already-reserved row must preserve status/lease columns unchanged
-        imp_reserved = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
-        assert imp_reserved.inserted == 0
-        assert imp_reserved.replayed == 1
-        assert asyncio.run(_read_lease_state()) == reserved_before
-
-        dl_status, dl_headers, dl_bytes = _http_get_bytes(
-            f"{api_base_url}/training-set/{set_id}/download"
-        )
-        assert dl_status == 200
-        expected_md5 = base64.b64encode(hashlib.md5(dl_bytes).digest()).decode()
-        assert dl_headers.get("content-md5") == expected_md5
-        assert crc32_hex(dl_bytes) == item["crc32"]
-
-        validate_training_set_bytes(
-            dl_bytes,
-            filename=item["relative_path"],
-            expected=ExpectedTrainingSetSpec(
-                relative_path=item["relative_path"],
-                stock_code=item["stock_code"],
-                stock_name=item["stock_name"],
-                start_datetime=item["start_datetime"],
-                end_datetime=item["end_datetime"],
-                size_bytes=item["size_bytes"],
-                sha256=item["sha256"],
-                crc32=item["crc32"],
-            ),
-        )
-
-        conf_status, conf_payload = _http_post_json(
-            f"{api_base_url}/training-set/{set_id}/confirm?lease_id={lease_id}"
-        )
-        assert conf_status == 200
-        assert conf_payload == {"ok": True}
-
-        sent_before = asyncio.run(_read_lease_state())
-        assert str(sent_before["status"]) == "sent"
-        assert str(sent_before["content_hash"]) == item["crc32"]
-
-        # Replaying a sent row must also preserve status and lease columns unchanged
-        imp_sent = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
-        assert imp_sent.inserted == 0
-        assert imp_sent.replayed == 1
-        assert asyncio.run(_read_lease_state()) == sent_before
-
-        async def _verify_pg15_tx_proof() -> None:
-            su_conn = await asyncpg.connect(host_db_dsn)
-            try:
-                await su_conn.execute("DROP ROLE IF EXISTS e2e_nonsuper")
-                await su_conn.execute(
-                    "CREATE ROLE e2e_nonsuper LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                    "PASSWORD 'e2e_nonsuper_pw'"
-                )
-                ns_conn = await asyncpg.connect(
-                    host_db_dsn,
-                    user="e2e_nonsuper",
-                    password="e2e_nonsuper_pw",
-                )
-                try:
-                    id_su = await su_conn.fetchval(publish_import._SELECT_DB_IDENTITY_SQL)
-                    id_ns = await ns_conn.fetchval(publish_import._SELECT_DB_IDENTITY_SQL)
-                    assert id_su and id_su == id_ns
-
-                    for conn in (su_conn, ns_conn):
-                        async with conn.transaction():
-                            proof = await conn.fetchrow(publish_import._SELECT_TX_PROOF_SQL)
-                        assert proof is not None
-                        assert proof["in_recovery"] is False
-                        assert proof["tx_xid"]
-                        tx_lsn = publish_import._parse_pg_lsn(str(proof["tx_lsn"]))
-                        assert tx_lsn > (0, 0)
-
-                        auth = await conn.fetchrow(
-                            publish_import._SELECT_RECONCILE_AUTHORITY_SQL,
-                            str(proof["tx_xid"]),
-                        )
-                        assert auth is not None
-                        assert auth["in_recovery"] is False
-                        assert publish_import._parse_pg_lsn(str(auth["current_lsn"])) >= tx_lsn
-                        assert auth["xact_status"] == "committed"
-                finally:
-                    await ns_conn.close()
-            finally:
-                await su_conn.execute("DROP ROLE IF EXISTS e2e_nonsuper")
-                await su_conn.close()
-
-        asyncio.run(_verify_pg15_tx_proof())
+        _verify_compose_import_and_api(bundle_tgz, target_dir, host_db_dsn, api_base_url, item)
+        asyncio.run(_verify_pg15_tx_proof(host_db_dsn))
     finally:
         subprocess.run(
             [*compose_cmd, "down", "-v", "--rmi", "local", "--remove-orphans"],

@@ -335,3 +335,59 @@ def test_role_restriction_and_catalog_fingerprint_fake_guards() -> None:
         with pytest.raises(PilotDbBoundaryError) as err_fp:
             asyncio.run(verify_business_catalog_fingerprint(bad_fp))
         assert err_fp.value.code == "business_catalog_drift"
+
+
+def _steps_with_run(steps: list[dict], needle: str) -> list[dict]:
+    return [s for s in steps if needle in (s.get("run") or "")]
+
+
+def _assert_unique_compose_step(steps: list[dict], subcmd: str, expected_if: str | None) -> None:
+    matched = _steps_with_run(steps, f"docker compose -f backend/docker-compose.pilot.yml {subcmd}")
+    assert len(matched) == 1
+    assert matched[0].get("if") == expected_if
+
+
+def test_schema_smoke_wires_pilot_pg_integration() -> None:
+    """回归守卫：schema-smoke.yml 必须将 pilot_pg_integration.py 接到隔离 PG 15.12 job。"""
+    workflow_path = REPO_ROOT / ".github/workflows/schema-smoke.yml"
+    doc = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    assert isinstance(doc, dict)
+
+    on_section = doc.get("on", doc.get(True))
+    assert isinstance(on_section, dict)
+    pr_paths = set((on_section.get("pull_request") or {}).get("paths") or [])
+    expected_paths = {
+        "backend/sql/**",
+        "backend/docker-compose.pilot.yml",
+        "backend/qmt_pilot_db.py",
+        "backend/requirements.txt",
+        "backend/requirements-test.txt",
+        "backend/tests/pilot_pg_integration.py",
+        ".github/workflows/schema-smoke.yml",
+    }
+    assert expected_paths <= pr_paths, f"missing trigger paths: {sorted(expected_paths - pr_paths)}"
+    assert (on_section.get("push") or {}).get("branches") == ["main"]
+
+    jobs = doc.get("jobs") or {}
+    assert {"postgres-runtime-smoke", "sqlite-runtime-smoke", "pilot-pg-integration"} <= set(jobs)
+
+    steps = jobs["pilot-pg-integration"].get("steps") or []
+    uses_list = [s.get("uses") for s in steps if s.get("uses")]
+    assert "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683" in uses_list
+    setup_py = [
+        s
+        for s in steps
+        if s.get("uses") == "actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b"
+    ]
+    assert len(setup_py) == 1
+    assert (setup_py[0].get("with") or {}).get("python-version") == "3.11"
+
+    _assert_unique_compose_step(steps, "up -d --wait", None)
+    _assert_unique_compose_step(steps, "logs", "failure()")
+    _assert_unique_compose_step(steps, "down -v", "always()")
+
+    run_steps = _steps_with_run(steps, "backend/tests/pilot_pg_integration.py")
+    assert len(run_steps) == 1
+    run_script = run_steps[0]["run"]
+    for token in ("--junitxml", "exit $rc", "skipped", "failures", "errors", "tests"):
+        assert token in run_script
