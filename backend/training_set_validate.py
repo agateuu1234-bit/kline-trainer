@@ -26,28 +26,12 @@ from training_set_zip import (
     read_regular_under_fd,
 )
 
-MANIFEST_FILENAME = "publish_manifest.json"
-MANIFEST_FORMAT_VERSION = 1
-PILOT_LOCK_FILENAME = ".pilot.lock"
-PILOT_COMMIT_FILENAME = ".pilot_commit.json"
-MAX_BUNDLE_MEMBERS = 10_000
-MAX_BUNDLE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
-MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-TAR_STREAM_OVERHEAD_BYTES = MAX_BUNDLE_MEMBERS * 1024 + 1024 * 1024
 _ALLOWED_PERIODS = frozenset(PERIODS)
 _CLOSE_LABELLED_PERIODS = frozenset({"3m", "15m", "60m"})
 
 __all__ = [
-    "MAX_BUNDLE_MEMBERS",
-    "MAX_BUNDLE_TOTAL_BYTES",
     "MAX_DB_UNCOMPRESSED_BYTES",
-    "MAX_MANIFEST_BYTES",
     "MAX_ZIP_BYTES",
-    "MANIFEST_FILENAME",
-    "MANIFEST_FORMAT_VERSION",
-    "PILOT_COMMIT_FILENAME",
-    "PILOT_LOCK_FILENAME",
-    "TAR_STREAM_OVERHEAD_BYTES",
     "ExpectedTrainingSetSpec",
     "TrainingSetValidationError",
     "ValidatedTrainingSet",

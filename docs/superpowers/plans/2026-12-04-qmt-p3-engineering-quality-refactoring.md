@@ -133,7 +133,7 @@ Layer 6: qmt_pilot.py (~375L, fan-out=10 [不高于基线 10]: generate_training
   - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；`ruff check --no-cache`、`lizard`、`complexipy`、`vulture` 在上述 3 文件全部 0 告警、均 `<= 500L`。
   - 提交：`refactor(qmt-p3): decompose publish_import into staging, reconcile, and orchestrator`。
 
-- [ ] **Step 4：拆解 `qmt_pilot.py` 并清理 `training_set_validate.py` 冗余常量（`qmt_pilot_report.py` + `qmt_pilot_audit.py` + `qmt_pilot.py`）**
+- [x] **Step 4：拆解 `qmt_pilot.py` 并清理 `training_set_validate.py` 冗余常量（`qmt_pilot_report.py` + `qmt_pilot_audit.py` + `qmt_pilot.py`）**
   - 实现 `backend/qmt_pilot_report.py`、`backend/qmt_pilot_audit.py` 并瘦身 `backend/qmt_pilot.py`；清理 `backend/training_set_validate.py` 冗余常量并同步更新 `test_publish_bundle.py` 与 `publish_compose_e2e.py` 常量导入。
   - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；全部 9 个 P3 生产文件 `ruff`/`lizard`/`complexipy`/`vulture` 0 告警、均 `<= 500L`、新文件扇出 `<= 6`、`qmt_pilot.py` 扇出 `<= 10`。
   - 提交：`refactor(qmt-p3): split qmt_pilot into report, audit, and orchestrator`。

@@ -38,6 +38,7 @@ from generate_training_sets import crc32_hex  # noqa: E402
 from publish_export import PublishExportError, export_publish_bundle  # noqa: E402
 import publish_import  # noqa: E402
 from publish_import import INCOMING_DIR_NAME, import_publish_bundle  # noqa: E402
+from publish_manifest import PILOT_COMMIT_FILENAME, PILOT_LOCK_FILENAME  # noqa: E402
 import qmt_fetch  # noqa: E402
 from qmt_fetch import FetchOptions, run_fetch  # noqa: E402
 from qmt_fsroot import encode_json  # noqa: E402
@@ -46,8 +47,6 @@ from qmt_pilot_db import CONTRACT_VERSION, reset_pilot_db  # noqa: E402
 import qmt_staging  # noqa: E402
 from training_set_validate import (  # noqa: E402
     ExpectedTrainingSetSpec,
-    PILOT_COMMIT_FILENAME,
-    PILOT_LOCK_FILENAME,
     validate_training_set_bytes,
     validate_training_set_zip,
 )

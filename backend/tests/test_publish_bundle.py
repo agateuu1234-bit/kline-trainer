@@ -39,13 +39,15 @@ from publish_import import (
     PublishUnknownCommitError,
     import_publish_bundle,
 )
+from publish_manifest import (
+    PILOT_COMMIT_FILENAME,
+    PILOT_LOCK_FILENAME,
+    TAR_STREAM_OVERHEAD_BYTES,
+)
 from qmt_fsroot import encode_json
 from qmt_pilot_db import CONTRACT_VERSION
 from training_set_validate import (
     MAX_DB_UNCOMPRESSED_BYTES,
-    PILOT_COMMIT_FILENAME,
-    PILOT_LOCK_FILENAME,
-    TAR_STREAM_OVERHEAD_BYTES,
     TrainingSetValidationError,
     validate_training_set_bytes,
     validate_training_set_zip,
