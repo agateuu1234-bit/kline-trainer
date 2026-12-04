@@ -766,17 +766,19 @@ def test_publish_import_orphan_adoption_conflict_and_rollback(tmp_path):
     target_dir = tmp_path / "target"
     target_dir.mkdir()
 
-    # Conflicting pre-existing file at item0 fails without overwriting
-    (target_dir / item0["relative_path"]).write_bytes(b"conflicting-bytes")
+    # Conflicting pre-existing file at item1 fails preflight before placing item0 or inserting rows
+    (target_dir / item1["relative_path"]).write_bytes(b"conflicting-bytes")
     store_conflict = _FakeProdStore()
     with pytest.raises(PublishConflictError, match="拒绝覆盖"):
         asyncio.run(
             import_publish_bundle(bundle_dir, target_dir, conn=_FakeProdConn(store_conflict))
         )
-    assert (target_dir / item0["relative_path"]).read_bytes() == b"conflicting-bytes"
-    assert not (target_dir / item1["relative_path"]).exists()
+    assert not (target_dir / item0["relative_path"]).exists()
+    assert (target_dir / item1["relative_path"]).read_bytes() == b"conflicting-bytes"
+    assert not store_conflict.rows
+    (target_dir / item1["relative_path"]).unlink()
 
-    # Replace item0 with exact byte-identical orphan + fail DB on insert -> ONLY new item1 deleted!
+    # Replace item0 with exact byte-identical orphan + fail DB on insert -> item1 never placed!
     (target_dir / item0["relative_path"]).write_bytes(
         (bundle_dir / item0["relative_path"]).read_bytes()
     )
@@ -786,7 +788,9 @@ def test_publish_import_orphan_adoption_conflict_and_rollback(tmp_path):
             import_publish_bundle(bundle_dir, target_dir, conn=_FakeProdConn(store_fail_insert))
         )
     assert (target_dir / item0["relative_path"]).exists(), "orphan must NOT be deleted on rollback"
-    assert not (target_dir / item1["relative_path"]).exists(), "newly created file must be unlinked"
+    assert not (target_dir / item1["relative_path"]).exists(), (
+        "item1 must never be placed when INSERT fails before placement"
+    )
     assert not store_fail_insert.lock_held
 
 
@@ -1250,7 +1254,7 @@ def test_publish_import_single_tx_ownership_and_in_tx_rejection(tmp_path):
     assert not store_in_tx.lock_held
     assert not list(target_in_tx.glob("*.zip"))
 
-    # 2. Step C (SELECT) + Step D (placement) + Step E (INSERT) share ONE top-level tx
+    # 2. Step C (SELECT) + preflight + INSERT + Step D (placement) share ONE top-level tx
     target_ok = tmp_path / "target_ok"
     target_ok.mkdir()
     conn_ok = _FakeProdConn(_FakeProdStore())
@@ -1259,7 +1263,7 @@ def test_publish_import_single_tx_ownership_and_in_tx_rejection(tmp_path):
     assert conn_ok.execute_tx_ids == [1, 1]
     assert conn_ok.active_tx is not None and conn_ok.active_tx.committed is True
 
-    # 3. Step D placement conflict (conflicting target file at item1) rolls back tx AND unlinks item0
+    # 3. Preflight target conflict (conflicting target file at item1) rolls back tx before placing item0
     target_stepd = tmp_path / "target_stepd"
     target_stepd.mkdir()
     (target_stepd / items[1]["relative_path"]).write_bytes(b"conflict-zip")
