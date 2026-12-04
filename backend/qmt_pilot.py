@@ -322,65 +322,72 @@ async def _close_owned_pilot_conn(
         pending.add_note(f"关闭 Pilot DB 连接失败: {close_exc}")
 
 
+async def _run_locked_session(
+    session_fields: dict[str, Any], stack: ExitStack
+) -> PilotRunResult:
+    try:
+        stg_fd, out_fd = _acquire_staging_and_out_fds(
+            session_fields["norm_staging"], session_fields["norm_out"], stack
+        )
+    except _STAGING_ACQUIRE_ERRORS:
+        return prelock_fail("FAIL_STAGING_INTEGRITY")
+    session = PilotSession(
+        **session_fields,
+        stg_fd=stg_fd,
+        out_fd=out_fd,
+        default_target=DEFAULT_TARGET,
+        default_floors=dict(DEFAULT_FLOORS),
+    )
+    return await _run_inside_locks(session, stack)
+
+
 async def _run_under_pilot_lock(
-    pilot_conn: Any, session_fields: dict[str, Any], stack: ExitStack
+    pilot_conn: Any, session_fields: dict[str, Any]
 ) -> PilotRunResult:
     try:
         async with qmt_pilot_db.pilot_session_lock(pilot_conn):
-            try:
-                stg_fd, out_fd = _acquire_staging_and_out_fds(
-                    session_fields["norm_staging"], session_fields["norm_out"], stack
-                )
-            except _STAGING_ACQUIRE_ERRORS:
-                return prelock_fail("FAIL_STAGING_INTEGRITY")
-            session = PilotSession(
-                **session_fields,
-                stg_fd=stg_fd,
-                out_fd=out_fd,
-                default_target=DEFAULT_TARGET,
-                default_floors=dict(DEFAULT_FLOORS),
-            )
-            return await _run_inside_locks(session, stack)
+            with ExitStack() as stack:
+                return await _run_locked_session(session_fields, stack)
     except PilotDbBoundaryError:
         return prelock_fail("FAIL_DB_BOUNDARY")
 
 
 async def run_pilot(options: PilotOptions, *, conn: Any = None) -> PilotRunResult:
     """Execute one QMT Pilot run enforcing §7.1 and §7.3 guarantees."""
-    norm_staging, norm_out, norm_source, floors = validate_options(options)
+    norm_staging, norm_out, norm_source, floors = validate_options(
+        options, default_floors=DEFAULT_FLOORS
+    )
     run_id = options.run_id or f"pilot-{uuid4().hex[:12]}"
     started_at = utc_now_iso()
 
-    with ExitStack() as stack:
-        pilot_conn = None
-        owns_conn = conn is None
-        pending: BaseException | None = None
+    pilot_conn = None
+    owns_conn = conn is None
+    pending: BaseException | None = None
+    try:
         try:
-            try:
-                pilot_conn, owns_conn = await _connect_and_precheck_db(
-                    options, injected_conn=conn
-                )
-            except (PilotDbBoundaryError, OSError, Exception):
-                return prelock_fail("FAIL_DB_BOUNDARY")
-            return await _run_under_pilot_lock(
-                pilot_conn,
-                {
-                    "conn": pilot_conn,
-                    "options": options,
-                    "run_id": run_id,
-                    "started_at": started_at,
-                    "norm_staging": norm_staging,
-                    "norm_out": norm_out,
-                    "norm_source": norm_source,
-                    "floors": floors,
-                },
-                stack,
+            pilot_conn, owns_conn = await _connect_and_precheck_db(
+                options, injected_conn=conn
             )
-        except BaseException as exc:
-            pending = exc
-            raise
-        finally:
-            await _close_owned_pilot_conn(pilot_conn, owns_conn, pending)
+        except (PilotDbBoundaryError, OSError, Exception):
+            return prelock_fail("FAIL_DB_BOUNDARY")
+        return await _run_under_pilot_lock(
+            pilot_conn,
+            {
+                "conn": pilot_conn,
+                "options": options,
+                "run_id": run_id,
+                "started_at": started_at,
+                "norm_staging": norm_staging,
+                "norm_out": norm_out,
+                "norm_source": norm_source,
+                "floors": floors,
+            },
+        )
+    except BaseException as exc:
+        pending = exc
+        raise
+    finally:
+        await _close_owned_pilot_conn(pilot_conn, owns_conn, pending)
 
 
 def _build_parser() -> argparse.ArgumentParser:

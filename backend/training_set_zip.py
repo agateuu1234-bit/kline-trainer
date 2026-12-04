@@ -329,7 +329,7 @@ def extract_single_sqlite_member(
     """Validate single-member ZIP invariants and extract SQLite with bounded output."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_zip), mode="r")
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, UnicodeDecodeError) as exc:
         raise TrainingSetValidationError(f"ZIP 文件损坏: {exc}") from exc
 
     with zf:

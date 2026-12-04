@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
@@ -795,3 +796,64 @@ def test_qmt_pilot_blocks_concurrent_exporter_during_and_after_fsync_failure(
     assert not (pilot_out / ".pilot_commit.json").exists()
     with pytest.raises(PublishExportError):
         export_publish_bundle(pilot_out, tmp_path / "after_fail_must_not_export.tar.gz")
+
+
+def test_omitted_floors_uses_facade_default_and_nosource_running_pending(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, stg, out, store = _seed_single_sh_workspace(tmp_path)
+    monkeypatch.setattr(qmt_pilot, "DEFAULT_FLOORS", {"SH": 1, "SZ": 0, "BJ": 0})
+    _stub_import_and_gen(monkeypatch, store)
+
+    seen_barriers: list[dict[str, Any]] = []
+    real_write_barrier = qmt_pilot.write_running_barrier
+
+    def _spy_barrier(session: Any) -> None:
+        real_write_barrier(session)
+        seen_barriers.append(json.loads((out / "pilot_report.json").read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(qmt_pilot, "write_running_barrier", _spy_barrier)
+    opts = PilotOptions(
+        staging_dir=str(stg),
+        out_dir=str(out),
+        source_dir=None,
+        target=1,
+        allow_ephemeral_fs_for_test=True,
+        fs_type_probe=durable_probe,
+    )
+    res = asyncio.run(run_pilot(opts, conn=FakePilotConn(store)))
+    assert seen_barriers and seen_barriers[0]["source_verification"] == "pending"
+    assert res.verdict == "SUCCESS_NON_SHIPPING"
+    assert res.report is not None
+    assert res.report["floors"] == {"SH": 1, "SZ": 0, "BJ": 0}
+    assert res.report["source_verification"] == "partial"
+
+
+def test_lock_release_closes_file_locks_before_pg_session_unlock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    src, stg, out, store = _seed_single_sh_workspace(tmp_path)
+    _stub_import_and_gen(monkeypatch, store)
+    order: list[str] = []
+    real_lock = qmt_pilot_db.pilot_session_lock
+    real_close = qmt_pilot.close_fd_or_note
+
+    @asynccontextmanager
+    async def _spy_pg_lock(conn: Any):
+        async with real_lock(conn):
+            order.append("pg_acquire")
+            try:
+                yield
+            finally:
+                order.append("pg_unlock")
+
+    def _spy_close(fd: int, pending: BaseException | None) -> None:
+        order.append("fd_close")
+        real_close(fd, pending)
+
+    monkeypatch.setattr(qmt_pilot_db, "pilot_session_lock", _spy_pg_lock)
+    monkeypatch.setattr(qmt_pilot, "close_fd_or_note", _spy_close)
+    res = _run_pilot_sync(stg, out, store=store, src=src)
+    assert res.verdict == "SUCCESS_NON_SHIPPING"
+    last_fd_close = max(idx for idx, evt in enumerate(order) if evt == "fd_close")
+    assert last_fd_close < order.index("pg_unlock")

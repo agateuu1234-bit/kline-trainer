@@ -337,6 +337,16 @@ def test_validate_rejects_zip_cd_overlap_and_cd_nul_name_truncation(tmp_path: Pa
     with pytest.raises(TrainingSetValidationError, match="NUL"):
         validate_training_set_bytes(nul_zip, valid_zip.name)
 
+    bad_utf8_zip = _pack_raw_zip(
+        header_names=(name_b, b"\xff\xfe.db"),
+        comp_payload=comp_bytes,
+        comp_size=len(comp_bytes),
+        declared_size=len(db_bytes),
+        declared_crc=crc,
+    )
+    with pytest.raises(TrainingSetValidationError, match="损坏"):
+        validate_training_set_bytes(bad_utf8_zip, valid_zip.name)
+
 
 def _backend_local_modules() -> set[str]:
     return {p.stem for p in BACKEND_DIR.glob("*.py") if p.stem != "__init__"}

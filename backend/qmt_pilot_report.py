@@ -68,7 +68,7 @@ class PilotOptions:
     pilot_dsn: str | None = None
     source_dir: str | None = None
     target: int = DEFAULT_TARGET
-    floors: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_FLOORS))
+    floors: dict[str, int] | None = None
     seed: str = "42"
     run_id: str | None = None
     allow_ephemeral_fs_for_test: bool = False
@@ -126,10 +126,14 @@ class PilotSession:
 
 def resolve_source_verification(session: PilotSession, verdict: str) -> str:
     """Compute closed-set ``source_verification`` field for the pilot report."""
-    if session.norm_source is None:
-        return "partial"
     if verdict == "FAIL_SOURCE_VERIFICATION":
         return "failed"
+    if verdict == "RUNNING" or (
+        verdict.startswith("FAIL_") and not session.source_verified_complete
+    ):
+        return "pending"
+    if session.norm_source is None:
+        return "partial"
     if session.source_verified_complete:
         return "full"
     return "pending"
@@ -183,19 +187,30 @@ def _validate_option_paths(options: PilotOptions) -> tuple[str, str, str | None]
     return norm_staging, norm_out, norm_source
 
 
-def validate_options(options: PilotOptions) -> tuple[str, str, str | None, dict[str, int]]:
-    """Validate CLI/API options and return normalized non-overlapping root paths."""
-    if not isinstance(options.target, int) or options.target < 1:
-        raise ValueError(f"target 必须是 >= 1 的整数，实得 {options.target!r}")
-    if not isinstance(options.seed, str) or not options.seed:
-        raise ValueError("--seed 必须是非空字符串")
-    floors = {m: int(options.floors[m]) for m in MARKET_ORDER}
+def _resolve_floors(
+    options: PilotOptions, default_floors: dict[str, int] | None
+) -> dict[str, int]:
+    fallback = DEFAULT_FLOORS if default_floors is None else default_floors
+    raw_floors = fallback if options.floors is None else options.floors
+    floors = {m: int(raw_floors[m]) for m in MARKET_ORDER}
     if any(v < 0 for v in floors.values()):
         raise ValueError(f"floors 不能包含负数: {floors!r}")
     if sum(floors.values()) > options.target:
         raise ValueError(
             f"floors 之和 ({sum(floors.values())}) 超过 target ({options.target})"
         )
+    return floors
+
+
+def validate_options(
+    options: PilotOptions, *, default_floors: dict[str, int] | None = None
+) -> tuple[str, str, str | None, dict[str, int]]:
+    """Validate CLI/API options and return normalized non-overlapping root paths."""
+    if not isinstance(options.target, int) or options.target < 1:
+        raise ValueError(f"target 必须是 >= 1 的整数，实得 {options.target!r}")
+    if not isinstance(options.seed, str) or not options.seed:
+        raise ValueError("--seed 必须是非空字符串")
+    floors = _resolve_floors(options, default_floors)
     norm_staging, norm_out, norm_source = _validate_option_paths(options)
     return norm_staging, norm_out, norm_source, floors
 

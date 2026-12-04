@@ -403,7 +403,7 @@ def write_pilot_success_dir(
     report_bytes = encode_json(report)
     (pilot_dir / "pilot_report.json").write_bytes(report_bytes)
     (pilot_dir / PILOT_LOCK_FILENAME).write_bytes(b"")
-    if write_commit_marker and report["verdict"] == "SUCCESS" and report["ship_eligible"]:
+    if write_commit_marker:
         commit_obj = {
             "run_id": report["run_id"],
             "report_sha256": hashlib.sha256(report_bytes).hexdigest(),

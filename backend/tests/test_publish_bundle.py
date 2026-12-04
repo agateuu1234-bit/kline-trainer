@@ -82,6 +82,8 @@ def _make_custom_targz(path: Path, entries: list[tuple[tarfile.TarInfo, bytes]])
         ({"verdict": "RUNNING", "ship_eligible": False}, True),
         ({"verdict": "FAIL_POOL_EXHAUSTED", "ship_eligible": False}, True),
         ({"contract_version": "1.16"}, True),
+        ({"verdict": "SUCCESS", "ship_eligible": True, "threshold_override": True}, True),
+        ({"verdict": "SUCCESS", "ship_eligible": True, "source_verification": "partial"}, True),
         ({"verdict": "SUCCESS", "ship_eligible": True}, False),
     ],
 )
