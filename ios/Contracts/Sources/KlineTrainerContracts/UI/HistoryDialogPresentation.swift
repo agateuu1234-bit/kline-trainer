@@ -39,4 +39,9 @@ public enum HistoryDialogPresentation {
         if case .history = current { return false }
         return true
     }
+
+    /// 仅当关闭的 sheet 为设置弹窗时返回 true，驱动首页刷新并避免 `.settlement` 关闭时重复 `loadHome()`。
+    public static func shouldReloadHomeOnSheetDismiss(dismissedModalId: String?) -> Bool {
+        dismissedModalId == "settings"
+    }
 }

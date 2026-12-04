@@ -144,6 +144,39 @@ public final class DownloadAcceptanceRunner: Sendable {
         return results.map { $0! }
     }
 
+    public func runBatchDetailed(
+        lease: LeaseResponse,
+        onProgress: @escaping @Sendable (DownloadBatchProgressUpdate) async -> Void
+    ) async -> [DetailedAcceptanceOutcome] {
+        let sets = lease.sets
+        guard !sets.isEmpty else { return [] }
+        let total = sets.count
+        var outcomes: [DetailedAcceptanceOutcome] = []
+        outcomes.reserveCapacity(total)
+
+        for (index, meta) in sets.enumerated() {
+            if Task.isCancelled {
+                outcomes.append(contentsOf: repeatElement(.cancelled, count: total - index))
+                break
+            }
+            await onProgress(DownloadBatchProgressUpdate(
+                completedCount: index,
+                totalCount: total,
+                currentItemLabel: meta.filename,
+                latestOutcome: nil
+            ))
+            let outcome = await runDetailed(meta: meta, leaseId: lease.leaseId)
+            outcomes.append(outcome)
+            await onProgress(DownloadBatchProgressUpdate(
+                completedCount: index + 1,
+                totalCount: total,
+                currentItemLabel: meta.filename,
+                latestOutcome: outcome
+            ))
+        }
+        return outcomes
+    }
+
     public func retryPendingConfirmations() async {
         let stored = (try? journal.listByState(.stored)) ?? []
         let pending = (try? journal.listByState(.confirmPending)) ?? []
@@ -215,5 +248,138 @@ public final class DownloadAcceptanceRunner: Sendable {
         if let e = error as? AppError { return e }
         if error is CancellationError { return .internalError(module: "P2", detail: "cancelled") }
         return .internalError(module: "P2", detail: "unexpected")
+    }
+}
+
+// MARK: - runBatchDetailed 协作取消与进度编排辅助
+
+private extension DownloadAcceptanceRunner {
+    enum Step1DetailedResult {
+        case downloaded(URL)
+        case failed(AppError)
+        case cancelled
+    }
+
+    enum StoreDetailedResult {
+        case stored(file: TrainingSetFile, tempURLs: [URL])
+        case failed(AppError)
+        case cancelled
+    }
+
+    func runDetailed(meta: TrainingSetMetaItem, leaseId: String) async -> DetailedAcceptanceOutcome {
+        let zipURL: URL
+        switch await downloadForDetailed(id: meta.id) {
+        case .downloaded(let url):
+            zipURL = url
+        case .failed(let error):
+            return .failed(error)
+        case .cancelled:
+            return .cancelled
+        }
+
+        switch prepareAndStoreForDetailed(meta: meta, leaseId: leaseId, zipURL: zipURL) {
+        case .stored(let file, let tempURLs):
+            return await confirmStoredForDetailed(file: file, meta: meta, leaseId: leaseId, tempURLs: tempURLs)
+        case .failed(let error):
+            return .failed(error)
+        case .cancelled:
+            return .cancelled
+        }
+    }
+
+    func downloadForDetailed(id: Int) async -> Step1DetailedResult {
+        if Task.isCancelled { return .cancelled }
+        do {
+            let zipURL = try await api.downloadTrainingSet(id: id)
+            if Task.isCancelled {
+                cleaner.cleanup(tempURLs: [zipURL])
+                return .cancelled
+            }
+            return .downloaded(zipURL)
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .failed(Self.asAppError(error))
+        }
+    }
+
+    func prepareAndStoreForDetailed(
+        meta: TrainingSetMetaItem,
+        leaseId: String,
+        zipURL: URL
+    ) -> StoreDetailedResult {
+        var tempURLs: [URL] = [zipURL]
+        do {
+            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .downloaded,
+                               sqliteLocalPath: nil, contentHash: nil, lastError: nil)
+            try Task.checkCancellation()
+
+            try integrity.verify(zipURL: zipURL, expectedCRC32Hex: meta.contentHash)
+            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .crcOK,
+                               sqliteLocalPath: nil, contentHash: nil, lastError: nil)
+            try Task.checkCancellation()
+
+            let sqliteURL = try extractor.extract(zipURL: zipURL)
+            tempURLs.append(sqliteURL.deletingLastPathComponent())
+            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .unzipped,
+                               sqliteLocalPath: nil, contentHash: nil, lastError: nil)
+            try Task.checkCancellation()
+
+            try verifyDatabaseAndData(sqliteURL: sqliteURL, meta: meta, leaseId: leaseId)
+            try Task.checkCancellation()
+
+            // Step 6 不可逆提交点：sqlite 原子落盘后绝不因取消删除
+            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
+            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .stored,
+                               sqliteLocalPath: file.localURL.path, contentHash: meta.contentHash,
+                               lastError: nil)
+            return .stored(file: file, tempURLs: tempURLs)
+        } catch is CancellationError {
+            try? journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .rejected,
+                                sqliteLocalPath: nil, contentHash: nil, lastError: "cancelled")
+            cleaner.cleanup(tempURLs: tempURLs)
+            return .cancelled
+        } catch {
+            let appErr = Self.asAppError(error)
+            try? journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .rejected,
+                                sqliteLocalPath: nil, contentHash: nil, lastError: appErr.userMessage)
+            cleaner.cleanup(tempURLs: tempURLs)
+            return .failed(appErr)
+        }
+    }
+
+    func verifyDatabaseAndData(sqliteURL: URL, meta: TrainingSetMetaItem, leaseId: String) throws {
+        let reader = try dbFactory.openAndVerify(
+            file: sqliteURL,
+            expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION
+        )
+        defer { reader.close() }
+        try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .dbVerified,
+                           sqliteLocalPath: nil, contentHash: nil, lastError: nil)
+        try Task.checkCancellation()
+        try dataVerifier.verifyNonEmpty(reader: reader)
+    }
+
+    func confirmStoredForDetailed(
+        file: TrainingSetFile,
+        meta: TrainingSetMetaItem,
+        leaseId: String,
+        tempURLs: [URL]
+    ) async -> DetailedAcceptanceOutcome {
+        let outcome = await attemptConfirm(
+            trainingSetId: meta.id,
+            leaseId: leaseId,
+            sqliteLocalPath: file.localURL.path
+        )
+        cleaner.cleanup(tempURLs: tempURLs)
+        switch outcome {
+        case .confirmed:
+            return .confirmed(file)
+        case .rejected(let error):
+            deleteCachedFileIfUnowned(trainingSetId: meta.id)
+            return .failed(error)
+        case .pending(let error):
+            return .pendingConfirmation(file, error)
+        }
     }
 }

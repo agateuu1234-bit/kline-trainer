@@ -1,11 +1,9 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/HomeContent.swift
-// Spec: kline_trainer_plan_v1.5.md §6.1 L849-899 + docs/superpowers/specs/2026-06-07-wave2-u1-home-view-design.md
+// Spec: kline_trainer_plan_v1.5.md §6.1 + docs/superpowers/specs/2026-12-04-home-settings-cache-ui-upgrade-design.md §4.1
 //
 // 平台无关纯值类型：把训练统计 / 历史记录 / 按钮态 / 缓存态格式化成 HomeView 显示用字符串与语义标志。
 // 平台守卫：仅 import Foundation，不 import SwiftUI/UIKit —— host swift test 全测。
-// 格式化全部自包含（不复用 SettlementContent，沿用 U6 D4「避免 sibling UI content 耦合」）。
-//
-// 决议（见设计文档 §四 D1-D13）。
+// 格式化全部自包含（不复用 SettlementContent / SettingsPanelContent，沿用 U6 D4「避免 sibling UI content 耦合」）。
 
 import Foundation
 
@@ -14,32 +12,151 @@ public enum ProfitSign: Equatable, Sendable {
     case positive, negative, zero
 }
 
-/// 单条历史记录的显示快照（§6.1.3）。
+/// 历史列表筛选状态（§4.1.1）。
+public enum HomeHistoryFilter: String, Equatable, Sendable, CaseIterable {
+    case all
+    case profit
+    case loss
+    case active
+    case reviewed
+
+    public var label: String {
+        switch self {
+        case .all: return "全部"
+        case .profit: return "盈利"
+        case .loss: return "亏损"
+        case .active: return "进行中"
+        case .reviewed: return "已复盘"
+        }
+    }
+}
+
+/// 首页可选展示配置（§4.1.2，控制构造器参数 <= 6）。
+public struct HomeContentOptions: Equatable, Sendable {
+    public let initialCapital: Double
+    public let availableCacheCount: Int?
+    public let hasConfigError: Bool
+
+    public init(
+        initialCapital: Double = AppSettings.defaultTotalCapital,
+        availableCacheCount: Int? = nil,
+        hasConfigError: Bool = false
+    ) {
+        self.initialCapital = initialCapital
+        self.availableCacheCount = availableCacheCount
+        self.hasConfigError = hasConfigError
+    }
+}
+
+/// 首页会话与缓存上下文（§4.1.2，控制构造器参数 <= 6）。
+public struct HomeSessionContext: Equatable, Sendable {
+    public let hasPending: Bool
+    public let hasCachedSets: Bool
+    public let replaySlotRecordId: Int64?
+    public let reviewMarkers: [Int64: ReviewMarker]
+
+    public init(
+        hasPending: Bool,
+        hasCachedSets: Bool,
+        replaySlotRecordId: Int64?,
+        reviewMarkers: [Int64: ReviewMarker]
+    ) {
+        self.hasPending = hasPending
+        self.hasCachedSets = hasCachedSets
+        self.replaySlotRecordId = replaySlotRecordId
+        self.reviewMarkers = reviewMarkers
+    }
+}
+
+/// 单条历史记录的显示快照（§6.1.3 + §4.1.2）。
 public struct HomeHistoryRow: Identifiable, Equatable, Sendable {
-    public let id: Int64            // 已解包非 nil（D12）。SwiftUI 身份 + onSelectRecord 回传
-    public let dateTime: String     // "2024-03-15 20:00"
-    public let stock: String        // "贵州茅台（600519）"
-    public let startMonth: String   // "2021年08月"
-    public let totalCapital: String // "¥ 102,345.67"
-    public let profitAndRate: String // "+¥ 2,345.67（+2.34%）"
+    public let id: Int64              // 已解包非 nil（D12）。SwiftUI 身份 + onSelectRecord 回传
+    public let dateTime: String       // "2024-03-15 20:00"
+    public let stock: String          // "贵州茅台（600519）"
+    public let stockName: String      // "贵州茅台"
+    public let stockCode: String      // "600519"
+    public let startMonth: String     // "2021年08月"
+    public let totalCapital: String   // "¥ 102,345.67"（起始资金，守住既有 HomeContentTests.rowFields）
+    public let settledCapital: String // "¥ 104,691.34"（结算资金 max(0, totalCapital + profit)）
+    public let profitAndRate: String  // "¥ 2,345.67（2.34%）"（无正负号）
     public let sign: ProfitSign
-    public let replayInProgress: Bool   // Task 11：该记录是否占用 replay 续局单槽（"再次训练中"）
+    public let replayInProgress: Bool     // Task 11：该记录是否占用 replay 续局单槽（"再次训练中"）
     public let reviewMarker: ReviewMarker // Task 11：复盘存档标记（"复盘中"/"已复盘"，与 replayInProgress 正交）
 }
 
 public struct HomeContent: Equatable, Sendable {
-    // 统计栏 §6.1.1
+    /// 盲测隐私保护：续局按钮副标题严禁暴露股票名称、代码、文件名或时间区间。
+    public static let anonymousResumeSubtitle = "有未完成对局 · 点击继续训练"
+
+    /// 资产与列表隐私遮罩静态常量（§4.1.2）。
+    public enum PrivacyMask {
+        public static let balance = "¥ ••••••••"
+        public static let delta = "••••"
+        public static let rate = "•••%"
+        public static let rowProfitAndRate = "••••••"
+        public static let rowCapital = "¥ ••••••"
+    }
+
+    // 统计栏 §6.1.1 + 资产卡 §4.1.2
     public let totalSessions: String
     public let winRate: String
     public let totalCapital: String
-    // 按钮 §6.1.2
+    public let initialCapitalShort: String
+    public let capitalDeltaText: String
+    public let capitalDeltaSign: ProfitSign
+    public let cumulativeReturnRateText: String
+    public let cumulativeReturnSign: ProfitSign
+    // 按钮与缓存态 §6.1.2 + §4.1.2
     public let primaryActionLabel: String
+    public let primaryActionSubtitle: String
     public let isResuming: Bool
     public let hasCachedSets: Bool
-    // 历史列表 §6.1.3
+    public let availableCacheCount: Int
+    public let cachePillText: String
+    public let shouldShowEmptyCacheGuide: Bool
+    public let hasConfigError: Bool
+    // 走势与历史列表 §6.1.3 + §4.1.2
+    public let sparkline: HomeSparkline
     public let rows: [HomeHistoryRow]
     public let isHistoryEmpty: Bool
 
+    /// 主 6 参构造器（§4.1.2，遵守 function_parameter_count <= 6 守卫）。
+    public init(statistics: (totalCount: Int, winCount: Int, currentCapital: Double),
+                configuredCapital: Double,
+                records: [TrainingRecord],
+                sessionContext: HomeSessionContext,
+                options: HomeContentOptions = HomeContentOptions(),
+                timeZone: TimeZone = .current) {
+        self.totalSessions = "\(statistics.totalCount) 局"
+        self.winRate = Self.formatWinRate(winCount: statistics.winCount, totalCount: statistics.totalCount)
+        self.totalCapital = Self.formatCapital(configuredCapital)
+        self.initialCapitalShort = Self.formatInitialCapitalWanShort(options.initialCapital)
+
+        let metrics = Self.computeCapitalMetrics(configured: configuredCapital, initial: options.initialCapital)
+        self.capitalDeltaText = metrics.deltaText
+        self.capitalDeltaSign = metrics.deltaSign
+        self.cumulativeReturnRateText = metrics.returnText
+        self.cumulativeReturnSign = metrics.returnSign
+
+        let cacheCount = max(0, options.availableCacheCount ?? (sessionContext.hasCachedSets ? 1 : 0))
+        self.isResuming = sessionContext.hasPending
+        self.hasCachedSets = sessionContext.hasCachedSets
+        self.availableCacheCount = cacheCount
+        self.cachePillText = cacheCount > 0 ? "\(cacheCount) 组可用" : "无缓存"
+        self.primaryActionLabel = sessionContext.hasPending ? "继续训练" : "开始训练"
+        self.primaryActionSubtitle = Self.resolvePrimaryActionSubtitle(
+            isResuming: sessionContext.hasPending,
+            hasCachedSets: sessionContext.hasCachedSets,
+            availableCacheCount: cacheCount)
+        self.shouldShowEmptyCacheGuide = !sessionContext.hasPending && !sessionContext.hasCachedSets
+        self.hasConfigError = options.hasConfigError
+
+        self.sparkline = HomeSparkline.build(from: records)
+        self.rows = Self.buildSortedRows(records: records, sessionContext: sessionContext, timeZone: timeZone)
+        self.isHistoryEmpty = self.rows.isEmpty
+    }
+
+    /// 向后兼容 8 参构造器（保留既有签名零改动，内部转发至 6 参构造器）。
     public init(statistics: (totalCount: Int, winCount: Int, currentCapital: Double),
                 configuredCapital: Double,
                 records: [TrainingRecord],
@@ -48,17 +165,85 @@ public struct HomeContent: Equatable, Sendable {
                 replaySlotRecordId: Int64?,
                 reviewMarkers: [Int64: ReviewMarker],
                 timeZone: TimeZone = .current) {
-        // 统计栏 §6.1.1
-        self.totalSessions = "\(statistics.totalCount) 局"   // M2：N 取 statistics.totalCount，非 rows.count
-        self.winRate = Self.formatWinRate(winCount: statistics.winCount, totalCount: statistics.totalCount)
-        // RFC-A D6（codex R-plan-4-1）：当前资金恒用权威 settings.total_capital（经 configuredCapital 注入，
-        // 活缓存已 finalize/reset 刷新）；不再用 statistics.currentCapital 派生（reset 保留记录后派生值会陈旧）。
-        self.totalCapital = Self.formatCapital(configuredCapital)
-        // 按钮 §6.1.2
-        self.isResuming = hasPending
-        self.primaryActionLabel = hasPending ? "继续训练" : "开始训练"
-        self.hasCachedSets = hasCachedSets
-        // 历史列表 §6.1.3 —— D12 compactMap 跳 nil-id；D10 排序 createdAt desc + id desc 兜底
+        self.init(
+            statistics: statistics,
+            configuredCapital: configuredCapital,
+            records: records,
+            sessionContext: HomeSessionContext(
+                hasPending: hasPending,
+                hasCachedSets: hasCachedSets,
+                replaySlotRecordId: replaySlotRecordId,
+                reviewMarkers: reviewMarkers),
+            options: HomeContentOptions(),
+            timeZone: timeZone)
+    }
+
+    /// 纯函数过滤历史行（保持 `rows` 既有倒序）。
+    public func filteredRows(for filter: HomeHistoryFilter) -> [HomeHistoryRow] {
+        switch filter {
+        case .all:
+            return rows
+        case .profit:
+            return rows.filter { $0.sign == .positive }
+        case .loss:
+            return rows.filter { $0.sign == .negative }
+        case .active:
+            return rows.filter { $0.replayInProgress || $0.reviewMarker == .inProgress }
+        case .reviewed:
+            return rows.filter { $0.reviewMarker == .saved }
+        }
+    }
+
+    // MARK: - 内部装配辅助
+
+    private struct CapitalMetrics {
+        let deltaText: String
+        let deltaSign: ProfitSign
+        let returnText: String
+        let returnSign: ProfitSign
+    }
+
+    private static func computeCapitalMetrics(configured: Double, initial: Double) -> CapitalMetrics {
+        let deltaText: String
+        let deltaSign: ProfitSign
+        if configured.isFinite, initial.isFinite {
+            let rawDelta = configured - initial
+            deltaText = formatUnsignedCapital(rawDelta)
+            deltaSign = profitSign(rawDelta)
+        } else {
+            deltaText = "¥ 0.00"
+            deltaSign = .zero
+        }
+
+        guard initial.isFinite, initial > 0, configured.isFinite else {
+            return CapitalMetrics(deltaText: deltaText, deltaSign: deltaSign, returnText: "0.00%", returnSign: .zero)
+        }
+        let ratio = (configured - initial) / initial
+        guard ratio.isFinite else {
+            return CapitalMetrics(deltaText: deltaText, deltaSign: deltaSign, returnText: "0.00%", returnSign: .zero)
+        }
+        return CapitalMetrics(
+            deltaText: deltaText,
+            deltaSign: deltaSign,
+            returnText: formatUnsignedPercent(ratio),
+            returnSign: profitSign(ratio))
+    }
+
+    private static func resolvePrimaryActionSubtitle(
+        isResuming: Bool,
+        hasCachedSets: Bool,
+        availableCacheCount: Int
+    ) -> String {
+        if isResuming { return anonymousResumeSubtitle }
+        if hasCachedSets { return "随机抽取真实 K 线 · 本地库存 \(availableCacheCount) 组" }
+        return "请先从飞牛 NAS 下载离线训练组缓存后开始训练"
+    }
+
+    private static func buildSortedRows(
+        records: [TrainingRecord],
+        sessionContext: HomeSessionContext,
+        timeZone: TimeZone
+    ) -> [HomeHistoryRow] {
         let valid: [(id: Int64, record: TrainingRecord)] = records.compactMap { record in
             record.id.map { (id: $0, record: record) }
         }
@@ -67,12 +252,11 @@ public struct HomeContent: Equatable, Sendable {
                 ? lhs.record.createdAt > rhs.record.createdAt
                 : lhs.id > rhs.id
         }
-        self.rows = sorted.map {
-            Self.makeRow(id: $0.id, record: $0.record, timeZone: timeZone,
-                        replayInProgress: $0.id == replaySlotRecordId,
-                        reviewMarker: reviewMarkers[$0.id] ?? .none)
+        return sorted.map {
+            makeRow(id: $0.id, record: $0.record, timeZone: timeZone,
+                    replayInProgress: $0.id == sessionContext.replaySlotRecordId,
+                    reviewMarker: sessionContext.reviewMarkers[$0.id] ?? .none)
         }
-        self.isHistoryEmpty = self.rows.isEmpty
     }
 
     // MARK: - 纯格式化 static 函数（自包含）
@@ -88,6 +272,33 @@ public struct HomeContent: Equatable, Sendable {
     /// D3：¥ + 一空格 + POSIX 千分位 + 强制 2 位小数。
     static func formatCapital(_ value: Double) -> String {
         "¥ \(groupedDecimal(value))"
+    }
+
+    /// §4.1.1：无符号 ¥ 金额（用于较初始资金差额）。
+    public static func formatUnsignedCapital(_ value: Double) -> String {
+        guard value.isFinite else { return "¥ 0.00" }
+        return "¥ \(groupedDecimal(abs(value)))"
+    }
+
+    /// §4.1.1：无符号百分比（用于累计收益率胶囊，不含 `+`/`-` 与箭头符号）。
+    public static func formatUnsignedPercent(_ ratio: Double) -> String {
+        guard ratio.isFinite else { return "0.00%" }
+        return String(format: "%.2f%%", abs(ratio) * 100)
+    }
+
+    /// §4.1.1：轻量 POSIX 万元缩写（maxFractionDigits = 2，去尾零；非法/负值 → "0 万"）。
+    public static func formatInitialCapitalWanShort(_ yuan: Double) -> String {
+        guard yuan.isFinite, yuan >= 0 else { return "0 万" }
+        let wan = yuan == 0 ? 0 : yuan / 10_000
+        let fmt = NumberFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.numberStyle = .decimal
+        fmt.usesGroupingSeparator = false
+        fmt.decimalSeparator = "."
+        fmt.minimumFractionDigits = 0
+        fmt.maximumFractionDigits = 2
+        let num = fmt.string(from: NSNumber(value: wan)) ?? "0"
+        return "\(num) 万"
     }
 
     /// POSIX 千分位 + 2 位小数（无 ¥）。Locale 中性（强制英文逗号），NaN/Inf 兜底 %.2f。
@@ -122,18 +333,22 @@ public struct HomeContent: Equatable, Sendable {
         return fmt.string(from: Date(timeIntervalSince1970: TimeInterval(epochSeconds)))
     }
 
-    /// D8：profit符号 + "¥ " + 千分位(|profit|) + "（" + rate符号 + (|rate|×100, 2 位) + "%）"。
-    /// profit 与 returnRate 符号各自独立按 ==0→"+"（含 -0.0）归一化（IEEE：-0.0 < 0 为 false）。
-    static func formatProfitAndRate(profit: Double, returnRate: Double) -> String {
-        let profitPart = "\(signChar(profit))¥ \(groupedDecimal(abs(profit)))"
-        let ratePart = "\(signChar(returnRate))\(String(format: "%.2f", abs(returnRate) * 100))%"
+    /// §4.1.1：无正负号盈亏与收益率："¥ 金额（rate%）"。`-0.0` 归零且无符号。
+    public static func formatProfitAndRate(profit: Double, returnRate: Double) -> String {
+        let profitPart = "¥ \(groupedDecimal(abs(profit)))"
+        let ratePart = "\(String(format: "%.2f", abs(returnRate) * 100))%"
         return "\(profitPart)（\(ratePart)）"
     }
 
-    /// signed-zero 安全：-0.0 < 0 == false → "+"。
-    static func signChar(_ value: Double) -> String { value < 0 ? "-" : "+" }
+    /// §4.1.2：结算资金 `max(0, totalCapital + profit)`，非有限值兜底 `"¥ 0.00"`。
+    static func formatSettledCapital(totalCapital: Double, profit: Double) -> String {
+        guard totalCapital.isFinite, profit.isFinite else { return "¥ 0.00" }
+        let settled = max(0, totalCapital + profit)
+        guard settled.isFinite else { return "¥ 0.00" }
+        return formatCapital(settled)
+    }
 
-    /// D9：色语义据 profit（非 returnRate）。-0.0 落 .zero。
+    /// D9：色语义据 profit（非 returnRate）。-0.0 或非有限值落 .zero。
     static func profitSign(_ profit: Double) -> ProfitSign {
         if profit > 0 { return .positive }
         if profit < 0 { return .negative }
@@ -147,8 +362,11 @@ public struct HomeContent: Equatable, Sendable {
             id: id,
             dateTime: formatDateTime(epochSeconds: record.createdAt, timeZone: timeZone),
             stock: formatStock(name: record.stockName, code: record.stockCode),
+            stockName: record.stockName,
+            stockCode: record.stockCode,
             startMonth: formatStartMonth(year: record.startYear, month: record.startMonth),
             totalCapital: formatCapital(record.totalCapital),
+            settledCapital: formatSettledCapital(totalCapital: record.totalCapital, profit: record.profit),
             profitAndRate: formatProfitAndRate(profit: record.profit, returnRate: record.returnRate),
             sign: profitSign(record.profit),
             replayInProgress: replayInProgress,
