@@ -124,4 +124,16 @@ Budget extensions: none
 Unresolved blockers: none (4 Minor refinements applied: glob matching note for backend/qmt_pilot_db.py under backend/*.py, explicit mkdir for stg/tmp/nested_bind, timeout-minutes 20 for publish-compose-e2e, and pre-created runner-owned JUnit XML path before sudo)
 ```
 
-_Pending L2 Full-Branch Pre-PR Review._
+```text
+Review: Full-Branch Pre-PR Review — ci/qmt-e2e-and-linux-bind-mount @ 7aeef55b2d52bdde6a0a27effbc1c2d353c00a7d (base origin/main @ 42de6c54b4ccbd31e4373e8b1f18a3ba6fa06bb0)
+Tier: L2
+Reviewer requested: omp_review / opencode-go / glm-5.3 / high (repository_read_only)
+Runtime observed: opencode-go / glm-5.3 (28 read-only tool calls: read, grep; exit=0; stderr empty)
+Reason: Full-branch Pre-PR review for schema-smoke CI expansion, Docker Compose E2E, Linux mount --bind tests, and workflow guard tests
+Outcome: PASS
+Rounds: 1 / 3 / 6
+Failed invocations: none
+Fallback / escalation: none
+Budget extensions: none
+Unresolved blockers: none (1 Minor note on fnmatch segment semantics in _single_pattern_matches; 1 Suggestion)
+```
