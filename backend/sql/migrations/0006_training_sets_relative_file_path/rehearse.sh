@@ -237,9 +237,9 @@ run_triage() {
 assert_triage_state() {
   local desc="${1}" db="${2}" want_state="${3}"
   local want_total="${4:-}" want_new_extra="${5:-}" want_new_missing="${6:-}" want_con_any="${7:-}" want_con_valid="${8:-}"
-  local line n_total old_extra old_missing new_extra new_missing con_any con_valid sv_default state
+  local line n_total new_extra new_missing con_any con_valid state
   line="$(run_triage "${db}")"
-  IFS='|' read -r n_total old_extra old_missing new_extra new_missing con_any con_valid sv_default state <<<"${line}"
+  IFS='|' read -r n_total _ _ new_extra new_missing con_any con_valid _ state <<<"${line}"
   if [ "${state}" != "${want_state}" ]; then
     fail_msg "${desc} —— 分诊 state 期望 [${want_state}]，实际 [${state}]（完整行：${line}）"
     exit 1
