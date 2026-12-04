@@ -9,8 +9,10 @@ Guarantees:
   BEFORE placing final files or inserting DB rows.
 - Zero-overwrite placement via ``os.link`` distinguishing ``newly_created_files``
   from ``adopted_orphans``.
-- Rollback removes ONLY ``newly_created_files``; unknown ``COMMIT`` outcomes
-  reconcile under ``B2_GENERATION_LOCK_KEY`` over ``new_items``.
+- Rollback / unknown-``COMMIT`` abort paths NEVER unlink placed valid ZIPs in
+  ``--target-dir`` (retaining them as adoptable orphans, while preflight conflict
+  validation and uncommitted ``INSERT`` run before placement) and unknown
+  ``COMMIT`` outcomes reconcile under ``B2_GENERATION_LOCK_KEY`` over ``new_items``.
 """
 from __future__ import annotations
 
@@ -112,23 +114,6 @@ SELECT
         ELSE pg_catalog.pg_current_wal_lsn()::text
     END AS current_lsn,
     pg_catalog.pg_xact_status(($1::text)::xid8) AS xact_status
-"""
-
-_SELECT_SESSION_LOCK_HELD_SQL = """
-SELECT EXISTS(
-    SELECT 1
-    FROM pg_catalog.pg_locks
-    WHERE pid = pg_catalog.pg_backend_pid()
-      AND database = (
-          SELECT oid FROM pg_catalog.pg_database
-          WHERE datname = pg_catalog.current_database()
-      )
-      AND locktype = 'advisory'
-      AND objsubid = 1
-      AND classid::bigint = (($1::bigint >> 32) & 4294967295)
-      AND objid::bigint = ($1::bigint & 4294967295)
-      AND granted
-)
 """
 
 _SELECT_EXISTING_ROWS_SQL = """
@@ -829,13 +814,25 @@ def _fsync_ancestor_chain(target_fd: int, rel_path: str) -> None:
             close_fd_or_note(fd, None)
 
 
-def _unlink_newly_created(target_fd: int, newly_created: list[str]) -> None:
-    if not newly_created:
-        return
-    for rel_path in newly_created:
-        with suppress(FileNotFoundError):
-            os.unlink(rel_path, dir_fd=target_fd)
-    full_fsync(target_fd)
+def _preflight_target_conflicts(
+    *, norm_target: str, target_fd: int, new_items: list[ManifestItem]
+) -> None:
+    target_path = Path(norm_target)
+    for item in new_items:
+        try:
+            os.stat(item.relative_path, dir_fd=target_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        try:
+            validate_training_set_zip(
+                target_path / item.relative_path,
+                dir_fd=target_fd,
+                expected=item.as_expected_spec(),
+            )
+        except TrainingSetValidationError as val_exc:
+            raise PublishConflictError(
+                f"目标文件 {item.relative_path!r} 已存在且内容不匹配，拒绝覆盖: {val_exc}"
+            ) from val_exc
 
 
 def _place_single_item(
@@ -1053,7 +1050,6 @@ async def _reconcile_unknown_commit(
         if xact_status == "committed" and matched == len(new_items):
             return True
         if xact_status == "aborted" and matched == 0:
-            _unlink_newly_created(ctx.target_fd, newly_created)
             raise commit_exc
         raise PublishUnknownCommitError(
             "COMMIT 对账状态冲突 "
@@ -1140,18 +1136,6 @@ class _ConnState:
     needs_close: bool = False
 
 
-async def _rollback_and_confirm_lock_held(active_conn: Any, tx: Any) -> bool:
-    try:
-        await tx.rollback()
-        return bool(
-            await active_conn.fetchval(
-                _SELECT_SESSION_LOCK_HELD_SQL, B2_GENERATION_LOCK_KEY
-            )
-        )
-    except Exception:
-        return False
-
-
 async def _run_transactional_import(
     active_conn: Any, ctx: _ImportExecContext
 ) -> PublishImportResult:
@@ -1174,6 +1158,12 @@ async def _run_transactional_import(
                 newly_created_files=(),
                 adopted_orphans=(),
             )
+        _preflight_target_conflicts(
+            norm_target=ctx.norm_target,
+            target_fd=ctx.target_fd,
+            new_items=new_items,
+        )
+        await _insert_all_new_items(active_conn, new_items)
         adopted_orphans = _place_new_files_zero_overwrite(
             norm_target=ctx.norm_target,
             target_fd=ctx.target_fd,
@@ -1181,15 +1171,10 @@ async def _run_transactional_import(
             new_items=new_items,
             newly_created=newly_created,
         )
-        await _insert_all_new_items(active_conn, new_items)
         tx_xid, tx_lsn = await _capture_tx_proof(active_conn)
     except BaseException:
-        if newly_created:
-            if await _rollback_and_confirm_lock_held(active_conn, tx):
-                _unlink_newly_created(ctx.target_fd, newly_created)
-        else:
-            with suppress(Exception):
-                await tx.rollback()
+        with suppress(Exception):
+            await tx.rollback()
         raise
 
     try:

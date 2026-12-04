@@ -596,49 +596,6 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
                         assert auth["in_recovery"] is False
                         assert publish_import._parse_pg_lsn(str(auth["current_lsn"])) >= tx_lsn
                         assert auth["xact_status"] == "committed"
-
-                        assert (
-                            bool(
-                                await conn.fetchval(
-                                    publish_import._SELECT_SESSION_LOCK_HELD_SQL,
-                                    publish_import.B2_GENERATION_LOCK_KEY,
-                                )
-                            )
-                            is False
-                        )
-                        assert (
-                            bool(
-                                await conn.fetchval(
-                                    "SELECT pg_catalog.pg_try_advisory_lock($1)",
-                                    publish_import.B2_GENERATION_LOCK_KEY,
-                                )
-                            )
-                            is True
-                        )
-                        try:
-                            assert (
-                                bool(
-                                    await conn.fetchval(
-                                        publish_import._SELECT_SESSION_LOCK_HELD_SQL,
-                                        publish_import.B2_GENERATION_LOCK_KEY,
-                                    )
-                                )
-                                is True
-                            )
-                        finally:
-                            await conn.fetchval(
-                                "SELECT pg_catalog.pg_advisory_unlock($1)",
-                                publish_import.B2_GENERATION_LOCK_KEY,
-                            )
-                        assert (
-                            bool(
-                                await conn.fetchval(
-                                    publish_import._SELECT_SESSION_LOCK_HELD_SQL,
-                                    publish_import.B2_GENERATION_LOCK_KEY,
-                                )
-                            )
-                            is False
-                        )
                 finally:
                     await ns_conn.close()
             finally:

@@ -535,6 +535,7 @@ class _FakeProdStore:
     xact_statuses: dict[str, str | None] = field(default_factory=dict)
 
     on_tx_proof: Any = None
+    on_after_fetch: Any = None
 
     def current_lsn(self) -> str:
         return f"0/{self.wal_lsn_seq:08X}"
@@ -565,8 +566,6 @@ class _FakeProdConn:
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if self.dropped:
             raise ConnectionResetError("connection dropped")
-        if "pg_locks" in sql:
-            return self.store.lock_held
         if "pg_control_system" in sql:
             return self.store.db_identity
         if "pg_try_advisory_lock" in sql and args[0] == B2_GENERATION_LOCK_KEY:
@@ -605,11 +604,14 @@ class _FakeProdConn:
         codes = set(args[0])
         paths = set(args[1]) if len(args) > 1 else set()
         all_rows = [*self.store.rows.values(), *self.store.extra_rows]
-        return [
+        rows = [
             row
             for row in all_rows
             if row["stock_code"] in codes or row["file_path"] in paths
         ]
+        if self.store.on_after_fetch is not None:
+            await self.store.on_after_fetch(self, sql, rows)
+        return rows
 
     async def execute(self, sql: str, *args: Any) -> str:
         tx_id = self.active_tx.tx_id if (self._in_tx and self.active_tx is not None) else None
@@ -814,7 +816,7 @@ def test_publish_import_unknown_commit_reconciliation_all_cases(tmp_path):
     assert (target_a / item1["relative_path"]).is_file()
     assert not store_a.lock_held
 
-    # Case B: server rolled back -> reconcile unlinks newly_created ONLY, keeps adopted orphan, re-raises
+    # Case B: server rolled back -> retains placed valid ZIPs as adoptable orphans, re-raises
     target_b = tmp_path / "target_b"
     target_b.mkdir()
     (target_b / item0["relative_path"]).write_bytes((pilot_dir / item0["relative_path"]).read_bytes())
@@ -829,9 +831,16 @@ def test_publish_import_unknown_commit_reconciliation_all_cases(tmp_path):
                 bundle_tgz, target_b, conn=_FakeProdConn(store_b), reconnect_factory=_recon_b
             )
         )
-    assert (target_b / item0["relative_path"]).exists()
-    assert not (target_b / item1["relative_path"]).exists()
+    assert (target_b / item0["relative_path"]).is_file()
+    assert (target_b / item1["relative_path"]).is_file()
     assert not store_b.lock_held
+
+    store_b.commit_mode = "ok"
+    res_b_retry = asyncio.run(
+        import_publish_bundle(bundle_tgz, target_b, conn=_FakeProdConn(store_b))
+    )
+    assert res_b_retry.inserted == 2
+    assert set(res_b_retry.adopted_orphans) == {item0["relative_path"], item1["relative_path"]}
 
     # Case C: reconnect fails -> keeps newly_created files safely and raises PublishUnknownCommitError
     target_c = tmp_path / "target_c"
@@ -1082,18 +1091,20 @@ def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
     bundle_tgz = tmp_path / "bundle.tar.gz"
     export_publish_bundle(pilot_dir, bundle_tgz, bundle_id="b-recon-edge")
 
-    # 1. During zero-row reconciliation unlink, B2_GENERATION_LOCK_KEY must remain held
+    # 1. During zero-row reconciliation query, B2_GENERATION_LOCK_KEY must remain held
     target_lock = tmp_path / "target_lock"
     target_lock.mkdir()
-    store_lock = _FakeProdStore(commit_mode="dropped_then_err")
-    lock_states_at_unlink: list[bool] = []
-    real_unlink = publish_import._unlink_newly_created
+    lock_states_at_recon_fetch: list[bool] = []
 
-    def _spy_unlink(target_fd: int, newly_created: list[str]) -> None:
-        lock_states_at_unlink.append(store_lock.lock_held)
-        real_unlink(target_fd, newly_created)
+    async def _spy_recon_fetch(
+        conn: _FakeProdConn, sql: str, _rows: list[dict[str, Any]]
+    ) -> None:
+        if not conn.is_in_transaction() and "file_path = ANY" not in sql:
+            lock_states_at_recon_fetch.append(conn.store.lock_held)
 
-    monkeypatch.setattr(publish_import, "_unlink_newly_created", _spy_unlink)
+    store_lock = _FakeProdStore(
+        commit_mode="dropped_then_err", on_after_fetch=_spy_recon_fetch
+    )
 
     async def _recon_conn():
         return _FakeProdConn(store_lock)
@@ -1107,9 +1118,10 @@ def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
                 reconnect_factory=_recon_conn,
             )
         )
-    assert lock_states_at_unlink == [True]
+    assert lock_states_at_recon_fetch == [True]
     assert not store_lock.lock_held
-    monkeypatch.setattr(publish_import, "_unlink_newly_created", real_unlink)
+    assert (target_lock / items[0]["relative_path"]).is_file()
+    assert (target_lock / items[1]["relative_path"]).is_file()
 
     # 2. Injected conn without dsn or reconnect_factory MUST NOT fall back to DATABASE_URL
     monkeypatch.setenv("DATABASE_URL", "postgresql://wrong:pw@127.0.0.1:5432/wrongdb")
@@ -1600,84 +1612,136 @@ def test_publish_export_succeeds_on_readonly_pilot_directory(tmp_path):
             p.chmod(0o644)
 
 
-def test_local_import_flock_blocks_concurrent_adopter_when_pg_ownership_drops_before_unlink(
-    tmp_path, monkeypatch
-):
+def test_b2_writer_and_concurrent_importer_safe_across_both_cleanup_windows(tmp_path):
     pilot_dir = tmp_path / "pilot"
-    _write_pilot_success_dir(pilot_dir)
+    items = _write_pilot_success_dir(pilot_dir)
     bundle_tgz = tmp_path / "bundle.tar.gz"
-    export_publish_bundle(pilot_dir, bundle_tgz, bundle_id="b-race-window")
-    real_unlink = publish_import._unlink_newly_created
+    export_publish_bundle(pilot_dir, bundle_tgz, bundle_id="b-b2-race")
 
-    for mode_label in ("precommit_rollback", "unknown_commit_reconcile"):
-        target_dir = tmp_path / f"target_{mode_label}"
-        target_dir.mkdir()
-        if mode_label == "precommit_rollback":
-            store = _FakeProdStore(fail_on_insert=True)
-            recon_factory = None
-            expected_exc: tuple[type[BaseException], str] = (RuntimeError, "insert error")
-        else:
-            store = _FakeProdStore(commit_mode="dropped_then_err")
-
-            async def _recon_conn(st: _FakeProdStore = store) -> _FakeProdConn:
-                return _FakeProdConn(st)
-
-            recon_factory = _recon_conn
-            expected_exc = (ConnectionResetError, "before server COMMIT")
-
-        probe_state: dict[str, Any] = {"called": False, "blocked": False, "err": None}
-
-        def _spy_unlink_with_pg_loss(
-            target_fd: int,
-            newly_created: list[str],
-            *,
-            st: _FakeProdStore = store,
-            tdir: Path = target_dir,
-            state: dict[str, Any] = probe_state,
-        ) -> None:
-            state["called"] = True
-            # Drop PG advisory lock ownership AFTER positive check and BEFORE unlink
-            st.lock_held = False
-
-            def _try_concurrent() -> None:
-                try:
-                    asyncio.run(import_publish_bundle(bundle_tgz, tdir, conn=_FakeProdConn(st)))
-                except PublishLockBusyError:
-                    state["blocked"] = True
-                except BaseException as exc:
-                    state["err"] = exc
-
-            worker = threading.Thread(target=_try_concurrent)
-            worker.start()
-            worker.join(timeout=10.0)
-            assert not worker.is_alive()
-            real_unlink(target_fd, newly_created)
-
-        monkeypatch.setattr(publish_import, "_unlink_newly_created", _spy_unlink_with_pg_loss)
-        try:
-            with pytest.raises(expected_exc[0], match=expected_exc[1]):
-                asyncio.run(
-                    import_publish_bundle(
-                        bundle_tgz,
-                        target_dir,
-                        conn=_FakeProdConn(store),
-                        reconnect_factory=recon_factory,
-                    )
-                )
-        finally:
-            monkeypatch.setattr(publish_import, "_unlink_newly_created", real_unlink)
-
-        assert probe_state["called"] is True
-        assert probe_state["err"] is None
-        assert probe_state["blocked"] is True
-        assert not store.rows
-        assert not list(target_dir.glob("*.zip"))
-
-        # Subsequent retry after lock release imports cleanly
-        store.fail_on_insert = False
-        store.commit_mode = "ok"
-        res_ok = asyncio.run(
-            import_publish_bundle(bundle_tgz, target_dir, conn=_FakeProdConn(store))
+    def _run_simulated_b2_replace(
+        store: _FakeProdStore, target_dir: Path, b2_dir: Path
+    ) -> tuple[dict[str, Any], bytes]:
+        b2_meta = build_valid_training_set_zip(
+            b2_dir,
+            stock_code=items[0]["stock_code"],
+            stock_name=items[0]["stock_name"],
+            start_dt=items[0]["start_datetime"],
+            end_dt=items[0]["end_datetime"] + 300,
         )
-        assert res_ok.inserted == 2
-        assert len(list(target_dir.glob("*.zip"))) == 2
+        b2_zip_bytes = (b2_dir / b2_meta["relative_path"]).read_bytes()
+        # B2 takes B2_GENERATION_LOCK_KEY but NEVER takes .publish_import.lock
+        assert not store.lock_held
+        store.lock_held = True
+        try:
+            tmp_b2 = target_dir / f".b2_tmp_{b2_meta['relative_path']}"
+            tmp_b2.write_bytes(b2_zip_bytes)
+            os.replace(tmp_b2, target_dir / b2_meta["relative_path"])
+            store.rows[(b2_meta["stock_code"], b2_meta["start_datetime"])] = {
+                "stock_code": b2_meta["stock_code"],
+                "stock_name": b2_meta["stock_name"],
+                "start_datetime": b2_meta["start_datetime"],
+                "end_datetime": b2_meta["end_datetime"],
+                "schema_version": SCHEMA_VERSION,
+                "file_path": b2_meta["relative_path"],
+                "content_hash": b2_meta["crc32"],
+            }
+        finally:
+            store.lock_held = False
+        return b2_meta, b2_zip_bytes
+
+    # Window A: Pre-commit PG disconnect after placement (rollback path) + concurrent B2 & importer
+    target_a = tmp_path / "target_win_a"
+    target_a.mkdir()
+    b2_dir_a = tmp_path / "b2_win_a"
+    b2_dir_a.mkdir()
+    win_a_state: dict[str, Any] = {"importer2_blocked": False, "b2": None}
+
+    async def _window_a_hook(conn1: _FakeProdConn) -> None:
+        conn1.store.on_tx_proof = None
+        assert conn1.active_tx is not None
+        await conn1.active_tx.rollback()
+        conn1.dropped = True
+        conn1.store.lock_held = False
+        try:
+            await import_publish_bundle(bundle_tgz, target_a, conn=_FakeProdConn(conn1.store))
+        except PublishLockBusyError:
+            win_a_state["importer2_blocked"] = True
+        win_a_state["b2"] = _run_simulated_b2_replace(conn1.store, target_a, b2_dir_a)
+        raise ConnectionResetError("connection lost in tx_proof (window A)")
+
+    store_a = _FakeProdStore(on_tx_proof=_window_a_hook)
+    with pytest.raises(ConnectionResetError, match="window A"):
+        asyncio.run(import_publish_bundle(bundle_tgz, target_a, conn=_FakeProdConn(store_a)))
+
+    b2_meta_a, b2_bytes_a = win_a_state["b2"]
+    assert win_a_state["importer2_blocked"] is True
+    assert (target_a / b2_meta_a["relative_path"]).read_bytes() == b2_bytes_a
+    assert (
+        store_a.rows[(b2_meta_a["stock_code"], b2_meta_a["start_datetime"])]["content_hash"]
+        == b2_meta_a["crc32"]
+    )
+    validate_training_set_zip(target_a / b2_meta_a["relative_path"])
+
+    # Window B: Unknown-COMMIT reconciliation after final 0-row fetch + concurrent B2 & importer
+    target_b = tmp_path / "target_win_b"
+    target_b.mkdir()
+    b2_dir_b = tmp_path / "b2_win_b"
+    b2_dir_b.mkdir()
+    win_b_state: dict[str, Any] = {
+        "hook_fired": False,
+        "importer2_blocked": False,
+        "importer2_err": None,
+        "b2": None,
+    }
+
+    async def _window_b_hook(
+        conn: _FakeProdConn, sql: str, rows: list[dict[str, Any]]
+    ) -> None:
+        if conn.is_in_transaction() or "file_path = ANY" in sql:
+            return
+        assert not rows
+        win_b_state["hook_fired"] = True
+        conn.store.on_after_fetch = None
+        # PG releases reconciler's advisory lock right after row query
+        conn.store.lock_held = False
+
+        def _probe_concurrent_importer() -> None:
+            try:
+                asyncio.run(import_publish_bundle(bundle_tgz, target_b, conn=_FakeProdConn(conn.store)))
+            except PublishLockBusyError:
+                win_b_state["importer2_blocked"] = True
+            except BaseException as exc:
+                win_b_state["importer2_err"] = exc
+
+        worker = threading.Thread(target=_probe_concurrent_importer)
+        worker.start()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        # B2 replaces item0 and commits without touching .publish_import.lock
+        win_b_state["b2"] = _run_simulated_b2_replace(conn.store, target_b, b2_dir_b)
+
+    store_b = _FakeProdStore(commit_mode="dropped_then_err", on_after_fetch=_window_b_hook)
+
+    async def _recon_win_b() -> _FakeProdConn:
+        return _FakeProdConn(store_b)
+
+    with pytest.raises(ConnectionResetError, match="before server COMMIT"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_tgz,
+                target_b,
+                conn=_FakeProdConn(store_b),
+                reconnect_factory=_recon_win_b,
+            )
+        )
+
+    b2_meta_b, b2_bytes_b = win_b_state["b2"]
+    assert win_b_state["hook_fired"] is True
+    assert win_b_state["importer2_err"] is None
+    assert win_b_state["importer2_blocked"] is True
+    assert (target_b / b2_meta_b["relative_path"]).read_bytes() == b2_bytes_b
+    assert (
+        store_b.rows[(b2_meta_b["stock_code"], b2_meta_b["start_datetime"])]["content_hash"]
+        == b2_meta_b["crc32"]
+    )
+    validate_training_set_zip(target_b / b2_meta_b["relative_path"])

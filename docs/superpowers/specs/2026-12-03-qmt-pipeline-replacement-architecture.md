@@ -136,13 +136,13 @@
    - **Step D（无覆盖原子落盘与全目录链耐久刷盘）**：对每一个 `item ∈ new_items` 放置到 `<target-dir>/<relative_path>`：
      - 同步记录落盘来源（`newly_created_files`: 本次通过 `os.link` / `O_EXCL` 新建的最终路径；`adopted_orphans`: 发现已存在未被 PG 任何行引用的孤儿文件且其磁盘 `sha256 + crc32` 精确匹配的复用路径——若摘要不匹配则 fail-closed 拒绝，**绝不覆写任何已被 PG 引用的路径**）。
      - **无论本次是新建文件还是复用（adopt）既有未引用孤儿文件（即使上次崩溃发生在目录刷盘之前且本次未新建目录）**：在提交 DB 之前都**必须对最终文件句柄执行 `full_fsync`，并沿最终文件的直接父目录逐级向上直到并包含持久 `--target-dir` 根目录的完整目录链逐层执行 `full_fsync`**。
-   - **Step E（单事务提交与按 `new_items` 精准对账）**：
-     - 在单 PostgreSQL 事务内仅对 `new_items` 执行 `INSERT INTO training_sets (...) VALUES (...)`（`status = 'unsent'`）。
-     - **明确回滚路径**（驱动明确返回事务失败回滚）：仅 `unlink` `newly_created_files`（不动 `replay_items` 与既有的 `adopted_orphans`）并 `full_fsync` 其父目录，再清理 `.incoming/<bundle_id>-<pid>/`。
-     - **未知提交结果路径**（`COMMIT` 期间超时/断连）：**绝对禁止立即删文件！** 保持或重获 `B2_GENERATION_LOCK_KEY` 并另开查询核对 **`new_items` 的 `(stock_code, start_datetime)` 集合**：
-       - 若全部 `new_items` 均已存在于 PG 且元数据/哈希匹配 → `COMMIT` 已成功，保留全部文件返回成功；
-       - 若全部 `new_items` 均不存在于 PG → `COMMIT` 已回滚，安全清理 `newly_created_files` 并 `full_fsync` 父目录（不碰 `replay_items`）；
-       - 若出现部分提交等异常分裂状态 → fail-closed 退出而不删除任何文件。
+   - **Step E（本地锁护航、先验冲突后插入与无删档孤儿保留协议）**：
+     - 全程持有 `--target-dir/.publish_import.lock` 独占 `flock`（与 PG `B2_GENERATION_LOCK_KEY` 协同串行化并发 `publish_import`）。在单 PostgreSQL 事务内先完成目标目录覆盖冲突预检并执行未提交 `INSERT INTO training_sets (...) VALUES (...)`（`status = 'unsent'`，确保常规冲突或 DB 插入失败**零新建磁盘文件**），再执行 Step D 置入与全链 `full_fsync`，采集主库事务证明后 `COMMIT`。
+     - **明确回滚路径**（置入阶段或之后回滚）：回滚 DB 事务、清理 `.incoming/<bundle_id>-<pid>/`，但**绝不在 `--target-dir` 按路径 `unlink` 已置入并校验通过的 `.zip`**——统一保留为可被后续幂等重放/写入安全吸收（adopt）或由未持有 `.publish_import.lock` 的 §0 B2 `os.replace` 原子覆盖的可复用孤儿，从根源消除 PG 断连或与 B2 并发时的跨锁误删风险。
+     - **未知提交结果路径**（`COMMIT` 期间超时/断连）：**绝对禁止立即删文件！** 通过独立重连并核对 DB 实例/timeline/postmaster 身份、主库 `NOT pg_is_in_recovery()`、WAL LSN 前进与 `pg_xact_status` 后，持 `B2_GENERATION_LOCK_KEY` 按 `new_items` 查询核对：
+       - 若主库事务 `committed` 且全部 `new_items` 匹配 → 返回成功；
+       - 若主库事务 `aborted` 且 0 行匹配 → 清理 `.incoming/<bundle_id>-<pid>/`、保留已置入有效 `.zip` 作为可复用孤儿并抛出原提交异常（绝不按路径 `unlink`）；
+       - 若出现状态冲突或重连/权限核对失败 → fail-closed 抛出 `PublishUnknownCommitError` 并保留全部已落地文件。
 
 ---
 
