@@ -95,7 +95,7 @@ struct SettingsStoreProductionTests {
         #expect(store.settings == initial)
     }
 
-    @Test("resetAllProgress: 端口被调（toCapital=10 万）；本地 totalCapital→10 万，其它字段不变")
+    @Test("resetAllProgress: 端口被调（toCapital=默认初始资金）；本地 totalCapital 恢复，其它字段不变")
     func resetAllProgress_callsPortAndSetsDefaultCapital() async throws {
         let initial = AppSettings(commissionRate: 0.0001, minCommissionEnabled: true,
                                   totalCapital: 999, displayMode: .dark)
@@ -103,11 +103,26 @@ struct SettingsStoreProductionTests {
         let port = FakeTrainingResetPort()
         let store = SettingsStore(settingsDAO: dao, resetPort: port)
         try await store.resetAllProgress()
-        #expect(port.resetToCapital == 100_000)
-        #expect(store.settings.totalCapital == 100_000)
+        #expect(port.resetToCapital == AppSettings.defaultTotalCapital)
+        #expect(store.settings.totalCapital == AppSettings.defaultTotalCapital)
         #expect(store.settings.commissionRate == 0.0001)
         #expect(store.settings.minCommissionEnabled == true)
         #expect(store.settings.displayMode == .dark)
+    }
+
+    @Test("resetAllProgress: 优先使用自定义 initialCapital 重置资金")
+    func resetAllProgress_usesCustomInitialCapital() async throws {
+        let initial = AppSettings(commissionRate: 0.0002, minCommissionEnabled: false,
+                                  totalCapital: 120_000, displayMode: .light, initialCapital: 500_000)
+        let dao = StubSettingsDAO(load: .success(initial))
+        let port = FakeTrainingResetPort()
+        let store = SettingsStore(settingsDAO: dao, resetPort: port)
+        try await store.resetAllProgress()
+        #expect(port.resetToCapital == 500_000)
+        #expect(store.settings.totalCapital == 500_000)
+        #expect(store.settings.initialCapital == 500_000)
+        #expect(store.settings.commissionRate == 0.0002)
+        #expect(store.settings.displayMode == .light)
     }
 
     @Test("resetAllProgress: 端口抛错 → 上抛 + 本地 capital 不变")
@@ -229,8 +244,104 @@ struct SettingsStoreProductionTests {
         async let b: Void = store.resetAllProgress()
         _ = try await (a, b)
 
-        #expect(store.settings.totalCapital == 100_000)   // 串行结果稳定：reset 设默认 10 万
+        #expect(store.settings.totalCapital == AppSettings.defaultTotalCapital)   // 串行结果稳定：reset 设默认初始资金
         #expect(store.settings.commissionRate == 0.0009)
+    }
+
+    @Test("concurrent update(initialCapital)+reset: 串行后 reset 使用新 initialCapital")
+    func concurrentUpdateInitialCapital_andResetAllProgress_usesUpdatedCapital() async throws {
+        let dao = GatedSettingsDAO(AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
+                                               totalCapital: 120_000, displayMode: .system))
+        let port = FakeTrainingResetPort()
+        let store = SettingsStore(settingsDAO: dao, resetPort: port)
+
+        async let u: Void = store.update { $0.initialCapital = 500_000 }
+        await withCheckedContinuation { cont in
+            DispatchQueue.global().async { dao.didEnterSave.wait(); cont.resume() }
+        }
+        async let r: Void = store.resetAllProgress()
+        dao.mayFinishSave.signal()
+        _ = try await (u, r)
+
+        #expect(port.resetToCapital == 500_000)
+        #expect(store.settings.totalCapital == 500_000)
+        #expect(store.settings.initialCapital == 500_000)
+    }
+
+    @Test("updateInitialCapitalAndReset: 持久化 initialCapital + 调 port 重置 + 更新双字段")
+    func updateInitialCapitalAndReset_happyPath() async throws {
+        let initial = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
+                                  totalCapital: 150_000, displayMode: .dark, initialCapital: 100_000)
+        let dao = StubSettingsDAO(load: .success(initial))
+        let port = FakeTrainingResetPort()
+        let store = SettingsStore(settingsDAO: dao, resetPort: port)
+
+        try await store.updateInitialCapitalAndReset(to: 2_000_000)
+
+        #expect(dao.savedSettings?.initialCapital == 2_000_000)
+        #expect(dao.savedSettings?.commissionRate == 0.0003)
+        #expect(port.resetToCapital == 2_000_000)
+        #expect(store.settings.initialCapital == 2_000_000)
+        #expect(store.settings.totalCapital == 2_000_000)
+    }
+
+    @Test("updateInitialCapitalAndReset: loadError / 越界 / nil port 均 fail-fast 且不写库或调 port")
+    func updateInitialCapitalAndReset_failFastGuards() async throws {
+        let dfErr = AppError.persistence(.diskFull)
+        let errDao = StubSettingsDAO(load: .failure(dfErr))
+        let errPort = FakeTrainingResetPort()
+        let errStore = SettingsStore(settingsDAO: errDao, resetPort: errPort)
+        await #expect(throws: dfErr) { try await errStore.updateInitialCapitalAndReset(to: 500_000) }
+        #expect(errDao.savedSettings == nil)
+        #expect(errPort.resetToCapital == nil)
+
+        for bad in [0.0, -1.0, 5_000.0, 200_000_000.0, .nan, .infinity] {
+            let dao = StubSettingsDAO(load: .success(.default))
+            let port = FakeTrainingResetPort()
+            let store = SettingsStore(settingsDAO: dao, resetPort: port)
+            await #expect(throws: AppError.self) { try await store.updateInitialCapitalAndReset(to: bad) }
+            #expect(dao.savedSettings == nil)
+            #expect(port.resetToCapital == nil)
+        }
+
+        let noPortDao = StubSettingsDAO(load: .success(.default))
+        let noPortStore = SettingsStore(settingsDAO: noPortDao)
+        await #expect(throws: AppError.internalError(module: "P6", detail: "updateInitialCapitalAndReset 需注入 TrainingResetPort")) {
+            try await noPortStore.updateInitialCapitalAndReset(to: 500_000)
+        }
+        #expect(noPortDao.savedSettings == nil)
+    }
+
+    @Test("updateInitialCapitalAndReset: saveSettings 失败 → 不调 port + 本地 settings 不变")
+    func updateInitialCapitalAndReset_saveFails_doesNotCallPortOrMutate() async throws {
+        let initial = AppSettings.default
+        let dao = StubSettingsDAO(load: .success(initial))
+        dao.saveError = AppError.persistence(.diskFull)
+        let port = FakeTrainingResetPort()
+        let store = SettingsStore(settingsDAO: dao, resetPort: port)
+
+        await #expect(throws: AppError.persistence(.diskFull)) {
+            try await store.updateInitialCapitalAndReset(to: 2_000_000)
+        }
+        #expect(port.resetToCapital == nil)
+        #expect(store.settings == initial)
+    }
+
+    @Test("updateInitialCapitalAndReset: port 失败 → 保留已落盘 initialCapital（防 split-brain）+ totalCapital 不变")
+    func updateInitialCapitalAndReset_portFails_keepsCommittedInitialCapitalNoSplitBrain() async throws {
+        let initial = AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
+                                  totalCapital: 250_000, displayMode: .system, initialCapital: 100_000)
+        let dao = StubSettingsDAO(load: .success(initial))
+        let port = FakeTrainingResetPort()
+        port.error = AppError.persistence(.diskFull)
+        let store = SettingsStore(settingsDAO: dao, resetPort: port)
+
+        await #expect(throws: AppError.persistence(.diskFull)) {
+            try await store.updateInitialCapitalAndReset(to: 2_000_000)
+        }
+        #expect(dao.savedSettings?.initialCapital == 2_000_000)
+        #expect(store.settings.initialCapital == 2_000_000)
+        #expect(store.settings.totalCapital == 250_000)
     }
 }
 

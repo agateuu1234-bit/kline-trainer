@@ -417,19 +417,29 @@ public struct AppSettings: Equatable, Sendable {
     public var minCommissionEnabled: Bool
     public var totalCapital: Double
     public var displayMode: DisplayMode
+    public var initialCapital: Double
 
-    public init(commissionRate: Double, minCommissionEnabled: Bool, totalCapital: Double, displayMode: DisplayMode) {
+    public init(commissionRate: Double,
+                minCommissionEnabled: Bool,
+                totalCapital: Double,
+                displayMode: DisplayMode,
+                initialCapital: Double = AppSettings.defaultTotalCapital) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
         self.displayMode = displayMode
+        self.initialCapital = initialCapital
     }
 }
 
 public extension AppSettings {
-    /// 单一来源：初始/重置资金 10 万元（plan_v1.5 §6.4 + L861）。
+    /// 单一来源：初始/重置资金 100 万元（自定义初始资金默认值，替代原 10 万元）。
     /// AppSettings.default、loadSettings 缺键默认、resetCapital、TrainingResetPort 重置目标 统一引用，杜绝魔法数漂移。
-    static let defaultTotalCapital: Double = 100_000
+    static let defaultTotalCapital: Double = 1_000_000
+    /// 自定义初始资金允许范围（1 ~ 10000 万元 → ¥10,000 ~ ¥100,000,000）。
+    static let minInitialCapital: Double = 10_000
+    static let maxInitialCapital: Double = 100_000_000
+    static let initialCapitalRange: ClosedRange<Double> = minInitialCapital...maxInitialCapital
 }
 
 // MARK: - Named default (Wave 2 顺位 10 引入；P6 forceResetAndReload reset 目标值)
@@ -439,6 +449,7 @@ public extension AppSettings {
     static let `default` = AppSettings(
         commissionRate: 0.0001,      // §6.4 佣金初始值 1（万分之一）
         minCommissionEnabled: false, // §6.4 未规定 免5 初始值；false=免5（无最低 5 元）
-        totalCapital: AppSettings.defaultTotalCapital,   // §6.4 重置资金 → 10 万元
-        displayMode: .system)
+        totalCapital: AppSettings.defaultTotalCapital,   // 默认/重置资金 → 100 万元
+        displayMode: .system,
+        initialCapital: AppSettings.defaultTotalCapital)
 }

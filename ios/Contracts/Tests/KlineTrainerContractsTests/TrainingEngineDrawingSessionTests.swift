@@ -829,7 +829,7 @@ struct TrainingEngineDrawingSessionTests {
         let reviewLossy = try callSiteCount("setReviewLossy(")
         #expect(!reviewLossy.isEmpty)
         #expect(reviewLossy.allSatisfy {
-            $0.file.hasSuffix("/TrainingEngine/TrainingSessionCoordinator.swift") || $0.file.hasSuffix("/TrainingEngine/TrainingEngine.swift")
+            $0.file.hasSuffix("/TrainingEngine/TrainingSessionCoordinator+Review.swift") || $0.file.hasSuffix("/TrainingEngine/TrainingEngine.swift")
         })
         // setReviewDrawings 零 Sources/ 调用点（其定义委托 setReviewLossy；定义本身按 "func"+pattern 扣掉）
         #expect(try callSiteCount("setReviewDrawings(").isEmpty)

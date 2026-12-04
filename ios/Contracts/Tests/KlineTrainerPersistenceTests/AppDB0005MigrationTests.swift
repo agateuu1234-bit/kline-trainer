@@ -81,7 +81,7 @@ final class AppDB0005MigrationTests: XCTestCase {
         try q.write { db in try db.execute(sql: "INSERT OR REPLACE INTO settings(key,value) VALUES ('total_capital','-1.0')") }
         try AppDBMigrations.makeMigrator().migrate(q)
         let cap = try q.read { try String.fetchOne($0, sql: "SELECT value FROM settings WHERE key='total_capital'") }
-        XCTAssertEqual(Double(cap!)!, 100_000, accuracy: 1e-6)   // 负值已清为默认 10万（非负）
+        XCTAssertEqual(Double(cap!)!, AppSettings.defaultTotalCapital, accuracy: 1e-6)   // 负值已清为默认（非负）
         // 迁移后 loadSettings 不再因负值抛 .dbCorrupted（开局不 brick）
         XCTAssertNoThrow(try DefaultAppDB(dbPath: dbURL).loadSettings())
     }

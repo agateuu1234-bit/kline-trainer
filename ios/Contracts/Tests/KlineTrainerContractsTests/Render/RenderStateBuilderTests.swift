@@ -75,7 +75,7 @@ struct RenderStateBuilderTests {
         #expect(abs(vp.geometry.candleStep - 10) < 1e-9)
     }
 
-    @Test("priceRange：用可见切片经 PriceRange.calculate（含 5% 扩展）")
+    @Test("priceRange：用可见切片经 PriceRange.calculate（按可见振幅留白）")
     func priceRange() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
@@ -1267,7 +1267,7 @@ struct RenderStateBuilderTests {
         // 构造要点（缺一条分叉就出不来）：
         //   ① 面板周期是**聚合**周期（.m60），其当前那根 aggregate 的 endGlobalIndex > tick（还没走完）；
         //   ② 该 aggregate 自报一个**宽**区间（high 30 / low 1），而它已揭示的 m3 前缀是**窄**的（high 11 / low 9）
-        //      → 合成 partial 后 PriceRange 必然不同（`PriceRange.calculate` 的 ×0.95/×1.05 不会把差异抹平）；
+        //      → 合成 partial 后 PriceRange 必然不同（`PriceRange.calculate` 的可见振幅留白不会把差异抹平）；
         //   ③ 可见 slice 的最后一根就是当前那根（preview 的 reveal 钳位天然满足）。
         let e = makeAggregateDivergenceEngine()          // 见下方 helper
         let bounds = CGRect(x: 0, y: 0, width: 320, height: 480)
