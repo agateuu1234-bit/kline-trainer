@@ -224,4 +224,70 @@ struct TextInputFlowTests {
         #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: reviewEngine) == false)
         #expect(reviewEngine.drawings[0].text == "复盘只读")
     }
+
+    @Test("D191：收起键盘提交非空草稿并保留安静底栏输入态、解锁直拖且渲染尾巴 ◎ 同心圆")
+    func keyboardDismissCommitsKeepsBarOpenEnablesDragAndShowsTailRing() throws {
+        let e = TrainingEngine.preview()
+        let m = mapper()
+        let p = e.upperPanel.period
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
+        e.recordRenderBounds(bounds, panel: .upper)
+        e.recordRenderBounds(bounds, panel: .lower)
+        e.beginDrawingSession(tool: .text)
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+
+        let anchor = DrawingAnchor(period: p, candleIndex: 5, price: 60)
+        let tail = TextTool.defaultTailAnchor(from: anchor, mapper: m)
+        e.drawingSession.beginTextCreation(
+            panel: .upper,
+            anchor: anchor,
+            tailAnchor: tail,
+            style: DrawingTextDefaultStyle(fontSize: 14, textColorToken: .orange, textForm: .borderTransparent)
+        )
+
+        // ① 空白时按键盘完成收起：保持 .creating 底栏不入库
+        e.drawingSession.updateTextDraft("   ")
+        e.drawingSession.setTextKeyboardFocused(false)
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e, keepEditingBarOpen: true) == false)
+        #expect(e.drawings.isEmpty)
+        #expect(e.drawingSession.isTextEditingActive == true)
+
+        // ② 非空时收起键盘：入库选中、底栏切入安静 .editing、允许直接拖动且渲染态显示尾巴 ◎ 同心圆
+        e.drawingSession.updateTextDraft("键盘完成直拖")
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e, keepEditingBarOpen: true) == true)
+        let saved = try #require(e.drawings.first)
+        #expect(saved.text == "键盘完成直拖")
+        #expect(e.drawingSession.selectedDrawingID == saved.id)
+        #expect(e.drawingSession.activeTextEdit?.kind == .editing(drawingID: saved.id, originalText: "键盘完成直拖"))
+        #expect(e.drawingSession.activeTextEdit?.isKeyboardFocused == false)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == true)
+        let drawState = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+        #expect(drawState.selectedNodeIndex == DrawingNodeGeometry.textTailNodeIndex)
+
+        // ③ 重编辑改字收起键盘：写库并同步 originalText，再点底栏完成零重复写入
+        e.drawingSession.setTextKeyboardFocused(true)
+        e.drawingSession.updateTextDraft("二次改字")
+        e.drawingSession.setTextKeyboardFocused(false)
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e, keepEditingBarOpen: true) == true)
+        #expect(e.drawings[0].text == "二次改字")
+        #expect(e.drawingSession.activeTextEdit?.kind == .editing(drawingID: saved.id, originalText: "二次改字"))
+        let revAfterDismiss = e.drawingsRevision
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e) == false)
+        #expect(e.drawingsRevision == revAfterDismiss)
+        #expect(e.drawingSession.isTextEditingActive == false)
+
+        // ④ .select 态点中带框与 .plain 气泡：带框常显尾巴 ◎ 同心圆且可直拖，.plain 节点索引为 nil
+        e.drawingSession.setMode(.select)
+        let tapPt = CGPoint(x: m.indexToX(anchor.candleIndex), y: m.priceToY(anchor.price))
+        DrawingEditRouter.handleSelectTap(point: tapPt, panel: .upper, mapper: m, engine: e)
+        let selectState = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+        #expect(selectState.selectedNodeIndex == DrawingNodeGeometry.textTailNodeIndex)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == true)
+
+        e.drawingSession.clearTextEdit()
+        DrawingEditRouter.applyPanelTextStyleMutation({ $0.textForm = .plain }, engine: e)
+        #expect(e.drawings[0].textForm == .plain)
+        let plainState = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+        #expect(plainState.selectedNodeIndex == nil)
+    }
 }

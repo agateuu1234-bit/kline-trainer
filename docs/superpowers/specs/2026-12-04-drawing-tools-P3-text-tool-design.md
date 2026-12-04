@@ -369,3 +369,15 @@
 | **Round 1** | **L2** · `opencode-go/glm-5.3`（`--thinking high`） | `read: 49, glob: 2, grep: 27`；10375 JSONL events；`errors: []` | `CHANGES_REQUIRED` | 识别 1 Critical（`DrawingObjectStyleEdit.swift:45` 字色覆盖风险）、4 Major（M1 测试桩迁移清单漏项、M2 `VisibleDrawingsAnchorIdentityGuardTests` `.editing` 例外、M3 `DrawingInteractionUISourceGuardTests` `:75` & `:357-371` 两处校验、M4 `switchPeriodCombo` 时序冲突）与 8 Minor → **全部修订落盘** |
 | **Round 2** | **L2** · `opencode-go/glm-5.3`（`--thinking high`） | `read: 43, glob: 1, grep: 25`；10150 JSONL events；`errors: []` | `CHANGES_REQUIRED` | 复验 R1 全部 C1/M1/M3/M4/Minor 已修复；新发现 1 Major（Q24 守卫表遗漏 `.creating` 瞬态预览例外）与 7 Minor（G14 `nodeDragInFlight` 字面量、G13 `clearSelection()` 路由、`textDefaultDelta` 撤销回放、空 mapper fail-closed、`isVisible` 委托、`DrawingNodeGeometry.swift:39-40` 注释等）→ **全部修订落盘** |
 | **Round 3** | **L2** · `opencode-go/glm-5.3`（`--thinking high`） | `read: 14, glob: 1, grep: 5`；6127 JSONL events；`errors: []` | **`PASS`** | R2 全部 8 项修复复验通过；仅 1 条非阻塞 Minor 行号指针笔误（母 Spec `:201` 实为 `:200`）→ 已在本版同步修正，Spec 达到零阻塞可进入用户确认与 Plan 阶段 |
+
+---
+
+### D191　真机验收修订：静默底栏输入态可直拖 + 选中文字尾巴常显 `◎` 同心圆（2026-12-04，合入 PR #245）
+
+根据真机交互验收与用户确认决议（保留其余工具「先选中再拖节点」既有规则，不扩展未选中直拖）：
+
+1. **解除底栏安静输入条对拖动的封锁**：
+   - `DrawingEditRouter.nodeDragPreconditions(engine:panel:point:)` 先复核 `textInputShields`（避免拖穿输入条卡片），随后仅在「系统键盘聚焦弹出中（`isKeyboardFocused == true`）」或「新建草稿尚未落库（`.creating`）」时拒收拖动；当既有已选 `.text` 气泡处于底栏安静编辑态（`.editing` 且 `!isKeyboardFocused`）时，允许用户**直接拖动气泡本体或尾巴尖**，无需先点空白关闭输入条。
+   - 键盘按「完成」收起焦点（`isKeyboardFocused` 转为 `false`）时调用 `DrawingEditRouter.commitOrCancelTextEdit(engine: engine, keepEditingBarOpen: true)`：若当前非空草稿尚未入库或文本已修改，先自动提交并选中该气泡，同时保持底栏安静输入条挂载（转入 `.editing(..., keyboardFocused: false)`）以便紧接着拖动气泡或尾巴尖；若仍为空白则维持 `.creating` 输入条等待补充文字。
+2. **选中带框文字标注常显 `◎` 同心圆**：
+   - `RenderStateBuilder.make` 在计算 `selectedNodeIndex` 时，对任何处于选中态（无论 `.draw` 或 `.select` 模式）的带框 `.text` 标注（`textForm != .plain && tailAnchor != nil`），默认输出 `DrawingNodeGeometry.textTailNodeIndex`（`0`），使尾巴尖节点稳定渲染 `●` + 同墨 `◎` 外环靶标，`.plain` 保持返回 `nil`。

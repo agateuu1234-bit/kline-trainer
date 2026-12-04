@@ -81,6 +81,12 @@ public enum RenderStateBuilder {
                     return owner.anchorIndex
                 }
             }
+            // D191：选中带框文字标注时（无论 .draw 或 .select 态）默认在可见尾巴尖显示 ◎ 同心圆提示可拖
+            if let drawing = visible.last(where: { $0.id == selID }),
+               drawing.toolType == .text {
+                return (drawing.textForm != .plain && drawing.tailAnchor != nil)
+                    ? DrawingNodeGeometry.textTailNodeIndex : nil
+            }
             if engine.drawingSession.mode == .draw {
                 guard engine.drawingSession.pendingAnchors.isEmpty,
                       let drawing = visible.last(where: { $0.id == selID }),

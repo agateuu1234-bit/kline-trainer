@@ -128,7 +128,18 @@ enum DrawingEditRouter {
         case .pending:          return false
         case .rect(let shield): if shield.contains(point) { return false }
         }
-        guard !session.isTextEditingActive else { return false }
+        if let inputShield = session.textInputShields[panel == .upper ? 0 : 1],
+           inputShield.contains(point) {
+            return false
+        }
+        // D191：底栏安静输入条挂起（!isKeyboardFocused）且处于既有 .text 气泡的 .editing 态时允许直接拖移；
+        // 键盘弹出中或新建草稿（.creating）尚未定稿时仍拒收拖动。
+        if let edit = session.activeTextEdit {
+            guard !edit.isKeyboardFocused,
+                  case .editing(let editingID, _) = edit.kind,
+                  session.selectedDrawingID == editingID
+            else { return false }
+        }
         // ④ 引擎所有**不需要 mapper 就能判**的拒收门 —— ⛔ 不在这里重抄一份（D134b）
         return editableIgnoringGeometry(engine: engine)
     }
@@ -458,22 +469,31 @@ enum DrawingEditRouter {
         }
     } }
 
-    /// P3（Q1 / D188）：定稿或取消当前活跃文字编辑会话（创建与重编辑共用的唯一提交/回退收口）。
+    /// P3（Q1 / D188 / D191）：定稿或取消当前活跃文字编辑会话（创建与重编辑共用的唯一提交/回退收口）。
+    /// - Parameter keepEditingBarOpen: 收起键盘时传 `true`，非空草稿提交/更新后保留底栏安静输入条以便继续拖移气泡/尾巴或二次改字。
     @discardableResult
-    static func commitOrCancelTextEdit(engine: TrainingEngine) -> Bool {
+    static func commitOrCancelTextEdit(engine: TrainingEngine, keepEditingBarOpen: Bool = false) -> Bool {
         guard !nodeDragInFlight(engine: engine) else { return false }
         let session = engine.drawingSession
         guard let edit = session.activeTextEdit else { return false }
-        session.clearTextEdit()
+        let trimmed = edit.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if keepEditingBarOpen {
+            guard !edit.isKeyboardFocused, engine.flow.mode != .review else { return false }
+            guard !trimmed.isEmpty else { return false }
+        } else {
+            session.clearTextEdit()
+        }
         guard engine.flow.mode != .review else { return false }
         guard let mapper = session.viewportMapper(for: edit.panel) else { return false }
 
-        let trimmed = edit.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         switch edit.kind {
         case .creating(let anchor, let tailAnchor, let style):
             guard !trimmed.isEmpty else {
                 session.clearSelection()
                 return false
+            }
+            if keepEditingBarOpen {
+                session.clearTextEdit()
             }
             let effectiveTail = (style.textForm == .plain) ? nil : tailAnchor
             let staged = DrawingObject(
@@ -493,11 +513,21 @@ enum DrawingEditRouter {
             let beforeCount = engine.drawings.count
             session.stageTextCreation(staged)
             commitPendingAndSelect(panel: edit.panel, mapper: mapper, engine: engine)
-            return engine.drawings.count == beforeCount + 1
+            let committed = engine.drawings.count == beforeCount + 1
+            if keepEditingBarOpen, committed,
+               let saved = engine.drawings.last, saved.toolType == .text {
+                session.beginTextEditing(drawing: saved, panel: edit.panel, keyboardFocused: false)
+            }
+            return committed
 
         case .editing(let drawingID, let originalText):
             guard !trimmed.isEmpty, edit.draftText != originalText else { return false }
-            return engine.updateDrawingText(id: drawingID, text: edit.draftText)
+            let updated = engine.updateDrawingText(id: drawingID, text: edit.draftText)
+            if keepEditingBarOpen, updated,
+               let fresh = engine.drawings.last(where: { $0.id == drawingID && $0.toolType == .text }) {
+                session.beginTextEditing(drawing: fresh, panel: edit.panel, keyboardFocused: false)
+            }
+            return updated
         }
     }
 

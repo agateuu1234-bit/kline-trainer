@@ -155,7 +155,7 @@ struct TextNodeAndDragTests {
         #expect(moved != nil)
     }
 
-    @Test("nodeDragPreconditions 在 locked == true 或 isTextEditingActive == true 时拒收拖动")
+    @Test("nodeDragPreconditions：locked/键盘弹出/.creating/输入条盾区拒收，底栏安静编辑态放行直拖")
     func nodeDragPreconditionsBlockedWhenLockedOrEditingText() {
         let e = TrainingEngine.preview()
         let p = e.upperPanel.period
@@ -168,13 +168,37 @@ struct TextNodeAndDragTests {
         e.drawingSession.setSelection(id: "T1", panel: .upper)
         #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == true)
 
-        // 编辑态激活时不允许拖气泡/尾巴
+        // D191：选中气泡后底栏安静输入条（!isKeyboardFocused）允许直接拖气泡/尾巴
         e.drawingSession.beginTextEditing(drawing: obj, panel: .upper, keyboardFocused: false)
-        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == false)
-        e.drawingSession.clearTextEdit()
         #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == true)
 
-        // 锁定时同样拒收
+        // 若触点落在输入条盾区内，仍必须拒收
+        e.drawingSession.setTextInputShield(CGRect(x: 0, y: 0, width: 100, height: 50), panel: .upper)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: CGPoint(x: 10, y: 10)) == false)
+        e.drawingSession.clearTextInputShields()
+
+        // 系统键盘聚焦弹出时拒收拖动
+        e.drawingSession.setTextKeyboardFocused(true)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == false)
+
+        // 新建草稿未定稿前（即使键盘收起）拒收拖动
+        e.drawingSession.setMode(.draw)
+        e.drawingSession.beginTextCreation(
+            panel: .upper,
+            anchor: DrawingAnchor(period: p, candleIndex: 0, price: 10),
+            tailAnchor: nil,
+            style: e.drawingSession.textDefaultStyle
+        )
+        #expect(e.drawingSession.isTextEditingActive == true)
+        e.drawingSession.setTextKeyboardFocused(false)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == false)
+
+        // 重新选中后恢复放行，锁定时拒收
+        e.drawingSession.clearTextEdit()
+        e.drawingSession.setMode(.select)
+        e.drawingSession.setSelection(id: "T1", panel: .upper)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == true)
+
         #expect(e.setDrawingLocked(id: "T1", locked: true) == true)
         #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: .zero) == false)
     }

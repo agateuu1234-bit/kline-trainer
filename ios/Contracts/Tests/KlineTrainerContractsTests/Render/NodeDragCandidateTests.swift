@@ -990,6 +990,27 @@ struct NodeDragCandidateTests {
             let updated = try #require(engine.drawings.first(where: { $0.id == "CAT-TXT" }))
             #expect(updated.anchors == [anchor])
             #expect(updated.tailAnchor?.candleIndex == tail.candleIndex + 3)
+
+            // D191：真机 .select 点选气泡唤起安静底栏输入条后，尾巴与气泡本体仍可直接拖动且 ◎ 常显
+            let tapPoint = CGPoint(x: mapper.indexToX(anchor.candleIndex), y: mapper.priceToY(anchor.price))
+            coord.handleDrawingTapForTesting(at: tapPoint)
+            #expect(engine.drawingSession.activeTextEdit == DrawingSession.TextEditSession(
+                kind: .editing(drawingID: "CAT-TXT", originalText: "Catalyst标注"),
+                panel: .upper,
+                draftText: "Catalyst标注",
+                isKeyboardFocused: false
+            ))
+            #expect(view.renderState.selectedNodeIndex == DrawingNodeGeometry.textTailNodeIndex)
+
+            coord.captureNodeDragCandidateForTesting(at: tapPoint)
+            #expect(coord.nodeDragCandidateForTesting?.mode == .textTranslate)
+            #expect(coord.acceptNodeDragCandidateForTesting() == true)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2, y: 0), phase: .began)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2, y: 0), phase: .ended)
+
+            let translated = try #require(engine.drawings.first(where: { $0.id == "CAT-TXT" }))
+            #expect(translated.anchors[0].candleIndex == anchor.candleIndex + 2)
+            #expect(translated.tailAnchor?.candleIndex == tail.candleIndex + 5)
         }
     }
 }

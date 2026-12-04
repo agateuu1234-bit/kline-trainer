@@ -1015,7 +1015,12 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     ),
                     isKeyboardFocused: Binding(
                         get: { engine.drawingSession.activeTextEdit?.isKeyboardFocused ?? false },
-                        set: { engine.drawingSession.setTextKeyboardFocused($0) }
+                        set: { focused in
+                            engine.drawingSession.setTextKeyboardFocused(focused)
+                            if !focused {
+                                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine, keepEditingBarOpen: true)
+                            }
+                        }
                     ),
                     onSubmitText: {},
                     onDismissTap: { _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine) }
