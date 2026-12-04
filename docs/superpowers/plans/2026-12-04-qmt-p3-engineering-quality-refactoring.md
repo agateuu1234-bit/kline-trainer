@@ -143,7 +143,7 @@ Layer 6: qmt_pilot.py (~375L, fan-out=10 [不高于基线 10]: generate_training
   - 验证：`pytest backend/tests/test_training_set_validate.py backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs` 全过且 0 skipped；`pytest --collect-only -q backend/tests/publish_compose_e2e.py` 无导入错误。
   - 提交：`refactor(qmt-p3): decouple P3 test fixtures, split validator tests, and add DAG guardrails`。
 
-- [ ] **Step 6：全量验证、记录前后对比证据、L3 Pre-PR 独立审阅与发起 PR**
+- [x] **Step 6：全量验证、记录前后对比证据、L3 Pre-PR 独立审阅与发起 PR**
   - 运行离线 P3 测试、全仓 `pytest backend/tests -q -rs`（清理 `.ruff_cache` 后）、`python3 tools/check_spec_consistency.py`、`pytest --collect-only -q backend/tests/publish_compose_e2e.py` 及真实 Docker E2E `pytest backend/tests/publish_compose_e2e.py -q -rs`（若当前宿主机 Docker 不可用，则在 §3.1 诚实记录原因）、增量质量检查（对比 `origin/main` 与 `67e1de27`）及全仓 `./scripts/quality-check.sh --python`。
   - 更新 §3.1 Before/After 实测表并提交。
   - 由 `codex_sol_high`（L3 via `omp_review`）执行完整分支 diff 与证据的独立 Pre-PR 审阅，PASS 后记入 §4，推送分支并创建 PR。
@@ -205,4 +205,22 @@ Round 1 blockers resolved in Round 2:
 - **本轮动作与验证路径**：已在 [qmt_pilot.py](file:///Users/maziming/orca/workspaces/Prj_Kline%20trainer/QMT%E9%87%8D%E6%9E%84/backend/qmt_pilot.py) 导入 `Callable` 并保留 `fs_type_probe` 声明、在 [test_training_set_validate.py](file:///Users/maziming/orca/workspaces/Prj_Kline%20trainer/QMT%E9%87%8D%E6%9E%84/backend/tests/test_training_set_validate.py) 固化 `get_type_hints` 与字段序校验、并在 [test_qmt_pilot.py](file:///Users/maziming/orca/workspaces/Prj_Kline%20trainer/QMT%E9%87%8D%E6%9E%84/backend/tests/test_qmt_pilot.py) 通过自有模拟连接验证 `pg_acquire < pg_unlock_done < conn_close < lock_fd_close` 完整链条；全部测试（离线 `58 passed`、全仓 `975 passed / 29 skipped`、Docker E2E `5 passed`）与静态门禁均已重跑通过。
 - **审阅策略与剩余预算**：第 5 轮继续沿用同级独立审阅器 `codex_sol_high`（`omp_review`）确认最终修复并获取 `PASS`，尚余自动硬上限内预算 `1` 轮（第 6 轮）。
 
-_待 L3 Round 5 完成后补充完整 L3 Pre-PR Review 实测台账。_
+```text
+Review: Branch refactor/qmt-p3-rightsizing Pre-PR Review @ fb0c0da2344e681179e8d942ca5a8f1d7aec2afe (base 0d1ddc6f1466c3cd0445ac5a0a111264d4fc3453)
+Tier: L3
+Reviewer requested: omp_review / openai-codex / gpt-6.2-sol / high (repository_read_only)
+Runtime observed: providers=['openai-codex'], models=['gpt-6.2-sol'], tools=['grep','read'] (R1-R4 also used 'glob'), errors=[]
+Reason: QMT P3 security-sensitive zip/tar parsing, flock/advisory lock discipline, PG 15 reconciliation transactions, and multi-module DAG decomposition
+Outcome: PASS
+Rounds: 5 / 5 / 6
+Failed invocations: 0
+Fallback / escalation: none
+Budget extensions:
+  - Round 4 (3 -> 4 / 6): R3 closed R1-R2 blockers and reported 1 DAG-boundary Major (qmt_pilot_report sys.modules lookup) + 3 concrete Minor parity items; fixed in 0aed1ef4, re-verified with full pytest + Docker E2E, same reviewer codex_sol_high.
+  - Round 5 (4 -> 5 / 6): R4 verified 0 Critical / 0 Major and reported 2 verifiable Minor items (Callable missing in qmt_pilot namespace for PilotOptions.__init__ type hints; lock-order test not observing owned conn close and completed PG unlock); fixed in fb0c0da2, re-verified with full pytest + Docker E2E, same reviewer codex_sol_high (1 round unused under hard limit 6).
+Unresolved blockers: None
+Blockers & findings resolved across Rounds 1-5:
+  - R1->R2 (7757ed0b, 091b024e): Fixed UnicodeDecodeError capture in training_set_zip.py, added audit_completed tracking for RUNNING pending vs no-source FAIL_TARGET_MISMATCH partial in resolve_source_verification, restored missing negative verdict export-gate test coverage.
+  - R3->R4 (0aed1ef4): Removed sys.modules.get("qmt_pilot") from qmt_pilot_report.py and subclassed PilotOptions in qmt_pilot.py; preserved primary error via close_fd_or_note(src_fd, exc) + CloseFd in publish_import_stage.py; restored outer ExitStack lock/connection teardown order in qmt_pilot.py; restored test_validate_catches_zlib_error_and_period_end_overflow.
+  - R4->R5 (fb0c0da2): Bound Callable & inherited fs_type_probe on qmt_pilot.PilotOptions; updated test_lock_release_holds_file_locks_until_after_pg_session_unlock to verify pg_acquire < pg_unlock_done < conn_close < lock_fd_close on an owned DB connection.
+```
