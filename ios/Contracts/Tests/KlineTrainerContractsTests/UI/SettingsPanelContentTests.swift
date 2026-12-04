@@ -104,6 +104,95 @@ struct SettingsPanelContentTests {
         #expect(SettingsPanelContent.initialCapitalErrorMessage(.notNumber)?.contains("有效数字") == true)
         #expect(SettingsPanelContent.initialCapitalErrorMessage(.outOfRange)?.contains("1~10000") == true)
     }
+
+    // MARK: - CommissionPreview（§4.6(2) 实时佣金试算）
+
+    @Test("makeCommissionPreview：万1 + 收最低5元 + 1万委托触发最低5元")
+    func commissionPreviewTriggersMinimumFiveYuan() {
+        let preview = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "1",
+            fallbackRate: 0.00025,
+            minCommissionEnabled: true,
+            sampleOrderAmount: 10_000
+        )
+        #expect(preview.sampleOrderAmount == 10_000)
+        #expect(abs(preview.effectiveRateTenThousandth - 1.0) < 1e-9)
+        #expect(preview.estimatedFeeText == "¥5.00")
+        #expect(preview.isMinimumTriggered == true)
+        #expect(preview.ruleHintText == "（已触发最低 5 元限制）")
+    }
+
+    @Test("makeCommissionPreview：万1 + 免5 按实际比例收取")
+    func commissionPreviewWaivesMinimumFiveYuan() {
+        let preview = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "1.000",
+            fallbackRate: 0.00025,
+            minCommissionEnabled: false,
+            sampleOrderAmount: 10_000
+        )
+        #expect(abs(preview.effectiveRateTenThousandth - 1.0) < 1e-9)
+        #expect(preview.estimatedFeeText == "¥1.00")
+        #expect(preview.isMinimumTriggered == false)
+        #expect(preview.ruleHintText == "（免 5 生效，按实际比例收取）")
+    }
+
+    @Test("makeCommissionPreview：万6 + 收最低5元 超过5元起收线")
+    func commissionPreviewAboveMinimumFiveYuan() {
+        let preview = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "6",
+            fallbackRate: 0.0001,
+            minCommissionEnabled: true,
+            sampleOrderAmount: 10_000
+        )
+        #expect(abs(preview.effectiveRateTenThousandth - 6.0) < 1e-9)
+        #expect(preview.estimatedFeeText == "¥6.00")
+        #expect(preview.isMinimumTriggered == false)
+        #expect(preview.ruleHintText == "（已超过 5 元起收线）")
+    }
+
+    @Test("makeCommissionPreview：万5 恰好等于5元不触发最低限制")
+    func commissionPreviewExactFiveYuanBoundary() {
+        let preview = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "5",
+            fallbackRate: 0.0001,
+            minCommissionEnabled: true,
+            sampleOrderAmount: 10_000
+        )
+        #expect(preview.estimatedFeeText == "¥5.00")
+        #expect(preview.isMinimumTriggered == false)
+        #expect(preview.ruleHintText == "（已超过 5 元起收线）")
+    }
+
+    @Test("makeCommissionPreview：零费率与非法输入回退 fallbackRate / 0")
+    func commissionPreviewZeroAndInvalidFallback() {
+        let zeroWaived = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "0",
+            fallbackRate: 0.00025,
+            minCommissionEnabled: false,
+            sampleOrderAmount: 10_000
+        )
+        #expect(zeroWaived.estimatedFeeText == "¥0.00")
+        #expect(zeroWaived.isMinimumTriggered == false)
+
+        let invalidUsesFallback = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "abc",
+            fallbackRate: 0.00025,
+            minCommissionEnabled: false,
+            sampleOrderAmount: 10_000
+        )
+        #expect(abs(invalidUsesFallback.effectiveRateTenThousandth - 2.5) < 1e-9)
+        #expect(invalidUsesFallback.estimatedFeeText == "¥2.50")
+
+        let invalidBothFallbackZero = SettingsPanelContent.makeCommissionPreview(
+            rateTenThousandthInput: "Infinity",
+            fallbackRate: -0.001,
+            minCommissionEnabled: true,
+            sampleOrderAmount: 10_000
+        )
+        #expect(invalidBothFallbackZero.effectiveRateTenThousandth == 0)
+        #expect(invalidBothFallbackZero.estimatedFeeText == "¥5.00")
+        #expect(invalidBothFallbackZero.isMinimumTriggered == true)
+    }
 }
 
 @Suite("SettingsPanelContent 重置资金文案（RFC-A R-plan-7-2：非破坏性）")

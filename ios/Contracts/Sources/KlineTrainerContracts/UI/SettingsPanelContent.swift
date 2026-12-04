@@ -19,7 +19,7 @@ public enum SettingsPanelContent {
     /// R-plan-6-1：输入层拒负费率，与 SettingsDAOImpl.saveSettings 守卫形成双层防护。
     public static func parseCommissionUIInput(_ input: String) -> Double? {
         let t = input.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty, let ui = Double(t), ui >= 0 else { return nil }
+        guard !t.isEmpty, let ui = Double(t), ui.isFinite, ui >= 0 else { return nil }
         return commissionRate(fromUIInputTenThousandth: ui)
     }
 
@@ -119,6 +119,60 @@ public enum SettingsPanelContent {
 
     public static func resetConfirmMessage(forInitialCapital capital: Double) -> String {
         "资金恢复为 \(formatCapitalYuan(capital))，并清除当前未完成的对局；历史训练记录保留。"
+    }
+
+    // MARK: - 佣金试算预览（§4.6(2)）
+    public struct CommissionPreview: Equatable, Sendable {
+        public let sampleOrderAmount: Double
+        public let effectiveRateTenThousandth: Double
+        public let estimatedFeeText: String
+        public let ruleHintText: String
+        public let isMinimumTriggered: Bool
+
+        public init(
+            sampleOrderAmount: Double,
+            effectiveRateTenThousandth: Double,
+            estimatedFeeText: String,
+            ruleHintText: String,
+            isMinimumTriggered: Bool
+        ) {
+            self.sampleOrderAmount = sampleOrderAmount
+            self.effectiveRateTenThousandth = effectiveRateTenThousandth
+            self.estimatedFeeText = estimatedFeeText
+            self.ruleHintText = ruleHintText
+            self.isMinimumTriggered = isMinimumTriggered
+        }
+    }
+
+    public static func makeCommissionPreview(
+        rateTenThousandthInput: String,
+        fallbackRate: Double,
+        minCommissionEnabled: Bool,
+        sampleOrderAmount: Double = 10_000
+    ) -> CommissionPreview {
+        let safeAmount = (sampleOrderAmount.isFinite && sampleOrderAmount >= 0) ? sampleOrderAmount : 0
+        let safeFallback = (fallbackRate.isFinite && fallbackRate >= 0) ? fallbackRate : 0
+        let decimalRate = parseCommissionUIInput(rateTenThousandthInput) ?? safeFallback
+        let rateTenThousandth = uiDisplayTenThousandth(fromCommissionRate: decimalRate)
+        let rawFee = safeAmount * rateTenThousandth * 0.0001
+        let effectiveFee = minCommissionEnabled ? max(5.0, rawFee) : rawFee
+        let isMinimumTriggered = minCommissionEnabled && rawFee < 5.0
+        let estimatedFeeText = String(format: "¥%.2f", locale: Locale(identifier: "en_US_POSIX"), effectiveFee)
+        let ruleHintText: String
+        if !minCommissionEnabled {
+            ruleHintText = "（免 5 生效，按实际比例收取）"
+        } else if isMinimumTriggered {
+            ruleHintText = "（已触发最低 5 元限制）"
+        } else {
+            ruleHintText = "（已超过 5 元起收线）"
+        }
+        return CommissionPreview(
+            sampleOrderAmount: safeAmount,
+            effectiveRateTenThousandth: rateTenThousandth,
+            estimatedFeeText: estimatedFeeText,
+            ruleHintText: ruleHintText,
+            isMinimumTriggered: isMinimumTriggered
+        )
     }
 
     // MARK: - 显示模式 label（§6.4：白天/夜间/跟随系统）
