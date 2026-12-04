@@ -139,6 +139,10 @@ public enum TrainingSetPeriodSemantics: Sendable {
         private var prevDatetime: Int64?
         private var prevPeriodEnd: Int64?
 
+        init(period: Period) {
+            self.period = period
+        }
+
         mutating func validate(_ candle: KLineCandle) throws {
             guard candle.period == period, candle.endGlobalIndex >= 0 else {
                 throw AppError.persistence(.dbCorrupted)
