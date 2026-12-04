@@ -44,7 +44,7 @@ public enum DrawingToolType: String, Codable, Equatable, Sendable, CaseIterable 
 public extension DrawingToolType {
     /// 当前真正实现了「落锚 → 提交」闭环的工具（与 DrawingToolRegistry.tools / toolsWithStyleMatrix / toolsWithNodes 同源对齐）。
     static let implemented: Set<DrawingToolType> = [
-        .horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler,
+        .horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler, .text,
     ]
 }
 
