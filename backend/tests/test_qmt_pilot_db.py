@@ -95,6 +95,7 @@ class _FakeConn:
     meta_has_non_owner_write_acl: bool = False
     meta_has_col_write_acl: bool = False
     public_can_create_schema: bool = False
+    meta_has_inheritance: bool = False
     meta_rows: list[dict[str, str]] = field(
         default_factory=lambda: [
             {"key": "role", "value": "pilot"},
@@ -130,6 +131,7 @@ class _FakeConn:
                 "meta_has_non_owner_write_acl": self.meta_has_non_owner_write_acl,
                 "meta_has_col_write_acl": self.meta_has_col_write_acl,
                 "public_can_create_schema": self.public_can_create_schema,
+                "meta_has_inheritance": self.meta_has_inheritance,
             }
         raise AssertionError(f"Unexpected fetchrow SQL: {sql}")
 
@@ -145,7 +147,7 @@ class _FakeConn:
         raise AssertionError(f"Unexpected fetchval SQL: {sql}")
 
     async def fetch(self, sql: str, *_args):
-        if "FROM public.pilot_meta" in sql:
+        if "FROM ONLY public.pilot_meta" in sql:
             return self.meta_rows
         if "c.relname = ANY" in sql:
             return [{"relname": name} for name in self.present_tables]
@@ -232,6 +234,7 @@ def test_reset_pilot_db_conn_fake_guards_and_lock_unlock_notes() -> None:
         {"meta_has_non_owner_write_acl": True},
         {"meta_has_col_write_acl": True},
         {"public_can_create_schema": True},
+        {"meta_has_inheritance": True},
     ):
         untrusted = _FakeConn(**flag)
         with pytest.raises(PilotDbBoundaryError) as err_untrusted:
@@ -292,19 +295,23 @@ def test_cli_main_reports_boundary_errors_and_dispatches(monkeypatch, capsys) ->
 
 @asynccontextmanager
 async def _disposable_pilot_db():
-    """在本地 127.0.0.1:5434 上创建唯一命名的隔离测试库与受限角色，退出时清理。"""
+    """在本地 127.0.0.1:5434 上创建唯一命名的隔离测试库与受限角色，仅清理本轮自建资源。"""
     suffix = uuid.uuid4().hex[:10]
     db_name = f"pilot_pytest_{suffix}"
     app_role = f"pilot_pytest_app_{suffix}"
     app_pass = "pilot_pytest_pw"
-    async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
-        await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
-        await sys_conn.execute(f"CREATE DATABASE {db_name}")
-        await sys_conn.execute(
-            f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            f"NOINHERIT NOREPLICATION PASSWORD '{app_pass}'"
-        )
+    created_db = False
+    created_role = False
     try:
+        async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+            await sys_conn.execute(f"CREATE DATABASE {db_name}")
+            created_db = True
+            await sys_conn.execute(
+                f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"NOINHERIT NOREPLICATION PASSWORD '{app_pass}'"
+            )
+            created_role = True
+
         admin_dsn = _db_dsn(db_name)
         app_dsn = _db_dsn(db_name, user=app_role, password=app_pass)
         schema_sql = (REPO_ROOT / "backend/sql/schema.sql").read_text(encoding="utf-8")
@@ -335,13 +342,16 @@ async def _disposable_pilot_db():
                 await adm.execute(stmt)
         yield db_name, app_role, app_dsn, admin_dsn
     finally:
-        async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
-            await sys_conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
-                db_name,
-            )
-            await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
-            await sys_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
+        if created_db or created_role:
+            async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+                if created_db:
+                    await sys_conn.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
+                        db_name,
+                    )
+                    await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
+                if created_role:
+                    await sys_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
 
 
 def test_real_pilot_container_role_sentinel_and_fingerprint() -> None:
@@ -388,22 +398,25 @@ def test_real_pilot_container_rejects_missing_or_tampered_sentinel() -> None:
         suffix = uuid.uuid4().hex[:10]
         probe_db = f"pilot_probe_{suffix}"
         other_role = f"pilot_other_{suffix}"
-        async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
-            with pytest.raises(PilotDbBoundaryError) as err_sys:
-                await assert_pilot_db(sys_conn)
-            assert err_sys.value.code == "pilot_meta_missing"
-
-            with pytest.raises(PilotDbBoundaryError) as err_sys_reset:
-                await reset_pilot_db_conn(sys_conn)
-            assert err_sys_reset.value.code == "pilot_meta_missing"
-
-            await sys_conn.execute(f"DROP DATABASE IF EXISTS {probe_db}")
-            await sys_conn.execute(f"CREATE DATABASE {probe_db}")
-            await sys_conn.execute(f"CREATE ROLE {other_role} LOGIN PASSWORD 'pw'")
-
+        created_db = False
+        created_role = False
         try:
+            async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+                with pytest.raises(PilotDbBoundaryError) as err_sys:
+                    await assert_pilot_db(sys_conn)
+                assert err_sys.value.code == "pilot_meta_missing"
+
+                await sys_conn.execute(f"CREATE DATABASE {probe_db}")
+                created_db = True
+                await sys_conn.execute(f"CREATE ROLE {other_role} LOGIN PASSWORD 'pw'")
+                created_role = True
+
             probe_dsn = _db_dsn(probe_db)
             async with _open_pg(probe_dsn) as probe_conn:
+                with pytest.raises(PilotDbBoundaryError) as err_empty_reset:
+                    await reset_pilot_db_conn(probe_conn)
+                assert err_empty_reset.value.code == "pilot_meta_missing"
+
                 await probe_conn.execute(
                     "CREATE VIEW public.pilot_meta AS "
                     "SELECT 'role'::text AS key, 'pilot'::text AS value"
@@ -437,9 +450,17 @@ def test_real_pilot_container_rejects_missing_or_tampered_sentinel() -> None:
                     await reset_pilot_db_conn(probe_conn)
                 assert err_owner.value.code == "pilot_sentinel_untrusted"
         finally:
-            async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
-                await sys_conn.execute(f"DROP DATABASE IF EXISTS {probe_db}")
-                await sys_conn.execute(f"DROP ROLE IF EXISTS {other_role}")
+            if created_db or created_role:
+                async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+                    if created_db:
+                        await sys_conn.execute(
+                            "SELECT pg_terminate_backend(pid) "
+                            "FROM pg_stat_activity WHERE datname = $1",
+                            probe_db,
+                        )
+                        await sys_conn.execute(f"DROP DATABASE IF EXISTS {probe_db}")
+                    if created_role:
+                        await sys_conn.execute(f"DROP ROLE IF EXISTS {other_role}")
 
     asyncio.run(_scenario())
 
@@ -469,6 +490,52 @@ async def _seed_pilot_rows(app_conn: asyncpg.Connection) -> None:
         "INSERT INTO public.pilot_stock_source (stock_code, sha_1m, sha_daily) "
         "VALUES ('000001.SZ', 'aaa', 'bbb')"
     )
+
+
+async def _assert_inheritance_and_drift_rejected(
+    db_name: str, app_role: str, app_dsn: str, admin_dsn: str
+) -> None:
+    async with _open_pg(admin_dsn) as adm:
+        await adm.execute("CREATE TABLE public.pilot_meta_child () INHERITS (public.pilot_meta)")
+        try:
+            with pytest.raises(PilotDbBoundaryError) as err_meta_inh:
+                await reset_pilot_db_conn(adm)
+            assert err_meta_inh.value.code == "pilot_sentinel_untrusted"
+        finally:
+            await adm.execute("DROP TABLE public.pilot_meta_child")
+
+        await adm.execute("CREATE TABLE public.stocks_child () INHERITS (public.stocks)")
+        try:
+            with pytest.raises(PilotDbBoundaryError) as err_tbl_inh:
+                await reset_pilot_db_conn(adm)
+            assert err_tbl_inh.value.code == "pilot_schema_incomplete"
+        finally:
+            await adm.execute("DROP TABLE public.stocks_child")
+
+        await adm.execute(f"GRANT UPDATE (value) ON public.pilot_meta TO {app_role}")
+    with pytest.raises(PilotDbBoundaryError) as err_col_drift:
+        await check_pilot_db(pilot_dsn=app_dsn)
+    assert err_col_drift.value.code == "pilot_sentinel_untrusted"
+    async with _open_pg(app_dsn) as app_conn:
+        with pytest.raises(PilotDbBoundaryError) as err_role_col:
+            await assert_pilot_role_restricted(app_conn)
+        assert err_role_col.value.code == "pilot_role_overprivileged"
+
+    async with _open_pg(admin_dsn) as adm:
+        await adm.execute(f"REVOKE UPDATE (value) ON public.pilot_meta FROM {app_role}")
+        await adm.execute("CREATE SCHEMA drift_extra")
+        await adm.execute(f"GRANT CREATE ON SCHEMA drift_extra TO {app_role}")
+    with pytest.raises(PilotDbBoundaryError) as err_schema_create:
+        await check_pilot_db(pilot_dsn=app_dsn)
+    assert err_schema_create.value.code == "pilot_role_overprivileged"
+
+    async with _open_pg(admin_dsn) as adm:
+        await adm.execute(f"REVOKE CREATE ON SCHEMA drift_extra FROM {app_role}")
+        await adm.execute("DROP SCHEMA drift_extra")
+        await adm.execute(f"GRANT CREATE ON DATABASE {db_name} TO {app_role}")
+    with pytest.raises(PilotDbBoundaryError) as err_db_create:
+        await check_pilot_db(pilot_dsn=app_dsn)
+    assert err_db_create.value.code == "pilot_role_overprivileged"
 
 
 def test_real_pilot_container_dml_lock_drift_and_admin_reset() -> None:
@@ -507,21 +574,6 @@ def test_real_pilot_container_dml_lock_drift_and_admin_reset() -> None:
                 assert await app_conn.fetchval("SELECT id FROM public.klines") == 1
                 assert await app_conn.fetchval("SELECT id FROM public.training_sets") == 1
 
-            async with _open_pg(admin_dsn) as adm:
-                await adm.execute(f"GRANT UPDATE (value) ON public.pilot_meta TO {app_role}")
-            with pytest.raises(PilotDbBoundaryError) as err_col_drift:
-                await check_pilot_db(pilot_dsn=app_dsn)
-            assert err_col_drift.value.code == "pilot_sentinel_untrusted"
-            async with _open_pg(app_dsn) as app_conn:
-                with pytest.raises(PilotDbBoundaryError) as err_role_col:
-                    await assert_pilot_role_restricted(app_conn)
-                assert err_role_col.value.code == "pilot_role_overprivileged"
-
-            async with _open_pg(admin_dsn) as adm:
-                await adm.execute(f"REVOKE UPDATE (value) ON public.pilot_meta FROM {app_role}")
-                await adm.execute(f"GRANT CREATE ON DATABASE {db_name} TO {app_role}")
-            with pytest.raises(PilotDbBoundaryError) as err_db_create:
-                await check_pilot_db(pilot_dsn=app_dsn)
-            assert err_db_create.value.code == "pilot_role_overprivileged"
+            await _assert_inheritance_and_drift_rejected(db_name, app_role, app_dsn, admin_dsn)
 
     asyncio.run(_scenario())

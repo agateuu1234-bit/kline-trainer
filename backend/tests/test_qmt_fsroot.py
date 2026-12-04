@@ -245,6 +245,17 @@ def test_directory_walkers_do_not_leak_or_double_close_on_close_error(
     assert live_fds == set()
 
     monkeypatch.setattr(os, "close", orig_close)
+    leaf_target = tmp_path / "new_leaf"
+    parent_close_call = len(split_components(str(leaf_target)))
+    live_fds, double_closed = _install_fd_close_fault(
+        monkeypatch, fail_on_call=parent_close_call
+    )
+    with pytest.raises(OSError, match="boom close"):
+        open_root(str(leaf_target), create_leaf=True)
+    assert double_closed == []
+    assert live_fds == set()
+
+    monkeypatch.setattr(os, "close", orig_close)
     root_fd = orig_open(str(tmp_path), os.O_RDONLY | os.O_DIRECTORY)
     try:
         for action in (

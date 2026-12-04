@@ -24,31 +24,20 @@ INSERT INTO public.pilot_meta (key, value)
 VALUES ('role', 'pilot'), ('tool', 'qmt_pilot_db')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
-\o /dev/null
-SELECT set_config('pilot.app_user', :'app_user', false);
-SELECT set_config('pilot.app_password', :'app_password', false);
-\o
+SELECT NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :'app_user'
+) AS need_create \gset
+\if :need_create
+CREATE ROLE :"app_user" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
+\else
+ALTER ROLE :"app_user" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
+\endif
 
-DO $$
-DECLARE
-    v_user text := current_setting('pilot.app_user');
-    v_pass text := current_setting('pilot.app_password');
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_user) THEN
-        EXECUTE format(
-            'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD %L',
-            v_user, v_pass
-        );
-    ELSE
-        EXECUTE format(
-            'ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD %L',
-            v_user, v_pass
-        );
-    END IF;
-END
-$$;
-
-SELECT set_config('pilot.app_password', '', false) \g /dev/null
+SET log_statement = 'none';
+SET log_min_error_statement = 'fatal';
+ALTER ROLE :"app_user" PASSWORD :'app_password';
+RESET log_min_error_statement;
+RESET log_statement;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE CREATE, TEMPORARY ON DATABASE :"db_name" FROM PUBLIC;

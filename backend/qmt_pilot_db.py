@@ -150,7 +150,12 @@ SELECT
           ) a
          WHERE a.grantee = 0
            AND a.privilege_type = 'CREATE'
-    ) AS public_can_create_schema
+    ) AS public_can_create_schema,
+    EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_inherits i
+         WHERE i.inhrelid = c.oid OR i.inhparent = c.oid
+    ) AS meta_has_inheritance
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
@@ -160,7 +165,7 @@ SELECT
 
 _READ_PILOT_META_SQL = """
 SELECT key, value
-  FROM public.pilot_meta
+  FROM ONLY public.pilot_meta
  WHERE key = ANY($1::text[])
 """
 
@@ -172,6 +177,11 @@ SELECT c.relname
  WHERE n.nspname = 'public'
    AND c.relkind = 'r'
    AND c.relowner = d.datdba
+   AND NOT EXISTS (
+       SELECT 1
+         FROM pg_catalog.pg_inherits i
+        WHERE i.inhrelid = c.oid OR i.inhparent = c.oid
+   )
    AND c.relname = ANY($1::text[])
 """
 
@@ -180,7 +190,13 @@ SELECT
     r.rolsuper,
     r.rolcreatedb,
     r.rolcreaterole,
-    pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public,
+    EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_namespace n
+         WHERE n.nspname NOT LIKE 'pg_temp_%'
+           AND n.nspname NOT LIKE 'pg_toast_temp_%'
+           AND pg_catalog.has_schema_privilege(current_user, n.oid, 'CREATE')
+    ) AS can_create_any_schema,
     pg_catalog.has_database_privilege(
         current_user, current_database(), 'CREATE'
     ) AS can_create_in_db,
@@ -205,7 +221,7 @@ SELECT count(*)
 
 _RESET_TRUNCATE_SQL = (
     "TRUNCATE "
-    + ", ".join(PILOT_RESET_TABLES)
+    + ", ".join(f"ONLY {t}" for t in PILOT_RESET_TABLES)
     + " RESTART IDENTITY"
 )
 
@@ -265,10 +281,11 @@ async def assert_pilot_db(conn) -> dict[str, str]:
         or bool(trust["meta_has_non_owner_write_acl"])
         or bool(trust["meta_has_col_write_acl"])
         or bool(trust["public_can_create_schema"])
+        or bool(trust["meta_has_inheritance"])
     ):
         raise PilotDbBoundaryError(
             "pilot_sentinel_untrusted",
-            "public.pilot_meta 属主、写权限或 public 建表权限未收口，拒绝作为可信 Pilot 库。",
+            "public.pilot_meta 属主、写权限、继承关系或建表权限未收口，拒绝作为可信 Pilot 库。",
         )
 
     rows = await conn.fetch(_READ_PILOT_META_SQL, list(PILOT_META_EXPECTED))
@@ -306,7 +323,7 @@ async def assert_pilot_role_restricted(conn) -> None:
             "rolsuper",
             "rolcreatedb",
             "rolcreaterole",
-            "can_create_public",
+            "can_create_any_schema",
             "can_create_in_db",
             "can_temp_db",
             "can_write_meta",
