@@ -177,15 +177,15 @@ struct CycleFibTimeRulerIntegrationTests {
         #expect(e.updateDrawingAnchors(id: "LOCKED", anchors: shifted) == false)
         #expect(e.drawingsRevision == revLocked)
 
-        // ②b 未实现工具 .text → 拒
-        let textObj = DrawingObject(
-            id: "TXT", toolType: .text,
+        // ②b 未实现工具 .ray → 拒
+        let rayObj = DrawingObject(
+            id: "RAY", toolType: .ray,
             anchors: [DrawingAnchor(period: p, candleIndex: 1, price: 20),
                       DrawingAnchor(period: p, candleIndex: 2, price: 25)],
             isExtended: false, panelPosition: 0, revealTick: 0, period: p
         )
-        e.injectDrawingsForTesting([textObj])
-        #expect(e.updateDrawingAnchors(id: "TXT", anchors: shifted) == false)
+        e.injectDrawingsForTesting([rayObj])
+        #expect(e.updateDrawingAnchors(id: "RAY", anchors: shifted) == false)
 
         // ③ 未来枚举 / 未来未知字段 → 拒
         let rawFutureField = #"{"id":"F1","toolType":"cycle","anchors":[{"period":"3m","candleIndex":5,"price":50.0},{"period":"3m","candleIndex":10,"price":50.0}],"isExtended":false,"panelPosition":0,"revealTick":0,"period":"3m","futureKey":1}"#

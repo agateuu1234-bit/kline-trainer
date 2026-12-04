@@ -512,4 +512,41 @@ struct NodeDragRenderOverrideTests {
         engine.drawingSession.setNodeDragTranslationX(5.0)
         #expect(RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds).nodelessDragPreview == nil)
     }
+
+    @Test("P3：NodeDragPayload.textGeometry 在拖动期间逐帧覆写主锚与 tailAnchor 且零写入")
+    func textGeometryOverrideTouchesOnlyTargetWithoutWrite() {
+        let e = TrainingEngine.preview()
+        let p = e.upperPanel.period
+        let oldAnchor = DrawingAnchor(period: p, candleIndex: 0, price: 10)
+        let oldTail = DrawingAnchor(period: p, candleIndex: 1, price: 9)
+        let txt = DrawingObject(
+            id: "T-OVR", toolType: .text, anchors: [oldAnchor],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: p,
+            colorToken: .cyan, text: "预览字", fontSize: 18,
+            textColorToken: .cyan, textForm: .borderFilled, tailAnchor: oldTail
+        )
+        e.injectDrawingsForTesting([txt])
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
+        e.beginDrawingSession(tool: .text)
+        e.drawingSession.setMode(.select)
+        e.drawingSession.setSelection(id: "T-OVR", panel: .upper)
+        let revBefore = e.drawingsRevision
+
+        let draggedAnchor = DrawingAnchor(period: p, candleIndex: 0, price: 11)
+        let draggedTail = DrawingAnchor(period: p, candleIndex: 2, price: 8)
+        e.drawingSession.beginNodeDrag(
+            .init(panel: .upper, drawingID: "T-OVR", anchorIndex: 0, grabPoint: .zero, mode: .textTranslate),
+            payload: .textGeometry(anchor: draggedAnchor, tailAnchor: draggedTail)
+        )
+        let visible = RenderStateBuilder.visibleDrawings(engine: e, panel: .upper, tick: e.tick.globalTickIndex)
+        #expect(visible.count == 1)
+        #expect(visible[0].anchors == [draggedAnchor])
+        #expect(visible[0].tailAnchor == draggedTail)
+        #expect(visible[0].text == "预览字")
+        #expect(visible[0].textColorToken == .cyan)
+        #expect(visible[0].textForm == .borderFilled)
+        #expect(e.drawingsRevision == revBefore)
+        #expect(e.drawings[0].anchors == [oldAnchor])
+    }
 }

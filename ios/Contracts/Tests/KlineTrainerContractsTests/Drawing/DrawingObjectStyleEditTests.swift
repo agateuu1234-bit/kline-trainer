@@ -55,19 +55,19 @@ struct DrawingObjectStyleEditTests {
 
     @Test("工具门（codex plan-R11-F1）：本构建未实现的**已知**工具 → 整条不可编辑（改写保守）")
     func rejectsEditingUnimplementedKnownToolTypes() throws {
-        // `.text` 是**已知**未实现枚举 case → 高版本写的这类线解码后 D61 的 raw-aware 门看不见它；
+        // `.ray` 是**已知**未实现 legacy 枚举 case → 高版本或历史数据解码后 D61 的 raw-aware 门看不见它；
         // 不设工具门的话，本构建会不可逆地改写它。
-        let unimplemented = DrawingObject(id: "t", toolType: .text,
+        let unimplemented = DrawingObject(id: "r", toolType: .ray,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(unimplemented.withStyle(style(.straight)) != nil)
         #expect(unimplemented.withStyle(style(.segment)) != nil)
         typealias A = DrawingStyleAvailability
-        #expect(A.isEditableToolType(.text) == false)
-        for tool: DrawingToolType in [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler] {
+        #expect(A.isEditableToolType(.ray) == false)
+        for tool: DrawingToolType in [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler, .text] {
             #expect(A.isEditableToolType(tool) == true)
         }
-        for t: DrawingToolType in [.text, .ray, .time] {
+        for t: DrawingToolType in [.ray, .time] {
             #expect(A.isEditableToolType(t) == false, "\(t) 本构建没有样式矩阵，不得可编辑")
         }
         #expect(DrawingToolType.implemented == A.toolsWithStyleMatrix,
@@ -94,16 +94,16 @@ struct DrawingObjectStyleEditTests {
         #expect(future.withStyle(style(.straight, .solid, 9)) == nil)
     }
 
-    @Test("归一化 tool-aware 的**行为**（Opus-F1）：未注册工具经 withStyle 后 labelMode 不被横线规则改写；.trend/.channel/.rect/.polyline 按自身矩阵归 .hidden")
+    @Test("归一化 tool-aware 的**行为**（Opus-F1）：未注册工具经 withStyle 后 labelMode 不被横线规则改写；.trend/.channel/.rect/.polyline/.text 按自身矩阵归 .hidden")
     func withStylePreservesNonHorizontalLabelMode() throws {
-        // 未注册工具（.text）：不适用已注册规则，原样保留 .left/.show
-        let unimplemented = DrawingObject(id: "t", toolType: .text,
+        // 未注册工具（.ray）：不适用已注册规则，原样保留 .left/.show
+        let unimplemented = DrawingObject(id: "r", toolType: .ray,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(unimplemented.withStyle(style(.ray, .solid, 1, .orange, .left))?.labelMode == .left)
         #expect(unimplemented.withStyle(style(.straight, .solid, 1, .orange, .show))?.labelMode == .show)
-        // `.trend` / `.channel` / `.rect` / `.polyline`（无标注工具）：经 withStyle 按矩阵归一到 `.hidden`，同时 `.segment` 保留
-        for tool in [DrawingToolType.trend, .channel, .rect, .polyline] {
+        // `.trend` / `.channel` / `.rect` / `.polyline` / `.text`（无行内价格标注工具）：经 withStyle 按矩阵归一到 `.hidden`，同时 `.segment` 保留
+        for tool in [DrawingToolType.trend, .channel, .rect, .polyline, .text] {
             let obj = DrawingObject(id: tool.rawValue, toolType: tool,
                                     anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                     isExtended: false, panelPosition: 0, period: .daily)
@@ -120,12 +120,12 @@ struct DrawingObjectStyleEditTests {
         #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .horizontal) == .hidden)
         #expect(A.normalizedLabelMode(current: .right, lineSubType: .ray, toolType: .horizontal) == .right)
         #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: .horizontal) == .hidden)
-        for tool in [DrawingToolType.trend, .channel, .rect, .polyline] {
+        for tool in [DrawingToolType.trend, .channel, .rect, .polyline, .text] {
             #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: tool) == .hidden)
             #expect(A.normalizedLabelMode(current: .right, lineSubType: .segment, toolType: tool) == .hidden)
         }
-        #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .text) == .left)
-        #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: .text) == .show)
+        #expect(A.normalizedLabelMode(current: .left, lineSubType: .ray, toolType: .ray) == .left)
+        #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: .ray) == .show)
         for tool in [DrawingToolType.cycle, .fib] {
             #expect(A.normalizedLabelMode(current: .show, lineSubType: .straight, toolType: tool) == .show)
             #expect(A.normalizedLabelMode(current: .left, lineSubType: .straight, toolType: tool) == .hidden)

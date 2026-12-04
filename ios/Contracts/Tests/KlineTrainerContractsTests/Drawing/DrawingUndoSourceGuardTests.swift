@@ -295,6 +295,9 @@ final class DrawingUndoSourceGuardTests: XCTestCase {
             "updateDrawingAnchor":     1,   // P1c 第 3 片新增（D136）：一次写入，紧贴 recordDrawingUndoDelta
             "updateDrawingAnchors":    1,   // P2b 新增（D180）：整移/水平时间尺原子多锚写入，紧贴 recordDrawingUndoDelta
             "removeDrawingAnchor":     1,   // P1c 第 6 片新增（N7/N8）：折线删单节点，紧贴 recordDrawingUndoDelta
+            "updateDrawingText":       1,   // P3 新增（D187）：重编辑定稿文字原子写入
+            "updateDrawingTextStyle":  1,   // P3 新增（D187）：文字样式与形式原子写入
+            "updateDrawingTextGeometry": 1, // P3 新增（D187）：文字气泡/尾巴几何原子写入
             "setDrawingLocked":        1,
             "applyUndoEntry":          3,   // remove + insert + 下标赋值
             // 整支终审②（Important-4）：整体赋值 `drawings = <表达式>` 现已计入结构性写入
@@ -315,7 +318,7 @@ final class DrawingUndoSourceGuardTests: XCTestCase {
                        新增写入面必须先归入 D79 第一层那张表（入栈 / 作废 / 都不做，三选一），
                        再回来改本守卫 —— 不许直接改数字。
                        """)
-        XCTAssertEqual(total, 13, "权威分类表的合计是 13（P2b 新增 updateDrawingAnchors）")
+        XCTAssertEqual(total, 16, "权威分类表的合计是 16（P3 新增 3 个 updateDrawingText* 写入）")
     }
 
     /// U-G4 的**双向自检**：合成一段「写入落在表外函数里」的样本必须被判出来。
@@ -403,15 +406,40 @@ final class DrawingUndoSourceGuardTests: XCTestCase {
             if n > 0 { sites.append((f, n)) }
         }
         let total = sites.reduce(0) { $0 + $1.count }
-        XCTAssertEqual(total, 1, "performDrawingAction 调用点应恰好 1 处，实测：\(sites)")
-        XCTAssertEqual(sites.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift"), true,
-                       "唯一调用点必须在路由里")
+        XCTAssertEqual(total, 2, "performDrawingAction 调用点应恰好 2 处，实测：\(sites)")
+        XCTAssertTrue(sites.count == 1 && sites.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift") == true,
+                      "全部调用点必须在路由里：\(sites)")
 
         let router = try squeezedSource(contractsDirForGuards
             .appendingPathComponent("Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift").path)
-        let sig = squeeze("engine: TrainingEngine) { engine.performDrawingAction {")
-        XCTAssertTrue(router.contains(sig),
-                      "作用域必须紧跟 applyPanelStyleMutation 的签名、包住整个函数体（不是只包 .draw 分支）")
+        for styleSig in [
+            "static func applyPanelStyleMutation(_ mutate: (inout DrawingDefaultStyle) -> Void, engine: TrainingEngine) {",
+            "static func applyPanelTextStyleMutation(_ mutate: (inout DrawingTextDefaultStyle) -> Void, engine: TrainingEngine) {"
+        ] {
+            let sig = squeeze(styleSig + " engine.performDrawingAction {")
+            XCTAssertTrue(router.contains(sig),
+                          "作用域必须紧跟 \(styleSig) 签名、包住整个函数体（不是只包 .draw 分支）")
+        }
+    }
+
+    /// P3 新增 3 个引擎原子文字写入 API 的单调用点 / 归属守卫（与 U-G6 同族）。
+    func test_uG8_textAtomicWritersAndPanelTextStyleRoutingAreSinglePath() throws {
+        for (pattern, suffix) in [
+            ("updateDrawingText(", "/Drawing/DrawingEditRouter.swift"),
+            ("updateDrawingTextStyle(", "/Drawing/DrawingEditRouter.swift"),
+            ("updateDrawingTextGeometry(", "/Render/ChartContainerView.swift"),
+        ] {
+            let sites = try callSiteCount(pattern)
+            let total = sites.reduce(0) { $0 + $1.count }
+            XCTAssertEqual(total, 1, "\(pattern) 应恰好 1 个调用点，实测：\(sites)")
+            XCTAssertEqual(sites.first?.file.hasSuffix(suffix), true,
+                           "\(pattern) 必须只从 \(suffix) 调用，实测：\(sites)")
+        }
+        let panelMutSites = try callSiteCount("applyPanelTextStyleMutation(")
+        let panelMutTotal = panelMutSites.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(panelMutTotal, 1, "applyPanelTextStyleMutation( 应恰好 1 个调用点，实测：\(panelMutSites)")
+        XCTAssertEqual(panelMutSites.first?.file.hasSuffix("/UI/TrainingView.swift"), true,
+                       "applyPanelTextStyleMutation( 必须只从 /UI/TrainingView.swift 调用，实测：\(panelMutSites)")
     }
 
     /// U-G5 的**双向自检**。

@@ -114,7 +114,7 @@ struct NodeDragPreconditionsTests {
             #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: point) == true)
 
             let period = e.upperPanel.period
-            let unimplemented = DrawingObject(id: "A", toolType: .text,
+            let unimplemented = DrawingObject(id: "A", toolType: .ray,
                                               anchors: [DrawingAnchor(period: period, candleIndex: 0, price: 10)],
                                               isExtended: false, panelPosition: 0, period: period)
             #expect(DrawingStyleAvailability.isEditableToolType(unimplemented.toolType) == false)

@@ -139,6 +139,7 @@ public final class KLineView: UIView {
                      period: renderState.panel.period,
                      scheme: themeController.resolve(trait: traitCollection),
                      selectedDrawingID: renderState.selectedDrawingID,
+                     editingTextDrawingID: renderState.editingTextDrawingID,
                      timeRulerDays: renderState.timeRulerDays,
                      nodelessDragPreview: renderState.nodelessDragPreview,
                      tools: Self.drawingTools)

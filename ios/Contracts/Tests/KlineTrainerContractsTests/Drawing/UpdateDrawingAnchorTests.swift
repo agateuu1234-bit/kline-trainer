@@ -174,10 +174,10 @@ struct UpdateDrawingAnchorTests {
 
     // ── ②b 工具门 ──
 
-    @Test("T7-②b 违规：`.text` 未实现工具线（本构建不懂它的样式/锚点语义）→ updateDrawingAnchor 拒绝")
+    @Test("T7-②b 违规：`.ray` 未实现 legacy 工具线（本构建不懂它的样式/锚点语义）→ updateDrawingAnchor 拒绝")
     func unsupportedToolTypeRejectsAnchorEdit() throws {
         let e = TrainingEngine.preview()
-        let unimplemented = DrawingObject(id: "C", toolType: .text,
+        let unimplemented = DrawingObject(id: "C", toolType: .ray,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(e.appendDrawing(unimplemented) == true)   // 进得来（append 宽松，PR-1 行为）

@@ -36,6 +36,7 @@ struct DrawingUndoEntry {
     /// 的 `.draw` 分支）。撤销必须把这一对当**一个**动作一并回滚，否则被撤销掉的样式会在
     /// 下一笔新画的线上、以及断点续训之后复活（自动选中 spec §10.1，**override 不覆盖**）。
     var defaultDelta: DrawingDefaultStyleDelta?
+    var textDefaultDelta: DrawingTextDefaultStyleDelta?
 
     /// ⚠️ **显式构造器，不用自动生成的那个**（codex plan-R1，**已核实为真**）。
     ///    自动构造器要求实参**按存储属性声明顺序**给标签；Task 5 要往本结构里加第三个字段
@@ -47,10 +48,12 @@ struct DrawingUndoEntry {
     ///    两参构造点（`DrawingUndoEntry(drawingsDelta:isUndone:)`）**一处都不用改**。
     ///    把它插在中间 = 那些调用点全部编译不过。
     init(drawingsDelta: DrawingsDelta, isUndone: Bool,
-         defaultDelta: DrawingDefaultStyleDelta? = nil) {
+         defaultDelta: DrawingDefaultStyleDelta? = nil,
+         textDefaultDelta: DrawingTextDefaultStyleDelta? = nil) {
         self.drawingsDelta = drawingsDelta
         self.isUndone = isUndone
         self.defaultDelta = defaultDelta
+        self.textDefaultDelta = textDefaultDelta
     }
 }
 

@@ -951,5 +951,67 @@ struct NodeDragCandidateTests {
             #expect(committedFib.anchors[0].candleIndex == 88)
         }
     }
+
+    @Test("Catalyst 真实手势通道：.textTail 拖动提交后更新 tailAnchor 并保 anchors[0] 不变")
+    func catalystTextTailDragRoundTrip() throws {
+        let (engine, _) = TrainingEnginePanLinkageTests.makeEngine(count: 200, tick: 150)
+        let p = engine.upperPanel.period
+        let anchor = DrawingAnchor(period: p, candleIndex: 85, price: 10.5)
+        let tail = DrawingAnchor(period: p, candleIndex: 87, price: 9.8)
+        let txt = DrawingObject(
+            id: "CAT-TXT", toolType: .text, anchors: [anchor],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: p,
+            colorToken: .orange, text: "Catalyst标注", fontSize: 14,
+            textColorToken: .orange, textForm: .borderTransparent, tailAnchor: tail
+        )
+        engine.injectDrawingsForTesting([txt])
+        engine.beginDrawingSession(tool: .text)
+        engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSelection(id: "CAT-TXT", panel: .upper)
+
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let coord = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
+        let view = KLineView(frame: bounds)
+        try withExtendedLifetime(view) {
+            coord.attach(to: view)
+            coord.rebuildRenderState(bounds: bounds)
+            let mapper = CoordinateMapper(viewport: view.renderState.viewport,
+                                          displayScale: view.traitCollection.displayScale)
+            let tailPoint = CGPoint(x: mapper.indexToX(tail.candleIndex), y: mapper.priceToY(tail.price))
+            coord.captureNodeDragCandidateForTesting(at: tailPoint)
+            #expect(coord.nodeDragCandidateForTesting?.mode == .textTail)
+            #expect(coord.acceptNodeDragCandidateForTesting() == true)
+
+            let stepPx = mapper.viewport.geometry.candleStep
+            coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2, y: 0), phase: .began)
+            #expect(engine.drawingSession.nodeDragOwner?.mode == .textTail)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 3, y: 0), phase: .ended)
+
+            let updated = try #require(engine.drawings.first(where: { $0.id == "CAT-TXT" }))
+            #expect(updated.anchors == [anchor])
+            #expect(updated.tailAnchor?.candleIndex == tail.candleIndex + 3)
+
+            // D191：真机 .select 点选气泡唤起安静底栏输入条后，尾巴与气泡本体仍可直接拖动且 ◎ 常显
+            let tapPoint = CGPoint(x: mapper.indexToX(anchor.candleIndex), y: mapper.priceToY(anchor.price))
+            coord.handleDrawingTapForTesting(at: tapPoint)
+            #expect(engine.drawingSession.activeTextEdit == DrawingSession.TextEditSession(
+                kind: .editing(drawingID: "CAT-TXT", originalText: "Catalyst标注"),
+                panel: .upper,
+                draftText: "Catalyst标注",
+                isKeyboardFocused: false
+            ))
+            #expect(view.renderState.selectedNodeIndex == DrawingNodeGeometry.textTailNodeIndex)
+
+            coord.captureNodeDragCandidateForTesting(at: tapPoint)
+            #expect(coord.nodeDragCandidateForTesting?.mode == .textTranslate)
+            #expect(coord.acceptNodeDragCandidateForTesting() == true)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2, y: 0), phase: .began)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2, y: 0), phase: .ended)
+
+            let translated = try #require(engine.drawings.first(where: { $0.id == "CAT-TXT" }))
+            #expect(translated.anchors[0].candleIndex == anchor.candleIndex + 2)
+            #expect(translated.tailAnchor?.candleIndex == tail.candleIndex + 5)
+        }
+    }
 }
 #endif

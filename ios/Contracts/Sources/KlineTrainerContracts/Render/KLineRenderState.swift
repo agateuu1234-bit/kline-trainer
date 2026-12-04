@@ -69,6 +69,8 @@ public struct KLineRenderState: Equatable, Sendable {
     public let resolvedMarkers: [ResolvedMarker]?
     public let timeRulerDays: [DrawingID: Int]
     public let nodelessDragPreview: NodelessDragPreview?
+    /// P3：本面板正在原位文字重编辑的那条 `.text` 标注 id（供输入态高亮与虚线区分）。
+    public let editingTextDrawingID: DrawingID?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -86,7 +88,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle(),
                 resolvedMarkers: [ResolvedMarker]? = nil,
                 timeRulerDays: [DrawingID: Int] = [:],
-                nodelessDragPreview: NodelessDragPreview? = nil) {
+                nodelessDragPreview: NodelessDragPreview? = nil,
+                editingTextDrawingID: DrawingID? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -104,6 +107,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.resolvedMarkers = resolvedMarkers
         self.timeRulerDays = timeRulerDays
         self.nodelessDragPreview = nodelessDragPreview
+        self.editingTextDrawingID = editingTextDrawingID
     }
 
     public static let empty: KLineRenderState = .init(

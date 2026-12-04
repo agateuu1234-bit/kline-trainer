@@ -240,4 +240,67 @@ struct DrawingNodeDragClampTests {
         // 把 anchor 0 放到与 anchor 1 完全相同坐标 → visibleSegment == nil → fail-closed false
         #expect(DrawingNodeDrag.producesRealNode(anchor: a1, in: trend, anchorIndex: 0, mapper: m, tool: tool) == false)
     }
+
+    @Test("P3：.textTail 尾巴 360° 拖入气泡仍合法 + 越界贴边保持 .real")
+    func textTailComputePayload360AndClamp() throws {
+        let m = DrawingNodeDragDeltaTests.mapper()
+        let tool = TextTool()
+        let txt = DrawingObject(
+            id: "T1", toolType: .text,
+            anchors: [DrawingAnchor(period: .m15, candleIndex: 40, price: 15)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m15,
+            colorToken: .orange, text: "标注文字", fontSize: 14,
+            textColorToken: .orange, textForm: .borderTransparent,
+            tailAnchor: DrawingAnchor(period: .m15, candleIndex: 45, price: 13)
+        )
+        let owner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: "T1", anchorIndex: DrawingNodeGeometry.textTailNodeIndex,
+            grabPoint: .zero, mode: .textTail
+        )
+        // ① 越出主图右/下界时夹取后仍保留 .real 尾巴节点
+        let clamped = DrawingNodeDrag.computePayload(
+            drawing: txt, owner: owner, translation: CGPoint(x: 5000, y: 5000), mapper: m, tool: tool
+        )
+        guard case let .textGeometry(anchor, tail)? = clamped, let tail else {
+            Issue.record("期望产出 .textGeometry 且含非 nil tailAnchor"); return
+        }
+        #expect(anchor == txt.anchors[0])
+        let movedObj = DrawingObject(
+            id: txt.id, toolType: .text, anchors: [anchor], isExtended: false, panelPosition: 0,
+            revealTick: 0, period: .m15, colorToken: .orange, text: txt.text, fontSize: txt.fontSize,
+            textColorToken: .orange, textForm: .borderTransparent, tailAnchor: tail
+        )
+        let marks = DrawingNodeGeometry.marks(
+            for: movedObj, mapper: m, isVisible: tool.isVisible(drawing: movedObj, mapper: m),
+            maxAnchors: tool.requiredAnchors.upperBound
+        )
+        #expect(marks.contains { if case .real(DrawingNodeGeometry.textTailNodeIndex, _) = $0 { return true }; return false })
+    }
+
+    @Test("P3：.textTranslate 贴边夹取后以 netIdx/netPrice 刚体同步平移 tailAnchor")
+    func textTranslateRigidClampSyncsTailAnchor() throws {
+        let m = DrawingNodeDragDeltaTests.mapper()
+        let tool = TextTool()
+        let oldAnchor = DrawingAnchor(period: .m15, candleIndex: 40, price: 15)
+        let oldTail = DrawingAnchor(period: .m15, candleIndex: 44, price: 13)
+        let txt = DrawingObject(
+            id: "T1", toolType: .text, anchors: [oldAnchor],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m15,
+            colorToken: .orange, text: "标注文字", fontSize: 14,
+            textColorToken: .orange, textForm: .borderTransparent, tailAnchor: oldTail
+        )
+        let owner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: "T1", anchorIndex: 0, grabPoint: .zero, mode: .textTranslate
+        )
+        let payload = DrawingNodeDrag.computePayload(
+            drawing: txt, owner: owner, translation: CGPoint(x: -5000, y: 0), mapper: m, tool: tool
+        )
+        guard case let .textGeometry(newAnchor, newTail)? = payload, let newTail else {
+            Issue.record("期望产出 .textGeometry 且含刚体平移后的 tailAnchor"); return
+        }
+        let netIdx = newAnchor.candleIndex - oldAnchor.candleIndex
+        #expect(netIdx < 0)
+        #expect(newTail.candleIndex == oldTail.candleIndex + netIdx)
+        #expect(abs((newTail.price - oldTail.price) - (newAnchor.price - oldAnchor.price)) < 1e-12)
+    }
 }
