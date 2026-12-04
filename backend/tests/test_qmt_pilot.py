@@ -834,7 +834,7 @@ def test_omitted_floors_uses_facade_default_and_nosource_running_pending(
     assert res.report["source_verification"] == "partial"
 
 
-def test_lock_release_closes_file_locks_before_pg_session_unlock(
+def test_lock_release_holds_file_locks_until_after_pg_session_unlock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     src, stg, out, store = _seed_single_sh_workspace(tmp_path)
@@ -860,5 +860,7 @@ def test_lock_release_closes_file_locks_before_pg_session_unlock(
     monkeypatch.setattr(qmt_pilot, "close_fd_or_note", _spy_close)
     res = _run_pilot_sync(stg, out, store=store, src=src)
     assert res.verdict == "SUCCESS_NON_SHIPPING"
-    last_fd_close = max(idx for idx, evt in enumerate(order) if evt == "fd_close")
-    assert last_fd_close < order.index("pg_unlock")
+    pg_unlock_idx = order.index("pg_unlock")
+    assert order.index("pg_acquire") < pg_unlock_idx
+    first_fd_close = min(idx for idx, evt in enumerate(order) if evt == "fd_close")
+    assert pg_unlock_idx < first_fd_close

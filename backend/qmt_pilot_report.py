@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sys
 from typing import Any
 
 from publish_manifest import PILOT_COMMIT_FILENAME, PILOT_LOCK_FILENAME
@@ -60,13 +59,6 @@ class PilotVerdictError(Exception):
         self.detail = detail
 
 
-def _default_floors_factory() -> dict[str, int]:
-    facade = sys.modules.get("qmt_pilot")
-    if facade is None:
-        return dict(DEFAULT_FLOORS)
-    return dict(getattr(facade, "DEFAULT_FLOORS", DEFAULT_FLOORS))
-
-
 @dataclass(frozen=True)
 class PilotOptions:
     """Configuration for a single ``qmt_pilot`` run."""
@@ -76,7 +68,7 @@ class PilotOptions:
     pilot_dsn: str | None = None
     source_dir: str | None = None
     target: int = DEFAULT_TARGET
-    floors: dict[str, int] = field(default_factory=_default_floors_factory)
+    floors: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_FLOORS))
     seed: str = "42"
     run_id: str | None = None
     allow_ephemeral_fs_for_test: bool = False

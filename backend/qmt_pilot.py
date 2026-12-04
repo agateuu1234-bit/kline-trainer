@@ -13,6 +13,7 @@ import argparse
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 import random
 import sys
@@ -62,7 +63,7 @@ from qmt_pilot_report import (
     MARKET_ORDER,
     REPORT_FILENAME,
     VERDICT_EXIT_CODES,
-    PilotOptions,
+    PilotOptions as _ReportPilotOptions,
     PilotRunResult,
     PilotSession,
     PilotVerdictError,
@@ -191,6 +192,17 @@ async def _process_candidate_stock(
             return f"generate_skipped: {exc}"
 
     return validate_generated_artifact(session.norm_out, session.out_fd, code, gts)
+
+
+def _facade_default_floors() -> dict[str, int]:
+    return dict(DEFAULT_FLOORS)
+
+
+@dataclass(frozen=True)
+class PilotOptions(_ReportPilotOptions):
+    """Facade ``PilotOptions`` resolving omitted ``floors`` from ``qmt_pilot.DEFAULT_FLOORS``."""
+
+    floors: dict[str, int] = field(default_factory=_facade_default_floors)
 
 
 def _open_or_create_out_dir(norm_out: str, stg_fd: int) -> int:
@@ -343,12 +355,11 @@ async def _run_locked_session(
 
 
 async def _run_under_pilot_lock(
-    pilot_conn: Any, session_fields: dict[str, Any]
+    pilot_conn: Any, session_fields: dict[str, Any], stack: ExitStack
 ) -> PilotRunResult:
     try:
         async with qmt_pilot_db.pilot_session_lock(pilot_conn):
-            with ExitStack() as stack:
-                return await _run_locked_session(session_fields, stack)
+            return await _run_locked_session(session_fields, stack)
     except PilotDbBoundaryError:
         return prelock_fail("FAIL_DB_BOUNDARY")
 
@@ -359,34 +370,36 @@ async def run_pilot(options: PilotOptions, *, conn: Any = None) -> PilotRunResul
     run_id = options.run_id or f"pilot-{uuid4().hex[:12]}"
     started_at = utc_now_iso()
 
-    pilot_conn = None
-    owns_conn = conn is None
-    pending: BaseException | None = None
-    try:
+    with ExitStack() as stack:
+        pilot_conn = None
+        owns_conn = conn is None
+        pending: BaseException | None = None
         try:
-            pilot_conn, owns_conn = await _connect_and_precheck_db(
-                options, injected_conn=conn
+            try:
+                pilot_conn, owns_conn = await _connect_and_precheck_db(
+                    options, injected_conn=conn
+                )
+            except (PilotDbBoundaryError, OSError, Exception):
+                return prelock_fail("FAIL_DB_BOUNDARY")
+            return await _run_under_pilot_lock(
+                pilot_conn,
+                {
+                    "conn": pilot_conn,
+                    "options": options,
+                    "run_id": run_id,
+                    "started_at": started_at,
+                    "norm_staging": norm_staging,
+                    "norm_out": norm_out,
+                    "norm_source": norm_source,
+                    "floors": floors,
+                },
+                stack,
             )
-        except (PilotDbBoundaryError, OSError, Exception):
-            return prelock_fail("FAIL_DB_BOUNDARY")
-        return await _run_under_pilot_lock(
-            pilot_conn,
-            {
-                "conn": pilot_conn,
-                "options": options,
-                "run_id": run_id,
-                "started_at": started_at,
-                "norm_staging": norm_staging,
-                "norm_out": norm_out,
-                "norm_source": norm_source,
-                "floors": floors,
-            },
-        )
-    except BaseException as exc:
-        pending = exc
-        raise
-    finally:
-        await _close_owned_pilot_conn(pilot_conn, owns_conn, pending)
+        except BaseException as exc:
+            pending = exc
+            raise
+        finally:
+            await _close_owned_pilot_conn(pilot_conn, owns_conn, pending)
 
 
 def _build_parser() -> argparse.ArgumentParser:

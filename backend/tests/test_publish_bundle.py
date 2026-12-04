@@ -932,3 +932,42 @@ def test_b2_writer_and_concurrent_importer_safe_in_reconcile_cleanup_window(
         == b2_meta_b["crc32"]
     )
     validate_training_set_zip(target_b / b2_meta_b["relative_path"])
+
+
+def test_stage_unlinked_bundle_file_preserves_primary_error_on_close_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import publish_import_stage
+
+    bundle_dir, _items, target_dir = _setup_bundle_target(
+        tmp_path, name="target_close_note", bundle_id="b-close-note", as_dir=True
+    )
+    (bundle_dir / MANIFEST_FILENAME).write_bytes(b"{" + b" " * 64 + b"}")
+    monkeypatch.setattr(publish_import, "_MAX_MANIFEST_BYTES", 32)
+
+    opened_fds: list[int] = []
+    real_open_probe = publish_import_stage.open_regular_probe
+    real_os_close = os.close
+
+    def _spy_probe(
+        dir_fd: int, name: str, *, flags: int = os.O_RDONLY
+    ) -> tuple[int, os.stat_result]:
+        fd, st = real_open_probe(dir_fd, name, flags=flags)
+        opened_fds.append(fd)
+        return fd, st
+
+    def _close_with_oserror(fd: int) -> None:
+        real_os_close(fd)
+        if fd in opened_fds:
+            opened_fds.remove(fd)
+            raise OSError("simulated close error")
+
+    monkeypatch.setattr(publish_import_stage, "open_regular_probe", _spy_probe)
+    monkeypatch.setattr(os, "close", _close_with_oserror)
+
+    with pytest.raises(PublishImportError, match="体积超限") as exc_info:
+        asyncio.run(
+            import_publish_bundle(bundle_dir, target_dir, conn=FakeProdConn(FakeProdStore()))
+        )
+    notes = getattr(exc_info.value, "__notes__", ())
+    assert any("simulated close error" in note for note in notes)

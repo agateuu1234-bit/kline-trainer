@@ -101,16 +101,15 @@ def ensure_incoming_subdir(target_fd: int) -> tuple[int, str]:
         raise PublishImportError(f"无法安全打开 {INCOMING_DIR_NAME} 目录: {exc}") from exc
 
     stage_name = f"stage-{os.getpid()}-{uuid4().hex[:10]}"
-    try:
-        os.mkdir(stage_name, 0o700, dir_fd=incoming_fd)
-        stage_fd = os.open(
-            stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=incoming_fd
-        )
-        return stage_fd, stage_name
-    except OSError as exc:
-        raise PublishImportError(f"无法创建临时解包目录 {stage_name}: {exc}") from exc
-    finally:
-        close_fd_or_note(incoming_fd, None)
+    with CloseFd(incoming_fd):
+        try:
+            os.mkdir(stage_name, 0o700, dir_fd=incoming_fd)
+            stage_fd = os.open(
+                stage_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=incoming_fd
+            )
+            return stage_fd, stage_name
+        except OSError as exc:
+            raise PublishImportError(f"无法创建临时解包目录 {stage_name}: {exc}") from exc
 
 
 def cleanup_stage_dir(stage_dir_path: Path, incoming_root: Path) -> None:
@@ -319,17 +318,16 @@ def _stage_from_targz(
     except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
         raise PublishImportError(f"无法打开 bundle 父目录: {exc}") from exc
 
-    try:
-        manifest_bytes, extracted_zips = _read_targz_in_parent(
-            parent_fd, bundle_path.name, norm_bundle, stage_fd, budget
-        )
-    except PublishImportError:
-        raise
-    except (OSError, tarfile.TarError, UnicodeDecodeError, EOFError,
-            zlib.error, BoundaryError, PathEscapeError) as exc:
-        raise PublishImportError(f"读取或解包 .tar.gz 失败: {exc}") from exc
-    finally:
-        close_fd_or_note(parent_fd, None)
+    with CloseFd(parent_fd):
+        try:
+            manifest_bytes, extracted_zips = _read_targz_in_parent(
+                parent_fd, bundle_path.name, norm_bundle, stage_fd, budget
+            )
+        except PublishImportError:
+            raise
+        except (OSError, tarfile.TarError, UnicodeDecodeError, EOFError,
+                zlib.error, BoundaryError, PathEscapeError) as exc:
+            raise PublishImportError(f"读取或解包 .tar.gz 失败: {exc}") from exc
 
     return _parse_and_check_manifest(manifest_bytes, extracted_zips, budget, "tar 内容")
 
@@ -361,8 +359,8 @@ def _open_unlinked_regular_bundle_file(
             raise PublishImportError(f"拒绝硬链接 {label} (st_nlink={st.st_nlink})")
         if st.st_size > max_bytes:
             raise PublishImportError(f"{label} 体积超限: {st.st_size}")
-    except BaseException:
-        close_fd_or_note(src_fd, None)
+    except BaseException as exc:
+        close_fd_or_note(src_fd, exc)
         raise
     return src_fd, st
 
@@ -417,30 +415,29 @@ def _stage_from_directory(
     except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
         raise PublishImportError(f"无法打开 bundle 目录 {norm_bundle}: {exc}") from exc
 
-    try:
-        assert_distinct_inodes({"bundle": bundle_fd, "target_dir": target_fd})
-        names = _scan_bundle_dir_names(bundle_fd, budget)
-        if MANIFEST_FILENAME not in names:
-            raise PublishImportError(f"bundle 目录缺少 {MANIFEST_FILENAME}")
+    with CloseFd(bundle_fd):
+        try:
+            assert_distinct_inodes({"bundle": bundle_fd, "target_dir": target_fd})
+            names = _scan_bundle_dir_names(bundle_fd, budget)
+            if MANIFEST_FILENAME not in names:
+                raise PublishImportError(f"bundle 目录缺少 {MANIFEST_FILENAME}")
 
-        manifest_raw = _read_manifest_under_bundle_fd(bundle_fd, budget)
-        bundle_id, items = _parse_and_check_manifest(
-            manifest_raw, names - {MANIFEST_FILENAME}, budget, "bundle 目录文件"
-        )
-        total_staged = len(manifest_raw)
-        if total_staged > budget.max_tar_total_bytes:
-            raise PublishImportError("bundle 目录总字节数超限")
-        for item in items:
-            total_staged = _copy_dir_zip_bounded(
-                bundle_fd, stage_fd, item.relative_path, total_staged, budget
+            manifest_raw = _read_manifest_under_bundle_fd(bundle_fd, budget)
+            bundle_id, items = _parse_and_check_manifest(
+                manifest_raw, names - {MANIFEST_FILENAME}, budget, "bundle 目录文件"
             )
-        return bundle_id, items
-    except PublishImportError:
-        raise
-    except (OSError, BoundaryError, PathEscapeError, TrainingSetValidationError) as exc:
-        raise PublishImportError(f"读取目录 bundle 失败: {exc}") from exc
-    finally:
-        close_fd_or_note(bundle_fd, None)
+            total_staged = len(manifest_raw)
+            if total_staged > budget.max_tar_total_bytes:
+                raise PublishImportError("bundle 目录总字节数超限")
+            for item in items:
+                total_staged = _copy_dir_zip_bounded(
+                    bundle_fd, stage_fd, item.relative_path, total_staged, budget
+                )
+            return bundle_id, items
+        except PublishImportError:
+            raise
+        except (OSError, BoundaryError, PathEscapeError, TrainingSetValidationError) as exc:
+            raise PublishImportError(f"读取目录 bundle 失败: {exc}") from exc
 
 
 def _validate_all_staged_zips(

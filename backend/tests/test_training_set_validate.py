@@ -348,6 +348,34 @@ def test_validate_rejects_zip_cd_overlap_and_cd_nul_name_truncation(tmp_path: Pa
         validate_training_set_bytes(bad_utf8_zip, valid_zip.name)
 
 
+def test_validate_catches_zlib_error_and_period_end_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meta = build_valid_training_set_zip(tmp_path, stock_code="000001.SZ")
+    valid_zip = tmp_path / meta["relative_path"]
+    raw_bytes = valid_zip.read_bytes()
+
+    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+        info = zf.infolist()[0]
+        db_name = info.filename
+    comp_corrupt = b"\x78\x9c" + b"\xff" * 16
+    corrupt_zip = _build_raw_deflate_zip(
+        db_name,
+        comp_corrupt,
+        declared_size=info.file_size,
+        declared_crc=info.CRC,
+    )
+    with pytest.raises(TrainingSetValidationError, match="ZIP 条目损坏"):
+        validate_training_set_bytes(corrupt_zip, valid_zip.name)
+
+    def _overflow_pe(_dt: Any, _period: Any) -> int:
+        raise OverflowError("timestamp out of platform range")
+
+    monkeypatch.setattr(tsv, "period_end", _overflow_pe)
+    with pytest.raises(TrainingSetValidationError, match="period_end"):
+        validate_training_set_bytes(raw_bytes, valid_zip.name)
+
+
 def _backend_local_modules() -> set[str]:
     return {p.stem for p in BACKEND_DIR.glob("*.py") if p.stem != "__init__"}
 
