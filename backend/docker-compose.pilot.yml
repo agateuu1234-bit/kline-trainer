@@ -1,0 +1,42 @@
+# backend/docker-compose.pilot.yml —— 隔离 Pilot PostgreSQL 15.12 容器编排
+#
+# 依据 Spec §7.1 与 Plan §3：
+#   - 独立项目名 kline-trainer-pilot、独立卷 pilot_pgdata、仅绑定 127.0.0.1:5434:5432；
+#   - 固定与在线服务相同的 postgres:15.12 镜像 digest（保障 PG15 目录指纹一致性）；
+#   - 不使用 env_file（与在线 backend/.env 完全隔离，开箱即用）。
+name: kline-trainer-pilot
+
+services:
+  pilot-db:
+    image: postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c
+    environment:
+      POSTGRES_USER: ${PILOT_POSTGRES_USER:-kline_pilot_admin}
+      POSTGRES_PASSWORD: ${PILOT_POSTGRES_PASSWORD:-pilot_local_admin}
+      POSTGRES_DB: ${PILOT_POSTGRES_DB:-kline_pilot}
+      PILOT_APP_USER: ${PILOT_APP_USER:-kline_pilot_app}
+      PILOT_APP_PASSWORD: ${PILOT_APP_PASSWORD:-pilot_local_app}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pilot_pgdata:/var/lib/postgresql/data
+      - type: bind
+        source: ./sql/schema.sql
+        target: /pilot-sql/schema.sql
+        read_only: true
+      - type: bind
+        source: ./sql/pilot_schema.sql
+        target: /pilot-sql/pilot_schema.sql
+        read_only: true
+      - type: bind
+        source: ./sql/pilot_init.sh
+        target: /docker-entrypoint-initdb.d/10-pilot-init.sh
+        read_only: true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  pilot_pgdata:
