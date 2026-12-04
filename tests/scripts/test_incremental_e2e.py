@@ -213,7 +213,12 @@ class IncrementalE2ETests(unittest.TestCase):
             assert lint_summary is not None
             self.assertGreaterEqual(lint_summary["counts"]["blocking_candidates"], 3)
 
-            # Swift shim: force_unwrapping is advisory (exit 0), force_cast blocks in prod (exit 1).
+    def test_swiftlint_shim_advisory_vs_blocking_enforce(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            _create_base_repo(repo, {"backend/app.py": "def ok() -> int:\n    return 1\n"})
             _write(
                 repo,
                 "ios/Contracts/Sources/Feature.swift",
