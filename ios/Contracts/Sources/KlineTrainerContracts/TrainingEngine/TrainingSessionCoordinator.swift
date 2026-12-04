@@ -408,6 +408,44 @@ extension TrainingSessionCoordinator {
             throw AppError.persistence(.dbCorrupted)
         }
     }
+
+    /// 只读查询 `pending_training` 与 `pending_replay` 占用的训练组文件名；任一抛错返回 `.unknown`（fail-closed）。
+    public func inspectCacheProtection() -> CacheProtectionState {
+        do {
+            var filenames = Set<String>()
+            if let pending = try pendingRepo.loadPending(), !pending.trainingSetFilename.isEmpty {
+                filenames.insert(pending.trainingSetFilename)
+            }
+            if let replayInfo = try pendingReplayRepo.loadReplaySlotInfo(), !replayInfo.trainingSetFilename.isEmpty {
+                filenames.insert(replayInfo.trainingSetFilename)
+            }
+            return .known(filenames)
+        } catch {
+            return .unknown
+        }
+    }
+
+    /// 非阻塞后台只读检视本地缓存训练组元数据与大小；单文件损坏仅降级该条展示。
+    public func inspectCachedItems(
+        timeZone: TimeZone = .current
+    ) async -> (items: [CachedSetDisplayItem], protection: CacheProtectionState) {
+        let protection = inspectCacheProtection()
+        let files = cache.listAvailable()
+        let factory = dbFactory
+        let items = await Task.detached(priority: .userInitiated) { [files, factory, protection, timeZone] in
+            files.map { file in
+                let sizeBytes = CacheFileSizeReader.byteSize(at: file.localURL)
+                let metadata = CacheSetMetadataReader.read(file: file, dbFactory: factory, timeZone: timeZone)
+                return CachedSetDisplayItem(
+                    file: file,
+                    metadata: metadata,
+                    sizeBytes: sizeBytes,
+                    isProtectedByPending: protection.isProtected(filename: file.filename)
+                )
+            }
+        }.value
+        return (items, protection)
+    }
 }
 
 #if DEBUG
