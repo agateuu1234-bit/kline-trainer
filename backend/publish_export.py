@@ -37,7 +37,7 @@ from qmt_fsroot import (
     PathEscapeError,
     assert_distinct_inodes,
     assert_no_path_overlap,
-    atomic_write_json,
+    atomic_write_bytes,
     close_fd_or_note,
     encode_json,
     full_fsync,
@@ -53,6 +53,7 @@ from training_set_validate import (
     MANIFEST_FORMAT_VERSION,
     MAX_BUNDLE_MEMBERS,
     MAX_BUNDLE_TOTAL_BYTES,
+    MAX_MANIFEST_BYTES,
     MAX_ZIP_BYTES,
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
@@ -330,7 +331,7 @@ def _export_to_directory(
     pilot_fd: int,
     norm_out: str,
     verified: list[ValidatedTrainingSet],
-    manifest: dict[str, Any],
+    manifest_bytes: bytes,
 ) -> None:
     try:
         out_fd = open_root(norm_out, create_leaf=True)
@@ -346,7 +347,7 @@ def _export_to_directory(
         for validated in verified:
             _copy_verified_zip_to_dir(pilot_fd, out_fd, validated)
         full_fsync(out_fd)
-        atomic_write_json(out_fd, MANIFEST_FILENAME, manifest, full_sync=True)
+        atomic_write_bytes(out_fd, MANIFEST_FILENAME, manifest_bytes, full_sync=True)
         committed = True
     except BaseException as exc:
         pending = exc
@@ -381,7 +382,7 @@ def _write_targz_archive(
 ) -> None:
     with (
         gzip.GzipFile(fileobj=raw_handle, mode="wb", mtime=0) as gz,
-        tarfile.TarFile(fileobj=gz, mode="w") as tf,
+        tarfile.TarFile(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tf,
     ):
         for validated in verified:
             try:
@@ -405,7 +406,7 @@ def _export_to_targz(
     pilot_fd: int,
     norm_out: str,
     verified: list[ValidatedTrainingSet],
-    manifest: dict[str, Any],
+    manifest_bytes: bytes,
 ) -> None:
     out_path = Path(norm_out)
     parent_str = normalize_abs_path(str(out_path.parent))
@@ -422,7 +423,6 @@ def _export_to_targz(
         raise PublishExportError(f"打开归档父目录失败 {parent_str}: {exc}") from exc
 
     tmp_name = f".{leaf_name}.{os.getpid()}.{uuid4().hex[:8]}.tmp"
-    manifest_bytes = encode_json(manifest)
     pending: BaseException | None = None
     linked = False
     try:
@@ -489,18 +489,31 @@ def export_publish_bundle(
         )
         verified = _verify_all_items(norm_pilot, pilot_fd, report["items"])
         manifest = _build_manifest(bundle_id=resolved_id, verified=verified)
+        manifest_bytes = encode_json(manifest)
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            raise PublishExportError(
+                f"{MANIFEST_FILENAME} 字节数超限: {len(manifest_bytes)} > {MAX_MANIFEST_BYTES}"
+            )
+        bundle_payload_bytes = sum(v.size_bytes for v in verified) + len(manifest_bytes)
+        if bundle_payload_bytes > MAX_BUNDLE_TOTAL_BYTES:
+            raise PublishExportError(
+                f"bundle 总字节数超限: {bundle_payload_bytes} > {MAX_BUNDLE_TOTAL_BYTES}"
+            )
 
         if is_targz:
             _export_to_targz(
                 pilot_fd=pilot_fd,
                 norm_out=norm_out,
                 verified=verified,
-                manifest=manifest,
+                manifest_bytes=manifest_bytes,
             )
             fmt = "tar.gz"
         else:
             _export_to_directory(
-                pilot_fd=pilot_fd, norm_out=norm_out, verified=verified, manifest=manifest
+                pilot_fd=pilot_fd,
+                norm_out=norm_out,
+                verified=verified,
+                manifest_bytes=manifest_bytes,
             )
             fmt = "directory"
 

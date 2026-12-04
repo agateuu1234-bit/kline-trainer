@@ -322,9 +322,12 @@ def _write_report_result(
     try:
         atomic_write_json(session.out_fd, REPORT_FILENAME, payload, full_sync=True)
     except OSError:
+        failed_verdict = (
+            verdict if verdict.startswith("FAIL_") else "FAIL_STAGING_INTEGRITY"
+        )
         return PilotRunResult(
-            verdict=verdict,
-            exit_code=VERDICT_EXIT_CODES.get(verdict, 1),
+            verdict=failed_verdict,
+            exit_code=VERDICT_EXIT_CODES.get(failed_verdict, 1),
             ship_eligible=False,
             report_written=False,
             report_path=None,

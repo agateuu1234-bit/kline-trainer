@@ -5,8 +5,8 @@ Guarantees:
 - Host ``--target-dir`` stores single-layer ``<stock_code>_<start_datetime>.zip``
   files matching PostgreSQL ``ck_training_sets_file_path_relative`` and
   ``app.routes.download_training_set``.
-- Full ZIP / SQLite / iOS semantics validation BEFORE taking DB locks or
-  placing final files.
+- Full ZIP / SQLite / iOS semantics validation under ``B2_GENERATION_LOCK_KEY``
+  BEFORE placing final files or inserting DB rows.
 - Zero-overwrite placement via ``os.link`` distinguishing ``newly_created_files``
   from ``adopted_orphans``.
 - Rollback removes ONLY ``newly_created_files``; unknown ``COMMIT`` outcomes
@@ -19,6 +19,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
+import gzip
 import json
 import os
 from pathlib import Path
@@ -53,7 +54,9 @@ from training_set_validate import (
     MANIFEST_FORMAT_VERSION,
     MAX_BUNDLE_MEMBERS,
     MAX_BUNDLE_TOTAL_BYTES,
+    MAX_MANIFEST_BYTES,
     MAX_ZIP_BYTES,
+    TAR_STREAM_OVERHEAD_BYTES,
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
     parse_zip_filename,
@@ -64,7 +67,8 @@ MANIFEST_VERSION = MANIFEST_FORMAT_VERSION
 INCOMING_DIR_NAME = ".incoming"
 _MAX_TAR_MEMBERS = MAX_BUNDLE_MEMBERS
 _MAX_TAR_TOTAL_BYTES = MAX_BUNDLE_TOTAL_BYTES
-_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_MAX_MANIFEST_BYTES = MAX_MANIFEST_BYTES
+_TAR_STREAM_OVERHEAD_BYTES = TAR_STREAM_OVERHEAD_BYTES
 _READ_CHUNK_BYTES = 64 * 1024
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
@@ -349,11 +353,39 @@ def _write_bounded_tar_zip(
     return total
 
 
+def _max_tar_stream_bytes() -> int:
+    return _MAX_TAR_TOTAL_BYTES + _TAR_STREAM_OVERHEAD_BYTES
+
+
+class _BoundedReadStream:
+    """Enforce a hard decompressed byte ceiling before tar header parsing."""
+
+    def __init__(self, inner: Any, max_bytes: int) -> None:
+        self._inner = inner
+        self._max_bytes = max_bytes
+        self._total = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        probe = (self._max_bytes - self._total) + 1
+        to_read = probe if size is None or size < 0 else min(size, probe)
+        chunk = self._inner.read(to_read)
+        if not chunk:
+            return b""
+        self._total += len(chunk)
+        if self._total > self._max_bytes:
+            raise PublishImportError(
+                f"tar 解压流字节数超过上限 {self._max_bytes}"
+            )
+        return chunk
+
+
 def _validate_tar_member(
     member: tarfile.TarInfo, count: int, seen_names: set[str], declared_total: int
 ) -> tuple[str, int, int]:
     if count > _MAX_TAR_MEMBERS:
         raise PublishImportError(f"tar 成员数超过上限 {_MAX_TAR_MEMBERS}")
+    if member.pax_headers:
+        raise PublishImportError(f"tar 成员 {member.name!r} 禁止携带 PAX 扩展头")
     if not member.isreg():
         raise PublishImportError(
             f"tar 成员 {member.name!r} 非普通文件（拒绝链接/目录/特殊文件）"
@@ -419,13 +451,17 @@ def _stage_from_targz(norm_bundle: str, stage_fd: int) -> tuple[str, list[Manife
         with CloseFd(tar_fd):
             if not stat.S_ISREG(tar_st.st_mode):
                 raise PublishImportError(f"bundle {norm_bundle} 不是普通文件")
-            if tar_st.st_size > _MAX_TAR_TOTAL_BYTES:
+            stream_limit = _max_tar_stream_bytes()
+            if tar_st.st_size > stream_limit:
                 raise PublishImportError(
-                    f"bundle 归档体积超过上限 {_MAX_TAR_TOTAL_BYTES}: {tar_st.st_size}"
+                    f"bundle 归档体积超过上限 {stream_limit}: {tar_st.st_size}"
                 )
             with (
                 os.fdopen(os.dup(tar_fd), "rb") as raw_stream,
-                tarfile.open(fileobj=raw_stream, mode="r|gz") as tf,
+                gzip.GzipFile(fileobj=raw_stream, mode="rb") as gz_stream,
+                tarfile.open(
+                    fileobj=_BoundedReadStream(gz_stream, stream_limit), mode="r|"
+                ) as tf,
             ):
                 manifest_bytes, extracted_zips = _extract_tar_entries(tf, stage_fd)
     except PublishImportError:
@@ -804,6 +840,14 @@ def _count_committed_new_items(rows: list[Any], new_items: list[ManifestItem]) -
     return matched
 
 
+def _assert_connection_idle(conn: Any) -> None:
+    check = getattr(conn, "is_in_transaction", None)
+    if callable(check) and check():
+        raise PublishImportError(
+            "数据库连接已处于未提交事务中，拒绝在嵌套保存点中执行发布导入"
+        )
+
+
 async def _reconcile_unknown_commit(
     *,
     commit_exc: BaseException,
@@ -819,6 +863,7 @@ async def _reconcile_unknown_commit(
     try:
         try:
             recon_conn = await _open_reconcile_conn(dsn, reconnect_factory)
+            _assert_connection_idle(recon_conn)
             await _acquire_session_lock(recon_conn)
             locked = True
             codes = sorted({item.stock_code for item in new_items})
@@ -857,53 +902,49 @@ def _cleanup_stage_dir(stage_dir_path: Path, incoming_root: Path) -> None:
 
 async def _connect_import_db(dsn: str | None, injected_conn: Any) -> tuple[Any, bool]:
     if injected_conn is not None:
+        _assert_connection_idle(injected_conn)
         return injected_conn, False
     if not dsn:
         raise PublishImportError("必须传入 --dsn 或设置 DATABASE_URL 才能导入发布包")
     import asyncpg
 
-    return await asyncpg.connect(dsn), True
+    conn = await asyncpg.connect(dsn)
+    _assert_connection_idle(conn)
+    return conn, True
 
 
 class _CommitPhaseError(Exception):
-    def __init__(self, original: BaseException) -> None:
+    def __init__(
+        self,
+        original: BaseException,
+        *,
+        replay_items: list[ManifestItem],
+        new_items: list[ManifestItem],
+        newly_created: list[str],
+        adopted_orphans: list[str],
+    ) -> None:
         super().__init__(str(original))
         self.original = original
+        self.replay_items = replay_items
+        self.new_items = new_items
+        self.newly_created = newly_created
+        self.adopted_orphans = adopted_orphans
 
 
-async def _insert_items_in_tx(
-    active_conn: Any,
-    new_items: list[ManifestItem],
-    newly_created: list[str],
-    target_fd: int,
+async def _insert_all_new_items(
+    active_conn: Any, new_items: list[ManifestItem]
 ) -> None:
-    tx: Any = None
-    tx_started = False
-    try:
-        tx = active_conn.transaction()
-        await tx.start()
-        tx_started = True
-        for item in new_items:
-            await active_conn.execute(
-                _INSERT_TRAINING_SET_SQL,
-                item.stock_code,
-                item.stock_name,
-                item.start_datetime,
-                item.end_datetime,
-                SCHEMA_VERSION,
-                item.relative_path,
-                item.crc32,
-            )
-    except BaseException:
-        if tx_started and tx is not None:
-            with suppress(Exception):
-                await tx.rollback()
-        _unlink_newly_created(target_fd, newly_created)
-        raise
-    try:
-        await tx.commit()
-    except BaseException as exc:
-        raise _CommitPhaseError(exc) from exc
+    for item in new_items:
+        await active_conn.execute(
+            _INSERT_TRAINING_SET_SQL,
+            item.stock_code,
+            item.stock_name,
+            item.start_datetime,
+            item.end_datetime,
+            SCHEMA_VERSION,
+            item.relative_path,
+            item.crc32,
+        )
 
 
 @dataclass(frozen=True)
@@ -924,34 +965,67 @@ class _ConnState:
     needs_close: bool = False
 
 
+async def _run_transactional_import(
+    active_conn: Any, ctx: _ImportExecContext
+) -> PublishImportResult:
+    tx = active_conn.transaction()
+    await tx.start()
+    newly_created: list[str] = []
+    try:
+        replay_items, new_items = await _partition_replay_vs_new(
+            active_conn,
+            items=ctx.items,
+            norm_target=ctx.norm_target,
+            target_fd=ctx.target_fd,
+        )
+        if not new_items:
+            await tx.rollback()
+            return PublishImportResult(
+                bundle_id=ctx.bundle_id,
+                inserted=0,
+                replayed=len(replay_items),
+                newly_created_files=(),
+                adopted_orphans=(),
+            )
+        newly_created, adopted_orphans = _place_new_files_zero_overwrite(
+            norm_target=ctx.norm_target,
+            target_fd=ctx.target_fd,
+            stage_fd=ctx.stage_fd,
+            new_items=new_items,
+        )
+        await _insert_all_new_items(active_conn, new_items)
+    except BaseException:
+        with suppress(Exception):
+            await tx.rollback()
+        _unlink_newly_created(ctx.target_fd, newly_created)
+        raise
+
+    try:
+        await tx.commit()
+    except BaseException as exc:
+        raise _CommitPhaseError(
+            exc,
+            replay_items=replay_items,
+            new_items=new_items,
+            newly_created=newly_created,
+            adopted_orphans=adopted_orphans,
+        ) from exc
+
+    return PublishImportResult(
+        bundle_id=ctx.bundle_id,
+        inserted=len(new_items),
+        replayed=len(replay_items),
+        newly_created_files=tuple(newly_created),
+        adopted_orphans=tuple(adopted_orphans),
+    )
+
+
 async def _execute_locked_import(
     active_conn: Any, ctx: _ImportExecContext, conn_state: _ConnState
 ) -> PublishImportResult:
     """Run partition, placement, insert, and unknown-COMMIT reconciliation under lock."""
-    replay_items, new_items = await _partition_replay_vs_new(
-        active_conn,
-        items=ctx.items,
-        norm_target=ctx.norm_target,
-        target_fd=ctx.target_fd,
-    )
-    if not new_items:
-        return PublishImportResult(
-            bundle_id=ctx.bundle_id,
-            inserted=0,
-            replayed=len(replay_items),
-            newly_created_files=(),
-            adopted_orphans=(),
-        )
-
-    newly_created, adopted_orphans = _place_new_files_zero_overwrite(
-        norm_target=ctx.norm_target,
-        target_fd=ctx.target_fd,
-        stage_fd=ctx.stage_fd,
-        new_items=new_items,
-    )
-
     try:
-        await _insert_items_in_tx(active_conn, new_items, newly_created, ctx.target_fd)
+        return await _run_transactional_import(active_conn, ctx)
     except _CommitPhaseError as wrapper:
         conn_state.locked = False
         conn_state.needs_close = False
@@ -962,28 +1036,20 @@ async def _execute_locked_import(
                 await active_conn.close()
         reconciled = await _reconcile_unknown_commit(
             commit_exc=wrapper.original,
-            new_items=new_items,
-            newly_created=newly_created,
+            new_items=wrapper.new_items,
+            newly_created=wrapper.newly_created,
             target_fd=ctx.target_fd,
             dsn=ctx.resolved_dsn,
             reconnect_factory=ctx.reconnect_factory,
         )
         return PublishImportResult(
             bundle_id=ctx.bundle_id,
-            inserted=len(new_items),
-            replayed=len(replay_items),
-            newly_created_files=tuple(newly_created),
-            adopted_orphans=tuple(adopted_orphans),
+            inserted=len(wrapper.new_items),
+            replayed=len(wrapper.replay_items),
+            newly_created_files=tuple(wrapper.newly_created),
+            adopted_orphans=tuple(wrapper.adopted_orphans),
             reconciled_after_commit_error=reconciled,
         )
-
-    return PublishImportResult(
-        bundle_id=ctx.bundle_id,
-        inserted=len(new_items),
-        replayed=len(replay_items),
-        newly_created_files=tuple(newly_created),
-        adopted_orphans=tuple(adopted_orphans),
-    )
 
 
 def _is_regular_bundle_file(norm_bundle: str) -> bool:

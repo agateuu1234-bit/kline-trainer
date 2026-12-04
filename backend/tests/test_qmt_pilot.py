@@ -1280,3 +1280,41 @@ def test_genuine_qmt_pilot_success_flows_into_export_and_import(monkeypatch, tmp
     )
     assert imp.inserted == 1
     assert len(prod_store.rows) == 1
+
+
+def test_qmt_pilot_exits_nonzero_when_final_report_write_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(qmt_pilot, "DEFAULT_TARGET", 1)
+    monkeypatch.setattr(qmt_pilot, "DEFAULT_FLOORS", {"SH": 1, "SZ": 0, "BJ": 0})
+    src, stg = _seed_qmt_source_and_staging(
+        tmp_path, markets={"SH": ["600000.SH"], "SZ": [], "BJ": []}
+    )
+    pilot_out = tmp_path / "pilot_out"
+    store = _FakePilotStore()
+    _stub_import_and_gen(monkeypatch, store)
+
+    real_atomic_write = qmt_pilot.atomic_write_json
+    write_calls = {"n": 0}
+
+    def _fail_final_report(dir_fd: int, name: str, payload: dict, *, full_sync: bool = False):
+        write_calls["n"] += 1
+        if write_calls["n"] == 1:
+            assert payload["verdict"] == "RUNNING"
+            return real_atomic_write(dir_fd, name, payload, full_sync=full_sync)
+        raise OSError("simulated disk full on final report write")
+
+    monkeypatch.setattr(qmt_pilot, "atomic_write_json", _fail_final_report)
+    res = asyncio.run(
+        run_pilot(
+            _pilot_opts(stg, pilot_out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+            conn=_FakePilotConn(store),
+        )
+    )
+    assert res.verdict == "FAIL_STAGING_INTEGRITY"
+    assert res.exit_code == 1
+    assert res.ship_eligible is False
+    assert res.report_written is False
+    assert res.report_path is None
+    assert res.report is None
+    on_disk = json.loads((pilot_out / "pilot_report.json").read_text(encoding="utf-8"))
+    assert on_disk["verdict"] == "RUNNING"
+    assert on_disk["ship_eligible"] is False

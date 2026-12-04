@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import gzip
 import io
 import json
 import os
@@ -34,9 +35,11 @@ from publish_import import (
     PublishUnknownCommitError,
     import_publish_bundle,
 )
+from qmt_fsroot import encode_json
 from qmt_pilot_db import CONTRACT_VERSION
 from training_set_validate import (
     MAX_DB_UNCOMPRESSED_BYTES,
+    TAR_STREAM_OVERHEAD_BYTES,
     TrainingSetValidationError,
     validate_training_set_bytes,
     validate_training_set_zip,
@@ -361,22 +364,27 @@ def test_publish_export_dir_and_targz_immutable(tmp_path):
 
 
 class _FakeProdTx:
-    def __init__(self, conn: _FakeProdConn) -> None:
+    def __init__(self, conn: _FakeProdConn, tx_id: int) -> None:
         self._conn = conn
+        self.tx_id = tx_id
         self._staged: dict[tuple[str, int], dict[str, Any]] = {}
         self.rolled_back = False
+        self.committed = False
 
     async def start(self) -> None:
         if self._conn.store.fail_on_begin:
             raise RuntimeError("simulated DB BEGIN error")
+        self._conn._in_tx = True
         self._staged = {}
 
     async def rollback(self) -> None:
         self._staged.clear()
+        self._conn._in_tx = False
         self.rolled_back = True
 
     async def commit(self) -> None:
         mode = self._conn.store.commit_mode
+        self._conn._in_tx = False
         if mode == "committed_then_err":
             self._conn.store.rows.update(self._staged)
             self._staged.clear()
@@ -393,6 +401,7 @@ class _FakeProdTx:
             raise ConnectionResetError("connection lost before server COMMIT")
         self._conn.store.rows.update(self._staged)
         self._staged.clear()
+        self.committed = True
 
 
 @dataclass
@@ -406,13 +415,21 @@ class _FakeProdStore:
 
 
 class _FakeProdConn:
-    def __init__(self, store: _FakeProdStore) -> None:
+    def __init__(self, store: _FakeProdStore, *, in_tx: bool = False) -> None:
         self.store = store
         self.active_tx: _FakeProdTx | None = None
         self.closed = False
+        self._in_tx = in_tx
+        self._tx_seq = 0
+        self.fetch_tx_ids: list[int | None] = []
+        self.execute_tx_ids: list[int | None] = []
+
+    def is_in_transaction(self) -> bool:
+        return self._in_tx
 
     def transaction(self) -> _FakeProdTx:
-        self.active_tx = _FakeProdTx(self)
+        self._tx_seq += 1
+        self.active_tx = _FakeProdTx(self, self._tx_seq)
         return self.active_tx
 
     async def close(self) -> None:
@@ -430,6 +447,8 @@ class _FakeProdConn:
         return None
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        tx_id = self.active_tx.tx_id if (self._in_tx and self.active_tx is not None) else None
+        self.fetch_tx_ids.append(tx_id)
         codes = set(args[0])
         paths = set(args[1]) if len(args) > 1 else set()
         all_rows = [*self.store.rows.values(), *self.store.extra_rows]
@@ -440,10 +459,12 @@ class _FakeProdConn:
         ]
 
     async def execute(self, sql: str, *args: Any) -> str:
+        tx_id = self.active_tx.tx_id if (self._in_tx and self.active_tx is not None) else None
+        self.execute_tx_ids.append(tx_id)
         if "INSERT INTO public.training_sets" in sql:
             if self.store.fail_on_insert:
                 raise RuntimeError("simulated DB insert error before commit")
-            assert self.active_tx is not None
+            assert self.active_tx is not None and self._in_tx
             key = (str(args[0]), int(args[2]))
             if key in self.store.rows or key in self.active_tx._staged:
                 raise RuntimeError(f"duplicate key {key}")
@@ -856,27 +877,40 @@ def test_publish_import_begin_failure_and_observed_fsync_on_created_and_orphan(
         )
     assert not list(target_begin.glob("*.zip"))
 
-    # 2. Observe final file FD + ancestor target_fd full_fsync for both created and adopted orphans
+    # 2. Observe final file FD opened via open_regular_probe(target_fd, rel_path)
+    #    + ancestor target_fd full_fsync for BOTH newly_created and adopted_orphans
     target_ok = tmp_path / "target_ok"
     target_ok.mkdir()
     (target_ok / items[0]["relative_path"]).write_bytes(
         (bundle_dir / items[0]["relative_path"]).read_bytes()
     )
 
+    fsynced_fds: list[int] = []
     fsynced_inodes: list[tuple[int, int]] = []
+    probe_fds_by_name: dict[str, int] = {}
     real_full_fsync = publish_import.full_fsync
+    real_open_probe = publish_import.open_regular_probe
 
     def _spy_fsync(fd: int) -> None:
+        fsynced_fds.append(fd)
         st = os.fstat(fd)
         fsynced_inodes.append((st.st_dev, st.st_ino))
         real_full_fsync(fd)
 
+    def _spy_open_probe(dir_fd: int, rel_path: str, **kwargs: Any):
+        fd, st = real_open_probe(dir_fd, rel_path, **kwargs)
+        probe_fds_by_name[rel_path] = fd
+        return fd, st
+
     monkeypatch.setattr(publish_import, "full_fsync", _spy_fsync)
+    monkeypatch.setattr(publish_import, "open_regular_probe", _spy_open_probe)
     res = asyncio.run(
         import_publish_bundle(bundle_dir, target_ok, conn=_FakeProdConn(_FakeProdStore()))
     )
     assert res.adopted_orphans == (items[0]["relative_path"],)
     assert res.newly_created_files == (items[1]["relative_path"],)
+    assert probe_fds_by_name[items[0]["relative_path"]] in fsynced_fds
+    assert probe_fds_by_name[items[1]["relative_path"]] in fsynced_fds
     for p in (
         target_ok,
         target_ok / items[0]["relative_path"],
@@ -954,3 +988,143 @@ def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
         )
     assert (target_split / items[0]["relative_path"]).exists()
     assert (target_split / items[1]["relative_path"]).exists()
+
+
+def test_publish_import_single_tx_ownership_and_in_tx_rejection(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    bundle_dir = tmp_path / "bundle_dir"
+    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-tx")
+
+    # 1. Pre-opened transaction connection MUST be rejected BEFORE locking or modifying files
+    target_in_tx = tmp_path / "target_in_tx"
+    target_in_tx.mkdir()
+    store_in_tx = _FakeProdStore()
+    with pytest.raises(PublishImportError, match="未提交事务"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_dir, target_in_tx, conn=_FakeProdConn(store_in_tx, in_tx=True)
+            )
+        )
+    assert not store_in_tx.lock_held
+    assert not list(target_in_tx.glob("*.zip"))
+
+    # 2. Step C (SELECT) + Step D (placement) + Step E (INSERT) share ONE top-level tx
+    target_ok = tmp_path / "target_ok"
+    target_ok.mkdir()
+    conn_ok = _FakeProdConn(_FakeProdStore())
+    asyncio.run(import_publish_bundle(bundle_dir, target_ok, conn=conn_ok))
+    assert conn_ok.fetch_tx_ids == [1]
+    assert conn_ok.execute_tx_ids == [1, 1]
+    assert conn_ok.active_tx is not None and conn_ok.active_tx.committed is True
+
+    # 3. Step D placement conflict (conflicting target file at item1) rolls back tx AND unlinks item0
+    target_stepd = tmp_path / "target_stepd"
+    target_stepd.mkdir()
+    (target_stepd / items[1]["relative_path"]).write_bytes(b"conflict-zip")
+    conn_stepd = _FakeProdConn(_FakeProdStore())
+    with pytest.raises(PublishConflictError, match="拒绝覆盖"):
+        asyncio.run(import_publish_bundle(bundle_dir, target_stepd, conn=conn_stepd))
+    assert conn_stepd.fetch_tx_ids == [1]
+    assert conn_stepd.active_tx is not None and conn_stepd.active_tx.rolled_back is True
+    assert not (target_stepd / items[0]["relative_path"]).exists()
+    assert (target_stepd / items[1]["relative_path"]).read_bytes() == b"conflict-zip"
+
+
+def test_publish_import_blocks_pax_header_bomb_before_member_yield(
+    tmp_path, monkeypatch
+):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir, codes=(("000001.SZ", "平安银行"),))
+    zip_name = items[0]["relative_path"]
+    zip_bytes = (pilot_dir / zip_name).read_bytes()
+
+    # Build a small .tar.gz carrying a huge PAX extended header (> 64 KiB decompressed)
+    pax_tar = tmp_path / "pax_bomb.tar.gz"
+    with (
+        gzip.GzipFile(pax_tar, "wb", mtime=0) as gz,
+        tarfile.TarFile(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf,
+    ):
+        info = tarfile.TarInfo(name=zip_name)
+        info.type = tarfile.REGTYPE
+        info.size = len(zip_bytes)
+        info.pax_headers = {"LIBARCHIVE.xattr.bomb": "A" * (96 * 1024)}
+        tf.addfile(info, io.BytesIO(zip_bytes))
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    validated_members: list[str] = []
+    real_validate_member = publish_import._validate_tar_member
+
+    def _spy_validate(member, count, seen_names, declared_total):
+        validated_members.append(member.name)
+        return real_validate_member(member, count, seen_names, declared_total)
+
+    monkeypatch.setattr(publish_import, "_validate_tar_member", _spy_validate)
+
+    # Case A: Stream cap exceeded inside PAX header parsing BEFORE member yield
+    with monkeypatch.context() as mp:
+        mp.setattr(publish_import, "_MAX_TAR_TOTAL_BYTES", 32 * 1024)
+        mp.setattr(publish_import, "_TAR_STREAM_OVERHEAD_BYTES", 8 * 1024)
+        with pytest.raises(PublishImportError, match="解压流字节数超过上限"):
+            asyncio.run(
+                import_publish_bundle(
+                    pax_tar, target_dir, conn=_FakeProdConn(_FakeProdStore())
+                )
+            )
+    assert validated_members == []
+
+    # Case B: Even under large stream cap, PAX extended headers are explicitly rejected
+    with pytest.raises(PublishImportError, match="PAX"):
+        asyncio.run(
+            import_publish_bundle(
+                pax_tar, target_dir, conn=_FakeProdConn(_FakeProdStore())
+            )
+        )
+
+
+def test_publish_export_import_exact_byte_budget_parity(tmp_path, monkeypatch):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir, codes=(("000001.SZ", "平安银行"),))
+    zip_size = items[0]["size_bytes"]
+
+    # Measure exact serialized manifest size using an unconstrained export first
+    ref_dir = tmp_path / "ref_dir"
+    ref_res = export_publish_bundle(pilot_dir, ref_dir, bundle_id="b-cap")
+    manifest_len = len(encode_json(ref_res.manifest))
+    exact_cap = zip_size + manifest_len
+
+    # 1. Exact cap - 1 rejects in BOTH directory and .tar.gz export (manifest counted)
+    monkeypatch.setattr(publish_export, "MAX_BUNDLE_TOTAL_BYTES", exact_cap - 1)
+    with pytest.raises(PublishExportError, match="总字节数超限"):
+        export_publish_bundle(pilot_dir, tmp_path / "over_dir", bundle_id="b-cap")
+    with pytest.raises(PublishExportError, match="总字节数超限"):
+        export_publish_bundle(pilot_dir, tmp_path / "over.tar.gz", bundle_id="b-cap")
+
+    # 2. Exact cap == zip_size + manifest_len exports AND imports cleanly for BOTH formats
+    monkeypatch.setattr(publish_export, "MAX_BUNDLE_TOTAL_BYTES", exact_cap)
+    monkeypatch.setattr(publish_import, "_MAX_TAR_TOTAL_BYTES", exact_cap)
+    monkeypatch.setattr(publish_import, "_TAR_STREAM_OVERHEAD_BYTES", TAR_STREAM_OVERHEAD_BYTES)
+
+    ok_dir = tmp_path / "ok_dir"
+    ok_tgz = tmp_path / "ok.tar.gz"
+    export_publish_bundle(pilot_dir, ok_dir, bundle_id="b-cap")
+    export_publish_bundle(pilot_dir, ok_tgz, bundle_id="b-cap")
+
+    # Exported tar archive uses USTAR format (no PAX headers on any entry)
+    with tarfile.open(ok_tgz, "r:gz") as tf:
+        assert all(not m.pax_headers for m in tf.getmembers())
+
+    target_dir_fmt = tmp_path / "t_dir"
+    target_dir_fmt.mkdir()
+    res_dir = asyncio.run(
+        import_publish_bundle(ok_dir, target_dir_fmt, conn=_FakeProdConn(_FakeProdStore()))
+    )
+    assert res_dir.inserted == 1
+
+    target_tgz_fmt = tmp_path / "t_tgz"
+    target_tgz_fmt.mkdir()
+    res_tgz = asyncio.run(
+        import_publish_bundle(ok_tgz, target_tgz_fmt, conn=_FakeProdConn(_FakeProdStore()))
+    )
+    assert res_tgz.inserted == 1

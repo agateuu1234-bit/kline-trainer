@@ -91,7 +91,7 @@
 
 ### 4.2 P3 验证与回滚
 
-- **验证**：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q`（含真实 Compose E2E）、全量 `pytest backend/tests -q -rs`、AST 零环路检验、`./scripts/quality-check.sh --python`（最后清理 `.ruff_cache`）。
+- **验证**：离线单元测试 `pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`、全量离线 `pytest backend/tests -q -rs`、显式真实 Docker Compose E2E `pytest backend/tests/pilot_pg_integration.py backend/tests/publish_compose_e2e.py -q -rs`、`python3 tools/check_spec_consistency.py`、AST 零环路检验、`./scripts/quality-check.sh --python --incremental --base origin/main`（最后清理 `.ruff_cache`）。
 - **回滚**：独立 PR 回退；个人 NAS 上由 `publish_import` 仅新增未修改既有 3 行生产数据，安全可逆。
 
 ---

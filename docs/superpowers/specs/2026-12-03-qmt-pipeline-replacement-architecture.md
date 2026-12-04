@@ -77,7 +77,7 @@
 │                                     │                                      │
 │                                     ▼                                      │
 │                 publish_export ──▶ Publish Bundle                          │
-│                    (files/*.zip + 最后原子写入 publish_manifest.json)        │
+│              (<stock_code>_<start_datetime>.zip + publish_manifest.json)   │
 └─────────────────────────────────────┬──────────────────────────────────────┘
                                       │ 操作员认证传输（SCP / rsync / 私有 TLS）
                                       ▼
@@ -89,7 +89,7 @@
 │    2. 有界解包 + 校验 manifest/ZIP/CRC32/全量 iOS 兼容语义 (防 ZIP 炸弹)   │
 │    3. 先查 PG 冲突与精确重放 -> 拒绝任何冲突；绝不覆写任何已登记路径          │
 │    4. .incoming 内 full_fsync -> 无覆盖置入 --target-dir + 刷盘父/祖先目录   │
-│    5. 单事务 INSERT (--api-root 路径); 未知结果持锁按新键复查再决定清理      │
+│    5. 单事务 INSERT (单层相对 file_path); 未知结果持锁按新键复查再决定清理  │
 │                                     │                                      │
 │                                     ▼                                      │
 │  FastAPI (backend/app, 挂载 :ro /data/training-sets) ◀── P4 HTTPS ──▶ iOS   │
@@ -107,7 +107,7 @@
 
 1. **Bundle 结构、有界解包与 iOS App 全语义兼容性校验**：
    - 不可变目录或单文件 `.tar.gz`（目标端解包在显式限额内进行：限制成员数、单文件/总展开字节上限、相对路径深度，拒绝任何绝对路径、`..`、符号链接/硬链接及重复条目）。
-   - `files/<stock_code>_<start_datetime>.zip`（或安全相对子路径 `<relative_path>`），与 `generate_training_sets.py:557-584` 产出格式及 iOS 读取契约完全对齐：
+   - `<stock_code>_<start_datetime>.zip`（单层安全相对文件名 `<relative_path>`，不含子目录），与 `generate_training_sets.py:557-584` 产出格式及 iOS 读取契约完全对齐：
      - zip 文件名精确匹配 `^[0-9]{6}\.(SH|SZ|BJ)_[0-9]+\.zip$`；
      - zip 内**有且仅有 1 个常规文件成员**，命名精确为 `<stock_code>_<start_datetime>.db`（禁止额外成员、路径穿越或 symlink mode）；
      - **有界 ZIP 展开（防 ZIP 炸弹）**：检查 `ZipInfo.file_size <= MAX_UNCOMPRESSED_DB_BYTES`（默认 `64 MiB`），并使用流式字节上限解包，超出立即中止；
