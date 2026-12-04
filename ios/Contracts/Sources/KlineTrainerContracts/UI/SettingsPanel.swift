@@ -1,241 +1,426 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPanel.swift
-// Spec: kline_trainer_modules_v1.4.md §U4 L2081-2084 字面 init 签名 + plan_v1.5 §6.4 五控件。
-// 薄 SwiftUI 壳（D8/D10 不单测，靠 Catalyst 编译闸门）：纯逻辑全在 SettingsPanelContent / SettingsStore。
-// 决策（D3/D6/D9）：SettingsResetConfirmation() 在本模块内构造（落实 UI-owned 恢复边界）；
-//               离线缓存薄接线 reserveTrainingSets → runBatch（取消/逐项错误恢复不在本锚）；
-//               恢复按钮操作期 isRecovering 禁用，防并发双触发 clobber（恢复是手动单发动作）。
+// Spec: docs/superpowers/specs/2026-12-04-home-settings-cache-ui-upgrade-design.md §4.4.2
+
 import SwiftUI
 
-public struct SettingsPanel: View {
-    private let settings: SettingsStore
-    private let api: any APIClient
-    private let cache: any CacheManager
-    private let acceptance: DownloadAcceptanceRunner
-    /// RFC-A R-plan-7-1：reset 确认后经此闭包路由（调用方注入 router.resetAllProgressAndReload），
-    /// 使 reset 后 homeContent 立即用权威初始资金重建，而非等下一次 loadHome。
-    private let onConfirmReset: () async throws -> Void
-    /// 「保存并重置当前资金」经此闭包路由（持久化新 initialCapital、重置当前资金、刷新 home 并关闭面板）。
-    private let onSaveAndResetInitialCapital: (Double) async throws -> Void
+public struct SettingsPanelDependencies {
+    public let settings: SettingsStore
+    public let api: any APIClient
+    public let cache: any CacheManager
+    public let acceptance: DownloadAcceptanceRunner
+    public let cacheService: (any CacheManagementService)?
+    public let initialCacheCount: Int?
 
-    @State private var commissionInput = ""
-    @State private var showCommissionEditor = false
-    @State private var initialCapitalInput = ""
-    @State private var showInitialCapitalEditor = false
-    @State private var initialCapitalErrorMessage = ""
-    @State private var showResetConfirm = false
-    @State private var downloadCountInput = ""
-    @State private var showDownloadEditor = false
-    @State private var downloadStatus = ""
-    @State private var isDownloading = false
-    @State private var recoveryMessage = ""
-    @State private var isRecovering = false   // M1：禁用恢复按钮防并发双触发 clobber
-    @State private var toast = ToastState()   // §B.3：下载 per-item 失败原因非阻塞 toast
-    @State private var resetErrorMessage = ""
-
-    public init(settings: SettingsStore, api: any APIClient,
-                cache: any CacheManager, acceptance: DownloadAcceptanceRunner,
-                onConfirmReset: @escaping () async throws -> Void,
-                onSaveAndResetInitialCapital: @escaping (Double) async throws -> Void) {
+    public init(
+        settings: SettingsStore,
+        api: any APIClient,
+        cache: any CacheManager,
+        acceptance: DownloadAcceptanceRunner,
+        cacheService: (any CacheManagementService)? = nil,
+        initialCacheCount: Int? = nil
+    ) {
         self.settings = settings
         self.api = api
         self.cache = cache
         self.acceptance = acceptance
+        self.cacheService = cacheService
+        self.initialCacheCount = initialCacheCount
+    }
+}
+
+public struct SettingsPanelActions {
+    public let onConfirmReset: () async throws -> Void
+    public let onSaveAndResetInitialCapital: (Double) async throws -> Void
+    public let onClose: (() -> Void)?
+    public let onDataChanged: (() -> Void)?
+
+    public init(
+        onConfirmReset: @escaping () async throws -> Void,
+        onSaveAndResetInitialCapital: @escaping (Double) async throws -> Void,
+        onClose: (() -> Void)? = nil,
+        onDataChanged: (() -> Void)? = nil
+    ) {
         self.onConfirmReset = onConfirmReset
         self.onSaveAndResetInitialCapital = onSaveAndResetInitialCapital
+        self.onClose = onClose
+        self.onDataChanged = onDataChanged
+    }
+}
+
+public struct SettingsPanel: View {
+    private let dependencies: SettingsPanelDependencies
+    private let actions: SettingsPanelActions
+    private let initialRoute: SettingsRoute
+
+    @State private var path: [SettingsRoute]
+    @State private var cacheSummaryText: String
+    @State private var showResetConfirm = false
+    @State private var resetErrorMessage = ""
+    @State private var recoveryMessage = ""
+    @State private var isRecovering = false
+    @State private var toast = ToastState()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        dependencies: SettingsPanelDependencies,
+        actions: SettingsPanelActions,
+        initialRoute: SettingsRoute = .root
+    ) {
+        self.dependencies = dependencies
+        self.actions = actions
+        self.initialRoute = initialRoute
+        self._path = State(initialValue: initialRoute == .root ? [] : [initialRoute])
+        self._cacheSummaryText = State(
+            initialValue: dependencies.initialCacheCount.map { "\($0) 组" } ?? ""
+        )
+    }
+
+    public init(
+        settings: SettingsStore,
+        api: any APIClient,
+        cache: any CacheManager,
+        acceptance: DownloadAcceptanceRunner,
+        onConfirmReset: @escaping () async throws -> Void,
+        onSaveAndResetInitialCapital: @escaping (Double) async throws -> Void
+    ) {
+        self.init(
+            dependencies: SettingsPanelDependencies(
+                settings: settings,
+                api: api,
+                cache: cache,
+                acceptance: acceptance
+            ),
+            actions: SettingsPanelActions(
+                onConfirmReset: onConfirmReset,
+                onSaveAndResetInitialCapital: onSaveAndResetInitialCapital
+            )
+        )
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("设置").font(.headline)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            if settings.loadError != nil {
-                recoverySection
-                Divider()
+        NavigationStack(path: $path) {
+            List {
+                tradingAndCapitalSection
+                trainingDataSection
+                appearanceSection
+                systemStatusSection
             }
-
-            // 1. 佣金费率
-            Button("佣金费率：\(SettingsPanelContent.formatCommissionUIInput(settings.settings.commissionRate))（万分之一）") {
-                commissionInput = SettingsPanelContent.formatCommissionUIInput(settings.settings.commissionRate)
-                showCommissionEditor = true
-            }
-
-            // 2. 免5 开关（§6.4 字面极性：开启=不免5=收最低 5 元；关闭=免5=无最低限制）
-            //    直接绑定 minCommissionEnabled（true=收最低 5 元），不反转——与 §6.4 + 数据语义一致。
-            //    label 写明「开=收最低 5 元 / 关=免5」消歧，避免「免5 开关 ON 反而不免5」的歧义。
-            Toggle("最低 5 元佣金（开=收 / 关=免5）", isOn: Binding(
-                get: { settings.settings.minCommissionEnabled },
-                set: { newValue in
-                    Task { try? await settings.update { $0.minCommissionEnabled = newValue } }
-                }))
-
-            capitalSection
-
-            // 4. 离线缓存
-            Button(isDownloading ? "下载中…" : "离线缓存下载") { showDownloadEditor = true }
-                .disabled(isDownloading)
-            if !downloadStatus.isEmpty {
-                Text(downloadStatus).font(.caption).foregroundStyle(.secondary)
-            }
-
-            // 5. 显示模式
-            Picker("显示模式", selection: Binding(
-                get: { settings.settings.displayMode },
-                set: { newMode in Task { try? await settings.update { $0.displayMode = newMode } } })) {
-                ForEach(SettingsPanelContent.displayModeOrder, id: \.self) { mode in
-                    Text(SettingsPanelContent.displayModeLabel(mode)).tag(mode)
+            #if canImport(UIKit)
+            .listStyle(.insetGrouped)
+            #endif
+            .navigationTitle("设置")
+            #if canImport(UIKit)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { closeSheet() }
                 }
             }
-            .pickerStyle(.segmented)
+            .navigationDestination(for: SettingsRoute.self) { route in
+                destinationView(for: route)
+            }
         }
-        .padding(24)
         .toastOverlay(toast.message)
-        // 佣金编辑
-        .alert("佣金费率（万分之一）", isPresented: $showCommissionEditor) {
-            TextField("如 1.000", text: $commissionInput)
-            Button("取消", role: .cancel) {}
-            Button("确定") {
-                if let rate = SettingsPanelContent.parseCommissionUIInput(commissionInput) {
-                    Task { try? await settings.update { $0.commissionRate = rate } }
-                }
-            }
-        }
-        // 初始资金编辑
-        .alert(SettingsPanelContent.initialCapitalEditorTitle, isPresented: $showInitialCapitalEditor) {
-            TextField(SettingsPanelContent.initialCapitalPlaceholder, text: $initialCapitalInput)
-            Button("取消", role: .cancel) {}
-            Button(SettingsPanelContent.initialCapitalSaveOnlyButton) { saveInitialCapital(andReset: false) }
-            Button(SettingsPanelContent.initialCapitalSaveAndResetButton, role: .destructive) {
-                saveInitialCapital(andReset: true)
-            }
-        } message: {
-            Text(SettingsPanelContent.initialCapitalEditorMessage)
-        }
-        // 重置资金二次确认（RFC-A 非破坏性：保留历史记录，仅清未完成对局 + 资金恢复至自定义初始资金）
         .alert(SettingsPanelContent.resetConfirmTitle, isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) { resetErrorMessage = "" }
             Button("重置", role: .destructive) {
-                Task {
-                    do { try await onConfirmReset(); resetErrorMessage = "" }
-                    catch { resetErrorMessage = "重置失败：\((error as? AppError)?.userMessage ?? "未知错误")" }
-                }
+                Task { await performResetCapital() }
             }
         } message: {
-            Text(SettingsPanelContent.resetConfirmMessage(forInitialCapital: settings.settings.initialCapital))
+            Text(SettingsPanelContent.resetConfirmMessage(
+                forInitialCapital: dependencies.settings.settings.initialCapital
+            ))
         }
-        // 离线缓存数量输入
-        .alert("下载数量（1~20）", isPresented: $showDownloadEditor) {
-            TextField("如 5", text: $downloadCountInput)
-            Button("取消", role: .cancel) {}
-            Button("下载") { startDownload() }
+        .task(id: path.isEmpty) {
+            guard path.isEmpty else { return }
+            await refreshCacheSummary()
         }
     }
 
-    @ViewBuilder
-    private var recoverySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("⚠️ 设置加载失败").foregroundStyle(.red)
-            if !recoveryMessage.isEmpty {
-                Text(recoveryMessage).font(.caption).foregroundStyle(.secondary)
-            }
-            Button("重试") {
-                isRecovering = true
-                Task {
-                    defer { isRecovering = false }
-                    do { try await settings.retryReload(); recoveryMessage = "" }
-                    catch { recoveryMessage = "重试失败，可尝试重置为默认设置" }
+    private var tradingAndCapitalSection: some View {
+        Section("交易与资金") {
+            NavigationLink(value: SettingsRoute.capital) {
+                HStack(spacing: 10) {
+                    SettingsRowBadge(
+                        systemName: "wallet.pass",
+                        color: HomeSurfaceTheme.warningColor(for: colorScheme)
+                    )
+                    Text("初始资金")
+                    Spacer()
+                    Text("\(SettingsPanelContent.formatInitialCapitalWan(dependencies.settings.settings.initialCapital)) 万元")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
             }
-            .disabled(isRecovering)   // M1：防并发双触发 clobber（恢复是手动单发动作）
-            // 仅在重试失败后暴露破坏性入口（recoveryMessage 非空）
-            if !recoveryMessage.isEmpty {
-                Button("重置为默认设置（清除本地设置）", role: .destructive) {
-                    isRecovering = true
-                    Task {
-                        defer { isRecovering = false }
-                        // SettingsResetConfirmation() 仅本模块可构造（D3）
-                        do { try await settings.forceResetAndReload(confirmation: SettingsResetConfirmation()) }
-                        catch { recoveryMessage = "重置失败：\((error as? AppError)?.userMessage ?? "未知错误")" }
+
+            NavigationLink(value: SettingsRoute.commission) {
+                HStack(spacing: 10) {
+                    SettingsRowBadge(
+                        systemName: "percent",
+                        color: HomeSurfaceTheme.accentColor(for: colorScheme)
+                    )
+                    Text("佣金与免 5")
+                    Spacer()
+                    Text(commissionSummaryText)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                showResetConfirm = true
+            } label: {
+                HStack(spacing: 10) {
+                    SettingsRowBadge(
+                        systemName: "arrow.counterclockwise",
+                        color: HomeSurfaceTheme.profitColor(for: colorScheme)
+                    )
+                    Text("重置资金")
+                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                    Spacer()
+                    Text("→ \(SettingsPanelContent.formatCapitalYuan(dependencies.settings.settings.initialCapital))")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !resetErrorMessage.isEmpty {
+                Text(resetErrorMessage)
+                    .font(.caption)
+                    .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+            }
+        }
+    }
+
+    private var trainingDataSection: some View {
+        Section("训练数据与缓存") {
+            NavigationLink(value: SettingsRoute.cache) {
+                HStack(spacing: 10) {
+                    SettingsRowBadge(
+                        systemName: "icloud.and.arrow.down",
+                        color: HomeSurfaceTheme.reviewSavedColor(for: colorScheme)
+                    )
+                    Text("离线缓存管理")
+                    Spacer()
+                    Text(cacheSummaryLabel)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section("外观与偏好") {
+            HStack(spacing: 10) {
+                SettingsRowBadge(systemName: "paintpalette", color: .purple)
+                Text("显示模式")
+                Spacer(minLength: 8)
+                Picker("显示模式", selection: displayModeBinding) {
+                    Text("系统").tag(DisplayMode.system)
+                    Text("白天").tag(DisplayMode.light)
+                    Text("夜间").tag(DisplayMode.dark)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 180)
+            }
+        }
+    }
+
+    private var systemStatusSection: some View {
+        let hasError = dependencies.settings.loadError != nil
+        return Section("系统与状态") {
+            HStack(spacing: 10) {
+                SettingsRowBadge(
+                    systemName: hasError ? "exclamationmark.shield" : "checkmark.shield",
+                    color: hasError
+                        ? HomeSurfaceTheme.profitColor(for: colorScheme)
+                        : HomeSurfaceTheme.lossColor(for: colorScheme)
+                )
+                Text("本地数据完整性")
+                Spacer()
+                Text(hasError ? "配置待恢复" : "正常")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(
+                        hasError
+                            ? HomeSurfaceTheme.profitColor(for: colorScheme)
+                            : HomeSurfaceTheme.lossColor(for: colorScheme)
+                    )
+            }
+
+            if hasError {
+                Button {
+                    Task { await retrySettingsReload() }
+                } label: {
+                    HStack(spacing: 10) {
+                        SettingsRowBadge(
+                            systemName: "arrow.clockwise",
+                            color: HomeSurfaceTheme.warningColor(for: colorScheme)
+                        )
+                        Text("重试读取设置")
                     }
                 }
                 .disabled(isRecovering)
+
+                if !recoveryMessage.isEmpty {
+                    Text(recoveryMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Button(role: .destructive) {
+                        Task { await forceResetSettings() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            SettingsRowBadge(
+                                systemName: "trash",
+                                color: HomeSurfaceTheme.profitColor(for: colorScheme)
+                            )
+                            Text("恢复为默认设置")
+                        }
+                    }
+                    .disabled(isRecovering)
+                }
+            }
+
+            HStack(spacing: 10) {
+                SettingsRowBadge(systemName: "info.circle", color: .gray)
+                Text("契约与数据版本")
+                Spacer()
+                Text("Contract \(CONTRACT_VERSION) · Schema v\(TRAINING_SET_SCHEMA_VERSION)")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    // 3. 自定义初始资金 & 重置资金（保留历史记录 + 恢复至自定义初始资金）
     @ViewBuilder
-    private var capitalSection: some View {
-        Button(SettingsPanelContent.initialCapitalButtonLabel(settings.settings.initialCapital)) {
-            initialCapitalInput = SettingsPanelContent.formatInitialCapitalWan(settings.settings.initialCapital)
-            initialCapitalErrorMessage = ""
-            showInitialCapitalEditor = true
-        }
-        if !initialCapitalErrorMessage.isEmpty {
-            Text(initialCapitalErrorMessage).font(.caption).foregroundStyle(.red)
-        }
-
-        Button(SettingsPanelContent.resetButtonLabel(forInitialCapital: settings.settings.initialCapital)) {
-            showResetConfirm = true
-        }
-        if !resetErrorMessage.isEmpty {
-            Text(resetErrorMessage).font(.caption).foregroundStyle(.red)
+    private func destinationView(for route: SettingsRoute) -> some View {
+        switch route {
+        case .root:
+            EmptyView()
+        case .cache:
+            SettingsCacheManagementView(
+                api: dependencies.api,
+                cache: dependencies.cache,
+                acceptance: dependencies.acceptance,
+                cacheService: dependencies.cacheService,
+                onClose: { closeSheet() },
+                onDataChanged: { handleChildDataChanged() }
+            )
+        case .capital:
+            SettingsInitialCapitalView(
+                settings: dependencies.settings,
+                onSaveAndResetInitialCapital: actions.onSaveAndResetInitialCapital,
+                onClose: { closeSheet() },
+                onDataChanged: { handleChildDataChanged() }
+            )
+        case .commission:
+            SettingsCommissionView(
+                settings: dependencies.settings,
+                onClose: { closeSheet() },
+                onDataChanged: { handleChildDataChanged() }
+            )
         }
     }
+}
 
-    private func saveInitialCapital(andReset: Bool) {
-        let validation = SettingsPanelContent.validateInitialCapitalWan(initialCapitalInput)
-        guard case .valid(let yuan) = validation else {
-            initialCapitalErrorMessage = SettingsPanelContent.initialCapitalErrorMessage(validation) ?? ""
-            return
-        }
-        Task {
-            if andReset {
-                do {
-                    try await onSaveAndResetInitialCapital(yuan)
-                    initialCapitalErrorMessage = ""
-                    resetErrorMessage = ""
-                } catch {
-                    initialCapitalErrorMessage = "保存并重置失败：\((error as? AppError)?.userMessage ?? "未知错误")"
-                }
-            } else {
-                do {
-                    try await settings.update { $0.initialCapital = yuan }
-                    initialCapitalErrorMessage = ""
-                } catch {
-                    initialCapitalErrorMessage = "保存失败：\((error as? AppError)?.userMessage ?? "未知错误")"
+private extension SettingsPanel {
+    var commissionSummaryText: String {
+        let rate = SettingsPanelContent.formatCommissionUIInput(dependencies.settings.settings.commissionRate)
+        let rule = dependencies.settings.settings.minCommissionEnabled ? "收最低5元" : "免5"
+        return "万\(rate) · \(rule)"
+    }
+
+    var cacheSummaryLabel: String {
+        cacheSummaryText.isEmpty ? "加载中…" : cacheSummaryText
+    }
+
+    var displayModeBinding: Binding<DisplayMode> {
+        Binding(
+            get: { dependencies.settings.settings.displayMode },
+            set: { newMode in
+                Task {
+                    do {
+                        try await dependencies.settings.update { $0.displayMode = newMode }
+                    } catch {
+                        presentToast((error as? AppError)?.userMessage ?? "请先在下方恢复本地设置")
+                    }
                 }
             }
+        )
+    }
+
+    func refreshCacheSummary() async {
+        let cacheManager = dependencies.cache
+        let (count, totalBytes) = await Task.detached(priority: .utility) { [cacheManager] in
+            let files = cacheManager.listAvailable()
+            let bytes = files.reduce(Int64(0)) { $0 + max(0, CacheFileSizeReader.byteSize(at: $1.localURL)) }
+            return (files.count, bytes)
+        }.value
+        cacheSummaryText = "\(count) 组 · \(CacheManagementContent.formatByteSize(totalBytes))"
+    }
+
+    func handleChildDataChanged() {
+        Task { await refreshCacheSummary() }
+        actions.onDataChanged?()
+    }
+
+    func performResetCapital() async {
+        do {
+            try await actions.onConfirmReset()
+            resetErrorMessage = ""
+            actions.onDataChanged?()
+            presentToast("已重置当前资金")
+        } catch {
+            resetErrorMessage = "重置失败：\((error as? AppError)?.userMessage ?? "未知错误")"
         }
     }
 
-    private func startDownload() {
-        guard case .valid(let count) = SettingsPanelContent.validateDownloadCount(downloadCountInput) else {
-            downloadStatus = "请输入 1~20 的整数"
-            return
-        }
-        isDownloading = true
-        downloadStatus = "下载中…"
-        Task {
-            defer { isDownloading = false }
-            do {
-                let lease = try await api.reserveTrainingSets(count: count)
-                let results = await acceptance.runBatch(lease: lease)
-                // §B.3 + codex-13a-R3：statusSummary 诚实区分 成功/待确认/失败（pending 不误报失败）；
-                // toast 仅列终态失败原因（此前丢弃）。
-                let feedback = DownloadBatchFeedback(results: results)
-                downloadStatus = feedback.statusSummary
-                if let message = feedback.toastMessage {
-                    presentDownloadToast(message)
-                }
-            } catch {
-                downloadStatus = "下载失败：\((error as? AppError)?.userMessage ?? "网络错误")"
-            }
+    func retrySettingsReload() async {
+        isRecovering = true
+        defer { isRecovering = false }
+        do {
+            try await dependencies.settings.retryReload()
+            recoveryMessage = ""
+            await refreshCacheSummary()
+            actions.onDataChanged?()
+            presentToast("设置已恢复")
+        } catch {
+            recoveryMessage = "重试失败，可尝试恢复为默认设置"
         }
     }
 
-    // latest-wins 自动消失 Toast（驱动 host-tested ToastState；计时留壳层）。
-    private func presentDownloadToast(_ message: String) {
+    func forceResetSettings() async {
+        isRecovering = true
+        defer { isRecovering = false }
+        do {
+            try await dependencies.settings.forceResetAndReload(confirmation: SettingsResetConfirmation())
+            recoveryMessage = ""
+            await refreshCacheSummary()
+            actions.onDataChanged?()
+            presentToast("已恢复为默认设置")
+        } catch {
+            recoveryMessage = "恢复失败：\((error as? AppError)?.userMessage ?? "未知错误")"
+        }
+    }
+
+    func closeSheet() {
+        if let onClose = actions.onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
+    }
+
+    func presentToast(_ message: String) {
         let token = toast.present(message)
         Task {
             try? await Task.sleep(for: .seconds(2))
@@ -244,7 +429,18 @@ public struct SettingsPanel: View {
     }
 }
 
-// MARK: - DEBUG-only #Preview（fileprivate APIClient stub + 现有 fakes）
+private struct SettingsRowBadge: View {
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
 
 #if DEBUG
 private struct _PreviewSettingsAPIClient: APIClient {
@@ -265,9 +461,13 @@ private func _previewRunner() -> DownloadAcceptanceRunner {
 }
 
 #Preview {
-    SettingsPanel(settings: .preview(), api: _PreviewSettingsAPIClient(),
-                  cache: InMemoryCacheManager(), acceptance: _previewRunner(),
-                  onConfirmReset: { /* preview: no-op */ },
-                  onSaveAndResetInitialCapital: { _ in /* preview: no-op */ })
+    SettingsPanel(
+        settings: .preview(),
+        api: _PreviewSettingsAPIClient(),
+        cache: InMemoryCacheManager(),
+        acceptance: _previewRunner(),
+        onConfirmReset: {},
+        onSaveAndResetInitialCapital: { _ in }
+    )
 }
 #endif

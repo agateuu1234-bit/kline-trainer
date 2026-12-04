@@ -1,11 +1,10 @@
-name: Engineering Quality (Observation)
+name: Quality Check
 
-# Observation-only static analysis workflow.
-# Deliberately NOT in REQUIRED_CONTEXTS (non-blocking).
 on:
   pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -13,55 +12,153 @@ permissions:
 
 jobs:
   python-and-shell-quality:
-    name: python & shell quality (observation)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Setup Python 3.11
-        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11'
-      - name: Install pinned quality tools
-        run: python -m pip install -r requirements-quality.txt
-      - name: Verify runner failure-vs-observation contracts
-        run: bash tests/scripts/test-quality-check.sh
-      - name: Run Python and Shell quality checks (observation)
+
+      - name: Install pinned Python quality tools
+        run: python -m pip install --no-cache-dir -r requirements-quality.txt
+
+      - name: Run quality runner self-tests and incremental suite
         run: |
-          ./scripts/quality-check.sh --python --shell --json-dir /tmp/quality-artifacts
-          {
-            echo "### Python & Shell Quality Baseline (Observation Only)"
-            echo '```json'
-            cat /tmp/quality-artifacts/summary.json
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          bash tests/scripts/test-quality-check.sh
+          python -m unittest discover -s tests/scripts -p 'test_incremental_*.py' -v
+
+      - name: Run full-repository Python and Shell observation check
+        run: ./scripts/quality-check.sh --python --shell --json-dir /tmp/quality-artifacts
+
+      - name: Run Git-aware incremental Python and Shell observation check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          BASE_REF=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+              BASE_REF="HEAD^1"
+            else
+              BASE_REF="$PR_BASE_SHA"
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              BASE_REF="$BEFORE_SHA"
+            elif git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
+              BASE_REF="HEAD~1"
+            fi
+          elif git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
+            BASE_REF="HEAD~1"
+          fi
+
+          if [ -z "$BASE_REF" ]; then
+            echo "Skipping incremental check: no comparison base commit available."
+            exit 0
+          fi
+
+          ./scripts/quality-check.sh --incremental --python --shell \
+            --base "$BASE_REF" --head HEAD \
+            --enforce-mode observe --json-dir /tmp/quality-artifacts
+
+      - name: Publish Python and Shell quality summary
+        if: always()
+        run: |
+          if [ -f /tmp/quality-artifacts/incremental_summary.md ]; then
+            cat /tmp/quality-artifacts/incremental_summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f /tmp/quality-artifacts/summary.json ]; then
+            {
+              echo ""
+              echo "### Full-Repository Observation Summary (Python & Shell)"
+              echo '```json'
+              cat /tmp/quality-artifacts/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   swift-quality:
-    name: swift quality (observation)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Setup Python 3.11
-        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11'
-      - name: Install pinned Lizard for Swift complexity/duplication
-        run: python -m pip install lizard==1.26.1
-      - name: Download & verify pinned SwiftLint 0.65.1
+
+      - name: Install pinned Python quality tools (including Lizard)
+        run: python -m pip install --no-cache-dir -r requirements-quality.txt
+
+      - name: Install verified SwiftLint 0.65.1
         run: |
-          mkdir -p /tmp/swiftlint-bin
           curl -fsSL -o /tmp/portable_swiftlint.zip \
-            "https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip"
+            https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip
           echo "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0  /tmp/portable_swiftlint.zip" | shasum -a 256 -c -
-          unzip -q -o /tmp/portable_swiftlint.zip -d /tmp/swiftlint-bin
+          mkdir -p /tmp/swiftlint-bin
+          unzip -o -q /tmp/portable_swiftlint.zip -d /tmp/swiftlint-bin
           chmod +x /tmp/swiftlint-bin/swiftlint
-      - name: Run Swift quality checks (observation)
+
+      - name: Run incremental quality test suite (with real SwiftLint)
         env:
           QUALITY_SWIFTLINT_BIN: /tmp/swiftlint-bin/swiftlint
+        run: python -m unittest discover -s tests/scripts -p 'test_incremental_*.py' -v
+
+      - name: Run full-repository Swift observation check
+        env:
+          QUALITY_SWIFTLINT_BIN: /tmp/swiftlint-bin/swiftlint
+        run: ./scripts/quality-check.sh --swift --json-dir /tmp/quality-artifacts
+
+      - name: Run Git-aware incremental Swift observation check
+        env:
+          QUALITY_SWIFTLINT_BIN: /tmp/swiftlint-bin/swiftlint
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          ./scripts/quality-check.sh --swift --json-dir /tmp/quality-artifacts
-          {
-            echo "### Swift Quality Baseline (Observation Only)"
-            echo '```json'
-            cat /tmp/quality-artifacts/summary.json
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          BASE_REF=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+              BASE_REF="HEAD^1"
+            else
+              BASE_REF="$PR_BASE_SHA"
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              BASE_REF="$BEFORE_SHA"
+            elif git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
+              BASE_REF="HEAD~1"
+            fi
+          elif git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
+            BASE_REF="HEAD~1"
+          fi
+
+          if [ -z "$BASE_REF" ]; then
+            echo "Skipping incremental Swift check: no comparison base commit available."
+            exit 0
+          fi
+
+          ./scripts/quality-check.sh --incremental --swift \
+            --base "$BASE_REF" --head HEAD \
+            --enforce-mode observe --json-dir /tmp/quality-artifacts
+
+      - name: Publish Swift quality summary
+        if: always()
+        run: |
+          if [ -f /tmp/quality-artifacts/incremental_summary.md ]; then
+            cat /tmp/quality-artifacts/incremental_summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f /tmp/quality-artifacts/summary.json ]; then
+            {
+              echo ""
+              echo "### Full-Repository Observation Summary (Swift)"
+              echo '```json'
+              cat /tmp/quality-artifacts/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

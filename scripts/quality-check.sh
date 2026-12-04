@@ -9,12 +9,22 @@ RUN_PYTHON=0
 RUN_SWIFT=0
 RUN_SHELL=0
 JSON_DIR=""
+INCREMENTAL=0
+BASE_REF="origin/main"
+HEAD_REF=""
+ENFORCE_MODE="observe"
+HAS_BASE_ARG=0
+HAS_ENFORCE_ARG=0
 
 usage() {
     cat <<'EOF'
 Usage: quality-check.sh [--all] [--python] [--swift] [--shell] [--json-dir <dir>]
-Observation-only engineering-quality runner.
-Exits 0 on clean code or quality findings; exits non-zero on tool execution/config failures.
+                        [--incremental] [--base <ref>] [--head <ref>] [--enforce-mode <observe|lint>]
+Engineering-quality runner (full-repository observation by default, or Git-aware incremental).
+Exit codes:
+  0  Clean code, observation findings, or lint mode with zero blocking candidates.
+  1  Incremental lint enforcement mode detected blocking candidates.
+  2  Tool execution, Git context, or configuration/CLI failure.
 EOF
 }
 
@@ -46,6 +56,42 @@ while [ "$#" -gt 0 ]; do
             JSON_DIR="$2"
             shift 2
             ;;
+        --incremental)
+            INCREMENTAL=1
+            shift
+            ;;
+        --base)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --base requires a ref" >&2
+                exit 2
+            fi
+            BASE_REF="$2"
+            HAS_BASE_ARG=1
+            shift 2
+            ;;
+        --head)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --head requires a ref" >&2
+                exit 2
+            fi
+            HEAD_REF="$2"
+            shift 2
+            ;;
+        --enforce-mode)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --enforce-mode requires observe or lint" >&2
+                exit 2
+            fi
+            case "$2" in
+                observe|lint) ENFORCE_MODE="$2" ;;
+                *)
+                    echo "ERROR: invalid --enforce-mode: $2 (expected observe or lint)" >&2
+                    exit 2
+                    ;;
+            esac
+            HAS_ENFORCE_ARG=1
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -57,6 +103,11 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+if [ "$INCREMENTAL" -eq 0 ] && { [ "$HAS_BASE_ARG" -eq 1 ] || [ -n "$HEAD_REF" ] || [ "$HAS_ENFORCE_ARG" -eq 1 ]; }; then
+    echo "ERROR: --base, --head, and --enforce-mode require --incremental" >&2
+    exit 2
+fi
 
 if [ "$RUN_PYTHON" -eq 0 ] && [ "$RUN_SWIFT" -eq 0 ] && [ "$RUN_SHELL" -eq 0 ]; then
     RUN_PYTHON=1
@@ -77,6 +128,81 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+
+resolve_python_bin() {
+    if [ -n "${QUALITY_PYTHON_BIN:-}" ]; then
+        printf '%s\n' "$QUALITY_PYTHON_BIN"
+        return 0
+    fi
+    if [ -x "$VENV_DIR/bin/python" ]; then
+        printf '%s\n' "$VENV_DIR/bin/python"
+        return 0
+    fi
+    if [ -x "$VENV_DIR/bin/python3" ]; then
+        printf '%s\n' "$VENV_DIR/bin/python3"
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        command -v python3
+        return 0
+    fi
+    echo "ERROR: required python3 interpreter not found" >&2
+    return 2
+}
+
+opt_py_tool() {
+    local override="$1"
+    local name="$2"
+    if [ -n "$override" ]; then
+        printf '%s\n' "$override"
+        return 0
+    fi
+    if [ -x "$VENV_DIR/bin/$name" ]; then
+        printf '%s\n' "$VENV_DIR/bin/$name"
+        return 0
+    fi
+    command -v "$name" || true
+}
+
+if [ "$INCREMENTAL" -eq 1 ]; then
+    PYTHON_BIN="$(resolve_python_bin)"
+    RUFF_BIN="$(opt_py_tool "${QUALITY_RUFF_BIN:-}" ruff)"
+    VULTURE_BIN="$(opt_py_tool "${QUALITY_VULTURE_BIN:-}" vulture)"
+    LIZARD_BIN="$(opt_py_tool "${QUALITY_LIZARD_BIN:-}" lizard)"
+    COMPLEXIPY_BIN="$(opt_py_tool "${QUALITY_COMPLEXIPY_BIN:-}" complexipy)"
+    SWIFTLINT_BIN="${QUALITY_SWIFTLINT_BIN:-$(command -v swiftlint || true)}"
+    SHELLCHECK_BIN="${QUALITY_SHELLCHECK_BIN:-$(command -v shellcheck || true)}"
+
+    INC_ARGS=(
+        "$DEFAULT_REPO_ROOT/scripts/quality/incremental.py"
+        --repo-root "$REPO_ROOT"
+        --base "$BASE_REF"
+        --json-dir "$JSON_DIR"
+        --enforce-mode "$ENFORCE_MODE"
+        --ruff-bin "$RUFF_BIN"
+        --vulture-bin "$VULTURE_BIN"
+        --lizard-bin "$LIZARD_BIN"
+        --complexipy-bin "$COMPLEXIPY_BIN"
+        --swiftlint-bin "$SWIFTLINT_BIN"
+        --shellcheck-bin "$SHELLCHECK_BIN"
+    )
+    if [ "$RUN_PYTHON" -eq 1 ]; then
+        INC_ARGS+=(--python)
+    fi
+    if [ "$RUN_SWIFT" -eq 1 ]; then
+        INC_ARGS+=(--swift)
+    fi
+    if [ "$RUN_SHELL" -eq 1 ]; then
+        INC_ARGS+=(--shell)
+    fi
+    if [ -n "$HEAD_REF" ]; then
+        INC_ARGS+=(--head "$HEAD_REF")
+    fi
+
+    rc=0
+    "$PYTHON_BIN" "${INC_ARGS[@]}" || rc=$?
+    exit "$rc"
+fi
 
 resolve_py_tool() {
     local name="$1"

@@ -1,190 +1,421 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/HomeView.swift
-// Spec: kline_trainer_plan_v1.5.md §6.1 L849-899 + docs/superpowers/specs/2026-06-07-wave2-u1-home-view-design.md
+// Spec: kline_trainer_plan_v1.5.md §6.1 + docs/superpowers/specs/2026-12-04-home-settings-cache-ui-upgrade-design.md §4.2
 //
-// 薄 SwiftUI shell：消费 HomeContent + 4 注入导航意图闭包，渲染首页四区（统计栏/开始·继续/历史列表/齿轮）。
-// 无业务逻辑，不 import coordinator/settings/acceptance（view-only，D1）。
-//
-// 决议：
-// - D1 view-only；coordinator 接线/路由归顺位 11
-// - D6 点击历史行只 fire onSelectRecord(id)；U6 sheet + 复盘/再来一次 路由归顺位 11
-// - D11 空缓存提示 inline .alert（hasCachedSets==false 且非 resuming）
-// - 闭包不加 @Sendable（沿用 U6 D9，SwiftUI 主线程调用）
-// - SwiftUI 跨 iOS17/macOS14/Catalyst 原生，不加 #if canImport(UIKit)（沿用 U6 D1）
+// 薄 SwiftUI shell：消费 HomeContent + HomeViewActions，渲染资金驾驶舱、3 态主 CTA、筛选条与历史卡片列表。
+// 严禁在「继续训练」主 CTA 暴露任何进行中对局的股票名称、代码、文件名或日期。
+// 隐私眼睛状态 @State private var isPrivacyHidden = false 仅存内存会话态，不落盘。
 
 import SwiftUI
 
+public struct HomePrimaryActions {
+    public let onStartTraining: () -> Void
+    public let onContinueTraining: () -> Void
+    public let onSelectRecord: (Int64) -> Void
+
+    public init(
+        onStartTraining: @escaping () -> Void,
+        onContinueTraining: @escaping () -> Void,
+        onSelectRecord: @escaping (Int64) -> Void
+    ) {
+        self.onStartTraining = onStartTraining
+        self.onContinueTraining = onContinueTraining
+        self.onSelectRecord = onSelectRecord
+    }
+}
+
+public struct HomeSettingsNavigationActions {
+    public let onOpenSettings: () -> Void
+    public let onOpenCacheManagement: () -> Void
+    public let onOpenInitialCapital: () -> Void
+    public let onRecoverSettings: () -> Void
+
+    public init(
+        onOpenSettings: @escaping () -> Void,
+        onOpenCacheManagement: @escaping () -> Void,
+        onOpenInitialCapital: @escaping () -> Void,
+        onRecoverSettings: @escaping () -> Void
+    ) {
+        self.onOpenSettings = onOpenSettings
+        self.onOpenCacheManagement = onOpenCacheManagement
+        self.onOpenInitialCapital = onOpenInitialCapital
+        self.onRecoverSettings = onRecoverSettings
+    }
+}
+
+public struct HomeViewActions {
+    public let primary: HomePrimaryActions
+    public let settings: HomeSettingsNavigationActions
+
+    public init(primary: HomePrimaryActions, settings: HomeSettingsNavigationActions) {
+        self.primary = primary
+        self.settings = settings
+    }
+}
+
 public struct HomeView: View {
     private let content: HomeContent
-    private let onStartTraining: () -> Void
-    private let onContinueTraining: () -> Void
-    private let onSelectRecord: (Int64) -> Void
-    private let onOpenSettings: () -> Void
-    private let isSettingsPresented: Binding<Bool>
-    private let settingsContent: () -> AnyView
+    private let actions: HomeViewActions
 
-    @State private var showEmptyCacheAlert = false
+    @State private var isPrivacyHidden = false
+    @State private var selectedFilter: HomeHistoryFilter = .all
+    @Environment(\.colorScheme) private var colorScheme
 
-    /// Legacy 源兼容 overload（WB-R4 功能退路）：本 init 构造的 HomeView **不接线设置 popover**（settingsContent=EmptyView）；
-    /// 呈现设置由调用方经共享 sheet（`HistoryDialogPresentation.sheetItem` 透传 `.settings`）+ 自己的 `.sheet` 完成。
-    /// AppRootView 用主 init（popover）；老式消费者用本 init + 自己的 sheet。二者都能出设置 → 无静默丢、无源破坏。
+    public init(content: HomeContent, actions: HomeViewActions) {
+        self.content = content
+        self.actions = actions
+    }
+
     public init(content: HomeContent,
                 onStartTraining: @escaping () -> Void,
                 onContinueTraining: @escaping () -> Void,
                 onSelectRecord: @escaping (Int64) -> Void,
                 onOpenSettings: @escaping () -> Void) {
-        self.init(content: content,
-                  onStartTraining: onStartTraining, onContinueTraining: onContinueTraining,
-                  onSelectRecord: onSelectRecord, onOpenSettings: onOpenSettings,
-                  isSettingsPresented: .constant(false), settingsContent: { EmptyView() })
-    }
-
-    /// RFC-E：主 init —— 类型擦除 settingsContent → AnyView（仅设置 popover，非热路径）。
-    /// HomeView 本体保持非泛型 concrete（类型标识不变，codex spec-R6-H1）。保 view-only D1：不 import settings/acceptance。
-    /// 呈现设置须经此 init 注入 `isSettingsPresented`/`settingsContent`；不呈现设置的调用方显式传 `.constant(false)`+`{ EmptyView() }`。
-    public init<SettingsContent: View>(content: HomeContent,
-                onStartTraining: @escaping () -> Void,
-                onContinueTraining: @escaping () -> Void,
-                onSelectRecord: @escaping (Int64) -> Void,
-                onOpenSettings: @escaping () -> Void,
-                isSettingsPresented: Binding<Bool>,
-                @ViewBuilder settingsContent: @escaping () -> SettingsContent) {
-        self.content = content
-        self.onStartTraining = onStartTraining
-        self.onContinueTraining = onContinueTraining
-        self.onSelectRecord = onSelectRecord
-        self.onOpenSettings = onOpenSettings
-        self.isSettingsPresented = isSettingsPresented
-        self.settingsContent = { AnyView(settingsContent()) }
+        self.init(
+            content: content,
+            actions: HomeViewActions(
+                primary: HomePrimaryActions(
+                    onStartTraining: onStartTraining, onContinueTraining: onContinueTraining, onSelectRecord: onSelectRecord
+                ),
+                settings: HomeSettingsNavigationActions(
+                    onOpenSettings: onOpenSettings, onOpenCacheManagement: onOpenSettings,
+                    onOpenInitialCapital: onOpenSettings, onRecoverSettings: onOpenSettings
+                )
+            )
+        )
     }
 
     public var body: some View {
-        VStack(spacing: 16) {
-            statsBar
-            primaryButton
-            historyList
-        }
-        .padding()
-        .alert("暂无可用训练数据，请先在设置中下载离线缓存",
-               isPresented: $showEmptyCacheAlert) {
-            Button("好", role: .cancel) {}
-        }
-    }
-
-    // §6.1.1 统计栏 + §6.1.4 右上角齿轮
-    private var statsBar: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("总局次：\(content.totalSessions)")
-                Text("胜率：\(content.winRate)")
-                Text("总资金：\(content.totalCapital)")
-            }
-            .font(.subheadline)
-            Spacer()
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape").font(.title2)
-            }
-            .accessibilityLabel("设置")
-            .popover(isPresented: isSettingsPresented) {
-                ScrollView {                                          // 强制布局契约：内容可滚动，最坏情况全部可达（spec §3.4）
-                    settingsContent()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                homeHeader
+                if content.hasConfigError {
+                    configErrorBanner
                 }
-                .frame(minWidth: 280, idealWidth: 300, maxWidth: 320, maxHeight: 480)   // **上限宽 320 + 限高 480**：防长标签撑宽（idealWidth 非上限，codex plan-R1-M1）
-                .presentationCompactAdaptation(.popover)              // iPhone 强制 popover 样式（iOS16.4+；项目 iOS17 满足）
+                HomeAssetCardView(
+                    content: content,
+                    isPrivacyHidden: $isPrivacyHidden,
+                    onOpenInitialCapital: actions.settings.onOpenInitialCapital
+                )
+                primaryCTASection
+                HomeHistorySection(
+                    content: content,
+                    selectedFilter: $selectedFilter,
+                    isPrivacyHidden: isPrivacyHidden,
+                    onSelectRecord: actions.primary.onSelectRecord
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+        }
+        .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
+    }
+
+    private var homeHeader: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                HomeBrandMark()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("K 线训练器")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                    Text("A 股多周期实战复盘训练")
+                        .font(.system(size: 11))
+                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                cachePillButton
+                settingsButton
             }
         }
     }
 
-    // §6.1.2 开始/继续训练按钮（单一主 CTA → borderedProminent；与 U6 leaf-sheet sibling 钮语境不同）
-    private var primaryButton: some View {
-        Button(action: handlePrimaryAction) {
-            Text(content.primaryActionLabel)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+    private var cachePillButton: some View {
+        let hasCache = content.availableCacheCount > 0
+        let dotColor = hasCache
+            ? HomeSurfaceTheme.healthyGreen
+            : HomeSurfaceTheme.warningColor(for: colorScheme)
+
+        return Button(action: actions.settings.onOpenCacheManagement) {
+            HStack(spacing: 6) {
+                ZStack {
+                    Circle().fill(dotColor.opacity(0.18)).frame(width: 13, height: 13)
+                    Circle().fill(dotColor).frame(width: 7, height: 7)
+                }
+                Text(content.cachePillText)
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(HomeSurfaceTheme.cardBackground(for: colorScheme), in: Capsule())
+            .overlay(Capsule().stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1))
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.plain)
     }
 
-    private func handlePrimaryAction() {
-        if content.isResuming {
-            onContinueTraining()           // 继续从 pending 恢复，不查 cache
-        } else if content.hasCachedSets {
-            onStartTraining()
-        } else {
-            showEmptyCacheAlert = true     // D11 空缓存提示
+    private var settingsButton: some View {
+        Button(action: actions.settings.onOpenSettings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                .frame(width: 34, height: 34)
+                .background(HomeSurfaceTheme.cardBackground(for: colorScheme), in: Circle())
+                .overlay(Circle().stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("设置")
     }
 
-    // §6.1.3 历史列表（可滚动；空 → 占位）
+    private var configErrorBanner: some View {
+        HStack(spacing: 10) {
+            Text("本地设置读取异常，当前使用安全默认值，历史对局未受影响")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: actions.settings.onRecoverSettings) {
+                Text("前往恢复")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(HomeSurfaceTheme.profitColor(for: colorScheme), in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .background(
+            HomeSurfaceTheme.profitSoftBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(HomeSurfaceTheme.profitColor(for: colorScheme).opacity(0.24), lineWidth: 1)
+        )
+    }
+
     @ViewBuilder
-    private var historyList: some View {
-        if content.isHistoryEmpty {
-            Text("暂无训练记录")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private var primaryCTASection: some View {
+        if content.shouldShowEmptyCacheGuide {
+            emptyCacheGuideCard
+        } else if content.isResuming {
+            primaryActionButton(
+                title: "继续训练",
+                subtitle: content.primaryActionSubtitle,
+                badge: "继续",
+                showLivePulse: true,
+                action: actions.primary.onContinueTraining
+            )
         } else {
-            List(content.rows) { row in
-                Button {
-                    onSelectRecord(row.id)   // D6 仅 fire 意图，不 present sheet
-                } label: {
-                    historyRow(row)
+            primaryActionButton(
+                title: "开始训练",
+                subtitle: content.primaryActionSubtitle,
+                badge: "开局",
+                showLivePulse: false,
+                action: actions.primary.onStartTraining
+            )
+        }
+    }
+
+    private func primaryActionButton(
+        title: String,
+        subtitle: String,
+        badge: String,
+        showLivePulse: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.white.opacity(0.18))
+                        .frame(width: 34, height: 34)
+                        .overlay(Image(systemName: "play.fill").font(.system(size: 14, weight: .bold)))
+                    if showLivePulse {
+                        Circle()
+                            .fill(HomeSurfaceTheme.livePulseGreen)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(HomeSurfaceTheme.accentColor(for: colorScheme), lineWidth: 2))
+                            .offset(x: 2, y: -2)
+                    }
                 }
-                .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 16, weight: .bold))
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .opacity(0.86)
+                }
+                Spacer(minLength: 8)
+                Text(badge)
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.18), in: Capsule())
             }
-            .listStyle(.plain)
-        }
-    }
-
-    private func historyRow(_ row: HomeHistoryRow) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(row.dateTime).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Text(row.stock).font(.subheadline.bold())
-            }
-            HStack {
-                Text(row.startMonth).font(.caption)
-                Spacer()
-                Text(row.totalCapital).font(.caption)
-            }
-            HStack {
-                Text(row.profitAndRate)
-                    .font(.subheadline)
-                    .foregroundStyle(color(for: row.sign))   // A 股红涨绿跌 §6.1.3
-                Spacer()
-                markerChips(row)   // Task 11：右对齐角标，直接位于总资金正下方
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(HomeSurfaceTheme.accentGradient(for: colorScheme))
+                    .shadow(color: HomeSurfaceTheme.accentColor(for: colorScheme).opacity(0.28), radius: 10, x: 0, y: 4)
             }
         }
-        .padding(.vertical, 4)
+        .buttonStyle(.plain)
     }
 
-    private func color(for sign: ProfitSign) -> Color {
-        switch sign {
-        case .positive: return .red
-        case .negative: return .green
-        case .zero: return .primary
-        }
-    }
-
-    // Task 11：首页行标记角标（"再次训练中"/"复盘中"/"已复盘"）——正交并存：replay 与 review 各自独立。
-    private func markerChips(_ row: HomeHistoryRow) -> some View {
-        HStack(spacing: 5) {
-            if row.replayInProgress { chip("再次训练中", .blue) }
-            switch row.reviewMarker {
-            case .inProgress: chip("复盘中", .orange)
-            case .saved:      chip("已复盘", Color(red: 0.05, green: 0.62, blue: 0.56))   // teal
-            case .none:       EmptyView()
+    private var emptyCacheGuideCard: some View {
+        let warn = HomeSurfaceTheme.warningColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "icloud.and.arrow.down")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(warn)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("暂无可用离线训练数据")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                    Text(content.primaryActionSubtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                }
             }
+            Button(action: actions.settings.onOpenCacheManagement) {
+                HStack(spacing: 6) {
+                    Image(systemName: "icloud.and.arrow.down")
+                    Text("前往下载离线缓存")
+                }
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(warn, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
-    }
-
-    private func chip(_ text: String, _ tint: Color) -> some View {
-        Text(text).font(.system(size: 11)).fontWeight(.semibold)
-            .padding(.horizontal, 8).padding(.vertical, 1.5)
-            .background(tint.opacity(0.15), in: Capsule()).foregroundStyle(tint)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            HomeSurfaceTheme.warningSoftBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(warn, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+        )
     }
 }
 
-// MARK: - DEBUG-only preview fixture（fileprivate 文件作用域，沿用 U3/U6 D11，不污染 PreviewFakes）
+private struct HomeHistorySection: View {
+    let content: HomeContent
+    @Binding var selectedFilter: HomeHistoryFilter
+    let isPrivacyHidden: Bool
+    let onSelectRecord: (Int64) -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let filtered = content.filteredRows(for: selectedFilter)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("训练记录")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                Spacer()
+                Text("显示 \(filtered.count) / \(content.rows.count) 条")
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+            }
+            .padding(.top, 2)
+
+            filterStrip
+
+            if content.isHistoryEmpty {
+                emptyHistoryCard(message: "暂无训练记录")
+            } else if filtered.isEmpty {
+                emptyHistoryCard(message: "当前筛选下暂无训练记录")
+            } else {
+                LazyVStack(spacing: 9) {
+                    ForEach(filtered) { row in
+                        Button {
+                            onSelectRecord(row.id)
+                        } label: {
+                            HomeHistoryCardRow(
+                                row: row,
+                                isPrivacyHidden: isPrivacyHidden,
+                                colorScheme: colorScheme
+                            )
+                            .equatable()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var filterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(HomeHistoryFilter.allCases, id: \.self) { filter in
+                    let isSelected = selectedFilter == filter
+                    Button {
+                        selectedFilter = filter
+                    } label: {
+                        Text(filter.label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(
+                                isSelected
+                                    ? HomeSurfaceTheme.cardBackground(for: colorScheme)
+                                    : HomeSurfaceTheme.secondaryText(for: colorScheme)
+                            )
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                isSelected
+                                    ? HomeSurfaceTheme.primaryText(for: colorScheme)
+                                    : HomeSurfaceTheme.cardBackground(for: colorScheme),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(
+                                    isSelected
+                                        ? HomeSurfaceTheme.primaryText(for: colorScheme)
+                                        : HomeSurfaceTheme.hairline(for: colorScheme),
+                                    lineWidth: 1
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private func emptyHistoryCard(message: String) -> some View {
+        Text(message)
+            .font(.system(size: 13))
+            .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+            .padding(.horizontal, 16)
+            .background(
+                HomeSurfaceTheme.cardBackground(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
+            )
+    }
+}
 
 #if DEBUG
 fileprivate extension HomeContent {
@@ -210,19 +441,17 @@ private func previewRecords() -> [TrainingRecord] {
                        stockCode: "000001", stockName: "平安银行", startYear: 2022, startMonth: 11,
                        totalCapital: 98_765.43, profit: -1_234.57, returnRate: -0.0123, maxDrawdown: -0.0501,
                        buyCount: 2, sellCount: 2,
-                       feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), finalTick: 800),
+                       feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), finalTick: 800)
     ]
 }
 
 #Preview("有历史 + 继续训练") {
     HomeView(content: .preview(records: previewRecords()),
-             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {},
-             isSettingsPresented: .constant(false), settingsContent: { EmptyView() })   // preview 不呈现设置（显式退出）
+             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {})
 }
 
 #Preview("空历史 + 空缓存") {
     HomeView(content: .preview(hasPending: false, hasCachedSets: false, records: []),
-             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {},
-             isSettingsPresented: .constant(false), settingsContent: { EmptyView() })   // preview 不呈现设置（显式退出）
+             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {})
 }
 #endif

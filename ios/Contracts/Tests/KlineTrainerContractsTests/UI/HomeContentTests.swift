@@ -177,14 +177,25 @@ struct HomeContentTests {
         #expect(c.rows.count == 1)            // 2 输入 − 1 nil-id（compactMap 后），证明二者解耦
     }
 
-    @Test("行字段格式（stock 全角括号 / startMonth 零填充 / totalCapital ¥ 空格）")
+    @Test("行字段格式（stock 全角括号 / stockName / stockCode / startMonth / totalCapital / settledCapital）")
     func rowFields() {
         let c = makeContent(records: [makeRecord(stockCode: "600519", stockName: "贵州茅台",
-                                                 startYear: 2021, startMonth: 8, totalCapital: 102_345.67)])
+                                                 startYear: 2021, startMonth: 8,
+                                                 totalCapital: 102_345.67, profit: 2_345.67)])
         let row = c.rows[0]
         #expect(row.stock == "贵州茅台（600519）")
+        #expect(row.stockName == "贵州茅台")
+        #expect(row.stockCode == "600519")
         #expect(row.startMonth == "2021年08月")
         #expect(row.totalCapital == "¥ 102,345.67")
+        #expect(row.settledCapital == "¥ 104,691.34")
+
+        let nonFinite = makeContent(records: [makeRecord(id: 2, totalCapital: .nan, profit: 100),
+                                              makeRecord(id: 3, totalCapital: 100, profit: .infinity),
+                                              makeRecord(id: 4, totalCapital: 100, profit: -500)])
+        #expect(nonFinite.rows.first(where: { $0.id == 2 })?.settledCapital == "¥ 0.00")
+        #expect(nonFinite.rows.first(where: { $0.id == 3 })?.settledCapital == "¥ 0.00")
+        #expect(nonFinite.rows.first(where: { $0.id == 4 })?.settledCapital == "¥ 0.00")
     }
 
     @Test("行 dateTime 固定时区格式化（D5 禁默认）")
@@ -204,36 +215,42 @@ struct HomeContentTests {
         #expect(inUTC != inPlus8)
     }
 
-    @Test("D8 盈亏正：+¥ 金额（+rate%）精确串")
+    @Test("§4.1.1 盈亏正：无符号 ¥ 金额（rate%）精确串")
     func profitAndRatePositive() {
         let c = makeContent(records: [makeRecord(profit: 2_345.67, returnRate: 0.0234)])
-        #expect(c.rows[0].profitAndRate == "+¥ 2,345.67（+2.34%）")
+        #expect(c.rows[0].profitAndRate == "¥ 2,345.67（2.34%）")
+        #expect(!c.rows[0].profitAndRate.contains("+"))
+        #expect(!c.rows[0].profitAndRate.contains("-"))
     }
 
-    @Test("D8 盈亏负：-¥ 金额（-rate%）精确串")
+    @Test("§4.1.1 盈亏负：无符号 ¥ 金额（rate%）精确串")
     func profitAndRateNegative() {
         let c = makeContent(records: [makeRecord(profit: -1_234.56, returnRate: -0.0123)])
-        #expect(c.rows[0].profitAndRate == "-¥ 1,234.56（-1.23%）")
+        #expect(c.rows[0].profitAndRate == "¥ 1,234.56（1.23%）")
+        #expect(!c.rows[0].profitAndRate.contains("+"))
+        #expect(!c.rows[0].profitAndRate.contains("-"))
     }
 
-    @Test("D8 双零：+¥ 0.00（+0.00%）")
+    @Test("§4.1.1 双零：无符号 ¥ 0.00（0.00%）")
     func profitAndRateDoubleZero() {
         let c = makeContent(records: [makeRecord(profit: 0, returnRate: 0)])
-        #expect(c.rows[0].profitAndRate == "+¥ 0.00（+0.00%）")
+        #expect(c.rows[0].profitAndRate == "¥ 0.00（0.00%）")
     }
 
-    @Test("M3 混合零：profit/returnRate 符号各自独立归一化（含 signed-zero）")
+    @Test("M3 混合零：profit/returnRate 无符号独立归零（含 signed-zero）")
     func profitAndRateMixedZero() {
         let a = makeContent(records: [makeRecord(profit: -0.0, returnRate: 0.0234)])
-        #expect(a.rows[0].profitAndRate == "+¥ 0.00（+2.34%）")
+        #expect(a.rows[0].profitAndRate == "¥ 0.00（2.34%）")
+        #expect(a.rows[0].sign == .zero)
         let b = makeContent(records: [makeRecord(profit: 2_345.67, returnRate: -0.0)])
-        #expect(b.rows[0].profitAndRate == "+¥ 2,345.67（+0.00%）")
+        #expect(b.rows[0].profitAndRate == "¥ 2,345.67（0.00%）")
+        #expect(b.rows[0].sign == .positive)
     }
 
     @Test("D8 ULP：returnRate 0.1 不泄漏 10.000…002")
     func profitAndRateULP() {
         let c = makeContent(records: [makeRecord(profit: 1_000, returnRate: 0.1)])
-        #expect(c.rows[0].profitAndRate == "+¥ 1,000.00（+10.00%）")
+        #expect(c.rows[0].profitAndRate == "¥ 1,000.00（10.00%）")
     }
 
     @Test("D9 sign 据 profit：正/负/零（含 -0.0→.zero）")
@@ -251,5 +268,157 @@ struct HomeContentTests {
         let r = [makeRecord()]
         #expect(makeContent(records: r) == makeContent(records: r))
         let _: any Sendable = makeContent()
+    }
+}
+
+// MARK: - §4.1 资产卡差额 / 累计收益率 / 缓存 / 匿名续局 / 筛选
+
+extension HomeContentTests {
+
+    private func makeUpgradeContent(
+        configuredCapital: Double,
+        records: [TrainingRecord] = [],
+        hasPending: Bool = false,
+        hasCachedSets: Bool = true,
+        replaySlotRecordId: Int64? = nil,
+        reviewMarkers: [Int64: ReviewMarker] = [:],
+        options: HomeContentOptions = HomeContentOptions()
+    ) -> HomeContent {
+        HomeContent(
+            statistics: (totalCount: records.count, winCount: 0, currentCapital: configuredCapital),
+            configuredCapital: configuredCapital,
+            records: records,
+            sessionContext: HomeSessionContext(
+                hasPending: hasPending,
+                hasCachedSets: hasCachedSets,
+                replaySlotRecordId: replaySlotRecordId,
+                reviewMarkers: reviewMarkers),
+            options: options,
+            timeZone: utc)
+    }
+
+    @Test("资产卡差额、累计收益率与初始资金万元缩写（正/负/零）")
+    func assetCardDeltaAndReturnRate() {
+        let pos = makeUpgradeContent(
+            configuredCapital: 1_089_000,
+            options: HomeContentOptions(initialCapital: 1_000_000, availableCacheCount: 18))
+        #expect(pos.initialCapitalShort == "100 万")
+        #expect(pos.capitalDeltaText == "¥ 89,000.00")
+        #expect(pos.capitalDeltaSign == .positive)
+        #expect(pos.cumulativeReturnRateText == "8.90%")
+        #expect(pos.cumulativeReturnSign == .positive)
+        #expect(!pos.capitalDeltaText.contains("+") && !pos.capitalDeltaText.contains("-"))
+        #expect(!pos.cumulativeReturnRateText.contains("+") && !pos.cumulativeReturnRateText.contains("-"))
+
+        let neg = makeUpgradeContent(
+            configuredCapital: 950_000,
+            options: HomeContentOptions(initialCapital: 1_000_000))
+        #expect(neg.capitalDeltaText == "¥ 50,000.00")
+        #expect(neg.capitalDeltaSign == .negative)
+        #expect(neg.cumulativeReturnRateText == "5.00%")
+        #expect(neg.cumulativeReturnSign == .negative)
+        #expect(!neg.capitalDeltaText.contains("-"))
+        #expect(!neg.cumulativeReturnRateText.contains("-"))
+
+        let zero = makeUpgradeContent(
+            configuredCapital: 105_000,
+            options: HomeContentOptions(initialCapital: 105_000))
+        #expect(zero.initialCapitalShort == "10.5 万")
+        #expect(zero.capitalDeltaText == "¥ 0.00")
+        #expect(zero.capitalDeltaSign == .zero)
+        #expect(zero.cumulativeReturnRateText == "0.00%")
+        #expect(zero.cumulativeReturnSign == .zero)
+    }
+
+    @Test("资产卡初始资金 <= 0 / NaN / Inf 降级 0.00% + .zero")
+    func assetCardInvalidCapitalFallbacks() {
+        let zeroInit = makeUpgradeContent(
+            configuredCapital: 100_000,
+            options: HomeContentOptions(initialCapital: 0))
+        #expect(zeroInit.initialCapitalShort == "0 万")
+        #expect(zeroInit.cumulativeReturnRateText == "0.00%")
+        #expect(zeroInit.cumulativeReturnSign == .zero)
+
+        let nanInit = makeUpgradeContent(
+            configuredCapital: 100_000,
+            options: HomeContentOptions(initialCapital: .nan))
+        #expect(nanInit.initialCapitalShort == "0 万")
+        #expect(nanInit.cumulativeReturnRateText == "0.00%")
+        #expect(nanInit.cumulativeReturnSign == .zero)
+        #expect(nanInit.capitalDeltaSign == .zero)
+
+        let infCap = makeUpgradeContent(
+            configuredCapital: .infinity,
+            options: HomeContentOptions(initialCapital: 1_000_000))
+        #expect(infCap.cumulativeReturnRateText == "0.00%")
+        #expect(infCap.cumulativeReturnSign == .zero)
+        #expect(infCap.capitalDeltaSign == .zero)
+        #expect(HomeContent.formatInitialCapitalWanShort(123_400) == "12.34 万")
+        #expect(HomeContent.formatInitialCapitalWanShort(-50_000) == "0 万")
+    }
+
+    @Test("匿名继续训练副标题、缓存胶囊与空缓存引导")
+    func primaryActionSubtitleAndEmptyCacheGuide() {
+        let resuming = makeUpgradeContent(
+            configuredCapital: 1_010_000,
+            records: [makeRecord(stockCode: "600519", stockName: "贵州茅台")],
+            hasPending: true,
+            hasCachedSets: false,
+            options: HomeContentOptions(availableCacheCount: 0, hasConfigError: true))
+        #expect(resuming.primaryActionSubtitle == HomeContent.anonymousResumeSubtitle)
+        #expect(resuming.primaryActionSubtitle == "有未完成对局 · 点击继续训练")
+        #expect(!resuming.primaryActionSubtitle.contains("600519"))
+        #expect(!resuming.primaryActionSubtitle.contains("贵州茅台"))
+        #expect(resuming.shouldShowEmptyCacheGuide == false)
+        #expect(resuming.availableCacheCount == 0)
+        #expect(resuming.cachePillText == "无缓存")
+        #expect(resuming.hasConfigError == true)
+
+        let ready = makeUpgradeContent(
+            configuredCapital: 1_000_000,
+            hasPending: false,
+            hasCachedSets: true,
+            options: HomeContentOptions(availableCacheCount: 12))
+        #expect(ready.primaryActionSubtitle == "随机抽取真实 K 线 · 本地库存 12 组")
+        #expect(ready.cachePillText == "12 组可用")
+        #expect(ready.shouldShowEmptyCacheGuide == false)
+
+        let emptyCache = makeUpgradeContent(
+            configuredCapital: 1_000_000,
+            hasPending: false,
+            hasCachedSets: false,
+            options: HomeContentOptions(availableCacheCount: 0))
+        #expect(emptyCache.primaryActionSubtitle == "请先从飞牛 NAS 下载离线训练组缓存后开始训练")
+        #expect(emptyCache.cachePillText == "无缓存")
+        #expect(emptyCache.shouldShowEmptyCacheGuide == true)
+    }
+
+    @Test("HomeHistoryFilter 5 种筛选态与 PrivacyMask 常量")
+    func historyFilterAndPrivacyMask() {
+        #expect(HomeHistoryFilter.allCases == [.all, .profit, .loss, .active, .reviewed])
+        #expect(HomeHistoryFilter.allCases.map(\.label) == ["全部", "盈利", "亏损", "进行中", "已复盘"])
+
+        let rProfit = makeRecord(id: 1, createdAt: 100, profit: 500)
+        let rLossReplay = makeRecord(id: 2, createdAt: 200, profit: -300)
+        let rFlatReviewInProgress = makeRecord(id: 3, createdAt: 300, profit: 0)
+        let rProfitReviewed = makeRecord(id: 4, createdAt: 400, profit: 800)
+
+        let c = makeUpgradeContent(
+            configuredCapital: 1_001_000,
+            records: [rProfit, rLossReplay, rFlatReviewInProgress, rProfitReviewed],
+            replaySlotRecordId: 2,
+            reviewMarkers: [3: .inProgress, 4: .saved])
+
+        #expect(c.filteredRows(for: .all).map(\.id) == [4, 3, 2, 1])
+        #expect(c.filteredRows(for: .profit).map(\.id) == [4, 1])
+        #expect(c.filteredRows(for: .loss).map(\.id) == [2])
+        #expect(c.filteredRows(for: .active).map(\.id) == [3, 2])
+        #expect(c.filteredRows(for: .reviewed).map(\.id) == [4])
+
+        #expect(HomeContent.PrivacyMask.balance == "¥ ••••••••")
+        #expect(HomeContent.PrivacyMask.delta == "••••")
+        #expect(HomeContent.PrivacyMask.rate == "•••%")
+        #expect(HomeContent.PrivacyMask.rowProfitAndRate == "••••••")
+        #expect(HomeContent.PrivacyMask.rowCapital == "¥ ••••••")
     }
 }

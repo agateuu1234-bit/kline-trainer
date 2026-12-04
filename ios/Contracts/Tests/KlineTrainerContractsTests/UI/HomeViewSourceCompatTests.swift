@@ -24,4 +24,22 @@ struct HomeViewSourceCompatTests {
                                    onStartTraining: {}, onContinueTraining: {},
                                    onSelectRecord: { _ in }, onOpenSettings: {})
     }
+
+    @Test("HomeView 为 bare concrete 类型 + HomeViewActions 2 参主 init 可正常构造")
+    @MainActor func bareConcreteTypeAndActionsInit() {
+        let actions = HomeViewActions(
+            primary: HomePrimaryActions(
+                onStartTraining: {},
+                onContinueTraining: {},
+                onSelectRecord: { _ in }
+            ),
+            settings: HomeSettingsNavigationActions(
+                onOpenSettings: {},
+                onOpenCacheManagement: {},
+                onOpenInitialCapital: {},
+                onRecoverSettings: {}
+            )
+        )
+        let _: HomeView = HomeView(content: makeContent(), actions: actions)
+    }
 }
