@@ -53,11 +53,11 @@ ENV_FILE_KEYS = {
 OUT_OF_SCOPE_KEYS = {
     # 人工验证脚本的 DSN：每次在命令行显式传，从不读 .env。
     "DSN",
-    "DSN2",
-    # 破坏性/清理开关：故意要求每次手打，写进配置样例等于给它发通行证。
+    # 破坏性开关：故意要求每次手打，写进配置样例等于给它发通行证。
     "QMT_VERIFY_ALLOW_DESTRUCTIVE",
-    "QMT_VERIFY_ALLOW_REMOTE",
-    "QMT_VERIFY_FORCE_CLEANUP",
+    # 离线/破坏性 Pilot PG 凭据：与在线服务物理隔离，绝不混入在线 .env.example。
+    "PILOT_DATABASE_URL",
+    "PILOT_ADMIN_DATABASE_URL",
 }
 
 
@@ -76,8 +76,7 @@ class _EnvKeyVisitor(ast.NodeVisitor):
 
     刻意只认字面量：`os.environ.get(name)` 这种动态键本来就无法静态归类，
     漏掉它不会造成假绿——它读的名字连人也看不出来，要靠代码评审拦。
-    刻意用 AST 而不是正则：`backend/scripts/_pilot_verify_harness.py` 里有一段
-    **字符串字面量**形式的 `os\\.environ\\.get\\("(DSN\\d*)"\\)` 正则源码，
+    刻意用 AST 而不是正则：字符串字面量里的 `os\\.environ\\.get\\("(DSN\\d*)"\\)`
     正则扫描会把它当成真消费者，AST 不会。
     """
 

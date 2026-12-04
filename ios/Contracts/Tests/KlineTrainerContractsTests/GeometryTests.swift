@@ -148,65 +148,66 @@ struct PriceRangeTests {
         #expect(r.max == 1.0)
     }
 
-    @Test("普通 candles 仅 high/low → 按可见振幅 ±8% padding")
+    @Test("普通 candles 仅 high/low → 按可见振幅 下8%/上14% padding")
     func plainHighLow() {
-        #expect(PriceRange.paddingRatio == 0.08)
+        #expect(PriceRange.bottomPaddingRatio == 0.08)
+        #expect(PriceRange.topPaddingRatio == 0.14)
         let candles = [makeCandle(low: 100, high: 200)]
         let r = PriceRange.calculate(from: candles[...])
-        // span = 100 → pad = 8
+        // span = 100 → bottomPad = 8, topPad = 14
         #expect(abs(r.min - 92.0) < 1e-12)
-        #expect(abs(r.max - 208.0) < 1e-12)
+        #expect(abs(r.max - 214.0) < 1e-12)
     }
 
     @Test("含 bollUpper 扩 hi 后按振幅留白")
     func includesBollUpper() {
         let candles = [makeCandle(low: 100, high: 200, bollUpper: 250)]
         let r = PriceRange.calculate(from: candles[...])
-        // 包络 100...250 → span = 150 → pad = 12
+        // 包络 100...250 → span = 150 → bottomPad = 12, topPad = 21
         #expect(abs(r.min - 88.0) < 1e-12)
-        #expect(abs(r.max - 262.0) < 1e-12)
+        #expect(abs(r.max - 271.0) < 1e-12)
     }
 
     @Test("含 bollLower 扩 lo 后按振幅留白")
     func includesBollLower() {
         let candles = [makeCandle(low: 100, high: 200, bollLower: 80)]
         let r = PriceRange.calculate(from: candles[...])
-        // 包络 80...200 → span = 120 → pad = 9.6
+        // 包络 80...200 → span = 120 → bottomPad = 9.6, topPad = 16.8
         #expect(abs(r.min - 70.4) < 1e-12)
-        #expect(abs(r.max - 209.6) < 1e-12)
+        #expect(abs(r.max - 216.8) < 1e-12)
     }
 
     @Test("含 ma66 同时扩 lo/hi 后按振幅留白")
     func includesMA66() {
         let candlesHi = [makeCandle(low: 100, high: 200, ma66: 250)]
         let r1 = PriceRange.calculate(from: candlesHi[...])
-        // 包络 100...250 → span = 150 → pad = 12
+        // 包络 100...250 → span = 150 → bottomPad = 12, topPad = 21
         #expect(abs(r1.min - 88.0) < 1e-12)
-        #expect(abs(r1.max - 262.0) < 1e-12)
+        #expect(abs(r1.max - 271.0) < 1e-12)
 
         let candlesLo = [makeCandle(low: 100, high: 200, ma66: 50)]
         let r2 = PriceRange.calculate(from: candlesLo[...])
-        // 包络 50...200 → span = 150 → pad = 12
+        // 包络 50...200 → span = 150 → bottomPad = 12, topPad = 21
         #expect(abs(r2.min - 38.0) < 1e-12)
-        #expect(abs(r2.max - 212.0) < 1e-12)
+        #expect(abs(r2.max - 221.0) < 1e-12)
     }
 
     @Test("三指标全有 + 同时扩 lo/hi（reviewer test-1）")
     func allThreeIndicators() {
         let candles = [makeCandle(low: 100, high: 200, bollUpper: 240, bollLower: 90, ma66: 250)]
         let r = PriceRange.calculate(from: candles[...])
-        // 包络 90...250 → span = 160 → pad = 12.8
+        // 包络 90...250 → span = 160 → bottomPad = 12.8, topPad = 22.4
         #expect(abs(r.min - 77.2) < 1e-12)
-        #expect(abs(r.max - 262.8) < 1e-12)
+        #expect(abs(r.max - 272.4) < 1e-12)
     }
 
-    @Test("单根 candle 全 nil 指标 → 仅 high/low 按振幅 ±8%")
+    @Test("单根 candle 全 nil 指标 → 仅 high/low 按振幅 下8%/上14%")
     func singleCandleNoIndicators() {
         let candles = [makeCandle(low: 50, high: 60)]
         let r = PriceRange.calculate(from: candles[...])
-        // span = 10 → pad = 0.8
+        // span = 10 → bottomPad = 0.8, topPad = 1.4
         #expect(abs(r.min - 49.2) < 1e-12)
-        #expect(abs(r.max - 60.8) < 1e-12)
+        #expect(abs(r.max - 61.4) < 1e-12)
     }
 
     @Test("日内小振幅回归（000001.SZ 3m 实测 10.9292~11.0489）→ 纵轴按振幅展开不被压扁")
@@ -217,18 +218,18 @@ struct PriceRangeTests {
         let candles = [makeCandle(low: lo, high: hi)]
         let r = PriceRange.calculate(from: candles[...])
         #expect(abs(r.min - (lo - span * 0.08)) < 1e-9)
-        #expect(abs(r.max - (hi + span * 0.08)) < 1e-9)
+        #expect(abs(r.max - (hi + span * 0.14)) < 1e-9)
         let occupancy = span / (r.max - r.min)
-        #expect(occupancy > 0.85)
+        #expect(occupancy > 0.80)
     }
 
     @Test("BOLL 与 MA66 包络宽于 K 线时按指标包络留白且全员落在可见区间内")
     func indicatorWiderEnvelopePadding() {
         let candles = [makeCandle(low: 10.95, high: 11.05, bollUpper: 11.20, bollLower: 10.80, ma66: 11.30)]
         let r = PriceRange.calculate(from: candles[...])
-        // 包络 10.80...11.30 → span = 0.50 → pad = 0.04
+        // 包络 10.80...11.30 → span = 0.50 → bottomPad = 0.04, topPad = 0.07
         #expect(abs(r.min - 10.76) < 1e-12)
-        #expect(abs(r.max - 11.34) < 1e-12)
+        #expect(abs(r.max - 11.37) < 1e-12)
         #expect(r.min < 10.80 && r.min < 10.95)
         #expect(r.max > 11.30 && r.max > 11.20 && r.max > 11.05)
     }

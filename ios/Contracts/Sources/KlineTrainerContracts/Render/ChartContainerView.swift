@@ -19,6 +19,7 @@ public struct ChartContainerView: UIViewRepresentable {
     @Bindable public var engine: TrainingEngine
     /// RFC-C 跨面板光标互斥：当前持有十字光标的面板（nil=无）。共享 view-state（**不进 engine**，守 spec §4.2 原则）。
     @Binding public var crosshairOwner: PanelId?
+    private let drawingTapBridge: ChartDrawingTapBridge?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -26,6 +27,16 @@ public struct ChartContainerView: UIViewRepresentable {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
+        self.drawingTapBridge = nil
+    }
+
+    init(panel: PanelId, engine: TrainingEngine,
+         crosshairOwner: Binding<PanelId?> = .constant(nil),
+         drawingTapBridge: ChartDrawingTapBridge?) {
+        self.panel = panel
+        self._engine = Bindable(wrappedValue: engine)
+        self._crosshairOwner = crosshairOwner
+        self.drawingTapBridge = drawingTapBridge
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
@@ -41,10 +52,15 @@ public struct ChartContainerView: UIViewRepresentable {
         // RFC-C：传当前 crosshairOwner（跨面板互斥读）+ 刷新 setter（Coordinator 写共享态，仅手势回调/延后触发）。
         context.coordinator.sync(panel: panel, engine: engine, view: view,
                                  crosshairOwner: crosshairOwner,
-                                 setCrosshairOwner: { crosshairOwner = $0 })
+                                 setCrosshairOwner: { crosshairOwner = $0 },
+                                 drawingTapBridge: drawingTapBridge)
         // codex R3-F1：observation 路径与 layout 路径共用同一带 guard 的 rebuild helper（消除无效 bounds
         // guard 在两路径漂移；SwiftUI 在视图瞬态零尺寸期触发 updateUIView 也不会 clamp offset 吞滚动位置）。
         context.coordinator.rebuildRenderState(bounds: view.bounds)
+    }
+
+    public static func dismantleUIView(_ uiView: KLineView, coordinator: Coordinator) {
+        coordinator.unregisterDrawingTapBridge()
     }
 
     /// C7 手势仲裁接线（spec §C7 + plan v1.5 §手势仲裁规则）。持 arbiter + 视图层十字光标本地状态。
@@ -69,6 +85,8 @@ public struct ChartContainerView: UIViewRepresentable {
         private var setCrosshairOwner: ((PanelId?) -> Void)?
         /// RFC-E follow-up（tap-anywhere）：上一次 sync 观察到的共享 owner（供 self→nil 跃迁判定 + 谓词读）。
         private var lastSyncedOwner: PanelId?
+        /// 顶栏 / 相邻面板顶边容差区点击转发桥（weak，生命周期归 TrainingView @State）。
+        private weak var drawingTapBridge: ChartDrawingTapBridge?
 
         public init(panel: PanelId, engine: TrainingEngine) {
             self.panel = panel
@@ -78,7 +96,9 @@ public struct ChartContainerView: UIViewRepresentable {
         /// updateUIView 每次调：刷新引用（值类型 ChartContainerView 可能携新 engine/panel）。
         func sync(panel: PanelId, engine: TrainingEngine, view: KLineView,
                   crosshairOwner: PanelId? = nil,
-                  setCrosshairOwner: ((PanelId?) -> Void)? = nil) {
+                  setCrosshairOwner: ((PanelId?) -> Void)? = nil,
+                  drawingTapBridge: ChartDrawingTapBridge? = nil) {
+            syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             self.panel = panel
             self.engine = engine
             self.view = view
@@ -336,6 +356,37 @@ public struct ChartContainerView: UIViewRepresentable {
             if releaseOwnership { setCrosshairOwner?(nil) }
         }
 
+        func unregisterDrawingTapBridge() {
+            drawingTapBridge?.unregister(panel: panel)
+            drawingTapBridge = nil
+        }
+
+        private func syncDrawingTapBridge(panel: PanelId, bridge: ChartDrawingTapBridge?) {
+            if self.drawingTapBridge !== bridge || self.panel != panel {
+                self.drawingTapBridge?.unregister(panel: self.panel)
+            }
+            self.drawingTapBridge = bridge
+            bridge?.register(panel: panel) { [weak self] point in
+                self?.handleDrawingTap(at: point)
+            }
+        }
+
+        private func forwardLowerPanelTopTapIfNeeded(
+            at point: CGPoint,
+            view: KLineView,
+            viewport: ChartViewport
+        ) -> Bool {
+            guard let bridge = drawingTapBridge,
+                  let forwarded = DrawingEdgeTapPolicy.forwardedLowerPanelTopPoint(
+                      from: panel,
+                      point: point,
+                      bounds: view.bounds,
+                      mainChartFrame: viewport.mainChartFrame
+                  ) else { return false }
+            bridge.forwardTap(to: .lower, point: forwarded)
+            return true
+        }
+
         /// P1b-1a-ii：drawing 模式单指点击落锚 → 投影 engine.drawings/reviewDrawings。
         /// 全链路：tapToAnchor（逆映射）→ drawingSession.addAnchor（归属=**被点的这个面板**，D42）
         ///        → shouldCommit → DrawingEditRouter.commitPendingAndSelect → rebuildRenderState（D85）。
@@ -364,6 +415,7 @@ public struct ChartContainerView: UIViewRepresentable {
             case .pending:         return
             case .rect(let shield): if shield.contains(point) { return }
             }
+            if forwardLowerPanelTopTapIfNeeded(at: point, view: view, viewport: viewport) { return }
             let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
             switch session.mode {

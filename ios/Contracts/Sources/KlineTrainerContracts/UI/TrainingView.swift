@@ -98,6 +98,7 @@ public struct TrainingView: View {
     @State private var discardFailedFrom: DiscardFailureOrigin? = nil
     @State private var activePanel: PanelId = .lower   // RFC-B T2：分段钮选中面板（默认下图）
     @State private var crosshairOwner: PanelId? = nil  // RFC-C：当前持十字光标的面板（跨面板互斥，同时只一个图有光标）
+    @State private var drawingTapBridge = ChartDrawingTapBridge()
     // review-redesign Task 13：复盘「结束」保存弹窗 + 专用失败态（不复用 backFailed——那会误走
     // lifecycle.back()=review no-op saveProgress，丢已 drain 的 saved）。
     @State private var confirmingEndReview = false
@@ -626,6 +627,25 @@ public struct TrainingView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        .overlay(alignment: .bottom) { topBarDrawingEdgeOverlay }
+    }
+
+    @ViewBuilder
+    private var topBarDrawingEdgeOverlay: some View {
+        if isDrawingActive {
+            GeometryReader { geo in
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(coordinateSpace: .local) { location in
+                        guard let target = DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(
+                            fromTopBarLocation: location,
+                            barWidth: geo.size.width
+                        ) else { return }
+                        drawingTapBridge.forwardTap(to: .upper, point: target)
+                    }
+            }
+            .frame(height: DrawingEdgeTapPolicy.topEdgeSlop)
+        }
     }
 
     private static let metricRowH: CGFloat = 44   // 顶栏指标行固定高（容标签+浮动盈亏两行）；有界=不与图表抢空间
@@ -686,7 +706,8 @@ public struct TrainingView: View {
     }
 
     private func panel(_ id: PanelId) -> some View {
-        ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner)
+        ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
+                           drawingTapBridge: drawingTapBridge)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
