@@ -195,11 +195,15 @@ final class InMemoryDBFakesTests: XCTestCase {
 
     func test_settingsDAO_saveSettings_rejects_invalid_initialCapital_and_does_not_mutate() throws {
         let dao = InMemorySettingsDAO()
-        let baseline = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 1000, displayMode: .dark, initialCapital: 500_000)
+        let baseline = AppSettings(
+            commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 1000,
+            displayMode: .dark, initialCapital: 500_000)
         try dao.saveSettings(baseline)
 
         for bad in [0.0, -1.0, Double.nan, .infinity, -.infinity] {
-            let payload = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 1000, displayMode: .dark, initialCapital: bad)
+            let payload = AppSettings(
+                commissionRate: 0.0003, minCommissionEnabled: true, totalCapital: 1000,
+                displayMode: .dark, initialCapital: bad)
             XCTAssertThrowsError(try dao.saveSettings(payload)) { err in
                 guard case AppError.internalError = err else { XCTFail("expected internalError"); return }
             }

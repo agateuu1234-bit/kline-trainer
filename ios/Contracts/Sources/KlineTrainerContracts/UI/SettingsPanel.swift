@@ -69,22 +69,7 @@ public struct SettingsPanel: View {
                     Task { try? await settings.update { $0.minCommissionEnabled = newValue } }
                 }))
 
-            // 3. 自定义初始资金 & 重置资金（保留历史记录 + 恢复至自定义初始资金）
-            Button(SettingsPanelContent.initialCapitalButtonLabel(settings.settings.initialCapital)) {
-                initialCapitalInput = SettingsPanelContent.formatInitialCapitalWan(settings.settings.initialCapital)
-                initialCapitalErrorMessage = ""
-                showInitialCapitalEditor = true
-            }
-            if !initialCapitalErrorMessage.isEmpty {
-                Text(initialCapitalErrorMessage).font(.caption).foregroundStyle(.red)
-            }
-
-            Button(SettingsPanelContent.resetButtonLabel(forInitialCapital: settings.settings.initialCapital)) {
-                showResetConfirm = true
-            }
-            if !resetErrorMessage.isEmpty {
-                Text(resetErrorMessage).font(.caption).foregroundStyle(.red)
-            }
+            capitalSection
 
             // 4. 离线缓存
             Button(isDownloading ? "下载中…" : "离线缓存下载") { showDownloadEditor = true }
@@ -175,6 +160,26 @@ public struct SettingsPanel: View {
                 }
                 .disabled(isRecovering)
             }
+        }
+    }
+
+    // 3. 自定义初始资金 & 重置资金（保留历史记录 + 恢复至自定义初始资金）
+    @ViewBuilder
+    private var capitalSection: some View {
+        Button(SettingsPanelContent.initialCapitalButtonLabel(settings.settings.initialCapital)) {
+            initialCapitalInput = SettingsPanelContent.formatInitialCapitalWan(settings.settings.initialCapital)
+            initialCapitalErrorMessage = ""
+            showInitialCapitalEditor = true
+        }
+        if !initialCapitalErrorMessage.isEmpty {
+            Text(initialCapitalErrorMessage).font(.caption).foregroundStyle(.red)
+        }
+
+        Button(SettingsPanelContent.resetButtonLabel(forInitialCapital: settings.settings.initialCapital)) {
+            showResetConfirm = true
+        }
+        if !resetErrorMessage.isEmpty {
+            Text(resetErrorMessage).font(.caption).foregroundStyle(.red)
         }
     }
 

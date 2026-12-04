@@ -22,9 +22,13 @@ extension AppContainer {
         // codex-13b-R2-F2：settings 单独被自定义（fees/capital/显示模式）而其余空 → 不可视为 pristine，否则覆盖。
         let s = try db.loadSettings()
         // #6 修：totalCapital 缺键默认现为 defaultTotalCapital（非 0），pristine 判据相应更新。
-        let settingsPristine = s.commissionRate == 0 && s.totalCapital == AppSettings.defaultTotalCapital
-            && s.initialCapital == AppSettings.defaultTotalCapital
-            && s.minCommissionEnabled == false && s.displayMode == .system
+        let pristineSettings = AppSettings(
+            commissionRate: 0,
+            minCommissionEnabled: false,
+            totalCapital: AppSettings.defaultTotalCapital,
+            displayMode: .system,
+            initialCapital: AppSettings.defaultTotalCapital)
+        let settingsPristine = (s == pristineSettings)
         guard cache.listAvailable().isEmpty,
               try db.statistics().totalCount == 0,
               try db.loadPending() == nil,
