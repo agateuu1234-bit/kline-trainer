@@ -167,8 +167,11 @@ public actor DefaultAPIClient: APIClient, BackendHealthChecking {
 
     /// /health 200 响应体解码。
     private func decodeHealth(_ data: Data) throws -> HealthResponse {
-        do { return try decoder.decode(HealthResponse.self, from: data) }
-        catch { throw AppError.internalError(module: "P1", detail: "health_decode_failed") }
+        do {
+            return try decoder.decode(HealthResponse.self, from: data)
+        } catch {
+            throw AppError.internalError(module: "P1", detail: "health_decode_failed")
+        }
     }
 
     /// confirm 200 body {ok:true} 校验（codex R1 high）；解码失败 / ok==false fail-closed。
