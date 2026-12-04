@@ -1,74 +1,190 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/SettlementContent.swift
-// Spec: kline_trainer_plan_v1.5.md §6.3 L988-1009 + plan 2026-05-27-pr-u3-settlement-view.md
-//
-// 平台无关纯值类型：把 TrainingRecord 的 7 个字段格式化成 SwiftUI 显示用字符串。
+// 平台无关纯值类型：把 TrainingRecord 的既有字段格式化为本局结算页显示用数据。
 // 平台守卫：仅 import Foundation，不 import SwiftUI/UIKit/CoreGraphics —— host swift test 全测。
-//
-// 决议（D1-D8）：
-// - D3 ¥ + 一空格 + 千分位 + 2 位小数
-// - D4 月份零填充
-// - D5 returnRate / maxDrawdown 显式带符号（含零值 +0.00%）
-// - D6 returnRate / maxDrawdown 在 TrainingRecord 存为小数，UI 显示 ×100 + %
-// - D7 stock = "name（code）" 中文全角括号
-// - D8 买卖次数 + 一空格 + "次"
 
 import Foundation
 
 public struct SettlementContent: Equatable, Sendable {
-    public let stock: String        // "贵州茅台（600519）"
-    public let startMonth: String   // "2021年08月"
-    public let totalCapital: String // "¥ 102,345.67"
-    public let returnRate: String   // "+2.34%"
-    public let maxDrawdown: String  // "-8.32%"
-    public let buyCount: String     // "4 次"
-    public let sellCount: String    // "3 次"
+
+    /// 盈亏语义方向（驱动 A 股红涨绿跌与趋势指示；舍入归零的值归一为 .flat）。
+    public enum Direction: Equatable, Sendable {
+        case profit
+        case loss
+        case flat
+    }
+
+    /// 最大回撤风险档位（0% 低风险灰 / <10% 常规 / >=10% 琥珀警示）。
+    public enum DrawdownRiskLevel: Equatable, Sendable {
+        case low
+        case normal
+        case high
+    }
+
+    public let isReplay: Bool
+    public let modeBadgeText: String
+    public let replayNoticeText: String?
+
+    public let stockName: String
+    public let stockCode: String
+    /// 源兼容字段：`name（code）` 全角括号格式。
+    public let stock: String
+    public let startMonth: String
+
+    public let profitDirection: Direction
+    public let profitAmount: String
+    public let outcomeText: String
+    public let returnRate: String
+    public let returnRateDirection: Direction
+    public let returnRateSubtitle: String
+    public let totalCapital: String
+    public let capitalLabel: String
+
+    public let maxDrawdown: String
+    public let drawdownBarProgress: Double
+    public let drawdownRiskLevel: DrawdownRiskLevel
+
+    public let buyCount: String
+    public let buyCountSubtitle: String
+    public let sellCount: String
+    public let sellCountSubtitle: String
+
+    public let progressText: String
+    public let commissionRateText: String
+    public let minCommissionBadgeText: String
+    public let isMinCommissionExempt: Bool
+
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let replayNotice = "再次训练练习不修改首页总资金，也不计入历史战绩统计"
 
     public init(record: TrainingRecord) {
-        self.stock = Self.formatStock(name: record.stockName, code: record.stockCode)
+        let replay = (record.id == nil)
+        let profitResult = Self.formatUnsignedCurrencyWithDirection(record.profit)
+        let rateResult = Self.formatUnsignedPercentWithDirection(record.returnRate)
+        let drawdownResult = Self.formatDrawdown(record.maxDrawdown)
+        let exempt = !record.feeSnapshot.minCommissionEnabled
+
+        self.isReplay = replay
+        self.modeBadgeText = replay ? "再次训练练习" : "盲测揭晓"
+        self.replayNoticeText = replay ? Self.replayNotice : nil
+
+        self.stockName = record.stockName
+        self.stockCode = record.stockCode
+        self.stock = "\(record.stockName)（\(record.stockCode)）"
         self.startMonth = Self.formatStartMonth(year: record.startYear, month: record.startMonth)
-        self.totalCapital = Self.formatCapital(record.totalCapital)
-        self.returnRate = Self.formatSignedRate(record.returnRate)
-        self.maxDrawdown = Self.formatSignedRate(record.maxDrawdown)
+
+        self.profitDirection = profitResult.direction
+        self.profitAmount = profitResult.text
+        self.outcomeText = Self.outcomeLabel(for: profitResult.direction)
+
+        self.returnRate = rateResult.text
+        self.returnRateDirection = rateResult.direction
+        self.returnRateSubtitle = Self.returnRateNote(for: rateResult.direction)
+
+        self.totalCapital = Self.formatUnsignedCurrencyWithDirection(record.totalCapital).text
+        self.capitalLabel = replay ? "本局起始资金" : "结算后总资金"
+
+        self.maxDrawdown = drawdownResult.text
+        self.drawdownBarProgress = drawdownResult.progress
+        self.drawdownRiskLevel = drawdownResult.level
+
         self.buyCount = "\(record.buyCount) 次"
+        self.buyCountSubtitle = "建仓 / 加仓成交笔数"
         self.sellCount = "\(record.sellCount) 次"
+        self.sellCountSubtitle = "包含收盘强平结算"
+
+        self.progressText = Self.formatProgress(finalTick: record.finalTick)
+        self.commissionRateText = Self.formatCommissionRate(record.feeSnapshot)
+        self.minCommissionBadgeText = exempt ? "免 5" : "最低 5 元"
+        self.isMinCommissionExempt = exempt
     }
 
-    // MARK: - 内部纯函数（static 便于 Self.xxx 调用，避免实例方法 capture）
+    // MARK: - 内部纯函数
 
-    /// D7：name（code），全角括号。
-    static func formatStock(name: String, code: String) -> String {
-        "\(name)（\(code)）"
-    }
-
-    /// D4：年 + 零填充月 + "月"。
     static func formatStartMonth(year: Int, month: Int) -> String {
-        "\(year)年\(String(format: "%02d", month))月"
+        let padded = String(format: "%02d", locale: posixLocale, month)
+        return "\(year)年\(padded)月 起"
     }
 
-    /// D3：¥ + 一空格 + 千分位 + 强制 2 位小数。Locale 中性（POSIX）避免设备 Locale 影响千分位字符（强制英文逗号）。
-    static func formatCapital(_ value: Double) -> String {
+    /// 格式化无符号金额并判定方向；非有限值或四舍五入后为 0.00 一律归一为 `.flat`。
+    static func formatUnsignedCurrencyWithDirection(_ value: Double) -> (text: String, direction: Direction) {
+        guard value.isFinite else { return ("¥ 0.00", .flat) }
+        let body = formatDecimalTwoPlaces(abs(value))
+        if body == "0.00" {
+            return ("¥ 0.00", .flat)
+        }
+        return ("¥ \(body)", value > 0 ? .profit : .loss)
+    }
+
+    /// 格式化无符号百分比并判定方向；非有限值或四舍五入后为 0.00 一律归一为 `.flat`。
+    static func formatUnsignedPercentWithDirection(_ value: Double) -> (text: String, direction: Direction) {
+        let scaled = abs(value) * 100
+        guard value.isFinite, scaled.isFinite else { return ("0.00%", .flat) }
+        let body = String(format: "%.2f", locale: posixLocale, scaled)
+        if body == "0.00" {
+            return ("0.00%", .flat)
+        }
+        return ("\(body)%", value > 0 ? .profit : .loss)
+    }
+
+    /// 格式化最大回撤绝对百分比，并派生 [0, 1] 风险进度比例与风险档位。
+    static func formatDrawdown(_ value: Double) -> (text: String, progress: Double, level: DrawdownRiskLevel) {
+        let absRate = abs(value)
+        let scaled = absRate * 100
+        guard value.isFinite, scaled.isFinite else { return ("0.00%", 0.0, .low) }
+        let body = String(format: "%.2f", locale: posixLocale, scaled)
+        if body == "0.00" {
+            return ("0.00%", 0.0, .low)
+        }
+        let progress = min(1.0, max(0.0, absRate * 4.5))
+        let level: DrawdownRiskLevel = absRate >= 0.10 ? .high : .normal
+        return ("\(body)%", progress, level)
+    }
+
+    static func formatProgress(finalTick: Int) -> String {
+        finalTick > 0 ? "共 \(finalTick) 根（已全部走完）" : "共 0 根"
+    }
+
+    /// 清洗损坏费率并按"万 X"格式化，消除 IEEE-754 浮点尾差（如万 1.5）。
+    static func formatCommissionRate(_ feeSnapshot: FeeSnapshot) -> String {
+        let sanitized = feeSnapshot.sanitizedForLegacyCorruption()
+        let wan = sanitized.commissionRate * 10_000
+        guard wan.isFinite else { return "万 1" }
+        let normalized = (wan == 0) ? 0.0 : wan
+        var formatted = String(format: "%.2f", locale: posixLocale, normalized)
+        while formatted.contains("."), formatted.last == "0" {
+            formatted.removeLast()
+        }
+        if formatted.last == "." {
+            formatted.removeLast()
+        }
+        return "万 \(formatted)"
+    }
+
+    private static func formatDecimalTwoPlaces(_ absValue: Double) -> String {
         let fmt = NumberFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.locale = posixLocale
         fmt.numberStyle = .decimal
         fmt.usesGroupingSeparator = true
         fmt.groupingSeparator = ","
         fmt.decimalSeparator = "."
         fmt.minimumFractionDigits = 2
         fmt.maximumFractionDigits = 2
-        // NumberFormatter(decimal) 对 NaN/Inf 实测返回 "NaN"/"+∞"/"-∞" 非 nil → ?? 兜底实际不可达；
-        // 留作 Foundation 行为变化的纵深防御。业务上 TrainingRecord.totalCapital 不允许 NaN（M0.3 已冻）。
-        let body = fmt.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
-        return "¥ \(body)"
+        return fmt.string(from: NSNumber(value: absValue)) ?? String(format: "%.2f", locale: posixLocale, absValue)
     }
 
-    /// D5/D6：value 是小数（0.0234 = 2.34%），×100 + 2 位小数 + 显式 ±。零值 → "+0.00%"。
-    /// **D5 signed-zero 规范化（R1-C1）**：`String(format: "%+.2f", -0.0)` 实测产 "-0.00"，违反决议；
-    /// IEEE-754 `==0` 在 `+0.0` 和 `-0.0` 均 true → 归一化为 `+0.0` 再格式化。
-    /// 对 ULP 噪声本身不做阈值化（E3 写入语义零是字面 0，不是 1e-16 级；若 E3 后续出现 ULP 噪声会暴露另一处问题，本 PR 不预阻断）。
-    static func formatSignedRate(_ value: Double) -> String {
-        let raw = value * 100
-        let pct = (raw == 0) ? 0.0 : raw
-        let body = String(format: "%+.2f", pct)
-        return "\(body)%"
+    private static func outcomeLabel(for direction: Direction) -> String {
+        switch direction {
+        case .profit: return "本局盈利"
+        case .loss:   return "本局亏损"
+        case .flat:   return "持平观望"
+        }
+    }
+
+    private static func returnRateNote(for direction: Direction) -> String {
+        switch direction {
+        case .profit: return "跑赢本局起始资金"
+        case .loss:   return "低于本局起始资金"
+        case .flat:   return "未产生净收益波动"
+        }
     }
 }
