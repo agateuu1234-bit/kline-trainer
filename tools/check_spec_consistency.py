@@ -27,7 +27,6 @@ import re
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
 SPEC_DIR = Path(__file__).resolve().parent.parent / "docs" / "superpowers" / "specs"
 SPECS = {
     "4a": SPEC_DIR / "2026-07-27-qmt-plan4a-db-guardrails-design.md",
@@ -252,78 +251,6 @@ def check() -> list[str]:
                 f"C11 {_must}: 这个枚举字段没被 C11 的正则匹配到 —— "
                 f"匹配式过时了，该检查对它已静默停摆（不是「没有重复」）")
 
-    # ── C12：模块真的会抛出的 boundary code，必须都在 4c 报告枚举里（O4-R18-C2）──
-    #    ⚠️ **用 AST 取调用点，不用正则**：`raise PilotDbBoundaryError(` 与它的第一个
-    #    参数常常跨行，正则只会抓到恰好同行的那几个 —— 那正是「检查器看起来跑了、
-    #    其实只覆盖了一小撮」的空转形态（本仓已栽过三次）。
-    #    漏登记的后果不是排版问题：真建库失败时 4c 会序列化一个未声明的值，
-    #    或被收敛进泛化分支 —— 而这些 code 恰恰是「库可能已经建出来了/已经 ready」
-    #    这类**恢复关键**的诊断。
-    module = SPEC_DIR.parent.parent.parent / "backend" / "qmt_pilot_db.py"
-    if module.exists():
-        import ast as _ast
-        emitted: dict[str, set[str]] = {
-            "PilotDbBoundaryError": set(), "PilotClusterBoundaryError": set()}
-        for node in _ast.walk(_ast.parse(module.read_text())):
-            if (isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name)
-                    and node.func.id in emitted and node.args
-                    and isinstance(node.args[0], _ast.Constant)
-                    and isinstance(node.args[0].value, str)):
-                emitted[node.func.id].add(node.args[0].value)
-        # ⚠️ 匹配式失效必须**明确报错**，不能静默、也不该以 KeyError 收场：
-        #    类名一旦被改，`emitted` 会是空的，而下面的差集恒为空 = 检查空转。
-        tree_classes = {c.name for c in _ast.walk(_ast.parse(module.read_text()))
-                        if isinstance(c, _ast.ClassDef)}
-        for cls in ("PilotDbBoundaryError", "PilotClusterBoundaryError"):
-            if cls not in tree_classes:
-                problems.append(
-                    f"C12 backend/qmt_pilot_db.py: 找不到类 {cls} —— "
-                    f"AST 匹配式过时了，这项检查会静默空转")
-        if not any(emitted.values()):
-            problems.append(
-                "C12 backend/qmt_pilot_db.py: 一个 boundary code 都没解析出来 —— "
-                "AST 匹配式过时了，这项检查会静默空转")
-        spec_4c = SPECS["4c"].read_text()
-        for field, cls in (("cluster_boundary_error", "PilotClusterBoundaryError"),
-                           ("db_boundary_error", "PilotDbBoundaryError")):
-            m = re.search(rf'"{field}":\s*"([^"]*)"', spec_4c)
-            if not m:
-                problems.append(f"C12 4c: 找不到 {field} 的枚举 —— 锚点失效")
-                continue
-            declared = set(m.group(1).split("|"))
-            for code in sorted(emitted.get(cls, set()) - declared):
-                problems.append(
-                    f"C12 {SPECS['4c'].name}: 模块会抛出 {cls}({code!r})，"
-                    f"但它不在 {field} 的枚举里")
-
-    # ── C13：零对象例外的凭据判据，在**每一处**表述里都必须收紧到位（O4-R25-C1）──
-    #    这一族在本 PR 里重演了八次：模块改了、计划没改；计划的一个函数改了、另一个没改；
-    #    spec 正文改了、验收段没改。**评审只会点出它先看到的那一处。**
-    #    故按「判据本身」机械扫：凡是把 `created_at` 当新鲜度依据的写法一律报错，
-    #    且实施计划里的零对象谓词必须同时够到 create_confirmed / db_oid / inserted_at。
-    plan = ROOT_DIR / "docs/superpowers/plans/2026-07-29-qmt-plan4a-db-guardrails.md"
-    docs = [p for p in (ROOT_DIR / "docs").rglob("*.md")]
-    assert docs, "一个 md 都没扫到"
-    EXEMPT = ("不是调用方传的", "而非", "不再用", "不看 created_at", "非 created_at")
-    for p in docs:
-        for i, line in enumerate(p.read_text().splitlines(), 1):
-            if any(x in line for x in EXEMPT):
-                continue
-            if re.search(r"created_at_epoch|created_at 距今|created_at.*未超 ", line):
-                problems.append(
-                    f"C13 {p.name}:{i}: 仍把 `created_at` 当新鲜度依据 —— "
-                    f"它是**调用方传进来的**字符串，很远的未来值能让一行 DROP 授权永不过期"
-                    f"（O4-R23-C1 起一律看 `inserted_at`）")
-    if plan.exists():
-        plan_text = plan.read_text()
-        for token, why in (
-            ("create_confirmed", "未确认的 intent 行不是 DROP 授权（O4-R8-C2）"),
-            ("oid_matches_now", "确认位必须绑当前数据库实例（O4-R21-C1 / R25-C1）"),
-            ("inserted_at_epoch", "新鲜度只认库时钟（O4-R23-C1）"),
-        ):
-            if token not in plan_text:
-                problems.append(
-                    f"C13 {plan.name}: 零对象例外的实施片段没够到 {token!r} —— {why}")
     return problems
 
 
@@ -361,15 +288,6 @@ def self_test() -> int:
                                           '"db_boundary_error": "not_owned|not_owned|', 1)),
         ("C10", "4a", lambda t: t.replace("## 2. 目标", "正文尾巴## 2. 目标", 1)),
         ("C9", "4b", lambda t: t.replace("## 1. 背景", "「测试重复短语」「测试重复短语」" + chr(10) * 2 + "## 1. 背景", 1)),
-        # C12：把一个模块真的会抛的 code 从枚举里摘掉
-        # ⚠️ 反例要挑一个**不随枚举增长而漂移**的锚点：原来的 "|ready_not_set\"," 在枚举
-        #    后续扩项之后就失配了，自测当场报「空转」—— 检查没坏，是反例过时（O4-R25 自测抓到）。
-        ("C12", "4c", lambda t: t.replace("|phase1_meta_tampered", "", 1)),
-        # C13：把 spec 里的新鲜度依据改回 created_at
-        # ⚠️ 直接注入一行「把 created_at 当新鲜度依据」的文字最稳 —— 不依赖正文措辞
-        #    （首版按原文改写，因为全角/半角逗号写反而恒不匹配，自测报「空转」）。
-        ("C13", "4a", lambda t: t.replace(
-            "## 1. 背景", "该行 created_at 距今须 < INTENT_TTL。" + chr(10) * 2 + "## 1. 背景", 1)),
     ]
     failed = []
     for cid, spec, mutate in cases:

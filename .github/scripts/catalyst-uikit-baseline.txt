@@ -68,6 +68,11 @@ D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一
 对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）
 宽度 390pt：四个底栏等高（≤0.5pt 容差）
 宽度 430pt：四个底栏等高（≤0.5pt 容差）
+上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
+上图底部 12pt 容差区点击在 .select 下选中下图顶边线
+任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截
+topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
+上图容差带以上的 MACD 区域点击不转发给下图
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
