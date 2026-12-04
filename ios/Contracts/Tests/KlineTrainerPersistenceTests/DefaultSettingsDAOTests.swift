@@ -364,4 +364,160 @@ final class DefaultSettingsDAOTests: XCTestCase {
         }
         XCTAssertEqual(count, 5)
     }
+
+    // 用例 25：缺失 backend_base_url 时安全回落 nil
+    func test_loadSettings_missing_backendBaseURL_returns_nil() throws {
+        let loaded = try db.loadSettings()
+        XCTAssertNil(loaded.backendBaseURL)
+    }
+
+    // 用例 26：backend_base_url 为空串或全空白时安全回落 nil（不误报 dbCorrupted）
+    func test_loadSettings_empty_or_whitespace_backendBaseURL_returns_nil() throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        for blank in ["", "   ", "\n\t "] {
+            try queue.write { db in
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                    arguments: ["backend_base_url", blank]
+                )
+            }
+            let loaded = try db.loadSettings()
+            XCTAssertNil(loaded.backendBaseURL)
+        }
+    }
+
+    // 用例 27：saveSettings + loadSettings 规范化往返，并支持覆盖更新另一有效地址
+    func test_saveSettings_and_load_backendBaseURL_roundtrips_and_normalizes() throws {
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 100_000,
+            displayMode: .system,
+            initialCapital: 100_000,
+            backendBaseURL: "  https://FNOS.Tail9dc815.TS.net///  "
+        ))
+        let firstLoaded = try db.loadSettings()
+        XCTAssertEqual(firstLoaded.backendBaseURL, "https://fnos.tail9dc815.ts.net")
+
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 100_000,
+            displayMode: .system,
+            initialCapital: 100_000,
+            backendBaseURL: "http://192.168.1.10:8010/"
+        ))
+        let secondLoaded = try db.loadSettings()
+        XCTAssertEqual(secondLoaded.backendBaseURL, "http://192.168.1.10:8010")
+    }
+
+    // 用例 28：saveSettings 传 nil 删除 backend_base_url 行，表内物理行数回到 4 行
+    func test_saveSettings_nil_backendBaseURL_deletes_row() throws {
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 100_000,
+            displayMode: .system,
+            initialCapital: 100_000,
+            backendBaseURL: "https://fnos.tail9dc815.ts.net"
+        ))
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 100_000,
+            displayMode: .system,
+            initialCapital: 100_000,
+            backendBaseURL: nil
+        ))
+        let loaded = try db.loadSettings()
+        XCTAssertNil(loaded.backendBaseURL)
+
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        let rowCount: Int = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings") ?? -1
+        }
+        let backendRows: Int = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings WHERE key = 'backend_base_url'") ?? -1
+        }
+        XCTAssertEqual(rowCount, 4)
+        XCTAssertEqual(backendRows, 0)
+    }
+
+    // 用例 29：backend_base_url 非空非法串抛 .persistence(.dbCorrupted)
+    func test_loadSettings_malformed_backendBaseURL_throws_dbCorrupted() throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        for bad in ["fnos.tail9dc815.ts.net", "ftp://fnos.tail9dc815.ts.net", "http://host:99999"] {
+            try queue.write { db in
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                    arguments: ["backend_base_url", bad]
+                )
+            }
+            XCTAssertThrowsError(try db.loadSettings()) { err in
+                guard let appErr = err as? AppError,
+                      case .persistence(.dbCorrupted) = appErr else {
+                    return XCTFail("期望 .persistence(.dbCorrupted) for \(bad)，实际 \(err)")
+                }
+            }
+        }
+    }
+
+    // 用例 30：saveSettings 传非法非空 backendBaseURL 抛 .internalError(module: P4-SettingsDAO)
+    func test_saveSettings_invalid_backendBaseURL_throws_internalError() throws {
+        for bad in ["   ", "192.168.1.10:8010", "https://a b.com", "https://user:pass@host"] {
+            let invalid = AppSettings(
+                commissionRate: 0.0002,
+                minCommissionEnabled: false,
+                totalCapital: 100_000,
+                displayMode: .system,
+                initialCapital: 100_000,
+                backendBaseURL: bad
+            )
+            XCTAssertThrowsError(try db.saveSettings(invalid)) { err in
+                guard let appErr = err as? AppError,
+                      case .internalError(let module, _) = appErr else {
+                    return XCTFail("期望 .internalError for \(bad)，实际 \(err)")
+                }
+                XCTAssertTrue(module.contains("SettingsDAO"))
+            }
+        }
+    }
+
+    // 用例 31：resetCapital 保留自定义 backendBaseURL
+    func test_resetCapital_preserves_backendBaseURL() throws {
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 120_000,
+            displayMode: .dark,
+            initialCapital: 300_000,
+            backendBaseURL: "https://fnos.tail9dc815.ts.net"
+        ))
+        try db.resetCapital()
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded.totalCapital, 300_000, accuracy: 1e-6)
+        XCTAssertEqual(loaded.backendBaseURL, "https://fnos.tail9dc815.ts.net")
+    }
+
+    // 用例 32：repairAllToDefaults 清理 backend_base_url 键并保持 5 个默认键
+    func test_repairAllToDefaults_clears_backendBaseURL() throws {
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 120_000,
+            displayMode: .dark,
+            initialCapital: 300_000,
+            backendBaseURL: "https://fnos.tail9dc815.ts.net"
+        ))
+        try db.repairAllToDefaults()
+        let loaded = try db.loadSettings()
+        XCTAssertNil(loaded.backendBaseURL)
+        XCTAssertEqual(loaded, .default)
+
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        let backendRows: Int = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings WHERE key = 'backend_base_url'") ?? -1
+        }
+        XCTAssertEqual(backendRows, 0)
+    }
 }

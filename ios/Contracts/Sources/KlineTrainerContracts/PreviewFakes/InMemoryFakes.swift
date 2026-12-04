@@ -463,8 +463,18 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                 module: "PR5a-InMemorySettingsDAO",
                 detail: "saveSettings refused: initialCapital invalid (\(s.initialCapital))")
         }
+        var normalized = s
+        if let rawBackendBaseURL = s.backendBaseURL {
+            guard case .valid(let url, _) = BackendURLConfig.validate(rawBackendBaseURL) else {
+                throw AppError.internalError(
+                    module: "PR5a-InMemorySettingsDAO",
+                    detail: "saveSettings refused: backendBaseURL invalid"
+                )
+            }
+            normalized.backendBaseURL = url.absoluteString
+        }
         lock.lock(); defer { lock.unlock() }
-        settings = s
+        settings = normalized
     }
 
     public func resetCapital() throws {
@@ -474,7 +484,8 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                                minCommissionEnabled: settings.minCommissionEnabled,
                                totalCapital: settings.initialCapital,
                                displayMode: settings.displayMode,
-                               initialCapital: settings.initialCapital)
+                               initialCapital: settings.initialCapital,
+                               backendBaseURL: settings.backendBaseURL)
     }
 
     /// R-plan-24-1：腐坏恢复——写全部键为默认（含 total_capital=默认 10 万）。

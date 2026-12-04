@@ -15,8 +15,11 @@ public final class AppContainer {
 
     /// - Parameter debugSeedFixtures: `#if DEBUG` 全 app fixture provisioning 开关（默认关；Release 忽略）。
     ///   true 时在 SettingsStore 构造**前** seed，使其 eager-load 到 seeded settings（codex-13b-R3 stale 修）。
-    public init(config: AppConfig, debugSeedFixtures: Bool = false) throws {
-        let api = DefaultAPIClient(baseURL: config.backendBaseURL)
+    public init(
+        config: AppConfig,
+        debugSeedFixtures: Bool = false,
+        transport: HTTPRequesting = URLSession.shared
+    ) throws {
         let db = try DefaultAppDB(dbPath: config.dbPath)                  // 唯一 throws 点（migration/IO）
         let cache = DefaultFileSystemCacheManager(cacheRoot: config.cacheRootDir)
         let dbFactory = DefaultTrainingSetDBFactory()
@@ -29,6 +32,21 @@ public final class AppContainer {
         }
         #endif
         let settings = SettingsStore(settingsDAO: db, resetPort: db)     // db 同时是 SettingsDAO + TrainingResetPort（seed 后 load 到 fixture settings）
+        let defaultEndpoint = BackendURLConfig.defaultEndpoint(for: config.backendBaseURL)
+        let readCustomBackendURL: @MainActor @Sendable () -> String? = { [weak settings] in
+            settings?.settings.backendBaseURL
+        }
+        let api = DefaultAPIClient(
+            defaultEndpoint: defaultEndpoint,
+            baseURLProvider: {
+                let custom = await readCustomBackendURL()
+                return BackendURLConfig.resolveEffectiveEndpoint(
+                    customURLString: custom,
+                    defaultEndpoint: defaultEndpoint
+                ).url
+            },
+            transport: transport
+        )
         let acceptance = DownloadAcceptanceRunner(
             api: api, cache: cache, dbFactory: dbFactory, journal: db,
             integrity: DefaultZipIntegrityVerifier(), extractor: DefaultZipExtractor(),

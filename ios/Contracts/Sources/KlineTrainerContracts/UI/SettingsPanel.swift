@@ -213,6 +213,9 @@ public struct SettingsPanel: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            NavigationLink(value: SettingsRoute.server) {
+                SettingsServerEntryRow(settings: dependencies.settings, api: dependencies.api)
+            }
         }
     }
 
@@ -322,6 +325,12 @@ public struct SettingsPanel: View {
                 onClose: { closeSheet() },
                 onDataChanged: { handleChildDataChanged() }
             )
+        case .server:
+            SettingsServerView(
+                settings: dependencies.settings,
+                healthChecker: dependencies.api as? any BackendHealthChecking,
+                onClose: { closeSheet() }
+            )
         case .commission:
             SettingsCommissionView(
                 settings: dependencies.settings,
@@ -429,7 +438,7 @@ private extension SettingsPanel {
     }
 }
 
-private struct SettingsRowBadge: View {
+struct SettingsRowBadge: View {
     let systemName: String
     let color: Color
 
@@ -443,12 +452,16 @@ private struct SettingsRowBadge: View {
 }
 
 #if DEBUG
-private struct _PreviewSettingsAPIClient: APIClient {
+private struct _PreviewSettingsAPIClient: APIClient, BackendHealthChecking {
+    let defaultBackendEndpoint = BackendURLConfig.fallbackEndpoint
     func reserveTrainingSets(count: Int) async throws -> LeaseResponse {
         LeaseResponse(leaseId: "preview", expiresAt: "2099-01-01T00:00:00Z", sets: [])
     }
     func downloadTrainingSet(id: Int) async throws -> URL { URL(fileURLWithPath: "/dev/null") }
     func confirmTrainingSet(id: Int, leaseId: String) async throws {}
+    func checkHealth(at baseURL: URL) async throws -> BackendHealthReport {
+        BackendHealthReport(status: "ok", repository: "asyncpg", latencyMs: 24, checkedURL: baseURL.appending(path: "health"))
+    }
 }
 
 @MainActor
