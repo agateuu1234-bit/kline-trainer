@@ -43,7 +43,6 @@ from publish_reconcile import (  # noqa: E402
     parse_pg_lsn,
 )
 from publish_import import INCOMING_DIR_NAME, import_publish_bundle  # noqa: E402
-from publish_manifest import PILOT_COMMIT_FILENAME, PILOT_LOCK_FILENAME  # noqa: E402
 import qmt_fetch  # noqa: E402
 from qmt_fetch import FetchOptions, run_fetch  # noqa: E402
 from qmt_fsroot import encode_json  # noqa: E402
@@ -406,6 +405,8 @@ async def _generate_single_pilot_artifact(tmp_path: Path) -> tuple[Path, Path, d
 
 
 def _build_shipping_bundle(base: Path, pilot_out: Path, item: dict) -> Path:
+    from publish_manifest import PILOT_COMMIT_FILENAME, PILOT_LOCK_FILENAME
+
     # Real Pilot with custom target=1 returns SUCCESS_NON_SHIPPING;
     # default target=100 is covered offline.
     shipping_dir = base / "pilot_ship"
