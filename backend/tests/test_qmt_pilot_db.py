@@ -6,10 +6,10 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import hashlib
-import os
 from pathlib import Path
 import socket
 import sys
+import uuid
 
 import asyncpg
 import pytest
@@ -48,12 +48,13 @@ DEFAULT_POSTGRES_ADMIN_DSN = (
 )
 
 
-def _pilot_dsn() -> str:
-    return os.environ.get("PILOT_DATABASE_URL") or DEFAULT_PILOT_DSN
-
-
-def _pilot_admin_dsn() -> str:
-    return os.environ.get("PILOT_ADMIN_DATABASE_URL") or DEFAULT_PILOT_ADMIN_DSN
+def _db_dsn(
+    db_name: str,
+    *,
+    user: str = "kline_pilot_admin",
+    password: str = "pilot_local_admin",
+) -> str:
+    return f"postgresql://{user}:{password}@127.0.0.1:5434/{db_name}"
 
 
 def _require_pilot_pg_reachable() -> None:
@@ -90,6 +91,10 @@ class _FakeTx:
 @dataclass
 class _FakeConn:
     relkind: str | None = "r"
+    owner_is_db_owner: bool = True
+    meta_has_non_owner_write_acl: bool = False
+    meta_has_col_write_acl: bool = False
+    public_can_create_schema: bool = False
     meta_rows: list[dict[str, str]] = field(
         default_factory=lambda: [
             {"key": "role", "value": "pilot"},
@@ -112,12 +117,23 @@ class _FakeConn:
     async def execute(self, sql: str, *_args) -> None:
         self.events.append(("execute", sql.split()[0]))
 
-    async def fetchval(self, sql: str, *_args):
+    async def fetchrow(self, sql: str, *_args):
         if "relname = 'pilot_meta'" in sql:
             self.assert_calls += 1
             if self.fail_second_assert and self.assert_calls >= 2:
                 return None
-            return self.relkind
+            if self.relkind is None:
+                return None
+            return {
+                "relkind": self.relkind,
+                "owner_is_db_owner": self.owner_is_db_owner,
+                "meta_has_non_owner_write_acl": self.meta_has_non_owner_write_acl,
+                "meta_has_col_write_acl": self.meta_has_col_write_acl,
+                "public_can_create_schema": self.public_can_create_schema,
+            }
+        raise AssertionError(f"Unexpected fetchrow SQL: {sql}")
+
+    async def fetchval(self, sql: str, *_args):
         if "pg_try_advisory_lock" in sql:
             self.events.append(("try_lock",))
             return self.lock_acquired
@@ -211,6 +227,18 @@ def test_reset_pilot_db_conn_fake_guards_and_lock_unlock_notes() -> None:
     assert err_meta.value.code == "pilot_meta_missing"
     assert ("try_lock",) not in no_meta.events
 
+    for flag in (
+        {"owner_is_db_owner": False},
+        {"meta_has_non_owner_write_acl": True},
+        {"meta_has_col_write_acl": True},
+        {"public_can_create_schema": True},
+    ):
+        untrusted = _FakeConn(**flag)
+        with pytest.raises(PilotDbBoundaryError) as err_untrusted:
+            asyncio.run(reset_pilot_db_conn(untrusted))
+        assert err_untrusted.value.code == "pilot_sentinel_untrusted"
+        assert ("try_lock",) not in untrusted.events
+
     busy = _FakeConn(lock_acquired=False)
     with pytest.raises(PilotDbBoundaryError) as err_busy:
         asyncio.run(reset_pilot_db_conn(busy))
@@ -262,14 +290,68 @@ def test_cli_main_reports_boundary_errors_and_dispatches(monkeypatch, capsys) ->
     assert "ERROR [pilot_lock_busy]" in capsys.readouterr().err
 
 
+@asynccontextmanager
+async def _disposable_pilot_db():
+    """在本地 127.0.0.1:5434 上创建唯一命名的隔离测试库与受限角色，退出时清理。"""
+    suffix = uuid.uuid4().hex[:10]
+    db_name = f"pilot_pytest_{suffix}"
+    app_role = f"pilot_pytest_app_{suffix}"
+    app_pass = "pilot_pytest_pw"
+    async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+        await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
+        await sys_conn.execute(f"CREATE DATABASE {db_name}")
+        await sys_conn.execute(
+            f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            f"NOINHERIT NOREPLICATION PASSWORD '{app_pass}'"
+        )
+    try:
+        admin_dsn = _db_dsn(db_name)
+        app_dsn = _db_dsn(db_name, user=app_role, password=app_pass)
+        schema_sql = (REPO_ROOT / "backend/sql/schema.sql").read_text(encoding="utf-8")
+        pilot_sql = (REPO_ROOT / "backend/sql/pilot_schema.sql").read_text(encoding="utf-8")
+        async with _open_pg(admin_dsn) as adm:
+            await adm.execute(schema_sql)
+            await adm.execute(pilot_sql)
+            await adm.execute(
+                "INSERT INTO public.pilot_meta (key, value) "
+                "VALUES ('role', 'pilot'), ('tool', 'qmt_pilot_db')"
+            )
+            for stmt in (
+                "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+                f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM PUBLIC",
+                f"REVOKE CREATE ON SCHEMA public FROM {app_role}",
+                f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM {app_role}",
+                "REVOKE ALL ON TABLE public.pilot_meta FROM PUBLIC",
+                f"REVOKE ALL ON TABLE public.pilot_meta FROM {app_role}",
+                f"GRANT CONNECT ON DATABASE {db_name} TO {app_role}",
+                f"GRANT USAGE ON SCHEMA public TO {app_role}",
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+                "public.stocks, public.klines, public.stock_coverage, "
+                f"public.training_sets, public.pilot_stock_source TO {app_role}",
+                "GRANT USAGE, SELECT ON SEQUENCE "
+                f"public.klines_id_seq, public.training_sets_id_seq TO {app_role}",
+                f"GRANT SELECT ON TABLE public.pilot_meta TO {app_role}",
+            ):
+                await adm.execute(stmt)
+        yield db_name, app_role, app_dsn, admin_dsn
+    finally:
+        async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+            await sys_conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
+                db_name,
+            )
+            await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
+            await sys_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
+
+
 def test_real_pilot_container_role_sentinel_and_fingerprint() -> None:
     _require_pilot_pg_reachable()
 
     async def _scenario() -> None:
-        meta = await check_pilot_db(pilot_dsn=_pilot_dsn())
+        meta = await check_pilot_db(pilot_dsn=DEFAULT_PILOT_DSN)
         assert meta == PILOT_META_EXPECTED
 
-        async with _open_pg(_pilot_dsn()) as app_conn:
+        async with _open_pg(DEFAULT_PILOT_DSN) as app_conn:
             assert await assert_pilot_db(app_conn) == PILOT_META_EXPECTED
             await assert_pilot_role_restricted(app_conn)
             sha = await verify_business_catalog_fingerprint(app_conn)
@@ -284,14 +366,16 @@ def test_real_pilot_container_role_sentinel_and_fingerprint() -> None:
                 "TRUNCATE public.pilot_meta",
                 "TRUNCATE public.stocks",
             ):
-                with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                    await app_conn.execute(bad_sql)
-
-            with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                await reset_pilot_db_conn(app_conn)
+                tx = app_conn.transaction()
+                await tx.start()
+                try:
+                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                        await app_conn.execute(bad_sql)
+                finally:
+                    await tx.rollback()
 
         with pytest.raises(PilotDbBoundaryError) as err_overpriv:
-            await check_pilot_db(pilot_dsn=_pilot_admin_dsn())
+            await check_pilot_db(pilot_dsn=DEFAULT_PILOT_ADMIN_DSN)
         assert err_overpriv.value.code == "pilot_role_overprivileged"
 
     asyncio.run(_scenario())
@@ -301,6 +385,9 @@ def test_real_pilot_container_rejects_missing_or_tampered_sentinel() -> None:
     _require_pilot_pg_reachable()
 
     async def _scenario() -> None:
+        suffix = uuid.uuid4().hex[:10]
+        probe_db = f"pilot_probe_{suffix}"
+        other_role = f"pilot_other_{suffix}"
         async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
             with pytest.raises(PilotDbBoundaryError) as err_sys:
                 await assert_pilot_db(sys_conn)
@@ -310,12 +397,12 @@ def test_real_pilot_container_rejects_missing_or_tampered_sentinel() -> None:
                 await reset_pilot_db_conn(sys_conn)
             assert err_sys_reset.value.code == "pilot_meta_missing"
 
-            probe_db = "pilot_nonpilot_probe"
             await sys_conn.execute(f"DROP DATABASE IF EXISTS {probe_db}")
             await sys_conn.execute(f"CREATE DATABASE {probe_db}")
+            await sys_conn.execute(f"CREATE ROLE {other_role} LOGIN PASSWORD 'pw'")
 
         try:
-            probe_dsn = DEFAULT_POSTGRES_ADMIN_DSN.rsplit("/", 1)[0] + f"/{probe_db}"
+            probe_dsn = _db_dsn(probe_db)
             async with _open_pg(probe_dsn) as probe_conn:
                 await probe_conn.execute(
                     "CREATE VIEW public.pilot_meta AS "
@@ -329,15 +416,30 @@ def test_real_pilot_container_rejects_missing_or_tampered_sentinel() -> None:
                 await probe_conn.execute(
                     "CREATE TABLE public.pilot_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
                 )
+                await probe_conn.execute("REVOKE ALL ON TABLE public.pilot_meta FROM PUBLIC")
                 await probe_conn.execute(
                     "INSERT INTO public.pilot_meta (key, value) VALUES ('role', 'prod')"
                 )
                 with pytest.raises(PilotDbBoundaryError) as err_bad_val:
                     await reset_pilot_db_conn(probe_conn)
                 assert err_bad_val.value.code == "pilot_sentinel_invalid"
+
+                await probe_conn.execute(
+                    "UPDATE public.pilot_meta SET value = 'pilot' WHERE key = 'role'"
+                )
+                await probe_conn.execute(
+                    "INSERT INTO public.pilot_meta (key, value) VALUES ('tool', 'qmt_pilot_db')"
+                )
+                await probe_conn.execute(
+                    f"ALTER TABLE public.pilot_meta OWNER TO {other_role}"
+                )
+                with pytest.raises(PilotDbBoundaryError) as err_owner:
+                    await reset_pilot_db_conn(probe_conn)
+                assert err_owner.value.code == "pilot_sentinel_untrusted"
         finally:
             async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
                 await sys_conn.execute(f"DROP DATABASE IF EXISTS {probe_db}")
+                await sys_conn.execute(f"DROP ROLE IF EXISTS {other_role}")
 
     asyncio.run(_scenario())
 
@@ -369,44 +471,57 @@ async def _seed_pilot_rows(app_conn: asyncpg.Connection) -> None:
     )
 
 
-def test_real_pilot_container_dml_lock_and_admin_reset() -> None:
+def test_real_pilot_container_dml_lock_drift_and_admin_reset() -> None:
     _require_pilot_pg_reachable()
 
     async def _scenario() -> None:
-        await reset_pilot_db(pilot_admin_dsn=_pilot_admin_dsn())
-        async with _open_pg(_pilot_dsn()) as app_conn:
-            await _seed_pilot_rows(app_conn)
-            assert await app_conn.fetchval("SELECT count(*) FROM public.klines") == 1
+        async with _disposable_pilot_db() as (db_name, app_role, app_dsn, admin_dsn):
+            assert await check_pilot_db(pilot_dsn=app_dsn) == PILOT_META_EXPECTED
+            async with _open_pg(app_dsn) as app_conn:
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await reset_pilot_db_conn(app_conn)
+                await _seed_pilot_rows(app_conn)
+                assert await app_conn.fetchval("SELECT count(*) FROM public.klines") == 1
 
-        async with (
-            _open_pg(_pilot_admin_dsn()) as lock_holder,
-            pilot_session_lock(lock_holder),
-        ):
-            with pytest.raises(PilotDbBoundaryError) as err_busy:
-                await reset_pilot_db(pilot_admin_dsn=_pilot_admin_dsn())
-            assert err_busy.value.code == "pilot_lock_busy"
-
-        async with _open_pg(_pilot_dsn()) as app_conn:
-            assert await app_conn.fetchval("SELECT count(*) FROM public.stocks") == 1
-
-        await reset_pilot_db(pilot_admin_dsn=_pilot_admin_dsn())
-
-        async with _open_pg(_pilot_dsn()) as app_conn:
-            for tbl in (
-                "stocks",
-                "klines",
-                "stock_coverage",
-                "training_sets",
-                "pilot_stock_source",
+            async with (
+                _open_pg(admin_dsn) as lock_holder,
+                pilot_session_lock(lock_holder),
             ):
-                assert await app_conn.fetchval(f"SELECT count(*) FROM public.{tbl}") == 0
-            rows = await app_conn.fetch("SELECT key, value FROM public.pilot_meta")
-            assert {r["key"]: r["value"] for r in rows} == PILOT_META_EXPECTED
+                with pytest.raises(PilotDbBoundaryError) as err_busy:
+                    await reset_pilot_db(pilot_admin_dsn=admin_dsn)
+                assert err_busy.value.code == "pilot_lock_busy"
 
-            await _seed_pilot_rows(app_conn)
-            assert await app_conn.fetchval("SELECT id FROM public.klines") == 1
-            assert await app_conn.fetchval("SELECT id FROM public.training_sets") == 1
+            await reset_pilot_db(pilot_admin_dsn=admin_dsn)
+            async with _open_pg(app_dsn) as app_conn:
+                for tbl in (
+                    "stocks",
+                    "klines",
+                    "stock_coverage",
+                    "training_sets",
+                    "pilot_stock_source",
+                ):
+                    assert await app_conn.fetchval(f"SELECT count(*) FROM public.{tbl}") == 0
+                rows = await app_conn.fetch("SELECT key, value FROM public.pilot_meta")
+                assert {r["key"]: r["value"] for r in rows} == PILOT_META_EXPECTED
+                await _seed_pilot_rows(app_conn)
+                assert await app_conn.fetchval("SELECT id FROM public.klines") == 1
+                assert await app_conn.fetchval("SELECT id FROM public.training_sets") == 1
 
-        await reset_pilot_db(pilot_admin_dsn=_pilot_admin_dsn())
+            async with _open_pg(admin_dsn) as adm:
+                await adm.execute(f"GRANT UPDATE (value) ON public.pilot_meta TO {app_role}")
+            with pytest.raises(PilotDbBoundaryError) as err_col_drift:
+                await check_pilot_db(pilot_dsn=app_dsn)
+            assert err_col_drift.value.code == "pilot_sentinel_untrusted"
+            async with _open_pg(app_dsn) as app_conn:
+                with pytest.raises(PilotDbBoundaryError) as err_role_col:
+                    await assert_pilot_role_restricted(app_conn)
+                assert err_role_col.value.code == "pilot_role_overprivileged"
+
+            async with _open_pg(admin_dsn) as adm:
+                await adm.execute(f"REVOKE UPDATE (value) ON public.pilot_meta FROM {app_role}")
+                await adm.execute(f"GRANT CREATE ON DATABASE {db_name} TO {app_role}")
+            with pytest.raises(PilotDbBoundaryError) as err_db_create:
+                await check_pilot_db(pilot_dsn=app_dsn)
+            assert err_db_create.value.code == "pilot_role_overprivileged"
 
     asyncio.run(_scenario())

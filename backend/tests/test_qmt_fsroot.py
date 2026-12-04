@@ -193,6 +193,74 @@ def test_close_fd_or_note_preserves_pending_exception(monkeypatch) -> None:
     assert len(getattr(multi_exc.value, "__notes__", [])) == 1
 
 
+def _install_fd_close_fault(monkeypatch, *, fail_on_call: int):
+    orig_open, orig_dup, orig_close = os.open, os.dup, os.close
+    live_fds: set[int] = set()
+    double_closed: list[int] = []
+    calls = 0
+
+    def _track_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = (
+            orig_open(path, flags, mode, dir_fd=dir_fd)
+            if dir_fd is not None
+            else orig_open(path, flags, mode)
+        )
+        live_fds.add(fd)
+        return fd
+
+    def _track_dup(fd: int) -> int:
+        dup_fd = orig_dup(fd)
+        live_fds.add(dup_fd)
+        return dup_fd
+
+    def _fail_close(fd: int) -> None:
+        nonlocal calls
+        calls += 1
+        if fd not in live_fds:
+            double_closed.append(fd)
+        else:
+            live_fds.remove(fd)
+        orig_close(fd)
+        if calls == fail_on_call:
+            raise OSError(errno.EIO, "boom close")
+
+    monkeypatch.setattr(os, "open", _track_open)
+    monkeypatch.setattr(os, "dup", _track_dup)
+    monkeypatch.setattr(os, "close", _fail_close)
+    return live_fds, double_closed
+
+
+def test_directory_walkers_do_not_leak_or_double_close_on_close_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    (nested / "file.txt").write_bytes(b"ok")
+
+    orig_open, orig_close = os.open, os.close
+    live_fds, double_closed = _install_fd_close_fault(monkeypatch, fail_on_call=2)
+    with pytest.raises(OSError, match="boom close"):
+        open_root(str(nested), create_leaf=False)
+    assert double_closed == []
+    assert live_fds == set()
+
+    monkeypatch.setattr(os, "close", orig_close)
+    root_fd = orig_open(str(tmp_path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for action in (
+            lambda: open_under(root_fd, "a/b/file.txt", flags=os.O_RDONLY),
+            lambda: parent_fd_under(root_fd, "a/b/file.txt"),
+        ):
+            live_fds, double_closed = _install_fd_close_fault(monkeypatch, fail_on_call=1)
+            with pytest.raises(OSError, match="boom close"):
+                action()
+            assert double_closed == []
+            assert live_fds == set()
+    finally:
+        monkeypatch.setattr(os, "close", orig_close)
+        orig_close(root_fd)
+
+
 def test_atomic_write_and_write_all_short_writes(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "atomic"
     root.mkdir()

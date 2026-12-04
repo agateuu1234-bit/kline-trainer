@@ -205,6 +205,17 @@ def _open_dir_step(parent_fd: int, comp: str, full_path: str) -> int:
         raise  # pragma: no cover
 
 
+def _fsync_and_close_parent(parent_fd: int) -> None:
+    pending: BaseException | None = None
+    try:
+        os.fsync(parent_fd)
+    except BaseException as exc:
+        pending = exc
+        raise
+    finally:
+        close_fd_or_note(parent_fd, pending)
+
+
 def open_root(abs_path: str, *, create_leaf: bool = False) -> int:
     """从 `/` 起逐分量 `O_DIRECTORY|O_NOFOLLOW` 打开目录并返回叶子 fd。"""
     comps = split_components(abs_path)
@@ -215,8 +226,8 @@ def open_root(abs_path: str, *, create_leaf: bool = False) -> int:
     try:
         for comp in dirs:
             nxt = _open_dir_step(fd, comp, abs_path)
-            os.close(fd)
-            fd = nxt
+            old_fd, fd = fd, nxt
+            os.close(old_fd)
         if not create_leaf:
             return fd
         leaf = comps[-1]
@@ -225,13 +236,9 @@ def open_root(abs_path: str, *, create_leaf: bool = False) -> int:
         except FileExistsError as exc:
             raise DirectoryExistsError(f"路径已存在：{abs_path}") from exc
         leaf_fd = _open_dir_step(fd, leaf, abs_path)
-        try:
-            os.fsync(fd)
-        except BaseException as exc:
-            close_fd_or_note(leaf_fd, exc)
-            raise
-        os.close(fd)
-        return leaf_fd
+        parent_fd, fd = fd, leaf_fd
+        _fsync_and_close_parent(parent_fd)
+        return fd
     except BaseException as exc:
         close_fd_or_note(fd, exc)
         raise
@@ -256,30 +263,44 @@ def open_under(
     """相对 `root_fd` 逐分量无跟随打开目标并返回其 fd。"""
     *dirs, leaf = split_relative_components(relpath)
     cur = root_fd
-    with _CloseFds() as opened:
-        for comp in dirs:
-            if create_dirs:
-                _maybe_mkdir_sync(cur, comp)
-            nxt = _open_dir_step(cur, comp, relpath)
-            opened.append(nxt)
-            cur = nxt
-        try:
-            return os.open(leaf, flags | os.O_NOFOLLOW, mode, dir_fd=cur)
-        except OSError as exc:
-            _raise_walk_error(relpath, leaf, exc)
-            raise  # pragma: no cover
+    res_fd: int | None = None
+    try:
+        with _CloseFds() as opened:
+            for comp in dirs:
+                if create_dirs:
+                    _maybe_mkdir_sync(cur, comp)
+                nxt = _open_dir_step(cur, comp, relpath)
+                opened.append(nxt)
+                cur = nxt
+            try:
+                res_fd = os.open(leaf, flags | os.O_NOFOLLOW, mode, dir_fd=cur)
+            except OSError as exc:
+                _raise_walk_error(relpath, leaf, exc)
+                raise  # pragma: no cover
+    except BaseException as exc:
+        if res_fd is not None:
+            close_fd_or_note(res_fd, exc)
+        raise
+    return res_fd
 
 
 def parent_fd_under(root_fd: int, relpath: str) -> tuple[int, str]:
     """逐分量无跟随走到 `relpath` 的父目录，返回 `(parent_fd, leaf)`。"""
     *dirs, leaf = split_relative_components(relpath)
     cur = root_fd
-    with _CloseFds() as opened:
-        for comp in dirs:
-            nxt = _open_dir_step(cur, comp, relpath)
-            opened.append(nxt)
-            cur = nxt
-        return os.dup(cur), leaf
+    dup_fd: int | None = None
+    try:
+        with _CloseFds() as opened:
+            for comp in dirs:
+                nxt = _open_dir_step(cur, comp, relpath)
+                opened.append(nxt)
+                cur = nxt
+            dup_fd = os.dup(cur)
+    except BaseException as exc:
+        if dup_fd is not None:
+            close_fd_or_note(dup_fd, exc)
+        raise
+    return dup_fd, leaf
 
 
 def fsync_dir(dir_fd: int) -> None:

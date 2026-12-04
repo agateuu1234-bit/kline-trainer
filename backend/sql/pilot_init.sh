@@ -7,8 +7,8 @@ set -euo pipefail
 #   3) 创建最小权限运行时角色 kline_pilot_app（仅业务表+pilot_stock_source DML、
 #      序列权限、pilot_meta 只读 SELECT；撤销 schema public CREATE 与库级 TEMPORARY）
 
-PILOT_APP_USER="${PILOT_APP_USER:-kline_pilot_app}"
-PILOT_APP_PASSWORD="${PILOT_APP_PASSWORD:-pilot_local_app}"
+export PILOT_APP_USER="${PILOT_APP_USER:-kline_pilot_app}"
+export PILOT_APP_PASSWORD="${PILOT_APP_PASSWORD:-pilot_local_app}"
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /pilot-sql/schema.sql
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /pilot-sql/pilot_schema.sql
@@ -16,15 +16,18 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /
 psql -v ON_ERROR_STOP=1 \
   --username "$POSTGRES_USER" \
   --dbname "$POSTGRES_DB" \
-  -v db_name="$POSTGRES_DB" \
-  -v app_user="$PILOT_APP_USER" \
-  -v app_password="$PILOT_APP_PASSWORD" <<'SQL'
+  -v db_name="$POSTGRES_DB" <<'SQL'
+\getenv app_user PILOT_APP_USER
+\getenv app_password PILOT_APP_PASSWORD
+
 INSERT INTO public.pilot_meta (key, value)
 VALUES ('role', 'pilot'), ('tool', 'qmt_pilot_db')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
+\o /dev/null
 SELECT set_config('pilot.app_user', :'app_user', false);
 SELECT set_config('pilot.app_password', :'app_password', false);
+\o
 
 DO $$
 DECLARE
@@ -45,10 +48,12 @@ BEGIN
 END
 $$;
 
+SELECT set_config('pilot.app_password', '', false) \g /dev/null
+
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-REVOKE TEMPORARY ON DATABASE :"db_name" FROM PUBLIC;
+REVOKE CREATE, TEMPORARY ON DATABASE :"db_name" FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM :"app_user";
-REVOKE TEMPORARY ON DATABASE :"db_name" FROM :"app_user";
+REVOKE CREATE, TEMPORARY ON DATABASE :"db_name" FROM :"app_user";
 REVOKE ALL ON TABLE public.pilot_meta FROM PUBLIC;
 REVOKE ALL ON TABLE public.pilot_meta FROM :"app_user";
 

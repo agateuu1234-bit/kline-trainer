@@ -118,10 +118,42 @@ CANONICAL_BUSINESS_CATALOG_SHA256 = (
     "c0918b4772ec89fc77cd86e6f883eee650dfd8ba8ebafe0df6aa371058994e98"
 )
 
-_CHECK_PILOT_META_TABLE_SQL = """
-SELECT c.relkind::text
+_CHECK_PILOT_META_TRUST_SQL = """
+SELECT
+    c.relkind::text AS relkind,
+    (c.relowner = d.datdba) AS owner_is_db_owner,
+    EXISTS (
+        SELECT 1
+          FROM pg_catalog.aclexplode(
+              coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))
+          ) a
+         WHERE a.grantee <> c.relowner
+           AND a.privilege_type IN (
+               'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+           )
+    ) AS meta_has_non_owner_write_acl,
+    EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_attribute att
+          CROSS JOIN LATERAL pg_catalog.aclexplode(att.attacl) a
+         WHERE att.attrelid = c.oid
+           AND att.attnum > 0
+           AND NOT att.attisdropped
+           AND att.attacl IS NOT NULL
+           AND a.grantee <> c.relowner
+           AND a.privilege_type IN ('INSERT', 'UPDATE', 'REFERENCES')
+    ) AS meta_has_col_write_acl,
+    EXISTS (
+        SELECT 1
+          FROM pg_catalog.aclexplode(
+              coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+          ) a
+         WHERE a.grantee = 0
+           AND a.privilege_type = 'CREATE'
+    ) AS public_can_create_schema
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
  WHERE n.nspname = 'public'
    AND c.relname = 'pilot_meta'
 """
@@ -136,8 +168,10 @@ _CHECK_REQUIRED_TABLES_SQL = """
 SELECT c.relname
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
  WHERE n.nspname = 'public'
    AND c.relkind = 'r'
+   AND c.relowner = d.datdba
    AND c.relname = ANY($1::text[])
 """
 
@@ -147,9 +181,17 @@ SELECT
     r.rolcreatedb,
     r.rolcreaterole,
     pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public,
+    pg_catalog.has_database_privilege(
+        current_user, current_database(), 'CREATE'
+    ) AS can_create_in_db,
     pg_catalog.has_database_privilege(current_user, current_database(), 'TEMP') AS can_temp_db,
-    pg_catalog.has_table_privilege(
-        current_user, 'public.pilot_meta', 'INSERT, UPDATE, DELETE, TRUNCATE'
+    (
+        pg_catalog.has_table_privilege(
+            current_user, 'public.pilot_meta', 'INSERT, UPDATE, DELETE, TRUNCATE'
+        )
+        OR pg_catalog.has_any_column_privilege(
+            current_user, 'public.pilot_meta', 'INSERT, UPDATE'
+        )
     ) AS can_write_meta
   FROM pg_catalog.pg_roles r
  WHERE r.rolname = current_user
@@ -210,13 +252,23 @@ async def pin_search_path(conn) -> None:
 
 
 async def assert_pilot_db(conn) -> dict[str, str]:
-    """核验目标库为带哨兵的隔离 Pilot 库，返回读取到的 `pilot_meta` 键值。"""
+    """核验目标库为受可信引导、带只读哨兵的隔离 Pilot 库，返回 `pilot_meta` 键值。"""
     await pin_search_path(conn)
-    relkind = await conn.fetchval(_CHECK_PILOT_META_TABLE_SQL)
-    if relkind != "r":
+    trust = await conn.fetchrow(_CHECK_PILOT_META_TRUST_SQL)
+    if trust is None or trust["relkind"] != "r":
         raise PilotDbBoundaryError(
             "pilot_meta_missing",
             "目标库缺少普通表 public.pilot_meta，拒绝将其当作 Pilot 数据库。",
+        )
+    if (
+        not bool(trust["owner_is_db_owner"])
+        or bool(trust["meta_has_non_owner_write_acl"])
+        or bool(trust["meta_has_col_write_acl"])
+        or bool(trust["public_can_create_schema"])
+    ):
+        raise PilotDbBoundaryError(
+            "pilot_sentinel_untrusted",
+            "public.pilot_meta 属主、写权限或 public 建表权限未收口，拒绝作为可信 Pilot 库。",
         )
 
     rows = await conn.fetch(_READ_PILOT_META_SQL, list(PILOT_META_EXPECTED))
@@ -233,7 +285,7 @@ async def assert_pilot_db(conn) -> dict[str, str]:
     if missing:
         raise PilotDbBoundaryError(
             "pilot_schema_incomplete",
-            f"Pilot 数据库缺少必需表：{missing}。",
+            f"Pilot 数据库缺少同属主必需表：{missing}。",
         )
     return meta
 
@@ -255,6 +307,7 @@ async def assert_pilot_role_restricted(conn) -> None:
             "rolcreatedb",
             "rolcreaterole",
             "can_create_public",
+            "can_create_in_db",
             "can_temp_db",
             "can_write_meta",
         )
