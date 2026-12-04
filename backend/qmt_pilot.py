@@ -261,6 +261,7 @@ async def _run_inside_locks(session: PilotSession, stack: ExitStack) -> PilotRun
         session.reused_count = len(session.active)
         await consume_two_phase_pool(session, process_candidate=_process_candidate_stock)
         await audit_existing_rows(session)
+        session.audit_completed = True
         session.source_verified_complete = session.norm_source is not None
         verify_target_and_floors(session)
     except PilotVerdictError as exc:
@@ -354,9 +355,7 @@ async def _run_under_pilot_lock(
 
 async def run_pilot(options: PilotOptions, *, conn: Any = None) -> PilotRunResult:
     """Execute one QMT Pilot run enforcing §7.1 and §7.3 guarantees."""
-    norm_staging, norm_out, norm_source, floors = validate_options(
-        options, default_floors=DEFAULT_FLOORS
-    )
+    norm_staging, norm_out, norm_source, floors = validate_options(options)
     run_id = options.run_id or f"pilot-{uuid4().hex[:12]}"
     started_at = utc_now_iso()
 

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 from publish_manifest import PILOT_COMMIT_FILENAME, PILOT_LOCK_FILENAME
@@ -59,6 +60,13 @@ class PilotVerdictError(Exception):
         self.detail = detail
 
 
+def _default_floors_factory() -> dict[str, int]:
+    facade = sys.modules.get("qmt_pilot")
+    if facade is None:
+        return dict(DEFAULT_FLOORS)
+    return dict(getattr(facade, "DEFAULT_FLOORS", DEFAULT_FLOORS))
+
+
 @dataclass(frozen=True)
 class PilotOptions:
     """Configuration for a single ``qmt_pilot`` run."""
@@ -68,7 +76,7 @@ class PilotOptions:
     pilot_dsn: str | None = None
     source_dir: str | None = None
     target: int = DEFAULT_TARGET
-    floors: dict[str, int] | None = None
+    floors: dict[str, int] = field(default_factory=_default_floors_factory)
     seed: str = "42"
     run_id: str | None = None
     allow_ephemeral_fs_for_test: bool = False
@@ -114,6 +122,7 @@ class PilotSession:
     reused_count: int = 0
     generated_count: int = 0
     skipped_stocks: dict[str, str] = field(default_factory=dict)
+    audit_completed: bool = False
     source_verified_complete: bool = False
 
     @property
@@ -128,9 +137,7 @@ def resolve_source_verification(session: PilotSession, verdict: str) -> str:
     """Compute closed-set ``source_verification`` field for the pilot report."""
     if verdict == "FAIL_SOURCE_VERIFICATION":
         return "failed"
-    if verdict == "RUNNING" or (
-        verdict.startswith("FAIL_") and not session.source_verified_complete
-    ):
+    if verdict == "RUNNING" or (verdict.startswith("FAIL_") and not session.audit_completed):
         return "pending"
     if session.norm_source is None:
         return "partial"
@@ -187,12 +194,8 @@ def _validate_option_paths(options: PilotOptions) -> tuple[str, str, str | None]
     return norm_staging, norm_out, norm_source
 
 
-def _resolve_floors(
-    options: PilotOptions, default_floors: dict[str, int] | None
-) -> dict[str, int]:
-    fallback = DEFAULT_FLOORS if default_floors is None else default_floors
-    raw_floors = fallback if options.floors is None else options.floors
-    floors = {m: int(raw_floors[m]) for m in MARKET_ORDER}
+def _resolve_floors(options: PilotOptions) -> dict[str, int]:
+    floors = {m: int(options.floors[m]) for m in MARKET_ORDER}
     if any(v < 0 for v in floors.values()):
         raise ValueError(f"floors 不能包含负数: {floors!r}")
     if sum(floors.values()) > options.target:
@@ -202,15 +205,13 @@ def _resolve_floors(
     return floors
 
 
-def validate_options(
-    options: PilotOptions, *, default_floors: dict[str, int] | None = None
-) -> tuple[str, str, str | None, dict[str, int]]:
+def validate_options(options: PilotOptions) -> tuple[str, str, str | None, dict[str, int]]:
     """Validate CLI/API options and return normalized non-overlapping root paths."""
     if not isinstance(options.target, int) or options.target < 1:
         raise ValueError(f"target 必须是 >= 1 的整数，实得 {options.target!r}")
     if not isinstance(options.seed, str) or not options.seed:
         raise ValueError("--seed 必须是非空字符串")
-    floors = _resolve_floors(options, default_floors)
+    floors = _resolve_floors(options)
     norm_staging, norm_out, norm_source = _validate_option_paths(options)
     return norm_staging, norm_out, norm_source, floors
 

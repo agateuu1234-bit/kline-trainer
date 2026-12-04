@@ -369,12 +369,14 @@ def test_verdicts_floor_unreachable_pool_exhausted_and_target_mismatch(
     r_floor = _run_pilot_sync(stg, out, store=s1, target=3, floors={"SH": 2, "SZ": 1, "BJ": 0})
     assert r_floor.verdict == "FAIL_FLOOR_UNREACHABLE"
     assert r_floor.exit_code == 1
+    assert r_floor.report is not None and r_floor.report["source_verification"] == "pending"
 
     s2 = FakePilotStore()
     _stub_import_and_gen(monkeypatch, s2)
     r_pool = _run_pilot_sync(stg, out, store=s2, target=4, floors={"SH": 1, "SZ": 1, "BJ": 1})
     assert r_pool.verdict == "FAIL_POOL_EXHAUSTED"
     assert r_pool.exit_code == 1
+    assert r_pool.report is not None and r_pool.report["source_verification"] == "pending"
 
     out.mkdir(exist_ok=True)
     m_sh = build_valid_training_set_zip(out, stock_code="600000.SH")
@@ -398,6 +400,8 @@ def test_verdicts_floor_unreachable_pool_exhausted_and_target_mismatch(
     r_mismatch = _run_pilot_sync(stg, out, store=s3, target=1, floors={"SH": 0, "SZ": 0, "BJ": 0})
     assert r_mismatch.verdict == "FAIL_TARGET_MISMATCH"
     assert r_mismatch.exit_code == 1
+    assert r_mismatch.report is not None
+    assert r_mismatch.report["source_verification"] == "partial"
 
 
 def test_success_non_shipping_priority_over_unverified_source_and_both_branches(
@@ -821,6 +825,7 @@ def test_omitted_floors_uses_facade_default_and_nosource_running_pending(
         allow_ephemeral_fs_for_test=True,
         fs_type_probe=durable_probe,
     )
+    assert isinstance(opts.floors, dict) and opts.floors == {"SH": 1, "SZ": 0, "BJ": 0}
     res = asyncio.run(run_pilot(opts, conn=FakePilotConn(store)))
     assert seen_barriers and seen_barriers[0]["source_verification"] == "pending"
     assert res.verdict == "SUCCESS_NON_SHIPPING"
