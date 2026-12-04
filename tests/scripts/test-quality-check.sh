@@ -345,6 +345,35 @@ for pin in ("ruff==0.17.6", "vulture==2.16", "lizard==1.26.1", "complexipy==9.0.
 PY
 assert_eq "workflow YAML and pins valid" "0" "$?"
 
+# 8. Incremental CLI contract checks
+HELP_OUT="$("$RUNNER" --help 2>&1)"
+for needle in "--incremental" "--base" "--head" "--enforce-mode" "0" "1" "2"; do
+    if grep -qF -- "$needle" <<< "$HELP_OUT"; then
+        rc=0
+    else
+        rc=1
+    fi
+    assert_eq "help documents $needle" "0" "$rc"
+done
+
+check_bad_cli() {
+    local label="$1"
+    shift
+    set +e
+    "$RUNNER" "$@" > "$TMP_BASE/bad_cli.out" 2>&1
+    local rc=$?
+    set -e
+    assert_eq "invalid incremental args exit 2 ($label)" "2" "$rc"
+}
+
+check_bad_cli "base without incremental" --base origin/main
+check_bad_cli "head without incremental" --head HEAD
+check_bad_cli "enforce without incremental" --enforce-mode lint
+check_bad_cli "missing --base arg" --incremental --base
+check_bad_cli "missing --head arg" --incremental --head
+check_bad_cli "missing --enforce-mode arg" --incremental --enforce-mode
+check_bad_cli "invalid --enforce-mode" --incremental --enforce-mode bogus
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
