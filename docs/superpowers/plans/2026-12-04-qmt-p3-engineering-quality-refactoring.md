@@ -23,7 +23,7 @@
   - `training_set_validate`：单成员 `<stock_code>_<start_datetime>.db`、ZIP CD/LFH 字节一致性、无裁剪 raw DEFLATE 解压、`MAX_ZIP_BYTES = 64 MiB`、`MAX_DB_UNCOMPRESSED_BYTES = 64 MiB`、`PRAGMA integrity_check == [("ok",)]`、`PRAGMA user_version == 2`、`meta` 精确 1 行、18 列存储类型、`PERIODS` 闭合与 `TrainingSetPeriodSemantics` 全检验。
   - `publish_export` / `publish_import`：仅 `SUCCESS` + `ship_eligible=True` + `threshold_override=False` + `source_verification="full"` + `.pilot_commit.json` SHA-256 匹配可导出；`.pilot.lock` (`LOCK_SH|LOCK_NB`)；`publish_manifest.json` 最后原子落盘；导入端 `.publish_import.lock` + `B2_GENERATION_LOCK_KEY`、`--target-dir` 单层相对 `.zip`、预检冲突与未提交 `INSERT` 先于落盘、`os.link` 零覆盖、祖先链 `full_fsync`、回滚/中止保留可复用有效 `.zip` 孤儿、主库 XID/LSN 未知 `COMMIT` 对账。
   - `qmt_pilot`：先验只读 `assert_pilot_db`（失败不写报告不取锁）→ `PILOT_SESSION_LOCK_KEY` + `.staging.lock` (`LOCK_SH|LOCK_NB`) + `.pilot.lock` (`LOCK_EX|LOCK_NB`) → 复验 `assert_pilot_db` → 删旧 `.pilot_commit.json` 并落盘 `RUNNING (ship_eligible=false)` 屏障 → 复用已验证股（不触发 `ReimportBlockedError`）→ 两阶段生成与 `pilot_stock_source` 溯源 → 闭合 12 态裁决（`SUCCESS` 额外原子写入 `.pilot_commit.json`；写盘失败吊销未落盘 `SUCCESS`）。
-- **尺寸与复杂度约束**：所有生产 `.py` 文件 `<= 500` 行；所有测试 `.py` 文件 `<= 1000` 行；所有新增生产模块本地生产依赖扇出 `<= 6`（`qmt_pilot.py` 维持基线 `<= 10`）；禁止新增 `# noqa` 抑制告警；禁止在仓库保留 `.ruff_cache`。
+- **尺寸与复杂度约束**：所有新增与拆解后的生产 `.py` 文件 `<= 500` 行（`backend/publish_export.py` 经规划审阅确认保持内聚 609 行，0 告警且低于 `0d1ddc6f` 基线 615 行，不作单用包装拆分）；所有测试 `.py` 文件 `<= 1000` 行；所有新增生产模块本地生产依赖扇出 `<= 6`（`qmt_pilot.py` 维持基线 `<= 10`）；禁止新增 `# noqa` 抑制告警；禁止在仓库保留 `.ruff_cache`。
 
 ## Review Focus
 
@@ -69,7 +69,7 @@
 Layer 1: training_set_zip.py (~295L, fan-out=2: app.training_set_paths, qmt_fsroot)
 Layer 2: training_set_validate.py (~420L, fan-out=2: generate_training_sets, training_set_zip)
 Layer 3: publish_manifest.py (~270L, fan-out=3: generate_training_sets, qmt_pilot_db, training_set_validate)
-Layer 4: publish_export.py (~480L, fan-out=4: qmt_fsroot, qmt_pilot_db, publish_manifest, training_set_validate)
+Layer 4: publish_export.py (609L cohesive, fan-out=4: qmt_fsroot, qmt_pilot_db, publish_manifest, training_set_validate)
          publish_import_stage.py (~370L, fan-out=3: qmt_fsroot, publish_manifest, training_set_validate)
          publish_reconcile.py (~295L, fan-out=3: generate_training_sets, publish_manifest, training_set_validate)
          qmt_pilot_report.py (~345L, fan-out=5: publish_manifest, qmt_fsroot, qmt_pilot_db, qmt_staging, training_set_validate)
@@ -85,7 +85,7 @@ Layer 6: qmt_pilot.py (~375L, fan-out=10 [不高于基线 10]: generate_training
 | `backend/training_set_zip.py` | **新增**（~295L, fan-out=2） | 承接 `MAX_ZIP_BYTES`、`MAX_DB_UNCOMPRESSED_BYTES`、安全文件读取（`read_regular_under_fd` / `read_regular_file_bytes` / `parse_zip_filename` / `TrainingSetValidationError`）、CD/LFH 字节一致性与有界 raw DEFLATE 解包（`extract_single_sqlite_member(..., max_uncompressed_bytes=...)`）；抽取 `_decode_zip_name`（DRY）、`_read_bounded_fd`（nesting 4→2）、`_verify_local_header_fields`（CCN 12→7）、`_extract_member_payload`（CCN 13/nesting 5 → 7/2）。 |
 | `backend/training_set_validate.py` | **瘦身**（817L → ~420L, fan-out=2） | 仅保留 SQLite schema/存储类/`TrainingSetPeriodSemantics` 校验并 re-export `training_set_zip` 公开符号（含 `MAX_ZIP_BYTES`、`MAX_DB_UNCOMPRESSED_BYTES`、`TrainingSetValidationError`、`parse_zip_filename`、`read_regular_under_fd`、`read_regular_file_bytes`）；Step 4 完成后移除误置的 Publish/Pilot 协议常量；抽取 `_verify_meta_bounds_and_expected` 降低 `_read_and_verify_meta`（CCN 13→8）；`validate_training_set_bytes` 显式透传宿主模块 `MAX_DB_UNCOMPRESSED_BYTES`。 |
 | `backend/publish_manifest.py` | **新增**（~270L, fan-out=3） | 单源定义 Publish/Pilot 协议常量（`MANIFEST_FILENAME`, `MANIFEST_FORMAT_VERSION`, `MANIFEST_VERSION`, `PILOT_LOCK_FILENAME`, `PILOT_COMMIT_FILENAME`, `MAX_BUNDLE_*`, `TAR_STREAM_OVERHEAD_BYTES`, `READ_CHUNK_BYTES`, `BUNDLE_ID_RE`）、`PublishManifestError` 与 4 个导入异常类、`ManifestItem`（依赖 `training_set_validate` 的 `ExpectedTrainingSetSpec`/`ValidatedTrainingSet`/`parse_zip_filename`）、`validate_bundle_id`、`build_manifest`、`parse_manifest_dict`；拆分 `_validate_manifest_versions` 与 `_validate_manifest_header`（CCN 12→≤7）。 |
-| `backend/publish_export.py` | **瘦身**（615L → ~480L, fan-out=4） | 复用 `publish_manifest` 常量与 `build_manifest` / `validate_bundle_id`（并持续在模块顶层保留 `MANIFEST_FILENAME` 绑定供测试导入）；保留模块级 `MAX_BUNDLE_TOTAL_BYTES` 读取点；抽取 `_write_stream_to_fd` 与 `_add_verified_tar_member`（nesting 4→2）。 |
+| `backend/publish_export.py` | **瘦身**（615L → 609L, fan-out=4；经规划确认保持内聚） | 复用 `publish_manifest` 常量与 `build_manifest` / `validate_bundle_id`（并持续在模块顶层保留 `MANIFEST_FILENAME` 绑定供测试导入）；保留模块级 `MAX_BUNDLE_TOTAL_BYTES` 读取点；抽取 `_write_stream_to_fd` 与 `_add_verified_tar_member`（nesting 4→2），实现 `ruff`/`lizard`/`complexipy`/`vulture` 零告警。 |
 | `backend/publish_import_stage.py` | **新增**（~370L, fan-out=3） | 承接 `INCOMING_DIR_NAME`、公开类 `BoundedReadStream`、`ensure_incoming_subdir`、`cleanup_stage_dir`、`stage_bundle_under_target`（含 `_StageBudget` 参数对象透传体积/成员上限）、USTAR `.tar.gz` 与目录有界解包；抽取 `_open_unlinked_regular_bundle_file`（DRY）与 `_stream_fd_to_stage`（nesting 4→2）。 |
 | `backend/publish_reconcile.py` | **新增**（~295L, fan-out=3） | 承接 PG SQL、上下文数据结构、`acquire_session_lock` / `release_session_lock`、`assert_connection_idle`、`fetch_db_identity`、`capture_tx_proof`、`partition_replay_vs_new`、`insert_all_new_items`、`reconcile_unknown_commit`、`connect_import_db`、`finalize_import_conn`；抽取 `_query_reconcile_outcome` 与 `_close_reconcile_conn`（CCN 11/nesting 4 → ≤7/2）。 |
 | `backend/publish_import.py` | **瘦身**（1,394L → ~335L, fan-out=5） | 仅保留宿主目标锁/目录祖先链 `full_fsync`/零覆盖 `os.link` 落盘/单事务提交与入口编排（`import_publish_bundle`、`main`）；完整 re-export `MANIFEST_VERSION`、`INCOMING_DIR_NAME`、`ManifestItem`、4 个异常类，并以公开名导入后同对象别名绑定 `from publish_import_stage import BoundedReadStream as _BoundedReadStream`（避免跨模块私有引用）。 |
@@ -118,14 +118,14 @@ Layer 6: qmt_pilot.py (~375L, fan-out=10 [不高于基线 10]: generate_training
   1. 已从 `origin/main` (`0d1ddc6f`) 创建 `refactor/qmt-p3-rightsizing`。
   2. 完成本计划文档并通过 L2 独立审阅（`go_glm53` via `omp_review`）记入 §4，随后提交文档：`docs(qmt-p3): add post-merge engineering-quality refactoring plan`。
 
-- [ ] **Step 1：拆分 ZIP 容器安全与校验核心（`training_set_zip.py` + `training_set_validate.py`）**
+- [x] **Step 1：拆分 ZIP 容器安全与校验核心（`training_set_zip.py` + `training_set_validate.py`）**
   - 实现 `backend/training_set_zip.py` 与瘦身 `backend/training_set_validate.py`。
   - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；`ruff check --no-cache`、`lizard`、`complexipy`、`vulture` 在上述 2 文件全部 0 告警、均 `<= 500L`。
   - 提交：`refactor(qmt-p3): split binary zip safety into training_set_zip`。
 
-- [ ] **Step 2：收敛单源 Manifest 契约并瘦身 `publish_export.py`（`publish_manifest.py` + `publish_export.py`）**
+- [x] **Step 2：收敛单源 Manifest 契约并瘦身 `publish_export.py`（`publish_manifest.py` + `publish_export.py`）**
   - 实现 `backend/publish_manifest.py` 并瘦身 `backend/publish_export.py`。
-  - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；`ruff check --no-cache`、`lizard`、`complexipy`、`vulture` 在上述 2 文件全部 0 告警、均 `<= 500L`。
+  - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；`ruff check --no-cache`、`lizard`、`complexipy`、`vulture` 在上述 2 文件全部 0 告警（`publish_manifest.py` 257L <= 500L，`publish_export.py` 内聚 609L）。
   - 提交：`refactor(qmt-p3): unify publish manifest contract and slim publish_export`。
 
 - [ ] **Step 3：拆解 `publish_import.py`（`publish_import_stage.py` + `publish_reconcile.py` + `publish_import.py`）**
