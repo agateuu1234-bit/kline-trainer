@@ -1,0 +1,1304 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>K 线训练器 · 本局结算页交互原型设计稿</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    --wb-bg: #e7ebf3;
+    --wb-bar: rgba(255, 255, 255, 0.88);
+    --wb-border: rgba(15, 23, 42, 0.10);
+    --wb-text: #0f172a;
+    --wb-sub: #475569;
+
+    /* iOS Canvas & Surfaces - Light (与首页设计稿完全同源) */
+    --bg-canvas: #F2F3F7;
+    --bg-card: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-muted: #E9ECF2;
+    --bg-sheet: #F2F3F7;
+    --bg-overlay: rgba(15, 23, 42, 0.44);
+    --bg-frosted: rgba(255, 255, 255, 0.88);
+    --hairline: rgba(15, 23, 42, 0.08);
+    --hairline-strong: rgba(15, 23, 42, 0.14);
+
+    --text-primary: #111827;
+    --text-secondary: #6B7280;
+    --text-tertiary: #9CA3AF;
+
+    /* A-share & HIG semantic palette */
+    --profit: #D62828;
+    --profit-soft: rgba(214, 40, 40, 0.10);
+    --loss: #1F9D55;
+    --loss-soft: rgba(31, 157, 85, 0.10);
+    --neutral-soft: rgba(107, 114, 128, 0.12);
+    --accent: #2563EB;
+    --accent-soft: rgba(37, 99, 235, 0.12);
+    --accent-grad: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+    --warn: #D97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --indigo: #4F46E5;
+    --indigo-soft: rgba(79, 70, 229, 0.10);
+    --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-sheet: 0 -10px 38px rgba(15, 23, 42, 0.22);
+    --bezel: #18181b;
+    --bezel-ring: #3f3f46;
+  }
+
+  html[data-theme="dark"] {
+    --wb-bg: #050608;
+    --wb-bar: rgba(22, 24, 31, 0.90);
+    --wb-border: rgba(255, 255, 255, 0.10);
+    --wb-text: #F3F4F6;
+    --wb-sub: #9CA3AF;
+
+    /* OLED-friendly Dark */
+    --bg-canvas: #0B0C0F;
+    --bg-card: #16181F;
+    --bg-elevated: #1E212B;
+    --bg-muted: #232734;
+    --bg-sheet: #111318;
+    --bg-overlay: rgba(0, 0, 0, 0.64);
+    --bg-frosted: rgba(30, 33, 43, 0.90);
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.15);
+
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
+    --text-tertiary: #6B7280;
+
+    --profit: #F24950;
+    --profit-soft: rgba(242, 73, 80, 0.16);
+    --loss: #2ECC71;
+    --loss-soft: rgba(46, 204, 113, 0.16);
+    --neutral-soft: rgba(156, 163, 175, 0.16);
+    --accent: #3B82F6;
+    --accent-soft: rgba(59, 130, 246, 0.18);
+    --accent-grad: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
+    --warn: #F59E0B;
+    --warn-soft: rgba(245, 158, 11, 0.16);
+    --indigo: #818CF8;
+    --indigo-soft: rgba(129, 140, 248, 0.16);
+    --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-sheet: 0 -14px 44px rgba(0, 0, 0, 0.70);
+    --bezel: #09090b;
+    --bezel-ring: #27272a;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--wb-bg);
+    color: var(--wb-text);
+    min-height: 100vh;
+    transition: background 0.22s ease, color 0.22s ease;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  /* ===== Top Workbench Toolbar ===== */
+  .wb-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    background: var(--wb-bar);
+    border-bottom: 1px solid var(--wb-border);
+    padding: 10px 18px;
+  }
+
+  .wb-inner {
+    max-width: 1480px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    justify-content: space-between;
+  }
+
+  .wb-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .wb-brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .wb-brand-sub {
+    font-size: 11px;
+    color: var(--wb-sub);
+  }
+
+  .wb-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .wb-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(120, 120, 128, 0.12);
+    padding: 3px;
+    border-radius: 10px;
+  }
+
+  .wb-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    padding: 0 6px;
+  }
+
+  .wb-btn {
+    border: none;
+    background: transparent;
+    color: var(--wb-sub);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+
+  .wb-btn:hover { color: var(--wb-text); }
+
+  .wb-btn.active {
+    background: var(--bg-card);
+    color: var(--wb-text);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
+  /* ===== Stage & Grid Layouts ===== */
+  .stage {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 20px 18px 36px;
+  }
+
+  .interactive-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .hint-pill {
+    font-size: 12px;
+    color: var(--wb-sub);
+    background: var(--wb-bar);
+    border: 1px solid var(--wb-border);
+    padding: 6px 14px;
+    border-radius: 999px;
+    text-align: center;
+  }
+
+  .grid-stage {
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+    gap: 28px 22px;
+    justify-items: center;
+  }
+
+  body[data-view="grid"] .interactive-stage { display: none; }
+  body[data-view="grid"] .grid-stage { display: grid; }
+  body[data-view="grid"] .interactive-only { display: none !important; }
+
+  .grid-card-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .grid-caption {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--wb-text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .grid-caption span {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    background: rgba(120, 120, 128, 0.14);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  /* ===== Realistic iPhone 16 Pro Shell (393x852) ===== */
+  .iphone-scale-box {
+    width: 393px;
+    height: 852px;
+    position: relative;
+  }
+
+  @media (max-height: 940px) {
+    .interactive-stage .iphone-scale-box {
+      transform: scale(0.88);
+      transform-origin: top center;
+      margin-bottom: -102px;
+    }
+  }
+
+  .grid-stage .iphone-scale-box {
+    transform: scale(0.84);
+    transform-origin: top center;
+    margin-bottom: -136px;
+  }
+
+  .iphone-frame {
+    width: 393px;
+    height: 852px;
+    border-radius: 52px;
+    background: var(--bezel);
+    padding: 11px;
+    box-shadow:
+      0 0 0 2px var(--bezel-ring),
+      0 26px 64px rgba(15, 23, 42, 0.34),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+    position: relative;
+  }
+
+  .iphone-screen {
+    width: 100%;
+    height: 100%;
+    border-radius: 42px;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Status Bar + Dynamic Island */
+  .ios-statusbar {
+    height: 50px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    flex-shrink: 0;
+    z-index: 25;
+    position: relative;
+  }
+
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 33px;
+    background: #000;
+    border-radius: 20px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 10px;
+  }
+
+  .island-lens {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #3b82f6 0%, #0f172a 55%, #000 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .home-indicator {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 134px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--text-primary);
+    opacity: 0.24;
+    z-index: 60;
+    pointer-events: none;
+  }
+
+  /* ===== Simulated Training Chart Backdrop Behind Sheet ===== */
+  .training-backdrop {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 54px 14px 28px;
+    background: var(--bg-canvas);
+    z-index: 1;
+  }
+
+  .tb-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 4px 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .tb-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--bg-card);
+    border: 1px solid var(--hairline);
+    font-weight: 600;
+    font-size: 11px;
+  }
+
+  .tb-chart-box {
+    flex: 1;
+    border-radius: 16px;
+    background: var(--bg-card);
+    border: 1px solid var(--hairline);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    opacity: 0.85;
+  }
+
+  .tb-reopen-wrap {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 14px;
+    border-radius: 16px;
+    background: var(--bg-card);
+    border: 1px solid var(--hairline);
+  }
+
+  .tb-reopen-btn {
+    border: none;
+    background: var(--accent-grad);
+    color: #fff;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 10px 20px;
+    border-radius: 12px;
+    cursor: pointer;
+  }
+
+  .sheet-dimmer {
+    position: absolute;
+    inset: 0;
+    background: var(--bg-overlay);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    z-index: 10;
+    transition: opacity 0.25s ease;
+  }
+
+  .sheet-dimmer.hidden {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* ===== Native iOS Bottom Sheet (SettlementView) ===== */
+  .settlement-sheet {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: 66px;
+    background: var(--bg-sheet);
+    border-top-left-radius: 28px;
+    border-top-right-radius: 28px;
+    box-shadow: var(--shadow-sheet);
+    border-top: 1px solid var(--hairline-strong);
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+  }
+
+  .settlement-sheet.hidden {
+    transform: translateY(100%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .sheet-grabber-wrap {
+    padding: 9px 0 4px;
+    display: flex;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .sheet-grabber {
+    width: 38px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: var(--hairline-strong);
+  }
+
+  .sheet-header {
+    padding: 6px 18px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .sheet-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sheet-title {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  .mode-chip {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+
+  .mode-chip.reveal {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .mode-chip.replay {
+    background: var(--indigo-soft);
+    color: var(--indigo);
+  }
+
+  .sheet-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    scrollbar-width: none;
+  }
+  .sheet-scroll::-webkit-scrollbar { display: none; }
+
+  /* Replay Notice Banner */
+  .replay-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--indigo-soft);
+    border: 1px solid rgba(79, 70, 229, 0.20);
+    color: var(--indigo);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  /* Blind-Test Reveal & Hero Result Card */
+  .hero-card {
+    background: var(--bg-card);
+    border-radius: 20px;
+    padding: 16px;
+    box-shadow: var(--shadow-card);
+    border: 1px solid var(--hairline);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .hero-accent-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3.5px;
+  }
+  .hero-accent-bar.up { background: var(--profit); }
+  .hero-accent-bar.down { background: var(--loss); }
+  .hero-accent-bar.flat { background: var(--text-tertiary); }
+
+  .reveal-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .reveal-stock-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .reveal-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: 0.02em;
+  }
+
+  .reveal-stock-name {
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .reveal-stock-code {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .reveal-date-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: var(--bg-muted);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .hero-profit-section {
+    padding: 14px 0 12px;
+  }
+
+  .hero-profit-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .outcome-tag {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .outcome-tag.up { background: var(--profit-soft); color: var(--profit); }
+  .outcome-tag.down { background: var(--loss-soft); color: var(--loss); }
+  .outcome-tag.flat { background: var(--neutral-soft); color: var(--text-secondary); }
+
+  .hero-profit-row {
+    margin-top: 6px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .hero-profit-amount {
+    font-size: 32px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.08;
+  }
+  .hero-profit-amount.up { color: var(--profit); }
+  .hero-profit-amount.down { color: var(--loss); }
+  .hero-profit-amount.flat { color: var(--text-primary); }
+
+  .return-pill {
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .return-pill.up { background: var(--profit-soft); color: var(--profit); }
+  .return-pill.down { background: var(--loss-soft); color: var(--loss); }
+  .return-pill.flat { background: var(--neutral-soft); color: var(--text-secondary); }
+
+  .hero-capital-strip {
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--hairline-strong);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+  }
+
+  .hero-capital-label {
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .hero-capital-value {
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  /* 2x2 KPI Cards Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  .kpi-card {
+    background: var(--bg-card);
+    border-radius: 16px;
+    padding: 12px 13px;
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .kpi-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+  .kpi-dot.buy { background: var(--profit); }
+  .kpi-dot.sell { background: var(--loss); }
+  .kpi-dot.risk { background: var(--warn); }
+  .kpi-dot.rate { background: var(--accent); }
+
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+  }
+  .kpi-val.up { color: var(--profit); }
+  .kpi-val.down { color: var(--loss); }
+
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .risk-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+    margin-top: 2px;
+  }
+
+  .risk-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--loss);
+  }
+  .risk-fill.low { background: var(--text-tertiary); }
+  .risk-fill.high { background: var(--warn); }
+
+  /* InsetGrouped Meta Section */
+  .section-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    padding: 2px 4px 0;
+  }
+
+  .inset-group {
+    background: var(--bg-card);
+    border-radius: 16px;
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .inset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 14px;
+    font-size: 13px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .inset-row:last-child { border-bottom: none; }
+
+  .inset-key {
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .inset-val {
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .fee-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    margin-left: 6px;
+  }
+  .fee-badge.exempt { background: var(--accent-soft); color: var(--accent); }
+  .fee-badge.min5 { background: var(--bg-muted); color: var(--text-secondary); }
+
+  /* Bottom Pinned CTA */
+  .sheet-footer {
+    padding: 10px 16px 26px;
+    background: var(--bg-frosted);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-top: 1px solid var(--hairline);
+    flex-shrink: 0;
+  }
+
+  .primary-cta {
+    width: 100%;
+    border: none;
+    background: var(--accent-grad);
+    color: #fff;
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 700;
+    padding: 14px 16px;
+    border-radius: 15px;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.25);
+    transition: transform 0.12s ease, opacity 0.15s ease;
+  }
+  .primary-cta:active { transform: scale(0.985); opacity: 0.92; }
+
+  /* Toast */
+  .ios-toast {
+    position: absolute;
+    top: 60px;
+    left: 50%;
+    transform: translate(-50%, -14px);
+    background: rgba(17, 24, 39, 0.92);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 9px 15px;
+    border-radius: 999px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.22s ease;
+    z-index: 80;
+    white-space: nowrap;
+  }
+  .ios-toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+</style>
+</head>
+<body data-view="interactive">
+
+<header class="wb-toolbar">
+  <div class="wb-inner">
+    <div class="wb-brand">
+      <div>
+        <div class="wb-brand-title">K 线训练器 · 本局结算页（SettlementView）UI 升级设计稿</div>
+        <div class="wb-brand-sub">与首页设计稿同源视觉语言 · 红涨绿跌无正负号 · 100% 仅依赖现有 TrainingRecord 字段</div>
+      </div>
+    </div>
+
+    <div class="wb-controls">
+      <div class="wb-group" role="group" aria-label="视图模式">
+        <button class="wb-btn active" data-view-btn="interactive" onclick="setView('interactive')">交互原型</button>
+        <button class="wb-btn" data-view-btn="grid" onclick="setView('grid')">全场景平铺 (4屏)</button>
+      </div>
+
+      <div class="wb-group" role="group" aria-label="主题切换">
+        <button class="wb-btn active" data-theme-btn="light" onclick="setTheme('light')">白天</button>
+        <button class="wb-btn" data-theme-btn="dark" onclick="setTheme('dark')">夜间</button>
+      </div>
+
+      <div class="wb-group interactive-only" role="group" aria-label="结算场景">
+        <span class="wb-label">场景</span>
+        <button class="wb-btn active" data-scene-btn="profit" onclick="setScenario('profit')">盈利（贵州茅台）</button>
+        <button class="wb-btn" data-scene-btn="loss" onclick="setScenario('loss')">亏损（宁德时代）</button>
+        <button class="wb-btn" data-scene-btn="flat" onclick="setScenario('flat')">持平（招商银行）</button>
+        <button class="wb-btn" data-scene-btn="replay" onclick="setScenario('replay')">再次训练 Replay</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="stage">
+  <section class="interactive-stage">
+    <div class="hint-pill">可点击底部「确认」体验关闭结算弹窗回首页/训练栈，再点「重新打开结算弹窗」或切换顶部 4 种真实场景与白天/夜间模式</div>
+    <div class="iphone-scale-box" id="interactive-mount"></div>
+  </section>
+
+  <section class="grid-stage" id="grid-mount"></section>
+</main>
+
+<script>
+  const SCENARIOS = {
+    profit: {
+      caption: '正常训练 · 盈利结算',
+      tag: 'Normal · 红涨无符号',
+      isReplay: false,
+      stockName: '贵州茅台',
+      stockCode: '600519',
+      startYear: 2021,
+      startMonth: 8,
+      profit: 142850.00,
+      returnRate: 0.1429,
+      totalCapital: 1142850.00,
+      capitalLabel: '结算后总资金',
+      maxDrawdown: -0.0462,
+      buyCount: 6,
+      sellCount: 5,
+      finalTick: 120,
+      commissionRate: 0.0001,
+      minCommissionEnabled: true,
+    },
+    loss: {
+      caption: '正常训练 · 亏损结算',
+      tag: 'Normal · 绿跌无符号',
+      isReplay: false,
+      stockName: '宁德时代',
+      stockCode: '300750',
+      startYear: 2022,
+      startMonth: 11,
+      profit: -68420.50,
+      returnRate: -0.0684,
+      totalCapital: 931579.50,
+      capitalLabel: '结算后总资金',
+      maxDrawdown: -0.1185,
+      buyCount: 4,
+      sellCount: 4,
+      finalTick: 120,
+      commissionRate: 0.00015,
+      minCommissionEnabled: false,
+    },
+    flat: {
+      caption: '正常训练 · 持平观望',
+      tag: 'Normal · 零盈亏中性态',
+      isReplay: false,
+      stockName: '招商银行',
+      stockCode: '600036',
+      startYear: 2023,
+      startMonth: 4,
+      profit: 0.00,
+      returnRate: 0.00,
+      totalCapital: 1000000.00,
+      capitalLabel: '结算后总资金',
+      maxDrawdown: 0.00,
+      buyCount: 0,
+      sellCount: 0,
+      finalTick: 120,
+      commissionRate: 0.0001,
+      minCommissionEnabled: true,
+    },
+    replay: {
+      caption: '再次训练 · Replay 结算',
+      tag: 'Replay · 不计入首页资金',
+      isReplay: true,
+      stockName: '比亚迪',
+      stockCode: '002594',
+      startYear: 2020,
+      startMonth: 6,
+      profit: 95240.00,
+      returnRate: 0.0952,
+      totalCapital: 1000000.00,
+      capitalLabel: '本局起始资金',
+      maxDrawdown: -0.0318,
+      buyCount: 5,
+      sellCount: 4,
+      finalTick: 120,
+      commissionRate: 0.0001,
+      minCommissionEnabled: false,
+    },
+  };
+
+  let currentScenario = 'profit';
+  let sheetOpen = true;
+  let toastTimer = null;
+
+  function fmtCurrencyAbs(val) {
+    const abs = Math.abs(val);
+    return '¥ ' + abs.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+
+  function fmtPctAbs(rate) {
+    return (Math.abs(rate) * 100).toFixed(2) + '%';
+  }
+
+  function fmtCommission(rate, minEnabled) {
+    const wan = (rate * 10000);
+    const wanStr = Number.isInteger(wan) ? wan.toFixed(0) : wan.toFixed(2).replace(/\.?0+$/, '');
+    const badge = minEnabled
+      ? '<span class="fee-badge min5">最低 5 元</span>'
+      : '<span class="fee-badge exempt">免 5</span>';
+    return `万 ${wanStr}${badge}`;
+  }
+
+  function trendArrowSvg(dir) {
+    if (dir === 'up') {
+      return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 8.5L5.2 5.3L7.3 7.4L10 3.5M10 3.5H7.4M10 3.5V6.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    if (dir === 'down') {
+      return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3.5L5.2 6.7L7.3 4.6L10 8.5M10 8.5H7.4M10 8.5V5.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 6H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  }
+
+  function renderBackdropChartSvg() {
+    const bars = [
+      [18, 120, 74, 92, 108, true],
+      [38, 110, 68, 102, 82, false],
+      [58, 98, 56, 86, 66, true],
+      [78, 80, 44, 70, 50, true],
+      [98, 72, 48, 54, 65, false],
+      [118, 76, 40, 66, 46, true],
+      [138, 60, 28, 48, 34, true],
+      [158, 54, 24, 38, 48, false],
+      [178, 62, 26, 52, 32, true],
+      [198, 44, 18, 34, 22, true],
+      [218, 38, 14, 24, 34, false],
+      [238, 46, 16, 36, 20, true],
+      [258, 32, 10, 22, 14, true],
+      [278, 28, 8, 16, 24, false],
+      [298, 34, 12, 26, 16, true],
+      [318, 24, 6, 18, 10, true],
+    ];
+    return `<svg viewBox="0 0 340 150" width="100%" height="140" aria-hidden="true">
+      <line x1="0" y1="35" x2="340" y2="35" stroke="currentColor" stroke-opacity="0.06" stroke-dasharray="3 3"/>
+      <line x1="0" y1="75" x2="340" y2="75" stroke="currentColor" stroke-opacity="0.06" stroke-dasharray="3 3"/>
+      <line x1="0" y1="115" x2="340" y2="115" stroke="currentColor" stroke-opacity="0.06" stroke-dasharray="3 3"/>
+      <path d="M18 96 Q 90 66, 160 52 T 318 18" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-opacity="0.45"/>
+      ${bars.map(([x, low, high, open, close, up]) => {
+        const c = up ? 'var(--profit)' : 'var(--loss)';
+        const top = Math.min(open, close);
+        const h = Math.max(4, Math.abs(open - close));
+        return `<line x1="${x}" y1="${high}" x2="${x}" y2="${low}" stroke="${c}" stroke-width="1.4" stroke-opacity="0.7"/>
+                <rect x="${x - 4}" y="${top}" width="8" height="${h}" rx="1.5" fill="${c}" fill-opacity="0.82"/>`;
+      }).join('')}
+    </svg>`;
+  }
+
+  function renderPhoneHtml(data, { interactive = false, instanceId = 'main' } = {}) {
+    const dir = data.profit > 0 ? 'up' : (data.profit < 0 ? 'down' : 'flat');
+    const outcomeText = dir === 'up' ? '本局盈利' : (dir === 'down' ? '本局亏损' : '持平观望');
+    const ddAbs = Math.abs(data.maxDrawdown);
+    const ddWidth = Math.min(100, Math.round(ddAbs * 450));
+    const ddClass = ddAbs === 0 ? 'low' : (ddAbs >= 0.10 ? 'high' : '');
+    const monthStr = `${data.startYear}年${String(data.startMonth).padStart(2, '0')}月 起`;
+    const isHidden = interactive && !sheetOpen;
+
+    return `
+      <div class="iphone-frame">
+        <div class="iphone-screen">
+          <div class="dynamic-island"><div class="island-lens"></div></div>
+          <div class="ios-statusbar">
+            <span class="num">09:41</span>
+            <div class="status-icons" aria-hidden="true">
+              <svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor">
+                <rect x="0" y="7" width="2.6" height="4" rx="0.8"/>
+                <rect x="4.2" y="5" width="2.6" height="6" rx="0.8"/>
+                <rect x="8.4" y="2.8" width="2.6" height="8.2" rx="0.8"/>
+                <rect x="12.6" y="0.5" width="2.6" height="10.5" rx="0.8"/>
+              </svg>
+              <svg width="24" height="12" viewBox="0 0 24 12" fill="none">
+                <rect x="0.8" y="1.2" width="19.5" height="9.6" rx="2.6" stroke="currentColor" stroke-opacity="0.4"/>
+                <rect x="2.4" y="2.8" width="15.5" height="6.4" rx="1.4" fill="currentColor"/>
+                <path d="M21.8 4.2V7.8C22.6 7.5 23 6.8 23 6C23 5.2 22.6 4.5 21.8 4.2Z" fill="currentColor" fill-opacity="0.45"/>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Simulated Training Screen Behind Sheet -->
+          <div class="training-backdrop">
+            <div class="tb-topbar">
+              <span class="tb-pill num">进度 ${data.finalTick}/${data.finalTick} · 已收盘</span>
+              <span class="tb-pill">${data.isReplay ? '再次训练' : '盲测训练'}</span>
+            </div>
+            <div class="tb-chart-box">
+              <div style="font-size:12px;font-weight:700;color:var(--text-secondary);">K 线主图 · 训练已结束</div>
+              ${renderBackdropChartSvg()}
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-tertiary);">
+                <span>已强平结算</span>
+                <span class="num">Tick ${data.finalTick}</span>
+              </div>
+            </div>
+            ${interactive ? `
+              <div class="tb-reopen-wrap">
+                <div style="font-size:12px;color:var(--text-secondary);">结算弹窗已关闭（对应 AppRouter.confirmSettlement）</div>
+                <button class="tb-reopen-btn" onclick="reopenSheet()">重新打开结算弹窗</button>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="sheet-dimmer ${isHidden ? 'hidden' : ''}"></div>
+
+          <!-- Native iOS Sheet: SettlementView -->
+          <div class="settlement-sheet ${isHidden ? 'hidden' : ''}" role="dialog" aria-label="本局结算">
+            <div class="sheet-grabber-wrap"><div class="sheet-grabber"></div></div>
+
+            <div class="sheet-header">
+              <div class="sheet-title-wrap">
+                <div class="sheet-title">本局结算</div>
+                <span class="mode-chip ${data.isReplay ? 'replay' : 'reveal'}">
+                  ${data.isReplay ? '再次训练练习' : '盲测揭晓'}
+                </span>
+              </div>
+              <div class="reveal-date-pill num">${monthStr}</div>
+            </div>
+
+            <div class="sheet-scroll">
+              ${data.isReplay ? `
+                <div class="replay-notice">
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" style="flex-shrink:0" aria-hidden="true">
+                    <circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="M10 9V14M10 6.5V6.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  </svg>
+                  <span>再次训练练习不修改首页总资金，也不计入历史战绩统计</span>
+                </div>
+              ` : ''}
+
+              <!-- Hero Card: Blind Reveal + Profit/Loss (NO +/- signs) -->
+              <div class="hero-card">
+                <div class="hero-accent-bar ${dir}"></div>
+
+                <div class="reveal-top">
+                  <div class="reveal-stock-block">
+                    <div class="reveal-kicker">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M8 2.5C4.5 2.5 1.9 5.3 1.2 8C1.9 10.7 4.5 13.5 8 13.5C11.5 13.5 14.1 10.7 14.8 8C14.1 5.3 11.5 2.5 8 2.5Z" stroke="currentColor" stroke-width="1.5"/>
+                        <circle cx="8" cy="8" r="2.2" fill="currentColor"/>
+                      </svg>
+                      <span>本局标的与起始周期已揭晓</span>
+                    </div>
+                    <div class="reveal-stock-name">
+                      <span>${data.stockName}</span>
+                      <span class="reveal-stock-code num">${data.stockCode}</span>
+                    </div>
+                  </div>
+                  <span class="outcome-tag ${dir}">${outcomeText}</span>
+                </div>
+
+                <div class="hero-profit-section">
+                  <div class="hero-profit-label">
+                    <span>本局盈亏金额</span>
+                  </div>
+                  <div class="hero-profit-row">
+                    <div class="hero-profit-amount num ${dir}">${fmtCurrencyAbs(data.profit)}</div>
+                    <div class="return-pill num ${dir}">
+                      ${trendArrowSvg(dir)}
+                      <span>${fmtPctAbs(data.returnRate)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="hero-capital-strip">
+                  <span class="hero-capital-label">${data.capitalLabel}</span>
+                  <span class="hero-capital-value num">${fmtCurrencyAbs(data.totalCapital)}</span>
+                </div>
+              </div>
+
+              <!-- 2x2 Key Metrics -->
+              <div class="kpi-grid">
+                <div class="kpi-card">
+                  <div class="kpi-head">
+                    <span>总收益率</span>
+                    <span class="kpi-dot rate"></span>
+                  </div>
+                  <div class="kpi-val num ${dir}">${fmtPctAbs(data.returnRate)}</div>
+                  <div class="kpi-sub">${dir === 'up' ? '跑赢本局起始资金' : (dir === 'down' ? '低于本局起始资金' : '未产生净收益波动')}</div>
+                </div>
+
+                <div class="kpi-card">
+                  <div class="kpi-head">
+                    <span>最大回撤</span>
+                    <span class="kpi-dot risk"></span>
+                  </div>
+                  <div class="kpi-val num">${fmtPctAbs(data.maxDrawdown)}</div>
+                  <div class="risk-track"><div class="risk-fill ${ddClass}" style="width:${Math.max(4, ddWidth)}%"></div></div>
+                </div>
+
+                <div class="kpi-card">
+                  <div class="kpi-head">
+                    <span>买入次数</span>
+                    <span class="kpi-dot buy"></span>
+                  </div>
+                  <div class="kpi-val num">${data.buyCount} 次</div>
+                  <div class="kpi-sub">建仓 / 加仓成交笔数</div>
+                </div>
+
+                <div class="kpi-card">
+                  <div class="kpi-head">
+                    <span>卖出次数</span>
+                    <span class="kpi-dot sell"></span>
+                  </div>
+                  <div class="kpi-val num">${data.sellCount} 次</div>
+                  <div class="kpi-sub">包含收盘强平结算</div>
+                </div>
+              </div>
+
+              <!-- InsetGrouped Session Details -->
+              <div class="section-title">本局执行口径</div>
+              <div class="inset-group">
+                <div class="inset-row">
+                  <span class="inset-key">推进进度</span>
+                  <span class="inset-val num">共 ${data.finalTick} 根（已全部走完）</span>
+                </div>
+                <div class="inset-row">
+                  <span class="inset-key">适用佣金</span>
+                  <span class="inset-val num">${fmtCommission(data.commissionRate, data.minCommissionEnabled)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-footer">
+              <button class="primary-cta" ${interactive ? 'onclick="confirmSettlement()"' : ''}>确认</button>
+            </div>
+          </div>
+
+          <div class="ios-toast" id="toast-${instanceId}"></div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function showToast(msg, instanceId = 'main') {
+    const el = document.getElementById(`toast-${instanceId}`);
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function renderInteractive() {
+    const mount = document.getElementById('interactive-mount');
+    mount.innerHTML = renderPhoneHtml(SCENARIOS[currentScenario], {
+      interactive: true,
+      instanceId: 'main',
+    });
+  }
+
+  function renderGrid() {
+    const mount = document.getElementById('grid-mount');
+    const order = ['profit', 'loss', 'flat', 'replay'];
+    mount.innerHTML = order.map((key) => {
+      const s = SCENARIOS[key];
+      return `
+        <div class="grid-card-wrap">
+          <div class="grid-caption">${s.caption}<span>${s.tag}</span></div>
+          <div class="iphone-scale-box">
+            ${renderPhoneHtml(s, { interactive: false, instanceId: `grid-${key}` })}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function setView(view) {
+    document.body.setAttribute('data-view', view);
+    document.querySelectorAll('[data-view-btn]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-view-btn') === view);
+    });
+  }
+
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.querySelectorAll('[data-theme-btn]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-theme-btn') === theme);
+    });
+  }
+
+  function setScenario(key) {
+    currentScenario = key;
+    sheetOpen = true;
+    document.querySelectorAll('[data-scene-btn]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-scene-btn') === key);
+    });
+    renderInteractive();
+  }
+
+  function confirmSettlement() {
+    const s = SCENARIOS[currentScenario];
+    sheetOpen = false;
+    renderInteractive();
+    showToast(s.isReplay ? '已退出再次训练练习' : '已确认结算，返回首页并更新资产');
+  }
+
+  function reopenSheet() {
+    sheetOpen = true;
+    renderInteractive();
+  }
+
+  renderInteractive();
+  renderGrid();
+</script>
+</body>
+</html>
