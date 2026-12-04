@@ -325,10 +325,25 @@ try:
             uses = step.get("uses")
             if uses:
                 assert re.search(r"@[0-9a-f]{40}$", uses), f"{jname} unpinned uses: {uses}"
+    for jname in ("python-and-shell-quality", "swift-quality"):
+        steps = jobs[jname].get("steps", [])
+        checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+        assert checkouts and checkouts[0].get("with", {}).get("fetch-depth") == 0, f"{jname} needs fetch-depth: 0"
+        runs = "\n".join(str(s.get("run", "")) for s in steps)
+        assert "requirements-quality.txt" in runs, f"{jname} must install requirements-quality.txt"
+        assert "test_incremental_*.py" in runs, f"{jname} must run incremental unittest suite"
+        assert "--incremental" in runs and "--enforce-mode observe" in runs, f"{jname} missing incremental observe step"
+        for s in steps:
+            run_body = str(s.get("run", ""))
+            assert "${{" not in run_body, f"{jname} unsafe expression in run script: {s.get('name')}"
 except ImportError:
     assert "permissions:\n  contents: read" in text
     assert "pull_request:" in text and "workflow_dispatch:" in text
     assert "python-and-shell-quality:" in text and "swift-quality:" in text
+    assert text.count("fetch-depth: 0") >= 2
+    assert text.count("requirements-quality.txt") >= 2
+    assert text.count("test_incremental_*.py") >= 2
+    assert text.count("--incremental") >= 2
     for m in re.findall(r"uses:\s*(\S+)", text):
         assert re.search(r"@[0-9a-f]{40}$", m), f"unpinned uses: {m}"
 
@@ -338,6 +353,8 @@ assert "./scripts/quality-check.sh --python --shell" in text
 assert "0.65.1/portable_swiftlint.zip" in text
 assert "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0" in text
 assert "./scripts/quality-check.sh --swift" in text
+assert "incremental_summary.md" in text
+assert "QUALITY_SWIFTLINT_BIN: /tmp/swiftlint-bin/swiftlint" in text
 
 reqs = (root / "requirements-quality.txt").read_text(encoding="utf-8")
 for pin in ("ruff==0.17.6", "vulture==2.16", "lizard==1.26.1", "complexipy==9.0.0"):
