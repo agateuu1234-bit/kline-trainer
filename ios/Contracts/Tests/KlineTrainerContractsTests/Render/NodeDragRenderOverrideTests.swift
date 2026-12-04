@@ -116,7 +116,7 @@ struct NodeDragRenderOverrideTests {
 
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 1, grabPoint: .zero)
         let frame1 = DrawingAnchor(period: upperPeriod, candleIndex: 0, price: 50)
-        engine.drawingSession.beginNodeDrag(owner, anchor: frame1)
+        engine.drawingSession.beginNodeDrag(owner, payload: .single(frame1))
 
         let visible1 = RenderStateBuilder.visibleDrawings(engine: engine, panel: .upper, tick: engine.tick.globalTickIndex)
         let line1 = try #require(visible1.first(where: { $0.id == "A" }))
@@ -124,7 +124,7 @@ struct NodeDragRenderOverrideTests {
 
         // 下一帧：手指移动，anchor 换一个不同的值。
         let frame2 = DrawingAnchor(period: upperPeriod, candleIndex: 0, price: 73)
-        engine.drawingSession.updateNodeDragCurrent(frame2)
+        engine.drawingSession.updateNodeDragPayload(.single(frame2))
         let visible2 = RenderStateBuilder.visibleDrawings(engine: engine, panel: .upper, tick: engine.tick.globalTickIndex)
         let line2 = try #require(visible2.first(where: { $0.id == "A" }))
         #expect(line2.anchors[1] == frame2, "第二帧那条线的锚点必须跟新的拖动锚点一致")
@@ -147,12 +147,12 @@ struct NodeDragRenderOverrideTests {
 
         let revisionBeforeDrag = engine.drawingsRevision
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 1, grabPoint: .zero)
-        engine.drawingSession.beginNodeDrag(owner, anchor: DrawingAnchor(period: upperPeriod, candleIndex: 0, price: 30))
+        engine.drawingSession.beginNodeDrag(owner, payload: .single(DrawingAnchor(period: upperPeriod, candleIndex: 0, price: 30)))
         #expect(engine.drawingsRevision == revisionBeforeDrag, "占槽本身不写盘")
 
         // 模拟多帧：反复调用 visibleDrawings（渲染读路径），revision 必须全程不变。
         for price in [40.0, 50.0, 60.0, 70.0] {
-            engine.drawingSession.updateNodeDragCurrent(DrawingAnchor(period: upperPeriod, candleIndex: 0, price: price))
+            engine.drawingSession.updateNodeDragPayload(.single(DrawingAnchor(period: upperPeriod, candleIndex: 0, price: price)))
             _ = RenderStateBuilder.visibleDrawings(engine: engine, panel: .upper, tick: engine.tick.globalTickIndex)
             #expect(engine.drawingsRevision == revisionBeforeDrag, "渲染读路径在第 price=\(price) 帧零写入")
         }
@@ -183,7 +183,7 @@ struct NodeDragRenderOverrideTests {
         // 这里用 @testable 直调 internal mutator 构造一个本应不可达的坏状态，专测防御分支）。
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 1, grabPoint: .zero)
         let draggedAnchor = DrawingAnchor(period: upperPeriod, candleIndex: 0, price: 999)
-        engine.drawingSession.beginNodeDrag(owner, anchor: draggedAnchor)
+        engine.drawingSession.beginNodeDrag(owner, payload: .single(draggedAnchor))
         #expect(engine.drawingSession.selectedDrawingID == "B", "前提：选中仍是 B，不变量确实不成立")
 
         let ownerBefore = engine.drawingSession.nodeDragOwner
@@ -220,7 +220,7 @@ struct NodeDragRenderOverrideTests {
 
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 1, grabPoint: .zero)
         let draggedAnchor = DrawingAnchor(period: upperPeriod, candleIndex: 0, price: 123)
-        engine.drawingSession.beginNodeDrag(owner, anchor: draggedAnchor)
+        engine.drawingSession.beginNodeDrag(owner, payload: .single(draggedAnchor))
 
         let visible = RenderStateBuilder.visibleDrawings(engine: engine, panel: .upper, tick: engine.tick.globalTickIndex)
 
@@ -263,7 +263,7 @@ struct NodeDragRenderOverrideTests {
 
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "FIXTURE-A", anchorIndex: 1, grabPoint: .zero)
         let draggedAnchor = DrawingAnchor(period: .m60, candleIndex: 4, price: 77)
-        engine.drawingSession.beginNodeDrag(owner, anchor: draggedAnchor)
+        engine.drawingSession.beginNodeDrag(owner, payload: .single(draggedAnchor))
 
         // revealTick(5) 非 0（订正 2 要求），故传一个远大于它的 tick，避免被渐显过滤挡在外面。
         let visible = RenderStateBuilder.visibleDrawings(engine: engine, panel: .upper, tick: 999)
@@ -418,8 +418,8 @@ struct NodeDragRenderOverrideTests {
             let a = try #require(DrawingNodeDrag.draggedAnchor(
                 drawing: basis, anchorIndex: anchorIndex, translation: t, mapper: mapper, tool: tool))
             buggy.append(a)
-            if i == 0 { engine.drawingSession.beginNodeDrag(owner, anchor: a) }
-            else { engine.drawingSession.updateNodeDragCurrent(a) }
+            if i == 0 { engine.drawingSession.beginNodeDrag(owner, payload: .single(a)) }
+            else { engine.drawingSession.updateNodeDragPayload(.single(a)) }
         }
         let buggyDiffs = zip(buggy.dropFirst(), buggy).map { $0.price - $1.price }
 
@@ -448,5 +448,68 @@ struct NodeDragRenderOverrideTests {
             正确序列=\(correct.map(\.price))（帧间差 \(correctDiffs)）
             缺陷序列=\(buggy.map(\.price))（帧间差 \(buggyDiffs)）
             """)
+    }
+
+    @Test("P2b 连续预览：RenderStateBuilder.make 仅对无节点拖动产出平滑 nodelessDragPreview 且锚点取提交值")
+    func renderStateBuildsSmoothNodelessPreviewFromCommittedAnchors() throws {
+        let (engine, _) = TrainingEngineInteractionTests.engineMultiPeriod()
+        let period = engine.upperPanel.period
+        let cyc = DrawingObject(
+            id: "CYC-PREVIEW", toolType: .cycle,
+            anchors: [
+                DrawingAnchor(period: period, candleIndex: 5, price: 10),
+                DrawingAnchor(period: period, candleIndex: 15, price: 10),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: period
+        )
+        engine.injectDrawingsForTesting([cyc])
+        engine.toggleDrawingMode()
+        engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSelection(id: "CYC-PREVIEW", panel: .upper)
+
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+        // 1) .cycleSpacing 占用：payload 被改成 (5, 17)，preview 仍锁定提交锚点 (5, 15)，且子格位移产生不同 renderState
+        let spacingOwner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: "CYC-PREVIEW", anchorIndex: 1, grabPoint: .zero, mode: .cycleSpacing
+        )
+        let movedA1 = DrawingAnchor(period: period, candleIndex: 17, price: 10)
+        engine.drawingSession.beginNodeDrag(spacingOwner, payload: .single(movedA1))
+        engine.drawingSession.setNodeDragTranslationX(1.0)
+        let s1 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        engine.drawingSession.setNodeDragTranslationX(2.0)
+        let s2 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+
+        let p1 = try #require(s1.nodelessDragPreview)
+        let p2 = try #require(s2.nodelessDragPreview)
+        #expect(p1 == NodelessDragPreview(
+            drawingID: "CYC-PREVIEW", mode: .cycleSpacing,
+            baseAnchor0Index: 5, baseAnchor1Index: 15, translationX: 1.0
+        ))
+        #expect(p2.translationX == 2.0)
+        #expect(s1 != s2, "亚根像素递增必须产生不同的 KLineRenderState 触发 KLineView 重绘")
+        #expect(RenderStateBuilder.make(engine: engine, panel: .lower, bounds: bounds).nodelessDragPreview == nil)
+
+        // 2) 清槽后 nodelessDragPreview 立即回 nil
+        engine.drawingSession.endNodeDrag()
+        #expect(RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds).nodelessDragPreview == nil)
+
+        // 3) .singleAnchor / .timeRulerHorizontal 不产出 nodelessDragPreview
+        let ruler = DrawingObject(
+            id: "RULER-NO-PREVIEW", toolType: .timeRuler,
+            anchors: [
+                DrawingAnchor(period: period, candleIndex: 5, price: 10),
+                DrawingAnchor(period: period, candleIndex: 15, price: 10),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: period
+        )
+        engine.injectDrawingsForTesting([ruler])
+        engine.drawingSession.setSelection(id: "RULER-NO-PREVIEW", panel: .upper)
+        let rulerOwner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: "RULER-NO-PREVIEW", anchorIndex: 1, grabPoint: .zero, mode: .timeRulerHorizontal
+        )
+        engine.drawingSession.beginNodeDrag(rulerOwner, payload: .all(ruler.anchors))
+        engine.drawingSession.setNodeDragTranslationX(5.0)
+        #expect(RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds).nodelessDragPreview == nil)
     }
 }

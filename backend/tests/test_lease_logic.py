@@ -120,10 +120,12 @@ def _repo_with_rows():
     return InMemoryLeaseRepository(rows=[
         MetaRow(id=1, stock_code="600519", stock_name="贵州茅台",
                 filename="600519_202001.zip", schema_version=1, content_hash="deadbeef",
-                status="unsent", lease_id=None, lease_expires_at=None, file_path="/tmp/a.zip"),
+                status="unsent", lease_id=None, lease_expires_at=None,
+                file_path="000001.SZ_1756656000.zip"),
         MetaRow(id=2, stock_code="000001", stock_name="平安银行",
                 filename="000001_202103.zip", schema_version=1, content_hash="a0b1c2d3",
-                status="sent", lease_id=LID, lease_expires_at=FUTURE, file_path="/tmp/b.zip"),
+                status="sent", lease_id=LID, lease_expires_at=FUTURE,
+                file_path="600519.SH_1762099200.zip"),
     ])
 
 
@@ -161,5 +163,69 @@ def test_inmemory_confirm_unknown_id_not_found():
 
 def test_inmemory_file_path_lookup():
     repo = _repo_with_rows()
-    assert asyncio.run(repo.get_file_path(1)) == "/tmp/a.zip"
+    assert asyncio.run(repo.get_file_path(1)) == "000001.SZ_1756656000.zip"
     assert asyncio.run(repo.get_file_path(999)) is None
+
+
+def test_runtime_training_sets_sql_explicitly_qualifies_public_schema():
+    """AsyncpgLeaseRepository 与 generate_training_sets 中的全部 SQL 必须显式限定 public.training_sets，避免 search_path 漂移。"""
+    import ast
+    from pathlib import Path
+
+    backend_dir = Path(__file__).resolve().parent.parent
+    bare_re = re.compile(r"(?<!\.)\btraining_sets\b")
+
+    lease_src = (backend_dir / "app" / "lease_repo.py").read_text(encoding="utf-8")
+    lease_tree = ast.parse(lease_src)
+    cls_node = next(
+        n for n in lease_tree.body
+        if isinstance(n, ast.ClassDef) and n.name == "AsyncpgLeaseRepository"
+    )
+    lease_sql_literals = [
+        node.value for node in ast.walk(cls_node)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "training_sets" in node.value
+    ]
+    assert len(lease_sql_literals) >= 5
+    for sql in lease_sql_literals:
+        assert "public.training_sets" in sql, f"lease_repo SQL 未限定 public.: {sql!r}"
+        assert not bare_re.search(sql), f"lease_repo SQL 仍含裸 training_sets: {sql!r}"
+
+    gen_src = (backend_dir / "generate_training_sets.py").read_text(encoding="utf-8")
+    gen_tree = ast.parse(gen_src)
+    checked_funcs = {"_fetch_existing_starts", "_exists_start", "_register_training_set"}
+    found_funcs = set()
+    for node in gen_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in checked_funcs:
+            found_funcs.add(node.name)
+            doc = ast.get_docstring(node, clean=False)
+            sql_literals = [
+                c.value for c in ast.walk(node)
+                if isinstance(c, ast.Constant)
+                and isinstance(c.value, str)
+                and c.value != doc
+                and "training_sets" in c.value
+            ]
+            assert sql_literals, f"{node.name} 缺少 training_sets SQL 字面量"
+            for sql in sql_literals:
+                assert "public.training_sets" in sql, f"{node.name} SQL 未限定 public.: {sql!r}"
+                assert not bare_re.search(sql), f"{node.name} SQL 仍含裸 training_sets: {sql!r}"
+    assert found_funcs == checked_funcs
+
+    import_src = (backend_dir / "import_csv.py").read_text(encoding="utf-8")
+    import_tree = ast.parse(import_src)
+    write_fn = next(
+        n for n in import_tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "write_qmt_stock"
+    )
+    import_doc = ast.get_docstring(write_fn, clean=False)
+    import_sqls = [
+        c.value for c in ast.walk(write_fn)
+        if isinstance(c, ast.Constant)
+        and isinstance(c.value, str)
+        and c.value != import_doc
+        and "training_sets" in c.value
+    ]
+    assert import_sqls, "write_qmt_stock 缺少 training_sets 互锁 SQL"
+    for sql in import_sqls:
+        assert "public.training_sets" in sql, f"write_qmt_stock SQL 未限定 public.: {sql!r}"
+        assert not bare_re.search(sql), f"write_qmt_stock SQL 仍含裸 training_sets: {sql!r}"

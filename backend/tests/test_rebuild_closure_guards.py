@@ -35,6 +35,8 @@ FORBIDDEN_OLD_HASH_BYTES_RE = re.compile(rb"851f9444|32892a5f|150d8d6c")
 DEFAULT_P11_RELPATH = "docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql"
 DEFAULT_P15_RELPATH = "docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
 DEFAULT_P11B_RELPATH = "docs/runbooks/2026-08-24-qmt-nas-p11b-update-training-sets.sql"
+DEFAULT_P11C_RELPATH = "docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql"
+DEFAULT_P11C_ROLLBACK_RELPATH = "docs/runbooks/2026-12-02-qmt-nas-p11c-rollback-file-path.sql"
 DEFAULT_FIXTURE_RELPATH = "backend/tests/fixtures/p4_3_v2_manifest_tuples.json"
 DEFAULT_MAIN_SPEC_RELPATH = "docs/superpowers/specs/2026-09-01-trainingset-timestamp-semantics-design.md"
 
@@ -144,6 +146,7 @@ def _ordered_rows(
     *,
     where: str,
     expect_schema_version: int,
+    file_path_mode: r.FilePathMode = "container",
 ) -> list[dict[str, object]]:
     if not isinstance(rows, list):
         raise ClosureGuardError(f"{where} 必须为 list，实际为 {type(rows).__name__}")
@@ -152,6 +155,7 @@ def _ordered_rows(
             rows,
             where=where,
             expect_schema_version=expect_schema_version,
+            file_path_mode=file_path_mode,
         )
         r.assert_matches_pinned_targets(rows, where=where)
     except r.RebuildMismatch as exc:
@@ -549,26 +553,42 @@ def verify_sql_bundle_against_manifest(
     p15_relpath: str = DEFAULT_P15_RELPATH,
     p11b_relpath: str = DEFAULT_P11B_RELPATH,
 ) -> None:
-    """使用 `generate_rebuild_sql.verify_generated_sql` 对仓库三份 SQL 与清单新旧七元组做 AST 复核。"""
+    """使用 `generate_rebuild_sql.verify_generated_sql` 对仓库三份 SQL 与双视图七元组做 AST 复核。"""
     norm_old = _ordered_rows(
         old_rows,
         where="old_rows",
         expect_schema_version=r.LEGACY_SCHEMA_VERSION,
+        file_path_mode="container",
     )
     norm_new = _ordered_rows(
         new_rows,
         where="new_rows",
         expect_schema_version=gsql.SCHEMA_VERSION,
+        file_path_mode="container",
+    )
+    active_new_rows = _ordered_rows(
+        r.project_rows_to_relative(norm_new, source_mode="container"),
+        where="active_new_rows",
+        expect_schema_version=gsql.SCHEMA_VERSION,
+        file_path_mode="relative",
     )
 
     p11_text = _read_utf8_strict(repo_root / p11_relpath, rel=p11_relpath)
     p15_text = _read_utf8_strict(repo_root / p15_relpath, rel=p15_relpath)
     p11b_text = _read_utf8_strict(repo_root / p11b_relpath, rel=p11b_relpath)
 
-    gsql.verify_generated_sql(p11_text, kind="p11", expected_new=norm_new)
-    gsql.verify_generated_sql(p15_text, kind="p15", expected_new=norm_new)
     gsql.verify_generated_sql(
-        p11b_text, kind="p11b", expected_new=norm_new, expected_old=norm_old
+        p11_text, kind="p11", expected_new=active_new_rows, file_path_mode="relative"
+    )
+    gsql.verify_generated_sql(
+        p15_text, kind="p15", expected_new=active_new_rows, file_path_mode="relative"
+    )
+    gsql.verify_generated_sql(
+        p11b_text,
+        kind="p11b",
+        expected_new=norm_new,
+        expected_old=norm_old,
+        file_path_mode="container",
     )
 
 
@@ -600,9 +620,10 @@ def _render_candidate_sql(
 ) -> tuple[str, str, str]:
     p11_tpl = _read_utf8_strict(REPO_ROOT / DEFAULT_P11_RELPATH, rel=DEFAULT_P11_RELPATH)
     p15_tpl = _read_utf8_strict(REPO_ROOT / DEFAULT_P15_RELPATH, rel=DEFAULT_P15_RELPATH)
-    p11_out = gsql.render_p11_sql(p11_tpl, new_rows)
-    p15_out = gsql.render_p15_sql(p15_tpl, new_rows)
-    p11b_out = gsql.render_p11b_sql(old_rows, new_rows)
+    active_new_rows = r.project_rows_to_relative(new_rows, source_mode="container")
+    p11_out = gsql.render_p11_sql(p11_tpl, active_new_rows, file_path_mode="relative")
+    p15_out = gsql.render_p15_sql(p15_tpl, active_new_rows, file_path_mode="relative")
+    p11b_out = gsql.render_p11b_sql(old_rows, new_rows, file_path_mode="container")
     return p11_out, p15_out, p11b_out
 
 
@@ -925,4 +946,26 @@ def test_live_repo_closure_after_v2_cutover() -> None:
     check_spec_rollback_clean(REPO_ROOT)
     verify_sql_bundle_against_manifest(
         REPO_ROOT, old_rows=expected_old_rows, new_rows=fixture_data["new"]
+    )
+    norm_v2_container = _ordered_rows(
+        fixture_data["new"],
+        where="fixture.new",
+        expect_schema_version=gsql.SCHEMA_VERSION,
+        file_path_mode="container",
+    )
+    active_new_rows = _ordered_rows(
+        r.project_rows_to_relative(norm_v2_container, source_mode="container"),
+        where="active_new_rows",
+        expect_schema_version=gsql.SCHEMA_VERSION,
+        file_path_mode="relative",
+    )
+    p11c_text = _read_utf8_strict(REPO_ROOT / DEFAULT_P11C_RELPATH, rel=DEFAULT_P11C_RELPATH)
+    p11c_rb_text = _read_utf8_strict(
+        REPO_ROOT / DEFAULT_P11C_ROLLBACK_RELPATH, rel=DEFAULT_P11C_ROLLBACK_RELPATH
+    )
+    gsql.verify_p11c_sql(
+        p11c_text, expected_old=norm_v2_container, expected_new=active_new_rows
+    )
+    gsql.verify_p11c_rollback_sql(
+        p11c_rb_text, expected_old=norm_v2_container, expected_new=active_new_rows
     )

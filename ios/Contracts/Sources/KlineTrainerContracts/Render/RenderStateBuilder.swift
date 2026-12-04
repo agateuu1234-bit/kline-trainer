@@ -74,6 +74,7 @@ public enum RenderStateBuilder {
                owner.panel == panel,
                owner.drawingID == selID,
                let drawing = visible.last(where: { $0.id == selID }),
+               DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType),
                let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound {
                 let consumed = min(drawing.anchors.count, max(0, maxAnchors))
                 if owner.anchorIndex >= 0 && owner.anchorIndex < consumed {
@@ -83,6 +84,7 @@ public enum RenderStateBuilder {
             if engine.drawingSession.mode == .draw {
                 guard engine.drawingSession.pendingAnchors.isEmpty,
                       let drawing = visible.last(where: { $0.id == selID }),
+                      DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType),
                       let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound
                 else { return nil }
                 let consumed = min(drawing.anchors.count, max(0, maxAnchors))
@@ -95,6 +97,14 @@ public enum RenderStateBuilder {
             }
             return engine.drawingSession.selectedNodeIndex
         }()
+        // D178：在 applyNodeDragOverride 后计算可见时间尺的天数估算，确保拖动节点时实时刷新
+        var timeRulerDays: [DrawingID: Int] = [:]
+        for d in visible where d.toolType == .timeRuler {
+            if let days = TimeRulerMetrics.estimatedDays(drawing: d, period: panelState.period, candles: candles) {
+                timeRulerDays[d.id] = days
+            }
+        }
+        let nodelessPreview = makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
         return KLineRenderState(
             panel: panelState,
             frames: ChartPanelFrames.split(in: bounds),
@@ -113,7 +123,51 @@ public enum RenderStateBuilder {
             selectedNodeIndex: renderSelectedNodeIndex,
             pendingAnchors: pendingAnchors,
             pendingStyle: pendingStyle,
-            resolvedMarkers: resolvedMarkers)
+            resolvedMarkers: resolvedMarkers,
+            timeRulerDays: timeRulerDays,
+            nodelessDragPreview: nodelessPreview)
+    }
+
+    @MainActor
+    private static func makeNodelessDragPreview(
+        engine: TrainingEngine,
+        panel: PanelId,
+        visible: [DrawingObject]
+    ) -> NodelessDragPreview? {
+        let session = engine.drawingSession
+        guard let owner = session.nodeDragOwner,
+              let tx = session.nodeDragTranslationX,
+              tx.isFinite,
+              owner.panel == panel,
+              owner.panel == session.selectedPanel,
+              owner.drawingID == session.selectedDrawingID,
+              owner.mode == .cycleSpacing || owner.mode == .translateAll,
+              visible.contains(where: { $0.id == owner.drawingID }),
+              let committed = engine.drawings.first(where: { $0.id == owner.drawingID })
+        else { return nil }
+
+        switch committed.toolType {
+        case .cycle:
+            guard committed.anchors.count >= 2 else { return nil }
+            return NodelessDragPreview(
+                drawingID: committed.id,
+                mode: owner.mode == .cycleSpacing ? .cycleSpacing : .translateAll,
+                baseAnchor0Index: committed.anchors[0].candleIndex,
+                baseAnchor1Index: committed.anchors[1].candleIndex,
+                translationX: tx
+            )
+        case .fib:
+            guard !committed.anchors.isEmpty else { return nil }
+            return NodelessDragPreview(
+                drawingID: committed.id,
+                mode: .translateAll,
+                baseAnchor0Index: committed.anchors[0].candleIndex,
+                baseAnchor1Index: nil,
+                translationX: tx
+            )
+        default:
+            return nil
+        }
     }
 
     /// D147：返回本面板此刻可见且正在落点中的 pending 锚（非 `.draw` / 非属主面板 / 混周期 / 异周期均返回空）。
@@ -163,15 +217,24 @@ public enum RenderStateBuilder {
     private static func applyNodeDragOverride(_ list: [DrawingObject], engine: TrainingEngine,
                                               panel: PanelId) -> [DrawingObject] {
         let session = engine.drawingSession
-        guard let owner = session.nodeDragOwner, let current = session.nodeDragCurrent,
+        guard let owner = session.nodeDragOwner, let payload = session.nodeDragPayload,
               owner.panel == panel,
               owner.panel == session.selectedPanel,
               owner.drawingID == session.selectedDrawingID           // D135b 不变量
         else { return list }
         return list.map { d in
-            guard d.id == owner.drawingID, d.anchors.indices.contains(owner.anchorIndex) else { return d }
-            var anchors = d.anchors
-            anchors[owner.anchorIndex] = current
+            guard d.id == owner.drawingID else { return d }
+            let anchors: [DrawingAnchor]
+            switch payload {
+            case .single(let current):
+                guard d.anchors.indices.contains(owner.anchorIndex) else { return d }
+                var copy = d.anchors
+                copy[owner.anchorIndex] = current
+                anchors = copy
+            case .all(let nextAnchors):
+                guard nextAnchors.count == d.anchors.count else { return d }
+                anchors = nextAnchors
+            }
             return DrawingObject(
                 id: d.id, toolType: d.toolType, anchors: anchors,
                 isExtended: d.isExtended, panelPosition: d.panelPosition,

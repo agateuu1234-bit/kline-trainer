@@ -603,7 +603,7 @@ struct NodeDragCandidateTests {
         // 这代表"选中切到 C 之前，B 已经在拖"这个陈旧状态残留下来。
         let ownerB = DrawingSession.NodeDragOwner(panel: .lower, drawingID: "B", anchorIndex: 0, grabPoint: .zero)
         let staleAnchor = DrawingAnchor(period: engine.lowerPanel.period, candleIndex: 0, price: 999)
-        engine.drawingSession.beginNodeDrag(ownerB, anchor: staleAnchor)
+        engine.drawingSession.beginNodeDrag(ownerB, payload: .single(staleAnchor))
 
         // 自检：两个成因**同时**成立——① 来源不符：owner.panel(.lower) != 本次回调来源的 panel(.upper)；
         // ② 归属不符：owner.drawingID("B") != 此刻的 selectedDrawingID("C")。
@@ -648,7 +648,7 @@ struct NodeDragCandidateTests {
         // 槧记的是 A，此刻选中/候选却都是 B。
         let staleOwner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "A", anchorIndex: 0, grabPoint: .zero)
         let staleAnchor = DrawingAnchor(period: rig.engine.upperPanel.period, candleIndex: 0, price: 99)
-        rig.engine.drawingSession.beginNodeDrag(staleOwner, anchor: staleAnchor)
+        rig.engine.drawingSession.beginNodeDrag(staleOwner, payload: .single(staleAnchor))
         #expect(rig.engine.drawingSession.nodeDragOwner?.drawingID == "A", "前提：槧确实被强行占成了 A")
 
         let aAnchorBefore = try #require(rig.engine.drawings.first(where: { $0.id == "A" })).anchors[0]
@@ -865,6 +865,91 @@ struct NodeDragCandidateTests {
         #expect(actual == expectedWithFreshMapper,
                 "⭐ `.changed` 必须用新视口现算的 mapper，而不是 `.began` 时缓存的旧 mapper")
         #expect(actual != expectedWithStaleMapper, "反向确认：结果不是用旧 mapper 算出来的")
+    }
+
+    @Test("P2b Catalyst：.cycle/.fib 拖动中 sub-candle 连续更新 nodelessDragPreview，松手清预览并吸附落盘")
+    func nodelessDragUpdatesSmoothPreviewAndSnapsOnEnd() throws {
+        let bounds = TrainingEnginePanLinkageTests.bounds
+
+        // 1) .cycle .cycleSpacing
+        let (cycEngine, _) = TrainingEnginePanLinkageTests.makeEngine(count: 200, tick: 150)
+        let cycPeriod = cycEngine.upperPanel.period
+        let cyc = DrawingObject(
+            id: "CAT-CYC", toolType: .cycle,
+            anchors: [
+                DrawingAnchor(period: cycPeriod, candleIndex: 80, price: 10),
+                DrawingAnchor(period: cycPeriod, candleIndex: 90, price: 10),
+            ],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: cycPeriod
+        )
+        cycEngine.injectDrawingsForTesting([cyc])
+        cycEngine.beginDrawingSession(tool: .cycle)
+        cycEngine.drawingSession.setMode(.select)
+        cycEngine.drawingSession.setSelection(id: "CAT-CYC", panel: .upper)
+
+        let cycCoord = ChartContainerView(panel: .upper, engine: cycEngine).makeCoordinator()
+        let cycView = KLineView(frame: bounds)
+        try withExtendedLifetime(cycView) {
+            cycCoord.attach(to: cycView)
+            cycCoord.rebuildRenderState(bounds: bounds)
+            let mapper = CoordinateMapper(viewport: cycView.renderState.viewport,
+                                          displayScale: cycView.traitCollection.displayScale)
+            let x2 = mapper.indexToX(90)
+            let yMid = mapper.viewport.mainChartFrame.midY
+            cycCoord.captureNodeDragCandidateForTesting(at: CGPoint(x: x2, y: yMid))
+            #expect(cycCoord.acceptNodeDragCandidateForTesting() == true)
+
+            cycCoord.handleNodeDragForTesting(translation: CGPoint(x: 1, y: 0), phase: .began)
+            #expect(cycView.renderState.nodelessDragPreview?.translationX == 1)
+            #expect(cycView.renderState.nodelessDragPreview?.mode == .cycleSpacing)
+
+            cycCoord.handleNodeDragForTesting(translation: CGPoint(x: 3, y: 0), phase: .changed)
+            #expect(cycView.renderState.nodelessDragPreview?.translationX == 3)
+            #expect(cycView.renderState.nodelessDragPreview?.baseAnchor1Index == 90)
+
+            let stepPx = mapper.viewport.geometry.candleStep
+            cycCoord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2 + 1, y: 0), phase: .ended)
+            #expect(cycView.renderState.nodelessDragPreview == nil)
+            let committedCyc = try #require(cycEngine.drawings.first(where: { $0.id == "CAT-CYC" }))
+            #expect(committedCyc.anchors[1].candleIndex == 92)
+        }
+
+        // 2) .fib .translateAll
+        let (fibEngine, _) = TrainingEnginePanLinkageTests.makeEngine(count: 200, tick: 150)
+        let fibPeriod = fibEngine.upperPanel.period
+        let fib = DrawingObject(
+            id: "CAT-FIB", toolType: .fib,
+            anchors: [DrawingAnchor(period: fibPeriod, candleIndex: 85, price: 10)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: fibPeriod
+        )
+        fibEngine.injectDrawingsForTesting([fib])
+        fibEngine.beginDrawingSession(tool: .fib)
+        fibEngine.drawingSession.setMode(.select)
+        fibEngine.drawingSession.setSelection(id: "CAT-FIB", panel: .upper)
+
+        let fibCoord = ChartContainerView(panel: .upper, engine: fibEngine).makeCoordinator()
+        let fibView = KLineView(frame: bounds)
+        try withExtendedLifetime(fibView) {
+            fibCoord.attach(to: fibView)
+            fibCoord.rebuildRenderState(bounds: bounds)
+            let mapper = CoordinateMapper(viewport: fibView.renderState.viewport,
+                                          displayScale: fibView.traitCollection.displayScale)
+            let x0 = mapper.indexToX(85)
+            let yMid = mapper.viewport.mainChartFrame.midY
+            fibCoord.captureNodeDragCandidateForTesting(at: CGPoint(x: x0, y: yMid))
+            #expect(fibCoord.acceptNodeDragCandidateForTesting() == true)
+
+            fibCoord.handleNodeDragForTesting(translation: CGPoint(x: 1, y: 0), phase: .began)
+            #expect(fibView.renderState.nodelessDragPreview?.mode == .translateAll)
+            fibCoord.handleNodeDragForTesting(translation: CGPoint(x: 3, y: 0), phase: .changed)
+            #expect(fibView.renderState.nodelessDragPreview?.translationX == 3)
+
+            let stepPx = mapper.viewport.geometry.candleStep
+            fibCoord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 3, y: 0), phase: .ended)
+            #expect(fibView.renderState.nodelessDragPreview == nil)
+            let committedFib = try #require(fibEngine.drawings.first(where: { $0.id == "CAT-FIB" }))
+            #expect(committedFib.anchors[0].candleIndex == 88)
+        }
     }
 }
 #endif

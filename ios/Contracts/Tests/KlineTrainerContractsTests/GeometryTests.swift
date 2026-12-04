@@ -148,59 +148,153 @@ struct PriceRangeTests {
         #expect(r.max == 1.0)
     }
 
-    @Test("普通 candles 仅 high/low → ±5% padding")
+    @Test("普通 candles 仅 high/low → 按可见振幅 ±8% padding")
     func plainHighLow() {
+        #expect(PriceRange.paddingRatio == 0.08)
         let candles = [makeCandle(low: 100, high: 200)]
         let r = PriceRange.calculate(from: candles[...])
-        #expect(r.min == 100.0 * 0.95)
-        #expect(r.max == 200.0 * 1.05)
+        // span = 100 → pad = 8
+        #expect(abs(r.min - 92.0) < 1e-12)
+        #expect(abs(r.max - 208.0) < 1e-12)
     }
 
-    @Test("含 bollUpper 扩 hi")
+    @Test("含 bollUpper 扩 hi 后按振幅留白")
     func includesBollUpper() {
         let candles = [makeCandle(low: 100, high: 200, bollUpper: 250)]
         let r = PriceRange.calculate(from: candles[...])
-        #expect(r.max == 250.0 * 1.05)
-        #expect(r.min == 100.0 * 0.95)
+        // 包络 100...250 → span = 150 → pad = 12
+        #expect(abs(r.min - 88.0) < 1e-12)
+        #expect(abs(r.max - 262.0) < 1e-12)
     }
 
-    @Test("含 bollLower 扩 lo")
+    @Test("含 bollLower 扩 lo 后按振幅留白")
     func includesBollLower() {
         let candles = [makeCandle(low: 100, high: 200, bollLower: 80)]
         let r = PriceRange.calculate(from: candles[...])
-        #expect(r.min == 80.0 * 0.95)
-        #expect(r.max == 200.0 * 1.05)
+        // 包络 80...200 → span = 120 → pad = 9.6
+        #expect(abs(r.min - 70.4) < 1e-12)
+        #expect(abs(r.max - 209.6) < 1e-12)
     }
 
-    @Test("含 ma66 同时扩 lo/hi")
+    @Test("含 ma66 同时扩 lo/hi 后按振幅留白")
     func includesMA66() {
         let candlesHi = [makeCandle(low: 100, high: 200, ma66: 250)]
         let r1 = PriceRange.calculate(from: candlesHi[...])
-        #expect(r1.max == 250.0 * 1.05)
-        #expect(r1.min == 100.0 * 0.95)   // 抢答：ma66 仅扩 hi 时 lo 不应被污染
+        // 包络 100...250 → span = 150 → pad = 12
+        #expect(abs(r1.min - 88.0) < 1e-12)
+        #expect(abs(r1.max - 262.0) < 1e-12)
 
         let candlesLo = [makeCandle(low: 100, high: 200, ma66: 50)]
         let r2 = PriceRange.calculate(from: candlesLo[...])
-        #expect(r2.min == 50.0 * 0.95)
-        #expect(r2.max == 200.0 * 1.05)   // 抢答：ma66 仅扩 lo 时 hi 不应被污染
+        // 包络 50...200 → span = 150 → pad = 12
+        #expect(abs(r2.min - 38.0) < 1e-12)
+        #expect(abs(r2.max - 212.0) < 1e-12)
     }
 
     @Test("三指标全有 + 同时扩 lo/hi（reviewer test-1）")
     func allThreeIndicators() {
         let candles = [makeCandle(low: 100, high: 200, bollUpper: 240, bollLower: 90, ma66: 250)]
         let r = PriceRange.calculate(from: candles[...])
-        // hi: bollUpper=240 < ma66=250 → 250 wins
-        // lo: bollLower=90 < low=100 → 90 wins
-        #expect(r.max == 250.0 * 1.05)
-        #expect(r.min == 90.0 * 0.95)
+        // 包络 90...250 → span = 160 → pad = 12.8
+        #expect(abs(r.min - 77.2) < 1e-12)
+        #expect(abs(r.max - 262.8) < 1e-12)
     }
 
-    @Test("单根 candle 全 nil 指标 → 仅 high/low ±5%")
+    @Test("单根 candle 全 nil 指标 → 仅 high/low 按振幅 ±8%")
     func singleCandleNoIndicators() {
         let candles = [makeCandle(low: 50, high: 60)]
         let r = PriceRange.calculate(from: candles[...])
-        #expect(r.min == 50.0 * 0.95)
-        #expect(r.max == 60.0 * 1.05)
+        // span = 10 → pad = 0.8
+        #expect(abs(r.min - 49.2) < 1e-12)
+        #expect(abs(r.max - 60.8) < 1e-12)
+    }
+
+    @Test("日内小振幅回归（000001.SZ 3m 实测 10.9292~11.0489）→ 纵轴按振幅展开不被压扁")
+    func intradaySmallAmplitude() {
+        let lo = 10.9292
+        let hi = 11.0489
+        let span = hi - lo
+        let candles = [makeCandle(low: lo, high: hi)]
+        let r = PriceRange.calculate(from: candles[...])
+        #expect(abs(r.min - (lo - span * 0.08)) < 1e-9)
+        #expect(abs(r.max - (hi + span * 0.08)) < 1e-9)
+        let occupancy = span / (r.max - r.min)
+        #expect(occupancy > 0.85)
+    }
+
+    @Test("BOLL 与 MA66 包络宽于 K 线时按指标包络留白且全员落在可见区间内")
+    func indicatorWiderEnvelopePadding() {
+        let candles = [makeCandle(low: 10.95, high: 11.05, bollUpper: 11.20, bollLower: 10.80, ma66: 11.30)]
+        let r = PriceRange.calculate(from: candles[...])
+        // 包络 10.80...11.30 → span = 0.50 → pad = 0.04
+        #expect(abs(r.min - 10.76) < 1e-12)
+        #expect(abs(r.max - 11.34) < 1e-12)
+        #expect(r.min < 10.80 && r.min < 10.95)
+        #expect(r.max > 11.30 && r.max > 11.20 && r.max > 11.05)
+    }
+
+    @Test("退化正价区间（hi == lo 一字板/平盘）→ 对称展开且价格刻度与坐标映射正常")
+    func degenerateFlatPositivePrice() {
+        let single = [makeCandle(low: 11.0, high: 11.0)]
+        let multiple = [makeCandle(low: 11.0, high: 11.0), makeCandle(low: 11.0, high: 11.0)]
+        for candles in [single, multiple] {
+            let r = PriceRange.calculate(from: candles[...])
+            #expect(r.min < 11.0 && r.max > 11.0)
+            #expect(abs((11.0 - r.min) - (r.max - 11.0)) < 1e-12)
+            #expect(abs((11.0 - r.min) - 11.0 * 0.08) < 1e-12)
+
+            let vp = ChartViewport(
+                startIndex: 0, visibleCount: candles.count, pixelShift: 0,
+                geometry: ChartGeometry(candleStep: 8, candleWidth: 6, gap: 2),
+                priceRange: r,
+                mainChartFrame: CGRect(x: 0, y: 0, width: 400, height: 600)
+            )
+            let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+            let y = mapper.priceToY(11.0)
+            #expect(y.isFinite && y == 300)
+            #expect(!AxisGridLayout.priceTicks(mapper: mapper).labels.isEmpty)
+        }
+    }
+
+    @Test("退化全零价（hi == lo == 0）→ 1e-6 对称兜底且 priceToY 有限非 NaN")
+    func degenerateZeroPrice() {
+        let candles = [makeCandle(low: 0.0, high: 0.0)]
+        let r = PriceRange.calculate(from: candles[...])
+        #expect(r.min == -1e-6)
+        #expect(r.max == 1e-6)
+        #expect(r.max > r.min)
+
+        let vp = ChartViewport(
+            startIndex: 0, visibleCount: 1, pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 8, candleWidth: 6, gap: 2),
+            priceRange: r,
+            mainChartFrame: CGRect(x: 0, y: 0, width: 400, height: 600)
+        )
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        #expect(mapper.priceToY(0.0).isFinite)
+    }
+
+    @MainActor
+    @Test("日内小振幅下 CoordinateMapper 往返精度与 DrawingNodeDrag.anchorDelta 映射正常")
+    func intradayCoordinateMapperAndDrawingNodeDrag() {
+        let candles = [makeCandle(low: 10.9292, high: 11.0489)]
+        let r = PriceRange.calculate(from: candles[...])
+        let vp = ChartViewport(
+            startIndex: 0, visibleCount: 1, pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 8, candleWidth: 6, gap: 2),
+            priceRange: r,
+            mainChartFrame: CGRect(x: 0, y: 0, width: 390, height: 200)
+        )
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 3)
+        for p in [10.9292, 10.989, 11.0489] {
+            let roundTripped = mapper.yToPrice(mapper.priceToY(p))
+            #expect(abs(roundTripped - p) < 1e-3)
+        }
+        let delta = DrawingNodeDrag.anchorDelta(translation: CGPoint(x: 8, y: -20), mapper: mapper)
+        #expect(delta != nil)
+        #expect(delta?.index == 1)
+        #expect(delta?.price.isFinite == true)
+        #expect((delta?.price ?? 0) > 0)
     }
 }
 
@@ -307,6 +401,37 @@ struct CoordinateMapperTests {
         #expect(m.xToIndex(7.9) == 0)         // floor(7.9/8) = 0
         #expect(m.xToIndex(8) == 1)
         #expect(m.xToIndex(15.9) == 1)        // floor(15.9/8) = 1
+    }
+
+    @Test("nearestIndex 就近吸附 K 线中心（左右对称、中心点等距偏向较小 index）")
+    func nearestIndexSnapsToNearestCandleCenter() {
+        let m = makeMapper(startIndex: 0, candleStep: 10)
+        // index 2 中心 x=20：左侧 [15.1, 20) 与右侧 (20, 24.9] 均吸附到 2
+        #expect(m.nearestIndex(forX: 19.9) == 2)
+        #expect(m.nearestIndex(forX: 15.1) == 2)
+        #expect(m.nearestIndex(forX: 20.0) == 2)
+        #expect(m.nearestIndex(forX: 24.9) == 2)
+        // 精确中点 x=15 距 index 1(10) 与 index 2(20) 均 5pt，严格 < 保留较小 index 1
+        #expect(m.nearestIndex(forX: 15.0) == 1)
+        // round-trip 覆盖分数 step / shift / displayScale
+        for step in [CGFloat(8.2), 10.0, 12.6] {
+            for shift in [CGFloat(0), 0.4, -0.3] {
+                for scale in [CGFloat(1), 2, 3] {
+                    let vp = ChartViewport(
+                        startIndex: 5, visibleCount: 80, pixelShift: shift,
+                        geometry: ChartGeometry(candleStep: step, candleWidth: step * 0.7, gap: step * 0.3),
+                        priceRange: PriceRange(min: 100, max: 200),
+                        mainChartFrame: CGRect(x: 0, y: 0, width: 400, height: 600)
+                    )
+                    let mapper = CoordinateMapper(viewport: vp, displayScale: scale)
+                    for i in [5, 6, 12, 50] {
+                        let cx = mapper.indexToX(i)
+                        #expect(mapper.nearestIndex(forX: cx) == i)
+                        #expect(mapper.nearestIndex(forX: cx - 0.1) == i)
+                    }
+                }
+            }
+        }
     }
 
     @Test("pixelShift > 0 平移 indexToX 输出（codex R2 finding #1 收敛）")

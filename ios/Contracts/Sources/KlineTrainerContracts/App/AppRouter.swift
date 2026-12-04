@@ -216,12 +216,18 @@ public final class AppRouter {
         activeModal = .settlement(record)
     }
 
-    /// RFC-A R-plan-7-1：重置资金后立即重建 homeContent，使主页当权威 10 万即时可见。
-    /// settings.resetAllProgress（Task 3/4 已将 deleteAll-records 去除，仅清 pending + 置 10 万） +
+    /// RFC-A R-plan-7-1：重置资金后立即重建 homeContent，使主页当权威资金即时可见。
+    /// settings.resetAllProgress（保留记录 + 清 pending + 置为用户配置的 initialCapital） +
     /// loadHome（用新 settings.totalCapital 重建 homeContent）。
     public func resetAllProgressAndReload() async throws {
-        try await settings.resetAllProgress()   // Task 3：保留记录 + 置 10 万 + 刷活缓存
-        await loadHome()                         // 用新 settings.totalCapital 重建 homeContent
+        try await settings.resetAllProgress()
+        await loadHome()
+    }
+
+    /// 保存自定义初始资金、同步重置当前资金后立即重建 homeContent（保留历史记录）。
+    public func updateInitialCapitalAndResetAndReload(_ capital: Double) async throws {
+        try await settings.updateInitialCapitalAndReset(to: capital)
+        await loadHome()
     }
 
     public func clearError() { errorMessage = nil }

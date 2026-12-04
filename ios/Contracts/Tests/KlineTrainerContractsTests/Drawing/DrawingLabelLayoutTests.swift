@@ -172,4 +172,39 @@ struct DrawingLabelLayoutTests {
         #expect(DrawingLabelLayout.sanitizedFontSize(8) == 8)
         #expect(DrawingLabelLayout.sanitizedFontSize(48) == 48)
     }
+
+    // MARK: - DrawingVerticalLabelLayout（P2b 周期线 / 斐波那契底缘竖线标注）
+
+    @Test("DrawingVerticalLabelLayout：底缘右贴标注、极短框 fail-closed、右缘翻左不压线、全局水平碰撞剔除")
+    func verticalLabelLayoutRules() {
+        let sz = CGSize(width: 24, height: 14)
+        let items = [
+            VerticalLineLabelItem(lineX: 50, text: "0"),
+            VerticalLineLabelItem(lineX: 70, text: "1"),    // 距 50+3+24=77太近（73 < 77+4），应剔除
+            VerticalLineLabelItem(lineX: 120, text: "2"),   // 合法
+            VerticalLineLabelItem(lineX: 790, text: "3"),   // 右侧 793+24=817 > 800 → 翻左侧 790-3-24=763
+        ]
+        let placed = DrawingVerticalLabelLayout.layout(items: items, mainChartFrame: Self.frame) { _ in sz }
+        #expect(placed.map(\.text) == ["0", "2", "3"])
+        // 底缘对齐 maxY - 2
+        for p in placed {
+            #expect(p.rect.maxY == Self.frame.maxY - 2)
+            #expect(p.rect.minX >= Self.frame.minX && p.rect.maxX <= Self.frame.maxX)
+        }
+        #expect(placed[0].rect.minX == 53)
+        #expect(placed[2].rect.maxX == 787) // 翻到竖线 790 左侧（lineX - 3）不压竖线
+
+        // 右缘翻左时若与先前接纳的非邻近标签重叠，全局碰撞检查必须剔除
+        let nearRightEdge = [
+            VerticalLineLabelItem(lineX: 740, text: "13"),  // 放在 743...767
+            VerticalLineLabelItem(lineX: 760, text: "21"),  // 与上一条碰撞被剔除
+            VerticalLineLabelItem(lineX: 785, text: "34"),  // 翻左放 785-3-24=758...782，与 743...767 重叠 → 也必须剔除
+        ]
+        let antiOverlap = DrawingVerticalLabelLayout.layout(items: nearRightEdge, mainChartFrame: Self.frame) { _ in sz }
+        #expect(antiOverlap.map(\.text) == ["13"])
+
+        // 框高不足 → 全部 fail-closed
+        let tinyFrame = CGRect(x: 0, y: 0, width: 800, height: 15)
+        #expect(DrawingVerticalLabelLayout.layout(items: items, mainChartFrame: tinyFrame) { _ in sz }.isEmpty)
+    }
 }

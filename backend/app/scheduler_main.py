@@ -60,7 +60,8 @@ def main() -> None:
     dsn = os.environ.get("DATABASE_URL")
     if not dsn:
         raise SystemExit("DATABASE_URL required for B4 scheduler process")
-    # D15：scheduler 与 web 分进程，file_path 须落在两进程共享的绝对路径
+    # D15：scheduler 与 web 分进程，training_sets.file_path 登记规范相对文件名；
+    # 两进程各通过本侧 TRAINING_SETS_DIR 绝对路径定位同一目录
     output_dir = os.environ.get("TRAINING_SETS_DIR")
     if not output_dir or not os.path.isabs(output_dir):
         raise SystemExit("TRAINING_SETS_DIR must be set to an absolute shared path")

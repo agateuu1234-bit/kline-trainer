@@ -20,7 +20,13 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _make_rows(schema_version: int, hashes: tuple[str, ...]) -> list[dict]:
+def _make_rows(
+    schema_version: int,
+    hashes: tuple[str, ...],
+    *,
+    file_path_mode: r.FilePathMode = "relative",
+) -> list[dict]:
+    fp_fn = r.canonical_file_path if file_path_mode == "relative" else r.container_file_path
     return [
         {
             "stock_code": t.stock_code,
@@ -28,14 +34,14 @@ def _make_rows(schema_version: int, hashes: tuple[str, ...]) -> list[dict]:
             "start_datetime": t.start_datetime,
             "end_datetime": t.expected_end_datetime,
             "schema_version": schema_version,
-            "file_path": r.container_file_path(t.stock_code, t.start_datetime),
+            "file_path": fp_fn(t.stock_code, t.start_datetime),
             "content_hash": h,
         }
         for t, h in zip(r.PINNED_TARGETS, hashes)
     ]
 
 
-def _make_valid_manifest_dict() -> dict:
+def _make_valid_manifest_dict(*, file_path_mode: r.FilePathMode = "relative") -> dict:
     counts = {
         "klines.count": 1000,
         "stock_coverage.count": 3,
@@ -44,8 +50,8 @@ def _make_valid_manifest_dict() -> dict:
         "training_sets.max_id": 3,
     }
     return {
-        "old": _make_rows(r.LEGACY_SCHEMA_VERSION, _OLD_HASHES),
-        "new": _make_rows(g.SCHEMA_VERSION, _NEW_HASHES),
+        "old": _make_rows(r.LEGACY_SCHEMA_VERSION, _OLD_HASHES, file_path_mode=file_path_mode),
+        "new": _make_rows(g.SCHEMA_VERSION, _NEW_HASHES, file_path_mode=file_path_mode),
         "source_counts_before": dict(counts),
         "source_counts_after": dict(counts),
         "determinism_verified_against": "/tmp/scratch/rebuild-verify-abc",
@@ -181,8 +187,9 @@ def test_format_expected_values_matches_p11_indentation_and_rejects_unsafe_liter
     lines = gsql.format_expected_values(rows)
     assert len(lines) == len(r.PINNED_TARGETS) * 2
     assert lines[0] == "    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,"
-    assert lines[1] == "     '/data/training-sets/000001.SZ_1756656000.zip', '1111aaaa'),"
-    assert lines[-1] == "     '/data/training-sets/000001.SZ_1762099200.zip', '3333cccc');"
+    assert lines[1] == "     '000001.SZ_1756656000.zip', '1111aaaa'),"
+    assert lines[-1] == "     '000001.SZ_1762099200.zip', '3333cccc');"
+    assert all("/data/training-sets/" not in line for line in lines)
 
     for bad_val in ("000001'; DROP TABLE", "000001\n.SZ", "a--b", "a/*b", "a\\b"):
         bad_rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
@@ -480,12 +487,14 @@ def test_verify_generated_sql_rejects_partial_expected_columns_or_wrong_values()
 
     # 期望表缺列（B41：比如去掉 file_path 列定义与值）
     partial = sql.replace("    file_path      text,\n", "").replace(
-        "'/data/training-sets/000001.SZ_1756656000.zip', ", ""
+        "'000001.SZ_1756656000.zip', ", ""
     ).replace(
-        "'/data/training-sets/600519.SH_1762099200.zip', ", ""
+        "'600519.SH_1762099200.zip', ", ""
     ).replace(
-        "'/data/training-sets/000001.SZ_1762099200.zip', ", ""
+        "'000001.SZ_1762099200.zip', ", ""
     )
+    assert partial != sql, "变异体未生效：file_path 列或相对路径字面量锚点未命中"
+    assert "'000001.SZ_1756656000.zip', " not in partial
     with pytest.raises(r.RebuildMismatch) as ei2:
         gsql.verify_generated_sql(partial, kind="p11", expected_new=new_rows)
     assert "列集合不符" in str(ei2.value)
@@ -1220,15 +1229,14 @@ def test_assert_sql_copies_byte_identical_rejects_hardlink_symlink_and_stale_exp
 
 def test_verify_and_diff_reject_insert_returning_with_and_on_conflict():
     """Fix A：期望表及业务表 INSERT 均拒绝 RETURNING / WITH / ON CONFLICT / LIMIT 注入。"""
+    import pglast
+
     sql, new_rows, old_rows = _render_sample_by_kind("p11b")
-    target = f"     '/data/training-sets/000001.SZ_1762099200.zip', '{_NEW_HASHES[2]}');"
+    target = f"     '000001.SZ_1762099200.zip', '{_NEW_HASHES[2]}');"
     assert sql.count(target) == 1
-    with_ret = sql.replace(
-        target,
-        f"     '/data/training-sets/000001.SZ_1762099200.zip', '{_NEW_HASHES[2]}')\n"
-        "     RETURNING stock_code;",
-        1,
-    )
+    with_ret = sql.replace(target, target.replace(";", "\n     RETURNING stock_code;", 1), 1)
+    assert with_ret != sql
+    assert len(pglast.parse_sql(gsql._strip_and_verify_psql_meta(with_ret))) > 0
     with pytest.raises(r.RebuildMismatch):
         gsql.assert_template_diff_only_in_values(
             gsql.P11B_TEMPLATE,
@@ -1241,3 +1249,206 @@ def test_verify_and_diff_reject_insert_returning_with_and_on_conflict():
         gsql.verify_generated_sql(
             with_ret, kind="p11b", expected_new=new_rows, expected_old=old_rows
         )
+
+
+def test_container_mode_verifies_historical_p11b_and_fixture(tmp_path):
+    """显式 file_path_mode='container' 校验历史 P4-3 p11b SQL、夹具与容器模式清单。"""
+    fx = json.loads(
+        (_repo_root() / "backend" / "tests" / "fixtures" / "p4_3_v2_manifest_tuples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    p11b_hist = (
+        _repo_root() / "docs" / "runbooks" / "2026-08-24-qmt-nas-p11b-update-training-sets.sql"
+    ).read_text(encoding="utf-8")
+
+    # 历史容器视图通过
+    gsql.verify_generated_sql(
+        p11b_hist,
+        kind="p11b",
+        expected_new=fx["new"],
+        expected_old=fx["old"],
+        file_path_mode="container",
+    )
+    # 现行默认相对视图必须拒绝历史容器 p11b
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            p11b_hist,
+            kind="p11b",
+            expected_new=fx["new"],
+            expected_old=fx["old"],
+        )
+
+    # load_rebuild_manifest 在 container 模式下接受历史容器清单，默认 relative 模式下拒绝
+    cont_manifest_path = _write_manifest(
+        tmp_path, _make_valid_manifest_dict(file_path_mode="container"), name="cont.json"
+    )
+    cont_manifest = gsql.load_rebuild_manifest(cont_manifest_path, file_path_mode="container")
+    assert all(row["file_path"].startswith("/data/training-sets/") for row in cont_manifest.new_rows)
+    with pytest.raises(r.RebuildMismatch):
+        gsql.load_rebuild_manifest(cont_manifest_path)
+
+
+def _live_p11c_inputs() -> tuple[str, str, list[dict], list[dict]]:
+    runbooks = _repo_root() / "docs" / "runbooks"
+    fx = json.loads(
+        (_repo_root() / "backend" / "tests" / "fixtures" / "p4_3_v2_manifest_tuples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected_old = fx["new"]  # 容器路径 v2 三行
+    expected_new = r.project_rows_to_relative(expected_old, source_mode="container")
+    p11c_sql = (runbooks / "2026-12-02-qmt-nas-p11c-relativize-file-path.sql").read_text(
+        encoding="utf-8"
+    )
+    p11c_rb_sql = (runbooks / "2026-12-02-qmt-nas-p11c-rollback-file-path.sql").read_text(
+        encoding="utf-8"
+    )
+    return p11c_sql, p11c_rb_sql, expected_old, expected_new
+
+
+def test_verify_p11c_and_p11c_rollback_accept_live_scripts():
+    """正向对照：仓库真实 p11c 与 p11c-rollback 脚本通过 AST 校验。"""
+    p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
+    gsql.verify_p11c_sql(p11c_sql, expected_old=expected_old, expected_new=expected_new)
+    gsql.verify_p11c_rollback_sql(p11c_rb_sql, expected_old=expected_old, expected_new=expected_new)
+
+
+def test_verify_p11c_and_rollback_reject_missing_on_error_stop_and_split_tx():
+    """变异 1 & 2：缺 \\set ON_ERROR_STOP on 与分裂事务/缺 BEGIN/COMMIT 均必拒。"""
+    p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
+    for fn, sql in (
+        (gsql.verify_p11c_sql, p11c_sql),
+        (gsql.verify_p11c_rollback_sql, p11c_rb_sql),
+    ):
+        no_stop = sql.replace("\\set ON_ERROR_STOP on\n", "")
+        assert no_stop != sql
+        with pytest.raises(r.RebuildMismatch, match="ON_ERROR_STOP"):
+            fn(no_stop, expected_old=expected_old, expected_new=expected_new)
+
+        split_tx = sql.replace(
+            "CREATE TEMP TABLE p11c_old_expected",
+            "COMMIT;\nBEGIN;\nCREATE TEMP TABLE p11c_old_expected",
+            1,
+        )
+        assert split_tx != sql
+        with pytest.raises(r.RebuildMismatch):
+            fn(split_tx, expected_old=expected_old, expected_new=expected_new)
+
+
+def test_verify_p11c_and_rollback_reject_missing_or_weak_lock():
+    """变异 3：缺失或降级 LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE 必拒。"""
+    p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
+    for fn, sql in (
+        (gsql.verify_p11c_sql, p11c_sql),
+        (gsql.verify_p11c_rollback_sql, p11c_rb_sql),
+    ):
+        no_lock = sql.replace("LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
+        assert no_lock != sql
+        with pytest.raises(r.RebuildMismatch, match="ACCESS EXCLUSIVE"):
+            fn(no_lock, expected_old=expected_old, expected_new=expected_new)
+
+        weak_lock = sql.replace(
+            "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;",
+            "LOCK TABLE public.training_sets IN SHARE MODE;",
+        )
+        assert weak_lock != sql
+        with pytest.raises(r.RebuildMismatch, match="ACCESS EXCLUSIVE"):
+            fn(weak_lock, expected_old=expected_old, expected_new=expected_new)
+
+
+def test_verify_p11c_and_rollback_reject_broken_six_col_prefix_pairing():
+    """变异 4：p11c_old_expected 与 p11c_new_expected 非 6 列+prefix 配对必拒。"""
+    p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
+    for fn, sql in (
+        (gsql.verify_p11c_sql, p11c_sql),
+        (gsql.verify_p11c_rollback_sql, p11c_rb_sql),
+    ):
+        # 4a) DO#1 去掉 prefix 校验
+        no_prefix_do = sql.replace(
+            "WHERE o.file_path = '/data/training-sets/' || n.file_path;",
+            "WHERE o.file_path <> '';",
+            1,
+        )
+        assert no_prefix_do != sql
+        with pytest.raises(r.RebuildMismatch):
+            fn(no_prefix_do, expected_old=expected_old, expected_new=expected_new)
+
+        # 4b) DO#1 少连接一列（content_hash）
+        missing_col_do = sql.replace(
+            "        AND o.content_hash   = n.content_hash\n     WHERE o.file_path",
+            "     WHERE o.file_path",
+            1,
+        )
+        assert missing_col_do != sql
+        with pytest.raises(r.RebuildMismatch):
+            fn(missing_col_do, expected_old=expected_old, expected_new=expected_new)
+
+        # 4c) INSERT INTO p11c_targets 少连接 prefix
+        no_prefix_ins = sql.replace(
+            "   AND o.file_path       = '/data/training-sets/' || n.file_path;",
+            ";",
+            1,
+        )
+        assert no_prefix_ins != sql
+        with pytest.raises(r.RebuildMismatch):
+            fn(no_prefix_ins, expected_old=expected_old, expected_new=expected_new)
+
+
+def test_verify_p11c_and_rollback_reject_non_file_path_update_or_missing_lifecycle_check():
+    """变异 5 & 6：UPDATE 更新非 file_path 列，或缺 4 个生命周期列不变校验必拒。"""
+    p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
+    for fn, sql, rhs_col in (
+        (gsql.verify_p11c_sql, p11c_sql, "new_file_path"),
+        (gsql.verify_p11c_rollback_sql, p11c_rb_sql, "old_file_path"),
+    ):
+        # 变异 5：UPDATE 偷改 status
+        bad_upd = sql.replace(
+            f"   SET file_path = x.{rhs_col}",
+            f"   SET file_path = x.{rhs_col},\n       status = 'unsent'",
+            1,
+        )
+        assert bad_upd != sql
+        with pytest.raises(r.RebuildMismatch, match="file_path"):
+            fn(bad_upd, expected_old=expected_old, expected_new=expected_new)
+
+        # 变异 6：DO#3 缺任一生命周期列不变校验（分别删掉 4 列中的一列）
+        for lc_col in ("prev_status", "prev_lease_id", "prev_lease_expires_at", "prev_reserved_at"):
+            mut_lc = sql.replace(f"x.{lc_col}", "NULL", 1)
+            assert mut_lc != sql
+            with pytest.raises(r.RebuildMismatch):
+                fn(mut_lc, expected_old=expected_old, expected_new=expected_new)
+
+
+def test_verify_p11c_rollback_rejects_missing_constraint_absence_guard_and_except_all():
+    """变异 7 & 8：p11c-rollback 未检 ck_training_sets_file_path_relative 不存在，或双向 EXCEPT ALL 被破坏必拒。"""
+    p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
+
+    # 变异 7：p11c-rollback 删掉 pg_constraint 检查（仅保留 n_constraint := 0 或移除检查）
+    no_con_guard = p11c_rb_sql.replace(
+        "IF n_constraint <> 0 THEN",
+        "IF FALSE AND n_constraint <> 0 THEN",
+        1,
+    )
+    assert no_con_guard != p11c_rb_sql
+    with pytest.raises(r.RebuildMismatch, match="ck_training_sets_file_path_relative"):
+        gsql.verify_p11c_rollback_sql(
+            no_con_guard, expected_old=expected_old, expected_new=expected_new
+        )
+
+    no_con_name = p11c_rb_sql.replace(
+        "con.conname = 'ck_training_sets_file_path_relative'",
+        "con.conname = 'some_other_constraint'",
+        1,
+    )
+    assert no_con_name != p11c_rb_sql
+    with pytest.raises(r.RebuildMismatch, match="ck_training_sets_file_path_relative"):
+        gsql.verify_p11c_rollback_sql(
+            no_con_name, expected_old=expected_old, expected_new=expected_new
+        )
+
+    # 变异 8：破坏双向 EXCEPT ALL（把新期望替换成旧期望）
+    broken_except = p11c_sql.replace("FROM p11c_new_expected\n    ) AS x;", "FROM p11c_old_expected\n    ) AS x;", 1)
+    assert broken_except != p11c_sql
+    with pytest.raises(r.RebuildMismatch, match="EXCEPT ALL"):
+        gsql.verify_p11c_sql(broken_except, expected_old=expected_old, expected_new=expected_new)

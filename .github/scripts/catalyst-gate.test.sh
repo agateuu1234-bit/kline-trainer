@@ -632,14 +632,23 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   日夜双列像素渲染、波浪尺恒定虚线 `[6,3]` 正交像素实测、D174 黄金率 0/1 与选中 p1–p2 恒定 1pt [2,3] 虚线派发）、
 #   `ChartContainerViewDrawingSessionTests` 1 条（黄金率 2 锚/波浪尺 3 锚提交 + 拖中同心圆），总计 126 条 UIKit-gated；
 #   host-pure 侧同步新增 GoldenRatioToolTests (6)、WaveRulerToolTests (6)、DrawingRatioLabelLayoutTests (6)、projected(for:) D167/D168 (2)、GoldenWaveIntegrationTests (6)、NodeDragPreconditionsTests D174-2A (+1)。
-#   pass-main-current.log 与 all-passed.tests.json 已用合并 origin/main 后的真冷 Catalyst 构建日志/结果包同步重裁。
+#   【划线 P2b（CycleLineTool + FibonacciTimeTool + TimeRulerTool + 无节点拖线 + 10 工具 6+4 类型行）】total 2180→2209（+29），uikit 126→130（+4）：
+#   新增 `DrawDrawingsDispatchTests` 2 条（周期线/斐波那契底部编号与晕圈/第 2 根柄、`TimeRulerTool` 水平测量线与天数标注），
+#   `CycleFibTimeRulerUIKitTests` 2 条（第 2 根→`.cycleSpacing`/其它根→`.translateAll`/locked 拒拖/空白 D32 与三处 `.all` 兜底），
+#   并更新 `DrawingTapHitShieldTests` 为 10 工具 6+4 两行紧凑布局（<= 86pt）+ 三新工具参数面板，总计 130 条 UIKit-gated；
+#   host-pure 侧同步新增 CycleLineTool + DrawingVerticalLabelLayout (24)、FibonacciTimeTool (5)、TimeRulerMetrics/Tool (4)、
+#   nodeless/TimeRuler drag/D180 updateDrawingAnchors/3 proof groups，总计 2209。
+#   【划线 P2b 真机体验打磨（tap 最近 K 线中心吸附 + 周期线/斐波那契连续拖线预览）】total 2209→2216（+7），uikit 130→131（+1）：
+#   新增 `CoordinateMapper.nearestIndex(forX:)` 与 `NodelessDragPreview`，在 UIKit 侧新增 `NodeDragCandidateTests` 1 条（130→131），
+#   host-pure 侧同步新增 6 条几何/预览/RenderState 单测，总计 2216。
+#   pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建日志/结果包同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2180" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 126 / total 2180）→ GATE PASS 且回显 2180 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2216" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 131 / total 2216）→ GATE PASS 且回显 2216 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2180，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2216，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

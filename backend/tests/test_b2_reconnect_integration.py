@@ -28,9 +28,12 @@ import pytest
 from generate_training_sets import (
     GenerateSkipException,
     PERIODS,
+    backfill_content_hash,
+    crc32_hex,
     generate_batch,
     generate_one_training_set,
 )
+from app.training_set_paths import read_training_set_bytes_from_root
 from qmt_normalize import trading_date        # PF2-R7-F3：dense_day_count 测的过滤要用
 
 SH = ZoneInfo("Asia/Shanghai")
@@ -168,7 +171,7 @@ class _FakeConn:
                 hit = df.to_dict("records")
                 self._rows_cache[key] = hit
             return hit
-        if "SELECT start_datetime FROM training_sets" in query:
+        if "SELECT start_datetime FROM public.training_sets" in query:
             self.calls.append("fetch:_fetch_existing_starts")
             return [{"start_datetime": r["start_datetime"]} for r in self.registered]
         if "SELECT code FROM stocks" in query:
@@ -179,7 +182,7 @@ class _FakeConn:
         if "FROM stock_coverage" in query:
             self.calls.append("fetch:_fetch_dense_coverage")
             return self.coverage
-        if "FROM training_sets WHERE stock_code" in query:
+        if "FROM public.training_sets WHERE stock_code" in query:
             code, start = args
             hit = any(r["stock_code"] == code and r["start_datetime"] == start
                       for r in self.registered)
@@ -205,7 +208,7 @@ class _FakeConn:
                 "advisory_unlock(IMPORT_GEN)" if len(args) == 2 else "advisory_unlock(B2_GEN)")
             self.lock_calls.append("unlock")
             return True
-        if "INSERT INTO training_sets" in query:
+        if "INSERT INTO public.training_sets" in query:
             assert "ON CONFLICT" in query, (
                 "登记 SQL 必须用 ON CONFLICT DO NOTHING 原子处理 uq_stock_start"
                 "（codex PF2-R2-F2）")
@@ -246,15 +249,18 @@ def _fixture_conn(dropped: list | None = None, n_days: int = 1000):
 # ===== 核心验收：真实 sweep 产出 ≥1 registered training set =====
 
 def test_real_sweep_registers_at_least_one_training_set(tmp_path):
-    """Plan 2 的核心断言。Plan 1 停用期间本测必然失败（NotImplementedError）。"""
+    """Plan 2 的核心断言；Task 3 起 `training_sets.file_path` 登记规范相对文件名。"""
     conn, _ = _fixture_conn()
     gts = asyncio.run(generate_one_training_set(conn, "000001.SZ", tmp_path,
                                                 random.Random(7)))
     assert len(conn.registered) >= 1, "sweep 未登记任何 training set"
     row = conn.registered[0]
     assert row["stock_code"] == "000001.SZ"
-    assert row["file_path"] == str(gts.path)
+    assert row["file_path"] == gts.rel_file_path == gts.path.name
+    assert (tmp_path / row["file_path"]).resolve() == gts.path.resolve()
     assert row["content_hash"] == gts.content_hash
+    raw = read_training_set_bytes_from_root(str(tmp_path.resolve()), row["file_path"])
+    assert crc32_hex(raw) == gts.content_hash
 
 
 def test_generate_one_training_set_passes_exhaustive_retries(monkeypatch, tmp_path):
@@ -672,7 +678,7 @@ class _MultiStockFakeConn:
             if df is None or df.empty:
                 return []
             return df.to_dict("records")
-        if "SELECT start_datetime FROM training_sets" in query:
+        if "SELECT start_datetime FROM public.training_sets" in query:
             (code,) = args
             return [{"start_datetime": r["start_datetime"]} for r in self.registered
                     if r["stock_code"] == code]
@@ -682,7 +688,7 @@ class _MultiStockFakeConn:
         if "FROM stock_coverage" in query:
             (code,) = args
             return self.stocks[code]["coverage"]
-        if "FROM training_sets WHERE stock_code" in query:
+        if "FROM public.training_sets WHERE stock_code" in query:
             code, start = args
             hit = any(r["stock_code"] == code and r["start_datetime"] == start
                       for r in self.registered)
@@ -696,7 +702,7 @@ class _MultiStockFakeConn:
         if "pg_advisory_unlock" in query:
             self.lock_calls.append("unlock")
             return True
-        if "INSERT INTO training_sets" in query:
+        if "INSERT INTO public.training_sets" in query:
             assert "ON CONFLICT" in query
             code, start = args[0], args[2]
             if any(r["stock_code"] == code and r["start_datetime"] == start
@@ -803,8 +809,8 @@ def test_cli_refuses_when_b2_lock_held(tmp_path, monkeypatch, capsys):
 # ===== F3：--output 必须是绝对路径（codex R3）=====
 
 def test_cli_refuses_relative_output_path(tmp_path, monkeypatch, capsys):
-    """F3 回归：`--output` 传相对路径 → `_register_training_set` 会把相对 file_path
-    存进 training_sets，B3 按 web 进程自己的 cwd 解析——训练组已在库却下载 404。
+    """F3 回归：`--output` 传相对路径 → 依赖进程 cwd 解析、与 `open_root` 绝对根目录契约冲突，
+    必须在连接 DB 之后、真正建目录/取锁/生成之前就拒绝。
     同类先例见 `scheduler_main.py` 的 `TRAINING_SETS_DIR` 绝对路径守卫。
 
     必须**在连接 DB 之后、真正建目录/取锁/生成之前**就拒绝——用会话记录 calls 的
@@ -1306,3 +1312,56 @@ def test_canonical_stock_code_still_produces_normally(tmp_path):
                                                 random.Random(7)))
     assert gts.path.exists()
     assert len(conn.registered) == 1
+
+
+def test_non_ascii_stock_code_rejected_before_lock_and_write(tmp_path):
+    """写前 ASCII 门：非 ASCII 数字股票代码（Unicode \\d 绕过）不拿锁不写盘即抛 GenerateSkipException。"""
+    bad_code = "٠١٢٣٤٥.SZ"
+    days = _trading_days(dt.date(2022, 1, 3), 1000)
+    conn = _FakeConn(bad_code, _pg_fixture(dt.date(2022, 1, 3), 1000),
+                     _coverage_row(days))
+    with pytest.raises(GenerateSkipException, match="非法 stock_code"):
+        asyncio.run(generate_one_training_set(conn, bad_code, tmp_path, random.Random(7)))
+    assert conn.lock_calls == [], "非 ASCII stock_code 校验早于取锁，不得触碰任何锁"
+    assert conn.calls == [], "非 ASCII stock_code 校验早于一切 DB 调用"
+    assert conn.registered == []
+    assert list(tmp_path.iterdir()) == [], "不得留下任何孤儿文件"
+
+
+def test_backfill_retired_fail_closed_across_all_entry_points(tmp_path, monkeypatch, capsys):
+    """--backfill 与 backfill_content_hash 在所有入口均 fail-closed 退役。"""
+    import generate_training_sets as G
+
+    conn, _ = _fixture_conn()
+    with pytest.raises(RuntimeError, match="退役"):
+        asyncio.run(backfill_content_hash(conn))
+
+    def _must_not_connect(*args, **kwargs):
+        pytest.fail("退役后的 --backfill 不得调用 asyncpg.connect")
+
+    async def _must_not_generate(*args, **kwargs):
+        pytest.fail("退役后的 --backfill 不得调用 generate_batch")
+
+    fake = types.ModuleType("asyncpg")
+    fake.connect = _must_not_connect
+    monkeypatch.setitem(sys.modules, "asyncpg", fake)
+    monkeypatch.setattr(G, "generate_batch", _must_not_generate)
+
+    rc_bare = G.main(["--backfill"])
+    err_bare = capsys.readouterr().err
+    assert rc_bare == 2
+    assert "退役" in err_bare
+
+    rc_full = G.main(["--backfill", "--dsn", "postgres://x", "--output", str(tmp_path)])
+    err_full = capsys.readouterr().err
+    assert rc_full == 2
+    assert "退役" in err_full
+
+    # 直调 _amain 时也必须在 import asyncpg / connect / Path(args.output) 之前即返回 2
+    monkeypatch.setitem(sys.modules, "asyncpg", None)
+    rc_amain = asyncio.run(
+        G._amain(types.SimpleNamespace(backfill=True, dsn="postgres://x", output=None, count=10, seed=0))
+    )
+    err_amain = capsys.readouterr().err
+    assert rc_amain == 2
+    assert "退役" in err_amain

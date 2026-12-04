@@ -23,32 +23,43 @@ struct DrawingTypeOverlay: View {
     let onSelectTool: (DrawingToolType) -> Void   // D151：点亮工具退入 `.select`；换工具切换工具并丢 pending
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
 
+    private static let row1Tools: [DrawingToolType] = [.horizontal, .trend, .channel, .rect, .polyline, .golden]
+    private static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler]
+
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach([DrawingToolType.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave], id: \.self) { t in
-                let isLit = isDrawMode && activeTool == t
-                Button { onSelectTool(t) } label: {
-                    toolIcon(for: t)
-                        .frame(width: 36, height: 32)
-                        .overlay(RoundedRectangle(cornerRadius: 6)
-                            .stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35),
-                                    lineWidth: 1.5))
-                        .foregroundStyle(isLit ? Color.accentColor : Color.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ForEach(Self.row1Tools, id: \.self) { toolButton($0) }
+            }
+            HStack(spacing: 8) {
+                ForEach(Self.row2Tools, id: \.self) { toolButton($0) }
+                Spacer()
+                Button(action: onTogglePosition) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(Color.secondary)
                 }
-                .accessibilityLabel(toolAccessibilityLabel(for: t))
-                .accessibilityValue(isDrawMode ? (isLit ? "画线态（当前工具）" : "画线态（未激活）") : "选择态")
+                .accessibilityLabel("切换面板位置")
             }
-            Spacer()
-            Button(action: onTogglePosition) {
-                Image(systemName: "arrow.up.arrow.down")
-                    .frame(width: 32, height: 32)
-                    .foregroundStyle(Color.secondary)
-            }
-            .accessibilityLabel("切换面板位置")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func toolButton(_ t: DrawingToolType) -> some View {
+        let isLit = isDrawMode && activeTool == t
+        Button { onSelectTool(t) } label: {
+            toolIcon(for: t)
+                .frame(width: 38, height: 30)
+                .overlay(RoundedRectangle(cornerRadius: 6)
+                    .stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35),
+                            lineWidth: 1.5))
+                .foregroundStyle(isLit ? Color.accentColor : Color.secondary)
+        }
+        .accessibilityLabel(toolAccessibilityLabel(for: t))
+        .accessibilityValue(isDrawMode ? (isLit ? "画线态（当前工具）" : "画线态（未激活）") : "选择态")
     }
 
     @ViewBuilder
@@ -122,6 +133,47 @@ struct DrawingTypeOverlay: View {
                            style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
             }
             .frame(width: 16, height: 16)
+        case .cycle:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                for rx in [0.16, 0.39, 0.62, 0.85] as [CGFloat] {
+                    p.move(to: CGPoint(x: w * rx, y: h * 0.15))
+                    p.addLine(to: CGPoint(x: w * rx, y: h * 0.85))
+                }
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+            }
+            .frame(width: 16, height: 16)
+        case .fib:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                for rx in [0.14, 0.28, 0.50, 0.84] as [CGFloat] {
+                    p.move(to: CGPoint(x: w * rx, y: h * 0.15))
+                    p.addLine(to: CGPoint(x: w * rx, y: h * 0.85))
+                }
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+            }
+            .frame(width: 16, height: 16)
+        case .timeRuler:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                p.move(to: CGPoint(x: w * 0.12, y: h * 0.50))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.50))
+                p.move(to: CGPoint(x: w * 0.12, y: h * 0.28))
+                p.addLine(to: CGPoint(x: w * 0.12, y: h * 0.72))
+                p.move(to: CGPoint(x: w * 0.88, y: h * 0.28))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.72))
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+            }
+            .frame(width: 16, height: 16)
         default:
             EmptyView()
         }
@@ -136,6 +188,9 @@ struct DrawingTypeOverlay: View {
         case .polyline:   return "折线"
         case .golden:     return "黄金率"
         case .wave:       return "波浪尺"
+        case .cycle:      return "周期线"
+        case .fib:        return "斐波那契"
+        case .timeRuler:  return "时间尺"
         default:          return tool.rawValue
         }
     }

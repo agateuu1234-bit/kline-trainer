@@ -19,7 +19,7 @@ struct DrawingNodeDragSessionTests {
     func bothHalvesLiveAndDieTogether() {
         let s = DrawingSession()
         #expect(s.nodeDragOwner == nil && s.nodeDragCurrent == nil)   // ⭐ 起点对照
-        s.beginNodeDrag(Self.owner(), anchor: Self.anchor(15.5))
+        s.beginNodeDrag(Self.owner(), payload: .single(Self.anchor(15.5)))
         #expect(s.nodeDragOwner != nil && s.nodeDragCurrent != nil)
         s.endNodeDrag()
         #expect(s.nodeDragOwner == nil && s.nodeDragCurrent == nil)
@@ -29,8 +29,8 @@ struct DrawingNodeDragSessionTests {
     func perFrameUpdateTouchesOnlyCurrent() {
         let s = DrawingSession()
         let o = Self.owner()
-        s.beginNodeDrag(o, anchor: Self.anchor(15.5))
-        s.updateNodeDragCurrent(Self.anchor(16.5))
+        s.beginNodeDrag(o, payload: .single(Self.anchor(15.5)))
+        s.updateNodeDragPayload(.single(Self.anchor(16.5)))
         #expect(s.nodeDragCurrent?.price == 16.5)     // ⭐ 反假绿：证明它真的变了
         #expect(s.nodeDragOwner == o)                  // owner 不受影响
     }
@@ -38,11 +38,11 @@ struct DrawingNodeDragSessionTests {
     @Test("没占槽时的每帧更新是 no-op（fail-closed，⛔ 不得凭空造出半个拖动态）")
     func updateWithoutOwnerIsNoOp() {
         let s = DrawingSession()
-        s.updateNodeDragCurrent(Self.anchor(16.5))
+        s.updateNodeDragPayload(.single(Self.anchor(16.5)))
         #expect(s.nodeDragCurrent == nil)
         // ⭐ 反向对照：占槽之后同一次调用**确实**生效
-        s.beginNodeDrag(Self.owner(), anchor: Self.anchor(15.5))
-        s.updateNodeDragCurrent(Self.anchor(16.5))
+        s.beginNodeDrag(Self.owner(), payload: .single(Self.anchor(15.5)))
+        s.updateNodeDragPayload(.single(Self.anchor(16.5)))
         #expect(s.nodeDragCurrent?.price == 16.5)
     }
 }
@@ -58,7 +58,7 @@ struct NodeDragSelectionGateTests {
         s.setSelection(id: "A", panel: .upper)
         s.beginNodeDrag(.init(panel: .upper, drawingID: "A", anchorIndex: 0,
                               grabPoint: CGPoint(x: 10, y: 20)),
-                        anchor: DrawingAnchor(period: .m15, candleIndex: 40, price: 15.5))
+                        payload: .single(DrawingAnchor(period: .m15, candleIndex: 40, price: 15.5)))
         return s
     }
 

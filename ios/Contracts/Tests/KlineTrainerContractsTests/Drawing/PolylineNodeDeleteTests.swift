@@ -227,7 +227,7 @@ struct PolylineNodeDeleteTests {
         e.drawingSession.setSelectedNodeIndex(1)
         e.drawingSession.beginNodeDrag(
             .init(panel: .upper, drawingID: poly.id, anchorIndex: 0, grabPoint: .zero),
-            anchor: a0
+            payload: .single(a0)
         )
         #expect(e.drawingSession.selectedNodeIndex == nil) // beginNodeDrag 清空节点选中
         e.drawingSession.endNodeDrag()

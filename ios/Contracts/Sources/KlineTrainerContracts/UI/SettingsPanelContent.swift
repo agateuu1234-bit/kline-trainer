@@ -39,10 +39,87 @@ public enum SettingsPanelContent {
         return .valid(n)
     }
 
-    // MARK: - 重置资金文案（RFC-A R-plan-7-2：非破坏性——保留历史记录，仅清未完成对局 + 资金回 10 万）
-    public static let resetButtonLabel = "重置资金（→ ¥100,000，保留记录）"
+    // MARK: - 自定义初始资金（万元，范围 1~10000 万元 → ¥10,000~¥100,000,000）
+    public static let minInitialCapitalWan: Double = 1
+    public static let maxInitialCapitalWan: Double = 10_000
+    public static let initialCapitalEditorTitle = "设置初始资金（万元）"
+    public static let initialCapitalPlaceholder = "如 100（1~10000 万元）"
+    public static let initialCapitalEditorMessage = "「仅保存」只更新自定义初始资金，当前资金不变；「保存并重置当前资金」会同时将当前资金重置为新值并清除未完成对局（保留历史记录）。"
+    public static let initialCapitalSaveOnlyButton = "仅保存"
+    public static let initialCapitalSaveAndResetButton = "保存并重置当前资金"
+
+    public enum InitialCapitalValidation: Equatable, Sendable {
+        case valid(Double)
+        case empty
+        case notNumber
+        case outOfRange
+    }
+
+    /// 解析并校验「万元」文本输入，合法时按分位四舍五入转换为「元」。
+    public static func validateInitialCapitalWan(_ input: String) -> InitialCapitalValidation {
+        let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return .empty }
+        guard !t.contains(where: { $0 == "x" || $0 == "X" || $0 == "e" || $0 == "E" }),
+              let wan = Double(t), wan.isFinite else {
+            return .notNumber
+        }
+        guard wan >= minInitialCapitalWan, wan <= maxInitialCapitalWan else {
+            return .outOfRange
+        }
+        let yuan = (wan * 1_000_000).rounded() / 100
+        return .valid(yuan)
+    }
+
+    public static func initialCapitalErrorMessage(_ validation: InitialCapitalValidation) -> String? {
+        switch validation {
+        case .valid: return nil
+        case .empty: return "请输入初始资金（1~10000 万元）"
+        case .notNumber: return "请输入有效数字（1~10000 万元）"
+        case .outOfRange: return "初始资金范围需在 1~10000 万元之间"
+        }
+    }
+
+    private static func makePOSIXNumberFormatter(usesGrouping: Bool, maxFractionDigits: Int) -> NumberFormatter {
+        let fmt = NumberFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.numberStyle = .decimal
+        fmt.usesGroupingSeparator = usesGrouping
+        fmt.groupingSeparator = ","
+        fmt.decimalSeparator = "."
+        fmt.minimumFractionDigits = 0
+        fmt.maximumFractionDigits = maxFractionDigits
+        return fmt
+    }
+
+    /// 元 → 万元纯数字串（无千分位，供编辑器预填与按钮显示）。
+    public static func formatInitialCapitalWan(_ yuan: Double) -> String {
+        guard yuan.isFinite, yuan >= 0 else { return "0" }
+        let fmt = makePOSIXNumberFormatter(usesGrouping: false, maxFractionDigits: 4)
+        return fmt.string(from: NSNumber(value: yuan / 10_000)) ?? "0"
+    }
+
+    /// 元 → ¥千分位金额串（最多 2 位小数，省略无意义尾零）。
+    public static func formatCapitalYuan(_ yuan: Double) -> String {
+        guard yuan.isFinite, yuan >= 0 else { return "¥0" }
+        let fmt = makePOSIXNumberFormatter(usesGrouping: true, maxFractionDigits: 2)
+        let num = fmt.string(from: NSNumber(value: yuan)) ?? String(format: "%.0f", yuan)
+        return "¥\(num)"
+    }
+
+    public static func initialCapitalButtonLabel(_ capital: Double) -> String {
+        "初始资金：\(formatInitialCapitalWan(capital)) 万元"
+    }
+
+    // MARK: - 重置资金文案（RFC-A R-plan-7-2：非破坏性——保留历史记录，仅清未完成对局 + 资金回自定义初始资金）
     public static let resetConfirmTitle = "确认重置资金？"
-    public static let resetConfirmMessage = "资金恢复为 ¥100,000，并清除当前未完成的对局；历史训练记录保留。"
+
+    public static func resetButtonLabel(forInitialCapital capital: Double) -> String {
+        "重置资金（→ \(formatCapitalYuan(capital))，保留记录）"
+    }
+
+    public static func resetConfirmMessage(forInitialCapital capital: Double) -> String {
+        "资金恢复为 \(formatCapitalYuan(capital))，并清除当前未完成的对局；历史训练记录保留。"
+    }
 
     // MARK: - 显示模式 label（§6.4：白天/夜间/跟随系统）
     public static func displayModeLabel(_ mode: DisplayMode) -> String {

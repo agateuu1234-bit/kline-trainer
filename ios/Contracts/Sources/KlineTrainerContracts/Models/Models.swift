@@ -4,7 +4,7 @@
 import Foundation
 
 /// 顶层契约版本号。bump 策略见 docs/contracts/contract-version-matrix.md（Plan 1f 落地）。
-public let CONTRACT_VERSION = "1.16"
+public let CONTRACT_VERSION = "1.17"
 
 // MARK: - Enums
 
@@ -43,7 +43,9 @@ public enum DrawingToolType: String, Codable, Equatable, Sendable, CaseIterable 
 
 public extension DrawingToolType {
     /// 当前真正实现了「落锚 → 提交」闭环的工具（与 DrawingToolRegistry.tools / toolsWithStyleMatrix / toolsWithNodes 同源对齐）。
-    static let implemented: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]
+    static let implemented: Set<DrawingToolType> = [
+        .horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .cycle, .fib, .timeRuler,
+    ]
 }
 
 public enum DisplayMode: String, Codable, Equatable, Sendable {

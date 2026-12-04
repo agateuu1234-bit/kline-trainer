@@ -5,14 +5,19 @@ test_schema.py 同约定；真库前向迁移验证属 B3/NAS owner scope。
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 import pglast
+from pglast.ast import AlterTableStmt, CommentStmt, Constraint
+from pglast.enums import AlterTableType, ConstrType, ObjectType, TransactionStmtKind
+from pglast.visitors import Visitor
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "sql" / "migrations"
 MIG_0004 = MIGRATIONS_DIR / "0004_qmt_price_double_and_coverage"
 MIG_0005 = MIGRATIONS_DIR / "0005_schema_version_fail_closed"
+MIG_0006 = MIGRATIONS_DIR / "0006_training_sets_relative_file_path"
 
 
 def _sql_normalized(path: Path) -> str:
@@ -143,9 +148,10 @@ def test_rehearse_script_braces_vars_before_cjk():
     """
     import re
     scripts = sorted(MIGRATIONS_DIR.glob("*/rehearse.sh"))
-    assert len(scripts) >= 2, (
-        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004 与 0005 两个，"
+    assert len(scripts) >= 3, (
+        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005 与 0006 三个，"
         "glob 坏了（防空转）")
+    assert "0006_training_sets_relative_file_path" in {p.parent.name for p in scripts}
     bad = [
         (path.parent.name, i, line)
         for path in scripts
@@ -248,3 +254,214 @@ def test_migration_0005_comment_text_is_byte_identical_to_schema_sql():
         "而没有任何闸门查注释。\n"
         f"  schema.sql：{m_schema.group(1)!r}\n"
         f"  forward.sql：{m_fwd.group(1)!r}")
+
+
+# ---- Migration 0006：training_sets.file_path 相对文件名约束与五态分诊 ----
+
+_EXPECTED_0006_REGEX = r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$"
+
+
+def _extract_readme_triage_sql_bytes(readme_bytes: bytes) -> bytes:
+    """从 0006/README.md 原始字节提取权威五态分诊 SQL 代码块，仅剥离首尾围栏而不做换行归一化。"""
+    matches = re.findall(
+        rb"^```sql\n(.*?)^```(?:\n|\Z)",
+        readme_bytes,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert len(matches) == 1, (
+        f"0006/README.md 应恰好包含 1 个 ```sql 五态分诊代码块，实测 {len(matches)} 个"
+    )
+    return matches[0]
+
+
+def test_migration_0006_has_five_piece_set():
+    """0006 五件套（forward/rollback/triage/README/可执行 rehearse.sh）必须齐全。"""
+    for name in ("forward.sql", "rollback.sql", "triage.sql", "README.md", "rehearse.sh"):
+        assert (MIG_0006 / name).is_file(), f"0006 缺少 {name}"
+    assert os.access(MIG_0006 / "rehearse.sh", os.X_OK), "0006/rehearse.sh 必须具备可执行权限"
+
+
+def test_migration_0006_forward_rollback_and_triage_are_valid_postgres():
+    """forward.sql、rollback.sql 与 triage.sql 均为合法 PG15 SQL，且 triage.sql 包在 BEGIN READ ONLY .. ROLLBACK 中。"""
+    for name in ("forward.sql", "rollback.sql"):
+        sql = (MIG_0006 / name).read_text(encoding="utf-8")
+        assert len(pglast.parse_sql(sql)) > 0, f"{name} 解析为空"
+
+    triage_sql = (MIG_0006 / "triage.sql").read_text(encoding="utf-8")
+    triage_stmts = [s.stmt for s in pglast.parse_sql(triage_sql)]
+    assert len(triage_stmts) == 3, f"triage.sql 应为 BEGIN READ ONLY + SELECT + ROLLBACK 三条语句，实测 {len(triage_stmts)}"
+
+    begin_stmt, query_stmt, rollback_stmt = triage_stmts
+    assert begin_stmt.__class__.__name__ == "TransactionStmt"
+    assert begin_stmt.kind == TransactionStmtKind.TRANS_STMT_BEGIN
+    read_only_opts = [
+        opt for opt in (begin_stmt.options or ())
+        if getattr(opt, "defname", None) == "transaction_read_only"
+        and getattr(getattr(opt, "arg", None), "val", None) is not None
+        and getattr(opt.arg.val, "ival", None) == 1
+    ]
+    assert read_only_opts, "triage.sql 首条语句必须显式声明 BEGIN READ ONLY"
+    assert query_stmt.__class__.__name__ == "SelectStmt", "triage.sql 事务内只能有单条只读 SELECT（禁止 CREATE TEMP TABLE）"
+    assert rollback_stmt.__class__.__name__ == "TransactionStmt"
+    assert rollback_stmt.kind == TransactionStmtKind.TRANS_STMT_ROLLBACK
+
+
+def test_migration_0006_readme_triage_sql_matches_canonical_file():
+    """0006/README.md 内联展示的 triage SQL 剥离首尾围栏后必须与 triage.sql 原始字节逐字节一致。"""
+    readme_bytes = (MIG_0006 / "README.md").read_bytes()
+    extracted_bytes = _extract_readme_triage_sql_bytes(readme_bytes)
+    canonical_bytes = (MIG_0006 / "triage.sql").read_bytes()
+    assert extracted_bytes == canonical_bytes, (
+        "0006/README.md 中的分诊 SQL 与 0006/triage.sql 存在字节级漂移"
+    )
+
+
+def test_migration_0006_forward_adds_check_and_comment():
+    """校验 0006/forward.sql schema 限定 DDL、CHECK 约束文本、pglast AST 精确大小写正则节点及 NOT VALID 在线注释。"""
+    fwd_path = MIG_0006 / "forward.sql"
+    sql = _sql_normalized(fwd_path)
+    assert "alter table public.training_sets add constraint ck_training_sets_file_path_relative check" in sql
+    assert "position('..' in file_path) = 0" in sql
+    assert "char_length(file_path) <= 255" in sql
+    assert "comment on column public.training_sets.file_path is" in sql
+
+    raw_text = fwd_path.read_text(encoding="utf-8")
+    assert "ALTER TABLE public.training_sets ADD CONSTRAINT" in raw_text, "0006/forward.sql 须在在线路径注释中限定 public.training_sets"
+    assert "ALTER TABLE public.training_sets VALIDATE CONSTRAINT" in raw_text, "0006/forward.sql 须在 VALIDATE 步骤中限定 public.training_sets"
+    assert "NOT VALID" in raw_text, "0006/forward.sql 须记录大表在线 NOT VALID 路径"
+    assert "VALIDATE CONSTRAINT" in raw_text, "0006/forward.sql 须记录 VALIDATE CONSTRAINT 步骤"
+
+    stmts = [s.stmt for s in pglast.parse_sql(raw_text)]
+    check_constraints: list[Constraint] = []
+    comment_targets: list[list[str]] = []
+    for stmt in stmts:
+        if (
+            isinstance(stmt, AlterTableStmt)
+            and stmt.relation
+            and stmt.relation.schemaname == "public"
+            and stmt.relation.relname == "training_sets"
+        ):
+            for cmd in stmt.cmds or ():
+                if (
+                    cmd.subtype == AlterTableType.AT_AddConstraint
+                    and isinstance(cmd.def_, Constraint)
+                    and cmd.def_.contype == ConstrType.CONSTR_CHECK
+                    and cmd.def_.conname == "ck_training_sets_file_path_relative"
+                ):
+                    check_constraints.append(cmd.def_)
+        elif isinstance(stmt, CommentStmt) and stmt.objtype == ObjectType.OBJECT_COLUMN:
+            comment_targets.append([n.sval for n in (stmt.object or ()) if hasattr(n, "sval")])
+    assert len(check_constraints) == 1, f"应恰好对 public.training_sets 添加 1 条 ck_training_sets_file_path_relative，实测 {len(check_constraints)}"
+    assert comment_targets == [["public", "training_sets", "file_path"]], (
+        f"COMMENT ON COLUMN 必须精确限定为 public.training_sets.file_path，实测 {comment_targets!r}"
+    )
+
+    regex_nodes: list[tuple[str, str]] = []
+
+    class _RegexVisitor(Visitor):
+        def visit_A_Expr(self, ancestors, node):  # noqa: N802
+            ops = [n.sval for n in (node.name or ()) if hasattr(n, "sval")]
+            lexpr = node.lexpr
+            rexpr = node.rexpr
+            if (
+                lexpr.__class__.__name__ == "ColumnRef"
+                and [f.sval for f in (lexpr.fields or ()) if hasattr(f, "sval")] == ["file_path"]
+                and ops
+                and any(ch in ops[0] for ch in ("~",))
+            ):
+                assert rexpr.__class__.__name__ == "A_Const" and not getattr(rexpr, "isnull", False)
+                assert rexpr.val.__class__.__name__ == "String"
+                regex_nodes.append((ops[0], str(rexpr.val.sval)))
+
+    _RegexVisitor()(check_constraints[0].raw_expr)
+    assert regex_nodes == [("~", _EXPECTED_0006_REGEX)], (
+        f"CHECK 正则 AST 节点必须精确为 [('~', {_EXPECTED_0006_REGEX!r})]，实测 {regex_nodes!r}"
+    )
+
+
+def test_migration_0006_rollback_drops_constraint_and_clears_comment():
+    """0006/rollback.sql 必须以 public.training_sets 显式限定删除约束并清空 file_path 列注释。"""
+    rb_path = MIG_0006 / "rollback.sql"
+    sql = _sql_normalized(rb_path)
+    assert "alter table public.training_sets drop constraint if exists ck_training_sets_file_path_relative" in sql
+    assert "comment on column public.training_sets.file_path is null" in sql
+
+    stmts = [s.stmt for s in pglast.parse_sql(rb_path.read_text(encoding="utf-8"))]
+    dropped_on_public = [
+        cmd.name
+        for stmt in stmts
+        if isinstance(stmt, AlterTableStmt)
+        and stmt.relation
+        and stmt.relation.schemaname == "public"
+        and stmt.relation.relname == "training_sets"
+        for cmd in (stmt.cmds or ())
+        if cmd.subtype == AlterTableType.AT_DropConstraint
+    ]
+    assert dropped_on_public == ["ck_training_sets_file_path_relative"], (
+        f"rollback.sql 必须在 public.training_sets 上删除约束，实测 {dropped_on_public!r}"
+    )
+    comment_targets = [
+        [n.sval for n in (stmt.object or ()) if hasattr(n, "sval")]
+        for stmt in stmts
+        if isinstance(stmt, CommentStmt) and stmt.objtype == ObjectType.OBJECT_COLUMN
+    ]
+    assert comment_targets == [["public", "training_sets", "file_path"]], (
+        f"rollback.sql COMMENT ON COLUMN 必须精确限定为 public.training_sets.file_path，实测 {comment_targets!r}"
+    )
+
+
+def test_migration_0006_comment_text_is_byte_identical_to_schema_sql():
+    """schema.sql 与 0006/forward.sql 的 training_sets.file_path 列注释字面量必须逐字节相等。"""
+    pat = re.compile(
+        r"COMMENT\s+ON\s+COLUMN\s+(?:public\.)?training_sets\.file_path\s+IS\s+'([^']*)'",
+        re.IGNORECASE,
+    )
+    schema_text = (MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8")
+    fwd_text = (MIG_0006 / "forward.sql").read_text(encoding="utf-8")
+    m_schema = pat.search(schema_text)
+    m_fwd = pat.search(fwd_text)
+    assert m_schema, "schema.sql 里找不到 training_sets.file_path 的列注释"
+    assert m_fwd, "0006/forward.sql 里找不到 training_sets.file_path 的列注释"
+    assert m_schema.group(1) == m_fwd.group(1), (
+        "schema.sql 与 0006/forward.sql 的 file_path 列注释文字不一致:\n"
+        f"  schema.sql：{m_schema.group(1)!r}\n"
+        f"  forward.sql：{m_fwd.group(1)!r}"
+    )
+
+
+def test_migration_0006_check_ast_matches_schema_sql():
+    """0006/forward.sql 与 schema.sql 的 ck_training_sets_file_path_relative CHECK AST 必须等价。"""
+    schema_stmts = [s.stmt for s in pglast.parse_sql((MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8"))]
+    schema_ts = next(
+        stmt for stmt in schema_stmts
+        if stmt.__class__.__name__ == "CreateStmt"
+        and stmt.relation
+        and stmt.relation.relname == "training_sets"
+    )
+    schema_check = next(
+        e for e in schema_ts.tableElts
+        if isinstance(e, Constraint)
+        and e.contype == ConstrType.CONSTR_CHECK
+        and e.conname == "ck_training_sets_file_path_relative"
+    )
+
+    fwd_stmts = [s.stmt for s in pglast.parse_sql((MIG_0006 / "forward.sql").read_text(encoding="utf-8"))]
+    fwd_check = next(
+        cmd.def_
+        for stmt in fwd_stmts
+        if isinstance(stmt, AlterTableStmt)
+        and stmt.relation
+        and stmt.relation.schemaname == "public"
+        and stmt.relation.relname == "training_sets"
+        for cmd in (stmt.cmds or ())
+        if cmd.subtype == AlterTableType.AT_AddConstraint
+        and isinstance(cmd.def_, Constraint)
+        and cmd.def_.contype == ConstrType.CONSTR_CHECK
+        and cmd.def_.conname == "ck_training_sets_file_path_relative"
+    )
+
+    schema_expr = pglast.stream.RawStream()(schema_check.raw_expr)
+    fwd_expr = pglast.stream.RawStream()(fwd_check.raw_expr)
+    assert schema_expr == fwd_expr, (
+        f"0006/forward.sql 与 schema.sql CHECK AST 不一致:\n  schema={schema_expr}\n  0006={fwd_expr}"
+    )

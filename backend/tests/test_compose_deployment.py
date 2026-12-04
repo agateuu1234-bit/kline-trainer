@@ -129,16 +129,28 @@ def test_every_published_host_port_defaults_to_loopback():
 
 
 def test_training_sets_mount_is_readonly_at_fixed_container_path():
-    """T4-3 / C1-5：只读，且容器内路径固定。
+    """T4-3 / C1-5：只读长格式 bind，容器内路径固定且禁用 create_host_path。
 
-    容器内路径固定很重要：`training_sets.file_path` 存的就是这个路径，
-    宿主目录怎么变都不用改数据库。
+    容器内路径固定为 /data/training-sets（与 api environment.TRAINING_SETS_DIR 对齐），
+    宿主目录怎么变都不用改数据库；禁用 create_host_path 防止宿主目录拼错时 Docker 自动建空目录。
     """
-    volumes = [str(v) for v in _services()["api"]["volumes"]]
-    matching = [v for v in volumes if f":{TRAINING_SETS_CONTAINER_PATH}:" in v]
-    assert matching, f"api 没有挂到 {TRAINING_SETS_CONTAINER_PATH}: {volumes!r}"
+    volumes = _services()["api"]["volumes"]
+    matching = [
+        v
+        for v in volumes
+        if isinstance(v, dict)
+        and v.get("type") == "bind"
+        and v.get("target") == TRAINING_SETS_CONTAINER_PATH
+    ]
+    assert matching, (
+        f"api 没有长格式 bind 挂载到 {TRAINING_SETS_CONTAINER_PATH}: {volumes!r}"
+    )
     for entry in matching:
-        assert entry.endswith(":ro"), f"训练组挂载不是只读: {entry!r}"
+        assert entry.get("read_only") is True, f"训练组挂载不是只读: {entry!r}"
+        bind_opts = entry.get("bind")
+        assert isinstance(bind_opts, dict) and bind_opts.get("create_host_path") is False, (
+            f"训练组 bind 挂载必须显式设置 bind.create_host_path: false: {entry!r}"
+        )
 
 
 def test_pull_type_images_are_digest_pinned():
@@ -188,9 +200,30 @@ def test_database_url_uses_required_variable_syntax():
 
 def test_training_sets_host_dir_uses_required_variable_syntax():
     """宿主训练组目录同样没有合理默认值：配错会导致 download 一律 404，症状很难认。"""
-    volumes = [str(v) for v in _services()["api"]["volumes"]]
-    matching = [v for v in volumes if f":{TRAINING_SETS_CONTAINER_PATH}:" in v]
-    assert matching, "找不到训练组挂载项"
-    assert all(v.startswith("${TRAINING_SETS_HOST_DIR:?") for v in matching), (
-        f"训练组宿主目录没有用必需变量语法: {matching!r}"
+    volumes = _services()["api"]["volumes"]
+    matching = [
+        v
+        for v in volumes
+        if isinstance(v, dict)
+        and v.get("type") == "bind"
+        and v.get("target") == TRAINING_SETS_CONTAINER_PATH
+    ]
+    assert matching, "找不到训练组长格式 bind 挂载项"
+    for entry in matching:
+        source = str(entry.get("source", ""))
+        assert source.startswith("${TRAINING_SETS_HOST_DIR:?"), (
+            f"训练组宿主目录没有用必需变量语法: {source!r}"
+        )
+        assert source.endswith("}"), f"训练组宿主目录变量语法未闭合: {source!r}"
+        assert "${TRAINING_SETS_HOST_DIR:-" not in source, (
+            "用了默认值语法 —— 挡不住空串"
+        )
+
+
+def test_api_sets_fixed_training_sets_dir_env():
+    """api 容器内必须固定注入 TRAINING_SETS_DIR=/data/training-sets，防止宿主 .env 误覆盖。"""
+    env = _services()["api"]["environment"]
+    assert env.get("TRAINING_SETS_DIR") == TRAINING_SETS_CONTAINER_PATH, (
+        f"api environment.TRAINING_SETS_DIR 必须固定为 {TRAINING_SETS_CONTAINER_PATH!r}，"
+        f"实际: {env.get('TRAINING_SETS_DIR')!r}"
     )

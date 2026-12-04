@@ -85,7 +85,11 @@ public struct PriceRange: Equatable, Sendable {
         self.max = max
     }
 
-    /// plan §3 L142-161 字面：含 BOLL / MA66 + 5% 上下扩展
+    /// 可见振幅上下留白比例（各 8%，主体约占主图 86.2%，对齐主流看盘软件自适应纵轴比例）
+    static let paddingRatio: Double = 0.08
+
+    /// 计算可见区间（蜡烛 + BOLL + MA66）价格值域，按可见振幅 (hi - lo) 上下等比留白；
+    /// hi == lo 退化区间沿用 NonDegenerateRange 对称兜底保 span > 0。
     public static func calculate(from candles: ArraySlice<KLineCandle>) -> PriceRange {
         guard !candles.isEmpty else { return PriceRange(min: 0, max: 1) }
         var lo = candles.map(\.low).min()!
@@ -95,9 +99,11 @@ public struct PriceRange: Equatable, Sendable {
             if let bl = c.bollLower { lo = Swift.min(lo, bl) }
             if let ma = c.ma66 { hi = Swift.max(hi, ma); lo = Swift.min(lo, ma) }
         }
-        lo *= 0.95
-        hi *= 1.05
-        return PriceRange(min: lo, max: hi)
+        let span = hi - lo
+        let pad = span > 0
+            ? span * paddingRatio
+            : Swift.max(abs(lo) * paddingRatio, 1e-6)
+        return PriceRange(min: lo - pad, max: hi + pad)
     }
 }
 
@@ -160,6 +166,26 @@ public struct CoordinateMapper: Equatable, Sendable {
             return approx - 1
         }
         return approx
+    }
+
+    /// 就近吸附到最近 K 线中心（同 CrosshairLayout.snappedCandleIndex 语义）。
+    /// 先以 round((x - pixelShift) / candleStep) 定种子，再在 {seed-1, seed, seed+1} 中
+    /// 取距 rounded `indexToX` 最近者（严格 `<`，等距偏向较小 index）。
+    public func nearestIndex(forX x: CGFloat) -> Int {
+        let step = viewport.geometry.candleStep
+        guard step.isFinite, step > 0, x.isFinite else { return viewport.startIndex }
+        let logical = x - viewport.pixelShift
+        let seed = viewport.startIndex + Int((logical / step).rounded(.toNearestOrAwayFromZero))
+        var best = seed - 1
+        var bestDist = abs(indexToX(seed - 1) - x)
+        for cand in [seed, seed + 1] {
+            let d = abs(indexToX(cand) - x)
+            if d < bestDist {
+                best = cand
+                bestDist = d
+            }
+        }
+        return best
     }
 
     public func yToPrice(_ y: CGFloat) -> Double {

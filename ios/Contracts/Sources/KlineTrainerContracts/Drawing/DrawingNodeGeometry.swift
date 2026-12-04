@@ -26,11 +26,14 @@ public enum DrawingNodeGeometry {
     /// 两者量纲不同：线是一维带宽，节点是二维圆盘。11 ≥ 8 保证「节点附近凡线命中的点、节点也命中」。
     public static let hitRadius: CGFloat = 11
 
-    /// D122：本构建**画得出节点**的工具表。P1c 后续切片加工具 = **加一行**。
-    /// ⚠️ 与 `DrawingToolType.implemented` 的相等由 `nodeTableIsSetEquality` 钉死（集合等式，两个方向）。
-    /// ⚠️ **P2 会打破这个等式**：母 spec §6 把周期线 / 斐波那契列为「无节点」工具，它们进 `implemented`
-    ///    的那一天，该断言必须连同本表一起重新论证 —— ⛔ 不得简单地把它们塞进本表了事。
-    public static let toolsWithNodes: Set<DrawingToolType> = [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave]
+    /// D122 / P2b：本构建**画得出节点**的工具表（8 个含 `.timeRuler`）。
+    /// 与 `toolsWithoutNodes`（`.cycle`, `.fib`）构成对 `DrawingToolType.implemented`（10 个）的互斥完备分区（由 `nodeTableIsSetEquality` 钉死）。
+    public static let toolsWithNodes: Set<DrawingToolType> = [
+        .horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .timeRuler,
+    ]
+
+    /// P2b 无节点工具表（D175：周期线 / 斐波那契通过竖线拖拽直接编辑，不渲染节点圆点）。
+    public static let toolsWithoutNodes: Set<DrawingToolType> = [.cycle, .fib]
 
     /// 一个节点记号。`index` 恒为该锚点在 `drawing.anchors` 里的**原下标**（D131 / §3.5）。
     public enum NodeMark: Equatable {
