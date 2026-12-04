@@ -1,0 +1,2719 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>K 线训练器 · 首页与设置交互原型设计稿</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    --wb-bg: #e7ebf3;
+    --wb-bar: rgba(255, 255, 255, 0.88);
+    --wb-border: rgba(15, 23, 42, 0.10);
+    --wb-text: #0f172a;
+    --wb-sub: #475569;
+
+    /* iOS Canvas & Surfaces - Light */
+    --bg-canvas: #F2F3F7;
+    --bg-card: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-muted: #E9ECF2;
+    --bg-sheet: #F2F3F7;
+    --bg-overlay: rgba(15, 23, 42, 0.42);
+    --bg-frosted: rgba(255, 255, 255, 0.88);
+    --hairline: rgba(15, 23, 42, 0.08);
+    --hairline-strong: rgba(15, 23, 42, 0.14);
+
+    --text-primary: #111827;
+    --text-secondary: #6B7280;
+    --text-tertiary: #9CA3AF;
+
+    /* A-share & HIG semantic palette */
+    --profit: #D62828;
+    --profit-soft: rgba(214, 40, 40, 0.10);
+    --loss: #1F9D55;
+    --loss-soft: rgba(31, 157, 85, 0.10);
+    --accent: #2563EB;
+    --accent-soft: rgba(37, 99, 235, 0.12);
+    --accent-grad: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+    --warn: #D97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --review-prog: #EA580C;
+    --review-prog-soft: rgba(234, 88, 12, 0.12);
+    --review-saved: #0D9488;
+    --review-saved-soft: rgba(13, 148, 136, 0.12);
+    --purple: #7C3AED;
+    --indigo: #4F46E5;
+    --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-modal: 0 24px 48px rgba(15, 23, 42, 0.24);
+    --bezel: #18181b;
+    --bezel-ring: #3f3f46;
+  }
+
+  html[data-theme="dark"] {
+    --wb-bg: #050608;
+    --wb-bar: rgba(22, 24, 31, 0.90);
+    --wb-border: rgba(255, 255, 255, 0.10);
+    --wb-text: #F3F4F6;
+    --wb-sub: #9CA3AF;
+
+    /* OLED-friendly Dark */
+    --bg-canvas: #0B0C0F;
+    --bg-card: #16181F;
+    --bg-elevated: #1E212B;
+    --bg-muted: #232734;
+    --bg-sheet: #111318;
+    --bg-overlay: rgba(0, 0, 0, 0.62);
+    --bg-frosted: rgba(30, 33, 43, 0.90);
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.15);
+
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
+    --text-tertiary: #6B7280;
+
+    --profit: #F24950;
+    --profit-soft: rgba(242, 73, 80, 0.16);
+    --loss: #2ECC71;
+    --loss-soft: rgba(46, 204, 113, 0.16);
+    --accent: #3B82F6;
+    --accent-soft: rgba(59, 130, 246, 0.18);
+    --accent-grad: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
+    --warn: #F59E0B;
+    --warn-soft: rgba(245, 158, 11, 0.16);
+    --review-prog: #F97316;
+    --review-prog-soft: rgba(249, 115, 22, 0.16);
+    --review-saved: #14B8A6;
+    --review-saved-soft: rgba(20, 184, 166, 0.16);
+    --purple: #8B5CF6;
+    --indigo: #6366F1;
+    --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.65);
+    --bezel: #09090b;
+    --bezel-ring: #27272a;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--wb-bg);
+    color: var(--wb-text);
+    min-height: 100vh;
+    transition: background 0.22s ease, color 0.22s ease;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  /* ===== Top Workbench Toolbar ===== */
+  .wb-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    background: var(--wb-bar);
+    border-bottom: 1px solid var(--wb-border);
+    padding: 10px 18px;
+  }
+
+  .wb-inner {
+    max-width: 1480px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    justify-content: space-between;
+  }
+
+  .wb-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .wb-brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .wb-brand-sub {
+    font-size: 11px;
+    color: var(--wb-sub);
+  }
+
+  .wb-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .wb-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(120, 120, 128, 0.12);
+    padding: 3px;
+    border-radius: 10px;
+  }
+
+  .wb-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    padding: 0 6px;
+  }
+
+  .wb-btn {
+    border: none;
+    background: transparent;
+    color: var(--wb-sub);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+
+  .wb-btn:hover {
+    color: var(--wb-text);
+  }
+
+  .wb-btn.active {
+    background: var(--bg-card);
+    color: var(--wb-text);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
+  /* ===== Stage & Grid Layouts ===== */
+  .stage {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 20px 18px 36px;
+  }
+
+  .interactive-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .hint-pill {
+    font-size: 12px;
+    color: var(--wb-sub);
+    background: var(--wb-bar);
+    border: 1px solid var(--wb-border);
+    padding: 6px 14px;
+    border-radius: 999px;
+    text-align: center;
+  }
+
+  .grid-stage {
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 28px 22px;
+    justify-items: center;
+  }
+
+  body[data-view="grid"] .interactive-stage { display: none; }
+  body[data-view="grid"] .grid-stage { display: grid; }
+  body[data-view="grid"] .interactive-only { display: none !important; }
+
+  .grid-card-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .grid-caption {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--wb-text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .grid-caption span {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    background: rgba(120, 120, 128, 0.14);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  /* ===== Realistic iPhone 16 Pro Shell (393x852) ===== */
+  .iphone-scale-box {
+    width: 393px;
+    height: 852px;
+    position: relative;
+  }
+
+  @media (max-height: 940px) {
+    .interactive-stage .iphone-scale-box {
+      transform: scale(0.88);
+      transform-origin: top center;
+      margin-bottom: -102px;
+    }
+  }
+
+  .grid-stage .iphone-scale-box {
+    transform: scale(0.84);
+    transform-origin: top center;
+    margin-bottom: -136px;
+  }
+
+  .iphone-frame {
+    width: 393px;
+    height: 852px;
+    border-radius: 52px;
+    background: var(--bezel);
+    padding: 11px;
+    box-shadow:
+      0 0 0 2px var(--bezel-ring),
+      0 26px 64px rgba(15, 23, 42, 0.34),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+    position: relative;
+  }
+
+  .iphone-screen {
+    width: 100%;
+    height: 100%;
+    border-radius: 42px;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Status Bar + Dynamic Island */
+  .ios-statusbar {
+    height: 50px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    flex-shrink: 0;
+    z-index: 15;
+    position: relative;
+  }
+
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 33px;
+    background: #000;
+    border-radius: 20px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 10px;
+  }
+
+  .island-lens {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #3b82f6 0%, #0f172a 55%, #000 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .home-indicator {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 134px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--text-primary);
+    opacity: 0.24;
+    z-index: 60;
+    pointer-events: none;
+  }
+
+  /* ===== Home Screen Content ===== */
+  .screen-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 16px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    scrollbar-width: none;
+  }
+  .screen-scroll::-webkit-scrollbar { display: none; }
+
+  .home-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 2px;
+  }
+
+  .app-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(145deg, #1E293B, #0F172A);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .app-title {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+  }
+
+  .app-subtitle {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 1px;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .cache-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--hairline);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+    transition: transform 0.12s ease;
+  }
+
+  .cache-pill:active { transform: scale(0.96); }
+
+  .dot-status {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #10B981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  }
+
+  .dot-status.empty {
+    background: var(--warn);
+    box-shadow: 0 0 0 3px var(--warn-soft);
+  }
+
+  .gear-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--hairline);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+    transition: transform 0.12s ease;
+  }
+
+  .gear-btn:active { transform: scale(0.94); }
+
+  /* Config Error Banner */
+  .error-banner {
+    background: var(--profit-soft);
+    border: 1px solid rgba(214, 40, 40, 0.24);
+    border-radius: 14px;
+    padding: 11px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .error-banner-text {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--profit);
+    font-weight: 600;
+  }
+
+  .error-recover-btn {
+    border: none;
+    background: var(--profit);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 6px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  /* Hero Asset Card */
+  .hero-card {
+    background: var(--bg-card);
+    border-radius: 20px;
+    padding: 16px 16px 14px;
+    box-shadow: var(--shadow-card);
+    border: 1px solid var(--hairline);
+  }
+
+  .hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .hero-label-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .eye-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 2px 4px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .return-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .return-pill.up {
+    background: var(--profit-soft);
+    color: var(--profit);
+  }
+
+  .return-pill.down {
+    background: var(--loss-soft);
+    color: var(--loss);
+  }
+
+  .return-pill.flat {
+    background: var(--bg-muted);
+    color: var(--text-secondary);
+  }
+
+  .hero-main {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 8px 0 14px;
+  }
+
+  .hero-balance {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+
+  .hero-subline {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 4px;
+  }
+
+  .sparkline-box {
+    width: 104px;
+    height: 44px;
+    flex-shrink: 0;
+  }
+
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-top: 1px solid var(--hairline);
+    padding-top: 11px;
+  }
+
+  .kpi-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 6px;
+    position: relative;
+  }
+
+  .kpi-item:first-child { padding-left: 0; }
+  .kpi-item:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    top: 4px;
+    bottom: 4px;
+    width: 1px;
+    background: var(--hairline);
+  }
+
+  .kpi-item.clickable {
+    cursor: pointer;
+    border-radius: 8px;
+  }
+
+  .kpi-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .kpi-value {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  /* Primary CTA */
+  .cta-primary {
+    width: 100%;
+    border: none;
+    border-radius: 16px;
+    padding: 13px 16px;
+    background: var(--accent-grad);
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.26);
+    transition: transform 0.14s ease, filter 0.14s ease;
+    text-align: left;
+  }
+
+  .cta-primary:active { transform: scale(0.985); }
+
+  .cta-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .cta-icon-circle {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.18);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+
+  .live-pulse {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #34D399;
+    border: 2px solid #2563EB;
+  }
+
+  .cta-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .cta-sub {
+    font-size: 11px;
+    opacity: 0.86;
+    margin-top: 2px;
+  }
+
+  .cta-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .empty-cache-card {
+    border: 1.5px dashed var(--warn);
+    background: var(--warn-soft);
+    border-radius: 16px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .empty-cache-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-primary);
+  }
+
+  .empty-cache-btn {
+    border: none;
+    border-radius: 11px;
+    padding: 10px 14px;
+    background: var(--warn);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  /* History Section */
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 2px;
+  }
+
+  .section-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .section-count {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .filter-strip {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .filter-strip::-webkit-scrollbar { display: none; }
+
+  .filter-chip {
+    border: 1px solid var(--hairline);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.14s ease;
+  }
+
+  .filter-chip.active {
+    background: var(--text-primary);
+    color: var(--bg-card);
+    border-color: var(--text-primary);
+  }
+
+  .history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .history-row {
+    background: var(--bg-card);
+    border-radius: 15px;
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+    padding: 11px 13px 11px 16px;
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    transition: transform 0.12s ease;
+  }
+
+  .history-row:active { transform: scale(0.985); }
+
+  .row-accent {
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 3.5px;
+    border-radius: 0 3px 3px 0;
+  }
+  .row-accent.positive { background: var(--profit); }
+  .row-accent.negative { background: var(--loss); }
+  .row-accent.zero { background: var(--text-tertiary); }
+
+  .row-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .row-stock {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .row-code {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-left: 4px;
+  }
+
+  .row-profit {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .row-profit.positive { color: var(--profit); }
+  .row-profit.negative { color: var(--loss); }
+  .row-profit.zero { color: var(--text-primary); }
+
+  .row-meta {
+    margin-top: 5px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .row-bottom {
+    margin-top: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .row-cap {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .chips-wrap {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .tag-chip {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .tag-chip.replay { background: var(--accent-soft); color: var(--accent); }
+  .tag-chip.review-prog { background: var(--review-prog-soft); color: var(--review-prog); }
+  .tag-chip.review-saved { background: var(--review-saved-soft); color: var(--review-saved); }
+  .tag-chip.protected { background: var(--warn-soft); color: var(--warn); }
+
+  .empty-history {
+    background: var(--bg-card);
+    border-radius: 16px;
+    border: 1px solid var(--hairline);
+    padding: 36px 16px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 13px;
+  }
+
+  /* ===== Center Overlay Modal (History Action & Reset Confirm) ===== */
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--bg-overlay);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    z-index: 50;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .modal-backdrop.open { display: flex; }
+
+  .center-card {
+    width: 100%;
+    max-width: 306px;
+    background: var(--bg-frosted);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 22px;
+    padding: 20px;
+    box-shadow: var(--shadow-modal);
+    color: var(--text-primary);
+  }
+
+  .center-title {
+    font-size: 17px;
+    font-weight: 700;
+    text-align: center;
+  }
+
+  .center-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-align: center;
+    margin-top: 3px;
+  }
+
+  .mini-metrics {
+    margin: 14px 0 16px;
+    background: rgba(120, 120, 128, 0.10);
+    border-radius: 13px;
+    padding: 10px 8px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    text-align: center;
+    gap: 4px;
+  }
+
+  .mini-m-label { font-size: 10.5px; color: var(--text-secondary); }
+  .mini-m-val { font-size: 12.5px; font-weight: 700; margin-top: 2px; }
+
+  .action-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sheet-action-btn {
+    width: 100%;
+    border: 1px solid var(--hairline-strong);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border-radius: 13px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .sheet-action-btn.primary {
+    background: var(--accent-soft);
+    border-color: rgba(37, 99, 235, 0.25);
+    color: var(--accent);
+  }
+
+  .sheet-action-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .modal-btn-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 16px;
+  }
+
+  .btn-cancel {
+    border: 1px solid var(--hairline-strong);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border-radius: 12px;
+    padding: 11px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-danger {
+    border: none;
+    background: var(--profit);
+    color: #fff;
+    border-radius: 12px;
+    padding: 11px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  /* ===== Settings Sheet (InsetGrouped NavigationStack) ===== */
+  .sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.36);
+    z-index: 35;
+    display: none;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  .sheet-backdrop.open { display: flex; }
+
+  .sheet-container {
+    height: 91%;
+    background: var(--bg-sheet);
+    border-radius: 26px 26px 0 0;
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.25);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .sheet-grabber {
+    width: 38px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: var(--text-tertiary);
+    opacity: 0.45;
+    margin: 8px auto 2px;
+    flex-shrink: 0;
+  }
+
+  .nav-bar {
+    height: 46px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
+  }
+
+  .nav-title {
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .nav-link {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-size: 14px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    padding: 4px 2px;
+  }
+
+  .sheet-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px 34px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    scrollbar-width: none;
+  }
+  .sheet-body::-webkit-scrollbar { display: none; }
+
+  .grouped-section-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 0 12px 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+
+  .grouped-card {
+    background: var(--bg-card);
+    border-radius: 15px;
+    border: 1px solid var(--hairline);
+    overflow: hidden;
+  }
+
+  .grouped-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 13px;
+    min-height: 48px;
+    position: relative;
+    background: transparent;
+    border: none;
+    width: 100%;
+    text-align: left;
+    color: var(--text-primary);
+    font-family: inherit;
+  }
+
+  .grouped-row.clickable { cursor: pointer; }
+  .grouped-row.clickable:active { background: rgba(120, 120, 128, 0.08); }
+
+  .grouped-row + .grouped-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 51px;
+    right: 0;
+    height: 1px;
+    background: var(--hairline);
+  }
+
+  .row-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .sf-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex-shrink: 0;
+  }
+
+  .row-title {
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  .row-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .muted-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(120, 120, 128, 0.14);
+    color: var(--text-secondary);
+  }
+
+  /* Segmented Control */
+  .ios-segment {
+    display: inline-flex;
+    background: rgba(120, 120, 128, 0.14);
+    padding: 2px;
+    border-radius: 9px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .seg-btn.active {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  }
+
+  /* Subpage Cards */
+  .sub-card {
+    background: var(--bg-card);
+    border-radius: 16px;
+    border: 1px solid var(--hairline);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .sub-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .sub-card-title {
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .usage-bar {
+    height: 9px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+    display: flex;
+  }
+
+  .usage-fill-used {
+    background: linear-gradient(90deg, #0D9488, #2563EB);
+    transition: width 0.25s ease;
+  }
+
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 7px;
+  }
+
+  .preset-btn {
+    border: 1px solid var(--hairline-strong);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    border-radius: 10px;
+    padding: 7px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .preset-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .ios-input-wrap {
+    display: flex;
+    align-items: center;
+    background: var(--bg-canvas);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    padding: 9px 12px;
+    gap: 8px;
+  }
+
+  .ios-input {
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    width: 100%;
+  }
+
+  .ios-input-unit {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .btn-full {
+    width: 100%;
+    border: none;
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .btn-full.primary { background: var(--accent); color: #fff; }
+  .btn-full.soft { background: var(--accent-soft); color: var(--accent); }
+  .btn-full.danger-soft { background: var(--profit-soft); color: var(--profit); }
+
+  .progress-track {
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+  }
+
+  .progress-bar {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width 0.2s ease;
+  }
+
+  .cached-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 0;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cached-item:first-of-type { border-top: none; padding-top: 2px; }
+
+  .trash-btn {
+    border: none;
+    background: var(--profit-soft);
+    color: var(--profit);
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .trash-btn.protected {
+    background: var(--bg-muted);
+    color: var(--text-tertiary);
+    cursor: not-allowed;
+  }
+
+  /* iOS Switch */
+  .ios-switch {
+    position: relative;
+    width: 48px;
+    height: 28px;
+    border-radius: 999px;
+    background: rgba(120, 120, 128, 0.30);
+    border: none;
+    cursor: pointer;
+    transition: background 0.18s ease;
+    padding: 2px;
+    flex-shrink: 0;
+  }
+
+  .ios-switch.on { background: #34C759; }
+
+  .ios-switch-knob {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.22);
+    transition: transform 0.18s ease;
+    display: block;
+  }
+
+  .ios-switch.on .ios-switch-knob { transform: translateX(20px); }
+
+  .calc-preview {
+    background: var(--accent-soft);
+    border: 1px solid rgba(37, 99, 235, 0.20);
+    border-radius: 13px;
+    padding: 12px;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .info-note {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.48;
+    padding: 0 4px;
+  }
+
+  /* Toast */
+  .ios-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 26px;
+    transform: translateX(-50%) translateY(16px);
+    background: rgba(17, 24, 39, 0.92);
+    color: #fff;
+    padding: 9px 15px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    z-index: 80;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.2s ease;
+    max-width: 340px;
+    text-align: center;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.26);
+  }
+
+  .ios-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+</style>
+</head>
+<body data-view="interactive">
+
+  <!-- Top Workbench Toolbar -->
+  <header class="wb-toolbar">
+    <div class="wb-inner">
+      <div class="wb-brand">
+        <div class="brand-mark" style="width:30px;height:30px;border-radius:8px;">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <line x1="5" y1="2" x2="5" y2="16" stroke="#F24950" stroke-width="1.6" stroke-linecap="round"/>
+            <rect x="3" y="5" width="4" height="6.5" rx="1" fill="#F24950"/>
+            <line x1="13" y1="3" x2="13" y2="15" stroke="#2ECC71" stroke-width="1.6" stroke-linecap="round"/>
+            <rect x="11" y="6.5" width="4" height="5.5" rx="1" fill="#2ECC71"/>
+          </svg>
+        </div>
+        <div>
+          <div class="wb-brand-title">K 线训练器 · 首页与设置 UI 升级原型</div>
+          <div class="wb-brand-sub">iOS HIG / A 股红涨绿跌（无正负号）· 盲测匿名保护 · 可切换交互原型与多屏平铺</div>
+        </div>
+      </div>
+
+      <div class="wb-controls">
+        <div class="wb-group">
+          <button class="wb-btn active" data-view-btn="interactive" onclick="setViewMode('interactive')">交互原型</button>
+          <button class="wb-btn" data-view-btn="grid" onclick="setViewMode('grid')">全页平铺 (6屏)</button>
+        </div>
+
+        <div class="wb-group interactive-only">
+          <span class="wb-label">场景</span>
+          <button class="wb-btn active" data-scene-btn="continue" onclick="setScene('continue')">继续训练</button>
+          <button class="wb-btn" data-scene-btn="start" onclick="setScene('start')">开始训练</button>
+          <button class="wb-btn" data-scene-btn="empty" onclick="setScene('empty')">空缓存</button>
+          <button class="wb-btn" data-scene-btn="error" onclick="setScene('error')">配置异常</button>
+        </div>
+
+        <div class="wb-group interactive-only">
+          <span class="wb-label">直达</span>
+          <button class="wb-btn active" data-jump-btn="home" onclick="jumpPage('home')">首页</button>
+          <button class="wb-btn" data-jump-btn="historyModal" onclick="jumpPage('historyModal')">历史弹窗</button>
+          <button class="wb-btn" data-jump-btn="settings" onclick="jumpPage('settings')">设置</button>
+          <button class="wb-btn" data-jump-btn="cache" onclick="jumpPage('cache')">离线缓存</button>
+          <button class="wb-btn" data-jump-btn="capital" onclick="jumpPage('capital')">初始资金</button>
+          <button class="wb-btn" data-jump-btn="commission" onclick="jumpPage('commission')">佣金免5</button>
+          <button class="wb-btn" data-jump-btn="resetModal" onclick="jumpPage('resetModal')">重置确认</button>
+        </div>
+
+        <div class="wb-group">
+          <button class="wb-btn active" data-theme-btn="light" onclick="setTheme('light')">☀️ 白天</button>
+          <button class="wb-btn" data-theme-btn="dark" onclick="setTheme('dark')">🌙 夜间</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <!-- Mode 1: Interactive Single Device -->
+    <section class="interactive-stage">
+      <div class="hint-pill">
+        可点击体验：眼睛隐匿资金 · 缓存胶囊 / 齿轮进设置 · 筛选记录 · 点击历史行出操作弹窗 · 离线缓存模拟批量下载与取消（含对局占用保护）· 实时试算佣金
+      </div>
+      <div class="iphone-scale-box" id="interactive-device"></div>
+    </section>
+
+    <!-- Mode 2: 6-Screen Overview Grid -->
+    <section class="grid-stage" id="grid-stage"></section>
+  </main>
+
+<script>
+(() => {
+  const MAX_CACHED_SETS = 20;
+
+  // ===== SVG SF-Symbol-inspired Icons =====
+  const ICONS = {
+    gear: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>`,
+    eyeOff: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
+    play: `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+    chevronRight: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+    chevronLeft: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+    wallet: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12V8H6a2 2 0 0 1-2-2c0-1.1.9-2 2-2h12v4"/><path d="M4 6v12c0 1.1.9 2 2 2h14v-4"/><path d="M18 12a2 2 0 0 0-2 2c0 1.1.9 2 2 2h4v-4h-4z"/></svg>`,
+    percent: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>`,
+    refresh: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`,
+    cloudDown: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 17l4 4 4-4"/><path d="M12 12v9"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"/></svg>`,
+    palette: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>`,
+    shield: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
+    info: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+    trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
+    chartSearch: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>`,
+    replay: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`
+  };
+
+  // ===== Sample Domain Data =====
+  const SAMPLE_RECORDS = [
+    {
+      id: 105, dateTime: "2026-12-03 19:42", name: "贵州茅台", code: "600519.SH",
+      startMonth: "2025年11月", totalCapital: 1040379.50, profit: 48620.50, returnRate: 0.0467,
+      maxDrawdown: -0.0285, trades: "买4 / 卖3", sign: "positive",
+      replayInProgress: false, reviewMarker: "saved"
+    },
+    {
+      id: 104, dateTime: "2026-12-02 21:15", name: "平安银行", code: "000001.SZ",
+      startMonth: "2025年09月", totalCapital: 1058829.70, profit: -18450.20, returnRate: -0.0174,
+      maxDrawdown: -0.0492, trades: "买3 / 卖3", sign: "negative",
+      replayInProgress: true, reviewMarker: "inProgress"
+    },
+    {
+      id: 103, dateTime: "2026-12-01 14:20", name: "宁德时代", code: "300750.SZ",
+      startMonth: "2025年06月", totalCapital: 1026689.70, profit: 32140.00, returnRate: 0.0313,
+      maxDrawdown: -0.0310, trades: "买5 / 卖4", sign: "positive",
+      replayInProgress: false, reviewMarker: "none"
+    },
+    {
+      id: 102, dateTime: "2026-11-28 20:08", name: "招商银行", code: "600036.SH",
+      startMonth: "2025年04月", totalCapital: 1026689.70, profit: 0.00, returnRate: 0.0000,
+      maxDrawdown: 0.0000, trades: "买0 / 卖0", sign: "zero",
+      replayInProgress: false, reviewMarker: "none"
+    },
+    {
+      id: 101, dateTime: "2026-11-26 11:30", name: "比亚迪", code: "002594.SZ",
+      startMonth: "2025年03月", totalCapital: 1000000.00, profit: 26689.70, returnRate: 0.0267,
+      maxDrawdown: -0.0195, trades: "买2 / 卖2", sign: "positive",
+      replayInProgress: true, reviewMarker: "saved"
+    }
+  ];
+
+  const INITIAL_CACHE_ITEMS = [
+    { id: "c1", code: "000001.SZ", name: "平安银行", range: "2025-09-01 → 2026-05-05", sizeMB: 4.1, file: "000001.SZ_1756656000.sqlite", protectedByPending: true },
+    { id: "c2", code: "600519.SH", name: "贵州茅台", range: "2025-11-03 → 2026-06-30", sizeMB: 3.9, file: "600519.SH_1762099200.sqlite", protectedByPending: false },
+    { id: "c3", code: "300750.SZ", name: "宁德时代", range: "2025-08-01 → 2026-04-01", sizeMB: 3.8, file: "300750.SZ_1754006400.sqlite", protectedByPending: false },
+    { id: "c4", code: "600036.SH", name: "招商银行", range: "2025-04-01 → 2025-12-15", sizeMB: 4.0, file: "600036.SH_1743465600.sqlite", protectedByPending: false },
+    { id: "c5", code: "002594.SZ", name: "比亚迪", range: "2025-03-03 → 2025-11-10", sizeMB: 3.7, file: "002594.SZ_1740960000.sqlite", protectedByPending: false }
+  ];
+
+  // ===== Mutable State for Interactive Mode =====
+  const state = {
+    viewMode: "interactive",
+    theme: "light",
+    displayMode: "light", // system | light | dark
+    scene: "continue",    // continue | start | empty | error
+    privacyHidden: false,
+    filter: "all",        // all | profit | loss | active | reviewed
+    totalCapital: 1089000,
+    initialCapital: 1000000,
+    commissionTenThousandth: 1.000,
+    minCommissionEnabled: true,
+    totalSessions: 18,
+    winRate: 61,
+    hasPending: true,
+    configError: false,
+    cachedItems: INITIAL_CACHE_ITEMS.map(x => ({ ...x })),
+    // Navigation & Overlays
+    sheetOpen: false,
+    settingsRoute: "root", // root | cache | capital | commission
+    historyModalRecordId: null,
+    resetModalOpen: false,
+    clearCacheConfirmOpen: false,
+    // Form drafts
+    capitalDraftWan: "100",
+    capitalDraftError: "",
+    commissionDraft: "1.000",
+    commissionDraftError: "",
+    downloadCountInput: "5",
+    downloadState: {
+      running: false,
+      done: 0,
+      total: 5,
+      currentName: "",
+      summary: "",
+      timer: null
+    },
+    toastMsg: "",
+    toastTimer: null
+  };
+
+  // ===== Formatting Helpers =====
+  function fmtMoney(num) {
+    const parts = Math.abs(num).toFixed(2).split(".");
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return parts.join(".");
+  }
+
+  function fmtWan(yuan) {
+    const wan = yuan / 10000;
+    return Number.isInteger(wan) ? String(wan) : wan.toFixed(2).replace(/\.?0+$/, "");
+  }
+
+  function fmtCapitalShort(yuan) {
+    return fmtMoney(yuan).replace(/\.00$/, "");
+  }
+
+  function totalCacheCount(s) {
+    return s.cachedItems.length;
+  }
+
+  function totalCacheMB(s) {
+    return s.cachedItems.reduce((acc, it) => acc + it.sizeMB, 0).toFixed(1);
+  }
+
+  function isItemProtected(s, item) {
+    return s.hasPending && Boolean(item.protectedByPending);
+  }
+
+  function filterRecords(records, filter) {
+    switch (filter) {
+      case "profit": return records.filter(r => r.sign === "positive");
+      case "loss": return records.filter(r => r.sign === "negative");
+      case "active": return records.filter(r => r.replayInProgress || r.reviewMarker === "inProgress");
+      case "reviewed": return records.filter(r => r.reviewMarker === "saved");
+      default: return records;
+    }
+  }
+
+  // ===== Renderers (Shared by Interactive Mode & Overview Grid) =====
+  function renderStatusBar() {
+    return `
+      <div class="ios-statusbar">
+        <span class="num">14:25</span>
+        <div class="dynamic-island"><div class="island-lens"></div></div>
+        <div class="status-icons">
+          <svg width="16" height="11" viewBox="0 0 18 12" fill="currentColor">
+            <rect x="0" y="7" width="3" height="5" rx="0.8"/>
+            <rect x="4.5" y="5" width="3" height="7" rx="0.8"/>
+            <rect x="9" y="2.5" width="3" height="9.5" rx="0.8"/>
+            <rect x="13.5" y="0" width="3" height="12" rx="0.8"/>
+          </svg>
+          <svg width="15" height="11" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M1.5 4.2a9.5 9.5 0 0 1 13 0"/>
+            <path d="M4.2 7a5.8 5.8 0 0 1 7.6 0"/>
+            <circle cx="8" cy="10" r="1.2" fill="currentColor" stroke="none"/>
+          </svg>
+          <svg width="24" height="12" viewBox="0 0 26 12" fill="none">
+            <rect x="0.8" y="1" width="21" height="10" rx="2.6" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.2"/>
+            <rect x="2.4" y="2.6" width="16" height="6.8" rx="1.4" fill="currentColor"/>
+            <path d="M23.5 4.2v3.6a1.4 1.4 0 0 0 0-3.6z" fill="currentColor" fill-opacity="0.45"/>
+          </svg>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderHomeBody(s, interactive) {
+    const cacheCount = totalCacheCount(s);
+    const delta = s.totalCapital - s.initialCapital;
+    const totalReturnPct = s.initialCapital > 0 ? (delta / s.initialCapital) * 100 : 0;
+    const dirClass = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+    const arrow = delta > 0 ? "↗ " : delta < 0 ? "↘ " : "";
+    const deltaColor = delta > 0 ? "var(--profit)" : delta < 0 ? "var(--loss)" : "var(--text-primary)";
+    const sparkStroke = delta > 0 ? "var(--profit)" : delta < 0 ? "var(--loss)" : "var(--text-secondary)";
+    const sparkHex = delta > 0 ? "#D62828" : delta < 0 ? "#1F9D55" : "#6B7280";
+    const filtered = filterRecords(SAMPLE_RECORDS, s.filter);
+
+    const balanceStr = s.privacyHidden ? "¥ ••••••••" : `¥ ${fmtMoney(s.totalCapital)}`;
+    const returnStr = `${Math.abs(totalReturnPct).toFixed(2)}%`;
+    const deltaStr = s.privacyHidden ? "••••" : `¥ ${fmtMoney(Math.abs(delta))}`;
+    const attrClick = (fn) => interactive ? `onclick="${fn}"` : "";
+
+    let ctaHTML = "";
+    if (cacheCount === 0 && !s.hasPending) {
+      ctaHTML = `
+        <div class="empty-cache-card">
+          <div class="empty-cache-head">
+            <span style="color:var(--warn)">${ICONS.cloudDown}</span>
+            <div>
+              <div style="font-size:13.5px;font-weight:700;">暂无可用离线训练数据</div>
+              <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">请先从飞牛 NAS 下载离线训练组缓存后开始训练</div>
+            </div>
+          </div>
+          <button class="empty-cache-btn" ${attrClick("openSettingsRoute('cache')")}>
+            ${ICONS.cloudDown} 前往下载离线缓存
+          </button>
+        </div>
+      `;
+    } else if (s.hasPending) {
+      ctaHTML = `
+        <button class="cta-primary" ${attrClick("showToast('模拟：已恢复进行中的未完成训练对局')")}>
+          <div class="cta-left">
+            <div class="cta-icon-circle">
+              ${ICONS.play}
+              <span class="live-pulse"></span>
+            </div>
+            <div>
+              <div class="cta-title">继续训练</div>
+              <div class="cta-sub">有未完成对局 · 点击继续训练</div>
+            </div>
+          </div>
+          <span class="cta-badge">继续</span>
+        </button>
+      `;
+    } else {
+      ctaHTML = `
+        <button class="cta-primary" ${attrClick("showToast('模拟：已从 " + cacheCount + " 组本地缓存中随机开启新训练局')")}>
+          <div class="cta-left">
+            <div class="cta-icon-circle">${ICONS.play}</div>
+            <div>
+              <div class="cta-title">开始训练</div>
+              <div class="cta-sub num">随机抽取真实 K 线 · 本地库存 ${cacheCount} 组</div>
+            </div>
+          </div>
+          <span class="cta-badge">开局</span>
+        </button>
+      `;
+    }
+
+    const filterTabs = [
+      { id: "all", label: "全部" },
+      { id: "profit", label: "盈利" },
+      { id: "loss", label: "亏损" },
+      { id: "active", label: "进行中" },
+      { id: "reviewed", label: "已复盘" }
+    ];
+
+    const rowsHTML = filtered.length === 0
+      ? `<div class="empty-history">当前筛选下暂无训练记录</div>`
+      : filtered.map(r => {
+          const profitDisplay = s.privacyHidden
+            ? "••••••"
+            : `¥ ${fmtMoney(r.profit)}（${(Math.abs(r.returnRate) * 100).toFixed(2)}%）`;
+          const settledCapital = Math.max(0, r.totalCapital + r.profit);
+          const capDisplay = s.privacyHidden ? "¥ ••••••" : `¥ ${fmtMoney(settledCapital)}`;
+          const chips = [
+            r.replayInProgress ? `<span class="tag-chip replay">再次训练中</span>` : "",
+            r.reviewMarker === "inProgress" ? `<span class="tag-chip review-prog">复盘中</span>` : "",
+            r.reviewMarker === "saved" ? `<span class="tag-chip review-saved">已复盘</span>` : ""
+          ].join("");
+
+          return `
+            <button class="history-row" ${attrClick(`openHistoryModal(${r.id})`)}>
+              <span class="row-accent ${r.sign}"></span>
+              <div class="row-line">
+                <div>
+                  <span class="row-stock">${r.name}</span>
+                  <span class="row-code num">${r.code}</span>
+                </div>
+                <div class="row-profit ${r.sign} num">${profitDisplay}</div>
+              </div>
+              <div class="row-line row-meta">
+                <span class="num">${r.dateTime}</span>
+                <span class="num">起点 ${r.startMonth}</span>
+              </div>
+              <div class="row-bottom">
+                <span class="row-cap num">结算资金 ${capDisplay}</span>
+                <div class="chips-wrap">${chips}</div>
+              </div>
+            </button>
+          `;
+        }).join("");
+
+    return `
+      <div class="screen-scroll">
+        <div class="home-header">
+          <div class="app-brand">
+            <div class="brand-mark">
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+                <line x1="5" y1="2" x2="5" y2="16" stroke="#F24950" stroke-width="1.7" stroke-linecap="round"/>
+                <rect x="3" y="5" width="4" height="6.5" rx="1" fill="#F24950"/>
+                <line x1="13" y1="3" x2="13" y2="15" stroke="#2ECC71" stroke-width="1.7" stroke-linecap="round"/>
+                <rect x="11" y="6.5" width="4" height="5.5" rx="1" fill="#2ECC71"/>
+              </svg>
+            </div>
+            <div>
+              <div class="app-title">K 线训练器</div>
+              <div class="app-subtitle">A 股多周期实战复盘训练</div>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button class="cache-pill num" ${attrClick("openSettingsRoute('cache')")} title="管理离线缓存">
+              <span class="dot-status ${cacheCount === 0 ? "empty" : ""}"></span>
+              <span>${cacheCount > 0 ? `${cacheCount} 组可用` : "无缓存"}</span>
+            </button>
+            <button class="gear-btn" aria-label="设置" ${attrClick("openSettingsRoute('root')")}>
+              ${ICONS.gear}
+            </button>
+          </div>
+        </div>
+
+        ${s.configError ? `
+          <div class="error-banner">
+            <div class="error-banner-text">本地设置读取异常，当前使用安全默认值，历史对局未受影响</div>
+            <button class="error-recover-btn" ${attrClick("openSettingsRoute('root')")}>前往恢复</button>
+          </div>
+        ` : ""}
+
+        <div class="hero-card">
+          <div class="hero-top">
+            <div class="hero-label-wrap">
+              <span>总资金 (CNY)</span>
+              <button class="eye-btn" aria-label="切换隐私显示" ${attrClick("togglePrivacy()")}>
+                ${s.privacyHidden ? ICONS.eyeOff : ICONS.eye}
+              </button>
+            </div>
+            <span class="return-pill ${dirClass} num">
+              ${s.privacyHidden ? "•••%" : `${arrow}${returnStr}`}
+            </span>
+          </div>
+
+          <div class="hero-main">
+            <div>
+              <div class="hero-balance num">${balanceStr}</div>
+              <div class="hero-subline num">较初始资金 <span style="color:${s.privacyHidden ? 'var(--text-secondary)' : deltaColor};font-weight:700;">${deltaStr}</span></div>
+            </div>
+            <div class="sparkline-box">
+              <svg viewBox="0 0 104 44" width="104" height="44" fill="none">
+                <defs>
+                  <linearGradient id="sparkGrad-${interactive ? 'i' : 'g'}" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="${sparkHex}" stop-opacity="0.28"/>
+                    <stop offset="100%" stop-color="${sparkHex}" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <path d="M2 34 L16 31 L28 35 L42 25 L56 27 L70 16 L85 18 L102 6 L102 42 L2 42 Z" fill="url(#sparkGrad-${interactive ? 'i' : 'g'})"/>
+                <path d="M2 34 L16 31 L28 35 L42 25 L56 27 L70 16 L85 18 L102 6" stroke="${sparkStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="102" cy="6" r="2.8" fill="${sparkStroke}"/>
+              </svg>
+            </div>
+          </div>
+
+          <div class="kpi-strip">
+            <div class="kpi-item">
+              <span class="kpi-label">总局次</span>
+              <span class="kpi-value num">${s.totalSessions} 局</span>
+            </div>
+            <div class="kpi-item">
+              <span class="kpi-label">胜率</span>
+              <span class="kpi-value num">${s.totalSessions > 0 ? s.winRate + "%" : "—"}</span>
+            </div>
+            <div class="kpi-item clickable" ${attrClick("openSettingsRoute('capital')")}>
+              <span class="kpi-label">初始资金 ${ICONS.chevronRight}</span>
+              <span class="kpi-value num">${fmtWan(s.initialCapital)} 万</span>
+            </div>
+          </div>
+        </div>
+
+        ${ctaHTML}
+
+        <div class="section-head">
+          <span class="section-title">训练记录</span>
+          <span class="section-count num">显示 ${filtered.length} / ${SAMPLE_RECORDS.length} 条</span>
+        </div>
+
+        <div class="filter-strip">
+          ${filterTabs.map(t => `
+            <button class="filter-chip ${s.filter === t.id ? "active" : ""}" ${attrClick(`setFilter('${t.id}')`)}>${t.label}</button>
+          `).join("")}
+        </div>
+
+        <div class="history-list">
+          ${rowsHTML}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderHistoryModal(s, interactive) {
+    if (!s.historyModalRecordId) return "";
+    const r = SAMPLE_RECORDS.find(x => x.id === s.historyModalRecordId) || SAMPLE_RECORDS[0];
+    const attrClick = (fn) => interactive ? `onclick="${fn}"` : "";
+    const profitText = `¥${fmtCapitalShort(Math.abs(r.profit))}`;
+    const ddText = `${(Math.abs(r.maxDrawdown) * 100).toFixed(2)}%`;
+
+    return `
+      <div class="modal-backdrop open" ${attrClick("closeHistoryModal(event)")}>
+        <div class="center-card" onclick="event.stopPropagation()">
+          <div class="center-title">${r.name} <span style="color:var(--text-secondary);font-weight:600;" class="num">${r.code}</span></div>
+          <div class="center-sub num">${r.dateTime} · 起点 ${r.startMonth}</div>
+
+          <div class="mini-metrics">
+            <div>
+              <div class="mini-m-label">本局盈亏</div>
+              <div class="mini-m-val num" style="color:${r.sign === 'positive' ? 'var(--profit)' : r.sign === 'negative' ? 'var(--loss)' : 'var(--text-primary)'}">${profitText}</div>
+            </div>
+            <div>
+              <div class="mini-m-label">最大回撤</div>
+              <div class="mini-m-val num">${ddText}</div>
+            </div>
+            <div>
+              <div class="mini-m-label">买卖次数</div>
+              <div class="mini-m-val num">${r.trades}</div>
+            </div>
+          </div>
+
+          <div class="action-stack">
+            <button class="sheet-action-btn primary" ${attrClick(`triggerRecordAction('review', ${r.id})`)}>
+              <span class="sheet-action-left">
+                ${ICONS.chartSearch}
+                <span>${r.reviewMarker === "inProgress" ? "返回复盘" : "复盘"}</span>
+              </span>
+              ${ICONS.chevronRight}
+            </button>
+            <button class="sheet-action-btn" ${attrClick(`triggerRecordAction('replay', ${r.id})`)}>
+              <span class="sheet-action-left">
+                ${ICONS.replay}
+                <span>${r.replayInProgress ? "返回训练" : "再次训练"}</span>
+              </span>
+              ${ICONS.chevronRight}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderResetModal(s, interactive) {
+    if (!s.resetModalOpen) return "";
+    const attrClick = (fn) => interactive ? `onclick="${fn}"` : "";
+    return `
+      <div class="modal-backdrop open" ${attrClick("closeResetModal(event)")}>
+        <div class="center-card" onclick="event.stopPropagation()">
+          <div class="center-title">确认重置资金？</div>
+          <div class="center-sub" style="margin-top:8px;line-height:1.5;font-size:13px;">
+            当前资金将恢复为 <strong class="num" style="color:var(--text-primary)">¥${fmtCapitalShort(s.initialCapital)}</strong>，并清除进行中的未完成对局。<br/>
+            <span style="color:var(--accent);font-weight:600;">全部历史训练记录与复盘存档会完整保留。</span>
+          </div>
+          <div class="modal-btn-row">
+            <button class="btn-cancel" ${attrClick("closeResetModal()")}>取消</button>
+            <button class="btn-danger" ${attrClick("confirmResetCapital()")}>确认重置</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderClearCacheModal(s, interactive) {
+    if (!s.clearCacheConfirmOpen) return "";
+    const attrClick = (fn) => interactive ? `onclick="${fn}"` : "";
+    const protectedCount = s.cachedItems.filter(x => isItemProtected(s, x)).length;
+    const deletableCount = s.cachedItems.length - protectedCount;
+    const detailText = protectedCount > 0
+      ? `将清理 <strong class="num">${deletableCount} 组</strong>空闲缓存，并自动保留 <strong class="num">${protectedCount} 组</strong>进行中对局占用。<br/>历史训练记录保留，后续可随时重新下载。`
+      : `将删除手机本地已下载的 <strong class="num">${totalCacheCount(s)} 组</strong>训练数据包（释放 <span class="num">${totalCacheMB(s)} MB</span>）。<br/>历史训练记录保留，后续可随时重新下载。`;
+    return `
+      <div class="modal-backdrop open" ${attrClick("closeClearCacheModal(event)")}>
+        <div class="center-card" onclick="event.stopPropagation()">
+          <div class="center-title">清空全部本地缓存？</div>
+          <div class="center-sub" style="margin-top:8px;line-height:1.5;font-size:13px;">
+            ${detailText}
+          </div>
+          <div class="modal-btn-row">
+            <button class="btn-cancel" ${attrClick("closeClearCacheModal()")}>取消</button>
+            <button class="btn-danger" ${attrClick("confirmClearAllCache()")}>确认清空</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSettingsSheet(s, interactive) {
+    if (!s.sheetOpen) return "";
+    const attrClick = (fn) => interactive ? `onclick="${fn}"` : "";
+    const cacheCount = totalCacheCount(s);
+    const cacheMB = totalCacheMB(s);
+
+    const titles = {
+      root: "设置",
+      cache: "离线缓存管理",
+      capital: "初始资金",
+      commission: "佣金与免 5"
+    };
+    const isRoot = s.settingsRoute === "root";
+    const navBar = `
+      <div class="nav-bar">
+        <div style="min-width:64px;">
+          ${isRoot ? "" : `<button class="nav-link" ${attrClick("openSettingsRoute('root')")}>${ICONS.chevronLeft} 设置</button>`}
+        </div>
+        <div class="nav-title">${titles[s.settingsRoute]}</div>
+        <div style="min-width:64px;text-align:right;">
+          <button class="nav-link" ${attrClick("closeSettingsSheet()")}>完成</button>
+        </div>
+      </div>
+    `;
+
+    let bodyHTML = "";
+    if (s.settingsRoute === "root") {
+      const feeRule = s.minCommissionEnabled ? "收最低5元" : "免5";
+      bodyHTML = `
+        <div>
+          <div class="grouped-section-title">交易与资金</div>
+          <div class="grouped-card">
+            <button class="grouped-row clickable" ${attrClick("openSettingsRoute('capital')")}>
+              <span class="row-left">
+                <span class="sf-badge" style="background:var(--warn);">${ICONS.wallet}</span>
+                <span class="row-title">初始资金</span>
+              </span>
+              <span class="row-right num">
+                <span>${fmtWan(s.initialCapital)} 万元</span>
+                ${ICONS.chevronRight}
+              </span>
+            </button>
+            <button class="grouped-row clickable" ${attrClick("openSettingsRoute('commission')")}>
+              <span class="row-left">
+                <span class="sf-badge" style="background:var(--accent);">${ICONS.percent}</span>
+                <span class="row-title">佣金与免 5</span>
+              </span>
+              <span class="row-right num">
+                <span>万${Number(s.commissionTenThousandth).toFixed(3)} · ${feeRule}</span>
+                ${ICONS.chevronRight}
+              </span>
+            </button>
+            <button class="grouped-row clickable" ${attrClick("openResetModal()")}>
+              <span class="row-left">
+                <span class="sf-badge" style="background:var(--profit);">${ICONS.refresh}</span>
+                <span class="row-title" style="color:var(--profit);">重置资金</span>
+              </span>
+              <span class="row-right num">
+                <span>→ ¥${fmtCapitalShort(s.initialCapital)}</span>
+                ${ICONS.chevronRight}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="grouped-section-title">训练数据与缓存</div>
+          <div class="grouped-card">
+            <button class="grouped-row clickable" ${attrClick("openSettingsRoute('cache')")}>
+              <span class="row-left">
+                <span class="sf-badge" style="background:var(--review-saved);">${ICONS.cloudDown}</span>
+                <span class="row-title">离线缓存管理</span>
+              </span>
+              <span class="row-right num">
+                <span>${cacheCount} 组 · ${cacheMB} MB</span>
+                ${ICONS.chevronRight}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="grouped-section-title">外观与偏好</div>
+          <div class="grouped-card">
+            <div class="grouped-row">
+              <span class="row-left">
+                <span class="sf-badge" style="background:var(--purple);">${ICONS.palette}</span>
+                <span class="row-title">显示模式</span>
+              </span>
+              <div class="ios-segment">
+                ${[
+                  { id: "system", label: "系统" },
+                  { id: "light", label: "白天" },
+                  { id: "dark", label: "夜间" }
+                ].map(m => `
+                  <button class="seg-btn ${s.displayMode === m.id ? "active" : ""}" ${attrClick(`setDisplayMode('${m.id}')`)}>${m.label}</button>
+                `).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="grouped-section-title">系统与状态</div>
+          <div class="grouped-card">
+            <div class="grouped-row">
+              <span class="row-left">
+                <span class="sf-badge" style="background:${s.configError ? 'var(--profit)' : 'var(--loss)'};">${ICONS.shield}</span>
+                <span class="row-title">本地数据完整性</span>
+              </span>
+              <span class="row-right" style="color:${s.configError ? 'var(--profit)' : 'var(--loss)'};font-weight:600;">
+                ${s.configError ? "配置待恢复" : "正常"}
+              </span>
+            </div>
+            ${s.configError ? `
+              <button class="grouped-row clickable" ${attrClick("recoverDefaultSettings()")}>
+                <span class="row-left">
+                  <span class="sf-badge" style="background:var(--warn);">${ICONS.refresh}</span>
+                  <span class="row-title" style="color:var(--accent);">重试读取设置</span>
+                </span>
+                <span class="row-right">${ICONS.chevronRight}</span>
+              </button>
+            ` : ""}
+            <div class="grouped-row">
+              <span class="row-left">
+                <span class="sf-badge" style="background:#64748B;">${ICONS.info}</span>
+                <span class="row-title">契约与数据版本</span>
+              </span>
+              <span class="row-right num">Contract 1.17 · Schema v2</span>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (s.settingsRoute === "cache") {
+      const pctUsed = Math.min(100, Math.round((cacheCount / MAX_CACHED_SETS) * 100));
+      const dl = s.downloadState;
+      const dlPct = dl.total > 0 ? Math.round((dl.done / dl.total) * 100) : 0;
+
+      bodyHTML = `
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <span class="sub-card-title">本地训练组库存</span>
+            <span class="muted-pill num">飞牛 NAS · Debug 通道</span>
+          </div>
+          <div style="display:flex;align-items:baseline;justify-content:space-between;">
+            <div>
+              <span class="num" style="font-size:24px;font-weight:800;">${cacheCount}</span>
+              <span style="font-size:13px;color:var(--text-secondary);margin-left:3px;">组可用</span>
+            </div>
+            <div class="num" style="font-size:13px;color:var(--text-secondary);">已占 ${cacheMB} MB · ${cacheCount} / ${MAX_CACHED_SETS} 组</div>
+          </div>
+          <div class="usage-bar">
+            <div class="usage-fill-used" style="width:${pctUsed}%"></div>
+          </div>
+        </div>
+
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <span class="sub-card-title">批量下载离线训练组</span>
+            <span style="font-size:11.5px;color:var(--text-secondary);">范围 1~20 组</span>
+          </div>
+
+          <div class="preset-row">
+            ${[3, 5, 10, 20].map(n => `
+              <button class="preset-btn num ${String(n) === s.downloadCountInput ? "active" : ""}" ${attrClick(`setDownloadCount('${n}')`)}>${n} 组</button>
+            `).join("")}
+          </div>
+
+          <div class="ios-input-wrap">
+            <input class="ios-input num" type="text" value="${s.downloadCountInput}" ${interactive ? `oninput="onDownloadCountInput(this.value)"` : ""} placeholder="输入 1~20 的整数" />
+            <span class="ios-input-unit">组</span>
+          </div>
+
+          ${dl.running ? `
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              <div style="display:flex;justify-content:space-between;font-size:12px;">
+                <span style="font-weight:600;color:var(--accent);" class="num">正在下载 ${dl.done}/${dl.total} · ${dl.currentName}</span>
+                <span class="num" style="color:var(--text-secondary);">${dlPct}%</span>
+              </div>
+              <div class="progress-track"><div class="progress-bar" style="width:${dlPct}%"></div></div>
+              <button class="btn-full danger-soft" ${attrClick("cancelDownload()")}>取消下载</button>
+            </div>
+          ` : `
+            <button class="btn-full primary" ${attrClick("startBatchDownload()")}>开始下载</button>
+            ${dl.summary ? `<div style="font-size:12px;font-weight:600;color:var(--review-saved);text-align:center;" class="num">${dl.summary}</div>` : ""}
+          `}
+        </div>
+
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <span class="sub-card-title">已缓存明细（${cacheCount} 组）</span>
+            <span class="muted-pill num">v2 · .sqlite</span>
+          </div>
+
+          ${s.cachedItems.length === 0 ? `
+            <div style="padding:14px 0;text-align:center;font-size:12.5px;color:var(--text-secondary);">暂无缓存文件，请在上方点击批量下载</div>
+          ` : s.cachedItems.map(item => {
+            const locked = isItemProtected(s, item);
+            return `
+              <div class="cached-item">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span style="font-size:13.5px;font-weight:700;">${item.name}</span>
+                    <span class="num" style="font-weight:500;color:var(--text-secondary);font-size:12px;">${item.code}</span>
+                    ${locked ? `<span class="tag-chip protected">对局占用</span>` : ""}
+                  </div>
+                  <div class="num" style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${item.range} · ${item.sizeMB.toFixed(1)} MB</div>
+                </div>
+                <button class="trash-btn ${locked ? "protected" : ""}" title="${locked ? "进行中对局占用不可删除" : "删除此缓存"}" ${attrClick(`deleteCachedItem('${item.id}')`)}>
+                  ${ICONS.trash}
+                </button>
+              </div>
+            `;
+          }).join("")}
+
+          ${cacheCount > 0 ? `
+            <button class="btn-full danger-soft" style="margin-top:4px;" ${attrClick("openClearCacheModal()")}>清空全部本地缓存</button>
+          ` : ""}
+        </div>
+      `;
+    } else if (s.settingsRoute === "capital") {
+      bodyHTML = `
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <span class="sub-card-title">设定每局初始资金</span>
+            <span class="num" style="font-size:12px;color:var(--text-secondary);">1 ~ 10,000 万元</span>
+          </div>
+
+          <div class="preset-row">
+            ${[10, 50, 100, 500].map(w => `
+              <button class="preset-btn num ${String(w) === s.capitalDraftWan ? "active" : ""}" ${attrClick(`selectCapitalPreset('${w}')`)}>${w} 万</button>
+            `).join("")}
+          </div>
+
+          <div class="ios-input-wrap">
+            <input class="ios-input num" type="text" value="${s.capitalDraftWan}" ${interactive ? `oninput="onCapitalInput(this.value)"` : ""} placeholder="如 100" />
+            <span class="ios-input-unit">万元</span>
+          </div>
+
+          ${s.capitalDraftError ? `<div style="font-size:12px;color:var(--profit);font-weight:600;">${s.capitalDraftError}</div>` : ""}
+
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:2px;">
+            <button class="btn-full soft" ${attrClick("saveCapital(false)")}>仅保存初始资金</button>
+            <button class="btn-full primary" ${attrClick("saveCapital(true)")}>保存并重置当前资金</button>
+          </div>
+        </div>
+
+        <div class="info-note">
+          • <strong>仅保存</strong>：只更新配置的初始资金，不影响当前累计总资金与进行中对局。<br/>
+          • <strong>保存并重置当前资金</strong>：立即将总资金恢复为新设定值并清除未完成对局，所有历史训练记录均完整保留。
+        </div>
+      `;
+    } else if (s.settingsRoute === "commission") {
+      const rateNum = parseFloat(s.commissionDraft);
+      const validRate = Number.isFinite(rateNum) && rateNum >= 0 ? rateNum : s.commissionTenThousandth;
+      const sampleOrder = 10000;
+      const rawFee = sampleOrder * validRate * 0.0001;
+      const effectiveFee = s.minCommissionEnabled ? Math.max(5.0, rawFee) : rawFee;
+      const minTriggered = s.minCommissionEnabled && rawFee < 5.0;
+
+      bodyHTML = `
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <span class="sub-card-title">佣金费率（万分之一）</span>
+            <span class="num" style="font-size:12px;color:var(--text-secondary);">支持 3 位小数</span>
+          </div>
+
+          <div class="preset-row">
+            ${["1.000", "1.500", "2.500", "3.000"].map(p => `
+              <button class="preset-btn num ${p === Number(validRate).toFixed(3) ? "active" : ""}" ${attrClick(`selectCommissionPreset('${p}')`)}>万${parseFloat(p)}</button>
+            `).join("")}
+          </div>
+
+          <div class="ios-input-wrap">
+            <input class="ios-input num" type="text" value="${s.commissionDraft}" ${interactive ? `oninput="onCommissionInput(this.value)"` : ""} placeholder="如 1.000" />
+            <span class="ios-input-unit">万分之一</span>
+          </div>
+
+          ${s.commissionDraftError ? `<div style="font-size:12px;color:var(--profit);font-weight:600;">${s.commissionDraftError}</div>` : ""}
+
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--hairline);">
+            <div>
+              <div style="font-size:14px;font-weight:600;">最低 5 元佣金</div>
+              <div style="font-size:11.5px;color:var(--text-secondary);">开启=单笔不足 5 元收 5 元；关闭=免 5</div>
+            </div>
+            <button class="ios-switch ${s.minCommissionEnabled ? "on" : ""}" aria-label="切换最低 5 元佣金" ${attrClick("toggleMinCommission()")}>
+              <span class="ios-switch-knob"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="calc-preview num">
+          <div style="font-weight:700;margin-bottom:4px;color:var(--accent);">实时佣金试算预览</div>
+          单笔成交 <strong>¥10,000</strong>（按万 ${validRate.toFixed(3)}）：<br/>
+          预计收取佣金：<strong style="font-size:15px;color:var(--text-primary);">¥${effectiveFee.toFixed(2)}</strong>
+          <span style="color:var(--text-secondary);">
+            ${minTriggered ? "（已触发最低 5 元限制）" : s.minCommissionEnabled ? "（已超过 5 元起收线）" : "（免 5 生效，按实际比例收取）"}
+          </span>
+        </div>
+
+        <button class="btn-full primary" ${attrClick("saveCommission()")}>保存佣金设置</button>
+      `;
+    }
+
+    return `
+      <div class="sheet-backdrop open" ${attrClick("closeSettingsFromBackdrop(event)")}>
+        <div class="sheet-container" onclick="event.stopPropagation()">
+          <div class="sheet-grabber"></div>
+          ${navBar}
+          <div class="sheet-body">${bodyHTML}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPhoneHTML(s, interactive) {
+    return `
+      <div class="iphone-frame">
+        <div class="iphone-screen">
+          ${renderStatusBar()}
+          ${renderHomeBody(s, interactive)}
+          ${renderSettingsSheet(s, interactive)}
+          ${renderHistoryModal(s, interactive)}
+          ${renderResetModal(s, interactive)}
+          ${renderClearCacheModal(s, interactive)}
+          <div class="ios-toast ${interactive && s.toastMsg ? "show" : ""}">${s.toastMsg || ""}</div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderInteractive() {
+    document.getElementById("interactive-device").innerHTML = renderPhoneHTML(state, true);
+    syncToolbarButtons();
+  }
+
+  function renderGrid() {
+    const base = () => ({
+      ...state,
+      cachedItems: INITIAL_CACHE_ITEMS.map(x => ({ ...x })),
+      configError: false,
+      privacyHidden: false,
+      filter: "all",
+      historyModalRecordId: null,
+      resetModalOpen: false,
+      clearCacheConfirmOpen: false,
+      sheetOpen: false,
+      settingsRoute: "root",
+      toastMsg: ""
+    });
+
+    const canvases = [
+      {
+        title: "1. 首页（继续训练 + 历史记录）",
+        tag: "HomeView",
+        state: { ...base(), hasPending: true }
+      },
+      {
+        title: "2. 历史记录居中操作弹窗",
+        tag: "HistoryActionSheet",
+        state: { ...base(), historyModalRecordId: 104 }
+      },
+      {
+        title: "3. 设置主菜单（分组列表）",
+        tag: "SettingsPanel",
+        state: { ...base(), sheetOpen: true, settingsRoute: "root" }
+      },
+      {
+        title: "4. 离线缓存管理（下载进度 + 清单）",
+        tag: "CacheManagement",
+        state: {
+          ...base(),
+          sheetOpen: true,
+          settingsRoute: "cache",
+          downloadState: { running: true, done: 3, total: 5, currentName: "000001.SZ_1762099200.zip", summary: "" }
+        }
+      },
+      {
+        title: "5. 初始资金设置（快捷档位）",
+        tag: "InitialCapital",
+        state: { ...base(), sheetOpen: true, settingsRoute: "capital", capitalDraftWan: "100" }
+      },
+      {
+        title: "6. 佣金与免 5 设置（实时试算）",
+        tag: "CommissionFee",
+        state: { ...base(), sheetOpen: true, settingsRoute: "commission", commissionDraft: "1.000", minCommissionEnabled: true }
+      }
+    ];
+
+    document.getElementById("grid-stage").innerHTML = canvases.map(c => `
+      <div class="grid-card-wrap">
+        <div class="grid-caption">${c.title} <span>${c.tag}</span></div>
+        <div class="iphone-scale-box">${renderPhoneHTML(c.state, false)}</div>
+      </div>
+    `).join("");
+  }
+
+  function syncToolbarButtons() {
+    document.querySelectorAll("[data-view-btn]").forEach(b => {
+      b.classList.toggle("active", b.dataset.viewBtn === state.viewMode);
+    });
+    document.querySelectorAll("[data-theme-btn]").forEach(b => {
+      b.classList.toggle("active", b.dataset.themeBtn === state.theme);
+    });
+    document.querySelectorAll("[data-scene-btn]").forEach(b => {
+      b.classList.toggle("active", b.dataset.sceneBtn === state.scene);
+    });
+
+    let activeJump = "home";
+    if (state.resetModalOpen) activeJump = "resetModal";
+    else if (state.historyModalRecordId) activeJump = "historyModal";
+    else if (state.sheetOpen) activeJump = state.settingsRoute === "root" ? "settings" : state.settingsRoute;
+    document.querySelectorAll("[data-jump-btn]").forEach(b => {
+      b.classList.toggle("active", b.dataset.jumpBtn === activeJump);
+    });
+  }
+
+  // ===== Exposed Interactive Actions =====
+  window.setViewMode = (mode) => {
+    state.viewMode = mode;
+    document.body.dataset.view = mode;
+    if (mode === "grid") renderGrid();
+    else renderInteractive();
+    syncToolbarButtons();
+  };
+
+  window.setTheme = (theme) => {
+    state.theme = theme;
+    state.displayMode = theme;
+    document.documentElement.setAttribute("data-theme", theme);
+    renderInteractive();
+    if (state.viewMode === "grid") renderGrid();
+  };
+
+  window.setDisplayMode = (mode) => {
+    state.displayMode = mode;
+    const resolved = mode === "dark" ? "dark" : "light";
+    state.theme = resolved;
+    document.documentElement.setAttribute("data-theme", resolved);
+    renderInteractive();
+    if (state.viewMode === "grid") renderGrid();
+    window.showToast(mode === "system" ? "已切换为跟随系统（当前按浅色预览）" : `已切换为${mode === "dark" ? "夜间" : "白天"}模式`);
+  };
+
+  window.setScene = (scene) => {
+    state.scene = scene;
+    state.sheetOpen = false;
+    state.historyModalRecordId = null;
+    state.resetModalOpen = false;
+    state.clearCacheConfirmOpen = false;
+    if (scene === "continue") {
+      state.hasPending = true;
+      state.configError = false;
+      if (totalCacheCount(state) === 0) {
+        state.cachedItems = INITIAL_CACHE_ITEMS.map(x => ({ ...x }));
+      }
+    } else if (scene === "start") {
+      state.hasPending = false;
+      state.configError = false;
+      if (totalCacheCount(state) === 0) {
+        state.cachedItems = INITIAL_CACHE_ITEMS.map(x => ({ ...x }));
+      }
+    } else if (scene === "empty") {
+      state.hasPending = false;
+      state.configError = false;
+      state.cachedItems = [];
+    } else if (scene === "error") {
+      state.configError = true;
+    }
+    renderInteractive();
+  };
+
+  window.jumpPage = (target) => {
+    state.historyModalRecordId = null;
+    state.resetModalOpen = false;
+    state.clearCacheConfirmOpen = false;
+    if (target === "home") {
+      state.sheetOpen = false;
+    } else if (target === "historyModal") {
+      state.sheetOpen = false;
+      state.historyModalRecordId = 104;
+    } else if (target === "resetModal") {
+      state.sheetOpen = true;
+      state.settingsRoute = "root";
+      state.resetModalOpen = true;
+    } else {
+      state.sheetOpen = true;
+      state.settingsRoute = target === "settings" ? "root" : target;
+    }
+    renderInteractive();
+  };
+
+  window.showToast = (msg) => {
+    clearTimeout(state.toastTimer);
+    state.toastMsg = msg;
+    renderInteractive();
+    state.toastTimer = setTimeout(() => {
+      state.toastMsg = "";
+      renderInteractive();
+    }, 2200);
+  };
+
+  window.togglePrivacy = () => {
+    state.privacyHidden = !state.privacyHidden;
+    renderInteractive();
+  };
+
+  window.setFilter = (f) => {
+    state.filter = f;
+    renderInteractive();
+  };
+
+  window.recoverDefaultSettings = () => {
+    state.configError = false;
+    state.initialCapital = 1000000;
+    state.commissionTenThousandth = 1.0;
+    state.minCommissionEnabled = true;
+    renderInteractive();
+    window.showToast("已恢复设置，历史对局不受影响");
+  };
+
+  window.openSettingsRoute = (route) => {
+    state.sheetOpen = true;
+    state.settingsRoute = route;
+    state.capitalDraftWan = fmtWan(state.initialCapital);
+    state.capitalDraftError = "";
+    state.commissionDraft = Number(state.commissionTenThousandth).toFixed(3);
+    state.commissionDraftError = "";
+    renderInteractive();
+  };
+
+  window.closeSettingsSheet = () => {
+    state.sheetOpen = false;
+    renderInteractive();
+  };
+
+  window.closeSettingsFromBackdrop = (e) => {
+    if (e.target === e.currentTarget) window.closeSettingsSheet();
+  };
+
+  window.openHistoryModal = (id) => {
+    state.historyModalRecordId = id;
+    renderInteractive();
+  };
+
+  window.closeHistoryModal = (e) => {
+    if (!e || e.target === e.currentTarget) {
+      state.historyModalRecordId = null;
+      renderInteractive();
+    }
+  };
+
+  window.triggerRecordAction = (action, id) => {
+    const r = SAMPLE_RECORDS.find(x => x.id === id);
+    state.historyModalRecordId = null;
+    renderInteractive();
+    const label = action === "review"
+      ? (r.reviewMarker === "inProgress" ? "返回复盘" : "进入复盘")
+      : (r.replayInProgress ? "返回再次训练" : "开始再次训练");
+    window.showToast(`${label}：${r.name}（${r.code}）`);
+  };
+
+  window.openResetModal = () => {
+    state.resetModalOpen = true;
+    renderInteractive();
+  };
+
+  window.closeResetModal = (e) => {
+    if (!e || e.target === e.currentTarget) {
+      state.resetModalOpen = false;
+      renderInteractive();
+    }
+  };
+
+  window.confirmResetCapital = () => {
+    state.totalCapital = state.initialCapital;
+    state.hasPending = false;
+    state.resetModalOpen = false;
+    renderInteractive();
+    window.showToast(`已重置资金至 ¥${fmtCapitalShort(state.initialCapital)}（历史记录保留）`);
+  };
+
+  window.selectCapitalPreset = (w) => {
+    state.capitalDraftWan = String(w);
+    state.capitalDraftError = "";
+    renderInteractive();
+  };
+
+  window.onCapitalInput = (val) => {
+    state.capitalDraftWan = val;
+    const n = Number(val.trim());
+    if (!val.trim()) state.capitalDraftError = "请输入初始资金（1~10000 万元）";
+    else if (!Number.isFinite(n) || /[xXeE]/.test(val)) state.capitalDraftError = "请输入有效数字（1~10000 万元）";
+    else if (n < 1 || n > 10000) state.capitalDraftError = "初始资金范围需在 1~10000 万元之间";
+    else state.capitalDraftError = "";
+  };
+
+  window.saveCapital = (andReset) => {
+    const n = Number(state.capitalDraftWan.trim());
+    if (!state.capitalDraftWan.trim() || !Number.isFinite(n) || n < 1 || n > 10000) {
+      state.capitalDraftError = "初始资金范围需在 1~10000 万元之间";
+      renderInteractive();
+      return;
+    }
+    state.initialCapital = Math.round(n * 10000 * 100) / 100;
+    if (andReset) {
+      state.totalCapital = state.initialCapital;
+      state.hasPending = false;
+    }
+    state.capitalDraftError = "";
+    renderInteractive();
+    window.showToast(andReset ? `已保存并重置资金为 ${n} 万元` : `已保存初始资金：${n} 万元`);
+  };
+
+  window.selectCommissionPreset = (p) => {
+    state.commissionDraft = p;
+    state.commissionDraftError = "";
+    renderInteractive();
+  };
+
+  window.onCommissionInput = (val) => {
+    state.commissionDraft = val;
+    const n = Number(val.trim());
+    if (!val.trim() || !Number.isFinite(n) || n < 0) {
+      state.commissionDraftError = "请输入大于等于 0 的费率";
+    } else {
+      state.commissionDraftError = "";
+    }
+  };
+
+  window.toggleMinCommission = () => {
+    state.minCommissionEnabled = !state.minCommissionEnabled;
+    renderInteractive();
+  };
+
+  window.saveCommission = () => {
+    const n = Number(state.commissionDraft.trim());
+    if (!state.commissionDraft.trim() || !Number.isFinite(n) || n < 0) {
+      state.commissionDraftError = "请输入大于等于 0 的费率";
+      renderInteractive();
+      return;
+    }
+    state.commissionTenThousandth = n;
+    state.commissionDraft = n.toFixed(3);
+    state.commissionDraftError = "";
+    renderInteractive();
+    window.showToast(`已保存：万${n.toFixed(3)} · ${state.minCommissionEnabled ? "收最低5元" : "免5"}`);
+  };
+
+  window.setDownloadCount = (n) => {
+    state.downloadCountInput = String(n);
+    renderInteractive();
+  };
+
+  window.onDownloadCountInput = (val) => {
+    state.downloadCountInput = val;
+  };
+
+  function appendMockCacheItems(count) {
+    const pool = [
+      { code: "601318.SH", name: "中国平安", range: "2025-05-06 → 2026-01-12", sizeMB: 3.9 },
+      { code: "000858.SZ", name: "五粮液", range: "2025-07-01 → 2026-03-04", sizeMB: 4.1 },
+      { code: "600900.SH", name: "长江电力", range: "2025-02-10 → 2025-10-20", sizeMB: 3.6 },
+      { code: "300059.SZ", name: "东方财富", range: "2025-06-03 → 2026-02-18", sizeMB: 4.0 }
+    ];
+    for (let i = 0; i < count; i += 1) {
+      if (state.cachedItems.length >= MAX_CACHED_SETS) break;
+      const tpl = pool[i % pool.length];
+      state.cachedItems.push({
+        id: `dl-${Date.now()}-${i}`,
+        code: tpl.code,
+        name: tpl.name,
+        range: tpl.range,
+        sizeMB: tpl.sizeMB,
+        file: `${tpl.code}_${Date.now() + i}.sqlite`,
+        protectedByPending: false
+      });
+    }
+  }
+
+  window.startBatchDownload = () => {
+    const n = parseInt(state.downloadCountInput.trim(), 10);
+    if (!/^\d+$/.test(state.downloadCountInput.trim()) || n < 1 || n > 20) {
+      state.downloadState.summary = "请输入 1~20 的整数";
+      renderInteractive();
+      return;
+    }
+    clearInterval(state.downloadState.timer);
+    const names = ["000001.SZ_1756656000.zip", "600519.SH_1762099200.zip", "300750.SZ_1754006400.zip", "600036.SH_1759276800.zip", "002594.SZ_1751328000.zip"];
+    state.downloadState.running = true;
+    state.downloadState.done = 0;
+    state.downloadState.total = n;
+    state.downloadState.currentName = names[0];
+    state.downloadState.summary = "";
+    renderInteractive();
+
+    state.downloadState.timer = setInterval(() => {
+      state.downloadState.done += 1;
+      const idx = state.downloadState.done % names.length;
+      state.downloadState.currentName = names[idx];
+      if (state.downloadState.done >= state.downloadState.total) {
+        clearInterval(state.downloadState.timer);
+        state.downloadState.running = false;
+        appendMockCacheItems(state.downloadState.total);
+        state.downloadState.summary = `完成：成功 ${state.downloadState.total} · 待确认 0 · 失败 0`;
+        renderInteractive();
+        window.showToast(`离线缓存下载完成（+${state.downloadState.total} 组）`);
+      } else {
+        renderInteractive();
+      }
+    }, 520);
+  };
+
+  window.cancelDownload = () => {
+    clearInterval(state.downloadState.timer);
+    const partial = state.downloadState.done;
+    state.downloadState.running = false;
+    if (partial > 0) appendMockCacheItems(partial);
+    state.downloadState.summary = `已取消下载（已保存 ${partial} 组）`;
+    renderInteractive();
+    window.showToast("已取消剩余下载任务");
+  };
+
+  window.deleteCachedItem = (id) => {
+    const target = state.cachedItems.find(x => x.id === id);
+    if (!target) return;
+    if (isItemProtected(state, target)) {
+      window.showToast("该训练组正被进行中对局占用，请先完成训练或重置资金后再删除");
+      return;
+    }
+    state.cachedItems = state.cachedItems.filter(x => x.id !== id);
+    renderInteractive();
+    window.showToast(`已移除缓存：${target.name}（${target.code}）`);
+  };
+
+  window.openClearCacheModal = () => {
+    state.clearCacheConfirmOpen = true;
+    renderInteractive();
+  };
+
+  window.closeClearCacheModal = (e) => {
+    if (!e || e.target === e.currentTarget) {
+      state.clearCacheConfirmOpen = false;
+      renderInteractive();
+    }
+  };
+
+  window.confirmClearAllCache = () => {
+    const before = state.cachedItems.length;
+    const kept = state.cachedItems.filter(x => isItemProtected(state, x));
+    const deleted = before - kept.length;
+    state.cachedItems = kept;
+    state.clearCacheConfirmOpen = false;
+    renderInteractive();
+    if (kept.length > 0 && deleted > 0) {
+      window.showToast(`已清空 ${deleted} 组（保留 ${kept.length} 组进行中对局占用）`);
+    } else if (kept.length > 0 && deleted === 0) {
+      window.showToast("当前缓存均被进行中对局占用，未清理");
+    } else {
+      window.showToast("已清空全部本地缓存（历史记录已保留）");
+    }
+  };
+
+  // Initial mount
+  renderInteractive();
+})();
+</script>
+</body>
+</html>
