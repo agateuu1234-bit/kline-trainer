@@ -19,6 +19,7 @@ extension KLineView {
                       period: Period,
                       scheme: AppColorScheme,
                       selectedDrawingID: DrawingID?,
+                      editingTextDrawingID: DrawingID? = nil,
                       timeRulerDays: [DrawingID: Int] = [:],
                       nodelessDragPreview: NodelessDragPreview? = nil,
                       tools: [DrawingToolType: any DrawingTool]) {
@@ -39,6 +40,11 @@ extension KLineView {
                     tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
                                 isSelected: isSelected)
                 }
+            } else if drawing.toolType == .text,
+                      let textTool = tool as? TextTool,
+                      drawing.id == DrawingSession.textDraftPreviewID || drawing.id == editingTextDrawingID {
+                textTool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
+                                isSelected: isSelected, allowEmptyPlaceholder: true)
             } else {
                 tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
                             isSelected: isSelected)

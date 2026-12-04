@@ -230,6 +230,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.drawingSession.activeDrawingTool
             _ = engine.drawingSession.mode
             _ = engine.drawingSession.isPolylineDraftActive
+            _ = engine.drawingSession.activeTextEdit
             // codex R2-F1：瞬态零尺寸 layout（导航/分屏/旋转过渡）不得改 engine 状态。recordRenderBounds(.zero)
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
@@ -415,7 +416,16 @@ public struct ChartContainerView: UIViewRepresentable {
             case .pending:         return
             case .rect(let shield): if shield.contains(point) { return }
             }
+            if let inputShield = session.textInputShields[panel == .upper ? 0 : 1],
+               inputShield.contains(point) {
+                return
+            }
             if forwardLowerPanelTopTapIfNeeded(at: point, view: view, viewport: viewport) { return }
+            if session.isTextEditingActive {
+                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                rebuildRenderState(bounds: view.bounds)
+                return
+            }
             let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
             switch session.mode {
@@ -424,6 +434,14 @@ public struct ChartContainerView: UIViewRepresentable {
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
                 let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
                 guard let anchor = inputController.tapToAnchor(at: point, panel: ps, mapper: mapper) else { return }
+                if tool == .text {
+                    guard engine.flow.mode != .review else { return }
+                    let style = session.textDefaultStyle
+                    let tail = style.textForm == .plain ? nil : TextTool.defaultTailAnchor(from: anchor, mapper: mapper)
+                    session.beginTextCreation(panel: panel, anchor: anchor, tailAnchor: tail, style: style)
+                    rebuildRenderState(bounds: view.bounds)
+                    return
+                }
                 session.addAnchor(anchor, panel: panel)          // D31：落在 ≠ pendingAnchorPanel 的面板 → 容器内部只丢 pending
                 // D83 分支 3 的边界（spec §3.4）：`shouldCommit` 是「还没发起提交」与「已尝试提交」的
                 // 天然分水岭。它之前返回 = 连锚都没成形 → **不动选中**（一次误触不该夺走选中，

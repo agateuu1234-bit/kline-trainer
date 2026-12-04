@@ -436,8 +436,10 @@ final class DrawingUndoSourceGuardTests: XCTestCase {
                            "\(pattern) 必须只从 \(suffix) 调用，实测：\(sites)")
         }
         let panelMutSites = try callSiteCount("applyPanelTextStyleMutation(")
-        XCTAssertTrue(panelMutSites.allSatisfy { $0.file.hasSuffix("/UI/DrawingTextStyleParams.swift") },
-                      "applyPanelTextStyleMutation( 不得绕过 UI 参数控件直调，实测：\(panelMutSites)")
+        let panelMutTotal = panelMutSites.reduce(0) { $0 + $1.count }
+        XCTAssertEqual(panelMutTotal, 1, "applyPanelTextStyleMutation( 应恰好 1 个调用点，实测：\(panelMutSites)")
+        XCTAssertEqual(panelMutSites.first?.file.hasSuffix("/UI/TrainingView.swift"), true,
+                       "applyPanelTextStyleMutation( 必须只从 /UI/TrainingView.swift 调用，实测：\(panelMutSites)")
     }
 
     /// U-G5 的**双向自检**。

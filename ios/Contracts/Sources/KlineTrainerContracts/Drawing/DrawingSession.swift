@@ -140,8 +140,7 @@ public final class DrawingSession {
         selectedNodeIndex = nil
         drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = true            // 命中即证明此刻几何可见（hitTest 内部就是 visibleGeometry != nil，D40）
-        activeTextEdit = nil
-        stagedTextCreation = nil
+        clearTextEdit()
     }
 
     /// D54：清空选中。**二元组整体清**（只清 id 会留下半个二元组）。
@@ -154,8 +153,7 @@ public final class DrawingSession {
         selectedNodeIndex = nil
         drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）
-        activeTextEdit = nil
-        stagedTextCreation = nil
+        clearTextEdit()
     }
 
     /// P1c-6（Q20）：设置当前选中节点下标（fail-closed：仅在 `.select` 且已选中某条线、下标非负且无节点拖动进行中时有效）。
@@ -360,6 +358,7 @@ public final class DrawingSession {
     func clearTextEdit() {
         activeTextEdit = nil
         stagedTextCreation = nil
+        clearTextInputShields()
     }
 
     /// 1a-iii：当前活跃工具（或未选工具时的全局基线）默认样式（单一真相，提交路径与 UI 读它）。
@@ -428,6 +427,21 @@ public final class DrawingSession {
     /// 清空会产生「面板可见却无 key」的裸奔窗口，只有面板真的不在了才允许清空。
     func clearAllShields() { shield.removeAll() }
 
+    @ObservationIgnored public private(set) var textInputShields: [Int: CGRect] = [:]
+
+    func setTextInputShield(_ rect: CGRect?, panel: PanelId) {
+        let key = panel == .upper ? 0 : 1
+        if let rect, !rect.isNull, !rect.isEmpty {
+            textInputShields[key] = rect
+        } else {
+            textInputShields.removeValue(forKey: key)
+        }
+    }
+
+    func clearTextInputShields() {
+        textInputShields.removeAll()
+    }
+
     public init() {}
 
     /// 进入/保持画线会话并选定工具。同工具重复调用**幂等且不丢 pending**；
@@ -463,8 +477,7 @@ public final class DrawingSession {
         pendingAnchorPanel = nil
         pendingRedoAnchors = []
         isPolylineDraftActive = false
-        activeTextEdit = nil
-        stagedTextCreation = nil
+        clearTextEdit()
     }
 
     /// 落锚。D42：归属 = 被点击的面板。D31：落在 ≠ pendingAnchorPanel 的面板 →

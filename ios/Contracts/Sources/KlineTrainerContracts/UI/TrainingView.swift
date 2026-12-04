@@ -152,12 +152,13 @@ public struct TrainingView: View {
     // tap 都被 ChartContainerView.handleDrawingTap 拒收（session.shield[k] ?? .unshielded 读到的是
     // .pending），复盘画线永久失效。收敛为单一定义：ChartPanelsContainer 与三个 onChange（见
     // syncPanelShields()）都读这一处。
-    private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive }
+    private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive }
     private func toggleDrawing() {
         // 交易边界（codex rebased-R1-high）：进/出画线**同步**作废未确认买卖框——不依赖会被 SwiftUI
         // coalesce 掉的 .onChange（drawingModeActive 若在一次 update 内 false→true→false，onChange 看不到净变化）。
         // 这是画线模式唯一的 UI 开/关入口（画图钮/退出钮/复盘浮动钮都走它）。下方 .onChange 保留作纵深。
         tradeStrip = nil
+        _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
         // 1a-iii 切片2 Task2 Step5a（codex 计划-R9-F3/R10-F1）：每次**进入**画线，面板默认展开
         // （spec §2.1）。drawingModeActive 此刻仍是**切换前**的值，故 `!active` == 「即将进入」。
         // 退出方向不动展开态（避免与退出动画/清理抢状态）——「记住工具与样式」是另一回事（session.defaultStyle）。
@@ -338,7 +339,10 @@ public struct TrainingView: View {
         // `canDelete`）——弹框期间惯性/自动推进可能把线带出屏，只在点 🗑 那一刻判是时序 bug（D65 R13-F1）。
         .confirmationDialog("确定删除划线？", isPresented: $confirmingDeleteDrawing,
                             titleVisibility: .visible) {
-            Button("删除", role: .destructive) { DrawingEditRouter.deleteSelected(engine: engine) }
+            Button("删除", role: .destructive) {
+                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                DrawingEditRouter.deleteSelected(engine: engine)
+            }
             Button("取消", role: .cancel) {}
         }
         // P1c-6（N7/N9/3A）：折线选中特定节点且锚数 > 2 时 🗑 弹三选一；否则回落上面的普通删除确认框。
@@ -409,16 +413,31 @@ public struct TrainingView: View {
                             onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) }
                         )
                     } else {
-                        DrawingBottomBar(typeRowExpanded: $typeRowExpanded,
+                        DrawingBottomBar(typeRowExpanded: Binding(
+                            get: { typeRowExpanded },
+                            set: { newValue in
+                                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                typeRowExpanded = newValue
+                            }
+                        ),
                                          lockEnabled: DrawingEditRouter.lockButtonEnabled(engine: engine),
                                          lockIsOn: DrawingEditRouter.lockIsOn(engine: engine),
-                                         onToggleLock: { DrawingEditRouter.toggleLockSelected(engine: engine) },
+                                         onToggleLock: {
+                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             DrawingEditRouter.toggleLockSelected(engine: engine)
+                                         },
                                          deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine),
                                          onDelete: { if DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine) { confirmingDeletePolylineNode = true } else { confirmingDeleteDrawing = true } },
                                          undoEnabled: DrawingEditRouter.undoButtonEnabled(engine: engine),
-                                         onUndo: { DrawingEditRouter.undo(engine: engine) },
+                                         onUndo: {
+                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             DrawingEditRouter.undo(engine: engine)
+                                         },
                                          redoEnabled: DrawingEditRouter.redoButtonEnabled(engine: engine),
-                                         onRedo: { DrawingEditRouter.redo(engine: engine) })
+                                         onRedo: {
+                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             DrawingEditRouter.redo(engine: engine)
+                                         })
                     }
                 } else {
                     TradeActionBar(
@@ -448,6 +467,7 @@ public struct TrainingView: View {
                 }
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .onAppear {
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
             // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
@@ -496,6 +516,9 @@ public struct TrainingView: View {
         .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
             syncPanelShields()
         }
+        .onChange(of: engine.drawingSession.isTextEditingActive) { _, _ in
+            syncPanelShields()
+        }
         .onChange(of: engine.tick.globalTickIndex) { _, _ in
             tradeStrip = nil                                    // codex R3-high：tick 推进(含持有/观察)即作废未确认买卖条，防按新 tick 价成交
             lifecycle.autosave(immediate: false)                // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
@@ -513,6 +536,7 @@ public struct TrainingView: View {
                     presentToast(e.userMessage)
                 }
             case .inactive, .background:
+                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
                 Task {
                     await lifecycle.flushForBackground()        // §4.6 item4：失活/后台立即 flush（OS 可能随后杀进程）
                     // codex whole-branch R1：review 的 autosave 只走排队 `autosaveReview`（上面这条对 review no-op），
@@ -541,6 +565,7 @@ public struct TrainingView: View {
         // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
         .onDisappear {
             engine.drawingSession.clearAllShields()
+            engine.drawingSession.clearTextInputShields()
         }
     }
 
@@ -691,6 +716,7 @@ public struct TrainingView: View {
                              style: DrawingEditRouter.panelStyle(engine: engine),
                              styleEnabled: DrawingEditRouter.styleControlsEnabled(engine: engine),
                              toolType: DrawingEditRouter.panelToolType(engine: engine),
+                             textStyle: DrawingEditRouter.panelTextStyle(engine: engine),
                              onStyleChange: { mutate in
                                  // D86：显示 / 置灰 / 写入三件事**统一按 `session.mode` 分流**，
                                  // UI 层**不得再自己判**。这里原先那个
@@ -700,8 +726,12 @@ public struct TrainingView: View {
                                  // 「现取当前真值 + 合并」交给 DrawingEditRouter，不许在这里先读一份快照。
                                  DrawingEditRouter.applyPanelStyleMutation(mutate, engine: engine)
                              },
+                             onTextStyleChange: { mutate in
+                                 DrawingEditRouter.applyPanelTextStyleMutation(mutate, engine: engine)
+                             },
                              onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
                              onTogglePosition: { stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom) },
+                             showsTextInputBar: showsTradeButtons && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -928,15 +958,19 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     let style: DrawingDefaultStyle                 // D49（1b-i PR-4）：面板派生值**每次求值现算**（调用方算）
     let styleEnabled: Bool                          // D65（1b-i PR-4）：改样式可用谓词（UI 版）
     let toolType: DrawingToolType                   // D148（P1c-4）：面板作用域工具类型
+    var textStyle: DrawingTextDefaultStyle = DrawingTextDefaultStyle()
     /// codex 整支 R3：传**变更意图**（mutation 闭包），不是完整对象——纯转发，见 `DrawingStyleParams.onChange`。
     let onStyleChange: (@escaping (inout DrawingDefaultStyle) -> Void) -> Void
+    var onTextStyleChange: (@escaping (inout DrawingTextDefaultStyle) -> Void) -> Void = { _ in }
     let onSelectTool: (DrawingToolType) -> Void    // D151：类型行工具点击分发
     let onTogglePosition: () -> Void               // ⇅ 回调（替代已删的 onLongPressType）
+    var showsTextInputBar: Bool = false
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
     @State private var lowerPanelChartFrame: CGRect?
     @State private var stylePanelChartFrame: CGRect?
+    @State private var textInputChartFrame: CGRect?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -958,7 +992,9 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
                                   position: stylePanelPosition,
                                   style: style, styleEnabled: styleEnabled, toolType: toolType,
+                                  textStyle: textStyle,
                                   onStyleChange: onStyleChange,
+                                  onTextStyleChange: onTextStyleChange,
                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
                     // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
                     //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
@@ -970,11 +1006,39 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             }
         }
         .accessibilityIdentifier("chartPanels")
+        .overlay(alignment: .bottom) {
+            if showsTextInputBar {
+                DrawingTextInputBar(
+                    text: Binding(
+                        get: { engine.drawingSession.activeTextEdit?.draftText ?? "" },
+                        set: { engine.drawingSession.updateTextDraft($0) }
+                    ),
+                    isKeyboardFocused: Binding(
+                        get: { engine.drawingSession.activeTextEdit?.isKeyboardFocused ?? false },
+                        set: { engine.drawingSession.setTextKeyboardFocused($0) }
+                    ),
+                    onSubmitText: {},
+                    onDismissTap: { _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine) }
+                )
+            }
+        }
         // 三个 frame **任一**变化都重算盾：不假设 preference 的到达顺序（切片1 只在 shield frame 变化时算、
         // 把 panel frame 当已知值读——若 panel frame 后到，盾会被算成 nil 并永远停在那，是一条靠收敛顺序侥幸的隐患）。
-        .onPreferenceChange(DrawingUpperPanelFrameKey.self) { upperPanelChartFrame = $0; refreshShields() }
-        .onPreferenceChange(DrawingLowerPanelFrameKey.self) { lowerPanelChartFrame = $0; refreshShields() }
+        .onPreferenceChange(DrawingUpperPanelFrameKey.self) {
+            upperPanelChartFrame = $0
+            refreshShields()
+            refreshTextInputShields()
+        }
+        .onPreferenceChange(DrawingLowerPanelFrameKey.self) {
+            lowerPanelChartFrame = $0
+            refreshShields()
+            refreshTextInputShields()
+        }
         .onPreferenceChange(DrawingShieldFrameKey.self) { stylePanelChartFrame = $0; refreshShields() }
+        .onPreferenceChange(DrawingTextInputShieldFrameKey.self) {
+            textInputChartFrame = $0
+            refreshTextInputShields()
+        }
         // codex R2-medium：`.pending` 的唯一退出路径是上面三条 onPreferenceChange——但 SwiftUI 只在**新值
         // 与旧值不相等**时才回调它们。切 stylePanelPosition（.top⇄.bottom）在容器高度恰等于「样式面板高 +
         // 16pt 竖直 padding」时（大字号/iPad/横屏可达），overlay 未加 padding 的 frame 在两态下算出**同一个**
@@ -987,6 +1051,26 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
+        .task(id: showsTextInputBar) { refreshTextInputShields() }
+    }
+
+    @MainActor
+    private func refreshTextInputShields() {
+        guard showsTextInputBar else {
+            engine.drawingSession.clearTextInputShields()
+            return
+        }
+        guard let overlay = textInputChartFrame,
+              let upper = upperPanelChartFrame,
+              let lower = lowerPanelChartFrame else { return }
+        for (panel, pf) in [(PanelId.upper, upper), (PanelId.lower, lower)] {
+            let hit = overlay.intersection(pf)
+            if hit.isNull || hit.isEmpty {
+                engine.drawingSession.setTextInputShield(nil, panel: panel)
+            } else {
+                engine.drawingSession.setTextInputShield(hit.offsetBy(dx: -pf.minX, dy: -pf.minY), panel: panel)
+            }
+        }
     }
 
     /// codex 计划-R15-F1/R17-F2 唯一权威实现：判据是「计算所需的几何全部到齐」——不齐时**什么都不写**

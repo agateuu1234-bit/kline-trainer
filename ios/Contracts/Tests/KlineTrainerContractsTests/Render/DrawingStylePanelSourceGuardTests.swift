@@ -22,6 +22,7 @@ struct DrawingStylePanelSourceGuardTests {
         }.joined(separator: "\n")
     }
     private let params = "Sources/KlineTrainerContracts/UI/DrawingStyleParams.swift"
+    private let textParams = "Sources/KlineTrainerContracts/UI/DrawingTextStyleParams.swift"
     private let panel  = "Sources/KlineTrainerContracts/UI/DrawingStylePanel.swift"
 
     @Test("五组控件标签齐 + 消费灰态判据 + 写入经 onChange 路由（1b-i PR-4）")
@@ -40,7 +41,7 @@ struct DrawingStylePanelSourceGuardTests {
 
     @Test("面板文案洁净：无「不适用」类解释字（母 spec §3 逐字，迁自卡片守卫）")
     func noNotApplicableCopy() throws {
-        for file in [params, panel] {
+        for file in [params, textParams, panel] {
             let code = try source(file)
             for banned in ["不适用", "不可用", "N/A", "暂不支持"] { #expect(!code.contains(banned)) }
         }
@@ -311,11 +312,14 @@ struct DrawingStylePanelSourceGuardTests {
         let positionChain = try slice(tv, from: ".onChange(of: stylePanelPosition)",
                                       to: ".onChange(of: engine.drawingSession.isPolylineDraftActive)")
         let polylineDraftChain = try slice(tv, from: ".onChange(of: engine.drawingSession.isPolylineDraftActive)",
-                                           to: ".onChange(of: engine.tick.globalTickIndex)")
+                                           to: ".onChange(of: engine.drawingSession.isTextEditingActive)")
+        let textEditingChain = try slice(tv, from: ".onChange(of: engine.drawingSession.isTextEditingActive)",
+                                         to: ".onChange(of: engine.tick.globalTickIndex)")
         for (name, chain) in [("drawingModeActive", drawingModeChain),
                                ("typeRowExpanded", typeRowChain),
                                ("stylePanelPosition", positionChain),
-                               ("isPolylineDraftActive", polylineDraftChain)] {
+                               ("isPolylineDraftActive", polylineDraftChain),
+                               ("isTextEditingActive", textEditingChain)] {
             #expect(chain.contains("syncPanelShields()"),
                     "\(name) 的 onChange 未调 syncPanelShields() —— 样式面板不会出现时（如复盘）仍可能被强行置 .pending，堵死后续 tap")
             #expect(!chain.contains("engine.drawingSession.setStylePanelVisible(true)"),

@@ -72,7 +72,7 @@ struct DrawingInteractionUISourceGuardTests {
             .appendingPathComponent("Sources/KlineTrainerContracts/UI/TrainingView.swift").path
         // 唯一的 toggle 入口在样式面板里，而面板可见性判据天然排除复盘（canBuySell()==false）
         #expect(try squeezedContains(tvPath,
-            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive }"))
+            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive }"))
         #expect(try squeezedContains(tvPath, "private var showsTradeButtons: Bool { engine.flow.canBuySell() }"))
         // 底栏同理：DrawingBottomBar / PolylineDraftBottomBar 挂在 showsTradeButtons → isDrawingActive 分支内。
         let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
@@ -353,21 +353,21 @@ struct DrawingInteractionUISourceGuardTests {
     /// G4b：复盘排除依赖的是**整条合取式**。
     /// ⚠️ **不能用 `contains`**（codex plan-P-R1 high②）：`… && typeRowExpanded || isReview`
     ///    仍然包含原子串、照样绿。改为取出定义式右侧、squeeze 后**精确相等**。
-    @Test("Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于四元合取（D90 + 5A）")
+    @Test("Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于五元合取（D90 + 5A + P3 文字编辑态隐藏）")
     func stylePanelVisibilityPredicateIsExactlyTheThreeWayConjunction() throws {
         let src = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
         let rhs = try definitionRHS(of: "stylePanelWillBeVisible", in: src)
-        #expect(rhs == squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive"),
-                "stylePanelWillBeVisible 的定义式被改动了，D90/5A 判据失效，实测：\(rhs)")
+        #expect(rhs == squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive"),
+                "stylePanelWillBeVisible 的定义式被改动了，D90/5A/P3 判据失效，实测：\(rhs)")
     }
 
     /// G4b 的**双向自检**：放宽后的谓词必须被判不合格
     @Test("Task 7 G4b 自检：放宽后的谓词必须被判不合格（防 contains 假绿）")
     func g4bRejectsBroadenedPredicate() throws {
         let fake = squeeze(
-            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive || isReview }")
+            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive || isReview }")
         let rhs = try definitionRHS(of: "stylePanelWillBeVisible", in: fake)
-        #expect(rhs != squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive"))
+        #expect(rhs != squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive"))
     }
 
     /// G4c：样式面板挂载点在 `Sources/` 里**恰好 1 处**（防「另开一条路径」绕过 G4/G4b）。

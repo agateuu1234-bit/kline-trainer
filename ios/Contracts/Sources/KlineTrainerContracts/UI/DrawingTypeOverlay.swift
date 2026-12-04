@@ -24,7 +24,7 @@ struct DrawingTypeOverlay: View {
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
 
     private static let row1Tools: [DrawingToolType] = [.horizontal, .trend, .channel, .rect, .polyline, .golden]
-    private static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler]
+    private static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler, .text]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -174,6 +174,27 @@ struct DrawingTypeOverlay: View {
                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
             }
             .frame(width: 16, height: 16)
+        case .text:
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+                var p = Path()
+                p.move(to: CGPoint(x: w * 0.22, y: h * 0.20))
+                p.addLine(to: CGPoint(x: w * 0.78, y: h * 0.20))
+                p.addQuadCurve(to: CGPoint(x: w * 0.88, y: h * 0.30), control: CGPoint(x: w * 0.88, y: h * 0.20))
+                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.62))
+                p.addQuadCurve(to: CGPoint(x: w * 0.78, y: h * 0.72), control: CGPoint(x: w * 0.88, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.48, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.28, y: h * 0.86))
+                p.addLine(to: CGPoint(x: w * 0.32, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.22, y: h * 0.72))
+                p.addQuadCurve(to: CGPoint(x: w * 0.12, y: h * 0.62), control: CGPoint(x: w * 0.12, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.12, y: h * 0.30))
+                p.addQuadCurve(to: CGPoint(x: w * 0.22, y: h * 0.20), control: CGPoint(x: w * 0.12, y: h * 0.20))
+                ctx.stroke(p, with: .style(.foreground),
+                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 16, height: 16)
         default:
             EmptyView()
         }
@@ -191,6 +212,7 @@ struct DrawingTypeOverlay: View {
         case .cycle:      return "周期线"
         case .fib:        return "斐波那契"
         case .timeRuler:  return "时间尺"
+        case .text:       return "标注"
         default:          return tool.rawValue
         }
     }
