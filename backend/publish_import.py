@@ -1,0 +1,938 @@
+# backend/publish_import.py
+"""Transactional, zero-overwrite, idempotent Publish Bundle importer.
+
+Guarantees:
+- Host ``--target-dir`` stores single-layer ``<stock_code>_<start_datetime>.zip``
+  files matching PostgreSQL ``ck_training_sets_file_path_relative`` and
+  ``app.routes.download_training_set``.
+- Full ZIP / SQLite / iOS semantics validation BEFORE taking DB locks or
+  placing final files.
+- Zero-overwrite placement via ``os.link`` distinguishing ``newly_created_files``
+  from ``adopted_orphans``.
+- Rollback removes ONLY ``newly_created_files``; unknown ``COMMIT`` outcomes
+  reconcile under ``B2_GENERATION_LOCK_KEY`` over ``new_items``.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import ExitStack, suppress
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import tarfile
+from typing import Any
+from uuid import uuid4
+
+from generate_training_sets import B2_GENERATION_LOCK_KEY, SCHEMA_VERSION
+from qmt_fsroot import (
+    BoundaryError,
+    CloseFd,
+    PathDisciplineError,
+    PathEscapeError,
+    assert_distinct_inodes,
+    assert_no_path_overlap,
+    close_fd_or_note,
+    full_fsync,
+    normalize_abs_path,
+    open_regular_probe,
+    open_root,
+    open_under,
+    write_all,
+)
+from qmt_pilot_db import CONTRACT_VERSION
+from training_set_validate import (
+    MAX_ZIP_BYTES,
+    ExpectedTrainingSetSpec,
+    TrainingSetValidationError,
+    parse_zip_filename,
+    read_regular_under_fd,
+    validate_training_set_zip,
+)
+
+MANIFEST_FILENAME = "publish_manifest.json"
+MANIFEST_VERSION = 1
+INCOMING_DIR_NAME = ".incoming"
+_MAX_TAR_MEMBERS = 10_000
+_MAX_TAR_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_READ_CHUNK_BYTES = 64 * 1024
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
+
+_SELECT_EXISTING_ROWS_SQL = """
+SELECT stock_code, stock_name, start_datetime, end_datetime,
+       schema_version, file_path, content_hash
+FROM public.training_sets
+WHERE stock_code = ANY($1::text[])
+   OR file_path = ANY($2::text[])
+"""
+
+_SELECT_NEW_ITEMS_SQL = """
+SELECT stock_code, stock_name, start_datetime, end_datetime,
+       schema_version, file_path, content_hash
+FROM public.training_sets
+WHERE stock_code = ANY($1::text[])
+"""
+
+_INSERT_TRAINING_SET_SQL = """
+INSERT INTO public.training_sets(
+    stock_code, stock_name, start_datetime, end_datetime,
+    schema_version, file_path, content_hash
+)
+VALUES($1, $2, $3, $4, $5, $6, $7)
+"""
+
+
+class PublishImportError(Exception):
+    """Base error for fail-closed Publish Bundle import failures."""
+
+
+class PublishConflictError(PublishImportError):
+    """Existing DB row or target file conflicts with the bundle."""
+
+
+class PublishLockBusyError(PublishImportError):
+    """Session advisory lock B2_GENERATION_LOCK_KEY is held by another writer."""
+
+
+class PublishUnknownCommitError(PublishImportError):
+    """COMMIT outcome remained unknown after reconciliation; new files kept safely."""
+
+
+@dataclass(frozen=True)
+class ManifestItem:
+    """Validated item metadata from ``publish_manifest.json``."""
+
+    relative_path: str
+    stock_code: str
+    stock_name: str
+    start_datetime: int
+    end_datetime: int
+    size_bytes: int
+    sha256: str
+    crc32: str
+
+    def as_expected_spec(self) -> ExpectedTrainingSetSpec:
+        return ExpectedTrainingSetSpec(
+            relative_path=self.relative_path,
+            stock_code=self.stock_code,
+            stock_name=self.stock_name,
+            start_datetime=self.start_datetime,
+            end_datetime=self.end_datetime,
+            size_bytes=self.size_bytes,
+            sha256=self.sha256,
+            crc32=self.crc32,
+        )
+
+
+@dataclass(frozen=True)
+class PublishImportResult:
+    """Summary of one ``import_publish_bundle`` execution."""
+
+    bundle_id: str
+    inserted: int
+    replayed: int
+    newly_created_files: tuple[str, ...]
+    adopted_orphans: tuple[str, ...]
+    reconciled_after_commit_error: bool = False
+
+
+def _parse_manifest_item(idx: int, entry: Any) -> ManifestItem:
+    if not isinstance(entry, dict):
+        raise PublishImportError(f"manifest.items[{idx}] 必须是对象")
+    try:
+        rel_path = str(entry["relative_path"])
+        code_from_name, start_from_name = parse_zip_filename(rel_path)
+        stock_code = str(entry["stock_code"])
+        stock_name = str(entry["stock_name"])
+        start_dt = int(entry["start_datetime"])
+        end_dt = int(entry["end_datetime"])
+        size_bytes = int(entry["size_bytes"])
+        sha256_hex = str(entry["sha256"])
+        crc_hex = str(entry["crc32"])
+    except (KeyError, TypeError, ValueError, TrainingSetValidationError) as exc:
+        raise PublishImportError(f"manifest.items[{idx}] 字段非法: {exc}") from exc
+
+    if stock_code != code_from_name or start_dt != start_from_name:
+        raise PublishImportError(
+            f"manifest.items[{idx}] 元数据与文件名 {rel_path!r} 不一致"
+        )
+    if not stock_name or end_dt < start_dt or not (0 < size_bytes <= MAX_ZIP_BYTES):
+        raise PublishImportError(f"manifest.items[{idx}] 数值边界非法")
+    return ManifestItem(
+        relative_path=rel_path,
+        stock_code=stock_code,
+        stock_name=stock_name,
+        start_datetime=start_dt,
+        end_datetime=end_dt,
+        size_bytes=size_bytes,
+        sha256=sha256_hex,
+        crc32=crc_hex,
+    )
+
+
+def _validate_manifest_dict(raw_obj: Any) -> tuple[str, list[ManifestItem]]:
+    if not isinstance(raw_obj, dict):
+        raise PublishImportError("publish_manifest.json 顶层必须是 JSON 对象")
+    manifest_ver = raw_obj.get("manifest_version")
+    if manifest_ver != MANIFEST_VERSION:
+        raise PublishImportError(
+            f"manifest_version 不匹配: 期望 {MANIFEST_VERSION}，实得 {manifest_ver!r}"
+        )
+    contract_ver = raw_obj.get("contract_version")
+    if contract_ver != CONTRACT_VERSION:
+        raise PublishImportError(
+            f"contract_version 不匹配: 期望 {CONTRACT_VERSION!r}，实得 {contract_ver!r}"
+        )
+    bundle_id = raw_obj.get("bundle_id")
+    if not isinstance(bundle_id, str) or _BUNDLE_ID_RE.fullmatch(bundle_id) is None:
+        raise PublishImportError(f"非法 bundle_id: {bundle_id!r}")
+    raw_items = raw_obj.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise PublishImportError("manifest items 必须是非空数组")
+    if raw_obj.get("item_count") != len(raw_items):
+        raise PublishImportError(
+            f"item_count ({raw_obj.get('item_count')!r}) 与 items 长度 ({len(raw_items)}) 不一致"
+        )
+
+    items: list[ManifestItem] = []
+    seen_paths: set[str] = set()
+    seen_keys: set[tuple[str, int]] = set()
+    for idx, entry in enumerate(raw_items):
+        item = _parse_manifest_item(idx, entry)
+        key = (item.stock_code, item.start_datetime)
+        if item.relative_path in seen_paths or key in seen_keys:
+            raise PublishImportError(f"manifest 存在重复条目: {item.relative_path!r} / {key!r}")
+        seen_paths.add(item.relative_path)
+        seen_keys.add(key)
+        items.append(item)
+    return bundle_id, items
+
+
+def _ensure_incoming_subdir(target_fd: int) -> tuple[int, str]:
+    with suppress(FileExistsError):
+        os.mkdir(INCOMING_DIR_NAME, 0o700, dir_fd=target_fd)
+    try:
+        incoming_fd = os.open(
+            INCOMING_DIR_NAME,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=target_fd,
+        )
+    except OSError as exc:
+        raise PublishImportError(f"无法安全打开 {INCOMING_DIR_NAME} 目录: {exc}") from exc
+
+    stage_name = f"stage-{os.getpid()}-{uuid4().hex[:10]}"
+    try:
+        os.mkdir(stage_name, 0o700, dir_fd=incoming_fd)
+        stage_fd = os.open(
+            stage_name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=incoming_fd,
+        )
+        return stage_fd, stage_name
+    except OSError as exc:
+        raise PublishImportError(f"无法创建临时解包目录 {stage_name}: {exc}") from exc
+    finally:
+        close_fd_or_note(incoming_fd, None)
+
+
+def _validate_tar_member_name(raw_name: str) -> str:
+    if (
+        not raw_name
+        or "/" in raw_name
+        or "\\" in raw_name
+        or raw_name in (".", "..")
+        or "\x00" in raw_name
+    ):
+        raise PublishImportError(f"tar 归档包含非法路径条目 {raw_name!r}")
+    if raw_name != MANIFEST_FILENAME:
+        try:
+            parse_zip_filename(raw_name)
+        except TrainingSetValidationError as exc:
+            raise PublishImportError(f"tar 包含非允许成员 {raw_name!r}: {exc}") from exc
+    return raw_name
+
+
+def _read_bounded_member_bytes(src: Any, cap: int, total_so_far: int) -> tuple[bytes, int]:
+    buf = bytearray()
+    total = total_so_far
+    while chunk := src.read(_READ_CHUNK_BYTES):
+        total += len(chunk)
+        if len(buf) + len(chunk) > cap or total > _MAX_TAR_TOTAL_BYTES:
+            raise PublishImportError("tar 解压字节超限")
+        buf.extend(chunk)
+    return bytes(buf), total
+
+
+def _write_bounded_tar_zip(
+    src: Any, stage_fd: int, name: str, cap: int, total_so_far: int
+) -> int:
+    member_total = 0
+    total = total_so_far
+    dst_fd = open_under(
+        stage_fd, name, flags=os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode=0o600
+    )
+    with CloseFd(dst_fd):
+        while chunk := src.read(_READ_CHUNK_BYTES):
+            member_total += len(chunk)
+            total += len(chunk)
+            if member_total > cap or total > _MAX_TAR_TOTAL_BYTES:
+                raise PublishImportError(f"tar 成员 {name!r} 解压超限")
+            write_all(dst_fd, chunk)
+        full_fsync(dst_fd)
+    return total
+
+
+def _validate_tar_member(
+    member: tarfile.TarInfo, count: int, seen_names: set[str]
+) -> tuple[str, int]:
+    if count > _MAX_TAR_MEMBERS:
+        raise PublishImportError(f"tar 成员数超过上限 {_MAX_TAR_MEMBERS}")
+    if not member.isreg():
+        raise PublishImportError(
+            f"tar 成员 {member.name!r} 非普通文件（拒绝链接/目录/特殊文件）"
+        )
+    name = _validate_tar_member_name(member.name)
+    if name in seen_names:
+        raise PublishImportError(f"tar 存在重复成员 {name!r}")
+    seen_names.add(name)
+    cap = _MAX_MANIFEST_BYTES if name == MANIFEST_FILENAME else MAX_ZIP_BYTES
+    if member.size < 0 or member.size > cap:
+        raise PublishImportError(f"tar 成员 {name!r} 声明体积越界: {member.size}")
+    return name, cap
+
+
+def _extract_tar_entries(tf: tarfile.TarFile, stage_fd: int) -> tuple[bytes, set[str]]:
+    extracted_zips: set[str] = set()
+    manifest_bytes: bytes | None = None
+    total_extracted = 0
+    seen_names: set[str] = set()
+
+    for count, member in enumerate(tf, start=1):
+        name, cap = _validate_tar_member(member, count, seen_names)
+        src = tf.extractfile(member)
+        if src is None:
+            raise PublishImportError(f"无法读取 tar 成员 {name!r}")
+        with src:
+            if name == MANIFEST_FILENAME:
+                manifest_bytes, total_extracted = _read_bounded_member_bytes(
+                    src, cap, total_extracted
+                )
+            else:
+                total_extracted = _write_bounded_tar_zip(
+                    src, stage_fd, name, cap, total_extracted
+                )
+                extracted_zips.add(name)
+
+    if manifest_bytes is None:
+        raise PublishImportError(f"bundle 缺少 {MANIFEST_FILENAME}")
+    return manifest_bytes, extracted_zips
+
+
+def _stage_from_targz(norm_bundle: str, stage_fd: int) -> tuple[str, list[ManifestItem]]:
+    bundle_path = Path(norm_bundle)
+    try:
+        parent_fd = open_root(normalize_abs_path(str(bundle_path.parent)), create_leaf=False)
+    except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
+        raise PublishImportError(f"无法打开 bundle 父目录: {exc}") from exc
+
+    try:
+        tar_fd, tar_st = open_regular_probe(
+            parent_fd, bundle_path.name, flags=os.O_RDONLY
+        )
+        with CloseFd(tar_fd):
+            if not stat.S_ISREG(tar_st.st_mode):
+                raise PublishImportError(f"bundle {norm_bundle} 不是普通文件")
+            with (
+                os.fdopen(os.dup(tar_fd), "rb") as raw_stream,
+                tarfile.open(fileobj=raw_stream, mode="r:gz") as tf,
+            ):
+                manifest_bytes, extracted_zips = _extract_tar_entries(tf, stage_fd)
+    except PublishImportError:
+        raise
+    except (OSError, tarfile.TarError, EOFError, BoundaryError, PathEscapeError) as exc:
+        raise PublishImportError(f"读取或解包 .tar.gz 失败: {exc}") from exc
+    finally:
+        close_fd_or_note(parent_fd, None)
+
+    try:
+        manifest_obj = json.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PublishImportError(f"{MANIFEST_FILENAME} JSON 无效: {exc}") from exc
+    bundle_id, items = _validate_manifest_dict(manifest_obj)
+
+    expected_zips = {item.relative_path for item in items}
+    if extracted_zips != expected_zips:
+        raise PublishImportError(
+            f"tar 内容与 manifest 不一致: missing={sorted(expected_zips - extracted_zips)}, "
+            f"extra={sorted(extracted_zips - expected_zips)}"
+        )
+    return bundle_id, items
+
+
+def _stage_from_directory(
+    norm_bundle: str, target_fd: int, stage_fd: int
+) -> tuple[str, list[ManifestItem]]:
+    try:
+        bundle_fd = open_root(norm_bundle, create_leaf=False)
+    except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
+        raise PublishImportError(f"无法打开 bundle 目录 {norm_bundle}: {exc}") from exc
+
+    try:
+        assert_distinct_inodes({"bundle": bundle_fd, "target_dir": target_fd})
+        names: set[str] = set()
+        for entry in os.scandir(bundle_fd):
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise PublishImportError(
+                    f"bundle 目录包含非普通文件或符号链接: {entry.name!r}"
+                )
+            names.add(entry.name)
+        if MANIFEST_FILENAME not in names:
+            raise PublishImportError(f"bundle 目录缺少 {MANIFEST_FILENAME}")
+
+        manifest_raw = read_regular_under_fd(
+            bundle_fd, MANIFEST_FILENAME, max_bytes=_MAX_MANIFEST_BYTES, label="manifest"
+        )
+        bundle_id, items = _validate_manifest_dict(json.loads(manifest_raw.decode("utf-8")))
+        expected_zips = {item.relative_path for item in items}
+        actual_zips = names - {MANIFEST_FILENAME}
+        if actual_zips != expected_zips:
+            missing = sorted(expected_zips - actual_zips)
+            extra = sorted(actual_zips - expected_zips)
+            raise PublishImportError(
+                f"bundle 目录文件与 manifest 不一致: missing={missing}, extra={extra}"
+            )
+
+        for item in items:
+            raw_zip = read_regular_under_fd(
+                bundle_fd, item.relative_path, max_bytes=MAX_ZIP_BYTES, label="bundle_zip"
+            )
+            dst_fd = open_under(
+                stage_fd,
+                item.relative_path,
+                flags=os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                mode=0o600,
+            )
+            with CloseFd(dst_fd):
+                write_all(dst_fd, raw_zip)
+                full_fsync(dst_fd)
+        return bundle_id, items
+    except PublishImportError:
+        raise
+    except (
+        OSError,
+        BoundaryError,
+        PathEscapeError,
+        TrainingSetValidationError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ) as exc:
+        raise PublishImportError(f"读取目录 bundle 失败: {exc}") from exc
+    finally:
+        close_fd_or_note(bundle_fd, None)
+
+
+def _validate_all_staged_zips(
+    stage_path: Path, stage_fd: int, items: list[ManifestItem]
+) -> None:
+    for item in items:
+        try:
+            validate_training_set_zip(
+                stage_path / item.relative_path,
+                dir_fd=stage_fd,
+                expected=item.as_expected_spec(),
+            )
+        except TrainingSetValidationError as exc:
+            raise PublishImportError(
+                f"bundle 成员 {item.relative_path!r} 未通过出货语义校验: {exc}"
+            ) from exc
+
+
+def _row_matches_item(row: Any, item: ManifestItem) -> bool:
+    return (
+        str(row["stock_code"]) == item.stock_code
+        and str(row["stock_name"]) == item.stock_name
+        and int(row["start_datetime"]) == item.start_datetime
+        and int(row["end_datetime"]) == item.end_datetime
+        and int(row["schema_version"]) == SCHEMA_VERSION
+        and str(row["file_path"]) == item.relative_path
+        and str(row["content_hash"]) == item.crc32
+    )
+
+
+async def _partition_replay_vs_new(
+    conn: Any,
+    *,
+    items: list[ManifestItem],
+    norm_target: str,
+    target_fd: int,
+) -> tuple[list[ManifestItem], list[ManifestItem]]:
+    stock_codes = sorted({item.stock_code for item in items})
+    rel_paths = [item.relative_path for item in items]
+    rows = await conn.fetch(_SELECT_EXISTING_ROWS_SQL, stock_codes, rel_paths)
+    by_key = {(str(r["stock_code"]), int(r["start_datetime"])): r for r in rows}
+    by_path = {str(r["file_path"]): r for r in rows}
+
+    replay_items: list[ManifestItem] = []
+    new_items: list[ManifestItem] = []
+    target_path = Path(norm_target)
+
+    for item in items:
+        key = (item.stock_code, item.start_datetime)
+        existing_row = by_key.get(key)
+        if existing_row is not None:
+            if not _row_matches_item(existing_row, item):
+                raise PublishConflictError(
+                    f"PG 已存在 {key!r} 但元数据与 bundle 冲突，拒绝覆盖"
+                )
+            try:
+                validate_training_set_zip(
+                    target_path / item.relative_path,
+                    dir_fd=target_fd,
+                    expected=item.as_expected_spec(),
+                )
+            except TrainingSetValidationError as exc:
+                raise PublishConflictError(
+                    f"重放校验失败: {item.relative_path!r} 缺失或不一致: {exc}"
+                ) from exc
+            replay_items.append(item)
+            continue
+
+        if by_path.get(item.relative_path) is not None:
+            raise PublishConflictError(
+                f"file_path {item.relative_path!r} 已被其他 training_sets 行占用，拒绝覆盖"
+            )
+        new_items.append(item)
+
+    return replay_items, new_items
+
+
+def _fsync_ancestor_chain(target_fd: int, rel_path: str) -> None:
+    """Fsync parent directories of ``rel_path`` back up to ``target_fd``."""
+    parts = [p for p in rel_path.split("/")[:-1] if p]
+    if not parts:
+        full_fsync(target_fd)
+        return
+    opened: list[int] = [target_fd]
+    try:
+        cur = target_fd
+        for part in parts:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+            opened.append(nxt)
+            cur = nxt
+        for fd in reversed(opened):
+            full_fsync(fd)
+    finally:
+        for fd in opened[1:]:
+            close_fd_or_note(fd, None)
+
+
+def _unlink_newly_created(target_fd: int, newly_created: list[str]) -> None:
+    if not newly_created:
+        return
+    for rel_path in newly_created:
+        with suppress(FileNotFoundError):
+            os.unlink(rel_path, dir_fd=target_fd)
+    full_fsync(target_fd)
+
+
+def _place_new_files_zero_overwrite(
+    *,
+    norm_target: str,
+    target_fd: int,
+    stage_fd: int,
+    new_items: list[ManifestItem],
+) -> tuple[list[str], list[str]]:
+    newly_created: list[str] = []
+    adopted_orphans: list[str] = []
+    target_path = Path(norm_target)
+
+    try:
+        for item in new_items:
+            try:
+                os.link(
+                    item.relative_path,
+                    item.relative_path,
+                    src_dir_fd=stage_fd,
+                    dst_dir_fd=target_fd,
+                )
+                newly_created.append(item.relative_path)
+            except FileExistsError as exists_exc:
+                try:
+                    validate_training_set_zip(
+                        target_path / item.relative_path,
+                        dir_fd=target_fd,
+                        expected=item.as_expected_spec(),
+                    )
+                    probe_fd, _ = open_regular_probe(
+                        target_fd, item.relative_path, flags=os.O_RDONLY
+                    )
+                    with CloseFd(probe_fd):
+                        full_fsync(probe_fd)
+                except (
+                    TrainingSetValidationError,
+                    OSError,
+                    BoundaryError,
+                    PathEscapeError,
+                ) as val_exc:
+                    raise PublishConflictError(
+                        f"目标文件 {item.relative_path!r} 已存在且内容不匹配，拒绝覆盖: {val_exc}"
+                    ) from exists_exc
+                adopted_orphans.append(item.relative_path)
+            _fsync_ancestor_chain(target_fd, item.relative_path)
+        return newly_created, adopted_orphans
+    except BaseException:
+        _unlink_newly_created(target_fd, newly_created)
+        raise
+
+
+async def _acquire_session_lock(conn: Any) -> None:
+    locked = bool(
+        await conn.fetchval(
+            "SELECT pg_catalog.pg_try_advisory_lock($1)", B2_GENERATION_LOCK_KEY
+        )
+    )
+    if not locked:
+        raise PublishLockBusyError("B2_GENERATION_LOCK_KEY 正被其他写入方持有")
+
+
+async def _release_session_lock(conn: Any) -> None:
+    await conn.fetchval(
+        "SELECT pg_catalog.pg_advisory_unlock($1)", B2_GENERATION_LOCK_KEY
+    )
+
+
+async def _open_reconcile_conn(
+    dsn: str | None, reconnect_factory: Callable[[], Awaitable[Any]] | None
+) -> Any:
+    if reconnect_factory is not None:
+        return await reconnect_factory()
+    if not dsn:
+        raise RuntimeError("缺少用于对账重连的 DSN")
+    import asyncpg
+
+    return await asyncpg.connect(dsn)
+
+
+def _count_committed_new_items(rows: list[Any], new_items: list[ManifestItem]) -> int:
+    by_key = {(str(r["stock_code"]), int(r["start_datetime"])): r for r in rows}
+    matched = 0
+    for item in new_items:
+        row = by_key.get((item.stock_code, item.start_datetime))
+        if row is None:
+            continue
+        if not _row_matches_item(row, item):
+            raise PublishUnknownCommitError(
+                f"COMMIT 后对账发现 {item.stock_code}_{item.start_datetime} 元数据不匹配"
+            )
+        matched += 1
+    return matched
+
+
+async def _reconcile_unknown_commit(
+    *,
+    commit_exc: BaseException,
+    new_items: list[ManifestItem],
+    newly_created: list[str],
+    target_fd: int,
+    dsn: str | None,
+    reconnect_factory: Callable[[], Awaitable[Any]] | None,
+) -> bool:
+    """Verify whether COMMIT landed after an error on ``tx.commit()``."""
+    recon_conn: Any = None
+    locked = False
+    try:
+        recon_conn = await _open_reconcile_conn(dsn, reconnect_factory)
+        await _acquire_session_lock(recon_conn)
+        locked = True
+        codes = sorted({item.stock_code for item in new_items})
+        rows = await recon_conn.fetch(_SELECT_NEW_ITEMS_SQL, codes)
+        matched = _count_committed_new_items(rows, new_items)
+    except PublishUnknownCommitError:
+        raise
+    except Exception as recon_exc:
+        raise PublishUnknownCommitError(
+            f"COMMIT 失败 ({commit_exc}) 且对账失败 ({recon_exc})；"
+            f"已保留 {len(newly_created)} 个新文件"
+        ) from recon_exc
+    finally:
+        if recon_conn is not None:
+            if locked:
+                with suppress(Exception):
+                    await _release_session_lock(recon_conn)
+            with suppress(Exception):
+                await recon_conn.close()
+
+    if matched == len(new_items):
+        return True
+    if matched == 0:
+        _unlink_newly_created(target_fd, newly_created)
+        raise commit_exc
+    raise PublishUnknownCommitError(
+        f"COMMIT 对账发现部分行 ({matched}/{len(new_items)})；保留已落地文件以防破坏数据"
+    )
+
+
+def _cleanup_stage_dir(stage_dir_path: Path, incoming_root: Path) -> None:
+    shutil.rmtree(stage_dir_path, ignore_errors=True)
+    with suppress(OSError):
+        incoming_root.rmdir()
+
+
+async def _connect_import_db(dsn: str | None, injected_conn: Any) -> tuple[Any, bool]:
+    if injected_conn is not None:
+        return injected_conn, False
+    if not dsn:
+        raise PublishImportError("必须传入 --dsn 或设置 DATABASE_URL 才能导入发布包")
+    import asyncpg
+
+    return await asyncpg.connect(dsn), True
+
+
+class _CommitPhaseError(Exception):
+    def __init__(self, original: BaseException) -> None:
+        super().__init__(str(original))
+        self.original = original
+
+
+async def _insert_items_in_tx(
+    active_conn: Any,
+    new_items: list[ManifestItem],
+    newly_created: list[str],
+    target_fd: int,
+) -> None:
+    tx = active_conn.transaction()
+    await tx.start()
+    try:
+        for item in new_items:
+            await active_conn.execute(
+                _INSERT_TRAINING_SET_SQL,
+                item.stock_code,
+                item.stock_name,
+                item.start_datetime,
+                item.end_datetime,
+                SCHEMA_VERSION,
+                item.relative_path,
+                item.crc32,
+            )
+    except BaseException:
+        with suppress(Exception):
+            await tx.rollback()
+        _unlink_newly_created(target_fd, newly_created)
+        raise
+    try:
+        await tx.commit()
+    except BaseException as exc:
+        raise _CommitPhaseError(exc) from exc
+
+
+@dataclass(frozen=True)
+class _ImportExecContext:
+    bundle_id: str
+    items: list[ManifestItem]
+    norm_target: str
+    target_fd: int
+    stage_fd: int
+    resolved_dsn: str | None
+    owns_conn: bool
+    reconnect_factory: Callable[[], Awaitable[Any]] | None
+
+
+async def _execute_locked_import(
+    active_conn: Any, ctx: _ImportExecContext
+) -> tuple[PublishImportResult, bool, bool]:
+    """Run partition, placement, insert, and unknown-COMMIT reconciliation under lock.
+
+    Returns ``(result, still_locked, still_needs_close)``.
+    """
+    replay_items, new_items = await _partition_replay_vs_new(
+        active_conn,
+        items=ctx.items,
+        norm_target=ctx.norm_target,
+        target_fd=ctx.target_fd,
+    )
+    if not new_items:
+        return (
+            PublishImportResult(
+                bundle_id=ctx.bundle_id,
+                inserted=0,
+                replayed=len(replay_items),
+                newly_created_files=(),
+                adopted_orphans=(),
+            ),
+            True,
+            ctx.owns_conn,
+        )
+
+    newly_created, adopted_orphans = _place_new_files_zero_overwrite(
+        norm_target=ctx.norm_target,
+        target_fd=ctx.target_fd,
+        stage_fd=ctx.stage_fd,
+        new_items=new_items,
+    )
+
+    try:
+        await _insert_items_in_tx(active_conn, new_items, newly_created, ctx.target_fd)
+    except _CommitPhaseError as wrapper:
+        with suppress(Exception):
+            await _release_session_lock(active_conn)
+        if ctx.owns_conn:
+            with suppress(Exception):
+                await active_conn.close()
+        reconciled = await _reconcile_unknown_commit(
+            commit_exc=wrapper.original,
+            new_items=new_items,
+            newly_created=newly_created,
+            target_fd=ctx.target_fd,
+            dsn=ctx.resolved_dsn,
+            reconnect_factory=ctx.reconnect_factory,
+        )
+        return (
+            PublishImportResult(
+                bundle_id=ctx.bundle_id,
+                inserted=len(new_items),
+                replayed=len(replay_items),
+                newly_created_files=tuple(newly_created),
+                adopted_orphans=tuple(adopted_orphans),
+                reconciled_after_commit_error=reconciled,
+            ),
+            False,
+            False,
+        )
+
+    return (
+        PublishImportResult(
+            bundle_id=ctx.bundle_id,
+            inserted=len(new_items),
+            replayed=len(replay_items),
+            newly_created_files=tuple(newly_created),
+            adopted_orphans=tuple(adopted_orphans),
+        ),
+        True,
+        ctx.owns_conn,
+    )
+
+
+def _is_regular_bundle_file(norm_bundle: str) -> bool:
+    try:
+        st = os.lstat(norm_bundle)
+    except OSError as exc:
+        raise PublishImportError(f"无法访问 bundle {norm_bundle}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise PublishImportError(f"bundle 路径禁止为符号链接: {norm_bundle}")
+    return stat.S_ISREG(st.st_mode)
+
+
+async def import_publish_bundle(
+    bundle_path: str | Path,
+    target_dir: str | Path,
+    *,
+    dsn: str | None = None,
+    conn: Any = None,
+    reconnect_factory: Callable[[], Awaitable[Any]] | None = None,
+) -> PublishImportResult:
+    """Import an immutable Publish Bundle into PostgreSQL and host ``target_dir``."""
+    try:
+        norm_bundle = normalize_abs_path(str(bundle_path))
+        norm_target = normalize_abs_path(str(target_dir))
+        assert_no_path_overlap({"bundle": norm_bundle, "target_dir": norm_target})
+    except (BoundaryError, PathDisciplineError) as exc:
+        raise PublishImportError(f"路径边界校验失败: {exc}") from exc
+
+    resolved_dsn = dsn if dsn is not None else os.environ.get("DATABASE_URL")
+    with ExitStack() as stack:
+        try:
+            target_fd = open_root(norm_target, create_leaf=False)
+            stack.callback(close_fd_or_note, target_fd, None)
+        except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
+            raise PublishImportError(f"无法打开 target_dir {norm_target}: {exc}") from exc
+
+        stage_fd, stage_name = _ensure_incoming_subdir(target_fd)
+        incoming_root = Path(norm_target) / INCOMING_DIR_NAME
+        stage_dir_path = incoming_root / stage_name
+        stack.callback(_cleanup_stage_dir, stage_dir_path, incoming_root)
+        stack.callback(close_fd_or_note, stage_fd, None)
+
+        if _is_regular_bundle_file(norm_bundle):
+            bundle_id, items = _stage_from_targz(norm_bundle, stage_fd)
+        else:
+            bundle_id, items = _stage_from_directory(norm_bundle, target_fd, stage_fd)
+        _validate_all_staged_zips(stage_dir_path, stage_fd, items)
+
+        active_conn, owns_conn = await _connect_import_db(resolved_dsn, conn)
+        locked = False
+        needs_close = owns_conn
+        pending: BaseException | None = None
+        try:
+            await _acquire_session_lock(active_conn)
+            locked = True
+            ctx = _ImportExecContext(
+                bundle_id=bundle_id,
+                items=items,
+                norm_target=norm_target,
+                target_fd=target_fd,
+                stage_fd=stage_fd,
+                resolved_dsn=resolved_dsn,
+                owns_conn=owns_conn,
+                reconnect_factory=reconnect_factory,
+            )
+            result, locked, needs_close = await _execute_locked_import(active_conn, ctx)
+            return result
+        except BaseException as exc:
+            pending = exc
+            raise
+        finally:
+            if locked:
+                with suppress(Exception):
+                    await _release_session_lock(active_conn)
+            if needs_close:
+                try:
+                    await active_conn.close()
+                except Exception as close_exc:
+                    if pending is None:
+                        raise
+                    pending.add_note(f"关闭数据库连接失败: {close_exc}")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="导入 Publish Bundle 到生产数据库与目标目录")
+    parser.add_argument(
+        "--bundle", required=True, help="Publish Bundle 路径（绝对路径，目录或 .tar.gz）"
+    )
+    parser.add_argument(
+        "--target-dir", required=True, help="宿主机可写 TRAINING_SETS_DIR（绝对路径）"
+    )
+    parser.add_argument(
+        "--dsn",
+        default=None,
+        help="目标 PostgreSQL DSN（默认读取 DATABASE_URL）",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        res = asyncio.run(
+            import_publish_bundle(args.bundle, args.target_dir, dsn=args.dsn)
+        )
+    except PublishImportError as exc:
+        print(f"导入失败: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"imported bundle_id={res.bundle_id} inserted={res.inserted} "
+        f"replayed={res.replayed} orphans_adopted={len(res.adopted_orphans)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
