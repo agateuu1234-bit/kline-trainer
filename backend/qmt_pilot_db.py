@@ -193,8 +193,7 @@ SELECT
     EXISTS (
         SELECT 1
           FROM pg_catalog.pg_namespace n
-         WHERE n.nspname NOT LIKE 'pg_temp_%'
-           AND n.nspname NOT LIKE 'pg_toast_temp_%'
+         WHERE n.nspname !~ '^pg_(toast_)?temp_[0-9]+$'
            AND pg_catalog.has_schema_privilege(current_user, n.oid, 'CREATE')
     ) AS can_create_any_schema,
     pg_catalog.has_database_privilege(

@@ -523,15 +523,18 @@ async def _assert_inheritance_and_drift_rejected(
 
     async with _open_pg(admin_dsn) as adm:
         await adm.execute(f"REVOKE UPDATE (value) ON public.pilot_meta FROM {app_role}")
-        await adm.execute("CREATE SCHEMA drift_extra")
-        await adm.execute(f"GRANT CREATE ON SCHEMA drift_extra TO {app_role}")
-    with pytest.raises(PilotDbBoundaryError) as err_schema_create:
-        await check_pilot_db(pilot_dsn=app_dsn)
-    assert err_schema_create.value.code == "pilot_role_overprivileged"
+    for schema_name in ("drift_extra", "pgxtempydata"):
+        async with _open_pg(admin_dsn) as adm:
+            await adm.execute(f"CREATE SCHEMA {schema_name}")
+            await adm.execute(f"GRANT CREATE ON SCHEMA {schema_name} TO {app_role}")
+        with pytest.raises(PilotDbBoundaryError) as err_schema_create:
+            await check_pilot_db(pilot_dsn=app_dsn)
+        assert err_schema_create.value.code == "pilot_role_overprivileged"
+        async with _open_pg(admin_dsn) as adm:
+            await adm.execute(f"REVOKE CREATE ON SCHEMA {schema_name} FROM {app_role}")
+            await adm.execute(f"DROP SCHEMA {schema_name}")
 
     async with _open_pg(admin_dsn) as adm:
-        await adm.execute(f"REVOKE CREATE ON SCHEMA drift_extra FROM {app_role}")
-        await adm.execute("DROP SCHEMA drift_extra")
         await adm.execute(f"GRANT CREATE ON DATABASE {db_name} TO {app_role}")
     with pytest.raises(PilotDbBoundaryError) as err_db_create:
         await check_pilot_db(pilot_dsn=app_dsn)
