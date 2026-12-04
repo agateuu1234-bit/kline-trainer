@@ -200,6 +200,25 @@ def parse_args(
     )
 
 
+def _open_period_dir(src_fd: int, period_dir: str) -> int | None:
+    err_msg: str | None = None
+    try:
+        return os.open(
+            period_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=src_fd
+        )
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            err_msg = f"源周期目录 {period_dir!r} 非普通目录或存在符号链接"
+        else:
+            err_msg = f"打开源周期目录 {period_dir!r} 失败：{exc}"
+    return qmt_staging.raise_sanitized(
+        qmt_staging.StagingBoundaryError,
+        err_msg or f"打开源周期目录 {period_dir!r} 失败",
+    )
+
+
 def _scan_period_dir(
     src_fd: int,
     period_dir: str,
@@ -208,21 +227,9 @@ def _scan_period_dir(
     *,
     dir_validator: Callable[[int, os.stat_result], None] | None = None,
 ) -> None:
-    err_msg: str | None = None
-    dir_fd = -1
-    try:
-        dir_fd = os.open(
-            period_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=src_fd
-        )
-    except FileNotFoundError:
+    dir_fd = _open_period_dir(src_fd, period_dir)
+    if dir_fd is None:
         return
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            err_msg = f"源周期目录 {period_dir!r} 非普通目录或存在符号链接"
-        else:
-            err_msg = f"打开源周期目录 {period_dir!r} 失败：{exc}"
-    if err_msg is not None:
-        qmt_staging.raise_sanitized(qmt_staging.StagingBoundaryError, err_msg)
 
     try:
         if dir_validator is not None:
@@ -315,7 +322,7 @@ def _copy_pair_to_tmp(
         stock_tmp_fd = os.open(
             stock_code, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=tmp_fd
         )
-        b_1m, s_1m = qmt_staging._stream_copy_with_budget(
+        b_1m, s_1m = qmt_staging.stream_copy_with_budget(
             src_fd,
             rel_1m,
             stock_tmp_fd,
@@ -323,7 +330,7 @@ def _copy_pair_to_tmp(
             max_chunk_total=remaining,
             src_validator=src_validator,
         )
-        b_daily, s_daily = qmt_staging._stream_copy_with_budget(
+        b_daily, s_daily = qmt_staging.stream_copy_with_budget(
             src_fd,
             rel_daily,
             stock_tmp_fd,
@@ -489,7 +496,6 @@ def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> Non
             "--snapshot-gmt-token 必须与源路径中的 @GMT-YYYY.MM.DD-HH.MM.SS 快照目录分量精确匹配"
         )
     probe_fd = -1
-    exp_fd = -1
     err_msg: str | None = None
     try:
         probe_fd = qmt_fsroot.open_root(norm_src, create_leaf=False)
@@ -497,19 +503,11 @@ def _verify_snapshot_source_preopen(norm_src: str, options: FetchOptions) -> Non
             raise qmt_staging.StagingBoundaryError(
                 "--snapshot-gmt-token 仅允许只读挂载快照（当前源目录未处于 ST_RDONLY 只读挂载）"
             )
-        root_dev = os.fstat(probe_fd).st_dev
-        with contextlib.suppress(FileNotFoundError):
-            exp_fd, exp_st = qmt_staging._open_regular_probe_rel(
-                probe_fd, qmt_staging.EXPORT_LOG_NAME
-            )
-            _validate_snapshot_child_fd(root_dev, exp_fd, exp_st, options)
     except FileNotFoundError:
         return
     except (qmt_fsroot.PathDisciplineError, qmt_fsroot.PathEscapeError, OSError) as exc:
         err_msg = f"源目录打开失败：{exc}"
     finally:
-        if exp_fd >= 0:
-            qmt_fsroot.close_fd_or_note(exp_fd, None)
         if probe_fd >= 0:
             qmt_fsroot.close_fd_or_note(probe_fd, None)
     if err_msg is not None:

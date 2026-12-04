@@ -127,7 +127,21 @@ def prefilter(entries: dict[tuple[str, str], ExportLogEntry]
         rejected_1m_span=n_1m, passed=len(passed))
 
 
-def _require_universe(universe: object) -> dict:
+def _validate_universe_layer(mk: str, layer: object, seen: set[str]) -> None:
+    if not isinstance(layer, list):
+        raise ValueError(
+            f"universe[{mk}] 必须是列表，读到 {type(layer).__name__}")
+    for idx, code in enumerate(layer):
+        if not isinstance(code, str) or STOCK_CODE_RE.match(code) is None:
+            raise ValueError(f"universe[{mk}][{idx}] 不是合法股票代码：{code!r}")
+        if not code.endswith("." + mk):
+            raise ValueError(f"universe[{mk}][{idx}] = {code!r} 后缀与市场不符")
+        if code in seen:
+            raise ValueError(f"universe 出现重复股票代码：{code!r}")
+        seen.add(code)
+
+
+def require_universe(universe: object) -> dict:
     """冻结名单是**全部**锚点的来源，坏了下游一切判据失去意义（最终评审 F7）。
 
     ⚠️ 与守 `cursor` / `quota` 是**同一条理由**：`fresh_slots` / `retry_slots`
@@ -146,19 +160,11 @@ def _require_universe(universe: object) -> dict:
             f"universe 必须是三层字典，键恰为 {list(MARKETS)}，读到 {got}")
     seen: set[str] = set()
     for mk in MARKETS:
-        layer = universe[mk]
-        if not isinstance(layer, list):
-            raise ValueError(
-                f"universe[{mk}] 必须是列表，读到 {type(layer).__name__}")
-        for idx, code in enumerate(layer):
-            if not isinstance(code, str) or STOCK_CODE_RE.match(code) is None:
-                raise ValueError(f"universe[{mk}][{idx}] 不是合法股票代码：{code!r}")
-            if not code.endswith("." + mk):
-                raise ValueError(f"universe[{mk}][{idx}] = {code!r} 后缀与市场不符")
-            if code in seen:
-                raise ValueError(f"universe 出现重复股票代码：{code!r}")
-            seen.add(code)
+        _validate_universe_layer(mk, universe[mk], seen)
     return universe
+
+
+_require_universe = require_universe
 
 
 def freeze_universe(codes: Iterable[str], *, seed: str) -> dict[str, list[str]]:
@@ -268,12 +274,16 @@ def fresh_slots(universe: dict, cursor: dict, quota: dict) -> list[Slot]:
             raise ValueError(
                 f"cursor[{mk}] = {start!r} 越界（本层冻结名单长度 {len(layer)}，"
                 f"合法范围 0..{len(layer)}，取到 {len(layer)} 表示该层已取遍）")
-        cap = quota[mk]
-        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
-            raise ValueError(
-                f"quota[{mk}] = {cap!r} 必须是非负整数 —— 负值会让本层的区间退化成"
+        cap = _validate_nonneg_int(
+            f"quota[{mk}]",
+            quota[mk],
+            err_cls=ValueError,
+            detail=(
+                " —— 负值会让本层的区间退化成"
                 "空批，而**空批与「池穷尽」在外部完全不可区分**：操作者会读到一份"
-                "「这一层没候选了」的结论，真相却是账本被改过。")
+                "「这一层没候选了」的结论，真相却是账本被改过。"
+            ),
+        )
         for idx in range(start, min(cap, len(layer))):
             out.append(Slot(code=layer[idx], market=mk, universe_idx=idx))
     return out
@@ -291,9 +301,7 @@ def resolve_quota(overrides: Mapping[str, int] | None = None) -> dict[str, int]:
     for mk, value in dict(overrides or {}).items():
         if mk not in MARKETS:
             raise ValueError(f"--quota 出现未知市场 {mk!r}，只认 {list(MARKETS)}")
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"--quota 的 {mk} 必须是非负整数，读到 {value!r}")
-        out[mk] = value
+        out[mk] = _validate_nonneg_int(f"--quota 的 {mk}", value, err_cls=ValueError)
     return out
 
 
@@ -301,9 +309,17 @@ def resolve_quota(overrides: Mapping[str, int] | None = None) -> dict[str, int]:
 RETRY_LIMIT = 2
 
 
-def _validate_nonneg_int(where: str, key: str, value: object) -> int:
+def _validate_nonneg_int(
+    label: str,
+    value: object,
+    *,
+    err_cls: type[Exception] = PoolDataError,
+    detail: str = "",
+) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise PoolDataError(f"{where}.{key} 必须是非负整数，读到 {value!r}")
+        if detail:
+            raise err_cls(f"{label} = {value!r} 必须是非负整数{detail}")
+        raise err_cls(f"{label} 必须是非负整数，读到 {value!r}")
     return value
 
 
@@ -323,8 +339,8 @@ def _validate_failure_record(
     if market not in MARKETS or not code.endswith("." + market):
         raise PoolDataError(f"{where}.stock_code = {code!r} 的后缀与 market {market!r} 不符")
 
-    idx = _validate_nonneg_int(where, "universe_idx", rec["universe_idx"])
-    attempts = _validate_nonneg_int(where, "attempts", rec["attempts"])
+    idx = _validate_nonneg_int(f"{where}.universe_idx", rec["universe_idx"])
+    attempts = _validate_nonneg_int(f"{where}.attempts", rec["attempts"])
     layer = universe[market]
     if idx >= len(layer) or layer[idx] != code:
         raise PoolDataError(

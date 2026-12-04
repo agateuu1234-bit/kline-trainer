@@ -6,6 +6,7 @@ import io
 import os
 import sqlite3
 import sys
+import traceback
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ import pytest
 import qmt_fetch
 import qmt_fsroot
 import qmt_staging
+import qmt_staging_fs
+import qmt_staging_recovery
 
 _DURABLE_FS = "ext4" if sys.platform.startswith("linux") else "apfs"
 
@@ -108,7 +111,7 @@ def _pair_sizes(src: Path, code: str) -> int:
 
 
 def test_cli_happy_path_and_verify_staging_clean(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(qmt_staging, "detect_fs_type", lambda *_, **__: _DURABLE_FS)
+    monkeypatch.setattr(qmt_staging_fs, "detect_fs_type", lambda *_, **__: _DURABLE_FS)
     codes = ("600000.SH", "600001.SH", "000001.SZ", "430047.BJ")
     src = _create_source(tmp_path, codes=codes)
     dest = tmp_path / "stg_cli"
@@ -471,7 +474,7 @@ def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
     log_bytes = log_path.stat().st_size
 
     # Post-precheck export_log.csv growth during bootstrap deletes .part & creates 0 runs rows
-    orig_copy = qmt_staging._copy_or_adopt_export_log
+    orig_copy = qmt_staging_recovery.copy_or_adopt_export_log
     grown = False
 
     def _grow_before_copy(*args, **kwargs):
@@ -483,10 +486,11 @@ def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
             )
         return orig_copy(*args, **kwargs)
 
-    monkeypatch.setattr(qmt_staging, "_copy_or_adopt_export_log", _grow_before_copy)
+    monkeypatch.setattr(qmt_staging_recovery, "copy_or_adopt_export_log", _grow_before_copy)
     dest_grow = tmp_path / "stg_grow"
     with pytest.raises(qmt_staging.StagingBudgetError, match="超出"):
         qmt_fetch.run_fetch(_fetch_opts(src, dest_grow, max_bytes=log_bytes))
+    assert grown
     assert not (dest_grow / "tmp" / qmt_staging.EXPORT_LOG_PART_NAME).exists()
     conn = sqlite3.connect(str(dest_grow / qmt_staging.SQLITE_DB_NAME))
     assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
@@ -498,11 +502,12 @@ def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
     b2_log = (src2 / qmt_staging.EXPORT_LOG_NAME).stat().st_size
     c1 = _pair_sizes(src2, "600000.SH")
     cap = b2_log + c1 + 40
-    monkeypatch.setattr(qmt_staging, "_READ_CHUNK_BYTES", 32)
+    monkeypatch.setattr(qmt_staging_fs, "_READ_CHUNK_BYTES", 32)
     orig_write = qmt_fsroot._write_all
     written_sizes: list[int] = []
     in_meta = False
-    orig_marker = qmt_staging._write_bootstrap_marker
+    marker_called = False
+    orig_marker = qmt_staging_recovery.write_bootstrap_marker
 
     def _spy_write(fd: int, data: bytes) -> None:
         if not in_meta:
@@ -510,18 +515,21 @@ def test_scheme1_post_precheck_growth_and_zero_overbudget_write(
         orig_write(fd, data)
 
     def _wrap_marker(stg_fd: int) -> None:
-        nonlocal in_meta
+        nonlocal in_meta, marker_called
         in_meta = True
+        marker_called = True
         try:
             orig_marker(stg_fd)
         finally:
             in_meta = False
 
-    monkeypatch.setattr(qmt_staging, "_write_bootstrap_marker", _wrap_marker)
+    monkeypatch.setattr(qmt_staging_recovery, "write_bootstrap_marker", _wrap_marker)
     monkeypatch.setattr(qmt_fsroot, "_write_all", _spy_write)
     r = qmt_fetch.run_fetch(_fetch_opts(src2, tmp_path / "stg_spy", max_bytes=cap))
+    assert marker_called
+    assert 32 in written_sizes
     assert r.status == "stopped_cap" and r.cap_hit is True
-    assert sum(written_sizes) <= cap
+    assert b2_log + c1 < sum(written_sizes) <= cap
 
 
 # ---------------------------------------------------------------------------
@@ -550,7 +558,7 @@ def test_source_symlink_and_fifo_fail_closed(tmp_path: Path) -> None:
 def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setattr(qmt_staging, "detect_fs_type", lambda *_, **__: _DURABLE_FS)
+    monkeypatch.setattr(qmt_staging_fs, "detect_fs_type", lambda *_, **__: _DURABLE_FS)
     # Invalid CLI arguments & raw UNC input (never echoed) -> rc=2 cleanly
     d_arg = str(tmp_path / "d")
     raw_secret = "CliSecret!99"
@@ -608,11 +616,13 @@ def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
     # Inject SMB secret into copy error -> verify redacted in stocks.error_reason and CLI stderr
     src = _create_source(tmp_path, codes=("600000.SH",))
     dest = tmp_path / "stg_smb"
-    orig_copy = qmt_staging._stream_copy_with_budget
+    orig_copy = qmt_staging.stream_copy_with_budget
+    copy_intercepted = False
 
     def _boom_copy(
         src_dir_fd, src_rel, dst_dir_fd, dst_name, *, max_chunk_total, src_validator=None
     ):
+        nonlocal copy_intercepted
         if src_rel == qmt_staging.EXPORT_LOG_NAME:
             return orig_copy(
                 src_dir_fd,
@@ -622,10 +632,12 @@ def test_cli_invalid_args_and_smb_redaction_in_stderr_and_db(
                 max_chunk_total=max_chunk_total,
                 src_validator=src_validator,
             )
+        copy_intercepted = True
         raise OSError("failed reading smb://CORP;svc:MegaSecret!88@nas.local/qmt/600000.SH")
 
-    monkeypatch.setattr(qmt_staging, "_stream_copy_with_budget", _boom_copy)
+    monkeypatch.setattr(qmt_staging, "stream_copy_with_budget", _boom_copy)
     res = qmt_fetch.run_fetch(_fetch_opts(src, dest))
+    assert copy_intercepted
     assert res.failed_count == 1
     conn = sqlite3.connect(str(dest / qmt_staging.SQLITE_DB_NAME))
     row = conn.execute("SELECT error_reason FROM stocks WHERE stock_code='600000.SH'").fetchone()
@@ -818,7 +830,7 @@ def test_snapshot_validates_actual_export_log_fds_in_precheck_and_bootstrap(
         nonlocal precheck_calls
         if os.fstat(fd).st_ino == exp_ino:
             precheck_calls += 1
-            return precheck_calls < 2
+            return precheck_calls < 1
         return True
 
     dest_pre = tmp_path / "stg_fail_precheck_exp"
@@ -835,17 +847,17 @@ def test_snapshot_validates_actual_export_log_fds_in_precheck_and_bootstrap(
                 source_readonly_probe=_fail_precheck_exp_fd,
             )
         )
-    assert precheck_calls == 2
+    assert precheck_calls == 1
     assert not dest_pre.exists()
 
-    # Case B: bootstrap copy export_log.csv fd fails ST_RDONLY after preopen + precheck pass
+    # Case B: bootstrap copy export_log.csv fd fails ST_RDONLY after precheck passes
     boot_calls = 0
 
     def _fail_bootstrap_exp_fd(fd: int) -> bool:
         nonlocal boot_calls
         if os.fstat(fd).st_ino == exp_ino:
             boot_calls += 1
-            return boot_calls < 3
+            return boot_calls < 2
         return True
 
     dest_boot = tmp_path / "stg_fail_boot_exp"
@@ -862,8 +874,31 @@ def test_snapshot_validates_actual_export_log_fds_in_precheck_and_bootstrap(
                 source_readonly_probe=_fail_bootstrap_exp_fd,
             )
         )
-    assert boot_calls == 3
+    assert boot_calls == 2
     assert not (dest_boot / qmt_staging.COMMITTED_DIR_NAME / qmt_staging.EXPORT_LOG_NAME).exists()
     conn = sqlite3.connect(str(dest_boot / qmt_staging.SQLITE_DB_NAME))
     assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
     conn.close()
+
+
+def test_qmt_fetch_uses_no_private_qmt_staging_helpers() -> None:
+    fetch_src = Path(qmt_fetch.__file__).read_text(encoding="utf-8")
+    assert "qmt_staging._" not in fetch_src
+
+
+def test_open_period_dir_suppresses_active_outer_context(tmp_path: Path) -> None:
+    src = _create_source(tmp_path)
+    (src / "bad_period").write_text("not a dir", encoding="utf-8")
+    src_fd = qmt_fsroot.open_root(str(src), create_leaf=False)
+    secret = "OuterLeak!99"
+    try:
+        with pytest.raises(qmt_staging.StagingBoundaryError) as exc_info:
+            try:
+                raise RuntimeError(f"outer smb://svc:{secret}@nas/share")
+            except RuntimeError:
+                qmt_fetch._open_period_dir(src_fd, "bad_period")
+        err = exc_info.value
+        assert err.__suppress_context__ is True
+        assert secret not in "".join(traceback.format_exception(err))
+    finally:
+        qmt_fsroot.close_fd_or_note(src_fd, None)
