@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import AsyncIterator, Callable
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import os
@@ -63,6 +63,9 @@ from qmt_staging import (
     StagingError,
     StagingIntegrityError,
     StockRecord,
+    redact_smb_credentials,
+    reject_raw_smb_path,
+    sanitize_exception_text,
     verify_staging_clean,
 )
 import qmt_staging_fs
@@ -176,14 +179,21 @@ class _PilotSession:
     reused_count: int = 0
     generated_count: int = 0
     skipped_stocks: dict[str, str] = field(default_factory=dict)
+    source_verified_complete: bool = False
 
     @property
     def threshold_override(self) -> bool:
         return self.options.target != DEFAULT_TARGET or self.floors != DEFAULT_FLOORS
 
-    @property
-    def source_verification(self) -> str:
-        return "verified" if self.norm_source is not None else "partial"
+
+def _resolve_source_verification(session: _PilotSession, verdict: str) -> str:
+    if session.norm_source is None:
+        return "partial"
+    if verdict == "FAIL_SOURCE_VERIFICATION":
+        return "failed"
+    if session.source_verified_complete:
+        return "full"
+    return "pending"
 
 
 def parse_floors_arg(raw: str) -> dict[str, int]:
@@ -218,6 +228,10 @@ def _validate_options(options: PilotOptions) -> tuple[str, str, str | None, dict
         raise ValueError(f"floors 不能包含负数: {floors!r}")
     if sum(floors.values()) > options.target:
         raise ValueError(f"floors 之和 ({sum(floors.values())}) 超过 target ({options.target})")
+    reject_raw_smb_path(options.staging_dir, label="staging_dir")
+    reject_raw_smb_path(options.out_dir, label="out_dir")
+    if options.source_dir is not None:
+        reject_raw_smb_path(options.source_dir, label="source_dir")
     norm_staging = normalize_abs_path(options.staging_dir)
     norm_out = normalize_abs_path(options.out_dir)
     norm_source = (
@@ -265,18 +279,22 @@ def _build_report_payload(
         "exit_code": VERDICT_EXIT_CODES.get(verdict, 1),
         "ship_eligible": ship_eligible,
         "threshold_override": session.threshold_override,
-        "source_verification": session.source_verification,
+        "source_verification": _resolve_source_verification(session, verdict),
         "target": session.options.target,
         "floors": session.floors,
         "default_target": DEFAULT_TARGET,
         "default_floors": dict(DEFAULT_FLOORS),
         "seed": session.options.seed,
-        "staging_root": session.norm_staging,
-        "source_dir": session.norm_source,
-        "out_dir": session.norm_out,
+        "staging_root": redact_smb_credentials(session.norm_staging),
+        "source_dir": (
+            redact_smb_credentials(session.norm_source)
+            if session.norm_source is not None
+            else None
+        ),
+        "out_dir": redact_smb_credentials(session.norm_out),
         "started_at": session.started_at,
         "finished_at": _utc_now_iso(),
-        "error": error,
+        "error": redact_smb_credentials(error) if error is not None else None,
         "counts": {
             "total": len(items),
             "reused": session.reused_count,
@@ -284,7 +302,9 @@ def _build_report_payload(
             "skipped": len(session.skipped_stocks),
             "markets": dict(session.market_counts),
         },
-        "skipped_stocks": dict(session.skipped_stocks),
+        "skipped_stocks": {
+            k: redact_smb_credentials(v) for k, v in session.skipped_stocks.items()
+        },
         "items": items,
     }
 
@@ -299,7 +319,17 @@ def _write_report_result(
     payload = _build_report_payload(
         session, verdict=verdict, ship_eligible=ship_eligible, error=error
     )
-    atomic_write_json(session.out_fd, REPORT_FILENAME, payload, full_sync=True)
+    try:
+        atomic_write_json(session.out_fd, REPORT_FILENAME, payload, full_sync=True)
+    except OSError:
+        return PilotRunResult(
+            verdict=verdict,
+            exit_code=VERDICT_EXIT_CODES.get(verdict, 1),
+            ship_eligible=False,
+            report_written=False,
+            report_path=None,
+            report=None,
+        )
     return PilotRunResult(
         verdict=verdict,
         exit_code=VERDICT_EXIT_CODES[verdict],
@@ -445,10 +475,11 @@ async def _audit_existing_rows(session: _PilotSession) -> None:
     session.market_counts = market_counts
 
 
-async def _import_with_stock_lock(session: _PilotSession, code: str) -> str | None:
+@asynccontextmanager
+async def _stock_session_lock(conn: Any, code: str) -> AsyncIterator[None]:
     sk = stock_lock_key(code)
     locked = bool(
-        await session.conn.fetchval(
+        await conn.fetchval(
             "SELECT pg_catalog.pg_try_advisory_lock($1, $2)",
             IMPORT_GEN_LOCK_KEY,
             sk,
@@ -456,6 +487,17 @@ async def _import_with_stock_lock(session: _PilotSession, code: str) -> str | No
     )
     if not locked:
         raise PilotVerdictError("FAIL_DB_BOUNDARY", f"无法获取 {code} 按股导入会话锁")
+    try:
+        yield
+    finally:
+        await conn.fetchval(
+            "SELECT pg_catalog.pg_advisory_unlock($1, $2)",
+            IMPORT_GEN_LOCK_KEY,
+            sk,
+        )
+
+
+async def _import_locked_stock(session: _PilotSession, code: str) -> str | None:
     try:
         await import_qmt_stock(
             session.conn,
@@ -474,12 +516,6 @@ async def _import_with_stock_lock(session: _PilotSession, code: str) -> str | No
         raise PilotVerdictError(
             "FAIL_DB_BOUNDARY", f"{code} 导入触发数据库边界错误: {exc}"
         ) from exc
-    finally:
-        await session.conn.fetchval(
-            "SELECT pg_catalog.pg_advisory_unlock($1, $2)",
-            IMPORT_GEN_LOCK_KEY,
-            sk,
-        )
 
 
 async def _process_candidate_stock(
@@ -488,23 +524,24 @@ async def _process_candidate_stock(
     sha_1m, sha_daily = _read_staging_pair_hashes(session.committed_fd, rec)
     _verify_source_pair(session.src_fd, rec, sha_1m, sha_daily)
 
-    skip_reason = await _import_with_stock_lock(session, code)
-    if skip_reason is not None:
-        return skip_reason
+    async with _stock_session_lock(session.conn, code):
+        skip_reason = await _import_locked_stock(session, code)
+        if skip_reason is not None:
+            return skip_reason
 
-    async with session.conn.transaction():
-        await session.conn.execute(_UPSERT_PROVENANCE_SQL, code, sha_1m, sha_daily)
+        async with session.conn.transaction():
+            await session.conn.execute(_UPSERT_PROVENANCE_SQL, code, sha_1m, sha_daily)
 
-    try:
-        gts = await generate_one_training_set(
-            session.conn,
-            code,
-            Path(session.norm_out),
-            rng=random.Random(f"{session.options.seed}:{code}"),
-            output_dir_fd=session.out_fd,
-        )
-    except GenerateSkipException as exc:
-        return f"generate_skipped: {exc}"
+        try:
+            gts = await generate_one_training_set(
+                session.conn,
+                code,
+                Path(session.norm_out),
+                rng=random.Random(f"{session.options.seed}:{code}"),
+                output_dir_fd=session.out_fd,
+            )
+        except GenerateSkipException as exc:
+            return f"generate_skipped: {exc}"
 
     try:
         validated = validate_training_set_zip(
@@ -705,17 +742,23 @@ async def _run_inside_locks(session: _PilotSession, stack: ExitStack) -> PilotRu
     try:
         async with session.conn.transaction(readonly=True):
             await qmt_pilot_db.assert_pilot_db(session.conn)
-    except PilotDbBoundaryError as exc:
+    except Exception as exc:
         return _write_report_result(
-            session, verdict="FAIL_DB_BOUNDARY", ship_eligible=False, error=str(exc)
+            session,
+            verdict="FAIL_DB_BOUNDARY",
+            ship_eligible=False,
+            error=sanitize_exception_text(exc),
         )
 
-    atomic_write_json(
-        session.out_fd,
-        REPORT_FILENAME,
-        _build_report_payload(session, verdict="RUNNING", ship_eligible=False),
-        full_sync=True,
-    )
+    try:
+        atomic_write_json(
+            session.out_fd,
+            REPORT_FILENAME,
+            _build_report_payload(session, verdict="RUNNING", ship_eligible=False),
+            full_sync=True,
+        )
+    except OSError:
+        return _prelock_fail("FAIL_STAGING_INTEGRITY")
 
     try:
         _prepare_staging_and_source(session, stack)
@@ -723,6 +766,7 @@ async def _run_inside_locks(session: _PilotSession, stack: ExitStack) -> PilotRu
         session.reused_count = len(session.active)
         await _consume_two_phase_pool(session)
         await _audit_existing_rows(session)
+        session.source_verified_complete = session.norm_source is not None
         _verify_target_and_floors(session)
     except PilotVerdictError as exc:
         return _write_report_result(
@@ -738,7 +782,7 @@ async def _run_inside_locks(session: _PilotSession, stack: ExitStack) -> PilotRu
             session,
             verdict=verdict,
             ship_eligible=False,
-            error=f"执行期异常: {type(exc).__name__}: {exc}",
+            error=f"执行期异常: {type(exc).__name__}: {sanitize_exception_text(exc)}",
         )
 
     verdict, ship_eligible = _resolve_success_verdict(session)
@@ -821,7 +865,15 @@ async def run_pilot(options: PilotOptions, *, conn: Any = None) -> PilotRunResul
                     ):
                         return _prelock_fail("FAIL_STAGING_INTEGRITY")
 
-                    out_fd = _open_or_create_out_dir(norm_out, stg_fd)
+                    try:
+                        out_fd = _open_or_create_out_dir(norm_out, stg_fd)
+                    except (
+                        BoundaryError,
+                        PathDisciplineError,
+                        PathEscapeError,
+                        OSError,
+                    ):
+                        return _prelock_fail("FAIL_STAGING_INTEGRITY")
                     stack.callback(close_fd_or_note, out_fd, None)
                     session = _PilotSession(
                         conn=pilot_conn,
@@ -888,8 +940,8 @@ def main(argv: list[str] | None = None) -> int:
             run_id=args.run_id,
         )
         _validate_options(opts)
-    except (ValueError, BoundaryError, PathDisciplineError) as exc:
-        print(f"参数或路径边界错误: {exc}", file=sys.stderr)
+    except (StagingError, ValueError, BoundaryError, PathDisciplineError) as exc:
+        print(redact_smb_credentials(f"参数或路径边界错误: {exc}"), file=sys.stderr)
         return 1
 
     res = asyncio.run(run_pilot(opts))

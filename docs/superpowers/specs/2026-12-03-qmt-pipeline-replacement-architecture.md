@@ -120,10 +120,10 @@
           - 所有周期正值有限（`open/high/low/close > 0`、`high >= max`、`low <= min`、`volume >= 0`、可选指标有限且 `amount >= 0`）；
           - 非 `3m` 周期必须 `global_index IS NULL`、`periodEnd` 严格递增、`end_global_index == bisect_right(m3_dts, periodEnd) - 1` 钳制在 `[0, len(m3)-1]`，**且严格满足覆盖下界 `lower <= end_global_index`**（对齐 `:195-203`：close-labelled 周期 `15m/60m` 取 `lower = 0 if i == 0 else bisect_right(m3_dts, candles[i-1].datetime)`，opening-side 周期 `daily/weekly/monthly` 取 `lower = bisect_left(m3_dts, candle.datetime)`）。
           - P3 拒绝夹具必须覆盖“有 `meta` 与 `user_version=2` 但缺 `3m`”、“未知 `period`”以及“日线起点晚于最后一根 `3m` 导致 `end_global_index` 钳制相等但 `lower > end_global_index`（覆盖为空）”的样本，确保 API 绝不对 iOS 判为 `.dbCorrupted` 的包返回 200。
-   - `publish_manifest.json`（作为发布打包最后一步原子写入）：`format_version: 1`、`contract_version: "1.16"`、`schema_version: 2`、`bundle_id`、`created_at`、以及有序 `items`（禁止重复 `(stock_code, start_datetime)` 与重复 `relative_path`），每项含 `stock_code, stock_name, start_datetime, end_datetime, schema_version, content_hash, relative_path, sha256, bytes`。
+   - `publish_manifest.json`（作为发布打包最后一步原子写入）：`format_version: 1`、`contract_version: "1.17"`（与冻结的 `qmt_pilot_db.CONTRACT_VERSION` / `test_frozen_contract_texts.py` 对齐；PR #242 从 1.16 升级至 1.17）、`schema_version: 2`、`bundle_id`、`created_at`、以及有序 `items`（严格按 `(stock_code, start_datetime)` 升序，禁止重复 `(stock_code, start_datetime)` 与重复 `relative_path`），每项含 `stock_code, stock_name, start_datetime, end_datetime, schema_version, content_hash, relative_path, sha256, bytes`。
 
-2. **宿主机可写根（`--target-dir`）与 API 容器只读根（`--api-root`）分离**：
-   - `publish_import` 显式区分 `--target-dir`（宿主机实际写盘根目录，如 `${TRAINING_SETS_HOST_DIR}`）与 `--api-root`（写入 PG `training_sets.file_path` 的前缀，对齐 `backend/docker-compose.yml:104` 的 `/data/training-sets`；非容器同机部署缺省等于 `--target-dir`），注册路径为 `f"{api_root.rstrip('/')}/{relative_path}"`。
+2. **宿主机可写根（`--target-dir`）与 API 容器只读根（`/data/training-sets`）对齐（PR #242 契约对账）**：
+   - 受冻结 `backend/sql/schema.sql:87-91` 约束 `ck_training_sets_file_path_relative`（禁止 `/` 与 `\`）及 `backend/docker-compose.yml:104`（将 `${TRAINING_SETS_HOST_DIR}` 绑定挂载为容器只读 `/data/training-sets`）约束，线上 PG `training_sets.file_path` 固定写入**单层安全相对文件名** `<stock_code>_<start_datetime>.zip`（绝不写宿主或容器目录前缀，故不提供改写 `file_path` 的 `--api-root` 参数）。`publish_import` 将包内 ZIP 写入宿主机 `--target-dir/<relative_path>`，未修改的 `backend/app/routes.py` 通过容器只读根 `/data/training-sets/<relative_path>` 读取提供下载。
    - P3 必含真实 `docker compose` (`db + api`) 验证：执行 `publish_import` 后通过未修改的 `backend/app/routes.py` 下载路由请求该包，验证 HTTP 200 及字节/CRC32/iOS 校验全通。
 
 3. **串行化、全目录/祖先耐久刷盘与“按新增集合对账”协议**：
@@ -347,7 +347,7 @@ CREATE TABLE IF NOT EXISTS stocks (
 | 7 | `FAIL_FLOOR_UNREACHABLE` | `1` | 持有双锁写报告并放锁 | 按 `staging.sqlite3` `(market, universe_idx)` 升序两阶段消费时，某层池穷尽未能达 `floors` |
 | 8 | `FAIL_POOL_EXHAUSTED` | `1` | 持有双锁写报告并放锁 | 三层地板已达，但三层全部穷尽仍未凑足 `target` |
 | 9 | `FAIL_TARGET_MISMATCH` | `1` | 持有双锁写报告并放锁 | 消费结束时，持久化 `training_sets` 活跃总行数 `!= target` 或 distinct 股数 `!= target` |
-| 10 | `SUCCESS_NON_SHIPPING` | `3` | 持有双锁写报告并放锁 | 1–6、9 全过，且使用了非默认 `--target`/`--floors` 门槛；报告明确置 **`ship_eligible: false`**、**`threshold_override`**，并在两条分支中**均显式如实写出 `source_verification`**（传入 `--source` 且三方核验通过时写 `'snapshot'`/`'full'`，未传 `--source` 时写 `'partial'`；优先于 row 11，对齐 4c `:850-864`） |
+| 10 | `SUCCESS_NON_SHIPPING` | `3` | 持有双锁写报告并放锁 | 1–6、9 全过，且使用了非默认 `--target`/`--floors` 门槛；报告明确置 **`ship_eligible: false`**、**`threshold_override`**，并在两条分支中**均显式如实写出 `source_verification`**（传入 `--source` 且三方核验完整通过时写 `'full'`，未传 `--source` 时写 `'partial'`；核验尚未完成时的 `RUNNING`/前置失败写 `'pending'`，`FAIL_SOURCE_VERIFICATION` 写 `'failed'`；优先于 row 11，对齐 4c `:850-864`） |
 | 11 | `SUCCESS_UNVERIFIED_SOURCE` | `2` | 持有双锁写报告并放锁 | 门槛为默认（`target=100`, `{SH:30, SZ:40, BJ:8}`）、1–2 & 4–9 全过，且未传入 `--source` 复核原源（仅基于已封签 staging；`ship_eligible: false`） |
 | 12 | `SUCCESS` | `0` | 持有双锁写报告并放锁 | 门槛为默认（`target=100`, `{SH:30, SZ:40, BJ:8}`）、1–9 全过且已传入 `--source` 完成全量三方哈希校验（唯一允许 **`ship_eligible: true`** 的终态；所有 `FAIL_*` 与 `RUNNING` 均强制 `ship_eligible: false`） |
 
@@ -364,7 +364,7 @@ CREATE TABLE IF NOT EXISTS stocks (
 | `backend/kline_transform.py`、`import_csv.py`、`qmt_ingest.py` | 循环依赖解除与 FD 合并（`import_csv` 在 `94a36e9c` 用 8 符号、PR #227 后用 10 符号） | **P0 已完成（PR #227 `a4381dbf`）** |
 | `backend/generate_training_sets.py` | `94a36e9c` 用 `qmt_fsroot` 4 符号，PR #227 后用 6 符号（含 `CloseFd`/`close_fd_or_note`） | **零改动**（`qmt_fsroot` 保持全部行为与签名兼容） |
 | `backend/qmt_pool.py` & `backend/tests/test_qmt_pool.py` | `qmt_pool.py:17` 从 `qmt_manifest` 导入 `MARKETS`/`STOCK_CODE_RE`/`ManifestInvalidError`；`test_qmt_pool.py:207-217,470` 引用对应错误类 | **P1**：将 `MARKETS`/`STOCK_CODE_RE` 内聚到 `qmt_pool.py`（定义/迁移 `PoolDataError`）并同步更新 `test_qmt_pool.py` |
-| `backend/tests/test_frozen_contract_texts.py` | `:34, 323-346` 读取 `qmt_pilot_db.py` 顶层 `CONTRACT_VERSION = "1.16"` | **保持兼容**：P2 精简 `qmt_pilot_db.py` 时保留该顶层常量 |
+| `backend/tests/test_frozen_contract_texts.py` | `:34-36, 323-346` 读取 `qmt_pilot_db.py` 顶层 `CONTRACT_VERSION`（`1.17`，PR #242 更新） | **保持兼容**：P2 精简 `qmt_pilot_db.py` 时保留该顶层常量 |
 | `backend/sql/migrations/0005_schema_version_fail_closed/rehearse.sh` | `:503, 530` 导入 `qmt_pilot_db` 的 `_BUSINESS_CATALOG_FINGERPRINT_SQL` 与 `CANONICAL_BUSINESS_CATALOG_SHA256` | **保持兼容**：P2 保留上述两常量在 `qmt_pilot_db.py` 且 Pilot 镜像锁定 `postgres:15.12` |
 | `backend/tests/test_qmt_pilot_db.py`（含 `:5979` 模块加载期读 `pilot_cluster_schema.sql`）、`verify_pilot_db_lifecycle.py`、`verify_pilot_concurrency.py`、`verify_pilot_two_phase_create.py`、`_pilot_verify_harness.py`、`test_pilot_verify_harness.py`、`selfcheck_c1_mutation.sh` | 绑定 4a 共享集群 DDL、两阶段建库与集群标志表 | **P2**：随 `pilot_cluster_schema.sql` 一并退役清理，替换为面向真实 Docker `postgres:15.12` Pilot 容器的哨兵+角色+生命周期行为测试 |
 | `tools/check_spec_consistency.py:258-334` | C12 AST 强校验 `PilotClusterBoundaryError` 类及 C13 `docs/` 日期/4a plan 门禁 | **P2**：移除 C12/C13 过期 4a/4b 静态契约门禁（被替代的历史 4a/4b/4c spec 文档**保留在树中不修改**，以继续兼容 C0/C1–C11） |

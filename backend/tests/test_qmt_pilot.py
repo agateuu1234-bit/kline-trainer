@@ -21,6 +21,7 @@ from generate_training_sets import (
     IMPORT_GEN_LOCK_KEY,
     SCHEMA_VERSION,
     crc32_hex,
+    stock_lock_key,
 )
 from import_csv import ReimportBlockedError
 import qmt_fetch
@@ -323,11 +324,12 @@ class _FakePilotStore:
     role_restricted: bool = True
     catalog_ok: bool = True
     session_lock_held: bool = False
-    stock_locks_held: set[int] = field(default_factory=set)
+    stock_locks_held: set[tuple[int, int]] = field(default_factory=set)
     training_sets: list[dict[str, Any]] = field(default_factory=list)
     provenance: dict[str, tuple[str, str]] = field(default_factory=dict)
     stocks_written: list[str] = field(default_factory=list)
     events: list[tuple[str, str]] = field(default_factory=list)
+    lock_snapshots: list[tuple[str, str, bool]] = field(default_factory=list)
 
 
 class _FakeTx:
@@ -348,6 +350,7 @@ class _FakePilotConn:
         self.store = store
         self.owns_session_lock = False
         self.in_run_writes = False
+        self._owned_lock_depths: dict[tuple[int, int], int] = {}
 
     def transaction(self, *, isolation=None, readonly=False) -> _FakeTx:
         return _FakeTx(self)
@@ -357,6 +360,14 @@ class _FakePilotConn:
             code, s1, sd = str(args[0]), str(args[1]), str(args[2])
             self.store.provenance[code] = (s1, sd)
             self.store.events.append(("provenance_upsert", code))
+            self.store.lock_snapshots.append(
+                (
+                    "provenance_upsert",
+                    code,
+                    (IMPORT_GEN_LOCK_KEY, stock_lock_key(code))
+                    in self.store.stock_locks_held,
+                )
+            )
         return "OK"
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -412,9 +423,10 @@ class _FakePilotConn:
                 return True
             if key == B2_GENERATION_LOCK_KEY:
                 lk = (key, 0)
-                if lk in self.store.stock_locks_held:
+                if lk in self.store.stock_locks_held and self._owned_lock_depths.get(lk, 0) == 0:
                     return False
                 self.store.stock_locks_held.add(lk)
+                self._owned_lock_depths[lk] = self._owned_lock_depths.get(lk, 0) + 1
                 return True
         if "pg_advisory_unlock" in sql and len(args) == 1:
             key = int(args[0])
@@ -423,18 +435,31 @@ class _FakePilotConn:
                 self.owns_session_lock = False
                 return True
             if key == B2_GENERATION_LOCK_KEY:
-                self.store.stock_locks_held.discard((key, 0))
+                lk = (key, 0)
+                depth = self._owned_lock_depths.get(lk, 0)
+                if depth <= 1:
+                    self._owned_lock_depths.pop(lk, None)
+                    self.store.stock_locks_held.discard(lk)
+                else:
+                    self._owned_lock_depths[lk] = depth - 1
                 return True
         if "pg_try_advisory_lock" in sql and len(args) == 2:
             if args[0] in (IMPORT_GEN_LOCK_KEY, B2_GENERATION_LOCK_KEY):
                 lk = (int(args[0]), int(args[1]))
-                if lk in self.store.stock_locks_held:
+                if lk in self.store.stock_locks_held and self._owned_lock_depths.get(lk, 0) == 0:
                     return False
                 self.store.stock_locks_held.add(lk)
+                self._owned_lock_depths[lk] = self._owned_lock_depths.get(lk, 0) + 1
                 return True
         if "pg_advisory_unlock" in sql and len(args) == 2:
             if args[0] in (IMPORT_GEN_LOCK_KEY, B2_GENERATION_LOCK_KEY):
-                self.store.stock_locks_held.discard((int(args[0]), int(args[1])))
+                lk = (int(args[0]), int(args[1]))
+                depth = self._owned_lock_depths.get(lk, 0)
+                if depth <= 1:
+                    self._owned_lock_depths.pop(lk, None)
+                    self.store.stock_locks_held.discard(lk)
+                else:
+                    self._owned_lock_depths[lk] = depth - 1
                 return True
         if "has_table_privilege" in sql:
             return 0 if self.store.role_restricted else 1
@@ -475,12 +500,28 @@ def _stub_import_and_gen(
 
             raise QmtIngestRejected(f"{stock_code}: rejected")
         store.events.append(("import_qmt_stock", stock_code))
+        store.lock_snapshots.append(
+            (
+                "import_qmt_stock",
+                stock_code,
+                (IMPORT_GEN_LOCK_KEY, stock_lock_key(stock_code))
+                in store.stock_locks_held,
+            )
+        )
         store.stocks_written.append(stock_code)
         return None
 
     async def _fake_gen(conn, stock_code: str, output_dir: Path, rng=None, max_retries=8, output_dir_fd=None):
         assert isinstance(rng, random.Random)
         store.events.append(("generate_one_training_set", stock_code))
+        store.lock_snapshots.append(
+            (
+                "generate_one_training_set",
+                stock_code,
+                (IMPORT_GEN_LOCK_KEY, stock_lock_key(stock_code))
+                in store.stock_locks_held,
+            )
+        )
         if crash_on_gen_code == stock_code:
             raise RuntimeError("simulated crash during generation")
         if stock_code in skip_gen_codes:
@@ -657,6 +698,8 @@ def test_verdict_fail_source_verification_never_downgrades(monkeypatch, tmp_path
     assert res.verdict == "FAIL_SOURCE_VERIFICATION"
     assert res.exit_code == 1
     assert res.ship_eligible is False
+    assert res.report is not None
+    assert res.report["source_verification"] == "failed"
 
 
 def test_verdict_fail_set_cardinality_and_stale_generation_and_artifact_invalid(monkeypatch, tmp_path):
@@ -851,13 +894,19 @@ def test_success_non_shipping_priority_over_unverified_source_and_both_branches(
     assert r2.ship_eligible is False
     assert r2.report is not None
     assert r2.report["threshold_override"] is True
-    assert r2.report["source_verification"] == "verified"
-    # Verify provenance UPSERT precedes generate_one_training_set
+    assert r2.report["source_verification"] == "full"
+    # Verify stock lock held continuously across B1 -> provenance UPSERT -> B2, then released
     assert s2.events[:3] == [
         ("import_qmt_stock", "600000.SH"),
         ("provenance_upsert", "600000.SH"),
         ("generate_one_training_set", "600000.SH"),
     ]
+    assert s2.lock_snapshots[:3] == [
+        ("import_qmt_stock", "600000.SH", True),
+        ("provenance_upsert", "600000.SH", True),
+        ("generate_one_training_set", "600000.SH", True),
+    ]
+    assert not s2.stock_locks_held
 
 
 def test_success_unverified_source_and_full_success_verdicts(monkeypatch, tmp_path):
@@ -897,7 +946,7 @@ def test_success_unverified_source_and_full_success_verdicts(monkeypatch, tmp_pa
     assert r_ship.exit_code == 0
     assert r_ship.ship_eligible is True
     assert r_ship.report["threshold_override"] is False
-    assert r_ship.report["source_verification"] == "verified"
+    assert r_ship.report["source_verification"] == "full"
     assert r_ship.report["contract_version"] == CONTRACT_VERSION
 
 
@@ -931,6 +980,7 @@ def test_running_stale_success_invalidation_barrier_and_idempotent_reuse(monkeyp
     barrier_report = json.loads(report_file.read_text(encoding="utf-8"))
     assert barrier_report["verdict"] == "RUNNING"
     assert barrier_report["ship_eligible"] is False
+    assert barrier_report["source_verification"] == "pending"
     assert s_crash.session_lock_held is False
 
     # Now verify idempotent reuse: pre-seed valid 600000.SH + provenance + ZIP, rerun for target=2
@@ -1054,3 +1104,179 @@ def test_parse_floors_arg_validation():
         parse_floors_arg("SH:-1,SZ:1,BJ:1")
     with pytest.raises(ValueError):
         parse_floors_arg("SH:1,SZ:1,HK:1")
+
+
+def test_smb_path_rejected_and_credentials_redacted(monkeypatch, tmp_path, capsys):
+    src, stg = _seed_qmt_source_and_staging(
+        tmp_path, markets={"SH": ["600000.SH"], "SZ": [], "BJ": []}
+    )
+    out = tmp_path / "pilot_out"
+    secret = "TopSecretPass99!"
+    smb_url = f"smb://alice:{secret}@nas.local/share/qmt"
+
+    rc = qmt_pilot.main(
+        [
+            "--staging-dir",
+            str(stg),
+            "--out-dir",
+            str(out),
+            "--source",
+            smb_url,
+            "--target",
+            "1",
+            "--floors",
+            "SH:1,SZ:0,BJ:0",
+        ]
+    )
+    assert rc == 1
+    err_text = capsys.readouterr().err
+    assert secret not in err_text
+    assert smb_url not in err_text
+
+    # Runtime exception containing credentials must also be redacted in pilot_report.json
+    store = _FakePilotStore()
+
+    async def _secret_boom(*_a, **_kw):
+        raise RuntimeError(f"leak {smb_url}")
+
+    monkeypatch.setattr(qmt_pilot, "import_qmt_stock", _secret_boom)
+    res = asyncio.run(
+        run_pilot(
+            _pilot_opts(stg, out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+            conn=_FakePilotConn(store),
+        )
+    )
+    assert res.verdict == "FAIL_DB_BOUNDARY"
+    assert res.report is not None
+    report_raw = (out / "pilot_report.json").read_text(encoding="utf-8")
+    assert secret not in report_raw
+    assert smb_url not in report_raw
+
+
+def test_crash_after_provenance_upsert_recovers_on_rerun(monkeypatch, tmp_path):
+    src, stg = _seed_qmt_source_and_staging(
+        tmp_path, markets={"SH": ["600000.SH"], "SZ": [], "BJ": []}
+    )
+    out = tmp_path / "pilot_out"
+    store = _FakePilotStore()
+
+    async def _ok_import(conn, *, staging_dir, stock_code, export_log_path):
+        store.stocks_written.append(stock_code)
+
+    async def _crash_gen(conn, stock_code, output_dir, rng=None, max_retries=8, output_dir_fd=None):
+        raise SystemExit("crash after provenance UPSERT, before training_set insert")
+
+    monkeypatch.setattr(qmt_pilot, "import_qmt_stock", _ok_import)
+    monkeypatch.setattr(qmt_pilot, "generate_one_training_set", _crash_gen)
+
+    with pytest.raises(SystemExit):
+        asyncio.run(
+            run_pilot(
+                _pilot_opts(stg, out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+                conn=_FakePilotConn(store),
+            )
+        )
+    assert "600000.SH" in store.provenance
+    assert not store.training_sets
+    assert not store.stock_locks_held
+    assert not store.session_lock_held
+    barrier = json.loads((out / "pilot_report.json").read_text(encoding="utf-8"))
+    assert barrier["verdict"] == "RUNNING"
+    assert barrier["ship_eligible"] is False
+    assert barrier["source_verification"] == "pending"
+
+    # Second run must complete cleanly without ReimportBlockedError (training_sets was empty)
+    _stub_import_and_gen(monkeypatch, store)
+    res_ok = asyncio.run(
+        run_pilot(
+            _pilot_opts(stg, out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+            conn=_FakePilotConn(store),
+        )
+    )
+    assert res_ok.verdict == "SUCCESS_NON_SHIPPING"
+    assert res_ok.report is not None
+    assert res_ok.report["source_verification"] == "full"
+    assert res_ok.report["counts"]["generated"] == 1
+
+
+def test_postlock_out_dir_failure_and_second_recheck_boundary(monkeypatch, tmp_path):
+    src, stg = _seed_qmt_source_and_staging(
+        tmp_path, markets={"SH": ["600000.SH"], "SZ": [], "BJ": []}
+    )
+    out = tmp_path / "pilot_out"
+
+    # 1. Post-lock _open_or_create_out_dir failure -> clean FAIL_STAGING_INTEGRITY, report_written=False
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            qmt_pilot,
+            "_open_or_create_out_dir",
+            lambda *_a, **_kw: (_ for _ in ()).throw(OSError("unwritable out_dir")),
+        )
+        res_out = asyncio.run(
+            run_pilot(
+                _pilot_opts(stg, out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+                conn=_FakePilotConn(_FakePilotStore()),
+            )
+        )
+    assert res_out.verdict == "FAIL_STAGING_INTEGRITY"
+    assert res_out.report_written is False
+
+    # 2. Unexpected error on second assert_pilot_db inside locks returns FAIL_DB_BOUNDARY cleanly
+    calls = {"n": 0}
+    real_assert = qmt_pilot_db.assert_pilot_db
+
+    async def _fail_second_assert(conn):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("recheck connection reset")
+        return await real_assert(conn)
+
+    monkeypatch.setattr(qmt_pilot_db, "assert_pilot_db", _fail_second_assert)
+    res_recheck = asyncio.run(
+        run_pilot(
+            _pilot_opts(stg, out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+            conn=_FakePilotConn(_FakePilotStore()),
+        )
+    )
+    assert res_recheck.verdict == "FAIL_DB_BOUNDARY"
+    assert res_recheck.report_written is True
+
+
+def test_genuine_qmt_pilot_success_flows_into_export_and_import(monkeypatch, tmp_path):
+    """Feed a genuine ``qmt_pilot`` SUCCESS report (not hand-synthesized) into export & import."""
+    from publish_export import export_publish_bundle
+    from publish_import import import_publish_bundle
+    from tests.test_publish_bundle import _FakeProdConn, _FakeProdStore
+
+    monkeypatch.setattr(qmt_pilot, "DEFAULT_TARGET", 1)
+    monkeypatch.setattr(qmt_pilot, "DEFAULT_FLOORS", {"SH": 1, "SZ": 0, "BJ": 0})
+    src, stg = _seed_qmt_source_and_staging(
+        tmp_path, markets={"SH": ["600000.SH"], "SZ": [], "BJ": []}, real_qmt_csv=True
+    )
+    pilot_out = tmp_path / "pilot_out"
+    store = _FakePilotStore()
+    _stub_import_and_gen(monkeypatch, store)
+
+    pilot_res = asyncio.run(
+        run_pilot(
+            _pilot_opts(stg, pilot_out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+            conn=_FakePilotConn(store),
+        )
+    )
+    assert pilot_res.verdict == "SUCCESS"
+    assert pilot_res.ship_eligible is True
+    assert pilot_res.report is not None
+    assert pilot_res.report["source_verification"] == "full"
+
+    bundle_tgz = tmp_path / "genuine_bundle.tar.gz"
+    exp = export_publish_bundle(pilot_out, bundle_tgz, bundle_id="genuine-e2e")
+    assert exp.item_count == 1
+
+    target_dir = tmp_path / "prod_target"
+    target_dir.mkdir()
+    prod_store = _FakeProdStore()
+    imp = asyncio.run(
+        import_publish_bundle(bundle_tgz, target_dir, conn=_FakeProdConn(prod_store))
+    )
+    assert imp.inserted == 1
+    assert len(prod_store.rows) == 1

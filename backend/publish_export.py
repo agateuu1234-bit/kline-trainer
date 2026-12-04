@@ -3,7 +3,7 @@
 
 Validates that ``pilot_report.json`` is strictly ship-eligible
 (``verdict == "SUCCESS"``, ``ship_eligible is True``, ``threshold_override is False``,
-``source_verification == "verified"``, ``contract_version == CONTRACT_VERSION``),
+``source_verification == "full"``, ``contract_version == CONTRACT_VERSION``),
 re-validates every training-set ZIP against full iOS semantics, and writes
 ``publish_manifest.json`` last.
 """
@@ -14,17 +14,21 @@ from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import gzip
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import tarfile
 from typing import Any
 from uuid import uuid4
+import zlib
 
+from generate_training_sets import SCHEMA_VERSION
 from qmt_fsroot import (
     BoundaryError,
     CloseFd,
@@ -38,12 +42,17 @@ from qmt_fsroot import (
     encode_json,
     full_fsync,
     normalize_abs_path,
+    open_regular_probe,
     open_root,
     open_under,
     write_all,
 )
 from qmt_pilot_db import CONTRACT_VERSION
 from training_set_validate import (
+    MANIFEST_FILENAME,
+    MANIFEST_FORMAT_VERSION,
+    MAX_BUNDLE_MEMBERS,
+    MAX_BUNDLE_TOTAL_BYTES,
     MAX_ZIP_BYTES,
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
@@ -54,8 +63,8 @@ from training_set_validate import (
 )
 
 REPORT_FILENAME = "pilot_report.json"
-MANIFEST_FILENAME = "publish_manifest.json"
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = MANIFEST_FORMAT_VERSION
+_READ_CHUNK_BYTES = 64 * 1024
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
 
 
@@ -112,9 +121,9 @@ def _load_and_gate_pilot_report(pilot_fd: int) -> dict[str, Any]:
         raise PublishExportError("pilot report ship_eligible 必须为 true")
     if report.get("threshold_override") is not False:
         raise PublishExportError("存在 threshold_override 的非标准门槛产物禁止出货")
-    if report.get("source_verification") != "verified":
+    if report.get("source_verification") != "full":
         raise PublishExportError(
-            f"source_verification={report.get('source_verification')!r}，必须为 'verified'"
+            f"source_verification={report.get('source_verification')!r}，必须为 'full'"
         )
     items = report.get("items")
     if not isinstance(items, list) or not items:
@@ -122,102 +131,205 @@ def _load_and_gate_pilot_report(pilot_fd: int) -> dict[str, Any]:
     return report
 
 
+def _parse_report_item(idx: int, entry: Any) -> ExpectedTrainingSetSpec:
+    if not isinstance(entry, dict):
+        raise PublishExportError(f"items[{idx}] 必须是对象")
+    rel_path = entry.get("relative_path")
+    if not isinstance(rel_path, str):
+        raise PublishExportError(f"items[{idx}].relative_path 缺失或非字符串")
+    try:
+        parse_zip_filename(rel_path)
+        stock_code = str(entry["stock_code"])
+        stock_name = str(entry["stock_name"])
+        start_dt = int(entry["start_datetime"])
+        end_dt = int(entry["end_datetime"])
+        size_bytes = int(entry["size_bytes"])
+        sha256_hex = str(entry["sha256"])
+        crc_hex = str(entry["crc32"])
+    except (KeyError, TypeError, ValueError, TrainingSetValidationError) as exc:
+        raise PublishExportError(f"items[{idx}] 元数据非法: {exc}") from exc
+
+    if size_bytes <= 0 or size_bytes > MAX_ZIP_BYTES:
+        raise PublishExportError(f"items[{idx}] size_bytes 越界: {size_bytes}")
+    return ExpectedTrainingSetSpec(
+        relative_path=rel_path,
+        stock_code=stock_code,
+        stock_name=stock_name,
+        start_datetime=start_dt,
+        end_datetime=end_dt,
+        size_bytes=size_bytes,
+        sha256=sha256_hex,
+        crc32=crc_hex,
+    )
+
+
 def _verify_all_items(
     pilot_dir: str, pilot_fd: int, raw_items: list[Any]
-) -> list[tuple[ValidatedTrainingSet, bytes]]:
+) -> list[ValidatedTrainingSet]:
+    if len(raw_items) > MAX_BUNDLE_MEMBERS - 1:
+        raise PublishExportError(
+            f"items 数量 ({len(raw_items)}) 超过 bundle 成员上限 ({MAX_BUNDLE_MEMBERS - 1})"
+        )
     seen_paths: set[str] = set()
     seen_keys: set[tuple[str, int]] = set()
-    verified: list[tuple[ValidatedTrainingSet, bytes]] = []
+    verified: list[ValidatedTrainingSet] = []
+    total_bytes = 0
 
     for idx, entry in enumerate(raw_items):
-        if not isinstance(entry, dict):
-            raise PublishExportError(f"items[{idx}] 必须是对象")
-        rel_path = entry.get("relative_path")
-        if not isinstance(rel_path, str):
-            raise PublishExportError(f"items[{idx}].relative_path 缺失或非字符串")
-        try:
-            parse_zip_filename(rel_path)
-            stock_code = str(entry["stock_code"])
-            stock_name = str(entry["stock_name"])
-            start_dt = int(entry["start_datetime"])
-            end_dt = int(entry["end_datetime"])
-            size_bytes = int(entry["size_bytes"])
-            sha256_hex = str(entry["sha256"])
-            crc_hex = str(entry["crc32"])
-        except (KeyError, TypeError, ValueError, TrainingSetValidationError) as exc:
-            raise PublishExportError(f"items[{idx}] 元数据非法: {exc}") from exc
-
-        if size_bytes <= 0 or size_bytes > MAX_ZIP_BYTES:
-            raise PublishExportError(f"items[{idx}] size_bytes 越界: {size_bytes}")
-
-        key = (stock_code, start_dt)
-        if rel_path in seen_paths or key in seen_keys:
+        spec = _parse_report_item(idx, entry)
+        assert spec.relative_path is not None
+        assert spec.stock_code is not None
+        assert spec.start_datetime is not None
+        key = (spec.stock_code, spec.start_datetime)
+        if spec.relative_path in seen_paths or key in seen_keys:
             raise PublishExportError(
-                f"pilot_report 存在重复条目: {rel_path!r} / {key!r}"
+                f"pilot_report 存在重复条目: {spec.relative_path!r} / {key!r}"
             )
-        seen_paths.add(rel_path)
+        seen_paths.add(spec.relative_path)
         seen_keys.add(key)
 
         try:
-            validated, raw_bytes = validate_training_set_zip(
-                Path(pilot_dir) / rel_path,
+            validated = validate_training_set_zip(
+                Path(pilot_dir) / spec.relative_path,
                 dir_fd=pilot_fd,
-                expected=ExpectedTrainingSetSpec(
-                    relative_path=rel_path,
-                    stock_code=stock_code,
-                    stock_name=stock_name,
-                    start_datetime=start_dt,
-                    end_datetime=end_dt,
-                    size_bytes=size_bytes,
-                    sha256=sha256_hex,
-                    crc32=crc_hex,
-                ),
-                return_bytes=True,
+                expected=spec,
+                return_bytes=False,
             )
+            assert isinstance(validated, ValidatedTrainingSet)
         except TrainingSetValidationError as exc:
             raise PublishExportError(
-                f"训练组 {rel_path!r} 未通过出货校验: {exc}"
+                f"训练组 {spec.relative_path!r} 未通过出货校验: {exc}"
             ) from exc
-        verified.append((validated, raw_bytes))
 
-    verified.sort(key=lambda pair: pair[0].relative_path)
+        total_bytes += validated.size_bytes
+        if total_bytes > MAX_BUNDLE_TOTAL_BYTES:
+            raise PublishExportError(
+                f"bundle 总字节数超限: {total_bytes} > {MAX_BUNDLE_TOTAL_BYTES}"
+            )
+        verified.append(validated)
+
+    verified.sort(key=lambda v: (v.stock_code, v.start_datetime))
     return verified
 
 
 def _build_manifest(
     *,
     bundle_id: str,
-    pilot_run_id: str,
-    verified: list[tuple[ValidatedTrainingSet, bytes]],
+    verified: list[ValidatedTrainingSet],
 ) -> dict[str, Any]:
     return {
-        "manifest_version": MANIFEST_VERSION,
+        "format_version": MANIFEST_FORMAT_VERSION,
         "contract_version": CONTRACT_VERSION,
+        "schema_version": SCHEMA_VERSION,
         "bundle_id": bundle_id,
-        "pilot_run_id": pilot_run_id,
-        "exported_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "item_count": len(verified),
+        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "items": [
             {
-                "relative_path": v.relative_path,
                 "stock_code": v.stock_code,
                 "stock_name": v.stock_name,
                 "start_datetime": v.start_datetime,
                 "end_datetime": v.end_datetime,
-                "size_bytes": v.size_bytes,
+                "schema_version": SCHEMA_VERSION,
+                "content_hash": v.crc32,
+                "relative_path": v.relative_path,
                 "sha256": v.sha256,
-                "crc32": v.crc32,
+                "bytes": v.size_bytes,
             }
-            for v, _ in verified
+            for v in verified
         ],
     }
+
+
+class _VerifiedFdStream:
+    """Bounded chunked reader verifying size, SHA-256, and CRC32 while streaming."""
+
+    def __init__(self, pilot_fd: int, expected: ValidatedTrainingSet) -> None:
+        self._expected = expected
+        self._fd, st = open_regular_probe(
+            pilot_fd, expected.relative_path, flags=os.O_RDONLY
+        )
+        self._closed = False
+        try:
+            if not stat.S_ISREG(st.st_mode):
+                raise PublishExportError(f"{expected.relative_path!r} 非普通文件")
+            if st.st_size != expected.size_bytes:
+                raise PublishExportError(
+                    f"{expected.relative_path!r} 导出期间体积变化: "
+                    f"{st.st_size} != {expected.size_bytes}"
+                )
+        except BaseException:
+            self.close()
+            raise
+        self._sha = hashlib.sha256()
+        self._crc = 0
+        self._read_bytes = 0
+
+    def read(self, size: int = -1) -> bytes:
+        to_read = _READ_CHUNK_BYTES if size < 0 else min(size, _READ_CHUNK_BYTES)
+        if to_read == 0:
+            return b""
+        chunk = os.read(self._fd, to_read)
+        if not chunk:
+            return b""
+        self._read_bytes += len(chunk)
+        if self._read_bytes > self._expected.size_bytes:
+            raise PublishExportError(
+                f"{self._expected.relative_path!r} 导出流超出预期字节数"
+            )
+        self._sha.update(chunk)
+        self._crc = zlib.crc32(chunk, self._crc)
+        return chunk
+
+    def verify_complete(self) -> None:
+        if self._read_bytes != self._expected.size_bytes:
+            raise PublishExportError(
+                f"{self._expected.relative_path!r} 实际读取 {self._read_bytes} "
+                f"!= 预期 {self._expected.size_bytes}"
+            )
+        if self._sha.hexdigest() != self._expected.sha256:
+            raise PublishExportError(f"{self._expected.relative_path!r} 导出期间 SHA-256 变化")
+        if f"{self._crc & 0xFFFFFFFF:08x}" != self._expected.crc32:
+            raise PublishExportError(f"{self._expected.relative_path!r} 导出期间 CRC32 变化")
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            close_fd_or_note(self._fd, None)
+
+    def __enter__(self) -> _VerifiedFdStream:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def _copy_verified_zip_to_dir(
+    pilot_fd: int, out_fd: int, validated: ValidatedTrainingSet
+) -> None:
+    try:
+        with _VerifiedFdStream(pilot_fd, validated) as stream:
+            dst_fd = open_under(
+                out_fd,
+                validated.relative_path,
+                flags=os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                mode=0o600,
+            )
+            with CloseFd(dst_fd):
+                while chunk := stream.read(_READ_CHUNK_BYTES):
+                    write_all(dst_fd, chunk)
+                stream.verify_complete()
+                full_fsync(dst_fd)
+    except (OSError, BoundaryError, PathEscapeError) as exc:
+        raise PublishExportError(
+            f"拷贝训练组 {validated.relative_path!r} 失败: {exc}"
+        ) from exc
 
 
 def _export_to_directory(
     *,
     pilot_fd: int,
     norm_out: str,
-    verified: list[tuple[ValidatedTrainingSet, bytes]],
+    verified: list[ValidatedTrainingSet],
     manifest: dict[str, Any],
 ) -> None:
     try:
@@ -231,16 +343,8 @@ def _export_to_directory(
     pending: BaseException | None = None
     try:
         assert_distinct_inodes({"pilot_dir": pilot_fd, "out_dir": out_fd})
-        for validated, raw_bytes in verified:
-            fd = open_under(
-                out_fd,
-                validated.relative_path,
-                flags=os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                mode=0o600,
-            )
-            with CloseFd(fd):
-                write_all(fd, raw_bytes)
-                full_fsync(fd)
+        for validated in verified:
+            _copy_verified_zip_to_dir(pilot_fd, out_fd, validated)
         full_fsync(out_fd)
         atomic_write_json(out_fd, MANIFEST_FILENAME, manifest, full_sync=True)
         committed = True
@@ -253,21 +357,54 @@ def _export_to_directory(
             shutil.rmtree(norm_out, ignore_errors=True)
 
 
-def _add_tar_regular_bytes(tf: tarfile.TarFile, name: str, data: bytes) -> None:
+def _tar_info_regular(name: str, size: int) -> tarfile.TarInfo:
     info = tarfile.TarInfo(name=name)
     info.type = tarfile.REGTYPE
-    info.size = len(data)
+    info.size = size
     info.mode = 0o644
     info.mtime = 0
     info.uid = 0
     info.gid = 0
-    tf.addfile(info, io.BytesIO(data))
+    return info
+
+
+def _add_tar_regular_bytes(tf: tarfile.TarFile, name: str, data: bytes) -> None:
+    tf.addfile(_tar_info_regular(name, len(data)), io.BytesIO(data))
+
+
+def _write_targz_archive(
+    raw_handle: Any,
+    *,
+    pilot_fd: int,
+    verified: list[ValidatedTrainingSet],
+    manifest_bytes: bytes,
+) -> None:
+    with (
+        gzip.GzipFile(fileobj=raw_handle, mode="wb", mtime=0) as gz,
+        tarfile.TarFile(fileobj=gz, mode="w") as tf,
+    ):
+        for validated in verified:
+            try:
+                with _VerifiedFdStream(pilot_fd, validated) as stream:
+                    tf.addfile(
+                        _tar_info_regular(validated.relative_path, validated.size_bytes),
+                        stream,
+                    )
+                    stream.verify_complete()
+            except (OSError, BoundaryError, PathEscapeError) as exc:
+                raise PublishExportError(
+                    f"写入 tar 成员 {validated.relative_path!r} 失败: {exc}"
+                ) from exc
+        _add_tar_regular_bytes(tf, MANIFEST_FILENAME, manifest_bytes)
+    raw_handle.flush()
+    full_fsync(raw_handle.fileno())
 
 
 def _export_to_targz(
     *,
+    pilot_fd: int,
     norm_out: str,
-    verified: list[tuple[ValidatedTrainingSet, bytes]],
+    verified: list[ValidatedTrainingSet],
     manifest: dict[str, Any],
 ) -> None:
     out_path = Path(norm_out)
@@ -297,15 +434,12 @@ def _export_to_targz(
         )
         try:
             with os.fdopen(tmp_fd, "wb") as raw_handle:
-                with (
-                    gzip.GzipFile(fileobj=raw_handle, mode="wb", mtime=0) as gz,
-                    tarfile.TarFile(fileobj=gz, mode="w") as tf,
-                ):
-                    for validated, raw_bytes in verified:
-                        _add_tar_regular_bytes(tf, validated.relative_path, raw_bytes)
-                    _add_tar_regular_bytes(tf, MANIFEST_FILENAME, manifest_bytes)
-                raw_handle.flush()
-                full_fsync(raw_handle.fileno())
+                _write_targz_archive(
+                    raw_handle,
+                    pilot_fd=pilot_fd,
+                    verified=verified,
+                    manifest_bytes=manifest_bytes,
+                )
             try:
                 os.link(tmp_name, leaf_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             except FileExistsError as exc:
@@ -354,14 +488,15 @@ def export_publish_bundle(
             bundle_id if bundle_id is not None else _default_bundle_id(report)
         )
         verified = _verify_all_items(norm_pilot, pilot_fd, report["items"])
-        manifest = _build_manifest(
-            bundle_id=resolved_id,
-            pilot_run_id=str(report.get("run_id") or ""),
-            verified=verified,
-        )
+        manifest = _build_manifest(bundle_id=resolved_id, verified=verified)
 
         if is_targz:
-            _export_to_targz(norm_out=norm_out, verified=verified, manifest=manifest)
+            _export_to_targz(
+                pilot_fd=pilot_fd,
+                norm_out=norm_out,
+                verified=verified,
+                manifest=manifest,
+            )
             fmt = "tar.gz"
         else:
             _export_to_directory(

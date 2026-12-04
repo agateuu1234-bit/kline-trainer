@@ -19,6 +19,7 @@ import sqlite3
 import stat
 import tempfile
 import zipfile
+import zlib
 
 from app.training_set_paths import (
     InvalidTrainingSetPathError,
@@ -38,6 +39,10 @@ from qmt_fsroot import (
 
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_DB_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MANIFEST_FILENAME = "publish_manifest.json"
+MANIFEST_FORMAT_VERSION = 1
+MAX_BUNDLE_MEMBERS = 10_000
+MAX_BUNDLE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
 
 _ZIP_FILENAME_RE = re.compile(r"^([0-9]{6}\.(?:SH|SZ|BJ))_([0-9]+)\.zip$", re.ASCII)
@@ -195,7 +200,7 @@ def _extract_single_sqlite_member(
 ) -> Path:
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_zip), mode="r")
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
         raise TrainingSetValidationError(f"ZIP 文件损坏: {exc}") from exc
 
     with zf:
@@ -230,7 +235,7 @@ def _extract_single_sqlite_member(
                             f"SQLite 实际解压体积超限 (> {MAX_DB_UNCOMPRESSED_BYTES})"
                         )
                     dst.write(chunk)
-        except zipfile.BadZipFile as exc:
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
             raise TrainingSetValidationError(f"ZIP 条目损坏: {exc}") from exc
         return db_path
 
@@ -429,7 +434,12 @@ def _validate_non_m3_series(
         dt = int(row["datetime"])
         if prev_dt is not None and dt <= prev_dt:
             raise TrainingSetValidationError(f"{period} datetime 非严格递增")
-        pe = period_end(dt, period)
+        try:
+            pe = period_end(dt, period)
+        except (OverflowError, ValueError, OSError) as exc:
+            raise TrainingSetValidationError(
+                f"{period}[{idx}] period_end 计算失败 ({dt}): {exc}"
+            ) from exc
         if prev_pe is not None and pe <= prev_pe:
             raise TrainingSetValidationError(f"{period} period_end 非严格递增")
         expected_end = min(max(bisect_right(m3_dts, pe) - 1, 0), m3_max)

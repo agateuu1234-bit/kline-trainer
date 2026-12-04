@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 import io
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -13,15 +14,18 @@ import stat
 import tarfile
 from typing import Any
 import zipfile
+import zlib
 
 import pytest
 
-from generate_training_sets import B2_GENERATION_LOCK_KEY
+from generate_training_sets import B2_GENERATION_LOCK_KEY, SCHEMA_VERSION
+import publish_export
 from publish_export import (
     MANIFEST_FILENAME,
     PublishExportError,
     export_publish_bundle,
 )
+import publish_import
 from publish_import import (
     INCOMING_DIR_NAME,
     PublishConflictError,
@@ -53,7 +57,7 @@ def _write_pilot_success_dir(
     verdict: str = "SUCCESS",
     ship_eligible: bool = True,
     threshold_override: bool = False,
-    source_verification: str = "verified",
+    source_verification: str = "full",
     contract_version: str = CONTRACT_VERSION,
 ) -> list[dict[str, Any]]:
     pilot_dir.mkdir(parents=True, exist_ok=True)
@@ -330,7 +334,12 @@ def test_publish_export_dir_and_targz_immutable(tmp_path):
     out_dir = tmp_path / "bundle_dir"
     res_dir = export_publish_bundle(pilot_dir, out_dir, bundle_id="b-dir-1")
     assert res_dir.item_count == 2
+    assert res_dir.manifest["format_version"] == 1
     assert res_dir.manifest["contract_version"] == CONTRACT_VERSION
+    assert res_dir.manifest["schema_version"] == SCHEMA_VERSION
+    assert isinstance(res_dir.manifest["created_at"], str) and res_dir.manifest["created_at"]
+    assert res_dir.manifest["items"][0]["content_hash"]
+    assert res_dir.manifest["items"][0]["bytes"] > 0
     assert (out_dir / MANIFEST_FILENAME).is_file()
     with pytest.raises(PublishExportError, match="已存在"):
         export_publish_bundle(pilot_dir, out_dir, bundle_id="b-dir-1")
@@ -351,14 +360,6 @@ def test_publish_export_dir_and_targz_immutable(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class _FakeProdStore:
-    rows: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
-    lock_held: bool = False
-    fail_on_insert: bool = False
-    commit_mode: str = "ok"  # ok | committed_then_err | dropped_then_err
-
-
 class _FakeProdTx:
     def __init__(self, conn: _FakeProdConn) -> None:
         self._conn = conn
@@ -366,6 +367,8 @@ class _FakeProdTx:
         self.rolled_back = False
 
     async def start(self) -> None:
+        if self._conn.store.fail_on_begin:
+            raise RuntimeError("simulated DB BEGIN error")
         self._staged = {}
 
     async def rollback(self) -> None:
@@ -378,11 +381,28 @@ class _FakeProdTx:
             self._conn.store.rows.update(self._staged)
             self._staged.clear()
             raise ConnectionResetError("connection lost after server COMMIT")
+        if mode == "partial_then_err":
+            items = list(self._staged.items())
+            if items:
+                first_k, first_v = items[0]
+                self._conn.store.rows[first_k] = first_v
+            self._staged.clear()
+            raise ConnectionResetError("connection lost with partial COMMIT")
         if mode == "dropped_then_err":
             self._staged.clear()
             raise ConnectionResetError("connection lost before server COMMIT")
         self._conn.store.rows.update(self._staged)
         self._staged.clear()
+
+
+@dataclass
+class _FakeProdStore:
+    rows: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
+    lock_held: bool = False
+    fail_on_begin: bool = False
+    fail_on_insert: bool = False
+    commit_mode: str = "ok"  # ok | committed_then_err | dropped_then_err | partial_then_err
+    extra_rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 class _FakeProdConn:
@@ -412,9 +432,10 @@ class _FakeProdConn:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         codes = set(args[0])
         paths = set(args[1]) if len(args) > 1 else set()
+        all_rows = [*self.store.rows.values(), *self.store.extra_rows]
         return [
             row
-            for row in self.store.rows.values()
+            for row in all_rows
             if row["stock_code"] in codes or row["file_path"] in paths
         ]
 
@@ -489,12 +510,24 @@ def test_publish_import_rejects_hostile_targz_and_bad_contract_version(tmp_path)
     items = _write_pilot_success_dir(pilot_dir)
     zip_name = items[0]["relative_path"]
     zip_bytes = (pilot_dir / zip_name).read_bytes()
+    manifest_item = {
+        "stock_code": items[0]["stock_code"],
+        "stock_name": items[0]["stock_name"],
+        "start_datetime": items[0]["start_datetime"],
+        "end_datetime": items[0]["end_datetime"],
+        "schema_version": SCHEMA_VERSION,
+        "content_hash": items[0]["crc32"],
+        "relative_path": zip_name,
+        "sha256": items[0]["sha256"],
+        "bytes": items[0]["size_bytes"],
+    }
     good_manifest = {
-        "manifest_version": 1,
+        "format_version": 1,
         "contract_version": CONTRACT_VERSION,
+        "schema_version": SCHEMA_VERSION,
         "bundle_id": "bad-bundle",
-        "item_count": 1,
-        "items": [items[0]],
+        "created_at": "2026-12-04T00:00:00Z",
+        "items": [manifest_item],
     }
     target_dir = tmp_path / "target"
     target_dir.mkdir()
@@ -657,3 +690,267 @@ def test_publish_import_fails_closed_when_b2_lock_busy(tmp_path):
     with pytest.raises(PublishLockBusyError, match="B2_GENERATION_LOCK_KEY"):
         asyncio.run(import_publish_bundle(bundle_dir, target_dir, conn=_FakeProdConn(store)))
     assert not list(target_dir.glob("*.zip"))
+    assert not (target_dir / INCOMING_DIR_NAME).exists()
+
+
+def test_validate_catches_zlib_error_and_period_end_overflow(tmp_path, monkeypatch):
+    import training_set_validate as tsv
+
+    meta = build_valid_training_set_zip(tmp_path, stock_code="000001.SZ")
+    valid_zip = tmp_path / meta["relative_path"]
+    raw_bytes = valid_zip.read_bytes()
+
+    orig_open = zipfile.ZipFile.open
+
+    def _zlib_bomb(*_args, **_kwargs):
+        class _ZlibFail:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self, _n=-1):
+                raise zlib.error("corrupt deflate stream")
+
+        return _ZlibFail()
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", _zlib_bomb)
+    with pytest.raises(TrainingSetValidationError, match="ZIP 条目损坏"):
+        validate_training_set_bytes(raw_bytes, valid_zip.name)
+    monkeypatch.setattr(zipfile.ZipFile, "open", orig_open)
+
+    def _overflow_pe(_dt, _period):
+        raise OverflowError("timestamp out of platform range")
+
+    monkeypatch.setattr(tsv, "period_end", _overflow_pe)
+    with pytest.raises(TrainingSetValidationError, match="period_end"):
+        validate_training_set_bytes(raw_bytes, valid_zip.name)
+
+
+def test_publish_export_enforces_total_byte_cap(tmp_path, monkeypatch):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    monkeypatch.setattr(publish_export, "MAX_BUNDLE_TOTAL_BYTES", items[0]["size_bytes"])
+    with pytest.raises(PublishExportError, match="总字节数超限"):
+        export_publish_bundle(pilot_dir, tmp_path / "too_big.tar.gz")
+
+
+def test_publish_import_directory_rejects_hardlinks_and_unsorted_items(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    bundle_dir = tmp_path / "bundle_dir"
+    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-dir-checks")
+
+    # 1. Hardlink inside bundle dir rejected (st_nlink != 1)
+    hardlink_dir = tmp_path / "bundle_hardlink"
+    hardlink_dir.mkdir()
+    os.link(bundle_dir / items[0]["relative_path"], hardlink_dir / items[0]["relative_path"])
+    (hardlink_dir / items[1]["relative_path"]).write_bytes(
+        (bundle_dir / items[1]["relative_path"]).read_bytes()
+    )
+    (hardlink_dir / MANIFEST_FILENAME).write_text(
+        (bundle_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    target1 = tmp_path / "t1"
+    target1.mkdir()
+    with pytest.raises(PublishImportError, match="硬链接"):
+        asyncio.run(import_publish_bundle(hardlink_dir, target1, conn=_FakeProdConn(_FakeProdStore())))
+
+    # 2. Unsorted manifest items rejected
+    unsorted_dir = tmp_path / "bundle_unsorted"
+    unsorted_dir.mkdir()
+    for it in items:
+        (unsorted_dir / it["relative_path"]).write_bytes((bundle_dir / it["relative_path"]).read_bytes())
+    manifest = json.loads((bundle_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["items"] = list(reversed(manifest["items"]))
+    (unsorted_dir / MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    target2 = tmp_path / "t2"
+    target2.mkdir()
+    with pytest.raises(PublishImportError, match="严格升序"):
+        asyncio.run(import_publish_bundle(unsorted_dir, target2, conn=_FakeProdConn(_FakeProdStore())))
+
+
+def test_publish_import_replay_preserves_leases_and_rejects_multiowner_path(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    bundle_dir = tmp_path / "bundle_dir"
+    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-lease")
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    for it in items:
+        (target_dir / it["relative_path"]).write_bytes((bundle_dir / it["relative_path"]).read_bytes())
+
+    store = _FakeProdStore(
+        rows={
+            (items[0]["stock_code"], items[0]["start_datetime"]): {
+                "stock_code": items[0]["stock_code"],
+                "stock_name": items[0]["stock_name"],
+                "start_datetime": items[0]["start_datetime"],
+                "end_datetime": items[0]["end_datetime"],
+                "schema_version": SCHEMA_VERSION,
+                "file_path": items[0]["relative_path"],
+                "content_hash": items[0]["crc32"],
+                "status": "reserved",
+                "lease_id": "lease-abc-123",
+                "reserved_at": "2026-12-04T10:00:00Z",
+                "lease_expires_at": "2026-12-04T10:15:00Z",
+            },
+            (items[1]["stock_code"], items[1]["start_datetime"]): {
+                "stock_code": items[1]["stock_code"],
+                "stock_name": items[1]["stock_name"],
+                "start_datetime": items[1]["start_datetime"],
+                "end_datetime": items[1]["end_datetime"],
+                "schema_version": SCHEMA_VERSION,
+                "file_path": items[1]["relative_path"],
+                "content_hash": items[1]["crc32"],
+                "status": "sent",
+                "lease_id": "lease-def-456",
+                "reserved_at": "2026-12-04T09:00:00Z",
+                "lease_expires_at": "2026-12-04T09:15:00Z",
+            },
+        }
+    )
+    res = asyncio.run(import_publish_bundle(bundle_dir, target_dir, conn=_FakeProdConn(store)))
+    assert res.inserted == 0
+    assert res.replayed == 2
+    assert store.rows[(items[0]["stock_code"], items[0]["start_datetime"])]["status"] == "reserved"
+    assert (
+        store.rows[(items[0]["stock_code"], items[0]["start_datetime"])]["lease_id"]
+        == "lease-abc-123"
+    )
+    assert store.rows[(items[1]["stock_code"], items[1]["start_datetime"])]["status"] == "sent"
+
+    # Multi-owner file_path conflict must be rejected even if key matches one owner
+    store.extra_rows.append(
+        {
+            "stock_code": "688981.SH",
+            "stock_name": "中芯国际",
+            "start_datetime": items[0]["start_datetime"],
+            "end_datetime": items[0]["end_datetime"],
+            "schema_version": SCHEMA_VERSION,
+            "file_path": items[0]["relative_path"],
+            "content_hash": items[0]["crc32"],
+        }
+    )
+    with pytest.raises(PublishConflictError, match="file_path 归属冲突"):
+        asyncio.run(import_publish_bundle(bundle_dir, target_dir, conn=_FakeProdConn(store)))
+
+
+def test_publish_import_begin_failure_and_observed_fsync_on_created_and_orphan(
+    tmp_path, monkeypatch
+):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    bundle_dir = tmp_path / "bundle_dir"
+    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-fsync")
+
+    # 1. tx.start() (BEGIN) failure unlinks newly created files
+    target_begin = tmp_path / "target_begin"
+    target_begin.mkdir()
+    store_begin = _FakeProdStore(fail_on_begin=True)
+    with pytest.raises(RuntimeError, match="BEGIN error"):
+        asyncio.run(
+            import_publish_bundle(bundle_dir, target_begin, conn=_FakeProdConn(store_begin))
+        )
+    assert not list(target_begin.glob("*.zip"))
+
+    # 2. Observe final file FD + ancestor target_fd full_fsync for both created and adopted orphans
+    target_ok = tmp_path / "target_ok"
+    target_ok.mkdir()
+    (target_ok / items[0]["relative_path"]).write_bytes(
+        (bundle_dir / items[0]["relative_path"]).read_bytes()
+    )
+
+    fsynced_inodes: list[tuple[int, int]] = []
+    real_full_fsync = publish_import.full_fsync
+
+    def _spy_fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        fsynced_inodes.append((st.st_dev, st.st_ino))
+        real_full_fsync(fd)
+
+    monkeypatch.setattr(publish_import, "full_fsync", _spy_fsync)
+    res = asyncio.run(
+        import_publish_bundle(bundle_dir, target_ok, conn=_FakeProdConn(_FakeProdStore()))
+    )
+    assert res.adopted_orphans == (items[0]["relative_path"],)
+    assert res.newly_created_files == (items[1]["relative_path"],)
+    for p in (
+        target_ok,
+        target_ok / items[0]["relative_path"],
+        target_ok / items[1]["relative_path"],
+    ):
+        st = p.stat()
+        assert (st.st_dev, st.st_ino) in fsynced_inodes
+
+
+def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
+    tmp_path, monkeypatch
+):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    bundle_tgz = tmp_path / "bundle.tar.gz"
+    export_publish_bundle(pilot_dir, bundle_tgz, bundle_id="b-recon-edge")
+
+    # 1. During zero-row reconciliation unlink, B2_GENERATION_LOCK_KEY must remain held
+    target_lock = tmp_path / "target_lock"
+    target_lock.mkdir()
+    store_lock = _FakeProdStore(commit_mode="dropped_then_err")
+    lock_states_at_unlink: list[bool] = []
+    real_unlink = publish_import._unlink_newly_created
+
+    def _spy_unlink(target_fd: int, newly_created: list[str]) -> None:
+        lock_states_at_unlink.append(store_lock.lock_held)
+        real_unlink(target_fd, newly_created)
+
+    monkeypatch.setattr(publish_import, "_unlink_newly_created", _spy_unlink)
+
+    async def _recon_conn():
+        return _FakeProdConn(store_lock)
+
+    with pytest.raises(ConnectionResetError, match="before server COMMIT"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_tgz,
+                target_lock,
+                conn=_FakeProdConn(store_lock),
+                reconnect_factory=_recon_conn,
+            )
+        )
+    assert lock_states_at_unlink == [True]
+    assert not store_lock.lock_held
+    monkeypatch.setattr(publish_import, "_unlink_newly_created", real_unlink)
+
+    # 2. Injected conn without dsn or reconnect_factory MUST NOT fall back to DATABASE_URL
+    monkeypatch.setenv("DATABASE_URL", "postgresql://wrong:pw@127.0.0.1:5432/wrongdb")
+    target_env = tmp_path / "target_env"
+    target_env.mkdir()
+    store_env = _FakeProdStore(commit_mode="dropped_then_err")
+    with pytest.raises(PublishUnknownCommitError, match="缺少用于对账重连的 DSN"):
+        asyncio.run(
+            import_publish_bundle(bundle_tgz, target_env, conn=_FakeProdConn(store_env))
+        )
+    assert (target_env / items[0]["relative_path"]).exists()
+    assert (target_env / items[1]["relative_path"]).exists()
+
+    # 3. Partial / split unknown-COMMIT state (1 of 2 committed) fails closed retaining both files
+    target_split = tmp_path / "target_split"
+    target_split.mkdir()
+    store_split = _FakeProdStore(commit_mode="partial_then_err")
+
+    async def _recon_split():
+        return _FakeProdConn(store_split)
+
+    with pytest.raises(PublishUnknownCommitError, match="部分行 \\(1/2\\)"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_tgz,
+                target_split,
+                conn=_FakeProdConn(store_split),
+                reconnect_factory=_recon_split,
+            )
+        )
+    assert (target_split / items[0]["relative_path"]).exists()
+    assert (target_split / items[1]["relative_path"]).exists()

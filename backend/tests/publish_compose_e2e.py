@@ -50,12 +50,20 @@ from training_set_validate import (  # noqa: E402
 
 from tests._qmt_fixtures import gen_valid_sources  # noqa: E402
 
-DEFAULT_PILOT_DSN = "postgresql://kline_pilot_app:pilot_local_app@127.0.0.1:5434/kline_pilot"
-DEFAULT_PILOT_ADMIN_DSN = (
-    "postgresql://kline_pilot_admin:pilot_local_admin@127.0.0.1:5434/kline_pilot"
+DEFAULT_POSTGRES_ADMIN_DSN = (
+    "postgresql://kline_pilot_admin:pilot_local_admin@127.0.0.1:5434/postgres"
 )
 _DURABLE_FS = "ext4" if sys.platform.startswith("linux") else "apfs"
 _SH = ZoneInfo("Asia/Shanghai")
+
+
+def _db_dsn(
+    db_name: str,
+    *,
+    user: str = "kline_pilot_admin",
+    password: str = "pilot_local_admin",
+) -> str:
+    return f"postgresql://{user}:{password}@127.0.0.1:5434/{db_name}"
 
 
 def _durable_probe(_target: int | str) -> str:
@@ -86,6 +94,67 @@ async def _open_pg(dsn: str):
         yield conn
     finally:
         await conn.close()
+
+
+@asynccontextmanager
+async def _disposable_pilot_db():
+    """Create a per-test isolated database & restricted role inside Pilot PG 15.12."""
+    suffix = uuid4().hex[:10]
+    db_name = f"pilot_e2e_{suffix}"
+    app_role = f"pilot_e2e_app_{suffix}"
+    app_pass = "pilot_e2e_pw"
+    created_db = False
+    created_role = False
+    try:
+        async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+            await sys_conn.execute(f"CREATE DATABASE {db_name}")
+            created_db = True
+            await sys_conn.execute(
+                f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"NOINHERIT NOREPLICATION PASSWORD '{app_pass}'"
+            )
+            created_role = True
+
+        admin_dsn = _db_dsn(db_name)
+        app_dsn = _db_dsn(db_name, user=app_role, password=app_pass)
+        schema_sql = (BACKEND_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
+        pilot_sql = (BACKEND_DIR / "sql" / "pilot_schema.sql").read_text(encoding="utf-8")
+        async with _open_pg(admin_dsn) as adm:
+            await adm.execute(schema_sql)
+            await adm.execute(pilot_sql)
+            await adm.execute(
+                "INSERT INTO public.pilot_meta (key, value) "
+                "VALUES ('role', 'pilot'), ('tool', 'qmt_pilot_db')"
+            )
+            for stmt in (
+                "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+                f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM PUBLIC",
+                f"REVOKE CREATE ON SCHEMA public FROM {app_role}",
+                f"REVOKE CREATE, TEMPORARY ON DATABASE {db_name} FROM {app_role}",
+                "REVOKE ALL ON TABLE public.pilot_meta FROM PUBLIC",
+                f"REVOKE ALL ON TABLE public.pilot_meta FROM {app_role}",
+                f"GRANT CONNECT ON DATABASE {db_name} TO {app_role}",
+                f"GRANT USAGE ON SCHEMA public TO {app_role}",
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+                "public.stocks, public.klines, public.stock_coverage, "
+                f"public.training_sets, public.pilot_stock_source TO {app_role}",
+                "GRANT USAGE, SELECT ON SEQUENCE "
+                f"public.klines_id_seq, public.training_sets_id_seq TO {app_role}",
+                f"GRANT SELECT ON TABLE public.pilot_meta TO {app_role}",
+            ):
+                await adm.execute(stmt)
+        yield app_dsn, admin_dsn
+    finally:
+        if created_db or created_role:
+            async with _open_pg(DEFAULT_POSTGRES_ADMIN_DSN) as sys_conn:
+                if created_db:
+                    await sys_conn.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1",
+                        db_name,
+                    )
+                    await sys_conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
+                if created_role:
+                    await sys_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
 
 
 def _df_to_qmt_csv(df, *, is_1m: bool) -> tuple[str, str, str]:
@@ -201,21 +270,19 @@ async def _wait_and_apply_schema(dsn: str, schema_sql: str, *, timeout_sec: floa
     raise AssertionError(f"Compose DB schema setup timeout: {last_exc}")
 
 
-def test_live_pilot_pg_qmt_pilot_and_export_gate(tmp_path: Path) -> None:
-    """Real kline_pilot_app run: B1->B2->PG provenance/sets, export refusal, and idempotent reuse."""
-    _require_pilot_pg_reachable()
-    asyncio.run(reset_pilot_db(pilot_admin_dsn=DEFAULT_PILOT_ADMIN_DSN))
-
+async def _run_pilot_pg_e2e_scenario(tmp_path: Path) -> None:
     base = tmp_path.resolve()
     src, stg = _seed_real_qmt_source_and_stage(base, stock_code="600000.SH", stock_name="浦发银行")
     out_dir = base / "pilot_out"
 
-    res1 = asyncio.run(
-        run_pilot(
+    async with _disposable_pilot_db() as (app_dsn, admin_dsn):
+        await reset_pilot_db(pilot_admin_dsn=admin_dsn)
+
+        res1 = await run_pilot(
             PilotOptions(
                 staging_dir=str(stg),
                 out_dir=str(out_dir),
-                pilot_dsn=DEFAULT_PILOT_DSN,
+                pilot_dsn=app_dsn,
                 source_dir=str(src),
                 target=1,
                 floors={"SH": 1, "SZ": 0, "BJ": 0},
@@ -224,33 +291,32 @@ def test_live_pilot_pg_qmt_pilot_and_export_gate(tmp_path: Path) -> None:
                 fs_type_probe=_durable_probe,
             )
         )
-    )
-    assert res1.verdict == "SUCCESS_NON_SHIPPING", res1.report
-    assert res1.exit_code == 3
-    assert res1.ship_eligible is False
-    assert res1.report is not None
-    assert res1.report["counts"]["generated"] == 1
-    assert res1.report["counts"]["reused"] == 0
+        assert res1.verdict == "SUCCESS_NON_SHIPPING", res1.report
+        assert res1.exit_code == 3
+        assert res1.ship_eligible is False
+        assert res1.report is not None
+        assert res1.report["source_verification"] == "full"
+        assert res1.report["counts"]["generated"] == 1
+        assert res1.report["counts"]["reused"] == 0
 
-    item = res1.report["items"][0]
-    zip_path = out_dir / item["relative_path"]
-    validated = validate_training_set_zip(
-        zip_path,
-        expected=ExpectedTrainingSetSpec(
-            relative_path=item["relative_path"],
-            stock_code=item["stock_code"],
-            stock_name=item["stock_name"],
-            start_datetime=item["start_datetime"],
-            end_datetime=item["end_datetime"],
-            size_bytes=item["size_bytes"],
-            sha256=item["sha256"],
-            crc32=item["crc32"],
-        ),
-    )
-    assert validated.stock_code == "600000.SH"
+        item = res1.report["items"][0]
+        zip_path = out_dir / item["relative_path"]
+        validated = validate_training_set_zip(
+            zip_path,
+            expected=ExpectedTrainingSetSpec(
+                relative_path=item["relative_path"],
+                stock_code=item["stock_code"],
+                stock_name=item["stock_name"],
+                start_datetime=item["start_datetime"],
+                end_datetime=item["end_datetime"],
+                size_bytes=item["size_bytes"],
+                sha256=item["sha256"],
+                crc32=item["crc32"],
+            ),
+        )
+        assert validated.stock_code == "600000.SH"
 
-    async def _check_pg() -> None:
-        async with _open_pg(DEFAULT_PILOT_DSN) as conn:
+        async with _open_pg(app_dsn) as conn:
             prov = await conn.fetchrow(
                 "SELECT stock_code, sha_1m, sha_daily FROM public.pilot_stock_source WHERE stock_code = $1",
                 "600000.SH",
@@ -266,19 +332,14 @@ def test_live_pilot_pg_qmt_pilot_and_export_gate(tmp_path: Path) -> None:
             assert str(ts_row["file_path"]) == item["relative_path"]
             assert str(ts_row["content_hash"]) == item["crc32"]
 
-    asyncio.run(_check_pg())
+        with pytest.raises(PublishExportError):
+            export_publish_bundle(out_dir, base / "blocked_bundle.tar.gz")
 
-    # Non-shipping pilot report must be rejected by export_publish_bundle
-    with pytest.raises(PublishExportError):
-        export_publish_bundle(out_dir, base / "blocked_bundle.tar.gz")
-
-    # Idempotent rerun must reuse without triggering ReimportBlockedError
-    res2 = asyncio.run(
-        run_pilot(
+        res2 = await run_pilot(
             PilotOptions(
                 staging_dir=str(stg),
                 out_dir=str(out_dir),
-                pilot_dsn=DEFAULT_PILOT_DSN,
+                pilot_dsn=app_dsn,
                 source_dir=str(src),
                 target=1,
                 floors={"SH": 1, "SZ": 0, "BJ": 0},
@@ -287,27 +348,29 @@ def test_live_pilot_pg_qmt_pilot_and_export_gate(tmp_path: Path) -> None:
                 fs_type_probe=_durable_probe,
             )
         )
-    )
-    assert res2.verdict == "SUCCESS_NON_SHIPPING", res2.report
-    assert res2.report["counts"]["reused"] == 1
-    assert res2.report["counts"]["generated"] == 0
+        assert res2.verdict == "SUCCESS_NON_SHIPPING", res2.report
+        assert res2.report is not None
+        assert res2.report["counts"]["reused"] == 1
+        assert res2.report["counts"]["generated"] == 0
 
 
-def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) -> None:
-    """Real Pilot artifact -> Publish Bundle (.tar.gz) -> import -> unmodified Compose db + api."""
+def test_live_pilot_pg_qmt_pilot_and_export_gate(tmp_path: Path) -> None:
+    """Isolated disposable Pilot PG run: B1->B2->PG, export refusal, and idempotent reuse."""
     _require_pilot_pg_reachable()
-    asyncio.run(reset_pilot_db(pilot_admin_dsn=DEFAULT_PILOT_ADMIN_DSN))
+    asyncio.run(_run_pilot_pg_e2e_scenario(tmp_path))
 
+
+async def _generate_single_pilot_artifact(tmp_path: Path) -> tuple[Path, Path, dict]:
     base = tmp_path.resolve()
     src, stg = _seed_real_qmt_source_and_stage(base, stock_code="600000.SH", stock_name="浦发银行")
     pilot_out = base / "pilot_gen"
 
-    pilot_res = asyncio.run(
-        run_pilot(
+    async with _disposable_pilot_db() as (app_dsn, _admin_dsn):
+        pilot_res = await run_pilot(
             PilotOptions(
                 staging_dir=str(stg),
                 out_dir=str(pilot_out),
-                pilot_dsn=DEFAULT_PILOT_DSN,
+                pilot_dsn=app_dsn,
                 source_dir=str(src),
                 target=1,
                 floors={"SH": 1, "SZ": 0, "BJ": 0},
@@ -316,14 +379,20 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
                 fs_type_probe=_durable_probe,
             )
         )
-    )
-    assert pilot_res.verdict == "SUCCESS_NON_SHIPPING", pilot_res.report
-    assert pilot_res.report is not None
+        assert pilot_res.verdict == "SUCCESS_NON_SHIPPING", pilot_res.report
+        assert pilot_res.report is not None
+        return base, pilot_out, pilot_res.report["items"][0]
+
+
+def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) -> None:
+    """Real Pilot artifact -> Publish Bundle (.tar.gz) -> import -> unmodified Compose db + api."""
+    _require_pilot_pg_reachable()
+    base, pilot_out, item = asyncio.run(_generate_single_pilot_artifact(tmp_path))
 
     # Build a shipping-eligible pilot directory wrapping the real Pilot ZIP artifact
+    # (real Pilot generated with custom target=1 returns SUCCESS_NON_SHIPPING; default=100 is covered offline)
     shipping_dir = base / "pilot_ship"
     shipping_dir.mkdir()
-    item = pilot_res.report["items"][0]
     shutil.copy2(pilot_out / item["relative_path"], shipping_dir / item["relative_path"])
     ship_report = {
         "contract_version": CONTRACT_VERSION,
@@ -331,7 +400,7 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         "verdict": "SUCCESS",
         "ship_eligible": True,
         "threshold_override": False,
-        "source_verification": "verified",
+        "source_verification": "full",
         "items": [item],
     }
     (shipping_dir / REPORT_FILENAME).write_text(json.dumps(ship_report), encoding="utf-8")
@@ -419,6 +488,26 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         set_id = int(ts_meta["id"])
         lease_id = str(meta_payload["lease_id"])
 
+        async def _read_lease_state():
+            async with _open_pg(host_db_dsn) as conn:
+                row = await conn.fetchrow(
+                    "SELECT status, lease_id, reserved_at, lease_expires_at, content_hash "
+                    "FROM public.training_sets WHERE id = $1",
+                    set_id,
+                )
+                assert row is not None
+                return dict(row)
+
+        reserved_before = asyncio.run(_read_lease_state())
+        assert reserved_before["status"] == "reserved"
+        assert str(reserved_before["lease_id"]) == lease_id
+
+        # Replaying an already-reserved row must preserve status/lease columns unchanged
+        imp_reserved = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
+        assert imp_reserved.inserted == 0
+        assert imp_reserved.replayed == 1
+        assert asyncio.run(_read_lease_state()) == reserved_before
+
         dl_status, dl_headers, dl_bytes = _http_get_bytes(
             f"{api_base_url}/training-set/{set_id}/download"
         )
@@ -448,17 +537,15 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         assert conf_status == 200
         assert conf_payload == {"ok": True}
 
-        async def _verify_sent() -> None:
-            async with _open_pg(host_db_dsn) as conn:
-                row = await conn.fetchrow(
-                    "SELECT status, content_hash FROM public.training_sets WHERE id = $1",
-                    set_id,
-                )
-                assert row is not None
-                assert str(row["status"]) == "sent"
-                assert str(row["content_hash"]) == item["crc32"]
+        sent_before = asyncio.run(_read_lease_state())
+        assert str(sent_before["status"]) == "sent"
+        assert str(sent_before["content_hash"]) == item["crc32"]
 
-        asyncio.run(_verify_sent())
+        # Replaying a sent row must also preserve status and lease columns unchanged
+        imp_sent = asyncio.run(import_publish_bundle(bundle_tgz, target_dir, dsn=host_db_dsn))
+        assert imp_sent.inserted == 0
+        assert imp_sent.replayed == 1
+        assert asyncio.run(_read_lease_state()) == sent_before
     finally:
         subprocess.run(
             [*compose_cmd, "down", "-v", "--rmi", "local", "--remove-orphans"],
