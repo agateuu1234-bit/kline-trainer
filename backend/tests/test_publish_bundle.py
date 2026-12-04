@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -41,6 +42,8 @@ from qmt_fsroot import encode_json
 from qmt_pilot_db import CONTRACT_VERSION
 from training_set_validate import (
     MAX_DB_UNCOMPRESSED_BYTES,
+    PILOT_COMMIT_FILENAME,
+    PILOT_LOCK_FILENAME,
     TAR_STREAM_OVERHEAD_BYTES,
     TrainingSetValidationError,
     validate_training_set_bytes,
@@ -64,6 +67,7 @@ def _write_pilot_success_dir(
     threshold_override: bool = False,
     source_verification: str = "full",
     contract_version: str = CONTRACT_VERSION,
+    write_commit_marker: bool = True,
 ) -> list[dict[str, Any]]:
     pilot_dir.mkdir(parents=True, exist_ok=True)
     items = [
@@ -82,10 +86,80 @@ def _write_pilot_success_dir(
         "source_verification": source_verification,
         "items": items,
     }
-    (pilot_dir / "pilot_report.json").write_text(
-        json.dumps(report), encoding="utf-8"
-    )
+    report_bytes = encode_json(report)
+    (pilot_dir / "pilot_report.json").write_bytes(report_bytes)
+    (pilot_dir / PILOT_LOCK_FILENAME).write_bytes(b"")
+    if write_commit_marker and verdict == "SUCCESS" and ship_eligible:
+        commit_obj = {
+            "run_id": report["run_id"],
+            "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+        }
+        (pilot_dir / PILOT_COMMIT_FILENAME).write_bytes(encode_json(commit_obj))
     return items
+
+
+def _build_raw_deflate_zip(
+    member_name: str,
+    comp_payload: bytes,
+    *,
+    declared_size: int,
+    declared_crc: int,
+) -> bytes:
+    name_bytes = member_name.encode("utf-8")
+    flag = 0x800
+    lfh = (
+        struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            flag,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            declared_crc,
+            len(comp_payload),
+            declared_size,
+            len(name_bytes),
+            0,
+        )
+        + name_bytes
+    )
+    cd_offset = len(lfh) + len(comp_payload)
+    cdh = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            flag,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            declared_crc,
+            len(comp_payload),
+            declared_size,
+            len(name_bytes),
+            0,
+            0,
+            0,
+            0,
+            (stat.S_IFREG | 0o644) << 16,
+            0,
+        )
+        + name_bytes
+    )
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,
+        len(cdh),
+        cd_offset,
+        0,
+    )
+    return lfh + comp_payload + cdh + eocd
 
 
 def _mutate_sqlite_in_zip(
@@ -162,47 +236,52 @@ def test_validate_accepts_valid_zip_and_rejects_archive_edge_cases(tmp_path):
     finally:
         tsv.MAX_DB_UNCOMPRESSED_BYTES = orig_cap
 
-    # Streaming uncompressed bomb guard when ZipInfo.file_size is spoofed small
+    # Real raw-DEFLATE zip bomb where LFH + CD spoof file_size=10
     assert MAX_DB_UNCOMPRESSED_BYTES == 64 * 1024 * 1024
-    orig_infolist = zipfile.ZipFile.infolist
-    orig_open = zipfile.ZipFile.open
-
-    def _spoofed_infolist(zf_self):
-        infos = orig_infolist(zf_self)
-        for info in infos:
-            info.file_size = 10
-        return infos
-
-    class _BombStream:
-        def __init__(self) -> None:
-            self._reads = 0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self, size: int = -1) -> bytes:
-            if self._reads >= 4:
-                return b""
-            self._reads += 1
-            return b"0" * (min(size, 64) if size > 0 else 64)
-
-    spoofed_zip_bytes = bytearray(raw_declared)
-    # Match uncompressed_size (offset 22..26) in Local File Header so LFH/CD parity passes and stream guard fires
-    struct.pack_into("<I", spoofed_zip_bytes, 22, 10)
+    comp = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    bomb_payload = b"0" * 1024
+    bomb_comp = comp.compress(bomb_payload) + comp.flush()
+    bomb_zip = _build_raw_deflate_zip(
+        db_name,
+        bomb_comp,
+        declared_size=10,
+        declared_crc=zlib.crc32(bomb_payload[:10]) & 0xFFFFFFFF,
+    )
     orig_cap = tsv.MAX_DB_UNCOMPRESSED_BYTES
     try:
         tsv.MAX_DB_UNCOMPRESSED_BYTES = 100
-        zipfile.ZipFile.infolist = _spoofed_infolist
-        zipfile.ZipFile.open = lambda *_a, **_kw: _BombStream()
         with pytest.raises(TrainingSetValidationError, match="实际解压体积超限"):
-            validate_training_set_bytes(bytes(spoofed_zip_bytes), valid_zip.name)
+            validate_training_set_bytes(bomb_zip, valid_zip.name)
     finally:
-        zipfile.ZipFile.infolist = orig_infolist
-        zipfile.ZipFile.open = orig_open
         tsv.MAX_DB_UNCOMPRESSED_BYTES = orig_cap
+
+    # Unclipped DEFLATE parity: CPython ZipFile clips to declared_size, whereas validator MUST reject!
+    extended_plain = db_bytes + b"UNCLIPPED_TAIL"
+    c_ext = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    ext_comp = c_ext.compress(extended_plain) + c_ext.flush()
+    clipped_mismatch_zip = _build_raw_deflate_zip(
+        db_name,
+        ext_comp,
+        declared_size=len(db_bytes),
+        declared_crc=zlib.crc32(db_bytes) & 0xFFFFFFFF,
+    )
+    with zipfile.ZipFile(io.BytesIO(clipped_mismatch_zip), "r") as zf:
+        # Prove CPython's ZipExtFile silently clips to declared_size
+        assert zf.read(db_name) == db_bytes
+    with pytest.raises(TrainingSetValidationError, match="不一致"):
+        validate_training_set_bytes(clipped_mismatch_zip, valid_zip.name)
+
+    # Trailing bytes appended inside compress_size after DEFLATE EOF MUST be rejected
+    c_tail = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    tail_comp = c_tail.compress(db_bytes) + c_tail.flush() + b"\xde\xad\xbe\xef"
+    trailing_zip = _build_raw_deflate_zip(
+        db_name,
+        tail_comp,
+        declared_size=len(db_bytes),
+        declared_crc=zlib.crc32(db_bytes) & 0xFFFFFFFF,
+    )
+    with pytest.raises(TrainingSetValidationError, match="多余压缩数据"):
+        validate_training_set_bytes(trailing_zip, valid_zip.name)
 
     # Unsupported ZIP compression method for iOS ZIPFoundation (BZIP2 / LZMA)
     for comp_method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
@@ -342,6 +421,7 @@ def test_validate_rejects_bad_end_global_index_and_coverage_lower_bounds(tmp_pat
         {"verdict": "RUNNING", "ship_eligible": False},
         {"verdict": "FAIL_POOL_EXHAUSTED", "ship_eligible": False},
         {"contract_version": "1.16"},
+        {"verdict": "SUCCESS", "ship_eligible": True, "write_commit_marker": False},
     ],
 )
 def test_publish_export_rejects_non_shipping_reports(tmp_path, kwargs):
@@ -390,6 +470,7 @@ class _FakeProdTx:
     def __init__(self, conn: _FakeProdConn, tx_id: int) -> None:
         self._conn = conn
         self.tx_id = tx_id
+        self.tx_xid = ""
         self._staged: dict[tuple[str, int], dict[str, Any]] = {}
         self.rolled_back = False
         self.committed = False
@@ -398,19 +479,26 @@ class _FakeProdTx:
         if self._conn.store.fail_on_begin:
             raise RuntimeError("simulated DB BEGIN error")
         self._conn._in_tx = True
+        self._conn.store.wal_lsn_seq += 1
+        self.tx_xid = str(1000 + self._conn.store.wal_lsn_seq)
+        self._conn.store.xact_statuses[self.tx_xid] = "in progress"
         self._staged = {}
 
     async def rollback(self) -> None:
         self._staged.clear()
         self._conn._in_tx = False
+        if self.tx_xid:
+            self._conn.store.xact_statuses[self.tx_xid] = "aborted"
         self.rolled_back = True
 
     async def commit(self) -> None:
         mode = self._conn.store.commit_mode
         self._conn._in_tx = False
+        self._conn.store.wal_lsn_seq += 10
         if mode == "committed_then_err":
             self._conn.store.rows.update(self._staged)
             self._staged.clear()
+            self._conn.store.xact_statuses[self.tx_xid] = "committed"
             raise ConnectionResetError("connection lost after server COMMIT")
         if mode == "partial_then_err":
             items = list(self._staged.items())
@@ -418,12 +506,15 @@ class _FakeProdTx:
                 first_k, first_v = items[0]
                 self._conn.store.rows[first_k] = first_v
             self._staged.clear()
+            self._conn.store.xact_statuses[self.tx_xid] = "committed"
             raise ConnectionResetError("connection lost with partial COMMIT")
         if mode == "dropped_then_err":
             self._staged.clear()
+            self._conn.store.xact_statuses[self.tx_xid] = "aborted"
             raise ConnectionResetError("connection lost before server COMMIT")
         self._conn.store.rows.update(self._staged)
         self._staged.clear()
+        self._conn.store.xact_statuses[self.tx_xid] = "committed"
         self.committed = True
 
 
@@ -436,6 +527,12 @@ class _FakeProdStore:
     commit_mode: str = "ok"  # ok | committed_then_err | dropped_then_err | partial_then_err
     extra_rows: list[dict[str, Any]] = field(default_factory=list)
     db_identity: str = field(default_factory=lambda: f"fake-pg:{uuid4().hex}")
+    in_recovery: bool = False
+    wal_lsn_seq: int = 100
+    xact_statuses: dict[str, str | None] = field(default_factory=dict)
+
+    def current_lsn(self) -> str:
+        return f"0/{self.wal_lsn_seq:08X}"
 
 
 class _FakeProdConn:
@@ -470,6 +567,24 @@ class _FakeProdConn:
         if "pg_advisory_unlock" in sql and args[0] == B2_GENERATION_LOCK_KEY:
             self.store.lock_held = False
             return True
+        return None
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
+        if "pg_current_xact_id" in sql:
+            assert self.active_tx is not None and self._in_tx
+            self.store.wal_lsn_seq += 1
+            return {
+                "in_recovery": self.store.in_recovery,
+                "tx_xid": self.active_tx.tx_xid,
+                "tx_lsn": None if self.store.in_recovery else self.store.current_lsn(),
+            }
+        if "pg_xact_status" in sql:
+            xid = str(args[0])
+            return {
+                "in_recovery": self.store.in_recovery,
+                "current_lsn": None if self.store.in_recovery else self.store.current_lsn(),
+                "xact_status": self.store.xact_statuses.get(xid),
+            }
         return None
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -747,25 +862,19 @@ def test_validate_catches_zlib_error_and_period_end_overflow(tmp_path, monkeypat
     valid_zip = tmp_path / meta["relative_path"]
     raw_bytes = valid_zip.read_bytes()
 
-    orig_open = zipfile.ZipFile.open
-
-    def _zlib_bomb(*_args, **_kwargs):
-        class _ZlibFail:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_a):
-                return False
-
-            def read(self, _n=-1):
-                raise zlib.error("corrupt deflate stream")
-
-        return _ZlibFail()
-
-    monkeypatch.setattr(zipfile.ZipFile, "open", _zlib_bomb)
+    # Corrupt a byte inside the actual raw DEFLATE compressed stream (keeping headers valid)
+    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+        info = zf.infolist()[0]
+        db_name = info.filename
+    comp_corrupt = bytearray(b"\x78\x9c" + b"\xff" * 16)
+    corrupt_zip = _build_raw_deflate_zip(
+        db_name,
+        bytes(comp_corrupt),
+        declared_size=info.file_size,
+        declared_crc=info.CRC,
+    )
     with pytest.raises(TrainingSetValidationError, match="ZIP 条目损坏"):
-        validate_training_set_bytes(raw_bytes, valid_zip.name)
-    monkeypatch.setattr(zipfile.ZipFile, "open", orig_open)
+        validate_training_set_bytes(corrupt_zip, valid_zip.name)
 
     def _overflow_pe(_dt, _period):
         raise OverflowError("timestamp out of platform range")
@@ -1010,7 +1119,7 @@ def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
     async def _recon_split():
         return _FakeProdConn(store_split)
 
-    with pytest.raises(PublishUnknownCommitError, match="部分行 \\(1/2\\)"):
+    with pytest.raises(PublishUnknownCommitError, match="COMMIT 对账状态冲突 .*matched=1/2"):
         asyncio.run(
             import_publish_bundle(
                 bundle_tgz,
@@ -1044,6 +1153,58 @@ def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
     assert (target_two_db / items[1]["relative_path"]).exists()
     assert not store_db_b.lock_held
     assert not store_db_a.lock_held
+
+    # 5a. Same-fingerprint physical standby (pg_is_in_recovery=True, 0 rows) retains both files
+    target_standby = tmp_path / "target_standby"
+    target_standby.mkdir()
+    store_primary_5a = _FakeProdStore(
+        commit_mode="committed_then_err", db_identity="shared-cluster-id"
+    )
+    store_standby_5a = _FakeProdStore(
+        db_identity="shared-cluster-id", in_recovery=True, wal_lsn_seq=500
+    )
+
+    async def _recon_standby():
+        return _FakeProdConn(store_standby_5a)
+
+    with pytest.raises(PublishUnknownCommitError, match="只读恢复备库"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_tgz,
+                target_standby,
+                conn=_FakeProdConn(store_primary_5a),
+                reconnect_factory=_recon_standby,
+            )
+        )
+    assert (target_standby / items[0]["relative_path"]).exists()
+    assert (target_standby / items[1]["relative_path"]).exists()
+    assert not store_standby_5a.lock_held
+
+    # 5b. Same-fingerprint stale/lagging clone (LSN < tx_lsn or missing xact_status) retains files
+    target_stale = tmp_path / "target_stale"
+    target_stale.mkdir()
+    store_primary_5b = _FakeProdStore(
+        commit_mode="committed_then_err", db_identity="shared-cluster-id", wal_lsn_seq=200
+    )
+    store_stale_5b = _FakeProdStore(
+        db_identity="shared-cluster-id", in_recovery=False, wal_lsn_seq=50
+    )
+
+    async def _recon_stale():
+        return _FakeProdConn(store_stale_5b)
+
+    with pytest.raises(PublishUnknownCommitError, match="WAL LSN 落后"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_tgz,
+                target_stale,
+                conn=_FakeProdConn(store_primary_5b),
+                reconnect_factory=_recon_stale,
+            )
+        )
+    assert (target_stale / items[0]["relative_path"]).exists()
+    assert (target_stale / items[1]["relative_path"]).exists()
+    assert not store_stale_5b.lock_held
 
 
 def test_publish_import_single_tx_ownership_and_in_tx_rejection(tmp_path):

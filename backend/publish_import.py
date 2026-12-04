@@ -79,6 +79,7 @@ _CRC32_RE = re.compile(r"^[0-9a-f]{8}$", re.ASCII)
 _SELECT_DB_IDENTITY_SQL = """
 SELECT
     (SELECT system_identifier::text FROM pg_catalog.pg_control_system())
+    || ':' || (SELECT timeline_id::text FROM pg_catalog.pg_control_checkpoint())
     || ':' || pg_catalog.current_database()
     || ':' || (
         SELECT oid::text
@@ -86,6 +87,27 @@ SELECT
         WHERE datname = pg_catalog.current_database()
     )
     || ':' || ('public.training_sets'::regclass::oid)::text
+    || ':' || pg_catalog.pg_postmaster_start_time()::text
+"""
+
+_SELECT_TX_PROOF_SQL = """
+SELECT
+    pg_catalog.pg_is_in_recovery() AS in_recovery,
+    pg_catalog.pg_current_xact_id()::text AS tx_xid,
+    CASE
+        WHEN pg_catalog.pg_is_in_recovery() THEN NULL
+        ELSE pg_catalog.pg_current_wal_lsn()::text
+    END AS tx_lsn
+"""
+
+_SELECT_RECONCILE_AUTHORITY_SQL = """
+SELECT
+    pg_catalog.pg_is_in_recovery() AS in_recovery,
+    CASE
+        WHEN pg_catalog.pg_is_in_recovery() THEN NULL
+        ELSE pg_catalog.pg_current_wal_lsn()::text
+    END AS current_lsn,
+    pg_catalog.pg_xact_status(($1::text)::xid8) AS xact_status
 """
 
 _SELECT_EXISTING_ROWS_SQL = """
@@ -916,12 +938,71 @@ async def _fetch_db_identity(conn: Any) -> str:
     return identity
 
 
+def _parse_pg_lsn(raw: Any) -> tuple[int, int]:
+    if not isinstance(raw, str) or "/" not in raw:
+        raise PublishImportError(f"无效 PostgreSQL WAL LSN: {raw!r}")
+    hi_s, lo_s = raw.split("/", 1)
+    try:
+        return int(hi_s, 16), int(lo_s, 16)
+    except ValueError as exc:
+        raise PublishImportError(f"无效 PostgreSQL WAL LSN: {raw!r}") from exc
+
+
+async def _capture_tx_proof(active_conn: Any) -> tuple[str, str]:
+    row = await active_conn.fetchrow(_SELECT_TX_PROOF_SQL)
+    if row is None or bool(row["in_recovery"]):
+        raise PublishImportError("目标 PostgreSQL 处于恢复模式或无法采集事务证明")
+    tx_xid = str(row["tx_xid"] or "").strip()
+    tx_lsn = str(row["tx_lsn"] or "").strip()
+    if not tx_xid:
+        raise PublishImportError("无法获取当前写入事务 XID")
+    _parse_pg_lsn(tx_lsn)
+    return tx_xid, tx_lsn
+
+
+async def _verify_reconcile_authority(
+    recon_conn: Any,
+    *,
+    expected_db_identity: str,
+    tx_xid: str,
+    tx_lsn: str,
+    newly_created_count: int,
+) -> str:
+    recon_identity = await _fetch_db_identity(recon_conn)
+    if recon_identity != expected_db_identity:
+        raise PublishUnknownCommitError(
+            f"COMMIT 后对账连接目标数据库身份不匹配 "
+            f"({recon_identity!r} != {expected_db_identity!r})；"
+            f"已保留 {newly_created_count} 个新文件"
+        )
+    auth = await recon_conn.fetchrow(_SELECT_RECONCILE_AUTHORITY_SQL, tx_xid)
+    if auth is None or bool(auth["in_recovery"]):
+        raise PublishUnknownCommitError(
+            f"COMMIT 后对账连接落在只读恢复备库（非主库）；"
+            f"已保留 {newly_created_count} 个新文件"
+        )
+    if _parse_pg_lsn(auth["current_lsn"]) < _parse_pg_lsn(tx_lsn):
+        raise PublishUnknownCommitError(
+            f"COMMIT 后对账连接 WAL LSN 落后于原事务位置；"
+            f"已保留 {newly_created_count} 个新文件"
+        )
+    xact_status = auth["xact_status"]
+    if xact_status not in ("committed", "aborted"):
+        raise PublishUnknownCommitError(
+            f"COMMIT 后对账事务状态未决 ({xact_status!r})；"
+            f"已保留 {newly_created_count} 个新文件"
+        )
+    return str(xact_status)
+
+
 async def _reconcile_unknown_commit(
     *,
     commit_exc: BaseException,
     ctx: _ImportExecContext,
     new_items: list[ManifestItem],
     newly_created: list[str],
+    tx_xid: str,
+    tx_lsn: str,
 ) -> bool:
     """Verify whether COMMIT landed after an error on ``tx.commit()``."""
     recon_conn: Any = None
@@ -932,13 +1013,13 @@ async def _reconcile_unknown_commit(
                 ctx.resolved_dsn, ctx.reconnect_factory
             )
             _assert_connection_idle(recon_conn)
-            recon_identity = await _fetch_db_identity(recon_conn)
-            if recon_identity != ctx.db_identity:
-                raise PublishUnknownCommitError(
-                    f"COMMIT 后对账连接目标数据库身份不匹配 "
-                    f"({recon_identity!r} != {ctx.db_identity!r})；"
-                    f"已保留 {len(newly_created)} 个新文件"
-                )
+            xact_status = await _verify_reconcile_authority(
+                recon_conn,
+                expected_db_identity=ctx.db_identity,
+                tx_xid=tx_xid,
+                tx_lsn=tx_lsn,
+                newly_created_count=len(newly_created),
+            )
             await _acquire_session_lock(recon_conn)
             locked = True
             codes = sorted({item.stock_code for item in new_items})
@@ -952,13 +1033,15 @@ async def _reconcile_unknown_commit(
                 f"已保留 {len(newly_created)} 个新文件"
             ) from recon_exc
 
-        if matched == len(new_items):
+        if xact_status == "committed" and matched == len(new_items):
             return True
-        if matched == 0:
+        if xact_status == "aborted" and matched == 0:
             _unlink_newly_created(ctx.target_fd, newly_created)
             raise commit_exc
         raise PublishUnknownCommitError(
-            f"COMMIT 对账发现部分行 ({matched}/{len(new_items)})；保留已落地文件以防破坏数据"
+            "COMMIT 对账状态冲突 "
+            f"(xact_status={xact_status!r}, matched={matched}/{len(new_items)})；"
+            "保留已落地文件以防破坏数据"
         )
     finally:
         if recon_conn is not None:
@@ -988,22 +1071,21 @@ async def _connect_import_db(dsn: str | None, injected_conn: Any) -> tuple[Any, 
     return conn, True
 
 
+@dataclass(frozen=True)
+class _CommitDetails:
+    replay_items: list[ManifestItem]
+    new_items: list[ManifestItem]
+    newly_created: list[str]
+    adopted_orphans: list[str]
+    tx_xid: str
+    tx_lsn: str
+
+
 class _CommitPhaseError(Exception):
-    def __init__(
-        self,
-        original: BaseException,
-        *,
-        replay_items: list[ManifestItem],
-        new_items: list[ManifestItem],
-        newly_created: list[str],
-        adopted_orphans: list[str],
-    ) -> None:
+    def __init__(self, original: BaseException, details: _CommitDetails) -> None:
         super().__init__(str(original))
         self.original = original
-        self.replay_items = replay_items
-        self.new_items = new_items
-        self.newly_created = newly_created
-        self.adopted_orphans = adopted_orphans
+        self.details = details
 
 
 async def _insert_all_new_items(
@@ -1070,6 +1152,7 @@ async def _run_transactional_import(
             new_items=new_items,
         )
         await _insert_all_new_items(active_conn, new_items)
+        tx_xid, tx_lsn = await _capture_tx_proof(active_conn)
     except BaseException:
         with suppress(Exception):
             await tx.rollback()
@@ -1081,10 +1164,14 @@ async def _run_transactional_import(
     except BaseException as exc:
         raise _CommitPhaseError(
             exc,
-            replay_items=replay_items,
-            new_items=new_items,
-            newly_created=newly_created,
-            adopted_orphans=adopted_orphans,
+            _CommitDetails(
+                replay_items=replay_items,
+                new_items=new_items,
+                newly_created=newly_created,
+                adopted_orphans=adopted_orphans,
+                tx_xid=tx_xid,
+                tx_lsn=tx_lsn,
+            ),
         ) from exc
 
     return PublishImportResult(
@@ -1110,18 +1197,21 @@ async def _execute_locked_import(
         if ctx.owns_conn:
             with suppress(Exception):
                 await active_conn.close()
+        details = wrapper.details
         reconciled = await _reconcile_unknown_commit(
             commit_exc=wrapper.original,
             ctx=ctx,
-            new_items=wrapper.new_items,
-            newly_created=wrapper.newly_created,
+            new_items=details.new_items,
+            newly_created=details.newly_created,
+            tx_xid=details.tx_xid,
+            tx_lsn=details.tx_lsn,
         )
         return PublishImportResult(
             bundle_id=ctx.bundle_id,
-            inserted=len(wrapper.new_items),
-            replayed=len(wrapper.replay_items),
-            newly_created_files=tuple(wrapper.newly_created),
-            adopted_orphans=tuple(wrapper.adopted_orphans),
+            inserted=len(details.new_items),
+            replayed=len(details.replay_items),
+            newly_created_files=tuple(details.newly_created),
+            adopted_orphans=tuple(details.adopted_orphans),
             reconciled_after_commit_error=reconciled,
         )
 

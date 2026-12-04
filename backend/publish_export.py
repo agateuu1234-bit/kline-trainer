@@ -33,8 +33,12 @@ from qmt_fsroot import (
     BoundaryError,
     CloseFd,
     DirectoryExistsError,
+    LockDisciplineError,
+    LockFileMissingError,
+    LockUnavailableError,
     PathDisciplineError,
     PathEscapeError,
+    acquire_lock,
     assert_distinct_inodes,
     assert_no_path_overlap,
     atomic_write_bytes,
@@ -55,6 +59,8 @@ from training_set_validate import (
     MAX_BUNDLE_TOTAL_BYTES,
     MAX_MANIFEST_BYTES,
     MAX_ZIP_BYTES,
+    PILOT_COMMIT_FILENAME,
+    PILOT_LOCK_FILENAME,
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
     ValidatedTrainingSet,
@@ -98,6 +104,29 @@ def _validate_bundle_id(bundle_id: str) -> str:
     return bundle_id
 
 
+def _verify_pilot_commit_marker(
+    pilot_fd: int, report: dict[str, Any], raw: bytes
+) -> None:
+    report_sha256 = hashlib.sha256(raw).hexdigest()
+    try:
+        commit_raw = read_regular_under_fd(
+            pilot_fd, PILOT_COMMIT_FILENAME, max_bytes=64 * 1024, label="pilot_commit"
+        )
+        commit_obj = json.loads(commit_raw.decode("utf-8"))
+    except (TrainingSetValidationError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PublishExportError(
+            f"读取或解析 {PILOT_COMMIT_FILENAME} 失败（出货报告尚未完成落盘确认）: {exc}"
+        ) from exc
+    if (
+        not isinstance(commit_obj, dict)
+        or commit_obj.get("run_id") != report.get("run_id")
+        or commit_obj.get("report_sha256") != report_sha256
+    ):
+        raise PublishExportError(
+            f"{PILOT_COMMIT_FILENAME} 与 {REPORT_FILENAME} 不匹配，拒绝导出未定稿产物"
+        )
+
+
 def _load_and_gate_pilot_report(pilot_fd: int) -> dict[str, Any]:
     try:
         raw = read_regular_under_fd(
@@ -129,6 +158,7 @@ def _load_and_gate_pilot_report(pilot_fd: int) -> dict[str, Any]:
     items = report.get("items")
     if not isinstance(items, list) or not items:
         raise PublishExportError(f"{REPORT_FILENAME} items 必须为非空数组")
+    _verify_pilot_commit_marker(pilot_fd, report, raw)
     return report
 
 
@@ -482,6 +512,19 @@ def export_publish_bundle(
             stack.callback(close_fd_or_note, pilot_fd, None)
         except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
             raise PublishExportError(f"无法打开 pilot 目录 {norm_pilot}: {exc}") from exc
+
+        try:
+            pilot_lock_fd = acquire_lock(
+                pilot_fd, PILOT_LOCK_FILENAME, exclusive=False, create=False
+            )
+            stack.callback(close_fd_or_note, pilot_lock_fd, None)
+        except (
+            LockFileMissingError,
+            LockUnavailableError,
+            LockDisciplineError,
+            OSError,
+        ) as exc:
+            raise PublishExportError(f"无法获取 pilot 只读出货门锁: {exc}") from exc
 
         report = _load_and_gate_pilot_report(pilot_fd)
         resolved_id = _validate_bundle_id(

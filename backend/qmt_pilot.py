@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -45,10 +46,13 @@ from qmt_fsroot import (
     LockUnavailableError,
     PathDisciplineError,
     PathEscapeError,
+    acquire_lock,
     assert_distinct_inodes,
     assert_no_path_overlap,
+    atomic_write_bytes,
     atomic_write_json,
     close_fd_or_note,
+    encode_json,
     normalize_abs_path,
     open_root,
 )
@@ -71,6 +75,8 @@ from qmt_staging import (
 )
 import qmt_staging_fs
 from training_set_validate import (
+    PILOT_COMMIT_FILENAME,
+    PILOT_LOCK_FILENAME,
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
     ValidatedTrainingSet,
@@ -358,12 +364,25 @@ def _write_report_result(
     payload = _build_report_payload(
         session, verdict=verdict, ship_eligible=ship_eligible, error=error
     )
+    report_bytes = encode_json(payload)
     try:
-        atomic_write_json(session.out_fd, REPORT_FILENAME, payload, full_sync=True)
+        atomic_write_bytes(
+            session.out_fd, REPORT_FILENAME, report_bytes, full_sync=True
+        )
+        if verdict == "SUCCESS" and ship_eligible:
+            commit_payload = {
+                "run_id": session.run_id,
+                "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+            }
+            atomic_write_json(
+                session.out_fd, PILOT_COMMIT_FILENAME, commit_payload, full_sync=True
+            )
     except OSError as exc:
         failed_verdict = (
             verdict if verdict.startswith("FAIL_") else "FAIL_STAGING_INTEGRITY"
         )
+        with suppress(OSError):
+            os.unlink(PILOT_COMMIT_FILENAME, dir_fd=session.out_fd)
         if not verdict.startswith("FAIL_"):
             _revoke_unpersisted_ship_report(session, failed_verdict, exc)
         return PilotRunResult(
@@ -784,6 +803,14 @@ def _prepare_staging_and_source(session: _PilotSession, stack: ExitStack) -> Non
 
 async def _run_inside_locks(session: _PilotSession, stack: ExitStack) -> PilotRunResult:
     try:
+        pilot_lock_fd = acquire_lock(
+            session.out_fd, PILOT_LOCK_FILENAME, exclusive=True, create=True
+        )
+        stack.callback(close_fd_or_note, pilot_lock_fd, None)
+    except (LockUnavailableError, LockDisciplineError, OSError):
+        return _prelock_fail("FAIL_STAGING_INTEGRITY")
+
+    try:
         async with session.conn.transaction(readonly=True):
             await qmt_pilot_db.assert_pilot_db(session.conn)
     except Exception as exc:
@@ -795,6 +822,8 @@ async def _run_inside_locks(session: _PilotSession, stack: ExitStack) -> PilotRu
         )
 
     try:
+        with suppress(FileNotFoundError):
+            os.unlink(PILOT_COMMIT_FILENAME, dir_fd=session.out_fd)
         atomic_write_json(
             session.out_fd,
             REPORT_FILENAME,

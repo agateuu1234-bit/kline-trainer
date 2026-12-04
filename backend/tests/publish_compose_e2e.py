@@ -36,14 +36,18 @@ if str(BACKEND_DIR) not in sys.path:
 
 from generate_training_sets import crc32_hex  # noqa: E402
 from publish_export import PublishExportError, export_publish_bundle  # noqa: E402
+import publish_import  # noqa: E402
 from publish_import import INCOMING_DIR_NAME, import_publish_bundle  # noqa: E402
 import qmt_fetch  # noqa: E402
 from qmt_fetch import FetchOptions, run_fetch  # noqa: E402
+from qmt_fsroot import encode_json  # noqa: E402
 from qmt_pilot import PilotOptions, REPORT_FILENAME, run_pilot  # noqa: E402
 from qmt_pilot_db import CONTRACT_VERSION, reset_pilot_db  # noqa: E402
 import qmt_staging  # noqa: E402
 from training_set_validate import (  # noqa: E402
     ExpectedTrainingSetSpec,
+    PILOT_COMMIT_FILENAME,
+    PILOT_LOCK_FILENAME,
     validate_training_set_bytes,
     validate_training_set_zip,
 )
@@ -403,7 +407,17 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         "source_verification": "full",
         "items": [item],
     }
-    (shipping_dir / REPORT_FILENAME).write_text(json.dumps(ship_report), encoding="utf-8")
+    report_bytes = json.dumps(ship_report).encode("utf-8")
+    (shipping_dir / REPORT_FILENAME).write_bytes(report_bytes)
+    (shipping_dir / PILOT_LOCK_FILENAME).write_bytes(b"")
+    (shipping_dir / PILOT_COMMIT_FILENAME).write_bytes(
+        encode_json(
+            {
+                "run_id": ship_report["run_id"],
+                "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+            }
+        )
+    )
 
     bundle_tgz = base / "publish_bundle.tar.gz"
     export_res = export_publish_bundle(shipping_dir, bundle_tgz, bundle_id="e2e-bundle-01")
@@ -546,6 +560,49 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
         assert imp_sent.inserted == 0
         assert imp_sent.replayed == 1
         assert asyncio.run(_read_lease_state()) == sent_before
+
+        async def _verify_pg15_tx_proof() -> None:
+            su_conn = await asyncpg.connect(host_db_dsn)
+            try:
+                await su_conn.execute("DROP ROLE IF EXISTS e2e_nonsuper")
+                await su_conn.execute(
+                    "CREATE ROLE e2e_nonsuper LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                    "PASSWORD 'e2e_nonsuper_pw'"
+                )
+                ns_conn = await asyncpg.connect(
+                    host_db_dsn,
+                    user="e2e_nonsuper",
+                    password="e2e_nonsuper_pw",
+                )
+                try:
+                    id_su = await su_conn.fetchval(publish_import._SELECT_DB_IDENTITY_SQL)
+                    id_ns = await ns_conn.fetchval(publish_import._SELECT_DB_IDENTITY_SQL)
+                    assert id_su and id_su == id_ns
+
+                    for conn in (su_conn, ns_conn):
+                        async with conn.transaction():
+                            proof = await conn.fetchrow(publish_import._SELECT_TX_PROOF_SQL)
+                        assert proof is not None
+                        assert proof["in_recovery"] is False
+                        assert proof["tx_xid"]
+                        tx_lsn = publish_import._parse_pg_lsn(str(proof["tx_lsn"]))
+                        assert tx_lsn > (0, 0)
+
+                        auth = await conn.fetchrow(
+                            publish_import._SELECT_RECONCILE_AUTHORITY_SQL,
+                            str(proof["tx_xid"]),
+                        )
+                        assert auth is not None
+                        assert auth["in_recovery"] is False
+                        assert publish_import._parse_pg_lsn(str(auth["current_lsn"])) >= tx_lsn
+                        assert auth["xact_status"] == "committed"
+                finally:
+                    await ns_conn.close()
+            finally:
+                await su_conn.execute("DROP ROLE IF EXISTS e2e_nonsuper")
+                await su_conn.close()
+
+        asyncio.run(_verify_pg15_tx_proof())
     finally:
         subprocess.run(
             [*compose_cmd, "down", "-v", "--rmi", "local", "--remove-orphans"],

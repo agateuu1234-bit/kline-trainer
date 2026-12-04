@@ -1292,23 +1292,17 @@ def test_qmt_pilot_exits_nonzero_when_final_report_write_fails(monkeypatch, tmp_
     store = _FakePilotStore()
     _stub_import_and_gen(monkeypatch, store)
 
-    real_atomic_write = qmt_pilot.atomic_write_json
-    write_calls = {"n": 0}
-
-    def _fail_final_report(dir_fd: int, name: str, payload: dict, *, full_sync: bool = False):
-        write_calls["n"] += 1
-        if write_calls["n"] == 1:
-            assert payload["verdict"] == "RUNNING"
-            return real_atomic_write(dir_fd, name, payload, full_sync=full_sync)
+    def _fail_final_report_bytes(*_args, **_kwargs):
         raise OSError("simulated disk full on final report write")
 
-    monkeypatch.setattr(qmt_pilot, "atomic_write_json", _fail_final_report)
-    res = asyncio.run(
-        run_pilot(
-            _pilot_opts(stg, pilot_out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
-            conn=_FakePilotConn(store),
+    with monkeypatch.context() as mp:
+        mp.setattr(qmt_pilot, "atomic_write_bytes", _fail_final_report_bytes)
+        res = asyncio.run(
+            run_pilot(
+                _pilot_opts(stg, pilot_out, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+                conn=_FakePilotConn(store),
+            )
         )
-    )
     assert res.verdict == "FAIL_STAGING_INTEGRITY"
     assert res.exit_code == 1
     assert res.ship_eligible is False
@@ -1351,7 +1345,6 @@ def test_qmt_pilot_exits_nonzero_when_final_report_write_fails(monkeypatch, tmp_
 
     with monkeypatch.context() as mp:
         _stub_import_and_gen(mp, store_b)
-        mp.setattr(qmt_pilot, "atomic_write_json", real_atomic_write)
         mp.setattr(qmt_pilot, "open_root", _capture_out_inode)
         mp.setattr(qmt_fsroot, "full_fsync", _fail_post_replace_dir_sync)
         res_b = asyncio.run(
@@ -1367,3 +1360,60 @@ def test_qmt_pilot_exits_nonzero_when_final_report_write_fails(monkeypatch, tmp_
     assert res_b.report_written is False
     with pytest.raises(PublishExportError):
         export_publish_bundle(pilot_out_b, tmp_path / "must_not_export.tar.gz")
+
+    # Case C: Concurrent exporter paused mid-window (between os.replace and post-replace dir fsync)
+    # MUST be blocked by .pilot.lock / .pilot_commit.json gate AND stay unexportable after failure!
+    import threading
+
+    pilot_out_c = tmp_path / "pilot_out_c"
+    store_c = _FakePilotStore()
+    out_c_inode = {"key": None}
+    paused = threading.Event()
+    resume = threading.Event()
+
+    def _capture_out_c(path: str, *, create_leaf: bool = True):
+        fd = real_open_root(path, create_leaf=create_leaf)
+        if path == str(pilot_out_c):
+            st = os.fstat(fd)
+            out_c_inode["key"] = (st.st_dev, st.st_ino)
+        return fd
+
+    def _pause_then_fail_post_replace(fd: int) -> None:
+        st = os.fstat(fd)
+        if out_c_inode["key"] is not None and (st.st_dev, st.st_ino) == out_c_inode["key"]:
+            rp = pilot_out_c / "pilot_report.json"
+            if rp.exists() and '"verdict": "SUCCESS"' in rp.read_text(encoding="utf-8"):
+                paused.set()
+                assert resume.wait(timeout=10.0)
+                raise OSError("simulated dir fsync failure after concurrent probe")
+        real_full_fsync(fd)
+
+    result_box: dict[str, Any] = {}
+    with monkeypatch.context() as mp:
+        _stub_import_and_gen(mp, store_c)
+        mp.setattr(qmt_pilot, "open_root", _capture_out_c)
+        mp.setattr(qmt_fsroot, "full_fsync", _pause_then_fail_post_replace)
+
+        def _worker() -> None:
+            result_box["res"] = asyncio.run(
+                run_pilot(
+                    _pilot_opts(stg, pilot_out_c, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+                    conn=_FakePilotConn(store_c),
+                )
+            )
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        try:
+            assert paused.wait(timeout=10.0)
+            with pytest.raises(PublishExportError):
+                export_publish_bundle(pilot_out_c, tmp_path / "mid_window_must_fail.tar.gz")
+        finally:
+            resume.set()
+            t.join(timeout=10.0)
+
+    assert result_box["res"].verdict == "FAIL_STAGING_INTEGRITY"
+    assert result_box["res"].exit_code == 1
+    assert not (pilot_out_c / ".pilot_commit.json").exists()
+    with pytest.raises(PublishExportError):
+        export_publish_bundle(pilot_out_c, tmp_path / "after_fail_must_not_export.tar.gz")

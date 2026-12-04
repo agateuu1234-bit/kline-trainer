@@ -19,6 +19,7 @@ import sqlite3
 import stat
 import struct
 import tempfile
+from typing import Any
 import zipfile
 import zlib
 
@@ -42,6 +43,8 @@ MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_DB_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 MANIFEST_FILENAME = "publish_manifest.json"
 MANIFEST_FORMAT_VERSION = 1
+PILOT_LOCK_FILENAME = ".pilot.lock"
+PILOT_COMMIT_FILENAME = ".pilot_commit.json"
 MAX_BUNDLE_MEMBERS = 10_000
 MAX_BUNDLE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
@@ -228,7 +231,7 @@ def _verify_zip_local_sizes(
         )
 
 
-def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> None:
+def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> int:
     if info.compress_type not in _ALLOWED_ZIP_COMPRESS_TYPES:
         raise TrainingSetValidationError(
             f"ZIP 压缩方式 {info.compress_type} 不受 iOS 支持（仅支持 STORED/DEFLATED）"
@@ -250,7 +253,7 @@ def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> None:
         local_csize,
         local_fsize,
         fname_len,
-        _extra_len,
+        extra_len,
     ) = _LOCAL_FILE_HEADER_STRUCT.unpack_from(raw_zip, offset)
     if sig != b"PK\x03\x04":
         raise TrainingSetValidationError("ZIP 本地文件头签名无效")
@@ -268,8 +271,9 @@ def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> None:
         local_fsize=local_fsize,
     )
     name_end = hdr_end + fname_len
-    if name_end > len(raw_zip):
-        raise TrainingSetValidationError("ZIP 本地文件名长度越界")
+    data_start = name_end + extra_len
+    if name_end > len(raw_zip) or data_start + info.compress_size > len(raw_zip):
+        raise TrainingSetValidationError("ZIP 本地文件名或压缩数据区长度越界")
     encoding = "utf-8" if (local_flag & 0x800) else "cp437"
     try:
         local_name = raw_zip[hdr_end:name_end].decode(encoding)
@@ -279,6 +283,58 @@ def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> None:
         raise TrainingSetValidationError(
             f"ZIP 本地文件名 {local_name!r} 与中央目录 {info.filename!r} 不一致"
         )
+    return data_start
+
+
+def _write_bounded_decomp_out(
+    out: bytes, dst: Any, total: int, crc: int
+) -> tuple[int, int]:
+    if not out:
+        return total, crc
+    next_total = total + len(out)
+    if next_total > MAX_DB_UNCOMPRESSED_BYTES:
+        raise TrainingSetValidationError(
+            f"SQLite 实际解压体积超限 (> {MAX_DB_UNCOMPRESSED_BYTES})"
+        )
+    dst.write(out)
+    return next_total, zlib.crc32(out, crc)
+
+
+def _decompress_raw_deflate_bounded(
+    compressed: memoryview, dst: Any
+) -> tuple[int, int]:
+    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+    total = 0
+    crc = 0
+    pos = 0
+    nbytes = len(compressed)
+
+    while pos < nbytes or decomp.unconsumed_tail:
+        if decomp.eof:
+            raise TrainingSetValidationError("ZIP DEFLATE 流结束后存在多余压缩数据")
+        if decomp.unconsumed_tail:
+            chunk = decomp.unconsumed_tail
+        else:
+            end_pos = min(pos + _READ_CHUNK_BYTES, nbytes)
+            chunk = bytes(compressed[pos:end_pos])
+            pos = end_pos
+        budget = min(_READ_CHUNK_BYTES, (MAX_DB_UNCOMPRESSED_BYTES - total) + 1)
+        out = decomp.decompress(chunk, budget)
+        total, crc = _write_bounded_decomp_out(out, dst, total, crc)
+
+    while True:
+        tail = decomp.flush(
+            min(_READ_CHUNK_BYTES, (MAX_DB_UNCOMPRESSED_BYTES - total) + 1)
+        )
+        if not tail:
+            break
+        total, crc = _write_bounded_decomp_out(tail, dst, total, crc)
+
+    if not decomp.eof:
+        raise TrainingSetValidationError("ZIP DEFLATE 流未完整结束")
+    if decomp.unused_data:
+        raise TrainingSetValidationError("ZIP DEFLATE 流结束后存在多余压缩数据")
+    return total, crc & 0xFFFFFFFF
 
 
 def _extract_single_sqlite_member(
@@ -306,27 +362,31 @@ def _extract_single_sqlite_member(
             raise TrainingSetValidationError(
                 f"ZIP 成员 {info.filename!r} 非普通文件 (mode={oct(mode)})"
             )
-        _verify_zip_local_header(raw_zip, info)
+        data_start = _verify_zip_local_header(raw_zip, info)
         if info.file_size > MAX_DB_UNCOMPRESSED_BYTES:
             raise TrainingSetValidationError(
                 f"SQLite 声明解压体积超限: {info.file_size} > {MAX_DB_UNCOMPRESSED_BYTES}"
             )
         db_path = dest_dir / expected_db_name
-        total = 0
+        compressed = memoryview(raw_zip)[data_start : data_start + info.compress_size]
         try:
-            with zf.open(info, mode="r") as src, open(db_path, "wb") as dst:
-                while chunk := src.read(_READ_CHUNK_BYTES):
-                    total += len(chunk)
+            with open(db_path, "wb") as dst:
+                if info.compress_type == zipfile.ZIP_STORED:
+                    total = len(compressed)
                     if total > MAX_DB_UNCOMPRESSED_BYTES:
                         raise TrainingSetValidationError(
                             f"SQLite 实际解压体积超限 (> {MAX_DB_UNCOMPRESSED_BYTES})"
                         )
-                    dst.write(chunk)
-        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+                    dst.write(compressed)
+                    actual_crc = zlib.crc32(compressed) & 0xFFFFFFFF
+                else:
+                    total, actual_crc = _decompress_raw_deflate_bounded(compressed, dst)
+        except (zlib.error, EOFError) as exc:
             raise TrainingSetValidationError(f"ZIP 条目损坏: {exc}") from exc
-        if total != info.file_size:
+        if total != info.file_size or actual_crc != info.CRC:
             raise TrainingSetValidationError(
-                f"ZIP 解压字节数 {total} 与声明 file_size {info.file_size} 不一致"
+                f"ZIP 解压字节数/CRC 与声明不一致 (size {total}!={info.file_size}, "
+                f"crc {actual_crc:#x}!={info.CRC:#x})"
             )
         return db_path
 
