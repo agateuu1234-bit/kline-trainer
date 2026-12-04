@@ -979,11 +979,12 @@ struct NodeDragCandidateTests {
                                           displayScale: view.traitCollection.displayScale)
             let tailPoint = CGPoint(x: mapper.indexToX(tail.candleIndex), y: mapper.priceToY(tail.price))
             coord.captureNodeDragCandidateForTesting(at: tailPoint)
+            #expect(coord.nodeDragCandidateForTesting?.mode == .textTail)
             #expect(coord.acceptNodeDragCandidateForTesting() == true)
-            #expect(engine.drawingSession.nodeDragOwner?.mode == .textTail)
 
             let stepPx = mapper.viewport.geometry.candleStep
             coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 2, y: 0), phase: .began)
+            #expect(engine.drawingSession.nodeDragOwner?.mode == .textTail)
             coord.handleNodeDragForTesting(translation: CGPoint(x: stepPx * 3, y: 0), phase: .ended)
 
             let updated = try #require(engine.drawings.first(where: { $0.id == "CAT-TXT" }))
