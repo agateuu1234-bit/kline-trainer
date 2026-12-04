@@ -1,0 +1,2238 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>K 线训练器 · 战绩统计与复盘分析页交互原型设计稿（方案 C 硬核进阶版）</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    --wb-bg: #e7ebf3;
+    --wb-bar: rgba(255, 255, 255, 0.88);
+    --wb-border: rgba(15, 23, 42, 0.10);
+    --wb-text: #0f172a;
+    --wb-sub: #475569;
+
+    /* iOS Canvas & Surfaces - Light (与首页 / 结算页 HomeSurfaceTheme 完全同源) */
+    --bg-canvas: #F2F3F7;
+    --bg-card: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-muted: #E9ECF2;
+    --bg-sheet: #F2F3F7;
+    --bg-overlay: rgba(15, 23, 42, 0.44);
+    --bg-frosted: rgba(255, 255, 255, 0.90);
+    --hairline: rgba(15, 23, 42, 0.08);
+    --hairline-strong: rgba(15, 23, 42, 0.14);
+
+    --text-primary: #111827;
+    --text-secondary: #6B7280;
+    --text-tertiary: #9CA3AF;
+
+    /* A-share & HIG semantic palette */
+    --profit: #D62828;
+    --profit-soft: rgba(214, 40, 40, 0.10);
+    --loss: #1F9D55;
+    --loss-soft: rgba(31, 157, 85, 0.10);
+    --neutral-soft: rgba(107, 114, 128, 0.12);
+    --accent: #2563EB;
+    --accent-soft: rgba(37, 99, 235, 0.12);
+    --accent-grad: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+    --warn: #D97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --review-prog: #EA580C;
+    --review-prog-soft: rgba(234, 88, 12, 0.12);
+    --review-saved: #0D9488;
+    --review-saved-soft: rgba(13, 148, 136, 0.12);
+    --indigo: #4F46E5;
+    --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-modal: 0 24px 48px rgba(15, 23, 42, 0.24);
+    --bezel: #18181b;
+    --bezel-ring: #3f3f46;
+  }
+
+  html[data-theme="dark"] {
+    --wb-bg: #050608;
+    --wb-bar: rgba(22, 24, 31, 0.90);
+    --wb-border: rgba(255, 255, 255, 0.10);
+    --wb-text: #F3F4F6;
+    --wb-sub: #9CA3AF;
+
+    /* OLED-friendly Dark */
+    --bg-canvas: #0B0C0F;
+    --bg-card: #16181F;
+    --bg-elevated: #1E212B;
+    --bg-muted: #232734;
+    --bg-sheet: #111318;
+    --bg-overlay: rgba(0, 0, 0, 0.64);
+    --bg-frosted: rgba(30, 33, 43, 0.92);
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.15);
+
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
+    --text-tertiary: #6B7280;
+
+    --profit: #F24950;
+    --profit-soft: rgba(242, 73, 80, 0.16);
+    --loss: #2ECC71;
+    --loss-soft: rgba(46, 204, 113, 0.16);
+    --neutral-soft: rgba(156, 163, 175, 0.16);
+    --accent: #3B82F6;
+    --accent-soft: rgba(59, 130, 246, 0.18);
+    --accent-grad: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
+    --warn: #F59E0B;
+    --warn-soft: rgba(245, 158, 11, 0.16);
+    --review-prog: #F97316;
+    --review-prog-soft: rgba(249, 115, 22, 0.16);
+    --review-saved: #14B8A6;
+    --review-saved-soft: rgba(20, 184, 166, 0.16);
+    --indigo: #818CF8;
+    --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.65);
+    --bezel: #09090b;
+    --bezel-ring: #27272a;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--wb-bg);
+    color: var(--wb-text);
+    min-height: 100vh;
+    transition: background 0.22s ease, color 0.22s ease;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  /* ===== Top Workbench Toolbar ===== */
+  .wb-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    background: var(--wb-bar);
+    border-bottom: 1px solid var(--wb-border);
+    padding: 10px 18px;
+  }
+
+  .wb-inner {
+    max-width: 1480px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    justify-content: space-between;
+  }
+
+  .wb-brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .wb-brand-sub {
+    font-size: 11px;
+    color: var(--wb-sub);
+  }
+
+  .wb-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .wb-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(120, 120, 128, 0.12);
+    padding: 3px;
+    border-radius: 10px;
+  }
+
+  .wb-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    padding: 0 6px;
+  }
+
+  .wb-btn {
+    border: none;
+    background: transparent;
+    color: var(--wb-sub);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+
+  .wb-btn:hover { color: var(--wb-text); }
+
+  .wb-btn.active {
+    background: var(--bg-card);
+    color: var(--wb-text);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
+  /* ===== Stage & Grid Layouts ===== */
+  .stage {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 20px 18px 36px;
+  }
+
+  .interactive-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .hint-pill {
+    font-size: 12px;
+    color: var(--wb-sub);
+    background: var(--wb-bar);
+    border: 1px solid var(--wb-border);
+    padding: 6px 14px;
+    border-radius: 999px;
+    text-align: center;
+  }
+
+  .grid-stage {
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+    gap: 28px 22px;
+    justify-items: center;
+  }
+
+  body[data-view="grid"] .interactive-stage { display: none; }
+  body[data-view="grid"] .grid-stage { display: grid; }
+  body[data-view="grid"] .interactive-only { display: none !important; }
+
+  .grid-card-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .grid-caption {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--wb-text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .grid-caption span {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    background: rgba(120, 120, 128, 0.14);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  /* ===== Realistic iPhone 16 Pro Shell (393x852) ===== */
+  .iphone-scale-box {
+    width: 393px;
+    height: 852px;
+    position: relative;
+  }
+
+  @media (max-height: 940px) {
+    .interactive-stage .iphone-scale-box {
+      transform: scale(0.88);
+      transform-origin: top center;
+      margin-bottom: -102px;
+    }
+  }
+
+  .grid-stage .iphone-scale-box {
+    transform: scale(0.84);
+    transform-origin: top center;
+    margin-bottom: -136px;
+  }
+
+  .iphone-frame {
+    width: 393px;
+    height: 852px;
+    border-radius: 52px;
+    background: var(--bezel);
+    padding: 11px;
+    box-shadow:
+      0 0 0 2px var(--bezel-ring),
+      0 26px 64px rgba(15, 23, 42, 0.34),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+    position: relative;
+  }
+
+  .iphone-screen {
+    width: 100%;
+    height: 100%;
+    border-radius: 42px;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Status Bar + Dynamic Island */
+  .ios-statusbar {
+    height: 50px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    flex-shrink: 0;
+    z-index: 25;
+    position: relative;
+  }
+
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 33px;
+    background: #000;
+    border-radius: 20px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 10px;
+  }
+
+  .island-lens {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #3b82f6 0%, #0f172a 55%, #000 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .home-indicator {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 134px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--text-primary);
+    opacity: 0.24;
+    z-index: 60;
+    pointer-events: none;
+  }
+
+  /* ===== Navigation Bar ===== */
+  .nav-bar {
+    height: 44px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--bg-canvas);
+  }
+
+  .nav-back {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 6px 4px 0;
+    cursor: pointer;
+  }
+
+  .nav-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .nav-right-tag {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-muted);
+    padding: 3px 8px;
+    border-radius: 999px;
+  }
+
+  /* ===== Scroll Container ===== */
+  .screen-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 16px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    scrollbar-width: none;
+  }
+  .screen-scroll::-webkit-scrollbar { display: none; }
+
+  /* ===== Range Filter Pills ===== */
+  .range-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .range-pills {
+    display: inline-flex;
+    background: var(--bg-muted);
+    padding: 3px;
+    border-radius: 10px;
+    gap: 3px;
+  }
+
+  .range-pill {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .range-pill.active {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10);
+  }
+
+  .range-meta {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    font-weight: 600;
+  }
+
+  /* ===== Cards ===== */
+  .card {
+    background: var(--bg-card);
+    border-radius: 18px;
+    padding: 15px;
+    box-shadow: var(--shadow-card);
+    border: 1px solid var(--hairline);
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+
+  .card-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .card-sub {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  /* ===== Card 1: Hero & Equity Curve ===== */
+  .hero-card {
+    background: var(--bg-card);
+    border-radius: 20px;
+    padding: 16px;
+    box-shadow: var(--shadow-card);
+    border: 1px solid var(--hairline);
+  }
+
+  .hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .hero-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .return-pill {
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .return-pill.up { background: var(--profit-soft); color: var(--profit); }
+  .return-pill.down { background: var(--loss-soft); color: var(--loss); }
+  .return-pill.flat { background: var(--neutral-soft); color: var(--text-secondary); }
+
+  .hero-amount {
+    margin-top: 6px;
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.08;
+  }
+  .hero-amount.up { color: var(--profit); }
+  .hero-amount.down { color: var(--loss); }
+  .hero-amount.flat { color: var(--text-primary); }
+
+  .curve-wrap {
+    margin-top: 12px;
+    padding: 10px 8px 6px;
+    border-radius: 14px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--hairline);
+  }
+
+  .curve-callout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    margin-bottom: 6px;
+    min-height: 18px;
+    gap: 6px;
+  }
+
+  .curve-callout-left {
+    color: var(--text-secondary);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .curve-callout-right {
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .curve-svg {
+    display: block;
+    width: 100%;
+    height: 108px;
+    overflow: visible;
+  }
+
+  .curve-pt {
+    cursor: pointer;
+    transition: r 0.14s ease;
+  }
+
+  .hero-kpi-3col {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hairline);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .kpi-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .kpi-cell-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .kpi-cell-val {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+  .kpi-cell-val.up { color: var(--profit); }
+  .kpi-cell-val.down { color: var(--loss); }
+
+  /* ===== Card 2: Return Distribution Histogram ===== */
+  .hist-bars {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    align-items: end;
+    height: 104px;
+    padding: 8px 4px 0;
+  }
+
+  .hist-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    height: 100%;
+    gap: 5px;
+  }
+
+  .hist-count {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+
+  .hist-bar {
+    width: 100%;
+    max-width: 34px;
+    border-radius: 7px 7px 4px 4px;
+    min-height: 4px;
+    transition: height 0.25s ease;
+  }
+  .hist-bar.loss-big { background: var(--loss); }
+  .hist-bar.loss-sm { background: rgba(31, 157, 85, 0.52); }
+  html[data-theme="dark"] .hist-bar.loss-sm { background: rgba(46, 204, 113, 0.55); }
+  .hist-bar.flat { background: var(--text-tertiary); opacity: 0.55; }
+  .hist-bar.win-sm { background: rgba(214, 40, 40, 0.52); }
+  html[data-theme="dark"] .hist-bar.win-sm { background: rgba(242, 73, 80, 0.55); }
+  .hist-bar.win-big { background: var(--profit); }
+
+  .hist-labels {
+    margin-top: 6px;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    text-align: center;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    font-weight: 600;
+  }
+
+  .hist-footer {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--hairline-strong);
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+  }
+
+  .hist-stat {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-secondary);
+  }
+
+  /* ===== Card 3: Risk & Discipline 2x2 ===== */
+  .disc-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 9px;
+  }
+
+  .disc-item {
+    background: var(--bg-canvas);
+    border: 1px solid var(--hairline);
+    border-radius: 13px;
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .disc-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-weight: 600;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .disc-val {
+    font-size: 17px;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  .disc-sub {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+  }
+
+  .mini-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+    margin-top: 2px;
+  }
+
+  .mini-fill-warn { height: 100%; border-radius: 999px; background: var(--warn); }
+  .mini-fill-teal { height: 100%; border-radius: 999px; background: var(--review-saved); }
+
+  /* ===== Card 4: Hardcore Trade Diagnostics (Plan C) ===== */
+  .diag-block {
+    background: var(--bg-canvas);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    padding: 12px;
+  }
+
+  .diag-block + .diag-block {
+    margin-top: 10px;
+  }
+
+  .diag-block-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .diag-block-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .diag-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .diag-pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .diag-pill.good { background: var(--review-saved-soft); color: var(--review-saved); }
+  .diag-pill.neutral { background: var(--neutral-soft); color: var(--text-secondary); }
+  .diag-pill.accent { background: var(--accent-soft); color: var(--accent); }
+
+  .hold-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .hold-row + .hold-row {
+    margin-top: 9px;
+  }
+
+  .hold-row-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-size: 11.5px;
+  }
+
+  .hold-name {
+    color: var(--text-secondary);
+    font-weight: 600;
+  }
+
+  .hold-val {
+    font-weight: 800;
+    font-size: 12.5px;
+  }
+  .hold-val.up { color: var(--profit); }
+  .hold-val.down { color: var(--loss); }
+  .hold-val.flat { color: var(--text-tertiary); }
+
+  .hold-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+  }
+
+  .hold-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .hold-fill.up { background: var(--profit); }
+  .hold-fill.down { background: var(--loss); }
+  .hold-fill.flat { background: var(--text-tertiary); opacity: 0.4; }
+
+  .diag-foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--hairline-strong);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-secondary);
+    gap: 6px;
+  }
+
+  .fee-hero-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .fee-total-val {
+    font-size: 20px;
+    font-weight: 800;
+    color: var(--text-primary);
+    letter-spacing: -0.02em;
+  }
+
+  .fee-avg-sub {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .fee-split-track {
+    margin-top: 9px;
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    overflow: hidden;
+    display: flex;
+  }
+
+  .fee-split-comm { background: var(--accent); height: 100%; }
+  .fee-split-stamp { background: var(--warn); height: 100%; }
+
+  .fee-legend {
+    margin-top: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    gap: 6px;
+  }
+
+  .legend-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 4px;
+  }
+
+  .fee-metrics-2col {
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px dashed var(--hairline-strong);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .fee-metric-box {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .fee-metric-k {
+    font-size: 10.5px;
+    color: var(--text-secondary);
+  }
+
+  .fee-metric-v {
+    font-size: 13.5px;
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+  .fee-metric-v.warn { color: var(--warn); }
+
+  /* ===== Card 5: Best / Worst Extremes List ===== */
+  .rank-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .rank-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--hairline);
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    font-family: inherit;
+    color: inherit;
+    transition: transform 0.1s ease;
+  }
+  .rank-row:active { transform: scale(0.985); }
+
+  .rank-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .rank-badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 3px 7px;
+    border-radius: 7px;
+    flex-shrink: 0;
+  }
+  .rank-badge.best { background: var(--profit-soft); color: var(--profit); }
+  .rank-badge.worst { background: var(--loss-soft); color: var(--loss); }
+
+  .rank-title {
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .rank-code {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .rank-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .reviewed-tag {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--review-saved);
+    background: var(--review-saved-soft);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+
+  .rank-right {
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .rank-profit {
+    font-size: 13.5px;
+    font-weight: 800;
+  }
+  .rank-profit.up { color: var(--profit); }
+  .rank-profit.down { color: var(--loss); }
+
+  .rank-rate {
+    font-size: 11px;
+    font-weight: 600;
+    margin-top: 1px;
+  }
+  .rank-rate.up { color: var(--profit); }
+  .rank-rate.down { color: var(--loss); }
+
+  /* ===== Home Entry Preview Screen ===== */
+  .home-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 0 4px;
+  }
+
+  .home-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(145deg, #1E293B, #0F172A);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .home-hero-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .analytics-entry-pill {
+    border: 1px solid var(--accent-soft);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+  .analytics-entry-pill:active { opacity: 0.8; }
+
+  .home-cta-mock {
+    background: var(--accent-grad);
+    color: #fff;
+    border-radius: 16px;
+    padding: 13px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 700;
+    font-size: 15px;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.24);
+  }
+
+  /* ===== Empty State ===== */
+  .empty-card {
+    background: var(--bg-card);
+    border-radius: 20px;
+    padding: 32px 20px;
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    margin-top: 24px;
+  }
+
+  .empty-icon-box {
+    width: 54px;
+    height: 54px;
+    border-radius: 16px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 4px;
+  }
+
+  .empty-title {
+    font-size: 16px;
+    font-weight: 800;
+  }
+
+  .empty-desc {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  .empty-cta {
+    margin-top: 6px;
+    border: none;
+    background: var(--accent-grad);
+    color: #fff;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    padding: 10px 18px;
+    border-radius: 12px;
+    cursor: pointer;
+  }
+
+  /* ===== Centered Frosted HistoryActionSheet Modal ===== */
+  .modal-mask {
+    position: absolute;
+    inset: 0;
+    background: var(--bg-overlay);
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+
+  .modal-mask.show {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .action-dialog {
+    width: 100%;
+    max-width: 316px;
+    background: var(--bg-frosted);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border-radius: 22px;
+    padding: 18px;
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--shadow-modal);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .dialog-head { text-align: center; }
+  .dialog-stock { font-size: 17px; font-weight: 800; }
+  .dialog-date { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+
+  .dialog-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    background: var(--bg-muted);
+    padding: 10px 8px;
+    border-radius: 13px;
+    text-align: center;
+  }
+
+  .dialog-metric-k { font-size: 10.5px; color: var(--text-secondary); }
+  .dialog-metric-v { font-size: 13px; font-weight: 800; margin-top: 2px; }
+
+  .dialog-btn {
+    width: 100%;
+    border: none;
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+  }
+  .dialog-btn.primary { background: var(--accent-grad); color: #fff; }
+  .dialog-btn.secondary { background: var(--bg-muted); color: var(--text-primary); }
+  .dialog-btn.ghost { background: transparent; color: var(--text-secondary); font-weight: 600; padding: 6px; }
+
+  /* Toast */
+  .ios-toast {
+    position: absolute;
+    top: 60px;
+    left: 50%;
+    transform: translate(-50%, -14px);
+    background: rgba(17, 24, 39, 0.92);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 9px 15px;
+    border-radius: 999px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.22s ease;
+    z-index: 80;
+    white-space: nowrap;
+  }
+  .ios-toast.show { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body data-view="interactive">
+
+<header class="wb-toolbar">
+  <div class="wb-inner">
+    <div>
+      <div class="wb-brand-title">K 线训练器 · 战绩统计与复盘分析页（方案 C · 硬核进阶版）</div>
+      <div class="wb-brand-sub">HomeSurfaceTheme 同源 · 红涨绿跌无正负号 · FIFO 持仓时长与手续费磨损 · 严防盲测剧透</div>
+    </div>
+
+    <div class="wb-controls">
+      <div class="wb-group" role="group" aria-label="视图模式">
+        <button class="wb-btn active" data-view-btn="interactive" onclick="setView('interactive')">交互原型</button>
+        <button class="wb-btn" data-view-btn="grid" onclick="setView('grid')">全场景平铺 (4屏)</button>
+      </div>
+
+      <div class="wb-group" role="group" aria-label="主题切换">
+        <button class="wb-btn active" data-theme-btn="light" onclick="setTheme('light')">白天</button>
+        <button class="wb-btn" data-theme-btn="dark" onclick="setTheme('dark')">夜间</button>
+      </div>
+
+      <div class="wb-group interactive-only" role="group" aria-label="测试场景">
+        <span class="wb-label">场景</span>
+        <button class="wb-btn active" data-scene-btn="rich" onclick="setScenario('rich')">丰富样本 (24局)</button>
+        <button class="wb-btn" data-scene-btn="drawdown" onclick="setScenario('drawdown')">回撤诊断 (12局)</button>
+        <button class="wb-btn" data-scene-btn="empty" onclick="setScenario('empty')">新手空态 (0局)</button>
+        <button class="wb-btn" data-scene-btn="home" onclick="setScenario('home')">首页入口演示</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="stage">
+  <section class="interactive-stage">
+    <div class="hint-pill">可点击「全部 / 近 10 局 / 近 30 局」实时重算 5 张卡片（含 FIFO 持仓时长与手续费磨损）、点击净值节点、点单局呼出复盘弹窗</div>
+    <div class="iphone-scale-box" id="interactive-mount"></div>
+  </section>
+
+  <section class="grid-stage" id="grid-mount"></section>
+</main>
+
+<script>
+  const INITIAL_CAPITAL = 1000000;
+  const TICKS_PER_DAY = 80; // .m3 1:1 globalTick -> 240 分钟 = 80 根 3m K 线
+
+  // 生成每局贴合真实引擎口径的 TradeOperation 序列（totalCost 在买入=成交额+佣金、卖出=净回款，真实费用=commission+stampDuty）
+  function buildSessionOps(item, idx, startCap) {
+    if (item.buy === 0 && item.sell === 0) return [];
+    const ops = [];
+    const basePrice = 24 + (idx % 6) * 4.5;
+    const isWin = item.rate > 0;
+    const legs = Math.max(1, item.buy);
+    let tick = 20;
+    const stepGap = isWin
+      ? (item.holdDays ? Math.round((item.holdDays * TICKS_PER_DAY) / legs) : 140)
+      : (item.holdDays ? Math.round((item.holdDays * TICKS_PER_DAY) / legs) : 340);
+
+    // 构造多笔买与对应 FIFO 卖（包含部分分批成交）
+    for (let k = 0; k < legs; k++) {
+      const shares = 1000 + ((idx + k) % 3) * 500;
+      const buyPrice = Number((basePrice + k * 0.35).toFixed(2));
+      const buyNotional = shares * buyPrice;
+      const buyComm = Math.max(5, Number((buyNotional * 0.00025).toFixed(2)));
+      ops.push({
+        globalTick: tick,
+        direction: 'buy',
+        price: buyPrice,
+        shares,
+        commission: buyComm,
+        stampDuty: 0,
+        totalCost: Number((buyNotional + buyComm).toFixed(2)),
+      });
+      tick += 18;
+    }
+
+    const sellLegs = Math.max(1, item.sell);
+    let sellTick = 20 + Math.max(24, stepGap);
+    const totalBoughtShares = ops.reduce((a, o) => a + o.shares, 0);
+    let remaining = totalBoughtShares;
+
+    for (let s = 0; s < sellLegs; s++) {
+      const shares = s === sellLegs - 1
+        ? remaining
+        : Math.max(100, Math.floor((totalBoughtShares / sellLegs) / 100) * 100);
+      remaining -= shares;
+      if (shares <= 0) break;
+      const moveFactor = isWin ? (1 + Math.abs(item.rate) * 1.45) : (1 - Math.abs(item.rate) * 1.55);
+      const sellPrice = Number((basePrice * moveFactor).toFixed(2));
+      const sellNotional = shares * sellPrice;
+      const sellComm = Math.max(5, Number((sellNotional * 0.00025).toFixed(2)));
+      const stampDuty = Number((sellNotional * 0.0005).toFixed(2));
+      ops.push({
+        globalTick: sellTick,
+        direction: 'sell',
+        price: sellPrice,
+        shares,
+        commission: sellComm,
+        stampDuty,
+        totalCost: Number((sellNotional - sellComm - stampDuty).toFixed(2)),
+      });
+      sellTick += Math.max(30, Math.round(stepGap * 0.45));
+    }
+    return ops.sort((a, b) => a.globalTick - b.globalTick);
+  }
+
+  // 与生产 TrainingRecord 对齐：record.totalCapital = 开局资金；settledCapital = max(0, totalCapital + profit)
+  function buildRecords(specs) {
+    let cap = INITIAL_CAPITAL;
+    const records = [];
+    const opsByRecordId = {};
+    specs.forEach((item, idx) => {
+      const startCap = cap;
+      const profit = Math.round(item.rate * startCap);
+      const settledCap = Math.max(0, startCap + profit);
+      cap = settledCap;
+      const id = idx + 1;
+      records.push({
+        id,
+        seq: id,
+        stockName: item.name,
+        stockCode: item.code,
+        startYear: item.y,
+        startMonth: item.m,
+        totalCapital: startCap,
+        profit,
+        settledCapital: settledCap,
+        returnRate: item.rate,
+        maxDrawdown: item.dd,
+        buyCount: item.buy,
+        sellCount: item.sell,
+        isReviewed: item.rev,
+      });
+      opsByRecordId[id] = buildSessionOps(item, idx, startCap);
+    });
+    return { records, opsByRecordId };
+  }
+
+  const RICH_BUNDLE = buildRecords([
+    { name: '招商银行', code: '600036', y: 2021, m: 3, rate: 0.032, dd: -0.021, buy: 3, sell: 3, rev: true, holdDays: 2.2 },
+    { name: '中国平安', code: '601318', y: 2021, m: 5, rate: -0.026, dd: -0.044, buy: 4, sell: 4, rev: true, holdDays: 4.8 },
+    { name: '贵州茅台', code: '600519', y: 2021, m: 7, rate: 0.068, dd: -0.019, buy: 5, sell: 4, rev: true, holdDays: 3.1 },
+    { name: '宁德时代', code: '300750', y: 2021, m: 9, rate: -0.058, dd: -0.089, buy: 6, sell: 6, rev: true, holdDays: 6.4 },
+    { name: '比亚迪', code: '002594', y: 2021, m: 11, rate: 0.041, dd: -0.032, buy: 3, sell: 3, rev: false, holdDays: 2.6 },
+    { name: '招商银行', code: '600036', y: 2022, m: 1, rate: 0.0, dd: 0.0, buy: 0, sell: 0, rev: false, holdDays: 0 },
+    { name: '五粮液', code: '000858', y: 2022, m: 2, rate: 0.075, dd: -0.025, buy: 4, sell: 4, rev: true, holdDays: 3.4 },
+    { name: '药明康德', code: '603259', y: 2022, m: 4, rate: -0.034, dd: -0.056, buy: 5, sell: 5, rev: true, holdDays: 5.5 },
+    { name: '贵州茅台', code: '600519', y: 2022, m: 6, rate: 0.029, dd: -0.018, buy: 2, sell: 2, rev: true, holdDays: 1.8 },
+    { name: '东方财富', code: '300059', y: 2022, m: 8, rate: 0.092, dd: -0.027, buy: 4, sell: 3, rev: true, holdDays: 2.9 },
+    { name: '隆基绿能', code: '601012', y: 2022, m: 10, rate: -0.064, dd: -0.095, buy: 5, sell: 5, rev: false, holdDays: 7.2 },
+    { name: '宁德时代', code: '300750', y: 2022, m: 12, rate: 0.018, dd: -0.029, buy: 3, sell: 3, rev: true, holdDays: 1.6 },
+    { name: '比亚迪', code: '002594', y: 2023, m: 2, rate: 0.061, dd: -0.022, buy: 4, sell: 4, rev: true, holdDays: 2.7 },
+    { name: '中国平安', code: '601318', y: 2023, m: 4, rate: -0.015, dd: -0.038, buy: 2, sell: 2, rev: false, holdDays: 4.1 },
+    { name: '中际旭创', code: '300308', y: 2023, m: 6, rate: 0.114, dd: -0.031, buy: 6, sell: 5, rev: true, holdDays: 3.5 },
+    { name: '立讯精密', code: '002475', y: 2023, m: 8, rate: -0.022, dd: -0.041, buy: 3, sell: 3, rev: true, holdDays: 4.6 },
+    { name: '贵州茅台', code: '600519', y: 2023, m: 9, rate: 0.036, dd: -0.014, buy: 3, sell: 2, rev: true, holdDays: 2.1 },
+    { name: '招商银行', code: '600036', y: 2023, m: 11, rate: 0.0, dd: 0.0, buy: 0, sell: 0, rev: false, holdDays: 0 },
+    { name: '宁德时代', code: '300750', y: 2024, m: 1, rate: 0.054, dd: -0.024, buy: 4, sell: 4, rev: true, holdDays: 2.5 },
+    { name: '北方华创', code: '002371', y: 2024, m: 3, rate: -0.045, dd: -0.063, buy: 5, sell: 5, rev: true, holdDays: 6.1 },
+    { name: '比亚迪', code: '002594', y: 2024, m: 5, rate: 0.039, dd: -0.019, buy: 3, sell: 3, rev: true, holdDays: 2.0 },
+    { name: '中际旭创', code: '300308', y: 2024, m: 7, rate: 0.083, dd: -0.026, buy: 5, sell: 4, rev: false, holdDays: 2.8 },
+    { name: '东方财富', code: '300059', y: 2024, m: 9, rate: -0.019, dd: -0.033, buy: 2, sell: 2, rev: true, holdDays: 4.3 },
+    { name: '贵州茅台', code: '600519', y: 2024, m: 11, rate: 0.048, dd: -0.016, buy: 4, sell: 3, rev: false, holdDays: 2.3 },
+  ]);
+
+  const DRAWDOWN_BUNDLE = buildRecords([
+    { name: '隆基绿能', code: '601012', y: 2022, m: 3, rate: -0.062, dd: -0.098, buy: 6, sell: 6, rev: false, holdDays: 8.2 },
+    { name: '宁德时代', code: '300750', y: 2022, m: 6, rate: -0.048, dd: -0.074, buy: 5, sell: 5, rev: true, holdDays: 6.8 },
+    { name: '贵州茅台', code: '600519', y: 2022, m: 9, rate: 0.024, dd: -0.021, buy: 3, sell: 3, rev: true, holdDays: 1.5 },
+    { name: '药明康德', code: '603259', y: 2022, m: 12, rate: -0.081, dd: -0.126, buy: 7, sell: 7, rev: false, holdDays: 9.4 },
+    { name: '中国平安', code: '601318', y: 2023, m: 3, rate: -0.029, dd: -0.052, buy: 4, sell: 4, rev: false, holdDays: 5.9 },
+    { name: '比亚迪', code: '002594', y: 2023, m: 5, rate: -0.037, dd: -0.068, buy: 5, sell: 5, rev: true, holdDays: 6.3 },
+    { name: '招商银行', code: '600036', y: 2023, m: 8, rate: 0.0, dd: 0.0, buy: 0, sell: 0, rev: false, holdDays: 0 },
+    { name: '东方财富', code: '300059', y: 2023, m: 10, rate: 0.031, dd: -0.028, buy: 3, sell: 2, rev: true, holdDays: 1.7 },
+    { name: '隆基绿能', code: '601012', y: 2024, m: 1, rate: -0.055, dd: -0.091, buy: 6, sell: 6, rev: false, holdDays: 7.5 },
+    { name: '北方华创', code: '002371', y: 2024, m: 4, rate: 0.044, dd: -0.025, buy: 4, sell: 4, rev: true, holdDays: 1.9 },
+    { name: '宁德时代', code: '300750', y: 2024, m: 7, rate: -0.022, dd: -0.049, buy: 3, sell: 3, rev: false, holdDays: 5.2 },
+    { name: '比亚迪', code: '002594', y: 2024, m: 10, rate: 0.015, dd: -0.031, buy: 2, sell: 2, rev: false, holdDays: 1.4 },
+  ]);
+
+  let currentScenario = 'rich';
+  let currentRange = 'all';
+  let selectedCurveIdx = null;
+  let activeDialogRecord = null;
+  let toastTimer = null;
+
+  function fmtCurrencyAbs(val) {
+    return '¥ ' + Math.abs(Math.round(val)).toLocaleString('en-US');
+  }
+
+  function fmtCurrencyDecimalAbs(val) {
+    return '¥ ' + Math.abs(val).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+
+  function fmtPctAbs(rate) {
+    return (Math.abs(rate) * 100).toFixed(2) + '%';
+  }
+
+  function fmtHoldingDuration(ticks) {
+    if (ticks === null || !Number.isFinite(ticks)) return '—';
+    const t = Math.max(0, ticks);
+    if (t >= TICKS_PER_DAY) {
+      return `${(t / TICKS_PER_DAY).toFixed(1)} 天`;
+    }
+    if (t >= 20) {
+      return `${((t * 3) / 60).toFixed(1)} 小时`;
+    }
+    return `${Math.round(t * 3)} 分钟`;
+  }
+
+  function trendArrowSvg(dir) {
+    if (dir === 'up') {
+      return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 8.5L5.2 5.3L7.3 7.4L10 3.5M10 3.5H7.4M10 3.5V6.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    if (dir === 'down') {
+      return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3.5L5.2 6.7L7.3 4.6L10 8.5M10 8.5H7.4M10 8.5V5.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 6H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  }
+
+  // 与 Spec §4.2 一致：每局独立 FIFO 撮合 + 真实费用 (commission + stampDuty)
+  function computeTradeDiagnostics(sliced, opsByRecordId, totalProfit) {
+    const winHoldTicks = [];
+    const lossHoldTicks = [];
+    let totalCommission = 0;
+    let totalStampDuty = 0;
+    let totalNotional = 0;
+
+    sliced.forEach((rec) => {
+      const ops = opsByRecordId[rec.id] || [];
+      const queue = [];
+
+      ops.forEach((op) => {
+        if (!Number.isFinite(op.price) || op.price <= 0 || op.shares <= 0) return;
+        const notional = op.shares * op.price;
+        const comm = Number.isFinite(op.commission) ? Math.max(0, op.commission) : 0;
+        const duty = Number.isFinite(op.stampDuty) ? Math.max(0, op.stampDuty) : 0;
+        totalNotional += notional;
+        totalCommission += comm;
+        totalStampDuty += duty;
+
+        if (op.direction === 'buy') {
+          queue.push({
+            remaining: op.shares,
+            entryTick: op.globalTick,
+            unitCost: (notional + comm) / op.shares,
+          });
+        } else if (op.direction === 'sell') {
+          const sellUnitNet = (notional - comm - duty) / op.shares;
+          let need = op.shares;
+          let matchedShares = 0;
+          let weightedTickSum = 0;
+          let netPnL = 0;
+
+          while (need > 0 && queue.length > 0) {
+            const lot = queue[0];
+            const take = Math.min(need, lot.remaining);
+            const hold = Math.max(0, op.globalTick - lot.entryTick);
+            matchedShares += take;
+            weightedTickSum += take * hold;
+            netPnL += take * (sellUnitNet - lot.unitCost);
+            lot.remaining -= take;
+            need -= take;
+            if (lot.remaining === 0) queue.shift();
+          }
+
+          if (matchedShares > 0) {
+            const avgTicks = weightedTickSum / matchedShares;
+            if (netPnL > 1e-6) winHoldTicks.push(avgTicks);
+            else if (netPnL < -1e-6) lossHoldTicks.push(avgTicks);
+          }
+        }
+      });
+    });
+
+    const winAvgTicks = winHoldTicks.length > 0
+      ? winHoldTicks.reduce((a, b) => a + b, 0) / winHoldTicks.length
+      : null;
+    const lossAvgTicks = lossHoldTicks.length > 0
+      ? lossHoldTicks.reduce((a, b) => a + b, 0) / lossHoldTicks.length
+      : null;
+
+    const holdRatio = (winAvgTicks !== null && lossAvgTicks !== null && lossAvgTicks > 1e-6)
+      ? winAvgTicks / lossAvgTicks
+      : null;
+
+    let holdVerdict = { text: '暂无双边样本', tone: 'neutral' };
+    if (holdRatio !== null) {
+      if (holdRatio < 0.75) holdVerdict = { text: '偏赚快亏扛', tone: 'warn' };
+      else if (holdRatio > 1.25) holdVerdict = { text: '截断亏损 · 拿得住', tone: 'good' };
+      else holdVerdict = { text: '持仓节奏均衡', tone: 'accent' };
+    }
+
+    const totalFees = totalCommission + totalStampDuty;
+    const avgFeePerSession = sliced.length > 0 ? totalFees / sliced.length : 0;
+    const grossProfit = totalProfit + totalFees;
+    const feeToGrossProfitRatio = grossProfit > 1e-6 ? totalFees / grossProfit : null;
+    const blendedFeeBp = totalNotional > 1e-6 ? (totalFees / totalNotional) * 10000 : null;
+
+    return {
+      winCloseCount: winHoldTicks.length,
+      lossCloseCount: lossHoldTicks.length,
+      winAvgTicks,
+      lossAvgTicks,
+      holdRatio,
+      holdVerdict,
+      totalCommission,
+      totalStampDuty,
+      totalFees,
+      avgFeePerSession,
+      grossProfit,
+      feeToGrossProfitRatio,
+      blendedFeeBp,
+    };
+  }
+
+  function computeAnalytics(bundle, rangeKey) {
+    const records = bundle.records;
+    const sliced = rangeKey === 'last10'
+      ? records.slice(-10)
+      : (rangeKey === 'last30' ? records.slice(-30) : records.slice());
+
+    if (sliced.length === 0) {
+      return { count: 0, sliced: [] };
+    }
+
+    const totalProfit = sliced.reduce((acc, r) => acc + r.profit, 0);
+    const startCap = sliced[0].totalCapital;
+    const endCap = sliced[sliced.length - 1].settledCapital;
+    const cumRate = startCap > 0 ? totalProfit / startCap : 0;
+
+    const wins = sliced.filter((r) => r.profit > 0);
+    const losses = sliced.filter((r) => r.profit < 0);
+    const flats = sliced.filter((r) => r.buyCount === 0 && r.sellCount === 0);
+
+    const winRate = wins.length / sliced.length;
+    const avgWin = wins.length > 0 ? wins.reduce((a, r) => a + r.profit, 0) / wins.length : 0;
+    const avgLoss = losses.length > 0 ? Math.abs(losses.reduce((a, r) => a + r.profit, 0) / losses.length) : 0;
+    const profitFactor = (avgWin > 0 && avgLoss > 0) ? (avgWin / avgLoss) : null;
+    const expectancy = totalProfit / sliced.length;
+
+    const buckets = [0, 0, 0, 0, 0];
+    sliced.forEach((r) => {
+      if (r.returnRate < -0.05) buckets[0]++;
+      else if (r.returnRate < 0) buckets[1]++;
+      else if (r.returnRate === 0) buckets[2]++;
+      else if (r.returnRate <= 0.05) buckets[3]++;
+      else buckets[4]++;
+    });
+
+    const maxDD = Math.min(...sliced.map((r) => r.maxDrawdown));
+    const avgDD = sliced.reduce((a, r) => a + Math.abs(r.maxDrawdown), 0) / sliced.length;
+
+    let maxWinStreak = 0;
+    let maxLossStreak = 0;
+    let curWin = 0;
+    let curLoss = 0;
+    sliced.forEach((r) => {
+      if (r.profit > 0) {
+        curWin++; curLoss = 0;
+        if (curWin > maxWinStreak) maxWinStreak = curWin;
+      } else if (r.profit < 0) {
+        curLoss++; curWin = 0;
+        if (curLoss > maxLossStreak) maxLossStreak = curLoss;
+      } else {
+        curWin = 0; curLoss = 0;
+      }
+    });
+
+    const avgBuy = sliced.reduce((a, r) => a + r.buyCount, 0) / sliced.length;
+    const avgSell = sliced.reduce((a, r) => a + r.sellCount, 0) / sliced.length;
+    const reviewedCount = sliced.filter((r) => r.isReviewed).length;
+    const reviewRate = reviewedCount / sliced.length;
+
+    const best = wins.slice().sort((a, b) => b.profit - a.profit).slice(0, 2);
+    const worst = losses.slice().sort((a, b) => a.profit - b.profit).slice(0, 2);
+    const diagnostics = computeTradeDiagnostics(sliced, bundle.opsByRecordId, totalProfit);
+
+    return {
+      count: sliced.length,
+      sliced,
+      startCap,
+      endCap,
+      totalProfit,
+      cumRate,
+      winRate,
+      winCount: wins.length,
+      avgWin,
+      avgLoss,
+      profitFactor,
+      expectancy,
+      buckets,
+      maxDD,
+      avgDD,
+      maxWinStreak,
+      maxLossStreak,
+      avgBuy,
+      avgSell,
+      flatCount: flats.length,
+      reviewedCount,
+      reviewRate,
+      diagnostics,
+      best,
+      worst,
+    };
+  }
+
+  function renderEquityCurveSvg(stats, selectedIdx, interactive, instanceId) {
+    const pts = stats.sliced;
+    const w = 310;
+    const h = 104;
+    const padX = 8;
+    const padY = 12;
+
+    const vals = [stats.startCap, ...pts.map((r) => r.settledCapital)];
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = Math.max(1, maxV - minV);
+
+    const coords = pts.map((r, i) => {
+      const x = pts.length === 1
+        ? w / 2
+        : padX + (i / (pts.length - 1)) * (w - padX * 2);
+      const y = padY + (1 - (r.settledCapital - minV) / span) * (h - padY * 2);
+      return { x, y, r, i };
+    });
+
+    const startY = padY + (1 - (stats.startCap - minV) / span) * (h - padY * 2);
+    const lineColor = stats.totalProfit > 0 ? 'var(--profit)' : (stats.totalProfit < 0 ? 'var(--loss)' : 'var(--accent)');
+    const softColor = stats.totalProfit > 0 ? 'var(--profit-soft)' : (stats.totalProfit < 0 ? 'var(--loss-soft)' : 'var(--accent-soft)');
+
+    const pathD = coords.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    const areaD = coords.length > 1
+      ? `${pathD} L ${coords[coords.length - 1].x.toFixed(1)} ${h} L ${coords[0].x.toFixed(1)} ${h} Z`
+      : '';
+
+    const activeCoord = (selectedIdx !== null && coords[selectedIdx]) ? coords[selectedIdx] : coords[coords.length - 1];
+    const rActive = activeCoord.r;
+    const ptDir = rActive.profit > 0 ? 'up' : (rActive.profit < 0 ? 'down' : 'flat');
+
+    const calloutHtml = `
+      <div class="curve-callout">
+        <span class="curve-callout-left num">第 ${rActive.seq} 局 · ${rActive.stockName}（${rActive.startYear}/${String(rActive.startMonth).padStart(2, '0')}）</span>
+        <span class="curve-callout-right num" style="color:${ptDir === 'up' ? 'var(--profit)' : (ptDir === 'down' ? 'var(--loss)' : 'var(--text-primary)')}">
+          ${fmtCurrencyAbs(rActive.settledCapital)}（${rActive.profit === 0 ? '持平' : fmtCurrencyAbs(rActive.profit)}）
+        </span>
+      </div>
+    `;
+
+    return `
+      <div class="curve-wrap">
+        ${calloutHtml}
+        <svg class="curve-svg" viewBox="0 0 ${w} ${h}">
+          <defs>
+            <linearGradient id="eqGrad-${instanceId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${lineColor}" stop-opacity="0.24"/>
+              <stop offset="100%" stop-color="${lineColor}" stop-opacity="0.01"/>
+            </linearGradient>
+          </defs>
+          <line x1="0" y1="${startY.toFixed(1)}" x2="${w}" y2="${startY.toFixed(1)}" stroke="currentColor" stroke-opacity="0.16" stroke-dasharray="3 3"/>
+          ${areaD ? `<path d="${areaD}" fill="url(#eqGrad-${instanceId})"/>` : ''}
+          ${coords.length > 1 ? `<path d="${pathD}" fill="none" stroke="${lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+          ${coords.map((p) => {
+            const isSel = p.i === activeCoord.i;
+            const clickAttr = interactive ? `onclick="selectCurvePoint(${p.i})"` : '';
+            return `
+              ${isSel ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="7" fill="${softColor}"/>` : ''}
+              <circle class="curve-pt" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${isSel ? 3.8 : 2.2}" fill="${isSel ? lineColor : 'var(--bg-card)'}" stroke="${lineColor}" stroke-width="1.6" ${clickAttr}/>
+            `;
+          }).join('')}
+        </svg>
+      </div>
+    `;
+  }
+
+  function renderHomeEntryScreen({ interactive = false } = {}) {
+    const stats = computeAnalytics(RICH_BUNDLE, 'all');
+    const dir = stats.totalProfit > 0 ? 'up' : (stats.totalProfit < 0 ? 'down' : 'flat');
+    return `
+      <div class="screen-scroll">
+        <div class="home-topbar">
+          <div class="home-brand">
+            <div class="brand-mark">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                <path d="M5 14V6M5 4V16" stroke="#F24950" stroke-width="2" stroke-linecap="round"/>
+                <rect x="3.5" y="7" width="3" height="6" rx="0.8" fill="#F24950"/>
+                <path d="M10 15V5" stroke="#2ECC71" stroke-width="2" stroke-linecap="round"/>
+                <rect x="8.5" y="6.5" width="3" height="5.5" rx="0.8" fill="#2ECC71"/>
+                <path d="M15 13V4" stroke="#F24950" stroke-width="2" stroke-linecap="round"/>
+                <rect x="13.5" y="5.5" width="3" height="5" rx="0.8" fill="#F24950"/>
+              </svg>
+            </div>
+            <div>
+              <div style="font-size:18px;font-weight:800;letter-spacing:-0.02em;">K 线训练器</div>
+              <div style="font-size:11px;color:var(--text-secondary);">A 股多周期实战复盘训练</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:7px;align-items:center;">
+            <span class="nav-right-tag num">12 组可用</span>
+          </div>
+        </div>
+
+        <div class="hero-card">
+          <div class="hero-top">
+            <span class="hero-label">总资金 (CNY)</span>
+            <span class="return-pill num ${dir}">${trendArrowSvg(dir)} ${fmtPctAbs(stats.cumRate)}</span>
+          </div>
+          <div class="hero-amount num" style="color:var(--text-primary);margin-top:6px;">${fmtCurrencyDecimalAbs(stats.endCap)}</div>
+          <div class="home-hero-actions">
+            <span class="num" style="font-size:12px;font-weight:700;color:var(--profit);">较初始资金 ${fmtCurrencyAbs(stats.totalProfit)}</span>
+            <button class="analytics-entry-pill" ${interactive ? 'onclick="enterAnalyticsFromHome()"' : ''}>
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 12.5V8.5M6.5 12.5V5.5M10.5 12.5V7M14 12.5V3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <span>战绩分析 ›</span>
+            </button>
+          </div>
+          <div class="hero-kpi-3col">
+            <div class="kpi-cell"><span class="kpi-cell-label">总局次</span><span class="kpi-cell-val num">${stats.count} 局</span></div>
+            <div class="kpi-cell"><span class="kpi-cell-label">胜率</span><span class="kpi-cell-val num up">${Math.round(stats.winRate * 100)}%</span></div>
+            <div class="kpi-cell"><span class="kpi-cell-label">初始资金 ›</span><span class="kpi-cell-val num">100 万</span></div>
+          </div>
+        </div>
+
+        <div class="home-cta-mock">
+          <div>
+            <div>开始训练</div>
+            <div style="font-size:11px;font-weight:500;opacity:0.86;margin-top:2px;">随机抽取真实 K 线 · 本地库存 12 组</div>
+          </div>
+          <span style="font-size:12px;background:rgba(255,255,255,0.2);padding:4px 10px;border-radius:999px;">开局</span>
+        </div>
+
+        <div class="card">
+          <div class="card-header" style="margin-bottom:6px;">
+            <span class="card-title">首页入口说明</span>
+            <span class="card-sub">与轨道 B 零冲突</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);line-height:1.55;">
+            点击资产卡片中的 <b>「战绩分析 ›」</b> 胶囊按钮，即可由 <code>NavigationStack</code> 推入独立的 5 卡片战绩统计与硬核复盘分析页（点击上方胶囊即可体验跳转）。
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCard4Diagnostics(d) {
+    const maxHold = Math.max(1, d.winAvgTicks || 0, d.lossAvgTicks || 0);
+    const winPct = d.winAvgTicks !== null ? Math.max(8, Math.round((d.winAvgTicks / maxHold) * 100)) : 4;
+    const lossPct = d.lossAvgTicks !== null ? Math.max(8, Math.round((d.lossAvgTicks / maxHold) * 100)) : 4;
+
+    const commShare = d.totalFees > 1e-6 ? Math.round((d.totalCommission / d.totalFees) * 100) : 0;
+    const stampShare = d.totalFees > 1e-6 ? Math.max(0, 100 - commShare) : 0;
+    const feeRatioText = d.feeToGrossProfitRatio === null ? '—' : fmtPctAbs(d.feeToGrossProfitRatio);
+    const feeRatioSub = d.feeToGrossProfitRatio === null ? '毛利为负' : '占毛盈利比';
+    const blendedBpText = d.blendedFeeBp === null ? '—' : `万 ${d.blendedFeeBp.toFixed(2)}`;
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">硬核逐笔交易诊断</span>
+          <span class="card-sub">FIFO 撮合 · 80 步 = 1 交易日</span>
+        </div>
+
+        <div class="diag-block">
+          <div class="diag-block-head">
+            <span class="diag-block-title">盈利持仓 vs 亏损死扛</span>
+            <span class="diag-pill ${d.holdVerdict.tone}">${d.holdVerdict.text}</span>
+          </div>
+
+          <div class="hold-row">
+            <div class="hold-row-top">
+              <span class="hold-name num">盈利平仓均持 (${d.winCloseCount} 笔)</span>
+              <span class="hold-val num ${d.winAvgTicks !== null ? 'up' : 'flat'}">${fmtHoldingDuration(d.winAvgTicks)}</span>
+            </div>
+            <div class="hold-track">
+              <div class="hold-fill ${d.winAvgTicks !== null ? 'up' : 'flat'}" style="width:${winPct}%"></div>
+            </div>
+          </div>
+
+          <div class="hold-row">
+            <div class="hold-row-top">
+              <span class="hold-name num">亏损平仓均扛 (${d.lossCloseCount} 笔)</span>
+              <span class="hold-val num ${d.lossAvgTicks !== null ? 'down' : 'flat'}">${fmtHoldingDuration(d.lossAvgTicks)}</span>
+            </div>
+            <div class="hold-track">
+              <div class="hold-fill ${d.lossAvgTicks !== null ? 'down' : 'flat'}" style="width:${lossPct}%"></div>
+            </div>
+          </div>
+
+          <div class="diag-foot num">
+            <span>盈亏持仓比 <b>${d.holdRatio !== null ? d.holdRatio.toFixed(2) + 'x' : '—'}</b></span>
+            <span>仅统计已实现 FIFO 平仓</span>
+          </div>
+        </div>
+
+        <div class="diag-block">
+          <div class="diag-block-head">
+            <span class="diag-block-title">手续费磨损分析</span>
+            <span class="diag-pill accent num">佣金 + 印花税</span>
+          </div>
+
+          <div class="fee-hero-row">
+            <span class="fee-total-val num">${fmtCurrencyDecimalAbs(d.totalFees)}</span>
+            <span class="fee-avg-sub num">局均 ${fmtCurrencyDecimalAbs(d.avgFeePerSession)}</span>
+          </div>
+
+          <div class="fee-split-track">
+            <div class="fee-split-comm" style="width:${commShare}%"></div>
+            <div class="fee-split-stamp" style="width:${stampShare}%"></div>
+          </div>
+
+          <div class="fee-legend num">
+            <span><i class="legend-dot" style="background:var(--accent)"></i>佣金 ${fmtCurrencyDecimalAbs(d.totalCommission)}</span>
+            <span><i class="legend-dot" style="background:var(--warn)"></i>印花税 ${fmtCurrencyDecimalAbs(d.totalStampDuty)}</span>
+          </div>
+
+          <div class="fee-metrics-2col">
+            <div class="fee-metric-box">
+              <span class="fee-metric-k">${feeRatioSub}</span>
+              <span class="fee-metric-v num ${d.feeToGrossProfitRatio === null ? 'warn' : ''}">${feeRatioText}</span>
+            </div>
+            <div class="fee-metric-box">
+              <span class="fee-metric-k">综合费率（双边成交额）</span>
+              <span class="fee-metric-v num">${blendedBpText}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCard5Extremes(stats, interactive) {
+    const hasRows = stats.best.length > 0 || stats.worst.length > 0;
+    const rowsHtml = hasRows
+      ? `
+        <div class="rank-list">
+          ${stats.best.map((r, idx) => renderRecordRankRow(r, idx === 0 ? '最佳' : '次佳', 'best', interactive)).join('')}
+          ${stats.worst.map((r, idx) => renderRecordRankRow(r, idx === 0 ? '最差' : '警示', 'worst', interactive)).join('')}
+        </div>
+      `
+      : `<div style="font-size:12px;color:var(--text-secondary);padding:10px 0;">当前区间全部局次均为持平，暂无盈亏极值记录</div>`;
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">最佳 / 最差单局回顾清单</span>
+          <span class="card-sub">点击单局直达复盘</span>
+        </div>
+        ${rowsHtml}
+      </div>
+    `;
+  }
+
+  function renderAnalyticsScreen(bundle, rangeKey, selectedIdx, { interactive = false, instanceId = 'main' } = {}) {
+    const stats = computeAnalytics(bundle, rangeKey);
+
+    const navHtml = `
+      <div class="nav-bar">
+        <button class="nav-back" ${interactive ? 'onclick="backToHome()"' : ''}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>首页</span>
+        </button>
+        <div class="nav-title">战绩统计与分析</div>
+        <span class="nav-right-tag num">${stats.count} 局</span>
+      </div>
+    `;
+
+    if (stats.count === 0) {
+      return `
+        ${navHtml}
+        <div class="screen-scroll">
+          <div class="empty-card">
+            <div class="empty-icon-box">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                <path d="M4 18V12M9 18V8M14 18V11M19 18V5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div class="empty-title">暂无已完成训练记录</div>
+            <div class="empty-desc">完成首局盲测训练后，这里会自动统计你的累计净值曲线、盈亏比、FIFO 持仓时长与手续费磨损。<br/>（进行中的未完成对局不参与统计，严防剧透）</div>
+            <button class="empty-cta" ${interactive ? 'onclick="backToHome()"' : ''}>返回首页开始训练</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const dir = stats.totalProfit > 0 ? 'up' : (stats.totalProfit < 0 ? 'down' : 'flat');
+    const pfText = stats.profitFactor === null ? '—' : stats.profitFactor.toFixed(2);
+    const expDir = stats.expectancy > 0 ? 'up' : (stats.expectancy < 0 ? 'down' : 'flat');
+    const maxBucket = Math.max(1, ...stats.buckets);
+    const bucketClasses = ['loss-big', 'loss-sm', 'flat', 'win-sm', 'win-big'];
+    const bucketLabels = ['大亏>5%', '小亏', '持平', '小赚', '大赚>5%'];
+
+    const ddAbs = Math.abs(stats.maxDD);
+    const ddWidth = Math.min(100, Math.round(ddAbs * 450));
+    const reviewWidth = Math.round(stats.reviewRate * 100);
+
+    return `
+      ${navHtml}
+      <div class="screen-scroll">
+        <div class="range-strip">
+          <div class="range-pills">
+            ${[['all', '全部'], ['last10', '近 10 局'], ['last30', '近 30 局']].map(([k, label]) => `
+              <button class="range-pill ${rangeKey === k ? 'active' : ''}" ${interactive ? `onclick="setRange('${k}')"` : ''}>${label}</button>
+            `).join('')}
+          </div>
+          <span class="range-meta num">区间 ${stats.count} 局</span>
+        </div>
+
+        <!-- Card 1: Total P&L + Equity Curve + 3-Col KPI -->
+        <div class="hero-card">
+          <div class="hero-top">
+            <span class="hero-label">区间累计净盈亏（金额无符号 · 红赚绿亏）</span>
+            <span class="return-pill num ${dir}">${trendArrowSvg(dir)} ${fmtPctAbs(stats.cumRate)}</span>
+          </div>
+          <div class="hero-amount num ${dir}">${fmtCurrencyAbs(stats.totalProfit)}</div>
+
+          ${renderEquityCurveSvg(stats, selectedIdx, interactive, instanceId)}
+
+          <div class="hero-kpi-3col">
+            <div class="kpi-cell">
+              <span class="kpi-cell-label">胜率</span>
+              <span class="kpi-cell-val num ${stats.winRate >= 0.5 ? 'up' : 'down'}">${fmtPctAbs(stats.winRate)}</span>
+            </div>
+            <div class="kpi-cell">
+              <span class="kpi-cell-label">盈亏比</span>
+              <span class="kpi-cell-val num">${pfText}</span>
+            </div>
+            <div class="kpi-cell">
+              <span class="kpi-cell-label">单局期望</span>
+              <span class="kpi-cell-val num ${expDir}">${fmtCurrencyAbs(stats.expectancy)}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: Return Distribution Histogram -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">单局收益率分布</span>
+            <span class="card-sub">赚大亏小检验</span>
+          </div>
+          <div class="hist-bars">
+            ${stats.buckets.map((cnt, idx) => {
+              const barH = cnt === 0 ? 4 : Math.max(12, Math.round((cnt / maxBucket) * 66));
+              return `
+                <div class="hist-col">
+                  <span class="hist-count num">${cnt}</span>
+                  <div class="hist-bar ${bucketClasses[idx]}" style="height:${barH}px"></div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <div class="hist-labels">
+            ${bucketLabels.map((l) => `<span>${l}</span>`).join('')}
+          </div>
+          <div class="hist-footer num">
+            <span class="hist-stat">均赚 <b style="color:var(--profit)">${stats.avgWin > 0 ? fmtCurrencyAbs(stats.avgWin) : '—'}</b></span>
+            <span class="hist-stat">均亏 <b style="color:var(--loss)">${stats.avgLoss > 0 ? fmtCurrencyAbs(stats.avgLoss) : '—'}</b></span>
+          </div>
+        </div>
+
+        <!-- Card 3: Risk & Review Discipline -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">风控与复盘纪律</span>
+            <span class="card-sub">交易行为画像</span>
+          </div>
+          <div class="disc-grid">
+            <div class="disc-item">
+              <div class="disc-label"><span>最深单局回撤</span></div>
+              <div class="disc-val num">${fmtPctAbs(stats.maxDD)}</div>
+              <div class="mini-track"><div class="mini-fill-warn" style="width:${Math.max(4, ddWidth)}%"></div></div>
+              <div class="disc-sub num">局均回撤 ${fmtPctAbs(stats.avgDD)}</div>
+            </div>
+            <div class="disc-item">
+              <div class="disc-label"><span>连胜 / 连败极值</span></div>
+              <div class="disc-val num">
+                <span style="color:var(--profit)">${stats.maxWinStreak}</span>
+                <span style="color:var(--text-tertiary);font-weight:500;"> / </span>
+                <span style="color:var(--loss)">${stats.maxLossStreak}</span>
+              </div>
+              <div class="disc-sub">最长连红 vs 最长连绿</div>
+            </div>
+            <div class="disc-item">
+              <div class="disc-label"><span>交易节奏</span></div>
+              <div class="disc-val num">${stats.avgBuy.toFixed(1)} / ${stats.avgSell.toFixed(1)}</div>
+              <div class="disc-sub num">均买/均卖 · 空仓 ${stats.flatCount} 局</div>
+            </div>
+            <div class="disc-item">
+              <div class="disc-label"><span>复盘覆盖率</span></div>
+              <div class="disc-val num" style="color:var(--review-saved)">${reviewWidth}%</div>
+              <div class="mini-track"><div class="mini-fill-teal" style="width:${Math.max(4, reviewWidth)}%"></div></div>
+              <div class="disc-sub num">已复盘 ${stats.reviewedCount} / ${stats.count} 局</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 4: Hardcore Trade Diagnostics (Plan C) -->
+        ${renderCard4Diagnostics(stats.diagnostics)}
+
+        <!-- Card 5: Best / Worst Session Review List -->
+        ${renderCard5Extremes(stats, interactive)}
+      </div>
+    `;
+  }
+
+  function renderRecordRankRow(r, badgeLabel, badgeClass, interactive) {
+    const dir = r.profit > 0 ? 'up' : (r.profit < 0 ? 'down' : 'flat');
+    const dateStr = `${r.startYear}年${String(r.startMonth).padStart(2, '0')}月`;
+    const clickAttr = interactive ? `onclick="openHistoryDialog(${r.id})"` : '';
+    return `
+      <button class="rank-row" ${clickAttr}>
+        <div class="rank-left">
+          <span class="rank-badge ${badgeClass}">${badgeLabel}</span>
+          <div>
+            <div class="rank-title">
+              <span>${r.stockName}</span>
+              <span class="rank-code num">${r.stockCode}</span>
+              ${r.isReviewed ? '<span class="reviewed-tag">已复盘</span>' : ''}
+            </div>
+            <div class="rank-meta num">
+              <span>${dateStr}</span>
+              <span>·</span>
+              <span>回撤 ${fmtPctAbs(r.maxDrawdown)}</span>
+            </div>
+          </div>
+        </div>
+        <div class="rank-right">
+          <div class="rank-profit num ${dir}">${fmtCurrencyAbs(r.profit)}</div>
+          <div class="rank-rate num ${dir}">${fmtPctAbs(r.returnRate)}</div>
+        </div>
+      </button>
+    `;
+  }
+
+  function renderModalHtml(record) {
+    if (!record) return '<div class="modal-mask"></div>';
+    const dir = record.profit > 0 ? 'up' : (record.profit < 0 ? 'down' : 'flat');
+    const dateStr = `${record.startYear}年${String(record.startMonth).padStart(2, '0')}月 起`;
+    return `
+      <div class="modal-mask show" onclick="closeHistoryDialog(event)">
+        <div class="action-dialog" onclick="event.stopPropagation()">
+          <div class="dialog-head">
+            <div class="dialog-stock">${record.stockName}（${record.stockCode}）</div>
+            <div class="dialog-date num">${dateStr} · 第 ${record.seq} 局</div>
+          </div>
+          <div class="dialog-strip">
+            <div>
+              <div class="dialog-metric-k">本局盈亏</div>
+              <div class="dialog-metric-v num" style="color:${dir === 'up' ? 'var(--profit)' : (dir === 'down' ? 'var(--loss)' : 'var(--text-primary)')}">${fmtCurrencyAbs(record.profit)}</div>
+            </div>
+            <div>
+              <div class="dialog-metric-k">最大回撤</div>
+              <div class="dialog-metric-v num">${fmtPctAbs(record.maxDrawdown)}</div>
+            </div>
+            <div>
+              <div class="dialog-metric-k">买卖次数</div>
+              <div class="dialog-metric-v num">${record.buyCount}买 / ${record.sellCount}卖</div>
+            </div>
+          </div>
+          <button class="dialog-btn primary" onclick="triggerDialogAction('review')">
+            <span>${record.isReviewed ? '查看 / 继续复盘' : '进入复盘'}</span>
+          </button>
+          <button class="dialog-btn secondary" onclick="triggerDialogAction('replay')">
+            <span>再次训练此局</span>
+          </button>
+          <button class="dialog-btn ghost" onclick="closeHistoryDialog()">取消</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPhoneShell(innerHtml, { instanceId = 'main', modalHtml = '' } = {}) {
+    return `
+      <div class="iphone-frame">
+        <div class="iphone-screen">
+          <div class="dynamic-island"><div class="island-lens"></div></div>
+          <div class="ios-statusbar">
+            <span class="num">09:41</span>
+            <div class="status-icons" aria-hidden="true">
+              <svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor">
+                <rect x="0" y="7" width="2.6" height="4" rx="0.8"/>
+                <rect x="4.2" y="5" width="2.6" height="6" rx="0.8"/>
+                <rect x="8.4" y="2.8" width="2.6" height="8.2" rx="0.8"/>
+                <rect x="12.6" y="0.5" width="2.6" height="10.5" rx="0.8"/>
+              </svg>
+              <svg width="24" height="12" viewBox="0 0 24 12" fill="none">
+                <rect x="0.8" y="1.2" width="19.5" height="9.6" rx="2.6" stroke="currentColor" stroke-opacity="0.4"/>
+                <rect x="2.4" y="2.8" width="15.5" height="6.4" rx="1.4" fill="currentColor"/>
+                <path d="M21.8 4.2V7.8C22.6 7.5 23 6.8 23 6C23 5.2 22.6 4.5 21.8 4.2Z" fill="currentColor" fill-opacity="0.45"/>
+              </svg>
+            </div>
+          </div>
+          ${innerHtml}
+          ${modalHtml}
+          <div class="ios-toast" id="toast-${instanceId}"></div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function getActiveBundle() {
+    if (currentScenario === 'drawdown') return DRAWDOWN_BUNDLE;
+    if (currentScenario === 'empty') return { records: [], opsByRecordId: {} };
+    return RICH_BUNDLE;
+  }
+
+  function renderInteractive() {
+    const mount = document.getElementById('interactive-mount');
+    if (currentScenario === 'home') {
+      mount.innerHTML = renderPhoneShell(
+        renderHomeEntryScreen({ interactive: true }),
+        { instanceId: 'main' }
+      );
+      return;
+    }
+    const bundle = getActiveBundle();
+    const body = renderAnalyticsScreen(bundle, currentRange, selectedCurveIdx, {
+      interactive: true,
+      instanceId: 'main',
+    });
+    const modal = renderModalHtml(activeDialogRecord);
+    mount.innerHTML = renderPhoneShell(body, { instanceId: 'main', modalHtml: modal });
+  }
+
+  function renderGrid() {
+    const mount = document.getElementById('grid-mount');
+    const cards = [
+      {
+        title: '首页入口演示',
+        tag: 'Home › 战绩分析',
+        body: renderHomeEntryScreen({ interactive: false }),
+      },
+      {
+        title: '战绩分析主屏（丰富样本）',
+        tag: '24 局 · 5 卡全展',
+        body: renderAnalyticsScreen(RICH_BUNDLE, 'all', null, { interactive: false, instanceId: 'g-rich' }),
+      },
+      {
+        title: '回撤诊断（死扛 & 负毛利）',
+        tag: '12 局 · 绿跌无符号',
+        body: renderAnalyticsScreen(DRAWDOWN_BUNDLE, 'all', null, { interactive: false, instanceId: 'g-dd' }),
+      },
+      {
+        title: '新手空态降级',
+        tag: '0 局安全占位',
+        body: renderAnalyticsScreen({ records: [], opsByRecordId: {} }, 'all', null, { interactive: false, instanceId: 'g-empty' }),
+      },
+    ];
+
+    mount.innerHTML = cards.map((c, idx) => `
+      <div class="grid-card-wrap">
+        <div class="grid-caption">${c.title}<span>${c.tag}</span></div>
+        <div class="iphone-scale-box">
+          ${renderPhoneShell(c.body, { instanceId: `g-${idx}` })}
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast-main');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2100);
+  }
+
+  function setView(view) {
+    document.body.setAttribute('data-view', view);
+    document.querySelectorAll('[data-view-btn]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-view-btn') === view);
+    });
+  }
+
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.querySelectorAll('[data-theme-btn]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-theme-btn') === theme);
+    });
+  }
+
+  function syncScenarioButtons(key) {
+    document.querySelectorAll('[data-scene-btn]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-scene-btn') === key);
+    });
+  }
+
+  function setScenario(key) {
+    currentScenario = key;
+    selectedCurveIdx = null;
+    activeDialogRecord = null;
+    syncScenarioButtons(key);
+    renderInteractive();
+  }
+
+  function enterAnalyticsFromHome() {
+    currentScenario = 'rich';
+    selectedCurveIdx = null;
+    syncScenarioButtons('rich');
+    renderInteractive();
+  }
+
+  function backToHome() {
+    currentScenario = 'home';
+    activeDialogRecord = null;
+    syncScenarioButtons('home');
+    renderInteractive();
+  }
+
+  function setRange(rangeKey) {
+    currentRange = rangeKey;
+    selectedCurveIdx = null;
+    renderInteractive();
+  }
+
+  function selectCurvePoint(idx) {
+    selectedCurveIdx = idx;
+    renderInteractive();
+  }
+
+  function openHistoryDialog(id) {
+    const found = getActiveBundle().records.find((r) => r.id === id);
+    if (found) {
+      activeDialogRecord = found;
+      renderInteractive();
+    }
+  }
+
+  function closeHistoryDialog() {
+    activeDialogRecord = null;
+    renderInteractive();
+  }
+
+  function triggerDialogAction(type) {
+    const r = activeDialogRecord;
+    activeDialogRecord = null;
+    renderInteractive();
+    if (!r) return;
+    showToast(type === 'review' ? `正在进入「${r.stockName}」复盘…` : `正在开启「${r.stockName}」再次训练…`);
+  }
+
+  renderInteractive();
+  renderGrid();
+</script>
+</body>
+</html>
