@@ -20,7 +20,9 @@
   - 保持 `SettlementView.init(record: TrainingRecord, onConfirm: @escaping () -> Void)` 签名零改动，不新增「立即复盘」按钮，零改动 `AppRootView.swift` / `AppRouter.swift` / `PendingSlotCleaner.swift`。
 - **模式识别与资金语义区分**:
   - `isReplay = (record.id == nil)`：`true` 为再次训练 Replay 练习，`false` 为正常盲测结算。
-  - 正常模式落库后 `record.totalCapital` 为「结算后总资金」，Replay 模式由 `PendingSlotCleaner.swift` 的 `buildSettlementRecord` 传入 `starting`（本局起始资金）；因此 `capitalLabel` 必须严格按 `isReplay` 区分为 `"本局起始资金"` vs `"结算后总资金"`。
+  - 经核对 `PendingSlotCleaner.buildSettlementRecord`、`TrainingSessionCoordinator.finalize`、`DefaultAppDB.finalizeSession` 与 `RecordRepositoryImpl.statistics()`，无论是 Normal 还是 Replay 模式，`TrainingRecord.totalCapital` 字段持久化/传入的均为**本局起始资金（`starting`）**，而 Normal 模式结算后的权威资金由 `max(0, total_capital + profit)` 派生并写入设置表。因此：
+    - Normal 模式（`id != nil`）：展示 `max(0, record.totalCapital + record.profit)`（非有限值回退 `¥ 0.00`），标签为 `"结算后总资金"`，与原型及首页权威总资金一致；
+    - Replay 模式（`id == nil`）：展示 `record.totalCapital`（本局起始资金），标签为 `"本局起始资金"`；全程零改动 `PendingSlotCleaner.swift`。
 
 ## 2. 变更文件范围与并行隔离
 
@@ -33,8 +35,9 @@
 
 **严禁触碰**：`backend/**`、`docs/runbooks/**`、`scripts/**`、`.github/**`、`ios/**/Drawing/**`、`ios/**/Render/**`、`TrainingView.swift`、`Models.swift`、`HomeView.swift`、`HomeContent.swift`、`SettingsPanel*.swift`、`HistoryAction*.swift`、`CacheManager.swift`、`AppRootView.swift`、`AppRouter.swift`、`PendingSlotCleaner.swift`、`CONTRACT_VERSION` 及任何 SQLite 迁移。
 
-> **历史验收脚本处置说明（Explicit Supersession of `scripts/acceptance/plan_u3_settlement_view.sh`）**：
-> 仓内既有 Wave 1 历史脚本 `scripts/acceptance/plan_u3_settlement_view.sh` 的 G5（`"%+.2f"` / `raw == 0`）与 G6（禁止 `Color(red:` 与盈亏色）固化的是已退役的 Wave 1 U3 D2（无盈亏色）/ D5（显式正负号）旧口径，已被本任务「已拍板口径 1」（无正负号 + A 股红涨绿跌语义色）明确替代。因 Track B 并行隔离禁区严禁修改 `scripts/**`，本分支**不修改**该历史脚本，而在本计划及 PR 描述中显式记录其 G5/G6 已过期替代（G8 的 `static func preview() -> TrainingRecord` 签名仍予以保留兼容）；该历史脚本的清理或退役留待后续独立维护处理。
+> **历史验收脚本与跨文件过期注释处置说明（Explicit Supersession & Deferred Notes）**：
+> 1. 仓内既有 Wave 1 历史脚本 `scripts/acceptance/plan_u3_settlement_view.sh` 的 G5（`"%+.2f"` / `raw == 0`）与 G6（禁止 `Color(red:` 与盈亏色）固化的是已退役的 Wave 1 U3 D2（无盈亏色）/ D5（显式正负号）旧口径，已被本任务「已拍板口径 1」（无正负号 + A 股红涨绿跌语义色）明确替代。因 Track B 并行隔离禁区严禁修改 `scripts/**`，本分支**不修改**该历史脚本，而在本计划及 PR 描述中显式记录其 G5/G6 已过期替代（G8 的 `static func preview() -> TrainingRecord` 签名仍予以保留兼容）；该历史脚本的清理或退役留待后续独立维护处理。
+> 2. `TrainingTopBarContent.swift:99` 注释中仍提及旧方法名 `SettlementContent.formatSignedRate`；因本分支隔离范围不触碰 `TrainingTopBarContent.swift`，同步记录于此及 PR 描述中，留待后续清理。
 
 ---
 
@@ -97,7 +100,7 @@ public struct SettlementContent: Equatable, Sendable {
    - 取 `abs(value)`，使用 `Locale(identifier: "en_US_POSIX")` 的 `NumberFormatter`（`decimal`、`usesGroupingSeparator = true`、`,` / `.`、固定 2 位小数）格式化 `body`。
    - 若格式化结果 `body == "0.00"`（覆盖 `0.0`、`-0.0`、`-0.001`、`-1e-9` 等四舍五入后为零的值），强制归一化方向为 `.flat`，返回 `("¥ 0.00", .flat)`，保证界面永不出现绿色/红色的 `¥ 0.00`。
    - 否则返回 `("¥ \(body)", value > 0 ? .profit : .loss)`。
-   - `totalCapital` 复用同一无符号金额格式化逻辑（非有限值防御返回 `"¥ 0.00"`）。
+   - `totalCapital`（Normal：`max(0, record.totalCapital + record.profit)`；Replay：`record.totalCapital`；任一非有限时回退 `"¥ 0.00"`）复用同一无符号金额格式化逻辑。
    - **方向分工口径（相对原型单 `dir` 的精确化）**：`profitDirection` 驱动 Hero 顶部语义色条、`outcomeText` 与 `profitAmount` 语义色；`returnRateDirection` 驱动收益率趋势胶囊（箭头与颜色）及 KPI「总收益率」卡片的语义色与副标题 `returnRateSubtitle`。当某项显示已四舍五入为零时，对应项单独归入 `.flat`，避免出现绿色/红色零值。
 2. **无符号百分比与方向 `formatUnsignedPercentWithDirection(_ value: Double) -> (String, Direction)`**:
    - 若 `!value.isFinite` 或 `!(abs(value) * 100).isFinite`，返回 `("0.00%", .flat)`。
@@ -108,7 +111,7 @@ public struct SettlementContent: Equatable, Sendable {
    - `absRate = abs(value)`，`body = String(format: "%.2f", locale: posixLocale, absRate * 100)`。
    - 若 `body == "0.00"`，返回 `("0.00%", 0.0, .low)`。
    - `progress = min(1.0, max(0.0, absRate * 4.5))`（与原型 `Math.min(100, Math.round(ddAbs * 450))` 比例一致，如 `4.62% -> 0.2079`、`>= 22.23% -> 1.0`）。
-   - `level: DrawdownRiskLevel = absRate >= 0.10 ? .high : .normal`。
+   - `level: DrawdownRiskLevel = displayedPct >= 10.0 ? .high : .normal`（基于四舍五入后展示百分比 `Double(body) ?? scaled` 判定，确保显示 `"10.00%"` 时恒为 `.high`）。
 4. **佣金费率 `formatCommissionRate(_ feeSnapshot: FeeSnapshot) -> String`**:
    - 先调用 `feeSnapshot.sanitizedForLegacyCorruption()` 防御负值或非有限值（回退 `AppSettings.default.commissionRate` = `0.0001`）。
    - `wan = sanitized.commissionRate * 10_000`；若 `!wan.isFinite` 回退 `"万 1"`；`-0.0` 归一为 `0.0`。

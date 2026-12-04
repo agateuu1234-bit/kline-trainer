@@ -12,7 +12,7 @@ struct SettlementContentTests {
 
     private func makeRecord(
         id: Int64? = 1,
-        totalCapital: Double = 1_142_850.00,
+        totalCapital: Double = 1_000_000.00,
         profit: Double = 142_850.00,
         returnRate: Double = 0.1429,
         maxDrawdown: Double = -0.0462,
@@ -105,7 +105,7 @@ struct SettlementContentTests {
     @Test("盈利场景：无正负号金额与百分比、profit 方向与文案")
     func profitUnsignedFormattingAndDirection() {
         let c = SettlementContent(record: makeRecord(
-            totalCapital: 1_142_850.00,
+            totalCapital: 1_000_000.00,
             profit: 142_850.00,
             returnRate: 0.1429
         ))
@@ -121,7 +121,7 @@ struct SettlementContentTests {
     @Test("亏损场景：无正负号金额与百分比、loss 方向与文案")
     func lossUnsignedFormattingAndDirection() {
         let c = SettlementContent(record: makeRecord(
-            totalCapital: 931_579.50,
+            totalCapital: 1_000_000.00,
             profit: -68_420.50,
             returnRate: -0.0684
         ))
@@ -232,7 +232,7 @@ struct SettlementContentTests {
         }
     }
 
-    @Test("最大回撤常规与 >=10% 高回撤边界分档准确")
+    @Test("最大回撤常规与 >=10% 高回撤边界分档准确（含舍入到 10.00% 边界）")
     func maxDrawdownNormalAndHighBoundary() {
         let normal = SettlementContent(record: makeRecord(maxDrawdown: -0.0462))
         #expect(normal.maxDrawdown == "4.62%")
@@ -242,6 +242,10 @@ struct SettlementContentTests {
         let justBelow = SettlementContent(record: makeRecord(maxDrawdown: -0.0999))
         #expect(justBelow.maxDrawdown == "9.99%")
         #expect(justBelow.drawdownRiskLevel == .normal)
+
+        let roundedToTen = SettlementContent(record: makeRecord(maxDrawdown: -0.09996))
+        #expect(roundedToTen.maxDrawdown == "10.00%")
+        #expect(roundedToTen.drawdownRiskLevel == .high)
 
         let boundary = SettlementContent(record: makeRecord(maxDrawdown: -0.10))
         #expect(boundary.maxDrawdown == "10.00%")
@@ -263,18 +267,25 @@ struct SettlementContentTests {
 
     // MARK: - Normal vs Replay 模式与资金标签语义
 
-    @Test("Normal 模式（id != nil）：盲测揭晓、无横幅、结算后总资金标签")
+    @Test("Normal 模式（id != nil）：结算后总资金按 max(0, totalCapital + profit) 结算且防御非有限值")
     func normalModeUsesSettledCapitalLabel() {
-        let c = SettlementContent(record: makeRecord(id: 42))
+        let c = SettlementContent(record: makeRecord(id: 42, totalCapital: 1_000_000.00, profit: 142_850.00))
         #expect(c.isReplay == false)
         #expect(c.modeBadgeText == "盲测揭晓")
         #expect(c.replayNoticeText == nil)
         #expect(c.capitalLabel == "结算后总资金")
+        #expect(c.totalCapital == "¥ 1,142,850.00")
+
+        let bankrupt = SettlementContent(record: makeRecord(id: 43, totalCapital: 10_000.00, profit: -12_000.00))
+        #expect(bankrupt.totalCapital == "¥ 0.00")
+
+        let badProfit = SettlementContent(record: makeRecord(id: 44, totalCapital: 1_000_000.00, profit: .nan))
+        #expect(badProfit.totalCapital == "¥ 0.00")
     }
 
-    @Test("Replay 模式（id == nil）：再次训练练习、提示横幅、本局起始资金标签")
+    @Test("Replay 模式（id == nil）：再次训练练习、提示横幅、保留本局起始资金标签")
     func replayModeUsesStartingCapitalLabelAndNotice() {
-        let c = SettlementContent(record: makeRecord(id: nil, totalCapital: 1_000_000.00))
+        let c = SettlementContent(record: makeRecord(id: nil, totalCapital: 1_000_000.00, profit: 95_240.00))
         #expect(c.isReplay == true)
         #expect(c.modeBadgeText == "再次训练练习")
         #expect(c.replayNoticeText == "再次训练练习不修改首页总资金，也不计入历史战绩统计")
@@ -337,8 +348,8 @@ struct SettlementContentTests {
 
     @Test("大额与整数资金保持 POSIX 千分位和 2 位小数")
     func capitalLargeAndIntegerFormatting() {
-        let large = SettlementContent(record: makeRecord(totalCapital: 12_345_678.99))
-        let integer = SettlementContent(record: makeRecord(totalCapital: 100_000))
+        let large = SettlementContent(record: makeRecord(totalCapital: 12_000_000.00, profit: 345_678.99))
+        let integer = SettlementContent(record: makeRecord(totalCapital: 100_000, profit: 0))
         #expect(large.totalCapital == "¥ 12,345,678.99")
         #expect(integer.totalCapital == "¥ 100,000.00")
     }

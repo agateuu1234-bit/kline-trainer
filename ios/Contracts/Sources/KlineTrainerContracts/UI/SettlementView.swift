@@ -441,7 +441,7 @@ fileprivate extension TrainingRecord {
         TrainingRecord(
             id: 1, trainingSetFilename: "preview.sqlite", createdAt: 1_700_000_000,
             stockCode: "600519", stockName: "贵州茅台", startYear: 2021, startMonth: 8,
-            totalCapital: 1_142_850, profit: 142_850, returnRate: 0.1429, maxDrawdown: -0.0462,
+            totalCapital: 1_000_000, profit: 142_850, returnRate: 0.1429, maxDrawdown: -0.0462,
             buyCount: 6, sellCount: 5,
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), finalTick: 120
         )
@@ -451,7 +451,7 @@ fileprivate extension TrainingRecord {
         TrainingRecord(
             id: 2, trainingSetFilename: "preview.sqlite", createdAt: 1_700_000_100,
             stockCode: "300750", stockName: "宁德时代", startYear: 2022, startMonth: 11,
-            totalCapital: 931_579.50, profit: -68_420.50, returnRate: -0.0684, maxDrawdown: -0.1185,
+            totalCapital: 1_000_000, profit: -68_420.50, returnRate: -0.0684, maxDrawdown: -0.1185,
             buyCount: 4, sellCount: 4,
             feeSnapshot: FeeSnapshot(commissionRate: 0.00015, minCommissionEnabled: false), finalTick: 120
         )

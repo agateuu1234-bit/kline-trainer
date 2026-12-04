@@ -80,7 +80,9 @@ public struct SettlementContent: Equatable, Sendable {
         self.returnRateDirection = rateResult.direction
         self.returnRateSubtitle = Self.returnRateNote(for: rateResult.direction)
 
-        self.totalCapital = Self.formatUnsignedCurrencyWithDirection(record.totalCapital).text
+        self.totalCapital = Self.formatUnsignedCurrencyWithDirection(
+            Self.resolvedCapitalValue(for: record, isReplay: replay)
+        ).text
         self.capitalLabel = replay ? "本局起始资金" : "结算后总资金"
 
         self.maxDrawdown = drawdownResult.text
@@ -126,7 +128,15 @@ public struct SettlementContent: Equatable, Sendable {
         return ("\(body)%", value > 0 ? .profit : .loss)
     }
 
-    /// 格式化最大回撤绝对百分比，并派生 [0, 1] 风险进度比例与风险档位。
+    /// Normal 模式 `TrainingRecord.totalCapital` 存的是本局起始资金，结算后资金 = `max(0, totalCapital + profit)`；
+    /// Replay 模式直接返回起始资金 `record.totalCapital`。
+    static func resolvedCapitalValue(for record: TrainingRecord, isReplay: Bool) -> Double {
+        if isReplay { return record.totalCapital }
+        guard record.totalCapital.isFinite, record.profit.isFinite else { return .nan }
+        return max(0, record.totalCapital + record.profit)
+    }
+
+    /// 格式化最大回撤绝对百分比，并派生 [0, 1] 风险进度比例与风险档位（档位与显示百分比口径一致）。
     static func formatDrawdown(_ value: Double) -> (text: String, progress: Double, level: DrawdownRiskLevel) {
         let absRate = abs(value)
         let scaled = absRate * 100
@@ -136,7 +146,8 @@ public struct SettlementContent: Equatable, Sendable {
             return ("0.00%", 0.0, .low)
         }
         let progress = min(1.0, max(0.0, absRate * 4.5))
-        let level: DrawdownRiskLevel = absRate >= 0.10 ? .high : .normal
+        let displayedPct = Double(body) ?? scaled
+        let level: DrawdownRiskLevel = displayedPct >= 10.0 ? .high : .normal
         return ("\(body)%", progress, level)
     }
 
