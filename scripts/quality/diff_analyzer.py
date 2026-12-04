@@ -137,12 +137,14 @@ def _find_enclosing_hunk(line: int, hunks: FileDiffHunks):
 def _pop_unchanged_match(
     diag: LintDiagnostic,
     base_line: int,
-    base_by_key: dict[tuple[str, int], list[LintDiagnostic]],
+    base_by_key: dict[tuple[str, int], list[tuple[int, LintDiagnostic]]],
+    consumed: set[int],
 ) -> tuple[bool, LintDiagnostic | None]:
-    bucket = base_by_key.get((diag.rule, base_line))
-    if not bucket:
-        return (False, None)
-    return (True, bucket.pop(0))
+    for idx, base_d in base_by_key.get((diag.rule, base_line), []):
+        if idx not in consumed:
+            consumed.add(idx)
+            return (True, base_d)
+    return (False, None)
 
 
 def _metric_worsened(base_val: int | None, head_val: int | None) -> bool:
@@ -152,21 +154,21 @@ def _metric_worsened(base_val: int | None, head_val: int | None) -> bool:
 def _pop_hunk_match(
     diag: LintDiagnostic,
     hunks: FileDiffHunks,
-    base_by_rule: dict[str, list[LintDiagnostic]],
+    base_by_rule: dict[str, list[tuple[int, LintDiagnostic]]],
+    consumed: set[int],
 ) -> tuple[str, LintDiagnostic | None]:
     enclosing = _find_enclosing_hunk(diag.line, hunks)
     if enclosing is None:
         return ("new", None)
     old_end = enclosing.old_start + enclosing.old_count
-    candidates = base_by_rule.get(diag.rule, [])
-    for idx, base_d in enumerate(candidates):
-        if not (enclosing.old_start <= base_d.line < old_end):
+    for idx, base_d in base_by_rule.get(diag.rule, []):
+        if idx in consumed or not (enclosing.old_start <= base_d.line < old_end):
             continue
         if base_d.message == diag.message:
-            candidates.pop(idx)
+            consumed.add(idx)
             return ("pre_existing", base_d)
         if _metric_worsened(base_d.metric_value, diag.metric_value):
-            candidates.pop(idx)
+            consumed.add(idx)
             return ("worsened", base_d)
     return ("new", None)
 
@@ -189,15 +191,16 @@ def _classify_modified_diag(
     diag: LintDiagnostic,
     hunks: FileDiffHunks,
     base_indexes: tuple[
-        dict[tuple[str, int], list[LintDiagnostic]],
-        dict[str, list[LintDiagnostic]],
+        dict[tuple[str, int], list[tuple[int, LintDiagnostic]]],
+        dict[str, list[tuple[int, LintDiagnostic]]],
+        set[int],
     ],
     buckets: tuple[list[QualityFinding], list[QualityFinding]],
 ) -> int:
-    base_by_key, base_by_rule = base_indexes
+    base_by_key, base_by_rule, consumed = base_indexes
     base_line = hunks.head_to_base_line(diag.line)
     if base_line is not None:
-        matched, base_d = _pop_unchanged_match(diag, base_line, base_by_key)
+        matched, base_d = _pop_unchanged_match(diag, base_line, base_by_key, consumed)
         if not matched:
             _record_lint(changed, diag, "outside_changed_lines", buckets)
             return 0
@@ -207,7 +210,7 @@ def _classify_modified_diag(
             return 0
         return 1
 
-    status, base_d = _pop_hunk_match(diag, hunks, base_by_rule)
+    status, base_d = _pop_hunk_match(diag, hunks, base_by_rule, consumed)
     if status == "pre_existing":
         return 1
     if status == "worsened" and base_d is not None:
@@ -233,15 +236,17 @@ def classify_lint_diagnostics(
             _record_lint(changed, diag, "new_file", buckets)
         return (blocking, advisory, 0)
 
-    base_by_key: dict[tuple[str, int], list[LintDiagnostic]] = defaultdict(list)
-    base_by_rule: dict[str, list[LintDiagnostic]] = defaultdict(list)
-    for base_d in base_diags:
-        base_by_key[(base_d.rule, base_d.line)].append(base_d)
-        base_by_rule[base_d.rule].append(base_d)
+    base_by_key: dict[tuple[str, int], list[tuple[int, LintDiagnostic]]] = defaultdict(list)
+    base_by_rule: dict[str, list[tuple[int, LintDiagnostic]]] = defaultdict(list)
+    for idx, base_d in enumerate(base_diags):
+        base_by_key[(base_d.rule, base_d.line)].append((idx, base_d))
+        base_by_rule[base_d.rule].append((idx, base_d))
 
+    consumed: set[int] = set()
+    ordered_head = sorted(head_diags, key=lambda d: hunks.head_to_base_line(d.line) is None)
     pre_existing = 0
-    indexes = (base_by_key, base_by_rule)
-    for diag in head_diags:
+    indexes = (base_by_key, base_by_rule, consumed)
+    for diag in ordered_head:
         pre_existing += _classify_modified_diag(changed, diag, hunks, indexes, buckets)
     return (blocking, advisory, pre_existing)
 

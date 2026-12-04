@@ -68,6 +68,7 @@ class GitDiffTests(unittest.TestCase):
     def test_resolve_context_prospective_merge_commit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = _init_repo(Path(td))
+            init_sha = _git(repo, "rev-parse", "HEAD")
             _git(repo, "checkout", "-b", "feat")
             (repo / "backend" / "app" / "feat.py").write_text("x = 1\n", encoding="utf-8")
             _git(repo, "add", "backend/app/feat.py")
@@ -80,9 +81,19 @@ class GitDiffTests(unittest.TestCase):
             main_sha = _git(repo, "rev-parse", "HEAD")
 
             _git(repo, "merge", "--no-ff", "feat", "-m", "merge feat")
+            merge_sha = _git(repo, "rev-parse", "HEAD")
+
             ctx = resolve_git_context(repo, "HEAD^1", "HEAD")
             self.assertEqual(ctx.effective_base, main_sha)
             self.assertTrue(ctx.is_prospective_merge)
+
+            ctx_sha = resolve_git_context(repo, "HEAD^1", merge_sha)
+            self.assertEqual(ctx_sha.effective_base, main_sha)
+            self.assertTrue(ctx_sha.is_prospective_merge)
+
+            ctx_hist = resolve_git_context(repo, init_sha, merge_sha)
+            self.assertEqual(ctx_hist.effective_base, init_sha)
+            self.assertFalse(ctx_hist.is_prospective_merge)
 
     def test_resolve_context_invalid_ref_raises_git_context_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:

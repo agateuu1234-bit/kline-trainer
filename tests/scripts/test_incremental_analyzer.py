@@ -362,6 +362,90 @@ class DiffAnalyzerTests(unittest.TestCase):
             self.assertIn(("new_import_cycle", "backend/a.py"), rules)
             self.assertIn(("new_private_coupling", "backend/a.py"), rules)
 
+    def test_lint_base_diagnostic_consumed_only_once(self) -> None:
+        mod = ChangedFile("backend/app.py", "M", None, "python", "production")
+        # Hunk spans old [4, 7) and new [5, 7); head line 4 is unchanged (4 -> 4).
+        # Case 1: unchanged line 4 claims the single base diag via exact match, so line 5 is new.
+        # Case 2: inside one hunk, one base diag cannot suppress two head diags.
+        hunks = FileDiffHunks(
+            path=mod.path,
+            old_path=mod.path,
+            changed_head_lines=frozenset({5, 6}),
+            hunks=(DiffHunk(4, 3, 5, 2),),
+        )
+        base = [LintDiagnostic("ruff", mod.path, 4, 1, "F401", "error", "`os` imported but unused")]
+        head = [
+            LintDiagnostic("ruff", mod.path, 4, 1, "F401", "error", "`os` imported but unused"),
+            LintDiagnostic("ruff", mod.path, 5, 1, "F401", "error", "`os` imported but unused"),
+        ]
+        blk, adv, pre = classify_lint_diagnostics(mod, hunks, base, head)
+        self.assertEqual(pre, 1)
+        self.assertEqual(len(blk), 1)
+        self.assertEqual(blk[0].line, 5)
+        self.assertEqual(adv, [])
+
+        # Two in-hunk diags against one base diag also consume the base diag only once.
+        head_both_in_hunk = [
+            LintDiagnostic("ruff", mod.path, 5, 1, "F401", "error", "`os` imported but unused"),
+            LintDiagnostic("ruff", mod.path, 6, 1, "F401", "error", "`os` imported but unused"),
+        ]
+        blk2, adv2, pre2 = classify_lint_diagnostics(mod, hunks, base, head_both_in_hunk)
+        self.assertEqual(pre2, 1)
+        self.assertEqual(len(blk2), 1)
+        self.assertEqual(blk2[0].line, 6)
+        self.assertEqual(adv2, [])
+
+    def test_structural_coupling_renamed_module_no_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base_root = Path(td) / "base"
+            head_root = Path(td) / "head"
+            (base_root / "backend").mkdir(parents=True)
+            (head_root / "backend").mkdir(parents=True)
+
+            (base_root / "backend" / "old_c1.py").write_text("import old_c2\n", encoding="utf-8")
+            (base_root / "backend" / "old_c2.py").write_text("import old_c1\n", encoding="utf-8")
+            (base_root / "backend" / "old_target.py").write_text(
+                "def _secret():\n    return 1\n", encoding="utf-8"
+            )
+            (base_root / "backend" / "caller.py").write_text(
+                "import old_target\ndef g():\n    return old_target._secret()\n", encoding="utf-8"
+            )
+
+            (head_root / "backend" / "new_c1.py").write_text("import old_c2\n", encoding="utf-8")
+            (head_root / "backend" / "old_c2.py").write_text("import new_c1\n", encoding="utf-8")
+            (head_root / "backend" / "new_target.py").write_text(
+                "def _secret():\n    return 1\n", encoding="utf-8"
+            )
+            (head_root / "backend" / "caller.py").write_text(
+                "import new_target\ndef g():\n    return new_target._secret()\n", encoding="utf-8"
+            )
+
+            changed = [
+                ChangedFile("backend/new_c1.py", "R", "backend/old_c1.py", "python", "production"),
+                ChangedFile("backend/old_c2.py", "M", None, "python", "production"),
+                ChangedFile(
+                    "backend/new_target.py", "R", "backend/old_target.py", "python", "production"
+                ),
+                ChangedFile("backend/caller.py", "M", None, "python", "production"),
+            ]
+            base_prod = [
+                "backend/caller.py",
+                "backend/old_c1.py",
+                "backend/old_c2.py",
+                "backend/old_target.py",
+            ]
+            head_prod = [
+                "backend/caller.py",
+                "backend/new_c1.py",
+                "backend/new_target.py",
+                "backend/old_c2.py",
+            ]
+            findings, pre_cycles = analyze_python_coupling(
+                changed, base_root, head_root, base_prod, head_prod
+            )
+            self.assertEqual(findings, [])
+            self.assertEqual(pre_cycles, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

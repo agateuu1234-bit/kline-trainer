@@ -109,31 +109,38 @@ def _verify_commit(repo_root: Path, ref: str) -> str:
     return _run_git(repo_root, ["rev-parse", "--verify", f"{ref}^{{commit}}"]).stdout.strip()
 
 
+def _is_prospective_merge(repo_root: Path, target_rev: str, effective_base: str) -> bool:
+    p1 = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{target_rev}^1"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if p1.returncode != 0:
+        return False
+    p2 = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{target_rev}^2"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return p2.returncode == 0 and p1.stdout.strip() == effective_base
+
+
 def resolve_git_context(repo_root: Path, base_ref: str, head_ref: str | None) -> GitContext:
     """Resolve effective merge-base and prospective-merge state, failing closed on errors."""
     if not (repo_root / ".git").exists():
         raise GitContextError(f"not a git repository: {repo_root}")
     base_sha = _verify_commit(repo_root, base_ref)
-    target_rev = "HEAD"
-    if head_ref is not None:
-        target_rev = _verify_commit(repo_root, head_ref)
-    else:
-        _verify_commit(repo_root, "HEAD")
+    target_rev = _verify_commit(repo_root, head_ref if head_ref is not None else "HEAD")
 
     effective_base = _run_git(repo_root, ["merge-base", base_sha, target_rev]).stdout.strip()
     if not effective_base:
         raise GitContextError(f"empty merge-base for {base_ref} and {target_rev}")
 
-    is_merge = False
-    if head_ref in (None, "HEAD"):
-        probe = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", "HEAD^2"],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        is_merge = probe.returncode == 0
+    is_merge = _is_prospective_merge(repo_root, target_rev, effective_base)
 
     return GitContext(
         repo_root=repo_root,

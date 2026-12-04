@@ -264,8 +264,10 @@ def _collect_cycle_findings(
     base_facts: dict[str, _ModuleFacts],
     head_facts: dict[str, _ModuleFacts],
     changed_by_mod: dict[str, ChangedFile],
+    rename_map: dict[str, str],
 ) -> tuple[list[QualityFinding], int]:
-    base_cycles = set(_tarjan_cycles({m: f.imports for m, f in base_facts.items()}))
+    raw_base_cycles = _tarjan_cycles({m: f.imports for m, f in base_facts.items()})
+    base_cycles = {frozenset(rename_map.get(m, m) for m in scc) for scc in raw_base_cycles}
     head_cycles = _tarjan_cycles({m: f.imports for m, f in head_facts.items()})
     findings: list[QualityFinding] = []
     pre_existing = 0
@@ -300,9 +302,11 @@ def _collect_module_coupling(
     ch: ChangedFile,
     bf: _ModuleFacts,
     hf: _ModuleFacts,
+    rename_map: dict[str, str],
 ) -> list[QualityFinding]:
     findings: list[QualityFinding] = []
-    for target_mod, sym in sorted(hf.private_refs - bf.private_refs):
+    base_priv = {(rename_map.get(mod, mod), sym) for mod, sym in bf.private_refs}
+    for target_mod, sym in sorted(hf.private_refs - base_priv):
         findings.append(
             QualityFinding(
                 category="coupling",
@@ -337,6 +341,14 @@ def _collect_module_coupling(
     return findings
 
 
+def _build_rename_map(changed_prod: list[ChangedFile]) -> dict[str, str]:
+    return {
+        _rel_to_module(ch.old_path): _rel_to_module(ch.path)
+        for ch in changed_prod
+        if ch.old_path
+    }
+
+
 def analyze_python_coupling(
     changed_files: list[ChangedFile],
     base_root: Path,
@@ -355,8 +367,11 @@ def analyze_python_coupling(
 
     base_facts = _build_facts_map(base_root, base_prod_files)
     head_facts = _build_facts_map(head_root, head_prod_files)
+    rename_map = _build_rename_map(changed_prod)
     changed_by_mod = {_rel_to_module(ch.path): ch for ch in changed_prod}
-    findings, pre_cycles = _collect_cycle_findings(base_facts, head_facts, changed_by_mod)
+    findings, pre_cycles = _collect_cycle_findings(
+        base_facts, head_facts, changed_by_mod, rename_map
+    )
 
     empty = _ModuleFacts(frozenset(), frozenset())
     for ch in changed_prod:
@@ -366,5 +381,5 @@ def analyze_python_coupling(
             if ch.status == "A"
             else base_facts.get(_rel_to_module(ch.old_path or ch.path), empty)
         )
-        findings.extend(_collect_module_coupling(ch, bf, hf))
+        findings.extend(_collect_module_coupling(ch, bf, hf, rename_map))
     return (findings, pre_cycles)
