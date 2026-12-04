@@ -128,7 +128,7 @@ Layer 6: qmt_pilot.py (~375L, fan-out=10 [不高于基线 10]: generate_training
   - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；`ruff check --no-cache`、`lizard`、`complexipy`、`vulture` 在上述 2 文件全部 0 告警（`publish_manifest.py` 257L <= 500L，`publish_export.py` 内聚 609L）。
   - 提交：`refactor(qmt-p3): unify publish manifest contract and slim publish_export`。
 
-- [ ] **Step 3：拆解 `publish_import.py`（`publish_import_stage.py` + `publish_reconcile.py` + `publish_import.py`）**
+- [x] **Step 3：拆解 `publish_import.py`（`publish_import_stage.py` + `publish_reconcile.py` + `publish_import.py`）**
   - 实现 `backend/publish_import_stage.py`、`backend/publish_reconcile.py` 并瘦身 `backend/publish_import.py`。
   - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；`ruff check --no-cache`、`lizard`、`complexipy`、`vulture` 在上述 3 文件全部 0 告警、均 `<= 500L`。
   - 提交：`refactor(qmt-p3): decompose publish_import into staging, reconcile, and orchestrator`。
