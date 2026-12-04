@@ -50,44 +50,9 @@ struct AnalyticsExtremesCardView: View {
                     .padding(.vertical, 3)
                     .background(badgeBg, in: Capsule())
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(row.stockName)
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                        Text(row.stockCode)
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                        if row.isReviewed {
-                            Text("已复盘")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(HomeSurfaceTheme.reviewSavedColor(for: colorScheme))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    HomeSurfaceTheme.reviewSavedSoftBackground(for: colorScheme),
-                                    in: Capsule()
-                                )
-                        }
-                    }
-                    Text("\(row.startMonthText) · 最大回撤 \(row.drawdownText)")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                }
-
+                rowMetaColumn(row)
                 Spacer(minLength: 6)
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(row.profitText)
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(accent)
-                    Text(row.returnRateText)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(accent)
-                }
-                .monospacedDigit()
+                rowProfitColumn(row, accent: accent)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -98,5 +63,46 @@ struct AnalyticsExtremesCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func rowMetaColumn(_ row: AnalyticsExtremeSessionRow) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Text(row.stockName)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                Text(row.stockCode)
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                if row.isReviewed {
+                    Text("已复盘")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.reviewSavedColor(for: colorScheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            HomeSurfaceTheme.reviewSavedSoftBackground(for: colorScheme),
+                            in: Capsule()
+                        )
+                }
+            }
+            Text("\(row.startMonthText) · 最大回撤 \(row.drawdownText)")
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+        }
+    }
+
+    private func rowProfitColumn(_ row: AnalyticsExtremeSessionRow, accent: Color) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(row.profitText)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(accent)
+            Text(row.returnRateText)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(accent)
+        }
+        .monospacedDigit()
     }
 }

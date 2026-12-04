@@ -37,7 +37,8 @@ struct TrackDAnalyticsSourceGuardTests {
     func pureEnginesStayFoundationOnlyAndSpoilerFree() throws {
         let engineFiles = [
             "Sources/KlineTrainerContracts/UI/AnalyticsContent.swift",
-            "Sources/KlineTrainerContracts/UI/AnalyticsTradeDiagnostics.swift",
+            "Sources/KlineTrainerContracts/UI/AnalyticsFormatting.swift",
+            "Sources/KlineTrainerContracts/UI/AnalyticsTradeDiagnostics.swift"
         ]
         for file in engineFiles {
             let code = try squeezed(file)

@@ -15,7 +15,7 @@ struct AnalyticsDisciplineCardView: View {
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
                 ],
                 spacing: 10
             ) {

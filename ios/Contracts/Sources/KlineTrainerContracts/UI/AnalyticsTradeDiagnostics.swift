@@ -281,7 +281,7 @@ private extension AnalyticsTradeDiagnostics {
         let feeRatioText: String
         let feeRatioSubtitle: String
         if grossProfit > epsilon {
-            feeRatioText = formatUnsignedPercent(totalFees / grossProfit)
+            feeRatioText = AnalyticsFormatting.formatUnsignedPercent(totalFees / grossProfit)
             feeRatioSubtitle = "占毛盈利比"
         } else {
             feeRatioText = "—"
@@ -323,11 +323,6 @@ private extension AnalyticsTradeDiagnostics {
             return String(format: "%.1f 小时", safe * 3.0 / 60.0)
         }
         return "\(Int((safe * 3.0).rounded())) 分钟"
-    }
-
-    static func formatUnsignedPercent(_ ratio: Double) -> String {
-        guard ratio.isFinite else { return "0.00%" }
-        return String(format: "%.2f%%", abs(ratio) * 100)
     }
 
     static func formatUnsignedFeeCurrency(_ value: Double) -> String {

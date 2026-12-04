@@ -59,7 +59,7 @@ public struct AnalyticsDistributionSummary: Equatable, Sendable {
             AnalyticsDistributionBucket(id: 1, label: "小亏", count: 0, heightRatio: 0, tone: .smallLoss),
             AnalyticsDistributionBucket(id: 2, label: "持平", count: 0, heightRatio: 0, tone: .flat),
             AnalyticsDistributionBucket(id: 3, label: "小赚", count: 0, heightRatio: 0, tone: .smallWin),
-            AnalyticsDistributionBucket(id: 4, label: "大赚>5%", count: 0, heightRatio: 0, tone: .bigWin),
+            AnalyticsDistributionBucket(id: 4, label: "大赚>5%", count: 0, heightRatio: 0, tone: .bigWin)
         ],
         avgWinText: "—",
         avgLossText: "—"
@@ -299,7 +299,7 @@ private extension AnalyticsContent {
         let startCapital = max(0, sliced[0].record.totalCapital)
         let totalProfit = sliced.reduce(0.0) { $0 + $1.record.profit }
         let cumRate = startCapital > 0 ? totalProfit / startCapital : 0
-        let cumSign: ProfitSign = startCapital > 0 ? profitSign(totalProfit) : .zero
+        let cumSign: ProfitSign = startCapital > 0 ? AnalyticsFormatting.profitSign(totalProfit) : .zero
 
         let wins = sliced.filter { $0.record.profit > 0 }
         let losses = sliced.filter { $0.record.profit < 0 }
@@ -309,6 +309,30 @@ private extension AnalyticsContent {
         let profitFactorText = (avgWin > 0 && avgLoss > 0) ? String(format: "%.2f", avgWin / avgLoss) : "—"
         let expectancy = totalProfit / Double(count)
 
+        let (baselineY, points) = buildEquityCurve(sliced: sliced, startCapital: startCapital)
+        let summary = AnalyticsOverviewSummary(
+            range: range,
+            sessionCount: count,
+            isEmpty: false,
+            totalProfitText: AnalyticsFormatting.formatUnsignedRoundedCurrency(totalProfit),
+            totalProfitSign: AnalyticsFormatting.profitSign(totalProfit),
+            cumReturnRateText: AnalyticsFormatting.formatUnsignedPercent(cumRate),
+            cumReturnSign: cumSign,
+            baselineNormalizedY: baselineY,
+            winRateText: AnalyticsFormatting.formatUnsignedPercent(winRate),
+            winRateIsPositive: winRate >= 0.5,
+            profitFactorText: profitFactorText,
+            expectancyText: AnalyticsFormatting.formatUnsignedRoundedCurrency(expectancy),
+            expectancySign: AnalyticsFormatting.profitSign(expectancy)
+        )
+        return (summary, points)
+    }
+
+    static func buildEquityCurve(
+        sliced: [IndexedRecord],
+        startCapital: Double
+    ) -> (baselineY: Double, points: [AnalyticsEquityPoint]) {
+        let count = sliced.count
         let settledValues = sliced.map { max(0, $0.record.totalCapital + $0.record.profit) }
         let allValues = [startCapital] + settledValues
         let minV = allValues.min() ?? startCapital
@@ -329,39 +353,18 @@ private extension AnalyticsContent {
                 x: x,
                 y: y,
                 stockLabel: "第 \(item.seq) 局 · \(r.stockName)（\(r.startYear)/\(String(format: "%02d", r.startMonth))）",
-                settledCapitalText: formatUnsignedRoundedCurrency(settled),
-                sessionProfitText: r.profit == 0 ? "持平" : formatUnsignedRoundedCurrency(r.profit),
-                profitSign: profitSign(r.profit)
+                settledCapitalText: AnalyticsFormatting.formatUnsignedRoundedCurrency(settled),
+                sessionProfitText: r.profit == 0 ? "持平" : AnalyticsFormatting.formatUnsignedRoundedCurrency(r.profit),
+                profitSign: AnalyticsFormatting.profitSign(r.profit)
             )
         }
-
-        let summary = AnalyticsOverviewSummary(
-            range: range,
-            sessionCount: count,
-            isEmpty: false,
-            totalProfitText: formatUnsignedRoundedCurrency(totalProfit),
-            totalProfitSign: profitSign(totalProfit),
-            cumReturnRateText: formatUnsignedPercent(cumRate),
-            cumReturnSign: cumSign,
-            baselineNormalizedY: baselineY,
-            winRateText: formatUnsignedPercent(winRate),
-            winRateIsPositive: winRate >= 0.5,
-            profitFactorText: profitFactorText,
-            expectancyText: formatUnsignedRoundedCurrency(expectancy),
-            expectancySign: profitSign(expectancy)
-        )
-        return (summary, points)
+        return (baselineY, points)
     }
 
     static func buildDistribution(sliced: [IndexedRecord]) -> AnalyticsDistributionSummary {
         var counts = [0, 0, 0, 0, 0]
         for item in sliced {
-            let r = item.record.returnRate
-            if r < -0.05 { counts[0] += 1 }
-            else if r < 0 { counts[1] += 1 }
-            else if r == 0 { counts[2] += 1 }
-            else if r <= 0.05 { counts[3] += 1 }
-            else { counts[4] += 1 }
+            counts[AnalyticsFormatting.bucketIndex(forReturnRate: item.record.returnRate)] += 1
         }
         let maxCount = max(1, counts.max() ?? 1)
         let meta: [(label: String, tone: AnalyticsDistributionBucket.Tone)] = [
@@ -369,7 +372,7 @@ private extension AnalyticsContent {
             ("小亏", .smallLoss),
             ("持平", .flat),
             ("小赚", .smallWin),
-            ("大赚>5%", .bigWin),
+            ("大赚>5%", .bigWin)
         ]
         let buckets = counts.enumerated().map { idx, count in
             AnalyticsDistributionBucket(
@@ -388,8 +391,8 @@ private extension AnalyticsContent {
 
         return AnalyticsDistributionSummary(
             buckets: buckets,
-            avgWinText: avgWin > 0 ? formatUnsignedRoundedCurrency(avgWin) : "—",
-            avgLossText: avgLoss > 0 ? formatUnsignedRoundedCurrency(avgLoss) : "—"
+            avgWinText: avgWin > 0 ? AnalyticsFormatting.formatUnsignedRoundedCurrency(avgWin) : "—",
+            avgLossText: avgLoss > 0 ? AnalyticsFormatting.formatUnsignedRoundedCurrency(avgLoss) : "—"
         )
     }
 
@@ -403,7 +406,7 @@ private extension AnalyticsContent {
         let avgDd = drawdowns.reduce(0, +) / Double(count)
         let ddRatio = min(1.0, maxDd / 0.22)
 
-        let (maxWinStreak, maxLossStreak) = computeStreaks(sliced)
+        let (maxWinStreak, maxLossStreak) = AnalyticsFormatting.computeStreaks(profits: sliced.map(\.record.profit))
         let totalBuy = sliced.reduce(0) { $0 + max(0, $1.record.buyCount) }
         let totalSell = sliced.reduce(0) { $0 + max(0, $1.record.sellCount) }
         let tempoText = String(format: "%.1f / %.1f", Double(totalBuy) / Double(count), Double(totalSell) / Double(count))
@@ -412,8 +415,8 @@ private extension AnalyticsContent {
         let coverage = Double(reviewedCount) / Double(count)
 
         return AnalyticsDisciplineMetrics(
-            maxDrawdownText: formatUnsignedPercent(maxDd),
-            avgDrawdownText: "局均回撤 \(formatUnsignedPercent(avgDd))",
+            maxDrawdownText: AnalyticsFormatting.formatUnsignedPercent(maxDd),
+            avgDrawdownText: "局均回撤 \(AnalyticsFormatting.formatUnsignedPercent(avgDd))",
             drawdownBarRatio: ddRatio,
             maxWinStreak: maxWinStreak,
             maxLossStreak: maxLossStreak,
@@ -423,28 +426,6 @@ private extension AnalyticsContent {
             reviewCoverageText: "\(Int((coverage * 100).rounded()))%",
             reviewCoverageRatio: coverage
         )
-    }
-
-    static func computeStreaks(_ sliced: [IndexedRecord]) -> (Int, Int) {
-        var curWin = 0
-        var curLoss = 0
-        var bestWin = 0
-        var bestLoss = 0
-        for item in sliced {
-            if item.record.profit > 0 {
-                curWin += 1
-                curLoss = 0
-                bestWin = max(bestWin, curWin)
-            } else if item.record.profit < 0 {
-                curLoss += 1
-                curWin = 0
-                bestLoss = max(bestLoss, curLoss)
-            } else {
-                curWin = 0
-                curLoss = 0
-            }
-        }
-        return (bestWin, bestLoss)
     }
 
     static func buildExtremes(
@@ -489,35 +470,11 @@ private extension AnalyticsContent {
             stockName: r.stockName,
             stockCode: r.stockCode,
             startMonthText: "\(r.startYear)年\(String(format: "%02d", r.startMonth))月",
-            drawdownText: formatUnsignedPercent(abs(r.maxDrawdown)),
-            profitText: formatUnsignedRoundedCurrency(r.profit),
-            returnRateText: formatUnsignedPercent(r.returnRate),
-            profitSign: profitSign(r.profit),
+            drawdownText: AnalyticsFormatting.formatUnsignedPercent(abs(r.maxDrawdown)),
+            profitText: AnalyticsFormatting.formatUnsignedRoundedCurrency(r.profit),
+            returnRateText: AnalyticsFormatting.formatUnsignedPercent(r.returnRate),
+            profitSign: AnalyticsFormatting.profitSign(r.profit),
             isReviewed: isReviewed
         )
-    }
-
-    static func profitSign(_ profit: Double) -> ProfitSign {
-        if profit > 0 { return .positive }
-        if profit < 0 { return .negative }
-        return .zero
-    }
-
-    static func formatUnsignedPercent(_ ratio: Double) -> String {
-        guard ratio.isFinite else { return "0.00%" }
-        return String(format: "%.2f%%", abs(ratio) * 100)
-    }
-
-    static func formatUnsignedRoundedCurrency(_ value: Double) -> String {
-        let safe = value.isFinite ? abs(value).rounded() : 0
-        let fmt = NumberFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.numberStyle = .decimal
-        fmt.usesGroupingSeparator = true
-        fmt.groupingSeparator = ","
-        fmt.minimumFractionDigits = 0
-        fmt.maximumFractionDigits = 0
-        let formatted = fmt.string(from: NSNumber(value: safe)) ?? String(format: "%.0f", safe)
-        return "¥ \(formatted)"
     }
 }
