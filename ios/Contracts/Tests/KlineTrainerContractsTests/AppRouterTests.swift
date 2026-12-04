@@ -391,3 +391,59 @@ struct AppRouterTests {
         #expect(try f.records.listRecords(limit: nil).count == 2)
     }
 }
+
+// MARK: - Task 5: 设置路由与首页配置注入
+
+extension AppRouterTests {
+    @Test("openSettings(route:) 设置初始路由与模态，默认 .root；dismissSettings 仅关闭设置模态")
+    func openSettingsRouteAndDismiss() async {
+        let f = Self.makeRouter(seedRecords: [Self.record(id: 1)])
+        await f.router.loadHome()
+        #expect(f.router.settingsInitialRoute == .root)
+        #expect(f.router.activeModal == nil)
+
+        f.router.openSettings(route: .cache)
+        #expect(f.router.settingsInitialRoute == .cache)
+        #expect(HistoryDialogPresentation.isSettings(f.router.activeModal) == true)
+
+        f.router.dismissSettings()
+        #expect(f.router.activeModal == nil)
+
+        f.router.openSettings()
+        #expect(f.router.settingsInitialRoute == .root)
+        #expect(HistoryDialogPresentation.isSettings(f.router.activeModal) == true)
+
+        f.router.selectRecord(id: 1)
+        f.router.dismissSettings()
+        if case .history(let r)? = f.router.activeModal {
+            #expect(r.id == 1)
+        } else {
+            Issue.record("dismissSettings 不应清除非设置模态")
+        }
+    }
+
+    @Test("loadHome 正确透传 initialCapital、availableCacheCount 与 hasConfigError")
+    func loadHome_injectsOptionsFromSettingsAndCache() async {
+        let f = Self.makeRouter(
+            capital: 580_000,
+            initialCapital: 500_000,
+            seedFiles: [Self.cachedFile(id: 1), Self.cachedFile(id: 2)]
+        )
+        await f.router.loadHome()
+        #expect(f.router.homeContent.initialCapitalShort == "50 万")
+        #expect(f.router.homeContent.availableCacheCount == 2)
+        #expect(f.router.homeContent.cachePillText == "2 组可用")
+        #expect(f.router.homeContent.capitalDeltaText == "¥ 80,000.00")
+        #expect(f.router.homeContent.cumulativeReturnRateText == "16.00%")
+        #expect(f.router.homeContent.hasConfigError == false)
+
+        let errRouter = Self.makeRouter(
+            settingsLoadError: .persistence(.dbCorrupted),
+            seedFiles: []
+        )
+        await errRouter.router.loadHome()
+        #expect(errRouter.router.homeContent.hasConfigError == true)
+        #expect(errRouter.router.homeContent.availableCacheCount == 0)
+        #expect(errRouter.router.homeContent.cachePillText == "无缓存")
+    }
+}

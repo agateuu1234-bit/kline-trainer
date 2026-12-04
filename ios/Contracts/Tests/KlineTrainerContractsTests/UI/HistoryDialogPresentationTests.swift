@@ -77,4 +77,13 @@ struct HistoryDialogPresentationTests {
         #expect(HistoryDialogPresentation.sheetDismissMayApply(current: .settlement(makeRecord())) == true)
         #expect(HistoryDialogPresentation.sheetDismissMayApply(current: nil) == true)
     }
+
+    // MARK: - shouldReloadHomeOnSheetDismiss：仅 .settings 关闭触发首页刷新
+
+    @Test("shouldReloadHomeOnSheetDismiss 仅对 settings 返 true（Review Focus #5）")
+    func shouldReloadHomeOnSheetDismiss() {
+        #expect(HistoryDialogPresentation.shouldReloadHomeOnSheetDismiss(dismissedModalId: "settings") == true)
+        #expect(HistoryDialogPresentation.shouldReloadHomeOnSheetDismiss(dismissedModalId: "settlement-1") == false)
+        #expect(HistoryDialogPresentation.shouldReloadHomeOnSheetDismiss(dismissedModalId: nil) == false)
+    }
 }

@@ -34,6 +34,7 @@ public final class AppRouter {
     public private(set) var homeContent: HomeContent
     public private(set) var activeTraining: ActiveTraining?
     public var activeModal: Modal?
+    public private(set) var settingsInitialRoute: SettingsRoute = .root
     public private(set) var errorMessage: String?
 
     private var records: [TrainingRecord] = []
@@ -57,11 +58,14 @@ public final class AppRouter {
                     replaySlotRecordId: nil, reviewMarkers: [:])
     }
 
-    private func buildHomeSnapshot(throwingOnAuxiliaryReadError: Bool = false) throws -> ([TrainingRecord], HomeContent) {
+    private func buildHomeSnapshot(
+        throwingOnAuxiliaryReadError: Bool = false,
+        availableCacheCount: Int? = nil
+    ) throws -> ([TrainingRecord], HomeContent) {
         let recs = try recordRepo.listRecords(limit: nil)
         let stats = try recordRepo.statistics()
         let hasPending = (try pendingRepo.loadPending()) != nil
-        let hasCached = !cache.listAvailable().isEmpty
+        let cacheCount = availableCacheCount ?? cache.listAvailable().count
         let reviewMarkers: [Int64: ReviewMarker]
         let replaySlotId: Int64?
         if throwingOnAuxiliaryReadError {
@@ -71,10 +75,24 @@ public final class AppRouter {
             reviewMarkers = coordinator.loadReviewMarkers()
             replaySlotId = coordinator.replaySlotRecordId()
         }
-        let content = HomeContent(statistics: stats,
-                                  configuredCapital: settings.settings.totalCapital,
-                                  records: recs, hasPending: hasPending, hasCachedSets: hasCached,
-                                  replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers)
+        let sessionContext = HomeSessionContext(
+            hasPending: hasPending,
+            hasCachedSets: cacheCount > 0,
+            replaySlotRecordId: replaySlotId,
+            reviewMarkers: reviewMarkers
+        )
+        let options = HomeContentOptions(
+            initialCapital: settings.settings.initialCapital,
+            availableCacheCount: cacheCount,
+            hasConfigError: settings.loadError != nil
+        )
+        let content = HomeContent(
+            statistics: stats,
+            configuredCapital: settings.settings.totalCapital,
+            records: recs,
+            sessionContext: sessionContext,
+            options: options
+        )
         return (recs, content)
     }
 
@@ -86,7 +104,11 @@ public final class AppRouter {
 
     public func loadHome() async {
         do {
-            let (recs, content) = try buildHomeSnapshot()
+            let cacheManager = self.cache
+            let availableCount = await Task.detached(priority: .userInitiated) { [cacheManager] in
+                cacheManager.listAvailable().count
+            }.value
+            let (recs, content) = try buildHomeSnapshot(availableCacheCount: availableCount)
             self.records = recs
             self.homeContent = content
         } catch {
@@ -162,7 +184,16 @@ public final class AppRouter {
         coordinator.hasReviewInProgress(recordId: id)
     }
 
-    public func openSettings() { activeModal = .settings }
+    public func openSettings(route: SettingsRoute = .root) {
+        settingsInitialRoute = route
+        activeModal = .settings
+    }
+
+    public func dismissSettings() {
+        if case .settings = activeModal {
+            activeModal = nil
+        }
+    }
 
     public func exitTraining() async {
         activeTraining = nil            // 经 TrainingView「返回」按钮触发，其 lifecycle.back() 已 saveProgress+endSession；此处不再 endSession 防双调
@@ -234,5 +265,120 @@ public final class AppRouter {
 
     func setError(_ error: Error) {
         errorMessage = (error as? AppError)?.userMessage ?? "操作失败"
+    }
+}
+
+extension AppRouter: CacheManagementService {
+    private struct BatchDeleteSummary: Sendable {
+        let deletedCount: Int
+        let failedCount: Int
+        let freedBytes: Int64
+    }
+
+    public func loadCacheInventory() async -> (items: [CachedSetDisplayItem], protection: CacheProtectionState) {
+        await coordinator.inspectCachedItems()
+    }
+
+    public func deleteCachedSet(_ file: TrainingSetFile) async -> CacheDeleteOutcome {
+        guard activeTraining == nil else { return .blockedByActiveTraining }
+        switch coordinator.inspectCacheProtection() {
+        case .unknown:
+            return .blockedByProtectionUnknown
+        case .known(let protectedFilenames):
+            guard !protectedFilenames.contains(file.filename) else {
+                return .blockedByPending
+            }
+        }
+        let cacheManager = self.cache
+        let outcome = await Task.detached(priority: .userInitiated) {
+            let freedBytes = CacheFileSizeReader.byteSize(at: file.localURL)
+            do {
+                try cacheManager.delete(file)
+                return CacheDeleteOutcome.deleted(freedBytes: freedBytes)
+            } catch {
+                let appError = (error as? AppError)
+                    ?? .internalError(module: "AppRouter", detail: String(describing: error))
+                return CacheDeleteOutcome.failed(appError)
+            }
+        }.value
+        if case .deleted = outcome {
+            await loadHome()
+        }
+        return outcome
+    }
+
+    public func clearDeletableCachedSets() async -> CacheClearOutcome {
+        guard activeTraining == nil else {
+            return CacheClearOutcome(
+                deletedCount: 0,
+                skippedProtectedCount: 0,
+                failedCount: 0,
+                freedBytes: 0,
+                blockedByActiveTraining: true
+            )
+        }
+        let cacheManager = self.cache
+        let files = await Task.detached(priority: .userInitiated) { [cacheManager] in
+            cacheManager.listAvailable()
+        }.value
+        guard activeTraining == nil else {
+            return CacheClearOutcome(
+                deletedCount: 0,
+                skippedProtectedCount: 0,
+                failedCount: 0,
+                freedBytes: 0,
+                blockedByActiveTraining: true
+            )
+        }
+        guard case .known(let protectedFilenames) = coordinator.inspectCacheProtection() else {
+            return CacheClearOutcome(
+                deletedCount: 0,
+                skippedProtectedCount: files.count,
+                failedCount: 0,
+                freedBytes: 0
+            )
+        }
+        let deletable = files.filter { !protectedFilenames.contains($0.filename) }
+        let skippedCount = files.count - deletable.count
+        guard !deletable.isEmpty else {
+            return CacheClearOutcome(
+                deletedCount: 0,
+                skippedProtectedCount: skippedCount,
+                failedCount: 0,
+                freedBytes: 0
+            )
+        }
+        let summary = await Task.detached(priority: .userInitiated) {
+            Self.deleteBatch(deletable, using: cacheManager)
+        }.value
+        if summary.deletedCount > 0 {
+            await loadHome()
+        }
+        return CacheClearOutcome(
+            deletedCount: summary.deletedCount,
+            skippedProtectedCount: skippedCount,
+            failedCount: summary.failedCount,
+            freedBytes: summary.freedBytes
+        )
+    }
+
+    nonisolated private static func deleteBatch(
+        _ files: [TrainingSetFile],
+        using cacheManager: any CacheManager
+    ) -> BatchDeleteSummary {
+        var deletedCount = 0
+        var failedCount = 0
+        var freedBytes: Int64 = 0
+        for file in files {
+            let size = CacheFileSizeReader.byteSize(at: file.localURL)
+            do {
+                try cacheManager.delete(file)
+                deletedCount += 1
+                freedBytes += size
+            } catch {
+                failedCount += 1
+            }
+        }
+        return BatchDeleteSummary(deletedCount: deletedCount, failedCount: failedCount, freedBytes: freedBytes)
     }
 }
