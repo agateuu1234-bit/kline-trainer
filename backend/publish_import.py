@@ -36,8 +36,11 @@ from generate_training_sets import B2_GENERATION_LOCK_KEY, SCHEMA_VERSION
 from qmt_fsroot import (
     BoundaryError,
     CloseFd,
+    LockDisciplineError,
+    LockUnavailableError,
     PathDisciplineError,
     PathEscapeError,
+    acquire_lock,
     assert_distinct_inodes,
     assert_no_path_overlap,
     close_fd_or_note,
@@ -65,6 +68,7 @@ from training_set_validate import (
 
 MANIFEST_VERSION = MANIFEST_FORMAT_VERSION
 INCOMING_DIR_NAME = ".incoming"
+IMPORT_LOCK_FILENAME = ".publish_import.lock"
 _MAX_TAR_MEMBERS = MAX_BUNDLE_MEMBERS
 _MAX_TAR_TOTAL_BYTES = MAX_BUNDLE_TOTAL_BYTES
 _MAX_MANIFEST_BYTES = MAX_MANIFEST_BYTES
@@ -1255,15 +1259,35 @@ def _is_regular_bundle_file(norm_bundle: str) -> bool:
     return stat.S_ISREG(st.st_mode)
 
 
-def _stage_bundle_under_target(
-    stack: ExitStack, norm_target: str, norm_bundle: str
-) -> tuple[str, list[ManifestItem], int, int]:
+def _acquire_target_import_lock(target_fd: int) -> int:
+    try:
+        return acquire_lock(
+            target_fd, IMPORT_LOCK_FILENAME, exclusive=True, create=True
+        )
+    except LockUnavailableError as exc:
+        raise PublishLockBusyError(
+            f"目标目录发布锁 {IMPORT_LOCK_FILENAME!r} 正被其他导入进程持有"
+        ) from exc
+    except (LockDisciplineError, OSError) as exc:
+        raise PublishImportError(
+            f"无法获取目标目录发布锁 {IMPORT_LOCK_FILENAME!r}: {exc}"
+        ) from exc
+
+
+def _open_and_lock_target(stack: ExitStack, norm_target: str) -> int:
     try:
         target_fd = open_root(norm_target, create_leaf=False)
         stack.callback(close_fd_or_note, target_fd, None)
     except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
         raise PublishImportError(f"无法打开 target_dir {norm_target}: {exc}") from exc
+    import_lock_fd = _acquire_target_import_lock(target_fd)
+    stack.callback(close_fd_or_note, import_lock_fd, None)
+    return target_fd
 
+
+def _stage_bundle_under_target(
+    stack: ExitStack, target_fd: int, norm_target: str, norm_bundle: str
+) -> tuple[str, list[ManifestItem], int]:
     stage_fd, stage_name = _ensure_incoming_subdir(target_fd)
     incoming_root = Path(norm_target) / INCOMING_DIR_NAME
     stage_dir_path = incoming_root / stage_name
@@ -1275,7 +1299,22 @@ def _stage_bundle_under_target(
     else:
         bundle_id, items = _stage_from_directory(norm_bundle, target_fd, stage_fd)
     _validate_all_staged_zips(stage_dir_path, stage_fd, items)
-    return bundle_id, items, target_fd, stage_fd
+    return bundle_id, items, stage_fd
+
+
+async def _finalize_import_conn(
+    active_conn: Any, conn_state: _ConnState, pending: BaseException | None
+) -> None:
+    if conn_state.locked:
+        with suppress(Exception):
+            await _release_session_lock(active_conn)
+    if conn_state.needs_close:
+        try:
+            await active_conn.close()
+        except Exception as close_exc:
+            if pending is None:
+                raise
+            pending.add_note(f"关闭数据库连接失败: {close_exc}")
 
 
 async def import_publish_bundle(
@@ -1294,21 +1333,25 @@ async def import_publish_bundle(
     except (BoundaryError, PathDisciplineError) as exc:
         raise PublishImportError(f"路径边界校验失败: {exc}") from exc
 
-    active_dsn = (
-        None if conn is not None else (dsn if dsn is not None else os.environ.get("DATABASE_URL"))
-    )
-    reconcile_dsn = dsn if conn is not None else active_dsn
+    if conn is not None:
+        _assert_connection_idle(conn)
+        active_dsn = None
+        reconcile_dsn = dsn
+    else:
+        active_dsn = dsn if dsn is not None else os.environ.get("DATABASE_URL")
+        reconcile_dsn = active_dsn
 
-    active_conn, owns_conn = await _connect_import_db(active_dsn, conn)
-    conn_state = _ConnState(locked=False, needs_close=owns_conn)
-    pending: BaseException | None = None
-    try:
-        await _acquire_session_lock(active_conn)
-        conn_state.locked = True
-        db_identity = await _fetch_db_identity(active_conn)
-        with ExitStack() as stack:
-            bundle_id, items, target_fd, stage_fd = _stage_bundle_under_target(
-                stack, norm_target, norm_bundle
+    with ExitStack() as stack:
+        target_fd = _open_and_lock_target(stack, norm_target)
+        active_conn, owns_conn = await _connect_import_db(active_dsn, conn)
+        conn_state = _ConnState(locked=False, needs_close=owns_conn)
+        pending: BaseException | None = None
+        try:
+            await _acquire_session_lock(active_conn)
+            conn_state.locked = True
+            db_identity = await _fetch_db_identity(active_conn)
+            bundle_id, items, stage_fd = _stage_bundle_under_target(
+                stack, target_fd, norm_target, norm_bundle
             )
             ctx = _ImportExecContext(
                 bundle_id=bundle_id,
@@ -1322,20 +1365,11 @@ async def import_publish_bundle(
                 db_identity=db_identity,
             )
             return await _execute_locked_import(active_conn, ctx, conn_state)
-    except BaseException as exc:
-        pending = exc
-        raise
-    finally:
-        if conn_state.locked:
-            with suppress(Exception):
-                await _release_session_lock(active_conn)
-        if conn_state.needs_close:
-            try:
-                await active_conn.close()
-            except Exception as close_exc:
-                if pending is None:
-                    raise
-                pending.add_note(f"关闭数据库连接失败: {close_exc}")
+        except BaseException as exc:
+            pending = exc
+            raise
+        finally:
+            await _finalize_import_conn(active_conn, conn_state, pending)
 
 
 def _build_parser() -> argparse.ArgumentParser:

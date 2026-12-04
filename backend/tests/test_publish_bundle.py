@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import struct
 import tarfile
+import threading
 from typing import Any
 from uuid import uuid4
 import zipfile
@@ -1407,27 +1408,39 @@ def test_import_retains_placed_files_on_tx_proof_disconnect_and_adoption(tmp_pat
 
     target_dir = tmp_path / "target"
     target_dir.mkdir()
-    second_result: dict[str, Any] = {}
+    concurrent_blocked = {"raised": False}
 
-    async def _drop_then_adopt(conn1: _FakeProdConn) -> None:
-        # Simulate PG disconnect after placement/INSERT: rolls back tx1 and frees advisory lock
+    async def _drop_then_probe(conn1: _FakeProdConn) -> None:
+        # Simulate PG disconnect after placement/INSERT: rolls back tx1 and frees PG lock,
+        # while local .publish_import.lock MUST still block any concurrent importer!
         conn1.store.on_tx_proof = None
         assert conn1.active_tx is not None
         await conn1.active_tx.rollback()
         conn1.dropped = True
         conn1.store.lock_held = False
-        # Concurrent importer 2 acquires lock, adopts already-placed ZIPs, and commits
-        second_result["res"] = await import_publish_bundle(
-            bundle_tgz, target_dir, conn=_FakeProdConn(conn1.store)
-        )
+        try:
+            await import_publish_bundle(
+                bundle_tgz, target_dir, conn=_FakeProdConn(conn1.store)
+            )
+        except PublishLockBusyError:
+            concurrent_blocked["raised"] = True
         raise ConnectionResetError("connection dropped during tx_proof")
 
-    store = _FakeProdStore(on_tx_proof=_drop_then_adopt)
+    store = _FakeProdStore(on_tx_proof=_drop_then_probe)
     with pytest.raises(ConnectionResetError, match="during tx_proof"):
         asyncio.run(import_publish_bundle(bundle_tgz, target_dir, conn=_FakeProdConn(store)))
 
-    assert second_result["res"].inserted == 2
-    assert set(second_result["res"].adopted_orphans) == {it["relative_path"] for it in items}
+    assert concurrent_blocked["raised"] is True
+    # Placed files are retained (not unlinked on uncertain rollback) for subsequent adoption
+    for it in items:
+        assert (target_dir / it["relative_path"]).is_file()
+
+    # After Importer 1 exits and releases .publish_import.lock, retry adopts orphans and commits
+    retry_res = asyncio.run(
+        import_publish_bundle(bundle_tgz, target_dir, conn=_FakeProdConn(store))
+    )
+    assert retry_res.inserted == 2
+    assert set(retry_res.adopted_orphans) == {it["relative_path"] for it in items}
     assert len(store.rows) == 2
     for it in items:
         assert (target_dir / it["relative_path"]).is_file()
@@ -1585,3 +1598,86 @@ def test_publish_export_succeeds_on_readonly_pilot_directory(tmp_path):
             d.chmod(0o755)
         for p in all_files:
             p.chmod(0o644)
+
+
+def test_local_import_flock_blocks_concurrent_adopter_when_pg_ownership_drops_before_unlink(
+    tmp_path, monkeypatch
+):
+    pilot_dir = tmp_path / "pilot"
+    _write_pilot_success_dir(pilot_dir)
+    bundle_tgz = tmp_path / "bundle.tar.gz"
+    export_publish_bundle(pilot_dir, bundle_tgz, bundle_id="b-race-window")
+    real_unlink = publish_import._unlink_newly_created
+
+    for mode_label in ("precommit_rollback", "unknown_commit_reconcile"):
+        target_dir = tmp_path / f"target_{mode_label}"
+        target_dir.mkdir()
+        if mode_label == "precommit_rollback":
+            store = _FakeProdStore(fail_on_insert=True)
+            recon_factory = None
+            expected_exc: tuple[type[BaseException], str] = (RuntimeError, "insert error")
+        else:
+            store = _FakeProdStore(commit_mode="dropped_then_err")
+
+            async def _recon_conn(st: _FakeProdStore = store) -> _FakeProdConn:
+                return _FakeProdConn(st)
+
+            recon_factory = _recon_conn
+            expected_exc = (ConnectionResetError, "before server COMMIT")
+
+        probe_state: dict[str, Any] = {"called": False, "blocked": False, "err": None}
+
+        def _spy_unlink_with_pg_loss(
+            target_fd: int,
+            newly_created: list[str],
+            *,
+            st: _FakeProdStore = store,
+            tdir: Path = target_dir,
+            state: dict[str, Any] = probe_state,
+        ) -> None:
+            state["called"] = True
+            # Drop PG advisory lock ownership AFTER positive check and BEFORE unlink
+            st.lock_held = False
+
+            def _try_concurrent() -> None:
+                try:
+                    asyncio.run(import_publish_bundle(bundle_tgz, tdir, conn=_FakeProdConn(st)))
+                except PublishLockBusyError:
+                    state["blocked"] = True
+                except BaseException as exc:
+                    state["err"] = exc
+
+            worker = threading.Thread(target=_try_concurrent)
+            worker.start()
+            worker.join(timeout=10.0)
+            assert not worker.is_alive()
+            real_unlink(target_fd, newly_created)
+
+        monkeypatch.setattr(publish_import, "_unlink_newly_created", _spy_unlink_with_pg_loss)
+        try:
+            with pytest.raises(expected_exc[0], match=expected_exc[1]):
+                asyncio.run(
+                    import_publish_bundle(
+                        bundle_tgz,
+                        target_dir,
+                        conn=_FakeProdConn(store),
+                        reconnect_factory=recon_factory,
+                    )
+                )
+        finally:
+            monkeypatch.setattr(publish_import, "_unlink_newly_created", real_unlink)
+
+        assert probe_state["called"] is True
+        assert probe_state["err"] is None
+        assert probe_state["blocked"] is True
+        assert not store.rows
+        assert not list(target_dir.glob("*.zip"))
+
+        # Subsequent retry after lock release imports cleanly
+        store.fail_on_insert = False
+        store.commit_mode = "ok"
+        res_ok = asyncio.run(
+            import_publish_bundle(bundle_tgz, target_dir, conn=_FakeProdConn(store))
+        )
+        assert res_ok.inserted == 2
+        assert len(list(target_dir.glob("*.zip"))) == 2
