@@ -2,7 +2,7 @@
 // Spec: docs/superpowers/specs/2026-12-04-performance-analytics-design.md §4.2
 //
 // 平台无关纯函数战绩分析聚合引擎：严格仅 import Foundation，macOS host swift test 全测。
-// 全量格式化自包含，严禁出现 +/- 正负号与 ! 强解包；不接触 pending_training / pending_replay。
+// 全量格式化自包含，严禁出现 +/- 正负号与 ! 强解包；严守防剧透红线，仅消费已结束历史记录。
 
 import Foundation
 
