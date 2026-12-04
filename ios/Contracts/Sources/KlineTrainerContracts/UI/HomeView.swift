@@ -55,8 +55,6 @@ public struct HomeViewActions {
 public struct HomeView: View {
     private let content: HomeContent
     private let actions: HomeViewActions
-    private let isSettingsPresented: Binding<Bool>
-    private let settingsContent: () -> AnyView
 
     @State private var isPrivacyHidden = false
     @State private var selectedFilter: HomeHistoryFilter = .all
@@ -65,8 +63,6 @@ public struct HomeView: View {
     public init(content: HomeContent, actions: HomeViewActions) {
         self.content = content
         self.actions = actions
-        self.isSettingsPresented = .constant(false)
-        self.settingsContent = { AnyView(EmptyView()) }
     }
 
     public init(content: HomeContent,
@@ -86,30 +82,6 @@ public struct HomeView: View {
                 )
             )
         )
-    }
-
-    /// 过渡态保留 Popover init（Task 7 切换 AppRootView 为 Sheet 后移除）。
-    public init<SettingsContent: View>(
-        content: HomeContent,
-        onStartTraining: @escaping () -> Void,
-        onContinueTraining: @escaping () -> Void,
-        onSelectRecord: @escaping (Int64) -> Void,
-        onOpenSettings: @escaping () -> Void,
-        isSettingsPresented: Binding<Bool>,
-        @ViewBuilder settingsContent: @escaping () -> SettingsContent
-    ) {
-        self.content = content
-        self.actions = HomeViewActions(
-            primary: HomePrimaryActions(
-                onStartTraining: onStartTraining, onContinueTraining: onContinueTraining, onSelectRecord: onSelectRecord
-            ),
-            settings: HomeSettingsNavigationActions(
-                onOpenSettings: onOpenSettings, onOpenCacheManagement: onOpenSettings,
-                onOpenInitialCapital: onOpenSettings, onRecoverSettings: onOpenSettings
-            )
-        )
-        self.isSettingsPresented = isSettingsPresented
-        self.settingsContent = { AnyView(settingsContent()) }
     }
 
     public var body: some View {
@@ -196,13 +168,6 @@ public struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("设置")
-        .popover(isPresented: isSettingsPresented) {
-            ScrollView {
-                settingsContent()
-            }
-            .frame(minWidth: 280, idealWidth: 300, maxWidth: 320, maxHeight: 480)
-            .presentationCompactAdaptation(.popover)
-        }
     }
 
     private var configErrorBanner: some View {
@@ -211,13 +176,16 @@ public struct HomeView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("前往恢复", action: actions.settings.onRecoverSettings)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(HomeSurfaceTheme.profitColor(for: colorScheme), in: RoundedRectangle(cornerRadius: 8))
-                .buttonStyle(.plain)
+            Button(action: actions.settings.onRecoverSettings) {
+                Text("前往恢复")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(HomeSurfaceTheme.profitColor(for: colorScheme), in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 11)
@@ -474,13 +442,11 @@ private func previewRecords() -> [TrainingRecord] {
 
 #Preview("有历史 + 继续训练") {
     HomeView(content: .preview(records: previewRecords()),
-             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {},
-             isSettingsPresented: .constant(false), settingsContent: { EmptyView() })
+             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {})
 }
 
 #Preview("空历史 + 空缓存") {
     HomeView(content: .preview(hasPending: false, hasCachedSets: false, records: []),
-             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {},
-             isSettingsPresented: .constant(false), settingsContent: { EmptyView() })
+             onStartTraining: {}, onContinueTraining: {}, onSelectRecord: { _ in }, onOpenSettings: {})
 }
 #endif
