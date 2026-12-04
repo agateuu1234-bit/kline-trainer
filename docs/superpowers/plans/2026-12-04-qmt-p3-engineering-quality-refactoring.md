@@ -138,7 +138,7 @@ Layer 6: qmt_pilot.py (~375L, fan-out=10 [不高于基线 10]: generate_training
   - 验证：`pytest backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs`（`44 passed`）；全部 9 个 P3 生产文件 `ruff`/`lizard`/`complexipy`/`vulture` 0 告警、均 `<= 500L`、新文件扇出 `<= 6`、`qmt_pilot.py` 扇出 `<= 10`。
   - 提交：`refactor(qmt-p3): split qmt_pilot into report, audit, and orchestrator`。
 
-- [ ] **Step 5：重构 P3 测试集、解耦环形互引并固化 AST/API 守卫**
+- [x] **Step 5：重构 P3 测试集、解耦环形互引并固化 AST/API 守卫**
   - 新增 `backend/tests/p3_test_helpers.py`、`backend/tests/test_training_set_validate.py`，并重构 `test_qmt_pilot.py`、`test_publish_bundle.py`、`publish_compose_e2e.py`。
   - 验证：`pytest backend/tests/test_training_set_validate.py backend/tests/test_qmt_pilot.py backend/tests/test_publish_bundle.py -q -rs` 全过且 0 skipped；`pytest --collect-only -q backend/tests/publish_compose_e2e.py` 无导入错误。
   - 提交：`refactor(qmt-p3): decouple P3 test fixtures, split validator tests, and add DAG guardrails`。

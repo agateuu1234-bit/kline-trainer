@@ -45,9 +45,6 @@ from publish_manifest import (
     PublishUnknownCommitError,
 )
 from publish_reconcile import (
-    SELECT_DB_IDENTITY_SQL as _SELECT_DB_IDENTITY_SQL,
-    SELECT_RECONCILE_AUTHORITY_SQL as _SELECT_RECONCILE_AUTHORITY_SQL,
-    SELECT_TX_PROOF_SQL as _SELECT_TX_PROOF_SQL,
     CommitDetails,
     CommitPhaseError,
     ConnState,
@@ -59,7 +56,6 @@ from publish_reconcile import (
     fetch_db_identity,
     finalize_import_conn,
     insert_all_new_items,
-    parse_pg_lsn as _parse_pg_lsn,
     partition_replay_vs_new,
     reconcile_unknown_commit,
     release_session_lock,
@@ -99,10 +95,6 @@ __all__ = [
     "PublishLockBusyError",
     "PublishUnknownCommitError",
     "_BoundedReadStream",
-    "_SELECT_DB_IDENTITY_SQL",
-    "_SELECT_RECONCILE_AUTHORITY_SQL",
-    "_SELECT_TX_PROOF_SQL",
-    "_parse_pg_lsn",
     "import_publish_bundle",
     "main",
 ]
