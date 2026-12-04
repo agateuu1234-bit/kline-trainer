@@ -66,6 +66,17 @@ public final class InMemoryRecordRepository: RecordRepository, @unchecked Sendab
     private var ops: [Int64: [TradeOperation]] = [:]
     private var drawings: [Int64: [DrawingObject]] = [:]
     private var nextId: Int64 = 1
+    private var _loadTradeOperationsCallCount = 0
+    private var _failNextLoadTradeOperations: AppError?
+
+    public var loadTradeOperationsCallCount: Int {
+        lock.lock(); defer { lock.unlock() }; return _loadTradeOperationsCallCount
+    }
+
+    public var failNextLoadTradeOperations: AppError? {
+        get { lock.lock(); defer { lock.unlock() }; return _failNextLoadTradeOperations }
+        set { lock.lock(); defer { lock.unlock() }; _failNextLoadTradeOperations = newValue }
+    }
 
     public init() {}
 
@@ -126,6 +137,24 @@ public final class InMemoryRecordRepository: RecordRepository, @unchecked Sendab
         let latest = sortedRecordsLocked().first
         let cap = latest.map { $0.totalCapital + $0.profit } ?? 0
         return (total, wins, cap)
+    }
+
+    public func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
+        lock.lock(); defer { lock.unlock() }
+        _loadTradeOperationsCallCount += 1
+        if let err = _failNextLoadTradeOperations {
+            _failNextLoadTradeOperations = nil
+            throw err
+        }
+        let uniqueIds = Set(recordIds)
+        guard !uniqueIds.isEmpty else { return [:] }
+        var result: [Int64: [TradeOperation]] = [:]
+        for id in uniqueIds {
+            if let recordOps = ops[id], !recordOps.isEmpty {
+                result[id] = recordOps
+            }
+        }
+        return result
     }
 }
 

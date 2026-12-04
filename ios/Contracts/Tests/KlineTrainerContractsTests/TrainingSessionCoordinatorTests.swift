@@ -30,8 +30,8 @@ struct PersistenceProtocolsShapeTests {
         let _: any TrainingSetReader = Stub()
     }
 
-    // P4 RecordRepository
-    @Test("RecordRepository: Sendable + 4 方法照 spec line 1870")
+    // P4 RecordRepository（4 核心方法 + loadTradeOperations 默认扩展兜底）
+    @Test("RecordRepository: Sendable + 4 核心方法 + loadTradeOperations 默认扩展照 spec line 1870")
     func recordRepoShape() {
         struct Stub: RecordRepository {
             func insertRecord(_: TrainingRecord, ops: [TradeOperation], drawings: [DrawingObject]) throws -> Int64 { fatalError() }

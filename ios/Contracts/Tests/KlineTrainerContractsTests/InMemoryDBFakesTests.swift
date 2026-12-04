@@ -104,6 +104,46 @@ final class InMemoryDBFakesTests: XCTestCase {
         XCTAssertEqual(try repo.listRecords(limit: 0).count, 0)   // 0 = 空（合法 prefix）
     }
 
+    func test_recordRepo_loadTradeOperations_batchMatchesPersistenceSemanticsAndTracksCalls() throws {
+        let repo = InMemoryRecordRepository()
+        let op1 = makeOp(direction: .buy)
+        let op2 = makeOp(direction: .sell)
+        let id1 = try repo.insertRecord(makeRecord(id: nil, createdAt: 100), ops: [op1, op2], drawings: [])
+        let id2 = try repo.insertRecord(makeRecord(id: nil, createdAt: 200), ops: [], drawings: [])
+
+        let result = try repo.loadTradeOperations(recordIds: [id1, id1, id2, 999])
+        XCTAssertEqual(Set(result.keys), [id1])
+        XCTAssertEqual(result[id1], [op1, op2])
+        XCTAssertNil(result[id2])
+        XCTAssertEqual(repo.loadTradeOperationsCallCount, 1)
+
+        repo.failNextLoadTradeOperations = .persistence(.dbCorrupted)
+        XCTAssertThrowsError(try repo.loadTradeOperations(recordIds: [id1])) { err in
+            guard case AppError.persistence(.dbCorrupted) = err else {
+                XCTFail("expected .dbCorrupted, got \(err)"); return
+            }
+        }
+        // error cleared on next call
+        XCTAssertEqual(try repo.loadTradeOperations(recordIds: [id1])[id1]?.count, 2)
+    }
+
+    func test_recordRepo_defaultExtension_throwsInternalErrorWhenUnimplemented() {
+        struct BareRepo: RecordRepository {
+            func insertRecord(_: TrainingRecord, ops: [TradeOperation], drawings: [DrawingObject]) throws -> Int64 { 1 }
+            func listRecords(limit: Int?) throws -> [TrainingRecord] { [] }
+            func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+                fatalError("unused")
+            }
+            func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) { (0, 0, 0) }
+        }
+        XCTAssertThrowsError(try BareRepo().loadTradeOperations(recordIds: [1])) { err in
+            guard case AppError.internalError(let module, _) = err else {
+                XCTFail("expected .internalError, got \(err)"); return
+            }
+            XCTAssertEqual(module, "RecordRepository")
+        }
+    }
+
     // MARK: - InMemoryPendingTrainingRepository
 
     func test_pendingRepo_save_load_clear_round_trip() throws {

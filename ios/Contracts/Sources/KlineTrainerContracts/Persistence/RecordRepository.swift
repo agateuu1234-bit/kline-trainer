@@ -8,4 +8,14 @@ public protocol RecordRepository: Sendable {
     func listRecords(limit: Int?) throws -> [TrainingRecord]
     func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject])
     func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double)
+    func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]]
+}
+
+public extension RecordRepository {
+    func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
+        throw AppError.internalError(
+            module: "RecordRepository",
+            detail: "loadTradeOperations(recordIds:) unimplemented"
+        )
+    }
 }
