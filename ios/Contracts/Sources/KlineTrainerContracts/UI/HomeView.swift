@@ -261,11 +261,11 @@ public struct HomeView: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 13)
-            .background(
-                HomeSurfaceTheme.accentGradient(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .shadow(color: HomeSurfaceTheme.accentColor(for: colorScheme).opacity(0.28), radius: 10, x: 0, y: 4)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(HomeSurfaceTheme.accentGradient(for: colorScheme))
+                    .shadow(color: HomeSurfaceTheme.accentColor(for: colorScheme).opacity(0.28), radius: 10, x: 0, y: 4)
+            }
         }
         .buttonStyle(.plain)
     }
@@ -346,7 +346,12 @@ private struct HomeHistorySection: View {
                         Button {
                             onSelectRecord(row.id)
                         } label: {
-                            HomeHistoryCardRow(row: row, isPrivacyHidden: isPrivacyHidden)
+                            HomeHistoryCardRow(
+                                row: row,
+                                isPrivacyHidden: isPrivacyHidden,
+                                colorScheme: colorScheme
+                            )
+                            .equatable()
                         }
                         .buttonStyle(.plain)
                     }

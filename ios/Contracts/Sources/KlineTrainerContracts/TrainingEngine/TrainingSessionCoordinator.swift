@@ -430,10 +430,10 @@ extension TrainingSessionCoordinator {
         timeZone: TimeZone = .current
     ) async -> (items: [CachedSetDisplayItem], protection: CacheProtectionState) {
         let protection = inspectCacheProtection()
-        let files = cache.listAvailable()
+        let cacheManager = cache
         let factory = dbFactory
-        let items = await Task.detached(priority: .userInitiated) { [files, factory, protection, timeZone] in
-            files.map { file in
+        let items = await Task.detached(priority: .userInitiated) { [cacheManager, factory, protection, timeZone] in
+            cacheManager.listAvailable().map { file in
                 let sizeBytes = CacheFileSizeReader.byteSize(at: file.localURL)
                 let metadata = CacheSetMetadataReader.read(file: file, dbFactory: factory, timeZone: timeZone)
                 return CachedSetDisplayItem(

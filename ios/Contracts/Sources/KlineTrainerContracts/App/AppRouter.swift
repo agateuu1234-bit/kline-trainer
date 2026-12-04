@@ -58,11 +58,14 @@ public final class AppRouter {
                     replaySlotRecordId: nil, reviewMarkers: [:])
     }
 
-    private func buildHomeSnapshot(throwingOnAuxiliaryReadError: Bool = false) throws -> ([TrainingRecord], HomeContent) {
+    private func buildHomeSnapshot(
+        throwingOnAuxiliaryReadError: Bool = false,
+        availableCacheCount: Int? = nil
+    ) throws -> ([TrainingRecord], HomeContent) {
         let recs = try recordRepo.listRecords(limit: nil)
         let stats = try recordRepo.statistics()
         let hasPending = (try pendingRepo.loadPending()) != nil
-        let availableFiles = cache.listAvailable()
+        let cacheCount = availableCacheCount ?? cache.listAvailable().count
         let reviewMarkers: [Int64: ReviewMarker]
         let replaySlotId: Int64?
         if throwingOnAuxiliaryReadError {
@@ -74,13 +77,13 @@ public final class AppRouter {
         }
         let sessionContext = HomeSessionContext(
             hasPending: hasPending,
-            hasCachedSets: !availableFiles.isEmpty,
+            hasCachedSets: cacheCount > 0,
             replaySlotRecordId: replaySlotId,
             reviewMarkers: reviewMarkers
         )
         let options = HomeContentOptions(
             initialCapital: settings.settings.initialCapital,
-            availableCacheCount: availableFiles.count,
+            availableCacheCount: cacheCount,
             hasConfigError: settings.loadError != nil
         )
         let content = HomeContent(
@@ -101,7 +104,11 @@ public final class AppRouter {
 
     public func loadHome() async {
         do {
-            let (recs, content) = try buildHomeSnapshot()
+            let cacheManager = self.cache
+            let availableCount = await Task.detached(priority: .userInitiated) { [cacheManager] in
+                cacheManager.listAvailable().count
+            }.value
+            let (recs, content) = try buildHomeSnapshot(availableCacheCount: availableCount)
             self.records = recs
             self.homeContent = content
         } catch {
@@ -310,7 +317,19 @@ extension AppRouter: CacheManagementService {
                 blockedByActiveTraining: true
             )
         }
-        let files = cache.listAvailable()
+        let cacheManager = self.cache
+        let files = await Task.detached(priority: .userInitiated) { [cacheManager] in
+            cacheManager.listAvailable()
+        }.value
+        guard activeTraining == nil else {
+            return CacheClearOutcome(
+                deletedCount: 0,
+                skippedProtectedCount: 0,
+                failedCount: 0,
+                freedBytes: 0,
+                blockedByActiveTraining: true
+            )
+        }
         guard case .known(let protectedFilenames) = coordinator.inspectCacheProtection() else {
             return CacheClearOutcome(
                 deletedCount: 0,
@@ -329,7 +348,6 @@ extension AppRouter: CacheManagementService {
                 freedBytes: 0
             )
         }
-        let cacheManager = self.cache
         let summary = await Task.detached(priority: .userInitiated) {
             Self.deleteBatch(deletable, using: cacheManager)
         }.value

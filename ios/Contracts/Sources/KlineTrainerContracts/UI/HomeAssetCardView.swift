@@ -32,15 +32,20 @@ public struct HomeAssetCardView: View {
         .padding(.horizontal, 16)
         .padding(.top, 16)
         .padding(.bottom, 14)
-        .background(
-            HomeSurfaceTheme.cardBackground(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-        )
+        .background {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(HomeSurfaceTheme.cardBackground(for: colorScheme))
+                .shadow(
+                    color: colorScheme == .light ? HomeSurfaceTheme.cardShadowColor(for: colorScheme) : .clear,
+                    radius: colorScheme == .light ? 8 : 0,
+                    x: 0,
+                    y: colorScheme == .light ? 3 : 0
+                )
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
         )
-        .shadow(color: HomeSurfaceTheme.cardShadowColor(for: colorScheme), radius: 8, x: 0, y: 3)
     }
 
     private var topRow: some View {
@@ -192,33 +197,37 @@ public struct HomeSparklineCanvas: View {
     }
 
     public var body: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
+        Canvas { context, size in
             if sparkline.isEmpty {
-                emptyBaseline(in: size)
-            } else {
-                let coords = mappedPoints(in: size)
-                let stroke = strokeColor
-                ZStack {
-                    if coords.count >= 2 {
-                        fillPath(for: coords, height: size.height)
-                            .fill(
-                                LinearGradient(
-                                    colors: [stroke.opacity(0.28), stroke.opacity(0.0)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        linePath(for: coords)
-                            .stroke(stroke, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    }
-                    if let last = coords.last {
-                        Circle()
-                            .fill(stroke)
-                            .frame(width: 5.5, height: 5.5)
-                            .position(last)
-                    }
-                }
+                let baseline = emptyBaselinePath(in: size)
+                context.stroke(
+                    baseline,
+                    with: .color(HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.45)),
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 4])
+                )
+                return
+            }
+            let coords = mappedPoints(in: size)
+            let stroke = strokeColor
+            if coords.count >= 2 {
+                let area = fillPath(for: coords, height: size.height)
+                context.fill(
+                    area,
+                    with: .linearGradient(
+                        Gradient(colors: [stroke.opacity(0.28), stroke.opacity(0.0)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: size.height)
+                    )
+                )
+                context.stroke(
+                    linePath(for: coords),
+                    with: .color(stroke),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+                )
+            }
+            if let last = coords.last {
+                let dotRect = CGRect(x: last.x - 2.75, y: last.y - 2.75, width: 5.5, height: 5.5)
+                context.fill(Path(ellipseIn: dotRect), with: .color(stroke))
             }
         }
     }
@@ -231,16 +240,12 @@ public struct HomeSparklineCanvas: View {
         }
     }
 
-    private func emptyBaseline(in size: CGSize) -> some View {
+    private func emptyBaselinePath(in size: CGSize) -> Path {
         Path { path in
             let midY = size.height * 0.5
             path.move(to: CGPoint(x: 2, y: midY))
             path.addLine(to: CGPoint(x: max(2, size.width - 2), y: midY))
         }
-        .stroke(
-            HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.45),
-            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 4])
-        )
     }
 
     private func mappedPoints(in size: CGSize) -> [CGPoint] {
@@ -281,67 +286,71 @@ public struct HomeSparklineCanvas: View {
     }
 }
 
-struct HomeHistoryCardRow: View {
+struct HomeHistoryCardRow: View, Equatable {
     let row: HomeHistoryRow
     let isPrivacyHidden: Bool
-    @Environment(\.colorScheme) private var colorScheme
+    let colorScheme: ColorScheme
 
     var body: some View {
-        HStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(spacing: 4) {
+                    Text(row.stockName)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                    Text(row.stockCode)
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                }
+                Spacer(minLength: 6)
+                Text(isPrivacyHidden ? HomeContent.PrivacyMask.rowProfitAndRate : row.profitAndRate)
+                    .font(.system(size: 14, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(profitTextColor)
+            }
+
+            HStack {
+                Text(row.dateTime)
+                Spacer()
+                Text("起点 \(row.startMonth)")
+            }
+            .font(.system(size: 11.5))
+            .monospacedDigit()
+            .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+
+            HStack(spacing: 6) {
+                Text("结算资金 \(isPrivacyHidden ? HomeContent.PrivacyMask.rowCapital : row.settledCapital)")
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                Spacer(minLength: 6)
+                markerChips
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 13)
+        .padding(.vertical, 11)
+        .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(accentBarColor)
                 .frame(width: 3.5)
                 .padding(.vertical, 10)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    HStack(spacing: 4) {
-                        Text(row.stockName)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                        Text(row.stockCode)
-                            .font(.system(size: 12, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                    }
-                    Spacer(minLength: 6)
-                    Text(isPrivacyHidden ? HomeContent.PrivacyMask.rowProfitAndRate : row.profitAndRate)
-                        .font(.system(size: 14, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundStyle(profitTextColor)
-                }
-
-                HStack {
-                    Text(row.dateTime)
-                    Spacer()
-                    Text("起点 \(row.startMonth)")
-                }
-                .font(.system(size: 11.5))
-                .monospacedDigit()
-                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-
-                HStack(spacing: 6) {
-                    Text("结算资金 \(isPrivacyHidden ? HomeContent.PrivacyMask.rowCapital : row.settledCapital)")
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                    Spacer(minLength: 6)
-                    markerChips
-                }
-            }
-            .padding(.leading, 12.5)
-            .padding(.trailing, 13)
-            .padding(.vertical, 11)
         }
-        .background(
-            HomeSurfaceTheme.cardBackground(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-        )
+        .background {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(HomeSurfaceTheme.cardBackground(for: colorScheme))
+                .shadow(
+                    color: colorScheme == .light ? HomeSurfaceTheme.cardShadowColor(for: colorScheme) : .clear,
+                    radius: colorScheme == .light ? 6 : 0,
+                    x: 0,
+                    y: colorScheme == .light ? 2 : 0
+                )
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
         )
-        .shadow(color: HomeSurfaceTheme.cardShadowColor(for: colorScheme), radius: 6, x: 0, y: 2)
     }
 
     private var accentBarColor: Color {
@@ -408,6 +417,7 @@ struct HomeBrandMark: View {
                         endPoint: .bottomTrailing
                     )
                 )
+                .shadow(color: Color.black.opacity(0.18), radius: 5, x: 0, y: 2)
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Color.white.opacity(0.12), lineWidth: 1)
@@ -418,7 +428,6 @@ struct HomeBrandMark: View {
             }
         }
         .frame(width: 34, height: 34)
-        .shadow(color: Color.black.opacity(0.18), radius: 5, x: 0, y: 2)
     }
 
     private func candle(color: Color, wickH: CGFloat, bodyH: CGFloat) -> some View {

@@ -281,13 +281,12 @@ private extension SettingsCacheManagementView {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
             } else {
-                ForEach(items) { item in
-                    cachedItemRow(item)
-                    if item.id != items.last?.id {
-                        Divider()
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        cachedItemRow(item)
+                        if item.id != items.last?.id { Divider() }
                     }
                 }
-
                 Button(role: .destructive) {
                     showClearConfirm = true
                 } label: {
@@ -371,9 +370,9 @@ private extension SettingsCacheManagementView {
             isLoadingInventory = false
             return
         }
-        let files = cache.listAvailable()
-        let fallbackItems = await Task.detached(priority: .userInitiated) {
-            files.map { file in
+        let cacheManager = cache
+        let fallbackItems = await Task.detached(priority: .userInitiated) { [cacheManager] in
+            cacheManager.listAvailable().map { file in
                 CachedSetDisplayItem(
                     file: file,
                     metadata: CachedSetDisplayMetadata(

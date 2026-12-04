@@ -64,4 +64,14 @@ struct TrackDUIViewSourceGuardTests {
         #expect(!homeCode.contains("isSettingsPresented"))
         #expect(!homeCode.contains(".popover("))
     }
+
+    @Test("性能守卫：SettingsPanel 不在 body 计算期同步调用 cache.listAvailable()")
+    func settingsPanelAvoidsSyncCacheListInBody() throws {
+        let path = "Sources/KlineTrainerContracts/UI/SettingsPanel.swift"
+        let raw = try rawText(path)
+        let settingsCode = try squeezed(path)
+        #expect(!raw.contains("dependencies.cache.listAvailable()"))
+        #expect(settingsCode.contains("Task.detached(priority:.utility)"))
+        #expect(settingsCode.contains(".task(id:path.isEmpty)"))
+    }
 }

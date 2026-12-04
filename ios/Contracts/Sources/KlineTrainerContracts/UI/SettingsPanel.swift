@@ -9,19 +9,22 @@ public struct SettingsPanelDependencies {
     public let cache: any CacheManager
     public let acceptance: DownloadAcceptanceRunner
     public let cacheService: (any CacheManagementService)?
+    public let initialCacheCount: Int?
 
     public init(
         settings: SettingsStore,
         api: any APIClient,
         cache: any CacheManager,
         acceptance: DownloadAcceptanceRunner,
-        cacheService: (any CacheManagementService)? = nil
+        cacheService: (any CacheManagementService)? = nil,
+        initialCacheCount: Int? = nil
     ) {
         self.settings = settings
         self.api = api
         self.cache = cache
         self.acceptance = acceptance
         self.cacheService = cacheService
+        self.initialCacheCount = initialCacheCount
     }
 }
 
@@ -49,9 +52,8 @@ public struct SettingsPanel: View {
     private let actions: SettingsPanelActions
     private let initialRoute: SettingsRoute
 
-    @State private var path: [SettingsRoute] = []
-    @State private var didApplyInitialRoute = false
-    @State private var cacheSummaryText = ""
+    @State private var path: [SettingsRoute]
+    @State private var cacheSummaryText: String
     @State private var showResetConfirm = false
     @State private var resetErrorMessage = ""
     @State private var recoveryMessage = ""
@@ -68,6 +70,10 @@ public struct SettingsPanel: View {
         self.dependencies = dependencies
         self.actions = actions
         self.initialRoute = initialRoute
+        self._path = State(initialValue: initialRoute == .root ? [] : [initialRoute])
+        self._cacheSummaryText = State(
+            initialValue: dependencies.initialCacheCount.map { "\($0) 组" } ?? ""
+        )
     }
 
     public init(
@@ -127,14 +133,10 @@ public struct SettingsPanel: View {
                 forInitialCapital: dependencies.settings.settings.initialCapital
             ))
         }
-        .onAppear {
-            guard !didApplyInitialRoute else { return }
-            didApplyInitialRoute = true
-            if initialRoute != .root {
-                path = [initialRoute]
-            }
+        .task(id: path.isEmpty) {
+            guard path.isEmpty else { return }
+            await refreshCacheSummary()
         }
-        .task { await refreshCacheSummary() }
     }
 
     private var tradingAndCapitalSection: some View {
@@ -338,7 +340,7 @@ private extension SettingsPanel {
     }
 
     var cacheSummaryLabel: String {
-        cacheSummaryText.isEmpty ? "\(dependencies.cache.listAvailable().count) 组" : cacheSummaryText
+        cacheSummaryText.isEmpty ? "加载中…" : cacheSummaryText
     }
 
     var displayModeBinding: Binding<DisplayMode> {
@@ -357,13 +359,13 @@ private extension SettingsPanel {
     }
 
     func refreshCacheSummary() async {
-        guard let service = dependencies.cacheService else {
-            cacheSummaryText = "\(dependencies.cache.listAvailable().count) 组"
-            return
-        }
-        let (items, _) = await service.loadCacheInventory()
-        let totalBytes = items.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes) }
-        cacheSummaryText = "\(items.count) 组 · \(CacheManagementContent.formatByteSize(totalBytes))"
+        let cacheManager = dependencies.cache
+        let (count, totalBytes) = await Task.detached(priority: .utility) { [cacheManager] in
+            let files = cacheManager.listAvailable()
+            let bytes = files.reduce(Int64(0)) { $0 + max(0, CacheFileSizeReader.byteSize(at: $1.localURL)) }
+            return (files.count, bytes)
+        }.value
+        cacheSummaryText = "\(count) 组 · \(CacheManagementContent.formatByteSize(totalBytes))"
     }
 
     func handleChildDataChanged() {

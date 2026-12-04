@@ -131,7 +131,8 @@ public struct AppRootView: View {
                     api: api,
                     cache: cache,
                     acceptance: acceptance,
-                    cacheService: router
+                    cacheService: router,
+                    initialCacheCount: router.homeContent.availableCacheCount
                 ),
                 actions: SettingsPanelActions(
                     onConfirmReset: {
