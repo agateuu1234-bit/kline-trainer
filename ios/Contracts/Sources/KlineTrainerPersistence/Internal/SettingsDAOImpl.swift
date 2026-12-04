@@ -11,6 +11,7 @@ enum SettingsDAOImpl {
     private static let keyTotalCapital = "total_capital"
     private static let keyInitialCapital = "initial_capital"
     private static let keyDisplayMode = "display_mode"
+    private static let keyBackendBaseURL = "backend_base_url"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -28,12 +29,14 @@ enum SettingsDAOImpl {
         let totalCapital = try parseDouble(dict[keyTotalCapital], default: AppSettings.defaultTotalCapital)
         let initialCapital = try parsePositiveDouble(dict[keyInitialCapital], default: AppSettings.defaultTotalCapital)
         let displayMode = try parseDisplayMode(dict[keyDisplayMode], default: .system)
+        let backendBaseURL = try parseBackendBaseURL(dict[keyBackendBaseURL])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
                            totalCapital: totalCapital,
                            displayMode: displayMode,
-                           initialCapital: initialCapital)
+                           initialCapital: initialCapital,
+                           backendBaseURL: backendBaseURL)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -71,6 +74,29 @@ enum SettingsDAOImpl {
         return m
     }
 
+    private static func parseBackendBaseURL(_ raw: String?) throws -> String? {
+        guard let raw else { return nil }
+        switch BackendURLConfig.validate(raw) {
+        case .empty:
+            return nil
+        case .valid(let url, _):
+            return url.absoluteString
+        case .invalid:
+            throw AppError.persistence(.dbCorrupted)
+        }
+    }
+
+    private static func validateBackendBaseURLForSave(_ raw: String?) throws -> String? {
+        guard let raw else { return nil }
+        guard case .valid(let url, _) = BackendURLConfig.validate(raw) else {
+            throw AppError.internalError(
+                module: "P4-SettingsDAO",
+                detail: "saveSettings refused: backendBaseURL invalid"
+            )
+        }
+        return url.absoluteString
+    }
+
     static func saveSettings(_ db: Database, settings s: AppSettings) throws {
         // R2 修订（codex med-3）：拒入参为 NaN / inf 的 commission/capital，避免毒入 DB
         // R-plan-6-1：同时拒负值（commission 与 capital 均为非负量）。
@@ -89,6 +115,7 @@ enum SettingsDAOImpl {
                 module: "P4-SettingsDAO",
                 detail: "saveSettings refused: initialCapital invalid (\(s.initialCapital))")
         }
+        let normalizedBackendBaseURL = try validateBackendBaseURLForSave(s.backendBaseURL)
         let pairs: [(String, String)] = [
             (keyCommissionRate, String(s.commissionRate)),
             (keyMinCommissionEnabled, s.minCommissionEnabled ? "true" : "false"),
@@ -100,6 +127,17 @@ enum SettingsDAOImpl {
             try db.execute(sql:
                 "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
                 arguments: [k, v])
+        }
+        if let normalizedBackendBaseURL {
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [keyBackendBaseURL, normalizedBackendBaseURL]
+            )
+        } else {
+            try db.execute(
+                sql: "DELETE FROM settings WHERE key = ?",
+                arguments: [keyBackendBaseURL]
+            )
         }
     }
 
@@ -146,5 +184,9 @@ enum SettingsDAOImpl {
                 "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
                 arguments: [k, v])
         }
+        try db.execute(
+            sql: "DELETE FROM settings WHERE key = ?",
+            arguments: [keyBackendBaseURL]
+        )
     }
 }

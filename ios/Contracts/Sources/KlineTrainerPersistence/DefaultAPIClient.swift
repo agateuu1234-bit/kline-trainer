@@ -4,8 +4,10 @@ import KlineTrainerContracts
 /// P1 APIClient 生产实现。担任 M0.5 §L682 "NetworkExecutor" 内部 actor 角色：
 /// 单一类型即提供协议实现 + 后台可执行 + actor 隔离 + Sendable 边界。
 /// 所有失败在本 actor 边界内翻译为 AppError（M0.4 trust-boundary gate）。
-public actor DefaultAPIClient: APIClient {
-    private let baseURL: URL
+public actor DefaultAPIClient: APIClient, BackendHealthChecking {
+    public nonisolated let defaultBackendEndpoint: BackendResolvedEndpoint
+    private let baseURLProvider: @Sendable () async -> URL
+    private let healthTimeout: TimeInterval
     private let transport: HTTPRequesting
     private let decoder: JSONDecoder
     // ISO8601DateFormatter 不能同时接受有/无毫秒两种形式——设 .withFractionalSeconds 则拒绝无毫秒形式，
@@ -14,7 +16,23 @@ public actor DefaultAPIClient: APIClient {
     private let iso8601Frac: ISO8601DateFormatter  // 有毫秒（如 2026-05-22T12:34:56.123Z）
 
     public init(baseURL: URL, transport: HTTPRequesting = URLSession.shared) {
-        self.baseURL = baseURL
+        self.init(
+            defaultEndpoint: BackendURLConfig.defaultEndpoint(for: baseURL),
+            baseURLProvider: { baseURL },
+            transport: transport,
+            healthTimeout: 8.0
+        )
+    }
+
+    public init(
+        defaultEndpoint: BackendResolvedEndpoint,
+        baseURLProvider: @escaping @Sendable () async -> URL,
+        transport: HTTPRequesting = URLSession.shared,
+        healthTimeout: TimeInterval = 8.0
+    ) {
+        self.defaultBackendEndpoint = defaultEndpoint
+        self.baseURLProvider = baseURLProvider
+        self.healthTimeout = healthTimeout
         self.transport = transport
         self.decoder = JSONDecoder()
         self.iso8601 = ISO8601DateFormatter()
@@ -29,6 +47,7 @@ public actor DefaultAPIClient: APIClient {
         guard (1...100).contains(count) else {
             throw AppError.internalError(module: "P1", detail: "invalid_count")
         }
+        let baseURL = await baseURLProvider()
         let url = baseURL
             .appending(path: "training-sets/meta")
             .appending(queryItems: [URLQueryItem(name: "count", value: String(count))])
@@ -46,6 +65,7 @@ public actor DefaultAPIClient: APIClient {
     }
 
     public func downloadTrainingSet(id: Int) async throws -> URL {
+        let baseURL = await baseURLProvider()
         let url = baseURL.appending(path: "training-set/\(id)/download")
         let (tempURL, response) = try await sendDownload(URLRequest(url: url))
         // sendDownload 在 tempURL 创建前 throw（传输错误）→ 无文件可清理；defer 仅覆盖拿到 tempURL 之后的路径。
@@ -65,6 +85,7 @@ public actor DefaultAPIClient: APIClient {
         guard UUID(uuidString: leaseId) != nil else {
             throw AppError.internalError(module: "P1", detail: "invalid_lease_id")
         }
+        let baseURL = await baseURLProvider()
         let url = baseURL
             .appending(path: "training-set/\(id)/confirm")
             .appending(queryItems: [URLQueryItem(name: "lease_id", value: leaseId)])
@@ -83,8 +104,48 @@ public actor DefaultAPIClient: APIClient {
         }
     }
 
+    public func checkHealth(at baseURL: URL) async throws -> BackendHealthReport {
+        guard case .valid(let normalizedBase, _) = BackendURLConfig.validate(baseURL.absoluteString) else {
+            throw AppError.internalError(module: "P1", detail: "invalid_base_url")
+        }
+        let healthURL = normalizedBase.appending(path: "health")
+        var request = URLRequest(
+            url: healthURL,
+            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+            timeoutInterval: healthTimeout
+        )
+        request.httpMethod = "GET"
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (data, response) = try await send(request)
+        let elapsed = start.duration(to: clock.now)
+        let latencyMs = max(
+            0,
+            Int(elapsed.components.seconds) * 1000 + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+        )
+
+        try requireStatus(response, 200)
+        let health = try decodeHealth(data)
+        guard health.status.lowercased() == "ok" else {
+            throw AppError.internalError(module: "P1", detail: "health_not_ok")
+        }
+        let trimmedRepo = health.repository?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRepo = (trimmedRepo?.isEmpty == false) ? trimmedRepo : nil
+        return BackendHealthReport(
+            status: health.status,
+            repository: normalizedRepo,
+            latencyMs: latencyMs,
+            checkedURL: healthURL
+        )
+    }
+
     /// confirm 200 响应体（openapi `{ ok: boolean }`）；仅内部解码用。
     private struct ConfirmResponse: Decodable { let ok: Bool }
+    private struct HealthResponse: Decodable {
+        let status: String
+        let repository: String?
+    }
 
     // MARK: - IO helpers（codex R5：raw 危险 try 全封在此区，public 方法体零 raw try——对齐 P5 gate 规则 2）
 
@@ -102,6 +163,15 @@ public actor DefaultAPIClient: APIClient {
     private func decodeLease(_ data: Data) throws -> LeaseResponse {
         do { return try decoder.decode(LeaseResponse.self, from: data) }
         catch { throw AppError.internalError(module: "P1", detail: "meta_decode_failed") }
+    }
+
+    /// /health 200 响应体解码。
+    private func decodeHealth(_ data: Data) throws -> HealthResponse {
+        do {
+            return try decoder.decode(HealthResponse.self, from: data)
+        } catch {
+            throw AppError.internalError(module: "P1", detail: "health_decode_failed")
+        }
     }
 
     /// confirm 200 body {ok:true} 校验（codex R1 high）；解码失败 / ok==false fail-closed。

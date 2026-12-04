@@ -77,4 +77,50 @@ struct AppContainerTests {
         #expect(persisted.totalCapital == 2_500_000)
         #expect(try c.db.statistics().totalCount == 1)
     }
+
+    @Test("settings.update 更新 backendBaseURL 后，现有 AppContainer.api 下一次请求立即切换且无需重启")
+    func settings_updateBackendBaseURL_immediatelyAffectsNextAPIRequest() async throws {
+        let dir = Self.tmpDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let body = try ContractFixtures.data("lease_response_empty")
+        let fake = FakeHTTPTransport(stub: .init(body: body, statusCode: 200))
+        let fallbackCfg = AppConfig(
+            dbPath: dir.appendingPathComponent("app.sqlite"),
+            cacheRootDir: dir.appendingPathComponent("cache"),
+            backendBaseURL: try #require(URL(string: "http://kline-trainer.local"))
+        )
+        let container = try AppContainer(config: fallbackCfg, transport: fake)
+
+        let checker = try #require(container.api as? any BackendHealthChecking)
+        #expect(checker.defaultBackendEndpoint.source == .fallback)
+
+        _ = try await container.api.reserveTrainingSets(count: 1)
+        #expect(fake.capturedRequests.count == 1)
+        #expect(fake.capturedRequests[0].url?.host() == "kline-trainer.local")
+
+        try await container.settings.update { $0.backendBaseURL = "https://fnos.tail9dc815.ts.net/" }
+        _ = try await container.api.reserveTrainingSets(count: 1)
+        #expect(fake.capturedRequests.count == 2)
+        #expect(
+            fake.capturedRequests[1].url?.absoluteString
+                == "https://fnos.tail9dc815.ts.net/training-sets/meta?count=1"
+        )
+
+        try await container.settings.update { $0.backendBaseURL = nil }
+        _ = try await container.api.reserveTrainingSets(count: 1)
+        #expect(fake.capturedRequests.count == 3)
+        #expect(fake.capturedRequests[2].url?.host() == "kline-trainer.local")
+
+        let envDir = Self.tmpDir()
+        defer { try? FileManager.default.removeItem(at: envDir) }
+        let envCfg = AppConfig(
+            dbPath: envDir.appendingPathComponent("app.sqlite"),
+            cacheRootDir: envDir.appendingPathComponent("cache"),
+            backendBaseURL: try #require(URL(string: "https://debug.tailnet.ts.net"))
+        )
+        let envContainer = try AppContainer(config: envCfg, transport: fake)
+        let envChecker = try #require(envContainer.api as? any BackendHealthChecking)
+        #expect(envChecker.defaultBackendEndpoint.source == .debugEnvironment)
+    }
 }

@@ -345,4 +345,188 @@ final class DefaultAPIClientTests: XCTestCase {
             XCTFail("non-AppError thrown: \(error)", file: file, line: line)
         }
     }
+
+    // MARK: - Dynamic baseURLProvider
+
+    private final class MutableURLBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: URL
+
+        init(_ initial: URL) {
+            self.current = initial
+        }
+
+        func get() -> URL {
+            lock.withLock { current }
+        }
+
+        func set(_ newURL: URL) {
+            lock.withLock { current = newURL }
+        }
+    }
+
+    func test_dynamic_baseURLProvider_switches_across_requests_without_recreating_client() async throws {
+        let initialURL = try XCTUnwrap(URL(string: "http://old.nas.local:8000"))
+        let updatedURL = try XCTUnwrap(URL(string: "https://fnos.tail9dc815.ts.net"))
+        let urlBox = MutableURLBox(initialURL)
+        let body = try ContractFixtures.data("lease_response_empty")
+        let fake = FakeHTTPTransport(stub: .init(
+            body: body,
+            statusCode: 200,
+            downloadFileContents: Data("zip-bytes".utf8)
+        ))
+        let api = DefaultAPIClient(
+            defaultEndpoint: BackendURLConfig.defaultEndpoint(for: initialURL),
+            baseURLProvider: { urlBox.get() },
+            transport: fake
+        )
+
+        _ = try await api.reserveTrainingSets(count: 1)
+        urlBox.set(updatedURL)
+        _ = try await api.reserveTrainingSets(count: 1)
+
+        XCTAssertEqual(fake.capturedRequests[0].url?.host(), "old.nas.local")
+        XCTAssertEqual(fake.capturedRequests[1].url?.host(), "fnos.tail9dc815.ts.net")
+
+        urlBox.set(initialURL)
+        let dl1 = try await api.downloadTrainingSet(id: 7)
+        try? FileManager.default.removeItem(at: dl1)
+        urlBox.set(updatedURL)
+        let dl2 = try await api.downloadTrainingSet(id: 7)
+        try? FileManager.default.removeItem(at: dl2)
+
+        XCTAssertEqual(fake.capturedRequests[2].url?.host(), "old.nas.local")
+        XCTAssertEqual(fake.capturedRequests[3].url?.host(), "fnos.tail9dc815.ts.net")
+
+        urlBox.set(initialURL)
+        let confirmFake = FakeHTTPTransport(stub: .init(body: Data(#"{"ok":true}"#.utf8), statusCode: 200))
+        let confirmAPI = DefaultAPIClient(
+            defaultEndpoint: BackendURLConfig.defaultEndpoint(for: initialURL),
+            baseURLProvider: { urlBox.get() },
+            transport: confirmFake
+        )
+        try await confirmAPI.confirmTrainingSet(id: 7, leaseId: validLease)
+        urlBox.set(updatedURL)
+        try await confirmAPI.confirmTrainingSet(id: 7, leaseId: validLease)
+
+        XCTAssertEqual(confirmFake.capturedRequests[0].url?.host(), "old.nas.local")
+        XCTAssertEqual(confirmFake.capturedRequests[1].url?.host(), "fnos.tail9dc815.ts.net")
+    }
+
+    // MARK: - checkHealth(at:)
+
+    func test_checkHealth_success_decodes_status_repository_and_request_shape() async throws {
+        let target = try XCTUnwrap(URL(string: "https://FNOS.Tail9dc815.TS.net///"))
+        let payload = #"{"status":"ok","repository":"asyncpg"}"#
+        let (api, fake) = client(.init(body: Data(payload.utf8), statusCode: 200))
+
+        let report = try await api.checkHealth(at: target)
+
+        XCTAssertEqual(report.status, "ok")
+        XCTAssertEqual(report.repository, "asyncpg")
+        XCTAssertGreaterThanOrEqual(report.latencyMs, 0)
+        XCTAssertEqual(report.checkedURL.absoluteString, "https://fnos.tail9dc815.ts.net/health")
+
+        let req = try XCTUnwrap(fake.capturedRequests.first)
+        XCTAssertEqual(req.httpMethod, "GET")
+        XCTAssertEqual(req.url?.path(), "/health")
+        XCTAssertEqual(req.timeoutInterval, 8.0, accuracy: 0.01)
+        XCTAssertEqual(req.cachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
+    }
+
+    func test_checkHealth_missing_or_blank_repository_returns_nil_repository() async throws {
+        let target = try XCTUnwrap(URL(string: "https://fnos.tail9dc815.ts.net"))
+        for body in [
+            #"{"status":"ok"}"#,
+            #"{"status":"ok","repository":"   "}"#,
+            #"{"status":"ok","repository":null}"#
+        ] {
+            let (api, _) = client(.init(body: Data(body.utf8), statusCode: 200))
+            let report = try await api.checkHealth(at: target)
+            XCTAssertNil(report.repository)
+        }
+    }
+
+    func test_checkHealth_failure_matrix_matches_m04_gate1() async throws {
+        let validTarget = try XCTUnwrap(URL(string: "https://fnos.tail9dc815.ts.net"))
+
+        // 1. Invalid baseURL -> .internalError("P1", "invalid_base_url") + zero requests
+        let invalidTarget = try XCTUnwrap(URL(string: "https:///path"))
+        let (invalidClient, invalidFake) = client(.init(statusCode: 200))
+        await assertInternalErrorP1(detail: "invalid_base_url") {
+            _ = try await invalidClient.checkHealth(at: invalidTarget)
+        }
+        XCTAssertTrue(invalidFake.capturedRequests.isEmpty)
+
+        // 2. Timeout -> .network(.timeout)
+        let (timeoutClient, _) = client(.init(error: URLError(.timedOut)))
+        await assertThrowsAppError(.network(.timeout)) {
+            _ = try await timeoutClient.checkHealth(at: validTarget)
+        }
+
+        // 3. Offline / cannotFindHost -> .network(.offline)
+        for offlineCode in [URLError.Code.notConnectedToInternet, .cannotFindHost] {
+            let (offlineClient, _) = client(.init(error: URLError(offlineCode)))
+            await assertThrowsAppError(.network(.offline)) {
+                _ = try await offlineClient.checkHealth(at: validTarget)
+            }
+        }
+
+        // 4. ATS -1022 -> .internalError("P1", "url_error_-1022")
+        let (atsClient, _) = client(.init(error: URLError(.appTransportSecurityRequiresSecureConnection)))
+        await assertInternalErrorP1(detail: "url_error_-1022") {
+            _ = try await atsClient.checkHealth(at: validTarget)
+        }
+
+        // 5. TLS -1200 -> .internalError("P1", "url_error_-1200")
+        let (tlsClient, _) = client(.init(error: URLError(.secureConnectionFailed)))
+        await assertInternalErrorP1(detail: "url_error_-1200") {
+            _ = try await tlsClient.checkHealth(at: validTarget)
+        }
+
+        // 6. Non-HTTPURLResponse -> .internalError("P1", "non_http_response")
+        let (nonHTTPClient, _) = client(.init(returnNonHTTPResponse: true))
+        await assertInternalErrorP1(detail: "non_http_response") {
+            _ = try await nonHTTPClient.checkHealth(at: validTarget)
+        }
+
+        // 7. HTTP 503 / 429 -> .network(.serverError(code: ...))
+        for code in [503, 429] {
+            let (serverErrClient, _) = client(.init(statusCode: code))
+            await assertThrowsAppError(.network(.serverError(code: code))) {
+                _ = try await serverErrClient.checkHealth(at: validTarget)
+            }
+        }
+
+        // 8. HTTP 404 -> .internalError("P1", "http_404")
+        let (notFoundClient, _) = client(.init(statusCode: 404))
+        await assertInternalErrorP1(detail: "http_404") {
+            _ = try await notFoundClient.checkHealth(at: validTarget)
+        }
+
+        // 9. Malformed JSON -> .internalError("P1", "health_decode_failed")
+        let (badJSONClient, _) = client(.init(body: Data("{broken".utf8), statusCode: 200))
+        await assertInternalErrorP1(detail: "health_decode_failed") {
+            _ = try await badJSONClient.checkHealth(at: validTarget)
+        }
+
+        // 10. Non-ok status -> .internalError("P1", "health_not_ok")
+        let (notOKClient, _) = client(.init(body: Data(#"{"status":"error"}"#.utf8), statusCode: 200))
+        await assertInternalErrorP1(detail: "health_not_ok") {
+            _ = try await notOKClient.checkHealth(at: validTarget)
+        }
+
+        // 11. CancellationError and URLError(.cancelled) -> rethrows CancellationError
+        for cancelErr: Error in [CancellationError(), URLError(.cancelled)] {
+            let (cancelClient, _) = client(.init(error: cancelErr))
+            do {
+                _ = try await cancelClient.checkHealth(at: validTarget)
+                XCTFail("Expected CancellationError for \(cancelErr)")
+            } catch is CancellationError {
+                // expected cooperative cancellation
+            } catch {
+                XCTFail("Expected CancellationError, got \(error)")
+            }
+        }
+    }
 }

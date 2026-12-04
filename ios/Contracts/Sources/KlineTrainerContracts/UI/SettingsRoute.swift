@@ -5,6 +5,7 @@ import Foundation
 public enum SettingsRoute: Hashable, Sendable {
     case root
     case cache
+    case server
     case capital
     case commission
 }

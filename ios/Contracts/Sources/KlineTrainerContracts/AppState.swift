@@ -418,17 +418,20 @@ public struct AppSettings: Equatable, Sendable {
     public var totalCapital: Double
     public var displayMode: DisplayMode
     public var initialCapital: Double
+    public var backendBaseURL: String?
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
                 totalCapital: Double,
                 displayMode: DisplayMode,
-                initialCapital: Double = AppSettings.defaultTotalCapital) {
+                initialCapital: Double = AppSettings.defaultTotalCapital,
+                backendBaseURL: String? = nil) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
         self.displayMode = displayMode
         self.initialCapital = initialCapital
+        self.backendBaseURL = backendBaseURL
     }
 }
 
@@ -451,5 +454,6 @@ public extension AppSettings {
         minCommissionEnabled: false, // §6.4 未规定 免5 初始值；false=免5（无最低 5 元）
         totalCapital: AppSettings.defaultTotalCapital,   // 默认/重置资金 → 100 万元
         displayMode: .system,
-        initialCapital: AppSettings.defaultTotalCapital)
+        initialCapital: AppSettings.defaultTotalCapital,
+        backendBaseURL: nil)
 }
