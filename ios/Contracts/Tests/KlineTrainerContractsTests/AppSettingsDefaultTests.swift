@@ -6,11 +6,12 @@ import Testing
 @Suite("AppSettings.default")
 struct AppSettingsDefaultTests {
 
-    @Test("default：佣金万一 / 资本 10 万 / 跟随系统 / 免5 关闭")
+    @Test("default：佣金万一 / 资本 100 万 / 跟随系统 / 免5 关闭")
     func defaultValues() {
         let d = AppSettings.default
         #expect(d.commissionRate == 0.0001)
-        #expect(d.totalCapital == 100_000)
+        #expect(d.totalCapital == AppSettings.defaultTotalCapital)
+        #expect(d.initialCapital == AppSettings.defaultTotalCapital)
         #expect(d.displayMode == .system)
         #expect(d.minCommissionEnabled == false)
     }

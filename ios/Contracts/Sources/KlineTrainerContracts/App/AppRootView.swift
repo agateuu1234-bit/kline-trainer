@@ -72,6 +72,10 @@ public struct AppRootView: View {
                                       onConfirmReset: {
                                           try await router.resetAllProgressAndReload()
                                           router.activeModal = nil   // RFC-E：reset 成功 → 收 popover（spec-R1-M1 / A_reset_dismiss）
+                                      },
+                                      onSaveAndResetInitialCapital: { capital in
+                                          try await router.updateInitialCapitalAndResetAndReload(capital)
+                                          router.activeModal = nil
                                       })
                      })
                 .navigationDestination(isPresented: trainingBinding) {

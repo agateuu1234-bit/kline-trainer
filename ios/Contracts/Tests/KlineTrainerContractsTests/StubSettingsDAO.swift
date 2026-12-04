@@ -33,5 +33,5 @@ extension AppSettings {
     /// 测试 helper：zero-value
     public static let zero = AppSettings(
         commissionRate: 0, minCommissionEnabled: false,
-        totalCapital: 0, displayMode: .system)
+        totalCapital: 0, displayMode: .system, initialCapital: 0)
 }

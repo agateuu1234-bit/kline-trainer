@@ -55,16 +55,70 @@ struct SettingsPanelContentTests {
         #expect(SettingsPanelContent.displayModeLabel(.dark) == "夜间模式")
         #expect(SettingsPanelContent.displayModeLabel(.system) == "跟随系统")
     }
+
+    // 自定义初始资金（万元）：合法边界、小数分位舍入
+    @Test("validateInitialCapitalWan：边界与小数舍入")
+    func validateInitialCapitalValidAndRounding() {
+        #expect(SettingsPanelContent.validateInitialCapitalWan("1") == .valid(10_000))
+        #expect(SettingsPanelContent.validateInitialCapitalWan("100") == .valid(1_000_000))
+        #expect(SettingsPanelContent.validateInitialCapitalWan("10000") == .valid(100_000_000))
+        #expect(SettingsPanelContent.validateInitialCapitalWan(" 10.5 ") == .valid(105_000))
+        #expect(SettingsPanelContent.validateInitialCapitalWan("10.07") == .valid(100_700))
+    }
+
+    // 自定义初始资金（万元）：空 / 非数字 / hex / 科学计数 / 越界
+    @Test("validateInitialCapitalWan：空、非数字、十六进制、科学计数及越界拒绝")
+    func validateInitialCapitalInvalidAndOutOfRange() {
+        #expect(SettingsPanelContent.validateInitialCapitalWan("") == .empty)
+        #expect(SettingsPanelContent.validateInitialCapitalWan("   \n") == .empty)
+        for badNum in ["abc", "NaN", "Infinity", "-Infinity", "0x10", "1e2"] {
+            #expect(SettingsPanelContent.validateInitialCapitalWan(badNum) == .notNumber)
+        }
+        for badRange in ["-5", "0", "0.99", "10000.01"] {
+            #expect(SettingsPanelContent.validateInitialCapitalWan(badRange) == .outOfRange)
+        }
+    }
+
+    @Test("formatInitialCapitalWan：元转万元格式化与往返对齐")
+    func formatInitialCapitalWanRoundTrip() {
+        #expect(SettingsPanelContent.formatInitialCapitalWan(1_000_000) == "100")
+        #expect(SettingsPanelContent.formatInitialCapitalWan(105_000) == "10.5")
+        #expect(SettingsPanelContent.formatInitialCapitalWan(100_700) == "10.07")
+        #expect(SettingsPanelContent.formatInitialCapitalWan(10_000) == "1")
+        #expect(SettingsPanelContent.formatInitialCapitalWan(-1) == "0")
+        #expect(SettingsPanelContent.formatInitialCapitalWan(.nan) == "0")
+    }
+
+    @Test("formatCapitalYuan 与 initialCapitalButtonLabel")
+    func formatCapitalYuanAndButtonLabel() {
+        #expect(SettingsPanelContent.formatCapitalYuan(1_000_000) == "¥1,000,000")
+        #expect(SettingsPanelContent.formatCapitalYuan(500_000) == "¥500,000")
+        #expect(SettingsPanelContent.formatCapitalYuan(105_500) == "¥105,500")
+        #expect(SettingsPanelContent.initialCapitalButtonLabel(1_000_000) == "初始资金：100 万元")
+    }
+
+    @Test("initialCapitalErrorMessage：三态错误文案与合法 nil")
+    func initialCapitalErrorMessageCases() {
+        #expect(SettingsPanelContent.initialCapitalErrorMessage(.valid(10_000)) == nil)
+        #expect(SettingsPanelContent.initialCapitalErrorMessage(.empty)?.contains("请输入") == true)
+        #expect(SettingsPanelContent.initialCapitalErrorMessage(.notNumber)?.contains("有效数字") == true)
+        #expect(SettingsPanelContent.initialCapitalErrorMessage(.outOfRange)?.contains("1~10000") == true)
+    }
 }
 
 @Suite("SettingsPanelContent 重置资金文案（RFC-A R-plan-7-2：非破坏性）")
 struct SettingsPanelContentResetCopyTests {
-    // --- 正向：含「保留」「¥100,000」 ---
+    // --- 正向：含「保留」「¥1,000,000」及自定义初始资金动态文案 ---
 
-    @Test("按钮文案含保留记录 + 资金额度")
+    @Test("按钮文案含保留记录 + 动态资金额度")
     func resetButtonContainsRetainAndCapital() {
-        #expect(SettingsPanelContent.resetButtonLabel.contains("保留"))
-        #expect(SettingsPanelContent.resetButtonLabel.contains("100,000"))
+        let defLabel = SettingsPanelContent.resetButtonLabel(forInitialCapital: 1_000_000)
+        #expect(defLabel.contains("保留"))
+        #expect(defLabel.contains("1,000,000"))
+
+        let customLabel = SettingsPanelContent.resetButtonLabel(forInitialCapital: 500_000)
+        #expect(customLabel.contains("保留"))
+        #expect(customLabel.contains("500,000"))
     }
 
     @Test("确认标题含重置资金（非破坏性措辞）")
@@ -72,32 +126,41 @@ struct SettingsPanelContentResetCopyTests {
         #expect(SettingsPanelContent.resetConfirmTitle.contains("重置资金"))
     }
 
-    @Test("确认消息含保留记录 + 资金额度")
+    @Test("确认消息含保留记录 + 动态资金额度")
     func resetConfirmMessageContainsRetainAndCapital() {
-        #expect(SettingsPanelContent.resetConfirmMessage.contains("保留"))
-        #expect(SettingsPanelContent.resetConfirmMessage.contains("100,000"))
+        let defMsg = SettingsPanelContent.resetConfirmMessage(forInitialCapital: 1_000_000)
+        #expect(defMsg.contains("保留"))
+        #expect(defMsg.contains("1,000,000"))
+
+        let customMsg = SettingsPanelContent.resetConfirmMessage(forInitialCapital: 105_000)
+        #expect(customMsg.contains("保留"))
+        #expect(customMsg.contains("105,000"))
+        #expect(SettingsPanelContent.initialCapitalEditorMessage.contains("保留"))
     }
 
     // --- 负向：不含旧的破坏性措辞 ---
 
-    @Test("三串均不含「删除全部」（旧破坏性文案）")
+    @Test("四串均不含「删除全部」（旧破坏性文案）")
     func noDeleteAll() {
-        #expect(!SettingsPanelContent.resetButtonLabel.contains("删除全部"))
+        #expect(!SettingsPanelContent.resetButtonLabel(forInitialCapital: 1_000_000).contains("删除全部"))
         #expect(!SettingsPanelContent.resetConfirmTitle.contains("删除全部"))
-        #expect(!SettingsPanelContent.resetConfirmMessage.contains("删除全部"))
+        #expect(!SettingsPanelContent.resetConfirmMessage(forInitialCapital: 1_000_000).contains("删除全部"))
+        #expect(!SettingsPanelContent.initialCapitalEditorMessage.contains("删除全部"))
     }
 
-    @Test("三串均不含「清空记录」（旧破坏性文案）")
+    @Test("四串均不含「清空记录」（旧破坏性文案）")
     func noClearRecords() {
-        #expect(!SettingsPanelContent.resetButtonLabel.contains("清空记录"))
+        #expect(!SettingsPanelContent.resetButtonLabel(forInitialCapital: 1_000_000).contains("清空记录"))
         #expect(!SettingsPanelContent.resetConfirmTitle.contains("清空记录"))
-        #expect(!SettingsPanelContent.resetConfirmMessage.contains("清空记录"))
+        #expect(!SettingsPanelContent.resetConfirmMessage(forInitialCapital: 1_000_000).contains("清空记录"))
+        #expect(!SettingsPanelContent.initialCapitalEditorMessage.contains("清空记录"))
     }
 
-    @Test("三串均不含「不可撤销」（旧破坏性文案）")
+    @Test("四串均不含「不可撤销」（旧破坏性文案）")
     func noIrreversible() {
-        #expect(!SettingsPanelContent.resetButtonLabel.contains("不可撤销"))
+        #expect(!SettingsPanelContent.resetButtonLabel(forInitialCapital: 1_000_000).contains("不可撤销"))
         #expect(!SettingsPanelContent.resetConfirmTitle.contains("不可撤销"))
-        #expect(!SettingsPanelContent.resetConfirmMessage.contains("不可撤销"))
+        #expect(!SettingsPanelContent.resetConfirmMessage(forInitialCapital: 1_000_000).contains("不可撤销"))
+        #expect(!SettingsPanelContent.initialCapitalEditorMessage.contains("不可撤销"))
     }
 }

@@ -64,7 +64,7 @@ struct DebugFixtureDataTests {
         let data = DebugFixtureData.make(m3Count: 240)
         #expect(data.records.count >= 2)
         #expect(data.pending != nil)
-        #expect(data.settings.totalCapital == 100_000)
+        #expect(data.settings.totalCapital == AppSettings.defaultTotalCapital)
         #expect(data.trainingSetFilename.hasSuffix(".sqlite"))
         #expect(data.pending!.trainingSetFilename == data.trainingSetFilename)
         // seed pending 的周期组合**必须是 periodCombos 阶梯里相邻一档**——否则 switchPeriodCombo 永久 no-op

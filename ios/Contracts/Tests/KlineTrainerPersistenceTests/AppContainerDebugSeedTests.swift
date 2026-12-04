@@ -36,7 +36,7 @@ struct AppContainerDebugSeedTests {
         #expect(c.router.homeContent.isResuming == true)
         // codex-13b-R3：live SettingsStore eager-load 到 seeded settings（非 stale zero-default）
         #expect(c.settings.loadError == nil)
-        #expect(c.settings.settings.totalCapital == 100_000, "settings 须 eager-load 到 seeded fixture（非 stale 0）")
+        #expect(c.settings.settings.totalCapital == AppSettings.defaultTotalCapital, "settings 须 eager-load 到 seeded fixture（非 stale 0）")
     }
 
     @Test("未 seed（debugSeedFixtures:false）：cache/records/pending 皆空（对照，证 seed 测非 vacuous）")
@@ -47,7 +47,7 @@ struct AppContainerDebugSeedTests {
         #expect(c.cache.listAvailable().isEmpty)
         #expect(try c.db.statistics().totalCount == 0)   // 区分：seeded 测断言 >= 2
         #expect(try c.db.loadPending() == nil)           // 区分：seeded 测断言 != nil
-        #expect(c.settings.settings.totalCapital == 100_000)  // #6：空库现也默认 10 万（非 0）
+        #expect(c.settings.settings.totalCapital == AppSettings.defaultTotalCapital)  // #6：空库现也默认 100 万（非 0）
     }
 
     @Test("幂等：同 config 第二个 container（seed:true）→ 全空 guard 跳过，records/cache 不叠加")
@@ -165,10 +165,26 @@ struct AppContainerDebugSeedTests {
         #expect(c.cache.listAvailable().isEmpty, "未 seed")
     }
 
+    @Test("全空 guard：仅 initialCapital 被自定义（其余为默认且 cache/history/pending 空）→ seed no-op 不覆盖")
+    func seed_refusesWhenOnlyInitialCapitalCustomized() async throws {
+        let (cfg, dir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try AppContainer(config: cfg, debugSeedFixtures: false)
+        let custom = AppSettings(commissionRate: 0, minCommissionEnabled: false,
+                                 totalCapital: AppSettings.defaultTotalCapital, displayMode: .system,
+                                 initialCapital: 500_000)
+        try c.db.saveSettings(custom)
+
+        try AppContainer.seedDebugFixtures(db: c.db, cache: c.cache)
+
+        #expect(try c.db.loadSettings().initialCapital == 500_000, "自定义 initialCapital 未被 fixture 覆盖")
+        #expect(c.cache.listAvailable().isEmpty, "未 seed")
+    }
+
     // Task 5 Medium-10：运行时 #1 端到端真协调器路径。
     // seeded（有记录+pending+cache）→ resetAllProgress（RFC-A：清 pending+置资金，**保留**记录，cache 保留）
-    // → startNewNormalSession（cache 仍在可开局）→ A4 startingCapital 直读权威 settings=10 万（不论记录）。
-    @Test("重置后开新局：startingCapital 走权威 settings=10 万（真协调器路径）")
+    // → startNewNormalSession（cache 仍在可开局）→ A4 startingCapital 直读权威 settings=100 万（不论记录）。
+    @Test("重置后开新局：startingCapital 走权威 settings=100 万（真协调器路径）")
     func test_after_reset_freshStart_startsAtDefault() async throws {
         let (cfg, dir) = try makeConfig()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -180,7 +196,7 @@ struct AppContainerDebugSeedTests {
         #expect(!c.cache.listAvailable().isEmpty)             // cache 保留（可开局）
         let engine = try await c.coordinator.startNewNormalSession()
         // currentTotalCapital = cashBalance + shares*price；开局无持仓 → = 起始资金。
-        #expect(engine.currentTotalCapital == 100_000)
+        #expect(engine.currentTotalCapital == AppSettings.defaultTotalCapital)
         #expect(engine.tick.globalTickIndex == DebugFixtureData.fullLoadBeforeM3Count)  // 开局=起始点 12000（真 seeded→coordinator 端到端，app 开局非空）
     }
 

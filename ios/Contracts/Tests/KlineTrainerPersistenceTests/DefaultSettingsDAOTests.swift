@@ -17,44 +17,47 @@ final class DefaultSettingsDAOTests: XCTestCase {
         try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent())
     }
 
-    // 用例 1：fresh DB loadSettings 返回默认（资金默认=初始 10 万 #6；其它字段 zero-value）
+    // 用例 1：fresh DB loadSettings 返回默认（资金默认=初始 100 万 #6；其它字段 zero-value）
     func test_loadSettings_on_fresh_db_returns_defaults() throws {
         let s = try db.loadSettings()
         XCTAssertEqual(s.commissionRate, 0)
         XCTAssertEqual(s.minCommissionEnabled, false)
-        XCTAssertEqual(s.totalCapital, 100_000)   // #6：缺键默认 10 万（非 0），开局可交易
+        XCTAssertEqual(s.totalCapital, 1_000_000)   // 默认 100 万，开局可交易
+        XCTAssertEqual(s.initialCapital, 1_000_000)
         XCTAssertEqual(s.displayMode, .system)
     }
 
-    // 用例 2：saveSettings → loadSettings roundtrip（R-plan-22-1：total_capital 单写者，saveSettings 不写）
+    // 用例 2：saveSettings → loadSettings roundtrip（R-plan-22-1：total_capital 单写者，saveSettings 不写；initial_capital 为用户偏好，可写）
     func test_saveSettings_then_load_roundtrip() throws {
         let s = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
-                            totalCapital: 50_000, displayMode: .dark)
+                            totalCapital: 50_000, displayMode: .dark, initialCapital: 500_000)
         try db.saveSettings(s)
         let loaded = try db.loadSettings()
         XCTAssertEqual(loaded.commissionRate, 0.0003, accuracy: 1e-9)
         XCTAssertEqual(loaded.minCommissionEnabled, true)
-        XCTAssertEqual(loaded.totalCapital, 100_000)   // R-plan-22-1：saveSettings 不写 total_capital → 缺键默认 10 万
+        XCTAssertEqual(loaded.totalCapital, 1_000_000)   // R-plan-22-1：saveSettings 不写 total_capital → 缺键默认 100 万
+        XCTAssertEqual(loaded.initialCapital, 500_000)
         XCTAssertEqual(loaded.displayMode, .dark)
     }
 
     // 用例 3：saveSettings 二次覆盖（偏好键；total_capital 单写者不经此路径）
     func test_saveSettings_overwrites_existing() throws {
         try db.saveSettings(AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
-                                        totalCapital: 10_000, displayMode: .light))
+                                        totalCapital: 10_000, displayMode: .light, initialCapital: 200_000))
         try db.saveSettings(AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
-                                        totalCapital: 30_000, displayMode: .dark))
+                                        totalCapital: 30_000, displayMode: .dark, initialCapital: 800_000))
         let loaded = try db.loadSettings()
         XCTAssertEqual(loaded.commissionRate, 0.0003, accuracy: 1e-9)
-        XCTAssertEqual(loaded.totalCapital, 100_000)   // R-plan-22-1：未写 total_capital → 缺键默认 10 万
+        XCTAssertEqual(loaded.totalCapital, 1_000_000)   // R-plan-22-1：未写 total_capital → 缺键默认 100 万
+        XCTAssertEqual(loaded.initialCapital, 800_000)
         XCTAssertEqual(loaded.displayMode, .dark)
 
-        // 物理验证：表恰好 3 行（commission_rate / min_commission_enabled / display_mode；total_capital 单写者不写）
+        // 物理验证：表恰好 4 行（commission_rate / min_commission_enabled / display_mode / initial_capital；total_capital 单写者不写）
         let queue = try AppDBFixture.openRaw(at: dbURL)
         let count: Int = try queue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings") ?? -1
         }
-        XCTAssertEqual(count, 3)
+        XCTAssertEqual(count, 4)
     }
 
     // 用例 19（R-plan-13-1）：setTotalCapital 拒负值（权威资金不得为负）
@@ -66,19 +69,20 @@ final class DefaultSettingsDAOTests: XCTestCase {
         }
     }
 
-    // 用例 4：resetCapital 把 total_capital 写回默认 10 万，其它字段保留
+    // 用例 4：resetCapital 把 total_capital 写回默认 100 万（未自定义 initial_capital 时），其它字段保留
     func test_resetCapital_sets_default_capital_other_fields_intact() throws {
         try db.saveSettings(AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
                                         totalCapital: 50_000, displayMode: .dark))
         try db.resetCapital()
         let loaded = try db.loadSettings()
-        XCTAssertEqual(loaded.totalCapital, 100_000)   // 去地雷：写默认 10 万（非 0）
+        XCTAssertEqual(loaded.totalCapital, 1_000_000)
+        XCTAssertEqual(loaded.initialCapital, 1_000_000)
         XCTAssertEqual(loaded.commissionRate, 0.0003, accuracy: 1e-9)
         XCTAssertEqual(loaded.minCommissionEnabled, true)
         XCTAssertEqual(loaded.displayMode, .dark)
     }
 
-    // 用例 5：resetCapital fresh DB 创建 total_capital=默认 10 万 行
+    // 用例 5：resetCapital fresh DB 创建 total_capital=默认 100 万 行
     func test_resetCapital_on_fresh_db_creates_default_capital_row() throws {
         try db.resetCapital()
         let queue = try AppDBFixture.openRaw(at: dbURL)
@@ -86,7 +90,7 @@ final class DefaultSettingsDAOTests: XCTestCase {
             try String.fetchOne(db, sql:
                 "SELECT value FROM settings WHERE key = 'total_capital'")
         }
-        XCTAssertEqual(val, "100000.0")
+        XCTAssertEqual(val, "1000000.0")
     }
 
     // 用例 6：DisplayMode 三个 case 均可 roundtrip
@@ -157,7 +161,8 @@ final class DefaultSettingsDAOTests: XCTestCase {
         let s = try db.loadSettings()
         XCTAssertEqual(s.commissionRate, 0.0005, accuracy: 1e-9)
         XCTAssertEqual(s.minCommissionEnabled, false)
-        XCTAssertEqual(s.totalCapital, 100_000)   // #6
+        XCTAssertEqual(s.totalCapital, 1_000_000)
+        XCTAssertEqual(s.initialCapital, 1_000_000)
         XCTAssertEqual(s.displayMode, .system)
     }
 
@@ -273,5 +278,90 @@ final class DefaultSettingsDAOTests: XCTestCase {
                 return XCTFail("期望 .persistence(.dbCorrupted) on negative capital，实际 \(err)")
             }
         }
+    }
+
+    // 用例 20：升级兼容——老库已有 total_capital 但缺 initial_capital → 保留老 total_capital，initial_capital 默认 100 万
+    func test_loadSettings_existing_totalCapital_missing_initialCapital_defaults_initialCapital() throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        try queue.write { db in
+            try db.execute(sql:
+                "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: ["total_capital", "234567.0"])
+        }
+        let s = try db.loadSettings()
+        XCTAssertEqual(s.totalCapital, 234_567, accuracy: 1e-6)
+        XCTAssertEqual(s.initialCapital, 1_000_000, accuracy: 1e-6)
+    }
+
+    // 用例 21：loadSettings 遇腐坏 initial_capital（0 / 负 / NaN / Infinity / 非数字）→ .dbCorrupted
+    func test_loadSettings_invalid_initialCapital_throws_dbCorrupted() throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        for bad in ["0", "-1", "NaN", "Infinity", "abc"] {
+            try queue.write { db in
+                try db.execute(sql:
+                    "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                    arguments: ["initial_capital", bad])
+            }
+            XCTAssertThrowsError(try db.loadSettings(), "initial_capital=\(bad)") { err in
+                guard let appErr = err as? AppError,
+                      case .persistence(.dbCorrupted) = appErr else {
+                    return XCTFail("期望 .persistence(.dbCorrupted) for \(bad)，实际 \(err)")
+                }
+            }
+        }
+    }
+
+    // 用例 22：saveSettings 拒非有限或 ≤0 initialCapital
+    func test_saveSettings_invalid_initialCapital_throws_internalError() throws {
+        for bad in [0.0, -1.0, .nan, .infinity, -.infinity] {
+            let payload = AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
+                                      totalCapital: 100_000, displayMode: .system, initialCapital: bad)
+            XCTAssertThrowsError(try db.saveSettings(payload), "initialCapital=\(bad)") { err in
+                guard let appErr = err as? AppError,
+                      case .internalError(let module, _) = appErr else {
+                    return XCTFail("期望 .internalError for \(bad)，实际 \(err)")
+                }
+                XCTAssertTrue(module.contains("SettingsDAO"))
+            }
+        }
+    }
+
+    // 用例 23：resetCapital 读取自定义 initial_capital 写入 total_capital 并保留 initial_capital；若 initial_capital 腐坏则抛 .dbCorrupted
+    func test_resetCapital_uses_custom_initialCapital_and_fails_on_corrupt_initialCapital() throws {
+        try db.saveSettings(AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
+                                        totalCapital: 123_456, displayMode: .dark, initialCapital: 500_000))
+        try db.resetCapital()
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded.totalCapital, 500_000, accuracy: 1e-6)
+        XCTAssertEqual(loaded.initialCapital, 500_000, accuracy: 1e-6)
+
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        try queue.write { db in
+            try db.execute(sql:
+                "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: ["initial_capital", "-5"])
+        }
+        XCTAssertThrowsError(try db.resetCapital()) { err in
+            guard let appErr = err as? AppError,
+                  case .persistence(.dbCorrupted) = appErr else {
+                return XCTFail("期望 .persistence(.dbCorrupted)，实际 \(err)")
+            }
+        }
+    }
+
+    // 用例 24：repairAllToDefaults 修复腐坏 initial_capital 与 total_capital，写齐全部 5 个键
+    func test_repairAllToDefaults_repairs_corrupted_initialCapital_and_writes_all_5_keys() throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        try queue.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO settings(key, value) VALUES ('initial_capital', 'garbage')")
+            try db.execute(sql: "INSERT OR REPLACE INTO settings(key, value) VALUES ('total_capital', '-1')")
+        }
+        try db.repairAllToDefaults()
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded, .default)
+        let count: Int = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings") ?? -1
+        }
+        XCTAssertEqual(count, 5)
     }
 }
