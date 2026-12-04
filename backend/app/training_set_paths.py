@@ -5,7 +5,7 @@ import fcntl
 import os
 import re
 import stat
-from typing import IO, Optional
+from typing import IO
 
 # 与 PostgreSQL CHECK 约束严格等价的单层 .zip 文件名正则（全 ASCII）
 _RELATIVE_FILE_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip", re.ASCII)
@@ -60,7 +60,7 @@ class TrainingSetLeafNotFoundError(TrainingSetLeafError, FileNotFoundError):
     """仅在 `root_fd` 下打开目标叶子文件命中 `ENOENT` 时抛出。"""
 
 
-def _close_fd_or_note(fd: int, pending: Optional[BaseException]) -> None:
+def _close_fd_or_note(fd: int, pending: BaseException | None) -> None:
     """关闭文件描述符，且在已有在途异常时不顶替主异常。"""
     try:
         os.close(fd)
@@ -157,39 +157,64 @@ def verify_training_sets_root(root_dir: str) -> tuple[str, tuple[int, int]]:
     return normalized, identity
 
 
-def read_training_set_bytes(root_fd: int, file_path: str) -> bytes:
-    """借用已验证的 `root_fd`（绝不关闭它），无跟随且非阻塞探测后读取普通文件字节。"""
-    valid_name = validate_relative_file_path(file_path)
-
+def _probe_nonregular_leaf(root_fd: int, valid_name: str, open_exc: OSError) -> None:
+    """仅对白名单叶节点类型错误码执行一次不跟随 stat 探测，区分 symlink 与非普通文件。"""
     try:
-        fd = os.open(valid_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd)
+        probed = os.stat(valid_name, dir_fd=root_fd, follow_symlinks=False)
+    except OSError:
+        return
+    if stat.S_ISLNK(probed.st_mode):
+        raise TrainingSetPathEscapeError(f"训练组目标为符号链接: {valid_name!r}") from open_exc
+    if not stat.S_ISREG(probed.st_mode):
+        raise NotRegularTrainingSetFileError(
+            f"训练组目标不是普通文件: {valid_name!r}"
+        ) from open_exc
+
+
+def _open_leaf_fd(root_fd: int, valid_name: str) -> int:
+    """在已打开根目录描述符下无跟随非阻塞打开叶子文件，按边界规则翻译 OS 异常。"""
+    try:
+        return os.open(valid_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd)
     except FileNotFoundError as exc:
         raise TrainingSetLeafNotFoundError(f"训练组文件不存在: {valid_name!r}") from exc
     except IsADirectoryError as exc:
-        raise NotRegularTrainingSetFileError(f"训练组目标为目录而非普通文件: {valid_name!r}") from exc
+        raise NotRegularTrainingSetFileError(
+            f"训练组目标为目录而非普通文件: {valid_name!r}"
+        ) from exc
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise TrainingSetPathEscapeError(
                 f"训练组目标路径拒绝跟随或越界: {valid_name!r} ({exc})"
             ) from exc
         if exc.errno in _LEAF_PROBE_ERRNOS:
-            try:
-                probed = os.stat(valid_name, dir_fd=root_fd, follow_symlinks=False)
-            except OSError:
-                probed = None
-            if probed is not None:
-                if stat.S_ISLNK(probed.st_mode):
-                    raise TrainingSetPathEscapeError(
-                        f"训练组目标为符号链接: {valid_name!r}"
-                    ) from exc
-                if not stat.S_ISREG(probed.st_mode):
-                    raise NotRegularTrainingSetFileError(
-                        f"训练组目标不是普通文件: {valid_name!r}"
-                    ) from exc
+            _probe_nonregular_leaf(root_fd, valid_name, exc)
         raise
 
-    pending: Optional[BaseException] = None
-    fh: Optional[IO[bytes]] = None
+
+def _close_stream_or_note(
+    fh: IO[bytes] | None, fd: int, pending: BaseException | None
+) -> BaseException | None:
+    """关闭只读包装流（不关闭底层 fd），有主异常时挂附注，否则上抛关闭异常。"""
+    if fh is None:
+        return pending
+    try:
+        fh.close()
+    except Exception as close_fh_exc:
+        if pending is None:
+            return close_fh_exc
+        pending.add_note(
+            f"关闭文件流失败（fd={fd}）——{type(close_fh_exc).__name__}: {close_fh_exc}"
+        )
+    return pending
+
+
+def read_training_set_bytes(root_fd: int, file_path: str) -> bytes:
+    """借用已验证的 `root_fd`（绝不关闭它），无跟随且非阻塞探测后读取普通文件字节。"""
+    valid_name = validate_relative_file_path(file_path)
+    fd = _open_leaf_fd(root_fd, valid_name)
+
+    pending: BaseException | None = None
+    fh: IO[bytes] | None = None
     data = b""
     try:
         st = os.fstat(fd)
@@ -197,22 +222,13 @@ def read_training_set_bytes(root_fd: int, file_path: str) -> bytes:
             raise NotRegularTrainingSetFileError(f"训练组目标不是普通文件: {valid_name!r}")
         flags = fcntl.fcntl(fd, fcntl.F_GETFL)
         fcntl.fcntl(fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
-        # 保留单一 FD 所有权，禁止使用 os.fdopen(fd, ...) 转移所有权
+        # 保留单一 FD 所有权，禁止使用 os.fdopen(fd, ...) 或 with 自动关闭（需适配 _BoomStream 与三重异常附注）
         fh = open(fd, "rb", closefd=False)
         data = fh.read()
     except BaseException as exc:
         pending = exc
     finally:
-        if fh is not None:
-            try:
-                fh.close()
-            except Exception as close_fh_exc:
-                if pending is not None:
-                    pending.add_note(
-                        f"关闭文件流失败（fd={fd}）——{type(close_fh_exc).__name__}: {close_fh_exc}"
-                    )
-                else:
-                    pending = close_fh_exc
+        pending = _close_stream_or_note(fh, fd, pending)
         _close_fd_or_note(fd, pending)
         if pending is not None:
             raise pending
@@ -224,7 +240,7 @@ def read_training_set_bytes_from_root(
     root_dir: str,
     file_path: str,
     *,
-    expected_root_identity: Optional[tuple[int, int]] = None,
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> bytes:
     """无跟随打开根目录、可选核验 `(st_dev, st_ino)` 身份并读取叶子字节，托管关闭 `root_fd`。"""
     root_fd = open_training_sets_root(root_dir)
