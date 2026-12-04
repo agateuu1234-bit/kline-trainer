@@ -485,6 +485,8 @@ class _FakeProdTx:
         self._staged = {}
 
     async def rollback(self) -> None:
+        if self._conn.dropped:
+            raise ConnectionResetError("connection already lost")
         self._staged.clear()
         self._conn._in_tx = False
         if self.tx_xid:
@@ -531,6 +533,8 @@ class _FakeProdStore:
     wal_lsn_seq: int = 100
     xact_statuses: dict[str, str | None] = field(default_factory=dict)
 
+    on_tx_proof: Any = None
+
     def current_lsn(self) -> str:
         return f"0/{self.wal_lsn_seq:08X}"
 
@@ -540,6 +544,7 @@ class _FakeProdConn:
         self.store = store
         self.active_tx: _FakeProdTx | None = None
         self.closed = False
+        self.dropped = False
         self._in_tx = in_tx
         self._tx_seq = 0
         self.fetch_tx_ids: list[int | None] = []
@@ -557,6 +562,10 @@ class _FakeProdConn:
         self.closed = True
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
+        if self.dropped:
+            raise ConnectionResetError("connection dropped")
+        if "pg_locks" in sql:
+            return self.store.lock_held
         if "pg_control_system" in sql:
             return self.store.db_identity
         if "pg_try_advisory_lock" in sql and args[0] == B2_GENERATION_LOCK_KEY:
@@ -572,6 +581,8 @@ class _FakeProdConn:
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         if "pg_current_xact_id" in sql:
             assert self.active_tx is not None and self._in_tx
+            if self.store.on_tx_proof is not None:
+                await self.store.on_tx_proof(self)
             self.store.wal_lsn_seq += 1
             return {
                 "in_recovery": self.store.in_recovery,
@@ -1386,3 +1397,191 @@ def test_publish_export_import_exact_byte_budget_parity(tmp_path, monkeypatch):
         import_publish_bundle(ok_tgz, target_tgz_fmt, conn=_FakeProdConn(_FakeProdStore()))
     )
     assert res_tgz.inserted == 1
+
+
+def test_import_retains_placed_files_on_tx_proof_disconnect_and_adoption(tmp_path):
+    pilot_dir = tmp_path / "pilot"
+    items = _write_pilot_success_dir(pilot_dir)
+    bundle_tgz = tmp_path / "bundle.tar.gz"
+    export_publish_bundle(pilot_dir, bundle_tgz, bundle_id="b-drop-proof")
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    second_result: dict[str, Any] = {}
+
+    async def _drop_then_adopt(conn1: _FakeProdConn) -> None:
+        # Simulate PG disconnect after placement/INSERT: rolls back tx1 and frees advisory lock
+        conn1.store.on_tx_proof = None
+        assert conn1.active_tx is not None
+        await conn1.active_tx.rollback()
+        conn1.dropped = True
+        conn1.store.lock_held = False
+        # Concurrent importer 2 acquires lock, adopts already-placed ZIPs, and commits
+        second_result["res"] = await import_publish_bundle(
+            bundle_tgz, target_dir, conn=_FakeProdConn(conn1.store)
+        )
+        raise ConnectionResetError("connection dropped during tx_proof")
+
+    store = _FakeProdStore(on_tx_proof=_drop_then_adopt)
+    with pytest.raises(ConnectionResetError, match="during tx_proof"):
+        asyncio.run(import_publish_bundle(bundle_tgz, target_dir, conn=_FakeProdConn(store)))
+
+    assert second_result["res"].inserted == 2
+    assert set(second_result["res"].adopted_orphans) == {it["relative_path"] for it in items}
+    assert len(store.rows) == 2
+    for it in items:
+        assert (target_dir / it["relative_path"]).is_file()
+
+
+def test_validate_rejects_zip_cd_overlap_and_cd_nul_name_truncation(tmp_path):
+    meta = build_valid_training_set_zip(tmp_path, stock_code="000001.SZ")
+    valid_zip = tmp_path / meta["relative_path"]
+    with zipfile.ZipFile(valid_zip, "r") as zf:
+        db_name = zf.namelist()[0]
+        db_bytes = zf.read(db_name)
+
+    comp = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    comp_bytes = comp.compress(db_bytes) + comp.flush()
+    crc = zlib.crc32(db_bytes) & 0xFFFFFFFF
+    fsize = len(db_bytes)
+    name_b = db_name.encode("utf-8")
+
+    # 1. Payload compress_size overlaps start of Central Directory while < total file size
+    overlap_csize = len(comp_bytes) + 4
+    lfh = (
+        struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            0,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            crc,
+            overlap_csize,
+            fsize,
+            len(name_b),
+            0,
+        )
+        + name_b
+    )
+    cd_offset = len(lfh) + len(comp_bytes)
+    cd = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            crc,
+            overlap_csize,
+            fsize,
+            len(name_b),
+            0,
+            0,
+            0,
+            0,
+            0o100644 << 16,
+            0,
+        )
+        + name_b
+    )
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,
+        len(cd),
+        cd_offset,
+        0,
+    )
+    overlap_zip = lfh + comp_bytes + cd + eocd
+    assert len(lfh) + overlap_csize < len(overlap_zip)
+    with pytest.raises(TrainingSetValidationError, match="中央目录重叠"):
+        validate_training_set_bytes(overlap_zip, valid_zip.name)
+
+    # 2. Central Directory name contains NUL suffix hidden by Python ZipInfo truncation
+    cd_nul_name = name_b + b"\x00evil"
+    lfh2 = (
+        struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04",
+            20,
+            0x800,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            crc,
+            len(comp_bytes),
+            fsize,
+            len(name_b),
+            0,
+        )
+        + name_b
+    )
+    cd_offset2 = len(lfh2) + len(comp_bytes)
+    cd2 = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0x800,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            crc,
+            len(comp_bytes),
+            fsize,
+            len(cd_nul_name),
+            0,
+            0,
+            0,
+            0,
+            0o100644 << 16,
+            0,
+        )
+        + cd_nul_name
+    )
+    eocd2 = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,
+        len(cd2),
+        cd_offset2,
+        0,
+    )
+    nul_zip = lfh2 + comp_bytes + cd2 + eocd2
+    with zipfile.ZipFile(io.BytesIO(nul_zip), "r") as zf_check:
+        assert zf_check.infolist()[0].filename == db_name
+    with pytest.raises(TrainingSetValidationError, match="NUL"):
+        validate_training_set_bytes(nul_zip, valid_zip.name)
+
+
+def test_publish_export_succeeds_on_readonly_pilot_directory(tmp_path):
+    pilot_dir = tmp_path / "ro_pilot"
+    _write_pilot_success_dir(pilot_dir)
+    all_files = [p for p in pilot_dir.rglob("*") if p.is_file()]
+    all_dirs = [pilot_dir, *(p for p in pilot_dir.rglob("*") if p.is_dir())]
+    for p in all_files:
+        p.chmod(0o444)
+    for d in reversed(all_dirs):
+        d.chmod(0o555)
+    try:
+        out_tgz = tmp_path / "ro_bundle.tar.gz"
+        res = export_publish_bundle(pilot_dir, out_tgz, bundle_id="b-ro")
+        assert res.item_count == 2
+        assert out_tgz.is_file()
+    finally:
+        for d in all_dirs:
+            d.chmod(0o755)
+        for p in all_files:
+            p.chmod(0o644)

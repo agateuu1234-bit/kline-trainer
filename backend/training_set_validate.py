@@ -52,6 +52,7 @@ TAR_STREAM_OVERHEAD_BYTES = MAX_BUNDLE_MEMBERS * 1024 + 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
 _ALLOWED_ZIP_COMPRESS_TYPES = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _LOCAL_FILE_HEADER_STRUCT = struct.Struct("<4sHHHHHIIIHH")
+_CENTRAL_DIR_HEADER_STRUCT = struct.Struct("<4sHHHHHHIIIHHHHHII")
 
 _ZIP_FILENAME_RE = re.compile(r"^([0-9]{6}\.(?:SH|SZ|BJ))_([0-9]+)\.zip$", re.ASCII)
 _ALLOWED_PERIODS = frozenset(PERIODS)
@@ -231,7 +232,86 @@ def _verify_zip_local_sizes(
         )
 
 
-def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> int:
+def _read_single_cd_header(
+    raw_zip: bytes, zf: zipfile.ZipFile, expected_db_name: str
+) -> tuple[int, bytes]:
+    cd_offset = zf.start_dir
+    cd_end = (
+        cd_offset + _CENTRAL_DIR_HEADER_STRUCT.size
+        if isinstance(cd_offset, int)
+        else -1
+    )
+    if not isinstance(cd_offset, int) or cd_offset < 0 or cd_end > len(raw_zip):
+        raise TrainingSetValidationError(f"ZIP 中央目录偏移无效或越界: {cd_offset!r}")
+    (
+        cd_sig,
+        _vmade,
+        _vneed,
+        cd_flag,
+        _cmethod,
+        _mtime,
+        _mdate,
+        _crc,
+        _csz,
+        _fsz,
+        cd_fname_len,
+        cd_extra_len,
+        cd_comment_len,
+        _disk,
+        _iattr,
+        _eattr,
+        _reloff,
+    ) = _CENTRAL_DIR_HEADER_STRUCT.unpack_from(raw_zip, cd_offset)
+    if cd_sig != b"PK\x01\x02":
+        raise TrainingSetValidationError("ZIP 中央目录文件头签名无效")
+    cd_name_start = cd_end
+    cd_name_end = cd_name_start + cd_fname_len
+    cd_entry_end = cd_name_end + cd_extra_len + cd_comment_len
+    if cd_entry_end > len(raw_zip):
+        raise TrainingSetValidationError("ZIP 中央目录条目长度越界")
+    cd_name_bytes = raw_zip[cd_name_start:cd_name_end]
+    if b"\x00" in cd_name_bytes:
+        raise TrainingSetValidationError("ZIP 中央目录文件名包含非法 NUL 字节")
+    encoding = "utf-8" if (cd_flag & 0x800) else "cp437"
+    try:
+        cd_name = cd_name_bytes.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise TrainingSetValidationError(f"ZIP 中央目录文件名解码失败: {exc}") from exc
+    if cd_name != expected_db_name:
+        raise TrainingSetValidationError(
+            f"ZIP 中央目录原始文件名 {cd_name!r} 与期望 {expected_db_name!r} 不一致"
+        )
+    return cd_offset, cd_name_bytes
+
+
+def _verify_local_name(
+    local_name_bytes: bytes,
+    local_flag: int,
+    info: zipfile.ZipInfo,
+    cd_name_bytes: bytes,
+) -> None:
+    if b"\x00" in local_name_bytes or local_name_bytes != cd_name_bytes:
+        raise TrainingSetValidationError(
+            "ZIP 本地文件名与中央目录原始字节不一致或包含非法 NUL 字节"
+        )
+    encoding = "utf-8" if (local_flag & 0x800) else "cp437"
+    try:
+        local_name = local_name_bytes.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise TrainingSetValidationError(f"ZIP 本地文件名解码失败: {exc}") from exc
+    if local_name != info.filename:
+        raise TrainingSetValidationError(
+            f"ZIP 本地文件名 {local_name!r} 与中央目录 {info.filename!r} 不一致"
+        )
+
+
+def _verify_zip_local_header(
+    raw_zip: bytes,
+    info: zipfile.ZipInfo,
+    *,
+    cd_offset: int,
+    cd_name_bytes: bytes,
+) -> int:
     if info.compress_type not in _ALLOWED_ZIP_COMPRESS_TYPES:
         raise TrainingSetValidationError(
             f"ZIP 压缩方式 {info.compress_type} 不受 iOS 支持（仅支持 STORED/DEFLATED）"
@@ -240,8 +320,10 @@ def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> int:
         raise TrainingSetValidationError("拒绝加密 ZIP 条目")
     offset = info.header_offset
     hdr_end = offset + _LOCAL_FILE_HEADER_STRUCT.size
-    if offset < 0 or hdr_end > len(raw_zip):
-        raise TrainingSetValidationError(f"ZIP 本地文件头偏移越界: {offset}")
+    if offset < 0 or hdr_end > cd_offset:
+        raise TrainingSetValidationError(
+            f"ZIP 本地文件头偏移越界或与中央目录重叠: {offset}"
+        )
     (
         sig,
         _ver_need,
@@ -272,17 +354,15 @@ def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> int:
     )
     name_end = hdr_end + fname_len
     data_start = name_end + extra_len
-    if name_end > len(raw_zip) or data_start + info.compress_size > len(raw_zip):
-        raise TrainingSetValidationError("ZIP 本地文件名或压缩数据区长度越界")
-    encoding = "utf-8" if (local_flag & 0x800) else "cp437"
-    try:
-        local_name = raw_zip[hdr_end:name_end].decode(encoding)
-    except UnicodeDecodeError as exc:
-        raise TrainingSetValidationError(f"ZIP 本地文件名解码失败: {exc}") from exc
-    if local_name != info.filename:
-        raise TrainingSetValidationError(
-            f"ZIP 本地文件名 {local_name!r} 与中央目录 {info.filename!r} 不一致"
-        )
+    if (
+        name_end > cd_offset
+        or data_start > cd_offset
+        or data_start + info.compress_size > cd_offset
+    ):
+        raise TrainingSetValidationError("ZIP 本地头或压缩数据区与中央目录重叠或越界")
+    _verify_local_name(
+        raw_zip[hdr_end:name_end], local_flag, info, cd_name_bytes
+    )
     return data_start
 
 
@@ -362,7 +442,13 @@ def _extract_single_sqlite_member(
             raise TrainingSetValidationError(
                 f"ZIP 成员 {info.filename!r} 非普通文件 (mode={oct(mode)})"
             )
-        data_start = _verify_zip_local_header(raw_zip, info)
+        cd_offset, cd_name_bytes = _read_single_cd_header(raw_zip, zf, expected_db_name)
+        data_start = _verify_zip_local_header(
+            raw_zip,
+            info,
+            cd_offset=cd_offset,
+            cd_name_bytes=cd_name_bytes,
+        )
         if info.file_size > MAX_DB_UNCOMPRESSED_BYTES:
             raise TrainingSetValidationError(
                 f"SQLite 声明解压体积超限: {info.file_size} > {MAX_DB_UNCOMPRESSED_BYTES}"

@@ -13,6 +13,7 @@ import argparse
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import fcntl
 import gzip
 import hashlib
 import io
@@ -33,12 +34,9 @@ from qmt_fsroot import (
     BoundaryError,
     CloseFd,
     DirectoryExistsError,
-    LockDisciplineError,
-    LockFileMissingError,
-    LockUnavailableError,
+    NotARegularFileError,
     PathDisciplineError,
     PathEscapeError,
-    acquire_lock,
     assert_distinct_inodes,
     assert_no_path_overlap,
     atomic_write_bytes,
@@ -490,6 +488,33 @@ def _export_to_targz(
         close_fd_or_note(parent_fd, pending)
 
 
+def _acquire_readonly_pilot_lock(pilot_fd: int) -> int:
+    try:
+        lock_fd, lock_st = open_regular_probe(
+            pilot_fd, PILOT_LOCK_FILENAME, flags=os.O_RDONLY
+        )
+    except (
+        FileNotFoundError,
+        PathEscapeError,
+        IsADirectoryError,
+        NotARegularFileError,
+        OSError,
+    ) as exc:
+        raise PublishExportError(f"无法打开 pilot 只读出货门锁: {exc}") from exc
+    try:
+        if not stat.S_ISREG(lock_st.st_mode):
+            raise PublishExportError(
+                f"锁文件 {PILOT_LOCK_FILENAME!r} 不是普通文件"
+            )
+        fcntl.flock(lock_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return lock_fd
+    except BaseException as exc:
+        close_fd_or_note(lock_fd, exc)
+        if isinstance(exc, PublishExportError):
+            raise
+        raise PublishExportError(f"无法获取 pilot 只读出货门锁: {exc}") from exc
+
+
 def export_publish_bundle(
     pilot_dir: str | Path,
     out_path: str | Path,
@@ -513,18 +538,8 @@ def export_publish_bundle(
         except (OSError, BoundaryError, PathDisciplineError, PathEscapeError) as exc:
             raise PublishExportError(f"无法打开 pilot 目录 {norm_pilot}: {exc}") from exc
 
-        try:
-            pilot_lock_fd = acquire_lock(
-                pilot_fd, PILOT_LOCK_FILENAME, exclusive=False, create=False
-            )
-            stack.callback(close_fd_or_note, pilot_lock_fd, None)
-        except (
-            LockFileMissingError,
-            LockUnavailableError,
-            LockDisciplineError,
-            OSError,
-        ) as exc:
-            raise PublishExportError(f"无法获取 pilot 只读出货门锁: {exc}") from exc
+        pilot_lock_fd = _acquire_readonly_pilot_lock(pilot_fd)
+        stack.callback(close_fd_or_note, pilot_lock_fd, None)
 
         report = _load_and_gate_pilot_report(pilot_fd)
         resolved_id = _validate_bundle_id(

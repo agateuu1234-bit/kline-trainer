@@ -110,6 +110,23 @@ SELECT
     pg_catalog.pg_xact_status(($1::text)::xid8) AS xact_status
 """
 
+_SELECT_SESSION_LOCK_HELD_SQL = """
+SELECT EXISTS(
+    SELECT 1
+    FROM pg_catalog.pg_locks
+    WHERE pid = pg_catalog.pg_backend_pid()
+      AND database = (
+          SELECT oid FROM pg_catalog.pg_database
+          WHERE datname = pg_catalog.current_database()
+      )
+      AND locktype = 'advisory'
+      AND objsubid = 1
+      AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+      AND objid::bigint = ($1::bigint & 4294967295)
+      AND granted
+)
+"""
+
 _SELECT_EXISTING_ROWS_SQL = """
 SELECT stock_code, stock_name, start_datetime, end_datetime,
        schema_version, file_path, content_hash
@@ -859,25 +876,21 @@ def _place_new_files_zero_overwrite(
     target_fd: int,
     stage_fd: int,
     new_items: list[ManifestItem],
-) -> tuple[list[str], list[str]]:
-    newly_created: list[str] = []
+    newly_created: list[str],
+) -> list[str]:
     adopted_orphans: list[str] = []
     target_path = Path(norm_target)
 
-    try:
-        for item in new_items:
-            _place_single_item(
-                target_path=target_path,
-                target_fd=target_fd,
-                stage_fd=stage_fd,
-                item=item,
-                newly_created=newly_created,
-                adopted_orphans=adopted_orphans,
-            )
-        return newly_created, adopted_orphans
-    except BaseException:
-        _unlink_newly_created(target_fd, newly_created)
-        raise
+    for item in new_items:
+        _place_single_item(
+            target_path=target_path,
+            target_fd=target_fd,
+            stage_fd=stage_fd,
+            item=item,
+            newly_created=newly_created,
+            adopted_orphans=adopted_orphans,
+        )
+    return adopted_orphans
 
 
 async def _acquire_session_lock(conn: Any) -> None:
@@ -1123,6 +1136,18 @@ class _ConnState:
     needs_close: bool = False
 
 
+async def _rollback_and_confirm_lock_held(active_conn: Any, tx: Any) -> bool:
+    try:
+        await tx.rollback()
+        return bool(
+            await active_conn.fetchval(
+                _SELECT_SESSION_LOCK_HELD_SQL, B2_GENERATION_LOCK_KEY
+            )
+        )
+    except Exception:
+        return False
+
+
 async def _run_transactional_import(
     active_conn: Any, ctx: _ImportExecContext
 ) -> PublishImportResult:
@@ -1145,18 +1170,22 @@ async def _run_transactional_import(
                 newly_created_files=(),
                 adopted_orphans=(),
             )
-        newly_created, adopted_orphans = _place_new_files_zero_overwrite(
+        adopted_orphans = _place_new_files_zero_overwrite(
             norm_target=ctx.norm_target,
             target_fd=ctx.target_fd,
             stage_fd=ctx.stage_fd,
             new_items=new_items,
+            newly_created=newly_created,
         )
         await _insert_all_new_items(active_conn, new_items)
         tx_xid, tx_lsn = await _capture_tx_proof(active_conn)
     except BaseException:
-        with suppress(Exception):
-            await tx.rollback()
-        _unlink_newly_created(ctx.target_fd, newly_created)
+        if newly_created:
+            if await _rollback_and_confirm_lock_held(active_conn, tx):
+                _unlink_newly_created(ctx.target_fd, newly_created)
+        else:
+            with suppress(Exception):
+                await tx.rollback()
         raise
 
     try:
