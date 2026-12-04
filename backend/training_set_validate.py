@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import struct
 import tempfile
 import zipfile
 import zlib
@@ -46,6 +47,8 @@ MAX_BUNDLE_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 TAR_STREAM_OVERHEAD_BYTES = MAX_BUNDLE_MEMBERS * 1024 + 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+_ALLOWED_ZIP_COMPRESS_TYPES = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
+_LOCAL_FILE_HEADER_STRUCT = struct.Struct("<4sHHHHHIIIHH")
 
 _ZIP_FILENAME_RE = re.compile(r"^([0-9]{6}\.(?:SH|SZ|BJ))_([0-9]+)\.zip$", re.ASCII)
 _ALLOWED_PERIODS = frozenset(PERIODS)
@@ -197,6 +200,87 @@ def read_regular_file_bytes(
             close_fd_or_note(dir_fd, pending)
 
 
+def _verify_zip_local_sizes(
+    info: zipfile.ZipInfo,
+    *,
+    local_flag: int,
+    local_crc: int,
+    local_csize: int,
+    local_fsize: int,
+) -> None:
+    if (local_flag & 0x8) == 0:
+        if (
+            local_crc != info.CRC
+            or local_csize != info.compress_size
+            or local_fsize != info.file_size
+        ):
+            raise TrainingSetValidationError(
+                f"ZIP 本地文件头与中央目录摘要/体积不一致: {info.filename!r}"
+            )
+        return
+    if (
+        local_crc not in (0, info.CRC)
+        or local_csize not in (0, info.compress_size)
+        or local_fsize not in (0, info.file_size)
+    ):
+        raise TrainingSetValidationError(
+            f"ZIP 本地文件头数据描述符前字段与中央目录冲突: {info.filename!r}"
+        )
+
+
+def _verify_zip_local_header(raw_zip: bytes, info: zipfile.ZipInfo) -> None:
+    if info.compress_type not in _ALLOWED_ZIP_COMPRESS_TYPES:
+        raise TrainingSetValidationError(
+            f"ZIP 压缩方式 {info.compress_type} 不受 iOS 支持（仅支持 STORED/DEFLATED）"
+        )
+    if (info.flag_bits & 0x1) != 0:
+        raise TrainingSetValidationError("拒绝加密 ZIP 条目")
+    offset = info.header_offset
+    hdr_end = offset + _LOCAL_FILE_HEADER_STRUCT.size
+    if offset < 0 or hdr_end > len(raw_zip):
+        raise TrainingSetValidationError(f"ZIP 本地文件头偏移越界: {offset}")
+    (
+        sig,
+        _ver_need,
+        local_flag,
+        local_method,
+        _mtime,
+        _mdate,
+        local_crc,
+        local_csize,
+        local_fsize,
+        fname_len,
+        _extra_len,
+    ) = _LOCAL_FILE_HEADER_STRUCT.unpack_from(raw_zip, offset)
+    if sig != b"PK\x03\x04":
+        raise TrainingSetValidationError("ZIP 本地文件头签名无效")
+    if (local_flag & 0x1) != 0 or local_flag != info.flag_bits:
+        raise TrainingSetValidationError("ZIP 本地文件头标志与中央目录不一致")
+    if local_method != info.compress_type:
+        raise TrainingSetValidationError(
+            f"ZIP 本地压缩方式 {local_method} 与中央目录 {info.compress_type} 不一致"
+        )
+    _verify_zip_local_sizes(
+        info,
+        local_flag=local_flag,
+        local_crc=local_crc,
+        local_csize=local_csize,
+        local_fsize=local_fsize,
+    )
+    name_end = hdr_end + fname_len
+    if name_end > len(raw_zip):
+        raise TrainingSetValidationError("ZIP 本地文件名长度越界")
+    encoding = "utf-8" if (local_flag & 0x800) else "cp437"
+    try:
+        local_name = raw_zip[hdr_end:name_end].decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise TrainingSetValidationError(f"ZIP 本地文件名解码失败: {exc}") from exc
+    if local_name != info.filename:
+        raise TrainingSetValidationError(
+            f"ZIP 本地文件名 {local_name!r} 与中央目录 {info.filename!r} 不一致"
+        )
+
+
 def _extract_single_sqlite_member(
     raw_zip: bytes, expected_db_name: str, dest_dir: Path
 ) -> Path:
@@ -222,6 +306,7 @@ def _extract_single_sqlite_member(
             raise TrainingSetValidationError(
                 f"ZIP 成员 {info.filename!r} 非普通文件 (mode={oct(mode)})"
             )
+        _verify_zip_local_header(raw_zip, info)
         if info.file_size > MAX_DB_UNCOMPRESSED_BYTES:
             raise TrainingSetValidationError(
                 f"SQLite 声明解压体积超限: {info.file_size} > {MAX_DB_UNCOMPRESSED_BYTES}"
@@ -239,6 +324,10 @@ def _extract_single_sqlite_member(
                     dst.write(chunk)
         except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
             raise TrainingSetValidationError(f"ZIP 条目损坏: {exc}") from exc
+        if total != info.file_size:
+            raise TrainingSetValidationError(
+                f"ZIP 解压字节数 {total} 与声明 file_size {info.file_size} 不一致"
+            )
         return db_path
 
 

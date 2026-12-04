@@ -70,9 +70,23 @@ _MAX_TAR_TOTAL_BYTES = MAX_BUNDLE_TOTAL_BYTES
 _MAX_MANIFEST_BYTES = MAX_MANIFEST_BYTES
 _TAR_STREAM_OVERHEAD_BYTES = TAR_STREAM_OVERHEAD_BYTES
 _READ_CHUNK_BYTES = 64 * 1024
+_TAR_BLOCK_SIZE = 512
+_ZERO_TAR_BLOCK = b"\x00" * _TAR_BLOCK_SIZE
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", re.ASCII)
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
 _CRC32_RE = re.compile(r"^[0-9a-f]{8}$", re.ASCII)
+
+_SELECT_DB_IDENTITY_SQL = """
+SELECT
+    (SELECT system_identifier::text FROM pg_catalog.pg_control_system())
+    || ':' || pg_catalog.current_database()
+    || ':' || (
+        SELECT oid::text
+        FROM pg_catalog.pg_database
+        WHERE datname = pg_catalog.current_database()
+    )
+    || ':' || ('public.training_sets'::regclass::oid)::text
+"""
 
 _SELECT_EXISTING_ROWS_SQL = """
 SELECT stock_code, stock_name, start_datetime, end_datetime,
@@ -323,36 +337,6 @@ def _validate_tar_member_name(raw_name: str) -> str:
     return raw_name
 
 
-def _read_bounded_member_bytes(src: Any, cap: int, total_so_far: int) -> tuple[bytes, int]:
-    buf = bytearray()
-    total = total_so_far
-    while chunk := src.read(_READ_CHUNK_BYTES):
-        total += len(chunk)
-        if len(buf) + len(chunk) > cap or total > _MAX_TAR_TOTAL_BYTES:
-            raise PublishImportError("tar 解压字节超限")
-        buf.extend(chunk)
-    return bytes(buf), total
-
-
-def _write_bounded_tar_zip(
-    src: Any, stage_fd: int, name: str, cap: int, total_so_far: int
-) -> int:
-    member_total = 0
-    total = total_so_far
-    dst_fd = open_under(
-        stage_fd, name, flags=os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode=0o600
-    )
-    with CloseFd(dst_fd):
-        while chunk := src.read(_READ_CHUNK_BYTES):
-            member_total += len(chunk)
-            total += len(chunk)
-            if member_total > cap or total > _MAX_TAR_TOTAL_BYTES:
-                raise PublishImportError(f"tar 成员 {name!r} 解压超限")
-            write_all(dst_fd, chunk)
-        full_fsync(dst_fd)
-    return total
-
-
 def _max_tar_stream_bytes() -> int:
     return _MAX_TAR_TOTAL_BYTES + _TAR_STREAM_OVERHEAD_BYTES
 
@@ -379,16 +363,46 @@ class _BoundedReadStream:
         return chunk
 
 
-def _validate_tar_member(
-    member: tarfile.TarInfo, count: int, seen_names: set[str], declared_total: int
-) -> tuple[str, int, int]:
+def _read_exact(stream: _BoundedReadStream, n: int, label: str) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(min(_READ_CHUNK_BYTES, n - len(buf)))
+        if not chunk:
+            raise PublishImportError(f"{label} 提前截断 (期望 {n} 字节，实得 {len(buf)})")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _try_read_tar_header_block(stream: _BoundedReadStream) -> bytes:
+    buf = bytearray()
+    while len(buf) < _TAR_BLOCK_SIZE:
+        chunk = stream.read(_TAR_BLOCK_SIZE - len(buf))
+        if not chunk:
+            if not buf:
+                return b""
+            raise PublishImportError(f"tar 头部 block 截断 (仅 {len(buf)} 字节)")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _drain_tar_eof_and_gzip(stream: _BoundedReadStream) -> None:
+    eof2 = _read_exact(stream, _TAR_BLOCK_SIZE, "tar EOF 终止块")
+    if eof2 != _ZERO_TAR_BLOCK:
+        raise PublishImportError("tar 第二 EOF 终止块非全零")
+    while chunk := stream.read(_READ_CHUNK_BYTES):
+        if any(chunk):
+            raise PublishImportError("tar EOF 终止块后存在非零脏数据")
+
+
+def _parse_ustar_header(
+    header: bytes, count: int, seen_names: set[str], declared_total: int
+) -> tuple[str, int, int, int]:
+    member = tarfile.TarInfo.frombuf(header, encoding="utf-8", errors="strict")
     if count > _MAX_TAR_MEMBERS:
         raise PublishImportError(f"tar 成员数超过上限 {_MAX_TAR_MEMBERS}")
-    if member.pax_headers:
-        raise PublishImportError(f"tar 成员 {member.name!r} 禁止携带 PAX 扩展头")
-    if not member.isreg():
+    if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
         raise PublishImportError(
-            f"tar 成员 {member.name!r} 非普通文件（拒绝链接/目录/特殊文件）"
+            f"tar 成员 {member.name!r} 非普通文件/类型非法 ({member.type!r}，仅允许 USTAR 普通文件)"
         )
     name = _validate_tar_member_name(member.name)
     if name in seen_names:
@@ -402,10 +416,54 @@ def _validate_tar_member(
         raise PublishImportError(
             f"tar 声明总字节数超过上限 {_MAX_TAR_TOTAL_BYTES}: {next_declared}"
         )
-    return name, cap, next_declared
+    return name, member.size, cap, next_declared
 
 
-def _extract_tar_entries(tf: tarfile.TarFile, stage_fd: int) -> tuple[bytes, set[str]]:
+def _discard_tar_padding(stream: _BoundedReadStream, size: int, name: str) -> None:
+    pad = (-size) % _TAR_BLOCK_SIZE
+    if pad:
+        _read_exact(stream, pad, f"tar 成员 {name!r} 对齐填充")
+
+
+def _read_exact_manifest(
+    stream: _BoundedReadStream, size: int, cap: int, total_so_far: int
+) -> tuple[bytes, int]:
+    next_total = total_so_far + size
+    if size > cap or next_total > _MAX_TAR_TOTAL_BYTES:
+        raise PublishImportError("tar manifest 字节超限")
+    data = _read_exact(stream, size, MANIFEST_FILENAME)
+    _discard_tar_padding(stream, size, MANIFEST_FILENAME)
+    return data, next_total
+
+
+def _write_exact_tar_zip(
+    stream: _BoundedReadStream,
+    stage_fd: int,
+    name: str,
+    size: int,
+    cap: int,
+    total_so_far: int,
+) -> int:
+    next_total = total_so_far + size
+    if size > cap or next_total > _MAX_TAR_TOTAL_BYTES:
+        raise PublishImportError(f"tar 成员 {name!r} 解压超限")
+    dst_fd = open_under(
+        stage_fd, name, flags=os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode=0o600
+    )
+    remaining = size
+    with CloseFd(dst_fd):
+        while remaining > 0:
+            chunk = _read_exact(stream, min(_READ_CHUNK_BYTES, remaining), name)
+            write_all(dst_fd, chunk)
+            remaining -= len(chunk)
+        full_fsync(dst_fd)
+    _discard_tar_padding(stream, size, name)
+    return next_total
+
+
+def _extract_tar_entries(
+    stream: _BoundedReadStream, stage_fd: int
+) -> tuple[bytes, set[str]]:
     extracted_zips: set[str] = set()
     manifest_bytes: bytes | None = None
     total_extracted = 0
@@ -413,24 +471,26 @@ def _extract_tar_entries(tf: tarfile.TarFile, stage_fd: int) -> tuple[bytes, set
     seen_names: set[str] = set()
     count = 0
 
-    while (member := tf.next()) is not None:
+    while True:
+        header = _try_read_tar_header_block(stream)
+        if not header:
+            raise PublishImportError("tar 归档缺少 EOF 终止块")
+        if header == _ZERO_TAR_BLOCK:
+            _drain_tar_eof_and_gzip(stream)
+            break
         count += 1
-        name, cap, declared_total = _validate_tar_member(
-            member, count, seen_names, declared_total
+        name, size, cap, declared_total = _parse_ustar_header(
+            header, count, seen_names, declared_total
         )
-        src = tf.extractfile(member)
-        if src is None:
-            raise PublishImportError(f"无法读取 tar 成员 {name!r}")
-        with src:
-            if name == MANIFEST_FILENAME:
-                manifest_bytes, total_extracted = _read_bounded_member_bytes(
-                    src, cap, total_extracted
-                )
-            else:
-                total_extracted = _write_bounded_tar_zip(
-                    src, stage_fd, name, cap, total_extracted
-                )
-                extracted_zips.add(name)
+        if name == MANIFEST_FILENAME:
+            manifest_bytes, total_extracted = _read_exact_manifest(
+                stream, size, cap, total_extracted
+            )
+        else:
+            total_extracted = _write_exact_tar_zip(
+                stream, stage_fd, name, size, cap, total_extracted
+            )
+            extracted_zips.add(name)
 
     if manifest_bytes is None:
         raise PublishImportError(f"bundle 缺少 {MANIFEST_FILENAME}")
@@ -459,16 +519,17 @@ def _stage_from_targz(norm_bundle: str, stage_fd: int) -> tuple[str, list[Manife
             with (
                 os.fdopen(os.dup(tar_fd), "rb") as raw_stream,
                 gzip.GzipFile(fileobj=raw_stream, mode="rb") as gz_stream,
-                tarfile.open(
-                    fileobj=_BoundedReadStream(gz_stream, stream_limit), mode="r|"
-                ) as tf,
             ):
-                manifest_bytes, extracted_zips = _extract_tar_entries(tf, stage_fd)
+                bounded_stream = _BoundedReadStream(gz_stream, stream_limit)
+                manifest_bytes, extracted_zips = _extract_tar_entries(
+                    bounded_stream, stage_fd
+                )
     except PublishImportError:
         raise
     except (
         OSError,
         tarfile.TarError,
+        UnicodeDecodeError,
         EOFError,
         zlib.error,
         BoundaryError,
@@ -848,22 +909,36 @@ def _assert_connection_idle(conn: Any) -> None:
         )
 
 
+async def _fetch_db_identity(conn: Any) -> str:
+    identity = await conn.fetchval(_SELECT_DB_IDENTITY_SQL)
+    if not isinstance(identity, str) or not identity.strip():
+        raise PublishImportError("无法获取目标 PostgreSQL 数据库身份标识")
+    return identity
+
+
 async def _reconcile_unknown_commit(
     *,
     commit_exc: BaseException,
+    ctx: _ImportExecContext,
     new_items: list[ManifestItem],
     newly_created: list[str],
-    target_fd: int,
-    dsn: str | None,
-    reconnect_factory: Callable[[], Awaitable[Any]] | None,
 ) -> bool:
     """Verify whether COMMIT landed after an error on ``tx.commit()``."""
     recon_conn: Any = None
     locked = False
     try:
         try:
-            recon_conn = await _open_reconcile_conn(dsn, reconnect_factory)
+            recon_conn = await _open_reconcile_conn(
+                ctx.resolved_dsn, ctx.reconnect_factory
+            )
             _assert_connection_idle(recon_conn)
+            recon_identity = await _fetch_db_identity(recon_conn)
+            if recon_identity != ctx.db_identity:
+                raise PublishUnknownCommitError(
+                    f"COMMIT 后对账连接目标数据库身份不匹配 "
+                    f"({recon_identity!r} != {ctx.db_identity!r})；"
+                    f"已保留 {len(newly_created)} 个新文件"
+                )
             await _acquire_session_lock(recon_conn)
             locked = True
             codes = sorted({item.stock_code for item in new_items})
@@ -880,7 +955,7 @@ async def _reconcile_unknown_commit(
         if matched == len(new_items):
             return True
         if matched == 0:
-            _unlink_newly_created(target_fd, newly_created)
+            _unlink_newly_created(ctx.target_fd, newly_created)
             raise commit_exc
         raise PublishUnknownCommitError(
             f"COMMIT 对账发现部分行 ({matched}/{len(new_items)})；保留已落地文件以防破坏数据"
@@ -957,6 +1032,7 @@ class _ImportExecContext:
     resolved_dsn: str | None
     owns_conn: bool
     reconnect_factory: Callable[[], Awaitable[Any]] | None
+    db_identity: str
 
 
 @dataclass
@@ -1036,11 +1112,9 @@ async def _execute_locked_import(
                 await active_conn.close()
         reconciled = await _reconcile_unknown_commit(
             commit_exc=wrapper.original,
+            ctx=ctx,
             new_items=wrapper.new_items,
             newly_created=wrapper.newly_created,
-            target_fd=ctx.target_fd,
-            dsn=ctx.resolved_dsn,
-            reconnect_factory=ctx.reconnect_factory,
         )
         return PublishImportResult(
             bundle_id=ctx.bundle_id,
@@ -1112,6 +1186,7 @@ async def import_publish_bundle(
     try:
         await _acquire_session_lock(active_conn)
         conn_state.locked = True
+        db_identity = await _fetch_db_identity(active_conn)
         with ExitStack() as stack:
             bundle_id, items, target_fd, stage_fd = _stage_bundle_under_target(
                 stack, norm_target, norm_bundle
@@ -1125,6 +1200,7 @@ async def import_publish_bundle(
                 resolved_dsn=reconcile_dsn,
                 owns_conn=owns_conn,
                 reconnect_factory=reconnect_factory,
+                db_identity=db_identity,
             )
             return await _execute_locked_import(active_conn, ctx, conn_state)
     except BaseException as exc:

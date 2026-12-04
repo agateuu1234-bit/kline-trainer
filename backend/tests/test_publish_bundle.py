@@ -12,8 +12,10 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import struct
 import tarfile
 from typing import Any
+from uuid import uuid4
 import zipfile
 import zlib
 
@@ -187,17 +189,38 @@ def test_validate_accepts_valid_zip_and_rejects_archive_edge_cases(tmp_path):
             self._reads += 1
             return b"0" * (min(size, 64) if size > 0 else 64)
 
+    spoofed_zip_bytes = bytearray(raw_declared)
+    # Match uncompressed_size (offset 22..26) in Local File Header so LFH/CD parity passes and stream guard fires
+    struct.pack_into("<I", spoofed_zip_bytes, 22, 10)
     orig_cap = tsv.MAX_DB_UNCOMPRESSED_BYTES
     try:
         tsv.MAX_DB_UNCOMPRESSED_BYTES = 100
         zipfile.ZipFile.infolist = _spoofed_infolist
         zipfile.ZipFile.open = lambda *_a, **_kw: _BombStream()
         with pytest.raises(TrainingSetValidationError, match="实际解压体积超限"):
-            validate_training_set_bytes(raw_declared, valid_zip.name)
+            validate_training_set_bytes(bytes(spoofed_zip_bytes), valid_zip.name)
     finally:
         zipfile.ZipFile.infolist = orig_infolist
         zipfile.ZipFile.open = orig_open
         tsv.MAX_DB_UNCOMPRESSED_BYTES = orig_cap
+
+    # Unsupported ZIP compression method for iOS ZIPFoundation (BZIP2 / LZMA)
+    for comp_method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+        buf_unsup = io.BytesIO()
+        with zipfile.ZipFile(buf_unsup, "w", compression=comp_method) as zf:
+            zf.writestr(db_name, db_bytes)
+        with pytest.raises(TrainingSetValidationError, match="不受 iOS 支持"):
+            validate_training_set_bytes(buf_unsup.getvalue(), valid_zip.name)
+
+    # Local File Header vs Central Directory mismatch (method tampered in LFH)
+    buf_lfh = io.BytesIO()
+    with zipfile.ZipFile(buf_lfh, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(db_name, db_bytes)
+    tampered_zip = bytearray(buf_lfh.getvalue())
+    # Compression method sits at bytes [8:10] inside Local File Header (offset 0)
+    struct.pack_into("<H", tampered_zip, 8, zipfile.ZIP_BZIP2)
+    with pytest.raises(TrainingSetValidationError, match="压缩方式"):
+        validate_training_set_bytes(bytes(tampered_zip), valid_zip.name)
 
 
 def test_validate_rejects_corrupt_sqlite_schema_and_meta(tmp_path):
@@ -412,6 +435,7 @@ class _FakeProdStore:
     fail_on_insert: bool = False
     commit_mode: str = "ok"  # ok | committed_then_err | dropped_then_err | partial_then_err
     extra_rows: list[dict[str, Any]] = field(default_factory=list)
+    db_identity: str = field(default_factory=lambda: f"fake-pg:{uuid4().hex}")
 
 
 class _FakeProdConn:
@@ -436,6 +460,8 @@ class _FakeProdConn:
         self.closed = True
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
+        if "pg_control_system" in sql:
+            return self.store.db_identity
         if "pg_try_advisory_lock" in sql and args[0] == B2_GENERATION_LOCK_KEY:
             if self.store.lock_held:
                 return False
@@ -878,46 +904,53 @@ def test_publish_import_begin_failure_and_observed_fsync_on_created_and_orphan(
     assert not list(target_begin.glob("*.zip"))
 
     # 2. Observe final file FD opened via open_regular_probe(target_fd, rel_path)
-    #    + ancestor target_fd full_fsync for BOTH newly_created and adopted_orphans
+    #    synced DURING its live open lifetime (preventing FD-number reuse false positives)
     target_ok = tmp_path / "target_ok"
     target_ok.mkdir()
     (target_ok / items[0]["relative_path"]).write_bytes(
         (bundle_dir / items[0]["relative_path"]).read_bytes()
     )
+    target_dir_stat = target_ok.stat()
+    target_dir_key = (target_dir_stat.st_dev, target_dir_stat.st_ino)
 
-    fsynced_fds: list[int] = []
+    active_probe_fds: dict[int, str] = {}
+    synced_during_lifetime: set[str] = set()
     fsynced_inodes: list[tuple[int, int]] = []
-    probe_fds_by_name: dict[str, int] = {}
     real_full_fsync = publish_import.full_fsync
     real_open_probe = publish_import.open_regular_probe
+    real_close_fd = publish_import.CloseFd
 
     def _spy_fsync(fd: int) -> None:
-        fsynced_fds.append(fd)
+        if fd in active_probe_fds:
+            synced_during_lifetime.add(active_probe_fds[fd])
         st = os.fstat(fd)
         fsynced_inodes.append((st.st_dev, st.st_ino))
         real_full_fsync(fd)
 
     def _spy_open_probe(dir_fd: int, rel_path: str, **kwargs: Any):
         fd, st = real_open_probe(dir_fd, rel_path, **kwargs)
-        probe_fds_by_name[rel_path] = fd
+        dir_st = os.fstat(dir_fd)
+        if (dir_st.st_dev, dir_st.st_ino) == target_dir_key and rel_path.endswith(".zip"):
+            active_probe_fds[fd] = rel_path
         return fd, st
+
+    class _TrackedCloseFd(real_close_fd):
+        def __exit__(self, *exc_info: Any) -> bool:
+            active_probe_fds.pop(self._fd, None)
+            return super().__exit__(*exc_info)
 
     monkeypatch.setattr(publish_import, "full_fsync", _spy_fsync)
     monkeypatch.setattr(publish_import, "open_regular_probe", _spy_open_probe)
+    monkeypatch.setattr(publish_import, "CloseFd", _TrackedCloseFd)
     res = asyncio.run(
         import_publish_bundle(bundle_dir, target_ok, conn=_FakeProdConn(_FakeProdStore()))
     )
     assert res.adopted_orphans == (items[0]["relative_path"],)
     assert res.newly_created_files == (items[1]["relative_path"],)
-    assert probe_fds_by_name[items[0]["relative_path"]] in fsynced_fds
-    assert probe_fds_by_name[items[1]["relative_path"]] in fsynced_fds
-    for p in (
-        target_ok,
-        target_ok / items[0]["relative_path"],
-        target_ok / items[1]["relative_path"],
-    ):
-        st = p.stat()
-        assert (st.st_dev, st.st_ino) in fsynced_inodes
+    assert not active_probe_fds
+    assert synced_during_lifetime == {items[0]["relative_path"], items[1]["relative_path"]}
+    target_dir_st = target_ok.stat()
+    assert (target_dir_st.st_dev, target_dir_st.st_ino) in fsynced_inodes
 
 
 def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
@@ -989,6 +1022,29 @@ def test_publish_import_unknown_commit_handoff_lock_no_env_fallback_and_split(
     assert (target_split / items[0]["relative_path"]).exists()
     assert (target_split / items[1]["relative_path"]).exists()
 
+    # 4. Two-database identity mismatch MUST keep newly created files even when reconnect DB has 0 rows
+    target_two_db = tmp_path / "target_two_db"
+    target_two_db.mkdir()
+    store_db_a = _FakeProdStore(commit_mode="committed_then_err", db_identity="pg-prod-a")
+    store_db_b = _FakeProdStore(db_identity="pg-wrong-b")
+
+    async def _recon_wrong_db():
+        return _FakeProdConn(store_db_b)
+
+    with pytest.raises(PublishUnknownCommitError, match="数据库身份不匹配"):
+        asyncio.run(
+            import_publish_bundle(
+                bundle_tgz,
+                target_two_db,
+                conn=_FakeProdConn(store_db_a),
+                reconnect_factory=_recon_wrong_db,
+            )
+        )
+    assert (target_two_db / items[0]["relative_path"]).exists()
+    assert (target_two_db / items[1]["relative_path"]).exists()
+    assert not store_db_b.lock_held
+    assert not store_db_a.lock_held
+
 
 def test_publish_import_single_tx_ownership_and_in_tx_rejection(tmp_path):
     pilot_dir = tmp_path / "pilot"
@@ -1039,7 +1095,7 @@ def test_publish_import_blocks_pax_header_bomb_before_member_yield(
     zip_name = items[0]["relative_path"]
     zip_bytes = (pilot_dir / zip_name).read_bytes()
 
-    # Build a small .tar.gz carrying a huge PAX extended header (> 64 KiB decompressed)
+    # Build a small .tar.gz carrying a huge 10 MiB PAX extended header
     pax_tar = tmp_path / "pax_bomb.tar.gz"
     with (
         gzip.GzipFile(pax_tar, "wb", mtime=0) as gz,
@@ -1048,37 +1104,78 @@ def test_publish_import_blocks_pax_header_bomb_before_member_yield(
         info = tarfile.TarInfo(name=zip_name)
         info.type = tarfile.REGTYPE
         info.size = len(zip_bytes)
-        info.pax_headers = {"LIBARCHIVE.xattr.bomb": "A" * (96 * 1024)}
+        info.pax_headers = {"LIBARCHIVE.xattr.bomb": "A" * (10 * 1024 * 1024)}
         tf.addfile(info, io.BytesIO(zip_bytes))
+
+    # Build a GNU longname extension header ('L') archive
+    gnu_tar = tmp_path / "gnu_longname.tar.gz"
+    with (
+        gzip.GzipFile(gnu_tar, "wb", mtime=0) as gz,
+        tarfile.TarFile(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tf,
+    ):
+        gnu_hdr = tarfile.TarInfo(name="././@LongLink")
+        gnu_hdr.type = tarfile.GNUTYPE_LONGNAME
+        gnu_hdr.size = 200
+        tf.addfile(gnu_hdr, io.BytesIO(b"A" * 200))
 
     target_dir = tmp_path / "target"
     target_dir.mkdir()
-    validated_members: list[str] = []
-    real_validate_member = publish_import._validate_tar_member
+    bytes_read = {"n": 0}
+    real_stream_read = publish_import._BoundedReadStream.read
 
-    def _spy_validate(member, count, seen_names, declared_total):
-        validated_members.append(member.name)
-        return real_validate_member(member, count, seen_names, declared_total)
+    def _spy_read(self, size=-1):
+        chunk = real_stream_read(self, size)
+        bytes_read["n"] += len(chunk)
+        return chunk
 
-    monkeypatch.setattr(publish_import, "_validate_tar_member", _spy_validate)
+    monkeypatch.setattr(publish_import._BoundedReadStream, "read", _spy_read)
 
-    # Case A: Stream cap exceeded inside PAX header parsing BEFORE member yield
-    with monkeypatch.context() as mp:
-        mp.setattr(publish_import, "_MAX_TAR_TOTAL_BYTES", 32 * 1024)
-        mp.setattr(publish_import, "_TAR_STREAM_OVERHEAD_BYTES", 8 * 1024)
-        with pytest.raises(PublishImportError, match="解压流字节数超过上限"):
-            asyncio.run(
-                import_publish_bundle(
-                    pax_tar, target_dir, conn=_FakeProdConn(_FakeProdStore())
-                )
-            )
-    assert validated_members == []
-
-    # Case B: Even under large stream cap, PAX extended headers are explicitly rejected
-    with pytest.raises(PublishImportError, match="PAX"):
+    # Case A: 10 MiB PAX extension record rejected at its 512-byte header BEFORE body read
+    with pytest.raises(PublishImportError, match="仅允许 USTAR 普通文件"):
         asyncio.run(
             import_publish_bundle(
                 pax_tar, target_dir, conn=_FakeProdConn(_FakeProdStore())
+            )
+        )
+    assert bytes_read["n"] <= 1024
+
+    # Case B: GNU longname extension rejected on 512-byte header BEFORE reading body
+    bytes_read["n"] = 0
+    with pytest.raises(PublishImportError, match="仅允许 USTAR 普通文件"):
+        asyncio.run(
+            import_publish_bundle(
+                gnu_tar, target_dir, conn=_FakeProdConn(_FakeProdStore())
+            )
+        )
+    assert bytes_read["n"] <= 1024
+
+    # Case C: Corrupt gzip CRC32 trailer MUST be detected and rejected
+    valid_tgz = tmp_path / "valid.tar.gz"
+    export_publish_bundle(pilot_dir, valid_tgz, bundle_id="b-crc")
+    corrupt_bytes = bytearray(valid_tgz.read_bytes())
+    corrupt_bytes[-5] ^= 0xFF  # Flip byte in gzip ISIZE/CRC32 trailer
+    corrupt_tgz = tmp_path / "corrupt_trailer.tar.gz"
+    corrupt_tgz.write_bytes(bytes(corrupt_bytes))
+    with pytest.raises(PublishImportError, match="读取或解包"):
+        asyncio.run(
+            import_publish_bundle(
+                corrupt_tgz, target_dir, conn=_FakeProdConn(_FakeProdStore())
+            )
+        )
+
+    # Case D: Truncated tar stream missing EOF zero blocks MUST be rejected
+    with gzip.open(valid_tgz, "rb") as gz:
+        raw_tar = gz.read()
+    truncated_tgz = tmp_path / "truncated_eof.tar.gz"
+    non_zero_tar = raw_tar.rstrip(b"\x00")
+    pad_len = (-len(non_zero_tar)) % 512
+    truncated_tar_bytes = non_zero_tar + (b"\x00" * pad_len)
+    with gzip.GzipFile(truncated_tgz, "wb", mtime=0) as gz:
+        gz.write(truncated_tar_bytes)
+    with pytest.raises(PublishImportError, match="EOF"):
+        asyncio.run(
+            import_publish_bundle(
+                truncated_tgz, target_dir, conn=_FakeProdConn(_FakeProdStore())
             )
         )
 

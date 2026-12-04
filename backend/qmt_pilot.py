@@ -12,9 +12,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -73,6 +74,7 @@ from training_set_validate import (
     ExpectedTrainingSetSpec,
     TrainingSetValidationError,
     ValidatedTrainingSet,
+    read_regular_under_fd,
     validate_training_set_zip,
 )
 
@@ -309,6 +311,43 @@ def _build_report_payload(
     }
 
 
+def _is_on_disk_running_report(out_fd: int) -> bool:
+    try:
+        raw = read_regular_under_fd(
+            out_fd, REPORT_FILENAME, max_bytes=16 * 1024 * 1024, label="pilot_report"
+        )
+        obj = json.loads(raw.decode("utf-8"))
+    except (
+        TrainingSetValidationError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
+        return False
+    return (
+        isinstance(obj, dict)
+        and obj.get("verdict") == "RUNNING"
+        and obj.get("ship_eligible") is False
+    )
+
+
+def _revoke_unpersisted_ship_report(
+    session: _PilotSession, failed_verdict: str, write_exc: OSError
+) -> None:
+    if _is_on_disk_running_report(session.out_fd):
+        return
+    with suppress(OSError):
+        os.unlink(REPORT_FILENAME, dir_fd=session.out_fd)
+    fail_payload = _build_report_payload(
+        session,
+        verdict=failed_verdict,
+        ship_eligible=False,
+        error=f"最终报告刷盘失败: {write_exc}",
+    )
+    with suppress(OSError):
+        atomic_write_json(session.out_fd, REPORT_FILENAME, fail_payload, full_sync=True)
+
+
 def _write_report_result(
     session: _PilotSession,
     *,
@@ -321,10 +360,12 @@ def _write_report_result(
     )
     try:
         atomic_write_json(session.out_fd, REPORT_FILENAME, payload, full_sync=True)
-    except OSError:
+    except OSError as exc:
         failed_verdict = (
             verdict if verdict.startswith("FAIL_") else "FAIL_STAGING_INTEGRITY"
         )
+        if not verdict.startswith("FAIL_"):
+            _revoke_unpersisted_ship_report(session, failed_verdict, exc)
         return PilotRunResult(
             verdict=failed_verdict,
             exit_code=VERDICT_EXIT_CODES.get(failed_verdict, 1),

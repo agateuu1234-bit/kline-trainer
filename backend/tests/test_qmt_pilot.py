@@ -1318,3 +1318,52 @@ def test_qmt_pilot_exits_nonzero_when_final_report_write_fails(monkeypatch, tmp_
     on_disk = json.loads((pilot_out / "pilot_report.json").read_text(encoding="utf-8"))
     assert on_disk["verdict"] == "RUNNING"
     assert on_disk["ship_eligible"] is False
+
+    # Case B: Post-os.replace parent-dir full_fsync failure revokes unpersisted SUCCESS report
+    import os
+    from publish_export import PublishExportError, export_publish_bundle
+    import qmt_fsroot
+
+    pilot_out_b = tmp_path / "pilot_out_b"
+    store_b = _FakePilotStore()
+    out_b_inode = {"key": None}
+    fsync_fail_count = {"n": 0}
+    real_full_fsync = qmt_fsroot.full_fsync
+    real_open_root = qmt_pilot.open_root
+
+    def _capture_out_inode(path: str, *, create_leaf: bool = True):
+        fd = real_open_root(path, create_leaf=create_leaf)
+        if path == str(pilot_out_b):
+            st = os.fstat(fd)
+            out_b_inode["key"] = (st.st_dev, st.st_ino)
+        return fd
+
+    def _fail_post_replace_dir_sync(fd: int) -> None:
+        st = os.fstat(fd)
+        if out_b_inode["key"] is not None and (st.st_dev, st.st_ino) == out_b_inode["key"]:
+            report_path = pilot_out_b / "pilot_report.json"
+            if report_path.exists() and '"verdict": "SUCCESS"' in report_path.read_text(
+                encoding="utf-8"
+            ):
+                fsync_fail_count["n"] += 1
+                raise OSError("simulated post-replace dir fsync failure")
+        real_full_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        _stub_import_and_gen(mp, store_b)
+        mp.setattr(qmt_pilot, "atomic_write_json", real_atomic_write)
+        mp.setattr(qmt_pilot, "open_root", _capture_out_inode)
+        mp.setattr(qmt_fsroot, "full_fsync", _fail_post_replace_dir_sync)
+        res_b = asyncio.run(
+            run_pilot(
+                _pilot_opts(stg, pilot_out_b, src=src, target=1, floors={"SH": 1, "SZ": 0, "BJ": 0}),
+                conn=_FakePilotConn(store_b),
+            )
+        )
+    assert fsync_fail_count["n"] >= 1
+    assert res_b.verdict == "FAIL_STAGING_INTEGRITY"
+    assert res_b.exit_code == 1
+    assert res_b.ship_eligible is False
+    assert res_b.report_written is False
+    with pytest.raises(PublishExportError):
+        export_publish_bundle(pilot_out_b, tmp_path / "must_not_export.tar.gz")
