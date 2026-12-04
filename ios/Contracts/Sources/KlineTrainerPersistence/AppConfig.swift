@@ -1,5 +1,6 @@
 // Wave 2 顺位 11 — 生产组合根配置（spec 2026-06-08 §4.1）。纯值。
 import Foundation
+import KlineTrainerContracts
 
 public struct AppConfig: Sendable {
     public let dbPath: URL          // app.sqlite 绝对路径（生产 = App Support dir）
@@ -29,13 +30,6 @@ public extension AppConfig {
     ///   4. 无 host（如 `https:///path`，scheme 合法但 host 为 nil）→ 回落。
     static func resolveBackendBaseURL(environment: [String: String], fallback: URL) -> URL {
         guard let raw = environment[backendBaseURLEnvironmentKey] else { return fallback }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return fallback }
-        guard let url = URL(string: trimmed) else { return fallback }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return fallback
-        }
-        guard let host = url.host(), !host.isEmpty else { return fallback }
-        return url
+        return BackendURLConfig.parsePreservingSchemeCase(raw) ?? fallback
     }
 }
