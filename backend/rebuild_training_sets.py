@@ -22,13 +22,17 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
+from app.training_set_paths import validate_relative_file_path
 from generate_training_sets import (
     PERIOD_BEFORE_CAP, SCHEMA_VERSION, GeneratedTrainingSet, GenerateSkipException,
     _stock_name_of, assemble_from_windows, build_training_windows, compute_after_end,
     load_gating_inputs,
 )
+
+FilePathMode = Literal["relative", "container"]
+_VALID_FILE_PATH_MODES: tuple[FilePathMode, ...] = ("relative", "container")
 
 #: 训练组 zip 在 api 容器内的目录（与 p11 SQL 里那三行的 file_path 一致）
 CONTAINER_TRAINING_SETS_DIR = "/data/training-sets"
@@ -284,19 +288,25 @@ async def snapshot_source_counts(conn) -> dict:
     return out
 
 
+def canonical_file_path(stock_code: str, start_datetime: int) -> str:
+    """规范单层 `.zip` 相对文件名（如 `000001.SZ_1756656000.zip`），供现行清单与库写入共用。"""
+    return validate_relative_file_path(f"{stock_code}_{int(start_datetime)}.zip")
+
+
 def container_file_path(stock_code: str, start_datetime: int) -> str:
+    """历史容器内绝对路径，仅保留供历史夹具、v1 P11 与 P11c 旧段显式使用。"""
     return f"{CONTAINER_TRAINING_SETS_DIR}/{stock_code}_{int(start_datetime)}.zip"
 
 
 def manifest_row(gts: GeneratedTrainingSet) -> dict:
-    """spec §3.4 R2 的【新清单】一行 = 完整七元组。"""
+    """spec §3.4 R2 / §3.5.3 的【新清单】一行 = 完整七元组（现行相对路径口径）。"""
     return {
         "stock_code": gts.stock_code,
         "stock_name": gts.stock_name,
         "start_datetime": int(gts.start_datetime),
         "end_datetime": int(gts.end_datetime),
         "schema_version": int(gts.schema_version),
-        "file_path": container_file_path(gts.stock_code, gts.start_datetime),
+        "file_path": canonical_file_path(gts.stock_code, gts.start_datetime),
         "content_hash": gts.content_hash,
     }
 
@@ -326,9 +336,47 @@ LEGACY_SCHEMA_VERSION = 1
 _CONTENT_HASH_RE = re.compile(r"^[0-9a-f]{8}$")
 
 
+def _validate_file_path_mode(file_path_mode: str) -> FilePathMode:
+    if file_path_mode not in _VALID_FILE_PATH_MODES:
+        raise RebuildMismatch(
+            f"不支持的 file_path_mode：{file_path_mode!r}（仅允许 'relative' 或 'container'）"
+        )
+    return file_path_mode  # type: ignore[return-value]
+
+
+def _infer_homogeneous_file_path_mode(rows, *, where: str) -> FilePathMode:
+    """要求整批行同属单一有效 file_path 口径（全容器路径或全单层相对名），禁止新旧混合。"""
+    if not isinstance(rows, list) or not rows:
+        raise RebuildMismatch(f"{where}: 一行都没有")
+    modes: set[FilePathMode] = set()
+    container_prefix = f"{CONTAINER_TRAINING_SETS_DIR}/"
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or set(row) != set(_P11_EXPECTED_COLUMNS):
+            got = sorted(row) if isinstance(row, dict) else type(row).__name__
+            raise RebuildMismatch(
+                f"{where} 第 {i} 行的字段集合不对\n  实际：{got}\n"
+                f"  应为：{sorted(_P11_EXPECTED_COLUMNS)}")
+        fp = row["file_path"]
+        if not isinstance(fp, str) or not fp:
+            raise RebuildMismatch(f"{where} 第 {i} 行的 file_path 不是非空字符串：{fp!r}")
+        if fp.startswith(container_prefix):
+            modes.add("container")
+        elif "/" not in fp and not fp.startswith("/"):
+            modes.add("relative")
+        else:
+            raise RebuildMismatch(
+                f"{where} 第 {i} 行的 file_path 前缀既不是容器目录 {container_prefix} "
+                f"也不是单层相对文件名：{fp!r}")
+    if len(modes) != 1:
+        raise RebuildMismatch(
+            f"{where}: file_path 混合了容器绝对路径与相对文件名（{sorted(modes)}），禁止新旧混用")
+    return next(iter(modes))
+
+
 def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
-                             regenerated_hint: bool = False) -> None:
-    """校验**完整七元组契约**：字段集合、类型、指纹形状、身份自洽、代数、指纹互不相同。
+                             regenerated_hint: bool = False,
+                             file_path_mode: FilePathMode = "relative") -> None:
+    """校验**完整七元组契约**：字段集合、类型、指纹形状、代数、身份自洽（按模式）、指纹互不相同。
 
     ⛔ **这是一份判据，不是几条顺手的检查**（codex 评审第 5 轮的线索，实测复现）：
        上一版只查了「行数 / 代数 / (code,start,end) 集合」三样，于是 —— 逐条实测过 ——
@@ -338,12 +386,15 @@ def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
        而 `content_hash` 正是 **P11b 身份闸的输入** —— 残缺的旧快照会被原样抄进新清单。
     ⭐ 用**集合等式**判字段（`set(row) != set(_P11_EXPECTED_COLUMNS)`），
        ⛔ 不用「这几个键各自在不在」—— 后者抓不住「多出来的第八个」。
+    ⭐ **先核 `schema_version` 再按 `file_path_mode` 比对 `file_path`**：确保已升至第 2 代
+       （含相对路径）的活 P11 仍优先触发 `"已经被重新生成过"`。
     ⭐ `file_path` **由身份现算再比对**，⛔ 不单独相信文件里写的那一串。
     ⭐ 指纹互不相同这条有来历：`…-p15-….sql` 文件头自述，「三行共用同一期望指纹」
        正是它 R2 版被打回的原因（当时闸门还通过了、还打印 PASS）。
     ⚠️ 本函数**不**管行数与目标集合 —— 那是 `assert_matches_pinned_targets` 的事：
        `rebuild_all` 可能只跑一个目标（单测），而「必须是那三个」只对命令行成立。
     """
+    mode = _validate_file_path_mode(file_path_mode)
     if not isinstance(rows, list) or not rows:
         raise RebuildMismatch(f"{where}: 一行都没有")
     for i, row in enumerate(rows, 1):
@@ -367,11 +418,6 @@ def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
             raise RebuildMismatch(
                 f"{where} 第 {i} 行 stock_name({row['stock_name']!r}) "
                 f"!= stock_code({row['stock_code']!r})")
-        want_fp = container_file_path(row["stock_code"], row["start_datetime"])
-        if row["file_path"] != want_fp:
-            raise RebuildMismatch(
-                f"{where} 第 {i} 行的 file_path 与它自己的身份对不上\n"
-                f"  实际：{row['file_path']}\n  应为：{want_fp}")
     seen = sorted({r["schema_version"] for r in rows})
     if seen != [expect_schema_version]:
         extra = ("—— 说明这份 P11 已经被重新生成过，⛔ 旧身份不能再从它取"
@@ -379,11 +425,69 @@ def assert_seven_tuple_shape(rows, *, where: str, expect_schema_version: int,
                  if regenerated_hint else "")
         raise RebuildMismatch(
             f"{where}: schema_version 是 {seen}，应为 [{expect_schema_version}] {extra}")
+    for i, row in enumerate(rows, 1):
+        if mode == "relative":
+            try:
+                want_fp = canonical_file_path(row["stock_code"], row["start_datetime"])
+            except ValueError as exc:
+                raise RebuildMismatch(
+                    f"{where} 第 {i} 行的身份无法构成合法相对 file_path：{exc}"
+                ) from None
+        else:
+            want_fp = container_file_path(row["stock_code"], row["start_datetime"])
+        if row["file_path"] != want_fp:
+            raise RebuildMismatch(
+                f"{where} 第 {i} 行的 file_path 与它自己的身份对不上\n"
+                f"  实际：{row['file_path']}\n  应为：{want_fp}")
     hashes = {r["content_hash"] for r in rows}
     if len(hashes) != len(rows):
         raise RebuildMismatch(
             f"{where}: {len(rows)} 行却只有 {len(hashes)} 个不同的 content_hash —— "
             f"「三行共用一个指纹」正是 p15 当初被打回的原因，⛔ 拒绝")
+
+
+def project_rows_to_relative(
+    rows,
+    *,
+    source_mode: Literal["auto", "container", "relative"] = "auto",
+) -> list[dict]:
+    """将同质七元组序列投影为现行规范相对 `file_path` 视图（其余 6 列逐字段不变，不原地改入参）。"""
+    if source_mode not in ("auto", "container", "relative"):
+        raise RebuildMismatch(
+            f"不支持的 source_mode：{source_mode!r}（仅允许 'auto'、'container' 或 'relative'）"
+        )
+    if not isinstance(rows, (list, tuple)) or not rows:
+        raise RebuildMismatch("待投影的清单行不能为空")
+    rows_list = list(rows)
+    effective_mode: FilePathMode = (
+        _infer_homogeneous_file_path_mode(rows_list, where="待投影的清单行")
+        if source_mode == "auto"
+        else source_mode
+    )
+    first_sv = rows_list[0].get("schema_version") if isinstance(rows_list[0], dict) else None
+    expect_sv = (
+        first_sv
+        if isinstance(first_sv, int) and not isinstance(first_sv, bool)
+        else LEGACY_SCHEMA_VERSION
+    )
+    assert_seven_tuple_shape(
+        rows_list,
+        where="待投影的清单行",
+        expect_schema_version=expect_sv,
+        file_path_mode=effective_mode,
+    )
+    projected: list[dict] = []
+    for row in rows_list:
+        item = dict(row)
+        item["file_path"] = canonical_file_path(item["stock_code"], item["start_datetime"])
+        projected.append(item)
+    assert_seven_tuple_shape(
+        projected,
+        where="投影后的相对路径清单",
+        expect_schema_version=expect_sv,
+        file_path_mode="relative",
+    )
+    return projected
 
 
 def assert_matches_pinned_targets(rows, *, where: str) -> None:
@@ -399,7 +503,7 @@ def assert_matches_pinned_targets(rows, *, where: str) -> None:
             f"{where}: 与钉死的目标对不上\n  实际：{sorted(got)}\n  应为：{sorted(want)}")
 
 
-def read_legacy_rows(p11_sql_path) -> list[dict]:
+def read_legacy_rows(p11_sql_path, *, file_path_mode: FilePathMode = "container") -> list[dict]:
     """用 pglast（真 PostgreSQL 解析器）从 p11 SQL 里取出 `p11_expected` 的三行。
 
     ⛔ 不用正则、不人手抄：旧值**由机器从那份文件里读出来**，才谈得上可检验。
@@ -411,6 +515,7 @@ def read_legacy_rows(p11_sql_path) -> list[dict]:
     from pglast import parse_sql
     from pglast.stream import RawStream
 
+    mode = _validate_file_path_mode(file_path_mode)
     try:
         text = Path(p11_sql_path).read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
@@ -454,25 +559,36 @@ def read_legacy_rows(p11_sql_path) -> list[dict]:
         raise RebuildMismatch(f"{p11_sql_path} 里没找到 p11_expected 的 INSERT")
     assert_seven_tuple_shape(rows, where=str(p11_sql_path),
                              expect_schema_version=LEGACY_SCHEMA_VERSION,
-                             regenerated_hint=True)
+                             regenerated_hint=True,
+                             file_path_mode=mode)
     assert_matches_pinned_targets(rows, where=str(p11_sql_path))
     return rows
 
 
-def read_old_snapshot(path) -> list[dict]:
-    """重跑时从【首轮清单】取旧身份，并逐项验证它确实是迁移前那一代。
+def read_old_snapshot(path, *, file_path_mode: Optional[FilePathMode] = None) -> list[dict]:
+    """重跑时从【首轮清单】取旧身份，并逐项验证它确实是迁移前那一代（原样返回经校验的行列表）。
 
     ⛔ 三条验证缺一不可：代数、目标集合、行数。少一条就可能把一份**新**清单
        当成旧快照接受，而那正是 finding 2 要堵的那个洞。
+    `file_path_mode=None` 时先判定整段同质性（全容器路径或全相对名，混合即拒）并校验形状，
+    不隐式改变调用方返回值格式；CLI `main()` 边界统一做单次投影。
     """
+    if file_path_mode is not None:
+        _validate_file_path_mode(file_path_mode)
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise RebuildMismatch(f"{path} 读不出来或不是合法 JSON：{exc}") from None
     rows = data.get("old") if isinstance(data, dict) else None
     where = f"{path} 的 old 段"
+    effective_mode = (
+        _infer_homogeneous_file_path_mode(rows, where=where)
+        if file_path_mode is None
+        else file_path_mode
+    )
     assert_seven_tuple_shape(rows, where=where,
-                             expect_schema_version=LEGACY_SCHEMA_VERSION)
+                             expect_schema_version=LEGACY_SCHEMA_VERSION,
+                             file_path_mode=effective_mode)
     assert_matches_pinned_targets(rows, where=where)
     return rows
 
@@ -635,6 +751,7 @@ def main(argv=None) -> int:
                 f"清单 {manifest_path} 的上级目录不存在 —— ⛔ 请先把它建好")
         old_rows = (read_legacy_rows(Path(args.p11_sql)) if args.p11_sql
                     else read_old_snapshot(Path(args.old_snapshot)))
+        old_rows = project_rows_to_relative(old_rows, source_mode="auto")
         # ⭐ 用 `os.mkdir`（⛔ **不加** `exist_ok`）把产出目录**原子地占下来**。
         #   spec §3.4 R2 要的本来就是「产出到一个【新目录】」，所以「必须不存在」
         #   比「必须为空」更贴合，而且顺手关掉了与清单同型的那个窗口：

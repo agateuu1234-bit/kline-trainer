@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
 from uuid import UUID, uuid4
 
@@ -16,11 +16,20 @@ from fastapi.responses import JSONResponse
 
 from app.lease_logic import LEASE_TTL, ConfirmOutcome, format_expires_at
 from app.lease_repo import AsyncpgLeaseRepository, LeaseRepository
+from app.training_set_paths import (
+    TrainingSetLeafError,
+    TrainingSetLeafNotFoundError,
+    TrainingSetRootError,
+    read_training_set_bytes_from_root,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # 进程级默认 repo（main.py 装配；测试用 dependency_overrides 注入带数据的 InMemory）
 _default_repo: Optional[LeaseRepository] = None
+_default_training_sets_dir: Optional[str] = None
+_default_training_sets_root_identity: Optional[tuple[int, int]] = None
 
 
 def set_default_repo(repo: LeaseRepository) -> None:
@@ -33,6 +42,20 @@ def get_repository() -> LeaseRepository:
         # 503 非契约覆盖状态码；用 JSONResponse 形状无所谓，这里抛运行期错即可
         raise RuntimeError("repository_not_configured")
     return _default_repo
+
+
+def set_default_training_sets_dir(
+    path: Optional[str],
+    *,
+    root_identity: Optional[tuple[int, int]] = None,
+) -> None:
+    global _default_training_sets_dir, _default_training_sets_root_identity
+    _default_training_sets_dir = path
+    _default_training_sets_root_identity = None if path is None else root_identity
+
+
+def get_training_sets_dir() -> Optional[str]:
+    return _default_training_sets_dir
 
 
 def current_repository_kind() -> str:
@@ -73,15 +96,55 @@ async def reserve_training_sets(
 async def download_training_set(
     id: int,
     repo: LeaseRepository = Depends(get_repository),
+    training_sets_dir: Optional[str] = Depends(get_training_sets_dir),
 ):
-    """下载已预占 zip；带 Content-MD5（D6 base64 md5）。id 不存在/文件缺失 → 404 {"error":"not_found"}。"""
+    """下载已预占 zip；带 Content-MD5（D6 base64 md5）。
+
+    终态 404 仅限 id 不存在或目标叶子本身缺失/非法/越权/非普通文件；
+    根目录未配置、根目录损坏/身份失配或运行期 I/O 错统一返回 500 {"error":"internal_error"}。
+    """
     file_path = await repo.get_file_path(id)
-    if file_path is None or not Path(file_path).exists():
+    if file_path is None:
         return JSONResponse(status_code=404, content={"error": "not_found"})
-    data = Path(file_path).read_bytes()
+    if training_sets_dir is None:
+        logger.error("TRAINING_SETS_DIR 未配置，拒绝下载 training_set id=%s", id)
+        return JSONResponse(status_code=500, content={"error": "internal_error"})
+
+    expected_id = (
+        _default_training_sets_root_identity
+        if training_sets_dir == _default_training_sets_dir
+        else None
+    )
+    try:
+        data = read_training_set_bytes_from_root(
+            training_sets_dir,
+            file_path,
+            expected_root_identity=expected_id,
+        )
+    except TrainingSetLeafNotFoundError:
+        return JSONResponse(status_code=404, content={"error": "not_found"})
+    except TrainingSetLeafError as exc:
+        logger.warning(
+            "训练组叶子校验或类型异常: id=%s file_path=%r error=%s",
+            id,
+            file_path,
+            type(exc).__name__,
+        )
+        return JSONResponse(status_code=404, content={"error": "not_found"})
+    except (TrainingSetRootError, OSError):
+        logger.exception(
+            "读取训练组文件发生服务端运行期故障: id=%s file_path=%r",
+            id,
+            file_path,
+        )
+        return JSONResponse(status_code=500, content={"error": "internal_error"})
+
     md5_b64 = base64.b64encode(hashlib.md5(data).digest()).decode()
-    return Response(content=data, media_type="application/zip",
-                    headers={"Content-MD5": md5_b64})
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-MD5": md5_b64},
+    )
 
 
 @router.post("/training-set/{id}/confirm")

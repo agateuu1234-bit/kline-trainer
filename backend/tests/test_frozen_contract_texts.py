@@ -7,7 +7,7 @@
    `kline_trainer_plan_v1.5.md`）禁止出现未分流的「全周期严格递增」旧表述（中英双语 + Swift/SQL 标识符）。
 2. 三方版本收敛：后端生产侧（DDL + `generate_training_sets.py`）、App 侧（`DownloadAcceptanceRunner` +
    `TrainingSessionCoordinator`）、冻结治理文档（`m01` + `modules`）全部收敛为 `2`，且过渡态标注已全部清除；
-   顶层 `CONTRACT_VERSION` 三方一致为 `"1.16"`。
+   顶层 `CONTRACT_VERSION` 三方一致为 `"1.17"`。
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ COORDINATOR_SWIFT = (
 MODELS_SWIFT = REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift"
 QMT_PILOT_DB = REPO_ROOT / "backend/qmt_pilot_db.py"
 
-EXPECTED_CONTRACT_VERSION = "1.16"
+EXPECTED_CONTRACT_VERSION = "1.17"
 _TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
 
 _SCOPE_FILES = [MODULES, PLAN15]
@@ -320,7 +320,7 @@ def test_tri_party_guard_self_test():
 
 
 def test_cross_language_contract_version_converged():
-    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.16。"""
+    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.17。"""
     models_text = MODELS_SWIFT.read_text(encoding="utf-8")
     m_swift = re.search(r'^public let CONTRACT_VERSION = "([^"]+)"', models_text, re.M)
     assert m_swift, "Models.swift 找不到 CONTRACT_VERSION"
