@@ -85,10 +85,11 @@ public struct PriceRange: Equatable, Sendable {
         self.max = max
     }
 
-    /// 可见振幅上下留白比例（各 8%，主体约占主图 86.2%，对齐主流看盘软件自适应纵轴比例）
-    static let paddingRatio: Double = 0.08
+    /// 可见振幅上下留白比例（底部 8%，顶部 14% 以为最高 K 线及顶部点选预留足够交互空间；平盘退化区间仍按底部比例对称兜底）
+    static let topPaddingRatio: Double = 0.14
+    static let bottomPaddingRatio: Double = 0.08
 
-    /// 计算可见区间（蜡烛 + BOLL + MA66）价格值域，按可见振幅 (hi - lo) 上下等比留白；
+    /// 计算可见区间（蜡烛 + BOLL + MA66）价格值域，按可见振幅 (hi - lo) 上下留白；
     /// hi == lo 退化区间沿用 NonDegenerateRange 对称兜底保 span > 0。
     public static func calculate(from candles: ArraySlice<KLineCandle>) -> PriceRange {
         guard !candles.isEmpty else { return PriceRange(min: 0, max: 1) }
@@ -100,9 +101,10 @@ public struct PriceRange: Equatable, Sendable {
             if let ma = c.ma66 { hi = Swift.max(hi, ma); lo = Swift.min(lo, ma) }
         }
         let span = hi - lo
-        let pad = span > 0
-            ? span * paddingRatio
-            : Swift.max(abs(lo) * paddingRatio, 1e-6)
+        if span > 0 {
+            return PriceRange(min: lo - span * bottomPaddingRatio, max: hi + span * topPaddingRatio)
+        }
+        let pad = Swift.max(abs(lo) * bottomPaddingRatio, 1e-6)
         return PriceRange(min: lo - pad, max: hi + pad)
     }
 }
