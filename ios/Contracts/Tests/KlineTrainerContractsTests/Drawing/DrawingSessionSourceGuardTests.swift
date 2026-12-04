@@ -118,7 +118,11 @@ struct DrawingSessionSourceGuardTests {
                   "func undoPendingAnchor(", "func redoPendingAnchor(",
                   "func setSelectedNodeIndex(", "func clearSelectedNode(",
                   "func setViewportMapper(", "func setSelectionGeometryVisible(",
-                  "func clearViewportMapper("] {   // ← PR-4 / P1c-6 新增 mutator
+                  "func clearViewportMapper(",
+                  "func setTextDefaultStyle(", "func stageTextCreation(",
+                  "func beginTextCreation(", "func beginTextEditing(",
+                  "func updateTextDraft(", "func setTextKeyboardFocused(",
+                  "func clearTextEdit("] {   // ← PR-4 / P1c-6 / P3 新增 mutator
             #expect(code.contains(m), "mutator \(m) 不见了？")                 // 先证明确实扫到了这些方法
             #expect(!code.contains("public " + m),
                     "\(m) 不得为 public —— 包外能直接改会话就绕开了 begin/endDrawingSession，漂移会回来")

@@ -74,3 +74,33 @@ public extension DrawingDefaultStyle {
         sanitized().projected(for: toolType)
     }
 }
+
+/// P3（Q3 / Q5）：文字标注的会话内记忆样式。独立于持久化的 `DrawingDefaultStyle`，仅存内存不落盘。
+public struct DrawingTextDefaultStyle: Equatable, Sendable {
+    public static let uiFontSizeRange: ClosedRange<Int> = 10...28
+
+    public var fontSize: Int
+    public var textColorToken: DrawingColorToken
+    public var textForm: TextForm
+
+    public init(
+        fontSize: Int = 14,
+        textColorToken: DrawingColorToken = .orange,
+        textForm: TextForm = .borderTransparent
+    ) {
+        self.fontSize = fontSize
+        self.textColorToken = textColorToken
+        self.textForm = textForm
+    }
+}
+
+/// 文字默认样式变更增量，随 `DrawingUndoEntry` 成对撤销/重做（D187）。
+public struct DrawingTextDefaultStyleDelta: Equatable, Sendable {
+    public let before: DrawingTextDefaultStyle
+    public let after: DrawingTextDefaultStyle
+
+    public init(before: DrawingTextDefaultStyle, after: DrawingTextDefaultStyle) {
+        self.before = before
+        self.after = after
+    }
+}

@@ -140,6 +140,8 @@ public final class DrawingSession {
         selectedNodeIndex = nil
         drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = true            // 命中即证明此刻几何可见（hitTest 内部就是 visibleGeometry != nil，D40）
+        activeTextEdit = nil
+        stagedTextCreation = nil
     }
 
     /// D54：清空选中。**二元组整体清**（只清 id 会留下半个二元组）。
@@ -152,6 +154,8 @@ public final class DrawingSession {
         selectedNodeIndex = nil
         drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）
+        activeTextEdit = nil
+        stagedTextCreation = nil
     }
 
     /// P1c-6（Q20）：设置当前选中节点下标（fail-closed：仅在 `.select` 且已选中某条线、下标非负且无节点拖动进行中时有效）。
@@ -275,6 +279,85 @@ public final class DrawingSession {
         nodeDragTranslationX = nil
     }
 
+    /// P3：当前活跃文字编辑会话（新建阶段在屏幕下方输入栏预览，编辑阶段修改既有对象）。
+    public struct TextEditSession: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            case creating(anchor: DrawingAnchor, tailAnchor: DrawingAnchor?, style: DrawingTextDefaultStyle)
+            case editing(drawingID: DrawingID, originalText: String)
+        }
+
+        public let kind: Kind
+        public let panel: PanelId
+        public var draftText: String
+        public var isKeyboardFocused: Bool
+
+        public init(kind: Kind, panel: PanelId, draftText: String, isKeyboardFocused: Bool) {
+            self.kind = kind
+            self.panel = panel
+            self.draftText = draftText
+            self.isKeyboardFocused = isKeyboardFocused
+        }
+    }
+
+    public static let textDraftPreviewID: DrawingID = TextTool.draftPreviewID
+
+    /// P3：文字标注的会话内记忆默认样式（仅内存，不落盘 `DrawingDefaultStyle`）。
+    public private(set) var textDefaultStyle = DrawingTextDefaultStyle()
+    public private(set) var activeTextEdit: TextEditSession?
+    public var isTextEditingActive: Bool { activeTextEdit != nil }
+    private var stagedTextCreation: DrawingObject?
+
+    func setTextDefaultStyle(_ style: DrawingTextDefaultStyle) {
+        textDefaultStyle = style
+    }
+
+    func stageTextCreation(_ drawing: DrawingObject) {
+        stagedTextCreation = drawing
+    }
+
+    /// G13：仅通过 `clearSelection()` 清拖，绝不直接调用 `endNodeDrag()`。
+    func beginTextCreation(
+        panel: PanelId,
+        anchor: DrawingAnchor,
+        tailAnchor: DrawingAnchor?,
+        style: DrawingTextDefaultStyle
+    ) {
+        guard drawingModeActive, mode == .draw else { return }
+        clearSelection()
+        discardPendingAnchors()
+        activeTextEdit = TextEditSession(
+            kind: .creating(anchor: anchor, tailAnchor: tailAnchor, style: style),
+            panel: panel,
+            draftText: "",
+            isKeyboardFocused: true
+        )
+    }
+
+    func beginTextEditing(drawing: DrawingObject, panel: PanelId, keyboardFocused: Bool) {
+        guard drawing.toolType == .text, !drawing.locked else { return }
+        let original = drawing.text
+        stagedTextCreation = nil
+        activeTextEdit = TextEditSession(
+            kind: .editing(drawingID: drawing.id, originalText: original),
+            panel: panel,
+            draftText: original,
+            isKeyboardFocused: keyboardFocused
+        )
+    }
+
+    func updateTextDraft(_ text: String) {
+        activeTextEdit?.draftText = text
+    }
+
+    func setTextKeyboardFocused(_ focused: Bool) {
+        activeTextEdit?.isKeyboardFocused = focused
+    }
+
+    func clearTextEdit() {
+        activeTextEdit = nil
+        stagedTextCreation = nil
+    }
+
     /// 1a-iii：当前活跃工具（或未选工具时的全局基线）默认样式（单一真相，提交路径与 UI 读它）。
     public private(set) var defaultStyle = DrawingDefaultStyle()
     /// D174 3A（选项 1）：未访问过的新工具回落基线（供初始化与续训/复盘 `setDefaultStyle` 注入），
@@ -376,6 +459,8 @@ public final class DrawingSession {
         pendingAnchorPanel = nil
         pendingRedoAnchors = []
         isPolylineDraftActive = false
+        activeTextEdit = nil
+        stagedTextCreation = nil
     }
 
     /// 落锚。D42：归属 = 被点击的面板。D31：落在 ≠ pendingAnchorPanel 的面板 →
@@ -426,7 +511,29 @@ public final class DrawingSession {
     /// revealTick 由 engine.routeDrawingCommit 盖真值。
     /// **D38：提交后只清 pending —— 工具与会话保持不变（连续画线）**。
     func commitPending(panelPosition: Int) -> DrawingObject? {
-        guard mode == .draw, let tool = activeDrawingTool, !pendingAnchors.isEmpty else { return nil }
+        guard mode == .draw else { return nil }
+        if let staged = stagedTextCreation {
+            stagedTextCreation = nil
+            var s = defaultStyle.projected(for: .text)
+            s.colorToken = staged.textColorToken
+            let base = DrawingObject(
+                toolType: staged.toolType,
+                anchors: staged.anchors,
+                isExtended: false,
+                panelPosition: panelPosition,
+                revealTick: 0,
+                period: staged.period,
+                colorToken: staged.textColorToken,
+                text: staged.text,
+                fontSize: staged.fontSize,
+                textColorToken: staged.textColorToken,
+                textForm: staged.textForm,
+                tailAnchor: staged.tailAnchor
+            )
+            discardPendingAnchors()
+            return base.withStyle(s)
+        }
+        guard let tool = activeDrawingTool, !pendingAnchors.isEmpty else { return nil }
         // D31（1a-iv）：全锚必须同 period。`DrawingObject.init` 只取 `anchors.first.period`（D29 周期绑定），
         // 混 period 的锚集合存下去 = 后续所有锚的 candleIndex 被按错误周期解释的坏数据。
         // 拒交 + **只丢 pending**（保 activeDrawingTool / drawingModeActive，绝不整场取消）。

@@ -46,6 +46,7 @@ public final class TrainingEngine {
     private struct DrawingActionScope {
         let tool: DrawingToolType?
         let defaultBefore: DrawingDefaultStyle
+        let textDefaultBefore: DrawingTextDefaultStyle
         var delta: DrawingUndoEntry.DrawingsDelta?
         var aborted: Bool
     }
@@ -1397,6 +1398,106 @@ extension TrainingEngine {
         return true
     }
 
+    private func editableTextDrawingIndex(id: DrawingID) -> Int? {
+        guard flow.mode != .review else { return nil }
+        guard !id.isEmpty else { return nil }
+        let matches = drawings.indices.filter { drawings[$0].id == id }
+        guard matches.count == 1, let i = matches.first else { return nil }
+        let old = drawings[i]
+        guard !old.locked,
+              old.toolType == .text,
+              DrawingStyleAvailability.isEditableToolType(.text) else { return nil }
+        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return nil }
+        return i
+    }
+
+    /// P3（D189）：原子更新文字标注文本（6 道门 + 非空/纯空白拒写 + D80 未变短路）。
+    @discardableResult
+    func updateDrawingText(id: DrawingID, text: String) -> Bool {
+        guard let i = editableTextDrawingIndex(id: id) else { return false }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let old = drawings[i]
+        let updated = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: old.anchors,
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: old.colorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: text, fontSize: old.fontSize,
+            textColorToken: old.textColorToken, textForm: old.textForm,
+            tailAnchor: old.tailAnchor
+        )
+        guard updated != old else { return true }
+        drawings[i] = updated
+        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+        drawingsRevision += 1
+        return true
+    }
+
+    /// P3（D189）：原子更新文字标注样式与尾巴（允许历史越界字号在不变前提下仅改色/形式）。
+    @discardableResult
+    func updateDrawingTextStyle(
+        id: DrawingID,
+        fontSize: Int,
+        textColorToken: DrawingColorToken,
+        textForm: TextForm,
+        tailAnchor: DrawingAnchor?
+    ) -> Bool {
+        guard let i = editableTextDrawingIndex(id: id) else { return false }
+        let old = drawings[i]
+        if let tailAnchor {
+            guard tailAnchor.period == old.period, tailAnchor.price.isFinite else { return false }
+        }
+        if fontSize != old.fontSize {
+            guard DrawingTextDefaultStyle.uiFontSizeRange.contains(fontSize) else { return false }
+        }
+        let updated = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: old.anchors,
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: textColorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: old.text, fontSize: fontSize,
+            textColorToken: textColorToken, textForm: textForm,
+            tailAnchor: tailAnchor
+        )
+        guard updated != old else { return true }
+        drawings[i] = updated
+        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+        drawingsRevision += 1
+        return true
+    }
+
+    /// P3（D189）：原子更新文字标注主锚与尾巴几何（D80 未变短路）。
+    @discardableResult
+    func updateDrawingTextGeometry(id: DrawingID, anchor: DrawingAnchor, tailAnchor: DrawingAnchor?) -> Bool {
+        guard let i = editableTextDrawingIndex(id: id) else { return false }
+        let old = drawings[i]
+        guard anchor.period == old.period, anchor.price.isFinite else { return false }
+        if let tailAnchor {
+            guard tailAnchor.period == old.period, tailAnchor.price.isFinite else { return false }
+        }
+        let updated = DrawingObject(
+            id: old.id, toolType: old.toolType, anchors: [anchor],
+            isExtended: old.isExtended, panelPosition: old.panelPosition,
+            revealTick: old.revealTick, period: old.period,
+            lineSubType: old.lineSubType, lineStyle: old.lineStyle,
+            thickness: old.thickness, colorToken: old.colorToken,
+            labelMode: old.labelMode, locked: old.locked,
+            text: old.text, fontSize: old.fontSize,
+            textColorToken: old.textColorToken, textForm: old.textForm,
+            tailAnchor: tailAnchor
+        )
+        guard updated != old else { return true }
+        drawings[i] = updated
+        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+        drawingsRevision += 1
+        return true
+    }
+
     /// review-redesign Task 10：复盘新画线唯一写入面——追加进 `reviewDrawings`（不触碰 `drawings`，
     /// 不污染原训练记录）。`RenderStateBuilder.make` review 模式据此叠加 `drawings + reviewDrawings`。
     /// **whole-branch codex R2-high：返回值 load-bearing** —— 未来做「删旧线 + append 新线」式编辑
@@ -1664,6 +1765,7 @@ extension TrainingEngine {
         drawingActionScope = DrawingActionScope(
             tool: drawingSession.activeDrawingTool,
             defaultBefore: drawingSession.defaultStyle,
+            textDefaultBefore: drawingSession.textDefaultStyle,
             delta: nil,
             aborted: false
         )
@@ -1674,6 +1776,8 @@ extension TrainingEngine {
         guard let scope, !scope.aborted else { clearDrawingUndoStack(); return }
         let after = drawingSession.defaultStyle
         let defaultChanged = (after != scope.defaultBefore)
+        let textDefaultAfter = drawingSession.textDefaultStyle
+        let textDefaultChanged = (textDefaultAfter != scope.textDefaultBefore)
 
         // D101：`drawings` 没变就不入栈 —— 只改了本局默认的动作**撤不回来**，这是已接受残留。
         guard let delta = scope.delta else {
@@ -1682,14 +1786,19 @@ extension TrainingEngine {
             if defaultChanged, drawingUndoEntry?.defaultDelta?.tool == scope.tool {
                 drawingUndoEntry?.defaultDelta = nil
             }
+            if textDefaultChanged {
+                drawingUndoEntry?.textDefaultDelta = nil
+            }
             return
         }
-        // ⚠️ 实参顺序 = 声明顺序 `drawingsDelta` → `isUndone` → `defaultDelta`（codex plan-R1）。
+        // ⚠️ 实参顺序 = 声明顺序 `drawingsDelta` → `isUndone` → `defaultDelta` → `textDefaultDelta`（codex plan-R1）。
         drawingUndoEntry = DrawingUndoEntry(
             drawingsDelta: delta,
             isUndone: false,
             defaultDelta: defaultChanged
-                ? DrawingDefaultStyleDelta(before: scope.defaultBefore, after: after, tool: scope.tool) : nil)
+                ? DrawingDefaultStyleDelta(before: scope.defaultBefore, after: after, tool: scope.tool) : nil,
+            textDefaultDelta: textDefaultChanged
+                ? DrawingTextDefaultStyleDelta(before: scope.textDefaultBefore, after: textDefaultAfter) : nil)
     }
 
     /// 入栈单点。**唯一**被四个写入 API 的成功路径调用（D75）。
@@ -1781,6 +1890,9 @@ extension TrainingEngine {
         // （TrainingView 的 DrawingAutosaveTriggersModifier，D94）—— 本片不新增任何触发器。
         if let dd = entry.defaultDelta {
             drawingSession.setDefaultStyle(direction == .undo ? dd.before : dd.after, for: dd.tool)
+        }
+        if let tdd = entry.textDefaultDelta {
+            drawingSession.setTextDefaultStyle(direction == .undo ? tdd.before : tdd.after)
         }
         drawingsRevision += 1     // 照常触发 autosave（D56：与四个写入 API 同一个 dirty 信号）
         return true
