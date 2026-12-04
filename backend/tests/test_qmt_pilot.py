@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import random
+import sys
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -840,27 +842,63 @@ def test_lock_release_holds_file_locks_until_after_pg_session_unlock(
     src, stg, out, store = _seed_single_sh_workspace(tmp_path)
     _stub_import_and_gen(monkeypatch, store)
     order: list[str] = []
+    lock_fds: set[int] = set()
     real_lock = qmt_pilot_db.pilot_session_lock
     real_close = qmt_pilot.close_fd_or_note
+    real_stg_lock = qmt_pilot.qmt_staging_fs.acquire_staging_lock
+    real_out_lock = qmt_pilot.acquire_pilot_output_lock
+
+    class _OwnedSpyConn(FakePilotConn):
+        async def close(self) -> None:
+            order.append("conn_close")
 
     @asynccontextmanager
     async def _spy_pg_lock(conn: Any):
-        async with real_lock(conn):
-            order.append("pg_acquire")
-            try:
+        order.append("pg_acquire")
+        try:
+            async with real_lock(conn):
                 yield
-            finally:
-                order.append("pg_unlock")
+        finally:
+            order.append("pg_unlock_done")
+
+    def _spy_stg_lock(*args: Any, **kwargs: Any) -> tuple[int, Any]:
+        fd, locked = real_stg_lock(*args, **kwargs)
+        lock_fds.add(fd)
+        return fd, locked
+
+    def _spy_out_lock(out_fd: int) -> int:
+        fd = real_out_lock(out_fd)
+        lock_fds.add(fd)
+        return fd
 
     def _spy_close(fd: int, pending: BaseException | None) -> None:
-        order.append("fd_close")
+        order.append("lock_fd_close" if fd in lock_fds else "fd_close")
         real_close(fd, pending)
 
+    async def _fake_connect(_dsn: str) -> _OwnedSpyConn:
+        return _OwnedSpyConn(store)
+
     monkeypatch.setattr(qmt_pilot_db, "pilot_session_lock", _spy_pg_lock)
+    monkeypatch.setattr(qmt_pilot.qmt_staging_fs, "acquire_staging_lock", _spy_stg_lock)
+    monkeypatch.setattr(qmt_pilot, "acquire_pilot_output_lock", _spy_out_lock)
     monkeypatch.setattr(qmt_pilot, "close_fd_or_note", _spy_close)
-    res = _run_pilot_sync(stg, out, store=store, src=src)
+    monkeypatch.setitem(sys.modules, "asyncpg", SimpleNamespace(connect=_fake_connect))
+
+    opts = PilotOptions(
+        staging_dir=str(stg),
+        out_dir=str(out),
+        pilot_dsn="postgresql://pilot_ro@127.0.0.1/pilot",
+        source_dir=str(src),
+        target=1,
+        floors={"SH": 1, "SZ": 0, "BJ": 0},
+        allow_ephemeral_fs_for_test=True,
+        fs_type_probe=durable_probe,
+    )
+    res = asyncio.run(run_pilot(opts))
     assert res.verdict == "SUCCESS_NON_SHIPPING"
-    pg_unlock_idx = order.index("pg_unlock")
-    assert order.index("pg_acquire") < pg_unlock_idx
-    first_fd_close = min(idx for idx, evt in enumerate(order) if evt == "fd_close")
-    assert pg_unlock_idx < first_fd_close
+    assert len(lock_fds) >= 2
+    assert order.count("lock_fd_close") == 2
+    unlock_idx = order.index("pg_unlock_done")
+    conn_close_idx = order.index("conn_close")
+    first_lock_close = min(idx for idx, evt in enumerate(order) if evt == "lock_fd_close")
+    assert order.index("pg_acquire") < unlock_idx < conn_close_idx < first_lock_close

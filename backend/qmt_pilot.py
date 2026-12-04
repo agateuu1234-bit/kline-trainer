@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,6 +203,7 @@ class PilotOptions(_ReportPilotOptions):
     """Facade ``PilotOptions`` resolving omitted ``floors`` from ``qmt_pilot.DEFAULT_FLOORS``."""
 
     floors: dict[str, int] = field(default_factory=_facade_default_floors)
+    fs_type_probe: Callable[[int | str], str] | None = None
 
 
 def _open_or_create_out_dir(norm_out: str, stg_fd: int) -> int:

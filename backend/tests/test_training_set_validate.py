@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import io
 from pathlib import Path
 import sqlite3
 import stat
 import struct
+import typing
 from typing import Any
 import zipfile
 import zlib
@@ -488,3 +490,10 @@ def test_p3_public_facade_api_parity() -> None:
 
     assert publish_import._BoundedReadStream is publish_import_stage.BoundedReadStream
     assert hasattr(qmt_pilot_db, "verify_business_catalog_fingerprint")
+    import qmt_pilot_report
+
+    hints = typing.get_type_hints(qmt_pilot.PilotOptions.__init__)
+    assert "fs_type_probe" in hints and "floors" in hints
+    assert [f.name for f in dataclasses.fields(qmt_pilot.PilotOptions)] == [
+        f.name for f in dataclasses.fields(qmt_pilot_report.PilotOptions)
+    ]
