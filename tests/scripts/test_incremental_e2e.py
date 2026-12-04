@@ -99,6 +99,14 @@ def _run_incremental(
     return proc, summary
 
 
+def _has_shellcheck() -> bool:
+    return bool(os.environ.get("QUALITY_SHELLCHECK_BIN") or shutil.which("shellcheck"))
+
+
+def _py_and_opt_shell_flags() -> tuple[str, ...]:
+    return ("--python", "--shell") if _has_shellcheck() else ("--python",)
+
+
 def _make_shim_script(directory: Path, name: str, body: str) -> Path:
     path = directory / name
     path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
@@ -134,7 +142,7 @@ class IncrementalE2ETests(unittest.TestCase):
 
             for mode in ("observe", "lint"):
                 json_dir = root / f"out-{mode}"
-                args = ("--head", "HEAD", "--python", "--shell", "--enforce-mode", mode)
+                args = ("--head", "HEAD", *_py_and_opt_shell_flags(), "--enforce-mode", mode)
                 proc, summary = _run_incremental(repo, json_dir, *args)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 assert summary is not None
@@ -149,7 +157,7 @@ class IncrementalE2ETests(unittest.TestCase):
                 "def add(a: int, b: int) -> int:\n    return a + b + 0\n",
             )
             proc, summary = _run_incremental(
-                repo, root / "out-wt", "--python", "--shell", "--enforce-mode", "lint"
+                repo, root / "out-wt", *_py_and_opt_shell_flags(), "--enforce-mode", "lint"
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             assert summary is not None
@@ -185,8 +193,7 @@ class IncrementalE2ETests(unittest.TestCase):
                 root / "obs",
                 "--head",
                 "HEAD",
-                "--python",
-                "--shell",
+                *_py_and_opt_shell_flags(),
                 "--enforce-mode",
                 "observe",
             )
@@ -196,22 +203,23 @@ class IncrementalE2ETests(unittest.TestCase):
             advisory_rules = {f["rule"] for f in obs_summary["advisory_findings"]}
             self.assertIn("F401", blocking_rules)
             self.assertIn("B006", blocking_rules)
-            self.assertIn("SC2034", blocking_rules)
-            self.assertIn("SC2086", advisory_rules)
+            if _has_shellcheck():
+                self.assertIn("SC2034", blocking_rules)
+                self.assertIn("SC2086", advisory_rules)
 
             lint_proc, lint_summary = _run_incremental(
                 repo,
                 root / "lint",
                 "--head",
                 "HEAD",
-                "--python",
-                "--shell",
+                *_py_and_opt_shell_flags(),
                 "--enforce-mode",
                 "lint",
             )
             self.assertEqual(lint_proc.returncode, 1, lint_proc.stderr)
             assert lint_summary is not None
-            self.assertGreaterEqual(lint_summary["counts"]["blocking_candidates"], 3)
+            expected_min = 3 if _has_shellcheck() else 2
+            self.assertGreaterEqual(lint_summary["counts"]["blocking_candidates"], expected_min)
 
     def test_swiftlint_shim_advisory_vs_blocking_enforce(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -278,6 +286,62 @@ class IncrementalE2ETests(unittest.TestCase):
             assert s_blk is not None
             self.assertEqual(s_blk["counts"]["blocking_candidates"], 1)
 
+    def test_shellcheck_shim_warning_vs_info_enforce(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            _create_base_repo(repo, {"backend/app.py": "def ok() -> int:\n    return 1\n"})
+            _write(repo, "scripts/added.sh", "#!/usr/bin/env bash\necho changed\n", executable=True)
+            _commit_all(repo, "add shell script")
+            shim_dir = root / "shims"
+            shim_dir.mkdir()
+
+            sc_info = _make_shim_script(
+                shim_dir,
+                "shellcheck_info",
+                (
+                    'printf \'[{"file":"scripts/added.sh","line":2,"column":6,'
+                    '"level":"info","code":2086,"message":"Double quote"}]\''
+                ),
+            )
+            p_info, s_info = _run_incremental(
+                repo,
+                root / "sc-info",
+                "--head",
+                "HEAD",
+                "--shell",
+                "--enforce-mode",
+                "lint",
+                extra_env={"QUALITY_SHELLCHECK_BIN": str(sc_info)},
+            )
+            self.assertEqual(p_info.returncode, 0, p_info.stderr)
+            assert s_info is not None
+            self.assertEqual(s_info["counts"]["blocking_candidates"], 0)
+            self.assertEqual(s_info["counts"]["advisory_findings"], 1)
+
+            sc_warn = _make_shim_script(
+                shim_dir,
+                "shellcheck_warn",
+                (
+                    'printf \'[{"file":"scripts/added.sh","line":2,"column":1,'
+                    '"level":"warning","code":2034,"message":"Unused var"}]\''
+                ),
+            )
+            p_warn, s_warn = _run_incremental(
+                repo,
+                root / "sc-warn",
+                "--head",
+                "HEAD",
+                "--shell",
+                "--enforce-mode",
+                "lint",
+                extra_env={"QUALITY_SHELLCHECK_BIN": str(sc_warn)},
+            )
+            self.assertEqual(p_warn.returncode, 1, p_warn.stderr)
+            assert s_warn is not None
+            self.assertEqual(s_warn["counts"]["blocking_candidates"], 1)
+
     def test_unchanged_legacy_debt_ignored_and_counted_as_pre_existing(self) -> None:
         legacy_py = (
             "import sys\n\n\n"
@@ -307,8 +371,7 @@ class IncrementalE2ETests(unittest.TestCase):
                 root / "out",
                 "--head",
                 "HEAD",
-                "--python",
-                "--shell",
+                *_py_and_opt_shell_flags(),
                 "--enforce-mode",
                 "lint",
             )
@@ -444,8 +507,7 @@ class IncrementalE2ETests(unittest.TestCase):
                 root / "out",
                 "--head",
                 "HEAD",
-                "--python",
-                "--shell",
+                *_py_and_opt_shell_flags(),
                 "--enforce-mode",
                 "lint",
             )
@@ -453,7 +515,8 @@ class IncrementalE2ETests(unittest.TestCase):
             assert summary is not None
             blocking_rules = {(f["path"], f["rule"]) for f in summary["blocking_candidates"]}
             self.assertIn(("backend/unused_imp.py", "F401"), blocking_rules)
-            self.assertIn(("scripts/unused.sh", "SC2034"), blocking_rules)
+            if _has_shellcheck():
+                self.assertIn(("scripts/unused.sh", "SC2034"), blocking_rules)
 
             c901_or_lizard = [
                 f
