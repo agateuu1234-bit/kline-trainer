@@ -429,6 +429,9 @@ public final class TrainingEngine {
         // `.autoTracking`，而 guard 又提前 return 跳过了重新武装 → `drawingModeActive` 还是 true、
         // 面板却已不在 `.drawing` = 正是本期要消灭的裂脑态。
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return }
+        if drawingSession.isTextEditingActive {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
         stopAllDeceleration()                       // D7
         upperPanel.period = next.upper
         lowerPanel.period = next.lower

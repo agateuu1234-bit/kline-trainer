@@ -348,6 +348,115 @@ public enum DrawingNodeDrag {
             guard let bounded = shiftedAnchors(drawing.anchors, by: sign * best), validShift(bounded)
             else { return nil }
             return bounded.count == 1 ? .single(bounded[0]) : .all(bounded)
+
+        case .textTail:
+            guard drawing.toolType == .text,
+                  drawing.textForm != .plain,
+                  let baseAnchor = drawing.anchors.first,
+                  let oldTail = drawing.tailAnchor,
+                  let d = anchorDelta(translation: translation, mapper: mapper)
+            else { return nil }
+            let (rawIdx, ov) = oldTail.candleIndex.addingReportingOverflow(d.index)
+            let candIdx = ov ? (d.index > 0 ? Int.max : Int.min) : rawIdx
+            let candidate = DrawingAnchor(period: oldTail.period, candleIndex: candIdx, price: oldTail.price + d.price)
+            guard let finalTail = clampTextTail(candidate, in: drawing, mapper: mapper, tool: tool)
+            else { return nil }
+            return .textGeometry(anchor: baseAnchor, tailAnchor: finalTail)
+
+        case .textTranslate:
+            guard drawing.toolType == .text,
+                  let oldAnchor = drawing.anchors.first,
+                  let d = anchorDelta(translation: translation, mapper: mapper),
+                  let visBounds = visibleIndexBounds(mapper: mapper)
+            else { return nil }
+            let (rawIdx, ov) = oldAnchor.candleIndex.addingReportingOverflow(d.index)
+            let unclampedIdx = ov ? (d.index > 0 ? Int.max : Int.min) : rawIdx
+            let candPriceAnchor = DrawingAnchor(period: oldAnchor.period, candleIndex: oldAnchor.candleIndex,
+                                                price: oldAnchor.price + d.price)
+            let clampedPrice = clampPriceToVisibleFrame(candPriceAnchor.price, mapper: mapper)
+            let candIdx = min(max(unclampedIdx, visBounds.lowerBound), visBounds.upperBound)
+            let clampedAnchor = DrawingAnchor(period: oldAnchor.period, candleIndex: candIdx, price: clampedPrice)
+
+            let anchorOnly = candidateWithAnchors([clampedAnchor], in: drawing)
+            guard tool.isVisible(drawing: anchorOnly, mapper: mapper) else { return nil }
+
+            let (netIdx, netOv) = clampedAnchor.candleIndex.subtractingReportingOverflow(oldAnchor.candleIndex)
+            guard !netOv else { return nil }
+            let netPrice = clampedAnchor.price - oldAnchor.price
+            let shiftedTail: DrawingAnchor?
+            if let oldTail = drawing.tailAnchor {
+                let (tIdx, tOv) = oldTail.candleIndex.addingReportingOverflow(netIdx)
+                let safeTailIdx = tOv ? (netIdx > 0 ? Int.max : Int.min) : tIdx
+                shiftedTail = DrawingAnchor(period: oldTail.period, candleIndex: safeTailIdx,
+                                            price: oldTail.price + netPrice)
+            } else {
+                shiftedTail = nil
+            }
+            return .textGeometry(anchor: clampedAnchor, tailAnchor: shiftedTail)
         }
+    }
+
+    private static func candidateWithTail(_ tail: DrawingAnchor, in drawing: DrawingObject) -> DrawingObject {
+        DrawingObject(
+            id: drawing.id, toolType: drawing.toolType, anchors: drawing.anchors,
+            isExtended: drawing.isExtended, panelPosition: drawing.panelPosition,
+            revealTick: drawing.revealTick, period: drawing.period,
+            lineSubType: drawing.lineSubType, lineStyle: drawing.lineStyle,
+            thickness: drawing.thickness, colorToken: drawing.colorToken,
+            labelMode: drawing.labelMode, locked: drawing.locked,
+            text: drawing.text, fontSize: drawing.fontSize,
+            textColorToken: drawing.textColorToken, textForm: drawing.textForm,
+            tailAnchor: tail
+        )
+    }
+
+    private static func clampPriceToVisibleFrame(_ price: Double, mapper: CoordinateMapper) -> Double {
+        let frame = mapper.viewport.mainChartFrame
+        let y = mapper.priceToY(price)
+        if y.isFinite && y >= frame.minY && y <= frame.maxY { return price }
+        let target = y < frame.minY ? frame.minY : frame.maxY
+        var lo = mapper.viewport.priceRange.min, hi = mapper.viewport.priceRange.max
+        var best = mapper.yToPrice(target)
+        for _ in 0..<64 {
+            let mid = (lo + hi) / 2
+            let my = mapper.priceToY(mid)
+            if my.isFinite && my >= frame.minY && my <= frame.maxY { best = mid }
+            if my < target { hi = mid } else { lo = mid }
+        }
+        return best
+    }
+
+    private static func textTailProducesReal(_ tail: DrawingAnchor, in drawing: DrawingObject,
+                                             mapper: CoordinateMapper, tool: any DrawingTool) -> Bool {
+        let cand = candidateWithTail(tail, in: drawing)
+        let marks = DrawingNodeGeometry.marks(
+            for: cand, mapper: mapper,
+            isVisible: tool.isVisible(drawing: cand, mapper: mapper),
+            maxAnchors: tool.requiredAnchors.upperBound
+        )
+        return marks.contains { if case .real(DrawingNodeGeometry.textTailNodeIndex, _) = $0 { return true }; return false }
+    }
+
+    private static func clampTextTail(_ candidate: DrawingAnchor, in drawing: DrawingObject,
+                                      mapper: CoordinateMapper, tool: any DrawingTool) -> DrawingAnchor? {
+        if textTailProducesReal(candidate, in: drawing, mapper: mapper, tool: tool) {
+            return candidate
+        }
+        let priced = DrawingAnchor(period: candidate.period, candleIndex: candidate.candleIndex,
+                                   price: clampPriceToVisibleFrame(candidate.price, mapper: mapper))
+        if textTailProducesReal(priced, in: drawing, mapper: mapper, tool: tool) {
+            return priced
+        }
+        let vp = mapper.viewport
+        let lo = vp.startIndex, hi = vp.startIndex + max(0, vp.visibleCount - 1)
+        guard lo <= hi else { return nil }
+        let start = min(max(priced.candleIndex, lo), hi)
+        for step in 0...(hi - lo) {
+            for cand in [start - step, start + step] where cand >= lo && cand <= hi {
+                let t = DrawingAnchor(period: priced.period, candleIndex: cand, price: priced.price)
+                if textTailProducesReal(t, in: drawing, mapper: mapper, tool: tool) { return t }
+            }
+        }
+        return nil
     }
 }

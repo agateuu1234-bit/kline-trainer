@@ -496,7 +496,18 @@ public struct ChartContainerView: UIViewRepresentable {
                       .last(where: { $0.id == id }),
                   let tool = KLineView.drawingTools[drawing.toolType] else { return }
             let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-            if DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType) {
+            if drawing.toolType == .text {
+                if let idx = DrawingNodeGeometry.hitTestNode(
+                    point: point, drawing: drawing, mapper: mapper,
+                    isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
+                    maxAnchors: tool.requiredAnchors.upperBound) {
+                    nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
+                                              grabPoint: point, mode: .textTail)
+                } else if TextTool.hitTestBody(drawing: drawing, point: point, mapper: mapper) {
+                    nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
+                                              grabPoint: point, mode: .textTranslate)
+                }
+            } else if DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType) {
                 guard let idx = DrawingNodeGeometry.hitTestNode(
                     point: point, drawing: drawing, mapper: mapper,
                     isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
@@ -612,6 +623,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 _ = engine.updateDrawingAnchor(id: owner.drawingID, anchorIndex: owner.anchorIndex, anchor: anchor)
             case .all(let anchors):
                 _ = engine.updateDrawingAnchors(id: owner.drawingID, anchors: anchors)
+            case .textGeometry(let anchor, let tail):
+                _ = engine.updateDrawingTextGeometry(id: owner.drawingID, anchor: anchor, tailAnchor: tail)
             case nil:
                 break
             }

@@ -406,15 +406,38 @@ final class DrawingUndoSourceGuardTests: XCTestCase {
             if n > 0 { sites.append((f, n)) }
         }
         let total = sites.reduce(0) { $0 + $1.count }
-        XCTAssertEqual(total, 1, "performDrawingAction 调用点应恰好 1 处，实测：\(sites)")
-        XCTAssertEqual(sites.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift"), true,
-                       "唯一调用点必须在路由里")
+        XCTAssertEqual(total, 2, "performDrawingAction 调用点应恰好 2 处，实测：\(sites)")
+        XCTAssertTrue(sites.count == 1 && sites.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift") == true,
+                      "全部调用点必须在路由里：\(sites)")
 
         let router = try squeezedSource(contractsDirForGuards
             .appendingPathComponent("Sources/KlineTrainerContracts/Drawing/DrawingEditRouter.swift").path)
-        let sig = squeeze("engine: TrainingEngine) { engine.performDrawingAction {")
-        XCTAssertTrue(router.contains(sig),
-                      "作用域必须紧跟 applyPanelStyleMutation 的签名、包住整个函数体（不是只包 .draw 分支）")
+        for styleSig in [
+            "static func applyPanelStyleMutation(_ mutate: (inout DrawingDefaultStyle) -> Void, engine: TrainingEngine) {",
+            "static func applyPanelTextStyleMutation(_ mutate: (inout DrawingTextDefaultStyle) -> Void, engine: TrainingEngine) {"
+        ] {
+            let sig = squeeze(styleSig + " engine.performDrawingAction {")
+            XCTAssertTrue(router.contains(sig),
+                          "作用域必须紧跟 \(styleSig) 签名、包住整个函数体（不是只包 .draw 分支）")
+        }
+    }
+
+    /// P3 新增 3 个引擎原子文字写入 API 的单调用点 / 归属守卫（与 U-G6 同族）。
+    func test_uG8_textAtomicWritersAndPanelTextStyleRoutingAreSinglePath() throws {
+        for (pattern, suffix) in [
+            ("updateDrawingText(", "/Drawing/DrawingEditRouter.swift"),
+            ("updateDrawingTextStyle(", "/Drawing/DrawingEditRouter.swift"),
+            ("updateDrawingTextGeometry(", "/Render/ChartContainerView.swift"),
+        ] {
+            let sites = try callSiteCount(pattern)
+            let total = sites.reduce(0) { $0 + $1.count }
+            XCTAssertEqual(total, 1, "\(pattern) 应恰好 1 个调用点，实测：\(sites)")
+            XCTAssertEqual(sites.first?.file.hasSuffix(suffix), true,
+                           "\(pattern) 必须只从 \(suffix) 调用，实测：\(sites)")
+        }
+        let panelMutSites = try callSiteCount("applyPanelTextStyleMutation(")
+        XCTAssertTrue(panelMutSites.allSatisfy { $0.file.hasSuffix("/UI/DrawingTextStyleParams.swift") },
+                      "applyPanelTextStyleMutation( 不得绕过 UI 参数控件直调，实测：\(panelMutSites)")
     }
 
     /// U-G5 的**双向自检**。

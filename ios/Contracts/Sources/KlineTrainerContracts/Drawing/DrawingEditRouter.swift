@@ -128,6 +128,7 @@ enum DrawingEditRouter {
         case .pending:          return false
         case .rect(let shield): if shield.contains(point) { return false }
         }
+        guard !session.isTextEditingActive else { return false }
         // ④ 引擎所有**不需要 mapper 就能判**的拒收门 —— ⛔ 不在这里重抄一份（D134b）
         return editableIgnoringGeometry(engine: engine)
     }
@@ -201,6 +202,9 @@ enum DrawingEditRouter {
     /// D151：类型行工具点击分发单点（点亮工具再点退入 `.select`，切工具进 `.draw` 丢 pending 并保撤销栈）。
     static func selectOrToggleTool(_ tool: DrawingToolType, engine: TrainingEngine) {
         guard DrawingToolType.implemented.contains(tool) else { return }
+        if engine.drawingSession.isTextEditingActive {
+            _ = commitOrCancelTextEdit(engine: engine)
+        }
         let session = engine.drawingSession
         if session.mode == .draw && session.activeDrawingTool == tool {
             session.setMode(.select)
@@ -379,6 +383,121 @@ enum DrawingEditRouter {
             mutate(&d)
             session.setDefaultStyle(d)
         }
+        }
+    }
+
+    // MARK: P3 文字样式与输入路由（D187 / D188 / Q1）
+
+    private static func textStyleFields(of d: DrawingObject) -> DrawingTextDefaultStyle {
+        DrawingTextDefaultStyle(
+            fontSize: DrawingTextDefaultStyle.uiFontSizeRange.contains(d.fontSize)
+                ? d.fontSize : d.fontSize,
+            textColorToken: d.textColorToken,
+            textForm: d.textForm
+        )
+    }
+
+    static func panelTextStyle(engine: TrainingEngine) -> DrawingTextDefaultStyle {
+        guard engine.drawingSession.mode == .select,
+              let selected = uniqueSelected(engine: engine),
+              selected.toolType == .text else {
+            return engine.drawingSession.textDefaultStyle
+        }
+        return textStyleFields(of: selected)
+    }
+
+    @discardableResult
+    static func applyTextStyle(_ style: DrawingTextDefaultStyle, engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine) else { return false }
+        defer { syncSelectionByState(engine: engine) }
+        guard let id = engine.drawingSession.selectedDrawingID,
+              let panel = engine.drawingSession.selectedPanel,
+              let old = uniqueSelected(engine: engine),
+              old.toolType == .text else { return false }
+        guard canEditStyle(engine: engine) else { return false }
+
+        let targetTail: DrawingAnchor?
+        if style.textForm == .plain {
+            targetTail = old.tailAnchor
+        } else if let existing = old.tailAnchor {
+            targetTail = existing
+        } else {
+            guard let mapper = engine.drawingSession.viewportMapper(for: panel),
+                  let base = old.anchors.first else { return false }
+            targetTail = TextTool.defaultTailAnchor(from: base, mapper: mapper)
+        }
+        return engine.updateDrawingTextStyle(
+            id: id,
+            fontSize: style.fontSize,
+            textColorToken: style.textColorToken,
+            textForm: style.textForm,
+            tailAnchor: targetTail
+        )
+    }
+
+    static func applyPanelTextStyleMutation(_ mutate: (inout DrawingTextDefaultStyle) -> Void, engine: TrainingEngine) { engine.performDrawingAction {
+        guard !nodeDragInFlight(engine: engine) else { return }
+        let session = engine.drawingSession
+        if session.mode == .draw {
+            var d = session.textDefaultStyle
+            mutate(&d)
+            session.setTextDefaultStyle(d)
+            if let cur = uniqueSelected(engine: engine), cur.toolType == .text {
+                var target = textStyleFields(of: cur)
+                mutate(&target)
+                _ = applyTextStyle(target, engine: engine)
+            }
+        } else if session.selectedDrawingID != nil {
+            var target = panelTextStyle(engine: engine)
+            mutate(&target)
+            _ = applyTextStyle(target, engine: engine)
+        } else {
+            var d = session.textDefaultStyle
+            mutate(&d)
+            session.setTextDefaultStyle(d)
+        }
+    } }
+
+    /// P3（Q1 / D188）：定稿或取消当前活跃文字编辑会话（创建与重编辑共用的唯一提交/回退收口）。
+    @discardableResult
+    static func commitOrCancelTextEdit(engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine) else { return false }
+        let session = engine.drawingSession
+        guard let edit = session.activeTextEdit else { return false }
+        session.clearTextEdit()
+        guard engine.flow.mode != .review else { return false }
+        guard let mapper = session.viewportMapper(for: edit.panel) else { return false }
+
+        let trimmed = edit.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch edit.kind {
+        case .creating(let anchor, let tailAnchor, let style):
+            guard !trimmed.isEmpty else {
+                session.clearSelection()
+                return false
+            }
+            let effectiveTail = (style.textForm == .plain) ? nil : tailAnchor
+            let staged = DrawingObject(
+                toolType: .text,
+                anchors: [anchor],
+                isExtended: false,
+                panelPosition: edit.panel == .upper ? 0 : 1,
+                revealTick: 0,
+                period: anchor.period,
+                colorToken: style.textColorToken,
+                text: edit.draftText,
+                fontSize: style.fontSize,
+                textColorToken: style.textColorToken,
+                textForm: style.textForm,
+                tailAnchor: effectiveTail
+            )
+            let beforeCount = engine.drawings.count
+            session.stageTextCreation(staged)
+            commitPendingAndSelect(panel: edit.panel, mapper: mapper, engine: engine)
+            return engine.drawings.count == beforeCount + 1
+
+        case .editing(let drawingID, let originalText):
+            guard !trimmed.isEmpty, edit.draftText != originalText else { return false }
+            return engine.updateDrawingText(id: drawingID, text: edit.draftText)
         }
     }
 
@@ -662,8 +781,16 @@ enum DrawingEditRouter {
                                                tools: DrawingToolRegistry.tools) {
             if session.selectedDrawingID == hit.id && session.selectedPanel == panel {
                 session.clearSelectedNode()
+                if hit.toolType == .text && engine.flow.mode != .review && !hit.locked {
+                    session.beginTextEditing(drawing: hit, panel: panel, keyboardFocused: false)
+                } else {
+                    session.clearTextEdit()
+                }
             } else {
                 session.setSelection(id: hit.id, panel: panel)
+                if hit.toolType == .text && engine.flow.mode != .review && !hit.locked {
+                    session.beginTextEditing(drawing: hit, panel: panel, keyboardFocused: false)
+                }
             }
         } else {
             session.clearSelection()

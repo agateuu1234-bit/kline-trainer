@@ -1467,4 +1467,51 @@ struct RenderStateBuilderV8Tests {
         e.applyPinch(scale: 1.5, focusX: 100, phase: .ended, panel: .upper)
         #expect(e.upperPanel.offset.isFinite)
     }
+
+    @MainActor
+    @Test("P3：RenderStateBuilder.make 正确投影 .creating/.editing 草稿与 editingTextDrawingID")
+    func textEditingRenderProjectionAndEditingID() {
+        let e = TrainingEngine.preview()
+        let p = e.upperPanel.period
+        let existing = DrawingObject(
+            id: "TXT-R1", toolType: .text,
+            anchors: [DrawingAnchor(period: p, candleIndex: 0, price: 10)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: p,
+            colorToken: .orange, text: "旧文本", fontSize: 14,
+            textColorToken: .orange, textForm: .borderTransparent,
+            tailAnchor: nil
+        )
+        e.injectDrawingsForTesting([existing])
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
+        e.beginDrawingSession(tool: .text)
+
+        let bounds = RenderStateBuilderTests.bounds
+        // 1) .creating：upper 带 textDraftPreviewID 且 editingTextDrawingID == nil
+        e.drawingSession.beginTextCreation(
+            panel: .upper,
+            anchor: DrawingAnchor(period: p, candleIndex: 0, price: 10.5),
+            tailAnchor: DrawingAnchor(period: p, candleIndex: 1, price: 9.5),
+            style: DrawingTextDefaultStyle(fontSize: 16, textColorToken: .cyan, textForm: .borderFilled)
+        )
+        e.drawingSession.updateTextDraft("新建实时字")
+        let rsCreateU = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+        let rsCreateL = RenderStateBuilder.make(engine: e, panel: .lower, bounds: bounds)
+        #expect(rsCreateU.editingTextDrawingID == nil)
+        #expect(rsCreateU.drawings.last?.id == DrawingSession.textDraftPreviewID)
+        #expect(rsCreateU.drawings.last?.text == "新建实时字")
+        #expect(rsCreateU.drawings.last?.textColorToken == .cyan)
+        #expect(rsCreateL.drawings.isEmpty)
+
+        // 2) .editing：仅匹配面板与周期带 editingTextDrawingID 且原位更新 text
+        e.drawingSession.setMode(.select)
+        e.drawingSession.setSelection(id: "TXT-R1", panel: .upper)
+        e.drawingSession.beginTextEditing(drawing: existing, panel: .upper, keyboardFocused: false)
+        e.drawingSession.updateTextDraft("修改中字")
+        let rsEditU = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
+        let rsEditL = RenderStateBuilder.make(engine: e, panel: .lower, bounds: bounds)
+        #expect(rsEditU.editingTextDrawingID == "TXT-R1")
+        #expect(rsEditU.drawings.first?.text == "修改中字")
+        #expect(rsEditL.editingTextDrawingID == nil)
+    }
 }

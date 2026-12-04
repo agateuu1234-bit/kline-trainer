@@ -209,11 +209,14 @@ public final class DrawingSession {
         case cycleSpacing
         case translateAll
         case timeRulerHorizontal
+        case textTail
+        case textTranslate
     }
 
     public enum NodeDragPayload: Sendable, Equatable {
         case single(DrawingAnchor)
         case all([DrawingAnchor])
+        case textGeometry(anchor: DrawingAnchor, tailAnchor: DrawingAnchor?)
     }
 
     /// **按「写入频率」拆两半**（⭐ 不是把同一个事实存两份：归属是**每次手势**一个事实，
@@ -242,12 +245,13 @@ public final class DrawingSession {
     /// 无节点工具拖动时的瞬态累计横向像素位移（仅渲染期平滑预览；松手由 nodeDragPayload 整数落盘）。
     @ObservationIgnored public private(set) var nodeDragTranslationX: CGFloat?
 
-    /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚（写盘与 `.all` 兜底须直接读 `nodeDragPayload`）。
+    /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚；`.textGeometry` 返回气泡主锚。
     public var nodeDragCurrent: DrawingAnchor? {
         switch nodeDragPayload {
-        case .single(let a): return a
-        case .all(let arr): return arr.first
-        case nil:            return nil
+        case .single(let a):              return a
+        case .all(let arr):               return arr.first
+        case .textGeometry(let a, _):     return a
+        case nil:                         return nil
         }
     }
 
