@@ -46,31 +46,32 @@ _INSERT_KLINE_SQL = (
 
 
 def _populate_valid_kline_rows(conn: sqlite3.Connection) -> None:
-    base_dt = 1756689000  # 2025-09-01 09:30 Asia/Shanghai
-    m3_dts = [base_dt + i * 180 for i in range(20)]
-    for idx, dt_val in enumerate(m3_dts):
+    base_dt = 1756690260  # 2025-09-01 09:31:00 Asia/Shanghai (Monday)
+    m1_dts = [base_dt + i * 60 for i in range(60)]  # 09:31..10:30 (60 bars, idx=0..59)
+    for idx, dt_val in enumerate(m1_dts):
         conn.execute(
             _INSERT_KLINE_SQL,
-            ("3m", dt_val, 10.0, 10.5, 9.5, 10.2, 100, 1000.0,
+            ("1m", dt_val, 10.0, 10.5, 9.5, 10.2, 100, 1000.0,
              10.1, 10.6, 10.1, 9.6, 0.1, 0.05, 0.1, idx, idx),
         )
-    for dt_val, end_gi in ((m3_dts[4], 4), (m3_dts[9], 9)):
-        conn.execute(
-            _INSERT_KLINE_SQL,
-            ("15m", dt_val, 10.0, 10.5, 9.5, 10.2, 500, 5000.0,
-             None, None, None, None, None, None, None, None, end_gi),
-        )
+    for step, per in ((3, "3m"), (5, "5m"), (15, "15m"), (30, "30m")):
+        for end_gi in range(step - 1, 60, step):
+            conn.execute(
+                _INSERT_KLINE_SQL,
+                (per, m1_dts[end_gi], 10.0, 10.5, 9.5, 10.2, 100 * step, 1000.0 * step,
+                 None, None, None, None, None, None, None, None, end_gi),
+            )
     conn.execute(
         _INSERT_KLINE_SQL,
-        ("60m", m3_dts[19], 10.0, 10.5, 9.5, 10.2, 2000, 20000.0,
-         None, None, None, None, None, None, None, None, 19),
+        ("60m", m1_dts[59], 10.0, 10.5, 9.5, 10.2, 6000, 60000.0,
+         None, None, None, None, None, None, None, None, 59),
     )
-    day_open = 1756656000  # 2025-09-01 00:00 Asia/Shanghai (Monday)
+    day_open = 1756656000  # 2025-09-01 00:00:00 Asia/Shanghai (Monday)
     for per in ("daily", "weekly", "monthly"):
         conn.execute(
             _INSERT_KLINE_SQL,
-            (per, day_open, 10.0, 10.5, 9.5, 10.2, 2000, 20000.0,
-             None, None, None, None, None, None, None, None, 19),
+            (per, day_open, 10.0, 10.5, 9.5, 10.2, 6000, 60000.0,
+             None, None, None, None, None, None, None, None, 59),
         )
 
 

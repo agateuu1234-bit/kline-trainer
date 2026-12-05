@@ -28,7 +28,7 @@
 |---|---|---|
 | `CONTRACT_VERSION`（顶层标识） | `"1.18"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
 | PostgreSQL schema（`schema.sql` migration id） | `0006_training_sets_relative_file_path` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
-| 训练组 SQLite `PRAGMA user_version` | `2` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
+| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层（C1 过渡注见下方记录） |
 | app.sqlite GRDB migration | `0011_v1.18_training_epochs` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
 | Swift 模型版本（`M0.3`） | `1.5` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
@@ -76,6 +76,10 @@
 > **bump 记录（2026-12-05，资金轮次与战绩存档 Training Epoch / Capital Ledger Archive）**：顶层 `CONTRACT_VERSION` `"1.17"` → `"1.18"`。触发 = A 类「影响 DDL / 改既有语义 / Codable 变更」：app.sqlite migration `0011_v1.18_training_epochs`（`user_version` 8 → 9）新增 `training_epochs` 与 `training_epoch_sequence`，为 `training_records` / `pending_training` 增列 `epoch_id` / `epoch_revision`，按 `1e-6` 链校与 3 分支算法平滑归档既有记录并保护首次开局前 `settings.total_capital` 缺失判据；Swift 模型版本 `1.4` → `1.5`（`TrainingEpoch*` Codable 模型，及 `TrainingRecord` / `PendingTraining` 兼容新增可选 Codable 字段 `epochId` / `epochRevision`）。PostgreSQL schema（`0006`）、训练组 SQLite `PRAGMA user_version`（`2`）及 `P2 journal states`（`v2`）均不变。
 >
 > ⚠️ **连带后果**：`backend/qmt_pilot_db.py` 已同步 `CONTRACT_VERSION = "1.18"`，`backend/publish_export.py` 与 `backend/publish_manifest.py` 采取显式 fail-closed 切换策略，拒绝 `"1.17"` 及更早版本的 pilot report 与 publish bundle；升级运维按「先升后端脚本 → 重出并发布 `"1.18"` bundle → 再发布 `"1.18"` App」顺序执行。详见 `docs/superpowers/specs/2026-12-05-training-epoch-archive-design.md`。
+
+> **过渡记录（2026-12-05，轨道 C · C1 训练包 v3 `1m` 原子底座 & 9 周期升级）**：
+> ⚠️ 2026-12 轨道 C C1 起：产物已第 3 代（1m 原子轴 / 9 周期），按并行隔离协议暂不触发矩阵中「联动顶层 CONTRACT_VERSION」规则 —— **App 侧仍为 2 且 `CONTRACT_VERSION` 保持 `"1.18"`**，直到轨道 A `A3（v3-iOS）` 落地后统一收敛为 `3` 与 `"1.19"`。
+> 触发 = `generate_training_sets.py` / `qmt_resample.py` / `qmt_ingest.py` / `training_set_validate.py` 将训练组最小原子周期从 `3m` 扩展至 `1m` 并扩展为 9 周期（`monthly / weekly / daily / 60m / 30m / 15m / 5m / 3m / 1m`），`backend/sql/training_set_schema_v1.sql` 与 `SCHEMA_VERSION` 升为 `3`（`PRAGMA user_version = 3`），新增 v3 跨端契约样例 `tests/contract-fixtures/training-set/999003.SZ_1774972800.zip` 并只读保留历史 v2 `999002.SZ_1774972800.zip`；`ios/**`、`backend/app/*.py` 与 `backend/sql/schema.sql` 均保持零改动。详见 `docs/superpowers/specs/2026-12-05-trainingset-v3-1m-9periods-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 

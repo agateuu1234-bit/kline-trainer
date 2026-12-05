@@ -35,9 +35,9 @@ def _ep(y: int, m: int, d: int, H: int = 0, M: int = 0, S: int = 0) -> int:
 
 
 # ── 身份：这三个常量决定 zip 与其内部成员的文件名，属**跨端契约**，改动 = 改契约
-STOCK_CODE = "999002.SZ"        # 合成代码（合法格式、非真实上市股）；999001.SZ 已被
-                                # backend/scripts/verify_qmt_pg_chain.py 占用
-STOCK_NAME = "跨端契约样例"       # 刻意非 ASCII：顺带把 UTF-8 往返也钉进 fixture
+STOCK_CODE = "999003.SZ"        # 合成代码（合法格式、非真实上市股）；999001.SZ 已用于 verify_qmt_pg_chain.py，
+                                # 999002.SZ 为历史 v2 契约样本（A3 迁移完成前只读保留）
+STOCK_NAME = "跨端契约样例v3"     # 刻意非 ASCII：顺带把 UTF-8 往返也钉进 v3 fixture
 START_DATETIME = _ep(2026, 4, 1)        # 周三 = **周中**（特征③的前提），同时是月边界
 END_DATETIME = _ep(2026, 4, 2) - 1      # 起点当日 23:59:59
 
@@ -48,23 +48,30 @@ FIXTURE_DB_NAME = f"{STOCK_CODE}_{START_DATETIME}.db"
 # ⇒ 与进程 CWD 无关；CI 是 `working-directory: backend` 跑的）。
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 FIXTURE_ZIP = REPO_ROOT / "tests" / "contract-fixtures" / "training-set" / FIXTURE_ZIP_NAME
+LEGACY_V2_FIXTURE_ZIP = (
+    REPO_ROOT / "tests" / "contract-fixtures" / "training-set" / "999002.SZ_1774972800.zip"
+)
 
-# ── 压缩交易日（spec §4.1 note 3 ⭐ 明许）：每个交易日只放 6 根 3m，
-#    照样覆盖「跨午休」（11:30 → 14:57）与「跨日」（15:00 → 次日 09:33）两条边界。
+# ── 压缩交易日（spec §4.1 note 3 ⭐ 明许）：每个交易日只放 8 根 1m，
+#    照样覆盖首分钟（09:31）、3m/5m 交错时刻（09:33 vs 09:35 / 14:55 vs 14:57）、
+#    「跨午休」（11:30 → 14:55）与「跨日」（15:00 → 次日 09:31）边界。
 #    依据：`assemble_from_windows` 不校验每日根数（`per_day_intraday_complete` 只在
-#    `build_training_windows` 里被调）⇒ 手写期望值控制在几十个量级。
+#    `build_training_windows` 里被调）⇒ 手写期望值控制在百行以内（99 行）。
 _DAYS = ((2026, 3, 27), (2026, 3, 30), (2026, 3, 31), (2026, 4, 1))   # 五 / 一 / 二 / 三
-_INTRADAY = ((9, 33), (9, 36), (11, 27), (11, 30), (14, 57), (15, 0))
+_INTRADAY_1M = ((9, 31), (9, 33), (9, 35), (11, 27), (11, 30), (14, 55), (14, 57), (15, 0))
 
 RAW_DATETIMES: dict[str, list[int]] = {
-    "3m":      [_ep(*day, *hm) for day in _DAYS for hm in _INTRADAY],
+    "1m":      [_ep(*day, *hm) for day in _DAYS for hm in _INTRADAY_1M],
+    "3m":      [_ep(*day, *hm) for day in _DAYS for hm in ((9, 33), (11, 27), (11, 30), (14, 57), (15, 0))],
+    "5m":      [_ep(*day, *hm) for day in _DAYS for hm in ((9, 35), (11, 30), (14, 55), (15, 0))],
     "15m":     [_ep(*day, *hm) for day in _DAYS for hm in ((11, 30), (15, 0))],
+    "30m":     [_ep(*day, *hm) for day in _DAYS for hm in ((11, 30), (15, 0))],
     "60m":     [_ep(*day, 15, 0) for day in _DAYS],
-    # 多给一根 03-26（起点前一天）：它的 period_end 早于 3m 轴首 ⇒ clamp 到 0
+    # 多给一根 03-26（起点前一天）：它的 period_end 早于 1m 轴首 ⇒ clamp 到 0
     "daily":   [_ep(2026, 3, 26)] + [_ep(*day) for day in _DAYS],
     # 03-30 那根会被 select_period_window 删掉（周末 04-05 ≥ 起点当日 04-01）⇒ 洞
     "weekly":  [_ep(2026, 3, 16), _ep(2026, 3, 23), _ep(2026, 3, 30)],
-    # 前两根的月末都早于 3m 轴首 ⇒ 两根都 clamp 到 0 = spec §4.1 特征①
+    # 前两根的月末都早于 1m 轴首 ⇒ 两根都 clamp 到 0 = spec §4.1 特征①
     "monthly": [_ep(2026, 1, 1), _ep(2026, 2, 1), _ep(2026, 3, 1), _ep(2026, 4, 1)],
 }
 

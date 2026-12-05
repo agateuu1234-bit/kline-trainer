@@ -502,9 +502,10 @@ struct CycleFibTimeRulerUIKitTests {
     private static func makeRig(
         drawing: DrawingObject,
         mode: DrawingSession.DrawingSessionMode = .select,
-        rebuild: Bool = true
+        rebuild: Bool = true,
+        engine injectedEngine: TrainingEngine? = nil
     ) -> (engine: TrainingEngine, coordinator: ChartContainerView.Coordinator, view: KLineView) {
-        let (engine, _) = TrainingEngineInteractionTests.engineMultiPeriod()
+        let engine = injectedEngine ?? TrainingEngineInteractionTests.engineMultiPeriod().0
         engine.injectDrawingsForTesting([drawing])
         engine.beginDrawingSession(tool: drawing.toolType)
         engine.drawingSession.setMode(mode)
@@ -524,20 +525,22 @@ struct CycleFibTimeRulerUIKitTests {
 
     @Test("UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32")
     func cycleHitRoleAndD32Fallback() {
+        let (seededEngine, _) = TrainingEnginePanLinkageTests.makeEngine(count: 200, tick: 150)
+        let period = seededEngine.upperPanel.period
         let cyc = DrawingObject(
             id: "UI-CYC", toolType: .cycle,
             anchors: [
-                DrawingAnchor(period: .m60, candleIndex: 2, price: 10),
-                DrawingAnchor(period: .m60, candleIndex: 14, price: 10),
+                DrawingAnchor(period: period, candleIndex: 80, price: 10),
+                DrawingAnchor(period: period, candleIndex: 92, price: 10),
             ],
-            isExtended: false, panelPosition: 0, revealTick: 0, period: .m60,
+            isExtended: false, panelPosition: 0, revealTick: 0, period: period,
             lineSubType: .straight, lineStyle: .solid, thickness: 2, colorToken: .orange, labelMode: .show
         )
-        let (engine, coord, view) = Self.makeRig(drawing: cyc, mode: .draw) // 同时验证 .draw 4A 直拖
+        let (engine, coord, view) = Self.makeRig(drawing: cyc, mode: .draw, engine: seededEngine) // 同时验证 .draw 4A 直拖
         let mapper = CoordinateMapper(viewport: view.renderState.viewport, displayScale: view.traitCollection.displayScale)
         let yMid = mapper.viewport.mainChartFrame.midY
-        let x2 = mapper.indexToX(14)
-        let x3 = mapper.indexToX(26) // k = 2（其它竖线）
+        let x2 = mapper.indexToX(92)
+        let x3 = mapper.indexToX(104) // k = 2（其它竖线）
 
         // 1) 点第 2 根 → .cycleSpacing（anchorIndex == 1）
         coord.captureNodeDragCandidateForTesting(at: CGPoint(x: x2, y: yMid))
@@ -551,8 +554,8 @@ struct CycleFibTimeRulerUIKitTests {
         #expect(coord.acceptNodeDragCandidateForTesting() == true)
 
         // 3) 空白间隙处 → nil → D32 平移/缩放（acceptNodeDragCandidate == false）
-        let blankX = (mapper.indexToX(2) + x2) / 2
-        #expect(abs(blankX - mapper.indexToX(2)) > 12 && abs(blankX - x2) > 12)
+        let blankX = (mapper.indexToX(80) + x2) / 2
+        #expect(abs(blankX - mapper.indexToX(80)) > 12 && abs(blankX - x2) > 12)
         coord.captureNodeDragCandidateForTesting(at: CGPoint(x: blankX, y: yMid))
         #expect(coord.nodeDragCandidateForTesting == nil)
         #expect(coord.acceptNodeDragCandidateForTesting() == false)

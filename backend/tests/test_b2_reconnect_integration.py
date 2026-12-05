@@ -55,9 +55,10 @@ def _midnight(d: dt.date) -> int:
 
 
 def _intraday_epochs(d: dt.date, n: int) -> list:
-    """某交易日 n 根盘中 bar 的 epoch（从 09:33 起每 3 分钟一根，仅作占位刻度）。"""
-    base = dt.datetime(d.year, d.month, d.day, 9, 33, 0, tzinfo=SH)
-    return [int((base + dt.timedelta(minutes=3 * i)).timestamp()) for i in range(n)]
+    """某交易日 n 根盘中 bar 的 epoch（从 09:31 起，按 240//n 分钟间隔，同日不跨午夜）。"""
+    step_min = max(1, 240 // n)
+    base = dt.datetime(d.year, d.month, d.day, 9, 31, 0, tzinfo=SH)
+    return [int((base + dt.timedelta(minutes=step_min * i)).timestamp()) for i in range(n)]
 
 
 def _ohlcv(dts: list) -> pd.DataFrame:
@@ -73,7 +74,7 @@ def _ohlcv(dts: list) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("datetime").reset_index(drop=True)
 
 
-_INTRADAY_N = {"3m": 80, "15m": 16, "60m": 4}
+_INTRADAY_N = {"1m": 240, "3m": 80, "5m": 48, "15m": 16, "30m": 8, "60m": 4}
 
 
 @functools.lru_cache(maxsize=4)
@@ -90,7 +91,7 @@ def _pg_fixture(start: dt.date, n_days: int) -> dict:
 
 def _build_pg_fixture(days: list) -> dict:
     """造一份"PG 里该股全部 klines"：日/周/月标组内首交易日午夜（OPEN 语义，R3-F1），
-    盘中每交易日精确 80/16/4 根（满足 D9 per-day 硬门）。"""
+    盘中每交易日精确 240/80/48/16/8/4 根（满足 D9 per-day 硬门）。"""
     bars = {}
     bars["daily"] = _ohlcv([_midnight(d) for d in days])
     seen = {}
@@ -315,8 +316,8 @@ def test_intermediate_db_removed_only_zip_kept(tmp_path):
     assert not gts.path.with_suffix(".db").exists()
 
 
-def test_training_set_sqlite_has_all_six_periods(tmp_path):
-    """产物内容真的可用：六周期齐全 + 3m 有 global_index。"""
+def test_training_set_sqlite_has_all_nine_periods(tmp_path):
+    """产物内容真的可用：九周期齐全 + 仅 1m 有 global_index。"""
     conn, _ = _fixture_conn()
     gts = asyncio.run(generate_one_training_set(conn, "000001.SZ", tmp_path,
                                                 random.Random(7)))
@@ -326,12 +327,16 @@ def test_training_set_sqlite_has_all_six_periods(tmp_path):
     try:
         periods = {r[0] for r in db.execute("SELECT DISTINCT period FROM klines")}
         n_gi = db.execute(
-            "SELECT COUNT(*) FROM klines WHERE period='3m' AND global_index IS NOT NULL"
+            "SELECT COUNT(*) FROM klines WHERE period='1m' AND global_index IS NOT NULL"
+        ).fetchone()[0]
+        bad_gi = db.execute(
+            "SELECT COUNT(*) FROM klines WHERE period!='1m' AND global_index IS NOT NULL"
         ).fetchone()[0]
     finally:
         db.close()
     assert periods == set(PERIODS)
-    assert n_gi > 0, "3m 应有 global_index"
+    assert n_gi > 0, "1m 应有 global_index"
+    assert bad_gi == 0, "非 1m 周期 global_index 必须为 NULL"
 
 
 # ===== end_datetime 正确性（codex whole-branch I2）=====
@@ -461,7 +466,7 @@ def test_dropped_day_missing_from_daily_forces_skip_not_silent_hole(tmp_path):
         "构造前提：missing_date 须与 d30 同月，否则可能落到候选30窗口之外")
 
     bars2 = dict(bars)
-    for p in ("daily", "3m", "15m", "60m"):
+    for p in ("daily", "1m", "3m", "5m", "15m", "30m", "60m"):
         df = bars2[p]
         bars2[p] = df[df["datetime"].map(
             lambda e: trading_date(int(e)) != missing_date)].reset_index(drop=True)
@@ -1222,7 +1227,7 @@ def test_gen_takes_stock_lock_before_rr_snapshot(tmp_path):
     """顺序断言（非仅存在性）：
     1) 按股锁（IMPORT_GEN_LOCK_KEY）先于 RR 事务被打开取得；
     2) `conn.transaction(...)` 以 `isolation="repeatable_read", readonly=True` 调用；
-    3) 事务一开门，coverage + 六周期读立刻发生在其内；
+    3) 事务一开门，coverage + 九周期读立刻发生在其内；
     4) `_fetch_existing_starts`（选窗口用的排除集）发生在事务提交**之后**——
        它需要最新已提交状态，不能读 RR 快照冻住的旧视图（brief D5/D8）。"""
     conn, _ = _fixture_conn()

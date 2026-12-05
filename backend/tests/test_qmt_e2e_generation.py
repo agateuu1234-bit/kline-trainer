@@ -69,3 +69,8 @@ def test_real_bundle_drives_real_generate_batch_to_zip(bundle, tmp_path):
     zip_bytes = zips[0].read_bytes()
     assert row["content_hash"] == crc32_hex(zip_bytes), (
         "登记的 content_hash 与磁盘上 zip 字节的真实 CRC32 不一致")
+
+    from training_set_validate import validate_training_set_zip
+    validated = validate_training_set_zip(zips[0])
+    assert validated.stock_code == _CODE
+    assert validated.start_datetime == row["start_datetime"]

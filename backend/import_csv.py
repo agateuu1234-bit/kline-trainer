@@ -22,6 +22,7 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
+from generate_training_sets import PERIODS
 from kline_transform import (
     CsvSchemaError,
     REQUIRED_COLUMNS,
@@ -212,7 +213,7 @@ async def write_to_postgres(dsn: str, stock_code: str, stock_name: str,
 
 # ===== QMT Plan 3 B1：write_qmt_stock（替换语义 + 按股 xact 锁 + 重导入互锁）=====
 
-_QMT_PERIODS = ("monthly", "weekly", "daily", "60m", "15m", "3m")
+_QMT_PERIODS = PERIODS
 
 
 class InvalidImportBundleError(ValueError):
@@ -236,11 +237,11 @@ class LegacyImportBlockedError(RuntimeError):
 
 
 def validate_import_bundle(bundle, stock_code: str) -> None:
-    """P3-D12：write_qmt_stock 销毁性 DELETE 前的结构校验——ImportBundle 必须六周期
+    """P3-D12：write_qmt_stock 销毁性 DELETE 前的结构校验——ImportBundle 必须九周期
     齐全、每条记录字段完整合法、coverage 与 daily 记录自洽。全部 if/raise，禁 assert。"""
     recs = bundle.records
     if set(recs.keys()) != set(_QMT_PERIODS):
-        raise InvalidImportBundleError("period 集合 ≠ 六周期")
+        raise InvalidImportBundleError("period 集合 ≠ 九周期")
     seen_codes = set()
     for per, rows in recs.items():
         # per 一定 ∈ _QMT_PERIODS（上面已断言 key 集合恰好相等），无需再查。
@@ -303,7 +304,7 @@ ON CONFLICT(stock_code) DO UPDATE SET
 async def write_qmt_stock(dsn, stock_code, stock_name, bundle, *, conn=None) -> dict:
     """QMT B1 写入（替换语义）：validate（零 DB 往返）→ 按股 xact 锁 → stock_coverage
     存在性（早于 LOCK，见下方注释）→ LOCK TABLE → klines 价格列 double 断言 →
-    training_sets 重导入互锁 → stocks UPSERT → DELETE 六周期旧行 → INSERT 六周期
+    training_sets 重导入互锁 → stocks UPSERT → DELETE 九周期旧行 → INSERT 九周期
     新行 → stock_coverage UPSERT。全在同一事务内，任一步失败整体回滚、零写入。
 
     `conn`（R9-F1）：调用方（_amain_qmt）已在 parse 前就在这条连接上拿了按股 session 锁、
@@ -365,8 +366,8 @@ def _resolve_stock_name(df: pd.DataFrame, cli_name: Optional[str], code: str) ->
     return cli_name or code
 
 
-# schema klines.period 合法值（plan v1.5 L328 字面）
-KNOWN_PERIODS = ("1m", "3m", "15m", "60m", "daily", "weekly", "monthly")
+# schema klines.period 合法值（v3 九周期）
+KNOWN_PERIODS = ("1m", "3m", "5m", "15m", "30m", "60m", "daily", "weekly", "monthly")
 
 
 def _discover_period(csv_path: Path) -> str:
@@ -714,7 +715,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--name", default=None, help="股票名（缺省取 CSV name 列或代码）")
     ap.add_argument("--dsn", default=os.environ.get("DATABASE_URL"), help="PostgreSQL DSN")
     ap.add_argument("--qmt", action="store_true",
-                     help="QMT 六周期端到端导入模式（替换语义，spec P3-D6）；与 --period 互斥。"
+                     help="QMT 九周期端到端导入模式（替换语义，spec P3-D6）；与 --period 互斥。"
                           "导入前探测全局 B2/B4 调度器锁作 rollout drain 闸（P3-D8/R17-F1）——"
                           "只挡得住探测那一刻有调度器持锁，挡不住已无锁读完快照、正等登记的旧 "
                           "B2，完全封死靠部署 drain。")

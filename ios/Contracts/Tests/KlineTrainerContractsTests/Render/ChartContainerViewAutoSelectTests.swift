@@ -33,7 +33,7 @@ struct ChartContainerViewAutoSelectTests {
     private func mainChartPoint(_ view: KLineView) -> CGPoint {
         let vp = view.renderState.viewport
         let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-        return CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2,
+        return CGPoint(x: mapper.indexToX(vp.startIndex),
                        y: vp.mainChartFrame.midY)
     }
 
@@ -66,9 +66,7 @@ struct ChartContainerViewAutoSelectTests {
         #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: engine) == true)
 
         let vp = v.renderState.viewport
-        let mapper = CoordinateMapper(viewport: vp, displayScale: v.traitCollection.displayScale)
-        let drawPt = CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2,
-                             y: vp.mainChartFrame.midY)
+        let drawPt = mainChartPoint(v)
         let blankPt = CGPoint(x: drawPt.x, y: vp.mainChartFrame.minY + 12)
 
         // 1) 落锚提交：保持选中且同帧切 .select
@@ -110,9 +108,7 @@ struct ChartContainerViewAutoSelectTests {
         #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: engine) == true)
 
         let vp = v.renderState.viewport
-        let mapper = CoordinateMapper(viewport: vp, displayScale: v.traitCollection.displayScale)
-        let anchorPt = CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2,
-                               y: vp.mainChartFrame.midY)
+        let anchorPt = mainChartPoint(v)
         let blankPt = CGPoint(x: anchorPt.x, y: vp.mainChartFrame.minY + 12)
 
         // 1) 点图表起文字创建草稿并输入文字

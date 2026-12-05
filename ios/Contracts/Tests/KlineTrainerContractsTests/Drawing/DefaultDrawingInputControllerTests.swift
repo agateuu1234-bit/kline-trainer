@@ -171,4 +171,28 @@ struct DefaultDrawingInputControllerTests {
         let polyRange = PolylineTool().requiredAnchors
         #expect(polyRange.lowerBound < polyRange.upperBound)
     }
+
+    @Test("B1：少根数右对齐时左侧空白区点按 fail-closed 返回 nil，右对齐实体区正常落锚")
+    func tapToAnchorFewBarRightAlignedLeftBlankFailsClosed() throws {
+        let cs = (0..<10).map { i in
+            KLineCandle(period: .monthly, datetime: Int64(i) * 86400,
+                        open: 10, high: 12, low: 8, close: 11,
+                        volume: 100, amount: nil, ma66: nil,
+                        bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil,
+                        globalIndex: i, endGlobalIndex: i)
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 840, height: 600)
+        let p = PanelViewState(period: .monthly, interactionMode: .autoTracking,
+                               visibleCount: 80, offset: 0, revision: 0)
+        let vp = RenderStateBuilder.makeViewport(panelState: p, candles: cs, tick: 9, bounds: bounds)
+        let m = CoordinateMapper(viewport: vp, displayScale: 2)
+        let ctrl = DefaultDrawingInputController()
+
+        #expect(abs(m.indexToX(9) - 795) < 1e-6)
+        #expect(ctrl.tapToAnchor(at: CGPoint(x: 10, y: 144), panel: p, mapper: m) == nil)
+        #expect(ctrl.tapToAnchor(at: CGPoint(x: 830, y: 144), panel: p, mapper: m) == nil)
+        let anchor = try #require(ctrl.tapToAnchor(at: CGPoint(x: m.indexToX(9), y: 144), panel: p, mapper: m))
+        #expect(anchor.candleIndex == 9)
+    }
 }

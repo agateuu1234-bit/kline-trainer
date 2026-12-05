@@ -1,10 +1,10 @@
--- Kline Trainer 训练组 SQLite schema v1
--- 每个训练组生成为独立 .db 文件，PRAGMA user_version=2 标识版本
+-- Kline Trainer 训练组 SQLite schema (file kept at v1 path for continuity; v3 user_version=3)
+-- 每个训练组生成为独立 .db 文件，PRAGMA user_version=3 标识版本
 -- 不支持 rollback：schema 变更时 bump user_version，旧 version reader 直接拒收
--- v1 → v2（2026-09-01）：表结构不变，但 end_global_index 的取值语义改为「按 datetime 标注
---   分流后反算」⇒ 新旧产物互不可读 ⇒ 属两代（判据是「能否互读」，不是「列有没有变」）
+-- v1 -> v2 (2026-09-01)：end_global_index 语义按 datetime 标注分流后反算
+-- v2 -> v3 (2026-12-05)：原子周期从 3m 下沉至 1m (240/日)、覆盖 9 周期 (新增 1m/5m/30m)
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE meta (
     stock_code TEXT NOT NULL,

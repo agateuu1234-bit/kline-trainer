@@ -46,13 +46,43 @@ def resample_intraday(df_1m: pd.DataFrame, minutes: int) -> pd.DataFrame:
     df["_cm"] = df["datetime"].map(_mins_of_day)
     df["_label_min"] = df["_cm"].map(lambda c: _bucket_label_minute(c, minutes))
     df = df[df["_label_min"].notna()]
-    out_rows = []
-    for (d, lm), grp in df.groupby(["_date", "_label_min"]):
-        h, mnt = divmod(int(lm), 60)
-        label_epoch = int(_dt.datetime(d.year, d.month, d.day, h, mnt, 0, tzinfo=_SH).timestamp())
-        out_rows.append({"datetime": label_epoch, **_agg(grp)})
-    # PF1-R9-F2：全盘外输入 → out_rows 空；带列构造避免 sort_values 抛 KeyError（空 resample，覆盖层负责 drop 该日）
-    return pd.DataFrame(out_rows, columns=_OHLCV_COLS).sort_values("datetime").reset_index(drop=True)
+    if df.empty:
+        # PF1-R9-F2：全盘外输入 → 带列构造空 DataFrame，避免 sort_values 抛 KeyError（覆盖层负责 drop 该日）
+        return pd.DataFrame([], columns=_OHLCV_COLS)
+    # 仅按唯一 (日期, 桶分钟) 求一次 tzdb 纪元秒，兼顾矢量分组与历史夏令时语义
+    pairs = set(zip(df["_date"], df["_label_min"].astype(int), strict=True))
+    epoch_map = {
+        (d, lm): int(_dt.datetime(d.year, d.month, d.day, lm // 60, lm % 60, 0, tzinfo=_SH).timestamp())
+        for d, lm in pairs
+    }
+    df["_label_epoch"] = [
+        epoch_map[(d, lm)] for d, lm in zip(df["_date"], df["_label_min"].astype(int), strict=True)
+    ]
+    df = df.sort_values("datetime", kind="mergesort")
+    out = (
+        df.groupby("_label_epoch", sort=True, as_index=False)
+        .agg(
+            open=("open", "first"),
+            high=("high", "max"),
+            low=("low", "min"),
+            close=("close", "last"),
+            volume=("volume", "sum"),
+            amount=("amount", "sum"),
+        )
+        .rename(columns={"_label_epoch": "datetime"})
+    )
+    out = out.astype(
+        {
+            "datetime": int,
+            "open": float,
+            "high": float,
+            "low": float,
+            "close": float,
+            "volume": int,
+            "amount": float,
+        }
+    )
+    return out[_OHLCV_COLS].sort_values("datetime").reset_index(drop=True)
 
 def _period_key(d, rule: str):
     if rule == "weekly":
@@ -129,13 +159,20 @@ def compute_dense_coverage(df_1m: pd.DataFrame) -> DenseCoverage:
                          complete[-1] if complete else None)
 
 def build_intraday(df_1m: pd.DataFrame):
-    """**安全入口（codex PF1-R4-F1）**：resample 3m/15m/60m 并**只保留 dense 完整日的桶**
+    """**安全入口（codex PF1-R4-F1）**：resample 1m/3m/5m/15m/30m/60m 并**只保留 dense 完整日的桶**
     （非 dense 日整日 drop，含损坏/边界 partial），返回 `(windows: dict[str,DataFrame], DenseCoverage)`。
     **写库调用方必须用本入口**（而非直接 resample_intraday），杜绝半日 partial 桶入 PG。"""
     cov = compute_dense_coverage(df_1m)
     dense = set(cov.complete_dates)
     windows = {}
-    for period, minutes in (("3m", 3), ("15m", 15), ("60m", 60)):
+    for period, minutes in (
+        ("1m", 1),
+        ("3m", 3),
+        ("5m", 5),
+        ("15m", 15),
+        ("30m", 30),
+        ("60m", 60),
+    ):
         df = resample_intraday(df_1m, minutes)
         if not df.empty:
             df = df[df["datetime"].map(lambda e: trading_date(e) in dense)].reset_index(drop=True)
