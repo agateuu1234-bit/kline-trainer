@@ -120,9 +120,12 @@ public struct AnalyticsExtremesSummary: Equatable, Sendable {
 }
 
 public struct AnalyticsOverviewSummary: Equatable, Sendable {
+    public let equityMode: AnalyticsEquityMode
     public let range: AnalyticsRange
     public let sessionCount: Int
     public let isEmpty: Bool
+    public let heroPrimaryText: String
+    public let hasAuthoritativeHero: Bool
     public let totalProfitText: String
     public let totalProfitSign: ProfitSign
     public let cumReturnRateText: String
@@ -134,10 +137,21 @@ public struct AnalyticsOverviewSummary: Equatable, Sendable {
     public let expectancyText: String
     public let expectancySign: ProfitSign
 
+    public var heroTitleText: String {
+        equityMode == .normalizedNAV ? "全生涯复利净值 (基准 1.00)" : "区间累计净盈亏 (CNY)"
+    }
+
+    public var thirdKPILabel: String {
+        equityMode == .normalizedNAV ? "局均收益" : "单局期望"
+    }
+
     public static let empty = AnalyticsOverviewSummary(
+        equityMode: .capital,
         range: .all,
         sessionCount: 0,
         isEmpty: true,
+        heroPrimaryText: "¥ 0",
+        hasAuthoritativeHero: false,
         totalProfitText: "¥ 0",
         totalProfitSign: .zero,
         cumReturnRateText: "0.00%",
@@ -187,6 +201,8 @@ public struct AnalyticsContent: Equatable, Sendable {
     public var range: AnalyticsRange { overview.range }
     public var sessionCount: Int { overview.sessionCount }
     public var isEmpty: Bool { overview.isEmpty }
+    public var hasAuthoritativeHero: Bool { overview.hasAuthoritativeHero }
+    public var hasDiagnosticData: Bool { diagnostics.hasDiagnosticData }
     public var buckets: [AnalyticsDistributionBucket] { distribution.buckets }
     public var avgWinText: String { distribution.avgWinText }
     public var avgLossText: String { distribution.avgLossText }
@@ -199,32 +215,48 @@ public struct AnalyticsContent: Equatable, Sendable {
         range: AnalyticsRange,
         reviewMarkers: [Int64: ReviewMarker] = [:]
     ) -> AnalyticsContent {
-        let validSorted = validChronologicalRecords(records)
+        build(
+            records: records,
+            opsByRecordId: opsByRecordId,
+            range: range,
+            reviewMarkers: reviewMarkers,
+            options: AnalyticsBuildOptions()
+        )
+    }
+
+    public static func build(
+        records: [TrainingRecord],
+        opsByRecordId: [Int64: [TradeOperation]],
+        range: AnalyticsRange,
+        reviewMarkers: [Int64: ReviewMarker] = [:],
+        options: AnalyticsBuildOptions
+    ) -> AnalyticsContent {
+        let careerDiagnostics: AnalyticsTradeDiagnostics? = options.equityMode == .normalizedNAV
+            ? AnalyticsCareerEngine.buildCareerDiagnostics(records: records, opsByRecordId: opsByRecordId)
+            : nil
+
+        let validSorted = options.equityMode == .normalizedNAV
+            ? AnalyticsCareerEngine.validCareerRecords(records)
+            : AnalyticsCareerEngine.validCapitalRecords(records)
         let indexed = validSorted.enumerated().map { offset, item in
-            IndexedRecord(seq: offset + 1, id: item.id, record: item.record)
+            AnalyticsIndexedRecord(seq: offset + 1, id: item.id, record: item.record)
         }
         let sliced = slice(indexed, range: range)
         guard !sliced.isEmpty else {
-            return AnalyticsContent(
-                overview: emptyOverview(for: range),
-                equityPoints: [],
-                distribution: .empty,
-                discipline: .empty,
-                diagnostics: .empty,
-                extremes: .empty
+            return buildEmptyContent(
+                recordsEmpty: records.isEmpty,
+                range: range,
+                options: options,
+                careerDiagnostics: careerDiagnostics
             )
         }
 
-        let (overview, equityPoints) = buildOverviewAndEquity(sliced: sliced, range: range)
-        let distribution = buildDistribution(sliced: sliced)
+        let (overview, equityPoints) = options.equityMode == .normalizedNAV
+            ? AnalyticsCareerEngine.buildCareerOverviewAndEquity(sliced: sliced, range: range)
+            : AnalyticsCareerEngine.buildCapitalOverviewAndEquity(sliced: sliced, range: range, options: options)
+        let distribution = buildDistribution(sliced: sliced, equityMode: options.equityMode)
         let discipline = buildDiscipline(sliced: sliced, reviewMarkers: reviewMarkers)
-        let recordPairs = sliced.map { (id: $0.id, record: $0.record) }
-        let totalProfit = sliced.reduce(0.0) { $0 + $1.record.profit }
-        let diagnostics = AnalyticsTradeDiagnostics.build(
-            records: recordPairs,
-            opsByRecordId: opsByRecordId,
-            totalProfit: totalProfit
-        )
+        let diagnostics = careerDiagnostics ?? buildCapitalDiagnostics(sliced: sliced, opsByRecordId: opsByRecordId)
         let extremes = buildExtremes(sliced: sliced, reviewMarkers: reviewMarkers)
 
         return AnalyticsContent(
@@ -238,34 +270,8 @@ public struct AnalyticsContent: Equatable, Sendable {
     }
 }
 
-private struct IndexedRecord {
-    let seq: Int
-    let id: Int64
-    let record: TrainingRecord
-}
-
 private extension AnalyticsContent {
-    static func validChronologicalRecords(_ records: [TrainingRecord]) -> [(id: Int64, record: TrainingRecord)] {
-        records
-            .compactMap { record -> (id: Int64, record: TrainingRecord)? in
-                guard let id = record.id,
-                      record.totalCapital.isFinite,
-                      record.profit.isFinite,
-                      record.returnRate.isFinite,
-                      record.maxDrawdown.isFinite else {
-                    return nil
-                }
-                return (id: id, record: record)
-            }
-            .sorted { lhs, rhs in
-                if lhs.record.createdAt != rhs.record.createdAt {
-                    return lhs.record.createdAt < rhs.record.createdAt
-                }
-                return lhs.id < rhs.id
-            }
-    }
-
-    static func slice(_ items: [IndexedRecord], range: AnalyticsRange) -> [IndexedRecord] {
+    static func slice(_ items: [AnalyticsIndexedRecord], range: AnalyticsRange) -> [AnalyticsIndexedRecord] {
         switch range {
         case .all: return items
         case .last10: return Array(items.suffix(10))
@@ -273,12 +279,39 @@ private extension AnalyticsContent {
         }
     }
 
-    static func emptyOverview(for range: AnalyticsRange) -> AnalyticsOverviewSummary {
-        AnalyticsOverviewSummary(
+    static func buildEmptyContent(
+        recordsEmpty: Bool,
+        range: AnalyticsRange,
+        options: AnalyticsBuildOptions,
+        careerDiagnostics: AnalyticsTradeDiagnostics?
+    ) -> AnalyticsContent {
+        let fallbackOverview = !recordsEmpty
+            ? AnalyticsCareerEngine.buildAuthoritativeEmptyOverview(range: range, options: options)
+            : nil
+        let overview = fallbackOverview ?? emptyOverview(for: range, equityMode: options.equityMode)
+        return AnalyticsContent(
+            overview: overview,
+            equityPoints: [],
+            distribution: .empty,
+            discipline: .empty,
+            diagnostics: careerDiagnostics ?? .empty,
+            extremes: .empty
+        )
+    }
+
+    static func emptyOverview(
+        for range: AnalyticsRange,
+        equityMode: AnalyticsEquityMode
+    ) -> AnalyticsOverviewSummary {
+        let isNav = equityMode == .normalizedNAV
+        return AnalyticsOverviewSummary(
+            equityMode: equityMode,
             range: range,
             sessionCount: 0,
             isEmpty: true,
-            totalProfitText: "¥ 0",
+            heroPrimaryText: isNav ? "1.00" : "¥ 0",
+            hasAuthoritativeHero: false,
+            totalProfitText: isNav ? "1.00" : "¥ 0",
             totalProfitSign: .zero,
             cumReturnRateText: "0.00%",
             cumReturnSign: .zero,
@@ -286,82 +319,28 @@ private extension AnalyticsContent {
             winRateText: "0%",
             winRateIsPositive: false,
             profitFactorText: "—",
-            expectancyText: "¥ 0",
+            expectancyText: isNav ? "0.00%" : "¥ 0",
             expectancySign: .zero
         )
     }
 
-    static func buildOverviewAndEquity(
-        sliced: [IndexedRecord],
-        range: AnalyticsRange
-    ) -> (AnalyticsOverviewSummary, [AnalyticsEquityPoint]) {
-        let count = sliced.count
-        let startCapital = max(0, sliced[0].record.totalCapital)
+    static func buildCapitalDiagnostics(
+        sliced: [AnalyticsIndexedRecord],
+        opsByRecordId: [Int64: [TradeOperation]]
+    ) -> AnalyticsTradeDiagnostics {
+        let recordPairs = sliced.map { (id: $0.id, record: $0.record) }
         let totalProfit = sliced.reduce(0.0) { $0 + $1.record.profit }
-        let cumRate = startCapital > 0 ? totalProfit / startCapital : 0
-        let cumSign: ProfitSign = startCapital > 0 ? AnalyticsFormatting.profitSign(totalProfit) : .zero
-
-        let wins = sliced.filter { $0.record.profit > 0 }
-        let losses = sliced.filter { $0.record.profit < 0 }
-        let winRate = Double(wins.count) / Double(count)
-        let avgWin = wins.isEmpty ? 0 : wins.reduce(0.0) { $0 + $1.record.profit } / Double(wins.count)
-        let avgLoss = losses.isEmpty ? 0 : abs(losses.reduce(0.0) { $0 + $1.record.profit } / Double(losses.count))
-        let profitFactorText = (avgWin > 0 && avgLoss > 0) ? String(format: "%.2f", avgWin / avgLoss) : "—"
-        let expectancy = totalProfit / Double(count)
-
-        let (baselineY, points) = buildEquityCurve(sliced: sliced, startCapital: startCapital)
-        let summary = AnalyticsOverviewSummary(
-            range: range,
-            sessionCount: count,
-            isEmpty: false,
-            totalProfitText: AnalyticsFormatting.formatUnsignedRoundedCurrency(totalProfit),
-            totalProfitSign: AnalyticsFormatting.profitSign(totalProfit),
-            cumReturnRateText: AnalyticsFormatting.formatUnsignedPercent(cumRate),
-            cumReturnSign: cumSign,
-            baselineNormalizedY: baselineY,
-            winRateText: AnalyticsFormatting.formatUnsignedPercent(winRate),
-            winRateIsPositive: winRate >= 0.5,
-            profitFactorText: profitFactorText,
-            expectancyText: AnalyticsFormatting.formatUnsignedRoundedCurrency(expectancy),
-            expectancySign: AnalyticsFormatting.profitSign(expectancy)
+        return AnalyticsTradeDiagnostics.build(
+            records: recordPairs,
+            opsByRecordId: opsByRecordId,
+            totalProfit: totalProfit
         )
-        return (summary, points)
     }
 
-    static func buildEquityCurve(
-        sliced: [IndexedRecord],
-        startCapital: Double
-    ) -> (baselineY: Double, points: [AnalyticsEquityPoint]) {
-        let count = sliced.count
-        let settledValues = sliced.map { max(0, $0.record.totalCapital + $0.record.profit) }
-        let allValues = [startCapital] + settledValues
-        let minV = allValues.min() ?? startCapital
-        let maxV = allValues.max() ?? startCapital
-        let span = maxV - minV
-        let isFlat = span <= 1e-9
-        let baselineY = isFlat ? 0.5 : (startCapital - minV) / span
-
-        let points = sliced.enumerated().map { idx, item in
-            let settled = settledValues[idx]
-            let x = count == 1 ? 0.5 : Double(idx) / Double(count - 1)
-            let y = isFlat ? 0.5 : (settled - minV) / span
-            let r = item.record
-            return AnalyticsEquityPoint(
-                id: item.id,
-                index: idx,
-                sequenceNumber: item.seq,
-                x: x,
-                y: y,
-                stockLabel: "第 \(item.seq) 局 · \(r.stockName)（\(r.startYear)/\(String(format: "%02d", r.startMonth))）",
-                settledCapitalText: AnalyticsFormatting.formatUnsignedRoundedCurrency(settled),
-                sessionProfitText: r.profit == 0 ? "持平" : AnalyticsFormatting.formatUnsignedRoundedCurrency(r.profit),
-                profitSign: AnalyticsFormatting.profitSign(r.profit)
-            )
-        }
-        return (baselineY, points)
-    }
-
-    static func buildDistribution(sliced: [IndexedRecord]) -> AnalyticsDistributionSummary {
+    static func buildDistribution(
+        sliced: [AnalyticsIndexedRecord],
+        equityMode: AnalyticsEquityMode
+    ) -> AnalyticsDistributionSummary {
         var counts = [0, 0, 0, 0, 0]
         for item in sliced {
             counts[AnalyticsFormatting.bucketIndex(forReturnRate: item.record.returnRate)] += 1
@@ -384,6 +363,9 @@ private extension AnalyticsContent {
             )
         }
 
+        if equityMode == .normalizedNAV {
+            return AnalyticsCareerEngine.buildCareerDistribution(sliced: sliced, buckets: buckets)
+        }
         let wins = sliced.filter { $0.record.profit > 0 }
         let losses = sliced.filter { $0.record.profit < 0 }
         let avgWin = wins.isEmpty ? 0 : wins.reduce(0.0) { $0 + $1.record.profit } / Double(wins.count)
@@ -397,7 +379,7 @@ private extension AnalyticsContent {
     }
 
     static func buildDiscipline(
-        sliced: [IndexedRecord],
+        sliced: [AnalyticsIndexedRecord],
         reviewMarkers: [Int64: ReviewMarker]
     ) -> AnalyticsDisciplineMetrics {
         let count = sliced.count
@@ -429,7 +411,7 @@ private extension AnalyticsContent {
     }
 
     static func buildExtremes(
-        sliced: [IndexedRecord],
+        sliced: [AnalyticsIndexedRecord],
         reviewMarkers: [Int64: ReviewMarker]
     ) -> AnalyticsExtremesSummary {
         let bestCandidates = sliced.filter { $0.record.profit > 0 }.sorted { lhs, rhs in
@@ -456,7 +438,7 @@ private extension AnalyticsContent {
     }
 
     static func makeExtremeRow(
-        item: IndexedRecord,
+        item: AnalyticsIndexedRecord,
         badge: String,
         isBest: Bool,
         isReviewed: Bool

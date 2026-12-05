@@ -36,15 +36,21 @@ public struct HomeContentOptions: Equatable, Sendable {
     public let initialCapital: Double
     public let availableCacheCount: Int?
     public let hasConfigError: Bool
+    public let activeEpochTitle: String?
+    public let archivedEpochCount: Int
 
     public init(
         initialCapital: Double = AppSettings.defaultTotalCapital,
         availableCacheCount: Int? = nil,
-        hasConfigError: Bool = false
+        hasConfigError: Bool = false,
+        activeEpochTitle: String? = nil,
+        archivedEpochCount: Int = 0
     ) {
         self.initialCapital = initialCapital
         self.availableCacheCount = availableCacheCount
         self.hasConfigError = hasConfigError
+        self.activeEpochTitle = activeEpochTitle
+        self.archivedEpochCount = archivedEpochCount
     }
 }
 
@@ -97,15 +103,20 @@ public struct HomeContent: Equatable, Sendable {
         public static let rowCapital = "¥ ••••••"
     }
 
-    // 统计栏 §6.1.1 + 资产卡 §4.1.2
+    // 统计栏 §6.1.1 + 资产卡 §4.1.2 + 期次上下文
     public let totalSessions: String
     public let winRate: String
+    public let configuredCapital: Double
     public let totalCapital: String
     public let initialCapitalShort: String
     public let capitalDeltaText: String
     public let capitalDeltaSign: ProfitSign
     public let cumulativeReturnRateText: String
     public let cumulativeReturnSign: ProfitSign
+    public let activeEpochBadgeText: String?
+    public let archivedEpochCount: Int
+    public var hasArchivedEpochs: Bool { archivedEpochCount > 0 }
+    public var isCapitalExhausted: Bool { configuredCapital.isFinite && configuredCapital <= 0 && !hasConfigError }
     // 按钮与缓存态 §6.1.2 + §4.1.2
     public let primaryActionLabel: String
     public let primaryActionSubtitle: String
@@ -127,12 +138,23 @@ public struct HomeContent: Equatable, Sendable {
                 sessionContext: HomeSessionContext,
                 options: HomeContentOptions = HomeContentOptions(),
                 timeZone: TimeZone = .current) {
+        let safeConfigured = options.hasConfigError
+            ? 0
+            : (configuredCapital.isFinite ? max(0, configuredCapital) : configuredCapital)
+        self.configuredCapital = safeConfigured
+        let trimmedBadge = options.activeEpochTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeEpochBadgeText = (trimmedBadge?.isEmpty == false) ? trimmedBadge : nil
+        self.archivedEpochCount = max(0, options.archivedEpochCount)
         self.totalSessions = "\(statistics.totalCount) 局"
         self.winRate = Self.formatWinRate(winCount: statistics.winCount, totalCount: statistics.totalCount)
-        self.totalCapital = Self.formatCapital(configuredCapital)
+        self.totalCapital = (records.isEmpty && safeConfigured.isFinite && safeConfigured <= 0)
+            ? "¥ 0.00"
+            : Self.formatCapital(configuredCapital)
         self.initialCapitalShort = Self.formatInitialCapitalWanShort(options.initialCapital)
 
-        let metrics = Self.computeCapitalMetrics(configured: configuredCapital, initial: options.initialCapital)
+        let metrics = (records.isEmpty && safeConfigured.isFinite && safeConfigured <= 0)
+            ? CapitalMetrics(deltaText: "¥ 0.00", deltaSign: .zero, returnText: "0.00%", returnSign: .zero)
+            : Self.computeCapitalMetrics(configured: configuredCapital, initial: options.initialCapital)
         self.capitalDeltaText = metrics.deltaText
         self.capitalDeltaSign = metrics.deltaSign
         self.cumulativeReturnRateText = metrics.returnText

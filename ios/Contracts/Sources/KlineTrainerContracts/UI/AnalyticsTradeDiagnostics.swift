@@ -88,6 +88,7 @@ public struct AnalyticsTradeDiagnostics: Equatable, Sendable {
     public static let empty = AnalyticsTradeDiagnostics(hold: .empty, fees: .empty)
 
     public var hasTradeSamples: Bool { hold.hasTradeSamples }
+    public var hasDiagnosticData: Bool { hold.hasTradeSamples || fees.totalFees > 0 }
     public var winAvgTicks: Double? { hold.winAvgTicks }
     public var lossAvgTicks: Double? { hold.lossAvgTicks }
     public var winDurationText: String { hold.winDurationText }
