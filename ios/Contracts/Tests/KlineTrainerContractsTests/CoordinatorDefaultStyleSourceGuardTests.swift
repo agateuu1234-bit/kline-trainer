@@ -9,7 +9,7 @@ import Testing
 /// G1（D96 + 自动选中 PR 的 D86 + 1b-ii 撤销 PR 的 D102 + P6 全局默认统一注入）：
 /// `setDefaultStyle` 写入点仅保留局内编辑与撤销 3 处（`DrawingEditRouter.applyPanelStyleMutation` ×2 +
 /// `TrainingEngine.applyUndoEntry` ×1）；断点续训改由 `seedGlobalDefaults` 注入主页全局配置。
-@Test func g1_setDefaultStyle_has_exactly_five_call_sites() throws {
+@Test func g1_setDefaultStyle_has_exactly_three_call_sites() throws {
     let sites = try callSiteCount("setDefaultStyle(")
     let total = sites.reduce(0) { $0 + $1.count }
     #expect(total == 3, "setDefaultStyle 调用点应恰好 3 个，实测 \(total)：\(sites.map { "\($0.file)×\($0.count)" })")

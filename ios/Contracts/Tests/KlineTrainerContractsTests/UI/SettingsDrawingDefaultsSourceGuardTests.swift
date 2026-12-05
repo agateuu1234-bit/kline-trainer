@@ -109,6 +109,7 @@ struct SettingsDrawingDefaultsSourceGuardTests {
         #expect(code.contains("GoldenRatioTool"))
         #expect(code.contains("TextTool.filledForegroundRGBA"))
         #expect(code.contains("ChannelTool.fillOpacity"))
+        #expect(code.contains("RectTool.fillOpacity"))
         #expect(!raw.contains("UIKit"))
     }
 

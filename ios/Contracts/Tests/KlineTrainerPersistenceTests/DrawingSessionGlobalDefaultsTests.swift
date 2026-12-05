@@ -187,11 +187,25 @@ struct DrawingSessionGlobalDefaultsTests {
         staleSessionStyle.colorToken = .yellow
         staleSessionStyle.labelMode = .left
 
+        let existingLine = DrawingObject(
+            id: "existing-h-line",
+            toolType: .horizontal,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: 0, price: 10.2)],
+            isExtended: false,
+            panelPosition: 0,
+            lineSubType: staleSessionStyle.lineSubType,
+            lineStyle: staleSessionStyle.lineStyle,
+            thickness: staleSessionStyle.thickness,
+            colorToken: staleSessionStyle.colorToken,
+            labelMode: staleSessionStyle.labelMode
+        )
+
         let updatedCustom = makeCustomGlobalDefaults()
 
-        // Normal 续局：退出时保存了旧单槽样式 -> 随后修改全局设置 -> 恢复训练后 11 工具与吸附均按最新全局生效
+        // Normal 续局：退出时保存了旧单槽样式与已画线 -> 随后修改全局设置 -> 恢复训练后 11 工具与吸附均按最新全局生效，已画线样式不动
         let c1 = makeCoordinator(db: db, settings: settings)
         let normalEngine = try await c1.startNewNormalSession()
+        #expect(normalEngine.appendDrawing(existingLine))
         normalEngine.drawingSession.setDefaultStyle(staleSessionStyle)
         try await c1.saveProgress(engine: normalEngine)
         await c1.endSession()
@@ -202,12 +216,14 @@ struct DrawingSessionGlobalDefaultsTests {
         let c2 = makeCoordinator(db: db, settings: settings)
         let resumedNormal = try #require(try await c2.resumePending())
         assertSessionMatchesCustom(resumedNormal.drawingSession, updatedCustom)
+        #expect(resumedNormal.drawings.first(where: { $0.id == existingLine.id }) == existingLine)
         await c2.endSession()
 
-        // Replay 续局：同理覆盖旧单槽样式，且仍不触发 clean-skip 误漏/误写
+        // Replay 续局：同理覆盖旧单槽样式、保留已画线，且仍不触发 clean-skip 误漏/误写
         let recordId = try seedFinishedRecord(db: db)
         let c3 = makeCoordinator(db: db, settings: settings)
         let replayEngine = try await c3.replay(recordId: recordId)
+        #expect(replayEngine.appendDrawing(existingLine))
         replayEngine.drawingSession.setDefaultStyle(staleSessionStyle)
         try await c3.saveProgress(engine: replayEngine)
         await c3.endSession()
@@ -216,6 +232,7 @@ struct DrawingSessionGlobalDefaultsTests {
         let c4 = makeCoordinator(db: db, settings: settings)
         let resumedReplay = try #require(try await c4.resumePendingReplay(recordId: recordId))
         assertSessionMatchesCustom(resumedReplay.drawingSession, updatedCustom)
+        #expect(resumedReplay.drawings.first(where: { $0.id == existingLine.id }) == existingLine)
         await c4.endSession()
     }
 

@@ -195,7 +195,7 @@ private extension SettingsDrawingPreviewCanvas {
 
         case .rect:
             let rect = CGRect(x: w * 0.24, y: h * 0.22, width: w * 0.52, height: h * 0.54)
-            context.fill(Path(rect), with: .color(strokeColor.opacity(0.12)))
+            context.fill(Path(rect), with: .color(strokeColor.opacity(RectTool.fillOpacity(for: effectiveScheme))))
             context.stroke(Path(rect), with: .color(strokeColor), style: strokeStyle)
             drawRealNode(in: &context, at: rect.origin, diameter: geometricNodeDiameter)
             drawRealNode(in: &context, at: CGPoint(x: rect.maxX, y: rect.maxY), diameter: geometricNodeDiameter)
