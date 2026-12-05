@@ -153,6 +153,28 @@ public enum DrawingLoupeLayout {
         return CoordinateMapper(viewport: vp, displayScale: displayScale)
     }
 
+    /// 计算放大镜全幅十字准星的交点坐标：
+    /// - 拖动态存在与 `draggingNodeIndex` 匹配的 `.real` 节点时，锁定到该节点中心；
+    /// - 预览态或无匹配真实节点时，回落至 `loupeBounds` 中心 `(midX, midY)`。
+    @MainActor
+    public static func reticleCenter(
+        marks: [DrawingNodeGeometry.NodeMark],
+        draggingNodeIndex: Int?,
+        loupeBounds: CGRect
+    ) -> CGPoint {
+        if let draggingNodeIndex {
+            for mark in marks {
+                if case let .real(index, point) = mark,
+                   index == draggingNodeIndex,
+                   point.x.isFinite,
+                   point.y.isFinite {
+                    return point
+                }
+            }
+        }
+        return CGPoint(x: loupeBounds.midX, y: loupeBounds.midY)
+    }
+
     public static func buildState(
         sourcePanel: PanelId,
         scheme: AppColorScheme,

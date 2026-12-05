@@ -328,15 +328,53 @@ struct DrawingLoupeGeometryTests {
         engine.drawingSession.endNodeDrag()
     }
 
+    @Test("DrawingLoupeLayout.reticleCenter：拖动态锁到被拖 .real 节点中心，预览/无匹配回落视口中心")
+    func reticleCenterFollowsDraggedRealNodeOrFallsBackToBoundsMid() {
+        let loupeBounds = CGRect(x: 0, y: 0, width: 378, height: 137)
+        let marks: [DrawingNodeGeometry.NodeMark] = [
+            .real(index: 0, at: CGPoint(x: 120, y: 40)),
+            .proxy(index: 1, at: CGPoint(x: 0, y: 50), pointingLeft: true),
+            .real(index: 1, at: CGPoint(x: 215.5, y: 48.5))
+        ]
+        let matched = DrawingLoupeLayout.reticleCenter(
+            marks: marks,
+            draggingNodeIndex: 1,
+            loupeBounds: loupeBounds
+        )
+        #expect(matched == CGPoint(x: 215.5, y: 48.5))
+
+        let previewFallback = DrawingLoupeLayout.reticleCenter(
+            marks: marks,
+            draggingNodeIndex: nil,
+            loupeBounds: loupeBounds
+        )
+        #expect(previewFallback == CGPoint(x: loupeBounds.midX, y: loupeBounds.midY))
+
+        let proxyOnlyFallback = DrawingLoupeLayout.reticleCenter(
+            marks: [.proxy(index: 0, at: CGPoint(x: 0, y: 50), pointingLeft: true)],
+            draggingNodeIndex: 0,
+            loupeBounds: loupeBounds
+        )
+        #expect(proxyOnlyFallback == CGPoint(x: loupeBounds.midX, y: loupeBounds.midY))
+
+        let nonFiniteFallback = DrawingLoupeLayout.reticleCenter(
+            marks: [.real(index: 0, at: CGPoint(x: CGFloat.nan, y: 50))],
+            draggingNodeIndex: 0,
+            loupeBounds: loupeBounds
+        )
+        #expect(nonFiniteFallback == CGPoint(x: loupeBounds.midX, y: loupeBounds.midY))
+    }
+
     @Test("DrawingLoupeView 源码守卫：无多余绿圈 strokeEllipse，渲染贯穿边界的全幅十字准星")
     func loupeViewCrosshairAndNoExtraRingGuard() throws {
         let loupeURL = contractsDirForGuards.appendingPathComponent("Sources/KlineTrainerContracts/Render/DrawingLoupeView.swift")
         let raw = try String(contentsOfFile: loupeURL.path, encoding: .utf8)
         #expect(!raw.contains("strokeEllipse"))
         #expect(!raw.contains("let arm:"))
-        #expect(raw.contains("CGPoint(x: bounds.minX, y: center.y)"))
-        #expect(raw.contains("CGPoint(x: bounds.maxX, y: center.y)"))
-        #expect(raw.contains("CGPoint(x: center.x, y: bounds.minY)"))
-        #expect(raw.contains("CGPoint(x: center.x, y: bounds.maxY)"))
+        #expect(raw.contains("DrawingLoupeLayout.reticleCenter("))
+        #expect(raw.contains("CGPoint(x: bounds.minX, y: reticleCenter.y)"))
+        #expect(raw.contains("CGPoint(x: bounds.maxX, y: reticleCenter.y)"))
+        #expect(raw.contains("CGPoint(x: reticleCenter.x, y: bounds.minY)"))
+        #expect(raw.contains("CGPoint(x: reticleCenter.x, y: bounds.maxY)"))
     }
 }

@@ -167,26 +167,51 @@ final class DrawingLoupeCanvasView: UIView {
         draggingDrawing: DrawingObject?,
         palette: UIChartPalette
     ) {
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-
         if state.showCycleVerticalGuide {
+            let guideX = bounds.midX
             ctx.saveGState()
             palette.text.withAlphaComponent(0.75).setStroke()
             ctx.setLineWidth(1.25)
-            ctx.move(to: CGPoint(x: center.x, y: bounds.minY))
-            ctx.addLine(to: CGPoint(x: center.x, y: bounds.maxY))
+            ctx.move(to: CGPoint(x: guideX, y: bounds.minY))
+            ctx.addLine(to: CGPoint(x: guideX, y: bounds.maxY))
             ctx.strokePath()
             ctx.restoreGState()
             return
         }
 
+        let marks: [DrawingNodeGeometry.NodeMark]
         if let draggingDrawing, let tool = KLineView.drawingTools[draggingDrawing.toolType] {
-            let marks = DrawingNodeGeometry.marks(
+            marks = DrawingNodeGeometry.marks(
                 for: draggingDrawing,
                 mapper: mapper,
                 isVisible: tool.isVisible(drawing: draggingDrawing, mapper: mapper),
                 maxAnchors: tool.requiredAnchors.upperBound
             )
+        } else {
+            marks = []
+        }
+
+        let reticleCenter = DrawingLoupeLayout.reticleCenter(
+            marks: marks,
+            draggingNodeIndex: state.draggingNodeIndex,
+            loupeBounds: bounds
+        )
+
+        ctx.saveGState()
+        let reticleColor = (state.snapMatch != nil)
+            ? Self.snapGreen.withAlphaComponent(0.85)
+            : palette.text.withAlphaComponent(0.45)
+        reticleColor.setStroke()
+        ctx.setLineWidth(state.snapMatch != nil ? 1.25 : 1.0)
+
+        ctx.move(to: CGPoint(x: bounds.minX, y: reticleCenter.y))
+        ctx.addLine(to: CGPoint(x: bounds.maxX, y: reticleCenter.y))
+        ctx.move(to: CGPoint(x: reticleCenter.x, y: bounds.minY))
+        ctx.addLine(to: CGPoint(x: reticleCenter.x, y: bounds.maxY))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        if let draggingDrawing, !marks.isEmpty {
             DrawingNodeRenderer.draw(
                 ctx: ctx,
                 marks: marks,
@@ -196,20 +221,6 @@ final class DrawingLoupeCanvasView: UIView {
                 selectedNodeIndex: state.draggingNodeIndex
             )
         }
-
-        ctx.saveGState()
-        defer { ctx.restoreGState() }
-        let reticleColor = (state.snapMatch != nil)
-            ? Self.snapGreen.withAlphaComponent(0.85)
-            : palette.text.withAlphaComponent(0.45)
-        reticleColor.setStroke()
-        ctx.setLineWidth(state.snapMatch != nil ? 1.25 : 1.0)
-
-        ctx.move(to: CGPoint(x: bounds.minX, y: center.y))
-        ctx.addLine(to: CGPoint(x: bounds.maxX, y: center.y))
-        ctx.move(to: CGPoint(x: center.x, y: bounds.minY))
-        ctx.addLine(to: CGPoint(x: center.x, y: bounds.maxY))
-        ctx.strokePath()
     }
 
     private func drawHeaderPills(ctx: CGContext, state: DrawingLoupeState, palette: UIChartPalette) {

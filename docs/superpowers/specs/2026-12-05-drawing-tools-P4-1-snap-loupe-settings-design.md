@@ -483,7 +483,9 @@
    - `DrawingLoupeLayout.zoomedMapper` 按 `loupeBounds.height / sourceViewport.mainChartFrame.height` 缩放纵向价格跨度，保证横纵方向均为精确 `M` 倍。
    - `buildPreviewState` 兜底样本校准为 80 根确定性 K 线（视口 `350×225`，`candleStep = 4.375pt`，`focalCandleIndex = 58.0`），与训练局默认密度 1:1 一致。
 3. **D203.3 放大镜极简视觉规范**：
-   - 移除 `DrawingLoupeView` 准星中心额外的 `8.5pt` 绿色圆环，仅保留画线真实节点手柄与贯穿整个放大镜边界的全幅十字准星（`bounds.minX...maxX`、`bounds.minY...maxY`）；移除左上角 `"局部放大"` / `"放大预览"` 文字胶囊（`DrawingLoupeState.headerTitle` 默认 `nil`），吸附状态通过准星/边框高亮与右上角 `"吸附 H/L/O/C %.2f"` 角标呈现。
+   - 移除 `DrawingLoupeView` 准星中心额外的 `8.5pt` 绿色圆环，仅保留画线真实节点手柄与贯穿整个放大镜边界的全幅十字准星（`bounds.minX...maxX`、`bounds.minY...maxY`）；
+   - 全幅十字准星交点经 `DrawingLoupeLayout.reticleCenter` 始终锁定到被拖 `.real` 节点中心，并先于 `DrawingNodeRenderer.draw` 绘制，使十字线从可拖动节点中心引出、与节点始终保持同步；无匹配真实节点（如设置预览态）时回落视口中心 `(midX, midY)`；
+   - 移除左上角 `"局部放大"` / `"放大预览"` 文字胶囊（`DrawingLoupeState.headerTitle` 默认 `nil`），吸附状态通过准星/边框高亮与右上角 `"吸附 H/L/O/C %.2f"` 角标呈现。
 4. **D203.4 首页「画线设置」两大框排布**：
    - 移除 `SettingsDrawingDefaultsView` 底部悬停条 `dockedBottomBar`，整页合并为上下「画线参数」「吸附与放大镜」两大卡片；「画线参数」卡内按「6+5 工具图标网格 → 预览画布 → 样式参数」顺序排列（方案 A）。
 

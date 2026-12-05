@@ -647,16 +647,16 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【划线 P3（TextTool + 三种文字形式 + 可拖气泡尾巴 + 文字样式面板 + 防遮挡输入条 + D191，合入 main 后）】total 2295→2337（+42），uikit 136→142（+6）：
 #   新增 `NodeDragCandidateTests.catalystTextTailDragRoundTrip`、`TextToolRenderTests` 4 条及 `DrawingLayoutInvariantTests` 1 条（UIKit-gated 136→142），
 #   并与合入 main 后的全部 host-pure 单测合计 2337。
-#   【轨道 D（#253）+ P6 全局默认（#254）+ 划线 P4（#256）+ P4.1 OHLC/倍率/设置合入后】total →2417，uikit 147→151（+4）：
-#   包含 PR #253、PR #254、PR #256 P4 与 P4.1（`DrawingLoupeIntegrationTests` 新增 4 条 UIKit-gated 集成用例及 2 条 host 单测），
-#   合计 2417。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建日志/结果包同步重裁。
+#   【轨道 D（#253）+ P6 全局默认（#254）+ 划线 P4（#256）+ P4.1 OHLC/倍率/设置合入后】total →2419，uikit 147→152（+5）：
+#   包含 PR #253、PR #254、PR #256 P4 与 P4.1 / P4.1b（`DrawingLoupeIntegrationTests` 新增 5 条 UIKit-gated 集成用例及 3 条 host 单测），
+#   合计 2419。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建日志/结果包同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2417" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 151 / total 2417）→ GATE PASS 且回显 2417 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2419" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 152 / total 2419）→ GATE PASS 且回显 2419 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2417，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2419，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
