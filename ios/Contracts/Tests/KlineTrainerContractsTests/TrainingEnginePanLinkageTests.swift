@@ -30,8 +30,9 @@ struct TrainingEnginePanLinkageTests {
     @Test("拖 upper → lower 被驱动到同一 offset（同周期 1:1）")
     func dragUpperDrivesLower() {
         let (e, _) = Self.makeEngine(count: 200, tick: 150)
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: Self.bounds.width, targetVisibleCount: RenderStateBuilder.defaultVisibleCount)
         e.beginPan(panel: .upper)
-        e.applyPanOffset(deltaPixels: 300, renderBounds: Self.bounds, panel: .upper)   // 300=30·step 整除 → 1:1 精确
+        e.applyPanOffset(deltaPixels: 30 * step, renderBounds: Self.bounds, panel: .upper)   // 30·step 整除 → 1:1 精确
         #expect(e.upperPanel.offset > 0)
         #expect(abs(e.lowerPanel.offset - e.upperPanel.offset) < 1e-6)   // 同周期整除 1:1 应精确（M1，非 1-step 容差）
     }
@@ -39,8 +40,9 @@ struct TrainingEnginePanLinkageTests {
     @Test("拖 lower → upper 被驱动（双向对称）")
     func dragLowerDrivesUpper() {
         let (e, _) = Self.makeEngine(count: 200, tick: 150)
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: Self.bounds.width, targetVisibleCount: RenderStateBuilder.defaultVisibleCount)
         e.beginPan(panel: .lower)
-        e.applyPanOffset(deltaPixels: 250, renderBounds: Self.bounds, panel: .lower)   // 250=25·step 整除
+        e.applyPanOffset(deltaPixels: 25 * step, renderBounds: Self.bounds, panel: .lower)   // 25·step 整除
         #expect(abs(e.upperPanel.offset - e.lowerPanel.offset) < 1e-6)
     }
 

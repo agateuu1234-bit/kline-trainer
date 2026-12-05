@@ -136,6 +136,30 @@ struct TimeTicksTests {
         let c2 = makeCandles(count: 2)[0..<2]
         #expect(AxisGridLayout.timeTicks(mapper: m2, candles: c2, period: .m3, frames: f).labels.count == 2)
     }
+
+    @Test("B1：少根数右对齐时垂直网格线跟随可见 K 线且落在左右安全留白内")
+    func rightAlignedFewBarTimeTicksAlignToCandlesWithinSafeMargins() {
+        let cs = makeCandles(count: 10)
+        let slice = cs[0..<10]
+        let bounds = CGRect(x: 0, y: 0, width: 840, height: 600)
+        let f = ChartPanelFrames.split(in: bounds)
+        let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
+                                visibleCount: 80, offset: 0, revision: 0)
+        let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: 9, bounds: bounds)
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        let (labels, lines) = AxisGridLayout.timeTicks(mapper: mapper, candles: slice, period: .m3, frames: f)
+        #expect(!lines.isEmpty)
+        #expect(labels.count == lines.count)
+        let step: CGFloat = 10
+        let minAllowed = 0.5 * step
+        let maxAllowed = bounds.width - 4.5 * step
+        #expect(abs(mapper.indexToX(9) - maxAllowed) < 1e-6)
+        for line in lines {
+            #expect(line.from.x >= mapper.indexToX(0) - 1e-6)
+            #expect(line.from.x >= minAllowed - 1e-6)
+            #expect(line.from.x <= maxAllowed + 1e-6)
+        }
+    }
 }
 
 private func makeIndicatorMapper(frame: CGRect, values: [Double],

@@ -33,7 +33,7 @@ struct ChartContainerViewAutoSelectTests {
     private func mainChartPoint(_ view: KLineView) -> CGPoint {
         let vp = view.renderState.viewport
         let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-        return CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2,
+        return CGPoint(x: mapper.indexToX(vp.startIndex),
                        y: vp.mainChartFrame.midY)
     }
 

@@ -43,13 +43,15 @@ struct PanLinkageTests {
     func sameRoundTrip() throws {
         let c = m3Series(200)
         let tick = 150
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: Self.bounds.width, targetVisibleCount: Self.rawVisible)
+        let offset = 30 * step
         let cov = try #require(PanLinkage.rightEdgeCoverageEnd(
-            offset: 300, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
+            offset: offset, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
         ))
         let back = PanLinkage.followerOffset(
             targetCoverageEnd: cov, candles: c, m3: c, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: tick
         )
-        #expect(abs(back - 300) < 1e-6)
+        #expect(abs(back - offset) < 1e-6)
     }
 
     // MARK: - offset=0 对齐
@@ -157,8 +159,9 @@ struct PanLinkageTests {
         months.append(KLineCandle(period: .monthly, datetime: Self.ts(2026, 3, 1), open: 10, high: 11, low: 9, close: 10,
                                   volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
                                   macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 119))
-        // 向左拖 5 个整根进轴前历史（5 * 10 = 50pt），月线右缘落在某个 0 桶老历史月上
-        let offset: CGFloat = 50
+        // 向左拖 5 个整根进轴前历史（5 * step），月线右缘落在某个 0 桶老历史月上
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: Self.bounds.width, targetVisibleCount: Self.rawVisible)
+        let offset: CGFloat = 5 * step
         let cov = try #require(PanLinkage.rightEdgeCoverageEnd(
             offset: offset, candles: months, m3: m3, rawVisible: Self.rawVisible, bounds: Self.bounds, tick: 60
         ))
