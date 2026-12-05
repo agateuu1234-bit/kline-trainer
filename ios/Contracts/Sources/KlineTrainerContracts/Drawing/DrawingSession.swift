@@ -363,10 +363,30 @@ public final class DrawingSession {
 
     /// 1a-iii：当前活跃工具（或未选工具时的全局基线）默认样式（单一真相，提交路径与 UI 读它）。
     public private(set) var defaultStyle = DrawingDefaultStyle()
+    /// P6：当前对局吸附开关（由开局从全局默认种子，局内切换仅作用于当局，绝不回写 SettingsStore）。
+    public private(set) var snapEnabled: Bool = true
     /// D174 3A（选项 1）：未访问过的新工具回落基线（供初始化与续训/复盘 `setDefaultStyle` 注入），
     /// 与会话内按工具记住的最近样式字典（切走再切回仍恢复）。
     private var fallbackDefaultStyle = DrawingDefaultStyle()
     private var stylesByTool: [DrawingToolType: DrawingDefaultStyle] = [:]
+
+    /// P6：在开局/续局入口由 TrainingSessionCoordinator 调用，一次性种子 11 工具默认与吸附开关。
+    /// 直接写入内部存储字段（不经 `setDefaultStyle(_:)`），既保持 G1 调用点计数，又完整覆盖全部工具。
+    func seedGlobalDefaults(_ defaults: DrawingGlobalDefaults) {
+        let normalized = defaults.normalized()
+        snapEnabled = normalized.snapEnabled
+        textDefaultStyle = normalized.textStyle
+        stylesByTool = normalized.geometricStyles
+        let targetTool = activeDrawingTool ?? .horizontal
+        let seededCurrent = normalized.style(for: targetTool)
+        fallbackDefaultStyle = seededCurrent
+        defaultStyle = seededCurrent
+    }
+
+    /// P6：切换当局吸附开关（仅作用于当前会话，供轨道 A 消费）。
+    func setSnapEnabled(_ enabled: Bool) {
+        snapEnabled = enabled
+    }
 
     /// 1a-iii：写入默认样式。若传入目标工具则写对应工具记忆（无活动工具时写 `fallbackDefaultStyle`）。
     /// internal——包外不得直改。

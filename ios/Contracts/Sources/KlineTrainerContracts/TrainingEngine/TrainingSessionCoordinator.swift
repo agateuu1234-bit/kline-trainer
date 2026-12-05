@@ -90,6 +90,10 @@ public final class TrainingSessionCoordinator {
     func setActiveSessionKey(_ key: String?) { activeSessionKey = key }
     func setPendingReviewCorruptToast(_ flag: Bool) { pendingReviewCorruptToast = flag }
 
+    func seedDrawingGlobalDefaults(on engine: TrainingEngine) {
+        engine.drawingSession.seedGlobalDefaults(settings.settings.drawingGlobalDefaults)
+    }
+
     func captureReplayBaseline(from engine: TrainingEngine) {
         replayBaseline = ReplayBaseline.capture(from: engine)
     }
@@ -162,6 +166,7 @@ public final class TrainingSessionCoordinator {
         guard let loaded = try loadTrainingSetForResume(file: file, errorModule: "E6a") else { return nil }
         do {
             let engine = try makeResumedNormalEngine(pending: pending, loaded: loaded)
+            seedDrawingGlobalDefaults(on: engine)
             if let s = pending.drawingDefaultStyle { engine.drawingSession.setDefaultStyle(s) }
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = pending.startedAt
@@ -321,6 +326,7 @@ extension TrainingSessionCoordinator {
                 initialCapital: inputs.start,
                 initialCashBalance: inputs.start
             )
+            seedDrawingGlobalDefaults(on: engine)
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = now()
             activeSessionKey = makeSessionKey()
