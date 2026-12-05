@@ -77,19 +77,23 @@ final class DrawingLoupeCanvasView: UIView {
             KLineView.drawMA66(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
             KLineView.drawBOLL(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
 
-            let draggingDrawing = state.drawings.last(where: { $0.id == state.draggingDrawingID })
+            let draggingDrawing = state.draggingDrawingID.flatMap { id in
+                state.drawings.last(where: { $0.id == id })
+            }
             let period = draggingDrawing?.period ?? state.drawings.first?.period ?? .m60
-            KLineView.drawDrawings(
-                ctx: ctx,
-                mapper: zoomedMapper,
-                drawings: state.drawings,
-                period: period,
-                scheme: state.scheme,
-                selectedDrawingID: state.draggingDrawingID,
-                timeRulerDays: state.timeRulerDays,
-                nodelessDragPreview: nil,
-                tools: KLineView.drawingTools
-            )
+            if !state.drawings.isEmpty {
+                KLineView.drawDrawings(
+                    ctx: ctx,
+                    mapper: zoomedMapper,
+                    drawings: state.drawings,
+                    period: period,
+                    scheme: state.scheme,
+                    selectedDrawingID: state.draggingDrawingID,
+                    timeRulerDays: state.timeRulerDays,
+                    nodelessDragPreview: nil,
+                    tools: KLineView.drawingTools
+                )
+            }
 
             drawFocusOverlay(
                 ctx: ctx,
@@ -119,12 +123,12 @@ final class DrawingLoupeCanvasView: UIView {
         state: DrawingLoupeState,
         palette: UIChartPalette
     ) {
-        let stepY = DrawingLoupeLayout.verticalGridStepPt(magnification: state.magnification)
+        let stepY = DrawingLoupeLayout.visualHorizontalGridStepPt
         guard stepY > 0 else { return }
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        palette.gridLine.withAlphaComponent(state.scheme == .dark ? 0.45 : 0.55).setStroke()
+        palette.gridLine.withAlphaComponent(state.scheme == .dark ? 0.22 : 0.28).setStroke()
         ctx.setLineWidth(1.0 / mapper.displayScale)
 
         let midY = bounds.midY
@@ -225,7 +229,7 @@ final class DrawingLoupeCanvasView: UIView {
         let titleBg = palette.background.withAlphaComponent(0.84)
         let titleFg = palette.text.withAlphaComponent(0.85)
         drawPill(
-            text: "局部放大",
+            text: state.headerTitle,
             origin: CGPoint(x: 8, y: 8),
             alignRight: false,
             backgroundColor: titleBg,
@@ -239,6 +243,14 @@ final class DrawingLoupeCanvasView: UIView {
                 alignRight: true,
                 backgroundColor: Self.snapGreen.withAlphaComponent(0.92),
                 textColor: .white
+            )
+        } else if let trailingBadgeText = state.trailingBadgeText {
+            drawPill(
+                text: trailingBadgeText,
+                origin: CGPoint(x: bounds.maxX - 8, y: 8),
+                alignRight: true,
+                backgroundColor: titleBg,
+                textColor: titleFg
             )
         }
     }
@@ -369,6 +381,26 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             container.canvasView.state = state
             container.canvasView.setNeedsDisplay()
         }
+    }
+}
+
+/// P4.1（D198.2）：设置面板实时放大倍率预览容器，复用 `DrawingLoupeCanvasView` 渲染真实或示例 K 线。
+public struct DrawingLoupePreviewView: UIViewRepresentable {
+    public let state: DrawingLoupeState
+
+    public init(state: DrawingLoupeState) {
+        self.state = state
+    }
+
+    public func makeUIView(context: Context) -> DrawingLoupeCanvasView {
+        let view = DrawingLoupeCanvasView()
+        view.isUserInteractionEnabled = false
+        view.state = state
+        return view
+    }
+
+    public func updateUIView(_ uiView: DrawingLoupeCanvasView, context: Context) {
+        uiView.state = state
     }
 }
 #endif
