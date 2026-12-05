@@ -202,6 +202,12 @@ public static func rezoomOffset(viewport: ChartViewport, currentIdx: Int,
 6. **`DrawingTapHitShieldTests.swift`**（UIKit/Catalyst 集成测试）：
    - `transparentGutterOutsideVisiblePanelStillCommits_inputLayer`：原采样点 `x = shield.maxX + 4`（`386pt`）在 B1 右留白 `1.5 * candleStep`（约 `7.13pt`，末根中心 `383pt`）下超过半步长边界而被 `nearestIndex` fail-closed 拦截；调整为 `shield.maxX + 1`（`383pt`），仍严格处于右缘 `8pt` 透明外边距内且贴合末根中心。
    - `toggleWithIdenticalGeometryEventuallySettles`：`gapPoint.x` 原写法多加 `+ vp.geometry.candleStep / 2` 使坐标从 `indexToX(vp.startIndex) ≈ 7pt` 右移至 `9.38pt` 而落入 `minX == 8pt` 的面板盾内；移除多余 `+ vp.geometry.candleStep / 2`（保留原有 `@Test` 名与 `152` UIKit 基线）。
+7. **`KLineViewMarkerResolutionPixelTests.swift`**（UIKit/Catalyst 集成测试）：
+   - `viewBounds` 原宽 `400` 在 B1 下使 `candleStep = 400/82 ≈ 4.88pt`，导致 `V8-1` 中 `index 0` 与 `index 2` 中心间距收窄至 `9.5pt`（小于 `5pt` 圆点半径 + `±4px` 采样半径的 `9pt` 联合可达边缘），将 `viewBounds.width` 调为 `820`（`candleStep = 10pt`）以消除抗锯齿边缘串扰。
+8. **`NodeDragCandidateTests.swift`**（UIKit/Catalyst 集成测试）：
+   - `viewportChangeMidDragUsesCurrentMapperNotCachedBeginMapper`：使用仅含 1 根可见 `.m60` K 线的 `TrainingEngine.preview()`（B1 下右对齐至 `W - 1.5*step`），原正向 `translation.x = +40` 在 `320pt` 与 `960pt` 下均越出 `frame.maxX` 并回夹至 `candleIndex = 0`；改为向左拖动 `CGPoint(x: -40, y: -5)`，在两种宽度下均保持 `.real` 并清晰区分 `deltaIndex`（`-10` vs `-3`）。
+9. **`CycleFibTimeRulerIntegrationTests.swift`**（UIKit/Catalyst 集成测试）：
+   - `CycleFibTimeRulerUIKitTests.cycleHitRoleAndD32Fallback`：原使用 `engineMultiPeriod()`（`tick = 0`，`.m60` 仅 1 根已揭示 K 线），在旧左贴边下将未来索引 `2/14/26` 画在右侧空白区；B1 右对齐后未来索引落出右屏外，改为注入 `count = 200, tick = 150` 夹具并将锚点置于可见窗内的 `80` / `92`（同步保留全部 `@Test` 名、断言及 `152` UIKit 基线）。
 
 ---
 

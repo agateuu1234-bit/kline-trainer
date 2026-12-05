@@ -852,10 +852,11 @@ struct NodeDragCandidateTests {
         let drawing = try #require(rig.engine.drawings.first(where: { $0.id == "A" }),
                                     "几何基准是提交值（同订正1的既有结论），非 nodeDragCurrent")
         let tool = try #require(KLineView.drawingTools[drawing.toolType])
-        // ⚠️ 必须带横向分量——`anchorDelta` 的 `index` 只由 `translation.x / candleStep` 决定
+        // ⚠️ 必须带横向分量（且左移入画布内，避免 B1 单根右对齐后正方向越过右边界被 clamp 成同 index=0）——
+        // `anchorDelta` 的 `index` 只由 `translation.x / candleStep` 决定
         // （`DrawingNodeDrag.swift:35`），纯纵向位移对两个 candleStep 不同的 mapper 算出来的结果
         // 恒等（价位换算只看 `mainChartFrame.height`，本档只改了宽度）——必须带 x 分量才有判别力。
-        let translation = CGPoint(x: 40, y: -5)
+        let translation = CGPoint(x: -40, y: -5)
         let smoothedTranslation = CGPoint(
             x: translation.x,
             y: DrawingDragSnap.smoothedVerticalTranslation(translation.y)

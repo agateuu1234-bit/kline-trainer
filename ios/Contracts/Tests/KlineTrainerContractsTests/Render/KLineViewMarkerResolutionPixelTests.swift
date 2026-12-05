@@ -8,7 +8,7 @@ import UIKit
 @MainActor
 struct KLineViewMarkerResolutionPixelTests {
 
-    private static let viewBounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+    private static let viewBounds = CGRect(x: 0, y: 0, width: 820, height: 300)
 
     private struct Px { let r, g, b: CGFloat }
 
