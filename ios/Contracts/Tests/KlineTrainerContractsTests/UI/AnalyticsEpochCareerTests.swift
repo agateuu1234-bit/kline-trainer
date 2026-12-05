@@ -328,6 +328,43 @@ struct AnalyticsEpochCareerTests {
         #expect(healthy.hasArchivedEpochs == false)
     }
 
+    @Test("旧版含重置断点存档识别分段间隙与分段标题，正常连续期次无断点")
+    func archivedLegacyResetGapAnnotatesDiscontinuityWhileContinuousEpochStaysSmooth() {
+        // 断层夹具：第 1 局 100k -> +20k(120k)，第 2 局 50k -> +10k(60k)
+        let gapRecords = [
+            makeRecord(id: 1, createdAt: 100, totalCapital: 100_000, profit: 20_000, returnRate: 0.20, epochId: 1),
+            makeRecord(id: 2, createdAt: 300, totalCapital: 50_000, profit: 10_000, returnRate: 0.20, epochId: 1),
+        ]
+        let gapAnalytics = AnalyticsContent.build(
+            records: gapRecords,
+            opsByRecordId: [:],
+            range: .all,
+            options: AnalyticsBuildOptions(equityMode: .capital, epochInitialCapital: 100_000)
+        )
+        #expect(gapAnalytics.overview.hasResetGapInCurve == true)
+        #expect(gapAnalytics.overview.heroTitleText == "旧版分段累计盈亏 (CNY)")
+        #expect(gapAnalytics.overview.totalProfitText == "¥ 30,000")
+        #expect(gapAnalytics.equityPoints.count == 2)
+        #expect(gapAnalytics.equityPoints[0].hasDiscontinuityBefore == false)
+        #expect(gapAnalytics.equityPoints[1].hasDiscontinuityBefore == true)
+        assertZeroSigns(in: gapAnalytics)
+
+        // 连续正常期次无断点
+        let continuousRecords = [
+            makeRecord(id: 1, createdAt: 100, totalCapital: 100_000, profit: 20_000, returnRate: 0.20, epochId: 2),
+            makeRecord(id: 2, createdAt: 300, totalCapital: 120_000, profit: 10_000, returnRate: 0.0833, epochId: 2),
+        ]
+        let smoothAnalytics = AnalyticsContent.build(
+            records: continuousRecords,
+            opsByRecordId: [:],
+            range: .all,
+            options: AnalyticsBuildOptions(equityMode: .capital, epochInitialCapital: 100_000)
+        )
+        #expect(smoothAnalytics.overview.hasResetGapInCurve == false)
+        #expect(smoothAnalytics.overview.heroTitleText == "区间累计净盈亏 (CNY)")
+        #expect(smoothAnalytics.equityPoints.allSatisfy { !$0.hasDiscontinuityBefore })
+    }
+
     private func assertZeroSigns(in content: AnalyticsContent) {
         let texts = [
             content.overview.heroPrimaryText,

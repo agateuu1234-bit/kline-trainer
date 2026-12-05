@@ -535,4 +535,40 @@ struct EpochRepositoryTests {
         #expect(throws: AppError.persistence(.ioError("sqlite_error_1"))) { _ = try db.loadLedgerSnapshotIgnoringPending() }
         #expect(throws: AppError.persistence(.ioError("sqlite_error_1"))) { try db.repairActiveEpochPreservingSettings() }
     }
+
+    @Test("修复含无效 initial_capital 的非空活跃期：同步清洗坏字段并确保 loadLedgerSnapshot 与 activeBalance 恢复可读")
+    func repairActiveEpoch_sanitizesNonFiniteActiveInitialCapitalAndPreservesRecords() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DefaultAppDB(dbPath: dir.appendingPathComponent("app.sqlite"))
+        try db.updateInitialCapitalAndResetTrainingProgress(toCapital: 250_000)
+        let active = try db.activeEpoch()
+        _ = try db.insertRecord(
+            Self.makeRecord(totalCapital: 250_000, profit: 15_000, epochId: active.id, epochRevision: active.revision),
+            ops: [],
+            drawings: []
+        )
+        // 1e999 stores +Inf (> 0 satisfies CHECK, fails Swift isFinite decoding in epochFromRow)
+        try db.dbQueue.write { raw in
+            try raw.execute(
+                sql: "UPDATE training_epochs SET initial_capital = 1e999 WHERE id = ?",
+                arguments: [active.id]
+            )
+        }
+        #expect(throws: AppError.persistence(.dbCorrupted)) { _ = try db.activeEpoch() }
+        #expect(throws: AppError.persistence(.dbCorrupted)) { _ = try db.loadLedgerSnapshot() }
+
+        try db.repairActiveEpochPreservingSettings()
+        let repairedSnapshot = try db.loadLedgerSnapshot()
+        #expect(repairedSnapshot.activeEpoch.isActive == true)
+        #expect(repairedSnapshot.activeEpoch.epochNumber == 2)
+        #expect(repairedSnapshot.activeEpoch.initialCapital == 250_000)
+        #expect(try db.activeBalance() == 250_000)
+
+        let archived = try #require(repairedSnapshot.epochs.first { $0.id == active.id })
+        #expect(!archived.isActive)
+        #expect(archived.endedAt != nil)
+        #expect(archived.initialCapital == 250_000)
+        #expect(try db.listRecords(epochId: archived.id, limit: nil).count == 1)
+    }
 }

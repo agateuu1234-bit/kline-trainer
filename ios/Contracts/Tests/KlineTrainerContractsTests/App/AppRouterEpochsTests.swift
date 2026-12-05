@@ -39,6 +39,7 @@ struct AppRouterEpochsTests {
 
         var failNextLoadLedgerSnapshot: AppError?
         var failNextLoadIgnoringPending: AppError?
+        var failNextReset: AppError?
         var activeEpochOverrideError: AppError?
         var repairError: AppError?
         private(set) var repairCallCount = 0
@@ -130,10 +131,20 @@ struct AppRouterEpochsTests {
         }
 
         func resetAllTrainingProgress(toCapital: Double) throws {
+            lock.lock()
+            let err = failNextReset
+            failNextReset = nil
+            lock.unlock()
+            if let err { throw err }
             try ledger.resetAllTrainingProgress(toCapital: toCapital)
         }
 
         func updateInitialCapitalAndResetTrainingProgress(toCapital: Double) throws {
+            lock.lock()
+            let err = failNextReset
+            failNextReset = nil
+            lock.unlock()
+            if let err { throw err }
             try ledger.updateInitialCapitalAndResetTrainingProgress(toCapital: toCapital)
         }
     }
@@ -653,5 +664,48 @@ struct AppRouterEpochsTests {
         await h.router.startTraining()
         #expect(h.router.activeTraining == nil)
         #expect(h.router.errorMessage == AppError.trade(.insufficientCash).userMessage)
+    }
+
+    @Test("重置写入失败保留 settings 弹窗报错；改名后刷新失败保留已提交快照并告警")
+    func failedResetKeepsSettingsModalOpenAndMetadataReloadFailurePreservesSnapshot() async throws {
+        let h = makeHarness(initialCapital: 100_000, totalCapital: 105_000)
+        _ = try h.repo.insertRecord(
+            makeRecord(createdAt: 100, profit: 5_000, returnRate: 0.05),
+            ops: [], drawings: []
+        )
+        await h.router.loadHome()
+
+        // 1. resetAllProgressAndReload 失败时必须保留 .settings 弹窗，成功后才关闭
+        h.router.openSettings(route: .root)
+        h.repo.failNextReset = .persistence(.diskFull)
+        await #expect(throws: AppError.persistence(.diskFull)) {
+            try await h.router.resetAllProgressAndReload()
+        }
+        guard case .settings = h.router.activeModal else {
+            Issue.record("重置失败时不应提前关闭 settings 弹窗")
+            return
+        }
+        #expect(h.router.operationPhase == .idle)
+
+        // 2. updateInitialCapitalAndResetAndReload 失败同样保留弹窗；成功后关闭
+        h.repo.failNextReset = .persistence(.ioError("write aborted"))
+        await #expect(throws: AppError.persistence(.ioError("write aborted"))) {
+            try await h.router.updateInitialCapitalAndResetAndReload(300_000)
+        }
+        guard case .settings = h.router.activeModal else {
+            Issue.record("修改初始资金并重置失败时不应提前关闭 settings 弹窗")
+            return
+        }
+        try await h.router.updateInitialCapitalAndResetAndReload(300_000)
+        #expect(h.router.activeModal == nil)
+
+        // 3. updateEpochMetadata 提交成功后若重读失败，保留最新本地快照并设置 epochActionErrorMessage
+        let activeId = try #require(h.router.activeEpoch?.id)
+        h.repo.failNextLoadLedgerSnapshot = .persistence(.ioError("transient reload"))
+        try await h.router.updateEpochMetadata(id: activeId, customName: "震荡突破轮", note: "严格止损")
+        #expect(h.router.activeEpoch?.displayName == "震荡突破轮")
+        #expect(h.router.homeContent.activeEpochBadgeText == "震荡突破轮")
+        #expect(h.router.epochActionErrorMessage != nil)
+        #expect(h.router.operationPhase == .idle)
     }
 }

@@ -573,6 +573,34 @@ final class InMemoryDBFakesTests: XCTestCase {
         XCTAssertEqual(try repo.listRecords(limit: nil).count, 200)
     }
 
+    func test_inMemoryAppLedger_deleteArchivedEpochClearsSessionKeysAndCorruptResetAbortsPreClear() throws {
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let recordRepo = InMemoryRecordRepository(ledger: ledger)
+        let pendingRepo = InMemoryPendingTrainingRepository()
+        let replayRepo = InMemoryPendingReplayRepository()
+        ledger.attach(pending: pendingRepo, replay: replayRepo)
+        let fin = InMemorySessionFinalizationPort(ledger: ledger, records: recordRepo, pending: pendingRepo)
+        let ep1 = ledger.activeEpoch()
+
+        let rec = makeRecord(id: nil, createdAt: 10, profit: 1_000, total: 100_000, epochId: ep1.id, epochRevision: ep1.revision)
+        let r1 = try fin.finalizeSession(record: rec, ops: [], drawings: [], sessionKey: "SK-archived-1")
+        try ledger.resetProgress(toCapital: 100_000, updateInitialCapital: false)
+        try ledger.deleteArchivedEpoch(id: ep1.id)
+
+        // 原 sessionKey 已被删档清理，再次使用相同 sessionKey 在新期结算不会命中已删除记录 ID
+        let ep2 = ledger.activeEpoch()
+        let rec2 = makeRecord(id: nil, createdAt: 20, profit: 2_000, total: 100_000, epochId: ep2.id, epochRevision: ep2.revision)
+        let r2 = try fin.finalizeSession(record: rec2, ops: [], drawings: [], sessionKey: "SK-archived-1")
+        XCTAssertNotEqual(r2.id, r1.id)
+
+        // 坏活跃期状态下调用 resetProgress 先拦截并保留 pending
+        let p = try makePending(filename: "s.sqlite", epochId: ep2.id, epochRevision: ep2.revision)
+        try pendingRepo.savePending(p)
+        ledger.setCorruptActiveEpochForTesting(true)
+        XCTAssertThrowsError(try ledger.resetProgress(toCapital: 50_000, updateInitialCapital: false))
+        XCTAssertNotNil(try pendingRepo.loadPending())
+    }
+
     // MARK: - Helpers
 
     private func makeRecord(

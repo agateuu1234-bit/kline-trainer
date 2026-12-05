@@ -194,57 +194,64 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         pending: InMemoryPendingTrainingRepository
     ) throws -> (id: Int64, totalCapital: Double) {
         let pendingKey = try pending.loadPending()?.sessionKey
-        var result: (id: Int64, totalCapital: Double)!
-        try {
-            lock.lock()
-            defer { lock.unlock() }
-            if let existing = keyed[sessionKey] {
-                guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                result = (existing, authoritativeBalance)
-                return
-            }
-            let active = try activeEpochLocked()
-            guard record.epochId == active.id, record.epochRevision == active.revision else {
-                throw AppError.internalError(module: "P4-Epoch", detail: "stale or unbound epoch settlement")
-            }
-            guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            guard authoritativeBalance > 0 else {
-                throw AppError.trade(.insufficientCash)
-            }
-            guard LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: authoritativeBalance),
-                  record.profit.isFinite,
-                  (authoritativeBalance + record.profit).isFinite else {
-                throw AppError.internalError(
-                    module: "P4-Epoch",
-                    detail: "opening capital drift (\(record.totalCapital) != \(authoritativeBalance))"
-                )
-            }
-            let id = nextRecordId
-            nextRecordId += 1
-            let stored = TrainingRecord(
-                id: id, trainingSetFilename: record.trainingSetFilename, createdAt: record.createdAt,
-                stockCode: record.stockCode, stockName: record.stockName,
-                startYear: record.startYear, startMonth: record.startMonth,
-                totalCapital: record.totalCapital, profit: record.profit, returnRate: record.returnRate,
-                maxDrawdown: record.maxDrawdown, buyCount: record.buyCount, sellCount: record.sellCount,
-                feeSnapshot: record.feeSnapshot, finalTick: record.finalTick
-            ).withEpoch(id: active.id, revision: active.revision)
-            records[id] = stored
-            ops[id] = opsIn
-            drawings[id] = drawingsIn
-            let nextCap = max(0, authoritativeBalance + record.profit)
-            authoritativeBalance = nextCap
-            keyed[sessionKey] = id
-            result = (id, nextCap)
-        }()
+        let result = try finalizeLocked(
+            record: record, ops: opsIn, drawings: drawingsIn, sessionKey: sessionKey
+        )
         if pendingKey == sessionKey {
             try pending.clearPending()
         }
         return result
+    }
+
+    private func finalizeLocked(
+        record: TrainingRecord,
+        ops opsIn: [TradeOperation],
+        drawings drawingsIn: [DrawingObject],
+        sessionKey: String
+    ) throws -> (id: Int64, totalCapital: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = keyed[sessionKey] {
+            guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            return (existing, authoritativeBalance)
+        }
+        let active = try activeEpochLocked()
+        guard record.epochId == active.id, record.epochRevision == active.revision else {
+            throw AppError.internalError(module: "P4-Epoch", detail: "stale or unbound epoch settlement")
+        }
+        guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        guard authoritativeBalance > 0 else {
+            throw AppError.trade(.insufficientCash)
+        }
+        guard LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: authoritativeBalance),
+              record.profit.isFinite,
+              (authoritativeBalance + record.profit).isFinite else {
+            throw AppError.internalError(
+                module: "P4-Epoch",
+                detail: "opening capital drift (\(record.totalCapital) != \(authoritativeBalance))"
+            )
+        }
+        let id = nextRecordId
+        nextRecordId += 1
+        let stored = TrainingRecord(
+            id: id, trainingSetFilename: record.trainingSetFilename, createdAt: record.createdAt,
+            stockCode: record.stockCode, stockName: record.stockName,
+            startYear: record.startYear, startMonth: record.startMonth,
+            totalCapital: record.totalCapital, profit: record.profit, returnRate: record.returnRate,
+            maxDrawdown: record.maxDrawdown, buyCount: record.buyCount, sellCount: record.sellCount,
+            feeSnapshot: record.feeSnapshot, finalTick: record.finalTick
+        ).withEpoch(id: active.id, revision: active.revision)
+        records[id] = stored
+        ops[id] = opsIn
+        drawings[id] = drawingsIn
+        let nextCap = max(0, authoritativeBalance + record.profit)
+        authoritativeBalance = nextCap
+        keyed[sessionKey] = id
+        return (id, nextCap)
     }
 
     // MARK: - EpochRepository Support
@@ -362,11 +369,13 @@ public final class InMemoryAppLedger: @unchecked Sendable {
                 throw AppError.internalError(module: "P4-Epoch", detail: "cannot delete active epoch")
             }
             let ids = records.values.filter { $0.epochId == id }.compactMap(\.id)
+            let deletedIdSet = Set(ids)
             for rid in ids {
                 records.removeValue(forKey: rid)
                 ops.removeValue(forKey: rid)
                 drawings.removeValue(forKey: rid)
             }
+            keyed = keyed.filter { !deletedIdSet.contains($0.value) }
             epochs.removeValue(forKey: id)
             removedIds = ids
             replayRef = replayRepo

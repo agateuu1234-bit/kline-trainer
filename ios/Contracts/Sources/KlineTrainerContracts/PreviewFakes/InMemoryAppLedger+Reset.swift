@@ -23,10 +23,11 @@ extension InMemoryAppLedger {
         let daoRef: (any SettingsDAO)?
         do {
             lock.lock()
+            defer { lock.unlock() }
+            _ = try activeEpochLocked()
             pendingRef = pendingRepo
             replayRef = replayRepo
             daoRef = settingsDAO
-            lock.unlock()
         }
         try pendingRef?.clearPending()
         try replayRef?.clearReplay()

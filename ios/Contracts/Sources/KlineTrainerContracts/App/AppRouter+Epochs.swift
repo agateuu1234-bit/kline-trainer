@@ -31,13 +31,17 @@ public extension AppRouter {
         }
     }
 
-    internal func performLoadHome() async throws -> HomeLoadOutcome {
+    internal func performLoadHome(preserveSnapshotOnFailure: Bool = false) async throws -> HomeLoadOutcome {
         homeLoadGeneration &+= 1
         let gen = homeLoadGeneration
         let cacheManager = self.cache
 
         guard let repo = epochRepo else {
-            return try await performLegacyLoadHome(generation: gen, cacheManager: cacheManager)
+            return try await performLegacyLoadHome(
+                generation: gen,
+                cacheManager: cacheManager,
+                preserveSnapshotOnFailure: preserveSnapshotOnFailure
+            )
         }
 
         let (readResult, availableCount) = await Task.detached(priority: .userInitiated) {
@@ -52,15 +56,20 @@ public extension AppRouter {
             return .committed
         case .failed(let error, let probe):
             let epochCorrupt: Bool
-            if case .dbCorrupted = probe {
+            switch probe {
+            case .dbCorrupted:
                 epochCorrupt = true
-            } else {
+            case .valid where (error as? AppError) == .persistence(.dbCorrupted):
+                epochCorrupt = true
+            default:
                 epochCorrupt = false
             }
             hasEpochCorruption = epochCorrupt
-            records = []
-            analyticsReviewMarkers = [:]
-            homeContent = AppRouter.emptyHome(hasConfigError: settings.loadError != nil || epochCorrupt)
+            if !preserveSnapshotOnFailure {
+                records = []
+                analyticsReviewMarkers = [:]
+                homeContent = AppRouter.emptyHome(hasConfigError: settings.loadError != nil || epochCorrupt)
+            }
             throw error
         }
     }
@@ -84,7 +93,12 @@ public extension AppRouter {
         if activeEpoch?.id == updated.id {
             activeEpoch = updated
         }
-        _ = try? await performLoadHome()
+        applyOptimisticArchivedCountToHome()
+        do {
+            _ = try await performLoadHome(preserveSnapshotOnFailure: true)
+        } catch {
+            epochActionErrorMessage = "已保存期次信息，但刷新账本失败：\((error as? AppError)?.userMessage ?? "请重试")"
+        }
     }
 
     func deleteArchivedEpoch(id: Int64) async {
@@ -130,10 +144,10 @@ public extension AppRouter {
         operationPhase = .mutatingEpoch
         isPerformingEpochMutation = true
         epochActionErrorMessage = nil
-        activeModal = nil
         defer { transitionToIdleAndRefreshAnalyticsIfNeeded() }
 
         try await settings.resetAllProgress()
+        activeModal = nil
         analyticsScope = .activeEpoch
         analyticsRange = .all
         _ = try await performLoadHome()
@@ -146,10 +160,10 @@ public extension AppRouter {
         operationPhase = .mutatingEpoch
         isPerformingEpochMutation = true
         epochActionErrorMessage = nil
-        activeModal = nil
         defer { transitionToIdleAndRefreshAnalyticsIfNeeded() }
 
         try await settings.updateInitialCapitalAndReset(to: capital)
+        activeModal = nil
         analyticsScope = .activeEpoch
         analyticsRange = .all
         _ = try await performLoadHome()
@@ -245,7 +259,8 @@ extension AppRouter {
 
     private func performLegacyLoadHome(
         generation: UInt64,
-        cacheManager: any CacheManager
+        cacheManager: any CacheManager,
+        preserveSnapshotOnFailure: Bool = false
     ) async throws -> HomeLoadOutcome {
         let availableCount = await Task.detached(priority: .userInitiated) { [cacheManager] in
             cacheManager.listAvailable().count
@@ -283,9 +298,11 @@ extension AppRouter {
             return .committed
         } catch {
             hasEpochCorruption = false
-            records = []
-            analyticsReviewMarkers = [:]
-            homeContent = AppRouter.emptyHome(hasConfigError: settings.loadError != nil)
+            if !preserveSnapshotOnFailure {
+                records = []
+                analyticsReviewMarkers = [:]
+                homeContent = AppRouter.emptyHome(hasConfigError: settings.loadError != nil)
+            }
             throw error
         }
     }
@@ -421,14 +438,14 @@ extension AppRouter {
             sessionContext: HomeSessionContext(
                 hasPending: homeContent.isResuming,
                 hasCachedSets: homeContent.hasCachedSets,
-                replaySlotRecordId: nil,
+                replaySlotRecordId: coordinator.replaySlotRecordId(),
                 reviewMarkers: analyticsReviewMarkers
             ),
             options: HomeContentOptions(
                 initialCapital: activeEpoch?.initialCapital ?? settings.settings.initialCapital,
                 availableCacheCount: homeContent.availableCacheCount,
                 hasConfigError: homeContent.hasConfigError,
-                activeEpochTitle: homeContent.activeEpochBadgeText,
+                activeEpochTitle: activeEpoch?.displayName ?? homeContent.activeEpochBadgeText,
                 archivedEpochCount: archivedCount
             )
         )

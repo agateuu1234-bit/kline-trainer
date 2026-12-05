@@ -100,7 +100,8 @@ internal enum AnalyticsCareerEngine {
             winRateIsPositive: false,
             profitFactorText: "—",
             expectancyText: "¥ 0",
-            expectancySign: .zero
+            expectancySign: .zero,
+            hasResetGapInCurve: false
         )
     }
 
@@ -120,7 +121,7 @@ internal enum AnalyticsCareerEngine {
         let cumRate = startCapital > 0 ? totalProfit / startCapital : 0
         let cumSign: ProfitSign = startCapital > 0 ? AnalyticsFormatting.profitSign(totalProfit) : .zero
         let (winRate, profitFactorText, expectancy) = computeCapitalKPIs(sliced: sliced, totalProfit: totalProfit)
-        let (baselineY, points) = buildCapitalCurve(
+        let (baselineY, points, hasAnyGap) = buildCapitalCurve(
             sliced: sliced,
             startCapital: startCapital,
             anchoredEndBalance: anchoredBalance
@@ -142,7 +143,8 @@ internal enum AnalyticsCareerEngine {
             winRateIsPositive: winRate >= 0.5,
             profitFactorText: profitFactorText,
             expectancyText: AnalyticsFormatting.formatUnsignedRoundedCurrency(expectancy),
-            expectancySign: AnalyticsFormatting.profitSign(expectancy)
+            expectancySign: AnalyticsFormatting.profitSign(expectancy),
+            hasResetGapInCurve: hasAnyGap
         )
         return (summary, points)
     }
@@ -196,7 +198,7 @@ internal enum AnalyticsCareerEngine {
         sliced: [AnalyticsIndexedRecord],
         startCapital: Double,
         anchoredEndBalance: Double?
-    ) -> (baselineY: Double, points: [AnalyticsEquityPoint]) {
+    ) -> (baselineY: Double, points: [AnalyticsEquityPoint], hasAnyGap: Bool) {
         let count = sliced.count
         var settledValues = sliced.map { max(0, $0.record.totalCapital + $0.record.profit) }
         if let anchoredEndBalance, anchoredEndBalance.isFinite, anchoredEndBalance >= 0, !settledValues.isEmpty {
@@ -207,17 +209,20 @@ internal enum AnalyticsCareerEngine {
               let minV = allValues.min(),
               let maxV = allValues.max(),
               (maxV - minV).isFinite else {
-            return (0.5, [])
+            return (0.5, [], false)
         }
         let span = maxV - minV
         let isFlat = span <= 1e-9
         let baselineY = isFlat ? 0.5 : (startCapital - minV) / span
 
+        var hasAnyGap = false
         let points = sliced.enumerated().map { idx, item in
             let settled = settledValues[idx]
             let x = count == 1 ? 0.5 : Double(idx) / Double(count - 1)
             let y = isFlat ? 0.5 : (settled - minV) / span
             let r = item.record
+            let hasGap = idx > 0 && abs(r.totalCapital - settledValues[idx - 1]) > 1e-6
+            if hasGap { hasAnyGap = true }
             return AnalyticsEquityPoint(
                 id: item.id,
                 index: idx,
@@ -227,10 +232,11 @@ internal enum AnalyticsCareerEngine {
                 stockLabel: "第 \(item.seq) 局 · \(r.stockName)（\(r.startYear)/\(String(format: "%02d", r.startMonth))）",
                 settledCapitalText: AnalyticsFormatting.formatUnsignedRoundedCurrency(settled),
                 sessionProfitText: r.profit == 0 ? "持平" : AnalyticsFormatting.formatUnsignedRoundedCurrency(r.profit),
-                profitSign: AnalyticsFormatting.profitSign(r.profit)
+                profitSign: AnalyticsFormatting.profitSign(r.profit),
+                hasDiscontinuityBefore: hasGap
             )
         }
-        return (baselineY, points)
+        return (baselineY, points, hasAnyGap)
     }
 
     // MARK: - Career Mode (.normalizedNAV)
@@ -273,7 +279,8 @@ internal enum AnalyticsCareerEngine {
             winRateIsPositive: winRate >= 0.5,
             profitFactorText: pf,
             expectancyText: AnalyticsFormatting.formatUnsignedPercent(avgReturn),
-            expectancySign: AnalyticsFormatting.profitSign(avgReturn)
+            expectancySign: AnalyticsFormatting.profitSign(avgReturn),
+            hasResetGapInCurve: false
         )
         return (summary, points)
     }
@@ -321,7 +328,8 @@ internal enum AnalyticsCareerEngine {
                 stockLabel: "第 \(item.seq) 局 · \(r.stockName)（\(r.startYear)/\(String(format: "%02d", r.startMonth))）",
                 settledCapitalText: String(format: "净值 %.2f", nav),
                 sessionProfitText: rateText,
-                profitSign: AnalyticsFormatting.profitSign(r.returnRate)
+                profitSign: AnalyticsFormatting.profitSign(r.returnRate),
+                hasDiscontinuityBefore: false
             )
         }
         return (baselineY, points)

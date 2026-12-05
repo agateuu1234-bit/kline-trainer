@@ -30,6 +30,7 @@ public struct AnalyticsEquityPoint: Identifiable, Equatable, Sendable {
     public let settledCapitalText: String
     public let sessionProfitText: String
     public let profitSign: ProfitSign
+    public let hasDiscontinuityBefore: Bool
 }
 
 public struct AnalyticsDistributionBucket: Identifiable, Equatable, Sendable {
@@ -136,9 +137,13 @@ public struct AnalyticsOverviewSummary: Equatable, Sendable {
     public let profitFactorText: String
     public let expectancyText: String
     public let expectancySign: ProfitSign
+    public let hasResetGapInCurve: Bool
 
     public var heroTitleText: String {
-        equityMode == .normalizedNAV ? "全生涯复利净值 (基准 1.00)" : "区间累计净盈亏 (CNY)"
+        if equityMode == .normalizedNAV {
+            return "全生涯复利净值 (基准 1.00)"
+        }
+        return hasResetGapInCurve ? "旧版分段累计盈亏 (CNY)" : "区间累计净盈亏 (CNY)"
     }
 
     public var thirdKPILabel: String {
@@ -161,7 +166,8 @@ public struct AnalyticsOverviewSummary: Equatable, Sendable {
         winRateIsPositive: false,
         profitFactorText: "—",
         expectancyText: "¥ 0",
-        expectancySign: .zero
+        expectancySign: .zero,
+        hasResetGapInCurve: false
     )
 }
 
@@ -320,7 +326,8 @@ private extension AnalyticsContent {
             winRateIsPositive: false,
             profitFactorText: "—",
             expectancyText: isNav ? "0.00%" : "¥ 0",
-            expectancySign: .zero
+            expectancySign: .zero,
+            hasResetGapInCurve: false
         )
     }
 

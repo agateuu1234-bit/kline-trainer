@@ -305,31 +305,30 @@ enum EpochRepositoryImpl {
     }
 
     static func repairEpochsToDefault(_ db: Database, defaultCapital: Double) throws {
-        let activeRows = try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchAll(db, sql: """
             SELECT id, epoch_number, custom_name, note, initial_capital,
                    started_at, ended_at, status, revision
-            FROM training_epochs WHERE status = 'active'
+            FROM training_epochs ORDER BY id ASC
             """)
-        if activeRows.count == 1, (try? epochFromRow(activeRows[0])) != nil {
+        let activeRows = rows.filter { ($0["status"] as String?) == TrainingEpochStatus.active.rawValue }
+        if activeRows.count == 1,
+           (try? epochFromRow(activeRows[0])) != nil,
+           rows.allSatisfy({ (try? epochFromRow($0)) != nil }) {
             try rolloverOrUpdateActiveEpoch(db, toCapital: defaultCapital)
             return
         }
         let now = Int64(Date().timeIntervalSince1970)
-        for row in activeRows {
-            let rowId: Int64 = row["id"]
-            let count = try Int.fetchOne(
-                db, sql: "SELECT COUNT(*) FROM training_records WHERE epoch_id = ?", arguments: [rowId]
-            ) ?? 0
-            if count == 0 {
-                try db.execute(sql: "DELETE FROM training_epochs WHERE id = ?", arguments: [rowId])
-            } else {
-                let startedAt: Int64 = row["started_at"]
-                let endedAt = max(now, startedAt)
-                try db.execute(
-                    sql: "UPDATE training_epochs SET ended_at = ?, status = 'archived' WHERE id = ?",
-                    arguments: [endedAt, rowId]
-                )
-            }
+        var usedNumbers = Set(rows.compactMap { row -> Int? in
+            guard (try? epochFromRow(row)) != nil,
+                  let st = row["status"] as String?,
+                  st == TrainingEpochStatus.archived.rawValue else { return nil }
+            return row["epoch_number"]
+        })
+        for row in rows {
+            let isCorrupt = (try? epochFromRow(row)) == nil
+            let isActive = (row["status"] as String?) == TrainingEpochStatus.active.rawValue
+            guard isActive || isCorrupt else { continue }
+            try sanitizeOrDeleteEpochRow(db, row: row, now: now, defaultCapital: defaultCapital, usedNumbers: &usedNumbers)
         }
         let nextNumber = try allocateNextEpochNumber(db)
         try db.execute(
@@ -339,6 +338,51 @@ enum EpochRepositoryImpl {
                 VALUES (?, NULL, NULL, ?, ?, NULL, 'active', 1)
                 """,
             arguments: [nextNumber, defaultCapital, now]
+        )
+        _ = try activeEpoch(db)
+        _ = try listEpochs(db)
+    }
+
+    private static func sanitizeOrDeleteEpochRow(
+        _ db: Database,
+        row: Row,
+        now: Int64,
+        defaultCapital: Double,
+        usedNumbers: inout Set<Int>
+    ) throws {
+        let rowId: Int64 = row["id"]
+        let count = try Int.fetchOne(
+            db, sql: "SELECT COUNT(*) FROM training_records WHERE epoch_id = ?", arguments: [rowId]
+        ) ?? 0
+        if count == 0 {
+            try db.execute(sql: "DELETE FROM training_epochs WHERE id = ?", arguments: [rowId])
+            return
+        }
+        let rawNum = Int.fromDatabaseValue(row["epoch_number"]) ?? 0
+        let epochNum = (rawNum >= 1 && !usedNumbers.contains(rawNum)) ? rawNum : (try allocateNextEpochNumber(db))
+        usedNumbers.insert(epochNum)
+        let rawCap = Double.fromDatabaseValue(row["initial_capital"])
+        let recCap = try Double.fetchOne(
+            db, sql: "SELECT total_capital FROM training_records WHERE epoch_id = ? ORDER BY id ASC LIMIT 1", arguments: [rowId]
+        )
+        let initialCap = [rawCap, recCap, defaultCapital].compactMap { $0 }.first { $0.isFinite && $0 > 0 } ?? defaultCapital
+        let minCreated = try Int64.fetchOne(
+            db, sql: "SELECT MIN(created_at) FROM training_records WHERE epoch_id = ?", arguments: [rowId]
+        ) ?? now
+        let maxCreated = try Int64.fetchOne(
+            db, sql: "SELECT MAX(created_at) FROM training_records WHERE epoch_id = ?", arguments: [rowId]
+        ) ?? minCreated
+        let startedAt = Int64.fromDatabaseValue(row["started_at"]) ?? minCreated
+        let endedAt = max(now, max(startedAt, maxCreated))
+        let rawRev = Int64.fromDatabaseValue(row["revision"]) ?? 1
+        let revision: Int64 = rawRev >= 1 ? rawRev : 1
+        try db.execute(
+            sql: """
+                UPDATE training_epochs
+                SET epoch_number = ?, initial_capital = ?, started_at = ?, ended_at = ?, status = 'archived', revision = ?
+                WHERE id = ?
+                """,
+            arguments: [epochNum, initialCap, startedAt, endedAt, revision, rowId]
         )
     }
 
@@ -371,6 +415,7 @@ enum EpochRepositoryImpl {
     static func repairActiveEpochPreservingSettings(_ db: Database) throws {
         do {
             _ = try activeEpoch(db)
+            _ = try listEpochs(db)
             return
         } catch {
             guard case .persistence(.dbCorrupted) = error as? AppError else {
