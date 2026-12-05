@@ -36,7 +36,16 @@ struct AppContainerDebugSeedTests {
         #expect(c.router.homeContent.isResuming == true)
         // codex-13b-R3：live SettingsStore eager-load 到 seeded settings（非 stale zero-default）
         #expect(c.settings.loadError == nil)
-        #expect(c.settings.settings.totalCapital == AppSettings.defaultTotalCapital, "settings 须 eager-load 到 seeded fixture（非 stale 0）")
+        let epoch = try c.db.activeEpoch()
+        let seededRecords = try c.db.listRecords(epochId: epoch.id, limit: nil)
+        #expect(seededRecords.count >= 2)
+        if let lastSeeded = seededRecords.first {
+            let expectedEnding = max(0, lastSeeded.totalCapital + lastSeeded.profit)
+            #expect(abs(c.settings.settings.totalCapital - expectedEnding) <= 1e-6)
+        }
+        if let minCreatedAt = seededRecords.map(\.createdAt).min() {
+            #expect(epoch.startedAt <= minCreatedAt)
+        }
     }
 
     @Test("未 seed（debugSeedFixtures:false）：cache/records/pending 皆空（对照，证 seed 测非 vacuous）")
@@ -62,13 +71,15 @@ struct AppContainerDebugSeedTests {
         #expect(c2.cache.listAvailable().count == cacheCount1, "幂等：cache 不叠加")
     }
 
-    @Test("seed 的训练组可真开局（resumePending 重建引擎）")
+    @Test("seed 的训练组可真开局（resumePending 重建引擎并可合法 finalize 结算）")
     func seed_pendingResumable() async throws {
         let (cfg, dir) = try makeConfig()
         defer { try? FileManager.default.removeItem(at: dir) }
         let c = try AppContainer(config: cfg, debugSeedFixtures: true)
-        let engine = try await c.coordinator.resumePending()
-        #expect(engine != nil)
+        let engine = try #require(try await c.coordinator.resumePending())
+        engine.holdOrObserve(panel: .upper)
+        let recId = try #require(try await c.coordinator.finalize(engine: engine))
+        #expect(recId > 0)
     }
 
     // codex-13b-R1：cache 空但 app.sqlite 有真实 history（iOS 清 Caches 但留 app.sqlite）→ seed 拒绝（records guard）。

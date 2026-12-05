@@ -6,4 +6,5 @@
 /// 将 total_capital 写为 `toCapital` —— 要么全成要么全不（`DefaultAppDB.dbQueue.write` 事务边界）。
 public protocol TrainingResetPort: Sendable {
     func resetAllTrainingProgress(toCapital: Double) throws
+    func updateInitialCapitalAndResetTrainingProgress(toCapital: Double) throws
 }

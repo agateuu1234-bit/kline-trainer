@@ -192,7 +192,7 @@ enum RecordRepositoryImpl {
 
     // MARK: - Row → Model
 
-    private static func recordFromRow(_ row: Row) throws -> TrainingRecord {
+    static func recordFromRow(_ row: Row) throws -> TrainingRecord {
         let feeJSON: String = row["fee_snapshot"]
         let fee: FeeSnapshot = try jsonDecode(feeJSON, as: FeeSnapshot.self)
             .sanitizedForLegacyCorruption()  // WB-1：清除 legacy 负/非有限 commissionRate
@@ -302,8 +302,13 @@ enum RecordRepositoryImpl {
             case locked, text, fontSize, textColorToken, textForm, tailAnchor
         }
 
+        private static func decodeStyleContainer(_ decoder: Decoder) throws -> KeyedDecodingContainer<CodingKeys> {
+            do { return try decoder.container(keyedBy: CodingKeys.self) }
+            catch { throw PersistenceErrorMapping.translate(error) }
+        }
+
         init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let c = try Self.decodeStyleContainer(decoder)
             let d = DrawingStyle.defaults
             period = try c.decodeIfPresent(String.self, forKey: .period)
                 .flatMap(Period.init(rawValue:)) ?? d.period

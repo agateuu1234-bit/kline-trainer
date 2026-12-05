@@ -167,6 +167,31 @@ enum SettingsDAOImpl {
             arguments: [keyTotalCapital, String(value)])
     }
 
+    /// 参数化写 initial_capital（供 updateInitialCapitalAndResetTrainingProgress 原子事务复用）。
+    static func setInitialCapital(_ db: Database, _ value: Double) throws {
+        guard value.isFinite, AppSettings.initialCapitalRange.contains(value) else {
+            throw AppError.internalError(
+                module: "P4-SettingsDAO",
+                detail: "setInitialCapital refused: value invalid (\(value))")
+        }
+        try db.execute(sql:
+            "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+            arguments: [keyInitialCapital, String(value)])
+    }
+
+    /// 读取健康 initial_capital，若缺失或损坏则返回默认初始资金（保留其它设置键）。
+    static func loadInitialCapitalOrDefault(_ db: Database) throws -> Double {
+        let raw = try String.fetchOne(
+            db,
+            sql: "SELECT value FROM settings WHERE key = ?",
+            arguments: [keyInitialCapital]
+        )
+        guard let raw, let v = Double(raw), v.isFinite, v > 0 else {
+            return AppSettings.defaultTotalCapital
+        }
+        return v
+    }
+
     /// R-plan-24-1：腐坏恢复用——把**全部**键写默认（含 total_capital=默认 10 万，绕开 saveSettings 单写者豁免）。
     /// **仅** SettingsStore.forceResetAndReload 调用；不走偏好竞态路径（saveSettings 不写 total_capital，
     /// 单靠它修不掉腐坏/负 total_capital）。

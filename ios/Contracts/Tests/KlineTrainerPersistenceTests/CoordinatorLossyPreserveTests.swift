@@ -31,7 +31,9 @@ struct CoordinatorLossyPreserveTests {
 
     private func makeFreshDB() throws -> (url: URL, db: DefaultAppDB) {
         let url = try AppDBFixture.makeFreshDB()
-        return (url, try DefaultAppDB(dbPath: url))
+        let db = try DefaultAppDB(dbPath: url)
+        try db.resetAllTrainingProgress(toCapital: 100_000)
+        return (url, db)
     }
 
     private static func candles(m3Count: Int = 8) -> [Period: [KLineCandle]] {
@@ -97,12 +99,14 @@ struct CoordinatorLossyPreserveTests {
     /// 先经真实 savePending 写一条合法行（drawings=[]），再裸 SQL 把 drawings 列换成任意（可含重复 id）
     /// JSON——同上面 seedPendingReplayRow 手法（pending_training 侧，供 Normal/`resumePending` 场景）。
     private func seedPendingTrainingRow(_ appDB: DefaultAppDB, sessionKey: String, drawingsJSON: String) throws {
+        let active = try appDB.activeEpoch()
         let positionData = try JSONEncoder().encode(PositionManager())
         let base = try PendingTraining(trainingSetFilename: "set.sqlite", globalTickIndex: 0,
                                   upperPeriod: .m60, lowerPeriod: .daily, positionData: positionData, cashBalance: 100_000,
                                   feeSnapshot: FeeSnapshot(commissionRate: 0.0002, minCommissionEnabled: false),
                                   tradeOperations: [], drawings: [], startedAt: 1, accumulatedCapital: 100_000,
                                   drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0), sessionKey: sessionKey)
+            .withEpoch(id: active.id, revision: active.revision)
         try appDB.dbQueue.write { db in
             try PendingTrainingRepositoryImpl.savePending(db, pending: base)
             try db.execute(sql: "UPDATE pending_training SET drawings = ? WHERE id = 1", arguments: [drawingsJSON])

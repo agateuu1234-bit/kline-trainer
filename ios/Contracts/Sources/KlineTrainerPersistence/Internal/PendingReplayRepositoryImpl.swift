@@ -73,10 +73,8 @@ enum PendingReplayRepositoryImpl {
             // （非法 JSON/非顶层数组）仍 → .dbCorrupted（LossyDrawingArray.decode 内部保持该语义）。
             lossy = try LossyDrawingArray.decode(Data(drawingsJSON.utf8))
             drawdown = try RecordRepositoryImpl.jsonDecode(drawdownJSON, as: DrawdownAccumulator.self)
-        } catch let appErr as AppError {
-            throw appErr
         } catch {
-            throw AppError.persistence(.dbCorrupted)
+            throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
         }
         return PendingReplay(
             recordId: row["record_id"],

@@ -65,10 +65,8 @@ enum PendingTrainingRepositoryImpl {
             // （非法 JSON/非顶层数组）仍 → .dbCorrupted（LossyDrawingArray.decode 内部保持该语义）。
             lossy = try LossyDrawingArray.decode(Data(drawingsJSON.utf8))
             drawdown = try RecordRepositoryImpl.jsonDecode(drawdownJSON, as: DrawdownAccumulator.self)
-        } catch let appErr as AppError {
-            throw appErr
         } catch {
-            throw AppError.persistence(.dbCorrupted)
+            throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
         }
         // 完整 migrator 路径下（0004 回填 + savePending 恒写）理论不可达；防御性守卫 raw-SQL/未来 fixture 漏写
         let keyOpt: String? = row["session_key"]

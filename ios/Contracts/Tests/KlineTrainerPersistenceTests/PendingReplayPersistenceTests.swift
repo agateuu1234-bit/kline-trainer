@@ -66,8 +66,17 @@ import Foundation
         sessionKey: "test-key")
     try db.savePending(pendingTraining)
     #expect(try db.loadPending() != nil)
+    let recId = try db.insertRecord(
+        TrainingRecord(
+            id: nil, trainingSetFilename: "z.sqlite", createdAt: 1,
+            stockCode: "000001", stockName: "测试", startYear: 2020, startMonth: 1,
+            totalCapital: AppSettings.defaultTotalCapital, profit: 0, returnRate: 0,
+            maxDrawdown: 0, buyCount: 0, sellCount: 0,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 10),
+        ops: [], drawings: [])
     // 写一条 pending_replay
-    let slot = try PendingReplay(recordId: 9, trainingSetFilename: "z.sqlite", globalTickIndex: 3,
+    let slot = try PendingReplay(recordId: recId, trainingSetFilename: "z.sqlite", globalTickIndex: 3,
         upperPeriod: .m60, lowerPeriod: .daily, positionData: Data([7]), cashBalance: 88_000,
         feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
         tradeOperations: [], drawings: [], startedAt: 123, accumulatedCapital: 100_000,
