@@ -247,4 +247,183 @@ struct DrawingCommitRouteTests {
         #expect(e.drawings.count == 1,
                 "改成 session.viewportMapper(for:) 会在这里变成 fail-closed —— 那是对既有落库门的行为改动")
     }
+
+    // ── A1.5：continuousDrawingEnabled == false 单次画线 ──
+
+    @Test("A1.5：单次画线（水平线 & 多锚趋势线）提交后保持选中并自动切换为 .select，保留会话与激活工具")
+    func singleShotCommitSelectsAndTransitionsToSelectMode() throws {
+        let e = Self.drawingEngine()
+        let m = Self.mapper()
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: e) == true)
+        #expect(e.drawingSession.continuousDrawingEnabled == false)
+
+        // 1) 单锚水平线提交
+        e.drawingSession.addAnchor(
+            DrawingAnchor(period: e.upperPanel.period, candleIndex: 2, price: 45), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+
+        let id1 = try #require(e.drawings.last?.id)
+        #expect(e.drawingSession.drawingModeActive == true)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.selectedDrawingID == id1)
+        #expect(e.drawingSession.selectedPanel == .upper)
+        #expect(e.drawingSession.activeDrawingTool == .horizontal)
+
+        // 2) 点工具栏重新进入 .draw 画多锚趋势线，提交后同样切入 .select 且保持选中
+        DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
+        #expect(e.drawingSession.mode == .draw)
+        #expect(e.drawingSession.selectedDrawingID == nil)
+        e.drawingSession.addAnchor(
+            DrawingAnchor(period: e.upperPanel.period, candleIndex: 1, price: 20), panel: .upper)
+        e.drawingSession.addAnchor(
+            DrawingAnchor(period: e.upperPanel.period, candleIndex: 6, price: 75), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+
+        let id2 = try #require(e.drawings.last?.id)
+        #expect(id2 != id1)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.selectedDrawingID == id2)
+        #expect(e.drawingSession.selectedPanel == .upper)
+        #expect(e.drawingSession.activeDrawingTool == .trend)
+    }
+
+    @Test("A1.5：单次画线提交后处于 .select —— 改样式仅改选中线不回写默认、锁/删/拖可用、点空白取消选中再点空白不画线、undo 留空选 .select")
+    func singleShotPostCommitSelectCoherenceBlankTapUndoAndRearm() throws {
+        let e = Self.drawingEngine()
+        let m = Self.mapper()
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: e) == true)
+
+        let originalDefaultColor = e.drawingSession.defaultStyle.colorToken
+        e.drawingSession.addAnchor(
+            DrawingAnchor(period: e.upperPanel.period, candleIndex: 2, price: 50), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        let id1 = try #require(e.drawings.last?.id)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.selectedDrawingID == id1)
+
+        // 1) 样式面板编辑仅修改选中线，不回写本局默认（D49 .select 语义）
+        let targetColor: DrawingColorToken = (originalDefaultColor == .cyan) ? .blue : .cyan
+        DrawingEditRouter.applyPanelStyleMutation({ $0.colorToken = targetColor }, engine: e)
+        #expect(e.drawings.last?.colorToken == targetColor)
+        #expect(e.drawingSession.defaultStyle.colorToken == originalDefaultColor)
+
+        // 2) 锁 / 删 / 拖前置均可用
+        #expect(DrawingEditRouter.lockButtonEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.deleteButtonEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.nodeDragPreconditions(engine: e, panel: .upper, point: CGPoint(x: 20, y: 50)) == true)
+        #expect(DrawingEditRouter.toggleLockSelected(engine: e) == true)
+        #expect(e.drawings.last?.locked == true)
+        #expect(DrawingEditRouter.toggleLockSelected(engine: e) == true)
+        #expect(e.drawings.last?.locked == false)
+
+        // 3) 点空白区域取消选中；再点空白区域仍不画新线
+        let blankPoint = CGPoint(x: 20, y: m.priceToY(10))
+        DrawingEditRouter.handleSelectTap(point: blankPoint, panel: .upper, mapper: m, engine: e)
+        #expect(e.drawingSession.selectedDrawingID == nil)
+        #expect(e.drawingSession.selectedPanel == nil)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawings.count == 1)
+
+        DrawingEditRouter.handleSelectTap(point: blankPoint, panel: .upper, mapper: m, engine: e)
+        #expect(e.drawings.count == 1)
+        #expect(e.drawingSession.selectedDrawingID == nil)
+
+        // 4) 点工具图标重新进 .draw 画第二条，然后 undo 清空选中且停留在 .select（不回退 .draw）
+        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: e)
+        #expect(e.drawingSession.mode == .draw)
+        e.drawingSession.addAnchor(
+            DrawingAnchor(period: e.upperPanel.period, candleIndex: 4, price: 30), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        #expect(e.drawings.count == 2)
+        let id2 = try #require(e.drawings.last?.id)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.selectedDrawingID == id2)
+
+        #expect(DrawingEditRouter.undo(engine: e) == true)
+        #expect(e.drawings.count == 1)
+        #expect(e.drawingSession.selectedDrawingID == nil)
+        #expect(e.drawingSession.selectedPanel == nil)
+        #expect(e.drawingSession.mode == .select)
+    }
+
+    @Test("A1.5：单次画线下被拒提交（出口 a / 出口 c）清选中并保留 .draw；复盘模式保持 .draw 且无选中")
+    func singleShotRejectedCommitsAndReviewStayInDraw() {
+        let m = Self.mapper()
+
+        // 出口 a：多锚 period 不一致
+        let ea = Self.drawingEngine()
+        ea.drawingSession.setContinuousDrawingEnabled(false)
+        ea.drawingSession.addAnchor(DrawingAnchor(period: ea.upperPanel.period, candleIndex: 0, price: 50), panel: .upper)
+        ea.drawingSession.addAnchor(DrawingAnchor(period: ea.lowerPanel.period, candleIndex: 1, price: 60), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: ea)
+        #expect(ea.drawings.isEmpty)
+        #expect(ea.drawingSession.selectedDrawingID == nil)
+        #expect(ea.drawingSession.mode == .draw)
+
+        // 出口 c：越主图右缘
+        let ec = Self.drawingEngine()
+        ec.drawingSession.setContinuousDrawingEnabled(false)
+        var s = ec.drawingSession.defaultStyle
+        s.lineSubType = .ray
+        ec.drawingSession.setDefaultStyle(s)
+        ec.drawingSession.addAnchor(DrawingAnchor(period: ec.upperPanel.period, candleIndex: 20, price: 50), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: ec)
+        #expect(ec.drawings.isEmpty)
+        #expect(ec.drawingSession.selectedDrawingID == nil)
+        #expect(ec.drawingSession.mode == .draw)
+
+        // 复盘模式：D84 绝不授予选中且永不切 .select
+        let er = Self.drawingEngine(mode: .review)
+        er.drawingSession.setContinuousDrawingEnabled(false)
+        er.drawingSession.addAnchor(DrawingAnchor(period: er.upperPanel.period, candleIndex: 1, price: 50), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: er)
+        #expect(er.reviewDrawings.count == 1)
+        #expect(er.drawingSession.selectedDrawingID == nil)
+        #expect(er.drawingSession.mode == .draw)
+    }
+
+    @Test("A1.5：草稿途中切关保留 pending 并提交后转 .select；.select 态重开保留选中且选工具后恢复连续画线；拖动中/非画线态门控拒改")
+    func midDraftAndInSelectToggleBoundariesAndDragGate() throws {
+        let e = Self.drawingEngine()
+        let m = Self.mapper()
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+
+        // 未开会话态拒改
+        let inactiveEngine = TrainingEngine.preview()
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: inactiveEngine) == false)
+
+        // .draw 多锚草稿途中关闭开关：不丢 pending，不立刻切 .select；提交后才切入 .select
+        DrawingEditRouter.selectOrToggleTool(.trend, engine: e)
+        e.drawingSession.addAnchor(DrawingAnchor(period: e.upperPanel.period, candleIndex: 1, price: 30), panel: .upper)
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: e) == true)
+        #expect(e.drawingSession.mode == .draw)
+        #expect(e.drawingSession.pendingAnchors.count == 1)
+
+        e.drawingSession.addAnchor(DrawingAnchor(period: e.upperPanel.period, candleIndex: 5, price: 70), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        let firstId = try #require(e.drawings.last?.id)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.selectedDrawingID == firstId)
+
+        // 节点拖动中禁止切换 continuousDrawingEnabled
+        e.drawingSession.beginNodeDrag(
+            .init(panel: .upper, drawingID: firstId, anchorIndex: 0, grabPoint: .zero),
+            payload: .single(DrawingAnchor(period: e.upperPanel.period, candleIndex: 1, price: 30))
+        )
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(true, engine: e) == false)
+        #expect(e.drawingSession.continuousDrawingEnabled == false)
+        e.drawingSession.endNodeDrag()
+
+        // .select 态重新打开开关：保留当前选中，选工具进入 .draw 后恢复连续画线
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(true, engine: e) == true)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.selectedDrawingID == firstId)
+
+        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: e)
+        e.drawingSession.addAnchor(DrawingAnchor(period: e.upperPanel.period, candleIndex: 2, price: 40), panel: .upper)
+        DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: e)
+        #expect(e.drawingSession.mode == .draw)
+    }
 }

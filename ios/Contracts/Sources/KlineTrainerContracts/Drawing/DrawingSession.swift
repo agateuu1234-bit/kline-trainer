@@ -129,6 +129,11 @@ public final class DrawingSession {
         guard tapSelectionAllowed() else { return }                 // D135c：画线态不可能有拖动态，对称保留
         guard drawingModeActive, mode == .draw, !id.isEmpty else { return }
         assignSelection(id: id, panel: panel)
+        // A1.5：关闭连续画线时，在建立选中之后原子切入 .select（保留刚提交的选中；
+        // 不可调用 setMode(.select)，否则会把刚建立的选中清空，且违反 setMode 单点调用守卫）。
+        if !continuousDrawingEnabled {
+            mode = .select
+        }
     }
 
     /// 两个入口**共用的赋值体**（spec §2.3：若要消重，只允许抽一个 `private` 的赋值 helper，
@@ -283,6 +288,8 @@ public final class DrawingSession {
     public private(set) var snapEnabled: Bool = true
     public private(set) var snapTargets: DrawingSnapTargets = .all
     public private(set) var loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification
+    /// A1.5 局内连续画线开关（支持 init 注入及开局 seedGlobalDefaults，仅作用于当局）。
+    public private(set) var continuousDrawingEnabled: Bool = true
     /// P4 局部放大镜瞬态快照；`@ObservationIgnored` 防 60fps 拖帧触发 SwiftUI body 重排，经 `loupeObserver` 直连 UIKit 重绘。
     @ObservationIgnored public private(set) var activeLoupeState: DrawingLoupeState?
     @ObservationIgnored private var previewSources: [PanelId: LoupePreviewSource] = [:]
@@ -331,6 +338,10 @@ public final class DrawingSession {
 
     func setLoupeMagnification(_ magnification: CGFloat) {
         loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+    }
+
+    func setContinuousDrawingEnabled(_ enabled: Bool) {
+        continuousDrawingEnabled = enabled
     }
 
     func setPreviewSource(_ source: LoupePreviewSource?, panel: PanelId) {
@@ -475,6 +486,7 @@ public final class DrawingSession {
         snapEnabled = normalized.snapEnabled
         snapTargets = normalized.snapTargets
         loupeMagnification = normalized.loupeMagnification
+        continuousDrawingEnabled = normalized.continuousDrawingEnabled
         textDefaultStyle = normalized.textStyle
         stylesByTool = normalized.geometricStyles
         let targetTool = activeDrawingTool ?? .horizontal
@@ -560,11 +572,13 @@ public final class DrawingSession {
     public init(
         snapEnabled: Bool = true,
         snapTargets: DrawingSnapTargets = .all,
-        loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification
+        loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
+        continuousDrawingEnabled: Bool = true
     ) {
         self.snapEnabled = snapEnabled
         self.snapTargets = snapTargets
         self.loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification)
+        self.continuousDrawingEnabled = continuousDrawingEnabled
     }
 
     /// 进入/保持画线会话并选定工具。同工具重复调用**幂等且不丢 pending**；
