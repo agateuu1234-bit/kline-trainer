@@ -23,8 +23,8 @@ struct DrawingTypeOverlay: View {
     let onSelectTool: (DrawingToolType) -> Void   // D151：点亮工具退入 `.select`；换工具切换工具并丢 pending
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
 
-    private static let row1Tools: [DrawingToolType] = [.horizontal, .trend, .channel, .rect, .polyline, .golden]
-    private static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler, .text]
+    static let row1Tools: [DrawingToolType] = [.horizontal, .trend, .channel, .rect, .polyline, .golden]
+    static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler, .text]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -51,19 +51,19 @@ struct DrawingTypeOverlay: View {
     private func toolButton(_ t: DrawingToolType) -> some View {
         let isLit = isDrawMode && activeTool == t
         Button { onSelectTool(t) } label: {
-            toolIcon(for: t)
+            Self.toolIcon(for: t)
                 .frame(width: 38, height: 30)
                 .overlay(RoundedRectangle(cornerRadius: 6)
                     .stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35),
                             lineWidth: 1.5))
                 .foregroundStyle(isLit ? Color.accentColor : Color.secondary)
         }
-        .accessibilityLabel(toolAccessibilityLabel(for: t))
+        .accessibilityLabel(Self.toolAccessibilityLabel(for: t))
         .accessibilityValue(isDrawMode ? (isLit ? "画线态（当前工具）" : "画线态（未激活）") : "选择态")
     }
 
     @ViewBuilder
-    private func toolIcon(for tool: DrawingToolType) -> some View {
+    static func toolIcon(for tool: DrawingToolType) -> some View {
         switch tool {
         case .horizontal:
             Image(systemName: "minus")
@@ -200,21 +200,12 @@ struct DrawingTypeOverlay: View {
         }
     }
 
-    private func toolAccessibilityLabel(for tool: DrawingToolType) -> String {
-        switch tool {
-        case .horizontal: return "水平线"
-        case .trend:      return "趋势线"
-        case .channel:    return "通道线"
-        case .rect:       return "箱体"
-        case .polyline:   return "折线"
-        case .golden:     return "黄金率"
-        case .wave:       return "波浪尺"
-        case .cycle:      return "周期线"
-        case .fib:        return "斐波那契"
-        case .timeRuler:  return "时间尺"
-        case .text:       return "标注"
-        default:          return tool.rawValue
-        }
+    static func toolAccessibilityLabel(for tool: DrawingToolType) -> String {
+        DrawingGlobalDefaults.toolDisplayName(for: tool)
+    }
+
+    static func toolShortLabel(for tool: DrawingToolType) -> String {
+        DrawingGlobalDefaults.toolShortLabel(for: tool)
     }
 }
 #endif
