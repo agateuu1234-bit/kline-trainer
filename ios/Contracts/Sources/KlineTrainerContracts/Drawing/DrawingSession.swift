@@ -245,8 +245,8 @@ public final class DrawingSession {
     @ObservationIgnored public private(set) var nodeDragTranslationX: CGFloat?
     /// P4 周期线拖动期间的量化 K 线索引增量（仅渲染放大镜量化中心用）。
     @ObservationIgnored public private(set) var nodeDragQuantizedCandleDelta: Int?
-    /// P4 局内 K 线高低点磁吸开关（由底栏长按 🔒 切换；预留 init 注入供 P6 全局设置接入）。
-    public private(set) var snapEnabled: Bool
+    /// P4/P6 局内 K 线高低点磁吸开关（支持 init 注入及开局 seedGlobalDefaults，仅作用于当局）。
+    public private(set) var snapEnabled: Bool = true
     /// P4 局部放大镜瞬态快照；`@ObservationIgnored` 防 60fps 拖帧触发 SwiftUI body 重排，经 `loupeObserver` 直连 UIKit 重绘。
     @ObservationIgnored public private(set) var activeLoupeState: DrawingLoupeState?
     @ObservationIgnored private var loupeObserverToken: UUID?
@@ -403,6 +403,19 @@ public final class DrawingSession {
     /// 与会话内按工具记住的最近样式字典（切走再切回仍恢复）。
     private var fallbackDefaultStyle = DrawingDefaultStyle()
     private var stylesByTool: [DrawingToolType: DrawingDefaultStyle] = [:]
+
+    /// P6：在开局/续局入口由 TrainingSessionCoordinator 调用，一次性种子 11 工具默认与吸附开关。
+    /// 直接写入内部存储字段（不经 `setDefaultStyle(_:)`），既保持 G1 调用点计数，又完整覆盖全部工具。
+    func seedGlobalDefaults(_ defaults: DrawingGlobalDefaults) {
+        let normalized = defaults.normalized()
+        snapEnabled = normalized.snapEnabled
+        textDefaultStyle = normalized.textStyle
+        stylesByTool = normalized.geometricStyles
+        let targetTool = activeDrawingTool ?? .horizontal
+        let seededCurrent = normalized.style(for: targetTool)
+        fallbackDefaultStyle = seededCurrent
+        defaultStyle = seededCurrent
+    }
 
     /// 1a-iii：写入默认样式。若传入目标工具则写对应工具记忆（无活动工具时写 `fallbackDefaultStyle`）。
     /// internal——包外不得直改。

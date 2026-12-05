@@ -180,6 +180,7 @@ extension TrainingSessionCoordinator {
                 initialCapital: record.totalCapital,
                 initialCashBalance: record.totalCapital
             )
+            seedDrawingGlobalDefaults(on: engine)
             setActiveSessionCore(reader: reader, engine: engine, file: file)
             activeStartedAt = now()
             setActiveSessionKey(nil)
@@ -207,7 +208,7 @@ extension TrainingSessionCoordinator {
             loaded.reader.close()
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))
         }
-        if let s = pending.drawingDefaultStyle { engine.drawingSession.setDefaultStyle(s) }
+        seedDrawingGlobalDefaults(on: engine)
         setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
         setActiveRecord(record)
         activeStartedAt = pending.startedAt

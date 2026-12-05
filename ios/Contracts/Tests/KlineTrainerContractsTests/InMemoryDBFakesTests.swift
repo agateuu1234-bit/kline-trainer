@@ -251,6 +251,44 @@ final class InMemoryDBFakesTests: XCTestCase {
         XCTAssertEqual(try dao.loadSettings(), baseline)
     }
 
+    func test_settingsDAO_drawingGlobalDefaults_normalizes_and_resetCapital_preserves_and_repair_clears() throws {
+        let dao = InMemorySettingsDAO()
+        var custom = DrawingGlobalDefaults.default
+        custom.snapEnabled = false
+        var textStyle = DrawingTextDefaultStyle(fontSize: 99, textColorToken: .cyan, textForm: .plain)
+        custom.textStyle = textStyle
+        textStyle = DrawingTextDefaultStyle(fontSize: 28, textColorToken: .cyan, textForm: .plain)
+
+        var style = DrawingDefaultStyle()
+        style.lineSubType = .segment
+        style.colorToken = .blue
+        custom.geometricStyles[.horizontal] = style
+
+        let payload = AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: true,
+            totalCapital: 50_000,
+            displayMode: .dark,
+            initialCapital: 400_000,
+            drawingGlobalDefaults: custom
+        )
+        try dao.saveSettings(payload)
+
+        let saved = try dao.loadSettings()
+        XCTAssertEqual(saved.drawingGlobalDefaults.snapEnabled, false)
+        XCTAssertEqual(saved.drawingGlobalDefaults.textStyle, textStyle)
+        XCTAssertEqual(saved.drawingGlobalDefaults.style(for: .horizontal).lineSubType, .straight)
+        XCTAssertEqual(saved.drawingGlobalDefaults.style(for: .horizontal).colorToken, .blue)
+
+        try dao.resetCapital()
+        let afterResetCapital = try dao.loadSettings()
+        XCTAssertEqual(afterResetCapital.totalCapital, 400_000)
+        XCTAssertEqual(afterResetCapital.drawingGlobalDefaults, saved.drawingGlobalDefaults)
+
+        try dao.repairAllToDefaults()
+        XCTAssertEqual(try dao.loadSettings().drawingGlobalDefaults, .default)
+    }
+
     // MARK: - InMemoryAcceptanceJournalDAO（R1 修订：state machine + invariants + COALESCE 全镜像 production）
 
     // 1) 首插必须 .downloaded

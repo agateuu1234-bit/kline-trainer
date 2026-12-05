@@ -96,7 +96,7 @@ struct CoordinatorDefaultStylePersistTests {
         #expect(try db.loadReplay()?.drawingDefaultStyle == s, "clean-skip 把「只改默认」整条跳过了")
     }
 
-    /// T13：normal 断点续训继承
+    /// T13：normal 断点续训以主页全局默认为准（存档字段仍保留兼容读写，不再反客为主覆盖全局）
     @Test func resume_normal_seeds_default_style() async throws {
         let (url, db) = try makeFreshDB(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let coordinator = makeCoordinator(db: db)
@@ -104,11 +104,12 @@ struct CoordinatorDefaultStylePersistTests {
         let s = nonDefaultStyle()
         engine.drawingSession.setDefaultStyle(s)
         try await coordinator.saveProgress(engine: engine)
+        #expect(try db.loadPending()?.drawingDefaultStyle == s)
         let resumed = try #require(try await makeCoordinator(db: db).resumePending())
-        #expect(resumed.drawingSession.defaultStyle == s)
+        #expect(resumed.drawingSession.defaultStyle == DrawingGlobalDefaults.default.style(for: .horizontal))
     }
 
-    /// T12：replay 断点续局继承
+    /// T12：replay 断点续局同样以主页全局默认为准（存档字段仍保留兼容读写与 clean-skip）
     @Test func resume_replay_seeds_default_style() async throws {
         let (url, db) = try makeFreshDB(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let coordinator = makeCoordinator(db: db)
@@ -117,8 +118,9 @@ struct CoordinatorDefaultStylePersistTests {
         let s = nonDefaultStyle()
         engine.drawingSession.setDefaultStyle(s)
         try await coordinator.saveProgress(engine: engine)
+        #expect(try db.loadReplay()?.drawingDefaultStyle == s)
         let resumed = try #require(try await makeCoordinator(db: db).resumePendingReplay(recordId: recordId))
-        #expect(resumed.drawingSession.defaultStyle == s)
+        #expect(resumed.drawingSession.defaultStyle == DrawingGlobalDefaults.default.style(for: .horizontal))
     }
 
     /// T14：**fresh 会话不种** —— 新局必须回落出厂值（用户 2026-08-13 裁决）。
