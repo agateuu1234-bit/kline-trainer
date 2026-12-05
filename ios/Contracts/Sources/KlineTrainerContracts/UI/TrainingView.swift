@@ -104,6 +104,7 @@ public struct TrainingView: View {
     @State private var confirmingEndReview = false
     private enum ReviewEndAction { case back, save, discard }
     @State private var reviewFailedAction: ReviewEndAction?
+    @State private var snapMenuPresented = false
 
     public init(lifecycle: TrainingSessionLifecycle,
                 onExit: @escaping () -> Void,
@@ -437,6 +438,11 @@ public struct TrainingView: View {
                                          onRedo: {
                                              _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
                                              DrawingEditRouter.redo(engine: engine)
+                                         },
+                                         snapToggleEnabled: DrawingEditRouter.snapToggleEnabled(engine: engine),
+                                         onLongPressLock: {
+                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             snapMenuPresented = true
                                          })
                     }
                 } else {
@@ -468,6 +474,18 @@ public struct TrainingView: View {
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay(alignment: .bottomLeading) {
+            if snapMenuPresented,
+               showsTradeButtons,
+               isDrawingActive,
+               !DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
+                DrawingSnapPopover(
+                    snapEnabled: engine.drawingSession.snapEnabled,
+                    onSetSnapEnabled: { DrawingEditRouter.setSnapEnabled($0, engine: engine) },
+                    onDismiss: { snapMenuPresented = false }
+                )
+            }
+        }
         .onAppear {
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
             // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
@@ -487,13 +505,14 @@ public struct TrainingView: View {
         }
         // codex R2-high：周期也能被两指上下滑手势改（switchPeriodCombo 改 panel.period，activePanel 不变）→
         // 同样清掉打开的买卖条，防对新周期下单。与上面的执行时守卫(onPick)双保险。
-        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; lifecycle.autosave(immediate: false) }
-        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; lifecycle.autosave(immediate: false) }
+        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; snapMenuPresented = false; lifecycle.autosave(immediate: false) }
+        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; snapMenuPresented = false; lifecycle.autosave(immediate: false) }
         // codex branch-R3-high / plan-R9-high（交易安全）：画线模式**任一方向切换**都作废未确认买卖框。
         // 不只清「进画线」——退出也清：否则一个跨 round-trip 幸存的陈旧 tradeStrip 会在退出后（!drawingModeActive）
         // remount，同 tick/period 下被 TradeConfirmGuard 放行成交。清 nil 恒安全（本就不该跨画线切换留着买卖框）。
         .onChange(of: engine.drawingSession.drawingModeActive) { _, _ in
             tradeStrip = nil
+            snapMenuPresented = false
             // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
             // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
             // TrainingViewShellSourceGuardTests.tradeBoundary/drawingModeOnChangeStaysUnconditional）。
@@ -521,10 +540,14 @@ public struct TrainingView: View {
         }
         .onChange(of: engine.tick.globalTickIndex) { _, _ in
             tradeStrip = nil                                    // codex R3-high：tick 推进(含持有/观察)即作废未确认买卖条，防按新 tick 价成交
+            snapMenuPresented = false
             lifecycle.autosave(immediate: false)                // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
             if engine.flow.mode == .review { lifecycle.autosaveReview(engine: engine) }   // Task 13：复盘步进即存
             maybeAutoEnd()
         }                                                       // D4/D5
+        .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
+            if isDragging { snapMenuPresented = false }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .active:
@@ -1026,6 +1049,14 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     onDismissTap: { _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine) }
                 )
             }
+        }
+        .overlay {
+            DrawingLoupeHostView(
+                session: engine.drawingSession,
+                upperFrame: upperPanelChartFrame,
+                lowerFrame: lowerPanelChartFrame
+            )
+            .allowsHitTesting(false)
         }
         // 三个 frame **任一**变化都重算盾：不假设 preference 的到达顺序（切片1 只在 shield frame 变化时算、
         // 把 panel frame 当已知值读——若 panel frame 后到，盾会被算成 nil 并永远停在那，是一条靠收敛顺序侥幸的隐患）。

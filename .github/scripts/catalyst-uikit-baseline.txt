@@ -76,6 +76,11 @@ topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
 P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
+节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零
+周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜
+斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜
+locked == true 拒拖且不弹出放大镜
+DrawingLoupeContainerView 空状态保持隐藏，激活后可见并渲染非空像素
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
 真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验

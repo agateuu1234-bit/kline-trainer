@@ -1,0 +1,352 @@
+// ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingLoupeIntegrationTests.swift
+// Spec: docs/superpowers/specs/2026-12-05-drawing-tools-P4-loupe-snap-design.md（D192–D196）
+
+#if canImport(UIKit)
+import CoreGraphics
+import Testing
+import UIKit
+@testable import KlineTrainerContracts
+
+@MainActor
+@Suite("P4 UIKit 集成：放大镜联动、磁吸命中/脱吸、排除规则与生命周期清理")
+struct DrawingLoupeIntegrationTests {
+
+    private static let bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+    private static func makeCandles(count: Int = 30) -> [KLineCandle] {
+        (0..<count).map { i in
+            let base = 100.0 + Double(i) * 1.2
+            return KLineCandle(
+                period: .m3,
+                datetime: Int64(20260101 + i),
+                open: base,
+                high: base + 3.5,
+                low: base - 2.5,
+                close: base + 0.8,
+                volume: 1000,
+                amount: nil,
+                ma66: nil,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: i,
+                endGlobalIndex: i
+            )
+        }
+    }
+
+    private static func makeMultiBarEngine() -> TrainingEngine {
+        let candles = Self.makeCandles(count: 30)
+        let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: fees, maxTick: 29),
+            allCandles: [.m3: candles],
+            maxTick: 29,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m3,
+            initialLowerPeriod: .m3
+        )
+        for _ in 0..<20 {
+            engine.holdOrObserve(panel: .upper)
+        }
+        return engine
+    }
+
+    private static func seedRenderState() -> KLineRenderState {
+        let seedEngine = Self.makeMultiBarEngine()
+        seedEngine.recordRenderBounds(bounds, panel: .upper)
+        let seedCoord = ChartContainerView(panel: .upper, engine: seedEngine).makeCoordinator()
+        let seedView = KLineView(frame: bounds)
+        seedCoord.attach(to: seedView)
+        seedCoord.rebuildRenderState(bounds: bounds)
+        return seedView.renderState
+    }
+
+    private static func makeRig(
+        drawing: DrawingObject,
+        mode: DrawingSession.DrawingSessionMode = .select,
+        snapEnabled: Bool = true
+    ) -> (engine: TrainingEngine, coordinator: ChartContainerView.Coordinator, view: KLineView, mapper: CoordinateMapper) {
+        let engine = Self.makeMultiBarEngine()
+        engine.injectDrawingsForTesting([drawing])
+        engine.beginDrawingSession(tool: drawing.toolType)
+        engine.drawingSession.setMode(mode)
+        DrawingEditRouter.setSnapEnabled(snapEnabled, engine: engine)
+        if mode == .draw {
+            engine.drawingSession.setCommittedSelection(id: drawing.id, panel: .upper)
+        } else {
+            engine.drawingSession.setSelection(id: drawing.id, panel: .upper)
+        }
+        let coordinator = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
+        let view = KLineView(frame: bounds)
+        coordinator.attach(to: view)
+        coordinator.rebuildRenderState(bounds: bounds)
+        let mapper = CoordinateMapper(
+            viewport: view.renderState.viewport,
+            displayScale: view.traitCollection.displayScale
+        )
+        return (engine, coordinator, view, mapper)
+    }
+
+    @Test("节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零")
+    func nodeDragActivatesLoupeSnapsHighAndClearsOnEnded() throws {
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let midOffset = candles.count / 2
+        let targetOffset = min(candles.count - 1, midOffset + 2)
+        let startCandle = candles[midOffset]
+        let targetCandle = candles[targetOffset]
+        let startIdxA0 = startIdx + midOffset
+        let targetIdx = startIdx + targetOffset
+        let midPrice = (startCandle.high + startCandle.low) * 0.5
+
+        let trend = DrawingObject(
+            id: "LOUPE-TREND",
+            toolType: .trend,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: startIdxA0, price: midPrice),
+                DrawingAnchor(period: .m3, candleIndex: max(0, startIdxA0 - 3), price: startCandle.low),
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: trend)
+        let p0 = CGPoint(x: mapper.indexToX(startIdxA0), y: mapper.priceToY(midPrice))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        #expect(coord.nodeDragCandidateForTesting != nil)
+
+        let targetHighPt = CGPoint(x: mapper.indexToX(targetIdx), y: mapper.priceToY(targetCandle.high))
+        let translation = CGPoint(x: targetHighPt.x - p0.x, y: targetHighPt.y - p0.y + 3.0)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: translation, phase: .began)
+            let loupeState = engine.drawingSession.activeLoupeState
+            #expect(loupeState != nil)
+            #expect(loupeState?.sourcePanel == .upper)
+            #expect(loupeState?.snapMatch == DrawingSnapMatch(candleIndex: targetIdx, kind: .high, price: targetCandle.high))
+
+            coord.handleNodeDragForTesting(translation: translation, phase: .ended)
+        }
+
+        #expect(engine.drawingSession.activeLoupeState == nil)
+        #expect(engine.drawings.first?.anchors[0] == DrawingAnchor(period: .m3, candleIndex: targetIdx, price: targetCandle.high))
+    }
+
+    @Test("周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜")
+    func cycleDragActivatesCycleLoupeAndClearsOnCancelled() {
+        let state = Self.seedRenderState()
+        let startIdx = state.viewport.startIndex
+
+        let cyc = DrawingObject(
+            id: "LOUPE-CYC",
+            toolType: .cycle,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: startIdx + 2, price: 100),
+                DrawingAnchor(period: .m3, candleIndex: startIdx + 6, price: 100),
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: cyc)
+        let secondPt = CGPoint(x: mapper.indexToX(startIdx + 6), y: mapper.viewport.mainChartFrame.midY)
+        coord.captureNodeDragCandidateForTesting(at: secondPt)
+        let capturedMode: DrawingSession.NodeDragMode? = coord.nodeDragCandidateForTesting?.mode
+        #expect(capturedMode == DrawingSession.NodeDragMode.cycleSpacing)
+
+        let step = mapper.viewport.geometry.candleStep
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: CGPoint(x: step * 2, y: 15), phase: .began)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: step * 2, y: 15), phase: .changed)
+            let loupeState = engine.drawingSession.activeLoupeState
+            #expect(loupeState != nil)
+            #expect(loupeState?.showCycleVerticalGuide == true)
+            #expect(loupeState?.snapMatch == nil)
+            #expect(engine.drawingSession.nodeDragQuantizedCandleDelta == 2)
+
+            coord.handleNodeDragForTesting(translation: CGPoint(x: step * 2, y: 15), phase: .cancelled)
+        }
+
+        #expect(engine.drawingSession.activeLoupeState == nil)
+        #expect(engine.drawingSession.nodeDragQuantizedCandleDelta == nil)
+    }
+
+    @Test("斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜")
+    func fibAndTextBodyDoNotTriggerLoupeWhileTextTailDoes() throws {
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let cMid = candles[candles.count / 2]
+        let midPrice = (cMid.high + cMid.low) * 0.5
+
+        // 1) 斐波那契
+        let fib = DrawingObject(
+            id: "LOUPE-FIB",
+            toolType: .fib,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: startIdx + 3, price: midPrice)],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+        do {
+            let (engine, coord, view, mapper) = Self.makeRig(drawing: fib)
+            let x = mapper.indexToX(startIdx + 3)
+            coord.captureNodeDragCandidateForTesting(at: CGPoint(x: x, y: mapper.viewport.mainChartFrame.midY))
+            let fibMode: DrawingSession.NodeDragMode? = coord.nodeDragCandidateForTesting?.mode
+            #expect(fibMode == DrawingSession.NodeDragMode.translateAll)
+            withExtendedLifetime(view) {
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 20, y: 0), phase: .began)
+                #expect(engine.drawingSession.nodeDragOwner != nil)
+                #expect(engine.drawingSession.activeLoupeState == nil)
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 20, y: 0), phase: .cancelled)
+            }
+        }
+
+        // 2) 文字标注气泡本体 vs 尾巴尖
+        let textObj = DrawingObject(
+            id: "LOUPE-TEXT",
+            toolType: .text,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: startIdx + 4, price: midPrice)],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3,
+            text: "标注内容",
+            fontSize: 14,
+            textColorToken: .orange,
+            textForm: .borderFilled,
+            tailAnchor: DrawingAnchor(period: .m3, candleIndex: startIdx + 10, price: cMid.low)
+        )
+        do {
+            let (engine, coord, view, mapper) = Self.makeRig(drawing: textObj)
+            let geom = try #require(TextTool.visibleGeometry(drawing: textObj, mapper: mapper))
+            let bodyPoint = CGPoint(x: geom.bubbleRect.midX, y: geom.bubbleRect.midY)
+            coord.captureNodeDragCandidateForTesting(at: bodyPoint)
+            let bodyMode: DrawingSession.NodeDragMode? = coord.nodeDragCandidateForTesting?.mode
+            #expect(bodyMode == DrawingSession.NodeDragMode.textTranslate)
+            withExtendedLifetime(view) {
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 10, y: 10), phase: .began)
+                #expect(engine.drawingSession.nodeDragOwner != nil)
+                #expect(engine.drawingSession.activeLoupeState == nil)
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 10, y: 10), phase: .cancelled)
+            }
+        }
+
+        do {
+            let (engine, coord, view, mapper) = Self.makeRig(drawing: textObj)
+            let tailPoint = CGPoint(x: mapper.indexToX(startIdx + 10), y: mapper.priceToY(cMid.low))
+            coord.captureNodeDragCandidateForTesting(at: tailPoint)
+            let tailMode: DrawingSession.NodeDragMode? = coord.nodeDragCandidateForTesting?.mode
+            #expect(tailMode == DrawingSession.NodeDragMode.textTail)
+            withExtendedLifetime(view) {
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -15), phase: .began)
+                #expect(engine.drawingSession.activeLoupeState != nil)
+                #expect(engine.drawingSession.activeLoupeState?.draggingNodeIndex == DrawingNodeGeometry.textTailNodeIndex)
+                coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -15), phase: .cancelled)
+            }
+        }
+    }
+
+    @Test("locked == true 拒拖且不弹出放大镜")
+    func lockedDrawingRejectsDragAndNeverShowsLoupe() {
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let midPrice = (candles[0].high + candles[0].low) * 0.5
+
+        let lockedTrend = DrawingObject(
+            id: "LOUPE-LOCKED",
+            toolType: .trend,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: startIdx + 2, price: midPrice),
+                DrawingAnchor(period: .m3, candleIndex: startIdx + 5, price: candles[0].low),
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3,
+            locked: true
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: lockedTrend)
+        let p0 = CGPoint(x: mapper.indexToX(startIdx + 2), y: mapper.priceToY(midPrice))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        #expect(coord.nodeDragCandidateForTesting == nil)
+        #expect(coord.acceptNodeDragCandidateForTesting() == false)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 15, y: 15), phase: .began)
+        }
+        #expect(engine.drawingSession.nodeDragOwner == nil)
+        #expect(engine.drawingSession.activeLoupeState == nil)
+    }
+
+    @Test("DrawingLoupeContainerView 空状态保持隐藏，激活后可见并渲染非空像素")
+    func loupeContainerHiddenWhenNilAndRendersWhenActive() throws {
+        let container = DrawingLoupeContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        #expect(container.isHidden == true)
+        #expect(container.canvasView.isHidden == true)
+
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let c = candles[candles.count / 2]
+
+        let hline = DrawingObject(
+            id: "LOUPE-RENDER",
+            toolType: .horizontal,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: startIdx + 2, price: c.high)],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: hline)
+        let p0 = CGPoint(x: mapper.indexToX(startIdx + 2), y: mapper.priceToY(c.high))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        var loupeState: DrawingLoupeState?
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -5), phase: .began)
+            loupeState = engine.drawingSession.activeLoupeState
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -5), phase: .cancelled)
+        }
+        let activeState = try #require(loupeState)
+
+        let canvas = container.canvasView
+        canvas.frame = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: activeState.sourcePanel,
+            upperFrame: CGRect(x: 0, y: 0, width: 390, height: 300),
+            lowerFrame: CGRect(x: 0, y: 300, width: 390, height: 300)
+        )
+        canvas.state = activeState
+        canvas.isHidden = false
+        container.isHidden = false
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: canvas.bounds.size, format: format)
+        let image = renderer.image { _ in
+            canvas.draw(canvas.bounds)
+        }
+        let cgImage = try #require(image.cgImage)
+        let data = try #require(cgImage.dataProvider?.data)
+        let bytes = CFDataGetBytePtr(data)!
+        let byteLen = CFDataGetLength(data)
+        var nonZeroAlpha = 0
+        for idx in stride(from: 3, to: byteLen, by: 4) where bytes[idx] > 0 {
+            nonZeroAlpha += 1
+        }
+        #expect(nonZeroAlpha > 500)
+    }
+}
+#endif

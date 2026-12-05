@@ -119,7 +119,9 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!deleteEnabled)")))
         #expect(bar.contains("lockEnabled"), "🔒 必须由传入谓词置灰，不得自己判")
-        #expect(bar.contains(squeeze(".disabled(!lockEnabled)")))
+        #expect(bar.contains("snapToggleEnabled"), "🔒 长按吸附可用性必须由传入谓词决定")
+        #expect(bar.contains("onLongPressLock"), "🔒 长按回调必须接入")
+        #expect(bar.contains(squeeze(".disabled(!lockEnabled&&!snapToggleEnabled)")))
         #expect(bar.contains("undoEnabled"), "↩ 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!undoEnabled)")))
         #expect(bar.contains("redoEnabled"), "↪ 必须由传入谓词置灰，不得自己判")
@@ -197,6 +199,15 @@ struct DrawingInteractionUISourceGuardTests {
                 "🔒 的图标态没接路由")
         #expect(tv.contains(squeeze("DrawingEditRouter.toggleLockSelected(engine: engine)")),
                 "🔒 的动作没接路由 —— 可能是空闭包")
+    }
+
+    @Test("P4：底栏 🔒 长按吸附开关与放大镜宿主均正确接线到路由/会话")
+    func trainingViewWiresSnapToRouter() throws {
+        let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(tv.contains(squeeze("snapToggleEnabled: DrawingEditRouter.snapToggleEnabled(engine: engine)")))
+        #expect(tv.contains(squeeze("onLongPressLock:")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.setSnapEnabled(")))
+        #expect(tv.contains(squeeze("DrawingLoupeHostView(")))
     }
 
     @Test("spec §1.1 #5 / D65 / P1c-6：🗑 只弹确认框（普通二选一与折线节点三选一）；真删除全在确认框 action 走路由")
