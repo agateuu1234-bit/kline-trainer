@@ -133,7 +133,6 @@ public struct ResolvedNodeDrag: Equatable, Sendable {
 
 public enum DrawingDragSnap {
     public static let snapRadiusPt: CGFloat = 12.0
-    public static let verticalGridStepPt: CGFloat = 5.0 // 将在 Task 2 与 DrawingLoupeLayout.verticalGridStepPt 同步移除
     public static let verticalDeadZonePt: CGFloat = 1.5
     public static let defaultLoupeMagnification: CGFloat = 2.2
     public static let loupeMagnificationRange: ClosedRange<CGFloat> = 1.5...3.5

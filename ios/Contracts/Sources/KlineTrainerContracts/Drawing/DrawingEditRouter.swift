@@ -671,20 +671,40 @@ enum DrawingEditRouter {
         return engine.setDrawingLocked(id: id, locked: !current.locked)
     }
 
-    // MARK: P4 局内吸附开关（D193）
+    // MARK: P4.1 局内画线设置（D197 / D198 / D199）
 
-    /// 画线模式激活且非拖动中即随时可调吸附，不受选中线与🔒短按禁灰态限制。
-    static func snapToggleEnabled(engine: TrainingEngine) -> Bool {
+    /// 画线模式激活且非拖动中即随时可打开底栏设置，不受选中线与🔒禁灰态限制。
+    static func drawingSettingsEnabled(engine: TrainingEngine) -> Bool {
         !nodeDragInFlight(engine: engine) && engine.drawingSession.drawingModeActive
     }
 
-    /// 切换局内 K 线高低点磁吸开关；G14 要求函数体内字面含 `nodeDragInFlight(` 与 `session.setSnapEnabled(`。
+    /// 切换局内 K 线价位磁吸总开关；G14 要求函数体内字面含 `nodeDragInFlight(` 与 `session.setSnapEnabled(`。
     @discardableResult
     static func setSnapEnabled(_ enabled: Bool, engine: TrainingEngine) -> Bool {
         guard !nodeDragInFlight(engine: engine),
               engine.drawingSession.drawingModeActive else { return false }
         let session = engine.drawingSession
         session.setSnapEnabled(enabled)
+        return true
+    }
+
+    /// 设置局内 OHLC 价位磁吸开关组合；G14 要求函数体内字面含 `nodeDragInFlight(` 与 `session.setSnapTargets(`。
+    @discardableResult
+    static func setSnapTargets(_ targets: DrawingSnapTargets, engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine),
+              engine.drawingSession.drawingModeActive else { return false }
+        let session = engine.drawingSession
+        session.setSnapTargets(targets)
+        return true
+    }
+
+    /// 设置局内放大镜倍率；G14 要求函数体内字面含 `nodeDragInFlight(` 与 `session.setLoupeMagnification(`。
+    @discardableResult
+    static func setLoupeMagnification(_ magnification: CGFloat, engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine),
+              engine.drawingSession.drawingModeActive else { return false }
+        let session = engine.drawingSession
+        session.setLoupeMagnification(magnification)
         return true
     }
 

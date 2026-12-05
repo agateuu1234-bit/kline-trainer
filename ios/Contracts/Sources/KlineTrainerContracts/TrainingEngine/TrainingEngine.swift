@@ -450,6 +450,7 @@ public final class TrainingEngine {
     ///    → 重新武装两个面板。武装依赖 `renderBounds`/reducer 态，理论上可能不生效 → **fail-closed 整场收口**
     ///    （同 `beginDrawingSession` 的事务性先例），绝不留「铅笔钮亮着、点图没反应」的裂脑态。
     private func restoreDrawingSessionAfterPeriodChange() {
+        drawingSession.clearPreviewSources()
         guard drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool else { return }
         if !drawingSession.pendingAnchors.isEmpty || drawingSession.isPolylineDraftActive || !drawingSession.pendingRedoAnchors.isEmpty {
             drawingSession.discardPendingAnchors()

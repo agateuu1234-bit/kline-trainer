@@ -113,22 +113,111 @@ struct DrawingLoupeGeometryTests {
             sourceViewport: srcVP, focalCandleIndex: 22.0, focalPrice: 19.5,
             loupeBounds: bounds, magnification: 0, displayScale: 2.0
         ) == nil)
+        #expect(DrawingLoupeLayout.visualHorizontalGridStepPt == 24.0)
+
+        // Dynamic magnification buildState & buildPreviewState
+        let dummyResolved = ResolvedNodeDrag(
+            payload: .single(DrawingAnchor(period: .m3, candleIndex: 20, price: 15.0)),
+            snapMatch: nil,
+            loupeFocus: DrawingLoupeFocus(focalCandleIndex: 20.0, focalPrice: 15.0, draggingNodeIndex: 0)
+        )
+        let dummyDrawing = DrawingObject(
+            id: "d-mag",
+            toolType: .trend,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: 20, price: 15.0),
+                DrawingAnchor(period: .m3, candleIndex: 25, price: 19.0)
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+        let state = DrawingLoupeLayout.buildState(
+            sourcePanel: .upper,
+            scheme: .dark,
+            sourceViewport: srcVP,
+            visibleCandles: [],
+            baseDrawings: [dummyDrawing],
+            draggingDrawing: dummyDrawing,
+            anchorIndex: 0,
+            resolved: dummyResolved,
+            magnification: 3.14,
+            displayScale: 2.0
+        )
+        #expect(state?.magnification == 3.1)
+        #expect(state?.headerTitle == "局部放大")
+        #expect(state?.trailingBadgeText == nil)
+
+        if let s = state,
+           let m31 = DrawingLoupeLayout.zoomedMapper(
+               sourceViewport: s.sourceViewport,
+               focalCandleIndex: s.focalCandleIndex,
+               focalPrice: s.focalPrice,
+               loupeBounds: bounds,
+               magnification: s.magnification,
+               displayScale: s.displayScale
+           ) {
+            #expect(abs(m31.viewport.geometry.candleStep - 31.0) < 1e-6)
+        } else {
+            Issue.record("Expected buildState and zoomedMapper with magnification 3.1")
+        }
+
+        // buildPreviewState: valid real candles vs fallback 16 candles
+        let realCandles = (10..<20).map { makeCandle(period: .m3, index: $0) }[...]
+        let livePreview = DrawingLoupeLayout.buildPreviewState(
+            scheme: .light,
+            magnification: 3.1,
+            sourceViewport: srcVP,
+            visibleCandles: realCandles,
+            displayScale: 2.0
+        )
+        #expect(livePreview.headerTitle == "放大预览")
+        #expect(livePreview.trailingBadgeText == "3.1x")
+        #expect(livePreview.draggingDrawingID == nil)
+        #expect(livePreview.drawings.isEmpty)
+        #expect(livePreview.snapMatch == nil)
+        #expect(livePreview.focalCandleIndex == 17.0) // startIndex(10) + count(10) - 3
+
+        let fallbackPreview = DrawingLoupeLayout.buildPreviewState(
+            scheme: .dark,
+            magnification: 9.0, // clamped & normalized to 3.5
+            sourceViewport: nil,
+            visibleCandles: nil,
+            displayScale: 2.0
+        )
+        #expect(fallbackPreview.headerTitle == "放大预览")
+        #expect(fallbackPreview.trailingBadgeText == "3.5x")
+        #expect(fallbackPreview.draggingDrawingID == nil)
+        #expect(fallbackPreview.visibleCandles.count == 16)
+        #expect(fallbackPreview.focalCandleIndex == 11.0)
     }
 
     // MARK: - DrawingSession Snap Hook & Cleanup Lifecycle
 
-    @Test("DrawingSession 吸附默认开启、P6 init 注入、observer token 隔离与退场清理无残留")
+    @Test("DrawingSession 吸附/OHLC/倍率默认、P6 init 注入、observer token 隔离与退场/切周期清理无残留")
     func sessionSnapInitObserverAndCleanup() {
         let defaultSession = DrawingSession()
         #expect(defaultSession.snapEnabled == true)
+        #expect(defaultSession.snapTargets == .all)
+        #expect(defaultSession.loupeMagnification == 2.2)
 
-        let disabledDefault = DrawingSession(snapEnabled: false)
-        #expect(disabledDefault.snapEnabled == false)
+        let customTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
+        let customSession = DrawingSession(snapEnabled: false, snapTargets: customTargets, loupeMagnification: 9.0)
+        #expect(customSession.snapEnabled == false)
+        #expect(customSession.snapTargets == customTargets)
+        #expect(customSession.loupeMagnification == 3.5)
 
         let engine = makeEngine()
         let session = engine.drawingSession
+        session.setLoupeMagnification(1.0)
+        #expect(session.loupeMagnification == 1.5)
         session.activate(tool: .trend)
         let vp = makeViewport()
+        let preview = DrawingSession.LoupePreviewSource(viewport: vp, visibleCandles: [], displayScale: 2.0)
+        session.setPreviewSource(preview, panel: .lower)
+        #expect(session.previewSource(for: .upper) == preview) // upper empty -> fallback to lower
+
         let dummyState = DrawingLoupeState(
             sourcePanel: .upper,
             scheme: .dark,
@@ -166,10 +255,12 @@ struct DrawingLoupeGeometryTests {
         #expect(session.activeLoupeState == nil)
         #expect(session.nodeDragQuantizedCandleDelta == nil)
 
-        // deactivate clears loupe state
+        // deactivate clears loupe state and previewSources
+        session.setPreviewSource(preview, panel: .upper)
         session.setActiveLoupeState(dummyState)
         session.deactivate()
         #expect(session.activeLoupeState == nil)
+        #expect(session.previewSource(for: .upper) == nil)
 
         // discardPendingAnchors clears loupe state
         session.activate(tool: .trend)
@@ -177,35 +268,48 @@ struct DrawingLoupeGeometryTests {
         session.discardPendingAnchors()
         #expect(session.activeLoupeState == nil)
 
-        // Period switch restores session and keeps loupe nil
+        // Period switch restores session and clears loupe + previewSources
+        session.setPreviewSource(preview, panel: .upper)
         session.beginNodeDrag(owner, payload: payload)
         session.setActiveLoupeState(dummyState)
         engine.switchPeriodCombo(direction: .toLarger)
         #expect(session.activeLoupeState == nil)
         #expect(session.nodeDragOwner == nil)
+        #expect(session.previewSource(for: .upper) == nil)
     }
 
-    @Test("DrawingEditRouter 吸附开关门控：未选中线可用，非画线或拖动中禁用")
+    @Test("DrawingEditRouter 画线设置门控：未选中线可用，非画线或拖动中禁用（含 targets 与倍率）")
     func routerSnapToggleGate() {
         let engine = makeEngine()
         // Inactive drawing mode -> disabled
-        #expect(DrawingEditRouter.snapToggleEnabled(engine: engine) == false)
+        #expect(DrawingEditRouter.drawingSettingsEnabled(engine: engine) == false)
         #expect(DrawingEditRouter.setSnapEnabled(false, engine: engine) == false)
+        #expect(DrawingEditRouter.setSnapTargets(.none, engine: engine) == false)
+        #expect(DrawingEditRouter.setLoupeMagnification(3.0, engine: engine) == false)
 
-        // Active drawing mode with NO selection (lockButtonEnabled == false) -> snap toggle STILL enabled
+        // Active drawing mode with NO selection (lockButtonEnabled == false) -> settings STILL enabled
         engine.drawingSession.activate(tool: .trend)
         #expect(DrawingEditRouter.lockButtonEnabled(engine: engine) == false)
-        #expect(DrawingEditRouter.snapToggleEnabled(engine: engine) == true)
+        #expect(DrawingEditRouter.drawingSettingsEnabled(engine: engine) == true)
         #expect(DrawingEditRouter.setSnapEnabled(false, engine: engine) == true)
         #expect(engine.drawingSession.snapEnabled == false)
+        let onlyOC = DrawingSnapTargets(high: false, low: false, open: true, close: true)
+        #expect(DrawingEditRouter.setSnapTargets(onlyOC, engine: engine) == true)
+        #expect(engine.drawingSession.snapTargets == onlyOC)
+        #expect(DrawingEditRouter.setLoupeMagnification(2.94, engine: engine) == true)
+        #expect(engine.drawingSession.loupeMagnification == 2.9)
 
-        // In-flight node drag -> blocks snap toggle (D135d)
+        // In-flight node drag -> blocks all settings writes (D135d)
         let owner = DrawingSession.NodeDragOwner(panel: .upper, drawingID: "d1", anchorIndex: 0, grabPoint: .zero)
         let payload = DrawingSession.NodeDragPayload.single(DrawingAnchor(period: .m3, candleIndex: 15, price: 16.0))
         engine.drawingSession.beginNodeDrag(owner, payload: payload)
-        #expect(DrawingEditRouter.snapToggleEnabled(engine: engine) == false)
+        #expect(DrawingEditRouter.drawingSettingsEnabled(engine: engine) == false)
         #expect(DrawingEditRouter.setSnapEnabled(true, engine: engine) == false)
+        #expect(DrawingEditRouter.setSnapTargets(.all, engine: engine) == false)
+        #expect(DrawingEditRouter.setLoupeMagnification(1.6, engine: engine) == false)
         #expect(engine.drawingSession.snapEnabled == false)
+        #expect(engine.drawingSession.snapTargets == onlyOC)
+        #expect(engine.drawingSession.loupeMagnification == 2.9)
         engine.drawingSession.endNodeDrag()
     }
 }
