@@ -50,13 +50,13 @@ def resample_intraday(df_1m: pd.DataFrame, minutes: int) -> pd.DataFrame:
         # PF1-R9-F2：全盘外输入 → 带列构造空 DataFrame，避免 sort_values 抛 KeyError（覆盖层负责 drop 该日）
         return pd.DataFrame([], columns=_OHLCV_COLS)
     # 仅按唯一 (日期, 桶分钟) 求一次 tzdb 纪元秒，兼顾矢量分组与历史夏令时语义
-    pairs = set(zip(df["_date"], df["_label_min"].astype(int)))
+    pairs = set(zip(df["_date"], df["_label_min"].astype(int), strict=True))
     epoch_map = {
         (d, lm): int(_dt.datetime(d.year, d.month, d.day, lm // 60, lm % 60, 0, tzinfo=_SH).timestamp())
         for d, lm in pairs
     }
     df["_label_epoch"] = [
-        epoch_map[(d, lm)] for d, lm in zip(df["_date"], df["_label_min"].astype(int))
+        epoch_map[(d, lm)] for d, lm in zip(df["_date"], df["_label_min"].astype(int), strict=True)
     ]
     df = df.sort_values("datetime", kind="mergesort")
     out = (
