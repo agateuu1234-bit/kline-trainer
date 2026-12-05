@@ -70,25 +70,7 @@ def test_real_bundle_drives_real_generate_batch_to_zip(bundle, tmp_path):
     assert row["content_hash"] == crc32_hex(zip_bytes), (
         "登记的 content_hash 与磁盘上 zip 字节的真实 CRC32 不一致")
 
-    import sqlite3
-    import zipfile
-    ext = tmp_path / "extracted"
-    with zipfile.ZipFile(zips[0]) as zf:
-        zf.extractall(ext)
-    db_files = list(ext.glob("*.db"))
-    assert len(db_files) == 1
-    db = sqlite3.connect(str(db_files[0]))
-    try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
-        periods = {r[0] for r in db.execute("SELECT DISTINCT period FROM klines")}
-        assert periods == set(PERIODS)
-        m1_gis = [r[0] for r in db.execute(
-            "SELECT global_index FROM klines WHERE period='1m' ORDER BY datetime"
-        )]
-        assert m1_gis == list(range(len(m1_gis))) and len(m1_gis) > 0
-        non_m1_gi = db.execute(
-            "SELECT COUNT(*) FROM klines WHERE period!='1m' AND global_index IS NOT NULL"
-        ).fetchone()[0]
-        assert non_m1_gi == 0
-    finally:
-        db.close()
+    from training_set_validate import validate_training_set_zip
+    validated = validate_training_set_zip(zips[0])
+    assert validated.stock_code == _CODE
+    assert validated.start_datetime == row["start_datetime"]

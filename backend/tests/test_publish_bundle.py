@@ -264,6 +264,88 @@ def test_publish_import_rejects_hostile_targz_and_bad_contract_version(tmp_path:
     assert not list(target_dir.glob("*.zip"))
 
 
+def test_publish_v3_manifest_emits_contract_1_18_and_rejects_v2_bundle_and_manifest(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    import sqlite3
+    import zipfile
+    import zlib
+    from publish_manifest import PublishManifestError, parse_manifest_dict
+
+    assert SCHEMA_VERSION == 3
+    assert CONTRACT_VERSION == "1.18"
+    pilot_dir = tmp_path / "pilot_v3"
+    items = write_pilot_success_dir(pilot_dir)
+    bundle_dir = tmp_path / "bundle_v3"
+    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-v3-118")
+    manifest = json.loads((bundle_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    assert manifest["contract_version"] == "1.18"
+    assert manifest["schema_version"] == 3
+    assert all(it["schema_version"] == 3 for it in manifest["items"])
+
+    bad_hdr = dict(manifest, schema_version=2)
+    with pytest.raises(PublishManifestError, match="schema_version"):
+        parse_manifest_dict(bad_hdr)
+
+    bad_item = json.loads(json.dumps(manifest))
+    bad_item["items"][0]["schema_version"] = 2
+    with pytest.raises(PublishManifestError, match="schema_version"):
+        parse_manifest_dict(bad_item)
+
+    # Swapping in a v2 (PRAGMA user_version=2) ZIP even with a schema_version=3 manifest header/item must fail
+    src_zip = pilot_dir / items[0]["relative_path"]
+    v2_zip = tmp_path / items[0]["relative_path"]
+    with zipfile.ZipFile(src_zip, "r") as zf:
+        db_name = zf.namelist()[0]
+        db_bytes = zf.read(db_name)
+    tmp_db = tmp_path / db_name
+    tmp_db.write_bytes(db_bytes)
+    c = sqlite3.connect(tmp_db)
+    try:
+        c.execute("PRAGMA user_version = 2")
+        c.commit()
+    finally:
+        c.close()
+    with zipfile.ZipFile(v2_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(db_name, tmp_db.read_bytes())
+    v2_bytes = v2_zip.read_bytes()
+    v2_manifest = {
+        "format_version": 1,
+        "contract_version": "1.18",
+        "schema_version": 3,
+        "bundle_id": "swapped-v2",
+        "created_at": "2026-12-05T00:00:00Z",
+        "items": [
+            {
+                "stock_code": items[0]["stock_code"],
+                "stock_name": items[0]["stock_name"],
+                "start_datetime": items[0]["start_datetime"],
+                "end_datetime": items[0]["end_datetime"],
+                "schema_version": 3,
+                "content_hash": format(zlib.crc32(v2_bytes) & 0xFFFFFFFF, "08x"),
+                "relative_path": v2_zip.name,
+                "sha256": hashlib.sha256(v2_bytes).hexdigest(),
+                "bytes": len(v2_bytes),
+            }
+        ],
+    }
+    tar_v2 = tmp_path / "v2_swapped.tar.gz"
+    ti_z = tarfile.TarInfo(name=v2_zip.name)
+    ti_z.type = tarfile.REGTYPE
+    ti_z.size = len(v2_bytes)
+    m_v2_bytes = json.dumps(v2_manifest).encode()
+    ti_m = tarfile.TarInfo(name=MANIFEST_FILENAME)
+    ti_m.type = tarfile.REGTYPE
+    ti_m.size = len(m_v2_bytes)
+    _make_custom_targz(tar_v2, [(ti_z, v2_bytes), (ti_m, m_v2_bytes)])
+    target_dir = tmp_path / "target_v3"
+    target_dir.mkdir()
+    store = FakeProdStore()
+    with pytest.raises(PublishImportError, match="user_version"):
+        asyncio.run(import_publish_bundle(tar_v2, target_dir, conn=FakeProdConn(store)))
+
+
 def test_publish_import_orphan_adoption_conflict_and_rollback(tmp_path: Path) -> None:
     bundle_dir, items, target_dir = _setup_bundle_target(
         tmp_path, bundle_id="b-orphan", as_dir=True
