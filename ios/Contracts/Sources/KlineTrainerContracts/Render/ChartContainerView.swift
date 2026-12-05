@@ -655,6 +655,29 @@ public struct ChartContainerView: UIViewRepresentable {
             finalizeAndCommit(owner: owner, payload: engine?.drawingSession.nodeDragPayload)
         }
 
+        private func syncLoupeForResolvedDrag(
+            _ resolved: ResolvedNodeDrag,
+            owner: DrawingSession.NodeDragOwner,
+            drawing: DrawingObject,
+            view: KLineView,
+            session: DrawingSession
+        ) {
+            session.setNodeDragQuantizedCandleDelta(resolved.quantizedCandleDelta)
+            let state = DrawingLoupeLayout.buildState(
+                sourcePanel: panel,
+                scheme: view.resolvedColorScheme,
+                sourceViewport: view.renderState.viewport,
+                visibleCandles: view.renderState.visibleCandles,
+                baseDrawings: view.renderState.drawings,
+                draggingDrawing: drawing,
+                anchorIndex: owner.anchorIndex,
+                resolved: resolved,
+                displayScale: view.traitCollection.displayScale,
+                timeRulerDays: view.renderState.timeRulerDays
+            )
+            session.setActiveLoupeState(state)
+        }
+
         /// P1c 第 3 片：节点拖动的三个相位。**唯一**调用 `updateDrawingAnchor` / `updateDrawingAnchors` 的生产路径。
         private func handleNodeDrag(translation: CGPoint, phase: GesturePhase) {
             guard let engine, let view else { return }
@@ -671,9 +694,15 @@ public struct ChartContainerView: UIViewRepresentable {
                 // 本相位是否受 Task 10 覆盖影响与此无关（下面那道 fail-closed 兜底才是唯一相关的事）。
                 guard let c = nodeDragCandidate,
                       let (drawing, tool) = committedDraggableDrawing(drawingID: c.drawingID),
-                      let payload = DrawingNodeDrag.computePayload(
-                          drawing: drawing, owner: c, translation: translation,
-                          mapper: mapper, tool: tool)
+                      let resolved = DrawingNodeDrag.resolvePayload(
+                          drawing: drawing,
+                          owner: c,
+                          translation: translation,
+                          mapper: mapper,
+                          tool: tool,
+                          visibleCandles: view.renderState.visibleCandles,
+                          startIndex: viewport.startIndex,
+                          snapEnabled: session.snapEnabled)
                 else { nodeDragCandidate = nil; return }
                 // spec `:236`/`:665-667`：D135c 之后这一支**实际不可达**——B 压根选不中（全局选中
                 // 唯一，拖动要求「选择态 + 有选中」，到不了别的面板/线的 `.began` 占槽路径）——
@@ -686,19 +715,28 @@ public struct ChartContainerView: UIViewRepresentable {
                 if let staleOwner = session.nodeDragOwner {
                     finalizeNodeDragInPlace(staleOwner)
                 }
-                session.beginNodeDrag(c, payload: payload)
+                session.beginNodeDrag(c, payload: resolved.payload)
                 session.setNodeDragTranslationX(translation.x)
+                syncLoupeForResolvedDrag(resolved, owner: c, drawing: drawing, view: view, session: session)
                 nodeDragCandidate = nil                 // 候选已被消费（D140b 第三行）
                 rebuildRenderState(bounds: view.bounds)
 
             case .changed:
                 guard case .ready(let owner, let drawing, let tool, let mapper) = activeNodeDrag()
                 else { return }
-                guard let payload = DrawingNodeDrag.computePayload(
-                        drawing: drawing, owner: owner, translation: translation,
-                        mapper: mapper, tool: tool) else { return }
-                session.updateNodeDragPayload(payload)
+                let renderState = view.renderState
+                guard let resolved = DrawingNodeDrag.resolvePayload(
+                        drawing: drawing,
+                        owner: owner,
+                        translation: translation,
+                        mapper: mapper,
+                        tool: tool,
+                        visibleCandles: renderState.visibleCandles,
+                        startIndex: renderState.viewport.startIndex,
+                        snapEnabled: session.snapEnabled) else { return }
+                session.updateNodeDragPayload(resolved.payload)
                 session.setNodeDragTranslationX(translation.x)
+                syncLoupeForResolvedDrag(resolved, owner: owner, drawing: drawing, view: view, session: session)
                 rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
 
             case .ended, .cancelled:
@@ -710,9 +748,16 @@ public struct ChartContainerView: UIViewRepresentable {
                 case .ready(let owner, let drawing, let tool, let mapper):
                     // ⭐ 订正 2：无条件终止——先尽力按本帧真实位移算一个载荷，算不出就退回已有的
                     //   nodeDragPayload，再清槽、再写（顺序理由同 finalizeAndCommit 头注）。
-                    let payload = DrawingNodeDrag.computePayload(
-                        drawing: drawing, owner: owner, translation: translation,
-                        mapper: mapper, tool: tool) ?? session.nodeDragPayload
+                    let renderState = view.renderState
+                    let payload = DrawingNodeDrag.resolvePayload(
+                        drawing: drawing,
+                        owner: owner,
+                        translation: translation,
+                        mapper: mapper,
+                        tool: tool,
+                        visibleCandles: renderState.visibleCandles,
+                        startIndex: renderState.viewport.startIndex,
+                        snapEnabled: session.snapEnabled)?.payload ?? session.nodeDragPayload
                     finalizeAndCommit(owner: owner, payload: payload)
                 case .ownedButGeometryUnavailable(let owner):
                     // ⭐⭐ 订正 2（Critical）本体：归属对得上，但 viewport/线/工具这一帧取不到——

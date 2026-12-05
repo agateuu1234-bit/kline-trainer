@@ -396,6 +396,298 @@ public enum DrawingNodeDrag {
         }
     }
 
+    // MARK: - P4 网格量化 + K 线 H/L 磁吸（D192）
+
+    /// 按 P4 规则对拖动做网格量化、无状态 H/L 磁吸与放大镜焦点计算；不改动既有 `computePayload` 连续数学签名。
+    static func resolvePayload(
+        drawing: DrawingObject,
+        owner: DrawingSession.NodeDragOwner,
+        translation: CGPoint,
+        mapper: CoordinateMapper,
+        tool: any DrawingTool,
+        visibleCandles: ArraySlice<KLineCandle>,
+        startIndex: Int,
+        snapEnabled: Bool
+    ) -> ResolvedNodeDrag? {
+        guard translation.x.isFinite, translation.y.isFinite else { return nil }
+        let quantizedTranslation = CGPoint(
+            x: translation.x,
+            y: DrawingDragSnap.quantizeVerticalTranslation(translation.y)
+        )
+        let allowSnap = snapEnabled && translation.y != 0
+
+        switch owner.mode {
+        case .singleAnchor:
+            return resolveSingleAnchor(
+                drawing: drawing, owner: owner,
+                rawTranslation: translation, quantizedTranslation: quantizedTranslation,
+                mapper: mapper, tool: tool,
+                visibleCandles: visibleCandles, startIndex: startIndex, allowSnap: allowSnap
+            )
+        case .timeRulerHorizontal:
+            return resolveTimeRuler(
+                drawing: drawing, owner: owner,
+                rawTranslation: translation, quantizedTranslation: quantizedTranslation,
+                mapper: mapper, tool: tool,
+                visibleCandles: visibleCandles, startIndex: startIndex, allowSnap: allowSnap
+            )
+        case .textTail:
+            return resolveTextTail(
+                drawing: drawing, owner: owner,
+                rawTranslation: translation, quantizedTranslation: quantizedTranslation,
+                mapper: mapper, tool: tool,
+                visibleCandles: visibleCandles, startIndex: startIndex, allowSnap: allowSnap
+            )
+        case .textTranslate:
+            guard let payload = computePayload(
+                drawing: drawing, owner: owner, translation: translation, mapper: mapper, tool: tool
+            ) else { return nil }
+            return ResolvedNodeDrag(payload: payload)
+        case .cycleSpacing, .translateAll:
+            return resolveNodeless(
+                drawing: drawing, owner: owner, translation: translation, mapper: mapper, tool: tool
+            )
+        }
+    }
+
+    private static func resolveSingleAnchor(
+        drawing: DrawingObject,
+        owner: DrawingSession.NodeDragOwner,
+        rawTranslation: CGPoint,
+        quantizedTranslation: CGPoint,
+        mapper: CoordinateMapper,
+        tool: any DrawingTool,
+        visibleCandles: ArraySlice<KLineCandle>,
+        startIndex: Int,
+        allowSnap: Bool
+    ) -> ResolvedNodeDrag? {
+        guard drawing.anchors.indices.contains(owner.anchorIndex),
+              let qPayload = computePayload(
+                  drawing: drawing, owner: owner, translation: quantizedTranslation, mapper: mapper, tool: tool
+              ),
+              case .single(let quantizedAnchor) = qPayload else { return nil }
+
+        let base = drawing.anchors[owner.anchorIndex]
+        let baseX = (drawing.toolType == .horizontal) ? owner.grabPoint.x : mapper.indexToX(base.candleIndex)
+        let candidatePoint = CGPoint(
+            x: baseX + rawTranslation.x,
+            y: mapper.priceToY(base.price) + rawTranslation.y
+        )
+
+        var finalAnchor = quantizedAnchor
+        var finalMatch: DrawingSnapMatch?
+        if allowSnap,
+           let match = DrawingDragSnap.nearestHighLowSnap(
+               targetPoint: candidatePoint,
+               visibleCandles: visibleCandles,
+               startIndex: startIndex,
+               mapper: mapper
+           ) {
+            let candIdx = (drawing.toolType == .horizontal) ? quantizedAnchor.candleIndex : match.candleIndex
+            let snapped = DrawingAnchor(period: base.period, candleIndex: candIdx, price: match.price)
+            if producesRealNode(anchor: snapped, in: drawing, anchorIndex: owner.anchorIndex, mapper: mapper, tool: tool) {
+                finalAnchor = snapped
+                finalMatch = match
+            }
+        }
+
+        let focalIndex: Double = (drawing.toolType == .horizontal)
+            ? Double(mapper.nearestIndex(forX: candidatePoint.x))
+            : Double(finalAnchor.candleIndex)
+        return ResolvedNodeDrag(
+            payload: .single(finalAnchor),
+            snapMatch: finalMatch,
+            loupeFocus: DrawingLoupeFocus(
+                focalCandleIndex: focalIndex,
+                focalPrice: finalAnchor.price,
+                draggingNodeIndex: owner.anchorIndex
+            )
+        )
+    }
+
+    private static func resolveTimeRuler(
+        drawing: DrawingObject,
+        owner: DrawingSession.NodeDragOwner,
+        rawTranslation: CGPoint,
+        quantizedTranslation: CGPoint,
+        mapper: CoordinateMapper,
+        tool: any DrawingTool,
+        visibleCandles: ArraySlice<KLineCandle>,
+        startIndex: Int,
+        allowSnap: Bool
+    ) -> ResolvedNodeDrag? {
+        guard drawing.anchors.count >= 2,
+              owner.anchorIndex == 0 || owner.anchorIndex == 1,
+              let qPayload = computePayload(
+                  drawing: drawing, owner: owner, translation: quantizedTranslation, mapper: mapper, tool: tool
+              ),
+              case .all(let quantizedAnchors) = qPayload,
+              quantizedAnchors.count >= 2 else { return nil }
+
+        let movedOld = drawing.anchors[owner.anchorIndex]
+        let otherOld = drawing.anchors[1 - owner.anchorIndex]
+        let candidatePoint = CGPoint(
+            x: mapper.indexToX(movedOld.candleIndex) + rawTranslation.x,
+            y: mapper.priceToY(movedOld.price) + rawTranslation.y
+        )
+
+        var finalAnchors = quantizedAnchors
+        var finalMatch: DrawingSnapMatch?
+        if allowSnap,
+           let match = DrawingDragSnap.nearestHighLowSnap(
+               targetPoint: candidatePoint,
+               visibleCandles: visibleCandles,
+               startIndex: startIndex,
+               mapper: mapper
+           ),
+           match.candleIndex != otherOld.candleIndex,
+           let visBounds = visibleIndexBounds(mapper: mapper),
+           visBounds.contains(match.candleIndex) {
+            let cand0 = DrawingAnchor(
+                period: drawing.anchors[0].period,
+                candleIndex: owner.anchorIndex == 0 ? match.candleIndex : otherOld.candleIndex,
+                price: match.price
+            )
+            let cand1 = DrawingAnchor(
+                period: drawing.anchors[1].period,
+                candleIndex: owner.anchorIndex == 1 ? match.candleIndex : otherOld.candleIndex,
+                price: match.price
+            )
+            if tool.isVisible(drawing: candidateWithAnchors([cand0, cand1], in: drawing), mapper: mapper) {
+                finalAnchors = [cand0, cand1]
+                finalMatch = match
+            }
+        }
+
+        let movedFinal = finalAnchors[owner.anchorIndex]
+        return ResolvedNodeDrag(
+            payload: .all(finalAnchors),
+            snapMatch: finalMatch,
+            loupeFocus: DrawingLoupeFocus(
+                focalCandleIndex: Double(movedFinal.candleIndex),
+                focalPrice: movedFinal.price,
+                draggingNodeIndex: owner.anchorIndex
+            )
+        )
+    }
+
+    private static func resolveTextTail(
+        drawing: DrawingObject,
+        owner: DrawingSession.NodeDragOwner,
+        rawTranslation: CGPoint,
+        quantizedTranslation: CGPoint,
+        mapper: CoordinateMapper,
+        tool: any DrawingTool,
+        visibleCandles: ArraySlice<KLineCandle>,
+        startIndex: Int,
+        allowSnap: Bool
+    ) -> ResolvedNodeDrag? {
+        guard let oldTail = drawing.tailAnchor,
+              let qPayload = computePayload(
+                  drawing: drawing, owner: owner, translation: quantizedTranslation, mapper: mapper, tool: tool
+              ),
+              case .textGeometry(let baseAnchor, let quantizedTail?) = qPayload else { return nil }
+
+        let candidatePoint = CGPoint(
+            x: mapper.indexToX(oldTail.candleIndex) + rawTranslation.x,
+            y: mapper.priceToY(oldTail.price) + rawTranslation.y
+        )
+
+        var finalTail = quantizedTail
+        var finalMatch: DrawingSnapMatch?
+        if allowSnap,
+           let match = DrawingDragSnap.nearestHighLowSnap(
+               targetPoint: candidatePoint,
+               visibleCandles: visibleCandles,
+               startIndex: startIndex,
+               mapper: mapper
+           ) {
+            let snapped = DrawingAnchor(period: oldTail.period, candleIndex: match.candleIndex, price: match.price)
+            if textTailProducesReal(snapped, in: drawing, mapper: mapper, tool: tool) {
+                finalTail = snapped
+                finalMatch = match
+            }
+        }
+
+        return ResolvedNodeDrag(
+            payload: .textGeometry(anchor: baseAnchor, tailAnchor: finalTail),
+            snapMatch: finalMatch,
+            loupeFocus: DrawingLoupeFocus(
+                focalCandleIndex: Double(finalTail.candleIndex),
+                focalPrice: finalTail.price,
+                draggingNodeIndex: DrawingNodeGeometry.textTailNodeIndex
+            )
+        )
+    }
+
+    private static func resolveNodeless(
+        drawing: DrawingObject,
+        owner: DrawingSession.NodeDragOwner,
+        translation: CGPoint,
+        mapper: CoordinateMapper,
+        tool: any DrawingTool
+    ) -> ResolvedNodeDrag? {
+        guard let payload = computePayload(
+            drawing: drawing, owner: owner, translation: translation, mapper: mapper, tool: tool
+        ) else { return nil }
+
+        guard drawing.toolType == .cycle, CycleLineTool.triggersLoupeOnDrag else {
+            return ResolvedNodeDrag(payload: payload)
+        }
+
+        let delta: Int
+        let focalCandleIndex: Int
+        switch (owner.mode, payload) {
+        case (.cycleSpacing, .single(let nextA1)):
+            let oldA1 = drawing.anchors.count >= 2 ? drawing.anchors[1].candleIndex : nextA1.candleIndex
+            delta = nextA1.candleIndex - oldA1
+            focalCandleIndex = nextA1.candleIndex
+        case (.translateAll, .all(let nextAnchors)):
+            let old0 = drawing.anchors.first?.candleIndex ?? 0
+            let next0 = nextAnchors.first?.candleIndex ?? old0
+            delta = next0 - old0
+            focalCandleIndex = cycleNearestSegmentIndex(
+                drawing: drawing, grabX: owner.grabPoint.x, delta: delta, mapper: mapper
+            ) ?? next0
+        case (.translateAll, .single(let next0)):
+            let old0 = drawing.anchors.first?.candleIndex ?? next0.candleIndex
+            delta = next0.candleIndex - old0
+            focalCandleIndex = cycleNearestSegmentIndex(
+                drawing: drawing, grabX: owner.grabPoint.x, delta: delta, mapper: mapper
+            ) ?? next0.candleIndex
+        default:
+            delta = 0
+            focalCandleIndex = drawing.anchors.first?.candleIndex ?? mapper.viewport.startIndex
+        }
+
+        let priceRange = mapper.viewport.priceRange
+        let midPrice = (priceRange.min + priceRange.max) * 0.5
+        return ResolvedNodeDrag(
+            payload: payload,
+            snapMatch: nil,
+            quantizedCandleDelta: delta,
+            loupeFocus: DrawingLoupeFocus(
+                focalCandleIndex: Double(focalCandleIndex),
+                focalPrice: midPrice,
+                draggingNodeIndex: nil,
+                showCycleVerticalGuide: true
+            )
+        )
+    }
+
+    private static func cycleNearestSegmentIndex(
+        drawing: DrawingObject,
+        grabX: CGFloat,
+        delta: Int,
+        mapper: CoordinateMapper
+    ) -> Int? {
+        guard drawing.toolType == .cycle,
+              let geom = CycleLineTool.visibleGeometry(drawing: drawing, mapper: mapper),
+              let nearest = geom.lines.min(by: { abs($0.x - grabX) < abs($1.x - grabX) })
+        else { return nil }
+        return nearest.candleIndex + delta
+    }
+
     private static func candidateWithTail(_ tail: DrawingAnchor, in drawing: DrawingObject) -> DrawingObject {
         DrawingObject(
             id: drawing.id, toolType: drawing.toolType, anchors: drawing.anchors,

@@ -671,6 +671,23 @@ enum DrawingEditRouter {
         return engine.setDrawingLocked(id: id, locked: !current.locked)
     }
 
+    // MARK: P4 局内吸附开关（D193）
+
+    /// 画线模式激活且非拖动中即随时可调吸附，不受选中线与🔒短按禁灰态限制。
+    static func snapToggleEnabled(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine) && engine.drawingSession.drawingModeActive
+    }
+
+    /// 切换局内 K 线高低点磁吸开关；G14 要求函数体内字面含 `nodeDragInFlight(` 与 `session.setSnapEnabled(`。
+    @discardableResult
+    static func setSnapEnabled(_ enabled: Bool, engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine),
+              engine.drawingSession.drawingModeActive else { return false }
+        let session = engine.drawingSession
+        session.setSnapEnabled(enabled)
+        return true
+    }
+
     // MARK: 撤销 / 前进（1b-ii 撤销 PR，D76 / D77 / D78）—— 形状同上面的删除 / 锁定三件套
 
     /// ④↩。`undoDrawing` 在 `Sources/` 里的**唯一**调用点（守卫 U-G6）。

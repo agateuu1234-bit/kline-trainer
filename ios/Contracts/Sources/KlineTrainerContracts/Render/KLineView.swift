@@ -55,9 +55,13 @@ public final class KLineView: UIView {
     /// `AppRootView.preferredColorScheme` 烤进 trait，本控制器只读生效 trait（RFC §4.3 item 3）。
     private let themeController = ThemeController()
 
+    var resolvedColorScheme: AppColorScheme {
+        themeController.resolve(trait: traitCollection)
+    }
+
     /// 当前生效调色板：按 trait 解析 scheme 选 light/dark 集（`forScheme` 返缓存 static，无逐帧分配）。
     var currentPalette: UIChartPalette {
-        UIChartPalette.forScheme(themeController.resolve(trait: traitCollection))
+        UIChartPalette.forScheme(resolvedColorScheme)
     }
 
     /// 只读转发跨平台单一真相 `DrawingToolRegistry.tools`。
