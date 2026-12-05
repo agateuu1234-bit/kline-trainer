@@ -8,15 +8,35 @@ enum EpochRepositoryImpl {
 
     // MARK: - Row Decoding & Active Guards
 
-    static func epochFromRow(_ row: Row) throws -> TrainingEpoch {
-        let statusRaw: String = row["status"]
-        guard let status = TrainingEpochStatus(rawValue: statusRaw) else {
+    private static func decodeOptionalInt64(_ value: DatabaseValue) throws -> Int64? {
+        if value.isNull { return nil }
+        guard let decoded = Int64.fromDatabaseValue(value) else {
             throw AppError.persistence(.dbCorrupted)
         }
-        let epochNumber: Int = row["epoch_number"]
-        let initialCapital: Double = row["initial_capital"]
-        let endedAt: Int64? = row["ended_at"]
-        let revision: Int64 = row["revision"]
+        return decoded
+    }
+
+    private static func decodeOptionalString(_ value: DatabaseValue) throws -> String? {
+        if value.isNull { return nil }
+        guard let decoded = String.fromDatabaseValue(value) else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return decoded
+    }
+
+    static func epochFromRow(_ row: Row) throws -> TrainingEpoch {
+        guard let id = Int64.fromDatabaseValue(row["id"]),
+              let statusRaw = String.fromDatabaseValue(row["status"]),
+              let status = TrainingEpochStatus(rawValue: statusRaw),
+              let epochNumber = Int.fromDatabaseValue(row["epoch_number"]),
+              let initialCapital = Double.fromDatabaseValue(row["initial_capital"]),
+              let startedAt = Int64.fromDatabaseValue(row["started_at"]),
+              let revision = Int64.fromDatabaseValue(row["revision"]) else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        let endedAt = try decodeOptionalInt64(row["ended_at"])
+        let customName = try decodeOptionalString(row["custom_name"])
+        let note = try decodeOptionalString(row["note"])
         let statusDatesValid = (status == .active && endedAt == nil)
             || (status == .archived && endedAt != nil)
         guard epochNumber >= 1,
@@ -26,14 +46,14 @@ enum EpochRepositoryImpl {
             throw AppError.persistence(.dbCorrupted)
         }
         return TrainingEpoch(
-            id: row["id"],
+            id: id,
             epochNumber: epochNumber,
             initialCapital: initialCapital,
-            startedAt: row["started_at"],
+            startedAt: startedAt,
             status: status,
             details: TrainingEpochDetails(
-                customName: row["custom_name"],
-                note: row["note"],
+                customName: customName,
+                note: note,
                 endedAt: endedAt,
                 revision: revision
             )
@@ -57,7 +77,7 @@ enum EpochRepositoryImpl {
         guard let row = try Row.fetchOne(db, sql: """
             SELECT status FROM training_epochs WHERE id = ?
             """, arguments: [id]),
-              let statusRaw: String = row["status"],
+              let statusRaw = String.fromDatabaseValue(row["status"]),
               statusRaw == TrainingEpochStatus.active.rawValue else {
             throw AppError.internalError(module: "P4-Epoch", detail: "epoch \(id) is not active")
         }
@@ -132,22 +152,19 @@ enum EpochRepositoryImpl {
                    COALESCE(SUM(CASE WHEN profit > 0 THEN 1 ELSE 0 END), 0) AS win_count
             FROM training_records WHERE epoch_id = ?
             """, arguments: [epochId])
-        let totalCount: Int = agg?["total_count"] ?? 0
-        let winCount: Int = agg?["win_count"] ?? 0
+        let totalCount = agg.flatMap { Int.fromDatabaseValue($0["total_count"]) } ?? 0
+        let winCount = agg.flatMap { Int.fromDatabaseValue($0["win_count"]) } ?? 0
         let capital: Double
         if epoch.isActive {
             capital = try authoritativeActiveCapital(db, activeEpoch: epoch)
         } else if let lastRow = try Row.fetchOne(db, sql: """
             SELECT total_capital, profit FROM training_records
             WHERE epoch_id = ? ORDER BY id DESC LIMIT 1
-            """, arguments: [epochId]) {
-            let tc: Double = lastRow["total_capital"]
-            let p: Double = lastRow["profit"]
-            if tc.isFinite, tc >= 0, p.isFinite, (tc + p).isFinite {
-                capital = max(0, tc + p)
-            } else {
-                capital = epoch.initialCapital
-            }
+            """, arguments: [epochId]),
+                  let tc = Double.fromDatabaseValue(lastRow["total_capital"]),
+                  let p = Double.fromDatabaseValue(lastRow["profit"]),
+                  tc.isFinite, tc >= 0, p.isFinite, (tc + p).isFinite {
+            capital = max(0, tc + p)
         } else {
             capital = epoch.initialCapital
         }

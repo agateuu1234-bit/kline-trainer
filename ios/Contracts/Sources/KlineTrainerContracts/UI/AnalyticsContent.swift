@@ -247,6 +247,9 @@ public struct AnalyticsContent: Equatable, Sendable {
         let indexed = validSorted.enumerated().map { offset, item in
             AnalyticsIndexedRecord(seq: offset + 1, id: item.id, record: item.record)
         }
+        let discontinuitySeqs = options.equityMode == .capital
+            ? AnalyticsCareerEngine.computeDiscontinuitySequences(indexed: indexed, options: options)
+            : []
         let sliced = slice(indexed, range: range)
         guard !sliced.isEmpty else {
             return buildEmptyContent(
@@ -259,7 +262,12 @@ public struct AnalyticsContent: Equatable, Sendable {
 
         let (overview, equityPoints) = options.equityMode == .normalizedNAV
             ? AnalyticsCareerEngine.buildCareerOverviewAndEquity(sliced: sliced, range: range)
-            : AnalyticsCareerEngine.buildCapitalOverviewAndEquity(sliced: sliced, range: range, options: options)
+            : AnalyticsCareerEngine.buildCapitalOverviewAndEquity(
+                sliced: sliced,
+                range: range,
+                options: options,
+                discontinuitySequences: discontinuitySeqs
+            )
         let distribution = buildDistribution(sliced: sliced, equityMode: options.equityMode)
         let discipline = buildDiscipline(sliced: sliced, reviewMarkers: reviewMarkers)
         let diagnostics = careerDiagnostics ?? buildCapitalDiagnostics(sliced: sliced, opsByRecordId: opsByRecordId)

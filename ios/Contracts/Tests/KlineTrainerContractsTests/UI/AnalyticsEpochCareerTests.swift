@@ -324,8 +324,23 @@ struct AnalyticsEpochCareerTests {
             options: HomeContentOptions(initialCapital: 100_000),
             timeZone: utc
         )
+        #expect(healthy.isBalanceAvailable == true)
         #expect(healthy.isCapitalExhausted == false)
         #expect(healthy.hasArchivedEpochs == false)
+
+        let unavailable = HomeContent(
+            statistics: (totalCount: 0, winCount: 0, currentCapital: 0),
+            configuredCapital: 0,
+            records: [],
+            sessionContext: context,
+            options: HomeContentOptions(initialCapital: 100_000, isBalanceAvailable: false),
+            timeZone: utc
+        )
+        #expect(unavailable.isBalanceAvailable == false)
+        #expect(unavailable.isCapitalExhausted == false)
+        #expect(unavailable.totalCapital == "—")
+        #expect(unavailable.capitalDeltaText == "—")
+        #expect(unavailable.cumulativeReturnRateText == "—")
     }
 
     @Test("旧版含重置断点存档识别分段间隙与分段标题，正常连续期次无断点")
@@ -393,6 +408,39 @@ struct AnalyticsEpochCareerTests {
         #expect(authoritativeActive.overview.hasResetGapInCurve == false)
         #expect(authoritativeActive.overview.heroTitleText == "区间累计净盈亏 (CNY)")
         #expect(authoritativeActive.equityPoints.allSatisfy { !$0.hasDiscontinuityBefore })
+
+        // 5e-6 账本开局断点（超过 1e-6 账本容差）在 .all 与切片后 .last10 均能准确识别断点
+        var mismatch5e6Records: [TrainingRecord] = (1...11).map { idx in
+            makeRecord(
+                id: Int64(idx),
+                createdAt: Int64(idx * 100),
+                totalCapital: 100_000 + Double(idx - 1) * 1_000,
+                profit: 1_000,
+                returnRate: 0.01,
+                epochId: 4
+            )
+        }
+        mismatch5e6Records.append(
+            makeRecord(
+                id: 12,
+                createdAt: 1_200,
+                totalCapital: 111_000 + 5e-6,
+                profit: 1_000,
+                returnRate: 0.01,
+                epochId: 4
+            )
+        )
+        for testRange in [AnalyticsRange.all, AnalyticsRange.last10] {
+            let mismatchAnalytics = AnalyticsContent.build(
+                records: mismatch5e6Records,
+                opsByRecordId: [:],
+                range: testRange,
+                options: AnalyticsBuildOptions(equityMode: .capital, epochInitialCapital: 100_000)
+            )
+            #expect(mismatchAnalytics.overview.hasResetGapInCurve == true)
+            #expect(mismatchAnalytics.overview.heroTitleText == "旧版分段累计盈亏 (CNY)")
+            #expect(mismatchAnalytics.equityPoints.last?.hasDiscontinuityBefore == true)
+        }
     }
 
     private func assertZeroSigns(in content: AnalyticsContent) {

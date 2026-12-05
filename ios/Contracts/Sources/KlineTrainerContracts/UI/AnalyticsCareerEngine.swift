@@ -105,10 +105,38 @@ internal enum AnalyticsCareerEngine {
         )
     }
 
+    static func computeDiscontinuitySequences(
+        indexed: [AnalyticsIndexedRecord],
+        options: AnalyticsBuildOptions
+    ) -> Set<Int> {
+        guard options.authoritativeBalance == nil, !indexed.isEmpty else { return [] }
+        var canonical: Double = {
+            if let initial = options.epochInitialCapital, initial.isFinite, initial > 0 {
+                return initial
+            }
+            return max(0, indexed[0].record.totalCapital)
+        }()
+        var brokenSeqs: Set<Int> = []
+        for (offset, item) in indexed.enumerated() {
+            let record = item.record
+            let isBroken = !LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: canonical)
+            if isBroken {
+                if offset > 0 {
+                    brokenSeqs.insert(item.seq)
+                }
+                canonical = max(0, record.totalCapital + record.profit)
+            } else {
+                canonical = max(0, canonical + record.profit)
+            }
+        }
+        return brokenSeqs
+    }
+
     static func buildCapitalOverviewAndEquity(
         sliced: [AnalyticsIndexedRecord],
         range: AnalyticsRange,
-        options: AnalyticsBuildOptions
+        options: AnalyticsBuildOptions,
+        discontinuitySequences: Set<Int> = []
     ) -> (AnalyticsOverviewSummary, [AnalyticsEquityPoint]) {
         let count = sliced.count
         let startCapital = resolveCapitalBaseline(sliced: sliced, range: range, options: options)
@@ -125,7 +153,7 @@ internal enum AnalyticsCareerEngine {
             sliced: sliced,
             startCapital: startCapital,
             anchoredEndBalance: anchoredBalance,
-            detectResetGaps: options.authoritativeBalance == nil
+            discontinuitySequences: discontinuitySequences
         )
         let profitText = AnalyticsFormatting.formatUnsignedRoundedCurrency(totalProfit)
         let summary = AnalyticsOverviewSummary(
@@ -199,7 +227,7 @@ internal enum AnalyticsCareerEngine {
         sliced: [AnalyticsIndexedRecord],
         startCapital: Double,
         anchoredEndBalance: Double?,
-        detectResetGaps: Bool
+        discontinuitySequences: Set<Int>
     ) -> (baselineY: Double, points: [AnalyticsEquityPoint], hasAnyGap: Bool) {
         let count = sliced.count
         var settledValues = sliced.map { max(0, $0.record.totalCapital + $0.record.profit) }
@@ -218,22 +246,13 @@ internal enum AnalyticsCareerEngine {
         let baselineY = isFlat ? 0.5 : (startCapital - minV) / span
 
         var hasAnyGap = false
-        var runningCanonical = startCapital
         let points = sliced.enumerated().map { idx, item in
             let settled = settledValues[idx]
             let x = count == 1 ? 0.5 : Double(idx) / Double(count - 1)
             let y = isFlat ? 0.5 : (settled - minV) / span
             let r = item.record
-            let tolerance = max(1e-5, Double(idx) * 1e-6)
-            let hasGap = detectResetGaps && idx > 0 && abs(r.totalCapital - runningCanonical) > tolerance
-            if hasGap {
-                hasAnyGap = true
-                runningCanonical = max(0, r.totalCapital + r.profit)
-            } else if idx == 0 {
-                runningCanonical = settled
-            } else {
-                runningCanonical = max(0, runningCanonical + r.profit)
-            }
+            let hasGap = idx > 0 && discontinuitySequences.contains(item.seq)
+            if hasGap { hasAnyGap = true }
             return AnalyticsEquityPoint(
                 id: item.id,
                 index: idx,

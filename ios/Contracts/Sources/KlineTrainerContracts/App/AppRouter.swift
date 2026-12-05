@@ -77,6 +77,7 @@ public final class AppRouter {
     internal var loadedAnalyticsOpRecordIds: Set<Int64> = []
     internal var analyticsLoadGeneration: UInt64 = 0
     internal var homeLoadGeneration: UInt64 = 0
+    internal var hasCommittedHomeSnapshot = false
     internal var analyticsReviewMarkers: [Int64: ReviewMarker] = [:]
     internal var analyticsLoadTask: Task<Void, Never>?
     private var activeTeardownToken: UUID?
@@ -105,7 +106,7 @@ public final class AppRouter {
                 replaySlotRecordId: nil,
                 reviewMarkers: [:]
             ),
-            options: HomeContentOptions(hasConfigError: hasConfigError)
+            options: HomeContentOptions(hasConfigError: hasConfigError, isBalanceAvailable: false)
         )
     }
 

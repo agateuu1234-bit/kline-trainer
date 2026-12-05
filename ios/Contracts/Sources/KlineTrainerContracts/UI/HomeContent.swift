@@ -38,19 +38,22 @@ public struct HomeContentOptions: Equatable, Sendable {
     public let hasConfigError: Bool
     public let activeEpochTitle: String?
     public let archivedEpochCount: Int
+    public let isBalanceAvailable: Bool
 
     public init(
         initialCapital: Double = AppSettings.defaultTotalCapital,
         availableCacheCount: Int? = nil,
         hasConfigError: Bool = false,
         activeEpochTitle: String? = nil,
-        archivedEpochCount: Int = 0
+        archivedEpochCount: Int = 0,
+        isBalanceAvailable: Bool = true
     ) {
         self.initialCapital = initialCapital
         self.availableCacheCount = availableCacheCount
         self.hasConfigError = hasConfigError
         self.activeEpochTitle = activeEpochTitle
         self.archivedEpochCount = archivedEpochCount
+        self.isBalanceAvailable = isBalanceAvailable
     }
 }
 
@@ -115,8 +118,11 @@ public struct HomeContent: Equatable, Sendable {
     public let cumulativeReturnSign: ProfitSign
     public let activeEpochBadgeText: String?
     public let archivedEpochCount: Int
+    public let isBalanceAvailable: Bool
     public var hasArchivedEpochs: Bool { archivedEpochCount > 0 }
-    public var isCapitalExhausted: Bool { configuredCapital.isFinite && configuredCapital <= 0 && !hasConfigError }
+    public var isCapitalExhausted: Bool {
+        isBalanceAvailable && configuredCapital.isFinite && configuredCapital <= 0 && !hasConfigError
+    }
     // 按钮与缓存态 §6.1.2 + §4.1.2
     public let primaryActionLabel: String
     public let primaryActionSubtitle: String
@@ -145,20 +151,22 @@ public struct HomeContent: Equatable, Sendable {
         let trimmedBadge = options.activeEpochTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.activeEpochBadgeText = (trimmedBadge?.isEmpty == false) ? trimmedBadge : nil
         self.archivedEpochCount = max(0, options.archivedEpochCount)
+        self.isBalanceAvailable = options.isBalanceAvailable
         self.totalSessions = "\(statistics.totalCount) 局"
         self.winRate = Self.formatWinRate(winCount: statistics.winCount, totalCount: statistics.totalCount)
-        self.totalCapital = (records.isEmpty && safeConfigured.isFinite && safeConfigured <= 0)
-            ? "¥ 0.00"
-            : Self.formatCapital(configuredCapital)
+        let hero = Self.resolveHeroDisplayMetrics(
+            isBalanceAvailable: options.isBalanceAvailable,
+            recordsEmpty: records.isEmpty,
+            safeConfigured: safeConfigured,
+            configuredCapital: configuredCapital,
+            initialCapital: options.initialCapital
+        )
+        self.totalCapital = hero.totalCapital
         self.initialCapitalShort = Self.formatInitialCapitalWanShort(options.initialCapital)
-
-        let metrics = (records.isEmpty && safeConfigured.isFinite && safeConfigured <= 0)
-            ? CapitalMetrics(deltaText: "¥ 0.00", deltaSign: .zero, returnText: "0.00%", returnSign: .zero)
-            : Self.computeCapitalMetrics(configured: configuredCapital, initial: options.initialCapital)
-        self.capitalDeltaText = metrics.deltaText
-        self.capitalDeltaSign = metrics.deltaSign
-        self.cumulativeReturnRateText = metrics.returnText
-        self.cumulativeReturnSign = metrics.returnSign
+        self.capitalDeltaText = hero.capitalMetrics.deltaText
+        self.capitalDeltaSign = hero.capitalMetrics.deltaSign
+        self.cumulativeReturnRateText = hero.capitalMetrics.returnText
+        self.cumulativeReturnSign = hero.capitalMetrics.returnSign
 
         let cacheCount = max(0, options.availableCacheCount ?? (sessionContext.hasCachedSets ? 1 : 0))
         self.isResuming = sessionContext.hasPending
@@ -217,6 +225,33 @@ public struct HomeContent: Equatable, Sendable {
     }
 
     // MARK: - 内部装配辅助
+
+    private struct HeroDisplayMetrics {
+        let totalCapital: String
+        let capitalMetrics: CapitalMetrics
+    }
+
+    private static func resolveHeroDisplayMetrics(
+        isBalanceAvailable: Bool,
+        recordsEmpty: Bool,
+        safeConfigured: Double,
+        configuredCapital: Double,
+        initialCapital: Double
+    ) -> HeroDisplayMetrics {
+        guard isBalanceAvailable else {
+            return HeroDisplayMetrics(
+                totalCapital: "—",
+                capitalMetrics: CapitalMetrics(deltaText: "—", deltaSign: .zero, returnText: "—", returnSign: .zero)
+            )
+        }
+        let totalCap = (recordsEmpty && safeConfigured.isFinite && safeConfigured <= 0)
+            ? "¥ 0.00"
+            : formatCapital(configuredCapital)
+        let metrics = (recordsEmpty && safeConfigured.isFinite && safeConfigured <= 0)
+            ? CapitalMetrics(deltaText: "¥ 0.00", deltaSign: .zero, returnText: "0.00%", returnSign: .zero)
+            : computeCapitalMetrics(configured: configuredCapital, initial: initialCapital)
+        return HeroDisplayMetrics(totalCapital: totalCap, capitalMetrics: metrics)
+    }
 
     private struct CapitalMetrics {
         let deltaText: String

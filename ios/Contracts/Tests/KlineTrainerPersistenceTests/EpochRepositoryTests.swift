@@ -636,4 +636,46 @@ struct EpochRepositoryTests {
         #expect(repairedArchived.initialCapital == 100_000)
         #expect(try db.listRecords(epochId: ep1.id, limit: nil).count == 1)
     }
+
+    @Test("非 STRICT 类型错乱（started_at='bad' 与 BLOB custom_name）返回 .dbCorrupted 不崩并可无损修复归档")
+    func repairActiveEpoch_mismatchedSQLiteStorageTypesThrowDbCorruptedAndSanitizeCleanly() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DefaultAppDB(dbPath: dir.appendingPathComponent("app.sqlite"))
+
+        let ep1 = try db.activeEpoch()
+        _ = try db.finalizeSession(
+            record: Self.makeRecord(
+                createdAt: 1_700_000_111,
+                totalCapital: ep1.initialCapital,
+                profit: 2_000,
+                epochId: ep1.id,
+                epochRevision: ep1.revision
+            ),
+            ops: [],
+            drawings: [],
+            sessionKey: "SK-ep1-type-check"
+        )
+        try db.resetAllTrainingProgress(toCapital: 150_000)
+        let ep2 = try db.activeEpoch()
+
+        try db.dbQueue.write { raw in
+            try raw.execute(
+                sql: "UPDATE training_epochs SET started_at = 'bad', custom_name = X'DEADBEEF' WHERE id = ?",
+                arguments: [ep1.id]
+            )
+        }
+        #expect(try db.activeEpoch().id == ep2.id)
+        #expect(throws: AppError.persistence(.dbCorrupted)) { _ = try db.listEpochs() }
+        #expect(throws: AppError.persistence(.dbCorrupted)) { _ = try db.loadLedgerSnapshot() }
+
+        try db.repairActiveEpochPreservingSettings()
+        let snapshot = try db.loadLedgerSnapshot()
+        #expect(snapshot.activeEpoch.id == ep2.id)
+        #expect(try db.activeBalance() == 150_000)
+        let repairedArchived = try #require(snapshot.epochs.first { $0.id == ep1.id })
+        #expect(repairedArchived.customName == nil)
+        #expect(repairedArchived.startedAt == 1_700_000_111)
+        #expect(try db.listRecords(epochId: ep1.id, limit: nil).count == 1)
+    }
 }

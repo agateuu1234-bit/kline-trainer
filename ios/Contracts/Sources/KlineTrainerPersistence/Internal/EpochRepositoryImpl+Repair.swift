@@ -10,7 +10,9 @@ extension EpochRepositoryImpl {
                    started_at, ended_at, status, revision
             FROM training_epochs ORDER BY id ASC
             """)
-        let activeRows = rows.filter { ($0["status"] as String?) == TrainingEpochStatus.active.rawValue }
+        let activeRows = rows.filter {
+            String.fromDatabaseValue($0["status"]) == TrainingEpochStatus.active.rawValue
+        }
         if activeRows.count == 1,
            let validActive = try? epochFromRow(activeRows[0]) {
             if !rows.allSatisfy({ (try? epochFromRow($0)) != nil }) {
@@ -28,13 +30,12 @@ extension EpochRepositoryImpl {
         let now = Int64(Date().timeIntervalSince1970)
         var usedNumbers = Set(rows.compactMap { row -> Int? in
             guard (try? epochFromRow(row)) != nil,
-                  let st = row["status"] as String?,
-                  st == TrainingEpochStatus.archived.rawValue else { return nil }
+                  String.fromDatabaseValue(row["status"]) == TrainingEpochStatus.archived.rawValue else { return nil }
             return Int.fromDatabaseValue(row["epoch_number"])
         })
         for row in rows {
             let isCorrupt = (try? epochFromRow(row)) == nil
-            let isActive = (row["status"] as String?) == TrainingEpochStatus.active.rawValue
+            let isActive = String.fromDatabaseValue(row["status"]) == TrainingEpochStatus.active.rawValue
             guard isActive || isCorrupt else { continue }
             try sanitizeOrDeleteEpochRow(db, row: row, now: now, defaultCapital: defaultCapital, usedNumbers: &usedNumbers)
         }
@@ -89,7 +90,9 @@ extension EpochRepositoryImpl {
         defaultCapital: Double,
         usedNumbers: inout Set<Int>
     ) throws {
-        let rowId: Int64 = row["id"]
+        guard let rowId = Int64.fromDatabaseValue(row["id"]) else {
+            throw AppError.persistence(.dbCorrupted)
+        }
         let count = try Int.fetchOne(
             db, sql: "SELECT COUNT(*) FROM training_records WHERE epoch_id = ?", arguments: [rowId]
         ) ?? 0
@@ -115,13 +118,16 @@ extension EpochRepositoryImpl {
         let endedAt = max(now, max(startedAt, maxCreated))
         let rawRev = Int64.fromDatabaseValue(row["revision"]) ?? 1
         let revision: Int64 = rawRev >= 1 ? rawRev : 1
+        let customName = String.fromDatabaseValue(row["custom_name"])
+        let note = String.fromDatabaseValue(row["note"])
         try db.execute(
             sql: """
                 UPDATE training_epochs
-                SET epoch_number = ?, initial_capital = ?, started_at = ?, ended_at = ?, status = 'archived', revision = ?
+                SET epoch_number = ?, custom_name = ?, note = ?, initial_capital = ?,
+                    started_at = ?, ended_at = ?, status = 'archived', revision = ?
                 WHERE id = ?
                 """,
-            arguments: [epochNum, initialCap, startedAt, endedAt, revision, rowId]
+            arguments: [epochNum, customName, note, initialCap, startedAt, endedAt, revision, rowId]
         )
     }
 

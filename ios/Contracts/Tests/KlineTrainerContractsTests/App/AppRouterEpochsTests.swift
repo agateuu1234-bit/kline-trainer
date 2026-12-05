@@ -411,11 +411,26 @@ struct AppRouterEpochsTests {
         #expect(h.router.hasEpochCorruption == false)
         h.repo.activeEpochOverrideError = nil
 
-        // Non-epoch .dbCorrupted（如 training_records 损坏）而轮次表健康 -> 不置 hasEpochCorruption
+        // Non-epoch .dbCorrupted（如 training_records 损坏）而轮次表健康 -> 不置 hasEpochCorruption，且热刷新保留已提交健康快照
         h.repo.failNextLoadLedgerSnapshot = .persistence(.dbCorrupted)
         h.repo.failNextLoadIgnoringPending = .persistence(.dbCorrupted)
         await h.router.loadHome()
         #expect(h.router.hasEpochCorruption == false)
+        #expect(h.router.homeContent.isBalanceAvailable == true)
+        #expect(h.router.homeContent.configuredCapital == 120_000)
+        #expect(h.router.homeContent.isCapitalExhausted == false)
+
+        // 冷启动即遇到非轮次 .dbCorrupted -> 显式展示不可用余额 "—"，绝不伪装成破产重置
+        let cold = makeHarness(initialCapital: 100_000, totalCapital: 120_000)
+        cold.repo.failNextLoadLedgerSnapshot = .persistence(.dbCorrupted)
+        cold.repo.failNextLoadIgnoringPending = .persistence(.dbCorrupted)
+        await cold.router.loadHome()
+        #expect(cold.router.hasEpochCorruption == false)
+        #expect(cold.router.homeContent.isBalanceAvailable == false)
+        #expect(cold.router.homeContent.isCapitalExhausted == false)
+        #expect(cold.router.homeContent.totalCapital == "—")
+        #expect(cold.router.homeContent.capitalDeltaText == "—")
+        #expect(cold.router.homeContent.cumulativeReturnRateText == "—")
 
         // listEpochs 真 .dbCorrupted（仅已归档期损坏、活跃期健康）-> 置 hasEpochCorruption = true
         h.repo.failNextLoadLedgerSnapshot = .persistence(.dbCorrupted)
@@ -751,6 +766,17 @@ struct AppRouterEpochsTests {
         #expect(h.router.homeContent.activeEpochBadgeText == "震荡突破轮")
         #expect(h.router.homeContent.rows.first?.replayInProgress == true)
         #expect(h.router.epochActionErrorMessage != nil)
+        #expect(h.router.operationPhase == .idle)
+
+        // 4. deleteArchivedEpoch 提交成功后若重读失败，保留已删除后的本地快照与余额，并上报刷新失败文案
+        h.router.clearEpochActionError()
+        let archivedId = try #require(h.router.epochs.first(where: { !$0.isActive })?.id)
+        h.repo.failNextLoadLedgerSnapshot = .persistence(.ioError("post-delete reload"))
+        await h.router.deleteArchivedEpoch(id: archivedId)
+        #expect(h.router.homeContent.archivedEpochCount == 0)
+        #expect(h.router.homeContent.isBalanceAvailable == true)
+        #expect(h.router.homeContent.isCapitalExhausted == false)
+        #expect(h.router.epochActionErrorMessage?.contains("已删除历史存档，但刷新账本失败") == true)
         #expect(h.router.operationPhase == .idle)
     }
 }

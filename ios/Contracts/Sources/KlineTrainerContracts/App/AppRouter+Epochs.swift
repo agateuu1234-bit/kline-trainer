@@ -64,7 +64,8 @@ public extension AppRouter {
                 epochCorrupt = false
             }
             hasEpochCorruption = epochCorrupt
-            if !preserveSnapshotOnFailure {
+            let shouldPreserve = preserveSnapshotOnFailure || (!epochCorrupt && hasCommittedHomeSnapshot)
+            if !shouldPreserve {
                 records = []
                 analyticsReviewMarkers = [:]
                 homeContent = AppRouter.emptyHome(hasConfigError: settings.loadError != nil || epochCorrupt)
@@ -122,17 +123,22 @@ public extension AppRouter {
             try await Task.detached(priority: .userInitiated) {
                 try repo.deleteArchivedEpoch(id: id)
             }.value
-            cancelAnalyticsLoadAndResetSpinner()
-            pruneDeletedEpochState(id: id)
-            if case .epoch(let sel) = analyticsScope, sel == id {
-                analyticsScope = .activeEpoch
-                analyticsRange = .all
-            }
-            rebuildAnalyticsSnapshot()
-            applyOptimisticArchivedCountToHome()
-            _ = try await performLoadHome()
         } catch {
             epochActionErrorMessage = (error as? AppError)?.userMessage ?? "删除历史存档失败"
+            return
+        }
+        cancelAnalyticsLoadAndResetSpinner()
+        pruneDeletedEpochState(id: id)
+        if case .epoch(let sel) = analyticsScope, sel == id {
+            analyticsScope = .activeEpoch
+            analyticsRange = .all
+        }
+        rebuildAnalyticsSnapshot()
+        applyOptimisticArchivedCountToHome()
+        do {
+            _ = try await performLoadHome(preserveSnapshotOnFailure: true)
+        } catch {
+            epochActionErrorMessage = "已删除历史存档，但刷新账本失败：\((error as? AppError)?.userMessage ?? "请重试")"
         }
     }
 
@@ -146,6 +152,7 @@ public extension AppRouter {
         defer { transitionToIdleAndRefreshAnalyticsIfNeeded() }
 
         try await settings.resetAllProgress()
+        hasCommittedHomeSnapshot = false
         activeModal = nil
         analyticsScope = .activeEpoch
         analyticsRange = .all
@@ -162,6 +169,7 @@ public extension AppRouter {
         defer { transitionToIdleAndRefreshAnalyticsIfNeeded() }
 
         try await settings.updateInitialCapitalAndReset(to: capital)
+        hasCommittedHomeSnapshot = false
         activeModal = nil
         analyticsScope = .activeEpoch
         analyticsRange = .all
@@ -179,6 +187,7 @@ public extension AppRouter {
 
         if settings.loadError != nil {
             try await settings.forceResetAndReload(confirmation: SettingsResetConfirmation())
+            hasCommittedHomeSnapshot = false
             guard try await performLoadHome() == .committed else {
                 throw AppError.internalError(module: "P4-Epoch", detail: "post-reset reload superseded")
             }
@@ -209,6 +218,7 @@ public extension AppRouter {
             try repo.repairActiveEpochPreservingSettings()
             return try repo.activeBalance()
         }
+        hasCommittedHomeSnapshot = false
         analyticsScope = .activeEpoch
         analyticsRange = .all
         let postOutcome = try await performLoadHome()
@@ -307,6 +317,7 @@ extension AppRouter {
     }
 
     private func applyLoadedHomeSnapshot(_ snapshot: EpochLedgerSnapshot, availableCount: Int) {
+        hasCommittedHomeSnapshot = true
         hasEpochCorruption = false
         epochs = snapshot.epochs
         activeEpoch = snapshot.activeEpoch
@@ -446,7 +457,8 @@ extension AppRouter {
                 availableCacheCount: homeContent.availableCacheCount,
                 hasConfigError: homeContent.hasConfigError,
                 activeEpochTitle: activeEpoch?.displayName ?? homeContent.activeEpochBadgeText,
-                archivedEpochCount: archivedCount
+                archivedEpochCount: archivedCount,
+                isBalanceAvailable: homeContent.isBalanceAvailable
             )
         )
     }
