@@ -24,18 +24,56 @@ public struct AnalyticsView: View {
     private let isLoading: Bool
     private let errorMessage: String?
     private let actions: AnalyticsViewActions
+    private let epochPresentation: AnalyticsEpochPresentation
+    private let epochActions: AnalyticsEpochActions
+    @State private var isArchiveSheetPresented = false
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
         content: AnalyticsContent,
         isLoading: Bool,
         errorMessage: String?,
-        actions: AnalyticsViewActions
+        actions: AnalyticsViewActions,
+        epochPresentation: AnalyticsEpochPresentation = .empty,
+        epochActions: AnalyticsEpochActions = .noop
     ) {
         self.content = content
         self.isLoading = isLoading
         self.errorMessage = errorMessage
         self.actions = actions
+        self.epochPresentation = epochPresentation
+        self.epochActions = epochActions
+    }
+
+    private var summaries: [EpochSummaryRow] {
+        EpochArchiveContent.buildSummaries(
+            epochs: epochPresentation.epochs,
+            records: epochPresentation.allRecords
+        )
+    }
+
+    private var activeSummary: EpochSummaryRow? {
+        summaries.first(where: { $0.isActive })
+    }
+
+    private var selectedEpochSummary: EpochSummaryRow? {
+        guard case .epoch(let id) = epochPresentation.selectedScope else { return nil }
+        return summaries.first(where: { $0.id == id })
+    }
+
+    private var isViewingArchivedEpoch: Bool {
+        guard case .epoch = epochPresentation.selectedScope,
+              let summary = selectedEpochSummary else { return false }
+        return !summary.isActive
+    }
+
+    private var archivedSessionRows: [EpochSessionRow] {
+        guard case .epoch(let id) = epochPresentation.selectedScope else { return [] }
+        let scoped = epochPresentation.allRecords.filter { $0.epochId == id }
+        return EpochArchiveContent.buildSessions(
+            records: scoped,
+            reviewMarkers: epochPresentation.reviewMarkers
+        )
     }
 
     public var body: some View {
@@ -43,23 +81,20 @@ public struct AnalyticsView: View {
             topNavigationBar
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if !epochPresentation.epochs.isEmpty {
+                        AnalyticsEpochBarView(
+                            presentation: epochPresentation,
+                            activeSummary: activeSummary,
+                            selectedEpochSummary: selectedEpochSummary,
+                            onOpenArchiveSheet: { isArchiveSheetPresented = true }
+                        )
+                    }
                     rangeSelector
                     statusBanners
-                    if content.isEmpty {
-                        emptyStateCard
-                    } else {
-                        AnalyticsEquityCardView(
-                            overview: content.overview,
-                            points: content.equityPoints
-                        )
-                        AnalyticsDistributionCardView(summary: content.distribution)
-                        AnalyticsDisciplineCardView(
-                            discipline: content.discipline,
-                            sessionCount: content.sessionCount
-                        )
-                        AnalyticsTradeDiagnosticsCardView(diagnostics: content.diagnostics)
-                        AnalyticsExtremesCardView(
-                            summary: content.extremes,
+                    analyticsCardsSection
+                    if isViewingArchivedEpoch {
+                        AnalyticsEpochRecordsCardView(
+                            rows: archivedSessionRows,
                             onSelectRecord: actions.onSelectRecord
                         )
                     }
@@ -71,6 +106,39 @@ public struct AnalyticsView: View {
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
+        .sheet(isPresented: $isArchiveSheetPresented) {
+            EpochArchiveSheetView(presentation: epochPresentation, actions: epochActions)
+        }
+    }
+
+    @ViewBuilder
+    private var analyticsCardsSection: some View {
+        if content.isEmpty && !content.hasAuthoritativeHero {
+            emptyStateCard
+            if epochPresentation.selectedScope == .career && content.diagnostics.hasDiagnosticData {
+                AnalyticsTradeDiagnosticsCardView(diagnostics: content.diagnostics)
+            }
+        } else if content.isEmpty && content.hasAuthoritativeHero {
+            AnalyticsEquityCardView(
+                overview: content.overview,
+                points: content.equityPoints
+            )
+        } else {
+            AnalyticsEquityCardView(
+                overview: content.overview,
+                points: content.equityPoints
+            )
+            AnalyticsDistributionCardView(summary: content.distribution)
+            AnalyticsDisciplineCardView(
+                discipline: content.discipline,
+                sessionCount: content.sessionCount
+            )
+            AnalyticsTradeDiagnosticsCardView(diagnostics: content.diagnostics)
+            AnalyticsExtremesCardView(
+                summary: content.extremes,
+                onSelectRecord: actions.onSelectRecord
+            )
+        }
     }
 
     private var topNavigationBar: some View {

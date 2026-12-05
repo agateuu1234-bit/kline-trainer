@@ -33,17 +33,23 @@ public struct SettingsPanelActions {
     public let onSaveAndResetInitialCapital: (Double) async throws -> Void
     public let onClose: (() -> Void)?
     public let onDataChanged: (() -> Void)?
+    public let onRetryLedgerReload: (() async -> Void)?
+    public let onForceResetSettings: (() async throws -> Void)?
 
     public init(
         onConfirmReset: @escaping () async throws -> Void,
         onSaveAndResetInitialCapital: @escaping (Double) async throws -> Void,
         onClose: (() -> Void)? = nil,
-        onDataChanged: (() -> Void)? = nil
+        onDataChanged: (() -> Void)? = nil,
+        onRetryLedgerReload: (() async -> Void)? = nil,
+        onForceResetSettings: (() async throws -> Void)? = nil
     ) {
         self.onConfirmReset = onConfirmReset
         self.onSaveAndResetInitialCapital = onSaveAndResetInitialCapital
         self.onClose = onClose
         self.onDataChanged = onDataChanged
+        self.onRetryLedgerReload = onRetryLedgerReload
+        self.onForceResetSettings = onForceResetSettings
     }
 }
 
@@ -51,6 +57,7 @@ public struct SettingsPanel: View {
     private let dependencies: SettingsPanelDependencies
     private let actions: SettingsPanelActions
     private let initialRoute: SettingsRoute
+    private let epochCorruptionMessage: String?
 
     @State private var path: [SettingsRoute]
     @State private var cacheSummaryText: String
@@ -65,11 +72,13 @@ public struct SettingsPanel: View {
     public init(
         dependencies: SettingsPanelDependencies,
         actions: SettingsPanelActions,
-        initialRoute: SettingsRoute = .root
+        initialRoute: SettingsRoute = .root,
+        epochCorruptionMessage: String? = nil
     ) {
         self.dependencies = dependencies
         self.actions = actions
         self.initialRoute = initialRoute
+        self.epochCorruptionMessage = epochCorruptionMessage
         self._path = State(initialValue: initialRoute == .root ? [] : [initialRoute])
         self._cacheSummaryText = State(
             initialValue: dependencies.initialCacheCount.map { "\($0) 组" } ?? ""
@@ -241,70 +250,14 @@ public struct SettingsPanel: View {
     }
 
     private var systemStatusSection: some View {
-        let hasError = dependencies.settings.loadError != nil
-        return Section("系统与状态") {
-            HStack(spacing: 10) {
-                SettingsRowBadge(
-                    systemName: hasError ? "exclamationmark.shield" : "checkmark.shield",
-                    color: hasError
-                        ? HomeSurfaceTheme.profitColor(for: colorScheme)
-                        : HomeSurfaceTheme.lossColor(for: colorScheme)
-                )
-                Text("本地数据完整性")
-                Spacer()
-                Text(hasError ? "配置待恢复" : "正常")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(
-                        hasError
-                            ? HomeSurfaceTheme.profitColor(for: colorScheme)
-                            : HomeSurfaceTheme.lossColor(for: colorScheme)
-                    )
-            }
-
-            if hasError {
-                Button {
-                    Task { await retrySettingsReload() }
-                } label: {
-                    HStack(spacing: 10) {
-                        SettingsRowBadge(
-                            systemName: "arrow.clockwise",
-                            color: HomeSurfaceTheme.warningColor(for: colorScheme)
-                        )
-                        Text("重试读取设置")
-                    }
-                }
-                .disabled(isRecovering)
-
-                if !recoveryMessage.isEmpty {
-                    Text(recoveryMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Button(role: .destructive) {
-                        Task { await forceResetSettings() }
-                    } label: {
-                        HStack(spacing: 10) {
-                            SettingsRowBadge(
-                                systemName: "trash",
-                                color: HomeSurfaceTheme.profitColor(for: colorScheme)
-                            )
-                            Text("恢复为默认设置")
-                        }
-                    }
-                    .disabled(isRecovering)
-                }
-            }
-
-            HStack(spacing: 10) {
-                SettingsRowBadge(systemName: "info.circle", color: .gray)
-                Text("契约与数据版本")
-                Spacer()
-                Text("Contract \(CONTRACT_VERSION) · Schema v\(TRAINING_SET_SCHEMA_VERSION)")
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-        }
+        SettingsPanelRecoverySection(
+            hasSettingsError: dependencies.settings.loadError != nil,
+            epochCorruptionMessage: epochCorruptionMessage,
+            recoveryMessage: recoveryMessage,
+            isRecovering: isRecovering,
+            onRetry: { Task { await retrySettingsReload() } },
+            onRepair: { Task { await forceResetSettings() } }
+        )
     }
 
     @ViewBuilder
@@ -401,8 +354,20 @@ private extension SettingsPanel {
     func retrySettingsReload() async {
         isRecovering = true
         defer { isRecovering = false }
+        if dependencies.settings.loadError == nil, let onRetry = actions.onRetryLedgerReload {
+            await onRetry()
+            recoveryMessage = epochCorruptionMessage == nil ? "" : "账本轮次仍异常，可执行下方修复"
+            await refreshCacheSummary()
+            if epochCorruptionMessage == nil {
+                presentToast("账本已恢复")
+            }
+            return
+        }
         do {
             try await dependencies.settings.retryReload()
+            if let onRetry = actions.onRetryLedgerReload {
+                await onRetry()
+            }
             recoveryMessage = ""
             await refreshCacheSummary()
             actions.onDataChanged?()
@@ -416,11 +381,15 @@ private extension SettingsPanel {
         isRecovering = true
         defer { isRecovering = false }
         do {
-            try await dependencies.settings.forceResetAndReload(confirmation: SettingsResetConfirmation())
+            if let onForceReset = actions.onForceResetSettings {
+                try await onForceReset()
+            } else {
+                try await dependencies.settings.forceResetAndReload(confirmation: SettingsResetConfirmation())
+            }
             recoveryMessage = ""
             await refreshCacheSummary()
             actions.onDataChanged?()
-            presentToast("已恢复为默认设置")
+            presentToast(dependencies.settings.loadError == nil ? "已修复活跃轮次" : "已恢复为默认设置")
         } catch {
             recoveryMessage = "恢复失败：\((error as? AppError)?.userMessage ?? "未知错误")"
         }
@@ -440,19 +409,6 @@ private extension SettingsPanel {
             try? await Task.sleep(for: .seconds(2))
             toast.expire(token: token)
         }
-    }
-}
-
-struct SettingsRowBadge: View {
-    let systemName: String
-    let color: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 26, height: 26)
-            .background(color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 

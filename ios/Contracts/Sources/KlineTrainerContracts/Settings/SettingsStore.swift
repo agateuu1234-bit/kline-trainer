@@ -105,9 +105,32 @@ public final class SettingsStore {
         try await task.value
     }
 
-    /// 保存自定义初始资金并同步重置当前资金为新值（保留历史训练记录，仅清未完成对局）。
-    /// 串行化于 pendingMutations；先持久化 initial_capital（不改 total_capital），成功即提交内存 initialCapital，
-    /// 再调 TrainingResetPort 重置权威 total_capital，避免 port 失败时内存与 DB 出现 split-brain。
+    /// 串行化自定义账本写操作并同步更新内存 authoritative totalCapital（M0.4 边界）。
+    public func serializeLedgerMutation(
+        _ operation: @escaping @Sendable () throws -> Double
+    ) async throws {
+        if let e = _loadError { throw e }
+        let prev = pendingMutations
+        let task = Task { [weak self, operation] in
+            _ = try? await prev?.value
+            guard self != nil else { return }
+            let updatedCapital = try await Task.detached(priority: .userInitiated) {
+                do {
+                    return try operation()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw (error as? AppError) ?? AppError.persistence(.ioError("ledger_mutation_failed"))
+                }
+            }.value
+            self?.settings.totalCapital = updatedCapital
+        }
+        pendingMutations = task
+        try await task.value
+    }
+
+    /// 保存自定义初始资金并单事务原子重置当前轮次与资金为新值（保留历史存档，仅清未完成对局）。
+    /// 串行化于 pendingMutations；直接走单个原子 port 事务，提交成功后再同步内存 initialCapital 与 totalCapital。
     public func updateInitialCapitalAndReset(to capital: Double) async throws {
         if let e = _loadError { throw e }
         guard capital.isFinite, AppSettings.initialCapitalRange.contains(capital) else {
@@ -120,19 +143,10 @@ public final class SettingsStore {
         let task = Task { [weak self, capital, port] in
             _ = try? await prev?.value
             guard let self = self else { return }
-            var copy = self.settings
-            copy.initialCapital = capital
-            let snapshot = copy
-            let dao = self.settingsDAO
-            try await Task.detached(priority: .userInitiated) {
-                try dao.saveSettings(snapshot)
-            }.value
-            var committed = snapshot
-            committed.totalCapital = self.settings.totalCapital
-            self.settings = committed
             try await Task.detached(priority: .userInitiated) { [port, capital] in
-                try port.resetAllTrainingProgress(toCapital: capital)
+                try port.updateInitialCapitalAndResetTrainingProgress(toCapital: capital)
             }.value
+            self.settings.initialCapital = capital
             self.settings.totalCapital = capital
         }
         pendingMutations = task

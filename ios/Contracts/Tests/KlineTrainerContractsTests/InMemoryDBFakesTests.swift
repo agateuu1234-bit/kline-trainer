@@ -472,16 +472,21 @@ final class InMemoryDBFakesTests: XCTestCase {
 
     /// I-1 (1) success: finalizeSession inserts into records, clears pending, finalizeCallCount == 1
     func test_finalizationPort_success_inserts_record_and_clears_pending() throws {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let active = ledger.activeEpoch()
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
 
-        // 预存一个 pending，验证 finalize 后被清除
-        try pending.savePending(makePending(filename: "S001.sqlite"))
+        // 预存一个 pending，验证 finalize 后被清除（匹配 sessionKey）
+        try pending.savePending(makePending(
+            filename: "S001.sqlite", sessionKey: "SK-1",
+            epochId: active.id, epochRevision: active.revision))
         XCTAssertNotNil(try pending.loadPending())
 
         let id = try port.finalizeSession(
-            record: makeRecord(id: nil), ops: [makeOp(direction: .buy)],
+            record: makeRecord(id: nil, total: 100_000, epochId: active.id, epochRevision: active.revision),
+            ops: [makeOp(direction: .buy)],
             drawings: [makeDrawing()], sessionKey: "SK-1").id
 
         XCTAssertEqual(port.finalizeCallCount, 1)
@@ -493,19 +498,22 @@ final class InMemoryDBFakesTests: XCTestCase {
 
     /// I-1 (2) atomic fail injection: failNextFinalize → throw, ZERO state change; keyed not poisoned
     func test_finalizationPort_failNextFinalize_throws_and_leaves_zero_state_change() throws {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let active = ledger.activeEpoch()
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
 
         // 预存一个 pending
-        try pending.savePending(makePending(filename: "S001.sqlite"))
+        try pending.savePending(makePending(filename: "S001.sqlite", epochId: active.id, epochRevision: active.revision))
 
         // 注入错误
         port.failNextFinalize = AppError.persistence(.ioError("inject-test"))
 
         XCTAssertThrowsError(
-            try port.finalizeSession(record: makeRecord(id: nil), ops: [],
-                                     drawings: [], sessionKey: "SK-atomic")
+            try port.finalizeSession(
+                record: makeRecord(id: nil, total: 100_000, epochId: active.id, epochRevision: active.revision),
+                ops: [], drawings: [], sessionKey: "SK-atomic")
         ) { err in
             guard case AppError.persistence(.ioError) = err else {
                 XCTFail("expected .persistence(.ioError), got \(err)"); return
@@ -519,8 +527,9 @@ final class InMemoryDBFakesTests: XCTestCase {
         XCTAssertNotNil(try pending.loadPending())
 
         // 同 key 后续成功不受毒：keyed map 未被污染
-        let id = try port.finalizeSession(record: makeRecord(id: nil), ops: [],
-                                          drawings: [], sessionKey: "SK-atomic").id
+        let id = try port.finalizeSession(
+            record: makeRecord(id: nil, total: 100_000, epochId: active.id, epochRevision: active.revision),
+            ops: [], drawings: [], sessionKey: "SK-atomic").id
         XCTAssertEqual(port.finalizeCallCount, 2)
         XCTAssertEqual(try records.listRecords(limit: nil).count, 1)
         XCTAssertEqual(id, 1)
@@ -528,36 +537,53 @@ final class InMemoryDBFakesTests: XCTestCase {
 
     /// I-1 (3) idempotent same-key: two calls with same sessionKey → same id, count stays 1
     func test_finalizationPort_idempotent_same_key_returns_same_id() throws {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let active = ledger.activeEpoch()
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
 
-        let id1 = try port.finalizeSession(record: makeRecord(id: nil), ops: [],
-                                           drawings: [], sessionKey: "SK-idem").id
+        let id1 = try port.finalizeSession(
+            record: makeRecord(id: nil, total: 100_000, epochId: active.id, epochRevision: active.revision),
+            ops: [], drawings: [], sessionKey: "SK-idem").id
         XCTAssertEqual(try records.listRecords(limit: nil).count, 1)
 
-        // 在两次调用之间存入一个 stale pending
-        try pending.savePending(makePending(filename: "stale.sqlite"))
-        XCTAssertNotNil(try pending.loadPending())
+        // 在两次调用之间存入一个同 key pending 与一个无关 pending 验证保护
+        try pending.savePending(makePending(
+            filename: "stale.sqlite", sessionKey: "SK-other",
+            epochId: active.id, epochRevision: active.revision))
+        let id2Unrelated = try port.finalizeSession(
+            record: makeRecord(id: nil, total: 100_000, epochId: active.id, epochRevision: active.revision),
+            ops: [], drawings: [], sessionKey: "SK-idem").id
+        XCTAssertEqual(id1, id2Unrelated)
+        XCTAssertNotNil(try pending.loadPending())                     // 无关 sessionKey 的 pending 保留
 
-        let id2 = try port.finalizeSession(record: makeRecord(id: nil), ops: [],
-                                           drawings: [], sessionKey: "SK-idem").id
+        try pending.savePending(makePending(
+            filename: "stale.sqlite", sessionKey: "SK-idem",
+            epochId: active.id, epochRevision: active.revision))
+        let id2 = try port.finalizeSession(
+            record: makeRecord(id: nil, total: 100_000, epochId: active.id, epochRevision: active.revision),
+            ops: [], drawings: [], sessionKey: "SK-idem").id
 
         XCTAssertEqual(id1, id2)
         XCTAssertEqual(try records.listRecords(limit: nil).count, 1)  // 仍只有 1 条
-        XCTAssertNil(try pending.loadPending())                        // 第二次调用也清了 pending
+        XCTAssertNil(try pending.loadPending())                        // 匹配 sessionKey 的 pending 被清理
     }
 
     /// I-1 (4) distinct keys → two different ids, records count 2
     func test_finalizationPort_distinct_keys_produce_two_ids() throws {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let active = ledger.activeEpoch()
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
 
-        let id1 = try port.finalizeSession(record: makeRecord(id: nil, profit: 100), ops: [],
-                                           drawings: [], sessionKey: "SK-A").id
-        let id2 = try port.finalizeSession(record: makeRecord(id: nil, profit: 200), ops: [],
-                                           drawings: [], sessionKey: "SK-B").id
+        let id1 = try port.finalizeSession(
+            record: makeRecord(id: nil, profit: 100, total: 100_000, epochId: active.id, epochRevision: active.revision),
+            ops: [], drawings: [], sessionKey: "SK-A").id
+        let id2 = try port.finalizeSession(
+            record: makeRecord(id: nil, profit: 200, total: 100_100, epochId: active.id, epochRevision: active.revision),
+            ops: [], drawings: [], sessionKey: "SK-B").id
 
         XCTAssertNotEqual(id1, id2)
         XCTAssertEqual(try records.listRecords(limit: nil).count, 2)
@@ -585,15 +611,50 @@ final class InMemoryDBFakesTests: XCTestCase {
         XCTAssertEqual(try repo.listRecords(limit: nil).count, 200)
     }
 
+    func test_inMemoryAppLedger_deleteArchivedEpochClearsSessionKeysAndCorruptResetAbortsPreClear() throws {
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let recordRepo = InMemoryRecordRepository(ledger: ledger)
+        let pendingRepo = InMemoryPendingTrainingRepository()
+        let replayRepo = InMemoryPendingReplayRepository()
+        ledger.attach(pending: pendingRepo, replay: replayRepo)
+        let fin = InMemorySessionFinalizationPort(ledger: ledger, records: recordRepo, pending: pendingRepo)
+        let ep1 = ledger.activeEpoch()
+
+        let rec = makeRecord(id: nil, createdAt: 10, profit: 1_000, total: 100_000, epochId: ep1.id, epochRevision: ep1.revision)
+        let r1 = try fin.finalizeSession(record: rec, ops: [], drawings: [], sessionKey: "SK-archived-1")
+        try ledger.resetProgress(toCapital: 100_000, updateInitialCapital: false)
+        try ledger.deleteArchivedEpoch(id: ep1.id)
+
+        // 原 sessionKey 已被删档清理，再次使用相同 sessionKey 在新期结算不会命中已删除记录 ID
+        let ep2 = ledger.activeEpoch()
+        let rec2 = makeRecord(id: nil, createdAt: 20, profit: 2_000, total: 100_000, epochId: ep2.id, epochRevision: ep2.revision)
+        let r2 = try fin.finalizeSession(record: rec2, ops: [], drawings: [], sessionKey: "SK-archived-1")
+        XCTAssertNotEqual(r2.id, r1.id)
+
+        // 坏活跃期状态下调用 resetProgress 先拦截并保留 pending
+        let p = try makePending(filename: "s.sqlite", epochId: ep2.id, epochRevision: ep2.revision)
+        try pendingRepo.savePending(p)
+        ledger.setCorruptActiveEpochForTesting(true)
+        XCTAssertThrowsError(try ledger.resetProgress(toCapital: 50_000, updateInitialCapital: false))
+        XCTAssertNotNil(try pendingRepo.loadPending())
+    }
+
     // MARK: - Helpers
 
-    private func makeRecord(id: Int64?, createdAt: Int64 = 0, profit: Double = 0, total: Double = 1000) -> TrainingRecord {
+    private func makeRecord(
+        id: Int64?,
+        createdAt: Int64 = 0,
+        profit: Double = 0,
+        total: Double = 1000,
+        epochId: Int64? = nil,
+        epochRevision: Int64? = nil
+    ) -> TrainingRecord {
         TrainingRecord(id: id, trainingSetFilename: "x.sqlite", createdAt: createdAt,
                        stockCode: "000001", stockName: "S", startYear: 2020, startMonth: 1,
                        totalCapital: total, profit: profit, returnRate: 0, maxDrawdown: 0,
                        buyCount: 0, sellCount: 0,
                        feeSnapshot: FeeSnapshot(commissionRate: 0, minCommissionEnabled: false),
-                       finalTick: 0)
+                       finalTick: 0).withEpoch(id: epochId, revision: epochRevision)
     }
 
     private func makeOp(direction: TradeDirection) -> TradeOperation {
@@ -606,7 +667,12 @@ final class InMemoryDBFakesTests: XCTestCase {
         DrawingObject(toolType: .horizontal, anchors: [], isExtended: false, panelPosition: 0)
     }
 
-    private func makePending(filename: String) throws -> PendingTraining {
+    private func makePending(
+        filename: String,
+        sessionKey: String = "SK-test",
+        epochId: Int64? = nil,
+        epochRevision: Int64? = nil
+    ) throws -> PendingTraining {
         try PendingTraining(trainingSetFilename: filename, globalTickIndex: 0,
                         upperPeriod: .daily, lowerPeriod: .m15,
                         positionData: Data(), cashBalance: 0,
@@ -614,7 +680,8 @@ final class InMemoryDBFakesTests: XCTestCase {
                         tradeOperations: [], drawings: [],
                         startedAt: 0, accumulatedCapital: 0,
                         drawdown: .initial,
-                        sessionKey: "SK-test")
+                        sessionKey: sessionKey)
+            .withEpoch(id: epochId, revision: epochRevision)
     }
 }
 #endif

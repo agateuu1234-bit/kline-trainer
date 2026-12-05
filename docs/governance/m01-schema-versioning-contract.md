@@ -26,11 +26,11 @@
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.17"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.18"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
 | PostgreSQL schema（`schema.sql` migration id） | `0006_training_sets_relative_file_path` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
 | 训练组 SQLite `PRAGMA user_version` | `2` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
-| app.sqlite GRDB migration | `0010_v1.13_drawing_default_style` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
-| Swift 模型版本（`M0.3`） | `1.4` | Codable 字段 / 枚举 case 变更；联动顶层 |
+| app.sqlite GRDB migration | `0011_v1.18_training_epochs` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
+| Swift 模型版本（`M0.3`） | `1.5` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
 
 > **bump 记录（2026-05-25，Wave 1 顺位 8 E2）**：顶层 `CONTRACT_VERSION` `"1.4"` → `"1.5"`。触发 = E2 PositionManager typed throwing `init(from:)` 把 `position_data` 列从"任何字节"收紧为"合法否则拒收"，命中 §Bump 策略 **A 类"改既有语义"**。**无 DDL 变更**（`position_data` 仍 `TEXT NOT NULL`，收紧属 reader 侧语义），故仅 bump 顶层标识，三套存储 sub-version（PostgreSQL/训练组/app.sqlite）不变、不新增 migration 文件。详见 `kline_trainer_plan_v1.5.md` §4.2.7。
@@ -72,6 +72,10 @@
 > **bump 记录（2026-12-03，`training_sets.file_path` 相对文件名统一）**：顶层 `CONTRACT_VERSION` `"1.16"` → `"1.17"`。触发 = A 类「改既有语义 / 影响 DDL」：PostgreSQL migration `0006_training_sets_relative_file_path` 为 `training_sets` 新增 `ck_training_sets_file_path_relative` CHECK 约束与列注释，并将 `training_sets.file_path` 写入与消费语义统一为相对训练组根目录的单层规范 `.zip` 文件名（例如 `000001.SZ_1756656000.zip`）。三套存储 sub-version 中**仅 PostgreSQL schema** 同步 `0005_schema_version_fail_closed` → `0006_training_sets_relative_file_path`；训练组 SQLite `PRAGMA user_version`（`2`）、app.sqlite GRDB migration（`0010_v1.13_drawing_default_style`）、Swift 模型版本（`1.4`）与 `P2 journal states`（`v2`）均不变。
 >
 > ⚠️ **QMT Pilot 数据库兼容性影响**：因同步更新了 `backend/qmt_pilot_db.py` 中的 `CONTRACT_VERSION`（`"1.16"` → `"1.17"`）、`CANONICAL_SCHEMA_SHA256`（`b3ad4284…` → `050b9f72…`）及 `CANONICAL_BUSINESS_CATALOG_SHA256`（`0e3f46f4…` → `c0918b47…`），以及 `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`（头注释 md5 `b573b453…` → `e2a64237…`，校验总计 63 项），此前版本创建的既有 QMT pilot 数据库会在 `backend/qmt_pilot_db.py:2271-2277` 闸 1 因 schema SHA 与 `contract_version` 均不匹配而 fail-closed 拒绝复用（`schema_fingerprint_mismatch`）；恢复须另行经人工授权执行 `--reset` 重建，本 PR 严禁擅自重置任何 pilot 库状态。详见 `docs/superpowers/specs/2026-12-02-trainingset-relative-file-path-design.md`。
+
+> **bump 记录（2026-12-05，资金轮次与战绩存档 Training Epoch / Capital Ledger Archive）**：顶层 `CONTRACT_VERSION` `"1.17"` → `"1.18"`。触发 = A 类「影响 DDL / 改既有语义 / Codable 变更」：app.sqlite migration `0011_v1.18_training_epochs`（`user_version` 8 → 9）新增 `training_epochs` 与 `training_epoch_sequence`，为 `training_records` / `pending_training` 增列 `epoch_id` / `epoch_revision`，按 `1e-6` 链校与 3 分支算法平滑归档既有记录并保护首次开局前 `settings.total_capital` 缺失判据；Swift 模型版本 `1.4` → `1.5`（`TrainingEpoch*` Codable 模型，及 `TrainingRecord` / `PendingTraining` 兼容新增可选 Codable 字段 `epochId` / `epochRevision`）。PostgreSQL schema（`0006`）、训练组 SQLite `PRAGMA user_version`（`2`）及 `P2 journal states`（`v2`）均不变。
+>
+> ⚠️ **连带后果**：`backend/qmt_pilot_db.py` 已同步 `CONTRACT_VERSION = "1.18"`，`backend/publish_export.py` 与 `backend/publish_manifest.py` 采取显式 fail-closed 切换策略，拒绝 `"1.17"` 及更早版本的 pilot report 与 publish bundle；升级运维按「先升后端脚本 → 重出并发布 `"1.18"` bundle → 再发布 `"1.18"` App」顺序执行。详见 `docs/superpowers/specs/2026-12-05-training-epoch-archive-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 

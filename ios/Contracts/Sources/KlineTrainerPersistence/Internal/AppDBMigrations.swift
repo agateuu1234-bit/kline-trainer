@@ -90,11 +90,48 @@ enum AppDBMigrations {
     CREATE INDEX IF NOT EXISTS idx_journal_state ON download_acceptance_journal(state);
     """
 
-    static func makeMigrator() -> DatabaseMigrator {
+    private final class MigrationRunState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var markedFresh = false
+
+        func markFresh() {
+            lock.lock()
+            defer { lock.unlock() }
+            markedFresh = true
+        }
+
+        func isFresh() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return markedFresh
+        }
+    }
+
+    static func migrate(_ dbQueue: DatabaseQueue, upTo target: String? = nil) throws {
+        let isFresh: Bool = try dbQueue.read { db in
+            let hasMigrationsTable = try db.tableExists("grdb_migrations")
+            let userVersion = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+            return !hasMigrationsTable && userVersion == 0
+        }
+        let migrator = makeMigrator(isFreshDatabase: isFresh)
+        if let target {
+            try migrator.migrate(dbQueue, upTo: target)
+        } else {
+            try migrator.migrate(dbQueue)
+        }
+    }
+
+    static func makeMigrator(isFreshDatabase: Bool? = nil) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
+        let runState = MigrationRunState()
 
         // 0001：v1.4 baseline schema（fresh install 一次性建表）
         migrator.registerMigration("0001_v1.4_baseline") { db in
+            let hasRecordsTable = try db.tableExists("training_records")
+            let userVersion = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+            if !hasRecordsTable && userVersion == 0 {
+                runState.markFresh()
+            }
             try db.execute(sql: v1_4_baselineDDL)
         }
 
@@ -251,6 +288,11 @@ enum AppDBMigrations {
             try db.execute(sql: "ALTER TABLE pending_training ADD COLUMN drawing_default_style TEXT")
             try db.execute(sql: "ALTER TABLE pending_replay ADD COLUMN drawing_default_style TEXT")
             try db.execute(sql: "PRAGMA user_version = 8")
+        }
+
+        // 0011：资金轮次与战绩存档（v1.17→1.18）。
+        migrator.registerMigration("0011_v1.18_training_epochs") { db in
+            try migrate0011TrainingEpochs(db, effectiveIsFresh: isFreshDatabase ?? runState.isFresh())
         }
 
         return migrator

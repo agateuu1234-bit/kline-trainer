@@ -74,7 +74,27 @@ final class TrainingResetPortTests: XCTestCase {
         XCTAssertEqual(counts.1, 1)
         XCTAssertEqual(counts.2, 1)
         let uv: Int = try queue.read { d in try Int.fetchOne(d, sql: "PRAGMA user_version") ?? -1 }
-        XCTAssertEqual(uv, 8)   // 0010 后完整 migrator 终态 = 8（纯数据操作，无额外迁移）
+        XCTAssertEqual(uv, 9)   // 0011 后完整 migrator 终态 = 9（纯数据操作，无额外迁移）
+
+        let epochs = try db.listEpochs()
+        XCTAssertEqual(epochs.count, 2)
+        let active = try db.activeEpoch()
+        XCTAssertEqual(active.epochNumber, 2)
+        XCTAssertEqual(active.initialCapital, 100_000)
+        XCTAssertEqual(try db.listRecords(epochId: active.id, limit: nil).count, 0)
+        let archived = try XCTUnwrap(epochs.first { $0.status == .archived })
+        XCTAssertEqual(try db.listRecords(epochId: archived.id, limit: nil).count, 1)
+    }
+
+    func test_updateInitialCapitalAndResetTrainingProgress_updatesBothAndArchivesNonEmpty() throws {
+        try seedProgress()
+        try db.updateInitialCapitalAndResetTrainingProgress(toCapital: 600_000)
+        let settings = try db.loadSettings()
+        XCTAssertEqual(settings.initialCapital, 600_000)
+        XCTAssertEqual(settings.totalCapital, 600_000)
+        XCTAssertEqual(try db.activeEpoch().epochNumber, 2)
+        XCTAssertEqual(try db.activeEpoch().initialCapital, 600_000)
+        XCTAssertEqual(try db.listEpochs().count, 2)
     }
 
     // 幂等：空库重置也合法，只确保 capital。

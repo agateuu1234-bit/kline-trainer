@@ -65,4 +65,24 @@ public enum AppNavigationPathReducer {
         }
         return path
     }
+
+    @MainActor
+    public static func handlePathChange(
+        _ newPath: [AppNavigationDestination],
+        router: AppRouter,
+        reconcile: ([AppNavigationDestination]) -> Void
+    ) async {
+        if router.isAnalyticsPresented && !newPath.contains(.analytics) {
+            router.dismissAnalytics()
+        }
+        if router.activeTraining != nil && !newPath.contains(.training) {
+            let exited = await router.abortTrainingFromExternalPop()
+            if !exited {
+                reconcile(desiredPath(
+                    isAnalyticsPresented: router.isAnalyticsPresented,
+                    isTrainingActive: router.activeTraining != nil
+                ))
+            }
+        }
+    }
 }

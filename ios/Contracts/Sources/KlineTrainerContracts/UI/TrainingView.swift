@@ -59,17 +59,18 @@ struct DrawingAutosaveTriggersModifier: ViewModifier {
 }
 
 public struct TrainingView: View {
-    private let lifecycle: TrainingSessionLifecycle
-    private let onExit: () -> Void
-    private let onSessionEnded: (Int64?) -> Void
-    private let onReplaySettlement: (TrainingRecord) -> Void
+    internal let lifecycle: TrainingSessionLifecycle
+    internal let onExit: () -> Void
+    internal let onSessionEnded: (Int64?) -> Void
+    internal let onReplaySettlement: (TrainingRecord) -> Void
+    internal let teardownHooks: TrainingTeardownHooks
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @State private var didFinalize = false
-    @State private var finalizeFailed = false
-    @State private var finalizing = false      // R1-H2：in-flight 门，阻重试双击/并发 finalize Task
-    @State private var replaySettlementFailed = false  // 新需求10(A6)：replay 结算失败 → 可重试 alert
+    @State internal var finalizeFailed = false
+    @State internal var finalizing = false      // R1-H2：in-flight 门，阻重试双击/并发 finalize Task
+    @State internal var replaySettlementFailed = false  // 新需求10(A6)：replay 结算失败 → 可重试 alert
     @State private var tradeStrip: TradeStripRequest?
     @State private var typeRowExpanded = true      // 画线类型行收/展
     // 1a-iii 切片2 Task3：常驻样式面板替代长按卡片；面板上/下半区位置（Task4 已接 ⇅ 真行为——onTogglePosition
@@ -79,10 +80,10 @@ public struct TrainingView: View {
     @State private var confirmingEnd = false
     @State private var confirmingDeleteDrawing = false      // 1b-i PR-4：🗑 的删除确认框
     @State private var confirmingDeletePolylineNode = false // P1c-6：折线节点选中时 🗑 弹三选一确认框
-    @State private var backFailed = false      // §4.7a/§4.6：返回保存失败 → alert 重试/放弃（不丢数据）
-    @State private var exitInFlight = false   // 退出路径 in-flight 门（对齐 finalizing 模式）：阻返回/放弃双击并发触发 onExit
+    @State internal var backFailed = false      // §4.7a/§4.6：返回保存失败 → alert 重试/放弃（不丢数据）
+    @State internal var exitInFlight = false   // 退出路径 in-flight 门（对齐 finalizing 模式）：阻返回/放弃双击并发触发 onExit
     // Q13（codex R2-high）：安全退出**什么都没保住**时的诚实提示（既没落盘、磁盘上也没有旧存档）。
-    @State private var cannotPreserveOnExit = false
+    @State internal var cannotPreserveOnExit = false
     // 「保不住」的成因决定说法与建议（Opus 对抗评审 + codex R5-medium）：三种成因的补救动作互不相同，
     // 压成一种就必然对另两种说假话。
     // ⚠️ 「清理存储空间」这条建议的性质**按目的而定**（2026-09-06 订正，见 cannotPreserveCopy）：
@@ -91,7 +92,7 @@ public struct TrainingView: View {
     //    那支存在「写库刚刚成功、只是数据文件被淘汰」的路径（Kimi R15-low），所以文案里一律带「若」。
     //    ⛔ 本段曾写着「文件被清理 / 存档读不出来时，清理存储空间都是无效建议」，那是只按前一个
     //    目的下的结论；照旧文去改会把 `.trainingSetMissing` 支的新文案当违规改回去（Kimi R8-medium）。
-    @State private var cannotPreserveReason: TrainingSessionCoordinator.CheckpointStatus = .none
+    @State internal var cannotPreserveReason: TrainingSessionCoordinator.CheckpointStatus = .none
     // Q13（codex R2-medium）：弃局**没做成**时的诚实提示（清槽失败 → 会话仍在，绝不能假装已退出）。
     // ⛔ 承载**来源**而非 Bool（codex R6-high）：两个弹窗的「放弃」都会失败，丢掉来源就只能猜一个回。
     //    猜错的代价不对称 —— 把中途返回的用户送进结算弹窗，一点「重试」就把没打完的局入账。
@@ -102,21 +103,29 @@ public struct TrainingView: View {
     // review-redesign Task 13：复盘「结束」保存弹窗 + 专用失败态（不复用 backFailed——那会误走
     // lifecycle.back()=review no-op saveProgress，丢已 drain 的 saved）。
     @State private var confirmingEndReview = false
-    private enum ReviewEndAction { case back, save, discard }
-    @State private var reviewFailedAction: ReviewEndAction?
+    internal enum ReviewEndAction { case back, save, discard }
+    @State internal var reviewFailedAction: ReviewEndAction?
     @State private var drawingSettingsPresented = false
 
     public init(lifecycle: TrainingSessionLifecycle,
                 onExit: @escaping () -> Void,
                 onSessionEnded: @escaping (Int64?) -> Void,
-                onReplaySettlement: @escaping (TrainingRecord) -> Void) {
+                onReplaySettlement: @escaping (TrainingRecord) -> Void,
+                teardownHooks: TrainingTeardownHooks? = nil) {
         self.lifecycle = lifecycle
         self.onExit = onExit
         self.onSessionEnded = onSessionEnded
         self.onReplaySettlement = onReplaySettlement
+        self.teardownHooks = teardownHooks ?? TrainingTeardownHooks(
+            beginTeardown: { UUID() },
+            cancelTeardown: { _ in },
+            completeExit: { _ in onExit() },
+            handleSessionEnded: { id, _ in onSessionEnded(id) },
+            presentReplaySettlement: { record, _ in onReplaySettlement(record) }
+        )
     }
 
-    private var engine: TrainingEngine { lifecycle.engine }
+    internal var engine: TrainingEngine { lifecycle.engine }
     // D10：交易按钮组可见性用权威能力谓词 `canBuySell()`（Normal/Replay=true、Review=false），而非硬编码
     // `mode != .review`——与按钮自身 `buyEnabled/sellEnabled` 同源（二者均 guard canBuySell），杜绝谓词漂移
     // （code-review Task3 Important；同 Task1 shouldShowSettlement 范式）。
@@ -203,45 +212,14 @@ public struct TrainingView: View {
             // ⇒ 改用 `exitPreservingProgress()`：尽力落盘，**失败也照样安全退出**
             //   （`endSession` 是纯内存收尾、不写盘），磁盘上最近一次自动存档原样留存；**永不弃局**。
             Button("退出本局", role: .cancel) {
-                guard !exitInFlight else { return }
-                exitInFlight = true
-                Task {
-                    defer { exitInFlight = false }
-                    // ⛔ 三态必须分开处置（codex R2-high）：`.cannotPreserve` 表示**会话没有被结束**，
-                    //    此刻 onExit() 会把用户带走，而整局只剩内存里那一份 —— 等于亲手丢掉它。
-                    switch await lifecycle.exitPreservingProgress() {
-                    case .savedCurrentState, .keptEarlierCheckpoint:
-                        onExit()
-                    case .cannotPreserve(let reason):
-                        cannotPreserveReason = reason
-                        cannotPreserveOnExit = true
-                    case .notApplicable:
-                        // 结构上不可达：本弹窗只在正常训练局出现（`routeEndOfSession` 已把 replay
-                        // 分流走、review 连 `shouldAutoFinalize` 都被抑制）。但 switch 必须穷尽，
-                        // 且 fail-closed —— **不离开本局**，走与「保不住」相同的诚实提示，
-                        // 绝不静默 onExit()（那会把用户带走却什么都没保存）。
-                        cannotPreserveReason = .none
-                        cannotPreserveOnExit = true
-                    }
-                }
+                performExitPreservingProgress()
             }
             // 放弃本局 = durable discard（fence→清 pending→关 reader→回首页，§4.7e）。
             // ⚠️ 标 `.destructive` 而非 `.cancel`：它**真的会永久删除整局 pending**，iOS 据此渲染成红色。
             // ⛔ 别为了"安全"把它改成不弃局 —— 用户确实想扔掉这一局时必须扔得干净，
             //    否则每次开 App 都会被同一个结算不了的坏局纠缠。
             Button("放弃本局", role: .destructive) {
-                guard !exitInFlight else { return }
-                exitInFlight = true
-                Task {
-                    defer { exitInFlight = false }
-                    // ⛔ 不得吞错就走（codex R2-medium）：`discardSession()` 是**故意**在清槽失败时
-                    //    先抛错、**不** endSession（其文档逐字：「清槽失败 → 保留 active session
-                    //    （不 teardown）供 retry，透传 AppError」）。吞掉它再 onExit() 会造成
-                    //    「界面回了首页、协调器里会话还活着、那条 pending 也还在」，而用户被告知"已丢弃"
-                    //    —— 在触发本弹窗的同一个降级存储场景下极可能发生。
-                    do { try await lifecycle.discard(); onExit() }
-                    catch { discardFailedFrom = .settlementFailure }
-                }
+                performDiscard { discardFailedFrom = .settlementFailure }
             }
         } message: {
             // ⚠️ 指路必须对（codex R1-medium）：正常局的 pending **不在历史记录里**（历史记录放的是
@@ -293,41 +271,17 @@ public struct TrainingView: View {
         .alert("结算失败", isPresented: $replaySettlementFailed) {
             Button("重试") { runReplaySettlement() }
             Button("退出本局", role: .cancel) {
-                guard !exitInFlight else { return }
-                exitInFlight = true
-                Task {
-                    defer { exitInFlight = false }
-                    // codex whole-branch R3-F1：退出=保留进度（honor 提示文案）。fence 已置 terminating → autosave 协程死，
-                    // 槽只剩旧检查点；须显式 lifecycle.back()（saveProgress 当前终态 + endSession）把终态 durable 落槽，
-                    // 而非 onSessionEnded(nil)（不落盘 → 续局回旧检查点 / 提示落空）。保存失败 → 重弹 alert（可重试）。
-                    do { try await lifecycle.back(); onExit() }
-                    catch { replaySettlementFailed = true }
-                }
+                performBackExit { replaySettlementFailed = true }
             }
         } message: {
             Text("本局结算未能完成。可重试，或退出本局（暂存进度保留，可在历史记录返回训练）。")
         }
         .alert("保存进度失败", isPresented: $backFailed) {
             Button("重试") {
-                guard !exitInFlight else { return }
-                exitInFlight = true
-                Task {
-                    defer { exitInFlight = false }
-                    do { try await lifecycle.back(); onExit() } catch { backFailed = true }
-                }
+                performBackExit { backFailed = true }
             }
             Button("放弃", role: .destructive) {
-                guard !exitInFlight else { return }
-                exitInFlight = true
-                Task {
-                    defer { exitInFlight = false }
-                    // ⛔ 同「结算入账失败」那处一样：discardSession() 是**故意**在清槽失败时先抛错、
-                    //    不 endSession；吞掉它再 onExit() 会造成「界面回了首页、协调器里会话还活着、
-                    //    pending 也还在」，而用户被告知已丢弃。更糟的是首页会显示「继续训练」，
-                    //    一点就直接 resumePending()（AppRouter 未先 endSession）→ 违反 D10 前置条件。
-                    do { try await lifecycle.discard(); onExit() }
-                    catch { discardFailedFrom = .saveProgressFailure }
-                }
+                performDiscard { discardFailedFrom = .saveProgressFailure }
             }
         } message: {
             Text("当前进度未能写入存档。可重试保存，或放弃本局退出。")
@@ -376,13 +330,7 @@ public struct TrainingView: View {
             // endSession 从未执行，会话/reader 泄漏。改用 `abandonReview`：恒收尾会话，清档失败也不阻断退出。
             Button("放弃", role: .destructive) {
                 reviewFailedAction = nil
-                guard !exitInFlight else { return }
-                exitInFlight = true
-                Task {
-                    defer { exitInFlight = false }
-                    await lifecycle.abandonReview(engine: engine)
-                    onExit()
-                }
+                performAbandonReview()
             }
         } message: {
             Text("复盘进度未能写入。可重试，或放弃本次复盘改动退出（已保存的复盘存档不受影响）。")
@@ -628,13 +576,7 @@ public struct TrainingView: View {
                     // Task 13：review 走专用保存分支（失败进专用 alert，重试同动作——不误走 lifecycle.back()
                     // 那是 review no-op saveProgress，会丢掉已 drain 的 saved）。
                     if isReview { performReviewEnd(.back); return }
-                    guard !exitInFlight else { return }
-                    exitInFlight = true
-                    Task {
-                        defer { exitInFlight = false }
-                        do { try await lifecycle.back(); onExit() }
-                        catch { backFailed = true }
-                    }
+                    performBackExit { backFailed = true }
                 }
                 Spacer()
                 Text(bar.stockNameDisplay).font(.callout).foregroundStyle(.secondary)
@@ -899,17 +841,7 @@ public struct TrainingView: View {
     }
 
     private func runFinalize() {
-        guard !finalizing else { return }
-        finalizing = true
-        Task {
-            defer { finalizing = false }
-            do {
-                let id = try await lifecycle.finalizeForSettlement()
-                onSessionEnded(id)
-            } catch {
-                finalizeFailed = true
-            }
-        }
+        runTokenizedFinalize()
     }
 
     // 顺位 8（RFC §4.5）：结束路由分流。Replay → runReplaySettlement（async，含 fence+clear）；
@@ -923,37 +855,13 @@ public struct TrainingView: View {
     // 弹可重试 alert（镜像 runFinalize）。didFinalize 已由 maybeAutoEnd/endManually 置 true，防 onChange 重入；
     // 重试=显式 alert 按钮再调本方法（fence/payload/clear 均幂等）。
     private func runReplaySettlement() {
-        guard !finalizing else { return }
-        finalizing = true
-        Task {
-            defer { finalizing = false }
-            do {
-                let record = try await lifecycle.replaySettlementRecord()
-                onReplaySettlement(record)
-            } catch {
-                replaySettlementFailed = true
-            }
-        }
+        runTokenizedReplaySettlement()
     }
 
     // review-redesign Task 13：复盘退出统一入口（返回/结束-保存/结束-不保存三个动作共用），捕获**具体
     // 动作**供失败重试——绝不重试成 lifecycle.back()（那是 review no-op saveProgress，会丢已 drain 的 saved）。
     private func performReviewEnd(_ action: ReviewEndAction) {
-        guard !exitInFlight else { return }
-        exitInFlight = true
-        Task {
-            defer { exitInFlight = false }
-            do {
-                switch action {
-                case .back:    try await lifecycle.backReview(engine: engine)
-                case .save:    try await lifecycle.endReviewSave(engine: engine)
-                case .discard: try await lifecycle.endReviewDiscard(engine: engine)
-                }
-                onExit()
-            } catch {
-                reviewFailedAction = action   // 记住失败的具体动作，供专用 alert 重试
-            }
-        }
+        performTokenizedReviewEnd(action)
     }
 
     private struct TradeStripRequest: Identifiable {

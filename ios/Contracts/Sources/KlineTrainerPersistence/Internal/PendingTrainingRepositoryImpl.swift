@@ -20,15 +20,17 @@ enum PendingTrainingRepositoryImpl {
               (id, training_set_filename, global_tick_index, upper_period, lower_period,
                position_data, fee_snapshot, trade_operations, drawings,
                started_at, accumulated_capital, cash_balance, drawdown, session_key,
-               drawing_default_style)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               drawing_default_style, epoch_id, epoch_revision)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [
                 p.trainingSetFilename, p.globalTickIndex,
                 p.upperPeriod.rawValue, p.lowerPeriod.rawValue,
                 positionB64, feeJSON, opsJSON, drawingsJSON,
                 p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON,
                 p.sessionKey,
-                DrawingDefaultStyleColumn.encode(p.drawingDefaultStyle)
+                DrawingDefaultStyleColumn.encode(p.drawingDefaultStyle),
+                p.epochId,
+                p.epochRevision
             ])
     }
 
@@ -63,14 +65,14 @@ enum PendingTrainingRepositoryImpl {
             // （非法 JSON/非顶层数组）仍 → .dbCorrupted（LossyDrawingArray.decode 内部保持该语义）。
             lossy = try LossyDrawingArray.decode(Data(drawingsJSON.utf8))
             drawdown = try RecordRepositoryImpl.jsonDecode(drawdownJSON, as: DrawdownAccumulator.self)
-        } catch let appErr as AppError {
-            throw appErr
         } catch {
-            throw AppError.persistence(.dbCorrupted)
+            throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
         }
         // 完整 migrator 路径下（0004 回填 + savePending 恒写）理论不可达；防御性守卫 raw-SQL/未来 fixture 漏写
         let keyOpt: String? = row["session_key"]
         guard let key = keyOpt else { throw AppError.persistence(.dbCorrupted) }
+        let epochId: Int64? = row["epoch_id"]
+        let epochRevision: Int64? = row["epoch_revision"]
         return PendingTraining(
             trainingSetFilename: row["training_set_filename"],
             globalTickIndex: row["global_tick_index"],
@@ -84,7 +86,7 @@ enum PendingTrainingRepositoryImpl {
             drawdown: drawdown,
             sessionKey: key,
             drawingDefaultStyle: DrawingDefaultStyleColumn.decode(row["drawing_default_style"])
-        )
+        ).withEpoch(id: epochId, revision: epochRevision)
     }
 
     static func clearPending(_ db: Database) throws {

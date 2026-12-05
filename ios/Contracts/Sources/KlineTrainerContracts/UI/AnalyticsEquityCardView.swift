@@ -35,10 +35,10 @@ struct AnalyticsEquityCardView: View {
     private var heroHeader: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("区间累计净盈亏 (CNY)")
+                Text(overview.heroTitleText)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                Text(overview.totalProfitText)
+                Text(overview.heroPrimaryText)
                     .font(.system(size: 26, weight: .heavy))
                     .monospacedDigit()
                     .foregroundStyle(
@@ -76,17 +76,30 @@ struct AnalyticsEquityCardView: View {
 
     private var equityChartContainer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let point = activePoint {
-                selectedPointCallout(point)
+            if points.isEmpty {
+                Text("净值折线因历史单局数值异常已略过，累计盈亏仍按当前活跃期真实余额对账")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                    .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
+                    .multilineTextAlignment(.center)
+            } else {
+                if let point = activePoint {
+                    selectedPointCallout(point)
+                }
+                EquityCurveCanvas(
+                    points: points,
+                    baselineY: overview.baselineNormalizedY,
+                    trendSign: overview.totalProfitSign,
+                    selectedIndex: min(max(0, selectedIndex), max(0, points.count - 1)),
+                    onSelectIndex: { selectedIndex = $0 }
+                )
+                .frame(height: 128)
+                if overview.hasResetGapInCurve {
+                    Text("含旧版重置断点，资金线按断点分段显示；顶部为各局交易盈亏之和")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
+                }
             }
-            EquityCurveCanvas(
-                points: points,
-                baselineY: overview.baselineNormalizedY,
-                trendSign: overview.totalProfitSign,
-                selectedIndex: min(max(0, selectedIndex), max(0, points.count - 1)),
-                onSelectIndex: { selectedIndex = $0 }
-            )
-            .frame(height: 128)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -139,7 +152,7 @@ struct AnalyticsEquityCardView: View {
                 )
                 kpiDivider
                 kpiCell(
-                    label: "单局期望",
+                    label: overview.thirdKPILabel,
                     value: overview.expectancyText,
                     valueColor: HomeSurfaceTheme.profitSemanticColor(
                         for: overview.expectancySign,
@@ -247,31 +260,53 @@ private struct EquityCurveCanvas: View {
     }
 
     private func drawAreaAndLine(coords: [CGPoint], size: CGSize, in context: inout GraphicsContext) {
-        var area = Path()
-        area.move(to: coords[0])
-        for pt in coords.dropFirst() { area.addLine(to: pt) }
-        if let last = coords.last {
-            area.addLine(to: CGPoint(x: last.x, y: size.height - 2))
-            area.addLine(to: CGPoint(x: coords[0].x, y: size.height - 2))
-            area.closeSubpath()
+        var segments: [[CGPoint]] = []
+        var gapPositions: [CGFloat] = []
+        for (idx, pt) in coords.enumerated() {
+            if idx == 0 {
+                segments.append([pt])
+            } else if idx < points.count, points[idx].hasDiscontinuityBefore {
+                gapPositions.append((coords[idx - 1].x + pt.x) * 0.5)
+                segments.append([pt])
+            } else {
+                segments[segments.count - 1].append(pt)
+            }
         }
-        context.fill(
-            area,
-            with: .linearGradient(
-                Gradient(colors: [strokeColor.opacity(0.26), strokeColor.opacity(0.0)]),
-                startPoint: .zero,
-                endPoint: CGPoint(x: 0, y: size.height)
+        for gapX in gapPositions {
+            var sep = Path()
+            sep.move(to: CGPoint(x: gapX, y: 4))
+            sep.addLine(to: CGPoint(x: gapX, y: size.height - 4))
+            context.stroke(
+                sep,
+                with: .color(HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.65)),
+                style: StrokeStyle(lineWidth: 1, dash: [3, 3])
             )
-        )
-
-        var line = Path()
-        line.move(to: coords[0])
-        for pt in coords.dropFirst() { line.addLine(to: pt) }
-        context.stroke(
-            line,
-            with: .color(strokeColor),
-            style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
-        )
+        }
+        for segment in segments {
+            guard segment.count >= 2, let first = segment.first, let last = segment.last else { continue }
+            var area = Path()
+            area.move(to: first)
+            for pt in segment.dropFirst() { area.addLine(to: pt) }
+            area.addLine(to: CGPoint(x: last.x, y: size.height - 2))
+            area.addLine(to: CGPoint(x: first.x, y: size.height - 2))
+            area.closeSubpath()
+            context.fill(
+                area,
+                with: .linearGradient(
+                    Gradient(colors: [strokeColor.opacity(0.26), strokeColor.opacity(0.0)]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: 0, y: size.height)
+                )
+            )
+            var line = Path()
+            line.move(to: first)
+            for pt in segment.dropFirst() { line.addLine(to: pt) }
+            context.stroke(
+                line,
+                with: .color(strokeColor),
+                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+            )
+        }
     }
 
     private func drawDots(coords: [CGPoint], in context: inout GraphicsContext) {

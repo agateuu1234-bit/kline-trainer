@@ -1,11 +1,31 @@
-// Wave 2 顺位 11 — 生产组合根导航状态机（spec 2026-06-08 §4.3）。
+// ios/Contracts/Sources/KlineTrainerContracts/App/AppRouter.swift
+// Wave 2 顺位 11 — 生产组合根导航状态机（spec 2026-06-08 §4.3 + spec 2026-12-05 §5.1）。
 // 平台无关纯逻辑（host 全测）：只依赖抽象端口，被 AppContainer(Persistence) 预建、AppRootView(Contracts) 驱动。
 import Foundation
 import Observation
 
+public enum HomeLoadOutcome: Equatable, Sendable {
+    case committed
+    case superseded
+}
+
+public enum ActiveEpochProbeResult: Sendable {
+    case valid(TrainingEpoch)
+    case dbCorrupted(AppError)
+    case otherError(AppError)
+}
+
 @MainActor
 @Observable
 public final class AppRouter {
+    public enum OperationPhase: Equatable, Sendable {
+        case idle
+        case launchingSession
+        case activeSession
+        case finishingSession
+        case mutatingEpoch
+    }
+
     public enum Modal: Identifiable {
         case settings
         case history(TrainingRecord)
@@ -24,18 +44,27 @@ public final class AppRouter {
         public init(lifecycle: TrainingSessionLifecycle) { self.lifecycle = lifecycle }
     }
 
-    private let coordinator: TrainingSessionCoordinator
-    private let settings: SettingsStore
+    internal let coordinator: TrainingSessionCoordinator
+    internal let settings: SettingsStore
     private let acceptance: DownloadAcceptanceRunner
     internal let recordRepo: any RecordRepository
-    private let pendingRepo: any PendingTrainingRepository
-    private let cache: any CacheManager
+    internal let pendingRepo: any PendingTrainingRepository
+    internal let cache: any CacheManager
 
-    public private(set) var homeContent: HomeContent
+    public internal(set) var homeContent: HomeContent
     public private(set) var activeTraining: ActiveTraining?
     public var activeModal: Modal?
     public private(set) var settingsInitialRoute: SettingsRoute = .root
-    public private(set) var errorMessage: String?
+    public internal(set) var errorMessage: String?
+
+    public internal(set) var operationPhase: OperationPhase = .idle
+    public internal(set) var hasEpochCorruption: Bool = false
+    public internal(set) var epochs: [TrainingEpoch] = []
+    public internal(set) var activeEpoch: TrainingEpoch?
+    public internal(set) var allRecords: [TrainingRecord] = []
+    public internal(set) var analyticsScope: AnalyticsScope = .activeEpoch
+    public internal(set) var isPerformingEpochMutation: Bool = false
+    public internal(set) var epochActionErrorMessage: String?
 
     public internal(set) var isAnalyticsPresented: Bool = false
     public internal(set) var analyticsRange: AnalyticsRange = .all
@@ -45,9 +74,13 @@ public final class AppRouter {
 
     internal var records: [TrainingRecord] = []
     internal var analyticsOpsByRecordId: [Int64: [TradeOperation]] = [:]
+    internal var loadedAnalyticsOpRecordIds: Set<Int64> = []
     internal var analyticsLoadGeneration: UInt64 = 0
+    internal var homeLoadGeneration: UInt64 = 0
+    internal var hasCommittedHomeSnapshot = false
     internal var analyticsReviewMarkers: [Int64: ReviewMarker] = [:]
     internal var analyticsLoadTask: Task<Void, Never>?
+    private var activeTeardownToken: UUID?
     private var didRunLaunchRecovery = false
 
     public init(coordinator: TrainingSessionCoordinator, settings: SettingsStore,
@@ -62,99 +95,73 @@ public final class AppRouter {
         self.homeContent = AppRouter.emptyHome()
     }
 
-    static func emptyHome() -> HomeContent {
-        HomeContent(statistics: (totalCount: 0, winCount: 0, currentCapital: 0),
-                    configuredCapital: 0, records: [], hasPending: false, hasCachedSets: false,
-                    replaySlotRecordId: nil, reviewMarkers: [:])
+    static func emptyHome(hasConfigError: Bool = false) -> HomeContent {
+        HomeContent(
+            statistics: (totalCount: 0, winCount: 0, currentCapital: 0),
+            configuredCapital: 0,
+            records: [],
+            sessionContext: HomeSessionContext(
+                hasPending: false,
+                hasCachedSets: false,
+                replaySlotRecordId: nil,
+                reviewMarkers: [:]
+            ),
+            options: HomeContentOptions(hasConfigError: hasConfigError, isBalanceAvailable: false)
+        )
     }
 
-    private func buildHomeSnapshot(
-        throwingOnAuxiliaryReadError: Bool = false,
-        availableCacheCount: Int? = nil
-    ) throws -> ([TrainingRecord], HomeContent, [Int64: ReviewMarker]) {
-        let recs = try recordRepo.listRecords(limit: nil)
-        let stats = try recordRepo.statistics()
-        let hasPending = (try pendingRepo.loadPending()) != nil
-        let cacheCount = availableCacheCount ?? cache.listAvailable().count
-        let reviewMarkers: [Int64: ReviewMarker]
-        let replaySlotId: Int64?
-        if throwingOnAuxiliaryReadError {
-            reviewMarkers = try coordinator.loadReviewMarkersThrowing()
-            replaySlotId = try coordinator.replaySlotRecordIdThrowing()
-        } else {
-            reviewMarkers = coordinator.loadReviewMarkers()
-            replaySlotId = coordinator.replaySlotRecordId()
-        }
-        let sessionContext = HomeSessionContext(
-            hasPending: hasPending,
-            hasCachedSets: cacheCount > 0,
-            replaySlotRecordId: replaySlotId,
-            reviewMarkers: reviewMarkers
-        )
-        let options = HomeContentOptions(
-            initialCapital: settings.settings.initialCapital,
-            availableCacheCount: cacheCount,
-            hasConfigError: settings.loadError != nil
-        )
-        let content = HomeContent(
-            statistics: stats,
-            configuredCapital: settings.settings.totalCapital,
-            records: recs,
-            sessionContext: sessionContext,
-            options: options
-        )
-        return (recs, content, reviewMarkers)
-    }
-
-    private func refreshHomePreservingSnapshotOnError() {
-        guard let (recs, content, markers) = try? buildHomeSnapshot(throwingOnAuxiliaryReadError: true) else { return }
-        self.records = recs
-        self.analyticsReviewMarkers = markers
-        self.homeContent = content
-    }
-
-    public func loadHome() async {
-        do {
-            let cacheManager = self.cache
-            let availableCount = await Task.detached(priority: .userInitiated) { [cacheManager] in
-                cacheManager.listAvailable().count
-            }.value
-            let (recs, content, markers) = try buildHomeSnapshot(availableCacheCount: availableCount)
-            self.records = recs
-            self.analyticsReviewMarkers = markers
-            self.homeContent = content
-            refreshAnalyticsIfNeeded()
-        } catch {
-            self.records = []
-            self.analyticsReviewMarkers = [:]
-            self.homeContent = AppRouter.emptyHome()
-            setError(error)
+    internal func transitionToIdleAndRefreshAnalyticsIfNeeded() {
+        activeTeardownToken = nil
+        isPerformingEpochMutation = false
+        operationPhase = .idle
+        if isAnalyticsPresented {
+            startAnalyticsLoad()
         }
     }
+
+    // MARK: - Training Launch Lifecycle
 
     public func startTraining() async {
+        guard operationPhase == .idle else { return }
+        operationPhase = .launchingSession
         do {
             let engine = try await coordinator.startNewNormalSession()
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
-        } catch { setError(error) }
+            operationPhase = .activeSession
+        } catch {
+            setError(error)
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
+        }
     }
 
     public func continueTraining() async {
+        guard operationPhase == .idle else { return }
+        operationPhase = .launchingSession
         do {
             if let engine = try await coordinator.resumePending() {
                 activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
+                operationPhase = .activeSession
             } else {
                 await loadHome()
+                transitionToIdleAndRefreshAnalyticsIfNeeded()
             }
-        } catch { setError(error) }
+        } catch {
+            setError(error)
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
+        }
     }
 
     public func selectRecord(id: Int64) {
-        if let r = records.first(where: { $0.id == id }) { activeModal = .history(r) }
+        guard operationPhase == .idle else { return }
+        if let r = allRecords.first(where: { $0.id == id }) ?? records.first(where: { $0.id == id }) {
+            activeModal = .history(r)
+        }
     }
 
     public func review(id: Int64) async {
+        guard operationPhase == .idle else { return }
         activeModal = nil
+        operationPhase = .launchingSession
         do {
             // resume-first：总先试续复盘；返 nil（无进行中存档/竞态已清）才从头（review-redesign Task 6）。
             let engine: TrainingEngine
@@ -164,14 +171,18 @@ public final class AppRouter {
                 engine = try await coordinator.review(recordId: id)   // 从头
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
+            operationPhase = .activeSession
         } catch {
             refreshHomePreservingSnapshotOnError()
             setError(error)
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
 
     public func replay(id: Int64) async {
+        guard operationPhase == .idle else { return }
         activeModal = nil
+        operationPhase = .launchingSession
         do {
             // resume-first：总先试续局；返 nil（无槽/不匹配/已验证损坏已清）才从头。
             // throw（瞬态）→ setError → 不 fresh、不覆盖槽（防丢有效暂停档）。
@@ -182,9 +193,11 @@ public final class AppRouter {
                 engine = try await coordinator.replay(recordId: id)   // 从头
             }
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
+            operationPhase = .activeSession
         } catch {
             refreshHomePreservingSnapshotOnError()
             setError(error)
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
 
@@ -209,11 +222,6 @@ public final class AppRouter {
         }
     }
 
-    public func exitTraining() async {
-        activeTraining = nil            // 经 TrainingView「返回」按钮触发，其 lifecycle.back() 已 saveProgress+endSession；此处不再 endSession 防双调
-        await loadHome()
-    }
-
     public func runLaunchRecovery() async {
         guard !didRunLaunchRecovery else { return }   // 恰一次门：runner 每次全量重扫不去重，property 来自此门
         didRunLaunchRecovery = true                   // 同步置位（首次 await 前）防并发双跑
@@ -221,58 +229,95 @@ public final class AppRouter {
         await loadHome()
     }
 
-    public func sessionEnded(recordId: Int64?) async {
-        let mode = activeTraining?.lifecycle.engine.flow.mode
-        if let id = recordId {
-            // Normal 正常结束：结算窗（reader 在结算期间保持开，confirm 时才关）
-            do {
-                let record = try recordRepo.loadRecordBundle(id: id).0
-                activeModal = .settlement(record)
-            } catch {
-                await activeTraining?.lifecycle.endAfterSettlement()   // 取 record 失败也须关 reader
-                setError(error); activeTraining = nil; await loadHome()
-            }
+    // MARK: - Tokenized Training Teardown & Settlement Lifecycle
+
+    public func beginSessionTeardown() -> UUID? {
+        guard operationPhase == .activeSession || operationPhase == .launchingSession,
+              activeTeardownToken == nil else {
+            return nil
+        }
+        let token = UUID()
+        activeTeardownToken = token
+        operationPhase = .finishingSession
+        return token
+    }
+
+    public func cancelSessionTeardown(token: UUID) {
+        guard operationPhase == .finishingSession, activeTeardownToken == token else { return }
+        if activeTraining != nil {
+            activeTeardownToken = nil
+            operationPhase = .activeSession
         } else {
-            // recordId==nil：防御性兜底分支。自 Wave 3 顺位 8 起，**replay 结束改经 onReplaySettlement →
-            // presentReplaySettlement 走结算窗**（RFC §4.5），不再经此 nil 路径；replay-nil 仅在
-            // TrainingView.routeEndOfSession 的不可达 catch 兜底时到达。normal finalize 失败自 Wave 3 10a 起
-            // 亦不再走此路径（TrainingView 失败保留 + 重试/放弃，§4.7a）；两者均保留作防御性守卫，
-            // 并由 AppRouterTests.sessionEnded_normalNilError 单测覆盖（直接注入 nil 验 errorMessage）；
-            // 若生产回归命中本路径则说明 §4.7a 调用链有漏洞。
-            await activeTraining?.lifecycle.endAfterSettlement()
-            if mode == .normal { errorMessage = "结算入账失败，请重试" }   // replay 不报错（正常 retreat）
-            activeTraining = nil
-            await loadHome()
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
 
+    public func completeExitTraining(token: UUID) async {
+        guard operationPhase == .finishingSession, activeTeardownToken == token else { return }
+        activeTraining = nil
+        await loadHome()
+        transitionToIdleAndRefreshAnalyticsIfNeeded()
+    }
+
+    public func sessionEnded(recordId: Int64?, teardownToken: UUID) async {
+        guard operationPhase == .finishingSession, activeTeardownToken == teardownToken else { return }
+        let mode = activeTraining?.lifecycle.engine.flow.mode
+        if let id = recordId {
+            do {
+                let record = try recordRepo.loadRecordBundle(id: id).0
+                activeTeardownToken = nil
+                operationPhase = .activeSession
+                activeModal = .settlement(record)
+            } catch {
+                await activeTraining?.lifecycle.endAfterSettlement()
+                setError(error)
+                activeTraining = nil
+                await loadHome()
+                transitionToIdleAndRefreshAnalyticsIfNeeded()
+            }
+        } else {
+            await activeTraining?.lifecycle.endAfterSettlement()
+            if mode == .normal { errorMessage = "结算入账失败，请重试" }
+            activeTraining = nil
+            await loadHome()
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
+        }
+    }
+
+    public func presentReplaySettlement(record: TrainingRecord, teardownToken: UUID) {
+        guard operationPhase == .finishingSession, activeTeardownToken == teardownToken else { return }
+        activeTeardownToken = nil
+        operationPhase = .activeSession
+        activeModal = .settlement(record)
+    }
+
     public func confirmSettlement() async {
+        guard let token = beginSessionTeardown() else { return }
+        _ = token
         await activeTraining?.lifecycle.endAfterSettlement()
         activeModal = nil
         activeTraining = nil
         await loadHome()
+        transitionToIdleAndRefreshAnalyticsIfNeeded()
     }
 
-    /// 顺位 8（RFC §4.5）：replay 结束的**非持久化**结算窗。caller（TrainingView）已强平 + 经
-    /// `lifecycle.replaySettlementRecord()` 取 in-memory payload（`coordinator.replaySettlementPayload`，
-    /// 不写 record / 不触 pending）→ 此处仅设 `.settlement` modal。确认复用 `confirmSettlement()`
-    /// （`endAfterSettlement`→`endSession` 关 reader，无持久化）。replay 不计入统计、pending 不动。
-    public func presentReplaySettlement(record: TrainingRecord) {
-        activeModal = .settlement(record)
-    }
-
-    /// RFC-A R-plan-7-1：重置资金后立即重建 homeContent，使主页当权威资金即时可见。
-    /// settings.resetAllProgress（保留记录 + 清 pending + 置为用户配置的 initialCapital） +
-    /// loadHome（用新 settings.totalCapital 重建 homeContent）。
-    public func resetAllProgressAndReload() async throws {
-        try await settings.resetAllProgress()
-        await loadHome()
-    }
-
-    /// 保存自定义初始资金、同步重置当前资金后立即重建 homeContent（保留历史记录）。
-    public func updateInitialCapitalAndResetAndReload(_ capital: Double) async throws {
-        try await settings.updateInitialCapitalAndReset(to: capital)
-        await loadHome()
+    @discardableResult
+    public func abortTrainingFromExternalPop() async -> Bool {
+        guard let training = activeTraining else { return true }
+        guard let token = beginSessionTeardown() else { return false }
+        do {
+            if training.lifecycle.engine.flow.mode == .review {
+                try await training.lifecycle.backReview(engine: training.lifecycle.engine)
+            } else {
+                try await training.lifecycle.back()
+            }
+            await completeExitTraining(token: token)
+            return activeTraining == nil
+        } catch {
+            cancelSessionTeardown(token: token)
+            setError(error)
+            return false
+        }
     }
 
     public func clearError() { errorMessage = nil }

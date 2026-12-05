@@ -102,9 +102,9 @@ final class FeeSnapshotSanitizePersistenceTests: XCTestCase {
                 INSERT INTO training_records
                   (training_set_filename, created_at, stock_code, stock_name,
                    start_year, start_month, total_capital, profit, return_rate,
-                   max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key)
+                   max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key, epoch_id)
                 VALUES ('set-A.zip', 1700000000000, '000001', '平安银行',
-                        2024, 1, 10000, 100, 0.01, 50, 1, 1, ?, 99, 'SK-corrupt-record')
+                        2024, 1, 10000, 100, 0.01, 50, 1, 1, ?, 99, 'SK-corrupt-record', 1)
                 """, arguments: [corruptFeeJSON])
             insertedID = rawDB.lastInsertedRowID
         }

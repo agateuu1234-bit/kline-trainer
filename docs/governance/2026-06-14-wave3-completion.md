@@ -1,7 +1,7 @@
 # Wave 3 功能交付确认（非『Wave 3 正式关闭』，运行时验收待回填）
 
 **日期**：2026-06-14
-**性质**：Wave 3 outline（PR #92）全 anchor 落地后的**功能交付确认（含 W3-11-R1：#117 bounce live 接线 + #120 drag 橡皮筋）+ 运行时验收待回填**——residual 终态回填 + completion 确认 + 单一运行时矩阵 runbook 交付。**非『Wave 3 正式关闭』**：outline §三.3 把「Wave 3 全交互运行时矩阵的 device/sim 实测结果已记录」定为顺位 13 收尾本身的硬前提，该硬门在本 doc merge 时**未满足**（runbook + fixture 已交付可执行，device 实测待用户回填）。**功能完整性 COMPLETE**：顺位 11 承诺的边缘 bounce 交互其 **live 接线（W3-11-R1）已由 #117 上线**（甩动到最老边 → 弹簧 overscroll+回弹可见 + #120 drag 跟手橡皮筋）——故 Wave 3 功能完整性标 **COMPLETE**（见 §二/§三）；W3-11-R1 功能完成门**已解（#117）**，**正式关闭仍 gated on device 矩阵回填**（**不同于** §四 PR11-R1/W1-R2 的 NAS ship 门）。**不打 freeze tag**（见 §五）。0 业务代码 / 0 CI / 0 ruleset 改动。
+**性质**：Wave 3 outline（PR #92）全 anchor 落地后的**功能交付确认（含 W3-11-R1：#117 bounce live 接线 + #120 drag 橡皮筋）+ 运行时验收待回填**——residual 终态回填 + completion 确认 + 单一运行时矩阵 runbook 交付。**非『Wave 3 正式关闭』**：outline §三.3 把「Wave 3 全交互运行时矩阵的 device/sim 实测结果已记录」定为顺位 13 收尾本身的硬前提，该硬门在本 doc merge 时**未满足**（runbook + fixture 已交付可执行，device 实测待用户回填）。**功能完整性 COMPLETE**：顺位 11 承诺的边缘 bounce 交互其 **live 接线（W3-11-R1）已由 #117 上线**（甩动到最老边 → 弹簧 overscroll+回弹可见 + #120 drag 跟手橡皮筋）——故 Wave 3 功能完整性标 **COMPLETE**（见 §二/§三）；W3-11-R1 功能完成门**已解（#117）**，**正式关闭仍 gated on device 矩阵回填**（**不同于** §四 `PR11-R1` 仍 OPEN 的 NAS ship 门；`W1-R2` 已于 2026-12-05 CLOSED）。**不打 freeze tag**（见 §五）。0 业务代码 / 0 CI / 0 ruleset 改动。
 
 <!-- WAVE3-STATUS (machine-readable; consumed by scripts/governance/verify-wave3-completion.sh — DO NOT reword keys/values)
 status: anchors-merged-fixture-playable
@@ -17,7 +17,7 @@ residual-D-e2e-smoke: CLOSED residual-D 2026-06-16
 residual-W3-11-R1-bounce-live-wiring: CLOSED W3-11-R1 #117
 known-defect-13a-R2-cross-lease-cache-deletion: CLOSED 13a-R2 2026-06-15
 ship-gate-PR11-R1-prod-backend-url: OPEN
-ship-gate-W1-R2-sample-data: OPEN
+ship-gate-W1-R2-sample-data: CLOSED 2026-12-05
 -->
 
 ---
@@ -87,20 +87,20 @@ ship-gate-W1-R2-sample-data: OPEN
 | **W3-11-R1**（bounce live 接线） | 顺位 11 #96 设计 D8 / bounce acceptance L3 | **RESOLVED（#117 live 接线 + #120 drag 橡皮筋，2026-06-16）** | 组件层物理确定性单测闭合（`docs/superpowers/acceptance/2026-06-11-pr-wave3-11-edge-bounce.md`）+ **#117 live 接线已上线**（甩动到最老边 → 弹簧 overscroll+回弹可见）+ **#120 drag 跟手橡皮筋** = 顺位 11 **承诺交互已实现** → **转 device 矩阵第 8 行**（device 实测待回填）**且** Wave 3 功能完整性 **COMPLETE**；**正式关闭仍 gated on device 矩阵回填**。**非** NAS ship 门（区别于四节 PR11-R1/W1-R2） |
 | **13a-R2**（跨 lease cache 误删，**已知 data-loss**） | codex 13a review R6（**pre-existing 基线 bug**，13a 未触碰该代码） | **RESOLVED（本 PR，2026-06-15）** | 已由本 PR 修复：journal-driven lease-aware ownership-guard（删除前查 {stored,confirmPending,confirmed} 行集，存活占有则跳过、读失败 fail-safe）+ 5 类回归测试；设计见 docs/superpowers/specs/2026-06-15-wave3-13a-r2-cross-lease-cache-design.md。 |
 | **PR11-R1**（生产 backendBaseURL） | Wave 2 §三 carried（见四节） | **OPEN** | NAS 部署 PR（out-of-Wave-3-scope ship 门；`KlineTrainerApp.swift` 硬编码 `http://kline-trainer.local`） |
-| **W1-R2**（真实样本训练组数据，H7） | Wave 1 §四 carried（见四节） | **OPEN** | 需 NAS 真实 CSV 数据源 + B1/B2 真跑 |
+| **W1-R2**（真实样本训练组数据，H7） | Wave 1 §四 carried（见四节） | **CLOSED（2026-12-05）** | 已由 100 股实源生产路径 Pilot（`#255`）+ NAS `publish_import` 上线 + `0006` 后 iPhone 真机端到端验收闭环（`20 sent / 80 unsent`，见 `docs/acceptance/2026-12-05-nas-100-bundle-import-and-device-acceptance.md`） |
 
 **13a/13b PR-内 residual 终态（脚注）**：**13a-R2（跨 lease cache data-loss）已由本 PR 解决（RESOLVED，见上方顶层 ledger）**。其余 13a-R1（confirm-state 反馈精度）/ 13a-R3（touch-on-use TOCTOU，幂等无害）已在 `docs/acceptance/2026-06-14-wave3-pr13a-robustness.md` 标 OUT of 13a scope（归 P2-confirm-reliability RFC）+ accept residual + override；13b-R1/R2/R3（极端 partial-seed / settings-row 零值歧义 / §D verifier 用 fake）已在 `docs/acceptance/2026-06-14-wave3-pr13b-fixture-smoke.md` 标 accept residual（debug-only 边角 / trust-boundary 协议扩展 = 过度工程）+ override。这些**均非已知 data-loss、非协议级悬挂**，指针见各自 acceptance；不进位本 ledger。
 
 ---
 
-## 四、carried residual（仍 OPEN，不在 Wave 3 scope）
+## 四、carried residual（PR11-R1 仍 OPEN；W1-R2 已 CLOSED 2026-12-05，均不在 Wave 3 scope）
 
 | ID | residual | 状态 |
 |---|---|---|
 | **PR11-R1** | 生产 backendBaseURL placeholder（`KlineTrainerApp.swift` 硬编码 `http://kline-trainer.local`） | **OPEN**：out-of-Wave-3-scope；归 NAS 部署 PR。outline §三.3 / §六明列「部署/NAS 类」为未完成 ship 门，不计入 Wave 3 功能完成度 |
-| **W1-R2** | 真实样本训练组数据未生成（H7，3-5 组） | **OPEN**：需 NAS 真实 CSV 数据源 + B1/B2 真跑。归 NAS 部署 / 数据生产任务；正式上架前提，不计入 Wave 3 功能完成度 |
+| **W1-R2** | 真实样本训练组数据未生成（H7，3-5 组） | **CLOSED（2026-12-05）**：已完成 100 股真实 QMT 源生产路径生成（`#255`）、NAS `publish_import` 上线及 iPhone 真机端到端验收（`20 sent / 80 unsent`，见 `docs/acceptance/2026-12-05-nas-100-bundle-import-and-device-acceptance.md`） |
 
-二者为正式上架的剩余 ship 门（per outline §三.3 完成 claim 诚实条款 / spec L7）。Wave 3 = 客户端 feature 完整 + 端到端 fixture 验证可玩，**不**等于「可上架商店」。
+`W1-R2` 已于 2026-12-05 正式关闭，**`PR11-R1` 为正式上架的唯一剩余 ship 门**（per outline §三.3 完成 claim 诚实条款 / spec L7）。Wave 3 = 客户端 feature 完整 + 端到端 fixture 验证可玩，**不**等于「可上架商店」。
 
 ---
 
@@ -112,7 +112,7 @@ ship-gate-W1-R2-sample-data: OPEN
 
 1. **无 recorded 矩阵不满足 outline §三.3 硬门**：outline §三.3 / L181 把「Wave 3 运行时矩阵 + Wave 2 两份 runbook device 实测已记录 + Instruments 帧预算已回填」（**三连合取**，见 §二）定为 freeze tag 与正式关闭的**共同**硬前提；本 doc 交付 runbook 但不代跑 device 实测，三合取均未满足 → tag 语义不成立。
 2. **W3-11-R1 已解（#117），功能完整性 COMPLETE**：顺位 11 承诺的边缘 bounce live 接线由 #117 上线（+ #120 drag 橡皮筋）→ Wave 3 功能完整性标 COMPLETE（§二/§三）。**freeze 仍 deferred——但理由 re-base 在 device 矩阵未回填（理由 #1），非功能不完整**（功能侧前提已满足；冻结「客户端功能完整性」语义现成立，仅待 device 验收记录）。
-3. **ship 门未关 store-frozen 语义不成立**：PR11-R1（生产 backendBaseURL）+ W1-R2（真实样本数据）= OPEN（四节），store-ship readiness 未达 → 无可冻结的「上架就绪」语义。
+3. **ship 门未关 store-frozen 语义不成立**：`W1-R2`（真实样本数据）已于 2026-12-05 关闭，但 **PR11-R1**（生产 backendBaseURL）仍为 `OPEN`（四节），store-ship readiness 未达 → 无可冻结的「上架就绪」语义。
 4. **与 Wave 1/2 一致**：前两 wave 均轻量收尾不打 tag；Wave 3 为客户端功能完成 wave（非 spec 契约首冻），无散落各实施 PR 的契约首冻语义。
 
 **后续**：用户在 ① device 跑完**三连硬门全部**（Wave 3 矩阵 runbook + Wave 2 两份 runbook + Instruments 帧预算 runbook，见 §二）且**每行显式 PASS**（任一 FAIL / 留空 / 帧 ≥4ms = 未满足，codex review R3-Med）+ ② W3-11-R1 live 接线 **#117 已实现**（+ #120 drag 橡皮筋），仅余其 bounce **device runbook 回填**（并入 device 矩阵第 8 行，已含于 ①）+ ③ 13a-R2 已解决（lease-aware ownership-guard）后，Wave 3 方达「功能完整 + 运行时验收全 PASS + 无已知 data-loss」，若希望冻结客户端功能完整性，可走独立 tag ceremony（轻流程，per outline §三.3 / spec §E.4）。本决策按用户「尽可能不要找我」自主裁决为「不打 tag + 文档化 deferred-pending-recorded-matrix + 推荐」；若用户事后希望打 tag，属 follow-up，不阻塞 Wave 3 功能交付确认。
@@ -125,7 +125,7 @@ ship-gate-W1-R2-sample-data: OPEN
 
 **注（residual-D 闭合更新，2026-06-16；codex branch-diff review R1-Med）**：§三 行 D 的 `PARTIAL→CLOSED` flip 由一个**独立的 test+governance 混合 PR**（**非** 13c 的 doc-only scope）交付——改 `ios/**/*.swift`（新增正/反向真-verifier E2E 测试）+ 本 doc + `scripts/governance/verify-wave3-completion.sh`。其 trust boundary 须经 `codex:adversarial-review`（本 PR 自身 branch-diff attest）+ swift-test + Mac Catalyst + app-build CI + CODEOWNERS approve（详见 `docs/acceptance/2026-06-16-wave3-residual-d-e2e.md`）。本 §六 首句「13c doc-only / 单一 review 通道」仅描述 **13c 自身**快照，**不**作 residual-D PR 的 merge 记录；residual-D 的权威 review 记录在其自身 acceptance + PR。同理 §三「13a-R2 RESOLVED（本 PR）」中的「本 PR」指 13c 上下文，亦非本 residual-D PR。
 
-grep gate（`scripts/governance/verify-wave3-completion.sh`）作机器可校验断言（**只解析 WAVE3-STATUS 块、anchored 全行**，与上方机器块逐字一致）：A/B/C/D CLOSED + **W3-11-R1 CLOSED（#117）** + PR11-R1/W1-R2 OPEN + **13a-R2 RESOLVED** + WAVE3-STATUS 诚实（**feature-completeness=COMPLETE** / store-ready=NO / formal-closure=PENDING / matrix=PARTIAL / freeze=NOT-TAGGED）+ 矩阵 fixture 机制 + §三.3 三连合取（c8b/u2-gesture/帧预算）指针就位。
+grep gate（`scripts/governance/verify-wave3-completion.sh`）作机器可校验断言（**只解析 WAVE3-STATUS 块、anchored 全行**，与上方机器块逐字一致）：A/B/C/D CLOSED + **W3-11-R1 CLOSED（#117）** + **W1-R2 CLOSED 2026-12-05** + PR11-R1 OPEN + **13a-R2 RESOLVED** + WAVE3-STATUS 诚实（**feature-completeness=COMPLETE** / store-ready=NO / formal-closure=PENDING / matrix=PARTIAL / freeze=NOT-TAGGED）+ 矩阵 fixture 机制 + §三.3 三连合取（c8b/u2-gesture/帧预算）指针就位。
 
 ---
 

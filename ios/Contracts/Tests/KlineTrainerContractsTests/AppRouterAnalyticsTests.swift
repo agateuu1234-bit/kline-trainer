@@ -216,7 +216,7 @@ struct AppRouterAnalyticsTests {
 
     @Test("逐笔成交批量读取失败时保留 Cards 1-3/5 并展示非阻塞错误提示")
     func loadTradeOperationsFailurePreservesExistingOverviewAndSetsErrorMessage() async throws {
-        let f = AppRouterTests.makeRouter(seedRecords: [])
+        let f = AppRouterTests.makeRouter(capital: 102_000, initialCapital: 100_000, seedRecords: [])
         _ = try f.records.insertRecord(
             makeRecord(createdAt: 1_000, profit: 2_000, returnRate: 0.02),
             ops: [],

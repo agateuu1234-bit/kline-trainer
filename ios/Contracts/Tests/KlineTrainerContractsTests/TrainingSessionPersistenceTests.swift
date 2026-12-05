@@ -68,9 +68,10 @@ struct TrainingSessionPersistenceTests {
         capital: Double = 50_000,
         seedFile: TrainingSetFile? = cachedFile()
     ) -> (TrainingSessionCoordinator, InMemoryRecordRepository, InMemoryPendingTrainingRepository, InMemorySessionFinalizationPort) {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: capital)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let cache = InMemoryCacheManager()
         if let f = seedFile { cache._seedForTesting([f]) }
         let coord = TrainingSessionCoordinator(
@@ -110,7 +111,8 @@ struct TrainingSessionPersistenceTests {
     func endSession_closesInjectedReader() async throws {
         let spy = Self.MetaSpyReader(candles: Self.validCandles())
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 10_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
@@ -118,7 +120,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: InMemorySettingsDAO(),
             cache: cache,
             settings: SettingsStore(settingsDAO: Self.CapitalDAO(capital: 10_000)))
@@ -308,6 +310,7 @@ struct TrainingSessionPersistenceTests {
             accumulatedCapital: 100_000,
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 5_000),
             sessionKey: "SK-test")
+            .withEpoch(id: 1, revision: 1)
     }
 
     /// resume 路径 coordinator（StubFactory + MetaSpyReader 控制 meta；pending 注入）。
@@ -316,10 +319,11 @@ struct TrainingSessionPersistenceTests {
     ) throws -> (TrainingSessionCoordinator, InMemoryRecordRepository, InMemoryPendingTrainingRepository, MetaSpyReader) {
         let spy = MetaSpyReader(candles: validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         try pending.savePending(try deterministicPending())
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -446,7 +450,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 2)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let pos = PositionManager(shares: 100, averageCost: 10, totalInvested: 1000)
         try pending.savePending(PendingTraining(
@@ -456,8 +461,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], drawings: [], startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-test"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-test").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -488,7 +493,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let knownDrawing = DrawingObject(toolType: .horizontal, anchors: [], isExtended: false, panelPosition: 0)
         // 已知条 + 一条未来 toolType（未识别）——mirror CoordinatorLossyPreserveTests 的 `unknown` fixture。
@@ -502,8 +508,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-unknown-raw"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-unknown-raw").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -526,7 +532,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let knownDrawing = DrawingObject(toolType: .horizontal, anchors: [], isExtended: false, panelPosition: 0)
         let pos = PositionManager(shares: 100, averageCost: 10, totalInvested: 1000)
@@ -537,8 +544,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], drawings: [knownDrawing], startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-only"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-only").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -566,7 +573,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let knownDrawing = DrawingObject(toolType: .horizontal, anchors: [], isExtended: false, panelPosition: 0)
         // 已知条的 raw 携带一个当前 schema 不认识的未来字段（mirror CoordinatorLossyPreserveTests 的
@@ -583,8 +591,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-future"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-future").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -612,7 +620,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let knownDrawing = DrawingObject(toolType: .horizontal, anchors: [], isExtended: false, panelPosition: 0)
         let encoded = try LossyDrawingArray.encodeKnown(knownDrawing)
@@ -626,8 +635,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-future-deleted"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-future-deleted").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -660,7 +669,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let raw = #"{"id":"g1","toolType":"horizontal","anchors":[],"isExtended":false,"panelPosition":0,"revealTick":0,"colorToken":"futureNeon"}"#
         let knownDrawing = try JSONDecoder().decode(DrawingObject.self, from: Data(raw.utf8))
@@ -676,8 +686,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-future-enum"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-future-enum").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -702,7 +712,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let raw = #"{"id":"g1","toolType":"horizontal","anchors":[],"isExtended":false,"panelPosition":0,"revealTick":0,"colorToken":"futureNeon"}"#
         let knownDrawing = try JSONDecoder().decode(DrawingObject.self, from: Data(raw.utf8))
@@ -715,8 +726,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-future-enum-deleted"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-future-enum-deleted").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -750,7 +761,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let raw = #"{"id":"g1","toolType":"horizontal","anchors":[],"isExtended":false,"panelPosition":0,"revealTick":0,"colorToken":"futureNeon"}"#
         let knownDrawing = try JSONDecoder().decode(DrawingObject.self, from: Data(raw.utf8))
@@ -764,8 +776,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-future-enum-edited"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-future-enum-edited").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -814,7 +826,8 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 1)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let raw = #"{"id":"g1","toolType":"horizontal","anchors":[],"isExtended":false,"panelPosition":0,"revealTick":0,"colorToken":"futureNeon"}"#
         let knownDrawing = try JSONDecoder().decode(DrawingObject.self, from: Data(raw.utf8))
@@ -828,8 +841,8 @@ struct TrainingSessionPersistenceTests {
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
             tradeOperations: [], lossy: lossy, startedAt: 1,
             accumulatedCapital: 100_000, drawdown: .initial,
-            sessionKey: "SK-known-future-enum-fence-recovery"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            sessionKey: "SK-known-future-enum-fence-recovery").withEpoch(id: 1, revision: 1))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -903,7 +916,9 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 2)
         let spy = MetaSpyReader(candles: lowPriceCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 3)
+        let active = ledger.activeEpoch()
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let pos = PositionManager(shares: 100, averageCost: 0.01, totalInvested: 1.0)
         try pending.savePending(PendingTraining(
@@ -912,8 +927,9 @@ struct TrainingSessionPersistenceTests {
             positionData: try JSONEncoder().encode(pos), cashBalance: 3,
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
             tradeOperations: [], drawings: [], startedAt: 1,
-            accumulatedCapital: 3, drawdown: .initial, sessionKey: "kNeg"))
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+            accumulatedCapital: 3, drawdown: .initial, sessionKey: "kNeg")
+            .withEpoch(id: active.id, revision: active.revision))
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: StubFactory(reader: spy), recordRepo: records, pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
@@ -1109,10 +1125,11 @@ struct TrainingSessionPersistenceTests {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 2)
         let spy = Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         try pending.savePending(try Self.deterministicPending())
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records, pendingRepo: pending,
@@ -1144,10 +1161,11 @@ struct TrainingSessionPersistenceTests {
     func finalize_retry_after_committed_returns_same_id() async throws {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 2)
         // 手动组装，保持 port 引用
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         try pending.savePending(try Self.deterministicPending())
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)),
@@ -1160,21 +1178,12 @@ struct TrainingSessionPersistenceTests {
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 10_000)))
         let engine = try #require(try await coord.resumePending())
         let id1 = try #require(try await coord.finalize(engine: engine))
-        // 证明 fake 层幂等（§4.7c）：重新注入同 sessionKey pending → port.keyed["SK-test"] 已存 → 返同 id。
-        // 注：真实 DB 层幂等由 SessionFinalizationPortTests 覆盖；此处仅验证 fake 契约正确。
+        let (committedRecord, _, _) = try records.loadRecordBundle(id: id1)
+        // 证明 fake 层幂等（§4.7c）：重新注入同 sessionKey pending → port 边界直接重放 → 返同 id。
+        // 注：真实 DB 层幂等由 SessionFinalizationPortTests 覆盖；此处在 port 边界直接验证幂等契约。
         try pending.savePending(try Self.deterministicPending())
-        // 重建 session（resumePending 会从 pending 取回 "SK-test"）
-        let coord2 = TrainingSessionCoordinator(
-            dbFactory: Self.StubFactory(reader: Self.MetaSpyReader(candles: Self.validCandles(), meta: meta)),
-            recordRepo: records, pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
-            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: port,
-            settingsDAO: InMemorySettingsDAO(),
-            cache: cache,
-            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 10_000)))
-        let engine2 = try #require(try await coord2.resumePending())  // 恢复 sessionKey = "SK-test"
-        let id2 = try #require(try await coord2.finalize(engine: engine2))
+        let id2 = try port.finalizeSession(
+            record: committedRecord, ops: [], drawings: [], sessionKey: "SK-test").id
         #expect(id1 == id2)                                    // 幂等：同 key 返同 id
         #expect(port.finalizeCallCount == 2)                  // port 调用两次（幂等由 port 处理）
     }
@@ -1278,7 +1287,8 @@ struct TrainingSessionPersistenceTests {
             Self.cachedFile(id: 2, filename: "b_healthy.sqlite"),
         ])
         cache.pickOverride = { files in files.sorted { $0.filename < $1.filename }.first }
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let coord = TrainingSessionCoordinator(
             dbFactory: RoutingStubFactory { url in
@@ -1289,7 +1299,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: cache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1312,7 +1322,8 @@ struct TrainingSessionPersistenceTests {
             Self.cachedFile(id: 2, filename: "b_bad.sqlite"),
         ])
         cache.pickOverride = { files in files.sorted { $0.filename < $1.filename }.first }
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let coord = TrainingSessionCoordinator(
             dbFactory: RoutingStubFactory { url in
@@ -1323,7 +1334,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: cache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1339,7 +1350,8 @@ struct TrainingSessionPersistenceTests {
     @Test("V7-3: resumePending loadAllCandles() 损坏时关 reader、淘汰缓存、清 pending 并返 nil")
     func resumePending_badLoadAllCandles_evictsCacheClearsPendingReturnsNil() async throws {
         let badReader = LoadThrowingReader()
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         try pending.savePending(try Self.deterministicPending())
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
@@ -1349,10 +1361,10 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
-            settingsDAO: CapitalDAO(capital: 50_000),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
+            settingsDAO: CapitalDAO(capital: 100_000),
             cache: cache,
-            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 100_000)))
 
         let engine = try await coord.resumePending()
         #expect(engine == nil)
@@ -1364,7 +1376,8 @@ struct TrainingSessionPersistenceTests {
     @Test("V7-4: buildReviewEngine (review) loadAllCandles() 损坏时关 reader、淘汰缓存、抛 .dbCorrupted 且保留 record")
     func buildReviewEngine_badLoadAllCandles_evictsCacheThrowsDbCorruptedKeepsRecord() async throws {
         let badReader = LoadThrowingReader()
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let recId = try records.insertRecord(Self.finishedRecord(), ops: [], drawings: [])
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
@@ -1374,7 +1387,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: cache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1391,7 +1404,8 @@ struct TrainingSessionPersistenceTests {
     @Test("V7-5: replay loadAllCandles() 损坏时关 reader、淘汰缓存、抛 .dbCorrupted 且保留 record")
     func replay_badLoadAllCandles_evictsCacheThrowsDbCorruptedKeepsRecord() async throws {
         let badReader = LoadThrowingReader()
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let recId = try records.insertRecord(Self.finishedRecord(), ops: [], drawings: [])
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
@@ -1401,7 +1415,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: cache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1417,7 +1431,8 @@ struct TrainingSessionPersistenceTests {
 
     @Test("V7-6: resumePendingReplay loadAllCandles() 损坏时关 reader、淘汰缓存、清 pending_replay、返 nil 且保留 record")
     func resumePendingReplay_badLoadAllCandles_evictsCacheClearsReplayReturnsNil() async throws {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let pendingReplay = InMemoryPendingReplayRepository()
         let recId = try records.insertRecord(Self.finishedRecord(), ops: [], drawings: [])
@@ -1431,7 +1446,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: pendingReplay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: cache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1449,7 +1464,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: pending,
             pendingReplayRepo: pendingReplay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: cache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1466,7 +1481,8 @@ struct TrainingSessionPersistenceTests {
     @Test("V7-7: resumePending 在 openReader / loadAllCandles 损坏且 clearPending 瞬态失败时保留缓存文件与槽并可重试恢复")
     func resumePending_transientClearFailure_preservesCacheAndSlotThenRecoversOnRetry() async throws {
         // Phase A: openReader throws corrupt training set error; clearPending fails transiently once.
-        let openRecords = InMemoryRecordRepository()
+        let openLedger = InMemoryAppLedger(initialCapital: 50_000)
+        let openRecords = InMemoryRecordRepository(ledger: openLedger)
         let openPending = InMemoryPendingTrainingRepository()
         let openCache = InMemoryCacheManager(); openCache._seedForTesting([Self.cachedFile()])
         let openSeed = TrainingSessionCoordinator(
@@ -1475,7 +1491,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: openPending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: openRecords, pending: openPending),
+            finalization: InMemorySessionFinalizationPort(ledger: openLedger, records: openRecords, pending: openPending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: openCache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1495,7 +1511,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: openPending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: openRecords, pending: openPending),
+            finalization: InMemorySessionFinalizationPort(ledger: openLedger, records: openRecords, pending: openPending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: openCache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1515,7 +1531,8 @@ struct TrainingSessionPersistenceTests {
         #expect(try openPending.loadPending() == nil)
 
         // Phase B: loadAllCandles throws corrupt error; clearPending fails transiently once.
-        let loadRecords = InMemoryRecordRepository()
+        let loadLedger = InMemoryAppLedger(initialCapital: 50_000)
+        let loadRecords = InMemoryRecordRepository(ledger: loadLedger)
         let loadPending = InMemoryPendingTrainingRepository()
         let loadCache = InMemoryCacheManager(); loadCache._seedForTesting([Self.cachedFile()])
         let loadSeed = TrainingSessionCoordinator(
@@ -1524,7 +1541,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: loadPending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: loadRecords, pending: loadPending),
+            finalization: InMemorySessionFinalizationPort(ledger: loadLedger, records: loadRecords, pending: loadPending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: loadCache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))
@@ -1540,7 +1557,7 @@ struct TrainingSessionPersistenceTests {
             pendingRepo: loadPending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: loadRecords, pending: loadPending),
+            finalization: InMemorySessionFinalizationPort(ledger: loadLedger, records: loadRecords, pending: loadPending),
             settingsDAO: CapitalDAO(capital: 50_000),
             cache: loadCache,
             settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000)))

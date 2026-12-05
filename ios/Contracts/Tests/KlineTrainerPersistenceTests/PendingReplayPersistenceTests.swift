@@ -5,11 +5,11 @@ import Foundation
 @testable import KlineTrainerPersistence
 
 @MainActor
-@Test func migration0006_createsTable_userVersion8() throws {
+@Test func migration0006_createsTable_userVersion9() throws {
     let queue = try DatabaseQueue()        // in-memory
     try AppDBMigrations.makeMigrator().migrate(queue)
     let uv = try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") }
-    #expect(uv == 8)   // 完整 migrator 现终态 = 8（0010 drawing_default_style 新增）
+    #expect(uv == 9)   // 完整 migrator 现终态 = 9（0011 training_epochs 新增）
     let exists = try queue.read {
         try Int.fetchOne($0, sql:
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pending_replay'")
@@ -66,8 +66,17 @@ import Foundation
         sessionKey: "test-key")
     try db.savePending(pendingTraining)
     #expect(try db.loadPending() != nil)
+    let recId = try db.insertRecord(
+        TrainingRecord(
+            id: nil, trainingSetFilename: "z.sqlite", createdAt: 1,
+            stockCode: "000001", stockName: "测试", startYear: 2020, startMonth: 1,
+            totalCapital: AppSettings.defaultTotalCapital, profit: 0, returnRate: 0,
+            maxDrawdown: 0, buyCount: 0, sellCount: 0,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 10),
+        ops: [], drawings: [])
     // 写一条 pending_replay
-    let slot = try PendingReplay(recordId: 9, trainingSetFilename: "z.sqlite", globalTickIndex: 3,
+    let slot = try PendingReplay(recordId: recId, trainingSetFilename: "z.sqlite", globalTickIndex: 3,
         upperPeriod: .m60, lowerPeriod: .daily, positionData: Data([7]), cashBalance: 88_000,
         feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
         tradeOperations: [], drawings: [], startedAt: 123, accumulatedCapital: 100_000,

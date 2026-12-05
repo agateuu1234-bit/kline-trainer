@@ -99,6 +99,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         defer { cleanupSqlite() }
 
         let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let recordId = try Self.seedRecord(appDB: appDB, filename: storedFile.filename)
 
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
@@ -135,6 +136,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         defer { cleanupSqlite() }
 
         let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let recordId = try Self.seedRecord(appDB: appDB, filename: storedFile.filename, stockCode: "600001")
 
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
@@ -175,6 +177,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         defer { cleanupSqlite() }
 
         let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let recordId = try Self.seedRecord(appDB: appDB, filename: storedFile.filename, stockCode: "600001")
 
         // Tamper profit directly in physical app.sqlite beyond tolerance.
@@ -208,6 +211,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         defer { cleanupHealthy() }
 
         let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
         let seededEngine = try await coord.startNewNormalSession()
         seededEngine.holdOrObserve(panel: .upper)
@@ -300,6 +304,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         defer { cleanupHealthy() }
 
         let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
         let seededEngine = try await coord.startNewNormalSession()
         seededEngine.holdOrObserve(panel: .upper)
@@ -425,7 +430,8 @@ struct CoordinatorDiskEvictionRedlineTests {
                             macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: 7),
             ],
         ]
-        let memRecords = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let memRecords = InMemoryRecordRepository(ledger: ledger)
         let sharedRecId = try memRecords.insertRecord(
             TrainingRecord(
                 id: nil, trainingSetFilename: "shared_corrupt.sqlite", createdAt: 1,
@@ -448,7 +454,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             accumulatedCapital: 100_000,
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
             sessionKey: "shared-corrupt-session"
-        ))
+        ).withEpoch(id: 1, revision: 1))
         let memCache = InMemoryCacheManager()
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
@@ -458,7 +464,15 @@ struct CoordinatorDiskEvictionRedlineTests {
                             localURL: URL(fileURLWithPath: "/tmp/healthy_sibling.sqlite"),
                             schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 1, downloadedAt: 1),
         ])
+        let memReplay = InMemoryPendingReplayRepository()
+        let memReviewArchive = InMemoryReviewArchiveRepository()
         let memSettingsDAO = InMemorySettingsDAO()
+        ledger.attach(
+            pending: memPending,
+            replay: memReplay,
+            review: memReviewArchive,
+            settingsDAO: memSettingsDAO
+        )
         let memSettings = SettingsStore(settingsDAO: memSettingsDAO, resetPort: nil)
         let factory = MixedStubFactory(
             corruptFilename: "shared_corrupt.sqlite",
@@ -469,9 +483,9 @@ struct CoordinatorDiskEvictionRedlineTests {
             dbFactory: factory,
             recordRepo: memRecords,
             pendingRepo: memPending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
-            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: memRecords, pending: memPending),
+            pendingReplayRepo: memReplay,
+            reviewArchiveRepo: memReviewArchive,
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: memRecords, pending: memPending),
             settingsDAO: memSettingsDAO,
             cache: memCache,
             settings: memSettings
@@ -630,6 +644,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
             defer { cleanupHealthy() }
             let appDB = try DefaultAppDB(dbPath: appDBURL)
+            try appDB.resetAllTrainingProgress(toCapital: 100_000)
             let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
             try await seedNormalPendingOnly(coord: coord)
 
@@ -677,6 +692,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
             defer { cleanupHealthy() }
             let appDB = try DefaultAppDB(dbPath: appDBURL)
+            try appDB.resetAllTrainingProgress(toCapital: 100_000)
             let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
             try await seedNormalPendingOnly(coord: coord)
 
@@ -740,7 +756,8 @@ struct CoordinatorDiskEvictionRedlineTests {
                 throw AppError.trainingSet(.fileNotFound)
             }
         }
-        let memRecords = InMemoryRecordRepository()
+        let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
+        let memRecords = InMemoryRecordRepository(ledger: ledger2)
         let sharedRecId = try memRecords.insertRecord(
             TrainingRecord(
                 id: nil, trainingSetFilename: "shared_corrupt.sqlite", createdAt: 1,
@@ -763,7 +780,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             accumulatedCapital: 100_000,
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
             sessionKey: "dual-rollback-session"
-        )
+        ).withEpoch(id: 1, revision: 1)
         try memPending.savePending(savedPending)
         let memReplay = InMemoryPendingReplayRepository()
         try memReplay.saveReplay(PendingReplay(
@@ -817,6 +834,12 @@ struct CoordinatorDiskEvictionRedlineTests {
         )
         let archiveProxy = ThrowingMarkersArchiveProxy(base: memReviewArchive)
         let memSettingsDAO = InMemorySettingsDAO()
+        ledger2.attach(
+            pending: memPending,
+            replay: memReplay,
+            review: memReviewArchive,
+            settingsDAO: memSettingsDAO
+        )
         let memSettings = SettingsStore(settingsDAO: memSettingsDAO, resetPort: nil)
         let stubFactory = DualStubFactory(corruptFilename: "shared_corrupt.sqlite")
         let memCoord = TrainingSessionCoordinator(

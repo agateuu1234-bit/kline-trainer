@@ -59,8 +59,8 @@ struct Migration0010Tests {
                 """)
         }
 
-        // ③ 跑完整 migrator（只应跑 0010）
-        try migrator.migrate(queue)
+        // ③ 停在 0010_v1.13_drawing_default_style —— 校验 0010 升级后两列及既有行保留（不提前跑到 0011）
+        try AppDBMigrations.migrate(queue, upTo: "0010_v1.13_drawing_default_style")
 
         #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 8)
         for t in ["pending_training", "pending_replay"] {
@@ -69,23 +69,26 @@ struct Migration0010Tests {
             }
             #expect(cols.contains("drawing_default_style"), "\(t) 升级后仍缺该列，实测：\(cols)")
         }
-        // ④ 既有行必须活着；**此刻才允许用 repo 读**（列已存在）
+        // ④ 既有行必须活着（以裸 SQL 检列，避免要求 0011 epoch_id/epoch_revision 列）
         #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM pending_training") } == 1)
         #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM pending_replay") } == 1)
-        // ⚠️ 本 task 阶段 repo **尚未接线**读该列（那是后续 task），
-        //    故这里**不能**断言字段值 —— 那会是恒真的。这两条只证一件事：
-        //    新增列之后，既有读路径仍能正常解码出行（新列不会打穿 SELECT 的解码）。
-        #expect(try queue.read { try PendingTrainingRepositoryImpl.loadPending($0) } != nil,
-                "加列后 pending_training 的既有读路径应仍能解码出行")
-        #expect(try queue.read { try PendingReplayRepositoryImpl.loadReplay($0) } != nil,
-                "加列后 pending_replay 的既有读路径应仍能解码出行")
+        let pendingRow = try #require(try queue.read {
+            try Row.fetchOne($0, sql: "SELECT training_set_filename, session_key FROM pending_training WHERE id = 1")
+        })
+        #expect((pendingRow["training_set_filename"] as String) == "z.sqlite")
+        #expect((pendingRow["session_key"] as String) == "k")
+        let replayRow = try #require(try queue.read {
+            try Row.fetchOne($0, sql: "SELECT record_id, training_set_filename FROM pending_replay WHERE id = 1")
+        })
+        #expect((replayRow["record_id"] as Int64) == 9)
+        #expect((replayRow["training_set_filename"] as String) == "z.sqlite")
     }
 
-    /// T9（**全新安装**，与 T8 分开）：从空库跑完整 migrator → 终态 user_version = 8 且两表有列。
-    @Test func fresh_install_reaches_v8_with_column() throws {
+    /// T9（**全新安装**，与 T8 分开）：从空库跑完整 migrator → 终态 user_version = 9 且两表有列。
+    @Test func fresh_install_reaches_v9_with_column() throws {
         let queue = try DatabaseQueue()
-        try AppDBMigrations.makeMigrator().migrate(queue)
-        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 8)
+        try AppDBMigrations.migrate(queue)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 9)
         for t in ["pending_training", "pending_replay"] {
             let cols = try queue.read { db in
                 try Row.fetchAll(db, sql: "PRAGMA table_info(\(t))").map { $0["name"] as String }

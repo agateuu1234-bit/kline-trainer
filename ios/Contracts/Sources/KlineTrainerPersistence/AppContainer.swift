@@ -6,7 +6,7 @@ import KlineTrainerContracts
 @MainActor                          // 持 @MainActor props（settings/coordinator/router）；MainActor-confined（刻意非 Sendable）
 public final class AppContainer {
     public let api: any APIClient
-    public let db: any AppDB
+    public let db: any AppDB & EpochRepository & TrainingResetPort
     public let cache: any CacheManager
     public let settings: SettingsStore
     public let acceptance: DownloadAcceptanceRunner

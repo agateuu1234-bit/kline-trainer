@@ -32,6 +32,8 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
     public let sellCount: Int
     public let feeSnapshot: FeeSnapshot
     public let finalTick: Int
+    public private(set) var epochId: Int64? = nil
+    public private(set) var epochRevision: Int64? = nil
 
     public init(
         id: Int64?, trainingSetFilename: String, createdAt: Int64,
@@ -56,6 +58,13 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         self.sellCount = sellCount
         self.feeSnapshot = feeSnapshot
         self.finalTick = finalTick
+    }
+
+    public func withEpoch(id epochId: Int64?, revision epochRevision: Int64? = nil) -> TrainingRecord {
+        var copy = self
+        copy.epochId = epochId
+        copy.epochRevision = epochRevision
+        return copy
     }
 }
 
@@ -113,6 +122,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     ///    `decodeIfPresent` 只兜「key 缺失或为 null」。今天零风险（本类型的 Codable 生产零消费者），
     ///    **若将来给它接生产消费者，必须先补容错**，否则踩的正是 D92 要消灭的失败模式。
     public let drawingDefaultStyle: DrawingDefaultStyle?
+    public private(set) var epochId: Int64? = nil
+    public private(set) var epochRevision: Int64? = nil
 
     public var drawings: [DrawingObject] { lossy.drawings }    // 计算属性（下游消费不变）
 
@@ -184,12 +195,20 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         )
     }
 
+    public func withEpoch(id epochId: Int64?, revision epochRevision: Int64? = nil) -> PendingTraining {
+        var copy = self
+        copy.epochId = epochId
+        copy.epochRevision = epochRevision
+        return copy
+    }
+
     // MARK: Codable（显式，非 synthesized——`lossy` 非 Codable；key 集对齐 Task 11 之前的旧字段名）
 
     private enum CodingKeys: String, CodingKey {
         case trainingSetFilename, globalTickIndex, upperPeriod, lowerPeriod, positionData
         case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
         case accumulatedCapital, drawdown, sessionKey, drawingDefaultStyle
+        case epochId, epochRevision
     }
 
     public init(from decoder: Decoder) throws {
@@ -214,6 +233,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         drawdown = try c.decode(DrawdownAccumulator.self, forKey: .drawdown)
         sessionKey = try c.decode(String.self, forKey: .sessionKey)
         drawingDefaultStyle = try c.decodeIfPresent(DrawingDefaultStyle.self, forKey: .drawingDefaultStyle)
+        epochId = try c.decodeIfPresent(Int64.self, forKey: .epochId)
+        epochRevision = try c.decodeIfPresent(Int64.self, forKey: .epochRevision)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -234,6 +255,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         try c.encode(drawdown, forKey: .drawdown)
         try c.encode(sessionKey, forKey: .sessionKey)
         try c.encodeIfPresent(drawingDefaultStyle, forKey: .drawingDefaultStyle)
+        try c.encodeIfPresent(epochId, forKey: .epochId)
+        try c.encodeIfPresent(epochRevision, forKey: .epochRevision)
     }
 }
 

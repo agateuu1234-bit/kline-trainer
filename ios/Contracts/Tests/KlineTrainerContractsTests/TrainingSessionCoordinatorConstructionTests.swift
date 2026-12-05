@@ -50,7 +50,8 @@ struct TrainingSessionCoordinatorConstructionTests {
         capital: Double = 100_000,
         seedFile: TrainingSetFile? = cachedFile()
     ) -> (TrainingSessionCoordinator, InMemoryRecordRepository, InMemoryPendingTrainingRepository) {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: capital)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         let cache = InMemoryCacheManager()
         if let f = seedFile { cache._seedForTesting([f]) }
@@ -60,7 +61,7 @@ struct TrainingSessionCoordinatorConstructionTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             // A4：settingsDAO 与 SettingsStore 同源（startingCapital 直读 DAO）。
             settingsDAO: CapitalDAO(capital: capital),
             cache: cache,
@@ -129,7 +130,8 @@ struct TrainingSessionCoordinatorConstructionTests {
     ) -> TrainingSessionCoordinator {
         let cache = InMemoryCacheManager()
         if let f = seedFile { cache._seedForTesting([f]) }
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         return TrainingSessionCoordinator(
             dbFactory: factory,
@@ -137,7 +139,7 @@ struct TrainingSessionCoordinatorConstructionTests {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: InMemorySettingsDAO(),
             cache: cache,
             settings: settings)
@@ -234,6 +236,7 @@ struct TrainingSessionCoordinatorConstructionTests {
             tradeOperations: ops, drawings: [], startedAt: 1,
             accumulatedCapital: accumulated, drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 5_000),
             sessionKey: "SK-test")
+            .withEpoch(id: 1, revision: 1)
     }
 
     @Test("resumePending: 无 pending → 返回 nil（不抛、不写 active）")
@@ -265,13 +268,14 @@ struct TrainingSessionCoordinatorConstructionTests {
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
         let pendingRepo = InMemoryPendingTrainingRepository()
         try pendingRepo.savePending(try Self.pending(positionDataOverride: Data("not json".utf8)))
-        let records2 = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records2 = InMemoryRecordRepository(ledger: ledger)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records2, pendingRepo: pendingRepo,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records2, pending: pendingRepo),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records2, pending: pendingRepo),
             settingsDAO: InMemorySettingsDAO(), cache: cache, settings: store)
         await #expect(throws: AppError.persistence(.dbCorrupted)) {
             try await coord.resumePending()
@@ -296,13 +300,14 @@ struct TrainingSessionCoordinatorConstructionTests {
         let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
         let pendingRepo = InMemoryPendingTrainingRepository()
         try pendingRepo.savePending(try Self.pending(tick: 99))            // 超出 allowedTickRange 0...7（训练组被替换）
-        let records3 = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records3 = InMemoryRecordRepository(ledger: ledger)
         let coord = TrainingSessionCoordinator(
             dbFactory: Self.StubFactory(reader: spy),
             recordRepo: records3, pendingRepo: pendingRepo,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records3, pending: pendingRepo),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records3, pending: pendingRepo),
             settingsDAO: InMemorySettingsDAO(), cache: cache, settings: store)
         await #expect(throws: AppError.trainingSet(.emptyData)) {
             try await coord.resumePending()

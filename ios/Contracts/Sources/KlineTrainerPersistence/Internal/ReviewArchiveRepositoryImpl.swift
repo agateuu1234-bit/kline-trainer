@@ -116,11 +116,11 @@ enum ReviewArchiveRepositoryImpl {
     static func loadMarkers(_ db: Database) throws -> [Int64: ReviewMarker] {
         var out: [Int64: ReviewMarker] = [:]
         let rows = try Row.fetchAll(db, sql:
-            "SELECT record_id, saved_drawings, working_step_tick FROM review_archive")
+            "SELECT record_id, (saved_drawings IS NOT NULL) AS has_saved, working_step_tick FROM review_archive")
         for row in rows {
             let id: Int64 = row["record_id"]
             let hasWorking = (row["working_step_tick"] as Int?) != nil
-            let hasSaved = (row["saved_drawings"] as String?) != nil
+            let hasSaved = (row["has_saved"] as Int? ?? 0) != 0
             let marker: ReviewMarker = hasWorking ? .inProgress : (hasSaved ? .saved : .none)
             if marker != .none { out[id] = marker }   // 全 NULL 异常行不返回
         }
