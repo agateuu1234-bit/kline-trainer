@@ -106,22 +106,26 @@ struct DrawingInteractionUISourceGuardTests {
             "前景色不是绑 isLit 的三元——被硬编码成常量，图标会恒亮/恒灭")
     }
 
-    @Test("1b-ii 撤销 PR + P1c-6：常规画线底栏恰 5 键，折线画制底栏恰 4 键（取消划线/完成划线/回退/前进）")
+    @Test("P4.1 + P1c-6：常规画线底栏恰 6 键（5 操作 + ⚙ 设置），🔒 回归纯粹锁定，折线画制底栏恰 4 键")
     func bottomBarHasExactlyFiveKeys() throws {
         let fullBar = try code("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
         let splitRange = try #require(fullBar.range(of: squeeze("struct PolylineDraftBottomBar")),
                                       "找不到 PolylineDraftBottomBar 定义")
         let bar = String(fullBar[..<splitRange.lowerBound])
         let draftBar = String(fullBar[splitRange.lowerBound...])
+        let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
         // 结构计数（按 struct 各自切片，确保两张底栏按钮数均不被越界污染）
-        #expect(bar.components(separatedBy: "Button").count - 1 == 5,
-                "常规画线底栏按钮数不是 5")
+        #expect(bar.components(separatedBy: "Button").count - 1 == 6,
+                "常规画线底栏按钮数不是 6")
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!deleteEnabled)")))
         #expect(bar.contains("lockEnabled"), "🔒 必须由传入谓词置灰，不得自己判")
-        #expect(bar.contains("snapToggleEnabled"), "🔒 长按吸附可用性必须由传入谓词决定")
-        #expect(bar.contains("onLongPressLock"), "🔒 长按回调必须接入")
-        #expect(bar.contains(squeeze(".disabled(!lockEnabled&&!snapToggleEnabled)")))
+        #expect(bar.contains(squeeze(".disabled(!lockEnabled)")))
+        #expect(!barRaw.contains("onLongPressLock"), "🔒 长按吸附手势须已移除")
+        #expect(!bar.contains("snapToggleEnabled"), "🔒 不得再耦合 snapToggleEnabled")
+        #expect(!bar.contains("suppressNextLockTap"), "🔒 不得再有长短按消歧状态")
+        #expect(bar.contains("settingsEnabled"), "⚙ 设置键必须由传入谓词置灰，不得自己判")
+        #expect(bar.contains(squeeze(".disabled(!settingsEnabled)")))
         #expect(bar.contains("undoEnabled"), "↩ 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!undoEnabled)")))
         #expect(bar.contains("redoEnabled"), "↪ 必须由传入谓词置灰，不得自己判")
@@ -140,7 +144,6 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(!fullBar.contains(squeeze("pendingRedoAnchors")), "折线底栏不得自己读前进栈")
         #expect(bar.contains("BottomBarMetrics.height"))
         // ★ 用户可见文案 / SF Symbol 名是**字符串字面量** → 必须读原始文本
-        let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
         #expect(barRaw.contains("Text(\"类型\")"))
         #expect(barRaw.contains("Image(systemName: \"trash\")"), "③🗑 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"删除\")"))
@@ -150,6 +153,8 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(barRaw.contains(".accessibilityLabel(\"撤销\")"))
         #expect(barRaw.contains("Image(systemName: \"arrow.uturn.forward\")"), "⑤↪ 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"前进\")"))
+        #expect(barRaw.contains("Image(systemName: \"gearshape\")"), "⑥⚙ 设置键未接入")
+        #expect(barRaw.contains(".accessibilityLabel(\"画线设置\")"))
         for label in ["取消划线", "完成划线", "回退", "前进"] {
             #expect(barRaw.contains("Text(\"\(label)\")"), "折线 4 键底栏缺少 \(label)")
         }
@@ -201,13 +206,17 @@ struct DrawingInteractionUISourceGuardTests {
                 "🔒 的动作没接路由 —— 可能是空闭包")
     }
 
-    @Test("P4：底栏 🔒 长按吸附开关与放大镜宿主均正确接线到路由/会话")
+    @Test("P4.1：底栏 ⚙ 画线设置弹窗（OHLC 吸附与放大倍率）与放大镜宿主均正确接线到路由/会话")
     func trainingViewWiresSnapToRouter() throws {
         let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
-        #expect(tv.contains(squeeze("snapToggleEnabled: DrawingEditRouter.snapToggleEnabled(engine: engine)")))
-        #expect(tv.contains(squeeze("onLongPressLock:")))
+        let tvRaw = try raw("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(tv.contains(squeeze("settingsEnabled: DrawingEditRouter.drawingSettingsEnabled(engine: engine)")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setSnapEnabled(")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.setSnapTargets(")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.setLoupeMagnification(")))
+        #expect(tv.contains(squeeze("DrawingSettingsPopover(")))
         #expect(tv.contains(squeeze("DrawingLoupeHostView(")))
+        #expect(!tvRaw.contains("DrawingSnapPopover"), "已移除的 DrawingSnapPopover 不得再被引用")
     }
 
     @Test("spec §1.1 #5 / D65 / P1c-6：🗑 只弹确认框（普通二选一与折线节点三选一）；真删除全在确认框 action 走路由")

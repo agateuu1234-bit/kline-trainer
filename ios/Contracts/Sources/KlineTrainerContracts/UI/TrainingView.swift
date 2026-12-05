@@ -104,7 +104,7 @@ public struct TrainingView: View {
     @State private var confirmingEndReview = false
     private enum ReviewEndAction { case back, save, discard }
     @State private var reviewFailedAction: ReviewEndAction?
-    @State private var snapMenuPresented = false
+    @State private var drawingSettingsPresented = false
 
     public init(lifecycle: TrainingSessionLifecycle,
                 onExit: @escaping () -> Void,
@@ -418,6 +418,7 @@ public struct TrainingView: View {
                             get: { typeRowExpanded },
                             set: { newValue in
                                 _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                drawingSettingsPresented = false
                                 typeRowExpanded = newValue
                             }
                         ),
@@ -425,6 +426,7 @@ public struct TrainingView: View {
                                          lockIsOn: DrawingEditRouter.lockIsOn(engine: engine),
                                          onToggleLock: {
                                              _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             drawingSettingsPresented = false
                                              DrawingEditRouter.toggleLockSelected(engine: engine)
                                          },
                                          deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine),
@@ -432,17 +434,19 @@ public struct TrainingView: View {
                                          undoEnabled: DrawingEditRouter.undoButtonEnabled(engine: engine),
                                          onUndo: {
                                              _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             drawingSettingsPresented = false
                                              DrawingEditRouter.undo(engine: engine)
                                          },
                                          redoEnabled: DrawingEditRouter.redoButtonEnabled(engine: engine),
                                          onRedo: {
                                              _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                             drawingSettingsPresented = false
                                              DrawingEditRouter.redo(engine: engine)
                                          },
-                                         snapToggleEnabled: DrawingEditRouter.snapToggleEnabled(engine: engine),
-                                         onLongPressLock: {
+                                         settingsEnabled: DrawingEditRouter.drawingSettingsEnabled(engine: engine),
+                                         onToggleSettings: {
                                              _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                             snapMenuPresented = true
+                                             drawingSettingsPresented.toggle()
                                          })
                     }
                 } else {
@@ -474,15 +478,21 @@ public struct TrainingView: View {
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .overlay(alignment: .bottomLeading) {
-            if snapMenuPresented,
+        .overlay(alignment: .bottomTrailing) {
+            if drawingSettingsPresented,
                showsTradeButtons,
                isDrawingActive,
                !DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
-                DrawingSnapPopover(
+                DrawingSettingsPopover(
                     snapEnabled: engine.drawingSession.snapEnabled,
+                    snapTargets: engine.drawingSession.snapTargets,
+                    magnification: engine.drawingSession.loupeMagnification,
+                    previewSource: engine.drawingSession.previewSource(for: activePanel),
+                    effectiveScheme: colorScheme == .dark ? .dark : .light,
                     onSetSnapEnabled: { DrawingEditRouter.setSnapEnabled($0, engine: engine) },
-                    onDismiss: { snapMenuPresented = false }
+                    onSetSnapTargets: { DrawingEditRouter.setSnapTargets($0, engine: engine) },
+                    onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },
+                    onDismiss: { drawingSettingsPresented = false }
                 )
             }
         }
@@ -505,14 +515,14 @@ public struct TrainingView: View {
         }
         // codex R2-high：周期也能被两指上下滑手势改（switchPeriodCombo 改 panel.period，activePanel 不变）→
         // 同样清掉打开的买卖条，防对新周期下单。与上面的执行时守卫(onPick)双保险。
-        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; snapMenuPresented = false; lifecycle.autosave(immediate: false) }
-        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; snapMenuPresented = false; lifecycle.autosave(immediate: false) }
+        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
+        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
         // codex branch-R3-high / plan-R9-high（交易安全）：画线模式**任一方向切换**都作废未确认买卖框。
         // 不只清「进画线」——退出也清：否则一个跨 round-trip 幸存的陈旧 tradeStrip 会在退出后（!drawingModeActive）
         // remount，同 tick/period 下被 TradeConfirmGuard 放行成交。清 nil 恒安全（本就不该跨画线切换留着买卖框）。
         .onChange(of: engine.drawingSession.drawingModeActive) { _, _ in
             tradeStrip = nil
-            snapMenuPresented = false
+            drawingSettingsPresented = false
             // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
             // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
             // TrainingViewShellSourceGuardTests.tradeBoundary/drawingModeOnChangeStaysUnconditional）。
@@ -533,6 +543,7 @@ public struct TrainingView: View {
             syncPanelShields()
         }
         .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
+            drawingSettingsPresented = false
             syncPanelShields()
         }
         .onChange(of: engine.drawingSession.isTextEditingActive) { _, _ in
@@ -540,13 +551,13 @@ public struct TrainingView: View {
         }
         .onChange(of: engine.tick.globalTickIndex) { _, _ in
             tradeStrip = nil                                    // codex R3-high：tick 推进(含持有/观察)即作废未确认买卖条，防按新 tick 价成交
-            snapMenuPresented = false
+            drawingSettingsPresented = false
             lifecycle.autosave(immediate: false)                // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
             if engine.flow.mode == .review { lifecycle.autosaveReview(engine: engine) }   // Task 13：复盘步进即存
             maybeAutoEnd()
         }                                                       // D4/D5
         .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
-            if isDragging { snapMenuPresented = false }
+            if isDragging { drawingSettingsPresented = false }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
