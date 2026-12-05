@@ -464,7 +464,15 @@ struct CoordinatorDiskEvictionRedlineTests {
                             localURL: URL(fileURLWithPath: "/tmp/healthy_sibling.sqlite"),
                             schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 1, downloadedAt: 1),
         ])
+        let memReplay = InMemoryPendingReplayRepository()
+        let memReviewArchive = InMemoryReviewArchiveRepository()
         let memSettingsDAO = InMemorySettingsDAO()
+        ledger.attach(
+            pending: memPending,
+            replay: memReplay,
+            review: memReviewArchive,
+            settingsDAO: memSettingsDAO
+        )
         let memSettings = SettingsStore(settingsDAO: memSettingsDAO, resetPort: nil)
         let factory = MixedStubFactory(
             corruptFilename: "shared_corrupt.sqlite",
@@ -475,8 +483,8 @@ struct CoordinatorDiskEvictionRedlineTests {
             dbFactory: factory,
             recordRepo: memRecords,
             pendingRepo: memPending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
-            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            pendingReplayRepo: memReplay,
+            reviewArchiveRepo: memReviewArchive,
             finalization: InMemorySessionFinalizationPort(ledger: ledger, records: memRecords, pending: memPending),
             settingsDAO: memSettingsDAO,
             cache: memCache,
@@ -826,6 +834,12 @@ struct CoordinatorDiskEvictionRedlineTests {
         )
         let archiveProxy = ThrowingMarkersArchiveProxy(base: memReviewArchive)
         let memSettingsDAO = InMemorySettingsDAO()
+        ledger2.attach(
+            pending: memPending,
+            replay: memReplay,
+            review: memReviewArchive,
+            settingsDAO: memSettingsDAO
+        )
         let memSettings = SettingsStore(settingsDAO: memSettingsDAO, resetPort: nil)
         let stubFactory = DualStubFactory(corruptFilename: "shared_corrupt.sqlite")
         let memCoord = TrainingSessionCoordinator(

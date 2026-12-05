@@ -329,15 +329,22 @@ extension AppRouter {
 
     internal func refreshHomePreservingSnapshotOnError() {
         if let active = activeEpoch, let repo = epochRepo {
-            guard let loaded = try? repo.listRecords(epochId: active.id, limit: nil),
-                  let reviewMarkers = try? coordinator.loadReviewMarkersThrowing(),
-                  let replaySlotId = try? coordinator.replaySlotRecordIdThrowing() else {
+            let loaded: [TrainingRecord]
+            let hasPending: Bool
+            let reviewMarkers: [Int64: ReviewMarker]
+            let replaySlotId: Int64?
+            let bal: Double
+            do {
+                loaded = try repo.listRecords(epochId: active.id, limit: nil)
+                hasPending = try pendingRepo.loadPending() != nil
+                reviewMarkers = try coordinator.loadReviewMarkersThrowing()
+                replaySlotId = try coordinator.replaySlotRecordIdThrowing()
+                bal = try repo.activeBalance()
+            } catch {
                 return
             }
-            let hasPending = ((try? pendingRepo.loadPending()) ?? nil) != nil
             let cacheCount = cache.listAvailable().count
             let wins = loaded.filter { $0.profit > 0 }.count
-            let bal = (try? repo.activeBalance()) ?? homeContent.configuredCapital
             self.records = loaded
             self.analyticsReviewMarkers = reviewMarkers
             self.homeContent = HomeContent(
@@ -358,15 +365,17 @@ extension AppRouter {
             return
         }
         let hasPending: Bool
+        let recs: [TrainingRecord]
+        let stats: (totalCount: Int, winCount: Int, currentCapital: Double)
+        let reviewMarkers: [Int64: ReviewMarker]
+        let replaySlotId: Int64?
         do {
             hasPending = try pendingRepo.loadPending() != nil
+            recs = try recordRepo.listRecords(limit: nil)
+            stats = try recordRepo.statistics()
+            reviewMarkers = try coordinator.loadReviewMarkersThrowing()
+            replaySlotId = try coordinator.replaySlotRecordIdThrowing()
         } catch {
-            return
-        }
-        guard let recs = try? recordRepo.listRecords(limit: nil),
-              let stats = try? recordRepo.statistics(),
-              let reviewMarkers = try? coordinator.loadReviewMarkersThrowing(),
-              let replaySlotId = try? coordinator.replaySlotRecordIdThrowing() else {
             return
         }
         let cacheCount = cache.listAvailable().count
