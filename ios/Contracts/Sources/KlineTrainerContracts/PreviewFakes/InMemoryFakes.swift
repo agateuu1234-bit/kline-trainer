@@ -493,6 +493,7 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                 detail: "saveSettings refused: initialCapital invalid (\(s.initialCapital))")
         }
         var normalized = s
+        normalized.drawingGlobalDefaults = s.drawingGlobalDefaults.normalized()
         if let rawBackendBaseURL = s.backendBaseURL {
             guard case .valid(let url, _) = BackendURLConfig.validate(rawBackendBaseURL) else {
                 throw AppError.internalError(
@@ -514,7 +515,8 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                                totalCapital: settings.initialCapital,
                                displayMode: settings.displayMode,
                                initialCapital: settings.initialCapital,
-                               backendBaseURL: settings.backendBaseURL)
+                               backendBaseURL: settings.backendBaseURL,
+                               drawingGlobalDefaults: settings.drawingGlobalDefaults)
     }
 
     /// R-plan-24-1：腐坏恢复——写全部键为默认（含 total_capital=默认 10 万）。

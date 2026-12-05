@@ -25,6 +25,10 @@ struct DrawingBottomBar: View {
     /// D78「前进可用」谓词的结果。理由同上。
     let redoEnabled: Bool
     let onRedo: () -> Void
+    /// P4：长按 🔒 调整局内吸附的可用谓词（来自 `DrawingEditRouter.snapToggleEnabled`）。
+    var snapToggleEnabled: Bool = false
+    var onLongPressLock: () -> Void = {}
+    @State private var suppressNextLockTap = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -37,11 +41,37 @@ struct DrawingBottomBar: View {
                 }
             }
             .accessibilityLabel("类型")
-            Button(action: onToggleLock) {
+            Button {
+                if suppressNextLockTap {
+                    suppressNextLockTap = false
+                    return
+                }
+                guard lockEnabled else { return }
+                onToggleLock()
+            } label: {
                 Image(systemName: lockIsOn ? "lock" : "lock.open")
+                    .opacity(lockEnabled ? 1.0 : 0.38)
             }
                 .accessibilityLabel(lockIsOn ? "解锁" : "锁定")
-                .disabled(!lockEnabled)
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.4)
+                        .onEnded { _ in
+                            guard snapToggleEnabled else { return }
+                            suppressNextLockTap = true
+                            onLongPressLock()
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { _ in
+                            if suppressNextLockTap {
+                                Task { @MainActor in
+                                    suppressNextLockTap = false
+                                }
+                            }
+                        }
+                )
+                .disabled(!lockEnabled && !snapToggleEnabled)
             Button(action: onDelete) { Image(systemName: "trash") }
                 .accessibilityLabel("删除")
                 .disabled(!deleteEnabled)

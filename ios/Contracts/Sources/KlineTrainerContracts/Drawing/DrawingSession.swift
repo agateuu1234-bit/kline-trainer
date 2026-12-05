@@ -15,8 +15,9 @@
 //   闸门会让 addAnchor 撞 precondition / completedDrawings 重复增长三处硬伤）。DrawingObject 的
 //   派生/归一化/可用性语义（D59，切片2）经 `withStyle` 统一把关（语义单点），commitPending 不再自行派生。
 
-import Observation
 import CoreGraphics   // ← 1a-iii Task2：PanelShield.rect(CGRect)
+import Foundation
+import Observation
 
 /// **访问级别是 load-bearing 的（codex plan-R5-high）**：类与**状态**是 `public`（只读，`private(set)`），
 /// 但**所有 mutator 一律 internal**（`activate` / `deactivate` / `addAnchor` / `discardPendingAnchors` /
@@ -242,6 +243,14 @@ public final class DrawingSession {
     @ObservationIgnored public private(set) var nodeDragPayload: NodeDragPayload?
     /// 无节点工具拖动时的瞬态累计横向像素位移（仅渲染期平滑预览；松手由 nodeDragPayload 整数落盘）。
     @ObservationIgnored public private(set) var nodeDragTranslationX: CGFloat?
+    /// P4 周期线拖动期间的量化 K 线索引增量（仅渲染放大镜量化中心用）。
+    @ObservationIgnored public private(set) var nodeDragQuantizedCandleDelta: Int?
+    /// P4/P6 局内 K 线高低点磁吸开关（支持 init 注入及开局 seedGlobalDefaults，仅作用于当局）。
+    public private(set) var snapEnabled: Bool = true
+    /// P4 局部放大镜瞬态快照；`@ObservationIgnored` 防 60fps 拖帧触发 SwiftUI body 重排，经 `loupeObserver` 直连 UIKit 重绘。
+    @ObservationIgnored public private(set) var activeLoupeState: DrawingLoupeState?
+    @ObservationIgnored private var loupeObserverToken: UUID?
+    @ObservationIgnored private var loupeObserver: ((DrawingLoupeState?) -> Void)?
 
     /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚；`.textGeometry` 返回气泡主锚。
     public var nodeDragCurrent: DrawingAnchor? {
@@ -274,11 +283,38 @@ public final class DrawingSession {
         nodeDragTranslationX = x
     }
 
+    func setSnapEnabled(_ enabled: Bool) {
+        snapEnabled = enabled
+    }
+
+    func setNodeDragQuantizedCandleDelta(_ delta: Int?) {
+        guard nodeDragOwner != nil else { return }
+        nodeDragQuantizedCandleDelta = delta
+    }
+
+    func setActiveLoupeState(_ state: DrawingLoupeState?) {
+        activeLoupeState = state
+        loupeObserver?(state)
+    }
+
+    func setLoupeObserver(token: UUID, _ observer: ((DrawingLoupeState?) -> Void)?) {
+        loupeObserverToken = token
+        loupeObserver = observer
+    }
+
+    func clearLoupeObserver(token: UUID) {
+        guard loupeObserverToken == token else { return }
+        loupeObserverToken = nil
+        loupeObserver = nil
+    }
+
     /// 清槽。**两半同时清**（G15）。幂等。
     func endNodeDrag() {
         nodeDragOwner = nil
         nodeDragPayload = nil
         nodeDragTranslationX = nil
+        nodeDragQuantizedCandleDelta = nil
+        setActiveLoupeState(nil)
     }
 
     /// P3：当前活跃文字编辑会话（新建阶段在屏幕下方输入栏预览，编辑阶段修改既有对象）。
@@ -368,6 +404,19 @@ public final class DrawingSession {
     private var fallbackDefaultStyle = DrawingDefaultStyle()
     private var stylesByTool: [DrawingToolType: DrawingDefaultStyle] = [:]
 
+    /// P6：在开局/续局入口由 TrainingSessionCoordinator 调用，一次性种子 11 工具默认与吸附开关。
+    /// 直接写入内部存储字段（不经 `setDefaultStyle(_:)`），既保持 G1 调用点计数，又完整覆盖全部工具。
+    func seedGlobalDefaults(_ defaults: DrawingGlobalDefaults) {
+        let normalized = defaults.normalized()
+        snapEnabled = normalized.snapEnabled
+        textDefaultStyle = normalized.textStyle
+        stylesByTool = normalized.geometricStyles
+        let targetTool = activeDrawingTool ?? .horizontal
+        let seededCurrent = normalized.style(for: targetTool)
+        fallbackDefaultStyle = seededCurrent
+        defaultStyle = seededCurrent
+    }
+
     /// 1a-iii：写入默认样式。若传入目标工具则写对应工具记忆（无活动工具时写 `fallbackDefaultStyle`）。
     /// internal——包外不得直改。
     func setDefaultStyle(_ style: DrawingDefaultStyle) {
@@ -442,7 +491,9 @@ public final class DrawingSession {
         textInputShields.removeAll()
     }
 
-    public init() {}
+    public init(snapEnabled: Bool = true) {
+        self.snapEnabled = snapEnabled
+    }
 
     /// 进入/保持画线会话并选定工具。同工具重复调用**幂等且不丢 pending**；
     /// 换工具则丢弃旧工具的半成品锚（否则会把上一个工具的锚混进新工具）。
@@ -478,6 +529,8 @@ public final class DrawingSession {
         pendingRedoAnchors = []
         isPolylineDraftActive = false
         clearTextEdit()
+        nodeDragQuantizedCandleDelta = nil
+        setActiveLoupeState(nil)
     }
 
     /// 落锚。D42：归属 = 被点击的面板。D31：落在 ≠ pendingAnchorPanel 的面板 →

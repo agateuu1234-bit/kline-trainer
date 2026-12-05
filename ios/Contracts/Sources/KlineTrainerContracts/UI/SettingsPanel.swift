@@ -243,6 +243,9 @@ public struct SettingsPanel: View {
                 .labelsHidden()
                 .frame(maxWidth: 180)
             }
+            NavigationLink(value: SettingsRoute.drawingDefaults) {
+                SettingsDrawingDefaultsEntryRow(settings: dependencies.settings)
+            }
         }
     }
 
@@ -290,6 +293,8 @@ public struct SettingsPanel: View {
                 onClose: { closeSheet() },
                 onDataChanged: { handleChildDataChanged() }
             )
+        case .drawingDefaults:
+            SettingsDrawingDefaultsView(settings: dependencies.settings)
         }
     }
 }

@@ -1,0 +1,374 @@
+// ios/Contracts/Sources/KlineTrainerContracts/Render/DrawingLoupeView.swift
+// Spec: docs/superpowers/specs/2026-12-05-drawing-tools-P4-loupe-snap-design.md（D194）
+
+#if canImport(UIKit)
+import CoreGraphics
+import SwiftUI
+import UIKit
+
+/// 对面板局部放大镜 UIKit 画布：纯展示，不拦截任何手势。
+final class DrawingLoupeCanvasView: UIView {
+    private static let snapGreen = UIColor(red: 52.0 / 255.0, green: 199.0 / 255.0, blue: 89.0 / 255.0, alpha: 1.0)
+
+    var state: DrawingLoupeState? {
+        didSet {
+            if oldValue != state {
+                layer.shadowOpacity = (state?.scheme == .dark) ? 0.45 : 0.18
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowPath = UIBezierPath(
+            roundedRect: bounds,
+            cornerRadius: DrawingLoupeLayout.cornerRadius
+        ).cgPath
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let state,
+              let ctx = UIGraphicsGetCurrentContext(),
+              bounds.width > 0,
+              bounds.height > 0 else {
+            return
+        }
+
+        let palette = UIChartPalette.forScheme(state.scheme)
+        let cornerRadius = DrawingLoupeLayout.cornerRadius
+        let roundedPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius)
+
+        let rawScale = state.displayScale > 0 ? state.displayScale : traitCollection.displayScale
+        let displayScale = rawScale > 0 ? rawScale : 2.0
+
+        ctx.saveGState()
+        roundedPath.addClip()
+
+        palette.background.setFill()
+        ctx.fill(bounds)
+
+        if let zoomedMapper = DrawingLoupeLayout.zoomedMapper(
+            sourceViewport: state.sourceViewport,
+            focalCandleIndex: state.focalCandleIndex,
+            focalPrice: state.focalPrice,
+            loupeBounds: bounds,
+            magnification: state.magnification,
+            displayScale: displayScale
+        ) {
+            drawMagnifiedGrid(ctx: ctx, mapper: zoomedMapper, state: state, palette: palette)
+            KLineView.drawCandles(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+            KLineView.drawMA66(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+            KLineView.drawBOLL(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+
+            let draggingDrawing = state.drawings.last(where: { $0.id == state.draggingDrawingID })
+            let period = draggingDrawing?.period ?? state.drawings.first?.period ?? .m60
+            KLineView.drawDrawings(
+                ctx: ctx,
+                mapper: zoomedMapper,
+                drawings: state.drawings,
+                period: period,
+                scheme: state.scheme,
+                selectedDrawingID: state.draggingDrawingID,
+                timeRulerDays: state.timeRulerDays,
+                nodelessDragPreview: nil,
+                tools: KLineView.drawingTools
+            )
+
+            drawFocusOverlay(
+                ctx: ctx,
+                mapper: zoomedMapper,
+                state: state,
+                draggingDrawing: draggingDrawing,
+                palette: palette
+            )
+        }
+
+        drawHeaderPills(ctx: ctx, state: state, palette: palette)
+        ctx.restoreGState()
+
+        if state.snapMatch != nil {
+            Self.snapGreen.withAlphaComponent(0.95).setStroke()
+            roundedPath.lineWidth = 1.5
+        } else {
+            palette.gridLine.withAlphaComponent(state.scheme == .dark ? 0.9 : 0.7).setStroke()
+            roundedPath.lineWidth = 1.0
+        }
+        roundedPath.stroke()
+    }
+
+    private func drawMagnifiedGrid(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        state: DrawingLoupeState,
+        palette: UIChartPalette
+    ) {
+        let stepY = DrawingLoupeLayout.verticalGridStepPt(magnification: state.magnification)
+        guard stepY > 0 else { return }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        palette.gridLine.withAlphaComponent(state.scheme == .dark ? 0.45 : 0.55).setStroke()
+        ctx.setLineWidth(1.0 / mapper.displayScale)
+
+        let midY = bounds.midY
+        ctx.move(to: CGPoint(x: bounds.minX, y: midY))
+        ctx.addLine(to: CGPoint(x: bounds.maxX, y: midY))
+
+        var k = 1
+        while midY - CGFloat(k) * stepY >= bounds.minY || midY + CGFloat(k) * stepY <= bounds.maxY {
+            let upY = midY - CGFloat(k) * stepY
+            if upY >= bounds.minY {
+                ctx.move(to: CGPoint(x: bounds.minX, y: upY))
+                ctx.addLine(to: CGPoint(x: bounds.maxX, y: upY))
+            }
+            let downY = midY + CGFloat(k) * stepY
+            if downY <= bounds.maxY {
+                ctx.move(to: CGPoint(x: bounds.minX, y: downY))
+                ctx.addLine(to: CGPoint(x: bounds.maxX, y: downY))
+            }
+            k += 1
+        }
+
+        for offset in 0..<state.visibleCandles.count {
+            let x = mapper.indexToX(state.sourceViewport.startIndex + offset)
+            if x >= bounds.minX && x <= bounds.maxX {
+                ctx.move(to: CGPoint(x: x, y: bounds.minY))
+                ctx.addLine(to: CGPoint(x: x, y: bounds.maxY))
+            }
+        }
+        ctx.strokePath()
+    }
+
+    private func drawFocusOverlay(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        state: DrawingLoupeState,
+        draggingDrawing: DrawingObject?,
+        palette: UIChartPalette
+    ) {
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+
+        if state.showCycleVerticalGuide {
+            ctx.saveGState()
+            palette.text.withAlphaComponent(0.75).setStroke()
+            ctx.setLineWidth(1.25)
+            ctx.move(to: CGPoint(x: center.x, y: bounds.minY))
+            ctx.addLine(to: CGPoint(x: center.x, y: bounds.maxY))
+            ctx.strokePath()
+            ctx.restoreGState()
+            return
+        }
+
+        if let draggingDrawing, let tool = KLineView.drawingTools[draggingDrawing.toolType] {
+            let marks = DrawingNodeGeometry.marks(
+                for: draggingDrawing,
+                mapper: mapper,
+                isVisible: tool.isVisible(drawing: draggingDrawing, mapper: mapper),
+                maxAnchors: tool.requiredAnchors.upperBound
+            )
+            DrawingNodeRenderer.draw(
+                ctx: ctx,
+                marks: marks,
+                scheme: state.scheme,
+                clipTo: bounds,
+                diameter: DrawingNodeGeometry.visualDiameter(forThickness: draggingDrawing.thickness),
+                selectedNodeIndex: state.draggingNodeIndex
+            )
+        }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        let reticleColor = (state.snapMatch != nil) ? Self.snapGreen : palette.text.withAlphaComponent(0.6)
+        reticleColor.setStroke()
+        ctx.setLineWidth(state.snapMatch != nil ? 1.8 : 1.0)
+
+        let arm: CGFloat = 13.0
+        ctx.move(to: CGPoint(x: center.x - arm, y: center.y))
+        ctx.addLine(to: CGPoint(x: center.x + arm, y: center.y))
+        ctx.move(to: CGPoint(x: center.x, y: center.y - arm))
+        ctx.addLine(to: CGPoint(x: center.x, y: center.y + arm))
+        ctx.strokePath()
+
+        if state.snapMatch != nil {
+            let radius: CGFloat = 8.5
+            let ring = CGRect(
+                x: center.x - radius,
+                y: center.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            )
+            ctx.strokeEllipse(in: ring)
+        }
+    }
+
+    private func drawHeaderPills(ctx: CGContext, state: DrawingLoupeState, palette: UIChartPalette) {
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
+
+        let titleBg = palette.background.withAlphaComponent(0.84)
+        let titleFg = palette.text.withAlphaComponent(0.85)
+        drawPill(
+            text: "局部放大",
+            origin: CGPoint(x: 8, y: 8),
+            alignRight: false,
+            backgroundColor: titleBg,
+            textColor: titleFg
+        )
+
+        if let match = state.snapMatch {
+            drawPill(
+                text: match.badgeText,
+                origin: CGPoint(x: bounds.maxX - 8, y: 8),
+                alignRight: true,
+                backgroundColor: Self.snapGreen.withAlphaComponent(0.92),
+                textColor: .white
+            )
+        }
+    }
+
+    private func drawPill(
+        text: String,
+        origin: CGPoint,
+        alignRight: Bool,
+        backgroundColor: UIColor,
+        textColor: UIColor
+    ) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: textColor,
+        ]
+        let textSize = (text as NSString).size(withAttributes: attrs)
+        let padX: CGFloat = 7
+        let padY: CGFloat = 3
+        let pillWidth = textSize.width + padX * 2
+        let pillHeight = textSize.height + padY * 2
+        let pillX = alignRight ? (origin.x - pillWidth) : origin.x
+        let pillRect = CGRect(x: pillX, y: origin.y, width: pillWidth, height: pillHeight)
+        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillHeight * 0.5)
+        backgroundColor.setFill()
+        pillPath.fill()
+        (text as NSString).draw(at: CGPoint(x: pillRect.minX + padX, y: pillRect.minY + padY), withAttributes: attrs)
+    }
+}
+
+/// 不参与 SwiftUI body 高频重排的放大镜宿主容器：通过 `UUID` token 订阅 `DrawingSession.loupeObserver`。
+final class DrawingLoupeContainerView: UIView {
+    let canvasView = DrawingLoupeCanvasView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        isHidden = true
+        canvasView.isHidden = true
+        addSubview(canvasView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+struct DrawingLoupeHostView: UIViewRepresentable {
+    let session: DrawingSession
+    let upperFrame: CGRect?
+    let lowerFrame: CGRect?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(upperFrame: upperFrame, lowerFrame: lowerFrame)
+    }
+
+    func makeUIView(context: Context) -> DrawingLoupeContainerView {
+        let container = DrawingLoupeContainerView()
+        let coordinator = context.coordinator
+        coordinator.containerView = container
+        coordinator.session = session
+        coordinator.upperFrame = upperFrame
+        coordinator.lowerFrame = lowerFrame
+        session.setLoupeObserver(token: coordinator.token) { [weak coordinator] state in
+            MainActor.assumeIsolated {
+                coordinator?.apply(state)
+            }
+        }
+        coordinator.apply(session.activeLoupeState)
+        return container
+    }
+
+    func updateUIView(_ uiView: DrawingLoupeContainerView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.containerView = uiView
+        coordinator.upperFrame = upperFrame
+        coordinator.lowerFrame = lowerFrame
+        coordinator.apply(session.activeLoupeState)
+    }
+
+    static func dismantleUIView(_ uiView: DrawingLoupeContainerView, coordinator: Coordinator) {
+        coordinator.session?.clearLoupeObserver(token: coordinator.token)
+        coordinator.session = nil
+        coordinator.containerView = nil
+    }
+
+    @MainActor
+    final class Coordinator {
+        let token = UUID()
+        weak var session: DrawingSession?
+        weak var containerView: DrawingLoupeContainerView?
+        var upperFrame: CGRect?
+        var lowerFrame: CGRect?
+
+        init(upperFrame: CGRect?, lowerFrame: CGRect?) {
+            self.upperFrame = upperFrame
+            self.lowerFrame = lowerFrame
+        }
+
+        func apply(_ state: DrawingLoupeState?) {
+            guard let container = containerView else { return }
+            guard let state,
+                  let upperFrame,
+                  let lowerFrame else {
+                container.canvasView.state = nil
+                container.canvasView.isHidden = true
+                container.isHidden = true
+                return
+            }
+            let frame = DrawingLoupeLayout.loupeFrame(
+                sourcePanel: state.sourcePanel,
+                upperFrame: upperFrame,
+                lowerFrame: lowerFrame
+            )
+            guard frame != .zero else {
+                container.canvasView.state = nil
+                container.canvasView.isHidden = true
+                container.isHidden = true
+                return
+            }
+            container.isHidden = false
+            container.canvasView.isHidden = false
+            if container.canvasView.frame != frame {
+                container.canvasView.frame = frame
+            }
+            container.canvasView.state = state
+            container.canvasView.setNeedsDisplay()
+        }
+    }
+}
+#endif

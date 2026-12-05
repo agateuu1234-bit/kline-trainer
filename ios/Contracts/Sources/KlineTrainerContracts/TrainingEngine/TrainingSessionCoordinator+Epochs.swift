@@ -62,6 +62,7 @@ extension TrainingSessionCoordinator {
                 initialCapital: inputs.start,
                 initialCashBalance: inputs.start
             )
+            seedDrawingGlobalDefaults(on: engine)
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = now()
             setActiveSessionKey(makeSessionKey())

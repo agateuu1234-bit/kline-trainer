@@ -23,6 +23,28 @@ extension KLineView {
                       timeRulerDays: [DrawingID: Int] = [:],
                       nodelessDragPreview: NodelessDragPreview? = nil,
                       tools: [DrawingToolType: any DrawingTool]) {
+        Self.drawDrawings(ctx: ctx,
+                          mapper: mapper,
+                          drawings: drawings,
+                          period: period,
+                          scheme: scheme,
+                          selectedDrawingID: selectedDrawingID,
+                          editingTextDrawingID: editingTextDrawingID,
+                          timeRulerDays: timeRulerDays,
+                          nodelessDragPreview: nodelessDragPreview,
+                          tools: tools)
+    }
+
+    static func drawDrawings(ctx: CGContext,
+                             mapper: CoordinateMapper,
+                             drawings: [DrawingObject],
+                             period: Period,
+                             scheme: AppColorScheme,
+                             selectedDrawingID: DrawingID?,
+                             editingTextDrawingID: DrawingID? = nil,
+                             timeRulerDays: [DrawingID: Int] = [:],
+                             nodelessDragPreview: NodelessDragPreview? = nil,
+                             tools: [DrawingToolType: any DrawingTool]) {
         for drawing in drawings {
             guard let tool = tools[drawing.toolType] else { continue }
             let isSelected = drawing.id == selectedDrawingID

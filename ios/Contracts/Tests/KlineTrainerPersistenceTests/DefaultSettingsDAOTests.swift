@@ -520,4 +520,121 @@ final class DefaultSettingsDAOTests: XCTestCase {
         }
         XCTAssertEqual(backendRows, 0)
     }
+
+    // 用例 33：缺失 drawing_global_defaults 返回 .default
+    func test_loadSettings_missing_drawingGlobalDefaults_returns_default() throws {
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded.drawingGlobalDefaults, .default)
+    }
+
+    // 用例 34：drawing_global_defaults 写入与读回往返；写回 .default 时删除行保持表行数精简
+    func test_saveSettings_and_load_drawingGlobalDefaults_roundtrip_and_default_prunes_row() throws {
+        var customDefaults = DrawingGlobalDefaults.default
+        customDefaults.snapEnabled = false
+        for (idx, tool) in DrawingGlobalDefaults.geometricTools.enumerated() {
+            var style = DrawingGlobalDefaults.factoryDefaultStyle(for: tool)
+            style.thickness = (idx % 5) + 1
+            style.colorToken = idx.isMultiple(of: 2) ? .cyan : .purple
+            customDefaults.setStyle(style, for: tool)
+        }
+        customDefaults.setTextStyle(DrawingTextDefaultStyle(fontSize: 22, textColorToken: .blue, textForm: .plain))
+
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 100_000,
+            displayMode: .dark,
+            initialCapital: 100_000,
+            drawingGlobalDefaults: customDefaults
+        ))
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded.drawingGlobalDefaults, customDefaults)
+
+        // 写回 .default 时清理 drawing_global_defaults 行
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 100_000,
+            displayMode: .dark,
+            initialCapital: 100_000,
+            drawingGlobalDefaults: .default
+        ))
+        let reloaded = try db.loadSettings()
+        XCTAssertEqual(reloaded.drawingGlobalDefaults, .default)
+
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        let rowCount: Int = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings WHERE key = 'drawing_global_defaults'") ?? -1
+        }
+        XCTAssertEqual(rowCount, 0)
+    }
+
+    // 用例 35：drawing_global_defaults 损坏 JSON 容错回落且不阻塞 SettingsStore 初始化与后续写入
+    @MainActor
+    func test_loadSettings_malformed_drawingGlobalDefaults_falls_back_without_blocking_settingsStore() async throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        try await queue.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: ["drawing_global_defaults", "{corrupted_json"]
+            )
+        }
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded.drawingGlobalDefaults, .default)
+
+        let store = SettingsStore(settingsDAO: db)
+        XCTAssertNil(store.loadError)
+        XCTAssertEqual(store.settings.drawingGlobalDefaults, .default)
+
+        try await store.update { $0.drawingGlobalDefaults.snapEnabled = false }
+        XCTAssertEqual(try db.loadSettings().drawingGlobalDefaults.snapEnabled, false)
+    }
+
+    // 用例 36：resetCapital 与 resetAllTrainingProgress 保留自定义 drawingGlobalDefaults
+    func test_resetCapital_and_resetAllTrainingProgress_preserve_drawingGlobalDefaults() throws {
+        var customDefaults = DrawingGlobalDefaults.default
+        customDefaults.snapEnabled = false
+        var trend = DrawingGlobalDefaults.factoryDefaultStyle(for: .trend)
+        trend.colorToken = .green
+        customDefaults.setStyle(trend, for: .trend)
+
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 120_000,
+            displayMode: .system,
+            initialCapital: 300_000,
+            drawingGlobalDefaults: customDefaults
+        ))
+
+        try db.resetCapital()
+        XCTAssertEqual(try db.loadSettings().drawingGlobalDefaults, customDefaults)
+
+        try db.resetAllTrainingProgress(toCapital: 500_000)
+        XCTAssertEqual(try db.loadSettings().drawingGlobalDefaults, customDefaults)
+    }
+
+    // 用例 37：repairAllToDefaults 清除 drawing_global_defaults 并恢复 .default（保持 5 默认键）
+    func test_repairAllToDefaults_clears_drawingGlobalDefaults() throws {
+        var customDefaults = DrawingGlobalDefaults.default
+        customDefaults.snapEnabled = false
+        try db.saveSettings(AppSettings(
+            commissionRate: 0.0002,
+            minCommissionEnabled: false,
+            totalCapital: 120_000,
+            displayMode: .dark,
+            initialCapital: 300_000,
+            drawingGlobalDefaults: customDefaults
+        ))
+
+        try db.repairAllToDefaults()
+        let loaded = try db.loadSettings()
+        XCTAssertEqual(loaded, .default)
+
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        let drawingRows: Int = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings WHERE key = 'drawing_global_defaults'") ?? -1
+        }
+        XCTAssertEqual(drawingRows, 0)
+    }
 }

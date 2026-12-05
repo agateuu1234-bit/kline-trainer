@@ -1,0 +1,1993 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>K 线训练器 · P6 画线全局默认设置交互原型</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    --wb-bg: #e7ebf3;
+    --wb-bar: rgba(255, 255, 255, 0.88);
+    --wb-border: rgba(15, 23, 42, 0.10);
+    --wb-text: #0f172a;
+    --wb-sub: #475569;
+
+    /* iOS Canvas & Surfaces - Light (aligned with HomeSurfaceTheme & 2026-12-04-home-settings-redesign) */
+    --bg-canvas: #F2F3F7;
+    --bg-card: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-muted: #E9ECF2;
+    --bg-sheet: #F2F3F7;
+    --bg-overlay: rgba(15, 23, 42, 0.42);
+    --bg-frosted: rgba(255, 255, 255, 0.90);
+    --hairline: rgba(15, 23, 42, 0.08);
+    --hairline-strong: rgba(15, 23, 42, 0.14);
+
+    --text-primary: #111827;
+    --text-secondary: #6B7280;
+    --text-tertiary: #9CA3AF;
+
+    /* A-share & HIG semantic palette */
+    --profit: #D62828;
+    --profit-soft: rgba(214, 40, 40, 0.10);
+    --loss: #1F9D55;
+    --loss-soft: rgba(31, 157, 85, 0.10);
+    --accent: #2563EB;
+    --accent-soft: rgba(37, 99, 235, 0.12);
+    --warn: #D97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --review-prog: #EA580C;
+    --review-saved: #0D9488;
+    --purple: #7C3AED;
+    --snap-green: #34C759;
+    --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-modal: 0 24px 48px rgba(15, 23, 42, 0.24);
+    --bezel: #18181b;
+    --bezel-ring: #3f3f46;
+  }
+
+  html[data-theme="dark"] {
+    --wb-bg: #050608;
+    --wb-bar: rgba(22, 24, 31, 0.90);
+    --wb-border: rgba(255, 255, 255, 0.10);
+    --wb-text: #F3F4F6;
+    --wb-sub: #9CA3AF;
+
+    /* OLED-friendly Dark */
+    --bg-canvas: #0B0C0F;
+    --bg-card: #16181F;
+    --bg-elevated: #1E212B;
+    --bg-muted: #232734;
+    --bg-sheet: #111318;
+    --bg-overlay: rgba(0, 0, 0, 0.62);
+    --bg-frosted: rgba(30, 33, 43, 0.92);
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.15);
+
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
+    --text-tertiary: #6B7280;
+
+    --profit: #F24950;
+    --profit-soft: rgba(242, 73, 80, 0.16);
+    --loss: #2ECC71;
+    --loss-soft: rgba(46, 204, 113, 0.16);
+    --accent: #3B82F6;
+    --accent-soft: rgba(59, 130, 246, 0.18);
+    --warn: #F59E0B;
+    --warn-soft: rgba(245, 158, 11, 0.16);
+    --review-prog: #F97316;
+    --review-saved: #14B8A6;
+    --purple: #8B5CF6;
+    --snap-green: #2ECC71;
+    --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.65);
+    --bezel: #09090b;
+    --bezel-ring: #27272a;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--wb-bg);
+    color: var(--wb-text);
+    min-height: 100vh;
+    transition: background 0.22s ease, color 0.22s ease;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  /* ===== Top Workbench Toolbar ===== */
+  .wb-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    background: var(--wb-bar);
+    border-bottom: 1px solid var(--wb-border);
+    padding: 10px 18px;
+  }
+
+  .wb-inner {
+    max-width: 1480px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    justify-content: space-between;
+  }
+
+  .wb-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .wb-brand-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .wb-brand-sub {
+    font-size: 11px;
+    color: var(--wb-sub);
+  }
+
+  .wb-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+
+  .wb-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(120, 120, 128, 0.12);
+    padding: 3px;
+    border-radius: 10px;
+  }
+
+  .wb-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    padding: 0 6px;
+  }
+
+  .wb-btn {
+    border: none;
+    background: transparent;
+    color: var(--wb-sub);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+
+  .wb-btn:hover { color: var(--wb-text); }
+
+  .wb-btn.active {
+    background: var(--bg-card);
+    color: var(--wb-text);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
+  /* ===== Stage & Grid Layouts ===== */
+  .stage {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 20px 18px 36px;
+  }
+
+  .interactive-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .hint-pill {
+    font-size: 12px;
+    color: var(--wb-sub);
+    background: var(--wb-bar);
+    border: 1px solid var(--wb-border);
+    padding: 6px 14px;
+    border-radius: 999px;
+    text-align: center;
+  }
+
+  .grid-stage {
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 28px 22px;
+    justify-items: center;
+  }
+
+  body[data-view="grid"] .interactive-stage { display: none; }
+  body[data-view="grid"] .grid-stage { display: grid; }
+  body[data-view="grid"] .interactive-only { display: none !important; }
+
+  .grid-card-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .grid-caption {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--wb-text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .grid-caption span {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-sub);
+    background: rgba(120, 120, 128, 0.14);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  /* ===== Realistic iPhone 16 Pro Shell (393x852) ===== */
+  .iphone-scale-box {
+    width: 393px;
+    height: 852px;
+    position: relative;
+  }
+
+  @media (max-height: 940px) {
+    .interactive-stage .iphone-scale-box {
+      transform: scale(0.88);
+      transform-origin: top center;
+      margin-bottom: -102px;
+    }
+  }
+
+  .grid-stage .iphone-scale-box {
+    transform: scale(0.84);
+    transform-origin: top center;
+    margin-bottom: -136px;
+  }
+
+  .iphone-frame {
+    width: 393px;
+    height: 852px;
+    border-radius: 52px;
+    background: var(--bezel);
+    padding: 11px;
+    box-shadow:
+      0 0 0 2px var(--bezel-ring),
+      0 26px 64px rgba(15, 23, 42, 0.34),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+    position: relative;
+  }
+
+  .iphone-screen {
+    width: 100%;
+    height: 100%;
+    border-radius: 42px;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ios-statusbar {
+    height: 50px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    flex-shrink: 0;
+    z-index: 15;
+    position: relative;
+  }
+
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 33px;
+    background: #000;
+    border-radius: 20px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 10px;
+  }
+
+  .island-lens {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #3b82f6 0%, #0f172a 55%, #000 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .home-indicator {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 134px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--text-primary);
+    opacity: 0.24;
+    z-index: 60;
+    pointer-events: none;
+  }
+
+  /* ===== Dimmed Home Context Behind Settings Sheet ===== */
+  .home-backdrop-mock {
+    flex: 1;
+    padding: 10px 16px;
+    opacity: 0.35;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .home-mock-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .home-mock-card {
+    background: var(--bg-card);
+    border-radius: 16px;
+    height: 118px;
+    border: 1px solid var(--hairline);
+  }
+
+  /* ===== Settings Sheet (InsetGrouped NavigationStack) ===== */
+  .sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.34);
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  .sheet-container {
+    height: 92.5%;
+    background: var(--bg-sheet);
+    border-radius: 26px 26px 0 0;
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.25);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .sheet-grabber {
+    width: 38px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: var(--text-tertiary);
+    opacity: 0.45;
+    margin: 8px auto 2px;
+    flex-shrink: 0;
+  }
+
+  .nav-bar {
+    height: 44px;
+    padding: 0 14px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
+  }
+
+  .nav-left { justify-self: start; }
+  .nav-center { justify-self: center; }
+  .nav-right { justify-self: end; }
+
+  .nav-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .nav-link {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    cursor: pointer;
+    padding: 4px 2px;
+  }
+
+  .nav-link.subtle {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .sheet-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    scrollbar-width: none;
+  }
+  .sheet-body::-webkit-scrollbar { display: none; }
+
+  .grouped-section-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 0 12px 6px;
+    letter-spacing: 0.02em;
+  }
+
+  .grouped-card {
+    background: var(--bg-card);
+    border-radius: 15px;
+    border: 1px solid var(--hairline);
+    overflow: hidden;
+  }
+
+  .grouped-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 13px;
+    min-height: 48px;
+    position: relative;
+    background: transparent;
+    border: none;
+    width: 100%;
+    text-align: left;
+    color: var(--text-primary);
+    font-family: inherit;
+  }
+
+  .grouped-row.clickable { cursor: pointer; }
+  .grouped-row.clickable:active { background: rgba(120, 120, 128, 0.08); }
+  .grouped-row.highlight-entry { background: var(--accent-soft); }
+
+  .grouped-row + .grouped-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 51px;
+    right: 0;
+    height: 1px;
+    background: var(--hairline);
+  }
+
+  .row-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .sf-badge {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex-shrink: 0;
+  }
+
+  .row-title {
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  .row-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .ios-segment {
+    display: inline-flex;
+    background: rgba(120, 120, 128, 0.14);
+    padding: 2px;
+    border-radius: 9px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .seg-btn.active {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  }
+
+  /* ===== P6 Drawing Defaults Subpage ===== */
+  .drawing-page-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg-canvas);
+  }
+
+  .drawing-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    scrollbar-width: none;
+  }
+  .drawing-scroll::-webkit-scrollbar { display: none; }
+
+  .p6-card {
+    background: var(--bg-card);
+    border-radius: 16px;
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .preview-card {
+    padding: 11px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .preview-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .preview-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .preview-tool-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .status-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-muted);
+    color: var(--text-secondary);
+  }
+
+  .status-pill.custom {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .bg-toggle-group {
+    display: inline-flex;
+    background: var(--bg-muted);
+    padding: 2px;
+    border-radius: 8px;
+  }
+
+  .bg-toggle-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .bg-toggle-btn.active {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+
+  .preview-canvas-box {
+    height: 132px;
+    border-radius: 12px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--hairline);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .preview-canvas-box svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* ===== Reused DrawingStyleParams / DrawingTextStyleParams Card ===== */
+  .params-card {
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .param-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 28px;
+  }
+
+  .param-label {
+    width: 38px;
+    flex-shrink: 0;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .param-options {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    flex: 1;
+  }
+
+  .opt-btn {
+    height: 27px;
+    min-width: 38px;
+    padding: 0 6px;
+    border-radius: 7px;
+    border: 1.5px solid var(--hairline-strong);
+    background: transparent;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+
+  .opt-btn.selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .opt-btn.disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    color: var(--text-secondary);
+  }
+
+  .opt-btn.text-pill {
+    padding: 0 9px;
+    min-width: 0;
+  }
+
+  .color-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+  }
+
+  .color-swatch {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid rgba(128, 128, 128, 0.25);
+    cursor: pointer;
+    padding: 0;
+    position: relative;
+    transition: transform 0.12s ease;
+  }
+
+  .color-swatch:active { transform: scale(0.92); }
+
+  .color-swatch.selected {
+    box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--accent);
+  }
+
+  /* Text Style Params */
+  .slider-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ios-range {
+    flex: 1;
+    accent-color: var(--accent);
+    height: 4px;
+    cursor: pointer;
+  }
+
+  .slider-readout {
+    width: 36px;
+    text-align: right;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .form-opt-btn {
+    height: 28px;
+    padding: 0 7px;
+    border-radius: 7px;
+    border: 1.5px solid var(--hairline-strong);
+    background: transparent;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+
+  .form-opt-btn.selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .form-a-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 3px;
+    line-height: 1.1;
+  }
+
+  /* ===== Docked Bottom: 11 Tools Bar + Global Snap Bar ===== */
+  .dock-bottom {
+    background: var(--bg-card);
+    border-top: 1px solid var(--hairline);
+    padding-bottom: 20px; /* space for Home Indicator */
+    flex-shrink: 0;
+  }
+
+  .tools-grid-bar {
+    padding: 9px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .tools-row {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+  }
+
+  .tool-tile {
+    height: 42px;
+    border-radius: 9px;
+    border: 1.5px solid var(--hairline-strong);
+    background: var(--bg-canvas);
+    color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    position: relative;
+    padding: 2px;
+    font-family: inherit;
+    transition: all 0.14s ease;
+  }
+
+  .tool-tile.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .tool-tile-lb {
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .tool-custom-dot {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .snap-bottom-bar {
+    padding: 10px 14px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .snap-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .snap-icon-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--loss-soft);
+    color: var(--loss);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .snap-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .snap-sub {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 1px;
+  }
+
+  /* iOS Switch */
+  .ios-switch {
+    width: 48px;
+    height: 28px;
+    border-radius: 999px;
+    border: none;
+    background: rgba(120, 120, 128, 0.28);
+    padding: 2px;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.2s ease;
+    flex-shrink: 0;
+  }
+
+  .ios-switch.on {
+    background: var(--snap-green);
+  }
+
+  .ios-switch-knob {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22);
+    transform: translateX(0);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    display: block;
+  }
+
+  .ios-switch.on .ios-switch-knob {
+    transform: translateX(20px);
+  }
+
+  /* ===== Center Overlay Modal (Two-Tier Reset) ===== */
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--bg-overlay);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    z-index: 50;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .modal-backdrop.open { display: flex; }
+
+  .center-card {
+    width: 100%;
+    max-width: 306px;
+    background: var(--bg-frosted);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 22px;
+    padding: 18px;
+    box-shadow: var(--shadow-modal);
+    color: var(--text-primary);
+  }
+
+  .center-title {
+    font-size: 16.5px;
+    font-weight: 700;
+    text-align: center;
+  }
+
+  .center-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-align: center;
+    margin-top: 5px;
+    line-height: 1.45;
+  }
+
+  .action-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    margin-top: 15px;
+  }
+
+  .modal-btn {
+    width: 100%;
+    border: 1px solid var(--hairline-strong);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border-radius: 12px;
+    padding: 11px 12px;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+  }
+
+  .modal-btn.primary {
+    background: var(--accent-soft);
+    border-color: rgba(37, 99, 235, 0.25);
+    color: var(--accent);
+  }
+
+  .modal-btn.danger {
+    border: none;
+    background: var(--profit);
+    color: #fff;
+    font-weight: 700;
+  }
+
+  /* Toast */
+  .toast-pill {
+    position: absolute;
+    top: 60px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    background: rgba(17, 24, 39, 0.88);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 14px;
+    border-radius: 999px;
+    z-index: 70;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.2s ease;
+    white-space: nowrap;
+  }
+
+  html[data-theme="dark"] .toast-pill {
+    background: rgba(243, 244, 246, 0.92);
+    color: #111827;
+  }
+
+  .toast-pill.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body data-view="interactive">
+  <header class="wb-toolbar">
+    <div class="wb-inner">
+      <div class="wb-brand">
+        <div>
+          <div class="wb-brand-title">P6 · 画线全局默认设置 UI 原型</div>
+          <div class="wb-brand-sub">统一对齐 HomeSurfaceTheme / 2026-12-04 设置页视觉语言</div>
+        </div>
+      </div>
+
+      <div class="wb-controls">
+        <div class="wb-group">
+          <span class="wb-label">主题</span>
+          <button class="wb-btn active" data-theme-btn="light">白天 Light</button>
+          <button class="wb-btn" data-theme-btn="dark">夜间 Dark</button>
+        </div>
+
+        <div class="wb-group">
+          <span class="wb-label">视图</span>
+          <button class="wb-btn active" data-view-btn="interactive">交互体验</button>
+          <button class="wb-btn" data-view-btn="grid">三屏总览</button>
+        </div>
+
+        <div class="wb-group interactive-only">
+          <span class="wb-label">跳转</span>
+          <button class="wb-btn" id="jump-menu">设置菜单</button>
+          <button class="wb-btn active" id="jump-geo">画线设置(几何)</button>
+          <button class="wb-btn" id="jump-text">画线设置(文字)</button>
+          <button class="wb-btn" id="jump-reset">恢复默认弹窗</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="interactive-stage">
+      <div class="hint-pill">
+        可点选底栏 11 个工具切换参数面板、切换「K 线背景 / 纯净画布」预览、拖动字号滑块、开关绿色吸附、或点击右上角「恢复默认」体验两档重置。
+      </div>
+      <div class="iphone-scale-box" id="interactive-phone-mount"></div>
+    </section>
+
+    <section class="grid-stage" id="grid-stage-mount"></section>
+  </main>
+
+<script>
+(() => {
+  const TOOLS = [
+    { id: 'horizontal', short: '水平', name: '水平线', subTypes: ['straight', 'ray'], labelModes: ['hidden', 'left', 'right'] },
+    { id: 'trend',      short: '趋势', name: '趋势线', subTypes: ['straight', 'ray', 'segment'], labelModes: [] },
+    { id: 'channel',    short: '通道', name: '通道线', subTypes: ['straight', 'ray', 'segment'], labelModes: [] },
+    { id: 'rect',       short: '箱体', name: '箱体',   subTypes: [], labelModes: [] },
+    { id: 'polyline',   short: '折线', name: '折线',   subTypes: [], labelModes: [] },
+    { id: 'golden',     short: '黄金', name: '黄金率', subTypes: ['ray', 'segment'], labelModes: ['hidden', 'left', 'right'] },
+    { id: 'wave',       short: '波浪', name: '波浪尺', subTypes: ['ray', 'segment'], labelModes: ['hidden', 'left', 'right'] },
+    { id: 'cycle',      short: '周期', name: '周期线', subTypes: [], labelModes: ['hidden', 'show'] },
+    { id: 'fib',        short: '斐波', name: '斐波那契', subTypes: [], labelModes: ['hidden', 'show'] },
+    { id: 'timeRuler',  short: '时间', name: '时间尺', subTypes: [], labelModes: [] },
+    { id: 'text',       short: '标注', name: '标注 (文字)', isText: true }
+  ];
+
+  const COLORS = [
+    { token: 'red',    label: '赤', rgb: 'rgb(217, 51, 51)' },
+    { token: 'orange', label: '橙', rgb: 'rgb(209, 102, 0)' },
+    { token: 'yellow', label: '黄', rgb: 'rgb(230, 179, 0)' },
+    { token: 'green',  label: '绿', rgb: 'rgb(51, 166, 77)' },
+    { token: 'cyan',   label: '青', rgb: 'rgb(0, 166, 179)' },
+    { token: 'blue',   label: '蓝', rgb: 'rgb(51, 115, 230)' },
+    { token: 'purple', label: '紫', rgb: 'rgb(140, 77, 204)' },
+    { token: 'black',  label: '线色' }
+  ];
+
+  const DASH_MAP = {
+    solid: '',
+    dash1: '6,3',
+    dash2: '2,3',
+    dash3: '10,4',
+    dash4: '10,3,2,3'
+  };
+
+  const LINE_WIDTH_MAP = { 1: 1.5, 2: 2.0, 3: 2.5, 4: 3.0, 5: 3.5 };
+
+  function defaultSubType(toolId) {
+    return (toolId === 'golden' || toolId === 'wave') ? 'segment' : 'straight';
+  }
+
+  function factoryGeoStyle(toolId) {
+    return {
+      lineSubType: defaultSubType(toolId),
+      lineStyle: 'solid',
+      thickness: 1,
+      colorToken: 'orange',
+      labelMode: 'hidden'
+    };
+  }
+
+  function factoryTextStyle() {
+    return {
+      fontSize: 14,
+      textColorToken: 'orange',
+      textForm: 'borderTransparent'
+    };
+  }
+
+  function createInitialState() {
+    const styles = {};
+    TOOLS.filter(t => !t.isText).forEach(t => { styles[t.id] = factoryGeoStyle(t.id); });
+    // Pre-customize golden & trend slightly for visual richness on first glance
+    styles.golden = { lineSubType: 'ray', lineStyle: 'dash1', thickness: 2, colorToken: 'blue', labelMode: 'right' };
+    return {
+      theme: 'light',
+      view: 'interactive',
+      route: 'drawing',        // 'menu' | 'drawing'
+      selectedTool: 'golden',
+      previewKlineBg: true,
+      snapEnabled: true,
+      resetModalOpen: false,
+      styles,
+      textStyle: factoryTextStyle()
+    };
+  }
+
+  const state = createInitialState();
+
+  function resolveColor(token, theme) {
+    if (token === 'black' || token === 'white') {
+      return theme === 'dark' ? '#FFFFFF' : '#000000';
+    }
+    const hit = COLORS.find(c => c.token === token);
+    return hit ? hit.rgb : 'rgb(209, 102, 0)';
+  }
+
+  function isToolCustomized(toolId, st) {
+    if (toolId === 'text') {
+      const f = factoryTextStyle();
+      const c = st.textStyle;
+      return c.fontSize !== f.fontSize || c.textColorToken !== f.textColorToken || c.textForm !== f.textForm;
+    }
+    const f = factoryGeoStyle(toolId);
+    const c = st.styles[toolId];
+    return c.lineSubType !== f.lineSubType || c.lineStyle !== f.lineStyle ||
+           c.thickness !== f.thickness || c.colorToken !== f.colorToken || c.labelMode !== f.labelMode;
+  }
+
+  function customCount(st) {
+    return TOOLS.reduce((acc, t) => acc + (isToolCustomized(t.id, st) ? 1 : 0), 0);
+  }
+
+  function summaryText(st) {
+    const count = customCount(st);
+    const snap = st.snapEnabled ? '吸附开' : '吸附关';
+    return count > 0 ? `已自定义 ${count} 项 · ${snap}` : snap;
+  }
+
+  function isLabelEnabled(tool, mode, subType) {
+    if (!tool.labelModes.includes(mode)) return false;
+    if (tool.id === 'horizontal' && subType === 'ray' && mode === 'left') return false;
+    return true;
+  }
+
+  function toolIconSVG(id, size = 15) {
+    const s = size;
+    switch (id) {
+      case 'horizontal':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="1.5" y1="8" x2="14.5" y2="8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+      case 'trend':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="2.2" y1="12.8" x2="13.8" y2="3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="3.2" cy="12" r="1.4" fill="currentColor"/><circle cx="12.8" cy="4" r="1.4" fill="currentColor"/></svg>`;
+      case 'channel':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="2" y1="12.5" x2="11.5" y2="3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="4.5" y1="14" x2="14" y2="4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+      case 'rect':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><rect x="2.2" y="3.5" width="11.6" height="9" rx="1.2" stroke="currentColor" stroke-width="1.5"/></svg>`;
+      case 'polyline':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><polyline points="2,12 6,5.5 10.2,9.5 14,3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      case 'golden':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="2" y1="3.5" x2="14" y2="3.5" stroke="currentColor" stroke-width="1.4"/><line x1="2" y1="7.5" x2="14" y2="7.5" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2,1.5"/><line x1="2" y1="12.5" x2="14" y2="12.5" stroke="currentColor" stroke-width="1.4"/></svg>`;
+      case 'wave':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><polyline points="1.8,12.5 5.8,4.2 9.4,10" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2,1.5" stroke-linecap="round" stroke-linejoin="round"/><line x1="11" y1="2.8" x2="11" y2="13.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><line x1="9" y1="4.2" x2="14.2" y2="4.2" stroke="currentColor" stroke-width="1.3"/><line x1="9" y1="10" x2="14.2" y2="10" stroke="currentColor" stroke-width="1.3"/></svg>`;
+      case 'cycle':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="2.5" y1="2.4" x2="2.5" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="6.2" y1="2.4" x2="6.2" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="9.9" y1="2.4" x2="9.9" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="13.6" y1="2.4" x2="13.6" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+      case 'fib':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="2.2" y1="2.4" x2="2.2" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="4.5" y1="2.4" x2="4.5" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="8" y1="2.4" x2="8" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="13.5" y1="2.4" x2="13.5" y2="13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+      case 'timeRuler':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><line x1="2" y1="8" x2="14" y2="8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="2" y1="4.5" x2="2" y2="11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="14" y1="4.5" x2="14" y2="11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+      case 'text':
+        return `<svg width="${s}" height="${s}" viewBox="0 0 16 16" fill="none"><path d="M3.5 3.2H12.5C13.3 3.2 14 3.9 14 4.7V9.8C14 10.6 13.3 11.3 12.5 11.3H7.6L4.5 13.6L5.1 11.3H3.5C2.7 11.3 2 10.6 2 9.8V4.7C2 3.9 2.7 3.2 3.5 3.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+      default: return '';
+    }
+  }
+
+  function subTypeIconSVG(sub) {
+    if (sub === 'straight') {
+      return `<svg width="28" height="14" viewBox="0 0 28 14" fill="none"><line x1="2" y1="7" x2="26" y2="7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+    }
+    if (sub === 'ray') {
+      return `<svg width="28" height="14" viewBox="0 0 28 14" fill="none"><line x1="4" y1="7" x2="24" y2="7" stroke="currentColor" stroke-width="2"/><circle cx="4" cy="7" r="2.3" fill="currentColor"/><polygon points="22,3 27.5,7 22,11" fill="currentColor"/></svg>`;
+    }
+    return `<svg width="28" height="14" viewBox="0 0 28 14" fill="none"><line x1="5" y1="7" x2="23" y2="7" stroke="currentColor" stroke-width="2"/><line x1="5" y1="3" x2="5" y2="11" stroke="currentColor" stroke-width="2"/><line x1="23" y1="3" x2="23" y2="11" stroke="currentColor" stroke-width="2"/></svg>`;
+  }
+
+  function lineStyleIconSVG(ls) {
+    const dash = DASH_MAP[ls];
+    const attr = dash ? `stroke-dasharray="${dash}"` : '';
+    return `<svg width="28" height="12" viewBox="0 0 28 12" fill="none"><line x1="2" y1="6" x2="26" y2="6" stroke="currentColor" stroke-width="2" ${attr}/></svg>`;
+  }
+
+  function thicknessIconSVG(t) {
+    const w = LINE_WIDTH_MAP[t];
+    return `<svg width="24" height="14" viewBox="0 0 24 14" fill="none"><line x1="2" y1="7" x2="22" y2="7" stroke="currentColor" stroke-width="${w}" stroke-linecap="round"/></svg>`;
+  }
+
+  function renderPreviewSVG(st) {
+    const toolId = st.selectedTool;
+    const theme = st.theme;
+    const gridColor = theme === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)';
+    const upCandle = theme === 'dark' ? 'rgba(242,73,80,0.26)' : 'rgba(214,40,40,0.22)';
+    const dnCandle = theme === 'dark' ? 'rgba(46,204,113,0.26)' : 'rgba(31,157,85,0.22)';
+
+    let bg = `
+      <line x1="0" y1="34" x2="340" y2="34" stroke="${gridColor}" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="0" y1="68" x2="340" y2="68" stroke="${gridColor}" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="0" y1="102" x2="340" y2="102" stroke="${gridColor}" stroke-width="1" stroke-dasharray="3,3"/>
+    `;
+
+    if (st.previewKlineBg) {
+      const candles = [
+        { x: 48,  wickTop: 74, wickBot: 112, bodyTop: 82, bodyH: 22, up: false },
+        { x: 102, wickTop: 58, wickBot: 102, bodyTop: 68, bodyH: 26, up: true },
+        { x: 156, wickTop: 40, wickBot: 86,  bodyTop: 52, bodyH: 24, up: true },
+        { x: 210, wickTop: 46, wickBot: 94,  bodyTop: 56, bodyH: 20, up: false },
+        { x: 264, wickTop: 26, wickBot: 74,  bodyTop: 36, bodyH: 28, up: true }
+      ];
+      bg += candles.map(c => {
+        const col = c.up ? upCandle : dnCandle;
+        return `<line x1="${c.x}" y1="${c.wickTop}" x2="${c.x}" y2="${c.wickBot}" stroke="${col}" stroke-width="1.5"/>` +
+               `<rect x="${c.x - 8}" y="${c.bodyTop}" width="16" height="${c.bodyH}" rx="1.5" fill="${col}"/>`;
+      }).join('');
+    }
+
+    let fg = '';
+    if (toolId === 'text') {
+      const ts = st.textStyle;
+      const col = resolveColor(ts.textColorToken, theme);
+      const fs = Math.round(10 + ((ts.fontSize - 10) / 18) * 11);
+      const txtFill = ts.textForm === 'borderFilled' ? (theme === 'dark' && (ts.textColorToken === 'black' || ts.textColorToken === 'white') ? '#000' : '#fff') : col;
+      const boxFill = ts.textForm === 'borderFilled' ? col : (ts.textForm === 'borderTransparent' ? (theme === 'dark' ? 'rgba(22,24,31,0.75)' : 'rgba(255,255,255,0.82)') : 'none');
+      const boxStroke = ts.textForm === 'plain' ? 'none' : col;
+      const bw = Math.max(92, fs * 5.2);
+      const bh = Math.max(26, fs + 13);
+      const bx = 132, by = 34;
+      fg = `
+        <line x1="156" y1="40" x2="${bx + 18}" y2="${by + bh}" stroke="${col}" stroke-width="1.4" stroke-dasharray="3,2"/>
+        <circle cx="156" cy="40" r="3.5" fill="${col}"/>
+        <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="6" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1.5"/>
+        <text x="${bx + bw / 2}" y="${by + bh / 2 + fs * 0.35}" text-anchor="middle" font-size="${fs}" font-weight="600" fill="${txtFill}">突破回踩确认</text>
+      `;
+    } else {
+      const s = st.styles[toolId];
+      const col = resolveColor(s.colorToken, theme);
+      const lw = LINE_WIDTH_MAP[s.thickness];
+      const dash = DASH_MAP[s.lineStyle];
+      const dAttr = dash ? `stroke-dasharray="${dash}"` : '';
+      const dot = (x, y) => `<circle cx="${x}" cy="${y}" r="3.5" fill="${theme === 'dark' ? '#16181F' : '#fff'}" stroke="${col}" stroke-width="1.8"/>`;
+
+      if (toolId === 'horizontal') {
+        const x1 = s.lineSubType === 'ray' ? 102 : 0;
+        const x2 = 340;
+        fg += `<line x1="${x1}" y1="68" x2="${x2}" y2="68" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        fg += dot(102, 68);
+        if (s.labelMode === 'left') {
+          fg += `<rect x="6" y="49" width="44" height="16" rx="4" fill="${col}"/><text x="28" y="60.5" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">18.42</text>`;
+        } else if (s.labelMode === 'right') {
+          fg += `<rect x="290" y="49" width="44" height="16" rx="4" fill="${col}"/><text x="312" y="60.5" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">18.42</text>`;
+        }
+      } else if (toolId === 'trend') {
+        let x1 = 48, y1 = 104, x2 = 264, y2 = 34;
+        if (s.lineSubType === 'ray') { x2 = 340; y2 = 9; }
+        if (s.lineSubType === 'straight') { x1 = 0; y1 = 119.5; x2 = 340; y2 = 9; }
+        fg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        fg += dot(102, 86) + dot(210, 51.5);
+      } else if (toolId === 'channel') {
+        let x1 = 48, x2 = 264, y1 = 104, y2 = 46;
+        let dy = -26;
+        if (s.lineSubType === 'ray') { x2 = 340; y2 = 25.6; }
+        if (s.lineSubType === 'straight') { x1 = 0; y1 = 116.8; x2 = 340; y2 = 25.6; }
+        fg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        fg += `<line x1="${x1}" y1="${y1 + dy}" x2="${x2}" y2="${y2 + dy}" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        fg += `<line x1="156" y1="${75}" x2="156" y2="${75 + dy}" stroke="${col}" stroke-width="1" stroke-dasharray="2,2" opacity="0.5"/>`;
+        fg += dot(102, 89.5) + dot(210, 60.5) + dot(156, 49);
+      } else if (toolId === 'rect') {
+        fg += `<rect x="86" y="38" width="168" height="62" fill="${col}" fill-opacity="0.10" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        fg += dot(86, 38) + dot(254, 100);
+      } else if (toolId === 'polyline') {
+        fg += `<polyline points="48,98 102,68 156,82 210,44 264,58" fill="none" stroke="${col}" stroke-width="${lw}" stroke-linejoin="round" ${dAttr}/>`;
+        fg += dot(48, 98) + dot(102, 68) + dot(156, 82) + dot(210, 44) + dot(264, 58);
+      } else if (toolId === 'golden') {
+        const levels = [
+          { y: 26, lbl: '1.000  19.80' },
+          { y: 54, lbl: '0.618  18.54' },
+          { y: 80, lbl: '0.382  17.76' },
+          { y: 108, lbl: '0.000  16.50' }
+        ];
+        const x1 = s.lineSubType === 'ray' ? 76 : 76;
+        const x2 = s.lineSubType === 'ray' ? 340 : 254;
+        fg += `<line x1="76" y1="108" x2="176" y2="26" stroke="${col}" stroke-width="1.2" stroke-dasharray="3,2" opacity="0.65"/>`;
+        levels.forEach(lv => {
+          fg += `<line x1="${x1}" y1="${lv.y}" x2="${x2}" y2="${lv.y}" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+          if (s.labelMode === 'left') {
+            fg += `<text x="${x1 + 4}" y="${lv.y - 3}" font-size="9.5" font-weight="600" fill="${col}">${lv.lbl}</text>`;
+          } else if (s.labelMode === 'right') {
+            fg += `<text x="${x2 - 4}" y="${lv.y - 3}" text-anchor="end" font-size="9.5" font-weight="600" fill="${col}">${lv.lbl}</text>`;
+          }
+        });
+        fg += dot(76, 108) + dot(176, 26);
+      } else if (toolId === 'wave') {
+        const xBase = 176;
+        const xRight = s.lineSubType === 'ray' ? 340 : 254;
+        fg += `<polyline points="48,104 114,50 176,84" fill="none" stroke="${col}" stroke-width="1.2" stroke-dasharray="4,3" opacity="0.7"/>`;
+        if (s.lineSubType === 'segment') {
+          fg += `<line x1="${xBase}" y1="20" x2="${xBase}" y2="112" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        }
+        const ratios = [
+          { y: 84, lbl: '0.000', zero: true },
+          { y: 56, lbl: '0.618' },
+          { y: 34, lbl: '1.000' }
+        ];
+        ratios.forEach(r => {
+          const lx1 = s.lineSubType === 'segment' ? xBase - 24 : xBase;
+          const lx2 = s.lineSubType === 'segment' ? xBase + 24 : xRight;
+          fg += `<line x1="${lx1}" y1="${r.y}" x2="${lx2}" y2="${r.y}" stroke="${col}" stroke-width="${lw}" ${r.zero ? 'stroke-dasharray="4,3"' : dAttr}/>`;
+          if (s.labelMode === 'right') {
+            fg += `<text x="${lx2 + (s.lineSubType === 'segment' ? 4 : -4)}" y="${r.y - 2}" ${s.lineSubType === 'ray' ? 'text-anchor="end"' : ''} font-size="9.5" font-weight="600" fill="${col}">${r.lbl}</text>`;
+          } else if (s.labelMode === 'left') {
+            fg += `<text x="${lx1 - 4}" y="${r.y - 2}" text-anchor="end" font-size="9.5" font-weight="600" fill="${col}">${r.lbl}</text>`;
+          }
+        });
+        fg += dot(48, 104) + dot(114, 50) + dot(176, 84);
+      } else if (toolId === 'cycle') {
+        [48, 102, 156, 210, 264].forEach((x, idx) => {
+          fg += `<line x1="${x}" y1="0" x2="${x}" y2="132" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+          if (s.labelMode === 'show') {
+            fg += `<text x="${x + 4}" y="124" font-size="10" font-weight="700" fill="${col}">${idx}</text>`;
+          }
+        });
+      } else if (toolId === 'fib') {
+        const xs = [
+          { x: 48, n: 0 }, { x: 82, n: 1 }, { x: 116, n: 2 },
+          { x: 150, n: 3 }, { x: 218, n: 5 }, { x: 298, n: 8 }
+        ];
+        xs.forEach(item => {
+          fg += `<line x1="${item.x}" y1="0" x2="${item.x}" y2="132" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+          if (s.labelMode === 'show') {
+            fg += `<text x="${item.x + 4}" y="124" font-size="10" font-weight="700" fill="${col}">${item.n}</text>`;
+          }
+        });
+      } else if (toolId === 'timeRuler') {
+        fg += `<line x1="102" y1="30" x2="264" y2="30" stroke="${col}" stroke-width="${lw}" ${dAttr}/>`;
+        fg += `<line x1="102" y1="22" x2="102" y2="38" stroke="${col}" stroke-width="${lw}"/>`;
+        fg += `<line x1="264" y1="22" x2="264" y2="38" stroke="${col}" stroke-width="${lw}"/>`;
+        fg += `<text x="183" y="21" text-anchor="middle" font-size="10.5" font-weight="700" fill="${col}">3 根 · 3 日</text>`;
+        fg += dot(102, 30) + dot(264, 30);
+      }
+    }
+
+    return `<svg viewBox="0 0 340 132" preserveAspectRatio="none">${bg}${fg}</svg>`;
+  }
+
+  function renderParamsCard(st, interactive) {
+    const tool = TOOLS.find(t => t.id === st.selectedTool);
+    if (tool.isText) {
+      const ts = st.textStyle;
+      const accentColor = resolveColor(ts.textColorToken, st.theme);
+      const isInkSelected = ts.textColorToken === 'black' || ts.textColorToken === 'white';
+      const filledInk = (st.theme === 'dark' && isInkSelected) ? '#000' : '#fff';
+      const forms = [
+        { id: 'borderTransparent', title: '边框透明字', style: `color:${accentColor};border:1px solid ${accentColor};` },
+        { id: 'borderFilled', title: '填充反色字', style: `color:${filledInk};background:${accentColor};border:1px solid ${accentColor};` },
+        { id: 'plain', title: '无框纯色字', style: `color:${accentColor};border:1px solid transparent;` }
+      ];
+      return `
+        <div class="p6-card params-card">
+          <div class="param-row">
+            <span class="param-label">字号</span>
+            <div class="slider-wrap">
+              <input class="ios-range" type="range" min="10" max="28" step="1" value="${ts.fontSize}" ${interactive ? 'data-action="font-size"' : 'disabled'} />
+              <span class="slider-readout num">${ts.fontSize}pt</span>
+            </div>
+          </div>
+          <div class="param-row">
+            <span class="param-label">颜色</span>
+            <div class="color-row">
+              ${COLORS.map(c => {
+                const bg = resolveColor(c.token, st.theme);
+                const sel = c.token === 'black' ? isInkSelected : ts.textColorToken === c.token;
+                return `<button class="color-swatch ${sel ? 'selected' : ''}" style="background:${bg}" title="${c.label}" ${interactive ? `data-action="text-color" data-val="${c.token}"` : ''}></button>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="param-row">
+            <span class="param-label">形式</span>
+            <div class="param-options">
+              ${forms.map(f => `
+                <button class="form-opt-btn ${ts.textForm === f.id ? 'selected' : ''}" ${interactive ? `data-action="text-form" data-val="${f.id}"` : ''}>
+                  <span class="form-a-badge" style="${f.style}">A</span>
+                  <span>${f.title}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const s = st.styles[tool.id];
+    const subTypes = ['straight', 'ray', 'segment'];
+    const lineStyles = ['solid', 'dash1', 'dash2', 'dash3', 'dash4'];
+    const labelModes = [
+      { id: 'hidden', title: '隐藏' },
+      { id: 'show', title: '显示' },
+      { id: 'left', title: '左' },
+      { id: 'right', title: '右' }
+    ];
+
+    return `
+      <div class="p6-card params-card">
+        <div class="param-row">
+          <span class="param-label">线型</span>
+          <div class="param-options">
+            ${subTypes.map(sub => {
+              const enabled = tool.subTypes.includes(sub);
+              const sel = s.lineSubType === sub;
+              return `<button class="opt-btn ${sel ? 'selected' : ''} ${!enabled ? 'disabled' : ''}" ${enabled && interactive ? `data-action="sub-type" data-val="${sub}"` : 'disabled'}>${subTypeIconSVG(sub)}</button>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="param-row">
+          <span class="param-label">线样式</span>
+          <div class="param-options">
+            ${lineStyles.map(ls => `
+              <button class="opt-btn ${s.lineStyle === ls ? 'selected' : ''}" ${interactive ? `data-action="line-style" data-val="${ls}"` : ''}>${lineStyleIconSVG(ls)}</button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="param-row">
+          <span class="param-label">粗细</span>
+          <div class="param-options">
+            ${[1,2,3,4,5].map(t => `
+              <button class="opt-btn ${s.thickness === t ? 'selected' : ''}" ${interactive ? `data-action="thickness" data-val="${t}"` : ''}>${thicknessIconSVG(t)}</button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="param-row">
+          <span class="param-label">颜色</span>
+          <div class="color-row">
+            ${COLORS.map(c => {
+              const bg = resolveColor(c.token, st.theme);
+              const sel = c.token === 'black' ? (s.colorToken === 'black' || s.colorToken === 'white') : s.colorToken === c.token;
+              return `<button class="color-swatch ${sel ? 'selected' : ''}" style="background:${bg}" title="${c.label}" ${interactive ? `data-action="geo-color" data-val="${c.token}"` : ''}></button>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="param-row">
+          <span class="param-label">标注</span>
+          <div class="param-options">
+            ${labelModes.map(lm => {
+              const enabled = isLabelEnabled(tool, lm.id, s.lineSubType);
+              const sel = s.labelMode === lm.id;
+              return `<button class="opt-btn text-pill ${sel ? 'selected' : ''} ${!enabled ? 'disabled' : ''}" ${enabled && interactive ? `data-action="label-mode" data-val="${lm.id}"` : 'disabled'}>${lm.title}</button>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSettingsMenuScreen(st, interactive) {
+    return `
+      <div class="nav-bar">
+        <div class="nav-left"></div>
+        <div class="nav-center"><span class="nav-title">设置</span></div>
+        <div class="nav-right"><button class="nav-link" ${interactive ? 'data-action="noop-close"' : ''}>完成</button></div>
+      </div>
+      <div class="sheet-body">
+        <div>
+          <div class="grouped-section-title">交易与资金</div>
+          <div class="grouped-card">
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--warn)">¥</div>
+                <span class="row-title">初始资金</span>
+              </div>
+              <div class="row-right"><span class="num">100 万元</span><span>›</span></div>
+            </div>
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--accent)">%</div>
+                <span class="row-title">佣金与免 5</span>
+              </div>
+              <div class="row-right"><span class="num">万1 · 免5</span><span>›</span></div>
+            </div>
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--profit)">↺</div>
+                <span class="row-title" style="color:var(--profit)">重置资金</span>
+              </div>
+              <div class="row-right"><span class="num">→ ¥1,000,000</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="grouped-section-title">训练数据与缓存</div>
+          <div class="grouped-card">
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--review-saved)">☁</div>
+                <span class="row-title">离线缓存管理</span>
+              </div>
+              <div class="row-right"><span class="num">12 组 · 48.2 MB</span><span>›</span></div>
+            </div>
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--accent)">⇄</div>
+                <span class="row-title">服务器地址</span>
+              </div>
+              <div class="row-right"><span class="num">192.168.1.8:8000</span><span>›</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="grouped-section-title">外观与偏好</div>
+          <div class="grouped-card">
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--purple)">◐</div>
+                <span class="row-title">显示模式</span>
+              </div>
+              <div class="ios-segment">
+                <button class="seg-btn ${st.theme === 'light' ? '' : ''}">系统</button>
+                <button class="seg-btn ${st.theme === 'light' ? 'active' : ''}" ${interactive ? 'data-action="set-theme" data-val="light"' : ''}>白天</button>
+                <button class="seg-btn ${st.theme === 'dark' ? 'active' : ''}" ${interactive ? 'data-action="set-theme" data-val="dark"' : ''}>夜间</button>
+              </div>
+            </div>
+            <button class="grouped-row clickable ${!interactive ? 'highlight-entry' : ''}" ${interactive ? 'data-action="open-drawing"' : ''}>
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--review-prog)">✎</div>
+                <span class="row-title">画线设置</span>
+              </div>
+              <div class="row-right">
+                <span class="num">${summaryText(st)}</span>
+                <span>›</span>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="grouped-section-title">系统与状态</div>
+          <div class="grouped-card">
+            <div class="grouped-row">
+              <div class="row-left">
+                <div class="sf-badge" style="background:var(--loss)">✓</div>
+                <span class="row-title">本地数据完整性</span>
+              </div>
+              <div class="row-right"><span style="color:var(--loss);font-weight:600">正常</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDrawingDefaultsScreen(st, interactive) {
+    const tool = TOOLS.find(t => t.id === st.selectedTool);
+    const customized = isToolCustomized(tool.id, st);
+    const row1 = TOOLS.slice(0, 6);
+    const row2 = TOOLS.slice(6);
+
+    return `
+      <div class="nav-bar">
+        <div class="nav-left">
+          <button class="nav-link" ${interactive ? 'data-action="back-menu"' : ''}>‹ 设置</button>
+        </div>
+        <div class="nav-center"><span class="nav-title">画线设置</span></div>
+        <div class="nav-right">
+          <button class="nav-link subtle" ${interactive ? 'data-action="open-reset"' : ''}>恢复默认</button>
+        </div>
+      </div>
+
+      <div class="drawing-page-wrap">
+        <div class="drawing-scroll">
+          <div class="p6-card preview-card">
+            <div class="preview-head">
+              <div class="preview-title-wrap">
+                <span class="preview-tool-name">${tool.name}</span>
+                <span class="status-pill ${customized ? 'custom' : ''}">${customized ? '已自定义' : '系统默认'}</span>
+              </div>
+              <div class="bg-toggle-group">
+                <button class="bg-toggle-btn ${st.previewKlineBg ? 'active' : ''}" ${interactive ? 'data-action="preview-bg" data-val="kline"' : ''}>K线背景</button>
+                <button class="bg-toggle-btn ${!st.previewKlineBg ? 'active' : ''}" ${interactive ? 'data-action="preview-bg" data-val="clean"' : ''}>纯净画布</button>
+              </div>
+            </div>
+            <div class="preview-canvas-box">
+              ${renderPreviewSVG(st)}
+            </div>
+          </div>
+
+          ${renderParamsCard(st, interactive)}
+        </div>
+
+        <div class="dock-bottom">
+          <div class="tools-grid-bar">
+            <div class="tools-row">
+              ${row1.map(t => `
+                <button class="tool-tile ${st.selectedTool === t.id ? 'active' : ''}" ${interactive ? `data-action="select-tool" data-val="${t.id}"` : ''}>
+                  ${isToolCustomized(t.id, st) ? '<span class="tool-custom-dot"></span>' : ''}
+                  ${toolIconSVG(t.id, 15)}
+                  <span class="tool-tile-lb">${t.short}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div class="tools-row">
+              ${row2.map(t => `
+                <button class="tool-tile ${st.selectedTool === t.id ? 'active' : ''}" ${interactive ? `data-action="select-tool" data-val="${t.id}"` : ''}>
+                  ${isToolCustomized(t.id, st) ? '<span class="tool-custom-dot"></span>' : ''}
+                  ${toolIconSVG(t.id, 15)}
+                  <span class="tool-tile-lb">${t.short}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="snap-bottom-bar">
+            <div class="snap-left">
+              <div class="snap-icon-badge">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                  <path d="M4.5 3V8.2C4.5 10.3 6 12 8 12C10 12 11.5 10.3 11.5 8.2V3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <line x1="3" y1="5.5" x2="6" y2="5.5" stroke="currentColor" stroke-width="1.6"/>
+                  <line x1="10" y1="5.5" x2="13" y2="5.5" stroke="currentColor" stroke-width="1.6"/>
+                </svg>
+              </div>
+              <div>
+                <div class="snap-title">吸附</div>
+                <div class="snap-sub">新开局默认开启 K 线高低点吸附</div>
+              </div>
+            </div>
+            <button class="ios-switch ${st.snapEnabled ? 'on' : ''}" aria-label="全局吸附开关" ${interactive ? 'data-action="toggle-snap"' : ''}>
+              <span class="ios-switch-knob"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPhoneShell(st, { interactive = false, modalOpen = false, toastMsg = '' } = {}) {
+    const tool = TOOLS.find(t => t.id === st.selectedTool);
+    const bodyHTML = st.route === 'menu'
+      ? renderSettingsMenuScreen(st, interactive)
+      : renderDrawingDefaultsScreen(st, interactive);
+
+    return `
+      <div class="iphone-frame">
+        <div class="iphone-screen">
+          <div class="dynamic-island"><div class="island-lens"></div></div>
+          <div class="ios-statusbar">
+            <span>9:41</span>
+            <div class="status-icons">
+              <svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor"><rect x="0" y="7" width="2.5" height="4" rx="0.8"/><rect x="4" y="5" width="2.5" height="6" rx="0.8"/><rect x="8" y="2.5" width="2.5" height="8.5" rx="0.8"/><rect x="12" y="0" width="2.5" height="11" rx="0.8"/></svg>
+              <svg width="23" height="11" viewBox="0 0 23 11" fill="none"><rect x="0.5" y="0.5" width="19" height="10" rx="2.5" stroke="currentColor" stroke-opacity="0.45"/><rect x="2" y="2" width="14" height="7" rx="1.2" fill="currentColor"/><rect x="20.5" y="3.5" width="1.8" height="4" rx="0.8" fill="currentColor" fill-opacity="0.5"/></svg>
+            </div>
+          </div>
+
+          <div class="home-backdrop-mock">
+            <div class="home-mock-head"><span>K 线训练器</span><span>⚙</span></div>
+            <div class="home-mock-card"></div>
+            <div class="home-mock-card"></div>
+          </div>
+
+          <div class="sheet-backdrop">
+            <div class="sheet-container">
+              <div class="sheet-grabber"></div>
+              ${bodyHTML}
+            </div>
+          </div>
+
+          <div class="modal-backdrop ${modalOpen ? 'open' : ''}">
+            <div class="center-card">
+              <div class="center-title">恢复默认画线设置</div>
+              <div class="center-sub">仅重置主页全局默认，不影响正在进行中的对局。</div>
+              <div class="action-stack">
+                <button class="modal-btn primary" ${interactive ? 'data-action="reset-current"' : ''}>仅恢复「${tool.name}」默认</button>
+                <button class="modal-btn danger" ${interactive ? 'data-action="reset-all"' : ''}>恢复全部画线默认（含吸附）</button>
+                <button class="modal-btn" ${interactive ? 'data-action="close-reset"' : ''}>取消</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="toast-pill ${toastMsg ? 'show' : ''}">${toastMsg}</div>
+          <div class="home-indicator"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  let toastTimer = null;
+  let currentToast = '';
+
+  function showToast(msg) {
+    currentToast = msg;
+    render();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      currentToast = '';
+      render();
+    }, 1800);
+  }
+
+  function cloneState(overrides) {
+    return {
+      ...state,
+      ...overrides,
+      styles: { ...state.styles },
+      textStyle: { ...state.textStyle }
+    };
+  }
+
+  function renderGridOverview() {
+    const grid = document.getElementById('grid-stage-mount');
+    const stMenu = cloneState({ route: 'menu' });
+    const stGeo = cloneState({ route: 'drawing', selectedTool: state.selectedTool === 'text' ? 'golden' : state.selectedTool });
+    const stText = cloneState({ route: 'drawing', selectedTool: 'text' });
+
+    grid.innerHTML = `
+      <div class="grid-card-wrap">
+        <div class="grid-caption">① 设置菜单入口 <span>外观与偏好</span></div>
+        <div class="iphone-scale-box">${renderPhoneShell(stMenu, { interactive: false })}</div>
+      </div>
+      <div class="grid-card-wrap">
+        <div class="grid-caption">② 画线设置 · 几何工具 <span>预览 + 参数 + 11 工具 + 吸附</span></div>
+        <div class="iphone-scale-box">${renderPhoneShell(stGeo, { interactive: false })}</div>
+      </div>
+      <div class="grid-card-wrap">
+        <div class="grid-caption">③ 画线设置 · 文字标注 <span>独立面板 + 气泡预览</span></div>
+        <div class="iphone-scale-box">${renderPhoneShell(stText, { interactive: false })}</div>
+      </div>
+    `;
+  }
+
+  function render() {
+    document.documentElement.setAttribute('data-theme', state.theme);
+    document.body.setAttribute('data-view', state.view);
+
+    document.querySelectorAll('[data-theme-btn]').forEach(b => {
+      b.classList.toggle('active', b.dataset.themeBtn === state.theme);
+    });
+    document.querySelectorAll('[data-view-btn]').forEach(b => {
+      b.classList.toggle('active', b.dataset.viewBtn === state.view);
+    });
+
+    document.getElementById('jump-menu').classList.toggle('active', state.route === 'menu' && !state.resetModalOpen);
+    document.getElementById('jump-geo').classList.toggle('active', state.route === 'drawing' && state.selectedTool !== 'text' && !state.resetModalOpen);
+    document.getElementById('jump-text').classList.toggle('active', state.route === 'drawing' && state.selectedTool === 'text' && !state.resetModalOpen);
+    document.getElementById('jump-reset').classList.toggle('active', state.resetModalOpen);
+
+    const mount = document.getElementById('interactive-phone-mount');
+    mount.innerHTML = renderPhoneShell(state, {
+      interactive: true,
+      modalOpen: state.resetModalOpen,
+      toastMsg: currentToast
+    });
+
+    renderGridOverview();
+  }
+
+  document.addEventListener('click', (e) => {
+    const themeBtn = e.target.closest('[data-theme-btn]');
+    if (themeBtn) {
+      state.theme = themeBtn.dataset.themeBtn;
+      render();
+      return;
+    }
+
+    const viewBtn = e.target.closest('[data-view-btn]');
+    if (viewBtn) {
+      state.view = viewBtn.dataset.viewBtn;
+      render();
+      return;
+    }
+
+    if (e.target.id === 'jump-menu') {
+      state.route = 'menu'; state.resetModalOpen = false; render(); return;
+    }
+    if (e.target.id === 'jump-geo') {
+      state.route = 'drawing';
+      if (state.selectedTool === 'text') state.selectedTool = 'golden';
+      state.resetModalOpen = false; render(); return;
+    }
+    if (e.target.id === 'jump-text') {
+      state.route = 'drawing'; state.selectedTool = 'text'; state.resetModalOpen = false; render(); return;
+    }
+    if (e.target.id === 'jump-reset') {
+      state.route = 'drawing'; state.resetModalOpen = true; render(); return;
+    }
+
+    const actEl = e.target.closest('[data-action]');
+    if (!actEl) return;
+    const action = actEl.dataset.action;
+    const val = actEl.dataset.val;
+
+    switch (action) {
+      case 'set-theme':
+        state.theme = val;
+        render();
+        break;
+      case 'open-drawing':
+        state.route = 'drawing';
+        render();
+        break;
+      case 'back-menu':
+        state.route = 'menu';
+        state.resetModalOpen = false;
+        render();
+        break;
+      case 'select-tool':
+        state.selectedTool = val;
+        render();
+        break;
+      case 'preview-bg':
+        state.previewKlineBg = (val === 'kline');
+        render();
+        break;
+      case 'toggle-snap':
+        state.snapEnabled = !state.snapEnabled;
+        render();
+        break;
+      case 'sub-type': {
+        const tool = TOOLS.find(t => t.id === state.selectedTool);
+        const cur = state.styles[tool.id];
+        cur.lineSubType = val;
+        if (!isLabelEnabled(tool, cur.labelMode, cur.lineSubType)) {
+          cur.labelMode = 'hidden';
+        }
+        render();
+        break;
+      }
+      case 'line-style':
+        state.styles[state.selectedTool].lineStyle = val;
+        render();
+        break;
+      case 'thickness':
+        state.styles[state.selectedTool].thickness = Number(val);
+        render();
+        break;
+      case 'geo-color':
+        state.styles[state.selectedTool].colorToken = val;
+        render();
+        break;
+      case 'label-mode':
+        state.styles[state.selectedTool].labelMode = val;
+        render();
+        break;
+      case 'text-color':
+        state.textStyle.textColorToken = val;
+        render();
+        break;
+      case 'text-form':
+        state.textStyle.textForm = val;
+        render();
+        break;
+      case 'open-reset':
+        state.resetModalOpen = true;
+        render();
+        break;
+      case 'close-reset':
+        state.resetModalOpen = false;
+        render();
+        break;
+      case 'reset-current': {
+        const tool = TOOLS.find(t => t.id === state.selectedTool);
+        if (tool.isText) {
+          state.textStyle = factoryTextStyle();
+        } else {
+          state.styles[tool.id] = factoryGeoStyle(tool.id);
+        }
+        state.resetModalOpen = false;
+        showToast(`已恢复「${tool.name}」默认设置`);
+        break;
+      }
+      case 'reset-all':
+        TOOLS.filter(t => !t.isText).forEach(t => { state.styles[t.id] = factoryGeoStyle(t.id); });
+        state.textStyle = factoryTextStyle();
+        state.snapEnabled = true;
+        state.resetModalOpen = false;
+        showToast('已恢复全部画线默认设置');
+        break;
+      default:
+        break;
+    }
+  });
+
+  document.addEventListener('input', (e) => {
+    if (e.target.matches('[data-action="font-size"]')) {
+      state.textStyle.fontSize = Number(e.target.value);
+      const mount = document.getElementById('interactive-phone-mount');
+      const readout = mount.querySelector('.slider-readout');
+      if (readout) readout.textContent = `${state.textStyle.fontSize}pt`;
+      const box = mount.querySelector('.preview-canvas-box');
+      if (box) box.innerHTML = renderPreviewSVG(state);
+      const pill = mount.querySelector('.status-pill');
+      if (pill) {
+        const cust = isToolCustomized('text', state);
+        pill.classList.toggle('custom', cust);
+        pill.textContent = cust ? '已自定义' : '系统默认';
+      }
+      renderGridOverview();
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target.matches('[data-action="font-size"]')) {
+      state.textStyle.fontSize = Number(e.target.value);
+      render();
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

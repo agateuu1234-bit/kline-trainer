@@ -92,6 +92,10 @@ public final class TrainingSessionCoordinator {
     func setActiveSessionKey(_ key: String?) { activeSessionKey = key }
     func setPendingReviewCorruptToast(_ flag: Bool) { pendingReviewCorruptToast = flag }
 
+    func seedDrawingGlobalDefaults(on engine: TrainingEngine) {
+        engine.drawingSession.seedGlobalDefaults(settings.settings.drawingGlobalDefaults)
+    }
+
     func captureReplayBaseline(from engine: TrainingEngine) {
         replayBaseline = ReplayBaseline.capture(from: engine)
     }
@@ -155,8 +159,6 @@ public final class TrainingSessionCoordinator {
         return try makeAndActivateNormalEngine(inputs: inputs)
     }
 
-    /// 开始新 Normal 训练（spec L1664）：fail-closed 取费 → 随机选训练组 → 打开 reader → 构造引擎。
-
     /// 继续中断训练（spec L1667）：loadPending → 按 filename 打开 reader → 从 pending 重建引擎。
     public func resumePending() async throws -> TrainingEngine? {
         guard let pending = try pendingRepo.loadPending() else { return nil }
@@ -165,7 +167,7 @@ public final class TrainingSessionCoordinator {
         guard let loaded = try loadTrainingSetForResume(file: file, errorModule: "E6a") else { return nil }
         do {
             let engine = try makeResumedNormalEngine(pending: pending, loaded: loaded)
-            if let s = pending.drawingDefaultStyle { engine.drawingSession.setDefaultStyle(s) }
+            seedDrawingGlobalDefaults(on: engine)
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = pending.startedAt
             activeSessionKey = pending.sessionKey

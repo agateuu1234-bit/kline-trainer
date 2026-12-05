@@ -696,7 +696,7 @@ struct DrawingUndoPairedRollbackTests {
 
     @Test("⭐落盘往返（undo）：画线态改样式 → ↩ → 存档 → 续局 → 线与本局默认**双双**是改动前那一侧")
     func pairedUndoSurvivesSaveAndResume() async throws {
-        let (coord, _, _, _) = TrainingSessionPersistenceTests.makeCoordinator(
+        let (coord, _, pendingRepo, _) = TrainingSessionPersistenceTests.makeCoordinator(
             candles: TrainingSessionPersistenceTests.validCandles())
         coord.now = { 222 }
         let e = try await coord.startNewNormalSession()
@@ -729,21 +729,15 @@ struct DrawingUndoPairedRollbackTests {
                 "↩ 之后线与默认都必须回到「改动前」= 2（不是出厂值 1）")
 
         try await coord.saveProgress(engine: e)
+        #expect(try pendingRepo.loadPending()?.drawingDefaultStyle?.thickness == 2,
+                "saveProgress 落盘的默认分量必须同样是改动前那一侧（非出厂值 1）")
         await coord.endSession()
         let resumed = try #require(try await coord.resumePending())
 
-        // ⭐ 两半必须落在**同一侧**。只测 revision +1 证明不了这一条：
-        //    autosave 的排序 / 合并一旦出问题，完全可能把「已回滚的线」和「没回滚的默认」一起存下去，
-        //    于是被撤销掉的样式在续训之后、在下一笔新画的线上复活 —— 正是 D102 要防的那个高代价形态。
-        // ⚠️ **这里刻意不用 1**：1 是 DrawingDefaultStyle() 的出厂值 —— 如果「读回」那一侧
-        //    （`TrainingSessionCoordinator` 里 `pending.drawingDefaultStyle` 那句 `setDefaultStyle`）
-        //    被整个关掉，续局引擎的默认样式会静默回落到出厂值 1，而「改动前」这个数字本身如果也
-        //    恰好是 1，这条断言就会对「读回被关掉」这类缺陷**零判别力**（修复轮 1 实测发现的真问题：
-        //    U-M30b/U-M30c 曾各让本条巧合放行一次）。改成 2 之后，出厂值 1 ≠ 期望值 2，
-        //    读回被关掉时会如实变红。
+        // ⭐ 线保留回滚后那一侧（thickness == 2）；撤销栈不跨局；P6 续训统一注入主页全局默认
         #expect(resumed.drawings.first { $0.id == "A" }?.thickness == 2, "线必须是改动前那一侧")
-        #expect(resumed.drawingSession.defaultStyle.thickness == 2,
-                "本局默认必须**同样**是改动前那一侧（非出厂值 1，见上方注释）")
+        #expect(resumed.drawingSession.defaultStyle == DrawingGlobalDefaults.default.style(for: .horizontal),
+                "P6 续训统一注入主页全局默认")
         // 顺带钉住验收 #17：撤销栈不跨局（新引擎的栈按定义为空）
         #expect(resumed.canUndoDrawing == false && resumed.canRedoDrawing == false)
     }
@@ -762,7 +756,7 @@ struct DrawingUndoPairedRollbackTests {
     ///    不必等到落盘往返的终态才发现测试其实没在测任何东西。
     @Test("⭐落盘往返（redo）：↩ 后再 ↪ → 存档 → 续局 → 线与本局默认**双双**是改动后那一侧")
     func pairedRedoSurvivesSaveAndResume() async throws {
-        let (coord, _, _, _) = TrainingSessionPersistenceTests.makeCoordinator(
+        let (coord, _, pendingRepo, _) = TrainingSessionPersistenceTests.makeCoordinator(
             candles: TrainingSessionPersistenceTests.validCandles())
         coord.now = { 222 }
         let e = try await coord.startNewNormalSession()
@@ -793,10 +787,13 @@ struct DrawingUndoPairedRollbackTests {
         #expect(e.redoDrawing() == true)
 
         try await coord.saveProgress(engine: e)
+        #expect(try pendingRepo.loadPending()?.drawingDefaultStyle?.thickness == 4,
+                "saveProgress 落盘的默认分量必须同样是改动后那一侧")
         await coord.endSession()
         let resumed = try #require(try await coord.resumePending())
         #expect(resumed.drawings.first { $0.id == "A" }?.thickness == 4, "线必须是改动后那一侧")
-        #expect(resumed.drawingSession.defaultStyle.thickness == 4, "本局默认必须**同样**是改动后那一侧")
+        #expect(resumed.drawingSession.defaultStyle == DrawingGlobalDefaults.default.style(for: .horizontal),
+                "P6 续训统一注入主页全局默认")
     }
 
     // ── ⭐ D101 不变量：默认分量过期必须丢掉（codex plan-R3 high）──

@@ -442,19 +442,22 @@ public struct AppSettings: Equatable, Sendable {
     public var displayMode: DisplayMode
     public var initialCapital: Double
     public var backendBaseURL: String?
+    public var drawingGlobalDefaults: DrawingGlobalDefaults
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
                 totalCapital: Double,
                 displayMode: DisplayMode,
                 initialCapital: Double = AppSettings.defaultTotalCapital,
-                backendBaseURL: String? = nil) {
+                backendBaseURL: String? = nil,
+                drawingGlobalDefaults: DrawingGlobalDefaults = .default) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
         self.displayMode = displayMode
         self.initialCapital = initialCapital
         self.backendBaseURL = backendBaseURL
+        self.drawingGlobalDefaults = drawingGlobalDefaults.normalized()
     }
 }
 
