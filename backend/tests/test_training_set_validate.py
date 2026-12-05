@@ -253,19 +253,26 @@ def test_validate_rejects_corrupt_sqlite_schema_and_meta(tmp_path: Path) -> None
 
     cases = [
         ("PRAGMA user_version = 1", "user_version"),
+        ("PRAGMA user_version = 2", "user_version"),
         (
             "INSERT INTO meta VALUES ('000001.SZ', '平安', 1756656000, 1759161600)",
             "恰有 1 行",
         ),
         (
             "INSERT INTO klines VALUES "
-            "(NULL,'5m',1756689180,10,11,9,10,100,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1)",
+            "(NULL,'2m',1756690320,10,11,9,10,100,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1)",
             "非法 period",
         ),
+        ("DELETE FROM klines WHERE period='1m'", "缺少周期"),
         ("DELETE FROM klines WHERE period='3m'", "缺少周期"),
-        ("UPDATE klines SET high = 5.0 WHERE period='3m' AND global_index=0", "OHLC"),
+        ("DELETE FROM klines WHERE period='5m'", "缺少周期"),
+        ("DELETE FROM klines WHERE period='30m'", "缺少周期"),
+        ("UPDATE klines SET global_index = 0 WHERE period='3m' AND end_global_index=2", "global_index 存储类型应为 null"),
+        ("UPDATE klines SET global_index = NULL WHERE period='1m' AND end_global_index=0", "global_index 存储类型应为 integer"),
+        ("UPDATE klines SET global_index = 99 WHERE period='1m' AND end_global_index=0", "1m index 在位置 0 不连续"),
+        ("UPDATE klines SET high = 5.0 WHERE period='1m' AND global_index=0", "OHLC"),
         (
-            "UPDATE klines SET open = 'bad' WHERE period='3m' AND global_index=0",
+            "UPDATE klines SET open = 'bad' WHERE period='1m' AND global_index=0",
             "价格列 open 类型非法",
         ),
     ]
@@ -284,18 +291,19 @@ def test_validate_rejects_bad_end_global_index_and_coverage_lower_bounds(tmp_pat
     _mutate_sqlite_in_zip(
         src_zip,
         bad_zip,
-        lambda c: c.execute("UPDATE klines SET end_global_index = 18 WHERE period='60m'"),
+        lambda c: c.execute("UPDATE klines SET end_global_index = 58 WHERE period='60m'"),
     )
     with pytest.raises(TrainingSetValidationError, match="end_global_index 失配"):
         validate_training_set_zip(bad_zip)
 
-    # Violate close-labelled coverage lower bound: expected end_gi=4, lower=5 > 4
+    # Violate close-labelled coverage lower bound: 15m[0]=1756691100 (09:45:00),
+    # 15m[1] mutated to 1756691101 (09:45:01) & end_global_index=14 => expected_end=14, lower=15 > 14
     _mutate_sqlite_in_zip(
         src_zip,
         bad_zip,
         lambda c: c.execute(
-            "UPDATE klines SET datetime = 1756689721, end_global_index = 4 "
-            "WHERE period='15m' AND end_global_index=9"
+            "UPDATE klines SET datetime = 1756691101, end_global_index = 14 "
+            "WHERE period='15m' AND end_global_index=29"
         ),
     )
     with pytest.raises(TrainingSetValidationError, match="覆盖下界越界"):

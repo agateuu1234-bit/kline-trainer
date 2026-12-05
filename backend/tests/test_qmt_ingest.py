@@ -178,13 +178,18 @@ def test_1m_bad_ohlc_row_clean_dropped_rejects(gen):
 
 
 def test_valid_returns_bundle(gen):
+    from generate_training_sets import INTRADAY_EXPECTED
     s1, sd, e1, ed = gen("000001.SZ")
     b = build_stock_import(s1, sd, stock_code="000001.SZ", stock_name="平安",
                            entry_1m=e1, entry_daily=ed)
     assert isinstance(b, ImportBundle)
-    assert set(b.records.keys()) == {"monthly", "weekly", "daily", "60m", "15m", "3m"}
+    assert set(b.records.keys()) == {
+        "monthly", "weekly", "daily", "60m", "30m", "15m", "5m", "3m", "1m"
+    }
     assert b.coverage.dense_day_count >= 1
     assert b.coverage.start_date <= b.coverage.end_date
+    for p, expected_per_day in INTRADAY_EXPECTED.items():
+        assert len(b.records[p]) == b.coverage.dense_day_count * expected_per_day
 
 
 def test_short_1m_history_no_eligible_window_rejects(gen):

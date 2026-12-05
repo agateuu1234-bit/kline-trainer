@@ -380,10 +380,11 @@ def _verify_fixture_scoped_hashes(
         raise ClosureGuardError(
             f"{relpath} old 七元组与预期不一致：\n  实际：{got_old}\n  预期：{want_old}"
         )
+    # p4_3_v2_manifest_tuples.json 为历史 P4-3 第 2 代闭合夹具，显式按 HISTORICAL_V2_SCHEMA_VERSION 校验
     _ordered_rows(
         data["new"],
         where=f"{relpath}:new",
-        expect_schema_version=gsql.SCHEMA_VERSION,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
     )
     return data
 
@@ -552,6 +553,7 @@ def verify_sql_bundle_against_manifest(
     p11_relpath: str = DEFAULT_P11_RELPATH,
     p15_relpath: str = DEFAULT_P15_RELPATH,
     p11b_relpath: str = DEFAULT_P11B_RELPATH,
+    expect_schema_version: int = gsql.SCHEMA_VERSION,
 ) -> None:
     """使用 `generate_rebuild_sql.verify_generated_sql` 对仓库三份 SQL 与双视图七元组做 AST 复核。"""
     norm_old = _ordered_rows(
@@ -563,13 +565,13 @@ def verify_sql_bundle_against_manifest(
     norm_new = _ordered_rows(
         new_rows,
         where="new_rows",
-        expect_schema_version=gsql.SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode="container",
     )
     active_new_rows = _ordered_rows(
         r.project_rows_to_relative(norm_new, source_mode="container"),
         where="active_new_rows",
-        expect_schema_version=gsql.SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode="relative",
     )
 
@@ -578,10 +580,18 @@ def verify_sql_bundle_against_manifest(
     p11b_text = _read_utf8_strict(repo_root / p11b_relpath, rel=p11b_relpath)
 
     gsql.verify_generated_sql(
-        p11_text, kind="p11", expected_new=active_new_rows, file_path_mode="relative"
+        p11_text,
+        kind="p11",
+        expected_new=active_new_rows,
+        file_path_mode="relative",
+        expect_schema_version=expect_schema_version,
     )
     gsql.verify_generated_sql(
-        p15_text, kind="p15", expected_new=active_new_rows, file_path_mode="relative"
+        p15_text,
+        kind="p15",
+        expected_new=active_new_rows,
+        file_path_mode="relative",
+        expect_schema_version=expect_schema_version,
     )
     gsql.verify_generated_sql(
         p11b_text,
@@ -589,6 +599,7 @@ def verify_sql_bundle_against_manifest(
         expected_new=norm_new,
         expected_old=norm_old,
         file_path_mode="container",
+        expect_schema_version=expect_schema_version,
     )
 
 
@@ -617,13 +628,30 @@ def _make_rows(schema_version: int, hashes: tuple[str, str, str]) -> list[dict[s
 def _render_candidate_sql(
     old_rows: list[dict[str, object]],
     new_rows: list[dict[str, object]],
+    *,
+    expect_schema_version: int = gsql.HISTORICAL_V2_SCHEMA_VERSION,
 ) -> tuple[str, str, str]:
     p11_tpl = _read_utf8_strict(REPO_ROOT / DEFAULT_P11_RELPATH, rel=DEFAULT_P11_RELPATH)
     p15_tpl = _read_utf8_strict(REPO_ROOT / DEFAULT_P15_RELPATH, rel=DEFAULT_P15_RELPATH)
     active_new_rows = r.project_rows_to_relative(new_rows, source_mode="container")
-    p11_out = gsql.render_p11_sql(p11_tpl, active_new_rows, file_path_mode="relative")
-    p15_out = gsql.render_p15_sql(p15_tpl, active_new_rows, file_path_mode="relative")
-    p11b_out = gsql.render_p11b_sql(old_rows, new_rows, file_path_mode="container")
+    p11_out = gsql.render_p11_sql(
+        p11_tpl,
+        active_new_rows,
+        file_path_mode="relative",
+        expect_schema_version=expect_schema_version,
+    )
+    p15_out = gsql.render_p15_sql(
+        p15_tpl,
+        active_new_rows,
+        file_path_mode="relative",
+        expect_schema_version=expect_schema_version,
+    )
+    p11b_out = gsql.render_p11b_sql(
+        old_rows,
+        new_rows,
+        file_path_mode="container",
+        expect_schema_version=expect_schema_version,
+    )
     return p11_out, p15_out, p11b_out
 
 
@@ -681,7 +709,12 @@ def test_tmp_v2_candidate_tree_passes_and_survives_b21_line_shift(tmp_path: Path
     assert len(res["allowlist_hits"]) == len(HISTORICAL_OLD_HASH_ALLOWLIST)
     assert check_b50_wording(tmp_path) >= 4
     check_spec_rollback_clean(tmp_path)
-    verify_sql_bundle_against_manifest(tmp_path, old_rows=old_rows, new_rows=new_rows)
+    verify_sql_bundle_against_manifest(
+        tmp_path,
+        old_rows=old_rows,
+        new_rows=new_rows,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+    )
 
 
 def test_tmp_b12_unexempted_old_hash_fails_closed(tmp_path: Path) -> None:
@@ -805,7 +838,12 @@ def test_tmp_b50_and_sql_bundle_verification(tmp_path: Path) -> None:
     bad_new = [dict(row) for row in new_rows]
     bad_new[0]["content_hash"] = "dddddddd"
     with pytest.raises(r.RebuildMismatch):
-        verify_sql_bundle_against_manifest(tmp_path, old_rows=old_rows, new_rows=bad_new)
+        verify_sql_bundle_against_manifest(
+            tmp_path,
+            old_rows=old_rows,
+            new_rows=bad_new,
+            expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+        )
 
 
 def test_tmp_fixture_rejects_duplicate_json_key_and_invalid_row_shape(tmp_path: Path) -> None:
@@ -945,18 +983,21 @@ def test_live_repo_closure_after_v2_cutover() -> None:
     assert check_b50_wording(REPO_ROOT) >= 10
     check_spec_rollback_clean(REPO_ROOT)
     verify_sql_bundle_against_manifest(
-        REPO_ROOT, old_rows=expected_old_rows, new_rows=fixture_data["new"]
+        REPO_ROOT,
+        old_rows=expected_old_rows,
+        new_rows=fixture_data["new"],
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
     )
     norm_v2_container = _ordered_rows(
         fixture_data["new"],
         where="fixture.new",
-        expect_schema_version=gsql.SCHEMA_VERSION,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
         file_path_mode="container",
     )
     active_new_rows = _ordered_rows(
         r.project_rows_to_relative(norm_v2_container, source_mode="container"),
         where="active_new_rows",
-        expect_schema_version=gsql.SCHEMA_VERSION,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
         file_path_mode="relative",
     )
     p11c_text = _read_utf8_strict(REPO_ROOT / DEFAULT_P11C_RELPATH, rel=DEFAULT_P11C_RELPATH)
@@ -964,8 +1005,14 @@ def test_live_repo_closure_after_v2_cutover() -> None:
         REPO_ROOT / DEFAULT_P11C_ROLLBACK_RELPATH, rel=DEFAULT_P11C_ROLLBACK_RELPATH
     )
     gsql.verify_p11c_sql(
-        p11c_text, expected_old=norm_v2_container, expected_new=active_new_rows
+        p11c_text,
+        expected_old=norm_v2_container,
+        expected_new=active_new_rows,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
     )
     gsql.verify_p11c_rollback_sql(
-        p11c_rb_text, expected_old=norm_v2_container, expected_new=active_new_rows
+        p11c_rb_text,
+        expected_old=norm_v2_container,
+        expected_new=active_new_rows,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
     )

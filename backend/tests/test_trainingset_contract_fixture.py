@@ -16,11 +16,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from generate_training_sets import PERIODS
+from training_set_validate import TrainingSetValidationError, validate_training_set_zip
 from tests._trainingset_contract_fixture import (
     END_DATETIME,
     FIXTURE_DB_NAME,
     FIXTURE_ZIP,
     FIXTURE_ZIP_NAME,
+    LEGACY_V2_FIXTURE_ZIP,
     RAW_DATETIMES,
     START_DATETIME,
     build_fixture,
@@ -45,8 +47,8 @@ def test_fixture_identity_constants_are_pinned():
     """
     assert START_DATETIME == 1774972800      # 2026-04-01 00:00:00 +08:00
     assert END_DATETIME == 1775059199        # 2026-04-01 23:59:59 +08:00
-    assert FIXTURE_ZIP_NAME == "999002.SZ_1774972800.zip"
-    assert FIXTURE_DB_NAME == "999002.SZ_1774972800.db"
+    assert FIXTURE_ZIP_NAME == "999003.SZ_1774972800.zip"
+    assert FIXTURE_DB_NAME == "999003.SZ_1774972800.db"
 
 
 def test_start_datetime_is_midweek_wednesday():
@@ -70,17 +72,26 @@ def test_windows_carry_the_three_required_features():
     assert _ep(2026, 3, 30) not in weekly, "跨界周没被删 ⇒ 特征③是假的"
     assert weekly == [_ep(2026, 3, 16), _ep(2026, 3, 23)]
 
-    # 特征②：3m 轴上必须同时存在跨午休缺口与跨日缺口
-    axis = [int(x) for x in w["3m"]["datetime"]]
-    assert len(axis) == 24
-    assert axis[3] == _ep(2026, 3, 27, 11, 30), "轴上第 4 根应是上午收盘"
-    assert axis[4] == _ep(2026, 3, 27, 14, 57), "紧邻的下一根应跨过午休"
-    assert axis[5] == _ep(2026, 3, 27, 15, 0), "轴上第 6 根应是当日收盘"
-    assert axis[6] == _ep(2026, 3, 30, 9, 33), "紧邻的下一根应跨到下一个交易日"
+    # 特征②：1m 轴上必须同时存在跨午休缺口与跨日缺口
+    axis = [int(x) for x in w["1m"]["datetime"]]
+    assert len(axis) == 32
+    assert axis[4] == _ep(2026, 3, 27, 11, 30), "轴上第 5 根应是上午收盘"
+    assert axis[5] == _ep(2026, 3, 27, 14, 55), "紧邻的下一根应跨过午休"
+    assert axis[7] == _ep(2026, 3, 27, 15, 0), "轴上第 8 根应是当日收盘"
+    assert axis[8] == _ep(2026, 3, 30, 9, 31), "紧邻的下一根应跨到下一个交易日首分钟"
 
     # 各周期窗口根数（特征①的具体期望值在下一条用例里断言）
     assert {p: len(w[p]) for p in PERIODS} == {
-        "monthly": 4, "weekly": 2, "daily": 5, "60m": 4, "15m": 8, "3m": 24}
+        "monthly": 4,
+        "weekly": 2,
+        "daily": 5,
+        "60m": 4,
+        "30m": 8,
+        "15m": 8,
+        "5m": 16,
+        "3m": 20,
+        "1m": 32,
+    }
 
 
 def test_build_windows_goes_through_production_select_period_window(monkeypatch):
@@ -122,15 +133,17 @@ from pathlib import Path   # noqa: E402
 # ⛔ **绝不**允许写成运行时调 `period_end` / `assign_global_indices` 现算（spec 变异 B18）：
 #    那样生产者与校验者接到同一个公式上，公式改错两边**一起绿**，缺陷原样藏住。
 EXPECTED_END_GLOBAL_INDEX: dict[str, list[int]] = {
-    # 收盘标注：各自指向自己那一刻
-    "3m":      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
-                12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
-    "15m":     [3, 5, 9, 11, 15, 17, 21, 23],
-    "60m":     [5, 11, 17, 23],
+    # 收盘标注：指向各自期间最后一根 <= datetime 的 1m bar
+    "1m":      list(range(32)),
+    "3m":      [1, 3, 4, 6, 7, 9, 11, 12, 14, 15, 17, 19, 20, 22, 23, 25, 27, 28, 30, 31],
+    "5m":      [2, 4, 5, 7, 10, 12, 13, 15, 18, 20, 21, 23, 26, 28, 29, 31],
+    "15m":     [4, 7, 12, 15, 20, 23, 28, 31],
+    "30m":     [4, 7, 12, 15, 20, 23, 28, 31],
+    "60m":     [7, 15, 23, 31],
     # 开盘侧标注：指向所属日历周期的最后一刻
-    "daily":   [0, 5, 11, 17, 23],
-    "weekly":  [0, 5],                 # 03-30 那根被删 ⇒ 03-23 那根按【日历周末】落在 5
-    "monthly": [0, 0, 17, 23],         # 前两根月末早于 3m 轴首 ⇒ clamp 0（特征①）
+    "daily":   [0, 7, 15, 23, 31],
+    "weekly":  [0, 7],                 # 03-30 那根被删 ⇒ 03-23 那根按【日历周末】落在 7
+    "monthly": [0, 0, 23, 31],         # 前两根月末早于 1m 轴首 ⇒ clamp 0（特征①）
 }
 
 
@@ -187,8 +200,8 @@ def test_fixture_matches_hand_written_expectations(source, tmp_path):
             got_method = _zf.getinfo(members[0]).compress_type
         assert got_method == zipfile.ZIP_DEFLATED, (
             f"压缩方法必须是 deflate（{zipfile.ZIP_DEFLATED}），实测 {got_method}")
-        # 产物代际（⛔ 写字面量 2，不 import SCHEMA_VERSION：import 会让断言自我实现）
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        # 产物代际（⛔ 写字面量 3，不 import SCHEMA_VERSION：import 会让断言自我实现）
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
         # 逐周期索引向量
         for period, expected in EXPECTED_END_GLOBAL_INDEX.items():
@@ -196,20 +209,26 @@ def test_fixture_matches_hand_written_expectations(source, tmp_path):
                 "SELECT end_global_index FROM klines WHERE period=? ORDER BY id", (period,))]
             assert got == expected, f"{period} 的 end_global_index 与手写期望不符：{got} != {expected}"
 
-        # global_index：仅 3m 赋值、其余全 NULL（D2/D4 契约，本片顺带钉住）
-        gi3 = [r[0] for r in conn.execute(
-            "SELECT global_index FROM klines WHERE period='3m' ORDER BY id")]
-        assert gi3 == EXPECTED_END_GLOBAL_INDEX["3m"]
+        # global_index：仅 1m 赋值、其余全 NULL（v3 契约）
+        gi1 = [r[0] for r in conn.execute(
+            "SELECT global_index FROM klines WHERE period='1m' ORDER BY id")]
+        assert gi1 == EXPECTED_END_GLOBAL_INDEX["1m"]
         non_null = conn.execute(
-            "SELECT count(*) FROM klines WHERE period<>'3m' AND global_index IS NOT NULL"
+            "SELECT count(*) FROM klines WHERE period<>'1m' AND global_index IS NOT NULL"
         ).fetchone()[0]
-        assert non_null == 0, "非 3m 周期的 global_index 必须全为 NULL"
+        assert non_null == 0, "非 1m 周期的 global_index 必须全为 NULL"
 
         # meta 单行（含非 ASCII 股票名的 UTF-8 往返）
         assert conn.execute(
             "SELECT stock_code, stock_name, start_datetime, end_datetime FROM meta").fetchall() == [
-            ("999002.SZ", "跨端契约样例", 1774972800, 1775059199)]
-        assert conn.execute("SELECT count(*) FROM klines").fetchone()[0] == 47   # 4+2+5+4+8+24
+            ("999003.SZ", "跨端契约样例v3", 1774972800, 1775059199)]
+        assert conn.execute("SELECT count(*) FROM klines").fetchone()[0] == 99
+
+    validated = validate_training_set_zip(zip_path)
+    assert validated.stock_code == "999003.SZ"
+    assert validated.kline_counts == {
+        p: len(expected) for p, expected in EXPECTED_END_GLOBAL_INDEX.items()
+    }
 
 
 # ── Task 4：漂移闸（spec §4.1 note 4；变异 B53 / B64）
@@ -276,8 +295,8 @@ def test_drift_gate_compares_row_content_not_just_the_member_list():
         f"user_version 必须是取回的那个整数值本身（实测 {type(c['user_version']).__name__}）")
 
     # klines：必须是【逐行 × 逐列】的完整表，⛔ 不得退化成计数或摘要
-    assert isinstance(c["klines"], list) and len(c["klines"]) == 47, (
-        f"klines 必须逐行比（期望 47 行的 list，实测 {type(c['klines']).__name__}）")
+    assert isinstance(c["klines"], list) and len(c["klines"]) == 99, (
+        f"klines 必须逐行比（期望 99 行的 list，实测 {type(c['klines']).__name__}）")
     assert all(isinstance(r, tuple) and len(r) == 18 for r in c["klines"]), (
         "klines 每行必须是完整的 18 列元组 —— 少一列，那一列的漂移就永远抓不到")
 
@@ -292,4 +311,17 @@ def test_drift_gate_compares_row_content_not_just_the_member_list():
     assert not any(name.startswith("sqlite_") for _, name, _ in c["schema"]), (
         "sqlite_ 开头的内部表不得进比较面 —— 它们是 **SQLite 自己的实现细节**，不属于我们的契约面；"
         "纳入比较等于把这道闸绑到 SQLite 的内部实现上（⚠️ 理由**不是**「sqlite_sequence 的值会变」："
-        "本 fixture 里它恒为 klines/47）")
+        "本 fixture 里它恒为 klines/99）")
+
+
+def test_legacy_v2_fixture_999002_preserved_and_rejected_by_v3_validator():
+    """历史 v2 契约包 999002.SZ 在 A3 迁移完成前只读保留，且必被 v3 校验器 fail-closed 拒收。"""
+    assert LEGACY_V2_FIXTURE_ZIP.is_file(), (
+        f"历史 v2 fixture 缺失（并行 iOS CI 仍依赖）：{LEGACY_V2_FIXTURE_ZIP}"
+    )
+    with _open_zip_db(LEGACY_V2_FIXTURE_ZIP) as (members, conn):
+        assert members == ["999002.SZ_1774972800.db"]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("SELECT count(*) FROM klines").fetchone()[0] == 47
+    with pytest.raises(TrainingSetValidationError, match="user_version"):
+        validate_training_set_zip(LEGACY_V2_FIXTURE_ZIP)
