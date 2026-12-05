@@ -756,7 +756,7 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(upperV.renderState.pendingAnchors.count == 1)
 
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x1, y: midY + 15))
-        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 25))
+        upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY + 40))
         #expect(engine.drawings.isEmpty)
         #expect(upperV.renderState.pendingAnchors.count == 3)
 

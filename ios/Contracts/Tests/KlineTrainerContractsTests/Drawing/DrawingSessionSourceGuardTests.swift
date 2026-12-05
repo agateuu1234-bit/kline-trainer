@@ -116,6 +116,7 @@ struct DrawingSessionSourceGuardTests {
                   "func addAnchor(", "func commitPending(", "func setDefaultStyle(",
                   "func setSelection(", "func clearSelection(",
                   "func undoPendingAnchor(", "func redoPendingAnchor(",
+                  "func commitPolylineDraftNodeMove(", "func focusPolylineDraftNode(",
                   "func setSelectedNodeIndex(", "func clearSelectedNode(",
                   "func setViewportMapper(", "func setSelectionGeometryVisible(",
                   "func clearViewportMapper(",
@@ -195,7 +196,7 @@ struct DrawingSessionSourceGuardTests {
         // P1c-4（G5）：pendingAnchors / pendingAnchorPanel / defaultStyle / activeDrawingTool / mode
         // 同样必须在 `guard bounds.width > 0` 之前读取建立 observation 订阅，否则首帧 bounds==0 时切工具/落第一锚/改默认样式不触发重绘。
         for member in ["pendingAnchors", "pendingAnchorPanel", "defaultStyle", "activeDrawingTool", "mode",
-                       "selectedNodeIndex", "isPolylineDraftActive", "activeTextEdit"] {
+                       "selectedNodeIndex", "polylineDraftFocusedNodeIndex", "isPolylineDraftActive", "activeTextEdit"] {
             let needle = "engine.drawingSession.\(member)"
             let r = try #require(code.range(of: needle),
                                  "rebuildRenderState 缺少 \(needle) 订阅读取（G5）")

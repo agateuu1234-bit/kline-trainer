@@ -195,9 +195,29 @@ public final class DrawingSession {
     /// 回退至 0 锚仍为 true（Q4=1A）；完成/取消/跨面板/切工具/退画线/切周期置 false。
     public private(set) var isPolylineDraftActive: Bool = false
 
-    /// P1c-6（N4/N6）：折线锚点级独立前进栈（第二套栈，与 DrawingsDelta 严格隔离）。
-    /// 仅在 `undoPendingAnchor` 时入栈，于 `redoPendingAnchor` 时出栈；落新锚或丢草稿立即清空。
-    public private(set) var pendingRedoAnchors: [DrawingAnchor] = []
+    /// A1：折线草稿内存步骤模型（与主 DrawsDelta 栈严格隔离）。
+    public enum PolylineDraftStep: Equatable, Sendable {
+        case append(DrawingAnchor)
+        case move(index: Int, from: DrawingAnchor, to: DrawingAnchor)
+    }
+
+    public private(set) var pendingDraftUndoStack: [PolylineDraftStep] = []
+    public private(set) var pendingDraftRedoStack: [PolylineDraftStep] = []
+    public private(set) var polylineDraftFocusedNodeIndex: Int?
+
+    public var canUndoPolylineDraftStep: Bool { !pendingDraftUndoStack.isEmpty }
+    public var canRedoPolylineDraftStep: Bool { !pendingDraftRedoStack.isEmpty }
+
+    /// 兼容旧测试与切周期检查的只读投影（提取草稿 redo 栈里的 `.append` 锚点）。
+    public var pendingRedoAnchors: [DrawingAnchor] {
+        pendingDraftRedoStack.compactMap {
+            if case .append(let anchor) = $0 { return anchor }
+            return nil
+        }
+    }
+
+    /// A1：草稿节点拖动占槽时的非空 ID 哨兵（仿照 `TextTool.draftPreviewID`），绝不写入 `engine.drawings`。
+    nonisolated public static let polylineDraftPreviewID: DrawingID = "__polyline_draft_preview__"
 
     /// D135（P1c 第 3 片）：节点拖动的**瞬时态**，与 `pendingAnchors` 同族 —— 瞬时、**绝不落盘**、
     /// 退出画线即清。⛔ 拖动期间**不碰** `engine.drawings`：`drawingsRevision` 每 +1 就触发一次
@@ -210,12 +230,14 @@ public final class DrawingSession {
         case timeRulerHorizontal
         case textTail
         case textTranslate
+        case polylineDraftAnchor
     }
 
     public enum NodeDragPayload: Sendable, Equatable {
         case single(DrawingAnchor)
         case all([DrawingAnchor])
         case textGeometry(anchor: DrawingAnchor, tailAnchor: DrawingAnchor?)
+        case polylineDraft(original: DrawingAnchor, current: DrawingAnchor)
     }
 
     /// **按「写入频率」拆两半**（⭐ 不是把同一个事实存两份：归属是**每次手势**一个事实，
@@ -267,12 +289,13 @@ public final class DrawingSession {
     @ObservationIgnored private var loupeObserverToken: UUID?
     @ObservationIgnored private var loupeObserver: ((DrawingLoupeState?) -> Void)?
 
-    /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚；`.textGeometry` 返回气泡主锚。
+    /// 兼容只读视图：单锚返回该锚；多锚 `.all` 返回首锚；`.textGeometry` 返回气泡主锚；`.polylineDraft` 返回当前预览锚。
     public var nodeDragCurrent: DrawingAnchor? {
         switch nodeDragPayload {
         case .single(let a):              return a
         case .all(let arr):               return arr.first
         case .textGeometry(let a, _):     return a
+        case .polylineDraft(_, let a):    return a
         case nil:                         return nil
         }
     }
@@ -576,11 +599,16 @@ public final class DrawingSession {
     func discardPendingAnchors() {
         pendingAnchors = []
         pendingAnchorPanel = nil
-        pendingRedoAnchors = []
+        pendingDraftUndoStack = []
+        pendingDraftRedoStack = []
+        polylineDraftFocusedNodeIndex = nil
         isPolylineDraftActive = false
         clearTextEdit()
         nodeDragQuantizedCandleDelta = nil
         setActiveLoupeState(nil)
+        if nodeDragOwner?.mode == .polylineDraftAnchor {
+            endNodeDrag()
+        }
     }
 
     /// 落锚。D42：归属 = 被点击的面板。D31：落在 ≠ pendingAnchorPanel 的面板 →
@@ -593,33 +621,82 @@ public final class DrawingSession {
         }
         pendingAnchors.append(anchor)
         pendingAnchorPanel = panel
-        pendingRedoAnchors = []
+        pendingDraftRedoStack.removeAll()
         if tool == .polyline {
             isPolylineDraftActive = true
+            pendingDraftUndoStack.append(.append(anchor))
+            polylineDraftFocusedNodeIndex = pendingAnchors.count - 1
         }
     }
 
-    /// P1c-6：折线锚点级回退（第二套独立撤销栈）。
+    /// A1：提交折线草稿某节点的拖动微调（仅 `.ended` 调用；零净位移早返，不压栈也不清空 redo）。
+    func commitPolylineDraftNodeMove(index: Int, to newAnchor: DrawingAnchor) {
+        guard drawingModeActive, mode == .draw, activeDrawingTool == .polyline,
+              isPolylineDraftActive, pendingAnchors.indices.contains(index) else { return }
+        let oldAnchor = pendingAnchors[index]
+        guard newAnchor != oldAnchor else { return }
+        pendingAnchors[index] = newAnchor
+        pendingDraftUndoStack.append(.move(index: index, from: oldAnchor, to: newAnchor))
+        pendingDraftRedoStack.removeAll()
+        polylineDraftFocusedNodeIndex = index
+    }
+
+    /// A1：更新折线草稿当前 `◎` 聚焦下标（fail-closed：仅在 `.polyline` 草稿激活态生效）。
+    func focusPolylineDraftNode(at index: Int?) {
+        guard isPolylineDraftActive else { return }
+        if let index {
+            guard pendingAnchors.indices.contains(index) else { return }
+        }
+        polylineDraftFocusedNodeIndex = index
+    }
+
+    /// P1c-6 + A1：折线锚点与拖动步骤混合回退（第二套独立撤销栈）。
     /// Q4=1A：即使回退到 0 锚仍保留 `isPolylineDraftActive` 与 `pendingAnchorPanel`。
     @discardableResult
     func undoPendingAnchor() -> Bool {
         guard drawingModeActive, mode == .draw, activeDrawingTool == .polyline, isPolylineDraftActive else {
             return false
         }
-        guard let last = pendingAnchors.popLast() else { return false }
-        pendingRedoAnchors.append(last)
-        return true
+        guard let step = pendingDraftUndoStack.last else { return false }
+        switch step {
+        case .append(let anchor):
+            guard pendingAnchors.last == anchor else { return false }
+            _ = pendingDraftUndoStack.popLast()
+            _ = pendingAnchors.popLast()
+            pendingDraftRedoStack.append(.append(anchor))
+            polylineDraftFocusedNodeIndex = pendingAnchors.isEmpty ? nil : pendingAnchors.count - 1
+            return true
+        case .move(let index, let from, let to):
+            // 越界步骤按 Spec 语义丢弃消费，不留残余历史项阻塞后续撤销
+            _ = pendingDraftUndoStack.popLast()
+            guard pendingAnchors.indices.contains(index) else { return false }
+            pendingAnchors[index] = from
+            pendingDraftRedoStack.append(.move(index: index, from: from, to: to))
+            polylineDraftFocusedNodeIndex = index
+            return true
+        }
     }
 
-    /// P1c-6：折线锚点级前进（从独立前进栈恢复最近回退的锚点）。
+    /// P1c-6 + A1：折线锚点与拖动步骤混合前进（从独立前进栈恢复最近回退的步骤）。
     @discardableResult
     func redoPendingAnchor() -> Bool {
         guard drawingModeActive, mode == .draw, activeDrawingTool == .polyline, isPolylineDraftActive else {
             return false
         }
-        guard let next = pendingRedoAnchors.popLast() else { return false }
-        pendingAnchors.append(next)
-        return true
+        guard let step = pendingDraftRedoStack.popLast() else { return false }
+        switch step {
+        case .append(let anchor):
+            pendingAnchors.append(anchor)
+            pendingDraftUndoStack.append(.append(anchor))
+            polylineDraftFocusedNodeIndex = pendingAnchors.count - 1
+            return true
+        case .move(let index, let from, let to):
+            guard pendingAnchors.indices.contains(index) else { return false }
+            pendingAnchors[index] = to
+            pendingDraftUndoStack.append(.move(index: index, from: from, to: to))
+            polylineDraftFocusedNodeIndex = index
+            return true
+        }
     }
 
     /// pending → DrawingObject。**DrawingObject 的唯一写入点**：先造裸对象（锚/工具/面板位，与样式无关），

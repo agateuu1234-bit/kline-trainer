@@ -273,7 +273,7 @@ struct NodeDragSourceGuardTests {
 
     // MARK: - G13
 
-    @Test("G13「没有选中 ⇒ 没有拖动态」由构造保证：clearSelection / assignSelection 都调 endNodeDrag，全文件恰好 2 个调用点")
+    @Test("G13「没有选中或丢草稿 ⇒ 清理对应拖动态」由构造保证：全文件恰好 3 个 endNodeDrag() 调用点")
     func clearSelectionDiscardsDrag() throws {
         let code = try source(session)
         guard let clear = body(of: "func clearSelection() {", in: code) else {
@@ -282,12 +282,18 @@ struct NodeDragSourceGuardTests {
         guard let assign = body(of: "private func assignSelection(id: DrawingID, panel: PanelId) {", in: code) else {
             Issue.record("切片锚点找不到 —— assignSelection 被改名/改签名？守卫失效，必须修"); return
         }
+        guard let discard = body(of: "func discardPendingAnchors() {", in: code) else {
+            Issue.record("切片锚点找不到 —— discardPendingAnchors 被改名/改签名？守卫失效，必须修"); return
+        }
         #expect(clear.contains("selectedDrawingID = nil"))   // 防切片为空
         #expect(clear.contains("endNodeDrag()"))             // 方向①：没有选中 ⇒ 不可能有拖动
         #expect(assign.contains("endNodeDrag()"))            // 方向②：换了选中 ⇒ 不可能有拖动
-        // 全文件处数恰好：endNodeDrag 的**定义**之外，只应有这两处调用（防第三处悄悄长出另一份“清槧”逻辑）。
+        #expect(discard.contains("nodeDragOwner?.mode == .polylineDraftAnchor"),
+                "discardPendingAnchors 仅应在 .polylineDraftAnchor 拖动态下结束拖动")
+        #expect(discard.contains("endNodeDrag()"))           // 方向③：草稿销毁 ⇒ 清理残留草稿节点拖动
+        // 全文件处数恰好：endNodeDrag 的**定义**之外，只应有这三处调用。
         let callCount = code.components(separatedBy: "endNodeDrag()").count - 1 - 1   // 减定义行自身的一次出现
-        #expect(callCount == 2, "endNodeDrag() 的调用点应恰好 2 个，实为 \(callCount)")
+        #expect(callCount == 3, "endNodeDrag() 的调用点应恰好 3 个，实为 \(callCount)")
     }
 
     // MARK: - G14

@@ -18,6 +18,7 @@ P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框�
 P1c-5 类型行与样式面板：DrawingTypeOverlay 含通道线/箱体且 DrawingStyleParams(.rect) 正常实例化
 P1c-6 类型行与样式面板：DrawingTypeOverlay(.polyline) 与 DrawingStyleParams(.polyline) 正常实例化，且靶环派发到绘制层
 P1c-6 同墨外环：多锚 pending 绘制时仅最新末尾锚点带 ◎ 外环，先落锚点保持纯实心圆点
+A1 Task 4：drawPendingDrawing 支持显式 selectedNodeIndex 将 ◎ 外环画在被拖动或被选中的旧锚点
 P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyleParams(.golden/.wave) 正常实例化
 P2a 像素级渲染：黄金率与波浪尺两列比例+股价标注在亮/暗模式下真绘制（显著多于 .hidden）
 P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 根不受 lineStyle=.solid/.dash2 影响）
@@ -28,6 +29,10 @@ P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（t
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
 像素级：粗细 1…5 的墨量**严格递增**（图标真的越来越粗，不是 5 根同宽线）
+A1-1: 单锚草稿可直接拖动调整，松手仍留在草稿态，继续点击追加第 2 锚并完成划线
+A1-2: 多锚草稿拖中间节点：实时更新放大镜与渲染焦点，提交 .move 且回退/前进往返精确
+A1-3: 轻点已有草稿节点切换 ◎ 焦点并吞掉落锚；节点外按下不捕获拖拽候选
+A1-4: .cancelled 与归属失效中止回滚当前拖移、不压 .move 且不写哨兵 ID 到正式 drawings
 M12 的守门测试：画线态点一下 → 落线 + 自动选中，且**本帧** renderState.selectedDrawingID 已是新那条
 ChartContainerView 可构造 + 符合 UIViewRepresentable
 Coordinator 可构造 + attach 装 5 个识别器（C7 接线编译反射）
@@ -86,6 +91,7 @@ P4.1：仅开收盘价 close 吸附命中「吸附 C」，全关或总关时 sna
 P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲染真实或兜底非空像素
 P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩
 P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中
+A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
 真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验

@@ -113,6 +113,19 @@ enum DrawingEditRouter {
     /// `point` 的契约（D134e）：探针传**那一次触摸的按下点**，复核传**候选记下的那个按下点**
     /// ——⇒ 同一个点。坐标空间一律是**本面板视图的局部坐标**，与 `PanelShield.rect`
     /// （`DrawingSession.swift:223` 注释「面板局部坐标」）和 `handleDrawingTap` 拿到的 `point` 同一空间。
+    private static func passesPanelShields(session: DrawingSession, panel: PanelId, point: CGPoint) -> Bool {
+        let key = panel == .upper ? 0 : 1
+        switch session.shield[key] ?? .unshielded {
+        case .unshielded:       break
+        case .pending:          return false
+        case .rect(let shield): if shield.contains(point) { return false }
+        }
+        if let inputShield = session.textInputShields[key], inputShield.contains(point) {
+            return false
+        }
+        return true
+    }
+
     static func nodeDragPreconditions(engine: TrainingEngine, panel: PanelId, point: CGPoint) -> Bool {
         let session = engine.drawingSession
         // ① 选择态，或 D174 2A：画线态且当前无未成形 pending（如刚提交并自动选中后直接拖节点微调）
@@ -122,16 +135,8 @@ enum DrawingEditRouter {
         // ② 本面板就是 selectedPanel：选中是 (selectedPanel, selectedDrawingID) 二元组（D41）。
         //    ⛔ 少了它，选中在上面板时下面板按同一屏幕位置也会拖动上面板的线。
         guard session.selectedPanel == panel else { return false }
-        // ③ 盾：与 handleDrawingTap（ChartContainerView.swift:353-357）**逐字同判据**
-        switch session.shield[panel == .upper ? 0 : 1] ?? .unshielded {
-        case .unshielded:       break
-        case .pending:          return false
-        case .rect(let shield): if shield.contains(point) { return false }
-        }
-        if let inputShield = session.textInputShields[panel == .upper ? 0 : 1],
-           inputShield.contains(point) {
-            return false
-        }
+        // ③ 盾：与 handleDrawingTap（ChartContainerView.swift:353-357）同判据
+        guard passesPanelShields(session: session, panel: panel, point: point) else { return false }
         // D191：底栏安静输入条挂起（!isKeyboardFocused）且处于既有 .text 气泡的 .editing 态时允许直接拖移；
         // 键盘弹出中或新建草稿（.creating）尚未定稿时仍拒收拖动。
         if let edit = session.activeTextEdit {
@@ -142,6 +147,40 @@ enum DrawingEditRouter {
         }
         // ④ 引擎所有**不需要 mapper 就能判**的拒收门 —— ⛔ 不在这里重抄一份（D134b）
         return editableIgnoringGeometry(engine: engine)
+    }
+
+    private static func activePolylineDraftSession(engine: TrainingEngine, panel: PanelId) -> DrawingSession? {
+        guard engine.flow.mode != .review,
+              !nodeDragInFlight(engine: engine),
+              isPolylineDraftBarActive(engine: engine) else { return nil }
+        let session = engine.drawingSession
+        guard session.pendingAnchorPanel == panel,
+              !session.pendingAnchors.isEmpty else { return nil }
+        return session
+    }
+
+    /// 折线草稿态直接拖动已落锚点的前置门控（严格限定 `.polyline` 草稿非 review 态且归属本面板 + 无盾遮挡）。
+    static func polylineDraftNodeDragPreconditions(engine: TrainingEngine, panel: PanelId, point: CGPoint) -> Bool {
+        guard let session = activePolylineDraftSession(engine: engine, panel: panel) else { return false }
+        return passesPanelShields(session: session, panel: panel, point: point)
+    }
+
+    /// 折线草稿态轻点：若命中已有 `.real` 节点则切换 `◎` 焦点并返回 `true`（吞掉落锚），否则返回 `false` 交给正常加锚。
+    @discardableResult
+    static func handlePolylineDraftNodeTapIfHit(
+        point: CGPoint,
+        panel: PanelId,
+        mapper: CoordinateMapper,
+        engine: TrainingEngine
+    ) -> Bool {
+        guard let session = activePolylineDraftSession(engine: engine, panel: panel) else { return false }
+        guard let idx = DrawingPendingGeometry.hitTestNode(
+            anchors: session.pendingAnchors,
+            point: point,
+            mapper: mapper
+        ) else { return false }
+        session.focusPolylineDraftNode(at: idx)
+        return true
     }
 
     /// 「删除可用」的**非几何分量** —— 与上者共享 review / 唯一 / `locked` 三个分量，
@@ -769,13 +808,13 @@ enum DrawingEditRouter {
     static func canUndoPolylineAnchor(engine: TrainingEngine) -> Bool {
         !nodeDragInFlight(engine: engine)
             && isPolylineDraftBarActive(engine: engine)
-            && !engine.drawingSession.pendingAnchors.isEmpty
+            && engine.drawingSession.canUndoPolylineDraftStep
     }
 
     static func canRedoPolylineAnchor(engine: TrainingEngine) -> Bool {
         !nodeDragInFlight(engine: engine)
             && isPolylineDraftBarActive(engine: engine)
-            && !engine.drawingSession.pendingRedoAnchors.isEmpty
+            && engine.drawingSession.canRedoPolylineDraftStep
     }
 
     /// 取消划线：清 pending 与前进栈，退回常规底栏并保留 `.polyline` `.draw` 态。

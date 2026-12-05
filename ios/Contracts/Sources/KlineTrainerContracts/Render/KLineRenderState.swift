@@ -66,6 +66,7 @@ public struct KLineRenderState: Equatable, Sendable {
     /// D147（P1c-4）：本面板此刻可见且正在绘制中的 pending 锚与按当前工具投影后的暂态预览样式。
     public let pendingAnchors: [DrawingAnchor]
     public let pendingStyle: DrawingDefaultStyle
+    public let pendingSelectedNodeIndex: Int?
     public let resolvedMarkers: [ResolvedMarker]?
     public let timeRulerDays: [DrawingID: Int]
     public let nodelessDragPreview: NodelessDragPreview?
@@ -86,6 +87,7 @@ public struct KLineRenderState: Equatable, Sendable {
                 selectedNodeIndex: Int? = nil,
                 pendingAnchors: [DrawingAnchor] = [],
                 pendingStyle: DrawingDefaultStyle = DrawingDefaultStyle(),
+                pendingSelectedNodeIndex: Int? = nil,
                 resolvedMarkers: [ResolvedMarker]? = nil,
                 timeRulerDays: [DrawingID: Int] = [:],
                 nodelessDragPreview: NodelessDragPreview? = nil,
@@ -104,6 +106,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.selectedNodeIndex = selectedNodeIndex
         self.pendingAnchors = pendingAnchors
         self.pendingStyle = pendingStyle
+        self.pendingSelectedNodeIndex = pendingSelectedNodeIndex
         self.resolvedMarkers = resolvedMarkers
         self.timeRulerDays = timeRulerDays
         self.nodelessDragPreview = nodelessDragPreview

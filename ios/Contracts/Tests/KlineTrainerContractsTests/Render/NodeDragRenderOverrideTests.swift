@@ -549,4 +549,58 @@ struct NodeDragRenderOverrideTests {
         #expect(e.drawingsRevision == revBefore)
         #expect(e.drawings[0].anchors == [oldAnchor])
     }
+
+    @Test("A1 Task 4：.polylineDraftAnchor 拖动逐帧覆写 pendingAnchors 且零写回，聚焦环 ◎ 同步跟踪拖动与落点")
+    func polylineDraftDragRenderOverrideAndFocusIndex() {
+        let e = TrainingEngine.preview()
+        let p = e.upperPanel.period
+        let a0 = DrawingAnchor(period: p, candleIndex: 5, price: 10)
+        let a1 = DrawingAnchor(period: p, candleIndex: 15, price: 20)
+        let a2 = DrawingAnchor(period: p, candleIndex: 25, price: 15)
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
+        e.beginDrawingSession(tool: .polyline)
+        e.drawingSession.addAnchor(a0, panel: .upper)
+        e.drawingSession.addAnchor(a1, panel: .upper)
+        e.drawingSession.addAnchor(a2, panel: .upper)
+
+        // 1. 刚追加 a2，默认聚焦 index 2
+        let stateAdded = RenderStateBuilder.make(
+            engine: e, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        #expect(stateAdded.pendingSelectedNodeIndex == 2)
+        #expect(stateAdded.pendingAnchors == [a0, a1, a2])
+
+        // 2. 拖动中（index 0）：渲染副本替换 index 0，但 DrawingSession.pendingAnchors 保持原值
+        let dragged = DrawingAnchor(period: p, candleIndex: 7, price: 12)
+        let owner = DrawingSession.NodeDragOwner(
+            panel: .upper,
+            drawingID: DrawingSession.polylineDraftPreviewID,
+            anchorIndex: 0,
+            grabPoint: .zero,
+            mode: .polylineDraftAnchor
+        )
+        e.drawingSession.beginNodeDrag(owner, payload: .polylineDraft(original: a0, current: dragged))
+        let stateDragging = RenderStateBuilder.make(
+            engine: e, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        #expect(stateDragging.pendingAnchors == [dragged, a1, a2])
+        #expect(e.drawingSession.pendingAnchors == [a0, a1, a2])
+        #expect(stateDragging.pendingSelectedNodeIndex == 0)
+
+        // 3. 松手后聚焦保留在 index 0；再追加第 4 锚后聚焦迁移到 index 3
+        e.drawingSession.endNodeDrag()
+        e.drawingSession.focusPolylineDraftNode(at: 0)
+        let stateFocused = RenderStateBuilder.make(
+            engine: e, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        #expect(stateFocused.pendingSelectedNodeIndex == 0)
+
+        let a3 = DrawingAnchor(period: p, candleIndex: 35, price: 18)
+        e.drawingSession.addAnchor(a3, panel: .upper)
+        let stateFourth = RenderStateBuilder.make(
+            engine: e, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        #expect(stateFourth.pendingSelectedNodeIndex == 3)
+    }
 }

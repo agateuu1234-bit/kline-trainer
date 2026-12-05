@@ -617,4 +617,40 @@ struct DrawingDragSnapTests {
         #expect(waveZero?.loupeFocus?.focalCandleIndex == 15.0)
         #expect(waveZero?.loupeFocus?.focalPrice == 18.0)
     }
+
+    @Test("A1 Task 3：resolvePendingPayload 联动 P4.1 1.5pt 死区、OHLC 磁吸且不继承 .horizontal grabPoint 分支")
+    func resolvePendingPayloadDeadzoneSnapAndNoHorizontalFork() {
+        let m = Self.mapper()
+        let a0 = DrawingAnchor(period: .m60, candleIndex: 15, price: 18.0)
+        let a1 = DrawingAnchor(period: .m60, candleIndex: 20, price: 19.0)
+        let snapCandle = KLineCandle(
+            period: .m60, datetime: 16 * 3600,
+            open: 18.5, high: 21.5, low: 17.5, close: 19.5,
+            volume: 1000, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+            macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 16, endGlobalIndex: 16
+        )
+
+        // 1. 1.5pt 垂直死区内：压制磁吸，返回平滑原价格 + 连续 focalCandleIndex（基于 base.candleIndex 而非 grabPoint.x）
+        let micro = DrawingNodeDrag.resolvePendingPayload(
+            anchors: [a0], anchorIndex: 0,
+            translation: CGPoint(x: 10, y: 1.0),
+            mapper: m, visibleCandles: [snapCandle][...], startIndex: 16, snapEnabled: true
+        )
+        #expect(micro?.snapMatch == nil)
+        #expect(micro?.payload == .polylineDraft(original: a0, current: DrawingAnchor(period: .m60, candleIndex: 16, price: 18.0)))
+        #expect(abs((micro?.loupeFocus?.focalCandleIndex ?? 0) - 16.0) < 1e-6)
+
+        // 2. 较大纵向位移且 snapEnabled == true：磁吸至 16 号 K 线 high = 21.5
+        let dyHigh = m.priceToY(21.5) - m.priceToY(18.0)
+        let dxOneBar = m.indexToX(16) - m.indexToX(15)
+        let snapped = DrawingNodeDrag.resolvePendingPayload(
+            anchors: [a0, a1], anchorIndex: 0,
+            translation: CGPoint(x: dxOneBar, y: dyHigh),
+            mapper: m, visibleCandles: [snapCandle][...], startIndex: 16, snapEnabled: true
+        )
+        #expect(snapped?.snapMatch == DrawingSnapMatch(candleIndex: 16, kind: .high, price: 21.5))
+        let expectedSnapped = DrawingAnchor(period: .m60, candleIndex: 16, price: 21.5)
+        #expect(snapped?.payload == .polylineDraft(original: a0, current: expectedSnapped))
+        #expect(snapped?.loupeFocus?.draggingNodeIndex == 0)
+    }
 }
