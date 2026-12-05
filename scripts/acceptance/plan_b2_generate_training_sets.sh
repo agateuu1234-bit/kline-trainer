@@ -17,8 +17,9 @@ echo "== G3: 模块可导入 + 符号存在 =="
 ( cd backend && python3 -c "import generate_training_sets as m; assert all(s in dir(m) for s in ('main','generate_one_training_set','generate_batch','backfill_content_hash'))" )
 
 echo "== G4: 算法落地（D2-D6）=="
-grep -q 'rng.randint(30, n - 9)' backend/generate_training_sets.py
-grep -qF '[:8]' backend/generate_training_sets.py
+grep -q 'lo, hi = 30, n - 1 - months' backend/generate_training_sets.py
+grep -q 'rng.shuffle(candidates)' backend/generate_training_sets.py
+grep -qF '[:max_retries]' backend/generate_training_sets.py
 grep -q 'bisect_right(m1_dts, upper) - 1' backend/generate_training_sets.py
 grep -q 'MIN_PERIOD = "1m"' backend/generate_training_sets.py
 

@@ -349,7 +349,7 @@ async def _run_pilot_pg_e2e_scenario(tmp_path: Path) -> None:
                 "600000.SH",
             )
             assert ts_row is not None
-            assert int(ts_row["schema_version"]) == 2
+            assert int(ts_row["schema_version"]) == 3
             assert str(ts_row["file_path"]) == item["relative_path"]
             assert str(ts_row["content_hash"]) == item["crc32"]
 
