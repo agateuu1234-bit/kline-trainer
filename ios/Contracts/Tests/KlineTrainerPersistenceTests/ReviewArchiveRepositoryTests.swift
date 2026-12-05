@@ -14,9 +14,9 @@ extension DefaultAppDB {
                 INSERT INTO training_records
                   (id, training_set_filename, created_at, stock_code, stock_name,
                    start_year, start_month, total_capital, profit, return_rate,
-                   max_drawdown, buy_count, sell_count, fee_snapshot, final_tick)
+                   max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, epoch_id)
                 VALUES (?, 'test.sqlite', 0, 'SH000001', 'Test', 2024, 1, 100000, 0, 0, 0, 0, 0,
-                        '{"commissionRate":0.0001,"minCommissionEnabled":true}', 0)
+                        '{"commissionRate":0.0001,"minCommissionEnabled":true}', 0, 1)
                 """, arguments: [id])
         }
     }

@@ -35,6 +35,8 @@ final class AppDBMigrationsTests: XCTestCase {
             "review_archive",
             "settings",
             "trade_operations",
+            "training_epoch_sequence",
+            "training_epochs",
             "training_records",
         ])
 
@@ -48,8 +50,8 @@ final class AppDBMigrationsTests: XCTestCase {
         XCTAssertTrue(indexes.contains("idx_journal_state"))
     }
 
-    // MARK: - migrator 跑过的 PRAGMA user_version（0010 终态 = 8）
-    func test_full_migrator_sets_user_version_8() throws {
+    // MARK: - migrator 跑过的 PRAGMA user_version（0011 终态 = 9）
+    func test_full_migrator_sets_user_version_9() throws {
         let dbURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
 
@@ -57,7 +59,7 @@ final class AppDBMigrationsTests: XCTestCase {
         let version: Int = try queue.read { db in
             try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
         }
-        XCTAssertEqual(version, 8)   // 0001 置 1，0004 bump 至 2，0005（RFC-A A4）bump 至 3，0006（A3）bump 至 4，0007（review-redesign）bump 至 5，0008（整改④）bump 至 6，0009（画线扩充 P1a）bump 至 7，0010（本片）bump 至 8
+        XCTAssertEqual(version, 9)   // 0001..0010 到 8，0011（training_epochs）bump 至 9
     }
 
     // MARK: - 0003_v1.4_purge_leased 实际删 leased 行
@@ -246,8 +248,8 @@ final class AppDBMigrationsTests: XCTestCase {
                     INSERT INTO training_records
                       (training_set_filename, created_at, stock_code, stock_name, start_year,
                        start_month, total_capital, profit, return_rate, max_drawdown,
-                       buy_count, sell_count, fee_snapshot, final_tick)
-                    VALUES ('f.sqlite', ?, 'C', 'N', 2020, 1, 1, 0, 0, 0, 0, 0, '{}', 0)
+                       buy_count, sell_count, fee_snapshot, final_tick, epoch_id)
+                    VALUES ('f.sqlite', ?, 'C', 'N', 2020, 1, 1, 0, 0, 0, 0, 0, '{}', 0, 1)
                     """, arguments: [i])
             }
             let dup = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM training_records") ?? 0
@@ -257,15 +259,15 @@ final class AppDBMigrationsTests: XCTestCase {
                 INSERT INTO training_records
                   (training_set_filename, created_at, stock_code, stock_name, start_year,
                    start_month, total_capital, profit, return_rate, max_drawdown,
-                   buy_count, sell_count, fee_snapshot, final_tick, session_key)
-                VALUES ('f.sqlite', 9, 'C', 'N', 2020, 1, 1, 0, 0, 0, 0, 0, '{}', 0, 'K1')
+                   buy_count, sell_count, fee_snapshot, final_tick, session_key, epoch_id)
+                VALUES ('f.sqlite', 9, 'C', 'N', 2020, 1, 1, 0, 0, 0, 0, 0, '{}', 0, 'K1', 1)
                 """)
             XCTAssertThrowsError(try db.execute(sql: """
                 INSERT INTO training_records
                   (training_set_filename, created_at, stock_code, stock_name, start_year,
                    start_month, total_capital, profit, return_rate, max_drawdown,
-                   buy_count, sell_count, fee_snapshot, final_tick, session_key)
-                VALUES ('f.sqlite', 10, 'C', 'N', 2020, 1, 1, 0, 0, 0, 0, 0, '{}', 0, 'K1')
+                   buy_count, sell_count, fee_snapshot, final_tick, session_key, epoch_id)
+                VALUES ('f.sqlite', 10, 'C', 'N', 2020, 1, 1, 0, 0, 0, 0, 0, '{}', 0, 'K1', 1)
                 """), "同 session_key 第二次 INSERT 须撞 UNIQUE")
         }
     }

@@ -9,9 +9,10 @@ enum PIFixtures {
     static func makeCoordinator(capital: Double = 50_000)
         -> (TrainingSessionCoordinator, InMemoryRecordRepository,
             InMemoryPendingTrainingRepository, InMemorySessionFinalizationPort) {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: capital)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let cache = InMemoryCacheManager()
         cache._seedForTesting([TrainingSessionPersistenceTests.cachedFile()])
         let coord = TrainingSessionCoordinator(
@@ -31,9 +32,10 @@ enum PIFixtures {
                                           candles: [Period: [KLineCandle]] = TrainingSessionPersistenceTests.validCandles())
         -> (TrainingSessionCoordinator, PreviewTrainingSetDBFactory,
             InMemoryCacheManager, InMemoryPendingTrainingRepository) {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let port = InMemorySessionFinalizationPort(records: records, pending: pending)
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
         let cache = InMemoryCacheManager()
         cache._seedForTesting(files.map { Self.file(filename: $0) })
         cache.pickOverride = { fs in fs.sorted { $0.filename < $1.filename }.first }   // 确定性

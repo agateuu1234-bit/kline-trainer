@@ -60,12 +60,9 @@ public struct PreviewTrainingSetDBFactory: TrainingSetDBFactory {
 
 // MARK: - P4 fakes
 
-public final class InMemoryRecordRepository: RecordRepository, @unchecked Sendable {
+public final class InMemoryRecordRepository: RecordRepository, EpochRepository, @unchecked Sendable {
+    public let ledger: InMemoryAppLedger
     private let lock = NSLock()
-    private var records: [Int64: TrainingRecord] = [:]
-    private var ops: [Int64: [TradeOperation]] = [:]
-    private var drawings: [Int64: [DrawingObject]] = [:]
-    private var nextId: Int64 = 1
     private var _loadTradeOperationsCallCount = 0
     private var _failNextLoadTradeOperations: AppError?
 
@@ -78,83 +75,63 @@ public final class InMemoryRecordRepository: RecordRepository, @unchecked Sendab
         set { lock.lock(); defer { lock.unlock() }; _failNextLoadTradeOperations = newValue }
     }
 
-    public init() {}
+    public init(ledger: InMemoryAppLedger = InMemoryAppLedger()) {
+        self.ledger = ledger
+    }
 
     public func insertRecord(_ rec: TrainingRecord,
                              ops opsIn: [TradeOperation],
                              drawings drawingsIn: [DrawingObject]) throws -> Int64 {
-        lock.lock(); defer { lock.unlock() }
-        let id = nextId
-        nextId += 1
-        // 把 server-assigned id 写回 record（mirror production INSERT lastInsertedRowID）
-        let stored = TrainingRecord(
-            id: id, trainingSetFilename: rec.trainingSetFilename, createdAt: rec.createdAt,
-            stockCode: rec.stockCode, stockName: rec.stockName,
-            startYear: rec.startYear, startMonth: rec.startMonth,
-            totalCapital: rec.totalCapital, profit: rec.profit, returnRate: rec.returnRate,
-            maxDrawdown: rec.maxDrawdown, buyCount: rec.buyCount, sellCount: rec.sellCount,
-            feeSnapshot: rec.feeSnapshot, finalTick: rec.finalTick)
-        records[id] = stored
-        ops[id] = opsIn
-        drawings[id] = drawingsIn
-        return id
-    }
-
-    /// 按 (createdAt desc, id desc) 排序——mirror production RecordRepositoryImpl line 60/99
-    /// 抽出供 listRecords 和 statistics 共用，避免双处维护漂移。
-    /// 调用方须已持有 lock（本函数不加锁）。
-    private func sortedRecordsLocked() -> [TrainingRecord] {
-        records.values.sorted { (a, b) in
-            if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
-            return (a.id ?? 0) > (b.id ?? 0)
-        }
+        try ledger.insertRecord(rec, ops: opsIn, drawings: drawingsIn)
     }
 
     public func listRecords(limit: Int?) throws -> [TrainingRecord] {
-        lock.lock(); defer { lock.unlock() }
-        // R1 修订（codex round-1 med-2）：mirror production line 60 "ORDER BY created_at DESC, id DESC"
-        let sorted = sortedRecordsLocked()
-        // R8 修订（codex round-8 med-3）：负 limit 会 trap `Array.prefix` precondition；
-        // mirror SQLite `LIMIT ?` 负值语义 = "无限制"，把负值视同 nil（全量返回）
-        if let limit = limit, limit >= 0 { return Array(sorted.prefix(limit)) }
-        return sorted
+        ledger.listRecords(limit: limit)
     }
 
     public func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
-        lock.lock(); defer { lock.unlock() }
-        guard let r = records[id] else {
-            // mirror production RecordRepositoryImpl.swift line 74：未知 id = caller 编程错误
-            throw AppError.persistence(.dbCorrupted)
-        }
-        return (r, ops[id] ?? [], drawings[id] ?? [])
+        try ledger.loadRecordBundle(id: id)
     }
 
     public func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) {
-        lock.lock(); defer { lock.unlock() }
-        let total = records.count
-        let wins = records.values.filter { $0.profit > 0 }.count
-        // R1 修订（codex round-1 med-2）：mirror production line 99 "ORDER BY created_at DESC, id DESC LIMIT 1"
-        let latest = sortedRecordsLocked().first
-        let cap = latest.map { $0.totalCapital + $0.profit } ?? 0
-        return (total, wins, cap)
+        ledger.statistics()
     }
 
     public func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         _loadTradeOperationsCallCount += 1
-        if let err = _failNextLoadTradeOperations {
-            _failNextLoadTradeOperations = nil
-            throw err
-        }
-        let uniqueIds = Set(recordIds)
-        guard !uniqueIds.isEmpty else { return [:] }
-        var result: [Int64: [TradeOperation]] = [:]
-        for id in uniqueIds {
-            if let recordOps = ops[id], !recordOps.isEmpty {
-                result[id] = recordOps
-            }
-        }
-        return result
+        let err = _failNextLoadTradeOperations
+        _failNextLoadTradeOperations = nil
+        lock.unlock()
+        if let err { throw err }
+        return ledger.loadTradeOperations(recordIds: recordIds)
+    }
+
+    // MARK: - EpochRepository
+
+    public func listEpochs() throws -> [TrainingEpoch] { try ledger.listEpochs() }
+    public func activeEpoch() throws -> TrainingEpoch { try ledger.tryActiveEpoch() }
+    public func activeBalance() throws -> Double { try ledger.activeBalance() }
+    public func listRecords(epochId: Int64, limit: Int?) throws -> [TrainingRecord] {
+        try ledger.listRecords(epochId: epochId, limit: limit)
+    }
+    public func statistics(epochId: Int64) throws -> EpochStatistics {
+        try ledger.statistics(epochId: epochId)
+    }
+    public func loadLedgerSnapshot() throws -> EpochLedgerSnapshot {
+        try ledger.loadLedgerSnapshot(validatePending: true)
+    }
+    public func loadLedgerSnapshotIgnoringPending() throws -> EpochLedgerSnapshot {
+        try ledger.loadLedgerSnapshot(validatePending: false)
+    }
+    public func updateEpochMetadata(id: Int64, customName: String?, note: String?) throws -> TrainingEpoch {
+        try ledger.updateEpochMetadata(id: id, customName: customName, note: note)
+    }
+    public func deleteArchivedEpoch(id: Int64) throws {
+        try ledger.deleteArchivedEpoch(id: id)
+    }
+    public func repairActiveEpochPreservingSettings() throws {
+        try ledger.repairActiveEpochPreservingSettings()
     }
 }
 
@@ -410,13 +387,11 @@ public final class InMemoryReviewArchiveRepository: ReviewArchiveRepository, @un
 /// 组合既有 record/pending 两 fake（保证 fake 状态一致）；mirror 生产单事务语义：
 /// 失败注入时**零状态变更**（原子）；同 sessionKey 重试幂等返已存 id。
 /// 通常由 @MainActor 测试驱动；fake 本身标 @unchecked Sendable 以满足协议要求。
-public final class InMemorySessionFinalizationPort: SessionFinalizationPort, @unchecked Sendable {
+public final class InMemorySessionFinalizationPort: SessionFinalizationPort, EpochRepository, @unchecked Sendable {
     private let lock = NSLock()
+    private let ledger: InMemoryAppLedger
     private let records: InMemoryRecordRepository
     private let pending: InMemoryPendingTrainingRepository
-    private var keyed: [String: Int64] = [:]
-    /// A4：每 sessionKey 首次派生的权威资金（retry 返首次值，mirror 生产锚定首次记录）。
-    private var keyedCapital: [String: Double] = [:]
     /// 注入下一次 finalizeSession 抛错（消费后自动清除）。lock 保护读写。
     private var _failNextFinalize: AppError?
     public var failNextFinalize: AppError? {
@@ -426,36 +401,61 @@ public final class InMemorySessionFinalizationPort: SessionFinalizationPort, @un
     /// 调用计数（review/replay 不触 port 的断言用）。
     public private(set) var finalizeCallCount = 0
 
-    public init(records: InMemoryRecordRepository, pending: InMemoryPendingTrainingRepository) {
+    public init(
+        ledger: InMemoryAppLedger,
+        records: InMemoryRecordRepository,
+        pending: InMemoryPendingTrainingRepository
+    ) {
+        self.ledger = ledger
         self.records = records
         self.pending = pending
+    }
+
+    public convenience init(records: InMemoryRecordRepository, pending: InMemoryPendingTrainingRepository) {
+        self.init(ledger: records.ledger, records: records, pending: pending)
     }
 
     public func finalizeSession(record: TrainingRecord, ops: [TradeOperation],
                                 drawings: [DrawingObject], sessionKey: String)
         throws -> (id: Int64, totalCapital: Double) {
-        // 自有 lock 只护 spy/keyed 状态；不持锁调用内层 fake（各有自锁），杜绝嵌套锁
         lock.lock()
         finalizeCallCount += 1
         if let err = _failNextFinalize {
             _failNextFinalize = nil
             lock.unlock()
-            throw err            // 原子：抛前零状态变更（mirror 生产事务 rollback）
+            throw err
         }
-        let existing = keyed[sessionKey]
-        let existingCapital = keyedCapital[sessionKey]
         lock.unlock()
+        return try ledger.finalizeSession(
+            record: record, ops: ops, drawings: drawings, sessionKey: sessionKey, pending: pending
+        )
+    }
 
-        if let existing, let existingCapital {  // 幂等：命中仍清 pending + 返首次派生权威值（mirror 生产 §4.7c）
-            try pending.clearPending()
-            return (existing, existingCapital)
-        }
-        let id = try records.insertRecord(record, ops: ops, drawings: drawings)
-        try pending.clearPending()
-        // A4：派生权威资金 = 本记录 total_capital+profit（floor 到 0，mirror 生产 R-plan-13-1）
-        let capital = max(0, record.totalCapital + record.profit)
-        lock.lock(); keyed[sessionKey] = id; keyedCapital[sessionKey] = capital; lock.unlock()
-        return (id, capital)
+    // MARK: - EpochRepository forwarding
+
+    public func listEpochs() throws -> [TrainingEpoch] { try ledger.listEpochs() }
+    public func activeEpoch() throws -> TrainingEpoch { try ledger.tryActiveEpoch() }
+    public func activeBalance() throws -> Double { try ledger.activeBalance() }
+    public func listRecords(epochId: Int64, limit: Int?) throws -> [TrainingRecord] {
+        try ledger.listRecords(epochId: epochId, limit: limit)
+    }
+    public func statistics(epochId: Int64) throws -> EpochStatistics {
+        try ledger.statistics(epochId: epochId)
+    }
+    public func loadLedgerSnapshot() throws -> EpochLedgerSnapshot {
+        try ledger.loadLedgerSnapshot(validatePending: true)
+    }
+    public func loadLedgerSnapshotIgnoringPending() throws -> EpochLedgerSnapshot {
+        try ledger.loadLedgerSnapshot(validatePending: false)
+    }
+    public func updateEpochMetadata(id: Int64, customName: String?, note: String?) throws -> TrainingEpoch {
+        try ledger.updateEpochMetadata(id: id, customName: customName, note: note)
+    }
+    public func deleteArchivedEpoch(id: Int64) throws {
+        try ledger.deleteArchivedEpoch(id: id)
+    }
+    public func repairActiveEpochPreservingSettings() throws {
+        try ledger.repairActiveEpochPreservingSettings()
     }
 }
 

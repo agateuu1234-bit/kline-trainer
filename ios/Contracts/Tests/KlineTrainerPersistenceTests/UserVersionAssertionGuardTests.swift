@@ -84,19 +84,26 @@ final class UserVersionAssertionGuardTests: XCTestCase {
         return best?.val
     }
 
+    private static let excludedTrainingSetFixtureFiles: Set<String> = [
+        "TrainingSetSQLiteFixtureTests.swift"
+    ]
+
     static func scanTestsDirectory() throws -> [Site] {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let me = URL(fileURLWithPath: #filePath).lastPathComponent
         guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)
         else { XCTFail("无法遍历 \(dir.path)"); return [] }
         var out: [Site] = []
-        for case let u as URL in e where u.pathExtension == "swift" && u.lastPathComponent != me {
+        for case let u as URL in e where u.pathExtension == "swift"
+            && u.lastPathComponent != me
+            && !excludedTrainingSetFixtureFiles.contains(u.lastPathComponent)
+        {
             out += sites(in: try String(contentsOf: u, encoding: .utf8), file: u.lastPathComponent)
         }
         return out.sorted { ($0.file, $0.line) < ($1.file, $1.line) }
     }
 
-    func test_no_terminal_user_version_assertion_still_reads_7() throws {
+    func test_no_terminal_user_version_assertion_is_below_9() throws {
         let all = try Self.scanTestsDirectory()
         // 反向断言防空转：正则或目录遍历一坏，下面的 filter 就恒为空、守卫恒绿
         XCTAssertGreaterThanOrEqual(all.count, 10, "只扫到 \(all.count) 处断言 —— 扫描器坏了")
@@ -111,9 +118,9 @@ final class UserVersionAssertionGuardTests: XCTestCase {
             + "G9 对这种书写形态会漏站。请改写该测试、或调宽/增强扫描器，**不得**放任静默漏站：\n"
             + unparsed.map { "  \($0.file):\($0.line)" }.joined(separator: "\n"))
 
-        let bad = all.filter { $0.value == 7 && !$0.afterPartialMigrate }
-        XCTAssertTrue(bad.isEmpty, "以下 user_version 终态断言仍停在 7（0010 之后应为 8）：\n"
-            + bad.map { "  \($0.file):\($0.line)" }.joined(separator: "\n"))
+        let bad = all.filter { !$0.afterPartialMigrate && ($0.value ?? 0) < 9 }
+        XCTAssertTrue(bad.isEmpty, "以下 user_version 终态断言仍小于 9（0011 之后应为 9）：\n"
+            + bad.map { "  \($0.file):\($0.line) (uv=\($0.value ?? -1))" }.joined(separator: "\n"))
     }
 
     /// 双向自检：抓不到整数的站点必须被**记下并报出**，而不是被丢掉；
@@ -205,5 +212,30 @@ final class UserVersionAssertionGuardTests: XCTestCase {
         XCTAssertEqual(sites.count, 2)
         XCTAssertTrue(sites[0].afterPartialMigrate, "A：同函数内有 upTo: ⇒ 合法中间落点")
         XCTAssertFalse(sites[1].afterPartialMigrate, "B：本函数体内无 .migrate( ⇒ 必须被判为终态")
+        // 双向：既捕获未带 upTo: 的旧终态 (< 9)，也允许带 upTo: 的部分迁移落点 (7/8) 与终态 9
+        let terminal8 = Self.sites(in: """
+        try AppDBMigrations.migrate(queue)
+        let uv = try Int.fetchOne(db, sql: "PRAGMA user_version")
+        XCTAssertEqual(uv, 8)
+        """, file: "X")
+        XCTAssertEqual(terminal8.first?.value, 8)
+        XCTAssertFalse(terminal8.first?.afterPartialMigrate ?? true)
+        XCTAssertTrue(terminal8.contains { !$0.afterPartialMigrate && ($0.value ?? 0) < 9 })
+
+        let partial8 = Self.sites(in: """
+        try AppDBMigrations.migrate(queue, upTo: "0010_v1.13_drawing_default_style")
+        #expect((try Int.fetchOne(db, sql: "PRAGMA user_version") ?? -1) == 8)
+        """, file: "X")
+        XCTAssertEqual(partial8.first?.value, 8)
+        XCTAssertTrue(partial8.first?.afterPartialMigrate ?? false)
+        XCTAssertFalse(partial8.contains { !$0.afterPartialMigrate && ($0.value ?? 0) < 9 })
+
+        let terminal9 = Self.sites(in: """
+        try AppDBMigrations.migrate(queue)
+        let uv = try Int.fetchOne(db, sql: "PRAGMA user_version")
+        XCTAssertEqual(uv, 9)
+        """, file: "X")
+        XCTAssertEqual(terminal9.first?.value, 9)
+        XCTAssertFalse(terminal9.contains { !$0.afterPartialMigrate && ($0.value ?? 0) < 9 })
     }
 }

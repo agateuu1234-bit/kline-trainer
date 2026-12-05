@@ -13,7 +13,9 @@ struct DrawingSessionGlobalDefaultsTests {
 
     private func makeFreshDB() throws -> (url: URL, db: DefaultAppDB) {
         let url = try AppDBFixture.makeFreshDB()
-        return (url, try DefaultAppDB(dbPath: url))
+        let db = try DefaultAppDB(dbPath: url)
+        try db.resetAllTrainingProgress(toCapital: 100_000)
+        return (url, db)
     }
 
     private static func candles(m3Count: Int = 8) -> [Period: [KLineCandle]] {

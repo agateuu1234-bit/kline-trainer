@@ -79,6 +79,8 @@ struct CoordinatorCapitalIntegrationTests {
     func test_auto_end_force_close_negative_proceeds_floors_capital() async throws {
         let (url, appDB) = try Self.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try appDB.resetAllTrainingProgress(toCapital: 3)
+        let active = try appDB.activeEpoch()
         // 低价 0.01 全程 + 最低佣金 5（minCommissionEnabled）→ 强平 100 股 proceeds = 1 - 5 - 印花税 < 0。
         let (coord, store) = Self.makeCoordinator(appDB: appDB,
             candles: Self.candles(close: { _ in 0.01 }))
@@ -90,7 +92,8 @@ struct CoordinatorCapitalIntegrationTests {
             positionData: try JSONEncoder().encode(pos), cashBalance: 3,
             feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
             tradeOperations: [], drawings: [], startedAt: 1,
-            accumulatedCapital: 3, drawdown: .initial, sessionKey: "kFC"))
+            accumulatedCapital: 3, drawdown: .initial, sessionKey: "kFC")
+            .withEpoch(id: active.id, revision: active.revision))
         let engine = try #require(try await coord.resumePending())
         #expect(engine.tick.globalTickIndex == 3)
         engine.holdOrObserve(panel: .upper)                    // 3 → 7（maxTick）→ 局终自动强平

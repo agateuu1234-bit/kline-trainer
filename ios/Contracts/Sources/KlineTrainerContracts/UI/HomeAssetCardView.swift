@@ -31,6 +31,10 @@ public struct HomeAssetCardView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 14)
             kpiStrip
+            if content.isCapitalExhausted {
+                capitalExhaustedBanner
+                    .padding(.top, 12)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 16)
@@ -57,6 +61,15 @@ public struct HomeAssetCardView: View {
                 Text("总资金 (CNY)")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                if let badge = content.activeEpochBadgeText, !badge.isEmpty {
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                        .lineLimit(1)
+                }
                 Button {
                     isPrivacyHidden.toggle()
                 } label: {
@@ -214,6 +227,25 @@ public struct HomeAssetCardView: View {
             .fill(HomeSurfaceTheme.hairline(for: colorScheme))
             .frame(width: 1, height: 28)
     }
+
+    private var capitalExhaustedBanner: some View {
+        Button(action: onOpenInitialCapital) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                Text("当前可用资金已耗尽，请重置资金开启新期")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(HomeSurfaceTheme.profitSoftBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 public struct HomeSparklineCanvas: View {
@@ -269,23 +301,17 @@ public struct HomeSparklineCanvas: View {
     }
 
     private func emptyBaselinePath(in size: CGSize) -> Path {
-        Path { path in
-            let midY = size.height * 0.5
-            path.move(to: CGPoint(x: 2, y: midY))
-            path.addLine(to: CGPoint(x: max(2, size.width - 2), y: midY))
+        Path { p in
+            p.move(to: CGPoint(x: 2, y: size.height * 0.5))
+            p.addLine(to: CGPoint(x: max(2, size.width - 2), y: size.height * 0.5))
         }
     }
 
     private func mappedPoints(in size: CGSize) -> [CGPoint] {
-        let padX: CGFloat = 3
-        let padY: CGFloat = 5
-        let usableW = max(1, size.width - padX * 2)
-        let usableH = max(1, size.height - padY * 2)
-        return sparkline.points.map { point in
-            CGPoint(
-                x: padX + CGFloat(point.x) * usableW,
-                y: (size.height - padY) - CGFloat(point.y) * usableH
-            )
+        let padX: CGFloat = 3, padY: CGFloat = 5
+        let usableW = max(1, size.width - padX * 2), usableH = max(1, size.height - padY * 2)
+        return sparkline.points.map {
+            CGPoint(x: padX + CGFloat($0.x) * usableW, y: (size.height - padY) - CGFloat($0.y) * usableH)
         }
     }
 
@@ -433,23 +459,15 @@ struct HomeHistoryCardRow: View, Equatable {
 
 struct HomeBrandMark: View {
     var body: some View {
-        ZStack {
+        let grad = LinearGradient(
+            colors: [Color(red: 30 / 255, green: 41 / 255, blue: 59 / 255), Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+        return ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 30 / 255, green: 41 / 255, blue: 59 / 255),
-                            Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(grad)
                 .shadow(color: Color.black.opacity(0.18), radius: 5, x: 0, y: 2)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                )
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
             HStack(spacing: 4) {
                 candle(color: Color(red: 242 / 255, green: 73 / 255, blue: 80 / 255), wickH: 14, bodyH: 7)
                 candle(color: Color(red: 46 / 255, green: 204 / 255, blue: 113 / 255), wickH: 12, bodyH: 6)

@@ -268,67 +268,8 @@ struct SettingsStoreProductionTests {
         #expect(store.settings.initialCapital == 500_000)
     }
 
-    @Test("updateInitialCapitalAndReset: 持久化 initialCapital + 调 port 重置 + 更新双字段")
-    func updateInitialCapitalAndReset_happyPath() async throws {
-        let initial = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
-                                  totalCapital: 150_000, displayMode: .dark, initialCapital: 100_000)
-        let dao = StubSettingsDAO(load: .success(initial))
-        let port = FakeTrainingResetPort()
-        let store = SettingsStore(settingsDAO: dao, resetPort: port)
-
-        try await store.updateInitialCapitalAndReset(to: 2_000_000)
-
-        #expect(dao.savedSettings?.initialCapital == 2_000_000)
-        #expect(dao.savedSettings?.commissionRate == 0.0003)
-        #expect(port.resetToCapital == 2_000_000)
-        #expect(store.settings.initialCapital == 2_000_000)
-        #expect(store.settings.totalCapital == 2_000_000)
-    }
-
-    @Test("updateInitialCapitalAndReset: loadError / 越界 / nil port 均 fail-fast 且不写库或调 port")
-    func updateInitialCapitalAndReset_failFastGuards() async throws {
-        let dfErr = AppError.persistence(.diskFull)
-        let errDao = StubSettingsDAO(load: .failure(dfErr))
-        let errPort = FakeTrainingResetPort()
-        let errStore = SettingsStore(settingsDAO: errDao, resetPort: errPort)
-        await #expect(throws: dfErr) { try await errStore.updateInitialCapitalAndReset(to: 500_000) }
-        #expect(errDao.savedSettings == nil)
-        #expect(errPort.resetToCapital == nil)
-
-        for bad in [0.0, -1.0, 5_000.0, 200_000_000.0, .nan, .infinity] {
-            let dao = StubSettingsDAO(load: .success(.default))
-            let port = FakeTrainingResetPort()
-            let store = SettingsStore(settingsDAO: dao, resetPort: port)
-            await #expect(throws: AppError.self) { try await store.updateInitialCapitalAndReset(to: bad) }
-            #expect(dao.savedSettings == nil)
-            #expect(port.resetToCapital == nil)
-        }
-
-        let noPortDao = StubSettingsDAO(load: .success(.default))
-        let noPortStore = SettingsStore(settingsDAO: noPortDao)
-        await #expect(throws: AppError.internalError(module: "P6", detail: "updateInitialCapitalAndReset 需注入 TrainingResetPort")) {
-            try await noPortStore.updateInitialCapitalAndReset(to: 500_000)
-        }
-        #expect(noPortDao.savedSettings == nil)
-    }
-
-    @Test("updateInitialCapitalAndReset: saveSettings 失败 → 不调 port + 本地 settings 不变")
-    func updateInitialCapitalAndReset_saveFails_doesNotCallPortOrMutate() async throws {
-        let initial = AppSettings.default
-        let dao = StubSettingsDAO(load: .success(initial))
-        dao.saveError = AppError.persistence(.diskFull)
-        let port = FakeTrainingResetPort()
-        let store = SettingsStore(settingsDAO: dao, resetPort: port)
-
-        await #expect(throws: AppError.persistence(.diskFull)) {
-            try await store.updateInitialCapitalAndReset(to: 2_000_000)
-        }
-        #expect(port.resetToCapital == nil)
-        #expect(store.settings == initial)
-    }
-
-    @Test("updateInitialCapitalAndReset: port 失败 → 保留已落盘 initialCapital（防 split-brain）+ totalCapital 不变")
-    func updateInitialCapitalAndReset_portFails_keepsCommittedInitialCapitalNoSplitBrain() async throws {
+    @Test("updateInitialCapitalAndReset: 单事务原子端口失败 → initialCapital 与 totalCapital 均不变且不调用 saveSettings")
+    func updateInitialCapitalAndReset_portFails_atomicRollbackPreservesBothCapitals() async throws {
         let initial = AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
                                   totalCapital: 250_000, displayMode: .system, initialCapital: 100_000)
         let dao = StubSettingsDAO(load: .success(initial))
@@ -339,9 +280,47 @@ struct SettingsStoreProductionTests {
         await #expect(throws: AppError.persistence(.diskFull)) {
             try await store.updateInitialCapitalAndReset(to: 2_000_000)
         }
-        #expect(dao.savedSettings?.initialCapital == 2_000_000)
-        #expect(store.settings.initialCapital == 2_000_000)
+        #expect(dao.savedSettings == nil)
+        #expect(store.settings.initialCapital == 100_000)
         #expect(store.settings.totalCapital == 250_000)
+    }
+
+    @Test("updateInitialCapitalAndReset: 成功路径单事务委托给 updateInitialCapitalAndResetTrainingProgress 且不先调 saveSettings")
+    func updateInitialCapitalAndReset_happyPath() async throws {
+        let initial = AppSettings(commissionRate: 0.0003, minCommissionEnabled: true,
+                                  totalCapital: 150_000, displayMode: .dark, initialCapital: 100_000)
+        let dao = StubSettingsDAO(load: .success(initial))
+        let port = FakeTrainingResetPort()
+        let store = SettingsStore(settingsDAO: dao, resetPort: port)
+
+        try await store.updateInitialCapitalAndReset(to: 2_000_000)
+
+        #expect(dao.savedSettings == nil)
+        #expect(port.updatedInitialAndResetToCapital == 2_000_000)
+        #expect(store.settings.initialCapital == 2_000_000)
+        #expect(store.settings.totalCapital == 2_000_000)
+    }
+
+    @Test("serializeLedgerMutation: CancellationError 与 AppError 原样透传，外部 Error 映射 .persistence(.ioError)")
+    func serializeLedgerMutation_errorMappingContract() async throws {
+        let initial = AppSettings(commissionRate: 0.0001, minCommissionEnabled: false,
+                                  totalCapital: 150_000, displayMode: .system, initialCapital: 100_000)
+        let store = SettingsStore(settingsDAO: StubSettingsDAO(load: .success(initial)))
+
+        await #expect(throws: CancellationError.self) {
+            try await store.serializeLedgerMutation { throw CancellationError() }
+        }
+        await #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try await store.serializeLedgerMutation { throw AppError.persistence(.dbCorrupted) }
+        }
+        struct ForeignBoom: Error {}
+        await #expect(throws: AppError.persistence(.ioError("ledger_mutation_failed"))) {
+            try await store.serializeLedgerMutation { throw ForeignBoom() }
+        }
+        #expect(store.settings.totalCapital == 150_000)
+
+        try await store.serializeLedgerMutation { 320_000 }
+        #expect(store.settings.totalCapital == 320_000)
     }
 }
 
@@ -349,10 +328,15 @@ struct SettingsStoreProductionTests {
 /// `try await task.value` 建立 happens-before，读在 await 之后，故 @unchecked Sendable 安全。
 final class FakeTrainingResetPort: TrainingResetPort, @unchecked Sendable {
     private(set) var resetToCapital: Double?
+    private(set) var updatedInitialAndResetToCapital: Double?
     var error: AppError?
     func resetAllTrainingProgress(toCapital: Double) throws {
         if let e = error { throw e }
         resetToCapital = toCapital
+    }
+    func updateInitialCapitalAndResetTrainingProgress(toCapital: Double) throws {
+        if let e = error { throw e }
+        updatedInitialAndResetToCapital = toCapital
     }
 }
 

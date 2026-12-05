@@ -18,10 +18,10 @@ public final class TrainingSessionCoordinator {
     private let pendingRepo: PendingTrainingRepository
     let pendingReplayRepo: PendingReplayRepository
     let reviewArchiveRepo: ReviewArchiveRepository
-    private let finalization: SessionFinalizationPort
-    private let settingsDAO: SettingsDAO
+    let finalization: SessionFinalizationPort
+    let settingsDAO: SettingsDAO
     let cache: CacheManager
-    private let settings: SettingsStore
+    let settings: SettingsStore
     @ObservationIgnored let slotCleaner: PendingSlotCleaner
 
     public private(set) var activeEngine: TrainingEngine?
@@ -31,6 +31,8 @@ public final class TrainingSessionCoordinator {
 
     @ObservationIgnored var activeFile: TrainingSetFile?
     @ObservationIgnored var activeStartedAt: Int64?
+    @ObservationIgnored var activeEpochId: Int64?
+    @ObservationIgnored var activeEpochRevision: Int64?
     @ObservationIgnored var now: () -> Int64 = { Int64(Date().timeIntervalSince1970) }
     @ObservationIgnored private(set) var activeSessionKey: String?
     @ObservationIgnored var makeSessionKey: () -> String = { UUID().uuidString }
@@ -157,11 +159,10 @@ public final class TrainingSessionCoordinator {
         return try makeAndActivateNormalEngine(inputs: inputs)
     }
 
-    /// 开始新 Normal 训练（spec L1664）：fail-closed 取费 → 随机选训练组 → 打开 reader → 构造引擎。
-
     /// 继续中断训练（spec L1667）：loadPending → 按 filename 打开 reader → 从 pending 重建引擎。
     public func resumePending() async throws -> TrainingEngine? {
         guard let pending = try pendingRepo.loadPending() else { return nil }
+        let resumedEpoch = try validatePendingForResume(pending)
         let file = try cachedFile(filename: pending.trainingSetFilename)
         guard let loaded = try loadTrainingSetForResume(file: file, errorModule: "E6a") else { return nil }
         do {
@@ -170,6 +171,8 @@ public final class TrainingSessionCoordinator {
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = pending.startedAt
             activeSessionKey = pending.sessionKey
+            activeEpochId = resumedEpoch?.id ?? pending.epochId
+            activeEpochRevision = resumedEpoch?.revision ?? pending.epochRevision
             activeRecord = nil
             resetAutosaveState()
             return engine
@@ -205,7 +208,7 @@ public final class TrainingSessionCoordinator {
             drawdown: engine.drawdown,
             sessionKey: key,
             drawingDefaultStyle: engine.drawingSession.defaultStyle
-        )
+        ).withEpoch(id: activeEpochId, revision: activeEpochRevision)
         try pendingRepo.savePending(pending)
     }
 
@@ -219,7 +222,7 @@ public final class TrainingSessionCoordinator {
             throw AppError.internalError(module: "E6b", detail: "finalize without active session context")
         }
         let meta = try reader.loadMeta()
-        let record = buildSettlementRecord(engine: engine, file: file, meta: meta)
+        let record = try stampSettlementEpoch(buildSettlementRecord(engine: engine, file: file, meta: meta))
         let result = try finalization.finalizeSession(
             record: record, ops: engine.tradeOperations, drawings: engine.drawings, sessionKey: key
         )
@@ -243,6 +246,8 @@ public final class TrainingSessionCoordinator {
         activeFile = nil
         activeStartedAt = nil
         activeSessionKey = nil
+        activeEpochId = nil
+        activeEpochRevision = nil
         activeRecord = nil
         replayBaseline = nil
         replayHasPersisted = false
@@ -299,48 +304,7 @@ extension TrainingSessionCoordinator {
         case unreadable
     }
 
-    private struct NormalSessionInputs {
-        let fees: FeeSnapshot
-        let start: Double
-        let loaded: LoadedTrainingSet
-    }
-
-    private func loadNormalSessionInputs() throws -> NormalSessionInputs {
-        let fees = try settings.snapshotFeesIfReady()
-        let start = try startingCapital()
-        let loaded = try loadNextValidNormalTrainingSet()
-        return NormalSessionInputs(fees: fees, start: start, loaded: loaded)
-    }
-
-    private func makeAndActivateNormalEngine(inputs: NormalSessionInputs) throws -> TrainingEngine {
-        do {
-            let loaded = inputs.loaded
-            let startTick = TrainingEngine.startTick(
-                forStartDatetime: loaded.meta.startDatetime, in: loaded.allCandles
-            )
-            let engine = try TrainingEngine.make(
-                .normal(fees: inputs.fees, maxTick: loaded.maxTick),
-                allCandles: loaded.allCandles,
-                initialTick: startTick,
-                initialCapital: inputs.start,
-                initialCashBalance: inputs.start
-            )
-            seedDrawingGlobalDefaults(on: engine)
-            setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
-            activeStartedAt = now()
-            activeSessionKey = makeSessionKey()
-            activeRecord = nil
-            resetAutosaveState()
-            return engine
-        } catch {
-            inputs.loaded.reader.close()
-            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
-        }
-    }
-
-    private func startingCapital() throws -> Double { try settingsDAO.loadSettings().totalCapital }
-
-    private func loadNextValidNormalTrainingSet() throws -> LoadedTrainingSet {
+    func loadNextValidNormalTrainingSet() throws -> LoadedTrainingSet {
         var attempts = cache.listAvailable().count + 1
         while attempts > 0 {
             attempts -= 1
@@ -482,7 +446,8 @@ extension TrainingSessionCoordinator {
     }
 
     public static func preview() -> TrainingSessionCoordinator {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger()
+        let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
         return TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(),
@@ -490,7 +455,7 @@ extension TrainingSessionCoordinator {
             pendingRepo: pending,
             pendingReplayRepo: InMemoryPendingReplayRepository(),
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: InMemorySettingsDAO(),
             cache: InMemoryCacheManager(),
             settings: SettingsStore.preview()
