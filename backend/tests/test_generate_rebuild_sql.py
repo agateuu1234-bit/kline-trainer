@@ -186,7 +186,7 @@ def test_format_expected_values_matches_p11_indentation_and_rejects_unsafe_liter
     rows = _make_rows(g.SCHEMA_VERSION, _NEW_HASHES)
     lines = gsql.format_expected_values(rows)
     assert len(lines) == len(r.PINNED_TARGETS) * 2
-    assert lines[0] == "    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,"
+    assert lines[0] == f"    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, {g.SCHEMA_VERSION},"
     assert lines[1] == "     '000001.SZ_1756656000.zip', '1111aaaa'),"
     assert lines[-1] == "     '000001.SZ_1762099200.zip', '3333cccc');"
     assert all("/data/training-sets/" not in line for line in lines)
@@ -1262,13 +1262,14 @@ def test_container_mode_verifies_historical_p11b_and_fixture(tmp_path):
         _repo_root() / "docs" / "runbooks" / "2026-08-24-qmt-nas-p11b-update-training-sets.sql"
     ).read_text(encoding="utf-8")
 
-    # 历史容器视图通过
+    # 历史容器视图通过（显式声明 HISTORICAL_V2_SCHEMA_VERSION）
     gsql.verify_generated_sql(
         p11b_hist,
         kind="p11b",
         expected_new=fx["new"],
         expected_old=fx["old"],
         file_path_mode="container",
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
     )
     # 现行默认相对视图必须拒绝历史容器 p11b
     with pytest.raises(r.RebuildMismatch):
@@ -1287,6 +1288,32 @@ def test_container_mode_verifies_historical_p11b_and_fixture(tmp_path):
     assert all(row["file_path"].startswith("/data/training-sets/") for row in cont_manifest.new_rows)
     with pytest.raises(r.RebuildMismatch):
         gsql.load_rebuild_manifest(cont_manifest_path)
+
+
+def test_default_render_and_verify_reject_historical_v2_schema_version():
+    """默认未显式传入 expect_schema_version 时，render/verify 必须拒绝历史 v2 行。"""
+    p11c_sql, _, expected_old, expected_new = _live_p11c_inputs()
+    fx = json.loads(
+        (_repo_root() / "backend" / "tests" / "fixtures" / "p4_3_v2_manifest_tuples.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    p11b_hist = (
+        _repo_root() / "docs" / "runbooks" / "2026-08-24-qmt-nas-p11b-update-training-sets.sql"
+    ).read_text(encoding="utf-8")
+
+    with pytest.raises(r.RebuildMismatch):
+        gsql.render_p11b_sql(fx["old"], fx["new"], file_path_mode="container")
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(
+            p11b_hist,
+            kind="p11b",
+            expected_new=fx["new"],
+            expected_old=fx["old"],
+            file_path_mode="container",
+        )
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_p11c_sql(p11c_sql, expected_old=expected_old, expected_new=expected_new)
 
 
 def _live_p11c_inputs() -> tuple[str, str, list[dict], list[dict]]:
@@ -1310,8 +1337,18 @@ def _live_p11c_inputs() -> tuple[str, str, list[dict], list[dict]]:
 def test_verify_p11c_and_p11c_rollback_accept_live_scripts():
     """正向对照：仓库真实 p11c 与 p11c-rollback 脚本通过 AST 校验。"""
     p11c_sql, p11c_rb_sql, expected_old, expected_new = _live_p11c_inputs()
-    gsql.verify_p11c_sql(p11c_sql, expected_old=expected_old, expected_new=expected_new)
-    gsql.verify_p11c_rollback_sql(p11c_rb_sql, expected_old=expected_old, expected_new=expected_new)
+    gsql.verify_p11c_sql(
+        p11c_sql,
+        expected_old=expected_old,
+        expected_new=expected_new,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+    )
+    gsql.verify_p11c_rollback_sql(
+        p11c_rb_sql,
+        expected_old=expected_old,
+        expected_new=expected_new,
+        expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+    )
 
 
 def test_verify_p11c_and_rollback_reject_missing_on_error_stop_and_split_tx():
@@ -1324,7 +1361,12 @@ def test_verify_p11c_and_rollback_reject_missing_on_error_stop_and_split_tx():
         no_stop = sql.replace("\\set ON_ERROR_STOP on\n", "")
         assert no_stop != sql
         with pytest.raises(r.RebuildMismatch, match="ON_ERROR_STOP"):
-            fn(no_stop, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                no_stop,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
         split_tx = sql.replace(
             "CREATE TEMP TABLE p11c_old_expected",
@@ -1333,7 +1375,12 @@ def test_verify_p11c_and_rollback_reject_missing_on_error_stop_and_split_tx():
         )
         assert split_tx != sql
         with pytest.raises(r.RebuildMismatch):
-            fn(split_tx, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                split_tx,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
 
 def test_verify_p11c_and_rollback_reject_missing_or_weak_lock():
@@ -1346,7 +1393,12 @@ def test_verify_p11c_and_rollback_reject_missing_or_weak_lock():
         no_lock = sql.replace("LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
         assert no_lock != sql
         with pytest.raises(r.RebuildMismatch, match="ACCESS EXCLUSIVE"):
-            fn(no_lock, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                no_lock,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
         weak_lock = sql.replace(
             "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;",
@@ -1354,7 +1406,12 @@ def test_verify_p11c_and_rollback_reject_missing_or_weak_lock():
         )
         assert weak_lock != sql
         with pytest.raises(r.RebuildMismatch, match="ACCESS EXCLUSIVE"):
-            fn(weak_lock, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                weak_lock,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
 
 def test_verify_p11c_and_rollback_reject_broken_six_col_prefix_pairing():
@@ -1372,7 +1429,12 @@ def test_verify_p11c_and_rollback_reject_broken_six_col_prefix_pairing():
         )
         assert no_prefix_do != sql
         with pytest.raises(r.RebuildMismatch):
-            fn(no_prefix_do, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                no_prefix_do,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
         # 4b) DO#1 少连接一列（content_hash）
         missing_col_do = sql.replace(
@@ -1382,7 +1444,12 @@ def test_verify_p11c_and_rollback_reject_broken_six_col_prefix_pairing():
         )
         assert missing_col_do != sql
         with pytest.raises(r.RebuildMismatch):
-            fn(missing_col_do, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                missing_col_do,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
         # 4c) INSERT INTO p11c_targets 少连接 prefix
         no_prefix_ins = sql.replace(
@@ -1392,7 +1459,12 @@ def test_verify_p11c_and_rollback_reject_broken_six_col_prefix_pairing():
         )
         assert no_prefix_ins != sql
         with pytest.raises(r.RebuildMismatch):
-            fn(no_prefix_ins, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                no_prefix_ins,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
 
 def test_verify_p11c_and_rollback_reject_non_file_path_update_or_missing_lifecycle_check():
@@ -1410,14 +1482,24 @@ def test_verify_p11c_and_rollback_reject_non_file_path_update_or_missing_lifecyc
         )
         assert bad_upd != sql
         with pytest.raises(r.RebuildMismatch, match="file_path"):
-            fn(bad_upd, expected_old=expected_old, expected_new=expected_new)
+            fn(
+                bad_upd,
+                expected_old=expected_old,
+                expected_new=expected_new,
+                expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+            )
 
         # 变异 6：DO#3 缺任一生命周期列不变校验（分别删掉 4 列中的一列）
         for lc_col in ("prev_status", "prev_lease_id", "prev_lease_expires_at", "prev_reserved_at"):
             mut_lc = sql.replace(f"x.{lc_col}", "NULL", 1)
             assert mut_lc != sql
             with pytest.raises(r.RebuildMismatch):
-                fn(mut_lc, expected_old=expected_old, expected_new=expected_new)
+                fn(
+                    mut_lc,
+                    expected_old=expected_old,
+                    expected_new=expected_new,
+                    expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+                )
 
 
 def test_verify_p11c_rollback_rejects_missing_constraint_absence_guard_and_except_all():
@@ -1433,7 +1515,10 @@ def test_verify_p11c_rollback_rejects_missing_constraint_absence_guard_and_excep
     assert no_con_guard != p11c_rb_sql
     with pytest.raises(r.RebuildMismatch, match="ck_training_sets_file_path_relative"):
         gsql.verify_p11c_rollback_sql(
-            no_con_guard, expected_old=expected_old, expected_new=expected_new
+            no_con_guard,
+            expected_old=expected_old,
+            expected_new=expected_new,
+            expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
         )
 
     no_con_name = p11c_rb_sql.replace(
@@ -1444,11 +1529,19 @@ def test_verify_p11c_rollback_rejects_missing_constraint_absence_guard_and_excep
     assert no_con_name != p11c_rb_sql
     with pytest.raises(r.RebuildMismatch, match="ck_training_sets_file_path_relative"):
         gsql.verify_p11c_rollback_sql(
-            no_con_name, expected_old=expected_old, expected_new=expected_new
+            no_con_name,
+            expected_old=expected_old,
+            expected_new=expected_new,
+            expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
         )
 
     # 变异 8：破坏双向 EXCEPT ALL（把新期望替换成旧期望）
     broken_except = p11c_sql.replace("FROM p11c_new_expected\n    ) AS x;", "FROM p11c_old_expected\n    ) AS x;", 1)
     assert broken_except != p11c_sql
     with pytest.raises(r.RebuildMismatch, match="EXCEPT ALL"):
-        gsql.verify_p11c_sql(broken_except, expected_old=expected_old, expected_new=expected_new)
+        gsql.verify_p11c_sql(
+            broken_except,
+            expected_old=expected_old,
+            expected_new=expected_new,
+            expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
+        )

@@ -43,6 +43,7 @@ from rebuild_training_sets import (
 )
 
 P11_FILENAME = "2026-08-24-qmt-nas-p11-insert-training-sets.sql"
+HISTORICAL_V2_SCHEMA_VERSION = 2
 P15_FILENAME = "2026-08-24-qmt-nas-p15-reset-training-sets.sql"
 P11B_FILENAME = "2026-08-24-qmt-nas-p11b-update-training-sets.sql"
 GENERATED_SQL_FILENAMES: tuple[str, ...] = (
@@ -140,7 +141,10 @@ def _assert_strict_hex_hashes(rows: Sequence[dict], *, where: str) -> None:
 
 
 def load_rebuild_manifest(
-    manifest_path: Path | str, *, file_path_mode: FilePathMode = "relative"
+    manifest_path: Path | str,
+    *,
+    file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> RebuildManifest:
     """加载并严格校验 P4-1 产出的 7 键清单 JSON。"""
     mode = _validate_file_path_mode(file_path_mode)
@@ -200,7 +204,7 @@ def load_rebuild_manifest(
     assert_seven_tuple_shape(
         new_raw,
         where=f"{path} 的 new 段",
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode=mode,
     )
     _assert_strict_hex_hashes(new_raw, where=f"{path} 的 new 段")
@@ -443,13 +447,14 @@ def _prepare_v2_rows(
     *,
     where: str,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> tuple[dict, ...]:
     mode = _validate_file_path_mode(file_path_mode)
     new_list = [dict(r) for r in new_rows]
     assert_seven_tuple_shape(
         new_list,
         where=where,
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode=mode,
     )
     _assert_strict_hex_hashes(new_list, where=where)
@@ -464,9 +469,15 @@ def _render_single_expected_sql(
     table_name: str,
     where: str,
     file_path_mode: FilePathMode,
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> str:
     """逐字沿用 P11/P15 模板，仅替换单个 `*_expected` 表的 `VALUES` 3 行并做结构 diff 断言。"""
-    ordered_new = _prepare_v2_rows(new_rows, where=where, file_path_mode=file_path_mode)
+    ordered_new = _prepare_v2_rows(
+        new_rows,
+        where=where,
+        file_path_mode=file_path_mode,
+        expect_schema_version=expect_schema_version,
+    )
     rendered = replace_expected_values(
         template_text,
         table_name=table_name,
@@ -488,6 +499,7 @@ def render_p11_sql(
     new_rows: Sequence[dict],
     *,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> str:
     """逐字沿用 P11 模板，仅替换 `p11_expected` 的 `VALUES` 3 行并做结构 diff 断言。"""
     return _render_single_expected_sql(
@@ -496,6 +508,7 @@ def render_p11_sql(
         table_name="p11_expected",
         where="P11 的 new_rows",
         file_path_mode=file_path_mode,
+        expect_schema_version=expect_schema_version,
     )
 
 
@@ -504,6 +517,7 @@ def render_p15_sql(
     new_rows: Sequence[dict],
     *,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> str:
     """逐字沿用 P15 模板，仅替换 `p15_expected` 的 `VALUES` 3 行并做结构 diff 断言。"""
     return _render_single_expected_sql(
@@ -512,6 +526,7 @@ def render_p15_sql(
         table_name="p15_expected",
         where="P15 的 new_rows",
         file_path_mode=file_path_mode,
+        expect_schema_version=expect_schema_version,
     )
 
 
@@ -722,6 +737,7 @@ def render_p11b_sql(
     new_rows: Sequence[dict],
     *,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> str:
     """照 P15 形状渲染带 `p11b_old_expected` 与 `p11b_new_expected` 双期望表的 P11b SQL。"""
     mode = _validate_file_path_mode(file_path_mode)
@@ -737,7 +753,10 @@ def render_p11b_sql(
     ordered_old = _order_by_pinned_targets(old_list)
 
     ordered_new = _prepare_v2_rows(
-        new_rows, where="P11b 的 new_rows", file_path_mode=mode
+        new_rows,
+        where="P11b 的 new_rows",
+        file_path_mode=mode,
+        expect_schema_version=expect_schema_version,
     )
 
     for old_r, new_r in zip(ordered_old, ordered_new):
@@ -1199,6 +1218,7 @@ def _verify_p11_body(
     expected_new: Sequence[dict],
     *,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     # 顺序：[0:Lock, 1:Create(p11_expected), 2:Insert(p11_expected), 3:DO(pre), 4:Insert(training_sets), 5:DO(post)]
     if len(inner) != 6:
@@ -1207,7 +1227,7 @@ def _verify_p11_body(
         inner[1], inner[2],
         table_name="p11_expected",
         expected_rows=expected_new,
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode=file_path_mode,
     )
     if inner[3].__class__.__name__ != "DoStmt":
@@ -1298,6 +1318,7 @@ def _verify_p15_body(
     expected_new: Sequence[dict],
     *,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     # 顺序：[0:Lock, 1:Create(p15_expected), 2:Insert(p15_expected), 3:Create(p15_targets),
     #        4:DO(gate), 5:Insert(p15_targets), 6:DO(count), 7:Update(training_sets), 8:DO(post)]
@@ -1307,7 +1328,7 @@ def _verify_p15_body(
         inner[1], inner[2],
         table_name="p15_expected",
         expected_rows=expected_new,
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode=file_path_mode,
     )
     _verify_temp_table_ddl(inner[3], table_name="p15_targets")
@@ -1394,6 +1415,7 @@ def _verify_p11b_body(
     expected_new: Sequence[dict],
     *,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     # 顺序（11 条）：
     # [0:Lock, 1:Create(old), 2:Insert(old), 3:Create(new), 4:Insert(new), 5:Create(targets),
@@ -1420,7 +1442,7 @@ def _verify_p11b_body(
         inner[3], inner[4],
         table_name="p11b_new_expected",
         expected_rows=expected_new,
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode=mode,
     )
     _verify_temp_table_ddl(inner[5], table_name="p11b_targets")
@@ -1590,6 +1612,7 @@ def verify_generated_sql(
     expected_new: Sequence[Mapping[str, object]],
     expected_old: Sequence[Mapping[str, object]] | None = None,
     file_path_mode: FilePathMode = "relative",
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     """用 pglast 对生成的 P11 / P15 / P11b SQL 做有序 AST 与承重判据校验。"""
     mode = _validate_file_path_mode(file_path_mode)
@@ -1603,13 +1626,29 @@ def verify_generated_sql(
     inner = _verify_transaction_and_lock(stmts, kind=kind)
 
     if kind == "p11":
-        _verify_p11_body(inner, expected_new, file_path_mode=mode)
+        _verify_p11_body(
+            inner,
+            expected_new,
+            file_path_mode=mode,
+            expect_schema_version=expect_schema_version,
+        )
     elif kind == "p15":
-        _verify_p15_body(inner, expected_new, file_path_mode=mode)
+        _verify_p15_body(
+            inner,
+            expected_new,
+            file_path_mode=mode,
+            expect_schema_version=expect_schema_version,
+        )
     elif kind == "p11b":
         if expected_old is None:
             raise RebuildMismatch("校验 p11b 必须同时提供 expected_old")
-        _verify_p11b_body(inner, expected_old, expected_new, file_path_mode=mode)
+        _verify_p11b_body(
+            inner,
+            expected_old,
+            expected_new,
+            file_path_mode=mode,
+            expect_schema_version=expect_schema_version,
+        )
         assert_template_diff_only_in_values(
             P11B_TEMPLATE,
             sql_text,
@@ -1832,19 +1871,20 @@ def _assert_p11c_expected_pair(
     expected_new: Sequence[Mapping[str, object]],
     *,
     kind: Literal["p11c", "p11c-rollback"],
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> tuple[tuple[dict, ...], tuple[dict, ...]]:
     old_list = [dict(r) for r in expected_old]
     new_list = [dict(r) for r in expected_new]
     assert_seven_tuple_shape(
         old_list,
         where=f"{kind} 的 expected_old",
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode="container",
     )
     assert_seven_tuple_shape(
         new_list,
         where=f"{kind} 的 expected_new",
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode="relative",
     )
     ordered_old = _order_by_pinned_targets(old_list)
@@ -2022,9 +2062,15 @@ def _verify_p11c_common(
     kind: Literal["p11c", "p11c-rollback"],
     expected_old: Sequence[Mapping[str, object]],
     expected_new: Sequence[Mapping[str, object]],
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     """共享单事务 / 表锁 / 双期待表 / 6列+prefix配对 / 双向 EXCEPT ALL / 仅改 file_path / 4 生命周期列不变校验。"""
-    ordered_old, ordered_new = _assert_p11c_expected_pair(expected_old, expected_new, kind=kind)
+    ordered_old, ordered_new = _assert_p11c_expected_pair(
+        expected_old,
+        expected_new,
+        kind=kind,
+        expect_schema_version=expect_schema_version,
+    )
 
     clean_sql = _strip_and_verify_psql_meta(sql_text)
     try:
@@ -2050,7 +2096,7 @@ def _verify_p11c_common(
         inner[2],
         table_name="p11c_old_expected",
         expected_rows=ordered_old,
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode="container",
     )
     _verify_expected_temp_table(
@@ -2058,7 +2104,7 @@ def _verify_p11c_common(
         inner[4],
         table_name="p11c_new_expected",
         expected_rows=ordered_new,
-        expect_schema_version=SCHEMA_VERSION,
+        expect_schema_version=expect_schema_version,
         file_path_mode="relative",
     )
     _verify_temp_table_ddl(inner[5], table_name="p11c_targets")
@@ -2094,6 +2140,7 @@ def verify_p11c_sql(
     *,
     expected_old: Sequence[Mapping[str, object]],
     expected_new: Sequence[Mapping[str, object]],
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     """用 pglast 对 P11c 正向迁移 SQL（container → relative）做完整 AST 与门控校验。"""
     _verify_p11c_common(
@@ -2101,6 +2148,7 @@ def verify_p11c_sql(
         kind="p11c",
         expected_old=expected_old,
         expected_new=expected_new,
+        expect_schema_version=expect_schema_version,
     )
 
 
@@ -2109,6 +2157,7 @@ def verify_p11c_rollback_sql(
     *,
     expected_old: Sequence[Mapping[str, object]],
     expected_new: Sequence[Mapping[str, object]],
+    expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
     """用 pglast 对 P11c 对称回滚 SQL（relative → container，含 pg_constraint 缺席闸）做完整 AST 校验。"""
     _verify_p11c_common(
@@ -2116,6 +2165,7 @@ def verify_p11c_rollback_sql(
         kind="p11c-rollback",
         expected_old=expected_old,
         expected_new=expected_new,
+        expect_schema_version=expect_schema_version,
     )
 
 
