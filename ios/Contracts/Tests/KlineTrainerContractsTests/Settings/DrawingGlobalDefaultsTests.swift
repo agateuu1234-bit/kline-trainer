@@ -12,6 +12,7 @@ struct DrawingGlobalDefaultsTests {
         #expect(defaults.snapEnabled == true)
         #expect(defaults.snapTargets == .all)
         #expect(defaults.loupeMagnification == 2.2)
+        #expect(defaults.continuousDrawingEnabled == true)
         #expect(DrawingGlobalDefaults.schemaVersion == 1)
         #expect(DrawingGlobalDefaults.allConfigurableTools == [
             .horizontal, .trend, .channel, .rect, .polyline, .golden,
@@ -138,19 +139,24 @@ struct DrawingGlobalDefaultsTests {
         #expect(unnormalized.textStyle.fontSize == 28)
         #expect(unnormalized.isCustomized(for: .text))
 
-        // 全量重置（同步重置 snapTargets 与 loupeMagnification）
+        // 全量重置（同步重置 snapTargets、loupeMagnification 与 continuousDrawingEnabled）
         defaults.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
         defaults.loupeMagnification = 3.2
+        defaults.continuousDrawingEnabled = false
         defaults.setStyle(golden, for: .golden)
         defaults.resetTool(.golden)
         #expect(defaults.snapTargets == DrawingSnapTargets(high: true, low: false, open: false, close: true))
         #expect(defaults.loupeMagnification == 3.2)
+        #expect(defaults.continuousDrawingEnabled == false)
+        defaults.resetTool(.text)
+        #expect(defaults.continuousDrawingEnabled == false)
 
         defaults.setStyle(golden, for: .golden)
         defaults.resetAll()
         #expect(defaults == .default)
         #expect(defaults.snapTargets == .all)
         #expect(defaults.loupeMagnification == 2.2)
+        #expect(defaults.continuousDrawingEnabled == true)
 
         // normalized() 对倍率归一化，且 settingsRowSummary() 覆盖所有 OHLC + 倍率分支
         let rawDefaults = DrawingGlobalDefaults(loupeMagnification: 3.14)
@@ -174,6 +180,18 @@ struct DrawingGlobalDefaultsTests {
 
         var offWithMag = DrawingGlobalDefaults(snapEnabled: false, loupeMagnification: 1.8)
         #expect(offWithMag.settingsRowSummary() == "吸附关 · 1.8x")
+
+        // continuousDrawingEnabled == false 摘要追加 " · 单次画线"；normalized() 保留该开关
+        var singleShot = DrawingGlobalDefaults(continuousDrawingEnabled: false)
+        #expect(singleShot.normalized().continuousDrawingEnabled == false)
+        #expect(singleShot.settingsRowSummary() == "吸附开 · 单次画线")
+        singleShot.snapEnabled = false
+        #expect(singleShot.settingsRowSummary() == "吸附关 · 单次画线")
+        singleShot.snapEnabled = true
+        singleShot.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
+        singleShot.loupeMagnification = 2.8
+        singleShot.setStyle(customTrend, for: .trend)
+        #expect(singleShot.settingsRowSummary() == "已自定义 1 项 · 吸附 HC · 2.8x · 单次画线")
     }
 
     @Test("JSON 确定性往返与全量容错解码矩阵")
@@ -182,6 +200,7 @@ struct DrawingGlobalDefaultsTests {
         custom.snapEnabled = false
         custom.snapTargets = DrawingSnapTargets(high: false, low: true, open: false, close: true)
         custom.loupeMagnification = 2.9
+        custom.continuousDrawingEnabled = false
         for (idx, tool) in DrawingGlobalDefaults.geometricTools.enumerated() {
             var style = DrawingGlobalDefaults.factoryDefaultStyle(for: tool)
             style.thickness = (idx % 5) + 1
@@ -272,11 +291,19 @@ struct DrawingGlobalDefaultsTests {
         let hugeFont = DrawingGlobalDefaults.decodeTolerant(from: #"{"textStyle":{"fontSize":999}}"#)
         #expect(hugeFont.textStyle.fontSize == 28)
 
-        // 旧 P6 JSON 缺 snapTargets / loupeMagnification -> 回落 .all 与 2.2
+        // 旧 P6 JSON 缺 snapTargets / loupeMagnification / continuousDrawingEnabled -> 回落 .all、2.2 与 true
         let legacyP6 = DrawingGlobalDefaults.decodeTolerant(from: #"{"version":1,"snapEnabled":false}"#)
         #expect(legacyP6.snapEnabled == false)
         #expect(legacyP6.snapTargets == .all)
         #expect(legacyP6.loupeMagnification == 2.2)
+        #expect(legacyP6.continuousDrawingEnabled == true)
+
+        // continuousDrawingEnabled 非 JSON Bool（0/1/"false"/null）-> 严格回落 true
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"continuousDrawingEnabled":0}"#).continuousDrawingEnabled == true)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"continuousDrawingEnabled":1}"#).continuousDrawingEnabled == true)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"continuousDrawingEnabled":"false"}"#).continuousDrawingEnabled == true)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"continuousDrawingEnabled":null}"#).continuousDrawingEnabled == true)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"continuousDrawingEnabled":false}"#).continuousDrawingEnabled == false)
 
         // 非字典 snapTargets 或非 Bool 键值（0/1/"true"）局部回落
         let badTargetsArray = DrawingGlobalDefaults.decodeTolerant(from: #"{"snapTargets":[true,false]}"#)
