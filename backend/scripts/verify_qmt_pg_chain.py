@@ -169,12 +169,12 @@ async def main() -> int:
                                           entry_1m=e1b, entry_daily=edb)
 
             # 不硬编码具体日期（feedback_plan_embedded_facts_unreliable 的坑）——
-            # 直接从两个真 bundle 的 3m 记录求差集，运行时动态取一个 A 独有的 datetime。
-            a_3m_dts = {r["datetime"] for r in bundle_a.records["3m"]}
-            b_3m_dts = {r["datetime"] for r in bundle_b.records["3m"]}
-            stale_dts = sorted(a_3m_dts - b_3m_dts)
+            # 直接从两个真 bundle 的 1m 记录求差集，运行时动态取一个 A 独有的 datetime。
+            a_1m_dts = {r["datetime"] for r in bundle_a.records["1m"]}
+            b_1m_dts = {r["datetime"] for r in bundle_b.records["1m"]}
+            stale_dts = sorted(a_1m_dts - b_1m_dts)
             if not stale_dts:
-                print("ERROR: bundle A/B 的 3m 窗口没有差集——fixture 校准失败（脚本本身"
+                print("ERROR: bundle A/B 的 1m 窗口没有差集——fixture 校准失败（脚本本身"
                       "的问题，非生产代码 bug），无法验证替换语义，中止", file=sys.stderr)
                 return 4
             stale_dt = stale_dts[0]
@@ -182,14 +182,14 @@ async def main() -> int:
             await write_qmt_stock(dsn, TEST_CODE, TEST_NAME, bundle_b)
 
             gone = await verify_conn.fetchval(
-                "SELECT COUNT(*) FROM klines WHERE stock_code=$1 AND period='3m' AND datetime=$2",
+                "SELECT COUNT(*) FROM klines WHERE stock_code=$1 AND period='1m' AND datetime=$2",
                 TEST_CODE, stale_dt)
             if gone == 0:
-                print(f"OK  [②] 旧窗口独有的 3m datetime={stale_dt} 重导入后已从库里消失"
+                print(f"OK  [②] 旧窗口独有的 1m datetime={stale_dt} 重导入后已从库里消失"
                       "（P3-D4 替换 DELETE 真生效，非 UPSERT 叠加）")
             else:
                 failures.append(
-                    f"[②] 旧窗口独有的 3m datetime={stale_dt} 重导入后仍存在（{gone} 行）"
+                    f"[②] 旧窗口独有的 1m datetime={stale_dt} 重导入后仍存在（{gone} 行）"
                     "——DELETE 未生效，退化成了 UPSERT 叠加")
 
             for per in PERIODS:

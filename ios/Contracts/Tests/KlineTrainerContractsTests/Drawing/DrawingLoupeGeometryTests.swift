@@ -377,4 +377,76 @@ struct DrawingLoupeGeometryTests {
         #expect(raw.contains("CGPoint(x: reticleCenter.x, y: bounds.minY)"))
         #expect(raw.contains("CGPoint(x: reticleCenter.x, y: bounds.maxY)"))
     }
+
+    @Test("A1 Task 5：buildPendingPolylineState 对单锚与多锚草稿生成放大镜快照并锁定准星")
+    func buildPendingPolylineStateSingleAndMultiAnchor() throws {
+        let vp = makeViewport()
+        let candles = (10..<40).map { makeCandle(period: .m3, index: $0) }
+        let a0 = DrawingAnchor(period: .m3, candleIndex: 15, price: 15.0)
+        let a1 = DrawingAnchor(period: .m3, candleIndex: 20, price: 17.0)
+        let a2 = DrawingAnchor(period: .m3, candleIndex: 25, price: 14.0)
+        let movedA1 = DrawingAnchor(period: .m3, candleIndex: 21, price: 18.0)
+
+        let resolvedSingle = ResolvedNodeDrag(
+            payload: .polylineDraft(original: a0, current: DrawingAnchor(period: .m3, candleIndex: 16, price: 16.0)),
+            snapMatch: nil,
+            loupeFocus: DrawingLoupeFocus(focalCandleIndex: 16.2, focalPrice: 16.0, draggingNodeIndex: 0)
+        )
+        let singleState = try #require(
+            DrawingLoupeLayout.buildPendingPolylineState(
+                sourcePanel: .upper,
+                scheme: .dark,
+                sourceViewport: vp,
+                visibleCandles: candles[...],
+                baseDrawings: [],
+                basePendingAnchors: [a0],
+                pendingStyle: DrawingDefaultStyle(),
+                anchorIndex: 0,
+                resolved: resolvedSingle,
+                displayScale: 2.0
+            )
+        )
+        #expect(singleState.draggingDrawingID == DrawingSession.polylineDraftPreviewID)
+        #expect(singleState.draggingNodeIndex == 0)
+        #expect(singleState.pendingAnchors == [DrawingAnchor(period: .m3, candleIndex: 16, price: 16.0)])
+        #expect(singleState.focalCandleIndex == 16.2)
+
+        let resolvedMid = ResolvedNodeDrag(
+            payload: .polylineDraft(original: a1, current: movedA1),
+            snapMatch: DrawingSnapMatch(candleIndex: 21, kind: .high, price: 18.0),
+            loupeFocus: DrawingLoupeFocus(focalCandleIndex: 20.4, focalPrice: 16.8, draggingNodeIndex: 1)
+        )
+        let multiState = try #require(
+            DrawingLoupeLayout.buildPendingPolylineState(
+                sourcePanel: .upper,
+                scheme: .light,
+                sourceViewport: vp,
+                visibleCandles: candles[...],
+                baseDrawings: [],
+                basePendingAnchors: [a0, a1, a2],
+                pendingStyle: DrawingDefaultStyle(),
+                anchorIndex: 1,
+                resolved: resolvedMid,
+                displayScale: 2.0
+            )
+        )
+        #expect(multiState.pendingAnchors == [a0, movedA1, a2])
+        #expect(multiState.draggingNodeIndex == 1)
+        #expect(multiState.snapMatch == DrawingSnapMatch(candleIndex: 21, kind: .high, price: 18.0))
+
+        let loupeBounds = CGRect(x: 0, y: 0, width: 378, height: 137)
+        let zoomed = try #require(
+            DrawingLoupeLayout.zoomedMapper(
+                sourceViewport: vp,
+                focalCandleIndex: multiState.focalCandleIndex,
+                focalPrice: multiState.focalPrice,
+                loupeBounds: loupeBounds,
+                magnification: multiState.magnification,
+                displayScale: 2.0
+            )
+        )
+        let marks = DrawingPendingGeometry.elements(anchors: multiState.pendingAnchors ?? [], mapper: zoomed).marks
+        let reticle = DrawingLoupeLayout.reticleCenter(marks: marks, draggingNodeIndex: 1, loupeBounds: loupeBounds)
+        #expect(reticle == CGPoint(x: zoomed.indexToX(21), y: zoomed.priceToY(18.0)))
+    }
 }

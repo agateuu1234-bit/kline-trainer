@@ -251,7 +251,7 @@ async def _seed_pilot_rows(app_conn: asyncpg.Connection) -> None:
     await app_conn.execute(
         "INSERT INTO public.klines "
         "(stock_code, period, datetime, open, high, low, close, volume) "
-        "VALUES ('000001.SZ', '3m', 1756656000, 10.0, 11.0, 9.5, 10.5, 1000)"
+        "VALUES ('000001.SZ', '1m', 1756656000, 10.0, 11.0, 9.5, 10.5, 1000)"
     )
     await app_conn.execute(
         "INSERT INTO public.stock_coverage "
@@ -262,7 +262,7 @@ async def _seed_pilot_rows(app_conn: asyncpg.Connection) -> None:
         "INSERT INTO public.training_sets "
         "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
         "file_path, content_hash) "
-        "VALUES ('000001.SZ', '平安银行', 1756656000, 1756659600, 2, "
+        "VALUES ('000001.SZ', '平安银行', 1756656000, 1756659600, 3, "
         "'000001.SZ_1756656000.zip', 'deadbeef')"
     )
     await app_conn.execute(

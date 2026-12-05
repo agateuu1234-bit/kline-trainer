@@ -141,6 +141,21 @@ public enum RenderStateBuilder {
             else { return nil }
             return id
         }()
+        let pendingSelectedNodeIndex: Int? = {
+            guard !pendingAnchors.isEmpty, engine.drawingSession.isPolylineDraftActive else { return nil }
+            if let owner = engine.drawingSession.nodeDragOwner,
+               owner.mode == .polylineDraftAnchor,
+               owner.panel == panel,
+               owner.drawingID == DrawingSession.polylineDraftPreviewID,
+               pendingAnchors.indices.contains(owner.anchorIndex) {
+                return owner.anchorIndex
+            }
+            if let focused = engine.drawingSession.polylineDraftFocusedNodeIndex,
+               pendingAnchors.indices.contains(focused) {
+                return focused
+            }
+            return pendingAnchors.count - 1
+        }()
         return KLineRenderState(
             panel: panelState,
             frames: ChartPanelFrames.split(in: bounds),
@@ -159,6 +174,7 @@ public enum RenderStateBuilder {
             selectedNodeIndex: renderSelectedNodeIndex,
             pendingAnchors: pendingAnchors,
             pendingStyle: pendingStyle,
+            pendingSelectedNodeIndex: pendingSelectedNodeIndex,
             resolvedMarkers: resolvedMarkers,
             timeRulerDays: timeRulerDays,
             nodelessDragPreview: nodelessPreview,
@@ -221,7 +237,16 @@ public enum RenderStateBuilder {
         guard session.pendingAnchors.allSatisfy({ $0.period == panelPeriod }) else {
             return []
         }
-        return session.pendingAnchors
+        var anchors = session.pendingAnchors
+        if let owner = session.nodeDragOwner,
+           owner.mode == .polylineDraftAnchor,
+           owner.panel == panel,
+           owner.drawingID == DrawingSession.polylineDraftPreviewID,
+           case .polylineDraft(_, let currentAnchor) = session.nodeDragPayload,
+           anchors.indices.contains(owner.anchorIndex) {
+            anchors[owner.anchorIndex] = currentAnchor
+        }
+        return anchors
     }
 
     /// **D40（1b-i PR-3）：命中集合 ≡ 渲染集合的唯一真相。** 返回某面板此刻看得见的画线，**按渲染序**
@@ -325,6 +350,8 @@ public enum RenderStateBuilder {
                 guard d.toolType == .text else { return d }
                 anchors = [nextAnchor]
                 tailAnchor = nextTail
+            case .polylineDraft:
+                return d
             }
             return DrawingObject(
                 id: d.id, toolType: d.toolType, anchors: anchors,

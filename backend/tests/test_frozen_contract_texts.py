@@ -1,12 +1,13 @@
 # backend/tests/test_frozen_contract_texts.py
-"""冻结契约与 App 侧三方收敛机械守卫（切片二收敛态）。
+"""冻结契约与 C1 过渡态机械守卫（后端 v3 + iOS 暂留 v2 + CONTRACT_VERSION="1.18"）。
 
 守卫内容：
 1. 全仓（含 `ios/**/*.swift`、`backend/`、`docs/governance/`、`docs/runbooks/`、
    `scripts/`、`tests/`、`.github/`、`kline_trainer_modules_v1.4.md`、
    `kline_trainer_plan_v1.5.md`）禁止出现未分流的「全周期严格递增」旧表述（中英双语 + Swift/SQL 标识符）。
-2. 三方版本收敛：后端生产侧（DDL + `generate_training_sets.py`）、App 侧（`DownloadAcceptanceRunner` +
-   `TrainingSessionCoordinator`）、冻结治理文档（`m01` + `modules`）全部收敛为 `2`，且过渡态标注已全部清除；
+2. C1 过渡态版本约束：后端生产侧（DDL + `generate_training_sets.py`）收敛为 `3` 且无 v1/v2 残留、
+   App 侧（`DownloadAcceptanceRunner` + `TrainingSessionCoordinator`）在 C1 期间暂留 `2`（零误改）、
+   冻结治理文档（`m01` + `modules`）同步登记 `3` 与 C1 过渡态标注；
    顶层 `CONTRACT_VERSION` 三方一致为 `"1.18"`。
 """
 from __future__ import annotations
@@ -34,7 +35,13 @@ MODELS_SWIFT = REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts/Models/M
 QMT_PILOT_DB = REPO_ROOT / "backend/qmt_pilot_db.py"
 
 EXPECTED_CONTRACT_VERSION = "1.18"
-_TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
+_LEGACY_SLICE1_TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
+_C1_TRANSITION_NOTE = (
+    "⚠️ 2026-12 轨道 C C1 起：产物已第 3 代（1m 原子轴 / 9 周期），"
+    "按并行隔离协议暂不触发矩阵中「联动顶层 CONTRACT_VERSION」规则 —— "
+    "**App 侧仍为 2 且 `CONTRACT_VERSION` 保持 `\"1.18\"`**，"
+    "直到轨道 A `A3（v3-iOS）` 落地后统一收敛为 `3` 与 `\"1.19\"`。"
+)
 
 _SCOPE_FILES = [MODULES, PLAN15]
 _SCOPE_DIRS = [
@@ -51,16 +58,18 @@ _SKIP_DIR_PARTS = {"__pycache__", ".build", "DerivedData", ".swiftpm"}
 
 _STRICT_RE = re.compile(r"严格递增|strictly\s+increasing", re.IGNORECASE)
 _GLOBAL_TOKEN_RE = re.compile(r"(?:global_index|end_global_index|globalIndex|endGlobalIndex)")
-_M3_SCOPE_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:3m|m3)(?![A-Za-z0-9_])")
-_NON_M3_PERIOD_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:\.?(?:15m|60m|m15|m60|daily|weekly|monthly)|15分钟|60分钟|日线|周线|月线)(?![A-Za-z0-9_])",
+_ATOMIC_SCOPE_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:1m|m1|3m|m3)(?![A-Za-z0-9_])")
+_NON_ATOMIC_PERIOD_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:\.?(?:5m|15m|30m|60m|m5|m15|m30|m60|daily|weekly|monthly)|5分钟|15分钟|30分钟|60分钟|日线|周线|月线)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 _ALL_PERIOD_RE = re.compile(
     r"全周期|所有周期|各周期|每个周期|其它周期|其他周期|\ball\s+periods?\b|\bevery\s+period\b|\beach\s+period\b|\bper[- ]period\b|\bother\s+periods?\b",
     re.IGNORECASE,
 )
-_INCLUSIVE_M3_RE = re.compile(r"including\s+\.?(?:3m|m3)|含\s*\.?(?:3m|m3)", re.IGNORECASE)
+_INCLUSIVE_ATOMIC_RE = re.compile(
+    r"including\s+\.?(?:1m|m1|3m|m3)|含\s*\.?(?:1m|m1|3m|m3)", re.IGNORECASE
+)
 _COMMENT_PREFIX_RE = re.compile(r"^\s*(?:///?|#|\*|/\*)")
 _COMMENT_STRIP_RE = re.compile(r"^\s*(?:///?|#|\*|/\*|\*/)\s?")
 _BULLET_COMMENT_RE = re.compile(r"^\s*(?:///?|#|\*)\s*[-*]\s")
@@ -94,12 +103,12 @@ def _is_offending_statement(stmt: str) -> bool:
     # 合法新表述：明确点名「其它周期 + 允许重复/并列」
     if "其它周期" in stmt and ("允许重复" in stmt or "允许并列" in stmt):
         return False
-    # 合法 .m3 / 3m 专属约束（前提是不含非 .m3 周期名、全周期量词或“含 .m3”并列表述）
+    # 合法最小原子周期 (1m/3m) 专属约束（前提是不含非原子周期名、全周期量词或“含 .3m/1m”并列表述）
     if (
-        _M3_SCOPE_RE.search(stmt)
-        and not _NON_M3_PERIOD_RE.search(stmt)
+        _ATOMIC_SCOPE_RE.search(stmt)
+        and not _NON_ATOMIC_PERIOD_RE.search(stmt)
         and not _ALL_PERIOD_RE.search(stmt)
-        and not _INCLUSIVE_M3_RE.search(stmt)
+        and not _INCLUSIVE_ATOMIC_RE.search(stmt)
     ):
         return False
     return True
@@ -165,6 +174,7 @@ def test_old_wording_guard_self_test():
     bad_samples = [
         ("zh.md", ["全周期 end_global_index 严格递增"]),
         ("zh_mixed.md", ["3m 与日线 end_global_index 严格递增"]),
+        ("zh_mixed_5m.md", ["5m end_global_index 严格递增"]),
         ("zh_inclusive.md", ["含 3m 的 end_global_index 严格递增"]),
         ("en.swift", ["// per-period strictly increasing endGlobalIndex"]),
         ("mixed_periods.swift", ["// endGlobalIndex is strictly increasing for .m3 and .daily"]),
@@ -195,11 +205,12 @@ def test_old_wording_guard_self_test():
         assert hits, f"守卫①自检漏报旧表述: {rel} -> {lines}"
 
     good_samples = [
+        ("1m_only.py", ["// 仅 1m 轴要求 global_index 严格递增"]),
         ("m3_only.swift", ["// 仅 .m3 轴要求 globalIndex/endGlobalIndex 严格递增"]),
         ("datetime.swift", ["// 全部周期要求 datetime 严格递增"]),
         ("ticket.md", ["`ticket_index` 列严格递增"]),
         ("linewidth.swift", ["// 粗细 1…5 的墨量严格递增"]),
-        ("rewritten.md", ["3m global_index 严格递增；其它周期允许重复"]),
+        ("rewritten.md", ["1m global_index 严格递增；其它周期允许重复"]),
     ]
     for rel, lines in good_samples:
         hits = _find_old_wording_offenders_in_lines(rel, lines)
@@ -219,17 +230,19 @@ def test_rewritten_clauses_are_present_in_both_root_authorities():
         )
 
 
-def _check_frozen_docs_converged(modules_text: str, m01_text: str, ddl_version: str) -> None:
+def _check_frozen_docs_c1_transition(modules_text: str, m01_text: str, ddl_version: str) -> None:
     lines = modules_text.splitlines()
-    value_shapes = (r"\|\s*`2`\s*\|", r"TRAINING_SET_SCHEMA_VERSION\s*=\s*2\b")
+    # modules 含 1 处 PRAGMA user_version=`3` 矩阵行 + 2 处 App 暂留 `TRAINING_SET_SCHEMA_VERSION = 2` 引用
+    value_shapes = (r"\|\s*`3`\s*\|", r"TRAINING_SET_SCHEMA_VERSION\s*=\s*2\b")
     targets = [
         l for l in lines
         if ("PRAGMA user_version" in l or "TRAINING_SET_SCHEMA_VERSION" in l)
         and any(re.search(s, l) for s in value_shapes)
     ]
-    assert len(targets) == 3, f"modules 应恰好 3 处版本引用为 2，实测 {len(targets)}"
-    assert _TRANSITION_NOTE not in modules_text, "modules 仍残留切片一过渡态标注"
+    assert len(targets) == 3, f"modules 应恰好 3 处 C1 过渡版本引用，实测 {len(targets)}"
+    assert _LEGACY_SLICE1_TRANSITION_NOTE not in modules_text, "modules 仍残留旧切片一过渡态标注"
     assert "App 侧仍为 1" not in modules_text, "modules 仍残留旧「App 侧仍为 1」陈述"
+    assert _C1_TRANSITION_NOTE in modules_text, "modules 缺少 C1 过渡态标注"
 
     rows = [
         l for l in m01_text.splitlines()
@@ -238,22 +251,26 @@ def _check_frozen_docs_converged(modules_text: str, m01_text: str, ddl_version: 
     assert len(rows) == 1, f"m01 训练组行应恰好 1 行，实测 {len(rows)}"
     cells = [c.strip() for c in rows[0].strip("|").split("|")]
     assert cells[1] == f"`{ddl_version}`", f"m01 矩阵写 {cells[1]} != DDL `{ddl_version}`"
-    assert _TRANSITION_NOTE not in m01_text, "m01 仍残留切片一过渡态标注"
+    assert _LEGACY_SLICE1_TRANSITION_NOTE not in m01_text, "m01 仍残留旧切片一过渡态标注"
     assert "App 侧仍为 1" not in rows[0], "m01 矩阵行仍残留「App 侧仍为 1」"
+    assert _C1_TRANSITION_NOTE in m01_text, "m01 缺少 C1 过渡态标注"
 
 
-def _check_backend_generation_two(ddl_text: str, gen_text: str) -> str:
+def _check_backend_generation_three(ddl_text: str, gen_text: str) -> str:
     m = re.search(r"^PRAGMA user_version = (\d+);", ddl_text, re.M)
-    assert m and m.group(1) == "2", "DDL 缺少可执行 PRAGMA user_version = 2;"
-    assert re.search(r"^SCHEMA_VERSION = 2\b", gen_text, re.M), "generate_training_sets.py 缺少 SCHEMA_VERSION = 2"
-    assert re.search(r"^PRAGMA user_version = 2;", gen_text, re.M), "generate_training_sets.py 缺少可执行 PRAGMA user_version = 2;"
-    assert not re.search(r"^PRAGMA user_version = 1;", gen_text, re.M), "generate_training_sets.py 仍含可执行 PRAGMA user_version = 1;"
+    assert m and m.group(1) == "3", "DDL 缺少可执行 PRAGMA user_version = 3;"
+    assert re.search(r"^SCHEMA_VERSION = 3\b", gen_text, re.M), "generate_training_sets.py 缺少 SCHEMA_VERSION = 3"
+    assert re.search(r"^PRAGMA user_version = 3;", gen_text, re.M), "generate_training_sets.py 缺少可执行 PRAGMA user_version = 3;"
+    for stale_ver in ("1", "2"):
+        assert not re.search(rf"^PRAGMA user_version = {stale_ver};", gen_text, re.M), (
+            f"generate_training_sets.py 仍含可执行 PRAGMA user_version = {stale_ver};"
+        )
     return m.group(1)
 
 
-def _check_app_generation_two(runner_text: str, coordinator_text: str) -> None:
+def _check_app_c1_held_at_two(runner_text: str, coordinator_text: str) -> None:
     assert re.search(r"^public let TRAINING_SET_SCHEMA_VERSION = 2\b", runner_text, re.M), (
-        "DownloadAcceptanceRunner 的 TRAINING_SET_SCHEMA_VERSION 必须为 2"
+        "C1 并行隔离期内 DownloadAcceptanceRunner 的 TRAINING_SET_SCHEMA_VERSION 必须保持 2"
     )
     assert "expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION" in coordinator_text, (
         "TrainingSessionCoordinator 必须引用 TRAINING_SET_SCHEMA_VERSION"
@@ -263,59 +280,60 @@ def _check_app_generation_two(runner_text: str, coordinator_text: str) -> None:
     )
 
 
-def test_tri_party_schema_version_converged_to_two():
-    """守卫②：后端生产 / App 读取 / 冻结治理文档三方同时收敛至第 2 代且过渡态标注清零。"""
-    ddl_ver = _check_backend_generation_two(
+def test_c1_transition_schema_version_state():
+    """守卫②：后端生产已升第 3 代、冻结文档含 C1 过渡说明、App 侧在 A3 落地前严格保持 2。"""
+    ddl_ver = _check_backend_generation_three(
         TRAINING_SET_DDL.read_text(encoding="utf-8"),
         GENERATE_TRAINING_SETS.read_text(encoding="utf-8"),
     )
-    _check_frozen_docs_converged(
+    _check_frozen_docs_c1_transition(
         MODULES.read_text(encoding="utf-8"),
         M01.read_text(encoding="utf-8"),
         ddl_ver,
     )
-    _check_app_generation_two(
+    _check_app_c1_held_at_two(
         RUNNER_SWIFT.read_text(encoding="utf-8"),
         COORDINATOR_SWIFT.read_text(encoding="utf-8"),
     )
 
 
 def test_tri_party_guard_self_test():
-    """守卫② 自检：对照通过基线、再单点变异（可执行 PRAGMA / modules 过渡态 / m01 过渡态）必须准确拦截。"""
+    """守卫② 自检：对照通过基线、再单点变异（可执行 PRAGMA / 缺 C1 过渡注）必须准确拦截。"""
     import pytest
 
-    valid_ddl = "PRAGMA user_version = 2;\n"
-    valid_gen = "SCHEMA_VERSION = 2\nPRAGMA user_version = 2;\n"
+    valid_ddl = "PRAGMA user_version = 3;\n"
+    valid_gen = "SCHEMA_VERSION = 3\nPRAGMA user_version = 3;\n"
     valid_modules = (
-        "| `PRAGMA user_version` | `2` | x |\n"
+        f"| 训练组 SQLite `PRAGMA user_version` | `3` | {_C1_TRANSITION_NOTE} |\n"
         "expectedSchemaVersion (TRAINING_SET_SCHEMA_VERSION = 2)\n"
-        "`TRAINING_SET_SCHEMA_VERSION = 2` synced\n"
+        "`TRAINING_SET_SCHEMA_VERSION = 2` pending A3\n"
     )
-    valid_m01 = "| 训练组 SQLite `PRAGMA user_version` | `2` | ok |\n"
+    valid_m01 = f"| 训练组 SQLite `PRAGMA user_version` | `3` | ok |\n> {_C1_TRANSITION_NOTE}\n"
 
     # 正向对照：基线必须完整通过（证明下方 FAIL 来自单点变异而非构造缺项）
-    assert _check_backend_generation_two(valid_ddl, valid_gen) == "2"
-    _check_frozen_docs_converged(valid_modules, valid_m01, "2")
+    assert _check_backend_generation_three(valid_ddl, valid_gen) == "3"
+    _check_frozen_docs_c1_transition(valid_modules, valid_m01, "3")
 
-    # 变异 ①：generate_training_sets.py 残留可执行 PRAGMA user_version = 1;
-    with pytest.raises(AssertionError, match=r"PRAGMA user_version = 1;"):
-        _check_backend_generation_two(
-            valid_ddl,
-            valid_gen + "PRAGMA user_version = 1;\n",
-        )
-    # 变异 ②：modules 仍带 3 条 `2` 引用但注入过渡态标注
-    with pytest.raises(AssertionError, match=r"modules 仍残留切片一过渡态标注"):
-        _check_frozen_docs_converged(
-            valid_modules + _TRANSITION_NOTE + "\n",
+    # 变异 ①：generate_training_sets.py 残留可执行 PRAGMA user_version = 2; 或 1;
+    for stale in ("1", "2"):
+        with pytest.raises(AssertionError, match=rf"PRAGMA user_version = {stale};"):
+            _check_backend_generation_three(
+                valid_ddl,
+                valid_gen + f"PRAGMA user_version = {stale};\n",
+            )
+    # 变异 ②：modules 缺少 C1 过渡态标注
+    with pytest.raises(AssertionError, match=r"modules 缺少 C1 过渡态标注"):
+        _check_frozen_docs_c1_transition(
+            valid_modules.replace(_C1_TRANSITION_NOTE, "no-note"),
             valid_m01,
-            "2",
+            "3",
         )
-    # 变异 ③：m01 仍写 `2` 但注入过渡态标注
-    with pytest.raises(AssertionError, match=r"m01 仍残留切片一过渡态标注"):
-        _check_frozen_docs_converged(
+    # 变异 ③：m01 缺少 C1 过渡态标注
+    with pytest.raises(AssertionError, match=r"m01 缺少 C1 过渡态标注"):
+        _check_frozen_docs_c1_transition(
             valid_modules,
-            valid_m01 + _TRANSITION_NOTE + "\n",
-            "2",
+            valid_m01.replace(_C1_TRANSITION_NOTE, "no-note"),
+            "3",
         )
 
 

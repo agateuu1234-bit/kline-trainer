@@ -3,7 +3,7 @@
 与**按股 advisory lock 隔离**（spec `2026-07-23-qmt-plan3-b1-ingest-coverage-design.md`
 §5.3，Plan 3 Task5）。
 
-背景：`generate_one_training_set` 把 coverage + 六周期读包进
+背景：`generate_one_training_set` 把 coverage + 九周期读包进
 `conn.transaction(isolation="repeatable_read", readonly=True)`，并在其外层用
 `pg_try_advisory_lock(IMPORT_GEN_LOCK_KEY, stock_lock_key(code))` 与 B1 导入互斥
 （见 `backend/generate_training_sets.py`）。本仓的假 conn 单测**证明不了**这两件事——

@@ -504,24 +504,31 @@ def test_bundle_valid_passes(valid_bundle):
     validate_import_bundle(valid_bundle, "000001.SZ")  # 不抛
 
 
+def test_known_periods_cover_all_nine_qmt_periods():
+    from generate_training_sets import PERIODS
+    assert set(import_csv.KNOWN_PERIODS) == set(PERIODS)
+    assert "5m" in import_csv.KNOWN_PERIODS and "30m" in import_csv.KNOWN_PERIODS
+
+
 def test_bundle_missing_period_rejects(valid_bundle):
-    recs = dict(valid_bundle.records)
-    del recs["3m"]
-    bad = dataclasses.replace(valid_bundle, records=recs)
-    with pytest.raises(InvalidImportBundleError):
-        validate_import_bundle(bad, "000001.SZ")
+    for missing in ("1m", "5m", "30m", "3m"):
+        recs = dict(valid_bundle.records)
+        del recs[missing]
+        bad = dataclasses.replace(valid_bundle, records=recs)
+        with pytest.raises(InvalidImportBundleError):
+            validate_import_bundle(bad, "000001.SZ")
 
 
 def test_bundle_extra_period_rejects(valid_bundle):
     recs = dict(valid_bundle.records)
-    recs["1m"] = recs["3m"]   # 六周期之外多出一个
+    recs["2m"] = recs["1m"]   # 九周期之外多出一个
     bad = dataclasses.replace(valid_bundle, records=recs)
     with pytest.raises(InvalidImportBundleError):
         validate_import_bundle(bad, "000001.SZ")
 
 
 def test_bundle_unknown_period_key_rejects(valid_bundle):
-    """键集合含一个非 QMT 六周期名——同一条门（period 集合 ≠ 六周期）拦住。"""
+    """键集合含一个非 QMT 九周期名——同一条门（period 集合 ≠ 九周期）拦住。"""
     recs = dict(valid_bundle.records)
     del recs["3m"]
     recs["yearly"] = valid_bundle.records["3m"]
@@ -539,7 +546,7 @@ def test_bundle_empty_period_list_rejects(valid_bundle):
 
 
 def test_bundle_period_mismatch_rejects(valid_bundle):
-    valid_bundle.records["3m"][0]["period"] = "1m"
+    valid_bundle.records["1m"][0]["period"] = "5m"
     with pytest.raises(InvalidImportBundleError):
         validate_import_bundle(valid_bundle, "000001.SZ")
 
@@ -696,7 +703,7 @@ def test_write_qmt_stock_order_and_atomicity(monkeypatch, fake_conn, valid_bundl
     assert (i_validate < i_lock < i_cov_exists < i_lock_table < i_assert_double
             < i_interlock < i_stocks < i_delete < i_first_insert)
     assert i_last_insert < i_coverage_upsert
-    assert calls.get("executemany", 0) == 6
+    assert calls.get("executemany", 0) == 9
     assert calls.get("transaction", 0) == 1   # 所有写在同一 transaction 内
 
 
@@ -825,7 +832,8 @@ def test_qmt_import_probe_released_before_write(tmp_path, monkeypatch):
         coverage=types.SimpleNamespace(start_date="2020-01-01", end_date="2020-12-31",
                                        dense_day_count=250),
         records={"daily": [{"datetime": 1577934600}, {"datetime": 1609470600}],
-                "monthly": [{}] * 12, "weekly": [{}], "60m": [{}], "15m": [{}], "3m": [{}]},
+                "monthly": [{}] * 12, "weekly": [{}],
+                "60m": [{}], "30m": [{}], "15m": [{}], "5m": [{}], "3m": [{}], "1m": [{}]},
     )
 
     def fake_build_stock_import(*a, **kw):
@@ -836,7 +844,8 @@ def test_qmt_import_probe_released_before_write(tmp_path, monkeypatch):
         calls.setdefault("order", []).append(("write_qmt_stock", None))
         assert bundle is fake_bundle
         assert conn is not None, "R9-F1：_amain_qmt 须把持锁的 conn 传给 write_qmt_stock"
-        return {"monthly": 1, "weekly": 1, "daily": 1, "60m": 1, "15m": 1, "3m": 1}
+        return {"monthly": 1, "weekly": 1, "daily": 1,
+                "60m": 1, "30m": 1, "15m": 1, "5m": 1, "3m": 1, "1m": 1}
 
     monkeypatch.setattr(qmt_normalize, "parse_qmt_csv", fake_parse_qmt_csv)
     monkeypatch.setattr(qmt_ingest, "parse_export_log", fake_parse_export_log)
@@ -1078,8 +1087,11 @@ def _stub_ingest_and_write(monkeypatch, *, stock="000001.SZ", daily_epoch=170415
             "monthly": [{}] * 12,
             "weekly": [{}],
             "60m": [{}],
+            "30m": [{}],
             "15m": [{}],
+            "5m": [{}],
             "3m": [{}],
+            "1m": [{}],
         },
     )
     seen: dict = {}
@@ -1095,7 +1107,10 @@ def _stub_ingest_and_write(monkeypatch, *, stock="000001.SZ", daily_epoch=170415
     async def fake_write_qmt_stock(dsn, sc, sn, bundle, *, conn=None):
         seen["write_conn"] = conn
         seen["write_dsn"] = dsn
-        return {p: len(bundle.records[p]) for p in ("monthly", "weekly", "daily", "60m", "15m", "3m")}
+        return {
+            p: len(bundle.records[p])
+            for p in ("monthly", "weekly", "daily", "60m", "30m", "15m", "5m", "3m", "1m")
+        }
 
     monkeypatch.setattr(qmt_ingest, "build_stock_import", fake_build_stock_import)
     monkeypatch.setattr(import_csv, "write_qmt_stock", fake_write_qmt_stock)
@@ -1429,7 +1444,8 @@ def test_amain_qmt_import_is_thin_shell_calling_import_qmt_stock(tmp_path, monke
         captured["export_log_path"] = export_log_path
         captured["staging_dir_fd"] = staging_dir_fd
         return ImportResult(
-            counts={"monthly": 12, "weekly": 1, "daily": 1, "60m": 1, "15m": 1, "3m": 1},
+            counts={"monthly": 12, "weekly": 1, "daily": 1,
+                    "60m": 1, "30m": 1, "15m": 1, "5m": 1, "3m": 1, "1m": 1},
             coverage=types.SimpleNamespace(
                 start_date=_dt.date(2020, 1, 1),
                 end_date=_dt.date(2020, 12, 31),
@@ -1618,7 +1634,7 @@ def test_register_training_set_then_write_qmt_stock_blocked_under_shadow_search_
         stock_name="平安",
         start_datetime=1756656000,
         end_datetime=1777996799,
-        schema_version=2,
+        schema_version=gts_mod.SCHEMA_VERSION,
     )
     reg_id = asyncio.run(gts_mod._register_training_set(conn, gts))
     assert reg_id == 1

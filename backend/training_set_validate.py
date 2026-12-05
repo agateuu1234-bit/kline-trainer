@@ -15,7 +15,14 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
-from generate_training_sets import PERIODS, SCHEMA_VERSION, crc32_hex, period_end
+from generate_training_sets import (
+    CLOSE_LABELLED_PERIODS,
+    MIN_PERIOD,
+    PERIODS,
+    SCHEMA_VERSION,
+    crc32_hex,
+    period_end,
+)
 from training_set_zip import (
     MAX_DB_UNCOMPRESSED_BYTES,
     MAX_ZIP_BYTES,
@@ -27,7 +34,6 @@ from training_set_zip import (
 )
 
 _ALLOWED_PERIODS = frozenset(PERIODS)
-_CLOSE_LABELLED_PERIODS = frozenset({"3m", "15m", "60m"})
 
 __all__ = [
     "MAX_DB_UNCOMPRESSED_BYTES",
@@ -270,7 +276,7 @@ def _validate_row_storage_and_values(row: sqlite3.Row) -> str:
         raise TrainingSetValidationError(f"{period} 整数列存储类型非法")
     if row["volume"] < 0 or row["end_global_index"] < 0:
         raise TrainingSetValidationError(f"{period} volume/end_global_index 不能为负")
-    expected_gi_type = "integer" if period == "3m" else "null"
+    expected_gi_type = "integer" if period == MIN_PERIOD else "null"
     if row["t_global_index"] != expected_gi_type:
         raise TrainingSetValidationError(
             f"{period} global_index 存储类型应为 {expected_gi_type}，"
@@ -281,35 +287,35 @@ def _validate_row_storage_and_values(row: sqlite3.Row) -> str:
     return period
 
 
-def _validate_m3_series(m3_rows: list[sqlite3.Row]) -> list[int]:
-    m3_dts: list[int] = []
+def _validate_m1_series(m1_rows: list[sqlite3.Row]) -> list[int]:
+    m1_dts: list[int] = []
     prev_dt: int | None = None
-    for idx, row in enumerate(m3_rows):
+    for idx, row in enumerate(m1_rows):
         dt = int(row["datetime"])
         if prev_dt is not None and dt <= prev_dt:
-            raise TrainingSetValidationError("3m datetime 非严格递增")
+            raise TrainingSetValidationError("1m datetime 非严格递增")
         if int(row["global_index"]) != idx or int(row["end_global_index"]) != idx:
-            raise TrainingSetValidationError(f"3m index 在位置 {idx} 不连续")
-        m3_dts.append(dt)
+            raise TrainingSetValidationError(f"1m index 在位置 {idx} 不连续")
+        m1_dts.append(dt)
         prev_dt = dt
-    return m3_dts
+    return m1_dts
 
 
 def _coverage_lower_bound(
-    *, is_close: bool, idx: int, dt: int, rows: list[sqlite3.Row], m3_dts: list[int]
+    *, is_close: bool, idx: int, dt: int, rows: list[sqlite3.Row], m1_dts: list[int]
 ) -> int:
     if is_close:
-        return 0 if idx == 0 else bisect_right(m3_dts, int(rows[idx - 1]["datetime"]))
-    return bisect_left(m3_dts, dt)
+        return 0 if idx == 0 else bisect_right(m1_dts, int(rows[idx - 1]["datetime"]))
+    return bisect_left(m1_dts, dt)
 
 
-def _validate_non_m3_series(
-    period: str, rows: list[sqlite3.Row], m3_dts: list[int]
+def _validate_non_m1_series(
+    period: str, rows: list[sqlite3.Row], m1_dts: list[int]
 ) -> None:
-    m3_max = len(m3_dts) - 1
+    m1_max = len(m1_dts) - 1
     prev_dt: int | None = None
     prev_pe: int | None = None
-    is_close = period in _CLOSE_LABELLED_PERIODS
+    is_close = period in CLOSE_LABELLED_PERIODS
     for idx, row in enumerate(rows):
         dt = int(row["datetime"])
         if prev_dt is not None and dt <= prev_dt:
@@ -322,14 +328,14 @@ def _validate_non_m3_series(
             ) from exc
         if prev_pe is not None and pe <= prev_pe:
             raise TrainingSetValidationError(f"{period} period_end 非严格递增")
-        expected_end = min(max(bisect_right(m3_dts, pe) - 1, 0), m3_max)
+        expected_end = min(max(bisect_right(m1_dts, pe) - 1, 0), m1_max)
         end_gi = int(row["end_global_index"])
         if end_gi != expected_end:
             raise TrainingSetValidationError(
                 f"{period}[{idx}] end_global_index 失配: 期望 {expected_end}，实得 {end_gi}"
             )
         lower = _coverage_lower_bound(
-            is_close=is_close, idx=idx, dt=dt, rows=rows, m3_dts=m3_dts
+            is_close=is_close, idx=idx, dt=dt, rows=rows, m1_dts=m1_dts
         )
         if lower > end_gi:
             raise TrainingSetValidationError(
@@ -344,10 +350,10 @@ def _validate_period_semantics(by_period: dict[str, list[sqlite3.Row]]) -> dict[
         missing = sorted(_ALLOWED_PERIODS - set(by_period.keys()))
         raise TrainingSetValidationError(f"训练组缺少周期: {missing}")
 
-    m3_dts = _validate_m3_series(by_period["3m"])
+    m1_dts = _validate_m1_series(by_period[MIN_PERIOD])
     for period in PERIODS:
-        if period != "3m":
-            _validate_non_m3_series(period, by_period[period], m3_dts)
+        if period != MIN_PERIOD:
+            _validate_non_m1_series(period, by_period[period], m1_dts)
     return {period: len(by_period[period]) for period in PERIODS}
 
 

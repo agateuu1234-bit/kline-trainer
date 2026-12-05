@@ -58,14 +58,23 @@ from app.training_set_paths import (
     validate_relative_file_path,
 )
 
-SCHEMA_VERSION = 2
-MIN_PERIOD = "3m"
-# 训练组包含的周期（plan §8.3 period_configs；最细=3m）
-PERIODS = ("monthly", "weekly", "daily", "60m", "15m", "3m")
+SCHEMA_VERSION = 3
+MIN_PERIOD = "1m"
+# 训练组包含的周期（v3；最细=1m，9 周期）
+PERIODS = ("monthly", "weekly", "daily", "60m", "30m", "15m", "5m", "3m", "1m")
 # 各周期"起始前"取根数上限；None = 全取（monthly）
 # Plan 2b：generate_one_training_set 作 build_training_windows(..., before_caps=PERIOD_BEFORE_CAP) 传入。
-PERIOD_BEFORE_CAP = {"monthly": None, "weekly": 120, "daily": 150,
-                     "60m": 150, "15m": 150, "3m": 150}
+PERIOD_BEFORE_CAP = {
+    "monthly": None,
+    "weekly": 120,
+    "daily": 150,
+    "60m": 150,
+    "30m": 150,
+    "15m": 150,
+    "5m": 150,
+    "3m": 150,
+    "1m": 150,
+}
 
 # B2 生成互斥锁 key（codex PF2-R5-F2；与 scheduler_main.SCHEDULER_LOCK_KEY 刻意不同——
 # 复用那把会让运行中的 CLI 把 B4 守护进程挡在启动之外）。CLI 与 B4 sweep 两条
@@ -88,18 +97,19 @@ def _week_end_date(open_epoch: int) -> _dt.date:
     return d + _dt.timedelta(days=(6 - d.weekday()))
 
 
-# 周期 → datetime 标注约定（spec §2.1）。⛔ 显式常量表，不得用「周期名里有没有 m」之类的字符串把戏。
-_CLOSE_LABELLED = frozenset({"3m", "15m", "60m"})
+# 周期 → datetime 标注约定（v3 spec）。⛔ 显式常量表，不得用「周期名里有没有 m」之类的字符串把戏。
+CLOSE_LABELLED_PERIODS = frozenset({"1m", "3m", "5m", "15m", "30m", "60m"})
+_CLOSE_LABELLED = CLOSE_LABELLED_PERIODS
 
 
 def period_end(datetime_epoch: int, period: str) -> int:
-    """spec §2.2：这根 K 线所属【日历周期】的**结束时刻**（Unix 秒）。
+    """spec §2.2 / v3：这根 K 线所属【日历周期】的**结束时刻**（Unix 秒）。
 
-    - **收盘标注**（`3m` / `15m` / `60m`）：`datetime` 本身就是收盘时刻 ⇒ 原样返回；
+    - **收盘标注**（`1m` / `3m` / `5m` / `15m` / `30m` / `60m`）：`datetime` 本身就是收盘时刻 ⇒ 原样返回；
     - **开盘侧标注**（`daily` / `weekly` / `monthly`）：返回该日历周期的最后一秒。
 
     时区一律 tz 数据库的 `Asia/Shanghai`（⛔ 不得写固定 `+08:00`）。
-    ⚠️ 当前数据下两种写法结果完全相同（1991 年及更早的夏令时区间全在 3m 轴起点之前、
+    ⚠️ 当前数据下两种写法结果完全相同（1991 年及更早的夏令时区间全在 1m 轴起点之前、
     一律 clamp 到 0）⇒ **没有任何测试能抓住这个差异**，故只写进规矩、不设守卫。
 
     ⛔ **开盘侧不得退化成「下一根 − 1」**：那些序列**允许有洞**（spec §1.3 —— `select_period_window`
@@ -235,7 +245,8 @@ def select_valid_window(month_boundaries, rng, *, dense_dates, trading_dates,
     raise GenerateSkipException("bounded retry 穷尽：无通过的候选起点")
 
 
-_INTRADAY_EXPECTED = {"3m": 80, "15m": 16, "60m": 4}
+INTRADAY_EXPECTED = {"1m": 240, "3m": 80, "5m": 48, "15m": 16, "30m": 8, "60m": 4}
+_INTRADAY_EXPECTED = INTRADAY_EXPECTED
 
 
 def build_training_windows(period_bars, month_boundaries, rng, *, dense_dates, trading_dates,
@@ -263,7 +274,7 @@ def build_training_windows(period_bars, month_boundaries, rng, *, dense_dates, t
             before_n = int((w["datetime"] < start).sum()); after_n = int((w["datetime"] >= start).sum())
             if before_n < before_min or after_n < 1:
                 raise GenerateSkipException(f"{p} before {before_n}(<{before_min}) / after {after_n}(<1)")
-        intraday = {p: windows[p] for p in ("3m", "15m", "60m") if p in windows}
+        intraday = {p: windows[p] for p in CLOSE_LABELLED_PERIODS if p in windows}
         if not per_day_intraday_complete(intraday, trading_dates, after_end, intraday_expected,
                                          full_bars=period_bars, dropped=dropped):  # PF2-R7-F2 边界日对照全量 + R6-F1 before-context dropped 门
             raise GenerateSkipException("D9 per-day 硬门失败")
@@ -338,20 +349,20 @@ def per_day_intraday_complete(windows, trading_dates, after_end, expected=None,
 
 
 def assign_global_indices(windows: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """D2/D4：3m 升序赋 global_index 0,1,2…（其它周期 NULL）；所有周期（含 3m）
-    end_global_index = 「这根 K 线在全局 3 分钟轴上**于第几刻形成**」
-    = bisect_right(3m_dts, period_end(本根 datetime, 周期)) - 1，clamp[0, N3-1]。
+    """D2/D4 (v3)：1m 升序赋 global_index 0,1,2…（其它 8 周期 NULL）；所有 9 周期（含 1m）
+    end_global_index = 「这根 K 线在全局 1 分钟轴上**于第几刻形成**」
+    = bisect_right(m1_dts, period_end(本根 datetime, 周期)) - 1，clamp[0, N1-1]。
 
-    ⭐ upper 由 `period_end` 按 datetime 标注语义分流（spec §2.1 / §2.2）：
-       收盘标注（3m/15m/60m）取本根 datetime；开盘侧标注（daily/weekly/monthly）
+    ⭐ upper 由 `period_end` 按 datetime 标注语义分流（spec v3）：
+       收盘标注（1m/3m/5m/15m/30m/60m）取本根 datetime；开盘侧标注（daily/weekly/monthly）
        取该【日历周期】的结束时刻。
     ⛔ **不得退化成「下一根 open − 1」** —— 开盘侧序列允许有洞（spec §1.3）。
     """
-    three = windows[MIN_PERIOD].sort_values("datetime").reset_index(drop=True)
-    three_dts = three["datetime"].tolist()
-    n3 = len(three_dts)
-    if n3 == 0:
-        raise GenerateSkipException("3m 窗口为空，无法建 global_index")
+    m1 = windows[MIN_PERIOD].sort_values("datetime").reset_index(drop=True)
+    m1_dts = m1["datetime"].tolist()
+    n1 = len(m1_dts)
+    if n1 == 0:
+        raise GenerateSkipException("1m 窗口为空，无法建 global_index")
 
     out: dict[str, pd.DataFrame] = {}
     for period, df in windows.items():
@@ -360,8 +371,8 @@ def assign_global_indices(windows: dict[str, pd.DataFrame]) -> dict[str, pd.Data
         egi = []
         for _open in opens:
             upper = period_end(_open, period)
-            j = bisect_right(three_dts, upper) - 1
-            egi.append(max(0, min(j, n3 - 1)))
+            j = bisect_right(m1_dts, upper) - 1
+            egi.append(max(0, min(j, n1 - 1)))
         d["end_global_index"] = egi
         d["global_index"] = list(range(len(d))) if period == MIN_PERIOD else None
         out[period] = d
@@ -381,13 +392,12 @@ def _float_or_none(v: Any) -> Optional[float]:
     return float(v)
 
 
-# 训练组 SQLite DDL（逐字 backend/sql/training_set_schema_v1.sql，D8；本 PR 只读不改源文件）
-# 注：`PRAGMA user_version = 2` 用字面 2（== SCHEMA_VERSION）以逐字对齐冻结 schema 文件
-# （原 f-string `{SCHEMA_VERSION}` 渲染后不含子串 "user_version = 2"，会让验收 grep 锚失配）。
+# 训练组 SQLite DDL（逐字对齐 backend/sql/training_set_schema_v1.sql，D8）
+# 注：`PRAGMA user_version = 3` 用字面 3（== SCHEMA_VERSION）以逐字对齐 schema 文件
+# （原 f-string `{SCHEMA_VERSION}` 渲染后不含子串 "user_version = 3"，会让验收 grep 锚失配）。
 # 锚点在：scripts/acceptance/plan_b2_generate_training_sets.sh:30
-#         docs/acceptance/2026-05-29-pr-b2-generate-training-sets.md:46
 _TRAINING_SET_DDL = """
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 CREATE TABLE meta (
     stock_code TEXT NOT NULL, stock_name TEXT NOT NULL,
     start_datetime INTEGER NOT NULL, end_datetime INTEGER NOT NULL
@@ -681,10 +691,10 @@ class GatingInputs:
 
 
 async def load_gating_inputs(conn, stock_code: str) -> GatingInputs:
-    """读 coverage + 六周期 bars，重建交易日历并与权威天数交叉校验，求月边界。
+    """读 coverage + 九周期 bars，重建交易日历并与权威天数交叉校验，求月边界。
 
     ⛔ **只读**：全部是 SELECT，且包在 repeatable_read + readonly 的快照事务里
-       —— coverage 与六周期 bars 分属两次读，`repeatable_read` 让它们看到**同一个
+       —— coverage 与九周期 bars 分属两次读，`repeatable_read` 让它们看到**同一个
        提交时点**的快照，不会被并发写者（比如同时在跑的 B1 导入）撕成两半
        （coverage 是新写的、bars 还是旧的，或反过来）。
     ⛔ 不含 `_fetch_existing_starts` —— 那是生产路径独有的「起点去重」，P4 重建要的
@@ -753,7 +763,7 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
     # （绝对路径整体替换 `Path.__truediv__` 的 RHS）；坏码致父目录缺失时抛的
     # `FileNotFoundError` 也不被 generate_batch 捕获（它只捕 GenerateSkipException）
     # → 中止整轮 sweep，而不是跳过这一只股。此检查排在最前——比 stock_coverage
-    # 早退检查更早、比六周期全历史加载更早——坏码零额外开销即被拒。
+    # 早退检查更早、比九周期全历史加载更早——坏码零额外开销即被拒。
     if not (is_valid_stock_code(stock_code) and stock_code.isascii()):
         raise GenerateSkipException(
             f"{stock_code}: 非法 stock_code，拒绝写入（信任边界校验）")
@@ -772,7 +782,7 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
         raise GenerateSkipException(
             f"{stock_code}: 正被导入（按股锁被占），跳过")
     try:
-        # **早退检查排在六周期全量历史加载之前**（codex whole-branch I1）：
+        # **早退检查排在九周期全量历史加载之前**（codex whole-branch I1）：
         # stock_coverage 空表（本 PR 上线首日的真实状态，见验收清单 L1）时，无需先把
         # 每只股票的六个周期全历史 `SELECT ... FROM klines` 读进 pandas 再扔掉——
         # 这条检查只需要 stock_coverage 那一行是否存在，不依赖 period_bars 里的任何东西。

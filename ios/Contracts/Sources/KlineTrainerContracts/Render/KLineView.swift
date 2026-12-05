@@ -164,7 +164,8 @@ public final class KLineView: UIView {
                                scheme: themeController.resolve(trait: traitCollection),
                                colorToken: renderState.pendingStyle.colorToken,
                                thickness: renderState.pendingStyle.thickness,
-                               lineStyle: renderState.pendingStyle.lineStyle)
+                               lineStyle: renderState.pendingStyle.lineStyle,
+                               selectedNodeIndex: renderState.pendingSelectedNodeIndex)
         }
         drawCrosshair(ctx: ctx, at: renderState.crosshairPoint, viewport: renderState.viewport)
     }

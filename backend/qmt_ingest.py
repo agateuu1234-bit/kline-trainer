@@ -8,7 +8,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from generate_training_sets import (GenerateSkipException, PERIOD_BEFORE_CAP, PERIODS,
+from generate_training_sets import (CLOSE_LABELLED_PERIODS, GenerateSkipException,
+                                    PERIOD_BEFORE_CAP, PERIODS,
                                     build_training_windows)
 from kline_transform import clean, compute_indicators, to_kline_records
 from qmt_normalize import (QmtSchemaError, parse_qmt_datetime, parse_qmt_filename,
@@ -143,7 +144,7 @@ def _assert_values_ok(df):
 
 
 def build_stock_import(src_1m, src_daily, *, stock_code, stock_name, entry_1m, entry_daily):
-    """一只股的六周期装配（B1 核心）：逐门跑过导入期全部校验，任一门失败抛
+    """一只股的九周期装配（B1 核心）：逐门跑过导入期全部校验，任一门失败抛
     `QmtIngestRejected(reason)`，零部分产出。门执行顺序见 spec §4.1（模块 docstring）。"""
     # 门1：四方身份一致（R14-F1/R15-F1，if/raise 非 assert）
     for obj, per in ((src_1m, "1m"), (src_daily, "daily"),
@@ -181,11 +182,15 @@ def build_stock_import(src_1m, src_daily, *, stock_code, stock_name, entry_1m, e
     intraday, cov = build_intraday(cln_1m)
     weekly = resample_calendar(cln_daily, "weekly")
     monthly = resample_calendar(cln_daily, "monthly")
-    period_dfs = {"monthly": monthly, "weekly": weekly, "daily": cln_daily,
-                  "60m": intraday["60m"], "15m": intraday["15m"], "3m": intraday["3m"]}
+    period_dfs = {
+        "monthly": monthly,
+        "weekly": weekly,
+        "daily": cln_daily,
+        **{p: intraday[p] for p in ("60m", "30m", "15m", "5m", "3m", "1m")},
+    }
     for p in PERIODS:
         if period_dfs[p].empty:
-            _reject("no_intraday_after_dense_filter" if p in ("3m", "15m", "60m") else "empty_period")
+            _reject("no_intraday_after_dense_filter" if p in CLOSE_LABELLED_PERIODS else "empty_period")
 
     # 门5：出货可行性预检 = 跑 B2 出货本体 build_training_windows 全门 + 传 dropped（P3-D9(a)/R16-F1）
     dense_dates = set(cov.complete_dates)

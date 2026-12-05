@@ -17,17 +17,18 @@ echo "== G3: 模块可导入 + 符号存在 =="
 ( cd backend && python3 -c "import generate_training_sets as m; assert all(s in dir(m) for s in ('main','generate_one_training_set','generate_batch','backfill_content_hash'))" )
 
 echo "== G4: 算法落地（D2-D6）=="
-grep -q 'rng.randint(30, n - 9)' backend/generate_training_sets.py
-grep -qF '[:8]' backend/generate_training_sets.py
-grep -q 'bisect_right(three_dts, upper) - 1' backend/generate_training_sets.py
-grep -q 'MIN_PERIOD = "3m"' backend/generate_training_sets.py
+grep -q 'lo, hi = 30, n - 1 - months' backend/generate_training_sets.py
+grep -q 'rng.shuffle(candidates)' backend/generate_training_sets.py
+grep -qF '[:max_retries]' backend/generate_training_sets.py
+grep -q 'bisect_right(m1_dts, upper) - 1' backend/generate_training_sets.py
+grep -q 'MIN_PERIOD = "1m"' backend/generate_training_sets.py
 
 echo "== G5: content_hash CRC32 口径（D3）=="
 grep -qF 'format(zlib.crc32(data) & 0xFFFFFFFF, "08x")' backend/generate_training_sets.py
 grep -q 'crc32_hex(zip_path.read_bytes())' backend/generate_training_sets.py
 
 echo "== G6: SQLite schema 语义（D8）=="
-grep -q 'PRAGMA user_version = 2' backend/generate_training_sets.py
+grep -q 'PRAGMA user_version = 3' backend/generate_training_sets.py
 grep -q 'end_global_index INTEGER NOT NULL' backend/generate_training_sets.py
 
 echo "== G7: 双层边界 — 纯层不顶层 import asyncpg（D1/D13）=="
@@ -36,7 +37,8 @@ grep -q 'import asyncpg' backend/generate_training_sets.py
 
 echo "== G8: deps 无回退 + 不改 schema/workflows（H.1/I.1）=="
 if grep -qE '(>=|<|~=)' backend/requirements.txt backend/requirements-dev.txt; then echo "G8 FAIL: requirements 出现 range"; exit 1; fi
-if git diff --name-only origin/main...HEAD -- backend/sql/ | grep -q .; then echo "G8 FAIL: 本 PR 不应改 schema"; exit 1; fi
+# C1 仅允许更新训练组 SQLite DDL（training_set_schema_v1.sql user_version=3），在线 PG schema.sql 与 migrations/ 保持零改动
+if git diff --name-only origin/main...HEAD -- backend/sql/schema.sql backend/sql/migrations/ | grep -q .; then echo "G8 FAIL: 本 PR 不应改在线 PG schema 或 migrations"; exit 1; fi
 if git diff --name-only origin/main...HEAD -- .github/ | grep -q .; then echo "G8 FAIL: 本 PR 不应碰 .github（CI 延后）"; exit 1; fi
 
 echo

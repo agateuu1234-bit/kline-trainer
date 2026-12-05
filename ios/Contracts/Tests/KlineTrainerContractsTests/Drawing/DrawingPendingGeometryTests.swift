@@ -65,4 +65,43 @@ struct DrawingPendingGeometryTests {
         #expect(el2.marks.isEmpty)
         #expect(el2.segments.isEmpty)
     }
+
+    @Test("A1 Task 2：hitTestNode 单锚 .real 命中与 11pt 半径边界")
+    func hitTestNodeSingleRealAndRadiusBoundary() {
+        let m = Self.mapper()
+        let anchor = DrawingAnchor(period: .m3, candleIndex: 20, price: 15)
+        let center = CGPoint(x: m.indexToX(20), y: m.priceToY(15))
+        #expect(DrawingPendingGeometry.hitTestNode(anchors: [anchor], point: center, mapper: m) == 0)
+        #expect(DrawingPendingGeometry.hitTestNode(
+            anchors: [anchor],
+            point: CGPoint(x: center.x + DrawingNodeGeometry.hitRadius, y: center.y),
+            mapper: m
+        ) == 0)
+        #expect(DrawingPendingGeometry.hitTestNode(
+            anchors: [anchor],
+            point: CGPoint(x: center.x + DrawingNodeGeometry.hitRadius + 0.5, y: center.y),
+            mapper: m
+        ) == nil)
+    }
+
+    @Test("A1 Task 2：hitTestNode 拒绝 .proxy 越界锚，多锚同距取最小索引")
+    func hitTestNodeProxyRejectionAndTieBreak() {
+        let m = Self.mapper()
+        let offLeft = DrawingAnchor(period: .m3, candleIndex: -5, price: 15)
+        #expect(DrawingPendingGeometry.hitTestNode(
+            anchors: [offLeft],
+            point: CGPoint(x: 0, y: m.priceToY(15)),
+            mapper: m
+        ) == nil)
+
+        // 两个 .real 锚点距探针完全等距（x=100 与 x=120 之间取 midX=110，距两圆心均 10pt <= 11pt）
+        let a0 = DrawingAnchor(period: .m3, candleIndex: 10, price: 15)
+        let a1 = DrawingAnchor(period: .m3, candleIndex: 12, price: 15)
+        let mid = CGPoint(x: (m.indexToX(10) + m.indexToX(12)) * 0.5, y: m.priceToY(15))
+        #expect(DrawingPendingGeometry.hitTestNode(anchors: [a0, a1], point: mid, mapper: m) == 0)
+
+        // 偏向 a1（距 a1 5pt，距 a0 15pt > 11pt）→ 命中 index 1
+        let near1 = CGPoint(x: m.indexToX(12) - 5, y: m.priceToY(15))
+        #expect(DrawingPendingGeometry.hitTestNode(anchors: [a0, a1], point: near1, mapper: m) == 1)
+    }
 }
