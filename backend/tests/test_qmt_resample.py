@@ -29,9 +29,47 @@ def _full_day_1m() -> pd.DataFrame:
 
 def test_intraday_full_day_totals():
     df = _full_day_1m()
+    assert len(resample_intraday(df, 1)) == 240
     assert len(resample_intraday(df, 3)) == 80
+    assert len(resample_intraday(df, 5)) == 48
     assert len(resample_intraday(df, 15)) == 16
+    assert len(resample_intraday(df, 30)) == 8
     assert len(resample_intraday(df, 60)) == 4
+
+
+def test_intraday_1m_folds_0930_into_0931_and_handles_unsorted_input():
+    df = _full_day_1m()
+    shuffled = df.sample(frac=1.0, random_state=42).reset_index(drop=True)
+    out = resample_intraday(shuffled, 1).sort_values("datetime").reset_index(drop=True)
+    assert len(out) == 240
+    first = out.iloc[0]
+    assert first["datetime"] == _ep(931)
+    assert first["open"] == 0.0
+    assert first["high"] == 1.5
+    assert first["low"] == -0.5
+    assert first["close"] == 1.0
+    assert first["volume"] == 2
+    assert first["amount"] == 2.0
+    labels = [dt.datetime.fromtimestamp(int(x), SH).strftime("%H%M") for x in out["datetime"]]
+    assert labels[0] == "0931"
+    assert labels[119] == "1130"
+    assert labels[120] == "1301"
+    assert labels[-1] == "1500"
+
+
+def test_intraday_higher_period_ohlcv_matches_1m_reaggregation():
+    df = _full_day_1m()
+    # Non-monotonic highs/lows/volumes to make sure min/max/first/last/sum all match
+    df["high"] = df["close"] + (df.index % 7) + 1.0
+    df["low"] = df["close"] - (df.index % 5) - 1.0
+    df["volume"] = (df.index % 11) + 10
+    df["amount"] = df["volume"] * (df["close"] + 10.0)
+    out_1m = resample_intraday(df, 1)
+    assert len(out_1m) == 240
+    for mins in (5, 30):
+        direct = resample_intraday(df, mins)
+        reagg = resample_intraday(out_1m, mins)
+        pd.testing.assert_frame_equal(direct, reagg)
 
 def test_intraday_3m_first_bucket_includes_open_auction():
     df = _full_day_1m()
@@ -53,9 +91,10 @@ def test_intraday_out_of_session_only_returns_empty_no_crash():
     # PF1-R9-F2：非空输入但全部盘外（午休 12:00）→ 空结果 + 正确 schema，不抛 KeyError
     rows = [{"datetime": int(dt.datetime(2026, 7, 1, 12, 0, 0, tzinfo=SH).timestamp()),
              "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1, "amount": 1.0}]
-    out = resample_intraday(pd.DataFrame(rows), 3)
-    assert out.empty
-    assert list(out.columns) == ["datetime", "open", "high", "low", "close", "volume", "amount"]
+    for mins in (1, 3):
+        out = resample_intraday(pd.DataFrame(rows), mins)
+        assert out.empty
+        assert list(out.columns) == ["datetime", "open", "high", "low", "close", "volume", "amount"]
 
 def _daily(dates: list[tuple[int,int,int]]) -> pd.DataFrame:
     rows = [{"datetime": int(dt.datetime(y,mo,d,0,0,0,tzinfo=SH).timestamp()),
@@ -152,12 +191,13 @@ def test_dense_coverage_rejects_nonzero_seconds_still_241():
     assert dt.date(2026,7,1) in cov.dropped_dates
 
 def test_build_intraday_drops_partial_day_from_all_periods():
-    # 安全入口：240 根的 7-2 → 三周期该日均 0 桶（codex PF1-R4-F1）
+    # 安全入口：240 根的 7-2 → 六周期该日均 0 桶（codex PF1-R4-F1）
     from qmt_resample import build_intraday
     rows = _day_1m((2026,7,1)) + _day_1m((2026,7,2), n=240) + _day_1m((2026,7,3))
     windows, cov = build_intraday(pd.DataFrame(rows))
     assert dt.date(2026,7,2) not in cov.complete_dates
-    for p in ("3m", "15m", "60m"):
+    assert set(windows.keys()) == {"1m", "3m", "5m", "15m", "30m", "60m"}
+    for p in ("1m", "3m", "5m", "15m", "30m", "60m"):
         got = {trading_date(e) for e in windows[p]["datetime"]}
         assert dt.date(2026,7,2) not in got            # 损坏日 → 0 桶
         assert {dt.date(2026,7,1), dt.date(2026,7,3)} <= got
