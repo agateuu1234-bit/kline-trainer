@@ -2,8 +2,7 @@
 #if canImport(UIKit)
 import SwiftUI
 
-/// 画线底栏（单行）：①「类型」键 + ②🔒 锁定 + ③🗑 删除 + **④↩ 撤销 + ⑤↪ 前进（1b-ii 撤销 PR）**。
-/// 至此为母 spec §2 的 5 键终局形态。
+/// 画线底栏（单行）：①「类型」键 + ②🔒 锁定 + ③🗑 删除 + ④↩ 撤销 + ⑤↪ 前进 + 右侧 ⑥⚙ 画线设置。
 /// 与 TradeActionBar/ReviewControlBar 共享同一个 `BottomBarMetrics.height` 固定高度 → 三者切换零跳动。
 struct DrawingBottomBar: View {
     @Binding var typeRowExpanded: Bool
@@ -25,13 +24,12 @@ struct DrawingBottomBar: View {
     /// D78「前进可用」谓词的结果。理由同上。
     let redoEnabled: Bool
     let onRedo: () -> Void
-    /// P4：长按 🔒 调整局内吸附的可用谓词（来自 `DrawingEditRouter.snapToggleEnabled`）。
-    var snapToggleEnabled: Bool = false
-    var onLongPressLock: () -> Void = {}
-    @State private var suppressNextLockTap = false
+    /// P4.1：右侧 `⚙` 画线设置键的可用谓词（来自 `DrawingEditRouter.drawingSettingsEnabled`）。
+    var settingsEnabled: Bool = true
+    var onToggleSettings: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button { typeRowExpanded.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "minus")   // 与类型行水平线图标一致（DrawingTypeOverlay）
@@ -41,37 +39,11 @@ struct DrawingBottomBar: View {
                 }
             }
             .accessibilityLabel("类型")
-            Button {
-                if suppressNextLockTap {
-                    suppressNextLockTap = false
-                    return
-                }
-                guard lockEnabled else { return }
-                onToggleLock()
-            } label: {
+            Button(action: onToggleLock) {
                 Image(systemName: lockIsOn ? "lock" : "lock.open")
-                    .opacity(lockEnabled ? 1.0 : 0.38)
             }
-                .accessibilityLabel(lockIsOn ? "解锁" : "锁定")
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.4)
-                        .onEnded { _ in
-                            guard snapToggleEnabled else { return }
-                            suppressNextLockTap = true
-                            onLongPressLock()
-                        }
-                )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onEnded { _ in
-                            if suppressNextLockTap {
-                                Task { @MainActor in
-                                    suppressNextLockTap = false
-                                }
-                            }
-                        }
-                )
-                .disabled(!lockEnabled && !snapToggleEnabled)
+            .accessibilityLabel(lockIsOn ? "解锁" : "锁定")
+            .disabled(!lockEnabled)
             Button(action: onDelete) { Image(systemName: "trash") }
                 .accessibilityLabel("删除")
                 .disabled(!deleteEnabled)
@@ -81,12 +53,15 @@ struct DrawingBottomBar: View {
             Button(action: onRedo) { Image(systemName: "arrow.uturn.forward") }
                 .accessibilityLabel("前进")
                 .disabled(!redoEnabled)
-            Spacer()
+            Spacer(minLength: 4)
+            Button(action: onToggleSettings) { Image(systemName: "gearshape") }
+                .accessibilityLabel("画线设置")
+                .disabled(!settingsEnabled)
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
         .font(.system(size: 14).weight(.semibold))
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。

@@ -3,6 +3,7 @@
 
 #if canImport(UIKit)
 import CoreGraphics
+import SwiftUI
 import Testing
 import UIKit
 @testable import KlineTrainerContracts
@@ -347,6 +348,306 @@ struct DrawingLoupeIntegrationTests {
             nonZeroAlpha += 1
         }
         #expect(nonZeroAlpha > 500)
+    }
+
+    @Test("P4.1：种子或局内修改 loupeMagnification = 2.8x 精确透传到 activeLoupeState.magnification")
+    func loupeMagnificationPropagatesToActiveState() {
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let c = candles[candles.count / 2]
+
+        let hline = DrawingObject(
+            id: "LOUPE-MAG",
+            toolType: .horizontal,
+            anchors: [DrawingAnchor(period: .m3, candleIndex: startIdx + 2, price: c.high)],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: hline)
+        engine.drawingSession.seedGlobalDefaults(DrawingGlobalDefaults(loupeMagnification: 2.8))
+        #expect(engine.drawingSession.loupeMagnification == 2.8)
+
+        let p0 = CGPoint(x: mapper.indexToX(startIdx + 2), y: mapper.priceToY(c.high))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -6), phase: .began)
+            #expect(engine.drawingSession.activeLoupeState?.magnification == 2.8)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -6), phase: .cancelled)
+        }
+
+        #expect(DrawingEditRouter.setLoupeMagnification(3.2, engine: engine))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -6), phase: .began)
+            #expect(engine.drawingSession.activeLoupeState?.magnification == 3.2)
+            coord.handleNodeDragForTesting(translation: CGPoint(x: 0, y: -6), phase: .cancelled)
+        }
+    }
+
+    @Test("P4.1：仅开收盘价 close 吸附命中「吸附 C」，全关或总关时 snapMatch == nil")
+    func closeOnlyAndNoneSnapTargetsBehavior() {
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let midOffset = candles.count / 2
+        let targetOffset = min(candles.count - 1, midOffset + 2)
+        let startCandle = candles[midOffset]
+        let targetCandle = candles[targetOffset]
+        let startIdxA0 = startIdx + midOffset
+        let targetIdx = startIdx + targetOffset
+        let midPrice = (startCandle.high + startCandle.low) * 0.5
+
+        let trend = DrawingObject(
+            id: "LOUPE-CLOSE-SNAP",
+            toolType: .trend,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: startIdxA0, price: midPrice),
+                DrawingAnchor(period: .m3, candleIndex: max(0, startIdxA0 - 3), price: startCandle.low)
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: trend)
+        let p0 = CGPoint(x: mapper.indexToX(startIdxA0), y: mapper.priceToY(midPrice))
+        let targetClosePt = CGPoint(x: mapper.indexToX(targetIdx), y: mapper.priceToY(targetCandle.close))
+        let translationToClose = CGPoint(x: targetClosePt.x - p0.x, y: targetClosePt.y - p0.y + 3.0)
+
+        #expect(DrawingEditRouter.setSnapTargets(
+            DrawingSnapTargets(high: false, low: false, open: false, close: true),
+            engine: engine
+        ))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: translationToClose, phase: .began)
+            let match = engine.drawingSession.activeLoupeState?.snapMatch
+            #expect(match == DrawingSnapMatch(candleIndex: targetIdx, kind: .close, price: targetCandle.close))
+            #expect(match?.badgeText == String(format: "吸附 C %.2f", targetCandle.close))
+            coord.handleNodeDragForTesting(translation: translationToClose, phase: .cancelled)
+        }
+
+        // 4 个价位全关 -> 无吸附
+        #expect(DrawingEditRouter.setSnapTargets(.none, engine: engine))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: translationToClose, phase: .began)
+            #expect(engine.drawingSession.activeLoupeState?.snapMatch == nil)
+            coord.handleNodeDragForTesting(translation: translationToClose, phase: .cancelled)
+        }
+
+        // 价位开启但总开关关 -> 无吸附
+        #expect(DrawingEditRouter.setSnapTargets(.all, engine: engine))
+        #expect(DrawingEditRouter.setSnapEnabled(false, engine: engine))
+        coord.captureNodeDragCandidateForTesting(at: p0)
+        withExtendedLifetime(view) {
+            coord.handleNodeDragForTesting(translation: translationToClose, phase: .began)
+            #expect(engine.drawingSession.activeLoupeState?.snapMatch == nil)
+            coord.handleNodeDragForTesting(translation: translationToClose, phase: .cancelled)
+        }
+    }
+
+    @Test("P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲染真实或兜底非空像素")
+    func rebuildRenderStatePublishesPreviewSourceAndPreviewRendersPixels() throws {
+        let engine = Self.makeMultiBarEngine()
+        let coordinator = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
+        let view = KLineView(frame: Self.bounds)
+        coordinator.attach(to: view)
+        coordinator.rebuildRenderState(bounds: Self.bounds)
+
+        let source = try #require(engine.drawingSession.previewSource(for: .upper))
+        #expect(!source.visibleCandles.isEmpty)
+
+        let previewState = DrawingLoupeLayout.buildPreviewState(
+            scheme: .dark,
+            magnification: 3.0,
+            sourceViewport: source.viewport,
+            visibleCandles: source.visibleCandles,
+            displayScale: source.displayScale
+        )
+        #expect(previewState.headerTitle == nil)
+        #expect(previewState.trailingBadgeText == "3.0x")
+
+        let previewView = DrawingLoupePreviewView(state: previewState)
+        let canvas = DrawingLoupeCanvasView(frame: CGRect(x: 0, y: 0, width: 312, height: 114))
+        canvas.state = previewView.state
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: canvas.bounds.size, format: format)
+        let image = renderer.image { _ in
+            canvas.draw(canvas.bounds)
+        }
+        let cgImage = try #require(image.cgImage)
+        let data = try #require(cgImage.dataProvider?.data)
+        let bytes = CFDataGetBytePtr(data)!
+        let byteLen = CFDataGetLength(data)
+        var nonZeroAlpha = 0
+        for idx in stride(from: 3, to: byteLen, by: 4) where bytes[idx] > 0 {
+            nonZeroAlpha += 1
+        }
+        #expect(nonZeroAlpha > 500)
+    }
+
+    @Test("P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩")
+    func bottomBarSixKeysFitWithin390Width() {
+        let bar = DrawingBottomBar(
+            typeRowExpanded: .constant(false),
+            lockEnabled: true,
+            lockIsOn: false,
+            onToggleLock: {},
+            deleteEnabled: true,
+            onDelete: {},
+            undoEnabled: true,
+            onUndo: {},
+            redoEnabled: true,
+            onRedo: {},
+            settingsEnabled: true,
+            onToggleSettings: {}
+        )
+
+        let naturalHost = UIHostingController(rootView: bar.fixedSize(horizontal: true, vertical: false))
+        naturalHost.view.setNeedsLayout()
+        naturalHost.view.layoutIfNeeded()
+        let naturalSize = naturalHost.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: BottomBarMetrics.height))
+        #expect(naturalSize.width <= 390.0)
+        #expect(naturalSize.height == BottomBarMetrics.height)
+
+        let constrainedHost = UIHostingController(rootView: bar.frame(width: 390))
+        constrainedHost.view.bounds = CGRect(x: 0, y: 0, width: 390, height: BottomBarMetrics.height)
+        constrainedHost.view.setNeedsLayout()
+        constrainedHost.view.layoutIfNeeded()
+        let fittingSize = constrainedHost.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
+        #expect(fittingSize.width <= 390.0)
+        #expect(fittingSize.height == BottomBarMetrics.height)
+    }
+
+    @Test("P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中")
+    func loupeCrosshairTracksDraggedRealNodeCenterPixels() throws {
+        let startIdx = 18
+        let candles = (0..<5).map { offset in
+            KLineCandle(
+                period: .m3,
+                datetime: Int64(20260101 + offset),
+                open: 109.0,
+                high: 111.5,
+                low: 108.0,
+                close: 110.5,
+                volume: 1000,
+                amount: nil,
+                ma66: nil,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: startIdx + offset,
+                endGlobalIndex: startIdx + offset
+            )
+        }
+        let srcVP = ChartViewport(
+            startIndex: startIdx,
+            visibleCount: 5,
+            pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3),
+            priceRange: PriceRange(min: 90.0, max: 130.0),
+            mainChartFrame: CGRect(x: 0, y: 0, width: 400, height: 260)
+        )
+        let trend = DrawingObject(
+            id: "LOUPE-RETICLE-NODE",
+            toolType: .trend,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: 21, price: 111.5),
+                DrawingAnchor(period: .m3, candleIndex: 22, price: 113.0)
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+        let loupeState = DrawingLoupeState(
+            sourcePanel: .upper,
+            scheme: .dark,
+            magnification: 2.2,
+            sourceViewport: srcVP,
+            visibleCandles: candles[...],
+            drawings: [trend],
+            draggingDrawingID: trend.id,
+            draggingNodeIndex: 0,
+            focalCandleIndex: 20.0,
+            focalPrice: 110.0,
+            snapMatch: DrawingSnapMatch(candleIndex: 21, kind: .high, price: 111.5),
+            showCycleVerticalGuide: false,
+            displayScale: 1.0
+        )
+
+        let canvas = DrawingLoupeCanvasView(frame: CGRect(x: 0, y: 0, width: 378, height: 137))
+        canvas.state = loupeState
+
+        let zoomed = try #require(
+            DrawingLoupeLayout.zoomedMapper(
+                sourceViewport: srcVP,
+                focalCandleIndex: loupeState.focalCandleIndex,
+                focalPrice: loupeState.focalPrice,
+                loupeBounds: canvas.bounds,
+                magnification: loupeState.magnification,
+                displayScale: 1.0
+            )
+        )
+        let nodePoint = CGPoint(x: zoomed.indexToX(21), y: zoomed.priceToY(111.5))
+        #expect(abs(nodePoint.x - canvas.bounds.midX) > 15.0)
+        #expect(abs(nodePoint.y - canvas.bounds.midY) > 15.0)
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: canvas.bounds.size, format: format)
+        let image = renderer.image { _ in
+            canvas.draw(canvas.bounds)
+        }
+        let cgImage = try #require(image.cgImage)
+        let width = cgImage.width
+        let height = cgImage.height
+        let bytesPerRow = cgImage.bytesPerRow
+        let data = try #require(cgImage.dataProvider?.data)
+        let bytes = CFDataGetBytePtr(data)!
+
+        func isSnapGreenPixel(x: Int, y: Int) -> Bool {
+            guard x >= 0, x < width, y >= 0, y < height else { return false }
+            let offset = y * bytesPerRow + x * 4
+            let b = Int(bytes[offset])
+            let g = Int(bytes[offset + 1])
+            let r = Int(bytes[offset + 2])
+            return g > r + 35 && g > b + 35
+        }
+
+        let nodeY = Int(round(nodePoint.y))
+        let nodeX = Int(round(nodePoint.x))
+        let midY = Int(round(canvas.bounds.midY))
+        let midX = Int(round(canvas.bounds.midX))
+
+        let hasHorizontalAtNodeY = (nodeY - 1...nodeY + 1).contains { y in
+            isSnapGreenPixel(x: 12, y: y)
+        }
+        let hasVerticalAtNodeX = (nodeX - 1...nodeX + 1).contains { x in
+            isSnapGreenPixel(x: x, y: height - 8)
+        }
+        let hasHorizontalAtCenterMidY = (midY - 1...midY + 1).contains { y in
+            isSnapGreenPixel(x: 12, y: y)
+        }
+        let hasVerticalAtCenterMidX = (midX - 1...midX + 1).contains { x in
+            isSnapGreenPixel(x: x, y: height - 8)
+        }
+
+        #expect(hasHorizontalAtNodeY)
+        #expect(hasVerticalAtNodeX)
+        #expect(hasHorizontalAtCenterMidY == false)
+        #expect(hasVerticalAtCenterMidX == false)
     }
 }
 #endif

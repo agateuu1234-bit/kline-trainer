@@ -242,6 +242,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 // 纯 UI 状态）——绝不碰 engine，理由与上面这条早退存在的原因相同（`recordRenderBounds(.zero)`
                 // 会吞掉用户滚动位置，不可逆）。
                 engine.drawingSession.clearViewportMapper(panel: panel)
+                engine.drawingSession.setPreviewSource(nil, panel: panel)
                 refreshSelectionGeometryHint(engine: engine)
                 return
             }
@@ -265,10 +266,19 @@ public struct ChartContainerView: UIViewRepresentable {
                 // （`(y:0,minX:0,maxX:0)`），不是 nil。发布这种 mapper 会让几何门在"图根本没数据"时
                 // 仍判「可见」。故同样清掉、不发布。
                 session.clearViewportMapper(panel: panel)
+                session.setPreviewSource(nil, panel: panel)
             } else {
                 session.setViewportMapper(
                     CoordinateMapper(viewport: newState.viewport,
                                      displayScale: view.traitCollection.displayScale), panel: panel)
+                session.setPreviewSource(
+                    DrawingSession.LoupePreviewSource(
+                        viewport: newState.viewport,
+                        visibleCandles: newState.visibleCandles,
+                        displayScale: view.traitCollection.displayScale
+                    ),
+                    panel: panel
+                )
             }
             refreshSelectionGeometryHint(engine: engine)
         }
@@ -672,6 +682,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 draggingDrawing: drawing,
                 anchorIndex: owner.anchorIndex,
                 resolved: resolved,
+                magnification: session.loupeMagnification,
                 displayScale: view.traitCollection.displayScale,
                 timeRulerDays: view.renderState.timeRulerDays
             )
@@ -702,7 +713,8 @@ public struct ChartContainerView: UIViewRepresentable {
                           tool: tool,
                           visibleCandles: view.renderState.visibleCandles,
                           startIndex: viewport.startIndex,
-                          snapEnabled: session.snapEnabled)
+                          snapEnabled: session.snapEnabled,
+                          snapTargets: session.snapTargets)
                 else { nodeDragCandidate = nil; return }
                 // spec `:236`/`:665-667`：D135c 之后这一支**实际不可达**——B 压根选不中（全局选中
                 // 唯一，拖动要求「选择态 + 有选中」，到不了别的面板/线的 `.began` 占槽路径）——
@@ -733,7 +745,8 @@ public struct ChartContainerView: UIViewRepresentable {
                         tool: tool,
                         visibleCandles: renderState.visibleCandles,
                         startIndex: renderState.viewport.startIndex,
-                        snapEnabled: session.snapEnabled) else { return }
+                        snapEnabled: session.snapEnabled,
+                        snapTargets: session.snapTargets) else { return }
                 session.updateNodeDragPayload(resolved.payload)
                 session.setNodeDragTranslationX(translation.x)
                 syncLoupeForResolvedDrag(resolved, owner: owner, drawing: drawing, view: view, session: session)
@@ -757,7 +770,8 @@ public struct ChartContainerView: UIViewRepresentable {
                         tool: tool,
                         visibleCandles: renderState.visibleCandles,
                         startIndex: renderState.viewport.startIndex,
-                        snapEnabled: session.snapEnabled)?.payload ?? session.nodeDragPayload
+                        snapEnabled: session.snapEnabled,
+                        snapTargets: session.snapTargets)?.payload ?? session.nodeDragPayload
                     finalizeAndCommit(owner: owner, payload: payload)
                 case .ownedButGeometryUnavailable(let owner):
                     // ⭐⭐ 订正 2（Critical）本体：归属对得上，但 viewport/线/工具这一帧取不到——

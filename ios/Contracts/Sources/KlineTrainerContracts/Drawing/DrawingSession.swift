@@ -246,9 +246,24 @@ public final class DrawingSession {
     /// P4 周期线拖动期间的量化 K 线索引增量（仅渲染放大镜量化中心用）。
     @ObservationIgnored public private(set) var nodeDragQuantizedCandleDelta: Int?
     /// P4/P6 局内 K 线高低点磁吸开关（支持 init 注入及开局 seedGlobalDefaults，仅作用于当局）。
+    public struct LoupePreviewSource: Equatable, Sendable {
+        public let viewport: ChartViewport
+        public let visibleCandles: ArraySlice<KLineCandle>
+        public let displayScale: CGFloat
+
+        public init(viewport: ChartViewport, visibleCandles: ArraySlice<KLineCandle>, displayScale: CGFloat) {
+            self.viewport = viewport
+            self.visibleCandles = visibleCandles
+            self.displayScale = displayScale
+        }
+    }
+
     public private(set) var snapEnabled: Bool = true
+    public private(set) var snapTargets: DrawingSnapTargets = .all
+    public private(set) var loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification
     /// P4 局部放大镜瞬态快照；`@ObservationIgnored` 防 60fps 拖帧触发 SwiftUI body 重排，经 `loupeObserver` 直连 UIKit 重绘。
     @ObservationIgnored public private(set) var activeLoupeState: DrawingLoupeState?
+    @ObservationIgnored private var previewSources: [PanelId: LoupePreviewSource] = [:]
     @ObservationIgnored private var loupeObserverToken: UUID?
     @ObservationIgnored private var loupeObserver: ((DrawingLoupeState?) -> Void)?
 
@@ -285,6 +300,32 @@ public final class DrawingSession {
 
     func setSnapEnabled(_ enabled: Bool) {
         snapEnabled = enabled
+    }
+
+    func setSnapTargets(_ targets: DrawingSnapTargets) {
+        snapTargets = targets
+    }
+
+    func setLoupeMagnification(_ magnification: CGFloat) {
+        loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+    }
+
+    func setPreviewSource(_ source: LoupePreviewSource?, panel: PanelId) {
+        if let source {
+            previewSources[panel] = source
+        } else {
+            previewSources.removeValue(forKey: panel)
+        }
+    }
+
+    func previewSource(for preferredPanel: PanelId = .upper) -> LoupePreviewSource? {
+        if let exact = previewSources[preferredPanel] { return exact }
+        let fallback: PanelId = (preferredPanel == .upper) ? .lower : .upper
+        return previewSources[fallback]
+    }
+
+    func clearPreviewSources() {
+        previewSources.removeAll()
     }
 
     func setNodeDragQuantizedCandleDelta(_ delta: Int?) {
@@ -409,6 +450,8 @@ public final class DrawingSession {
     func seedGlobalDefaults(_ defaults: DrawingGlobalDefaults) {
         let normalized = defaults.normalized()
         snapEnabled = normalized.snapEnabled
+        snapTargets = normalized.snapTargets
+        loupeMagnification = normalized.loupeMagnification
         textDefaultStyle = normalized.textStyle
         stylesByTool = normalized.geometricStyles
         let targetTool = activeDrawingTool ?? .horizontal
@@ -491,8 +534,14 @@ public final class DrawingSession {
         textInputShields.removeAll()
     }
 
-    public init(snapEnabled: Bool = true) {
+    public init(
+        snapEnabled: Bool = true,
+        snapTargets: DrawingSnapTargets = .all,
+        loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification
+    ) {
         self.snapEnabled = snapEnabled
+        self.snapTargets = snapTargets
+        self.loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification)
     }
 
     /// 进入/保持画线会话并选定工具。同工具重复调用**幂等且不丢 pending**；
@@ -518,6 +567,7 @@ public final class DrawingSession {
         mode = .draw                              // 复位，防下次开会话继承旧态
         clearSelection()                          // D54 clause 1：退出画线模式即清空选中
         discardPendingAnchors()
+        clearPreviewSources()
         clearAllShields()   // 1a-iii Task2 模型不变量：退画线无残留盾（防死区拒收后续正常 tap）
     }
 

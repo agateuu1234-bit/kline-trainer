@@ -531,6 +531,8 @@ final class DefaultSettingsDAOTests: XCTestCase {
     func test_saveSettings_and_load_drawingGlobalDefaults_roundtrip_and_default_prunes_row() throws {
         var customDefaults = DrawingGlobalDefaults.default
         customDefaults.snapEnabled = false
+        customDefaults.snapTargets = DrawingSnapTargets(high: false, low: true, open: true, close: false)
+        customDefaults.loupeMagnification = 3.1
         for (idx, tool) in DrawingGlobalDefaults.geometricTools.enumerated() {
             var style = DrawingGlobalDefaults.factoryDefaultStyle(for: tool)
             style.thickness = (idx % 5) + 1
@@ -594,6 +596,8 @@ final class DefaultSettingsDAOTests: XCTestCase {
     func test_resetCapital_and_resetAllTrainingProgress_preserve_drawingGlobalDefaults() throws {
         var customDefaults = DrawingGlobalDefaults.default
         customDefaults.snapEnabled = false
+        customDefaults.snapTargets = DrawingSnapTargets(high: false, low: false, open: false, close: true)
+        customDefaults.loupeMagnification = 1.7
         var trend = DrawingGlobalDefaults.factoryDefaultStyle(for: .trend)
         trend.colorToken = .green
         customDefaults.setStyle(trend, for: .trend)
@@ -618,6 +622,8 @@ final class DefaultSettingsDAOTests: XCTestCase {
     func test_repairAllToDefaults_clears_drawingGlobalDefaults() throws {
         var customDefaults = DrawingGlobalDefaults.default
         customDefaults.snapEnabled = false
+        customDefaults.snapTargets = DrawingSnapTargets(high: false, low: true, open: false, close: false)
+        customDefaults.loupeMagnification = 3.4
         try db.saveSettings(AppSettings(
             commissionRate: 0.0002,
             minCommissionEnabled: false,

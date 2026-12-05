@@ -81,6 +81,11 @@ P3 文字工具与输入条布局不变量：.text 样式面板展开与输入�
 斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜
 locked == true 拒拖且不弹出放大镜
 DrawingLoupeContainerView 空状态保持隐藏，激活后可见并渲染非空像素
+P4.1：种子或局内修改 loupeMagnification = 2.8x 精确透传到 activeLoupeState.magnification
+P4.1：仅开收盘价 close 吸附命中「吸附 C」，全关或总关时 snapMatch == nil
+P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲染真实或兜底非空像素
+P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩
+P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
 真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验

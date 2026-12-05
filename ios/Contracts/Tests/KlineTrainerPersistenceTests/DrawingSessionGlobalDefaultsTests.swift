@@ -61,6 +61,8 @@ struct DrawingSessionGlobalDefaultsTests {
     private func makeCustomGlobalDefaults() -> DrawingGlobalDefaults {
         var defaults = DrawingGlobalDefaults.default
         defaults.snapEnabled = false
+        defaults.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
+        defaults.loupeMagnification = 2.9
 
         var h = DrawingDefaultStyle()
         h.lineSubType = .ray
@@ -91,6 +93,8 @@ struct DrawingSessionGlobalDefaultsTests {
 
     private func assertSessionMatchesCustom(_ session: DrawingSession, _ custom: DrawingGlobalDefaults) {
         #expect(session.snapEnabled == false)
+        #expect(session.snapTargets == custom.snapTargets)
+        #expect(session.loupeMagnification == custom.loupeMagnification)
         #expect(session.textDefaultStyle == custom.textStyle)
         #expect(session.defaultStyle == custom.style(for: .horizontal))
 
@@ -258,7 +262,12 @@ struct DrawingSessionGlobalDefaultsTests {
         firstEngine.drawingSession.setTextDefaultStyle(
             DrawingTextDefaultStyle(fontSize: 10, textColorToken: .red, textForm: .borderFilled)
         )
-        firstEngine.drawingSession.setSnapEnabled(true)
+        #expect(DrawingEditRouter.setSnapEnabled(true, engine: firstEngine))
+        #expect(DrawingEditRouter.setSnapTargets(.none, engine: firstEngine))
+        #expect(DrawingEditRouter.setLoupeMagnification(3.4, engine: firstEngine))
+        #expect(firstEngine.drawingSession.snapEnabled == true)
+        #expect(firstEngine.drawingSession.snapTargets == .none)
+        #expect(firstEngine.drawingSession.loupeMagnification == 3.4)
         try await coordinator.saveProgress(engine: firstEngine)
         await coordinator.endSession()
 

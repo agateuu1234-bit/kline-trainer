@@ -40,15 +40,12 @@ public struct SettingsDrawingDefaultsView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    previewCard
-                    parametersCard
-                }
-                .padding(16)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                drawingParametersCard
+                snapAndLoupeCard
             }
-            dockedBottomBar
+            .padding(16)
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("画线设置")
@@ -71,7 +68,7 @@ public struct SettingsDrawingDefaultsView: View {
             Button("仅恢复「\(selectedToolName)」默认") {
                 resetCurrentToolDefaults()
             }
-            Button("恢复全部画线默认（含吸附）", role: .destructive) {
+            Button("恢复全部画线默认（含吸附与倍率）", role: .destructive) {
                 resetAllDefaults()
             }
             Button("取消", role: .cancel) {}
@@ -113,14 +110,20 @@ private extension SettingsDrawingDefaultsView {
         settings.loadError == nil
     }
 
-    var previewCard: some View {
+    var drawingParametersCard: some View {
         let isCustom = draftDefaults.isCustomized(for: selectedTool)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(selectedToolName)
-                    .font(.system(size: 15, weight: .bold))
+                SettingsRowBadge(
+                    systemName: "pencil.and.ruler",
+                    color: HomeSurfaceTheme.accentColor(for: colorScheme)
+                )
+                Text("画线参数")
+                    .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-
+                Text(selectedToolName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
                 Text(isCustom ? "已自定义" : "系统默认")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(
@@ -136,9 +139,15 @@ private extension SettingsDrawingDefaultsView {
                             : HomeSurfaceTheme.mutedBackground(for: colorScheme),
                         in: Capsule()
                     )
-
                 Spacer(minLength: 6)
+                if !isEditingEnabled {
+                    Text("只读预览")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                }
             }
+
+            toolSelectorGrid
 
             SettingsDrawingPreviewCanvas(
                 tool: selectedTool,
@@ -154,32 +163,6 @@ private extension SettingsDrawingDefaultsView {
             )
             .font(.system(size: 11.5))
             .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            HomeSurfaceTheme.cardBackground(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
-        )
-    }
-
-    var parametersCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(selectedTool == .text ? "文字标注参数" : "画线默认参数")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                Spacer()
-                if !isEditingEnabled {
-                    Text("配置待恢复，只读预览")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
-                }
-            }
 
             #if canImport(UIKit)
             if selectedTool == .text {
@@ -227,45 +210,47 @@ private extension SettingsDrawingDefaultsView {
         )
     }
 
-    var dockedBottomBar: some View {
-        VStack(spacing: 10) {
-            Divider()
-            toolSelectorGrid
-                .padding(.horizontal, 12)
-
+    var snapAndLoupeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 SettingsRowBadge(
                     systemName: "magnet",
                     color: HomeSurfaceTheme.lossColor(for: colorScheme)
                 )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("吸附")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Text("训练中默认开启 K 线高低点吸附")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                }
-                Spacer(minLength: 8)
-                Toggle("吸附", isOn: snapBinding)
-                    .labelsHidden()
-                    .tint(HomeSurfaceTheme.lossColor(for: colorScheme))
-                    .disabled(!isEditingEnabled)
+                Text("吸附与放大镜")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                Spacer()
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                HomeSurfaceTheme.cardBackground(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+            DrawingSnapLoupeControlsView(
+                snapEnabled: draftDefaults.snapEnabled,
+                snapTargets: draftDefaults.snapTargets,
+                magnification: draftDefaults.loupeMagnification,
+                previewSource: nil,
+                effectiveScheme: effectiveScheme,
+                isEditingEnabled: isEditingEnabled,
+                onSetSnapEnabled: { v in
+                    applyDraftChange({ $0.snapEnabled = v }, debounced: false)
+                },
+                onSetSnapTargets: { t in
+                    applyDraftChange({ $0.snapTargets = t }, debounced: false)
+                },
+                onSetMagnification: { m in
+                    applyDraftChange({ $0.loupeMagnification = m }, debounced: true)
+                }
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
         }
-        .background(HomeSurfaceTheme.elevatedBackground(for: colorScheme))
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            HomeSurfaceTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
@@ -342,15 +327,6 @@ private extension SettingsDrawingDefaultsView {
         #else
         .accessibilityLabel(DrawingGlobalDefaults.toolDisplayName(for: tool))
         #endif
-    }
-
-    var snapBinding: Binding<Bool> {
-        Binding(
-            get: { draftDefaults.snapEnabled },
-            set: { newValue in
-                applyDraftChange({ $0.snapEnabled = newValue }, debounced: false)
-            }
-        )
     }
 
     func applyDraftChange(_ mutateDraft: (inout DrawingGlobalDefaults) -> Void, debounced: Bool) {
