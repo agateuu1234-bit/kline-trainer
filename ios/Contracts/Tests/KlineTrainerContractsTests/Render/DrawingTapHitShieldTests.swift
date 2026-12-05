@@ -652,8 +652,8 @@ extension DrawingTapHitShieldTests {
         let (handle, engine) = makeDrawingActiveChart()
         renderAndConverge(TrainingShellLayout(engine: engine, typeRowExpanded: true))
         let shield = try #require(shieldRectOf(engine, 1))
-        // 盾右缘之外 4pt（落在 8pt 透明边距带内）——用户看到的是「图表」，就该能画线。
-        let p = CGPoint(x: shield.maxX + 4, y: shield.midY)
+        // 盾右缘之外 1pt（落在 8pt 透明边距带内，且贴近右对齐末根 K 线中心）——用户看到的是「图表」，就该能画线。
+        let p = CGPoint(x: shield.maxX + 1, y: shield.midY)
         try #require(handle.renderState.viewport.mainChartFrame.contains(p),
                      "采样点必须落在可落线区，否则本测试无意义（假绿）")
         let c0 = engine.drawings.count
@@ -778,7 +778,7 @@ extension DrawingTapHitShieldTests {
             engine: engine, panel: .upper, bounds: CGRect(x: 0, y: 0, width: shieldTestPanelWidth, height: upperHeight))
         let vp = upperHandle.renderState.viewport
         let mapper = CoordinateMapper(viewport: vp, displayScale: upperHandle.kLineView.traitCollection.displayScale)
-        let gapPoint = CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2, y: 2)
+        let gapPoint = CGPoint(x: mapper.indexToX(vp.startIndex), y: 2)
         try #require(vp.mainChartFrame.contains(gapPoint), "采样点须落在可落线区，否则本测试证明不了任何事（假绿）")
 
         let c0 = engine.drawings.count

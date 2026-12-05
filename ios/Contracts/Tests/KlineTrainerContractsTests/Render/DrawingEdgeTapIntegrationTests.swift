@@ -41,7 +41,7 @@ struct DrawingEdgeTapIntegrationTests {
     private func candleCenterX(in view: KLineView) -> CGFloat {
         let vp = view.renderState.viewport
         return CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-            .indexToX(vp.startIndex) + vp.geometry.candleStep / 2
+            .indexToX(vp.startIndex)
     }
 
     private func mapper(for view: KLineView) -> CoordinateMapper {

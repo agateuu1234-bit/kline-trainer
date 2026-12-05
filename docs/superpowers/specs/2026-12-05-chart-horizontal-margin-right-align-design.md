@@ -197,6 +197,11 @@ public static func rezoomOffset(viewport: ChartViewport, currentIdx: Int,
    - `freeScrollingFocusOnFuturePinsToRevealedEdge()`、`freeScrollingFocusInvariantMidTickRevealedCandle()`：更新 `vpBefore/vpAfter.pixelShift` 为含 `margin + rightAlignShift` 的精确值及已揭示 `fx`（`tick=0` 时验证右对齐至 `W - 1.5 * step` 且 `scrollShift == 0`）。
 4. **`PanLinkageTests.swift` & `TrainingEnginePanLinkageTests.swift`**：
    - `PanLinkageTests.sameRoundTrip`、`preAxisZeroBucketRoundTripDoesNotCollapse` 与 `TrainingEnginePanLinkageTests.dragUpperDrivesLower`、`dragLowerDrivesUpper`：旧用例传 `offset: 300 / 250 / 50` 依赖 `800 / 80 = 10` 整除才成立 `abs(back - offset) < 1e-6`。应改为使用动态 `30 * step` / `25 * step` / `5 * step`（或 `W = 820` 整除宽度），以保持「整根步长精确 1:1 往返」的原始测试强度而不降级为 1-step 容差。
+5. **`DrawingEdgeTapIntegrationTests.swift`**（UIKit/Catalyst 集成测试）：
+   - `candleCenterX(in:)` 原写法 `mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2` 错误多加了半步长（`indexToX` 本身已返回 K 线中心）；在少根数右对齐（`TrainingEngine.preview()` `visibleCount == 1`）时，`+ candleStep / 2` 会跨过 `0.5 * step` 边界导致 `nearestIndex` 落到未揭示/越界索引并 fail-closed 拒收，修正为直接使用 `.indexToX(vp.startIndex)`（保留所有 `@Test` 名与断言强度）。
+6. **`DrawingTapHitShieldTests.swift`**（UIKit/Catalyst 集成测试）：
+   - `transparentGutterOutsideVisiblePanelStillCommits_inputLayer`：原采样点 `x = shield.maxX + 4`（`386pt`）在 B1 右留白 `1.5 * candleStep`（约 `7.13pt`，末根中心 `383pt`）下超过半步长边界而被 `nearestIndex` fail-closed 拦截；调整为 `shield.maxX + 1`（`383pt`），仍严格处于右缘 `8pt` 透明外边距内且贴合末根中心。
+   - `toggleWithIdenticalGeometryEventuallySettles`：`gapPoint.x` 原写法多加 `+ vp.geometry.candleStep / 2` 使坐标从 `indexToX(vp.startIndex) ≈ 7pt` 右移至 `9.38pt` 而落入 `minX == 8pt` 的面板盾内；移除多余 `+ vp.geometry.candleStep / 2`（保留原有 `@Test` 名与 `152` UIKit 基线）。
 
 ---
 
