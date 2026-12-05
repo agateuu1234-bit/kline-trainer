@@ -223,6 +223,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.drawingSession.selectedDrawingID
             _ = engine.drawingSession.selectedNodeIndex
             _ = engine.drawingSession.drawModeFocusedNodeIndex
+            _ = engine.drawingSession.polylineDraftFocusedNodeIndex
             _ = engine.drawingSession.nodeDragOwner
             _ = engine.drawingSession.pendingAnchors
             _ = engine.drawingSession.pendingAnchorPanel
@@ -442,6 +443,13 @@ public struct ChartContainerView: UIViewRepresentable {
             case .draw:
                 // D174 2A：画线态拖动节点进行中，忽略另一指的误触落锚
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
+                // A1 Task 6：折线草稿态轻点已有节点切换 ◎ 焦点并吞掉落锚，节点外继续走加锚流程
+                if DrawingEditRouter.handlePolylineDraftNodeTapIfHit(
+                    point: point, panel: panel, mapper: mapper, engine: engine
+                ) {
+                    rebuildRenderState(bounds: view.bounds)
+                    return
+                }
                 let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
                 guard let anchor = inputController.tapToAnchor(at: point, panel: ps, mapper: mapper) else { return }
                 if tool == .text {
@@ -516,54 +524,73 @@ public struct ChartContainerView: UIViewRepresentable {
             guard let engine, let view else { return }
             let vp = view.renderState.viewport
             guard vp.geometry.candleStep > 0 else { return }
-            guard DrawingEditRouter.nodeDragPreconditions(engine: engine, panel: panel, point: point)
-            else { return }
-            guard let id = engine.drawingSession.selectedDrawingID,
-                  let drawing = RenderStateBuilder.visibleDrawings(
-                      engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-                      .last(where: { $0.id == id }),
-                  let tool = KLineView.drawingTools[drawing.toolType] else { return }
-            let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-            if drawing.toolType == .text {
-                if let idx = DrawingNodeGeometry.hitTestNode(
-                    point: point, drawing: drawing, mapper: mapper,
-                    isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
-                    maxAnchors: tool.requiredAnchors.upperBound) {
+            if DrawingEditRouter.nodeDragPreconditions(engine: engine, panel: panel, point: point) {
+                guard let id = engine.drawingSession.selectedDrawingID,
+                      let drawing = RenderStateBuilder.visibleDrawings(
+                          engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
+                          .last(where: { $0.id == id }),
+                      let tool = KLineView.drawingTools[drawing.toolType] else { return }
+                let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
+                if drawing.toolType == .text {
+                    if let idx = DrawingNodeGeometry.hitTestNode(
+                        point: point, drawing: drawing, mapper: mapper,
+                        isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
+                        maxAnchors: tool.requiredAnchors.upperBound) {
+                        nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
+                                                  grabPoint: point, mode: .textTail)
+                    } else if TextTool.hitTestBody(drawing: drawing, point: point, mapper: mapper) {
+                        nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
+                                                  grabPoint: point, mode: .textTranslate)
+                    }
+                } else if DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType) {
+                    guard let idx = DrawingNodeGeometry.hitTestNode(
+                        point: point, drawing: drawing, mapper: mapper,
+                        isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
+                        maxAnchors: tool.requiredAnchors.upperBound) else { return }
+                    let dragMode: DrawingSession.NodeDragMode = (drawing.toolType == .timeRuler)
+                        ? .timeRulerHorizontal : .singleAnchor
                     nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
-                                              grabPoint: point, mode: .textTail)
-                } else if TextTool.hitTestBody(drawing: drawing, point: point, mapper: mapper) {
-                    nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
-                                              grabPoint: point, mode: .textTranslate)
-                }
-            } else if DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType) {
-                guard let idx = DrawingNodeGeometry.hitTestNode(
-                    point: point, drawing: drawing, mapper: mapper,
-                    isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
-                    maxAnchors: tool.requiredAnchors.upperBound) else { return }
-                let dragMode: DrawingSession.NodeDragMode = (drawing.toolType == .timeRuler)
-                    ? .timeRulerHorizontal : .singleAnchor
-                nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
-                                          grabPoint: point, mode: dragMode)
-            } else if drawing.toolType == .cycle {
-                guard let role = CycleLineTool.hitRole(drawing: drawing, point: point, mapper: mapper) else { return }
-                switch role {
-                case .secondLine:
-                    nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 1,
-                                              grabPoint: point, mode: .cycleSpacing)
-                case .otherLine:
+                                              grabPoint: point, mode: dragMode)
+                } else if drawing.toolType == .cycle {
+                    guard let role = CycleLineTool.hitRole(drawing: drawing, point: point, mapper: mapper) else { return }
+                    switch role {
+                    case .secondLine:
+                        nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 1,
+                                                  grabPoint: point, mode: .cycleSpacing)
+                    case .otherLine:
+                        nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
+                                                  grabPoint: point, mode: .translateAll)
+                    }
+                } else if drawing.toolType == .fib {
+                    guard FibonacciTimeTool.hitsVisibleLine(drawing: drawing, point: point, mapper: mapper) else { return }
                     nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
                                               grabPoint: point, mode: .translateAll)
                 }
-            } else if drawing.toolType == .fib {
-                guard FibonacciTimeTool.hitsVisibleLine(drawing: drawing, point: point, mapper: mapper) else { return }
-                nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: 0,
-                                          grabPoint: point, mode: .translateAll)
+            } else if DrawingEditRouter.polylineDraftNodeDragPreconditions(engine: engine, panel: panel, point: point) {
+                let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
+                guard let idx = DrawingPendingGeometry.hitTestNode(
+                    anchors: engine.drawingSession.pendingAnchors,
+                    point: point,
+                    mapper: mapper
+                ) else { return }
+                nodeDragCandidate = .init(
+                    panel: panel,
+                    drawingID: DrawingSession.polylineDraftPreviewID,
+                    anchorIndex: idx,
+                    grabPoint: point,
+                    mode: .polylineDraftAnchor
+                )
             }
         }
 
         /// pan `.began` 的 **fail-closed 复核**（D134e）。⛔ **不重做任何几何命中**（D140b）。
         private func acceptNodeDragCandidate() -> Bool {
             guard let engine, let c = nodeDragCandidate else { return false }
+            if c.mode == .polylineDraftAnchor {
+                return DrawingEditRouter.polylineDraftNodeDragPreconditions(
+                    engine: engine, panel: panel, point: c.grabPoint
+                ) && engine.drawingSession.pendingAnchors.indices.contains(c.anchorIndex)
+            }
             guard DrawingEditRouter.nodeDragPreconditions(
                     engine: engine, panel: panel, point: c.grabPoint) else { return false }
             guard engine.drawingSession.selectedDrawingID == c.drawingID else { return false }
@@ -613,6 +640,9 @@ public struct ChartContainerView: UIViewRepresentable {
             /// 几何/工具都齐——正常相位可以继续算这一帧。
             case ready(owner: DrawingSession.NodeDragOwner, drawing: DrawingObject,
                        tool: any DrawingTool, mapper: CoordinateMapper)
+            /// 折线草稿锚点拖动就绪——几何基准来自 `session.pendingAnchors`。
+            case readyPending(owner: DrawingSession.NodeDragOwner, anchors: [DrawingAnchor],
+                              mapper: CoordinateMapper)
             /// ⚠️ 订正 2：归属**对得上**，但 viewport/线/工具任一取不到——**仍然是本面板正在进行的拖动**，
             /// 调用方（终止相位）必须无条件收尾，⛔ 不许当成「忽略」处理。
             case ownedButGeometryUnavailable(owner: DrawingSession.NodeDragOwner)
@@ -624,6 +654,28 @@ public struct ChartContainerView: UIViewRepresentable {
             let session = engine.drawingSession
             // ① 先判来源：槽非空 且 本次回调来自 nodeDrag.panel。
             guard let owner = session.nodeDragOwner, owner.panel == panel else { return .notOurs }
+            if owner.mode == .polylineDraftAnchor {
+                guard session.drawingModeActive,
+                      session.mode == .draw,
+                      session.activeDrawingTool == .polyline,
+                      session.isPolylineDraftActive,
+                      owner.panel == session.pendingAnchorPanel,
+                      owner.drawingID == DrawingSession.polylineDraftPreviewID
+                else {
+                    finalizeNodeDragInPlace(owner)
+                    return .finalized
+                }
+                let viewport = view.renderState.viewport
+                guard viewport.geometry.candleStep > 0,
+                      session.pendingAnchors.indices.contains(owner.anchorIndex)
+                else { return .ownedButGeometryUnavailable(owner: owner) }
+                return .readyPending(
+                    owner: owner,
+                    anchors: session.pendingAnchors,
+                    mapper: CoordinateMapper(viewport: viewport,
+                                             displayScale: view.traitCollection.displayScale)
+                )
+            }
             // ② 再判归属：(owner.panel, owner.drawingID) == (selectedPanel, selectedDrawingID)。
             guard owner.drawingID == session.selectedDrawingID,
                   owner.panel == session.selectedPanel else {
@@ -643,7 +695,8 @@ public struct ChartContainerView: UIViewRepresentable {
         /// （fail-closed，D138 既有纪律）。`finalizeNodeDragInPlace`（D135b ②）与 `.ended`/`.cancelled`
         /// 的收尾分支**共用**本函数，⛔ 不三处各写一遍。
         private func finalizeAndCommit(owner: DrawingSession.NodeDragOwner,
-                                       payload: DrawingSession.NodeDragPayload?) {
+                                       payload: DrawingSession.NodeDragPayload?,
+                                       commitDraftMove: Bool = false) {
             guard let engine else { return }
             engine.drawingSession.endNodeDrag()
             switch payload {
@@ -653,6 +706,10 @@ public struct ChartContainerView: UIViewRepresentable {
                 _ = engine.updateDrawingAnchors(id: owner.drawingID, anchors: anchors)
             case .textGeometry(let anchor, let tail):
                 _ = engine.updateDrawingTextGeometry(id: owner.drawingID, anchor: anchor, tailAnchor: tail)
+            case .polylineDraft(_, let current):
+                if commitDraftMove {
+                    engine.drawingSession.commitPolylineDraftNodeMove(index: owner.anchorIndex, to: current)
+                }
             case nil:
                 break
             }
@@ -662,7 +719,7 @@ public struct ChartContainerView: UIViewRepresentable {
         /// `nodeDragPayload`（上一帧已夹取好的完整载荷），⛔ 不重新算几何——这是「归属已经不对得上」的分支，
         /// 没有可信的「本帧 translation」可用。
         private func finalizeNodeDragInPlace(_ owner: DrawingSession.NodeDragOwner) {
-            finalizeAndCommit(owner: owner, payload: engine?.drawingSession.nodeDragPayload)
+            finalizeAndCommit(owner: owner, payload: engine?.drawingSession.nodeDragPayload, commitDraftMove: false)
         }
 
         private func syncLoupeForResolvedDrag(
@@ -689,6 +746,84 @@ public struct ChartContainerView: UIViewRepresentable {
             session.setActiveLoupeState(state)
         }
 
+        private func syncLoupeForResolvedPendingDrag(
+            _ resolved: ResolvedNodeDrag,
+            owner: DrawingSession.NodeDragOwner,
+            anchors: [DrawingAnchor],
+            view: KLineView,
+            session: DrawingSession
+        ) {
+            session.setNodeDragQuantizedCandleDelta(resolved.quantizedCandleDelta)
+            let state = DrawingLoupeLayout.buildPendingPolylineState(
+                sourcePanel: panel,
+                scheme: view.resolvedColorScheme,
+                sourceViewport: view.renderState.viewport,
+                visibleCandles: view.renderState.visibleCandles,
+                baseDrawings: view.renderState.drawings,
+                basePendingAnchors: anchors,
+                pendingStyle: session.defaultStyle,
+                anchorIndex: owner.anchorIndex,
+                resolved: resolved,
+                magnification: session.loupeMagnification,
+                displayScale: view.traitCollection.displayScale,
+                timeRulerDays: view.renderState.timeRulerDays
+            )
+            session.setActiveLoupeState(state)
+        }
+
+        private enum BeganNodeDragResolution {
+            case drawing(resolved: ResolvedNodeDrag, drawing: DrawingObject)
+            case pendingDraft(resolved: ResolvedNodeDrag, anchors: [DrawingAnchor])
+
+            var resolved: ResolvedNodeDrag {
+                switch self {
+                case .drawing(let resolved, _), .pendingDraft(let resolved, _):
+                    return resolved
+                }
+            }
+        }
+
+        private func resolveBeganNodeDrag(
+            candidate c: DrawingSession.NodeDragOwner,
+            translation: CGPoint,
+            mapper: CoordinateMapper,
+            viewport: ChartViewport,
+            view: KLineView,
+            engine: TrainingEngine
+        ) -> BeganNodeDragResolution? {
+            let session = engine.drawingSession
+            if c.mode == .polylineDraftAnchor {
+                guard DrawingEditRouter.polylineDraftNodeDragPreconditions(engine: engine, panel: panel, point: c.grabPoint) else {
+                    return nil
+                }
+                let anchors = session.pendingAnchors
+                guard let resolved = DrawingNodeDrag.resolvePendingPayload(
+                    anchors: anchors,
+                    anchorIndex: c.anchorIndex,
+                    translation: translation,
+                    mapper: mapper,
+                    visibleCandles: view.renderState.visibleCandles,
+                    startIndex: viewport.startIndex,
+                    snapEnabled: session.snapEnabled,
+                    snapTargets: session.snapTargets
+                ) else { return nil }
+                return .pendingDraft(resolved: resolved, anchors: anchors)
+            }
+            guard let (drawing, tool) = committedDraggableDrawing(drawingID: c.drawingID),
+                  let resolved = DrawingNodeDrag.resolvePayload(
+                      drawing: drawing,
+                      owner: c,
+                      translation: translation,
+                      mapper: mapper,
+                      tool: tool,
+                      visibleCandles: view.renderState.visibleCandles,
+                      startIndex: viewport.startIndex,
+                      snapEnabled: session.snapEnabled,
+                      snapTargets: session.snapTargets
+                  ) else { return nil }
+            return .drawing(resolved: resolved, drawing: drawing)
+        }
+
         /// P1c 第 3 片：节点拖动的三个相位。**唯一**调用 `updateDrawingAnchor` / `updateDrawingAnchors` 的生产路径。
         private func handleNodeDrag(translation: CGPoint, phase: GesturePhase) {
             guard let engine, let view else { return }
@@ -701,58 +836,70 @@ public struct ChartContainerView: UIViewRepresentable {
                 let viewport = view.renderState.viewport
                 guard viewport.geometry.candleStep > 0 else { return }
                 let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
-                // 几何基准用 `committedDraggableDrawing`（提交值 + 可见性判据），理由见该函数头注；
-                // 本相位是否受 Task 10 覆盖影响与此无关（下面那道 fail-closed 兜底才是唯一相关的事）。
                 guard let c = nodeDragCandidate,
-                      let (drawing, tool) = committedDraggableDrawing(drawingID: c.drawingID),
-                      let resolved = DrawingNodeDrag.resolvePayload(
-                          drawing: drawing,
-                          owner: c,
+                      let began = resolveBeganNodeDrag(
+                          candidate: c,
                           translation: translation,
                           mapper: mapper,
-                          tool: tool,
-                          visibleCandles: view.renderState.visibleCandles,
-                          startIndex: viewport.startIndex,
-                          snapEnabled: session.snapEnabled,
-                          snapTargets: session.snapTargets)
+                          viewport: viewport,
+                          view: view,
+                          engine: engine
+                      )
                 else { nodeDragCandidate = nil; return }
-                // spec `:236`/`:665-667`：D135c 之后这一支**实际不可达**——B 压根选不中（全局选中
-                // 唯一，拖动要求「选择态 + 有选中」，到不了别的面板/线的 `.began` 占槽路径）——
-                // 但 spec 明令**保留为 fail-closed 兜底**：① 将来放宽 D135c（允许拖动中换选中）时，
-                // 这是唯一能在下一次 `.began` 收掉残留槽的地方；② 槽一旦因任何原因残留（终止相位
-                // 丢失、面板视图在拖动中被 SwiftUI 重建导致 Coordinator 换人），Task 7 的十道写入门
-                // 会把底栏永久锁灰，而 `handleDrawingTap` 的 `.select` 分支又被**同一道门**挡住 ⇒
-                // 点图表也解不开，用户只能切模式/退出画线自救——这一支堵住的正是「静默丢掉上一次
-                // 调整、且界面卡死」这个后果。⛔ 不得因为测不了就删掉它，⛔ 也不得假装测到了。
                 if let staleOwner = session.nodeDragOwner {
                     finalizeNodeDragInPlace(staleOwner)
                 }
-                session.beginNodeDrag(c, payload: resolved.payload)
+                session.beginNodeDrag(c, payload: began.resolved.payload)
                 session.setNodeDragTranslationX(translation.x)
-                syncLoupeForResolvedDrag(resolved, owner: c, drawing: drawing, view: view, session: session)
+                switch began {
+                case .drawing(let resolved, let drawing):
+                    syncLoupeForResolvedDrag(resolved, owner: c, drawing: drawing, view: view, session: session)
+                case .pendingDraft(let resolved, let anchors):
+                    session.focusPolylineDraftNode(at: c.anchorIndex)
+                    syncLoupeForResolvedPendingDrag(resolved, owner: c, anchors: anchors, view: view, session: session)
+                }
                 nodeDragCandidate = nil                 // 候选已被消费（D140b 第三行）
                 rebuildRenderState(bounds: view.bounds)
 
             case .changed:
-                guard case .ready(let owner, let drawing, let tool, let mapper) = activeNodeDrag()
-                else { return }
-                let renderState = view.renderState
-                guard let resolved = DrawingNodeDrag.resolvePayload(
-                        drawing: drawing,
-                        owner: owner,
-                        translation: translation,
-                        mapper: mapper,
-                        tool: tool,
-                        visibleCandles: renderState.visibleCandles,
-                        startIndex: renderState.viewport.startIndex,
-                        snapEnabled: session.snapEnabled,
-                        snapTargets: session.snapTargets) else { return }
-                session.updateNodeDragPayload(resolved.payload)
-                session.setNodeDragTranslationX(translation.x)
-                syncLoupeForResolvedDrag(resolved, owner: owner, drawing: drawing, view: view, session: session)
-                rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
+                switch activeNodeDrag() {
+                case .notOurs, .finalized, .ownedButGeometryUnavailable:
+                    return
+                case .ready(let owner, let drawing, let tool, let mapper):
+                    let renderState = view.renderState
+                    guard let resolved = DrawingNodeDrag.resolvePayload(
+                            drawing: drawing,
+                            owner: owner,
+                            translation: translation,
+                            mapper: mapper,
+                            tool: tool,
+                            visibleCandles: renderState.visibleCandles,
+                            startIndex: renderState.viewport.startIndex,
+                            snapEnabled: session.snapEnabled,
+                            snapTargets: session.snapTargets) else { return }
+                    session.updateNodeDragPayload(resolved.payload)
+                    session.setNodeDragTranslationX(translation.x)
+                    syncLoupeForResolvedDrag(resolved, owner: owner, drawing: drawing, view: view, session: session)
+                    rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
+                case .readyPending(let owner, let anchors, let mapper):
+                    let renderState = view.renderState
+                    guard let resolved = DrawingNodeDrag.resolvePendingPayload(
+                            anchors: anchors,
+                            anchorIndex: owner.anchorIndex,
+                            translation: translation,
+                            mapper: mapper,
+                            visibleCandles: renderState.visibleCandles,
+                            startIndex: renderState.viewport.startIndex,
+                            snapEnabled: session.snapEnabled,
+                            snapTargets: session.snapTargets) else { return }
+                    session.updateNodeDragPayload(resolved.payload)
+                    session.setNodeDragTranslationX(translation.x)
+                    syncLoupeForResolvedPendingDrag(resolved, owner: owner, anchors: anchors, view: view, session: session)
+                    rebuildRenderState(bounds: view.bounds)
+                }
 
             case .ended, .cancelled:
+                let isCommitPhase = (phase == .ended)
                 switch activeNodeDrag() {
                 case .notOurs:
                     return                                // ① 陈旧回调/别人的槽 —— 不碰任何状态
@@ -772,12 +919,24 @@ public struct ChartContainerView: UIViewRepresentable {
                         startIndex: renderState.viewport.startIndex,
                         snapEnabled: session.snapEnabled,
                         snapTargets: session.snapTargets)?.payload ?? session.nodeDragPayload
-                    finalizeAndCommit(owner: owner, payload: payload)
+                    finalizeAndCommit(owner: owner, payload: payload, commitDraftMove: isCommitPhase)
+                case .readyPending(let owner, let anchors, let mapper):
+                    let renderState = view.renderState
+                    let payload = DrawingNodeDrag.resolvePendingPayload(
+                        anchors: anchors,
+                        anchorIndex: owner.anchorIndex,
+                        translation: translation,
+                        mapper: mapper,
+                        visibleCandles: renderState.visibleCandles,
+                        startIndex: renderState.viewport.startIndex,
+                        snapEnabled: session.snapEnabled,
+                        snapTargets: session.snapTargets)?.payload ?? session.nodeDragPayload
+                    finalizeAndCommit(owner: owner, payload: payload, commitDraftMove: isCommitPhase)
                 case .ownedButGeometryUnavailable(let owner):
                     // ⭐⭐ 订正 2（Critical）本体：归属对得上，但 viewport/线/工具这一帧取不到——
                     //   仍必须无条件收尾，⛔ 不许 `return` 丢在这里不管，否则 nodeDragOwner 残留，
                     //   Task 7 的十道写入门把底栏永久锁灰（界面卡死，不是"这次拖动失败"）。
-                    finalizeAndCommit(owner: owner, payload: session.nodeDragPayload)
+                    finalizeAndCommit(owner: owner, payload: session.nodeDragPayload, commitDraftMove: isCommitPhase)
                 }
                 rebuildRenderState(bounds: view.bounds)
             }

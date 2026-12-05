@@ -554,6 +554,36 @@ struct DrawDrawingsDispatchTests {
         #expect(hasInk(x: x1, cgY: y1 - 6), "最新锚点 a1 实心圆外应有同墨靶环")
     }
 
+    @Test("A1 Task 4：drawPendingDrawing 支持显式 selectedNodeIndex 将 ◎ 外环画在被拖动或被选中的旧锚点")
+    func drawPendingDrawingHighlightsExplicitSelectedNodeIndex() {
+        let w = 320, h = 200
+        let mapper = makeMapperFixture()
+        let a0 = DrawingAnchor(period: .m60, candleIndex: 8, price: 130)
+        let a1 = DrawingAnchor(period: .m60, candleIndex: 24, price: 170)
+
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let view = makeViewFixture()
+        view.drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: [a0, a1],
+                                scheme: .light, colorToken: .orange,
+                                thickness: 1, lineStyle: .solid,
+                                selectedNodeIndex: 0)
+
+        let y0 = Int(mapper.priceToY(130).rounded())
+        let y1 = Int(mapper.priceToY(170).rounded())
+        let x0 = Int(mapper.indexToX(8).rounded())
+        let x1 = Int(mapper.indexToX(24).rounded())
+        func hasInk(x: Int, cgY: Int) -> Bool {
+            let row = h - 1 - cgY
+            guard row >= 0, row < h, x >= 0, x < w else { return false }
+            return data[(row * w + x) * 4 + 3] > 76
+        }
+        #expect(hasInk(x: x0, cgY: y0 + 6), "显式聚焦 index 0 时 a0 实心圆外应有 ◎ 外环")
+        #expect(!hasInk(x: x1, cgY: y1 - 6), "未聚焦的最新锚点 a1 实心圆外不得有 ◎ 外环")
+    }
+
     @Test("P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyleParams(.golden/.wave) 正常实例化")
     func goldenAndWaveOverlayAndStyleParamsInstantiation() {
         for tool in [DrawingToolType.golden, .wave] {

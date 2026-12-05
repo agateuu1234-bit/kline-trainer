@@ -206,7 +206,31 @@ extension KLineView {
                             scheme: AppColorScheme,
                             colorToken: DrawingColorToken,
                             thickness: Int,
-                            lineStyle: LineStyle) {
+                            lineStyle: LineStyle,
+                            selectedNodeIndex: Int? = nil) {
+        let effectiveSelected = selectedNodeIndex ?? (pendingAnchors.isEmpty ? nil : pendingAnchors.count - 1)
+        Self.drawPendingElements(
+            ctx: ctx,
+            mapper: mapper,
+            pendingAnchors: pendingAnchors,
+            scheme: scheme,
+            colorToken: colorToken,
+            thickness: thickness,
+            lineStyle: lineStyle,
+            selectedNodeIndex: effectiveSelected
+        )
+    }
+
+    /// A1：共享草稿线段 + 节点 + 聚焦环绘制助手（主图与放大镜画布共用，零重复）。
+    static func drawPendingElements(ctx: CGContext,
+                                    mapper: CoordinateMapper,
+                                    pendingAnchors: [DrawingAnchor],
+                                    scheme: AppColorScheme,
+                                    colorToken: DrawingColorToken,
+                                    thickness: Int,
+                                    lineStyle: LineStyle,
+                                    selectedNodeIndex: Int?,
+                                    includeNodes: Bool = true) {
         let elements = DrawingPendingGeometry.elements(anchors: pendingAnchors, mapper: mapper)
         if !elements.segments.isEmpty {
             let rgba = DrawingColorResolver.resolve(colorToken, scheme: scheme)
@@ -226,10 +250,12 @@ extension KLineView {
             }
             ctx.restoreGState()
         }
-        DrawingNodeRenderer.draw(ctx: ctx, marks: elements.marks, scheme: scheme,
-                                 clipTo: mapper.viewport.mainChartFrame,
-                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: thickness),
-                                 selectedNodeIndex: pendingAnchors.isEmpty ? nil : pendingAnchors.count - 1)
+        if includeNodes {
+            DrawingNodeRenderer.draw(ctx: ctx, marks: elements.marks, scheme: scheme,
+                                     clipTo: mapper.viewport.mainChartFrame,
+                                     diameter: DrawingNodeGeometry.visualDiameter(forThickness: thickness),
+                                     selectedNodeIndex: selectedNodeIndex)
+        }
     }
 }
 
