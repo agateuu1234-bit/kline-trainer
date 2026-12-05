@@ -264,4 +264,44 @@ struct NodeDragEditRouterGateTests {
                 "③ 锚点是松手那一刻的值")
         #expect(e.drawings.first(where: { $0.id == "A" })?.locked == false)
     }
+
+    @Test("P3：applyPanelTextStyleMutation / applyTextStyle / commitOrCancelTextEdit 在拖动中一律被门拒")
+    func textStyleAndCommitAreBlockedDuringDrag() {
+        let e = TrainingEngine.preview()
+        let p = e.upperPanel.period
+        let txt = DrawingObject(
+            id: "T1", toolType: .text,
+            anchors: [DrawingAnchor(period: p, candleIndex: 0, price: 50)],
+            isExtended: false, panelPosition: 0, revealTick: 0, period: p,
+            colorToken: .orange, text: "标注", fontSize: 14,
+            textColorToken: .orange, textForm: .borderTransparent,
+            tailAnchor: DrawingAnchor(period: p, candleIndex: 1, price: 40)
+        )
+        #expect(e.appendDrawing(txt) == true)
+        e.toggleDrawingMode()
+        e.drawingSession.setMode(.select)
+        e.drawingSession.setSelection(id: "T1", panel: .upper)
+        e.drawingSession.setViewportMapper(mapper(), panel: .upper)
+        e.drawingSession.beginTextEditing(drawing: txt, panel: .upper, keyboardFocused: false)
+        e.drawingSession.updateTextDraft("改后字")
+
+        let beforeDrawings = e.drawings
+        let revBefore = e.drawingsRevision
+        let textDefaultBefore = e.drawingSession.textDefaultStyle
+
+        e.drawingSession.beginNodeDrag(
+            .init(panel: .upper, drawingID: "T1", anchorIndex: 0, grabPoint: .zero, mode: .textTranslate),
+            payload: .textGeometry(anchor: txt.anchors[0], tailAnchor: txt.tailAnchor)
+        )
+        DrawingEditRouter.applyPanelTextStyleMutation({ $0.fontSize = 22 }, engine: e)
+        var s = DrawingEditRouter.panelTextStyle(engine: e)
+        s.textColorToken = .blue
+        #expect(DrawingEditRouter.applyTextStyle(s, engine: e) == false)
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e) == false)
+        e.drawingSession.endNodeDrag()
+
+        #expect(e.drawingSession.textDefaultStyle == textDefaultBefore)
+        expectDrawingsUnchanged(e, beforeDrawings, revisionBefore: revBefore)
+        #expect(e.drawingSession.isTextEditingActive == true)
+    }
 }

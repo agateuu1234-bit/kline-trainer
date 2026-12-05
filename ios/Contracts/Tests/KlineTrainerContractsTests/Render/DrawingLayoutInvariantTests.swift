@@ -70,20 +70,36 @@ struct DrawingLayoutInvariantTests {
     /// (isDrawingActive, typeRowExpanded) 驱动：训练/收起态 overlay 门不成立（无类型行），展开态真渲染
     /// 类型行 overlay——证明它不改容器尺寸。
     @MainActor
-    private func chartFrame(isDrawing: Bool, expanded: Bool, position: DrawingStylePanelPosition = .bottom) throws -> CGRect {
+    private func chartFrame(
+        isDrawing: Bool,
+        expanded: Bool,
+        position: DrawingStylePanelPosition = .bottom,
+        toolType: DrawingToolType = .horizontal,
+        showsTextInputBar: Bool = false
+    ) throws -> CGRect {
         let engine = TrainingEngine.preview()
+        if showsTextInputBar {
+            engine.beginDrawingSession(tool: .text)
+            engine.drawingSession.beginTextCreation(
+                panel: .lower,
+                anchor: DrawingAnchor(period: .m60, candleIndex: 5, price: 10),
+                tailAnchor: nil,
+                style: DrawingTextDefaultStyle()
+            )
+        }
         let box = FrameBox()
         // P1b-1a-iii 回归修复：ChartPanelsContainer 现只收一个收敛后的 stylePanelVisible 参数——
         // showsTradeButtons 恒 true（这是交易态类型行能出现的前提，正是要测的场景），三态由
-        // (isDrawing, expanded) 驱动，调用处自己算好三 bool 合取传入。
+        // (isDrawing, expanded, !showsTextInputBar) 驱动，调用处自己算好布尔合取传入。
         let measured = ChartPanelsContainer(
             engine: engine,
-            stylePanelVisible: isDrawing && expanded,
+            stylePanelVisible: isDrawing && expanded && !showsTextInputBar,
             scheme: .light,                 // 测试固定日间，避免随宿主外观漂移
             stylePanelPosition: position,   // Task4：四态断言需要覆盖 .top（参数化，默认 .bottom 保三态断言不变）
-            style: DrawingDefaultStyle(), styleEnabled: true, toolType: .horizontal, onStyleChange: { _ in },  // 本测试不驱动样式，占位值
+            style: DrawingDefaultStyle(), styleEnabled: true, toolType: toolType, onStyleChange: { _ in },
             onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅
+            showsTextInputBar: showsTextInputBar,
             upperPanel: { Color.clear.frame(width: invariantPanelWidth, height: invariantPanelHeight) },
             lowerPanel: { Color.clear.frame(width: invariantPanelWidth, height: invariantPanelHeight) })
             .coordinateSpace(name: measureRoot)
@@ -111,6 +127,18 @@ struct DrawingLayoutInvariantTests {
         #expect(collapsed == training)
         #expect(bottom == training,  "展开(下半区)改变了图表容器尺寸 → 面板在挤压 K 线，不是 overlay")
         #expect(top == training,     "切到上半区改变了图表容器尺寸 → 面板在挤压 K 线，不是 overlay")
+    }
+
+    @Test("P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等")
+    @MainActor
+    func chartFrameIdenticalDuringTextStylePanelAndTextInputBar() throws {
+        let training = try chartFrame(isDrawing: false, expanded: false)
+        let textPanelBottom = try chartFrame(isDrawing: true, expanded: true, position: .bottom, toolType: .text)
+        let textPanelTop = try chartFrame(isDrawing: true, expanded: true, position: .top, toolType: .text)
+        let textInputActive = try chartFrame(isDrawing: true, expanded: true, toolType: .text, showsTextInputBar: true)
+        #expect(textPanelBottom == training)
+        #expect(textPanelTop == training)
+        #expect(textInputActive == training)
     }
 
     // ── 补充源码快检（快检，非达标判据——阻塞判据是上面的 hosted 几何测试）──

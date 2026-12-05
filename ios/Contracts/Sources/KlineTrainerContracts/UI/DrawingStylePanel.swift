@@ -19,23 +19,34 @@ struct DrawingStylePanel: View {
     let style: DrawingDefaultStyle          // D49 派生值（调用方算）
     let styleEnabled: Bool                  // D65「改样式可用」
     let toolType: DrawingToolType           // D148（P1c-4）：作用域工具类型
+    var textStyle: DrawingTextDefaultStyle = DrawingTextDefaultStyle()
     /// codex 整支 R3：传**变更意图**（mutation 闭包），不是完整对象——纯转发，见 `DrawingStyleParams.onChange`。
     let onStyleChange: (@escaping (inout DrawingDefaultStyle) -> Void) -> Void
+    var onTextStyleChange: (@escaping (inout DrawingTextDefaultStyle) -> Void) -> Void = { _ in }
     let onSelectTool: (DrawingToolType) -> Void   // D151：类型行工具点击分发
     let onTogglePosition: () -> Void
 
+    @ViewBuilder
+    private var paramsContent: some View {
+        if toolType == .text {
+            DrawingTextStyleParams(style: textStyle, enabled: styleEnabled,
+                                   scheme: scheme, onChange: onTextStyleChange)
+        } else {
+            DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
+                               scheme: scheme, onChange: onStyleChange)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // 镜像只翻「类型行 ↔ 参数」两大块；参数内部 5 组顺序两态相同、不翻（user 确认）。
+            // 镜像只翻「类型行 ↔ 参数」两大块；参数内部顺序两态相同、不翻（user 确认）。
             if position == .top {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
                 Divider()
-                DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
-                                   scheme: scheme, onChange: onStyleChange)
+                paramsContent
             } else {
-                DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
-                                   scheme: scheme, onChange: onStyleChange)
+                paramsContent
                 Divider()
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)

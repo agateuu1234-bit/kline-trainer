@@ -23,7 +23,7 @@ struct DrawingNodeGeometryTests {
                       isExtended: sub == .ray, panelPosition: 0, lineSubType: sub)
     }
 
-    @Test("P2b 互斥完备节点分区：toolsWithNodes(8) ⊔ toolsWithoutNodes(2) == implemented(10)")
+    @Test("P3 互斥完备节点分区：toolsWithNodes(9 含 .text) ⊔ toolsWithoutNodes(2) == implemented(11)")
     func nodeTableIsSetEquality() {
         let withNodes = DrawingNodeGeometry.toolsWithNodes
         let withoutNodes = DrawingNodeGeometry.toolsWithoutNodes
@@ -31,7 +31,7 @@ struct DrawingNodeGeometryTests {
                 "有节点表与无节点表不得相交：intersection=\(withNodes.intersection(withoutNodes))")
         #expect(withNodes.union(withoutNodes) == DrawingToolType.implemented,
                 "两表并集必须恰好等于 implemented：with=\(withNodes) without=\(withoutNodes) implemented=\(DrawingToolType.implemented)")
-        #expect(withNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .timeRuler])
+        #expect(withNodes == [.horizontal, .trend, .channel, .rect, .polyline, .golden, .wave, .timeRuler, .text])
         #expect(withoutNodes == [.cycle, .fib])
     }
 
@@ -128,14 +128,14 @@ struct DrawingNodeGeometryTests {
         #expect(!DrawingNodeGeometry.marks(for: Self.line(idx: 5), mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
     }
 
-    @Test("未实现工具(.text)及无节点工具(.cycle/.fib)不产生节点；时间尺(.timeRuler)产出 2 节点")
+    @Test("未实现工具(.ray)及无节点工具(.cycle/.fib)不产生节点；时间尺(.timeRuler)产出 2 节点；.text 仅投影 tailAnchor")
     func unregisteredToolHasNoNodes() {
         let m = Self.mapper()
-        let unimplemented = DrawingObject(toolType: .text,
+        let unimplemented = DrawingObject(toolType: .ray,
                                           anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15)],
                                           isExtended: false, panelPosition: 0)
         #expect(DrawingNodeGeometry.marks(for: unimplemented, mapper: m, isVisible: true, maxAnchors: 2).isEmpty,
-                ".text 未登记，不得产生节点")
+                ".ray 未登记，不得产生节点")
         let cycle = DrawingObject(toolType: .cycle,
                                   anchors: [DrawingAnchor(period: .m3, candleIndex: 5, price: 15),
                                             DrawingAnchor(period: .m3, candleIndex: 10, price: 15)],
@@ -150,6 +150,49 @@ struct DrawingNodeGeometryTests {
                                             DrawingAnchor(period: .m3, candleIndex: 10, price: 15)],
                                   isExtended: false, panelPosition: 0)
         #expect(DrawingNodeGeometry.marks(for: ruler, mapper: m, isVisible: true, maxAnchors: 2).count == 2)
+    }
+
+    @Test("D11：.text 三态节点规则 —— .plain 空、tailAnchor == nil 空、带框仅投影 tailAnchor（禁碰 anchors[1]，溢出转 .proxy）")
+    func textToolTailNodeThreeStates() {
+        let m = Self.mapper(startIndex: 10)
+        let a0 = DrawingAnchor(period: .m3, candleIndex: 20, price: 15)
+        let fakeA1 = DrawingAnchor(period: .m3, candleIndex: 22, price: 16)
+        let tailIn = DrawingAnchor(period: .m3, candleIndex: 25, price: 14)
+
+        let plainWithTail = DrawingObject(
+            toolType: .text, anchors: [a0, fakeA1], isExtended: false, panelPosition: 0,
+            text: "hi", textForm: .plain, tailAnchor: tailIn
+        )
+        #expect(DrawingNodeGeometry.marks(for: plainWithTail, mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
+
+        for form in [TextForm.borderTransparent, .borderFilled] {
+            let noTail = DrawingObject(
+                toolType: .text, anchors: [a0, fakeA1], isExtended: false, panelPosition: 0,
+                text: "hi", textForm: form, tailAnchor: nil
+            )
+            #expect(DrawingNodeGeometry.marks(for: noTail, mapper: m, isVisible: true, maxAnchors: 1).isEmpty)
+
+            let withTail = DrawingObject(
+                toolType: .text, anchors: [a0, fakeA1], isExtended: false, panelPosition: 0,
+                text: "hi", textForm: form, tailAnchor: tailIn
+            )
+            let marks = DrawingNodeGeometry.marks(for: withTail, mapper: m, isVisible: true, maxAnchors: 1)
+            #expect(marks == [.real(index: DrawingNodeGeometry.textTailNodeIndex,
+                                    at: CGPoint(x: m.indexToX(25), y: m.priceToY(14)))])
+        }
+
+        let overflowTail = DrawingObject(
+            toolType: .text, anchors: [a0], isExtended: false, panelPosition: 0,
+            text: "hi", textForm: .borderTransparent,
+            tailAnchor: DrawingAnchor(period: .m3, candleIndex: Int.min, price: 14)
+        )
+        let overflowMarks = DrawingNodeGeometry.marks(for: overflowTail, mapper: m, isVisible: true, maxAnchors: 1)
+        #expect(overflowMarks.count == 1)
+        if case let .proxy(idx, _, left) = overflowMarks[0] {
+            #expect(idx == DrawingNodeGeometry.textTailNodeIndex && left == true)
+        } else {
+            Issue.record("Int.min 溢出 tailAnchor 应转为左 .proxy")
+        }
     }
 
     @Test("N5：节点跟着视口走 —— 平移与缩放后各自等于【当时那个 mapper】的投影")

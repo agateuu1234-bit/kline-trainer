@@ -81,6 +81,12 @@ public enum RenderStateBuilder {
                     return owner.anchorIndex
                 }
             }
+            // D191：选中带框文字标注时（无论 .draw 或 .select 态）默认在可见尾巴尖显示 ◎ 同心圆提示可拖
+            if let drawing = visible.last(where: { $0.id == selID }),
+               drawing.toolType == .text {
+                return (drawing.textForm != .plain && drawing.tailAnchor != nil)
+                    ? DrawingNodeGeometry.textTailNodeIndex : nil
+            }
             if engine.drawingSession.mode == .draw {
                 guard engine.drawingSession.pendingAnchors.isEmpty,
                       let drawing = visible.last(where: { $0.id == selID }),
@@ -105,6 +111,14 @@ public enum RenderStateBuilder {
             }
         }
         let nodelessPreview = makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
+        let editingTextDrawingID: DrawingID? = {
+            guard let edit = engine.drawingSession.activeTextEdit,
+                  edit.panel == panel,
+                  case .editing(let id, _) = edit.kind,
+                  visible.contains(where: { $0.id == id && $0.period == panelState.period })
+            else { return nil }
+            return id
+        }()
         return KLineRenderState(
             panel: panelState,
             frames: ChartPanelFrames.split(in: bounds),
@@ -125,7 +139,8 @@ public enum RenderStateBuilder {
             pendingStyle: pendingStyle,
             resolvedMarkers: resolvedMarkers,
             timeRulerDays: timeRulerDays,
-            nodelessDragPreview: nodelessPreview)
+            nodelessDragPreview: nodelessPreview,
+            editingTextDrawingID: editingTextDrawingID)
     }
 
     @MainActor
@@ -204,7 +219,56 @@ public enum RenderStateBuilder {
                                upperPeriod: engine.upperPanel.period, lowerPeriod: engine.lowerPanel.period)
                     && drawing.revealTick <= tick
             }
-        return applyNodeDragOverride(base, engine: engine, panel: panel)
+        let dragged = applyNodeDragOverride(base, engine: engine, panel: panel)
+        return applyTextEditProjection(dragged, engine: engine, panel: panel)
+    }
+
+    @MainActor
+    private static func applyTextEditProjection(
+        _ list: [DrawingObject],
+        engine: TrainingEngine,
+        panel: PanelId
+    ) -> [DrawingObject] {
+        guard let edit = engine.drawingSession.activeTextEdit, edit.panel == panel else {
+            return list
+        }
+        let panelPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        switch edit.kind {
+        case .creating(let anchor, let tailAnchor, let style):
+            guard anchor.period == panelPeriod else { return list }
+            let preview = DrawingObject(
+                id: DrawingSession.textDraftPreviewID,
+                toolType: .text,
+                anchors: [anchor],
+                isExtended: false,
+                panelPosition: panel == .upper ? 0 : 1,
+                revealTick: engine.tick.globalTickIndex,
+                period: anchor.period,
+                colorToken: style.textColorToken,
+                text: edit.draftText,
+                fontSize: style.fontSize,
+                textColorToken: style.textColorToken,
+                textForm: style.textForm,
+                tailAnchor: style.textForm == .plain ? nil : tailAnchor
+            )
+            return list + [preview]
+
+        case .editing(let drawingID, _):
+            return list.map { d in
+                guard d.id == drawingID, d.period == panelPeriod else { return d }
+                return DrawingObject(
+                    id: d.id, toolType: d.toolType, anchors: d.anchors,
+                    isExtended: d.isExtended, panelPosition: d.panelPosition,
+                    revealTick: d.revealTick, period: d.period,
+                    lineSubType: d.lineSubType, lineStyle: d.lineStyle,
+                    thickness: d.thickness, colorToken: d.colorToken,
+                    labelMode: d.labelMode, locked: d.locked,
+                    text: edit.draftText, fontSize: d.fontSize,
+                    textColorToken: d.textColorToken, textForm: d.textForm,
+                    tailAnchor: d.tailAnchor
+                )
+            }
+        }
     }
 
     /// D135 第 2 条：把**正在被拖**的那一条替换成拖动中的样子。落在这一处（而不是只落渲染路径），
@@ -225,6 +289,7 @@ public enum RenderStateBuilder {
         return list.map { d in
             guard d.id == owner.drawingID else { return d }
             let anchors: [DrawingAnchor]
+            var tailAnchor = d.tailAnchor
             switch payload {
             case .single(let current):
                 guard d.anchors.indices.contains(owner.anchorIndex) else { return d }
@@ -234,6 +299,10 @@ public enum RenderStateBuilder {
             case .all(let nextAnchors):
                 guard nextAnchors.count == d.anchors.count else { return d }
                 anchors = nextAnchors
+            case .textGeometry(let nextAnchor, let nextTail):
+                guard d.toolType == .text else { return d }
+                anchors = [nextAnchor]
+                tailAnchor = nextTail
             }
             return DrawingObject(
                 id: d.id, toolType: d.toolType, anchors: anchors,
@@ -244,7 +313,7 @@ public enum RenderStateBuilder {
                 labelMode: d.labelMode, locked: d.locked,
                 text: d.text, fontSize: d.fontSize,
                 textColorToken: d.textColorToken, textForm: d.textForm,
-                tailAnchor: d.tailAnchor)
+                tailAnchor: tailAnchor)
         }
     }
 

@@ -118,7 +118,12 @@ struct DrawingSessionSourceGuardTests {
                   "func undoPendingAnchor(", "func redoPendingAnchor(",
                   "func setSelectedNodeIndex(", "func clearSelectedNode(",
                   "func setViewportMapper(", "func setSelectionGeometryVisible(",
-                  "func clearViewportMapper("] {   // ← PR-4 / P1c-6 新增 mutator
+                  "func clearViewportMapper(",
+                  "func setTextDefaultStyle(", "func stageTextCreation(",
+                  "func beginTextCreation(", "func beginTextEditing(",
+                  "func updateTextDraft(", "func setTextKeyboardFocused(",
+                  "func clearTextEdit(",
+                  "func setTextInputShield(", "func clearTextInputShields("] {   // ← PR-4 / P1c-6 / P3 新增 mutator
             #expect(code.contains(m), "mutator \(m) 不见了？")                 // 先证明确实扫到了这些方法
             #expect(!code.contains("public " + m),
                     "\(m) 不得为 public —— 包外能直接改会话就绕开了 begin/endDrawingSession，漂移会回来")
@@ -190,7 +195,7 @@ struct DrawingSessionSourceGuardTests {
         // P1c-4（G5）：pendingAnchors / pendingAnchorPanel / defaultStyle / activeDrawingTool / mode
         // 同样必须在 `guard bounds.width > 0` 之前读取建立 observation 订阅，否则首帧 bounds==0 时切工具/落第一锚/改默认样式不触发重绘。
         for member in ["pendingAnchors", "pendingAnchorPanel", "defaultStyle", "activeDrawingTool", "mode",
-                       "selectedNodeIndex", "isPolylineDraftActive"] {
+                       "selectedNodeIndex", "isPolylineDraftActive", "activeTextEdit"] {
             let needle = "engine.drawingSession.\(member)"
             let r = try #require(code.range(of: needle),
                                  "rebuildRenderState 缺少 \(needle) 订阅读取（G5）")

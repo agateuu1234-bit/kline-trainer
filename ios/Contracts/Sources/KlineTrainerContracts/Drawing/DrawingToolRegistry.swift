@@ -18,5 +18,6 @@ public enum DrawingToolRegistry {
         .cycle: CycleLineTool(),
         .fib: FibonacciTimeTool(),
         .timeRuler: TimeRulerTool(),
+        .text: TextTool(),
     ]
 }

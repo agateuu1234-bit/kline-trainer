@@ -135,7 +135,7 @@ struct DefaultDrawingInputControllerTests {
         #expect(DefaultDrawingInputController().shouldCommit(current: [], tool: .horizontal) == false)
     }
 
-    @Test("shouldCommit: fib 1 锚，trend/rect/golden/cycle/timeRuler 2 锚、channel/wave 3 锚；polyline 恒 false；未实现 .text 恒 false")
+    @Test("shouldCommit: fib/text 1 锚，trend/rect/golden/cycle/timeRuler 2 锚、channel/wave 3 锚；polyline 恒 false；未实现 .ray 恒 false")
     func shouldCommitMultiAnchorToolsAndUnimplementedFalse() {
         let a0 = DrawingAnchor(period: .m3, candleIndex: 0, price: 10)
         let a1 = DrawingAnchor(period: .m3, candleIndex: 5, price: 12)
@@ -164,8 +164,10 @@ struct DefaultDrawingInputControllerTests {
         #expect(ctrl.shouldCommit(current: [a0, a1], tool: .polyline) == false)
         #expect(ctrl.shouldCommit(current: [a0, a1, a2], tool: .polyline) == false)
         #expect(ctrl.shouldCommit(current: [a0, a1, a2, a3, a4], tool: .polyline) == false)
-        #expect(ctrl.shouldCommit(current: [a0], tool: .text) == false)
-        #expect(ctrl.shouldCommit(current: [a0, a1, a2], tool: .text) == false)
+        #expect(ctrl.shouldCommit(current: [], tool: .text) == false)
+        #expect(ctrl.shouldCommit(current: [a0], tool: .text) == true)
+        #expect(ctrl.shouldCommit(current: [a0], tool: .ray) == false)
+        #expect(ctrl.shouldCommit(current: [a0, a1, a2], tool: .ray) == false)
         let polyRange = PolylineTool().requiredAnchors
         #expect(polyRange.lowerBound < polyRange.upperBound)
     }

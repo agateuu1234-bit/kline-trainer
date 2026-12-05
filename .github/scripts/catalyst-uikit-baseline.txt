@@ -74,6 +74,7 @@ D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一
 topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
 上图容差带以上的 MACD 区域点击不转发给下图
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
+P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
@@ -91,10 +92,10 @@ topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
 codex R2-medium 回归：⇅ 切位置若测出**相同**样式面板几何，两面板必须仍能从 .pending 收敛，面板外的点仍可落线
 codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelPosition) 与 .task(id: stylePanelVisible) 双收敛触发器
 P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾
-P2b 10 工具类型行 6+4 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且三新工具参数面板可用
+P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
-D145 / P1c-6 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 5 个已实现工具，无未实现工具）
+D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）
 V8-1: tick==0 monthly [0,0,17,23] draws globalTick 0 marker on 2026-03 not 2026-01 via KLineView.draw
 V8-2: Review mode hides globalTick 5 marker at tick 3 and draws it at tick 5 via KLineView.draw
 V8-3: Weekly hole visible w1 keeps valid buy red dot when gap sell marker is ordered last
@@ -120,9 +121,14 @@ Task14变异#9补测：owner 来源与归属同时失效 ⇒ 陈旧回调绝不�
 订正1 Catalyst 验证：真实 handleNodeDrag 流水线下，多帧累计位移与 `DrawingNodeDrag.draggedAnchor(基准=提交值)` 逐帧吻合（⛔ 不复利叠加）
 Q26：拖动中视口真的变了（转屏/resize）⇒ `.changed` 用的是当前新 mapper，不是 `.began` 时缓存的旧 mapper
 P2b Catalyst：.cycle/.fib 拖动中 sub-candle 连续更新 nodelessDragPreview，松手清预览并吸附落盘
+Catalyst 真实手势通道：.textTail 拖动提交后更新 tailAnchor 并保 anchors[0] 不变
 T5 正序（真实路径）：标记 + 节点同锚，走 KLineView.draw(_:) 真实派发 ⇒ 节点中心仍是节点色（日间纯黑）
 ⭐正向对照：移走标记后同一点仍是节点色 —— 证明上面那条不是恒真
 ⭐反向对照：测试内部把两次绘制换序（不改生产代码）⇒ 同一点变成标记色，证明 T5 有判别力
+P3 文字工具：三种形式（borderTransparent / borderFilled / plain）真 KLineView 绘制非空且像素彼此可区分
+P3 文字工具：活跃 .creating 与 .editing 空草稿预览绘制占位轮廓
+P3 文字工具：ChartContainerView.handleDrawingTap 落 .text 进创建态，再点图区一次定稿不落第二个气泡
+P3 文字 UI：DrawingTextStyleParams、DrawingTextInputBar 与 DrawingStylePanel(toolType: .text) 在 ImageRenderer 下正常渲染
 forScheme(.dark) 13 字段桥 = AppPalette.dark
 forScheme(.light) 13 字段桥 = AppPalette.light
 light/dark UIColor 真不同（防退化为单集）

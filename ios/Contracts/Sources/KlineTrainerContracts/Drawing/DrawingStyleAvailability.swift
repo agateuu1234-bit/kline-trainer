@@ -88,6 +88,12 @@ public enum DrawingStyleAvailability {
             labelModeEnabled: { _, _ in false },
             defaultLineSubType: .straight
         ),
+        .text: ToolStyleRules(
+            renderableLineSubType: { _ in true },
+            uiLineSubTypeEnabled: { _ in false },
+            labelModeEnabled: { _, _ in false },
+            defaultLineSubType: .straight
+        ),
     ]
 
     /// 按工具查当前全局默认 `.lineSubType` 不可渲染时的安全回落目标（D167）。
