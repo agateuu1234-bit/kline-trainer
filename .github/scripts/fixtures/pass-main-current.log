@@ -1,4 +1,4 @@
-✔ Test run with 2468 tests in 295 suites passed after 7.020 seconds.
+✔ Test run with 2476 tests in 295 suites passed after 13.178 seconds.
 
 ** TEST SUCCEEDED **
 
@@ -163,3 +163,5 @@ XCTestOutputBa✔ Test "P2b UIKit 派发：周期线/斐波那契竖线底部编
 ✔ Test "resolve(trait:) .dark forced 忽略 light trait" passed after 6.613 seconds.
 ✔ Test "resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）" passed after 6.613 seconds.
 ✔ Test "UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）" passed after 1.285 seconds.
+✔ Test "A1.5：单次画线（continuousDrawingEnabled == false）提交后同帧选中且切 .select，再点空白仅清选中不画线，再点工具可重画" passed after 12.359 seconds.
+✔ Test "A1.5：单次画线下文字标注点空白定稿，保持气泡选中且同帧切 .select，再点空白才取消选中" passed after 12.381 seconds.
