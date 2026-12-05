@@ -3,7 +3,7 @@ import Testing
 @testable import KlineTrainerContracts
 
 @MainActor
-@Suite("AppRouter Epochs & OperationPhase FSM")
+@Suite("AppRouter Epochs & OperationPhase FSM", .serialized)
 struct AppRouterEpochsTests {
 
     // MARK: - Test Doubles
@@ -46,10 +46,24 @@ struct AppRouterEpochsTests {
         private(set) var repairCallCount = 0
 
         // Sync hooks for overlapping loadHome() / loadTradeOperations()
-        var snapshotEnteredSem: DispatchSemaphore?
-        var snapshotGateSem: DispatchSemaphore?
-        var opsEnteredSem: DispatchSemaphore?
-        var opsGateSem: DispatchSemaphore?
+        private var snapshotEnteredSem: DispatchSemaphore?
+        private var snapshotGateSem: DispatchSemaphore?
+        private var opsEnteredSem: DispatchSemaphore?
+        private var opsGateSem: DispatchSemaphore?
+
+        func setSnapshotGate(entered: DispatchSemaphore?, gate: DispatchSemaphore?) {
+            lock.lock()
+            snapshotEnteredSem = entered
+            snapshotGateSem = gate
+            lock.unlock()
+        }
+
+        func setOpsGate(entered: DispatchSemaphore?, gate: DispatchSemaphore?) {
+            lock.lock()
+            opsEnteredSem = entered
+            opsGateSem = gate
+            lock.unlock()
+        }
 
         init(ledger: InMemoryAppLedger) {
             self.ledger = ledger
@@ -65,9 +79,15 @@ struct AppRouterEpochsTests {
         }
         func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) { try base.statistics() }
         func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
-            if let entered = opsEnteredSem, let gate = opsGateSem {
+            let entered: DispatchSemaphore?
+            let gate: DispatchSemaphore?
+            lock.lock()
+            entered = opsEnteredSem
+            gate = opsGateSem
+            lock.unlock()
+            if let entered, let gate {
                 entered.signal()
-                gate.wait()
+                _ = gate.wait(timeout: .now() + .seconds(15))
             }
             return try base.loadTradeOperations(recordIds: recordIds)
         }
@@ -104,7 +124,7 @@ struct AppRouterEpochsTests {
             lock.unlock()
             if let entered, let gate {
                 entered.signal()
-                gate.wait()
+                _ = gate.wait(timeout: .now() + .seconds(15))
             }
             if let err { throw err }
             return try base.loadLedgerSnapshot()
@@ -180,12 +200,12 @@ struct AppRouterEpochsTests {
     }
 
     private func waitForSemaphore(_ sem: DispatchSemaphore) async {
-        await withCheckedContinuation { cont in
+        let result = await withCheckedContinuation { cont in
             DispatchQueue.global().async {
-                sem.wait()
-                cont.resume()
+                cont.resume(returning: sem.wait(timeout: .now() + .seconds(15)))
             }
         }
+        #expect(result == .success, "等待测试门闩超时")
     }
 
     private func makeRecord(
@@ -383,15 +403,17 @@ struct AppRouterEpochsTests {
         let h = makeHarness(initialCapital: 100_000, totalCapital: 100_000)
         let entered = DispatchSemaphore(value: 0)
         let gate = DispatchSemaphore(value: 0)
-        h.repo.snapshotEnteredSem = entered
-        h.repo.snapshotGateSem = gate
+        h.repo.setSnapshotGate(entered: entered, gate: gate)
+        defer {
+            h.repo.setSnapshotGate(entered: nil, gate: nil)
+            gate.signal()
+        }
 
         let firstLoad = Task { try await h.router.performLoadHome() }
         await waitForSemaphore(entered)
 
         // 解除后续拦截，立即抢占第二代 loadHome
-        h.repo.snapshotEnteredSem = nil
-        h.repo.snapshotGateSem = nil
+        h.repo.setSnapshotGate(entered: nil, gate: nil)
         h.ledger.setBalanceForTesting(120_000)
         let secondOutcome = try await h.router.performLoadHome()
         #expect(secondOutcome == .committed)
@@ -464,16 +486,18 @@ struct AppRouterEpochsTests {
         // Scenario A: pre-repair performLoadHome 被并发新代次 superseded -> 绝不调用 repair
         let entered = DispatchSemaphore(value: 0)
         let gate = DispatchSemaphore(value: 0)
-        h.repo.snapshotEnteredSem = entered
-        h.repo.snapshotGateSem = gate
+        h.repo.setSnapshotGate(entered: entered, gate: gate)
+        defer {
+            h.repo.setSnapshotGate(entered: nil, gate: nil)
+            gate.signal()
+        }
         let repairTask = Task {
             try await h.router.forceResetSettingsAndReload()
         }
         await waitForSemaphore(entered)
 
         // Clear hooks & load a second committed reload on another task to supersede pre-repair
-        h.repo.snapshotEnteredSem = nil
-        h.repo.snapshotGateSem = nil
+        h.repo.setSnapshotGate(entered: nil, gate: nil)
         h.ledger.setCorruptActiveEpochForTesting(false)
         _ = try await h.router.performLoadHome()
         gate.signal()
@@ -601,8 +625,11 @@ struct AppRouterEpochsTests {
 
         let entered = DispatchSemaphore(value: 0)
         let gate = DispatchSemaphore(value: 0)
-        h.repo.opsEnteredSem = entered
-        h.repo.opsGateSem = gate
+        h.repo.setOpsGate(entered: entered, gate: gate)
+        defer {
+            h.repo.setOpsGate(entered: nil, gate: nil)
+            gate.signal()
+        }
 
         h.router.openAnalytics(initialScope: .activeEpoch)
         let genDuringLoad = h.router.analyticsLoadGeneration
@@ -613,8 +640,7 @@ struct AppRouterEpochsTests {
         #expect(h.router.analyticsRange == .last10)
         #expect(h.router.analyticsContent.sessionCount == 10)
 
-        h.repo.opsEnteredSem = nil
-        h.repo.opsGateSem = nil
+        h.repo.setOpsGate(entered: nil, gate: nil)
         gate.signal()
         await h.router.analyticsLoadTask?.value
 
