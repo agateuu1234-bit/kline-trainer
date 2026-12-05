@@ -17,20 +17,29 @@ enum RecordRepositoryImpl {
                "SELECT id FROM training_records WHERE session_key = ?", arguments: [key]) {
             return existing
         }
+        let epochId: Int64
+        if let requested = record.epochId {
+            try EpochRepositoryImpl.assertActiveEpoch(db, id: requested)
+            epochId = requested
+        } else {
+            epochId = try EpochRepositoryImpl.activeEpoch(db).id
+        }
         let feeJSON = try jsonEncode(record.feeSnapshot)
         try db.execute(sql: """
             INSERT INTO training_records
               (training_set_filename, created_at, stock_code, stock_name,
                start_year, start_month, total_capital, profit, return_rate,
-               max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key,
+               epoch_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [
                 record.trainingSetFilename, record.createdAt,
                 record.stockCode, record.stockName,
                 record.startYear, record.startMonth,
                 record.totalCapital, record.profit, record.returnRate,
                 record.maxDrawdown, record.buyCount, record.sellCount,
-                feeJSON, record.finalTick, sessionKey
+                feeJSON, record.finalTick, sessionKey,
+                epochId
             ])
         let recordId = db.lastInsertedRowID
 
@@ -187,6 +196,7 @@ enum RecordRepositoryImpl {
         let feeJSON: String = row["fee_snapshot"]
         let fee: FeeSnapshot = try jsonDecode(feeJSON, as: FeeSnapshot.self)
             .sanitizedForLegacyCorruption()  // WB-1：清除 legacy 负/非有限 commissionRate
+        let epochId: Int64? = row["epoch_id"]
         return TrainingRecord(
             id: row["id"], trainingSetFilename: row["training_set_filename"],
             createdAt: row["created_at"],
@@ -196,7 +206,7 @@ enum RecordRepositoryImpl {
             returnRate: row["return_rate"], maxDrawdown: row["max_drawdown"],
             buyCount: row["buy_count"], sellCount: row["sell_count"],
             feeSnapshot: fee, finalTick: row["final_tick"]
-        )
+        ).withEpoch(id: epochId, revision: nil)
     }
 
     private static func opFromRow(_ row: Row) throws -> TradeOperation {

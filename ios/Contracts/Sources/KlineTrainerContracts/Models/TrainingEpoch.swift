@@ -2,7 +2,7 @@
 
 import Foundation
 
-public enum TrainingEpochStatus: String, Equatable, Sendable {
+public enum TrainingEpochStatus: String, Codable, Equatable, Sendable {
     case active
     case archived
 }
@@ -33,7 +33,7 @@ public enum TrainingEpochMetadataLimits {
     }
 }
 
-public struct TrainingEpochDetails: Equatable, Sendable {
+public struct TrainingEpochDetails: Codable, Equatable, Sendable {
     public let customName: String?
     public let note: String?
     public let endedAt: Int64?
@@ -52,7 +52,7 @@ public struct TrainingEpochDetails: Equatable, Sendable {
     }
 }
 
-public struct TrainingEpoch: Equatable, Identifiable, Sendable {
+public struct TrainingEpoch: Codable, Equatable, Identifiable, Sendable {
     public let id: Int64
     public let epochNumber: Int
     public let customName: String?

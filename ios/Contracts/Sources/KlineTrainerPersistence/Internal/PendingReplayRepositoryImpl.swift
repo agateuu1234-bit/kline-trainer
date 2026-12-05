@@ -6,7 +6,18 @@ import KlineTrainerContracts
 /// 镜像 PendingTrainingRepositoryImpl（去 session_key，加 record_id）。
 enum PendingReplayRepositoryImpl {
 
-    static func saveReplay(_ db: Database, replay p: PendingReplay) throws {
+    static func saveReplay(_ db: Database, replay p: PendingReplay,
+                           requireExistingRecord: Bool = false) throws {
+        if requireExistingRecord {
+            let exists = try Int.fetchOne(
+                db, sql: "SELECT EXISTS(SELECT 1 FROM training_records WHERE id = ?)",
+                arguments: [p.recordId]) ?? 0
+            guard exists == 1 else {
+                throw AppError.internalError(
+                    module: "P4-Epoch",
+                    detail: "orphan pending replay record \(p.recordId)")
+            }
+        }
         let positionB64 = p.positionData.base64EncodedString()
         let feeJSON = try RecordRepositoryImpl.jsonEncode(p.feeSnapshot)
         let opsJSON = try RecordRepositoryImpl.jsonEncode(p.tradeOperations)

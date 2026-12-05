@@ -81,7 +81,7 @@ def _make_custom_targz(path: Path, entries: list[tuple[tarfile.TarInfo, bytes]])
         ),
         ({"verdict": "RUNNING", "ship_eligible": False}, True),
         ({"verdict": "FAIL_POOL_EXHAUSTED", "ship_eligible": False}, True),
-        ({"contract_version": "1.16"}, True),
+        ({"contract_version": "1.17"}, True),
         ({"verdict": "SUCCESS_NON_SHIPPING", "ship_eligible": True}, True),
         ({"verdict": "SUCCESS", "ship_eligible": False}, True),
         ({"verdict": "SUCCESS", "ship_eligible": True, "threshold_override": True}, True),
@@ -254,7 +254,7 @@ def test_publish_import_rejects_hostile_targz_and_bad_contract_version(tmp_path:
         asyncio.run(import_publish_bundle(tar_dup, target_dir, conn=FakeProdConn(store)))
 
     tar_cv = tmp_path / "cv.tar.gz"
-    bad_m_bytes = json.dumps(dict(good_manifest, contract_version="1.16")).encode()
+    bad_m_bytes = json.dumps(dict(good_manifest, contract_version="1.17")).encode()
     mi2 = tarfile.TarInfo(name=MANIFEST_FILENAME)
     mi2.type = tarfile.REGTYPE
     mi2.size = len(bad_m_bytes)

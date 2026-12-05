@@ -35,7 +35,7 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
             let queue = try DatabaseQueue(path: dbPath.path, configuration: config)
 
             // 跑 migrator
-            try AppDBMigrations.makeMigrator().migrate(queue)
+            try AppDBMigrations.migrate(queue)
 
             self.dbQueue = queue
         } catch let appErr as AppError {

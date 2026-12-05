@@ -105,4 +105,102 @@ struct TrainingEpochModelsTests {
         #expect(snapshot.auxiliary.replaySlotRecordId == 7)
         #expect(snapshot.auxiliary.reviewMarkers[7] == .saved)
     }
+
+    @Test func trainingEpochTypes_codableRoundTrip() throws {
+        let statusData = try JSONEncoder().encode(TrainingEpochStatus.archived)
+        let decodedStatus = try JSONDecoder().decode(TrainingEpochStatus.self, from: statusData)
+        #expect(decodedStatus == .archived)
+
+        let details = TrainingEpochDetails(customName: "二阶段", note: "控制仓位", endedAt: 1_700_001_000, revision: 3)
+        let detailsData = try JSONEncoder().encode(details)
+        let decodedDetails = try JSONDecoder().decode(TrainingEpochDetails.self, from: detailsData)
+        #expect(decodedDetails == details)
+
+        let epoch = TrainingEpoch(
+            id: 2,
+            epochNumber: 2,
+            initialCapital: 250_000,
+            startedAt: 1_700_000_000,
+            status: .archived,
+            details: details
+        )
+        let epochData = try JSONEncoder().encode(epoch)
+        let decodedEpoch = try JSONDecoder().decode(TrainingEpoch.self, from: epochData)
+        #expect(decodedEpoch == epoch)
+    }
+
+    @Test func trainingRecordAndPendingTraining_codableBackwardCompatAndStampedRoundTrip() throws {
+        let fee = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false)
+        let rec = TrainingRecord(
+            id: 11,
+            trainingSetFilename: "set.sqlite",
+            createdAt: 1_700_000_100,
+            stockCode: "600519",
+            stockName: "贵州茅台",
+            startYear: 2022,
+            startMonth: 6,
+            totalCapital: 100_000,
+            profit: 5_000,
+            returnRate: 0.05,
+            maxDrawdown: 0.02,
+            buyCount: 2,
+            sellCount: 2,
+            feeSnapshot: fee,
+            finalTick: 25
+        )
+        #expect(rec.epochId == nil)
+        #expect(rec.epochRevision == nil)
+        let stampedRec = rec.withEpoch(id: 2, revision: 3)
+        #expect(rec.epochId == nil)
+        #expect(stampedRec.epochId == 2)
+        #expect(stampedRec.epochRevision == 3)
+
+        let stampedRecData = try JSONEncoder().encode(stampedRec)
+        let decodedRec = try JSONDecoder().decode(TrainingRecord.self, from: stampedRecData)
+        #expect(decodedRec.epochId == 2)
+        #expect(decodedRec.epochRevision == 3)
+
+        var legacyRecObj = try #require(try JSONSerialization.jsonObject(with: stampedRecData) as? [String: Any])
+        legacyRecObj.removeValue(forKey: "epochId")
+        legacyRecObj.removeValue(forKey: "epochRevision")
+        let legacyRecData = try JSONSerialization.data(withJSONObject: legacyRecObj)
+        let legacyDecodedRec = try JSONDecoder().decode(TrainingRecord.self, from: legacyRecData)
+        #expect(legacyDecodedRec.epochId == nil)
+        #expect(legacyDecodedRec.epochRevision == nil)
+
+        let pending = try PendingTraining(
+            trainingSetFilename: "set.sqlite",
+            globalTickIndex: 8,
+            upperPeriod: .m60,
+            lowerPeriod: .m3,
+            positionData: Data([0x01]),
+            cashBalance: 100_000,
+            feeSnapshot: fee,
+            tradeOperations: [],
+            drawings: [],
+            startedAt: 1_700_000_000,
+            accumulatedCapital: 100_000,
+            drawdown: .initial,
+            sessionKey: "sk-codable"
+        )
+        #expect(pending.epochId == nil)
+        #expect(pending.epochRevision == nil)
+        let stampedPending = pending.withEpoch(id: 2, revision: 3)
+        #expect(pending.epochId == nil)
+        #expect(stampedPending.epochId == 2)
+        #expect(stampedPending.epochRevision == 3)
+
+        let stampedPendingData = try JSONEncoder().encode(stampedPending)
+        let decodedPending = try JSONDecoder().decode(PendingTraining.self, from: stampedPendingData)
+        #expect(decodedPending.epochId == 2)
+        #expect(decodedPending.epochRevision == 3)
+
+        var legacyPendingObj = try #require(try JSONSerialization.jsonObject(with: stampedPendingData) as? [String: Any])
+        legacyPendingObj.removeValue(forKey: "epochId")
+        legacyPendingObj.removeValue(forKey: "epochRevision")
+        let legacyPendingData = try JSONSerialization.data(withJSONObject: legacyPendingObj)
+        let legacyDecodedPending = try JSONDecoder().decode(PendingTraining.self, from: legacyPendingData)
+        #expect(legacyDecodedPending.epochId == nil)
+        #expect(legacyDecodedPending.epochRevision == nil)
+    }
 }
