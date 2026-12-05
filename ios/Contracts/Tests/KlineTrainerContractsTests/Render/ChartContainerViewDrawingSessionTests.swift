@@ -38,7 +38,7 @@ struct ChartContainerViewDrawingSessionTests {
     private func mainChartPoint(_ view: KLineView) -> CGPoint {
         let vp = view.renderState.viewport
         let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-        return CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2,
+        return CGPoint(x: mapper.indexToX(vp.startIndex),
                        y: vp.mainChartFrame.midY)
     }
 
@@ -165,7 +165,7 @@ struct ChartContainerViewDrawingSessionTests {
         // 取可见 slice **中部**的点：定住后索引会平移几根，取首根会掉出 slice 被 tapToAnchor fail-closed 拒掉。
         let staleMapper = CoordinateMapper(viewport: staleVP, displayScale: v.traitCollection.displayScale)
         let midIdx = staleVP.startIndex + staleVP.visibleCount / 2
-        let point = CGPoint(x: staleMapper.indexToX(midIdx) + staleVP.geometry.candleStep / 2,
+        let point = CGPoint(x: staleMapper.indexToX(midIdx),
                             y: staleVP.mainChartFrame.midY)
 
         c.handleDrawingTapForTesting(at: point)
@@ -672,8 +672,8 @@ struct ChartContainerViewDrawingSessionTests {
         let vp = upperV.renderState.viewport
         #expect(vp.visibleCount >= 2, "前提：推进两步后上面板应至少有 2 根可见 K 线")
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
-        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
-        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let x0 = m.indexToX(vp.startIndex)
+        let x1 = m.indexToX(vp.startIndex + 1)
         let midY = vp.mainChartFrame.midY
 
         // 第 1 锚
@@ -717,8 +717,8 @@ struct ChartContainerViewDrawingSessionTests {
         let vp = upperV.renderState.viewport
         #expect(vp.visibleCount >= 2, "前提：推进两步后上面板应至少有 2 根可见 K 线")
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
-        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
-        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let x0 = m.indexToX(vp.startIndex)
+        let x1 = m.indexToX(vp.startIndex + 1)
         let midY = vp.mainChartFrame.midY
 
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
@@ -746,8 +746,8 @@ struct ChartContainerViewDrawingSessionTests {
         let vp = upperV.renderState.viewport
         #expect(vp.visibleCount >= 2)
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
-        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
-        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let x0 = m.indexToX(vp.startIndex)
+        let x1 = m.indexToX(vp.startIndex + 1)
         let midY = vp.mainChartFrame.midY
 
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 15))
@@ -789,8 +789,8 @@ struct ChartContainerViewDrawingSessionTests {
         engine.beginDrawingSession(tool: .trend)
         let vp = upperV.renderState.viewport
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
-        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
-        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let x0 = m.indexToX(vp.startIndex)
+        let x1 = m.indexToX(vp.startIndex + 1)
         let midY = vp.mainChartFrame.midY
         upperC.handleDrawingTapForTesting(at: CGPoint(x: x0, y: midY - 20))
         #expect(upperV.renderState.selectedNodeIndex == nil) // 落新 pending 时旧线外环已清
@@ -820,8 +820,8 @@ struct ChartContainerViewDrawingSessionTests {
 
         let vp = upperV.renderState.viewport
         let m = CoordinateMapper(viewport: vp, displayScale: upperV.traitCollection.displayScale)
-        let x0 = m.indexToX(vp.startIndex) + vp.geometry.candleStep / 2
-        let x1 = m.indexToX(vp.startIndex + 1) + vp.geometry.candleStep / 2
+        let x0 = m.indexToX(vp.startIndex)
+        let x1 = m.indexToX(vp.startIndex + 1)
         let midY = vp.mainChartFrame.midY
 
         // 1) GoldenRatioTool (2 锚)

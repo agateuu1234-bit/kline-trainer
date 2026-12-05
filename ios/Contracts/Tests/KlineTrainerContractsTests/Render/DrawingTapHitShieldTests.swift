@@ -323,7 +323,7 @@ private func makeReviewDrawingActiveChart(bounds: CGRect = shieldTestLowerPanelB
 private func leftmostMainChartPoint(_ handle: DrawingChartHandle) -> CGPoint {
     let vp = handle.renderState.viewport
     let mapper = CoordinateMapper(viewport: vp, displayScale: handle.kLineView.traitCollection.displayScale)
-    return CGPoint(x: mapper.indexToX(vp.startIndex) + vp.geometry.candleStep / 2, y: vp.mainChartFrame.midY)
+    return CGPoint(x: mapper.indexToX(vp.startIndex), y: vp.mainChartFrame.midY)
 }
 
 /// 1a-iii 切片2 Task2：不再手抄一份 chartPanels 接线（切片1 遗留的镜像风险，reviewer 记为 Minor）。
@@ -652,8 +652,8 @@ extension DrawingTapHitShieldTests {
         let (handle, engine) = makeDrawingActiveChart()
         renderAndConverge(TrainingShellLayout(engine: engine, typeRowExpanded: true))
         let shield = try #require(shieldRectOf(engine, 1))
-        // 盾右缘之外 1pt（落在 8pt 透明边距带内，且贴近右对齐末根 K 线中心）——用户看到的是「图表」，就该能画线。
-        let p = CGPoint(x: shield.maxX + 1, y: shield.midY)
+        // 盾左缘之外 4pt（落在左侧 8pt 透明边距带内，且位于左零槽基线的最左可见 K 线区内）——用户看到的是「图表」，就该能画线。
+        let p = CGPoint(x: shield.minX - 4, y: shield.midY)
         try #require(handle.renderState.viewport.mainChartFrame.contains(p),
                      "采样点必须落在可落线区，否则本测试无意义（假绿）")
         let c0 = engine.drawings.count

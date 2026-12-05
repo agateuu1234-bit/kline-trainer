@@ -142,18 +142,18 @@ import CoreGraphics
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                        tick: tick, bounds: Self.bounds)
         let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
-        let margin80 = RenderStateBuilder.horizontalMargin(candleStep: step80)
-        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐至 W - margin80
-        #expect(abs(vpBefore.pixelShift - (margin80 + 79 * step80)) < 1e-6)
+        let leftMargin80 = RenderStateBuilder.leftMargin(candleStep: step80)
+        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐至 W - rightMargin80
+        #expect(abs(vpBefore.pixelShift - (leftMargin80 + 79 * step80)) < 1e-6)
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 40)
         let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                       tick: tick, bounds: Self.bounds)
         let step40 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 40)
-        let margin40 = RenderStateBuilder.horizontalMargin(candleStep: step40)
+        let leftMargin40 = RenderStateBuilder.leftMargin(candleStep: step40)
         #expect(vpAfter.startIndex == 0)                     // reveal：缩放后仍右对齐锚定在右安全边线（scrollShift==0）
-        #expect(abs(vpAfter.pixelShift - (margin40 + 39 * step40)) < 1e-6)
+        #expect(abs(vpAfter.pixelShift - (leftMargin40 + 39 * step40)) < 1e-6)
         #expect(e.upperPanel.interactionMode == .freeScrolling)   // 不切 mode
     }
 
@@ -208,7 +208,7 @@ import CoreGraphics
 
     @Test("B1：10 根少根数周期从 80 放大到 20 后仍右对齐、无滚动空间且禁前窥")
     func fewBarTenCandlesZoomInRemainsRightAligned() {
-        let width: CGFloat = 820
+        let width: CGFloat = 840
         let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
         let closes = Array(repeating: 10.0, count: 10)
         let e = TrainingEngine(
@@ -228,17 +228,17 @@ import CoreGraphics
         let vp = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 9, bounds: bounds)
         let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
         let newStep = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 20)
-        let newMargin = RenderStateBuilder.horizontalMargin(candleStep: newStep)
+        let newRightMargin = RenderStateBuilder.rightMargin(candleStep: newStep)
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: bounds)
         #expect(vp.startIndex == 0 && vp.visibleCount == 10)
-        #expect(abs(mapper.indexToX(9) - (width - newMargin)) <= 0.5 + 1e-6)
+        #expect(abs(mapper.indexToX(9) - (width - newRightMargin)) <= 0.5 + 1e-6)
         #expect(ob.minOffset == 0 && ob.maxOffset == 0)
         #expect(ob.bounceEdges.isEmpty)
     }
 
     @Test("B1：30 根周期从 80 放大到 20 自动解锁历史滑动且焦点 K 线对齐")
     func thirtyCandlesZoomInUnlocksScroll() {
-        let width: CGFloat = 820
+        let width: CGFloat = 840
         let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
         let closes = Array(repeating: 10.0, count: 30)
         let e = TrainingEngine(
@@ -255,7 +255,7 @@ import CoreGraphics
         e.beginPan(panel: .upper) // freeScrolling
         let candles = e.allCandles[.m3]!
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
-        let fx = CoordinateMapper(viewport: vpBefore, displayScale: 1).indexToX(20) // x = 715
+        let fx = CoordinateMapper(viewport: vpBefore, displayScale: 1).indexToX(20) // x = 705
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 4.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 20)

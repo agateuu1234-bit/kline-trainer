@@ -182,15 +182,16 @@ struct DefaultDrawingInputControllerTests {
                         macdDiff: nil, macdDea: nil, macdBar: nil,
                         globalIndex: i, endGlobalIndex: i)
         }
-        let bounds = CGRect(x: 0, y: 0, width: 820, height: 600)
+        let bounds = CGRect(x: 0, y: 0, width: 840, height: 600)
         let p = PanelViewState(period: .monthly, interactionMode: .autoTracking,
                                visibleCount: 80, offset: 0, revision: 0)
         let vp = RenderStateBuilder.makeViewport(panelState: p, candles: cs, tick: 9, bounds: bounds)
         let m = CoordinateMapper(viewport: vp, displayScale: 2)
         let ctrl = DefaultDrawingInputController()
 
-        #expect(abs(m.indexToX(9) - 805) < 1e-6)
+        #expect(abs(m.indexToX(9) - 795) < 1e-6)
         #expect(ctrl.tapToAnchor(at: CGPoint(x: 10, y: 144), panel: p, mapper: m) == nil)
+        #expect(ctrl.tapToAnchor(at: CGPoint(x: 830, y: 144), panel: p, mapper: m) == nil)
         let anchor = try #require(ctrl.tapToAnchor(at: CGPoint(x: m.indexToX(9), y: 144), panel: p, mapper: m))
         #expect(anchor.candleIndex == 9)
     }

@@ -12,17 +12,27 @@ public enum RenderStateBuilder {
     /// 渲染常量。defaultVisibleCount = seed/fallback 单一来源（engine init 与 ≤0 兜底共用）；zoom clamp 在 PinchZoomModel。
     static let defaultVisibleCount = 80
     static let candleWidthRatio: CGFloat = 0.7
-    /// 左右对称安全留白（B1）：总宽划分为 `target + 2` 槽位（左右各 1 根空槽），
-    /// 首尾中心再各内缩 0.5 槽位，使静止态左右边框距画布边缘均为 `1.15 * candleStep >= 1.0 * candleStep`。
-    static let horizontalPaddingSlotCount = 2
-    static let horizontalSafeMarginSteps: CGFloat = 1.5
+    /// 水平留白布局（B1）：左侧不留空槽（0 槽，首根中心内缩 0.5 槽以完整显示实体不裁切，左缘留 0.15*step 半缝），
+    /// 右侧预留 4 根 K 线宽度空槽（末根中心距右屏缘 4.5*step，实体右缘距右屏缘 4.15*step >= 4.0*step）。
+    /// 总宽划分为 `target + 4` 槽位。
+    static let leftPaddingSlotCount = 0
+    static let rightPaddingSlotCount = 4
+    static let horizontalPaddingSlotCount = leftPaddingSlotCount + rightPaddingSlotCount
+    static let leftSafeMarginSteps: CGFloat = CGFloat(leftPaddingSlotCount) + 0.5
+    static let rightSafeMarginSteps: CGFloat = CGFloat(rightPaddingSlotCount) + 0.5
 
     static func candleStep(mainFrameWidth: CGFloat, targetVisibleCount: Int) -> CGFloat {
         mainFrameWidth / CGFloat(targetVisibleCount + horizontalPaddingSlotCount)
     }
 
-    static func horizontalMargin(candleStep: CGFloat) -> CGFloat {
-        candleStep * horizontalSafeMarginSteps
+    /// 首根可见 K 线在无右对齐/无滚动时的基准中心横坐标（左缘不留空槽，仅内缩 0.5 * candleStep 保实体不裁切）。
+    static func leftMargin(candleStep: CGFloat) -> CGFloat {
+        candleStep * leftSafeMarginSteps
+    }
+
+    /// 末根可见 K 线中心距画布右缘的安全留白（4.5 * candleStep；实体右缘距右屏缘 4.15 * candleStep）。
+    static func rightMargin(candleStep: CGFloat) -> CGFloat {
+        candleStep * rightSafeMarginSteps
     }
 
     /// RFC-C：可见切片首根之前一根的收盘（startIndex>0 时存在于完整数组、在切片外）。
@@ -361,7 +371,7 @@ public enum RenderStateBuilder {
         let baseStartIndex: Int
         let upperBound: Int
         let candleStep: CGFloat
-        let horizontalMargin: CGFloat
+        let leftMargin: CGFloat
         let visibleCount: Int
     }
 
@@ -370,7 +380,7 @@ public enum RenderStateBuilder {
         let target = rawVisible > 0 ? rawVisible : defaultVisibleCount
         let visibleCount = min(target, candleCount)
         let candleStep = Self.candleStep(mainFrameWidth: mainFrameWidth, targetVisibleCount: target)
-        let horizontalMargin = Self.horizontalMargin(candleStep: candleStep)
+        let leftMargin = Self.leftMargin(candleStep: candleStep)
         // B1：以目标屏宽根数 target（而非 visibleCount）推导基准起始索引；
         // 当已揭示根数 <= target 时 baseStartIndex <= 0，-baseStartIndex 给出右侧对齐所需左侧空槽数。
         let baseStartIndex = currentIdx - (target - 1)
@@ -379,7 +389,7 @@ public enum RenderStateBuilder {
         // 少根数/早 tick base<=0 → upperBound=0（无滚动空间，最新根右对齐至右安全边线）。
         let upperBound = max(0, baseStartIndex)
         return GeometryCore(baseStartIndex: baseStartIndex, upperBound: upperBound,
-                            candleStep: candleStep, horizontalMargin: horizontalMargin,
+                            candleStep: candleStep, leftMargin: leftMargin,
                             visibleCount: visibleCount)
     }
 
@@ -497,13 +507,13 @@ public enum RenderStateBuilder {
             // 最新边硬钉（含少根数/早 tick upperBound==0；禁前窥且禁止少根数拖入最老边 overscroll）。
             scrollShift = 0
         } else if startIndex == 0 {
-            // 最老边：offset>maxOffset → 左露 overscroll 间隙（scrollShift>0）；否则钉左安全留白
+            // 最老边：offset>maxOffset → 左露 overscroll 间隙（scrollShift>0）；否则钉左缘基线
             let maxOffset = roundTripEdge(integer: baseStartIndex, step: candleStep)   // 与 offsetBounds.maxOffset 同源（D4）
             scrollShift = panelState.offset > maxOffset ? panelState.offset - maxOffset : 0
         } else {
             scrollShift = panelState.offset - CGFloat(wholeShift) * candleStep
         }
-        let pixelShift = core.horizontalMargin + rightAlignShift + scrollShift
+        let pixelShift = core.leftMargin + rightAlignShift + scrollShift
 
         // reveal RFC：可见窗口 ⊆ 已揭示前缀 candles[0...currentIdx]；slice 末根恒 ≤ currentIdx（看不到未来）。
         // 早 tick 左填充时 visibleCount(返回) = sliceEnd−startIndex < target。currentIdx+1 ≤ count（界内）。

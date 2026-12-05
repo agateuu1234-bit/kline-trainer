@@ -141,7 +141,7 @@ struct TimeTicksTests {
     func rightAlignedFewBarTimeTicksAlignToCandlesWithinSafeMargins() {
         let cs = makeCandles(count: 10)
         let slice = cs[0..<10]
-        let bounds = CGRect(x: 0, y: 0, width: 820, height: 600)
+        let bounds = CGRect(x: 0, y: 0, width: 840, height: 600)
         let f = ChartPanelFrames.split(in: bounds)
         let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                 visibleCount: 80, offset: 0, revision: 0)
@@ -151,8 +151,8 @@ struct TimeTicksTests {
         #expect(!lines.isEmpty)
         #expect(labels.count == lines.count)
         let step: CGFloat = 10
-        let minAllowed = 1.5 * step
-        let maxAllowed = bounds.width - 1.5 * step
+        let minAllowed = 0.5 * step
+        let maxAllowed = bounds.width - 4.5 * step
         #expect(abs(mapper.indexToX(9) - maxAllowed) < 1e-6)
         for line in lines {
             #expect(line.from.x >= mapper.indexToX(0) - 1e-6)

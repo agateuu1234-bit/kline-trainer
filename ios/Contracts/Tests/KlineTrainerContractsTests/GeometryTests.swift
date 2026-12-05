@@ -596,11 +596,11 @@ struct CoordinateMapperTests {
             }
             let ps = PanelViewState(period: .monthly, interactionMode: .autoTracking,
                                     visibleCount: 80, offset: 0, revision: 0)
-            for width in [CGFloat(820), 800, 390, 375] {
+            for width in [CGFloat(840), 800, 390, 375] {
                 let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
                 let frames = ChartPanelFrames.split(in: bounds)
                 let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: count - 1, bounds: bounds)
-                let expectedStep = width / 82
+                let expectedStep = width / 84
                 #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
                 for scale in [CGFloat(1), 2, 3] {
                     let coord = CoordinateMapper(viewport: vp, displayScale: scale)
@@ -613,7 +613,7 @@ struct CoordinateMapperTests {
                         #expect(coord.nearestIndex(forX: x) == i)
                         #expect(ind.indexToX(i) == x)
                     }
-                    #expect(abs(coord.indexToX(count - 1) - (width - 1.5 * expectedStep)) <= (0.5 / scale) + 1e-6)
+                    #expect(abs(coord.indexToX(count - 1) - (width - 4.5 * expectedStep)) <= (0.5 / scale) + 1e-6)
                 }
             }
         }

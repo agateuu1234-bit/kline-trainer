@@ -25,8 +25,8 @@ public enum PinchZoomModel {
     /// after 端用连续模型：
     ///   u_before = startIndex + (fx − pixelShift) / candleStep
     ///   newStep  = RenderStateBuilder.candleStep(mainFrameWidth: mainWidth, targetVisibleCount: newCount)
-    ///   newMargin = RenderStateBuilder.horizontalMargin(candleStep: newStep)
-    ///   offset′  = (fx − newMargin) − (u_before − currentIdx + N′ − 1) · newStep
+    ///   newLeftMargin = RenderStateBuilder.leftMargin(candleStep: newStep)
+    ///   offset′  = (fx − newLeftMargin) − (u_before − currentIdx + N′ − 1) · newStep
     /// 返回值不二次 clamp：渲染端 makeViewport 边界饱和兜底（同 pan 先例；饱和 > focus 优先级）。
     /// **前置条件**：newCount ≥ 1、mainWidth > 0（engine bounds-zero no-op 已挡）。
     public static func rezoomOffset(viewport: ChartViewport, currentIdx: Int,
@@ -35,7 +35,7 @@ public enum PinchZoomModel {
         let uBefore = CGFloat(viewport.startIndex)
             + (focusX - viewport.pixelShift) / viewport.geometry.candleStep
         let newStep = RenderStateBuilder.candleStep(mainFrameWidth: mainWidth, targetVisibleCount: newCount)
-        let newMargin = RenderStateBuilder.horizontalMargin(candleStep: newStep)
-        return (focusX - newMargin) - (uBefore - CGFloat(currentIdx) + CGFloat(newCount) - 1) * newStep
+        let newLeftMargin = RenderStateBuilder.leftMargin(candleStep: newStep)
+        return (focusX - newLeftMargin) - (uBefore - CGFloat(currentIdx) + CGFloat(newCount) - 1) * newStep
     }
 }
