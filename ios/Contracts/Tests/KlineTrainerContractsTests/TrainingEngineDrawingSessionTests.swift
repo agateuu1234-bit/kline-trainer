@@ -365,7 +365,7 @@ struct TrainingEngineDrawingSessionTests {
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
 
-        e.beginDrawingSession(tool: .text)    // .text 未实现（DefaultDrawingInputController）
+        e.beginDrawingSession(tool: .ray)    // .ray 未实现（DefaultDrawingInputController）
 
         #expect(e.drawingSession.drawingModeActive == false)
         #expect(e.drawingSession.activeDrawingTool == nil)
@@ -381,7 +381,7 @@ struct TrainingEngineDrawingSessionTests {
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
         e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
 
-        e.activateDrawingTool(.text, panel: .upper)
+        e.activateDrawingTool(.ray, panel: .upper)
 
         #expect(e.drawingSession.drawingModeActive == false)
         #expect(e.drawingSession.activeDrawingTool == nil)
@@ -1083,10 +1083,12 @@ struct TrainingEngineDrawingSessionTests {
         //    **不是**「整体赋值不计入」——那句旧注释本身就是本次要修的缺陷，别再抄。
         // ⚠️ P1c 第 3 片（D136）：10 → 11 —— 新增 `updateDrawingAnchor` 里 `drawings[i] = updated` 那一处
         //    结构性写入；P1c 第 6 片（N7/N8）：11 → 12 —— 新增 `removeDrawingAnchor` 里 `drawings[i] = updated` 那一处；
-        //    P2b（D180）：12 → 13 —— 新增 `updateDrawingAnchors` 里 `drawings[i] = updated` 那一处。
-        //    本条与 `DrawingUndoSourceGuardTests.test_uG4_...` 的 `total` 断言是同一个事实的两份副本（均同步为 13）。
-        #expect(n == 13, """
-            drawings 结构性写入点应为 13，实际 \(n)。
+        //    P2b（D180）：12 → 13 —— 新增 `updateDrawingAnchors` 里 `drawings[i] = updated` 那一处；
+        //    P3（D187/D189）：13 → 16 —— 新增 `updateDrawingText` / `updateDrawingTextStyle` /
+        //    `updateDrawingTextGeometry` 三处各自唯一的 `drawings[i] = updated`。
+        //    本条与 `DrawingUndoSourceGuardTests.test_uG4_...` 的 `total` 断言是同一个事实的两份副本（均同步为 16）。
+        #expect(n == 16, """
+            drawings 结构性写入点应为 16，实际 \(n)。
             多了 = 出现了未经分类的新写入面（可能绕过路由/几何/唯一性三道门）；
             少了 = 判据坏了或某个写入面被挪走。两种都必须查清再改期望值，不许直接改数字。
             """)
@@ -1163,7 +1165,7 @@ struct TrainingEngineDrawingSessionTests {
     @Test("工具门补完（codex plan-R11-F1 + R12-F1）：未实现的已知工具线改不动样式，但**可整条删**")
     @MainActor func unimplementedToolLineIsDeletable() throws {
         let e = TrainingEngine.preview()
-        let unimplemented = DrawingObject(id: "C", toolType: .text,
+        let unimplemented = DrawingObject(id: "C", toolType: .ray,
                                           anchors: [DrawingAnchor(period: .daily, candleIndex: 3, price: 10)],
                                           isExtended: false, panelPosition: 0, period: .daily)
         #expect(e.appendDrawing(unimplemented) == true)

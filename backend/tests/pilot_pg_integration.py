@@ -2,7 +2,8 @@
 """真实 Docker Pilot PostgreSQL 15.12 集成测试（需本地 127.0.0.1:5434 容器与 asyncpg）。
 
 说明：GitHub Actions `backend pytest (full suite)` 以无 Docker/无 asyncpg 环境运行且启用
-0-skip 门禁，故本文件刻意不以 `test_*.py` 命名；本地通过
+0-skip 门禁，故本文件刻意不以 `test_*.py` 命名，改由 `.github/workflows/schema-smoke.yml`
+(`pilot-pg-integration` job) 在独立临时容器中执行；本地亦可通过
 `pytest backend/tests/pilot_pg_integration.py -q -rs` 显式执行真实容器生命周期验证。
 """
 from __future__ import annotations

@@ -644,20 +644,17 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【主图顶部留白与顶边 12pt 画线触摸容差（含近期合入用例）】total 2216→2244，uikit 131→136（+5）：
 #   新增 `DrawingEdgeTapPolicyTests` 4 条（host-pure）、`DrawingEdgeTapIntegrationTests` 5 条（UIKit-gated 131→136），
 #   与前期合入 main 的用例合计 2244。
-#   【轨道 D（首页、设置与离线缓存 UI 全面升级）】total 2244→2295（+51），uikit 136→136（不变）：
-#   新增 `HomeSparklineTests` / `HistoryActionContentTests` / `CacheDownloadProgressTests` / `CacheManagementContentTests` /
-#   `DownloadAcceptanceRunnerDetailedTests` / `AppRouterCacheManagementTests` / `TrackDUIViewSourceGuardTests` 等纯值与契约测试。
-#   【轨道 D（战绩统计与复盘分析页 Plan C 硬核进阶版）】total 2295→2331（+36），uikit 136→136（不变）：
-#   新增 `RecordRepositoryBatchOpsTests` / `AnalyticsTradeDiagnosticsTests` / `AnalyticsContentTests` /
-#   `AppRouterAnalyticsTests` / `TrackDAnalyticsSourceGuardTests` 等逐笔撮合、纯逻辑统计与守卫测试。
+#   【划线 P3（TextTool + 三种文字形式 + 可拖气泡尾巴 + 文字样式面板 + 防遮挡输入条 + D191，合入 main 后）】total 2295→2337（+42），uikit 136→142（+6）：
+#   新增 `NodeDragCandidateTests.catalystTextTailDragRoundTrip`、`TextToolRenderTests` 4 条及 `DrawingLayoutInvariantTests` 1 条（UIKit-gated 136→142），
+#   并与合入 main 后的全部 host-pure 单测合计 2337。
 #   pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建日志/结果包同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2331" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 136 / total 2331）→ GATE PASS 且回显 2331 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2337" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 142 / total 2337）→ GATE PASS 且回显 2337 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2331，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2337，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

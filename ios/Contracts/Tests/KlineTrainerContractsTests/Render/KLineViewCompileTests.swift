@@ -36,7 +36,7 @@ struct KLineViewCompileTests {
         #expect(view.renderState.crosshairPoint == CGPoint(x: 10, y: 20))
     }
 
-    @Test("D145 / P1c-6 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（含 5 个已实现工具，无未实现工具）")
+    @Test("D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）")
     @MainActor
     func productionRegistryMatchesToolRegistry() {
         #expect(KLineView.drawingTools[.horizontal] != nil, "正向档：水平线必须在注册表里")
@@ -49,7 +49,8 @@ struct KLineViewCompileTests {
         #expect(KLineView.drawingTools[.cycle] is CycleLineTool)
         #expect(KLineView.drawingTools[.fib] is FibonacciTimeTool)
         #expect(KLineView.drawingTools[.timeRuler] is TimeRulerTool)
-        #expect(KLineView.drawingTools[.text] == nil, "反向档：未实现工具 .text 不在注册表里")
+        #expect(KLineView.drawingTools[.text] is TextTool)
+        #expect(KLineView.drawingTools[.ray] == nil, "反向档：legacy 未实现工具 .ray 不在注册表里")
         #expect(Set(KLineView.drawingTools.keys) == Set(DrawingToolRegistry.tools.keys))
     }
 }

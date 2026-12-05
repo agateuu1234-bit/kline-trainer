@@ -136,7 +136,7 @@ struct DrawingTapHitShieldTests {
         // P1b-1a-iii 回归修复：旧三 bool 逗号门 `showsTradeButtons, isDrawingActive, typeRowExpanded` 已
         // 收敛成单一预测谓词 `stylePanelWillBeVisible`（TrainingView 唯一权威定义），本容器改读传入参数
         // `stylePanelVisible`。断言新形式仍锚定 showsTradeButtons（== 复盘门，天然排除复盘）。
-        #expect(tv.contains("stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive }"))
+        #expect(tv.contains("stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive }"))
         // 切片2 Task3：第一道盾上移到 DrawingStylePanel 根（DrawingTypeOverlay 不再自带 contentShape）。
         let dsp = try readSource("UI/DrawingStylePanel.swift")
         #expect(dsp.contains(".contentShape(Rectangle())"))
@@ -186,6 +186,7 @@ struct DrawingTapHitShieldTests {
         #expect(overlay.contains("\"折线\""))
         #expect(overlay.contains("\"黄金率\""))
         #expect(overlay.contains("\"波浪尺\""))
+        #expect(overlay.contains("\"标注\""))
         #expect(overlay.contains("accessibilityLabel("))
         #expect(overlay.contains("accessibilityValue("))
         for stateLabel in ["\"画线态（当前工具）\"", "\"画线态（未激活）\"", "\"选择态\""] {
@@ -870,12 +871,12 @@ extension DrawingTapHitShieldTests {
         #expect(shieldRectOf(engine, 1) != nil, "退出折线草稿后应按 typeRowExpanded 恢复面板与盾")
     }
 
-    @Test("P2b 10 工具类型行 6+4 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且三新工具参数面板可用")
-    func tenToolOverlayTwoRowsFit390And430AndKeepShields() throws {
-        // 1) Intrinsic 宽度不超出 390pt 窄屏可用容器宽 374pt，且 6+4 两行紧凑高 <= 86pt
+    @Test("P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用")
+    func elevenToolOverlayTwoRowsFit390And430AndKeepShields() throws {
+        // 1) Intrinsic 宽度不超出 390pt 窄屏可用容器宽 374pt，且 6+5 两行紧凑高 <= 86pt
         let intrinsicRenderer = ImageRenderer(
             content: DrawingTypeOverlay(
-                activeTool: .cycle,
+                activeTool: .text,
                 isDrawMode: true,
                 onSelectTool: { _ in },
                 onTogglePosition: {}
@@ -883,11 +884,11 @@ extension DrawingTapHitShieldTests {
         )
         intrinsicRenderer.scale = 1
         let intrinsicImage = try #require(intrinsicRenderer.uiImage)
-        #expect(intrinsicImage.size.width <= 374, "10 工具 6+4 类型行 intrinsic 宽超出 390pt 容器可用宽 374pt: \(intrinsicImage.size.width)")
-        #expect(intrinsicImage.size.height <= 86, "10 工具 6+4 类型行应为紧凑两行（高 <= 86pt），实测 \(intrinsicImage.size.height)")
+        #expect(intrinsicImage.size.width <= 374, "11 工具 6+5 类型行 intrinsic 宽超出 390pt 容器可用宽 374pt: \(intrinsicImage.size.width)")
+        #expect(intrinsicImage.size.height <= 86, "11 工具 6+5 类型行应为紧凑两行（高 <= 86pt），实测 \(intrinsicImage.size.height)")
 
         // 2) 在 390pt (374pt 容器) 与 430pt (414pt 容器) 宽度下均保持高度 <= 86pt
-        for (containerWidth, tool) in [(CGFloat(374), DrawingToolType.fib), (CGFloat(414), DrawingToolType.timeRuler)] {
+        for (containerWidth, tool) in [(CGFloat(374), DrawingToolType.text), (CGFloat(414), DrawingToolType.timeRuler)] {
             let r = ImageRenderer(
                 content: DrawingTypeOverlay(
                     activeTool: tool,
@@ -901,12 +902,12 @@ extension DrawingTapHitShieldTests {
             #expect(img.size.height <= 86, "宽 \(containerWidth) 下高度应 <= 86pt，实测 \(img.size.height)")
         }
 
-        // 3) 10 工具面板展开态下 ChartPanelsContainer 对下面板屏蔽罩完整覆盖且不穿透
+        // 3) 11 工具面板展开态（选 .text 时切入 DrawingTextStyleParams）下对下面板屏蔽罩完整覆盖且不穿透
         let (lowerHandle, engine) = makeDrawingActiveChart(
             panel: .lower, bounds: CGRect(x: 0, y: 0, width: shieldTestPanelWidth, height: shieldTestTallPanelHeight))
-        engine.beginDrawingSession(tool: .cycle)
+        engine.beginDrawingSession(tool: .text)
         renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
-        let lowerShield = try #require(shieldRectOf(engine, 1), "10 工具展开态下面板应产生屏蔽罩")
+        let lowerShield = try #require(shieldRectOf(engine, 1), "11 工具展开态下面板应产生屏蔽罩")
         #expect(lowerShield.height >= 80, "屏蔽罩高度异常偏小：\(lowerShield)")
         let tapInside = CGPoint(x: lowerShield.midX, y: lowerShield.midY)
         let beforeCount = engine.drawings.count
@@ -914,7 +915,7 @@ extension DrawingTapHitShieldTests {
         #expect(engine.drawings.count == beforeCount)
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
 
-        // 4) 三新工具在 DrawingStyleParams 中可正常渲染，且字号可见性与 Matrix 一致
+        // 4) 新工具在 DrawingStyleParams 中可正常渲染，且字号可见性与 Matrix 一致
         for newTool in [DrawingToolType.cycle, .fib, .timeRuler] {
             let paramsRenderer = ImageRenderer(
                 content: DrawingStyleParams(
@@ -929,6 +930,30 @@ extension DrawingTapHitShieldTests {
             let paramsImg = try #require(paramsRenderer.uiImage)
             #expect(paramsImg.size.height > 20, "\(newTool) 参数面板应正常渲染")
         }
+        for (scheme, enabled) in [(AppColorScheme.light, true), (.dark, false)] {
+            let textParamsRenderer = ImageRenderer(
+                content: DrawingTextStyleParams(
+                    style: DrawingTextDefaultStyle(),
+                    enabled: enabled,
+                    scheme: scheme,
+                    onChange: { _ in }
+                ).frame(width: 374)
+            )
+            textParamsRenderer.scale = 1
+            let img = try #require(textParamsRenderer.uiImage)
+            #expect(img.size.height > 40, "DrawingTextStyleParams 应正常渲染 (\(scheme), enabled=\(enabled))")
+        }
+        let inputBarRenderer = ImageRenderer(
+            content: DrawingTextInputBar(
+                text: .constant("示例标注"),
+                isKeyboardFocused: .constant(false),
+                onSubmitText: {},
+                onDismissTap: {}
+            ).frame(width: 374)
+        )
+        inputBarRenderer.scale = 1
+        let inputImg = try #require(inputBarRenderer.uiImage)
+        #expect(inputImg.size.height > 20, "DrawingTextInputBar 应正常渲染")
         #expect(DrawingStyleAvailability.uiLineSubTypeEnabled(.straight, toolType: .cycle) == false)
         #expect(DrawingStyleAvailability.uiLineSubTypeEnabled(.straight, toolType: .fib) == false)
         #expect(DrawingStyleAvailability.uiLineSubTypeEnabled(.straight, toolType: .timeRuler) == false)

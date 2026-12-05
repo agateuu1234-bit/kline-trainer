@@ -47,6 +47,8 @@ struct VisibleDrawingsAnchorIdentityGuardTests {
         // ⭐ 判据的适用范围写进代码里（订正5）：契约只在拖动不进行中成立，Task 10 的另一半不在本守卫内。
         #expect(e.drawingSession.nodeDragOwner == nil,
                 "前提：本契约只覆盖「拖动不在进行中」——Task 10 会让 visibleDrawings 在拖动中返回改过的副本")
+        #expect(e.drawingSession.isTextEditingActive == false,
+                "前提：Q24 仅在非文字编辑态要求与 committed 全等")
 
         for panel: PanelId in [.upper, .lower] {
             let visible = RenderStateBuilder.visibleDrawings(engine: e, panel: panel, tick: e.tick.globalTickIndex)
@@ -62,5 +64,58 @@ struct VisibleDrawingsAnchorIdentityGuardTests {
                 #expect(original.anchors == d.anchors, "visibleDrawings 不得改写锚点（Q24）：id=\(d.id)")
             }
         }
+    }
+
+    @Test("Q24 显式双态例外：isTextEditingActive 下仅允许 .creating 临时预览或 .editing 覆盖 text，退编辑立即收敛")
+    func visibleDrawingsDualStateExceptionDuringTextEditing() {
+        let e = TrainingEngine.preview()
+        let p = e.upperPanel.period
+        let txt = DrawingObject(
+            id: "TXT-1",
+            toolType: .text,
+            anchors: [DrawingAnchor(period: p, candleIndex: 0, price: 10.5)],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: p,
+            colorToken: .orange,
+            text: "已定稿文字",
+            fontSize: 14,
+            textColorToken: .orange,
+            textForm: .borderTransparent,
+            tailAnchor: DrawingAnchor(period: p, candleIndex: 2, price: 9.8)
+        )
+        e.injectDrawingsForTesting([txt])
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .upper)
+        e.recordRenderBounds(CGRect(x: 0, y: 0, width: 320, height: 480), panel: .lower)
+        e.beginDrawingSession(tool: .text)
+
+        // ① .creating 仅在对应面板追加 textDraftPreviewID
+        let anchor = DrawingAnchor(period: p, candleIndex: 1, price: 10.2)
+        e.drawingSession.beginTextCreation(panel: .upper, anchor: anchor, tailAnchor: nil, style: DrawingTextDefaultStyle())
+        e.drawingSession.updateTextDraft("草稿中")
+        let upperCreating = RenderStateBuilder.visibleDrawings(engine: e, panel: .upper, tick: 0)
+        #expect(upperCreating.count == 2)
+        #expect(upperCreating.last?.id == DrawingSession.textDraftPreviewID)
+        #expect(upperCreating.last?.text == "草稿中")
+        #expect(upperCreating.first == txt)
+        #expect(RenderStateBuilder.visibleDrawings(engine: e, panel: .lower, tick: 0).isEmpty)
+
+        // ② .editing 原位仅覆盖 text，绝不改 anchors/tailAnchor/panel/other
+        e.drawingSession.setMode(.select)
+        e.drawingSession.setSelection(id: "TXT-1", panel: .upper)
+        e.drawingSession.beginTextEditing(drawing: txt, panel: .upper, keyboardFocused: true)
+        e.drawingSession.updateTextDraft("改字中")
+        let upperEditing = RenderStateBuilder.visibleDrawings(engine: e, panel: .upper, tick: 0)
+        #expect(upperEditing.count == 1)
+        #expect(upperEditing[0].id == "TXT-1")
+        #expect(upperEditing[0].text == "改字中")
+        #expect(upperEditing[0].anchors == txt.anchors)
+        #expect(upperEditing[0].tailAnchor == txt.tailAnchor)
+
+        // ③ 退出编辑后与 engine.drawings 全等收敛
+        e.drawingSession.clearTextEdit()
+        let converged = RenderStateBuilder.visibleDrawings(engine: e, panel: .upper, tick: 0)
+        #expect(converged == [txt])
     }
 }

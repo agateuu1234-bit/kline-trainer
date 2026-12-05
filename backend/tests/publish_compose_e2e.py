@@ -2,7 +2,8 @@
 """Opt-in real Docker Pilot PG & full Docker Compose (db + api) E2E tests.
 
 Explicitly named without the ``test_`` prefix so GitHub Actions' 0-skip offline
-suite skips Docker/asyncpg-dependent tests; run locally with::
+``Backend Tests`` suite excludes Docker/asyncpg-dependent tests; executed in CI by
+``.github/workflows/schema-smoke.yml`` (``publish-compose-e2e`` job) and locally with::
 
     docker compose -f backend/docker-compose.pilot.yml up -d --wait
     pytest backend/tests/pilot_pg_integration.py backend/tests/publish_compose_e2e.py -q -rs

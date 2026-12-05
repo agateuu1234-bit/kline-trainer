@@ -93,3 +93,19 @@ func trailingSlashDoesNotChangeRequestURL() {
 func environmentKeyIsStable() {
     #expect(AppConfig.backendBaseURLEnvironmentKey == "KLINE_BACKEND_BASE_URL")
 }
+
+@Test("共享校验：host 规范化为小写同时保留 scheme 大小写并去尾斜杠")
+func normalizesHostToLowercaseWhilePreservingSchemeCase() {
+    #expect(resolve("HTTPS://FNOS.Tail9dc815.TS.net///")
+            == URL(string: "HTTPS://fnos.tail9dc815.ts.net")!)
+}
+
+@Test("共享校验：拒绝内部空白、query、fragment、内嵌凭据、越界端口")
+func rejectsDisallowedURLFormsAndFallsBack() {
+    #expect(resolve("https://a b.com") == fallback)
+    #expect(resolve("https://fnos.tail9dc815.ts.net?token=1") == fallback)
+    #expect(resolve("https://fnos.tail9dc815.ts.net#section") == fallback)
+    #expect(resolve("https://user:pass@fnos.tail9dc815.ts.net") == fallback)
+    #expect(resolve("http://host:99999") == fallback)
+    #expect(resolve("http://host:0") == fallback)
+}

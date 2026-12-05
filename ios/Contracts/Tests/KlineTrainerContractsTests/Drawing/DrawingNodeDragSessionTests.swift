@@ -45,6 +45,24 @@ struct DrawingNodeDragSessionTests {
         s.updateNodeDragPayload(.single(Self.anchor(16.5)))
         #expect(s.nodeDragCurrent?.price == 16.5)
     }
+
+    @Test("P3：NodeDragPayload.textGeometry 使 nodeDragCurrent 反映 anchor 且保留 tailAnchor")
+    func textGeometryPayloadReflectsCurrentAndMode() {
+        let s = DrawingSession()
+        let a = Self.anchor(18.0)
+        let tail = DrawingAnchor(period: .m15, candleIndex: 42, price: 16.0)
+        s.beginNodeDrag(
+            .init(panel: .upper, drawingID: "T1", anchorIndex: DrawingNodeGeometry.textTailNodeIndex,
+                  grabPoint: .zero, mode: .textTail),
+            payload: .textGeometry(anchor: a, tailAnchor: tail)
+        )
+        #expect(s.nodeDragOwner?.mode == .textTail)
+        #expect(s.nodeDragCurrent == a)
+        let movedA = Self.anchor(19.0)
+        s.updateNodeDragPayload(.textGeometry(anchor: movedA, tailAnchor: nil))
+        #expect(s.nodeDragPayload == .textGeometry(anchor: movedA, tailAnchor: nil))
+        #expect(s.nodeDragCurrent == movedA)
+    }
 }
 
 @MainActor

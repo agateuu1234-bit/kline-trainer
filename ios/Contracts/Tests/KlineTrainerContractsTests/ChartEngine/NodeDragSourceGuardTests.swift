@@ -304,6 +304,7 @@ struct NodeDragSourceGuardTests {
         "engine.updateDrawingStyle(", "engine.deleteDrawing(", "engine.setDrawingLocked(",
         "engine.undoDrawing(", "engine.redoDrawing(", "engine.routeDrawingCommit(",
         "session.setDefaultStyle(",
+        "engine.updateDrawingText(", "engine.updateDrawingTextStyle(", "session.setTextDefaultStyle(",
     ]
 
     /// 全文件按字面扫 `static func <name>(` 形态的函数名（含 `private static func`——"static func "
@@ -345,14 +346,15 @@ struct NodeDragSourceGuardTests {
         return names
     }
 
-    @Test("G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 7+5 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent")
+    @Test("G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 10+5 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent")
     func dragGateCoverageIsSetEquality() throws {
         let code = try source(editRouter)
         let writes = engineWriteFunctionNames(in: code)
         let enabled = enabledPredicateNames(in: code)
-        // ⛔ 「这几个各自存在」抓不到“多出来的第十一个”——必须是集合等式，不是逐个 contains。
+        // ⛔ 「这几个各自存在」抓不到“多出来的那个”——必须是集合等式，不是逐个 contains。
         #expect(writes == ["applyStyle", "deleteSelected", "toggleLockSelected", "undo", "redo",
-                           "applyPanelStyleMutation", "routeAndSelect"])
+                           "applyPanelStyleMutation", "routeAndSelect",
+                           "applyPanelTextStyleMutation", "applyTextStyle", "commitOrCancelTextEdit"])
         #expect(enabled == ["styleControlsEnabled", "deleteButtonEnabled", "lockButtonEnabled",
                             "undoButtonEnabled", "redoButtonEnabled"])
         for name in writes.union(enabled) {
