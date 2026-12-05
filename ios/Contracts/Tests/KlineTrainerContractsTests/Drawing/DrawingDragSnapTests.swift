@@ -81,27 +81,51 @@ struct DrawingDragSnapTests {
         )
     }
 
-    // MARK: - Vertical 5pt quantization
+    // MARK: - Vertical deadzone (1.5pt) & continuous smooth follow
 
-    @Test("垂直量化：0/死区/5pt步进/非有限输入")
-    func verticalQuantizationSteps() {
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(0) == 0)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(2.49) == 0)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(-2.49) == 0)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(2.5) == 5)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(-2.5) == -5)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(7.4) == 5)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(7.6) == 10)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(.nan) == 0)
-        #expect(DrawingDragSnap.quantizeVerticalTranslation(.infinity) == 0)
+    @Test("垂直微死区 1.5pt 与连续线性跟随 / 非有限输入")
+    func smoothedVerticalTranslationDeadZoneAndContinuousFollow() {
+        #expect(DrawingDragSnap.verticalDeadZonePt == 1.5)
+        #expect(DrawingDragSnap.smoothedVerticalTranslation(0) == 0)
+        #expect(DrawingDragSnap.smoothedVerticalTranslation(1.5) == 0)
+        #expect(DrawingDragSnap.smoothedVerticalTranslation(-1.5) == 0)
+        #expect(abs(DrawingDragSnap.smoothedVerticalTranslation(1.51) - 0.01) < 1e-6)
+        #expect(abs(DrawingDragSnap.smoothedVerticalTranslation(-1.51) + 0.01) < 1e-6)
+        #expect(abs(DrawingDragSnap.smoothedVerticalTranslation(10.0) - 8.5) < 1e-6)
+        #expect(abs(DrawingDragSnap.smoothedVerticalTranslation(-10.0) + 8.5) < 1e-6)
+        #expect(DrawingDragSnap.smoothedVerticalTranslation(.nan) == 0)
+        #expect(DrawingDragSnap.smoothedVerticalTranslation(.infinity) == 0)
     }
 
-    // MARK: - Stateless H/L snap
+    @Test("放大镜倍率归一化与 DrawingSnapTargets 组合语义")
+    func magnificationNormalizationAndSnapTargets() {
+        #expect(DrawingDragSnap.defaultLoupeMagnification == 2.2)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(.nan) == 2.2)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(.infinity) == 2.2)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(0) == 1.5)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(1.49) == 1.5)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(3.51) == 3.5)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(2.24) == 2.2)
+        #expect(DrawingDragSnap.normalizedLoupeMagnification(2.26) == 2.3)
 
-    @Test("H/L 磁吸命中、脱吸后再吸、不吸 open/close、合成切片 startIndex 偏移与徽章文案")
-    func highLowSnapRadiusAndBadge() {
+        var targets = DrawingSnapTargets.all
+        #expect(targets.compactTag == "HLOC")
+        #expect(!targets.isEmpty)
+        targets.set(.low, enabled: false)
+        targets.set(.open, enabled: false)
+        #expect(targets.compactTag == "HC")
+        #expect(targets.contains(.high))
+        #expect(!targets.contains(.low))
+        #expect(DrawingSnapTargets.none.isEmpty)
+        #expect(DrawingSnapTargets.none.compactTag == "")
+    }
+
+    // MARK: - Stateless OHLC snap
+
+    @Test("OHLC 磁吸按独立开关命中 H/L/O/C、脱吸后再吸、四项全关不吸与徽章文案")
+    func ohlcSnapEnabledTargetsAndBadges() {
         let m = Self.mapper()
-        let c15 = makeCandle(index: 15, open: 16.0, high: 21.0, low: 13.0, close: 15.5)
+        let c15 = makeCandle(index: 15, open: 16.0, high: 21.0, low: 13.0, close: 18.5)
         let candles = [
             makeCandle(index: 14, open: 15.0, high: 19.0, low: 11.0, close: 16.0),
             c15,
@@ -111,9 +135,11 @@ struct DrawingDragSnapTests {
         let cx = m.indexToX(15)
         let cyHigh = m.priceToY(21.0)
         let cyOpen = m.priceToY(16.0)
+        let cyClose = m.priceToY(18.5)
+        let cyLow = m.priceToY(13.0)
 
         // Within 12pt of candle 15 high -> hits high and formats badge
-        let hit = DrawingDragSnap.nearestHighLowSnap(
+        let hit = DrawingDragSnap.nearestPriceSnap(
             targetPoint: CGPoint(x: cx + 6.0, y: cyHigh + 8.0), // dist = 10 <= 12
             visibleCandles: candles,
             startIndex: startIdx,
@@ -123,14 +149,14 @@ struct DrawingDragSnapTests {
         #expect(hit?.badgeText == "吸附 H 21.00")
 
         // Moving past 12pt releases cleanly; returning <= 12pt re-snaps
-        let miss = DrawingDragSnap.nearestHighLowSnap(
+        let miss = DrawingDragSnap.nearestPriceSnap(
             targetPoint: CGPoint(x: cx + 9.0, y: cyHigh + 9.0), // hypot = 12.73 > 12
             visibleCandles: candles,
             startIndex: startIdx,
             mapper: m
         )
         #expect(miss == nil)
-        let rehit = DrawingDragSnap.nearestHighLowSnap(
+        let rehit = DrawingDragSnap.nearestPriceSnap(
             targetPoint: CGPoint(x: cx, y: cyHigh - 12.0), // exact 12pt boundary
             visibleCandles: candles,
             startIndex: startIdx,
@@ -138,63 +164,93 @@ struct DrawingDragSnapTests {
         )
         #expect(rehit == DrawingSnapMatch(candleIndex: 15, kind: .high, price: 21.0))
 
-        // Point directly on open (far from both high 21 and low 13) must NOT snap to open/close
-        let openMiss = DrawingDragSnap.nearestHighLowSnap(
+        // Open and Close snap when enabled
+        let openHit = DrawingDragSnap.nearestPriceSnap(
             targetPoint: CGPoint(x: cx, y: cyOpen),
             visibleCandles: candles,
             startIndex: startIdx,
-            mapper: m
+            mapper: m,
+            targets: .all
         )
-        #expect(openMiss == nil)
+        #expect(openHit == DrawingSnapMatch(candleIndex: 15, kind: .open, price: 16.0))
+        #expect(openHit?.badgeText == "吸附 O 16.00")
+
+        let closeHit = DrawingDragSnap.nearestPriceSnap(
+            targetPoint: CGPoint(x: cx, y: cyClose),
+            visibleCandles: candles,
+            startIndex: startIdx,
+            mapper: m,
+            targets: DrawingSnapTargets(high: false, low: false, open: false, close: true)
+        )
+        #expect(closeHit == DrawingSnapMatch(candleIndex: 15, kind: .close, price: 18.5))
+        #expect(closeHit?.badgeText == "吸附 C 18.50")
+
+        // Low skipped when low == false, none skips everything
+        let lowMasked = DrawingDragSnap.nearestPriceSnap(
+            targetPoint: CGPoint(x: cx, y: cyLow),
+            visibleCandles: candles,
+            startIndex: startIdx,
+            mapper: m,
+            targets: DrawingSnapTargets(high: true, low: false, open: false, close: false)
+        )
+        #expect(lowMasked == nil)
+        #expect(DrawingDragSnap.nearestPriceSnap(
+            targetPoint: CGPoint(x: cx, y: cyHigh),
+            visibleCandles: candles,
+            startIndex: startIdx,
+            mapper: m,
+            targets: .none
+        ) == nil)
     }
 
-    @Test("H/L 磁吸确定性破平局：等距先取低 candleIndex，同柱等距 .high 优先于 .low")
+    @Test("OHLC 磁吸确定性破平局：等距先取低 candleIndex，同柱等距严格遵循 H > L > C > O")
     func deterministicTieBreak() {
         let m = Self.mapper(candleStep: 10, pixelShift: 0, startIndex: 0, visibleCount: 10,
                             frame: CGRect(x: 0, y: 0, width: 100, height: 200),
                             priceMin: 10.0, priceMax: 20.0, displayScale: 2.0)
-        // Candle 2: high 15, low 15 -> high wins at exact same price
+        // Flat doji candle: H == L == C == O == 15.0
         let flatCandle = [makeCandle(index: 2, open: 15, high: 15, low: 15, close: 15)][...]
-        let sameBar = DrawingDragSnap.nearestHighLowSnap(
-            targetPoint: CGPoint(x: m.indexToX(2), y: m.priceToY(15.0)),
-            visibleCandles: flatCandle,
-            startIndex: 2,
-            mapper: m
-        )
-        #expect(sameBar?.kind == .high)
+        let pt = CGPoint(x: m.indexToX(2), y: m.priceToY(15.0))
 
-        // Candles 1 and 3 equidistant in X around x = 20, same high price 18.0 -> index 1 wins
-        let symmetric = [
-            makeCandle(index: 1, high: 18.0, low: 11.0),
-            makeCandle(index: 3, high: 18.0, low: 11.0)
-        ]
-        // Pass candle 1 at startIndex 1 and candle 3 at index 2? No, place candle 1 and 2 with equidistant setup:
+        #expect(DrawingDragSnap.nearestPriceSnap(targetPoint: pt, visibleCandles: flatCandle, startIndex: 2, mapper: m, targets: .all)?.kind == .high)
+        #expect(DrawingDragSnap.nearestPriceSnap(
+            targetPoint: pt, visibleCandles: flatCandle, startIndex: 2, mapper: m,
+            targets: DrawingSnapTargets(high: false, low: true, open: true, close: true)
+        )?.kind == .low)
+        #expect(DrawingDragSnap.nearestPriceSnap(
+            targetPoint: pt, visibleCandles: flatCandle, startIndex: 2, mapper: m,
+            targets: DrawingSnapTargets(high: false, low: false, open: true, close: true)
+        )?.kind == .close)
+        #expect(DrawingDragSnap.nearestPriceSnap(
+            targetPoint: pt, visibleCandles: flatCandle, startIndex: 2, mapper: m,
+            targets: DrawingSnapTargets(high: false, low: false, open: true, close: false)
+        )?.kind == .open)
+
         // At index 1 (x=10) and index 2 (x=20), midX = 15 (dist=5 each). Both high=18 -> index 1 wins.
         let pair = [
             makeCandle(index: 1, high: 18.0, low: 11.0),
             makeCandle(index: 2, high: 18.0, low: 11.0)
         ][...]
-        let crossBar = DrawingDragSnap.nearestHighLowSnap(
+        let crossBar = DrawingDragSnap.nearestPriceSnap(
             targetPoint: CGPoint(x: 15.0, y: m.priceToY(18.0)),
             visibleCandles: pair,
             startIndex: 1,
             mapper: m
         )
         #expect(crossBar == DrawingSnapMatch(candleIndex: 1, kind: .high, price: 18.0))
-        _ = symmetric
     }
 
-    @Test("H/L 磁吸防御边界：空切片、非有限坐标、无效阈值、零画布返回 nil")
+    @Test("OHLC 磁吸防御边界：空切片、非有限坐标、无效阈值、零画布返回 nil")
     func snapFailClosedBounds() {
         let m = Self.mapper()
         let candles = sampleCandles()
-        #expect(DrawingDragSnap.nearestHighLowSnap(targetPoint: CGPoint(x: 100, y: 100), visibleCandles: candles[..<candles.startIndex], startIndex: 10, mapper: m) == nil)
-        #expect(DrawingDragSnap.nearestHighLowSnap(targetPoint: CGPoint(x: CGFloat.nan, y: 100), visibleCandles: candles, startIndex: 10, mapper: m) == nil)
-        #expect(DrawingDragSnap.nearestHighLowSnap(targetPoint: CGPoint(x: 100, y: CGFloat.infinity), visibleCandles: candles, startIndex: 10, mapper: m) == nil)
-        #expect(DrawingDragSnap.nearestHighLowSnap(targetPoint: CGPoint(x: 100, y: 100), visibleCandles: candles, startIndex: 10, mapper: m, thresholdPt: 0) == nil)
+        #expect(DrawingDragSnap.nearestPriceSnap(targetPoint: CGPoint(x: 100, y: 100), visibleCandles: candles[..<candles.startIndex], startIndex: 10, mapper: m) == nil)
+        #expect(DrawingDragSnap.nearestPriceSnap(targetPoint: CGPoint(x: CGFloat.nan, y: 100), visibleCandles: candles, startIndex: 10, mapper: m) == nil)
+        #expect(DrawingDragSnap.nearestPriceSnap(targetPoint: CGPoint(x: 100, y: CGFloat.infinity), visibleCandles: candles, startIndex: 10, mapper: m) == nil)
+        #expect(DrawingDragSnap.nearestPriceSnap(targetPoint: CGPoint(x: 100, y: 100), visibleCandles: candles, startIndex: 10, mapper: m, thresholdPt: 0) == nil)
 
         let zeroMapper = Self.mapper(frame: CGRect(x: 0, y: 0, width: 0, height: 300))
-        #expect(DrawingDragSnap.nearestHighLowSnap(targetPoint: CGPoint(x: 0, y: 100), visibleCandles: candles, startIndex: 10, mapper: zeroMapper) == nil)
+        #expect(DrawingDragSnap.nearestPriceSnap(targetPoint: CGPoint(x: 0, y: 100), visibleCandles: candles, startIndex: 10, mapper: zeroMapper) == nil)
     }
 
     // MARK: - resolvePayload across modes & D134d / D137
@@ -233,7 +289,7 @@ struct DrawingDragSnapTests {
         }
     }
 
-    @Test("垂直 5pt 量化：死区不动，跨格按 5pt 线性步进，无往返漂移")
+    @Test("垂直 1.5pt 微死区 + 连续线性跟随，死区逐位不动，越过死区无跳格且无往返漂移（D134d）")
     func verticalQuantizedStepIsLinearWithoutRoundtripDrift() {
         let m = Self.mapper()
         let candles = sampleCandles()
@@ -247,32 +303,74 @@ struct DrawingDragSnapTests {
             mode: .singleAnchor
         )
 
-        // Dead zone |dy| < 2.5 -> bitwise unchanged price
+        // Zero translation -> exact original anchor & clean D134d
+        let zero = DrawingNodeDrag.resolvePayload(
+            drawing: drawing, owner: owner,
+            translation: .zero,
+            mapper: m, tool: TrendLineTool(),
+            visibleCandles: candles, startIndex: 10, snapEnabled: true, snapTargets: .all
+        )
+        if case .single(let aZero)? = zero?.payload {
+            #expect(aZero.price == basePrice)
+            #expect(aZero.candleIndex == 15)
+        } else {
+            Issue.record("Expected .single payload at zero translation")
+        }
+
+        // Micro dead zone |dy| <= 1.5 -> bitwise unchanged price & no snap
         let dead = DrawingNodeDrag.resolvePayload(
             drawing: drawing, owner: owner,
-            translation: CGPoint(x: 0, y: -1.8),
+            translation: CGPoint(x: 0, y: -1.5),
             mapper: m, tool: TrendLineTool(),
-            visibleCandles: candles, startIndex: 10, snapEnabled: false
+            visibleCandles: candles, startIndex: 10, snapEnabled: true, snapTargets: .all
         )
+        #expect(dead?.snapMatch == nil)
         if case .single(let aDead)? = dead?.payload {
             #expect(aDead.price == basePrice)
         } else {
             Issue.record("Expected .single payload in dead zone")
         }
 
-        // Cross 5pt step at dy = -6.0 -> quantized to -5.0
-        let step5 = DrawingNodeDrag.resolvePayload(
+        // Smooth continuous follow beyond 1.5pt: dy = -6.0 -> effectiveY = -4.5
+        let smooth = DrawingNodeDrag.resolvePayload(
             drawing: drawing, owner: owner,
-            translation: CGPoint(x: 0, y: -6.0),
+            translation: CGPoint(x: 4.0, y: -6.0),
             mapper: m, tool: TrendLineTool(),
             visibleCandles: candles, startIndex: 10, snapEnabled: false
         )
-        let expectedDelta = DrawingNodeDrag.anchorDelta(translation: CGPoint(x: 0, y: -5.0), mapper: m)!.price
-        if case .single(let a5)? = step5?.payload {
-            #expect(a5.price == basePrice + expectedDelta)
+        let expectedDelta = DrawingNodeDrag.anchorDelta(translation: CGPoint(x: 4.0, y: -4.5), mapper: m)!.price
+        if case .single(let aSmooth)? = smooth?.payload {
+            #expect(aSmooth.price == basePrice + expectedDelta)
+            #expect(aSmooth.candleIndex == 15) // anchor quantized horizontally (D137)
         } else {
-            Issue.record("Expected .single payload for 5pt step")
+            Issue.record("Expected .single payload for smooth step")
         }
+        // Unsnapped loupe focus follows horizontally in continuous floating point: 15.0 + 4/10 = 15.4
+        #expect(abs((smooth?.loupeFocus?.focalCandleIndex ?? 0) - 15.4) < 1e-6)
+    }
+
+    @Test("snapEnabled == true 但 snapTargets == .none 时不触发吸附，且局内不改变 snapEnabled")
+    func emptyTargetsPreventsSnapWhenMasterOn() {
+        let m = Self.mapper()
+        let c15 = makeCandle(index: 15, open: 16.0, high: 21.0, low: 13.0, close: 15.5)
+        let candles = [makeCandle(index: 14), c15, makeCandle(index: 16)][...]
+        let base = DrawingAnchor(period: .daily, candleIndex: 15, price: 20.5)
+        let end = DrawingAnchor(period: .daily, candleIndex: 20, price: 14.0)
+        let drawing = Self.makeDrawing(toolType: .trend, anchors: [base, end])
+        let owner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: drawing.id, anchorIndex: 0,
+            grabPoint: CGPoint(x: m.indexToX(15), y: m.priceToY(20.5)),
+            mode: .singleAnchor
+        )
+        let dy = m.priceToY(21.0) - m.priceToY(20.5) // likely > 1.5pt? Wait span 15 over 300 -> 1pt = 0.05 price, 0.5 price = 10pt
+        let resolved = DrawingNodeDrag.resolvePayload(
+            drawing: drawing, owner: owner,
+            translation: CGPoint(x: 0, y: dy),
+            mapper: m, tool: TrendLineTool(),
+            visibleCandles: candles, startIndex: 14,
+            snapEnabled: true, snapTargets: .none
+        )
+        #expect(resolved?.snapMatch == nil)
     }
 
     @Test(".horizontal 工具只吸价格且 focalIndex 随 grabPoint；节点出界时受 D137 兜底")
@@ -393,7 +491,7 @@ struct DrawingDragSnapTests {
         #expect(bodyRes?.snapMatch == nil)
         #expect(bodyRes?.loupeFocus == nil)
 
-        // 3. .cycle triggers loupe & horizontal quantization only (no H/L snap)
+        // 3. .cycle triggers loupe & continuous horizontal focal tracking (no OHLC snap)
         let cycleDrawing = Self.makeDrawing(toolType: .cycle, anchors: [a0, a1])
         let cycleOwner = DrawingSession.NodeDragOwner(
             panel: .upper, drawingID: cycleDrawing.id, anchorIndex: 1,
@@ -402,12 +500,13 @@ struct DrawingDragSnapTests {
         )
         let cycleRes = DrawingNodeDrag.resolvePayload(
             drawing: cycleDrawing, owner: cycleOwner,
-            translation: CGPoint(x: 20, y: -10),
+            translation: CGPoint(x: 16, y: -10),
             mapper: m, tool: CycleLineTool(),
             visibleCandles: candles, startIndex: 10, snapEnabled: true
         )
         #expect(cycleRes?.snapMatch == nil)
         #expect(cycleRes?.quantizedCandleDelta == 2)
+        #expect(abs((cycleRes?.loupeFocus?.focalCandleIndex ?? 0) - 21.6) < 1e-6)
         #expect(cycleRes?.loupeFocus?.showCycleVerticalGuide == true)
         #expect(cycleRes?.loupeFocus?.focalPrice == 17.5) // (10 + 25) * 0.5
 
