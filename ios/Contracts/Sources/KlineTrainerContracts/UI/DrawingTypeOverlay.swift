@@ -201,7 +201,20 @@ struct DrawingTypeOverlay: View {
     }
 
     static func toolAccessibilityLabel(for tool: DrawingToolType) -> String {
-        DrawingGlobalDefaults.toolDisplayName(for: tool)
+        switch tool {
+        case .horizontal: return "水平线"
+        case .trend:      return "趋势线"
+        case .channel:    return "通道线"
+        case .rect:       return "箱体"
+        case .polyline:   return "折线"
+        case .golden:     return "黄金率"
+        case .wave:       return "波浪尺"
+        case .cycle:      return "周期线"
+        case .fib:        return "斐波那契"
+        case .timeRuler:  return "时间尺"
+        case .text:       return "标注"
+        default:          return tool.rawValue
+        }
     }
 
     static func toolShortLabel(for tool: DrawingToolType) -> String {

@@ -144,14 +144,23 @@ private extension SettingsDrawingPreviewCanvas {
         let h = size.height
         switch tool {
         case .horizontal:
-            let startX: CGFloat = geometricStyle.lineSubType == .ray ? w * 0.26 : 12
+            let startX: CGFloat
+            let showOriginAnchor: Bool
+            switch geometricStyle.lineSubType {
+            case .ray:
+                startX = w * 0.26
+                showOriginAnchor = true
+            case .segment, .straight:
+                startX = 12
+                showOriginAnchor = false
+            }
             let endX: CGFloat = w - 12
             let y = h * 0.48
             var path = Path()
             path.move(to: CGPoint(x: startX, y: y))
             path.addLine(to: CGPoint(x: endX, y: y))
             context.stroke(path, with: .color(strokeColor), style: strokeStyle)
-            if geometricStyle.lineSubType == .ray {
+            if showOriginAnchor {
                 drawAnchorDot(in: &context, at: CGPoint(x: startX, y: y))
             }
 
@@ -201,7 +210,13 @@ private extension SettingsDrawingPreviewCanvas {
 
         case .golden, .wave:
             let leftX: CGFloat = w * 0.22
-            let rightX: CGFloat = geometricStyle.lineSubType == .ray ? w - 12 : w * 0.78
+            let rightX: CGFloat
+            switch geometricStyle.lineSubType {
+            case .ray:
+                rightX = w - 12
+            case .segment, .straight:
+                rightX = w * 0.78
+            }
             let topY = h * 0.22
             let bottomY = h * 0.78
             var guide = Path()
