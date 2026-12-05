@@ -67,8 +67,8 @@ struct SettingsDrawingDefaultsSourceGuardTests {
         #expect(raw.contains("恢复全部画线默认（含吸附）"))
         #expect(raw.contains("已恢复「"))
         #expect(raw.contains("已恢复全部画线默认设置"))
-        #expect(raw.contains("K线背景"))
-        #expect(raw.contains("纯净画布"))
+        #expect(!raw.contains("纯净画布"))
+        #expect(!raw.contains("K线背景"))
         #expect(raw.contains("吸附"))
 
         #expect(raw.contains("#if canImport(UIKit)"))
@@ -95,7 +95,7 @@ struct SettingsDrawingDefaultsSourceGuardTests {
         }
     }
 
-    @Test("SettingsDrawingPreviewCanvas 复用 DrawingStyleIconSpec 与 DrawingColorResolver 且零 UIKit 耦合")
+    @Test("SettingsDrawingPreviewCanvas 复用 DrawingStyleIconSpec 与真实工具几何且零 UIKit 耦合")
     func settingsDrawingPreviewCanvasGuards() throws {
         let path = "Sources/KlineTrainerContracts/UI/SettingsDrawingPreviewCanvas.swift"
         let raw = try rawText(path)
@@ -104,13 +104,20 @@ struct SettingsDrawingDefaultsSourceGuardTests {
         #expect(code.contains("DrawingStyleIconSpec.dashPattern(for:"))
         #expect(code.contains("DrawingStyleIconSpec.iconLineWidth(forThickness:"))
         #expect(code.contains("DrawingColorResolver.resolve("))
+        #expect(code.contains("lineCap:.butt"))
+        #expect(code.contains("WaveRulerTool"))
+        #expect(code.contains("GoldenRatioTool"))
+        #expect(code.contains("TextTool.filledForegroundRGBA"))
+        #expect(code.contains("ChannelTool.fillOpacity"))
         #expect(!raw.contains("UIKit"))
     }
 
-    @Test("DrawingGlobalDefaults 与 DrawingSession 源码守卫（G5/G7/T2b/non-public mutator）")
+    @Test("DrawingGlobalDefaults 与 DrawingSession 源码守卫（全称名称/G5/G7/T2b/non-public mutator）")
     func modelAndSessionGuards() throws {
         let modelPath = "Sources/KlineTrainerContracts/Models/DrawingGlobalDefaults.swift"
+        let modelRaw = try rawText(modelPath)
         let modelCode = try squeezed(modelPath)
+        #expect(modelRaw.contains("\"斐波那契序列\""))
         #expect(!modelCode.contains("1...5"), "G5：DrawingGlobalDefaults 不得硬编码 1...5")
         #expect(!modelCode.contains("JSONDecoder().decode(DrawingDefaultStyle"), "G7：不得绕过逐字段解码")
         #expect(!modelCode.contains("isRenderableSubType("), "T2b：不得直接调用 isRenderableSubType")

@@ -27,7 +27,6 @@ public struct SettingsDrawingDefaultsView: View {
     private let settings: SettingsStore
 
     @State private var selectedTool: DrawingToolType = .horizontal
-    @State private var showKlineBackground: Bool = true
     @State private var draftDefaults: DrawingGlobalDefaults = .default
     @State private var persistGeneration: UInt64 = 0
     @State private var debounceTask: Task<Void, Never>?
@@ -139,34 +138,19 @@ private extension SettingsDrawingDefaultsView {
                     )
 
                 Spacer(minLength: 6)
-
-                HStack(spacing: 4) {
-                    backgroundModePill("K线背景", active: showKlineBackground) {
-                        showKlineBackground = true
-                    }
-                    backgroundModePill("纯净画布", active: !showKlineBackground) {
-                        showKlineBackground = false
-                    }
-                }
-                .padding(2)
-                .background(
-                    HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                    in: Capsule()
-                )
             }
 
             SettingsDrawingPreviewCanvas(
                 tool: selectedTool,
                 geometricStyle: draftDefaults.style(for: selectedTool),
                 textStyle: draftDefaults.textStyle,
-                effectiveScheme: effectiveScheme,
-                showKlineBackground: showKlineBackground
+                effectiveScheme: effectiveScheme
             )
 
             Text(
                 selectedTool == .text
-                    ? "新建文字标注默认采用以上字号、颜色与边框形式"
-                    : "新开局使用「\(selectedToolName)」时自动采用以上默认样式"
+                    ? "训练中新建文字标注默认采用以上字号、颜色与边框形式"
+                    : "训练中使用「\(selectedToolName)」画线时默认采用以上样式"
             )
             .font(.system(size: 11.5))
             .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
@@ -181,25 +165,6 @@ private extension SettingsDrawingDefaultsView {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
         )
-    }
-
-    func backgroundModePill(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(
-                    active
-                        ? HomeSurfaceTheme.primaryText(for: colorScheme)
-                        : HomeSurfaceTheme.secondaryText(for: colorScheme)
-                )
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    active ? HomeSurfaceTheme.cardBackground(for: colorScheme) : Color.clear,
-                    in: Capsule()
-                )
-        }
-        .buttonStyle(.plain)
     }
 
     var parametersCard: some View {
@@ -277,7 +242,7 @@ private extension SettingsDrawingDefaultsView {
                     Text("吸附")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Text("新开局默认开启 K 线高低点吸附")
+                    Text("训练中默认开启 K 线高低点吸附")
                         .font(.system(size: 11.5))
                         .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
                 }
@@ -447,12 +412,20 @@ private extension SettingsDrawingDefaultsView {
     }
 
     func resetCurrentToolDefaults() {
+        guard isEditingEnabled else {
+            presentToast(settings.loadError?.userMessage ?? "配置待恢复，暂不支持修改")
+            return
+        }
         let toolName = selectedToolName
         applyDraftChange({ $0.resetTool(selectedTool) }, debounced: false)
         presentToast("已恢复「\(toolName)」默认设置")
     }
 
     func resetAllDefaults() {
+        guard isEditingEnabled else {
+            presentToast(settings.loadError?.userMessage ?? "配置待恢复，暂不支持修改")
+            return
+        }
         applyDraftChange({ $0.resetAll() }, debounced: false)
         presentToast("已恢复全部画线默认设置")
     }

@@ -6,21 +6,24 @@ import Foundation
 import Testing
 @testable import KlineTrainerContracts
 
-/// G1（D96 + 自动选中 PR 的 D86 + 1b-ii 撤销 PR 的 D102）：`setDefaultStyle` 的调用点**恰好 5 个** ——
-/// `DrawingEditRouter.applyPanelStyleMutation` **2 处** + `resumePending` + `resumePendingReplay`
-/// + **`TrainingEngine.applyUndoEntry` 1 处**（撤销 / 前进时把本局默认一并回滚 / 一并重做）。
+/// G1（D96 + 自动选中 PR 的 D86 + 1b-ii 撤销 PR 的 D102 + P6 全局默认统一注入）：
+/// `setDefaultStyle` 写入点仅保留局内编辑与撤销 3 处（`DrawingEditRouter.applyPanelStyleMutation` ×2 +
+/// `TrainingEngine.applyUndoEntry` ×1）；断点续训改由 `seedGlobalDefaults` 注入主页全局配置。
 @Test func g1_setDefaultStyle_has_exactly_five_call_sites() throws {
     let sites = try callSiteCount("setDefaultStyle(")
     let total = sites.reduce(0) { $0 + $1.count }
-    #expect(total == 5, "setDefaultStyle 调用点应恰好 5 个，实测 \(total)：\(sites.map { "\($0.file)×\($0.count)" })")
+    #expect(total == 3, "setDefaultStyle 调用点应恰好 3 个，实测 \(total)：\(sites.map { "\($0.file)×\($0.count)" })")
     #expect(sites.first { $0.file.hasSuffix("DrawingEditRouter.swift") }?.count == 2,
             "路由里应恰好 2 处（D86 画线态分支 + 无选中分支），实测：\(sites.map { "\($0.file)×\($0.count)" })")
-    #expect(sites.first { $0.file.hasSuffix("TrainingSessionCoordinator.swift") }?.count == 1,
-            "coordinator 主文件应恰好 1 处（resumePending）")
-    #expect(sites.first { $0.file.hasSuffix("TrainingSessionCoordinator+Replay.swift") }?.count == 1,
-            "coordinator Replay 扩展应恰好 1 处（resumePendingReplay）")
+    #expect(sites.first { $0.file.hasSuffix("TrainingSessionCoordinator.swift") } == nil,
+            "coordinator 主文件不再用旧单槽覆盖全局默认")
+    #expect(sites.first { $0.file.hasSuffix("TrainingSessionCoordinator+Replay.swift") } == nil,
+            "coordinator Replay 扩展不再用旧单槽覆盖全局默认")
     #expect(sites.first { $0.file.hasSuffix("TrainingEngine.swift") }?.count == 1,
             "引擎里应恰好 1 处（applyUndoEntry 的成对回滚）—— 0 处 = 撤销没回滚默认（D102 失效）")
+    let seedSites = try callSiteCount("seedGlobalDefaults(")
+    #expect(seedSites.contains { $0.file.hasSuffix("TrainingSessionCoordinator.swift") },
+            "coordinator 主文件必须经 seedGlobalDefaults 注入全局默认")
 }
 
 /// G3（D95）：`replayBaseline` 在整个模块内受可见性与单一写入口保护，全部 3 个 captureReplayBaseline 调用点

@@ -48,7 +48,7 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
         case .golden:     return "黄金率"
         case .wave:       return "波浪尺"
         case .cycle:      return "周期线"
-        case .fib:        return "斐波那契"
+        case .fib:        return "斐波那契序列"
         case .timeRuler:  return "时间尺"
         case .text:       return "标注"
         default:          return tool.rawValue

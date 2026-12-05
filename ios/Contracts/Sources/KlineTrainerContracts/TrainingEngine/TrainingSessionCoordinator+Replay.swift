@@ -209,7 +209,6 @@ extension TrainingSessionCoordinator {
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))
         }
         seedDrawingGlobalDefaults(on: engine)
-        if let s = pending.drawingDefaultStyle { engine.drawingSession.setDefaultStyle(s) }
         setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
         setActiveRecord(record)
         activeStartedAt = pending.startedAt

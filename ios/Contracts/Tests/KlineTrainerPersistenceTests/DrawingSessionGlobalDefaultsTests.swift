@@ -173,53 +173,49 @@ struct DrawingSessionGlobalDefaultsTests {
         #expect(try db.loadReplay() == nil)
     }
 
-    @Test("续局方案 A：resumePending 与 resumePendingReplay 保留单槽 defaultStyle，同时补齐全局其余工具、文字默认与吸附")
-    func resumeNormalAndReplayPreserveSessionDefaultAndSeedRemainingGlobalDefaults() async throws {
+    @Test("断点续局统一应用最新全局默认：resumePending 与 resumePendingReplay 覆盖旧局单槽 defaultStyle，同时保留已画线")
+    func resumeNormalAndReplayApplyUpdatedGlobalDefaultsAcrossAllElevenToolsAndSnap() async throws {
         let (url, db) = try makeFreshDB()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
-        let custom = makeCustomGlobalDefaults()
         let settings = SettingsStore(settingsDAO: db)
-        try await settings.update { $0.drawingGlobalDefaults = custom }
 
-        var sessionSavedStyle = DrawingDefaultStyle()
-        sessionSavedStyle.lineSubType = .straight
-        sessionSavedStyle.lineStyle = .dash3
-        sessionSavedStyle.thickness = 5
-        sessionSavedStyle.colorToken = .yellow
-        sessionSavedStyle.labelMode = .left
+        var staleSessionStyle = DrawingDefaultStyle()
+        staleSessionStyle.lineSubType = .straight
+        staleSessionStyle.lineStyle = .dash3
+        staleSessionStyle.thickness = 5
+        staleSessionStyle.colorToken = .yellow
+        staleSessionStyle.labelMode = .left
 
-        // Normal 续局验证
+        let updatedCustom = makeCustomGlobalDefaults()
+
+        // Normal 续局：退出时保存了旧单槽样式 -> 随后修改全局设置 -> 恢复训练后 11 工具与吸附均按最新全局生效
         let c1 = makeCoordinator(db: db, settings: settings)
         let normalEngine = try await c1.startNewNormalSession()
-        normalEngine.drawingSession.setDefaultStyle(sessionSavedStyle)
+        normalEngine.drawingSession.setDefaultStyle(staleSessionStyle)
         try await c1.saveProgress(engine: normalEngine)
         await c1.endSession()
+        #expect(try db.loadPending()?.drawingDefaultStyle == staleSessionStyle)
+
+        try await settings.update { $0.drawingGlobalDefaults = updatedCustom }
 
         let c2 = makeCoordinator(db: db, settings: settings)
         let resumedNormal = try #require(try await c2.resumePending())
-        #expect(resumedNormal.drawingSession.defaultStyle == sessionSavedStyle)
-        #expect(resumedNormal.drawingSession.snapEnabled == false)
-        #expect(resumedNormal.drawingSession.textDefaultStyle == custom.textStyle)
-        resumedNormal.drawingSession.activate(tool: .trend)
-        #expect(resumedNormal.drawingSession.defaultStyle == custom.style(for: .trend))
+        assertSessionMatchesCustom(resumedNormal.drawingSession, updatedCustom)
         await c2.endSession()
 
-        // Replay 续局验证
+        // Replay 续局：同理覆盖旧单槽样式，且仍不触发 clean-skip 误漏/误写
         let recordId = try seedFinishedRecord(db: db)
         let c3 = makeCoordinator(db: db, settings: settings)
         let replayEngine = try await c3.replay(recordId: recordId)
-        replayEngine.drawingSession.setDefaultStyle(sessionSavedStyle)
+        replayEngine.drawingSession.setDefaultStyle(staleSessionStyle)
         try await c3.saveProgress(engine: replayEngine)
         await c3.endSession()
+        #expect(try db.loadReplay()?.drawingDefaultStyle == staleSessionStyle)
 
         let c4 = makeCoordinator(db: db, settings: settings)
         let resumedReplay = try #require(try await c4.resumePendingReplay(recordId: recordId))
-        #expect(resumedReplay.drawingSession.defaultStyle == sessionSavedStyle)
-        #expect(resumedReplay.drawingSession.snapEnabled == false)
-        #expect(resumedReplay.drawingSession.textDefaultStyle == custom.textStyle)
-        resumedReplay.drawingSession.activate(tool: .golden)
-        #expect(resumedReplay.drawingSession.defaultStyle == custom.style(for: .golden))
+        assertSessionMatchesCustom(resumedReplay.drawingSession, updatedCustom)
         await c4.endSession()
     }
 

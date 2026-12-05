@@ -29,6 +29,23 @@ struct DrawingGlobalDefaultsTests {
         #expect(defaults.textStyle == DrawingTextDefaultStyle())
         #expect(defaults.customizedToolCount == 0)
         #expect(defaults.settingsRowSummary() == "吸附开")
+
+        let expectedDisplayNames: [DrawingToolType: String] = [
+            .horizontal: "水平线",
+            .trend: "趋势线",
+            .channel: "通道线",
+            .rect: "箱体",
+            .polyline: "折线",
+            .golden: "黄金率",
+            .wave: "波浪尺",
+            .cycle: "周期线",
+            .fib: "斐波那契序列",
+            .timeRuler: "时间尺",
+            .text: "标注",
+        ]
+        for (tool, expectedName) in expectedDisplayNames {
+            #expect(DrawingGlobalDefaults.toolDisplayName(for: tool) == expectedName)
+        }
     }
 
     @Test("写入投影与夹取：非几何工具 no-op，几何工具过 sanitized(for:)，文字字号夹取 10...28")

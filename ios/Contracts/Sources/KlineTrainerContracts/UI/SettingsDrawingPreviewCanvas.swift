@@ -1,6 +1,6 @@
 // SettingsDrawingPreviewCanvas.swift
 // 纯 SwiftUI 跨平台实时画线预览画布（host swift test 与 Catalyst / iOS 共享）。
-// 线宽与虚线模式复用 DrawingStyleIconSpec；颜色解析复用 DrawingColorResolver。
+// 线宽/虚线（DrawingStyleIconSpec）、颜色（DrawingColorResolver）与各工具几何（*Tool）与训练局内 1:1 对齐。
 import SwiftUI
 
 struct SettingsDrawingPreviewCanvas: View {
@@ -8,7 +8,6 @@ struct SettingsDrawingPreviewCanvas: View {
     let geometricStyle: DrawingDefaultStyle
     let textStyle: DrawingTextDefaultStyle
     let effectiveScheme: AppColorScheme
-    let showKlineBackground: Bool
 
     private var strokeColor: Color {
         swiftUIColor(from: DrawingColorResolver.resolve(geometricStyle.colorToken, scheme: effectiveScheme))
@@ -16,6 +15,10 @@ struct SettingsDrawingPreviewCanvas: View {
 
     private var textColor: Color {
         swiftUIColor(from: DrawingColorResolver.resolve(textStyle.textColorToken, scheme: effectiveScheme))
+    }
+
+    private var nodeInkColor: Color {
+        effectiveScheme == .dark ? .white : .black
     }
 
     private var strokeWidth: CGFloat {
@@ -26,13 +29,20 @@ struct SettingsDrawingPreviewCanvas: View {
         DrawingStyleIconSpec.dashPattern(for: geometricStyle.lineStyle)
     }
 
+    /// 对齐 CGContext 默认平头线帽 `.butt`，避免粗虚线在画布内因 `.round` 线帽黏连成实线。
     private var strokeStyle: StrokeStyle {
         StrokeStyle(
             lineWidth: strokeWidth,
-            lineCap: .round,
+            lineCap: .butt,
             lineJoin: .round,
             dash: dashPattern
         )
+    }
+
+    /// 几何节点视觉直径按线宽与最细档（7pt / 1.5pt）同比例缩放，对齐 `DrawingNodeGeometry.visualDiameter(forThickness:)`。
+    private var geometricNodeDiameter: CGFloat {
+        let baseWidth = DrawingStyleIconSpec.iconLineWidth(forThickness: DrawingDefaultStyle.thicknessRange.lowerBound)
+        return 7.0 * (strokeWidth / baseWidth)
     }
 
     private var canvasBackground: Color {
@@ -45,47 +55,39 @@ struct SettingsDrawingPreviewCanvas: View {
         effectiveScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
     }
 
+    private var borderColor: Color {
+        effectiveScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)
+    }
+
     private var upCandleColor: Color {
-        Color(
-            red: AppPalette.forScheme(effectiveScheme).candleUp.red,
-            green: AppPalette.forScheme(effectiveScheme).candleUp.green,
-            blue: AppPalette.forScheme(effectiveScheme).candleUp.blue,
-            opacity: 0.30
-        )
+        let rgba = AppPalette.forScheme(effectiveScheme).candleUp
+        return Color(red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: 0.30)
     }
 
     private var downCandleColor: Color {
-        Color(
-            red: AppPalette.forScheme(effectiveScheme).candleDown.red,
-            green: AppPalette.forScheme(effectiveScheme).candleDown.green,
-            blue: AppPalette.forScheme(effectiveScheme).candleDown.blue,
-            opacity: 0.30
-        )
+        let rgba = AppPalette.forScheme(effectiveScheme).candleDown
+        return Color(red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: 0.30)
     }
 
     var body: some View {
         ZStack {
             Canvas { context, size in
                 drawGrid(in: &context, size: size)
-                if showKlineBackground {
-                    drawSampleCandles(in: &context, size: size)
-                }
-                if tool != .text {
-                    drawToolForeground(in: &context, size: size)
+                drawSampleCandles(in: &context, size: size)
+                if tool == .text {
+                    drawTextToolForeground(in: &context, size: size)
+                } else {
+                    drawGeometricToolForeground(in: &context, size: size)
                 }
             }
-            if tool == .text {
-                textPreviewOverlay
-            } else {
-                toolLabelsOverlay
-            }
+            toolLabelsOverlay
         }
         .frame(height: 132)
         .frame(maxWidth: .infinity)
         .background(canvasBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(gridColor.opacity(1.5), lineWidth: 1)
+                .stroke(borderColor, lineWidth: 1)
         )
     }
 }
@@ -110,7 +112,6 @@ private extension SettingsDrawingPreviewCanvas {
     }
 
     func drawSampleCandles(in context: inout GraphicsContext, size: CGSize) {
-        // 5 根 A 股红涨绿跌淡色示意 K 线
         let specs: [(x: CGFloat, openY: CGFloat, closeY: CGFloat, highY: CGFloat, lowY: CGFloat, isUp: Bool)] = [
             (0.20, 0.74, 0.58, 0.50, 0.80, true),
             (0.35, 0.60, 0.44, 0.36, 0.68, true),
@@ -139,64 +140,70 @@ private extension SettingsDrawingPreviewCanvas {
         }
     }
 
-    func drawToolForeground(in context: inout GraphicsContext, size: CGSize) {
+    func drawGeometricToolForeground(in context: inout GraphicsContext, size: CGSize) {
         let w = size.width
         let h = size.height
+        let plotFrame = CGRect(x: 12, y: 12, width: max(1, w - 24), height: max(1, h - 24))
+
         switch tool {
         case .horizontal:
             let startX: CGFloat
-            let showOriginAnchor: Bool
+            let nodeX: CGFloat
             switch geometricStyle.lineSubType {
             case .ray:
                 startX = w * 0.26
-                showOriginAnchor = true
+                nodeX = startX
             case .segment, .straight:
-                startX = 12
-                showOriginAnchor = false
+                startX = plotFrame.minX
+                nodeX = w * 0.42
             }
-            let endX: CGFloat = w - 12
             let y = h * 0.48
-            var path = Path()
-            path.move(to: CGPoint(x: startX, y: y))
-            path.addLine(to: CGPoint(x: endX, y: y))
-            context.stroke(path, with: .color(strokeColor), style: strokeStyle)
-            if showOriginAnchor {
-                drawAnchorDot(in: &context, at: CGPoint(x: startX, y: y))
-            }
+            strokeSegment(in: &context, from: CGPoint(x: startX, y: y), to: CGPoint(x: plotFrame.maxX, y: y))
+            drawRealNode(in: &context, at: CGPoint(x: nodeX, y: y), diameter: geometricNodeDiameter)
 
         case .trend:
-            let p1 = CGPoint(x: w * 0.22, y: h * 0.72)
-            let p2 = CGPoint(x: w * 0.72, y: h * 0.30)
-            drawExtendedLine(in: &context, p1: p1, p2: p2, size: size, subType: geometricStyle.lineSubType)
-            drawAnchorDot(in: &context, at: p1)
-            drawAnchorDot(in: &context, at: p2)
+            let p1 = CGPoint(x: w * 0.22, y: h * 0.74)
+            let p2 = CGPoint(x: w * 0.72, y: h * 0.28)
+            drawClippedSegment(in: &context, p1: p1, p2: p2, frame: plotFrame, subType: geometricStyle.lineSubType)
+            drawRealNode(in: &context, at: p1, diameter: geometricNodeDiameter)
+            drawRealNode(in: &context, at: p2, diameter: geometricNodeDiameter)
 
         case .channel:
-            let p1 = CGPoint(x: w * 0.20, y: h * 0.66)
-            let p2 = CGPoint(x: w * 0.72, y: h * 0.24)
-            let offset: CGFloat = h * 0.24
+            let p1 = CGPoint(x: w * 0.20, y: h * 0.60)
+            let p2 = CGPoint(x: w * 0.72, y: h * 0.22)
+            let offset: CGFloat = h * 0.26
             let q1 = CGPoint(x: p1.x, y: p1.y + offset)
             let q2 = CGPoint(x: p2.x, y: p2.y + offset)
-            let fillPath = Path { p in
-                p.move(to: p1); p.addLine(to: p2); p.addLine(to: q2); p.addLine(to: q1); p.closeSubpath()
+            let p3 = CGPoint(x: (q1.x + q2.x) * 0.5, y: (q1.y + q2.y) * 0.5)
+            let fillOpacity = ChannelTool.fillOpacity(for: effectiveScheme)
+            if let clippedMain = TrendLineTool.clipSegmentPoints(p1: p1, p2: p2, subType: geometricStyle.lineSubType, frame: plotFrame),
+               let clippedPar = TrendLineTool.clipSegmentPoints(p1: q1, p2: q2, subType: geometricStyle.lineSubType, frame: plotFrame) {
+                let fillPath = Path { p in
+                    p.move(to: clippedMain.start)
+                    p.addLine(to: clippedMain.end)
+                    p.addLine(to: clippedPar.end)
+                    p.addLine(to: clippedPar.start)
+                    p.closeSubpath()
+                }
+                context.fill(fillPath, with: .color(strokeColor.opacity(fillOpacity)))
             }
-            context.fill(fillPath, with: .color(strokeColor.opacity(0.10)))
-            drawExtendedLine(in: &context, p1: p1, p2: p2, size: size, subType: geometricStyle.lineSubType)
-            drawExtendedLine(in: &context, p1: q1, p2: q2, size: size, subType: geometricStyle.lineSubType)
-            drawAnchorDot(in: &context, at: p1)
-            drawAnchorDot(in: &context, at: p2)
+            drawClippedSegment(in: &context, p1: p1, p2: p2, frame: plotFrame, subType: geometricStyle.lineSubType)
+            drawClippedSegment(in: &context, p1: q1, p2: q2, frame: plotFrame, subType: geometricStyle.lineSubType)
+            drawRealNode(in: &context, at: p1, diameter: geometricNodeDiameter)
+            drawRealNode(in: &context, at: p2, diameter: geometricNodeDiameter)
+            drawRealNode(in: &context, at: p3, diameter: geometricNodeDiameter)
 
         case .rect:
-            let rect = CGRect(x: w * 0.24, y: h * 0.24, width: w * 0.52, height: h * 0.52)
+            let rect = CGRect(x: w * 0.24, y: h * 0.22, width: w * 0.52, height: h * 0.54)
             context.fill(Path(rect), with: .color(strokeColor.opacity(0.12)))
             context.stroke(Path(rect), with: .color(strokeColor), style: strokeStyle)
-            drawAnchorDot(in: &context, at: rect.origin)
-            drawAnchorDot(in: &context, at: CGPoint(x: rect.maxX, y: rect.maxY))
+            drawRealNode(in: &context, at: rect.origin, diameter: geometricNodeDiameter)
+            drawRealNode(in: &context, at: CGPoint(x: rect.maxX, y: rect.maxY), diameter: geometricNodeDiameter)
 
         case .polyline:
             let pts = [
                 CGPoint(x: w * 0.14, y: h * 0.74),
-                CGPoint(x: w * 0.36, y: h * 0.36),
+                CGPoint(x: w * 0.36, y: h * 0.34),
                 CGPoint(x: w * 0.58, y: h * 0.62),
                 CGPoint(x: w * 0.84, y: h * 0.24),
             ]
@@ -206,103 +213,263 @@ private extension SettingsDrawingPreviewCanvas {
                 for pt in pts.dropFirst() { path.addLine(to: pt) }
             }
             context.stroke(path, with: .color(strokeColor), style: strokeStyle)
-            pts.forEach { drawAnchorDot(in: &context, at: $0) }
+            pts.forEach { drawRealNode(in: &context, at: $0, diameter: geometricNodeDiameter) }
 
-        case .golden, .wave:
-            let leftX: CGFloat = w * 0.22
-            let rightX: CGFloat
-            switch geometricStyle.lineSubType {
-            case .ray:
-                rightX = w - 12
-            case .segment, .straight:
-                rightX = w * 0.78
-            }
-            let topY = h * 0.22
-            let bottomY = h * 0.78
-            var guide = Path()
-            guide.move(to: CGPoint(x: leftX, y: bottomY))
-            guide.addLine(to: CGPoint(x: w * 0.52, y: topY))
-            context.stroke(guide, with: .color(strokeColor.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            for ratio in [0.0, 0.382, 0.618, 1.0] as [CGFloat] {
-                let y = bottomY - (bottomY - topY) * ratio
-                var level = Path()
-                level.move(to: CGPoint(x: leftX, y: y))
-                level.addLine(to: CGPoint(x: rightX, y: y))
-                context.stroke(level, with: .color(strokeColor), style: strokeStyle)
-            }
-            drawAnchorDot(in: &context, at: CGPoint(x: leftX, y: bottomY))
-            drawAnchorDot(in: &context, at: CGPoint(x: w * 0.52, y: topY))
+        case .golden:
+            drawGoldenPreview(in: &context, size: size, frame: plotFrame)
 
-        case .cycle, .fib:
-            let ratios: [CGFloat] = tool == .cycle ? [0.20, 0.42, 0.64, 0.86] : [0.20, 0.33, 0.54, 0.84]
-            for rx in ratios {
-                var vertical = Path()
-                vertical.move(to: CGPoint(x: w * rx, y: 12))
-                vertical.addLine(to: CGPoint(x: w * rx, y: h - 12))
-                context.stroke(vertical, with: .color(strokeColor), style: strokeStyle)
+        case .wave:
+            drawWavePreview(in: &context, size: size, frame: plotFrame)
+
+        case .cycle:
+            for rx in [0.18, 0.40, 0.62, 0.84] as [CGFloat] {
+                let x = w * rx
+                strokeSegment(in: &context, from: CGPoint(x: x, y: plotFrame.minY), to: CGPoint(x: x, y: plotFrame.maxY))
             }
-            drawAnchorDot(in: &context, at: CGPoint(x: w * ratios[0], y: h * 0.50))
-            drawAnchorDot(in: &context, at: CGPoint(x: w * ratios[1], y: h * 0.50))
+
+        case .fib:
+            for rx in [0.15, 0.205, 0.260, 0.315, 0.425, 0.590, 0.865] as [CGFloat] {
+                let x = w * rx
+                strokeSegment(in: &context, from: CGPoint(x: x, y: plotFrame.minY), to: CGPoint(x: x, y: plotFrame.maxY))
+            }
 
         case .timeRuler:
             let x1 = w * 0.24
             let x2 = w * 0.76
-            let midY = h * 0.50
-            var path = Path()
-            path.move(to: CGPoint(x: x1, y: h * 0.24)); path.addLine(to: CGPoint(x: x1, y: h * 0.76))
-            path.move(to: CGPoint(x: x2, y: h * 0.24)); path.addLine(to: CGPoint(x: x2, y: h * 0.76))
-            path.move(to: CGPoint(x: x1, y: midY)); path.addLine(to: CGPoint(x: x2, y: midY))
-            context.stroke(path, with: .color(strokeColor), style: strokeStyle)
-            drawAnchorDot(in: &context, at: CGPoint(x: x1, y: midY))
-            drawAnchorDot(in: &context, at: CGPoint(x: x2, y: midY))
+            let midY = h * 0.56
+            strokeSegment(in: &context, from: CGPoint(x: x1, y: midY), to: CGPoint(x: x2, y: midY))
+            let tickStyle = StrokeStyle(lineWidth: strokeWidth, lineCap: .butt)
+            var ticks = Path()
+            ticks.move(to: CGPoint(x: x1, y: midY - 8))
+            ticks.addLine(to: CGPoint(x: x1, y: midY + 8))
+            ticks.move(to: CGPoint(x: x2, y: midY - 8))
+            ticks.addLine(to: CGPoint(x: x2, y: midY + 8))
+            context.stroke(ticks, with: .color(strokeColor), style: tickStyle)
+            drawRealNode(in: &context, at: CGPoint(x: x1, y: midY), diameter: geometricNodeDiameter)
+            drawRealNode(in: &context, at: CGPoint(x: x2, y: midY), diameter: geometricNodeDiameter)
 
         case .text, .ray, .time:
             break
         }
     }
 
-    func drawExtendedLine(
+    func drawGoldenPreview(in context: inout GraphicsContext, size: CGSize, frame: CGRect) {
+        let w = size.width
+        let h = size.height
+        let p1 = CGPoint(x: w * 0.20, y: h * 0.78)
+        let p2 = CGPoint(x: w * 0.74, y: h * 0.22)
+        let rightX: CGFloat
+        switch geometricStyle.lineSubType {
+        case .ray:
+            rightX = frame.maxX
+        case .segment, .straight:
+            rightX = p2.x
+        }
+
+        let baselineStyle = StrokeStyle(
+            lineWidth: GoldenRatioTool.baselineLineWidth,
+            lineCap: .butt,
+            dash: GoldenRatioTool.baselineDashPattern
+        )
+        strokeSegment(in: &context, from: CGPoint(x: p1.x, y: p1.y), to: CGPoint(x: rightX, y: p1.y), style: baselineStyle)
+        strokeSegment(in: &context, from: CGPoint(x: p1.x, y: p2.y), to: CGPoint(x: rightX, y: p2.y), style: baselineStyle)
+        strokeSegment(in: &context, from: p1, to: p2, style: baselineStyle)
+
+        for ratio in [0.382, 0.5, 0.618] as [CGFloat] {
+            let y = p1.y + (p2.y - p1.y) * ratio
+            strokeSegment(in: &context, from: CGPoint(x: p1.x, y: y), to: CGPoint(x: rightX, y: y))
+        }
+        drawRealNode(in: &context, at: p1, diameter: geometricNodeDiameter)
+        drawRealNode(in: &context, at: p2, diameter: geometricNodeDiameter)
+    }
+
+    func drawWavePreview(in context: inout GraphicsContext, size: CGSize, frame: CGRect) {
+        let w = size.width
+        let h = size.height
+        let p1 = CGPoint(x: w * 0.14, y: h * 0.84)
+        let p2 = CGPoint(x: w * 0.32, y: h * 0.48)
+        let p3 = CGPoint(x: w * 0.48, y: h * 0.74)
+        let wave1DeltaY = p2.y - p1.y
+
+        let isRayMode: Bool
+        let minX: CGFloat
+        let maxX: CGFloat
+        switch geometricStyle.lineSubType {
+        case .ray:
+            isRayMode = true
+            minX = p3.x
+            maxX = frame.maxX
+        case .segment, .straight:
+            isRayMode = false
+            minX = max(frame.minX, p3.x - WaveRulerTool.fishboneHalfWidth)
+            maxX = min(frame.maxX, p3.x + WaveRulerTool.fishboneHalfWidth)
+        }
+
+        let constantStyle = StrokeStyle(
+            lineWidth: strokeWidth,
+            lineCap: .butt,
+            lineJoin: .round,
+            dash: WaveRulerTool.constantDashPattern
+        )
+        strokeSegment(in: &context, from: p1, to: p2, style: constantStyle)
+        strokeSegment(in: &context, from: p2, to: p3, style: constantStyle)
+        strokeSegment(in: &context, from: CGPoint(x: minX, y: p3.y), to: CGPoint(x: maxX, y: p3.y), style: constantStyle)
+
+        if !isRayMode {
+            let yTop = p3.y + wave1DeltaY * 1.618
+            strokeSegment(in: &context, from: CGPoint(x: p3.x, y: p3.y), to: CGPoint(x: p3.x, y: yTop))
+        }
+        for ratio in [0.618, 1.0, 1.618] as [CGFloat] {
+            let y = p3.y + wave1DeltaY * ratio
+            strokeSegment(in: &context, from: CGPoint(x: minX, y: y), to: CGPoint(x: maxX, y: y))
+        }
+
+        drawRealNode(in: &context, at: p1, diameter: geometricNodeDiameter)
+        drawRealNode(in: &context, at: p2, diameter: geometricNodeDiameter)
+        drawRealNode(in: &context, at: p3, diameter: geometricNodeDiameter)
+    }
+
+    func drawTextToolForeground(in context: inout GraphicsContext, size: CGSize) {
+        let w = size.width
+        let h = size.height
+        let fontSize = CGFloat(min(
+            max(textStyle.fontSize, DrawingTextDefaultStyle.uiFontSizeRange.lowerBound),
+            DrawingTextDefaultStyle.uiFontSizeRange.upperBound
+        ))
+        let fgColor: Color
+        switch textStyle.textForm {
+        case .borderFilled:
+            fgColor = swiftUIColor(from: TextTool.filledForegroundRGBA(token: textStyle.textColorToken, scheme: effectiveScheme))
+        case .borderTransparent, .plain:
+            fgColor = textColor
+        }
+
+        let resolvedText = context.resolve(
+            Text("支撑位关注")
+                .font(.system(size: fontSize))
+                .foregroundStyle(fgColor)
+        )
+        let textSize = resolvedText.measure(in: CGSize(width: w * 0.72, height: h * 0.60))
+        let hPad: CGFloat = textStyle.textForm == .plain ? 4 : 10
+        let vPad: CGFloat = textStyle.textForm == .plain ? 2 : 6
+        let cornerRadius: CGFloat = textStyle.textForm == .plain ? 4 : 7
+        let bubbleW = textSize.width + 2 * hPad
+        let bubbleH = textSize.height + 2 * vPad
+        let centerX = w * 0.52
+        let centerY = textStyle.textForm == .plain ? h * 0.50 : h * 0.34
+        let bubbleRect = CGRect(
+            x: (centerX - bubbleW * 0.5).rounded(),
+            y: (centerY - bubbleH * 0.5).rounded(),
+            width: bubbleW,
+            height: bubbleH
+        )
+        let tailPoint = CGPoint(x: w * 0.36, y: h * 0.78)
+
+        switch textStyle.textForm {
+        case .borderTransparent:
+            let bubblePath = makeTextBubblePath(rect: bubbleRect, cornerRadius: cornerRadius, tailPoint: tailPoint)
+            context.stroke(
+                bubblePath,
+                with: .color(textColor),
+                style: StrokeStyle(lineWidth: 1.5, lineCap: .butt, lineJoin: .round)
+            )
+            context.draw(resolvedText, at: CGPoint(x: bubbleRect.midX, y: bubbleRect.midY), anchor: .center)
+            drawRealNode(in: &context, at: tailPoint, diameter: 7.0)
+
+        case .borderFilled:
+            let bubblePath = makeTextBubblePath(rect: bubbleRect, cornerRadius: cornerRadius, tailPoint: tailPoint)
+            context.fill(bubblePath, with: .color(textColor))
+            context.stroke(
+                bubblePath,
+                with: .color(textColor),
+                style: StrokeStyle(lineWidth: 1.2, lineCap: .butt, lineJoin: .round)
+            )
+            context.draw(resolvedText, at: CGPoint(x: bubbleRect.midX, y: bubbleRect.midY), anchor: .center)
+            drawRealNode(in: &context, at: tailPoint, diameter: 7.0)
+
+        case .plain:
+            context.draw(resolvedText, at: CGPoint(x: bubbleRect.midX, y: bubbleRect.midY), anchor: .center)
+        }
+    }
+
+    func makeTextBubblePath(rect: CGRect, cornerRadius: CGFloat, tailPoint: CGPoint) -> Path {
+        let r = min(cornerRadius, min(rect.width, rect.height) * 0.5)
+        let safeMinX = rect.minX + r
+        let safeMaxX = rect.maxX - r
+        let span = max(0, safeMaxX - safeMinX)
+        let halfBase = min(min(6.0, max(2.0, span * 0.25)), span * 0.5)
+        let tailCX = min(max(tailPoint.x, safeMinX + halfBase), safeMaxX - halfBase)
+        let baseA = CGPoint(x: tailCX + halfBase, y: rect.maxY)
+        let baseB = CGPoint(x: tailCX - halfBase, y: rect.maxY)
+
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        path.addArc(
+            tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+            tangent2End: CGPoint(x: rect.maxX, y: rect.minY + r),
+            radius: r
+        )
+        path.addArc(
+            tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+            tangent2End: CGPoint(x: rect.maxX - r, y: rect.maxY),
+            radius: r
+        )
+        if tailPoint.y > rect.maxY + 4 {
+            path.addLine(to: baseA)
+            path.addLine(to: tailPoint)
+            path.addLine(to: baseB)
+        }
+        path.addArc(
+            tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+            tangent2End: CGPoint(x: rect.minX, y: rect.maxY - r),
+            radius: r
+        )
+        path.addArc(
+            tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+            tangent2End: CGPoint(x: rect.minX + r, y: rect.minY),
+            radius: r
+        )
+        path.closeSubpath()
+        return path
+    }
+
+    func strokeSegment(
+        in context: inout GraphicsContext,
+        from start: CGPoint,
+        to end: CGPoint,
+        style: StrokeStyle? = nil
+    ) {
+        var path = Path()
+        path.move(to: start)
+        path.addLine(to: end)
+        context.stroke(path, with: .color(strokeColor), style: style ?? strokeStyle)
+    }
+
+    func drawClippedSegment(
         in context: inout GraphicsContext,
         p1: CGPoint,
         p2: CGPoint,
-        size: CGSize,
+        frame: CGRect,
         subType: LineSubType
     ) {
-        let dx = p2.x - p1.x
-        let dy = p2.y - p1.y
-        guard abs(dx) > 0.001 else { return }
-        let startPoint: CGPoint
-        let endPoint: CGPoint
-        switch subType {
-        case .segment:
-            startPoint = p1
-            endPoint = p2
-        case .ray:
-            let tEnd = (size.width - 12 - p1.x) / dx
-            startPoint = p1
-            endPoint = CGPoint(x: size.width - 12, y: p1.y + dy * tEnd)
-        case .straight:
-            let tStart = (12 - p1.x) / dx
-            let tEnd = (size.width - 12 - p1.x) / dx
-            startPoint = CGPoint(x: 12, y: p1.y + dy * tStart)
-            endPoint = CGPoint(x: size.width - 12, y: p1.y + dy * tEnd)
+        guard let clipped = TrendLineTool.clipSegmentPoints(p1: p1, p2: p2, subType: subType, frame: frame) else {
+            return
         }
-        var path = Path()
-        path.move(to: startPoint)
-        path.addLine(to: endPoint)
-        context.stroke(path, with: .color(strokeColor), style: strokeStyle)
+        strokeSegment(in: &context, from: clipped.start, to: clipped.end)
     }
 
-    func drawAnchorDot(in context: inout GraphicsContext, at point: CGPoint) {
-        let rect = CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)
-        context.fill(Path(ellipseIn: rect), with: .color(canvasBackground))
-        context.stroke(Path(ellipseIn: rect), with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.5))
+    func drawRealNode(in context: inout GraphicsContext, at point: CGPoint, diameter: CGFloat) {
+        let rect = CGRect(x: point.x - diameter * 0.5, y: point.y - diameter * 0.5, width: diameter, height: diameter)
+        context.fill(Path(ellipseIn: rect), with: .color(nodeInkColor))
     }
 
     @ViewBuilder
     var toolLabelsOverlay: some View {
         let mode = geometricStyle.labelMode
-        if mode != .hidden {
+        if tool == .timeRuler {
+            previewTag("12根")
+                .offset(y: -14)
+        } else if mode != .hidden {
             switch tool {
             case .horizontal:
                 HStack {
@@ -316,7 +483,7 @@ private extension SettingsDrawingPreviewCanvas {
                 }
                 .padding(.horizontal, 14)
                 .offset(y: -14)
-            case .golden, .wave:
+            case .golden:
                 HStack {
                     if mode == .left {
                         previewTag("61.8% · 11.92")
@@ -327,10 +494,29 @@ private extension SettingsDrawingPreviewCanvas {
                     }
                 }
                 .padding(.horizontal, 14)
-                .offset(y: -18)
-            case .cycle, .fib:
+                .offset(y: -16)
+            case .wave:
                 HStack {
-                    previewTag(tool == .cycle ? "周期 T+10" : "Fib 5")
+                    if mode == .left {
+                        previewTag("100% · 13.45")
+                        Spacer()
+                    } else {
+                        Spacer()
+                        previewTag("100% · 13.45")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .offset(y: -26)
+            case .cycle:
+                HStack {
+                    previewTag("周期 2")
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .offset(y: -44)
+            case .fib:
+                HStack {
+                    previewTag("Fib 5")
                     Spacer()
                 }
                 .padding(.horizontal, 18)
@@ -352,32 +538,5 @@ private extension SettingsDrawingPreviewCanvas {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .stroke(strokeColor.opacity(0.6), lineWidth: 1)
             )
-    }
-
-    var textPreviewOverlay: some View {
-        let scaledFont = CGFloat(min(max(textStyle.fontSize, 10), 22)) * 0.92
-        return Text("支撑位关注")
-            .font(.system(size: scaledFont, weight: .semibold))
-            .foregroundStyle(textColor)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background {
-                switch textStyle.textForm {
-                case .borderTransparent:
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(canvasBackground.opacity(0.68))
-                case .borderFilled:
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(textColor.opacity(0.16))
-                case .plain:
-                    Color.clear
-                }
-            }
-            .overlay {
-                if textStyle.textForm != .plain {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(textColor, lineWidth: 1.5)
-                }
-            }
     }
 }
