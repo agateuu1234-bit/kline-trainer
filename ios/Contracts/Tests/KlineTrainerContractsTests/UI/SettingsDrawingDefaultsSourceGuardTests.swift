@@ -64,16 +64,18 @@ struct SettingsDrawingDefaultsSourceGuardTests {
 
         #expect(raw.contains("画线设置"))
         #expect(raw.contains("恢复默认"))
-        #expect(raw.contains("恢复全部画线默认（含吸附）"))
+        #expect(raw.contains("恢复全部画线默认（含吸附与倍率）"))
         #expect(raw.contains("已恢复「"))
         #expect(raw.contains("已恢复全部画线默认设置"))
         #expect(!raw.contains("纯净画布"))
         #expect(!raw.contains("K线背景"))
         #expect(raw.contains("吸附"))
+        #expect(raw.contains("吸附与放大镜"))
 
         #expect(raw.contains("#if canImport(UIKit)"))
         #expect(code.contains("DrawingStyleParams("))
         #expect(code.contains("DrawingTextStyleParams("))
+        #expect(code.contains("DrawingSnapLoupeControlsView("))
         #expect(code.contains("DrawingTypeOverlay.row1Tools"))
         #expect(code.contains("DrawingTypeOverlay.row2Tools"))
         #expect(code.contains("DrawingTypeOverlay.toolIcon(for:"))
@@ -124,10 +126,18 @@ struct SettingsDrawingDefaultsSourceGuardTests {
         #expect(!modelCode.contains("isRenderableSubType("), "T2b：不得直接调用 isRenderableSubType")
 
         let sessionCode = try squeezed("Sources/KlineTrainerContracts/Drawing/DrawingSession.swift")
+        #expect(modelCode.contains("publicvarsnapTargets:DrawingSnapTargets"))
+        #expect(modelCode.contains("publicvarloupeMagnification:CGFloat"))
         #expect(sessionCode.contains("publicprivate(set)varsnapEnabled:Bool=true"))
+        #expect(sessionCode.contains("publicprivate(set)varsnapTargets:DrawingSnapTargets=.all"))
+        #expect(sessionCode.contains("publicprivate(set)varloupeMagnification:CGFloat=DrawingDragSnap.defaultLoupeMagnification"))
         #expect(sessionCode.contains("funcseedGlobalDefaults(_defaults:DrawingGlobalDefaults)"))
         #expect(sessionCode.contains("funcsetSnapEnabled(_enabled:Bool)"))
+        #expect(sessionCode.contains("funcsetSnapTargets(_targets:DrawingSnapTargets)"))
+        #expect(sessionCode.contains("funcsetLoupeMagnification(_magnification:CGFloat)"))
         #expect(!sessionCode.contains("publicfuncseedGlobalDefaults("))
         #expect(!sessionCode.contains("publicfuncsetSnapEnabled("))
+        #expect(!sessionCode.contains("publicfuncsetSnapTargets("))
+        #expect(!sessionCode.contains("publicfuncsetLoupeMagnification("))
     }
 }

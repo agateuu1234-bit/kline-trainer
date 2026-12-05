@@ -45,6 +45,7 @@ public struct SettingsDrawingDefaultsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     previewCard
                     parametersCard
+                    snapAndLoupeCard
                 }
                 .padding(16)
             }
@@ -71,7 +72,7 @@ public struct SettingsDrawingDefaultsView: View {
             Button("仅恢复「\(selectedToolName)」默认") {
                 resetCurrentToolDefaults()
             }
-            Button("恢复全部画线默认（含吸附）", role: .destructive) {
+            Button("恢复全部画线默认（含吸附与倍率）", role: .destructive) {
                 resetAllDefaults()
             }
             Button("取消", role: .cancel) {}
@@ -227,43 +228,55 @@ private extension SettingsDrawingDefaultsView {
         )
     }
 
-    var dockedBottomBar: some View {
-        VStack(spacing: 10) {
-            Divider()
-            toolSelectorGrid
-                .padding(.horizontal, 12)
-
+    var snapAndLoupeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 SettingsRowBadge(
                     systemName: "magnet",
                     color: HomeSurfaceTheme.lossColor(for: colorScheme)
                 )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("吸附")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Text("训练中默认开启 K 线高低点吸附")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                }
-                Spacer(minLength: 8)
-                Toggle("吸附", isOn: snapBinding)
-                    .labelsHidden()
-                    .tint(HomeSurfaceTheme.lossColor(for: colorScheme))
-                    .disabled(!isEditingEnabled)
+                Text("吸附与放大镜")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                Spacer()
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                HomeSurfaceTheme.cardBackground(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+            DrawingSnapLoupeControlsView(
+                snapEnabled: draftDefaults.snapEnabled,
+                snapTargets: draftDefaults.snapTargets,
+                magnification: draftDefaults.loupeMagnification,
+                previewSource: nil,
+                effectiveScheme: effectiveScheme,
+                isEditingEnabled: isEditingEnabled,
+                onSetSnapEnabled: { v in
+                    applyDraftChange({ $0.snapEnabled = v }, debounced: false)
+                },
+                onSetSnapTargets: { t in
+                    applyDraftChange({ $0.snapTargets = t }, debounced: false)
+                },
+                onSetMagnification: { m in
+                    applyDraftChange({ $0.loupeMagnification = m }, debounced: true)
+                }
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            HomeSurfaceTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
+        )
+    }
+
+    var dockedBottomBar: some View {
+        VStack(spacing: 10) {
+            Divider()
+            toolSelectorGrid
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
         }
         .background(HomeSurfaceTheme.elevatedBackground(for: colorScheme))
     }
@@ -342,15 +355,6 @@ private extension SettingsDrawingDefaultsView {
         #else
         .accessibilityLabel(DrawingGlobalDefaults.toolDisplayName(for: tool))
         #endif
-    }
-
-    var snapBinding: Binding<Bool> {
-        Binding(
-            get: { draftDefaults.snapEnabled },
-            set: { newValue in
-                applyDraftChange({ $0.snapEnabled = newValue }, debounced: false)
-            }
-        )
     }
 
     func applyDraftChange(_ mutateDraft: (inout DrawingGlobalDefaults) -> Void, debounced: Bool) {
