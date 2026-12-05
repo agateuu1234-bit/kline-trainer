@@ -51,9 +51,9 @@ Add unit tests covering:
 9. Update stale inline comments on `test_reconcile_fail_ohlcv_mismatch_volume` and `test_reconcile_fail_ohlcv_mismatch_amount`.
 
 Verification (RED):
-- Run `pytest backend/tests/test_qmt_resample.py -q` against uncalibrated `reconcile_sources`:
-  - **Must fail (RED):** tests #1 (both sorted & unsorted leading `vol==0` flat-fill), #6 (calibrated volume/amount boundaries), and #8 (invalid tolerances raising `ValueError`).
-  - **Expected green regression pins:** tests #2 (trailing `15:00` `vol==0` close), #3 (interior `vol==0` corruption), #4 (all-zero day), #5 (qualitative zero-vs-nonzero gate), and #7 (strict `price_rtol=1e-6`).
+- Run `pytest backend/tests/test_qmt_resample.py -q` against uncalibrated `reconcile_sources` (68 cases total = 33 non-parametrized + 35 parametrized):
+  - **Must fail (RED — 35 cases):** tests #1 (both sorted & unsorted leading `vol==0` flat-fill), #6 (calibrated volume/amount boundaries), and #8 (32 of 35 invalid-tolerance subcases — `bool`/`nan`/`inf` across all 5 params plus negative values on the 4 volume/amount params).
+  - **Expected green regression pins (33 cases):** 30 existing tests & regression pins (#2 trailing `15:00` `vol==0` close, #3 interior `vol==0` corruption, #4 all-zero day, #5 qualitative zero-vs-nonzero gate, #7 strict `price_rtol=1e-6`) plus the 3 negative `price_rtol` subcases (`-1`, `-1e-6`, `-inf`) which already raise `ValueError` via `math.isclose` pre-fix.
 
 ### 2.2 Implement Calibrated `reconcile_sources` (`backend/qmt_resample.py`)
 Keep existing `ReconcileResult` dataclass and existing signature prefix `(df_1m, df_daily, *, status_1m="ok", status_daily="ok", price_rtol=1e-6, ...)` backward-compatible while adding defaulted keyword parameters (`volume_rtol=_DEFAULT_VOLUME_RTOL, volume_atol=_DEFAULT_VOLUME_ATOL, amount_rtol=_DEFAULT_AMOUNT_RTOL, amount_atol=_DEFAULT_AMOUNT_ATOL`):
@@ -79,7 +79,7 @@ Verification (GREEN):
 - Reword the normative D10 tolerance clauses at `L92` and `§4.1` (`L133`) in `docs/superpowers/specs/2026-07-06-qmt-data-ingestion-pilot-design.md` alongside a concise dated calibration note (`2026-12-05`: strict `price_rtol=1e-6` after slicing leading `volume==0` flat-fill bars; calibrated `volume` `1%+10` & `amount` `1%+500` with zero-vs-nonzero gate) so no contradictory "量精确" statement remains.
 - Run:
   - `"/Users/maziming/Coding/Prj_Kline trainer/.venv/bin/python" -m pytest backend/tests/ -q`
-  - `QUALITY_VENV="/Users/maziming/Coding/Prj_Kline trainer/.venv" bash scripts/quality-check.sh --python --incremental --base origin/main`
+  - `QUALITY_VENV="/Users/maziming/Coding/Prj_Kline trainer/.venv" bash scripts/quality-check.sh --python --incremental --base 7e39d80c` (branch base commit `7e39d80c`; `origin/main` later moved to `498d1bea`)
   - `"/Users/maziming/Coding/Prj_Kline trainer/.venv/bin/python" tools/check_spec_consistency.py`
 
 ## Step 4: Clean 100-Stock Real Pilot Execution & Publish Bundle Verification
@@ -104,9 +104,9 @@ Verification (GREEN):
 ## Step 5: Acceptance Report, Spec Update, Commit & L2 Pre-PR Review
 - Write `docs/acceptance/2026-12-05-qmt-real-100-pilot-acceptance.md` recording pre-fix vs post-fix stats, 100-stock Pilot results, skip breakdown, tarball verification, SQLite spot-checks, one-line residual note that pre-existing identical `+inf` price filtering remains upstream in `clean`/`_assert_values_ok`, and explicit non-claims (`publish_import` onto NAS deferred; `PR11-R1` stays `OPEN`).
 - Update `docs/superpowers/specs/2026-08-14-qmt-nas-deployment-design.md` §13.1 with concise dated `2026-12-05` `W1-R2` status note reflecting that the 100-stock production-path Pilot + `publish_export` + 3-market SQLite verification passed locally while NAS `publish_import` is deferred and `PR11-R1` stays `OPEN`.
-- Re-run `pytest backend/tests/ -q`, `scripts/quality-check.sh --python --incremental --base origin/main`, and `tools/check_spec_consistency.py`.
+- Re-run `pytest backend/tests/ -q`, `scripts/quality-check.sh --python --incremental --base 7e39d80c`, and `tools/check_spec_consistency.py`.
 - Commit cleanly on `feat/qmt-reconcile-real-pilot-100` (do NOT push or create PR).
-- Run OMP L2 Pre-PR Review on full `origin/main..HEAD` diff + test/pilot/bundle verification evidence.
+- Run OMP L2 Pre-PR Review on full `7e39d80c..HEAD` diff + test/pilot/bundle verification evidence.
 
 ---
 

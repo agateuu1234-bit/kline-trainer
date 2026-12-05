@@ -82,10 +82,18 @@
 
 ## 5. 代码测试、质量门与独立审阅记录
 
-- **单元测试（`backend/tests/test_qmt_resample.py`, `test_qmt_ingest.py`）**：TDD RED（`35 failed, 33 passed`）-> GREEN（`92 passed in 13.98s`）。
-- **后端测试与质量检查**：最终文档提交前全量复跑 `pytest backend/tests/ -q`、`scripts/quality-check.sh --python --incremental --base origin/main`、`tools/check_spec_consistency.py` 确认全过（详见最新运行记录）。
+- **单元测试（`backend/tests/test_qmt_resample.py`, `test_qmt_ingest.py`）**：
+  - **TDD RED（修改 `backend/qmt_resample.py` 前全量单测基线，`test_qmt_resample.py` 共 68 项 = 33 非参数化 + 35 参数化）**：`35 failed, 33 passed in 0.48s`：
+    - `35 failed` = **3 个非参数化新测**（`test_reconcile_passes_leading_zero_vol_flat_fill_bars`、`test_reconcile_leading_zero_vol_sorts_by_datetime_before_slicing`、`test_reconcile_calibrated_volume_and_amount_tolerance_boundaries`）+ **32 个无效容差参数化子项**（`bool`/`nan`/`inf` 覆盖全 5 参 + 负值覆盖新增 4 项 volume/amount 参数）；
+    - `33 passed` = `30` 个既有测试与回归守卫测试 + `3` 个负 `price_rtol` 参数化子项（`-1`、`-1e-6`、`-inf`，在修复前已由 `math.isclose(..., rel_tol=...)` 原生抛出 `ValueError`）。
+  - **TDD GREEN**：`pytest backend/tests/test_qmt_resample.py backend/tests/test_qmt_ingest.py -q` -> `92 passed in 13.98s`。
+- **后端全量测试、增量质量门与规范一致性检查**：
+  - `pytest backend/tests/ -q` -> `1019 passed, 29 skipped`（跳过的 29 项为未开启真实 PG/Docker fixture 的既有条件跳过用例）。
+  - `QUALITY_VENV="/Users/maziming/Coding/Prj_Kline trainer/.venv" bash scripts/quality-check.sh --python --incremental --base 7e39d80c`（分支基准 commit `7e39d80c`；远端 `origin/main` 其间推进至 `498d1bea`）-> exit `0`（`blocking=0 advisory=22 pre_existing=35 fp_filtered=0`）。
+  - `"/Users/maziming/Coding/Prj_Kline trainer/.venv/bin/python" tools/check_spec_consistency.py` -> exit `0`。
 - **独立审阅（`review-routing` §5）**：
   - **L2 Plan Review (`opencode-go/glm-5.3`, effort `high`, read-only)**：Round 1 `CHANGES_REQUIRED`（4 项修正）-> Round 2 `PASS`。
+  - **L2 Pre-PR Review (`opencode-go/glm-5.3`, effort `high`, read-only)**：Round 1 `CHANGES_REQUIRED`（commit `2ef5ade0`；要求明确 RED 35/33 细目与 `--base 7e39d80c` 记录）；本文档与计划文档修订后将执行 Round 2 复核。
 
 ---
 
