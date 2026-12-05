@@ -1,408 +1,401 @@
-✔ Test run with 2369 tests in 282 suites passed after 6.374 seconds.
+✔ Test run with 2399 tests in 286 suites passed after 5.907 seconds.
 
 ** TEST SUCCEEDED **
 
     builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -parse-as-library -module-name ZIPFoundation -Onone @/tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/Objects-normal/arm64/ZIPFoundation.SwiftFileList -DSWIFT_PACKAGE -DDEBUG -DSWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE -DXcode -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-ios15.0-macabi -g -module-cache-path /tmp/derived/ModuleCache.noindex -Xfrontend -serialize-debugging-options -profile-coverage-mapping -profile-generate -enable-testing -suppress-warnings -index-store-path /tmp/derived/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /tmp/derived/Build/Products/Debug-maccatalyst -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /tmp/derived/Build/Products/Debug-maccatalyst -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/Frameworks -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/SubFrameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j10 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/derived/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/Objects-normal/arm64/ZIPFoundation-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/derived/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/derived/ModuleCache.noindex -sdk-module-cache-path /tmp/derived/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/Objects-normal/arm64/ZIPFoundation.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/Objects-normal/arm64/ZIPFoundation-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/derived/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -package-name zipfoundation -emit-const-values -const-gather-protocols-list /tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/Objects-normal/arm64/ZIPFoundation_const_extract_protocols.json -Xcc -I/tmp/derived/Build/Products/Debug-maccatalyst/include -Xcc -isystem -Xcc /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/usr/include -Xcc -I/tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/DerivedSources-normal/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/DerivedSources/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/DerivedSources -Xcc -DSWIFT_PACKAGE -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/derived/Build/Intermediates.noindex/ZIPFoundation.build/Debug-maccatalyst/ZIPFoundation-t.build/Objects-normal/arm64/ZIPFoundation-Swift.h -working-directory /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/.swiftpm/xcode -experimental-emit-module-separately -disable-cmo
-    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -parse-as-library -module-name KlineTrainerContracts -Onone @/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/Objects-normal/arm64/KlineTrainerContracts.SwiftFileList -DSWIFT_PACKAGE -DDEBUG -DSWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE -DXcode -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-ios17.0-macabi -g -module-cache-path /tmp/derived/ModuleCache.noindex -Xfrontend -serialize-debugging-options -profile-coverage-mapping -profile-generate -enable-testing -index-store-path /tmp/derived/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/derived/Build/Products/Debug-maccatalyst -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /tmp/derived/Build/Products/Debug-maccatalyst -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/Frameworks -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/SubFrameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j10 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/derived/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/Objects-normal/arm64/KlineTrainerContracts-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/derived/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/derived/ModuleCache.noindex -sdk-module-cache-path /tmp/derived/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/Objects-normal/arm64/KlineTrainerContracts.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/Objects-normal/arm64/KlineTrainerContracts-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/derived/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -package-name contracts -emit-const-values -const-gather-protocols-list /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/Objects-normal/arm64/KlineTrainerContracts_const_extract_protocols.json -Xcc -I/tmp/derived/Build/Products/Debug-maccatalyst/include -Xcc -isystem -Xcc /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/usr/include -Xcc -I/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/DerivedSources-normal/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/DerivedSources/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/DerivedSources -Xcc -DSWIFT_PACKAGE -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContracts-t.build/Objects-normal/arm64/KlineTrainerContracts-Swift.h -working-directory /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/.swiftpm/xcode -experimental-emit-module-separately -disable-cmo
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -parse-as-library -module-name GRDB -Onone @/tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64/GRDB.SwiftFileList -DSWIFT_PACKAGE -DDEBUG -DSWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE -DSQLITE_ENABLE_FTS5 -Xcc -fmodule-map-file\=/tmp/derived/SourcePackages/checkouts/GRDB.swift/Sources/CSQLite/module.modulemap -DXcode -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-ios15.0-macabi -g -module-cache-path /tmp/derived/ModuleCache.noindex -Xfrontend -serialize-debugging-options -profile-coverage-mapping -profile-generate -enable-testing -suppress-warnings -index-store-path /tmp/derived/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /tmp/derived/Build/Products/Debug-maccatalyst -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /tmp/derived/Build/Products/Debug-maccatalyst -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/Frameworks -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/SubFrameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -emit-localized-strings -emit-localized-strings-path /tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64 -c -j10 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/derived/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64/GRDB-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/derived/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/derived/ModuleCache.noindex -sdk-module-cache-path /tmp/derived/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64/GRDB.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64/GRDB-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/derived/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64/GRDB_const_extract_protocols.json -Xcc -I/tmp/derived/Build/Products/Debug-maccatalyst/include -Xcc -isystem -Xcc /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/usr/include -Xcc -I/tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/DerivedSources-normal/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/DerivedSources/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/DerivedSources -Xcc -DSWIFT_PACKAGE -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /tmp/derived/Build/Intermediates.noindex/GRDB.build/Debug-maccatalyst/GRDB-t.build/Objects-normal/arm64/GRDB-Swift.h -working-directory /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/.swiftpm/xcode -experimental-emit-module-separately -disable-cmo
 CpResource /tmp/derived/Build/Products/Debug-maccatalyst/KlineTrainerContracts_KlineTrainerContractsTests.bundle/Contents/Resources/fixtures /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/fixtures (in target 'KlineTrainerContracts_KlineTrainerContractsTests' from project 'KlineTrainerContracts')
-SwiftCompile normal arm64 Compiling\ WaveRulerToolTests.swift,\ DrawingFloatLayoutTests.swift,\ DrawingSignatureTests.swift,\ DrawingTestFixtures.swift,\ EdgeBounceModelTests.swift,\ FinalizeAlertSafeExitTests.swift,\ GeometryTests.swift,\ GestureClassifiersTests.swift,\ InMemoryCacheManagerTests.swift,\ InMemoryDBFakesTests.swift,\ BinarySearchTests.swift,\ ModelsTests.swift,\ BackendHealthDiagnosticsTests.swift,\ P2FakesTests.swift,\ PanLinkageTests.swift,\ PendingCodableDefaultStyleTests.swift,\ PendingReplayTests.swift,\ PersistenceDecoderBoundaryGuardTests.swift,\ PersistenceIntegrationFixtures.swift,\ PositionManagerTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/Drawing/WaveRulerToolTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/DrawingFloatLayoutTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/DrawingSignatureTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/DrawingTestFixtures.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/EdgeBounceModelTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/FinalizeAlertSafeExitTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/GeometryTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/GestureClassifiersTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/InMemoryCacheManagerTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/InMemoryDBFakesTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/Models/BinarySearchTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/ModelsTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/Network/BackendHealthDiagnosticsTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/P2FakesTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/PanLinkageTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/PendingCodableDefaultStyleTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/Persistence/PendingReplayTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/PersistenceDecoderBoundaryGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/PersistenceIntegrationFixtures.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/PositionManagerTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
-✔ Test inMemoryPendingReplay_clearReplayIfRecordId_matching_clears() passed after 0.046 seconds.
-✔ Test clamp_passesThroughWhenInside() passed after 0.046 seconds.
-✔ Test pendingReplay_codableRoundTrip() passed after 0.056 seconds.
-✔ Test reviewFlow_directBadStartTick_noTrap_degenerateRange() passed after 0.532 seconds.
-✔ Test g5c_persistence_decoder_has_no_thickness_bounds_of_its_own() passed after 0.537 seconds.
-✔ Test pendingReplay_codableDecode_oldSnapshotWithoutLossyRaw_fallsBackToKnownOnly() passed after 0.534 seconds.
-✔ Test "R2-1 组合根经解析函数取后端地址，不是直接写死一个字面量" passed after 0.538 seconds.
-✔ Test "R2-2 该调用被 #if DEBUG 包住（Release 二进制不读环境变量）" passed after 0.653 seconds.
-✔ Test inMemoryPendingReplay_saveLoadClear() passed after 0.707 seconds.
-✔ Test inMemoryPendingReplay_clearReplayIfRecordId_nonMatching_keeps() passed after 0.709 seconds.
-✔ Test "R2-0 守卫真的读到了组合根文件（防负向断言假绿）" passed after 0.742 seconds.
-✔ Test shouldPersistProgress_matrix() passed after 0.758 seconds.
-✔ Test inMemoryPendingReplay_loadSlotInfo_doesNotConsumeFailNextLoadReplay() passed after 0.911 seconds.
-✔ Test reviewFlow_playable_matrix() passed after 0.911 seconds.
-✔ Test "值域闸（codex plan-R4-F1）：越域 thickness 写不进来，但对象已有的越域值可原样带回" passed after 0.912 seconds.
-✔ Test "只动 5 样式字段 + 两个派生：其余字段逐字段原样拷贝" passed after 0.912 seconds.
-✔ Test "归一化 tool-aware（codex plan-R2-F2）：按各自工具矩阵查表" passed after 0.912 seconds.
-✔ Test "派生②条件派生：字色本来跟线色相同 → 跟随；已是独立字色 → 保留" passed after 0.912 seconds.
-✔ Test clamp_keepsWithinBounds() passed after 0.912 seconds.
-✔ Test "工具门（codex plan-R11-F1）：本构建未实现的**已知**工具 → 整条不可编辑（改写保守）" passed after 0.912 seconds.
-✔ Test "归一化 tool-aware 的**行为**（Opus-F1）：未注册工具经 withStyle 后 labelMode 不被横线规则改写；.trend/.channel/.rect/.polyline/.text 按自身矩阵归 .hidden" passed after 0.911 seconds.
-✔ Test "可用性：水平线 .segment 恒不可渲染 → nil（合法子类型放行做反向对照）" passed after 0.957 seconds.
-✔ Test "派生①：isExtended 恒 ==(lineSubType == .ray)" passed after 0.957 seconds.
-✔ Test pendingReplay_codableRoundTrip_preservesUnknownRawDrawings() passed after 0.958 seconds.
-✔ Test reviewButtonTitle_toggles() passed after 0.956 seconds.
-✔ Test replayButtonTitle_toggles() passed after 0.955 seconds.
-✔ Test "资金不足 → 无触觉、Toast = AppError.userMessage" passed after 0.955 seconds.
-✔ Test "持仓不足 → 无触觉、Toast = 持仓不足" passed after 0.956 seconds.
-✔ Test "Equatable / Sendable 值语义" passed after 0.954 seconds.
-✔ Test "default：佣金万一 / 资本 100 万 / 跟随系统 / 免5 关闭" passed after 0.954 seconds.
-✔ Test snakeCaseCodingKeys_matchMetaTableColumns() passed after 0.955 seconds.
-✔ Test "default：fee 非零（RFC 场景 2：forceReset 后 snapshotFeesIfReady 返非零费率）" passed after 0.954 seconds.
-✔ Test decodesFromSnakeCaseJSON() passed after 0.958 seconds.
-✔ Test "disabled → 无触觉、无 Toast（按钮禁用态已呈现）" passed after 0.955 seconds.
-✔ Test "invalidShareCount → Toast = 股数非法" passed after 0.958 seconds.
-✔ Test "归一化：(ray, .left) 不可表达 → labelMode 落 .hidden；(ray, .right) 原样" passed after 0.958 seconds.
-✔ Test "success → 触觉、无 Toast" passed after 0.958 seconds.
-✔ Test "阈值以下的竖直甩动仍不切周期（放开截获 ≠ 放宽防误触阈值）" passed after 0.958 seconds.
-✔ Test "水平 pan 续帧：照常发增量 .changed（截获分支不再存在，不会被清成 0）" passed after 0.959 seconds.
-✔ Test "水平 pan：锁定 horizontalActive 并发 .began（不再是空 emissions）" passed after 0.963 seconds.
-✔ Test "UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）" passed after 0.962 seconds.
-✔ Test multipleElements_partitionInMiddle() passed after 0.961 seconds.
-✔ Test "竖直甩动：periodSwipe 非 nil —— 画线模式内也能切周期" passed after 0.963 seconds.
-✔ Test multipleElements_allTrue_returnsStart() passed after 0.961 seconds.
-✔ Test singleElement_predicateAlwaysFalse_returnsEnd() passed after 0.961 seconds.
-✔ Test multipleElements_allFalse_returnsEnd() passed after 0.962 seconds.
-✔ Test arraySlice_nonZeroStartIndex_returnsAbsoluteIndex() passed after 0.961 seconds.
-✔ Test "⭐⭐从**返回保存失败**弹窗发起的放弃失败 → 回它自己，⛔ 绝不能落到结算弹窗" passed after 0.961 seconds.
-✔ Test "两个来源不得映射到同一个弹窗（否则来源信息等于没用）" passed after 0.961 seconds.
-✔ Test "从结算失败弹窗发起的放弃失败 → 回结算失败弹窗" passed after 0.961 seconds.
-✔ Test emptyCollection_returnsEndIndex() passed after 0.962 seconds.
-✔ Test "P4：底栏 🔒 长按吸附开关与放大镜宿主均正确接线到路由/会话" passed after 0.962 seconds.
-✔ Test "R-plan-6-1：负/近-1/非有限费率不 trap，返 0 / 失败" passed after 0.962 seconds.
-✔ Test "Task 7 G6：本局默认样式的 onChange 闭包体内必须调 autosave(immediate: true)（D94）" passed after 0.962 seconds.
-✔ Test "maxBuyableShares: fee-aware 上限（差1手 vs 恰好够）" passed after 0.962 seconds.
-✔ Test "sharesForBuyTier: 1/5..4/5 = cash 基准 lot-floor；全仓 = maxBuyable" passed after 0.962 seconds.
-✔ Test "R-plan-10-2：极小有限价（商溢出 > Int.max）不 trap，返 0" passed after 0.962 seconds.
-✔ Test "P1c-6：TrainingView 必须将折线 4 键画制底栏全数接线到 DrawingEditRouter，不得传常量或空闭包" passed after 0.962 seconds.
-✔ Test "maxBuyableShares: 免5 下限触发" passed after 1.026 seconds.
-✔ Test "tierForFraction: round×5 clamp 1..5" passed after 1.026 seconds.
-✔ Test "spec §1.1 #5 / D65 / P1c-6：🗑 只弹确认框（普通二选一与折线节点三选一）；真删除全在确认框 action 走路由" passed after 1.026 seconds.
-✔ Test "D65：面板整体必须 `.disabled(!enabled)`（灰态禁交互，不止降饱和）" passed after 1.026 seconds.
-✔ Test "Task 7 G4c 自检：两处挂载必须被数出 2" passed after 1.026 seconds.
-✔ Test "sharesForSellTier: 1/5..4/5 = holding 基准 lot-floor；清仓 = 全部（含奇数）" passed after 1.026 seconds.
-✔ Test singleElement_predicateAlwaysTrue_returnsStart() passed after 1.026 seconds.
-✔ Test "PD1（codex plan-R3-F2 的确定性防线）：Coordinator 发布的是 `newState.viewport`，且它**不许**自己重推视口" passed after 1.026 seconds.
-✔ Test drawingObject_revealTick_roundTrips() passed after 1.031 seconds.
-✔ Test "Task 7 G6 自检：空闭包必须被判不合格（防分离 contains 的假绿）" passed after 1.031 seconds.
-✔ Test "R-plan-15-1：tiny 有限价 + 免5 二分即时返回（不空转），边界正确" passed after 1.032 seconds.
-✔ Test "Task 8 G6b 自检：只声明不挂载必须被判不合格" passed after 1.031 seconds.
-✔ Test tradeOperation_fullRoundTrip_equality() passed after 1.031 seconds.
-✔ Test "底栏 ↩ / ↪ 的可用性与动作四者都必须接 DrawingEditRouter，不得传常量或空闭包" passed after 1.031 seconds.
-✔ Test "D38：作废的旧注释必须随本期删掉（否则文档与行为相反）—— 本条**刻意**读原始文本，它测的就是注释" passed after 1.031 seconds.
-✔ Test "f'(0)≈c=0.55：边缘起点斜率" passed after 1.032 seconds.
-✔ Test drawingObject_legacyBlobWithoutRevealTick_decodesToZero() passed after 1.032 seconds.
-✔ Test "D38 / D151 fix round 1：描边色/前景色两处 ternary 都必须绑 isLit（= isDrawMode && activeTool == t）" passed after 0.962 seconds.
-✔ Test drawingAnchor_roundTrip() passed after 1.032 seconds.
-✔ Test "D49：面板样式是**派生值**，视图层既不存副本、也不自己从 DrawingObject 取字段" passed after 1.032 seconds.
-✔ Test feeSnapshot_roundTrip() passed after 1.032 seconds.
-✔ Test "交接⑥：复盘结构上进不去选择态 —— 类型行随样式面板挂载，而面板判据含 showsTradeButtons" passed after 1.032 seconds.
-✔ Test "退化 dimension<=0 → 不阻尼（返 over）" passed after 1.032 seconds.
-✔ Test "Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于五元合取（D90 + 5A + P3 文字编辑态隐藏）" passed after 1.054 seconds.
-✔ Test "Equatable 同字段 ==" passed after 1.052 seconds.
-✔ Test trainingSetMeta_fullRoundTrip_equality() passed after 1.052 seconds.
-✔ Test "水平拖动仍发 pan、不切周期" passed after 1.052 seconds.
-✔ Test "Equatable 跨 frame 不同 !=" passed after 1.052 seconds.
-✔ Test ".cancelled 不切周期" passed after 1.051 seconds.
-✔ Test g1_setDefaultStyle_has_exactly_five_call_sites() passed after 1.081 seconds.
-✔ Test "渐近上界 d：大 over → 趋近但 < dimension；巨值无 NaN/overflow" passed after 1.051 seconds.
-✔ Test drawingObject_roundTripWithMultipleAnchors() passed after 1.054 seconds.
-✔ Test "松手净竖移 < 40 → 不切周期" passed after 1.051 seconds.
-✔ Test period_jsonRoundTrip_allCases() passed after 1.054 seconds.
-✔ Test "damp(0,d)==0、负 over→0" passed after 1.052 seconds.
-✔ Test "D86：面板写入统一按 mode 分流 —— TrainingView 只转发变更意图，**不得再自己判有没有选中**" passed after 1.052 seconds.
-✔ Test "竖直拖动过程不发 onPan emissions" passed after 1.052 seconds.
-✔ Test "D38 / D151：图标点亮 == 画线态且等于当前激活工具（视图内零 activeDrawingTool 标识符）" passed after 1.052 seconds.
-✔ Test "Task 7 G4b 自检：放宽后的谓词必须被判不合格（防 contains 假绿）" passed after 1.052 seconds.
-✔ Test "1b-ii 撤销 PR + P1c-6：常规画线底栏恰 5 键，折线画制底栏恰 4 键（取消划线/完成划线/回退/前进）" passed after 1.052 seconds.
-✔ Test decoderRejectsNegativeShares() passed after 1.052 seconds.
-✔ Test emptyPositionIsZero() passed after 1.054 seconds.
-✔ Test holdingCostIsAverageCostTimesShares() passed after 1.053 seconds.
-✔ Test equatable() passed after 1.053 seconds.
-✔ Test codableRoundTripOfValidPosition() passed after 1.053 seconds.
-✔ Test "松手净竖移 >= 40 → 切周期；上滑 up / 下滑 down" passed after 1.053 seconds.
-✔ Test publicInitConstructsKnownState() passed after 1.053 seconds.
-✔ Test "ChartGestureArbiter.handleSinglePan **完全不读** drawingMode（tap 落锚路径仍读，故只锁单指 pan handler）" passed after 1.053 seconds.
-✔ Test drawingToolType_jsonRoundTrip_allSevenCases() passed after 1.054 seconds.
-✔ Test "D31：周期切换的会话善后只用 discardPendingAnchors —— 不得出现 deactivate() / cancel()" passed after 1.053 seconds.
-✔ Test "1a-iv：handleDrawingTap 必须先 settle + 重建 renderState，**再**建 CoordinateMapper（顺序 load-bearing）" passed after 1.063 seconds.
-✔ Test "D31 顺序契约：no-op 判据必须在 .periodComboSwitched **之前**（否则重复档位会留下裂脑）" passed after 1.063 seconds.
-✔ Test "属性：mode/feeSnapshot=原局/initialTick=finalTick/单点 range" passed after 1.063 seconds.
-✔ Test "验收：startTick==finalTick 时 initialTick==finalTick，range 单点，canAdvance=true（B1 后）" passed after 1.063 seconds.
-✔ Test positionTier_jsonRoundTrip_encodesAsRawValueString() passed after 1.065 seconds.
-✔ Test "能力：canAdvance=true，其余 false（矩阵 Review 列，B1 起 canAdvance 改 true）" passed after 1.062 seconds.
-✔ Test "D57/PD4 / D151：setMode 在 Sources/ 里收敛进 DrawingEditRouter.selectOrToggleTool，TrainingView 零直调 setMode/activate" passed after 1.067 seconds.
-✔ Test "init 6 字段全保留" passed after 1.065 seconds.
-✔ Test g7_no_direct_decode_path_exists() passed after 1.076 seconds.
-✔ Test "满仓 → 仓位 5/5" passed after 1.062 seconds.
-✔ Test "量图：标签在 valueToY(maxVolume)，y 略低于 frame 顶（2% padding）" passed after 1.062 seconds.
-✔ Test "空仓 → 仓位 0/5" passed after 1.062 seconds.
-✔ Test ".light→false / .dark→true / .system→nil" passed after 1.062 seconds.
-✔ Test g1_g3_scanners_are_not_vacuous() passed after 1.074 seconds.
-✔ Test "3/5 档" passed after 1.062 seconds.
-✔ Test "MACD：0 在区间 → 线/标签在 valueToY(0)；0 不在区间 → nil" passed after 1.062 seconds.
-✔ Test "单调增 + 永远 < over（被压缩）" passed after 1.067 seconds.
-✔ Test "formatVolume 万/亿分支" passed after 1.063 seconds.
-✔ Test "上方有空间时仍放线上方（不压线）" passed after 1.063 seconds.
-✔ Test "文字尺寸恰好等于 frame 尺寸：上下都保不住 gap → fail-closed（codex branch-R4 medium）" passed after 1.062 seconds.
-✔ Test "文字高度超过主图高度 → nil（fail-closed）" passed after 1.062 seconds.
-✔ Test "通用不变量：凡返回非 nil 的 rect 必须完全落在 mainChartFrame 内" passed after 1.063 seconds.
-✔ Test "下方 fallback 也放不下（保 gap 前提下）：fail-closed 不画，不压线（codex branch-R4 medium）" passed after 1.062 seconds.
-✔ Test "右对齐 + 四位价不溢出：rect.maxX <= 主图右缘" passed after 1.062 seconds.
-✔ Test "文字宽度超过主图宽度 → nil（fail-closed）" passed after 1.062 seconds.
-✔ Test "不压线：标签底边在线上方（rect.maxY <= lineY）" passed after 1.065 seconds.
-✔ Test "codex 点名压线场景：frame.height=20 lineY=10 textSize.height=16 → nil（codex branch-R4 medium）" passed after 1.065 seconds.
-✔ Test "sanitizedFontSize：负数与 0 → 下界 8；极大值 → 上界 48" passed after 1.065 seconds.
-✔ Test "射线锚近右缘 + .left/.show：x 被裁不溢出右边界（codex plan-R3）" passed after 1.065 seconds.
-✔ Test "左对齐锚在线左端；右对齐锚在线右端" passed after 1.065 seconds.
-✔ Test "sanitizedFontSize：默认 14 与边界值原样返回（视觉零变化）" passed after 1.065 seconds.
-✔ Test ".hidden → 无矩形" passed after 1.065 seconds.
-✔ Test "GesturePhase 四相区分" passed after 1.065 seconds.
-✔ Test "maxBuyableShares: 现金/价非法 → 0" passed after 0.961 seconds.
-✔ Test "horizontal delta 区分" passed after 1.065 seconds.
-✔ Test "顶边溢出：线贴主图上缘时标签改放线下方，仍在 frame 内且不压线（codex plan-medium）" passed after 1.065 seconds.
-✔ Test "switchPeriod 方向区分" passed after 1.065 seconds.
-✔ Test "began 带水平 translation 直达 ended → flick 不丢" passed after 1.065 seconds.
-✔ Test "subsystem 常量稳定（runbook 按此 subsystem 筛 os_signpost lane）" passed after 1.065 seconds.
-✔ Test "GestureClassifiers 里不再有任何画线截获通路（类型 / 函数 / 参数全删）" passed after 1.067 seconds.
-✔ Test "垂直 latch 后水平累积不翻成 pan" passed after 1.065 seconds.
-✔ Test "水平手势激活→增量→松手残量+速度全链" passed after 1.065 seconds.
-✔ Test "松手无残量 → 仅终止一个 emission" passed after 1.065 seconds.
-✔ Test "supersede horizontalActive 有残量 → 残量 + cancelled" passed after 1.066 seconds.
-✔ Test "supersede horizontalActive 无残量 → 恰一个 cancelled" passed after 1.066 seconds.
-✔ Test "不变量：非 nil 的 rect 必须完全落在 mainChartFrame 内，且不压线（codex branch-R4 medium）" passed after 1.067 seconds.
-✔ Test "supersede 非活跃态无回调仍复位" passed after 1.066 seconds.
-✔ Test "零 delta .changed 不发回调" passed after 1.067 seconds.
-✔ Test "cancelled 在激活态发残量+终止且 velocity 归零" passed after 1.066 seconds.
-✔ Test "apply：非画线+有效 → onProceed 触发一次；非画线+失效 → 不再触发" passed after 1.066 seconds.
-✔ Test "labelContent：hidden / 非水平线 / 线不可见 → nil；left/right → 文字+色+对齐" passed after 1.067 seconds.
-✔ Test "ambiguous 手势保持 idle 零回调" passed after 1.070 seconds.
-✔ Test "begin/end 三类区间对上下 panel 各跑一遍不崩（no-op when not recording）" passed after 1.070 seconds.
-✔ Test "apply：画线中即使 period/tick 有效，onProceed（performTrade）零调用" passed after 1.070 seconds.
-✔ Test "垂直单指手势全程 emissions 为空且 latch verticalRejected" passed after 1.070 seconds.
-✔ Test "drawing 区分 snapshot.baseRevision" passed after 1.070 seconds.
-✔ Test "began 垂直过阈值 → 立即 latch verticalRejected" passed after 1.070 seconds.
-✔ Test "autoTracking == autoTracking" passed after 1.070 seconds.
-✔ Test "奇数持仓全量清仓不取整" passed after 1.070 seconds.
-✔ Test "holding<0: 全零报价（守卫短路）" passed after 1.070 seconds.
-✔ Test "freeScrolling != autoTracking" passed after 1.073 seconds.
-✔ Test "allowsConfirm 判据：画线→false，非画线+有效→true" passed after 1.073 seconds.
-✔ Test "min commission: 清仓免5开启且佣金<5 计 5" passed after 1.072 seconds.
-✔ Test "happy: 全量清仓，佣金+印花税" passed after 1.072 seconds.
-✔ Test "price<=0: 全零报价（无错误通道，守卫短路）" passed after 1.073 seconds.
-✔ Test "trade 漂移 (spec literal r=0→1): activateDrawing(r=0) → tradeTriggered(r=1) → setDrawingSnapshot(baseRev:0) → stale" passed after 1.072 seconds.
-✔ Test "offsetApplied 漂移 (autoTracking): activateDrawing(r=0) → offsetApplied(delta=3, autoTracking, r=1) → setDrawingSnapshot(baseRev:0) → stale" passed after 1.072 seconds.
-✔ Test "holding=0: 全零报价（无交易无费用）" passed after 1.073 seconds.
-✔ Test "freeScrolling 漂移 (offsetApplied): activateDrawing(r=0, free) → offsetApplied(delta=3, free, r=1) → setDrawingSnapshot(baseRev:0) → stale + mode 保 free" passed after 1.075 seconds.
-✔ Test "DrawingVerticalLabelLayout：底缘右贴标注、极短框 fail-closed、右缘翻左不压线、全局水平碰撞剔除" passed after 1.065 seconds.
-✔ Test "trade 漂移 (nonzero baseline, mutation killer): activateDrawing(r=5) → tradeTriggered(r=6) → setDrawingSnapshot(baseRev:5) → stale" passed after 1.076 seconds.
-✔ Test "periodCombo 漂移: activateDrawing(r=0) → periodComboSwitched(r=1, .clearPendingDrawing) → setDrawingSnapshot(baseRev:0) → stale" passed after 1.076 seconds.
-✔ Test "showsReviewControls 谓词：review=true，normal/replay=false" passed after 1.075 seconds.
-✔ Test "singleButtonWhenNoJump：showsJumpToEnd=false → 仅[下一根]" passed after 1.075 seconds.
-✔ Test "priceLabel 格式与 TradeActionBarContent 一致：下单价 ¥ X,XXX.XX" passed after 1.075 seconds.
-✔ Test "ReviewControlBarContent buttons：showsJumpToEnd=false → 仅[下一根]" passed after 1.075 seconds.
-✔ Test "drawing 模式内：handler 已 stop animator → spy.tick(delta:) 被 isRunning guard 挡回 false，无 onUpdate 触发" passed after 1.079 seconds.
-✔ Test "drawing 退出后：handler 已 stop animator → spy.tick(delta:) 被 isRunning guard 挡回 false，autoTracking 下 offset/revision 不变" passed after 1.079 seconds.
-✔ Test "panEnded(freeScrolling) → .startDeceleration → handler 启动 animator" passed after 1.079 seconds.
-✔ Test "handler 必须先 stop animator 再算 range 再派发 setDrawingSnapshot（顺序契约）" passed after 1.079 seconds.
-✔ Test "activateDrawing → handler stop animator + 派发 setDrawingSnapshot + 进 drawing" passed after 1.079 seconds.
-✔ Test "负柱：isPositive=false，柱顶=基线，柱底=valueToY(macdBar) 下方" passed after 1.079 seconds.
-✔ Test "nil 柱跳过（D9b）+ 留存柱 D5 中心契约（M1）" passed after 1.079 seconds.
-✔ Test "D11 退化：valueRange 全正（不含 0）→ 基线钳到 frame.maxY；柱顶精确像素 = 111.0" passed after 1.082 seconds.
-✔ Test "Task 7 G4c：DrawingStylePanel( 挂载点在 Sources/ 里恰好 1 处" passed after 1.095 seconds.
-✔ Test "首条垂直线 x == indexToX(candles.startIndex)，≠ indexToX(0)（防 slice-relative 索引陷阱）" passed after 1.083 seconds.
-✔ Test "正柱：isPositive=true，柱顶在基线上方" passed after 1.083 seconds.
-✔ Test "n=1 → 单刻度（索引集去重为 {startIndex}）；n=2 → 两刻度" passed after 1.083 seconds.
-✔ Test "垂直线贯穿三区（mainChart.minY .. macdChart.maxY）" passed after 1.083 seconds.
-✔ Test "trailing nil：末尾 nil 不产生空段" passed after 1.083 seconds.
-✔ Test "全 nil → 空" passed after 1.083 seconds.
-✔ Test "空 slice → 空" passed after 1.083 seconds.
-✔ Test "leading nil 跳过：前两根 nil，后三根连成一段" passed after 1.083 seconds.
-✔ Test "D6 杀手：slice arr[2..<5] + startIndex=2 → 首根 midX==0" passed after 1.083 seconds.
-✔ Test "内部 nil 断线分两段（D9 防御）" passed after 1.083 seconds.
-✔ Test "六周期日期格式分支（UTC+8 / en_US_POSIX）" passed after 1.083 seconds.
-✔ Test "空切片 → resolve nil（先于 clamp，不触发窗口反转崩溃）" passed after 1.083 seconds.
-✔ Test "零柱：macdBar==0，高度=1/displayScale（D8）+ 中心契约 D5（M1）" passed after 1.092 seconds.
-✔ Test "frame 外 point → nil（半开 [minX,maxX)×[minY,maxY)）；nil point → nil" passed after 1.092 seconds.
-✔ Test "drawing → bump + .startDeceleration(v)（1a-iv 视口解冻：画线时松手也要有惯性/回弹，否则橡皮筋越界回不来）" passed after 1.092 seconds.
-✔ Test "时间格式跨设备 locale 稳定（en_US_POSIX + UTC+8）" passed after 1.092 seconds.
-✔ Test "freeScrolling → bump + .startDeceleration(v)" passed after 1.092 seconds.
-✔ Test "autoTracking → 无 bump, 无 effect" passed after 1.092 seconds.
-✔ Test "时间 label midX = indexToX(snappedIndex)（非原始 x）+ 文本 = 吸附蜡烛 datetime" passed after 1.083 seconds.
-✔ Test "post-pinch：同 point.x 在 zoom 前后吸附到不同蜡烛中心（消费 candleStep 变化）" passed after 1.083 seconds.
-✔ Test "涨蜡烛对应红柱：isUp=true，基线=frame.maxY，柱顶=valueToY(volume)" passed after 1.095 seconds.
-✔ Test "volume==0（停牌）柱高=1/displayScale 最小（D8）+ 中心契约 D5（M1）" passed after 1.095 seconds.
-✔ Test "D6 杀手：slice arr[2..<5] + startIndex=2 → 首根 midX==0（防 enumerated-offset bug）" passed after 1.095 seconds.
-✔ Test "lower>0：基线仍取 frame.maxY（=valueToY(lower)），不取 valueToY(0)（D10）+ M1 中心契约" passed after 1.093 seconds.
-✔ Test "Equatable：不同股票 → Content 不相等" passed after 1.095 seconds.
-✔ Test "竖线 x = indexToX(snappedIndex)（两端点一致，经 mapper 推导）" passed after 1.096 seconds.
-✔ Test "D5 formatStock 空 code → name（）" passed after 1.095 seconds.
-✔ Test "Equatable：同 stockName/stockCode 的 record → Content 相等" passed after 1.097 seconds.
-✔ Test "D4/D5 formatStock 基础：name（code）全角括号" passed after 1.097 seconds.
-✔ Test "§4.3 stockName 与 stockCode 拆分暴露（单参 init 兼容）" passed after 1.097 seconds.
-✔ Test "§4.3 subtitle：固定时区 utc / plus8 格式化 yyyy-MM-dd HH:mm · 起点 YYYY年MM月" passed after 1.097 seconds.
-✔ Test "Content 是 Sendable（compile-time conformance）" passed after 1.097 seconds.
-✔ Test "§4.3 tradesSummaryText：买X / 卖Y" passed after 1.097 seconds.
-✔ Test "D5 formatStock 空 name → （code）" passed after 1.097 seconds.
-✔ Test "D5 title 不含 ASCII 半角括号 ( / )" passed after 1.097 seconds.
-✔ Test "D4/D5 formatStock 另一只股票" passed after 1.097 seconds.
-✔ Test "跌蜡烛对应绿柱：isUp=false" passed after 1.093 seconds.
-✔ Test "D3 Content.init 用 record.stockName + stockCode 拼 title" passed after 1.101 seconds.
-✔ Test "D5 title 含全角左右括号 U+FF08 / U+FF09" passed after 1.101 seconds.
-✔ Test initial_isZero() passed after 1.101 seconds.
-✔ Test "§4.3 profitText 无正负号、保留非整元小数并省略整元 .00，对应 profitSign" passed after 1.101 seconds.
-✔ Test update_tracksRisingPeak() passed after 1.101 seconds.
-✔ Test "收益率舍入与 ULP 边界不泄漏多余小数位" passed after 1.101 seconds.
-✔ Test "最小非零金额与百分比保留 profit/loss 方向" passed after 1.101 seconds.
-✔ Test "name(op:panel:) 对 6 组合返预期名（StaticString 非 Equatable → 走 .description）" passed after 1.065 seconds.
-✔ Test update_newPeakDoesNotResetMaxDrawdown() passed after 1.101 seconds.
-✔ Test "底栏 🔒 的可用性/图标态/动作三者都必须接 DrawingEditRouter，不得传常量或空闭包" passed after 1.119 seconds.
-✔ Test "买卖次数格式化与副标题" passed after 1.106 seconds.
-✔ Test "起始年月：单数月零填充、两位月不补零并带'起'后缀" passed after 1.106 seconds.
-✔ Test "§4.3 maxDrawdownText 无符号回撤幅度与非有限兜底" passed after 1.106 seconds.
-✔ Test update_recordsDrawdownFromPeak() passed after 1.106 seconds.
-✔ Test "极大回撤进度条上限 clamp 至 1.0" passed after 1.106 seconds.
-✔ Test update_keepsLargestDrawdown() passed after 1.106 seconds.
-✔ Test "盲测揭晓：拆分 stockName/stockCode 并保留全角括号兼容字段" passed after 1.106 seconds.
-✔ Test "最大回撤常规与 >=10% 高回撤边界分档准确（含舍入到 10.00% 边界）" passed after 1.106 seconds.
-✔ Test "线型子类：直线✅ 射线✅ 线段灰" passed after 1.108 seconds.
-✔ Test "持平场景：零盈亏归一化为 flat 方向与中性文案" passed after 1.108 seconds.
-✔ Test "标注：隐藏/左/右可选、显示恒灰；选射线时『左』再灰" passed after 1.108 seconds.
-✔ Test "损坏佣金（负数 / NaN / Inf）经 FeeSnapshot 清洗回退为万 1" passed after 1.108 seconds.
-✔ Test "非有限值（NaN / +Inf / -Inf）防御性回退为零值与中性状态" passed after 1.108 seconds.
-✔ Test "signed zero (-0.0) 与舍入归零的极小负正数统一归一为 flat" passed after 1.108 seconds.
-✔ Test "大额与整数资金保持 POSIX 千分位和 2 位小数" passed after 1.108 seconds.
-✔ Test "最大回撤 0% 映射为 low 风险档位与 0 进度" passed after 1.108 seconds.
-✔ Test "SettlementContent 是 Equatable / Sendable" passed after 1.113 seconds.
-✔ Test "佣金费率与最低 5 元徽章格式化" passed after 1.113 seconds.
-✔ Test "Replay 模式（id == nil）：再次训练练习、提示横幅、保留本局起始资金标签" passed after 1.113 seconds.
-✔ Test "依赖字段规整：选『左』后切『射线』→ labelMode 回落 hidden（不留矛盾组合，codex plan-R1）" passed after 1.113 seconds.
-✔ Test "亏损场景：无正负号金额与百分比、loss 方向与文案" passed after 1.113 seconds.
-✔ Test "小数佣金（万 1.5 / 万 2.5 / 万 1.25 / 万 0）消除浮点尾差并显示免 5" passed after 1.113 seconds.
-✔ Test "normalizedUniqueIds：重复 known id → 首个原样字节不变，后出现的换发新 UUID；unknownRaw 原样不变、顺序不变（codex WB R8 finding 2）" passed after 1.113 seconds.
-✔ Test "Normal 模式（id != nil）：结算后总资金按 max(0, totalCapital + profit) 结算且防御非有限值" passed after 1.114 seconds.
-✔ Test "无 id 成功条按下标回填 legacy-idx-<index>" passed after 1.114 seconds.
-✔ Test "盈利场景：无正负号金额与百分比、profit 方向与文案" passed after 1.114 seconds.
-✔ Test "畸形元素（非 JSON）→ decode 抛 .dbCorrupted，不洗白成 unknownRaw（codex WB R11-high 红→绿）" passed after 1.114 seconds.
-✔ Test "已知条 + 未知条混排：已知存活、未知保真、幂等" passed after 1.114 seconds.
-✔ Test "推进进度：正 tick 显示已全部走完，0 或负数安全回退为共 0 根" passed after 1.114 seconds.
-✔ Test "codex WB R17 对照：编辑 colorToken 本身 → 用户意图覆盖生效（futureNeon 被正确替换，证明字段级粒度）" passed after 1.114 seconds.
-✔ Test "价格 label 文本恒 = yToPrice(point.y)，与 point.x（吸附）无关 + 镜像 mapper" passed after 1.092 seconds.
-✔ Test "保序：[known, unknownFuture, known] 往返后元素顺序逐一保持" passed after 1.115 seconds.
-✔ Test "已知工具 horizontal + 未来字段：编辑已知字段后 merge 仍保未来 key、且已知字段已更新" passed after 1.115 seconds.
-✔ Test "所有数值输出均不包含 + 或 - 正负号" passed after 1.115 seconds.
-✔ Test "codex WB R17-high 红→绿：编辑不相关字段（thickness）不得摧毁未改动 key 的未来枚举值（colorToken futureNeon 幸存）" passed after 1.115 seconds.
-✔ Test "reconciled 未编辑短路：cur == old → 原始 raw 逐字节保留（不重序列化，防 key 重排/数字重格式）" passed after 1.115 seconds.
-✔ Test "R18：未来枚举值出现在嵌套 anchor.period / tailAnchor.period → 同样被检测" passed after 1.115 seconds.
-✔ Test "review wrapper 列：已知 toolType + 未来枚举值 → decodeColumn 成功、非 .dbCorrupted（codex WB R16-high）" passed after 1.118 seconds.
-✔ Test "保真回写：未识别条逐字节等于原始输入（不只子串）" passed after 1.118 seconds.
-✔ Test "R18 对照：所有已知枚举字段值均为当前 case → knownFutureEnumPayloads 该条 entries 为空" passed after 1.118 seconds.
-✔ Test "编辑把可选已知字段 tailAnchor 清空 → 输出不再含 tailAnchor（不从旧 raw 复活）、未来 key 仍在" passed after 1.118 seconds.
-✔ Test "reconciled 按 id：删 unknown 之前的 known → 未来条仍在原位（不被后续 known 挤到前面）" passed after 1.118 seconds.
-✔ Test "对照组：合法未来对象（有非空字符串 toolType）→ 仍保留为 .unknownRaw（不因 R11 修复破坏前向兼容）" passed after 1.118 seconds.
-✔ Test "畸形元素（空对象 {}，无 toolType）→ decode 抛 .dbCorrupted，不再洗白成 unknownRaw（codex WB R11-high 红→绿）" passed after 1.119 seconds.
-✔ Test "normalizedUniqueIds：重复 known id 且后出现那条携带未来字段 → 换发新 id 后未来字段仍保留在新 raw 里（不再用 encodeKnown 丢未来字段）（codex WB R10 finding 2）" passed after 1.120 seconds.
-✔ Test "reconciled fail-closed：currentKnown 含重复 id → 抛 .dbCorrupted" passed after 1.120 seconds.
-✔ Test "已知 toolType + 未来枚举值（colorToken/anchor.period）→ .known 保 raw、解码用默认样式，非 .dbCorrupted（codex WB R16-high 红→绿）" passed after 1.120 seconds.
-✔ Test "已知工具 horizontal + 未来字段：decode 成 .known、未编辑 encoded() 逐字节保留未来字段" passed after 1.119 seconds.
-✔ Test "已知 toolType（horizontal）但缺必填字段 → decode 抛 .dbCorrupted，不再洗白成 unknownRaw（codex WB R12-high 红→绿）" passed after 1.119 seconds.
-✔ Test "切分器：正确按顶层元素切、忽略字符串内的括号逗号" passed after 1.118 seconds.
-✔ Test "未知 toolType 单条只跳过、不整组失败" passed after 1.121 seconds.
-✔ Test "畸形元素（标量 123）→ decode 抛 .dbCorrupted（codex WB R11-high 红→绿）" passed after 1.121 seconds.
-✔ Test "对照：已知 toolType + 真损坏（panelPosition 类型错）→ 仍 .dbCorrupted（不被 R16 修复放宽，codex WB R16-high）" passed after 1.119 seconds.
-✔ Test "codex WB R14 finding 1：已知条 raw 里转义的已知 key（\u006f 转义 toolType 的 o）不误判为未来字段" passed after 1.121 seconds.
-✔ Test g7_column_decoder_is_the_single_boundary() passed after 1.122 seconds.
-✔ Test "R18 红→绿：已知 key 的未来枚举值（colorToken）→ knownFutureEnumPayloads 捕获，旧未来字段门看不到" passed after 1.121 seconds.
-✔ Test "R18：hasKnownFutureEnumValues(liveIds:) 按存活 id 过滤（镜像 hasKnownFutureFields(liveIds:) 语义，R10 finding 1 先例）" passed after 1.122 seconds.
-✔ Test "reconciled fail-closed：loaded 元素含重复 id → 抛 .dbCorrupted（不静默折叠）" passed after 1.121 seconds.
-✔ Test "normalizedUniqueIds：空 id known → 换发新 UUID；唯一非空 id known 原样字节不变" passed after 1.121 seconds.
-✔ Test "已知 toolType（horizontal）但字段类型错（thickness 是字符串）→ decode 抛 .dbCorrupted（codex WB R12-high 红→绿）" passed after 1.121 seconds.
-✔ Test "六周期文字映射" passed after 1.121 seconds.
-✔ Test "fail-closed：非有限价（NaN/Infinity）DrawingObject 编码抛错，不再伪造 {}（红→绿：修前会静默返回 {} 不抛）" passed after 1.128 seconds.
-✔ Test "浮动钮只受 showsFloatingDrawingTool 门控；DrawingBottomBar 只在训练/replay 底栏" passed after 1.128 seconds.
-✔ Test "角标定位右上角（RFC-B D1：mainChart 右上，mainChart 内）" passed after 1.121 seconds.
-✔ Test "交易安全不回退（codex 计划-R10-F1）：drawingModeActive 的 onChange 仍是无条件 { _, _ in }、体内无 if" passed after 1.128 seconds.
-✔ Test protocols_areSendable() passed after 1.128 seconds.
-✔ Test "autosave 触发器盯 drawingsRevision，不再盯 drawings.count（D56）" passed after 1.128 seconds.
-✔ Test "谓词拆成两个：floating=review-only（锚定 body），activePanel 高亮保原语义" passed after 1.128 seconds.
-✔ Test TrainingSetDataVerifying_signature() passed after 1.128 seconds.
-✔ Test ZipExtracting_signature() passed after 1.128 seconds.
-✔ Test "画线底栏改用单行 DrawingBottomBar，不再在 VStack 直接塞两行 DrawingModeBar" passed after 1.128 seconds.
-✔ Test "三个互斥 swap 底栏（TradeActionBar/DrawingBottomBar/ReviewControlBar）都显式钉同一个 BottomBarMetrics.height——防漂移回归（1a-iii 切片1 Task1 fix）" passed after 1.128 seconds.
-✔ Test "canonicalDrawingsSignature: id/text 含分隔符也不碰撞（codex plan-R2-F1，单射）" passed after 1.128 seconds.
-✔ Test "canonicalDrawingsSignature: tailAnchor 子字段也走长度前缀（单射纪律无例外；无红绿验，见上）" passed after 1.128 seconds.
-✔ Test "canonicalDrawingsSignature: 语义相等→签名相等，字段变→签名变" passed after 1.128 seconds.
-✔ Test "签名不变量: 只翻转 locked 必须改变 canonicalDrawingsSignature（clean-skip 的敏感性依赖它）" passed after 1.128 seconds.
-✔ Test "不传 frames（nil）→ 保持现状（竖线/时签限 mainChartFrame）" passed after 1.129 seconds.
-✔ Test ZipIntegrityVerifying_signature() passed after 1.129 seconds.
-✔ Test DownloadAcceptanceCleaning_signature() passed after 1.129 seconds.
-✔ Test "CacheClearOutcome.toastMessage 与 clearConfirmMessage：覆盖激活训练、部分跳过、全保护、全清空与 unknown" passed after 1.129 seconds.
-✔ Test "价标在左缘：priceLabel.rect.minX == mainChartFrame.minX" passed after 1.129 seconds.
-✔ Test "传 frames → 时签底贴 macdChart.maxY" passed after 1.129 seconds.
-✔ Test "CacheDeleteOutcome.toastMessage：五种结局诚实文案" passed after 1.129 seconds.
-✔ Test "formatByteSize：B / KB / MB 确定性格式" passed after 1.129 seconds.
-✔ Test "CacheStorageSummary：容量文案与 ratio clamp [0, 1]" passed after 1.129 seconds.
-✔ Test "formatDateRange：固定时区区间与非法兜底" passed after 1.129 seconds.
-✔ Test "makeSummary：unknown 状态 fail-closed 全数保护" passed after 1.129 seconds.
-✔ Test "全成功与错误设置状态" passed after 1.129 seconds.
-✔ Test "SettingsPanel 挂载服务器地址入口与路由且保持 < 500 行、不改 Dependencies 签名" passed after 1.129 seconds.
-✔ Test "SettingsRoute 包含 case server" passed after 1.129 seconds.
-✔ Test "进画线默认展开（codex 计划-R9-F3 / R10-F1）：重置放在 toggleDrawing 的『即将进入』分支" passed after 1.130 seconds.
-✔ Test "begin 与 applyProgress：实时百分比与计数更新" passed after 1.129 seconds.
-✔ Test "SettingsRoute：四个路由可 Hashable 比较" passed after 1.129 seconds.
-✔ Test "左滑 → horizontal 负 delta" passed after 1.129 seconds.
-✔ Test "取消下载：保留已确认与待确认项，不计入失败" passed after 1.129 seconds.
-✔ Test "斜向 45° → ambiguous" passed after 1.129 seconds.
-✔ Test "自定义阈值抬高门槛 → ambiguous" passed after 1.129 seconds.
-✔ Test "右滑 → horizontal 正 delta" passed after 1.129 seconds.
-✔ Test "相同/不同失败原因去重并截断最多 3 条" passed after 1.129 seconds.
-✔ Test "纯水平但幅度不足 → ambiguous（阈值先判）" passed after 1.129 seconds.
-✔ Test "pendingConfirmation 不计入失败，诚实区分三态" passed after 1.129 seconds.
-✔ Test "交易边界：清 tradeStrip + overlay 门控 + onConfirm 经 TradeConfirmGuard.apply（窄锚定）" passed after 1.130 seconds.
-✔ Test "垂直为主 → vertical" passed after 1.129 seconds.
-✔ Test "SettingsServerView 键盘配置、预填、草稿提示与生命周期取消守卫" passed after 1.130 seconds.
-✔ Test "文案必须属实：不含旧假话、指对回去的地方、并说清「最坏保留到哪」" passed after 1.130 seconds.
-✔ Test "退出本局必须**分三态处置**，且『保不住』那一态⛔不得离开本局（codex R2-high）" passed after 1.130 seconds.
-✔ Test "⭐⭐两处来源与两支回弹的**配对方向**必须钉死，⛔ 只钉『名字在不在』挡不住互换" passed after 1.130 seconds.
-✔ Test "放弃本局必须**成功才离开**，⛔ 不得吞掉错误就回首页（codex R2-medium）" passed after 1.130 seconds.
-✔ Test "⭐存档读不出来那一支：同样不得对「放弃本局」打包票" passed after 1.129 seconds.
-✔ Test "微动低于阈值 → ambiguous" passed after 1.130 seconds.
-✔ Test "⭐验收清单里声称的守卫条数必须与实际相符（同一份文档已连栽两轮）" passed after 1.130 seconds.
-✔ Test "⭐⭐两处「放弃」失败必须各自记下**自己的**来源，⛔ 不得共用一个丢掉来源的 Bool" passed after 1.130 seconds.
-✔ Test "⭐⭐来源必须在 Task **之外**捕获，⛔ Task 里再读就是读一个已被清空的值" passed after 1.130 seconds.
-✔ Test "必须有非破坏性出口，且该出口**不依赖正在坏掉的存储层**（codex R1-high）" passed after 1.130 seconds.
-✔ Test "⭐⭐文件被淘汰那一支：⛔ 不得给「关闭 App」的建议（存档还在，关掉重开会引到坏状态）" passed after 1.130 seconds.
-✔ Test "传 frames → 竖线从 mainChart.minY 到 macdChart.maxY（贯穿三子图）" passed after 1.129 seconds.
-✔ Test "⭐⭐「放弃未完成」关掉后按来源回弹，⛔ 不得一律送回结算弹窗" passed after 1.151 seconds.
-✔ Test "⭐⭐存储写不进去那一支：⛔ 不得把「放弃本局」说成出路（它同样要写库，多半也失败）" passed after 1.150 seconds.
-✔ Test "⭐「关掉 App 重开能出来」这条出路的行为测试必须还在（⛔ 删了/改名了要报警）" passed after 1.151 seconds.
-✔ Test "『保不住』的三种原因必须分别给出诚实文案，⛔ 不得把原因写死成其中一种" passed after 1.151 seconds.
-✔ Test "锚点有效 + 恰好三个出口（重试 / 退出本局 / 放弃本局）" passed after 1.130 seconds.
-✔ Test "⛔ 全仓判据：`body` 里**任何地方**都不许吞错弃局（不限于某一个弹窗）" passed after 1.150 seconds.
-✔ Test "⭐⭐⭐文件被淘汰那一支：⛔ 既不得打包票说放弃能成，也不得断言它必然失败" passed after 1.151 seconds.
-✔ Test "sheetItem 对 nil 返 nil" passed after 1.152 seconds.
-✔ Test "shouldReloadHomeOnSheetDismiss 仅对 settings 返 true（Review Focus #5）" passed after 1.152 seconds.
-✔ Test "sheetDismissMayApply 对 settlement/nil 返 true（正常 dismiss）" passed after 1.152 seconds.
-✔ Test "非空 → 组装各部件；gridLines = 价格 + 时间 + 量 + macd 合并" passed after 1.152 seconds.
-✔ Test "isHistoryPresented 仅 .history → true" passed after 1.152 seconds.
-✔ Test "sheetDismissMayApply 对 .history 返 false（守卫防 dialog 秒关）" passed after 1.152 seconds.
-✔ Test "sheetItem 对 .settings 原样透传（功能退路：settings 经共享 sheet；popover 专属过滤下沉 AppRootView）" passed after 1.152 seconds.
-✔ Test "sheetItem 对 .history 返 nil（不经共享 sheet）" passed after 1.152 seconds.
-✔ Test "isSettings 仅对 .settings 为 true" passed after 1.153 seconds.
-✔ Test "空切片 → nil" passed after 1.152 seconds.
-✔ Test "sheetDismissMayApply 对 .settings 返 true（功能退路：settings 经共享 sheet，legacy 消费者可正常 dismiss；popover 双弹由 AppRootView 本地拦）" passed after 1.153 seconds.
-✔ Test "Equatable 自动合成：两个 .empty 实例 == 为 true" passed after 1.152 seconds.
-✔ Test "sheetItem 对 .settlement 原样透传" passed after 1.153 seconds.
-✔ Test "Equatable 区分：crosshairPoint 不同 → !=" passed after 1.153 seconds.
-✔ Test "empty default has zero-sized frames and zero-revision panel" passed after 1.153 seconds.
-✔ Test "DrawingID 是 String 别名" passed after 1.153 seconds.
-✔ Test "超过 maxReasons 截断（仅列前 N 个 distinct，以「等」收尾）" passed after 1.153 seconds.
-✔ Test "全成功 → toastMessage nil（不打扰）+ statusSummary 仅成功" passed after 1.153 seconds.
-✔ Test "D55：selectedDrawingID 默认 nil —— 既有 init 调用点一律不受影响（源码兼容）" passed after 1.153 seconds.
-✔ Test "部分未完成 → 文案含未完成数 + distinct userMessage + statusSummary 两段" passed after 1.153 seconds.
-✔ Test "重复原因去重（保序）" passed after 1.153 seconds.
-✔ Test "advance default steps=1 increments by 1" passed after 1.153 seconds.
-✔ Test "reset to mid-range exact" passed after 1.153 seconds.
-✔ Test "reset to > maxTick clamps to maxTick" passed after 1.153 seconds.
-✔ Test "init clamps negative initialTick to 0" passed after 1.153 seconds.
-✔ Test "五枚举 rawValue 稳定 + CaseIterable 计数" passed after 1.153 seconds.
-✔ Test "reset to negative clamps to 0" passed after 1.153 seconds.
-✔ Test "advance multi-step clamps at maxTick" passed after 1.153 seconds.
-✔ Test "advance at maxTick returns false, no mutation" passed after 1.153 seconds.
-✔ Test "advance steps=0 returns true, no mutation (spec body 字面行为)" passed after 1.153 seconds.
-✔ Test "advance steps=0 at maxTick returns false (guard fires before clamp)" passed after 1.153 seconds.
-✔ Test "init with maxTick=0 clamps initialTick to 0" passed after 1.153 seconds.
-✔ Test "Equatable: identical state ==, different state !=, different maxTick !=" passed after 1.153 seconds.
-✔ Test "advance steps=-1 returns true, decrements (spec body 字面行为; residual 见 design doc)" passed after 1.153 seconds.
-✔ Test "init default initialTick = 0" passed after 1.163 seconds.
-✔ Test "advance large negative steps breaks lower-bound invariant (spec body 字面; residual #1)" passed after 1.163 seconds.
-✔ Test "init clamps initialTick > maxTick to maxTick" passed after 1.163 seconds.
+SwiftCompile normal arm64 Compiling\ HistoryActionContentTests.swift,\ HistoryActionSheetTests.swift,\ HistoryDialogPresentationTests.swift,\ HomeContentTests.swift,\ HomeSparklineTests.swift,\ HomeViewSourceCompatTests.swift,\ ReviewControlBarTests.swift,\ ReviewEndPromptTests.swift,\ ReviewMarkersContentTests.swift,\ SettingsPanelContentTests.swift,\ SettingsServerViewSourceGuardTests.swift,\ SettlementContentTests.swift,\ ToastStateTests.swift,\ TrackDAnalyticsSourceGuardTests.swift,\ TrackDUIViewSourceGuardTests.swift,\ TradeActionBarContentTests.swift,\ TradeBoxContentTests.swift,\ TradeFeedbackTests.swift,\ TrainingSessionLifecycleTests.swift,\ TrainingTopBarContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HistoryActionContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HistoryActionSheetTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HistoryDialogPresentationTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeSparklineTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeViewSourceCompatTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ReviewControlBarTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ReviewEndPromptTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ReviewMarkersContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPanelContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsServerViewSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettlementContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ToastStateTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TrackDAnalyticsSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TrackDUIViewSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TradeActionBarContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TradeBoxContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TradeFeedbackTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TrainingSessionLifecycleTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/TrainingTopBarContentTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HistoryActionContentTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HistoryActionSheetTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HistoryDialogPresentationTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeContentTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeSparklineTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeViewSourceCompatTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ReviewControlBarTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ReviewEndPromptTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ReviewMarkersContentTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPanelContentTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsServerViewSourceGuardTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettlementContentTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/确认项目进度-2/ios/Contracts/Tests/KlineTrainerContractsTests/UI/ToastStateTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+✔ Test reviewFlow_directBadStartTick_noTrap_degenerateRange() passed after 0.032 seconds.
+✔ Test "R2-0 守卫真的读到了组合根文件（防负向断言假绿）" passed after 0.156 seconds.
+✔ Test pendingReplay_codableRoundTrip() passed after 0.164 seconds.
+✔ Test clamp_keepsWithinBounds() passed after 0.172 seconds.
+✔ Test reviewFlow_playable_matrix() passed after 0.386 seconds.
+✔ Test inMemoryPendingReplay_clearReplayIfRecordId_matching_clears() passed after 0.388 seconds.
+✔ Test inMemoryPendingReplay_saveLoadClear() passed after 0.394 seconds.
+✔ Test pendingReplay_codableDecode_oldSnapshotWithoutLossyRaw_fallsBackToKnownOnly() passed after 0.621 seconds.
+✔ Test decodesFromSnakeCaseJSON() passed after 0.697 seconds.
+✔ Test snakeCaseCodingKeys_matchMetaTableColumns() passed after 0.697 seconds.
+✔ Test pendingReplay_codableRoundTrip_preservesUnknownRawDrawings() passed after 0.698 seconds.
+✔ Test shouldPersistProgress_matrix() passed after 0.747 seconds.
+✔ Test inMemoryPendingReplay_loadSlotInfo_doesNotConsumeFailNextLoadReplay() passed after 0.783 seconds.
+✔ Test clamp_passesThroughWhenInside() passed after 0.785 seconds.
+✔ Test g5c_persistence_decoder_has_no_thickness_bounds_of_its_own() passed after 0.785 seconds.
+✔ Test "R2-2 该调用被 #if DEBUG 包住（Release 二进制不读环境变量）" passed after 0.787 seconds.
+✔ Test "parsePreservingSchemeCase preserves uppercase scheme while lowercasing host and stripping trailing slash" passed after 0.790 seconds.
+✔ Test "Invalid inputs map to deterministic BackendURLValidationError cases" passed after 0.798 seconds.
+✔ Test "Valid HTTPS URL trims whitespace, lowercases host, strips trailing slashes" passed after 0.798 seconds.
+✔ Test "Valid cleartext HTTP URL keeps subpath without trailing slash and emits cleartext hint" passed after 0.798 seconds.
+✔ Test "Row summary and Chinese user messages match contract" passed after 0.799 seconds.
+✔ Test "Priority order satisfies custom > debugEnvironment > fallback" passed after 0.799 seconds.
+✔ Test "Empty and whitespace-only inputs resolve to .empty" passed after 0.799 seconds.
+✔ Test "IPv6 literals preserve brackets, lowercase hex, and render bracketed host:port summary" passed after 0.799 seconds.
+✔ Test "autoTracking → autoTracking + bump + .clearPendingDrawing" passed after 0.804 seconds.
+✔ Test "drawing → autoTracking + bump + .clearPendingDrawing" passed after 0.804 seconds.
+✔ Test "drawing：与 freeScrolling 同 —— visibleCount + offset 双应用 + bump（1a-iv 视口解冻）" passed after 0.804 seconds.
+✔ Test inMemoryPendingReplay_clearReplayIfRecordId_nonMatching_keeps() passed after 0.805 seconds.
+✔ Test thickness_is_clamped_to_range() passed after 0.804 seconds.
+✔ Test non_horizontal_tool_keeps_its_subtype() passed after 0.805 seconds.
+✔ Test "Equatable: identical state ==, different state !=, different maxTick !=" passed after 0.805 seconds.
+✔ Test "advance large negative steps breaks lower-bound invariant (spec body 字面; residual #1)" passed after 0.805 seconds.
+✔ Test "autoTracking：visibleCount 应用 + offset 显式置 0（非 leave-unchanged）+ bump" passed after 0.805 seconds.
+✔ Test "advance steps=-1 returns true, decrements (spec body 字面行为; residual 见 design doc)" passed after 0.805 seconds.
+✔ Test neutral_sanitized_preserves_subtype_and_label() passed after 0.805 seconds.
+✔ Test "freeScrolling → autoTracking + bump + .clearPendingDrawing" passed after 0.806 seconds.
+✔ Test "advance steps=0 returns true, no mutation (spec body 字面行为)" passed after 0.806 seconds.
+✔ Test healthy_style_passes_through_unchanged() passed after 0.806 seconds.
+✔ Test "freeScrolling：visibleCount + offset 双应用 + bump" passed after 0.806 seconds.
+✔ Test non_horizontal_tool_keeps_its_label() passed after 0.806 seconds.
+✔ Test horizontal_ray_with_left_label_is_normalized() passed after 0.805 seconds.
+✔ Test "init default initialTick = 0" passed after 0.806 seconds.
+✔ Test "offsetBounds.minOffset 是 reveal 硬钳非弹簧：offset 低于 minOffset → makeViewport 钳最新边、无前向揭示（codex R2）" passed after 0.806 seconds.
+✔ Test "B4 最新边（upperBound>0）：offset<0 → startIndex==upperBound + pixelShift==0（reveal 硬钉，回归断言）" passed after 0.806 seconds.
+✔ Test horizontal_segment_falls_back_to_straight() passed after 0.807 seconds.
+✔ Test projected_goldenAndWaveFallbackAndLosslessRoundtrip() passed after 0.807 seconds.
+✔ Test "init with maxTick=0 clamps initialTick to 0" passed after 0.806 seconds.
+✔ Test "advance at maxTick returns false, no mutation" passed after 0.806 seconds.
+✔ Test "init clamps initialTick > maxTick to maxTick" passed after 0.807 seconds.
+✔ Test "SettingsDAO: Sendable + 3 方法照 spec line 1885" passed after 0.807 seconds.
+✔ Test "TrainingSetDBFactory: openAndVerify 签名照 spec line 1827" passed after 0.806 seconds.
+✔ Test "RecordRepository: Sendable + 4 核心方法 + loadTradeOperations 默认扩展照 spec line 1870" passed after 0.806 seconds.
+✔ Test "TrainingSetReader: AnyObject + Sendable + 3 方法照 spec line 1843" passed after 0.806 seconds.
+✔ Test "值域 fallback 约定（contract characterization；make 内部同款调用）" passed after 0.807 seconds.
+✔ Test "PendingTrainingRepository: Sendable + 3 方法照 spec line 1879" passed after 0.807 seconds.
+✔ Test "offsetBounds（reveal D5）：count=200/currentIdx=150/width=800 → max=710,min=0,step=10" passed after 0.807 seconds.
+✔ Test "advance default steps=1 increments by 1" passed after 0.807 seconds.
+✔ Test "advance multi-step clamps at maxTick" passed after 0.807 seconds.
+✔ Test "D29 fail-safe：upper==lower==线period → 只落 panelPosition 指定的那个面板" passed after 0.807 seconds.
+✔ Test "CacheManager: 5 方法照 spec line 1953" passed after 0.807 seconds.
+✔ Test "advance steps=0 at maxTick returns false (guard fires before clamp)" passed after 0.805 seconds.
+✔ Test "subsystem 常量稳定（runbook 按此 subsystem 筛 os_signpost lane）" passed after 0.806 seconds.
+✔ Test "reset to > maxTick clamps to maxTick" passed after 0.807 seconds.
+✔ Test "name(op:panel:) 对 6 组合返预期名（StaticString 非 Equatable → 走 .description）" passed after 0.806 seconds.
+✔ Test "init clamps negative initialTick to 0" passed after 0.807 seconds.
+✔ Test "begin/end 三类区间对上下 panel 各跑一遍不崩（no-op when not recording）" passed after 0.807 seconds.
+✔ Test "offsetBounds 非有限几何安全退化（codex R2-M）：inf/NaN width → [0,0] 不 trap" passed after 0.805 seconds.
+✔ Test "reset to mid-range exact" passed after 0.806 seconds.
+✔ Test "B4 早 tick upperBound==0：任意大 offset → pixelShift==0（硬钉，不入 overscroll 分支）" passed after 0.805 seconds.
+✔ Test "visibleCandleRange 委托 makeViewport（同 startIndex..<+visibleCount）" passed after 0.806 seconds.
+✔ Test "reset to negative clamps to 0" passed after 0.808 seconds.
+✔ Test "G2 起手路径（按下捕获候选）上不得出现 DrawingHitTester——命中走的是节点几何，不是线几何" passed after 0.804 seconds.
+✔ Test otherErrors_showToast() passed after 0.804 seconds.
+✔ Test "G3② 拖动 .began 的四步顺序：settle → rebuild → 读 viewport → CoordinateMapper（顺序 load-bearing）" passed after 0.805 seconds.
+✔ Test "D29 fail-safe：upper==lower 但 ≠ 线period → 两面板都 false（period 先于 panelPosition，codex plan-high）" passed after 0.805 seconds.
+✔ Test "perf smoke（非权威）：5000 根 makeViewport 装配开销" passed after 0.806 seconds.
+✔ Test "init + Equatable auto-synth" passed after 0.806 seconds.
+✔ Test tradeDisabled_doesNotShowToast() passed after 0.806 seconds.
+✔ Test "G15 nodeDragOwner 与 nodeDragPayload 同生同死：beginNodeDrag / endNodeDrag 各自两半一起写，全文件 nodeDragOwner 赋值恰好 2 处" passed after 0.807 seconds.
+✔ Test "G7 触摸按下钩子只在单点触摸时发：判据必须用 event 的全量触摸数，不是 touches.count" passed after 0.808 seconds.
+✔ Test "reveal 不变量扫描：跨 tick × offset，slice 末根 ≤ currentIdx 且 visibleCount ≥ 1（禁前窥）" passed after 0.808 seconds.
+✔ Test "D5 放宽视野 + reveal：visibleCount=160、currentIdx=150 → 早 tick 左填充至 currentIdx+1" passed after 0.809 seconds.
+✔ Test internalError_doesNotShowToast() passed after 0.809 seconds.
+✔ Test "B4 内段回归：offset∈(0,maxOffset) → wholeShift+余量 逐字不变" passed after 0.809 seconds.
+✔ Test "G11 身份判据（activeNodeDrag）是一个具名函数，.changed / .ended-.cancelled 两处调用点共用它、不重抄身份比较" passed after 0.809 seconds.
+✔ Test networkOffline_showsToast() passed after 0.810 seconds.
+✔ Test "offset：中段正 offset → wholeShift + pixelShift 余量" passed after 0.807 seconds.
+✔ Test "G8 候选清除点的覆盖：4 处字面清空，分落 3 个作用域（按下自覆盖 / 多指 fail-closed / began 消费或放弃），且 .ended/.cancelled 里没有" passed after 0.810 seconds.
+✔ Test "G10 渲染读路径（applyNodeDragOverride）零写入" passed after 0.807 seconds.
+✔ Test "geometryCore（reveal D5）：count=200/currentIdx=150/width=800/rawVisible=0→80 → base=71,upper=71,step=10,vc=80" passed after 0.807 seconds.
+✔ Test "G13「没有选中 ⇒ 没有拖动态」由构造保证：clearSelection / assignSelection 都调 endNodeDrag，全文件恰好 2 个调用点" passed after 0.808 seconds.
+✔ Test "G12 点击选中两入口（setSelection / setCommittedSelection）各自有门、且门都是共用判据，不是各抄一份" passed after 0.807 seconds.
+✔ Test "priceRange：用可见切片经 PriceRange.calculate（按可见振幅留白）" passed after 0.807 seconds.
+✔ Test "G9 探针与复核调同一具名判据（nodeDragPreconditions），且复核另有身份比对（探针没有）" passed after 0.808 seconds.
+✔ Test "G3① 触摸按下的处理必须纯只读：不得出现 settleDeceleration / rebuildRenderState" passed after 0.808 seconds.
+✔ Test "G4 探针（nodeDragPreconditions）不得自己重抄 editableIgnoringGeometry 的非几何清单" passed after 0.811 seconds.
+✔ Test "D29：按 period 落面板，panelPosition 不再影响" passed after 0.809 seconds.
+✔ Test "锚定(a)：count>=80 且 currentIdx>=79 → 物理右缘（slot 79）" passed after 0.810 seconds.
+✔ Test "visibleCandleRange 空 candles → 0..<0（不崩）" passed after 0.810 seconds.
+✔ Test "D5 缩放生效：visibleCount=40 → step=20、startIndex=111（右锚 40 根）" passed after 0.810 seconds.
+✔ Test "B4 最老边钉：offset==maxOffset → startIndex==0 + pixelShift==0" passed after 0.810 seconds.
+✔ Test "涨蜡烛对应红柱：isUp=true，基线=frame.maxY，柱顶=valueToY(volume)" passed after 0.815 seconds.
+✔ Test "D6 杀手：slice arr[2..<5] + startIndex=2 → 首根 midX==0" passed after 0.815 seconds.
+✔ Test "D11 退化：valueRange 全正（不含 0）→ 基线钳到 frame.maxY；柱顶精确像素 = 111.0" passed after 0.817 seconds.
+✔ Test "nil 柱跳过（D9b）+ 留存柱 D5 中心契约（M1）" passed after 0.817 seconds.
+✔ Test "零柱：macdBar==0，高度=1/displayScale（D8）+ 中心契约 D5（M1）" passed after 0.817 seconds.
+✔ Test "UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）" passed after 0.817 seconds.
+✔ Test "lower>0：基线仍取 frame.maxY（=valueToY(lower)），不取 valueToY(0)（D10）+ M1 中心契约" passed after 0.817 seconds.
+✔ Test "D6 杀手：slice arr[2..<5] + startIndex=2 → 首根 midX==0（防 enumerated-offset bug）" passed after 0.817 seconds.
+✔ Test "正柱：isPositive=true，柱顶在基线上方" passed after 0.817 seconds.
+✔ Test "volume==0（停牌）柱高=1/displayScale 最小（D8）+ 中心契约 D5（M1）" passed after 0.817 seconds.
+✔ Test "G 系列的切片工具自身双向自检" passed after 0.817 seconds.
+✔ Test "最老边 overscroll（R1b-wire B4，P7 变更）：offset 顶过 maxOffset → startIndex==0 + pixelShift==offset−maxOffset" passed after 0.820 seconds.
+✔ Test "负柱：isPositive=false，柱顶=基线，柱底=valueToY(macdBar) 下方" passed after 0.817 seconds.
+✔ Test "D5 fallback：visibleCount=0（旧构造）→ 80（既有 helper 兼容性显式断言）" passed after 0.820 seconds.
+✔ Test "最老边恰过界（R1b-wire B4，P7 变更）：offset=715>maxOffset → startIndex==0 + pixelShift==5" passed after 0.820 seconds.
+✔ Test "⭐⭐从**返回保存失败**弹窗发起的放弃失败 → 回它自己，⛔ 绝不能落到结算弹窗" passed after 0.820 seconds.
+✔ Test "跌蜡烛对应绿柱：isUp=false" passed after 0.820 seconds.
+✔ Test "G6 拖动 .began 不得重做几何命中（hitTestNode）；按下处理里必须有" passed after 0.820 seconds.
+✔ Test "从结算失败弹窗发起的放弃失败 → 回结算失败弹窗" passed after 0.820 seconds.
+✔ Test "饱和(前向/朝新越界)：负大 offset → clamp 到 autoTracking（reveal），pixelShift=0" passed after 0.820 seconds.
+✔ Test "聚合面板锚定用面板自身 period（非 .m3）：.m60 锚 ≠ 误用 .m3 锚" passed after 0.820 seconds.
+✔ Test "两个来源不得映射到同一个弹窗（否则来源信息等于没用）" passed after 0.820 seconds.
+✔ Test "D29：某 period 不在任一面板 → 两面板都不含" passed after 0.820 seconds.
+✔ Test "offsetBounds.bounceEdges 不变量（codex R3）：.min 永不可弹（硬钳）+ [.max] iff 有滚动空间" passed after 0.820 seconds.
+✔ Test "offsetBounds 行为对拍（reveal D5）：maxOffset→startIndex==0 pin / minOffset(0)→upperBound pin / 双侧确界 + currentIdx 同源" passed after 0.820 seconds.
+✔ Test "D5 parity：visibleCount=80 显式入参 ≡ 旧 80 行为（金值：step=10/startIndex=71/count=80）" passed after 0.820 seconds.
+✔ Test "offsetBounds span==upperBound·step（reveal D5：tick 10/150/199 → span 0/710/1200）" passed after 0.820 seconds.
+✔ Test "B4 overscroll：offset>maxOffset（最老边）→ startIndex==0 + pixelShift==offset−maxOffset" passed after 0.820 seconds.
+✔ Test "reveal 早 tick 修复：count=200/tick=10 → visibleCount==11、slice 末根==currentIdx==10（无未来）" passed after 0.820 seconds.
+✔ Test "锚定(c)：count<80 且 currentIdx==count-1（短聚合面板最新根）→ startIndex==0，非物理右缘" passed after 0.820 seconds.
+✔ Test "垂直线贯穿三区（mainChart.minY .. macdChart.maxY）" passed after 0.820 seconds.
+✔ Test "六周期日期格式分支（UTC+8 / en_US_POSIX）" passed after 0.820 seconds.
+✔ Test "reveal 前向滚动禁：任意负 offset → startIndex ≤ max(0, baseStartIndex)（不越 autoTracking）" passed after 0.820 seconds.
+✔ Test "n=1 → 单刻度（索引集去重为 {startIndex}）；n=2 → 两刻度" passed after 0.820 seconds.
+✔ Test "offsetBounds 非整除 step round-trip：vc 20...120 × width=1000 → edge 精确反算落边 pin" passed after 0.821 seconds.
+✔ Test "锚定(b)：count>=80 但 currentIdx<79（早期 tick）→ startIndex==0，只显已揭示前缀（reveal）" passed after 0.820 seconds.
+✔ Test "offset：负 offset（前向/朝新）→ clamp 回 autoTracking（reveal 禁前窥）" passed after 0.820 seconds.
+✔ Test "D5 端到端 focus：makeViewport 缩放前后 u(fx) 连续域 <1e-9 + 离散 candle 不变（fx 取 candle 中心）" passed after 0.820 seconds.
+✔ Test "首条垂直线 x == indexToX(candles.startIndex)，≠ indexToX(0)（防 slice-relative 索引陷阱）" passed after 0.820 seconds.
+✔ Test "offsetBounds 退化：count<=visibleCount(无滚动空间) → upperBound==0, min/max 同号无区间" passed after 0.820 seconds.
+✔ Test "reveal backward 历史 + B4 overscroll（P7 变更）：大正 offset(5000)>maxOffset → startIndex==0 + pixelShift==4290" passed after 0.820 seconds.
+✔ Test "D5 数据不足左对齐：count=100 < target=160 → visibleCount=100、分母仍 target（step=5）" passed after 0.820 seconds.
+✔ Test "几何：固定 80 分母 → candleStep/candleWidth/gap" passed after 0.820 seconds.
+✔ Test "竖线 x = indexToX(snappedIndex)（两端点一致，经 mapper 推导）" passed after 0.820 seconds.
+✔ Test "default：fee 非零（RFC 场景 2：forceReset 后 snapshotFeesIfReady 返非零费率）" passed after 0.820 seconds.
+✔ Test "时间 label midX = indexToX(snappedIndex)（非原始 x）+ 文本 = 吸附蜡烛 datetime" passed after 0.820 seconds.
+✔ Test "饱和(前向恰落旧右界 + 非零余量)：reveal 下仍 clamp 到 autoTracking，pixelShift=0" passed after 0.820 seconds.
+✔ Test "offsetBounds 早 tick（reveal D5）：base<0 → [0,0]（无滚动空间，已显最旧+禁前窥），任意 offset 仍 clamp 到 autoTracking" passed after 0.820 seconds.
+✔ Test "freeScrolling != autoTracking" passed after 0.820 seconds.
+✔ Test "传 frames → 竖线从 mainChart.minY 到 macdChart.maxY（贯穿三子图）" passed after 0.820 seconds.
+✔ Test "drawing 区分 snapshot.baseRevision" passed after 0.820 seconds.
+✔ Test "空切片 → resolve nil（先于 clamp，不触发窗口反转崩溃）" passed after 0.820 seconds.
+✔ Test "default：佣金万一 / 资本 100 万 / 跟随系统 / 免5 关闭" passed after 0.820 seconds.
+✔ Test "offsetBounds 空 candle 退化（codex R3）：candleCount==0 → [0,0]，任意 currentIdx 哨兵（含 0）不漏" passed after 0.820 seconds.
+✔ Test "时间格式跨设备 locale 稳定（en_US_POSIX + UTC+8）" passed after 0.820 seconds.
+✔ Test "价格 label 文本恒 = yToPrice(point.y)，与 point.x（吸附）无关 + 镜像 mapper" passed after 0.820 seconds.
+✔ Test "不传 frames（nil）→ 保持现状（竖线/时签限 mainChartFrame）" passed after 0.825 seconds.
+✔ Test "frame 外 point → nil（半开 [minX,maxX)×[minY,maxY)）；nil point → nil" passed after 0.825 seconds.
+✔ Test "post-pinch：同 point.x 在 zoom 前后吸附到不同蜡烛中心（消费 candleStep 变化）" passed after 0.825 seconds.
+✔ Test "非整手买入 250 → effectiveShares 200，显示==提交，使能" passed after 0.825 seconds.
+✔ Test "传 frames → 时签底贴 macdChart.maxY" passed after 0.825 seconds.
+✔ Test "sell: 可卖=持仓 + 清仓奇数股" passed after 0.825 seconds.
+✔ Test "qty=0 / 超限 → effectiveShares 受限、确认禁用或 clamp" passed after 0.825 seconds.
+✔ Test "快捷标签：买末档=全仓 / 卖末档=清仓" passed after 0.826 seconds.
+✔ Test "R-plan-21-1：boxIdentity 随 (panel,action,tick) 变化 → 同 panel/tick 切 action 必换身份(强制 @State 重置)" passed after 0.825 seconds.
+✔ Test "R-plan-23-1：高费率快捷填入超 max-buyable → effectiveShares clamp 到 limit（显示==提交）" passed after 0.826 seconds.
+✔ Test "快捷档填入股数：买 1/5/全仓；卖 1/5/清仓" passed after 0.825 seconds.
+✔ Test "buy: 可买上限 + 预估 + 标题红" passed after 0.826 seconds.
+✔ Test "autoTracking == autoTracking" passed after 0.825 seconds.
+✔ Test "R-plan-14-1：UI 与 engine 同源——净负卖出框禁用、预估占位" passed after 0.826 seconds.
+✔ Test "部分卖非整手（holding 150 输 50）→ effectiveShares 0，禁用" passed after 0.826 seconds.
+✔ Test "空仓 → 仓位 0/5" passed after 0.825 seconds.
+✔ Test "R-plan-14-1：极端价输出非有限 → 卖出框禁用（不格式化非有限）" passed after 0.825 seconds.
+✔ Test lowerBound_betweenValues_returnsInsertionPoint() passed after 0.825 seconds.
+✔ Test upperBound_aboveMax_returnsEndIndex() passed after 0.825 seconds.
+✔ Test "清仓 holding 150 输 150 → effectiveShares 150，放行，显示==提交" passed after 0.825 seconds.
+✔ Test "3/5 档" passed after 0.825 seconds.
+✔ Test lowerBound_aboveMax_returnsEndIndex() passed after 0.825 seconds.
+✔ Test lowerBound_belowMin_returnsStartIndex() passed after 0.825 seconds.
+✔ Test upperBound_exactMatch_returnsAfterLastOccurrence() passed after 0.825 seconds.
+✔ Test "满仓 → 仓位 5/5" passed after 0.825 seconds.
+✔ Test lowerBound_exactMatch_returnsFirstOccurrence() passed after 0.825 seconds.
+✔ Test upperBound_belowMin_returnsStartIndex() passed after 0.825 seconds.
+✔ Test "右缘焦点（fx=W, offset=0, 非饱和）→ offset′=0（D2 右锚连续性锚点）" passed after 0.825 seconds.
+✔ Test "edge behind motion does not cross" passed after 0.825 seconds.
+✔ Test "accumulator total glide distance within one substep of DecelerationModel" passed after 0.825 seconds.
+✔ Test "价标在左缘：priceLabel.rect.minX == mainChartFrame.minX" passed after 0.827 seconds.
+✔ Test "negative velocity crosses lower edge" passed after 0.825 seconds.
+✔ Test "中点放大（fx=400, 80→40）→ offset′=400（手算向量，设计 D3）" passed after 0.825 seconds.
+✔ Test "clamp 上界：240" passed after 0.825 seconds.
+✔ Test upperBound_betweenValues_returnsInsertionPoint() passed after 0.826 seconds.
+✔ Test "放大：scale=2（张开）→ 根数减半" passed after 0.825 seconds.
+✔ Test "abnormal dt stops with no movement" passed after 0.825 seconds.
+✔ Test "SettingsRoute 包含 case server" passed after 0.825 seconds.
+✔ Test "round 取整：80/1.05 = 76.19… → 76" passed after 0.825 seconds.
+✔ Test "SettingsPanel 挂载服务器地址入口与路由且保持 < 500 行、不改 Dependencies 签名" passed after 0.825 seconds.
+✔ Test "缩小：scale=0.5（捏拢）→ 根数翻倍" passed after 0.825 seconds.
+✔ Test "N′=N 恒等（非饱和视口，R2-L3）→ offset′ == 存量 offset" passed after 0.825 seconds.
+✔ Test "offset≠0 起点缩小（pixelShift=5, 80→160）→ offset′=−192.5（手算向量）" passed after 0.825 seconds.
+✔ Test "ref-aligned: accumulator matches advance(dt:) frame-by-frame" passed after 0.825 seconds.
+✔ Test "单调：scale 升 → target 非严格降" passed after 0.825 seconds.
+✔ Test "极小正 scale：clamp 兜底不溢出（0 附近防御，R3-L1 模型层合法用例）" passed after 0.825 seconds.
+✔ Test "异常成交防护：跳过非法价格股数、oversell 截断、负 tick 归零、打平容差 1e-6" passed after 0.825 seconds.
+✔ Test "时长单位换算（天数/小时/分钟）与持仓比诊断标签阈值" passed after 0.825 seconds.
+✔ Test "clamp 下界：20" passed after 0.825 seconds.
+✔ Test "multi-substep crossing remainder is frame-rate independent" passed after 0.826 seconds.
+✔ Test "crossing stops at edge with frame-relative remainder (first substep)" passed after 0.826 seconds.
+✔ Test "恒等：effectiveScale=1 → base 不变" passed after 0.826 seconds.
+✔ Test "四串均不含「删除全部」（旧破坏性文案）" passed after 0.826 seconds.
+✔ Test "手续费磨损：毛利为负防除零降级与万分比综合费率" passed after 0.826 seconds.
+✔ Test "严禁跨局 FIFO 配对：第一局未平仓买单绝不与第二局卖单撮合" passed after 0.825 seconds.
+✔ Test "accumulator is partition-invariant over equal elapsed time" passed after 0.826 seconds.
+✔ Test "单笔买入卖出：真实手续费仅计 commission+stampDuty（不取 totalCost），精确匹配持仓与盈亏" passed after 0.826 seconds.
+✔ Test "局终 tier5 强平卖出同样参与 FIFO 配对与手续费统计" passed after 0.826 seconds.
+✔ Test "FIFO 分批加减仓按股数加权计算持仓时长" passed after 0.826 seconds.
+✔ Test multipleElements_allTrue_returnsStart() passed after 0.826 seconds.
+✔ Test "确认标题含重置资金（非破坏性措辞）" passed after 0.826 seconds.
+✔ Test "按钮文案含保留记录 + 动态资金额度" passed after 0.833 seconds.
+✔ Test singleElement_predicateAlwaysTrue_returnsStart() passed after 0.833 seconds.
+✔ Test "end-to-end crossing: model state at common elapsed time is partition-invariant" passed after 0.833 seconds.
+✔ Test "strong inward velocity clamps at edge, never crosses interior" passed after 0.833 seconds.
+✔ Test multipleElements_allFalse_returnsEnd() passed after 0.833 seconds.
+✔ Test multipleElements_partitionInMiddle() passed after 0.833 seconds.
+✔ Test "in-bounds insufficient velocity decelerates without spring" passed after 0.833 seconds.
+✔ Test emptyCollection_returnsEndIndex() passed after 0.833 seconds.
+✔ Test arraySlice_nonZeroStartIndex_returnsAbsoluteIndex() passed after 0.833 seconds.
+✔ Test "确认消息含保留记录 + 动态资金额度" passed after 0.835 seconds.
+✔ Test singleElement_predicateAlwaysFalse_returnsEnd() passed after 0.835 seconds.
+✔ Test "opposite-extreme non-representable geometry is inert (no inf, no desync)" passed after 0.835 seconds.
+✔ Test "outward fling settles exactly at edge" passed after 0.835 seconds.
+✔ Test "四串均不含「清空记录」（旧破坏性文案）" passed after 0.835 seconds.
+✔ Test "same-tick decel->cross->spring->settle reports full frame delta" passed after 0.835 seconds.
+✔ Test "四串均不含「不可撤销」（旧破坏性文案）" passed after 0.835 seconds.
+✔ Test "MAX-magnitude edge is inert under fixed-cap fail-closed" passed after 0.835 seconds.
+✔ Test "non-finite bounds is inert" passed after 0.835 seconds.
+✔ Test "abnormal dt while overscrolled normalizes and finishes" passed after 0.835 seconds.
+✔ Test rejectsPositiveSharesWithZeroAverageCost() passed after 0.835 seconds.
+✔ Test "spring offset+velocity invariant across partitions at fixed pre-settle elapsed" passed after 0.835 seconds.
+✔ Test "ordinary finite geometry not falsely rejected by round-trip tolerance" passed after 0.835 seconds.
+✔ Test "large-edge magnitude-disparate offset is inert (fixed-cap fail-closed)" passed after 0.836 seconds.
+✔ Test rejectsNonFiniteValues() passed after 0.836 seconds.
+✔ Test "magnitude-disparate non-round-trippable geometry is inert" passed after 0.836 seconds.
+✔ Test "P5 peak overscroll increases with velocity and decreases with stiffness" passed after 0.836 seconds.
+✔ Test "non-finite velocity with overscrolled finite offset normalizes" passed after 0.836 seconds.
+✔ Test acceptsAppWrittenArchiveWithRoundingError() passed after 0.836 seconds.
+✔ Test rejectsZeroSharesWithNonZeroTotal() passed after 0.836 seconds.
+✔ Test "spring zero-crossing: pre-crossing trajectory partition-invariant, terminates exactly at edge" passed after 0.836 seconds.
+✔ Test "outward fling exactly on edge: continuous (damped-seed) spring then settles at edge" passed after 0.836 seconds.
+✔ Test rejectsPositiveSharesWithZeroTotal() passed after 0.836 seconds.
+✔ Test rejectsCorruptedTotalInvestedBeyondTolerance() passed after 0.836 seconds.
+✔ Test "autoTracking → 无 bump, 无 effect" passed after 0.836 seconds.
+✔ Test tolBoundaryDiscriminates() passed after 0.836 seconds.
+✔ Test "extreme finite velocity never exposes unsafe spring offset" passed after 0.836 seconds.
+✔ Test "exact-edge and edge-epsilon spring seeds converge (no amplitude jump)" passed after 0.836 seconds.
+✔ Test rejectsNegativeTotalInvested() passed after 0.836 seconds.
+✔ Test "有净改动 → 弹保存确认" passed after 0.836 seconds.
+✔ Test "sub-pixel scale=1 不改变整数 raw" passed after 0.834 seconds.
+✔ Test "freeScrolling → bump + .startDeceleration(v)" passed after 0.836 seconds.
+✔ Test "drawing → bump + .startDeceleration(v)（1a-iv 视口解冻：画线时松手也要有惯性/回弹，否则橡皮筋越界回不来）" passed after 0.836 seconds.
+✔ Test "init + Equatable" passed after 0.835 seconds.
+✔ Test "fractional candleStep round-trip（codex R4 case + 网格扫描）" passed after 0.834 seconds.
+✔ Test "pixelShift round-trip indexToX → xToIndex（symmetric）" passed after 0.834 seconds.
+✔ Test "sub-pixel scale=3 不同于 scale=1" passed after 0.834 seconds.
+✔ Test "xToIndex floor 行为（向 -∞ 取整）" passed after 0.834 seconds.
+✔ Test "near-half-pixel boundary fractional pixelShift round-trip（drift 兜底）" passed after 0.834 seconds.
+✔ Test "indexToX 起点 = 0" passed after 0.834 seconds.
+✔ Test "indexToX 偏移 N step" passed after 0.834 seconds.
+✔ Test "fractional pixelShift round-trip displayScale=2 全 5 个 index 都对称" passed after 0.834 seconds.
+✔ Test "pixelShift > 0 平移 indexToX 输出（codex R2 finding #1 收敛）" passed after 0.834 seconds.
+✔ Test "无净改动 → 不弹，直接丢弃退出" passed after 0.836 seconds.
+✔ Test "priceToY 退化 PriceRange(min==max) → NaN（document residual #10 R1 抢答）" passed after 0.832 seconds.
+✔ Test "yToPrice 反向 priceToY" passed after 0.832 seconds.
+✔ Test "f'(0)≈c=0.55：边缘起点斜率" passed after 0.832 seconds.
+✔ Test trainingSetHardFailures_areNotRecoverable() passed after 0.832 seconds.
+✔ Test "Equatable 区分 candleRange" passed after 0.836 seconds.
+✔ Test "in-bounds extreme decelerating toward non-round-trippable edge is inert" passed after 0.850 seconds.
+✔ Test "priceToY 上界 priceMax → frame.minY" passed after 0.844 seconds.
+✔ Test "sub-pixel scale=2 raw=0.25 → 0.5（.toNearestOrAwayFromZero 抢答 banker's drift, reviewer test-3）" passed after 0.844 seconds.
+✔ Test "fractional pixelShift round-trip displayScale=1（codex R3 抢答）" passed after 0.844 seconds.
+✔ Test "pixelShift 负值 = candles 左移" passed after 0.844 seconds.
+✔ Test "nearestIndex 就近吸附 K 线中心（左右对称、中心点等距偏向较小 index）" passed after 0.844 seconds.
+✔ Test "damp(0,d)==0、负 over→0" passed after 0.844 seconds.
+✔ Test "渐近上界 d：大 over → 趋近但 < dimension；巨值无 NaN/overflow" passed after 0.844 seconds.
+✔ Test internalError_isNotRecoverable() passed after 0.844 seconds.
+✔ Test networkLeaseIssues_areNotRecoverable() passed after 0.846 seconds.
+✔ Test persistenceIoErrors_areNotRecoverable() passed after 0.846 seconds.
+✔ Test tradeErrors_areNotRecoverable() passed after 0.846 seconds.
+✔ Test "单调增 + 永远 < over（被压缩）" passed after 0.846 seconds.
+✔ Test "commissionRate(fromUIInputTenThousandth:)：UI 1 → 0.0001" passed after 0.846 seconds.
+✔ Test dbCorrupted_isNotRecoverable() passed after 0.844 seconds.
+✔ Test "退化 dimension<=0 → 不阻尼（返 over）" passed after 0.846 seconds.
+✔ Test "validateDownloadCount：1~20 valid；边界/非整数/越界/空" passed after 0.846 seconds.
+✔ Test "displayModeLabel：三态中文" passed after 0.846 seconds.
+✔ Test trainingSetTransient_isRecoverable() passed after 0.846 seconds.
+✔ Test "makeCommissionPreview：万1 + 收最低5元 + 1万委托触发最低5元" passed after 0.846 seconds.
+✔ Test "makeCommissionPreview：万1 + 免5 按实际比例收取" passed after 0.846 seconds.
+✔ Test "validateInitialCapitalWan：空、非数字、十六进制、科学计数及越界拒绝" passed after 0.846 seconds.
+✔ Test "makeCommissionPreview：万5 恰好等于5元不触发最低限制" passed after 0.846 seconds.
+✔ Test "uiDisplayTenThousandth(fromCommissionRate:)：0.0001 → 1（容差，FP）" passed after 0.846 seconds.
+✔ Test "字号与格式化：ratioFontSize 夹取、formatRatio 三位小数、formatPrice 两位小数" passed after 0.846 seconds.
+✔ Test "SettingsServerView 键盘配置、预填、草稿提示与生命周期取消守卫" passed after 0.853 seconds.
+✔ Test ".segment + .right / .left：不等位数价格列内右对齐、股价离线最近左右镜像、极边缘夹取" passed after 0.846 seconds.
+✔ Test "validateInitialCapitalWan：边界与小数舍入" passed after 0.846 seconds.
+✔ Test "formatCommissionUIInput：0.0001 → "1.000"（§6.4 精确 3 位）" passed after 0.847 seconds.
+✔ Test "initialCapitalErrorMessage：三态错误文案与合法 nil" passed after 0.847 seconds.
+✔ Test "priceToY 下界 priceMin → frame.maxY" passed after 0.847 seconds.
+✔ Test "makeCommissionPreview：万6 + 收最低5元 超过5元起收线" passed after 0.847 seconds.
+✔ Test "线色永远与背景反色、看得见（根治『黑线夜间消失』）：日夜两态的 ink 与各自背景对比度拉满" passed after 0.846 seconds.
+✔ Test "formatInitialCapitalWan：元转万元格式化与往返对齐" passed after 0.846 seconds.
+✔ Test "极近比例线碰撞：按关键档优先级抽稀（保留 0.191 / 0.500 / 0.809 隐藏 0.382 / 0.618）且绝不挪离对应横线" passed after 0.846 seconds.
+✔ Test networkTransient_isRecoverable() passed after 0.847 seconds.
+✔ Test "默认橙昼夜都是 legacy (0.82,0.40,0.0)——视觉零变化锚" passed after 0.846 seconds.
+✔ Test "损坏/超限测量 fail-closed：超宽返回 []；负数/NaN/超高跳过单行" passed after 0.846 seconds.
+✔ Test "formatCapitalYuan 与 initialCapitalButtonLabel" passed after 0.847 seconds.
+✔ Test "7 个彩色 token 主题无关（昼夜解析相同）" passed after 0.846 seconds.
+✔ Test "parseCommissionUIInput：合法→stored 小数率；空/非法→nil" passed after 0.847 seconds.
+✔ Test "replayInProgress 与 reviewMarker 正交并存/独立取值（含 1 号行两者皆真）" passed after 0.846 seconds.
+✔ Test "makeCommissionPreview：零费率与非法输入回退 fallbackRate / 0" passed after 0.846 seconds.
+✔ Test "legacy 渲染 fixture（codex 计划-R1-F1 / spec §4.3）：老 .black/.white 记录在新端的自适应渲染逐一钉死" passed after 0.846 seconds.
+✔ Test "线色自适应（切片3）：.black/.white 都解析成纯 ink——日近黑、夜近白，无糊色 fallback" passed after 0.846 seconds.
+✔ Test "batch(for:mapper:)：黄金率仅含中间 5 档（过滤 0/1.0）/ 波浪尺 9 档；.hidden / .show / .straight / 其他工具 → nil" passed after 0.846 seconds.
+✔ Test "black/white 主题相关，且不与背景同色（可读）" passed after 0.846 seconds.
+✔ Test replayButtonTitle_toggles() passed after 0.845 seconds.
+✔ Test "buy 后运行态：total 99995（-¥5）→ 顶栏本局盈亏 -¥5 / sign -1，非最终隐藏" passed after 0.846 seconds.
+✔ Test reviewButtonTitle_toggles() passed after 0.845 seconds.
+✔ Test feeSnapshot_roundTrip() passed after 0.845 seconds.
+✔ Test "验收：启动后 tick==0 且 canAdvance==true（spec modules §E4 验收）" passed after 0.845 seconds.
+✔ Test tradeOperation_fullRoundTrip_equality() passed after 0.845 seconds.
+✔ Test "现金不足 → insufficientCash" passed after 0.845 seconds.
+✔ Test drawingToolType_jsonRoundTrip_allSevenCases() passed after 0.845 seconds.
+✔ Test "能力：全 true（矩阵 Normal 列）" passed after 0.845 seconds.
+✔ Test "属性：mode/feeSnapshot/initialTick/allowedTickRange" passed after 0.845 seconds.
+✔ Test drawingObject_revealTick_roundTrips() passed after 0.845 seconds.
+✔ Test drawingObject_roundTripWithMultipleAnchors() passed after 0.845 seconds.
+✔ Test drawingObject_legacyBlobWithoutRevealTick_decodesToZero() passed after 0.845 seconds.
+✔ Test positionTier_jsonRoundTrip_encodesAsRawValueString() passed after 0.845 seconds.
+✔ Test "0/负股 → invalidShareCount" passed after 0.859 seconds.
+✔ Test "非整手 → invalidShareCount" passed after 0.859 seconds.
+✔ Test trainingSetMeta_fullRoundTrip_equality() passed after 0.845 seconds.
+✔ Test "happy: 整手买入，cost=notional+commission" passed after 0.845 seconds.
+✔ Test period_jsonRoundTrip_allCases() passed after 0.859 seconds.
+✔ Test drawingAnchor_roundTrip() passed after 0.859 seconds.
+✔ Test "light 集 13 token 计数" passed after 0.858 seconds.
+✔ Test "light ≠ dark：关键 token 取值切换" passed after 0.858 seconds.
+✔ Test "dark 集逐字段 = AppColorTokens（冻结复用；全 13 字段防转置）" passed after 0.858 seconds.
+✔ Test "light D-3 alias：macdBar/盈亏 = candle 同色" passed after 0.858 seconds.
+✔ Test "forScheme 映射：.dark→dark / .light→light" passed after 0.858 seconds.
+✔ Test "light 红涨绿跌色相：candleUp 红主导 / candleDown 绿主导" passed after 0.860 seconds.
+✔ Test "light WCAG 对比：前景 token vs 近白背景 相对亮度对比 ≥ 3:1（图形元素，codex R1-F1）" passed after 0.860 seconds.
+✔ Test "marker 字母 vs 涨/跌点 对比 ≥ 4.5:1（小文字阈；buy 白 / sell 黑，light+dark，codex R3-F1）" passed after 0.860 seconds.
+✔ Test "空列表与全非有限值返回空曲线与 zero 趋势" passed after 0.859 seconds.
+✔ Test "coverageEnd strictly increases across zero-bucket pre-axis ties and matches axis m3" passed after 0.859 seconds.
+✔ Test "derivedEndGlobalIndex bisects upper and clamps to [0, n3 - 1]" passed after 0.859 seconds.
+✔ Test "candleHasStarted & resolveCandidate handle tick==0 zero ties and deleted-week gaps" passed after 0.859 seconds.
+✔ Test "periodEnd calendar semantics including cross-year weekly and leap-month" passed after 0.859 seconds.
+✔ Test "单局盈利/亏损/持平画出起点到结算两点曲线" passed after 0.859 seconds.
+✔ Test "多局正序排序、超 maxPoints 截断与全部持平防除零" passed after 0.859 seconds.
+✔ Test "closeLabelledPeriods & Asia/Shanghai timezone & startYearMonth" passed after 0.859 seconds.
+✔ Test ".ray + .right / .left：贴线上方防压线、贵股 4 位价右缘不溢出、双侧不下 fail-closed 跳过" passed after 0.862 seconds.
+✔ Test "validateAllCandles accepts pre-axis close-labelled ties and rejects gaps, non-nil globalIndex, duplicate buckets, and numeric violations" passed after 0.859 seconds.
+✔ Test "斜向 45° → ambiguous" passed after 0.859 seconds.
+✔ Test "纯水平但幅度不足 → ambiguous（阈值先判）" passed after 0.859 seconds.
+✔ Test "自定义阈值抬高门槛 → ambiguous" passed after 0.859 seconds.
+✔ Test "右滑 → horizontal 正 delta" passed after 0.859 seconds.
+✔ Test "垂直为主 → vertical" passed after 0.859 seconds.
+✔ Test "D7 胜率 .5 边界双判别锚（toNearestOrAwayFromZero，banker's 会 FAIL）" passed after 0.859 seconds.
+✔ Test "胜率全胜 100% / 全败 0%" passed after 0.859 seconds.
+✔ Test "左滑 → horizontal 负 delta" passed after 0.859 seconds.
+✔ Test "微动低于阈值 → ambiguous" passed after 0.859 seconds.
+✔ Test "D9 sign 据 profit：正/负/零（含 -0.0→.zero）" passed after 0.859 seconds.
+✔ Test "G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 11+7 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent" passed after 0.873 seconds.
+✔ Test "HomeContent Equatable / Sendable" passed after 0.859 seconds.
+✔ Test "补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内" passed after 0.859 seconds.
+✔ Test "M2 totalSessions 取 statistics.totalCount，与 rows.count 刻意不等（compactMap 跳 nil）" passed after 0.859 seconds.
+✔ Test "hasPending → 继续训练 + isResuming" passed after 0.859 seconds.
+✔ Test "D6 总资金恒用权威 configuredCapital（非 statistics.currentCapital 派生）" passed after 0.859 seconds.
+✔ Test "资产卡初始资金 <= 0 / NaN / Inf 降级 0.00% + .zero" passed after 0.859 seconds.
+✔ Test "RFC-A D6：totalCount>0 时当前资金用权威 configuredCapital，非派生 currentCapital" passed after 0.859 seconds.
+✔ Test "行 dateTime 固定时区格式化（D5 禁默认）" passed after 0.859 seconds.

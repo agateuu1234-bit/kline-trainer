@@ -27,7 +27,7 @@ public final class AppRouter {
     private let coordinator: TrainingSessionCoordinator
     private let settings: SettingsStore
     private let acceptance: DownloadAcceptanceRunner
-    private let recordRepo: any RecordRepository
+    internal let recordRepo: any RecordRepository
     private let pendingRepo: any PendingTrainingRepository
     private let cache: any CacheManager
 
@@ -37,7 +37,17 @@ public final class AppRouter {
     public private(set) var settingsInitialRoute: SettingsRoute = .root
     public private(set) var errorMessage: String?
 
-    private var records: [TrainingRecord] = []
+    public internal(set) var isAnalyticsPresented: Bool = false
+    public internal(set) var analyticsRange: AnalyticsRange = .all
+    public internal(set) var analyticsContent: AnalyticsContent = .empty
+    public internal(set) var isLoadingAnalytics: Bool = false
+    public internal(set) var analyticsErrorMessage: String?
+
+    internal var records: [TrainingRecord] = []
+    internal var analyticsOpsByRecordId: [Int64: [TradeOperation]] = [:]
+    internal var analyticsLoadGeneration: UInt64 = 0
+    internal var analyticsReviewMarkers: [Int64: ReviewMarker] = [:]
+    internal var analyticsLoadTask: Task<Void, Never>?
     private var didRunLaunchRecovery = false
 
     public init(coordinator: TrainingSessionCoordinator, settings: SettingsStore,
@@ -61,7 +71,7 @@ public final class AppRouter {
     private func buildHomeSnapshot(
         throwingOnAuxiliaryReadError: Bool = false,
         availableCacheCount: Int? = nil
-    ) throws -> ([TrainingRecord], HomeContent) {
+    ) throws -> ([TrainingRecord], HomeContent, [Int64: ReviewMarker]) {
         let recs = try recordRepo.listRecords(limit: nil)
         let stats = try recordRepo.statistics()
         let hasPending = (try pendingRepo.loadPending()) != nil
@@ -93,12 +103,13 @@ public final class AppRouter {
             sessionContext: sessionContext,
             options: options
         )
-        return (recs, content)
+        return (recs, content, reviewMarkers)
     }
 
     private func refreshHomePreservingSnapshotOnError() {
-        guard let (recs, content) = try? buildHomeSnapshot(throwingOnAuxiliaryReadError: true) else { return }
+        guard let (recs, content, markers) = try? buildHomeSnapshot(throwingOnAuxiliaryReadError: true) else { return }
         self.records = recs
+        self.analyticsReviewMarkers = markers
         self.homeContent = content
     }
 
@@ -108,11 +119,14 @@ public final class AppRouter {
             let availableCount = await Task.detached(priority: .userInitiated) { [cacheManager] in
                 cacheManager.listAvailable().count
             }.value
-            let (recs, content) = try buildHomeSnapshot(availableCacheCount: availableCount)
+            let (recs, content, markers) = try buildHomeSnapshot(availableCacheCount: availableCount)
             self.records = recs
+            self.analyticsReviewMarkers = markers
             self.homeContent = content
+            refreshAnalyticsIfNeeded()
         } catch {
             self.records = []
+            self.analyticsReviewMarkers = [:]
             self.homeContent = AppRouter.emptyHome()
             setError(error)
         }

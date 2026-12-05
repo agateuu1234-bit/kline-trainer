@@ -6,6 +6,7 @@ import SwiftUI
 public struct AppRootView: View {
     @State private var router: AppRouter
     @State private var lastPresentedSheetId: String?
+    @State private var navPath: [AppNavigationDestination] = []
     private let settings: SettingsStore
     private let api: any APIClient
     private let cache: any CacheManager
@@ -23,13 +24,6 @@ public struct AppRootView: View {
         self.api = api
         self.cache = cache
         self.acceptance = acceptance
-    }
-
-    private var trainingBinding: Binding<Bool> {
-        Binding(
-            get: { router.activeTraining != nil },
-            set: { if !$0 { Task { await router.exitTraining() } } }
-        )
     }
 
     private var sheetModalBinding: Binding<AppRouter.Modal?> {
@@ -51,35 +45,16 @@ public struct AppRootView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            HomeView(
-                content: router.homeContent,
-                actions: HomeViewActions(
-                    primary: HomePrimaryActions(
-                        onStartTraining: { Task { await router.startTraining() } },
-                        onContinueTraining: { Task { await router.continueTraining() } },
-                        onSelectRecord: { id in router.selectRecord(id: id) }
-                    ),
-                    settings: HomeSettingsNavigationActions(
-                        onOpenSettings: { router.openSettings(route: .root) },
-                        onOpenCacheManagement: { router.openSettings(route: .cache) },
-                        onOpenInitialCapital: { router.openSettings(route: .capital) },
-                        onRecoverSettings: { router.openSettings(route: .root) }
-                    )
-                )
-            )
-            .navigationDestination(isPresented: trainingBinding) {
-                if let training = router.activeTraining {
-                    TrainingView(
-                        lifecycle: training.lifecycle,
-                        onExit: { Task { await router.exitTraining() } },
-                        onSessionEnded: { id in Task { await router.sessionEnded(recordId: id) } },
-                        onReplaySettlement: { record in router.presentReplaySettlement(record: record) }
-                    )
-                    .navigationBarBackButtonHidden(true)
+        NavigationStack(path: $navPath) {
+            homeScreen
+                .navigationDestination(for: AppNavigationDestination.self) { destination in
+                    destinationView(for: destination)
                 }
-            }
         }
+        .onAppear { reconcileNavPath() }
+        .onChange(of: router.isAnalyticsPresented) { _, _ in reconcileNavPath() }
+        .onChange(of: router.activeTraining != nil) { _, _ in reconcileNavPath() }
+        .onChange(of: navPath) { _, newPath in handleNavPathChange(newPath) }
         .sheet(item: sheetModalBinding, onDismiss: handleSheetDismiss) { modal in
             sheetContent(for: modal)
                 .preferredColorScheme(preferredColorScheme)
@@ -117,6 +92,72 @@ public struct AppRootView: View {
         }
         .task { await router.runLaunchRecovery() }
         .preferredColorScheme(preferredColorScheme)
+    }
+
+    private var homeScreen: some View {
+        HomeView(
+            content: router.homeContent,
+            actions: HomeViewActions(
+                primary: HomePrimaryActions(
+                    onStartTraining: { Task { await router.startTraining() } },
+                    onContinueTraining: { Task { await router.continueTraining() } },
+                    onSelectRecord: { id in router.selectRecord(id: id) },
+                    onOpenAnalytics: { router.openAnalytics() }
+                ),
+                settings: HomeSettingsNavigationActions(
+                    onOpenSettings: { router.openSettings(route: .root) },
+                    onOpenCacheManagement: { router.openSettings(route: .cache) },
+                    onOpenInitialCapital: { router.openSettings(route: .capital) },
+                    onRecoverSettings: { router.openSettings(route: .root) }
+                )
+            )
+        )
+    }
+
+    @ViewBuilder
+    private func destinationView(for destination: AppNavigationDestination) -> some View {
+        switch destination {
+        case .analytics:
+            AnalyticsView(
+                content: router.analyticsContent,
+                isLoading: router.isLoadingAnalytics,
+                errorMessage: router.analyticsErrorMessage,
+                actions: AnalyticsViewActions(
+                    onSelectRange: { range in router.selectAnalyticsRange(range) },
+                    onSelectRecord: { id in router.selectRecord(id: id) },
+                    onDismiss: { router.dismissAnalytics() }
+                )
+            )
+        case .training:
+            if let training = router.activeTraining {
+                TrainingView(
+                    lifecycle: training.lifecycle,
+                    onExit: { Task { await router.exitTraining() } },
+                    onSessionEnded: { id in Task { await router.sessionEnded(recordId: id) } },
+                    onReplaySettlement: { record in router.presentReplaySettlement(record: record) }
+                )
+                .navigationBarBackButtonHidden(true)
+            }
+        }
+    }
+
+    private func reconcileNavPath() {
+        let desired = AppNavigationPathReducer.desiredPath(
+            isAnalyticsPresented: router.isAnalyticsPresented,
+            isTrainingActive: router.activeTraining != nil
+        )
+        if navPath != desired {
+            navPath = desired
+        }
+    }
+
+    private func handleNavPathChange(_ newPath: [AppNavigationDestination]) {
+        if router.isAnalyticsPresented && !newPath.contains(.analytics) {
+            router.dismissAnalytics()
+        }
+        if router.activeTraining != nil && !newPath.contains(.training) {
+            Task { await router.exitTraining() }
+        }
     }
 
     @ViewBuilder

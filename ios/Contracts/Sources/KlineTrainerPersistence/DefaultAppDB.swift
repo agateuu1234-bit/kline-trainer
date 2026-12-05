@@ -89,6 +89,15 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
         catch { throw PersistenceErrorMapping.translate(error) }
     }
 
+    public func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
+        do {
+            return try dbQueue.read { db in
+                try RecordRepositoryImpl.loadTradeOperations(db, recordIds: recordIds)
+            }
+        } catch let appErr as AppError { throw appErr }
+        catch { throw PersistenceErrorMapping.translate(error) }
+    }
+
     // MARK: - SessionFinalizationPort（Wave 3 顺位 10a，RFC §4.7b）
 
     /// 单事务：insert record(+ops+drawings, sessionKey 幂等) + 条件清 pending + 派生权威资金。

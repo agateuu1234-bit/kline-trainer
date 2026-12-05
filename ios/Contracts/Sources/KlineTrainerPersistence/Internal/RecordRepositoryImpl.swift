@@ -128,6 +128,32 @@ enum RecordRepositoryImpl {
         return (record, ops, drawings)
     }
 
+    static func loadTradeOperations(_ db: Database, recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
+        let uniqueIds = Array(Set(recordIds)).sorted()
+        guard !uniqueIds.isEmpty else { return [:] }
+
+        var result: [Int64: [TradeOperation]] = [:]
+        let chunkSize = 500
+        for start in stride(from: 0, to: uniqueIds.count, by: chunkSize) {
+            let chunk = Array(uniqueIds[start..<min(start + chunkSize, uniqueIds.count)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let sql = """
+                SELECT record_id, global_tick, period, direction, price, shares,
+                       position_tier, commission, stamp_duty, total_cost, created_at
+                FROM trade_operations
+                WHERE record_id IN (\(placeholders))
+                ORDER BY record_id ASC, id ASC
+                """
+            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(chunk))
+            for row in rows {
+                let recordId: Int64 = row["record_id"]
+                let op = try opFromRow(row)
+                result[recordId, default: []].append(op)
+            }
+        }
+        return result
+    }
+
     static func statistics(_ db: Database) throws
         -> (totalCount: Int, winCount: Int, currentCapital: Double)
     {
