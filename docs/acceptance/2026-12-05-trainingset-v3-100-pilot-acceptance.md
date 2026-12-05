@@ -120,4 +120,22 @@
 
 ## 6. Pre-PR Independent Review Record
 
-> 待 L2 Pre-PR Review 完成后回填。
+```text
+Review: Pre-PR full-branch review (94bcc643..e8c40d9d)
+Tier: L2
+Reviewer requested: omp / opencode-go / glm-5.3 / high (read-only: read, grep, glob)
+Runtime observed: omp/19.1.1, provider=opencode-go, model=glm-5.3, stopReasons=stop/toolUse (61 read/grep/glob calls, 0 stderr errors)
+Reason: Full-branch schema/contract upgrade (MIN_PERIOD 3m->1m, 9 periods, user_version=3, cross-end fixture 999003.SZ, strict fail-closed validation)
+Outcome: PASS
+Rounds: 1 / 3 / 6
+Failed invocations: 0
+Fallback / escalation: none
+Budget extensions: none
+Unresolved blockers: none (Critical: 0, Major: 0)
+```
+
+- **Non-blocking Notes Recorded from L2 Review（均不阻塞合入）**：
+  - `Minor 1`: §5.2 实机容器测试（Docker Compose E2E、`plan_1f`、100 股 Pilot）运行于 `e47cd4f0`，`e8c40d9d` 仅追加 `qmt_resample.py` 两处等价 `zip(..., strict=True)` 并在之后跑通全量 `1030 passed, 29 skipped` 与 `plan_b2`；已知低风险。
+  - `Minor 2`: `qmt_ingest.py:193` `"no_intraday_after_dense_filter"` vs `"empty_period"` 拒收原因细分字符串暂无单独单测（门禁行为本身已由 E2E 覆盖）。
+  - `Minor 3`: Spec §3.1 对 `publish_export.py` 的措辞提及 Pilot 库 `schema_version == 3` 核验；实际 `publish_export.py` 基于 `pilot_report.json` + 磁盘 ZIP，由逐包 `validate_training_set_zip`（库内 `PRAGMA user_version = 3`）与 `parse_manifest_dict` 强制校验。
+  - `Suggestion 1–3`: `import_csv.py:370` `KNOWN_PERIODS` 可考虑由 `PERIODS` 派生、`qmt_resample.py:26-29` `if close_min == start: k = 1` 冗余分支可精简、`test_training_set_validate.py` 可补全其余 5 个单周期缺包负向单测。
