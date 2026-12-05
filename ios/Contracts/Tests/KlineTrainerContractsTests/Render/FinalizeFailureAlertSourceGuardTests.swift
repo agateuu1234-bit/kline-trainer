@@ -78,6 +78,16 @@ struct FinalizeFailureAlertSourceGuardTests {
     }
 
     private let tv = "Sources/KlineTrainerContracts/UI/TrainingView.swift"
+    private let tvTeardown = "Sources/KlineTrainerContracts/UI/TrainingView+Teardown.swift"
+
+    private func helperBody(_ text: String, signature: String) throws -> String {
+        let start = try #require(text.range(of: sq(signature)), "锚点失效：找不到 \(signature)")
+        let rest = String(text[start.upperBound...])
+        if let next = rest.range(of: "func") {
+            return String(rest[..<next.lowerBound])
+        }
+        return rest
+    }
 
     /// 只取「结算入账失败」这一个弹窗的源码块：从它的 `.alert(` 起，到**下一个** `.alert(` 之前。
     /// 不限定范围的话，断言会被同文件里另外三个弹窗的内容蒙混过去。
@@ -451,26 +461,38 @@ struct FinalizeFailureAlertSourceGuardTests {
     func nonDestructiveExitExists() throws {
         let block = try finalizeAlertBlock(try code(tv))
         #expect(block.contains(sq("Button(\"退出本局\"")), "缺少非破坏性出口 —— 用户只剩会删数据的按钮")
+        #expect(block.contains(sq("performExitPreservingProgress()")),
+                "退出本局必须走 performExitPreservingProgress() 令牌收尾")
+        let helper = try helperBody(try code(tvTeardown), signature: "func performExitPreservingProgress()")
         // ⛔ 不得是 `lifecycle.back()`：它必须 saveProgress **成功**才 endSession，而本弹窗最现实的
         //    触发原因正是写盘失败 ⇒ 那条出口在最需要它的时候恰好也坏了（codex R1-high）。
-        #expect(block.contains(sq("lifecycle.exitPreservingProgress()")),
+        #expect(helper.contains(sq("lifecycle.exitPreservingProgress()")),
                 "退出本局必须走 exitPreservingProgress()（落盘失败也照样安全退出）")
-        #expect(!block.contains(sq("lifecycle.back()")),
+        #expect(!helper.contains(sq("lifecycle.back()")),
                 "⛔ back() 依赖写盘成功，不能当作失败场景下的安全出口")
     }
 
     @Test("退出本局必须**分三态处置**，且『保不住』那一态⛔不得离开本局（codex R2-high）")
     func exitHandlesAllThreeOutcomes() throws {
         let block = try finalizeAlertBlock(try code(tv))
+        #expect(block.contains(sq("performExitPreservingProgress()")),
+                "退出本局必须委托至 performExitPreservingProgress()")
+        let helper = try helperBody(try code(tvTeardown), signature: "func performExitPreservingProgress()")
         // 必须真的分支处理，而不是拿到结果就丢掉
-        #expect(block.contains(sq("case .savedCurrentState, .keptEarlierCheckpoint:")),
-                "保住了东西的两态才允许 onExit()")
-        #expect(block.contains(sq("case .cannotPreserve(")),
+        #expect(helper.contains(sq("case .savedCurrentState, .keptEarlierCheckpoint:")),
+                "保住了东西的两态才允许 completeExit")
+        #expect(helper.contains(sq("teardownHooks.completeExit(token)")),
+                "保住进度分支必须调用 teardownHooks.completeExit(token)")
+        #expect(helper.contains(sq("case .cannotPreserve(")),
                 "必须显式处理『什么都没保住』这一态（并把原因解构出来）")
-        // ⛔ 核心：`.cannotPreserve` 表示会话**没有被结束**；此刻 onExit() 会把用户带走，
+        #expect(helper.contains(sq("teardownHooks.cancelTeardown(token)")),
+                "无法保存/不适用分支必须调用 teardownHooks.cancelTeardown(token)")
+        // ⛔ 核心：`.cannotPreserve` 表示会话**没有被结束**；此刻退场会把用户带走，
         //    而整局只剩内存里那一份 —— 等于亲手丢掉它。
-        let tail = try #require(block.range(of: sq("case .cannotPreserve(")))
-        let afterCannotPreserve = String(block[tail.upperBound...].prefix(120))
+        let tail = try #require(helper.range(of: sq("case .cannotPreserve(")))
+        let afterCannotPreserve = String(helper[tail.upperBound...].prefix(160))
+        #expect(!afterCannotPreserve.contains(sq("completeExit(")),
+                "⛔ 保不住任何东西时绝不能 completeExit(token) —— 那正是本条要防的丢失")
         #expect(!afterCannotPreserve.contains(sq("onExit()")),
                 "⛔ 保不住任何东西时绝不能 onExit() —— 那正是本条要防的丢失")
     }
@@ -478,9 +500,13 @@ struct FinalizeFailureAlertSourceGuardTests {
     @Test("放弃本局必须**成功才离开**，⛔ 不得吞掉错误就回首页（codex R2-medium）")
     func discardExitsOnlyOnSuccess() throws {
         let block = try finalizeAlertBlock(try code(tv))
-        #expect(block.contains(sq("do { try await lifecycle.discard(); onExit() }")),
+        #expect(block.contains(sq("performDiscard{")), "放弃本局必须走 performDiscard")
+        let helper = try helperBody(try code(tvTeardown), signature: "func performDiscard(")
+        #expect(helper.contains(sq("do { try await lifecycle.discard(); await teardownHooks.completeExit(token) }")),
                 "必须 do/catch：discardSession() 是故意在清槽失败时先抛错、不结束会话")
-        #expect(!block.contains(sq("try? await lifecycle.discard()")),
+        #expect(helper.contains(sq("teardownHooks.cancelTeardown(token)")),
+                "discard 失败必须释放令牌退回活跃训练")
+        #expect(!helper.contains(sq("try? await lifecycle.discard()")),
                 "⛔ try? 会造成『界面回了首页、会话还活着、pending 也还在』而用户被告知已丢弃")
     }
 
@@ -489,8 +515,10 @@ struct FinalizeFailureAlertSourceGuardTests {
         let block = try finalizeAlertBlock(try code(tv))
         #expect(block.contains(sq("Button(\"放弃本局\", role: .destructive)")),
                 "放弃必须标为破坏性（iOS 据此渲染成红色）——原来标的是 .cancel")
+        #expect(block.contains(sq("performDiscard{")), "破坏性按钮必须触发 performDiscard")
         // 反向对照：别为了「安全」把弃局做成不弃局 —— 用户确实想扔时得能扔干净
-        #expect(block.contains(sq("lifecycle.discard()")), "放弃本局仍必须真的弃局")
+        let helper = try helperBody(try code(tvTeardown), signature: "func performDiscard(")
+        #expect(helper.contains(sq("lifecycle.discard()")), "放弃本局仍必须真的弃局")
     }
 
     @Test("⛔ 全仓判据：`body` 里**任何地方**都不许吞错弃局（不限于某一个弹窗）")
@@ -498,10 +526,13 @@ struct FinalizeFailureAlertSourceGuardTests {
         // ⚠️ 上一稿把这条否定断言限定在「结算入账失败」那一个弹窗块内，结果同文件 100 行外
         //    「保存进度失败」弹窗里那句逐字相同的 `try?` 完全没被看见（Opus 评审 R1 实证）。
         //    这条判据要钉的是「**全仓不许出现吞错弃局**」，不是「这一个弹窗里不许」。
-        let code = try code(tv)
-        #expect(code.contains(sq("lifecycle.discard()")), "反向自检：文件里确实有弃局调用")
-        #expect(!code.contains(sq("try? await lifecycle.discard()")),
+        let tvCode = try code(tv)
+        let tdCode = try code(tvTeardown)
+        #expect(tdCode.contains(sq("lifecycle.discard()")), "反向自检：弃局 helper 里确实有弃局调用")
+        #expect(!tvCode.contains(sq("try? await lifecycle.discard()")),
                 "⛔ 吞掉弃局的错误再 onExit() ⇒ 界面回首页、协调器里会话还活着、pending 也还在，而用户被告知已丢弃")
+        #expect(!tdCode.contains(sq("try? await lifecycle.discard()")),
+                "⛔ teardown extension 内同样不得 try? await lifecycle.discard()")
     }
 
     @Test("两个新弹窗必须真的接在 body 上，且回弹都放到下一个 MainActor 轮次")
@@ -542,7 +573,7 @@ struct FinalizeFailureAlertSourceGuardTests {
         //    ⚠️ 但对「让**入账**写得进去」它是有效的 —— 订正后③支照样建议清存储（现行判据见本函数末尾 `missingBranchCopy.contains("清理设备存储空间")` 那段）。
         //    ⛔ 本行曾写成绝对的「对③无效」；那句话与同一函数下方的新判据并排矛盾（Kimi R9-low）。
         // 判据不是「删掉那句话」，而是「**按原因分支**」：
-        #expect(code.contains(sq("case .cannotPreserve(let")),
+        #expect(try self.code(tvTeardown).contains(sq("case .cannotPreserve(let")),
                 "必须把原因解构出来消费掉 —— 否则文案不可能分得开")
         #expect(code.contains(sq("还没有过任何自动存档")),
                 "①『本局一次都没存成』那一支的文案仍应存在（对它而言那是真话）")

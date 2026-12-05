@@ -132,9 +132,20 @@ public struct AppRootView: View {
             if let training = router.activeTraining {
                 TrainingView(
                     lifecycle: training.lifecycle,
-                    onExit: { Task { await router.exitTraining() } },
-                    onSessionEnded: { id in Task { await router.sessionEnded(recordId: id) } },
-                    onReplaySettlement: { record in router.presentReplaySettlement(record: record) }
+                    onExit: {},
+                    onSessionEnded: { _ in },
+                    onReplaySettlement: { _ in },
+                    teardownHooks: TrainingTeardownHooks(
+                        beginTeardown: { router.beginSessionTeardown() },
+                        cancelTeardown: { token in router.cancelSessionTeardown(token: token) },
+                        completeExit: { token in await router.completeExitTraining(token: token) },
+                        handleSessionEnded: { id, token in
+                            await router.sessionEnded(recordId: id, teardownToken: token)
+                        },
+                        presentReplaySettlement: { record, token in
+                            router.presentReplaySettlement(record: record, teardownToken: token)
+                        }
+                    )
                 )
                 .navigationBarBackButtonHidden(true)
             }
@@ -152,11 +163,8 @@ public struct AppRootView: View {
     }
 
     private func handleNavPathChange(_ newPath: [AppNavigationDestination]) {
-        if router.isAnalyticsPresented && !newPath.contains(.analytics) {
-            router.dismissAnalytics()
-        }
-        if router.activeTraining != nil && !newPath.contains(.training) {
-            Task { await router.exitTraining() }
+        Task {
+            await AppNavigationPathReducer.handlePathChange(newPath, router: router) { navPath = $0 }
         }
     }
 
@@ -165,6 +173,7 @@ public struct AppRootView: View {
         switch modal {
         case .settlement(let record):
             SettlementView(record: record, onConfirm: { Task { await router.confirmSettlement() } })
+                .interactiveDismissDisabled(true)
         case .settings:
             SettingsPanel(
                 dependencies: SettingsPanelDependencies(
@@ -200,6 +209,10 @@ public struct AppRootView: View {
     private func handleSheetDismiss() {
         let dismissedId = lastPresentedSheetId
         lastPresentedSheetId = nil
+        if let dismissedId, dismissedId.hasPrefix("settlement-"), router.activeTraining != nil {
+            Task { await router.confirmSettlement() }
+            return
+        }
         if HistoryDialogPresentation.shouldReloadHomeOnSheetDismiss(dismissedModalId: dismissedId) {
             Task { await router.loadHome() }
         }

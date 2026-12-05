@@ -104,21 +104,26 @@ struct AppRouterTests {
     ) -> (router: AppRouter, records: InMemoryRecordRepository,
           pending: InMemoryPendingTrainingRepository, journal: InMemoryAcceptanceJournalDAO,
           cache: InMemoryCacheManager, api: any APIClient, coordinator: TrainingSessionCoordinator) {
-        let records = InMemoryRecordRepository()
+        let ledger = InMemoryAppLedger(initialCapital: initialCapital)
+        ledger.setBalanceForTesting(capital)
+        let records = InMemoryRecordRepository(ledger: ledger)
         for r in seedRecords { try? records.insertRecord(r, ops: [], drawings: []) }   // [C] 修：insertRecord 是 3 参
         let pending = InMemoryPendingTrainingRepository()
+        let replay = InMemoryPendingReplayRepository()
+        let review = InMemoryReviewArchiveRepository()
+        let dao = settingsDAO ?? CapitalDAO(capital: capital, initialCapital: initialCapital, loadErr: settingsLoadError)
+        ledger.attach(pending: pending, replay: replay, review: review, settingsDAO: dao)
         let journal = InMemoryAcceptanceJournalDAO()
         let cache = InMemoryCacheManager()
         cache._seedForTesting(seedFiles)
-        let dao = settingsDAO ?? CapitalDAO(capital: capital, initialCapital: initialCapital, loadErr: settingsLoadError)
-        let settings = SettingsStore(settingsDAO: dao, resetPort: resetPort)
+        let settings = SettingsStore(settingsDAO: dao, resetPort: resetPort ?? ledger)
         let coordinator = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(candles: candles),
             recordRepo: records, pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
-            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
-            finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
-            settingsDAO: InMemorySettingsDAO(), cache: cache, settings: settings)
+            pendingReplayRepo: replay,
+            reviewArchiveRepo: review,
+            finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
+            settingsDAO: dao, cache: cache, settings: settings)
         let runner = DownloadAcceptanceRunner(
             api: api, cache: cache, dbFactory: PreviewTrainingSetDBFactory(candles: candles),
             journal: journal, integrity: FakeZipIntegrityVerifier(),
@@ -235,12 +240,14 @@ struct AppRouterTests {
         #expect(f.router.activeTraining?.lifecycle.engine.flow.mode == .review)
     }
 
-    @Test("exitTraining → activeTraining nil + reload home")
-    func exitTraining_clears() async {
+    @Test("completeExitTraining → activeTraining nil + reload home + 归 .idle")
+    func exitTraining_clears() async throws {
         let f = Self.makeRouter()
         await f.router.startTraining()
-        await f.router.exitTraining()
+        let token = try #require(f.router.beginSessionTeardown())
+        await f.router.completeExitTraining(token: token)
         #expect(f.router.activeTraining == nil)
+        #expect(f.router.operationPhase == .idle)
     }
 
     @Test("runLaunchRecovery 恰一次：连调两次 → confirmCount==N 非 2N（router didRunLaunchRecovery 门）")
@@ -253,51 +260,60 @@ struct AppRouterTests {
         #expect(await counting.confirmCount == 1)
     }
 
-    @Test("sessionEnded normal recordId → activeModal=.settlement(record)")
-    func sessionEnded_normalShowsSettlement() async {
+    @Test("sessionEnded normal recordId → activeModal=.settlement(record) 并释放令牌归 .activeSession")
+    func sessionEnded_normalShowsSettlement() async throws {
         let f = Self.makeRouter(seedRecords: [Self.record(id: 1)])   // [C2] insert-order id=1
         await f.router.startTraining()                 // activeTraining = normal
-        await f.router.sessionEnded(recordId: 1)
+        let token = try #require(f.router.beginSessionTeardown())
+        await f.router.sessionEnded(recordId: 1, teardownToken: token)
         if case .settlement(let r)? = f.router.activeModal { #expect(r.id == 1) } else { Issue.record("expected .settlement") }
+        #expect(f.router.operationPhase == .activeSession)
     }
 
-    @Test("sessionEnded normal nil（finalize 抛）→ errorMessage + activeTraining nil")
-    func sessionEnded_normalNilError() async {
+    @Test("sessionEnded normal nil（finalize 抛）→ errorMessage + activeTraining nil + 归 .idle")
+    func sessionEnded_normalNilError() async throws {
         let f = Self.makeRouter()
         await f.router.startTraining()
-        await f.router.sessionEnded(recordId: nil)     // mode==normal + nil → 入账失败分支
+        let token = try #require(f.router.beginSessionTeardown())
+        await f.router.sessionEnded(recordId: nil, teardownToken: token)     // mode==normal + nil → 入账失败分支
         #expect(f.router.activeTraining == nil)
         #expect(f.router.errorMessage != nil)
+        #expect(f.router.operationPhase == .idle)
     }
 
     @Test("[D7 防御路径] sessionEnded replay nil → retreat：activeTraining nil 且无 settlement")
-    func sessionEnded_replayRetreat() async {
+    func sessionEnded_replayRetreat() async throws {
         let f = Self.makeRouter(seedRecords: [Self.record(id: 1)])   // [C2] insert-order id=1
         await f.router.replay(id: 1)                    // activeTraining = replay
         #expect(f.router.activeTraining?.lifecycle.engine.flow.mode == .replay)   // 证 replay 真成功（非静默抛错）
-        await f.router.sessionEnded(recordId: nil)
+        let token = try #require(f.router.beginSessionTeardown())
+        await f.router.sessionEnded(recordId: nil, teardownToken: token)
         #expect(f.router.activeTraining == nil)
         #expect(f.router.activeModal == nil)
+        #expect(f.router.operationPhase == .idle)
     }
 
     @Test("[D7 防御路径] teardown：replay nil 兜底后 coordinator.activeReader == nil（endAfterSettlement→endSession）")
-    func sessionEnded_replayTearsDownReader() async {
+    func sessionEnded_replayTearsDownReader() async throws {
         let f = Self.makeRouter(seedRecords: [Self.record(id: 1)])   // [C2] insert-order id=1
         await f.router.replay(id: 1)
         #expect(f.coordinator.activeReader != nil)      // replay 成功 → reader 开（前提：filename 匹配 + id=1，见 record fixture）
-        await f.router.sessionEnded(recordId: nil)      // retreat 须 endAfterSettlement → endSession
+        let token = try #require(f.router.beginSessionTeardown())
+        await f.router.sessionEnded(recordId: nil, teardownToken: token)      // retreat 须 endAfterSettlement → endSession
         #expect(f.coordinator.activeReader == nil)      // 直接断言 reader 关闭（若漏调 endAfterSettlement 则非 nil → FAIL）
     }
 
     @Test("confirmSettlement → activeTraining nil + modal nil + reload")
-    func confirmSettlement_clears() async {
+    func confirmSettlement_clears() async throws {
         let f = Self.makeRouter(seedRecords: [Self.record(id: 1)])   // [C2] insert-order id=1
         await f.router.startTraining()
-        await f.router.sessionEnded(recordId: 1)
+        let token = try #require(f.router.beginSessionTeardown())
+        await f.router.sessionEnded(recordId: 1, teardownToken: token)
         #expect(f.router.activeModal != nil)            // 证结算窗已弹（loadRecordBundle(1) 成功）
         await f.router.confirmSettlement()
         #expect(f.router.activeTraining == nil)
         #expect(f.router.activeModal == nil)
+        #expect(f.router.operationPhase == .idle)
     }
 
     // MARK: - Wave 3 顺位 8：replay 结算窗（present 设 .settlement modal + 非持久化不变量）
@@ -310,7 +326,9 @@ struct AppRouterTests {
         let recordsBefore = try f.records.listRecords(limit: nil).count   // = 1（仅 seed 源 record）
         let life = try #require(f.router.activeTraining?.lifecycle)
         let payload = try await life.replaySettlementRecord()               // id==nil 非持久 payload
-        f.router.presentReplaySettlement(record: payload)
+        let token = try #require(f.router.beginSessionTeardown())
+        f.router.presentReplaySettlement(record: payload, teardownToken: token)
+        #expect(f.router.operationPhase == .activeSession)
         if case .settlement(let r)? = f.router.activeModal {
             #expect(r.id == nil)                                       // in-memory 非持久
             #expect(r.stockCode == payload.stockCode)                 // modal 携带的正是该 payload（无变换/串味）
@@ -326,7 +344,8 @@ struct AppRouterTests {
         await f.router.replay(id: 1)
         #expect(f.coordinator.activeReader != nil)
         let life = try #require(f.router.activeTraining?.lifecycle)
-        f.router.presentReplaySettlement(record: try await life.replaySettlementRecord())
+        let token = try #require(f.router.beginSessionTeardown())
+        f.router.presentReplaySettlement(record: try await life.replaySettlementRecord(), teardownToken: token)
         let before = try f.records.listRecords(limit: nil).count
         await f.router.confirmSettlement()
         #expect(f.router.activeTraining == nil)
@@ -340,53 +359,40 @@ struct AppRouterTests {
 
     @Test("resetAndReload：homeContent 即时显权威默认资金，历史记录保留（D6）")
     func resetAndReload_homeShowsDefaultCapitalKeepsRecords() async throws {
-        let port = FakeTrainingResetPort()   // FakeTrainingResetPort 在 SettingsStoreProductionTests.swift 同 target
-        // seed 2 条记录（末条 currentCapital ≠ 默认），configuredCapital 初始也设不同于默认
         let f = Self.makeRouter(capital: 200_000,
                                 seedRecords: [Self.record(id: 1, profit: 50_000),
-                                              Self.record(id: 2, profit: 80_000)],
-                                resetPort: port)
+                                              Self.record(id: 2, profit: 80_000)])
         await f.router.loadHome()
-        // 前提：初始 homeContent.totalCapital 反映 configuredCapital=200_000
         #expect(f.router.homeContent.totalCapital == "¥ 200,000.00")
-        // 执行
         try await f.router.resetAllProgressAndReload()
-        // 断言：homeContent 立即显权威默认资金 100 万
         #expect(f.router.homeContent.totalCapital == "¥ 1,000,000.00")
-        // 断言：历史记录保留（FakeTrainingResetPort 不删记录，模拟保留行为）
         #expect(try f.records.listRecords(limit: nil).count == 2)
-        // 副作用：port 收到了 resetAllTrainingProgress 调用
-        #expect(port.resetToCapital == AppSettings.defaultTotalCapital)
+        #expect(f.router.allRecords.count == 2)
+        #expect(f.router.homeContent.isHistoryEmpty == true)
     }
 
     @Test("resetAndReload：使用自定义 initialCapital 重置资金并保留历史记录")
     func resetAndReload_usesCustomInitialCapital_keepsRecords() async throws {
-        let port = FakeTrainingResetPort()
         let f = Self.makeRouter(capital: 200_000,
                                 initialCapital: 500_000,
                                 seedRecords: [Self.record(id: 1, profit: 50_000),
-                                              Self.record(id: 2, profit: 80_000)],
-                                resetPort: port)
+                                              Self.record(id: 2, profit: 80_000)])
         await f.router.loadHome()
         try await f.router.resetAllProgressAndReload()
         #expect(f.router.homeContent.totalCapital == "¥ 500,000.00")
         #expect(try f.records.listRecords(limit: nil).count == 2)
-        #expect(port.resetToCapital == 500_000)
     }
 
     @Test("updateInitialCapitalAndResetAndReload：持久化新初始资金、重置当前资金、刷新 home 并保留记录")
     func updateInitialCapitalAndResetAndReload_persistsResetsAndReloads() async throws {
-        let port = FakeTrainingResetPort()
         let dao = CapitalDAO(capital: 200_000, initialCapital: 1_000_000)
         let f = Self.makeRouter(capital: 200_000,
                                 seedRecords: [Self.record(id: 1, profit: 50_000),
                                               Self.record(id: 2, profit: 80_000)],
-                                resetPort: port,
                                 settingsDAO: dao)
         await f.router.loadHome()
         try await f.router.updateInitialCapitalAndResetAndReload(2_000_000)
         #expect(f.router.homeContent.totalCapital == "¥ 2,000,000.00")
-        #expect(port.resetToCapital == 2_000_000)
         #expect(dao.savedSettings?.initialCapital == 2_000_000)
         #expect(try f.records.listRecords(limit: nil).count == 2)
     }
