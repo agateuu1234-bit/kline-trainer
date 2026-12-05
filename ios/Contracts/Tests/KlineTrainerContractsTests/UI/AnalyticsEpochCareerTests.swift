@@ -363,6 +363,36 @@ struct AnalyticsEpochCareerTests {
         #expect(smoothAnalytics.overview.hasResetGapInCurve == false)
         #expect(smoothAnalytics.overview.heroTitleText == "区间累计净盈亏 (CNY)")
         #expect(smoothAnalytics.equityPoints.allSatisfy { !$0.hasDiscontinuityBefore })
+
+        // 连续期次存在正负 0.75e-6 亚精度抖动（相邻差 1.5e-6）及权威活跃期均不得误判为重置断点
+        let jitterRecords = [
+            makeRecord(id: 1, createdAt: 100, totalCapital: 100_000, profit: 20_000, returnRate: 0.20, epochId: 3),
+            makeRecord(id: 2, createdAt: 200, totalCapital: 120_000 + 0.75e-6, profit: 5_000, returnRate: 0.04, epochId: 3),
+            makeRecord(id: 3, createdAt: 300, totalCapital: 125_000 - 0.75e-6, profit: 5_000, returnRate: 0.04, epochId: 3),
+        ]
+        let archivedJitter = AnalyticsContent.build(
+            records: jitterRecords,
+            opsByRecordId: [:],
+            range: .all,
+            options: AnalyticsBuildOptions(equityMode: .capital, epochInitialCapital: 100_000)
+        )
+        #expect(archivedJitter.overview.hasResetGapInCurve == false)
+        #expect(archivedJitter.overview.heroTitleText == "区间累计净盈亏 (CNY)")
+        #expect(archivedJitter.equityPoints.allSatisfy { !$0.hasDiscontinuityBefore })
+
+        let authoritativeActive = AnalyticsContent.build(
+            records: jitterRecords,
+            opsByRecordId: [:],
+            range: .all,
+            options: AnalyticsBuildOptions(
+                equityMode: .capital,
+                epochInitialCapital: 100_000,
+                authoritativeBalance: 130_000
+            )
+        )
+        #expect(authoritativeActive.overview.hasResetGapInCurve == false)
+        #expect(authoritativeActive.overview.heroTitleText == "区间累计净盈亏 (CNY)")
+        #expect(authoritativeActive.equityPoints.allSatisfy { !$0.hasDiscontinuityBefore })
     }
 
     private func assertZeroSigns(in content: AnalyticsContent) {

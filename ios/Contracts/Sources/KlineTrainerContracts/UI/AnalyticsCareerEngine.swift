@@ -124,7 +124,8 @@ internal enum AnalyticsCareerEngine {
         let (baselineY, points, hasAnyGap) = buildCapitalCurve(
             sliced: sliced,
             startCapital: startCapital,
-            anchoredEndBalance: anchoredBalance
+            anchoredEndBalance: anchoredBalance,
+            detectResetGaps: options.authoritativeBalance == nil
         )
         let profitText = AnalyticsFormatting.formatUnsignedRoundedCurrency(totalProfit)
         let summary = AnalyticsOverviewSummary(
@@ -197,7 +198,8 @@ internal enum AnalyticsCareerEngine {
     private static func buildCapitalCurve(
         sliced: [AnalyticsIndexedRecord],
         startCapital: Double,
-        anchoredEndBalance: Double?
+        anchoredEndBalance: Double?,
+        detectResetGaps: Bool
     ) -> (baselineY: Double, points: [AnalyticsEquityPoint], hasAnyGap: Bool) {
         let count = sliced.count
         var settledValues = sliced.map { max(0, $0.record.totalCapital + $0.record.profit) }
@@ -216,13 +218,22 @@ internal enum AnalyticsCareerEngine {
         let baselineY = isFlat ? 0.5 : (startCapital - minV) / span
 
         var hasAnyGap = false
+        var runningCanonical = startCapital
         let points = sliced.enumerated().map { idx, item in
             let settled = settledValues[idx]
             let x = count == 1 ? 0.5 : Double(idx) / Double(count - 1)
             let y = isFlat ? 0.5 : (settled - minV) / span
             let r = item.record
-            let hasGap = idx > 0 && abs(r.totalCapital - settledValues[idx - 1]) > 1e-6
-            if hasGap { hasAnyGap = true }
+            let tolerance = max(1e-5, Double(idx) * 1e-6)
+            let hasGap = detectResetGaps && idx > 0 && abs(r.totalCapital - runningCanonical) > tolerance
+            if hasGap {
+                hasAnyGap = true
+                runningCanonical = max(0, r.totalCapital + r.profit)
+            } else if idx == 0 {
+                runningCanonical = settled
+            } else {
+                runningCanonical = max(0, runningCanonical + r.profit)
+            }
             return AnalyticsEquityPoint(
                 id: item.id,
                 index: idx,

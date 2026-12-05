@@ -12,7 +12,9 @@ public extension AppRouter {
 
     nonisolated static func probeActiveEpoch(using repo: any EpochRepository) -> ActiveEpochProbeResult {
         do {
-            return .valid(try repo.activeEpoch())
+            let active = try repo.activeEpoch()
+            _ = try repo.listEpochs()
+            return .valid(active)
         } catch let err as AppError {
             if case .persistence(.dbCorrupted) = err {
                 return .dbCorrupted(err)
@@ -56,12 +58,9 @@ public extension AppRouter {
             return .committed
         case .failed(let error, let probe):
             let epochCorrupt: Bool
-            switch probe {
-            case .dbCorrupted:
+            if case .dbCorrupted = probe {
                 epochCorrupt = true
-            case .valid where (error as? AppError) == .persistence(.dbCorrupted):
-                epochCorrupt = true
-            default:
+            } else {
                 epochCorrupt = false
             }
             hasEpochCorruption = epochCorrupt
@@ -427,6 +426,7 @@ extension AppRouter {
 
     private func applyOptimisticArchivedCountToHome() {
         let archivedCount = epochs.filter { !$0.isActive }.count
+        let preservedReplayId = homeContent.rows.first(where: \.replayInProgress)?.id
         homeContent = HomeContent(
             statistics: (
                 totalCount: records.count,
@@ -438,7 +438,7 @@ extension AppRouter {
             sessionContext: HomeSessionContext(
                 hasPending: homeContent.isResuming,
                 hasCachedSets: homeContent.hasCachedSets,
-                replaySlotRecordId: coordinator.replaySlotRecordId(),
+                replaySlotRecordId: preservedReplayId,
                 reviewMarkers: analyticsReviewMarkers
             ),
             options: HomeContentOptions(

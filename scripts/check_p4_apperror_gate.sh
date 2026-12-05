@@ -14,6 +14,7 @@ else
         "$ROOT/DefaultAppDB.swift"
         "$ROOT/DefaultAppDB+EpochRepository.swift"
         "$ROOT/Internal/EpochRepositoryImpl.swift"
+        "$ROOT/Internal/EpochRepositoryImpl+Repair.swift"
         "$ROOT/Internal/SettingsDAOImpl.swift"
         "$ROOT/Internal/PendingReplayRepositoryImpl.swift"
         "$ROOT/Internal/PendingTrainingRepositoryImpl.swift"

@@ -41,6 +41,7 @@ struct AppRouterEpochsTests {
         var failNextLoadIgnoringPending: AppError?
         var failNextReset: AppError?
         var activeEpochOverrideError: AppError?
+        var listEpochsOverrideError: AppError?
         var repairError: AppError?
         private(set) var repairCallCount = 0
 
@@ -71,7 +72,13 @@ struct AppRouterEpochsTests {
             return try base.loadTradeOperations(recordIds: recordIds)
         }
 
-        func listEpochs() throws -> [TrainingEpoch] { try base.listEpochs() }
+        func listEpochs() throws -> [TrainingEpoch] {
+            lock.lock()
+            let err = listEpochsOverrideError
+            lock.unlock()
+            if let err { throw err }
+            return try base.listEpochs()
+        }
         func activeEpoch() throws -> TrainingEpoch {
             lock.lock()
             let err = activeEpochOverrideError
@@ -404,6 +411,19 @@ struct AppRouterEpochsTests {
         #expect(h.router.hasEpochCorruption == false)
         h.repo.activeEpochOverrideError = nil
 
+        // Non-epoch .dbCorrupted（如 training_records 损坏）而轮次表健康 -> 不置 hasEpochCorruption
+        h.repo.failNextLoadLedgerSnapshot = .persistence(.dbCorrupted)
+        h.repo.failNextLoadIgnoringPending = .persistence(.dbCorrupted)
+        await h.router.loadHome()
+        #expect(h.router.hasEpochCorruption == false)
+
+        // listEpochs 真 .dbCorrupted（仅已归档期损坏、活跃期健康）-> 置 hasEpochCorruption = true
+        h.repo.failNextLoadLedgerSnapshot = .persistence(.dbCorrupted)
+        h.repo.listEpochsOverrideError = .persistence(.dbCorrupted)
+        await h.router.loadHome()
+        #expect(h.router.hasEpochCorruption == true)
+        h.repo.listEpochsOverrideError = nil
+
         // activeEpoch 真 .dbCorrupted -> 置 hasEpochCorruption = true
         h.repo.failNextLoadLedgerSnapshot = .persistence(.dbCorrupted)
         h.ledger.setCorruptActiveEpochForTesting(true)
@@ -699,12 +719,37 @@ struct AppRouterEpochsTests {
         try await h.router.updateInitialCapitalAndResetAndReload(300_000)
         #expect(h.router.activeModal == nil)
 
-        // 3. updateEpochMetadata 提交成功后若重读失败，保留最新本地快照并设置 epochActionErrorMessage
+        // 3. updateEpochMetadata 提交成功后若重读失败，保留最新本地快照（含 replay 标记）并设置 epochActionErrorMessage
         let activeId = try #require(h.router.activeEpoch?.id)
+        let activeRecId = try h.repo.insertRecord(
+            makeRecord(createdAt: 200, totalCapital: 300_000, profit: 1_000, returnRate: 0.003, epochId: activeId),
+            ops: [], drawings: []
+        )
+        let replayDraft = try PendingReplay(
+            recordId: activeRecId,
+            trainingSetFilename: "set1.sqlite",
+            globalTickIndex: 5,
+            upperPeriod: .daily,
+            lowerPeriod: .m15,
+            positionData: Data(),
+            cashBalance: 300_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0003, minCommissionEnabled: true),
+            tradeOperations: [],
+            drawings: [],
+            startedAt: 210,
+            accumulatedCapital: 300_000,
+            drawdown: .initial
+        )
+        try h.replay.saveReplay(replayDraft)
+        await h.router.loadHome()
+        #expect(h.router.homeContent.rows.first?.replayInProgress == true)
+
+        try h.replay.clearReplay()
         h.repo.failNextLoadLedgerSnapshot = .persistence(.ioError("transient reload"))
         try await h.router.updateEpochMetadata(id: activeId, customName: "震荡突破轮", note: "严格止损")
         #expect(h.router.activeEpoch?.displayName == "震荡突破轮")
         #expect(h.router.homeContent.activeEpochBadgeText == "震荡突破轮")
+        #expect(h.router.homeContent.rows.first?.replayInProgress == true)
         #expect(h.router.epochActionErrorMessage != nil)
         #expect(h.router.operationPhase == .idle)
     }

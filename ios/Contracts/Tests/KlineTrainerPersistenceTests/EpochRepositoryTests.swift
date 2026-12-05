@@ -571,4 +571,69 @@ struct EpochRepositoryTests {
         #expect(archived.initialCapital == 250_000)
         #expect(try db.listRecords(epochId: archived.id, limit: nil).count == 1)
     }
+
+    @Test("仅已归档期损坏而活跃期健康：定向修复只清洗归档行，不清空暂存也不重置活跃期余额与轮次")
+    func repairActiveEpoch_archivedOnlyCorruptionPreservesActiveEpochBalanceAndPendingSlots() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DefaultAppDB(dbPath: dir.appendingPathComponent("app.sqlite"))
+
+        // Epoch 1 with 1 settled record
+        let ep1 = try db.activeEpoch()
+        let ep1RecId = try db.insertRecord(
+            Self.makeRecord(totalCapital: 100_000, profit: 5_000, epochId: ep1.id, epochRevision: ep1.revision),
+            ops: [],
+            drawings: []
+        )
+
+        // Roll over to active Epoch 2 with custom balance 123_456 and active pending_training
+        try db.resetAllTrainingProgress(toCapital: 120_000)
+        let ep2 = try db.activeEpoch()
+        _ = try db.finalizeSession(
+            record: Self.makeRecord(
+                createdAt: 1_700_000_200,
+                totalCapital: 120_000,
+                profit: 3_456,
+                epochId: ep2.id,
+                epochRevision: ep2.revision
+            ),
+            ops: [],
+            drawings: [],
+            sessionKey: "SK-ep2-settled"
+        )
+        try db.savePending(try Self.makePending(
+            sessionKey: "SK-active-keep",
+            accumulatedCapital: 123_456,
+            epochId: ep2.id,
+            epochRevision: ep2.revision
+        ))
+        try db.saveReplay(try Self.makeReplay(recordId: ep1RecId))
+
+        // Corrupt ONLY archived Epoch 1
+        try db.dbQueue.write { raw in
+            try raw.execute(
+                sql: "UPDATE training_epochs SET initial_capital = 1e999 WHERE id = ?",
+                arguments: [ep1.id]
+            )
+        }
+        #expect(try db.activeEpoch().id == ep2.id)
+        #expect(throws: AppError.persistence(.dbCorrupted)) { _ = try db.listEpochs() }
+        #expect(throws: AppError.persistence(.dbCorrupted)) { _ = try db.loadLedgerSnapshot() }
+
+        try db.repairActiveEpochPreservingSettings()
+
+        let repairedSnapshot = try db.loadLedgerSnapshot()
+        #expect(repairedSnapshot.activeEpoch.id == ep2.id)
+        #expect(repairedSnapshot.activeEpoch.epochNumber == ep2.epochNumber)
+        #expect(repairedSnapshot.activeEpoch.revision == ep2.revision)
+        #expect(repairedSnapshot.activeEpoch.initialCapital == 120_000)
+        #expect(try db.activeBalance() == 123_456)
+        #expect(try db.loadPending()?.sessionKey == "SK-active-keep")
+        #expect(try db.loadReplay()?.recordId == ep1RecId)
+
+        let repairedArchived = try #require(repairedSnapshot.epochs.first { $0.id == ep1.id })
+        #expect(!repairedArchived.isActive)
+        #expect(repairedArchived.initialCapital == 100_000)
+        #expect(try db.listRecords(epochId: ep1.id, limit: nil).count == 1)
+    }
 }
