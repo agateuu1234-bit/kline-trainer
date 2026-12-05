@@ -691,10 +691,10 @@ class GatingInputs:
 
 
 async def load_gating_inputs(conn, stock_code: str) -> GatingInputs:
-    """读 coverage + 六周期 bars，重建交易日历并与权威天数交叉校验，求月边界。
+    """读 coverage + 九周期 bars，重建交易日历并与权威天数交叉校验，求月边界。
 
     ⛔ **只读**：全部是 SELECT，且包在 repeatable_read + readonly 的快照事务里
-       —— coverage 与六周期 bars 分属两次读，`repeatable_read` 让它们看到**同一个
+       —— coverage 与九周期 bars 分属两次读，`repeatable_read` 让它们看到**同一个
        提交时点**的快照，不会被并发写者（比如同时在跑的 B1 导入）撕成两半
        （coverage 是新写的、bars 还是旧的，或反过来）。
     ⛔ 不含 `_fetch_existing_starts` —— 那是生产路径独有的「起点去重」，P4 重建要的
@@ -763,7 +763,7 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
     # （绝对路径整体替换 `Path.__truediv__` 的 RHS）；坏码致父目录缺失时抛的
     # `FileNotFoundError` 也不被 generate_batch 捕获（它只捕 GenerateSkipException）
     # → 中止整轮 sweep，而不是跳过这一只股。此检查排在最前——比 stock_coverage
-    # 早退检查更早、比六周期全历史加载更早——坏码零额外开销即被拒。
+    # 早退检查更早、比九周期全历史加载更早——坏码零额外开销即被拒。
     if not (is_valid_stock_code(stock_code) and stock_code.isascii()):
         raise GenerateSkipException(
             f"{stock_code}: 非法 stock_code，拒绝写入（信任边界校验）")
@@ -782,7 +782,7 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
         raise GenerateSkipException(
             f"{stock_code}: 正被导入（按股锁被占），跳过")
     try:
-        # **早退检查排在六周期全量历史加载之前**（codex whole-branch I1）：
+        # **早退检查排在九周期全量历史加载之前**（codex whole-branch I1）：
         # stock_coverage 空表（本 PR 上线首日的真实状态，见验收清单 L1）时，无需先把
         # 每只股票的六个周期全历史 `SELECT ... FROM klines` 读进 pandas 再扔掉——
         # 这条检查只需要 stock_coverage 那一行是否存在，不依赖 period_bars 里的任何东西。

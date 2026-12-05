@@ -749,7 +749,7 @@ def test_assemble_from_windows_filename_is_code_underscore_start(tmp_path):
 
 
 def test_assemble_from_windows_writes_all_periods_into_sqlite(tmp_path):
-    """六周期都要进训练组 SQLite；漏一个 = App 少一个周期可看。"""
+    """九周期都要进训练组 SQLite；漏一个 = App 少一个周期可看。"""
     from generate_training_sets import assemble_from_windows
     import zipfile as _zf
     windows = {p: _bars(p, 40) for p in PERIODS}
