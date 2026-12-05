@@ -88,4 +88,19 @@ public enum DrawingPendingGeometry {
         }
         return Elements(marks: marks, segments: segments)
     }
+
+    /// D131/D137 单一真源命中测试：复用 `elements(anchors:mapper:).marks`，过滤 `.proxy`，仅命中视口内 `.real` 节点。
+    static func hitTestNode(
+        anchors: [DrawingAnchor],
+        point: CGPoint,
+        mapper: CoordinateMapper,
+        hitRadius: CGFloat = DrawingNodeGeometry.hitRadius
+    ) -> Int? {
+        let visible: [(index: Int, at: CGPoint)] = elements(anchors: anchors, mapper: mapper).marks
+            .compactMap { mark -> (index: Int, at: CGPoint)? in
+                guard case let .real(i, p) = mark else { return nil }
+                return (index: i, at: p)
+            }
+        return DrawingNodeGeometry.nearestNode(to: point, among: visible, radius: hitRadius)
+    }
 }

@@ -303,4 +303,41 @@ struct DrawingNodeDragClampTests {
         #expect(newTail.candleIndex == oldTail.candleIndex + netIdx)
         #expect(abs((newTail.price - oldTail.price) - (newAnchor.price - oldAnchor.price)) < 1e-12)
     }
+
+    @Test("A1 Task 3：producesRealPendingNode 与 draggedPendingAnchor（D134d/D137 单锚&多锚幂等夹取）")
+    func pendingAnchorRealCheckAndD137Clamping() {
+        let m = DrawingNodeDragDeltaTests.mapper()
+        let a0 = DrawingAnchor(period: .m60, candleIndex: 10, price: 15.0)
+        let a1 = DrawingAnchor(period: .m60, candleIndex: 40, price: 18.0)
+
+        #expect(DrawingNodeDrag.producesRealPendingNode(anchor: a0, in: [a0], anchorIndex: 0, mapper: m))
+        let offRight = DrawingAnchor(period: .m60, candleIndex: 79, price: 15.0)
+        // 第 79 根在 candleStep=4.0025/pixelShift=4/width=320.2 时舍入 x 越界 → 非 .real
+        #expect(!DrawingNodeDrag.producesRealPendingNode(anchor: offRight, in: [a0], anchorIndex: 0, mapper: m))
+
+        // 零位移恒等
+        let zero = DrawingNodeDrag.draggedPendingAnchor(
+            anchors: [a0], anchorIndex: 0, translation: .zero, mapper: m
+        )
+        #expect(zero == a0)
+
+        // 纯横拖 price 逐位不变
+        let horiz = DrawingNodeDrag.draggedPendingAnchor(
+            anchors: [a0, a1], anchorIndex: 1, translation: CGPoint(x: 40, y: 0), mapper: m
+        )
+        #expect(horiz?.price == a1.price)
+        #expect(horiz?.candleIndex == a1.candleIndex + 10)
+
+        // 大幅右上拖出界后被 D137 夹取回最近 .real 边界
+        let clamped = DrawingNodeDrag.draggedPendingAnchor(
+            anchors: [a0, a1], anchorIndex: 1, translation: CGPoint(x: 9000, y: -9000), mapper: m
+        )
+        #expect(clamped != nil)
+        if let clamped {
+            #expect(DrawingNodeDrag.producesRealPendingNode(
+                anchor: clamped, in: [a0, a1], anchorIndex: 1, mapper: m
+            ))
+            #expect(clamped.candleIndex <= 78)
+        }
+    }
 }

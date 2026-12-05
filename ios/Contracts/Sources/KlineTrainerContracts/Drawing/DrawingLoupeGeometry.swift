@@ -21,6 +21,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let timeRulerDays: [DrawingID: Int]
     public let headerTitle: String?
     public let trailingBadgeText: String?
+    public let pendingAnchors: [DrawingAnchor]?
+    public let pendingStyle: DrawingDefaultStyle?
 
     public init(
         sourcePanel: PanelId,
@@ -38,7 +40,9 @@ public struct DrawingLoupeState: Equatable, Sendable {
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
         headerTitle: String? = nil,
-        trailingBadgeText: String? = nil
+        trailingBadgeText: String? = nil,
+        pendingAnchors: [DrawingAnchor]? = nil,
+        pendingStyle: DrawingDefaultStyle? = nil
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -56,6 +60,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.timeRulerDays = timeRulerDays
         self.headerTitle = headerTitle
         self.trailingBadgeText = trailingBadgeText
+        self.pendingAnchors = pendingAnchors
+        self.pendingStyle = pendingStyle
     }
 }
 
@@ -213,6 +219,48 @@ public enum DrawingLoupeLayout {
         )
     }
 
+    /// A1：为折线草稿节点拖动构建放大镜状态快照（单锚/多锚共用，实时叠加 `.polylineDraft` 预览锚）。
+    public static func buildPendingPolylineState(
+        sourcePanel: PanelId,
+        scheme: AppColorScheme,
+        sourceViewport: ChartViewport,
+        visibleCandles: ArraySlice<KLineCandle>,
+        baseDrawings: [DrawingObject],
+        basePendingAnchors: [DrawingAnchor],
+        pendingStyle: DrawingDefaultStyle,
+        anchorIndex: Int,
+        resolved: ResolvedNodeDrag,
+        magnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
+        displayScale: CGFloat,
+        timeRulerDays: [DrawingID: Int] = [:]
+    ) -> DrawingLoupeState? {
+        guard let focus = resolved.loupeFocus,
+              basePendingAnchors.indices.contains(anchorIndex) else { return nil }
+        var updatedAnchors = basePendingAnchors
+        if case .polylineDraft(_, let currentAnchor) = resolved.payload {
+            updatedAnchors[anchorIndex] = currentAnchor
+        }
+        let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+        return DrawingLoupeState(
+            sourcePanel: sourcePanel,
+            scheme: scheme,
+            magnification: normalizedMag,
+            sourceViewport: sourceViewport,
+            visibleCandles: visibleCandles,
+            drawings: baseDrawings,
+            draggingDrawingID: DrawingSession.polylineDraftPreviewID,
+            draggingNodeIndex: focus.draggingNodeIndex,
+            focalCandleIndex: focus.focalCandleIndex,
+            focalPrice: focus.focalPrice,
+            snapMatch: resolved.snapMatch,
+            showCycleVerticalGuide: false,
+            displayScale: displayScale,
+            timeRulerDays: timeRulerDays,
+            pendingAnchors: updatedAnchors,
+            pendingStyle: pendingStyle
+        )
+    }
+
     /// P4.1（D198.1）：构造实时放大倍率预览快照；无有效主图上下文时回退 80 根确定性示例蜡烛（对齐训练局默认密度）。
     public static func buildPreviewState(
         scheme: AppColorScheme,
@@ -350,6 +398,8 @@ public enum DrawingLoupeLayout {
             guard d.toolType == .text else { return d }
             anchors = [nextAnchor]
             tailAnchor = nextTail
+        case .polylineDraft:
+            return d
         }
         return DrawingObject(
             id: d.id, toolType: d.toolType, anchors: anchors,

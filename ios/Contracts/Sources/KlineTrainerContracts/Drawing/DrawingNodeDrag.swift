@@ -64,6 +64,16 @@ public enum DrawingNodeDrag {
         return marks.contains { if case .real(let i, _) = $0 { return i == anchorIndex }; return false }
     }
 
+    /// A1：检查 `[DrawingAnchor]` 中替换第 `anchorIndex` 项后在视口内是否产生 `.real` 节点（D131/D137 同源）。
+    public static func producesRealPendingNode(anchor: DrawingAnchor, in anchors: [DrawingAnchor],
+                                               anchorIndex: Int, mapper: CoordinateMapper) -> Bool {
+        guard anchors.indices.contains(anchorIndex) else { return false }
+        var copy = anchors
+        copy[anchorIndex] = anchor
+        let marks = DrawingPendingGeometry.elements(anchors: copy, mapper: mapper).marks
+        return marks.contains { if case .real(let i, _) = $0 { return i == anchorIndex }; return false }
+    }
+
     /// 整支评审 M1：`producesRealNode` 的 17 字段手抄（见下方实现）此前只能靠它自己的 `Bool`
     /// 返回值间接验证——而大多数字段（`thickness`/`colorToken`/`text`/… 共 9 个）不影响几何/
     /// 可见性判定，漏传它们时 `Bool` 返回值不会变，判别力恒为零。抽成具名 helper，production
@@ -119,21 +129,44 @@ public enum DrawingNodeDrag {
     public static func draggedAnchor(drawing: DrawingObject, anchorIndex: Int, translation: CGPoint,
                                      mapper: CoordinateMapper, tool: any DrawingTool) -> DrawingAnchor? {
         guard drawing.anchors.indices.contains(anchorIndex) else { return nil }
-        let old = drawing.anchors[anchorIndex]
+        return draggedAnchorCore(
+            old: drawing.anchors[anchorIndex],
+            translation: translation,
+            mapper: mapper,
+            producesReal: {
+                producesRealNode(anchor: $0, in: drawing, anchorIndex: anchorIndex, mapper: mapper, tool: tool)
+            }
+        )
+    }
+
+    /// A1：对 `[DrawingAnchor]` 折线草稿节点执行与 `draggedAnchor` 同源的 D134d 位移与 D137 `.real` 夹取。
+    public static func draggedPendingAnchor(anchors: [DrawingAnchor], anchorIndex: Int,
+                                            translation: CGPoint, mapper: CoordinateMapper) -> DrawingAnchor? {
+        guard anchors.indices.contains(anchorIndex) else { return nil }
+        return draggedAnchorCore(
+            old: anchors[anchorIndex],
+            translation: translation,
+            mapper: mapper,
+            producesReal: {
+                producesRealPendingNode(anchor: $0, in: anchors, anchorIndex: anchorIndex, mapper: mapper)
+            }
+        )
+    }
+
+    private static func draggedAnchorCore(old: DrawingAnchor, translation: CGPoint, mapper: CoordinateMapper,
+                                          producesReal: (DrawingAnchor) -> Bool) -> DrawingAnchor? {
         guard let d = anchorDelta(translation: translation, mapper: mapper) else { return nil }
         let (rawIndex, overflow) = old.candleIndex.addingReportingOverflow(d.index)
         let candidateIndex = overflow ? (d.index > 0 ? Int.max : Int.min) : rawIndex
         let candidate = DrawingAnchor(period: old.period, candleIndex: candidateIndex,
                                       price: old.price + d.price)
         // ① 幂等：已经合法就原样返回
-        if producesRealNode(anchor: candidate, in: drawing, anchorIndex: anchorIndex,
-                            mapper: mapper, tool: tool) {
+        if producesReal(candidate) {
             return candidate
         }
         // ② 不合法才修正：先把价位调到最近的合法值，再把下标调到最近的合法下标
-        let priced = clampPrice(candidate, in: drawing, anchorIndex: anchorIndex,
-                                mapper: mapper, tool: tool)
-        return clampIndex(priced, in: drawing, anchorIndex: anchorIndex, mapper: mapper, tool: tool)
+        let priced = clampPrice(candidate, mapper: mapper)
+        return clampIndex(priced, mapper: mapper, producesReal: producesReal)
     }
 
     /// 价位方向的修正：在 `[priceRange.min, priceRange.max]` 内二分找最接近候选、且 y 落在框内的值。
@@ -146,8 +179,7 @@ public enum DrawingNodeDrag {
     /// 到 23.7。两侧都错，且给定的 `clampKeepsNodeReal` 测试**测不出来**——因为两侧本身都满足
     /// 「投影仍在 [minY,maxY] 内」而产出 `.real`，判据只问「还是不是 .real」，不问「夹到了哪一侧」。
     /// 这正是本片反复强调的「空洞成立」在这个函数内部的翻版：外部测试的判别力覆盖不到内部方向。
-    private static func clampPrice(_ a: DrawingAnchor, in drawing: DrawingObject, anchorIndex: Int,
-                                   mapper: CoordinateMapper, tool: any DrawingTool) -> DrawingAnchor {
+    private static func clampPrice(_ a: DrawingAnchor, mapper: CoordinateMapper) -> DrawingAnchor {
         let frame = mapper.viewport.mainChartFrame
         let y = mapper.priceToY(a.price)
         guard !(y.isFinite && y >= frame.minY && y <= frame.maxY) else { return a }
@@ -168,10 +200,9 @@ public enum DrawingNodeDrag {
 
     /// 下标方向的修正：**在像素舍入之后的空间里**，从候选往回找最近的合法下标。
     /// ⛔ 不得直接用 `startIndex + visibleCount - 1`（实测它可能已越界，见本类型头注）。
-    private static func clampIndex(_ a: DrawingAnchor, in drawing: DrawingObject, anchorIndex: Int,
-                                   mapper: CoordinateMapper, tool: any DrawingTool) -> DrawingAnchor? {
-        if producesRealNode(anchor: a, in: drawing, anchorIndex: anchorIndex,
-                            mapper: mapper, tool: tool) { return a }
+    private static func clampIndex(_ a: DrawingAnchor, mapper: CoordinateMapper,
+                                   producesReal: (DrawingAnchor) -> Bool) -> DrawingAnchor? {
+        if producesReal(a) { return a }
         let vp = mapper.viewport
         let lo = vp.startIndex, hi = vp.startIndex + max(0, vp.visibleCount - 1)
         guard lo <= hi else { return nil }
@@ -180,8 +211,7 @@ public enum DrawingNodeDrag {
         for step in 0...(hi - lo) {
             for cand in [start - step, start + step] where cand >= lo && cand <= hi {
                 let t = DrawingAnchor(period: a.period, candleIndex: cand, price: a.price)
-                if producesRealNode(anchor: t, in: drawing, anchorIndex: anchorIndex,
-                                    mapper: mapper, tool: tool) { return t }
+                if producesReal(t) { return t }
             }
         }
         return nil                               // fail-closed：整个窗口都没有合法位置
@@ -259,8 +289,7 @@ public enum DrawingNodeDrag {
 
             let rawPriceAnchor = DrawingAnchor(period: movedOld.period, candleIndex: movedOld.candleIndex,
                                                price: movedOld.price + d.price)
-            let syncedPrice = clampPrice(rawPriceAnchor, in: drawing, anchorIndex: movedIdx,
-                                         mapper: mapper, tool: tool).price
+            let syncedPrice = clampPrice(rawPriceAnchor, mapper: mapper).price
 
             let (rawIdx, ov) = movedOld.candleIndex.addingReportingOverflow(d.index)
             let unclamped = ov ? (d.index > 0 ? Int.max : Int.min) : rawIdx
@@ -393,6 +422,9 @@ public enum DrawingNodeDrag {
                 shiftedTail = nil
             }
             return .textGeometry(anchor: clampedAnchor, tailAnchor: shiftedTail)
+
+        case .polylineDraftAnchor:
+            return nil
         }
     }
 
@@ -449,6 +481,8 @@ public enum DrawingNodeDrag {
             return resolveNodeless(
                 drawing: drawing, owner: owner, translation: translation, mapper: mapper, tool: tool
             )
+        case .polylineDraftAnchor:
+            return nil
         }
     }
 
@@ -473,6 +507,46 @@ public enum DrawingNodeDrag {
         return min(max(rawIdx, lo), hi)
     }
 
+    /// A1：折线草稿节点 P4.1 拖动解析（复用 1.5pt 微死区、OHLC 磁吸与连续放大镜焦点；不继承 `.horizontal` `grabPoint.x` 分支）。
+    static func resolvePendingPayload(
+        anchors: [DrawingAnchor],
+        anchorIndex: Int,
+        translation: CGPoint,
+        mapper: CoordinateMapper,
+        visibleCandles: ArraySlice<KLineCandle>,
+        startIndex: Int,
+        snapEnabled: Bool,
+        snapTargets: DrawingSnapTargets = .all
+    ) -> ResolvedNodeDrag? {
+        guard anchors.indices.contains(anchorIndex),
+              translation.x.isFinite, translation.y.isFinite else { return nil }
+        let effectiveY = DrawingDragSnap.smoothedVerticalTranslation(translation.y)
+        let smoothedTranslation = CGPoint(x: translation.x, y: effectiveY)
+        let allowSnap = snapEnabled && !snapTargets.isEmpty && effectiveY != 0
+        guard let smoothedAnchor = draggedPendingAnchor(
+            anchors: anchors, anchorIndex: anchorIndex, translation: smoothedTranslation, mapper: mapper
+        ) else { return nil }
+        let base = anchors[anchorIndex]
+        let baseX = mapper.indexToX(base.candleIndex)
+        return resolveSingleAnchorCore(
+            base: base,
+            baseX: baseX,
+            focalBaseX: baseX,
+            anchorIndex: anchorIndex,
+            smoothedAnchor: smoothedAnchor,
+            rawTranslation: translation,
+            smoothedTranslation: smoothedTranslation,
+            mapper: mapper,
+            visibleCandles: visibleCandles,
+            startIndex: startIndex,
+            allowSnap: allowSnap,
+            snapTargets: snapTargets,
+            snapCandidateCandleIndex: { $0.candleIndex },
+            producesReal: { producesRealPendingNode(anchor: $0, in: anchors, anchorIndex: anchorIndex, mapper: mapper) },
+            wrapPayload: { .polylineDraft(original: base, current: $0) }
+        )
+    }
+
     private static func resolveSingleAnchor(
         drawing: DrawingObject,
         owner: DrawingSession.NodeDragOwner,
@@ -493,6 +567,42 @@ public enum DrawingNodeDrag {
 
         let base = drawing.anchors[owner.anchorIndex]
         let baseX = (drawing.toolType == .horizontal) ? owner.grabPoint.x : mapper.indexToX(base.candleIndex)
+        return resolveSingleAnchorCore(
+            base: base,
+            baseX: baseX,
+            focalBaseX: baseX,
+            anchorIndex: owner.anchorIndex,
+            smoothedAnchor: smoothedAnchor,
+            rawTranslation: rawTranslation,
+            smoothedTranslation: smoothedTranslation,
+            mapper: mapper,
+            visibleCandles: visibleCandles,
+            startIndex: startIndex,
+            allowSnap: allowSnap,
+            snapTargets: snapTargets,
+            snapCandidateCandleIndex: { (drawing.toolType == .horizontal) ? smoothedAnchor.candleIndex : $0.candleIndex },
+            producesReal: { producesRealNode(anchor: $0, in: drawing, anchorIndex: owner.anchorIndex, mapper: mapper, tool: tool) },
+            wrapPayload: { .single($0) }
+        )
+    }
+
+    private static func resolveSingleAnchorCore(
+        base: DrawingAnchor,
+        baseX: CGFloat,
+        focalBaseX: CGFloat,
+        anchorIndex: Int,
+        smoothedAnchor: DrawingAnchor,
+        rawTranslation: CGPoint,
+        smoothedTranslation: CGPoint,
+        mapper: CoordinateMapper,
+        visibleCandles: ArraySlice<KLineCandle>,
+        startIndex: Int,
+        allowSnap: Bool,
+        snapTargets: DrawingSnapTargets,
+        snapCandidateCandleIndex: (DrawingSnapMatch) -> Int,
+        producesReal: (DrawingAnchor) -> Bool,
+        wrapPayload: (DrawingAnchor) -> DrawingSession.NodeDragPayload
+    ) -> ResolvedNodeDrag {
         let candidatePoint = CGPoint(
             x: baseX + rawTranslation.x,
             y: mapper.priceToY(base.price) + smoothedTranslation.y
@@ -508,27 +618,29 @@ public enum DrawingNodeDrag {
                mapper: mapper,
                targets: snapTargets
            ) {
-            let candIdx = (drawing.toolType == .horizontal) ? smoothedAnchor.candleIndex : match.candleIndex
-            let snapped = DrawingAnchor(period: base.period, candleIndex: candIdx, price: match.price)
-            if producesRealNode(anchor: snapped, in: drawing, anchorIndex: owner.anchorIndex, mapper: mapper, tool: tool) {
+            let snapped = DrawingAnchor(
+                period: base.period,
+                candleIndex: snapCandidateCandleIndex(match),
+                price: match.price
+            )
+            if producesReal(snapped) {
                 finalAnchor = snapped
                 finalMatch = match
             }
         }
 
-        let focalBaseX = (drawing.toolType == .horizontal) ? owner.grabPoint.x : baseX
         let focalIndex = continuousFocalIndex(
             baseX: focalBaseX,
             rawTranslationX: rawTranslation.x,
             mapper: mapper
         )
         return ResolvedNodeDrag(
-            payload: .single(finalAnchor),
+            payload: wrapPayload(finalAnchor),
             snapMatch: finalMatch,
             loupeFocus: DrawingLoupeFocus(
                 focalCandleIndex: focalIndex,
                 focalPrice: smoothedAnchor.price,
-                draggingNodeIndex: owner.anchorIndex
+                draggingNodeIndex: anchorIndex
             )
         )
     }

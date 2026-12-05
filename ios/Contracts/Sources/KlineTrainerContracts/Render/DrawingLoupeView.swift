@@ -94,6 +94,20 @@ final class DrawingLoupeCanvasView: UIView {
                     tools: KLineView.drawingTools
                 )
             }
+            if let pendingAnchors = state.pendingAnchors, !pendingAnchors.isEmpty {
+                let pendingStyle = state.pendingStyle ?? DrawingDefaultStyle()
+                KLineView.drawPendingElements(
+                    ctx: ctx,
+                    mapper: zoomedMapper,
+                    pendingAnchors: pendingAnchors,
+                    scheme: state.scheme,
+                    colorToken: pendingStyle.colorToken,
+                    thickness: pendingStyle.thickness,
+                    lineStyle: pendingStyle.lineStyle,
+                    selectedNodeIndex: nil,
+                    includeNodes: false
+                )
+            }
 
             drawFocusOverlay(
                 ctx: ctx,
@@ -180,15 +194,24 @@ final class DrawingLoupeCanvasView: UIView {
         }
 
         let marks: [DrawingNodeGeometry.NodeMark]
-        if let draggingDrawing, let tool = KLineView.drawingTools[draggingDrawing.toolType] {
+        let nodeDiameter: CGFloat?
+        if let pendingAnchors = state.pendingAnchors,
+           !pendingAnchors.isEmpty,
+           state.draggingDrawingID == DrawingSession.polylineDraftPreviewID {
+            marks = DrawingPendingGeometry.elements(anchors: pendingAnchors, mapper: mapper).marks
+            let thickness = (state.pendingStyle ?? DrawingDefaultStyle()).thickness
+            nodeDiameter = DrawingNodeGeometry.visualDiameter(forThickness: thickness)
+        } else if let draggingDrawing, let tool = KLineView.drawingTools[draggingDrawing.toolType] {
             marks = DrawingNodeGeometry.marks(
                 for: draggingDrawing,
                 mapper: mapper,
                 isVisible: tool.isVisible(drawing: draggingDrawing, mapper: mapper),
                 maxAnchors: tool.requiredAnchors.upperBound
             )
+            nodeDiameter = DrawingNodeGeometry.visualDiameter(forThickness: draggingDrawing.thickness)
         } else {
             marks = []
+            nodeDiameter = nil
         }
 
         let reticleCenter = DrawingLoupeLayout.reticleCenter(
@@ -211,13 +234,13 @@ final class DrawingLoupeCanvasView: UIView {
         ctx.strokePath()
         ctx.restoreGState()
 
-        if let draggingDrawing, !marks.isEmpty {
+        if let nodeDiameter, !marks.isEmpty {
             DrawingNodeRenderer.draw(
                 ctx: ctx,
                 marks: marks,
                 scheme: state.scheme,
                 clipTo: bounds,
-                diameter: DrawingNodeGeometry.visualDiameter(forThickness: draggingDrawing.thickness),
+                diameter: nodeDiameter,
                 selectedNodeIndex: state.draggingNodeIndex
             )
         }

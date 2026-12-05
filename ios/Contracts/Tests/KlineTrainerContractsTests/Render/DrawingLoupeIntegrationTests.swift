@@ -649,5 +649,94 @@ struct DrawingLoupeIntegrationTests {
         #expect(hasHorizontalAtCenterMidY == false)
         #expect(hasVerticalAtCenterMidX == false)
     }
+
+    @Test("A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点")
+    func loupeCanvasRendersPendingPolylineAndLocksReticle() throws {
+        let startIdx = 20
+        let candles = (0..<5).map { offset in
+            KLineCandle(
+                period: .m3,
+                datetime: Int64(1_700_000_000 + offset * 180),
+                open: 109.0,
+                high: 112.0,
+                low: 108.0,
+                close: 110.5,
+                volume: 500,
+                amount: nil,
+                ma66: nil,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: startIdx + offset,
+                endGlobalIndex: startIdx + offset
+            )
+        }
+        let srcVP = ChartViewport(
+            startIndex: startIdx,
+            visibleCount: 5,
+            pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3),
+            priceRange: PriceRange(min: 90.0, max: 130.0),
+            mainChartFrame: CGRect(x: 0, y: 0, width: 400, height: 260)
+        )
+        let pending = [
+            DrawingAnchor(period: .m3, candleIndex: 20, price: 106.0),
+            DrawingAnchor(period: .m3, candleIndex: 21, price: 111.5),
+            DrawingAnchor(period: .m3, candleIndex: 23, price: 107.0)
+        ]
+        let state = DrawingLoupeState(
+            sourcePanel: .upper,
+            scheme: .dark,
+            magnification: 2.2,
+            sourceViewport: srcVP,
+            visibleCandles: candles[...],
+            drawings: [],
+            draggingDrawingID: DrawingSession.polylineDraftPreviewID,
+            draggingNodeIndex: 1,
+            focalCandleIndex: 20.0,
+            focalPrice: 110.0,
+            snapMatch: DrawingSnapMatch(candleIndex: 21, kind: .high, price: 111.5),
+            showCycleVerticalGuide: false,
+            displayScale: 1.0,
+            pendingAnchors: pending,
+            pendingStyle: DrawingDefaultStyle()
+        )
+        let canvas = DrawingLoupeCanvasView(frame: CGRect(x: 0, y: 0, width: 378, height: 137))
+        canvas.state = state
+        let zoomed = try #require(
+            DrawingLoupeLayout.zoomedMapper(
+                sourceViewport: srcVP,
+                focalCandleIndex: state.focalCandleIndex,
+                focalPrice: state.focalPrice,
+                loupeBounds: canvas.bounds,
+                magnification: state.magnification,
+                displayScale: 1.0
+            )
+        )
+        let nodePt = CGPoint(x: zoomed.indexToX(21), y: zoomed.priceToY(111.5))
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: canvas.bounds.size, format: format)
+        let image = renderer.image { _ in canvas.draw(canvas.bounds) }
+        let cgImage = try #require(image.cgImage)
+        let data = try #require(cgImage.dataProvider?.data)
+        let bytes = CFDataGetBytePtr(data)!
+        let bpr = cgImage.bytesPerRow
+        let w = cgImage.width, h = cgImage.height
+
+        func isSnapGreen(x: Int, y: Int) -> Bool {
+            guard x >= 0, x < w, y >= 0, y < h else { return false }
+            let off = y * bpr + x * 4
+            let b = Int(bytes[off]), g = Int(bytes[off + 1]), r = Int(bytes[off + 2])
+            return g > r + 35 && g > b + 35
+        }
+        let ny = Int(round(nodePt.y)), nx = Int(round(nodePt.x))
+        #expect((ny - 1...ny + 1).contains { isSnapGreen(x: 12, y: $0) })
+        #expect((nx - 1...nx + 1).contains { isSnapGreen(x: $0, y: h - 8) })
+    }
 }
 #endif
