@@ -9,16 +9,19 @@ public struct HomeAssetCardView: View {
     private let content: HomeContent
     @Binding private var isPrivacyHidden: Bool
     private let onOpenInitialCapital: () -> Void
+    private let onOpenAnalytics: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
         content: HomeContent,
         isPrivacyHidden: Binding<Bool>,
-        onOpenInitialCapital: @escaping () -> Void
+        onOpenInitialCapital: @escaping () -> Void,
+        onOpenAnalytics: @escaping () -> Void = {}
     ) {
         self.content = content
         self._isPrivacyHidden = isPrivacyHidden
         self.onOpenInitialCapital = onOpenInitialCapital
+        self.onOpenAnalytics = onOpenAnalytics
     }
 
     public var body: some View {
@@ -99,15 +102,20 @@ public struct HomeAssetCardView: View {
     }
 
     private var mainBalanceRow: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 10) {
                 Text(isPrivacyHidden ? HomeContent.PrivacyMask.balance : content.totalCapital)
                     .font(.system(size: 28, weight: .heavy))
                     .monospacedDigit()
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                Spacer(minLength: 6)
+                HomeSparklineCanvas(sparkline: content.sparkline)
+                    .frame(width: 104, height: 44)
+            }
 
+            HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     Text("较初始资金")
                         .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
@@ -117,11 +125,31 @@ public struct HomeAssetCardView: View {
                         .foregroundStyle(deltaColor)
                 }
                 .font(.system(size: 11))
+
+                Spacer(minLength: 6)
+
+                analyticsCapsuleButton
             }
-            Spacer(minLength: 6)
-            HomeSparklineCanvas(sparkline: content.sparkline)
-                .frame(width: 104, height: 44)
         }
+    }
+
+    private var analyticsCapsuleButton: some View {
+        Button(action: onOpenAnalytics) {
+            HStack(spacing: 4) {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("战绩分析")
+                    .font(.system(size: 11, weight: .bold))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var deltaColor: Color {

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import datetime as dt
 import pandas as pd
+import pytest
 from zoneinfo import ZoneInfo
 from qmt_resample import resample_intraday, resample_calendar, period_boundaries, compute_dense_coverage, reconcile_sources
 from qmt_normalize import trading_date
@@ -218,14 +219,14 @@ def test_reconcile_fail_ohlcv_mismatch_low():
     assert not res.ok and res.reason == "ohlcv_mismatch"
 
 def test_reconcile_fail_ohlcv_mismatch_volume():
-    # volume 是精确 int 比较（非 rel_tol）；篡改需足够大避免与其它分支混淆
+    # 默认 volume 容差 max(volume_atol=10, volume_rtol=0.01 * max_abs)；篡改 +1000 远超容差
     r1 = _day_1m((2026,7,1))
     daily = _daily_from_1m(r1); daily.loc[0, "volume"] = daily.loc[0, "volume"] + 1000
     res = reconcile_sources(pd.DataFrame(r1), daily)
     assert not res.ok and res.reason == "ohlcv_mismatch"
 
 def test_reconcile_fail_ohlcv_mismatch_amount():
-    # amount 用 rel_tol=1e-6；篡改幅度须远超该容差
+    # 默认 amount 容差 max(amount_atol=500.0, amount_rtol=0.01 * max_abs)；篡改 +1000.0 远超容差
     r1 = _day_1m((2026,7,1))
     daily = _daily_from_1m(r1); daily.loc[0, "amount"] = daily.loc[0, "amount"] + 1000.0
     res = reconcile_sources(pd.DataFrame(r1), daily)
@@ -237,3 +238,122 @@ def test_reconcile_fail_when_export_log_not_ok():
     assert reconcile_sources(pd.DataFrame(r1), daily, status_1m="error").reason == "export_log_not_ok"
     assert reconcile_sources(pd.DataFrame(r1), daily, status_daily="empty").reason == "export_log_not_ok"
     assert reconcile_sources(pd.DataFrame(r1), daily, status_1m="ok", status_daily="ok").ok is True
+
+def _flat_fill_opening_day(day=(2026, 7, 1), lead_zero_bars: int = 3) -> tuple[list[dict], pd.DataFrame]:
+    rows = _day_1m(day)
+    for i, r in enumerate(rows):
+        if i < lead_zero_bars:
+            r.update({"open": 9.0, "high": 9.0, "low": 9.0, "close": 9.0, "volume": 0, "amount": 0.0})
+        else:
+            r.update({"open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "volume": 10, "amount": 100.0})
+    d = dt.date(*day)
+    traded = rows[lead_zero_bars:]
+    daily = pd.DataFrame([{
+        "datetime": int(dt.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=SH).timestamp()),
+        "open": 10.0,
+        "high": 10.5,
+        "low": 9.8,
+        "close": 10.2,
+        "volume": sum(r["volume"] for r in traded),
+        "amount": sum(r["amount"] for r in traded),
+    }])
+    return rows, daily
+
+def test_reconcile_passes_leading_zero_vol_flat_fill_bars():
+    rows, daily = _flat_fill_opening_day(lead_zero_bars=3)
+    res = reconcile_sources(pd.DataFrame(rows), daily)
+    assert res.ok and res.reason == ""
+
+def test_reconcile_leading_zero_vol_sorts_by_datetime_before_slicing():
+    rows, daily = _flat_fill_opening_day(lead_zero_bars=3)
+    shuffled = list(reversed(rows))
+    res = reconcile_sources(pd.DataFrame(shuffled), daily)
+    assert res.ok and res.reason == ""
+
+def test_reconcile_preserves_trailing_zero_vol_close_bar():
+    rows = _day_1m((2026, 7, 1))
+    for r in rows[:-1]:
+        r.update({"open": 10.0, "high": 10.2, "low": 9.9, "close": 10.0, "volume": 10, "amount": 100.0})
+    rows[-1].update({"open": 10.8, "high": 10.8, "low": 10.8, "close": 10.8, "volume": 0, "amount": 0.0})
+    daily = _daily_from_1m(rows)
+    assert float(daily.loc[0, "close"]) == 10.8
+    res = reconcile_sources(pd.DataFrame(rows), daily)
+    assert res.ok and res.reason == ""
+
+def test_reconcile_rejects_interior_zero_vol_extreme_bar():
+    rows = _day_1m((2026, 7, 1))
+    for r in rows:
+        r.update({"open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "volume": 10, "amount": 100.0})
+    daily = _daily_from_1m(rows)
+    rows[30].update({"high": 12.0, "volume": 0, "amount": 0.0})
+    res = reconcile_sources(pd.DataFrame(rows), daily)
+    assert not res.ok and res.reason == "ohlcv_mismatch"
+
+def test_reconcile_passes_all_zero_volume_day():
+    rows = _day_1m((2026, 7, 1))
+    for r in rows:
+        r.update({"open": 5.0, "high": 5.0, "low": 5.0, "close": 5.0, "volume": 0, "amount": 0.0})
+    daily = _daily_from_1m(rows)
+    res = reconcile_sources(pd.DataFrame(rows), daily)
+    assert res.ok and res.reason == ""
+
+def test_reconcile_rejects_zero_vs_nonzero_volume_or_amount():
+    rows_zero = _day_1m((2026, 7, 1))
+    for r in rows_zero:
+        r.update({"volume": 0, "amount": 0.0})
+    daily_vol = _daily_from_1m(rows_zero)
+    daily_vol.loc[0, "volume"] = 5
+    res_vol = reconcile_sources(pd.DataFrame(rows_zero), daily_vol)
+    assert not res_vol.ok and res_vol.reason == "ohlcv_mismatch"
+
+    rows_amt = _day_1m((2026, 7, 1))
+    for r in rows_amt:
+        r.update({"volume": 1, "amount": 0.0})
+    daily_amt = _daily_from_1m(rows_amt)
+    daily_amt.loc[0, "amount"] = 100.0
+    res_amt = reconcile_sources(pd.DataFrame(rows_amt), daily_amt)
+    assert not res_amt.ok and res_amt.reason == "ohlcv_mismatch"
+
+def test_reconcile_calibrated_volume_and_amount_tolerance_boundaries():
+    r_small = _day_1m((2026, 7, 1))
+    d_small = _daily_from_1m(r_small)
+    d_small_ok = d_small.copy(); d_small_ok.loc[0, "volume"] = 241 + 10
+    assert reconcile_sources(pd.DataFrame(r_small), d_small_ok).ok is True
+    d_small_bad = d_small.copy(); d_small_bad.loc[0, "volume"] = 241 + 11
+    assert reconcile_sources(pd.DataFrame(r_small), d_small_bad).reason == "ohlcv_mismatch"
+
+    d_amt_ok = d_small.copy(); d_amt_ok.loc[0, "amount"] = 241.0 + 500.0
+    assert reconcile_sources(pd.DataFrame(r_small), d_amt_ok).ok is True
+    d_amt_bad = d_small.copy(); d_amt_bad.loc[0, "amount"] = 241.0 + 501.0
+    assert reconcile_sources(pd.DataFrame(r_small), d_amt_bad).reason == "ohlcv_mismatch"
+
+    r_large = _day_1m((2026, 7, 1))
+    for i, r in enumerate(r_large):
+        r["volume"] = 415 if i < 240 else 400
+        r["amount"] = 4150.0 if i < 240 else 4000.0
+    # sum(volume)=100000, sum(amount)=1000000.0
+    d_large = _daily_from_1m(r_large)
+    d_lvol_ok = d_large.copy(); d_lvol_ok.loc[0, "volume"] = 101_000
+    assert reconcile_sources(pd.DataFrame(r_large), d_lvol_ok).ok is True
+    d_lvol_bad = d_large.copy(); d_lvol_bad.loc[0, "volume"] = 101_020
+    assert reconcile_sources(pd.DataFrame(r_large), d_lvol_bad).reason == "ohlcv_mismatch"
+
+    d_lamt_ok = d_large.copy(); d_lamt_ok.loc[0, "amount"] = 1_010_000.0
+    assert reconcile_sources(pd.DataFrame(r_large), d_lamt_ok).ok is True
+    d_lamt_bad = d_large.copy(); d_lamt_bad.loc[0, "amount"] = 1_010_200.0
+    assert reconcile_sources(pd.DataFrame(r_large), d_lamt_bad).reason == "ohlcv_mismatch"
+
+def test_reconcile_strict_price_rtol_still_rejects_small_drift():
+    r1 = _day_1m((2026, 7, 1))
+    daily = _daily_from_1m(r1)
+    daily.loc[0, "close"] = float(daily.loc[0, "close"]) * 1.001
+    res = reconcile_sources(pd.DataFrame(r1), daily)
+    assert not res.ok and res.reason == "ohlcv_mismatch"
+
+@pytest.mark.parametrize("param", ["price_rtol", "volume_rtol", "volume_atol", "amount_rtol", "amount_atol"])
+@pytest.mark.parametrize("bad_val", [True, False, -1, -1e-6, float("nan"), float("inf"), float("-inf")])
+def test_reconcile_rejects_invalid_tolerances(param: str, bad_val: object):
+    r1 = _day_1m((2026, 7, 1))
+    daily = _daily_from_1m(r1)
+    with pytest.raises(ValueError):
+        reconcile_sources(pd.DataFrame(r1), daily, **{param: bad_val})
