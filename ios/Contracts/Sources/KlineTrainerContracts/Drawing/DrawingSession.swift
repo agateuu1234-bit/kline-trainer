@@ -310,8 +310,12 @@ public final class DrawingSession {
         loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(magnification)
     }
 
-    func setPreviewSource(_ source: LoupePreviewSource, panel: PanelId) {
-        previewSources[panel] = source
+    func setPreviewSource(_ source: LoupePreviewSource?, panel: PanelId) {
+        if let source {
+            previewSources[panel] = source
+        } else {
+            previewSources.removeValue(forKey: panel)
+        }
     }
 
     func previewSource(for preferredPanel: PanelId = .upper) -> LoupePreviewSource? {
@@ -446,6 +450,8 @@ public final class DrawingSession {
     func seedGlobalDefaults(_ defaults: DrawingGlobalDefaults) {
         let normalized = defaults.normalized()
         snapEnabled = normalized.snapEnabled
+        snapTargets = normalized.snapTargets
+        loupeMagnification = normalized.loupeMagnification
         textDefaultStyle = normalized.textStyle
         stylesByTool = normalized.geometricStyles
         let targetTool = activeDrawingTool ?? .horizontal

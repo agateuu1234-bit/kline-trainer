@@ -1,6 +1,7 @@
-// 画线全局默认设置值类型（轨道 B P6，Spec §3）。
-// 仅依赖 Foundation / CoreFoundation / os.log；纯 host 可测；零 DB schema 迁移。
+// 画线全局默认设置值类型（轨道 B P6 + P4.1，Spec §3 / D199.1）。
+// 仅依赖 CoreGraphics / Foundation / CoreFoundation / os.log；纯 host 可测；零 DB schema 迁移。
 import CoreFoundation
+import CoreGraphics
 import Foundation
 import os.log
 
@@ -20,6 +21,8 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
     ]
 
     public var snapEnabled: Bool
+    public var snapTargets: DrawingSnapTargets
+    public var loupeMagnification: CGFloat
     public var geometricStyles: [DrawingToolType: DrawingDefaultStyle]
     public var textStyle: DrawingTextDefaultStyle
 
@@ -29,10 +32,14 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
 
     public init(
         snapEnabled: Bool = true,
+        snapTargets: DrawingSnapTargets = .all,
+        loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
         geometricStyles: [DrawingToolType: DrawingDefaultStyle] = [:],
         textStyle: DrawingTextDefaultStyle = DrawingTextDefaultStyle()
     ) {
         self.snapEnabled = snapEnabled
+        self.snapTargets = snapTargets
+        self.loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification)
         self.geometricStyles = Self.normalizeGeometricStyles(geometricStyles)
         self.textStyle = Self.clampedTextStyle(textStyle)
     }
@@ -82,6 +89,8 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
     public func normalized() -> DrawingGlobalDefaults {
         DrawingGlobalDefaults(
             snapEnabled: snapEnabled,
+            snapTargets: snapTargets,
+            loupeMagnification: DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification),
             geometricStyles: geometricStyles,
             textStyle: textStyle
         )
@@ -138,12 +147,25 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
 
     /// 设置主列表入口行右侧摘要文案。
     public func settingsRowSummary() -> String {
-        let snapText = snapEnabled ? "吸附开" : "吸附关"
+        let snapText: String
+        if !snapEnabled {
+            snapText = "吸附关"
+        } else if snapTargets.isEmpty {
+            snapText = "吸附未选"
+        } else if snapTargets == .all {
+            snapText = "吸附开"
+        } else {
+            snapText = "吸附 \(snapTargets.compactTag)"
+        }
+        let mag = DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification)
+        let magSuffix = (mag != DrawingDragSnap.defaultLoupeMagnification)
+            ? String(format: " · %.1fx", mag)
+            : ""
         let customCount = customizedToolCount
         if customCount > 0 {
-            return "已自定义 \(customCount) 项 · \(snapText)"
+            return "已自定义 \(customCount) 项 · \(snapText)\(magSuffix)"
         }
-        return snapText
+        return "\(snapText)\(magSuffix)"
     }
 }
 
@@ -166,6 +188,13 @@ public extension DrawingGlobalDefaults {
         let payload: [String: Any] = [
             "version": Self.schemaVersion,
             "snapEnabled": normalizedSelf.snapEnabled,
+            "snapTargets": [
+                "high": normalizedSelf.snapTargets.high,
+                "low": normalizedSelf.snapTargets.low,
+                "open": normalizedSelf.snapTargets.open,
+                "close": normalizedSelf.snapTargets.close
+            ],
+            "loupeMagnification": Double(normalizedSelf.loupeMagnification),
             "geometricStyles": geometricObject,
             "textStyle": [
                 "fontSize": normalizedSelf.textStyle.fontSize,
@@ -194,6 +223,10 @@ public extension DrawingGlobalDefaults {
         }
 
         let snapEnabled = decodeStrictBool(root["snapEnabled"]) ?? true
+        let snapTargets = decodeSnapTargets(root["snapTargets"])
+        let loupeMagnification = decodeStrictFiniteDouble(root["loupeMagnification"])
+            .map { DrawingDragSnap.normalizedLoupeMagnification(CGFloat($0)) }
+            ?? DrawingDragSnap.defaultLoupeMagnification
         let geometricDict = root["geometricStyles"] as? [String: Any] ?? [:]
         var geometricStyles: [DrawingToolType: DrawingDefaultStyle] = [:]
         for tool in geometricTools {
@@ -210,6 +243,8 @@ public extension DrawingGlobalDefaults {
 
         return DrawingGlobalDefaults(
             snapEnabled: snapEnabled,
+            snapTargets: snapTargets,
+            loupeMagnification: loupeMagnification,
             geometricStyles: geometricStyles,
             textStyle: textStyle
         )
@@ -259,6 +294,25 @@ private extension DrawingGlobalDefaults {
             }
         }
         return nil
+    }
+
+    static func decodeStrictFiniteDouble(_ value: Any?) -> Double? {
+        guard let value, !isJSONBoolean(value), !(value is String) else { return nil }
+        if let number = value as? NSNumber {
+            let dbl = number.doubleValue
+            return dbl.isFinite ? dbl : nil
+        }
+        return nil
+    }
+
+    static func decodeSnapTargets(_ value: Any?) -> DrawingSnapTargets {
+        guard let dict = value as? [String: Any] else { return .all }
+        return DrawingSnapTargets(
+            high: decodeStrictBool(dict["high"]) ?? true,
+            low: decodeStrictBool(dict["low"]) ?? true,
+            open: decodeStrictBool(dict["open"]) ?? true,
+            close: decodeStrictBool(dict["close"]) ?? true
+        )
     }
 
     static func decodeEnum<E: RawRepresentable>(_ raw: Any?, default defaultValue: E) -> E where E.RawValue == String {

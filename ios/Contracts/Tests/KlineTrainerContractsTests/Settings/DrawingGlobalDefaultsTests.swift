@@ -10,6 +10,8 @@ struct DrawingGlobalDefaultsTests {
         let defaults = DrawingGlobalDefaults.default
 
         #expect(defaults.snapEnabled == true)
+        #expect(defaults.snapTargets == .all)
+        #expect(defaults.loupeMagnification == 2.2)
         #expect(DrawingGlobalDefaults.schemaVersion == 1)
         #expect(DrawingGlobalDefaults.allConfigurableTools == [
             .horizontal, .trend, .channel, .rect, .polyline, .golden,
@@ -136,16 +138,50 @@ struct DrawingGlobalDefaultsTests {
         #expect(unnormalized.textStyle.fontSize == 28)
         #expect(unnormalized.isCustomized(for: .text))
 
-        // 全量重置
+        // 全量重置（同步重置 snapTargets 与 loupeMagnification）
+        defaults.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
+        defaults.loupeMagnification = 3.2
+        defaults.setStyle(golden, for: .golden)
+        defaults.resetTool(.golden)
+        #expect(defaults.snapTargets == DrawingSnapTargets(high: true, low: false, open: false, close: true))
+        #expect(defaults.loupeMagnification == 3.2)
+
         defaults.setStyle(golden, for: .golden)
         defaults.resetAll()
         #expect(defaults == .default)
+        #expect(defaults.snapTargets == .all)
+        #expect(defaults.loupeMagnification == 2.2)
+
+        // normalized() 对倍率归一化，且 settingsRowSummary() 覆盖所有 OHLC + 倍率分支
+        let rawDefaults = DrawingGlobalDefaults(loupeMagnification: 3.14)
+        #expect(rawDefaults.normalized().loupeMagnification == 3.1)
+
+        var hcDefaults = DrawingGlobalDefaults.default
+        hcDefaults.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
+        #expect(hcDefaults.settingsRowSummary() == "吸附 HC")
+
+        var noneDefaults = DrawingGlobalDefaults.default
+        noneDefaults.snapTargets = .none
+        #expect(noneDefaults.settingsRowSummary() == "吸附未选")
+
+        var magDefaults = DrawingGlobalDefaults(loupeMagnification: 2.8)
+        #expect(magDefaults.settingsRowSummary() == "吸附开 · 2.8x")
+        magDefaults.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
+        var customTrend = DrawingGlobalDefaults.factoryDefaultStyle(for: .trend)
+        customTrend.colorToken = .cyan
+        magDefaults.setStyle(customTrend, for: .trend)
+        #expect(magDefaults.settingsRowSummary() == "已自定义 1 项 · 吸附 HC · 2.8x")
+
+        var offWithMag = DrawingGlobalDefaults(snapEnabled: false, loupeMagnification: 1.8)
+        #expect(offWithMag.settingsRowSummary() == "吸附关 · 1.8x")
     }
 
     @Test("JSON 确定性往返与全量容错解码矩阵")
     func jsonRoundtripAndTolerantDecoding() throws {
         var custom = DrawingGlobalDefaults.default
         custom.snapEnabled = false
+        custom.snapTargets = DrawingSnapTargets(high: false, low: true, open: false, close: true)
+        custom.loupeMagnification = 2.9
         for (idx, tool) in DrawingGlobalDefaults.geometricTools.enumerated() {
             var style = DrawingGlobalDefaults.factoryDefaultStyle(for: tool)
             style.thickness = (idx % 5) + 1
@@ -235,5 +271,25 @@ struct DrawingGlobalDefaultsTests {
         // textStyle fontSize 越界 clamp
         let hugeFont = DrawingGlobalDefaults.decodeTolerant(from: #"{"textStyle":{"fontSize":999}}"#)
         #expect(hugeFont.textStyle.fontSize == 28)
+
+        // 旧 P6 JSON 缺 snapTargets / loupeMagnification -> 回落 .all 与 2.2
+        let legacyP6 = DrawingGlobalDefaults.decodeTolerant(from: #"{"version":1,"snapEnabled":false}"#)
+        #expect(legacyP6.snapEnabled == false)
+        #expect(legacyP6.snapTargets == .all)
+        #expect(legacyP6.loupeMagnification == 2.2)
+
+        // 非字典 snapTargets 或非 Bool 键值（0/1/"true"）局部回落
+        let badTargetsArray = DrawingGlobalDefaults.decodeTolerant(from: #"{"snapTargets":[true,false]}"#)
+        #expect(badTargetsArray.snapTargets == .all)
+        let mixedTargets = DrawingGlobalDefaults.decodeTolerant(
+            from: #"{"snapTargets":{"high":false,"low":0,"open":"true","close":1}}"#
+        )
+        #expect(mixedTargets.snapTargets == DrawingSnapTargets(high: false, low: true, open: true, close: true))
+
+        // loupeMagnification 容错：Bool / String / NaN 回落 2.2；越界或精细小数夹取规整
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"loupeMagnification":true}"#).loupeMagnification == 2.2)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"loupeMagnification":"2.5"}"#).loupeMagnification == 2.2)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"loupeMagnification":9.0}"#).loupeMagnification == 3.5)
+        #expect(DrawingGlobalDefaults.decodeTolerant(from: #"{"loupeMagnification":2.64}"#).loupeMagnification == 2.6)
     }
 }
