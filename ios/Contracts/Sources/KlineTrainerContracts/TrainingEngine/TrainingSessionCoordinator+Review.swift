@@ -334,6 +334,7 @@ extension TrainingSessionCoordinator {
     private func buildReviewEngine(recordId: Int64, context: ReviewSeedContext) async throws -> TrainingEngine {
         let normalizedReviewLossy = try context.reviewLossy.normalizedUniqueIds()
         let verified = try openAndVerifyReviewSession(recordId: recordId, context: context)
+        seedDrawingGlobalDefaults(on: verified.engine)
         setActiveSessionCore(reader: verified.reader, engine: verified.engine, file: verified.target.file)
         activeStartedAt = nil
         setActiveSessionKey(nil)

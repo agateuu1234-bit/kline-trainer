@@ -12,6 +12,7 @@ enum SettingsDAOImpl {
     private static let keyInitialCapital = "initial_capital"
     private static let keyDisplayMode = "display_mode"
     private static let keyBackendBaseURL = "backend_base_url"
+    private static let keyDrawingGlobalDefaults = "drawing_global_defaults"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -30,13 +31,15 @@ enum SettingsDAOImpl {
         let initialCapital = try parsePositiveDouble(dict[keyInitialCapital], default: AppSettings.defaultTotalCapital)
         let displayMode = try parseDisplayMode(dict[keyDisplayMode], default: .system)
         let backendBaseURL = try parseBackendBaseURL(dict[keyBackendBaseURL])
+        let drawingGlobalDefaults = DrawingGlobalDefaults.decodeTolerant(from: dict[keyDrawingGlobalDefaults])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
                            totalCapital: totalCapital,
                            displayMode: displayMode,
                            initialCapital: initialCapital,
-                           backendBaseURL: backendBaseURL)
+                           backendBaseURL: backendBaseURL,
+                           drawingGlobalDefaults: drawingGlobalDefaults)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -139,6 +142,18 @@ enum SettingsDAOImpl {
                 arguments: [keyBackendBaseURL]
             )
         }
+        let normalizedDrawingDefaults = s.drawingGlobalDefaults.normalized()
+        if normalizedDrawingDefaults == .default {
+            try db.execute(
+                sql: "DELETE FROM settings WHERE key = ?",
+                arguments: [keyDrawingGlobalDefaults]
+            )
+        } else if let encodedDrawingDefaults = normalizedDrawingDefaults.encodeJSONString() {
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [keyDrawingGlobalDefaults, encodedDrawingDefaults]
+            )
+        }
     }
 
     /// 遗留 capital-only 重置（协议兼容；当前 UI 改用 TrainingResetPort 全量重置）。
@@ -187,6 +202,10 @@ enum SettingsDAOImpl {
         try db.execute(
             sql: "DELETE FROM settings WHERE key = ?",
             arguments: [keyBackendBaseURL]
+        )
+        try db.execute(
+            sql: "DELETE FROM settings WHERE key = ?",
+            arguments: [keyDrawingGlobalDefaults]
         )
     }
 }

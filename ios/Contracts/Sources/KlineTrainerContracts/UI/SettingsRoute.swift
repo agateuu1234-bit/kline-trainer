@@ -8,4 +8,5 @@ public enum SettingsRoute: Hashable, Sendable {
     case server
     case capital
     case commission
+    case drawingDefaults
 }
