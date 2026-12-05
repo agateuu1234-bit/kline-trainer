@@ -1,7 +1,7 @@
 # Wave 3 功能交付确认（非『Wave 3 正式关闭』，运行时验收待回填）
 
 **日期**：2026-06-14
-**性质**：Wave 3 outline（PR #92）全 anchor 落地后的**功能交付确认（含 W3-11-R1：#117 bounce live 接线 + #120 drag 橡皮筋）+ 运行时验收待回填**——residual 终态回填 + completion 确认 + 单一运行时矩阵 runbook 交付。**非『Wave 3 正式关闭』**：outline §三.3 把「Wave 3 全交互运行时矩阵的 device/sim 实测结果已记录」定为顺位 13 收尾本身的硬前提，该硬门在本 doc merge 时**未满足**（runbook + fixture 已交付可执行，device 实测待用户回填）。**功能完整性 COMPLETE**：顺位 11 承诺的边缘 bounce 交互其 **live 接线（W3-11-R1）已由 #117 上线**（甩动到最老边 → 弹簧 overscroll+回弹可见 + #120 drag 跟手橡皮筋）——故 Wave 3 功能完整性标 **COMPLETE**（见 §二/§三）；W3-11-R1 功能完成门**已解（#117）**，**正式关闭仍 gated on device 矩阵回填**（**不同于** §四 PR11-R1/W1-R2 的 NAS ship 门）。**不打 freeze tag**（见 §五）。0 业务代码 / 0 CI / 0 ruleset 改动。
+**性质**：Wave 3 outline（PR #92）全 anchor 落地后的**功能交付确认（含 W3-11-R1：#117 bounce live 接线 + #120 drag 橡皮筋）+ 运行时验收待回填**——residual 终态回填 + completion 确认 + 单一运行时矩阵 runbook 交付。**非『Wave 3 正式关闭』**：outline §三.3 把「Wave 3 全交互运行时矩阵的 device/sim 实测结果已记录」定为顺位 13 收尾本身的硬前提，该硬门在本 doc merge 时**未满足**（runbook + fixture 已交付可执行，device 实测待用户回填）。**功能完整性 COMPLETE**：顺位 11 承诺的边缘 bounce 交互其 **live 接线（W3-11-R1）已由 #117 上线**（甩动到最老边 → 弹簧 overscroll+回弹可见 + #120 drag 跟手橡皮筋）——故 Wave 3 功能完整性标 **COMPLETE**（见 §二/§三）；W3-11-R1 功能完成门**已解（#117）**，**正式关闭仍 gated on device 矩阵回填**（**不同于** §四 `PR11-R1` 仍 OPEN 的 NAS ship 门；`W1-R2` 已于 2026-12-05 CLOSED）。**不打 freeze tag**（见 §五）。0 业务代码 / 0 CI / 0 ruleset 改动。
 
 <!-- WAVE3-STATUS (machine-readable; consumed by scripts/governance/verify-wave3-completion.sh — DO NOT reword keys/values)
 status: anchors-merged-fixture-playable
@@ -93,14 +93,14 @@ ship-gate-W1-R2-sample-data: CLOSED 2026-12-05
 
 ---
 
-## 四、carried residual（仍 OPEN，不在 Wave 3 scope）
+## 四、carried residual（PR11-R1 仍 OPEN；W1-R2 已 CLOSED 2026-12-05，均不在 Wave 3 scope）
 
 | ID | residual | 状态 |
 |---|---|---|
 | **PR11-R1** | 生产 backendBaseURL placeholder（`KlineTrainerApp.swift` 硬编码 `http://kline-trainer.local`） | **OPEN**：out-of-Wave-3-scope；归 NAS 部署 PR。outline §三.3 / §六明列「部署/NAS 类」为未完成 ship 门，不计入 Wave 3 功能完成度 |
 | **W1-R2** | 真实样本训练组数据未生成（H7，3-5 组） | **CLOSED（2026-12-05）**：已完成 100 股真实 QMT 源生产路径生成（`#255`）、NAS `publish_import` 上线及 iPhone 真机端到端验收（`20 sent / 80 unsent`，见 `docs/acceptance/2026-12-05-nas-100-bundle-import-and-device-acceptance.md`） |
 
-二者为正式上架的剩余 ship 门（per outline §三.3 完成 claim 诚实条款 / spec L7）。Wave 3 = 客户端 feature 完整 + 端到端 fixture 验证可玩，**不**等于「可上架商店」。
+`W1-R2` 已于 2026-12-05 正式关闭，**`PR11-R1` 为正式上架的唯一剩余 ship 门**（per outline §三.3 完成 claim 诚实条款 / spec L7）。Wave 3 = 客户端 feature 完整 + 端到端 fixture 验证可玩，**不**等于「可上架商店」。
 
 ---
 
