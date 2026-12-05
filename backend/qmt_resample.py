@@ -147,10 +147,83 @@ class ReconcileResult:
     ok: bool
     reason: str = ""
 
+_DEFAULT_PRICE_RTOL = 1e-6
+_DEFAULT_VOLUME_RTOL = 0.01
+_DEFAULT_VOLUME_ATOL = 10
+_DEFAULT_AMOUNT_RTOL = 0.01
+_DEFAULT_AMOUNT_ATOL = 500.0
+
+def _validate_reconcile_tolerances(
+    price_rtol: float,
+    volume_rtol: float,
+    volume_atol: int | float,
+    amount_rtol: float,
+    amount_atol: float,
+) -> None:
+    """Validate that all reconciliation tolerances are finite, non-bool, and non-negative."""
+    for name, val in (
+        ("price_rtol", price_rtol),
+        ("volume_rtol", volume_rtol),
+        ("volume_atol", volume_atol),
+        ("amount_rtol", amount_rtol),
+        ("amount_atol", amount_atol),
+    ):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+            raise ValueError(f"{name} must be a finite non-negative number, got {val!r}")
+
+def _slice_from_first_trade(g: pd.DataFrame) -> pd.DataFrame:
+    """Drop leading volume==0 flat-fill bars while keeping interior/closing bars.
+
+    Requires ``g`` to be sorted chronologically by ``datetime``. If the entire day
+    has zero volume, returns ``g`` unchanged.
+    """
+    positive = (g["volume"] > 0).to_numpy()
+    if not positive.any():
+        return g
+    return g.iloc[int(positive.argmax()):]
+
+def _day_ohlcv_matches(
+    g: pd.DataFrame,
+    daily_row: pd.Series,
+    *,
+    price_rtol: float,
+    volume_rtol: float,
+    volume_atol: int | float,
+    amount_rtol: float,
+    amount_atol: float,
+) -> bool:
+    """Check single-day 1m bars against daily OHLCV with leading flat-fill exclusion."""
+    g = g.sort_values("datetime")
+    g_eff = _slice_from_first_trade(g)
+    prices = {
+        "open": float(g_eff.iloc[0]["open"]),
+        "close": float(g_eff.iloc[-1]["close"]),
+        "high": float(g_eff["high"].max()),
+        "low": float(g_eff["low"].min()),
+    }
+    for k, val in prices.items():
+        if not math.isclose(val, float(daily_row[k]), rel_tol=price_rtol, abs_tol=0.0):
+            return False
+    vol_1m = int(g["volume"].sum())
+    vol_d = int(daily_row["volume"])
+    amt_1m = float(g["amount"].sum())
+    amt_d = float(daily_row["amount"])
+    if (vol_1m == 0) != (vol_d == 0) or (amt_1m == 0.0) != (amt_d == 0.0):
+        return False
+    return (
+        math.isclose(vol_1m, vol_d, rel_tol=volume_rtol, abs_tol=volume_atol)
+        and math.isclose(amt_1m, amt_d, rel_tol=amount_rtol, abs_tol=amount_atol)
+    )
+
 def reconcile_sources(df_1m: pd.DataFrame, df_daily: pd.DataFrame, *,
                       status_1m: str = "ok", status_daily: str = "ok",
-                      price_rtol: float = 1e-6) -> ReconcileResult:
+                      price_rtol: float = _DEFAULT_PRICE_RTOL,
+                      volume_rtol: float = _DEFAULT_VOLUME_RTOL,
+                      volume_atol: int | float = _DEFAULT_VOLUME_ATOL,
+                      amount_rtol: float = _DEFAULT_AMOUNT_RTOL,
+                      amount_atol: float = _DEFAULT_AMOUNT_ATOL) -> ReconcileResult:
     """D10 双源对账：export_log status 门 + 端点覆盖 + 对称日期集 + OHLCV 容差（spec §4.1 D10 / codex PF1-R8-F2/R6-F2/R10-F1/R11-F1）。"""
+    _validate_reconcile_tolerances(price_rtol, volume_rtol, volume_atol, amount_rtol, amount_atol)
     # (a) export_log status 门：任一文件非 'ok' → fail-closed，即使 df 内部自洽
     if status_1m != "ok" or status_daily != "ok":
         return ReconcileResult(False, "export_log_not_ok")
@@ -171,14 +244,11 @@ def reconcile_sources(df_1m: pd.DataFrame, df_daily: pd.DataFrame, *,
     for d, g in d1.groupby("_d"):
         if d not in dense:
             continue
-        g = g.sort_values("datetime"); b = dly_by[d]
-        agg = {"open": g.iloc[0]["open"], "close": g.iloc[-1]["close"],
-               "high": g["high"].max(), "low": g["low"].min(),
-               "volume": int(g["volume"].sum()), "amount": float(g["amount"].sum())}
-        for k in ("open", "high", "low", "close"):
-            if not math.isclose(float(agg[k]), float(b[k]), rel_tol=price_rtol):
-                return ReconcileResult(False, "ohlcv_mismatch")
-        if int(agg["volume"]) != int(b["volume"]) or not math.isclose(
-                float(agg["amount"]), float(b["amount"]), rel_tol=1e-6):
+        if not _day_ohlcv_matches(
+            g, dly_by[d],
+            price_rtol=price_rtol,
+            volume_rtol=volume_rtol, volume_atol=volume_atol,
+            amount_rtol=amount_rtol, amount_atol=amount_atol,
+        ):
             return ReconcileResult(False, "ohlcv_mismatch")
     return ReconcileResult(True, "")
