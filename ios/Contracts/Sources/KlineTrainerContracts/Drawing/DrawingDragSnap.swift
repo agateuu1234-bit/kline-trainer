@@ -133,6 +133,8 @@ public struct ResolvedNodeDrag: Equatable, Sendable {
 
 public enum DrawingDragSnap {
     public static let snapRadiusPt: CGFloat = 12.0
+    public static let minHorizontalSnapRadiusPt: CGFloat = 5.0
+    public static let horizontalSnapStepRatio: CGFloat = 0.65
     public static let verticalDeadZonePt: CGFloat = 1.5
     public static let defaultLoupeMagnification: CGFloat = 2.2
     public static let loupeMagnificationRange: ClosedRange<CGFloat> = 1.5...3.5
@@ -146,6 +148,16 @@ public enum DrawingDragSnap {
         let stepped = (clamped * 10.0).rounded(.toNearestOrAwayFromZero) / 10.0
         guard stepped.isFinite else { return defaultLoupeMagnification }
         return min(max(stepped, loupeMagnificationRange.lowerBound), loupeMagnificationRange.upperBound)
+    }
+
+    /// 密集 K 线自适应横向吸附半径：保留纵向手感，同时横向收窄至单根步距的 0.65 倍（保底 5pt、上限 verticalThresholdPt），防止跨 5~6 根 K 线跳吸。
+    public static func effectiveHorizontalSnapRadius(
+        candleStep: CGFloat,
+        verticalThresholdPt: CGFloat = snapRadiusPt
+    ) -> CGFloat {
+        guard candleStep.isFinite, candleStep > 0,
+              verticalThresholdPt.isFinite, verticalThresholdPt > 0 else { return 0 }
+        return min(verticalThresholdPt, max(candleStep * horizontalSnapStepRatio, minHorizontalSnapRadiusPt))
     }
 
     /// 垂直丝滑跟随：`|dy| <= 1.5pt` 微死区内归零保 D134d，越过死区从 0 连续线性起步。
@@ -181,6 +193,11 @@ public enum DrawingDragSnap {
 
         let priceSpan = mapper.viewport.priceRange.max - mapper.viewport.priceRange.min
         guard priceSpan.isFinite, priceSpan > 0 else { return nil }
+        let horizontalThreshold = effectiveHorizontalSnapRadius(
+            candleStep: mapper.viewport.geometry.candleStep,
+            verticalThresholdPt: thresholdPt
+        )
+        guard horizontalThreshold > 0 else { return nil }
 
         var bestMatch: DrawingSnapMatch?
         var bestDistance: CGFloat = .infinity
@@ -188,7 +205,7 @@ public enum DrawingDragSnap {
         for (offset, candle) in visibleCandles.enumerated() {
             let candleIndex = startIndex + offset
             let x = mapper.indexToX(candleIndex)
-            guard x.isFinite else { continue }
+            guard x.isFinite, abs(x - targetPoint.x) <= horizontalThreshold else { continue }
 
             let candidates: [(DrawingSnapKind, Double)] = [
                 (.high, candle.high),

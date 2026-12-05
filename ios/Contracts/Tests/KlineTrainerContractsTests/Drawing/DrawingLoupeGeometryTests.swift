@@ -95,7 +95,12 @@ struct DrawingLoupeGeometryTests {
         if let zoomed {
             #expect(abs(zoomed.viewport.geometry.candleStep - 22.0) < 1e-6)
             let span = zoomed.viewport.priceRange.max - zoomed.viewport.priceRange.min
-            #expect(abs(span - (32.0 - 10.0) / 2.2) < 1e-9)
+            let expectedSpan = (32.0 - 10.0) * Double(bounds.height / srcVP.mainChartFrame.height) / 2.2
+            #expect(abs(span - expectedSpan) < 1e-9)
+            // Verify true 1:1 vertical pixel magnification matches horizontal 2.2x
+            let mainPxPerPrice = Double(srcVP.mainChartFrame.height) / (32.0 - 10.0)
+            let loupePxPerPrice = Double(bounds.height) / span
+            #expect(abs((loupePxPerPrice / mainPxPerPrice) - 2.2) < 1e-9)
             #expect(abs(zoomed.indexToX(22) - bounds.midX) <= 1.0)
             #expect(abs(zoomed.priceToY(19.5) - bounds.midY) <= 1.0)
         }
@@ -112,6 +117,15 @@ struct DrawingLoupeGeometryTests {
         #expect(DrawingLoupeLayout.zoomedMapper(
             sourceViewport: srcVP, focalCandleIndex: 22.0, focalPrice: 19.5,
             loupeBounds: bounds, magnification: 0, displayScale: 2.0
+        ) == nil)
+        let zeroHeightVP = ChartViewport(
+            startIndex: srcVP.startIndex, visibleCount: srcVP.visibleCount, pixelShift: srcVP.pixelShift,
+            geometry: srcVP.geometry, priceRange: srcVP.priceRange,
+            mainChartFrame: CGRect(x: 0, y: 0, width: 320, height: 0)
+        )
+        #expect(DrawingLoupeLayout.zoomedMapper(
+            sourceViewport: zeroHeightVP, focalCandleIndex: 22.0, focalPrice: 19.5,
+            loupeBounds: bounds, magnification: 2.2, displayScale: 2.0
         ) == nil)
         #expect(DrawingLoupeLayout.visualHorizontalGridStepPt == 24.0)
 
@@ -146,7 +160,7 @@ struct DrawingLoupeGeometryTests {
             displayScale: 2.0
         )
         #expect(state?.magnification == 3.1)
-        #expect(state?.headerTitle == "局部放大")
+        #expect(state?.headerTitle == nil)
         #expect(state?.trailingBadgeText == nil)
 
         if let s = state,
@@ -172,7 +186,7 @@ struct DrawingLoupeGeometryTests {
             visibleCandles: realCandles,
             displayScale: 2.0
         )
-        #expect(livePreview.headerTitle == "放大预览")
+        #expect(livePreview.headerTitle == nil)
         #expect(livePreview.trailingBadgeText == "3.1x")
         #expect(livePreview.draggingDrawingID == nil)
         #expect(livePreview.drawings.isEmpty)
@@ -186,11 +200,12 @@ struct DrawingLoupeGeometryTests {
             visibleCandles: nil,
             displayScale: 2.0
         )
-        #expect(fallbackPreview.headerTitle == "放大预览")
+        #expect(fallbackPreview.headerTitle == nil)
         #expect(fallbackPreview.trailingBadgeText == "3.5x")
         #expect(fallbackPreview.draggingDrawingID == nil)
-        #expect(fallbackPreview.visibleCandles.count == 16)
-        #expect(fallbackPreview.focalCandleIndex == 11.0)
+        #expect(fallbackPreview.visibleCandles.count == 80)
+        #expect(fallbackPreview.focalCandleIndex == 58.0)
+        #expect(abs(fallbackPreview.sourceViewport.geometry.candleStep - (350.0 / 80.0)) < 1e-6)
     }
 
     // MARK: - DrawingSession Snap Hook & Cleanup Lifecycle
@@ -311,5 +326,17 @@ struct DrawingLoupeGeometryTests {
         #expect(engine.drawingSession.snapTargets == onlyOC)
         #expect(engine.drawingSession.loupeMagnification == 2.9)
         engine.drawingSession.endNodeDrag()
+    }
+
+    @Test("DrawingLoupeView 源码守卫：无多余绿圈 strokeEllipse，渲染贯穿边界的全幅十字准星")
+    func loupeViewCrosshairAndNoExtraRingGuard() throws {
+        let loupeURL = contractsDirForGuards.appendingPathComponent("Sources/KlineTrainerContracts/Render/DrawingLoupeView.swift")
+        let raw = try String(contentsOfFile: loupeURL.path, encoding: .utf8)
+        #expect(!raw.contains("strokeEllipse"))
+        #expect(!raw.contains("let arm:"))
+        #expect(raw.contains("CGPoint(x: bounds.minX, y: center.y)"))
+        #expect(raw.contains("CGPoint(x: bounds.maxX, y: center.y)"))
+        #expect(raw.contains("CGPoint(x: center.x, y: bounds.minY)"))
+        #expect(raw.contains("CGPoint(x: center.x, y: bounds.maxY)"))
     }
 }

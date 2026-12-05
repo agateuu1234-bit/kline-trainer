@@ -470,7 +470,7 @@ struct DrawingLoupeIntegrationTests {
             visibleCandles: source.visibleCandles,
             displayScale: source.displayScale
         )
-        #expect(previewState.headerTitle == "放大预览")
+        #expect(previewState.headerTitle == nil)
         #expect(previewState.trailingBadgeText == "3.0x")
 
         let previewView = DrawingLoupePreviewView(state: previewState)

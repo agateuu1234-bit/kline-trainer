@@ -63,14 +63,23 @@ struct SettingsDrawingDefaultsSourceGuardTests {
         let code = try squeezed(path)
 
         #expect(raw.contains("画线设置"))
+        #expect(raw.contains("画线参数"))
         #expect(raw.contains("恢复默认"))
         #expect(raw.contains("恢复全部画线默认（含吸附与倍率）"))
         #expect(raw.contains("已恢复「"))
         #expect(raw.contains("已恢复全部画线默认设置"))
         #expect(!raw.contains("纯净画布"))
         #expect(!raw.contains("K线背景"))
+        #expect(!raw.contains("dockedBottomBar"))
         #expect(raw.contains("吸附"))
         #expect(raw.contains("吸附与放大镜"))
+
+        // 方案 A：框 1「画线参数」内先放 6+5 工具网格、再预览画布、最后参数控件
+        let gridRange = try #require(raw.range(of: "toolSelectorGrid"))
+        let previewRange = try #require(raw.range(of: "SettingsDrawingPreviewCanvas("))
+        let paramsRange = try #require(raw.range(of: "DrawingStyleParams("))
+        #expect(gridRange.lowerBound < previewRange.lowerBound)
+        #expect(previewRange.lowerBound < paramsRange.lowerBound)
 
         #expect(raw.contains("#if canImport(UIKit)"))
         #expect(code.contains("DrawingStyleParams("))

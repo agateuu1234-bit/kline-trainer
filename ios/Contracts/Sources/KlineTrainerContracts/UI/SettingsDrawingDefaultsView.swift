@@ -40,16 +40,12 @@ public struct SettingsDrawingDefaultsView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    previewCard
-                    parametersCard
-                    snapAndLoupeCard
-                }
-                .padding(16)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                drawingParametersCard
+                snapAndLoupeCard
             }
-            dockedBottomBar
+            .padding(16)
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("画线设置")
@@ -114,14 +110,20 @@ private extension SettingsDrawingDefaultsView {
         settings.loadError == nil
     }
 
-    var previewCard: some View {
+    var drawingParametersCard: some View {
         let isCustom = draftDefaults.isCustomized(for: selectedTool)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(selectedToolName)
-                    .font(.system(size: 15, weight: .bold))
+                SettingsRowBadge(
+                    systemName: "pencil.and.ruler",
+                    color: HomeSurfaceTheme.accentColor(for: colorScheme)
+                )
+                Text("画线参数")
+                    .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-
+                Text(selectedToolName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
                 Text(isCustom ? "已自定义" : "系统默认")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(
@@ -137,9 +139,15 @@ private extension SettingsDrawingDefaultsView {
                             : HomeSurfaceTheme.mutedBackground(for: colorScheme),
                         in: Capsule()
                     )
-
                 Spacer(minLength: 6)
+                if !isEditingEnabled {
+                    Text("只读预览")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                }
             }
+
+            toolSelectorGrid
 
             SettingsDrawingPreviewCanvas(
                 tool: selectedTool,
@@ -155,32 +163,6 @@ private extension SettingsDrawingDefaultsView {
             )
             .font(.system(size: 11.5))
             .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            HomeSurfaceTheme.cardBackground(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
-        )
-    }
-
-    var parametersCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(selectedTool == .text ? "文字标注参数" : "画线默认参数")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                Spacer()
-                if !isEditingEnabled {
-                    Text("配置待恢复，只读预览")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
-                }
-            }
 
             #if canImport(UIKit)
             if selectedTool == .text {
@@ -269,16 +251,6 @@ private extension SettingsDrawingDefaultsView {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
         )
-    }
-
-    var dockedBottomBar: some View {
-        VStack(spacing: 10) {
-            Divider()
-            toolSelectorGrid
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
-        }
-        .background(HomeSurfaceTheme.elevatedBackground(for: colorScheme))
     }
 
     @ViewBuilder

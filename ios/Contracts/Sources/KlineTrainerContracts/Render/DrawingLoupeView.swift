@@ -199,27 +199,17 @@ final class DrawingLoupeCanvasView: UIView {
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        let reticleColor = (state.snapMatch != nil) ? Self.snapGreen : palette.text.withAlphaComponent(0.6)
+        let reticleColor = (state.snapMatch != nil)
+            ? Self.snapGreen.withAlphaComponent(0.85)
+            : palette.text.withAlphaComponent(0.45)
         reticleColor.setStroke()
-        ctx.setLineWidth(state.snapMatch != nil ? 1.8 : 1.0)
+        ctx.setLineWidth(state.snapMatch != nil ? 1.25 : 1.0)
 
-        let arm: CGFloat = 13.0
-        ctx.move(to: CGPoint(x: center.x - arm, y: center.y))
-        ctx.addLine(to: CGPoint(x: center.x + arm, y: center.y))
-        ctx.move(to: CGPoint(x: center.x, y: center.y - arm))
-        ctx.addLine(to: CGPoint(x: center.x, y: center.y + arm))
+        ctx.move(to: CGPoint(x: bounds.minX, y: center.y))
+        ctx.addLine(to: CGPoint(x: bounds.maxX, y: center.y))
+        ctx.move(to: CGPoint(x: center.x, y: bounds.minY))
+        ctx.addLine(to: CGPoint(x: center.x, y: bounds.maxY))
         ctx.strokePath()
-
-        if state.snapMatch != nil {
-            let radius: CGFloat = 8.5
-            let ring = CGRect(
-                x: center.x - radius,
-                y: center.y - radius,
-                width: radius * 2,
-                height: radius * 2
-            )
-            ctx.strokeEllipse(in: ring)
-        }
     }
 
     private func drawHeaderPills(ctx: CGContext, state: DrawingLoupeState, palette: UIChartPalette) {
@@ -228,13 +218,15 @@ final class DrawingLoupeCanvasView: UIView {
 
         let titleBg = palette.background.withAlphaComponent(0.84)
         let titleFg = palette.text.withAlphaComponent(0.85)
-        drawPill(
-            text: state.headerTitle,
-            origin: CGPoint(x: 8, y: 8),
-            alignRight: false,
-            backgroundColor: titleBg,
-            textColor: titleFg
-        )
+        if let title = state.headerTitle, !title.isEmpty {
+            drawPill(
+                text: title,
+                origin: CGPoint(x: 8, y: 8),
+                alignRight: false,
+                backgroundColor: titleBg,
+                textColor: titleFg
+            )
+        }
 
         if let match = state.snapMatch {
             drawPill(

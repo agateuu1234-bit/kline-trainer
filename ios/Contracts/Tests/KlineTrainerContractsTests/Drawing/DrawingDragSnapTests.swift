@@ -373,7 +373,77 @@ struct DrawingDragSnapTests {
         #expect(resolved?.snapMatch == nil)
     }
 
-    @Test(".horizontal 工具只吸价格且 focalIndex 随 grabPoint；节点出界时受 D137 兜底")
+    @Test("密集 K 线自适应横向吸附半径：4.3pt 密度只吸邻近 K 线，宽间距放宽至 12pt，磁吸期间镜头仍保持连续跟手")
+    func denseCandleAdaptiveHorizontalRadiusAndContinuousCamera() {
+        #expect(DrawingDragSnap.effectiveHorizontalSnapRadius(candleStep: 4.3) == 5.0)
+        #expect(abs(DrawingDragSnap.effectiveHorizontalSnapRadius(candleStep: 12.0) - 7.8) < 1e-6)
+        #expect(DrawingDragSnap.effectiveHorizontalSnapRadius(candleStep: 24.0) == 12.0)
+        #expect(DrawingDragSnap.effectiveHorizontalSnapRadius(candleStep: 0) == 0)
+
+        let denseMapper = Self.mapper(
+            candleStep: 4.3, pixelShift: 0, startIndex: 0, visibleCount: 80,
+            frame: CGRect(x: 0, y: 0, width: 350, height: 225),
+            priceMin: 10.0, priceMax: 25.0, displayScale: 2.0
+        )
+        let candles = [
+            makeCandle(index: 12, open: 15, high: 20.0, low: 12, close: 16)
+        ][...]
+        // At dense 4.3pt spacing, dx = 6.0pt misses (> 5.0pt horizontal threshold, though < 12pt vertical circle)
+        let denseMiss = DrawingDragSnap.nearestPriceSnap(
+            targetPoint: CGPoint(x: denseMapper.indexToX(12) - 6.0, y: denseMapper.priceToY(20.0)),
+            visibleCandles: candles, startIndex: 12, mapper: denseMapper
+        )
+        #expect(denseMiss == nil)
+        // Within 5.0pt (dx = 4.5pt) -> hits index 12 cleanly
+        let denseHit = DrawingDragSnap.nearestPriceSnap(
+            targetPoint: CGPoint(x: denseMapper.indexToX(12) - 4.5, y: denseMapper.priceToY(20.0)),
+            visibleCandles: candles, startIndex: 12, mapper: denseMapper
+        )
+        #expect(denseHit == DrawingSnapMatch(candleIndex: 12, kind: .high, price: 20.0))
+
+        // On wide chart (candleStep = 24), dx = 10pt <= 12pt still hits
+        let wideMapper = Self.mapper(
+            candleStep: 24.0, pixelShift: 0, startIndex: 10, visibleCount: 14,
+            frame: CGRect(x: 0, y: 0, width: 350, height: 225),
+            priceMin: 10.0, priceMax: 25.0, displayScale: 2.0
+        )
+        let wideCandles = [makeCandle(index: 12, open: 15, high: 20.0, low: 12, close: 16)][...]
+        #expect(DrawingDragSnap.nearestPriceSnap(
+            targetPoint: CGPoint(x: wideMapper.indexToX(12) - 10.0, y: wideMapper.priceToY(20.0)),
+            visibleCandles: wideCandles, startIndex: 12, mapper: wideMapper
+        )?.candleIndex == 12)
+
+        // When snapped, payload snaps to exact candle/price while loupeFocus camera stays continuously on finger
+        let base = DrawingAnchor(period: .daily, candleIndex: 12, price: 18.0)
+        let other = DrawingAnchor(period: .daily, candleIndex: 20, price: 14.0)
+        let trend = Self.makeDrawing(toolType: .trend, anchors: [base, other])
+        let baseX = denseMapper.indexToX(12)
+        let owner = DrawingSession.NodeDragOwner(
+            panel: .upper, drawingID: trend.id, anchorIndex: 0,
+            grabPoint: CGPoint(x: baseX, y: denseMapper.priceToY(18.0)),
+            mode: .singleAnchor
+        )
+        let dy = denseMapper.priceToY(20.0) - denseMapper.priceToY(18.0) - 2.0 // slightly above snap price in screen Y
+        let resolved = DrawingNodeDrag.resolvePayload(
+            drawing: trend, owner: owner,
+            translation: CGPoint(x: -1.8, y: dy), // dx = -1.8pt (< 5.0pt horizontal threshold)
+            mapper: denseMapper, tool: TrendLineTool(),
+            visibleCandles: wideCandles, startIndex: 12, snapEnabled: true, snapTargets: .all
+        )
+        #expect(resolved?.snapMatch == DrawingSnapMatch(candleIndex: 12, kind: .high, price: 20.0))
+        if case .single(let snappedAnchor)? = resolved?.payload {
+            #expect(snappedAnchor.candleIndex == 12)
+            #expect(snappedAnchor.price == 20.0)
+        } else {
+            Issue.record("Expected snapped .single payload")
+        }
+        // Camera focalCandleIndex follows finger continuously (not hard-jumped to 12.0), and focalPrice != 20.0
+        let expectedFocalIndex = Double((baseX - 1.8) / 4.3)
+        #expect(abs((resolved?.loupeFocus?.focalCandleIndex ?? 0) - expectedFocalIndex) < 1e-6)
+        #expect((resolved?.loupeFocus?.focalPrice ?? 20.0) != 20.0)
+    }
+
+    @Test(".horizontal 工具只吸价格且 focalIndex 随 grabPoint；镜头跟随连续价位、节点落到吸附价；D137 兜底")
     func horizontalSnapPriceOnlyAndD137Fallback() {
         let m = Self.mapper()
         let candles = [
@@ -408,11 +478,13 @@ struct DrawingDragSnapTests {
         } else {
             Issue.record("Expected .single payload for horizontal snap")
         }
-        #expect(resolved?.loupeFocus?.focalCandleIndex == 18.0)
-        #expect(resolved?.loupeFocus?.focalPrice == 22.0)
+        let smoothedY = DrawingDragSnap.smoothedVerticalTranslation(dy)
+        let continuousPrice = 20.6 + DrawingNodeDrag.anchorDelta(translation: CGPoint(x: 0, y: smoothedY), mapper: m)!.price
+        #expect(abs((resolved?.loupeFocus?.focalCandleIndex ?? 0) - 18.0) < 1e-6)
+        #expect(abs((resolved?.loupeFocus?.focalPrice ?? 0) - continuousPrice) < 1e-9)
     }
 
-    @Test(".timeRulerHorizontal 5pt 量化 + H/L 磁吸（拒与另一端同柱）+ 焦点锁定移动端点与同步价位")
+    @Test(".timeRulerHorizontal 连续跟随 + H/L 磁吸（拒与另一端同柱）+ 焦点连续跟手、节点同步吸附价位")
     func timeRulerQuantizeSnapAndFocalPoint() {
         let m = Self.mapper()
         let candles = [
@@ -445,8 +517,10 @@ struct DrawingDragSnapTests {
         } else {
             Issue.record("Expected .all payload for timeRuler")
         }
-        #expect(snapped?.loupeFocus?.focalCandleIndex == 17.0)
-        #expect(snapped?.loupeFocus?.focalPrice == 22.5)
+        let smoothedY = DrawingDragSnap.smoothedVerticalTranslation(dyToHigh17)
+        let continuousPrice = 18.0 + DrawingNodeDrag.anchorDelta(translation: CGPoint(x: dxTo17, y: smoothedY), mapper: m)!.price
+        #expect(abs((snapped?.loupeFocus?.focalCandleIndex ?? 0) - 17.0) < 1e-6)
+        #expect(abs((snapped?.loupeFocus?.focalPrice ?? 0) - continuousPrice) < 1e-9)
     }
 
     @Test("全工具放大镜边界：9 节点工具 & .cycle 触发；.fib & .textTranslate 不触发；translation == .zero 合法聚焦")

@@ -474,6 +474,19 @@
   3. iOS Simulator App `xcodebuild build`（`generic/platform=iOS Simulator`, `CODE_SIGNING_ALLOWED=NO`）
   4. `./scripts/quality-check.sh --swift --incremental --base origin/main --enforce-mode lint`
 
+### P4.1b 交互与倍率精细化补充（D203）
+
+1. **D203.1 密集 K 线自适应横向磁吸 + 镜头连续跟随**：
+   - `DrawingDragSnap` 新增 `minHorizontalSnapRadiusPt = 5.0`、`horizontalSnapStepRatio = 0.65` 与 `effectiveHorizontalSnapRadius(candleStep:verticalThresholdPt:)`，将横向命中窗口限定为 `min(verticalThresholdPt, max(candleStep * 0.65, 5.0))`，防止一屏 80 根密集 K 线（步距 ~`4.3pt`）跨 5~6 根 K 线抢吸。
+   - `DrawingNodeDrag` 在命中吸附时仅把画线节点 `payload` 吸到目标 K 线价位，放大镜镜头 `(focalCandleIndex, focalPrice)` 始终跟随连续手指位置平滑推进，彻底消除跨 K 线跳格顿挫。
+2. **D203.2 放大镜横纵真等比放大 + 首页 80 根密度校准**：
+   - `DrawingLoupeLayout.zoomedMapper` 按 `loupeBounds.height / sourceViewport.mainChartFrame.height` 缩放纵向价格跨度，保证横纵方向均为精确 `M` 倍。
+   - `buildPreviewState` 兜底样本校准为 80 根确定性 K 线（视口 `350×225`，`candleStep = 4.375pt`，`focalCandleIndex = 58.0`），与训练局默认密度 1:1 一致。
+3. **D203.3 放大镜极简视觉规范**：
+   - 移除 `DrawingLoupeView` 准星中心额外的 `8.5pt` 绿色圆环，仅保留画线真实节点手柄与贯穿整个放大镜边界的全幅十字准星（`bounds.minX...maxX`、`bounds.minY...maxY`）；移除左上角 `"局部放大"` / `"放大预览"` 文字胶囊（`DrawingLoupeState.headerTitle` 默认 `nil`），吸附状态通过准星/边框高亮与右上角 `"吸附 H/L/O/C %.2f"` 角标呈现。
+4. **D203.4 首页「画线设置」两大框排布**：
+   - 移除 `SettingsDrawingDefaultsView` 底部悬停条 `dockedBottomBar`，整页合并为上下「画线参数」「吸附与放大镜」两大卡片；「画线参数」卡内按「6+5 工具图标网格 → 预览画布 → 样式参数」顺序排列（方案 A）。
+
 ---
 
 ## §2 并行隔离与禁止修改清单

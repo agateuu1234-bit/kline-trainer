@@ -516,21 +516,18 @@ public enum DrawingNodeDrag {
             }
         }
 
-        let focalIndex: Double
-        if drawing.toolType == .horizontal {
-            focalIndex = finalMatch.map { Double($0.candleIndex) }
-                ?? continuousFocalIndex(baseX: owner.grabPoint.x, rawTranslationX: rawTranslation.x, mapper: mapper)
-        } else {
-            focalIndex = finalMatch != nil
-                ? Double(finalAnchor.candleIndex)
-                : continuousFocalIndex(baseX: baseX, rawTranslationX: rawTranslation.x, mapper: mapper)
-        }
+        let focalBaseX = (drawing.toolType == .horizontal) ? owner.grabPoint.x : baseX
+        let focalIndex = continuousFocalIndex(
+            baseX: focalBaseX,
+            rawTranslationX: rawTranslation.x,
+            mapper: mapper
+        )
         return ResolvedNodeDrag(
             payload: .single(finalAnchor),
             snapMatch: finalMatch,
             loupeFocus: DrawingLoupeFocus(
                 focalCandleIndex: focalIndex,
-                focalPrice: finalAnchor.price,
+                focalPrice: smoothedAnchor.price,
                 draggingNodeIndex: owner.anchorIndex
             )
         )
@@ -593,16 +590,17 @@ public enum DrawingNodeDrag {
             }
         }
 
-        let movedFinal = finalAnchors[owner.anchorIndex]
-        let focalIndex = (finalMatch != nil)
-            ? Double(movedFinal.candleIndex)
-            : continuousFocalIndex(baseX: baseX, rawTranslationX: rawTranslation.x, mapper: mapper)
+        let focalIndex = continuousFocalIndex(
+            baseX: baseX,
+            rawTranslationX: rawTranslation.x,
+            mapper: mapper
+        )
         return ResolvedNodeDrag(
             payload: .all(finalAnchors),
             snapMatch: finalMatch,
             loupeFocus: DrawingLoupeFocus(
                 focalCandleIndex: focalIndex,
-                focalPrice: movedFinal.price,
+                focalPrice: smoothedAnchors[owner.anchorIndex].price,
                 draggingNodeIndex: owner.anchorIndex
             )
         )
@@ -649,15 +647,17 @@ public enum DrawingNodeDrag {
             }
         }
 
-        let focalIndex = (finalMatch != nil)
-            ? Double(finalTail.candleIndex)
-            : continuousFocalIndex(baseX: baseX, rawTranslationX: rawTranslation.x, mapper: mapper)
+        let focalIndex = continuousFocalIndex(
+            baseX: baseX,
+            rawTranslationX: rawTranslation.x,
+            mapper: mapper
+        )
         return ResolvedNodeDrag(
             payload: .textGeometry(anchor: baseAnchor, tailAnchor: finalTail),
             snapMatch: finalMatch,
             loupeFocus: DrawingLoupeFocus(
                 focalCandleIndex: focalIndex,
-                focalPrice: finalTail.price,
+                focalPrice: smoothedTail.price,
                 draggingNodeIndex: DrawingNodeGeometry.textTailNodeIndex
             )
         )

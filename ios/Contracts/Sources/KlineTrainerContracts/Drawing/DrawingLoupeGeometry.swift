@@ -19,7 +19,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let showCycleVerticalGuide: Bool
     public let displayScale: CGFloat
     public let timeRulerDays: [DrawingID: Int]
-    public let headerTitle: String
+    public let headerTitle: String?
     public let trailingBadgeText: String?
 
     public init(
@@ -37,7 +37,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
         showCycleVerticalGuide: Bool,
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
-        headerTitle: String = "局部放大",
+        headerTitle: String? = nil,
         trailingBadgeText: String? = nil
     ) {
         self.sourcePanel = sourcePanel
@@ -103,7 +103,7 @@ public enum DrawingLoupeLayout {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    /// 构造放大镜局部 2.2x `CoordinateMapper`，将 `(focalCandleIndex, focalPrice)` 精确映射至 `loupeBounds` 中心。
+    /// 构造放大镜局部 `CoordinateMapper`，将 `(focalCandleIndex, focalPrice)` 精确映射至 `loupeBounds` 中心，保持横纵真实等比放大。
     public static func zoomedMapper(
         sourceViewport: ChartViewport,
         focalCandleIndex: Double,
@@ -117,6 +117,8 @@ public enum DrawingLoupeLayout {
               displayScale.isFinite, displayScale > 0,
               loupeBounds.width.isFinite, loupeBounds.height.isFinite,
               loupeBounds.width > 0, loupeBounds.height > 0,
+              sourceViewport.mainChartFrame.height.isFinite,
+              sourceViewport.mainChartFrame.height > 0,
               sourceViewport.geometry.candleStep.isFinite,
               sourceViewport.geometry.candleStep > 0
         else { return nil }
@@ -136,7 +138,9 @@ public enum DrawingLoupeLayout {
             - CGFloat(focalCandleIndex - Double(sourceViewport.startIndex)) * zoomedStep
         guard pixelShift.isFinite else { return nil }
 
-        let halfPriceSpan = (srcSpan / Double(magnification)) * 0.5
+        let heightRatio = Double(loupeBounds.height / sourceViewport.mainChartFrame.height)
+        let halfPriceSpan = (srcSpan * heightRatio / Double(magnification)) * 0.5
+        guard halfPriceSpan.isFinite, halfPriceSpan > 0 else { return nil }
         let zoomedRange = PriceRange(min: focalPrice - halfPriceSpan, max: focalPrice + halfPriceSpan)
         let vp = ChartViewport(
             startIndex: sourceViewport.startIndex,
@@ -187,7 +191,7 @@ public enum DrawingLoupeLayout {
         )
     }
 
-    /// P4.1（D198.1）：构造实时放大倍率预览快照；当无有效真实主图上下文时自动回退 16 根确定性示例蜡烛。
+    /// P4.1（D198.1）：构造实时放大倍率预览快照；无有效主图上下文时回退 80 根确定性示例蜡烛（对齐训练局默认密度）。
     public static func buildPreviewState(
         scheme: AppColorScheme,
         magnification: CGFloat,
@@ -203,6 +207,7 @@ public enum DrawingLoupeLayout {
            let candles = visibleCandles,
            !candles.isEmpty,
            vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0,
+           vp.mainChartFrame.height.isFinite, vp.mainChartFrame.height > 0,
            vp.priceRange.min.isFinite, vp.priceRange.max.isFinite,
            vp.priceRange.max > vp.priceRange.min {
             let focusOffset = min(candles.count - 1, max(0, candles.count - 3))
@@ -224,7 +229,7 @@ public enum DrawingLoupeLayout {
                     snapMatch: nil,
                     showCycleVerticalGuide: false,
                     displayScale: safeScale,
-                    headerTitle: "放大预览",
+                    headerTitle: nil,
                     trailingBadgeText: badge
                 )
             }
@@ -233,16 +238,18 @@ public enum DrawingLoupeLayout {
         let fallback = previewFallbackCandles
         let minLow = fallback.map(\.low).min() ?? 98.0
         let maxHigh = fallback.map(\.high).max() ?? 108.0
-        let pad = max((maxHigh - minLow) * 0.12, 0.5)
+        let pad = max((maxHigh - minLow) * 0.08, 0.5)
+        let fallbackWidth: CGFloat = 350.0
+        let step = fallbackWidth / CGFloat(fallback.count)
         let fallbackViewport = ChartViewport(
             startIndex: 0,
             visibleCount: fallback.count,
             pixelShift: 0,
-            geometry: ChartGeometry(candleStep: 12, candleWidth: 8.4, gap: 3.6),
+            geometry: ChartGeometry(candleStep: step, candleWidth: step * 0.7, gap: step * 0.3),
             priceRange: PriceRange(min: minLow - pad, max: maxHigh + pad),
-            mainChartFrame: CGRect(x: 0, y: 0, width: 320, height: 180)
+            mainChartFrame: CGRect(x: 0, y: 0, width: fallbackWidth, height: 225)
         )
-        let focusCandle = fallback[11]
+        let focusCandle = fallback[58]
         return DrawingLoupeState(
             sourcePanel: .upper,
             scheme: scheme,
@@ -252,56 +259,52 @@ public enum DrawingLoupeLayout {
             drawings: [],
             draggingDrawingID: nil,
             draggingNodeIndex: nil,
-            focalCandleIndex: 11.0,
+            focalCandleIndex: 58.0,
             focalPrice: (focusCandle.high + focusCandle.low) * 0.5,
             snapMatch: nil,
             showCycleVerticalGuide: false,
             displayScale: safeScale,
-            headerTitle: "放大预览",
+            headerTitle: nil,
             trailingBadgeText: badge
         )
     }
 
     private static let previewFallbackCandles: [KLineCandle] = {
-        let ohlc: [(Double, Double, Double, Double)] = [
-            (100.2, 101.5, 99.6, 101.0),
-            (101.0, 102.2, 100.4, 101.8),
-            (101.8, 102.0, 100.5, 100.9),
-            (100.9, 101.6, 99.8, 100.3),
-            (100.3, 102.4, 100.0, 102.1),
-            (102.1, 103.5, 101.7, 103.0),
-            (103.0, 103.8, 102.2, 102.5),
-            (102.5, 104.1, 102.1, 103.9),
-            (103.9, 105.0, 103.3, 104.6),
-            (104.6, 104.9, 103.0, 103.4),
-            (103.4, 104.5, 102.8, 104.2),
-            (104.2, 106.0, 103.6, 105.4),
-            (105.4, 106.4, 104.8, 105.1),
-            (105.1, 105.9, 104.3, 105.7),
-            (105.7, 107.1, 105.2, 106.6),
-            (106.6, 107.4, 105.8, 106.2)
-        ]
-        return ohlc.enumerated().map { idx, tuple in
-            KLineCandle(
-                period: .m3,
-                datetime: Int64(1_700_000_000 + idx * 180),
-                open: tuple.0,
-                high: tuple.1,
-                low: tuple.2,
-                close: tuple.3,
-                volume: 1_000 + Int64(idx * 50),
-                amount: nil,
-                ma66: nil,
-                bollUpper: nil,
-                bollMid: nil,
-                bollLower: nil,
-                macdDiff: nil,
-                macdDea: nil,
-                macdBar: nil,
-                globalIndex: idx,
-                endGlobalIndex: idx
+        var arr: [KLineCandle] = []
+        arr.reserveCapacity(80)
+        var prevClose = 100.0
+        for idx in 0..<80 {
+            let x = Double(idx)
+            let wave = sin(x * 0.27) * 1.4 + cos(x * 0.13) * 0.8 + (x / 80.0) * 4.5
+            let open = prevClose
+            let target = 100.0 + wave
+            let close = open + (target - open) * 0.65 + sin(x * 1.9) * 0.45
+            let high = max(open, close) + 0.35 + abs(sin(x * 2.3)) * 0.65
+            let low = min(open, close) - 0.35 - abs(cos(x * 1.7)) * 0.6
+            arr.append(
+                KLineCandle(
+                    period: .m3,
+                    datetime: Int64(1_700_000_000 + idx * 180),
+                    open: open,
+                    high: high,
+                    low: low,
+                    close: close,
+                    volume: 1_000 + Int64(idx * 50),
+                    amount: nil,
+                    ma66: nil,
+                    bollUpper: nil,
+                    bollMid: nil,
+                    bollLower: nil,
+                    macdDiff: nil,
+                    macdDea: nil,
+                    macdBar: nil,
+                    globalIndex: idx,
+                    endGlobalIndex: idx
+                )
             )
+            prevClose = close
         }
+        return arr
     }()
 
     // 兄弟构造拷贝助手位于 DrawingNodeDrag.candidateWithAnchors / candidateWithTail（遵守不改 DrawingObject 契约）。
