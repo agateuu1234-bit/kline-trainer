@@ -42,4 +42,26 @@ struct HomeViewSourceCompatTests {
         )
         let _: HomeView = HomeView(content: makeContent(), actions: actions)
     }
+
+    @Test("HomePrimaryActions 支持 4 参 onOpenAnalytics 且保持 HomeView 为 bare concrete 类型")
+    @MainActor func bareConcreteTypeAndAnalyticsPrimaryAction() {
+        var analyticsTapped = false
+        let actions = HomeViewActions(
+            primary: HomePrimaryActions(
+                onStartTraining: {},
+                onContinueTraining: {},
+                onSelectRecord: { _ in },
+                onOpenAnalytics: { analyticsTapped = true }
+            ),
+            settings: HomeSettingsNavigationActions(
+                onOpenSettings: {},
+                onOpenCacheManagement: {},
+                onOpenInitialCapital: {},
+                onRecoverSettings: {}
+            )
+        )
+        let _: HomeView = HomeView(content: makeContent(), actions: actions)
+        actions.primary.onOpenAnalytics()
+        #expect(analyticsTapped == true)
+    }
 }

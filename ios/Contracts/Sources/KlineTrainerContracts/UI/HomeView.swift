@@ -11,15 +11,18 @@ public struct HomePrimaryActions {
     public let onStartTraining: () -> Void
     public let onContinueTraining: () -> Void
     public let onSelectRecord: (Int64) -> Void
+    public let onOpenAnalytics: () -> Void
 
     public init(
         onStartTraining: @escaping () -> Void,
         onContinueTraining: @escaping () -> Void,
-        onSelectRecord: @escaping (Int64) -> Void
+        onSelectRecord: @escaping (Int64) -> Void,
+        onOpenAnalytics: @escaping () -> Void = {}
     ) {
         self.onStartTraining = onStartTraining
         self.onContinueTraining = onContinueTraining
         self.onSelectRecord = onSelectRecord
+        self.onOpenAnalytics = onOpenAnalytics
     }
 }
 
@@ -94,7 +97,8 @@ public struct HomeView: View {
                 HomeAssetCardView(
                     content: content,
                     isPrivacyHidden: $isPrivacyHidden,
-                    onOpenInitialCapital: actions.settings.onOpenInitialCapital
+                    onOpenInitialCapital: actions.settings.onOpenInitialCapital,
+                    onOpenAnalytics: actions.primary.onOpenAnalytics
                 )
                 primaryCTASection
                 HomeHistorySection(

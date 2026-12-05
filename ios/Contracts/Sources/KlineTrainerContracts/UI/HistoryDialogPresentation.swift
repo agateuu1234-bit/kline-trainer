@@ -45,3 +45,24 @@ public enum HistoryDialogPresentation {
         dismissedModalId == "settings"
     }
 }
+
+public enum AppNavigationDestination: Hashable, Sendable {
+    case analytics
+    case training
+}
+
+public enum AppNavigationPathReducer {
+    public static func desiredPath(
+        isAnalyticsPresented: Bool,
+        isTrainingActive: Bool
+    ) -> [AppNavigationDestination] {
+        var path: [AppNavigationDestination] = []
+        if isAnalyticsPresented {
+            path.append(.analytics)
+        }
+        if isTrainingActive {
+            path.append(.training)
+        }
+        return path
+    }
+}
