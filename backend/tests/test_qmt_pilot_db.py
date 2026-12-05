@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import fnmatch
 import hashlib
 from pathlib import Path
 import sys
@@ -347,31 +348,44 @@ def _assert_unique_compose_step(steps: list[dict], subcmd: str, expected_if: str
     assert matched[0].get("if") == expected_if
 
 
-def test_schema_smoke_wires_pilot_pg_integration() -> None:
-    """回归守卫：schema-smoke.yml 必须将 pilot_pg_integration.py 接到隔离 PG 15.12 job。"""
+def _load_schema_smoke_doc() -> dict:
     workflow_path = REPO_ROOT / ".github/workflows/schema-smoke.yml"
     doc = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     assert isinstance(doc, dict)
+    return doc
 
+
+def _single_pattern_matches(rel_path: str, pat: str) -> bool:
+    if pat.endswith("/**"):
+        prefix = pat[:-3]
+        return rel_path == prefix or rel_path.startswith(prefix + "/")
+    return fnmatch.fnmatchcase(rel_path, pat)
+
+
+def _assert_schema_smoke_triggers(doc: dict, required_files: tuple[str, ...]) -> dict:
+    assert doc.get("permissions") == {"contents": "read"}
     on_section = doc.get("on", doc.get(True))
     assert isinstance(on_section, dict)
-    pr_paths = set((on_section.get("pull_request") or {}).get("paths") or [])
-    expected_paths = {
-        "backend/sql/**",
-        "backend/docker-compose.pilot.yml",
-        "backend/qmt_pilot_db.py",
-        "backend/requirements.txt",
-        "backend/requirements-test.txt",
-        "backend/tests/pilot_pg_integration.py",
-        ".github/workflows/schema-smoke.yml",
-    }
-    assert expected_paths <= pr_paths, f"missing trigger paths: {sorted(expected_paths - pr_paths)}"
     assert (on_section.get("push") or {}).get("branches") == ["main"]
-
+    pr_paths = set((on_section.get("pull_request") or {}).get("paths") or [])
+    missing = [
+        path
+        for path in required_files
+        if not any(_single_pattern_matches(path, p) for p in pr_paths)
+    ]
+    assert not missing, f"missing trigger coverage: {missing}"
     jobs = doc.get("jobs") or {}
-    assert {"postgres-runtime-smoke", "sqlite-runtime-smoke", "pilot-pg-integration"} <= set(jobs)
+    assert {
+        "postgres-runtime-smoke",
+        "sqlite-runtime-smoke",
+        "pilot-pg-integration",
+        "publish-compose-e2e",
+        "linux-bind-mount-integration",
+    } <= set(jobs)
+    return jobs
 
-    steps = jobs["pilot-pg-integration"].get("steps") or []
+
+def _assert_standard_python_job_setup(steps: list[dict]) -> None:
     uses_list = [s.get("uses") for s in steps if s.get("uses")]
     assert "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683" in uses_list
     setup_py = [
@@ -382,12 +396,108 @@ def test_schema_smoke_wires_pilot_pg_integration() -> None:
     assert len(setup_py) == 1
     assert (setup_py[0].get("with") or {}).get("python-version") == "3.11"
 
-    _assert_unique_compose_step(steps, "up -d --wait", None)
-    _assert_unique_compose_step(steps, "logs", "failure()")
-    _assert_unique_compose_step(steps, "down -v", "always()")
 
-    run_steps = _steps_with_run(steps, "backend/tests/pilot_pg_integration.py")
+def _assert_deps_installed(steps: list[dict], needles: tuple[str, ...]) -> None:
+    dep_steps = _steps_with_run(steps, "python -m pip install")
+    assert len(dep_steps) == 1
+    script = dep_steps[0]["run"]
+    assert "set -euo pipefail" in script
+    for needle in needles:
+        assert needle in script
+
+
+def _assert_junit_zero_skip_step(steps: list[dict], target_test: str) -> str:
+    run_steps = _steps_with_run(steps, target_test)
     assert len(run_steps) == 1
     run_script = run_steps[0]["run"]
     for token in ("--junitxml", "exit $rc", "skipped", "failures", "errors", "tests"):
+        assert token in run_script
+    return run_script
+
+
+def test_schema_smoke_wires_pilot_pg_integration() -> None:
+    """回归守卫：schema-smoke.yml 必须将 pilot_pg_integration.py 接到隔离 PG 15.12 job。"""
+    doc = _load_schema_smoke_doc()
+    jobs = _assert_schema_smoke_triggers(
+        doc,
+        (
+            "backend/sql/schema.sql",
+            "backend/sql/pilot_schema.sql",
+            "backend/docker-compose.pilot.yml",
+            "backend/qmt_pilot_db.py",
+            "backend/requirements.txt",
+            "backend/requirements-test.txt",
+            "backend/tests/pilot_pg_integration.py",
+            ".github/workflows/schema-smoke.yml",
+        ),
+    )
+    steps = jobs["pilot-pg-integration"].get("steps") or []
+    _assert_standard_python_job_setup(steps)
+    _assert_deps_installed(steps, ("pytest==", "asyncpg=="))
+    _assert_unique_compose_step(steps, "up -d --wait", None)
+    _assert_unique_compose_step(steps, "logs", "failure()")
+    _assert_unique_compose_step(steps, "down -v", "always()")
+    _assert_junit_zero_skip_step(steps, "backend/tests/pilot_pg_integration.py")
+
+
+def test_schema_smoke_wires_publish_compose_e2e() -> None:
+    """回归守卫：schema-smoke.yml 必须将 publish_compose_e2e.py 接到完整 Compose E2E job。"""
+    doc = _load_schema_smoke_doc()
+    jobs = _assert_schema_smoke_triggers(
+        doc,
+        (
+            "backend/docker-compose.yml",
+            "backend/docker-compose.pilot.yml",
+            "backend/Dockerfile",
+            "backend/requirements.txt",
+            "backend/requirements-api.txt",
+            "backend/requirements-test.txt",
+            "backend/app/routes.py",
+            "backend/qmt_pilot.py",
+            "backend/publish_export.py",
+            "backend/publish_import.py",
+            "backend/tests/publish_compose_e2e.py",
+            "backend/tests/_qmt_fixtures.py",
+            ".github/workflows/schema-smoke.yml",
+        ),
+    )
+    job = jobs["publish-compose-e2e"]
+    assert job.get("name") == "Publish Compose E2E"
+    steps = job.get("steps") or []
+    _assert_standard_python_job_setup(steps)
+    _assert_deps_installed(steps, ("pytest==", "pandas==", "numpy==", "asyncpg=="))
+    _assert_unique_compose_step(steps, "up -d --wait", None)
+    _assert_unique_compose_step(steps, "logs", "failure()")
+    _assert_unique_compose_step(steps, "down -v", "always()")
+    _assert_junit_zero_skip_step(steps, "backend/tests/publish_compose_e2e.py")
+
+
+def test_schema_smoke_wires_linux_bind_mount_integration() -> None:
+    """回归守卫：schema-smoke.yml 必须在隔离 mount namespace 下执行真实 Linux bind-mount 测试。"""
+    doc = _load_schema_smoke_doc()
+    jobs = _assert_schema_smoke_triggers(
+        doc,
+        (
+            "backend/qmt_staging.py",
+            "backend/qmt_staging_fs.py",
+            "backend/qmt_staging_recovery.py",
+            "backend/qmt_fsroot.py",
+            "backend/requirements-test.txt",
+            "backend/tests/linux_bind_mount_integration.py",
+            ".github/workflows/schema-smoke.yml",
+        ),
+    )
+    job = jobs["linux-bind-mount-integration"]
+    assert job.get("name") == "Linux bind-mount fence integration"
+    steps = job.get("steps") or []
+    _assert_standard_python_job_setup(steps)
+    _assert_deps_installed(steps, ("pytest==", "pandas==", "numpy=="))
+    run_script = _assert_junit_zero_skip_step(
+        steps, "backend/tests/linux_bind_mount_integration.py"
+    )
+    for token in (
+        "sudo unshare --mount --propagation private",
+        " -B ",
+        "-p no:cacheprovider",
+    ):
         assert token in run_script
