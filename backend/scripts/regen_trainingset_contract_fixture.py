@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""重新生成跨端契约 fixture（spec §4.1）。
+"""重新生成 v3 跨端契约 fixture（`999003.SZ_1774972800.zip`，spec §4.1）。
 
-⚠️ **重新生成 = 改契约。** 这份 zip 是「当前生成器输出 / 已提交 fixture / App 侧读取链路」
-   三方共同钉住的**同一件**产物；它一变，切片二的 App 侧链路必须重跑。
+⚠️ **重新生成 = 改契约。** 这份 zip 是「当前生成器输出 / 已提交 v3 fixture / A3 (v3-iOS) 读取链路」
+   三方共同钉住的**同一件**产物；它一变，A3 侧读取链路必须重跑。
 ⛔ **不得**为了让 `test_committed_fixture_matches_current_generator` 变绿而顺手跑本脚本 ——
    那道闸红了说明**生成器行为变了**，先判断那是不是有意的改动。
+   旧 v2 fixture `999002.SZ_1774972800.zip` 由 iOS CI 消费，在 A3 迁移前保持只读不动。
 
 用法（在仓库任意目录）：
     python3 backend/scripts/regen_trainingset_contract_fixture.py
@@ -57,7 +58,7 @@ def main() -> int:
         print("  内容与原先**逐字节相同**")
     else:
         print(f"  ⚠️ 内容变了（原 {len(old)} 字节）—— 这是**契约变更**，"
-              f"切片二的 App 侧读取链路必须重跑")
+              f"A3 (v3-iOS) App 侧读取链路必须重跑")
     return 0
 
 
