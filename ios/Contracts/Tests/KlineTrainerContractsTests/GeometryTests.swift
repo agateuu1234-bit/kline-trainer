@@ -582,6 +582,42 @@ struct CoordinateMapperTests {
         #expect(m1.indexToX(1) == 0)
         #expect(abs(m3.indexToX(1) - (1.0/3.0)) < 1e-9)
     }
+
+    @Test("B1：少根数右对齐大 pixelShift 下 CoordinateMapper 往返恒等且与 IndicatorMapper 对齐")
+    func rightAlignedLargePixelShiftRoundTripAndIndicatorAlignment() {
+        for count in [1, 10, 79] {
+            let cs = (0..<count).map { i in
+                KLineCandle(period: .monthly, datetime: Int64(i) * 86400,
+                            open: 10, high: 11, low: 9, close: 10.5,
+                            volume: 100, amount: nil, ma66: nil,
+                            bollUpper: nil, bollMid: nil, bollLower: nil,
+                            macdDiff: nil, macdDea: nil, macdBar: nil,
+                            globalIndex: i, endGlobalIndex: i)
+            }
+            let ps = PanelViewState(period: .monthly, interactionMode: .autoTracking,
+                                    visibleCount: 80, offset: 0, revision: 0)
+            for width in [CGFloat(820), 800, 390, 375] {
+                let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+                let frames = ChartPanelFrames.split(in: bounds)
+                let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: count - 1, bounds: bounds)
+                let expectedStep = width / 82
+                #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
+                for scale in [CGFloat(1), 2, 3] {
+                    let coord = CoordinateMapper(viewport: vp, displayScale: scale)
+                    let ind = IndicatorMapper(frame: frames.volumeChart,
+                                              valueRange: .make(values: [0, 100]),
+                                              geometry: vp.geometry, viewport: vp, displayScale: scale)
+                    for i in [0, count / 2, count - 1] {
+                        let x = coord.indexToX(i)
+                        #expect(coord.xToIndex(x) == i)
+                        #expect(coord.nearestIndex(forX: x) == i)
+                        #expect(ind.indexToX(i) == x)
+                    }
+                    #expect(abs(coord.indexToX(count - 1) - (width - 1.5 * expectedStep)) <= (0.5 / scale) + 1e-6)
+                }
+            }
+        }
+    }
 }
 
 @Suite("IndicatorMapper")

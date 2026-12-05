@@ -29,16 +29,18 @@ struct RenderStateBuilderTests {
     }
 
     static let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
-    // split: mainChart width=800 height=360；candleStep=800/80=10；candleWidth=7；gap=3
+    // split: mainChart width=800 height=360；B1: target+2 槽位 → candleStep=800/82；margin=1.5*step
 
-    @Test("几何：固定 80 分母 → candleStep/candleWidth/gap")
+    @Test("几何：target+2 槽位 → candleStep/candleWidth/gap/pixelShift")
     func geometry() {
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(), candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
-        #expect(abs(vp.geometry.candleStep - 10) < 1e-9)
-        #expect(abs(vp.geometry.candleWidth - 7) < 1e-9)
-        #expect(abs(vp.geometry.gap - 3) < 1e-9)
+        let expectedStep = CGFloat(800) / 82
+        #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
+        #expect(abs(vp.geometry.candleWidth - expectedStep * 0.7) < 1e-9)
+        #expect(abs(vp.geometry.gap - expectedStep * 0.3) < 1e-9)
+        #expect(abs(vp.pixelShift - 1.5 * expectedStep) < 1e-9)
         #expect(abs(vp.mainChartFrame.width - 800) < 1e-9)
         #expect(abs(vp.mainChartFrame.height - 360) < 1e-9)
     }
@@ -63,16 +65,19 @@ struct RenderStateBuilderTests {
         #expect(10 - vp.startIndex == 10)
     }
 
-    @Test("锚定(c)：count<80 且 currentIdx==count-1（短聚合面板最新根）→ startIndex==0，非物理右缘")
+    @Test("锚定(c)：count<80 且 currentIdx==count-1（短聚合面板最新根）→ startIndex==0，B1 右对齐至右安全边线")
     func anchorShortHistory() {
         let cs = Self.candles(period: .m60, count: 30)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(period: .m60), candles: cs, tick: 29, bounds: Self.bounds)
+        let expectedStep = CGFloat(800) / 82
+        let expectedShift = (1.5 + 50) * expectedStep   // margin + (80 - 30) 左侧空槽
         #expect(vp.startIndex == 0)
         #expect(vp.visibleCount == 30)
         #expect(29 - vp.startIndex == 29)
         #expect(29 < RenderStateBuilder.defaultVisibleCount - 1)
-        #expect(abs(vp.geometry.candleStep - 10) < 1e-9)
+        #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
+        #expect(abs(vp.pixelShift - expectedShift) < 1e-9)
     }
 
     @Test("priceRange：用可见切片经 PriceRange.calculate（按可见振幅留白）")
@@ -94,67 +99,71 @@ struct RenderStateBuilderTests {
         #expect(vp.visibleCount == 50)
     }
 
-    // count=200, tick=150 → baseStartIndex=71, candleStep=10, upperBound=max(0,baseStartIndex)=71（reveal）
-    @Test("offset：中段正 offset → wholeShift + pixelShift 余量")
+    // count=200, tick=150 → baseStartIndex=71, candleStep=800/82, upperBound=71（reveal）
+    @Test("offset：中段正 offset → wholeShift + margin + scrollShift 余量")
     func offsetMidScroll() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 25), candles: cs, tick: 150, bounds: Self.bounds)
-        // wholeShift=floor(25/10)=2 → startIndex=71-2=69（非边界）；pixelShift=25-20=5
-        #expect(vp.startIndex == 69)
-        #expect(abs(vp.pixelShift - 5) < 1e-9)
+        let step = vp.geometry.candleStep
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: step)
+        let wholeShift = Int((25 / step).rounded(.down))
+        #expect(vp.startIndex == 71 - wholeShift)
+        #expect(abs(vp.pixelShift - (margin + (25 - CGFloat(wholeShift) * step))) < 1e-9)
     }
 
-    @Test("offset：负 offset（前向/朝新）→ clamp 回 autoTracking（reveal 禁前窥）")
+    @Test("offset：负 offset（前向/朝新）→ clamp 回 autoTracking（reveal 禁前窥），仅保安全留白")
     func offsetNegative() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: -25), candles: cs, tick: 150, bounds: Self.bounds)
-        // reveal：upperBound=max(0,baseStartIndex)=71；wholeShift=floor(-2.5)=-3 → unclamped=74 → clamp 71
-        //（前向滚动不可越当前 tick）；startIndex==71==upperBound → pixelShift 边 pin=0
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: vp.geometry.candleStep)
         #expect(vp.startIndex == 71)
-        #expect(vp.pixelShift == 0)
+        #expect(abs(vp.pixelShift - margin) < 1e-9)
     }
 
-    @Test("最老边 overscroll（R1b-wire B4，P7 变更）：offset 顶过 maxOffset → startIndex==0 + pixelShift==offset−maxOffset")
+    @Test("最老边 overscroll（R1b-wire B4，B1 含安全留白）：offset 顶过 maxOffset → startIndex==0 + pixelShift==margin+(offset−maxOffset)")
     func saturateLeftClamped() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 750), candles: cs, tick: 150, bounds: Self.bounds)
-        // wholeShift=75 → unclamped=71-75=-4 → clamp 0；offset 750 > maxOffset 710 → B4 overscroll 间隙（旧为 pin 0）。
-        // P7：drag 经 B3 full-clamp 后 ≤maxOffset 不可达此态；offset>maxOffset 仅来自 bounce → B4 单边渲间隙。
+        let step = vp.geometry.candleStep
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: step)
+        let maxOffset = RenderStateBuilder.roundTripEdge(integer: 71, step: step)
         #expect(vp.startIndex == 0)
-        #expect(vp.pixelShift == 40)   // 750 − 710（最老边 overscroll）
+        #expect(abs(vp.pixelShift - (margin + (750 - maxOffset))) < 1e-9)
     }
 
-    @Test("饱和(前向/朝新越界)：负大 offset → clamp 到 autoTracking（reveal），pixelShift=0")
+    @Test("饱和(前向/朝新越界)：负大 offset → clamp 到 autoTracking（reveal），仅保安全留白")
     func saturateRightClamped() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: -600), candles: cs, tick: 150, bounds: Self.bounds)
-        // reveal：upperBound=max(0,71)=71；wholeShift=floor(-60)=-60 → unclamped=131 → clamp 71（不越当前 tick）
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: vp.geometry.candleStep)
         #expect(vp.startIndex == 71)
-        #expect(vp.pixelShift == 0)
+        #expect(abs(vp.pixelShift - margin) < 1e-9)
     }
 
-    @Test("最老边恰过界（R1b-wire B4，P7 变更）：offset=715>maxOffset → startIndex==0 + pixelShift==5")
+    @Test("最老边恰过界（R1b-wire B4，B1 含安全留白）：offset=maxOffset+5 → startIndex==0 + pixelShift==margin+5")
     func saturateLeftExactBoundary() {
         let cs = Self.candles(period: .m3, count: 200)
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: step)
+        let maxOffset = RenderStateBuilder.roundTripEdge(integer: 71, step: step)
         let vp = RenderStateBuilder.makeViewport(
-            panelState: Self.panel(offset: 715), candles: cs, tick: 150, bounds: Self.bounds)
-        // wholeShift=71 → unclamped=71-71=0（==下界，clamp 不改）；offset 715 > maxOffset 710 → B4 overscroll 5（旧为 pin 0）。
+            panelState: Self.panel(offset: maxOffset + 5), candles: cs, tick: 150, bounds: Self.bounds)
         #expect(vp.startIndex == 0)
-        #expect(vp.pixelShift == 5)   // 715 − 710
+        #expect(abs(vp.pixelShift - (margin + 5)) < 1e-9)
     }
 
-    @Test("饱和(前向恰落旧右界 + 非零余量)：reveal 下仍 clamp 到 autoTracking，pixelShift=0")
+    @Test("饱和(前向恰落旧右界 + 非零余量)：reveal 下仍 clamp 到 autoTracking，仅保安全留白")
     func saturateRightExactBoundary() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: -485), candles: cs, tick: 150, bounds: Self.bounds)
-        // reveal：upperBound=71；wholeShift=floor(-48.5)=-49 → unclamped=120 → clamp 71；余量按落位归 0
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: vp.geometry.candleStep)
         #expect(vp.startIndex == 71)
-        #expect(vp.pixelShift == 0)
+        #expect(abs(vp.pixelShift - margin) < 1e-9)
     }
 
     @MainActor
@@ -287,76 +296,76 @@ struct RenderStateBuilderTests {
 
     // MARK: - W3-11-R1a：geometryCore 共享几何内核（行为中性抽取）
 
-    @Test("geometryCore（reveal D5）：count=200/currentIdx=150/width=800/rawVisible=0→80 → base=71,upper=71,step=10,vc=80")
+    @Test("geometryCore（reveal D5 + B1）：count=200/currentIdx=150/width=800/rawVisible=0→80 → base=71,upper=71,step=800/82,margin=1.5*step,vc=80")
     func geometryCore_known() {
         let core = RenderStateBuilder.geometryCore(
             mainFrameWidth: ChartPanelFrames.split(in: Self.bounds).mainChart.width,
             rawVisible: 0, candleCount: 200, currentIdx: 150)
+        let expectedStep = CGFloat(800) / 82
         #expect(core.visibleCount == 80)
-        #expect(core.candleStep == 10)          // 800/80
+        #expect(abs(core.candleStep - expectedStep) < 1e-9)
+        #expect(abs(core.horizontalMargin - 1.5 * expectedStep) < 1e-9)
         #expect(core.baseStartIndex == 71)      // 150 − 79
-        #expect(core.upperBound == 71)          // reveal RFC：max(0, baseStartIndex)=max(0,71)（禁前窥；非旧 count−vc=120）
+        #expect(core.upperBound == 71)          // reveal RFC：max(0, baseStartIndex)=max(0,71)
     }
 
-    @Test("offsetBounds（reveal D5）：count=200/currentIdx=150/width=800 → max=710,min=0,step=10")
+    @Test("offsetBounds（reveal D5 + B1）：count=200/currentIdx=150/width=800 → step=800/82, max=roundTripEdge(71), min=0")
     func offsetBounds_known() {
         let b = RenderStateBuilder.offsetBounds(
             mainFrameWidth: ChartPanelFrames.split(in: Self.bounds).mainChart.width,
             rawVisible: 0, candleCount: 200, currentIdx: 150)
-        #expect(b.maxOffset == 710)     // baseStartIndex 71 · step 10（最老边）
-        #expect(b.minOffset == 0)       // reveal D5：最新边 = 当前 tick（offset 0），前向不可越（禁前窥）
-        #expect(b.candleStep == 10)
-        #expect(b.bounceEdges == [.max])   // codex R3：有滚动空间 → 仅最老边可弹（.min 硬钳不在内）
+        let expectedStep = CGFloat(800) / 82
+        let expectedMax = RenderStateBuilder.roundTripEdge(integer: 71, step: expectedStep)
+        #expect(abs(b.candleStep - expectedStep) < 1e-9)
+        #expect(b.maxOffset == expectedMax)
+        #expect(b.minOffset == 0)
+        #expect(b.bounceEdges == [.max])
     }
 
-    // D4 行为对拍（opus M4 + R1-Low1/Low2，reveal D5 更新）：把 offsetBounds 算出的 edge-offset 喂回 makeViewport，
-    // 须落到 render 边缘且 pixelShift==0，证 bounds 与 render clamp 同源。
-    // 双侧锚（Low1）：max 是 startIndex==0 的**确切下确界**——max−step 时 startIndex 须 ==1（未到最老边）；
-    //                min(=0, reveal 最新边)是 startIndex==upperBound 的**确切上确界**——min+step（朝更老）时 startIndex 须 ==upperBound−1。
-    // currentIdx 显式锚（Low2）：钉死「offsetBounds 字面入参 currentIdx」== makeViewport 的 tick→currentIdx，防同向漂移。
-    @Test("offsetBounds 行为对拍（reveal D5）：maxOffset→startIndex==0 pin / minOffset(0)→upperBound pin / 双侧确界 + currentIdx 同源")
+    // D4 行为对拍（opus M4 + R1-Low1/Low2，reveal D5 + B1 更新）：把 offsetBounds 算出的 edge-offset 喂回 makeViewport，
+    // 须落到 render 边缘且 pixelShift==margin（scrollShift==0），证 bounds 与 render clamp 同源。
+    @Test("offsetBounds 行为对拍（reveal D5 + B1）：maxOffset→startIndex==0 pin / minOffset(0)→upperBound pin / 双侧确界 + currentIdx 同源")
     func offsetBounds_matchesRenderClamp() {
         let cs = Self.candles(period: .m3, count: 200)
         #expect(RenderStateBuilder.currentCandleIndex(candles: cs, tick: 150) == 150)  // Low2：钉死前提同源
         let b = RenderStateBuilder.offsetBounds(
             mainFrameWidth: ChartPanelFrames.split(in: Self.bounds).mainChart.width,
             rawVisible: 0, candleCount: 200, currentIdx: 150)
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: b.candleStep)
         let atMax = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: b.maxOffset), candles: cs, tick: 150, bounds: Self.bounds)
         #expect(atMax.startIndex == 0)          // 最老边
-        #expect(atMax.pixelShift == 0)          // 边缘 pin
-        // Low1 对侧锚：max−step 未到边 → startIndex==1（证 maxOffset 是 startIndex==0 的确切下确界，非任意大值）
+        #expect(abs(atMax.pixelShift - margin) < 1e-9)          // 仅保左安全留白
         let belowMax = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: b.maxOffset - b.candleStep), candles: cs, tick: 150, bounds: Self.bounds)
         #expect(belowMax.startIndex == 1)
         let atMin = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: b.minOffset), candles: cs, tick: 150, bounds: Self.bounds)
-        #expect(atMin.startIndex == 71)         // reveal D5：upperBound==max(0,base)==71（最新边=当前 tick），非旧 120
-        #expect(atMin.pixelShift == 0)
-        // Low1 对侧锚：min+step（朝更老）未到最新边 → startIndex==70（=upperBound−1，确切上确界）
+        #expect(atMin.startIndex == 71)
+        #expect(abs(atMin.pixelShift - margin) < 1e-9)
         let aboveMin = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: b.minOffset + b.candleStep), candles: cs, tick: 150, bounds: Self.bounds)
         #expect(aboveMin.startIndex == 70)
     }
 
     // codex R2（branch-diff）：offsetBounds.minOffset==0 是 reveal **硬钳**（最新边=当前 tick），**非对称弹簧边**。
-    // R1b-wire 若把最新边当 EdgeBounceModel 对称弹簧端点 + 负速 fling → 会 spring offset below 0 = 前向揭示。
-    // 本测证 **R1a render 层已兜底**：即便 caller 喂 offset 低于 minOffset（负，模拟该误用），makeViewport 仍把 startIndex
-    // 钳在 upperBound、pixelShift==0、slice 末根==currentIdx（无前向揭示）。R1b-wire 据此把最新边实现为硬钳（spec §六 B4 NOTE）。
-    @Test("offsetBounds.minOffset 是 reveal 硬钳非弹簧：offset 低于 minOffset → makeViewport 钳最新边、无前向揭示（codex R2）")
+    @Test("offsetBounds.minOffset 是 reveal 硬钳非弹簧：offset 低于 minOffset → makeViewport 钳最新边、无前向间隙与未来（codex R2）")
     func offsetBounds_minOffsetIsHardClampNotSpring() {
         let cs = Self.candles(period: .m3, count: 200)
+        let mainW = ChartPanelFrames.split(in: Self.bounds).mainChart.width
         let b = RenderStateBuilder.offsetBounds(
-            mainFrameWidth: ChartPanelFrames.split(in: Self.bounds).mainChart.width,
+            mainFrameWidth: mainW,
             rawVisible: 0, candleCount: 200, currentIdx: 150)
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: b.candleStep)
         #expect(b.minOffset == 0)
         let currentIdx = RenderStateBuilder.currentCandleIndex(candles: cs, tick: 150)   // 150
-        // 喂 offset 远低于 minOffset（负=前向/朝新）：R1b 误把最新边当弹簧 + 负速会产生此类 offset。
         for belowMin in [b.minOffset - b.candleStep, b.minOffset - 100, CGFloat(-1000)] {
             let vp = RenderStateBuilder.makeViewport(
                 panelState: Self.panel(offset: belowMin), candles: cs, tick: 150, bounds: Self.bounds)
+            let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
             #expect(vp.startIndex == 71, "belowMin=\(belowMin) 钳最新边 upperBound==71")
-            #expect(vp.pixelShift == 0, "belowMin=\(belowMin) 边缘 pin（无前向间隙，非 overscroll gap）")
+            #expect(abs(vp.pixelShift - margin) < 1e-9, "belowMin=\(belowMin) scrollShift==0，仅保水平安全留白")
+            #expect(abs(mapper.indexToX(currentIdx) - (mainW - margin)) <= 0.5 + 1e-6, "belowMin=\(belowMin) 最新根锁定右安全边线")
             #expect(vp.startIndex + vp.visibleCount - 1 <= currentIdx, "belowMin=\(belowMin) slice 末根 ≤ currentIdx（无未来）")
         }
     }
@@ -379,15 +388,14 @@ struct RenderStateBuilderTests {
 
     @Test("offsetBounds 退化：count<=visibleCount(无滚动空间) → upperBound==0, min/max 同号无区间")
     func offsetBounds_degenerate() {
-        // count=30 < target=80 → visibleCount=min(80,30)=30, step=10; currentIdx=29(最新根) → baseStartIndex=29-29=0
-        // reveal upperBound=max(0, baseStartIndex=0)=0（无滚动空间）→ max=0, min=0（单点，无 overscroll 空间）
+        // count=30 < target=80 → step=800/82; currentIdx=29 → baseStartIndex=29-79=-50 → upperBound=0
         let b = RenderStateBuilder.offsetBounds(
             mainFrameWidth: ChartPanelFrames.split(in: Self.bounds).mainChart.width,
             rawVisible: 0, candleCount: 30, currentIdx: 29)
         #expect(b.maxOffset == 0)
         #expect(b.minOffset == 0)
-        #expect(b.candleStep == 10)
-        #expect(b.bounceEdges.isEmpty)   // codex R3：无滚动空间 → 无边可弹
+        #expect(abs(b.candleStep - CGFloat(800) / 82) < 1e-9)
+        #expect(b.bounceEdges.isEmpty)
     }
 
     // codex R3（branch-diff）：空 candle（candleCount==0 → visibleCount==0）须退化 [0,0]，**不依赖 caller 传的 currentIdx**。
@@ -407,37 +415,38 @@ struct RenderStateBuilderTests {
 
     // reveal D5：早 tick currentIdx=10 → baseStartIndex=10−79=−69 → upperBound=max(0,−69)=0 → offsetBounds=[0,0]
     // （无滚动空间：已显最旧 candles[0..]，前向不可越 currentIdx=禁前窥）。区别于旧 true-motion-range [-1890,-690]（codex R2-H 旧解，reveal 后失效）。
-    @Test("offsetBounds 早 tick（reveal D5）：base<0 → [0,0]（无滚动空间，已显最旧+禁前窥），任意 offset 仍 clamp 到 autoTracking")
+    @Test("offsetBounds 早 tick（reveal D5 + B1）：base<0 → [0,0]，任意 offset 仍右对齐且锁最新根")
     func offsetBounds_earlyTickNoScrollRoom() {
         let w = ChartPanelFrames.split(in: Self.bounds).mainChart.width
+        let expectedStep = w / 82
+        let expectedShift = (1.5 + 69) * expectedStep
         let b = RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: 0, candleCount: 200, currentIdx: 10)
-        #expect(b.maxOffset == 0)           // base<0 → upperBound 守卫返单点 [0,0]（**reveal-upperBound 判别在此**：
-        #expect(b.minOffset == 0)           //   mutation upperBound 退回 count−vc → max/min≠0 被抓，见 Stage2 review）
-        #expect(b.candleStep == 10)
-        #expect(b.bounceEdges.isEmpty)      // codex R3：早 tick 无滚动空间 → 无边可弹
-        // no-OOB smoke（**非** reveal-upperBound 判别——早 tick 下 startIndex 的 max(…,0) 下界 clamp 先于 upperBound 生效）：
-        // 正 offset（朝更老，已最旧）/负 offset（朝新，禁前窥）喂回 makeViewport 都落 autoTracking startIndex==0 且不 OOB。
+        #expect(b.maxOffset == 0)
+        #expect(b.minOffset == 0)
+        #expect(abs(b.candleStep - expectedStep) < 1e-9)
+        #expect(b.bounceEdges.isEmpty)
         let cs = Self.candles(period: .m3, count: 200)
         let pos = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 100), candles: cs, tick: 10, bounds: Self.bounds)
         #expect(pos.startIndex == 0)
+        #expect(abs(pos.pixelShift - expectedShift) < 1e-9)
         let neg = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: -100), candles: cs, tick: 10, bounds: Self.bounds)
         #expect(neg.startIndex == 0)
+        #expect(abs(neg.pixelShift - expectedShift) < 1e-9)
     }
 
-    // reveal D5：span == upperBound·step == max(0, baseStartIndex)·step（早 tick base<0 → span 0；中/晚 tick 渐增）。
-    // 不再是与 tick 无关的常数（旧 true-motion-range，codex R2-H 旧解）——upperBound 现随 tick 变（=max(0,base)）。
-    @Test("offsetBounds span==upperBound·step（reveal D5：tick 10/150/199 → span 0/710/1200）")
+    @Test("offsetBounds span==roundTripEdge(upperBound, step)（reveal D5 + B1）")
     func offsetBounds_spanEqualsUpperBoundStep() {
         let w = ChartPanelFrames.split(in: Self.bounds).mainChart.width
-        let cases: [(tick: Int, span: CGFloat)] = [(10, 0), (150, 710), (199, 1200)]
-        for c in cases {
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: w, targetVisibleCount: 80)
+        for tick in [10, 150, 199] {
             let b = RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: 0,
-                                                    candleCount: 200, currentIdx: c.tick)
-            let upperBound = CGFloat(max(0, c.tick - 79))   // vc=80, base=tick−79
-            #expect(b.maxOffset - b.minOffset == upperBound * 10, "tick=\(c.tick) span==upperBound·step")
-            #expect(b.maxOffset - b.minOffset == c.span, "tick=\(c.tick) 金值 span")
+                                                    candleCount: 200, currentIdx: tick)
+            let upperBound = max(0, tick - 79)
+            let expectedMax = upperBound > 0 ? RenderStateBuilder.roundTripEdge(integer: upperBound, step: step) : 0
+            #expect(b.maxOffset - b.minOffset == expectedMax, "tick=\(tick) span==roundTripEdge(upperBound)")
+            #expect(abs((b.maxOffset - b.minOffset) - CGFloat(upperBound) * step) < 1e-6, "tick=\(tick) 近似 upperBound·step")
         }
     }
 
@@ -458,87 +467,88 @@ struct RenderStateBuilderTests {
 
     // codex R1-M：非整除 step（width/vc 不整除）下 edge=integer·step 经 makeViewport plain floor 反算可偏 1；
     // roundTripEdge verify-and-correct 钉死：喂 maxOffset/minOffset 回 makeViewport 精确落边 + pixelShift==0。
-    @Test("offsetBounds 非整除 step round-trip：vc 20...120 × width=1000 → edge 精确反算落边 pin")
+    @Test("offsetBounds 非整除 step round-trip：vc 20...120 × width=1000 → edge 精确反算落边 pin（保安全留白）")
     func offsetBounds_roundTripNonIntegral() {
         let cs = Self.candles(period: .m3, count: 300)
-        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)   // 1000/vc 多数非整除
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)   // 1000/(vc+2) 多数非整除
         let w = ChartPanelFrames.split(in: bounds).mainChart.width
         for vc in 20...120 {
             let b = RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: vc,
                                                     candleCount: 300, currentIdx: 200)
+            let margin = RenderStateBuilder.horizontalMargin(candleStep: b.candleStep)
             let pMax = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                       visibleCount: vc, offset: b.maxOffset, revision: 0)
             let vpMax = RenderStateBuilder.makeViewport(panelState: pMax, candles: cs, tick: 200, bounds: bounds)
             if b.maxOffset > 0 {
                 #expect(vpMax.startIndex == 0, "vc=\(vc) maxOffset round-trip→startIndex 0")
-                #expect(vpMax.pixelShift == 0, "vc=\(vc) maxOffset pixelShift pin")
+                #expect(abs(vpMax.pixelShift - margin) < 1e-9, "vc=\(vc) maxOffset pixelShift==margin")
             }
-            // reveal D5：minOffset 恒 0（vc 20...120 → base=201−vc>0 → minOffset=roundTripEdge(0)=0）；
-            // 喂回落 autoTracking 锚 startIndex==baseStartIndex==201−vc（==upperBound），pin。
             let pMin = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                       visibleCount: vc, offset: b.minOffset, revision: 0)
             let vpMin = RenderStateBuilder.makeViewport(panelState: pMin, candles: cs, tick: 200, bounds: bounds)
             #expect(b.minOffset == 0, "vc=\(vc) reveal minOffset==0")
             #expect(vpMin.startIndex == 201 - vc, "vc=\(vc) minOffset(0)→autoTracking 锚")
-            #expect(vpMin.pixelShift == 0, "vc=\(vc) minOffset pixelShift pin")
+            #expect(abs(vpMin.pixelShift - margin) < 1e-9, "vc=\(vc) minOffset pixelShift==margin")
         }
     }
 
-    // MARK: R1b-wire B4 — makeViewport 单边 overscroll（spec §四）
-    // 最老边 offset>maxOffset → pixelShift==offset−maxOffset（左露间隙）；最新边/早 tick 硬钉 pixelShift==0。
-    // 唯一行为新增 = b4OverscrollOldestEdge（其余 4 条为 interior/边缘/早tick/最新边回归守卫，改动前后皆绿）。
-
-    @Test("B4 overscroll：offset>maxOffset（最老边）→ startIndex==0 + pixelShift==offset−maxOffset")
+    @Test("B4 overscroll：offset>maxOffset（最老边）→ startIndex==0 + pixelShift==margin+(offset−maxOffset)")
     func b4OverscrollOldestEdge() {
         let w = ChartPanelFrames.split(in: Self.bounds).mainChart.width
         let b = RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: 0, candleCount: 200, currentIdx: 150)
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: b.candleStep)
         let overshoot: CGFloat = 23
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: b.maxOffset + overshoot),
             candles: Self.candles(period: .m3, count: 200), tick: 150, bounds: Self.bounds)
         #expect(vp.startIndex == 0)
-        #expect(abs(vp.pixelShift - overshoot) < 1e-6)   // 完整 overscroll（可 > candleStep）
-        #expect(vp.visibleCount > 0)                      // slice 非空、无 OOB
+        #expect(abs(vp.pixelShift - (margin + overshoot)) < 1e-6)
+        #expect(vp.visibleCount > 0)
     }
 
-    @Test("B4 最老边钉：offset==maxOffset → startIndex==0 + pixelShift==0")
+    @Test("B4 最老边钉：offset==maxOffset → startIndex==0 + pixelShift==margin")
     func b4OldestEdgePinned() {
         let w = ChartPanelFrames.split(in: Self.bounds).mainChart.width
         let b = RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: 0, candleCount: 200, currentIdx: 150)
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: b.candleStep)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: b.maxOffset),
             candles: Self.candles(period: .m3, count: 200), tick: 150, bounds: Self.bounds)
         #expect(vp.startIndex == 0)
-        #expect(vp.pixelShift == 0)
+        #expect(abs(vp.pixelShift - margin) < 1e-9)
     }
 
-    @Test("B4 内段回归：offset∈(0,maxOffset) → wholeShift+余量 逐字不变")
+    @Test("B4 内段回归：offset∈(0,maxOffset) → wholeShift + margin + 余量")
     func b4InteriorUnchanged() {
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 35),
             candles: Self.candles(period: .m3, count: 200), tick: 150, bounds: Self.bounds)
         let step = vp.geometry.candleStep
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: step)
         let wholeShift = Int((35 / step).rounded(.down))
-        #expect(vp.startIndex == min(max(71 - wholeShift, 0), 71))   // base=71,upper=71 → 68（内段）
-        #expect(abs(vp.pixelShift - (35 - CGFloat(wholeShift) * step)) < 1e-6)
+        #expect(vp.startIndex == min(max(71 - wholeShift, 0), 71))
+        #expect(abs(vp.pixelShift - (margin + 35 - CGFloat(wholeShift) * step)) < 1e-6)
     }
 
-    @Test("B4 早 tick upperBound==0：任意大 offset → pixelShift==0（硬钉，不入 overscroll 分支）")
+    @Test("B4 早 tick upperBound==0：任意大 offset → rightAlign + margin（硬钉，不入 overscroll 分支）")
     func b4EarlyTickPinned() {
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 500),
             candles: Self.candles(period: .m3, count: 200), tick: 10, bounds: Self.bounds)
-        #expect(vp.startIndex == 0)     // upperBound==0（base=10−79<0）
-        #expect(vp.pixelShift == 0)     // 硬钉，未误入 overscroll
+        let step = vp.geometry.candleStep
+        let expectedShift = (1.5 + 69) * step
+        #expect(vp.startIndex == 0)
+        #expect(abs(vp.pixelShift - expectedShift) < 1e-6)
     }
 
-    @Test("B4 最新边（upperBound>0）：offset<0 → startIndex==upperBound + pixelShift==0（reveal 硬钉，回归断言）")
+    @Test("B4 最新边（upperBound>0）：offset<0 → startIndex==upperBound + pixelShift==margin（reveal 硬钉，回归断言）")
     func b4NewestEdgePinnedWithScrollSpace() {
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: -50),
             candles: Self.candles(period: .m3, count: 200), tick: 150, bounds: Self.bounds)
-        #expect(vp.startIndex == 71)    // upperBound（base=71）
-        #expect(vp.pixelShift == 0)     // 最新边硬钉，无前向间隙
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: vp.geometry.candleStep)
+        #expect(vp.startIndex == 71)
+        #expect(abs(vp.pixelShift - margin) < 1e-9)
     }
 
     // R1b-wire T2：offsetBounds(engine:panel:bounds:) 便捷重载 == 直接 extraction（D1 Coordinator 喂 bounds）。
@@ -559,78 +569,84 @@ struct RenderStateBuilderTests {
     // MARK: 顺位 3 D5：去硬编码 80（target = panelState.visibleCount，≤0 → fallback 80）
 
     /// 非 0 显式入参 + 80 golden parity（独立金值硬编码，R1-L3 防 tautology）
-    @Test("D5 parity：visibleCount=80 显式入参 ≡ 旧 80 行为（金值：step=10/startIndex=71/count=80）")
+    @Test("D5 parity + B1：visibleCount=80 显式入参（金值：step=800/82, margin=1.5*step, startIndex=71, count=80）")
     func explicitEightyMatchesGolden() {
         let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                 visibleCount: 80, offset: 0, revision: 0)
         let vp = RenderStateBuilder.makeViewport(
             panelState: ps, candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
-        #expect(abs(vp.geometry.candleStep - 10) < 1e-9)   // 800/80（金值手算，非新公式推导）
-        #expect(vp.startIndex == 71)                        // 150−79
+        let expectedStep = CGFloat(800) / 82
+        #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
+        #expect(abs(vp.pixelShift - 1.5 * expectedStep) < 1e-9)
+        #expect(vp.startIndex == 71)
         #expect(vp.visibleCount == 80)
-        #expect(abs(vp.geometry.candleWidth - 7) < 1e-9)
+        #expect(abs(vp.geometry.candleWidth - expectedStep * 0.7) < 1e-9)
     }
 
-    @Test("D5 缩放生效：visibleCount=40 → step=20、startIndex=111（右锚 40 根）")
+    @Test("D5 缩放生效 + B1：visibleCount=40 → step=800/42、margin=1.5*step、startIndex=111")
     func fortyVisible() {
         let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                 visibleCount: 40, offset: 0, revision: 0)
         let vp = RenderStateBuilder.makeViewport(
             panelState: ps, candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
-        #expect(abs(vp.geometry.candleStep - 20) < 1e-9)   // 800/40
-        #expect(vp.startIndex == 111)                       // 150−39
+        let expectedStep = CGFloat(800) / 42
+        #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
+        #expect(abs(vp.pixelShift - 1.5 * expectedStep) < 1e-9)
+        #expect(vp.startIndex == 111)
         #expect(vp.visibleCount == 40)
     }
 
-    @Test("D5 放宽视野 + reveal：visibleCount=160、currentIdx=150 → 早 tick 左填充至 currentIdx+1")
+    @Test("D5 放宽视野 + reveal + B1：visibleCount=160、currentIdx=150 → 右对齐左留空至 currentIdx+1")
     func oneSixtyVisibleSaturates() {
         let ps = PanelViewState(period: .m3, interactionMode: .freeScrolling,
                                 visibleCount: 160, offset: 15, revision: 0)
         let vp = RenderStateBuilder.makeViewport(
             panelState: ps, candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
-        #expect(abs(vp.geometry.candleStep - 5) < 1e-9)    // 800/160
-        // baseStart=150−159=−9 → upperBound=max(0,−9)=0；wholeShift=floor(15/5)=3 → −12 → clamp 0 → pixelShift=0
+        let expectedStep = CGFloat(800) / 162
+        // baseStart=150-159=-9 → upperBound=0 → rightAlignShift=9*step, scrollShift=0 → pixelShift=10.5*step
+        #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
         #expect(vp.startIndex == 0)
-        #expect(vp.pixelShift == 0)
-        #expect(vp.visibleCount == 151)    // reveal：sliceEnd=min(0+160, 150+1)=151，末根==currentIdx==150
+        #expect(abs(vp.pixelShift - 10.5 * expectedStep) < 1e-9)
+        #expect(vp.visibleCount == 151)
     }
 
-    @Test("D5 数据不足左对齐：count=100 < target=160 → visibleCount=100、分母仍 target（step=5）")
+    @Test("D5 数据不足右对齐 + B1：count=100 < target=160 → visibleCount=100、分母 target+2、右对齐 60 槽")
     func leftFillWhenDataShort() {
         let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                 visibleCount: 160, offset: 0, revision: 0)
         let vp = RenderStateBuilder.makeViewport(
             panelState: ps, candles: Self.candles(period: .m3, count: 100),
             tick: 99, bounds: Self.bounds)
+        let expectedStep = CGFloat(800) / 162
         #expect(vp.visibleCount == 100)
-        #expect(abs(vp.geometry.candleStep - 5) < 1e-9)    // 800/160：分母 = target 非 count
+        #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
         #expect(vp.startIndex == 0)
+        #expect(abs(vp.pixelShift - 61.5 * expectedStep) < 1e-9)
     }
 
-    @Test("D5 fallback：visibleCount=0（旧构造）→ 80（既有 helper 兼容性显式断言）")
+    @Test("D5 fallback：visibleCount=0（旧构造）→ 80（step=800/82）")
     func zeroFallsBackToEighty() {
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(), candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
-        #expect(abs(vp.geometry.candleStep - 10) < 1e-9)
+        #expect(abs(vp.geometry.candleStep - CGFloat(800) / 82) < 1e-9)
         #expect(vp.visibleCount == 80)
     }
 
-    // 端到端 focus 不变量（Plan-R2 PR2-01：从 Task 1 移此处——依赖去硬编码后 makeViewport honor visibleCount）。
+    // 端到端 focus 不变量（Plan-R2 PR2-01 + B1）：
     @Test("D5 端到端 focus：makeViewport 缩放前后 u(fx) 连续域 <1e-9 + 离散 candle 不变（fx 取 candle 中心）")
     func endToEndFocusInvariant() {
         let candles = Self.candles(period: .m3, count: 200)
-        // freeScrolling offset=15：vpBefore startIndex=70/pixelShift=5/step=10（非饱和中段，R1-L4）
         var before = PanelViewState(period: .m3, interactionMode: .freeScrolling,
                                     visibleCount: 80, offset: 15, revision: 0)
         let vpBefore = RenderStateBuilder.makeViewport(panelState: before, candles: candles,
                                                        tick: 150, bounds: Self.bounds)
         let cIdx = RenderStateBuilder.currentCandleIndex(candles: candles, tick: 150)
-        // fx = 第 40 个可见 slot 中心 x = 40·10 + 5 + 5 = 410；uBefore = 70 + (410−5)/10 = 110.5
-        let fx: CGFloat = 410
+        let mBefore = CoordinateMapper(viewport: vpBefore, displayScale: 1)
+        let fx = mBefore.indexToX(110)
         let uBefore = CGFloat(vpBefore.startIndex) + (fx - vpBefore.pixelShift) / vpBefore.geometry.candleStep
         let newCount = 40
         let newOffset = PinchZoomModel.rezoomOffset(viewport: vpBefore, currentIdx: cIdx,
@@ -640,8 +656,7 @@ struct RenderStateBuilderTests {
         let vpAfter = RenderStateBuilder.makeViewport(panelState: before, candles: candles,
                                                       tick: 150, bounds: Self.bounds)
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
-        #expect(abs(uAfter - uBefore) < 1e-9)          // uAfter = 90 + (410−0)/20 = 110.5
-        let mBefore = CoordinateMapper(viewport: vpBefore, displayScale: 1)
+        #expect(abs(uAfter - uBefore) < 1e-9)
         let mAfter = CoordinateMapper(viewport: vpAfter, displayScale: 1)
         #expect(mBefore.xToIndex(fx) == mAfter.xToIndex(fx))
     }
@@ -1027,14 +1042,16 @@ struct RenderStateBuilderTests {
         #expect(vp.startIndex + vp.visibleCount - 1 == 10)   // 末根==currentIdx，无未来
     }
 
-    @Test("reveal backward 历史 + B4 overscroll（P7 变更）：大正 offset(5000)>maxOffset → startIndex==0 + pixelShift==4290")
+    @Test("reveal backward 历史 + B4 overscroll（B1 含留白）：大正 offset(5000)>maxOffset → startIndex==0 + pixelShift==margin+(5000−maxOffset)")
     func backwardScrollReachesOldest() {
         let cs = Self.candles(period: .m3, count: 200)
         let vp = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 5000), candles: cs, tick: 150, bounds: Self.bounds)
-        // offset 5000 > maxOffset 710 → B4 最老边 overscroll 4290（旧为 pin 0；drag B3-clamp 后不可达，仅 bounce）。
+        let step = vp.geometry.candleStep
+        let margin = RenderStateBuilder.horizontalMargin(candleStep: step)
+        let maxOffset = RenderStateBuilder.roundTripEdge(integer: 71, step: step)
         #expect(vp.startIndex == 0)
-        #expect(vp.pixelShift == 4290)   // 5000 − 710
+        #expect(abs(vp.pixelShift - (margin + (5000 - maxOffset))) < 1e-6)
     }
 
     // MARK: - D29：周期绑定渲染过滤 + upper==lower fail-safe（1a-i Task 6）
@@ -1513,5 +1530,175 @@ struct RenderStateBuilderV8Tests {
         #expect(rsEditU.editingTextDrawingID == "TXT-R1")
         #expect(rsEditU.drawings.first?.text == "修改中字")
         #expect(rsEditL.editingTextDrawingID == nil)
+    }
+}
+
+@Suite("RenderStateBuilder B1 留白与右对齐")
+struct RenderStateBuilderB1Tests {
+
+    @Test("B1：左右对称安全留白（静息态边框距边缘 ≥ 1.0*step，亚像素滑动不贴右缘）")
+    func horizontalSafeMarginAtRestAndDuringScroll() {
+        let cs = RenderStateBuilderTests.candles(period: .m3, count: 400)
+        let tick = 350
+        for target in [20, 80, 240] {
+            for width in [CGFloat(820), 800, 390, 375] {
+                let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+                let expectedStep = width / CGFloat(target + 2)
+                let expectedMargin = 1.5 * expectedStep
+                let psZero = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                            visibleCount: target, offset: 0, revision: 0)
+                let vpRight = RenderStateBuilder.makeViewport(panelState: psZero, candles: cs, tick: tick, bounds: bounds)
+                let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: width, rawVisible: target,
+                                                         candleCount: cs.count, currentIdx: tick)
+                #expect(abs(vpRight.geometry.candleStep - expectedStep) < 1e-9)
+                #expect(abs(vpRight.pixelShift - expectedMargin) < 1e-9)
+
+                let mapperRight = CoordinateMapper(viewport: vpRight, displayScale: 2)
+                let halfBody = vpRight.geometry.candleWidth * 0.5
+                let leftCenter = CGFloat(0) + vpRight.pixelShift
+                let rightCenter = CGFloat(vpRight.visibleCount - 1) * vpRight.geometry.candleStep + vpRight.pixelShift
+                #expect(abs(leftCenter - expectedMargin) < 1e-6)
+                #expect(leftCenter - halfBody >= expectedStep - 1e-6)
+                #expect(abs(rightCenter - (width - expectedMargin)) < 1e-6)
+                #expect(width - (rightCenter + halfBody) >= expectedStep - 1e-6)
+                _ = mapperRight
+
+                // 最老边静息 pin
+                let psOldest = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                              visibleCount: target, offset: ob.maxOffset, revision: 0)
+                let vpOldest = RenderStateBuilder.makeViewport(panelState: psOldest, candles: cs, tick: tick, bounds: bounds)
+                #expect(vpOldest.startIndex == 0)
+                #expect(abs(vpOldest.pixelShift - expectedMargin) < 1e-6)
+
+                // 亚像素 interior 滑动：scrollShift ∈ (0, step)
+                let subOffset = expectedStep * 2.4
+                let psMid = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                           visibleCount: target, offset: subOffset, revision: 0)
+                let vpMid = RenderStateBuilder.makeViewport(panelState: psMid, candles: cs, tick: tick, bounds: bounds)
+                let lastVisibleRightEdge = CGFloat(vpMid.visibleCount - 1) * vpMid.geometry.candleStep
+                    + vpMid.pixelShift + halfBody
+                #expect(lastVisibleRightEdge < width - 0.15 * expectedStep + 1e-6)
+                #expect(lastVisibleRightEdge < width)
+            }
+        }
+    }
+
+    @Test("B1：少根数周期（1/10/79/80/81/120）右对齐与 79→80→81 零跳变连续性")
+    func fewBarRightAlignmentAndContinuity() {
+        let width: CGFloat = 820
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let target = 80
+        let step = width / CGFloat(target + 2)   // 10
+        let margin = 1.5 * step                  // 15
+        let expectedRightAnchorX = width - margin // 805
+        let ps = PanelViewState(period: .monthly, interactionMode: .autoTracking,
+                                visibleCount: target, offset: 0, revision: 0)
+
+        let scenarios: [(count: Int, tick: Int)] = [
+            (1, 0), (200, 0), (10, 9), (200, 9), (79, 78), (200, 78), (80, 79), (200, 79), (200, 80), (200, 119)
+        ]
+        for sc in scenarios {
+            let cs = RenderStateBuilderTests.candles(period: .monthly, count: sc.count)
+            let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: sc.tick, bounds: bounds)
+            let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: width, rawVisible: target,
+                                                     candleCount: cs.count, currentIdx: sc.tick)
+            let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+            let revealedCount = sc.tick + 1
+            #expect(abs(mapper.indexToX(sc.tick) - expectedRightAnchorX) < 1e-6)
+            #expect(vp.startIndex + vp.visibleCount - 1 == sc.tick) // 严守禁前窥
+
+            if revealedCount <= target {
+                #expect(vp.startIndex == 0)
+                #expect(vp.visibleCount == revealedCount)
+                let expectedShift = margin + CGFloat(target - revealedCount) * step
+                #expect(abs(vp.pixelShift - expectedShift) < 1e-6)
+                #expect(ob.minOffset == 0 && ob.maxOffset == 0)
+                #expect(ob.bounceEdges.isEmpty)
+            } else {
+                #expect(vp.startIndex == sc.tick - (target - 1))
+                #expect(vp.visibleCount == target)
+                #expect(abs(vp.pixelShift - margin) < 1e-6)
+                #expect(ob.bounceEdges == [.max])
+            }
+        }
+
+        // 79 -> 80 -> 81 连续过渡：upperBound 0 -> 0 -> 1，最新根横坐标恒 805
+        let longCs = RenderStateBuilderTests.candles(period: .monthly, count: 200)
+        for tick in [78, 79, 80] {
+            let core = RenderStateBuilder.geometryCore(mainFrameWidth: width, rawVisible: target,
+                                                       candleCount: longCs.count, currentIdx: tick)
+            let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: longCs, tick: tick, bounds: bounds)
+            let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+            #expect(core.upperBound == (tick == 80 ? 1 : 0))
+            #expect(abs(mapper.indexToX(tick) - expectedRightAnchorX) < 1e-6)
+        }
+    }
+
+    @Test("B1：少根数禁前窥与分支顺序防回归（upperBound==0 时正负 offset 均锁右安全线；空数组退化 [0,0]）")
+    func fewBarNoLookaheadAndBranchOrderInvariant() {
+        let width: CGFloat = 820
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let target = 80
+        let step: CGFloat = 10
+        let margin: CGFloat = 15
+        let expectedShift = margin + CGFloat(80 - 10) * step // 715
+        let cs = RenderStateBuilderTests.candles(period: .weekly, count: 10)
+
+        for offset: CGFloat in [-25, 0, 25, 500] {
+            let ps = PanelViewState(period: .weekly, interactionMode: .freeScrolling,
+                                    visibleCount: target, offset: offset, revision: 0)
+            let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: 9, bounds: bounds)
+            #expect(vp.startIndex == 0)
+            #expect(vp.visibleCount == 10)
+            #expect(abs(vp.pixelShift - expectedShift) < 1e-6)
+        }
+
+        // 空数组防御：即便传入非零 currentIdx 也必须退化 [0, 0]
+        for sentinelIdx in [0, 100] {
+            let emptyBounds = RenderStateBuilder.offsetBounds(
+                mainFrameWidth: width, rawVisible: target, candleCount: 0, currentIdx: sentinelIdx)
+            #expect(emptyBounds.minOffset == 0 && emptyBounds.maxOffset == 0)
+            #expect(emptyBounds.bounceEdges.isEmpty)
+        }
+    }
+
+    @Test("B1：有滚动空间时的最老边 pin、最老边 overscroll 与最新边负向硬钳")
+    func oldestEdgePinAndOverscrollWithMargin() {
+        let width: CGFloat = 820
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let target = 80
+        let step: CGFloat = 10
+        let margin: CGFloat = 15
+        let cs = RenderStateBuilderTests.candles(period: .m3, count: 200)
+        let tick = 150 // baseStartIndex = 71 -> maxOffset = 710
+        let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: width, rawVisible: target,
+                                                 candleCount: cs.count, currentIdx: tick)
+        #expect(abs(ob.maxOffset - 710) < 1e-6)
+
+        // 1) 最老边 pin：offset == maxOffset → startIndex == 0, pixelShift == margin
+        let vpPinOld = RenderStateBuilder.makeViewport(
+            panelState: PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                       visibleCount: target, offset: ob.maxOffset, revision: 0),
+            candles: cs, tick: tick, bounds: bounds)
+        #expect(vpPinOld.startIndex == 0)
+        #expect(abs(vpPinOld.pixelShift - margin) < 1e-6)
+
+        // 2) 最老边 overscroll：offset == maxOffset + 25 → pixelShift == margin + 25
+        let vpOverOld = RenderStateBuilder.makeViewport(
+            panelState: PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                       visibleCount: target, offset: ob.maxOffset + 25, revision: 0),
+            candles: cs, tick: tick, bounds: bounds)
+        #expect(vpOverOld.startIndex == 0)
+        #expect(abs(vpOverOld.pixelShift - (margin + 25)) < 1e-6)
+
+        // 3) 最新边负偏移：offset == -25 → 硬钳 startIndex == upperBound(71), pixelShift == margin
+        let vpNeg = RenderStateBuilder.makeViewport(
+            panelState: PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                       visibleCount: target, offset: -25, revision: 0),
+            candles: cs, tick: tick, bounds: bounds)
+        #expect(vpNeg.startIndex == 71)
+        #expect(vpNeg.startIndex + vpNeg.visibleCount - 1 == tick)
+        #expect(abs(vpNeg.pixelShift - margin) < 1e-6)
+        _ = step
     }
 }

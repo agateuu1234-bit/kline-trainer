@@ -52,52 +52,64 @@ struct PinchZoomModelTests {
         #expect(PinchZoomModel.targetVisibleCount(base: 80, effectiveScale: 1e9) == 20)
     }
 
-    // MARK: rezoomOffset（D3：offset′ = fx − (u_before − cIdx + N′−1)·W/N′）
-    // 向量手算依据见设计文档 D3；视口快照直接构造（非饱和值取自 makeViewport 真实输出形态）。
+    // MARK: rezoomOffset（D3 + B1：offset′ = (fx − newMargin) − (u_before − cIdx + N′−1)·newStep）
 
-    /// 非饱和 freeScrolling 视口：count=200, N=80, W=800（step=10）, cIdx=150, offset=0
-    /// → startIndex=71, pixelShift=0（与 RenderStateBuilderTests 锚定(a) 一致）
-    static func viewport(startIndex: Int, pixelShift: CGFloat, step: CGFloat) -> ChartViewport {
+    /// 非饱和 freeScrolling 视口构造：统一切经 RenderStateBuilder.candleStep / horizontalMargin
+    static func viewport(startIndex: Int, pixelShift: CGFloat, step: CGFloat, visibleCount: Int = 80) -> ChartViewport {
         let frame = CGRect(x: 0, y: 0, width: 800, height: 360)
-        return ChartViewport(startIndex: startIndex, visibleCount: 80, pixelShift: pixelShift,
+        return ChartViewport(startIndex: startIndex, visibleCount: visibleCount, pixelShift: pixelShift,
                              geometry: ChartGeometry(candleStep: step, candleWidth: step * 0.7,
                                                      gap: step * 0.3),
                              priceRange: PriceRange(min: 9, max: 11),
                              mainChartFrame: frame)
     }
 
-    @Test("右缘焦点（fx=W, offset=0, 非饱和）→ offset′=0（D2 右锚连续性锚点）")
+    @Test("右安全线焦点（fx=W−marginOld, offset=0）→ 补偿 1.5*(newStep−oldStep) 保持 focus 不动（autoTracking 另由 engine 置 0）")
     func rightEdgeFocusYieldsZero() {
-        let vp = Self.viewport(startIndex: 71, pixelShift: 0, step: 10)
+        let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
+        let margin80 = RenderStateBuilder.horizontalMargin(candleStep: step80)
+        let step40 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 40)
+        let vp = Self.viewport(startIndex: 71, pixelShift: margin80, step: step80)
+        let fx = 800 - margin80
         let o = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: 150,
-                                            focusX: 800, newCount: 40, mainWidth: 800)
-        #expect(abs(o) < 1e-9)
+                                            focusX: fx, newCount: 40, mainWidth: 800)
+        #expect(abs(o - 1.5 * (step40 - step80)) < 1e-9)
     }
 
-    @Test("中点放大（fx=400, 80→40）→ offset′=400（手算向量，设计 D3）")
+    @Test("中点放大（fx=400, 80→40）→ 精确满足 margin 扣减与 uAfter == uBefore")
     func midFocusZoomIn() {
-        let vp = Self.viewport(startIndex: 71, pixelShift: 0, step: 10)
-        // u_before = 71 + 400/10 = 111；offset′ = 400 − (111−150+39)·20 = 400
+        let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
+        let margin80 = RenderStateBuilder.horizontalMargin(candleStep: step80)
+        let step40 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 40)
+        let margin40 = RenderStateBuilder.horizontalMargin(candleStep: step40)
+        let vp = Self.viewport(startIndex: 71, pixelShift: margin80, step: step80)
+        let uBefore = 71 + (400 - margin80) / step80
+        let expected = (400 - margin40) - (uBefore - 150 + 39) * step40
         let o = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: 150,
                                             focusX: 400, newCount: 40, mainWidth: 800)
-        #expect(abs(o - 400) < 1e-9)
+        #expect(abs(o - expected) < 1e-9)
     }
 
-    @Test("offset≠0 起点缩小（pixelShift=5, 80→160）→ offset′=−192.5（手算向量）")
+    @Test("offset≠0 起点缩小（offset=15, 80→160）→ 精确保持 uBefore")
     func nonzeroOffsetZoomOut() {
-        // 存量 offset=15 → wholeShift=1, startIndex=70, pixelShift=5
-        // u_before = 70 + (400−5)/10 = 109.5；offset′ = 400 − (109.5−150+159)·5 = −192.5
-        let vp = Self.viewport(startIndex: 70, pixelShift: 5, step: 10)
+        let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
+        let margin80 = RenderStateBuilder.horizontalMargin(candleStep: step80)
+        let step160 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 160)
+        let margin160 = RenderStateBuilder.horizontalMargin(candleStep: step160)
+        // offset=15 → wholeShift=1, startIndex=70, pixelShift=margin80 + (15 - step80)
+        let vp = Self.viewport(startIndex: 70, pixelShift: margin80 + 15 - step80, step: step80)
+        let uBefore = 70 + (400 - vp.pixelShift) / step80
+        let expected = (400 - margin160) - (uBefore - 150 + 159) * step160
         let o = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: 150,
                                             focusX: 400, newCount: 160, mainWidth: 800)
-        #expect(abs(o - (-192.5)) < 1e-9)
+        #expect(abs(o - expected) < 1e-9)
     }
 
-    @Test("N′=N 恒等（非饱和视口，R2-L3）→ offset′ == 存量 offset")
+    @Test("N′=N 恒等（非饱和视口 + B1 留白）→ offset′ == 存量 offset")
     func identityCountKeepsOffset() {
-        // offset=15 → startIndex=70, pixelShift=5（非饱和：70 ∈ (0, 120)）
-        // u_before = 70 + (400−5)/10 = 109.5；offset′ = 400 − (109.5−150+79)·10 = 15
-        let vp = Self.viewport(startIndex: 70, pixelShift: 5, step: 10)
+        let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
+        let margin80 = RenderStateBuilder.horizontalMargin(candleStep: step80)
+        let vp = Self.viewport(startIndex: 70, pixelShift: margin80 + 15 - step80, step: step80)
         let o = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: 150,
                                             focusX: 400, newCount: 80, mainWidth: 800)
         #expect(abs(o - 15) < 1e-9)
@@ -105,4 +117,55 @@ struct PinchZoomModelTests {
 
     // 注：端到端 makeViewport focus 不变量测试（endToEndFocusInvariant）放 Task 2（依赖去硬编码后
     // makeViewport honor visibleCount；放此处 Task 1 时 makeViewport 仍恒 80 分母 → 必 FAIL，破 TDD 绿门，Plan-R2 PR2-01）。
+
+    @Test("B1：rezoomOffset 扣减水平安全留白并保持多宽度/多倍率下 uBefore 不变")
+    func rezoomOffset_preservesFocusWithSafeMargin() {
+        let cs = (0..<200).map { i in
+            KLineCandle(period: .m3, datetime: Int64(i) * 60, open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        }
+        for width in [CGFloat(820), 800, 390] {
+            let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+            let oldStep = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 80)
+            let beforeState = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                             visibleCount: 80, offset: 30 * oldStep, revision: 0)
+            let vpBefore = RenderStateBuilder.makeViewport(panelState: beforeState, candles: cs, tick: 150, bounds: bounds)
+            let fx = width * 0.7
+            let uBefore = CGFloat(vpBefore.startIndex) + (fx - vpBefore.pixelShift) / vpBefore.geometry.candleStep
+            for newCount in [40, 20, 120] {
+                let obAfter = RenderStateBuilder.offsetBounds(
+                    mainFrameWidth: width, rawVisible: newCount, candleCount: cs.count, currentIdx: 150)
+                let newOffset = PinchZoomModel.rezoomOffset(
+                    viewport: vpBefore, currentIdx: 150, focusX: fx, newCount: newCount, mainWidth: width)
+                #expect(newOffset > obAfter.minOffset && newOffset < obAfter.maxOffset) // 前置：非饱和区间
+                let afterState = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                                visibleCount: newCount, offset: newOffset, revision: 0)
+                let vpAfter = RenderStateBuilder.makeViewport(panelState: afterState, candles: cs, tick: 150, bounds: bounds)
+                let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
+                #expect(abs(uAfter - uBefore) < 1e-6)
+            }
+        }
+    }
+
+    @Test("B1：N'==N 在内段、最新边 pin、最老边 pin 三种起始状态精确恒等")
+    func identityCount_exactAtInteriorNewestAndOldestPins() {
+        let cs = (0..<200).map { i in
+            KLineCandle(period: .m3, datetime: Int64(i) * 60, open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        }
+        let width: CGFloat = 800
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: width, rawVisible: 80,
+                                                 candleCount: cs.count, currentIdx: 150)
+        for startOffset in [CGFloat(25), 0, ob.maxOffset] {
+            let state = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                       visibleCount: 80, offset: startOffset, revision: 0)
+            let vp = RenderStateBuilder.makeViewport(panelState: state, candles: cs, tick: 150, bounds: bounds)
+            let o = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: 150,
+                                                focusX: width * 0.5, newCount: 80, mainWidth: width)
+            #expect(abs(o - startOffset) < 1e-6)
+        }
+    }
 }

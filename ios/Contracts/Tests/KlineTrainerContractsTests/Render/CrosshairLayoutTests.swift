@@ -243,4 +243,25 @@ struct CrosshairWholePanelTests {
         #expect(r!.priceLabel.rect.minX == 0)
         #expect(r!.priceLabel.rect.midY == 100)
     }
+
+    @Test("B1：少根数右对齐时，左侧空白区长按钳制到首可见根且右侧留白吸附末根")
+    func rightAlignedLeftBlankClampsToOldestAndRightMarginSnapsToLatest() {
+        let cs = makeCandles(count: 10)
+        let slice = cs[0..<10]
+        let bounds = CGRect(x: 0, y: 0, width: 820, height: 600)
+        let frames = ChartPanelFrames.split(in: bounds)
+        let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
+                                visibleCount: 80, offset: 0, revision: 0)
+        let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: 9, bounds: bounds)
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+
+        #expect(abs(mapper.indexToX(9) - 805) < 1e-6)
+        let rLeftBlank = CrosshairLayout.resolve(at: CGPoint(x: 10, y: 120), mapper: mapper, candles: slice, frames: frames)
+        #expect(rLeftBlank?.snappedIndex == 0)
+        #expect(rLeftBlank?.lines.vertical.from.x == mapper.indexToX(0))
+
+        let rRightMargin = CrosshairLayout.resolve(at: CGPoint(x: 815, y: 120), mapper: mapper, candles: slice, frames: frames)
+        #expect(rRightMargin?.snappedIndex == 9)
+        #expect(rRightMargin?.lines.vertical.from.x == mapper.indexToX(9))
+    }
 }
