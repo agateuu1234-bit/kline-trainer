@@ -631,7 +631,7 @@ P6b 的初版判据是「这几条 CHECK 全部**存在**」。按这条判据�
 |---|---|---|---|
 | **PR11-R1** | 生产 `backendBaseURL` 是 placeholder `http://kline-trainer.local` | `docs/acceptance/2026-06-08-wave2-pr11-composition-root.md:67` 起 → Wave 2 completion `DEFERRED → NAS 部署` → Wave 3 completion 仍 **OPEN** | **保持 OPEN，仅收窄描述**（见 §13.0） |
 | **W1-R1** | `docker-compose.yml` 用 image tag 而非 `@sha256:` digest | Wave 1 completion §48 → W1-R1，Wave 2/3 completion 均 **OPEN**，处置写明「归 NAS 部署 PR」 | **CLOSE**（切片一 C1-8 / T6，user 2026-08-14 拍板一并收） |
-| **W1-R2** | 3-5 个样本训练组数据未生成（源自 H7 = plan v1.5 Phase 0 第 7 步「手动检查 3-5 个训练组数据正确性」） | Wave 1 completion §49 起 **OPEN**，理由「需 NAS 真实 CSV 数据源 + B1/B2 真跑」 | **部分满足（2026-12-05 已补本地 100 股生产路径实源 Pilot + Publish Bundle 验证，暂未导入 NAS）**（见下） |
+| **W1-R2** | 3-5 个样本训练组数据未生成（源自 H7 = plan v1.5 Phase 0 第 7 步「手动检查 3-5 个训练组数据正确性」） | Wave 1 completion §49 起 **OPEN**，理由「需 NAS 真实 CSV 数据源 + B1/B2 真跑」 | **CLOSED（2026-12-05：100 股实源 Bundle 已 `publish_import` 至 NAS 并完成 `0006` 后 iPhone 真机端到端验收）**（见下） |
 
 ### §13.0 PR11-R1 为什么**不能**标 CLOSE（codex spec-R1 F1，2026-08-14）
 
@@ -663,6 +663,8 @@ PR11-R1 的原始定义是「**生产** `backendBaseURL` = placeholder」。而�
 故本次只把 W1-R2 从 OPEN 改注为「**部分满足：3 组真实数据已端到端验证；生产路径仍欠 4b/4c 两个缺陷修复**」，并继续守 §1 的禁述。
 
 > **2026-12-05 更新（首次真实 QMT 源 100 股 Pilot 本地出货验证，见 `docs/acceptance/2026-12-05-qmt-real-100-pilot-acceptance.md`）**：已在真实 SMB 只读源（`front_ratio_cn_stocks_ab_bj/`）上校准 `reconcile_sources`（D10）并完成完整生产路径重跑（`qmt_fetch` → `qmt_pilot --target 100 --floors SH:30,SZ:40,BJ:8 --source ...` → `publish_export`），获得 `verdict=SUCCESS`、`ship_eligible=true`、`source_verification="full"`、`counts.total=100`（`SH=38 / SZ=47 / BJ=15`、`skipped=19` 均为 `ohlcv_mismatch`），本地 `publish_bundle_pilot100.tar.gz` 全部 `100` 个 ZIP 的字节数/SHA-256/CRC32 及三市场（SH/SZ/BJ）内置 SQLite 抽检均已通过。按用户决策本次暂不执行向 NAS（`192.168.5.229`）的 `publish_import` 上线，这 100 组尚未经过 NAS -> iOS App 在线真机验收；`PR11-R1`（Release 构建 `backendBaseURL` placeholder）仍严格保持 `OPEN`。
+>
+> **2026-12-05 正式关闭（NAS 100 股上线与 `0006` 后 iPhone 真机端到端验收完成，见 `docs/acceptance/2026-12-05-nas-100-bundle-import-and-device-acceptance.md`）**：已停写备份并将 NAS 原 3 条旧样本归档删旧后，在隔离容器中以未修改的 `publish_import.py` 将 `bundle-pilot-real-20261205`（`100` 组：`SZ=47 / SH=38 / BJ=15`）导入飞牛 NAS 生产库与 `training-sets/`（`inserted=100, replayed=0, orphans_adopted=0`），通过 P6b 63 项形状硬门与三市场回环下载烟测；随后通过 `P11b` / `P12` 限时窗口完成 `iPhone 15 Pro Max` 真机 G1–G4 回归验收（消费并确认 `20` 组，`sent=20 / unsent=80 / reserved=0`）及 `P16 close` 收尾（`No serve config`）。**`W1-R2` 自此正式关闭（`CLOSED 2026-12-05`）**；**`PR11-R1`** 仍严格保持 **`OPEN`**。
 
 ### §13.2 本次**不**收的既有 residual
 
