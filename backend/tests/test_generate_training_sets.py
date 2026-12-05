@@ -24,7 +24,7 @@ from generate_training_sets import (
 )
 
 _STEP = {"monthly": 2_592_000, "weekly": 604_800, "daily": 86_400,
-         "60m": 3_600, "15m": 900, "3m": 180}
+         "60m": 3_600, "30m": 1_800, "15m": 900, "5m": 300, "3m": 180, "1m": 60}
 _BASE = 1_600_000_000
 
 
@@ -57,12 +57,33 @@ def _df(period: str, datetimes: list) -> pd.DataFrame:
 
 def _index_windows() -> dict:
     return {
-        "3m": _df("3m", [0, 10, 20, 30, 40, 50]),
+        "1m": _df("1m", [0, 10, 20, 30, 40, 50]),
+        "3m": _df("3m", [10, 30, 50]),
+        "5m": _df("5m", [20, 50]),
         "15m": _df("15m", [0, 30, 60]),
+        "30m": _df("30m", [30, 60]),
         "60m": _df("60m", [-100, -90, 40]),
         "daily": _df("daily", [0, 50]),
         "weekly": _df("weekly", [50]),
         "monthly": _df("monthly", [-100, 20]),
+    }
+
+
+def test_v3_period_constants_and_schema_version():
+    from generate_training_sets import (
+        CLOSE_LABELLED_PERIODS,
+        INTRADAY_EXPECTED,
+        MIN_PERIOD,
+        PERIOD_BEFORE_CAP,
+    )
+    assert SCHEMA_VERSION == 3
+    assert MIN_PERIOD == "1m"
+    assert PERIODS == ("monthly", "weekly", "daily", "60m", "30m", "15m", "5m", "3m", "1m")
+    assert CLOSE_LABELLED_PERIODS == frozenset({"1m", "3m", "5m", "15m", "30m", "60m"})
+    assert INTRADAY_EXPECTED == {"1m": 240, "3m": 80, "5m": 48, "15m": 16, "30m": 8, "60m": 4}
+    assert PERIOD_BEFORE_CAP == {
+        "monthly": None, "weekly": 120, "daily": 150,
+        "60m": 150, "30m": 150, "15m": 150, "5m": 150, "3m": 150, "1m": 150,
     }
 
 
@@ -130,38 +151,55 @@ def test_period_window_excludes_start_straddling_weekly_before_context():
     assert "0629" not in got                 # 跨 start 周（含 post-start 数据）不作 before-context
     assert "0622" in got and "0706" in got   # 完整过去周 + start 后周保留
 
-def test_assign_3m_global_index_and_end_equal():
+def test_assign_1m_global_index_and_end_equal():
     out = assign_global_indices(_index_windows())
-    assert list(out["3m"]["global_index"]) == [0, 1, 2, 3, 4, 5]
-    assert list(out["3m"]["end_global_index"]) == [0, 1, 2, 3, 4, 5]
+    assert list(out["1m"]["global_index"]) == [0, 1, 2, 3, 4, 5]
+    assert list(out["1m"]["end_global_index"]) == [0, 1, 2, 3, 4, 5]
+
 
 def test_assign_non_min_period_global_index_is_null():
     out = assign_global_indices(_index_windows())
-    assert out["15m"]["global_index"].isna().all()
-    assert out["60m"]["global_index"].isna().all()
+    for p in ("monthly", "weekly", "daily", "60m", "30m", "15m", "5m", "3m"):
+        assert out[p]["global_index"].isna().all()
+
+
+def test_assign_end_global_index_5m_non_3m_aligned():
+    # 5m 收盘 (如 09:35=300s) 不落在 3m 收盘 (09:33=180s, 09:36=360s) 上；在 1m 轴上精确对齐
+    w = {
+        "1m": _df("1m", [60, 120, 180, 240, 300, 360]),
+        "3m": _df("3m", [180, 360]),
+        "5m": _df("5m", [300]),
+        "15m": _df("15m", [360]),
+        "30m": _df("30m", [360]),
+        "60m": _df("60m", [360]),
+        "daily": _df("daily", [0]),
+        "weekly": _df("weekly", [0]),
+        "monthly": _df("monthly", [0]),
+    }
+    out = assign_global_indices(w)
+    assert list(out["3m"]["end_global_index"]) == [2, 5]
+    assert list(out["5m"]["end_global_index"]) == [4]
+    assert list(out["30m"]["end_global_index"]) == [5]
+
 
 def test_assign_end_global_index_interior_historical_trailing():
-    """新公式（spec §2.2）下的期望值。3m 轴 = [0,10,20,30,40,50]（n3=6）。
-
-    · 15m 标收盘 [0,30,60]  ⇒ upper 即本根 ⇒ bisect_right = 1/4/6 ⇒ −1 ⇒ [0,3,5]
-    · 60m 标收盘 [-100,-90,40] ⇒ upper=-100/-90 落在轴前 ⇒ clamp 到 0；40 ⇒ 5−1=4 ⇒ [0,0,4]
-    · monthly 标开盘侧 [-100,20] ⇒ 两者都落在 1970-01，月末 = 2649599（1970-01-31
-      23:59:59 Asia/Shanghai）已超过轴末根 50 ⇒ 均 clamp 到 5 ⇒ [5,5]
-    ⚠️ monthly 这组在本 fixture 上判别力归零（两根都被 clamp），
-       真实量级的 monthly 判据见 test_assign_monthly_realistic_scale。
-    """
+    """v3 公式（1m 轴 = [0,10,20,30,40,50]，n1=6）下的期望值。"""
     out = assign_global_indices(_index_windows())
+    assert list(out["3m"]["end_global_index"]) == [1, 3, 5]
+    assert list(out["5m"]["end_global_index"]) == [2, 5]
     assert list(out["15m"]["end_global_index"]) == [0, 3, 5]
+    assert list(out["30m"]["end_global_index"]) == [3, 5]
     assert list(out["60m"]["end_global_index"]) == [0, 0, 4]
     assert list(out["monthly"]["end_global_index"]) == [5, 5]
 
+
 def test_assign_end_global_index_monotonic_and_in_range():
     out = assign_global_indices(_index_windows())
-    n3 = len(out["3m"])
-    for period in ("monthly", "weekly", "daily", "60m", "15m", "3m"):
+    n1 = len(out["1m"])
+    for period in ("monthly", "weekly", "daily", "60m", "30m", "15m", "5m", "3m", "1m"):
         egi = list(out[period]["end_global_index"])
         assert egi == sorted(egi)
-        assert all(0 <= e <= n3 - 1 for e in egi)
+        assert all(0 <= e <= n1 - 1 for e in egi)
 
 def test_build_sqlite_user_version_meta_and_rowcount(tmp_path):
     windows = assign_global_indices(_index_windows())
@@ -171,7 +209,8 @@ def test_build_sqlite_user_version_meta_and_rowcount(tmp_path):
                               windows=windows)
     conn = sqlite3.connect(str(db))
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert SCHEMA_VERSION == 3
         meta = conn.execute("SELECT stock_code, stock_name, start_datetime, end_datetime FROM meta").fetchone()
         assert meta == ("600519", "测试股", _BASE, _BASE + 999)
         total = sum(len(windows[p]) for p in PERIODS)
@@ -308,9 +347,9 @@ def test_select_valid_window_budget_must_match_import_gate():
                                      try_assemble=try_assemble, max_retries=len(bounds))
     assert res == {"ok": start} and len(calls) == 9
 
-def _mk_bars(day, n):
-    base = int(dt.datetime(*day, 9, 33, 0, tzinfo=SH).timestamp())
-    return [{"datetime": base + i*180} for i in range(n)]   # 同日内、不跨日
+def _mk_bars(day, n, *, step=60):
+    base = int(dt.datetime(*day, 9, 31, 0, tzinfo=SH).timestamp())
+    return [{"datetime": base + i * step} for i in range(n)]   # 同日内、不跨日
 
 def _ae(y,mo,d):  # after_end = 某日午夜（span 到该日）
     return int(dt.datetime(y,mo,d,0,0,0,tzinfo=SH).timestamp())
@@ -318,33 +357,49 @@ def _ae(y,mo,d):  # after_end = 某日午夜（span 到该日）
 def test_per_day_intraday_complete_all_periods_hardgate():
     days = {dt.date(2026,7,1), dt.date(2026,7,2)}
     ae = _ae(2026,7,2)
-    def _win(n3, n15, n60):
-        return {"3m": pd.DataFrame(_mk_bars((2026,7,1),n3)+_mk_bars((2026,7,2),n3)),
-                "15m": pd.DataFrame(_mk_bars((2026,7,1),n15)+_mk_bars((2026,7,2),n15)),
-                "60m": pd.DataFrame(_mk_bars((2026,7,1),n60)+_mk_bars((2026,7,2),n60))}
-    assert per_day_intraday_complete(_win(80,16,4), days, ae) is True
-    assert per_day_intraday_complete(_win(80,15,4), days, ae) is False   # 3m 全但 15m 短 → False
-    assert per_day_intraday_complete(_win(80,16,3), days, ae) is False   # 60m 短 → False
-    assert per_day_intraday_complete(_win(79,16,4), days, ae) is False   # 3m 短 → False
+    def _win(n1=240, n3=80, n5=48, n15=16, n30=8, n60=4):
+        spec = [("1m", n1, 60), ("3m", n3, 180), ("5m", n5, 300),
+                ("15m", n15, 600), ("30m", n30, 1800), ("60m", n60, 3600)]
+        return {
+            p: pd.DataFrame(_mk_bars((2026,7,1), n, step=s) + _mk_bars((2026,7,2), n, step=s))
+            for p, n, s in spec
+        }
+    assert per_day_intraday_complete(_win(), days, ae) is True
+    assert per_day_intraday_complete(_win(n1=239), days, ae) is False   # 1m 短 → False
+    assert per_day_intraday_complete(_win(n5=47), days, ae) is False    # 5m 短 → False
+    assert per_day_intraday_complete(_win(n30=7), days, ae) is False    # 30m 短 → False
+    assert per_day_intraday_complete(_win(n15=15), days, ae) is False   # 15m 短 → False
+    assert per_day_intraday_complete(_win(n60=3), days, ae) is False    # 60m 短 → False
+    assert per_day_intraday_complete(_win(n3=79), days, ae) is False    # 3m 短 → False
 
 def test_per_day_intraday_complete_catches_short_60m_before_context():
     # 60m 多一更早 before-context 日 D0 只 2 根 → 各周期按**自身跨度**校验 → False（codex PF1-R4-F2）
     D0, D1, D2 = (2026,6,30), (2026,7,1), (2026,7,2)
     trading = {dt.date(*D0), dt.date(*D1), dt.date(*D2)}; ae = _ae(2026,7,2)
-    windows = {"3m": pd.DataFrame(_mk_bars(D1,80)+_mk_bars(D2,80)),
-               "15m": pd.DataFrame(_mk_bars(D1,16)+_mk_bars(D2,16)),
-               "60m": pd.DataFrame(_mk_bars(D0,2)+_mk_bars(D1,4)+_mk_bars(D2,4))}
+    windows = {
+        "1m": pd.DataFrame(_mk_bars(D1,240,step=60)+_mk_bars(D2,240,step=60)),
+        "3m": pd.DataFrame(_mk_bars(D1,80,step=180)+_mk_bars(D2,80,step=180)),
+        "5m": pd.DataFrame(_mk_bars(D1,48,step=300)+_mk_bars(D2,48,step=300)),
+        "15m": pd.DataFrame(_mk_bars(D1,16,step=600)+_mk_bars(D2,16,step=600)),
+        "30m": pd.DataFrame(_mk_bars(D1,8,step=1800)+_mk_bars(D2,8,step=1800)),
+        "60m": pd.DataFrame(_mk_bars(D0,2,step=3600)+_mk_bars(D1,4,step=3600)+_mk_bars(D2,4,step=3600)),
+    }
     assert per_day_intraday_complete(windows, trading, ae) is False
-    windows["60m"] = pd.DataFrame(_mk_bars(D0,4)+_mk_bars(D1,4)+_mk_bars(D2,4))
+    windows["60m"] = pd.DataFrame(_mk_bars(D0,4,step=3600)+_mk_bars(D1,4,step=3600)+_mk_bars(D2,4,step=3600))
     assert per_day_intraday_complete(windows, trading, ae) is True
 
 def test_per_day_intraday_complete_catches_missing_tail_day():
     # trading 含 D3, 但盘中都止于 D2; after_end 覆盖到 D3 → D3 在 span(0 桶) → False（codex PF1-R6-F1）
     D1, D2, D3 = (2026,7,1), (2026,7,2), (2026,7,3)
     trading = {dt.date(*D1), dt.date(*D2), dt.date(*D3)}; ae = _ae(2026,7,3)
-    windows = {"3m": pd.DataFrame(_mk_bars(D1,80)+_mk_bars(D2,80)),   # 止于 D2
-               "15m": pd.DataFrame(_mk_bars(D1,16)+_mk_bars(D2,16)),
-               "60m": pd.DataFrame(_mk_bars(D1,4)+_mk_bars(D2,4))}
+    windows = {
+        "1m": pd.DataFrame(_mk_bars(D1,240,step=60)+_mk_bars(D2,240,step=60)),
+        "3m": pd.DataFrame(_mk_bars(D1,80,step=180)+_mk_bars(D2,80,step=180)),
+        "5m": pd.DataFrame(_mk_bars(D1,48,step=300)+_mk_bars(D2,48,step=300)),
+        "15m": pd.DataFrame(_mk_bars(D1,16,step=600)+_mk_bars(D2,16,step=600)),
+        "30m": pd.DataFrame(_mk_bars(D1,8,step=1800)+_mk_bars(D2,8,step=1800)),
+        "60m": pd.DataFrame(_mk_bars(D1,4,step=3600)+_mk_bars(D2,4,step=3600)),
+    }
     assert per_day_intraday_complete(windows, trading, ae) is False   # D3 缺盘中 → False
     ae2 = _ae(2026,7,2)                                                # after_end 只到 D2 → 通过
     assert per_day_intraday_complete(windows, trading, ae2) is True
@@ -357,12 +412,38 @@ def test_per_day_intraday_complete_catches_dropped_day_in_before_context():
     D_before, D_drop, D1, D2 = (2026,6,29), (2026,6,30), (2026,7,1), (2026,7,2)
     trading = {dt.date(*D_before), dt.date(*D1), dt.date(*D2)}   # daily 缺 D_drop → 不在 trading_dates
     ae = _ae(2026,7,2)
-    windows = {"3m": pd.DataFrame(_mk_bars(D_before,80)+_mk_bars(D1,80)+_mk_bars(D2,80)),
-               "15m": pd.DataFrame(_mk_bars(D_before,16)+_mk_bars(D1,16)+_mk_bars(D2,16)),
-               "60m": pd.DataFrame(_mk_bars(D_before,4)+_mk_bars(D1,4)+_mk_bars(D2,4))}
+    windows = {
+        p: pd.DataFrame(_mk_bars(D_before,n,step=s)+_mk_bars(D1,n,step=s)+_mk_bars(D2,n,step=s))
+        for p, n, s in [("1m",240,60),("3m",80,180),("5m",48,300),("15m",16,600),("30m",8,1800),("60m",4,3600)]
+    }
     assert per_day_intraday_complete(windows, trading, ae) is True                 # bug：内部门漏检 → 静默通过
     assert per_day_intraday_complete(windows, trading, ae,
                                      dropped={dt.date(*D_drop)}) is False           # 修：dropped 独立门抓住
+
+
+def test_per_day_intraday_complete_v3_and_d0_boundary_cap_150():
+    """before_cap=150 切到 1m 边界日 d0 仅 150 根、5m/30m 各 6 根，但 full_bars 全量完整 → True；
+    若 full_bars 在 d0 缺 1 根 (1m=239 / 5m=47 / 30m=7) → False。"""
+    D0, D1 = (2026, 7, 1), (2026, 7, 2)
+    trading = {dt.date(*D0), dt.date(*D1)}
+    ae = _ae(2026, 7, 2)
+    full_bars = {
+        p: pd.DataFrame(_mk_bars(D0, n, step=s) + _mk_bars(D1, n, step=s))
+        for p, n, s in [("1m",240,60),("3m",80,180),("5m",48,300),("15m",16,600),("30m",8,1800),("60m",4,3600)]
+    }
+    windows = {
+        "1m": pd.DataFrame(_mk_bars(D0, 150, step=60) + _mk_bars(D1, 240, step=60)),
+        "3m": pd.DataFrame(_mk_bars(D0, 70, step=180) + _mk_bars(D1, 80, step=180)),
+        "5m": pd.DataFrame(_mk_bars(D0, 6, step=300) + _mk_bars(D1, 48, step=300)),
+        "15m": pd.DataFrame(_mk_bars(D0, 6, step=600) + _mk_bars(D1, 16, step=600)),
+        "30m": pd.DataFrame(_mk_bars(D0, 6, step=1800) + _mk_bars(D1, 8, step=1800)),
+        "60m": pd.DataFrame(_mk_bars(D0, 2, step=3600) + _mk_bars(D1, 4, step=3600)),
+    }
+    assert per_day_intraday_complete(windows, trading, ae, full_bars=full_bars) is True
+    for bad_p, bad_n, step in [("1m", 239, 60), ("5m", 47, 300), ("30m", 7, 1800)]:
+        mut = dict(full_bars)
+        mut[bad_p] = pd.DataFrame(_mk_bars(D0, bad_n, step=step) + _mk_bars(D1, bad_n + 1, step=step))
+        assert per_day_intraday_complete(windows, trading, ae, full_bars=mut) is False
 
 def test_build_training_windows_end_to_end_retries_on_tail_d9_fail():
     # 端到端生产入口（codex PF1-R6-F2）：months=1, 候选 {30(2022-07),31(2022-08)};
@@ -490,20 +571,21 @@ def test_build_training_windows_raises_when_after_window_empty():
 # GenerateSkipException → 产 0 训练组。根因 = 生产 before_cap(150) 不是每日根数
 # (80/16/4) 的整数倍 → 窗口首日被切成部分根 → 门把「切片边界」当「数据洞」。
 
-_GOLDEN_PER_DAY = {"3m": 80, "15m": 16, "60m": 4}
+_GOLDEN_PER_DAY = {"1m": 240, "3m": 80, "5m": 48, "15m": 16, "30m": 8, "60m": 4}
 
 
 def _golden_intraday(days, per_day: int, *, skip=None, short=None) -> pd.DataFrame:
-    """按 golden 每日根数铺盘中 bar（09:33 起每 3 分钟一根，仅作刻度）。
+    """按 golden 每日根数铺盘中 bar（09:31 起按日内间隔铺设）。
     skip=某日整日缺席（模拟 B1 drop）；short={日: n} 令某日只有 n 根（模拟 PG 里的
     partial 日——B1 不变量下不该存在，用来证明门仍会抓）。"""
     rows = []
+    step_min = max(1, 240 // per_day)
     for d in days:
         if skip and d in skip:
             continue
         n = (short or {}).get(d, per_day)
-        base = dt.datetime(d.year, d.month, d.day, 9, 33, 0, tzinfo=SH)
-        rows += [{"datetime": int((base + dt.timedelta(minutes=3 * i)).timestamp()),
+        base = dt.datetime(d.year, d.month, d.day, 9, 31, 0, tzinfo=SH)
+        rows += [{"datetime": int((base + dt.timedelta(minutes=step_min * i)).timestamp()),
                   "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
                   "volume": 1, "amount": 1.0} for i in range(n)]
     return pd.DataFrame(rows)
@@ -634,6 +716,7 @@ def test_build_training_windows_succeeds_under_production_config():
         pb, mb, random.Random(0), dense_dates=set(days), trading_dates=days,
         before_caps=PERIOD_BEFORE_CAP)
     assert start in [int(b) for b in mb]
+    assert not windows["1m"].empty
     assert not windows["3m"].empty
 
 
@@ -829,10 +912,10 @@ def _sh_dt(epoch):
 
 
 def test_period_end_close_labelled_returns_input_unchanged():
-    """3m / 15m / 60m 的 datetime 本身就是收盘时刻 ⇒ 原样返回（spec §2.1）。"""
+    """1m / 3m / 5m / 15m / 30m / 60m 的 datetime 本身就是收盘时刻 ⇒ 原样返回（spec v3）。"""
     from generate_training_sets import period_end
     e = _ep(2026, 4, 2, 11, 30)
-    for p in ("3m", "15m", "60m"):
+    for p in ("1m", "3m", "5m", "15m", "30m", "60m"):
         assert period_end(e, p) == e
 
 
@@ -884,7 +967,7 @@ def test_period_end_rejects_unknown_period():
     from generate_training_sets import period_end
     import pytest as _pt
     with _pt.raises(ValueError):
-        period_end(_ep(2026, 4, 2), "30m")
+        period_end(_ep(2026, 4, 2), "2m")
 
 
 # ── Task 3：分流后的边界判据（spec §1.2 / §1.3；变异 B1 / B2 / B3 / B4 / B5 / B7）
@@ -912,8 +995,11 @@ def test_assign_intraday_crosses_lunch_and_day_boundary():
     """
     axis = _intraday_axis()
     windows = {
+        "1m": _df("1m", axis),
         "3m": _df("3m", axis),
+        "5m": _df("5m", [axis[0], axis[2], axis[4], axis[6]]),
         "15m": _df("15m", [axis[1], axis[3], axis[5], axis[7]]),
+        "30m": _df("30m", [axis[1], axis[3], axis[5], axis[7]]),
         "60m": _df("60m", [axis[3], axis[7]]),
         "daily": _df("daily", [_ep(2026, 4, 2), _ep(2026, 4, 3)]),
         "weekly": _df("weekly", [_ep(2026, 3, 30)]),
@@ -934,8 +1020,11 @@ def test_assign_daily_unchanged_by_the_split():
     """
     axis = _intraday_axis()
     windows = {
+        "1m": _df("1m", axis),
         "3m": _df("3m", axis),
+        "5m": _df("5m", [axis[0], axis[2], axis[4], axis[6]]),
         "15m": _df("15m", [axis[1], axis[3], axis[5], axis[7]]),
+        "30m": _df("30m", [axis[1], axis[3], axis[5], axis[7]]),
         "60m": _df("60m", [axis[3], axis[7]]),
         "daily": _df("daily", [_ep(2026, 4, 2), _ep(2026, 4, 3)]),
         "weekly": _df("weekly", [_ep(2026, 3, 30)]),
@@ -943,14 +1032,14 @@ def test_assign_daily_unchanged_by_the_split():
     }
     out = assign_global_indices(windows)
     assert list(out["daily"]["end_global_index"]) == [3, 7]
-    assert list(out["3m"]["end_global_index"]) == [0, 1, 2, 3, 4, 5, 6, 7]
-    assert list(out["3m"]["global_index"]) == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert list(out["1m"]["end_global_index"]) == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert list(out["1m"]["global_index"]) == [0, 1, 2, 3, 4, 5, 6, 7]
 
 
 def test_assign_monthly_realistic_scale():
     """monthly 在真实量级上的判据（spec §3.3 行 4c 要求的专用用例）。
 
-    3m 轴同上（2026-04-02 / 04-03，8 根）。monthly 标开盘侧：
+    1m 轴同上（2026-04-02 / 04-03，8 根）。monthly 标开盘侧：
       2026-02-02 ⇒ 月末 02-28 23:59:59，早于轴首 ⇒ clamp 0
       2026-03-02 ⇒ 月末 03-31 23:59:59，早于轴首 ⇒ clamp 0
       2026-04-01 ⇒ 月末 04-30 23:59:59，晚于轴末 ⇒ clamp 7
@@ -968,8 +1057,11 @@ def test_assign_monthly_realistic_scale():
     """
     axis = _intraday_axis()
     windows = {
+        "1m": _df("1m", axis),
         "3m": _df("3m", axis),
+        "5m": _df("5m", [axis[0], axis[2]]),
         "15m": _df("15m", [axis[1], axis[3]]),
+        "30m": _df("30m", [axis[1], axis[3]]),
         "60m": _df("60m", [axis[3]]),
         "daily": _df("daily", [_ep(2026, 4, 2)]),
         "weekly": _df("weekly", [_ep(2026, 3, 30)]),
@@ -982,7 +1074,7 @@ def test_assign_monthly_realistic_scale():
 def test_assign_weekly_hole_uses_calendar_period_end():
     """B3：开盘侧**不得**用「下一根 − 1」—— 周线序列允许有洞（spec §1.3）。
 
-    3m 轴 = 03-27(Fri) / 03-30(Mon) / 04-02(Thu) 各 2 根（09:33、15:00），共 6 根：
+    1m 轴 = 03-27(Fri) / 03-30(Mon) / 04-02(Thu) 各 2 根（09:33、15:00），共 6 根：
       [0]=03-27 09:33 [1]=03-27 15:00 [2]=03-30 09:33 [3]=03-30 15:00
       [4]=04-02 09:33 [5]=04-02 15:00
     起点设 04-02（**周四，周中**）⇒ select_period_window 的 weekly before 过滤会删掉
@@ -1001,8 +1093,11 @@ def test_assign_weekly_hole_uses_calendar_period_end():
     assert len(win_weekly) == 1, "03-30 那根应被 weekly 跨界过滤删掉（这是本用例的前提）"
 
     windows = {
+        "1m": _df("1m", axis),
         "3m": _df("3m", axis),
+        "5m": _df("5m", [axis[0], axis[2], axis[4]]),
         "15m": _df("15m", [axis[1], axis[5]]),
+        "30m": _df("30m", [axis[1], axis[5]]),
         "60m": _df("60m", [axis[5]]),
         "daily": _df("daily", [_ep(2026, 4, 2)]),
         "weekly": win_weekly,
