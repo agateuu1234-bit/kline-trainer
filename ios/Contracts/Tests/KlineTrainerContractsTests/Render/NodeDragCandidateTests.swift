@@ -32,6 +32,7 @@ struct NodeDragCandidateTests {
                                                           period: engine.upperPanel.period, candleIndex: 0, price: 10)])
         engine.toggleDrawingMode()
         engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSnapEnabled(false)
         engine.drawingSession.setSelection(id: id, panel: .upper)
         let coordinator = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
         let view = KLineView(frame: bounds)
@@ -271,6 +272,7 @@ struct NodeDragCandidateTests {
                                                           candleIndex: candleIndex, price: price)])
         engine.toggleDrawingMode()
         engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSnapEnabled(false)
         engine.drawingSession.setSelection(id: id, panel: .upper)
         let coordinator = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
         let view = KLineView(frame: bounds)
@@ -517,6 +519,7 @@ struct NodeDragCandidateTests {
         ])
         engine.toggleDrawingMode()
         engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSnapEnabled(false)
 
         let coordUpper = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
         let viewUpper = KLineView(frame: bounds)
@@ -587,6 +590,7 @@ struct NodeDragCandidateTests {
         ])
         engine.toggleDrawingMode()
         engine.drawingSession.setMode(.select)
+        engine.drawingSession.setSnapEnabled(false)
 
         let coordUpper = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
         let viewUpper = KLineView(frame: bounds)
@@ -807,8 +811,9 @@ struct NodeDragCandidateTests {
             //    每一帧都是「提交值 ≠ nodeDragCurrent」状态下喂的 `.changed`，期望值**恒用提交值**
             //    现算，若 Coordinator 内部悄悄改回拿 `visibleDrawings`（拖动中的覆盖值）当基准，
             //    这里算出的期望值就会与 `actual` 分叉（本测试会变红）。
+            let smoothed = CGPoint(x: t.x, y: DrawingDragSnap.smoothedVerticalTranslation(t.y))
             let want = try #require(DrawingNodeDrag.draggedAnchor(
-                drawing: committedBefore, anchorIndex: anchorIndex, translation: t, mapper: mapper, tool: tool))
+                drawing: committedBefore, anchorIndex: anchorIndex, translation: smoothed, mapper: mapper, tool: tool))
             expected.append(want)
         }
 
@@ -851,11 +856,15 @@ struct NodeDragCandidateTests {
         // （`DrawingNodeDrag.swift:35`），纯纵向位移对两个 candleStep 不同的 mapper 算出来的结果
         // 恒等（价位换算只看 `mainChartFrame.height`，本档只改了宽度）——必须带 x 分量才有判别力。
         let translation = CGPoint(x: 40, y: -5)
+        let smoothedTranslation = CGPoint(
+            x: translation.x,
+            y: DrawingDragSnap.smoothedVerticalTranslation(translation.y)
+        )
 
         let expectedWithStaleMapper = DrawingNodeDrag.draggedAnchor(
-            drawing: drawing, anchorIndex: 0, translation: translation, mapper: mapperAtBegin, tool: tool)
+            drawing: drawing, anchorIndex: 0, translation: smoothedTranslation, mapper: mapperAtBegin, tool: tool)
         let expectedWithFreshMapper = DrawingNodeDrag.draggedAnchor(
-            drawing: drawing, anchorIndex: 0, translation: translation, mapper: mapperAfterResize, tool: tool)
+            drawing: drawing, anchorIndex: 0, translation: smoothedTranslation, mapper: mapperAfterResize, tool: tool)
         #expect(expectedWithStaleMapper != expectedWithFreshMapper,
                 "自检：两个 mapper 算出来的结果必须不同，否则本档测不出「用了哪一个」")
 

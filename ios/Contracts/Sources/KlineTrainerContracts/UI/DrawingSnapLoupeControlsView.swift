@@ -107,7 +107,9 @@ struct DrawingSnapLoupeControlsView: View {
                             onSetMagnification(DrawingDragSnap.normalizedLoupeMagnification(CGFloat(newValue)))
                         }
                     ),
-                    in: Double(DrawingDragSnap.loupeMagnificationRange.lowerBound)...Double(DrawingDragSnap.loupeMagnificationRange.upperBound),
+                    in: Double(DrawingDragSnap.loupeMagnificationRange.lowerBound)...Double(
+                        DrawingDragSnap.loupeMagnificationRange.upperBound
+                    ),
                     step: Double(DrawingDragSnap.loupeMagnificationStep)
                 )
                 .tint(Self.snapGreen)

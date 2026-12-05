@@ -264,7 +264,7 @@ final class DrawingLoupeCanvasView: UIView {
     ) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
-            .foregroundColor: textColor,
+            .foregroundColor: textColor
         ]
         let textSize = (text as NSString).size(withAttributes: attrs)
         let padX: CGFloat = 7
@@ -385,21 +385,17 @@ struct DrawingLoupeHostView: UIViewRepresentable {
 }
 
 /// P4.1（D198.2）：设置面板实时放大倍率预览容器，复用 `DrawingLoupeCanvasView` 渲染真实或示例 K 线。
-public struct DrawingLoupePreviewView: UIViewRepresentable {
-    public let state: DrawingLoupeState
+struct DrawingLoupePreviewView: UIViewRepresentable {
+    let state: DrawingLoupeState
 
-    public init(state: DrawingLoupeState) {
-        self.state = state
-    }
-
-    public func makeUIView(context: Context) -> DrawingLoupeCanvasView {
+    func makeUIView(context: Context) -> DrawingLoupeCanvasView {
         let view = DrawingLoupeCanvasView()
         view.isUserInteractionEnabled = false
         view.state = state
         return view
     }
 
-    public func updateUIView(_ uiView: DrawingLoupeCanvasView, context: Context) {
+    func updateUIView(_ uiView: DrawingLoupeCanvasView, context: Context) {
         uiView.state = state
     }
 }
