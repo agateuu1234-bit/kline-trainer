@@ -44,7 +44,7 @@ public enum SettingsPanelContent {
     public static let maxInitialCapitalWan: Double = 10_000
     public static let initialCapitalEditorTitle = "设置初始资金（万元）"
     public static let initialCapitalPlaceholder = "如 100（1~10000 万元）"
-    public static let initialCapitalEditorMessage = "「仅保存」只更新自定义初始资金，当前资金不变；「保存并重置当前资金」会同时将当前资金重置为新值并清除未完成对局（保留历史记录）。"
+    public static let initialCapitalEditorMessage = "「仅保存」只更新自定义初始资金，仅作下次重置开启新期时的默认本金，不改变当前进行中轮次的初始资金与当前资金；「保存并重置当前资金」会直接开启新一期（0 局空期则原地更新）并清除未完成对局（保留历史存档）。"
     public static let initialCapitalSaveOnlyButton = "仅保存"
     public static let initialCapitalSaveAndResetButton = "保存并重置当前资金"
 
@@ -118,7 +118,7 @@ public enum SettingsPanelContent {
     }
 
     public static func resetConfirmMessage(forInitialCapital capital: Double) -> String {
-        "资金恢复为 \(formatCapitalYuan(capital))，并清除当前未完成的对局；历史训练记录保留。"
+        "有已完成对局时将封存为历史存档并开启新一期；0 局空期将原地更新本期初始资金。资金恢复为 \(formatCapitalYuan(capital))，并清除当前未完成的对局；历史训练记录保留。"
     }
 
     // MARK: - 佣金试算预览（§4.6(2)）

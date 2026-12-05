@@ -102,7 +102,8 @@ public struct AppRootView: View {
                     onStartTraining: { Task { await router.startTraining() } },
                     onContinueTraining: { Task { await router.continueTraining() } },
                     onSelectRecord: { id in router.selectRecord(id: id) },
-                    onOpenAnalytics: { router.openAnalytics() }
+                    onOpenAnalytics: { router.openAnalytics() },
+                    onOpenArchiveHistory: { router.openArchiveHistory() }
                 ),
                 settings: HomeSettingsNavigationActions(
                     onOpenSettings: { router.openSettings(route: .root) },
@@ -126,6 +127,22 @@ public struct AppRootView: View {
                     onSelectRange: { range in router.selectAnalyticsRange(range) },
                     onSelectRecord: { id in router.selectRecord(id: id) },
                     onDismiss: { router.dismissAnalytics() }
+                ),
+                epochPresentation: AnalyticsEpochPresentation(
+                    epochs: router.epochs,
+                    allRecords: router.allRecords,
+                    selectedScope: router.analyticsScope,
+                    reviewMarkers: router.analyticsReviewMarkers,
+                    isMutating: router.isPerformingEpochMutation,
+                    actionErrorMessage: router.epochActionErrorMessage
+                ),
+                epochActions: AnalyticsEpochActions(
+                    onSelectScope: { scope in await router.selectAnalyticsScope(scope) },
+                    onUpdateMetadata: { id, name, note in
+                        try await router.updateEpochMetadata(id: id, customName: name, note: note)
+                    },
+                    onDeleteArchivedEpoch: { id in await router.deleteArchivedEpoch(id: id) },
+                    onClearEpochError: { router.clearEpochActionError() }
                 )
             )
         case .training:
@@ -194,9 +211,14 @@ public struct AppRootView: View {
                         router.dismissSettings()
                     },
                     onClose: { router.dismissSettings() },
-                    onDataChanged: { Task { await router.loadHome() } }
+                    onDataChanged: { Task { await router.loadHome() } },
+                    onRetryLedgerReload: { await router.loadHome() },
+                    onForceResetSettings: { try await router.forceResetSettingsAndReload() }
                 ),
-                initialRoute: router.settingsInitialRoute
+                initialRoute: router.settingsInitialRoute,
+                epochCorruptionMessage: router.hasEpochCorruption
+                    ? "账本轮次状态损坏，仅修复活跃轮次，保留个人偏好与服务器配置"
+                    : nil
             )
         case .history:
             EmptyView()

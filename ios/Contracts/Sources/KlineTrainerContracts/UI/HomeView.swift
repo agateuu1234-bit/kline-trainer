@@ -12,17 +12,20 @@ public struct HomePrimaryActions {
     public let onContinueTraining: () -> Void
     public let onSelectRecord: (Int64) -> Void
     public let onOpenAnalytics: () -> Void
+    public let onOpenArchiveHistory: () -> Void
 
     public init(
         onStartTraining: @escaping () -> Void,
         onContinueTraining: @escaping () -> Void,
         onSelectRecord: @escaping (Int64) -> Void,
-        onOpenAnalytics: @escaping () -> Void = {}
+        onOpenAnalytics: @escaping () -> Void = {},
+        onOpenArchiveHistory: @escaping () -> Void = {}
     ) {
         self.onStartTraining = onStartTraining
         self.onContinueTraining = onContinueTraining
         self.onSelectRecord = onSelectRecord
         self.onOpenAnalytics = onOpenAnalytics
+        self.onOpenArchiveHistory = onOpenArchiveHistory
     }
 }
 
@@ -105,7 +108,8 @@ public struct HomeView: View {
                     content: content,
                     selectedFilter: $selectedFilter,
                     isPrivacyHidden: isPrivacyHidden,
-                    onSelectRecord: actions.primary.onSelectRecord
+                    onSelectRecord: actions.primary.onSelectRecord,
+                    onOpenArchiveHistory: actions.primary.onOpenArchiveHistory
                 )
             }
             .padding(.horizontal, 16)
@@ -321,15 +325,31 @@ private struct HomeHistorySection: View {
     @Binding var selectedFilter: HomeHistoryFilter
     let isPrivacyHidden: Bool
     let onSelectRecord: (Int64) -> Void
+    let onOpenArchiveHistory: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let filtered = content.filteredRows(for: selectedFilter)
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("训练记录")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                if content.hasArchivedEpochs {
+                    Button(action: onOpenArchiveHistory) {
+                        HStack(spacing: 3) {
+                            Text("历史存档 (\(content.archivedEpochCount))")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
                 Spacer()
                 Text("显示 \(filtered.count) / \(content.rows.count) 条")
                     .font(.system(size: 12))

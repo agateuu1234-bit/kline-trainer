@@ -191,8 +191,8 @@ public struct SettingsInitialCapitalView: View {
 
     private var ruleExplanationCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("• 仅保存：只更新配置的初始资金，不影响当前累计总资金与进行中对局。")
-            Text("• 保存并重置当前资金：立即将总资金恢复为新设定值并清除未完成对局，所有历史训练记录均完整保留。")
+            Text("• 仅保存初始资金：仅作下次重置开启新期时的默认本金，不改变当前进行中轮次的初始资金与当前资金。")
+            Text("• 保存并重置当前资金：直接开启新轮次（0 局空期则原地更新），将当前资金恢复为新设定值并清除未完成对局，所有历史存档完整保留。")
         }
         .font(.system(size: 12))
         .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))

@@ -35,10 +35,10 @@ struct AnalyticsEquityCardView: View {
     private var heroHeader: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("区间累计净盈亏 (CNY)")
+                Text(overview.heroTitleText)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                Text(overview.totalProfitText)
+                Text(overview.heroPrimaryText)
                     .font(.system(size: 26, weight: .heavy))
                     .monospacedDigit()
                     .foregroundStyle(
@@ -76,17 +76,25 @@ struct AnalyticsEquityCardView: View {
 
     private var equityChartContainer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let point = activePoint {
-                selectedPointCallout(point)
+            if points.isEmpty {
+                Text("净值折线因历史单局数值异常已略过，累计盈亏仍按当前活跃期真实余额对账")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                    .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
+                    .multilineTextAlignment(.center)
+            } else {
+                if let point = activePoint {
+                    selectedPointCallout(point)
+                }
+                EquityCurveCanvas(
+                    points: points,
+                    baselineY: overview.baselineNormalizedY,
+                    trendSign: overview.totalProfitSign,
+                    selectedIndex: min(max(0, selectedIndex), max(0, points.count - 1)),
+                    onSelectIndex: { selectedIndex = $0 }
+                )
+                .frame(height: 128)
             }
-            EquityCurveCanvas(
-                points: points,
-                baselineY: overview.baselineNormalizedY,
-                trendSign: overview.totalProfitSign,
-                selectedIndex: min(max(0, selectedIndex), max(0, points.count - 1)),
-                onSelectIndex: { selectedIndex = $0 }
-            )
-            .frame(height: 128)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -139,7 +147,7 @@ struct AnalyticsEquityCardView: View {
                 )
                 kpiDivider
                 kpiCell(
-                    label: "单局期望",
+                    label: overview.thirdKPILabel,
                     value: overview.expectancyText,
                     valueColor: HomeSurfaceTheme.profitSemanticColor(
                         for: overview.expectancySign,
