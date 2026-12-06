@@ -243,36 +243,44 @@ public enum IndicatorRenderDataBuilder {
         displayScale: CGFloat
     ) -> [SubChartRenderData] {
         let activeTypes = config.normalized().activeSubCharts
-        let pairs: [(Int, SubChartIndicatorType, SubChartComputedSeries?, CGRect)] = [
-            (0, activeTypes.indices.contains(0) ? activeTypes[0] : .none, snapshot.subChart1, panelFrames.volumeChart),
-            (1, activeTypes.indices.contains(1) ? activeTypes[1] : .none, snapshot.subChart2, panelFrames.macdChart)
+        let pairs = [
+            SubChartBuildInput(slot: 0, type: activeTypes.indices.contains(0) ? activeTypes[0] : .none,
+                               series: snapshot.subChart1, frame: panelFrames.volumeChart),
+            SubChartBuildInput(slot: 1, type: activeTypes.indices.contains(1) ? activeTypes[1] : .none,
+                               series: snapshot.subChart2, frame: panelFrames.macdChart)
         ]
         let indices = viewport.startIndex ..< (viewport.startIndex + viewport.visibleCount)
-        return pairs.compactMap { slot, type, series, frame in
-            guard type != .none, let series, frame.width > 0, frame.height > 0 else { return nil }
+        return pairs.compactMap { input in
+            guard input.type != .none, let series = input.series, input.frame.width > 0, input.frame.height > 0 else { return nil }
             return buildOneSubChart(
-                slotIndex: slot,
-                type: type,
+                input: input,
                 series: series,
                 candles: candles,
                 indices: indices,
                 viewport: viewport,
-                frame: frame,
                 displayScale: displayScale
             )
         }
     }
 
+    private struct SubChartBuildInput {
+        let slot: Int
+        let type: SubChartIndicatorType
+        let series: SubChartComputedSeries?
+        let frame: CGRect
+    }
+
     private static func buildOneSubChart(
-        slotIndex: Int,
-        type: SubChartIndicatorType,
+        input: SubChartBuildInput,
         series: SubChartComputedSeries,
         candles: ArraySlice<KLineCandle>,
         indices: Range<Int>,
         viewport: ChartViewport,
-        frame: CGRect,
         displayScale: CGFloat
     ) -> SubChartRenderData {
+        let slotIndex = input.slot
+        let type = input.type
+        let frame = input.frame
         let range = computeRange(series: series, indices: indices)
         let mapper = IndicatorMapper(
             frame: frame,
@@ -396,7 +404,8 @@ public enum IndicatorRenderDataBuilder {
             let top = mapper.valueToY(v)
             let height = max(baseline - top, minBar)
             let role: IndicatorColorRole = candles[idx].close >= candles[idx].open ? .candleUp : .candleDown
-            bars.append(SubChartBarItem(rect: CGRect(x: cx - width / 2, y: baseline - height, width: width, height: height), colorRole: role))
+            let rect = CGRect(x: cx - width / 2, y: baseline - height, width: width, height: height)
+            bars.append(SubChartBarItem(rect: rect, colorRole: role))
         }
         return bars
     }

@@ -29,23 +29,43 @@ public enum IndicatorColorRole: Equatable, Hashable, Sendable {
     public func rgba(for scheme: AppColorScheme) -> AppColorRGBA {
         let palette = scheme == .dark ? AppPalette.dark : AppPalette.light
         switch self {
-        case .slot(let idx):       return IndicatorColorPalette.slotColor(index: idx, scheme: scheme)
-        case .bollUpper:           return IndicatorColorPalette.bollUpper(scheme: scheme)
-        case .bollMid:             return IndicatorColorPalette.bollMid(scheme: scheme)
-        case .bollLower:           return IndicatorColorPalette.bollLower(scheme: scheme)
-        case .macdDIF:             return IndicatorColorPalette.macdDIF(scheme: scheme)
-        case .macdDEA:             return IndicatorColorPalette.macdDEA(scheme: scheme)
-        case .macdBarPositive:     return palette.macdBarPositive
-        case .macdBarNegative:     return palette.macdBarNegative
-        case .candleUp:            return palette.candleUp
-        case .candleDown:          return palette.candleDown
-        case .kdjK:                return IndicatorColorPalette.kdjK(scheme: scheme)
-        case .kdjD:                return IndicatorColorPalette.kdjD(scheme: scheme)
-        case .kdjJ:                return IndicatorColorPalette.kdjJ(scheme: scheme)
-        case .atr:                 return IndicatorColorPalette.atr(scheme: scheme)
-        case .obv:                 return IndicatorColorPalette.obv(scheme: scheme)
-        case .obvMA:               return IndicatorColorPalette.obvMA(scheme: scheme)
-        case .text:                return palette.text
+        case .slot(let idx):
+            return IndicatorColorPalette.slotColor(index: idx, scheme: scheme)
+        case .macdBarPositive:
+            return palette.macdBarPositive
+        case .macdBarNegative:
+            return palette.macdBarNegative
+        case .candleUp:
+            return palette.candleUp
+        case .candleDown:
+            return palette.candleDown
+        case .text:
+            return palette.text
+        default:
+            return overlayAndMacdRGBA(for: scheme)
+        }
+    }
+
+    private func overlayAndMacdRGBA(for scheme: AppColorScheme) -> AppColorRGBA {
+        switch self {
+        case .bollUpper: return IndicatorColorPalette.bollUpper(scheme: scheme)
+        case .bollMid:   return IndicatorColorPalette.bollMid(scheme: scheme)
+        case .bollLower: return IndicatorColorPalette.bollLower(scheme: scheme)
+        case .macdDIF:   return IndicatorColorPalette.macdDIF(scheme: scheme)
+        case .macdDEA:   return IndicatorColorPalette.macdDEA(scheme: scheme)
+        default:         return oscillatorRGBA(for: scheme)
+        }
+    }
+
+    private func oscillatorRGBA(for scheme: AppColorScheme) -> AppColorRGBA {
+        switch self {
+        case .kdjK:  return IndicatorColorPalette.kdjK(scheme: scheme)
+        case .kdjD:  return IndicatorColorPalette.kdjD(scheme: scheme)
+        case .kdjJ:  return IndicatorColorPalette.kdjJ(scheme: scheme)
+        case .atr:   return IndicatorColorPalette.atr(scheme: scheme)
+        case .obv:   return IndicatorColorPalette.obv(scheme: scheme)
+        case .obvMA: return IndicatorColorPalette.obvMA(scheme: scheme)
+        default:     return (scheme == .dark ? AppPalette.dark : AppPalette.light).text
         }
     }
 }

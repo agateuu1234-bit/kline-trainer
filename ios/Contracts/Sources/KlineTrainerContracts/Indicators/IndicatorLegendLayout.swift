@@ -54,16 +54,18 @@ public enum IndicatorLegendLayout {
         let mainItems = buildMainItems(config: norm, snapshot: snapshot, index: focusIndex)
 
         let activeTypes = norm.activeSubCharts
-        let rawSlots: [(Int, SubChartIndicatorType, SubChartComputedSeries?, CGRect)] = [
-            (0, activeTypes.indices.contains(0) ? activeTypes[0] : .none, snapshot.subChart1, panelFrames.volumeChart),
-            (1, activeTypes.indices.contains(1) ? activeTypes[1] : .none, snapshot.subChart2, panelFrames.macdChart)
+        let rawSlots = [
+            SubChartSlotInput(slot: 0, type: activeTypes.indices.contains(0) ? activeTypes[0] : .none,
+                              series: snapshot.subChart1, frame: panelFrames.volumeChart),
+            SubChartSlotInput(slot: 1, type: activeTypes.indices.contains(1) ? activeTypes[1] : .none,
+                              series: snapshot.subChart2, frame: panelFrames.macdChart)
         ]
-        let rows: [SubChartLegendRow] = rawSlots.compactMap { slot, type, series, frame in
-            guard type != .none, let series, frame.height > 0 else { return nil }
+        let rows: [SubChartLegendRow] = rawSlots.compactMap { input in
+            guard input.type != .none, let series = input.series, input.frame.height > 0 else { return nil }
             return SubChartLegendRow(
-                slotIndex: slot,
-                title: type.shortTitle,
-                frame: frame,
+                slotIndex: input.slot,
+                title: input.type.shortTitle,
+                frame: input.frame,
                 items: buildSubChartItems(series: series, params: norm.subChartParams, index: focusIndex)
             )
         }
@@ -102,7 +104,8 @@ public enum IndicatorLegendLayout {
     ) -> [IndicatorLegendItem] {
         switch series {
         case .vol(let vol):
-            var items = [IndicatorLegendItem(text: "VOL:\(SubChartAxisLayout.formatCompact(valueAt(vol.volumes, index) ?? 0))", colorRole: .text)]
+            let volText = "VOL:\(SubChartAxisLayout.formatCompact(valueAt(vol.volumes, index) ?? 0))"
+            var items = [IndicatorLegendItem(text: volText, colorRole: .text)]
             for ma in vol.maLines {
                 items.append(IndicatorLegendItem(
                     text: "MA\(ma.config.period):\(SubChartAxisLayout.formatCompact(valueAt(ma.values, index) ?? 0))",
@@ -139,13 +142,21 @@ public enum IndicatorLegendLayout {
         case .atr(let atr):
             return [IndicatorLegendItem(text: "ATR(\(atr.period)):\(fmt(valueAt(atr.values, index)))", colorRole: .atr)]
         case .obv(let obv):
-            var items = [IndicatorLegendItem(text: "OBV:\(SubChartAxisLayout.formatCompact(valueAt(obv.values, index) ?? 0))", colorRole: .obv)]
+            let obvText = "OBV:\(SubChartAxisLayout.formatCompact(valueAt(obv.values, index) ?? 0))"
+            var items = [IndicatorLegendItem(text: obvText, colorRole: .obv)]
             if let ma = obv.maValues {
-                items.append(IndicatorLegendItem(text: "MA\(params.obv.maPeriod):\(SubChartAxisLayout.formatCompact(valueAt(ma, index) ?? 0))",
-                                                 colorRole: .obvMA))
+                let maText = "MA\(params.obv.maPeriod):\(SubChartAxisLayout.formatCompact(valueAt(ma, index) ?? 0))"
+                items.append(IndicatorLegendItem(text: maText, colorRole: .obvMA))
             }
             return items
         }
+    }
+
+    private struct SubChartSlotInput {
+        let slot: Int
+        let type: SubChartIndicatorType
+        let series: SubChartComputedSeries?
+        let frame: CGRect
     }
 
     private static func valueAt(_ values: [Double?], _ index: Int) -> Double? {
