@@ -367,9 +367,9 @@ struct CycleFibTimeRulerIntegrationTests {
 
     // MARK: - 3. 三组硬举证（零迁移往返 / 同周期不变量 / 三路径持久化）
 
-    @Test("举证 1（零迁移往返）：LossyDrawingArray + PendingReplay 无损编解码，CONTRACT_VERSION == 1.18")
+    @Test("举证 1（零迁移往返）：LossyDrawingArray + PendingReplay 无损编解码，CONTRACT_VERSION == 1.19")
     func proof1_zeroMigrationRoundTrip() throws {
-        #expect(CONTRACT_VERSION == "1.18")
+        #expect(CONTRACT_VERSION == "1.19")
         let objs = [
             Self.makeCycle(id: "Z-CYC", a0: 3, a1: 8, period: .daily),
             Self.makeFib(id: "Z-FIB", a0: 5, period: .weekly),

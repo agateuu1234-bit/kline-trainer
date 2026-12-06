@@ -236,6 +236,172 @@ struct DefaultZipExtractorTests {
         }
     }
 
+    // MARK: - Slice 2 RED: Full ZIP Structure, Limits & CRC32 Hardening
+
+    @Test func extract_exceedsMaxUncompressedBytes_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let payload = Data(repeating: 0x41, count: 256)
+        let (zipURL, _) = try ZipFixture.makeMinimalSqliteZip(
+            in: dir, zipFileName: "toobig.zip", sqliteFileName: "big.sqlite", sqlitePayload: payload
+        )
+        let extractor = DefaultZipExtractor(maxUncompressedBytes: 128)
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try extractor.extract(zipURL: zipURL)
+        }
+    }
+
+    @Test func extract_trailingBytesAfterEOCD_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var raw = makeRawStoredZip(filename: "training.sqlite", payload: ZipFixture.sqliteHeaderBytes())
+        raw.append(contentsOf: [0xDE, 0xAD])
+        let zipURL = dir.appendingPathComponent("trailing.zip")
+        try raw.write(to: zipURL)
+
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try DefaultZipExtractor().extract(zipURL: zipURL)
+        }
+    }
+
+    @Test func extract_corruptCRC32WithMatchingHeaders_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let payload = ZipFixture.sqliteHeaderBytes()
+        let crc = payload.crc32(checksum: 0) ^ 0xFFFF_FFFF
+        let raw = makeRawStoredZip(
+            filename: "training.sqlite",
+            payload: payload,
+            lfhCRC: crc,
+            cdCRC: crc
+        )
+        let zipURL = dir.appendingPathComponent("badcrc.zip")
+        try raw.write(to: zipURL)
+
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try DefaultZipExtractor().extract(zipURL: zipURL)
+        }
+    }
+
+    @Test func extract_bit3DataDescriptorWithConflictingNonZeroLFH_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let payload = ZipFixture.sqliteHeaderBytes()
+        let realCRC = payload.crc32(checksum: 0)
+        // flags bit 3 set (0x0008), LFH has non-zero size different from CD size -> must reject
+        let raw = makeRawStoredZip(
+            filename: "training.sqlite",
+            payload: payload,
+            flags: 0x0008,
+            lfhCRC: realCRC,
+            lfhCompressedSize: 999,
+            lfhUncompressedSize: 999,
+            cdCRC: realCRC,
+            cdCompressedSize: UInt32(payload.count),
+            cdUncompressedSize: UInt32(payload.count)
+        )
+        let zipURL = dir.appendingPathComponent("bit3conflict.zip")
+        try raw.write(to: zipURL)
+
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try DefaultZipExtractor().extract(zipURL: zipURL)
+        }
+    }
+
+    @Test func extract_cdSizeMismatchHeaderLengths_throwsUnzipFailed() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let payload = ZipFixture.sqliteHeaderBytes()
+        let raw = makeRawStoredZip(
+            filename: "training.sqlite",
+            payload: payload,
+            cdCommentLenOverride: 4 // extra comment len claimed without extending CD/EOCD
+        )
+        let zipURL = dir.appendingPathComponent("cdlenmismatch.zip")
+        try raw.write(to: zipURL)
+
+        #expect(throws: AppError.trainingSet(.unzipFailed)) {
+            _ = try DefaultZipExtractor().extract(zipURL: zipURL)
+        }
+    }
+
+    private func makeRawStoredZip(
+        filename: String,
+        payload: Data,
+        flags: UInt16 = 0,
+        lfhCRC: UInt32? = nil,
+        lfhCompressedSize: UInt32? = nil,
+        lfhUncompressedSize: UInt32? = nil,
+        cdCRC: UInt32? = nil,
+        cdCompressedSize: UInt32? = nil,
+        cdUncompressedSize: UInt32? = nil,
+        cdCommentLenOverride: UInt16 = 0
+    ) -> Data {
+        func appendLE16(_ d: inout Data, _ v: UInt16) {
+            var le = v.littleEndian
+            d.append(Data(bytes: &le, count: 2))
+        }
+        func appendLE32(_ d: inout Data, _ v: UInt32) {
+            var le = v.littleEndian
+            d.append(Data(bytes: &le, count: 4))
+        }
+        let nameData = Data(filename.utf8)
+        let crc = payload.crc32(checksum: 0)
+        let sz = UInt32(payload.count)
+
+        var out = Data()
+        // LFH
+        appendLE32(&out, 0x04034B50)
+        appendLE16(&out, 20)
+        appendLE16(&out, flags)
+        appendLE16(&out, 0) // store
+        appendLE16(&out, 0)
+        appendLE16(&out, 0)
+        appendLE32(&out, lfhCRC ?? crc)
+        appendLE32(&out, lfhCompressedSize ?? sz)
+        appendLE32(&out, lfhUncompressedSize ?? sz)
+        appendLE16(&out, UInt16(nameData.count))
+        appendLE16(&out, 0)
+        out.append(nameData)
+        out.append(payload)
+
+        let cdOffset = UInt32(out.count)
+        appendLE32(&out, 0x02014B50)
+        appendLE16(&out, 20)
+        appendLE16(&out, 20)
+        appendLE16(&out, flags)
+        appendLE16(&out, 0)
+        appendLE16(&out, 0)
+        appendLE16(&out, 0)
+        appendLE32(&out, cdCRC ?? crc)
+        appendLE32(&out, cdCompressedSize ?? sz)
+        appendLE32(&out, cdUncompressedSize ?? sz)
+        appendLE16(&out, UInt16(nameData.count))
+        appendLE16(&out, 0)
+        appendLE16(&out, cdCommentLenOverride)
+        appendLE16(&out, 0)
+        appendLE16(&out, 0)
+        appendLE32(&out, 0)
+        appendLE32(&out, 0) // LFH offset 0
+        out.append(nameData)
+
+        let cdSize = UInt32(out.count) - cdOffset
+        appendLE32(&out, 0x06054B50)
+        appendLE16(&out, 0)
+        appendLE16(&out, 0)
+        appendLE16(&out, 1)
+        appendLE16(&out, 1)
+        appendLE32(&out, cdSize)
+        appendLE32(&out, cdOffset)
+        appendLE16(&out, 0)
+        return out
+    }
+
     private func makeTempDir() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("DefaultZipExtractorTests-\(UUID().uuidString)")

@@ -50,8 +50,8 @@ final class AppDBMigrationsTests: XCTestCase {
         XCTAssertTrue(indexes.contains("idx_journal_state"))
     }
 
-    // MARK: - migrator 跑过的 PRAGMA user_version（0011 终态 = 9）
-    func test_full_migrator_sets_user_version_9() throws {
+    // MARK: - migrator 跑过的 PRAGMA user_version（0012 终态 = 10）
+    func test_full_migrator_sets_user_version_10() throws {
         let dbURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
 
@@ -59,7 +59,7 @@ final class AppDBMigrationsTests: XCTestCase {
         let version: Int = try queue.read { db in
             try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
         }
-        XCTAssertEqual(version, 9)   // 0001..0010 到 8，0011（training_epochs）bump 至 9
+        XCTAssertEqual(version, 10)   // 0001..0011 到 9，0012（trainingset_clock）bump 至 10
     }
 
     // MARK: - 0003_v1.4_purge_leased 实际删 leased 行

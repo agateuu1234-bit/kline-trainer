@@ -27,13 +27,13 @@ enum RecordRepositoryImpl {
         let feeJSON = try jsonEncode(record.feeSnapshot)
         try db.execute(sql: """
             INSERT INTO training_records
-              (training_set_filename, created_at, stock_code, stock_name,
+              (training_set_filename, training_set_schema_version, created_at, stock_code, stock_name,
                start_year, start_month, total_capital, profit, return_rate,
                max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key,
                epoch_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [
-                record.trainingSetFilename, record.createdAt,
+                record.trainingSetFilename, record.trainingSetSchemaVersion, record.createdAt,
                 record.stockCode, record.stockName,
                 record.startYear, record.startMonth,
                 record.totalCapital, record.profit, record.returnRate,
@@ -197,8 +197,10 @@ enum RecordRepositoryImpl {
         let fee: FeeSnapshot = try jsonDecode(feeJSON, as: FeeSnapshot.self)
             .sanitizedForLegacyCorruption()  // WB-1：清除 legacy 负/非有限 commissionRate
         let epochId: Int64? = row["epoch_id"]
+        let schemaVersion: Int = row["training_set_schema_version"] ?? 2
         return TrainingRecord(
             id: row["id"], trainingSetFilename: row["training_set_filename"],
+            trainingSetSchemaVersion: schemaVersion,
             createdAt: row["created_at"],
             stockCode: row["stock_code"], stockName: row["stock_name"],
             startYear: row["start_year"], startMonth: row["start_month"],

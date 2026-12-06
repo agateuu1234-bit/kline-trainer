@@ -93,9 +93,8 @@ def build_manifest(
 ) -> dict[str, Any]:
     """Construct an immutable ``publish_manifest.json`` payload.
 
-    C1 过渡注：v3 训练包（``schema_version=3``，1m 原子轴 / 9 周期）在轨道 C1 期间暂与
-    ``contract_version="1.18"`` 并行配对；待后续轨道 A ``A3 (v3-iOS)`` 接棒升级 Swift 端后，
-    由 A3 统一切至 ``"1.19"``。
+    C1.5 收敛态：v3 训练包（``schema_version=3``，1m 原子轴 / 9 周期）与双端
+    ``contract_version="1.19"`` 正式收敛对齐。
     """
     validate_bundle_id(bundle_id)
     return {

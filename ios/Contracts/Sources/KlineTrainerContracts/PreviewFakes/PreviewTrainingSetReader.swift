@@ -17,15 +17,17 @@ import Foundation
 public final class PreviewTrainingSetReader: TrainingSetReader, @unchecked Sendable {
     private let meta: TrainingSetMeta
     private let candles: [Period: [KLineCandle]]
+    public let schemaVersion: Int
     private var isClosed: Bool = false
     private let lock = NSLock()
 
     // R5 修订（codex round-5 med-2）：mirror production DefaultTrainingSetReader.init 是 internal。
     // 唯一公开构造路径 = PreviewTrainingSetDBFactory.openAndVerify（已含 validateMeta）。
     // 单测可通过 @testable import KlineTrainerContracts 拿 internal 访问。
-    init(meta: TrainingSetMeta, candles: [Period: [KLineCandle]]) {
+    init(meta: TrainingSetMeta, candles: [Period: [KLineCandle]], schemaVersion: Int = 2) {
         self.meta = meta
         self.candles = candles
+        self.schemaVersion = schemaVersion
     }
 
     public func loadMeta() throws -> TrainingSetMeta {
@@ -35,7 +37,11 @@ public final class PreviewTrainingSetReader: TrainingSetReader, @unchecked Senda
 
     public func loadAllCandles() throws -> [Period: [KLineCandle]] {
         try ensureOpen()
-        try Self.validateCandles(candles)
+        try TrainingSetPeriodSemantics.validateAllCandles(
+            candles,
+            schemaVersion: schemaVersion,
+            requireCompletePeriods: false
+        )
         return candles
     }
 
@@ -51,12 +57,6 @@ public final class PreviewTrainingSetReader: TrainingSetReader, @unchecked Senda
                 module: "PR5a-PreviewTrainingSetReader",
                 detail: "reader closed")
         }
-    }
-
-    /// 镜像 DefaultTrainingSetReader.loadAllCandles 的全部 Slice 2 校验规则（TrainingSetPeriodSemantics.validateAllCandles）。
-    /// 任一不变量违反 → AppError.persistence(.dbCorrupted)
-    private static func validateCandles(_ data: [Period: [KLineCandle]]) throws {
-        try TrainingSetPeriodSemantics.validateAllCandles(data)
     }
 }
 

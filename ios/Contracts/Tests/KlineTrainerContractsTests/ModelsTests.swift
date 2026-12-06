@@ -4,8 +4,8 @@ import Foundation
 
 @Suite("Contract version")
 struct ContractVersionTests {
-    @Test func contractVersionIs1_18() {
-        #expect(CONTRACT_VERSION == "1.18")
+    @Test func contractVersionIs1_19() {
+        #expect(CONTRACT_VERSION == "1.19")
     }
 }
 
@@ -318,5 +318,23 @@ struct AdditionalCodableRoundTripTests {
         let legacyData = try JSONSerialization.data(withJSONObject: dict)
         let back = try JSONDecoder().decode(DrawingObject.self, from: legacyData)
         #expect(back.revealTick == 0)
+    }
+
+    @Test func period_nineCases_codableAndLegacySixPeriodsDecode() throws {
+        #expect(Period.allCases == [.monthly, .weekly, .daily, .m60, .m30, .m15, .m5, .m3, .m1])
+        let expected: [(Period, String)] = [
+            (.monthly, "monthly"), (.weekly, "weekly"), (.daily, "daily"),
+            (.m60, "60m"), (.m30, "30m"), (.m15, "15m"), (.m5, "5m"), (.m3, "3m"), (.m1, "1m"),
+        ]
+        for (period, raw) in expected {
+            #expect(period.rawValue == raw)
+            let encoded = try JSONEncoder().encode(period)
+            #expect(String(data: encoded, encoding: .utf8) == "\"\(raw)\"")
+            let decoded = try JSONDecoder().decode(Period.self, from: encoded)
+            #expect(decoded == period)
+        }
+        let legacyJSON = #"["3m","15m","60m","daily","weekly","monthly"]"#.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode([Period].self, from: legacyJSON)
+        #expect(decodedLegacy == [.m3, .m15, .m60, .daily, .weekly, .monthly])
     }
 }

@@ -7,6 +7,14 @@ import KlineTrainerContracts
 @Suite("DefaultFileSystemCacheManager")
 struct DefaultFileSystemCacheManagerTests {
 
+    private func requireSingle<T>(
+        _ items: [T],
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> T {
+        #expect(items.count == 1, sourceLocation: sourceLocation)
+        return try #require(items.first, sourceLocation: sourceLocation)
+    }
+
     @Test("store: 把 src sqlite move 到 cache root，返回 TrainingSetFile 字段对齐")
     func store_happyPath_movesFileAndReturnsTrainingSetFile() throws {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
@@ -464,5 +472,178 @@ struct DefaultFileSystemCacheManagerTests {
         let actualMtime = (attrs[.modificationDate] as? Date) ?? Date()
         #expect(abs(actualMtime.timeIntervalSince1970 - oldDate.timeIntervalSince1970) < 1,
                 "外部文件 mtime 不应被 cache.touch 影响")
+    }
+
+    @Test("v2 与 v3 同 id/filename 共存、同代替换，touch/delete 只命中同代")
+    func generationQualifiedPaths_coexistAndIsolateOperations() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+
+        let srcV2 = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let fV2 = try cache.store(downloadedZip: srcV2, meta: CacheFixture.meta(id: 42, filename: "dup.zip", schemaVersion: 2))
+        #expect(fV2.filename == "dup.sqlite")
+        #expect(fV2.schemaVersion == 2)
+        #expect(fV2.localURL.lastPathComponent == "42__dup.sqlite")
+
+        let srcV3 = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        let fV3 = try cache.store(downloadedZip: srcV3, meta: CacheFixture.meta(id: 42, filename: "dup.zip", schemaVersion: 3))
+        #expect(fV3.filename == "dup.sqlite")
+        #expect(fV3.schemaVersion == 3)
+        #expect(fV3.localURL.lastPathComponent == "42__v3__dup.sqlite")
+
+        let both = cache.listAvailable()
+        #expect(both.count == 2)
+        #expect(Set(both.map(\.schemaVersion)) == [2, 3])
+        #expect(both.allSatisfy { $0.id == 42 && $0.filename == "dup.sqlite" })
+
+        // Same-generation replacement updates v3 without touching v2
+        let srcV3Updated = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        _ = try cache.store(downloadedZip: srcV3Updated, meta: CacheFixture.meta(id: 42, filename: "dup.sqlite", schemaVersion: 3))
+        #expect(cache.listAvailable().count == 2)
+
+        // Delete v2 keeps v3 intact; delete v3 clears all
+        try cache.delete(fV2)
+        let remaining = try requireSingle(cache.listAvailable())
+        #expect(remaining.schemaVersion == 3)
+
+        cache.touch(fV3)
+        try cache.delete(fV3)
+        #expect(cache.listAvailable().isEmpty)
+    }
+
+    @Test("disjoint namespace: v2 filename 'v3__dup.sqlite' 与 v3 filename 'dup.sqlite' 同 id 互不覆盖")
+    func disjointNamespace_v2LiteralPrefixFilenameAndV3Coexist() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+
+        let srcV2 = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let fV2 = try cache.store(downloadedZip: srcV2, meta: CacheFixture.meta(id: 42, filename: "v3__dup.zip", schemaVersion: 2))
+        let srcV3 = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        let fV3 = try cache.store(downloadedZip: srcV3, meta: CacheFixture.meta(id: 42, filename: "dup.zip", schemaVersion: 3))
+
+        #expect(fV2.localURL.standardizedFileURL.path != fV3.localURL.standardizedFileURL.path)
+        #expect(fV3.localURL.path.contains("/generations/v3/42__v3__dup.sqlite"))
+
+        let items = cache.listAvailable()
+        #expect(items.count == 2)
+        #expect(items.contains(where: { $0.schemaVersion == 2 && $0.filename == "v3__dup.sqlite" }))
+        #expect(items.contains(where: { $0.schemaVersion == 3 && $0.filename == "dup.sqlite" }))
+
+        try cache.delete(fV2)
+        let left = try requireSingle(cache.listAvailable())
+        #expect(left.schemaVersion == 3 && left.filename == "dup.sqlite")
+    }
+
+    @Test("path-header 一致性: root 下 v3 或 generations/v3 下错代/无前缀文件均被 listAvailable 拒收")
+    func mismatchedPathAndHeader_rejectedByListAvailable() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+
+        let v3A = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        try FileManager.default.copyItem(at: v3A, to: root.appendingPathComponent("42__rogue.sqlite"))
+        let v3B = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        try FileManager.default.copyItem(at: v3B, to: root.appendingPathComponent("42__v3__rogue.sqlite"))
+
+        let genV3Dir = root.appendingPathComponent("generations/v3", isDirectory: true)
+        try FileManager.default.createDirectory(at: genV3Dir, withIntermediateDirectories: true)
+        let v2InV3 = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        try FileManager.default.copyItem(at: v2InV3, to: genV3Dir.appendingPathComponent("42__v3__bad.sqlite"))
+        let v3Unprefixed = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        try FileManager.default.copyItem(at: v3Unprefixed, to: genV3Dir.appendingPathComponent("42__bad.sqlite"))
+
+        // generations/v3 下的错代文件（v2 header）不得通过 pickRandom 流入对局，但保留路径推导的清理身份以供淘汰/恢复。
+        let listed = try requireSingle(cache.listAvailable())
+        #expect(listed.id == 42)
+        #expect(listed.filename == "bad.sqlite")
+        #expect(listed.schemaVersion == 3)
+        #expect(listed.localURL.lastPathComponent == "42__v3__bad.sqlite")
+        for _ in 0..<10 {
+            #expect(cache.pickRandom() == nil)
+        }
+        #expect(throws: AppError.trainingSet(.versionMismatch(expected: 3, got: 2))) {
+            _ = try DefaultTrainingSetDBFactory().openAndVerify(
+                file: listed.localURL,
+                expectedSchemaVersion: 3
+            )
+        }
+    }
+
+    @Test("generations/v3 内的残留 .staging-* 文件在首次 store 时被清理")
+    func staleStagingInsideGenerationSubdir_cleanedOnFirstStore() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let genV3Dir = root.appendingPathComponent("generations/v3", isDirectory: true)
+        try FileManager.default.createDirectory(at: genV3Dir, withIntermediateDirectories: true)
+        let stale = genV3Dir.appendingPathComponent(".staging-orphan__99__old.sqlite")
+        try Data("orphan".utf8).write(to: stale)
+        #expect(FileManager.default.fileExists(atPath: stale.path))
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+        let srcV3 = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        _ = try cache.store(downloadedZip: srcV3, meta: CacheFixture.meta(id: 99, filename: "fresh.zip", schemaVersion: 3))
+
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    @Test("大小写混合 .SQLITE 扩展名在 v2 与 v3 下均可 listAvailable 识别并完成 touch 与 delete")
+    func caseInsensitiveSqliteExtension_v2AndV3RoundTripTouchAndDelete() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+
+        // 先放一个磁盘已存在的 v2 大写扩展名历史缓存文件（模拟升级前存量文件）
+        let preV2Src = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let preV2URL = root.appendingPathComponent("41__legacy.SQLITE")
+        try FileManager.default.copyItem(at: preV2Src, to: preV2URL)
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+        let preListed = try requireSingle(cache.listAvailable())
+        #expect(preListed.id == 41)
+        #expect(preListed.schemaVersion == 2)
+        #expect(preListed.filename == "legacy.SQLITE")
+        let oldDate = Date(timeIntervalSince1970: 946_684_800)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: preListed.localURL.path)
+        cache.touch(preListed)
+        let preTouchedMtime = (try FileManager.default.attributesOfItem(atPath: preListed.localURL.path)[.modificationDate] as? Date) ?? oldDate
+        #expect(preTouchedMtime > oldDate)
+        try cache.delete(preListed)
+        #expect(cache.listAvailable().isEmpty)
+
+        // 再通过 store 写入 v2 与 v3 混合大小写 .SQLITE 文件
+        let v2Src = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let fV2 = try cache.store(
+            downloadedZip: v2Src,
+            meta: CacheFixture.meta(id: 42, filename: "stored_v2.SQLITE", schemaVersion: 2)
+        )
+        let v3Src = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        let fV3 = try cache.store(
+            downloadedZip: v3Src,
+            meta: CacheFixture.meta(id: 42, filename: "sample.SQLITE", schemaVersion: 3)
+        )
+
+        let listed = cache.listAvailable()
+        #expect(listed.count == 2)
+        let hasStoredV2 = listed.contains { $0.id == 42 && $0.schemaVersion == 2 && $0.filename == "stored_v2.SQLITE" }
+        let hasStoredV3 = listed.contains { $0.id == 42 && $0.schemaVersion == 3 && $0.filename == "sample.SQLITE" }
+        #expect(hasStoredV2)
+        #expect(hasStoredV3)
+
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fV2.localURL.path)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fV3.localURL.path)
+        cache.touch(fV2)
+        cache.touch(fV3)
+        let v2Mtime = (try FileManager.default.attributesOfItem(atPath: fV2.localURL.path)[.modificationDate] as? Date) ?? oldDate
+        let v3Mtime = (try FileManager.default.attributesOfItem(atPath: fV3.localURL.path)[.modificationDate] as? Date) ?? oldDate
+        #expect(v2Mtime > oldDate)
+        #expect(v3Mtime > oldDate)
+        try cache.delete(fV2)
+        let afterDeleteV2 = try requireSingle(cache.listAvailable())
+        #expect(afterDeleteV2.schemaVersion == 3)
+        #expect(afterDeleteV2.filename == "sample.SQLITE")
+
+        try cache.delete(fV3)
+        #expect(cache.listAvailable().isEmpty)
     }
 }

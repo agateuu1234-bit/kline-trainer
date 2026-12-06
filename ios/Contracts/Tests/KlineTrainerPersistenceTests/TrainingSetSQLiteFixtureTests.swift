@@ -24,7 +24,7 @@ final class TrainingSetSQLiteFixtureTests: XCTestCase {
             let metaCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM meta") ?? -1
             XCTAssertEqual(metaCount, 1)
             let klineCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM klines") ?? -1
-            XCTAssertEqual(klineCount, 3)  // 2 m3 + 1 daily
+            XCTAssertEqual(klineCount, 7)  // 2 m3 + 1 m15 + 1 m60 + 1 daily + 1 weekly + 1 monthly
         }
     }
 

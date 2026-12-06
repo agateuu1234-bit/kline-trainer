@@ -152,17 +152,18 @@ public final class TrainingEngine {
         let startTick = initialTick ?? flow.initialTick   // R6-F1：resume 传入则用之，否则 flow.initialTick
         precondition(flow.allowedTickRange.contains(startTick),
                      "resolved initialTick (\(startTick)) must be within allowedTickRange \(flow.allowedTickRange)")
-        // R4-F2：.m3 是规范驱动周期（reader 不变量：非空数据必含 .m3）；现价只来自 .m3。
-        guard let m3 = allCandles[.m3], !m3.isEmpty else {
-            preconditionFailure("allCandles must contain a non-empty .m3 driving series")
+        // R4-F2：原子时钟（v3 .m1 / v2 .m3）是规范驱动周期（reader 不变量：非空数据必含原子序列）；现价只来自原子序列。
+        guard let (atomicPeriod, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
+              !atomic.isEmpty else {
+            preconditionFailure("allCandles must contain a non-empty atomic (.m1 or .m3) driving series")
         }
-        // R6-F2：.m3 必须覆盖到 maxTick（否则越界 tick 被 price clamp 成陈旧价）。
-        // 用 >= 而非 ==：review 模式 m3 为训练组全集，末根 endGlobalIndex 可 > finalTick(=maxTick)。
-        precondition(m3.last!.endGlobalIndex >= maxTick,
-                     ".m3 末根 endGlobalIndex (\(m3.last!.endGlobalIndex)) must be >= maxTick (\(maxTick))")
-        // final-R5-F1：.m3 轴连续从 0（currentPrice 二分依赖）末线不变量。
-        precondition(TrainingEngine.isContiguousM3Axis(m3),
-                     ".m3 global tick axis must be contiguous from 0 (globalIndex==endGlobalIndex==index)")
+        // R6-F2：原子序列必须覆盖到 maxTick（否则越界 tick 被 price clamp 成陈旧价）。
+        // 用 >= 而非 ==：review 模式原子序列为训练组全集，末根 endGlobalIndex 可 > finalTick(=maxTick)。
+        precondition(atomic.last!.endGlobalIndex >= maxTick,
+                     "\(atomicPeriod.rawValue) 末根 endGlobalIndex (\(atomic.last!.endGlobalIndex)) must be >= maxTick (\(maxTick))")
+        // final-R5-F1：原子时钟轴连续从 0（currentPrice 二分依赖）末线不变量。
+        precondition(TrainingEngine.isContiguousAtomicAxis(atomic, period: atomicPeriod),
+                     "\(atomicPeriod.rawValue) global tick axis must be contiguous from 0 (globalIndex==endGlobalIndex==index)")
         // final-R4-F2 + R9-F1：钱字段 finite + 非负末线不变量（与 make() 同强度；make 已对数据派生失败抛
         // 可恢复 AppError；直调 init = trust-boundary，非 finite/负值视为调用方 bug）。
         precondition(initialCapital.isFinite && initialCapital >= 0
@@ -274,26 +275,27 @@ public final class TrainingEngine {
         guard flow.feeSnapshot.commissionRate.isFinite, flow.feeSnapshot.commissionRate >= 0 else {
             throw AppError.trainingSet(.emptyData)
         }
-        guard let m3 = allCandles[.m3], !m3.isEmpty else {
-            throw AppError.trainingSet(.emptyData)            // 空 / 缺 .m3 驱动序列
+        guard let (atomicPeriod, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
+              !atomic.isEmpty else {
+            throw AppError.trainingSet(.emptyData)            // 空 / 缺原子时钟驱动序列
         }
-        guard let last = m3.last, last.endGlobalIndex >= maxTick else {
-            throw AppError.trainingSet(.emptyData)            // .m3 未覆盖 maxTick（版本/数据残缺）
+        guard let last = atomic.last, last.endGlobalIndex >= maxTick else {
+            throw AppError.trainingSet(.emptyData)            // 原子序列未覆盖 maxTick（版本/数据残缺）
         }
         let startTick = initialTick ?? flow.initialTick
         guard flow.allowedTickRange.contains(startTick) else {
             throw AppError.trainingSet(.emptyData)            // 陈旧 resume tick 超出范围（训练组被替换）
         }
-        // .m3 全局 tick 轴必须连续从 0（第 i 根 globalIndex==endGlobalIndex==i）——`currentPrice` 二分
+        // 原子全局 tick 轴必须连续从 0（第 i 根 globalIndex==endGlobalIndex==i）——`currentPrice` 二分
         // （取首个 endGlobalIndex>=tick）直接依赖此轴：有 gap（如 [0,10]）会把 tick 1..9 定到未来 candle
         // 污染总资金/收益率/回撤（codex final-R4/R5-F1）。这是 E5a 自己代码依赖的轴不变量。
-        // 更深的内容校验（OHLC 有限 / 30 根 warmup）属 reader 绑定的 TrainingSetDataVerifying，
+        // 更深的内容校验（OHLC 有限 / warmup）属 reader 绑定的 TrainingSetDataVerifying，
         // 由 E6 构造前调用（其 verifyNonEmpty(reader:) 取 reader 非内存 dict，无法在此复用）。
-        guard TrainingEngine.isContiguousM3Axis(m3) else {
-            throw AppError.trainingSet(.emptyData)            // .m3 轴非连续（gap / 乱序 / period 错）
+        guard TrainingEngine.isContiguousAtomicAxis(atomic, period: atomicPeriod) else {
+            throw AppError.trainingSet(.emptyData)            // 原子轴非连续（gap / 乱序 / period 错）
         }
-        guard TrainingEngine.isStrictlyIncreasingM3Datetime(m3) else {
-            throw AppError.trainingSet(.emptyData)            // .m3 datetime 非严格递增（损坏 / 非 GRDB 源）
+        guard TrainingEngine.isStrictlyIncreasingAtomicDatetime(atomic) else {
+            throw AppError.trainingSet(.emptyData)            // 原子序列 datetime 非严格递增（损坏 / 非 GRDB 源）
         }
         // 钱字段 finite + 非负——`startTotal`/`currentTotalCapital`/`returnRate`/drawdown 数学的前置；
         // resume 状态可能 NaN/Inf 污染（codex final-R4-F2）。
@@ -571,12 +573,12 @@ public final class TrainingEngine {
         forceCloseIfEnded()
     }
 
-    /// 成交时刻（D5）：成交 tick 的 `.m3` candle datetime；超末根夹取末根，缺数据 0。
+    /// 成交时刻（D5）：成交 tick 的原子 candle datetime；超末根夹取末根，缺数据 0。
     private func candleDatetime(atTick target: Int) -> Int64 {
-        let m3 = allCandles[.m3] ?? []
-        guard let last = m3.last else { return 0 }
-        let idx = m3.partitioningIndex { $0.endGlobalIndex >= target }
-        return idx < m3.count ? m3[idx].datetime : last.datetime
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles ?? []
+        guard let last = atomic.last else { return 0 }
+        let idx = atomic.partitioningIndex { $0.endGlobalIndex >= target }
+        return idx < atomic.count ? atomic[idx].datetime : last.datetime
     }
 
     // MARK: - RFC-A 按股数交易入口（A1）
@@ -704,8 +706,9 @@ public final class TrainingEngine {
         position.sell(shares: quote.shares)
         cashBalance = newCash                       // 用预校验过的终值（codex R4：mutation 前已验完整终态）
         markers.append(TradeMarker(globalTick: tickAtClose, price: price, direction: .sell))
+        let atomicPeriod = TrainingSetPeriodSemantics.resolveAtomicPeriod(in: allCandles) ?? .m3
         tradeOperations.append(TradeOperation(
-            globalTick: tickAtClose, period: .m3, direction: .sell, price: price,
+            globalTick: tickAtClose, period: atomicPeriod, direction: .sell, price: price,
             shares: quote.shares, positionTier: .tier5,
             commission: quote.commission, stampDuty: quote.stampDuty,
             totalCost: quote.proceeds, createdAt: candleDatetime(atTick: tickAtClose)))
@@ -731,34 +734,34 @@ public final class TrainingEngine {
     /// → 钳到 `maxTick`（保 `0...maxTick` + 不变量，valid 数据不触发）。空 m3 → 0（make 已先验非空）。
     nonisolated static func startTick(forStartDatetime startDatetime: Int64,
                                       in allCandles: [Period: [KLineCandle]]) -> Int {
-        guard let m3 = allCandles[.m3], !m3.isEmpty else { return 0 }
-        let idx = m3.partitioningIndex { $0.datetime >= startDatetime }
-        return min(idx, m3.count - 1)
+        guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles) else { return 0 }
+        let idx = atomic.partitioningIndex { $0.datetime >= startDatetime }
+        return min(idx, atomic.count - 1)
     }
 
     private static func price(in allCandles: [Period: [KLineCandle]], atTick target: Int) -> Double {
-        let candles = allCandles[.m3] ?? []
+        let candles = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles ?? []
         guard let last = candles.last else { return 0 }
         let idx = candles.partitioningIndex { $0.endGlobalIndex >= target }
         return idx < candles.count ? candles[idx].close : last.close
     }
 
-    /// `.m3` 全局 tick 轴不变量：第 i 根 `period == .m3` 且 `globalIndex == endGlobalIndex == i`
+    /// 原子全局 tick 轴不变量：第 i 根 `period == atomicPeriod` 且 `globalIndex == endGlobalIndex == i`
     /// （连续从 0、无 gap）。`currentPrice` 的二分（首个 `endGlobalIndex >= tick`）依赖此轴——
     /// gap/乱序会把 tick 定到未来 candle（codex final-R5-F1）。`make` 校验为可恢复、`init` 为末线不变量。
-    private static func isContiguousM3Axis(_ m3: [KLineCandle]) -> Bool {
-        for (i, c) in m3.enumerated() {
-            guard c.period == .m3, c.globalIndex == i, c.endGlobalIndex == i else { return false }
+    private static func isContiguousAtomicAxis(_ atomic: [KLineCandle], period atomicPeriod: Period) -> Bool {
+        for (i, c) in atomic.enumerated() {
+            guard c.period == atomicPeriod, c.globalIndex == i, c.endGlobalIndex == i else { return false }
         }
         return true
     }
 
-    /// persistence-scope RFC 纵深防御：.m3 datetime 严格递增（synthesize 的 partitioningIndex{datetime>=X}
+    /// persistence-scope RFC 纵深防御：原子 datetime 严格递增（synthesize 的 partitioningIndex{datetime>=X}
     /// 谓词单调性前提）。reader 是生产主校验；此为 fake/非 GRDB 源喂 make 的普适末线——消除未定义行为，
     /// 不保证窗口正确性（窗口越界由 synthesize 的 min(rawStart,tick) clamp 兜底为 bounded-GIGO）。
-    private static func isStrictlyIncreasingM3Datetime(_ m3: [KLineCandle]) -> Bool {
-        for i in m3.indices.dropFirst() {
-            guard m3[i].datetime > m3[i - 1].datetime else { return false }
+    private static func isStrictlyIncreasingAtomicDatetime(_ atomic: [KLineCandle]) -> Bool {
+        for i in atomic.indices.dropFirst() {
+            guard atomic[i].datetime > atomic[i - 1].datetime else { return false }
         }
         return true
     }
@@ -812,14 +815,14 @@ extension TrainingEngine {
         let lBounds = renderBounds(leader), fBounds = renderBounds(f)
         let lCandles = allCandles[period(of: leader)] ?? []
         let fCandles = allCandles[period(of: f)] ?? []
-        let m3 = allCandles[.m3] ?? []
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles ?? []
         guard lBounds.width > 0, fBounds.width > 0, !lCandles.isEmpty, !fCandles.isEmpty else { return }
         guard let targetCoverageEnd = PanLinkage.rightEdgeCoverageEnd(
-            offset: panelState(leader).offset, candles: lCandles, m3: m3,
+            offset: panelState(leader).offset, candles: lCandles, atomic: atomic,
             rawVisible: panelState(leader).visibleCount, bounds: lBounds, tick: tick.globalTickIndex
         ) else { return }
         let fTarget = PanLinkage.followerOffset(
-            targetCoverageEnd: targetCoverageEnd, candles: fCandles, m3: m3,
+            targetCoverageEnd: targetCoverageEnd, candles: fCandles, atomic: atomic,
             rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex
         )
         let fCur = panelState(f).offset
@@ -1027,12 +1030,12 @@ extension TrainingEngine {
             case .freeScrolling, .drawing:
                 assert(bounds.origin == .zero, "focus 数学假设 view-local bounds 原点 .zero（R1-L6）")
                 let candles = allCandles[ps.period] ?? []
-                let m3 = allCandles[.m3]
+                let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles
                 guard !candles.isEmpty,
                       let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
-                          candles: candles, tick: tick.globalTickIndex, m3: m3) else { return }
+                          candles: candles, tick: tick.globalTickIndex, atomic: atomic) else { return }
                 let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: candles,
-                                                         tick: tick.globalTickIndex, bounds: bounds, m3: m3)
+                                                         tick: tick.globalTickIndex, bounds: bounds, atomic: atomic)
                 guard vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0 else { return }
                 let offset = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: cIdx,
                                                          focusX: focusX, newCount: target,
@@ -1123,8 +1126,11 @@ extension TrainingEngine {
         }
         let ps = panelState(panel)                                    // 当前=已冻结+已归一 offset
         let range = RenderStateBuilder.visibleCandleRange(
-            panelState: ps, candles: allCandles[ps.period] ?? [],
-            tick: tick.globalTickIndex, bounds: renderBounds(panel), m3: allCandles[.m3])
+            panelState: ps,
+            candles: allCandles[ps.period] ?? [],
+            tick: tick.globalTickIndex,
+            bounds: renderBounds(panel),
+            atomic: TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles)
         _ = reduce(.setDrawingSnapshot(tool: t, baseRevision: baseRev, candleRange: range), on: panel)   // baseRev==revision ✓
     }
 

@@ -84,11 +84,11 @@ struct Migration0010Tests {
         #expect((replayRow["training_set_filename"] as String) == "z.sqlite")
     }
 
-    /// T9（**全新安装**，与 T8 分开）：从空库跑完整 migrator → 终态 user_version = 9 且两表有列。
-    @Test func fresh_install_reaches_v9_with_column() throws {
+    /// T9（**全新安装**，与 T8 分开）：从空库跑完整 migrator → 终态 user_version = 10 且两表有列。
+    @Test func fresh_install_reaches_v10_with_column() throws {
         let queue = try DatabaseQueue()
         try AppDBMigrations.migrate(queue)
-        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 9)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 10)
         for t in ["pending_training", "pending_replay"] {
             let cols = try queue.read { db in
                 try Row.fetchAll(db, sql: "PRAGMA table_info(\(t))").map { $0["name"] as String }

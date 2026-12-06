@@ -274,13 +274,13 @@ def test_publish_v3_manifest_emits_contract_1_18_and_rejects_v2_bundle_and_manif
     from publish_manifest import PublishManifestError, parse_manifest_dict
 
     assert SCHEMA_VERSION == 3
-    assert CONTRACT_VERSION == "1.18"
+    assert CONTRACT_VERSION == "1.19"
     pilot_dir = tmp_path / "pilot_v3"
     items = write_pilot_success_dir(pilot_dir)
     bundle_dir = tmp_path / "bundle_v3"
-    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-v3-118")
+    export_publish_bundle(pilot_dir, bundle_dir, bundle_id="b-v3-119")
     manifest = json.loads((bundle_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
-    assert manifest["contract_version"] == "1.18"
+    assert manifest["contract_version"] == "1.19"
     assert manifest["schema_version"] == 3
     assert all(it["schema_version"] == 3 for it in manifest["items"])
 
@@ -312,7 +312,7 @@ def test_publish_v3_manifest_emits_contract_1_18_and_rejects_v2_bundle_and_manif
     v2_bytes = v2_zip.read_bytes()
     v2_manifest = {
         "format_version": 1,
-        "contract_version": "1.18",
+        "contract_version": "1.19",
         "schema_version": 3,
         "bundle_id": "swapped-v2",
         "created_at": "2026-12-05T00:00:00Z",

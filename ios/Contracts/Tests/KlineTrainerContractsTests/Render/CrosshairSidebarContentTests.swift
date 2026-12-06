@@ -1,6 +1,7 @@
 // ios/Contracts/Tests/KlineTrainerContractsTests/Render/CrosshairSidebarContentTests.swift
 import Testing
 import CoreGraphics
+import Foundation
 @testable import KlineTrainerContracts
 
 private func candle(period: Period = .m60,
@@ -146,5 +147,29 @@ struct CrosshairSidebarContentTests {
                                              cursorPrice: close, snappedX: 100, mainChartMidX: 500)
         #expect(r.rows.first { $0.label == "均价" }?.value == "10.00")       // amount/volume = close ∈ [低,高]
         #expect(r.rows.first { $0.label == "成交量" }?.value == "1,000 股")   // 单位 = 股（非手）
+    }
+
+    @Test("v3 新增周期 .m1/.m5/.m30 判为日内并按 Asia/Shanghai 格式化时分")
+    func newIntradayPeriodsAndShanghaiDST() {
+        #expect(CrosshairSidebarContent.isIntraday(.m1) == true)
+        #expect(CrosshairSidebarContent.isIntraday(.m5) == true)
+        #expect(CrosshairSidebarContent.isIntraday(.m30) == true)
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let dt = Int64(cal.date(from: DateComponents(year: 1990, month: 7, day: 1, hour: 10, minute: 30))!.timeIntervalSince1970)
+        for p: Period in [.m1, .m5, .m30] {
+            let k = KLineCandle(
+                period: p, datetime: dt,
+                open: 10, high: 11, low: 9, close: 10.5,
+                volume: 100, amount: nil, ma66: nil,
+                bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil,
+                globalIndex: nil, endGlobalIndex: 0
+            )
+            let made = CrosshairSidebarContent.make(candle: k, previousClose: 10, cursorPrice: 10.5, snappedX: 100, mainChartMidX: 500)
+            #expect(made.dateText == "1990-07-01")
+            #expect(made.timeText == "10:30")
+        }
     }
 }

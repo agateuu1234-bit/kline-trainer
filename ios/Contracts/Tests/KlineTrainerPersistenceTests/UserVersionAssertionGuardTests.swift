@@ -103,7 +103,7 @@ final class UserVersionAssertionGuardTests: XCTestCase {
         return out.sorted { ($0.file, $0.line) < ($1.file, $1.line) }
     }
 
-    func test_no_terminal_user_version_assertion_is_below_9() throws {
+    func test_no_terminal_user_version_assertion_is_below_10() throws {
         let all = try Self.scanTestsDirectory()
         // 反向断言防空转：正则或目录遍历一坏，下面的 filter 就恒为空、守卫恒绿
         XCTAssertGreaterThanOrEqual(all.count, 10, "只扫到 \(all.count) 处断言 —— 扫描器坏了")
@@ -118,8 +118,8 @@ final class UserVersionAssertionGuardTests: XCTestCase {
             + "G9 对这种书写形态会漏站。请改写该测试、或调宽/增强扫描器，**不得**放任静默漏站：\n"
             + unparsed.map { "  \($0.file):\($0.line)" }.joined(separator: "\n"))
 
-        let bad = all.filter { !$0.afterPartialMigrate && ($0.value ?? 0) < 9 }
-        XCTAssertTrue(bad.isEmpty, "以下 user_version 终态断言仍小于 9（0011 之后应为 9）：\n"
+        let bad = all.filter { !$0.afterPartialMigrate && ($0.value ?? 0) < 10 }
+        XCTAssertTrue(bad.isEmpty, "以下 user_version 终态断言仍小于 10（0012 之后应为 10）：\n"
             + bad.map { "  \($0.file):\($0.line) (uv=\($0.value ?? -1))" }.joined(separator: "\n"))
     }
 

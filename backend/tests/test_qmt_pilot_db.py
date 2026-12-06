@@ -144,7 +144,7 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.18"
+    assert CONTRACT_VERSION == "1.19"
     fixture_path = REPO_ROOT / "backend/tests/fixtures/business_catalog_fingerprint.txt"
     fixture_sha = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
     assert fixture_sha == CANONICAL_BUSINESS_CATALOG_SHA256

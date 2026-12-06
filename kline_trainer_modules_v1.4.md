@@ -141,11 +141,11 @@ v1.4 矩阵如下：
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.5"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
-| PostgreSQL schema（`schema.sql` migration id） | `0003_v1.3` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
-| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema 结构变更**或字段语义变更导致新旧产物互不可读**；联动顶层（⚠️ 2026-12 轨道 C C1 起：产物已第 3 代（1m 原子轴 / 9 周期），按并行隔离协议暂不触发矩阵中「联动顶层 CONTRACT_VERSION」规则 —— **App 侧仍为 2 且 `CONTRACT_VERSION` 保持 `"1.18"`**，直到轨道 A `A3（v3-iOS）` 落地后统一收敛为 `3` 与 `"1.19"`。） |
-| app.sqlite GRDB migration | `0003_v1.4_purge_leased` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
-| Swift 模型版本（`M0.3`） | `1.3` | Codable 字段 / 枚举 case 变更；联动顶层 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.19"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| PostgreSQL schema（`schema.sql` migration id） | `0006_training_sets_relative_file_path` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
+| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema 结构变更**或字段语义变更导致新旧产物互不可读**；联动顶层（C1.5 收敛：App 首选 `TRAINING_SET_SCHEMA_VERSION = 3`，双端统一 `CONTRACT_VERSION = "1.19"`，并兼容已缓存 v2 读取） |
+| app.sqlite GRDB migration | `0012_v1.19_trainingset_clock` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
+| Swift 模型版本（`M0.3`） | `1.6` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum（v1.4 改版本） | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
 
 #### Migration Rollback 规则（v1.3 新增）
@@ -398,7 +398,7 @@ v1.1 的 `content_hash = sha256(unzipped_sqlite_bytes)` 依赖 SQLite 字节确�
 
 ```swift
 // —— 枚举（v1.3 全部 Sendable）——
-enum Period: String, Codable, Equatable, Sendable { case m3 = "3m", m15 = "15m", m60 = "60m", daily, weekly, monthly }
+enum Period: String, Codable, Equatable, Sendable { case monthly, weekly, daily, m60 = "60m", m30 = "30m", m15 = "15m", m5 = "5m", m3 = "3m", m1 = "1m" }
 enum TradeDirection: String, Codable, Equatable, Sendable { case buy, sell }
 enum PositionTier: String, Codable, Equatable, Sendable { case tier1 = "1/5", tier2 = "2/5", tier3 = "3/5", tier4 = "4/5", tier5 = "5/5" }
 enum TrainingMode: Equatable, Sendable { case normal, review, replay }
@@ -1879,7 +1879,7 @@ final class DownloadAcceptanceRunner {
 ```swift
 protocol TrainingSetDBFactory {
     /// 打开训练组 sqlite 文件并校验 schema_version / 基本元数据
-    /// - expectedSchemaVersion: 预期 schema 版本（M0.1 TRAINING_SET_SCHEMA_VERSION = 2；C1 期间 iOS 侧暂留 2 等 A3 收敛至 3）
+    /// - expectedSchemaVersion: 预期 schema 版本（M0.1 TRAINING_SET_SCHEMA_VERSION = 3，兼容读取 v2 历史缓存）
     /// - throws AppError.trainingSet(.versionMismatch) / .fileNotFound / .emptyData
     /// - 返回绑定到独立 DatabaseQueue 的 reader（每次调用产生新 reader 实例）
     func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader
@@ -2236,7 +2236,7 @@ struct HistoryActionSheet: View {
 - [ ] `backend/sql/schema.sql` 含 v1.2 `training_sets` 3 列 + `UNIQUE(stock_code, start_datetime)`
 - [ ] `backend/sql/training_set_schema_v1.sql` + 示例 zip（附 CRC32 验证脚本）
 - [ ] `ios/sql/app_schema_v1.sql` 含 `final_tick` 列
-- [ ] `TRAINING_SET_SCHEMA_VERSION = 2` 双方共享常量（C1 过渡：后端 `SCHEMA_VERSION = 3`，iOS 侧暂留 `2` 等 `A3` 收敛至 `3` 与 `"1.19"`；见 `docs/governance/m01-schema-versioning-contract.md`）
+- [ ] `TRAINING_SET_SCHEMA_VERSION = 3` / `CONTRACT_VERSION = "1.19"` 双端收敛（C1.5 已统一；iOS 同时通过 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS = [2, 3]` 兼容历史 v2 本地缓存；见 `docs/governance/m01-schema-versioning-contract.md`）
 - [ ] 时区约定（Unix 秒 UTC，UI 转北京时间）
 - [ ] `settings` 表 key 列表**不含** `stamp_duty_enabled`
 

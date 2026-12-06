@@ -10,4 +10,11 @@ public protocol PendingTrainingRepository: Sendable {
 /// 原子清槽端口：在单事务内同时清除 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。
 public protocol PendingSlotAtomicEvicting: Sendable {
     func clearPendingSlots(matchingFilename filename: String) throws
+    func clearPendingSlots(matchingFilename filename: String, schemaVersion: Int) throws
+}
+
+public extension PendingSlotAtomicEvicting {
+    func clearPendingSlots(matchingFilename filename: String, schemaVersion: Int) throws {
+        try clearPendingSlots(matchingFilename: filename)
+    }
 }

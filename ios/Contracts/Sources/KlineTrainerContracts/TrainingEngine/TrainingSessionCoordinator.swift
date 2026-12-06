@@ -161,10 +161,18 @@ public final class TrainingSessionCoordinator {
 
     /// 继续中断训练（spec L1667）：loadPending → 按 filename 打开 reader → 从 pending 重建引擎。
     public func resumePending() async throws -> TrainingEngine? {
-        guard let pending = try pendingRepo.loadPending() else { return nil }
+        let pending = try pendingRepo.loadPending()
+        guard let pending else { return nil }
         let resumedEpoch = try validatePendingForResume(pending)
-        let file = try cachedFile(filename: pending.trainingSetFilename)
-        guard let loaded = try loadTrainingSetForResume(file: file, errorModule: "E6a") else { return nil }
+        let file = try cachedFile(
+            filename: pending.trainingSetFilename,
+            expectedSchemaVersion: pending.trainingSetSchemaVersion
+        )
+        guard let loaded = try loadTrainingSetForResume(
+            file: file,
+            expectedSchemaVersion: pending.trainingSetSchemaVersion,
+            errorModule: "E6a"
+        ) else { return nil }
         do {
             let engine = try makeResumedNormalEngine(pending: pending, loaded: loaded)
             seedDrawingGlobalDefaults(on: engine)
@@ -195,6 +203,7 @@ public final class TrainingSessionCoordinator {
         }
         let pending = PendingTraining(
             trainingSetFilename: file.filename,
+            trainingSetSchemaVersion: file.schemaVersion,
             globalTickIndex: engine.tick.globalTickIndex,
             upperPeriod: engine.upperPanel.period,
             lowerPeriod: engine.lowerPanel.period,
@@ -258,7 +267,10 @@ public final class TrainingSessionCoordinator {
         let loaded: PendingTraining?
         do { loaded = try pendingRepo.loadPending() } catch { return .unreadable }
         guard let pending = loaded, pending.sessionKey == key else { return .none }
-        do { _ = try cachedFile(filename: pending.trainingSetFilename) } catch { return .trainingSetMissing }
+        let file: TrainingSetFile
+        do { file = try cachedFile(filename: pending.trainingSetFilename, expectedSchemaVersion: pending.trainingSetSchemaVersion) }
+        catch { return .trainingSetMissing }
+        do { try validateResumableTrainingSet(file: file, pending: pending) } catch { return .unreadable }
         return .usable
     }
 
@@ -280,9 +292,12 @@ public final class TrainingSessionCoordinator {
         await endSession()
     }
 
-    /// D8：按 M0.1 schema 版本打开训练组（每次新 reader 实例，spec L1830）。
-    func openReader(for file: TrainingSetFile) throws -> TrainingSetReader {
-        try dbFactory.openAndVerify(file: file.localURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+    /// D8：按 M0.1 schema 版本集合或指定代际打开训练组（每次新 reader 实例，spec L1830）。
+    func openReader(for file: TrainingSetFile, expectedSchemaVersion: Int? = nil) throws -> TrainingSetReader {
+        if let expectedSchemaVersion {
+            return try dbFactory.openAndVerify(file: file.localURL, expectedSchemaVersion: expectedSchemaVersion)
+        }
+        return try dbFactory.openAndVerify(file: file.localURL, supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS)
     }
 
     func resetAutosaveState() {
@@ -380,15 +395,25 @@ extension TrainingSessionCoordinator {
 
     /// 只读查询 `pending_training` 与 `pending_replay` 占用的训练组文件名；任一抛错返回 `.unknown`（fail-closed）。
     public func inspectCacheProtection() -> CacheProtectionState {
+        inspectCacheTargetProtection().filenameState
+    }
+
+    func inspectCacheTargetProtection() -> CacheTargetProtectionState {
         do {
-            var filenames = Set<String>()
+            var targets = Set<CacheProtectedTarget>()
             if let pending = try pendingRepo.loadPending(), !pending.trainingSetFilename.isEmpty {
-                filenames.insert(pending.trainingSetFilename)
+                targets.insert(CacheProtectedTarget(
+                    filename: pending.trainingSetFilename,
+                    schemaVersion: pending.trainingSetSchemaVersion
+                ))
             }
             if let replayInfo = try pendingReplayRepo.loadReplaySlotInfo(), !replayInfo.trainingSetFilename.isEmpty {
-                filenames.insert(replayInfo.trainingSetFilename)
+                targets.insert(CacheProtectedTarget(
+                    filename: replayInfo.trainingSetFilename,
+                    schemaVersion: replayInfo.trainingSetSchemaVersion
+                ))
             }
-            return .known(filenames)
+            return .known(targets)
         } catch {
             return .unknown
         }
@@ -398,10 +423,11 @@ extension TrainingSessionCoordinator {
     public func inspectCachedItems(
         timeZone: TimeZone = .current
     ) async -> (items: [CachedSetDisplayItem], protection: CacheProtectionState) {
-        let protection = inspectCacheProtection()
+        let targetProtection = inspectCacheTargetProtection()
+        let protection = targetProtection.filenameState
         let cacheManager = cache
         let factory = dbFactory
-        let items = await Task.detached(priority: .userInitiated) { [cacheManager, factory, protection, timeZone] in
+        let items = await Task.detached(priority: .userInitiated) { [cacheManager, factory, targetProtection, timeZone] in
             cacheManager.listAvailable().map { file in
                 let sizeBytes = CacheFileSizeReader.byteSize(at: file.localURL)
                 let metadata = CacheSetMetadataReader.read(file: file, dbFactory: factory, timeZone: timeZone)
@@ -409,7 +435,10 @@ extension TrainingSessionCoordinator {
                     file: file,
                     metadata: metadata,
                     sizeBytes: sizeBytes,
-                    isProtectedByPending: protection.isProtected(filename: file.filename)
+                    isProtectedByPending: targetProtection.isProtected(
+                        filename: file.filename,
+                        schemaVersion: file.schemaVersion
+                    )
                 )
             }
         }.value

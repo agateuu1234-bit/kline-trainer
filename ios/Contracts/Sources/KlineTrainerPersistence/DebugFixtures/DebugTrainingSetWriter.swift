@@ -15,7 +15,7 @@ public enum DebugTrainingSetWriter {
         try? FileManager.default.removeItem(at: url)
         let queue = try DatabaseQueue(path: url.path)
         try queue.write { db in
-            try db.execute(sql: "PRAGMA user_version = \(TRAINING_SET_SCHEMA_VERSION)")
+            try db.execute(sql: "PRAGMA user_version = \(seed.schemaVersion)")
             try db.execute(sql: """
             CREATE TABLE meta (
                 stock_code TEXT NOT NULL, stock_name TEXT NOT NULL,

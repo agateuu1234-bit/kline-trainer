@@ -33,6 +33,7 @@ public enum DebugFixtureData {
 
     public struct Seed {
         public let trainingSetFilename: String
+        public let schemaVersion: Int = 2
         public let meta: TrainingSetMeta
         public let candles: [PeriodCandles]
         public let records: [TrainingRecord]

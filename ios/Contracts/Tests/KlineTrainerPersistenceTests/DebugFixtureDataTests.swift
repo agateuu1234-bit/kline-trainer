@@ -78,7 +78,7 @@ struct DebugFixtureDataTests {
     func allSixPeriods_present_andValid() {
         let data = DebugFixtureData.make(m3Count: 240)
         let maxM3End = data.candles.first(where: { $0.period == .m3 })!.rows.map(\.endGlobalIndex).max()!
-        for period in Period.allCases {
+        for period in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: data.schemaVersion)! {
             guard let pc = data.candles.first(where: { $0.period == period }) else {
                 Issue.record("周期 \(period) 缺失"); continue
             }
@@ -100,7 +100,7 @@ struct DebugFixtureDataTests {
     @Test("满载常量 fullLoadM3Count：每周期 ≥ defaultVisibleCount(80)，默认面板 .m60/.daily ≥ maxVisibleCount(240)")
     func fullLoadFixture_everyPeriodMeetsRenderLoad() {
         let data = DebugFixtureData.make(m3Count: DebugFixtureData.fullLoadM3Count)
-        for period in Period.allCases {
+        for period in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: data.schemaVersion)! {
             let count = data.candles.first(where: { $0.period == period })?.rows.count ?? 0
             #expect(count >= RenderStateBuilder.defaultVisibleCount,
                     "周期 \(period) 蜡烛数 \(count) 须 ≥ defaultVisibleCount(\(RenderStateBuilder.defaultVisibleCount))（非欠载）")
@@ -120,7 +120,7 @@ struct DebugFixtureDataTests {
         let maxM3End = data.candles.first(where: { $0.period == .m3 })!.rows.map(\.endGlobalIndex).max()!
         let m3Rows = data.candles.first(where: { $0.period == .m3 })!.rows
         let m3Dts = m3Rows.map(\.datetime)
-        for period in Period.allCases {
+        for period in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: data.schemaVersion)! {
             guard let rows = data.candles.first(where: { $0.period == period })?.rows else {
                 Issue.record("周期 \(period) 缺失于满载 fixture"); continue
             }
@@ -150,7 +150,7 @@ struct DebugFixtureDataTests {
     @Test("满载：每周期暖机后 MA66@65 / BOLL@19 三轨 / MACD@0 均非 nil（监 #7）")
     func fullLoad_everyPeriodHasIndicators() {
         let data = DebugFixtureData.make(m3Count: DebugFixtureData.fullLoadM3Count)
-        for period in Period.allCases {
+        for period in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: data.schemaVersion)! {
             let rows = data.candles.first(where: { $0.period == period })!.rows
             #expect(rows.count >= 66, "周期 \(period) 满载根数应 ≥66")
             #expect(rows[65].ma66 != nil, "周期 \(period) MA66@65 应非 nil")
@@ -228,7 +228,7 @@ struct DebugFixtureDataTests {
         try DebugTrainingSetWriter.write(seed: seed, to: dbURL)
 
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
-            file: dbURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+            file: dbURL, expectedSchemaVersion: seed.schemaVersion)
         let loaded = try reader.loadAllCandles()
         reader.close()
         #expect(loaded[.m3]?.count == DebugFixtureData.fullLoadM3Count)

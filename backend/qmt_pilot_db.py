@@ -22,7 +22,7 @@ import sys
 
 # 与 ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift 的 CONTRACT_VERSION
 # 及 docs/governance/m01-schema-versioning-contract.md 保持三方单源一致。
-CONTRACT_VERSION = "1.18"
+CONTRACT_VERSION = "1.19"
 
 # 独立会话互斥锁 key（与 SCHEDULER_LOCK_KEY=0x42345CED、
 # B2_GENERATION_LOCK_KEY=0x42345CEE、IMPORT_GEN_LOCK_KEY=0x42345CF0 互不冲突）。

@@ -26,6 +26,9 @@ public struct AnalyticsHoldMetrics: Equatable, Sendable {
     public let hasTradeSamples: Bool
     public let winAvgTicks: Double?
     public let lossAvgTicks: Double?
+    public let winAvgMinutes: Double?
+    public let lossAvgMinutes: Double?
+    public let hasUnsupportedClockRecords: Bool
     public let winDurationText: String
     public let lossDurationText: String
     public let holdRatioText: String
@@ -33,10 +36,41 @@ public struct AnalyticsHoldMetrics: Equatable, Sendable {
     public let lossBarRatio: Double
     public let verdict: AnalyticsHoldVerdict
 
+    public init(
+        hasTradeSamples: Bool,
+        winAvgTicks: Double?,
+        lossAvgTicks: Double?,
+        winAvgMinutes: Double? = nil,
+        lossAvgMinutes: Double? = nil,
+        hasUnsupportedClockRecords: Bool = false,
+        winDurationText: String,
+        lossDurationText: String,
+        holdRatioText: String,
+        winBarRatio: Double,
+        lossBarRatio: Double,
+        verdict: AnalyticsHoldVerdict
+    ) {
+        self.hasTradeSamples = hasTradeSamples
+        self.winAvgTicks = winAvgTicks
+        self.lossAvgTicks = lossAvgTicks
+        self.winAvgMinutes = winAvgMinutes
+        self.lossAvgMinutes = lossAvgMinutes
+        self.hasUnsupportedClockRecords = hasUnsupportedClockRecords
+        self.winDurationText = winDurationText
+        self.lossDurationText = lossDurationText
+        self.holdRatioText = holdRatioText
+        self.winBarRatio = winBarRatio
+        self.lossBarRatio = lossBarRatio
+        self.verdict = verdict
+    }
+
     public static let empty = AnalyticsHoldMetrics(
         hasTradeSamples: false,
         winAvgTicks: nil,
         lossAvgTicks: nil,
+        winAvgMinutes: nil,
+        lossAvgMinutes: nil,
+        hasUnsupportedClockRecords: false,
         winDurationText: "—",
         lossDurationText: "—",
         holdRatioText: "—",
@@ -91,6 +125,9 @@ public struct AnalyticsTradeDiagnostics: Equatable, Sendable {
     public var hasDiagnosticData: Bool { hold.hasTradeSamples || fees.totalFees > 0 }
     public var winAvgTicks: Double? { hold.winAvgTicks }
     public var lossAvgTicks: Double? { hold.lossAvgTicks }
+    public var winAvgMinutes: Double? { hold.winAvgMinutes }
+    public var lossAvgMinutes: Double? { hold.lossAvgMinutes }
+    public var hasUnsupportedClockRecords: Bool { hold.hasUnsupportedClockRecords }
     public var winDurationText: String { hold.winDurationText }
     public var lossDurationText: String { hold.lossDurationText }
     public var holdRatioText: String { hold.holdRatioText }
@@ -120,7 +157,13 @@ public struct AnalyticsTradeDiagnostics: Equatable, Sendable {
         var accumulator = SessionAccumulator()
         for item in records {
             let ops = opsByRecordId[item.id] ?? []
-            processSession(ops: ops, into: &accumulator)
+            let minutesPerTick = TrainingSetPeriodSemantics.minutesPerAtomicTick(
+                forSchemaVersion: item.record.trainingSetSchemaVersion
+            )
+            if minutesPerTick == nil {
+                accumulator.hasUnsupportedClockRecords = true
+            }
+            processSession(ops: ops, minutesPerTick: minutesPerTick, into: &accumulator)
         }
         let holdMetrics = buildHoldMetrics(from: accumulator)
         let feeMetrics = buildFeeMetrics(
@@ -139,8 +182,9 @@ private struct BuyLot {
 }
 
 private struct SessionAccumulator {
-    var winCloseEvents: [Double] = []
-    var lossCloseEvents: [Double] = []
+    var winCloseEventMinutes: [Double] = []
+    var lossCloseEventMinutes: [Double] = []
+    var hasUnsupportedClockRecords: Bool = false
     var totalCommission: Double = 0
     var totalStampDuty: Double = 0
     var totalNotional: Double = 0
@@ -166,7 +210,11 @@ private extension AnalyticsTradeDiagnostics {
         value.isFinite ? max(0, value) : 0
     }
 
-    static func processSession(ops: [TradeOperation], into acc: inout SessionAccumulator) {
+    static func processSession(
+        ops: [TradeOperation],
+        minutesPerTick: Double?,
+        into acc: inout SessionAccumulator
+    ) {
         let ordered = sortedValidOps(ops)
         var lots: [BuyLot] = []
 
@@ -185,7 +233,7 @@ private extension AnalyticsTradeDiagnostics {
                 lots.append(BuyLot(remainingShares: op.shares, entryTick: op.globalTick, unitCost: unitCost))
             case .sell:
                 let sellUnitNet = (notional - comm - duty) / Double(op.shares)
-                consumeSellOp(op, sellUnitNet: sellUnitNet, lots: &lots, acc: &acc)
+                consumeSellOp(op, sellUnitNet: sellUnitNet, minutesPerTick: minutesPerTick, lots: &lots, acc: &acc)
             }
         }
     }
@@ -193,6 +241,7 @@ private extension AnalyticsTradeDiagnostics {
     static func consumeSellOp(
         _ op: TradeOperation,
         sellUnitNet: Double,
+        minutesPerTick: Double?,
         lots: inout [BuyLot],
         acc: inout SessionAccumulator
     ) {
@@ -214,29 +263,32 @@ private extension AnalyticsTradeDiagnostics {
             }
         }
 
-        guard matchedShares > 0 else { return }
-        let avgTicks = weightedTickSum / Double(matchedShares)
+        guard matchedShares > 0, let minutesPerTick else { return }
+        let avgMinutes = (weightedTickSum / Double(matchedShares)) * minutesPerTick
         if netPnL > epsilon {
-            acc.winCloseEvents.append(avgTicks)
+            acc.winCloseEventMinutes.append(avgMinutes)
         } else if netPnL < -epsilon {
-            acc.lossCloseEvents.append(avgTicks)
+            acc.lossCloseEventMinutes.append(avgMinutes)
         }
     }
 
     static func buildHoldMetrics(from acc: SessionAccumulator) -> AnalyticsHoldMetrics {
-        let winAvg = average(acc.winCloseEvents)
-        let lossAvg = average(acc.lossCloseEvents)
-        let holdRatio = computeHoldRatio(winAvg: winAvg, lossAvg: lossAvg)
+        let winAvgMin = average(acc.winCloseEventMinutes)
+        let lossAvgMin = average(acc.lossCloseEventMinutes)
+        let holdRatio = computeHoldRatio(winAvg: winAvgMin, lossAvg: lossAvgMin)
         let verdict = classifyVerdict(holdRatio: holdRatio)
-        let (winBar, lossBar) = computeBarRatios(winAvg: winAvg, lossAvg: lossAvg)
-        let hasSamples = !acc.winCloseEvents.isEmpty || !acc.lossCloseEvents.isEmpty || acc.validOpsCount > 0
+        let (winBar, lossBar) = computeBarRatios(winAvg: winAvgMin, lossAvg: lossAvgMin)
+        let hasSamples = !acc.winCloseEventMinutes.isEmpty || !acc.lossCloseEventMinutes.isEmpty || acc.validOpsCount > 0
 
         return AnalyticsHoldMetrics(
             hasTradeSamples: hasSamples,
-            winAvgTicks: winAvg,
-            lossAvgTicks: lossAvg,
-            winDurationText: formatDuration(winAvg),
-            lossDurationText: formatDuration(lossAvg),
+            winAvgTicks: winAvgMin.map { $0 / 3.0 },
+            lossAvgTicks: lossAvgMin.map { $0 / 3.0 },
+            winAvgMinutes: winAvgMin,
+            lossAvgMinutes: lossAvgMin,
+            hasUnsupportedClockRecords: acc.hasUnsupportedClockRecords,
+            winDurationText: formatDuration(winAvgMin),
+            lossDurationText: formatDuration(lossAvgMin),
             holdRatioText: holdRatio.map { String(format: "%.2f", $0) } ?? "—",
             winBarRatio: winBar,
             lossBarRatio: lossBar,
@@ -314,16 +366,16 @@ private extension AnalyticsTradeDiagnostics {
         return values.reduce(0, +) / Double(values.count)
     }
 
-    static func formatDuration(_ ticks: Double?) -> String {
-        guard let ticks, ticks.isFinite else { return "—" }
-        let safe = max(0, ticks)
-        if safe >= 80 {
-            return String(format: "%.1f 天", safe / 80.0)
+    static func formatDuration(_ minutes: Double?) -> String {
+        guard let minutes, minutes.isFinite else { return "—" }
+        let safe = max(0, minutes)
+        if safe >= 240 {
+            return String(format: "%.1f 天", safe / 240.0)
         }
-        if safe >= 20 {
-            return String(format: "%.1f 小时", safe * 3.0 / 60.0)
+        if safe >= 60 {
+            return String(format: "%.1f 小时", safe / 60.0)
         }
-        return "\(Int((safe * 3.0).rounded())) 分钟"
+        return "\(Int(safe.rounded())) 分钟"
     }
 
     static func formatUnsignedFeeCurrency(_ value: Double) -> String {

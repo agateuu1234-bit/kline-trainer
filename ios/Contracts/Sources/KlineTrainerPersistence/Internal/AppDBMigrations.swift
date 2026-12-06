@@ -295,6 +295,12 @@ enum AppDBMigrations {
             try migrate0011TrainingEpochs(db, effectiveIsFresh: isFreshDatabase ?? runState.isFresh())
         }
 
+        // 0012：训练集代际 / 原子时钟溯源列（v1.18→1.19）。additive：三张表加 NOT NULL DEFAULT 2；
+        // 历史既有行自动回填为 v2（3m 原子时钟）。不动 v1_4_baselineDDL / app_schema_v1.sql。
+        migrator.registerMigration("0012_v1.19_trainingset_clock") { db in
+            try migrate0012TrainingSetClock(db)
+        }
+
         return migrator
     }
 }

@@ -64,4 +64,11 @@ struct TradeActionBarContentTests {
         // 两者都变 → 拒绝
         #expect(tradeStripStillValid(capturedPeriod: .daily, currentPeriod: .m60, capturedTick: 50, currentTick: 60) == false)
     }
+
+    @Test("Period.shortLabel 覆盖 .m1/.m5/.m30 全部 9 周期文案")
+    func periodShortLabels_includeNewPeriods() {
+        #expect(Period.m1.shortLabel == "1分")
+        #expect(Period.m5.shortLabel == "5分")
+        #expect(Period.m30.shortLabel == "30分")
+    }
 }

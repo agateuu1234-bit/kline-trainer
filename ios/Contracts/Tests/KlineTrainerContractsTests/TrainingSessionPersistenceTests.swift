@@ -38,7 +38,7 @@ struct TrainingSessionPersistenceTests {
     static func cachedFile(id: Int = 1, filename: String = "set.sqlite") -> TrainingSetFile {
         TrainingSetFile(id: id, filename: filename,
                         localURL: URL(fileURLWithPath: "/tmp/\(filename)"),
-                        schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                        schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
     }
 
     /// 可配置 meta + 记录 close() 的 spy reader（finalize 需控制 loadMeta 返回值）。
@@ -1576,5 +1576,225 @@ struct TrainingSessionPersistenceTests {
         #expect(retriedLoad == nil)
         #expect(loadCache.listAvailable().isEmpty)
         #expect(try loadPending.loadPending() == nil)
+    }
+
+    @Test("代际隔离：仅存在不同 schemaVersion 缓存时 resumePending/pendingCheckpointStatus 拒绝跨代匹配")
+    func generationIsolation_wrongCachedGenerationReturnsFileNotFound() async throws {
+        let ledger = InMemoryAppLedger(initialCapital: 50_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
+        let pendingRepo = InMemoryPendingTrainingRepository()
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pendingRepo)
+        let cache = InMemoryCacheManager()
+        let v2File = TrainingSetFile(
+            id: 1, filename: "set.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/1__set.sqlite"),
+            schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1
+        )
+        cache._seedForTesting([v2File])
+
+        let coord = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(candles: Self.validCandles()),
+            recordRepo: records,
+            pendingRepo: pendingRepo,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: port,
+            settingsDAO: CapitalDAO(capital: 50_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 50_000))
+        )
+
+        let pendingV3 = try PendingTraining(
+            trainingSetFilename: "set.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 2,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 50_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            tradeOperations: [],
+            drawings: [],
+            startedAt: 10,
+            accumulatedCapital: 50_000,
+            drawdown: DrawdownAccumulator(peakCapital: 50_000, maxDrawdown: 0),
+            sessionKey: "sk-v3-only"
+        ).withEpoch(id: ledger.activeEpoch().id, revision: ledger.activeEpoch().revision)
+        try pendingRepo.savePending(pendingV3)
+
+        do {
+            _ = try await coord.resumePending()
+            Issue.record("expected .trainingSet(.fileNotFound) when only v2 cache exists for v3 pending")
+        } catch let err as AppError {
+            #expect(err == .trainingSet(.fileNotFound))
+        }
+
+        // Also seed a matching replay/review v3 record vs v2 cache -> replay/review reject cross-generation lookup
+        let v3RecordId = try records.insertRecord(
+            TrainingRecord(
+                id: nil, trainingSetFilename: "set.sqlite", trainingSetSchemaVersion: 3,
+                createdAt: 100, stockCode: "999003", stockName: "测试",
+                startYear: 2026, startMonth: 1, totalCapital: 50_000, profit: 0,
+                returnRate: 0, maxDrawdown: 0, buyCount: 0, sellCount: 0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+                finalTick: 5
+            ),
+            ops: [], drawings: []
+        )
+        do {
+            _ = try await coord.replay(recordId: v3RecordId)
+            Issue.record("expected .trainingSet(.fileNotFound) on cross-gen replay")
+        } catch let err as AppError {
+            #expect(err == .trainingSet(.fileNotFound))
+        }
+        do {
+            _ = try await coord.review(recordId: v3RecordId)
+            Issue.record("expected .trainingSet(.fileNotFound) on cross-gen review")
+        } catch let err as AppError {
+            #expect(err == .trainingSet(.fileNotFound))
+        }
+    }
+
+    @Test("v3 全链路 E2E + .m1/.m5/.m30 画线与复盘无损往返（含 v2/v3 同文件名共存）")
+    func v3CoordinatorLifecycleAndNewPeriodDrawingRoundtrips() async throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func shTS(_ day: Int, _ hour: Int, _ minute: Int) -> Int64 {
+            let comps = DateComponents(timeZone: cal.timeZone, year: 2026, month: 4, day: day, hour: hour, minute: minute)
+            return Int64(cal.date(from: comps)!.timeIntervalSince1970)
+        }
+        // 造一套带全 9 周期（.m1 原子时钟 + .m5/.m30 等，早/午各 3 根以便推进不直接跳顶）的 v3 candles
+        let m1Times = [
+            shTS(1, 9, 31), shTS(1, 9, 32), shTS(1, 9, 33),
+            shTS(1, 14, 58), shTS(1, 14, 59), shTS(1, 15, 0)
+        ]
+        let m1: [KLineCandle] = m1Times.enumerated().map { i, dt in
+            KLineCandle(
+                period: .m1, datetime: dt,
+                open: 10, high: 11, low: 9, close: 10 + Double(i) * 0.1, volume: 100,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i
+            )
+        }
+        func agg(_ p: Period, dt: Int64, end: Int) -> KLineCandle {
+            KLineCandle(
+                period: p, datetime: dt,
+                open: 10, high: 11, low: 9, close: 10.5, volume: 300,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: end
+            )
+        }
+        let v3Candles: [Period: [KLineCandle]] = [
+            .m1: m1,
+            .m3: [agg(.m3, dt: shTS(1, 9, 33), end: 2), agg(.m3, dt: shTS(1, 15, 0), end: 5)],
+            .m5: [agg(.m5, dt: shTS(1, 9, 35), end: 2), agg(.m5, dt: shTS(1, 15, 0), end: 5)],
+            .m15: [agg(.m15, dt: shTS(1, 9, 45), end: 2), agg(.m15, dt: shTS(1, 15, 0), end: 5)],
+            .m30: [agg(.m30, dt: shTS(1, 10, 0), end: 2), agg(.m30, dt: shTS(1, 15, 0), end: 5)],
+            .m60: [agg(.m60, dt: shTS(1, 10, 30), end: 2), agg(.m60, dt: shTS(1, 15, 0), end: 5)],
+            .daily: [agg(.daily, dt: shTS(1, 0, 0), end: 5)],
+            .weekly: [agg(.weekly, dt: Int64(cal.date(from: DateComponents(timeZone: cal.timeZone, year: 2026, month: 3, day: 30, hour: 0, minute: 0))!.timeIntervalSince1970), end: 5)],
+            .monthly: [agg(.monthly, dt: shTS(1, 0, 0), end: 5)]
+        ]
+
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
+        let pendingRepo = InMemoryPendingTrainingRepository()
+        let pendingReplayRepo = InMemoryPendingReplayRepository()
+        let reviewRepo = InMemoryReviewArchiveRepository()
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pendingRepo)
+        let cache = InMemoryCacheManager()
+        let v2File = TrainingSetFile(
+            id: 1, filename: "coexist.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/1__coexist.sqlite"),
+            schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1
+        )
+        let v3File = TrainingSetFile(
+            id: 1, filename: "coexist.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/1__v3__coexist.sqlite"),
+            schemaVersion: 3, lastAccessedAt: 2, downloadedAt: 2
+        )
+        cache._seedForTesting([v2File, v3File])
+        cache.pickOverride = { _ in v3File }
+
+        let coord = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(
+                meta: TrainingSetMeta(stockCode: "999003", stockName: "测试v3", startDatetime: m1Times[0], endDatetime: m1Times[5]),
+                candles: v3Candles,
+                schemaVersion: 3
+            ),
+            recordRepo: records,
+            pendingRepo: pendingRepo,
+            pendingReplayRepo: pendingReplayRepo,
+            reviewArchiveRepo: reviewRepo,
+            finalization: port,
+            settingsDAO: CapitalDAO(capital: 100_000),
+            cache: cache,
+            settings: SettingsStore(settingsDAO: CapitalDAO(capital: 100_000))
+        )
+
+        // 1) Normal 开局（v3）+ 验证默认周期 (.m60/.daily) + 切周期 + 在 .m1/.m5/.m30 画线 + saveProgress + resumePending
+        let engine = try await coord.startNewNormalSession()
+        #expect(engine.upperPanel.period == .m60 && engine.lowerPanel.period == .daily)
+        engine.switchPeriodCombo(direction: .toSmaller)
+        #expect(engine.upperPanel.period == .m15 && engine.lowerPanel.period == .m60)
+        let newDrawings: [DrawingObject] = [.m1, .m5, .m30].enumerated().map { idx, p in
+            DrawingObject(
+                id: "D-\(p.rawValue)", toolType: .horizontal,
+                anchors: [DrawingAnchor(period: p, candleIndex: 0, price: 10.0 + Double(idx))],
+                isExtended: false, panelPosition: 0, revealTick: idx, period: p, colorToken: .orange
+            )
+        }
+        engine.injectDrawingsForTesting(newDrawings)
+        _ = engine.buy(panel: .upper, shares: 100)
+        try await coord.saveProgress(engine: engine)
+        #expect(try pendingRepo.loadPending()?.trainingSetSchemaVersion == 3)
+
+        await coord.endSession()
+        let resumed = try #require(try await coord.resumePending())
+        #expect(resumed.upperPanel.period == .m15 && resumed.lowerPanel.period == .m60)
+        #expect(resumed.drawings.map(\.period) == [.m1, .m5, .m30])
+
+        // 1b) 直接验证含 upperPeriod=.m30 / lowerPeriod=.m5 的 PendingTraining 在 v3 训练集上可无损恢复
+        await coord.endSession()
+        let customPeriodPending = try PendingTraining(
+            trainingSetFilename: "coexist.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 1,
+            upperPeriod: .m30,
+            lowerPeriod: .m5,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            tradeOperations: [],
+            drawings: newDrawings,
+            startedAt: 100,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            sessionKey: "sk-v3-m30-m5"
+        ).withEpoch(id: ledger.activeEpoch().id, revision: ledger.activeEpoch().revision)
+        try pendingRepo.savePending(customPeriodPending)
+        let resumedCustom = try #require(try await coord.resumePending())
+        #expect(resumedCustom.upperPanel.period == .m30 && resumedCustom.lowerPanel.period == .m5)
+        #expect(resumedCustom.drawings.map(\.period) == [.m1, .m5, .m30])
+
+        // 2) Finalize → Record 继承 trainingSetSchemaVersion == 3
+        let recordId = try #require(try await coord.finalize(engine: resumedCustom))
+        let (storedRec, _, storedDrawings) = try records.loadRecordBundle(id: recordId)
+        #expect(storedRec.trainingSetSchemaVersion == 3)
+        #expect(storedDrawings.map(\.period) == [.m1, .m5, .m30])
+
+        // 3) Replay + resumePendingReplay 隔离读 v3
+        await coord.endSession()
+        let replayEngine = try await coord.replay(recordId: recordId)
+        _ = replayEngine.buy(panel: .upper, shares: 100)
+        try await coord.saveProgress(engine: replayEngine)
+        await coord.endSession()
+        let resumedReplay = try #require(try await coord.resumePendingReplay(recordId: recordId))
+        #expect(resumedReplay.tick.globalTickIndex == 2)
+
+        // 4) Review 无损往返 .m1/.m5/.m30 画线
+        await coord.endSession()
+        let reviewEngine = try await coord.review(recordId: recordId)
+        #expect(reviewEngine.drawings.map(\.period) == [.m1, .m5, .m30])
     }
 }

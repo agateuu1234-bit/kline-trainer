@@ -15,8 +15,10 @@ public protocol PendingReplayRepository: Sendable {
 public struct ReplaySlotInfo: Equatable, Sendable {
     public let recordId: Int64
     public let trainingSetFilename: String
-    public init(recordId: Int64, trainingSetFilename: String) {
+    public let trainingSetSchemaVersion: Int
+    public init(recordId: Int64, trainingSetFilename: String, trainingSetSchemaVersion: Int = 2) {
         self.recordId = recordId
         self.trainingSetFilename = trainingSetFilename
+        self.trainingSetSchemaVersion = trainingSetSchemaVersion
     }
 }
