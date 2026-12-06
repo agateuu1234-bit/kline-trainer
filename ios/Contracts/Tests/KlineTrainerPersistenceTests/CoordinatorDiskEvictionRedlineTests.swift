@@ -830,6 +830,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             }
             func clearWorking(recordId: Int64) throws { try base.clearWorking(recordId: recordId) }
             func clearSaved(recordId: Int64) throws { try base.clearSaved(recordId: recordId) }
+            func clearArchive(recordId: Int64) throws { try base.clearArchive(recordId: recordId) }
             func loadMarkers() throws -> [Int64: ReviewMarker] {
                 if let e = failNextLoadMarkers { failNextLoadMarkers = nil; throw e }
                 return try base.loadMarkers()

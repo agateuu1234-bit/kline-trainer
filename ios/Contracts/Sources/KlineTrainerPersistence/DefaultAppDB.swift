@@ -266,6 +266,10 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
         try performWrite { try ReviewArchiveRepositoryImpl.clearSaved($0, recordId: recordId) }
     }
 
+    public func clearArchive(recordId: Int64) throws {
+        try performWrite { try ReviewArchiveRepositoryImpl.clearArchive($0, recordId: recordId) }
+    }
+
     public func loadMarkers() throws -> [Int64: ReviewMarker] {
         try performRead { try ReviewArchiveRepositoryImpl.loadMarkers($0) }
     }
