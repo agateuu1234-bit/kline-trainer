@@ -391,20 +391,28 @@ public struct TrainingView: View {
                                      hideKeyShowsUnhide: DrawingEditRouter.hideButtonShowsUnhide(engine: engine),
                                      hideTapEnabled: DrawingEditRouter.hideButtonEnabled(engine: engine),
                                      bulkHideMenuEnabled: DrawingEditRouter.bulkHideMenuEnabled(engine: engine),
+                                     hideAllOriginalsEnabled: DrawingEditRouter.hideAllOriginalsEnabled(engine: engine),
+                                     restoreAllOriginalsEnabled: DrawingEditRouter.restoreAllOriginalsEnabled(engine: engine),
+                                     revealHiddenOriginalsEnabled: DrawingEditRouter.revealHiddenOriginalsEnabled(engine: engine),
+                                     revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals,
                                      onToggleHide: {
                                          _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
                                          drawingSettingsPresented = false
                                          DrawingEditRouter.toggleHideSelectedOriginal(engine: engine)
                                      },
-                                     onRevealAllOriginals: {
-                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                         drawingSettingsPresented = false
-                                         DrawingEditRouter.setRevealingHiddenOriginals(true, engine: engine)
-                                     },
                                      onHideAllOriginals: {
                                          _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
                                          drawingSettingsPresented = false
-                                         DrawingEditRouter.setRevealingHiddenOriginals(false, engine: engine)
+                                         DrawingEditRouter.hideAllReviewOriginals(engine: engine)
+                                     },
+                                     onRestoreAllOriginals: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.restoreAllReviewOriginals(engine: engine)
+                                     },
+                                     onSetRevealingHiddenOriginals: { revealing in
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.setRevealingHiddenOriginals(revealing, engine: engine)
                                      },
                                      settingsEnabled: DrawingEditRouter.drawingSettingsEnabled(engine: engine),
                                      onToggleSettings: {

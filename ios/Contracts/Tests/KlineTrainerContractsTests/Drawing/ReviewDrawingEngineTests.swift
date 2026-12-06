@@ -215,4 +215,73 @@ struct ReviewDrawingEngineTests {
         #expect(e.canUndoDrawing == false)
         #expect(e.reviewDrawingsRevision == rev2 + 1)
     }
+
+    @Test("P5.1: setAllReviewOriginalsHidden 跨周期全藏/全复、保留既有子集顺序并支持单步撤销/重做与零净变化保护")
+    func setAllReviewOriginalsHidden_handlesCrossPeriodBulkHideRestoreAndUndoRedo() {
+        let e = TrainingEngine.preview(mode: .review)
+        let oM3 = DrawingObject(id: "O_M3", toolType: .horizontal,
+                                anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 10)],
+                                isExtended: false, panelPosition: 0, period: .m3)
+        let oM15 = DrawingObject(id: "O_M15", toolType: .horizontal,
+                                 anchors: [DrawingAnchor(period: .m15, candleIndex: 2, price: 11)],
+                                 isExtended: false, panelPosition: 0, period: .m15)
+        let oM60 = DrawingObject(id: "O_M60", toolType: .horizontal,
+                                 anchors: [DrawingAnchor(period: .m60, candleIndex: 3, price: 12)],
+                                 isExtended: false, panelPosition: 1, period: .m60)
+        let oDaily = DrawingObject(id: "O_DAILY", toolType: .horizontal,
+                                   anchors: [DrawingAnchor(period: .daily, candleIndex: 0, price: 13)],
+                                   isExtended: false, panelPosition: 0, period: .daily)
+        let revLine = makeOriginalHLine(id: "REV_KEEP", price: 15)
+
+        // 空原线局 + 非复盘局均零变化早退
+        #expect(e.setAllReviewOriginalsHidden(true) == false)
+        #expect(e.setAllReviewOriginalsHidden(false) == false)
+        let normal = TrainingEngine.preview(mode: .normal)
+        normal.injectDrawingsForTesting([oM3])
+        #expect(normal.setAllReviewOriginalsHidden(true) == false)
+
+        e.injectDrawingsForTesting([oM3, oM15, oM60, oDaily])
+        #expect(e.appendReviewDrawing(revLine) == true)
+        #expect(e.setReviewOriginalHidden("O_M15", hidden: true, recordUndo: true) == true)
+        let drawingsBefore = e.drawings
+        let drawingsRevBefore = e.drawingsRevision
+        let reviewBefore = e.reviewDrawings
+
+        // 已有单条隐藏子集 ["O_M15"] 时一键全藏：跨周期全数写入，保留原前缀，递增 revision，不碰 drawings/reviewDrawings
+        let revBeforeBulkHide = e.reviewDrawingsRevision
+        #expect(e.setAllReviewOriginalsHidden(true) == true)
+        #expect(e.loadedReviewHiddenIds == ["O_M15", "O_M3", "O_M60", "O_DAILY"])
+        #expect(e.reviewDrawingsRevision == revBeforeBulkHide + 1)
+        #expect(e.drawings == drawingsBefore)
+        #expect(e.drawingsRevision == drawingsRevBefore)
+        #expect(e.reviewDrawings == reviewBefore)
+        #expect(e.canUndoDrawing == true)
+
+        // 已全藏再按全藏：零净变化返回 false，不递增 revision、不冲掉撤销栈
+        #expect(e.setAllReviewOriginalsHidden(true) == false)
+        #expect(e.reviewDrawingsRevision == revBeforeBulkHide + 1)
+        #expect(e.canUndoDrawing == true)
+
+        // 单步撤销：精准还原既有单条隐藏子集 ["O_M15"]；redo 重新全藏
+        #expect(e.undoDrawing() == true)
+        #expect(e.loadedReviewHiddenIds == ["O_M15"])
+        #expect(e.reviewDrawingsRevision == revBeforeBulkHide + 2)
+        #expect(e.redoDrawing() == true)
+        #expect(e.loadedReviewHiddenIds == ["O_M15", "O_M3", "O_M60", "O_DAILY"])
+
+        // 一键恢复全部原线：清空 loadedReviewHiddenIds，单步撤销恢复全藏态，redo 再清空
+        let revBeforeRestore = e.reviewDrawingsRevision
+        #expect(e.setAllReviewOriginalsHidden(false) == true)
+        #expect(e.loadedReviewHiddenIds.isEmpty)
+        #expect(e.reviewDrawingsRevision == revBeforeRestore + 1)
+        #expect(e.undoDrawing() == true)
+        #expect(e.loadedReviewHiddenIds == ["O_M15", "O_M3", "O_M60", "O_DAILY"])
+        #expect(e.redoDrawing() == true)
+        #expect(e.loadedReviewHiddenIds.isEmpty)
+
+        // 已全可见再恢复：零净变化返回 false，不冲掉刚清空的 redo/undo 栈
+        #expect(e.setAllReviewOriginalsHidden(false) == false)
+        #expect(e.reviewDrawingsRevision == revBeforeRestore + 3)
+        #expect(e.canUndoDrawing == true)
+    }
 }

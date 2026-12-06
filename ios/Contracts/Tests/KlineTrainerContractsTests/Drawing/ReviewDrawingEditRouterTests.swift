@@ -309,4 +309,76 @@ struct ReviewDrawingEditRouterTests {
         #expect(e.drawingSession.selectedLayer == .review)
         #expect(e.drawingSession.selectedDrawingID == e.reviewDrawings.last?.id)
     }
+
+    @Test("P5.1: 一键隐藏/恢复全部原线菜单权限矩阵、自动关虚影、跨周期全藏与单步撤销还原单条隐藏子集")
+    func bulkHideAndRestoreMenuMatrixLifecycle() {
+        let e = makeReviewEngine()
+        let m = mapper()
+        let p = e.upperPanel.period
+
+        // 1. 本局无原训练线：三项均禁用，且开启虚影保护早退
+        #expect(DrawingEditRouter.bulkHideMenuEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.hideAllOriginalsEnabled(engine: e) == false)
+        #expect(DrawingEditRouter.restoreAllOriginalsEnabled(engine: e) == false)
+        #expect(DrawingEditRouter.revealHiddenOriginalsEnabled(engine: e) == false)
+        DrawingEditRouter.setRevealingHiddenOriginals(true, engine: e)
+        #expect(e.drawingSession.revealingHiddenOriginals == false)
+        #expect(DrawingEditRouter.hideAllReviewOriginals(engine: e) == false)
+        #expect(DrawingEditRouter.restoreAllReviewOriginals(engine: e) == false)
+
+        // 2. 跨周期原训练线 + 1 条复盘线 + 单条隐藏 O_UPPER
+        let oUpper = upperHLine("O_UPPER", price: 50, period: p)
+        let oOtherPeriod = upperHLine("O_DAILY", price: 70, period: .daily)
+        let rLine = upperHLine("R_KEEP", price: 25, period: p)
+        e.injectDrawingsForTesting([oUpper, oOtherPeriod])
+        e.setReviewDrawingsForTesting([rLine])
+        e.drawingSession.setMode(.select)
+        #expect(DrawingEditRouter.hideAllOriginalsEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.restoreAllOriginalsEnabled(engine: e) == false)
+        #expect(DrawingEditRouter.revealHiddenOriginalsEnabled(engine: e) == false)
+        #expect(e.setReviewOriginalHidden("O_UPPER", hidden: true, recordUndo: false) == true)
+
+        let revBeforeReveal = e.reviewDrawingsRevision
+        DrawingEditRouter.setRevealingHiddenOriginals(true, engine: e)
+        #expect(e.drawingSession.revealingHiddenOriginals == true)
+        #expect(e.loadedReviewHiddenIds == ["O_UPPER"])
+        #expect(e.reviewDrawingsRevision == revBeforeReveal)
+        #expect(e.canUndoDrawing == false)
+
+        // 3. 选中虚影 O_UPPER 后全藏：自动关闭虚影 + 清孤儿选中 + 单步撤销还原 ["O_UPPER"]
+        DrawingEditRouter.handleSelectTap(point: CGPoint(x: 60, y: m.priceToY(50)), panel: .upper, mapper: m, engine: e)
+        #expect(e.drawingSession.selectedLayer == .original)
+        #expect(DrawingEditRouter.hideAllReviewOriginals(engine: e) == true)
+        #expect(e.loadedReviewHiddenIds == ["O_UPPER", "O_DAILY"])
+        #expect(e.drawingSession.revealingHiddenOriginals == false)
+        #expect(e.drawingSession.selectedDrawingID == nil)
+        #expect(DrawingEditRouter.hideAllOriginalsEnabled(engine: e) == false)
+        #expect(DrawingEditRouter.restoreAllOriginalsEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.revealHiddenOriginalsEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.undo(engine: e) == true)
+        #expect(e.loadedReviewHiddenIds == ["O_UPPER"])
+        #expect(DrawingEditRouter.redo(engine: e) == true)
+        #expect(e.loadedReviewHiddenIds == ["O_UPPER", "O_DAILY"])
+
+        // 4. 选中 .review 线 + 开虚影 → 恢复全部原线：清空 hiddenIds、自动关虚影、保留 .review 选中
+        DrawingEditRouter.setRevealingHiddenOriginals(true, engine: e)
+        DrawingEditRouter.handleSelectTap(point: CGPoint(x: 60, y: m.priceToY(25)), panel: .upper, mapper: m, engine: e)
+        #expect(DrawingEditRouter.restoreAllReviewOriginals(engine: e) == true)
+        #expect(e.loadedReviewHiddenIds.isEmpty)
+        #expect(e.drawingSession.revealingHiddenOriginals == false)
+        #expect(e.drawingSession.selectedDrawingID == "R_KEEP")
+        #expect(DrawingEditRouter.undo(engine: e) == true)
+        #expect(e.loadedReviewHiddenIds == ["O_UPPER", "O_DAILY"])
+        #expect(DrawingEditRouter.redo(engine: e) == true)
+        #expect(e.loadedReviewHiddenIds.isEmpty)
+
+        // 5. 拖动期间全部门禁禁用且动作返回 false
+        e.drawingSession.beginNodeDrag(.init(panel: .upper, drawingID: "R_KEEP", anchorIndex: 0, grabPoint: .zero),
+                                       payload: .single(rLine.anchors[0]))
+        #expect(!DrawingEditRouter.hideAllOriginalsEnabled(engine: e)
+                && !DrawingEditRouter.restoreAllOriginalsEnabled(engine: e)
+                && !DrawingEditRouter.revealHiddenOriginalsEnabled(engine: e))
+        #expect(!DrawingEditRouter.hideAllReviewOriginals(engine: e) && !DrawingEditRouter.restoreAllReviewOriginals(engine: e))
+        e.drawingSession.endNodeDrag()
+    }
 }
