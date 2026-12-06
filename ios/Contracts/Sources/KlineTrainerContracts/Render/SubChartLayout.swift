@@ -2,7 +2,7 @@
 // Spec: kline_trainer_modules_v1.4.md §C4 + plan 2026-05-26-pr-c4-volume-macd.md
 //
 // 本文件不 import UIKit：所有几何在 host swift test 真断言。
-// drawXxx 的 UIKit 描边/填充薄层在 KLineView+Volume.swift / KLineView+MACD.swift（#if canImport(UIKit)）。
+// 保留历史 C4 几何原语；drawXxx 的 UIKit 描边/填充薄层在 KLineView+SubCharts.swift（#if canImport(UIKit)）。
 //
 // 索引契约（D6）：用 candles.indices 作 chart index；调用方保证 slice.startIndex == viewport.startIndex（与 C3 同口径）。
 // 中心契约（D5）：indexToX(index) 视为柱水平中心，矩形居中（与 C3 同口径）。

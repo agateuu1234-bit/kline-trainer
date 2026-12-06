@@ -28,6 +28,78 @@ public struct BOLLIndicatorSeries: Equatable, Sendable {
     }
 }
 
+/// 带样式单线序列（BBI / VWAP 等主图单曲线输出）。
+public struct StyledValueSeries: Equatable, Sendable {
+    public let values: [Double?]
+    public let lineStyle: IndicatorLineStyle
+
+    public init(values: [Double?], lineStyle: IndicatorLineStyle) {
+        self.values = values
+        self.lineStyle = lineStyle
+    }
+}
+
+/// 带样式三轨通道序列（KC / DC / ENV 等主图通道输出）。
+public struct StyledBandSeries: Equatable, Sendable {
+    public let upper: [Double?]
+    public let mid: [Double?]
+    public let lower: [Double?]
+    public let upperStyle: IndicatorLineStyle
+    public let midStyle: IndicatorLineStyle
+    public let lowerStyle: IndicatorLineStyle
+
+    public init(
+        upper: [Double?], mid: [Double?], lower: [Double?],
+        upperStyle: IndicatorLineStyle, midStyle: IndicatorLineStyle, lowerStyle: IndicatorLineStyle
+    ) {
+        self.upper = upper; self.mid = mid; self.lower = lower
+        self.upperStyle = upperStyle; self.midStyle = midStyle; self.lowerStyle = lowerStyle
+    }
+}
+
+/// SAR 单根离散转向点数据。
+public struct SARPoint: Equatable, Sendable {
+    public let value: Double?
+    public let isBullish: Bool
+
+    public init(value: Double?, isBullish: Bool) {
+        self.value = value
+        self.isBullish = isBullish
+    }
+}
+
+/// SAR 抛物线转向输出序列（渲染为离散圆点）。
+public struct SARIndicatorSeries: Equatable, Sendable {
+    public let afStep: Double
+    public let afMax: Double
+    public let pointStyle: IndicatorPointStyle
+    public let points: [SARPoint]
+
+    public var values: [Double?] { points.map(\.value) }
+
+    public init(afStep: Double, afMax: Double, pointStyle: IndicatorPointStyle, points: [SARPoint]) {
+        self.afStep = afStep; self.afMax = afMax; self.pointStyle = pointStyle; self.points = points
+    }
+}
+
+/// SuperTrend 超级趋势输出序列（按多空方向分段着色）。
+public struct SuperTrendIndicatorSeries: Equatable, Sendable {
+    public let atrPeriod: Int
+    public let multiplier: Double
+    public let values: [Double?]
+    public let isBullish: [Bool]
+    public let upStyle: IndicatorLineStyle
+    public let downStyle: IndicatorLineStyle
+
+    public init(
+        atrPeriod: Int, multiplier: Double, values: [Double?], isBullish: [Bool],
+        upStyle: IndicatorLineStyle, downStyle: IndicatorLineStyle
+    ) {
+        self.atrPeriod = atrPeriod; self.multiplier = multiplier; self.values = values
+        self.isBullish = isBullish; self.upStyle = upStyle; self.downStyle = downStyle
+    }
+}
+
 /// 成交量与均量线输出。
 public struct VOLIndicatorSeries: Equatable, Sendable {
     public let volumes: [Double?]
@@ -117,6 +189,16 @@ public struct PanelIndicatorSnapshot: Equatable, Sendable {
     public let mainMA: [MAIndicatorSeries]
     public let mainEMA: [MAIndicatorSeries]
     public let boll: BOLLIndicatorSeries?
+    public let mainWMA: [MAIndicatorSeries]
+    public let mainTEMA: [MAIndicatorSeries]
+    public let mainHMA: [MAIndicatorSeries]
+    public let bbi: StyledValueSeries?
+    public let sar: SARIndicatorSeries?
+    public let superTrend: SuperTrendIndicatorSeries?
+    public let kc: StyledBandSeries?
+    public let dc: StyledBandSeries?
+    public let env: StyledBandSeries?
+    public let vwap: StyledValueSeries?
     public let subChart1: SubChartComputedSeries?
     public let subChart2: SubChartComputedSeries?
 
@@ -132,12 +214,32 @@ public struct PanelIndicatorSnapshot: Equatable, Sendable {
         mainMA: [MAIndicatorSeries],
         mainEMA: [MAIndicatorSeries],
         boll: BOLLIndicatorSeries?,
+        mainWMA: [MAIndicatorSeries] = [],
+        mainTEMA: [MAIndicatorSeries] = [],
+        mainHMA: [MAIndicatorSeries] = [],
+        bbi: StyledValueSeries? = nil,
+        sar: SARIndicatorSeries? = nil,
+        superTrend: SuperTrendIndicatorSeries? = nil,
+        kc: StyledBandSeries? = nil,
+        dc: StyledBandSeries? = nil,
+        env: StyledBandSeries? = nil,
+        vwap: StyledValueSeries? = nil,
         subChart1: SubChartComputedSeries?,
         subChart2: SubChartComputedSeries?
     ) {
         self.mainMA = mainMA
         self.mainEMA = mainEMA
         self.boll = boll
+        self.mainWMA = mainWMA
+        self.mainTEMA = mainTEMA
+        self.mainHMA = mainHMA
+        self.bbi = bbi
+        self.sar = sar
+        self.superTrend = superTrend
+        self.kc = kc
+        self.dc = dc
+        self.env = env
+        self.vwap = vwap
         self.subChart1 = subChart1
         self.subChart2 = subChart2
     }
@@ -229,6 +331,23 @@ public enum IndicatorCalculator {
         let bollSeries = norm.main.effectiveBoll.map { b in
             boll(candles, period: b.period, multiplier: b.multiplier, lastCandleOverride: lastCandleOverride)
         }
+        let mainWMA = norm.main.effectiveWMALines.map { line in
+            MAIndicatorSeries(config: line, values: wma(candles, period: line.period, lastCandleOverride: lastCandleOverride))
+        }
+        let mainTEMA = norm.main.effectiveTEMALines.map { line in
+            MAIndicatorSeries(config: line, values: tema(candles, period: line.period, lastCandleOverride: lastCandleOverride))
+        }
+        let mainHMA = norm.main.effectiveHMALines.map { line in
+            MAIndicatorSeries(config: line, values: hma(candles, period: line.period, lastCandleOverride: lastCandleOverride))
+        }
+        let bbiSeries = norm.main.effectiveBBI.map { bbi(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+        let sarSeries = norm.main.effectiveSAR.map { sar(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+        let stSeries = norm.main.effectiveSuperTrend.map { superTrend(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+        let kcSeries = norm.main.effectiveKC.map { kc(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+        let dcSeries = norm.main.effectiveDC.map { dc(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+        let envSeries = norm.main.effectiveENV.map { env(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+        let vwapSeries = norm.main.effectiveVWAP.map { vwap(candles, params: $0, lastCandleOverride: lastCandleOverride) }
+
         let activeSubs = norm.activeSubCharts
         let sub1 = activeSubs.count >= 1
             ? computeSubChart(activeSubs[0], candles: candles, params: norm.subChartParams, lastCandleOverride: lastCandleOverride)
@@ -241,6 +360,16 @@ public enum IndicatorCalculator {
             mainMA: mainMA,
             mainEMA: mainEMA,
             boll: bollSeries,
+            mainWMA: mainWMA,
+            mainTEMA: mainTEMA,
+            mainHMA: mainHMA,
+            bbi: bbiSeries,
+            sar: sarSeries,
+            superTrend: stSeries,
+            kc: kcSeries,
+            dc: dcSeries,
+            env: envSeries,
+            vwap: vwapSeries,
             subChart1: sub1,
             subChart2: sub2
         )
@@ -274,6 +403,31 @@ public enum IndicatorCalculator {
         for idx in (end - period + 1)...end {
             guard let v = values[idx], v.isFinite else { return nil }
             out.append(v)
+        }
+        return out
+    }
+
+    static func computeSMA(overOptional values: [Double?], period: Int) -> [Double?] {
+        smaValues(values, period: period)
+    }
+
+    static func computeEMAFull(_ values: [Double?], period: Int) -> [Double?] {
+        emaValues(values, period: period)
+    }
+
+    static func computeWMA(_ values: [Double?], period: Int) -> [Double?] {
+        let n = values.count
+        var out = [Double?](repeating: nil, count: n)
+        guard n > 0, period >= 1, period <= n else { return out }
+        let denominator = Double(period * (period + 1) / 2)
+        for i in (period - 1)..<n {
+            guard let slice = finiteWindow(values, end: i, period: period) else { continue }
+            var weightedSum = 0.0
+            for offset in 0..<period {
+                weightedSum += slice[offset] * Double(offset + 1)
+            }
+            let val = weightedSum / denominator
+            if val.isFinite { out[i] = val }
         }
         return out
     }

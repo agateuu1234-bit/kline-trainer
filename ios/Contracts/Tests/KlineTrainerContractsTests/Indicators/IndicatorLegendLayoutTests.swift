@@ -63,11 +63,11 @@ struct IndicatorLegendLayoutTests {
         #expect(richLegend.mainItems.contains(where: { $0.text.hasPrefix("UPPER:") }))
     }
 
-    @Test("SubChartAxisLayout 为 KDJ(20/80)、RSI(30/70)、WR(-20/-80)、MACD(0) 生成参考线与刻度")
+    @Test("SubChartAxisLayout 为 KDJ(20/50/80)、RSI(30/70)、WR(20/80)、MACD(0) 生成参考线与刻度")
     func subChartAxisReferenceLines() {
         let frame = CGRect(x: 0, y: 200, width: 320, height: 100)
         let kdjLines = SubChartAxisLayout.referenceLines(for: .kdj, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
-        #expect(kdjLines.map(\.label) == ["20", "80"])
+        #expect(kdjLines.map(\.label) == ["20", "50", "80"])
         #expect(kdjLines.allSatisfy { $0.y >= frame.minY && $0.y <= frame.maxY })
 
         let rsiLines = SubChartAxisLayout.referenceLines(for: .rsi, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
