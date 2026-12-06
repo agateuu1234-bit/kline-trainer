@@ -28,7 +28,11 @@ extension ChartContainerView.Coordinator {
         }
         switch phase {
         case .began:
-            return legend.mainHitRect.contains(point)
+            guard legend.mainHitRect.contains(point) else { return false }
+            if deltaY != 0 {
+                view.scrollExpandedLegend(by: -deltaY)
+            }
+            return true
         case .changed, .ended, .cancelled:
             if deltaY != 0 {
                 view.scrollExpandedLegend(by: -deltaY)

@@ -11,8 +11,8 @@ extension KLineView {
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
 
-        drawMainLegend(ctx: ctx, legend: legend, mainFrame: mainFrame, scheme: scheme)
         drawSubChartLegends(rows: legend.subChartRows, scheme: scheme)
+        drawMainLegend(ctx: ctx, legend: legend, mainFrame: mainFrame, scheme: scheme)
     }
 
     private func drawMainLegend(

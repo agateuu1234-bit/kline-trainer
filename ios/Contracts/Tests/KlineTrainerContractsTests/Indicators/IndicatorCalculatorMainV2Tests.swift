@@ -297,5 +297,11 @@ struct IndicatorCalculatorMainV2Tests {
         #expect(vwap.values[1] == nil)
         #expect(vwap.values[2].map(\.isFinite) == true)
         #expect(abs((vwap.values[2] ?? 0) - 15.0) < 1e-9)
+
+        let rolling = IndicatorCalculator.vwap(bars[...], params: VWAPConfig(isEnabled: true, mode: .rolling, rollingPeriod: 2))
+        #expect(rolling.values[0] == nil)
+        #expect(rolling.values[1] == nil)
+        #expect(rolling.values[2].map(\.isFinite) == true)
+        #expect(abs((rolling.values[2] ?? 0) - 20.0) < 1e-9)
     }
 }

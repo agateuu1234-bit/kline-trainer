@@ -105,6 +105,12 @@ struct SettingsChartIndicatorsSourceGuardTests {
         let badIsolated = "Toggle(isOn: Binding(get: { @isolated(any) in true }, set: { _ in }))"
         #expect(!Self.validateBindingCalls(in: badIsolated, fileLabel: "badIsolated").isEmpty)
 
+        let badImplicitGet = "Picker(\"计算模式\", selection: Binding(get: { main.vwap.mode }, set: { mode in mutate { $0.vwap.mode = mode } }))"
+        #expect(!Self.validateBindingCalls(in: badImplicitGet, fileLabel: "badImplicitGet").isEmpty)
+
+        let badImplicitSet = "Toggle(isOn: Binding(get: { currentEnabled }, set: { val in config.main.env.useEMA = val }))"
+        #expect(!Self.validateBindingCalls(in: badImplicitSet, fileLabel: "badImplicitSet").isEmpty)
+
         let goodLocalClosures = """
         let getVal: () -> Bool = { currentValue }
         let setVal: (Bool) -> Void = { newValue in mutate { $0 = newValue } }
@@ -165,6 +171,9 @@ struct SettingsChartIndicatorsSourceGuardTests {
                     if containsSelfMemberAccess(value) {
                         return "Binding(\(label):) 闭包禁止捕获 self"
                     }
+                    if let reason = implicitViewMemberViolation(inClosure: value, label: label) {
+                        return reason
+                    }
                 } else if !value.hasPrefix("$") && value.contains(".") {
                     return "Binding(\(label):) 禁止直接传递成员/方法引用 `\(value)`"
                 }
@@ -173,6 +182,49 @@ struct SettingsChartIndicatorsSourceGuardTests {
             }
         }
         return nil
+    }
+
+    private static func implicitViewMemberViolation(inClosure closure: String, label: String) -> String? {
+        guard closure.hasPrefix("{"), closure.hasSuffix("}") else { return nil }
+        let body = String(closure.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        if label == "get" {
+            guard !body.isEmpty, body.allSatisfy({ isIdentChar($0) }) else {
+                return "Binding(get:) 闭包仅允许返回本地标量常量，禁止隐式捕获 View 成员 `\(body)`"
+            }
+            return nil
+        }
+        if containsNonParameterMemberAccess(body) {
+            return "Binding(\(label):) 闭包禁止隐式捕获 View 成员"
+        }
+        return nil
+    }
+
+    private static func containsNonParameterMemberAccess(_ body: String) -> Bool {
+        let chars = Array(body)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "." {
+                var end = i + 1
+                while end < chars.count, isIdentChar(chars[end]) { end += 1 }
+                let after = end > i + 1 ? String(chars[(i + 1)..<end]) : ""
+                var chainStart = i - 1
+                while chainStart >= 0, isIdentChar(chars[chainStart]) || chars[chainStart] == "." {
+                    chainStart -= 1
+                }
+                let rootIdx = chainStart + 1
+                let precededByDollar = rootIdx > 0 && chars[rootIdx - 1] == "$"
+                var rootEnd = rootIdx
+                while rootEnd < i, isIdentChar(chars[rootEnd]) { rootEnd += 1 }
+                let chainRoot = rootIdx < rootEnd ? String(chars[rootIdx..<rootEnd]) : ""
+                let isLeadingEnumShorthand = (i == rootIdx) && !precededByDollar
+                if !isLeadingEnumShorthand && !precededByDollar && !chainRoot.isEmpty {
+                    let isUpperStatic = chainRoot.first?.isUppercase == true
+                    if !isUpperStatic && !after.isEmpty { return true }
+                }
+            }
+            i += 1
+        }
+        return false
     }
 
     private static func containsSelfMemberAccess(_ code: String) -> Bool {

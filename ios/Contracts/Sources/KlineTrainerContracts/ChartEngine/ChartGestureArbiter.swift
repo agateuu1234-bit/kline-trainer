@@ -211,7 +211,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             if ph == .began || ph == .changed { onCrosshairMove?(location) }
             return
         }
-        let legendAccepted = (ph == .began) ? (onHandleLegendPan?(location, 0, .began) ?? false) : false
+        let legendOrigin = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+        let legendAccepted = (ph == .began) ? (onHandleLegendPan?(legendOrigin, translation.y, .began) ?? false) : false
         let candidateAccepted = (ph == .began && !legendAccepted) ? (onHasNodeDragCandidate?() ?? false) : false
         let routeStep = singlePanRouteStep(
             phase: ph,

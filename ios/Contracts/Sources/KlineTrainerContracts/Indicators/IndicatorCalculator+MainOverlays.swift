@@ -359,10 +359,15 @@ extension IndicatorCalculator {
             guard sanitizedHLC(cur) != nil, cur.volume >= 0 else { continue }
             var sumTPV = 0.0
             var sumVol = 0.0
+            var currentFailed = false
             for idx in (i - period + 1)...i {
-                _ = accumulateVWAP(window[idx], sumTPV: &sumTPV, sumVol: &sumVol)
+                let ok = accumulateVWAP(window[idx], sumTPV: &sumTPV, sumVol: &sumVol)
+                if !ok && idx == i {
+                    currentFailed = true
+                    break
+                }
             }
-            guard sumVol > 1e-12 else { continue }
+            guard !currentFailed, sumVol > 1e-12 else { continue }
             let val = sumTPV / sumVol
             if val.isFinite { out[i] = val }
         }
