@@ -106,6 +106,7 @@ public struct TrainingView: View {
     internal enum ReviewEndAction { case back, save, discard }
     @State internal var reviewFailedAction: ReviewEndAction?
     @State private var drawingSettingsPresented = false
+    @State private var showsIndicatorSheet = false
 
     public init(lifecycle: TrainingSessionLifecycle,
                 onExit: @escaping () -> Void,
@@ -444,6 +445,9 @@ public struct TrainingView: View {
                 )
             }
         }
+        .sheet(isPresented: $showsIndicatorSheet) {
+            TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
+        }
         .onAppear {
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
             // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
@@ -471,6 +475,7 @@ public struct TrainingView: View {
         .onChange(of: engine.drawingSession.drawingModeActive) { _, _ in
             tradeStrip = nil
             drawingSettingsPresented = false
+            showsIndicatorSheet = false
             // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
             // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
             // TrainingViewShellSourceGuardTests.tradeBoundary/drawingModeOnChangeStaysUnconditional）。
@@ -581,6 +586,12 @@ public struct TrainingView: View {
                 Spacer()
                 Text(bar.stockNameDisplay).font(.callout).foregroundStyle(.secondary)
                 Spacer()
+                if !isDrawingActive {
+                    Button { showsIndicatorSheet = true } label: { Image(systemName: "chart.xyaxis.line") }
+                        .accessibilityLabel("指标")
+                        .accessibilityIdentifier("trainingIndicatorButton")
+                    Spacer().frame(width: showsTradeButtons ? 14 : 20)
+                }
                 if showsTradeButtons && !isDrawingActive {
                     Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
                         .accessibilityLabel("画图")
