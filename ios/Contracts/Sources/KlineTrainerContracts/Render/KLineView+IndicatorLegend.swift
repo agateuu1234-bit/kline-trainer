@@ -4,7 +4,13 @@ import CoreGraphics
 
 extension KLineView {
 
-    func drawIndicatorLegend(ctx: CGContext, legend: IndicatorLegendData?, mainFrame: CGRect, scheme: AppColorScheme) {
+    func drawIndicatorLegend(
+        ctx: CGContext,
+        legend: IndicatorLegendData?,
+        mainFrame: CGRect,
+        periodBadgeRect: CGRect? = nil,
+        scheme: AppColorScheme
+    ) {
         guard let legend else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -12,13 +18,20 @@ extension KLineView {
         defer { UIGraphicsPopContext() }
 
         drawSubChartLegends(rows: legend.subChartRows, scheme: scheme)
-        drawMainLegend(ctx: ctx, legend: legend, mainFrame: mainFrame, scheme: scheme)
+        drawMainLegend(
+            ctx: ctx,
+            legend: legend,
+            mainFrame: mainFrame,
+            periodBadgeRect: periodBadgeRect,
+            scheme: scheme
+        )
     }
 
     private func drawMainLegend(
         ctx: CGContext,
         legend: IndicatorLegendData,
         mainFrame: CGRect,
+        periodBadgeRect: CGRect?,
         scheme: AppColorScheme
     ) {
         guard legend.mainSafeBandHeight >= 14, !legend.mainRows.isEmpty else { return }
@@ -44,7 +57,19 @@ extension KLineView {
         let clipRect = (hit.width > 0 && hit.height > 0) ? hit : mainFrame
         if clipRect.width > 0 && clipRect.height > 0 {
             ctx.saveGState()
-            ctx.clip(to: clipRect)
+            if let badge = periodBadgeRect, badge.width > 0, badge.height > 0 {
+                let excluded = badge.insetBy(dx: -2, dy: -2)
+                if excluded.intersects(clipRect) {
+                    let clipPath = UIBezierPath(rect: clipRect)
+                    clipPath.append(UIBezierPath(rect: excluded))
+                    ctx.addPath(clipPath.cgPath)
+                    ctx.clip(using: .evenOdd)
+                } else {
+                    ctx.clip(to: clipRect)
+                }
+            } else {
+                ctx.clip(to: clipRect)
+            }
             for row in legend.mainRows {
                 let rowMinY = row.frame.minY - scrollOffset
                 let rowMaxY = row.frame.maxY - scrollOffset
@@ -60,6 +85,7 @@ extension KLineView {
                 drawExpandedLegendScrollbar(
                     ctx: ctx,
                     clipRect: clipRect,
+                    periodBadgeRect: periodBadgeRect,
                     scrollOffset: scrollOffset,
                     maxScroll: maxScroll,
                     scheme: scheme
@@ -72,16 +98,24 @@ extension KLineView {
     private func drawExpandedLegendScrollbar(
         ctx: CGContext,
         clipRect: CGRect,
+        periodBadgeRect: CGRect?,
         scrollOffset: CGFloat,
         maxScroll: CGFloat,
         scheme: AppColorScheme
     ) {
         let insetY: CGFloat = 4
-        let trackHeight = max(8, clipRect.height - insetY * 2)
+        let minTopY = clipRect.minY + insetY
+        let maxBottomY = clipRect.maxY - insetY
+        let badgeClearTopY: CGFloat = {
+            guard let badge = periodBadgeRect, badge.intersects(clipRect) else { return minTopY }
+            return min(max(minTopY, badge.maxY + 4), max(minTopY, maxBottomY - 14))
+        }()
+        let trackTopY = max(minTopY, badgeClearTopY)
+        let trackHeight = max(8, maxBottomY - trackTopY)
         let contentHeight = clipRect.height + maxScroll
         let thumbHeight = max(14, min(trackHeight, trackHeight * (clipRect.height / max(1, contentHeight))))
         let progress = maxScroll > 0 ? min(1, max(0, scrollOffset / maxScroll)) : 0
-        let thumbY = clipRect.minY + insetY + (trackHeight - thumbHeight) * progress
+        let thumbY = trackTopY + (trackHeight - thumbHeight) * progress
         let pillRect = CGRect(x: clipRect.maxX - 4.5, y: thumbY, width: 2.5, height: thumbHeight)
         let palette = UIChartPalette.forScheme(scheme)
         ctx.setFillColor(palette.text.withAlphaComponent(0.30).cgColor)

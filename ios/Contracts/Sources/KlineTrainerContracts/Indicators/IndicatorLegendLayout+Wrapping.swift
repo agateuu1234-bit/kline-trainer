@@ -96,8 +96,16 @@ extension IndicatorLegendLayout {
             : wrappedRows
 
         let isExpanded = expanded && hasOverflow
-        let activeItemRows = isExpanded ? wrappedRows : collapsedItemRows
-        let rows = makeLegendRows(from: activeItemRows, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+        let expandedRows = (isExpanded && hasPeriodLabel)
+            ? wrapMainItems(items, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel, reservePeriodOnAllRows: true)
+            : wrappedRows
+        let activeItemRows = isExpanded ? expandedRows : collapsedItemRows
+        let rows = makeLegendRows(
+            from: activeItemRows,
+            mainFrame: mainFrame,
+            hasPeriodLabel: hasPeriodLabel,
+            reservePeriodOnAllRows: isExpanded
+        )
         let expandedCapHeight: CGFloat
         if let expandedMaxHeight, expandedMaxHeight.isFinite {
             expandedCapHeight = max(mainFrame.height, expandedMaxHeight)
@@ -140,7 +148,8 @@ extension IndicatorLegendLayout {
     private static func wrapMainItems(
         _ items: [IndicatorLegendItem],
         mainFrame: CGRect,
-        hasPeriodLabel: Bool
+        hasPeriodLabel: Bool,
+        reservePeriodOnAllRows: Bool = false
     ) -> [[IndicatorLegendItem]] {
         var rows: [[IndicatorLegendItem]] = []
         var currentRow: [IndicatorLegendItem] = []
@@ -149,7 +158,12 @@ extension IndicatorLegendLayout {
         for item in items {
             let itemWidth = measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)
             let rowIndex = rows.count
-            let maxRowWidth = availableRowWidth(rowIndex: rowIndex, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+            let maxRowWidth = availableRowWidth(
+                rowIndex: rowIndex,
+                mainFrame: mainFrame,
+                hasPeriodLabel: hasPeriodLabel,
+                reservePeriodOnAllRows: reservePeriodOnAllRows
+            )
             if currentRow.isEmpty {
                 currentRow.append(item)
                 currentWidth = itemWidth
@@ -199,10 +213,16 @@ extension IndicatorLegendLayout {
     private static func makeLegendRows(
         from itemRows: [[IndicatorLegendItem]],
         mainFrame: CGRect,
-        hasPeriodLabel: Bool
+        hasPeriodLabel: Bool,
+        reservePeriodOnAllRows: Bool = false
     ) -> [IndicatorLegendRow] {
         itemRows.enumerated().map { rowIndex, rowItems in
-            let rowWidth = availableRowWidth(rowIndex: rowIndex, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+            let rowWidth = availableRowWidth(
+                rowIndex: rowIndex,
+                mainFrame: mainFrame,
+                hasPeriodLabel: hasPeriodLabel,
+                reservePeriodOnAllRows: reservePeriodOnAllRows
+            )
             let rowY = mainFrame.minY
                 + MainLegendMetrics.topPad
                 + CGFloat(rowIndex) * (MainLegendMetrics.rowHeight + MainLegendMetrics.rowGap)
@@ -216,8 +236,14 @@ extension IndicatorLegendLayout {
         }
     }
 
-    private static func availableRowWidth(rowIndex: Int, mainFrame: CGRect, hasPeriodLabel: Bool) -> CGFloat {
-        let rightReserve = (rowIndex == 0 && hasPeriodLabel)
+    private static func availableRowWidth(
+        rowIndex: Int,
+        mainFrame: CGRect,
+        hasPeriodLabel: Bool,
+        reservePeriodOnAllRows: Bool = false
+    ) -> CGFloat {
+        let needsPeriodReserve = hasPeriodLabel && (rowIndex == 0 || reservePeriodOnAllRows)
+        let rightReserve = needsPeriodReserve
             ? MainLegendMetrics.periodReserveWidth
             : MainLegendMetrics.rightPad
         return max(0, mainFrame.width - MainLegendMetrics.leftPad - rightReserve)

@@ -24,7 +24,7 @@ extension KLineView {
         }
     }
 
-    /// 标签 pass（画在 K 线之上、crosshair 之下）：价格/时间/量/MACD/周期标签盒（复用 drawLabelBox）。
+    /// 标签 pass（画在 K 线之上、图例安全带之下）：价格/时间/量/MACD 标签盒（周期角标单独最后绘制，避免被展开态图例底板压暗）。
     func drawAxisLabels(ctx: CGContext, resolved: AxisGridResolved?) {
         guard let resolved else { return }
         ctx.saveGState()
@@ -33,6 +33,13 @@ extension KLineView {
         for l in resolved.timeLabels { drawLabelBox(ctx: ctx, rect: l.rect, text: l.text) }
         if let v = resolved.volumeLabel { drawLabelBox(ctx: ctx, rect: v.rect, text: v.text) }
         if let m = resolved.macdZeroLabel { drawLabelBox(ctx: ctx, rect: m.rect, text: m.text) }
+    }
+
+    /// 周期角标单独绘制在指标图例之后，确保展开态半透明底板与滚动图例不压暗/不遮挡右上角周期标签。
+    func drawPeriodLabel(ctx: CGContext, resolved: AxisGridResolved?) {
+        guard let resolved else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
         drawLabelBox(ctx: ctx, rect: resolved.periodLabel.rect, text: resolved.periodLabel.text)
     }
 }

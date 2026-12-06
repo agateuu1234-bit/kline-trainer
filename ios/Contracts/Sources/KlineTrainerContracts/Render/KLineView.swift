@@ -203,8 +203,10 @@ public final class KLineView: UIView {
             ctx: ctx,
             legend: renderState.indicatorLegend,
             mainFrame: renderState.frames.mainChart,
+            periodBadgeRect: axisGrid.periodLabel.rect,
             scheme: scheme
         )
+        drawPeriodLabel(ctx: ctx, resolved: axisGrid)
 
         // P1c 第 2 片：选中态节点画在所有**持久**内容之上（K 线 / 画线 / 交易标记 / 轴标签），
         // 但在**瞬时**的十字光标之下 —— 光标是用户此刻正在用的交互反馈，不该被压住。

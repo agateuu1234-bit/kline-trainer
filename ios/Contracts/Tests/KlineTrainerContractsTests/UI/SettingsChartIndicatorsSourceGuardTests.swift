@@ -112,11 +112,50 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(!Self.validateBindingCalls(in: badImplicitSet, fileLabel: "badImplicitSet").isEmpty)
 
         let goodLocalClosures = """
+        let currentValue = true
+        let mutate: ((inout Bool) -> Void) -> Void = { _ in }
         let getVal: () -> Bool = { currentValue }
         let setVal: (Bool) -> Void = { newValue in mutate { $0 = newValue } }
         Toggle(isOn: Binding(get: getVal, set: setVal))
         """
         #expect(Self.validateBindingCalls(in: goodLocalClosures, fileLabel: "goodLocal").isEmpty)
+
+        let badImplicitScalarGet = """
+        struct BadScalarView: View {
+            var currentMode: Int = 0
+            var body: some View {
+                Toggle(isOn: Binding(get: { currentMode }, set: { _ in }))
+            }
+        }
+        """
+        #expect(!Self.validateBindingCalls(in: badImplicitScalarGet, fileLabel: "badImplicitScalarGet").isEmpty)
+
+        let badImplicitBareCallSet = """
+        struct BadBareCallView: View {
+            let onMutate: (() -> Void) -> Void
+            var body: some View {
+                let currentMode = true
+                Toggle(isOn: Binding(get: { currentMode }, set: { mode in onMutate { $0.mode = mode } }))
+            }
+        }
+        """
+        #expect(!Self.validateBindingCalls(in: badImplicitBareCallSet, fileLabel: "badImplicitBareCallSet").isEmpty)
+
+        let goodViewWithLocalAlias = """
+        struct GoodView: View {
+            let currentMode: Bool
+            let onMutate: ((inout Bool) -> Void) -> Void
+            func row(paramFlag: Bool) -> some View {
+                let localMode = currentMode
+                let mutate = onMutate
+                Toggle(isOn: Binding(
+                    get: { localMode },
+                    set: { val in mutate { $0 = paramFlag && val } }
+                ))
+            }
+        }
+        """
+        #expect(Self.validateBindingCalls(in: goodViewWithLocalAlias, fileLabel: "goodViewWithLocalAlias").isEmpty)
 
         let goodProjected = "Toggle(isOn: $draftConfig.main.nakedMode)"
         #expect(Self.validateBindingCalls(in: goodProjected, fileLabel: "goodDollar").isEmpty)
@@ -148,8 +187,9 @@ struct SettingsChartIndicatorsSourceGuardTests {
                 violations.append("\(fileLabel): Binding(...) 括号未闭合")
                 break
             }
+            let visibleLocals = BindingLexicalAnalyzer.visibleLocals(in: chars, at: i)
             let inner = String(chars[(cursor + 1)..<(closeParen - 1)]).trimmingCharacters(in: .whitespaces)
-            if let reason = bindingArgumentViolation(inner) {
+            if let reason = bindingArgumentViolation(inner, visibleLocals: visibleLocals) {
                 violations.append("\(fileLabel): \(reason) -> Binding(\(inner))")
             }
             i = closeParen
@@ -157,10 +197,11 @@ struct SettingsChartIndicatorsSourceGuardTests {
         return violations
     }
 
-    private static func bindingArgumentViolation(_ inner: String) -> String? {
+    private static func bindingArgumentViolation(_ inner: String, visibleLocals: Set<String>) -> String? {
         if inner.contains("@MainActor") || inner.contains("@isolated") {
             return "禁止在 Binding(...) 内包含 @MainActor 或 @isolated"
         }
+        let literalValues: Set<String> = ["true", "false", "nil"]
         for arg in splitTopLevelCommas(inner) {
             let trimmed = arg.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("$") { continue }
@@ -171,9 +212,11 @@ struct SettingsChartIndicatorsSourceGuardTests {
                     if containsSelfMemberAccess(value) {
                         return "Binding(\(label):) 闭包禁止捕获 self"
                     }
-                    if let reason = implicitViewMemberViolation(inClosure: value, label: label) {
+                    if let reason = implicitViewMemberViolation(inClosure: value, label: label, visibleLocals: visibleLocals) {
                         return reason
                     }
+                } else if value.allSatisfy(isIdentChar), !literalValues.contains(value), !visibleLocals.contains(value) {
+                    return "Binding(\(label):) 标识符 `\(value)` 非当前局部绑定，禁止隐式捕获 View 成员"
                 } else if !value.hasPrefix("$") && value.contains(".") {
                     return "Binding(\(label):) 禁止直接传递成员/方法引用 `\(value)`"
                 }
@@ -184,22 +227,34 @@ struct SettingsChartIndicatorsSourceGuardTests {
         return nil
     }
 
-    private static func implicitViewMemberViolation(inClosure closure: String, label: String) -> String? {
+    private static func implicitViewMemberViolation(
+        inClosure closure: String,
+        label: String,
+        visibleLocals: Set<String>
+    ) -> String? {
         guard closure.hasPrefix("{"), closure.hasSuffix("}") else { return nil }
         let body = String(closure.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         if label == "get" {
             guard !body.isEmpty, body.allSatisfy({ isIdentChar($0) }) else {
                 return "Binding(get:) 闭包仅允许返回本地标量常量，禁止隐式捕获 View 成员 `\(body)`"
             }
+            let literalValues: Set<String> = ["true", "false", "nil"]
+            guard literalValues.contains(body) || visibleLocals.contains(body) else {
+                return "Binding(get:) 标识符 `\(body)` 未在当前局部作用域声明，禁止隐式捕获 View 成员"
+            }
             return nil
         }
-        if containsNonParameterMemberAccess(body) {
+        if containsNonParameterMemberAccess(body, visibleLocals: visibleLocals) {
             return "Binding(\(label):) 闭包禁止隐式捕获 View 成员"
+        }
+        if let bareViolation = firstImplicitBareIdentifier(inClosureBody: body, visibleLocals: visibleLocals) {
+            return "Binding(\(label):) 闭包禁止隐式捕获或调用 View 成员 `\(bareViolation)`"
         }
         return nil
     }
 
-    private static func containsNonParameterMemberAccess(_ body: String) -> Bool {
+    private static func containsNonParameterMemberAccess(_ body: String, visibleLocals: Set<String>) -> Bool {
+        let closureLocals = visibleLocals.union(BindingLexicalAnalyzer.collectClosureHeaderAndLocalBindings(in: body))
         let chars = Array(body)
         var i = 0
         while i < chars.count {
@@ -219,12 +274,42 @@ struct SettingsChartIndicatorsSourceGuardTests {
                 let isLeadingEnumShorthand = (i == rootIdx) && !precededByDollar
                 if !isLeadingEnumShorthand && !precededByDollar && !chainRoot.isEmpty {
                     let isUpperStatic = chainRoot.first?.isUppercase == true
-                    if !isUpperStatic && !after.isEmpty { return true }
+                    if !isUpperStatic && !closureLocals.contains(chainRoot) && !after.isEmpty { return true }
                 }
             }
             i += 1
         }
         return false
+    }
+
+    private static func firstImplicitBareIdentifier(inClosureBody body: String, visibleLocals: Set<String>) -> String? {
+        let allowed = visibleLocals
+            .union(BindingLexicalAnalyzer.collectClosureHeaderAndLocalBindings(in: body))
+            .union(BindingLexicalAnalyzer.swiftNonCaptureKeywords)
+        let chars = Array(body)
+        var i = 0
+        var parenDepth = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "(" { parenDepth += 1; i += 1; continue }
+            if ch == ")" { parenDepth = max(0, parenDepth - 1); i += 1; continue }
+            guard BindingLexicalAnalyzer.isIdentStartChar(ch) else { i += 1; continue }
+            var end = i + 1
+            while end < chars.count, isIdentChar(chars[end]) { end += 1 }
+            let token = String(chars[i..<end])
+            let prevNonDot = i == 0 || (chars[i - 1] != "." && chars[i - 1] != "$")
+            let isUpperType = token.first?.isUppercase == true
+            var afterCursor = end
+            while afterCursor < chars.count, chars[afterCursor] == " " || chars[afterCursor] == "\n" {
+                afterCursor += 1
+            }
+            let isArgLabel = parenDepth > 0 && afterCursor < chars.count && chars[afterCursor] == ":"
+            if prevNonDot && !isUpperType && !isArgLabel && !allowed.contains(token) {
+                return token
+            }
+            i = end
+        }
+        return nil
     }
 
     private static func containsSelfMemberAccess(_ code: String) -> Bool {

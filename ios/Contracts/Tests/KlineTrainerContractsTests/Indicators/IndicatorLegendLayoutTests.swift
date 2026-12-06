@@ -305,6 +305,7 @@ struct IndicatorLegendLayoutTests {
             #expect(expanded.hitRect.height > expanded.safeBandHeight)
             for row in expanded.rows {
                 #expect(expanded.hitRect.contains(row.frame))
+                #expect(row.frame.maxX <= mainFrame.maxX - 52)
             }
         }
     }
@@ -315,7 +316,7 @@ struct IndicatorLegendLayoutTests {
         return widths.reduce(0, +) + CGFloat(max(0, items.count - 1)) * 8
     }
 
-    @Test("紧凑 320x120 面板展开态 25 项折成 9 行：maxExpandedScrollOffset > 0、mainPlotFrame 不变、expandedMaxHeight 可放大浮层")
+    @Test("紧凑 320x120 面板展开态 25 项折成 13 行：全部行预留角标宽度、maxExpandedScrollOffset > 0、mainPlotFrame 不变")
     func compact320x120ExpandedLegendScrollOffsetAndMainPlotFrameInvariance() {
         let items = (1...25).map { i in
             let code = String(format: "%03d", i)
@@ -329,7 +330,8 @@ struct IndicatorLegendLayoutTests {
             items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
         )
         #expect(expandedCompact.isExpanded)
-        #expect(expandedCompact.rows.count == 9)
+        #expect(expandedCompact.rows.count == 13)
+        #expect(expandedCompact.rows.allSatisfy { $0.frame.maxX <= mainFrame.maxX - 52 })
         #expect(expandedCompact.safeBandHeight == collapsed.safeBandHeight)
         let collapsedPlot = CGRect(
             x: mainFrame.minX,
@@ -354,11 +356,12 @@ struct IndicatorLegendLayoutTests {
         #expect(abs((lastRowMaxY - maxScrollCompact) - (expandedCompact.hitRect.maxY - 3)) < 1e-6)
 
         let expandedWithCanvasCap = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true, expandedMaxHeight: 200
+            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true, expandedMaxHeight: 220
         )
         #expect(expandedWithCanvasCap.safeBandHeight == collapsed.safeBandHeight)
-        #expect(expandedWithCanvasCap.rows.count == 9)
-        #expect(expandedWithCanvasCap.hitRect.height == 149)
+        #expect(expandedWithCanvasCap.rows.count == 13)
+        #expect(expandedWithCanvasCap.rows.allSatisfy { $0.frame.maxX <= mainFrame.maxX - 52 })
+        #expect(expandedWithCanvasCap.hitRect.height == 213)
         #expect(IndicatorLegendLayout.maxExpandedScrollOffset(
             rows: expandedWithCanvasCap.rows, hitRect: expandedWithCanvasCap.hitRect
         ) == 0)
