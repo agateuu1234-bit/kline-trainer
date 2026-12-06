@@ -33,6 +33,7 @@ ChartGestureArbiter 图例点击优先级：先退远端光标，有溢出时切
 UIKit 双副图展开态主图图例浮层绘制在副图图例之上，不被副图标签遮挡
 紧凑 320x120 KLineView 展开 25 项图例支持直接滚动与单指拖拽滚动露出末行像素且不平移 K 线图
 图例顶部边缘起手向上拖拽（.began 时触点已移出 hitRect 边界）仍识别为图例滚动而不切周期
+B2.5-UIKit-PeriodBadge: 展开态主图图例在零滚动与非零滚动下均不遮挡周期角标
 measureTextWidth 对常见中英文图例字符串保守 >= UIKit 实测宽度
 KLineView 渲染 SAR 散点与定制线宽虚线、展开态半透明图例浮层且不越过安全带
 DrawingLoupeLayout 重投影 extraPolylines（线宽/虚线）与 SAR 散点
