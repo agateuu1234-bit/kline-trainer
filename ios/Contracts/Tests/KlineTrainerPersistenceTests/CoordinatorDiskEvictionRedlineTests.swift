@@ -922,5 +922,117 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(memRouter.homeContent.rows.first?.reviewMarker == .saved)
         #expect(memRouter.errorMessage == expectedRouteMessage)
     }
+
+    @Test("v3 磁盘坏头恢复：损坏已存 v3 header 后，pickRandom 只选健康 v2，resumePending 精确清掉坏 v3 与待续档且保住同 id/filename 的 v2 兄弟")
+    func corruptV3HeaderOnDisk_resumePendingEvictsDamagedV3AndPreservesHealthyV2Sibling() async throws {
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+
+        // 先构造并存入 9 周期合法 v3 文件（id=142, filename="shared_gen.zip"）
+        var v3Opts = TrainingSetSQLiteFixture.ConfigOptions()
+        v3Opts.userVersion = 3
+        v3Opts.meta = TrainingSetMeta(
+            stockCode: "600001",
+            stockName: "v3同代恢复测试",
+            startDatetime: Self.baseTimestamp,
+            endDatetime: Self.baseTimestamp + 7 * 60
+        )
+        let m1 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 60, Optional(i), i) }
+        let tLast = Self.baseTimestamp + 7 * 60
+        v3Opts.candles = [
+            (.m1, m1),
+            (.m3, [(Self.baseTimestamp + 2 * 60, nil, 2), (tLast, nil, 7)]),
+            (.m5, [(Self.baseTimestamp + 4 * 60, nil, 4), (tLast, nil, 7)]),
+            (.m15, [(tLast, nil, 7)]),
+            (.m30, [(tLast, nil, 7)]),
+            (.m60, [(tLast, nil, 7)]),
+            (.daily, [(1_699_977_600, nil, 7)]),
+            (.weekly, [(1_699_804_800, nil, 7)]),
+            (.monthly, [(1_698_768_000, nil, 7)]),
+        ]
+        let (v3SQLiteURL, cleanupV3) = try TrainingSetSQLiteFixture.make(v3Opts)
+        defer { cleanupV3() }
+        let v3File = try cache.store(
+            downloadedZip: v3SQLiteURL,
+            meta: TrainingSetMetaItem(
+                id: 142,
+                stockCode: "600001",
+                stockName: "v3同代恢复测试",
+                filename: "shared_gen.zip",
+                schemaVersion: 3,
+                contentHash: "33333333"
+            )
+        )
+
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
+        let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
+        let seededEngine = try await coord.startNewNormalSession()
+        seededEngine.holdOrObserve(panel: .upper)
+        try await coord.saveProgress(engine: seededEngine)
+        await coord.endSession()
+        let savedPending = try #require(try appDB.loadPending())
+        #expect(savedPending.trainingSetFilename == v3File.filename)
+        #expect(savedPending.trainingSetSchemaVersion == 3)
+
+        // 再存入同 id / 同 filename 的健康 v2 兄弟文件
+        var v2Opts = TrainingSetSQLiteFixture.ConfigOptions()
+        v2Opts.userVersion = 2
+        v2Opts.meta = TrainingSetMeta(
+            stockCode: "600001",
+            stockName: "v2同代兄弟",
+            startDatetime: Self.baseTimestamp,
+            endDatetime: Self.baseTimestamp + 7 * 180
+        )
+        let m3 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 180, Optional(i), i) }
+        v2Opts.candles = [
+            (.m3, m3),
+            (.m15, [(Self.baseTimestamp + 7 * 180, nil, 7)]),
+            (.m60, [(Self.baseTimestamp + 3 * 180, nil, 3), (Self.baseTimestamp + 7 * 180, nil, 7)]),
+            (.daily, [(1_699_977_600, nil, 7)]),
+            (.weekly, [(1_699_804_800, nil, 7)]),
+            (.monthly, [(1_698_768_000, nil, 7)]),
+        ]
+        let (v2SQLiteURL, cleanupV2) = try TrainingSetSQLiteFixture.make(v2Opts)
+        defer { cleanupV2() }
+        let v2File = try cache.store(
+            downloadedZip: v2SQLiteURL,
+            meta: TrainingSetMetaItem(
+                id: 142,
+                stockCode: "600001",
+                stockName: "v2同代兄弟",
+                filename: "shared_gen.zip",
+                schemaVersion: 2,
+                contentHash: "22222222"
+            )
+        )
+
+        // 磁盘上破坏 v3 SQLite 头部字节（使 PRAGMA user_version 不可读）
+        try Data("CORRUPTED_HEADER_BYTES".utf8).write(to: v3File.localURL, options: .atomic)
+
+        // listAvailable 保留基于路径的 v3 身份用于恢复清理；pickRandom 绝不选中损坏的 v3
+        #expect(Set(cache.listAvailable().map(\.schemaVersion)) == [2, 3])
+        for _ in 0..<10 {
+            #expect(cache.pickRandom()?.schemaVersion == 2)
+        }
+
+        // resumePending 必须走坏包清理并返回 nil（绝不可因 listAvailable 丢弃而抛 .fileNotFound）
+        let resumed = try await coord.resumePending()
+        #expect(resumed == nil)
+        #expect(try appDB.loadPending() == nil)
+        #expect(!FileManager.default.fileExists(atPath: v3File.localURL.path))
+        #expect(FileManager.default.fileExists(atPath: v2File.localURL.path))
+        #expect(cache.listAvailable().map(\.schemaVersion) == [2])
+
+        // 随后新开训练可正常使用健康 v2 兄弟
+        let recoveredEngine = try await coord.startNewNormalSession()
+        await coord.endSession()
+        #expect(recoveredEngine.allCandles[.m3]?.count == 8)
+        #expect(recoveredEngine.tick.maxTick == 7)
+    }
 }
 #endif

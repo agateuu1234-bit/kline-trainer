@@ -34,7 +34,7 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
     }
 
     public func pickRandom() -> TrainingSetFile? {
-        queue.sync { listAvailableLocked().randomElement() }
+        queue.sync { listEntriesLocked().filter(\.isHeaderValid).map(\.file).randomElement() }
     }
 
     public func store(downloadedZip src: URL, meta: TrainingSetMetaItem) throws -> TrainingSetFile {
@@ -260,6 +260,7 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
         let mtimeDate: Date
         let ctimeDate: Date
         let basename: String
+        let isHeaderValid: Bool
     }
 
     private func parseEntry(_ entry: URL, expectedGeneration: Int?) -> CacheEntry? {
@@ -271,22 +272,28 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
         let basename = entry.deletingPathExtension().lastPathComponent
         let parts = basename.components(separatedBy: "__")
         guard parts.count >= 2, let id = Int(parts[0]) else { return nil }
-        guard let dates = try? fileDateAttributes(entry),
-              let schemaVersion = try? readSchemaVersion(entry) else { return nil }
+        guard let dates = try? fileDateAttributes(entry) else { return nil }
 
         let suffix = ".\(ext)"
         let filename: String
+        let schemaVersion: Int
+        let isHeaderValid: Bool
         if let dirGen = expectedGeneration {
             guard dirGen >= 3,
-                  schemaVersion == dirGen,
                   parts.count >= 3,
                   parts[1] == "v\(dirGen)" else {
                 return nil
             }
             filename = parts.dropFirst(2).joined(separator: "__") + suffix
+            schemaVersion = dirGen
+            let headerVersion = try? readSchemaVersion(entry)
+            isHeaderValid = (headerVersion == dirGen)
         } else {
-            guard schemaVersion <= 2 else { return nil }
+            guard let headerVersion = try? readSchemaVersion(entry),
+                  headerVersion <= 2 else { return nil }
             filename = parts.dropFirst().joined(separator: "__") + suffix
+            schemaVersion = headerVersion
+            isHeaderValid = true
         }
 
         guard let expectedURL = try? cacheURL(forId: id, filename: filename, schemaVersion: schemaVersion),
@@ -298,10 +305,20 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             schemaVersion: schemaVersion,
             lastAccessedAt: Int64(dates.mtime.timeIntervalSince1970),
             downloadedAt: Int64(dates.ctime.timeIntervalSince1970))
-        return CacheEntry(file: file, mtimeDate: dates.mtime, ctimeDate: dates.ctime, basename: basename)
+        return CacheEntry(
+            file: file,
+            mtimeDate: dates.mtime,
+            ctimeDate: dates.ctime,
+            basename: basename,
+            isHeaderValid: isHeaderValid
+        )
     }
 
     private func listAvailableLocked() -> [TrainingSetFile] {
+        listEntriesLocked().map(\.file)
+    }
+
+    private func listEntriesLocked() -> [CacheEntry] {
         var staged: [CacheEntry] = []
 
         if let rootEntries = try? FileManager.default.contentsOfDirectory(
@@ -348,7 +365,7 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             if lhs.basename != rhs.basename { return lhs.basename > rhs.basename }
             return lhs.file.localURL.path > rhs.file.localURL.path
         }
-        return staged.map { $0.file }
+        return staged
     }
 
     private func evictIfNeededLocked() {

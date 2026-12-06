@@ -1648,4 +1648,82 @@ struct RenderStateBuilderV8Tests {
         #expect(partial1.high == 22.0 && partial1.low == 19.0 && partial1.close == 21.0)
         #expect(partial1.ma66 == nil)
     }
+
+    @MainActor
+    @Test("稀疏日线跨收盘边界禁前窥：14:57 早于 15:00 收盘仍合成，次日 09:31 或恰好 15:00 显示整根")
+    func sparseDailyCloseBoundaryGuardsBefore1500AndRevealsNextDayOrAt1500() throws {
+        let day1Open = Self.ts(2026, 4, 1, 0, 0)
+        let day2Open = Self.ts(2026, 4, 2, 0, 0)
+        let tDay1_1457 = Self.ts(2026, 4, 1, 14, 57)
+        let tDay1_1500 = Self.ts(2026, 4, 1, 15, 0)
+        let tDay2_0931 = Self.ts(2026, 4, 2, 9, 31)
+
+        let dailyCandles: [KLineCandle] = [
+            KLineCandle(period: .daily, datetime: day1Open, open: 10.0, high: 999.0, low: 1.0, close: 500.0, volume: 500,
+                        amount: 999, ma66: 12.34, bollUpper: 15.0, bollMid: 12.0, bollLower: 9.0,
+                        macdDiff: 0.5, macdDea: 0.4, macdBar: 0.2, globalIndex: nil, endGlobalIndex: 0),
+            KLineCandle(period: .daily, datetime: day2Open, open: 20.0, high: 888.0, low: 2.0, close: 400.0, volume: 600,
+                        amount: 888, ma66: 22.34, bollUpper: 25.0, bollMid: 22.0, bollLower: 19.0,
+                        macdDiff: 0.6, macdDea: 0.5, macdBar: 0.2, globalIndex: nil, endGlobalIndex: 1)
+        ]
+        let sparseM1: [KLineCandle] = [
+            KLineCandle(period: .m1, datetime: tDay1_1457, open: 10.0, high: 11.0, low: 9.0, close: 10.5, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m1, datetime: tDay2_0931, open: 20.0, high: 22.0, low: 19.0, close: 21.0, volume: 200,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1)
+        ]
+        let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+        let engine = try TrainingEngine.make(
+            .normal(fees: fees, maxTick: 1),
+            allCandles: [.m1: sparseM1, .daily: dailyCandles],
+            initialTick: 0,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .daily,
+            initialLowerPeriod: .m1
+        )
+
+        // tick = 0 (2026-04-01 14:57 < 15:00)：虽 daily[0].endGlobalIndex == 0，但当日 15:00 尚未收盘 → 必须合成，严守禁前窥
+        let rsBefore1500 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        #expect(rsBefore1500.visibleCandles.count == 1)
+        let unclosedDaily = try #require(rsBefore1500.visibleCandles.last)
+        #expect(unclosedDaily.datetime == day1Open)
+        #expect(unclosedDaily.high == 11.0 && unclosedDaily.low == 9.0 && unclosedDaily.close == 10.5)
+        #expect(unclosedDaily.ma66 == nil && unclosedDaily.macdDiff == nil && unclosedDaily.amount == nil)
+
+        // 推进 1 tick 到 tick = 1 (次日 09:31)：前一日已收盘 → 露出整根 daily[0]；当日 daily[1] 合成为 partial
+        engine.holdOrObserve(panel: .lower)
+        let rsNextDay = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        #expect(rsNextDay.visibleCandles.count == 2)
+        let closedDay1 = rsNextDay.visibleCandles[0]
+        #expect(closedDay1.high == 999.0 && closedDay1.close == 500.0 && closedDay1.ma66 == 12.34)
+        let partialDay2 = rsNextDay.visibleCandles[1]
+        #expect(partialDay2.datetime == day2Open)
+        #expect(partialDay2.high == 22.0 && partialDay2.low == 19.0 && partialDay2.close == 21.0)
+        #expect(partialDay2.ma66 == nil)
+
+        // 当日末 tick 恰好为 15:00 时，不误扣留已收盘日线整根
+        let closedAt1500M1 = [
+            KLineCandle(period: .m1, datetime: tDay1_1500, open: 10.0, high: 11.0, low: 9.0, close: 10.5, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0)
+        ]
+        let closedEngine = try TrainingEngine.make(
+            .normal(fees: fees, maxTick: 0),
+            allCandles: [.m1: closedAt1500M1, .daily: [dailyCandles[0]]],
+            initialTick: 0,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .daily,
+            initialLowerPeriod: .m1
+        )
+        let rsAt1500 = RenderStateBuilder.make(engine: closedEngine, panel: .upper, bounds: bounds)
+        #expect(rsAt1500.visibleCandles.count == 1)
+        let revealedAt1500 = try #require(rsAt1500.visibleCandles.last)
+        #expect(revealedAt1500.high == 999.0 && revealedAt1500.close == 500.0 && revealedAt1500.ma66 == 12.34)
+    }
 }

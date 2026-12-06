@@ -548,7 +548,22 @@ struct DefaultFileSystemCacheManagerTests {
         let v3Unprefixed = try CacheFixture.makeValidSqlite(schemaVersion: 3)
         try FileManager.default.copyItem(at: v3Unprefixed, to: genV3Dir.appendingPathComponent("42__bad.sqlite"))
 
-        #expect(cache.listAvailable().isEmpty)
+        // generations/v3 下的错代文件（v2 header）不得通过 pickRandom 流入对局，但保留路径推导的清理身份以供淘汰/恢复。
+        let listed = cache.listAvailable()
+        #expect(listed.count == 1)
+        #expect(listed[0].id == 42)
+        #expect(listed[0].filename == "bad.sqlite")
+        #expect(listed[0].schemaVersion == 3)
+        #expect(listed[0].localURL.lastPathComponent == "42__v3__bad.sqlite")
+        for _ in 0..<10 {
+            #expect(cache.pickRandom() == nil)
+        }
+        #expect(throws: AppError.trainingSet(.versionMismatch(expected: 3, got: 2))) {
+            _ = try DefaultTrainingSetDBFactory().openAndVerify(
+                file: listed[0].localURL,
+                expectedSchemaVersion: 3
+            )
+        }
     }
 
     @Test("generations/v3 内的残留 .staging-* 文件在首次 store 时被清理")
@@ -584,7 +599,11 @@ struct DefaultFileSystemCacheManagerTests {
         #expect(preListed[0].id == 41)
         #expect(preListed[0].schemaVersion == 2)
         #expect(preListed[0].filename == "legacy.SQLITE")
+        let oldDate = Date(timeIntervalSince1970: 946_684_800)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: preListed[0].localURL.path)
         cache.touch(preListed[0])
+        let preTouchedMtime = (try FileManager.default.attributesOfItem(atPath: preListed[0].localURL.path)[.modificationDate] as? Date) ?? oldDate
+        #expect(preTouchedMtime > oldDate)
         try cache.delete(preListed[0])
         #expect(cache.listAvailable().isEmpty)
 
@@ -605,8 +624,14 @@ struct DefaultFileSystemCacheManagerTests {
         #expect(listed.contains(where: { $0.id == 42 && $0.schemaVersion == 2 && $0.filename == "stored_v2.SQLITE" }))
         #expect(listed.contains(where: { $0.id == 42 && $0.schemaVersion == 3 && $0.filename == "sample.SQLITE" }))
 
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fV2.localURL.path)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fV3.localURL.path)
         cache.touch(fV2)
         cache.touch(fV3)
+        let v2Mtime = (try FileManager.default.attributesOfItem(atPath: fV2.localURL.path)[.modificationDate] as? Date) ?? oldDate
+        let v3Mtime = (try FileManager.default.attributesOfItem(atPath: fV3.localURL.path)[.modificationDate] as? Date) ?? oldDate
+        #expect(v2Mtime > oldDate)
+        #expect(v3Mtime > oldDate)
         try cache.delete(fV2)
         let afterDeleteV2 = cache.listAvailable()
         #expect(afterDeleteV2.count == 1)

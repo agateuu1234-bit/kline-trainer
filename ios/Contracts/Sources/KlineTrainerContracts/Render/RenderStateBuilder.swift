@@ -548,11 +548,15 @@ public enum RenderStateBuilder {
         tick: Int
     ) -> Bool {
         if candle.endGlobalIndex > tick { return true }
-        guard candle.period != atomic[0].period,
-              TrainingSetPeriodSemantics.isCloseLabelled(candle.period) else {
+        guard candle.endGlobalIndex == tick,
+              candle.period != atomic[0].period else {
             return false
         }
-        return atomic[tick].datetime < candle.datetime
+        let closeTime = TrainingSetPeriodSemantics.sessionClose(
+            datetime: candle.datetime,
+            period: candle.period
+        )
+        return atomic[tick].datetime < closeTime
     }
 
     static func effectiveCurrentCandleIndex(candles: [KLineCandle], tick: Int,

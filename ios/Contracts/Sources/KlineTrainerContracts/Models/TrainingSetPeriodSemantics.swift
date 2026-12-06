@@ -62,6 +62,40 @@ public enum TrainingSetPeriodSemantics: Sendable {
         return Int64(shanghaiCalendar.date(from: endComps)!.timeIntervalSince1970)
     }
 
+    /// Market-close boundary timestamp (`15:00:00` Asia/Shanghai on the final trading weekday)
+    /// for opening-side calendar periods; close-labelled periods return `datetime` verbatim.
+    public static func sessionClose(datetime: Int64, period: Period) -> Int64 {
+        if isCloseLabelled(period) {
+            return datetime
+        }
+        let date = Date(timeIntervalSince1970: TimeInterval(datetime))
+        let dayStart = shanghaiCalendar.startOfDay(for: date)
+        let closeDay: Date
+        switch period {
+        case .daily:
+            closeDay = dayStart
+        case .weekly:
+            let weekday = shanghaiCalendar.component(.weekday, from: dayStart)
+            let pyWeekday = (weekday + 5) % 7
+            closeDay = shanghaiCalendar.date(byAdding: .day, value: 4 - pyWeekday, to: dayStart)!
+        case .monthly:
+            let dayCount = shanghaiCalendar.range(of: .day, in: .month, for: dayStart)!.count
+            var monthComps = shanghaiCalendar.dateComponents([.year, .month], from: dayStart)
+            monthComps.day = dayCount
+            let lastCalendarDay = shanghaiCalendar.date(from: monthComps)!
+            let lastWeekday = (shanghaiCalendar.component(.weekday, from: lastCalendarDay) + 5) % 7
+            let backDays = lastWeekday >= 5 ? -(lastWeekday - 4) : 0
+            closeDay = shanghaiCalendar.date(byAdding: .day, value: backDays, to: lastCalendarDay)!
+        case .m1, .m3, .m5, .m15, .m30, .m60:
+            return datetime
+        }
+        var closeComps = shanghaiCalendar.dateComponents([.year, .month, .day], from: closeDay)
+        closeComps.hour = 15
+        closeComps.minute = 0
+        closeComps.second = 0
+        return Int64(shanghaiCalendar.date(from: closeComps)!.timeIntervalSince1970)
+    }
+
     /// Atomic clock period for a given training set `PRAGMA user_version` (`2 -> .m3`, `3 -> .m1`).
     public static func atomicPeriod(forSchemaVersion version: Int) -> Period? {
         switch version {

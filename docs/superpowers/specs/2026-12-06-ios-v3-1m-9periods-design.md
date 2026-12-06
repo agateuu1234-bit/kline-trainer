@@ -196,7 +196,7 @@ public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = [2, 3]
    - 替换全部 `.m3` 消费点：`candleDatetime(atTick:)`、`startTick(fromStartDatetime:in:)`、`price(atTick:candles:)`、`performForceClose()`（`:708` 使用 `atomicPeriod`）、`propagateLinkage`（`:815-822`）与 `renderBounds`/`visibleCandleRange`/`markers`（`:1030-1035, 1127`）。
    - `periodCombos`、`initialUpperPeriod (.m60)`、`initialLowerPeriod (.daily)` 及 `#if DEBUG` `previewCandles()` 保持不变。
 4. **`PendingSlotCleaner.swift`**：`maxTick(from:)` 通过 `resolveAtomicCandles(in: allCandles)` 获取末根 `endGlobalIndex`。
-5. **`RenderStateBuilder.swift`、`MarkersLayout.swift`、`PanLinkage.swift`**：新增 `atomic:` 参数（保留 `m3:` 转发），`RenderStateBuilder.make` 与 `offsetBounds` 改用 `resolveAtomicCandles(in: engine.allCandles)`；严守 §2.2 Track B 白名单（`RenderStateBuilder.swift:31-44, 63-66, 365-370, 449-450, 479-546` 仅作原子时钟 plumbing），不改视口几何/边距/范围/指标计算。
+5. **`RenderStateBuilder.swift`、`MarkersLayout.swift`、`PanLinkage.swift`**：新增 `atomic:` 参数（保留 `m3:` 转发），`RenderStateBuilder.make` 与 `offsetBounds` 改用 `resolveAtomicCandles(in: engine.allCandles)`；严守 §2.2 Track B 白名单边界（除原子时钟参数 plumbing 外，仅在 `isInProgressAggregate` 增加稀疏原子轴收盘边界零前窥防护，含日内收盘标注及日/周/月 `15:00` 盘后收盘边界），不改视口几何/边距/范围/指标计算。
 
 ---
 

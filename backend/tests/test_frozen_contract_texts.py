@@ -64,8 +64,11 @@ _STRICT_RE = re.compile(r"严格递增|strictly\s+increasing", re.IGNORECASE)
 _GLOBAL_TOKEN_RE = re.compile(r"(?:global_index|end_global_index|globalIndex|endGlobalIndex)")
 _ATOMIC_V3_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:1m|m1)(?![A-Za-z0-9_])")
 _ATOMIC_V2_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:3m|m3)(?![A-Za-z0-9_])")
-_V2_CONTEXT_RE = re.compile(r"(?:\bv2\b|切片二|升至\s*`?2`?|历史\s*v2)", re.IGNORECASE)
-_V3_CONTEXT_RE = re.compile(r"\bv3\b", re.IGNORECASE)
+_V2_CONTEXT_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_])v2(?![A-Za-z0-9_])|切片二|升至\s*`?2`?|历史\s*v2)",
+    re.IGNORECASE,
+)
+_V3_CONTEXT_RE = re.compile(r"(?<![A-Za-z0-9_])v3(?![A-Za-z0-9_])", re.IGNORECASE)
 _NON_ATOMIC_PERIOD_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:\.?(?:5m|15m|30m|60m|m5|m15|m30|m60|daily|weekly|monthly)|5分钟|15分钟|30分钟|60分钟|日线|周线|月线)(?![A-Za-z0-9_])",
     re.IGNORECASE,
@@ -222,6 +225,8 @@ def test_old_wording_guard_self_test():
         ("v3_mixed_1m_3m_other_repeat.md", ["v3: 1m 与 3m end_global_index 严格递增；其它周期允许重复"]),
         ("mixed_1m_3m_plain.swift", ["// 1m 与 3m globalIndex 严格递增"]),
         ("v3_scoped_m3.md", ["v3 下 3m end_global_index 严格递增；其它周期允许重复"]),
+        ("v2_v3_zh_adjacent_m3.md", ["v2/v3下 3m end_global_index 严格递增；其它周期允许重复"]),
+        ("v3_zh_adjacent_m3.md", ["v3下 3m end_global_index 严格递增；其它周期允许重复"]),
     ]
     for rel, lines in bad_samples:
         hits = _find_old_wording_offenders_in_lines(rel, lines)

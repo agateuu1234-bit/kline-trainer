@@ -5,7 +5,7 @@
 - **Governance**: `Workflow Routing V1.0.0` W3, `Review Routing V1.7.1`, `engineering-quality`, `Superpowers`
 - **Hard Isolation Boundaries**:
   - **⛔ Track A (`A1.5`)**: NEVER touch `DrawingGlobalDefaults.swift`, `DrawingSession.swift`, `DrawingEditRouter.swift`, `DrawingSettingsPopover.swift`, `SettingsDrawingDefaultsView.swift`.
-  - **⛔ Track B (`B2`)**: NEVER touch `Geometry.swift`, `ChartPanelFrames`, `KLineView+Candles*`, `KLineView+Volume*`, `KLineView+MACD*`, `SettingsStore*`, `SettingsPanel*`. In `RenderStateBuilder.swift`, ONLY edit lines `:31-44, 63-66, 365-370, 449-450, 479-546` for atomic clock extraction & `atomic:` plumbing. In `TrainingEngine.swift`, only touch atomic-clock initialization/lookups/render call-sites; do not touch indicator ranges, margins, or unrelated ledger behavior.
+  - **⛔ Track B (`B2`)**: NEVER touch `Geometry.swift`, `ChartPanelFrames`, `KLineView+Candles*`, `KLineView+Volume*`, `KLineView+MACD*`, `SettingsStore*`, `SettingsPanel*`. In `RenderStateBuilder.swift`, adhere strictly to Design Spec §2.2 (atomic-clock extraction/`atomic:` plumbing plus the narrow `isInProgressAggregate` sparse-axis close-boundary zero-lookahead guard; zero viewport geometry, padding/margin, indicator calculation, or visible-range edits). In `TrainingEngine.swift`, only touch atomic-clock initialization/lookups/render call-sites; do not touch indicator ranges, margins, or unrelated ledger behavior.
   - **⛔ Backend Generator / Fixtures / NAS**: NEVER touch `generate_training_sets.py`, `qmt_resample.py`, `qmt_ingest.py`, `training_set_validate.py`, `backend/app/*.py`, `backend/sql/schema.sql`, `.zip` fixture bytes, or Feiniu NAS. Never edit frozen baseline `AppDBMigrations.v1_4_baselineDDL` or `ios/sql/app_schema_v1.sql`.
 
 ---

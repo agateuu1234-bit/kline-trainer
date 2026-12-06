@@ -237,20 +237,34 @@ private final class InterleavingOwnershipJournalDAO: AcceptanceJournalDAO, @unch
     let inner = InMemoryAcceptanceJournalDAO()
     private let lock = NSLock()
     private var armed = false
+    private var _enteredBeforeStore = false
+    private var _storeBlockedDuringScan = false
     private let scanReachedConfirmed = DispatchSemaphore(value: 0)
+    private let replacementEnteredBeforeStore = DispatchSemaphore(value: 0)
     private let replacementStored = DispatchSemaphore(value: 0)
 
     func armScanPause() {
-        lock.withLock { armed = true }
+        lock.withLock {
+            armed = true
+            _enteredBeforeStore = false
+            _storeBlockedDuringScan = false
+        }
     }
 
     func waitForConfirmedScan() {
         _ = scanReachedConfirmed.wait(timeout: .now() + .seconds(2))
     }
 
+    func signalReplacementAboutToStore() {
+        replacementEnteredBeforeStore.signal()
+    }
+
     func signalReplacementStored() {
         replacementStored.signal()
     }
+
+    var enteredBeforeStore: Bool { lock.withLock { _enteredBeforeStore } }
+    var storeBlockedDuringScan: Bool { lock.withLock { _storeBlockedDuringScan } }
 
     func upsert(trainingSetId: Int, leaseId: String, state: P2JournalState,
                 sqliteLocalPath: String?, contentHash: String?, lastError: String?) throws {
@@ -267,7 +281,12 @@ private final class InterleavingOwnershipJournalDAO: AcceptanceJournalDAO, @unch
             }
             if shouldPause {
                 scanReachedConfirmed.signal()
-                _ = replacementStored.wait(timeout: .now() + .milliseconds(50))
+                let entered = replacementEnteredBeforeStore.wait(timeout: .now() + .seconds(2)) == .success
+                let timedOutWhileWaitingForStore = replacementStored.wait(timeout: .now() + .milliseconds(80)) == .timedOut
+                lock.withLock {
+                    _enteredBeforeStore = entered
+                    _storeBlockedDuringScan = timedOutWhileWaitingForStore
+                }
             }
         }
         return try inner.listByState(state)
@@ -829,6 +848,7 @@ struct DownloadAcceptanceRunnerTests {
         }
         let dataVerifier = GatedDataVerifier {
             journal.waitForConfirmedScan()
+            journal.signalReplacementAboutToStore()
         }
         let runner = makeRunner(
             api: api,
@@ -849,6 +869,9 @@ struct DownloadAcceptanceRunnerTests {
         }
         #expect(confirmedFile.id == 42)
         #expect(confirmedFile.schemaVersion == 3)
+        // 确定性证明 replacement 已在扫描窗口内抵达 store 边界且被锁阻塞直到旧清理完成
+        #expect(journal.enteredBeforeStore)
+        #expect(journal.storeBlockedDuringScan)
         // 旧清理必须在新副本落盘之前完成，绝不可在 replacement store 之后删掉新副本
         #expect(cache.listAvailable().count == 1)
         #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
