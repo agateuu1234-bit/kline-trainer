@@ -412,7 +412,7 @@ struct CrossEndContractFixtureIntegrationTests {
                 (.m15, [(dt, nil, 0)]),
                 (.m30, [(dt, nil, 0)]),
                 (.m60, [(dt, nil, 0)]),
-                (.daily, [(1_774_972_800 - 34_260, nil, 0)]),
+                (.daily, [(dt - 34_260, nil, 0)]),
                 (.weekly, [(1_774_800_000, nil, 0)]),
                 (.monthly, [(1_772_294_400, nil, 0)]),
             ]

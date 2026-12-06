@@ -625,8 +625,10 @@ struct DefaultFileSystemCacheManagerTests {
 
         let listed = cache.listAvailable()
         #expect(listed.count == 2)
-        #expect(listed.contains(where: { $0.id == 42 && $0.schemaVersion == 2 && $0.filename == "stored_v2.SQLITE" }))
-        #expect(listed.contains(where: { $0.id == 42 && $0.schemaVersion == 3 && $0.filename == "sample.SQLITE" }))
+        let hasStoredV2 = listed.contains { $0.id == 42 && $0.schemaVersion == 2 && $0.filename == "stored_v2.SQLITE" }
+        let hasStoredV3 = listed.contains { $0.id == 42 && $0.schemaVersion == 3 && $0.filename == "sample.SQLITE" }
+        #expect(hasStoredV2)
+        #expect(hasStoredV3)
 
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fV2.localURL.path)
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fV3.localURL.path)
