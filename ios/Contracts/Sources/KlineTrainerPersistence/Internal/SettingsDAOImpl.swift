@@ -13,6 +13,7 @@ enum SettingsDAOImpl {
     private static let keyDisplayMode = "display_mode"
     private static let keyBackendBaseURL = "backend_base_url"
     private static let keyDrawingGlobalDefaults = "drawing_global_defaults"
+    private static let keyChartIndicatorConfig = "chart_indicator_config"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -32,6 +33,7 @@ enum SettingsDAOImpl {
         let displayMode = try parseDisplayMode(dict[keyDisplayMode], default: .system)
         let backendBaseURL = try parseBackendBaseURL(dict[keyBackendBaseURL])
         let drawingGlobalDefaults = DrawingGlobalDefaults.decodeTolerant(from: dict[keyDrawingGlobalDefaults])
+        let chartIndicatorConfig = ChartIndicatorConfig.decodeTolerant(from: dict[keyChartIndicatorConfig])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -39,7 +41,8 @@ enum SettingsDAOImpl {
                            displayMode: displayMode,
                            initialCapital: initialCapital,
                            backendBaseURL: backendBaseURL,
-                           drawingGlobalDefaults: drawingGlobalDefaults)
+                           drawingGlobalDefaults: drawingGlobalDefaults,
+                           chartIndicatorConfig: chartIndicatorConfig)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -154,6 +157,18 @@ enum SettingsDAOImpl {
                 arguments: [keyDrawingGlobalDefaults, encodedDrawingDefaults]
             )
         }
+        let normalizedChartIndicatorConfig = s.chartIndicatorConfig.normalized()
+        if normalizedChartIndicatorConfig == .default {
+            try db.execute(
+                sql: "DELETE FROM settings WHERE key = ?",
+                arguments: [keyChartIndicatorConfig]
+            )
+        } else if let encodedIndicators = normalizedChartIndicatorConfig.encodeJSONString() {
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [keyChartIndicatorConfig, encodedIndicators]
+            )
+        }
     }
 
     /// 遗留 capital-only 重置（协议兼容；当前 UI 改用 TrainingResetPort 全量重置）。
@@ -231,6 +246,10 @@ enum SettingsDAOImpl {
         try db.execute(
             sql: "DELETE FROM settings WHERE key = ?",
             arguments: [keyDrawingGlobalDefaults]
+        )
+        try db.execute(
+            sql: "DELETE FROM settings WHERE key = ?",
+            arguments: [keyChartIndicatorConfig]
         )
     }
 }
