@@ -70,8 +70,10 @@ public enum IndicatorColorRole: Equatable, Hashable, Sendable {
     }
 }
 
-/// 指标线深浅两套主题配色（全部通过 WCAG >= 3.0 对比度校验）。
+/// 指标线深浅两套主题配色（16 色槽位全部通过 WCAG >= 3.0 对比度校验）。
 public enum IndicatorColorPalette {
+
+    public static let paletteCount = 16
 
     private static let darkSlotRGBA: [AppColorRGBA] = [
         AppColorRGBA(red: 0.98, green: 0.78, blue: 0.24), // 槽位0: 亮琥珀金
@@ -79,7 +81,17 @@ public enum IndicatorColorPalette {
         AppColorRGBA(red: 0.78, green: 0.56, blue: 1.00), // 槽位2: 亮紫罗兰
         AppColorRGBA(red: 0.99, green: 0.50, blue: 0.62), // 槽位3: 珊瑚粉
         AppColorRGBA(red: 0.96, green: 0.68, blue: 0.28), // 槽位4: 暖金橙（兼容既有 MA66）
-        AppColorRGBA(red: 0.36, green: 0.88, blue: 0.62)  // 槽位5: 翡翠绿
+        AppColorRGBA(red: 0.36, green: 0.88, blue: 0.62), // 槽位5: 翡翠绿
+        AppColorRGBA(red: 0.96, green: 0.97, blue: 0.99), // 槽位6: 纯白中性色
+        AppColorRGBA(red: 0.99, green: 0.42, blue: 0.38), // 槽位7: 朱红
+        AppColorRGBA(red: 0.20, green: 0.86, blue: 0.82), // 槽位8: 青碧
+        AppColorRGBA(red: 0.68, green: 0.92, blue: 0.28), // 槽位9: 青柠
+        AppColorRGBA(red: 0.46, green: 0.62, blue: 1.00), // 槽位10: 靛蓝
+        AppColorRGBA(red: 0.98, green: 0.44, blue: 0.86), // 槽位11: 品红
+        AppColorRGBA(red: 0.94, green: 0.86, blue: 0.48), // 槽位12: 柔金
+        AppColorRGBA(red: 0.58, green: 0.88, blue: 1.00), // 槽位13: 冰蓝
+        AppColorRGBA(red: 0.86, green: 0.72, blue: 1.00), // 槽位14: 淡紫
+        AppColorRGBA(red: 0.74, green: 0.77, blue: 0.82)  // 槽位15: 银灰
     ]
 
     private static let lightSlotRGBA: [AppColorRGBA] = [
@@ -88,13 +100,26 @@ public enum IndicatorColorPalette {
         AppColorRGBA(red: 0.44, green: 0.18, blue: 0.76), // 槽位2: 深紫罗兰
         AppColorRGBA(red: 0.75, green: 0.14, blue: 0.32), // 槽位3: 深梅红
         AppColorRGBA(red: 0.72, green: 0.32, blue: 0.04), // 槽位4: 深焦糖橙（兼容既有 MA66）
-        AppColorRGBA(red: 0.03, green: 0.48, blue: 0.32)  // 槽位5: 深松石绿
+        AppColorRGBA(red: 0.03, green: 0.48, blue: 0.32), // 槽位5: 深松石绿
+        AppColorRGBA(red: 0.14, green: 0.15, blue: 0.18), // 槽位6: 墨黑中性色
+        AppColorRGBA(red: 0.80, green: 0.16, blue: 0.12), // 槽位7: 深朱红
+        AppColorRGBA(red: 0.02, green: 0.48, blue: 0.50), // 槽位8: 深青碧
+        AppColorRGBA(red: 0.28, green: 0.49, blue: 0.02), // 槽位9: 深青柠
+        AppColorRGBA(red: 0.16, green: 0.28, blue: 0.78), // 槽位10: 深靛蓝
+        AppColorRGBA(red: 0.70, green: 0.12, blue: 0.58), // 槽位11: 深品红
+        AppColorRGBA(red: 0.54, green: 0.42, blue: 0.02), // 槽位12: 深柔金
+        AppColorRGBA(red: 0.06, green: 0.36, blue: 0.58), // 槽位13: 深冰蓝
+        AppColorRGBA(red: 0.50, green: 0.26, blue: 0.68), // 槽位14: 深淡紫
+        AppColorRGBA(red: 0.38, green: 0.40, blue: 0.45)  // 槽位15: 深银灰
     ]
+
+    public static func normalizedIndex(_ index: Int) -> Int {
+        ((index % paletteCount) + paletteCount) % paletteCount
+    }
 
     public static func slotColor(index: Int, scheme: AppColorScheme) -> AppColorRGBA {
         let pool = scheme == .dark ? darkSlotRGBA : lightSlotRGBA
-        let idx = ((index % pool.count) + pool.count) % pool.count
-        return pool[idx]
+        return pool[normalizedIndex(index)]
     }
 
     public static func bollUpper(scheme: AppColorScheme) -> AppColorRGBA {

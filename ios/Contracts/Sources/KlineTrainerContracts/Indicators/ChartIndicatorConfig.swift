@@ -1,5 +1,13 @@
 import Foundation
 
+/// 主图叠加技术指标类型（13 种，按均线类 / 通道与趋势 / 量价均线分组）。
+public enum MainIndicatorType: String, Equatable, Hashable, Codable, Sendable, CaseIterable, Identifiable {
+    case ma, ema, wma, tema, hma
+    case boll, bbi, sar, superTrend, kc, dc, env, vwap
+
+    public var id: String { rawValue }
+}
+
 public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, Identifiable {
     public var id: Int { slotIndex }
     public let slotIndex: Int
