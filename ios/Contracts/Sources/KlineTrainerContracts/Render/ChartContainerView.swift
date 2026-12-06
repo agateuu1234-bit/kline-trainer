@@ -215,6 +215,7 @@ public struct ChartContainerView: UIViewRepresentable {
             // + tick 显式重建订阅（值类型 PanelViewState 任一字段变即整体替换 → 通知；layout 路径读了无副作用）。
             _ = (panel == .upper) ? engine.upperPanel.revision : engine.lowerPanel.revision
             _ = engine.tick.globalTickIndex
+            _ = engine.chartIndicatorConfig
             // 1b-i PR-3：选中态进了 KLineRenderState（D41/D55）→ **两个面板**都必须订阅它，
             // 否则「在另一个面板选中」时，本面板缓存的旧 selectedDrawingID 不会被刷掉，旧高亮留在屏上。
             // 与上面两行同理由、同位置（bounds 守卫**之前**）：`make` 在 bounds<=0 时被跳过，
@@ -741,7 +742,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 resolved: resolved,
                 magnification: session.loupeMagnification,
                 displayScale: view.traitCollection.displayScale,
-                timeRulerDays: view.renderState.timeRulerDays
+                timeRulerDays: view.renderState.timeRulerDays,
+                mainOverlayData: view.renderState.mainOverlayData
             )
             session.setActiveLoupeState(state)
         }
@@ -766,7 +768,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 resolved: resolved,
                 magnification: session.loupeMagnification,
                 displayScale: view.traitCollection.displayScale,
-                timeRulerDays: view.renderState.timeRulerDays
+                timeRulerDays: view.renderState.timeRulerDays,
+                mainOverlayData: view.renderState.mainOverlayData
             )
             session.setActiveLoupeState(state)
         }

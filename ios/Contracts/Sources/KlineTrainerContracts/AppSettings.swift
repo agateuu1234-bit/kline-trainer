@@ -36,6 +36,7 @@ public struct AppSettings: Equatable, Sendable {
     public var initialCapital: Double
     public var backendBaseURL: String?
     public var drawingGlobalDefaults: DrawingGlobalDefaults
+    public var chartIndicatorConfig: ChartIndicatorConfig
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
@@ -43,7 +44,8 @@ public struct AppSettings: Equatable, Sendable {
                 displayMode: DisplayMode,
                 initialCapital: Double = AppSettings.defaultTotalCapital,
                 backendBaseURL: String? = nil,
-                drawingGlobalDefaults: DrawingGlobalDefaults = .default) {
+                drawingGlobalDefaults: DrawingGlobalDefaults = .default,
+                chartIndicatorConfig: ChartIndicatorConfig = .default) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
@@ -51,6 +53,7 @@ public struct AppSettings: Equatable, Sendable {
         self.initialCapital = initialCapital
         self.backendBaseURL = backendBaseURL
         self.drawingGlobalDefaults = drawingGlobalDefaults.normalized()
+        self.chartIndicatorConfig = chartIndicatorConfig.normalized()
     }
 }
 

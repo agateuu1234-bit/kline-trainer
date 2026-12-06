@@ -114,34 +114,36 @@ public final class KLineView: UIView {
         defer { RenderSignposter.end(drawToken) }
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let scale = traitCollection.displayScale
+        let scheme = themeController.resolve(trait: traitCollection)
         let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)
-        let volMapper = IndicatorMapper(
-            frame: renderState.frames.volumeChart,
-            valueRange: renderState.volumeRange,
-            geometry: renderState.viewport.geometry,
-            viewport: renderState.viewport,
-            displayScale: scale)
-        let macdMapper = IndicatorMapper(
-            frame: renderState.frames.macdChart,
-            valueRange: renderState.macdRange,
-            geometry: renderState.viewport.geometry,
-            viewport: renderState.viewport,
-            displayScale: scale)
 
-        let axisGrid = AxisGridLayout.resolve(
-            mapper: mapper, volumeMapper: volMapper, macdMapper: macdMapper,
-            candles: renderState.visibleCandles, period: renderState.panel.period,
-            frames: renderState.frames)
+        let priceTicks = AxisGridLayout.priceTicks(mapper: mapper)
+        let timeTicks = AxisGridLayout.timeTicks(
+            mapper: mapper, candles: renderState.visibleCandles,
+            period: renderState.panel.period, frames: renderState.frames)
+        let periodLabel = AxisGridLayout.periodLabel(
+            period: renderState.panel.period, frames: renderState.frames)
+        let axisGrid = AxisGridResolved(
+            gridLines: priceTicks.gridLines + timeTicks.gridLines,
+            priceLabels: priceTicks.labels,
+            timeLabels: timeTicks.labels,
+            volumeLabel: nil,
+            macdZeroLabel: nil,
+            periodLabel: periodLabel
+        )
         drawGridLines(ctx: ctx, resolved: axisGrid)
 
         drawCandles(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
-        drawMA66(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
-        drawBOLL(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
-        drawVolume(ctx: ctx, mapper: volMapper, candles: renderState.visibleCandles)
-        drawMACD(ctx: ctx, mapper: macdMapper, candles: renderState.visibleCandles)
+        if let overlay = renderState.mainOverlayData {
+            Self.drawMainOverlays(ctx: ctx, overlayData: overlay, scheme: scheme, scale: scale)
+        } else {
+            drawMA66(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
+            drawBOLL(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
+        }
+        drawSubCharts(ctx: ctx, subCharts: renderState.subCharts, scheme: scheme)
         drawDrawings(ctx: ctx, mapper: mapper, drawings: renderState.drawings,
                      period: renderState.panel.period,
-                     scheme: themeController.resolve(trait: traitCollection),
+                     scheme: scheme,
                      selectedDrawingID: renderState.selectedDrawingID,
                      editingTextDrawingID: renderState.editingTextDrawingID,
                      timeRulerDays: renderState.timeRulerDays,
@@ -151,6 +153,12 @@ public final class KLineView: UIView {
                     markers: renderState.markers, resolvedMarkers: renderState.resolvedMarkers,
                     candles: renderState.visibleCandles)
         drawAxisLabels(ctx: ctx, resolved: axisGrid)
+        drawIndicatorLegend(
+            ctx: ctx,
+            legend: renderState.indicatorLegend,
+            mainFrame: renderState.frames.mainChart,
+            scheme: scheme
+        )
 
         // P1c 第 2 片：选中态节点画在所有**持久**内容之上（K 线 / 画线 / 交易标记 / 轴标签），
         // 但在**瞬时**的十字光标之下 —— 光标是用户此刻正在用的交互反馈，不该被压住。

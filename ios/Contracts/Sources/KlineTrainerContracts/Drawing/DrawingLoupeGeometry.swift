@@ -23,6 +23,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let trailingBadgeText: String?
     public let pendingAnchors: [DrawingAnchor]?
     public let pendingStyle: DrawingDefaultStyle?
+    public let mainOverlayData: MainChartOverlayData?
 
     public init(
         sourcePanel: PanelId,
@@ -42,7 +43,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         headerTitle: String? = nil,
         trailingBadgeText: String? = nil,
         pendingAnchors: [DrawingAnchor]? = nil,
-        pendingStyle: DrawingDefaultStyle? = nil
+        pendingStyle: DrawingDefaultStyle? = nil,
+        mainOverlayData: MainChartOverlayData? = nil
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -62,6 +64,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.trailingBadgeText = trailingBadgeText
         self.pendingAnchors = pendingAnchors
         self.pendingStyle = pendingStyle
+        self.mainOverlayData = mainOverlayData
     }
 }
 
@@ -192,7 +195,8 @@ public enum DrawingLoupeLayout {
         resolved: ResolvedNodeDrag,
         magnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
         displayScale: CGFloat,
-        timeRulerDays: [DrawingID: Int] = [:]
+        timeRulerDays: [DrawingID: Int] = [:],
+        mainOverlayData: MainChartOverlayData? = nil
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus else { return nil }
         let previewDrawing = applyPayload(resolved.payload, anchorIndex: anchorIndex, to: draggingDrawing)
@@ -215,7 +219,8 @@ public enum DrawingLoupeLayout {
             snapMatch: resolved.snapMatch,
             showCycleVerticalGuide: focus.showCycleVerticalGuide,
             displayScale: displayScale,
-            timeRulerDays: timeRulerDays
+            timeRulerDays: timeRulerDays,
+            mainOverlayData: mainOverlayData
         )
     }
 
@@ -232,7 +237,8 @@ public enum DrawingLoupeLayout {
         resolved: ResolvedNodeDrag,
         magnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
         displayScale: CGFloat,
-        timeRulerDays: [DrawingID: Int] = [:]
+        timeRulerDays: [DrawingID: Int] = [:],
+        mainOverlayData: MainChartOverlayData? = nil
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus,
               basePendingAnchors.indices.contains(anchorIndex) else { return nil }
@@ -257,7 +263,8 @@ public enum DrawingLoupeLayout {
             displayScale: displayScale,
             timeRulerDays: timeRulerDays,
             pendingAnchors: updatedAnchors,
-            pendingStyle: pendingStyle
+            pendingStyle: pendingStyle,
+            mainOverlayData: mainOverlayData
         )
     }
 
@@ -267,7 +274,8 @@ public enum DrawingLoupeLayout {
         magnification: CGFloat,
         sourceViewport: ChartViewport?,
         visibleCandles: ArraySlice<KLineCandle>?,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        mainOverlayData: MainChartOverlayData? = nil
     ) -> DrawingLoupeState {
         let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
         let safeScale = (displayScale.isFinite && displayScale > 0) ? displayScale : 2.0
@@ -300,7 +308,8 @@ public enum DrawingLoupeLayout {
                     showCycleVerticalGuide: false,
                     displayScale: safeScale,
                     headerTitle: nil,
-                    trailingBadgeText: badge
+                    trailingBadgeText: badge,
+                    mainOverlayData: mainOverlayData
                 )
             }
         }
@@ -335,7 +344,40 @@ public enum DrawingLoupeLayout {
             showCycleVerticalGuide: false,
             displayScale: safeScale,
             headerTitle: nil,
-            trailingBadgeText: badge
+            trailingBadgeText: badge,
+            mainOverlayData: mainOverlayData
+        )
+    }
+
+    public static func reprojectMainOverlay(
+        _ overlay: MainChartOverlayData,
+        from sourceViewport: ChartViewport,
+        to zoomedMapper: CoordinateMapper
+    ) -> MainChartOverlayData {
+        let sourceStep = sourceViewport.geometry.candleStep
+        let sourceHeight = sourceViewport.mainChartFrame.height
+        guard sourceStep > 0, sourceHeight > 0 else { return .empty }
+        let zoomedStep = zoomedMapper.viewport.geometry.candleStep
+        let sourceMapper = CoordinateMapper(viewport: sourceViewport, displayScale: zoomedMapper.displayScale)
+        func mapLine(_ line: MainOverlayPolyline) -> MainOverlayPolyline {
+            let mappedSegments = line.segments.map { seg in
+                seg.map { pt in
+                    let dx = (pt.x - sourceViewport.pixelShift) / sourceStep
+                    let price = sourceMapper.yToPrice(pt.y)
+                    return CGPoint(
+                        x: dx * zoomedStep + zoomedMapper.viewport.pixelShift,
+                        y: zoomedMapper.priceToY(price)
+                    )
+                }
+            }
+            return MainOverlayPolyline(label: line.label, colorRole: line.colorRole,
+                                       segments: mappedSegments, dashPattern: line.dashPattern)
+        }
+        return MainChartOverlayData(
+            maPolylines: overlay.maPolylines.map(mapLine),
+            emaPolylines: overlay.emaPolylines.map(mapLine),
+            bollPolylines: overlay.bollPolylines.map(mapLine),
+            allOverlayFiniteValues: overlay.allOverlayFiniteValues
         )
     }
 

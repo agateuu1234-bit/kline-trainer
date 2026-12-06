@@ -246,6 +246,9 @@ public struct SettingsPanel: View {
             NavigationLink(value: SettingsRoute.drawingDefaults) {
                 SettingsDrawingDefaultsEntryRow(settings: dependencies.settings)
             }
+            NavigationLink(value: SettingsRoute.chartIndicators) {
+                SettingsChartIndicatorsEntryRow(settings: dependencies.settings)
+            }
         }
     }
 
@@ -295,6 +298,8 @@ public struct SettingsPanel: View {
             )
         case .drawingDefaults:
             SettingsDrawingDefaultsView(settings: dependencies.settings)
+        case .chartIndicators:
+            SettingsChartIndicatorsView(settings: dependencies.settings)
         }
     }
 }

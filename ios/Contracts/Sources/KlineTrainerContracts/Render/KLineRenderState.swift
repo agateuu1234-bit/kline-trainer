@@ -72,6 +72,10 @@ public struct KLineRenderState: Equatable, Sendable {
     public let nodelessDragPreview: NodelessDragPreview?
     /// P3：本面板正在原位文字重编辑的那条 `.text` 标注 id（供输入态高亮与虚线区分）。
     public let editingTextDrawingID: DrawingID?
+    /// 轨道 B2：主图动态叠加折线与图例/副图动态渲染数据（`mainOverlayData == .empty` 表示裸K模式，`nil` 仅作设置页预览回落）。
+    public let mainOverlayData: MainChartOverlayData?
+    public let subCharts: [SubChartRenderData]
+    public let indicatorLegend: IndicatorLegendData?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -91,7 +95,10 @@ public struct KLineRenderState: Equatable, Sendable {
                 resolvedMarkers: [ResolvedMarker]? = nil,
                 timeRulerDays: [DrawingID: Int] = [:],
                 nodelessDragPreview: NodelessDragPreview? = nil,
-                editingTextDrawingID: DrawingID? = nil) {
+                editingTextDrawingID: DrawingID? = nil,
+                mainOverlayData: MainChartOverlayData? = nil,
+                subCharts: [SubChartRenderData] = [],
+                indicatorLegend: IndicatorLegendData? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -111,6 +118,9 @@ public struct KLineRenderState: Equatable, Sendable {
         self.timeRulerDays = timeRulerDays
         self.nodelessDragPreview = nodelessDragPreview
         self.editingTextDrawingID = editingTextDrawingID
+        self.mainOverlayData = mainOverlayData
+        self.subCharts = subCharts
+        self.indicatorLegend = indicatorLegend
     }
 
     public static let empty: KLineRenderState = .init(

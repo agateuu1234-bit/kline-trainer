@@ -449,4 +449,50 @@ struct DrawingLoupeGeometryTests {
         let reticle = DrawingLoupeLayout.reticleCenter(marks: marks, draggingNodeIndex: 1, loupeBounds: loupeBounds)
         #expect(reticle == CGPoint(x: zoomed.indexToX(21), y: zoomed.priceToY(18.0)))
     }
+
+    @Test("B2：0/1/2 副图高度变化驱动放大镜 zoomedMapper 且传播 mainOverlayData")
+    func dynamicHeightAndMainOverlayPropagation() throws {
+        let candles = (0..<30).map { i in
+            KLineCandle(
+                period: .m3, datetime: Int64(i) * 180,
+                open: 10, high: 12, low: 8, close: 10 + Double(i) * 0.2,
+                volume: 100, amount: nil, ma66: 999,
+                bollUpper: 999, bollMid: 500, bollLower: 1,
+                macdDiff: nil, macdDea: nil, macdBar: nil,
+                globalIndex: i, endGlobalIndex: i
+            )
+        }
+        let container = CGRect(x: 0, y: 0, width: 400, height: 600)
+        let frames0 = ChartPanelFrames.split(in: container, subChartCount: 0)
+        let frames2 = ChartPanelFrames.split(in: container, subChartCount: 2)
+        let geom = ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3)
+        let range = PriceRange.calculate(from: candles[...], overlayValues: [])
+
+        let vp0 = ChartViewport(startIndex: 0, visibleCount: 30, pixelShift: 0, geometry: geom, priceRange: range, mainChartFrame: frames0.mainChart)
+        let vp2 = ChartViewport(startIndex: 0, visibleCount: 30, pixelShift: 0, geometry: geom, priceRange: range, mainChartFrame: frames2.mainChart)
+        let loupeBounds = CGRect(x: 0, y: 0, width: 200, height: 120)
+
+        let zm0 = try #require(DrawingLoupeLayout.zoomedMapper(sourceViewport: vp0, focalCandleIndex: 15, focalPrice: 11, loupeBounds: loupeBounds, magnification: 2.0, displayScale: 2.0))
+        let zm2 = try #require(DrawingLoupeLayout.zoomedMapper(sourceViewport: vp2, focalCandleIndex: 15, focalPrice: 11, loupeBounds: loupeBounds, magnification: 2.0, displayScale: 2.0))
+        // 0 副图 mainH=600 比 2 副图 mainH=360 拥有更大 px/price，相同 2.0 价差在放大镜下占更多像素
+        #expect(abs(zm0.priceToY(12) - zm0.priceToY(10)) > abs(zm2.priceToY(12) - zm2.priceToY(10)))
+
+        let overlay = MainChartOverlayData(
+            maPolylines: [MainOverlayPolyline(label: "MA5", colorRole: .slot(0), segments: [[CGPoint(x: 100, y: 200), CGPoint(x: 110, y: 190)]])],
+            emaPolylines: [],
+            bollPolylines: [],
+            allOverlayFiniteValues: []
+        )
+        let nakedState = DrawingLoupeLayout.buildPreviewState(
+            scheme: .dark, magnification: 2.0, sourceViewport: vp0,
+            visibleCandles: candles[...], displayScale: 2.0, mainOverlayData: .empty
+        )
+        #expect(nakedState.mainOverlayData == .empty)
+
+        let overlayState = DrawingLoupeLayout.buildPreviewState(
+            scheme: .dark, magnification: 2.0, sourceViewport: vp0,
+            visibleCandles: candles[...], displayScale: 2.0, mainOverlayData: overlay
+        )
+        #expect(overlayState.mainOverlayData?.maPolylines.count == 1)
+    }
 }

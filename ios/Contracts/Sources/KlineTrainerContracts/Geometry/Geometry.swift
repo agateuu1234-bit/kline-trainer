@@ -30,15 +30,35 @@ public struct ChartPanelFrames: Equatable, Sendable {
         self.macdChart = macdChart
     }
 
-    /// 60/15/25 纵向堆叠（modules L884-886）
+    /// 动态按激活副图数量拆分区域：
+    /// - 0 副图：100% 主图，空副图区退化为贴底零高矩形 `CGRect(minX, maxY, width, 0)`，保持 `macdChart.maxY == rect.maxY` 不变量
+    /// - 1 副图：75% 主图 + 25% 副图1，`macdChart` 退化为贴底零高矩形以维持竖直网格线与十字星竖线贯穿全图
+    /// - 2 副图：60% 主图 + 15% 副图1 + 25% 副图2
+    public static func split(in rect: CGRect, subChartCount: Int) -> ChartPanelFrames {
+        let bottomAnchor = CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: 0)
+        switch subChartCount {
+        case ...0:
+            return ChartPanelFrames(mainChart: rect, volumeChart: bottomAnchor, macdChart: bottomAnchor)
+        case 1:
+            let mainH = rect.height * 0.75
+            let subH = rect.height - mainH
+            let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainH)
+            let sub = CGRect(x: rect.minX, y: rect.minY + mainH, width: rect.width, height: subH)
+            return ChartPanelFrames(mainChart: main, volumeChart: sub, macdChart: bottomAnchor)
+        default:
+            let mainH = rect.height * 0.60
+            let volH = rect.height * 0.15
+            let macdH = rect.height * 0.25
+            let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainH)
+            let vol = CGRect(x: rect.minX, y: rect.minY + mainH, width: rect.width, height: volH)
+            let macd = CGRect(x: rect.minX, y: rect.minY + mainH + volH, width: rect.width, height: macdH)
+            return ChartPanelFrames(mainChart: main, volumeChart: vol, macdChart: macd)
+        }
+    }
+
+    /// 60/15/25 纵向堆叠（向后兼容 2 副图）
     public static func split(in rect: CGRect) -> ChartPanelFrames {
-        let mainH = rect.height * 0.60
-        let volH = rect.height * 0.15
-        let macdH = rect.height * 0.25
-        let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainH)
-        let vol = CGRect(x: rect.minX, y: rect.minY + mainH, width: rect.width, height: volH)
-        let macd = CGRect(x: rect.minX, y: rect.minY + mainH + volH, width: rect.width, height: macdH)
-        return ChartPanelFrames(mainChart: main, volumeChart: vol, macdChart: macd)
+        split(in: rect, subChartCount: 2)
     }
 }
 
@@ -93,13 +113,36 @@ public struct PriceRange: Equatable, Sendable {
     /// hi == lo 退化区间沿用 NonDegenerateRange 对称兜底保 span > 0。
     public static func calculate(from candles: ArraySlice<KLineCandle>) -> PriceRange {
         guard !candles.isEmpty else { return PriceRange(min: 0, max: 1) }
-        var lo = candles.map(\.low).min()!
-        var hi = candles.map(\.high).max()!
+        var lo = candles.first?.low ?? 0
+        var hi = candles.first?.high ?? 1
         for c in candles {
+            lo = Swift.min(lo, c.low)
+            hi = Swift.max(hi, c.high)
             if let bu = c.bollUpper { hi = Swift.max(hi, bu) }
             if let bl = c.bollLower { lo = Swift.min(lo, bl) }
             if let ma = c.ma66 { hi = Swift.max(hi, ma); lo = Swift.min(lo, ma) }
         }
+        return paddedRange(lo: lo, hi: hi)
+    }
+
+    /// 按裸 K 蜡烛与动态传入的激活叠加值扩幅（显式忽略蜡烛遗留 ma66/boll 字段）。
+    public static func calculate(from candles: ArraySlice<KLineCandle>, overlayValues: [Double]) -> PriceRange {
+        guard !candles.isEmpty else { return PriceRange(min: 0, max: 1) }
+        var lo = Double.infinity
+        var hi = -Double.infinity
+        for c in candles {
+            if c.low.isFinite { lo = Swift.min(lo, c.low) }
+            if c.high.isFinite { hi = Swift.max(hi, c.high) }
+        }
+        for value in overlayValues where value.isFinite {
+            lo = Swift.min(lo, value)
+            hi = Swift.max(hi, value)
+        }
+        guard lo.isFinite, hi.isFinite else { return PriceRange(min: 0, max: 1) }
+        return paddedRange(lo: lo, hi: hi)
+    }
+
+    private static func paddedRange(lo: Double, hi: Double) -> PriceRange {
         let span = hi - lo
         if span > 0 {
             return PriceRange(min: lo - span * bottomPaddingRatio, max: hi + span * topPaddingRatio)
