@@ -37,15 +37,23 @@ enum BindingLexicalAnalyzer {
         return word == "let" || word == "var"
     }
 
+    private enum BindingStatementKind {
+        case guardStmt
+        case ifOrWhile
+        case normal
+    }
+
     static func visibleLocals(in chars: [Character], at targetIndex: Int) -> Set<String> {
         struct ScopeFrame {
             let isLocalBody: Bool
             var locals: Set<String>
+            var postCloseLocals: Set<String> = []
         }
 
         let limit = min(targetIndex, chars.count)
         var stack: [ScopeFrame] = [ScopeFrame(isLocalBody: true, locals: [])]
         var pendingNextLocalBlockParams: Set<String> = []
+        var pendingGuardElseLocals: Set<String> = []
         var lastBoundary = 0
         var i = 0
 
@@ -55,21 +63,31 @@ enum BindingLexicalAnalyzer {
                 let header = Array(chars[lastBoundary..<i])
                 if headerDeclaresType(header) {
                     pendingNextLocalBlockParams.removeAll()
+                    pendingGuardElseLocals.removeAll()
                     stack.append(ScopeFrame(isLocalBody: false, locals: []))
                 } else {
                     var locals = pendingNextLocalBlockParams
                     pendingNextLocalBlockParams.removeAll()
+                    let postClose = pendingGuardElseLocals
+                    pendingGuardElseLocals.removeAll()
                     locals.formUnion(extractFuncOrForParameters(fromHeader: header))
                     locals.formUnion(extractClosureParameters(chars: chars, openBraceIdx: i, limit: chars.count))
-                    stack.append(ScopeFrame(isLocalBody: true, locals: locals))
+                    stack.append(ScopeFrame(isLocalBody: true, locals: locals, postCloseLocals: postClose))
                 }
                 lastBoundary = i + 1
                 i += 1
                 continue
             }
             if ch == "}" {
-                if stack.count > 1 { stack.removeLast() }
+                if stack.count > 1 {
+                    let closed = stack.removeLast()
+                    if !closed.postCloseLocals.isEmpty, var parent = stack.popLast() {
+                        if parent.isLocalBody { parent.locals.formUnion(closed.postCloseLocals) }
+                        stack.append(parent)
+                    }
+                }
                 pendingNextLocalBlockParams.removeAll()
+                pendingGuardElseLocals.removeAll()
                 lastBoundary = i + 1
                 i += 1
                 continue
@@ -86,11 +104,16 @@ enum BindingLexicalAnalyzer {
                 let precededByDot = i > 0 && chars[i - 1] == "."
                 if !precededByDot, token == "let" || token == "var" {
                     let declared = extractDeclaredIdentifiers(chars: chars, afterKeywordIdx: end, limit: limit)
-                    if isConditionalHeaderBeforeBrace(chars: chars, boundary: lastBoundary, keywordStart: i) {
+                    switch bindingStatementKind(chars: chars, boundary: lastBoundary, keywordStart: i) {
+                    case .guardStmt:
+                        pendingGuardElseLocals.formUnion(declared)
+                    case .ifOrWhile:
                         pendingNextLocalBlockParams.formUnion(declared)
-                    } else if var top = stack.popLast() {
-                        if top.isLocalBody { top.locals.formUnion(declared) }
-                        stack.append(top)
+                    case .normal:
+                        if var top = stack.popLast() {
+                            if top.isLocalBody { top.locals.formUnion(declared) }
+                            stack.append(top)
+                        }
                     }
                 }
                 i = end
@@ -124,23 +147,32 @@ enum BindingLexicalAnalyzer {
         return false
     }
 
-    private static func isConditionalHeaderBeforeBrace(chars: [Character], boundary: Int, keywordStart: Int) -> Bool {
-        var lineStart = keywordStart
-        while lineStart > boundary, chars[lineStart - 1] != "\n" {
-            lineStart -= 1
+    private static func bindingStatementKind(
+        chars: [Character],
+        boundary: Int,
+        keywordStart: Int
+    ) -> BindingStatementKind {
+        var stmtStart = keywordStart
+        while stmtStart > boundary {
+            if chars[stmtStart - 1] == "\n" {
+                var prev = stmtStart - 2
+                while prev >= boundary, chars[prev] == " " { prev -= 1 }
+                if prev < boundary || chars[prev] != "," { break }
+            }
+            stmtStart -= 1
         }
-        let prefix = Array(chars[lineStart..<keywordStart])
+        let prefix = Array(chars[stmtStart..<keywordStart])
         var i = 0
         while i < prefix.count {
             guard isIdentStartChar(prefix[i]) else { i += 1; continue }
             var end = i + 1
             while end < prefix.count, isIdentChar(prefix[end]) { end += 1 }
             let token = String(prefix[i..<end])
-            if token == "guard" { return false }
-            if token == "if" || token == "while" { return true }
+            if token == "guard" { return .guardStmt }
+            if token == "if" || token == "while" { return .ifOrWhile }
             i = end
         }
-        return false
+        return .normal
     }
 
     private static func extractDeclaredIdentifiers(chars: [Character], afterKeywordIdx: Int, limit: Int) -> Set<String> {

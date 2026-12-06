@@ -317,6 +317,43 @@ struct IndicatorLegendScrollUIKitTests {
         #expect(engine.upperPanel.offset == initialOffset)
     }
 
+    private static func countLitPixels(
+        bytes: [UInt8], width: Int, height: Int, bgRGBA: AppColorRGBA, rect: CGRect
+    ) -> Int {
+        let x0 = max(0, Int(rect.minX.rounded(.down))), x1 = min(width, Int(rect.maxX.rounded(.up)))
+        let y0 = max(0, Int(rect.minY.rounded(.down))), y1 = min(height, Int(rect.maxY.rounded(.up)))
+        guard x0 < x1, y0 < y1 else { return 0 }
+        var lit = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                if LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: bytes, width: width, x: x, y: y), bgRGBA) > 0.20 {
+                    lit += 1
+                }
+            }
+        }
+        return lit
+    }
+
+    private static func countMismatches(
+        a: [UInt8], b: [UInt8], width: Int, height: Int, rect: CGRect
+    ) -> Int {
+        let x0 = max(0, Int(rect.minX.rounded(.down)))
+        let x1 = min(width, Int(rect.maxX.rounded(.up)))
+        let y0 = max(0, Int(rect.minY.rounded(.down)))
+        let y1 = min(height, Int(rect.maxY.rounded(.up)))
+        guard x0 < x1, y0 < y1 else { return 0 }
+        var mismatches = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let pa = LegendUIKitHarness.pixelAt(bytes: a, width: width, x: x, y: y)
+                let pb = LegendUIKitHarness.pixelAt(bytes: b, width: width, x: x, y: y)
+                let diff = max(abs(Int(pa.r) - Int(pb.r)), max(abs(Int(pa.g) - Int(pb.g)), abs(Int(pa.b) - Int(pb.b))))
+                if diff > 8 { mismatches += 1 }
+            }
+        }
+        return mismatches
+    }
+
     private static func makeCompactPeriodView(bounds: CGRect, legend: IndicatorLegendData?) -> KLineView {
         let frames = ChartPanelFrames.split(in: bounds, subChartCount: 0)
         let viewport = ChartViewport(
@@ -333,25 +370,6 @@ struct IndicatorLegendScrollUIKitTests {
             markers: [], drawings: [], crosshairPoint: nil, indicatorLegend: legend
         )
         return view
-    }
-
-    private static func countMismatches(
-        a: [UInt8], b: [UInt8], width: Int, height: Int, rect: CGRect
-    ) -> Int {
-        let x0 = max(0, Int(rect.minX.rounded(.down)))
-        let x1 = min(width - 1, Int(rect.maxX.rounded(.up)))
-        let y0 = max(0, Int(rect.minY.rounded(.down)))
-        let y1 = min(height - 1, Int(rect.maxY.rounded(.up)))
-        var mismatches = 0
-        for y in y0...y1 {
-            for x in x0...x1 {
-                let pa = LegendUIKitHarness.pixelAt(bytes: a, width: width, x: x, y: y)
-                let pb = LegendUIKitHarness.pixelAt(bytes: b, width: width, x: x, y: y)
-                let diff = max(abs(Int(pa.r) - Int(pb.r)), max(abs(Int(pa.g) - Int(pb.g)), abs(Int(pa.b) - Int(pb.b))))
-                if diff > 8 { mismatches += 1 }
-            }
-        }
-        return mismatches
     }
 
     @Test("B2.5-UIKit-PeriodBadge: 展开态主图图例在零滚动与非零滚动下均不遮挡周期角标")
@@ -439,16 +457,40 @@ struct IndicatorLegendScrollUIKitTests {
         #expect(view.scrollExpandedLegend(by: maxScroll))
         let (scrolledBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
 
-        var litOversizedPixels = 0
-        for y in max(0, Int((lastRow.frame.minY - maxScroll).rounded(.down)))...min(h - 1, Int((lastRow.frame.maxY - maxScroll).rounded(.up))) {
-            for x in max(0, Int(lastRow.frame.minX.rounded(.down)))...min(w - 1, Int(lastRow.frame.maxX.rounded(.up))) {
-                if LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: scrolledBytes, width: w, x: x, y: y), bgRGBA) > 0.20 {
-                    litOversizedPixels += 1
-                }
-            }
-        }
+        let litOversizedPixels = Self.countLitPixels(
+            bytes: scrolledBytes, width: w, height: h, bgRGBA: bgRGBA,
+            rect: lastRow.frame.offsetBy(dx: 0, dy: -maxScroll)
+        )
         #expect(litOversizedPixels > 40)
         #expect(Self.countMismatches(a: refBytes, b: scrolledBytes, width: w, height: h, rect: badgeRect.insetBy(dx: -2, dy: -2)) == 0)
+    }
+
+    @Test("B2.5-UIKit-EvenOddClip: 越界宽行文本在角标安全盒内被精确裁剪，盒外墨迹完整保留")
+    func evenOddExclusionClipCropsEncroachingRowInsideBadgeWhilePreservingOutsideInk() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 120)
+        let bgRGBA = AppPalette.dark.background
+        let bgColor = UIColor(rgba: bgRGBA)
+        let paddedBadge = AxisGridLayout.periodLabel(period: .m3, frames: ChartPanelFrames.split(in: bounds, subChartCount: 0)).rect.insetBy(dx: -2, dy: -2)
+        let wideItem = IndicatorLegendItem(text: String(repeating: "M", count: 50), colorRole: .slot(9))
+        let rows = (0..<10).map { IndicatorLegendRow(items: [wideItem], frame: CGRect(x: 6, y: 4 + CGFloat($0) * 16, width: 310, height: 14)) }
+        let refLegend = IndicatorLegendData(
+            mainItems: [wideItem], subChartRows: [], mainRows: [IndicatorLegendRow(items: [], frame: rows[0].frame)],
+            mainSafeBandHeight: 37, mainHitRect: bounds, hasMainOverflow: true, isMainExpanded: true
+        )
+        let (refBytes, w, h) = try LegendUIKitHarness.renderView(Self.makeCompactPeriodView(bounds: bounds, legend: refLegend), background: bgColor)
+        let view = Self.makeCompactPeriodView(bounds: bounds, legend: IndicatorLegendData(
+            mainItems: [wideItem], subChartRows: [], mainRows: rows,
+            mainSafeBandHeight: 37, mainHitRect: bounds, hasMainOverflow: true, isMainExpanded: true
+        ))
+        let (zeroBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
+        #expect(view.scrollExpandedLegend(by: 16))
+        let (scrolledBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
+
+        #expect(Self.countMismatches(a: refBytes, b: zeroBytes, width: w, height: h, rect: paddedBadge) == 0)
+        #expect(Self.countMismatches(a: refBytes, b: scrolledBytes, width: w, height: h, rect: paddedBadge) == 0)
+        let outsideStrip = CGRect(x: 245, y: 4, width: paddedBadge.minX - 246, height: 14)
+        #expect(Self.countLitPixels(bytes: zeroBytes, width: w, height: h, bgRGBA: bgRGBA, rect: outsideStrip) > 30)
+        #expect(Self.countLitPixels(bytes: scrolledBytes, width: w, height: h, bgRGBA: bgRGBA, rect: outsideStrip) > 30)
     }
 }
 #endif

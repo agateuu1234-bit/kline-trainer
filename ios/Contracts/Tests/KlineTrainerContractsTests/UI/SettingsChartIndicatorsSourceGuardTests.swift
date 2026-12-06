@@ -186,6 +186,28 @@ struct SettingsChartIndicatorsSourceGuardTests {
         """
         #expect(Self.validateBindingCalls(in: goodNestedWithOuterLocal, fileLabel: "goodNestedWithOuterLocal").isEmpty)
 
+        let badGuardElseCapture = """
+        struct S: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let cur = true; let cand: ((Bool) -> Void)? = nil
+                Toggle(isOn: Binding(get: { cur }, set: { val in guard let onMutate = cand else { onMutate(val); return }; _ = onMutate }))
+            }
+        }
+        """
+        #expect(!Self.validateBindingCalls(in: badGuardElseCapture, fileLabel: "badGuardElseCapture").isEmpty)
+
+        let goodGuardAfterElse = """
+        struct S: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let cur = true; let cand: ((Bool) -> Void)? = onMutate
+                Toggle(isOn: Binding(get: { cur }, set: { val in guard let mutate = cand else { return }; mutate(val) }))
+            }
+        }
+        """
+        #expect(Self.validateBindingCalls(in: goodGuardAfterElse, fileLabel: "goodGuardAfterElse").isEmpty)
+
         let goodProjected = "Toggle(isOn: $draftConfig.main.nakedMode)"
         #expect(Self.validateBindingCalls(in: goodProjected, fileLabel: "goodDollar").isEmpty)
     }
