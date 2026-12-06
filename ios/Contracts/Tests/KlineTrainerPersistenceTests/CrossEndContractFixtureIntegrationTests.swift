@@ -5,6 +5,16 @@ import Foundation
 @testable import KlineTrainerContracts
 
 #if DEBUG
+private final class PilotLocalAPIClient: APIClient, @unchecked Sendable {
+    private let downloadURL: URL
+    init(downloadURL: URL) { self.downloadURL = downloadURL }
+    func reserveTrainingSets(count: Int) async throws -> LeaseResponse {
+        throw AppError.internalError(module: "test", detail: "unused")
+    }
+    func downloadTrainingSet(id: Int) async throws -> URL { downloadURL }
+    func confirmTrainingSet(id: Int, leaseId: String) async throws {}
+}
+
 @Suite("切片五 跨端共用 Fixture 闭环 (v2 999002.SZ + v3 999003.SZ + Pilot 35k E2E)")
 struct CrossEndContractFixtureIntegrationTests {
 
@@ -198,8 +208,8 @@ struct CrossEndContractFixtureIntegrationTests {
     }
 
     @MainActor
-    @Test("Pilot 规模 (>=35,000 根 1m tick) v3 SQLite 写入 -> Verifier -> Reader -> Engine -> Render E2E")
-    func pilotScaleV3ThirtyFiveThousandOneMinuteTicksEndToEnd() throws {
+    @Test("Pilot 规模 (>=35,000 根 1m tick) ZIP -> DownloadAcceptanceRunner -> Cache -> Coordinator Reopen -> Render E2E")
+    func pilotScaleV3ThirtyFiveThousandOneMinuteTicksEndToEnd() async throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         // 40 个月（前 31 个月作 warmup，后 9 个月含训练起始月与 ≥8 个完整月）：每月取首个完整周一~周四 4 个交易日 × 240 分钟 = 38,400 根 1m 原子 K 线
@@ -302,24 +312,73 @@ struct CrossEndContractFixtureIntegrationTests {
         ))
         defer { cleanup() }
 
-        let reader = try DefaultTrainingSetDBFactory().openAndVerify(file: dbURL, expectedSchemaVersion: 3)
-        defer { reader.close() }
-        try DefaultTrainingSetDataVerifier().verifyNonEmpty(reader: reader)
-        let loaded = try reader.loadAllCandles()
-        #expect(loaded[.m1]?.count == 38_400)
-
-        let engine = try TrainingEngine.make(
-            .normal(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 38_399),
-            allCandles: loaded,
-            initialTick: 31 * 4 * 240,
-            initialCapital: 100_000,
-            initialCashBalance: 100_000
+        let sqliteBytes = try Data(contentsOf: dbURL)
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PilotV3Zip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let (zipURL, crcHex) = try ZipFixture.makeMinimalSqliteZip(
+            in: workDir,
+            zipFileName: "999999.SZ_pilot.zip",
+            sqliteFileName: "999999.SZ_pilot.sqlite",
+            sqlitePayload: sqliteBytes
         )
+
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+
+        let runner = DownloadAcceptanceRunner(
+            api: PilotLocalAPIClient(downloadURL: zipURL),
+            cache: cache,
+            dbFactory: DefaultTrainingSetDBFactory(),
+            journal: appDB,
+            integrity: DefaultZipIntegrityVerifier(),
+            extractor: DefaultZipExtractor(),
+            dataVerifier: DefaultTrainingSetDataVerifier(),
+            cleaner: DefaultDownloadAcceptanceCleaner()
+        )
+        let metaItem = TrainingSetMetaItem(
+            id: 999_999,
+            stockCode: "999999.SZ",
+            stockName: "Pilot规模v3",
+            filename: "999999.SZ_pilot.zip",
+            schemaVersion: 3,
+            contentHash: crcHex
+        )
+        let outcome = await runner.run(meta: metaItem, leaseId: "pilot-v3-lease-1")
+        guard case .confirmed(let cachedFile) = outcome else {
+            Issue.record("expected .confirmed for pilot v3 zip, got \(outcome)")
+            return
+        }
+        #expect(cachedFile.schemaVersion == 3)
+        #expect(cachedFile.localURL.path.contains("/generations/v3/"))
+        #expect(try appDB.listByState(.confirmed).count == 1)
+
+        let coord = TrainingSessionCoordinator(
+            dbFactory: DefaultTrainingSetDBFactory(),
+            recordRepo: appDB,
+            pendingRepo: appDB,
+            pendingReplayRepo: appDB,
+            reviewArchiveRepo: appDB,
+            finalization: appDB,
+            settingsDAO: appDB,
+            cache: cache,
+            settings: SettingsStore(settingsDAO: appDB)
+        )
+        let engine = try await coord.startNewNormalSession()
+        #expect(engine.tick.maxTick == 38_399)
+        #expect(engine.allCandles[.m1]?.count == 38_400)
         let bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
         #expect(!RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds).visibleCandles.isEmpty)
         let beforeTick = engine.tick.globalTickIndex
         engine.holdOrObserve(panel: .upper)
         #expect(engine.tick.globalTickIndex > beforeTick)
+        await coord.endSession()
     }
 
     @Test("负向契约：lease/schemaVersion 错配拒绝，以及 v3 缺 .m5 周期被判 .dbCorrupted")

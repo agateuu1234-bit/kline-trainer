@@ -504,4 +504,67 @@ struct DefaultFileSystemCacheManagerTests {
         try cache.delete(fV3)
         #expect(cache.listAvailable().isEmpty)
     }
+
+    @Test("disjoint namespace: v2 filename 'v3__dup.sqlite' 与 v3 filename 'dup.sqlite' 同 id 互不覆盖")
+    func disjointNamespace_v2LiteralPrefixFilenameAndV3Coexist() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+
+        let srcV2 = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let fV2 = try cache.store(downloadedZip: srcV2, meta: CacheFixture.meta(id: 42, filename: "v3__dup.zip", schemaVersion: 2))
+        let srcV3 = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        let fV3 = try cache.store(downloadedZip: srcV3, meta: CacheFixture.meta(id: 42, filename: "dup.zip", schemaVersion: 3))
+
+        #expect(fV2.localURL.standardizedFileURL.path != fV3.localURL.standardizedFileURL.path)
+        #expect(fV3.localURL.path.contains("/generations/v3/42__v3__dup.sqlite"))
+
+        let items = cache.listAvailable()
+        #expect(items.count == 2)
+        #expect(items.contains(where: { $0.schemaVersion == 2 && $0.filename == "v3__dup.sqlite" }))
+        #expect(items.contains(where: { $0.schemaVersion == 3 && $0.filename == "dup.sqlite" }))
+
+        try cache.delete(fV2)
+        let left = cache.listAvailable()
+        #expect(left.count == 1)
+        #expect(left[0].schemaVersion == 3 && left[0].filename == "dup.sqlite")
+    }
+
+    @Test("path-header 一致性: root 下 v3 或 generations/v3 下错代/无前缀文件均被 listAvailable 拒收")
+    func mismatchedPathAndHeader_rejectedByListAvailable() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+
+        let v3A = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        try FileManager.default.copyItem(at: v3A, to: root.appendingPathComponent("42__rogue.sqlite"))
+        let v3B = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        try FileManager.default.copyItem(at: v3B, to: root.appendingPathComponent("42__v3__rogue.sqlite"))
+
+        let genV3Dir = root.appendingPathComponent("generations/v3", isDirectory: true)
+        try FileManager.default.createDirectory(at: genV3Dir, withIntermediateDirectories: true)
+        let v2InV3 = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        try FileManager.default.copyItem(at: v2InV3, to: genV3Dir.appendingPathComponent("42__v3__bad.sqlite"))
+        let v3Unprefixed = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        try FileManager.default.copyItem(at: v3Unprefixed, to: genV3Dir.appendingPathComponent("42__bad.sqlite"))
+
+        #expect(cache.listAvailable().isEmpty)
+    }
+
+    @Test("generations/v3 内的残留 .staging-* 文件在首次 store 时被清理")
+    func staleStagingInsideGenerationSubdir_cleanedOnFirstStore() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let genV3Dir = root.appendingPathComponent("generations/v3", isDirectory: true)
+        try FileManager.default.createDirectory(at: genV3Dir, withIntermediateDirectories: true)
+        let stale = genV3Dir.appendingPathComponent(".staging-orphan__99__old.sqlite")
+        try Data("orphan".utf8).write(to: stale)
+        #expect(FileManager.default.fileExists(atPath: stale.path))
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+        let srcV3 = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        _ = try cache.store(downloadedZip: srcV3, meta: CacheFixture.meta(id: 99, filename: "fresh.zip", schemaVersion: 3))
+
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
 }

@@ -509,7 +509,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
 
     // MARK: - .m3 datetime 严格递增（persistence-scope RFC 校验 1）
 
-    /// .m3 datetime 随 endGlobalIndex 递增而下降（endGlobalIndex 仍严格递增，隔离校验 1，不触 L90）→ .dbCorrupted
+    /// v2 .m3 datetime 随 endGlobalIndex 递增而下降（endGlobalIndex 仍严格递增，隔离校验 1，不触 L90）→ .dbCorrupted
     func test_loadAllCandles_m3DatetimeDescending_throwsDbCorrupted() throws {
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
         opts.candles = [
@@ -531,7 +531,7 @@ final class DefaultTrainingSetReaderTests: XCTestCase {
         reader.close()
     }
 
-    /// .m3 datetime 重复（500,500），endGlobalIndex 严格递增 0,1 → 隔离校验 1（非 L90）→ .dbCorrupted
+    /// v2 .m3 datetime 重复（500,500），endGlobalIndex 严格递增 0,1 → 隔离校验 1（非 L90）→ .dbCorrupted
     func test_loadAllCandles_m3DatetimeDuplicate_throwsDbCorrupted() throws {
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
         opts.candles = [

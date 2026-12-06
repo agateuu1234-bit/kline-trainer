@@ -67,8 +67,10 @@ public enum PartialAggregateCandle {
             let rawStart = previousCandle.map { prev in
                 atomic.partitioningIndex { $0.datetime > prev.datetime }
             } ?? 0
-            let isConsistentCloseLabel = rawStart <= clampedEnd
-                && atomic.indices.contains(original.endGlobalIndex)
+            guard rawStart <= clampedEnd else {
+                return nil
+            }
+            let isConsistentCloseLabel = atomic.indices.contains(original.endGlobalIndex)
                 && original.datetime >= atomic[original.endGlobalIndex].datetime
                 && (original.endGlobalIndex + 1 == atomic.count
                     || original.datetime < atomic[original.endGlobalIndex + 1].datetime)
@@ -76,9 +78,11 @@ public enum PartialAggregateCandle {
             outDatetime = isConsistentCloseLabel ? original.datetime : atomic[clampedEnd].datetime
         } else {
             let rawStart = atomic.partitioningIndex { $0.datetime >= original.datetime }
-            let isStarted = rawStart <= clampedEnd
-            start = isStarted ? rawStart : clampedEnd
-            outDatetime = isStarted ? original.datetime : atomic[clampedEnd].datetime
+            guard rawStart <= clampedEnd else {
+                return nil
+            }
+            start = rawStart
+            outDatetime = original.datetime
         }
         guard start <= clampedEnd, start < atomic.count else {
             return nil

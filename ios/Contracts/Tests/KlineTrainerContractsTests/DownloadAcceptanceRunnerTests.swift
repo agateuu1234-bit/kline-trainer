@@ -62,6 +62,33 @@ private final class ThrowOnStateJournal: AcceptanceJournalDAO, @unchecked Sendab
     }
 }
 
+/// 模拟遗留或异常无 sqliteLocalPath 的 .confirmPending 行：验证拒收时保守跳过删除而不误伤同 tid 缓存。
+private final class NilPathStubJournalDAO: AcceptanceJournalDAO, @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [AcceptanceJournalRow]
+    init(initial: [AcceptanceJournalRow]) { self.rows = initial }
+    func upsert(trainingSetId: Int, leaseId: String, state: P2JournalState,
+                sqliteLocalPath: String?, contentHash: String?, lastError: String?) throws {
+        lock.withLock {
+            if let idx = rows.firstIndex(where: { $0.trainingSetId == trainingSetId && $0.leaseId == leaseId }) {
+                let old = rows[idx]
+                rows[idx] = AcceptanceJournalRow(
+                    id: old.id, trainingSetId: trainingSetId, leaseId: leaseId,
+                    state: state, stateEnteredAt: old.stateEnteredAt,
+                    lastError: lastError ?? old.lastError,
+                    sqliteLocalPath: sqliteLocalPath ?? old.sqliteLocalPath,
+                    contentHash: contentHash ?? old.contentHash)
+            }
+        }
+    }
+    func listByState(_ state: P2JournalState) throws -> [AcceptanceJournalRow] {
+        lock.withLock { rows.filter { $0.state == state } }
+    }
+    func deleteByIdLease(trainingSetId: Int, leaseId: String) throws {
+        lock.withLock { rows.removeAll { $0.trainingSetId == trainingSetId && $0.leaseId == leaseId } }
+    }
+}
+
 /// 极简 reader：dataVerifier 是 fake 会忽略它；唯一观测点是 close() 是否被调用。
 private final class StubReader: TrainingSetReader, @unchecked Sendable {
     let schemaVersion: Int
@@ -412,8 +439,8 @@ struct DownloadAcceptanceRunnerTests {
     @Test func retry_confirm409_rejectsAndDeletesCacheFile() async throws {
         let journal = InMemoryAcceptanceJournalDAO()
         let cache = InMemoryCacheManager()
-        // 先把文件灌进 cache（id=9）
-        _ = try cache.store(downloadedZip: URL(fileURLWithPath: "/tmp/9.zip"), meta: makeMeta(id: 9))
+        // 先把文件灌进 cache（id=9，localURL 与 journal.sqliteLocalPath 同路径）
+        _ = try cache.store(downloadedZip: URL(fileURLWithPath: "/tmp/9.sqlite"), meta: makeMeta(id: 9))
         try seedStored(journal, id: 9, leaseId: "L9", path: "/tmp/9.sqlite")
         let runner = makeRunner(api: FakeAPIClient(confirmError: .network(.leaseNotFound)),
                                 cache: cache, journal: journal)
@@ -425,7 +452,7 @@ struct DownloadAcceptanceRunnerTests {
     @Test func retry_confirmNetworkUncertain_staysPending_keepsFile() async throws {
         let journal = InMemoryAcceptanceJournalDAO()
         let cache = InMemoryCacheManager()
-        _ = try cache.store(downloadedZip: URL(fileURLWithPath: "/tmp/8.zip"), meta: makeMeta(id: 8))
+        _ = try cache.store(downloadedZip: URL(fileURLWithPath: "/tmp/8.sqlite"), meta: makeMeta(id: 8))
         try seedStored(journal, id: 8, leaseId: "L8", path: "/tmp/8.sqlite")
         let runner = makeRunner(api: FakeAPIClient(confirmError: .network(.offline)),
                                 cache: cache, journal: journal)
@@ -517,6 +544,76 @@ struct DownloadAcceptanceRunnerTests {
                                 cache: cache, journal: journal)
         await runner.retryPendingConfirmations()
         #expect(cache.listAvailable().contains(where: { $0.id == 9 }))   // 读失败 → 未删
+        #expect(cache.deletedFilenames.isEmpty)
+    }
+
+    @Test func retry_crossGenerationSameTid_rejectedV3DeletesOnlyV3AndPreservesV2() async throws {
+        let journal = InMemoryAcceptanceJournalDAO()
+        let cache = InMemoryCacheManager()
+        let v2File = try cache.store(
+            downloadedZip: URL(fileURLWithPath: "/tmp/42_v2.sqlite"),
+            meta: makeMeta(id: 42, schemaVersion: 2))
+        let v3File = try cache.store(
+            downloadedZip: URL(fileURLWithPath: "/tmp/42_v3.sqlite"),
+            meta: makeMeta(id: 42, schemaVersion: 3))
+        // 存活 v2 lease 停在 confirmed，不能阻断孤儿 v3 的清理；反过来孤儿 v3 拒绝也不得误删 v2
+        try seedStored(journal, id: 42, leaseId: "leaseV2", path: v2File.localURL.path)
+        try journal.upsert(trainingSetId: 42, leaseId: "leaseV2", state: .confirmPending,
+                           sqliteLocalPath: v2File.localURL.path, contentHash: nil, lastError: nil)
+        try journal.upsert(trainingSetId: 42, leaseId: "leaseV2", state: .confirmed,
+                           sqliteLocalPath: v2File.localURL.path, contentHash: nil, lastError: nil)
+        try seedStored(journal, id: 42, leaseId: "leaseV3Old", path: v3File.localURL.path)
+        try journal.upsert(trainingSetId: 42, leaseId: "leaseV3Old", state: .confirmPending,
+                           sqliteLocalPath: v3File.localURL.path, contentHash: nil, lastError: nil)
+
+        let runner = makeRunner(api: FakeAPIClient(confirmError: .network(.leaseExpired)),
+                                cache: cache, journal: journal)
+        await runner.retryPendingConfirmations()
+
+        let remaining = cache.listAvailable()
+        #expect(remaining.count == 1)
+        #expect(remaining[0].schemaVersion == 2)
+        #expect(remaining[0].localURL.path == v2File.localURL.path)
+    }
+
+    @Test func retry_crossGenerationRejectedMissingV3_doesNotDeleteSiblingV2() async throws {
+        let journal = InMemoryAcceptanceJournalDAO()
+        let cache = InMemoryCacheManager()
+        let v2File = try cache.store(
+            downloadedZip: URL(fileURLWithPath: "/tmp/42_v2_keep.sqlite"),
+            meta: makeMeta(id: 42, schemaVersion: 2))
+        // 孤儿 v3 的磁盘文件已不在 cache 中，但 confirm 被拒时绝不可回退按 tid 删掉 v2
+        try seedStored(journal, id: 42, leaseId: "leaseV3Ghost", path: "/tmp/42_v3_gone.sqlite")
+        try journal.upsert(trainingSetId: 42, leaseId: "leaseV3Ghost", state: .confirmPending,
+                           sqliteLocalPath: "/tmp/42_v3_gone.sqlite", contentHash: nil, lastError: nil)
+
+        let runner = makeRunner(api: FakeAPIClient(confirmError: .network(.leaseNotFound)),
+                                cache: cache, journal: journal)
+        await runner.retryPendingConfirmations()
+
+        #expect(cache.listAvailable().count == 1)
+        #expect(cache.listAvailable()[0].localURL.path == v2File.localURL.path)
+        #expect(cache.deletedFilenames.isEmpty)
+    }
+
+    @Test func retry_nilSqliteLocalPath_skipsDeletionAndPreservesSibling() async throws {
+        let journal = NilPathStubJournalDAO(initial: [
+            AcceptanceJournalRow(
+                id: 1, trainingSetId: 77, leaseId: "leaseNilPath",
+                state: .confirmPending, stateEnteredAt: 1,
+                lastError: nil, sqliteLocalPath: nil, contentHash: "deadbeef")
+        ])
+        let cache = InMemoryCacheManager()
+        _ = try cache.store(
+            downloadedZip: URL(fileURLWithPath: "/tmp/77_v2.sqlite"),
+            meta: makeMeta(id: 77, schemaVersion: 2))
+
+        let runner = makeRunner(api: FakeAPIClient(confirmError: .network(.leaseExpired)),
+                                cache: cache, journal: journal)
+        await runner.retryPendingConfirmations()
+
+        #expect(try journal.listByState(.rejected).count == 1)
+        #expect(cache.listAvailable().count == 1)
         #expect(cache.deletedFilenames.isEmpty)
     }
 

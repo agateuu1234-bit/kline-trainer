@@ -66,7 +66,7 @@ public struct CachedSetDisplayItem: Identifiable, Equatable, Sendable {
     public let sizeText: String
     public let isProtectedByPending: Bool
 
-    public var id: Int { file.id }
+    public var id: String { "\(file.id):v\(file.schemaVersion):\(file.filename)" }
     public var stockName: String { metadata.stockName }
     public var stockCode: String { metadata.stockCode }
     public var dateRangeText: String { metadata.dateRangeText }

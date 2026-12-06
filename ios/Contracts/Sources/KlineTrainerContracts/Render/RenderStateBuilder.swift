@@ -37,8 +37,9 @@ public enum RenderStateBuilder {
         var renderViewport = viewport
         var slice = candles[viewport.startIndex ..< viewport.startIndex + viewport.visibleCount]
         let lastVisibleIdx = viewport.startIndex + viewport.visibleCount - 1
-        if lastVisibleIdx == currentIdx, candles[currentIdx].endGlobalIndex > tick,
-           let atomic, atomic.indices.contains(tick) {
+        if lastVisibleIdx == currentIdx,
+           let atomic, atomic.indices.contains(tick),
+           isInProgressAggregate(candle: candles[currentIdx], atomic: atomic, tick: tick) {
             let prev = currentIdx > 0 ? candles[currentIdx - 1] : nil
             guard let synthesized = PartialAggregateCandle.synthesize(
                 original: candles[currentIdx], previousCandle: prev, atomic: atomic, tick: tick) else {
@@ -541,6 +542,19 @@ public enum RenderStateBuilder {
     /// 当前有效 K 线索引：若提供有效 `atomic`，按 `coverageEnd >= atomic[tick].datetime` 与 `candleHasStarted`
     /// 处理轴前并列与跨界周洞（洞内回退至洞前已完成 K 线；开盘前返回 `nil`）。
     /// 未提供 `atomic` 时沿用传统 `endGlobalIndex >= tick` 定位（空数组返回 `nil`）。
+    private static func isInProgressAggregate(
+        candle: KLineCandle,
+        atomic: [KLineCandle],
+        tick: Int
+    ) -> Bool {
+        if candle.endGlobalIndex > tick { return true }
+        guard candle.period != atomic[0].period,
+              TrainingSetPeriodSemantics.isCloseLabelled(candle.period) else {
+            return false
+        }
+        return atomic[tick].datetime < candle.datetime
+    }
+
     static func effectiveCurrentCandleIndex(candles: [KLineCandle], tick: Int,
                                             atomic: [KLineCandle]?) -> Int? {
         guard !candles.isEmpty else { return nil }

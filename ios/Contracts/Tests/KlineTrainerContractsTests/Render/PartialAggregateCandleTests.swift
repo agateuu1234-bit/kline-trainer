@@ -162,11 +162,14 @@ struct PartialAggregateCandleTests {
         let s2 = try #require(PartialAggregateCandle.synthesize(original: badLater, previousCandle: nil, m3: series, tick: 3))
         #expect(s2.open == 3 && s2.close == 3.5 && s2.datetime == 3 * 180 && s2.endGlobalIndex == 3)
 
-        // 3) rawStart > tick（前驱已超过 tick）
+        // 3) rawStart > tick（前驱已超过 tick，尚未开始的闭合桶 → 返 nil）
         let futurePrev = Self.agg(period: .m15, datetime: 6 * 180, endGlobalIndex: 6)
         let validFuture = Self.agg(period: .m15, datetime: 8 * 180, endGlobalIndex: 8)
-        let s3 = try #require(PartialAggregateCandle.synthesize(original: validFuture, previousCandle: futurePrev, m3: series, tick: 3))
-        #expect(s3.open == 3 && s3.close == 3.5 && s3.datetime == 3 * 180 && s3.endGlobalIndex == 3)
+        #expect(PartialAggregateCandle.synthesize(original: validFuture, previousCandle: futurePrev, m3: series, tick: 3) == nil)
+
+        // 4) 未开始的日历桶（original.datetime > atomic[tick].datetime → 返 nil，不 clamp 到 m3[tick]）
+        let futureDaily = Self.agg(period: .daily, datetime: 5 * 180, endGlobalIndex: 5)
+        #expect(PartialAggregateCandle.synthesize(original: futureDaily, previousCandle: nil, m3: series, tick: 3) == nil)
     }
 
     @Test("v3 atomic 门控与异常输入保护：nil/empty/越界/未揭示原子根返 nil，非有限指标净化，1m 聚合 5m 无前窥")

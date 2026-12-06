@@ -236,7 +236,7 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
 
     func test_reader_validation_endGlobalIndex_strictly_increasing_per_period() throws {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
-        // 仅 .m3 轴要求 globalIndex/endGlobalIndex 严格递增（其它周期在 0 上允许并列）
+        // 仅 v2 .m3 轴要求 globalIndex/endGlobalIndex 严格递增（其它周期在 0 上允许并列）
         let dup1 = validM3(0)
         let dup2 = KLineCandle(period: .m3, datetime: 1,
                                open: 1, high: 2, low: 0.5, close: 1,
@@ -328,7 +328,7 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
 
     // MARK: - 校验 1 镜像（persistence-scope RFC）
 
-    /// preview reader 也拒 .m3 datetime 非严格递增（重复 datetime，endGlobalIndex 仍严格递增隔离校验 1）
+    /// v2 preview reader 也拒 .m3 datetime 非严格递增（重复 datetime，endGlobalIndex 仍严格递增隔离校验 1）
     func test_reader_validation_m3DatetimeMustStrictlyIncrease() throws {
         let meta = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
         func m3(_ i: Int, _ dt: Int64) -> KLineCandle {

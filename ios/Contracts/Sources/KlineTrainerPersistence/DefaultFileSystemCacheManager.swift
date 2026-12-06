@@ -45,26 +45,33 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             // codex post-impl R7: REST meta.filename 是 .zip（e.g. "600519_202001.zip"），
             // cache 层规范化为 .sqlite（src 已是解压后的 sqlite）。.sqlite 直传则原样保留。
             let cacheFilename = try normalizedCacheFilename(meta.filename)
-            let staging = cacheRoot.appendingPathComponent(".staging-\(UUID().uuidString)__\(meta.id)__\(cacheFilename)")
+            var currentStaging = cacheRoot.appendingPathComponent(".staging-\(UUID().uuidString)__\(meta.id)__\(cacheFilename)")
 
             // R1 H-1 fix: stage → validate → atomic replace；任意失败均不动 target
-            try stageFile(from: src, to: staging)
+            try stageFile(from: src, to: currentStaging)
             var stagingCleanupNeeded = true
             defer {
                 if stagingCleanupNeeded {
-                    try? FileManager.default.removeItem(at: staging)
+                    try? FileManager.default.removeItem(at: currentStaging)
                 }
             }
 
             // R1 H-2 fix: 立即 touch staging，让新 store 的项 mtime = now
-            try touchFile(staging)
+            try touchFile(currentStaging)
 
             // R1 H-1 fix: 验证 sqlite 可读 + 拿 schemaVersion；失败 → throw + defer 清 staging，target 不动
-            let schemaVersion = try readSchemaVersion(staging)
+            let schemaVersion = try readSchemaVersion(currentStaging)
             let target = try cacheURL(forId: meta.id, filename: cacheFilename, schemaVersion: schemaVersion)
+            let targetDir = target.deletingLastPathComponent()
+            try ensureDirectoryExists(targetDir)
+            if targetDir.standardizedFileURL.path != cacheRoot.standardizedFileURL.path {
+                let movedStaging = targetDir.appendingPathComponent(currentStaging.lastPathComponent)
+                try moveFile(from: currentStaging, to: movedStaging)
+                currentStaging = movedStaging
+            }
 
-            // atomic replace（POSIX rename(2) 在同目录 APFS 上原子）
-            try replaceFile(at: target, with: staging)
+            // atomic replace（同目录 APFS 上 POSIX rename(2) 原子）
+            try replaceFile(at: target, with: currentStaging)
             stagingCleanupNeeded = false  // staging 已被 replace 走 / swap 走
 
             let attrs = try fileAttributes(target)
@@ -99,30 +106,41 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
     // MARK: - Internal helpers (all FileManager / DatabaseQueue I/O wrapped here)
     // M-4 gate 强制：public 方法零 raw `try FileManager.` / `try DatabaseQueue`，全部走以下 helpers。
 
-    /// R5 M-3: 清前次 process kill 残留的 `.staging-*` 文件。
+    /// R5 M-3: 清前次 process kill 残留的 `.staging-*` 文件（覆盖 root 与 `generations/v*/` 子目录）。
     private func cleanStaleStagingIfNeededLocked() {
         if cleanStaleStagingDone { return }
         cleanStaleStagingDone = true
+        cleanStaleStaging(in: cacheRoot)
+        let generationsRoot = cacheRoot.appendingPathComponent("generations", isDirectory: true)
+        let genDirs = (try? FileManager.default.contentsOfDirectory(
+            at: generationsRoot, includingPropertiesForKeys: nil, options: [])) ?? []
+        for genDir in genDirs {
+            cleanStaleStaging(in: genDir)
+        }
+    }
+
+    private func cleanStaleStaging(in directory: URL) {
         let entries = (try? FileManager.default.contentsOfDirectory(
-            at: cacheRoot, includingPropertiesForKeys: nil, options: [])) ?? []
-        for entry in entries {
-            let basename = entry.deletingPathExtension().lastPathComponent
-            if basename.hasPrefix(".staging-") {
-                do {
-                    try removeFile(entry)
-                    log.info("removed stale staging: \(entry.lastPathComponent, privacy: .public)")
-                } catch {
-                    log.error("failed to remove stale staging \(entry.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
-                }
+            at: directory, includingPropertiesForKeys: nil, options: [])) ?? []
+        for entry in entries where entry.lastPathComponent.hasPrefix(".staging-") {
+            do {
+                try removeFile(entry)
+                log.info("removed stale staging: \(entry.lastPathComponent, privacy: .public)")
+            } catch {
+                log.error("failed to remove stale staging \(entry.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
             }
         }
     }
 
     private func ensureCacheRootExists() throws {
-        if !FileManager.default.fileExists(atPath: cacheRoot.path) {
+        try ensureDirectoryExists(cacheRoot)
+    }
+
+    private func ensureDirectoryExists(_ directory: URL) throws {
+        if !FileManager.default.fileExists(atPath: directory.path) {
             do {
                 try FileManager.default.createDirectory(
-                    at: cacheRoot, withIntermediateDirectories: true)
+                    at: directory, withIntermediateDirectories: true)
             } catch {
                 throw CacheErrorMapping.translate(error)
             }
@@ -166,10 +184,15 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             throw AppError.internalError(module: "P5-cache",
                 detail: "cache disk filename must end in .sqlite")
         }
-        let diskName = schemaVersion <= 2
-            ? "\(id)__\(filename)"
-            : "\(id)__v\(schemaVersion)__\(filename)"
-        let candidate = cacheRoot.appendingPathComponent(diskName)
+        let candidate: URL
+        if schemaVersion <= 2 {
+            candidate = cacheRoot.appendingPathComponent("\(id)__\(filename)")
+        } else {
+            candidate = cacheRoot
+                .appendingPathComponent("generations", isDirectory: true)
+                .appendingPathComponent("v\(schemaVersion)", isDirectory: true)
+                .appendingPathComponent("\(id)__v\(schemaVersion)__\(filename)")
+        }
         let stdCand = candidate.standardizedFileURL.path
         let stdRoot = cacheRoot.standardizedFileURL.path
         guard stdCand.hasPrefix(stdRoot + "/") else {
@@ -187,6 +210,14 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             try FileManager.default.copyItem(at: src, to: staging)
         } catch {
             try? FileManager.default.removeItem(at: staging)
+            throw CacheErrorMapping.translate(error)
+        }
+    }
+
+    private func moveFile(from src: URL, to destination: URL) throws {
+        do {
+            try FileManager.default.moveItem(at: src, to: destination)
+        } catch {
             throw CacheErrorMapping.translate(error)
         }
     }
@@ -224,45 +255,96 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
 
     // MARK: - Internal listing (locked = caller already in queue.sync)
 
-    private func listAvailableLocked() -> [TrainingSetFile] {
-        let entries: [URL]
-        do {
-            entries = try FileManager.default.contentsOfDirectory(
-                at: cacheRoot,
-                includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
-                options: [.skipsHiddenFiles])
-        } catch {
-            return []
+    private struct CacheEntry {
+        let file: TrainingSetFile
+        let mtimeDate: Date
+        let ctimeDate: Date
+        let basename: String
+    }
+
+    private func parseEntry(_ entry: URL, expectedGeneration: Int?) -> CacheEntry? {
+        guard entry.pathExtension.lowercased() == "sqlite",
+              !entry.lastPathComponent.hasPrefix(".staging-") else {
+            return nil
         }
-        // R2 H-2 fix: sort 用 Date（APFS 纳秒）+ tiebreaker（ctime/basename）
-        struct CacheEntry { let file: TrainingSetFile; let mtimeDate: Date; let ctimeDate: Date; let basename: String }
-        var staged: [CacheEntry] = []
-        for entry in entries {
-            guard entry.pathExtension.lowercased() == "sqlite" else { continue }
-            let basename = entry.deletingPathExtension().lastPathComponent
-            if basename.hasPrefix(".staging-") { continue }
-            let parts = basename.components(separatedBy: "__")
-            guard parts.count >= 2, let id = Int(parts[0]) else { continue }
-            guard let dates = try? fileDateAttributes(entry),
-                  let schemaVersion = try? readSchemaVersion(entry) else { continue }
-            let filenameParts: ArraySlice<String>
-            if parts.count >= 3, parts[1] == "v\(schemaVersion)" {
-                filenameParts = parts.dropFirst(2)
-            } else {
-                filenameParts = parts.dropFirst()
+        let basename = entry.deletingPathExtension().lastPathComponent
+        let parts = basename.components(separatedBy: "__")
+        guard parts.count >= 2, let id = Int(parts[0]) else { return nil }
+        guard let dates = try? fileDateAttributes(entry),
+              let schemaVersion = try? readSchemaVersion(entry) else { return nil }
+
+        let filename: String
+        if let dirGen = expectedGeneration {
+            guard dirGen >= 3,
+                  schemaVersion == dirGen,
+                  parts.count >= 3,
+                  parts[1] == "v\(dirGen)" else {
+                return nil
             }
-            let filename = filenameParts.joined(separator: "__") + ".sqlite"
-            let file = TrainingSetFile(
-                id: id, filename: filename, localURL: entry,
-                schemaVersion: schemaVersion,
-                lastAccessedAt: Int64(dates.mtime.timeIntervalSince1970),
-                downloadedAt: Int64(dates.ctime.timeIntervalSince1970))
-            staged.append(CacheEntry(file: file, mtimeDate: dates.mtime, ctimeDate: dates.ctime, basename: basename))
+            filename = parts.dropFirst(2).joined(separator: "__") + ".sqlite"
+        } else {
+            guard schemaVersion <= 2 else { return nil }
+            filename = parts.dropFirst().joined(separator: "__") + ".sqlite"
         }
+
+        guard let expectedURL = try? cacheURL(forId: id, filename: filename, schemaVersion: schemaVersion),
+              expectedURL.standardizedFileURL.path == entry.standardizedFileURL.path else {
+            return nil
+        }
+        let file = TrainingSetFile(
+            id: id, filename: filename, localURL: entry,
+            schemaVersion: schemaVersion,
+            lastAccessedAt: Int64(dates.mtime.timeIntervalSince1970),
+            downloadedAt: Int64(dates.ctime.timeIntervalSince1970))
+        return CacheEntry(file: file, mtimeDate: dates.mtime, ctimeDate: dates.ctime, basename: basename)
+    }
+
+    private func listAvailableLocked() -> [TrainingSetFile] {
+        var staged: [CacheEntry] = []
+
+        if let rootEntries = try? FileManager.default.contentsOfDirectory(
+            at: cacheRoot,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for entry in rootEntries {
+                if let parsed = parseEntry(entry, expectedGeneration: nil) {
+                    staged.append(parsed)
+                }
+            }
+        }
+
+        let generationsRoot = cacheRoot.appendingPathComponent("generations", isDirectory: true)
+        if let genDirs = try? FileManager.default.contentsOfDirectory(
+            at: generationsRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for genDir in genDirs {
+                let dirName = genDir.lastPathComponent
+                guard dirName.hasPrefix("v"),
+                      let dirGen = Int(dirName.dropFirst()),
+                      dirGen >= 3,
+                      dirName == "v\(dirGen)" else { continue }
+                guard let genEntries = try? FileManager.default.contentsOfDirectory(
+                    at: genDir,
+                    includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+                for entry in genEntries {
+                    if let parsed = parseEntry(entry, expectedGeneration: dirGen) {
+                        staged.append(parsed)
+                    }
+                }
+            }
+        }
+
+        // R2 H-2 fix: sort 用 Date（APFS 纳秒）+ tiebreaker（ctime/basename/path）
         staged.sort { lhs, rhs in
             if lhs.mtimeDate != rhs.mtimeDate { return lhs.mtimeDate > rhs.mtimeDate }
             if lhs.ctimeDate != rhs.ctimeDate { return lhs.ctimeDate > rhs.ctimeDate }
-            return lhs.basename > rhs.basename
+            if lhs.basename != rhs.basename { return lhs.basename > rhs.basename }
+            return lhs.file.localURL.path > rhs.file.localURL.path
         }
         return staged.map { $0.file }
     }

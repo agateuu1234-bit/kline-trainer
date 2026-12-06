@@ -1589,4 +1589,63 @@ struct RenderStateBuilderV8Tests {
             #expect(last1.high < 999.0 && last1.low > 1.0 && last1.close < 500.0)
         }
     }
+
+    @MainActor
+    @Test("稀疏原子轴跨收盘边界禁前窥：09:33 早于 09:35 收盘时仍合成，09:36 后显示已闭合整根")
+    func sparseAxisCloseBoundaryGuardsUnclosedBarAndRevealsAfterClose() throws {
+        let t0933 = Self.ts(2026, 4, 1, 9, 33)
+        let t0935 = Self.ts(2026, 4, 1, 9, 35)
+        let t0936 = Self.ts(2026, 4, 1, 9, 36)
+        let t0940 = Self.ts(2026, 4, 1, 9, 40)
+
+        let m1: [KLineCandle] = [
+            KLineCandle(period: .m1, datetime: t0933, open: 10.0, high: 11.0, low: 9.0, close: 10.5, volume: 100,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0),
+            KLineCandle(period: .m1, datetime: t0936, open: 20.0, high: 22.0, low: 19.0, close: 21.0, volume: 200,
+                        amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 1, endGlobalIndex: 1)
+        ]
+        // m5[0] 收盘 09:35，endGlobalIndex 向下舍入为 0；含未揭示整根极值与指标（09:33 时不得暴露）
+        let m5: [KLineCandle] = [
+            KLineCandle(period: .m5, datetime: t0935, open: 10.0, high: 999.0, low: 1.0, close: 500.0, volume: 500,
+                        amount: 999, ma66: 12.34, bollUpper: 15.0, bollMid: 12.0, bollLower: 9.0,
+                        macdDiff: 0.5, macdDea: 0.4, macdBar: 0.2, globalIndex: nil, endGlobalIndex: 0),
+            KLineCandle(period: .m5, datetime: t0940, open: 20.0, high: 888.0, low: 2.0, close: 400.0, volume: 600,
+                        amount: 888, ma66: 22.34, bollUpper: 25.0, bollMid: 22.0, bollLower: 19.0,
+                        macdDiff: 0.6, macdDea: 0.5, macdBar: 0.2, globalIndex: nil, endGlobalIndex: 1)
+        ]
+        let allCandles: [Period: [KLineCandle]] = [.m1: m1, .m5: m5]
+        let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+        let engine = try TrainingEngine.make(
+            .normal(fees: fees, maxTick: 1),
+            allCandles: allCandles,
+            initialTick: 0,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m5,
+            initialLowerPeriod: .m1
+        )
+
+        // tick = 0 (09:33 < 09:35)：虽 endGlobalIndex == tick，但 09:35 尚未收盘 → 必须合成，严守禁前窥
+        let rsBeforeClose = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        #expect(rsBeforeClose.visibleCandles.count == 1)
+        let unclosed = try #require(rsBeforeClose.visibleCandles.last)
+        #expect(unclosed.datetime == t0935)
+        #expect(unclosed.high == 11.0 && unclosed.low == 9.0 && unclosed.close == 10.5)
+        #expect(unclosed.ma66 == nil && unclosed.macdDiff == nil && unclosed.amount == nil)
+
+        // 推进 1 tick 到 tick = 1 (09:36 > 09:35)：m5[0] 已闭合 → 展示原始整根与指标；m5[1](09:40) 合成为 partial
+        engine.holdOrObserve(panel: .lower)
+        let rsAfterClose = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        #expect(rsAfterClose.visibleCandles.count == 2)
+        let closed0 = rsAfterClose.visibleCandles[0]
+        #expect(closed0.high == 999.0 && closed0.close == 500.0 && closed0.ma66 == 12.34)
+        let partial1 = rsAfterClose.visibleCandles[1]
+        #expect(partial1.datetime == t0940)
+        #expect(partial1.high == 22.0 && partial1.low == 19.0 && partial1.close == 21.0)
+        #expect(partial1.ma66 == nil)
+    }
 }

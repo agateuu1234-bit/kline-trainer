@@ -9,16 +9,37 @@ import XCTest
 /// 于是「顶层行忘了改」照样绿 —— 那正是本守卫要防的那个失败。
 final class M01MatrixSyncGuardTests: XCTestCase {
 
-    private func matrixSection() throws -> String {
-        let root = URL(fileURLWithPath: #filePath)
+    private func repoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let doc = try String(contentsOf: root
+    }
+
+    private func matrixSection() throws -> String {
+        let doc = try String(contentsOf: repoRoot()
             .appendingPathComponent("docs/governance/m01-schema-versioning-contract.md"), encoding: .utf8)
         guard let start = doc.range(of: "## CONTRACT_VERSION 矩阵"),
               let end = doc.range(of: "**存储表位 速查**", range: start.upperBound..<doc.endIndex)
         else { XCTFail("m01 矩阵锚点失效，无法定位章节"); return "" }   // 锚点失效必须报错，不得静默返回空
         return String(doc[start.upperBound..<end.lowerBound])
+    }
+
+    private func modulesMatrixSection() throws -> String {
+        let doc = try String(contentsOf: repoRoot()
+            .appendingPathComponent("kline_trainer_modules_v1.4.md"), encoding: .utf8)
+        guard let start = doc.range(of: "v1.4 矩阵如下："),
+              let end = doc.range(of: "#### Migration Rollback 规则", range: start.upperBound..<doc.endIndex)
+        else { XCTFail("modules 矩阵锚点失效，无法定位章节"); return "" }
+        return String(doc[start.upperBound..<end.lowerBound])
+    }
+
+    private static func normalizedMatrixRows(_ raw: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (key, value) in raw {
+            let normalizedKey = key.replacingOccurrences(of: "（v1.4 改版本）", with: "")
+            out[normalizedKey] = value
+        }
+        return out
     }
 
     /// 解析 markdown 表 → [首列标签: 第二列值]。**只收 `|---|` 分隔行之后的数据行**
@@ -47,13 +68,23 @@ final class M01MatrixSyncGuardTests: XCTestCase {
     }
 
     func test_m01_matrix_three_rows_are_in_sync() throws {
-        let r = Self.rows(try matrixSection())
-        XCTAssertGreaterThanOrEqual(r.count, 5, "只解析出 \(r.count) 行 —— 表解析坏了（防空转）")
-        XCTAssertEqual(r["`CONTRACT_VERSION`（顶层标识）"], "`\"1.19\"`", "m01 顶层版本行未同步")
-        XCTAssertEqual(r["训练组 SQLite `PRAGMA user_version`"], "`3`", "m01 训练组 schema 版本行未同步")
-        XCTAssertEqual(r["app.sqlite GRDB migration"], "`0012_v1.19_trainingset_clock`",
-                       "m01 app.sqlite migration 行未同步")
-        XCTAssertEqual(r["Swift 模型版本（`M0.3`）"], "`1.6`", "m01 Swift 模型版本行未同步")
+        let m01Rows = Self.normalizedMatrixRows(Self.rows(try matrixSection()))
+        let modulesRows = Self.normalizedMatrixRows(Self.rows(try modulesMatrixSection()))
+        let expected: [String: String] = [
+            "`CONTRACT_VERSION`（顶层标识）": "`\"1.19\"`",
+            "PostgreSQL schema（`schema.sql` migration id）": "`0006_training_sets_relative_file_path`",
+            "训练组 SQLite `PRAGMA user_version`": "`3`",
+            "app.sqlite GRDB migration": "`0012_v1.19_trainingset_clock`",
+            "Swift 模型版本（`M0.3`）": "`1.6`",
+            "`P2 journal states` enum": "`v2`",
+        ]
+        XCTAssertEqual(m01Rows.count, expected.count, "m01 矩阵行数不符，解析可能异常")
+        XCTAssertEqual(modulesRows.count, expected.count, "modules 矩阵行数不符，解析可能异常")
+        XCTAssertEqual(m01Rows, modulesRows, "m01 与 kline_trainer_modules_v1.4.md 版本矩阵逐行不一致")
+        for (dim, val) in expected {
+            XCTAssertEqual(m01Rows[dim], val, "m01 维度 \(dim) 未同步")
+            XCTAssertEqual(modulesRows[dim], val, "modules 维度 \(dim) 未同步")
+        }
     }
 
     /// 双向自检：**用同一个解析器**跑一份「三行都还是旧值、但 bump 记录里三个新值全都出现过」的样本。
