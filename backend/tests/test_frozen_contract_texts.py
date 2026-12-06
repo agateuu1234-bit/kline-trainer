@@ -65,6 +65,7 @@ _GLOBAL_TOKEN_RE = re.compile(r"(?:global_index|end_global_index|globalIndex|end
 _ATOMIC_V3_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:1m|m1)(?![A-Za-z0-9_])")
 _ATOMIC_V2_RE = re.compile(r"(?<![A-Za-z0-9_])\.?(?:3m|m3)(?![A-Za-z0-9_])")
 _V2_CONTEXT_RE = re.compile(r"(?:\bv2\b|切片二|升至\s*`?2`?|历史\s*v2)", re.IGNORECASE)
+_V3_CONTEXT_RE = re.compile(r"\bv3\b", re.IGNORECASE)
 _NON_ATOMIC_PERIOD_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:\.?(?:5m|15m|30m|60m|m5|m15|m30|m60|daily|weekly|monthly)|5分钟|15分钟|30分钟|60分钟|日线|周线|月线)(?![A-Za-z0-9_])",
     re.IGNORECASE,
@@ -105,9 +106,13 @@ def _iter_scope_files() -> list[Path]:
 
 
 def _has_valid_atomic_scope(stmt: str) -> bool:
-    if _ATOMIC_V3_RE.search(stmt):
-        return True
-    return bool(_ATOMIC_V2_RE.search(stmt) and _V2_CONTEXT_RE.search(stmt))
+    has_v3 = bool(_ATOMIC_V3_RE.search(stmt))
+    has_v2 = bool(_ATOMIC_V2_RE.search(stmt))
+    if has_v2:
+        if has_v3 or _V3_CONTEXT_RE.search(stmt):
+            return False
+        return bool(_V2_CONTEXT_RE.search(stmt))
+    return has_v3
 
 
 def _is_offending_statement(stmt: str) -> bool:
@@ -214,6 +219,9 @@ def test_old_wording_guard_self_test():
         ("bare_m3_other_repeat.md", ["3m end_global_index 严格递增；其它周期允许重复"]),
         ("all_periods_with_other_repeat.md", ["全周期 end_global_index 严格递增；其它周期允许重复"]),
         ("non_atomic_with_other_repeat.md", ["1m 与 5m end_global_index 严格递增；其它周期允许重复"]),
+        ("v3_mixed_1m_3m_other_repeat.md", ["v3: 1m 与 3m end_global_index 严格递增；其它周期允许重复"]),
+        ("mixed_1m_3m_plain.swift", ["// 1m 与 3m globalIndex 严格递增"]),
+        ("v3_scoped_m3.md", ["v3 下 3m end_global_index 严格递增；其它周期允许重复"]),
     ]
     for rel, lines in bad_samples:
         hits = _find_old_wording_offenders_in_lines(rel, lines)

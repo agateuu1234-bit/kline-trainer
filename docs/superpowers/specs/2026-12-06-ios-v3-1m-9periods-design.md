@@ -44,7 +44,7 @@
 ### 2.2 并行隔离禁区（严禁触碰）
 - **⛔ Track A（`A1.5`）禁区**：严禁修改 `DrawingGlobalDefaults.swift`、`DrawingSession.swift`、`DrawingEditRouter.swift`、`DrawingSettingsPopover.swift`、`SettingsDrawingDefaultsView.swift`。
 - **⛔ Track B（`B2`）禁区**：严禁修改 `Geometry.swift`、`ChartPanelFrames`、指标计算/渲染文件（`KLineView+Candles*` / `KLineView+Volume*` / `KLineView+MACD*`）、`SettingsStore*`、`SettingsPanel*`。
-  - **`RenderStateBuilder.swift` 精确白名单边界**：允许修改且**仅限于**原子时钟解析提取与 `atomic:`/`m3:` 参数透传 plumbing（`RenderStateBuilder.swift:31-44, 63-66, 365-370, 449-450, 479-546` 及其调用点 `TrainingEngine.swift:1030-1035, 1127`）；**严禁触碰**视口几何（`ChartGeometry`）、边距（padding/margin）、价格/成交量/MACD 指标计算与可见范围。
+  - **`RenderStateBuilder.swift` 精确白名单边界**：允许修改且**仅限于**（1）原子时钟解析提取与 `atomic:`/`m3:` 参数透传 plumbing（`RenderStateBuilder.swift:31-37, 63-66, 365-370, 449-450, 479-546` 及其调用点 `TrainingEngine.swift:1030-1035, 1127`），以及（2）稀疏原子轴收盘边界零前窥防护（`isInProgressAggregate` at `RenderStateBuilder.swift:38-47, 545-557`），用于确保 v3 在盘中停牌/缺线情形下半根聚合永不泄露未来 OHLC；**严禁触碰**视口几何（`ChartGeometry`）、边距（padding/margin）、价格/成交量/MACD 指标计算与可见范围。
 - **⛔ 后端生成与静态夹具禁区**：不修改 `backend/` 训练集生成与重采样逻辑（`generate_training_sets.py`、`qmt_resample.py`、`qmt_ingest.py`、`training_set_validate.py`、`backend/app/*.py`、`backend/sql/schema.sql`），不修改 `999002.SZ` / `999003.SZ` 静态夹具字节，严禁向飞牛 NAS 写入或修改生产数据。
   - **补充清晰白名单（`TrainingEngine.swift`）**：允许调整 `TrainingEngine.swift:815-822`（`propagateLinkage` 读取原子序列）以及 `TrainingEngine.swift:1030-1035, 1127`（传入原子序列至 `RenderStateBuilder`），不动无关手势/账本逻辑。
 

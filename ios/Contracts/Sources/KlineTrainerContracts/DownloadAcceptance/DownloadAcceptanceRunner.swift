@@ -33,6 +33,7 @@ public final class DownloadAcceptanceRunner: Sendable {
     private let extractor: any ZipExtracting
     private let dataVerifier: any TrainingSetDataVerifying
     private let cleaner: any DownloadAcceptanceCleaning
+    private let cacheOwnershipLock = NSLock()
 
     public init(api: any APIClient,
                 cache: any CacheManager,
@@ -87,13 +88,8 @@ public final class DownloadAcceptanceRunner: Sendable {
                 try dataVerifier.verifyNonEmpty(reader: reader)   // 保持 dbVerified
             }
 
-            // Step 6：把**解压后的 sqlite** 存入 cache。
-            // ⚠️ store 参数名 downloadedZip 是误导名——store 期望的是已解压 sqlite（内部开 DatabaseQueue 读 PRAGMA），
-            // 不是 zip。故传 sqliteURL。详见 plan 决策 6。
-            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
-            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .stored,
-                               sqliteLocalPath: file.localURL.path, contentHash: meta.contentHash,
-                               lastError: nil)
+            // Step 6：把**解压后的 sqlite** 存入 cache（与 journal .stored 原语在同一锁内提交，防止并发清理误删同路径新副本）。
+            let file = try storeAndRecordStored(sqliteURL: sqliteURL, meta: meta, leaseId: leaseId)
 
             // Step 7：confirm（stored → confirmPending → confirmed/rejected/停留）
             let outcome = await attemptConfirm(trainingSetId: meta.id, leaseId: leaseId,
@@ -200,28 +196,51 @@ public final class DownloadAcceptanceRunner: Sendable {
         return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
     }
 
+    /// 原子提交 cache.store + journal(.stored)，与 deleteCachedFileIfUnowned 共用 cacheOwnershipLock，
+    /// 避免旧租约拒收清理在「扫描无主后、删除前」或「落盘后、记账前」误删同路径新副本。
+    private func storeAndRecordStored(
+        sqliteURL: URL,
+        meta: TrainingSetMetaItem,
+        leaseId: String
+    ) throws -> TrainingSetFile {
+        try cacheOwnershipLock.withLock {
+            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
+            try journal.upsert(
+                trainingSetId: meta.id,
+                leaseId: leaseId,
+                state: .stored,
+                sqliteLocalPath: file.localURL.path,
+                contentHash: meta.contentHash,
+                lastError: nil
+            )
+            return file
+        }
+    }
+
     /// 仅当目标缓存路径已知且无任何存活 lease 占有同一 `(trainingSetId, sqliteLocalPath)` 时，才删除该副本。
     /// fail-safe：路径缺失或任一 owning-state 读失败 → 不删（宁留有效文件不误删同 tid 其它代次）。
     private func deleteCachedFileIfUnowned(trainingSetId: Int, sqliteLocalPath: String?) {
         guard let normalizedTarget = Self.normalizedLocalPath(sqliteLocalPath) else {
             return   // 路径缺失 → 无法定位精确副本，保守跳过
         }
-        let owningStates: [P2JournalState] = [.stored, .confirmPending, .confirmed]
-        for state in owningStates {
-            guard let rows = try? journal.listByState(state) else {
-                return   // journal 读失败 → fail-safe 不删
+        cacheOwnershipLock.withLock {
+            let owningStates: [P2JournalState] = [.stored, .confirmPending, .confirmed]
+            for state in owningStates {
+                guard let rows = try? journal.listByState(state) else {
+                    return   // journal 读失败 → fail-safe 不删
+                }
+                if rows.contains(where: {
+                    $0.trainingSetId == trainingSetId
+                        && Self.normalizedLocalPath($0.sqliteLocalPath) == normalizedTarget
+                }) {
+                    return   // 该路径仍被某存活 lease 占有 → 跳过删除（跨 lease 保护，13a-R2）
+                }
             }
-            if rows.contains(where: {
-                $0.trainingSetId == trainingSetId
-                    && Self.normalizedLocalPath($0.sqliteLocalPath) == normalizedTarget
+            if let file = cache.listAvailable().first(where: {
+                $0.id == trainingSetId && Self.normalizedLocalPath($0.localURL.path) == normalizedTarget
             }) {
-                return   // 该路径仍被某存活 lease 占有 → 跳过删除（跨 lease 保护，13a-R2）
+                try? cache.delete(file)
             }
-        }
-        if let file = cache.listAvailable().first(where: {
-            $0.id == trainingSetId && Self.normalizedLocalPath($0.localURL.path) == normalizedTarget
-        }) {
-            try? cache.delete(file)
         }
     }
 
@@ -339,10 +358,7 @@ private extension DownloadAcceptanceRunner {
             try Task.checkCancellation()
 
             // Step 6 不可逆提交点：sqlite 原子落盘后绝不因取消删除
-            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
-            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .stored,
-                               sqliteLocalPath: file.localURL.path, contentHash: meta.contentHash,
-                               lastError: nil)
+            let file = try storeAndRecordStored(sqliteURL: sqliteURL, meta: meta, leaseId: leaseId)
             return .stored(file: file, tempURLs: tempURLs)
         } catch is CancellationError {
             try? journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .rejected,

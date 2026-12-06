@@ -263,7 +263,8 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
     }
 
     private func parseEntry(_ entry: URL, expectedGeneration: Int?) -> CacheEntry? {
-        guard entry.pathExtension.lowercased() == "sqlite",
+        let ext = entry.pathExtension
+        guard ext.lowercased() == "sqlite",
               !entry.lastPathComponent.hasPrefix(".staging-") else {
             return nil
         }
@@ -273,6 +274,7 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
         guard let dates = try? fileDateAttributes(entry),
               let schemaVersion = try? readSchemaVersion(entry) else { return nil }
 
+        let suffix = ".\(ext)"
         let filename: String
         if let dirGen = expectedGeneration {
             guard dirGen >= 3,
@@ -281,10 +283,10 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
                   parts[1] == "v\(dirGen)" else {
                 return nil
             }
-            filename = parts.dropFirst(2).joined(separator: "__") + ".sqlite"
+            filename = parts.dropFirst(2).joined(separator: "__") + suffix
         } else {
             guard schemaVersion <= 2 else { return nil }
-            filename = parts.dropFirst().joined(separator: "__") + ".sqlite"
+            filename = parts.dropFirst().joined(separator: "__") + suffix
         }
 
         guard let expectedURL = try? cacheURL(forId: id, filename: filename, schemaVersion: schemaVersion),

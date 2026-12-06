@@ -177,6 +177,136 @@ private final class ThrowingStoreCache: CacheManager, @unchecked Sendable {
     func delete(_: TrainingSetFile) throws {}
 }
 
+/// 按 `(id, schemaVersion)` 映射同一确定路径，并记录 store / delete 顺序，用于并发交错测试。
+private final class SamePathRecordingCacheManager: CacheManager, @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [String: TrainingSetFile] = [:]
+    private var ops: [String] = []
+    private var onStore: (@Sendable () -> Void)?
+
+    func setOnStore(_ handler: (@Sendable () -> Void)?) {
+        lock.withLock { onStore = handler }
+    }
+
+    func deterministicPath(id: Int, schemaVersion: Int) -> String {
+        "/tmp/cache-race-\(id)/generations/v\(schemaVersion)/\(id)__v\(schemaVersion)__set\(id).sqlite"
+    }
+
+    func listAvailable() -> [TrainingSetFile] {
+        lock.withLock { Array(files.values) }
+    }
+
+    func pickRandom() -> TrainingSetFile? {
+        lock.withLock { files.values.first }
+    }
+
+    func store(downloadedZip: URL, meta: TrainingSetMetaItem) throws -> TrainingSetFile {
+        let path = deterministicPath(id: meta.id, schemaVersion: meta.schemaVersion)
+        let file = TrainingSetFile(
+            id: meta.id,
+            filename: "set\(meta.id).sqlite",
+            localURL: URL(fileURLWithPath: path),
+            schemaVersion: meta.schemaVersion,
+            lastAccessedAt: 100,
+            downloadedAt: 100
+        )
+        let callback: (@Sendable () -> Void)? = lock.withLock {
+            files[path] = file
+            ops.append("store:\(meta.id):v\(meta.schemaVersion)")
+            return onStore
+        }
+        callback?()
+        return file
+    }
+
+    func touch(_: TrainingSetFile) {}
+
+    func delete(_ file: TrainingSetFile) throws {
+        lock.withLock {
+            let path = URL(fileURLWithPath: file.localURL.path).standardizedFileURL.resolvingSymlinksInPath().path
+            files.removeValue(forKey: path)
+            ops.append("delete:\(file.id):v\(file.schemaVersion)")
+        }
+    }
+
+    var operations: [String] { lock.withLock { ops } }
+}
+
+/// 在旧租约走 ownership scan（读 `.confirmed`）时打开交错窗口，尝试让新租约写入同路径副本。
+private final class InterleavingOwnershipJournalDAO: AcceptanceJournalDAO, @unchecked Sendable {
+    let inner = InMemoryAcceptanceJournalDAO()
+    private let lock = NSLock()
+    private var armed = false
+    private let scanReachedConfirmed = DispatchSemaphore(value: 0)
+    private let replacementStored = DispatchSemaphore(value: 0)
+
+    func armScanPause() {
+        lock.withLock { armed = true }
+    }
+
+    func waitForConfirmedScan() {
+        _ = scanReachedConfirmed.wait(timeout: .now() + .seconds(2))
+    }
+
+    func signalReplacementStored() {
+        replacementStored.signal()
+    }
+
+    func upsert(trainingSetId: Int, leaseId: String, state: P2JournalState,
+                sqliteLocalPath: String?, contentHash: String?, lastError: String?) throws {
+        try inner.upsert(trainingSetId: trainingSetId, leaseId: leaseId, state: state,
+                         sqliteLocalPath: sqliteLocalPath, contentHash: contentHash, lastError: lastError)
+    }
+
+    func listByState(_ state: P2JournalState) throws -> [AcceptanceJournalRow] {
+        if state == .confirmed {
+            let shouldPause: Bool = lock.withLock {
+                let flag = armed
+                armed = false
+                return flag
+            }
+            if shouldPause {
+                scanReachedConfirmed.signal()
+                _ = replacementStored.wait(timeout: .now() + .milliseconds(50))
+            }
+        }
+        return try inner.listByState(state)
+    }
+
+    func deleteByIdLease(trainingSetId: Int, leaseId: String) throws {
+        try inner.deleteByIdLease(trainingSetId: trainingSetId, leaseId: leaseId)
+    }
+}
+
+/// verifyNonEmpty 进入后等待信号，确保 replacement 恰好在旧租约进入 ownership scan 后才尝试提交。
+private final class GatedDataVerifier: TrainingSetDataVerifying, @unchecked Sendable {
+    private let onEnterAndWait: @Sendable () -> Void
+    init(onEnterAndWait: @escaping @Sendable () -> Void) {
+        self.onEnterAndWait = onEnterAndWait
+    }
+    func verifyNonEmpty(reader: TrainingSetReader) throws {
+        onEnterAndWait()
+    }
+}
+
+/// 按 leaseId 分派 confirm 结果：旧 lease 拒收，新 lease 成功。
+private final class LeaseRoutingAPIClient: APIClient, @unchecked Sendable {
+    private let downloadURL: URL
+    private let confirmByLease: @Sendable (String) -> AppError?
+    init(downloadURL: URL = URL(fileURLWithPath: "/tmp/ZipExtract-route/dl.zip"),
+         confirmByLease: @escaping @Sendable (String) -> AppError?) {
+        self.downloadURL = downloadURL
+        self.confirmByLease = confirmByLease
+    }
+    func reserveTrainingSets(count: Int) async throws -> LeaseResponse {
+        throw AppError.internalError(module: "test", detail: "unused")
+    }
+    func downloadTrainingSet(id: Int) async throws -> URL { downloadURL }
+    func confirmTrainingSet(id: Int, leaseId: String) async throws {
+        if let err = confirmByLease(leaseId) { throw err }
+    }
+}
+
 // MARK: - 共享构造 helper
 
 private func makeMeta(id: Int = 1, schemaVersion: Int = TRAINING_SET_SCHEMA_VERSION, contentHash: String = "deadbeef") -> TrainingSetMetaItem {
@@ -671,5 +801,57 @@ struct DownloadAcceptanceRunnerTests {
         let results = await runner.runBatch(lease: makeLease(ids: [20, 21]), concurrency: 1)
         #expect(results.count == 2)
         #expect(results == [.rejected(.network(.leaseNotFound)), .rejected(.network(.leaseNotFound))])
+    }
+
+    @Test func concurrentRejectedCleanupAndReplacementStore_serializedAndPreservesReplacement() async throws {
+        let cache = SamePathRecordingCacheManager()
+        let journal = InterleavingOwnershipJournalDAO()
+        let metaV3 = makeMeta(id: 42, schemaVersion: 3)
+
+        // 先存在一个待确认的旧租约副本
+        let initialFile = try cache.store(
+            downloadedZip: URL(fileURLWithPath: "/tmp/42_old.sqlite"),
+            meta: metaV3
+        )
+        try seedStored(journal.inner, id: 42, leaseId: "leaseOld", path: initialFile.localURL.path)
+        try journal.upsert(
+            trainingSetId: 42, leaseId: "leaseOld", state: .confirmPending,
+            sqliteLocalPath: initialFile.localURL.path, contentHash: nil, lastError: nil
+        )
+
+        journal.armScanPause()
+        cache.setOnStore {
+            journal.signalReplacementStored()
+        }
+
+        let api = LeaseRoutingAPIClient { leaseId in
+            leaseId == "leaseOld" ? .network(.leaseExpired) : nil
+        }
+        let dataVerifier = GatedDataVerifier {
+            journal.waitForConfirmedScan()
+        }
+        let runner = makeRunner(
+            api: api,
+            cache: cache,
+            journal: journal,
+            dataVerifier: dataVerifier
+        )
+
+        async let retryTask: Void = runner.retryPendingConfirmations()
+        async let replacementResult = runner.run(meta: metaV3, leaseId: "leaseNew")
+
+        await retryTask
+        let result = await replacementResult
+
+        guard case .confirmed(let confirmedFile) = result else {
+            Issue.record("expected replacement lease to confirm, got \(result)")
+            return
+        }
+        #expect(confirmedFile.id == 42)
+        #expect(confirmedFile.schemaVersion == 3)
+        // 旧清理必须在新副本落盘之前完成，绝不可在 replacement store 之后删掉新副本
+        #expect(cache.listAvailable().count == 1)
+        #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
+        #expect(cache.operations == ["store:42:v3", "delete:42:v3", "store:42:v3"])
     }
 }

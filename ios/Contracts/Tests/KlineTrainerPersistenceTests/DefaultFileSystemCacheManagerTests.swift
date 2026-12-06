@@ -567,4 +567,53 @@ struct DefaultFileSystemCacheManagerTests {
 
         #expect(!FileManager.default.fileExists(atPath: stale.path))
     }
+
+    @Test("大小写混合 .SQLITE 扩展名在 v2 与 v3 下均可 listAvailable 识别并完成 touch 与 delete")
+    func caseInsensitiveSqliteExtension_v2AndV3RoundTripTouchAndDelete() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+
+        // 先放一个磁盘已存在的 v2 大写扩展名历史缓存文件（模拟升级前存量文件）
+        let preV2Src = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let preV2URL = root.appendingPathComponent("41__legacy.SQLITE")
+        try FileManager.default.copyItem(at: preV2Src, to: preV2URL)
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+        let preListed = cache.listAvailable()
+        #expect(preListed.count == 1)
+        #expect(preListed[0].id == 41)
+        #expect(preListed[0].schemaVersion == 2)
+        #expect(preListed[0].filename == "legacy.SQLITE")
+        cache.touch(preListed[0])
+        try cache.delete(preListed[0])
+        #expect(cache.listAvailable().isEmpty)
+
+        // 再通过 store 写入 v2 与 v3 混合大小写 .SQLITE 文件
+        let v2Src = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let fV2 = try cache.store(
+            downloadedZip: v2Src,
+            meta: CacheFixture.meta(id: 42, filename: "stored_v2.SQLITE", schemaVersion: 2)
+        )
+        let v3Src = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        let fV3 = try cache.store(
+            downloadedZip: v3Src,
+            meta: CacheFixture.meta(id: 42, filename: "sample.SQLITE", schemaVersion: 3)
+        )
+
+        let listed = cache.listAvailable()
+        #expect(listed.count == 2)
+        #expect(listed.contains(where: { $0.id == 42 && $0.schemaVersion == 2 && $0.filename == "stored_v2.SQLITE" }))
+        #expect(listed.contains(where: { $0.id == 42 && $0.schemaVersion == 3 && $0.filename == "sample.SQLITE" }))
+
+        cache.touch(fV2)
+        cache.touch(fV3)
+        try cache.delete(fV2)
+        let afterDeleteV2 = cache.listAvailable()
+        #expect(afterDeleteV2.count == 1)
+        #expect(afterDeleteV2[0].schemaVersion == 3)
+        #expect(afterDeleteV2[0].filename == "sample.SQLITE")
+
+        try cache.delete(fV3)
+        #expect(cache.listAvailable().isEmpty)
+    }
 }
