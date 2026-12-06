@@ -73,7 +73,7 @@ struct IndicatorLegendLayoutTests {
         let rsiLines = SubChartAxisLayout.referenceLines(for: .rsi, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
         #expect(rsiLines.map(\.label) == ["30", "70"])
 
-        let wrLines = SubChartAxisLayout.referenceLines(for: .wr, frame: frame, range: .make(values: [], fallback: -100...0), displayScale: 2)
-        #expect(wrLines.map(\.label) == ["-20", "-80"])
+        let wrLines = SubChartAxisLayout.referenceLines(for: .wr, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
+        #expect(wrLines.map(\.label) == ["20", "80"])
     }
 }

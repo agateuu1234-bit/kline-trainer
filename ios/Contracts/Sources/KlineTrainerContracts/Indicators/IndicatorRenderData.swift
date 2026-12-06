@@ -332,7 +332,7 @@ public enum IndicatorRenderDataBuilder {
         case .rsi:
             return NonDegenerateRange.make(values: [], fallback: 0.0...100.0)
         case .wr:
-            return NonDegenerateRange.make(values: [], fallback: -100.0...0.0)
+            return NonDegenerateRange.make(values: [], fallback: 0.0...100.0)
         case .atr(let atr):
             appendFinite(atr.values, in: indices, to: &bucket)
             let upper = Swift.max(1e-4, (bucket.max() ?? 1.0) * 1.05)

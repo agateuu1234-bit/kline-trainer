@@ -41,14 +41,17 @@ struct DynamicChartGeometryTests {
 
         let zero = ChartPanelFrames.split(in: rect, subChartCount: 0)
         #expect(zero.mainChart == rect)
-        #expect(zero.volumeChart == .zero)
-        #expect(zero.macdChart == .zero)
+        #expect(zero.volumeChart.height == 0)
+        #expect(zero.volumeChart.minY == rect.maxY)
+        #expect(zero.macdChart.height == 0)
+        #expect(zero.macdChart.maxY == rect.maxY)
 
         let one = ChartPanelFrames.split(in: rect, subChartCount: 1)
         #expect(abs(one.mainChart.height - 750) < 1e-6)
         #expect(abs(one.volumeChart.height - 250) < 1e-6)
         #expect(abs(one.volumeChart.minY - one.mainChart.maxY) < 1e-6)
-        #expect(one.macdChart == .zero)
+        #expect(one.macdChart.height == 0)
+        #expect(one.macdChart.maxY == rect.maxY)
 
         let two = ChartPanelFrames.split(in: rect, subChartCount: 2)
         let compat = ChartPanelFrames.split(in: rect)
@@ -120,6 +123,54 @@ struct DynamicChartGeometryTests {
             #expect(renderData[0].type == subType)
             #expect(renderData[0].frame == frames1.volumeChart)
             #expect(renderData[0].valueRange.span > 0)
+        }
+    }
+
+    @Test("0/1/2 副图下 AxisGridLayout.timeTicks 竖向网格与 CrosshairLayout.resolve 十字星竖线均贯穿全高")
+    func timeGridAndCrosshairSpanFullHeightAcrossAllSubChartCounts() {
+        let rect = CGRect(x: 0, y: 0, width: 400, height: 1000)
+        let bars = (0..<20).map { i in geoCandle(i, low: 98, high: 102, close: 100) }
+        let geo = ChartGeometry(candleStep: 12, candleWidth: 8, gap: 4)
+
+        for subCount in [0, 1, 2] {
+            let frames = ChartPanelFrames.split(in: rect, subChartCount: subCount)
+            let viewport = ChartViewport(
+                startIndex: 0,
+                visibleCount: bars.count,
+                pixelShift: 0,
+                geometry: geo,
+                priceRange: PriceRange.calculate(from: bars[...], overlayValues: []),
+                mainChartFrame: frames.mainChart
+            )
+            let mapper = CoordinateMapper(viewport: viewport, displayScale: 2)
+
+            let ticks = AxisGridLayout.timeTicks(
+                mapper: mapper,
+                candles: bars[...],
+                period: .m3,
+                frames: frames
+            )
+            #expect(!ticks.gridLines.isEmpty)
+            for line in ticks.gridLines {
+                #expect(abs(line.from.y - rect.minY) < 1e-6)
+                #expect(abs(line.to.y - rect.maxY) < 1e-6)
+            }
+            for label in ticks.labels {
+                #expect(abs(label.rect.maxY - rect.maxY) < 1e-6)
+            }
+
+            let resolved = CrosshairLayout.resolve(
+                at: CGPoint(x: 120, y: 200),
+                mapper: mapper,
+                candles: bars[...],
+                frames: frames
+            )
+            #expect(resolved != nil)
+            if let resolved {
+                #expect(abs(resolved.lines.vertical.from.y - rect.minY) < 1e-6)
+                #expect(abs(resolved.lines.vertical.to.y - rect.maxY) < 1e-6)
+                #expect(abs(resolved.timeLabel.rect.maxY - rect.maxY) < 1e-6)
+            }
         }
     }
 }

@@ -117,7 +117,7 @@ extension IndicatorCalculator {
                 for i in (period - 1)..<n {
                     guard let range = extremeRange(window: window, end: i, period: period) else { continue }
                     let span = range.high - range.low
-                    let wrValue = span <= 1e-12 ? -50.0 : -(range.high - range.close) / span * 100.0
+                    let wrValue = span <= 1e-12 ? 50.0 : (range.high - range.close) / span * 100.0
                     if wrValue.isFinite { values[i] = wrValue }
                 }
             }

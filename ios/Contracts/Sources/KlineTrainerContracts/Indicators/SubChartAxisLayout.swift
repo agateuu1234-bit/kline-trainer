@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// 副图纵轴刻度与虚线参考线坐标计算（如 KDJ 20/80、RSI 30/70、WR -20/-80）。
+/// 副图纵轴刻度与虚线参考线坐标计算（如 KDJ 20/80、RSI 30/70、WR 20/80）。
 public enum SubChartAxisLayout {
 
     public static func referenceLines(
@@ -18,7 +18,7 @@ public enum SubChartAxisLayout {
         case .rsi:
             levels = [(30, "30"), (70, "70")]
         case .wr:
-            levels = [(-20, "-20"), (-80, "-80")]
+            levels = [(20, "20"), (80, "80")]
         case .macd:
             levels = [(0, "0")]
         case .none, .vol, .atr, .obv:

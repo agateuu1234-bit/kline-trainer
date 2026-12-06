@@ -31,19 +31,20 @@ public struct ChartPanelFrames: Equatable, Sendable {
     }
 
     /// 动态按激活副图数量拆分区域：
-    /// - 0 副图：100% 主图
-    /// - 1 副图：75% 主图 + 25% 副图1
+    /// - 0 副图：100% 主图，空副图区退化为贴底零高矩形 `CGRect(minX, maxY, width, 0)`，保持 `macdChart.maxY == rect.maxY` 不变量
+    /// - 1 副图：75% 主图 + 25% 副图1，`macdChart` 退化为贴底零高矩形以维持竖直网格线与十字星竖线贯穿全图
     /// - 2 副图：60% 主图 + 15% 副图1 + 25% 副图2
     public static func split(in rect: CGRect, subChartCount: Int) -> ChartPanelFrames {
+        let bottomAnchor = CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: 0)
         switch subChartCount {
         case ...0:
-            return ChartPanelFrames(mainChart: rect, volumeChart: .zero, macdChart: .zero)
+            return ChartPanelFrames(mainChart: rect, volumeChart: bottomAnchor, macdChart: bottomAnchor)
         case 1:
             let mainH = rect.height * 0.75
             let subH = rect.height - mainH
             let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainH)
             let sub = CGRect(x: rect.minX, y: rect.minY + mainH, width: rect.width, height: subH)
-            return ChartPanelFrames(mainChart: main, volumeChart: sub, macdChart: .zero)
+            return ChartPanelFrames(mainChart: main, volumeChart: sub, macdChart: bottomAnchor)
         default:
             let mainH = rect.height * 0.60
             let volH = rect.height * 0.15

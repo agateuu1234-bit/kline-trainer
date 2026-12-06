@@ -66,6 +66,9 @@ struct RenderStateBuilderIndicatorTests {
         engine.chartIndicatorConfig = cfg0
         let rs0 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
         #expect(rs0.frames.mainChart.height == 600)
+        #expect(rs0.frames.volumeChart.height == 0)
+        #expect(rs0.frames.macdChart.height == 0)
+        #expect(abs(rs0.frames.macdChart.maxY - Self.bounds.maxY) < 1e-6)
         #expect(rs0.subCharts.isEmpty)
 
         // subChart1 == .none && subChart2 == .kdj -> 1 副图 75%/25% 落在 volumeChart 区域
@@ -76,7 +79,8 @@ struct RenderStateBuilderIndicatorTests {
         let rs1 = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
         #expect(abs(rs1.frames.mainChart.height - 450) < 1e-6)
         #expect(abs(rs1.frames.volumeChart.height - 150) < 1e-6)
-        #expect(rs1.frames.macdChart == .zero)
+        #expect(rs1.frames.macdChart.height == 0)
+        #expect(abs(rs1.frames.macdChart.maxY - Self.bounds.maxY) < 1e-6)
         #expect(rs1.subCharts.count == 1)
         #expect(rs1.subCharts[0].type == .kdj)
         #expect(rs1.subCharts[0].frame == rs1.frames.volumeChart)

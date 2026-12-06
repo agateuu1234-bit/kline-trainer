@@ -587,7 +587,11 @@ public struct TrainingView: View {
                 Text(bar.stockNameDisplay).font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 if !isDrawingActive {
-                    Button { showsIndicatorSheet = true } label: { Image(systemName: "chart.xyaxis.line") }
+                    Button {
+                        tradeStrip = nil
+                        drawingSettingsPresented = false
+                        showsIndicatorSheet = true
+                    } label: { Image(systemName: "chart.xyaxis.line") }
                         .accessibilityLabel("指标")
                         .accessibilityIdentifier("trainingIndicatorButton")
                     Spacer().frame(width: showsTradeButtons ? 14 : 20)

@@ -128,14 +128,21 @@ struct IndicatorCalculatorTests {
 
         let wr = IndicatorCalculator.wr(flat[...], lines: [MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 6, colorIndex: 0)])
         #expect(wr[0].values[4] == nil)
-        #expect(abs((wr[0].values[5] ?? 0) - (-50.0)) < 1e-9)
+        #expect(abs((wr[0].values[5] ?? 0) - 50.0) < 1e-9)
 
-        // 单调创新高序列 -> RSV=100, WR=0
+        // 单调创新高序列 -> WR=(HHV-Close)/(HHV-LLV)*100 = 0
         let rising = (0..<12).map { i in
             candle(i, open: Double(10 + i), high: Double(11 + i), low: Double(9 + i), close: Double(11 + i))
         }
         let wrRise = IndicatorCalculator.wr(rising[...], lines: [MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 6, colorIndex: 0)])
         #expect(abs((wrRise[0].values[5] ?? -999) - 0.0) < 1e-9)
+
+        // 单调创新低序列 -> WR=(HHV-Close)/(HHV-LLV)*100 = 100
+        let falling = (0..<12).map { i in
+            candle(i, open: Double(100 - i), high: Double(101 - i), low: Double(99 - i), close: Double(99 - i))
+        }
+        let wrFall = IndicatorCalculator.wr(falling[...], lines: [MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 6, colorIndex: 0)])
+        #expect(abs((wrFall[0].values[5] ?? -999) - 100.0) < 1e-9)
     }
 
     @Test("RSI(单边涨=100/跌=0/平盘=50) 与 ATR(>=0) 与 OBV/VOL 零成交量防护")
