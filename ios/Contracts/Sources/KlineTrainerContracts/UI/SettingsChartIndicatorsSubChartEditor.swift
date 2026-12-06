@@ -27,7 +27,7 @@ struct IndicatorLineSlotRow: View {
 
             Stepper(
                 value: Binding(get: { line.period }, set: onChangePeriod),
-                in: 1...500
+                in: ChartIndicatorConfig.periodRange
             ) {
                 EmptyView()
             }
@@ -209,7 +209,7 @@ private extension SettingsChartIndicatorsSubChartEditor {
             IndicatorIntStepperRow(
                 title: "信号 Signal",
                 value: config.subChartParams.macd.signal,
-                range: 1...500,
+                range: ChartIndicatorConfig.periodRange,
                 enabled: enabled
             ) { val in onMutate { $0.subChartParams.macd.signal = val } }
         }
@@ -220,7 +220,7 @@ private extension SettingsChartIndicatorsSubChartEditor {
             IndicatorIntStepperRow(
                 title: "周期 N",
                 value: config.subChartParams.kdj.period,
-                range: 1...500,
+                range: ChartIndicatorConfig.periodRange,
                 enabled: enabled
             ) { val in onMutate { $0.subChartParams.kdj.period = val } }
             IndicatorIntStepperRow(
@@ -270,7 +270,7 @@ private extension SettingsChartIndicatorsSubChartEditor {
         IndicatorIntStepperRow(
             title: "ATR 周期",
             value: config.subChartParams.atr.period,
-            range: 1...500,
+            range: ChartIndicatorConfig.periodRange,
             enabled: enabled
         ) { val in onMutate { $0.subChartParams.atr.period = val } }
     }
@@ -291,7 +291,7 @@ private extension SettingsChartIndicatorsSubChartEditor {
                 IndicatorIntStepperRow(
                     title: "均线周期",
                     value: config.subChartParams.obv.maPeriod,
-                    range: 1...500,
+                    range: ChartIndicatorConfig.periodRange,
                     enabled: enabled
                 ) { val in onMutate { $0.subChartParams.obv.maPeriod = val } }
             }

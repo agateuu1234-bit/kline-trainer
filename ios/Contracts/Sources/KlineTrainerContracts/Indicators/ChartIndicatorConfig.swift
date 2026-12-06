@@ -16,6 +16,13 @@ public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, I
 }
 
 public struct BOLLConfig: Equatable, Hashable, Codable, Sendable {
+    public static let minPeriod = 2
+    public static let maxPeriod = 500
+    public static let periodRange: ClosedRange<Int> = minPeriod...maxPeriod
+    public static let minMultiplier = 0.1
+    public static let maxMultiplier = 5.0
+    public static let multiplierRange: ClosedRange<Double> = minMultiplier...maxMultiplier
+
     public var isEnabled: Bool
     public var period: Int
     public var multiplier: Double
@@ -331,6 +338,10 @@ public struct SubChartIndicatorParams: Equatable, Hashable, Codable, Sendable {
 }
 
 public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
+    public static let minPeriod = 1
+    public static let maxPeriod = 500
+    public static let periodRange: ClosedRange<Int> = minPeriod...maxPeriod
+
     public var main: MainChartIndicatorConfig
     public var subChart1: SubChartIndicatorType
     public var subChart2: SubChartIndicatorType

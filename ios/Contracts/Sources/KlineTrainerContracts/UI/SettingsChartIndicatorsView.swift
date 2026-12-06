@@ -129,7 +129,7 @@ private extension MainChartIndicatorEditorSection {
             IndicatorIntStepperRow(
                 title: "周期 N",
                 value: main.boll.period,
-                range: 2...500,
+                range: BOLLConfig.periodRange,
                 enabled: overlayEditable && main.boll.isEnabled
             ) { val in onMutate { $0.boll.period = val } }
 
@@ -148,7 +148,7 @@ private extension MainChartIndicatorEditorSection {
                         get: { main.boll.multiplier },
                         set: { val in onMutate { $0.boll.multiplier = val } }
                     ),
-                    in: 0.1...5.0,
+                    in: BOLLConfig.multiplierRange,
                     step: 0.1
                 )
                 .labelsHidden()
