@@ -822,10 +822,9 @@ struct DownloadAcceptanceRunnerTests {
                                 cache: cache, journal: journal)
         await runner.retryPendingConfirmations()
 
-        let remaining = cache.listAvailable()
-        #expect(remaining.count == 1)
-        #expect(remaining[0].schemaVersion == 2)
-        #expect(remaining[0].localURL.path == v2File.localURL.path)
+        let surviving = try requireSingle(cache.listAvailable())
+        #expect(surviving.schemaVersion == 2)
+        #expect(surviving.localURL.path == v2File.localURL.path)
     }
 
     @Test func retry_crossGenerationRejectedMissingV3_doesNotDeleteSiblingV2() async throws {
@@ -843,8 +842,8 @@ struct DownloadAcceptanceRunnerTests {
                                 cache: cache, journal: journal)
         await runner.retryPendingConfirmations()
 
-        #expect(cache.listAvailable().count == 1)
-        #expect(cache.listAvailable()[0].localURL.path == v2File.localURL.path)
+        let surviving = try requireSingle(cache.listAvailable())
+        #expect(surviving.localURL.path == v2File.localURL.path)
         #expect(cache.deletedFilenames.isEmpty)
     }
 

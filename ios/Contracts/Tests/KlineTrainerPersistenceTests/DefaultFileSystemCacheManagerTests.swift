@@ -7,6 +7,14 @@ import KlineTrainerContracts
 @Suite("DefaultFileSystemCacheManager")
 struct DefaultFileSystemCacheManagerTests {
 
+    private func requireSingle<T>(
+        _ items: [T],
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> T {
+        #expect(items.count == 1, sourceLocation: sourceLocation)
+        return try #require(items.first, sourceLocation: sourceLocation)
+    }
+
     @Test("store: 把 src sqlite move 到 cache root，返回 TrainingSetFile 字段对齐")
     func store_happyPath_movesFileAndReturnsTrainingSetFile() throws {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
@@ -496,9 +504,8 @@ struct DefaultFileSystemCacheManagerTests {
 
         // Delete v2 keeps v3 intact; delete v3 clears all
         try cache.delete(fV2)
-        let remaining = cache.listAvailable()
-        #expect(remaining.count == 1)
-        #expect(remaining[0].schemaVersion == 3)
+        let remaining = try requireSingle(cache.listAvailable())
+        #expect(remaining.schemaVersion == 3)
 
         cache.touch(fV3)
         try cache.delete(fV3)
@@ -525,9 +532,8 @@ struct DefaultFileSystemCacheManagerTests {
         #expect(items.contains(where: { $0.schemaVersion == 3 && $0.filename == "dup.sqlite" }))
 
         try cache.delete(fV2)
-        let left = cache.listAvailable()
-        #expect(left.count == 1)
-        #expect(left[0].schemaVersion == 3 && left[0].filename == "dup.sqlite")
+        let left = try requireSingle(cache.listAvailable())
+        #expect(left.schemaVersion == 3 && left.filename == "dup.sqlite")
     }
 
     @Test("path-header 一致性: root 下 v3 或 generations/v3 下错代/无前缀文件均被 listAvailable 拒收")
@@ -549,18 +555,17 @@ struct DefaultFileSystemCacheManagerTests {
         try FileManager.default.copyItem(at: v3Unprefixed, to: genV3Dir.appendingPathComponent("42__bad.sqlite"))
 
         // generations/v3 下的错代文件（v2 header）不得通过 pickRandom 流入对局，但保留路径推导的清理身份以供淘汰/恢复。
-        let listed = cache.listAvailable()
-        #expect(listed.count == 1)
-        #expect(listed[0].id == 42)
-        #expect(listed[0].filename == "bad.sqlite")
-        #expect(listed[0].schemaVersion == 3)
-        #expect(listed[0].localURL.lastPathComponent == "42__v3__bad.sqlite")
+        let listed = try requireSingle(cache.listAvailable())
+        #expect(listed.id == 42)
+        #expect(listed.filename == "bad.sqlite")
+        #expect(listed.schemaVersion == 3)
+        #expect(listed.localURL.lastPathComponent == "42__v3__bad.sqlite")
         for _ in 0..<10 {
             #expect(cache.pickRandom() == nil)
         }
         #expect(throws: AppError.trainingSet(.versionMismatch(expected: 3, got: 2))) {
             _ = try DefaultTrainingSetDBFactory().openAndVerify(
-                file: listed[0].localURL,
+                file: listed.localURL,
                 expectedSchemaVersion: 3
             )
         }
@@ -594,17 +599,16 @@ struct DefaultFileSystemCacheManagerTests {
         try FileManager.default.copyItem(at: preV2Src, to: preV2URL)
 
         let cache = DefaultFileSystemCacheManager(cacheRoot: root)
-        let preListed = cache.listAvailable()
-        #expect(preListed.count == 1)
-        #expect(preListed[0].id == 41)
-        #expect(preListed[0].schemaVersion == 2)
-        #expect(preListed[0].filename == "legacy.SQLITE")
+        let preListed = try requireSingle(cache.listAvailable())
+        #expect(preListed.id == 41)
+        #expect(preListed.schemaVersion == 2)
+        #expect(preListed.filename == "legacy.SQLITE")
         let oldDate = Date(timeIntervalSince1970: 946_684_800)
-        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: preListed[0].localURL.path)
-        cache.touch(preListed[0])
-        let preTouchedMtime = (try FileManager.default.attributesOfItem(atPath: preListed[0].localURL.path)[.modificationDate] as? Date) ?? oldDate
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: preListed.localURL.path)
+        cache.touch(preListed)
+        let preTouchedMtime = (try FileManager.default.attributesOfItem(atPath: preListed.localURL.path)[.modificationDate] as? Date) ?? oldDate
         #expect(preTouchedMtime > oldDate)
-        try cache.delete(preListed[0])
+        try cache.delete(preListed)
         #expect(cache.listAvailable().isEmpty)
 
         // 再通过 store 写入 v2 与 v3 混合大小写 .SQLITE 文件
@@ -633,10 +637,9 @@ struct DefaultFileSystemCacheManagerTests {
         #expect(v2Mtime > oldDate)
         #expect(v3Mtime > oldDate)
         try cache.delete(fV2)
-        let afterDeleteV2 = cache.listAvailable()
-        #expect(afterDeleteV2.count == 1)
-        #expect(afterDeleteV2[0].schemaVersion == 3)
-        #expect(afterDeleteV2[0].filename == "sample.SQLITE")
+        let afterDeleteV2 = try requireSingle(cache.listAvailable())
+        #expect(afterDeleteV2.schemaVersion == 3)
+        #expect(afterDeleteV2.filename == "sample.SQLITE")
 
         try cache.delete(fV3)
         #expect(cache.listAvailable().isEmpty)
