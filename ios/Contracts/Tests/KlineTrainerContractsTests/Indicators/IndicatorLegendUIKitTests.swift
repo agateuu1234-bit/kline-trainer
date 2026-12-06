@@ -41,6 +41,42 @@ enum LegendUIKitHarness {
 
     @MainActor
     static func renderView(_ view: UIView, background: UIColor) throws -> (bytes: [UInt8], width: Int, height: Int) {
+        try rasterize(view: view, background: background) { _ in
+            view.draw(view.bounds)
+        }
+    }
+
+    @MainActor
+    static func renderUnclippedLegendReference(view: KLineView, background: UIColor) throws -> (bytes: [UInt8], width: Int, height: Int) {
+        try rasterize(view: view, background: background) { ctx in
+            let mapper = CoordinateMapper(viewport: view.renderState.viewport, displayScale: view.traitCollection.displayScale)
+            let priceTicks = AxisGridLayout.priceTicks(mapper: mapper)
+            let timeTicks = AxisGridLayout.timeTicks(
+                mapper: mapper, candles: view.renderState.visibleCandles,
+                period: view.renderState.panel.period, frames: view.renderState.frames
+            )
+            let axisGrid = AxisGridResolved(
+                gridLines: priceTicks.gridLines + timeTicks.gridLines,
+                priceLabels: priceTicks.labels,
+                timeLabels: timeTicks.labels,
+                volumeLabel: nil,
+                macdZeroLabel: nil,
+                periodLabel: AxisGridLayout.periodLabel(period: view.renderState.panel.period, frames: view.renderState.frames)
+            )
+            view.drawGridLines(ctx: ctx, resolved: axisGrid)
+            view.drawAxisLabels(ctx: ctx, resolved: axisGrid)
+            view.drawIndicatorLegend(
+                ctx: ctx, legend: view.renderState.indicatorLegend,
+                mainFrame: view.renderState.frames.mainChart,
+                periodBadgeRect: nil, scheme: view.resolvedColorScheme
+            )
+        }
+    }
+
+    @MainActor
+    private static func rasterize(
+        view: UIView, background: UIColor, _ drawBlock: (CGContext) -> Void
+    ) throws -> (bytes: [UInt8], width: Int, height: Int) {
         let w = Int(view.bounds.width), h = Int(view.bounds.height)
         var data = [UInt8](repeating: 0, count: w * h * 4)
         let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
@@ -58,11 +94,44 @@ enum LegendUIKitHarness {
             background.setFill()
             rendererCtx.fill(view.bounds)
             resolvedTrait.performAsCurrent {
-                view.draw(view.bounds)
+                drawBlock(rendererCtx.cgContext)
             }
         }
         ctx.draw(try #require(image.cgImage), in: CGRect(x: 0, y: 0, width: w, height: h))
         return (data, w, h)
+    }
+
+    static func countLitPixels(
+        bytes: [UInt8], width: Int, height: Int, bgRGBA: AppColorRGBA, rect: CGRect
+    ) -> Int {
+        let x0 = max(0, Int(rect.minX.rounded(.down))), x1 = min(width, Int(rect.maxX.rounded(.up)))
+        let y0 = max(0, Int(rect.minY.rounded(.down))), y1 = min(height, Int(rect.maxY.rounded(.up)))
+        guard x0 < x1, y0 < y1 else { return 0 }
+        var lit = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 where colorDistance(pixelAt(bytes: bytes, width: width, x: x, y: y), bgRGBA) > 0.20 {
+                lit += 1
+            }
+        }
+        return lit
+    }
+
+    static func countMismatches(
+        a: [UInt8], b: [UInt8], width: Int, height: Int, rect: CGRect
+    ) -> Int {
+        let x0 = max(0, Int(rect.minX.rounded(.down))), x1 = min(width, Int(rect.maxX.rounded(.up)))
+        let y0 = max(0, Int(rect.minY.rounded(.down))), y1 = min(height, Int(rect.maxY.rounded(.up)))
+        guard x0 < x1, y0 < y1 else { return 0 }
+        var mismatches = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let pa = pixelAt(bytes: a, width: width, x: x, y: y)
+                let pb = pixelAt(bytes: b, width: width, x: x, y: y)
+                let diff = max(abs(Int(pa.r) - Int(pb.r)), max(abs(Int(pa.g) - Int(pb.g)), abs(Int(pa.b) - Int(pb.b))))
+                if diff > 8 { mismatches += 1 }
+            }
+        }
+        return mismatches
     }
 
     static func pixelAt(bytes: [UInt8], width: Int, x: Int, y: Int) -> PixelRGB {

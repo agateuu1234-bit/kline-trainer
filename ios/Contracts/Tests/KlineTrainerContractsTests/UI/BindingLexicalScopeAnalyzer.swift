@@ -38,9 +38,14 @@ enum BindingLexicalAnalyzer {
     }
 
     private enum BindingStatementKind {
-        case guardStmt
         case ifOrWhile
         case normal
+    }
+
+    private enum GuardPhase {
+        case none
+        case inConditions(condLocals: Set<String>, clauseLocals: Set<String>, parenDepth: Int, bracketDepth: Int)
+        case awaitingElseBrace(postCloseLocals: Set<String>)
     }
 
     static func visibleLocals(in chars: [Character], at targetIndex: Int) -> Set<String> {
@@ -48,31 +53,37 @@ enum BindingLexicalAnalyzer {
             let isLocalBody: Bool
             var locals: Set<String>
             var postCloseLocals: Set<String> = []
+            var guardPhase: GuardPhase = .none
         }
 
         let limit = min(targetIndex, chars.count)
         var stack: [ScopeFrame] = [ScopeFrame(isLocalBody: true, locals: [])]
         var pendingNextLocalBlockParams: Set<String> = []
-        var pendingGuardElseLocals: Set<String> = []
         var lastBoundary = 0
         var i = 0
 
         while i < limit {
             let ch = chars[i]
             if ch == "{" {
+                let topIdx = stack.count - 1
+                if case .awaitingElseBrace(let postClose) = stack[topIdx].guardPhase {
+                    stack[topIdx].guardPhase = .none
+                    pendingNextLocalBlockParams.removeAll()
+                    stack.append(ScopeFrame(isLocalBody: true, locals: [], postCloseLocals: postClose))
+                    lastBoundary = i + 1
+                    i += 1
+                    continue
+                }
                 let header = Array(chars[lastBoundary..<i])
                 if headerDeclaresType(header) {
                     pendingNextLocalBlockParams.removeAll()
-                    pendingGuardElseLocals.removeAll()
                     stack.append(ScopeFrame(isLocalBody: false, locals: []))
                 } else {
                     var locals = pendingNextLocalBlockParams
                     pendingNextLocalBlockParams.removeAll()
-                    let postClose = pendingGuardElseLocals
-                    pendingGuardElseLocals.removeAll()
                     locals.formUnion(extractFuncOrForParameters(fromHeader: header))
                     locals.formUnion(extractClosureParameters(chars: chars, openBraceIdx: i, limit: chars.count))
-                    stack.append(ScopeFrame(isLocalBody: true, locals: locals, postCloseLocals: postClose))
+                    stack.append(ScopeFrame(isLocalBody: true, locals: locals))
                 }
                 lastBoundary = i + 1
                 i += 1
@@ -87,32 +98,81 @@ enum BindingLexicalAnalyzer {
                     }
                 }
                 pendingNextLocalBlockParams.removeAll()
-                pendingGuardElseLocals.removeAll()
                 lastBoundary = i + 1
                 i += 1
                 continue
             }
             if ch == ";" {
+                let topIdx = stack.count - 1
+                switch stack[topIdx].guardPhase {
+                case .inConditions(_, _, 0, 0), .awaitingElseBrace:
+                    stack[topIdx].guardPhase = .none
+                case .none, .inConditions:
+                    break
+                }
                 lastBoundary = i + 1
                 i += 1
                 continue
+            }
+            let topIdx = stack.count - 1
+            if case .inConditions(var condLocals, var clauseLocals, var parenDepth, var bracketDepth) = stack[topIdx].guardPhase {
+                if ch == "(" {
+                    parenDepth += 1
+                    stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
+                    i += 1
+                    continue
+                }
+                if ch == ")" {
+                    parenDepth = max(0, parenDepth - 1)
+                    stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
+                    i += 1
+                    continue
+                }
+                if ch == "[" {
+                    bracketDepth += 1
+                    stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
+                    i += 1
+                    continue
+                }
+                if ch == "]" {
+                    bracketDepth = max(0, bracketDepth - 1)
+                    stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
+                    i += 1
+                    continue
+                }
+                if ch == ",", parenDepth == 0, bracketDepth == 0 {
+                    condLocals.formUnion(clauseLocals)
+                    clauseLocals.removeAll()
+                    stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
+                    i += 1
+                    continue
+                }
             }
             if isIdentStartChar(ch) {
                 var end = i + 1
                 while end < limit, isIdentChar(chars[end]) { end += 1 }
                 let token = String(chars[i..<end])
                 let precededByDot = i > 0 && chars[i - 1] == "."
-                if !precededByDot, token == "let" || token == "var" {
-                    let declared = extractDeclaredIdentifiers(chars: chars, afterKeywordIdx: end, limit: limit)
-                    switch bindingStatementKind(chars: chars, boundary: lastBoundary, keywordStart: i) {
-                    case .guardStmt:
-                        pendingGuardElseLocals.formUnion(declared)
-                    case .ifOrWhile:
-                        pendingNextLocalBlockParams.formUnion(declared)
-                    case .normal:
-                        if var top = stack.popLast() {
-                            if top.isLocalBody { top.locals.formUnion(declared) }
-                            stack.append(top)
+                if !precededByDot {
+                    if token == "guard", case .none = stack[topIdx].guardPhase {
+                        stack[topIdx].guardPhase = .inConditions(condLocals: [], clauseLocals: [], parenDepth: 0, bracketDepth: 0)
+                    } else if token == "else", case .inConditions(let condLocals, let clauseLocals, 0, 0) = stack[topIdx].guardPhase {
+                        stack[topIdx].guardPhase = .awaitingElseBrace(postCloseLocals: condLocals.union(clauseLocals))
+                    } else if token == "let" || token == "var" {
+                        let declared = extractDeclaredIdentifiers(chars: chars, afterKeywordIdx: end, limit: limit)
+                        if case .inConditions(let condLocals, var clauseLocals, 0, 0) = stack[topIdx].guardPhase {
+                            clauseLocals.formUnion(declared)
+                            stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: 0, bracketDepth: 0)
+                        } else {
+                            switch bindingStatementKind(chars: chars, boundary: lastBoundary, keywordStart: i) {
+                            case .ifOrWhile:
+                                pendingNextLocalBlockParams.formUnion(declared)
+                            case .normal:
+                                if var top = stack.popLast() {
+                                    if top.isLocalBody { top.locals.formUnion(declared) }
+                                    stack.append(top)
+                                }
+                            }
                         }
                     }
                 }
@@ -121,7 +181,12 @@ enum BindingLexicalAnalyzer {
             }
             i += 1
         }
-        return stack.reduce(into: Set<String>()) { $0.formUnion($1.locals) }
+        return stack.reduce(into: Set<String>()) { result, frame in
+            result.formUnion(frame.locals)
+            if case .inConditions(let condLocals, _, _, _) = frame.guardPhase {
+                result.formUnion(condLocals)
+            }
+        }
     }
 
     private static func headerDeclaresType(_ header: [Character]) -> Bool {
@@ -168,7 +233,6 @@ enum BindingLexicalAnalyzer {
             var end = i + 1
             while end < prefix.count, isIdentChar(prefix[end]) { end += 1 }
             let token = String(prefix[i..<end])
-            if token == "guard" { return .guardStmt }
             if token == "if" || token == "while" { return .ifOrWhile }
             i = end
         }
