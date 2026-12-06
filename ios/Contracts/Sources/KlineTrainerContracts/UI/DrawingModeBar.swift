@@ -98,6 +98,11 @@ struct DrawingBottomBar: View {
                         }
                     )
                 }
+                .onChange(of: showingBulkHideMenu) { _, isPresented in
+                    if !isPresented {
+                        suppressNextHideTap = false
+                    }
+                }
             }
             Spacer(minLength: 4)
             Button(action: onToggleSettings) { Image(systemName: "gearshape") }

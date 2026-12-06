@@ -138,6 +138,9 @@ struct DrawingInteractionUISourceGuardTests {
         // Key 6 长按菜单独立可用性：不得在挂长按手势的按钮/容器上直接加 .disabled(!hideTapEnabled)
         #expect(!bar.contains(squeeze(".disabled(!hideTapEnabled)")),
                 "Key 6 不得用 .disabled(!hideTapEnabled) 阻断长按全显/全隐菜单")
+        #expect(bar.contains(squeeze(".onChange(of: showingBulkHideMenu)")) &&
+                bar.contains(squeeze("suppressNextHideTap = false")),
+                "Key 6 必须在批量隐藏浮层关闭时复位 suppressNextHideTap，防止取消 touch-up 后吞掉下一次短按")
         #expect(bulkMenu.components(separatedBy: "Button").count - 1 == 2,
                 "ReviewBulkHideMenu 按钮数不是 2（全部显示/全部隐藏）")
         // 折线画制 4 键底栏

@@ -1827,14 +1827,10 @@ extension TrainingEngine {
     // ⚠️ 存储属性 `drawingUndoEntry` 本身声明在类体里（`:30` 附近，extension 不能加存储属性）；
     //    本 extension 与它同文件，靠 `private` 的同文件可见性直接读写。
 
-    /// ④↩ 亮的条件（D78）：**不在复盘模式**、且栈非空**且**栈顶尚未被撤销。
+    /// ④↩ 亮的条件（D78 + P5 D211）：栈非空**且**栈顶尚未被撤销（活跃态与复盘态统一启用，复盘态经 `applyUndoEntry` 按层路由至 `reviewDrawings` / `loadedReviewHiddenIds`）。
     /// ⚠️ **与选中态无关、与几何无关** —— 撤销是会话级操作，不需要选中任何线，也不需要那条线
     ///    此刻看得见。这是本片唯一**不**共享 `selectionGeometryVisible` 的底栏判据，属**刻意不对称**，
     ///    后人不要"顺手统一"（D78 逐字）。
-    /// ⚠️ 整支终审 Minor-2：`flow.mode != .review` 与动作入口 `undoDrawing()` 同口径（N-O，D34
-    ///    纵深防御）——**不要**以为「今天复盘态底栏被另一条与撤销无关的渲染条件挡住了」就把这句省掉。
-    ///    没有它，复盘模式下若栈非空，谓词会是 true 而动作恒 false = 按钮亮着但点了没反应，
-    ///    正是本仓反复强调「不 ship 未接线按钮」要防的形态；渲染条件一旦被改动就直接可达。
     var canUndoDrawing: Bool { drawingUndoEntry.map { !$0.isUndone } ?? false }
 
     /// ⑤↪ 亮的条件（D78）：存在一个**已被撤销**的栈顶。理由同上，刻意不对称。
