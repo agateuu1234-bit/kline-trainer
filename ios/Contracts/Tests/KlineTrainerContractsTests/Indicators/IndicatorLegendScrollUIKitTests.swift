@@ -436,29 +436,35 @@ struct IndicatorLegendScrollUIKitTests {
         let paddedBadge = AxisGridLayout.periodLabel(period: .m3, frames: ChartPanelFrames.split(in: bounds, subChartCount: 0)).rect.insetBy(dx: -2, dy: -2)
         let wideItem = IndicatorLegendItem(text: String(repeating: "█", count: 60), colorRole: .slot(9))
         let rows = (0..<10).map { IndicatorLegendRow(items: [wideItem], frame: CGRect(x: 6, y: 4 + CGFloat($0) * 16, width: 310, height: 14)) }
-        let refLegend = IndicatorLegendData(
-            mainItems: [wideItem], subChartRows: [], mainRows: [IndicatorLegendRow(items: [], frame: rows[0].frame)],
+        let emptyRows = rows.map { IndicatorLegendRow(items: [], frame: $0.frame) }
+        let textFreeView = Self.makeCompactPeriodView(bounds: bounds, legend: IndicatorLegendData(
+            mainItems: [wideItem], subChartRows: [], mainRows: emptyRows,
             mainSafeBandHeight: 37, mainHitRect: bounds, hasMainOverflow: true, isMainExpanded: true
-        )
-        let (refBytes, w, h) = try LegendUIKitHarness.renderView(Self.makeCompactPeriodView(bounds: bounds, legend: refLegend), background: bgColor)
+        ))
         let view = Self.makeCompactPeriodView(bounds: bounds, legend: IndicatorLegendData(
             mainItems: [wideItem], subChartRows: [], mainRows: rows,
             mainSafeBandHeight: 37, mainHitRect: bounds, hasMainOverflow: true, isMainExpanded: true
         ))
+        let (clippedTextFreeZero, w, h) = try LegendUIKitHarness.renderView(textFreeView, background: bgColor)
+        let (unclippedTextFreeZero, _, _) = try LegendUIKitHarness.renderUnclippedLegendReference(view: textFreeView, background: bgColor)
         let (zeroBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
         let (unclippedZeroBytes, _, _) = try LegendUIKitHarness.renderUnclippedLegendReference(view: view, background: bgColor)
+        #expect(textFreeView.scrollExpandedLegend(by: 16))
         #expect(view.scrollExpandedLegend(by: 16))
+        let (clippedTextFreeScrolled, _, _) = try LegendUIKitHarness.renderView(textFreeView, background: bgColor)
+        let (unclippedTextFreeScrolled, _, _) = try LegendUIKitHarness.renderUnclippedLegendReference(view: textFreeView, background: bgColor)
         let (scrolledBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
         let (unclippedScrolledBytes, _, _) = try LegendUIKitHarness.renderUnclippedLegendReference(view: view, background: bgColor)
 
-        #expect(LegendUIKitHarness.countLitPixels(bytes: unclippedZeroBytes, width: w, height: h, bgRGBA: bgRGBA, rect: paddedBadge) > 30)
-        #expect(LegendUIKitHarness.countMismatches(a: refBytes, b: zeroBytes, width: w, height: h, rect: paddedBadge) == 0)
-        #expect(LegendUIKitHarness.countMismatches(a: refBytes, b: scrolledBytes, width: w, height: h, rect: paddedBadge) == 0)
+        #expect(LegendUIKitHarness.countMismatches(a: unclippedTextFreeZero, b: unclippedZeroBytes, width: w, height: h, rect: paddedBadge) > 30)
+        #expect(LegendUIKitHarness.countMismatches(a: unclippedTextFreeScrolled, b: unclippedScrolledBytes, width: w, height: h, rect: paddedBadge) > 30)
+        #expect(LegendUIKitHarness.countMismatches(a: clippedTextFreeZero, b: zeroBytes, width: w, height: h, rect: paddedBadge) == 0)
+        #expect(LegendUIKitHarness.countMismatches(a: clippedTextFreeScrolled, b: scrolledBytes, width: w, height: h, rect: paddedBadge) == 0)
 
         let outsideStrip = CGRect(x: paddedBadge.minX - 24, y: 4, width: 24, height: 14)
         let boundaryColumn = CGRect(x: paddedBadge.minX - 1, y: 4, width: 1, height: 14)
-        #expect(LegendUIKitHarness.countLitPixels(bytes: unclippedZeroBytes, width: w, height: h, bgRGBA: bgRGBA, rect: boundaryColumn) > 0)
-        #expect(LegendUIKitHarness.countLitPixels(bytes: unclippedScrolledBytes, width: w, height: h, bgRGBA: bgRGBA, rect: boundaryColumn) > 0)
+        #expect(LegendUIKitHarness.countMismatches(a: unclippedTextFreeZero, b: unclippedZeroBytes, width: w, height: h, rect: boundaryColumn) > 0)
+        #expect(LegendUIKitHarness.countMismatches(a: unclippedTextFreeScrolled, b: unclippedScrolledBytes, width: w, height: h, rect: boundaryColumn) > 0)
         #expect(LegendUIKitHarness.countMismatches(a: unclippedZeroBytes, b: zeroBytes, width: w, height: h, rect: outsideStrip) == 0)
         #expect(LegendUIKitHarness.countMismatches(a: unclippedScrolledBytes, b: scrolledBytes, width: w, height: h, rect: outsideStrip) == 0)
     }

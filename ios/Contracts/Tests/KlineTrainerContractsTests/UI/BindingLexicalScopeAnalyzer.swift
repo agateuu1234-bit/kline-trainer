@@ -116,6 +116,10 @@ enum BindingLexicalAnalyzer {
             }
             let topIdx = stack.count - 1
             if case .inConditions(var condLocals, var clauseLocals, var parenDepth, var bracketDepth) = stack[topIdx].guardPhase {
+                if ch == "<", let closeAngle = matchingGenericCloseAngle(chars: chars, from: i, limit: chars.count) {
+                    i = min(closeAngle + 1, limit)
+                    continue
+                }
                 if ch == "(" {
                     parenDepth += 1
                     stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
@@ -160,9 +164,9 @@ enum BindingLexicalAnalyzer {
                         stack[topIdx].guardPhase = .awaitingElseBrace(postCloseLocals: condLocals.union(clauseLocals))
                     } else if token == "let" || token == "var" {
                         let declared = extractDeclaredIdentifiers(chars: chars, afterKeywordIdx: end, limit: limit)
-                        if case .inConditions(let condLocals, var clauseLocals, 0, 0) = stack[topIdx].guardPhase {
+                        if case .inConditions(let condLocals, var clauseLocals, let parenDepth, let bracketDepth) = stack[topIdx].guardPhase {
                             clauseLocals.formUnion(declared)
-                            stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: 0, bracketDepth: 0)
+                            stack[topIdx].guardPhase = .inConditions(condLocals: condLocals, clauseLocals: clauseLocals, parenDepth: parenDepth, bracketDepth: bracketDepth)
                         } else {
                             switch bindingStatementKind(chars: chars, boundary: lastBoundary, keywordStart: i) {
                             case .ifOrWhile:
@@ -187,6 +191,35 @@ enum BindingLexicalAnalyzer {
                 result.formUnion(condLocals)
             }
         }
+    }
+
+    private static func matchingGenericCloseAngle(chars: [Character], from openIdx: Int, limit: Int) -> Int? {
+        guard openIdx > 0, isIdentChar(chars[openIdx - 1]) else { return nil }
+        var angleDepth = 1, parenDepth = 0, bracketDepth = 0, k = openIdx + 1
+        let stopKeywords: Set<String> = ["let", "var", "else", "return", "guard", "if"]
+        let validFollow: Set<Character> = ["(", ".", "=", ",", "?", "!", ")", "]", " ", "\n", ":"]
+        while k < limit {
+            let ch = chars[k]
+            if ch == "-" && k + 1 < limit && chars[k + 1] == ">" { k += 2; continue }
+            if ch == ";" || ch == "{" || ch == "}" || ch == "=" { return nil }
+            if ch == "(" { parenDepth += 1 } else if ch == ")" { parenDepth = max(0, parenDepth - 1) }
+            else if ch == "[" { bracketDepth += 1 } else if ch == "]" { bracketDepth = max(0, bracketDepth - 1) }
+            else if ch == "<" { angleDepth += 1 } else if ch == ">" {
+                angleDepth -= 1
+                if angleDepth == 0 {
+                    guard parenDepth == 0 && bracketDepth == 0 else { return nil }
+                    let next = k + 1
+                    return (next >= limit || validFollow.contains(chars[next])) ? k : nil
+                }
+            } else if isIdentStartChar(ch) {
+                var end = k + 1
+                while end < limit, isIdentChar(chars[end]) { end += 1 }
+                if stopKeywords.contains(String(chars[k..<end])) { return nil }
+                k = end; continue
+            }
+            k += 1
+        }
+        return nil
     }
 
     private static func headerDeclaresType(_ header: [Character]) -> Bool {

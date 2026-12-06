@@ -114,5 +114,71 @@ struct BindingLexicalScopeAnalyzerTests {
             in: badGuardSelfInitCapture, fileLabel: "badGuardSelfInitCapture"
         )
         #expect(badSelfInitViolations.count == 1 && badSelfInitViolations[0].contains("onMutate"))
+
+        let badGuardCasePatternElseCapture = """
+        struct S: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let cur = true; let candidate: Result<(Bool) -> Void, Error>? = nil
+                Toggle(isOn: Binding(get: { cur }, set: { val in
+                    guard case .success(let onMutate) = candidate else { onMutate(val); return }
+                    _ = onMutate
+                }))
+            }
+        }
+        """
+        let badCasePatternViolations = SettingsChartIndicatorsSourceGuardTests.validateBindingCalls(
+            in: badGuardCasePatternElseCapture, fileLabel: "badGuardCasePatternElseCapture"
+        )
+        #expect(badCasePatternViolations.count == 1 && badCasePatternViolations[0].contains("onMutate"))
+
+        let goodGuardCasePatternSubsequentAndAfterElse = """
+        struct S: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let cur = true; let candidate: Result<Bool, Error> = .success(true); let mutate = onMutate
+                Toggle(isOn: Binding(get: { cur }, set: { val in
+                    guard case .success(let flag) = candidate, flag else { return }
+                    mutate(val)
+                }))
+            }
+        }
+        """
+        #expect(SettingsChartIndicatorsSourceGuardTests.validateBindingCalls(
+            in: goodGuardCasePatternSubsequentAndAfterElse, fileLabel: "goodGuardCasePatternSubsequentAndAfterElse"
+        ).isEmpty)
+
+        let badGuardGenericTypedSelfInit = """
+        struct S: View {
+            let value: Result<Bool, Error>?
+            var body: some View {
+                let cur = true
+                Toggle(isOn: Binding(get: { cur }, set: { _ in
+                    guard let value: Result<Bool, Error> = value else { return }
+                    _ = value
+                }))
+            }
+        }
+        """
+        let badGenericSelfInitViolations = SettingsChartIndicatorsSourceGuardTests.validateBindingCalls(
+            in: badGuardGenericTypedSelfInit, fileLabel: "badGuardGenericTypedSelfInit"
+        )
+        #expect(badGenericSelfInitViolations.count == 1 && badGenericSelfInitViolations[0].contains("value"))
+
+        let goodGuardGenericTypedSubsequentCondition = """
+        struct S: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let cur = true; let cand: Result<Bool, Error>? = nil; let mutate = onMutate
+                Toggle(isOn: Binding(get: { cur }, set: { val in
+                    guard let flag: Result<Bool, Error> = cand, case .success(true) = flag else { return }
+                    mutate(val)
+                }))
+            }
+        }
+        """
+        #expect(SettingsChartIndicatorsSourceGuardTests.validateBindingCalls(
+            in: goodGuardGenericTypedSubsequentCondition, fileLabel: "goodGuardGenericTypedSubsequentCondition"
+        ).isEmpty)
     }
 }
