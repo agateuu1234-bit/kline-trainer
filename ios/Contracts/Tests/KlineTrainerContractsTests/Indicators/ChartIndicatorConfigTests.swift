@@ -409,3 +409,43 @@ struct ChartIndicatorConfigTests {
         #expect(main.sar.isEnabled == true)
     }
 }
+
+@Suite("IndicatorNumericInputRow 直输解析与钳制")
+struct IndicatorNumericInputConfigTests {
+
+    @Test("IndicatorNumericInputRow 整数直输解析、范围钳制与非法输入回落")
+    func numericInputParseAndClampInt() {
+        let range = 2...500
+        #expect(IndicatorNumericInputRow.parseAndClampInt("20", fallback: 10, range: range) == 20)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("  66 \n", fallback: 10, range: range) == 66)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("0", fallback: 10, range: range) == 2)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("-15", fallback: 10, range: range) == 2)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("999", fallback: 10, range: range) == 500)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("", fallback: 14, range: range) == 14)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("   ", fallback: 14, range: range) == 14)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("abc", fallback: 14, range: range) == 14)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("12.5", fallback: 14, range: range) == 14)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("999999999999999999999", fallback: 14, range: range) == 14)
+        #expect(IndicatorNumericInputRow.parseAndClampInt("bad", fallback: 1, range: range) == 2)
+    }
+
+    @Test("IndicatorNumericInputRow 浮点直输解析、精度规整、NaN/Inf 拒收与回落")
+    func numericInputParseAndClampDouble() {
+        let bollRange = BOLLConfig.minMultiplier...BOLLConfig.maxMultiplier
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("2.5", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.5)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble(" 2.345 ", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.35)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("0.01", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 0.1)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("-3.0", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 0.1)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("12.8", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 5.0)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.0)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("abc", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.0)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("NaN", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.0)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("inf", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.0)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("-Infinity", fallback: 2.0, range: bollRange, decimalPlaces: 2) == 2.0)
+
+        let sarStepRange = SARConfig.minAFStep...SARConfig.maxAFStep
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("0.025", fallback: 0.02, range: sarStepRange, decimalPlaces: 3) == 0.025)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("0.0246", fallback: 0.02, range: sarStepRange, decimalPlaces: 3) == 0.025)
+        #expect(IndicatorNumericInputRow.parseAndClampDouble("0.001", fallback: 0.02, range: sarStepRange, decimalPlaces: 3) == 0.005)
+    }
+}
