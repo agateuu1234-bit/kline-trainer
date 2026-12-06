@@ -33,7 +33,7 @@ struct MainChartIndicatorEditorSection: View {
     let main: MainChartIndicatorConfig
     let enabled: Bool
     let scheme: AppColorScheme
-    let onMutate: @MainActor @Sendable (@Sendable (inout MainChartIndicatorConfig) -> Void) -> Void
+    let onMutate: ((inout MainChartIndicatorConfig) -> Void) -> Void
 
     @State private var selectedTab: MainIndicatorTab = .ma
     @Environment(\.colorScheme) private var colorScheme
@@ -287,7 +287,7 @@ private extension SettingsChartIndicatorsView {
         )
     }
 
-    func applyDraftChange(_ mutate: @Sendable (inout ChartIndicatorConfig) -> Void) {
+    func applyDraftChange(_ mutate: (inout ChartIndicatorConfig) -> Void) {
         guard isEditingEnabled else { return }
         var updated = draftConfig
         mutate(&updated)
@@ -350,7 +350,7 @@ private extension SettingsChartIndicatorsView {
 }
 
 extension MainChartIndicatorConfig {
-    func mutated(by mutate: @Sendable (inout MainChartIndicatorConfig) -> Void) -> MainChartIndicatorConfig {
+    func mutated(by mutate: (inout MainChartIndicatorConfig) -> Void) -> MainChartIndicatorConfig {
         var copy = self
         mutate(&copy)
         return copy

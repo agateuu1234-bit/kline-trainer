@@ -5,8 +5,8 @@ struct IndicatorLineSlotRow: View {
     let line: MovingAverageLineConfig
     let enabled: Bool
     let scheme: AppColorScheme
-    let onToggle: @MainActor @Sendable (Bool) -> Void
-    let onChangePeriod: @MainActor @Sendable (Int) -> Void
+    let onToggle: (Bool) -> Void
+    let onChangePeriod: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -16,7 +16,7 @@ struct IndicatorLineSlotRow: View {
                 .fill(IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: line.colorIndex, scheme: scheme)))
                 .frame(width: 9, height: 9)
 
-            Toggle(isOn: Binding(get: { line.isEnabled }, set: onToggle)) {
+            Toggle(isOn: Binding(get: { line.isEnabled }, set: { onToggle($0) })) {
                 Text("\(prefix)\(line.period)")
                     .font(.system(size: 13.5, weight: .semibold))
                     .monospacedDigit()
@@ -26,7 +26,7 @@ struct IndicatorLineSlotRow: View {
             .disabled(!enabled)
 
             Stepper(
-                value: Binding(get: { line.period }, set: onChangePeriod),
+                value: Binding(get: { line.period }, set: { onChangePeriod($0) }),
                 in: ChartIndicatorConfig.periodRange
             ) {
                 EmptyView()
@@ -43,7 +43,7 @@ struct IndicatorIntStepperRow: View {
     let value: Int
     let range: ClosedRange<Int>
     let enabled: Bool
-    let onChange: @MainActor @Sendable (Int) -> Void
+    let onChange: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -60,7 +60,7 @@ struct IndicatorIntStepperRow: View {
                 .frame(minWidth: 32, alignment: .trailing)
             Stepper(
                 title,
-                value: Binding(get: { value }, set: onChange),
+                value: Binding(get: { value }, set: { onChange($0) }),
                 in: range
             )
             .labelsHidden()
@@ -74,7 +74,7 @@ struct SettingsChartIndicatorsSubChartEditor: View {
     let enabled: Bool
     let scheme: AppColorScheme
     let compact: Bool
-    let onMutate: @MainActor @Sendable (@Sendable (inout ChartIndicatorConfig) -> Void) -> Void
+    let onMutate: ((inout ChartIndicatorConfig) -> Void) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -124,14 +124,14 @@ private extension SettingsChartIndicatorsSubChartEditor {
     func slotPickerRow(
         title: String,
         selection: SubChartIndicatorType,
-        onSelect: @escaping @MainActor @Sendable (SubChartIndicatorType) -> Void
+        onSelect: @escaping (SubChartIndicatorType) -> Void
     ) -> some View {
         HStack {
             Text(title)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
             Spacer()
-            Picker(title, selection: Binding(get: { selection }, set: onSelect)) {
+            Picker(title, selection: Binding(get: { selection }, set: { onSelect($0) })) {
                 ForEach(SubChartIndicatorType.allCases) { option in
                     Text(option.displayName).tag(option)
                 }

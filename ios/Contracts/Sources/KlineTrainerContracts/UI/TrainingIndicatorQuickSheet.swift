@@ -88,7 +88,7 @@ private extension TrainingIndicatorQuickSheet {
         )
     }
 
-    func updateConfig(_ mutate: @Sendable (inout ChartIndicatorConfig) -> Void) {
+    func updateConfig(_ mutate: (inout ChartIndicatorConfig) -> Void) {
         var next = draftConfig
         mutate(&next)
         let normalized = next.normalized()
