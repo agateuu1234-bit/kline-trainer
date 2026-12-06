@@ -52,23 +52,34 @@ public enum RenderStateBuilder {
         let tick = engine.tick.globalTickIndex
         let m3 = engine.allCandles[.m3]
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3) else { return .empty }
-        let viewport = makeViewport(panelState: panelState, candles: candles, tick: tick, bounds: bounds, m3: m3)
-        // 聚合感知 reveal（spec 2026-06-15-aggregate-aware-reveal）：进行中聚合 K 线（可见且 endGlobalIndex>tick）
-        // 用已揭示 m3 partial 合成；**就地改 base-indexed slice**（ArraySlice COW 仅拷可见窗口 ≤target、保 base 索引
-        // slice.startIndex==viewport.startIndex，engine.allCandles 不变，codex R3-H：不拷全 period 数组）+ 重算 priceRange（R1-H2）。
-        var renderViewport = viewport
+        let config = engine.chartIndicatorConfig.normalized()
+        let frames = ChartPanelFrames.split(in: bounds, subChartCount: config.subChartCount)
+        let viewport = makeViewport(
+            panelState: panelState, candles: candles, tick: tick, bounds: bounds, m3: m3, mainChartFrame: frames.mainChart)
         var slice = candles[viewport.startIndex ..< viewport.startIndex + viewport.visibleCount]
         let lastVisibleIdx = viewport.startIndex + viewport.visibleCount - 1
-        if lastVisibleIdx == currentIdx, candles[currentIdx].endGlobalIndex > tick,
-           let m3, m3.indices.contains(tick) {
+        let synthesizedPartial: KLineCandle?
+        if candles[currentIdx].endGlobalIndex > tick, let m3, m3.indices.contains(tick) {
             let prev = currentIdx > 0 ? candles[currentIdx - 1] : nil
-            slice[currentIdx] = PartialAggregateCandle.synthesize(
+            synthesizedPartial = PartialAggregateCandle.synthesize(
                 original: candles[currentIdx], previousCandle: prev, m3: m3, tick: tick)
-            renderViewport = ChartViewport(
-                startIndex: viewport.startIndex, visibleCount: viewport.visibleCount,
-                pixelShift: viewport.pixelShift, geometry: viewport.geometry,
-                priceRange: PriceRange.calculate(from: slice), mainChartFrame: viewport.mainChartFrame)
+        } else {
+            synthesizedPartial = nil
         }
+        if lastVisibleIdx == currentIdx, let synthesizedPartial {
+            slice[currentIdx] = synthesizedPartial
+        }
+        let visibleRange = viewport.startIndex ..< (viewport.startIndex + viewport.visibleCount)
+        let snapshot = engine.indicatorCache.snapshot(
+            for: panel, period: panelState.period, currentIdx: currentIdx,
+            candles: candles[0...currentIdx], config: config, lastCandleOverride: synthesizedPartial)
+        let visibleOverlayValues = IndicatorRenderDataBuilder.collectVisibleMainOverlayValues(
+            snapshot: snapshot, config: config, visibleIndices: visibleRange)
+        let renderViewport = ChartViewport(
+            startIndex: viewport.startIndex, visibleCount: viewport.visibleCount,
+            pixelShift: viewport.pixelShift, geometry: viewport.geometry,
+            priceRange: PriceRange.calculate(from: slice, overlayValues: visibleOverlayValues),
+            mainChartFrame: frames.mainChart)
         // C3-C6 渲染收口（modules L1443-1452 字面）：volume 含 0 下界、macd 全 nil/零 fallback。
         let volumeRange = NonDegenerateRange.make(
             values: [0.0] + slice.map { Double($0.volume) }, fallback: 0.0...1.0)
@@ -156,9 +167,12 @@ public enum RenderStateBuilder {
             }
             return pendingAnchors.count - 1
         }()
+        let indicatorOutputs = buildIndicatorRenderOutputs(
+            config: config, snapshot: snapshot, slice: slice, visibleRange: visibleRange,
+            currentIdx: currentIdx, renderViewport: renderViewport, frames: frames, crosshair: crosshair)
         return KLineRenderState(
             panel: panelState,
-            frames: ChartPanelFrames.split(in: bounds),
+            frames: frames,
             viewport: renderViewport,
             visibleCandles: slice,
             volumeRange: volumeRange,
@@ -178,7 +192,39 @@ public enum RenderStateBuilder {
             resolvedMarkers: resolvedMarkers,
             timeRulerDays: timeRulerDays,
             nodelessDragPreview: nodelessPreview,
-            editingTextDrawingID: editingTextDrawingID)
+            editingTextDrawingID: editingTextDrawingID,
+            mainOverlayData: indicatorOutputs.mainOverlay,
+            subCharts: indicatorOutputs.subCharts,
+            indicatorLegend: indicatorOutputs.legend)
+    }
+
+    private static func buildIndicatorRenderOutputs(
+        config: ChartIndicatorConfig,
+        snapshot: PanelIndicatorSnapshot,
+        slice: ArraySlice<KLineCandle>,
+        visibleRange: Range<Int>,
+        currentIdx: Int,
+        renderViewport: ChartViewport,
+        frames: ChartPanelFrames,
+        crosshair: CGPoint?
+    ) -> (mainOverlay: MainChartOverlayData, subCharts: [SubChartRenderData], legend: IndicatorLegendData) {
+        let mapper = CoordinateMapper(viewport: renderViewport, displayScale: 2.0)
+        let mainOverlay = IndicatorRenderDataBuilder.buildMainOverlay(
+            snapshot: snapshot, config: config, visibleIndices: visibleRange, mapper: mapper)
+        let subCharts = IndicatorRenderDataBuilder.buildSubCharts(
+            snapshot: snapshot, config: config, candles: slice, viewport: renderViewport,
+            panelFrames: frames, displayScale: 2.0)
+        let focusIndex: Int
+        if visibleRange.isEmpty {
+            focusIndex = currentIdx
+        } else if let crosshair {
+            focusIndex = min(max(mapper.nearestIndex(forX: crosshair.x), visibleRange.lowerBound), visibleRange.upperBound - 1)
+        } else {
+            focusIndex = visibleRange.upperBound - 1
+        }
+        let legend = IndicatorLegendLayout.build(
+            config: config, snapshot: snapshot, focusIndex: focusIndex, panelFrames: frames)
+        return (mainOverlay, subCharts, legend)
     }
 
     @MainActor
@@ -503,8 +549,9 @@ public enum RenderStateBuilder {
     /// **前置约束**：`candles` 非空、`bounds.width > 0`（调用方 make/visibleCandleRange 已守 .empty/空）。
     /// 支持 autoTracking（offset=0）与 freeScrolling（非零 offset 分解 + 边界饱和）；C8b H1 handler 复用点。
     static func makeViewport(panelState: PanelViewState, candles: [KLineCandle],
-                             tick: Int, bounds: CGRect, m3: [KLineCandle]? = nil) -> ChartViewport {
-        let mainFrame = ChartPanelFrames.split(in: bounds).mainChart
+                             tick: Int, bounds: CGRect, m3: [KLineCandle]? = nil,
+                             mainChartFrame: CGRect? = nil) -> ChartViewport {
+        let mainFrame = mainChartFrame ?? ChartPanelFrames.split(in: bounds).mainChart
         let count = candles.count
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3) else {
             return ChartViewport(startIndex: 0, visibleCount: 0, pixelShift: 0,

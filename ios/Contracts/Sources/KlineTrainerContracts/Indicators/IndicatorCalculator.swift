@@ -197,7 +197,7 @@ public enum IndicatorCalculator {
         var upper = [Double?](repeating: nil, count: n)
         var mid = [Double?](repeating: nil, count: n)
         var lower = [Double?](repeating: nil, count: n)
-        guard n > 0, period >= 2, multiplier.isFinite, multiplier > 0 else {
+        guard n > 0, period >= 2, n >= period, multiplier.isFinite, multiplier > 0 else {
             return BOLLIndicatorSeries(period: period, multiplier: multiplier, upper: upper, mid: mid, lower: lower)
         }
         let closes = window.closes()

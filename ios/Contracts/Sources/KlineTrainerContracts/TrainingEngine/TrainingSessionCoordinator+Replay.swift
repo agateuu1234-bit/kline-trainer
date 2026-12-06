@@ -181,6 +181,7 @@ extension TrainingSessionCoordinator {
                 initialCashBalance: record.totalCapital
             )
             seedDrawingGlobalDefaults(on: engine)
+            seedChartIndicatorConfig(on: engine)
             setActiveSessionCore(reader: reader, engine: engine, file: file)
             activeStartedAt = now()
             setActiveSessionKey(nil)
@@ -209,6 +210,7 @@ extension TrainingSessionCoordinator {
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))
         }
         seedDrawingGlobalDefaults(on: engine)
+        seedChartIndicatorConfig(on: engine)
         setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
         setActiveRecord(record)
         activeStartedAt = pending.startedAt

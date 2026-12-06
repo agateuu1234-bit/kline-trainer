@@ -96,6 +96,10 @@ public final class TrainingSessionCoordinator {
         engine.drawingSession.seedGlobalDefaults(settings.settings.drawingGlobalDefaults)
     }
 
+    func seedChartIndicatorConfig(on engine: TrainingEngine) {
+        engine.chartIndicatorConfig = settings.settings.chartIndicatorConfig.normalized()
+    }
+
     func captureReplayBaseline(from engine: TrainingEngine) {
         replayBaseline = ReplayBaseline.capture(from: engine)
     }
@@ -168,6 +172,7 @@ public final class TrainingSessionCoordinator {
         do {
             let engine = try makeResumedNormalEngine(pending: pending, loaded: loaded)
             seedDrawingGlobalDefaults(on: engine)
+            seedChartIndicatorConfig(on: engine)
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = pending.startedAt
             activeSessionKey = pending.sessionKey

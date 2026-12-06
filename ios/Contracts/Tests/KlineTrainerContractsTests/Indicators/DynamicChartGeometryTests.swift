@@ -114,7 +114,6 @@ struct DynamicChartGeometryTests {
                 candles: bars[...],
                 viewport: vp,
                 panelFrames: frames1,
-                scheme: .dark,
                 displayScale: 2.0
             )
             #expect(renderData.count == 1)

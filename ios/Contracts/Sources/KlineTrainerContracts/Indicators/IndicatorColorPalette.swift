@@ -6,6 +6,50 @@ import UIKit
 import SwiftUI
 #endif
 
+/// 指标颜色语义角色：RenderState 存角色而非已解析 RGB，以便深浅主题切换仅触发 `setNeedsDisplay()` 时实时取色。
+public enum IndicatorColorRole: Equatable, Hashable, Sendable {
+    case slot(Int)
+    case bollUpper
+    case bollMid
+    case bollLower
+    case macdDIF
+    case macdDEA
+    case macdBarPositive
+    case macdBarNegative
+    case candleUp
+    case candleDown
+    case kdjK
+    case kdjD
+    case kdjJ
+    case atr
+    case obv
+    case obvMA
+    case text
+
+    public func rgba(for scheme: AppColorScheme) -> AppColorRGBA {
+        let palette = scheme == .dark ? AppPalette.dark : AppPalette.light
+        switch self {
+        case .slot(let idx):       return IndicatorColorPalette.slotColor(index: idx, scheme: scheme)
+        case .bollUpper:           return IndicatorColorPalette.bollUpper(scheme: scheme)
+        case .bollMid:             return IndicatorColorPalette.bollMid(scheme: scheme)
+        case .bollLower:           return IndicatorColorPalette.bollLower(scheme: scheme)
+        case .macdDIF:             return IndicatorColorPalette.macdDIF(scheme: scheme)
+        case .macdDEA:             return IndicatorColorPalette.macdDEA(scheme: scheme)
+        case .macdBarPositive:     return palette.macdBarPositive
+        case .macdBarNegative:     return palette.macdBarNegative
+        case .candleUp:            return palette.candleUp
+        case .candleDown:          return palette.candleDown
+        case .kdjK:                return IndicatorColorPalette.kdjK(scheme: scheme)
+        case .kdjD:                return IndicatorColorPalette.kdjD(scheme: scheme)
+        case .kdjJ:                return IndicatorColorPalette.kdjJ(scheme: scheme)
+        case .atr:                 return IndicatorColorPalette.atr(scheme: scheme)
+        case .obv:                 return IndicatorColorPalette.obv(scheme: scheme)
+        case .obvMA:               return IndicatorColorPalette.obvMA(scheme: scheme)
+        case .text:                return palette.text
+        }
+    }
+}
+
 /// 指标线深浅两套主题配色（全部通过 WCAG >= 3.0 对比度校验）。
 public enum IndicatorColorPalette {
 

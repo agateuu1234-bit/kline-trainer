@@ -33,15 +33,19 @@ public enum IndicatorPolylineBuilder {
 
 public struct MainOverlayPolyline: Equatable, Sendable {
     public let label: String
-    public let color: AppColorRGBA
+    public let colorRole: IndicatorColorRole
     public let segments: [[CGPoint]]
     public let dashPattern: [CGFloat]?
 
-    public init(label: String, color: AppColorRGBA, segments: [[CGPoint]], dashPattern: [CGFloat]? = nil) {
+    public init(label: String, colorRole: IndicatorColorRole, segments: [[CGPoint]], dashPattern: [CGFloat]? = nil) {
         self.label = label
-        self.color = color
+        self.colorRole = colorRole
         self.segments = segments
         self.dashPattern = dashPattern
+    }
+
+    public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
+        colorRole.rgba(for: scheme)
     }
 }
 
@@ -74,25 +78,33 @@ public struct MainChartOverlayData: Equatable, Sendable {
 
 public struct SubChartBarItem: Equatable, Sendable {
     public let rect: CGRect
-    public let color: AppColorRGBA
+    public let colorRole: IndicatorColorRole
 
-    public init(rect: CGRect, color: AppColorRGBA) {
+    public init(rect: CGRect, colorRole: IndicatorColorRole) {
         self.rect = rect
-        self.color = color
+        self.colorRole = colorRole
+    }
+
+    public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
+        colorRole.rgba(for: scheme)
     }
 }
 
 public struct SubChartPolyline: Equatable, Sendable {
-    public let color: AppColorRGBA
+    public let colorRole: IndicatorColorRole
     public let segments: [[CGPoint]]
     public let lineWidth: CGFloat
     public let dashPattern: [CGFloat]?
 
-    public init(color: AppColorRGBA, segments: [[CGPoint]], lineWidth: CGFloat = 1.25, dashPattern: [CGFloat]? = nil) {
-        self.color = color
+    public init(colorRole: IndicatorColorRole, segments: [[CGPoint]], lineWidth: CGFloat = 1.25, dashPattern: [CGFloat]? = nil) {
+        self.colorRole = colorRole
         self.segments = segments
         self.lineWidth = lineWidth
         self.dashPattern = dashPattern
+    }
+
+    public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
+        colorRole.rgba(for: scheme)
     }
 }
 
@@ -176,7 +188,6 @@ public enum IndicatorRenderDataBuilder {
         config: ChartIndicatorConfig,
         visibleIndices: Range<Int>,
         mapper: CoordinateMapper,
-        scheme: AppColorScheme,
         displayScale: CGFloat = 2.0
     ) -> MainChartOverlayData {
         let norm = config.normalized()
@@ -185,7 +196,7 @@ public enum IndicatorRenderDataBuilder {
         let maPolys = snapshot.mainMA.map { series in
             makeMainPolyline(
                 label: "MA\(series.config.period)",
-                color: IndicatorColorPalette.slotColor(index: series.config.colorIndex, scheme: scheme),
+                colorRole: .slot(series.config.colorIndex),
                 values: series.values,
                 indices: visibleIndices,
                 mapper: mapper,
@@ -195,7 +206,7 @@ public enum IndicatorRenderDataBuilder {
         let emaPolys = snapshot.mainEMA.map { series in
             makeMainPolyline(
                 label: "EMA\(series.config.period)",
-                color: IndicatorColorPalette.slotColor(index: series.config.colorIndex, scheme: scheme),
+                colorRole: .slot(series.config.colorIndex),
                 values: series.values,
                 indices: visibleIndices,
                 mapper: mapper,
@@ -206,11 +217,11 @@ public enum IndicatorRenderDataBuilder {
         if let boll = snapshot.boll {
             let dash = MainChartLayout.dashPattern(displayScale: max(1, displayScale))
             bollPolys = [
-                makeMainPolyline(label: "UPPER", color: IndicatorColorPalette.bollUpper(scheme: scheme),
+                makeMainPolyline(label: "UPPER", colorRole: .bollUpper,
                                  values: boll.upper, indices: visibleIndices, mapper: mapper, dash: dash),
-                makeMainPolyline(label: "MID", color: IndicatorColorPalette.bollMid(scheme: scheme),
+                makeMainPolyline(label: "MID", colorRole: .bollMid,
                                  values: boll.mid, indices: visibleIndices, mapper: mapper, dash: nil),
-                makeMainPolyline(label: "LOWER", color: IndicatorColorPalette.bollLower(scheme: scheme),
+                makeMainPolyline(label: "LOWER", colorRole: .bollLower,
                                  values: boll.lower, indices: visibleIndices, mapper: mapper, dash: dash)
             ]
         }
@@ -229,7 +240,6 @@ public enum IndicatorRenderDataBuilder {
         candles: ArraySlice<KLineCandle>,
         viewport: ChartViewport,
         panelFrames: ChartPanelFrames,
-        scheme: AppColorScheme,
         displayScale: CGFloat
     ) -> [SubChartRenderData] {
         let activeTypes = config.normalized().activeSubCharts
@@ -248,7 +258,6 @@ public enum IndicatorRenderDataBuilder {
                 indices: indices,
                 viewport: viewport,
                 frame: frame,
-                scheme: scheme,
                 displayScale: displayScale
             )
         }
@@ -262,7 +271,6 @@ public enum IndicatorRenderDataBuilder {
         indices: Range<Int>,
         viewport: ChartViewport,
         frame: CGRect,
-        scheme: AppColorScheme,
         displayScale: CGFloat
     ) -> SubChartRenderData {
         let range = computeRange(series: series, indices: indices)
@@ -278,7 +286,6 @@ public enum IndicatorRenderDataBuilder {
             candles: candles,
             indices: indices,
             mapper: mapper,
-            scheme: scheme,
             displayScale: displayScale
         )
         let refLines = SubChartAxisLayout.referenceLines(for: type, frame: frame, range: range, displayScale: displayScale)
@@ -334,43 +341,39 @@ public enum IndicatorRenderDataBuilder {
         candles: ArraySlice<KLineCandle>,
         indices: Range<Int>,
         mapper: IndicatorMapper,
-        scheme: AppColorScheme,
         displayScale: CGFloat
     ) -> ([SubChartBarItem], [SubChartPolyline], CGFloat?) {
-        let palette = scheme == .dark ? AppPalette.dark : AppPalette.light
         switch series {
         case .vol(let vol):
-            let bars = buildVolBars(vol.volumes, candles: candles, indices: indices, mapper: mapper, palette: palette, displayScale: displayScale)
+            let bars = buildVolBars(vol.volumes, candles: candles, indices: indices, mapper: mapper, displayScale: displayScale)
             let lines = vol.maLines.map { line in
-                makeSubPolyline(color: IndicatorColorPalette.slotColor(index: line.config.colorIndex, scheme: scheme),
-                                values: line.values, indices: indices, mapper: mapper)
+                makeSubPolyline(colorRole: .slot(line.config.colorIndex), values: line.values, indices: indices, mapper: mapper)
             }
             return (bars, lines, nil)
         case .macd(let macd):
             let zeroY = mapper.valueToY(0)
-            let bars = buildMacdBars(macd.bar, indices: indices, mapper: mapper, palette: palette, zeroY: zeroY, displayScale: displayScale)
+            let bars = buildMacdBars(macd.bar, indices: indices, mapper: mapper, zeroY: zeroY, displayScale: displayScale)
             let lines = [
-                makeSubPolyline(color: IndicatorColorPalette.macdDIF(scheme: scheme), values: macd.dif, indices: indices, mapper: mapper),
-                makeSubPolyline(color: IndicatorColorPalette.macdDEA(scheme: scheme), values: macd.dea, indices: indices, mapper: mapper)
+                makeSubPolyline(colorRole: .macdDIF, values: macd.dif, indices: indices, mapper: mapper),
+                makeSubPolyline(colorRole: .macdDEA, values: macd.dea, indices: indices, mapper: mapper)
             ]
             return (bars, lines, zeroY)
         case .kdj(let kdj):
             return ([], [
-                makeSubPolyline(color: IndicatorColorPalette.kdjK(scheme: scheme), values: kdj.k, indices: indices, mapper: mapper),
-                makeSubPolyline(color: IndicatorColorPalette.kdjD(scheme: scheme), values: kdj.d, indices: indices, mapper: mapper),
-                makeSubPolyline(color: IndicatorColorPalette.kdjJ(scheme: scheme), values: kdj.j, indices: indices, mapper: mapper)
+                makeSubPolyline(colorRole: .kdjK, values: kdj.k, indices: indices, mapper: mapper),
+                makeSubPolyline(colorRole: .kdjD, values: kdj.d, indices: indices, mapper: mapper),
+                makeSubPolyline(colorRole: .kdjJ, values: kdj.j, indices: indices, mapper: mapper)
             ], nil)
         case .rsi(let lines), .wr(let lines):
             return ([], lines.map { line in
-                makeSubPolyline(color: IndicatorColorPalette.slotColor(index: line.config.colorIndex, scheme: scheme),
-                                values: line.values, indices: indices, mapper: mapper)
+                makeSubPolyline(colorRole: .slot(line.config.colorIndex), values: line.values, indices: indices, mapper: mapper)
             }, nil)
         case .atr(let atr):
-            return ([], [makeSubPolyline(color: IndicatorColorPalette.atr(scheme: scheme), values: atr.values, indices: indices, mapper: mapper)], nil)
+            return ([], [makeSubPolyline(colorRole: .atr, values: atr.values, indices: indices, mapper: mapper)], nil)
         case .obv(let obv):
-            var polys = [makeSubPolyline(color: IndicatorColorPalette.obv(scheme: scheme), values: obv.values, indices: indices, mapper: mapper)]
+            var polys = [makeSubPolyline(colorRole: .obv, values: obv.values, indices: indices, mapper: mapper)]
             if let ma = obv.maValues {
-                polys.append(makeSubPolyline(color: IndicatorColorPalette.obvMA(scheme: scheme), values: ma, indices: indices, mapper: mapper))
+                polys.append(makeSubPolyline(colorRole: .obvMA, values: ma, indices: indices, mapper: mapper))
             }
             return ([], polys, nil)
         }
@@ -381,7 +384,6 @@ public enum IndicatorRenderDataBuilder {
         candles: ArraySlice<KLineCandle>,
         indices: Range<Int>,
         mapper: IndicatorMapper,
-        palette: AppPalette,
         displayScale: CGFloat
     ) -> [SubChartBarItem] {
         let width = mapper.geometry.candleWidth
@@ -393,9 +395,8 @@ public enum IndicatorRenderDataBuilder {
             let cx = mapper.indexToX(idx)
             let top = mapper.valueToY(v)
             let height = max(baseline - top, minBar)
-            let isUp = candles[idx].close >= candles[idx].open
-            let color = isUp ? palette.candleUp : palette.candleDown
-            bars.append(SubChartBarItem(rect: CGRect(x: cx - width / 2, y: baseline - height, width: width, height: height), color: color))
+            let role: IndicatorColorRole = candles[idx].close >= candles[idx].open ? .candleUp : .candleDown
+            bars.append(SubChartBarItem(rect: CGRect(x: cx - width / 2, y: baseline - height, width: width, height: height), colorRole: role))
         }
         return bars
     }
@@ -404,7 +405,6 @@ public enum IndicatorRenderDataBuilder {
         _ barValues: [Double?],
         indices: Range<Int>,
         mapper: IndicatorMapper,
-        palette: AppPalette,
         zeroY: CGFloat,
         displayScale: CGFloat
     ) -> [SubChartBarItem] {
@@ -418,15 +418,15 @@ public enum IndicatorRenderDataBuilder {
             let rawTop = v >= 0 ? yVal : zeroY
             let height = max(abs(yVal - zeroY), minBar)
             let y = v >= 0 ? min(rawTop, zeroY - height) : zeroY
-            let color = v >= 0 ? palette.macdBarPositive : palette.macdBarNegative
-            bars.append(SubChartBarItem(rect: CGRect(x: cx - width / 2, y: y, width: width, height: height), color: color))
+            let role: IndicatorColorRole = v >= 0 ? .macdBarPositive : .macdBarNegative
+            bars.append(SubChartBarItem(rect: CGRect(x: cx - width / 2, y: y, width: width, height: height), colorRole: role))
         }
         return bars
     }
 
     private static func makeMainPolyline(
         label: String,
-        color: AppColorRGBA,
+        colorRole: IndicatorColorRole,
         values: [Double?],
         indices: Range<Int>,
         mapper: CoordinateMapper,
@@ -438,11 +438,11 @@ public enum IndicatorRenderDataBuilder {
             xAt: { mapper.indexToX($0) },
             yAt: { mapper.priceToY($0) }
         )
-        return MainOverlayPolyline(label: label, color: color, segments: segments, dashPattern: dash)
+        return MainOverlayPolyline(label: label, colorRole: colorRole, segments: segments, dashPattern: dash)
     }
 
     private static func makeSubPolyline(
-        color: AppColorRGBA,
+        colorRole: IndicatorColorRole,
         values: [Double?],
         indices: Range<Int>,
         mapper: IndicatorMapper
@@ -453,7 +453,7 @@ public enum IndicatorRenderDataBuilder {
             xAt: { mapper.indexToX($0) },
             yAt: { mapper.valueToY($0) }
         )
-        return SubChartPolyline(color: color, segments: segments)
+        return SubChartPolyline(colorRole: colorRole, segments: segments)
     }
 
     private static func appendFinite(_ values: [Double?], in indices: Range<Int>, to bucket: inout [Double]) {

@@ -76,6 +76,10 @@ public final class TrainingEngine {
     /// （由 `beginDrawingSession` / `endDrawingSessionIfActive` 两个收口点维持，见 D45）。
     /// 会话是**局内瞬态**，不持久化；每局 `TrainingEngine.make` 新建 → 不会跨局泄漏。
     public let drawingSession = DrawingSession()
+    /// 轨道 B2：局内实时生效的技术指标配置（随双入口同步读写，开局/恢复时从 SettingsStore 注入）。
+    public var chartIndicatorConfig: ChartIndicatorConfig = .default
+    /// 轨道 B2：非观测指标序列缓存（避免同帧/微操滑动重复全量重算）。
+    @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
     public private(set) var upperPanel: PanelViewState
     public private(set) var lowerPanel: PanelViewState
     public private(set) var tradeOperations: [TradeOperation]

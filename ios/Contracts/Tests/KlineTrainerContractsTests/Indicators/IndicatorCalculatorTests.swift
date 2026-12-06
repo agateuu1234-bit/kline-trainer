@@ -49,6 +49,7 @@ struct IndicatorCalculatorTests {
         #expect(IndicatorCalculator.ma(one[...], period: 1) == [10])
         #expect(IndicatorCalculator.ema(one[...], period: 1) == [10])
         #expect(IndicatorCalculator.ema(one[...], period: 5) == [nil])
+        #expect(IndicatorCalculator.boll(one[...], period: 20, multiplier: 2.0).mid == [nil])
         #expect(IndicatorCalculator.rsi(one[...], lines: [MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 6, colorIndex: 0)])[0].values == [nil])
         #expect(IndicatorCalculator.atr(one[...], params: ATRParams(period: 14)).values == [nil])
     }

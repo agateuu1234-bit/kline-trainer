@@ -39,9 +39,7 @@ struct IndicatorLegendLayoutTests {
         let nakedLegend = IndicatorLegendLayout.build(
             config: naked,
             snapshot: nakedSnap,
-            candles: candles[...],
             focusIndex: 25,
-            scheme: .dark,
             panelFrames: frames
         )
         #expect(nakedLegend.mainItems.count == 1)
@@ -58,9 +56,7 @@ struct IndicatorLegendLayoutTests {
         let richLegend = IndicatorLegendLayout.build(
             config: rich,
             snapshot: richSnap,
-            candles: candles[...],
             focusIndex: 25,
-            scheme: .light,
             panelFrames: frames
         )
         #expect(richLegend.mainItems.contains(where: { $0.text.hasPrefix("MA5:") }))

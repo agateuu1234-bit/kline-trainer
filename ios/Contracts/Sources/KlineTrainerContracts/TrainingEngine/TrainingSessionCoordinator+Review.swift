@@ -335,6 +335,7 @@ extension TrainingSessionCoordinator {
         let normalizedReviewLossy = try context.reviewLossy.normalizedUniqueIds()
         let verified = try openAndVerifyReviewSession(recordId: recordId, context: context)
         seedDrawingGlobalDefaults(on: verified.engine)
+        seedChartIndicatorConfig(on: verified.engine)
         setActiveSessionCore(reader: verified.reader, engine: verified.engine, file: verified.target.file)
         activeStartedAt = nil
         setActiveSessionKey(nil)
