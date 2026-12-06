@@ -366,4 +366,28 @@ struct PolylineDraftRouterTests {
         #expect(e.drawingSession.selectedDrawingID == nil)
         #expect(e.drawingSession.selectedPanel == nil)
     }
+
+    @Test("A1.5：continuousDrawingEnabled == false 时 finishPolylineDraft 提交选中并切入 .select，cancelPolylineDraft 仍留 .draw")
+    func singleShotFinishPolylineDraftTransitionsToSelectWhileCancelStaysDraw() {
+        let e = engineInPolylineDraw()
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: e) == true)
+        let p = e.upperPanel.period
+
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 12), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 15, price: 16), panel: .upper)
+        DrawingEditRouter.cancelPolylineDraft(engine: e)
+        #expect(e.drawings.isEmpty)
+        #expect(e.drawingSession.mode == .draw)
+        #expect(e.drawingSession.activeDrawingTool == .polyline)
+
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 12), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 15, price: 16), panel: .upper)
+        #expect(DrawingEditRouter.finishPolylineDraft(engine: e) == true)
+
+        #expect(e.drawings.count == 1)
+        #expect(e.drawingSession.selectedDrawingID == e.drawings[0].id)
+        #expect(e.drawingSession.selectedPanel == .upper)
+        #expect(!e.drawingSession.isPolylineDraftActive)
+        #expect(e.drawingSession.mode == .select)
+    }
 }

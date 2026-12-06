@@ -533,6 +533,7 @@ final class DefaultSettingsDAOTests: XCTestCase {
         customDefaults.snapEnabled = false
         customDefaults.snapTargets = DrawingSnapTargets(high: false, low: true, open: true, close: false)
         customDefaults.loupeMagnification = 3.1
+        customDefaults.continuousDrawingEnabled = false
         for (idx, tool) in DrawingGlobalDefaults.geometricTools.enumerated() {
             var style = DrawingGlobalDefaults.factoryDefaultStyle(for: tool)
             style.thickness = (idx % 5) + 1

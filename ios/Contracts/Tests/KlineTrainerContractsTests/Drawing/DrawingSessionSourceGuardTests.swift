@@ -124,7 +124,8 @@ struct DrawingSessionSourceGuardTests {
                   "func beginTextCreation(", "func beginTextEditing(",
                   "func updateTextDraft(", "func setTextKeyboardFocused(",
                   "func clearTextEdit(",
-                  "func setTextInputShield(", "func clearTextInputShields("] {   // ← PR-4 / P1c-6 / P3 新增 mutator
+                  "func setTextInputShield(", "func clearTextInputShields(",
+                  "func setContinuousDrawingEnabled("] {   // ← PR-4 / P1c-6 / P3 / A1.5 新增 mutator
             #expect(code.contains(m), "mutator \(m) 不见了？")                 // 先证明确实扫到了这些方法
             #expect(!code.contains("public " + m),
                     "\(m) 不得为 public —— 包外能直接改会话就绕开了 begin/endDrawingSession，漂移会回来")

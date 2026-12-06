@@ -432,11 +432,13 @@ public struct TrainingView: View {
                isDrawingActive,
                !DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
                 DrawingSettingsPopover(
+                    continuousDrawingEnabled: engine.drawingSession.continuousDrawingEnabled,
                     snapEnabled: engine.drawingSession.snapEnabled,
                     snapTargets: engine.drawingSession.snapTargets,
                     magnification: engine.drawingSession.loupeMagnification,
                     previewSource: engine.drawingSession.previewSource(for: activePanel),
                     effectiveScheme: colorScheme == .dark ? .dark : .light,
+                    onSetContinuousDrawingEnabled: { DrawingEditRouter.setContinuousDrawingEnabled($0, engine: engine) },
                     onSetSnapEnabled: { DrawingEditRouter.setSnapEnabled($0, engine: engine) },
                     onSetSnapTargets: { DrawingEditRouter.setSnapTargets($0, engine: engine) },
                     onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },

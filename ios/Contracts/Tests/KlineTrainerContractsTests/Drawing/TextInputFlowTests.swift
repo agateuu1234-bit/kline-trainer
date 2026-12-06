@@ -290,4 +290,53 @@ struct TextInputFlowTests {
         let plainState = RenderStateBuilder.make(engine: e, panel: .upper, bounds: bounds)
         #expect(plainState.selectedNodeIndex == nil)
     }
+
+    @Test("A1.5：continuousDrawingEnabled == false 时非空文字定稿保持选中并切入 .select（空白取消仍留 .draw）；收起键盘保持安静输入条")
+    func singleShotTextCommitTransitionsToSelectAndBlankCancelStaysDraw() throws {
+        let e = TrainingEngine.preview()
+        let m = mapper()
+        let p = e.upperPanel.period
+        e.beginDrawingSession(tool: .text)
+        e.drawingSession.setViewportMapper(m, panel: .upper)
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: e) == true)
+
+        let a1 = DrawingAnchor(period: p, candleIndex: 5, price: 60)
+        // ① 空白取消不入库且保留 .draw
+        e.drawingSession.beginTextCreation(panel: .upper, anchor: a1, tailAnchor: nil, style: e.drawingSession.textDefaultStyle)
+        e.drawingSession.updateTextDraft("   ")
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e) == false)
+        #expect(e.drawings.isEmpty)
+        #expect(e.drawingSession.mode == .draw)
+
+        // ② 非空点空白定稿（keepEditingBarOpen: false）：选中并切 .select，再点空白直接清选
+        e.drawingSession.beginTextCreation(panel: .upper, anchor: a1, tailAnchor: nil, style: e.drawingSession.textDefaultStyle)
+        e.drawingSession.updateTextDraft("单次文字")
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e) == true)
+        let saved1 = try #require(e.drawings.first)
+        #expect(e.drawingSession.selectedDrawingID == saved1.id)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.isTextEditingActive == false)
+
+        DrawingEditRouter.handleSelectTap(point: CGPoint(x: m.indexToX(15), y: m.priceToY(10)), panel: .upper, mapper: m, engine: e)
+        #expect(e.drawingSession.selectedDrawingID == nil)
+
+        // ③ 收起键盘定稿（keepEditingBarOpen: true）：选中并切 .select，保留安静 .editing 输入条；再点一次关闭输入条后才点空白清选
+        DrawingEditRouter.selectOrToggleTool(.text, engine: e)
+        let a2 = DrawingAnchor(period: p, candleIndex: 8, price: 40)
+        e.drawingSession.beginTextCreation(
+            panel: .upper, anchor: a2,
+            tailAnchor: TextTool.defaultTailAnchor(from: a2, mapper: m),
+            style: e.drawingSession.textDefaultStyle
+        )
+        e.drawingSession.setTextKeyboardFocused(false)
+        e.drawingSession.updateTextDraft("键盘完成单次")
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e, keepEditingBarOpen: true) == true)
+        let saved2 = try #require(e.drawings.last)
+        #expect(e.drawingSession.selectedDrawingID == saved2.id)
+        #expect(e.drawingSession.mode == .select)
+        #expect(e.drawingSession.activeTextEdit?.kind == .editing(drawingID: saved2.id, originalText: "键盘完成单次"))
+        #expect(DrawingEditRouter.commitOrCancelTextEdit(engine: e) == false)
+        #expect(e.drawingSession.isTextEditingActive == false)
+        #expect(e.drawingSession.selectedDrawingID == saved2.id)
+    }
 }
