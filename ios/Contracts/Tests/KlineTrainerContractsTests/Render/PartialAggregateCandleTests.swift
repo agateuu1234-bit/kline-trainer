@@ -178,12 +178,28 @@ struct PartialAggregateCandleTests {
         #expect(PartialAggregateCandle.synthesize(original: agg, atomic: nil, tick: 0) == nil)
         #expect(PartialAggregateCandle.synthesize(original: agg, atomic: [], tick: 0) == nil)
 
-        let m1 = (0..<5).map { i in
-            KLineCandle(period: .m1, datetime: Int64(i) * 60,
-                        open: Double(10 + i), high: i == 4 ? 999 : Double(11 + i),
-                        low: Double(9 + i), close: Double(10.5 + Double(i)), volume: 100,
-                        amount: .nan, ma66: .infinity, bollUpper: nil, bollMid: nil, bollLower: nil,
-                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        let m1: [KLineCandle] = (0..<5).map { (i: Int) -> KLineCandle in
+            let highVal: Double = (i == 4) ? 999.0 : Double(11 + i)
+            let closeVal: Double = 10.5 + Double(i)
+            return KLineCandle(
+                period: .m1,
+                datetime: Int64(i) * 60,
+                open: Double(10 + i),
+                high: highVal,
+                low: Double(9 + i),
+                close: closeVal,
+                volume: 100,
+                amount: .nan,
+                ma66: .infinity,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: i,
+                endGlobalIndex: i
+            )
         }
         #expect(PartialAggregateCandle.synthesize(original: agg, atomic: m1, tick: -1) == nil)
         #expect(PartialAggregateCandle.synthesize(original: agg, atomic: m1, tick: 5) == nil)
