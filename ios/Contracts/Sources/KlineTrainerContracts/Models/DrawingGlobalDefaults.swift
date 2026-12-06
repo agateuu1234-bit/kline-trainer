@@ -23,6 +23,7 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
     public var snapEnabled: Bool
     public var snapTargets: DrawingSnapTargets
     public var loupeMagnification: CGFloat
+    public var continuousDrawingEnabled: Bool
     public var geometricStyles: [DrawingToolType: DrawingDefaultStyle]
     public var textStyle: DrawingTextDefaultStyle
 
@@ -34,12 +35,14 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
         snapEnabled: Bool = true,
         snapTargets: DrawingSnapTargets = .all,
         loupeMagnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
+        continuousDrawingEnabled: Bool = true,
         geometricStyles: [DrawingToolType: DrawingDefaultStyle] = [:],
         textStyle: DrawingTextDefaultStyle = DrawingTextDefaultStyle()
     ) {
         self.snapEnabled = snapEnabled
         self.snapTargets = snapTargets
         self.loupeMagnification = DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification)
+        self.continuousDrawingEnabled = continuousDrawingEnabled
         self.geometricStyles = Self.normalizeGeometricStyles(geometricStyles)
         self.textStyle = Self.clampedTextStyle(textStyle)
     }
@@ -91,6 +94,7 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
             snapEnabled: snapEnabled,
             snapTargets: snapTargets,
             loupeMagnification: DrawingDragSnap.normalizedLoupeMagnification(loupeMagnification),
+            continuousDrawingEnabled: continuousDrawingEnabled,
             geometricStyles: geometricStyles,
             textStyle: textStyle
         )
@@ -161,11 +165,12 @@ public struct DrawingGlobalDefaults: Equatable, Sendable {
         let magSuffix = (mag != DrawingDragSnap.defaultLoupeMagnification)
             ? String(format: " · %.1fx", mag)
             : ""
+        let continuousSuffix = continuousDrawingEnabled ? "" : " · 单次画线"
         let customCount = customizedToolCount
         if customCount > 0 {
-            return "已自定义 \(customCount) 项 · \(snapText)\(magSuffix)"
+            return "已自定义 \(customCount) 项 · \(snapText)\(magSuffix)\(continuousSuffix)"
         }
-        return "\(snapText)\(magSuffix)"
+        return "\(snapText)\(magSuffix)\(continuousSuffix)"
     }
 }
 
@@ -195,6 +200,7 @@ public extension DrawingGlobalDefaults {
                 "close": normalizedSelf.snapTargets.close
             ],
             "loupeMagnification": Double(normalizedSelf.loupeMagnification),
+            "continuousDrawingEnabled": normalizedSelf.continuousDrawingEnabled,
             "geometricStyles": geometricObject,
             "textStyle": [
                 "fontSize": normalizedSelf.textStyle.fontSize,
@@ -227,6 +233,7 @@ public extension DrawingGlobalDefaults {
         let loupeMagnification = decodeStrictFiniteDouble(root["loupeMagnification"])
             .map { DrawingDragSnap.normalizedLoupeMagnification(CGFloat($0)) }
             ?? DrawingDragSnap.defaultLoupeMagnification
+        let continuousDrawingEnabled = decodeStrictBool(root["continuousDrawingEnabled"]) ?? true
         let geometricDict = root["geometricStyles"] as? [String: Any] ?? [:]
         var geometricStyles: [DrawingToolType: DrawingDefaultStyle] = [:]
         for tool in geometricTools {
@@ -245,6 +252,7 @@ public extension DrawingGlobalDefaults {
             snapEnabled: snapEnabled,
             snapTargets: snapTargets,
             loupeMagnification: loupeMagnification,
+            continuousDrawingEnabled: continuousDrawingEnabled,
             geometricStyles: geometricStyles,
             textStyle: textStyle
         )

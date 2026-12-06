@@ -131,25 +131,29 @@ import CoreGraphics
         #expect(e.lowerPanel.visibleCount == 80)
     }
 
-    @Test("freeScrolling focus 落未来 slot（currentIdx==0）→ 退化为 reveal-pin（禁前窥必然，spec C1'）")
+    @Test("freeScrolling focus 落未来/右侧外（currentIdx==0）→ 退化为右对齐 reveal-pin（禁前窥，spec C1' + B1）")
     func freeScrollingFocusOnFuturePinsToRevealedEdge() {
         let (e, _) = Self.engine()
         e.beginPan(panel: .upper)
         e.applyPanOffset(deltaPixels: 15, panel: .upper)     // freeScrolling offset=15
         let candles = e.allCandles[.m3]!
         let tick = e.tick.globalTickIndex                    // ==0 → currentIdx==0
-        let fx: CGFloat = 405                                // slot 40 = 未来（> currentIdx 0）
+        let fx: CGFloat = 405                                // 左侧空白区，不产生未来揭示
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                        tick: tick, bounds: Self.bounds)
-        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0 → 左缘 pin
-        #expect(vpBefore.pixelShift == 0)
+        let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
+        let leftMargin80 = RenderStateBuilder.leftMargin(candleStep: step80)
+        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐至 W - rightMargin80
+        #expect(abs(vpBefore.pixelShift - (leftMargin80 + 79 * step80)) < 1e-6)
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 40)
         let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                       tick: tick, bounds: Self.bounds)
-        #expect(vpAfter.startIndex == 0)                     // reveal：缩放后仍 pin 在已揭示最新边（无前窥）
-        #expect(vpAfter.pixelShift == 0)
+        let step40 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 40)
+        let leftMargin40 = RenderStateBuilder.leftMargin(candleStep: step40)
+        #expect(vpAfter.startIndex == 0)                     // reveal：缩放后仍右对齐锚定在右安全边线（scrollShift==0）
+        #expect(abs(vpAfter.pixelShift - (leftMargin40 + 39 * step40)) < 1e-6)
         #expect(e.upperPanel.interactionMode == .freeScrolling)   // 不切 mode
     }
 
@@ -182,12 +186,13 @@ import CoreGraphics
             decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
         e.recordRenderBounds(Self.bounds, panel: .upper)
         e.beginPan(panel: .upper)
-        e.applyPanOffset(deltaPixels: 15, panel: .upper)     // freeScrolling offset=15 → startIndex=70/pixelShift=5
+        e.applyPanOffset(deltaPixels: 15, panel: .upper)     // freeScrolling offset=15
         let candles = e.allCandles[.m3]!
         let tick = e.tick.globalTickIndex
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                        tick: tick, bounds: Self.bounds)
-        let fx: CGFloat = 410                                // uBefore = 70 + (410−5)/10 = 110.5 ≤ currentIdx 150
+        let mB = CoordinateMapper(viewport: vpBefore, displayScale: 1)
+        let fx = mB.indexToX(110)                          // 锚定已揭示 candle 110 中心 ≤ currentIdx 150
         let uBefore = CGFloat(vpBefore.startIndex) + (fx - vpBefore.pixelShift) / vpBefore.geometry.candleStep
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
@@ -195,10 +200,77 @@ import CoreGraphics
         let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                       tick: tick, bounds: Self.bounds)
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
-        #expect(abs(uAfter - uBefore) < 1e-9)                // 110.5 == 110.5（focus 落已揭示 candle，invariant 成立）
-        let mB = CoordinateMapper(viewport: vpBefore, displayScale: 1)
+        #expect(abs(uAfter - uBefore) < 1e-9)                // focus 落已揭示 candle，invariant 成立
         let mA = CoordinateMapper(viewport: vpAfter, displayScale: 1)
         #expect(mB.xToIndex(fx) == mA.xToIndex(fx))
         #expect(e.upperPanel.interactionMode == .freeScrolling)
+    }
+
+    @Test("B1：10 根少根数周期从 80 放大到 20 后仍右对齐、无滚动空间且禁前窥")
+    func fewBarTenCandlesZoomInRemainsRightAligned() {
+        let width: CGFloat = 840
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let closes = Array(repeating: 10.0, count: 10)
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 9),
+            allCandles: TrainingEngineActionsTests.m3Candles(closes),
+            maxTick: 9, initialTick: 9,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+        e.recordRenderBounds(bounds, panel: .upper)
+        e.beginPan(panel: .upper)
+        e.applyPinch(scale: 1.0, focusX: 750, phase: .began, panel: .upper)
+        e.applyPinch(scale: 4.0, focusX: 750, phase: .changed, panel: .upper)
+        #expect(e.upperPanel.visibleCount == 20)
+
+        let candles = e.allCandles[.m3]!
+        let vp = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 9, bounds: bounds)
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        let newStep = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 20)
+        let newRightMargin = RenderStateBuilder.rightMargin(candleStep: newStep)
+        let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: bounds)
+        #expect(vp.startIndex == 0 && vp.visibleCount == 10)
+        #expect(abs(mapper.indexToX(9) - (width - newRightMargin)) <= 0.5 + 1e-6)
+        #expect(ob.minOffset == 0 && ob.maxOffset == 0)
+        #expect(ob.bounceEdges.isEmpty)
+    }
+
+    @Test("B1：30 根周期从 80 放大到 20 自动解锁历史滑动且焦点 K 线对齐")
+    func thirtyCandlesZoomInUnlocksScroll() {
+        let width: CGFloat = 840
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let closes = Array(repeating: 10.0, count: 30)
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 29),
+            allCandles: TrainingEngineActionsTests.m3Candles(closes),
+            maxTick: 29, initialTick: 29,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+        e.recordRenderBounds(bounds, panel: .upper)
+        let obBefore = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: bounds)
+        #expect(obBefore.minOffset == 0 && obBefore.maxOffset == 0)
+
+        e.beginPan(panel: .upper) // freeScrolling
+        let candles = e.allCandles[.m3]!
+        let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
+        let fx = CoordinateMapper(viewport: vpBefore, displayScale: 1).indexToX(20) // x = 705
+        e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
+        e.applyPinch(scale: 4.0, focusX: fx, phase: .changed, panel: .upper)
+        #expect(e.upperPanel.visibleCount == 20)
+
+        let newStep = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 20)
+        let core = RenderStateBuilder.geometryCore(mainFrameWidth: width, rawVisible: 20, candleCount: 30, currentIdx: 29)
+        let obAfter = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: bounds)
+        #expect(core.upperBound == 10)
+        #expect(obAfter.maxOffset == RenderStateBuilder.roundTripEdge(integer: 10, step: newStep))
+        #expect(obAfter.maxOffset > 0)
+        #expect(obAfter.bounceEdges == [.max])
+
+        let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
+        let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
+        #expect(abs(uAfter - 20.0) < 1e-6)
+        #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).xToIndex(fx) == 20)
     }
 }

@@ -63,6 +63,7 @@ struct DrawingSessionGlobalDefaultsTests {
         defaults.snapEnabled = false
         defaults.snapTargets = DrawingSnapTargets(high: true, low: false, open: false, close: true)
         defaults.loupeMagnification = 2.9
+        defaults.continuousDrawingEnabled = false
 
         var h = DrawingDefaultStyle()
         h.lineSubType = .ray
@@ -95,6 +96,7 @@ struct DrawingSessionGlobalDefaultsTests {
         #expect(session.snapEnabled == false)
         #expect(session.snapTargets == custom.snapTargets)
         #expect(session.loupeMagnification == custom.loupeMagnification)
+        #expect(session.continuousDrawingEnabled == custom.continuousDrawingEnabled)
         #expect(session.textDefaultStyle == custom.textStyle)
         #expect(session.defaultStyle == custom.style(for: .horizontal))
 
@@ -112,12 +114,15 @@ struct DrawingSessionGlobalDefaultsTests {
         let custom = makeCustomGlobalDefaults()
         let session = DrawingSession()
         #expect(session.snapEnabled == true)
+        #expect(session.continuousDrawingEnabled == true)
 
         session.seedGlobalDefaults(custom)
         assertSessionMatchesCustom(session, custom)
 
         session.setSnapEnabled(true)
         #expect(session.snapEnabled == true)
+        session.setContinuousDrawingEnabled(true)
+        #expect(session.continuousDrawingEnabled == true)
     }
 
     @Test("4 个非续局入口（startNewNormalSession / replay / review / resumePendingReview）均注入全局默认")
@@ -265,9 +270,11 @@ struct DrawingSessionGlobalDefaultsTests {
         #expect(DrawingEditRouter.setSnapEnabled(true, engine: firstEngine))
         #expect(DrawingEditRouter.setSnapTargets(.none, engine: firstEngine))
         #expect(DrawingEditRouter.setLoupeMagnification(3.4, engine: firstEngine))
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(true, engine: firstEngine))
         #expect(firstEngine.drawingSession.snapEnabled == true)
         #expect(firstEngine.drawingSession.snapTargets == .none)
         #expect(firstEngine.drawingSession.loupeMagnification == 3.4)
+        #expect(firstEngine.drawingSession.continuousDrawingEnabled == true)
         try await coordinator.saveProgress(engine: firstEngine)
         await coordinator.endSession()
 

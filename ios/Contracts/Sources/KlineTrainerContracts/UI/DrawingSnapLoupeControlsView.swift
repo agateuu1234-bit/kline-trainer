@@ -14,12 +14,14 @@ struct DrawingSnapLoupeControlsView: View {
         (.close, "收盘 C")
     ]
 
+    let continuousDrawingEnabled: Bool
     let snapEnabled: Bool
     let snapTargets: DrawingSnapTargets
     let magnification: CGFloat
     let previewSource: DrawingSession.LoupePreviewSource?
     let effectiveScheme: AppColorScheme
     let isEditingEnabled: Bool
+    let onSetContinuousDrawingEnabled: (Bool) -> Void
     let onSetSnapEnabled: (Bool) -> Void
     let onSetSnapTargets: (DrawingSnapTargets) -> Void
     let onSetMagnification: (CGFloat) -> Void
@@ -32,6 +34,22 @@ struct DrawingSnapLoupeControlsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("连续画线")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { continuousDrawingEnabled },
+                    set: { onSetContinuousDrawingEnabled($0) }
+                ))
+                .labelsHidden()
+                .tint(Self.snapGreen)
+                .accessibilityLabel("连续画线")
+                .disabled(!isEditingEnabled)
+            }
+
+            Divider()
+
             HStack {
                 Text("价格吸附")
                     .font(.system(size: 13, weight: .semibold))

@@ -12,6 +12,28 @@ public enum RenderStateBuilder {
     /// 渲染常量。defaultVisibleCount = seed/fallback 单一来源（engine init 与 ≤0 兜底共用）；zoom clamp 在 PinchZoomModel。
     static let defaultVisibleCount = 80
     static let candleWidthRatio: CGFloat = 0.7
+    /// 水平留白布局（B1）：左侧不留空槽（0 槽，首根中心内缩 0.5 槽以完整显示实体不裁切，左缘留 0.15*step 半缝），
+    /// 右侧预留 4 根 K 线宽度空槽（末根中心距右屏缘 4.5*step，实体右缘距右屏缘 4.15*step >= 4.0*step）。
+    /// 总宽划分为 `target + 4` 槽位。
+    static let leftPaddingSlotCount = 0
+    static let rightPaddingSlotCount = 4
+    static let horizontalPaddingSlotCount = leftPaddingSlotCount + rightPaddingSlotCount
+    static let leftSafeMarginSteps: CGFloat = CGFloat(leftPaddingSlotCount) + 0.5
+    static let rightSafeMarginSteps: CGFloat = CGFloat(rightPaddingSlotCount) + 0.5
+
+    static func candleStep(mainFrameWidth: CGFloat, targetVisibleCount: Int) -> CGFloat {
+        mainFrameWidth / CGFloat(targetVisibleCount + horizontalPaddingSlotCount)
+    }
+
+    /// 首根可见 K 线在无右对齐/无滚动时的基准中心横坐标（左缘不留空槽，仅内缩 0.5 * candleStep 保实体不裁切）。
+    static func leftMargin(candleStep: CGFloat) -> CGFloat {
+        candleStep * leftSafeMarginSteps
+    }
+
+    /// 末根可见 K 线中心距画布右缘的安全留白（4.5 * candleStep；实体右缘距右屏缘 4.15 * candleStep）。
+    static func rightMargin(candleStep: CGFloat) -> CGFloat {
+        candleStep * rightSafeMarginSteps
+    }
 
     /// RFC-C：可见切片首根之前一根的收盘（startIndex>0 时存在于完整数组、在切片外）。
     /// 供十字光标信息栏算最左可见 K 线的真实涨跌基准（codex R2-M）。
@@ -385,6 +407,7 @@ public enum RenderStateBuilder {
         let baseStartIndex: Int
         let upperBound: Int
         let candleStep: CGFloat
+        let leftMargin: CGFloat
         let visibleCount: Int
     }
 
@@ -392,15 +415,18 @@ public enum RenderStateBuilder {
                              candleCount: Int, currentIdx: Int) -> GeometryCore {
         let target = rawVisible > 0 ? rawVisible : defaultVisibleCount
         let visibleCount = min(target, candleCount)
-        let candleStep = mainFrameWidth / CGFloat(target)
-        let baseStartIndex = currentIdx - (visibleCount - 1)
-        // reveal RFC（2026-06-15, #113）：upperBound 从 max(0, count−visibleCount) 收紧为 max(0, baseStartIndex)
+        let candleStep = Self.candleStep(mainFrameWidth: mainFrameWidth, targetVisibleCount: target)
+        let leftMargin = Self.leftMargin(candleStep: candleStep)
+        // B1：以目标屏宽根数 target（而非 visibleCount）推导基准起始索引；
+        // 当已揭示根数 <= target 时 baseStartIndex <= 0，-baseStartIndex 给出右侧对齐所需左侧空槽数。
+        let baseStartIndex = currentIdx - (target - 1)
+        // reveal RFC（2026-06-15, #113）：upperBound = max(0, baseStartIndex)
         // = autoTracking 锚（baseStartIndex）即最新可见边，前向滚动（朝新）不可越当前 tick（禁前窥）。
-        // 早 tick base<0 → upperBound=0（无滚动空间，已显最旧 + 无未来）。makeViewport startIndex clamp 与
-        // offsetBounds 边界派生都经此，故 reveal 语义在两处一致（D4）。
+        // 少根数/早 tick base<=0 → upperBound=0（无滚动空间，最新根右对齐至右安全边线）。
         let upperBound = max(0, baseStartIndex)
         return GeometryCore(baseStartIndex: baseStartIndex, upperBound: upperBound,
-                            candleStep: candleStep, visibleCount: visibleCount)
+                            candleStep: candleStep, leftMargin: leftMargin,
+                            visibleCount: visibleCount)
     }
 
     /// bounce 接线所需的 offset 边界（spec §二.B1 / §五.D5，**reveal RFC #113 后**）：带符号——
@@ -413,7 +439,7 @@ public enum RenderStateBuilder {
     /// **⚠️ 边非对称（codex R2/R3，reveal）**：`minOffset=0` 是**硬钳**（最新边=当前 tick，前向=未来），**非对称弹簧边**——
     /// 返回的 `OffsetBounds.bounceEdges` **类型级编码**该非对称（仅含 `.max` 最老边、或无滚动空间时为空；**永不含 `.min`**），
     /// R1b-wire 据此单边化 `EdgeBounceModel`——**不可**把最新边当对称弹簧端点（否则负速 fling 会 spring offset<0 = 前向揭示）。
-    /// R1a 的 makeViewport 已在 render 层兜底（offset<0 → startIndex 钳 upperBound + pixelShift=0，无前向间隙；
+    /// R1a 的 makeViewport 已在 render 层兜底（offset<0 → startIndex 钳 upperBound + scrollShift=0 仅留右对齐与水平安全留白，无前向间隙；
     /// 见测 `offsetBounds_minOffsetIsHardClampNotSpring`），但 R1b 仍须按 `bounceEdges` 硬钳语义接线以保正确 UX。
     /// **span == upperBound·candleStep**（=max(0,base)·step）：早 tick base<0 → upperBound=0 → 单点 [0,0]
     /// （无滚动空间，已显最旧 + 无未来）；中/晚 tick span 随 base 渐增（不再是与 tick 无关常数）。
@@ -507,22 +533,26 @@ public enum RenderStateBuilder {
         let baseStartIndex = core.baseStartIndex
         let upperBound = core.upperBound        // reveal RFC：= max(0, baseStartIndex)（禁前窥，语义在 geometryCore）
         let visibleCount = core.visibleCount
-        // offset 分解（C8b freeScrolling 复用；C8a offset 恒 0 时 wholeShift=0/pixelShift=0）。
-        // 符号契约（CoordinateMapper Geometry.swift L136）：pixelShift>0 = candles 右移。
+        // offset 分解（C8b freeScrolling 复用；C8a offset=0 且满屏时 rightAlignShift=0/scrollShift=0）。
+        // 符号契约（CoordinateMapper Geometry.swift）：pixelShift>0 = candles 右移。
         let wholeShift = Int((panelState.offset / candleStep).rounded(.down))   // floor
         let startIndex = min(max(baseStartIndex - wholeShift, 0), upperBound)
         // 余量 ∈ [0,candleStep)；按 startIndex *落位* 判饱和（非按 clamp 是否改值，F3）：
-        // 处硬边界（最老 startIndex==0 / 最新 ==upperBound，无更多可揭示）→ pixelShift=0（边缘钉面板边）。
-        // R1b-wire B4（spec §四，单边 overscroll）：最新边硬钉先判；最老边 offset>maxOffset 放开 overscroll 间隙。
-        var pixelShift = panelState.offset - CGFloat(wholeShift) * candleStep
+        // ⚠️ 分支顺序硬约束：必须先判 `startIndex == upperBound`，再判 `else if startIndex == 0`；
+        // 否则少根数/恰好满屏（upperBound==0）传入正 offset 时会误入最老边 overscroll 分支将 K 线推出右屏边。
+        let rightAlignShift = CGFloat(max(0, -baseStartIndex)) * candleStep
+        let scrollShift: CGFloat
         if startIndex == upperBound {
-            pixelShift = 0                                   // 最新边硬钉（含早 tick upperBound==0；reveal offset<minOffset 前向不可达）
+            // 最新边硬钉（含少根数/早 tick upperBound==0；禁前窥且禁止少根数拖入最老边 overscroll）。
+            scrollShift = 0
         } else if startIndex == 0 {
-            // 最老边：offset>maxOffset → 左露 overscroll 间隙（pixelShift>0=candles 右移）；否则钉边
-            // M2：复用本函数 core 派生的 baseStartIndex/candleStep（勿重算 geometryCore、勿用 upperBound）
+            // 最老边：offset>maxOffset → 左露 overscroll 间隙（scrollShift>0）；否则钉左缘基线
             let maxOffset = roundTripEdge(integer: baseStartIndex, step: candleStep)   // 与 offsetBounds.maxOffset 同源（D4）
-            pixelShift = panelState.offset > maxOffset ? panelState.offset - maxOffset : 0
+            scrollShift = panelState.offset > maxOffset ? panelState.offset - maxOffset : 0
+        } else {
+            scrollShift = panelState.offset - CGFloat(wholeShift) * candleStep
         }
+        let pixelShift = core.leftMargin + rightAlignShift + scrollShift
 
         // reveal RFC：可见窗口 ⊆ 已揭示前缀 candles[0...currentIdx]；slice 末根恒 ≤ currentIdx（看不到未来）。
         // 早 tick 左填充时 visibleCount(返回) = sliceEnd−startIndex < target。currentIdx+1 ≤ count（界内）。
