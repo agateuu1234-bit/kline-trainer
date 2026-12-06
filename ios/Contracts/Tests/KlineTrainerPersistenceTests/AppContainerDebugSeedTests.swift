@@ -26,7 +26,7 @@ struct AppContainerDebugSeedTests {
         #expect(!c.cache.listAvailable().isEmpty)
         let file = c.cache.listAvailable().first!
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
-            file: file.localURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+            file: file.localURL, expectedSchemaVersion: 2)
         reader.close()
         #expect(try c.db.statistics().totalCount >= 2)
         #expect(try c.db.listRecords(limit: nil).count >= 2)
@@ -220,10 +220,10 @@ struct AppContainerDebugSeedTests {
         let c = try AppContainer(config: cfg, debugSeedFixtures: true)
         let file = c.cache.listAvailable().first!
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
-            file: file.localURL, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+            file: file.localURL, expectedSchemaVersion: 2)
         defer { reader.close() }
         let byPeriod = try reader.loadAllCandles()
-        for period in Period.allCases {
+        for period in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: 2)! {
             let count = byPeriod[period]?.count ?? 0
             #expect(count >= RenderStateBuilder.defaultVisibleCount,
                     "seeded 周期 \(period) 蜡烛数 \(count) 须 ≥ defaultVisibleCount(\(RenderStateBuilder.defaultVisibleCount))")

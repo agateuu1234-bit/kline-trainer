@@ -189,4 +189,12 @@ struct TimeRulerToolTests {
         let idx = (yMid * w + xMid) * 4
         #expect(p1[idx + 3] > 0 && p1[idx] >= p1[idx + 2])
     }
+
+    @Test("TimeRulerMetrics：.m1/.m5/.m30 越界回退天数换算（240 / 48 / 8 根/天 × 1.4）")
+    func fallbackDays_newPeriods() {
+        // n=1200 (.m1) -> 1200/240*1.4 = 7; n=240 (.m5) -> 240/48*1.4 = 7; n=40 (.m30) -> 40/8*1.4 = 7
+        #expect(TimeRulerMetrics.estimatedDays(drawing: makeRuler(a0: 0, a1: 1199, period: .m1), period: .m1, candles: []) == 7)
+        #expect(TimeRulerMetrics.estimatedDays(drawing: makeRuler(a0: 0, a1: 239, period: .m5), period: .m5, candles: []) == 7)
+        #expect(TimeRulerMetrics.estimatedDays(drawing: makeRuler(a0: 0, a1: 39, period: .m30), period: .m30, candles: []) == 7)
+    }
 }

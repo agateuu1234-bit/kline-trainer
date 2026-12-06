@@ -9,9 +9,12 @@
 
 import Foundation
 
-/// 客户端可读的训练组 sqlite schema 版本（M0.1 共享常量，spec §11.3 L2202）。
-/// 本 PR 是该常量的唯一定义点；P3a / 其它模块 import 复用，勿重复定义。
-public let TRAINING_SET_SCHEMA_VERSION = 2
+/// 客户端首选训练组 sqlite schema 版本（M0.1 共享常量，spec §11.3 L2202）。
+/// 本文件是常量唯一定义点；P3a / 其它模块 import 复用，勿重复定义。
+public let TRAINING_SET_SCHEMA_VERSION = 3
+
+/// 本版 iOS 客户端可读取与验收的训练组 schema 版本集合（v2 为历史 6 周期包，v3 为 1m 9 周期包）。
+public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = [2, 3]
 
 /// 下载验收的同步结果（spec §P2 L1764-1767）。
 /// 注：`.rejected` 同时覆盖「服务端明确拒收(409/404)」与「网络不确定」两种结局——
@@ -19,6 +22,31 @@ public let TRAINING_SET_SCHEMA_VERSION = 2
 public enum AcceptanceResult: Equatable, Sendable {
     case confirmed(TrainingSetFile)
     case rejected(AppError)
+}
+
+/// `NSLock` 轻量封装：每次加锁单调递增 `acquisitionCount`，供单测确定性断言
+/// 多步操作处于同一次未释放的持锁周期内（零 sleep、零调度竞态）。
+final class OwnershipLock: @unchecked Sendable {
+    private let raw = NSLock()
+    private let countLock = NSLock()
+    private var _acquisitionCount: UInt64 = 0
+
+    func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        raw.lock()
+        countLock.withLock { _acquisitionCount &+= 1 }
+        defer { raw.unlock() }
+        return try body()
+    }
+
+    func inspectForTesting() -> (isHeld: Bool, acquisitionCount: UInt64) {
+        if raw.try() {
+            let count = countLock.withLock { _acquisitionCount }
+            raw.unlock()
+            return (false, count)
+        }
+        let count = countLock.withLock { _acquisitionCount }
+        return (true, count)
+    }
 }
 
 public final class DownloadAcceptanceRunner: Sendable {
@@ -30,6 +58,7 @@ public final class DownloadAcceptanceRunner: Sendable {
     private let extractor: any ZipExtracting
     private let dataVerifier: any TrainingSetDataVerifying
     private let cleaner: any DownloadAcceptanceCleaning
+    let cacheOwnershipLock = OwnershipLock()
 
     public init(api: any APIClient,
                 cache: any CacheManager,
@@ -77,21 +106,15 @@ public final class DownloadAcceptanceRunner: Sendable {
 
             // Step 4+5：openAndVerify + verifyNonEmpty（reader 在 cache.store/cleanup 前关闭）
             do {
-                let reader = try dbFactory.openAndVerify(file: sqliteURL,
-                                                         expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+                let reader = try openAndVerifyForLease(sqliteURL: sqliteURL, meta: meta)
                 defer { reader.close() }
                 try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .dbVerified,
                                    sqliteLocalPath: nil, contentHash: nil, lastError: nil)
                 try dataVerifier.verifyNonEmpty(reader: reader)   // 保持 dbVerified
             }
 
-            // Step 6：把**解压后的 sqlite** 存入 cache。
-            // ⚠️ store 参数名 downloadedZip 是误导名——store 期望的是已解压 sqlite（内部开 DatabaseQueue 读 PRAGMA），
-            // 不是 zip。故传 sqliteURL。详见 plan 决策 6。
-            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
-            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .stored,
-                               sqliteLocalPath: file.localURL.path, contentHash: meta.contentHash,
-                               lastError: nil)
+            // Step 6：把**解压后的 sqlite** 存入 cache（与 journal .stored 原语在同一锁内提交，防止并发清理误删同路径新副本）。
+            let file = try storeAndRecordStored(sqliteURL: sqliteURL, meta: meta, leaseId: leaseId)
 
             // Step 7：confirm（stored → confirmPending → confirmed/rejected/停留）
             let outcome = await attemptConfirm(trainingSetId: meta.id, leaseId: leaseId,
@@ -101,7 +124,7 @@ public final class DownloadAcceptanceRunner: Sendable {
             case .confirmed:
                 return .confirmed(file)
             case .rejected(let e):                // 409/404 → 清本 lease cache 副本（lease-aware，13a-R2 defense-in-depth）
-                deleteCachedFileIfUnowned(trainingSetId: meta.id)
+                deleteCachedFileIfUnowned(trainingSetId: meta.id, sqliteLocalPath: file.localURL.path)
                 return .rejected(e)
             case .pending(let e):                 // 网络不确定 → 保留 cache 副本待重试
                 return .rejected(e)
@@ -185,7 +208,7 @@ public final class DownloadAcceptanceRunner: Sendable {
                                                leaseId: row.leaseId,
                                                sqliteLocalPath: row.sqliteLocalPath)
             if case .rejected = outcome {        // 409/404 → 清孤儿 cache 副本（lease-aware，13a-R2）
-                deleteCachedFileIfUnowned(trainingSetId: row.trainingSetId)
+                deleteCachedFileIfUnowned(trainingSetId: row.trainingSetId, sqliteLocalPath: row.sqliteLocalPath)
             }
             // confirmed / pending：journal 已更新；pending 保留文件
         }
@@ -193,25 +216,56 @@ public final class DownloadAcceptanceRunner: Sendable {
 
     // MARK: - 13a-R2：lease-aware 删除（run + retry 共用单一删除决策点）
 
-    /// 仅当无任何存活 lease 占有该 trainingSetId 的 cache 文件时，才删除其本地副本。
-    /// 所有权真相 = journal 的 lease-aware 行集：tid 在 {.stored, .confirmPending, .confirmed}
-    /// 任一状态有行 = 某存活 lease 仍占有该 tid 的 cache 文件（cache 仅按 id 键控、同 id 覆盖，
-    /// 故跨 lease 共享同一文件）。fail-safe：任一 owning-state 读失败 → 不删（宁留有效文件不误删）。
-    private func deleteCachedFileIfUnowned(trainingSetId: Int) {
-        let owningStates: [P2JournalState] = [.stored, .confirmPending, .confirmed]
-        for state in owningStates {
-            guard let rows = try? journal.listByState(state) else {
-                return   // journal 读失败 → fail-safe 不删
-            }
-            if rows.contains(where: { $0.trainingSetId == trainingSetId }) {
-                return   // 该 tid 仍被某存活 lease 占有 → 跳过删除（跨 lease 保护，13a-R2）
-            }
+    private static func normalizedLocalPath(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    /// 原子提交 cache.store + journal(.stored)，与 deleteCachedFileIfUnowned 共用 cacheOwnershipLock，
+    /// 避免旧租约拒收清理在「扫描无主后、删除前」或「落盘后、记账前」误删同路径新副本。
+    private func storeAndRecordStored(
+        sqliteURL: URL,
+        meta: TrainingSetMetaItem,
+        leaseId: String
+    ) throws -> TrainingSetFile {
+        try cacheOwnershipLock.withLock {
+            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
+            try journal.upsert(
+                trainingSetId: meta.id,
+                leaseId: leaseId,
+                state: .stored,
+                sqliteLocalPath: file.localURL.path,
+                contentHash: meta.contentHash,
+                lastError: nil
+            )
+            return file
         }
-        // 注：所有权检查与 delete 非跨 journal+cache 原子；并发 store 理论上可在此窗口插入新文件。
-        // 该窗口仅在「同 tid 并发双 lease」下出现（app 不如此用，§4.4 单 lease 不变量），且严格不劣于
-        // 修复前（旧逻辑无条件删）；cache pinning/acquisition 的 TOCTOU 根治归 13a-R3（P5-cache-pinning RFC）。
-        if let file = cache.listAvailable().first(where: { $0.id == trainingSetId }) {
-            try? cache.delete(file)
+    }
+
+    /// 仅当目标缓存路径已知且无任何存活 lease 占有同一 `(trainingSetId, sqliteLocalPath)` 时，才删除该副本。
+    /// fail-safe：路径缺失或任一 owning-state 读失败 → 不删（宁留有效文件不误删同 tid 其它代次）。
+    private func deleteCachedFileIfUnowned(trainingSetId: Int, sqliteLocalPath: String?) {
+        guard let normalizedTarget = Self.normalizedLocalPath(sqliteLocalPath) else {
+            return   // 路径缺失 → 无法定位精确副本，保守跳过
+        }
+        cacheOwnershipLock.withLock {
+            let owningStates: [P2JournalState] = [.stored, .confirmPending, .confirmed]
+            for state in owningStates {
+                guard let rows = try? journal.listByState(state) else {
+                    return   // journal 读失败 → fail-safe 不删
+                }
+                if rows.contains(where: {
+                    $0.trainingSetId == trainingSetId
+                        && Self.normalizedLocalPath($0.sqliteLocalPath) == normalizedTarget
+                }) {
+                    return   // 该路径仍被某存活 lease 占有 → 跳过删除（跨 lease 保护，13a-R2）
+                }
+            }
+            if let file = cache.listAvailable().first(where: {
+                $0.id == trainingSetId && Self.normalizedLocalPath($0.localURL.path) == normalizedTarget
+            }) {
+                try? cache.delete(file)
+            }
         }
     }
 
@@ -329,10 +383,7 @@ private extension DownloadAcceptanceRunner {
             try Task.checkCancellation()
 
             // Step 6 不可逆提交点：sqlite 原子落盘后绝不因取消删除
-            let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
-            try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .stored,
-                               sqliteLocalPath: file.localURL.path, contentHash: meta.contentHash,
-                               lastError: nil)
+            let file = try storeAndRecordStored(sqliteURL: sqliteURL, meta: meta, leaseId: leaseId)
             return .stored(file: file, tempURLs: tempURLs)
         } catch is CancellationError {
             try? journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .rejected,
@@ -349,15 +400,33 @@ private extension DownloadAcceptanceRunner {
     }
 
     func verifyDatabaseAndData(sqliteURL: URL, meta: TrainingSetMetaItem, leaseId: String) throws {
-        let reader = try dbFactory.openAndVerify(
-            file: sqliteURL,
-            expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION
-        )
+        let reader = try openAndVerifyForLease(sqliteURL: sqliteURL, meta: meta)
         defer { reader.close() }
         try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .dbVerified,
                            sqliteLocalPath: nil, contentHash: nil, lastError: nil)
         try Task.checkCancellation()
         try dataVerifier.verifyNonEmpty(reader: reader)
+    }
+
+    private func openAndVerifyForLease(sqliteURL: URL, meta: TrainingSetMetaItem) throws -> TrainingSetReader {
+        guard SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS.contains(meta.schemaVersion) else {
+            throw AppError.trainingSet(.versionMismatch(
+                expected: TRAINING_SET_SCHEMA_VERSION,
+                got: meta.schemaVersion
+            ))
+        }
+        let reader = try dbFactory.openAndVerify(
+            file: sqliteURL,
+            expectedSchemaVersion: meta.schemaVersion
+        )
+        guard reader.schemaVersion == meta.schemaVersion else {
+            reader.close()
+            throw AppError.trainingSet(.versionMismatch(
+                expected: meta.schemaVersion,
+                got: reader.schemaVersion
+            ))
+        }
+        return reader
     }
 
     func confirmStoredForDetailed(
@@ -376,7 +445,7 @@ private extension DownloadAcceptanceRunner {
         case .confirmed:
             return .confirmed(file)
         case .rejected(let error):
-            deleteCachedFileIfUnowned(trainingSetId: meta.id)
+            deleteCachedFileIfUnowned(trainingSetId: meta.id, sqliteLocalPath: file.localURL.path)
             return .failed(error)
         case .pending(let error):
             return .pendingConfirmation(file, error)

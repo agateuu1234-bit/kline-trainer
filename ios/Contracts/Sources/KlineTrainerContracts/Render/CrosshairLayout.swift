@@ -41,7 +41,7 @@ enum CrosshairLayout {
     // DateFormatter 在项目工具链(Xcode16)已 Sendable → 纯 static let 即可（编译器全检、零 suppression；加 nonisolated(unsafe) 反触发 "unnecessary" 告警）。
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        f.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm"
         return f

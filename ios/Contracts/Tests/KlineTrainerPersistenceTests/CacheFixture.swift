@@ -25,10 +25,10 @@ enum CacheFixture {
         return url
     }
 
-    static func meta(id: Int, filename: String) -> TrainingSetMetaItem {
+    static func meta(id: Int, filename: String, schemaVersion: Int = 1) -> TrainingSetMetaItem {
         TrainingSetMetaItem(
             id: id, stockCode: "sh.000001", stockName: "Test",
-            filename: filename, schemaVersion: 1,
+            filename: filename, schemaVersion: schemaVersion,
             contentHash: "deadbeef")
     }
 

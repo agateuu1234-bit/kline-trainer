@@ -33,7 +33,7 @@ struct CoordinatorCapitalIntegrationTests {
     static func cachedFile() -> TrainingSetFile {
         TrainingSetFile(id: 1, filename: "set.sqlite",
                         localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
-                        schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                        schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
     }
 
     /// 真 DefaultAppDB 作 repos/finalization/settingsDAO；SettingsStore 套同一 DB。

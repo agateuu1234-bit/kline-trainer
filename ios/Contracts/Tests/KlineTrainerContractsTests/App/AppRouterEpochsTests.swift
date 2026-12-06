@@ -193,7 +193,7 @@ struct AppRouterEpochsTests {
             id: id,
             filename: "set\(id).sqlite",
             localURL: URL(fileURLWithPath: "/tmp/set\(id).sqlite"),
-            schemaVersion: 1,
+            schemaVersion: 2,
             lastAccessedAt: 1,
             downloadedAt: 1
         )

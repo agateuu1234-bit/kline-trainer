@@ -26,11 +26,11 @@
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.18"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.19"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
 | PostgreSQL schema（`schema.sql` migration id） | `0006_training_sets_relative_file_path` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
-| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层（C1 过渡注见下方记录） |
-| app.sqlite GRDB migration | `0011_v1.18_training_epochs` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
-| Swift 模型版本（`M0.3`） | `1.5` | Codable 字段 / 枚举 case 变更；联动顶层 |
+| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
+| app.sqlite GRDB migration | `0012_v1.19_trainingset_clock` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
+| Swift 模型版本（`M0.3`） | `1.6` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
 
 > **bump 记录（2026-05-25，Wave 1 顺位 8 E2）**：顶层 `CONTRACT_VERSION` `"1.4"` → `"1.5"`。触发 = E2 PositionManager typed throwing `init(from:)` 把 `position_data` 列从"任何字节"收紧为"合法否则拒收"，命中 §Bump 策略 **A 类"改既有语义"**。**无 DDL 变更**（`position_data` 仍 `TEXT NOT NULL`，收紧属 reader 侧语义），故仅 bump 顶层标识，三套存储 sub-version（PostgreSQL/训练组/app.sqlite）不变、不新增 migration 文件。详见 `kline_trainer_plan_v1.5.md` §4.2.7。
@@ -80,6 +80,8 @@
 > **过渡记录（2026-12-05，轨道 C · C1 训练包 v3 `1m` 原子底座 & 9 周期升级）**：
 > ⚠️ 2026-12 轨道 C C1 起：产物已第 3 代（1m 原子轴 / 9 周期），按并行隔离协议暂不触发矩阵中「联动顶层 CONTRACT_VERSION」规则 —— **App 侧仍为 2 且 `CONTRACT_VERSION` 保持 `"1.18"`**，直到轨道 A `A3（v3-iOS）` 落地后统一收敛为 `3` 与 `"1.19"`。
 > 触发 = `generate_training_sets.py` / `qmt_resample.py` / `qmt_ingest.py` / `training_set_validate.py` 将训练组最小原子周期从 `3m` 扩展至 `1m` 并扩展为 9 周期（`monthly / weekly / daily / 60m / 30m / 15m / 5m / 3m / 1m`），`backend/sql/training_set_schema_v1.sql` 与 `SCHEMA_VERSION` 升为 `3`（`PRAGMA user_version = 3`），新增 v3 跨端契约样例 `tests/contract-fixtures/training-set/999003.SZ_1774972800.zip` 并只读保留历史 v2 `999002.SZ_1774972800.zip`；`ios/**`、`backend/app/*.py` 与 `backend/sql/schema.sql` 均保持零改动。详见 `docs/superpowers/specs/2026-12-05-trainingset-v3-1m-9periods-design.md`。
+
+> **bump 记录（2026-12-06，轨道 C · C1.5 `v3-iOS` 9 周期全周期引擎与双端 Contract 1.19 收敛）**：顶层 `CONTRACT_VERSION` `"1.18"` → `"1.19"`。触发 = A 类「跨系统契约字段与语义升级 / 影响 DDL / 枚举与模型变更」：App 读取侧首选版本 `TRAINING_SET_SCHEMA_VERSION` 由 `2` 升至 `3` 并通过 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS = [2, 3]` 保持对历史 v2 缓存双版本兼容；`Period` 扩展至 9 周期（`.m1`/`.m5`/`.m30`）；引擎原子时钟泛化为优先 `.m1`（v3）、兼容 `.m3`（v2）；app.sqlite GRDB migration 新增 `0012_v1.19_trainingset_clock`（`user_version` 9 → 10，为 `training_records` / `pending_training` / `pending_replay` 添加 `training_set_schema_version NOT NULL DEFAULT 2` 实现代际隔离与精确时钟归一化）；Swift 模型版本 `M0.3` `1.5` → `1.6`；后端 `backend/qmt_pilot_db.py`、`publish_manifest.py`、`publish_export.py` 同步收敛至 `"1.19"`（`999002.SZ` 与 `999003.SZ` 双夹具跨端闭环通过）。PostgreSQL schema（`0006`）与训练组 SQLite（`3`）及 `P2 journal states`（`v2`）均不变。详见 `docs/superpowers/specs/2026-12-06-ios-v3-1m-9periods-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 

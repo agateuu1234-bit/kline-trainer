@@ -650,16 +650,19 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【轨道 D（#253）+ P6 全局默认（#254）+ 划线 P4（#256）+ Epoch 归档（#258）+ P4.1 OHLC/倍率/设置合入后】total →2447，uikit 147→152（+5）：
 #   【轨道 A · A1 折线草稿节点直接拖动调整】total 2447→2468（+21），uikit 152→158（+6）：
 #   新增 `DrawDrawingsDispatchTests` 1 条、`DrawingLoupeIntegrationTests` 1 条与 `ChartContainerDraftNodeDragTests` 4 条 UIKit-gated 用例（152→158），
-#   【轨道 B · B2 经典技术指标库、参数自定义与 0/1/2 副图槽位】total 2480→2513（+33），uikit 158（无新增 UIKit-gated 测试）：
-#   新增 33 条指标计算/动态槽位几何/Cache/Coordinator/RenderStateBuilder/ChartIndicatorSync/源码守卫 host 用例。
-#   pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建日志/结果包同步重裁。
+#   并与 host-pure 新增用例合计 2468。
+#   【轨道 A · A1.5 连续画线全局 & 局内开关（continuousDrawingEnabled）】合入 B1(#260) 后 total 2480→2488（+8），uikit 158→160（+2）：
+#   新增 `DrawingGlobalDefaultsTests`/`DefaultSettingsDAOTests`/`DrawingCommitRouteTests`/`PolylineDraftRouterTests`/`TextInputFlowTests`/`DrawingSessionGlobalDefaultsTests` 6 条 host 单测，
+#   与 `ChartContainerViewAutoSelectTests` 2 条 UIKit-gated 用例（158→160），合计 2488。
+#   【轨道 C · C1.5 v3-iOS 9 周期全周期引擎升级与 Contract 1.19 对齐】合入 B1(#260)+A1.5(#263) 后 total 2488→2512（+24），uikit 160（不变）：
+#   新增 9 周期语义/半根聚合/跨端夹具等 host-pure 单测，合计 2512。pass-main-current.log 已用本轮真 Mac Catalyst 构建汇总同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2513" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 158 / total 2513）→ GATE PASS 且回显 2513 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2512" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 160 / total 2512）→ GATE PASS 且回显 2512 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2513，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2512，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

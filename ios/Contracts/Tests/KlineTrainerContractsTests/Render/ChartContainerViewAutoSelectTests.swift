@@ -58,5 +58,81 @@ struct ChartContainerViewAutoSelectTests {
         #expect(v.renderState.selectedDrawingID == newId,
                 "本帧渲染态没跟上 —— `.draw` 分支缺了那一次 rebuildRenderState")
     }
+
+    @Test("A1.5：单次画线（continuousDrawingEnabled == false）提交后同帧选中且切 .select，再点空白仅清选中不画线，再点工具可重画")
+    func singleShotDrawTransitionsToSelectAndBlankTapClearsWithoutDrawing() throws {
+        let (engine, c, v) = makeRig()
+        engine.toggleDrawingMode()
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: engine) == true)
+
+        let vp = v.renderState.viewport
+        let drawPt = mainChartPoint(v)
+        let blankPt = CGPoint(x: drawPt.x, y: vp.mainChartFrame.minY + 12)
+
+        // 1) 落锚提交：保持选中且同帧切 .select
+        c.handleDrawingTapForTesting(at: drawPt)
+        #expect(engine.drawings.count == 1)
+        let id1 = try #require(engine.drawings.last?.id)
+        #expect(engine.drawingSession.mode == .select)
+        #expect(engine.drawingSession.selectedDrawingID == id1)
+        #expect(v.renderState.selectedDrawingID == id1)
+
+        // 2) 再点空白：直接取消选中，绝不画新线
+        c.handleDrawingTapForTesting(at: blankPt)
+        #expect(engine.drawings.count == 1)
+        #expect(engine.drawingSession.selectedDrawingID == nil)
+        #expect(engine.drawingSession.mode == .select)
+        #expect(v.renderState.selectedDrawingID == nil)
+
+        // 3) 再次点空白：仍不画新线
+        c.handleDrawingTapForTesting(at: blankPt)
+        #expect(engine.drawings.count == 1)
+        #expect(engine.drawingSession.selectedDrawingID == nil)
+
+        // 4) 点工具栏重新进入 .draw 并画第二条线
+        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: engine)
+        #expect(engine.drawingSession.mode == .draw)
+        c.handleDrawingTapForTesting(at: blankPt)
+        #expect(engine.drawings.count == 2)
+        let id2 = try #require(engine.drawings.last?.id)
+        #expect(id2 != id1)
+        #expect(engine.drawingSession.mode == .select)
+        #expect(engine.drawingSession.selectedDrawingID == id2)
+        #expect(v.renderState.selectedDrawingID == id2)
+    }
+
+    @Test("A1.5：单次画线下文字标注点空白定稿，保持气泡选中且同帧切 .select，再点空白才取消选中")
+    func singleShotTextCommitByBlankTapKeepsSelectionUntilNextBlankTap() throws {
+        let (engine, c, v) = makeRig()
+        engine.beginDrawingSession(tool: .text)
+        #expect(DrawingEditRouter.setContinuousDrawingEnabled(false, engine: engine) == true)
+
+        let vp = v.renderState.viewport
+        let anchorPt = mainChartPoint(v)
+        let blankPt = CGPoint(x: anchorPt.x, y: vp.mainChartFrame.minY + 12)
+
+        // 1) 点图表起文字创建草稿并输入文字
+        c.handleDrawingTapForTesting(at: anchorPt)
+        #expect(engine.drawingSession.isTextEditingActive == true)
+        engine.drawingSession.updateTextDraft("单次气泡")
+
+        // 2) 点空白定稿：必须提交并保持选中（同次点击不得误判为取消选中），且切入 .select
+        c.handleDrawingTapForTesting(at: blankPt)
+        #expect(engine.drawings.count == 1)
+        let saved = try #require(engine.drawings.last)
+        #expect(saved.toolType == .text)
+        #expect(saved.text == "单次气泡")
+        #expect(engine.drawingSession.isTextEditingActive == false)
+        #expect(engine.drawingSession.mode == .select)
+        #expect(engine.drawingSession.selectedDrawingID == saved.id)
+        #expect(v.renderState.selectedDrawingID == saved.id)
+
+        // 3) 下一次点空白才取消选中，且不产生新文字草稿
+        c.handleDrawingTapForTesting(at: blankPt)
+        #expect(engine.drawings.count == 1)
+        #expect(engine.drawingSession.selectedDrawingID == nil)
+        #expect(engine.drawingSession.isTextEditingActive == false)
+        #expect(v.renderState.selectedDrawingID == nil)
+    }
 }
 #endif

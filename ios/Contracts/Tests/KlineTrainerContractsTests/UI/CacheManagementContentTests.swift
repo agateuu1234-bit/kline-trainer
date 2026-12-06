@@ -91,7 +91,7 @@ struct CacheManagementContentTests {
             isProtectedByPending: true
         )
 
-        #expect(item1.id == 1)
+        #expect(item1.id == "1:v2:a.sqlite")
         #expect(item1.stockName == "贵州茅台")
         #expect(item1.stockCode == "600519")
         #expect(item1.isReadable == true)
@@ -155,5 +155,38 @@ struct CacheManagementContentTests {
         #expect(cleanMsg.contains("3 组"))
         #expect(cleanMsg.contains("3.0 MB"))
         #expect(cleanMsg.contains("重新下载"))
+    }
+
+    @Test("CachedSetDisplayItem.id：同 file.id 不同代次（v2 vs v3）保持互异 SwiftUI 身份")
+    func cachedSetDisplayItemDistinctIdentityAcrossGenerations() {
+        let meta = CachedSetDisplayMetadata(
+            stockName: "同id测试",
+            stockCode: "000001",
+            dateRangeText: "2024-01-01 → 2024-06-01",
+            isReadable: true
+        )
+        let fV2 = TrainingSetFile(
+            id: 42,
+            filename: "dup.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/42__dup.sqlite"),
+            schemaVersion: 2,
+            lastAccessedAt: 1_700_000_000,
+            downloadedAt: 1_700_000_000
+        )
+        let fV3 = TrainingSetFile(
+            id: 42,
+            filename: "dup.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/generations/v3/42__v3__dup.sqlite"),
+            schemaVersion: 3,
+            lastAccessedAt: 1_700_000_000,
+            downloadedAt: 1_700_000_000
+        )
+        let itemV2 = CachedSetDisplayItem(
+            file: fV2, metadata: meta, sizeBytes: 1024, sizeText: "1 KB", isProtectedByPending: false)
+        let itemV3 = CachedSetDisplayItem(
+            file: fV3, metadata: meta, sizeBytes: 2048, sizeText: "2 KB", isProtectedByPending: false)
+        #expect(itemV2.id != itemV3.id)
+        #expect(itemV2.id == "42:v2:dup.sqlite")
+        #expect(itemV3.id == "42:v3:dup.sqlite")
     }
 }

@@ -5,6 +5,15 @@ public struct DefaultTrainingSetDataVerifier: TrainingSetDataVerifying {
     public init() { }
 
     public func verifyNonEmpty(reader: TrainingSetReader) throws {
+        guard let requiredPeriods = TrainingSetPeriodSemantics.requiredPeriods(
+            forSchemaVersion: reader.schemaVersion
+        ) else {
+            throw AppError.trainingSet(.versionMismatch(
+                expected: TRAINING_SET_SCHEMA_VERSION,
+                got: reader.schemaVersion
+            ))
+        }
+
         let meta: TrainingSetMeta
         do {
             meta = try reader.loadMeta()
@@ -24,7 +33,7 @@ public struct DefaultTrainingSetDataVerifier: TrainingSetDataVerifying {
         }
 
         let startDT = meta.startDatetime
-        for period in Period.allCases {
+        for period in requiredPeriods {
             guard let arr = candles[period], !arr.isEmpty else {
                 throw AppError.trainingSet(.emptyData)
             }

@@ -65,7 +65,7 @@ struct AppRouterTests {
     static func cachedFile(id: Int = 1) -> TrainingSetFile {
         TrainingSetFile(id: id, filename: "set\(id).sqlite",
                         localURL: URL(fileURLWithPath: "/tmp/set\(id).sqlite"),
-                        schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                        schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
     }
 
     // [C2 修] 注意：`InMemoryRecordRepository.insertRecord` 丢弃此处传入的 id，自增分配 insert-order id（1,2,3…，mirror 生产 server-assigned rowid）。

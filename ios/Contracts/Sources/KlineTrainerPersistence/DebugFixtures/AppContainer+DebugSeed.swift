@@ -75,7 +75,8 @@ extension AppContainer {
                 )
             }
             let settled = TrainingRecord(
-                id: nil, trainingSetFilename: rec.trainingSetFilename, createdAt: anchoredCreatedAt,
+                id: nil, trainingSetFilename: rec.trainingSetFilename,
+                trainingSetSchemaVersion: rec.trainingSetSchemaVersion, createdAt: anchoredCreatedAt,
                 stockCode: rec.stockCode, stockName: rec.stockName,
                 startYear: rec.startYear, startMonth: rec.startMonth,
                 totalCapital: rec.totalCapital, profit: rec.profit, returnRate: rec.returnRate,
@@ -135,7 +136,7 @@ extension AppContainer {
         }
         let meta = TrainingSetMetaItem(
             id: 1, stockCode: seed.meta.stockCode, stockName: seed.meta.stockName,
-            filename: seed.trainingSetFilename, schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+            filename: seed.trainingSetFilename, schemaVersion: seed.schemaVersion,
             contentHash: "00000000"
         )
         _ = try cache.store(downloadedZip: sqliteURL, meta: meta)

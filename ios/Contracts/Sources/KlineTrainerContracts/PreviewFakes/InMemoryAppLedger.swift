@@ -137,7 +137,8 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         let id = nextRecordId
         nextRecordId += 1
         let stored = TrainingRecord(
-            id: id, trainingSetFilename: rec.trainingSetFilename, createdAt: rec.createdAt,
+            id: id, trainingSetFilename: rec.trainingSetFilename,
+            trainingSetSchemaVersion: rec.trainingSetSchemaVersion, createdAt: rec.createdAt,
             stockCode: rec.stockCode, stockName: rec.stockName,
             startYear: rec.startYear, startMonth: rec.startMonth,
             totalCapital: rec.totalCapital, profit: rec.profit, returnRate: rec.returnRate,
@@ -238,7 +239,8 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         let id = nextRecordId
         nextRecordId += 1
         let stored = TrainingRecord(
-            id: id, trainingSetFilename: record.trainingSetFilename, createdAt: record.createdAt,
+            id: id, trainingSetFilename: record.trainingSetFilename,
+            trainingSetSchemaVersion: record.trainingSetSchemaVersion, createdAt: record.createdAt,
             stockCode: record.stockCode, stockName: record.stockName,
             startYear: record.startYear, startMonth: record.startMonth,
             totalCapital: record.totalCapital, profit: record.profit, returnRate: record.returnRate,

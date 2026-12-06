@@ -311,6 +311,7 @@ struct NodeDragSourceGuardTests {
         "engine.undoDrawing(", "engine.redoDrawing(", "engine.routeDrawingCommit(",
         "session.setDefaultStyle(", "session.setSnapEnabled(",
         "session.setSnapTargets(", "session.setLoupeMagnification(",
+        "session.setContinuousDrawingEnabled(",
         "engine.updateDrawingText(", "engine.updateDrawingTextStyle(", "session.setTextDefaultStyle(",
     ]
 
@@ -353,20 +354,22 @@ struct NodeDragSourceGuardTests {
         return names
     }
 
-    @Test("G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 13+7 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent")
+    @Test("G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 14+8 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent")
     func dragGateCoverageIsSetEquality() throws {
         let code = try source(editRouter)
         let writes = engineWriteFunctionNames(in: code)
         let enabled = enabledPredicateNames(in: code)
         // ⛔ 「这几个各自存在」抓不到“多出来的那个”——必须是集合等式，不是逐个 contains。
-        // 注：`setSnapEnabled` 以 `Enabled` 结尾且体内含 `session.setSnapEnabled(`，按扫描规则同步落入两集合。
+        // 注：`setSnapEnabled` / `setContinuousDrawingEnabled` 以 `Enabled` 结尾且体内含对应 `session.set*` 调用，按扫描规则同步落入两集合。
         #expect(writes == ["applyStyle", "deleteSelected", "toggleLockSelected", "undo", "redo",
                            "applyPanelStyleMutation", "routeAndSelect",
                            "applyPanelTextStyleMutation", "applyTextStyle", "commitOrCancelTextEdit",
-                           "setSnapEnabled", "setSnapTargets", "setLoupeMagnification"])
+                           "setSnapEnabled", "setSnapTargets", "setLoupeMagnification",
+                           "setContinuousDrawingEnabled"])
         #expect(enabled == ["styleControlsEnabled", "deleteButtonEnabled", "lockButtonEnabled",
                             "undoButtonEnabled", "redoButtonEnabled",
-                            "drawingSettingsEnabled", "setSnapEnabled"])
+                            "drawingSettingsEnabled", "setSnapEnabled",
+                            "setContinuousDrawingEnabled"])
         for name in writes.union(enabled) {
             guard let b = body(of: "static func \(name)(", in: code) else {
                 Issue.record("切片锚点找不到 —— \(name) 被改名/改签名？守卫失效，必须修"); continue

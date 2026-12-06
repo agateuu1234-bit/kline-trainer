@@ -42,13 +42,20 @@ extension TrainingSessionCoordinator {
     /// feeSnapshot，不还原标记/绘线、不入账，D6）。起始本金 = record 原局起始本金。
     public func replay(recordId: Int64) async throws -> TrainingEngine {
         let (record, file) = try loadFreshReplayTarget(recordId: recordId)
-        let (reader, payload) = try openAndReadForRecord(file: file, read: readReplayPayload)
+        let (reader, payload) = try openAndReadForRecord(
+            file: file,
+            expectedSchemaVersion: record.trainingSetSchemaVersion,
+            read: readReplayPayload
+        )
         return try makeAndActivateFreshReplay(reader: reader, file: file, record: record, payload: payload)
     }
 
     private func loadFreshReplayTarget(recordId: Int64) throws -> (record: TrainingRecord, file: TrainingSetFile) {
         let (record, _, _) = try recordRepo.loadRecordBundle(id: recordId)
-        let file = try cachedFile(filename: record.trainingSetFilename)
+        let file = try cachedFile(
+            filename: record.trainingSetFilename,
+            expectedSchemaVersion: record.trainingSetSchemaVersion
+        )
         return (record, file)
     }
 
@@ -59,7 +66,11 @@ extension TrainingSessionCoordinator {
         guard let info = try pendingReplayRepo.loadReplaySlotInfo(), info.recordId == recordId else { return nil }
         guard let (pending, position) = try loadReplaySlotForResume() else { return nil }
         guard let (record, file) = try loadVerifiedReplayTarget(for: pending) else { return nil }
-        guard let loaded = try loadTrainingSetForResume(file: file, errorModule: "E6b") else { return nil }
+        guard let loaded = try loadTrainingSetForResume(
+            file: file,
+            expectedSchemaVersion: pending.trainingSetSchemaVersion,
+            errorModule: "E6b"
+        ) else { return nil }
         guard isReplaySnapshotValid(pending, allCandles: loaded.allCandles, maxTick: loaded.maxTick) else {
             loaded.reader.close()
             try pendingReplayRepo.clearReplay()
@@ -81,6 +92,7 @@ extension TrainingSessionCoordinator {
         let replay = PendingReplay(
             recordId: recordId,
             trainingSetFilename: file.filename,
+            trainingSetSchemaVersion: file.schemaVersion,
             globalTickIndex: engine.tick.globalTickIndex,
             upperPeriod: engine.upperPanel.period,
             lowerPeriod: engine.lowerPanel.period,
@@ -148,11 +160,15 @@ extension TrainingSessionCoordinator {
         for pending: PendingReplay
     ) throws -> (record: TrainingRecord, file: TrainingSetFile)? {
         let (record, _, _) = try recordRepo.loadRecordBundle(id: pending.recordId)
-        guard pending.trainingSetFilename == record.trainingSetFilename else {
+        guard pending.trainingSetFilename == record.trainingSetFilename,
+              pending.trainingSetSchemaVersion == record.trainingSetSchemaVersion else {
             try pendingReplayRepo.clearReplay()
             return nil
         }
-        let file = try cachedFile(filename: pending.trainingSetFilename)
+        let file = try cachedFile(
+            filename: pending.trainingSetFilename,
+            expectedSchemaVersion: pending.trainingSetSchemaVersion
+        )
         return (record, file)
     }
 

@@ -19,7 +19,7 @@ struct DebugTrainingSetWriterTests {
         try DebugTrainingSetWriter.write(seed: seed, to: url)
 
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
-            file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+            file: url, expectedSchemaVersion: seed.schemaVersion)
         defer { reader.close() }
         let meta = try reader.loadMeta()
         #expect(meta.stockCode == "600001")
@@ -41,7 +41,7 @@ struct DebugTrainingSetWriterTests {
 
         try DebugTrainingSetWriter.write(seed: seed, to: url)
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
-            file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+            file: url, expectedSchemaVersion: seed.schemaVersion)
         defer { reader.close() }
         let read = try reader.loadAllCandles()[.m3]!
         let seedM3 = seed.candles.first(where: { $0.period == .m3 })!.rows

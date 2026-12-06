@@ -211,6 +211,7 @@ struct DrawingInteractionUISourceGuardTests {
         let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
         let tvRaw = try raw("Sources/KlineTrainerContracts/UI/TrainingView.swift")
         #expect(tv.contains(squeeze("settingsEnabled: DrawingEditRouter.drawingSettingsEnabled(engine: engine)")))
+        #expect(tv.contains(squeeze("DrawingEditRouter.setContinuousDrawingEnabled(")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setSnapEnabled(")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setSnapTargets(")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setLoupeMagnification(")))

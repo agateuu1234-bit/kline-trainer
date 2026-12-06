@@ -50,9 +50,9 @@ struct DefaultTrainingSetDataVerifierTests {
     }
 
     /// 生成合法的 candles：每周期 30 before + N after（monthly N=8，其它 N=1）。
-    static func makeValidCandles() -> [Period: [KLineCandle]] {
+    static func makeValidCandles(schemaVersion: Int = 2) -> [Period: [KLineCandle]] {
         var dict: [Period: [KLineCandle]] = [:]
-        for p in Period.allCases {
+        for p in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: schemaVersion)! {
             var arr: [KLineCandle] = []
             for i in 1...30 {
                 arr.append(candle(p, dt: startDT - Int64(i)))    // before
@@ -103,7 +103,7 @@ struct DefaultTrainingSetDataVerifierTests {
 
     @Test func verifyNonEmpty_singleCandlePerPeriod_throwsEmptyData() throws {
         var c: [Period: [KLineCandle]] = [:]
-        for p in Period.allCases {
+        for p in TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: 2)! {
             c[p] = [Self.candle(p, dt: Self.startDT_local)]
         }
         #expect(throws: AppError.trainingSet(.emptyData)) {
@@ -164,6 +164,47 @@ struct DefaultTrainingSetDataVerifierTests {
         let appErr = AppError.persistence(.dbCorrupted)
         #expect(throws: AppError.persistence(.dbCorrupted)) {
             try v.verifyNonEmpty(reader: ThrowingCandlesReader(appErr))
+        }
+    }
+
+    // MARK: - Slice 2 RED: Verifier unsupported version & v3 9-period check
+
+    private final class VersionedFakeReader: TrainingSetReader, @unchecked Sendable {
+        let schemaVersion: Int
+        let meta: TrainingSetMeta
+        let candles: [Period: [KLineCandle]]
+        init(schemaVersion: Int, meta: TrainingSetMeta, candles: [Period: [KLineCandle]]) {
+            self.schemaVersion = schemaVersion
+            self.meta = meta
+            self.candles = candles
+        }
+        func loadMeta() throws -> TrainingSetMeta { meta }
+        func loadAllCandles() throws -> [Period: [KLineCandle]] { candles }
+        func close() { }
+    }
+
+    @Test func verifyNonEmpty_unsupportedSchemaVersion_throwsVersionMismatch() throws {
+        let r = VersionedFakeReader(
+            schemaVersion: 99,
+            meta: Self.makeMeta(),
+            candles: Self.makeValidCandles()
+        )
+        #expect(throws: AppError.trainingSet(.versionMismatch(expected: TRAINING_SET_SCHEMA_VERSION, got: 99))) {
+            try DefaultTrainingSetDataVerifier().verifyNonEmpty(reader: r)
+        }
+    }
+
+    @Test func verifyNonEmpty_v3ValidAll9PeriodsPasses_andMissingM5ThrowsEmptyData() throws {
+        let validV3 = Self.makeValidCandles(schemaVersion: 3)
+        try DefaultTrainingSetDataVerifier().verifyNonEmpty(
+            reader: VersionedFakeReader(schemaVersion: 3, meta: Self.makeMeta(), candles: validV3)
+        )
+        var missingM5 = validV3
+        missingM5.removeValue(forKey: .m5)
+        #expect(throws: AppError.trainingSet(.emptyData)) {
+            try DefaultTrainingSetDataVerifier().verifyNonEmpty(
+                reader: VersionedFakeReader(schemaVersion: 3, meta: Self.makeMeta(), candles: missingM5)
+            )
         }
     }
 }

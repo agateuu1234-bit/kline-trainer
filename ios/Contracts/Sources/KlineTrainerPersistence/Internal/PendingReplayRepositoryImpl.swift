@@ -28,13 +28,13 @@ enum PendingReplayRepositoryImpl {
 
         try db.execute(sql: """
             INSERT OR REPLACE INTO pending_replay
-              (id, record_id, training_set_filename, global_tick_index, upper_period, lower_period,
+              (id, record_id, training_set_filename, training_set_schema_version, global_tick_index, upper_period, lower_period,
                position_data, fee_snapshot, trade_operations, drawings,
                started_at, accumulated_capital, cash_balance, drawdown,
                drawing_default_style)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [
-                p.recordId, p.trainingSetFilename, p.globalTickIndex,
+                p.recordId, p.trainingSetFilename, p.trainingSetSchemaVersion, p.globalTickIndex,
                 p.upperPeriod.rawValue, p.lowerPeriod.rawValue,
                 positionB64, feeJSON, opsJSON, drawingsJSON,
                 p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON,
@@ -76,9 +76,11 @@ enum PendingReplayRepositoryImpl {
         } catch {
             throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
         }
+        let schemaVersion: Int = row["training_set_schema_version"] ?? 2
         return PendingReplay(
             recordId: row["record_id"],
             trainingSetFilename: row["training_set_filename"],
+            trainingSetSchemaVersion: schemaVersion,
             globalTickIndex: row["global_tick_index"],
             upperPeriod: upper, lowerPeriod: lower,
             positionData: positionData,
@@ -106,7 +108,12 @@ enum PendingReplayRepositoryImpl {
     // 故损坏 payload 不会让本方法抛。resume-first 用它先判槽归属，避免一条损坏槽阻塞所有记录的 replay。
     static func loadReplaySlotInfo(_ db: Database) throws -> ReplaySlotInfo? {
         guard let row = try Row.fetchOne(db, sql:
-            "SELECT record_id, training_set_filename FROM pending_replay WHERE id = 1") else { return nil }
-        return ReplaySlotInfo(recordId: row["record_id"], trainingSetFilename: row["training_set_filename"])
+            "SELECT record_id, training_set_filename, training_set_schema_version FROM pending_replay WHERE id = 1") else { return nil }
+        let schemaVersion: Int = row["training_set_schema_version"] ?? 2
+        return ReplaySlotInfo(
+            recordId: row["record_id"],
+            trainingSetFilename: row["training_set_filename"],
+            trainingSetSchemaVersion: schemaVersion
+        )
     }
 }

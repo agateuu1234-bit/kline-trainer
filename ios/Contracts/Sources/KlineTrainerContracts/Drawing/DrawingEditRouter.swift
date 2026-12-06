@@ -747,6 +747,16 @@ enum DrawingEditRouter {
         return true
     }
 
+    /// A1.5 切换局内连续画线开关；G14 要求函数体内字面含 `nodeDragInFlight(` 与 `session.setContinuousDrawingEnabled(`。
+    @discardableResult
+    static func setContinuousDrawingEnabled(_ enabled: Bool, engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine),
+              engine.drawingSession.drawingModeActive else { return false }
+        let session = engine.drawingSession
+        session.setContinuousDrawingEnabled(enabled)
+        return true
+    }
+
     // MARK: 撤销 / 前进（1b-ii 撤销 PR，D76 / D77 / D78）—— 形状同上面的删除 / 锁定三件套
 
     /// ④↩。`undoDrawing` 在 `Sources/` 里的**唯一**调用点（守卫 U-G6）。

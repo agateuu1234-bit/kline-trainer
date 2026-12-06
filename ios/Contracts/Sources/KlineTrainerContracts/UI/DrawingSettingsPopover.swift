@@ -6,11 +6,13 @@ import SwiftUI
 
 /// 点击画线底栏右侧 `⚙` 键弹出的局内画线设置浮层；点空白层收起，改动仅作用于当前对局会话。
 struct DrawingSettingsPopover: View {
+    let continuousDrawingEnabled: Bool
     let snapEnabled: Bool
     let snapTargets: DrawingSnapTargets
     let magnification: CGFloat
     let previewSource: DrawingSession.LoupePreviewSource?
     let effectiveScheme: AppColorScheme
+    let onSetContinuousDrawingEnabled: (Bool) -> Void
     let onSetSnapEnabled: (Bool) -> Void
     let onSetSnapTargets: (DrawingSnapTargets) -> Void
     let onSetMagnification: (CGFloat) -> Void
@@ -36,12 +38,14 @@ struct DrawingSettingsPopover: View {
                 }
 
                 DrawingSnapLoupeControlsView(
+                    continuousDrawingEnabled: continuousDrawingEnabled,
                     snapEnabled: snapEnabled,
                     snapTargets: snapTargets,
                     magnification: magnification,
                     previewSource: previewSource,
                     effectiveScheme: effectiveScheme,
                     isEditingEnabled: true,
+                    onSetContinuousDrawingEnabled: onSetContinuousDrawingEnabled,
                     onSetSnapEnabled: onSetSnapEnabled,
                     onSetSnapTargets: onSetSnapTargets,
                     onSetMagnification: onSetMagnification

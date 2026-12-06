@@ -354,7 +354,11 @@ extension TrainingSessionCoordinator {
         context: ReviewSeedContext
     ) throws -> VerifiedReviewSession {
         let target = try loadReviewBundleAndFile(recordId: recordId, context: context)
-        let (reader, payload) = try openAndReadForRecord(file: target.file, read: readReviewPayload)
+        let (reader, payload) = try openAndReadForRecord(
+            file: target.file,
+            expectedSchemaVersion: target.record.trainingSetSchemaVersion,
+            read: readReviewPayload
+        )
         let engine = try makeAndVerifyReviewEngine(
             reader: reader,
             target: target,
@@ -374,7 +378,10 @@ extension TrainingSessionCoordinator {
         context: ReviewSeedContext
     ) throws -> ReviewBundleTarget {
         let (record, ops, drawings) = try context.preloadedRecordBundle ?? recordRepo.loadRecordBundle(id: recordId)
-        let file = try cachedFile(filename: record.trainingSetFilename)
+        let file = try cachedFile(
+            filename: record.trainingSetFilename,
+            expectedSchemaVersion: record.trainingSetSchemaVersion
+        )
         return ReviewBundleTarget(record: record, ops: ops, drawings: drawings, file: file)
     }
 

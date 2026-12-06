@@ -33,7 +33,7 @@ final class HappyPathIntegrationTests: XCTestCase {
 
         // act
         let factory = DefaultTrainingSetDBFactory()
-        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: 2)
         let meta = try reader.loadMeta()
         let candles = try reader.loadAllCandles()
         reader.close()
@@ -43,7 +43,7 @@ final class HappyPathIntegrationTests: XCTestCase {
         XCTAssertEqual(meta.stockName, "全周期股")
 
         // assert: 6 个 Period 全有数据
-        XCTAssertEqual(Set(candles.keys), Set(Period.allCases))
+        XCTAssertEqual(Set(candles.keys), Set(TrainingSetPeriodSemantics.requiredPeriods(forSchemaVersion: 2)!))
         XCTAssertEqual(candles[.m3]?.count, 3)
         XCTAssertEqual(candles[.m15]?.count, 1)
         XCTAssertEqual(candles[.m60]?.count, 1)

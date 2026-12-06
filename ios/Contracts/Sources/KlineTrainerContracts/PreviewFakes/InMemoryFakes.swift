@@ -16,6 +16,7 @@ import Foundation
 public struct PreviewTrainingSetDBFactory: TrainingSetDBFactory {
     private let meta: TrainingSetMeta
     private let candles: [Period: [KLineCandle]]
+    private let schemaVersion: Int
     /// Wave 3 顺位 10b Task 0 knob：命中 file.lastPathComponent → 抛 .persistence(.dbCorrupted)。
     public let corruptFilenames: Set<String>
     /// Wave 3 顺位 10b Task 0 knob：任意 file 抛此错误（测非损坏不删）；优先于 corruptFilenames。
@@ -23,6 +24,7 @@ public struct PreviewTrainingSetDBFactory: TrainingSetDBFactory {
 
     public init(meta: TrainingSetMeta? = nil,
                 candles: [Period: [KLineCandle]] = [:],
+                schemaVersion: Int = 2,
                 corruptFilenames: Set<String> = [],
                 openErrorAll: AppError? = nil) {
         // R4 修订（codex round-4 high-1）：占位 meta 必须满足 production
@@ -35,19 +37,29 @@ public struct PreviewTrainingSetDBFactory: TrainingSetDBFactory {
             startDatetime: 1,
             endDatetime: 1)
         self.candles = candles
+        self.schemaVersion = schemaVersion
         self.corruptFilenames = corruptFilenames
         self.openErrorAll = openErrorAll
     }
 
     public func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+        try openAndVerify(file: file, supportedSchemaVersions: [expectedSchemaVersion])
+    }
+
+    public func openAndVerify(file: URL, supportedSchemaVersions: Set<Int>) throws -> TrainingSetReader {
         if let e = openErrorAll { throw e }
         if corruptFilenames.contains(file.lastPathComponent) { throw AppError.persistence(.dbCorrupted) }
+        guard SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS.contains(schemaVersion),
+              supportedSchemaVersions.contains(schemaVersion) else {
+            let expected = supportedSchemaVersions.intersection(SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS).sorted().last
+                ?? supportedSchemaVersions.sorted().last
+                ?? TRAINING_SET_SCHEMA_VERSION
+            throw AppError.trainingSet(.versionMismatch(expected: expected, got: schemaVersion))
+        }
         // R4 修订（codex round-4 high-1）：每次 openAndVerify 校验注入的 meta
-        // mirror DefaultTrainingSetDBFactory line 65-68
+        // mirror DefaultTrainingSetDBFactory sanity check
         try Self.validateMeta(meta)
-        // file / expectedSchemaVersion 在 fake 中被忽略（§3 决策）；
-        // 每次调用产生新 reader（spec L1830 契约）
-        return PreviewTrainingSetReader(meta: meta, candles: candles)
+        return PreviewTrainingSetReader(meta: meta, candles: candles, schemaVersion: schemaVersion)
     }
 
     private static func validateMeta(_ m: TrainingSetMeta) throws {
@@ -223,7 +235,11 @@ public final class InMemoryPendingReplayRepository: PendingReplayRepository, @un
     public func loadReplaySlotInfo() throws -> ReplaySlotInfo? {
         lock.lock(); defer { lock.unlock() }
         guard let p = pending else { return nil }
-        return ReplaySlotInfo(recordId: p.recordId, trainingSetFilename: p.trainingSetFilename)
+        return ReplaySlotInfo(
+            recordId: p.recordId,
+            trainingSetFilename: p.trainingSetFilename,
+            trainingSetSchemaVersion: p.trainingSetSchemaVersion
+        )
     }
     public func clearReplay() throws {
         lock.lock(); defer { lock.unlock() }
@@ -676,8 +692,17 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
 
     public static let maxCachedSets = 20
 
+    private struct StoreKey: Hashable {
+        let id: Int
+        let generationBucket: Int
+    }
+
+    private static func generationBucket(for schemaVersion: Int) -> Int {
+        schemaVersion <= 2 ? 0 : schemaVersion
+    }
+
     private let lock = NSLock()
-    private var store: [Int: TrainingSetFile] = [:]
+    private var store: [StoreKey: TrainingSetFile] = [:]
 
     /// Wave 3 顺位 10b Task 0 knob：测试可注入确定性选取（默认 nil = randomElement）。根治 provenance 测试 flake。lock 保护读写。
     private var _pickOverride: (([TrainingSetFile]) -> TrainingSetFile?)?
@@ -714,7 +739,8 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let cacheFilename = try Self.normalizedFilename(meta.filename)
         let now = Int64(Date().timeIntervalSince1970)
-        let preservedDownloadedAt = self.store[meta.id]?.downloadedAt ?? now
+        let key = StoreKey(id: meta.id, generationBucket: Self.generationBucket(for: meta.schemaVersion))
+        let preservedDownloadedAt = self.store[key]?.downloadedAt ?? now
         let file = TrainingSetFile(
             id: meta.id,
             filename: cacheFilename,
@@ -723,16 +749,17 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
             lastAccessedAt: now,
             downloadedAt: preservedDownloadedAt
         )
-        self.store[meta.id] = file
+        self.store[key] = file
         evictIfNeededLocked()
         return file
     }
 
     public func touch(_ file: TrainingSetFile) {
         lock.lock(); defer { lock.unlock() }
-        guard let existing = self.store[file.id] else { return }   // best-effort silent no-op
+        let key = StoreKey(id: file.id, generationBucket: Self.generationBucket(for: file.schemaVersion))
+        guard let existing = self.store[key] else { return }   // best-effort silent no-op
         let now = Int64(Date().timeIntervalSince1970)
-        self.store[file.id] = TrainingSetFile(
+        self.store[key] = TrainingSetFile(
             id: existing.id, filename: existing.filename, localURL: existing.localURL,
             schemaVersion: existing.schemaVersion,
             lastAccessedAt: now,
@@ -746,7 +773,8 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
         // R1-H1 修订：mirror production CacheErrorMapping `NSFileNoSuchFileError → .trainingSet(.fileNotFound)`
         // (Internal/CacheErrorMapping.swift:24-25)；production test 期望同 case
         // (DefaultFileSystemCacheManagerTests.swift:118-128 delete_nonExistentThrowsFileNotFound)
-        guard self.store.removeValue(forKey: file.id) != nil else {
+        let key = StoreKey(id: file.id, generationBucket: Self.generationBucket(for: file.schemaVersion))
+        guard self.store.removeValue(forKey: key) != nil else {
             throw AppError.trainingSet(.fileNotFound)
         }
         _deletedFilenames.append(file.filename)
@@ -794,15 +822,17 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
     }
 
     private static func basename(_ f: TrainingSetFile) -> String {
-        "\(f.id)__\(f.filename)"
+        f.schemaVersion <= 2 ? "\(f.id)__\(f.filename)" : "\(f.id)__v\(f.schemaVersion)__\(f.filename)"
     }
 
     /// caller 已 lock。20-cap 驱逐：保留排序后前 20。
     private func evictIfNeededLocked() {
         if store.count <= Self.maxCachedSets { return }
-        let keep = Set(sortedLocked().prefix(Self.maxCachedSets).map(\.id))
-        for id in Array(store.keys) where !keep.contains(id) {
-            store.removeValue(forKey: id)
+        let keep = Set(sortedLocked().prefix(Self.maxCachedSets).map {
+            StoreKey(id: $0.id, generationBucket: Self.generationBucket(for: $0.schemaVersion))
+        })
+        for key in Array(store.keys) where !keep.contains(key) {
+            store.removeValue(forKey: key)
         }
     }
 }
@@ -822,7 +852,8 @@ internal extension InMemoryCacheManager {
     func _seedForTesting(_ files: [TrainingSetFile]) {
         lock.lock(); defer { lock.unlock() }
         for f in files {
-            store[f.id] = f
+            let key = StoreKey(id: f.id, generationBucket: Self.generationBucket(for: f.schemaVersion))
+            store[key] = f
         }
     }
 }

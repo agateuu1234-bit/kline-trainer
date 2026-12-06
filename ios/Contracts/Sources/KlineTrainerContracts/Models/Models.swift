@@ -4,17 +4,20 @@
 import Foundation
 
 /// 顶层契约版本号。bump 策略见 docs/contracts/contract-version-matrix.md（Plan 1f 落地）。
-public let CONTRACT_VERSION = "1.18"
+public let CONTRACT_VERSION = "1.19"
 
 // MARK: - Enums
 
 public enum Period: String, Codable, Equatable, Sendable, CaseIterable {
-    case m3 = "3m"
-    case m15 = "15m"
-    case m60 = "60m"
-    case daily
-    case weekly
     case monthly
+    case weekly
+    case daily
+    case m60 = "60m"
+    case m30 = "30m"
+    case m15 = "15m"
+    case m5 = "5m"
+    case m3 = "3m"
+    case m1 = "1m"
 }
 
 public enum TradeDirection: String, Codable, Equatable, Sendable {

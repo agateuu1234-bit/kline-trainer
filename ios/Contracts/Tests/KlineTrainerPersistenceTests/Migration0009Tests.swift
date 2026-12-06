@@ -33,7 +33,7 @@ final class Migration0009Tests: XCTestCase {
         let dbq = try migratedDB()
         try dbq.read { db in
             let uv = try Int.fetchOne(db, sql: "PRAGMA user_version")
-            XCTAssertEqual(uv, 9)
+            XCTAssertEqual(uv, 10)
             let row = try Row.fetchOne(db, sql: "SELECT draw_uuid, style_json FROM drawings WHERE id = 1")
             XCTAssertEqual(row?["draw_uuid"], "legacy-7-1")     // 回填格式
             XCTAssertNil(row?["style_json"] as String?)          // 旧行 style_json NULL

@@ -50,19 +50,29 @@ public enum RenderStateBuilder {
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
         let tick = engine.tick.globalTickIndex
-        let m3 = engine.allCandles[.m3]
-        guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3) else { return .empty }
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
+        guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.chartIndicatorConfig.normalized()
         let frames = ChartPanelFrames.split(in: bounds, subChartCount: config.subChartCount)
         let viewport = makeViewport(
-            panelState: panelState, candles: candles, tick: tick, bounds: bounds, m3: m3, mainChartFrame: frames.mainChart)
+            panelState: panelState, candles: candles, tick: tick, bounds: bounds, atomic: atomic, mainChartFrame: frames.mainChart)
+        // 聚合感知 reveal（spec 2026-06-15-aggregate-aware-reveal）：进行中聚合 K 线（可见且为当前原子跨度内未收线 K 线）
+        // 用已揭示原子 K 线 partial 合成；**就地改 base-indexed slice**（ArraySlice COW 仅拷可见窗口 ≤target、保 base 索引
+        // slice.startIndex==viewport.startIndex，engine.allCandles 不变，codex R3-H：不拷全 period 数组）+ 重算 priceRange（R1-H2）。
         var slice = candles[viewport.startIndex ..< viewport.startIndex + viewport.visibleCount]
         let lastVisibleIdx = viewport.startIndex + viewport.visibleCount - 1
         let synthesizedPartial: KLineCandle?
-        if candles[currentIdx].endGlobalIndex > tick, let m3, m3.indices.contains(tick) {
+        if let atomic, atomic.indices.contains(tick),
+           isInProgressAggregate(candle: candles[currentIdx], atomic: atomic, tick: tick) {
             let prev = currentIdx > 0 ? candles[currentIdx - 1] : nil
-            synthesizedPartial = PartialAggregateCandle.synthesize(
-                original: candles[currentIdx], previousCandle: prev, m3: m3, tick: tick)
+            if let synthesized = PartialAggregateCandle.synthesize(
+                original: candles[currentIdx], previousCandle: prev, atomic: atomic, tick: tick) {
+                synthesizedPartial = synthesized
+            } else if lastVisibleIdx == currentIdx {
+                return .empty
+            } else {
+                synthesizedPartial = nil
+            }
         } else {
             synthesizedPartial = nil
         }
@@ -95,7 +105,7 @@ public enum RenderStateBuilder {
             : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)
         let resolvedMarkers: [ResolvedMarker] = engine.markers.compactMap { marker in
             guard marker.globalTick <= tick,
-                  let idx = MarkersLayout.findCandleIndex(for: marker, in: candles[...], m3: m3),
+                  let idx = MarkersLayout.findCandleIndex(for: marker, in: candles[...], atomic: atomic),
                   slice.indices.contains(idx) else { return nil }
             return ResolvedMarker(candleIndex: idx, direction: marker.direction)
         }
@@ -431,11 +441,16 @@ public enum RenderStateBuilder {
     /// 〔C8b 调用面 provisional〕：handler 在 animator.stop() 后取当时 engine 的 panelState（offset 冻结）
     /// + candles + tick + bounds 调本函数；若 C8b 实测签名不足按 C8b 自有 review 调整，不回改 C8a 数学。
     public static func visibleCandleRange(panelState: PanelViewState, candles: [KLineCandle],
-                                          tick: Int, bounds: CGRect, m3: [KLineCandle]? = nil) -> Range<Int> {
+                                          tick: Int, bounds: CGRect, atomic: [KLineCandle]?) -> Range<Int> {
         guard !candles.isEmpty, bounds.width > 0 else { return 0..<0 }
-        guard effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3) != nil else { return 0..<0 }
-        let vp = makeViewport(panelState: panelState, candles: candles, tick: tick, bounds: bounds, m3: m3)
+        guard effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) != nil else { return 0..<0 }
+        let vp = makeViewport(panelState: panelState, candles: candles, tick: tick, bounds: bounds, atomic: atomic)
         return vp.startIndex ..< vp.startIndex + vp.visibleCount
+    }
+
+    public static func visibleCandleRange(panelState: PanelViewState, candles: [KLineCandle],
+                                          tick: Int, bounds: CGRect, m3: [KLineCandle]? = nil) -> Range<Int> {
+        visibleCandleRange(panelState: panelState, candles: candles, tick: tick, bounds: bounds, atomic: m3)
     }
 
     /// 共享几何内核（spec §二.B1 / D4 单一真相）：makeViewport 的 startIndex 派生与 offsetBounds 的边界派生
@@ -519,7 +534,10 @@ public enum RenderStateBuilder {
         let candles = engine.allCandles[ps.period] ?? []
         let mainW = ChartPanelFrames.split(in: bounds).mainChart.width
         guard let currentIdx = effectiveCurrentCandleIndex(
-            candles: candles, tick: engine.tick.globalTickIndex, m3: engine.allCandles[.m3]) else {
+            candles: candles,
+            tick: engine.tick.globalTickIndex,
+            atomic: TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
+        ) else {
             return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: 0)
         }
         return offsetBounds(mainFrameWidth: mainW, rawVisible: ps.visibleCount,
@@ -549,11 +567,11 @@ public enum RenderStateBuilder {
     /// **前置约束**：`candles` 非空、`bounds.width > 0`（调用方 make/visibleCandleRange 已守 .empty/空）。
     /// 支持 autoTracking（offset=0）与 freeScrolling（非零 offset 分解 + 边界饱和）；C8b H1 handler 复用点。
     static func makeViewport(panelState: PanelViewState, candles: [KLineCandle],
-                             tick: Int, bounds: CGRect, m3: [KLineCandle]? = nil,
+                             tick: Int, bounds: CGRect, atomic: [KLineCandle]?,
                              mainChartFrame: CGRect? = nil) -> ChartViewport {
         let mainFrame = mainChartFrame ?? ChartPanelFrames.split(in: bounds).mainChart
         let count = candles.count
-        guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3) else {
+        guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else {
             return ChartViewport(startIndex: 0, visibleCount: 0, pixelShift: 0,
                                  geometry: ChartGeometry(candleStep: 0, candleWidth: 0, gap: 0),
                                  priceRange: PriceRange(min: 0, max: 1),
@@ -599,15 +617,37 @@ public enum RenderStateBuilder {
                              mainChartFrame: mainFrame)
     }
 
-    /// 当前有效 K 线索引：若提供有效 `m3`，按 `coverageEnd >= m3[tick].datetime` 与 `candleHasStarted`
+    static func makeViewport(panelState: PanelViewState, candles: [KLineCandle],
+                             tick: Int, bounds: CGRect, m3: [KLineCandle]? = nil) -> ChartViewport {
+        makeViewport(panelState: panelState, candles: candles, tick: tick, bounds: bounds, atomic: m3)
+    }
+
+    /// 当前有效 K 线索引：若提供有效 `atomic`，按 `coverageEnd >= atomic[tick].datetime` 与 `candleHasStarted`
     /// 处理轴前并列与跨界周洞（洞内回退至洞前已完成 K 线；开盘前返回 `nil`）。
-    /// 未提供 `m3` 时沿用传统 `endGlobalIndex >= tick` 定位（空数组返回 `nil`）。
+    /// 未提供 `atomic` 时沿用传统 `endGlobalIndex >= tick` 定位（空数组返回 `nil`）。
+    private static func isInProgressAggregate(
+        candle: KLineCandle,
+        atomic: [KLineCandle],
+        tick: Int
+    ) -> Bool {
+        if candle.endGlobalIndex > tick { return true }
+        guard candle.endGlobalIndex == tick,
+              candle.period != atomic[0].period else {
+            return false
+        }
+        let closeTime = TrainingSetPeriodSemantics.sessionClose(
+            datetime: candle.datetime,
+            period: candle.period
+        )
+        return atomic[tick].datetime < closeTime
+    }
+
     static func effectiveCurrentCandleIndex(candles: [KLineCandle], tick: Int,
-                                            m3: [KLineCandle]? = nil) -> Int? {
+                                            atomic: [KLineCandle]?) -> Int? {
         guard !candles.isEmpty else { return nil }
-        if let m3, m3.indices.contains(tick) {
+        if let atomic, atomic.indices.contains(tick) {
             let (candidateIdx, hasStarted) = TrainingSetPeriodSemantics.resolveCandidate(
-                in: candles, m3: m3, tick: tick)
+                in: candles, atomic: atomic, tick: tick)
             if candidateIdx < candles.count {
                 if hasStarted { return candidateIdx }
                 return candidateIdx > 0 ? candidateIdx - 1 : nil
@@ -618,8 +658,18 @@ public enum RenderStateBuilder {
         return min(rawIdx, candles.count - 1)
     }
 
+    static func effectiveCurrentCandleIndex(candles: [KLineCandle], tick: Int,
+                                            m3: [KLineCandle]? = nil) -> Int? {
+        effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: m3)
+    }
+
+    static func currentCandleIndex(candles: [KLineCandle], tick: Int,
+                                   atomic: [KLineCandle]?) -> Int {
+        effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) ?? 0
+    }
+
     static func currentCandleIndex(candles: [KLineCandle], tick: Int,
                                    m3: [KLineCandle]? = nil) -> Int {
-        effectiveCurrentCandleIndex(candles: candles, tick: tick, m3: m3) ?? 0
+        effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: m3) ?? 0
     }
 }

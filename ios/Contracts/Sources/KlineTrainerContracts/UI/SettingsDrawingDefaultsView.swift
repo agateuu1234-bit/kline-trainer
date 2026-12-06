@@ -68,7 +68,7 @@ public struct SettingsDrawingDefaultsView: View {
             Button("仅恢复「\(selectedToolName)」默认") {
                 resetCurrentToolDefaults()
             }
-            Button("恢复全部画线默认（含吸附与倍率）", role: .destructive) {
+            Button("恢复全部画线默认（含连续画线、吸附与倍率）", role: .destructive) {
                 resetAllDefaults()
             }
             Button("取消", role: .cancel) {}
@@ -217,19 +217,23 @@ private extension SettingsDrawingDefaultsView {
                     systemName: "magnet",
                     color: HomeSurfaceTheme.lossColor(for: colorScheme)
                 )
-                Text("吸附与放大镜")
+                Text("画线交互与辅助")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                 Spacer()
             }
 
             DrawingSnapLoupeControlsView(
+                continuousDrawingEnabled: draftDefaults.continuousDrawingEnabled,
                 snapEnabled: draftDefaults.snapEnabled,
                 snapTargets: draftDefaults.snapTargets,
                 magnification: draftDefaults.loupeMagnification,
                 previewSource: nil,
                 effectiveScheme: effectiveScheme,
                 isEditingEnabled: isEditingEnabled,
+                onSetContinuousDrawingEnabled: { v in
+                    applyDraftChange({ $0.continuousDrawingEnabled = v }, debounced: false)
+                },
                 onSetSnapEnabled: { v in
                     applyDraftChange({ $0.snapEnabled = v }, debounced: false)
                 },

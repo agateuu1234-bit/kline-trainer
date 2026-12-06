@@ -12,12 +12,18 @@ import KlineTrainerContracts
 public final class DefaultTrainingSetReader: TrainingSetReader, @unchecked Sendable {
     private var queue: DatabaseQueue?
     private let cachedMeta: TrainingSetMeta
+    public let schemaVersion: Int
     private var isClosed: Bool = false
     private let lock = NSLock()
 
-    init(queue: DatabaseQueue, cachedMeta: TrainingSetMeta) {
+    init(queue: DatabaseQueue, cachedMeta: TrainingSetMeta, schemaVersion: Int? = nil) {
         self.queue = queue
         self.cachedMeta = cachedMeta
+        if let schemaVersion {
+            self.schemaVersion = schemaVersion
+        } else {
+            self.schemaVersion = (try? queue.read { db in try Int.fetchOne(db, sql: "PRAGMA user_version") }) ?? 2
+        }
     }
 
     public func loadMeta() throws -> TrainingSetMeta {
@@ -77,8 +83,12 @@ public final class DefaultTrainingSetReader: TrainingSetReader, @unchecked Senda
             throw AppError.persistence(.dbCorrupted)
         }
 
+        if kRows.isEmpty {
+            return [:]
+        }
+
         // 解码按 SQL `(period, end_global_index, datetime)` 次序读入并做未知 period 防护；
-        // 非 `.m3` 允许在 `end_global_index == 0` 上并列，跨日历/语义校验统一交由 `TrainingSetPeriodSemantics.validateAllCandles`。
+        // 非原子周期允许在 `end_global_index == 0` 上并列，跨日历/语义校验统一交由 `TrainingSetPeriodSemantics.validateAllCandles`。
         var result: [Period: [KLineCandle]] = [:]
         for r in kRows {
             guard let period = Period(rawValue: r.period) else {
@@ -103,7 +113,11 @@ public final class DefaultTrainingSetReader: TrainingSetReader, @unchecked Senda
             result[period, default: []].append(candle)
         }
 
-        try TrainingSetPeriodSemantics.validateAllCandles(result)
+        try TrainingSetPeriodSemantics.validateAllCandles(
+            result,
+            schemaVersion: schemaVersion,
+            requireCompletePeriods: true
+        )
         return result
     }
 
