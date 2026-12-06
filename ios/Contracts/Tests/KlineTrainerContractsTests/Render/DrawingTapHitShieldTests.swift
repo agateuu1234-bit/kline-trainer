@@ -133,10 +133,9 @@ struct DrawingTapHitShieldTests {
 
         // 切片2 Task2：setShieldRect 已被 PanelShield 三态 API 取代，接线断言改锚 refreshShields。
         #expect(tv.contains("refreshShields"))
-        // P1b-1a-iii 回归修复：旧三 bool 逗号门 `showsTradeButtons, isDrawingActive, typeRowExpanded` 已
-        // 收敛成单一预测谓词 `stylePanelWillBeVisible`（TrainingView 唯一权威定义），本容器改读传入参数
-        // `stylePanelVisible`。断言新形式仍锚定 showsTradeButtons（== 复盘门，天然排除复盘）。
-        #expect(tv.contains("stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive }"))
+        // P1b-1a-iii → P5 演进：旧 showsTradeButtons 门放开为统一画线外壳 showsDrawingShell（覆盖活跃与复盘态），
+        // 且选中只读原训练线时屏蔽样式面板（!DrawingEditRouter.isReadOnlySelection(engine: engine)）。
+        #expect(tv.contains("stylePanelWillBeVisible: Bool { showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive && !DrawingEditRouter.isReadOnlySelection(engine: engine) }"))
         // 切片2 Task3：第一道盾上移到 DrawingStylePanel 根（DrawingTypeOverlay 不再自带 contentShape）。
         let dsp = try readSource("UI/DrawingStylePanel.swift")
         #expect(dsp.contains(".contentShape(Rectangle())"))

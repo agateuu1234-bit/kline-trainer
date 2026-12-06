@@ -6,6 +6,7 @@ import SwiftUI
 /// 与 TradeActionBar/ReviewControlBar 共享同一个 `BottomBarMetrics.height` 固定高度 → 三者切换零跳动。
 struct DrawingBottomBar: View {
     @Binding var typeRowExpanded: Bool
+    var typeEnabled: Bool = true
     /// D71「锁定可用」谓词的结果。**本视图自己不判任何东西**——判据全在 `DrawingEditRouter`。
     let lockEnabled: Bool
     /// 选中线当前是否锁定 —— 只决定图标形态（闭锁 / 开锁），不参与可用性。
@@ -24,9 +25,20 @@ struct DrawingBottomBar: View {
     /// D78「前进可用」谓词的结果。理由同上。
     let redoEnabled: Bool
     let onRedo: () -> Void
+    /// P5：复盘第 6 键（「隐藏 / 显示」+ 长按「全部显示 / 全部隐藏」浮层菜单）。
+    var showsHideKey: Bool = false
+    var hideKeyShowsUnhide: Bool = false
+    var hideTapEnabled: Bool = false
+    var bulkHideMenuEnabled: Bool = false
+    var onToggleHide: () -> Void = {}
+    var onRevealAllOriginals: () -> Void = {}
+    var onHideAllOriginals: () -> Void = {}
     /// P4.1：右侧 `⚙` 画线设置键的可用谓词（来自 `DrawingEditRouter.drawingSettingsEnabled`）。
     var settingsEnabled: Bool = true
     var onToggleSettings: () -> Void = {}
+
+    @State private var showingBulkHideMenu = false
+    @State private var suppressNextHideTap = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -39,6 +51,7 @@ struct DrawingBottomBar: View {
                 }
             }
             .accessibilityLabel("类型")
+            .disabled(!typeEnabled)
             Button(action: onToggleLock) {
                 Image(systemName: lockIsOn ? "lock" : "lock.open")
             }
@@ -53,6 +66,39 @@ struct DrawingBottomBar: View {
             Button(action: onRedo) { Image(systemName: "arrow.uturn.forward") }
                 .accessibilityLabel("前进")
                 .disabled(!redoEnabled)
+            if showsHideKey {
+                Button {
+                    if suppressNextHideTap {
+                        suppressNextHideTap = false
+                        return
+                    }
+                    guard hideTapEnabled else { return }
+                    onToggleHide()
+                } label: {
+                    Image(systemName: hideKeyShowsUnhide ? "eye" : "eye.slash")
+                        .opacity(hideTapEnabled ? 1.0 : 0.45)
+                }
+                .accessibilityLabel(hideKeyShowsUnhide ? "显示" : "隐藏")
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                        guard bulkHideMenuEnabled else { return }
+                        suppressNextHideTap = true
+                        showingBulkHideMenu = true
+                    }
+                )
+                .popover(isPresented: $showingBulkHideMenu, arrowEdge: .bottom) {
+                    ReviewBulkHideMenu(
+                        onRevealAll: {
+                            showingBulkHideMenu = false
+                            onRevealAllOriginals()
+                        },
+                        onHideAll: {
+                            showingBulkHideMenu = false
+                            onHideAllOriginals()
+                        }
+                    )
+                }
+            }
             Spacer(minLength: 4)
             Button(action: onToggleSettings) { Image(systemName: "gearshape") }
                 .accessibilityLabel("画线设置")
@@ -116,6 +162,38 @@ struct PolylineDraftBottomBar: View {
         .frame(maxWidth: .infinity)
         .frame(height: BottomBarMetrics.height)
         .background(.bar, ignoresSafeAreaEdges: .bottom)
+    }
+}
+
+/// P5（D17）：长按复盘底栏第 6 键弹出的轻量批量覆盖菜单（仅控制 UI 临时视图覆盖，不脏化存档）。
+struct ReviewBulkHideMenu: View {
+    let onRevealAll: () -> Void
+    let onHideAll: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { onRevealAll() } label: {
+                Text("全部显示")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.plain)
+
+            Divider()
+
+            Button { onHideAll() } label: {
+                Text("全部隐藏")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.plain)
+        }
+        .font(.system(size: 14, weight: .medium))
+        .padding(6)
+        .frame(minWidth: 120)
+        .presentationCompactAdaptation(.popover)
     }
 }
 #endif

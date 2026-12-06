@@ -97,6 +97,7 @@ final class DrawingLoupeCanvasView: UIView {
                     selectedDrawingID: state.draggingDrawingID,
                     timeRulerDays: state.timeRulerDays,
                     nodelessDragPreview: nil,
+                    ghostDrawingIDs: state.ghostDrawingIDs,
                     tools: KLineView.drawingTools
                 )
             }
