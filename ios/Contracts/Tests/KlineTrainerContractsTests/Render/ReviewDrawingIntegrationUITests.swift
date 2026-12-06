@@ -33,6 +33,12 @@ struct ReviewDrawingIntegrationUIGuardTests {
         #expect(tv.contains(squeeze("DrawingEditRouter.hideAllReviewOriginals(engine: engine)")))
         #expect(tv.contains(squeeze("DrawingEditRouter.restoreAllReviewOriginals(engine: engine)")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setRevealingHiddenOriginals(revealing, engine: engine)")))
+        let toggleStart = try #require(tv.range(of: squeeze("onSetRevealingHiddenOriginals:{revealingin")))
+        let toggleTail = String(tv[toggleStart.upperBound...])
+        let toggleEnd = try #require(toggleTail.range(of: squeeze("settingsEnabled:")))
+        let toggleBody = String(toggleTail[..<toggleEnd.lowerBound])
+        #expect(!toggleBody.contains("commitOrCancelTextEdit"),
+                "UI-only 虚影切换不得顺带提交文字编辑，否则会污染存档与撤销栈")
         #expect(tv.contains(squeeze(".onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine))")))
         #expect(!tv.contains(squeeze(".onChange(of: engine.drawingSession.selectedLayer)")),
                 "禁止监听非布尔合取项 selectedLayer 调 syncPanelShields，否则 stylePanelVisible 保持 true 时会锁死 .pending")

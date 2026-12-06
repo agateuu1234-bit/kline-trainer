@@ -411,7 +411,6 @@ public struct TrainingView: View {
                                          DrawingEditRouter.restoreAllReviewOriginals(engine: engine)
                                      },
                                      onSetRevealingHiddenOriginals: { revealing in
-                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
                                          drawingSettingsPresented = false
                                          DrawingEditRouter.setRevealingHiddenOriginals(revealing, engine: engine)
                                      },
