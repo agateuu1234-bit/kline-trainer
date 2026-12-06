@@ -1,171 +1,172 @@
-✔ Test run with 2592 tests in 310 suites passed after 9.192 seconds.
+✔ Test run with 2601 tests in 310 suites passed after 8.531 seconds.
 
 ** TEST SUCCEEDED **
 
     builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -parse-as-library -module-name KlineTrainerContractsTests -Onone @/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/Objects-normal/arm64/KlineTrainerContractsTests.SwiftFileList -DSWIFT_PACKAGE -DDEBUG -DSWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE -DXcode -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-ios17.0-macabi -g -module-cache-path /tmp/derived/ModuleCache.noindex -Xfrontend -serialize-debugging-options -profile-coverage-mapping -profile-generate -enable-testing -index-store-path /tmp/derived/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 6 -I /tmp/derived/Build/Products/Debug-maccatalyst -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /tmp/derived/Build/Products/Debug-maccatalyst/PackageFrameworks -F /tmp/derived/Build/Products/Debug-maccatalyst -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/Frameworks -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/System/Library/SubFrameworks -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j10 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /tmp/derived/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/Objects-normal/arm64/KlineTrainerContractsTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /tmp/derived/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /tmp/derived/ModuleCache.noindex -sdk-module-cache-path /tmp/derived/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/Objects-normal/arm64/KlineTrainerContractsTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/Objects-normal/arm64/KlineTrainerContractsTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /tmp/derived/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -package-name contracts -emit-const-values -const-gather-protocols-list /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/Objects-normal/arm64/KlineTrainerContractsTests_const_extract_protocols.json -Xcc -I/tmp/derived/Build/Products/Debug-maccatalyst/include -Xcc -isystem -Xcc /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/System/iOSSupport/usr/include -Xcc -I/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/DerivedSources-normal/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/DerivedSources/arm64 -Xcc -I/tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/DerivedSources -Xcc -DSWIFT_PACKAGE -Xcc -DDEBUG\=1 -working-directory /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/.swiftpm/xcode -experimental-emit-module-separately -disable-cmo
-SwiftCompile normal arm64 Compiling\ PersistenceIntegrationFixtures.swift,\ PositionManagerTests.swift,\ PreviewTrainingSetReaderTests.swift,\ PublicGestureSurfaceTests.swift,\ RESTDTOsTests.swift,\ RecoverySettingsDAO.swift,\ ReducerEffectIntegrationTests.swift,\ ReducerTests.swift,\ ReducerZoomTests.swift,\ AxisGridLayoutTests.swift,\ ChartContainerDraftNodeDragTests.swift,\ ChartContainerViewAutoSelectTests.swift,\ ChartContainerViewCompileTests.swift,\ ChartContainerViewDrawingSessionTests.swift,\ ChartContainerViewLayoutTests.swift,\ CrosshairLayoutTests.swift,\ CrosshairSidebarContentTests.swift,\ DateFormatterCacheConcurrencyTests.swift,\ DrawingAutosaveTriggersSpikeTests.swift,\ DrawingBottomBarHeightTests.swift,\ DrawingEdgeTapIntegrationTests.swift,\ DrawingInteractionUISourceGuardTests.swift,\ DrawingLayoutInvariantTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/PersistenceIntegrationFixtures.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/PositionManagerTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/PreviewTrainingSetReaderTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/PublicGestureSurfaceTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/RESTDTOsTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/RecoverySettingsDAO.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ReducerEffectIntegrationTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ReducerTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ReducerZoomTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/AxisGridLayoutTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerDraftNodeDragTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerViewAutoSelectTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerViewCompileTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerViewDrawingSessionTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerViewLayoutTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/CrosshairLayoutTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/CrosshairSidebarContentTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/DateFormatterCacheConcurrencyTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingAutosaveTriggersSpikeTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingBottomBarHeightTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingEdgeTapIntegrationTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingInteractionUISourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingLayoutInvariantTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
-SwiftCompile normal arm64 /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/Render/ChartContainerViewDrawingSessionTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
-✔ Test "forScheme(.dark) 13 字段桥 = AppPalette.dark" passed after 1.536 seconds.
-✔ Test "light/dark UIColor 真不同（防退化为单集）" passed after 1.536 seconds.
-✔ Test "forScheme(.light) 13 字段桥 = AppPalette.light" passed after 1.536 seconds.
-✔ Test "补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内" passed after 1.892 seconds.
-✔ Test "UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）" passed after 1.916 seconds.
-✔ Test "Coordinator crosshairPoint 默认 nil（视图层瞬态）" passed after 2.026 seconds.
-✔ Test "ChartContainerView 可构造 + 符合 UIViewRepresentable" passed after 2.026 seconds.
-✔ Test "Coordinator 可构造 + attach 装 5 个识别器（C7 接线编译反射）" passed after 2.025 seconds.
-✔ Test "瞬态零尺寸 layout 不 clamp panel offset（codex R2-F1：滚动位置不被吞）" passed after 2.046 seconds.
-✔ Test "零尺寸 rebuild（updateUIView 路径）不 clamp offset（codex R3-F1：observation 路径同护）" passed after 2.046 seconds.
-✔ Test "布局重算同步 engine bounds → 静态界面后续 pinch 生效（codex R1-F1：不被 stale .zero bounds no-op）" passed after 2.044 seconds.
-✔ Test "布局到有效尺寸后 renderState 重算非空（静态 engine 不依赖 observation 再触发）" passed after 2.046 seconds.
-✔ Test "layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复 make）" passed after 2.044 seconds.
-✔ Test "trait dark → 选 dark 集 / trait light → 选 light 集（currentPalette 选取链）" passed after 2.043 seconds.
-✔ Test "KLineView 非 opaque（codex R4-F1：透明画布须 isOpaque=false，防 scheme 切换残留伪影）" passed after 2.043 seconds.
-✔ Test "render 路径（codex branch-R5 medium）：损坏 fontSize（负数/极大）不崩溃、像素不越界" passed after 2.035 seconds.
-✔ Test "render 路径回归（codex branch-R3 medium）：价格超出 viewport 区间的线，线与标注均不画；区间内对照组画出" passed after 2.035 seconds.
-✔ Test "标注 render 路径：.left/.right 画出文字像素；.hidden/.segment 无标注泄漏（codex plan-R5）" passed after 2.034 seconds.
-✔ Test "宽度 430pt：四个底栏等高（≤0.5pt 容差）" passed after 2.055 seconds.
-✔ Test "宽度 390pt：四个底栏等高（≤0.5pt 容差）" passed after 2.055 seconds.
-✔ Test "KLineView 可实例化（spec L1179 final class）" passed after 2.051 seconds.
-✔ Test "D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）" passed after 2.051 seconds.
-✔ Test "renderState 可读写（compile-check：let 字段 + init 重建模式）" passed after 2.062 seconds.
-✔ Test "P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等" passed after 2.152 seconds.
-✔ Test "四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等" passed after 2.178 seconds.
-✔ Test "A1-2: 多锚草稿拖中间节点：实时更新放大镜与渲染焦点，提交 .move 且回退/前进往返精确" passed after 8.652 seconds.
-✔ Test "A1-3: 轻点已有草稿节点切换 ◎ 焦点并吞掉落锚；节点外按下不捕获拖拽候选" passed after 8.651 seconds.
-✔ Test "A1-1: 单锚草稿可直接拖动调整，松手仍留在草稿态，继续点击追加第 2 锚并完成划线" passed after 8.651 seconds.
-✔ Test "A1-4: .cancelled 与归属失效中止回滚当前拖移、不压 .move 且不写哨兵 ID 到正式 drawings" passed after 8.651 seconds.
-✔ Test "T11① 按下时节点在指下、之后惯性把节点移出 11pt → 仍必须进拖动（`.began` 不重做几何）" passed after 8.634 seconds.
-✔ Test "T14⑤ 陈旧回调不得动别人的槧：A 已收尾清槧、B 已占槧 ⇒ 来自 A 面板的陈旧 .changed/.ended 不碰 B 的拖动态/drawingsRevision，且 B 之后仍能正常收尾" passed after 8.634 seconds.
-✔ Test "订正4：`updateDrawingAnchor` 返回 false（七道门之一拒绝）⇒ 拖动态清、锚点不变、不覆盖既有撤销记录、drawingsRevision 不再额外 +1" passed after 8.634 seconds.
-✔ Test "T12⑤ 陈旧候选不泄漏：节点上按下后抬手不拖，再到远处按下 ⇒ 候选被**覆盖**" passed after 8.634 seconds.
-✔ Test "Q26：拖动中视口真的变了（转屏/resize）⇒ `.changed` 用的是当前新 mapper，不是 `.began` 时缓存的旧 mapper" passed after 8.634 seconds.
-✔ Test "T12④ 触摸被取消之后候选**仍在**（⛔「取消」不等于「手指抬起」）" passed after 8.634 seconds.
-✔ Test "N4：一次完整拖动（began→changed→ended）⇒ 撤销栈深度恰好1 / ↩一次整个回到拖前 / 拖动后≠拖前 / drawingsRevision 恰好+1" passed after 8.634 seconds.
-✔ Test "T11④ 候选中途失效的**六个**成因，各自 fail-closed 不进拖动" passed after 8.635 seconds.
-✔ Test "Task14变异#9补测：owner 来源与归属同时失效 ⇒ 陈旧回调绝不能把拖动态写进 owner 记的那条线" passed after 8.635 seconds.
-✔ Test "T11② 按下时指下没有节点、惯性把某节点移进指下 → 必须不进拖动" passed after 8.635 seconds.
-✔ Test "T11③ settleDeceleration 夹回 overscroll 致投影移动 → 同①，仍必须进拖动" passed after 8.635 seconds.
-✔ Test "订正3 反向对照：不在拖动中时，同一次未命中的 tap ⇒ 选中确实被清空（D37），证明上一档的「不变」不是巧合" passed after 8.635 seconds.
-✔ Test "P2b Catalyst：.cycle/.fib 拖动中 sub-candle 连续更新 nodelessDragPreview，松手清预览并吸附落盘" passed after 8.635 seconds.
-✔ Test "Catalyst 真实手势通道：.textTail 拖动提交后更新 tailAnchor 并保 anchors[0] 不变" passed after 8.635 seconds.
-✔ Test "订正2②：清槧之后，十道写入门必须真的重新放行（⛔ 只断言 nodeDragOwner==nil 是在测中间变量）" passed after 8.635 seconds.
-✔ Test "订正3：拖动进行中，tap 未命中 ⇒ `.select` 整支早退：不换选中、不清空、不丢弃拖动态" passed after 8.635 seconds.
-✔ Test "T11④ cause④' mid-flight：候选已合法建立，`.began` 前 Coordinator 的 engine 被换成复盘引擎 ⇒ 拒绝" passed after 8.636 seconds.
-✔ Test "T4：拖到一半被第二根手指打断（ChartGestureArbiter 对此发 .ended，与抬手同一条收尾路径）⇒ 就地定住：写一次、记一条撤销，定住的锚点 ≠ 起点" passed after 8.636 seconds.
-✔ Test "`.began` 占槧时若槧已非空（直调内部 mutator 构造的坏状态）⇒ 旧槧必须先被就地定住（写一次+记一条撤销），新槧随后占成功" passed after 8.636 seconds.
-✔ Test "订正1 Catalyst 验证：真实 handleNodeDrag 流水线下，多帧累计位移与 `DrawingNodeDrag.draggedAnchor(基准=提交值)` 逐帧吻合（⛔ 不复利叠加）" passed after 8.636 seconds.
-✔ Test "G7 行为面：两点触摸 ⇒ 不产生候选（⛔ 只做源码守卫不够，判据写成 >= 1 源码上照样出现）" passed after 8.635 seconds.
-✔ Test "订正2①：归属对得上，但本帧 viewport 失效（candleStep<=0）⇒ `.ended` 仍必须无条件清槧" passed after 8.636 seconds.
-✔ Test "P3 文字工具：三种形式（borderTransparent / borderFilled / plain）真 KLineView 绘制非空且像素彼此可区分" passed after 8.691 seconds.
-✔ Test "ChartGestureArbiter 图例点击优先级：先退远端光标，有溢出时切展开态而不误落画线锚点" passed after 8.692 seconds.
-✔ Test "UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32" passed after 8.692 seconds.
-✔ Test "measureTextWidth 对常见中英文图例字符串保守 >= UIKit 实测宽度" passed after 8.693 seconds.
-✔ Test "KLineView 渲染 SAR 散点与定制线宽虚线、展开态半透明图例浮层且不越过安全带" passed after 8.693 seconds.
-✔ Test "DrawingLoupeLayout 重投影 extraPolylines（线宽/虚线）与 SAR 散点" passed after 8.693 seconds.
-✔ Test "#3 D31 跨 Coordinator：上面板 pending + 下面板落锚 → 只丢 pending，工具/会话存活" passed after 8.692 seconds.
-✔ Test "N6/D53：`.rect` 区内的选择态 tap 被挡、区外正常选中（证明分叉在盾之后、且盾不过度屏蔽）" passed after 8.692 seconds.
-✔ Test "P1c-6: .polyline 第 1/2/3 下不自动提交且激活 4 键画制草稿态，finishPolylineDraft 后提交选中并退出草稿" passed after 8.692 seconds.
-✔ Test "未开会话时点图 = 不画线" passed after 8.692 seconds.
-✔ Test "PR-4：rebuildRenderState 发布的是**这一帧渲染真用过**的视口（与 view.renderState.viewport 逐字相等）" passed after 8.692 seconds.
-✔ Test "P2a 端到端交互：黄金率 2 锚落点提交（默认 .straight 投影为 .segment + 自动选中）与波浪尺 3 锚落点提交" passed after 8.694 seconds.
-✔ Test "D41/D108 端到端：tap 命中 → 线仍是自己的颜色 + 画出节点（像素级，不只是状态位）" passed after 8.693 seconds.
-✔ Test "codex R7 fail-closed：主图内 overscroll 空白区的 tap（越界 candleIndex）→ 不落锚不落库，会话存活" passed after 8.694 seconds.
-✔ Test "N6/D53：`.pending` 盾对**选择态**同样拒收 —— 既不选中也不落锚" passed after 8.693 seconds.
-✔ Test "#1 D39：未开会话时 sync **不会**自动武装任何工具（re-arm 已删除）" passed after 8.685 seconds.
-✔ Test "D34 trust-boundary：复盘的**选择态** tap 不选中（否则可改写已归档 record 里的原训练线）" passed after 8.693 seconds.
-✔ Test "#5 连续画线：同一面板连点三次 → 三条线；每次提交后会话与工具仍在" passed after 8.685 seconds.
-✔ Test "D40 路由（行为级）：最上层但**未揭示**的线不得被选中 —— 证明命中吃的是 visibleDrawings 不是 engine.drawings" passed after 8.694 seconds.
-✔ Test "P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中" passed after 8.695 seconds.
-✔ Test "D41 跨面板：在另一个面板选中后，原面板刷新时高亮必须消失（不得两条同时高亮）" passed after 8.694 seconds.
-✔ Test "P1c-6 同墨外环全工具生效：.draw 提交后 renderState 标示最新锚点；.select 点趋势线节点切选中态且禁删单节点" passed after 8.687 seconds.
-✔ Test "#2 D42：上面板画一条、下面板画一条 —— 两条都提交，period 各自绑所在面板当时的周期" passed after 8.686 seconds.
-✔ Test "D40 路由（行为级）：属于**另一个面板**的线不得在本面板被选中（belongsToPanel 过滤真的生效）" passed after 8.686 seconds.
-✔ Test "P1c-4 N1 / N2 / N6: .trend 第 1 下不提交且 renderState 带出 pendingAnchors，第 2 下提交并选中，跨面板落第 2 锚丢第 1 锚" passed after 8.686 seconds.
-✔ Test "codex R2-M2 fix：瞬态零尺寸 bounds → 该面板 mapper 失效，几何门 fail-closed，写入路由零改动" passed after 8.686 seconds.
-✔ Test "D37：选择态未命中 → 清空选中、且不落锚（先命中建立选中，再点空白处）" passed after 8.685 seconds.
-✔ Test "D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一次" passed after 8.661 seconds.
-✔ Test "1a-iv：惯性未停时点击 —— 锚落在**定住后**视口映射的那根 K 线上，且提交后图不再滑" passed after 8.688 seconds.
-✔ Test "#1 D39：反复 sync/updateUIView **不改写**工具（1b-i 的类型行 toggle 不会被撤销）" passed after 8.688 seconds.
-✔ Test "P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending" passed after 8.698 seconds.
-✔ Test "三处 .all 收尾兜底路径回归：timeRuler 拖 anchorIndex==1 与 cycle translateAll 均写入完整 nodeDragPayload" passed after 8.701 seconds.
-✔ Test "N1：两条同价位重合的线 —— 只有被选中的那条画节点（选中项在数组首/尾各验一次）" passed after 8.678 seconds.
-✔ Test "D54：画线态单击**恒落锚**、绝不 hitTest —— 点在已有线上是又叠一条，不是选中它（验收 #5）" passed after 8.698 seconds.
-✔ Test "对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）" passed after 8.665 seconds.
-✔ Test "D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线" passed after 8.679 seconds.
-✔ Test "A1 Task 4：drawPendingDrawing 支持显式 selectedNodeIndex 将 ◎ 外环画在被拖动或被选中的旧锚点" passed after 8.679 seconds.
-✔ Test "P2b UIKit 派发：周期线/斐波那契竖线底部编号标注 + 无节点选中态晕圈与第 2 根柄 + fontSize 边界安全" passed after 8.679 seconds.
-✔ Test "P1c-5 类型行与样式面板：DrawingTypeOverlay 含通道线/箱体且 DrawingStyleParams(.rect) 正常实例化" passed after 8.678 seconds.
-✔ Test "D34 反向对照（防过度 fail-closed）：复盘的**画线态** tap 照常落线 —— 复盘画线是既有功能，不得回归" passed after 8.700 seconds.
-✔ Test "P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内" passed after 8.681 seconds.
-✔ Test "P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内" passed after 8.681 seconds.
-✔ Test "P2a 像素级渲染：黄金率与波浪尺两列比例+股价标注在亮/暗模式下真绘制（显著多于 .hidden）" passed after 8.679 seconds.
-✔ Test "P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（timeRulerDays 与 fallback）" passed after 8.681 seconds.
-✔ Test "P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyleParams(.golden/.wave) 正常实例化" passed after 8.679 seconds.
-✔ Test "D35：两条不同样式的 drawing 各自带自己的样式 + scheme 按顺序抵达渲染层" passed after 8.681 seconds.
-✔ Test "drawPendingDrawing 单锚预览圆点带 ◎ 同墨外环且随 thickness 参数缩放" passed after 8.682 seconds.
-✔ Test "⭐T10：裁剪只作用于节点 —— 贴主图下沿的粗线必须仍有一部分画在框外" passed after 8.681 seconds.
-✔ Test "P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 根不受 lineStyle=.solid/.dash2 影响）" passed after 8.681 seconds.
-✔ Test "drawSelectionNodes 按线粗缩放选中圆点像素尺寸（含水平线与趋势线）" passed after 8.681 seconds.
-✔ Test "D55 dispatch：selectedDrawingID == nil → 一条都不高亮" passed after 8.685 seconds.
-✔ Test "V8-1: tick==0 monthly [0,0,17,23] draws globalTick 0 marker on 2026-03 not 2026-01 via KLineView.draw" passed after 8.681 seconds.
-✔ Test "V8-4: Weekly hole visible w1 with only gap sell marker (resolvedMarkers == []) draws no dot while nil fallback draws green dot" passed after 8.681 seconds.
-✔ Test "P1c-6 类型行与样式面板：DrawingTypeOverlay(.polyline) 与 DrawingStyleParams(.polyline) 正常实例化，且靶环派发到绘制层" passed after 8.683 seconds.
-✔ Test "§5.3 #16 missing tool in dictionary skips silently (Wave 1 default path)" passed after 8.685 seconds.
-✔ Test "§5.3 #14 drawDrawings with empty list calls no render" passed after 8.685 seconds.
-✔ Test "P1c-6 同墨外环：多锚 pending 绘制时仅最新末尾锚点带 ◎ 外环，先落锚点保持纯实心圆点" passed after 8.681 seconds.
-✔ Test "V8-3: Weekly hole visible w1 keeps valid buy red dot when gap sell marker is ordered last" passed after 8.687 seconds.
-✔ Test "V8-2: Review mode hides globalTick 5 marker at tick 3 and draws it at tick 5 via KLineView.draw" passed after 8.687 seconds.
-✔ Test "像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）" passed after 8.685 seconds.
-✔ Test "像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）" passed after 8.685 seconds.
-✔ Test "像素级：粗细 1…5 的墨量**严格递增**（图标真的越来越粗，不是 5 根同宽线）" passed after 8.686 seconds.
-✔ Test "前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提" passed after 8.687 seconds.
-✔ Test "D55 dispatch：只有 id == selectedDrawingID 的那一条拿到 isSelected == true" passed after 8.691 seconds.
-✔ Test "§5.3 #15 registered tool render called once with passed-through drawing" passed after 8.691 seconds.
-✔ Test "resolve(trait:) .system + dark trait → .dark" passed after 8.668 seconds.
-✔ Test "resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）" passed after 8.668 seconds.
-✔ Test "默认 displayMode == .system" passed after 8.668 seconds.
-✔ Test "resolve(trait:) .dark forced 忽略 light trait" passed after 8.682 seconds.
-✔ Test "resolve(trait:) .light forced 忽略 dark trait" passed after 8.682 seconds.
-✔ Test "任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截" passed after 8.680 seconds.
-✔ Test "上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚" passed after 8.680 seconds.
-✔ Test "上图底部 12pt 容差区点击在 .select 下选中下图顶边线" passed after 8.680 seconds.
-✔ Test "topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束" passed after 8.679 seconds.
-✔ Test "A1.5：单次画线下文字标注点空白定稿，保持气泡选中且同帧切 .select，再点空白才取消选中" passed after 8.678 seconds.
-✔ Test "A1.5：单次画线（continuousDrawingEnabled == false）提交后同帧选中且切 .select，再点空白仅清选中不画线，再点工具可重画" passed after 8.679 seconds.
-✔ Test "上图容差带以上的 MACD 区域点击不转发给下图" passed after 8.680 seconds.
-✔ Test "M12 的守门测试：画线态点一下 → 落线 + 自动选中，且**本帧** renderState.selectedDrawingID 已是新那条" passed after 8.679 seconds.
-✔ Test "locked == true 拒拖且不弹出放大镜" passed after 8.688 seconds.
-✔ Test "斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜" passed after 8.688 seconds.
-✔ Test "P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中" passed after 8.688 seconds.
-✔ Test "A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点" passed after 8.688 seconds.
-✔ Test "P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩" passed after 8.688 seconds.
-✔ Test "P4.1：种子或局内修改 loupeMagnification = 2.8x 精确透传到 activeLoupeState.magnification" passed after 8.688 seconds.
-✔ Test "节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零" passed after 8.690 seconds.
-✔ Test "周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜" passed after 8.688 seconds.
-✔ Test "P4.1：仅开收盘价 close 吸附命中「吸附 C」，全关或总关时 snapMatch == nil" passed after 8.691 seconds.
-✔ Test "DrawingLoupeContainerView 空状态保持隐藏，激活后可见并渲染非空像素" passed after 8.691 seconds.
-✔ Test "P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲染真实或兜底非空像素" passed after 8.691 seconds.
-✔ Test "T5 正序（真实路径）：标记 + 节点同锚，走 KLineView.draw(_:) 真实派发 ⇒ 节点中心仍是节点色（日间纯黑）" passed after 7.826 seconds.
-✔ Test "⭐反向对照：测试内部把两次绘制换序（不改生产代码）⇒ 同一点变成标记色，证明 T5 有判别力" passed after 7.832 seconds.
-✔ Test "⭐正向对照：移走标记后同一点仍是节点色 —— 证明上面那条不是恒真" passed after 7.826 seconds.
-✔ Test "PR-4（codex plan-R1-F2 专项）：几何提示由 **Coordinator 真实路径**刷新 —— 选中一条价位远在视口外的线 → 提示转 false" passed after 8.769 seconds.
-✔ Test "P3 文字工具：活跃 .creating 与 .editing 空草稿预览绘制占位轮廓" passed after 0.021 seconds.
-✔ Test "P3 文字工具：ChartContainerView.handleDrawingTap 落 .text 进创建态，再点图区一次定稿不落第二个气泡" passed after 0.006 seconds.
-✔ Test "P3 文字 UI：DrawingTextStyleParams、DrawingTextInputBar 与 DrawingStylePanel(toolType: .text) 在 ImageRenderer 下正常渲染" passed after 0.025 seconds.
-✔ Test "点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透" passed after 0.005 seconds.
+SwiftCompile normal arm64 Compiling\ resource_bundle_accessor.swift,\ AcceptanceJournalDAOContractTests.swift,\ AppRouterEpochsTests.swift,\ AppCompositionRootSourceGuardTests.swift,\ AppErrorTests.swift,\ AppRouterAnalyticsTests.swift,\ AppRouterCacheManagementTests.swift,\ AppRouterTests.swift,\ AppSettingsDefaultTests.swift,\ AppStateTests.swift,\ AutosaveBannerTests.swift,\ CacheTouchOnUseTests.swift,\ CrosshairTapResolverTests.swift,\ DrawingGestureSourceGuardTests.swift,\ GestureRoutingTests.swift,\ NodeDragSourceGuardTests.swift,\ SinglePanRouteTests.swift,\ CoordinatorDefaultStyleSourceGuardTests.swift,\ CoordinatorReplayPersistenceTests.swift,\ DecelerationAnimatorBounceTests.swift,\ DecelerationAnimatorTests.swift,\ DecelerationModelBoundaryTests.swift,\ DecelerationModelTests.swift /tmp/derived/Build/Intermediates.noindex/KlineTrainerContracts.build/Debug-maccatalyst/KlineTrainerContractsTests-p.build/DerivedSources/resource_bundle_accessor.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AcceptanceJournalDAOContractTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/App/AppRouterEpochsTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppCompositionRootSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppErrorTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppRouterAnalyticsTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppRouterCacheManagementTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppRouterTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppSettingsDefaultTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AppStateTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/AutosaveBannerTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/CacheTouchOnUseTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ChartEngine/CrosshairTapResolverTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ChartEngine/DrawingGestureSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ChartEngine/GestureRoutingTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ChartEngine/NodeDragSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/ChartEngine/SinglePanRouteTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/CoordinatorDefaultStyleSourceGuardTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/CoordinatorReplayPersistenceTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/DecelerationAnimatorBounceTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/DecelerationAnimatorTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/DecelerationModelBoundaryTests.swift /Users/maziming/orca/workspaces/Prj_Kline\ trainer/轨道B/ios/Contracts/Tests/KlineTrainerContractsTests/DecelerationModelTests.swift (in target 'KlineTrainerContractsTests-product' from project 'KlineTrainerContracts')
+✔ Test "UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32" passed after 8.027 seconds.
+✔ Test "三处 .all 收尾兜底路径回归：timeRuler 拖 anchorIndex==1 与 cycle translateAll 均写入完整 nodeDragPayload" passed after 8.026 seconds.
+er✔ Test "§5.3 #14 drawDrawings with empty list calls no render" passed after 8.047 seconds.
+✔ Test "§5.3 #15 registered tool render called once with passed-through drawing" passed after 8.044 seconds.
+✔ Test "§5.3 #16 missing tool in dictionary skips silently (Wave 1 default path)" passed after 8.045 seconds.
+✔ Test "D35：两条不同样式的 drawing 各自带自己的样式 + scheme 按顺序抵达渲染层" passed after 8.044 seconds.
+✔ Test "标注 render 路径：.left/.right 画出文字像素；.hidden/.segment 无标注泄漏（codex plan-R5）" passed after 2.040 seconds.
+✔ Test "render 路径回归（codex branch-R3 medium）：价格超出 viewport 区间的线，线与标注均不画；区间内对照组画出" passed after 2.076 seconds.
+✔ Test "render 路径（codex branch-R5 medium）：损坏 fontSize（负数/极大）不崩溃、像素不越界" passed after 2.062 seconds.
+✔ Test "D55 dispatch：只有 id == selectedDrawingID 的那一条拿到 isSelected == true" passed after 8.045 seconds.
+✔ Test "D55 dispatch：selectedDrawingID == nil → 一条都不高亮" passed after 8.044 seconds.
+✔ Test "N1：两条同价位重合的线 —— 只有被选中的那条画节点（选中项在数组首/尾各验一次）" passed after 8.044 seconds.
+✔ Test "⭐T10：裁剪只作用于节点 —— 贴主图下沿的粗线必须仍有一部分画在框外" passed after 8.045 seconds.
+✔ Test "drawSelectionNodes 按线粗缩放选中圆点像素尺寸（含水平线与趋势线）" passed after 8.046 seconds.
+✔ Test "drawPendingDrawing 单锚预览圆点带 ◎ 同墨外环且随 thickness 参数缩放" passed after 8.045 seconds.
+✔ Test "P1c-5 Q6 .channel 通道线填充与描边：亮/暗配色渲染半透明填充带且裁剪在 mainChartFrame 内" passed after 8.043 seconds.
+✔ Test "P1c-5 Q6 .rect 箱体填充与描边：亮/暗配色渲染极淡填充与边框且裁剪在 mainChartFrame 内" passed after 8.045 seconds.
+✔ Test "P1c-5 类型行与样式面板：DrawingTypeOverlay 含通道线/箱体且 DrawingStyleParams(.rect) 正常实例化" passed after 8.044 seconds.
+✔ Test "P1c-6 类型行与样式面板：DrawingTypeOverlay(.polyline) 与 DrawingStyleParams(.polyline) 正常实例化，且靶环派发到绘制层" passed after 8.045 seconds.
+✔ Test "P1c-6 同墨外环：多锚 pending 绘制时仅最新末尾锚点带 ◎ 外环，先落锚点保持纯实心圆点" passed after 8.044 seconds.
+✔ Test "A1 Task 4：drawPendingDrawing 支持显式 selectedNodeIndex 将 ◎ 外环画在被拖动或被选中的旧锚点" passed after 8.045 seconds.
+✔ Test "P2a 类型行与样式面板：DrawingTypeOverlay(.golden/.wave) 与 DrawingStyleParams(.golden/.wave) 正常实例化" passed after 8.045 seconds.
+✔ Test "P2a 像素级渲染：黄金率与波浪尺两列比例+股价标注在亮/暗模式下真绘制（显著多于 .hidden）" passed after 8.049 seconds.
+✔ Test "P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 根不受 lineStyle=.solid/.dash2 影响）" passed after 8.046 seconds.
+✔ Test "D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线" passed after 8.043 seconds.
+✔ Test "P2b UIKit 派发：周期线/斐波那契竖线底部编号标注 + 无节点选中态晕圈与第 2 根柄 + fontSize 边界安全" passed after 8.045 seconds.
+✔ Test "P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（timeRulerDays 与 fallback）" passed after 8.044 seconds.
+✔ Test "前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提" passed after 8.018 seconds.
+✔ Test "像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）" passed after 8.013 seconds.
+✔ Test "像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）" passed after 8.013 seconds.
+✔ Test "像素级：粗细 1…5 的墨量**严格递增**（图标真的越来越粗，不是 5 根同宽线）" passed after 8.019 seconds.
+✔ Test "measureTextWidth 对常见中英文图例字符串保守 >= UIKit 实测宽度" passed after 8.018 seconds.
+✔ Test "KLineView 渲染 SAR 散点与定制线宽虚线、展开态半透明图例浮层且不越过安全带" passed after 8.018 seconds.
+✔ Test "ChartGestureArbiter 图例点击优先级：先退远端光标，有溢出时切展开态而不误落画线锚点" passed after 8.013 seconds.
+✔ Test "DrawingLoupeLayout 重投影 extraPolylines（线宽/虚线）与 SAR 散点" passed after 8.018 seconds.
+✔ Test "SuperTrend 单点反转段在 KLineView 与 DrawingLoupeCanvasView 上均绘制空头色转向点" passed after 8.013 seconds.
+✔ Test "紧凑 320x120 KLineView 展开 25 项图例支持直接滚动与单指拖拽滚动露出末行像素且不平移 K 线图" passed after 8.018 seconds.
+✔ Test "A1-1: 单锚草稿可直接拖动调整，松手仍留在草稿态，继续点击追加第 2 锚并完成划线" passed after 8.043 seconds.
+✔ Test "A1-2: 多锚草稿拖中间节点：实时更新放大镜与渲染焦点，提交 .move 且回退/前进往返精确" passed after 8.046 seconds.
+✔ Test "A1-3: 轻点已有草稿节点切换 ◎ 焦点并吞掉落锚；节点外按下不捕获拖拽候选" passed after 8.045 seconds.
+✔ Test "A1-4: .cancelled 与归属失效中止回滚当前拖移、不压 .move 且不写哨兵 ID 到正式 drawings" passed after 8.046 seconds.
+✔ Test "M12 的守门测试：画线态点一下 → 落线 + 自动选中，且**本帧** renderState.selectedDrawingID 已是新那条" passed after 8.046 seconds.
+✔ Test "A1.5：单次画线（continuousDrawingEnabled == false）提交后同帧选中且切 .select，再点空白仅清选中不画线，再点工具可重画" passed after 8.045 seconds.
+✔ Test "A1.5：单次画线下文字标注点空白定稿，保持气泡选中且同帧切 .select，再点空白才取消选中" passed after 8.045 seconds.
+✔ Test "ChartContainerView 可构造 + 符合 UIViewRepresentable" passed after 2.074 seconds.
+✔ Test "Coordinator 可构造 + attach 装 5 个识别器（C7 接线编译反射）" passed after 2.074 seconds.
+✔ Test "Coordinator crosshairPoint 默认 nil（视图层瞬态）" passed after 2.074 seconds.
+✔ Test "#2 D42：上面板画一条、下面板画一条 —— 两条都提交，period 各自绑所在面板当时的周期" passed after 8.043 seconds.
+✔ Test "#5 连续画线：同一面板连点三次 → 三条线；每次提交后会话与工具仍在" passed after 8.043 seconds.
+✔ Test "#3 D31 跨 Coordinator：上面板 pending + 下面板落锚 → 只丢 pending，工具/会话存活" passed after 8.043 seconds.
+✔ Test "#1 D39：反复 sync/updateUIView **不改写**工具（1b-i 的类型行 toggle 不会被撤销）" passed after 8.043 seconds.
+✔ Test "#1 D39：未开会话时 sync **不会**自动武装任何工具（re-arm 已删除）" passed after 8.043 seconds.
+✔ Test "codex R7 fail-closed：主图内 overscroll 空白区的 tap（越界 candleIndex）→ 不落锚不落库，会话存活" passed after 8.044 seconds.
+✔ Test "未开会话时点图 = 不画线" passed after 8.045 seconds.
+✔ Test "1a-iv：惯性未停时点击 —— 锚落在**定住后**视口映射的那根 K 线上，且提交后图不再滑" passed after 8.044 seconds.
+✔ Test "D34 反向对照（防过度 fail-closed）：复盘的**画线态** tap 照常落线 —— 复盘画线是既有功能，不得回归" passed after 8.043 seconds.
+✔ Test "D34 trust-boundary：复盘的**选择态** tap 不选中（否则可改写已归档 record 里的原训练线）" passed after 8.043 seconds.
+✔ Test "D37：选择态未命中 → 清空选中、且不落锚（先命中建立选中，再点空白处）" passed after 8.043 seconds.
+✔ Test "D41/D108 端到端：tap 命中 → 线仍是自己的颜色 + 画出节点（像素级，不只是状态位）" passed after 8.045 seconds.
+✔ Test "D40 路由（行为级）：最上层但**未揭示**的线不得被选中 —— 证明命中吃的是 visibleDrawings 不是 engine.drawings" passed after 8.043 seconds.
+✔ Test "D40 路由（行为级）：属于**另一个面板**的线不得在本面板被选中（belongsToPanel 过滤真的生效）" passed after 8.043 seconds.
+✔ Test "D41 跨面板：在另一个面板选中后，原面板刷新时高亮必须消失（不得两条同时高亮）" passed after 8.042 seconds.
+✔ Test "D54：画线态单击**恒落锚**、绝不 hitTest —— 点在已有线上是又叠一条，不是选中它（验收 #5）" passed after 8.045 seconds.
+✔ Test "N6/D53：`.pending` 盾对**选择态**同样拒收 —— 既不选中也不落锚" passed after 8.045 seconds.
+✔ Test "N6/D53：`.rect` 区内的选择态 tap 被挡、区外正常选中（证明分叉在盾之后、且盾不过度屏蔽）" passed after 8.044 seconds.
+✔ Test "PR-4：rebuildRenderState 发布的是**这一帧渲染真用过**的视口（与 view.renderState.viewport 逐字相等）" passed after 8.043 seconds.
+✔ Test "PR-4（codex plan-R1-F2 专项）：几何提示由 **Coordinator 真实路径**刷新 —— 选中一条价位远在视口外的线 → 提示转 false" passed after 8.048 seconds.
+✔ Test "codex R2-M2 fix：瞬态零尺寸 bounds → 该面板 mapper 失效，几何门 fail-closed，写入路由零改动" passed after 8.046 seconds.
+✔ Test "P1c-4 N1 / N2 / N6: .trend 第 1 下不提交且 renderState 带出 pendingAnchors，第 2 下提交并选中，跨面板落第 2 锚丢第 1 锚" passed after 8.043 seconds.
+✔ Test "P1c-5 N1 / N2 / N6: .channel 第 1/2 下不提交且带出 pendingAnchors，第 3 下提交选中；跨面板丢 pending" passed after 8.044 seconds.
+✔ Test "P1c-5: .rect 第 1 下不提交且带出 pendingAnchors，第 2 下提交并选中" passed after 8.043 seconds.
+✔ Test "P1c-6: .polyline 第 1/2/3 下不自动提交且激活 4 键画制草稿态，finishPolylineDraft 后提交选中并退出草稿" passed after 8.043 seconds.
+✔ Test "P1c-6 同墨外环全工具生效：.draw 提交后 renderState 标示最新锚点；.select 点趋势线节点切选中态且禁删单节点" passed after 8.044 seconds.
+✔ Test "P2a 端到端交互：黄金率 2 锚落点提交（默认 .straight 投影为 .segment + 自动选中）与波浪尺 3 锚落点提交" passed after 8.043 seconds.
+✔ Test "布局到有效尺寸后 renderState 重算非空（静态 engine 不依赖 observation 再触发）" passed after 1.476 seconds.
+✔ Test "layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复 make）" passed after 1.475 seconds.
+✔ Test "布局重算同步 engine bounds → 静态界面后续 pinch 生效（codex R1-F1：不被 stale .zero bounds no-op）" passed after 1.475 seconds.
+✔ Test "瞬态零尺寸 layout 不 clamp panel offset（codex R2-F1：滚动位置不被吞）" passed after 1.475 seconds.
+✔ Test "零尺寸 rebuild（updateUIView 路径）不 clamp offset（codex R3-F1：observation 路径同护）" passed after 1.476 seconds.
+✔ Test "D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一次" passed after 3.097 seconds.
+✔ Test "对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）" passed after 3.097 seconds.
+✔ Test "宽度 390pt：四个底栏等高（≤0.5pt 容差）" passed after 1.448 seconds.
+✔ Test "宽度 430pt：四个底栏等高（≤0.5pt 容差）" passed after 1.448 seconds.
+✔ Test "上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚" passed after 8.034 seconds.
+✔ Test "上图底部 12pt 容差区点击在 .select 下选中下图顶边线" passed after 8.034 seconds.
+✔ Test "任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截" passed after 8.034 seconds.
+✔ Test "topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束" passed after 8.035 seconds.
+✔ Test "上图容差带以上的 MACD 区域点击不转发给下图" passed after 8.034 seconds.
+✔ Test "四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等" passed after 1.442 seconds.
+✔ Test "P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等" passed after 1.442 seconds.
+✔ Test "补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内" passed after 1.277 seconds.
+✔ Test "节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零" passed after 8.032 seconds.
+✔ Test "周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜" passed after 8.032 seconds.
+✔ Test "斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜" passed after 8.032 seconds.
+✔ Test "locked == true 拒拖且不弹出放大镜" passed after 8.032 seconds.
+✔ Test "DrawingLoupeContainerView 空状态保持隐藏，激活后可见并渲染非空像素" passed after 8.032 seconds.
+✔ Test "P4.1：种子或局内修改 loupeMagnification = 2.8x 精确透传到 activeLoupeState.magnification" passed after 8.032 seconds.
+✔ Test "P4.1：仅开收盘价 close 吸附命中「吸附 C」，全关或总关时 snapMatch == nil" passed after 8.032 seconds.
+✔ Test "P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲染真实或兜底非空像素" passed after 8.032 seconds.
+✔ Test "P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩" passed after 8.032 seconds.
+✔ Test "P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中" passed after 8.032 seconds.
+✔ Test "A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点" passed after 8.032 seconds.
+✔ Test "点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透" passed after 0.007 seconds.
 ✔ Test "点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）" passed after 0.005 seconds.
-✔ Test "真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验" passed after 0.016 seconds.
-✔ Test "复盘负向（codex 计划-R4-medium）：复盘态（showsTradeButtons==false）即便 drawingModeActive，也**不装 overlay、不装盾**——复盘图表点不被吞" passed after 0.006 seconds.
-✔ Test "回归复现（P1b-1a-iii HIGH，6a84fa5）：复盘态两面板若卡在 .pending，tap 被永久拒收；clearAllShields() 后同点能落线" passed after 0.005 seconds.
+✔ Test "真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验" passed after 0.017 seconds.
+✔ Test "复盘负向（codex 计划-R4-medium）：复盘态（showsTradeButtons==false）即便 drawingModeActive，也**不装 overlay、不装盾**——复盘图表点不被吞" passed after 0.005 seconds.
+✔ Test "回归复现（P1b-1a-iii HIGH，6a84fa5）：复盘态两面板若卡在 .pending，tap 被永久拒收；clearAllShields() 后同点能落线" passed after 0.004 seconds.
 ✔ Test "盾泛化真路径（trade-safety）：overlay 高到跨越上下两面板 → **两个**面板各自装盾，上面板不再裸奔" passed after 0.014 seconds.
 ✔ Test "收起态：无 overlay → 两面板都无盾（基础清盾，**不算**不过度屏蔽的证据）" passed after 0.005 seconds.
 ✔ Test "不过度屏蔽（codex 计划-R1-F1）：面板**可见且完全落在下面板内**时，上面板必须无盾、且上半 K 线照常落线" passed after 0.016 seconds.
-✔ Test "上面板差分（trade-safety）：上面板被盾覆盖的、**本可落线**的点——装盾时被拒、清盾时落线" passed after 0.018 seconds.
-✔ Test "窗口期差分（codex 计划-R14-F1）：stylePanelVisible 且盾未收敛 → 本可落线的点被拒；收敛后同点落线" passed after 0.005 seconds.
-✔ Test "透明外边距不进**输入层**盾（codex 计划-R1-F2）：面板可见外接矩形**之外**的 8pt 空隙里点一下 → 正常落线，不是死条" passed after 0.014 seconds.
-✔ Test "上半区（镜像）盾（精确判据）：面板整块落在上面板内 → 上面板有盾贴顶边、下面板盾 == nil" passed after 0.019 seconds.
-✔ Test "⇅ 切位置后旧盾精确清零：下半区 → 上半区，下面板盾必须 == nil，且旧盾位置能重新落线" passed after 0.025 seconds.
+✔ Test "上面板差分（trade-safety）：上面板被盾覆盖的、**本可落线**的点——装盾时被拒、清盾时落线" passed after 0.016 seconds.
+✔ Test "窗口期差分（codex 计划-R14-F1）：stylePanelVisible 且盾未收敛 → 本可落线的点被拒；收敛后同点落线" passed after 0.006 seconds.
+✔ Test "透明外边距不进**输入层**盾（codex 计划-R1-F2）：面板可见外接矩形**之外**的 8pt 空隙里点一下 → 正常落线，不是死条" passed after 0.017 seconds.
+✔ Test "上半区（镜像）盾（精确判据）：面板整块落在上面板内 → 上面板有盾贴顶边、下面板盾 == nil" passed after 0.021 seconds.
+✔ Test "⇅ 切位置后旧盾精确清零：下半区 → 上半区，下面板盾必须 == nil，且旧盾位置能重新落线" passed after 0.026 seconds.
 ✔ Test "codex R2-medium 回归：⇅ 切位置若测出**相同**样式面板几何，两面板必须仍能从 .pending 收敛，面板外的点仍可落线" passed after 0.016 seconds.
 ✔ Test "codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelPosition) 与 .task(id: stylePanelVisible) 双收敛触发器" passed after 0.004 seconds.
-✔ Test "P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾" passed after 0.026 seconds.
-✔ Test "P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用" passed after 0.052 seconds.
+✔ Test "P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾" passed after 0.032 seconds.
+✔ Test "P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用" passed after 0.048 seconds.
+✔ Test "KLineView 可实例化（spec L1179 final class）" passed after 1.450 seconds.
+✔ Test "renderState 可读写（compile-check：let 字段 + init 重建模式）" passed after 1.450 seconds.
+✔ Test "D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）" passed after 1.450 seconds.
+✔ Test "V8-1: tick==0 monthly [0,0,17,23] draws globalTick 0 marker on 2026-03 not 2026-01 via KLineView.draw" passed after 8.007 seconds.
+✔ Test "V8-2: Review mode hides globalTick 5 marker at tick 3 and draws it at tick 5 via KLineView.draw" passed after 8.008 seconds.
+✔ Test "V8-3: Weekly hole visible w1 keeps valid buy red dot when gap sell marker is ordered last" passed after 8.007 seconds.
+✔ Test "V8-4: Weekly hole visible w1 with only gap sell marker (resolvedMarkers == []) draws no dot while nil fallback draws green dot" passed after 8.007 seconds.
+✔ Test "T12④ 触摸被取消之后候选**仍在**（⛔「取消」不等于「手指抬起」）" passed after 8.010 seconds.
+✔ Test "T12⑤ 陈旧候选不泄漏：节点上按下后抬手不拖，再到远处按下 ⇒ 候选被**覆盖**" passed after 8.012 seconds.
+✔ Test "G7 行为面：两点触摸 ⇒ 不产生候选（⛔ 只做源码守卫不够，判据写成 >= 1 源码上照样出现）" passed after 8.010 seconds.
+✔ Test "T11④ 候选中途失效的**六个**成因，各自 fail-closed 不进拖动" passed after 8.012 seconds.
+✔ Test "T11④ cause④' mid-flight：候选已合法建立，`.began` 前 Coordinator 的 engine 被换成复盘引擎 ⇒ 拒绝" passed after 8.011 seconds.
+✔ Test "T11① 按下时节点在指下、之后惯性把节点移出 11pt → 仍必须进拖动（`.began` 不重做几何）" passed after 8.012 seconds.
+✔ Test "T11② 按下时指下没有节点、惯性把某节点移进指下 → 必须不进拖动" passed after 8.012 seconds.
+✔ Test "T11③ settleDeceleration 夹回 overscroll 致投影移动 → 同①，仍必须进拖动" passed after 8.010 seconds.
+✔ Test "N4：一次完整拖动（began→changed→ended）⇒ 撤销栈深度恰好1 / ↩一次整个回到拖前 / 拖动后≠拖前 / drawingsRevision 恰好+1" passed after 8.011 seconds.
+✔ Test "T4：拖到一半被第二根手指打断（ChartGestureArbiter 对此发 .ended，与抬手同一条收尾路径）⇒ 就地定住：写一次、记一条撤销，定住的锚点 ≠ 起点" passed after 8.011 seconds.
+✔ Test "T14⑤ 陈旧回调不得动别人的槧：A 已收尾清槧、B 已占槧 ⇒ 来自 A 面板的陈旧 .changed/.ended 不碰 B 的拖动态/drawingsRevision，且 B 之后仍能正常收尾" passed after 8.015 seconds.
+✔ Test "Task14变异#9补测：owner 来源与归属同时失效 ⇒ 陈旧回调绝不能把拖动态写进 owner 记的那条线" passed after 8.009 seconds.
+✔ Test "`.began` 占槧时若槧已非空（直调内部 mutator 构造的坏状态）⇒ 旧槧必须先被就地定住（写一次+记一条撤销），新槧随后占成功" passed after 8.010 seconds.
+✔ Test "订正2①：归属对得上，但本帧 viewport 失效（candleStep<=0）⇒ `.ended` 仍必须无条件清槧" passed after 8.012 seconds.
+✔ Test "订正2②：清槧之后，十道写入门必须真的重新放行（⛔ 只断言 nodeDragOwner==nil 是在测中间变量）" passed after 8.012 seconds.
+✔ Test "订正3：拖动进行中，tap 未命中 ⇒ `.select` 整支早退：不换选中、不清空、不丢弃拖动态" passed after 8.009 seconds.
+✔ Test "订正3 反向对照：不在拖动中时，同一次未命中的 tap ⇒ 选中确实被清空（D37），证明上一档的「不变」不是巧合" passed after 8.010 seconds.
+✔ Test "订正4：`updateDrawingAnchor` 返回 false（七道门之一拒绝）⇒ 拖动态清、锚点不变、不覆盖既有撤销记录、drawingsRevision 不再额外 +1" passed after 8.012 seconds.
+✔ Test "订正1 Catalyst 验证：真实 handleNodeDrag 流水线下，多帧累计位移与 `DrawingNodeDrag.draggedAnchor(基准=提交值)` 逐帧吻合（⛔ 不复利叠加）" passed after 8.009 seconds.
+✔ Test "Q26：拖动中视口真的变了（转屏/resize）⇒ `.changed` 用的是当前新 mapper，不是 `.began` 时缓存的旧 mapper" passed after 8.012 seconds.
+✔ Test "P2b Catalyst：.cycle/.fib 拖动中 sub-candle 连续更新 nodelessDragPreview，松手清预览并吸附落盘" passed after 8.012 seconds.
+✔ Test "Catalyst 真实手势通道：.textTail 拖动提交后更新 tailAnchor 并保 anchors[0] 不变" passed after 8.012 seconds.
+✔ Test "T5 正序（真实路径）：标记 + 节点同锚，走 KLineView.draw(_:) 真实派发 ⇒ 节点中心仍是节点色（日间纯黑）" passed after 8.030 seconds.
+✔ Test "⭐正向对照：移走标记后同一点仍是节点色 —— 证明上面那条不是恒真" passed after 8.030 seconds.
+✔ Test "⭐反向对照：测试内部把两次绘制换序（不改生产代码）⇒ 同一点变成标记色，证明 T5 有判别力" passed after 8.030 seconds.
+✔ Test "P3 文字工具：三种形式（borderTransparent / borderFilled / plain）真 KLineView 绘制非空且像素彼此可区分" passed after 8.022 seconds.
+✔ Test "P3 文字工具：活跃 .creating 与 .editing 空草稿预览绘制占位轮廓" passed after 0.020 seconds.
+✔ Test "P3 文字工具：ChartContainerView.handleDrawingTap 落 .text 进创建态，再点图区一次定稿不落第二个气泡" passed after 0.007 seconds.
+✔ Test "P3 文字 UI：DrawingTextStyleParams、DrawingTextInputBar 与 DrawingStylePanel(toolType: .text) 在 ImageRenderer 下正常渲染" passed after 0.022 seconds.
+✔ Test "forScheme(.dark) 13 字段桥 = AppPalette.dark" passed after 1.375 seconds.
+✔ Test "forScheme(.light) 13 字段桥 = AppPalette.light" passed after 1.374 seconds.
+✔ Test "light/dark UIColor 真不同（防退化为单集）" passed after 1.374 seconds.
+✔ Test "KLineView 非 opaque（codex R4-F1：透明画布须 isOpaque=false，防 scheme 切换残留伪影）" passed after 2.076 seconds.
+✔ Test "trait dark → 选 dark 集 / trait light → 选 light 集（currentPalette 选取链）" passed after 2.076 seconds.
+✔ Test "默认 displayMode == .system" passed after 8.034 seconds.
+✔ Test "resolve(trait:) .system + dark trait → .dark" passed after 8.034 seconds.
+✔ Test "resolve(trait:) .light forced 忽略 dark trait" passed after 8.034 seconds.
+✔ Test "resolve(trait:) .dark forced 忽略 light trait" passed after 8.034 seconds.
+✔ Test "resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）" passed after 8.035 seconds.
+✔ Test "UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）" passed after 1.279 seconds.
