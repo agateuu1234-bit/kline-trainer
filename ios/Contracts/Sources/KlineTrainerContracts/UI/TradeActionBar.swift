@@ -7,8 +7,11 @@ extension Period {
     /// T2 分段钮短标签（RFC-B D10）。
     public var shortLabel: String {
         switch self {
+        case .m1:      return "1分"
         case .m3:      return "3分"
+        case .m5:      return "5分"
         case .m15:     return "15分"
+        case .m30:     return "30分"
         case .m60:     return "60分"
         case .daily:   return "日线"
         case .weekly:  return "周线"

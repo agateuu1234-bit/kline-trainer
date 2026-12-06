@@ -27,7 +27,7 @@ struct AnalyticsTradeDiagnosticsCardView: View {
                     Text("盈利持仓 vs 亏损死扛时长")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Text("80 根 3m = 1 交易日 · 单局独立 FIFO 配对")
+                    Text("240 分钟 = 1 交易日 · 单局独立 FIFO 配对")
                         .font(.system(size: 10.5))
                         .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
                 }

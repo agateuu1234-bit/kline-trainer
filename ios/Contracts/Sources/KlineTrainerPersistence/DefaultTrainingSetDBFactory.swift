@@ -17,29 +17,38 @@ public struct DefaultTrainingSetDBFactory: TrainingSetDBFactory {
     public init() {}
 
     public func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+        try openAndVerify(file: file, supportedSchemaVersions: [expectedSchemaVersion])
+    }
+
+    public func openAndVerify(file: URL, supportedSchemaVersions: Set<Int>) throws -> TrainingSetReader {
+        let allowed = supportedSchemaVersions.intersection(SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS)
+        guard let fallbackExpected = allowed.sorted().last else {
+            throw AppError.trainingSet(.versionMismatch(
+                expected: TRAINING_SET_SCHEMA_VERSION,
+                got: supportedSchemaVersions.sorted().last ?? 0
+            ))
+        }
+
         do {
             var config = Configuration()
             config.readonly = true
             let queue = try DatabaseQueue(path: file.path, configuration: config)
 
             // Phase 1：先校验 user_version，meta SELECT 之前不接触任何 schema-dependent 表
-            // （per codex round 5 HIGH-1）：旧 / 新版本文件可能 meta 表已 renamed/missing，
-            // 同 closure 内 fallthrough 会先抛 SQLITE_ERROR → 走 .ioError，破坏
-            // .versionMismatch 恢复路径。先比对，再读 meta。
             let userVersion: Int = try queue.read { db in
                 guard let v = try Int.fetchOne(db, sql: "PRAGMA user_version") else {
                     throw DatabaseError(resultCode: .SQLITE_CORRUPT, message: "pragma user_version returned nil")
                 }
                 return v
             }
-            if userVersion != expectedSchemaVersion {
-                throw AppError.trainingSet(.versionMismatch(expected: expectedSchemaVersion, got: userVersion))
+            guard SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS.contains(userVersion),
+                  supportedSchemaVersions.contains(userVersion) else {
+                throw AppError.trainingSet(.versionMismatch(expected: fallbackExpected, got: userVersion))
             }
 
-            // Phase 2：版本对齐后才读 meta（schema-dependent）
-            let (metaRow, badTypeCount) = try queue.read { db -> (MetaRow?, Int) in
-                // SQL 层 typeof() 校验，绕过 GRDB Decodable 在 TEXT-in-INT 列的 silent coerce-to-0
-                // （per codex round 3 HIGH-2）
+            // Phase 2：版本对齐后才读 meta（exact 1 row + 类型与边界 sanity check）
+            let (metaCount, badTypeCount, metaRow) = try queue.read { db -> (Int, Int, MetaRow?) in
+                let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM meta") ?? 0
                 let badCount = try Int.fetchOne(db, sql: """
                     SELECT COUNT(*) FROM meta
                     WHERE typeof(stock_code) NOT IN ('text','null')
@@ -51,28 +60,44 @@ public struct DefaultTrainingSetDBFactory: TrainingSetDBFactory {
                     SELECT stock_code, stock_name, start_datetime, end_datetime
                     FROM meta LIMIT 1
                     """)
-                return (m, badCount)
+                return (count, badCount, m)
             }
 
             if badTypeCount > 0 {
                 throw AppError.persistence(.dbCorrupted)
             }
-            guard let m = metaRow else {
+            if metaCount == 0 {
                 throw AppError.trainingSet(.emptyData)
             }
-            // 边界 sanity check：stockCode / stockName 非空 + startDatetime > 0 + endDatetime ≥ startDatetime
-            // （per codex round 3 HIGH-2 — meta 字段语义校验）
+            guard metaCount == 1, let m = metaRow else {
+                throw AppError.persistence(.dbCorrupted)
+            }
             if m.stockCode.isEmpty || m.stockName.isEmpty ||
                m.startDatetime <= 0 || m.endDatetime < m.startDatetime {
                 throw AppError.persistence(.dbCorrupted)
             }
+
+            // Phase 3：校验 klines 表及必备列完整性
+            let klinesColumns: Set<String> = try queue.read { db in
+                let names = try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('klines')")
+                return Set(names)
+            }
+            let requiredColumns: Set<String> = [
+                "period", "datetime", "open", "high", "low", "close", "volume",
+                "amount", "ma66", "boll_upper", "boll_mid", "boll_lower",
+                "macd_diff", "macd_dea", "macd_bar", "global_index", "end_global_index"
+            ]
+            guard requiredColumns.isSubset(of: klinesColumns) else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+
             let cachedMeta = TrainingSetMeta(
                 stockCode: m.stockCode,
                 stockName: m.stockName,
                 startDatetime: m.startDatetime,
                 endDatetime: m.endDatetime
             )
-            return DefaultTrainingSetReader(queue: queue, cachedMeta: cachedMeta)
+            return DefaultTrainingSetReader(queue: queue, cachedMeta: cachedMeta, schemaVersion: userVersion)
         } catch {
             throw PersistenceErrorMapping.translate(error, fileURL: file)
         }

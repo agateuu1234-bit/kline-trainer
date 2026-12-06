@@ -1,14 +1,14 @@
 # backend/tests/test_frozen_contract_texts.py
-"""冻结契约与 C1 过渡态机械守卫（后端 v3 + iOS 暂留 v2 + CONTRACT_VERSION="1.18"）。
+"""冻结契约与 C1.5 双端收敛态机械守卫（后端 v3 + iOS v3/9周期/v2兼容 + CONTRACT_VERSION="1.19"）。
 
 守卫内容：
 1. 全仓（含 `ios/**/*.swift`、`backend/`、`docs/governance/`、`docs/runbooks/`、
    `scripts/`、`tests/`、`.github/`、`kline_trainer_modules_v1.4.md`、
    `kline_trainer_plan_v1.5.md`）禁止出现未分流的「全周期严格递增」旧表述（中英双语 + Swift/SQL 标识符）。
-2. C1 过渡态版本约束：后端生产侧（DDL + `generate_training_sets.py`）收敛为 `3` 且无 v1/v2 残留、
-   App 侧（`DownloadAcceptanceRunner` + `TrainingSessionCoordinator`）在 C1 期间暂留 `2`（零误改）、
-   冻结治理文档（`m01` + `modules`）同步登记 `3` 与 C1 过渡态标注；
-   顶层 `CONTRACT_VERSION` 三方一致为 `"1.18"`。
+2. C1.5 双端收敛态版本约束：后端生产侧（DDL + `generate_training_sets.py`）收敛为 `3` 且无 v1/v2 残留、
+   App 侧（`DownloadAcceptanceRunner` + `TrainingSessionCoordinator`）升级至 `TRAINING_SET_SCHEMA_VERSION = 3`
+   并支持 `[2, 3]` 双版本、冻结治理文档（`m01` + `modules`）同步登记 `3` / `"1.19"` / `0012` / `M0.3=1.6`；
+   顶层 `CONTRACT_VERSION` 三方一致为 `"1.19"`。
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ COORDINATOR_SWIFT = (
 MODELS_SWIFT = REPO_ROOT / "ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift"
 QMT_PILOT_DB = REPO_ROOT / "backend/qmt_pilot_db.py"
 
-EXPECTED_CONTRACT_VERSION = "1.18"
+EXPECTED_CONTRACT_VERSION = "1.19"
 _LEGACY_SLICE1_TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
 _C1_TRANSITION_NOTE = (
     "⚠️ 2026-12 轨道 C C1 起：产物已第 3 代（1m 原子轴 / 9 周期），"
@@ -42,6 +42,7 @@ _C1_TRANSITION_NOTE = (
     "**App 侧仍为 2 且 `CONTRACT_VERSION` 保持 `\"1.18\"`**，"
     "直到轨道 A `A3（v3-iOS）` 落地后统一收敛为 `3` 与 `\"1.19\"`。"
 )
+_CONVERGED_V3_MATRIX_NOTE = 'APP_SCHEMA=0012_v1.19_trainingset_clock;M0.3=1.6'
 
 _SCOPE_FILES = [MODULES, PLAN15]
 _SCOPE_DIRS = [
@@ -230,19 +231,20 @@ def test_rewritten_clauses_are_present_in_both_root_authorities():
         )
 
 
-def _check_frozen_docs_c1_transition(modules_text: str, m01_text: str, ddl_version: str) -> None:
+def _check_frozen_docs_v3_converged(modules_text: str, m01_text: str, ddl_version: str) -> None:
     lines = modules_text.splitlines()
-    # modules 含 1 处 PRAGMA user_version=`3` 矩阵行 + 2 处 App 暂留 `TRAINING_SET_SCHEMA_VERSION = 2` 引用
-    value_shapes = (r"\|\s*`3`\s*\|", r"TRAINING_SET_SCHEMA_VERSION\s*=\s*2\b")
+    # modules 含 1 处 PRAGMA user_version=`3` 矩阵行 + 2 处 App 收敛 `TRAINING_SET_SCHEMA_VERSION = 3` 引用
+    value_shapes = (r"\|\s*`3`\s*\|", r"TRAINING_SET_SCHEMA_VERSION\s*=\s*3\b")
     targets = [
         l for l in lines
         if ("PRAGMA user_version" in l or "TRAINING_SET_SCHEMA_VERSION" in l)
         and any(re.search(s, l) for s in value_shapes)
     ]
-    assert len(targets) == 3, f"modules 应恰好 3 处 C1 过渡版本引用，实测 {len(targets)}"
+    assert len(targets) == 3, f"modules 应恰好 3 处 v3 收敛版本引用，实测 {len(targets)}"
     assert _LEGACY_SLICE1_TRANSITION_NOTE not in modules_text, "modules 仍残留旧切片一过渡态标注"
     assert "App 侧仍为 1" not in modules_text, "modules 仍残留旧「App 侧仍为 1」陈述"
-    assert _C1_TRANSITION_NOTE in modules_text, "modules 缺少 C1 过渡态标注"
+    assert _C1_TRANSITION_NOTE not in modules_text, "modules 仍残留 C1 过渡态标注（应随 C1.5 收敛退役）"
+    assert 'CONTRACT_VERSION = "1.19"' in modules_text, "modules 缺少 CONTRACT_VERSION = \"1.19\" 收敛声明"
 
     rows = [
         l for l in m01_text.splitlines()
@@ -253,7 +255,13 @@ def _check_frozen_docs_c1_transition(modules_text: str, m01_text: str, ddl_versi
     assert cells[1] == f"`{ddl_version}`", f"m01 矩阵写 {cells[1]} != DDL `{ddl_version}`"
     assert _LEGACY_SLICE1_TRANSITION_NOTE not in m01_text, "m01 仍残留旧切片一过渡态标注"
     assert "App 侧仍为 1" not in rows[0], "m01 矩阵行仍残留「App 侧仍为 1」"
-    assert _C1_TRANSITION_NOTE in m01_text, "m01 缺少 C1 过渡态标注"
+    assert _C1_TRANSITION_NOTE not in rows[0], "m01 训练组矩阵行仍残留 C1 过渡态标注"
+    assert "app.sqlite GRDB migration" in m01_text and "`0012_v1.19_trainingset_clock`" in m01_text, (
+        "m01 缺少 0012_v1.19_trainingset_clock 矩阵行"
+    )
+    assert "Swift 模型版本（`M0.3`）" in m01_text and "`1.6`" in m01_text, (
+        "m01 缺少 Swift M0.3=1.6 矩阵行"
+    )
 
 
 def _check_backend_generation_three(ddl_text: str, gen_text: str) -> str:
@@ -268,77 +276,98 @@ def _check_backend_generation_three(ddl_text: str, gen_text: str) -> str:
     return m.group(1)
 
 
-def _check_app_c1_held_at_two(runner_text: str, coordinator_text: str) -> None:
-    assert re.search(r"^public let TRAINING_SET_SCHEMA_VERSION = 2\b", runner_text, re.M), (
-        "C1 并行隔离期内 DownloadAcceptanceRunner 的 TRAINING_SET_SCHEMA_VERSION 必须保持 2"
+def _check_app_v3_converged(runner_text: str, coordinator_text: str) -> None:
+    assert re.search(r"^public let TRAINING_SET_SCHEMA_VERSION = 3\b", runner_text, re.M), (
+        "C1.5 收敛后 DownloadAcceptanceRunner 的 TRAINING_SET_SCHEMA_VERSION 必须为 3"
     )
-    assert "expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION" in coordinator_text, (
-        "TrainingSessionCoordinator 必须引用 TRAINING_SET_SCHEMA_VERSION"
+    assert re.search(
+        r"^public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = \[2,\s*3\]",
+        runner_text,
+        re.M,
+    ), "DownloadAcceptanceRunner 必须声明 SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS = [2, 3]"
+    assert "supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS" in coordinator_text, (
+        "TrainingSessionCoordinator 必须引用 SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS"
     )
     assert "expectedSchemaVersion: 1" not in coordinator_text, (
         "TrainingSessionCoordinator 仍残留写死的 expectedSchemaVersion: 1"
     )
 
 
-def test_c1_transition_schema_version_state():
-    """守卫②：后端生产已升第 3 代、冻结文档含 C1 过渡说明、App 侧在 A3 落地前严格保持 2。"""
+def test_c1_5_converged_schema_version_state():
+    """守卫②：后端生产第 3 代、冻结文档收敛至 v3/1.19、App 侧升至 3 并兼容 [2, 3]。"""
     ddl_ver = _check_backend_generation_three(
         TRAINING_SET_DDL.read_text(encoding="utf-8"),
         GENERATE_TRAINING_SETS.read_text(encoding="utf-8"),
     )
-    _check_frozen_docs_c1_transition(
+    _check_frozen_docs_v3_converged(
         MODULES.read_text(encoding="utf-8"),
         M01.read_text(encoding="utf-8"),
         ddl_ver,
     )
-    _check_app_c1_held_at_two(
+    _check_app_v3_converged(
         RUNNER_SWIFT.read_text(encoding="utf-8"),
         COORDINATOR_SWIFT.read_text(encoding="utf-8"),
     )
 
 
 def test_tri_party_guard_self_test():
-    """守卫② 自检：对照通过基线、再单点变异（可执行 PRAGMA / 缺 C1 过渡注）必须准确拦截。"""
+    """守卫② 自检：对照通过基线、再单点独立变异（后端/modules/m01/App 四方互不依赖）必须准确拦截。"""
     import pytest
 
     valid_ddl = "PRAGMA user_version = 3;\n"
     valid_gen = "SCHEMA_VERSION = 3\nPRAGMA user_version = 3;\n"
     valid_modules = (
-        f"| 训练组 SQLite `PRAGMA user_version` | `3` | {_C1_TRANSITION_NOTE} |\n"
-        "expectedSchemaVersion (TRAINING_SET_SCHEMA_VERSION = 2)\n"
-        "`TRAINING_SET_SCHEMA_VERSION = 2` pending A3\n"
+        "| 训练组 SQLite `PRAGMA user_version` | `3` | C1.5 converged |\n"
+        "expectedSchemaVersion (TRAINING_SET_SCHEMA_VERSION = 3)\n"
+        '`TRAINING_SET_SCHEMA_VERSION = 3` / `CONTRACT_VERSION = "1.19"`\n'
     )
-    valid_m01 = f"| 训练组 SQLite `PRAGMA user_version` | `3` | ok |\n> {_C1_TRANSITION_NOTE}\n"
+    valid_m01 = (
+        "| 训练组 SQLite `PRAGMA user_version` | `3` | ok |\n"
+        "| app.sqlite GRDB migration | `0012_v1.19_trainingset_clock` | ok |\n"
+        "| Swift 模型版本（`M0.3`） | `1.6` | ok |\n"
+    )
+    valid_runner = (
+        "public let TRAINING_SET_SCHEMA_VERSION = 3\n"
+        "public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = [2, 3]\n"
+    )
+    valid_coord = "supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS"
 
-    # 正向对照：基线必须完整通过（证明下方 FAIL 来自单点变异而非构造缺项）
+    # 正向对照：四方基线全部独立通过
     assert _check_backend_generation_three(valid_ddl, valid_gen) == "3"
-    _check_frozen_docs_c1_transition(valid_modules, valid_m01, "3")
+    _check_frozen_docs_v3_converged(valid_modules, valid_m01, "3")
+    _check_app_v3_converged(valid_runner, valid_coord)
 
-    # 变异 ①：generate_training_sets.py 残留可执行 PRAGMA user_version = 2; 或 1;
+    # 变异 ①：后端残留 PRAGMA user_version = 2; 或 1;
     for stale in ("1", "2"):
         with pytest.raises(AssertionError, match=rf"PRAGMA user_version = {stale};"):
             _check_backend_generation_three(
                 valid_ddl,
                 valid_gen + f"PRAGMA user_version = {stale};\n",
             )
-    # 变异 ②：modules 缺少 C1 过渡态标注
-    with pytest.raises(AssertionError, match=r"modules 缺少 C1 过渡态标注"):
-        _check_frozen_docs_c1_transition(
-            valid_modules.replace(_C1_TRANSITION_NOTE, "no-note"),
+    # 变异 ②：modules 残留旧值或 C1 过渡注
+    with pytest.raises(AssertionError, match=r"modules"):
+        _check_frozen_docs_v3_converged(
+            valid_modules.replace('CONTRACT_VERSION = "1.19"', "no-ver"),
             valid_m01,
             "3",
         )
-    # 变异 ③：m01 缺少 C1 过渡态标注
-    with pytest.raises(AssertionError, match=r"m01 缺少 C1 过渡态标注"):
-        _check_frozen_docs_c1_transition(
+    # 变异 ③：m01 矩阵行未更新 0012 / 1.6
+    with pytest.raises(AssertionError, match=r"m01"):
+        _check_frozen_docs_v3_converged(
             valid_modules,
-            valid_m01.replace(_C1_TRANSITION_NOTE, "no-note"),
+            valid_m01.replace("0012_v1.19_trainingset_clock", "0011_v1.18_training_epochs"),
             "3",
+        )
+    # 变异 ④：App Runner 仍停留在 TRAINING_SET_SCHEMA_VERSION = 2
+    with pytest.raises(AssertionError, match=r"TRAINING_SET_SCHEMA_VERSION 必须为 3"):
+        _check_app_v3_converged(
+            valid_runner.replace("TRAINING_SET_SCHEMA_VERSION = 3", "TRAINING_SET_SCHEMA_VERSION = 2"),
+            valid_coord,
         )
 
 
 def test_cross_language_contract_version_converged():
-    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.18。"""
+    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.19。"""
     models_text = MODELS_SWIFT.read_text(encoding="utf-8")
     m_swift = re.search(r'^public let CONTRACT_VERSION = "([^"]+)"', models_text, re.M)
     assert m_swift, "Models.swift 找不到 CONTRACT_VERSION"

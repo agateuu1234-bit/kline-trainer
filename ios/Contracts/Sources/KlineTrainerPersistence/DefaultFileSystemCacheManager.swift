@@ -45,7 +45,6 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             // codex post-impl R7: REST meta.filename 是 .zip（e.g. "600519_202001.zip"），
             // cache 层规范化为 .sqlite（src 已是解压后的 sqlite）。.sqlite 直传则原样保留。
             let cacheFilename = try normalizedCacheFilename(meta.filename)
-            let target = try cacheURL(forId: meta.id, filename: cacheFilename)
             let staging = cacheRoot.appendingPathComponent(".staging-\(UUID().uuidString)__\(meta.id)__\(cacheFilename)")
 
             // R1 H-1 fix: stage → validate → atomic replace；任意失败均不动 target
@@ -62,6 +61,7 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
 
             // R1 H-1 fix: 验证 sqlite 可读 + 拿 schemaVersion；失败 → throw + defer 清 staging，target 不动
             let schemaVersion = try readSchemaVersion(staging)
+            let target = try cacheURL(forId: meta.id, filename: cacheFilename, schemaVersion: schemaVersion)
 
             // atomic replace（POSIX rename(2) 在同目录 APFS 上原子）
             try replaceFile(at: target, with: staging)
@@ -81,8 +81,8 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
 
     public func touch(_ file: TrainingSetFile) {
         queue.sync {
-            // R3 H-2: 不信任 caller 传的 file.localURL；从 id+filename 内部重新派生 cache 内 path
-            guard let url = try? cacheURL(forId: file.id, filename: file.filename) else { return }
+            // R3 H-2: 不信任 caller 传的 file.localURL；从 id+filename+schemaVersion 内部重新派生 cache 内 path
+            guard let url = try? cacheURL(forId: file.id, filename: file.filename, schemaVersion: file.schemaVersion) else { return }
             // best-effort：失败不抛（spec hint：协议签名无 throws）
             try? touchFile(url)
         }
@@ -90,8 +90,8 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
 
     public func delete(_ file: TrainingSetFile) throws {
         try queue.sync {
-            // R3 H-2: 同上，从 id+filename 重新派生
-            let url = try cacheURL(forId: file.id, filename: file.filename)
+            // R3 H-2: 同上，从 id+filename+schemaVersion 重新派生
+            let url = try cacheURL(forId: file.id, filename: file.filename, schemaVersion: file.schemaVersion)
             try removeFile(url)
         }
     }
@@ -160,13 +160,16 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
 
     /// R3 H-2: cache 内 URL 的唯一构造路径。filename 必须已是 cache 内部 .sqlite 形式
     /// （store 走 normalizedCacheFilename；touch / delete 收到的 TrainingSetFile.filename 也已是 .sqlite）。
-    private func cacheURL(forId id: Int, filename: String) throws -> URL {
+    private func cacheURL(forId id: Int, filename: String, schemaVersion: Int) throws -> URL {
         try validateFilenameSafety(filename)
         guard filename.lowercased().hasSuffix(".sqlite") else {
             throw AppError.internalError(module: "P5-cache",
                 detail: "cache disk filename must end in .sqlite")
         }
-        let candidate = cacheRoot.appendingPathComponent("\(id)__\(filename)")
+        let diskName = schemaVersion <= 2
+            ? "\(id)__\(filename)"
+            : "\(id)__v\(schemaVersion)__\(filename)"
+        let candidate = cacheRoot.appendingPathComponent(diskName)
         let stdCand = candidate.standardizedFileURL.path
         let stdRoot = cacheRoot.standardizedFileURL.path
         guard stdCand.hasPrefix(stdRoot + "/") else {
@@ -240,9 +243,15 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             if basename.hasPrefix(".staging-") { continue }
             let parts = basename.components(separatedBy: "__")
             guard parts.count >= 2, let id = Int(parts[0]) else { continue }
-            let filename = parts.dropFirst().joined(separator: "__") + ".sqlite"
             guard let dates = try? fileDateAttributes(entry),
                   let schemaVersion = try? readSchemaVersion(entry) else { continue }
+            let filenameParts: ArraySlice<String>
+            if parts.count >= 3, parts[1] == "v\(schemaVersion)" {
+                filenameParts = parts.dropFirst(2)
+            } else {
+                filenameParts = parts.dropFirst()
+            }
+            let filename = filenameParts.joined(separator: "__") + ".sqlite"
             let file = TrainingSetFile(
                 id: id, filename: filename, localURL: entry,
                 schemaVersion: schemaVersion,

@@ -18,7 +18,11 @@ enum TrainingSetSQLiteFixture {
         )
         var candles: [(Period, [(datetime: Int64, gIdx: Int?, endGIdx: Int)])] = [
             (.m3, [(1_700_000_000, 0, 0), (1_700_000_180, 1, 1)]),
-            (.daily, [(1_700_000_000, nil, 1)]),
+            (.m15, [(1_700_000_180, nil, 1)]),
+            (.m60, [(1_700_000_180, nil, 1)]),
+            (.daily, [(1_699_977_600, nil, 1)]),
+            (.weekly, [(1_699_804_800, nil, 1)]),
+            (.monthly, [(1_698_768_000, nil, 1)]),
         ]
         var skipKlinesTable: Bool = false  // 用于 corrupt 测试
         var skipMetaTable: Bool = false    // 用于 corrupt 测试

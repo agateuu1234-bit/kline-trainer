@@ -32,7 +32,7 @@ struct CoordinatorTestHarness {
         let cache = InMemoryCacheManager()
         let file = TrainingSetFile(id: 1, filename: "set.sqlite",
                                    localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
-                                   schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                                   schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
         cache._seedForTesting([file])
 
         // 注入包含足够 m3/m60/daily/weekly candles 的 factory（满足 startTick + maxTick 校验）。

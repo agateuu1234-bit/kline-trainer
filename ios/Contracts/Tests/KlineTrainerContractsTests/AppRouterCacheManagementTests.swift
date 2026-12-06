@@ -88,7 +88,7 @@ struct AppRouterCacheManagementTests {
             id: id,
             filename: filename,
             localURL: url,
-            schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+            schemaVersion: 2,
             lastAccessedAt: Int64(100 + id),
             downloadedAt: Int64(100 + id)
         )
@@ -325,5 +325,88 @@ struct AppRouterCacheManagementTests {
         #expect(outcome == .deleted(freedBytes: 2048))
         #expect(f.router.homeContent.availableCacheCount == 1)
         #expect(f.router.homeContent.cachePillText == "1 组可用")
+    }
+
+    @Test("同文件名 v2/v3 共存时，删除保护按 (filename, schemaVersion) 精确隔离")
+    func protectionIsScopedByFilenameAndSchemaVersion() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cache-gen-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let v2URL = dir.appendingPathComponent("1__shared.sqlite")
+        let v3URL = dir.appendingPathComponent("1__v3__shared.sqlite")
+        try Data(repeating: 0x11, count: 1024).write(to: v2URL)
+        try Data(repeating: 0x22, count: 2048).write(to: v3URL)
+
+        let fV2 = TrainingSetFile(id: 1, filename: "shared.sqlite", localURL: v2URL, schemaVersion: 2, lastAccessedAt: 10, downloadedAt: 10)
+        let fV3 = TrainingSetFile(id: 1, filename: "shared.sqlite", localURL: v3URL, schemaVersion: 3, lastAccessedAt: 20, downloadedAt: 20)
+
+        let cache = InMemoryCacheManager()
+        cache._seedForTesting([fV2, fV3])
+        let pendingRepo = InMemoryPendingTrainingRepository()
+        let replayRepo = InMemoryPendingReplayRepository()
+        let recordRepo = InMemoryRecordRepository()
+        let port = InMemorySessionFinalizationPort(records: recordRepo, pending: pendingRepo)
+        let settings = SettingsStore(settingsDAO: AppRouterTests.CapitalDAO(capital: 100_000))
+        let factory = PreviewTrainingSetDBFactory(candles: [:])
+        let coord = TrainingSessionCoordinator(
+            dbFactory: factory,
+            recordRepo: recordRepo,
+            pendingRepo: pendingRepo,
+            pendingReplayRepo: replayRepo,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: port,
+            settingsDAO: InMemorySettingsDAO(),
+            cache: cache,
+            settings: settings
+        )
+        let runner = DownloadAcceptanceRunner(
+            api: CountingAPIClient(),
+            cache: cache,
+            dbFactory: factory,
+            journal: InMemoryAcceptanceJournalDAO(),
+            integrity: FakeZipIntegrityVerifier(),
+            extractor: FakeZipExtractor(),
+            dataVerifier: FakeTrainingSetDataVerifier(),
+            cleaner: FakeDownloadAcceptanceCleaner()
+        )
+        let router = AppRouter(
+            coordinator: coord,
+            settings: settings,
+            acceptance: runner,
+            recordRepo: recordRepo,
+            pendingRepo: pendingRepo,
+            cache: cache
+        )
+
+        let pendingV3 = PendingTraining(
+            trainingSetFilename: "shared.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: Data("{}".utf8),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_000_000,
+            accumulatedCapital: 100_000,
+            drawdown: .initial,
+            sessionKey: "sk-v3"
+        )
+        try pendingRepo.savePending(pendingV3)
+
+        let (items, protection) = await router.loadCacheInventory()
+        #expect(protection == .known(["shared.sqlite"]))
+        let v2Item = try #require(items.first(where: { $0.file.schemaVersion == 2 }))
+        let v3Item = try #require(items.first(where: { $0.file.schemaVersion == 3 }))
+        #expect(v2Item.isProtectedByPending == false)
+        #expect(v3Item.isProtectedByPending == true)
+
+        #expect(await router.deleteCachedSet(fV3) == .blockedByPending)
+        let clearOutcome = await router.clearDeletableCachedSets()
+        #expect(clearOutcome == CacheClearOutcome(deletedCount: 1, skippedProtectedCount: 1, failedCount: 0, freedBytes: 1024))
+        #expect(cache.listAvailable().map(\.schemaVersion) == [3])
     }
 }

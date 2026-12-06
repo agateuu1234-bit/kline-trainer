@@ -340,11 +340,12 @@ extension AppRouter: CacheManagementService {
 
     public func deleteCachedSet(_ file: TrainingSetFile) async -> CacheDeleteOutcome {
         guard activeTraining == nil else { return .blockedByActiveTraining }
-        switch coordinator.inspectCacheProtection() {
+        switch coordinator.inspectCacheTargetProtection() {
         case .unknown:
             return .blockedByProtectionUnknown
-        case .known(let protectedFilenames):
-            guard !protectedFilenames.contains(file.filename) else {
+        case .known(let protectedTargets):
+            let target = CacheProtectedTarget(filename: file.filename, schemaVersion: file.schemaVersion)
+            guard !protectedTargets.contains(target) else {
                 return .blockedByPending
             }
         }
@@ -389,7 +390,7 @@ extension AppRouter: CacheManagementService {
                 blockedByActiveTraining: true
             )
         }
-        guard case .known(let protectedFilenames) = coordinator.inspectCacheProtection() else {
+        guard case .known(let protectedTargets) = coordinator.inspectCacheTargetProtection() else {
             return CacheClearOutcome(
                 deletedCount: 0,
                 skippedProtectedCount: files.count,
@@ -397,7 +398,9 @@ extension AppRouter: CacheManagementService {
                 freedBytes: 0
             )
         }
-        let deletable = files.filter { !protectedFilenames.contains($0.filename) }
+        let deletable = files.filter {
+            !protectedTargets.contains(CacheProtectedTarget(filename: $0.filename, schemaVersion: $0.schemaVersion))
+        }
         let skippedCount = files.count - deletable.count
         guard !deletable.isEmpty else {
             return CacheClearOutcome(

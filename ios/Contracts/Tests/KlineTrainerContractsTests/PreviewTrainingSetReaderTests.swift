@@ -71,7 +71,7 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
         // file URL + expectedSchemaVersion 都被忽略；不抛
         let reader = try factory.openAndVerify(
             file: URL(fileURLWithPath: "/dev/null"),
-            expectedSchemaVersion: 1)
+            expectedSchemaVersion: 2)
         let meta = try reader.loadMeta()
         XCTAssertEqual(meta.stockCode, "PREVIEW") // §3 决策：占位 meta
     }
@@ -82,15 +82,15 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
         let factory = PreviewTrainingSetDBFactory(meta: meta, candles: [:])
         let reader = try factory.openAndVerify(
             file: URL(fileURLWithPath: "/dev/null"),
-            expectedSchemaVersion: 1)
+            expectedSchemaVersion: 2)
         XCTAssertEqual(try reader.loadMeta().stockCode, "300750")
     }
 
     func test_factory_returns_independent_reader_per_call() throws {
         // spec L1830 注释：「每次调用产生新 reader 实例」——fake 也镜像
         let factory = PreviewTrainingSetDBFactory()
-        let r1 = try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1)
-        let r2 = try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1)
+        let r1 = try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2)
+        let r2 = try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2)
         XCTAssertFalse(r1 === r2)
     }
 
@@ -99,7 +99,7 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
     func test_factory_rejects_empty_stockCode() throws {
         let bad = TrainingSetMeta(stockCode: "", stockName: "Y", startDatetime: 1, endDatetime: 1)
         let factory = PreviewTrainingSetDBFactory(meta: bad)
-        XCTAssertThrowsError(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else { XCTFail("expected dbCorrupted"); return }
         }
     }
@@ -107,28 +107,33 @@ final class PreviewTrainingSetReaderTests: XCTestCase {
     func test_factory_rejects_empty_stockName() throws {
         let bad = TrainingSetMeta(stockCode: "X", stockName: "", startDatetime: 1, endDatetime: 1)
         let factory = PreviewTrainingSetDBFactory(meta: bad)
-        XCTAssertThrowsError(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1))
+        XCTAssertThrowsError(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2))
     }
 
     func test_factory_rejects_zero_or_negative_startDatetime() throws {
         let bad0 = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 0, endDatetime: 1)
         XCTAssertThrowsError(try PreviewTrainingSetDBFactory(meta: bad0)
-            .openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1))
+            .openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2))
         let badNeg = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: -1, endDatetime: 1)
         XCTAssertThrowsError(try PreviewTrainingSetDBFactory(meta: badNeg)
-            .openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1))
+            .openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2))
     }
 
     func test_factory_rejects_endDatetime_before_startDatetime() throws {
         let bad = TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 100, endDatetime: 50)
         XCTAssertThrowsError(try PreviewTrainingSetDBFactory(meta: bad)
-            .openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1))
+            .openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2))
     }
 
     func test_factory_default_placeholder_meta_passes_sanity() throws {
         // R4 修订：默认 placeholder（startDatetime/endDatetime = 1）必须通过 sanity
         let factory = PreviewTrainingSetDBFactory()
-        XCTAssertNoThrow(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 1))
+        XCTAssertNoThrow(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 2))
+        XCTAssertThrowsError(try factory.openAndVerify(file: URL(fileURLWithPath: "/dev/null"), expectedSchemaVersion: 3)) { err in
+            guard case AppError.trainingSet(.versionMismatch(expected: 3, got: 2)) = err else {
+                XCTFail("expected versionMismatch(expected: 3, got: 2), got \(err)"); return
+            }
+        }
     }
 
     // MARK: - R3 修订：数据校验（mirror production DefaultTrainingSetReader 全套 invariants）

@@ -34,7 +34,7 @@ struct TrainingSessionStartTickIntegrationTests {
         cache._seedForTesting([
             TrainingSetFile(id: 1, filename: "set.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
-                            schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                            schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
         ])
         let coord = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(meta: meta, candles: Self.candles()),

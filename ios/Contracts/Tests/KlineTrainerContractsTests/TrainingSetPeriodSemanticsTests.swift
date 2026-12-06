@@ -46,7 +46,7 @@ struct TrainingSetPeriodSemanticsTests {
 
     @Test("closeLabelledPeriods & Asia/Shanghai timezone & startYearMonth")
     func closeLabelledAndTimezone() {
-        #expect(TrainingSetPeriodSemantics.closeLabelledPeriods == Set([.m3, .m15, .m60]))
+        #expect(TrainingSetPeriodSemantics.closeLabelledPeriods == Set([.m1, .m3, .m5, .m15, .m30, .m60]))
         #expect(TrainingSetPeriodSemantics.isCloseLabelled(.m3))
         #expect(TrainingSetPeriodSemantics.isCloseLabelled(.m15))
         #expect(TrainingSetPeriodSemantics.isCloseLabelled(.m60))
@@ -242,5 +242,62 @@ struct TrainingSetPeriodSemanticsTests {
         expectRejected([.m3: [Self.candle(.m3, dt: 100, gi: 0, egi: 0, amount: -0.1)]])
         expectRejected([.m3: [Self.candle(.m3, dt: 100, gi: 0, egi: 0, amount: .infinity)]])
         expectRejected([.m3: [Self.candle(.m3, dt: 100, gi: 0, egi: 0, ma66: .nan)]])
+    }
+
+    @Test("v3 新增 .m1/.m5/.m30 属于收盘时刻标注周期且 periodEnd == datetime")
+    func newIntradayPeriods_closeLabelledSemantics() {
+        let dt = Self.ts(2026, 3, 27, 10, 35)
+        for p: Period in [.m1, .m5, .m30] {
+            #expect(TrainingSetPeriodSemantics.closeLabelledPeriods.contains(p))
+            #expect(TrainingSetPeriodSemantics.periodEnd(datetime: dt, period: p) == dt)
+        }
+    }
+
+    @Test("minutesPerAtomicTick 与 validateAllCandles v2/v3 完整校验及空表分流")
+    func multiVersionSemanticsAndStrictValidation() throws {
+        #expect(TrainingSetPeriodSemantics.minutesPerAtomicTick(forSchemaVersion: 2) == 3.0)
+        #expect(TrainingSetPeriodSemantics.minutesPerAtomicTick(forSchemaVersion: 3) == 1.0)
+        #expect(TrainingSetPeriodSemantics.minutesPerAtomicTick(forSchemaVersion: 1) == nil)
+        #expect(TrainingSetPeriodSemantics.minutesPerAtomicTick(forSchemaVersion: 99) == nil)
+
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try TrainingSetPeriodSemantics.validateAllCandles([:], schemaVersion: 2, requireCompletePeriods: true)
+        }
+        try TrainingSetPeriodSemantics.validateAllCandles([:], schemaVersion: 2, requireCompletePeriods: false)
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try TrainingSetPeriodSemantics.validateAllCandles([:], schemaVersion: 99, requireCompletePeriods: false)
+        }
+
+        let dt0 = Self.ts(2026, 3, 27, 9, 31)
+        let dt1 = Self.ts(2026, 3, 27, 9, 32)
+        let dt2 = Self.ts(2026, 3, 27, 9, 33)
+        let m1 = [
+            Self.candle(.m1, dt: dt0, gi: 0, egi: 0),
+            Self.candle(.m1, dt: dt1, gi: 1, egi: 1),
+            Self.candle(.m1, dt: dt2, gi: 2, egi: 2),
+        ]
+        var completeV3: [Period: [KLineCandle]] = [
+            .m1: m1,
+            .m3: [Self.candle(.m3, dt: dt2, gi: nil, egi: 2)],
+            .m5: [Self.candle(.m5, dt: dt2, gi: nil, egi: 2)],
+            .m15: [Self.candle(.m15, dt: Self.ts(2026, 3, 27, 9, 45), gi: nil, egi: 2)],
+            .m30: [Self.candle(.m30, dt: Self.ts(2026, 3, 27, 10, 0), gi: nil, egi: 2)],
+            .m60: [Self.candle(.m60, dt: Self.ts(2026, 3, 27, 10, 30), gi: nil, egi: 2)],
+            .daily: [Self.candle(.daily, dt: Self.ts(2026, 3, 27), gi: nil, egi: 2)],
+            .weekly: [Self.candle(.weekly, dt: Self.ts(2026, 3, 23), gi: nil, egi: 2)],
+            .monthly: [Self.candle(.monthly, dt: Self.ts(2026, 3, 1), gi: nil, egi: 2)],
+        ]
+        try TrainingSetPeriodSemantics.validateAllCandles(completeV3, schemaVersion: 3, requireCompletePeriods: true)
+
+        var badM3 = completeV3
+        badM3[.m3] = [Self.candle(.m3, dt: dt2, gi: 2, egi: 2)] // v3 中 .m3 不得带 globalIndex
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try TrainingSetPeriodSemantics.validateAllCandles(badM3, schemaVersion: 3, requireCompletePeriods: true)
+        }
+
+        completeV3.removeValue(forKey: .m5)
+        #expect(throws: AppError.persistence(.dbCorrupted)) {
+            try TrainingSetPeriodSemantics.validateAllCandles(completeV3, schemaVersion: 3, requireCompletePeriods: true)
+        }
     }
 }

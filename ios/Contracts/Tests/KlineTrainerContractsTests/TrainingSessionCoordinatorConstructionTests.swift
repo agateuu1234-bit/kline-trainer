@@ -40,7 +40,7 @@ struct TrainingSessionCoordinatorConstructionTests {
     static func cachedFile(id: Int = 1, filename: String = "set.sqlite") -> TrainingSetFile {
         TrainingSetFile(id: id, filename: filename,
                         localURL: URL(fileURLWithPath: "/tmp/\(filename)"),
-                        schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                        schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
     }
 
     /// 组装一个 coordinator：注入指定 candle 的 reader（经 PreviewTrainingSetDBFactory）+

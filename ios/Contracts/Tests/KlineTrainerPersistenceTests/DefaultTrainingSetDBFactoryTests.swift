@@ -22,7 +22,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             guard case AppError.trainingSet(.versionMismatch(expected: 2, got: 1)) = err else {
                 return XCTFail("Expected .trainingSet(.versionMismatch(2, 1)), got \(err)")
             }
@@ -37,7 +37,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: nonexistent, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: nonexistent, expectedSchemaVersion: 2)) { err in
             guard case AppError.trainingSet(.fileNotFound) = err else {
                 return XCTFail("Expected .trainingSet(.fileNotFound), got \(err)")
             }
@@ -54,7 +54,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             guard case AppError.trainingSet(.emptyData) = err else {
                 return XCTFail("Expected .trainingSet(.emptyData), got \(err)")
             }
@@ -68,7 +68,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
         cleanups.append(cleanup)
         let factory = DefaultTrainingSetDBFactory()
 
-        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+        let reader = try factory.openAndVerify(file: url, expectedSchemaVersion: 2)
         let meta = try reader.loadMeta()
 
         XCTAssertEqual(meta.stockCode, "600001")
@@ -89,7 +89,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             // SQLite "no such table: meta" → DatabaseError.SQLITE_ERROR → .persistence(.ioError("sqlite_error_<code>"))
             // 精确 assert（不松绑 case AppError.persistence | .trainingSet）
             guard case AppError.persistence(.ioError(let token)) = err else {
@@ -110,7 +110,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
             }
@@ -145,7 +145,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
         }
 
         let factory = DefaultTrainingSetDBFactory()
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
             }
@@ -173,7 +173,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
             let factory = DefaultTrainingSetDBFactory()
             XCTAssertThrowsError(
-                try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION),
+                try factory.openAndVerify(file: url, expectedSchemaVersion: 2),
                 "Expected throw for case stockCode='\(c.stockCode)' start=\(c.start) end=\(c.end)"
             ) { err in
                 guard case AppError.persistence(.dbCorrupted) = err else {
@@ -208,7 +208,7 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
         }
 
         let factory = DefaultTrainingSetDBFactory()
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             guard case AppError.persistence(.dbCorrupted) = err else {
                 return XCTFail("Expected .persistence(.dbCorrupted), got \(err)")
             }
@@ -228,11 +228,140 @@ final class DefaultTrainingSetDBFactoryTests: XCTestCase {
 
         let factory = DefaultTrainingSetDBFactory()
 
-        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)) { err in
+        XCTAssertThrowsError(try factory.openAndVerify(file: url, expectedSchemaVersion: 2)) { err in
             // 必须先抛 versionMismatch，不能 fallthrough 到 .ioError("sqlite_error_*")
             guard case AppError.trainingSet(.versionMismatch(expected: 2, got: 999)) = err else {
                 return XCTFail("Expected .trainingSet(.versionMismatch(2, 999)), got \(err)")
             }
         }
+    }
+
+    // MARK: - Slice 2 RED: Multi-version [2, 3], meta 1-row, klines schema & legacy forwarding
+
+    func test_openAndVerify_supportedSchemaVersions2And3_succeedsAndBindsReaderSchemaVersion() throws {
+        let factory = DefaultTrainingSetDBFactory()
+        for ver in [2, 3] {
+            var opts = TrainingSetSQLiteFixture.ConfigOptions()
+            opts.userVersion = ver
+            let (url, cleanup) = try TrainingSetSQLiteFixture.make(opts)
+            cleanups.append(cleanup)
+
+            let reader = try factory.openAndVerify(
+                file: url,
+                supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS
+            )
+            XCTAssertEqual(reader.schemaVersion, ver)
+            reader.close()
+        }
+    }
+
+    func test_openAndVerify_emptyAllowedIntersection_rejectsBeforeOpeningSQLite() {
+        let factory = DefaultTrainingSetDBFactory()
+        let nonexistent = URL(fileURLWithPath: "/nonexistent/path/missing.sqlite")
+        XCTAssertThrowsError(
+            try factory.openAndVerify(file: nonexistent, supportedSchemaVersions: [4])
+        ) { err in
+            guard case AppError.trainingSet(.versionMismatch) = err else {
+                return XCTFail("Expected .versionMismatch before opening SQLite, got \(err)")
+            }
+        }
+        XCTAssertThrowsError(
+            try factory.openAndVerify(file: nonexistent, supportedSchemaVersions: [])
+        ) { err in
+            guard case AppError.trainingSet(.versionMismatch) = err else {
+                return XCTFail("Expected .versionMismatch for empty supportedSchemaVersions, got \(err)")
+            }
+        }
+    }
+
+    func test_openAndVerify_multipleMetaRows_throwsDbCorrupted() throws {
+        let (url, cleanup) = try TrainingSetSQLiteFixture.make()
+        cleanups.append(cleanup)
+        do {
+            let q = try GRDB.DatabaseQueue(path: url.path)
+            try q.write { db in
+                try db.execute(sql: """
+                    INSERT INTO meta (stock_code, stock_name, start_datetime, end_datetime)
+                    VALUES ('600002', '多余行', 1700000000, 1700086400)
+                    """)
+            }
+        }
+        XCTAssertThrowsError(
+            try DefaultTrainingSetDBFactory().openAndVerify(
+                file: url,
+                supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS
+            )
+        ) { err in
+            guard case AppError.persistence(.dbCorrupted) = err else {
+                return XCTFail("Expected .persistence(.dbCorrupted) for >1 meta row, got \(err)")
+            }
+        }
+    }
+
+    func test_openAndVerify_missingKlinesColumnOrTable_throwsDbCorrupted() throws {
+        var opts = TrainingSetSQLiteFixture.ConfigOptions()
+        opts.skipKlinesTable = true
+        let (missingKlinesURL, cleanup1) = try TrainingSetSQLiteFixture.make(opts)
+        cleanups.append(cleanup1)
+        XCTAssertThrowsError(
+            try DefaultTrainingSetDBFactory().openAndVerify(
+                file: missingKlinesURL,
+                supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS
+            )
+        ) { err in
+            guard case AppError.persistence(.dbCorrupted) = err else {
+                return XCTFail("Expected .persistence(.dbCorrupted) for missing klines, got \(err)")
+            }
+        }
+
+        let (missingColURL, cleanup2) = try TrainingSetSQLiteFixture.make(opts)
+        cleanups.append(cleanup2)
+        do {
+            let q = try GRDB.DatabaseQueue(path: missingColURL.path)
+            try q.write { db in
+                try db.execute(sql: "CREATE TABLE klines (period TEXT, datetime INTEGER)")
+            }
+        }
+        XCTAssertThrowsError(
+            try DefaultTrainingSetDBFactory().openAndVerify(
+                file: missingColURL,
+                supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS
+            )
+        ) { err in
+            guard case AppError.persistence(.dbCorrupted) = err else {
+                return XCTFail("Expected .persistence(.dbCorrupted) for incomplete klines columns, got \(err)")
+            }
+        }
+    }
+
+    func test_legacyFactoryDefaultExtension_doesNotForwardUnsupportedV3Only() throws {
+        final class LegacyOnlyV2Factory: TrainingSetDBFactory, @unchecked Sendable {
+            final class DummyReader: TrainingSetReader, @unchecked Sendable {
+                func loadMeta() throws -> TrainingSetMeta {
+                    TrainingSetMeta(stockCode: "X", stockName: "Y", startDatetime: 1, endDatetime: 1)
+                }
+                func loadAllCandles() throws -> [Period: [KLineCandle]] { [:] }
+                func close() {}
+            }
+            var called = false
+            func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
+                called = true
+                XCTAssertEqual(expectedSchemaVersion, 2)
+                return DummyReader()
+            }
+        }
+
+        let legacy = LegacyOnlyV2Factory()
+        let dummyURL = URL(fileURLWithPath: "/dev/null")
+        XCTAssertThrowsError(try legacy.openAndVerify(file: dummyURL, supportedSchemaVersions: [3])) { err in
+            guard case AppError.trainingSet(.versionMismatch) = err else {
+                return XCTFail("Expected .versionMismatch, got \(err)")
+            }
+        }
+        XCTAssertFalse(legacy.called)
+
+        let reader = try legacy.openAndVerify(file: dummyURL, supportedSchemaVersions: [2, 3])
+        XCTAssertTrue(legacy.called)
+        XCTAssertEqual(reader.schemaVersion, 2)
     }
 }

@@ -32,10 +32,10 @@ struct PartialAggregateCandleTests {
     }
 
     @Test("多 m3：open=首 / high=max / low=min / close=末 / volume=sum；指标+amount nil；endGlobalIndex=tick")
-    func multiM3() {
+    func multiM3() throws {
         let series = Self.m3(12, highs: [1: 50], lows: [2: -50], closes: [2: 7.7], vols: [0: 10, 1: 20, 2: 30])
         let a = Self.agg(period: .m60, datetime: 3 * 180, endGlobalIndex: 3)
-        let s = PartialAggregateCandle.synthesize(original: a, previousCandle: nil, m3: series, tick: 2)
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, previousCandle: nil, m3: series, tick: 2))
         #expect(s.open == 0)
         #expect(s.high == 50)
         #expect(s.low == -50)
@@ -51,11 +51,11 @@ struct PartialAggregateCandleTests {
     }
 
     @Test("单 m3（start==tick）：成分仅 1 根")
-    func singleM3() {
+    func singleM3() throws {
         let series = Self.m3(12)
         let prev = Self.agg(period: .m60, datetime: 3 * 180, endGlobalIndex: 3)
         let a = Self.agg(period: .m60, datetime: 7 * 180, endGlobalIndex: 7)
-        let s = PartialAggregateCandle.synthesize(original: a, previousCandle: prev, m3: series, tick: 4)
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, previousCandle: prev, m3: series, tick: 4))
         #expect(s.open == 4)
         #expect(s.close == 4.5)
         #expect(s.volume == 100)
@@ -64,41 +64,41 @@ struct PartialAggregateCandleTests {
     }
 
     @Test("datetime 定位 start：predecessor endGlobalIndex clamp 到 0 不影响（R1-H1 killer）")
-    func datetimeStartImmuneToClampedPredecessor() {
+    func datetimeStartImmuneToClampedPredecessor() throws {
         let series = Self.m3(12, highs: [0: 77])
         let prev = Self.agg(period: .m60, datetime: -360, endGlobalIndex: 0)
         let a = Self.agg(period: .m60, datetime: 3 * 180, endGlobalIndex: 3)
-        let s = PartialAggregateCandle.synthesize(original: a, previousCandle: prev, m3: series, tick: 1)
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, previousCandle: prev, m3: series, tick: 1))
         #expect(s.open == 0)
         #expect(s.high == 77)
     }
 
     @Test("聚合 open datetime 早于 m3[0]（pre-window）→ start clamp 到 0")
-    func aggOpenBeforeFirstM3() {
+    func aggOpenBeforeFirstM3() throws {
         let series = Self.m3(12)
         let a = Self.agg(period: .daily, datetime: -1000, endGlobalIndex: 5)
-        let s = PartialAggregateCandle.synthesize(original: a, m3: series, tick: 3)
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, m3: series, tick: 3))
         #expect(s.open == 0)
         #expect(s.endGlobalIndex == 3)
     }
 
     @Test("trigger 下 rawStart ≤ tick（clamp 无操作，正常路径）")
-    func startWithinTick() {
+    func startWithinTick() throws {
         let series = Self.m3(12)
         let prev = Self.agg(period: .m60, datetime: 7 * 180, endGlobalIndex: 7)
         let a = Self.agg(period: .m60, datetime: 11 * 180, endGlobalIndex: 11)
-        let s = PartialAggregateCandle.synthesize(original: a, previousCandle: prev, m3: series, tick: 9)
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, previousCandle: prev, m3: series, tick: 9))
         #expect(s.open == 8)
         #expect(s.endGlobalIndex == 9)
     }
 
     @Test("容损 fail-safe（codex R1-H）：聚合 datetime 越界（> m3[tick]）→ start clamp 到 tick，单根合成不崩不泄漏")
-    func malformedAggregateDatetimeClampsNoTrap() {
+    func malformedAggregateDatetimeClampsNoTrap() throws {
         // 损坏/恶意数据：聚合 datetime 远超所有已揭示 m3 → rawStart > tick（partitioningIndex==count）。
         // clamp 到 tick → 单根 m3[tick] 合成：渲染期不 trap、成分 ⊆ 已揭示（不泄漏未来）。
         let series = Self.m3(12)              // datetimes 0..11*180=1980
         let a = Self.agg(period: .m60, datetime: 999_999, endGlobalIndex: 7)
-        let s = PartialAggregateCandle.synthesize(original: a, m3: series, tick: 5)
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, m3: series, tick: 5))
         #expect(s.open == 5)                   // clamp start=5 → 单根 m3[5]
         #expect(s.high == 6)                    // m3[5].high（仅已揭示，非未来）
         #expect(s.close == 5.5)                 // m3[5].close
@@ -107,15 +107,15 @@ struct PartialAggregateCandleTests {
     }
 
     @Test("容损 fail-safe（codex R2-H）：巨量 m3 volume 累加饱和到 Int64.max 不 trap")
-    func volumeOverflowSaturates() {
+    func volumeOverflowSaturates() throws {
         let series = Self.m3(4, vols: [0: Int64.max, 1: 100])   // 损坏数据：单根近上限
         let a = Self.agg(period: .m60, datetime: 3 * 180, endGlobalIndex: 3)
-        let s = PartialAggregateCandle.synthesize(original: a, m3: series, tick: 1)  // 成分 m3[0,1]
+        let s = try #require(PartialAggregateCandle.synthesize(original: a, m3: series, tick: 1))  // 成分 m3[0,1]
         #expect(s.volume == .max)              // Int64.max + 100 饱和到 .max，不 trap
     }
 
     @Test("V8 收盘标注: 15m/60m 跨午休/跨夜只收 (prev.datetime, original.datetime] 且完成前后 datetime 连续不跳")
-    func closeLabelCrossLunchAndCrossDay() {
+    func closeLabelCrossLunchAndCrossDay() throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         func ts(_ d: Int, _ hh: Int, _ mm: Int) -> Int64 {
@@ -133,7 +133,7 @@ struct PartialAggregateCandleTests {
         let prev = Self.agg(period: .m15, datetime: ts(1, 11, 27), endGlobalIndex: 0)
         let crossLunch = Self.agg(period: .m15, datetime: ts(1, 13, 6), endGlobalIndex: 3)
         // tick=1 刚到 11:30（跨午休中段未完成）→ 只收 11:30(1)，不偷看 13:03/13:06，datetime 保持收盘 ts(1,13,6)
-        let partial = PartialAggregateCandle.synthesize(original: crossLunch, previousCandle: prev, m3: series, tick: 1)
+        let partial = try #require(PartialAggregateCandle.synthesize(original: crossLunch, previousCandle: prev, m3: series, tick: 1))
         #expect(partial.open == 11)
         #expect(partial.close == 12)
         #expect(partial.datetime == crossLunch.datetime)
@@ -142,7 +142,7 @@ struct PartialAggregateCandleTests {
         // 跨夜 60m：前驱 13:06(end=3)，本根收盘 ts(2, 9, 36)(end=5)，在 tick=4(09:33) 只收 m3[4]
         let prev60 = Self.agg(period: .m60, datetime: ts(1, 13, 6), endGlobalIndex: 3)
         let crossDay60 = Self.agg(period: .m60, datetime: ts(2, 9, 36), endGlobalIndex: 5)
-        let partialDay = PartialAggregateCandle.synthesize(original: crossDay60, previousCandle: prev60, m3: series, tick: 4)
+        let partialDay = try #require(PartialAggregateCandle.synthesize(original: crossDay60, previousCandle: prev60, m3: series, tick: 4))
         #expect(partialDay.open == 14)
         #expect(partialDay.high == 24)
         #expect(partialDay.datetime == crossDay60.datetime)
@@ -150,22 +150,57 @@ struct PartialAggregateCandleTests {
     }
 
     @Test("V8 容损: 收盘标签与声明 endGlobalIndex 矛盾或 rawStart > tick 时 fail-close 退回单根 m3[tick]")
-    func inconsistentCloseLabelFailClosesToM3Tick() {
+    func inconsistentCloseLabelFailClosesToM3Tick() throws {
         let series = Self.m3(10)
         // 1) original.datetime < m3[endGlobalIndex].datetime（晚标或早标错位）
         let badEarlier = Self.agg(period: .m60, datetime: 2 * 180, endGlobalIndex: 5)
-        let s1 = PartialAggregateCandle.synthesize(original: badEarlier, previousCandle: nil, m3: series, tick: 3)
+        let s1 = try #require(PartialAggregateCandle.synthesize(original: badEarlier, previousCandle: nil, m3: series, tick: 3))
         #expect(s1.open == 3 && s1.close == 3.5 && s1.datetime == 3 * 180 && s1.endGlobalIndex == 3)
 
         // 2) original.datetime >= m3[endGlobalIndex + 1].datetime（落入下一 m3 区间）
         let badLater = Self.agg(period: .m60, datetime: 6 * 180, endGlobalIndex: 5)
-        let s2 = PartialAggregateCandle.synthesize(original: badLater, previousCandle: nil, m3: series, tick: 3)
+        let s2 = try #require(PartialAggregateCandle.synthesize(original: badLater, previousCandle: nil, m3: series, tick: 3))
         #expect(s2.open == 3 && s2.close == 3.5 && s2.datetime == 3 * 180 && s2.endGlobalIndex == 3)
 
         // 3) rawStart > tick（前驱已超过 tick）
         let futurePrev = Self.agg(period: .m15, datetime: 6 * 180, endGlobalIndex: 6)
         let validFuture = Self.agg(period: .m15, datetime: 8 * 180, endGlobalIndex: 8)
-        let s3 = PartialAggregateCandle.synthesize(original: validFuture, previousCandle: futurePrev, m3: series, tick: 3)
+        let s3 = try #require(PartialAggregateCandle.synthesize(original: validFuture, previousCandle: futurePrev, m3: series, tick: 3))
         #expect(s3.open == 3 && s3.close == 3.5 && s3.datetime == 3 * 180 && s3.endGlobalIndex == 3)
+    }
+
+    @Test("v3 atomic 门控与异常输入保护：nil/empty/越界/未揭示原子根返 nil，非有限指标净化，1m 聚合 5m 无前窥")
+    func atomicNilGatesAndOneMinuteAggregation() throws {
+        let agg = Self.agg(period: .m5, datetime: 4 * 60, endGlobalIndex: 4)
+        #expect(PartialAggregateCandle.synthesize(original: agg, atomic: nil, tick: 0) == nil)
+        #expect(PartialAggregateCandle.synthesize(original: agg, atomic: [], tick: 0) == nil)
+
+        let m1 = (0..<5).map { i in
+            KLineCandle(period: .m1, datetime: Int64(i) * 60,
+                        open: Double(10 + i), high: i == 4 ? 999 : Double(11 + i),
+                        low: Double(9 + i), close: Double(10.5 + Double(i)), volume: 100,
+                        amount: .nan, ma66: .infinity, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        }
+        #expect(PartialAggregateCandle.synthesize(original: agg, atomic: m1, tick: -1) == nil)
+        #expect(PartialAggregateCandle.synthesize(original: agg, atomic: m1, tick: 5) == nil)
+
+        let badEnd = Self.agg(period: .m5, datetime: 4 * 60, endGlobalIndex: -1)
+        #expect(PartialAggregateCandle.synthesize(original: badEnd, atomic: m1, tick: 2) == nil)
+
+        // Unrevealed atomic bar itself must not leak when endGlobalIndex > tick
+        #expect(PartialAggregateCandle.synthesize(original: m1[4], atomic: m1, tick: 2) == nil)
+        let revealedAtomic = try #require(PartialAggregateCandle.synthesize(original: m1[2], atomic: m1, tick: 2))
+        #expect(revealedAtomic.amount == nil && revealedAtomic.ma66 == nil)
+
+        // Partial 5m built only from m1[0...2] excludes m1[4]'s future high 999
+        let partial5m = try #require(PartialAggregateCandle.synthesize(original: agg, previousCandle: nil, atomic: m1, tick: 2))
+        #expect(partial5m.period == .m5)
+        #expect(partial5m.open == 10)
+        #expect(partial5m.high == 13)
+        #expect(partial5m.low == 9)
+        #expect(partial5m.close == 12.5)
+        #expect(partial5m.volume == 300)
+        #expect(partial5m.endGlobalIndex == 2)
     }
 }

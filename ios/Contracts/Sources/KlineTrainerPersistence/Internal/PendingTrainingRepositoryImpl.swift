@@ -17,13 +17,13 @@ enum PendingTrainingRepositoryImpl {
 
         try db.execute(sql: """
             INSERT OR REPLACE INTO pending_training
-              (id, training_set_filename, global_tick_index, upper_period, lower_period,
+              (id, training_set_filename, training_set_schema_version, global_tick_index, upper_period, lower_period,
                position_data, fee_snapshot, trade_operations, drawings,
                started_at, accumulated_capital, cash_balance, drawdown, session_key,
                drawing_default_style, epoch_id, epoch_revision)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [
-                p.trainingSetFilename, p.globalTickIndex,
+                p.trainingSetFilename, p.trainingSetSchemaVersion, p.globalTickIndex,
                 p.upperPeriod.rawValue, p.lowerPeriod.rawValue,
                 positionB64, feeJSON, opsJSON, drawingsJSON,
                 p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON,
@@ -73,8 +73,10 @@ enum PendingTrainingRepositoryImpl {
         guard let key = keyOpt else { throw AppError.persistence(.dbCorrupted) }
         let epochId: Int64? = row["epoch_id"]
         let epochRevision: Int64? = row["epoch_revision"]
+        let schemaVersion: Int = row["training_set_schema_version"] ?? 2
         return PendingTraining(
             trainingSetFilename: row["training_set_filename"],
+            trainingSetSchemaVersion: schemaVersion,
             globalTickIndex: row["global_tick_index"],
             upperPeriod: upper, lowerPeriod: lower,
             positionData: positionData,

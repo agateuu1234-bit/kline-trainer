@@ -1,6 +1,7 @@
 // Kline Trainer Swift Contracts — C5/顺位5 CrosshairLayout host tests
 // Spec: docs/superpowers/specs/2026-06-13-wave3-pr5-crosshair-snap-hud-design.md
 // 平台无关：只 import CoreGraphics（host swift test 直跑，不需 Catalyst）。
+import Foundation
 import Testing
 import CoreGraphics
 @testable import KlineTrainerContracts
@@ -242,5 +243,15 @@ struct CrosshairWholePanelTests {
         let r = CrosshairLayout.resolve(at: CGPoint(x: 35, y: 100), mapper: m, candles: c, frames: makeFrames())
         #expect(r!.priceLabel.rect.minX == 0)
         #expect(r!.priceLabel.rect.midY == 100)
+    }
+
+    @Test("CrosshairLayout 时间标签使用 Asia/Shanghai（正确处理历史夏令时）")
+    func timeLabelUsesAsiaShanghai() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let dt = Int64(cal.date(from: DateComponents(year: 1990, month: 7, day: 1, hour: 10, minute: 30))!.timeIntervalSince1970)
+        let candles = [mc(0, datetime: dt)][0..<1]
+        let r = CrosshairLayout.resolve(at: CGPoint(x: 0, y: 100), mapper: makeMapper(visibleCount: 1), candles: candles)
+        #expect(r?.timeLabel.text == "1990-07-01 10:30")
     }
 }

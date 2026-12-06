@@ -25,7 +25,7 @@ enum CacheSetMetadataReader {
         do {
             let reader = try dbFactory.openAndVerify(
                 file: file.localURL,
-                expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION
+                supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS
             )
             defer { reader.close() }
             let meta = try reader.loadMeta()

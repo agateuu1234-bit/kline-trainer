@@ -43,8 +43,13 @@ private final class FakeDownloadAPIClient: APIClient, @unchecked Sendable {
 }
 
 private final class StubDetailedReader: TrainingSetReader, @unchecked Sendable {
+    let schemaVersion: Int
     private let lock = NSLock()
     private var _closed = false
+
+    init(schemaVersion: Int = TRAINING_SET_SCHEMA_VERSION) {
+        self.schemaVersion = schemaVersion
+    }
 
     func loadMeta() throws -> TrainingSetMeta {
         TrainingSetMeta(stockCode: "000001", stockName: "平安银行", startDatetime: 1, endDatetime: 1)
@@ -63,7 +68,7 @@ private final class StubDetailedDBFactory: TrainingSetDBFactory, @unchecked Send
 
     func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
         if let error { throw error }
-        return StubDetailedReader()
+        return StubDetailedReader(schemaVersion: expectedSchemaVersion)
     }
 }
 

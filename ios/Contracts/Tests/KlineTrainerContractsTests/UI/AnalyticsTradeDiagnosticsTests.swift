@@ -244,4 +244,65 @@ struct AnalyticsTradeDiagnosticsTests {
         #expect(diagEmpty.feeToGrossProfitText == "—")
         #expect(diagEmpty.feeToGrossProfitSubtitle == "毛利为负")
     }
+
+    @Test("v3 原子时钟归一化（240 根 1m = 1.0 天）、v2/v3 混算、去缓存重算与未知时钟排除")
+    func v3NormalizedDuration_mixedV2AndV3_postEviction_andUnsupportedClock() {
+        let recV3 = TrainingRecord(
+            id: 11, trainingSetFilename: "evicted_v3.sqlite", trainingSetSchemaVersion: 3,
+            createdAt: 1_000, stockCode: "999003", stockName: "测试V3",
+            startYear: 2026, startMonth: 1, totalCapital: 100_000, profit: 200,
+            returnRate: 0.002, maxDrawdown: -0.01, buyCount: 1, sellCount: 1,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            finalTick: 300
+        )
+        // v3: 240 ticks of 1m == 240 minutes == 1.0 天
+        let opsV3 = [
+            makeOp(tick: 10, direction: .buy, price: 10.0, shares: 100, commission: 1.0),
+            makeOp(tick: 250, direction: .sell, price: 12.0, shares: 100, commission: 1.0, stampDuty: 1.0),
+        ]
+        let diagV3 = AnalyticsTradeDiagnostics.build(
+            records: [(11, recV3)], opsByRecordId: [11: opsV3], totalProfit: 200
+        )
+        #expect(diagV3.hasUnsupportedClockRecords == false)
+        #expect(diagV3.hold.winAvgMinutes == 240.0)
+        #expect(diagV3.winAvgTicks == 80.0)
+        #expect(diagV3.winDurationText == "1.0 天")
+
+        // Mixed v2 (80 ticks * 3m = 240m) + v3 (120 ticks * 1m = 120m) -> mean 180m = "3.0 小时"
+        let recV2 = makeRecord(id: 12, profit: 200) // default schemaVersion = 2
+        let opsV2 = [
+            makeOp(tick: 0, direction: .buy, price: 10.0, shares: 100, commission: 1.0),
+            makeOp(tick: 80, direction: .sell, price: 12.0, shares: 100, commission: 1.0),
+        ]
+        let opsV3Short = [
+            makeOp(tick: 0, direction: .buy, price: 10.0, shares: 100, commission: 1.0),
+            makeOp(tick: 120, direction: .sell, price: 12.0, shares: 100, commission: 1.0),
+        ]
+        let diagMixed = AnalyticsTradeDiagnostics.build(
+            records: [(11, recV3), recV2],
+            opsByRecordId: [11: opsV3Short, 12: opsV2],
+            totalProfit: 400
+        )
+        #expect(diagMixed.hasUnsupportedClockRecords == false)
+        #expect(diagMixed.hold.winAvgMinutes == 180.0)
+        #expect(diagMixed.winDurationText == "3.0 小时")
+
+        // Unsupported schemaVersion 99 -> excluded from duration aggregation + flag true
+        let recUnknown = TrainingRecord(
+            id: 99, trainingSetFilename: "future.sqlite", trainingSetSchemaVersion: 99,
+            createdAt: 2_000, stockCode: "999099", stockName: "未来版",
+            startYear: 2027, startMonth: 1, totalCapital: 100_000, profit: 500,
+            returnRate: 0.005, maxDrawdown: 0, buyCount: 1, sellCount: 1,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            finalTick: 100
+        )
+        let diagWithUnknown = AnalyticsTradeDiagnostics.build(
+            records: [(11, recV3), (99, recUnknown)],
+            opsByRecordId: [11: opsV3, 99: opsV2],
+            totalProfit: 700
+        )
+        #expect(diagWithUnknown.hasUnsupportedClockRecords == true)
+        #expect(diagWithUnknown.hold.winAvgMinutes == 240.0)
+        #expect(diagWithUnknown.winDurationText == "1.0 天")
+    }
 }

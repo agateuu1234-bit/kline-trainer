@@ -34,7 +34,7 @@ enum AxisGridLayout {
 
     private static func makeFormatter(_ format: String) -> DateFormatter {
         let f = DateFormatter()
-        f.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        f.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = format
         return f
@@ -46,7 +46,7 @@ enum AxisGridLayout {
     private static let monthFormatter    = makeFormatter("yyyy-MM")      // monthly
     private static func formatter(for period: Period) -> DateFormatter {
         switch period {
-        case .m3, .m15, .m60: return intradayFormatter
+        case .m1, .m3, .m5, .m15, .m30, .m60: return intradayFormatter
         case .daily, .weekly: return dayFormatter
         case .monthly:        return monthFormatter
         }
@@ -168,8 +168,11 @@ enum AxisGridLayout {
     static func periodLabel(period: Period, frames: ChartPanelFrames) -> Label {
         let text: String
         switch period {
+        case .m1: text = "1分"
         case .m3: text = "3分"
+        case .m5: text = "5分"
         case .m15: text = "15分"
+        case .m30: text = "30分"
         case .m60: text = "60分"
         case .daily: text = "日"
         case .weekly: text = "周"

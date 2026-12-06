@@ -119,20 +119,23 @@ public struct CrosshairSidebarContent: Equatable, Sendable {
     }
 
     static func isIntraday(_ p: Period) -> Bool {
-        switch p { case .m3, .m15, .m60: return true; default: return false }
+        switch p {
+        case .m1, .m3, .m5, .m15, .m30, .m60: return true
+        case .daily, .weekly, .monthly: return false
+        }
     }
 
     // 不可变缓存 formatter（DateFormatter 在 Xcode16 已 Sendable → 纯 static let，无 nonisolated(unsafe)）。
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        f.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
     }()
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        f.timeZone = TrainingSetPeriodSemantics.shanghaiTimeZone
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
         return f

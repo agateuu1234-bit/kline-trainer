@@ -4,7 +4,7 @@
 `assemble_from_windows` 产出（spec [`docs/superpowers/specs/2026-12-05-trainingset-v3-1m-9periods-design.md`](../../docs/superpowers/specs/2026-12-05-trainingset-v3-1m-9periods-design.md) §4.1；历史 v2 契约见 [`2026-09-01-trainingset-timestamp-semantics-design.md`](../../docs/superpowers/specs/2026-09-01-trainingset-timestamp-semantics-design.md) §4.1）。
 
 > [!NOTE]
-> 历史 v2 样本 `999002.SZ_1774972800.zip`（`user_version = 2`、6 周期、47 行）在轨道 C1 期间暂做**只读保留**，供当前并行分支中的 iOS CI（仍处于 v2 / `CONTRACT_VERSION = "1.18"`）继续消费；待后续轨道 A `A3（v3-iOS）` 将 Swift 端及跨端契约测试迁移至 `999003.SZ_1774972800.zip` 后再行退役。
+> 历史 v2 样本 `999002.SZ_1774972800.zip`（`user_version = 2`、6 周期、47 行）在轨道 C1.5（`v3-iOS`）期间与 v3 样本并存，供 Swift 端双兼容回归测试消费（详见 `CrossEndContractFixtureIntegrationTests.swift`）。
 
 `999003.SZ_1774972800.zip` 同时被三方钉住：
 
@@ -14,8 +14,8 @@
 3. **当前生成器的现场输出** —— 每次后端 CI 都重跑一次 `assemble_from_windows`，
    与本文件按**逻辑内容**比对（`test_committed_fixture_matches_current_generator`）。
 
-⇒ 三方任何一方漂移都会红。轨道 A `A3（v3-iOS）` 会把 App 侧的「解压 → 打开 → 读取」链路接到**这一份** `999003.SZ_1774972800.zip` 上
-（⛔ 不是另造一份），确保双端语义严丝合缝。
+⇒ 三方任何一方漂移都会红。轨道 C `C1.5（v3-iOS）` 已将 App 侧的「解压 → 校验 → 打开 → 读取 → 缓存 → 引擎推进」链路接到**这一份** `999003.SZ_1774972800.zip` 上
+（⛔ 不是另造一份），并保留 `999002.SZ_1774972800.zip` 双版本兼容测试，确保双端语义严丝合缝。
 
 ## 逻辑形态速查（`999003.SZ_1774972800.zip`）
 
@@ -52,5 +52,5 @@ python3 backend/scripts/regen_trainingset_contract_fixture.py
 ⛔ 如果你是因为 `test_committed_fixture_matches_current_generator` 红了才来跑这条命令，**先停下**：
 那道闸红了说明**生成器的行为变了**。先判断那是不是有意的 ——
 
-- **有意**（比如又 bump 了一代产物）⇒ 重生 fixture，并把 `A3 (v3-iOS)` 侧读取链路一并重跑；
+- **有意**（比如又 bump 了一代产物）⇒ 重生 fixture，并把 `C1.5 (v3-iOS)` 侧读取链路一并重跑；
 - **无意** ⇒ 这就是回归，该改的是生成器，不是 fixture。

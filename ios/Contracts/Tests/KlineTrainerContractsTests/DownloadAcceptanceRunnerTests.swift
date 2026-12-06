@@ -64,8 +64,12 @@ private final class ThrowOnStateJournal: AcceptanceJournalDAO, @unchecked Sendab
 
 /// 极简 reader：dataVerifier 是 fake 会忽略它；唯一观测点是 close() 是否被调用。
 private final class StubReader: TrainingSetReader, @unchecked Sendable {
+    let schemaVersion: Int
     private let lock = NSLock()
     private var _closed = false
+    init(schemaVersion: Int = TRAINING_SET_SCHEMA_VERSION) {
+        self.schemaVersion = schemaVersion
+    }
     func loadMeta() throws -> TrainingSetMeta {
         TrainingSetMeta(stockCode: "T", stockName: "T", startDatetime: 1, endDatetime: 1)
     }
@@ -84,7 +88,7 @@ private final class StubDBFactory: TrainingSetDBFactory, @unchecked Sendable {
     func openAndVerify(file: URL, expectedSchemaVersion: Int) throws -> TrainingSetReader {
         lock.withLock { _lastExpectedVersion = expectedSchemaVersion }
         if let error { throw error }
-        let r = StubReader()
+        let r = StubReader(schemaVersion: expectedSchemaVersion)
         lock.withLock { _lastReader = r }
         return r
     }
@@ -148,9 +152,9 @@ private final class ThrowingStoreCache: CacheManager, @unchecked Sendable {
 
 // MARK: - 共享构造 helper
 
-private func makeMeta(id: Int = 1, contentHash: String = "deadbeef") -> TrainingSetMetaItem {
+private func makeMeta(id: Int = 1, schemaVersion: Int = TRAINING_SET_SCHEMA_VERSION, contentHash: String = "deadbeef") -> TrainingSetMetaItem {
     TrainingSetMetaItem(id: id, stockCode: "000001", stockName: "平安银行",
-                        filename: "set\(id).zip", schemaVersion: 1, contentHash: contentHash)
+                        filename: "set\(id).zip", schemaVersion: schemaVersion, contentHash: contentHash)
 }
 
 @Suite("P2 DownloadAcceptanceRunner")

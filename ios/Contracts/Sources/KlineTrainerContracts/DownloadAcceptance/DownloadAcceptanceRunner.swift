@@ -9,9 +9,12 @@
 
 import Foundation
 
-/// 客户端可读的训练组 sqlite schema 版本（M0.1 共享常量，spec §11.3 L2202）。
-/// 本 PR 是该常量的唯一定义点；P3a / 其它模块 import 复用，勿重复定义。
-public let TRAINING_SET_SCHEMA_VERSION = 2
+/// 客户端首选训练组 sqlite schema 版本（M0.1 共享常量，spec §11.3 L2202）。
+/// 本文件是常量唯一定义点；P3a / 其它模块 import 复用，勿重复定义。
+public let TRAINING_SET_SCHEMA_VERSION = 3
+
+/// 本版 iOS 客户端可读取与验收的训练组 schema 版本集合（v2 为历史 6 周期包，v3 为 1m 9 周期包）。
+public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = [2, 3]
 
 /// 下载验收的同步结果（spec §P2 L1764-1767）。
 /// 注：`.rejected` 同时覆盖「服务端明确拒收(409/404)」与「网络不确定」两种结局——
@@ -77,8 +80,7 @@ public final class DownloadAcceptanceRunner: Sendable {
 
             // Step 4+5：openAndVerify + verifyNonEmpty（reader 在 cache.store/cleanup 前关闭）
             do {
-                let reader = try dbFactory.openAndVerify(file: sqliteURL,
-                                                         expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION)
+                let reader = try openAndVerifyForLease(sqliteURL: sqliteURL, meta: meta)
                 defer { reader.close() }
                 try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .dbVerified,
                                    sqliteLocalPath: nil, contentHash: nil, lastError: nil)
@@ -349,15 +351,33 @@ private extension DownloadAcceptanceRunner {
     }
 
     func verifyDatabaseAndData(sqliteURL: URL, meta: TrainingSetMetaItem, leaseId: String) throws {
-        let reader = try dbFactory.openAndVerify(
-            file: sqliteURL,
-            expectedSchemaVersion: TRAINING_SET_SCHEMA_VERSION
-        )
+        let reader = try openAndVerifyForLease(sqliteURL: sqliteURL, meta: meta)
         defer { reader.close() }
         try journal.upsert(trainingSetId: meta.id, leaseId: leaseId, state: .dbVerified,
                            sqliteLocalPath: nil, contentHash: nil, lastError: nil)
         try Task.checkCancellation()
         try dataVerifier.verifyNonEmpty(reader: reader)
+    }
+
+    private func openAndVerifyForLease(sqliteURL: URL, meta: TrainingSetMetaItem) throws -> TrainingSetReader {
+        guard SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS.contains(meta.schemaVersion) else {
+            throw AppError.trainingSet(.versionMismatch(
+                expected: TRAINING_SET_SCHEMA_VERSION,
+                got: meta.schemaVersion
+            ))
+        }
+        let reader = try dbFactory.openAndVerify(
+            file: sqliteURL,
+            expectedSchemaVersion: meta.schemaVersion
+        )
+        guard reader.schemaVersion == meta.schemaVersion else {
+            reader.close()
+            throw AppError.trainingSet(.versionMismatch(
+                expected: meta.schemaVersion,
+                got: reader.schemaVersion
+            ))
+        }
+        return reader
     }
 
     func confirmStoredForDetailed(

@@ -68,8 +68,11 @@ public enum TimeRulerMetrics {
         guard n > 0 else { return 1 }
         let raw: Double
         switch period {
+        case .m1:      raw = Double(n) / 240.0 * 1.4
         case .m3:      raw = Double(n) / 80.0 * 1.4
+        case .m5:      raw = Double(n) / 48.0 * 1.4
         case .m15:     raw = Double(n) / 16.0 * 1.4
+        case .m30:     raw = Double(n) / 8.0 * 1.4
         case .m60:     raw = Double(n) / 4.0 * 1.4
         case .daily:   raw = Double(n) * 1.4
         case .weekly:  raw = Double(n) * 7.0

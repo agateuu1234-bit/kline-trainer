@@ -1,5 +1,6 @@
 // Kline Trainer Swift Contracts — AxisGridLayout host tests（RFC #3 坐标轴/网格/周期标注）
 // 平台无关：只 import CoreGraphics（host swift test 直跑，不需 Catalyst）。
+import Foundation
 import Testing
 import CoreGraphics
 @testable import KlineTrainerContracts
@@ -258,5 +259,27 @@ struct AxisGridResolveTests {
         #expect(r.macdZeroLabel != nil)
         // gridLines 合并计数 = 价格 + 时间 + 量(1) + macd(1)
         #expect(r.gridLines.count == price.gridLines.count + time.gridLines.count + 2)
+    }
+
+    @Test("v3 新增周期标签（1分/5分/30分）与 Asia/Shanghai 夏令时时间刻度")
+    func newPeriodLabelsAndShanghaiDST() {
+        let frames = makeFrames()
+        #expect(AxisGridLayout.periodLabel(period: .m1, frames: frames).text == "1分")
+        #expect(AxisGridLayout.periodLabel(period: .m5, frames: frames).text == "5分")
+        #expect(AxisGridLayout.periodLabel(period: .m30, frames: frames).text == "30分")
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let dt = Int64(cal.date(from: DateComponents(year: 1990, month: 7, day: 1, hour: 10, minute: 30))!.timeIntervalSince1970)
+        for p: Period in [.m1, .m5, .m30] {
+            let candles = [mc(0, datetime: dt, period: p)][0..<1]
+            let (labels, _) = AxisGridLayout.timeTicks(
+                mapper: makeMapper(visibleCount: 1),
+                candles: candles,
+                period: p,
+                frames: frames
+            )
+            #expect(labels.first?.text == "07-01 10:30")
+        }
     }
 }

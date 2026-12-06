@@ -465,4 +465,43 @@ struct DefaultFileSystemCacheManagerTests {
         #expect(abs(actualMtime.timeIntervalSince1970 - oldDate.timeIntervalSince1970) < 1,
                 "外部文件 mtime 不应被 cache.touch 影响")
     }
+
+    @Test("v2 与 v3 同 id/filename 共存、同代替换，touch/delete 只命中同代")
+    func generationQualifiedPaths_coexistAndIsolateOperations() throws {
+        let root = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(root) }
+        let cache = DefaultFileSystemCacheManager(cacheRoot: root)
+
+        let srcV2 = try CacheFixture.makeValidSqlite(schemaVersion: 2)
+        let fV2 = try cache.store(downloadedZip: srcV2, meta: CacheFixture.meta(id: 42, filename: "dup.zip", schemaVersion: 2))
+        #expect(fV2.filename == "dup.sqlite")
+        #expect(fV2.schemaVersion == 2)
+        #expect(fV2.localURL.lastPathComponent == "42__dup.sqlite")
+
+        let srcV3 = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        let fV3 = try cache.store(downloadedZip: srcV3, meta: CacheFixture.meta(id: 42, filename: "dup.zip", schemaVersion: 3))
+        #expect(fV3.filename == "dup.sqlite")
+        #expect(fV3.schemaVersion == 3)
+        #expect(fV3.localURL.lastPathComponent == "42__v3__dup.sqlite")
+
+        let both = cache.listAvailable()
+        #expect(both.count == 2)
+        #expect(Set(both.map(\.schemaVersion)) == [2, 3])
+        #expect(both.allSatisfy { $0.id == 42 && $0.filename == "dup.sqlite" })
+
+        // Same-generation replacement updates v3 without touching v2
+        let srcV3Updated = try CacheFixture.makeValidSqlite(schemaVersion: 3)
+        _ = try cache.store(downloadedZip: srcV3Updated, meta: CacheFixture.meta(id: 42, filename: "dup.sqlite", schemaVersion: 3))
+        #expect(cache.listAvailable().count == 2)
+
+        // Delete v2 keeps v3 intact; delete v3 clears all
+        try cache.delete(fV2)
+        let remaining = cache.listAvailable()
+        #expect(remaining.count == 1)
+        #expect(remaining[0].schemaVersion == 3)
+
+        cache.touch(fV3)
+        try cache.delete(fV3)
+        #expect(cache.listAvailable().isEmpty)
+    }
 }

@@ -19,6 +19,7 @@ import Foundation
 public struct TrainingRecord: Codable, Equatable, Sendable {
     public let id: Int64?
     public let trainingSetFilename: String
+    public let trainingSetSchemaVersion: Int
     public let createdAt: Int64
     public let stockCode: String
     public let stockName: String
@@ -36,7 +37,7 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
     public private(set) var epochRevision: Int64? = nil
 
     public init(
-        id: Int64?, trainingSetFilename: String, createdAt: Int64,
+        id: Int64?, trainingSetFilename: String, trainingSetSchemaVersion: Int = 2, createdAt: Int64,
         stockCode: String, stockName: String,
         startYear: Int, startMonth: Int,
         totalCapital: Double, profit: Double, returnRate: Double, maxDrawdown: Double,
@@ -45,6 +46,7 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
     ) {
         self.id = id
         self.trainingSetFilename = trainingSetFilename
+        self.trainingSetSchemaVersion = trainingSetSchemaVersion
         self.createdAt = createdAt
         self.stockCode = stockCode
         self.stockName = stockName
@@ -58,6 +60,58 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         self.sellCount = sellCount
         self.feeSnapshot = feeSnapshot
         self.finalTick = finalTick
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, trainingSetFilename, trainingSetSchemaVersion, createdAt
+        case stockCode, stockName, startYear, startMonth
+        case totalCapital, profit, returnRate, maxDrawdown
+        case buyCount, sellCount, feeSnapshot, finalTick
+        case epochId, epochRevision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id)
+        trainingSetFilename = try c.decode(String.self, forKey: .trainingSetFilename)
+        trainingSetSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .trainingSetSchemaVersion) ?? 2
+        createdAt = try c.decode(Int64.self, forKey: .createdAt)
+        stockCode = try c.decode(String.self, forKey: .stockCode)
+        stockName = try c.decode(String.self, forKey: .stockName)
+        startYear = try c.decode(Int.self, forKey: .startYear)
+        startMonth = try c.decode(Int.self, forKey: .startMonth)
+        totalCapital = try c.decode(Double.self, forKey: .totalCapital)
+        profit = try c.decode(Double.self, forKey: .profit)
+        returnRate = try c.decode(Double.self, forKey: .returnRate)
+        maxDrawdown = try c.decode(Double.self, forKey: .maxDrawdown)
+        buyCount = try c.decode(Int.self, forKey: .buyCount)
+        sellCount = try c.decode(Int.self, forKey: .sellCount)
+        feeSnapshot = try c.decode(FeeSnapshot.self, forKey: .feeSnapshot)
+        finalTick = try c.decode(Int.self, forKey: .finalTick)
+        epochId = try c.decodeIfPresent(Int64.self, forKey: .epochId)
+        epochRevision = try c.decodeIfPresent(Int64.self, forKey: .epochRevision)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encode(trainingSetFilename, forKey: .trainingSetFilename)
+        try c.encode(trainingSetSchemaVersion, forKey: .trainingSetSchemaVersion)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(stockCode, forKey: .stockCode)
+        try c.encode(stockName, forKey: .stockName)
+        try c.encode(startYear, forKey: .startYear)
+        try c.encode(startMonth, forKey: .startMonth)
+        try c.encode(totalCapital, forKey: .totalCapital)
+        try c.encode(profit, forKey: .profit)
+        try c.encode(returnRate, forKey: .returnRate)
+        try c.encode(maxDrawdown, forKey: .maxDrawdown)
+        try c.encode(buyCount, forKey: .buyCount)
+        try c.encode(sellCount, forKey: .sellCount)
+        try c.encode(feeSnapshot, forKey: .feeSnapshot)
+        try c.encode(finalTick, forKey: .finalTick)
+        try c.encodeIfPresent(epochId, forKey: .epochId)
+        try c.encodeIfPresent(epochRevision, forKey: .epochRevision)
     }
 
     public func withEpoch(id epochId: Int64?, revision epochRevision: Int64? = nil) -> TrainingRecord {
@@ -102,6 +156,7 @@ public struct DrawdownAccumulator: Codable, Equatable, Sendable {
 // 不受影响、不经本结构体的 Codable。
 public struct PendingTraining: Codable, Equatable, Sendable {
     public let trainingSetFilename: String
+    public let trainingSetSchemaVersion: Int
     public let globalTickIndex: Int
     public let upperPeriod: Period
     public let lowerPeriod: Period
@@ -129,6 +184,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
 
     public init(
         trainingSetFilename: String,
+        trainingSetSchemaVersion: Int = 2,
         globalTickIndex: Int,
         upperPeriod: Period,
         lowerPeriod: Period,
@@ -144,6 +200,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         drawingDefaultStyle: DrawingDefaultStyle? = nil
     ) {
         self.trainingSetFilename = trainingSetFilename
+        self.trainingSetSchemaVersion = trainingSetSchemaVersion
         self.globalTickIndex = globalTickIndex
         self.upperPeriod = upperPeriod
         self.lowerPeriod = lowerPeriod
@@ -163,6 +220,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     /// throws（codex whole-branch High fix）：`LossyDrawingArray(drawings:)` 现在 throws。
     public init(
         trainingSetFilename: String,
+        trainingSetSchemaVersion: Int = 2,
         globalTickIndex: Int,
         upperPeriod: Period,
         lowerPeriod: Period,
@@ -179,6 +237,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     ) throws {
         self.init(
             trainingSetFilename: trainingSetFilename,
+            trainingSetSchemaVersion: trainingSetSchemaVersion,
             globalTickIndex: globalTickIndex,
             upperPeriod: upperPeriod,
             lowerPeriod: lowerPeriod,
@@ -205,7 +264,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     // MARK: Codable（显式，非 synthesized——`lossy` 非 Codable；key 集对齐 Task 11 之前的旧字段名）
 
     private enum CodingKeys: String, CodingKey {
-        case trainingSetFilename, globalTickIndex, upperPeriod, lowerPeriod, positionData
+        case trainingSetFilename, trainingSetSchemaVersion, globalTickIndex, upperPeriod, lowerPeriod, positionData
         case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
         case accumulatedCapital, drawdown, sessionKey, drawingDefaultStyle
         case epochId, epochRevision
@@ -214,6 +273,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         trainingSetFilename = try c.decode(String.self, forKey: .trainingSetFilename)
+        trainingSetSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .trainingSetSchemaVersion) ?? 2
         globalTickIndex = try c.decode(Int.self, forKey: .globalTickIndex)
         upperPeriod = try c.decode(Period.self, forKey: .upperPeriod)
         lowerPeriod = try c.decode(Period.self, forKey: .lowerPeriod)
@@ -240,6 +300,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(trainingSetFilename, forKey: .trainingSetFilename)
+        try c.encode(trainingSetSchemaVersion, forKey: .trainingSetSchemaVersion)
         try c.encode(globalTickIndex, forKey: .globalTickIndex)
         try c.encode(upperPeriod, forKey: .upperPeriod)
         try c.encode(lowerPeriod, forKey: .lowerPeriod)
@@ -267,6 +328,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
 public struct PendingReplay: Codable, Equatable, Sendable {
     public let recordId: Int64
     public let trainingSetFilename: String
+    public let trainingSetSchemaVersion: Int
     public let globalTickIndex: Int
     public let upperPeriod: Period
     public let lowerPeriod: Period
@@ -292,6 +354,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
     public init(
         recordId: Int64,
         trainingSetFilename: String,
+        trainingSetSchemaVersion: Int = 2,
         globalTickIndex: Int,
         upperPeriod: Period,
         lowerPeriod: Period,
@@ -307,6 +370,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
     ) {
         self.recordId = recordId
         self.trainingSetFilename = trainingSetFilename
+        self.trainingSetSchemaVersion = trainingSetSchemaVersion
         self.globalTickIndex = globalTickIndex
         self.upperPeriod = upperPeriod
         self.lowerPeriod = lowerPeriod
@@ -326,6 +390,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
     public init(
         recordId: Int64,
         trainingSetFilename: String,
+        trainingSetSchemaVersion: Int = 2,
         globalTickIndex: Int,
         upperPeriod: Period,
         lowerPeriod: Period,
@@ -342,6 +407,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         self.init(
             recordId: recordId,
             trainingSetFilename: trainingSetFilename,
+            trainingSetSchemaVersion: trainingSetSchemaVersion,
             globalTickIndex: globalTickIndex,
             upperPeriod: upperPeriod,
             lowerPeriod: lowerPeriod,
@@ -360,7 +426,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
     // MARK: Codable（显式，非 synthesized——`lossy` 非 Codable；key 集对齐 Task 11 之前的旧字段名）
 
     private enum CodingKeys: String, CodingKey {
-        case recordId, trainingSetFilename, globalTickIndex, upperPeriod, lowerPeriod, positionData
+        case recordId, trainingSetFilename, trainingSetSchemaVersion, globalTickIndex, upperPeriod, lowerPeriod, positionData
         case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
         case accumulatedCapital, drawdown, drawingDefaultStyle
     }
@@ -369,6 +435,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         recordId = try c.decode(Int64.self, forKey: .recordId)
         trainingSetFilename = try c.decode(String.self, forKey: .trainingSetFilename)
+        trainingSetSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .trainingSetSchemaVersion) ?? 2
         globalTickIndex = try c.decode(Int.self, forKey: .globalTickIndex)
         upperPeriod = try c.decode(Period.self, forKey: .upperPeriod)
         lowerPeriod = try c.decode(Period.self, forKey: .lowerPeriod)
@@ -393,6 +460,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(recordId, forKey: .recordId)
         try c.encode(trainingSetFilename, forKey: .trainingSetFilename)
+        try c.encode(trainingSetSchemaVersion, forKey: .trainingSetSchemaVersion)
         try c.encode(globalTickIndex, forKey: .globalTickIndex)
         try c.encode(upperPeriod, forKey: .upperPeriod)
         try c.encode(lowerPeriod, forKey: .lowerPeriod)
@@ -408,78 +476,4 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         try c.encode(drawdown, forKey: .drawdown)
         try c.encodeIfPresent(drawingDefaultStyle, forKey: .drawingDefaultStyle)
     }
-}
-
-// MARK: - Training Set File (NOT Codable: localURL is runtime filesystem reference; P5 CacheManager scope)
-
-public struct TrainingSetFile: Equatable, Sendable {
-    public let id: Int
-    public let filename: String
-    public let localURL: URL
-    public let schemaVersion: Int
-    public let lastAccessedAt: Int64
-    public let downloadedAt: Int64
-
-    public init(
-        id: Int, filename: String, localURL: URL,
-        schemaVersion: Int, lastAccessedAt: Int64, downloadedAt: Int64
-    ) {
-        self.id = id
-        self.filename = filename
-        self.localURL = localURL
-        self.schemaVersion = schemaVersion
-        self.lastAccessedAt = lastAccessedAt
-        self.downloadedAt = downloadedAt
-    }
-}
-
-// MARK: - App Settings (NOT Codable: stored per-field in app.sqlite settings table; P6 SettingsStore scope)
-
-public struct AppSettings: Equatable, Sendable {
-    public var commissionRate: Double
-    public var minCommissionEnabled: Bool
-    public var totalCapital: Double
-    public var displayMode: DisplayMode
-    public var initialCapital: Double
-    public var backendBaseURL: String?
-    public var drawingGlobalDefaults: DrawingGlobalDefaults
-
-    public init(commissionRate: Double,
-                minCommissionEnabled: Bool,
-                totalCapital: Double,
-                displayMode: DisplayMode,
-                initialCapital: Double = AppSettings.defaultTotalCapital,
-                backendBaseURL: String? = nil,
-                drawingGlobalDefaults: DrawingGlobalDefaults = .default) {
-        self.commissionRate = commissionRate
-        self.minCommissionEnabled = minCommissionEnabled
-        self.totalCapital = totalCapital
-        self.displayMode = displayMode
-        self.initialCapital = initialCapital
-        self.backendBaseURL = backendBaseURL
-        self.drawingGlobalDefaults = drawingGlobalDefaults.normalized()
-    }
-}
-
-public extension AppSettings {
-    /// 单一来源：初始/重置资金 100 万元（自定义初始资金默认值，替代原 10 万元）。
-    /// AppSettings.default、loadSettings 缺键默认、resetCapital、TrainingResetPort 重置目标 统一引用，杜绝魔法数漂移。
-    static let defaultTotalCapital: Double = 1_000_000
-    /// 自定义初始资金允许范围（1 ~ 10000 万元 → ¥10,000 ~ ¥100,000,000）。
-    static let minInitialCapital: Double = 10_000
-    static let maxInitialCapital: Double = 100_000_000
-    static let initialCapitalRange: ClosedRange<Double> = minInitialCapital...maxInitialCapital
-}
-
-// MARK: - Named default (Wave 2 顺位 10 引入；P6 forceResetAndReload reset 目标值)
-// RFC docs/superpowers/specs/2026-06-03-wave2-pr1-baseline-h1-rfc-design.md §四：
-// 含合理起始本金（非 0 资本）的命名默认值；不复用 capital 0 的 SettingsStore.zeroDefault。
-public extension AppSettings {
-    static let `default` = AppSettings(
-        commissionRate: 0.0001,      // §6.4 佣金初始值 1（万分之一）
-        minCommissionEnabled: false, // §6.4 未规定 免5 初始值；false=免5（无最低 5 元）
-        totalCapital: AppSettings.defaultTotalCapital,   // 默认/重置资金 → 100 万元
-        displayMode: .system,
-        initialCapital: AppSettings.defaultTotalCapital,
-        backendBaseURL: nil)
 }

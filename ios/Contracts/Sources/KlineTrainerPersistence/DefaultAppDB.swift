@@ -204,6 +204,19 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
         }
     }
 
+    public func clearPendingSlots(matchingFilename filename: String, schemaVersion: Int) throws {
+        try performWrite { db in
+            try db.execute(
+                sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
+                arguments: [filename, schemaVersion]
+            )
+            try db.execute(
+                sql: "DELETE FROM pending_replay WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
+                arguments: [filename, schemaVersion]
+            )
+        }
+    }
+
     // MARK: - ReviewArchiveRepository
 
     public func loadArchive(recordId: Int64) throws -> ReviewArchive? {

@@ -49,10 +49,11 @@ final class M01MatrixSyncGuardTests: XCTestCase {
     func test_m01_matrix_three_rows_are_in_sync() throws {
         let r = Self.rows(try matrixSection())
         XCTAssertGreaterThanOrEqual(r.count, 5, "只解析出 \(r.count) 行 —— 表解析坏了（防空转）")
-        XCTAssertEqual(r["`CONTRACT_VERSION`（顶层标识）"], "`\"1.18\"`", "m01 顶层版本行未同步")
-        XCTAssertEqual(r["app.sqlite GRDB migration"], "`0011_v1.18_training_epochs`",
+        XCTAssertEqual(r["`CONTRACT_VERSION`（顶层标识）"], "`\"1.19\"`", "m01 顶层版本行未同步")
+        XCTAssertEqual(r["训练组 SQLite `PRAGMA user_version`"], "`3`", "m01 训练组 schema 版本行未同步")
+        XCTAssertEqual(r["app.sqlite GRDB migration"], "`0012_v1.19_trainingset_clock`",
                        "m01 app.sqlite migration 行未同步")
-        XCTAssertEqual(r["Swift 模型版本（`M0.3`）"], "`1.5`", "m01 Swift 模型版本行未同步")
+        XCTAssertEqual(r["Swift 模型版本（`M0.3`）"], "`1.6`", "m01 Swift 模型版本行未同步")
     }
 
     /// 双向自检：**用同一个解析器**跑一份「三行都还是旧值、但 bump 记录里三个新值全都出现过」的样本。

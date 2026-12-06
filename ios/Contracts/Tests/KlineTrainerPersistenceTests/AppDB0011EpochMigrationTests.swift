@@ -46,7 +46,7 @@ struct AppDB0011EpochMigrationTests {
         try AppDBMigrations.migrate(queue)
 
         try queue.read { db in
-            #expect((try Int.fetchOne(db, sql: "PRAGMA user_version")) == 9)
+            #expect((try Int.fetchOne(db, sql: "PRAGMA user_version")) == 10)
             #expect((try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM settings")) == 0)
 
             let epoch = try #require(try Row.fetchOne(db, sql: "SELECT * FROM training_epochs"))
@@ -72,7 +72,7 @@ struct AppDB0011EpochMigrationTests {
         try AppDBMigrations.migrate(queue)
 
         try queue.read { db in
-            #expect((try Int.fetchOne(db, sql: "PRAGMA user_version")) == 9)
+            #expect((try Int.fetchOne(db, sql: "PRAGMA user_version")) == 10)
             let seq = try #require(try Row.fetchOne(db, sql: "SELECT * FROM training_epoch_sequence WHERE id = 1"))
             #expect((seq["next_number"] as Int) == 2)
             #expect((seq["allows_missing_total_capital"] as Int) == 0)

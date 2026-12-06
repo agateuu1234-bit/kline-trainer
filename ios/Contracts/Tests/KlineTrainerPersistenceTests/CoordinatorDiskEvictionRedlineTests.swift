@@ -16,7 +16,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         in cache: DefaultFileSystemCacheManager
     ) throws -> (file: TrainingSetFile, cleanup: () -> Void) {
         var opts = TrainingSetSQLiteFixture.ConfigOptions()
-        opts.userVersion = TRAINING_SET_SCHEMA_VERSION
+        opts.userVersion = 2
         opts.meta = TrainingSetMeta(
             stockCode: "600001",
             stockName: "测试股票",
@@ -26,8 +26,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let m3 = (0..<8).map { i in (baseTimestamp + Int64(i) * 180, Optional(i), i) }
         opts.candles = [
             (.m3, m3),
+            (.m15, [(baseTimestamp + 7 * 180, nil, 7)]),
             (.m60, [(baseTimestamp + 3 * 180, nil, 3), (baseTimestamp + 7 * 180, nil, 7)]),
-            (.daily, [(baseTimestamp, nil, 7)]),
+            (.daily, [(1_699_977_600, nil, 7)]),
+            (.weekly, [(1_699_804_800, nil, 7)]),
+            (.monthly, [(1_698_768_000, nil, 7)]),
         ]
         let (sqliteURL, cleanup) = try TrainingSetSQLiteFixture.make(opts)
         let meta = TrainingSetMetaItem(
@@ -35,7 +38,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             stockCode: "600001",
             stockName: "测试股票",
             filename: "healthy_v2.zip",
-            schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+            schemaVersion: 2,
             contentHash: "00000000"
         )
         let storedFile = try cache.store(downloadedZip: sqliteURL, meta: meta)
@@ -220,7 +223,7 @@ struct CoordinatorDiskEvictionRedlineTests {
 
         // Create a second v2 file on disk whose .daily row still carries a stale-formula endGlobalIndex (99 != 7).
         var badOpts = TrainingSetSQLiteFixture.ConfigOptions()
-        badOpts.userVersion = TRAINING_SET_SCHEMA_VERSION
+        badOpts.userVersion = 2
         badOpts.meta = TrainingSetMeta(
             stockCode: "600002",
             stockName: "损坏校验股",
@@ -230,8 +233,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let m3 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 180, Optional(i), i) }
         badOpts.candles = [
             (.m3, m3),
+            (.m15, [(Self.baseTimestamp + 7 * 180, nil, 7)]),
             (.m60, [(Self.baseTimestamp + 3 * 180, nil, 3), (Self.baseTimestamp + 7 * 180, nil, 7)]),
-            (.daily, [(Self.baseTimestamp, nil, 99)]),
+            (.daily, [(1_699_977_600, nil, 99)]),
+            (.weekly, [(1_699_804_800, nil, 7)]),
+            (.monthly, [(1_698_768_000, nil, 7)]),
         ]
         let (corruptSQLiteURL, cleanupCorrupt) = try TrainingSetSQLiteFixture.make(badOpts)
         defer { cleanupCorrupt() }
@@ -240,7 +246,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             stockCode: "600002",
             stockName: "损坏校验股",
             filename: "corrupt_v2.zip",
-            schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+            schemaVersion: 2,
             contentHash: "11111111"
         )
         let corruptFile = try cache.store(downloadedZip: corruptSQLiteURL, meta: corruptMeta)
@@ -312,7 +318,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         await coord.endSession()
 
         var badOpts = TrainingSetSQLiteFixture.ConfigOptions()
-        badOpts.userVersion = TRAINING_SET_SCHEMA_VERSION
+        badOpts.userVersion = 2
         badOpts.meta = TrainingSetMeta(
             stockCode: "600003",
             stockName: "复盘先撞坏股",
@@ -322,8 +328,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let m3 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 180, Optional(i), i) }
         badOpts.candles = [
             (.m3, m3),
+            (.m15, [(Self.baseTimestamp + 7 * 180, nil, 7)]),
             (.m60, [(Self.baseTimestamp + 3 * 180, nil, 3), (Self.baseTimestamp + 7 * 180, nil, 7)]),
-            (.daily, [(Self.baseTimestamp, nil, 99)]),
+            (.daily, [(1_699_977_600, nil, 99)]),
+            (.weekly, [(1_699_804_800, nil, 7)]),
+            (.monthly, [(1_698_768_000, nil, 7)]),
         ]
         let (corruptSQLiteURL, cleanupCorrupt) = try TrainingSetSQLiteFixture.make(badOpts)
         defer { cleanupCorrupt() }
@@ -334,7 +343,7 @@ struct CoordinatorDiskEvictionRedlineTests {
                 stockCode: "600003",
                 stockName: "复盘先撞坏股",
                 filename: "corrupt_shared_v2.zip",
-                schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+                schemaVersion: 2,
                 contentHash: "22222222"
             )
         )
@@ -459,10 +468,10 @@ struct CoordinatorDiskEvictionRedlineTests {
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
-                            schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 10, downloadedAt: 10),
+                            schemaVersion: 2, lastAccessedAt: 10, downloadedAt: 10),
             TrainingSetFile(id: 2, filename: "healthy_sibling.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/healthy_sibling.sqlite"),
-                            schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 1, downloadedAt: 1),
+                            schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1),
         ])
         let memReplay = InMemoryPendingReplayRepository()
         let memReviewArchive = InMemoryReviewArchiveRepository()
@@ -541,7 +550,7 @@ struct CoordinatorDiskEvictionRedlineTests {
             filename: String
         ) throws -> (file: TrainingSetFile, cleanup: () -> Void) {
             var badOpts = TrainingSetSQLiteFixture.ConfigOptions()
-            badOpts.userVersion = TRAINING_SET_SCHEMA_VERSION
+            badOpts.userVersion = 2
             badOpts.meta = TrainingSetMeta(
                 stockCode: stockCode,
                 stockName: "双槽共享坏股",
@@ -551,8 +560,11 @@ struct CoordinatorDiskEvictionRedlineTests {
             let m3 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 180, Optional(i), i) }
             badOpts.candles = [
                 (.m3, m3),
+                (.m15, [(Self.baseTimestamp + 7 * 180, nil, 7)]),
                 (.m60, [(Self.baseTimestamp + 3 * 180, nil, 3), (Self.baseTimestamp + 7 * 180, nil, 7)]),
-                (.daily, [(Self.baseTimestamp, nil, 99)]),
+                (.daily, [(1_699_977_600, nil, 99)]),
+                (.weekly, [(1_699_804_800, nil, 7)]),
+                (.monthly, [(1_698_768_000, nil, 7)]),
             ]
             let (corruptSQLiteURL, cleanupCorrupt) = try TrainingSetSQLiteFixture.make(badOpts)
             let corruptFile = try cache.store(
@@ -562,7 +574,7 @@ struct CoordinatorDiskEvictionRedlineTests {
                     stockCode: stockCode,
                     stockName: "双槽共享坏股",
                     filename: filename,
-                    schemaVersion: TRAINING_SET_SCHEMA_VERSION,
+                    schemaVersion: 2,
                     contentHash: "33333333"
                 )
             )
@@ -798,7 +810,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
-                            schemaVersion: TRAINING_SET_SCHEMA_VERSION, lastAccessedAt: 10, downloadedAt: 10),
+                            schemaVersion: 2, lastAccessedAt: 10, downloadedAt: 10),
         ])
         final class ThrowingMarkersArchiveProxy: ReviewArchiveRepository, @unchecked Sendable {
             let base: InMemoryReviewArchiveRepository

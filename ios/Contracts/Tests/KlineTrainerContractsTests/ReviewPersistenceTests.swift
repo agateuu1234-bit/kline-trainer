@@ -31,7 +31,7 @@ private struct ReviewTestHarness {
         let cache = InMemoryCacheManager()
         let file = TrainingSetFile(id: 1, filename: "set.sqlite",
                                    localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
-                                   schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                                   schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
         cache._seedForTesting([file])
 
         let candles = CoordinatorTestHarness.makeCandles()

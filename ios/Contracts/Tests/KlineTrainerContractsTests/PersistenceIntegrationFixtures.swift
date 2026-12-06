@@ -58,7 +58,7 @@ enum PIFixtures {
     static func file(filename: String) -> TrainingSetFile {
         TrainingSetFile(id: abs(filename.hashValue), filename: filename,
                         localURL: URL(fileURLWithPath: "/tmp/\(filename)"),
-                        schemaVersion: 1, lastAccessedAt: 1, downloadedAt: 1)
+                        schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
     }
 
     /// 一条样本画线（真实 init Models.swift:202，plan-review R2-1f；复用 10a 具体样本）。

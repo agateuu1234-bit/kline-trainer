@@ -39,19 +39,21 @@ struct PendingSlotCleaner {
         }
     }
 
-    /// 原子清掉 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。
+    /// 原子清掉 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名与代际的槽位。
     /// 若双方共处同一实现且遵守 `PendingSlotAtomicEvicting`（生产 `DefaultAppDB`），走单事务 SQLite DELETE；
     /// 若为分离仓储（无跨表事务），先只读读取两者：双槽同时命中时 fail-closed 拒清（零副作用）。
-    func clearMatchingSlots(forFilename filename: String) throws {
+    func clearMatchingSlots(forFilename filename: String, schemaVersion: Int) throws {
         if let atomic = pendingRepo as? any PendingSlotAtomicEvicting,
            (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
-            try atomic.clearPendingSlots(matchingFilename: filename)
+            try atomic.clearPendingSlots(matchingFilename: filename, schemaVersion: schemaVersion)
             return
         }
         let pendingSnapshot = try pendingRepo.loadPending()
         let replayInfo = try pendingReplayRepo.loadReplaySlotInfo()
         let matchesPending = pendingSnapshot?.trainingSetFilename == filename
+            && pendingSnapshot?.trainingSetSchemaVersion == schemaVersion
         let matchesReplay = replayInfo?.trainingSetFilename == filename
+            && replayInfo?.trainingSetSchemaVersion == schemaVersion
         if matchesPending && matchesReplay {
             throw AppError.internalError(module: "E6", detail: "non-atomic dual pending slot eviction")
         }
@@ -65,16 +67,16 @@ struct PendingSlotCleaner {
     /// 淘汰已验证损坏的训练组文件；瞬态 DB 失败或槽损坏时保留文件与槽位不删（可重试恢复）。
     func evictCorruptFileClearingMatchingSlots(_ file: TrainingSetFile) {
         do {
-            try clearMatchingSlots(forFilename: file.filename)
+            try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
         } catch {
             return
         }
         try? cache.delete(file)
     }
 
-    /// 先耐久清除同文件 pending/replay 槽位，再尽力删除损坏训练组；清槽失败时向上抛错且不删文件。
+    /// 先耐久清除同文件同代 pending/replay 槽位，再尽力删除损坏训练组；清槽失败时向上抛错且不删文件。
     func clearMatchingSlotsAndDeleteCorruptFile(_ file: TrainingSetFile) throws {
-        try clearMatchingSlots(forFilename: file.filename)
+        try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
         try? cache.delete(file)
     }
 }
@@ -82,11 +84,12 @@ struct PendingSlotCleaner {
 extension TrainingSessionCoordinator {
     func openAndReadForRecord<T>(
         file: TrainingSetFile,
+        expectedSchemaVersion: Int? = nil,
         read: (any TrainingSetReader) throws -> T
     ) throws -> (reader: any TrainingSetReader, payload: T) {
         let reader: any TrainingSetReader
         do {
-            reader = try openReader(for: file)
+            reader = try openReader(for: file, expectedSchemaVersion: expectedSchemaVersion)
         } catch where slotCleaner.isCorruptTrainingSet(error) {
             slotCleaner.evictCorruptFileClearingMatchingSlots(file)
             throw AppError.persistence(.dbCorrupted)
@@ -106,11 +109,12 @@ extension TrainingSessionCoordinator {
 
     func loadTrainingSetForResume(
         file: TrainingSetFile,
+        expectedSchemaVersion: Int? = nil,
         errorModule: String
     ) throws -> LoadedResumeTrainingSet? {
         let reader: any TrainingSetReader
         do {
-            reader = try openReader(for: file)
+            reader = try openReader(for: file, expectedSchemaVersion: expectedSchemaVersion)
         } catch where slotCleaner.isCorruptTrainingSet(error) {
             try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file)
             return nil
@@ -135,6 +139,7 @@ extension TrainingSessionCoordinator {
         return TrainingRecord(
             id: nil,
             trainingSetFilename: file.filename,
+            trainingSetSchemaVersion: file.schemaVersion,
             createdAt: now(),
             stockCode: meta.stockCode,
             stockName: meta.stockName,
@@ -154,14 +159,17 @@ extension TrainingSessionCoordinator {
     }
 
     func maxTick(from allCandles: [Period: [KLineCandle]]) throws -> Int {
-        guard let m3 = allCandles[.m3], let last = m3.last else {
+        guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
+              let last = atomic.last else {
             throw AppError.trainingSet(.emptyData)
         }
         return last.endGlobalIndex
     }
 
-    func cachedFile(filename: String) throws -> TrainingSetFile {
-        guard let file = cache.listAvailable().first(where: { $0.filename == filename }) else {
+    func cachedFile(filename: String, expectedSchemaVersion: Int) throws -> TrainingSetFile {
+        guard let file = cache.listAvailable().first(where: {
+            $0.filename == filename && $0.schemaVersion == expectedSchemaVersion
+        }) else {
             throw AppError.trainingSet(.fileNotFound)
         }
         return file
