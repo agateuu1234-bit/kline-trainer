@@ -243,8 +243,12 @@ public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = [2, 3]
    - **测试守卫**：更新 `UserVersionAssertionGuardTests` 版本下限（`9 -> 10`）及 `PolylinePersistenceRoundtripTests` 预期版本（`10`），并为三大仓储（含 `loadReplaySlotInfo` 与旧库 `v9 -> v10` 迁移回填）补齐 `v3` 往返落盘验证。
 
 2. **代际限定缓存标识（`DefaultFileSystemCacheManager`）与精确匹配恢复/清理**：
-   - **磁盘命名**：`schemaVersion <= 2` 维持 `<id>__<filename>` 既有格式（100% 保留用户手机本地存量 `v2` 缓存及历史引用）；`schemaVersion >= 3` 使用 `<id>__v<schemaVersion>__<filename>`（如 `<id>__v3__999002.SZ_1774972800.sqlite`），同 `(id, filename)` 下 `v2` 与 `v3` 并存互不覆盖。
-   - **`listAvailableLocked` / `touch` / `delete`**：`listAvailableLocked` 在检测到 `parts.count >= 3 && parts[1]` 形如 `v<N>` 且 `<N>` 等于真实 SQLite `PRAGMA user_version` 时剥离 `v<N>` 前缀，使 `TrainingSetFile.filename` 保持逻辑标准 `<filename>`、`TrainingSetFile.schemaVersion == N`；`touch` 与 `delete` 基于 `(file.id, file.filename, file.schemaVersion)` 精确派生目标 URL。
+   - **磁盘命名与隔离目录**：`schemaVersion <= 2` 维持 `<cacheRoot>/<id>__<filename>` 既有平面格式（100% 保留用户手机本地存量 `v2` 缓存及历史引用）；`schemaVersion >= 3` 存放于隔离代际子目录 `<cacheRoot>/generations/v<schemaVersion>/<id>__v<schemaVersion>__<filename>`（如 `<cacheRoot>/generations/v3/1__v3__999002.SZ_1774972800.sqlite`），避免与 `<= 2` 平面命名冲突且同 `(id, filename)` 下 `v2` 与 `v3` 并存互不覆盖。
+   - **`listAvailableLocked` / `pickRandom` / `touch` / `delete` 与 `pendingCheckpointStatus`**：
+     - `listAvailableLocked` 扫描根目录与 `generations/v<N>/`：对于根目录 `<= 2` 条目要求 `PRAGMA user_version <= 2`；对于 `generations/v<N>/` 下的条目，即使磁盘 SQLite 头部损坏或 `PRAGMA user_version != N`，仍保留基于路径派生的 `(id, filename, schemaVersion: N)` 身份供 `PendingSlotCleaner`、`CacheManagementService` 与 LRU 淘汰定位清理，并在内部记录 `isHeaderValid` 标记；
+     - `pickRandom()` 严格过滤 `isHeaderValid == true` 条目，绝不选中损坏或头版本不匹配的代际文件；
+     - `TrainingSessionCoordinator.pendingCheckpointStatus(for:)` 在 `cachedFile(filename:expectedSchemaVersion:)` 之后进一步通过 `openReader(for: file, expectedSchemaVersion: pending.trainingSetSchemaVersion)` 校验真实代际可读性（校验完毕立即 `reader.close()`），失败返回 `.unreadable` 而不清槽或破坏活跃会话；
+     - `touch` 与 `delete` 基于 `(file.id, file.filename, file.schemaVersion)` 及保留原始扩展名大小写的路径精确操作目标文件。
    - **按 `(filename, schemaVersion)` 恢复、回放、复盘与清槽**：
      - `TrainingSessionCoordinator.startNewSession` 锁定 `file.schemaVersion` 写入 `PendingTraining` 并在结算时落盘 `TrainingRecord.trainingSetSchemaVersion`；
      - `resumeSession()`、`startReplay(record:)`、`resumeReplay()`、`openReview(record:)` 与 `PendingSlotCleaner.cachedFile(filename:expectedSchemaVersion:)` **必须同时匹配 `filename` 与 `schemaVersion`** 并传 `expectedSchemaVersion:` 给 `dbFactory.openAndVerify`；原代数不在缓存时显式报错 `.trainingSet(.fileNotFound)`，**严禁**回落另一代数包或重解其 tick；

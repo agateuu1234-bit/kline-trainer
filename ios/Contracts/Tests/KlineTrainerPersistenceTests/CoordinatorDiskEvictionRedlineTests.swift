@@ -1034,5 +1034,76 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(recoveredEngine.allCandles[.m3]?.count == 8)
         #expect(recoveredEngine.tick.maxTick == 7)
     }
+
+    @Test("v3 活跃局磁盘损坏：header 损坏时安全退出报告 .unreadable 并保留活跃会话，endSession 后 resumePending 精准清掉坏 v3")
+    @MainActor
+    func corruptV3HeaderWhileSessionActive_safeExitReportsUnreadableAndPreservesActiveSession() async throws {
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+
+        var v3Opts = TrainingSetSQLiteFixture.ConfigOptions()
+        v3Opts.userVersion = 3
+        v3Opts.meta = TrainingSetMeta(
+            stockCode: "600001",
+            stockName: "v3活跃局损坏测试",
+            startDatetime: Self.baseTimestamp,
+            endDatetime: Self.baseTimestamp + 7 * 60
+        )
+        let m1 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 60, Optional(i), i) }
+        let tLast = Self.baseTimestamp + 7 * 60
+        v3Opts.candles = [
+            (.m1, m1),
+            (.m3, [(Self.baseTimestamp + 2 * 60, nil, 2), (tLast, nil, 7)]),
+            (.m5, [(Self.baseTimestamp + 4 * 60, nil, 4), (tLast, nil, 7)]),
+            (.m15, [(tLast, nil, 7)]),
+            (.m30, [(tLast, nil, 7)]),
+            (.m60, [(tLast, nil, 7)]),
+            (.daily, [(1_699_977_600, nil, 7)]),
+            (.weekly, [(1_699_804_800, nil, 7)]),
+            (.monthly, [(1_698_768_000, nil, 7)]),
+        ]
+        let (v3SQLiteURL, cleanupV3) = try TrainingSetSQLiteFixture.make(v3Opts)
+        defer { cleanupV3() }
+        let v3File = try cache.store(
+            downloadedZip: v3SQLiteURL,
+            meta: TrainingSetMetaItem(
+                id: 143,
+                stockCode: "600001",
+                stockName: "v3活跃局损坏测试",
+                filename: "active_v3_corrupt.zip",
+                schemaVersion: 3,
+                contentHash: "44444444"
+            )
+        )
+
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        try appDB.resetAllTrainingProgress(toCapital: 100_000)
+        let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
+        let engine = try await coord.startNewNormalSession()
+        engine.holdOrObserve(panel: .upper)
+        try await coord.saveProgress(engine: engine)
+        #expect(coord.pendingCheckpointStatus(for: engine) == .usable)
+
+        // 会话仍在活跃期间破坏磁盘 v3 文件头
+        try Data("CORRUPTED_HEADER_BYTES".utf8).write(to: v3File.localURL, options: .atomic)
+        #expect(coord.pendingCheckpointStatus(for: engine) == .unreadable)
+
+        let outcome = await TrainingSessionLifecycle(engine: engine, coordinator: coord).exitPreservingProgress()
+        #expect(outcome == .cannotPreserve(reason: .unreadable))
+        #expect(coord.activeEngine === engine)
+        #expect(try appDB.loadPending() != nil)
+        #expect(FileManager.default.fileExists(atPath: v3File.localURL.path))
+
+        // endSession 后再 resumePending 才清理坏 v3 存档与磁盘坏文件
+        await coord.endSession()
+        let resumed = try await coord.resumePending()
+        #expect(resumed == nil)
+        #expect(try appDB.loadPending() == nil)
+        #expect(!FileManager.default.fileExists(atPath: v3File.localURL.path))
+    }
 }
 #endif

@@ -177,12 +177,103 @@ private final class ThrowingStoreCache: CacheManager, @unchecked Sendable {
     func delete(_: TrainingSetFile) throws {}
 }
 
+/// 线程安全的锁持有探测器：在受测临界区回调中确定性检验 `cacheOwnershipLock` 状态（零 sleep）。
+private final class OwnershipLockProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var targetLock: NSLock?
+    private var armedOwnershipScan = false
+
+    private(set) var storeLockStates: [Bool] = []
+    private(set) var storedUpsertLockStates: [Bool] = []
+    private(set) var confirmLockStates: [Bool] = []
+    private(set) var scanStoredLockStates: [Bool] = []
+    private(set) var scanConfirmPendingLockStates: [Bool] = []
+    private(set) var scanConfirmedLockStates: [Bool] = []
+    private(set) var scanListAvailableLockStates: [Bool] = []
+    private(set) var deleteLockStates: [Bool] = []
+
+    func attach(_ lock: NSLock) {
+        self.lock.withLock { targetLock = lock }
+    }
+
+    func detach() {
+        lock.withLock {
+            targetLock = nil
+            armedOwnershipScan = false
+        }
+    }
+
+    func armOwnershipScan() {
+        lock.withLock { armedOwnershipScan = true }
+    }
+
+    private func isTargetHeld() -> Bool? {
+        let target = lock.withLock { targetLock }
+        guard let target else { return nil }
+        if target.try() {
+            target.unlock()
+            return false
+        }
+        return true
+    }
+
+    func recordStore() {
+        guard let held = isTargetHeld() else { return }
+        lock.withLock { storeLockStates.append(held) }
+    }
+
+    func recordUpsert(state: P2JournalState, leaseId: String) {
+        guard let held = isTargetHeld() else { return }
+        lock.withLock {
+            if state == .stored {
+                storedUpsertLockStates.append(held)
+            }
+            // `.rejected` 写入紧接在 attemptConfirm 失败之后、deleteCachedFileIfUnowned 进入锁之前
+            if state == .rejected, leaseId == "leaseOld" {
+                armedOwnershipScan = true
+            }
+        }
+    }
+
+    func recordConfirm() {
+        guard let held = isTargetHeld() else { return }
+        lock.withLock { confirmLockStates.append(held) }
+    }
+
+    func recordListByState(_ state: P2JournalState) {
+        guard let held = isTargetHeld() else { return }
+        lock.withLock {
+            guard armedOwnershipScan else { return }
+            switch state {
+            case .stored: scanStoredLockStates.append(held)
+            case .confirmPending: scanConfirmPendingLockStates.append(held)
+            case .confirmed: scanConfirmedLockStates.append(held)
+            default: break
+            }
+        }
+    }
+
+    func recordListAvailable() {
+        guard let held = isTargetHeld() else { return }
+        lock.withLock {
+            guard armedOwnershipScan else { return }
+            scanListAvailableLockStates.append(held)
+        }
+    }
+
+    func recordDelete() {
+        guard let held = isTargetHeld() else { return }
+        lock.withLock { deleteLockStates.append(held) }
+    }
+}
+
 /// 按 `(id, schemaVersion)` 映射同一确定路径，并记录 store / delete 顺序，用于并发交错测试。
 private final class SamePathRecordingCacheManager: CacheManager, @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: TrainingSetFile] = [:]
     private var ops: [String] = []
     private var onStore: (@Sendable () -> Void)?
+    var probe: OwnershipLockProbe?
 
     func setOnStore(_ handler: (@Sendable () -> Void)?) {
         lock.withLock { onStore = handler }
@@ -193,7 +284,8 @@ private final class SamePathRecordingCacheManager: CacheManager, @unchecked Send
     }
 
     func listAvailable() -> [TrainingSetFile] {
-        lock.withLock { Array(files.values) }
+        probe?.recordListAvailable()
+        return lock.withLock { Array(files.values) }
     }
 
     func pickRandom() -> TrainingSetFile? {
@@ -201,6 +293,7 @@ private final class SamePathRecordingCacheManager: CacheManager, @unchecked Send
     }
 
     func store(downloadedZip: URL, meta: TrainingSetMetaItem) throws -> TrainingSetFile {
+        probe?.recordStore()
         let path = deterministicPath(id: meta.id, schemaVersion: meta.schemaVersion)
         let file = TrainingSetFile(
             id: meta.id,
@@ -222,6 +315,7 @@ private final class SamePathRecordingCacheManager: CacheManager, @unchecked Send
     func touch(_: TrainingSetFile) {}
 
     func delete(_ file: TrainingSetFile) throws {
+        probe?.recordDelete()
         lock.withLock {
             let path = URL(fileURLWithPath: file.localURL.path).standardizedFileURL.resolvingSymlinksInPath().path
             files.removeValue(forKey: path)
@@ -232,61 +326,60 @@ private final class SamePathRecordingCacheManager: CacheManager, @unchecked Send
     var operations: [String] { lock.withLock { ops } }
 }
 
-/// 在旧租约走 ownership scan（读 `.confirmed`）时打开交错窗口，尝试让新租约写入同路径副本。
+/// 协调旧租约清理与新租约入库的确定性交错窗口（全 rendezvous semaphore，零 timed sleep）。
 private final class InterleavingOwnershipJournalDAO: AcceptanceJournalDAO, @unchecked Sendable {
     let inner = InMemoryAcceptanceJournalDAO()
     private let lock = NSLock()
-    private var armed = false
+    private var armedScanPause = false
     private var _enteredBeforeStore = false
-    private var _storeBlockedDuringScan = false
     private let scanReachedConfirmed = DispatchSemaphore(value: 0)
     private let replacementEnteredBeforeStore = DispatchSemaphore(value: 0)
-    private let replacementStored = DispatchSemaphore(value: 0)
+    private let rejectedRecorded = DispatchSemaphore(value: 0)
+    var probe: OwnershipLockProbe?
 
     func armScanPause() {
         lock.withLock {
-            armed = true
+            armedScanPause = true
             _enteredBeforeStore = false
-            _storeBlockedDuringScan = false
         }
     }
 
-    func waitForConfirmedScan() {
-        _ = scanReachedConfirmed.wait(timeout: .now() + .seconds(2))
+    func waitForConfirmedScan() -> Bool {
+        scanReachedConfirmed.wait(timeout: .now() + .seconds(5)) == .success
     }
 
     func signalReplacementAboutToStore() {
         replacementEnteredBeforeStore.signal()
     }
 
-    func signalReplacementStored() {
-        replacementStored.signal()
+    func waitForRejectedRecorded() -> Bool {
+        rejectedRecorded.wait(timeout: .now() + .seconds(5)) == .success
     }
 
     var enteredBeforeStore: Bool { lock.withLock { _enteredBeforeStore } }
-    var storeBlockedDuringScan: Bool { lock.withLock { _storeBlockedDuringScan } }
 
     func upsert(trainingSetId: Int, leaseId: String, state: P2JournalState,
                 sqliteLocalPath: String?, contentHash: String?, lastError: String?) throws {
+        probe?.recordUpsert(state: state, leaseId: leaseId)
         try inner.upsert(trainingSetId: trainingSetId, leaseId: leaseId, state: state,
                          sqliteLocalPath: sqliteLocalPath, contentHash: contentHash, lastError: lastError)
+        if state == .rejected, leaseId == "leaseOld" {
+            rejectedRecorded.signal()
+        }
     }
 
     func listByState(_ state: P2JournalState) throws -> [AcceptanceJournalRow] {
+        probe?.recordListByState(state)
         if state == .confirmed {
             let shouldPause: Bool = lock.withLock {
-                let flag = armed
-                armed = false
+                let flag = armedScanPause
+                armedScanPause = false
                 return flag
             }
             if shouldPause {
                 scanReachedConfirmed.signal()
-                let entered = replacementEnteredBeforeStore.wait(timeout: .now() + .seconds(2)) == .success
-                let timedOutWhileWaitingForStore = replacementStored.wait(timeout: .now() + .milliseconds(80)) == .timedOut
-                lock.withLock {
-                    _enteredBeforeStore = entered
-                    _storeBlockedDuringScan = timedOutWhileWaitingForStore
-                }
+                let entered = replacementEnteredBeforeStore.wait(timeout: .now() + .seconds(5)) == .success
+                lock.withLock { _enteredBeforeStore = entered }
             }
         }
         return try inner.listByState(state)
@@ -308,13 +401,18 @@ private final class GatedDataVerifier: TrainingSetDataVerifying, @unchecked Send
     }
 }
 
-/// 按 leaseId 分派 confirm 结果：旧 lease 拒收，新 lease 成功。
+/// 按 leaseId 分派 confirm 结果，并支持并发钩子与锁状态探针。
 private final class LeaseRoutingAPIClient: APIClient, @unchecked Sendable {
     private let downloadURL: URL
     private let confirmByLease: @Sendable (String) -> AppError?
+    private let beforeConfirm: (@Sendable (String) -> Void)?
+    var probe: OwnershipLockProbe?
+
     init(downloadURL: URL = URL(fileURLWithPath: "/tmp/ZipExtract-route/dl.zip"),
+         beforeConfirm: (@Sendable (String) -> Void)? = nil,
          confirmByLease: @escaping @Sendable (String) -> AppError?) {
         self.downloadURL = downloadURL
+        self.beforeConfirm = beforeConfirm
         self.confirmByLease = confirmByLease
     }
     func reserveTrainingSets(count: Int) async throws -> LeaseResponse {
@@ -322,6 +420,8 @@ private final class LeaseRoutingAPIClient: APIClient, @unchecked Sendable {
     }
     func downloadTrainingSet(id: Int) async throws -> URL { downloadURL }
     func confirmTrainingSet(id: Int, leaseId: String) async throws {
+        beforeConfirm?(leaseId)
+        probe?.recordConfirm()
         if let err = confirmByLease(leaseId) { throw err }
     }
 }
@@ -822,12 +922,13 @@ struct DownloadAcceptanceRunnerTests {
         #expect(results == [.rejected(.network(.leaseNotFound)), .rejected(.network(.leaseNotFound))])
     }
 
-    @Test func concurrentRejectedCleanupAndReplacementStore_serializedAndPreservesReplacement() async throws {
+    @Test func concurrentRejectedCleanupAndReplacementStore_cleanupFirst_serializedUnderLockAndPreservesReplacement() async throws {
+        let probe = OwnershipLockProbe()
         let cache = SamePathRecordingCacheManager()
         let journal = InterleavingOwnershipJournalDAO()
         let metaV3 = makeMeta(id: 42, schemaVersion: 3)
 
-        // 先存在一个待确认的旧租约副本
+        // 先存在一个待确认的旧租约副本（attach 探针前完成种子数据预置）
         let initialFile = try cache.store(
             downloadedZip: URL(fileURLWithPath: "/tmp/42_old.sqlite"),
             meta: metaV3
@@ -839,15 +940,11 @@ struct DownloadAcceptanceRunnerTests {
         )
 
         journal.armScanPause()
-        cache.setOnStore {
-            journal.signalReplacementStored()
-        }
-
         let api = LeaseRoutingAPIClient { leaseId in
             leaseId == "leaseOld" ? .network(.leaseExpired) : nil
         }
         let dataVerifier = GatedDataVerifier {
-            journal.waitForConfirmedScan()
+            #expect(journal.waitForConfirmedScan())
             journal.signalReplacementAboutToStore()
         }
         let runner = makeRunner(
@@ -856,12 +953,17 @@ struct DownloadAcceptanceRunnerTests {
             journal: journal,
             dataVerifier: dataVerifier
         )
+        probe.attach(runner.cacheOwnershipLock)
+        cache.probe = probe
+        journal.probe = probe
+        api.probe = probe
 
         async let retryTask: Void = runner.retryPendingConfirmations()
         async let replacementResult = runner.run(meta: metaV3, leaseId: "leaseNew")
 
         await retryTask
         let result = await replacementResult
+        probe.detach()
 
         guard case .confirmed(let confirmedFile) = result else {
             Issue.record("expected replacement lease to confirm, got \(result)")
@@ -869,12 +971,142 @@ struct DownloadAcceptanceRunnerTests {
         }
         #expect(confirmedFile.id == 42)
         #expect(confirmedFile.schemaVersion == 3)
-        // 确定性证明 replacement 已在扫描窗口内抵达 store 边界且被锁阻塞直到旧清理完成
         #expect(journal.enteredBeforeStore)
-        #expect(journal.storeBlockedDuringScan)
-        // 旧清理必须在新副本落盘之前完成，绝不可在 replacement store 之后删掉新副本
+        // 确定性锁探针：清理与入库关键临界区均持锁（confirm 不持锁由单任务测试验证）
+        #expect(probe.storeLockStates == [true])
+        #expect(probe.storedUpsertLockStates == [true])
+        #expect(probe.scanStoredLockStates == [true])
+        #expect(probe.scanConfirmPendingLockStates == [true])
+        #expect(probe.scanConfirmedLockStates == [true])
+        #expect(probe.scanListAvailableLockStates == [true])
+        #expect(probe.deleteLockStates == [true])
+        // 旧清理在锁保护下先于新副本入库完成，绝不会在 replacement store 之后误删新副本
         #expect(cache.listAvailable().count == 1)
         #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
         #expect(cache.operations == ["store:42:v3", "delete:42:v3", "store:42:v3"])
+    }
+
+    @Test func concurrentRejectedCleanupAndReplacementStore_storeFirst_cleanupSeesNewOwnerAndSkipsDelete() async throws {
+        let probe = OwnershipLockProbe()
+        let cache = SamePathRecordingCacheManager()
+        let journal = InterleavingOwnershipJournalDAO()
+        let metaV3 = makeMeta(id: 42, schemaVersion: 3)
+
+        let initialFile = try cache.store(
+            downloadedZip: URL(fileURLWithPath: "/tmp/42_old.sqlite"),
+            meta: metaV3
+        )
+        try seedStored(journal.inner, id: 42, leaseId: "leaseOld", path: initialFile.localURL.path)
+        try journal.upsert(
+            trainingSetId: 42, leaseId: "leaseOld", state: .confirmPending,
+            sqliteLocalPath: initialFile.localURL.path, contentHash: nil, lastError: nil
+        )
+
+        let replacementEnteredStore = DispatchSemaphore(value: 0)
+        // 新租约进入 cache.store（已持 cacheOwnershipLock）后等待旧租约走到 .rejected，
+        // 迫使旧租约的 deleteCachedFileIfUnowned 在锁外排队直到新租约完成 journal.upsert(.stored)。
+        cache.setOnStore {
+            replacementEnteredStore.signal()
+            #expect(journal.waitForRejectedRecorded())
+        }
+
+        let api = LeaseRoutingAPIClient(
+            beforeConfirm: { leaseId in
+                if leaseId == "leaseOld" {
+                    #expect(replacementEnteredStore.wait(timeout: .now() + .seconds(5)) == .success)
+                }
+            },
+            confirmByLease: { leaseId in
+                leaseId == "leaseOld" ? .network(.leaseExpired) : nil
+            }
+        )
+        let runner = makeRunner(api: api, cache: cache, journal: journal)
+        probe.attach(runner.cacheOwnershipLock)
+        cache.probe = probe
+        journal.probe = probe
+        api.probe = probe
+
+        async let replacementResult = runner.run(meta: metaV3, leaseId: "leaseNew")
+        async let retryTask: Void = runner.retryPendingConfirmations()
+
+        await retryTask
+        let result = await replacementResult
+        probe.detach()
+
+        guard case .confirmed(let confirmedFile) = result else {
+            Issue.record("expected replacement lease to confirm, got \(result)")
+            return
+        }
+        #expect(confirmedFile.id == 42)
+        #expect(confirmedFile.schemaVersion == 3)
+        // storeAndRecordStored 持锁原子完成 store + upsert(.stored)，deleteCachedFileIfUnowned 扫到新 lease 后跳过删除
+        #expect(probe.storeLockStates == [true])
+        #expect(probe.storedUpsertLockStates == [true])
+        #expect(probe.scanStoredLockStates == [true])
+        #expect(probe.deleteLockStates.isEmpty)
+        #expect(cache.listAvailable().count == 1)
+        #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
+        #expect(cache.operations == ["store:42:v3", "store:42:v3"])
+    }
+
+    @Test func run_singleLeaseRejected_holdsLockForStoreUpsertAndDeleteAndReleasesForConfirm() async throws {
+        let probe = OwnershipLockProbe()
+        let cache = SamePathRecordingCacheManager()
+        let journal = InterleavingOwnershipJournalDAO()
+        let api = LeaseRoutingAPIClient(confirmByLease: { _ in .network(.leaseExpired) })
+        let runner = makeRunner(api: api, cache: cache, journal: journal)
+
+        probe.attach(runner.cacheOwnershipLock)
+        cache.probe = probe
+        journal.probe = probe
+        api.probe = probe
+
+        // 单任务运行：confirm 阶段无其他持锁方，确定性证明 confirm 前已释放锁、仅 store/upsert/scan/delete 持锁
+        let result = await runner.run(meta: makeMeta(id: 77, schemaVersion: 3), leaseId: "leaseOld")
+        probe.detach()
+
+        #expect(result == .rejected(.network(.leaseExpired)))
+        #expect(probe.storeLockStates == [true])
+        #expect(probe.storedUpsertLockStates == [true])
+        #expect(probe.confirmLockStates == [false])
+        #expect(probe.scanStoredLockStates == [true])
+        #expect(probe.scanConfirmPendingLockStates == [true])
+        #expect(probe.scanConfirmedLockStates == [true])
+        #expect(probe.scanListAvailableLockStates == [true])
+        #expect(probe.deleteLockStates == [true])
+        #expect(cache.listAvailable().isEmpty)
+    }
+
+    @Test func runBatchDetailed_holdsCacheOwnershipLockDuringStoreAndUpsertAndReleasesBeforeConfirm() async throws {
+        let probe = OwnershipLockProbe()
+        let cache = SamePathRecordingCacheManager()
+        let journal = InterleavingOwnershipJournalDAO()
+        let api = LeaseRoutingAPIClient(confirmByLease: { _ in nil })
+        let runner = makeRunner(api: api, cache: cache, journal: journal)
+
+        probe.attach(runner.cacheOwnershipLock)
+        cache.probe = probe
+        journal.probe = probe
+        api.probe = probe
+
+        let outcomes = await runner.runBatchDetailed(
+            lease: LeaseResponse(
+                leaseId: "leaseDetailed",
+                expiresAt: "2026-12-31T00:00:00Z",
+                sets: [makeMeta(id: 88, schemaVersion: 3)]
+            ),
+            onProgress: { _ in }
+        )
+        probe.detach()
+
+        #expect(outcomes.count == 1)
+        guard case .confirmed(let file) = outcomes[0] else {
+            Issue.record("expected detailed outcome .confirmed, got \(outcomes)")
+            return
+        }
+        #expect(file.id == 88)
+        #expect(probe.storeLockStates == [true])
+        #expect(probe.storedUpsertLockStates == [true])
+        #expect(probe.confirmLockStates == [false])
     }
 }

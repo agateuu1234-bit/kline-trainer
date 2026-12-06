@@ -267,12 +267,14 @@ public final class TrainingSessionCoordinator {
         let loaded: PendingTraining?
         do { loaded = try pendingRepo.loadPending() } catch { return .unreadable }
         guard let pending = loaded, pending.sessionKey == key else { return .none }
+        let schemaVersion = pending.trainingSetSchemaVersion
+        let file: TrainingSetFile
+        do { file = try cachedFile(filename: pending.trainingSetFilename, expectedSchemaVersion: schemaVersion) }
+        catch { return .trainingSetMissing }
         do {
-            _ = try cachedFile(
-                filename: pending.trainingSetFilename,
-                expectedSchemaVersion: pending.trainingSetSchemaVersion
-            )
-        } catch { return .trainingSetMissing }
+            let reader = try openReader(for: file, expectedSchemaVersion: schemaVersion)
+            reader.close()
+        } catch { return .unreadable }
         return .usable
     }
 

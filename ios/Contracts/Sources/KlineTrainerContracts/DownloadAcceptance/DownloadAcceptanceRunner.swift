@@ -33,7 +33,7 @@ public final class DownloadAcceptanceRunner: Sendable {
     private let extractor: any ZipExtracting
     private let dataVerifier: any TrainingSetDataVerifying
     private let cleaner: any DownloadAcceptanceCleaning
-    private let cacheOwnershipLock = NSLock()
+    let cacheOwnershipLock = NSLock()
 
     public init(api: any APIClient,
                 cache: any CacheManager,
