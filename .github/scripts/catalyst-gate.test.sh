@@ -657,15 +657,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【轨道 C · C1.5 v3-iOS 9 周期全周期引擎升级与 Contract 1.19 对齐】合入 B1(#260)+A1.5(#263) 后 total 2488→2512（+24），uikit 160（不变）。
 #   【轨道 B · B2 经典技术指标库、参数自定义与 0/1/2 副图槽位】合入 main(含 B1+A1.5+C1.5) 后 total 2512→2546（+34），uikit 160（不变）：
 #   新增 `ChartIndicatorConfig`/`IndicatorCalculator`/动态 0/1/2 副图几何/配置持久化与同步等 host-pure 单测，合计 2546。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
-#   【轨道 B · B2.5 主流全量 OHLCV 指标库扩充、分栏参数管理、逐线样式定制与图例/纵坐标防重叠】total 2546→2604（+58），uikit 160→169（+9）：
-#   新增 `IndicatorLegendUIKitTests` & `IndicatorLegendScrollUIKitTests` 9 条 UIKit-gated 用例（160→169）与 35 个指标注册表/公式/布局/UI/直输防错/Pre-PR 回归单测，合计 2604。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【轨道 B · B2.5 主流全量 OHLCV 指标库扩充、分栏参数管理、逐线样式定制与图例/纵坐标防重叠】total 2546→2605（+59），uikit 160→170（+10）：
+#   新增 `IndicatorLegendUIKitTests` & `IndicatorLegendScrollUIKitTests` 10 条 UIKit-gated 用例（160→170）与 35 个指标注册表/公式/布局/UI/直输防错/Pre-PR 回归单测，合计 2605。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2604" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 169 / total 2604）→ GATE PASS 且回显 2604 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2605" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 170 / total 2605）→ GATE PASS 且回显 2605 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2604，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2605，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
