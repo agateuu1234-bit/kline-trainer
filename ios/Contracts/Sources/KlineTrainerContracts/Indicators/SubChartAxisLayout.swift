@@ -21,7 +21,9 @@ public enum SubChartAxisLayout {
             levels = [(20, "20"), (80, "80")]
         case .macd:
             levels = [(0, "0")]
-        case .none, .vol, .atr, .obv:
+        case .none, .vol, .atr, .obv,
+             .cci, .dmi, .bias, .dma, .trix, .mtm, .roc, .stochRSI,
+             .vr, .mfi, .cmf, .psy, .arbr, .cr, .emv:
             levels = []
         }
         let scale = max(1, displayScale)
@@ -58,6 +60,9 @@ public enum SubChartAxisLayout {
             }
         case .atr, .obv:
             return [SubChartAxisLabel(text: formatCompact(range.upper), position: CGPoint(x: x, y: topY))]
+        case .cci, .dmi, .bias, .dma, .trix, .mtm, .roc, .stochRSI,
+             .vr, .mfi, .cmf, .psy, .arbr, .cr, .emv:
+            return []
         }
     }
 

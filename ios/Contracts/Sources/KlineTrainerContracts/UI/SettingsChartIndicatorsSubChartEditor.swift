@@ -175,6 +175,9 @@ private extension SettingsChartIndicatorsSubChartEditor {
             atrEditor
         case .obv:
             obvEditor
+        case .cci, .dmi, .bias, .dma, .trix, .mtm, .roc, .stochRSI,
+             .vr, .mfi, .cmf, .psy, .arbr, .cr, .emv:
+            EmptyView()
         }
     }
 

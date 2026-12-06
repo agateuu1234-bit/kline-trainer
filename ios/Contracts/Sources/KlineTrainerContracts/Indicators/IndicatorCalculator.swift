@@ -261,6 +261,9 @@ public enum IndicatorCalculator {
         case .wr:   return .wr(wr(candles, lines: params.wr.lines, lastCandleOverride: lastCandleOverride))
         case .atr:  return .atr(atr(candles, params: params.atr, lastCandleOverride: lastCandleOverride))
         case .obv:  return .obv(obv(candles, params: params.obv, lastCandleOverride: lastCandleOverride))
+        case .cci, .dmi, .bias, .dma, .trix, .mtm, .roc, .stochRSI,
+             .vr, .mfi, .cmf, .psy, .arbr, .cr, .emv:
+            return nil
         }
     }
 

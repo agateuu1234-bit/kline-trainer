@@ -107,7 +107,8 @@ struct DynamicChartGeometryTests {
             mainChartFrame: frames1.mainChart
         )
 
-        for subType in SubChartIndicatorType.allCases where subType != .none {
+        let coreSubTypes: [SubChartIndicatorType] = [.vol, .macd, .kdj, .rsi, .wr, .atr, .obv]
+        for subType in coreSubTypes {
             cfg.subChart1 = subType
             cfg.subChart2 = .none
             let snap = IndicatorCalculator.computeAll(bars[...], config: cfg)

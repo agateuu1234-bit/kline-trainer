@@ -5,14 +5,15 @@ import Testing
 @Suite("IndicatorRegistry 声明式注册表与源守卫门禁")
 struct IndicatorRegistryTests {
 
-    @Test("13 个主图指标与 MainIndicatorType 一一对应，7 个既有副图指标注册完整且 ID 唯一")
+    @Test("13 个主图指标与 MainIndicatorType 一一对应，22 个副图指标与 SubChartIndicatorType 一一对应且 ID 唯一")
     func registryDescriptorsAreCompleteAndValid() {
         #expect(MainIndicatorType.allCases.count == 13)
         #expect(IndicatorRegistry.mainDescriptors.count == 13)
 
         let expectedSubTypes = SubChartIndicatorType.allCases.filter { $0 != .none }
-        #expect(IndicatorRegistry.subChartDescriptors.count == expectedSubTypes.count)
-        #expect(IndicatorRegistry.allDescriptors.count == 13 + expectedSubTypes.count)
+        #expect(expectedSubTypes.count == 22)
+        #expect(IndicatorRegistry.subChartDescriptors.count == 22)
+        #expect(IndicatorRegistry.allDescriptors.count == 35)
 
         let allIDs = IndicatorRegistry.allDescriptors.map(\.id.id)
         #expect(Set(allIDs).count == allIDs.count)
@@ -22,6 +23,13 @@ struct IndicatorRegistryTests {
             return nil
         })
         #expect(registeredMainTypes == Set(MainIndicatorType.allCases))
+
+        let registeredSubTypes = Set(IndicatorRegistry.subChartDescriptors.compactMap { descriptor -> SubChartIndicatorType? in
+            if case .subChart(let type) = descriptor.id { return type }
+            return nil
+        })
+        #expect(registeredSubTypes == Set(expectedSubTypes))
+        #expect(!registeredSubTypes.contains(.none))
 
         for descriptor in IndicatorRegistry.allDescriptors {
             #expect(!descriptor.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -70,7 +78,13 @@ struct IndicatorRegistryTests {
             "IndicatorLineStyle.swift",
             "IndicatorColorPalette.swift",
             "IndicatorRegistry.swift",
-            "ChartIndicatorConfig.swift"
+            "IndicatorRegistry+SubCharts.swift",
+            "ChartIndicatorConfig.swift",
+            "ChartIndicatorConfig+MainParams.swift",
+            "ChartIndicatorConfig+SubParams.swift",
+            "ChartIndicatorConfig+SubParamsExtra.swift",
+            "ChartIndicatorConfig+Coding.swift",
+            "ChartIndicatorConfig+CodingHelpers.swift"
         ] {
             let fileURL = indicatorsDir.appendingPathComponent(fileName)
             let content = try String(contentsOf: fileURL, encoding: .utf8)
