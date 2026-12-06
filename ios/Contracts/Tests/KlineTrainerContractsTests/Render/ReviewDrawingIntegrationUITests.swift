@@ -136,19 +136,21 @@ struct ReviewDrawingUIKitIntegrationTests {
         loupe.state = DrawingLoupeState(
             sourcePanel: .upper,
             scheme: .dark,
+            magnification: 2,
             sourceViewport: vp,
             visibleCandles: [],
             drawings: [line],
-            ghostDrawingIDs: ["GHOST_H"],
             draggingDrawingID: nil,
+            draggingNodeIndex: nil,
             focalCandleIndex: 2,
             focalPrice: 50,
-            magnification: 2,
+            snapMatch: nil,
+            showCycleVerticalGuide: false,
             displayScale: 2,
             timeRulerDays: [:],
-            reticleMode: .preview(isSnapped: false, center: CGPoint(x: 60, y: 60)),
             pendingAnchors: nil,
-            pendingStyle: nil
+            pendingStyle: nil,
+            ghostDrawingIDs: ["GHOST_H"]
         )
         let loupeFormat = UIGraphicsImageRendererFormat()
         loupeFormat.scale = 1
@@ -213,9 +215,14 @@ struct ReviewDrawingUIKitIntegrationTests {
         let centerOff = cy * cgImage.bytesPerRow + cx * bpp
         // 中心空心保留黑底
         #expect(bytes[centerOff] < 30 && bytes[centerOff + 1] < 30 && bytes[centerOff + 2] < 30)
-        // 圆环周边呈现 #8E8E93（中性灰，R/G/B 相近且非零）
-        let ringOff = cy * cgImage.bytesPerRow + (cx + 4) * bpp
-        #expect(bytes[ringOff] > 90 && bytes[ringOff] < 190)
+        // 圆环（半径 ~3.5pt，落在 cx+3 或 cx+4 像素）周边呈现 #8E8E93（中性灰，R/G/B 相近且非零）
+        let ringColors = (3...4).map { dx -> (UInt8, UInt8, UInt8) in
+            let off = cy * cgImage.bytesPerRow + (cx + dx) * bpp
+            return (bytes[off], bytes[off + 1], bytes[off + 2])
+        }
+        #expect(ringColors.contains { r, g, b in
+            r > 90 && r < 190 && g > 90 && g < 190 && b > 90 && b < 190
+        })
     }
 
     @Test("ChartContainerView 复盘态可拖动 .review 线，禁止拖动 .original 只读线")
