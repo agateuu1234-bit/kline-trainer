@@ -74,8 +74,14 @@ final class DrawingLoupeCanvasView: UIView {
         ) {
             drawMagnifiedGrid(ctx: ctx, mapper: zoomedMapper, state: state, palette: palette)
             KLineView.drawCandles(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
-            KLineView.drawMA66(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
-            KLineView.drawBOLL(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+            if let overlay = state.mainOverlayData {
+                let zoomedOverlay = DrawingLoupeLayout.reprojectMainOverlay(
+                    overlay, from: state.sourceViewport, to: zoomedMapper)
+                KLineView.drawMainOverlays(ctx: ctx, overlayData: zoomedOverlay, scheme: state.scheme, scale: displayScale)
+            } else {
+                KLineView.drawMA66(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+                KLineView.drawBOLL(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+            }
 
             let draggingDrawing = state.draggingDrawingID.flatMap { id in
                 state.drawings.last(where: { $0.id == id })
