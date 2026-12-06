@@ -313,6 +313,7 @@ struct NodeDragSourceGuardTests {
         "session.setSnapTargets(", "session.setLoupeMagnification(",
         "session.setContinuousDrawingEnabled(",
         "engine.updateDrawingText(", "engine.updateDrawingTextStyle(", "session.setTextDefaultStyle(",
+        "engine.setReviewOriginalHidden(",
     ]
 
     /// 全文件按字面扫 `static func <name>(` 形态的函数名（含 `private static func`——"static func "
@@ -354,7 +355,7 @@ struct NodeDragSourceGuardTests {
         return names
     }
 
-    @Test("G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 14+8 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent")
+    @Test("G14 拖动门的覆盖是集合等式：{引擎写入函数} ∪ {Enabled 谓词} 恰好 15+11 个，每个都调 nodeDragInFlight；且该判据读 nodeDragOwner 不读 nodeDragCurrent")
     func dragGateCoverageIsSetEquality() throws {
         let code = try source(editRouter)
         let writes = engineWriteFunctionNames(in: code)
@@ -365,11 +366,12 @@ struct NodeDragSourceGuardTests {
                            "applyPanelStyleMutation", "routeAndSelect",
                            "applyPanelTextStyleMutation", "applyTextStyle", "commitOrCancelTextEdit",
                            "setSnapEnabled", "setSnapTargets", "setLoupeMagnification",
-                           "setContinuousDrawingEnabled"])
+                           "setContinuousDrawingEnabled", "toggleHideSelectedOriginal"])
         #expect(enabled == ["styleControlsEnabled", "deleteButtonEnabled", "lockButtonEnabled",
                             "undoButtonEnabled", "redoButtonEnabled",
                             "drawingSettingsEnabled", "setSnapEnabled",
-                            "setContinuousDrawingEnabled"])
+                            "setContinuousDrawingEnabled",
+                            "typeButtonEnabled", "hideButtonEnabled", "bulkHideMenuEnabled"])
         for name in writes.union(enabled) {
             guard let b = body(of: "static func \(name)(", in: code) else {
                 Issue.record("切片锚点找不到 —— \(name) 被改名/改签名？守卫失效，必须修"); continue
