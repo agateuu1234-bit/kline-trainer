@@ -14,7 +14,7 @@ struct DrawingUndoPushTests {
     /// ⚠️ **绝不能直接比 `DrawingObject ==`** —— 它**排除 `id`**（`Models.swift` 实测），
     ///    一次「把 id 改写了、其它字段全同」的坏写入会从所有 == 断言底下溜过去。
     static func topShape(_ e: TrainingEngine) -> String? {
-        guard let d = e.drawingUndoEntryForTesting?.drawingsDelta else { return nil }
+        guard let d = e.drawingUndoEntryForTesting.flatMap(\.drawingsDelta) else { return nil }
         switch d {
         case .inserted(let after, let at):            return "inserted(\(after.id))@\(at)"
         case .removed(let before, let at):            return "removed(\(before.id))@\(at)"
@@ -57,7 +57,7 @@ struct DrawingUndoPushTests {
         var s = DrawingDefaultStyle(); s.thickness = 3
         #expect(e.updateDrawingStyle(id: "A", style: s) == true)
         #expect(Self.topShape(e) == "replaced(A->A)@0")
-        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.thickness == 1, "before 必须是**改动前**的快照")
@@ -69,7 +69,7 @@ struct DrawingUndoPushTests {
         let e = TrainingEngine.preview()
         #expect(e.appendDrawing(makeStyledHLine(id: "A", locked: false)) == true)
         #expect(e.setDrawingLocked(id: "A", locked: true) == true)
-        guard case .replaced(let before, let after, let at) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, let at) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.locked == false && after.locked == true && at == 0)
@@ -86,7 +86,7 @@ struct DrawingUndoPushTests {
         let rev = e.drawingsRevision
         #expect(e.updateDrawingStyle(id: "A", style: s) == true)          // 同一份样式再来一次 = no-op
         #expect(e.drawingsRevision == rev, "D80：内容没变不得递增 revision")
-        guard case .replaced(let before, _, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, _, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.thickness == 1, "栈顶仍必须是那次**真编辑**（before=1），不是被 no-op 覆盖成 before=3")
@@ -398,7 +398,7 @@ struct DrawingUndoRoundTripTests {
         #expect(e.appendDrawing(Self.line("A", e)) == true)
         #expect(e.setDrawingLocked(id: "A", locked: true) == true)
         #expect(e.undoDrawing() == true)
-        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced —— 撤销把自己压进去了"); return
         }
         #expect(before.locked == false && after.locked == true,
@@ -648,7 +648,7 @@ struct DrawingUndoPairedRollbackTests {
     func pairProducesExactlyOneEntry() {
         let e = Self.drawModeEngine()
         DrawingEditRouter.applyPanelStyleMutation({ $0.thickness = 3 }, engine: e)
-        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.thickness == 1 && after.thickness == 3, "drawings 那一半必须是这次改动本身")

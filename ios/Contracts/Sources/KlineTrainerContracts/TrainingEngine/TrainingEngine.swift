@@ -1874,29 +1874,31 @@ extension TrainingEngine {
     /// ⚠️ **本函数自身绝不入栈**（D79 第三条）：不调 `recordDrawingUndoDelta`，也不经过四个写入 API。
     ///    否则「撤销一次锁定」会把这次撤销本身又推进栈里，第二次点 ↩ 的行为无法定义。
     private func applyUndoEntry(_ entry: DrawingUndoEntry, direction: DrawingUndoDirection) -> Bool {
-        switch (entry.drawingsDelta, direction) {
+        if let d = entry.drawingsDelta {
+            switch (d, direction) {
 
-        // 目标操作：remove(at: index)
-        case (.inserted(let obj, let index), .undo), (.removed(let obj, let index), .redo):
-            guard drawings.indices.contains(index), drawings[index].id == obj.id else {
-                clearDrawingUndoStack(); return false
+            // 目标操作：remove(at: index)
+            case (.inserted(let obj, let index), .undo), (.removed(let obj, let index), .redo):
+                guard drawings.indices.contains(index), drawings[index].id == obj.id else {
+                    clearDrawingUndoStack(); return false
+                }
+                drawings.remove(at: index)
+
+            // 目标操作：insert(obj, at: index)
+            case (.inserted(let obj, let index), .redo), (.removed(let obj, let index), .undo):
+                guard (0...drawings.count).contains(index),
+                      !drawings.contains(where: { $0.id == obj.id })          // 防 D66 的重复 id
+                else { clearDrawingUndoStack(); return false }
+                drawings.insert(obj, at: index)
+
+            // 目标操作：drawings[index] = obj
+            case (.replaced(let before, let after, let index), _):
+                let target = (direction == .undo) ? before : after
+                guard drawings.indices.contains(index), drawings[index].id == target.id else {
+                    clearDrawingUndoStack(); return false
+                }
+                drawings[index] = target
             }
-            drawings.remove(at: index)
-
-        // 目标操作：insert(obj, at: index)
-        case (.inserted(let obj, let index), .redo), (.removed(let obj, let index), .undo):
-            guard (0...drawings.count).contains(index),
-                  !drawings.contains(where: { $0.id == obj.id })          // 防 D66 的重复 id
-            else { clearDrawingUndoStack(); return false }
-            drawings.insert(obj, at: index)
-
-        // 目标操作：drawings[index] = obj
-        case (.replaced(let before, let after, let index), _):
-            let target = (direction == .undo) ? before : after
-            guard drawings.indices.contains(index), drawings[index].id == target.id else {
-                clearDrawingUndoStack(); return false
-            }
-            drawings[index] = target
         }
 
         // D102：本局默认与那条线是**同一个动作**的两半，一并回滚 / 一并重做。

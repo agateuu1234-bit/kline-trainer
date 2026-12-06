@@ -258,10 +258,10 @@ struct NodeDragSourceGuardTests {
     @Test("G12 点击选中两入口（setSelection / setCommittedSelection）各自有门、且门都是共用判据，不是各抄一份")
     func tapSelectionGatesAreShared() throws {
         let code = try source(session)
-        guard let setSel = body(of: "func setSelection(id: DrawingID, panel: PanelId) {", in: code) else {
+        guard let setSel = body(of: "func setSelection(id: DrawingID, panel: PanelId, layer: DrawingLayer? = nil) {", in: code) else {
             Issue.record("切片锚点找不到 —— setSelection 被改名/改签名？守卫失效，必须修"); return
         }
-        guard let setCommitted = body(of: "func setCommittedSelection(id: DrawingID, panel: PanelId) {", in: code) else {
+        guard let setCommitted = body(of: "func setCommittedSelection(id: DrawingID, panel: PanelId, layer: DrawingLayer? = nil) {", in: code) else {
             Issue.record("切片锚点找不到 —— setCommittedSelection 被改名/改签名？守卫失效，必须修"); return
         }
         for (name, b) in [("setSelection", setSel), ("setCommittedSelection", setCommitted)] {
@@ -279,7 +279,7 @@ struct NodeDragSourceGuardTests {
         guard let clear = body(of: "func clearSelection() {", in: code) else {
             Issue.record("切片锚点找不到 —— clearSelection 被改名/改签名？守卫失效，必须修"); return
         }
-        guard let assign = body(of: "private func assignSelection(id: DrawingID, panel: PanelId) {", in: code) else {
+        guard let assign = body(of: "private func assignSelection(id: DrawingID, panel: PanelId, layer: DrawingLayer? = nil) {", in: code) else {
             Issue.record("切片锚点找不到 —— assignSelection 被改名/改签名？守卫失效，必须修"); return
         }
         guard let discard = body(of: "func discardPendingAnchors() {", in: code) else {
