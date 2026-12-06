@@ -925,6 +925,14 @@ struct DownloadAcceptanceRunnerTests {
         #expect(results == [.rejected(.network(.leaseNotFound)), .rejected(.network(.leaseNotFound))])
     }
 
+    private func requireSingle<T>(
+        _ items: [T],
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> T {
+        #expect(items.count == 1, sourceLocation: sourceLocation)
+        return try #require(items.first, sourceLocation: sourceLocation)
+    }
+
     @Test func concurrentRejectedCleanupAndReplacementStore_cleanupFirst_serializedUnderLockAndPreservesReplacement() async throws {
         let probe = OwnershipLockProbe()
         let cache = SamePathRecordingCacheManager()
@@ -976,33 +984,33 @@ struct DownloadAcceptanceRunnerTests {
         #expect(confirmedFile.schemaVersion == 3)
         #expect(journal.enteredBeforeStore)
         // 确定性锁代数证明：cleanup 全流程处于同一次未释放锁内，且 replacement 的 store + upsert(.stored) 处于另一次完整锁周期内
-        #expect(probe.storeSnapshots.count == 1)
-        #expect(probe.storedUpsertSnapshots.count == 1)
-        #expect(probe.storeSnapshots[0].isHeld)
-        #expect(probe.storedUpsertSnapshots[0].isHeld)
-        let storeAcquisition = probe.storeSnapshots[0].acquisitionCount
-        #expect(probe.storedUpsertSnapshots[0].acquisitionCount == storeAcquisition)
+        let storeSnap = try requireSingle(probe.storeSnapshots)
+        let storedUpsertSnap = try requireSingle(probe.storedUpsertSnapshots)
+        #expect(storeSnap.isHeld)
+        #expect(storedUpsertSnap.isHeld)
+        let storeAcquisition = storeSnap.acquisitionCount
+        #expect(storedUpsertSnap.acquisitionCount == storeAcquisition)
 
-        #expect(probe.scanStoredSnapshots.count == 1)
-        #expect(probe.scanConfirmPendingSnapshots.count == 1)
-        #expect(probe.scanConfirmedSnapshots.count == 1)
-        #expect(probe.scanListAvailableSnapshots.count == 1)
-        #expect(probe.deleteSnapshots.count == 1)
-        let cleanupAcquisition = probe.scanStoredSnapshots[0].acquisitionCount
+        let scanStoredSnap = try requireSingle(probe.scanStoredSnapshots)
+        let scanConfirmPendingSnap = try requireSingle(probe.scanConfirmPendingSnapshots)
+        let scanConfirmedSnap = try requireSingle(probe.scanConfirmedSnapshots)
+        let scanListAvailableSnap = try requireSingle(probe.scanListAvailableSnapshots)
+        let deleteSnap = try requireSingle(probe.deleteSnapshots)
+        let cleanupAcquisition = scanStoredSnap.acquisitionCount
         for snap in [
-            probe.scanStoredSnapshots[0],
-            probe.scanConfirmPendingSnapshots[0],
-            probe.scanConfirmedSnapshots[0],
-            probe.scanListAvailableSnapshots[0],
-            probe.deleteSnapshots[0],
+            scanStoredSnap,
+            scanConfirmPendingSnap,
+            scanConfirmedSnap,
+            scanListAvailableSnap,
+            deleteSnap,
         ] {
             #expect(snap.isHeld)
             #expect(snap.acquisitionCount == cleanupAcquisition)
         }
         #expect(cleanupAcquisition < storeAcquisition)
         // 旧清理在锁保护下先于新副本入库完成，绝不会在 replacement store 之后误删新副本
-        #expect(cache.listAvailable().count == 1)
-        #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
+        let cachedReplacement = try requireSingle(cache.listAvailable())
+        #expect(cachedReplacement.localURL.path == confirmedFile.localURL.path)
         #expect(cache.operations == ["store:42:v3", "delete:42:v3", "store:42:v3"])
     }
 
@@ -1061,18 +1069,18 @@ struct DownloadAcceptanceRunnerTests {
         #expect(confirmedFile.schemaVersion == 3)
         // storeAndRecordStored 在同一次未释放锁周期内原子完成 store + upsert(.stored)；
         // deleteCachedFileIfUnowned 在后续锁周期（acquisitionCount 严格递增）内扫到新 lease 后跳过删除
-        #expect(probe.storeSnapshots.count == 1)
-        #expect(probe.storedUpsertSnapshots.count == 1)
-        #expect(probe.storeSnapshots[0].isHeld)
-        #expect(probe.storedUpsertSnapshots[0].isHeld)
-        let storeAcquisition = probe.storeSnapshots[0].acquisitionCount
-        #expect(probe.storedUpsertSnapshots[0].acquisitionCount == storeAcquisition)
-        #expect(probe.scanStoredSnapshots.count == 1)
-        #expect(probe.scanStoredSnapshots[0].isHeld)
-        #expect(probe.scanStoredSnapshots[0].acquisitionCount > storeAcquisition)
+        let storeSnap = try requireSingle(probe.storeSnapshots)
+        let storedUpsertSnap = try requireSingle(probe.storedUpsertSnapshots)
+        #expect(storeSnap.isHeld)
+        #expect(storedUpsertSnap.isHeld)
+        let storeAcquisition = storeSnap.acquisitionCount
+        #expect(storedUpsertSnap.acquisitionCount == storeAcquisition)
+        let scanStoredSnap = try requireSingle(probe.scanStoredSnapshots)
+        #expect(scanStoredSnap.isHeld)
+        #expect(scanStoredSnap.acquisitionCount > storeAcquisition)
         #expect(probe.deleteSnapshots.isEmpty)
-        #expect(cache.listAvailable().count == 1)
-        #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
+        let cachedReplacement = try requireSingle(cache.listAvailable())
+        #expect(cachedReplacement.localURL.path == confirmedFile.localURL.path)
         #expect(cache.operations == ["store:42:v3", "store:42:v3"])
     }
 
@@ -1093,29 +1101,29 @@ struct DownloadAcceptanceRunnerTests {
         probe.detach()
 
         #expect(result == .rejected(.network(.leaseExpired)))
-        #expect(probe.storeSnapshots.count == 1)
-        #expect(probe.storedUpsertSnapshots.count == 1)
-        #expect(probe.storeSnapshots[0].isHeld)
-        #expect(probe.storedUpsertSnapshots[0].isHeld)
-        let storeAcquisition = probe.storeSnapshots[0].acquisitionCount
-        #expect(probe.storedUpsertSnapshots[0].acquisitionCount == storeAcquisition)
+        let storeSnap = try requireSingle(probe.storeSnapshots)
+        let storedUpsertSnap = try requireSingle(probe.storedUpsertSnapshots)
+        #expect(storeSnap.isHeld)
+        #expect(storedUpsertSnap.isHeld)
+        let storeAcquisition = storeSnap.acquisitionCount
+        #expect(storedUpsertSnap.acquisitionCount == storeAcquisition)
 
-        #expect(probe.confirmSnapshots.count == 1)
-        #expect(!probe.confirmSnapshots[0].isHeld)
+        let confirmSnap = try requireSingle(probe.confirmSnapshots)
+        #expect(!confirmSnap.isHeld)
 
-        #expect(probe.scanStoredSnapshots.count == 1)
-        #expect(probe.scanConfirmPendingSnapshots.count == 1)
-        #expect(probe.scanConfirmedSnapshots.count == 1)
-        #expect(probe.scanListAvailableSnapshots.count == 1)
-        #expect(probe.deleteSnapshots.count == 1)
-        let cleanupAcquisition = probe.scanStoredSnapshots[0].acquisitionCount
+        let scanStoredSnap = try requireSingle(probe.scanStoredSnapshots)
+        let scanConfirmPendingSnap = try requireSingle(probe.scanConfirmPendingSnapshots)
+        let scanConfirmedSnap = try requireSingle(probe.scanConfirmedSnapshots)
+        let scanListAvailableSnap = try requireSingle(probe.scanListAvailableSnapshots)
+        let deleteSnap = try requireSingle(probe.deleteSnapshots)
+        let cleanupAcquisition = scanStoredSnap.acquisitionCount
         #expect(cleanupAcquisition > storeAcquisition)
         for snap in [
-            probe.scanStoredSnapshots[0],
-            probe.scanConfirmPendingSnapshots[0],
-            probe.scanConfirmedSnapshots[0],
-            probe.scanListAvailableSnapshots[0],
-            probe.deleteSnapshots[0],
+            scanStoredSnap,
+            scanConfirmPendingSnap,
+            scanConfirmedSnap,
+            scanListAvailableSnap,
+            deleteSnap,
         ] {
             #expect(snap.isHeld)
             #expect(snap.acquisitionCount == cleanupAcquisition)
@@ -1145,18 +1153,18 @@ struct DownloadAcceptanceRunnerTests {
         )
         probe.detach()
 
-        #expect(outcomes.count == 1)
-        guard case .confirmed(let file) = outcomes[0] else {
+        let outcome = try requireSingle(outcomes)
+        guard case .confirmed(let file) = outcome else {
             Issue.record("expected detailed outcome .confirmed, got \(outcomes)")
             return
         }
         #expect(file.id == 88)
-        #expect(probe.storeSnapshots.count == 1)
-        #expect(probe.storedUpsertSnapshots.count == 1)
-        #expect(probe.storeSnapshots[0].isHeld)
-        #expect(probe.storedUpsertSnapshots[0].isHeld)
-        #expect(probe.storeSnapshots[0].acquisitionCount == probe.storedUpsertSnapshots[0].acquisitionCount)
-        #expect(probe.confirmSnapshots.count == 1)
-        #expect(!probe.confirmSnapshots[0].isHeld)
+        let storeSnap = try requireSingle(probe.storeSnapshots)
+        let storedUpsertSnap = try requireSingle(probe.storedUpsertSnapshots)
+        #expect(storeSnap.isHeld)
+        #expect(storedUpsertSnap.isHeld)
+        #expect(storeSnap.acquisitionCount == storedUpsertSnap.acquisitionCount)
+        let confirmSnap = try requireSingle(probe.confirmSnapshots)
+        #expect(!confirmSnap.isHeld)
     }
 }
