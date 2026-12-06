@@ -25,14 +25,19 @@ struct DrawingBottomBar: View {
     /// D78「前进可用」谓词的结果。理由同上。
     let redoEnabled: Bool
     let onRedo: () -> Void
-    /// P5：复盘第 6 键（「隐藏 / 显示」+ 长按「全部显示 / 全部隐藏」浮层菜单）。
+    /// P5 / P5.1：复盘第 6 键（「隐藏 / 显示」+ 长按「隐藏全部原线 / 恢复全部原线 / 显示已隐藏虚影」菜单）。
     var showsHideKey: Bool = false
     var hideKeyShowsUnhide: Bool = false
     var hideTapEnabled: Bool = false
     var bulkHideMenuEnabled: Bool = false
+    var hideAllOriginalsEnabled: Bool = false
+    var restoreAllOriginalsEnabled: Bool = false
+    var revealHiddenOriginalsEnabled: Bool = false
+    var revealingHiddenOriginals: Bool = false
     var onToggleHide: () -> Void = {}
-    var onRevealAllOriginals: () -> Void = {}
     var onHideAllOriginals: () -> Void = {}
+    var onRestoreAllOriginals: () -> Void = {}
+    var onSetRevealingHiddenOriginals: (Bool) -> Void = { _ in }
     /// P4.1：右侧 `⚙` 画线设置键的可用谓词（来自 `DrawingEditRouter.drawingSettingsEnabled`）。
     var settingsEnabled: Bool = true
     var onToggleSettings: () -> Void = {}
@@ -65,14 +70,25 @@ struct DrawingBottomBar: View {
                 .disabled(!redoEnabled)
             if showsHideKey {
                 Menu {
-                    Button("全部显示") {
-                        guard bulkHideMenuEnabled else { return }
-                        onRevealAllOriginals()
-                    }
-                    Button("全部隐藏") {
-                        guard bulkHideMenuEnabled else { return }
+                    Button("隐藏全部原线") {
+                        guard hideAllOriginalsEnabled else { return }
                         onHideAllOriginals()
                     }
+                    .disabled(!hideAllOriginalsEnabled)
+                    Button("恢复全部原线") {
+                        guard restoreAllOriginalsEnabled else { return }
+                        onRestoreAllOriginals()
+                    }
+                    .disabled(!restoreAllOriginalsEnabled)
+                    Divider()
+                    Toggle("显示已隐藏虚影", isOn: Binding(
+                        get: { revealingHiddenOriginals },
+                        set: { newValue in
+                            guard revealHiddenOriginalsEnabled else { return }
+                            onSetRevealingHiddenOriginals(newValue)
+                        }
+                    ))
+                    .disabled(!revealHiddenOriginalsEnabled)
                 } label: {
                     Image(systemName: hideKeyShowsUnhide ? "eye" : "eye.slash")
                         .opacity(hideTapEnabled ? 1.0 : 0.45)

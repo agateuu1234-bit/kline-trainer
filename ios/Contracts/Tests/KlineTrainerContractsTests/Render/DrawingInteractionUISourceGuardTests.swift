@@ -135,14 +135,23 @@ struct DrawingInteractionUISourceGuardTests {
         // Key 6 采用原生 Menu(..., primaryAction:)：短按走 primaryAction，长按原生弹菜单（避免 .bordered Button 吞 LongPressGesture）
         #expect(bar.contains(squeeze("Menu {")) && bar.contains(squeeze("} primaryAction: {")),
                 "Key 6 必须使用原生 Menu + primaryAction 实现长按弹菜单与短按触发")
+        #expect(bar.contains(squeeze("Divider()")) && bar.contains(squeeze("Toggle(")),
+                "Key 6 长按菜单必须用 Divider() 分隔持久批量操作与 UI-only 虚影 Toggle")
+        #expect(bar.contains(squeeze(".disabled(!hideAllOriginalsEnabled)"))
+                && bar.contains(squeeze(".disabled(!restoreAllOriginalsEnabled)"))
+                && bar.contains(squeeze(".disabled(!revealHiddenOriginalsEnabled)")),
+                "Key 6 长按菜单 3 项必须各自受独立可用性谓词控制")
         #expect(!bar.contains("LongPressGesture"),
                 "Key 6 不得再在 .bordered Button 上叠 LongPressGesture（真机手势竞争失效）")
         #expect(!bar.contains(squeeze(".disabled(!hideTapEnabled)")),
-                "Key 6 不得用 .disabled(!hideTapEnabled) 阻断长按全显/全隐菜单")
+                "Key 6 不得用 .disabled(!hideTapEnabled) 阻断长按批量菜单")
         #expect(bar.contains(squeeze(".disabled(!hideTapEnabled && !bulkHideMenuEnabled)")),
                 "Key 6 必须仅在短按与批量菜单均不可用时禁用")
-        #expect(bar.contains("onToggleHide()") && bar.contains("onRevealAllOriginals()") && bar.contains("onHideAllOriginals()"),
-                "Key 6 的短按与两个批量动作必须全部接线")
+        #expect(bar.contains("onToggleHide()")
+                && bar.contains("onHideAllOriginals()")
+                && bar.contains("onRestoreAllOriginals()")
+                && bar.contains("onSetRevealingHiddenOriginals("),
+                "Key 6 的短按与 3 项长按菜单动作必须全部接线")
         // 折线画制 4 键底栏
         #expect(draftBar.components(separatedBy: "Button").count - 1 == 4,
                 "折线画制底栏按钮数不是 4（取消划线/完成划线/回退/前进）")
@@ -167,7 +176,11 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(barRaw.contains("Image(systemName: \"arrow.uturn.forward\")"), "⑤↪ 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"前进\")"))
         #expect(barRaw.contains("hideKeyShowsUnhide ? \"显示\" : \"隐藏\""))
-        #expect(barRaw.contains("Button(\"全部显示\")") && barRaw.contains("Button(\"全部隐藏\")"))
+        #expect(barRaw.contains("Button(\"隐藏全部原线\")")
+                && barRaw.contains("Button(\"恢复全部原线\")")
+                && barRaw.contains("Toggle(\"显示已隐藏虚影\""))
+        #expect(!barRaw.contains("Button(\"全部显示\")") && !barRaw.contains("Button(\"全部隐藏\")"),
+                "旧「全部显示 / 全部隐藏」文案必须已被 P5.1 三项菜单替代")
         #expect(barRaw.contains("Image(systemName: \"gearshape\")"), "⑥⚙ 设置键未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"画线设置\")"))
         for label in ["取消划线", "完成划线", "回退", "前进"] {

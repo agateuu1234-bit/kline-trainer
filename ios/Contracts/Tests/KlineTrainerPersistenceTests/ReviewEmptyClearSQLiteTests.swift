@@ -211,5 +211,81 @@ struct ReviewEmptyClearSQLiteTests {
         }
         #expect(col.contains(#""futureTop":{"k":42}"#))
     }
+
+    @Test("P5.1: 跨周期全藏 hide-only 判脏、working/saved 落盘恢复，UI-only 虚影不判脏，恢复全部原线后删空清除")
+    func bulkHideOnly_persistsAcrossPeriodsAndClearsWhenRestored() async throws {
+        let (url, appDB) = try makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let rid = try appDB.insertRecord(
+            TrainingRecord(
+                id: nil,
+                trainingSetFilename: "set.sqlite",
+                createdAt: 1,
+                stockCode: "000001",
+                stockName: "股",
+                startYear: 2020,
+                startMonth: 1,
+                totalCapital: 100_000,
+                profit: 0,
+                returnRate: 0,
+                maxDrawdown: -0.03,
+                buyCount: 0,
+                sellCount: 0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.0002, minCommissionEnabled: false),
+                finalTick: 7
+            ),
+            ops: [],
+            drawings: [
+                DrawingObject(
+                    id: "O_M3",
+                    toolType: .horizontal,
+                    anchors: [DrawingAnchor(period: .m3, candleIndex: 1, price: 10)],
+                    isExtended: false,
+                    panelPosition: 0,
+                    period: .m3
+                ),
+                DrawingObject(
+                    id: "O_DAILY",
+                    toolType: .horizontal,
+                    anchors: [DrawingAnchor(period: .daily, candleIndex: 0, price: 10.5)],
+                    isExtended: false,
+                    panelPosition: 1,
+                    period: .daily
+                )
+            ]
+        )
+
+        let coord = makeCoordinator(appDB)
+        let engine = try await coord.review(recordId: rid)
+        engine.toggleDrawingMode()
+        #expect(coord.reviewNetChanged() == false)
+        #expect(DrawingEditRouter.hideAllReviewOriginals(engine: engine) == true)
+        #expect(engine.loadedReviewHiddenIds == ["O_M3", "O_DAILY"])
+        #expect(coord.reviewNetChanged() == true)
+        try coord.persistReviewWorkingIfChanged(engine: engine)
+        #expect(try appDB.reviewMarker(recordId: rid) == .inProgress)
+
+        try coord.commitReview(engine: engine)
+        let savedArchive = try #require(try appDB.loadArchive(recordId: rid))
+        #expect(savedArchive.savedDrawings == [])
+        #expect(savedArchive.savedHiddenIds == ["O_M3", "O_DAILY"])
+        #expect(try appDB.reviewMarker(recordId: rid) == .saved)
+
+        let reopened = try await coord.review(recordId: rid)
+        reopened.toggleDrawingMode()
+        #expect(reopened.loadedReviewHiddenIds == ["O_M3", "O_DAILY"])
+        #expect(coord.reviewNetChanged() == false)
+        DrawingEditRouter.setRevealingHiddenOriginals(true, engine: reopened)
+        #expect(reopened.drawingSession.revealingHiddenOriginals == true)
+        #expect(coord.reviewNetChanged() == false)
+
+        #expect(DrawingEditRouter.restoreAllReviewOriginals(engine: reopened) == true)
+        #expect(reopened.loadedReviewHiddenIds.isEmpty)
+        #expect(reopened.drawingSession.revealingHiddenOriginals == false)
+        #expect(coord.reviewNetChanged() == true)
+        try coord.commitReview(engine: reopened)
+        #expect(try appDB.loadArchive(recordId: rid) == nil)
+        #expect(try appDB.reviewMarker(recordId: rid) == .none)
+    }
 }
 #endif

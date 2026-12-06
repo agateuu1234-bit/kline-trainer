@@ -541,9 +541,14 @@ struct DrawingLoupeIntegrationTests {
             hideKeyShowsUnhide: false,
             hideTapEnabled: false,
             bulkHideMenuEnabled: true,
+            hideAllOriginalsEnabled: true,
+            restoreAllOriginalsEnabled: false,
+            revealHiddenOriginalsEnabled: false,
+            revealingHiddenOriginals: false,
             onToggleHide: {},
-            onRevealAllOriginals: {},
             onHideAllOriginals: {},
+            onRestoreAllOriginals: {},
+            onSetRevealingHiddenOriginals: { _ in },
             settingsEnabled: true,
             onToggleSettings: {}
         )
@@ -561,6 +566,39 @@ struct DrawingLoupeIntegrationTests {
         let reviewFittingSize = reviewConstrainedHost.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
         #expect(reviewFittingSize.width <= 390.0)
         #expect(reviewFittingSize.height == BottomBarMetrics.height)
+
+        let revealingReviewBar = DrawingBottomBar(
+            typeRowExpanded: .constant(false),
+            lockEnabled: false,
+            lockIsOn: false,
+            onToggleLock: {},
+            deleteEnabled: false,
+            onDelete: {},
+            undoEnabled: true,
+            onUndo: {},
+            redoEnabled: false,
+            onRedo: {},
+            showsHideKey: true,
+            hideKeyShowsUnhide: true,
+            hideTapEnabled: true,
+            bulkHideMenuEnabled: true,
+            hideAllOriginalsEnabled: false,
+            restoreAllOriginalsEnabled: true,
+            revealHiddenOriginalsEnabled: true,
+            revealingHiddenOriginals: true,
+            onToggleHide: {},
+            onHideAllOriginals: {},
+            onRestoreAllOriginals: {},
+            onSetRevealingHiddenOriginals: { _ in },
+            settingsEnabled: true,
+            onToggleSettings: {}
+        )
+        let revealingNaturalHost = UIHostingController(rootView: revealingReviewBar.fixedSize(horizontal: true, vertical: false))
+        revealingNaturalHost.view.setNeedsLayout()
+        revealingNaturalHost.view.layoutIfNeeded()
+        let revealingNaturalSize = revealingNaturalHost.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: BottomBarMetrics.height))
+        #expect(revealingNaturalSize.width <= 390.0)
+        #expect(revealingNaturalSize.height == BottomBarMetrics.height)
     }
 
     @Test("P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中")

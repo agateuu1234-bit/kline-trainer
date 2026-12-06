@@ -1658,6 +1658,36 @@ extension TrainingEngine {
         return true
     }
 
+    /// P5.1：批量持久隐藏 / 恢复本局全周期原训练线。只操作 `loadedReviewHiddenIds`，绝不触碰 `drawings`（原训练线只读）。
+    /// - `hidden == true`：将 `drawings` 中全部非空且未隐藏的原训练线 ID 追加写入 `loadedReviewHiddenIds`（保序去重，保留既有隐藏子集顺序以支持单步精确撤销）。
+    /// - `hidden == false`：清空 `loadedReviewHiddenIds`。
+    /// - 零净变化时返回 `false`，不递增 `reviewDrawingsRevision` 且不覆盖撤销栈。
+    @discardableResult
+    public func setAllReviewOriginalsHidden(_ hidden: Bool, recordUndo: Bool = true) -> Bool {
+        guard flow.mode == .review else { return false }
+        let before = loadedReviewHiddenIds
+        let after: [DrawingID]
+        if hidden {
+            var seen = Set(before)
+            var next = before
+            for drawing in drawings where !drawing.id.isEmpty {
+                if seen.insert(drawing.id).inserted {
+                    next.append(drawing.id)
+                }
+            }
+            after = next
+        } else {
+            after = []
+        }
+        guard after != before else { return false }
+        loadedReviewHiddenIds = after
+        reviewDrawingsRevision += 1
+        if recordUndo {
+            recordReviewHiddenUndoDelta(.init(before: before, after: after))
+        }
+        return true
+    }
+
     /// review-redesign Task 10：画线提交路由单一真相——`review` 模式写 `reviewDrawings`，其余
     /// （normal/replay）写 `drawings`。UIKit commit 路径（`ChartContainerView.handleDrawingTap`）调用
     /// 本方法而非直接判 `flow.mode`，使路由逻辑落在平台无关引擎层，可被 host `swift test` 覆盖

@@ -734,11 +734,36 @@ enum DrawingEditRouter {
         return engine.loadedReviewHiddenIds.contains(entry.drawing.id)
     }
 
-    /// 复盘底栏第 6 键长按菜单（`[全部显示] / [全部隐藏]`）可用性：复盘画线激活且非拖动中即随时可用。
+    /// 复盘底栏第 6 键长按菜单总可用性：复盘画线激活且非拖动中即随时可用。
     static func bulkHideMenuEnabled(engine: TrainingEngine) -> Bool {
         !nodeDragInFlight(engine: engine)
             && engine.flow.mode == .review
             && engine.drawingSession.drawingModeActive
+    }
+
+    /// 复盘底栏第 6 键长按菜单「隐藏全部原线」可用性：存在至少一条未隐藏的非空 ID 原训练线时可用。
+    static func hideAllOriginalsEnabled(engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine),
+              engine.flow.mode == .review,
+              engine.drawingSession.drawingModeActive else { return false }
+        let hidden = Set(engine.loadedReviewHiddenIds)
+        return engine.drawings.contains { !$0.id.isEmpty && !hidden.contains($0.id) }
+    }
+
+    /// 复盘底栏第 6 键长按菜单「恢复全部原线」可用性：当前至少存在一条已隐藏原训练线时可用。
+    static func restoreAllOriginalsEnabled(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && engine.flow.mode == .review
+            && engine.drawingSession.drawingModeActive
+            && !engine.loadedReviewHiddenIds.isEmpty
+    }
+
+    /// 复盘底栏第 6 键长按菜单「显示已隐藏虚影」可用性：当前存在已隐藏原训练线，或已处于虚影开启态（允许手动关闭）时可用。
+    static func revealHiddenOriginalsEnabled(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && engine.flow.mode == .review
+            && engine.drawingSession.drawingModeActive
+            && (!engine.loadedReviewHiddenIds.isEmpty || engine.drawingSession.revealingHiddenOriginals)
     }
 
     /// 单条切换当前选中原训练线的持久隐藏态（写入 `loadedReviewHiddenIds` 并进单步撤销栈 + revision autosave）。
@@ -753,10 +778,40 @@ enum DrawingEditRouter {
         return engine.setReviewOriginalHidden(entry.drawing.id, hidden: shouldHide, recordUndo: true)
     }
 
-    /// 切换「全部显示 / 全部隐藏」UI-only 临时视图覆盖，并立即同步清理可能成为孤儿的原线选中。
+    /// 持久隐藏本局全周期原训练线（写入 `loadedReviewHiddenIds` + 单步撤销栈 + 自动关闭虚影透视）。
+    @discardableResult
+    static func hideAllReviewOriginals(engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine) else { return false }
+        defer { syncSelectionByState(engine: engine) }
+        guard hideAllOriginalsEnabled(engine: engine) else { return false }
+        let changed = engine.setAllReviewOriginalsHidden(true, recordUndo: true)
+        if changed {
+            engine.drawingSession.setRevealingHiddenOriginals(false)
+        }
+        return changed
+    }
+
+    /// 持久恢复本局全部已隐藏原训练线（清空 `loadedReviewHiddenIds` + 单步撤销栈 + 自动关闭虚影透视）。
+    @discardableResult
+    static func restoreAllReviewOriginals(engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine) else { return false }
+        defer { syncSelectionByState(engine: engine) }
+        guard restoreAllOriginalsEnabled(engine: engine) else { return false }
+        let changed = engine.setAllReviewOriginalsHidden(false, recordUndo: true)
+        if changed {
+            engine.drawingSession.setRevealingHiddenOriginals(false)
+        }
+        return changed
+    }
+
+    /// 切换「显示已隐藏虚影」UI-only 临时视图覆盖，并立即同步清理可能成为孤儿的原线选中。
     static func setRevealingHiddenOriginals(_ revealing: Bool, engine: TrainingEngine) {
         guard !nodeDragInFlight(engine: engine),
               engine.flow.mode == .review else { return }
+        if revealing {
+            guard engine.drawingSession.drawingModeActive,
+                  !engine.loadedReviewHiddenIds.isEmpty else { return }
+        }
         engine.drawingSession.setRevealingHiddenOriginals(revealing)
         syncSelectionByState(engine: engine)
     }
