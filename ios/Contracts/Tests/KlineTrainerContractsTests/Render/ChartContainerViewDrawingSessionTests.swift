@@ -281,7 +281,7 @@ struct ChartContainerViewDrawingSessionTests {
         // P1c 第 2 片 Task 5：只看**锚点投影的那一个点**，不看整张图 ——
         // 整图会把轴标签（暗色 0.92）与 MACD DIF（纯白 1.0）误判成节点（codex plan-R2）。
         // renderState.viewport 就是这一帧真正渲染用过的视口（PR-4 已钉死它与实际渲染逐字相等）。
-        let mp = CoordinateMapper(viewport: upperV.renderState.viewport, displayScale: 1)
+        let mp = CoordinateMapper(viewport: upperV.renderState.viewport, displayScale: upperV.traitCollection.displayScale)
         let anchor0 = engine.drawings[0].anchors[0]
         let ax = Int(mp.indexToX(anchor0.candleIndex)), ay = Int(mp.priceToY(anchor0.price))
         let beforeAtAnchor = Self.pixelAt(upperV, x: ax, y: ay)

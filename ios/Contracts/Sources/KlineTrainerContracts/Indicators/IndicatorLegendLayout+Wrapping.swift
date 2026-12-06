@@ -39,12 +39,12 @@ extension IndicatorLegendLayout {
         static let maxBandHeightRatio: CGFloat = 0.22
     }
 
-    /// 平台无关的保守字宽估算（ASCII/数字按 `0.65 * fontSize`，中文/全角按 `1.05 * fontSize`）。
+    /// 平台无关的保守字宽估算（ASCII/数字按 `0.72 * fontSize`，中文/全角按 `1.22 * fontSize`）。
     public static func measureTextWidth(_ text: String, fontSize: CGFloat = 10) -> CGFloat {
         guard fontSize.isFinite, fontSize > 0, !text.isEmpty else { return 0 }
         var width: CGFloat = 0
         for character in text {
-            let factor: CGFloat = character.unicodeScalars.allSatisfy(\.isASCII) ? 0.65 : 1.05
+            let factor: CGFloat = character.unicodeScalars.allSatisfy(\.isASCII) ? 0.72 : 1.22
             width += factor * fontSize
         }
         return width
@@ -64,6 +64,11 @@ extension IndicatorLegendLayout {
             )
         }
         let maxSafeBandHeight = floor(mainFrame.height * MainLegendMetrics.maxBandHeightRatio)
+        guard maxSafeBandHeight >= MainLegendMetrics.rowHeight else {
+            return MainLegendBandLayout(
+                rows: [], safeBandHeight: 0, hitRect: .zero, hasOverflow: false, isExpanded: false
+            )
+        }
         guard !items.isEmpty else {
             let emptyBandHeight = hasPeriodLabel ? min(maxSafeBandHeight, bandHeight(forRowCount: 1)) : 0
             return MainLegendBandLayout(

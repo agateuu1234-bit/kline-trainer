@@ -57,7 +57,9 @@ struct DrawingEdgeTapIntegrationTests {
 
         let x = candleCenterX(in: rig.lowerV)
         let lowerMapper = mapper(for: rig.lowerV)
-        let expectedPrice = lowerMapper.yToPrice(0)
+        // 安全带下方的有效绘图区顶边（桥接点 y=0 在 Coordinator 内钳位至此，避免落入图例安全带）
+        let expectedY = rig.lowerV.renderState.viewport.mainChartFrame.minY
+        let expectedPrice = lowerMapper.yToPrice(expectedY)
 
         rig.upperC.handleDrawingTapForTesting(at: CGPoint(x: x, y: panelBounds.maxY - 4))
 
@@ -74,7 +76,8 @@ struct DrawingEdgeTapIntegrationTests {
         rig.engine.drawingSession.clearAllShields()
 
         let x = candleCenterX(in: rig.lowerV)
-        rig.lowerC.handleDrawingTapForTesting(at: CGPoint(x: x, y: 2))
+        let plotTopY = rig.lowerV.renderState.viewport.mainChartFrame.minY
+        rig.lowerC.handleDrawingTapForTesting(at: CGPoint(x: x, y: plotTopY + 2))
         #expect(rig.engine.drawings.count == 1)
         let targetID = rig.engine.drawings[0].id
 
@@ -120,7 +123,8 @@ struct DrawingEdgeTapIntegrationTests {
         rig.engine.drawingSession.clearAllShields()
 
         let x = candleCenterX(in: rig.upperV)
-        let expectedPrice = mapper(for: rig.upperV).yToPrice(0)
+        let expectedY = rig.upperV.renderState.viewport.mainChartFrame.minY
+        let expectedPrice = mapper(for: rig.upperV).yToPrice(expectedY)
 
         // 1. 被上图顶带盾挡住
         rig.engine.drawingSession.setShield(.rect(CGRect(x: 0, y: 0, width: 390, height: 20)), panel: .upper)

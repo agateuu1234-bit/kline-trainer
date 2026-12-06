@@ -495,4 +495,68 @@ struct DrawingLoupeGeometryTests {
         )
         #expect(overlayState.mainOverlayData?.maPolylines.count == 1)
     }
+
+    @Test("reprojectMainOverlay 重投影 extraPolylines（保留 lineWidthPt 与 dashPattern）及 SAR 散点（保留 radiusPt）")
+    func reprojectMainOverlayPreservesExtrasAndScatterGroups() throws {
+        let vp = makeViewport()
+        let srcMapper = CoordinateMapper(viewport: vp, displayScale: 2.0)
+        let loupeBounds = CGRect(x: 0, y: 0, width: 378, height: 137)
+        let zoomed = try #require(
+            DrawingLoupeLayout.zoomedMapper(
+                sourceViewport: vp,
+                focalCandleIndex: 20,
+                focalPrice: 18,
+                loupeBounds: loupeBounds,
+                magnification: 2.5,
+                displayScale: 2.0
+            )
+        )
+        let p0 = CGPoint(x: srcMapper.indexToX(18), y: srcMapper.priceToY(16))
+        let p1 = CGPoint(x: srcMapper.indexToX(22), y: srcMapper.priceToY(20))
+        let sarPt = CGPoint(x: srcMapper.indexToX(20), y: srcMapper.priceToY(17))
+
+        let overlay = MainChartOverlayData(
+            maPolylines: [
+                MainOverlayPolyline(
+                    label: "MA5", colorRole: .slot(0), segments: [[p0, p1]], lineWidthPt: 2.0, dashPattern: [1.5, 3.0]
+                )
+            ],
+            emaPolylines: [],
+            bollPolylines: [],
+            extraPolylines: [
+                MainOverlayPolyline(
+                    label: "SuperTrend+", colorRole: .slot(9), segments: [[p0, p1]], lineWidthPt: 2.5, dashPattern: [4.0, 4.0]
+                )
+            ],
+            scatterGroups: [
+                MainOverlayScatterGroup(
+                    label: "SAR",
+                    points: [MainOverlayScatterPoint(center: sarPt, colorRole: .slot(7))],
+                    radiusPt: 3.0
+                )
+            ],
+            allOverlayFiniteValues: [16, 17, 20]
+        )
+
+        let reprojected = DrawingLoupeLayout.reprojectMainOverlay(overlay, from: vp, to: zoomed)
+        #expect(reprojected.maPolylines.count == 1)
+        let mappedMA = try #require(reprojected.maPolylines.first)
+        #expect(mappedMA.lineWidthPt == 2.0)
+        #expect(reprojected.extraPolylines.count == 1)
+        let extra = try #require(reprojected.extraPolylines.first)
+        #expect(extra.lineWidthPt == 2.5)
+        #expect(extra.dashPattern == [4.0, 4.0])
+        #expect(abs(extra.segments[0][0].x - zoomed.indexToX(18)) <= 1.0)
+        #expect(abs(extra.segments[0][0].y - zoomed.priceToY(16)) <= 1.0)
+        #expect(abs(extra.segments[0][1].x - zoomed.indexToX(22)) <= 1.0)
+        #expect(abs(extra.segments[0][1].y - zoomed.priceToY(20)) <= 1.0)
+
+        #expect(reprojected.scatterGroups.count == 1)
+        let group = try #require(reprojected.scatterGroups.first)
+        #expect(group.radiusPt == 3.0)
+        #expect(group.points.count == 1)
+        #expect(group.points[0].colorRole == .slot(7))
+        #expect(abs(group.points[0].center.x - zoomed.indexToX(20)) <= 1.0)
+        #expect(abs(group.points[0].center.y - zoomed.priceToY(17)) <= 1.0)
+    }
 }

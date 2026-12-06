@@ -78,23 +78,27 @@ extension KLineView {
         }
     }
 
-    /// 轨道 B2：主图动态均线/布林带渲染（颜色由 `IndicatorColorRole` 实时随 scheme 解析）。
+    /// 轨道 B2 / B2.5：主图动态叠加折线（点坐标直传线宽 + 虚线）与 SAR 离散转向点渲染。
     static func drawMainOverlays(
         ctx: CGContext,
         overlayData: MainChartOverlayData,
         scheme: AppColorScheme,
         scale: CGFloat
     ) {
-        let allLines = overlayData.maPolylines + overlayData.emaPolylines + overlayData.bollPolylines
-        guard !allLines.isEmpty else { return }
+        _ = scale
+        let allLines = overlayData.maPolylines
+            + overlayData.emaPolylines
+            + overlayData.bollPolylines
+            + overlayData.extraPolylines
+        guard !allLines.isEmpty || !overlayData.scatterGroups.isEmpty else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
-        let lineWidth = max(1.0, 2.2 / max(1, scale))
-        ctx.setLineWidth(lineWidth)
         for polyline in allLines {
-            IndicatorColorPalette.uiColor(polyline.resolvedColor(for: scheme)).setStroke()
+            ctx.setStrokeColor(IndicatorColorPalette.uiColor(polyline.resolvedColor(for: scheme)).cgColor)
+            let width = (polyline.lineWidthPt.isFinite && polyline.lineWidthPt > 0) ? polyline.lineWidthPt : 1.5
+            ctx.setLineWidth(width)
             if let dash = polyline.dashPattern, !dash.isEmpty {
                 ctx.setLineDash(phase: 0, lengths: dash)
             } else {
@@ -107,6 +111,28 @@ extension KLineView {
             }
         }
         ctx.setLineDash(phase: 0, lengths: [])
+        drawScatterGroups(ctx: ctx, groups: overlayData.scatterGroups, scheme: scheme)
+    }
+
+    private static func drawScatterGroups(
+        ctx: CGContext,
+        groups: [MainOverlayScatterGroup],
+        scheme: AppColorScheme
+    ) {
+        for group in groups where group.radiusPt.isFinite && group.radiusPt > 0 {
+            let radius = group.radiusPt
+            let diameter = radius * 2
+            for point in group.points where point.center.x.isFinite && point.center.y.isFinite {
+                ctx.setFillColor(IndicatorColorPalette.uiColor(point.resolvedColor(for: scheme)).cgColor)
+                let rect = CGRect(
+                    x: point.center.x - radius,
+                    y: point.center.y - radius,
+                    width: diameter,
+                    height: diameter
+                )
+                ctx.fillEllipse(in: rect)
+            }
+        }
     }
 }
 

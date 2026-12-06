@@ -87,6 +87,9 @@ public struct ChartContainerView: UIViewRepresentable {
         private var lastSyncedOwner: PanelId?
         /// 顶栏 / 相邻面板顶边容差区点击转发桥（weak，生命周期归 TrainingView @State）。
         private weak var drawingTapBridge: ChartDrawingTapBridge?
+        /// 轨道 B2.5：主图指标图例展开/收起视图瞬态（不进持久化设置，仅驱动安全带浮层）。
+        var isMainLegendExpanded = false
+        var arbiterForTesting: ChartGestureArbiter { arbiter }
 
         public init(panel: PanelId, engine: TrainingEngine) {
             self.panel = panel
@@ -182,6 +185,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 guard let self, let engine = self.engine else { return }
                 engine.applyPinch(scale: scale, focusX: focus.x, phase: phase, panel: self.panel)
             }
+            arbiter.onHandleLegendTap = { [weak self] point in
+                self?.handleLegendTap(at: point, in: self?.view) ?? false
+            }
             arbiter.onTap = { [weak self] point in
                 self?.handleDrawingTap(at: point)
             }
@@ -254,8 +260,10 @@ public struct ChartContainerView: UIViewRepresentable {
             engine.recordRenderBounds(bounds, panel: panel)
             let makeToken = RenderSignposter.beginMake(panel: panel)
             let newState = RenderStateBuilder.make(
-                engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint)
+                engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint,
+                isMainLegendExpanded: isMainLegendExpanded)
             RenderSignposter.end(makeToken)
+            syncMainLegendExpansion(for: newState.indicatorLegend)
             view.renderState = newState
             // PR-4（PD1/PD2）：发布**这一帧真的用过**的视口 —— SwiftUI 层（🗑 / 样式面板）没有 mapper，
             // 而重新推导会与 `make` 的聚合分支（重算 priceRange）分叉。
@@ -320,7 +328,8 @@ public struct ChartContainerView: UIViewRepresentable {
             // Wave 3 13c-R1：crosshair 旁路 make 用独立区间名（make-crosshair-*），与 update-pass make 分离
             let makeToken = RenderSignposter.beginMakeCrosshair(panel: panel)
             let newState = RenderStateBuilder.make(
-                engine: engine, panel: panel, bounds: view.bounds, crosshair: point)
+                engine: engine, panel: panel, bounds: view.bounds, crosshair: point,
+                isMainLegendExpanded: isMainLegendExpanded)
             RenderSignposter.end(makeToken)
             view.renderState = newState
         }
@@ -380,7 +389,7 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             self.drawingTapBridge = bridge
             bridge?.register(panel: panel) { [weak self] point in
-                self?.handleDrawingTap(at: point)
+                self?.handleDrawingTap(at: point, clampToMainPlotTop: true)
             }
         }
 
@@ -408,6 +417,10 @@ public struct ChartContainerView: UIViewRepresentable {
         func handleDrawingTapForTesting(at point: CGPoint) { handleDrawingTap(at: point) }
 
         private func handleDrawingTap(at point: CGPoint) {
+            handleDrawingTap(at: point, clampToMainPlotTop: false)
+        }
+
+        private func handleDrawingTap(at point: CGPoint, clampToMainPlotTop: Bool) {
             guard let engine, let view else { return }
             let session = engine.drawingSession
             guard session.drawingModeActive, let tool = session.activeDrawingTool else { return }
@@ -438,6 +451,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 rebuildRenderState(bounds: view.bounds)
                 return
             }
+            let effectivePoint = clampToMainPlotTop
+                ? CGPoint(x: point.x, y: max(point.y, viewport.mainChartFrame.minY))
+                : point
             let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
             switch session.mode {
@@ -446,13 +462,13 @@ public struct ChartContainerView: UIViewRepresentable {
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
                 // A1 Task 6：折线草稿态轻点已有节点切换 ◎ 焦点并吞掉落锚，节点外继续走加锚流程
                 if DrawingEditRouter.handlePolylineDraftNodeTapIfHit(
-                    point: point, panel: panel, mapper: mapper, engine: engine
+                    point: effectivePoint, panel: panel, mapper: mapper, engine: engine
                 ) {
                     rebuildRenderState(bounds: view.bounds)
                     return
                 }
                 let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
-                guard let anchor = inputController.tapToAnchor(at: point, panel: ps, mapper: mapper) else { return }
+                guard let anchor = inputController.tapToAnchor(at: effectivePoint, panel: ps, mapper: mapper) else { return }
                 if tool == .text {
                     guard engine.flow.mode != .review else { return }
                     let style = session.textDefaultStyle
@@ -498,7 +514,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 // ⛔ 只挡 `.select` 这一支（落锚 `.draw` 分支不受影响，超出 D135c 范围）；
                 // ⛔ 复用 Task 5 的既有判据，不新写一份「拖动中」判断。
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
-                DrawingEditRouter.handleSelectTap(point: point, panel: panel, mapper: mapper, engine: engine)
+                DrawingEditRouter.handleSelectTap(point: effectivePoint, panel: panel, mapper: mapper, engine: engine)
                 // ⚠️ 选中态变了必须**立刻**重建渲染态（codex plan-R3-F2）：本函数开头 `:280` 的
                 //    `rebuildRenderState` 发生在选中改变**之前**，而高亮渲染读的是
                 //    `KLineRenderState.selectedDrawingID` → 不补这一次重建，本帧画出来的还是旧选中。

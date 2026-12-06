@@ -8,18 +8,60 @@ extension KLineView {
         guard let legend else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
 
-        drawLegendRow(
-            items: legend.mainItems,
-            origin: CGPoint(x: mainFrame.minX + 6, y: mainFrame.minY + 4),
-            maxX: mainFrame.maxX - 48,
-            scheme: scheme
-        )
-        for row in legend.subChartRows {
+        drawMainLegend(ctx: ctx, legend: legend, mainFrame: mainFrame, scheme: scheme)
+        drawSubChartLegends(rows: legend.subChartRows, scheme: scheme)
+    }
+
+    private func drawMainLegend(
+        ctx: CGContext,
+        legend: IndicatorLegendData,
+        mainFrame: CGRect,
+        scheme: AppColorScheme
+    ) {
+        guard legend.mainSafeBandHeight >= 14, !legend.mainRows.isEmpty else { return }
+        let hit = legend.mainHitRect
+        if legend.isMainExpanded, hit.width > 0, hit.height > 0 {
+            let palette = UIChartPalette.forScheme(scheme)
+            let backdrop = UIBezierPath(roundedRect: hit, cornerRadius: 6)
+            ctx.setFillColor(palette.background.withAlphaComponent(0.88).cgColor)
+            ctx.addPath(backdrop.cgPath)
+            ctx.fillPath()
+
+            let hairline = 1.0 / max(1, traitCollection.displayScale)
+            ctx.setStrokeColor(palette.gridLine.cgColor)
+            ctx.setLineWidth(hairline)
+            ctx.addPath(backdrop.cgPath)
+            ctx.strokePath()
+        }
+
+        let clipRect = (hit.width > 0 && hit.height > 0) ? hit : mainFrame
+        if clipRect.width > 0 && clipRect.height > 0 {
+            ctx.saveGState()
+            ctx.clip(to: clipRect)
+            for row in legend.mainRows where row.frame.minY < clipRect.maxY {
+                drawLegendRow(
+                    items: row.items,
+                    origin: row.frame.origin,
+                    maxX: row.frame.maxX,
+                    scheme: scheme
+                )
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    private func drawSubChartLegends(rows: [SubChartLegendRow], scheme: AppColorScheme) {
+        for row in rows where row.frame.width > 0 && row.frame.height > 0 {
+            let subBand = IndicatorLegendLayout.subSafeBandHeight(for: row.frame.height)
+            guard subBand >= 12 else { continue }
+            let originY = row.frame.minY + max(1, (subBand - 12) * 0.5)
             drawLegendRow(
                 items: row.items,
-                origin: CGPoint(x: row.frame.minX + 6, y: row.frame.minY + 3),
-                maxX: row.frame.maxX - 36,
+                origin: CGPoint(x: row.frame.minX + 6, y: originY),
+                maxX: row.frame.maxX - 8,
                 scheme: scheme
             )
         }

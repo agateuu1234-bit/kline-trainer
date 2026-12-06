@@ -211,11 +211,11 @@ struct IndicatorLegendLayoutTests {
         }
     }
 
-    @Test("measureTextWidth 按 ASCII(0.65) 与 CJK(1.05) 确定性估算宽度")
+    @Test("measureTextWidth 按 ASCII(0.72) 与 CJK(1.22) 确定性估算宽度")
     func measureTextWidthDeterministic() {
-        #expect(abs(IndicatorLegendLayout.measureTextWidth("MA5:100.00", fontSize: 10) - 65.0) < 1e-6)
-        #expect(abs(IndicatorLegendLayout.measureTextWidth("裸K", fontSize: 10) - 17.0) < 1e-6)
-        #expect(abs(IndicatorLegendLayout.measureTextWidth("布林:100.25", fontSize: 10) - 66.5) < 1e-6)
+        #expect(abs(IndicatorLegendLayout.measureTextWidth("MA5:100.00", fontSize: 10) - 72.0) < 1e-6)
+        #expect(abs(IndicatorLegendLayout.measureTextWidth("裸K", fontSize: 10) - 19.4) < 1e-6)
+        #expect(abs(IndicatorLegendLayout.measureTextWidth("布林:100.25", fontSize: 10) - 74.8) < 1e-6)
         #expect(IndicatorLegendLayout.measureTextWidth("", fontSize: 10) == 0)
         #expect(IndicatorLegendLayout.measureTextWidth("ABC", fontSize: 0) == 0)
     }

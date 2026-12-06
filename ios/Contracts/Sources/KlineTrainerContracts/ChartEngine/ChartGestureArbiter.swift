@@ -40,6 +40,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     /// RFC-E follow-up（tap-anywhere）：本面板**非持有**光标时，是否有「别的面板」持光标。
     /// Coordinator 注入（读共享 crosshairOwner）。未注入（直接消费者）→ 视为 false → 退化旧 tap 行为（源/行为兼容）。
     public var onShouldExitRemoteCrosshair: (() -> Bool)?
+    /// 轨道 B2.5：点击主图指标图例区（仅在有溢出或已展开时消费并返回 true），优先级低于十字光标退出、高于画线落锚。
+    public var onHandleLegendTap: ((CGPoint) -> Bool)?
 
     /// P1c 第 3 片（D134）：`.began` 时问一句「此刻有没有一个已通过复核的可拖节点候选」。
     /// ⛔ 本闭包**不认识**「画线模式」这个概念 —— 没有会话 / 没有选中时它必然回答 false，
@@ -245,13 +247,21 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
         guard g.state == .ended else { return }
-        // tap-anywhere：远端光标存在时优先退（先于 drawing，spec-R3-M1）；onTap 仍为 drawing 锚点回调（spec-R5-H1）。
+        handleTapForTesting(at: g.location(in: g.view))
+    }
+
+    func handleTapForTesting(at point: CGPoint) {
+        // tap-anywhere：远端光标存在时优先退（先于图例与 drawing，spec-R3-M1）；图例展开/收起其次；onTap 仍为 drawing 锚点回调。
         switch CrosshairTapResolver.resolve(localCrosshairMode: crosshairMode,
                                             drawingMode: drawingMode,
                                             remoteOwnerPresent: onShouldExitRemoteCrosshair?() ?? false) {
-        case .exitLocal, .requestGlobalExit: onCrosshairExit?()              // 本地退 / 退远端：均经 onCrosshairExit
-        case .drawingAnchor:                 onTap?(g.location(in: g.view))  // drawing 锚点：行为不变
-        case .noop:                          break
+        case .exitLocal, .requestGlobalExit:
+            onCrosshairExit?()
+        case .drawingAnchor:
+            if onHandleLegendTap?(point) == true { return }
+            onTap?(point)
+        case .noop:
+            _ = onHandleLegendTap?(point)
         }
     }
 

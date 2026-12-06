@@ -42,7 +42,7 @@ public final class KLineView: UIView {
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         // G7：**只在单点触摸时**发按下钩子。判据用 event 的全量触摸数，⛔ 不是 touches.count
-        //（touches 只含**本次新增**的那些，第二指落下时它也是 1）。
+        // （touches 只含**本次新增**的那些，第二指落下时它也是 1）。
         let total = event?.allTouches?.count ?? touches.count
         if total == 1, let t = touches.first {
             onTouchDown?(t.location(in: self))       // 本面板局部坐标（D134e 的坐标空间契约）
@@ -56,7 +56,10 @@ public final class KLineView: UIView {
     private let themeController = ThemeController()
 
     var resolvedColorScheme: AppColorScheme {
-        themeController.resolve(trait: traitCollection)
+        let trait = overrideUserInterfaceStyle == .unspecified
+            ? traitCollection
+            : traitCollection.modifyingTraits { $0.userInterfaceStyle = overrideUserInterfaceStyle }
+        return themeController.resolve(trait: trait)
     }
 
     /// 当前生效调色板：按 trait 解析 scheme 选 light/dark 集（`forScheme` 返缓存 static，无逐帧分配）。
@@ -108,22 +111,14 @@ public final class KLineView: UIView {
         onBoundsChange?(bounds)
     }
 
-    public override func draw(_ rect: CGRect) {
-        // Wave 3 13c-R1：draw 区间（begin 前置于唯一早返 guard，defer 保证空 ctx 早返也闭合）
-        let drawToken = RenderSignposter.beginDraw(panel: panel)
-        defer { RenderSignposter.end(drawToken) }
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let scale = traitCollection.displayScale
-        let scheme = themeController.resolve(trait: traitCollection)
-        let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)
-
+    private func buildAxisGrid(mapper: CoordinateMapper) -> AxisGridResolved {
         let priceTicks = AxisGridLayout.priceTicks(mapper: mapper)
         let timeTicks = AxisGridLayout.timeTicks(
             mapper: mapper, candles: renderState.visibleCandles,
             period: renderState.panel.period, frames: renderState.frames)
         let periodLabel = AxisGridLayout.periodLabel(
             period: renderState.panel.period, frames: renderState.frames)
-        let axisGrid = AxisGridResolved(
+        return AxisGridResolved(
             gridLines: priceTicks.gridLines + timeTicks.gridLines,
             priceLabels: priceTicks.labels,
             timeLabels: timeTicks.labels,
@@ -131,6 +126,17 @@ public final class KLineView: UIView {
             macdZeroLabel: nil,
             periodLabel: periodLabel
         )
+    }
+
+    public override func draw(_ rect: CGRect) {
+        // Wave 3 13c-R1：draw 区间（begin 前置于唯一早返 guard，defer 保证空 ctx 早返也闭合）
+        let drawToken = RenderSignposter.beginDraw(panel: panel)
+        defer { RenderSignposter.end(drawToken) }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let scale = traitCollection.displayScale
+        let scheme = resolvedColorScheme
+        let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)
+        let axisGrid = buildAxisGrid(mapper: mapper)
         drawGridLines(ctx: ctx, resolved: axisGrid)
 
         drawCandles(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
@@ -163,13 +169,13 @@ public final class KLineView: UIView {
         // P1c 第 2 片：选中态节点画在所有**持久**内容之上（K 线 / 画线 / 交易标记 / 轴标签），
         // 但在**瞬时**的十字光标之下 —— 光标是用户此刻正在用的交互反馈，不该被压住。
         drawSelectionNodes(ctx: ctx, mapper: mapper, drawings: renderState.drawings,
-                           scheme: themeController.resolve(trait: traitCollection),
+                           scheme: scheme,
                            selectedDrawingID: renderState.selectedDrawingID,
                            selectedNodeIndex: renderState.selectedNodeIndex,
                            tools: Self.drawingTools)
         if !renderState.pendingAnchors.isEmpty {
             drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: renderState.pendingAnchors,
-                               scheme: themeController.resolve(trait: traitCollection),
+                               scheme: scheme,
                                colorToken: renderState.pendingStyle.colorToken,
                                thickness: renderState.pendingStyle.thickness,
                                lineStyle: renderState.pendingStyle.lineStyle,
