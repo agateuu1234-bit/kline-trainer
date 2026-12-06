@@ -94,6 +94,36 @@ public enum DrawingNodeGeometry {
         }
     }
 
+    /// D212（P5）：为复盘只读选中（`.original` 层）投影锚点记号：涵盖全 11 个工具（含 `.cycle`/`.fib`）
+    /// 与 `.text`（文本框 `anchors[0]` 及非 `.plain` 形态的 `tailAnchor`）。绝不被 `hitTestNode` 消费。
+    public static func readOnlyAnchorMarks(
+        for drawing: DrawingObject,
+        mapper: CoordinateMapper,
+        isVisible: Bool,
+        maxAnchors: Int
+    ) -> [NodeMark] {
+        guard isVisible else { return [] }
+        let frame = mapper.viewport.mainChartFrame
+        let startIndex = mapper.viewport.startIndex
+
+        if drawing.toolType == .text {
+            var out: [NodeMark] = []
+            if let mainAnchor = drawing.anchors.first,
+               let mark = projectAnchor(mainAnchor, index: 0, frame: frame, startIndex: startIndex, mapper: mapper) {
+                out.append(mark)
+            }
+            if drawing.textForm != .plain, let tail = drawing.tailAnchor,
+               let mark = projectAnchor(tail, index: textTailNodeIndex, frame: frame, startIndex: startIndex, mapper: mapper) {
+                out.append(mark)
+            }
+            return out
+        }
+
+        return drawing.anchors.prefix(max(0, maxAnchors)).enumerated().compactMap { (i, anchor) -> NodeMark? in
+            projectAnchor(anchor, index: i, frame: frame, startIndex: startIndex, mapper: mapper)
+        }
+    }
+
     /// **内层**（纯）：在一组 `(原下标, 坐标)` 里找离 `point` 最近且在 `radius` 内的那个，返回**原下标**。
     /// 距离相等时取**原下标较小**者 —— ⛔ 不得依赖数组顺序 / 字典序（确定性由 N7 钉死）。
     /// 不认识视口，故可直接喂任意坐标 ⇒ 水平线只有 1 个锚点也测得了「两个节点靠得很近」（§8.3）。

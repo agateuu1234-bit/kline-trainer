@@ -76,6 +76,10 @@ public struct KLineRenderState: Equatable, Sendable {
     public let mainOverlayData: MainChartOverlayData?
     public let subCharts: [SubChartRenderData]
     public let indicatorLegend: IndicatorLegendData?
+    /// P5（D212）：复盘 UI-only「全部显示」时半透明虚影渲染的原训练线 id 集合。
+    public let ghostDrawingIDs: Set<DrawingID>
+    /// P5（D212）：当前面板选中态属于复盘只读 `.original` 原训练线时为 `true`，渲染灰色空心只读节点。
+    public let selectedDrawingIsReadOnly: Bool
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -98,7 +102,9 @@ public struct KLineRenderState: Equatable, Sendable {
                 editingTextDrawingID: DrawingID? = nil,
                 mainOverlayData: MainChartOverlayData? = nil,
                 subCharts: [SubChartRenderData] = [],
-                indicatorLegend: IndicatorLegendData? = nil) {
+                indicatorLegend: IndicatorLegendData? = nil,
+                ghostDrawingIDs: Set<DrawingID> = [],
+                selectedDrawingIsReadOnly: Bool = false) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -121,6 +127,8 @@ public struct KLineRenderState: Equatable, Sendable {
         self.mainOverlayData = mainOverlayData
         self.subCharts = subCharts
         self.indicatorLegend = indicatorLegend
+        self.ghostDrawingIDs = ghostDrawingIDs
+        self.selectedDrawingIsReadOnly = selectedDrawingIsReadOnly
     }
 
     public static let empty: KLineRenderState = .init(
