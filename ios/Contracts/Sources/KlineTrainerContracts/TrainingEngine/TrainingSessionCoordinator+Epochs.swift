@@ -90,4 +90,8 @@ extension TrainingSessionCoordinator {
         }
         return record.withEpoch(id: activeEpochId, revision: activeEpochRevision)
     }
+
+    func seedChartIndicatorConfig(on engine: TrainingEngine) {
+        engine.chartIndicatorConfig = settings.settings.chartIndicatorConfig.normalized()
+    }
 }
