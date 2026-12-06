@@ -246,8 +246,8 @@ public let SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS: Set<Int> = [2, 3]
    - **磁盘命名与隔离目录**：`schemaVersion <= 2` 维持 `<cacheRoot>/<id>__<filename>` 既有平面格式（100% 保留用户手机本地存量 `v2` 缓存及历史引用）；`schemaVersion >= 3` 存放于隔离代际子目录 `<cacheRoot>/generations/v<schemaVersion>/<id>__v<schemaVersion>__<filename>`（如 `<cacheRoot>/generations/v3/1__v3__999002.SZ_1774972800.sqlite`），避免与 `<= 2` 平面命名冲突且同 `(id, filename)` 下 `v2` 与 `v3` 并存互不覆盖。
    - **`listAvailableLocked` / `pickRandom` / `touch` / `delete` 与 `pendingCheckpointStatus`**：
      - `listAvailableLocked` 扫描根目录与 `generations/v<N>/`：对于根目录 `<= 2` 条目要求 `PRAGMA user_version <= 2`；对于 `generations/v<N>/` 下的条目，即使磁盘 SQLite 头部损坏或 `PRAGMA user_version != N`，仍保留基于路径派生的 `(id, filename, schemaVersion: N)` 身份供 `PendingSlotCleaner`、`CacheManagementService` 与 LRU 淘汰定位清理，并在内部记录 `isHeaderValid` 标记；
-     - `pickRandom()` 严格过滤 `isHeaderValid == true` 条目，绝不选中损坏或头版本不匹配的代际文件；
-     - `TrainingSessionCoordinator.pendingCheckpointStatus(for:)` 在 `cachedFile(filename:expectedSchemaVersion:)` 之后进一步通过 `openReader(for: file, expectedSchemaVersion: pending.trainingSetSchemaVersion)` 校验真实代际可读性（校验完毕立即 `reader.close()`），失败返回 `.unreadable` 而不清槽或破坏活跃会话；
+     - `pickRandom()` 仅依据 `isHeaderValid == true` 过滤（排除 SQLite 头部不可读或 `PRAGMA user_version` 与代际目录不一致的文件）；完整的 `klines` 数据可读性与原子时钟完整性则在开局、恢复与安全退出校验时由 `openReader` + `loadAllCandles` + `maxTick` 验证；
+     - `TrainingSessionCoordinator.pendingCheckpointStatus(for:)` 在 `cachedFile(filename:expectedSchemaVersion:)` 之后调用 `validateResumableTrainingSet(file:pending:)`，非破坏性地执行与恢复同等的 `openReader(for: file, expectedSchemaVersion: pending.trainingSetSchemaVersion)` + `loadAllCandles()` + `maxTick(from:)` 及 `globalTickIndex` 边界校验（通过 `defer { reader.close() }` 关闭），任一失败返回 `.unreadable` 而不清槽或破坏活跃会话；
      - `touch` 与 `delete` 基于 `(file.id, file.filename, file.schemaVersion)` 及保留原始扩展名大小写的路径精确操作目标文件。
    - **按 `(filename, schemaVersion)` 恢复、回放、复盘与清槽**：
      - `TrainingSessionCoordinator.startNewSession` 锁定 `file.schemaVersion` 写入 `PendingTraining` 并在结算时落盘 `TrainingRecord.trainingSetSchemaVersion`；

@@ -107,6 +107,17 @@ extension TrainingSessionCoordinator {
         }
     }
 
+    /// 非破坏性校验待续档在指定代际上的真实可读性（K 线完整 + 原子时钟未越界），供安全退出前判定。
+    func validateResumableTrainingSet(file: TrainingSetFile, pending: PendingTraining) throws {
+        let reader = try openReader(for: file, expectedSchemaVersion: pending.trainingSetSchemaVersion)
+        defer { reader.close() }
+        let allCandles = try reader.loadAllCandles()
+        let mt = try maxTick(from: allCandles)
+        guard pending.globalTickIndex >= 0, pending.globalTickIndex <= mt else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+    }
+
     func loadTrainingSetForResume(
         file: TrainingSetFile,
         expectedSchemaVersion: Int? = nil,

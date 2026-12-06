@@ -1035,27 +1035,25 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(recoveredEngine.tick.maxTick == 7)
     }
 
-    @Test("v3 活跃局磁盘损坏：header 损坏时安全退出报告 .unreadable 并保留活跃会话，endSession 后 resumePending 精准清掉坏 v3")
-    @MainActor
-    func corruptV3HeaderWhileSessionActive_safeExitReportsUnreadableAndPreservesActiveSession() async throws {
-        let appDBURL = try AppDBFixture.makeFreshDB()
-        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
-        let cacheRoot = CacheFixture.makeTempCacheRoot()
-        defer { CacheFixture.cleanup(cacheRoot) }
-
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
-
-        var v3Opts = TrainingSetSQLiteFixture.ConfigOptions()
-        v3Opts.userVersion = 3
-        v3Opts.meta = TrainingSetMeta(
+    private static func makeV3FixtureOptions(
+        stockName: String,
+        emptyKlines: Bool = false
+    ) -> TrainingSetSQLiteFixture.ConfigOptions {
+        var opts = TrainingSetSQLiteFixture.ConfigOptions()
+        opts.userVersion = 3
+        opts.meta = TrainingSetMeta(
             stockCode: "600001",
-            stockName: "v3活跃局损坏测试",
+            stockName: stockName,
             startDatetime: Self.baseTimestamp,
             endDatetime: Self.baseTimestamp + 7 * 60
         )
+        if emptyKlines {
+            opts.candles = []
+            return opts
+        }
         let m1 = (0..<8).map { i in (Self.baseTimestamp + Int64(i) * 60, Optional(i), i) }
         let tLast = Self.baseTimestamp + 7 * 60
-        v3Opts.candles = [
+        opts.candles = [
             (.m1, m1),
             (.m3, [(Self.baseTimestamp + 2 * 60, nil, 2), (tLast, nil, 7)]),
             (.m5, [(Self.baseTimestamp + 4 * 60, nil, 4), (tLast, nil, 7)]),
@@ -1066,15 +1064,72 @@ struct CoordinatorDiskEvictionRedlineTests {
             (.weekly, [(1_699_804_800, nil, 7)]),
             (.monthly, [(1_698_768_000, nil, 7)]),
         ]
-        let (v3SQLiteURL, cleanupV3) = try TrainingSetSQLiteFixture.make(v3Opts)
+        return opts
+    }
+
+    @Test("v3 活跃局磁盘损坏：header 损坏时安全退出报告 .unreadable 并保留活跃会话，endSession 后 resumePending 精准清掉坏 v3")
+    @MainActor
+    func corruptV3HeaderWhileSessionActive_safeExitReportsUnreadableAndPreservesActiveSession() async throws {
+        try await assertUnreadableActiveV3SafeExitPreservesSessionAndCleansOnResume(
+            stockName: "v3活跃局损坏测试",
+            filename: "active_v3_corrupt.zip",
+            id: 143,
+            corruptDiskFile: { targetURL in
+                try Data("CORRUPTED_HEADER_BYTES".utf8).write(to: targetURL, options: .atomic)
+            }
+        )
+    }
+
+    @Test("v3 活跃局 K 线空表：header/meta 完好但 klines 为空时安全退出仍报告 .unreadable 并保留活跃会话，endSession 后 resumePending 精准清掉")
+    @MainActor
+    func emptyV3KlinesWithIntactHeaderWhileSessionActive_safeExitReportsUnreadableAndPreservesActiveSession() async throws {
+        let (emptyKlinesSQLiteURL, cleanupEmpty) = try TrainingSetSQLiteFixture.make(
+            Self.makeV3FixtureOptions(stockName: "v3空K线测试", emptyKlines: true)
+        )
+        defer { cleanupEmpty() }
+
+        // 先确认 openAndVerify 本身放行（header + meta + klines 列完整），确证缺陷曾真实存在
+        let precheckReader = try DefaultTrainingSetDBFactory().openAndVerify(
+            file: emptyKlinesSQLiteURL,
+            expectedSchemaVersion: 3
+        )
+        precheckReader.close()
+
+        let emptyBytes = try Data(contentsOf: emptyKlinesSQLiteURL)
+        try await assertUnreadableActiveV3SafeExitPreservesSessionAndCleansOnResume(
+            stockName: "v3空K线测试",
+            filename: "active_v3_empty_klines.zip",
+            id: 144,
+            corruptDiskFile: { targetURL in
+                try emptyBytes.write(to: targetURL, options: .atomic)
+            }
+        )
+    }
+
+    @MainActor
+    private func assertUnreadableActiveV3SafeExitPreservesSessionAndCleansOnResume(
+        stockName: String,
+        filename: String,
+        id: Int,
+        corruptDiskFile: (URL) throws -> Void
+    ) async throws {
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+
+        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let (v3SQLiteURL, cleanupV3) = try TrainingSetSQLiteFixture.make(
+            Self.makeV3FixtureOptions(stockName: stockName)
+        )
         defer { cleanupV3() }
         let v3File = try cache.store(
             downloadedZip: v3SQLiteURL,
             meta: TrainingSetMetaItem(
-                id: 143,
+                id: id,
                 stockCode: "600001",
-                stockName: "v3活跃局损坏测试",
-                filename: "active_v3_corrupt.zip",
+                stockName: stockName,
+                filename: filename,
                 schemaVersion: 3,
                 contentHash: "44444444"
             )
@@ -1088,8 +1143,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         try await coord.saveProgress(engine: engine)
         #expect(coord.pendingCheckpointStatus(for: engine) == .usable)
 
-        // 会话仍在活跃期间破坏磁盘 v3 文件头
-        try Data("CORRUPTED_HEADER_BYTES".utf8).write(to: v3File.localURL, options: .atomic)
+        try corruptDiskFile(v3File.localURL)
         #expect(coord.pendingCheckpointStatus(for: engine) == .unreadable)
 
         let outcome = await TrainingSessionLifecycle(engine: engine, coordinator: coord).exitPreservingProgress()
@@ -1098,7 +1152,6 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(try appDB.loadPending() != nil)
         #expect(FileManager.default.fileExists(atPath: v3File.localURL.path))
 
-        // endSession 后再 resumePending 才清理坏 v3 存档与磁盘坏文件
         await coord.endSession()
         let resumed = try await coord.resumePending()
         #expect(resumed == nil)

@@ -177,22 +177,28 @@ private final class ThrowingStoreCache: CacheManager, @unchecked Sendable {
     func delete(_: TrainingSetFile) throws {}
 }
 
-/// 线程安全的锁持有探测器：在受测临界区回调中确定性检验 `cacheOwnershipLock` 状态（零 sleep）。
+/// 线程安全的锁持有探测器：记录临界区回调时的持锁状态与单调加锁代数，
+/// 确定性证明多步操作发生在同一次未释放的 `OwnershipLock.withLock` 周期内。
 private final class OwnershipLockProbe: @unchecked Sendable {
+    struct Snapshot: Equatable {
+        let isHeld: Bool
+        let acquisitionCount: UInt64
+    }
+
     private let lock = NSLock()
-    private var targetLock: NSLock?
+    private var targetLock: OwnershipLock?
     private var armedOwnershipScan = false
 
-    private(set) var storeLockStates: [Bool] = []
-    private(set) var storedUpsertLockStates: [Bool] = []
-    private(set) var confirmLockStates: [Bool] = []
-    private(set) var scanStoredLockStates: [Bool] = []
-    private(set) var scanConfirmPendingLockStates: [Bool] = []
-    private(set) var scanConfirmedLockStates: [Bool] = []
-    private(set) var scanListAvailableLockStates: [Bool] = []
-    private(set) var deleteLockStates: [Bool] = []
+    private(set) var storeSnapshots: [Snapshot] = []
+    private(set) var storedUpsertSnapshots: [Snapshot] = []
+    private(set) var confirmSnapshots: [Snapshot] = []
+    private(set) var scanStoredSnapshots: [Snapshot] = []
+    private(set) var scanConfirmPendingSnapshots: [Snapshot] = []
+    private(set) var scanConfirmedSnapshots: [Snapshot] = []
+    private(set) var scanListAvailableSnapshots: [Snapshot] = []
+    private(set) var deleteSnapshots: [Snapshot] = []
 
-    func attach(_ lock: NSLock) {
+    func attach(_ lock: OwnershipLock) {
         self.lock.withLock { targetLock = lock }
     }
 
@@ -207,26 +213,23 @@ private final class OwnershipLockProbe: @unchecked Sendable {
         lock.withLock { armedOwnershipScan = true }
     }
 
-    private func isTargetHeld() -> Bool? {
+    private func capture() -> Snapshot? {
         let target = lock.withLock { targetLock }
         guard let target else { return nil }
-        if target.try() {
-            target.unlock()
-            return false
-        }
-        return true
+        let inspected = target.inspectForTesting()
+        return Snapshot(isHeld: inspected.isHeld, acquisitionCount: inspected.acquisitionCount)
     }
 
     func recordStore() {
-        guard let held = isTargetHeld() else { return }
-        lock.withLock { storeLockStates.append(held) }
+        guard let snap = capture() else { return }
+        lock.withLock { storeSnapshots.append(snap) }
     }
 
     func recordUpsert(state: P2JournalState, leaseId: String) {
-        guard let held = isTargetHeld() else { return }
+        guard let snap = capture() else { return }
         lock.withLock {
             if state == .stored {
-                storedUpsertLockStates.append(held)
+                storedUpsertSnapshots.append(snap)
             }
             // `.rejected` 写入紧接在 attemptConfirm 失败之后、deleteCachedFileIfUnowned 进入锁之前
             if state == .rejected, leaseId == "leaseOld" {
@@ -236,34 +239,34 @@ private final class OwnershipLockProbe: @unchecked Sendable {
     }
 
     func recordConfirm() {
-        guard let held = isTargetHeld() else { return }
-        lock.withLock { confirmLockStates.append(held) }
+        guard let snap = capture() else { return }
+        lock.withLock { confirmSnapshots.append(snap) }
     }
 
     func recordListByState(_ state: P2JournalState) {
-        guard let held = isTargetHeld() else { return }
+        guard let snap = capture() else { return }
         lock.withLock {
             guard armedOwnershipScan else { return }
             switch state {
-            case .stored: scanStoredLockStates.append(held)
-            case .confirmPending: scanConfirmPendingLockStates.append(held)
-            case .confirmed: scanConfirmedLockStates.append(held)
+            case .stored: scanStoredSnapshots.append(snap)
+            case .confirmPending: scanConfirmPendingSnapshots.append(snap)
+            case .confirmed: scanConfirmedSnapshots.append(snap)
             default: break
             }
         }
     }
 
     func recordListAvailable() {
-        guard let held = isTargetHeld() else { return }
+        guard let snap = capture() else { return }
         lock.withLock {
             guard armedOwnershipScan else { return }
-            scanListAvailableLockStates.append(held)
+            scanListAvailableSnapshots.append(snap)
         }
     }
 
     func recordDelete() {
-        guard let held = isTargetHeld() else { return }
-        lock.withLock { deleteLockStates.append(held) }
+        guard let snap = capture() else { return }
+        lock.withLock { deleteSnapshots.append(snap) }
     }
 }
 
@@ -972,14 +975,31 @@ struct DownloadAcceptanceRunnerTests {
         #expect(confirmedFile.id == 42)
         #expect(confirmedFile.schemaVersion == 3)
         #expect(journal.enteredBeforeStore)
-        // 确定性锁探针：清理与入库关键临界区均持锁（confirm 不持锁由单任务测试验证）
-        #expect(probe.storeLockStates == [true])
-        #expect(probe.storedUpsertLockStates == [true])
-        #expect(probe.scanStoredLockStates == [true])
-        #expect(probe.scanConfirmPendingLockStates == [true])
-        #expect(probe.scanConfirmedLockStates == [true])
-        #expect(probe.scanListAvailableLockStates == [true])
-        #expect(probe.deleteLockStates == [true])
+        // 确定性锁代数证明：cleanup 全流程处于同一次未释放锁内，且 replacement 的 store + upsert(.stored) 处于另一次完整锁周期内
+        #expect(probe.storeSnapshots.count == 1)
+        #expect(probe.storedUpsertSnapshots.count == 1)
+        #expect(probe.storeSnapshots[0].isHeld)
+        #expect(probe.storedUpsertSnapshots[0].isHeld)
+        let storeAcquisition = probe.storeSnapshots[0].acquisitionCount
+        #expect(probe.storedUpsertSnapshots[0].acquisitionCount == storeAcquisition)
+
+        #expect(probe.scanStoredSnapshots.count == 1)
+        #expect(probe.scanConfirmPendingSnapshots.count == 1)
+        #expect(probe.scanConfirmedSnapshots.count == 1)
+        #expect(probe.scanListAvailableSnapshots.count == 1)
+        #expect(probe.deleteSnapshots.count == 1)
+        let cleanupAcquisition = probe.scanStoredSnapshots[0].acquisitionCount
+        for snap in [
+            probe.scanStoredSnapshots[0],
+            probe.scanConfirmPendingSnapshots[0],
+            probe.scanConfirmedSnapshots[0],
+            probe.scanListAvailableSnapshots[0],
+            probe.deleteSnapshots[0],
+        ] {
+            #expect(snap.isHeld)
+            #expect(snap.acquisitionCount == cleanupAcquisition)
+        }
+        #expect(cleanupAcquisition < storeAcquisition)
         // 旧清理在锁保护下先于新副本入库完成，绝不会在 replacement store 之后误删新副本
         #expect(cache.listAvailable().count == 1)
         #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
@@ -1004,7 +1024,7 @@ struct DownloadAcceptanceRunnerTests {
 
         let replacementEnteredStore = DispatchSemaphore(value: 0)
         // 新租约进入 cache.store（已持 cacheOwnershipLock）后等待旧租约走到 .rejected，
-        // 迫使旧租约的 deleteCachedFileIfUnowned 在锁外排队直到新租约完成 journal.upsert(.stored)。
+        // 迫使旧租约的 deleteCachedFileIfUnowned 在锁外排队直到新租约在同一次锁内完成 journal.upsert(.stored)。
         cache.setOnStore {
             replacementEnteredStore.signal()
             #expect(journal.waitForRejectedRecorded())
@@ -1039,11 +1059,18 @@ struct DownloadAcceptanceRunnerTests {
         }
         #expect(confirmedFile.id == 42)
         #expect(confirmedFile.schemaVersion == 3)
-        // storeAndRecordStored 持锁原子完成 store + upsert(.stored)，deleteCachedFileIfUnowned 扫到新 lease 后跳过删除
-        #expect(probe.storeLockStates == [true])
-        #expect(probe.storedUpsertLockStates == [true])
-        #expect(probe.scanStoredLockStates == [true])
-        #expect(probe.deleteLockStates.isEmpty)
+        // storeAndRecordStored 在同一次未释放锁周期内原子完成 store + upsert(.stored)；
+        // deleteCachedFileIfUnowned 在后续锁周期（acquisitionCount 严格递增）内扫到新 lease 后跳过删除
+        #expect(probe.storeSnapshots.count == 1)
+        #expect(probe.storedUpsertSnapshots.count == 1)
+        #expect(probe.storeSnapshots[0].isHeld)
+        #expect(probe.storedUpsertSnapshots[0].isHeld)
+        let storeAcquisition = probe.storeSnapshots[0].acquisitionCount
+        #expect(probe.storedUpsertSnapshots[0].acquisitionCount == storeAcquisition)
+        #expect(probe.scanStoredSnapshots.count == 1)
+        #expect(probe.scanStoredSnapshots[0].isHeld)
+        #expect(probe.scanStoredSnapshots[0].acquisitionCount > storeAcquisition)
+        #expect(probe.deleteSnapshots.isEmpty)
         #expect(cache.listAvailable().count == 1)
         #expect(cache.listAvailable()[0].localURL.path == confirmedFile.localURL.path)
         #expect(cache.operations == ["store:42:v3", "store:42:v3"])
@@ -1061,19 +1088,38 @@ struct DownloadAcceptanceRunnerTests {
         journal.probe = probe
         api.probe = probe
 
-        // 单任务运行：confirm 阶段无其他持锁方，确定性证明 confirm 前已释放锁、仅 store/upsert/scan/delete 持锁
+        // 单任务运行：证明 store+upsert 共享第 1 次锁周期，confirm 在无锁态执行，ownership cleanup 共享第 2 次锁周期
         let result = await runner.run(meta: makeMeta(id: 77, schemaVersion: 3), leaseId: "leaseOld")
         probe.detach()
 
         #expect(result == .rejected(.network(.leaseExpired)))
-        #expect(probe.storeLockStates == [true])
-        #expect(probe.storedUpsertLockStates == [true])
-        #expect(probe.confirmLockStates == [false])
-        #expect(probe.scanStoredLockStates == [true])
-        #expect(probe.scanConfirmPendingLockStates == [true])
-        #expect(probe.scanConfirmedLockStates == [true])
-        #expect(probe.scanListAvailableLockStates == [true])
-        #expect(probe.deleteLockStates == [true])
+        #expect(probe.storeSnapshots.count == 1)
+        #expect(probe.storedUpsertSnapshots.count == 1)
+        #expect(probe.storeSnapshots[0].isHeld)
+        #expect(probe.storedUpsertSnapshots[0].isHeld)
+        let storeAcquisition = probe.storeSnapshots[0].acquisitionCount
+        #expect(probe.storedUpsertSnapshots[0].acquisitionCount == storeAcquisition)
+
+        #expect(probe.confirmSnapshots.count == 1)
+        #expect(!probe.confirmSnapshots[0].isHeld)
+
+        #expect(probe.scanStoredSnapshots.count == 1)
+        #expect(probe.scanConfirmPendingSnapshots.count == 1)
+        #expect(probe.scanConfirmedSnapshots.count == 1)
+        #expect(probe.scanListAvailableSnapshots.count == 1)
+        #expect(probe.deleteSnapshots.count == 1)
+        let cleanupAcquisition = probe.scanStoredSnapshots[0].acquisitionCount
+        #expect(cleanupAcquisition > storeAcquisition)
+        for snap in [
+            probe.scanStoredSnapshots[0],
+            probe.scanConfirmPendingSnapshots[0],
+            probe.scanConfirmedSnapshots[0],
+            probe.scanListAvailableSnapshots[0],
+            probe.deleteSnapshots[0],
+        ] {
+            #expect(snap.isHeld)
+            #expect(snap.acquisitionCount == cleanupAcquisition)
+        }
         #expect(cache.listAvailable().isEmpty)
     }
 
@@ -1105,8 +1151,12 @@ struct DownloadAcceptanceRunnerTests {
             return
         }
         #expect(file.id == 88)
-        #expect(probe.storeLockStates == [true])
-        #expect(probe.storedUpsertLockStates == [true])
-        #expect(probe.confirmLockStates == [false])
+        #expect(probe.storeSnapshots.count == 1)
+        #expect(probe.storedUpsertSnapshots.count == 1)
+        #expect(probe.storeSnapshots[0].isHeld)
+        #expect(probe.storedUpsertSnapshots[0].isHeld)
+        #expect(probe.storeSnapshots[0].acquisitionCount == probe.storedUpsertSnapshots[0].acquisitionCount)
+        #expect(probe.confirmSnapshots.count == 1)
+        #expect(!probe.confirmSnapshots[0].isHeld)
     }
 }

@@ -24,6 +24,31 @@ public enum AcceptanceResult: Equatable, Sendable {
     case rejected(AppError)
 }
 
+/// `NSLock` 轻量封装：每次加锁单调递增 `acquisitionCount`，供单测确定性断言
+/// 多步操作处于同一次未释放的持锁周期内（零 sleep、零调度竞态）。
+final class OwnershipLock: @unchecked Sendable {
+    private let raw = NSLock()
+    private let countLock = NSLock()
+    private var _acquisitionCount: UInt64 = 0
+
+    func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        raw.lock()
+        countLock.withLock { _acquisitionCount &+= 1 }
+        defer { raw.unlock() }
+        return try body()
+    }
+
+    func inspectForTesting() -> (isHeld: Bool, acquisitionCount: UInt64) {
+        if raw.try() {
+            let count = countLock.withLock { _acquisitionCount }
+            raw.unlock()
+            return (false, count)
+        }
+        let count = countLock.withLock { _acquisitionCount }
+        return (true, count)
+    }
+}
+
 public final class DownloadAcceptanceRunner: Sendable {
     private let api: any APIClient
     private let cache: any CacheManager
@@ -33,7 +58,7 @@ public final class DownloadAcceptanceRunner: Sendable {
     private let extractor: any ZipExtracting
     private let dataVerifier: any TrainingSetDataVerifying
     private let cleaner: any DownloadAcceptanceCleaning
-    let cacheOwnershipLock = NSLock()
+    let cacheOwnershipLock = OwnershipLock()
 
     public init(api: any APIClient,
                 cache: any CacheManager,
