@@ -65,8 +65,10 @@ public final class TrainingEngine {
     /// 是其已知投影。
     public private(set) var loadedReviewLossy = LossyDrawingArray(elements: [])
     /// P1a Task 12（Z1）：复盘加载来的隐藏原训练线 id 集（§11.5/D12）。save 路径原样传回，
-    /// 不得被默认 `[]` 覆盖已加载的隐藏态（codex R11-high）。P1a 只透传，hide/show 写入行为 = P5。
+    /// 不得被默认 `[]` 覆盖已加载的隐藏态（codex R11-high）。P5（D210）：`setReviewOriginalHidden` 与复盘撤销栈读写本数组。
     public private(set) var loadedReviewHiddenIds: [DrawingID] = []
+    /// P5（D210）：复盘持久化状态版本号（`reviewDrawings` / `loadedReviewHiddenIds` 变更时递增），触发复盘工作态自动保存与重绘。
+    public private(set) var reviewDrawingsRevision: Int = 0
     /// codex WB R7 finding 1：复盘加载来的 wrapper 顶层未知 key（原样字节，同 `loadedReviewHiddenIds`
     /// 范式）。save 路径原样传回、原样拼回磁盘，不得被默认 `[]` 覆盖已加载的未来数据。
     public private(set) var loadedReviewUnknownTopLevel: [ReviewArchiveWrapper.UnknownTopLevelEntry] = []
@@ -344,6 +346,8 @@ public final class TrainingEngine {
         loadedReviewHiddenIds = hiddenIds
         loadedReviewUnknownTopLevel = unknownTopLevel
         reviewDrawings = l.drawings
+        clearDrawingUndoStack()
+        reviewDrawingsRevision += 1
     }
     /// 兼容旧调用（纯已知，无 unknownRaw/hiddenIds）：包成 lossy 走 `setReviewLossy` 唯一实现。
     func setReviewDrawings(_ ds: [DrawingObject]) throws { setReviewLossy(try LossyDrawingArray(drawings: ds)) }
@@ -1163,8 +1167,17 @@ extension TrainingEngine {
     ///    不解决——本 PR 之前更差（根本没有删除 API），留待 PR-4/spec 在删除 UI 落地时一并处置。
     @discardableResult
     func deleteDrawing(id: DrawingID) -> Bool {
-        guard flow.mode != .review else { return false }   // ⓪（D34 纵深防御，SD-7）
         guard !id.isEmpty else { return false }
+        if flow.mode == .review {
+            let matches = reviewDrawings.indices.filter { reviewDrawings[$0].id == id }
+            guard matches.count == 1, let i = matches.first else { return false }
+            guard !reviewDrawings[i].locked else { return false }
+            let removed = reviewDrawings[i]
+            reviewDrawings.remove(at: i)
+            recordDrawingUndoDelta(.removed(before: removed, at: i))
+            reviewDrawingsRevision += 1
+            return true
+        }
         let matches = drawings.indices.filter { drawings[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return false }
         guard !drawings[i].locked else { return false }
@@ -1213,11 +1226,13 @@ extension TrainingEngine {
     ///   ④ `withStyle` 语义成立（D59：派生①②/归一化/可用性单点；水平线 `.segment` 恒不可渲染 → 拒）
     @discardableResult
     func updateDrawingStyle(id: DrawingID, style: DrawingDefaultStyle) -> Bool {
-        guard flow.mode != .review else { return false }                           // ⓪（D34 纵深防御）
+        let isReview = (flow.mode == .review)
+        let target = isReview ? reviewDrawings : drawings
+        let lossy = isReview ? loadedReviewLossy : loadedDrawingsLossy
         guard !id.isEmpty else { return false }                                   // ①（D66 非空）
-        let matches = drawings.indices.filter { drawings[$0].id == id }
+        let matches = target.indices.filter { target[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return false }      // ①（D66 唯一）
-        let old = drawings[i]
+        let old = target[i]
         guard !old.locked else { return false }                                    // ②（D60）
         // ②b 工具门（D61 同族，codex plan-R11-F1；位置由 R15-F2 从 withStyle 挪来）：本构建没写出样式
         //     矩阵的工具，我们不懂它的样式语义 → **只挡编辑，不挡新建/提交**。`.trend`/`.text` 是**已知**
@@ -1232,8 +1247,8 @@ extension TrainingEngine {
         //   finalize）在 2026-07-27 由 user 裁决**退回保守版**——它牵扯"哪些 key 用户改得到 / raw 里字色跟不
         //   跟随线色 / 选的新值是否等于 fallback"等一连串细分，且在本切片**没有任何用户可见效果**（要 PR-4
         //   接上 UI 才碰得到）。留待 PR-4 之前作为独立议题定稿。
-        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
-              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }
+        guard !lossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !lossy.hasKnownFutureFields(liveIds: [id]) else { return false }
         guard let updated = old.withStyle(style) else { return false }             // ④（D59/D58 引擎支）
         // D80（1b-ii PR-1）：**内容未变 = 零副作用**。样式控件在「当前值」上仍可点，
         // 重复点同一个颜色会走到这里且 `updated == old`。原先无条件 `drawingsRevision += 1`，
@@ -1242,9 +1257,15 @@ extension TrainingEngine {
         // 判据用 `DrawingObject.==`（含除 id 外全部内容分量，`locked` 也在内，Models.swift:366-375）。
         // 统一之后「`drawingsRevision` 递增 ⟺ 内容真的变了」成为不变量，PR-2 的入栈条件恰好等于它。
         guard updated != old else { return true }
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))       // D75
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))   // D75
+            drawingsRevision += 1
+        }
         return true
     }
 
@@ -1260,11 +1281,12 @@ extension TrainingEngine {
     ///    否则 Task 4 的守卫（`TrainingEngine.swift` 里非拷贝直传的 `locked:` 恰好 1 处）会误判。
     @discardableResult
     func setDrawingLocked(id: DrawingID, locked newLocked: Bool) -> Bool {
-        guard flow.mode != .review else { return false }                       // ⓪（D34）
+        let isReview = (flow.mode == .review)
+        let target = isReview ? reviewDrawings : drawings
         guard !id.isEmpty else { return false }                                // ①（D66 非空）
-        let matches = drawings.indices.filter { drawings[$0].id == id }
+        let matches = target.indices.filter { target[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return false }  // ①（D66 唯一）
-        let old = drawings[i]
+        let old = target[i]
         guard old.locked != newLocked else { return true }                     // D80：内容未变 → 零副作用
         // ⚠️ 参数内部名必须仍是 `newLocked`、且必须**就地构造不抽 helper** ——
         //    L12 守卫（TrainingEngineDrawingSessionTests.swift:992）数的是
@@ -1281,9 +1303,15 @@ extension TrainingEngine {
             text: old.text, fontSize: old.fontSize,
             textColorToken: old.textColorToken, textForm: old.textForm,
             tailAnchor: old.tailAnchor)
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))       // D75
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))   // D75
+            drawingsRevision += 1
+        }
         return true
     }
 
@@ -1304,15 +1332,17 @@ extension TrainingEngine {
     /// 夹回边界发生在界面层（D137）。
     @discardableResult
     func updateDrawingAnchor(id: DrawingID, anchorIndex: Int, anchor: DrawingAnchor) -> Bool {
-        guard flow.mode != .review else { return false }                       // ⓪
+        let isReview = (flow.mode == .review)
+        let target = isReview ? reviewDrawings : drawings
+        let lossy = isReview ? loadedReviewLossy : loadedDrawingsLossy
         guard !id.isEmpty else { return false }                                // ①
-        let matches = drawings.indices.filter { drawings[$0].id == id }
+        let matches = target.indices.filter { target[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return false }  // ①
-        let old = drawings[i]
+        let old = target[i]
         guard !old.locked else { return false }                                // ②
         guard DrawingStyleAvailability.isEditableToolType(old.toolType) else { return false }  // ②b
-        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
-              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }   // ③
+        guard !lossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !lossy.hasKnownFutureFields(liveIds: [id]) else { return false }   // ③
         guard old.anchors.indices.contains(anchorIndex) else { return false }  // ④
         guard anchor.period == old.period else { return false }                // ⑤
         var anchors = old.anchors
@@ -1333,9 +1363,15 @@ extension TrainingEngine {
         // ⑥ D80：**短路的条件是「相等」**（生产范式 `guard updated != old else { return true }`，`:1219`）。
         // ⛔ 写反成「不相等就短路」会恰好覆盖所有真正改变锚点的拖动 ⇒ 松手报成功却没写、线当场弹回。
         guard updated != old else { return true }
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            drawingsRevision += 1
+        }
         return true
     }
 
@@ -1343,15 +1379,17 @@ extension TrainingEngine {
     /// 6 道守卫与 `updateDrawingAnchor` 对齐；仅多要求 `anchors.count == old.anchors.count` 与全部同周期。
     @discardableResult
     func updateDrawingAnchors(id: DrawingID, anchors: [DrawingAnchor]) -> Bool {
-        guard flow.mode != .review else { return false }
+        let isReview = (flow.mode == .review)
+        let target = isReview ? reviewDrawings : drawings
+        let lossy = isReview ? loadedReviewLossy : loadedDrawingsLossy
         guard !id.isEmpty else { return false }
-        let matches = drawings.indices.filter { drawings[$0].id == id }
+        let matches = target.indices.filter { target[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return false }
-        let old = drawings[i]
+        let old = target[i]
         guard !old.locked else { return false }
         guard DrawingStyleAvailability.isEditableToolType(old.toolType) else { return false }
-        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
-              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }
+        guard !lossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !lossy.hasKnownFutureFields(liveIds: [id]) else { return false }
         guard anchors.count == old.anchors.count else { return false }
         guard anchors.allSatisfy({ $0.period == old.period }) else { return false }
         let updated = DrawingObject(
@@ -1365,9 +1403,15 @@ extension TrainingEngine {
             textColorToken: old.textColorToken, textForm: old.textForm,
             tailAnchor: old.tailAnchor)
         guard updated != old else { return true }
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            drawingsRevision += 1
+        }
         return true
     }
 
@@ -1381,16 +1425,18 @@ extension TrainingEngine {
     ///   ④ 3A：删前 `anchors.count > 2`（不得留下单锚折线）且 `anchorIndex` 越界保护
     @discardableResult
     func removeDrawingAnchor(id: DrawingID, anchorIndex: Int) -> Bool {
-        guard flow.mode != .review else { return false }
+        let isReview = (flow.mode == .review)
+        let target = isReview ? reviewDrawings : drawings
+        let lossy = isReview ? loadedReviewLossy : loadedDrawingsLossy
         guard !id.isEmpty else { return false }
-        let matches = drawings.indices.filter { drawings[$0].id == id }
+        let matches = target.indices.filter { target[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return false }
-        let old = drawings[i]
+        let old = target[i]
         guard !old.locked else { return false }
         guard old.toolType == .polyline,
               DrawingStyleAvailability.isEditableToolType(old.toolType) else { return false }
-        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
-              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return false }
+        guard !lossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !lossy.hasKnownFutureFields(liveIds: [id]) else { return false }
         guard old.anchors.count > 2, old.anchors.indices.contains(anchorIndex) else { return false }
 
         var anchors = old.anchors
@@ -1406,23 +1452,31 @@ extension TrainingEngine {
             textColorToken: old.textColorToken, textForm: old.textForm,
             tailAnchor: old.tailAnchor
         )
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            drawingsRevision += 1
+        }
         return true
     }
 
     private func editableTextDrawingIndex(id: DrawingID) -> Int? {
-        guard flow.mode != .review else { return nil }
+        let isReview = (flow.mode == .review)
+        let target = isReview ? reviewDrawings : drawings
+        let lossy = isReview ? loadedReviewLossy : loadedDrawingsLossy
         guard !id.isEmpty else { return nil }
-        let matches = drawings.indices.filter { drawings[$0].id == id }
+        let matches = target.indices.filter { target[$0].id == id }
         guard matches.count == 1, let i = matches.first else { return nil }
-        let old = drawings[i]
+        let old = target[i]
         guard !old.locked,
               old.toolType == .text,
               DrawingStyleAvailability.isEditableToolType(.text) else { return nil }
-        guard !loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [id]),
-              !loadedDrawingsLossy.hasKnownFutureFields(liveIds: [id]) else { return nil }
+        guard !lossy.hasKnownFutureEnumValues(liveIds: [id]),
+              !lossy.hasKnownFutureFields(liveIds: [id]) else { return nil }
         return i
     }
 
@@ -1431,7 +1485,8 @@ extension TrainingEngine {
     func updateDrawingText(id: DrawingID, text: String) -> Bool {
         guard let i = editableTextDrawingIndex(id: id) else { return false }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        let old = drawings[i]
+        let isReview = (flow.mode == .review)
+        let old = isReview ? reviewDrawings[i] : drawings[i]
         let updated = DrawingObject(
             id: old.id, toolType: old.toolType, anchors: old.anchors,
             isExtended: old.isExtended, panelPosition: old.panelPosition,
@@ -1444,9 +1499,15 @@ extension TrainingEngine {
             tailAnchor: old.tailAnchor
         )
         guard updated != old else { return true }
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            drawingsRevision += 1
+        }
         return true
     }
 
@@ -1460,7 +1521,8 @@ extension TrainingEngine {
         tailAnchor: DrawingAnchor?
     ) -> Bool {
         guard let i = editableTextDrawingIndex(id: id) else { return false }
-        let old = drawings[i]
+        let isReview = (flow.mode == .review)
+        let old = isReview ? reviewDrawings[i] : drawings[i]
         if let tailAnchor {
             guard tailAnchor.period == old.period, tailAnchor.price.isFinite else { return false }
         }
@@ -1479,9 +1541,15 @@ extension TrainingEngine {
             tailAnchor: tailAnchor
         )
         guard updated != old else { return true }
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            drawingsRevision += 1
+        }
         return true
     }
 
@@ -1489,7 +1557,8 @@ extension TrainingEngine {
     @discardableResult
     func updateDrawingTextGeometry(id: DrawingID, anchor: DrawingAnchor, tailAnchor: DrawingAnchor?) -> Bool {
         guard let i = editableTextDrawingIndex(id: id) else { return false }
-        let old = drawings[i]
+        let isReview = (flow.mode == .review)
+        let old = isReview ? reviewDrawings[i] : drawings[i]
         guard anchor.period == old.period, anchor.price.isFinite else { return false }
         if let tailAnchor {
             guard tailAnchor.period == old.period, tailAnchor.price.isFinite else { return false }
@@ -1506,22 +1575,30 @@ extension TrainingEngine {
             tailAnchor: tailAnchor
         )
         guard updated != old else { return true }
-        drawings[i] = updated
-        recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
-        drawingsRevision += 1
+        if isReview {
+            reviewDrawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            reviewDrawingsRevision += 1
+        } else {
+            drawings[i] = updated
+            recordDrawingUndoDelta(.replaced(before: old, after: updated, at: i))
+            drawingsRevision += 1
+        }
         return true
     }
 
-    /// review-redesign Task 10：复盘新画线唯一写入面——追加进 `reviewDrawings`（不触碰 `drawings`，
-    /// 不污染原训练记录）。`RenderStateBuilder.make` review 模式据此叠加 `drawings + reviewDrawings`。
-    /// **whole-branch codex R2-high：返回值 load-bearing** —— 未来做「删旧线 + append 新线」式编辑
-    /// （1b-i）的调用者必须先看返回值：返 `false`（被拒）时绝不能已经把旧线删了，否则静默丢线。
+    /// review-redesign Task 10 + P5 D16：复盘新画线唯一写入面——追加进 `reviewDrawings`（不触碰 `drawings`，
+    /// 并拒绝与 `drawings` 或 `reviewDrawings` 重名的 id）。
     @discardableResult
     func appendReviewDrawing(_ drawing: DrawingObject) -> Bool {
         guard isPeriodConsistent(drawing) else { return false }  // 1a-iv fail-closed：坏数据不入库
         guard isRenderableSubType(drawing) else { return false }  // D67：仅对水平工具拒 .segment 等恒不可渲染值（见 helper）
-        guard !drawing.id.isEmpty, !reviewDrawings.contains(where: { $0.id == drawing.id }) else { return false } // D66（对 reviewDrawings）
+        guard !drawing.id.isEmpty,
+              !drawings.contains(where: { $0.id == drawing.id }),
+              !reviewDrawings.contains(where: { $0.id == drawing.id }) else { return false } // D16/D66
         reviewDrawings.append(drawing)
+        recordDrawingUndoDelta(.inserted(after: drawing, at: reviewDrawings.count - 1))
+        reviewDrawingsRevision += 1
         return true
     }
 
@@ -1561,6 +1638,24 @@ extension TrainingEngine {
     func removeReviewDrawing(at index: Int) {
         precondition(reviewDrawings.indices.contains(index), "removeReviewDrawing index out of bounds")
         reviewDrawings.remove(at: index)
+        clearDrawingUndoStack()
+        reviewDrawingsRevision += 1
+    }
+
+    /// P5（D210）：单条原训练线永久隐藏 / 显示。只操作 `loadedReviewHiddenIds`，绝不触碰 `drawings`（原训练线只读）。
+    @discardableResult
+    public func setReviewOriginalHidden(_ id: DrawingID, hidden: Bool, recordUndo: Bool = true) -> Bool {
+        guard flow.mode == .review, !id.isEmpty else { return false }
+        guard drawings.contains(where: { $0.id == id }) else { return false }
+        let before = loadedReviewHiddenIds
+        let after = hidden ? (before.contains(id) ? before : before + [id]) : before.filter { $0 != id }
+        guard after != before else { return false }
+        loadedReviewHiddenIds = after
+        reviewDrawingsRevision += 1
+        if recordUndo {
+            recordReviewHiddenUndoDelta(.init(before: before, after: after))
+        }
+        return true
     }
 
     /// review-redesign Task 10：画线提交路由单一真相——`review` 模式写 `reviewDrawings`，其余
@@ -1740,11 +1835,10 @@ extension TrainingEngine {
     ///    纵深防御）——**不要**以为「今天复盘态底栏被另一条与撤销无关的渲染条件挡住了」就把这句省掉。
     ///    没有它，复盘模式下若栈非空，谓词会是 true 而动作恒 false = 按钮亮着但点了没反应，
     ///    正是本仓反复强调「不 ship 未接线按钮」要防的形态；渲染条件一旦被改动就直接可达。
-    var canUndoDrawing: Bool { flow.mode != .review && (drawingUndoEntry.map { !$0.isUndone } ?? false) }
+    var canUndoDrawing: Bool { drawingUndoEntry.map { !$0.isUndone } ?? false }
 
-    /// ⑤↪ 亮的条件（D78）：**不在复盘模式**、且存在一个**已被撤销**的栈顶。理由同上，刻意不对称。
-    /// ⚠️ 同 `canUndoDrawing` 上方那条注释：纵深防御，不要因为渲染条件"挡住了"就省掉这句。
-    var canRedoDrawing: Bool { flow.mode != .review && (drawingUndoEntry?.isUndone ?? false) }
+    /// ⑤↪ 亮的条件（D78）：存在一个**已被撤销**的栈顶。理由同上，刻意不对称。
+    var canRedoDrawing: Bool { drawingUndoEntry?.isUndone ?? false }
 
     /// 清空撤销栈。**两类调用者共用同一个函数**（语义都是"栈作废"）：
     ///   ① 会话状态**真翻转**时（D74 / D103，见 begin/end/cancel 三处）；
@@ -1832,11 +1926,22 @@ extension TrainingEngine {
         drawingUndoEntry = DrawingUndoEntry(drawingsDelta: delta, isUndone: false)
     }
 
-    /// ④↩：撤销一步。返回 `false` = 没做任何事（空栈 / 栈顶已撤销 / 复盘 / 陈旧栈项）。
+    private func recordReviewHiddenUndoDelta(_ delta: DrawingUndoEntry.HiddenIdsDelta) {
+        if drawingActionScope != nil {
+            drawingActionScope?.aborted = true
+            return
+        }
+        drawingUndoEntry = DrawingUndoEntry(
+            drawingsDelta: nil,
+            isUndone: false,
+            hiddenOriginalIdsDelta: delta
+        )
+    }
+
+    /// ④↩：撤销一步。返回 `false` = 没做任何事（空栈 / 栈顶已撤销 / 陈旧栈项）。
     /// **不接受任何外部参数** —— 这个签名本身就是信任边界（D76 / D79 第三条）。
     @discardableResult
     func undoDrawing() -> Bool {
-        guard flow.mode != .review else { return false }              // N-O：D34 纵深防御
         guard var entry = drawingUndoEntry, !entry.isUndone else { return false }
         guard applyUndoEntry(entry, direction: .undo) else { return false }   // 失败时它内部已作废栈
         entry.isUndone = true
@@ -1847,7 +1952,6 @@ extension TrainingEngine {
     /// ⑤↪：前进一步。**恒用 `after` 快照，绝不从当前默认样式 / 当前选中态重算**（D25 / D76）。
     @discardableResult
     func redoDrawing() -> Bool {
-        guard flow.mode != .review else { return false }
         guard var entry = drawingUndoEntry, entry.isUndone else { return false }
         guard applyUndoEntry(entry, direction: .redo) else { return false }
         entry.isUndone = false
@@ -1874,31 +1978,63 @@ extension TrainingEngine {
     /// ⚠️ **本函数自身绝不入栈**（D79 第三条）：不调 `recordDrawingUndoDelta`，也不经过四个写入 API。
     ///    否则「撤销一次锁定」会把这次撤销本身又推进栈里，第二次点 ↩ 的行为无法定义。
     private func applyUndoEntry(_ entry: DrawingUndoEntry, direction: DrawingUndoDirection) -> Bool {
+        let isReview = (flow.mode == .review)
+        if entry.hiddenOriginalIdsDelta != nil && !isReview {
+            clearDrawingUndoStack(); return false
+        }
         if let d = entry.drawingsDelta {
-            switch (d, direction) {
+            if isReview {
+                switch (d, direction) {
+                case (.inserted(let obj, let index), .undo), (.removed(let obj, let index), .redo):
+                    guard reviewDrawings.indices.contains(index), reviewDrawings[index].id == obj.id else {
+                        clearDrawingUndoStack(); return false
+                    }
+                    reviewDrawings.remove(at: index)
 
-            // 目标操作：remove(at: index)
-            case (.inserted(let obj, let index), .undo), (.removed(let obj, let index), .redo):
-                guard drawings.indices.contains(index), drawings[index].id == obj.id else {
-                    clearDrawingUndoStack(); return false
+                case (.inserted(let obj, let index), .redo), (.removed(let obj, let index), .undo):
+                    guard (0...reviewDrawings.count).contains(index),
+                          !drawings.contains(where: { $0.id == obj.id }),
+                          !reviewDrawings.contains(where: { $0.id == obj.id }) else {
+                        clearDrawingUndoStack(); return false
+                    }
+                    reviewDrawings.insert(obj, at: index)
+
+                case (.replaced(let before, let after, let index), _):
+                    let target = (direction == .undo) ? before : after
+                    guard reviewDrawings.indices.contains(index), reviewDrawings[index].id == target.id else {
+                        clearDrawingUndoStack(); return false
+                    }
+                    reviewDrawings[index] = target
                 }
-                drawings.remove(at: index)
+            } else {
+                switch (d, direction) {
 
-            // 目标操作：insert(obj, at: index)
-            case (.inserted(let obj, let index), .redo), (.removed(let obj, let index), .undo):
-                guard (0...drawings.count).contains(index),
-                      !drawings.contains(where: { $0.id == obj.id })          // 防 D66 的重复 id
-                else { clearDrawingUndoStack(); return false }
-                drawings.insert(obj, at: index)
+                // 目标操作：remove(at: index)
+                case (.inserted(let obj, let index), .undo), (.removed(let obj, let index), .redo):
+                    guard drawings.indices.contains(index), drawings[index].id == obj.id else {
+                        clearDrawingUndoStack(); return false
+                    }
+                    drawings.remove(at: index)
 
-            // 目标操作：drawings[index] = obj
-            case (.replaced(let before, let after, let index), _):
-                let target = (direction == .undo) ? before : after
-                guard drawings.indices.contains(index), drawings[index].id == target.id else {
-                    clearDrawingUndoStack(); return false
+                // 目标操作：insert(obj, at: index)
+                case (.inserted(let obj, let index), .redo), (.removed(let obj, let index), .undo):
+                    guard (0...drawings.count).contains(index),
+                          !drawings.contains(where: { $0.id == obj.id })          // 防 D66 的重复 id
+                    else { clearDrawingUndoStack(); return false }
+                    drawings.insert(obj, at: index)
+
+                // 目标操作：drawings[index] = obj
+                case (.replaced(let before, let after, let index), _):
+                    let target = (direction == .undo) ? before : after
+                    guard drawings.indices.contains(index), drawings[index].id == target.id else {
+                        clearDrawingUndoStack(); return false
+                    }
+                    drawings[index] = target
                 }
-                drawings[index] = target
             }
+        }
+        if let h = entry.hiddenOriginalIdsDelta {
+            loadedReviewHiddenIds = (direction == .undo) ? h.before : h.after
         }
 
         // D102：本局默认与那条线是**同一个动作**的两半，一并回滚 / 一并重做。
@@ -1910,7 +2046,11 @@ extension TrainingEngine {
         if let tdd = entry.textDefaultDelta {
             drawingSession.setTextDefaultStyle(direction == .undo ? tdd.before : tdd.after)
         }
-        drawingsRevision += 1     // 照常触发 autosave（D56：与四个写入 API 同一个 dirty 信号）
+        if isReview {
+            reviewDrawingsRevision += 1
+        } else {
+            drawingsRevision += 1     // 照常触发 autosave（D56：与四个写入 API 同一个 dirty 信号）
+        }
         return true
     }
 }

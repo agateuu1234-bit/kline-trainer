@@ -799,10 +799,11 @@ struct TrainingEngineDrawingSessionTests {
         #expect(engine.appendDrawing(makeHLine(id: "A", candleIndex: 4, price: 11)) == false)
         #expect(engine.drawings.count == 1)
         #expect(engine.drawingsRevision == after1)
-        // review 侧独立判 reviewDrawings：同 id "A" 在 review 侧应可接受（不同数组）
-        #expect(engine.appendReviewDrawing(makeHLine(id: "A", candleIndex: 5, price: 12)) == true)
-        // review 侧再来一条同 id → 拒
-        #expect(engine.appendReviewDrawing(makeHLine(id: "A", candleIndex: 6, price: 13)) == false)
+        // D16：review 侧拒与 original drawings 重名的 id；未冲突的 id 允许并彼此独立去重
+        #expect(engine.appendReviewDrawing(makeHLine(id: "A", candleIndex: 5, price: 12)) == false)
+        #expect(engine.reviewDrawings.isEmpty)
+        #expect(engine.appendReviewDrawing(makeHLine(id: "REV-A", candleIndex: 5, price: 12)) == true)
+        #expect(engine.appendReviewDrawing(makeHLine(id: "REV-A", candleIndex: 6, price: 13)) == false)
         #expect(engine.reviewDrawings.count == 1)
     }
 
@@ -939,18 +940,18 @@ struct TrainingEngineDrawingSessionTests {
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 
-    @Test("SD-7/D34 纵深防御: 复盘模式下 updateDrawingStyle 恒 fail（drawings = 已归档 record 的原训练线）")
-    @MainActor func updateRefusedInReviewMode() throws {
+    @Test("P5/D5: 复盘模式下 updateDrawingStyle 拒绝 original drawings，允许 reviewDrawings 且不碰原线")
+    @MainActor func updateRefusedForOriginalAllowedForReviewInReviewMode() throws {
         let e = TrainingEngine.preview(mode: .review)
-        #expect(e.appendDrawing(makeStyledHLine(id: "A", thickness: 1)) == true)   // 造出「归档线」状态
+        #expect(e.appendDrawing(makeStyledHLine(id: "A", thickness: 1)) == true)   // original 归档线
         let before = e.drawings
         let rev = e.drawingsRevision
         #expect(e.updateDrawingStyle(id: "A", style: styleFixture(.straight, .dash1, 5)) == false)
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
-        // 反向对照：同样的调用在 normal 模式成功（防「一律拒绝」）
-        let n = TrainingEngine.preview(mode: .normal)
-        #expect(n.appendDrawing(makeStyledHLine(id: "A", thickness: 1)) == true)
-        #expect(n.updateDrawingStyle(id: "A", style: styleFixture(.straight, .dash1, 5)) == true)
+        #expect(e.appendReviewDrawing(makeStyledHLine(id: "R1", thickness: 1)) == true)
+        #expect(e.updateDrawingStyle(id: "R1", style: styleFixture(.straight, .dash1, 5)) == true)
+        #expect(e.reviewDrawings.first(where: { $0.id == "R1" })?.thickness == 5)
+        expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 
     // MARK: 源码守卫扫描器 —— **Task 2 已建**（`Tests/.../SourceGuardScanner.swift` 的顶层函数），本文件直接调用：
@@ -1060,7 +1061,7 @@ struct TrainingEngineDrawingSessionTests {
     /// ⚠️ 必须排除 `reviewDrawings`：它以**子串**形式包含 `drawings`，朴素计数会把复盘侧写入
     ///    算进来（假阳性）；而为了迁就它去放宽判据，又会让真正的新写入面溜过去。
     ///    故判据 = 「`drawings` 紧邻的前一个字符不是标识符字符」，与 `bareIdentifierReferences` 同款边界法。
-    @Test("L12b: TrainingEngine 里 drawings 的结构性写入点恰好 13 处（穷尽性，多一处即红）")
+    @Test("L12b: TrainingEngine 里 drawings 的结构性写入点恰好 16 处（穷尽性，多一处即红）")
     @MainActor func engineDrawingsWriteSurfaceIsExhaustive() throws {
         let code = try squeezedSource(trainingEnginePath)
         let n = engineDrawingsStructuralWrites(code)
@@ -1208,17 +1209,18 @@ struct TrainingEngineDrawingSessionTests {
         #expect(!text.contains("futureNeon"))
     }
 
-    @Test("SD-7/D34 纵深防御: 复盘模式下 deleteDrawing(id:) 恒 fail + normal 模式反向对照")
-    @MainActor func deleteRefusedInReviewMode() throws {
+    @Test("P5/D5: 复盘模式下 deleteDrawing(id:) 拒绝 original drawings，允许未锁定 reviewDrawings")
+    @MainActor func deleteRefusedForOriginalAllowedForReviewInReviewMode() throws {
         let e = TrainingEngine.preview(mode: .review)
         #expect(e.appendDrawing(makeStyledHLine(id: "A")) == true)
         let before = e.drawings
         let rev = e.drawingsRevision
         #expect(e.deleteDrawing(id: "A") == false)
-        expectDrawingsUnchanged(e, before, revisionBefore: rev)   // 归档线仍在、id 未被改写
-        let n = TrainingEngine.preview(mode: .normal)
-        #expect(n.appendDrawing(makeStyledHLine(id: "A")) == true)
-        #expect(n.deleteDrawing(id: "A") == true)            // 反向对照
+        expectDrawingsUnchanged(e, before, revisionBefore: rev)
+        #expect(e.appendReviewDrawing(makeStyledHLine(id: "R1")) == true)
+        #expect(e.deleteDrawing(id: "R1") == true)
+        #expect(e.reviewDrawings.isEmpty)
+        expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 
     @Test("N19a: deleteDrawing(id:) 非 public + Sources/ 中恰好 1 处调用（PR-4 已接线，路由=唯一调用点）")
@@ -1349,13 +1351,17 @@ struct TrainingEngineDrawingSessionTests {
         #expect(e.drawingsRevision == rev + 1)
     }
 
-    @Test("L3 门⓪: 复盘模式恒拒，drawings 与 revision 都不动")
-    @MainActor func setLockedRejectedInReview() throws {
+    @Test("L3 门⓪(P5/D5): 复盘模式拒绝 original drawings 锁定，允许 reviewDrawings 锁定且不动 drawings")
+    @MainActor func setLockedRefusedForOriginalAllowedForReviewInReview() throws {
         let e = TrainingEngine.preview(mode: .review)   // 既有形态，同 :893 / :1066
         #expect(e.appendDrawing(makeHorizontalDrawing(id: "L3")))
         let before = e.drawings
         let rev = e.drawingsRevision
         #expect(e.setDrawingLocked(id: "L3", locked: true) == false)
+        expectDrawingsUnchanged(e, before, revisionBefore: rev)
+        #expect(e.appendReviewDrawing(makeHorizontalDrawing(id: "RL3")))
+        #expect(e.setDrawingLocked(id: "RL3", locked: true) == true)
+        #expect(e.reviewDrawings.first(where: { $0.id == "RL3" })?.locked == true)
         expectDrawingsUnchanged(e, before, revisionBefore: rev)
     }
 
