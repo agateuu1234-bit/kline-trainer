@@ -704,8 +704,11 @@ extension DrawingTapHitShieldTests {
     func togglingPositionClearsStaleShieldExactly() throws {
         let (lowerHandle, engine) = makeDrawingActiveChart(
             panel: .lower, bounds: CGRect(x: 0, y: 0, width: shieldTestPanelWidth, height: shieldTestTallPanelHeight))
-        // ① 下半区：下面板有盾、上面板无盾。记下旧盾中点，稍后拿它做差分。
-        renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
+        // ① 复用同一 live ImageRenderer 实例（保留 ChartPanelsContainer @State stylePanelChartFrame），
+        //    先渲染下半区：下面板有盾、上面板无盾。记下旧盾中点，稍后拿它做差分。
+        let renderer = ImageRenderer(content: TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .bottom))
+        renderer.scale = 1
+        _ = renderer.uiImage
         let oldShield = try #require(shieldRectOf(engine, 1), "下半区时下面板必须有盾")
         // 实测发现（同 upperPanelShieldBlocksOtherwiseCommittingTap 的既有教训）：本 fixture 下盾是
         // 贴底 400pt 面板的下半段，raw shield.mid 落在 mainChart(60%) 之外——采样点须取「盾 ∩ 可落线区」
@@ -718,11 +721,32 @@ extension DrawingTapHitShieldTests {
         lowerHandle.handleDrawingTapForTesting(at: pInOldShield)
         #expect(engine.drawings.count == c0, "装盾时该点竟然落了线 —— 盾没生效，后续差分无意义")
 
-        // ② 切到上半区：下面板盾必须精确清零，且同一个点现在能落线（证明旧盾真没了）。
-        renderAndConverge(TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .top))
+        // ② 模拟 TrainingView.onChange(of: stylePanelPosition) 先置两面板 .pending，
+        //    再在同一 live 容器切到上半区：下面板盾必须精确清零，且同一个点首击立刻落线。
+        engine.drawingSession.setStylePanelVisible(true)
+        renderer.content = TallPanelsShellLayout(engine: engine, typeRowExpanded: true, stylePanelPosition: .top)
+        _ = renderer.uiImage
         #expect(engine.drawingSession.shield[1] == .unshielded, "切到上半区后下面板未回到 .unshielded = stale shield 死区")
+        #expect(shieldRectOf(engine, 0) != nil, "切到上半区后上面板必须装盾")
         lowerHandle.handleDrawingTapForTesting(at: pInOldShield)
-        #expect(engine.drawings.count == c0 + 1, "旧盾位置仍落不了线 —— 残留屏蔽（下半 K 线死区）")
+        #expect(engine.drawings.count == c0 + 1, "旧盾位置首击仍落不了线 —— 残留屏蔽（下半 K 线死区）")
+
+        // ③ 切换波浪尺在下面板连续点 3 下（首击就点在原底栏盾中点），均须零吞点直接落锚并提交波浪尺。
+        DrawingEditRouter.selectOrToggleTool(.wave, engine: engine)
+        let vp = lowerHandle.renderState.viewport
+        let mapper = CoordinateMapper(viewport: vp, displayScale: lowerHandle.kLineView.traitCollection.displayScale)
+        let waveY2 = abs(pInOldShield.y - (vp.mainChartFrame.minY + 24)) > 15
+            ? (vp.mainChartFrame.minY + 24) : (vp.mainChartFrame.maxY - 24)
+        let waveP2 = CGPoint(x: mapper.indexToX(vp.startIndex + min(4, max(0, vp.visibleCount - 1))), y: waveY2)
+        let waveP3 = CGPoint(x: mapper.indexToX(vp.startIndex + min(8, max(0, vp.visibleCount - 1))), y: vp.mainChartFrame.midY)
+        let countBeforeWave = engine.drawings.count
+        lowerHandle.handleDrawingTapForTesting(at: pInOldShield)
+        #expect(engine.drawingSession.pendingAnchors.count == 1, "⇅ 切到上方后，下面板波浪尺首击被吞")
+        lowerHandle.handleDrawingTapForTesting(at: waveP2)
+        #expect(engine.drawingSession.pendingAnchors.count == 2, "波浪尺第 2 击被吞")
+        lowerHandle.handleDrawingTapForTesting(at: waveP3)
+        #expect(engine.drawings.count == countBeforeWave + 1 && engine.drawings.last?.toolType == .wave,
+                "波浪尺第 3 击后应提交波浪尺，无吞点死区")
     }
 
     /// codex R2-medium：`.pending` 唯一的解锁路径是三条 `onPreferenceChange`，而 SwiftUI 只在**新值≠旧值**
@@ -839,6 +863,10 @@ extension DrawingTapHitShieldTests {
                 "缺 .task(id: stylePanelPosition) —— 几何不变时切上/下半区会永久卡 .pending")
         #expect(tv.contains(".task(id: stylePanelVisible) { refreshShields() }"),
                 "缺 .task(id: stylePanelVisible) —— 几何不变时切面板可见性会永久卡 .pending")
+        #expect(tv.contains(".id(stylePanelPosition)"),
+                "缺 .id(stylePanelPosition) —— GeometryReader 仅原点改变时可能不重测导致旧半区残留盾")
+        #expect(tv.contains(".onGeometryChange(for: CGRect.self)"),
+                "缺 .onGeometryChange(for: CGRect.self) —— 样式面板在 chart 坐标系内平移未触发盾重算")
     }
 
     @Test("P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾")

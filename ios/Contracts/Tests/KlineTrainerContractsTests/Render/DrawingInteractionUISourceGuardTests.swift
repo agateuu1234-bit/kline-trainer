@@ -104,20 +104,17 @@ struct DrawingInteractionUISourceGuardTests {
             "前景色不是绑 isLit 的三元——被硬编码成常量，图标会恒亮/恒灭")
     }
 
-    @Test("P5：DrawingBottomBar 支持复盘 6 键 + ⚙（含 Key 6 隐藏/显示 + 长按全显全隐浮层），折线画制底栏保持 4 键")
+    @Test("P5：DrawingBottomBar 支持复盘 6 键 + ⚙（含 Key 6 原生 Menu 短按隐藏/长按全显全隐），折线画制底栏保持 4 键")
     func bottomBarHasExactlyFiveKeys() throws {
         let fullBar = try code("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
         let splitRange = try #require(fullBar.range(of: squeeze("struct PolylineDraftBottomBar")),
                                       "找不到 PolylineDraftBottomBar 定义")
-        let menuRange = try #require(fullBar.range(of: squeeze("struct ReviewBulkHideMenu")),
-                                     "找不到 ReviewBulkHideMenu 定义")
         let bar = String(fullBar[..<splitRange.lowerBound])
-        let draftBar = String(fullBar[splitRange.upperBound..<menuRange.lowerBound])
-        let bulkMenu = String(fullBar[menuRange.lowerBound...])
+        let draftBar = String(fullBar[splitRange.upperBound...])
         let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
-        // 结构计数（5 基础操作 + 可选复盘第 6 键 隐藏/显示 + 右侧 ⚙ 设置 = 7 个 Button）
-        #expect(bar.components(separatedBy: "Button").count - 1 == 7,
-                "DrawingBottomBar 按钮数应为 7（5 操作 + 复盘隐藏/显示 + ⚙）")
+        // 结构计数（5 基础操作 + 复盘第 6 键 Menu 内 2 个按钮（全部显示/全部隐藏） + 右侧 ⚙ 设置 = 8 个 Button）
+        #expect(bar.components(separatedBy: "Button").count - 1 == 8,
+                "DrawingBottomBar 按钮数应为 8（5 操作 + Menu 内 2 项 + ⚙）")
         #expect(bar.contains("typeEnabled"), "类型键必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!typeEnabled)")))
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
@@ -135,14 +132,17 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(bar.contains(squeeze(".disabled(!redoEnabled)")))
         #expect(bar.contains("showsHideKey"), "复盘隐藏键必须由 showsHideKey 控制显隐")
         #expect(bar.contains("hideTapEnabled") && bar.contains("bulkHideMenuEnabled"))
-        // Key 6 长按菜单独立可用性：不得在挂长按手势的按钮/容器上直接加 .disabled(!hideTapEnabled)
+        // Key 6 采用原生 Menu(..., primaryAction:)：短按走 primaryAction，长按原生弹菜单（避免 .bordered Button 吞 LongPressGesture）
+        #expect(bar.contains(squeeze("Menu {")) && bar.contains(squeeze("} primaryAction: {")),
+                "Key 6 必须使用原生 Menu + primaryAction 实现长按弹菜单与短按触发")
+        #expect(!bar.contains("LongPressGesture"),
+                "Key 6 不得再在 .bordered Button 上叠 LongPressGesture（真机手势竞争失效）")
         #expect(!bar.contains(squeeze(".disabled(!hideTapEnabled)")),
                 "Key 6 不得用 .disabled(!hideTapEnabled) 阻断长按全显/全隐菜单")
-        #expect(bar.contains(squeeze(".onChange(of: showingBulkHideMenu)")) &&
-                bar.contains(squeeze("suppressNextHideTap = false")),
-                "Key 6 必须在批量隐藏浮层关闭时复位 suppressNextHideTap，防止取消 touch-up 后吞掉下一次短按")
-        #expect(bulkMenu.components(separatedBy: "Button").count - 1 == 2,
-                "ReviewBulkHideMenu 按钮数不是 2（全部显示/全部隐藏）")
+        #expect(bar.contains(squeeze(".disabled(!hideTapEnabled && !bulkHideMenuEnabled)")),
+                "Key 6 必须仅在短按与批量菜单均不可用时禁用")
+        #expect(bar.contains("onToggleHide()") && bar.contains("onRevealAllOriginals()") && bar.contains("onHideAllOriginals()"),
+                "Key 6 的短按与两个批量动作必须全部接线")
         // 折线画制 4 键底栏
         #expect(draftBar.components(separatedBy: "Button").count - 1 == 4,
                 "折线画制底栏按钮数不是 4（取消划线/完成划线/回退/前进）")
@@ -167,7 +167,7 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(barRaw.contains("Image(systemName: \"arrow.uturn.forward\")"), "⑤↪ 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"前进\")"))
         #expect(barRaw.contains("hideKeyShowsUnhide ? \"显示\" : \"隐藏\""))
-        #expect(barRaw.contains("Text(\"全部显示\")") && barRaw.contains("Text(\"全部隐藏\")"))
+        #expect(barRaw.contains("Button(\"全部显示\")") && barRaw.contains("Button(\"全部隐藏\")"))
         #expect(barRaw.contains("Image(systemName: \"gearshape\")"), "⑥⚙ 设置键未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"画线设置\")"))
         for label in ["取消划线", "完成划线", "回退", "前进"] {

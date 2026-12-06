@@ -972,8 +972,22 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
                     // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
                     //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
-                    .background(GeometryReader { g in Color.clear
-                        .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart"))) })
+                    .background(
+                        GeometryReader { g in
+                            Color.clear
+                                .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart")))
+                        }
+                        .id(stylePanelPosition)
+                    )
+                    // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
+                    // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
+                    // 杜绝 ⇅ 切换后 stylePanelChartFrame 滞留旧半区、在下面板留下隐形残留盾。
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named("chart"))
+                    } action: { newFrame in
+                        stylePanelChartFrame = newFrame
+                        refreshShields()
+                    }
                     // 离屏边距加在测量之后 → 只影响面板摆放位置，不进盾（无看不见的死条）。
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)

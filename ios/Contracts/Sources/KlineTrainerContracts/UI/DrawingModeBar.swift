@@ -37,11 +37,8 @@ struct DrawingBottomBar: View {
     var settingsEnabled: Bool = true
     var onToggleSettings: () -> Void = {}
 
-    @State private var showingBulkHideMenu = false
-    @State private var suppressNextHideTap = false
-
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: showsHideKey ? 4 : 6) {
             Button { typeRowExpanded.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "minus")   // 与类型行水平线图标一致（DrawingTypeOverlay）
@@ -67,44 +64,28 @@ struct DrawingBottomBar: View {
                 .accessibilityLabel("前进")
                 .disabled(!redoEnabled)
             if showsHideKey {
-                Button {
-                    if suppressNextHideTap {
-                        suppressNextHideTap = false
-                        return
+                Menu {
+                    Button("全部显示") {
+                        guard bulkHideMenuEnabled else { return }
+                        onRevealAllOriginals()
                     }
-                    guard hideTapEnabled else { return }
-                    onToggleHide()
+                    Button("全部隐藏") {
+                        guard bulkHideMenuEnabled else { return }
+                        onHideAllOriginals()
+                    }
                 } label: {
                     Image(systemName: hideKeyShowsUnhide ? "eye" : "eye.slash")
                         .opacity(hideTapEnabled ? 1.0 : 0.45)
+                } primaryAction: {
+                    guard hideTapEnabled else { return }
+                    onToggleHide()
                 }
+                .menuOrder(.fixed)
+                .menuIndicator(.hidden)
                 .accessibilityLabel(hideKeyShowsUnhide ? "显示" : "隐藏")
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                        guard bulkHideMenuEnabled else { return }
-                        suppressNextHideTap = true
-                        showingBulkHideMenu = true
-                    }
-                )
-                .popover(isPresented: $showingBulkHideMenu, arrowEdge: .bottom) {
-                    ReviewBulkHideMenu(
-                        onRevealAll: {
-                            showingBulkHideMenu = false
-                            onRevealAllOriginals()
-                        },
-                        onHideAll: {
-                            showingBulkHideMenu = false
-                            onHideAllOriginals()
-                        }
-                    )
-                }
-                .onChange(of: showingBulkHideMenu) { _, isPresented in
-                    if !isPresented {
-                        suppressNextHideTap = false
-                    }
-                }
+                .disabled(!hideTapEnabled && !bulkHideMenuEnabled)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: showsHideKey ? 0 : 4)
             Button(action: onToggleSettings) { Image(systemName: "gearshape") }
                 .accessibilityLabel("画线设置")
                 .disabled(!settingsEnabled)
@@ -112,7 +93,7 @@ struct DrawingBottomBar: View {
         .buttonStyle(.bordered)
         .controlSize(.regular)
         .font(.system(size: 14).weight(.semibold))
-        .padding(.horizontal, 12)
+        .padding(.horizontal, showsHideKey ? 8 : 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
@@ -167,38 +148,6 @@ struct PolylineDraftBottomBar: View {
         .frame(maxWidth: .infinity)
         .frame(height: BottomBarMetrics.height)
         .background(.bar, ignoresSafeAreaEdges: .bottom)
-    }
-}
-
-/// P5（D17）：长按复盘底栏第 6 键弹出的轻量批量覆盖菜单（仅控制 UI 临时视图覆盖，不脏化存档）。
-struct ReviewBulkHideMenu: View {
-    let onRevealAll: () -> Void
-    let onHideAll: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button { onRevealAll() } label: {
-                Text("全部显示")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 10)
-            }
-            .buttonStyle(.plain)
-
-            Divider()
-
-            Button { onHideAll() } label: {
-                Text("全部隐藏")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 10)
-            }
-            .buttonStyle(.plain)
-        }
-        .font(.system(size: 14, weight: .medium))
-        .padding(6)
-        .frame(minWidth: 120)
-        .presentationCompactAdaptation(.popover)
     }
 }
 #endif
