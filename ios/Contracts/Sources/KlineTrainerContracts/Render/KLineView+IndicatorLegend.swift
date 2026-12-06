@@ -151,7 +151,23 @@ extension KLineView {
             let color = IndicatorColorPalette.uiColor(item.resolvedColor(for: scheme))
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = (item.text as NSString).size(withAttributes: attrs)
-            if cursorX + size.width > maxX { break }
+            if cursorX + size.width > maxX {
+                if cursorX == origin.x {
+                    let style = NSMutableParagraphStyle()
+                    style.lineBreakMode = .byTruncatingTail
+                    let truncatedAttrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: color,
+                        .paragraphStyle: style
+                    ]
+                    let maxWidth = max(0, maxX - origin.x)
+                    (item.text as NSString).draw(
+                        in: CGRect(x: origin.x, y: origin.y, width: maxWidth, height: ceil(size.height)),
+                        withAttributes: truncatedAttrs
+                    )
+                }
+                break
+            }
             (item.text as NSString).draw(at: CGPoint(x: cursorX, y: origin.y), withAttributes: attrs)
             cursorX += size.width + 8
         }

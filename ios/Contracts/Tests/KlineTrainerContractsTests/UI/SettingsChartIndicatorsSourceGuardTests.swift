@@ -157,6 +157,35 @@ struct SettingsChartIndicatorsSourceGuardTests {
         """
         #expect(Self.validateBindingCalls(in: goodViewWithLocalAlias, fileLabel: "goodViewWithLocalAlias").isEmpty)
 
+        let badNestedLeak = """
+        struct BadNestedView: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let current = true
+                Toggle(isOn: Binding(
+                    get: { current },
+                    set: { val in [val].forEach { onMutate in _ = onMutate }; onMutate(val) }
+                ))
+            }
+        }
+        """
+        #expect(!Self.validateBindingCalls(in: badNestedLeak, fileLabel: "badNestedLeak").isEmpty)
+
+        let goodNestedWithOuterLocal = """
+        struct GoodNestedView: View {
+            let onMutate: (Bool) -> Void
+            var body: some View {
+                let current = true
+                let mutate = onMutate
+                Toggle(isOn: Binding(
+                    get: { current },
+                    set: { val in [val].forEach { onMutate in mutate(onMutate) }; mutate(val) }
+                ))
+            }
+        }
+        """
+        #expect(Self.validateBindingCalls(in: goodNestedWithOuterLocal, fileLabel: "goodNestedWithOuterLocal").isEmpty)
+
         let goodProjected = "Toggle(isOn: $draftConfig.main.nakedMode)"
         #expect(Self.validateBindingCalls(in: goodProjected, fileLabel: "goodDollar").isEmpty)
     }
@@ -244,26 +273,25 @@ struct SettingsChartIndicatorsSourceGuardTests {
             }
             return nil
         }
-        if containsNonParameterMemberAccess(body, visibleLocals: visibleLocals) {
+        if containsNonParameterMemberAccess(inClosure: closure, visibleLocals: visibleLocals) {
             return "Binding(\(label):) 闭包禁止隐式捕获 View 成员"
         }
-        if let bareViolation = firstImplicitBareIdentifier(inClosureBody: body, visibleLocals: visibleLocals) {
+        if let bareViolation = firstImplicitBareIdentifier(inClosure: closure, visibleLocals: visibleLocals) {
             return "Binding(\(label):) 闭包禁止隐式捕获或调用 View 成员 `\(bareViolation)`"
         }
         return nil
     }
 
-    private static func containsNonParameterMemberAccess(_ body: String, visibleLocals: Set<String>) -> Bool {
-        let closureLocals = visibleLocals.union(BindingLexicalAnalyzer.collectClosureHeaderAndLocalBindings(in: body))
-        let chars = Array(body)
-        var i = 0
-        while i < chars.count {
+    private static func containsNonParameterMemberAccess(inClosure closure: String, visibleLocals: Set<String>) -> Bool {
+        let chars = Array(closure)
+        var i = 1
+        while i < chars.count - 1 {
             if chars[i] == "." {
                 var end = i + 1
-                while end < chars.count, isIdentChar(chars[end]) { end += 1 }
+                while end < chars.count - 1, isIdentChar(chars[end]) { end += 1 }
                 let after = end > i + 1 ? String(chars[(i + 1)..<end]) : ""
                 var chainStart = i - 1
-                while chainStart >= 0, isIdentChar(chars[chainStart]) || chars[chainStart] == "." {
+                while chainStart >= 1, isIdentChar(chars[chainStart]) || chars[chainStart] == "." {
                     chainStart -= 1
                 }
                 let rootIdx = chainStart + 1
@@ -274,7 +302,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
                 let isLeadingEnumShorthand = (i == rootIdx) && !precededByDollar
                 if !isLeadingEnumShorthand && !precededByDollar && !chainRoot.isEmpty {
                     let isUpperStatic = chainRoot.first?.isUppercase == true
-                    if !isUpperStatic && !closureLocals.contains(chainRoot) && !after.isEmpty { return true }
+                    let activeLocals = visibleLocals.union(BindingLexicalAnalyzer.visibleLocals(in: chars, at: rootIdx))
+                    if !isUpperStatic && !activeLocals.contains(chainRoot) && !after.isEmpty { return true }
                 }
             }
             i += 1
@@ -282,30 +311,30 @@ struct SettingsChartIndicatorsSourceGuardTests {
         return false
     }
 
-    private static func firstImplicitBareIdentifier(inClosureBody body: String, visibleLocals: Set<String>) -> String? {
-        let allowed = visibleLocals
-            .union(BindingLexicalAnalyzer.collectClosureHeaderAndLocalBindings(in: body))
-            .union(BindingLexicalAnalyzer.swiftNonCaptureKeywords)
-        let chars = Array(body)
-        var i = 0
+    private static func firstImplicitBareIdentifier(inClosure closure: String, visibleLocals: Set<String>) -> String? {
+        let chars = Array(closure)
+        var i = 1
         var parenDepth = 0
-        while i < chars.count {
+        while i < chars.count - 1 {
             let ch = chars[i]
             if ch == "(" { parenDepth += 1; i += 1; continue }
             if ch == ")" { parenDepth = max(0, parenDepth - 1); i += 1; continue }
             guard BindingLexicalAnalyzer.isIdentStartChar(ch) else { i += 1; continue }
             var end = i + 1
-            while end < chars.count, isIdentChar(chars[end]) { end += 1 }
+            while end < chars.count - 1, isIdentChar(chars[end]) { end += 1 }
             let token = String(chars[i..<end])
-            let prevNonDot = i == 0 || (chars[i - 1] != "." && chars[i - 1] != "$")
+            let prevNonDot = chars[i - 1] != "." && chars[i - 1] != "$"
             let isUpperType = token.first?.isUppercase == true
             var afterCursor = end
-            while afterCursor < chars.count, chars[afterCursor] == " " || chars[afterCursor] == "\n" {
+            while afterCursor < chars.count - 1, chars[afterCursor] == " " || chars[afterCursor] == "\n" {
                 afterCursor += 1
             }
-            let isArgLabel = parenDepth > 0 && afterCursor < chars.count && chars[afterCursor] == ":"
-            if prevNonDot && !isUpperType && !isArgLabel && !allowed.contains(token) {
-                return token
+            let isArgLabel = parenDepth > 0 && afterCursor < chars.count - 1 && chars[afterCursor] == ":"
+            let isKeyword = BindingLexicalAnalyzer.swiftNonCaptureKeywords.contains(token)
+            let isDeclTarget = BindingLexicalAnalyzer.isDeclarationTarget(chars: chars, tokenStart: i)
+            if prevNonDot && !isUpperType && !isArgLabel && !isKeyword && !isDeclTarget {
+                let activeLocals = visibleLocals.union(BindingLexicalAnalyzer.visibleLocals(in: chars, at: i))
+                if !activeLocals.contains(token) { return token }
             }
             i = end
         }

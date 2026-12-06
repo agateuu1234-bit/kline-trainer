@@ -6,7 +6,7 @@ enum BindingLexicalAnalyzer {
         "switch", "case", "default", "where", "as", "is", "try", "catch", "throw",
         "throws", "rethrows", "true", "false", "nil", "self", "Self", "super",
         "mutating", "nonmutating", "async", "await", "do", "break", "continue",
-        "fallthrough", "inout", "some", "any"
+        "fallthrough", "inout", "some", "any", "_"
     ]
 
     private static let typeDeclKeywords: Set<String> = [
@@ -25,30 +25,16 @@ enum BindingLexicalAnalyzer {
         c.isLetter || c.isNumber || c == "_"
     }
 
-    static func collectClosureHeaderAndLocalBindings(in body: String) -> Set<String> {
-        let chars = Array(body)
-        var result = extractClosureParameters(chars: chars, openBraceIdx: -1, limit: chars.count)
-        var i = 0
-        while i < chars.count {
-            if chars[i] == "{" {
-                result.formUnion(extractClosureParameters(chars: chars, openBraceIdx: i, limit: chars.count))
-                i += 1
-                continue
-            }
-            if isIdentStartChar(chars[i]) {
-                var end = i + 1
-                while end < chars.count, isIdentChar(chars[end]) { end += 1 }
-                let token = String(chars[i..<end])
-                let precededByDot = i > 0 && chars[i - 1] == "."
-                if !precededByDot, token == "let" || token == "var" {
-                    result.formUnion(extractDeclaredIdentifiers(chars: chars, afterKeywordIdx: end, limit: chars.count))
-                }
-                i = end
-                continue
-            }
-            i += 1
-        }
-        return result
+    static func isDeclarationTarget(chars: [Character], tokenStart: Int) -> Bool {
+        var idx = tokenStart - 1
+        while idx >= 0, chars[idx] == " " || chars[idx] == "\n" { idx -= 1 }
+        guard idx >= 0, isIdentChar(chars[idx]) else { return false }
+        let wordEnd = idx + 1
+        while idx >= 0, isIdentChar(chars[idx]) { idx -= 1 }
+        let wordStart = idx + 1
+        guard wordStart == 0 || chars[wordStart - 1] != "." else { return false }
+        let word = String(chars[wordStart..<wordEnd])
+        return word == "let" || word == "var"
     }
 
     static func visibleLocals(in chars: [Character], at targetIndex: Int) -> Set<String> {
@@ -74,7 +60,7 @@ enum BindingLexicalAnalyzer {
                     var locals = pendingNextLocalBlockParams
                     pendingNextLocalBlockParams.removeAll()
                     locals.formUnion(extractFuncOrForParameters(fromHeader: header))
-                    locals.formUnion(extractClosureParameters(chars: chars, openBraceIdx: i, limit: limit))
+                    locals.formUnion(extractClosureParameters(chars: chars, openBraceIdx: i, limit: chars.count))
                     stack.append(ScopeFrame(isLocalBody: true, locals: locals))
                 }
                 lastBoundary = i + 1

@@ -317,6 +317,43 @@ struct IndicatorLegendScrollUIKitTests {
         #expect(engine.upperPanel.offset == initialOffset)
     }
 
+    private static func makeCompactPeriodView(bounds: CGRect, legend: IndicatorLegendData?) -> KLineView {
+        let frames = ChartPanelFrames.split(in: bounds, subChartCount: 0)
+        let viewport = ChartViewport(
+            startIndex: 0, visibleCount: 0, pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 4, candleWidth: 2.8, gap: 1.2),
+            priceRange: PriceRange(min: 90, max: 150), mainChartFrame: bounds
+        )
+        let view = KLineView(frame: bounds)
+        view.overrideUserInterfaceStyle = .dark
+        view.renderState = KLineRenderState(
+            panel: PanelViewState(period: .m3, interactionMode: .autoTracking, visibleCount: 0, offset: 0, revision: 1),
+            frames: frames, viewport: viewport, visibleCandles: [],
+            volumeRange: NonDegenerateRange.make(values: []), macdRange: NonDegenerateRange.make(values: []),
+            markers: [], drawings: [], crosshairPoint: nil, indicatorLegend: legend
+        )
+        return view
+    }
+
+    private static func countMismatches(
+        a: [UInt8], b: [UInt8], width: Int, height: Int, rect: CGRect
+    ) -> Int {
+        let x0 = max(0, Int(rect.minX.rounded(.down)))
+        let x1 = min(width - 1, Int(rect.maxX.rounded(.up)))
+        let y0 = max(0, Int(rect.minY.rounded(.down)))
+        let y1 = min(height - 1, Int(rect.maxY.rounded(.up)))
+        var mismatches = 0
+        for y in y0...y1 {
+            for x in x0...x1 {
+                let pa = LegendUIKitHarness.pixelAt(bytes: a, width: width, x: x, y: y)
+                let pb = LegendUIKitHarness.pixelAt(bytes: b, width: width, x: x, y: y)
+                let diff = max(abs(Int(pa.r) - Int(pb.r)), max(abs(Int(pa.g) - Int(pb.g)), abs(Int(pa.b) - Int(pb.b))))
+                if diff > 8 { mismatches += 1 }
+            }
+        }
+        return mismatches
+    }
+
     @Test("B2.5-UIKit-PeriodBadge: 展开态主图图例在零滚动与非零滚动下均不遮挡周期角标")
     func expandedLegendZeroAndNonZeroScrollPreservesPeriodBadgeVisibility() throws {
         let bounds = CGRect(x: 0, y: 0, width: 320, height: 120)
@@ -324,73 +361,94 @@ struct IndicatorLegendScrollUIKitTests {
         let bgRGBA = AppPalette.dark.background
         let bgColor = UIColor(rgba: bgRGBA)
         let badgeRect = AxisGridLayout.periodLabel(period: .m3, frames: frames).rect
-        let viewport = ChartViewport(
-            startIndex: 0, visibleCount: 0, pixelShift: 0,
-            geometry: ChartGeometry(candleStep: 4, candleWidth: 2.8, gap: 1.2),
-            priceRange: PriceRange(min: 90, max: 150), mainChartFrame: bounds
+        let (baselineBytes, w, h) = try LegendUIKitHarness.renderView(
+            Self.makeCompactPeriodView(bounds: bounds, legend: nil), background: bgColor
         )
 
-        let baselineState = KLineRenderState(
-            panel: PanelViewState(period: .m3, interactionMode: .autoTracking, visibleCount: 0, offset: 0, revision: 1),
-            frames: frames, viewport: viewport, visibleCandles: [],
-            volumeRange: NonDegenerateRange.make(values: []), macdRange: NonDegenerateRange.make(values: []),
-            markers: [], drawings: [], crosshairPoint: nil, indicatorLegend: nil
-        )
-        let baselineView = KLineView(frame: bounds)
-        baselineView.overrideUserInterfaceStyle = .dark
-        baselineView.renderState = baselineState
-        let (baselineBytes, w, h) = try LegendUIKitHarness.renderView(baselineView, background: bgColor)
-
-        let items = (1...25).map { i in
-            IndicatorLegendItem(text: "EMA\(String(format: "%03d", i)):100.00", colorRole: .slot(i))
-        }
-        let band = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: bounds, expanded: true, hasPeriodLabel: true
-        )
+        let items = (1...25).map { IndicatorLegendItem(text: "EMA\(String(format: "%03d", $0)):100.00", colorRole: .slot($0)) }
+        let band = IndicatorLegendLayout.resolveMainBand(items: items, mainFrame: bounds, expanded: true, hasPeriodLabel: true)
         let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(rows: band.rows, hitRect: band.hitRect)
         #expect(maxScroll > 0)
+
+        let refLegend = IndicatorLegendData(
+            mainItems: items, subChartRows: [], mainRows: [IndicatorLegendRow(items: [], frame: band.rows[0].frame)],
+            mainSafeBandHeight: band.safeBandHeight, mainHitRect: band.hitRect, hasMainOverflow: true, isMainExpanded: true
+        )
+        let (backdropRefBytes, _, _) = try LegendUIKitHarness.renderView(
+            Self.makeCompactPeriodView(bounds: bounds, legend: refLegend), background: bgColor
+        )
+
         let expandedLegend = IndicatorLegendData(
             mainItems: items, subChartRows: [], mainRows: band.rows,
             mainSafeBandHeight: band.safeBandHeight, mainHitRect: band.hitRect,
             hasMainOverflow: band.hasOverflow, isMainExpanded: true
         )
-        let legendState = KLineRenderState(
-            panel: baselineState.panel, frames: frames, viewport: viewport, visibleCandles: [],
-            volumeRange: baselineState.volumeRange, macdRange: baselineState.macdRange,
-            markers: [], drawings: [], crosshairPoint: nil, indicatorLegend: expandedLegend
-        )
-        let view = KLineView(frame: bounds)
-        view.overrideUserInterfaceStyle = .dark
-        view.renderState = legendState
+        let view = Self.makeCompactPeriodView(bounds: bounds, legend: expandedLegend)
         let (zeroScrollBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
-
         #expect(view.scrollExpandedLegend(by: maxScroll))
         let (scrolledBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
 
-        let x0 = max(0, Int(badgeRect.minX.rounded(.down)))
-        let x1 = min(w - 1, Int(badgeRect.maxX.rounded(.up)))
-        let y0 = max(0, Int(badgeRect.minY.rounded(.down)))
-        let y1 = min(h - 1, Int(badgeRect.maxY.rounded(.up)))
-        var brightBadgePixels = 0
-        var zeroScrollMismatch = 0
-        var scrolledMismatch = 0
-        for y in y0...y1 {
-            for x in x0...x1 {
+        var brightBadgePixels = 0, zeroScrollMismatch = 0, scrolledMismatch = 0
+        for y in max(0, Int(badgeRect.minY.rounded(.down)))...min(h - 1, Int(badgeRect.maxY.rounded(.up))) {
+            for x in max(0, Int(badgeRect.minX.rounded(.down)))...min(w - 1, Int(badgeRect.maxX.rounded(.up))) {
                 let b = LegendUIKitHarness.pixelAt(bytes: baselineBytes, width: w, x: x, y: y)
-                let z = LegendUIKitHarness.pixelAt(bytes: zeroScrollBytes, width: w, x: x, y: y)
-                let s = LegendUIKitHarness.pixelAt(bytes: scrolledBytes, width: w, x: x, y: y)
                 if LegendUIKitHarness.colorDistance(b, bgRGBA) > 0.35 {
                     brightBadgePixels += 1
-                    let zDiff = max(abs(Int(b.r) - Int(z.r)), max(abs(Int(b.g) - Int(z.g)), abs(Int(b.b) - Int(z.b))))
-                    let sDiff = max(abs(Int(b.r) - Int(s.r)), max(abs(Int(b.g) - Int(s.g)), abs(Int(b.b) - Int(s.b))))
-                    if zDiff > 8 { zeroScrollMismatch += 1 }
-                    if sDiff > 8 { scrolledMismatch += 1 }
+                    let z = LegendUIKitHarness.pixelAt(bytes: zeroScrollBytes, width: w, x: x, y: y)
+                    let s = LegendUIKitHarness.pixelAt(bytes: scrolledBytes, width: w, x: x, y: y)
+                    if max(abs(Int(b.r) - Int(z.r)), max(abs(Int(b.g) - Int(z.g)), abs(Int(b.b) - Int(z.b)))) > 8 { zeroScrollMismatch += 1 }
+                    if max(abs(Int(b.r) - Int(s.r)), max(abs(Int(b.g) - Int(s.g)), abs(Int(b.b) - Int(s.b)))) > 8 { scrolledMismatch += 1 }
                 }
             }
         }
-        #expect(brightBadgePixels > 15)
-        #expect(zeroScrollMismatch == 0)
-        #expect(scrolledMismatch == 0)
+        let paddedBadge = badgeRect.insetBy(dx: -2, dy: -2)
+        #expect(brightBadgePixels > 15 && zeroScrollMismatch == 0 && scrolledMismatch == 0)
+        #expect(Self.countMismatches(a: backdropRefBytes, b: zeroScrollBytes, width: w, height: h, rect: paddedBadge) == 0)
+        #expect(Self.countMismatches(a: backdropRefBytes, b: scrolledBytes, width: w, height: h, rect: paddedBadge) == 0)
+    }
+
+    @Test("B2.5-UIKit-OversizedItem: 展开态超宽单项滚入视野时截断绘制可见且不侵入周期角标")
+    func expandedLegendOversizedSingleItemDrawsTruncatedAndClearsPeriodBadge() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 120)
+        let frames = ChartPanelFrames.split(in: bounds, subChartCount: 0)
+        let bgRGBA = AppPalette.dark.background
+        let bgColor = UIColor(rgba: bgRGBA)
+        let badgeRect = AxisGridLayout.periodLabel(period: .m3, frames: frames).rect
+        var items = (1...20).map { IndicatorLegendItem(text: "EMA\(String(format: "%03d", $0)):100.00", colorRole: .slot($0)) }
+        items.append(IndicatorLegendItem(text: "SUPERLONG_INDICATOR_NAME_1234567890:999999.99", colorRole: .slot(9)))
+        let band = IndicatorLegendLayout.resolveMainBand(items: items, mainFrame: bounds, expanded: true, hasPeriodLabel: true)
+        let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(rows: band.rows, hitRect: band.hitRect)
+        let lastRow = try #require(band.rows.last)
+        #expect(maxScroll > 0 && lastRow.items.count == 1)
+
+        let refLegend = IndicatorLegendData(
+            mainItems: items, subChartRows: [], mainRows: [IndicatorLegendRow(items: [], frame: band.rows[0].frame)],
+            mainSafeBandHeight: band.safeBandHeight, mainHitRect: band.hitRect, hasMainOverflow: true, isMainExpanded: true
+        )
+        let (refBytes, w, h) = try LegendUIKitHarness.renderView(
+            Self.makeCompactPeriodView(bounds: bounds, legend: refLegend), background: bgColor
+        )
+        let view = Self.makeCompactPeriodView(
+            bounds: bounds,
+            legend: IndicatorLegendData(
+                mainItems: items, subChartRows: [], mainRows: band.rows,
+                mainSafeBandHeight: band.safeBandHeight, mainHitRect: band.hitRect,
+                hasMainOverflow: band.hasOverflow, isMainExpanded: true
+            )
+        )
+        #expect(view.scrollExpandedLegend(by: maxScroll))
+        let (scrolledBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
+
+        var litOversizedPixels = 0
+        for y in max(0, Int((lastRow.frame.minY - maxScroll).rounded(.down)))...min(h - 1, Int((lastRow.frame.maxY - maxScroll).rounded(.up))) {
+            for x in max(0, Int(lastRow.frame.minX.rounded(.down)))...min(w - 1, Int(lastRow.frame.maxX.rounded(.up))) {
+                if LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: scrolledBytes, width: w, x: x, y: y), bgRGBA) > 0.20 {
+                    litOversizedPixels += 1
+                }
+            }
+        }
+        #expect(litOversizedPixels > 40)
+        #expect(Self.countMismatches(a: refBytes, b: scrolledBytes, width: w, height: h, rect: badgeRect.insetBy(dx: -2, dy: -2)) == 0)
     }
 }
 #endif
