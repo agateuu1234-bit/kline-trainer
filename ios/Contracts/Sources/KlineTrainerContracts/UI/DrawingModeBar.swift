@@ -6,6 +6,7 @@ import SwiftUI
 /// 与 TradeActionBar/ReviewControlBar 共享同一个 `BottomBarMetrics.height` 固定高度 → 三者切换零跳动。
 struct DrawingBottomBar: View {
     @Binding var typeRowExpanded: Bool
+    var typeEnabled: Bool = true
     /// D71「锁定可用」谓词的结果。**本视图自己不判任何东西**——判据全在 `DrawingEditRouter`。
     let lockEnabled: Bool
     /// 选中线当前是否锁定 —— 只决定图标形态（闭锁 / 开锁），不参与可用性。
@@ -24,12 +25,20 @@ struct DrawingBottomBar: View {
     /// D78「前进可用」谓词的结果。理由同上。
     let redoEnabled: Bool
     let onRedo: () -> Void
+    /// P5：复盘第 6 键（「隐藏 / 显示」+ 长按「全部显示 / 全部隐藏」浮层菜单）。
+    var showsHideKey: Bool = false
+    var hideKeyShowsUnhide: Bool = false
+    var hideTapEnabled: Bool = false
+    var bulkHideMenuEnabled: Bool = false
+    var onToggleHide: () -> Void = {}
+    var onRevealAllOriginals: () -> Void = {}
+    var onHideAllOriginals: () -> Void = {}
     /// P4.1：右侧 `⚙` 画线设置键的可用谓词（来自 `DrawingEditRouter.drawingSettingsEnabled`）。
     var settingsEnabled: Bool = true
     var onToggleSettings: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: showsHideKey ? 4 : 6) {
             Button { typeRowExpanded.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "minus")   // 与类型行水平线图标一致（DrawingTypeOverlay）
@@ -39,6 +48,7 @@ struct DrawingBottomBar: View {
                 }
             }
             .accessibilityLabel("类型")
+            .disabled(!typeEnabled)
             Button(action: onToggleLock) {
                 Image(systemName: lockIsOn ? "lock" : "lock.open")
             }
@@ -53,7 +63,29 @@ struct DrawingBottomBar: View {
             Button(action: onRedo) { Image(systemName: "arrow.uturn.forward") }
                 .accessibilityLabel("前进")
                 .disabled(!redoEnabled)
-            Spacer(minLength: 4)
+            if showsHideKey {
+                Menu {
+                    Button("全部显示") {
+                        guard bulkHideMenuEnabled else { return }
+                        onRevealAllOriginals()
+                    }
+                    Button("全部隐藏") {
+                        guard bulkHideMenuEnabled else { return }
+                        onHideAllOriginals()
+                    }
+                } label: {
+                    Image(systemName: hideKeyShowsUnhide ? "eye" : "eye.slash")
+                        .opacity(hideTapEnabled ? 1.0 : 0.45)
+                } primaryAction: {
+                    guard hideTapEnabled else { return }
+                    onToggleHide()
+                }
+                .menuOrder(.fixed)
+                .menuIndicator(.hidden)
+                .accessibilityLabel(hideKeyShowsUnhide ? "显示" : "隐藏")
+                .disabled(!hideTapEnabled && !bulkHideMenuEnabled)
+            }
+            Spacer(minLength: showsHideKey ? 0 : 4)
             Button(action: onToggleSettings) { Image(systemName: "gearshape") }
                 .accessibilityLabel("画线设置")
                 .disabled(!settingsEnabled)
@@ -61,7 +93,7 @@ struct DrawingBottomBar: View {
         .buttonStyle(.bordered)
         .controlSize(.regular)
         .font(.system(size: 14).weight(.semibold))
-        .padding(.horizontal, 12)
+        .padding(.horizontal, showsHideKey ? 8 : 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。

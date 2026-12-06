@@ -35,13 +35,27 @@ enum DrawingEditRouter {
     /// **能从状态算出来的就不要靠事件传递**——我对「存在性」维度守了这条纪律，这里必须一并守。
     /// `visibleDrawings` **没有 mapper**、只判结构 → 几何性不可见的线**仍在**集合里（D63 分流照旧：
     /// 保留选中、面板照常回显、只是控件灰），不会把 D63 退化成「一平移就丢选中」。
-    private static func uniqueSelected(engine: TrainingEngine) -> DrawingObject? {
+    private static func uniqueSelectedEntry(engine: TrainingEngine) -> (drawing: DrawingObject, layer: DrawingLayer)? {
         guard let id = engine.drawingSession.selectedDrawingID, !id.isEmpty,
               let panel = engine.drawingSession.selectedPanel else { return nil }
-        let visible = RenderStateBuilder.visibleDrawings(
-            engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-        let matches = visible.filter { $0.id == id }
+        let visible = RenderStateBuilder.visibleDrawingsWithLayers(
+            engine: engine,
+            panel: panel,
+            tick: engine.tick.globalTickIndex,
+            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+        ).entries
+        let matches = visible.filter { entry in
+            guard entry.drawing.id == id else { return false }
+            if engine.flow.mode == .review, let selectedLayer = engine.drawingSession.selectedLayer {
+                return entry.layer == selectedLayer
+            }
+            return true
+        }
         return matches.count == 1 ? matches.first : nil
+    }
+
+    private static func uniqueSelected(engine: TrainingEngine) -> DrawingObject? {
+        uniqueSelectedEntry(engine: engine)?.drawing
     }
 
     /// ⚠️ 目标对象**经 `uniqueSelected` 取**（见其头注，codex plan-R5-F1）—— 那里已经把
@@ -81,26 +95,30 @@ enum DrawingEditRouter {
     /// 与 locked / 未来数据线同一套待遇。若谓词沿用可见域判据，一份可见 + 一份隐藏的重复 id 会让
     /// 控件亮着、点了却被引擎拒 → 正是 PR-2 交接② 点名的「控件亮着、点了没反应」。
     private static func idIsGloballyUnique(engine: TrainingEngine, id: DrawingID) -> Bool {
-        engine.drawings.filter { $0.id == id }.count == 1
+        let drawings = (engine.flow.mode == .review) ? engine.reviewDrawings : engine.drawings
+        return drawings.filter { $0.id == id }.count == 1
     }
 
-    /// 「改样式可用」的**非几何分量**（review / 唯一 / `locked` / 工具已实现 / 未来数据）。
-    /// ⚠️ **判据以引擎门为准，不是以 spec D65 的字面为准**（PR-2 交接②）：`updateDrawingStyle`
-    /// 比 D65 写的三分量多**三道**——`flow.mode != .review`（D34 纵深）、`isEditableToolType`
-    /// （本构建懂不懂这个工具的样式语义）、`hasKnownFutureFields`（未来顶层字段）。
-    /// 少一道 = 控件亮着、点了没反应；多一道 = 过度置灰。两边都是缺陷。
-    /// （引擎第 ④ 道 `withStyle` 语义闸**不在**本谓词里：它依赖**具体要写的样式**，
-    ///   不是「这条线能不能改」的属性，由 `applyStyle` 逐次传播失败。）
-    /// **抽出来是为了让「现算」与「读提示」两条路径只在几何这一点上不同**（PD2）——
-    /// 若各写一份，早晚有一天两边的非几何分量会漂移。
+    /// P5（D213）：复盘模式下选中 `.original` 层（原训练线）时严格只读，不可编辑/改样式/拖节点/锁/删，仅可隐藏/显示。
+    static func isReadOnlySelection(engine: TrainingEngine) -> Bool {
+        guard engine.flow.mode == .review,
+              engine.drawingSession.selectedDrawingID != nil else { return false }
+        if engine.drawingSession.selectedLayer == .original { return true }
+        if engine.drawingSession.selectedLayer == .review { return false }
+        return uniqueSelectedEntry(engine: engine)?.layer == .original
+    }
+
     internal static func editableIgnoringGeometry(engine: TrainingEngine) -> Bool {
-        guard engine.flow.mode != .review else { return false }
-        guard let d = uniqueSelected(engine: engine) else { return false }
+        guard !isReadOnlySelection(engine: engine),
+              let entry = uniqueSelectedEntry(engine: engine) else { return false }
+        if engine.flow.mode == .review, entry.layer != .review { return false }
+        let d = entry.drawing
         guard idIsGloballyUnique(engine: engine, id: d.id) else { return false }
         guard !d.locked else { return false }
         guard DrawingStyleAvailability.isEditableToolType(d.toolType) else { return false }
-        return !engine.loadedDrawingsLossy.hasKnownFutureEnumValues(liveIds: [d.id])
-            && !engine.loadedDrawingsLossy.hasKnownFutureFields(liveIds: [d.id])
+        let lossy = (engine.flow.mode == .review) ? engine.loadedReviewLossy : engine.loadedDrawingsLossy
+        return !lossy.hasKnownFutureEnumValues(liveIds: [d.id])
+            && !lossy.hasKnownFutureFields(liveIds: [d.id])
     }
 
     /// D134e：节点拖动的**非几何前置条件**，探针与 `.began` 的复核**调同一个**。
@@ -150,8 +168,7 @@ enum DrawingEditRouter {
     }
 
     private static func activePolylineDraftSession(engine: TrainingEngine, panel: PanelId) -> DrawingSession? {
-        guard engine.flow.mode != .review,
-              !nodeDragInFlight(engine: engine),
+        guard !nodeDragInFlight(engine: engine),
               isPolylineDraftBarActive(engine: engine) else { return nil }
         let session = engine.drawingSession
         guard session.pendingAnchorPanel == panel,
@@ -187,8 +204,10 @@ enum DrawingEditRouter {
     /// **不含**未来数据与工具两个分量：删整条不产生"部分抹除"（raw 随之整体移除），
     /// 且它是这类线唯一的用户侧处置通道（D61）。与引擎 `deleteDrawing(id:)` 的三道门逐条对齐。
     private static func deletableIgnoringGeometry(engine: TrainingEngine) -> Bool {
-        guard engine.flow.mode != .review else { return false }
-        guard let d = uniqueSelected(engine: engine) else { return false }
+        guard !isReadOnlySelection(engine: engine),
+              let entry = uniqueSelectedEntry(engine: engine) else { return false }
+        if engine.flow.mode == .review, entry.layer != .review { return false }
+        let d = entry.drawing
         guard idIsGloballyUnique(engine: engine, id: d.id) else { return false }
         return !d.locked
     }
@@ -305,12 +324,28 @@ enum DrawingEditRouter {
     private static func syncSelectionByState(engine: TrainingEngine) {
         guard let id = engine.drawingSession.selectedDrawingID,
               let panel = engine.drawingSession.selectedPanel else { return }
-        let visible = RenderStateBuilder.visibleDrawings(
-            engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-        guard let drawing = visible.last(where: { $0.id == id }) else {
+        let visible = RenderStateBuilder.visibleDrawingsWithLayers(
+            engine: engine,
+            panel: panel,
+            tick: engine.tick.globalTickIndex,
+            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+        ).entries
+        let match = visible.last { entry in
+            guard entry.drawing.id == id else { return false }
+            if engine.flow.mode == .review, let selectedLayer = engine.drawingSession.selectedLayer {
+                return entry.layer == selectedLayer
+            }
+            return true
+        }
+        guard let entry = match else {
             engine.drawingSession.clearSelection()
             return
         }
+        if engine.flow.mode == .review, entry.layer == .original {
+            engine.drawingSession.clearSelectedNode()
+            return
+        }
+        let drawing = entry.drawing
         if let idx = engine.drawingSession.selectedNodeIndex {
             let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound ?? 0
             let consumed = min(drawing.anchors.count, max(0, maxAnchors))
@@ -517,12 +552,11 @@ enum DrawingEditRouter {
         guard let edit = session.activeTextEdit else { return false }
         let trimmed = edit.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         if keepEditingBarOpen {
-            guard !edit.isKeyboardFocused, engine.flow.mode != .review else { return false }
+            guard !edit.isKeyboardFocused else { return false }
             guard !trimmed.isEmpty else { return false }
         } else {
             session.clearTextEdit()
         }
-        guard engine.flow.mode != .review else { return false }
         guard let mapper = session.viewportMapper(for: edit.panel) else { return false }
 
         switch edit.kind {
@@ -549,21 +583,24 @@ enum DrawingEditRouter {
                 textForm: style.textForm,
                 tailAnchor: effectiveTail
             )
-            let beforeCount = engine.drawings.count
+            let beforeCount = (engine.flow.mode == .review ? engine.reviewDrawings : engine.drawings).count
             session.stageTextCreation(staged)
             commitPendingAndSelect(panel: edit.panel, mapper: mapper, engine: engine)
-            let committed = engine.drawings.count == beforeCount + 1
+            let currentDrawings = (engine.flow.mode == .review ? engine.reviewDrawings : engine.drawings)
+            let committed = currentDrawings.count == beforeCount + 1
             if keepEditingBarOpen, committed,
-               let saved = engine.drawings.last, saved.toolType == .text {
+               let saved = currentDrawings.last, saved.toolType == .text {
                 session.beginTextEditing(drawing: saved, panel: edit.panel, keyboardFocused: false)
             }
             return committed
 
         case .editing(let drawingID, let originalText):
+            guard !isReadOnlySelection(engine: engine) else { return false }
             guard !trimmed.isEmpty, edit.draftText != originalText else { return false }
             let updated = engine.updateDrawingText(id: drawingID, text: edit.draftText)
+            let currentDrawings = (engine.flow.mode == .review ? engine.reviewDrawings : engine.drawings)
             if keepEditingBarOpen, updated,
-               let fresh = engine.drawings.last(where: { $0.id == drawingID && $0.toolType == .text }) {
+               let fresh = currentDrawings.last(where: { $0.id == drawingID && $0.toolType == .text }) {
                 session.beginTextEditing(drawing: fresh, panel: edit.panel, keyboardFocused: false)
             }
             return updated
@@ -631,30 +668,21 @@ enum DrawingEditRouter {
         guard !nodeDragInFlight(engine: engine) else { return }
         // ③ 提交**前**的存在性快照。**必须在 ④ 之前求值**：挪到 ④ 之后恒为 true
         //    → 第 ⑥ 步的合取项 ① 恒假 → 自动选中整体失效（变异 M5c）。
-        let wasPresent = engine.drawings.contains { $0.id == committed.id }
+        let wasPresent = (engine.flow.mode == .review ? engine.reviewDrawings : engine.drawings)
+            .contains { $0.id == committed.id }
 
-        // ④ **无条件**落库：复盘照常落线（浮动铅笔钮，1a-iii 起的既有功能，D26 明写复盘继续用它）。
+        // ④ 落库：训练/回放写 drawings，复盘写 reviewDrawings。
         engine.routeDrawingCommit(committed)
 
-        // ⑤ D84 复盘门。**只包住「授予选中」这一步**（spec §4.2）：
-        //    挪到 ④ 之前 = 复盘的**落线**功能整个回归掉（变异 M2），与 1b-ii 那道 `.segment` 门
-        //    误管所有工具是同一类错误 —— fail-closed 的门必须限定到它真适用的那一类。
-        //    删掉它 = 复盘获得选中能力，于是能对**已归档 record 里的原训练线**做 🗑 / 🔒 / 改样式
-        //    （D34 trust boundary，带 (层, id) 权限门控的复盘选中是 P5，变异 M1）。
-        guard engine.flow.mode != .review else { return }
-
-        // ⑥ D83 的判据 = **提交前后两次状态快照的合取**，**绝不读任何返回值**（D64：
-        //    `routeDrawingCommit` 返回 `Void`、吞掉 `appendDrawing` 的返回值；而失败原因有五类，
-        //    一个 Bool 表达不了）。
-        //    合取项 ①（提交前不存在）单独挡 id 碰撞——少了它会选中那条**陈旧的老线**（D37 的陷阱）；
-        //    合取项 ②（提交后在**本面板**的可见集合里）单独挡周期不一致 / 几何 nil / revealTick 未到 /
-        //    归属判到了另一个面板。
-        //    ⚠️ ② 用 **membership**，不用 `count == 1`：与 `syncSelectionByState` 的判据纪律逐字一致
-        //    （见其头注「不复用 uniqueSelected」），有了 ① 之后「同 id 出现两条」在本路径上不可达。
-        let visible = RenderStateBuilder.visibleDrawings(
-            engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-        if !wasPresent && visible.contains(where: { $0.id == committed.id }) {
-            engine.drawingSession.setCommittedSelection(id: committed.id, panel: panel)
+        let targetLayer: DrawingLayer = (engine.flow.mode == .review) ? .review : .original
+        let visible = RenderStateBuilder.visibleDrawingsWithLayers(
+            engine: engine,
+            panel: panel,
+            tick: engine.tick.globalTickIndex,
+            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+        ).entries
+        if !wasPresent && visible.contains(where: { $0.drawing.id == committed.id && $0.layer == targetLayer }) {
+            engine.drawingSession.setCommittedSelection(id: committed.id, panel: panel, layer: targetLayer)
         } else {
             engine.drawingSession.clearSelection()          // 出口 d / e / f
         }
@@ -677,9 +705,60 @@ enum DrawingEditRouter {
     /// ⚠️ 与 `deletableIgnoringGeometry` 只差一处：**没有** `!d.locked` 分量。
     /// 这不是笔误 —— 锁定线**必须仍能被选中并解锁**（spec §7.1 逐字），带上那道门就永远解不开。
     private static func lockableIgnoringGeometry(engine: TrainingEngine) -> Bool {
-        guard engine.flow.mode != .review else { return false }
-        guard let d = uniqueSelected(engine: engine) else { return false }
-        return idIsGloballyUnique(engine: engine, id: d.id)
+        guard !isReadOnlySelection(engine: engine),
+              let entry = uniqueSelectedEntry(engine: engine) else { return false }
+        if engine.flow.mode == .review, entry.layer != .review { return false }
+        return idIsGloballyUnique(engine: engine, id: entry.drawing.id)
+    }
+
+    // MARK: P5 复盘底栏权限、单条隐藏/显示与批量视图覆盖（D213）
+
+    /// 底栏 `[类型]` 键可用性：复盘选中 `.original` 只读原训练线时禁用；未选中或选中 `.review` 时可用。
+    static func typeButtonEnabled(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine) && !isReadOnlySelection(engine: engine)
+    }
+
+    /// 复盘底栏第 6 键短按（「隐藏 / 显示」）可用性：仅复盘模式选中 `.original` 原训练线时可用。
+    static func hideButtonEnabled(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && engine.flow.mode == .review
+            && engine.drawingSession.selectedLayer == .original
+            && uniqueSelectedEntry(engine: engine)?.layer == .original
+    }
+
+    /// 复盘底栏第 6 键图标/无障碍标签是否显示「显示」（当且仅当选中的原训练线目前处于 `loadedReviewHiddenIds` 中）。
+    static func hideButtonShowsUnhide(engine: TrainingEngine) -> Bool {
+        guard engine.flow.mode == .review,
+              let entry = uniqueSelectedEntry(engine: engine),
+              entry.layer == .original else { return false }
+        return engine.loadedReviewHiddenIds.contains(entry.drawing.id)
+    }
+
+    /// 复盘底栏第 6 键长按菜单（`[全部显示] / [全部隐藏]`）可用性：复盘画线激活且非拖动中即随时可用。
+    static func bulkHideMenuEnabled(engine: TrainingEngine) -> Bool {
+        !nodeDragInFlight(engine: engine)
+            && engine.flow.mode == .review
+            && engine.drawingSession.drawingModeActive
+    }
+
+    /// 单条切换当前选中原训练线的持久隐藏态（写入 `loadedReviewHiddenIds` 并进单步撤销栈 + revision autosave）。
+    @discardableResult
+    static func toggleHideSelectedOriginal(engine: TrainingEngine) -> Bool {
+        guard !nodeDragInFlight(engine: engine) else { return false }
+        defer { syncSelectionByState(engine: engine) }
+        guard hideButtonEnabled(engine: engine),
+              let entry = uniqueSelectedEntry(engine: engine),
+              entry.layer == .original else { return false }
+        let shouldHide = !engine.loadedReviewHiddenIds.contains(entry.drawing.id)
+        return engine.setReviewOriginalHidden(entry.drawing.id, hidden: shouldHide, recordUndo: true)
+    }
+
+    /// 切换「全部显示 / 全部隐藏」UI-only 临时视图覆盖，并立即同步清理可能成为孤儿的原线选中。
+    static func setRevealingHiddenOriginals(_ revealing: Bool, engine: TrainingEngine) {
+        guard !nodeDragInFlight(engine: engine),
+              engine.flow.mode == .review else { return }
+        engine.drawingSession.setRevealingHiddenOriginals(revealing)
+        syncSelectionByState(engine: engine)
     }
 
     /// **路由用**（唯一的门）：几何现算。
@@ -871,12 +950,12 @@ enum DrawingEditRouter {
     /// ① 若当前已在本面板选中一条折线且点中其真实节点 → 置 `selectedNodeIndex`；
     /// ② 否则按全局 `DrawingHitTester.firstHit` 命中画线：命中同一条仅清节点选中态，命中他线切线（附清节点选中态），未命中清空全部选中。
     static func handleSelectTap(point: CGPoint, panel: PanelId, mapper: CoordinateMapper, engine: TrainingEngine) {
-        guard engine.flow.mode != .review else { return }
         guard !nodeDragInFlight(engine: engine) else { return }
         let session = engine.drawingSession
         guard session.drawingModeActive, session.mode == .select else { return }
 
         if session.selectedPanel == panel,
+           !isReadOnlySelection(engine: engine),
            let selected = uniqueSelected(engine: engine),
            DrawingNodeGeometry.toolsWithNodes.contains(selected.toolType),
            let tool = DrawingToolRegistry.tools[selected.toolType],
@@ -891,21 +970,30 @@ enum DrawingEditRouter {
             return
         }
 
-        let ordered = RenderStateBuilder.visibleDrawings(
-            engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-        if let hit = DrawingHitTester.firstHit(in: ordered, point: point, mapper: mapper,
-                                               tools: DrawingToolRegistry.tools) {
-            if session.selectedDrawingID == hit.id && session.selectedPanel == panel {
+        let ordered = RenderStateBuilder.visibleDrawingsWithLayers(
+            engine: engine,
+            panel: panel,
+            tick: engine.tick.globalTickIndex,
+            revealingHiddenOriginals: session.revealingHiddenOriginals
+        ).entries
+        if let hit = DrawingHitTester.firstHitLayered(in: ordered, point: point, mapper: mapper,
+                                                      tools: DrawingToolRegistry.tools) {
+            let isSame = session.selectedDrawingID == hit.drawing.id
+                && session.selectedPanel == panel
+                && (engine.flow.mode != .review || session.selectedLayer == hit.layer)
+            let canEditText = hit.drawing.toolType == .text && !hit.drawing.locked
+                && !(engine.flow.mode == .review && hit.layer == .original)
+            if isSame {
                 session.clearSelectedNode()
-                if hit.toolType == .text && engine.flow.mode != .review && !hit.locked {
-                    session.beginTextEditing(drawing: hit, panel: panel, keyboardFocused: false)
+                if canEditText {
+                    session.beginTextEditing(drawing: hit.drawing, panel: panel, keyboardFocused: false)
                 } else {
                     session.clearTextEdit()
                 }
             } else {
-                session.setSelection(id: hit.id, panel: panel)
-                if hit.toolType == .text && engine.flow.mode != .review && !hit.locked {
-                    session.beginTextEditing(drawing: hit, panel: panel, keyboardFocused: false)
+                session.setSelection(id: hit.drawing.id, panel: panel, layer: hit.layer)
+                if canEditText {
+                    session.beginTextEditing(drawing: hit.drawing, panel: panel, keyboardFocused: false)
                 }
             }
         } else {

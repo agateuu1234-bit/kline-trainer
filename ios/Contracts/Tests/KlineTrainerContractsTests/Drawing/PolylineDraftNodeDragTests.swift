@@ -251,12 +251,12 @@ struct PolylineDraftNodeDragTests {
         e.drawingSession.addAnchor(a0, panel: .upper)
         #expect(!DrawingEditRouter.polylineDraftNodeDragPreconditions(engine: e, panel: .upper, point: CGPoint(x: 50, y: 50)))
 
-        // review 模式拒收
+        // P5：review 模式放行新复盘折线草稿拖节点
         let reviewEngine = TrainingEngine.preview(mode: .review)
         reviewEngine.beginDrawingSession(tool: .polyline)
         reviewEngine.drawingSession.setShield(.unshielded, panel: .upper)
         reviewEngine.drawingSession.addAnchor(a0, panel: .upper)
-        #expect(!DrawingEditRouter.polylineDraftNodeDragPreconditions(engine: reviewEngine, panel: .upper, point: CGPoint(x: 50, y: 50)))
+        #expect(DrawingEditRouter.polylineDraftNodeDragPreconditions(engine: reviewEngine, panel: .upper, point: CGPoint(x: 50, y: 50)))
     }
 
     @Test("Router: handlePolylineDraftNodeTapIfHit 命中节点切换 ◎ 且不增锚，未命中返回 false")

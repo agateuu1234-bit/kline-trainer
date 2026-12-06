@@ -380,6 +380,16 @@ public final class InMemoryReviewArchiveRepository: ReviewArchiveRepository, @un
         savedUnknownTopLevel[recordId] = nil
     }
 
+    public func clearArchive(recordId: Int64) throws {
+        lock.lock(); defer { lock.unlock() }
+        saved[recordId] = nil
+        savedHidden[recordId] = nil
+        savedUnknownTopLevel[recordId] = nil
+        working[recordId] = nil
+        workingHidden[recordId] = nil
+        workingUnknownTopLevel[recordId] = nil
+    }
+
     public func loadMarkers() throws -> [Int64: ReviewMarker] {
         lock.lock(); defer { lock.unlock() }
         var out: [Int64: ReviewMarker] = [:]

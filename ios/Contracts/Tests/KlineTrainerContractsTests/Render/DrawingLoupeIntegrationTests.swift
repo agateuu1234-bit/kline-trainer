@@ -525,6 +525,42 @@ struct DrawingLoupeIntegrationTests {
         let fittingSize = constrainedHost.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
         #expect(fittingSize.width <= 390.0)
         #expect(fittingSize.height == BottomBarMetrics.height)
+
+        let reviewBar = DrawingBottomBar(
+            typeRowExpanded: .constant(false),
+            lockEnabled: true,
+            lockIsOn: false,
+            onToggleLock: {},
+            deleteEnabled: true,
+            onDelete: {},
+            undoEnabled: true,
+            onUndo: {},
+            redoEnabled: true,
+            onRedo: {},
+            showsHideKey: true,
+            hideKeyShowsUnhide: false,
+            hideTapEnabled: false,
+            bulkHideMenuEnabled: true,
+            onToggleHide: {},
+            onRevealAllOriginals: {},
+            onHideAllOriginals: {},
+            settingsEnabled: true,
+            onToggleSettings: {}
+        )
+        let reviewNaturalHost = UIHostingController(rootView: reviewBar.fixedSize(horizontal: true, vertical: false))
+        reviewNaturalHost.view.setNeedsLayout()
+        reviewNaturalHost.view.layoutIfNeeded()
+        let reviewNaturalSize = reviewNaturalHost.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: BottomBarMetrics.height))
+        #expect(reviewNaturalSize.width <= 390.0)
+        #expect(reviewNaturalSize.height == BottomBarMetrics.height)
+
+        let reviewConstrainedHost = UIHostingController(rootView: reviewBar.frame(width: 390))
+        reviewConstrainedHost.view.bounds = CGRect(x: 0, y: 0, width: 390, height: BottomBarMetrics.height)
+        reviewConstrainedHost.view.setNeedsLayout()
+        reviewConstrainedHost.view.layoutIfNeeded()
+        let reviewFittingSize = reviewConstrainedHost.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
+        #expect(reviewFittingSize.width <= 390.0)
+        #expect(reviewFittingSize.height == BottomBarMetrics.height)
     }
 
     @Test("P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中")
