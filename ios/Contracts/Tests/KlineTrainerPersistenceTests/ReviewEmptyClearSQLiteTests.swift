@@ -58,7 +58,7 @@ struct ReviewEmptyClearSQLiteTests {
                 id: 1,
                 filename: "set.sqlite",
                 localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
-                schemaVersion: 1,
+                schemaVersion: 2,
                 lastAccessedAt: 1,
                 downloadedAt: 1
             )
