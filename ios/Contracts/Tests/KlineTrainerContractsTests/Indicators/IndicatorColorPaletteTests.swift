@@ -72,32 +72,88 @@ struct IndicatorColorPaletteTests {
         }
     }
 
-    @Test("线宽、点径档位与虚实线型像素对齐模式校验")
+    @Test("12 标准预设色 + 4 扩展兼容色覆盖全 16 槽位，互异且全通过 WCAG >= 3.0")
+    func standardTwelvePresetsAndCustomHex() {
+        let presets = IndicatorColorPalette.standardPresets
+        let supplementary = IndicatorColorPalette.supplementaryPresets
+        #expect(presets.count == 12)
+        #expect(supplementary.count == 4)
+        let allSlots = Set(presets.map(\.slotIndex) + supplementary.map(\.slotIndex))
+        #expect(allSlots == Set(0..<IndicatorColorPalette.paletteCount))
+        #expect(presets.contains { $0.slotIndex == 0 })
+        #expect(presets.contains { $0.slotIndex == 6 && $0.darkName == "纯白" && $0.lightName == "墨黑" })
+
+        for scheme in [AppColorScheme.dark, AppColorScheme.light] {
+            let bg = scheme == .dark ? AppPalette.dark.background : AppPalette.light.background
+            for preset in presets + supplementary {
+                #expect((0..<IndicatorColorPalette.paletteCount).contains(preset.slotIndex))
+                let color = IndicatorColorPalette.slotColor(index: preset.slotIndex, scheme: scheme)
+                #expect(IndicatorColorPalette.contrastRatio(color, bg) >= 3.0)
+            }
+        }
+
+        let parsed = IndicatorColorPalette.parseHex(" #ff5500 ")
+        #expect(parsed != nil)
+        #expect(IndicatorColorPalette.normalizeHex("ff5500") == "#FF5500")
+        #expect(IndicatorColorPalette.normalizeHex("#12345") == nil)
+        #expect(IndicatorColorPalette.normalizeHex("#GG0000") == nil)
+
+        if let rgba = parsed {
+            #expect(IndicatorColorRole.custom(rgba).rgba(for: .dark) == rgba)
+            #expect(IndicatorColorRole.custom(rgba).rgba(for: .light) == rgba)
+            #expect(IndicatorColorPalette.hexString(from: rgba) == "#FF5500")
+        }
+    }
+
+    @Test("7 档线宽、点径档位与 6 种虚实线型像素对齐模式校验（保留 legacy dashed=[4,4]）")
     func lineAndPointStyleValueTypes() {
-        #expect(IndicatorLineWidth.minRaw == 1)
-        #expect(IndicatorLineWidth.maxRaw == 4)
-        #expect(IndicatorLineWidth.allCases.map(\.lineWidthPt) == [1.0, 1.5, 2.0, 2.5])
+        #expect(IndicatorLineWidth.minRaw == 0)
+        #expect(IndicatorLineWidth.maxRaw == 6)
+        #expect(IndicatorLineWidth.allCases.map(\.lineWidthPt) == [0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0])
+        #expect(IndicatorLineWidth(rawValue: 1)?.lineWidthPt == 1.0)
+        #expect(IndicatorLineWidth(rawValue: 4)?.lineWidthPt == 2.5)
 
         #expect(IndicatorPointSizeTier.allCases.map(\.radiusPt) == [1.5, 2.0, 2.5, 3.0])
 
+        #expect(IndicatorLineDashStyle.allCases.count == 6)
         #expect(IndicatorLineDashStyle.solid.dashPattern(displayScale: 2) == nil)
         #expect(IndicatorLineDashStyle.dashed.dashPattern(displayScale: 2) == [4, 4])
+        #expect(IndicatorLineDashStyle.longDashed.dashPattern(displayScale: 2) == [8, 4])
         #expect(IndicatorLineDashStyle.dotted.dashPattern(displayScale: 2) == [1.5, 3])
+        #expect(IndicatorLineDashStyle.dashDot.dashPattern(displayScale: 2) == [7, 3, 1.5, 3])
+        #expect(IndicatorLineDashStyle.dashDotDot.dashPattern(displayScale: 2) == [7, 2.5, 1.5, 2.5, 1.5, 3])
         #expect(IndicatorLineDashStyle.dashed.dashPattern(displayScale: 0) == [4, 4])
 
-        let lineStyle = IndicatorLineStyle(colorIndex: -2, lineWidth: .bold, dashStyle: .dotted).normalized()
+        let patterns = IndicatorLineDashStyle.allCases.map { $0.dashPattern(displayScale: 2) ?? [] }
+        #expect(Set(patterns.map { $0.description }).count == 6)
+
+        let lineStyle = IndicatorLineStyle(
+            colorIndex: -2,
+            customColorHex: " #33aaff ",
+            lineWidth: .heavy,
+            dashStyle: .dashDotDot
+        ).normalized()
         #expect(lineStyle.colorIndex == 14)
-        #expect(lineStyle.lineWidth == .bold)
-        #expect(lineStyle.dashStyle == .dotted)
+        #expect(lineStyle.customColorHex == "#33AAFF")
+        #expect(lineStyle.lineWidth == .heavy)
+        #expect(lineStyle.dashStyle == .dashDotDot)
 
         let pointDefault = IndicatorPointStyle.default
         #expect(pointDefault.bullishColorIndex == 7)
         #expect(pointDefault.bearishColorIndex == 5)
         #expect(pointDefault.sizeTier == .standard)
 
-        let pointNorm = IndicatorPointStyle(bullishColorIndex: 17, bearishColorIndex: -1, sizeTier: .large).normalized()
+        let pointNorm = IndicatorPointStyle(
+            bullishColorIndex: 17,
+            bearishColorIndex: -1,
+            bullishCustomColorHex: "ab12cd",
+            bearishCustomColorHex: "invalid",
+            sizeTier: .large
+        ).normalized()
         #expect(pointNorm.bullishColorIndex == 1)
         #expect(pointNorm.bearishColorIndex == 15)
+        #expect(pointNorm.bullishCustomColorHex == "#AB12CD")
+        #expect(pointNorm.bearishCustomColorHex == nil)
         #expect(pointNorm.sizeTier == .large)
     }
 }

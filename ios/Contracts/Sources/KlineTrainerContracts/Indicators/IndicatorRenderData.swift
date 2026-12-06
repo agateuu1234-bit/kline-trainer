@@ -325,10 +325,10 @@ public enum IndicatorRenderDataBuilder {
         )
         return MainOverlayPolyline(
             label: label,
-            colorRole: .slot(style.colorIndex),
+            colorRole: style.resolvedColorRole,
             segments: segments,
             lineWidthPt: style.lineWidth.lineWidthPt,
-            dashPattern: style.dashStyle.dashPattern(displayScale: displayScale)
+            dashPattern: style.dashStyle.dashPattern(displayScale: displayScale, lineWidthPt: style.lineWidth.lineWidthPt)
         )
     }
 
@@ -346,10 +346,10 @@ public enum IndicatorRenderDataBuilder {
             yAt: { mapper.valueToY($0) }
         )
         return SubChartPolyline(
-            colorRole: .slot(style.colorIndex),
+            colorRole: style.resolvedColorRole,
             segments: segments,
             lineWidth: style.lineWidth.lineWidthPt,
-            dashPattern: style.dashStyle.dashPattern(displayScale: displayScale)
+            dashPattern: style.dashStyle.dashPattern(displayScale: displayScale, lineWidthPt: style.lineWidth.lineWidthPt)
         )
     }
 

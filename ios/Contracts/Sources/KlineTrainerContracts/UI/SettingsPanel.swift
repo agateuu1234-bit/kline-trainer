@@ -132,6 +132,16 @@ public struct SettingsPanel: View {
             }
         }
         .toastOverlay(toast.message)
+        .onAppear {
+            if let message = chartIndicatorSaveState.consumePendingFailureIfCurrent() {
+                presentToast(message)
+            }
+        }
+        .onChange(of: chartIndicatorSaveState.lastFailureToken) { _, _ in
+            if let message = chartIndicatorSaveState.consumePendingFailureIfCurrent() {
+                presentToast(message)
+            }
+        }
         .alert(SettingsPanelContent.resetConfirmTitle, isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) { resetErrorMessage = "" }
             Button("重置", role: .destructive) {
@@ -299,12 +309,16 @@ public struct SettingsPanel: View {
         case .drawingDefaults:
             SettingsDrawingDefaultsView(settings: dependencies.settings)
         case .chartIndicators:
-            SettingsChartIndicatorsView(settings: dependencies.settings)
+            SettingsChartIndicatorsOverviewView(settings: dependencies.settings)
         }
     }
 }
 
 private extension SettingsPanel {
+    var chartIndicatorSaveState: ChartIndicatorSaveState {
+        ChartIndicatorSync.state(for: dependencies.settings)
+    }
+
     var commissionSummaryText: String {
         let rate = SettingsPanelContent.formatCommissionUIInput(dependencies.settings.settings.commissionRate)
         let rule = dependencies.settings.settings.minCommissionEnabled ? "收最低5元" : "免5"

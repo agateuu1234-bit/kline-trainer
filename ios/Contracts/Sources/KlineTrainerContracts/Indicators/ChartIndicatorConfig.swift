@@ -14,6 +14,7 @@ public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, I
     public var isEnabled: Bool
     public var period: Int
     public var colorIndex: Int
+    public var customColorHex: String?
     public var lineWidth: IndicatorLineWidth
     public var dashStyle: IndicatorLineDashStyle
 
@@ -22,6 +23,7 @@ public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, I
         isEnabled: Bool,
         period: Int,
         colorIndex: Int,
+        customColorHex: String? = nil,
         lineWidth: IndicatorLineWidth = .standard,
         dashStyle: IndicatorLineDashStyle = .solid
     ) {
@@ -29,14 +31,23 @@ public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, I
         self.isEnabled = isEnabled
         self.period = period
         self.colorIndex = colorIndex
+        self.customColorHex = IndicatorColorPalette.normalizeHex(customColorHex)
         self.lineWidth = lineWidth
         self.dashStyle = dashStyle
     }
 
     public var lineStyle: IndicatorLineStyle {
-        get { IndicatorLineStyle(colorIndex: colorIndex, lineWidth: lineWidth, dashStyle: dashStyle) }
+        get {
+            IndicatorLineStyle(
+                colorIndex: colorIndex,
+                customColorHex: customColorHex,
+                lineWidth: lineWidth,
+                dashStyle: dashStyle
+            )
+        }
         set {
             colorIndex = newValue.colorIndex
+            customColorHex = IndicatorColorPalette.normalizeHex(newValue.customColorHex)
             lineWidth = newValue.lineWidth
             dashStyle = newValue.dashStyle
         }
@@ -476,6 +487,7 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
                 isEnabled: raw.isEnabled,
                 period: clampPeriod(raw.period),
                 colorIndex: normalizeColorIndex(raw.colorIndex),
+                customColorHex: IndicatorColorPalette.normalizeHex(raw.customColorHex),
                 lineWidth: raw.lineWidth,
                 dashStyle: raw.dashStyle
             )

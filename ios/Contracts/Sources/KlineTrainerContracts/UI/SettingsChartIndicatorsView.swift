@@ -12,7 +12,7 @@ struct SettingsChartIndicatorsEntryRow: View {
             )
             Text("看盘指标")
             Spacer()
-            Text(settings.settings.chartIndicatorConfig.settingsRowSummary())
+            Text(ChartIndicatorSync.effectiveConfig(settingsStore: settings).settingsRowSummary())
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -29,9 +29,8 @@ public struct SettingsChartIndicatorsView: View {
     @State private var draftConfig: ChartIndicatorConfig = .default
     @State private var syncedNakedMode = false
     @State private var selectedID: IndicatorID = .main(.ma)
-    @State private var persistGeneration: UInt64 = 0
+    @State private var stagedGeneration: UInt64?
     @State private var debounceTask: Task<Void, Never>?
-    @State private var lastDispatchedSnapshot: ChartIndicatorConfig?
     @State private var showResetConfirmation = false
     @State private var toast = ToastState()
     @Environment(\.colorScheme) private var colorScheme
@@ -79,20 +78,18 @@ public struct SettingsChartIndicatorsView: View {
         }
         .toastOverlay(toast.message)
         .onAppear {
-            let initial = (engine?.chartIndicatorConfig ?? settings.settings.chartIndicatorConfig).normalized()
+            guard debounceTask == nil else { return }
+            let initial = sourceConfig
             syncedNakedMode = initial.main.nakedMode
             draftConfig = initial
         }
-        .onChange(of: settings.settings.chartIndicatorConfig) { _, newValue in
+        .onChange(of: sourceConfig) { _, newValue in
+            guard debounceTask == nil, !saveState.hasPendingSave else { return }
             let normalizedNew = newValue.normalized()
-            if normalizedNew == lastDispatchedSnapshot { return }
-            if engine != nil && debounceTask != nil { return }
-            debounceTask?.cancel()
-            debounceTask = nil
-            persistGeneration &+= 1
-            lastDispatchedSnapshot = nil
-            syncedNakedMode = normalizedNew.main.nakedMode
-            draftConfig = normalizedNew
+            if draftConfig != normalizedNew {
+                syncedNakedMode = normalizedNew.main.nakedMode
+                draftConfig = normalizedNew
+            }
         }
         .onDisappear {
             flushPendingDraftOnDisappear()
@@ -101,6 +98,14 @@ public struct SettingsChartIndicatorsView: View {
 }
 
 private extension SettingsChartIndicatorsView {
+    var saveState: ChartIndicatorSaveState {
+        ChartIndicatorSync.state(for: settings)
+    }
+
+    var sourceConfig: ChartIndicatorConfig {
+        saveState.effectiveConfig(settingsStore: settings, engine: engine)
+    }
+
     var effectiveScheme: AppColorScheme {
         resolveColorScheme(displayMode: settings.settings.displayMode, traitIsDark: colorScheme == .dark)
     }
@@ -211,14 +216,15 @@ private extension SettingsChartIndicatorsView {
         updated = updated.normalized()
         syncedNakedMode = updated.main.nakedMode
         draftConfig = updated
-        engine?.chartIndicatorConfig = updated
-        persistGeneration &+= 1
-        let gen = persistGeneration
+        stagedGeneration = saveState.stageDraft(updated, engine: engine)
         debounceTask?.cancel()
         debounceTask = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            await commitSnapshot(updated, generation: gen)
+            debounceTask = nil
+            guard let stagedGen = stagedGeneration else { return }
+            stagedGeneration = nil
+            commitStagedSnapshot(updated, stagedGeneration: stagedGen)
         }
     }
 
@@ -226,25 +232,21 @@ private extension SettingsChartIndicatorsView {
         guard isEditingEnabled else { return }
         debounceTask?.cancel()
         debounceTask = nil
+        stagedGeneration = nil
         syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
-        engine?.chartIndicatorConfig = .default
-        persistGeneration &+= 1
-        let gen = persistGeneration
-        Task {
-            lastDispatchedSnapshot = .default
-            if let err = await ChartIndicatorSync.resetToDefault(settingsStore: settings, engine: engine) {
-                if gen == persistGeneration && engine == nil {
+        let task = saveState.enqueue(.default, settingsStore: settings, engine: engine)
+        Task { @MainActor in
+            let result = await task.value
+            guard result.isLatest, saveState.isCurrentGeneration(result.generation), debounceTask == nil else { return }
+            if result.errorMessage != nil {
+                if engine == nil {
                     let rollback = settings.settings.chartIndicatorConfig.normalized()
                     syncedNakedMode = rollback.main.nakedMode
                     draftConfig = rollback
                 }
-                presentToast(err)
             } else {
                 presentToast("已恢复全部默认看盘指标")
-            }
-            if gen == persistGeneration {
-                lastDispatchedSnapshot = nil
             }
         }
     }
@@ -253,27 +255,33 @@ private extension SettingsChartIndicatorsView {
         guard isEditingEnabled, debounceTask != nil else { return }
         debounceTask?.cancel()
         debounceTask = nil
-        let snapshot = draftConfig.normalized()
-        let gen = persistGeneration
-        Task {
-            await commitSnapshot(snapshot, generation: gen)
-        }
+        guard let stagedGen = stagedGeneration else { return }
+        stagedGeneration = nil
+        saveState.flushStagedDraftIfCurrent(
+            draftConfig.normalized(),
+            stagedGeneration: stagedGen,
+            settingsStore: settings,
+            engine: engine
+        )
     }
 
-    func commitSnapshot(_ snapshot: ChartIndicatorConfig, generation: UInt64) async {
-        lastDispatchedSnapshot = snapshot
-        if let err = await ChartIndicatorSync.apply(snapshot, settingsStore: settings, engine: engine) {
-            if generation == persistGeneration && engine == nil {
+    func commitStagedSnapshot(_ snapshot: ChartIndicatorConfig, stagedGeneration: UInt64) {
+        guard let task = saveState.flushStagedDraftIfCurrent(
+            snapshot,
+            stagedGeneration: stagedGeneration,
+            settingsStore: settings,
+            engine: engine
+        ) else {
+            return
+        }
+        Task { @MainActor in
+            let result = await task.value
+            guard result.isLatest, saveState.isCurrentGeneration(result.generation), debounceTask == nil else { return }
+            if result.errorMessage != nil, engine == nil {
                 let rollback = settings.settings.chartIndicatorConfig.normalized()
                 syncedNakedMode = rollback.main.nakedMode
                 draftConfig = rollback
             }
-            if generation == persistGeneration {
-                lastDispatchedSnapshot = nil
-            }
-            presentToast(err)
-        } else if generation == persistGeneration {
-            lastDispatchedSnapshot = nil
         }
     }
 

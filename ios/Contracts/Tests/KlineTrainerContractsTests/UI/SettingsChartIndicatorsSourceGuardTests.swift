@@ -15,6 +15,35 @@ struct SettingsChartIndicatorsSourceGuardTests {
         try squeezedSource(sourceURL(relativePath).path)
     }
 
+    private static func sliceBetween(_ text: String, start: String, end: String) throws -> String {
+        let startRange = try #require(text.range(of: start))
+        let searchRange = startRange.upperBound..<text.endIndex
+        let endRange = try #require(text.range(of: end, range: searchRange))
+        return String(text[startRange.lowerBound..<endRange.lowerBound])
+    }
+
+    private static func sliceBraceBlock(in text: String, after marker: String) throws -> String {
+        let markerRange = try #require(text.range(of: marker))
+        let searchRange = markerRange.upperBound..<text.endIndex
+        let openIndex = try #require(text.range(of: "{", range: searchRange)?.lowerBound)
+        var depth = 0
+        var idx = openIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return String(text[openIndex...idx])
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        Issue.record("Unbalanced brace block after marker: \(marker)")
+        return String(text[openIndex..<text.endIndex])
+    }
+
     @Test("SettingsRoute 包含 case chartIndicators")
     func settingsRouteContainsChartIndicatorsCase() throws {
         let code = try squeezed("Sources/KlineTrainerContracts/UI/SettingsRoute.swift")
@@ -31,7 +60,7 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(lineCount < 500, "SettingsPanel.swift 当前 \(lineCount) 行，须 < 500")
         #expect(code.contains("NavigationLink(value:SettingsRoute.chartIndicators)"))
         #expect(code.contains("SettingsChartIndicatorsEntryRow(settings:dependencies.settings)"))
-        #expect(code.contains("case.chartIndicators:SettingsChartIndicatorsView(settings:dependencies.settings)"))
+        #expect(code.contains("case.chartIndicators:SettingsChartIndicatorsOverviewView(settings:dependencies.settings)"))
     }
 
     @Test("TrainingView 顶栏挂载快捷指标浮层且不改变 TrainingView.init")
@@ -60,7 +89,9 @@ struct SettingsChartIndicatorsSourceGuardTests {
     private var indicatorUIFilePaths: [String] {
         [
             "Sources/KlineTrainerContracts/UI/IndicatorNumericInputRow.swift",
+            "Sources/KlineTrainerContracts/UI/IndicatorColorPickerSection.swift",
             "Sources/KlineTrainerContracts/UI/IndicatorLineStylePicker.swift",
+            "Sources/KlineTrainerContracts/UI/ChartIndicatorsOverviewView.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsView.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsDetailView.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsMainEditor.swift",
@@ -465,20 +496,120 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(detailCode.contains("resetSubChartIndicator"))
     }
 
-    @Test("TrainingIndicatorQuickSheet 使用 NavigationStack、读取 IndicatorRegistry 并导航至管理专页")
+    @Test("主页设置与训练快捷页共用概览视图（Overview 无嵌套 NavigationStack，Sheet 包裹 NavigationStack 并跳转管理专页）")
     func trainingIndicatorQuickSheetUsesNavigationStackRegistryAndSync() throws {
-        let path = "Sources/KlineTrainerContracts/UI/TrainingIndicatorQuickSheet.swift"
-        let raw = try rawText(path)
-        let code = try squeezed(path)
+        let sheetPath = "Sources/KlineTrainerContracts/UI/TrainingIndicatorQuickSheet.swift"
+        let sheetCode = try squeezed(sheetPath)
+        #expect(sheetCode.contains("NavigationStack"))
+        #expect(sheetCode.contains("ChartIndicatorsOverviewContent(settings:settings,engine:engine"))
+        #expect(sheetCode.contains("ChartIndicatorSync.state(for:settings)"))
+        #expect(sheetCode.contains(".toastOverlay(toast.message)"))
+        let sheetAppearBody = try Self.sliceBraceBlock(
+            in: sheetCode,
+            after: ".onAppear"
+        )
+        #expect(sheetAppearBody.contains("saveState.consumePendingFailureIfCurrent()"))
+        #expect(sheetAppearBody.contains("presentToast(message)"))
+        let sheetFailureBody = try Self.sliceBraceBlock(
+            in: sheetCode,
+            after: ".onChange(of:saveState.lastFailureToken)"
+        )
+        #expect(sheetFailureBody.contains("saveState.consumePendingFailureIfCurrent()"))
+        #expect(sheetFailureBody.contains("presentToast(message)"))
 
-        #expect(code.contains("NavigationStack"))
-        #expect(code.contains("IndicatorRegistry.mainDescriptors"))
-        #expect(code.contains("IndicatorRegistry.subChartDescriptors"))
-        #expect(code.contains("NavigationLink"))
-        #expect(code.contains("SettingsChartIndicatorsView(settings:settings,engine:engine)"))
-        #expect(code.contains("ChartIndicatorSync"))
-        #expect(raw.contains("纯裸 K 模式"))
-        #expect(raw.contains("管理全部指标与参数"))
+        let panelPath = "Sources/KlineTrainerContracts/UI/SettingsPanel.swift"
+        let panelCode = try squeezed(panelPath)
+        #expect(panelCode.contains("ChartIndicatorSync.state(for:dependencies.settings)"))
+        #expect(panelCode.contains(".toastOverlay(toast.message)"))
+        let panelAppearBody = try Self.sliceBraceBlock(
+            in: panelCode,
+            after: ".onAppear"
+        )
+        #expect(panelAppearBody.contains("chartIndicatorSaveState.consumePendingFailureIfCurrent()"))
+        #expect(panelAppearBody.contains("presentToast(message)"))
+        let panelFailureBody = try Self.sliceBraceBlock(
+            in: panelCode,
+            after: ".onChange(of:chartIndicatorSaveState.lastFailureToken)"
+        )
+        #expect(panelFailureBody.contains("chartIndicatorSaveState.consumePendingFailureIfCurrent()"))
+        #expect(panelFailureBody.contains("presentToast(message)"))
+
+        let overviewPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsOverviewView.swift"
+        let overviewRaw = try rawText(overviewPath)
+        let overviewCode = try squeezed(overviewPath)
+        #expect(!overviewCode.contains("NavigationStack"))
+        #expect(overviewCode.contains("IndicatorRegistry.mainDescriptors"))
+        #expect(overviewCode.contains("IndicatorRegistry.subChartDescriptors"))
+        #expect(overviewCode.contains("NavigationLink"))
+        #expect(overviewCode.contains("SettingsChartIndicatorsView(settings:settings,engine:engine)"))
+        #expect(overviewCode.contains("ChartIndicatorSync.state(for:settings)"))
+        #expect(overviewCode.contains("saveState.effectiveConfig(settingsStore:settings,engine:engine)"))
+        #expect(!overviewCode.contains("lastFailureToken"))
+        #expect(!overviewCode.contains("consumePendingFailureIfCurrent"))
+        let persistBody = try Self.sliceBraceBlock(
+            in: overviewCode,
+            after: "funcpersistSnapshot("
+        )
+        #expect(persistBody.contains("guardresult.isLatest,saveState.isCurrentGeneration(result.generation)"))
+        #expect(persistBody.contains("rollbackDraftOnHomeSettingsFailure()"))
+        #expect(!overviewCode.contains("inFlightSaveTask"))
+        #expect(overviewRaw.contains("纯裸 K 模式"))
+        #expect(overviewRaw.contains("管理全部指标与参数"))
+        let filterTabBody = try Self.sliceBetween(
+            overviewCode,
+            start: "funcfilterTabButton(",
+            end: "funcsubChartChipButton("
+        )
+        #expect(!filterTabBody.contains(".disabled("))
+
+        let mgmtPath = "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsView.swift"
+        let mgmtCode = try squeezed(mgmtPath)
+        #expect(mgmtCode.contains("ChartIndicatorSync.state(for:settings)"))
+        #expect(mgmtCode.contains("saveState.effectiveConfig(settingsStore:settings,engine:engine)"))
+        #expect(!mgmtCode.contains("lastFailureToken"))
+        #expect(!mgmtCode.contains("consumePendingFailureIfCurrent"))
+        let applyBody = try Self.sliceBraceBlock(
+            in: mgmtCode,
+            after: "funcapplyDraftChange("
+        )
+        #expect(applyBody.contains("saveState.stageDraft(updated,engine:engine)"))
+        #expect(applyBody.contains("commitStagedSnapshot(updated,stagedGeneration:stagedGen)"))
+        let resetBody = try Self.sliceBraceBlock(
+            in: mgmtCode,
+            after: "funcresetToDefault()"
+        )
+        #expect(resetBody.contains("guardresult.isLatest,saveState.isCurrentGeneration(result.generation),debounceTask==nil"))
+        let flushBody = try Self.sliceBraceBlock(
+            in: mgmtCode,
+            after: "funcflushPendingDraftOnDisappear()"
+        )
+        #expect(flushBody.contains("saveState.flushStagedDraftIfCurrent(draftConfig.normalized(),stagedGeneration:stagedGen,settingsStore:settings,engine:engine)"))
+        #expect(!flushBody.contains("requestObserverNotificationOnFailure"))
+        #expect(!flushBody.contains("notifyObserverOnFailure"))
+        #expect(!flushBody.contains("Task{"))
+        #expect(!flushBody.contains("Task("))
+        let commitBody = try Self.sliceBraceBlock(
+            in: mgmtCode,
+            after: "funccommitStagedSnapshot("
+        )
+        #expect(commitBody.contains("saveState.flushStagedDraftIfCurrent(snapshot,stagedGeneration:stagedGeneration,settingsStore:settings,engine:engine)"))
+        #expect(commitBody.contains("guardresult.isLatest,saveState.isCurrentGeneration(result.generation),debounceTask==nil"))
+
+        let stylePickerCode = try squeezed("Sources/KlineTrainerContracts/UI/IndicatorLineStylePicker.swift")
+        #expect(stylePickerCode.contains("dashStyle.dashPattern(displayScale:2.0,lineWidthPt:lineWidth)"))
+
+        let colorPickerPath = "Sources/KlineTrainerContracts/UI/IndicatorColorPickerSection.swift"
+        let colorPickerCode = try squeezed(colorPickerPath)
+        #expect(colorPickerCode.contains("ifshowExtendedSlots{"))
+        #expect(!colorPickerCode.contains("showExtendedSlots||isSupplementarySlotActive"))
+        #expect(colorPickerCode.contains(".onChange(of:selectionKey)"))
+        let schemeChangeBody = try Self.sliceBetween(
+            colorPickerCode,
+            start: ".onChange(of:scheme)",
+            end: ".onChange(of:pickedColor)"
+        )
+        #expect(schemeChangeBody.contains("syncPickedColor()"))
+        #expect(!schemeChangeBody.contains("showExtendedSlots"))
     }
 
     @Test("旧 IndicatorIntStepperRow 与 MainChartIndicatorEditorSection 已彻底移除，无残留死代码")

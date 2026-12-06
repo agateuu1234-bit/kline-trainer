@@ -210,10 +210,10 @@ extension IndicatorRenderDataBuilder {
         if !upSegs.isEmpty {
             result.append(MainOverlayPolyline(
                 label: "SuperTrend+",
-                colorRole: .slot(series.upStyle.colorIndex),
+                colorRole: series.upStyle.resolvedColorRole,
                 segments: upSegs,
                 lineWidthPt: series.upStyle.lineWidth.lineWidthPt,
-                dashPattern: series.upStyle.dashStyle.dashPattern(displayScale: displayScale)
+                dashPattern: series.upStyle.dashStyle.dashPattern(displayScale: displayScale, lineWidthPt: series.upStyle.lineWidth.lineWidthPt)
             ))
         }
         let downSegs = IndicatorPolylineBuilder.segments(
@@ -228,10 +228,10 @@ extension IndicatorRenderDataBuilder {
         if !downSegs.isEmpty {
             result.append(MainOverlayPolyline(
                 label: "SuperTrend-",
-                colorRole: .slot(series.downStyle.colorIndex),
+                colorRole: series.downStyle.resolvedColorRole,
                 segments: downSegs,
                 lineWidthPt: series.downStyle.lineWidth.lineWidthPt,
-                dashPattern: series.downStyle.dashStyle.dashPattern(displayScale: displayScale)
+                dashPattern: series.downStyle.dashStyle.dashPattern(displayScale: displayScale, lineWidthPt: series.downStyle.lineWidth.lineWidthPt)
             ))
         }
         return result
@@ -243,6 +243,8 @@ extension IndicatorRenderDataBuilder {
         mapper: CoordinateMapper
     ) -> [MainOverlayScatterGroup] {
         guard let sar else { return [] }
+        let bullishRole = sar.pointStyle.resolvedColorRole(isBullish: true)
+        let bearishRole = sar.pointStyle.resolvedColorRole(isBullish: false)
         var points: [MainOverlayScatterPoint] = []
         for idx in indices where idx >= 0 && idx < sar.points.count {
             let pt = sar.points[idx]
@@ -250,8 +252,8 @@ extension IndicatorRenderDataBuilder {
             let cx = mapper.indexToX(idx)
             let cy = mapper.priceToY(value)
             guard cx.isFinite, cy.isFinite else { continue }
-            let colorIdx = pt.isBullish ? sar.pointStyle.bullishColorIndex : sar.pointStyle.bearishColorIndex
-            points.append(MainOverlayScatterPoint(center: CGPoint(x: cx, y: cy), colorRole: .slot(colorIdx)))
+            let role = pt.isBullish ? bullishRole : bearishRole
+            points.append(MainOverlayScatterPoint(center: CGPoint(x: cx, y: cy), colorRole: role))
         }
         guard !points.isEmpty else { return [] }
         return [MainOverlayScatterGroup(label: "SAR", points: points, radiusPt: sar.pointStyle.sizeTier.radiusPt)]

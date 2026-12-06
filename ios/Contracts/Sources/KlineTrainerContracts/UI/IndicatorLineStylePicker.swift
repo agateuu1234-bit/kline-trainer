@@ -8,15 +8,7 @@ struct IndicatorLineStyleCapsule: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var strokeColor: Color {
-        IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: style.colorIndex, scheme: scheme))
-    }
-
-    private var shortDashTitle: String {
-        switch style.dashStyle {
-        case .solid: return "实"
-        case .dashed: return "虚"
-        case .dotted: return "点"
-        }
+        IndicatorColorPalette.color(style.resolvedColorRole.rgba(for: scheme))
     }
 
     var body: some View {
@@ -27,9 +19,9 @@ struct IndicatorLineStyleCapsule: View {
                 .overlay(Circle().stroke(HomeSurfaceTheme.hairlineStrong(for: colorScheme), lineWidth: 0.7))
 
             IndicatorLineSampleShape(lineWidth: style.lineWidth.lineWidthPt, dashStyle: style.dashStyle, color: strokeColor)
-                .frame(width: 20, height: 10)
+                .frame(width: 22, height: 10)
 
-            Text("\(style.lineWidth.rawValue)号·\(shortDashTitle)")
+            Text("\(style.lineWidth.rawValue)号·\(style.dashStyle.shortTitle)")
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
@@ -41,7 +33,7 @@ struct IndicatorLineStyleCapsule: View {
     }
 }
 
-/// 连续指标曲线样式选择器（16 色网格 + 4 档线宽 + 3 档线型）。
+/// 连续指标曲线样式选择器（12 标准色 + 自由色盘 + 7 档线宽 + 6 种线型）。
 struct IndicatorLineStylePicker: View {
     let title: String
     let style: IndicatorLineStyle
@@ -69,24 +61,35 @@ struct IndicatorLineStylePicker: View {
     }
 
     private var sampleColor: Color {
-        IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: style.colorIndex, scheme: scheme))
+        IndicatorColorPalette.color(style.resolvedColorRole.rgba(for: scheme))
     }
 
     private var popoverContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             popoverHeader(title: "\(title)样式") { isPresented = false }
             lineSection("线色") {
-                IndicatorColorGrid16(selectedIndex: style.colorIndex, scheme: scheme) { idx in
-                    var updated = style
-                    updated.colorIndex = idx
-                    onChange(updated.normalized())
-                }
+                IndicatorColorPickerSection(
+                    selectedSlotIndex: style.colorIndex,
+                    customColorHex: style.customColorHex,
+                    scheme: scheme,
+                    onSelectSlot: { idx in
+                        var updated = style
+                        updated.colorIndex = idx
+                        updated.customColorHex = nil
+                        onChange(updated.normalized())
+                    },
+                    onSelectCustomHex: { hex in
+                        var updated = style
+                        updated.customColorHex = hex
+                        onChange(updated.normalized())
+                    }
+                )
             }
             lineSection("线宽") { lineWidthGrid }
-            lineSection("线型") { dashStyleRow }
+            lineSection("线型") { dashStyleGrid }
         }
         .padding(14)
-        .frame(width: 248)
+        .frame(width: 272)
     }
 
     private func lineSection<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -111,8 +114,9 @@ struct IndicatorLineStylePicker: View {
                         IndicatorLineSampleShape(lineWidth: width.lineWidthPt, dashStyle: .solid, color: sampleColor)
                             .frame(width: 22, height: 10)
                         Text(width.displayTitle)
-                            .font(.system(size: 11.5, weight: selected ? .bold : .medium))
+                            .font(.system(size: 11, weight: selected ? .bold : .medium))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -124,8 +128,9 @@ struct IndicatorLineStylePicker: View {
         }
     }
 
-    private var dashStyleRow: some View {
-        HStack(spacing: 6) {
+    private var dashStyleGrid: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        return LazyVGrid(columns: columns, spacing: 6) {
             ForEach(IndicatorLineDashStyle.allCases, id: \.self) { dash in
                 let selected = style.dashStyle == dash
                 Button {
@@ -135,9 +140,11 @@ struct IndicatorLineStylePicker: View {
                 } label: {
                     VStack(spacing: 4) {
                         IndicatorLineSampleShape(lineWidth: 2.0, dashStyle: dash, color: sampleColor)
-                            .frame(width: 28, height: 8)
+                            .frame(width: 34, height: 8)
                         Text(dash.displayTitle)
-                            .font(.system(size: 11.5, weight: selected ? .bold : .medium))
+                            .font(.system(size: 11, weight: selected ? .bold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -186,11 +193,11 @@ struct IndicatorPointStylePicker: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var bullColor: Color {
-        IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: style.bullishColorIndex, scheme: scheme))
+        IndicatorColorPalette.color(style.resolvedColorRole(isBullish: true).rgba(for: scheme))
     }
 
     private var bearColor: Color {
-        IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: style.bearishColorIndex, scheme: scheme))
+        IndicatorColorPalette.color(style.resolvedColorRole(isBullish: false).rgba(for: scheme))
     }
 
     var body: some View {
@@ -225,35 +232,72 @@ struct IndicatorPointStylePicker: View {
     }
 
     private var pointPopoverContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            popoverHeader(title: "\(title)样式") { isPresented = false }
-            pointColorSection(title: "多头颜色", selected: style.bullishColorIndex) { idx in
-                var updated = style
-                updated.bullishColorIndex = idx
-                onChange(updated.normalized())
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                popoverHeader(title: "\(title)样式") { isPresented = false }
+                pointColorSection(
+                    title: "多头颜色",
+                    selectedIndex: style.bullishColorIndex,
+                    customHex: style.bullishCustomColorHex,
+                    onSelectSlot: { idx in
+                        var updated = style
+                        updated.bullishColorIndex = idx
+                        updated.bullishCustomColorHex = nil
+                        onChange(updated.normalized())
+                    },
+                    onSelectCustomHex: { hex in
+                        var updated = style
+                        updated.bullishCustomColorHex = hex
+                        onChange(updated.normalized())
+                    }
+                )
+                pointColorSection(
+                    title: "空头颜色",
+                    selectedIndex: style.bearishColorIndex,
+                    customHex: style.bearishCustomColorHex,
+                    onSelectSlot: { idx in
+                        var updated = style
+                        updated.bearishColorIndex = idx
+                        updated.bearishCustomColorHex = nil
+                        onChange(updated.normalized())
+                    },
+                    onSelectCustomHex: { hex in
+                        var updated = style
+                        updated.bearishCustomColorHex = hex
+                        onChange(updated.normalized())
+                    }
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("点径大小")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                    pointSizeGrid
+                }
             }
-            pointColorSection(title: "空头颜色", selected: style.bearishColorIndex) { idx in
-                var updated = style
-                updated.bearishColorIndex = idx
-                onChange(updated.normalized())
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("点径大小")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                pointSizeGrid
-            }
+            .padding(14)
         }
-        .padding(14)
-        .frame(width: 248)
+        .frame(width: 272)
+        .frame(maxHeight: 420)
     }
 
-    private func pointColorSection(title: String, selected: Int, onSelect: @escaping (Int) -> Void) -> some View {
+    private func pointColorSection(
+        title: String,
+        selectedIndex: Int,
+        customHex: String?,
+        onSelectSlot: @escaping (Int) -> Void,
+        onSelectCustomHex: @escaping (String) -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            IndicatorColorGrid16(selectedIndex: selected, scheme: scheme, onSelect: onSelect)
+            IndicatorColorPickerSection(
+                selectedSlotIndex: selectedIndex,
+                customColorHex: customHex,
+                scheme: scheme,
+                onSelectSlot: onSelectSlot,
+                onSelectCustomHex: onSelectCustomHex
+            )
         }
     }
 
@@ -304,41 +348,6 @@ private struct StyleTileSelectionModifier: ViewModifier {
     }
 }
 
-private struct IndicatorColorGrid16: View {
-    let selectedIndex: Int
-    let scheme: AppColorScheme
-    let onSelect: (Int) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let columns = Array(repeating: GridItem(.fixed(46), spacing: 8), count: 4)
-        LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(0..<IndicatorColorPalette.paletteCount, id: \.self) { index in
-                let color = IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: index, scheme: scheme))
-                let selected = IndicatorColorPalette.normalizedIndex(selectedIndex) == index
-                Button {
-                    onSelect(index)
-                } label: {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 26, height: 26)
-                        .overlay(Circle().stroke(HomeSurfaceTheme.hairlineStrong(for: colorScheme), lineWidth: 0.8))
-                        .padding(3)
-                        .overlay(
-                            Circle().stroke(
-                                selected ? HomeSurfaceTheme.accentColor(for: colorScheme) : Color.clear,
-                                lineWidth: 2
-                            )
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("配色 \(index + 1)")
-            }
-        }
-    }
-}
-
 private struct IndicatorLineSampleShape: View {
     let lineWidth: CGFloat
     let dashStyle: IndicatorLineDashStyle
@@ -356,7 +365,7 @@ private struct IndicatorLineSampleShape: View {
                 style: StrokeStyle(
                     lineWidth: lineWidth,
                     lineCap: .round,
-                    dash: dashStyle.dashPattern(displayScale: 2.0) ?? []
+                    dash: dashStyle.dashPattern(displayScale: 2.0, lineWidthPt: lineWidth) ?? []
                 )
             )
         }

@@ -140,6 +140,7 @@ extension ChartIndicatorConfig {
                 isEnabled: decodeStrictBool(dict["isEnabled"]) ?? fallback.isEnabled,
                 period: decodeStrictInt(dict["period"]) ?? fallback.period,
                 colorIndex: decodeStrictInt(dict["colorIndex"]) ?? fallback.colorIndex,
+                customColorHex: IndicatorColorPalette.normalizeHex(dict["customColorHex"] as? String),
                 lineWidth: decodeLineWidth(dict["lineWidth"], fallback: fallback.lineWidth),
                 dashStyle: decodeDashStyle(dict["dashStyle"], fallback: fallback.dashStyle)
             )
@@ -150,6 +151,8 @@ extension ChartIndicatorConfig {
         guard let dict = raw as? [String: Any] else { return fallback }
         return IndicatorLineStyle(
             colorIndex: decodeStrictInt(dict["colorIndex"]) ?? fallback.colorIndex,
+            customColorHex: IndicatorColorPalette.normalizeHex(dict["customColorHex"] as? String)
+                ?? fallback.customColorHex,
             lineWidth: decodeLineWidth(dict["lineWidth"], fallback: fallback.lineWidth),
             dashStyle: decodeDashStyle(dict["dashStyle"], fallback: fallback.dashStyle)
         )
@@ -162,6 +165,8 @@ extension ChartIndicatorConfig {
         return IndicatorPointStyle(
             bullishColorIndex: decodeStrictInt(dict["bullishColorIndex"]) ?? fallback.bullishColorIndex,
             bearishColorIndex: decodeStrictInt(dict["bearishColorIndex"]) ?? fallback.bearishColorIndex,
+            bullishCustomColorHex: IndicatorColorPalette.normalizeHex(dict["bullishCustomColorHex"] as? String),
+            bearishCustomColorHex: IndicatorColorPalette.normalizeHex(dict["bearishCustomColorHex"] as? String),
             sizeTier: tier
         )
     }
