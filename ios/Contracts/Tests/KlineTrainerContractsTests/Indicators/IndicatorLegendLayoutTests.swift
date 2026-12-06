@@ -314,4 +314,53 @@ struct IndicatorLegendLayoutTests {
         let widths = items.map { IndicatorLegendLayout.measureTextWidth($0.text, fontSize: 10) }
         return widths.reduce(0, +) + CGFloat(max(0, items.count - 1)) * 8
     }
+
+    @Test("紧凑 320x120 面板展开态 25 项折成 9 行：maxExpandedScrollOffset > 0、mainPlotFrame 不变、expandedMaxHeight 可放大浮层")
+    func compact320x120ExpandedLegendScrollOffsetAndMainPlotFrameInvariance() {
+        let items = (1...25).map { i in
+            let code = String(format: "%03d", i)
+            return IndicatorLegendItem(text: "EMA\(code):100.00", colorRole: .slot(i))
+        }
+        let mainFrame = CGRect(x: 0, y: 0, width: 320, height: 120)
+        let collapsed = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
+        )
+        let expandedCompact = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
+        )
+        #expect(expandedCompact.isExpanded)
+        #expect(expandedCompact.rows.count == 9)
+        #expect(expandedCompact.safeBandHeight == collapsed.safeBandHeight)
+        let collapsedPlot = CGRect(
+            x: mainFrame.minX,
+            y: mainFrame.minY + collapsed.safeBandHeight,
+            width: mainFrame.width,
+            height: max(1, mainFrame.height - collapsed.safeBandHeight)
+        )
+        let expandedPlot = CGRect(
+            x: mainFrame.minX,
+            y: mainFrame.minY + expandedCompact.safeBandHeight,
+            width: mainFrame.width,
+            height: max(1, mainFrame.height - expandedCompact.safeBandHeight)
+        )
+        #expect(collapsedPlot == expandedPlot)
+        #expect(expandedCompact.hitRect.height == 120)
+        let maxScrollCompact = IndicatorLegendLayout.maxExpandedScrollOffset(
+            rows: expandedCompact.rows, hitRect: expandedCompact.hitRect
+        )
+        #expect(maxScrollCompact > 0)
+        let lastRowMaxY = expandedCompact.rows.last?.frame.maxY ?? 0
+        #expect(lastRowMaxY > expandedCompact.hitRect.maxY)
+        #expect(abs((lastRowMaxY - maxScrollCompact) - (expandedCompact.hitRect.maxY - 3)) < 1e-6)
+
+        let expandedWithCanvasCap = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true, expandedMaxHeight: 200
+        )
+        #expect(expandedWithCanvasCap.safeBandHeight == collapsed.safeBandHeight)
+        #expect(expandedWithCanvasCap.rows.count == 9)
+        #expect(expandedWithCanvasCap.hitRect.height == 149)
+        #expect(IndicatorLegendLayout.maxExpandedScrollOffset(
+            rows: expandedWithCanvasCap.rows, hitRect: expandedWithCanvasCap.hitRect
+        ) == 0)
+    }
 }

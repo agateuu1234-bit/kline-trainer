@@ -313,6 +313,21 @@ extension IndicatorCalculator {
         return high.isFinite && low.isFinite ? (high, low) : nil
     }
 
+    private static func accumulateVWAP(_ candle: KLineCandle, sumTPV: inout Double, sumVol: inout Double) -> Bool {
+        guard let bar = sanitizedHLC(candle), candle.volume >= 0 else { return false }
+        let tp = (bar.high + bar.low + bar.close) / 3.0
+        let vol = Double(candle.volume)
+        let contribution = tp * vol
+        let nextTPV = sumTPV + contribution
+        let nextVol = sumVol + vol
+        guard tp.isFinite, vol.isFinite, contribution.isFinite, nextTPV.isFinite, nextVol.isFinite else {
+            return false
+        }
+        sumTPV = nextTPV
+        sumVol = nextVol
+        return true
+    }
+
     private static func vwapSessionDaily(window: CandleWindow) -> [Double?] {
         let cal = TrainingSetPeriodSemantics.shanghaiCalendar
         var out = [Double?](repeating: nil, count: window.count)
@@ -327,11 +342,7 @@ extension IndicatorCalculator {
                 cumTPV = 0.0
                 cumVol = 0.0
             }
-            guard let bar = sanitizedHLC(c), c.volume >= 0 else { continue }
-            let tp = (bar.high + bar.low + bar.close) / 3.0
-            let vol = Double(c.volume)
-            cumTPV += tp * vol
-            cumVol += vol
+            guard accumulateVWAP(c, sumTPV: &cumTPV, sumVol: &cumVol) else { continue }
             guard cumVol > 1e-12 else { continue }
             let val = cumTPV / cumVol
             if val.isFinite { out[i] = val }
@@ -349,10 +360,7 @@ extension IndicatorCalculator {
             var sumTPV = 0.0
             var sumVol = 0.0
             for idx in (i - period + 1)...i {
-                let c = window[idx]
-                guard let bar = sanitizedHLC(c), c.volume >= 0 else { continue }
-                sumTPV += ((bar.high + bar.low + bar.close) / 3.0) * Double(c.volume)
-                sumVol += Double(c.volume)
+                _ = accumulateVWAP(window[idx], sumTPV: &sumTPV, sumVol: &sumVol)
             }
             guard sumVol > 1e-12 else { continue }
             let val = sumTPV / sumVol

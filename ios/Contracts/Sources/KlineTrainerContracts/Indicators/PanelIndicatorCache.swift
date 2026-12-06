@@ -10,6 +10,7 @@ public final class PanelIndicatorCache {
         public let candleCount: Int
         public let config: ChartIndicatorConfig
         public let partialTimestamp: Int64?
+        public let partialOpenBits: UInt64?
         public let partialCloseBits: UInt64?
         public let partialHighBits: UInt64?
         public let partialLowBits: UInt64?
@@ -27,6 +28,7 @@ public final class PanelIndicatorCache {
             self.candleCount = candleCount
             self.config = config
             self.partialTimestamp = partialCandle?.datetime
+            self.partialOpenBits = partialCandle?.open.bitPattern
             self.partialCloseBits = partialCandle?.close.bitPattern
             self.partialHighBits = partialCandle?.high.bitPattern
             self.partialLowBits = partialCandle?.low.bitPattern

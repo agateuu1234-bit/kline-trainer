@@ -82,25 +82,172 @@ struct SettingsChartIndicatorsSourceGuardTests {
         }
     }
 
-    @Test("Swift 6.1.2 Binding 安全守卫：禁止向 Binding(get:set:) 直接传 View/@MainActor 方法引用")
+    @Test("Swift 6.1.2 Binding 安全守卫：禁止向 Binding(get:set:) 传 @MainActor / 成员方法引用，接受局部非捕获闭包与 $ 绑定")
     func noMainActorMethodReferencePassedToBindingGetSet() throws {
         for path in indicatorUIFilePaths {
-            let code = try squeezed(path)
-            let segments = code.components(separatedBy: "Binding")
-            for segment in segments.dropFirst() {
-                guard segment.hasPrefix("(") || segment.hasPrefix("<") else { continue }
-                if segment.contains("get:") {
-                    #expect(
-                        segment.contains("get:{"),
-                        "\(path) 中 Binding(get:) 必须使用内联闭包 `{ ... }`，禁止直接传递方法引用"
-                    )
-                    #expect(
-                        segment.contains("set:{"),
-                        "\(path) 中 Binding(get:set:) 的 set 必须使用内联闭包 `{ ... }`，禁止直接传递方法引用"
-                    )
+            let raw = try rawText(path)
+            let violations = Self.validateBindingCalls(in: raw, fileLabel: path)
+            #expect(violations.isEmpty, "\(violations.joined(separator: "; "))")
+        }
+    }
+
+    @Test("Binding 安全守卫解析器自检：拒绝 self.foo / view.foo / @MainActor，接受局部闭包与 $ 绑定")
+    func bindingGuardSelfTest() {
+        let badSelfMember = "Toggle(isOn: Binding(get: self.foo, set: self.bar))"
+        #expect(!Self.validateBindingCalls(in: badSelfMember, fileLabel: "badSelf").isEmpty)
+
+        let badDottedMember = "Toggle(isOn: Binding(get: view.foo, set: draftConfig.setVal))"
+        #expect(!Self.validateBindingCalls(in: badDottedMember, fileLabel: "badDotted").isEmpty)
+
+        let badMainActor = "Toggle(isOn: Binding(get: { @MainActor in self.x }, set: { _ in }))"
+        #expect(!Self.validateBindingCalls(in: badMainActor, fileLabel: "badMainActor").isEmpty)
+
+        let badIsolated = "Toggle(isOn: Binding(get: { @isolated(any) in true }, set: { _ in }))"
+        #expect(!Self.validateBindingCalls(in: badIsolated, fileLabel: "badIsolated").isEmpty)
+
+        let goodLocalClosures = """
+        let getVal: () -> Bool = { currentValue }
+        let setVal: (Bool) -> Void = { newValue in mutate { $0 = newValue } }
+        Toggle(isOn: Binding(get: getVal, set: setVal))
+        """
+        #expect(Self.validateBindingCalls(in: goodLocalClosures, fileLabel: "goodLocal").isEmpty)
+
+        let goodProjected = "Toggle(isOn: $draftConfig.main.nakedMode)"
+        #expect(Self.validateBindingCalls(in: goodProjected, fileLabel: "goodDollar").isEmpty)
+    }
+
+    static func validateBindingCalls(in rawSource: String, fileLabel: String) -> [String] {
+        let code = codeTextPreservingBoundaries(rawSource)
+        let chars = Array(code)
+        let needle = Array("Binding")
+        var violations: [String] = []
+        var i = 0
+        while i + needle.count <= chars.count {
+            guard Array(chars[i..<(i + needle.count)]) == needle else { i += 1; continue }
+            let beforeOK = (i == 0) || !isIdentChar(chars[i - 1])
+            let afterIdx = i + needle.count
+            guard beforeOK, afterIdx < chars.count, !isIdentChar(chars[afterIdx]) else { i += 1; continue }
+            var cursor = skipSpaces(chars, from: afterIdx)
+            if cursor < chars.count, chars[cursor] == "<" {
+                guard let closedAngle = skipBalanced(chars, from: cursor, open: "<", close: ">") else {
+                    i += 1; continue
                 }
+                cursor = skipSpaces(chars, from: closedAngle)
+            }
+            guard cursor < chars.count, chars[cursor] == "(" else {
+                i = max(i + 1, cursor)
+                continue
+            }
+            guard let closeParen = skipBalanced(chars, from: cursor, open: "(", close: ")") else {
+                violations.append("\(fileLabel): Binding(...) 括号未闭合")
+                break
+            }
+            let inner = String(chars[(cursor + 1)..<(closeParen - 1)]).trimmingCharacters(in: .whitespaces)
+            if let reason = bindingArgumentViolation(inner) {
+                violations.append("\(fileLabel): \(reason) -> Binding(\(inner))")
+            }
+            i = closeParen
+        }
+        return violations
+    }
+
+    private static func bindingArgumentViolation(_ inner: String) -> String? {
+        if inner.contains("@MainActor") || inner.contains("@isolated") {
+            return "禁止在 Binding(...) 内包含 @MainActor 或 @isolated"
+        }
+        for arg in splitTopLevelCommas(inner) {
+            let trimmed = arg.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("$") { continue }
+            if let colonIdx = topLevelColonIndex(in: trimmed) {
+                let label = trimmed[..<colonIdx].trimmingCharacters(in: .whitespaces)
+                let value = trimmed[trimmed.index(after: colonIdx)...].trimmingCharacters(in: .whitespaces)
+                if value.hasPrefix("{") {
+                    if containsSelfMemberAccess(value) {
+                        return "Binding(\(label):) 闭包禁止捕获 self"
+                    }
+                } else if !value.hasPrefix("$") && value.contains(".") {
+                    return "Binding(\(label):) 禁止直接传递成员/方法引用 `\(value)`"
+                }
+            } else if trimmed.contains(".") {
+                return "Binding(...) 禁止直接传递成员/方法引用 `\(trimmed)`"
             }
         }
+        return nil
+    }
+
+    private static func containsSelfMemberAccess(_ code: String) -> Bool {
+        let chars = Array(code)
+        let target = Array("self.")
+        var i = 0
+        while i + target.count <= chars.count {
+            if Array(chars[i..<(i + target.count)]) == target {
+                if i == 0 || !isIdentChar(chars[i - 1]) { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func splitTopLevelCommas(_ text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var parenDepth = 0, braceDepth = 0, bracketDepth = 0
+        for ch in text {
+            switch ch {
+            case "(": parenDepth += 1
+            case ")": parenDepth = max(0, parenDepth - 1)
+            case "{": braceDepth += 1
+            case "}": braceDepth = max(0, braceDepth - 1)
+            case "[": bracketDepth += 1
+            case "]": bracketDepth = max(0, bracketDepth - 1)
+            case "," where parenDepth == 0 && braceDepth == 0 && bracketDepth == 0:
+                result.append(current)
+                current = ""
+                continue
+            default: break
+            }
+            current.append(ch)
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    private static func topLevelColonIndex(in text: String) -> String.Index? {
+        var parenDepth = 0, braceDepth = 0, bracketDepth = 0
+        for idx in text.indices {
+            switch text[idx] {
+            case "(": parenDepth += 1
+            case ")": parenDepth = max(0, parenDepth - 1)
+            case "{": braceDepth += 1
+            case "}": braceDepth = max(0, braceDepth - 1)
+            case "[": bracketDepth += 1
+            case "]": bracketDepth = max(0, bracketDepth - 1)
+            case ":" where parenDepth == 0 && braceDepth == 0 && bracketDepth == 0:
+                return idx
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private static func isIdentChar(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+
+    private static func skipSpaces(_ chars: [Character], from idx: Int) -> Int {
+        var i = idx
+        while i < chars.count, chars[i] == " " { i += 1 }
+        return i
+    }
+
+    private static func skipBalanced(_ chars: [Character], from start: Int, open: Character, close: Character) -> Int? {
+        guard start < chars.count, chars[start] == open else { return nil }
+        var depth = 1
+        var i = start + 1
+        while i < chars.count, depth > 0 {
+            if chars[i] == open { depth += 1 }
+            else if chars[i] == close { depth -= 1 }
+            i += 1
+        }
+        return depth == 0 ? i : nil
     }
 
     @Test("SettingsChartIndicatorsView 保持入口兼容、读取 IndicatorRegistry 并实现分栏管理")

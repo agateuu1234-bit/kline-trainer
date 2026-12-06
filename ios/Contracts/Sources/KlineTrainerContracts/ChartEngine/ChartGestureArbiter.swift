@@ -42,6 +42,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     public var onShouldExitRemoteCrosshair: (() -> Bool)?
     /// 轨道 B2.5：点击主图指标图例区（仅在有溢出或已展开时消费并返回 true），优先级低于十字光标退出、高于画线落锚。
     public var onHandleLegendTap: ((CGPoint) -> Bool)?
+    /// 轨道 B2.5：展开可滚动主图例区域单指拖拽滚动（`.began` 落在可滚动图例区返回 true 即锁定，后续转发 deltaY 增量）。
+    public var onHandleLegendPan: ((CGPoint, CGFloat, GesturePhase) -> Bool)?
 
     /// P1c 第 3 片（D134）：`.began` 时问一句「此刻有没有一个已通过复核的可拖节点候选」。
     /// ⛔ 本闭包**不认识**「画线模式」这个概念 —— 没有会话 / 没有选中时它必然回答 false，
@@ -72,6 +74,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     // 单指平移 per-gesture 状态（生命周期决策在纯函数 singlePanStep，本类仅存状态）。
     private var lastSinglePanTranslationX: CGFloat = 0
+    private var lastLegendPanTranslationY: CGFloat = 0
     private var singlePanLifecycle: SinglePanLifecycle = .idle
     // 单指路由 latch（P1c 第 3 片 D134）。`.began` 决定，终止相位复位。
     private var singlePanRouteState: SinglePanRoute = .chart
@@ -133,6 +136,16 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     /// **同步**关闭生命周期（R11 finding）：经纯函数 `singlePanSupersede` 直接发 `.cancelled` + 复位状态，
     /// **不依赖** `isEnabled` toggle 的回调投递；toggle 仅作防御性物理取消（其后续 .cancelled 命中 idle 被吞，不双发）。
     private func supersedeSinglePanForMultitouch(in view: UIView?) {
+        if singlePanRouteState == .legendScroll {
+            let loc = singlePanRecognizer?.location(in: view) ?? .zero
+            let transY = singlePanRecognizer?.translation(in: view).y ?? lastLegendPanTranslationY
+            let deltaY = panIncrement(current: transY, last: lastLegendPanTranslationY)
+            _ = onHandleLegendPan?(loc, deltaY, .cancelled)
+            singlePanRouteState = .chart
+            lastLegendPanTranslationY = 0
+            if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
+            return
+        }
         // D138：拖节点时第二根手指落下 ⇒ **就地定住**，走与抬手**同一条**收尾路径。
         // ⛔ 不走 singlePanSupersede —— 那是图表平移的收尾，会给 onPan 发 .cancelled。
         if singlePanRouteState == .nodeDrag {
@@ -156,6 +169,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     /// 复位 per-gesture 状态（attach 切 view 时调，防跨 view/代次状态串）。
     private func resetGestureState() {
         lastSinglePanTranslationX = 0
+        lastLegendPanTranslationY = 0
         singlePanLifecycle = .idle
         singlePanRouteState = .chart
         twoFingerState = TwoFingerState()
@@ -178,31 +192,50 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func handleSinglePan(_ g: UIPanGestureRecognizer) {
         guard let ph = phase(from: g.state) else { return }
+        handleSinglePanForTesting(
+            phase: ph,
+            location: g.location(in: g.view),
+            translation: g.translation(in: g.view),
+            velocityX: g.velocity(in: g.view).x
+        )
+    }
+
+    func handleSinglePanForTesting(
+        phase ph: GesturePhase,
+        location: CGPoint,
+        translation: CGPoint,
+        velocityX: CGFloat = 0
+    ) {
         // RFC-C：crosshairMode 下单指 = 移动光标（整图冻结，不发 onPan/切周期）
         if crosshairMode {
-            if ph == .began || ph == .changed { onCrosshairMove?(g.location(in: g.view)) }
+            if ph == .began || ph == .changed { onCrosshairMove?(location) }
             return
         }
-        // P1c 第 3 片（D134）：节点拖动分支。⛔ 必须在 singlePanStep **之前** ——
-        // 方向分类器一旦 latch 成 .verticalRejected，上下拖就再也回不来了。
-        // ⛔ 第 1 轮 Critical 修复：仲裁器只管照着 singlePanRouteStep 的结果做——是否转发、
-        // 路由怎么更新全在纯函数里定死，这里不再自己拿 route 做二次判断（旧写法先覆盖
-        // singlePanRouteState 再用覆盖后的值判断，终止相位时早已被覆盖成 .chart，
-        // 导致 .ended/.cancelled 永远转发不出去）。
+        let legendAccepted = (ph == .began) ? (onHandleLegendPan?(location, 0, .began) ?? false) : false
+        let candidateAccepted = (ph == .began && !legendAccepted) ? (onHasNodeDragCandidate?() ?? false) : false
         let routeStep = singlePanRouteStep(
             phase: ph,
-            candidateAccepted: ph == .began ? (onHasNodeDragCandidate?() ?? false) : false,
+            candidateAccepted: candidateAccepted,
+            legendScrollAccepted: legendAccepted,
             current: singlePanRouteState)
         singlePanRouteState = routeStep.route
+        if routeStep.forwardToLegendScroll {
+            if ph == .began {
+                lastLegendPanTranslationY = translation.y
+            } else {
+                let deltaY = panIncrement(current: translation.y, last: lastLegendPanTranslationY)
+                lastLegendPanTranslationY = (ph == .ended || ph == .cancelled) ? 0 : translation.y
+                _ = onHandleLegendPan?(location, deltaY, ph)
+            }
+            return
+        }
         if routeStep.forwardToNodeDrag {
-            onNodeDrag?(g.translation(in: g.view), ph)
+            onNodeDrag?(translation, ph)
             return                                   // ⛔ 整个手势不进 singlePanStep
         }
-        // 生命周期决策全在纯函数 singlePanStep：垂直/ambiguous → emission==nil 不触碰 reducer。
-        // 1a-iv D32：画线模式**不再**截获单指 pan —— 水平走平移、竖直甩动走切周期，与非画线态同一条路径。
         let step = singlePanStep(phase: ph,
-                                 cumulative: g.translation(in: g.view),
-                                 velocityX: g.velocity(in: g.view).x,
+                                 cumulative: translation,
+                                 velocityX: velocityX,
                                  lifecycle: singlePanLifecycle,
                                  lastTranslationX: lastSinglePanTranslationX)
         singlePanLifecycle = step.lifecycle

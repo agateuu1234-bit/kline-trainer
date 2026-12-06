@@ -80,10 +80,12 @@ private extension SettingsChartIndicatorsSubChartEditor {
 
     var obvEditor: some View {
         let obv = config.subChartParams.obv
+        let currentMAEnabled = obv.maEnabled
+        let mutate = onMutate
         return VStack(spacing: 8) {
             Toggle(isOn: Binding(
-                get: { obv.maEnabled },
-                set: { isOn in onMutate { $0.subChartParams.obv.maEnabled = isOn } }
+                get: { currentMAEnabled },
+                set: { isOn in mutate { $0.subChartParams.obv.maEnabled = isOn } }
             )) {
                 Text("OBV 均线")
                     .font(.system(size: 13))

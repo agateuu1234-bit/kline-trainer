@@ -37,20 +37,57 @@ extension KLineView {
             ctx.strokePath()
         }
 
+        let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(for: legend)
+        let scrollOffset = legend.isMainExpanded
+            ? min(max(0, expandedLegendScrollOffset), maxScroll)
+            : 0
         let clipRect = (hit.width > 0 && hit.height > 0) ? hit : mainFrame
         if clipRect.width > 0 && clipRect.height > 0 {
             ctx.saveGState()
             ctx.clip(to: clipRect)
-            for row in legend.mainRows where row.frame.minY < clipRect.maxY {
+            for row in legend.mainRows {
+                let rowMinY = row.frame.minY - scrollOffset
+                let rowMaxY = row.frame.maxY - scrollOffset
+                guard rowMaxY > clipRect.minY, rowMinY < clipRect.maxY else { continue }
                 drawLegendRow(
                     items: row.items,
-                    origin: row.frame.origin,
+                    origin: CGPoint(x: row.frame.minX, y: rowMinY),
                     maxX: row.frame.maxX,
+                    scheme: scheme
+                )
+            }
+            if legend.isMainExpanded, maxScroll > 0 {
+                drawExpandedLegendScrollbar(
+                    ctx: ctx,
+                    clipRect: clipRect,
+                    scrollOffset: scrollOffset,
+                    maxScroll: maxScroll,
                     scheme: scheme
                 )
             }
             ctx.restoreGState()
         }
+    }
+
+    private func drawExpandedLegendScrollbar(
+        ctx: CGContext,
+        clipRect: CGRect,
+        scrollOffset: CGFloat,
+        maxScroll: CGFloat,
+        scheme: AppColorScheme
+    ) {
+        let insetY: CGFloat = 4
+        let trackHeight = max(8, clipRect.height - insetY * 2)
+        let contentHeight = clipRect.height + maxScroll
+        let thumbHeight = max(14, min(trackHeight, trackHeight * (clipRect.height / max(1, contentHeight))))
+        let progress = maxScroll > 0 ? min(1, max(0, scrollOffset / maxScroll)) : 0
+        let thumbY = clipRect.minY + insetY + (trackHeight - thumbHeight) * progress
+        let pillRect = CGRect(x: clipRect.maxX - 4.5, y: thumbY, width: 2.5, height: thumbHeight)
+        let palette = UIChartPalette.forScheme(scheme)
+        ctx.setFillColor(palette.text.withAlphaComponent(0.30).cgColor)
+        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 1.25)
+        ctx.addPath(pillPath.cgPath)
+        ctx.fillPath()
     }
 
     private func drawSubChartLegends(rows: [SubChartLegendRow], scheme: AppColorScheme) {

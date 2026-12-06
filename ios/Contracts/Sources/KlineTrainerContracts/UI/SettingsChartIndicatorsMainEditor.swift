@@ -35,11 +35,13 @@ struct IndicatorLineSlotRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(spacing: 6) {
+        let currentEnabled = line.isEnabled
+        let mutate = onMutate
+        return VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Toggle(isOn: Binding(
-                    get: { line.isEnabled },
-                    set: { isOn in onMutate { $0.isEnabled = isOn } }
+                    get: { currentEnabled },
+                    set: { isOn in mutate { $0.isEnabled = isOn } }
                 )) {
                     Text("\(prefix)\(line.period)")
                         .font(.system(size: 13, weight: .semibold))
@@ -305,7 +307,9 @@ private extension SettingsChartIndicatorsMainEditor {
     }
 
     var envEditor: some View {
-        VStack(spacing: 8) {
+        let currentUseEMA = main.env.useEMA
+        let mutate = onMutate
+        return VStack(spacing: 8) {
             IndicatorNumericInputRow(
                 title: "周期 N",
                 value: main.env.period,
@@ -320,8 +324,8 @@ private extension SettingsChartIndicatorsMainEditor {
                 enabled: enabled
             ) { val in onMutate { $0.env.shiftPercent = val } }
             Toggle(isOn: Binding(
-                get: { main.env.useEMA },
-                set: { val in onMutate { $0.env.useEMA = val } }
+                get: { currentUseEMA },
+                set: { val in mutate { $0.env.useEMA = val } }
             )) {
                 Text("中轨使用 EMA")
                     .font(.system(size: 13))
@@ -342,10 +346,12 @@ private extension SettingsChartIndicatorsMainEditor {
     }
 
     var vwapEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let currentMode = main.vwap.mode
+        let mutate = onMutate
+        return VStack(alignment: .leading, spacing: 8) {
             Picker("计算模式", selection: Binding(
-                get: { main.vwap.mode },
-                set: { mode in onMutate { $0.vwap.mode = mode } }
+                get: { currentMode },
+                set: { mode in mutate { $0.vwap.mode = mode } }
             )) {
                 ForEach(VWAPMode.allCases, id: \.self) { mode in
                     Text(mode.displayTitle).tag(mode)

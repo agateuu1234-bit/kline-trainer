@@ -55,7 +55,8 @@ extension IndicatorLegendLayout {
         items: [IndicatorLegendItem],
         mainFrame: CGRect,
         expanded: Bool,
-        hasPeriodLabel: Bool
+        hasPeriodLabel: Bool,
+        expandedMaxHeight: CGFloat? = nil
     ) -> MainLegendBandLayout {
         guard mainFrame.width.isFinite, mainFrame.height.isFinite,
               mainFrame.width > 0, mainFrame.height > 0 else {
@@ -97,8 +98,14 @@ extension IndicatorLegendLayout {
         let isExpanded = expanded && hasOverflow
         let activeItemRows = isExpanded ? wrappedRows : collapsedItemRows
         let rows = makeLegendRows(from: activeItemRows, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+        let expandedCapHeight: CGFloat
+        if let expandedMaxHeight, expandedMaxHeight.isFinite {
+            expandedCapHeight = max(mainFrame.height, expandedMaxHeight)
+        } else {
+            expandedCapHeight = mainFrame.height
+        }
         let hitHeight = isExpanded
-            ? min(mainFrame.height, bandHeight(forRowCount: rows.count))
+            ? min(expandedCapHeight, bandHeight(forRowCount: rows.count))
             : safeBandHeight
         let hitRect = CGRect(x: mainFrame.minX, y: mainFrame.minY, width: mainFrame.width, height: hitHeight)
 
@@ -109,6 +116,25 @@ extension IndicatorLegendLayout {
             hasOverflow: hasOverflow,
             isExpanded: isExpanded
         )
+    }
+
+    /// 展开态超出 `hitRect` 底边时的最大可滚动偏移（`0` 表示全部行均已在 `hitRect` 内可见）。
+    public static func maxExpandedScrollOffset(rows: [IndicatorLegendRow], hitRect: CGRect) -> CGFloat {
+        guard !rows.isEmpty,
+              hitRect.width.isFinite, hitRect.height.isFinite,
+              hitRect.width > 0, hitRect.height > 0,
+              hitRect.maxY.isFinite,
+              let bottomOfRows = rows.map(\.frame.maxY).max(),
+              bottomOfRows.isFinite else {
+            return 0
+        }
+        return max(0, bottomOfRows + MainLegendMetrics.bottomPad - hitRect.maxY)
+    }
+
+    /// 展开态最大可滚动偏移便捷重载（未展开时恒为 `0`）。
+    public static func maxExpandedScrollOffset(for legend: IndicatorLegendData) -> CGFloat {
+        guard legend.isMainExpanded else { return 0 }
+        return maxExpandedScrollOffset(rows: legend.mainRows, hitRect: legend.mainHitRect)
     }
 
     private static func wrapMainItems(

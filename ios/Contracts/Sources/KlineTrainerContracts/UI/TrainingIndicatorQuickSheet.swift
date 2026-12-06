@@ -34,6 +34,7 @@ public struct TrainingIndicatorQuickSheet: View {
     private let engine: TrainingEngine
 
     @State private var draftConfig: ChartIndicatorConfig = .default
+    @State private var syncedNakedMode = false
     @State private var selectedSlot: QuickSheetSubSlot = .slot1
     @State private var selectedFilter: QuickSheetSubFilter = .all
     @State private var toast = ToastState()
@@ -71,11 +72,14 @@ public struct TrainingIndicatorQuickSheet: View {
             }
             .toastOverlay(toast.message)
             .onAppear {
-                draftConfig = engine.chartIndicatorConfig.normalized()
+                let initial = engine.chartIndicatorConfig.normalized()
+                syncedNakedMode = initial.main.nakedMode
+                draftConfig = initial
             }
             .onChange(of: engine.chartIndicatorConfig) { _, newValue in
                 let normalized = newValue.normalized()
                 if draftConfig != normalized {
+                    syncedNakedMode = normalized.main.nakedMode
                     draftConfig = normalized
                 }
             }
@@ -87,10 +91,7 @@ public struct TrainingIndicatorQuickSheet: View {
 private extension TrainingIndicatorQuickSheet {
     var nakedModeCard: some View {
         cardContainer {
-            Toggle(isOn: Binding(
-                get: { draftConfig.main.nakedMode },
-                set: { isOn in updateConfig { $0.main.nakedMode = isOn } }
-            )) {
+            Toggle(isOn: $draftConfig.main.nakedMode) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("纯裸 K 模式")
                         .font(.system(size: 14, weight: .semibold))
@@ -99,6 +100,11 @@ private extension TrainingIndicatorQuickSheet {
                         .font(.system(size: 11.5))
                         .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
                 }
+            }
+            .onChange(of: draftConfig.main.nakedMode) { _, newValue in
+                guard newValue != syncedNakedMode else { return }
+                syncedNakedMode = newValue
+                updateConfig { $0.main.nakedMode = newValue }
             }
         }
     }
@@ -302,6 +308,7 @@ private extension TrainingIndicatorQuickSheet {
         var next = draftConfig
         mutate(&next)
         let normalized = next.normalized()
+        syncedNakedMode = normalized.main.nakedMode
         draftConfig = normalized
         Task {
             if let err = await ChartIndicatorSync.apply(normalized, settingsStore: settings, engine: engine) {
@@ -311,6 +318,7 @@ private extension TrainingIndicatorQuickSheet {
     }
 
     func resetToDefault() {
+        syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
         Task {
             if let err = await ChartIndicatorSync.resetToDefault(settingsStore: settings, engine: engine) {

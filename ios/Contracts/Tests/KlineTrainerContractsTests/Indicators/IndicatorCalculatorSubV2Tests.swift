@@ -343,4 +343,30 @@ struct IndicatorCalculatorSubV2Tests {
         let ovrVR = IndicatorCalculator.vr(base[...], params: VRParams(period: 3, maPeriod: 2), lastCandleOverride: overrideTip)
         #expect(Array(origVR.vr.dropLast()) == Array(ovrVR.vr.dropLast()))
     }
+
+    @Test("PanelIndicatorCache 当 partialCandle 仅 open 变化时触发缓存未命中并更新 ARBR.ar")
+    func panelIndicatorCacheInvalidatesWhenPartialOpenChanges() throws {
+        let bars = (0..<6).map { i in
+            makeSubCandle(i, open: 10 + Double(i), high: 15 + Double(i), low: 8 + Double(i), close: 12 + Double(i), volume: 1000)
+        }
+        var cfg = ChartIndicatorConfig.default
+        cfg.subChart1 = .arbr
+        cfg.subChart2 = .none
+        cfg.subChartParams.arbr = ARBRParams(period: 3)
+
+        let cache = PanelIndicatorCache()
+        let tip1 = makeSubCandle(5, open: 14.0, high: 20.0, low: 13.0, close: 17.0, volume: 1000)
+        let tip2 = makeSubCandle(5, open: 16.0, high: 20.0, low: 13.0, close: 17.0, volume: 1000)
+
+        let snap1 = cache.snapshot(for: .upper, period: .m3, currentIdx: 5, candles: bars[...], config: cfg, lastCandleOverride: tip1)
+        let snap2 = cache.snapshot(for: .upper, period: .m3, currentIdx: 5, candles: bars[...], config: cfg, lastCandleOverride: tip2)
+
+        #expect(cache.cacheMissCount == 2)
+        #expect(cache.cacheHitCount == 0)
+        let ar1: Double?
+        let ar2: Double?
+        if case .arbr(let s1) = snap1.subChart1 { ar1 = s1.ar[5] } else { ar1 = nil }
+        if case .arbr(let s2) = snap2.subChart1 { ar2 = s2.ar[5] } else { ar2 = nil }
+        #expect(try #require(ar1) != #require(ar2))
+    }
 }

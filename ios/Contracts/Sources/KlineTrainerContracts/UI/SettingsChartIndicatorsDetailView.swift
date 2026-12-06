@@ -69,10 +69,12 @@ private extension SettingsChartIndicatorsDetailView {
     }
 
     func mainHeaderControls(for mainType: MainIndicatorType) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let currentEnabled = config.main.isMainEnabled(mainType)
+        let mutate = onMutate
+        return VStack(alignment: .leading, spacing: 6) {
             Toggle(isOn: Binding(
-                get: { config.main.isMainEnabled(mainType) },
-                set: { isOn in onMutate { $0.main.setMainEnabled(mainType, isOn) } }
+                get: { currentEnabled },
+                set: { isOn in mutate { $0.main.setMainEnabled(mainType, isOn) } }
             )) {
                 Text("启用主图叠加")
                     .font(.system(size: 13.5, weight: .semibold))

@@ -278,4 +278,24 @@ struct IndicatorCalculatorMainV2Tests {
         let compat = PanelIndicatorSnapshot(mainMA: [], mainEMA: [], boll: nil, subChart1: nil, subChart2: nil)
         #expect(compat == .empty)
     }
+
+    @Test("VWAP 同日单根溢出贡献不污染当日后续有效 K 线累积")
+    func vwapOverflowBarDoesNotPoisonRestOfShanghaiDay() throws {
+        let cal = TrainingSetPeriodSemantics.shanghaiCalendar
+        let t0 = try #require(cal.date(from: DateComponents(year: 2025, month: 2, day: 10, hour: 9, minute: 33)))
+        let t1 = try #require(cal.date(from: DateComponents(year: 2025, month: 2, day: 10, hour: 9, minute: 36)))
+        let t2 = try #require(cal.date(from: DateComponents(year: 2025, month: 2, day: 10, hour: 9, minute: 39)))
+
+        let bars = [
+            makeCandle(0, period: .m3, datetime: Int64(t0.timeIntervalSince1970), high: 12, low: 9, close: 9, volume: 100),
+            makeCandle(1, period: .m3, datetime: Int64(t1.timeIntervalSince1970), high: 1e307, low: 1e307, close: 1e307, volume: 1000),
+            makeCandle(2, period: .m3, datetime: Int64(t2.timeIntervalSince1970), high: 22, low: 19, close: 19, volume: 100)
+        ]
+        let vwap = IndicatorCalculator.vwap(bars[...], params: VWAPConfig(isEnabled: true, mode: .sessionDaily, rollingPeriod: 2))
+        #expect(vwap.values[0].map(\.isFinite) == true)
+        #expect(abs((vwap.values[0] ?? 0) - 10.0) < 1e-9)
+        #expect(vwap.values[1] == nil)
+        #expect(vwap.values[2].map(\.isFinite) == true)
+        #expect(abs((vwap.values[2] ?? 0) - 15.0) < 1e-9)
+    }
 }

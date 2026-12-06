@@ -96,18 +96,30 @@ extension KLineView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for polyline in allLines {
-            ctx.setStrokeColor(IndicatorColorPalette.uiColor(polyline.resolvedColor(for: scheme)).cgColor)
+            let color = IndicatorColorPalette.uiColor(polyline.resolvedColor(for: scheme)).cgColor
+            ctx.setStrokeColor(color)
+            ctx.setFillColor(color)
             let width = (polyline.lineWidthPt.isFinite && polyline.lineWidthPt > 0) ? polyline.lineWidthPt : 1.5
             ctx.setLineWidth(width)
-            if let dash = polyline.dashPattern, !dash.isEmpty {
-                ctx.setLineDash(phase: 0, lengths: dash)
-            } else {
-                ctx.setLineDash(phase: 0, lengths: [])
-            }
-            for segment in polyline.segments where segment.count >= 2 {
-                ctx.move(to: segment[0])
-                for point in segment.dropFirst() { ctx.addLine(to: point) }
-                ctx.strokePath()
+            let dash = polyline.dashPattern ?? []
+            for segment in polyline.segments where !segment.isEmpty {
+                if segment.count == 1 {
+                    let pt = segment[0]
+                    guard pt.x.isFinite, pt.y.isFinite else { continue }
+                    let radius = max(width, 2.0)
+                    ctx.setLineDash(phase: 0, lengths: [])
+                    ctx.fillEllipse(in: CGRect(
+                        x: pt.x - radius,
+                        y: pt.y - radius,
+                        width: radius * 2,
+                        height: radius * 2
+                    ))
+                } else {
+                    ctx.setLineDash(phase: 0, lengths: dash)
+                    ctx.move(to: segment[0])
+                    for point in segment.dropFirst() { ctx.addLine(to: point) }
+                    ctx.strokePath()
+                }
             }
         }
         ctx.setLineDash(phase: 0, lengths: [])

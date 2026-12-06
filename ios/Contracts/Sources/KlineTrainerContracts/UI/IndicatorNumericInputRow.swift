@@ -18,6 +18,7 @@ struct IndicatorNumericInputRow: View {
     @State private var clampFlash = false
     @FocusState private var isFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
 
     init(
         title: String,
@@ -73,6 +74,11 @@ struct IndicatorNumericInputRow: View {
                 }
             }
         }
+        .onAppear {
+            if !isFocused {
+                text = formattedCurrentValue
+            }
+        }
         .onChange(of: syncSignature) { _, _ in
             if !isFocused {
                 text = formattedCurrentValue
@@ -90,7 +96,7 @@ struct IndicatorNumericInputRow: View {
 
     // MARK: - Pure Parsing & Clamping Helpers
 
-    static func parseAndClampInt(_ rawText: String, fallback: Int, range: ClosedRange<Int>) -> Int {
+    nonisolated static func parseAndClampInt(_ rawText: String, fallback: Int, range: ClosedRange<Int>) -> Int {
         let clampedFallback = min(max(fallback, range.lowerBound), range.upperBound)
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let parsed = Int(trimmed) else {
@@ -99,18 +105,36 @@ struct IndicatorNumericInputRow: View {
         return min(max(parsed, range.lowerBound), range.upperBound)
     }
 
-    static func parseAndClampDouble(
+    nonisolated static func parseLocalizedDouble(_ rawText: String, locale: Locale = .current) -> Double? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        if let number = formatter.number(from: trimmed) {
+            let value = number.doubleValue
+            return value.isFinite ? value : nil
+        }
+        guard !trimmed.contains("x"), !trimmed.contains("X"),
+              let ascii = Double(trimmed), ascii.isFinite else {
+            return nil
+        }
+        return ascii
+    }
+
+    nonisolated static func parseAndClampDouble(
         _ rawText: String,
         fallback: Double,
         range: ClosedRange<Double>,
-        decimalPlaces: Int = 2
+        decimalPlaces: Int = 2,
+        locale: Locale = .current
     ) -> Double {
         let safeFallback = roundToPlaces(
             min(max(fallback.isFinite ? fallback : range.lowerBound, range.lowerBound), range.upperBound),
             places: decimalPlaces
         )
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let parsed = Double(trimmed), parsed.isFinite else {
+        guard let parsed = parseLocalizedDouble(rawText, locale: locale), parsed.isFinite else {
             return safeFallback
         }
         let clamped = min(max(parsed, range.lowerBound), range.upperBound)
@@ -118,25 +142,35 @@ struct IndicatorNumericInputRow: View {
         return min(max(rounded, range.lowerBound), range.upperBound)
     }
 
-    static func formatDouble(_ value: Double, decimalPlaces: Int) -> String {
-        let safe = value.isFinite ? value : 0.0
+    nonisolated static func formatDouble(_ value: Double, decimalPlaces: Int, locale: Locale = .current) -> String {
+        let safe = (value.isFinite && value != 0) ? value : 0.0
         let places = max(1, decimalPlaces)
-        var formatted = String(format: "%.\(places)f", safe)
-        while formatted.contains("."), formatted.hasSuffix("0") {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.minimumFractionDigits = 1
+        formatter.maximumFractionDigits = places
+        if let formatted = formatter.string(from: NSNumber(value: safe)) {
+            return formatted
+        }
+        var formatted = String(format: "%.\(places)f", locale: locale, safe)
+        let sep = locale.decimalSeparator ?? "."
+        while formatted.contains(sep), formatted.hasSuffix("0") {
             let candidate = String(formatted.dropLast())
-            if candidate.hasSuffix(".") { break }
+            if candidate.hasSuffix(sep) { break }
             formatted = candidate
         }
         return formatted
     }
 
-    private static func decimalPlaces(forStep step: Double) -> Int {
+    nonisolated private static func decimalPlaces(forStep step: Double) -> Int {
         if step < 0.01 { return 3 }
         if step < 0.1 { return 2 }
         return 2
     }
 
-    private static func roundToPlaces(_ value: Double, places: Int) -> Double {
+    nonisolated private static func roundToPlaces(_ value: Double, places: Int) -> Double {
         let scale = pow(10.0, Double(max(0, places)))
         return (value * scale).rounded() / scale
     }
@@ -153,7 +187,7 @@ private extension IndicatorNumericInputRow {
         case .integer(let value, _, _, _):
             return "\(value)"
         case .decimal(let value, _, _, let places, _):
-            return Self.formatDouble(value, decimalPlaces: places)
+            return Self.formatDouble(value, decimalPlaces: places, locale: locale)
         }
     }
 
@@ -162,7 +196,7 @@ private extension IndicatorNumericInputRow {
         case .integer(let value, let range, _, _):
             return "i:\(value):\(range.lowerBound):\(range.upperBound)"
         case .decimal(let value, let range, _, let places, _):
-            return "d:\(Self.formatDouble(value, decimalPlaces: places)):\(range.lowerBound):\(range.upperBound)"
+            return "d:\(locale.identifier):\(Self.formatDouble(value, decimalPlaces: places, locale: locale)):\(range.lowerBound):\(range.upperBound)"
         }
     }
 
@@ -282,7 +316,7 @@ private extension IndicatorNumericInputRow {
             let rawNext = value + Double(deltaSign) * step
             let clamped = min(max(rawNext, range.lowerBound), range.upperBound)
             let rounded = min(max(Self.roundToPlaces(clamped, places: places), range.lowerBound), range.upperBound)
-            text = Self.formatDouble(rounded, decimalPlaces: places)
+            text = Self.formatDouble(rounded, decimalPlaces: places, locale: locale)
             if abs(rounded - value) > 1e-9 { onChange(rounded) }
         }
     }
@@ -297,10 +331,10 @@ private extension IndicatorNumericInputRow {
             if committed != value { onChange(committed) }
             if wasClamped { triggerClampFlash() }
         case .decimal(let value, let range, _, let places, let onChange):
-            let committed = Self.parseAndClampDouble(text, fallback: value, range: range, decimalPlaces: places)
-            let rawParsed = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            let wasClamped = rawParsed.map { $0.isFinite && abs($0 - committed) > 1e-6 } ?? false
-            text = Self.formatDouble(committed, decimalPlaces: places)
+            let committed = Self.parseAndClampDouble(text, fallback: value, range: range, decimalPlaces: places, locale: locale)
+            let rawParsed = Self.parseLocalizedDouble(text, locale: locale)
+            let wasClamped = rawParsed.map { abs($0 - committed) > 1e-6 } ?? false
+            text = Self.formatDouble(committed, decimalPlaces: places, locale: locale)
             if abs(committed - value) > 1e-9 { onChange(committed) }
             if wasClamped { triggerClampFlash() }
         }

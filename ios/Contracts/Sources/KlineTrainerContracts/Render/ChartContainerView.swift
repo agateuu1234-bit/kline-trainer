@@ -188,6 +188,9 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onHandleLegendTap = { [weak self] point in
                 self?.handleLegendTap(at: point, in: self?.view) ?? false
             }
+            arbiter.onHandleLegendPan = { [weak self] point, deltaY, phase in
+                self?.handleLegendPan(at: point, deltaY: deltaY, phase: phase, in: self?.view) ?? false
+            }
             arbiter.onTap = { [weak self] point in
                 self?.handleDrawingTap(at: point)
             }
@@ -263,7 +266,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint,
                 isMainLegendExpanded: isMainLegendExpanded)
             RenderSignposter.end(makeToken)
-            syncMainLegendExpansion(for: newState.indicatorLegend)
+            syncMainLegendExpansion(for: newState.indicatorLegend, in: view)
             view.renderState = newState
             // PR-4（PD1/PD2）：发布**这一帧真的用过**的视口 —— SwiftUI 层（🗑 / 样式面板）没有 mapper，
             // 而重新推导会与 `make` 的聚合分支（重算 priceRange）分叉。

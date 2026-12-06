@@ -448,4 +448,32 @@ struct IndicatorNumericInputConfigTests {
         #expect(IndicatorNumericInputRow.parseAndClampDouble("0.0246", fallback: 0.02, range: sarStepRange, decimalPlaces: 3) == 0.025)
         #expect(IndicatorNumericInputRow.parseAndClampDouble("0.001", fallback: 0.02, range: sarStepRange, decimalPlaces: 3) == 0.005)
     }
+
+    @Test("IndicatorNumericInputRow 在逗号小数 locale（fr_FR）下正确解析、夹取检测与格式化")
+    func numericInputCommaDecimalLocaleFrFR() {
+        let frLocale = Locale(identifier: "fr_FR")
+        let bollRange = BOLLConfig.minMultiplier...BOLLConfig.maxMultiplier
+
+        #expect(IndicatorNumericInputRow.parseLocalizedDouble("2,5", locale: frLocale) == 2.5)
+        #expect(IndicatorNumericInputRow.parseLocalizedDouble("99,9", locale: frLocale) == 99.9)
+        #expect(IndicatorNumericInputRow.parseLocalizedDouble("2.5", locale: frLocale) == 2.5)
+        #expect(IndicatorNumericInputRow.parseLocalizedDouble("abc", locale: frLocale) == nil)
+        #expect(IndicatorNumericInputRow.parseLocalizedDouble("NaN", locale: frLocale) == nil)
+
+        #expect(
+            IndicatorNumericInputRow.parseAndClampDouble(
+                "2,5", fallback: 2.0, range: bollRange, decimalPlaces: 2, locale: frLocale
+            ) == 2.5
+        )
+        let clampedHigh = IndicatorNumericInputRow.parseAndClampDouble(
+            "99,9", fallback: 2.0, range: bollRange, decimalPlaces: 2, locale: frLocale
+        )
+        #expect(clampedHigh == 5.0)
+        let rawHigh = IndicatorNumericInputRow.parseLocalizedDouble("99,9", locale: frLocale)
+        #expect(rawHigh.map { abs($0 - clampedHigh) > 1e-6 } == true)
+
+        #expect(IndicatorNumericInputRow.formatDouble(2.5, decimalPlaces: 2, locale: frLocale) == "2,5")
+        #expect(IndicatorNumericInputRow.formatDouble(2.0, decimalPlaces: 2, locale: frLocale) == "2,0")
+        #expect(IndicatorNumericInputRow.formatDouble(2.5, decimalPlaces: 2, locale: Locale(identifier: "en_US")) == "2.5")
+    }
 }

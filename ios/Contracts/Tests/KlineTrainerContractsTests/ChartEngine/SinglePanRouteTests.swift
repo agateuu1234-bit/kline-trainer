@@ -81,4 +81,24 @@ struct SinglePanRouteTests {
         #expect(charting.forwardToNodeDrag == false)
         #expect(charting.route == .chart)
     }
+
+    @Test("展开可滚动图例路由：.began 锁定 .legendScroll，转发 .changed/.ended/.cancelled 后复位 .chart")
+    func legendScrollLatchesAndResetsOnTerminal() {
+        let began = singlePanRouteStep(phase: .began, candidateAccepted: true, legendScrollAccepted: true, current: .chart)
+        #expect(began.route == .legendScroll)
+        #expect(began.forwardToLegendScroll == true)
+        #expect(began.forwardToNodeDrag == false)
+
+        let changed = singlePanRouteStep(phase: .changed, candidateAccepted: false, legendScrollAccepted: false, current: began.route)
+        #expect(changed.route == .legendScroll)
+        #expect(changed.forwardToLegendScroll == true)
+        #expect(changed.forwardToNodeDrag == false)
+
+        for terminal in [GesturePhase.ended, .cancelled] {
+            let ended = singlePanRouteStep(phase: terminal, candidateAccepted: false, legendScrollAccepted: false, current: changed.route)
+            #expect(ended.route == .chart)
+            #expect(ended.forwardToLegendScroll == true)
+            #expect(ended.forwardToNodeDrag == false)
+        }
+    }
 }

@@ -12,13 +12,35 @@ extension ChartContainerView.Coordinator {
             return false
         }
         isMainLegendExpanded.toggle()
+        if !isMainLegendExpanded {
+            view.expandedLegendScrollOffset = 0
+        }
         rebuildRenderState(bounds: view.bounds)
         return true
     }
 
-    func syncMainLegendExpansion(for legend: IndicatorLegendData?) {
+    func handleLegendPan(at point: CGPoint, deltaY: CGFloat, phase: GesturePhase, in view: KLineView?) -> Bool {
+        guard let view,
+              let legend = view.renderState.indicatorLegend,
+              legend.isMainExpanded,
+              IndicatorLegendLayout.maxExpandedScrollOffset(for: legend) > 0 else {
+            return false
+        }
+        switch phase {
+        case .began:
+            return legend.mainHitRect.contains(point)
+        case .changed, .ended, .cancelled:
+            if deltaY != 0 {
+                view.scrollExpandedLegend(by: -deltaY)
+            }
+            return true
+        }
+    }
+
+    func syncMainLegendExpansion(for legend: IndicatorLegendData?, in view: KLineView? = nil) {
         if legend?.hasMainOverflow != true {
             isMainLegendExpanded = false
+            view?.expandedLegendScrollOffset = 0
         }
     }
 }

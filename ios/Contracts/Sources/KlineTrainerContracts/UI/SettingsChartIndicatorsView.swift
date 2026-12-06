@@ -27,6 +27,7 @@ public struct SettingsChartIndicatorsView: View {
     private let engine: TrainingEngine?
 
     @State private var draftConfig: ChartIndicatorConfig = .default
+    @State private var syncedNakedMode = false
     @State private var selectedID: IndicatorID = .main(.ma)
     @State private var persistGeneration: UInt64 = 0
     @State private var debounceTask: Task<Void, Never>?
@@ -78,7 +79,9 @@ public struct SettingsChartIndicatorsView: View {
         }
         .toastOverlay(toast.message)
         .onAppear {
-            draftConfig = (engine?.chartIndicatorConfig ?? settings.settings.chartIndicatorConfig).normalized()
+            let initial = (engine?.chartIndicatorConfig ?? settings.settings.chartIndicatorConfig).normalized()
+            syncedNakedMode = initial.main.nakedMode
+            draftConfig = initial
         }
         .onChange(of: settings.settings.chartIndicatorConfig) { _, newValue in
             let normalizedNew = newValue.normalized()
@@ -88,6 +91,7 @@ public struct SettingsChartIndicatorsView: View {
             debounceTask = nil
             persistGeneration &+= 1
             lastDispatchedSnapshot = nil
+            syncedNakedMode = normalizedNew.main.nakedMode
             draftConfig = normalizedNew
         }
         .onDisappear {
@@ -111,10 +115,7 @@ private extension SettingsChartIndicatorsView {
 
     var nakedModeHeaderBar: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { draftConfig.main.nakedMode },
-                set: { isOn in applyDraftChange { $0.main.nakedMode = isOn } }
-            )) {
+            Toggle(isOn: $draftConfig.main.nakedMode) {
                 HStack(spacing: 6) {
                     Text("纯裸 K 模式")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -128,6 +129,11 @@ private extension SettingsChartIndicatorsView {
             }
             .toggleStyle(.switch)
             .disabled(!isEditingEnabled)
+            .onChange(of: draftConfig.main.nakedMode) { _, newValue in
+                guard isEditingEnabled, newValue != syncedNakedMode else { return }
+                syncedNakedMode = newValue
+                applyDraftChange { $0.main.nakedMode = newValue }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -203,6 +209,7 @@ private extension SettingsChartIndicatorsView {
         var updated = draftConfig
         mutate(&updated)
         updated = updated.normalized()
+        syncedNakedMode = updated.main.nakedMode
         draftConfig = updated
         engine?.chartIndicatorConfig = updated
         persistGeneration &+= 1
@@ -219,6 +226,7 @@ private extension SettingsChartIndicatorsView {
         guard isEditingEnabled else { return }
         debounceTask?.cancel()
         debounceTask = nil
+        syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
         engine?.chartIndicatorConfig = .default
         persistGeneration &+= 1
@@ -227,7 +235,9 @@ private extension SettingsChartIndicatorsView {
             lastDispatchedSnapshot = .default
             if let err = await ChartIndicatorSync.resetToDefault(settingsStore: settings, engine: engine) {
                 if gen == persistGeneration && engine == nil {
-                    draftConfig = settings.settings.chartIndicatorConfig.normalized()
+                    let rollback = settings.settings.chartIndicatorConfig.normalized()
+                    syncedNakedMode = rollback.main.nakedMode
+                    draftConfig = rollback
                 }
                 presentToast(err)
             } else {
@@ -254,7 +264,9 @@ private extension SettingsChartIndicatorsView {
         lastDispatchedSnapshot = snapshot
         if let err = await ChartIndicatorSync.apply(snapshot, settingsStore: settings, engine: engine) {
             if generation == persistGeneration && engine == nil {
-                draftConfig = settings.settings.chartIndicatorConfig.normalized()
+                let rollback = settings.settings.chartIndicatorConfig.normalized()
+                syncedNakedMode = rollback.main.nakedMode
+                draftConfig = rollback
             }
             if generation == persistGeneration {
                 lastDispatchedSnapshot = nil

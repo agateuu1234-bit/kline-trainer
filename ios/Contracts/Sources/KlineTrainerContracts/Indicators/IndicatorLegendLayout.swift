@@ -83,12 +83,17 @@ public enum IndicatorLegendLayout {
         snapshot: PanelIndicatorSnapshot,
         focusIndex: Int,
         panelFrames: ChartPanelFrames,
-        mainExpanded: Bool = false
+        mainExpanded: Bool = false,
+        expandedMaxHeight: CGFloat? = nil
     ) -> IndicatorLegendData {
         let norm = config.normalized()
         let mainItems = buildMainItems(config: norm, snapshot: snapshot, index: focusIndex)
         let mainBand = resolveMainBand(
-            items: mainItems, mainFrame: panelFrames.mainChart, expanded: mainExpanded, hasPeriodLabel: true
+            items: mainItems,
+            mainFrame: panelFrames.mainChart,
+            expanded: mainExpanded,
+            hasPeriodLabel: true,
+            expandedMaxHeight: expandedMaxHeight
         )
         let activeTypes = norm.activeSubCharts
         let rawSlots = [

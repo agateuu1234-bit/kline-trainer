@@ -360,4 +360,42 @@ struct RenderStateBuilderIndicatorTests {
             #expect(abs(rs.subCharts[0].valueRange.upper - 105.0) < 1e-6)
         }
     }
+
+    @Test("SuperTrend 单根多→空→多反转在 buildMainOverlay 中保留单点 segment")
+    func superTrendSingleCandleReversalPreservesSingletonSegment() throws {
+        let stSeries = SuperTrendIndicatorSeries(
+            atrPeriod: 2,
+            multiplier: 2.0,
+            values: [nil, 95.0, 96.0, 112.0, 98.0, 99.0],
+            isBullish: [true, true, true, false, true, true],
+            upStyle: IndicatorLineStyle(colorIndex: 9, lineWidth: .standard, dashStyle: .solid),
+            downStyle: IndicatorLineStyle(colorIndex: 11, lineWidth: .bold, dashStyle: .solid)
+        )
+        let snap = PanelIndicatorSnapshot(
+            mainMA: [], mainEMA: [], boll: nil,
+            superTrend: stSeries,
+            subChart1: nil, subChart2: nil
+        )
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.maLines[4].isEnabled = false
+        cfg.main.boll.isEnabled = false
+        cfg.main.superTrend.isEnabled = true
+
+        let viewport = ChartViewport(
+            startIndex: 0, visibleCount: 6, pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 20, candleWidth: 12, gap: 8),
+            priceRange: PriceRange(min: 90, max: 120),
+            mainChartFrame: CGRect(x: 0, y: 20, width: 200, height: 200)
+        )
+        let mapper = CoordinateMapper(viewport: viewport, displayScale: 2.0)
+        let overlay = IndicatorRenderDataBuilder.buildMainOverlay(
+            snapshot: snap, config: cfg, visibleIndices: 0..<6, mapper: mapper, displayScale: 2.0
+        )
+        let upLine = try #require(overlay.extraPolylines.first { $0.label == "SuperTrend+" })
+        let downLine = try #require(overlay.extraPolylines.first { $0.label == "SuperTrend-" })
+        #expect(upLine.segments.map(\.count) == [2, 2])
+        #expect(downLine.segments.map(\.count) == [1])
+        #expect(abs(downLine.segments[0][0].x - mapper.indexToX(3)) < 1e-6)
+        #expect(abs(downLine.segments[0][0].y - mapper.priceToY(112.0)) < 1e-6)
+    }
 }

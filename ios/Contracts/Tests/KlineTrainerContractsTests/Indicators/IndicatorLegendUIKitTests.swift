@@ -369,5 +369,188 @@ struct IndicatorLegendUIKitTests {
         let sarPx = LegendUIKitHarness.pixelAt(bytes: lBytes, width: lw, x: px, y: py)
         #expect(LegendUIKitHarness.colorDistance(sarPx, IndicatorColorPalette.slotColor(index: 7, scheme: .dark)) < 0.15)
     }
+
+    @Test("SuperTrend 单点反转段在 KLineView 与 DrawingLoupeCanvasView 上均绘制空头色转向点")
+    func superTrendSingletonSegmentRendersOnKLineViewAndLoupe() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let bgRGBA = AppPalette.dark.background
+        let bgColor = UIColor(rgba: bgRGBA)
+        let srcVP = ChartViewport(
+            startIndex: 0, visibleCount: 10, pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 20, candleWidth: 12, gap: 8),
+            priceRange: PriceRange(min: 90, max: 130),
+            mainChartFrame: CGRect(x: 0, y: 20, width: 320, height: 220)
+        )
+        let srcMapper = CoordinateMapper(viewport: srcVP, displayScale: 1.0)
+        let singletonPt = CGPoint(x: srcMapper.indexToX(4), y: srcMapper.priceToY(115))
+        let overlay = MainChartOverlayData(
+            maPolylines: [], emaPolylines: [], bollPolylines: [],
+            extraPolylines: [
+                MainOverlayPolyline(
+                    label: "SuperTrend+", colorRole: .slot(9),
+                    segments: [
+                        [CGPoint(x: srcMapper.indexToX(2), y: srcMapper.priceToY(100)),
+                         CGPoint(x: srcMapper.indexToX(3), y: srcMapper.priceToY(101))],
+                        [CGPoint(x: srcMapper.indexToX(5), y: srcMapper.priceToY(102)),
+                         CGPoint(x: srcMapper.indexToX(6), y: srcMapper.priceToY(103))]
+                    ],
+                    lineWidthPt: 2.0, dashPattern: nil
+                ),
+                MainOverlayPolyline(
+                    label: "SuperTrend-", colorRole: .slot(11),
+                    segments: [[singletonPt]],
+                    lineWidthPt: 2.0, dashPattern: [4, 4]
+                )
+            ],
+            scatterGroups: [],
+            allOverlayFiniteValues: [100, 101, 102, 103, 115]
+        )
+
+        let state = KLineRenderState(
+            panel: PanelViewState(period: .m3, interactionMode: .autoTracking, visibleCount: 0, offset: 0, revision: 1),
+            frames: ChartPanelFrames.split(in: bounds, subChartCount: 0),
+            viewport: srcVP,
+            visibleCandles: [],
+            volumeRange: NonDegenerateRange.make(values: []),
+            macdRange: NonDegenerateRange.make(values: []),
+            markers: [], drawings: [], crosshairPoint: nil,
+            mainOverlayData: overlay
+        )
+        let klineView = KLineView(frame: bounds)
+        klineView.overrideUserInterfaceStyle = .dark
+        klineView.renderState = state
+        let (kBytes, kw, kh) = try LegendUIKitHarness.renderView(klineView, background: bgColor)
+        let kx = Int(singletonPt.x.rounded()), ky = Int(singletonPt.y.rounded())
+        try #require(kx >= 0 && kx < kw && ky >= 0 && ky < kh)
+        let bearExpected = IndicatorColorPalette.slotColor(index: 11, scheme: .dark)
+        #expect(LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: kBytes, width: kw, x: kx, y: ky), bearExpected) < 0.15)
+
+        let loupeBounds = CGRect(x: 0, y: 0, width: 320, height: 140)
+        let zoomed = try #require(DrawingLoupeLayout.zoomedMapper(
+            sourceViewport: srcVP, focalCandleIndex: 4, focalPrice: 115,
+            loupeBounds: loupeBounds, magnification: 2.0, displayScale: 1.0
+        ))
+        let reprojected = DrawingLoupeLayout.reprojectMainOverlay(overlay, from: srcVP, to: zoomed)
+        let repPt = try #require(reprojected.extraPolylines.last?.segments.first?.first)
+
+        let loupeView = DrawingLoupeCanvasView(frame: loupeBounds)
+        loupeView.state = DrawingLoupeState(
+            sourcePanel: .upper, scheme: .dark, magnification: 2.0, sourceViewport: srcVP,
+            visibleCandles: [], drawings: [], draggingDrawingID: nil, draggingNodeIndex: nil,
+            focalCandleIndex: 4, focalPrice: 115, snapMatch: nil, showCycleVerticalGuide: false,
+            displayScale: 1.0, mainOverlayData: overlay
+        )
+        let (lBytes, lw, lh) = try LegendUIKitHarness.renderView(loupeView, background: bgColor)
+        let lx = Int(repPt.x.rounded()), ly = Int(repPt.y.rounded())
+        try #require(lx >= 0 && lx < lw && ly >= 0 && ly < lh)
+        #expect(LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: lBytes, width: lw, x: lx, y: ly), bearExpected) < 0.15)
+    }
+
+    @Test("紧凑 320x120 KLineView 展开 25 项图例支持直接滚动与单指拖拽滚动露出末行像素且不平移 K 线图")
+    func compact320x120ExpandedLegendScrollsToExposeFinalRowWithoutPanningChart() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 120)
+        let bgRGBA = AppPalette.dark.background
+        let bgColor = UIColor(rgba: bgRGBA)
+        let items = (1...25).map { i in
+            let code = String(format: "%03d", i)
+            return IndicatorLegendItem(text: "EMA\(code):100.00", colorRole: .slot(i))
+        }
+        let mainFrame = bounds
+        let band = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
+        )
+        #expect(band.rows.count == 9)
+        let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(rows: band.rows, hitRect: band.hitRect)
+        #expect(maxScroll > 0)
+
+        let expandedLegend = IndicatorLegendData(
+            mainItems: items,
+            subChartRows: [],
+            mainRows: band.rows,
+            mainSafeBandHeight: band.safeBandHeight,
+            mainHitRect: band.hitRect,
+            hasMainOverflow: band.hasOverflow,
+            isMainExpanded: true
+        )
+        let renderState = KLineRenderState(
+            panel: PanelViewState(period: .m3, interactionMode: .autoTracking, visibleCount: 0, offset: 0, revision: 1),
+            frames: ChartPanelFrames.split(in: bounds, subChartCount: 0),
+            viewport: ChartViewport(
+                startIndex: 0, visibleCount: 0, pixelShift: 0,
+                geometry: ChartGeometry(candleStep: 4, candleWidth: 2.8, gap: 1.2),
+                priceRange: PriceRange(min: 90, max: 150), mainChartFrame: bounds
+            ),
+            visibleCandles: [],
+            volumeRange: NonDegenerateRange.make(values: []),
+            macdRange: NonDegenerateRange.make(values: []),
+            markers: [], drawings: [], crosshairPoint: nil,
+            indicatorLegend: expandedLegend
+        )
+
+        let view = KLineView(frame: bounds)
+        view.overrideUserInterfaceStyle = .dark
+        view.renderState = renderState
+        #expect(view.expandedLegendScrollOffset == 0)
+
+        let (beforeBytes, w, h) = try LegendUIKitHarness.renderView(view, background: bgColor)
+        let didScroll = view.scrollExpandedLegend(by: maxScroll + 50)
+        #expect(didScroll)
+        #expect(abs(view.expandedLegendScrollOffset - maxScroll) < 1e-6)
+        let (afterBytes, _, _) = try LegendUIKitHarness.renderView(view, background: bgColor)
+
+        let lastRow = try #require(band.rows.last)
+        let scrolledMinY = max(0, Int((lastRow.frame.minY - maxScroll).rounded(.down)))
+        let scrolledMaxY = min(h - 1, Int((lastRow.frame.maxY - maxScroll).rounded(.up)))
+        var diffBottomPixels = 0
+        var litFinalRowPixels = 0
+        for y in scrolledMinY...scrolledMaxY {
+            for x in 8..<180 {
+                let b = LegendUIKitHarness.pixelAt(bytes: beforeBytes, width: w, x: x, y: y)
+                let a = LegendUIKitHarness.pixelAt(bytes: afterBytes, width: w, x: x, y: y)
+                if abs(Int(a.r) - Int(b.r)) > 6 || abs(Int(a.g) - Int(b.g)) > 6 || abs(Int(a.b) - Int(b.b)) > 6 {
+                    diffBottomPixels += 1
+                }
+                if LegendUIKitHarness.colorDistance(a, bgRGBA) > 0.20 {
+                    litFinalRowPixels += 1
+                }
+            }
+        }
+        #expect(diffBottomPixels > 20)
+        #expect(litFinalRowPixels > 30)
+
+        // ChartContainerView.Coordinator + ChartGestureArbiter 单指拖拽在可滚动图例区内滚动且不平移 K 线图
+        var rich = ChartIndicatorConfig.default
+        for idx in rich.main.maLines.indices { rich.main.maLines[idx].isEnabled = true }
+        for idx in rich.main.emaLines.indices { rich.main.emaLines[idx].isEnabled = true }
+        for idx in rich.main.wmaLines.indices { rich.main.wmaLines[idx].isEnabled = true }
+        rich.main.kc.isEnabled = true
+        rich.main.dc.isEnabled = true
+        let engine = LegendUIKitHarness.makeEngine(candles: LegendUIKitHarness.makeTrendCandles(), config: rich)
+        let coordView = KLineView(frame: bounds)
+        let coord = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
+        coord.attach(to: coordView)
+        coord.sync(panel: .upper, engine: engine, view: coordView)
+        coord.rebuildRenderState(bounds: bounds)
+
+        let collapsedCoordLegend = try #require(coordView.renderState.indicatorLegend)
+        #expect(collapsedCoordLegend.hasMainOverflow)
+        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: collapsedCoordLegend.mainHitRect.midX, y: collapsedCoordLegend.mainHitRect.midY))
+        let expCoordLegend = try #require(coordView.renderState.indicatorLegend)
+        #expect(expCoordLegend.isMainExpanded)
+        let coordMaxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(for: expCoordLegend)
+        #expect(coordMaxScroll > 0)
+
+        let initialOffset = engine.upperPanel.offset
+        let dragStart = CGPoint(x: expCoordLegend.mainHitRect.midX, y: expCoordLegend.mainHitRect.midY)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .began, location: dragStart, translation: .zero)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .changed, location: dragStart, translation: CGPoint(x: -20, y: -coordMaxScroll))
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .ended, location: dragStart, translation: CGPoint(x: -20, y: -coordMaxScroll))
+        #expect(abs(coordView.expandedLegendScrollOffset - coordMaxScroll) < 1e-6)
+        #expect(engine.upperPanel.offset == initialOffset)
+
+        coord.arbiterForTesting.handleTapForTesting(at: dragStart)
+        #expect(!coord.isMainLegendExpanded)
+        #expect(coordView.expandedLegendScrollOffset == 0)
+    }
 }
 #endif

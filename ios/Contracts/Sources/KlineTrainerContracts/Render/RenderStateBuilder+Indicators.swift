@@ -51,9 +51,14 @@ extension RenderStateBuilder {
             visibleRange: visibleRange, currentIdx: input.currentIdx,
             baseViewport: baseViewport, crosshair: input.crosshair
         )
+        let expandedMaxHeight = max(
+            input.frames.mainChart.height,
+            input.bounds.height - input.frames.mainChart.minY
+        )
         let legend = IndicatorLegendLayout.build(
             config: input.config, snapshot: snapshot, focusIndex: focusIndex,
-            panelFrames: input.frames, mainExpanded: input.isMainLegendExpanded
+            panelFrames: input.frames, mainExpanded: input.isMainLegendExpanded,
+            expandedMaxHeight: expandedMaxHeight
         )
         return buildPlotViewportAndOutputs(
             baseViewport: baseViewport, slice: slice, visibleRange: visibleRange,
