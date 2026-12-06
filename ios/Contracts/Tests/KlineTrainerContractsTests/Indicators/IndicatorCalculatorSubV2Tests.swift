@@ -139,8 +139,8 @@ struct IndicatorCalculatorSubV2Tests {
         #expect(abs((srsi.d[7] ?? -999) - 175.0 / 3.0) < 1e-9)
     }
 
-    @Test("VR(3,2)、MFI(3)、CMF(3)、PSY(4,2)、ARBR(3)、CR(3,2,3,4)、EMV(3,2) 手算精确匹配")
-    func energyAndSentimentAccuracy() {
+    @Test("VR(3,2)、MFI(3)、CMF(3)、PSY(4,2) 手算精确匹配")
+    func volumeAndFlowAccuracy() {
         let vrBars = [
             makeSubCandle(0, close: 10, volume: 100),
             makeSubCandle(1, close: 11, volume: 200),
@@ -183,7 +183,10 @@ struct IndicatorCalculatorSubV2Tests {
         #expect(abs((psy.psy[4] ?? -999) - 75.0) < 1e-9)
         #expect(abs((psy.psy[5] ?? -999) - 100.0) < 1e-9)
         #expect(abs((psy.ma[5] ?? -999) - 87.5) < 1e-9)
+    }
 
+    @Test("ARBR(3)、CR(3,2,3,4)、EMV(3,2) 手算精确匹配")
+    func sentimentAndEMVAccuracy() {
         let arbrBars = [
             makeSubCandle(0, open: 10, high: 13, low: 9, close: 11),
             makeSubCandle(1, open: 11, high: 14, low: 10, close: 12),
@@ -272,6 +275,10 @@ struct IndicatorCalculatorSubV2Tests {
         #expect(arbrSplit.br[3] != nil)
 
         // 5. NaN / Inf / 负成交量 / 短序列安全与恢复
+    }
+
+    @Test("NaN/Inf/负量/短序列安全与 lastCandleOverride 因果等价性")
+    func dirtyRecoveryAndCausalOverride() {
         let short = [makeSubCandle(0), makeSubCandle(1)]
         #expect(IndicatorCalculator.cci(short[...], params: CCIParams(period: 5)).values == [nil, nil])
         #expect(IndicatorCalculator.dmi(short[...], params: DMIParams(diPeriod: 5, adxPeriod: 3)).adxr == [nil, nil])
@@ -302,17 +309,36 @@ struct IndicatorCalculatorSubV2Tests {
             #expect(series.allSatisfy { $0.map(\.isFinite) ?? true })
         }
 
-        // 6. lastCandleOverride 因果等价性
+        // lastCandleOverride 因果等价性
         let base = (0..<10).map { i in
-            makeSubCandle(i, open: 10 + Double(i), high: 13 + Double(i), low: 9 + Double(i), close: 11 + Double(i), volume: 20_000 + Int64(i) * 1000)
+            makeSubCandle(
+                i, open: 10 + Double(i), high: 13 + Double(i),
+                low: 9 + Double(i), close: 11 + Double(i), volume: 20_000 + Int64(i) * 1000
+            )
         }
         let overrideTip = makeSubCandle(9, open: 19, high: 28, low: 18, close: 26, volume: 80_000)
         let full = Array(base.dropLast()) + [overrideTip]
-        #expect(IndicatorCalculator.cci(base[...], params: CCIParams(period: 3), lastCandleOverride: overrideTip) == IndicatorCalculator.cci(full[...], params: CCIParams(period: 3)))
-        #expect(IndicatorCalculator.dmi(base[...], params: DMIParams(diPeriod: 3, adxPeriod: 2), lastCandleOverride: overrideTip) == IndicatorCalculator.dmi(full[...], params: DMIParams(diPeriod: 3, adxPeriod: 2)))
-        #expect(IndicatorCalculator.stochRSI(base[...], params: StochRSIParams(rsiPeriod: 3, stochPeriod: 3, kSmooth: 2, dSmooth: 2), lastCandleOverride: overrideTip) == IndicatorCalculator.stochRSI(full[...], params: StochRSIParams(rsiPeriod: 3, stochPeriod: 3, kSmooth: 2, dSmooth: 2)))
-        #expect(IndicatorCalculator.vr(base[...], params: VRParams(period: 3, maPeriod: 2), lastCandleOverride: overrideTip) == IndicatorCalculator.vr(full[...], params: VRParams(period: 3, maPeriod: 2)))
-        #expect(IndicatorCalculator.emv(base[...], params: EMVParams(period: 3, maPeriod: 2), lastCandleOverride: overrideTip) == IndicatorCalculator.emv(full[...], params: EMVParams(period: 3, maPeriod: 2)))
+        #expect(
+            IndicatorCalculator.cci(base[...], params: CCIParams(period: 3), lastCandleOverride: overrideTip)
+                == IndicatorCalculator.cci(full[...], params: CCIParams(period: 3))
+        )
+        #expect(
+            IndicatorCalculator.dmi(base[...], params: DMIParams(diPeriod: 3, adxPeriod: 2), lastCandleOverride: overrideTip)
+                == IndicatorCalculator.dmi(full[...], params: DMIParams(diPeriod: 3, adxPeriod: 2))
+        )
+        let srsiParams = StochRSIParams(rsiPeriod: 3, stochPeriod: 3, kSmooth: 2, dSmooth: 2)
+        #expect(
+            IndicatorCalculator.stochRSI(base[...], params: srsiParams, lastCandleOverride: overrideTip)
+                == IndicatorCalculator.stochRSI(full[...], params: srsiParams)
+        )
+        #expect(
+            IndicatorCalculator.vr(base[...], params: VRParams(period: 3, maPeriod: 2), lastCandleOverride: overrideTip)
+                == IndicatorCalculator.vr(full[...], params: VRParams(period: 3, maPeriod: 2))
+        )
+        #expect(
+            IndicatorCalculator.emv(base[...], params: EMVParams(period: 3, maPeriod: 2), lastCandleOverride: overrideTip)
+                == IndicatorCalculator.emv(full[...], params: EMVParams(period: 3, maPeriod: 2))
+        )
         let origVR = IndicatorCalculator.vr(base[...], params: VRParams(period: 3, maPeriod: 2))
         let ovrVR = IndicatorCalculator.vr(base[...], params: VRParams(period: 3, maPeriod: 2), lastCandleOverride: overrideTip)
         #expect(Array(origVR.vr.dropLast()) == Array(ovrVR.vr.dropLast()))

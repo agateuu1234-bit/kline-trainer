@@ -130,37 +130,21 @@ extension IndicatorCalculator {
         let norm = params.normalized()
         let window = CandleWindow(base: candles, overrideCandle: lastCandleOverride)
         let n = window.count
-        var avs = [Double?](repeating: nil, count: n)
-        var bvs = [Double?](repeating: nil, count: n)
-        var cvs = [Double?](repeating: nil, count: n)
-        if n > 1 {
-            for i in 1..<n {
-                let cur = window[i]
-                let prev = window[i - 1]
-                guard cur.close.isFinite, prev.close.isFinite, cur.volume >= 0 else { continue }
-                let vol = Double(cur.volume)
-                avs[i] = cur.close > prev.close ? vol : 0.0
-                bvs[i] = cur.close < prev.close ? vol : 0.0
-                cvs[i] = cur.close == prev.close ? vol : 0.0
-            }
-        }
+        let vols = vrDirectionalVolumes(window: window)
         var vr = [Double?](repeating: nil, count: n)
         if n > norm.period {
             for i in norm.period..<n {
-                guard let aSlice = finiteWindow(avs, end: i, period: norm.period),
-                      let bSlice = finiteWindow(bvs, end: i, period: norm.period),
-                      let cSlice = finiteWindow(cvs, end: i, period: norm.period) else { continue }
+                guard let aSlice = finiteWindow(vols.avs, end: i, period: norm.period),
+                      let bSlice = finiteWindow(vols.bvs, end: i, period: norm.period),
+                      let cSlice = finiteWindow(vols.cvs, end: i, period: norm.period) else { continue }
                 let a = aSlice.reduce(0, +)
                 let b = bSlice.reduce(0, +)
                 let c = cSlice.reduce(0, +)
                 guard a + b + c > 1e-12 else { continue }
                 let denom = b + 0.5 * c
-                if denom <= 1e-12 {
-                    vr[i] = 400.0
-                } else {
-                    let val = (a + 0.5 * c) / denom * 100.0
-                    if val.isFinite { vr[i] = val }
-                }
+                if denom <= 1e-12 { vr[i] = 400.0; continue }
+                let val = (a + 0.5 * c) / denom * 100.0
+                if val.isFinite { vr[i] = val }
             }
         }
         let ma = computeSMA(overOptional: vr, period: norm.maPeriod)
@@ -178,37 +162,18 @@ extension IndicatorCalculator {
         let norm = params.normalized()
         let window = CandleWindow(base: candles, overrideCandle: lastCandleOverride)
         let n = window.count
-        var posMF = [Double?](repeating: nil, count: n)
-        var negMF = [Double?](repeating: nil, count: n)
-        if n > 1 {
-            for i in 1..<n {
-                let curCandle = window[i]
-                guard curCandle.volume >= 0,
-                      let cur = sanitizedSubHLC(curCandle),
-                      let prev = sanitizedSubHLC(window[i - 1]) else { continue }
-                let curTP = (cur.high + cur.low + cur.close) / 3.0
-                let prevTP = (prev.high + prev.low + prev.close) / 3.0
-                let mf = curTP * Double(curCandle.volume)
-                guard mf.isFinite else { continue }
-                posMF[i] = curTP > prevTP ? mf : 0.0
-                negMF[i] = curTP < prevTP ? mf : 0.0
-            }
-        }
+        let flows = mfiDirectionalFlows(window: window)
         var out = [Double?](repeating: nil, count: n)
         if n > norm.period {
             for i in norm.period..<n {
-                guard let pSlice = finiteWindow(posMF, end: i, period: norm.period),
-                      let nSlice = finiteWindow(negMF, end: i, period: norm.period) else { continue }
+                guard let pSlice = finiteWindow(flows.pos, end: i, period: norm.period),
+                      let nSlice = finiteWindow(flows.neg, end: i, period: norm.period) else { continue }
                 let pos = pSlice.reduce(0, +)
                 let neg = nSlice.reduce(0, +)
-                if pos + neg <= 1e-12 {
-                    out[i] = 50.0
-                } else if neg <= 1e-12 {
-                    out[i] = 100.0
-                } else {
-                    let val = 100.0 - 100.0 / (1.0 + pos / neg)
-                    if val.isFinite { out[i] = min(max(val, 0.0), 100.0) }
-                }
+                if pos + neg <= 1e-12 { out[i] = 50.0; continue }
+                if neg <= 1e-12 { out[i] = 100.0; continue }
+                let val = 100.0 - 100.0 / (1.0 + pos / neg)
+                if val.isFinite { out[i] = min(max(val, 0.0), 100.0) }
             }
         }
         return MFIIndicatorSeries(period: norm.period, values: out, lineStyle: norm.lineStyle)
@@ -221,6 +186,61 @@ extension IndicatorCalculator {
     ) -> CMFIndicatorSeries {
         let norm = params.normalized()
         let window = CandleWindow(base: candles, overrideCandle: lastCandleOverride)
+        let n = window.count
+        let flow = cmfMoneyFlowVolumes(window: window)
+        var out = [Double?](repeating: nil, count: n)
+        if n >= norm.period {
+            for i in (norm.period - 1)..<n {
+                guard let mSlice = finiteWindow(flow.mfv, end: i, period: norm.period),
+                      let vSlice = finiteWindow(flow.vols, end: i, period: norm.period) else { continue }
+                let sumVol = vSlice.reduce(0, +)
+                guard sumVol > 1e-12 else { continue }
+                let val = mSlice.reduce(0, +) / sumVol
+                if val.isFinite { out[i] = min(max(val, -1.0), 1.0) }
+            }
+        }
+        return CMFIndicatorSeries(period: norm.period, values: out, lineStyle: norm.lineStyle)
+    }
+
+    private static func vrDirectionalVolumes(window: CandleWindow) -> (avs: [Double?], bvs: [Double?], cvs: [Double?]) {
+        let n = window.count
+        var avs = [Double?](repeating: nil, count: n)
+        var bvs = [Double?](repeating: nil, count: n)
+        var cvs = [Double?](repeating: nil, count: n)
+        guard n > 1 else { return (avs, bvs, cvs) }
+        for i in 1..<n {
+            let cur = window[i]
+            let prev = window[i - 1]
+            guard cur.close.isFinite, prev.close.isFinite, cur.volume >= 0 else { continue }
+            let vol = Double(cur.volume)
+            avs[i] = cur.close > prev.close ? vol : 0.0
+            bvs[i] = cur.close < prev.close ? vol : 0.0
+            cvs[i] = cur.close == prev.close ? vol : 0.0
+        }
+        return (avs, bvs, cvs)
+    }
+
+    private static func mfiDirectionalFlows(window: CandleWindow) -> (pos: [Double?], neg: [Double?]) {
+        let n = window.count
+        var posMF = [Double?](repeating: nil, count: n)
+        var negMF = [Double?](repeating: nil, count: n)
+        guard n > 1 else { return (posMF, negMF) }
+        for i in 1..<n {
+            let curCandle = window[i]
+            guard curCandle.volume >= 0,
+                  let cur = sanitizedSubHLC(curCandle),
+                  let prev = sanitizedSubHLC(window[i - 1]) else { continue }
+            let curTP = (cur.high + cur.low + cur.close) / 3.0
+            let prevTP = (prev.high + prev.low + prev.close) / 3.0
+            let mf = curTP * Double(curCandle.volume)
+            guard mf.isFinite else { continue }
+            posMF[i] = curTP > prevTP ? mf : 0.0
+            negMF[i] = curTP < prevTP ? mf : 0.0
+        }
+        return (posMF, negMF)
+    }
+
+    private static func cmfMoneyFlowVolumes(window: CandleWindow) -> (mfv: [Double?], vols: [Double?]) {
         let n = window.count
         var mfv = [Double?](repeating: nil, count: n)
         var vols = [Double?](repeating: nil, count: n)
@@ -235,18 +255,7 @@ extension IndicatorCalculator {
                 vols[i] = vol
             }
         }
-        var out = [Double?](repeating: nil, count: n)
-        if n >= norm.period {
-            for i in (norm.period - 1)..<n {
-                guard let mSlice = finiteWindow(mfv, end: i, period: norm.period),
-                      let vSlice = finiteWindow(vols, end: i, period: norm.period) else { continue }
-                let sumVol = vSlice.reduce(0, +)
-                guard sumVol > 1e-12 else { continue }
-                let val = mSlice.reduce(0, +) / sumVol
-                if val.isFinite { out[i] = min(max(val, -1.0), 1.0) }
-            }
-        }
-        return CMFIndicatorSeries(period: norm.period, values: out, lineStyle: norm.lineStyle)
+        return (mfv, vols)
     }
 
     public static func psy(

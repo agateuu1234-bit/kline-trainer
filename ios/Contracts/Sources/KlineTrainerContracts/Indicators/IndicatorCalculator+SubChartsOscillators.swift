@@ -153,7 +153,10 @@ private struct DMISmoother {
     var seedDX: [Double] = []
     var prevADX: Double?
 
-    mutating func step(cur: (high: Double, low: Double, close: Double), prev: (high: Double, low: Double, close: Double)) -> (pdi: Double, mdi: Double, adx: Double?) {
+    mutating func step(
+        cur: (high: Double, low: Double, close: Double),
+        prev: (high: Double, low: Double, close: Double)
+    ) -> (pdi: Double, mdi: Double, adx: Double?) {
         let upMove = cur.high - prev.high
         let downMove = prev.low - cur.low
         let plusDM = (upMove > downMove && upMove > 0) ? upMove : 0.0
@@ -232,18 +235,19 @@ extension IndicatorCalculator {
             return val.isFinite ? val : nil
         }
         let ma = computeSMA(overOptional: tp, period: norm.period)
-        if n >= norm.period {
-            for i in (norm.period - 1)..<n {
-                guard let curTP = tp[i], let curMA = ma[i],
-                      let slice = finiteWindow(tp, end: i, period: norm.period) else { continue }
-                let md = slice.reduce(0.0) { $0 + abs($1 - curMA) } / Double(norm.period)
-                if md <= 1e-12 {
-                    out[i] = 0.0
-                } else {
-                    let val = (curTP - curMA) / (0.015 * md)
-                    if val.isFinite { out[i] = val }
-                }
+        guard n >= norm.period else {
+            return CCIIndicatorSeries(period: norm.period, values: out, lineStyle: norm.lineStyle)
+        }
+        for i in (norm.period - 1)..<n {
+            guard let curTP = tp[i], let curMA = ma[i],
+                  let slice = finiteWindow(tp, end: i, period: norm.period) else { continue }
+            let md = slice.reduce(0.0) { $0 + abs($1 - curMA) } / Double(norm.period)
+            if md <= 1e-12 {
+                out[i] = 0.0
+                continue
             }
+            let val = (curTP - curMA) / (0.015 * md)
+            if val.isFinite { out[i] = val }
         }
         return CCIIndicatorSeries(period: norm.period, values: out, lineStyle: norm.lineStyle)
     }
@@ -268,20 +272,20 @@ extension IndicatorCalculator {
                 prevBar = nil
                 continue
             }
-            if let prev = prevBar {
-                let res = smoother.step(cur: bar, prev: prev)
-                if smoother.smTR != nil {
-                    if res.pdi.isFinite { pdi[i] = res.pdi }
-                    if res.mdi.isFinite { mdi[i] = res.mdi }
-                    if let curADX = res.adx, curADX.isFinite {
-                        adx[i] = curADX
-                        if i >= norm.adxPeriod, let pastADX = adx[i - norm.adxPeriod], pastADX.isFinite {
-                            adxr[i] = (curADX + pastADX) * 0.5
-                        }
-                    }
-                }
+            guard let prev = prevBar else {
+                prevBar = bar
+                continue
             }
             prevBar = bar
+            let res = smoother.step(cur: bar, prev: prev)
+            guard smoother.smTR != nil else { continue }
+            if res.pdi.isFinite { pdi[i] = res.pdi }
+            if res.mdi.isFinite { mdi[i] = res.mdi }
+            guard let curADX = res.adx, curADX.isFinite else { continue }
+            adx[i] = curADX
+            if i >= norm.adxPeriod, let pastADX = adx[i - norm.adxPeriod], pastADX.isFinite {
+                adxr[i] = (curADX + pastADX) * 0.5
+            }
         }
         return DMIIndicatorSeries(
             diPeriod: norm.diPeriod, adxPeriod: norm.adxPeriod,
