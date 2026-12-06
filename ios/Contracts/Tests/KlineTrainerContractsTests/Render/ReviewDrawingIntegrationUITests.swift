@@ -28,8 +28,11 @@ struct ReviewDrawingIntegrationUIGuardTests {
         #expect(tv.contains(squeeze("DrawingEditRouter.toggleHideSelectedOriginal(engine: engine)")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setRevealingHiddenOriginals(true, engine: engine)")))
         #expect(tv.contains(squeeze("DrawingEditRouter.setRevealingHiddenOriginals(false, engine: engine)")))
-        #expect(tv.contains(squeeze(".onChange(of: engine.drawingSession.selectedLayer)")))
-        #expect(tv.contains(squeeze(".onChange(of: engine.drawingSession.selectedDrawingID)")))
+        #expect(tv.contains(squeeze(".onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine))")))
+        #expect(!tv.contains(squeeze(".onChange(of: engine.drawingSession.selectedLayer)")),
+                "禁止监听非布尔合取项 selectedLayer 调 syncPanelShields，否则 stylePanelVisible 保持 true 时会锁死 .pending")
+        #expect(!tv.contains(squeeze(".onChange(of: engine.drawingSession.selectedDrawingID)")),
+                "禁止监听非布尔合取项 selectedDrawingID 调 syncPanelShields，否则画线提交/切工具清选中时会锁死 .pending")
         #expect(tv.contains(squeeze("showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive")))
         #expect(tv.contains(squeeze("if drawingSettingsPresented, showsDrawingShell, isDrawingActive")))
     }
@@ -264,21 +267,34 @@ struct ReviewDrawingUIKitIntegrationTests {
         engine.drawingSession.setMode(.select)
         coord.rebuildRenderState(bounds: bounds)
 
-        // 先点 .review 线 → 可捕获拖动候选
+        // 先点 .review 线 → 可捕获拖动候选，且 isReadOnlySelection == false
         let revPoint = CGPoint(x: m.indexToX(midIdx), y: m.priceToY(revPrice))
         coord.handleDrawingTapForTesting(at: revPoint)
         #expect(engine.drawingSession.selectedDrawingID == "MUT_REV")
         #expect(engine.drawingSession.selectedLayer == .review)
+        #expect(!DrawingEditRouter.isReadOnlySelection(engine: engine))
         coord.captureNodeDragCandidateForTesting(at: revPoint)
         #expect(coord.nodeDragCandidateForTesting?.drawingID == "MUT_REV")
 
-        // 再点 .original 线 → 不可捕获拖动候选
+        // 切箱体工具清选中 → isReadOnlySelection 仍为 false（不触发盾重锁 .pending），随后点图落箱体第 1 锚
+        DrawingEditRouter.selectOrToggleTool(.rect, engine: engine)
+        #expect(!DrawingEditRouter.isReadOnlySelection(engine: engine))
+        coord.handleDrawingTapForTesting(at: revPoint)
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        DrawingEditRouter.selectOrToggleTool(.horizontal, engine: engine)
+        engine.drawingSession.setMode(.select)
+        coord.rebuildRenderState(bounds: bounds)
+
+        // 再点 .original 线 → isReadOnlySelection 翻转为 true 且不可捕获拖动候选；隐藏后退回 false
         let origPoint = CGPoint(x: m.indexToX(midIdx), y: m.priceToY(origPrice))
         coord.handleDrawingTapForTesting(at: origPoint)
         #expect(engine.drawingSession.selectedDrawingID == "RO_ORIG")
         #expect(engine.drawingSession.selectedLayer == .original)
+        #expect(DrawingEditRouter.isReadOnlySelection(engine: engine))
         coord.captureNodeDragCandidateForTesting(at: origPoint)
         #expect(coord.nodeDragCandidateForTesting == nil)
+        DrawingEditRouter.toggleHideSelectedOriginal(engine: engine)
+        #expect(!DrawingEditRouter.isReadOnlySelection(engine: engine))
     }
 }
 #endif

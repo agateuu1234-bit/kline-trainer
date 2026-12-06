@@ -527,10 +527,9 @@ public struct TrainingView: View {
         .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
             if isDragging { drawingSettingsPresented = false }
         }
-        .onChange(of: engine.drawingSession.selectedLayer) { _, _ in
-            syncPanelShields()
-        }
-        .onChange(of: engine.drawingSession.selectedDrawingID) { _, _ in
+        // P5：仅监听只读选中布尔合取项（而非 selectedLayer/selectedDrawingID），防止 stylePanelVisible 保持 true→true 时
+        // 误调 syncPanelShields() 把两面板重新锁死在 .pending（画完线自动选中或切工具清选中时 ChartPanelsContainer 不重跑 .task(id:)）。
+        .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
             syncPanelShields()
         }
         .onChange(of: scenePhase) { _, newPhase in
