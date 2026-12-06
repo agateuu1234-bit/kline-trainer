@@ -359,3 +359,38 @@ Unresolved blockers: none
 
 - **Round 1 (`CHANGES_REQUIRED`)**：发现 4 个 Major（`AxisGridLayout.resolve` 仍输出 legacy 量/MACD 网格线、Catalyst G7 `catalyst-total-baseline.txt` 未同步、`FixtureIndicatorMath` 跨目标引用未置入 `KlineTrainerPersistenceTests`、`MainChartOverlayData.allOverlayFiniteValues` 仅取可见切片边界未钉死）与 3 个 Minor。
 - **Round 2 (`PASS`)**：4 个 Major 与 Minor 全部闭环验证通过；附带 2 处非阻塞 Minor 澄清（显式组装 `AxisGridResolved`、`KLineView` 源码守卫放入 host-runnable `SettingsChartIndicatorsSourceGuardTests`），已在本节提交前顺手补入 Task 5。
+
+---
+
+## Pre-PR Review Record
+
+```text
+Review: feat/chart-indicators-config vs origin/main (Whole-Branch Pre-PR Gate)
+Tier: L2
+Reviewed Commit SHA: 9f786844e0b5eda77cfb542c85d64c378ddcb076
+Reviewer requested: omp / opencode-go / glm-5.3 / high (go_glm53)
+Runtime observed: provider=opencode-go, model=glm-5.3, tools=[grep, read] (Round 1: [glob, grep, read]), errors=[]
+Reason: W3 Pre-PR Gate — whole-branch verification of indicator math, dynamic 0/1/2 geometry, persistence, UI sync, verification gates, and Track A/C isolation
+Outcome: PASS
+Rounds: 2 / 3 / 6
+Failed invocations: 0
+Fallback / escalation: none
+Budget extensions: none
+Unresolved blockers: none (3 Minor + 2 Suggestion non-blocking polish items noted below)
+```
+
+- **Round 1 (`CHANGES_REQUIRED`, Commit `0dfad4b3e70d8099e3b3b57168fd24777393869f`)**：
+  - `C1 (Critical)`：`ChartPanelFrames.split(in:subChartCount:)` 在 0/1 副图时将折叠槽位设为 `.zero`，导致依赖 `frames.macdChart.maxY` 的 `AxisGridLayout.timeTicks` 与 `CrosshairLayout.resolve` 竖线/时间标签错位到 `y = 0`。已在 `9f786844` 通过 `bottomAnchor`（`minX: rect.minX, y: rect.maxY, width: rect.width, height: 0`）修复，并在 `DynamicChartGeometryTests` 新增跨 `0/1/2` 副图回归测试。
+  - `M1 (Major)`：`WR` 公式使用负值区间的 `-100...0` 写法，与 Spec §4.2-8 规定的 `(HHV - Close)/(HHV - LLV) * 100`（`0...100`、平盘 `50.0`、参考线 `20/80`）不一致。已在 `9f786844` 在计算器、值域兜底、参考线布局及单测中统一修复。
+  - `m4 (Minor)`：已删除零调用遗留文件 `KLineView+Volume.swift` 与 `KLineView+MACD.swift`。
+  - `m6 (Minor)`：`TrainingView.swift` 顶部指标入口打开前显式关闭 `tradeStrip` 与 `drawingSettingsPresented`。
+  - `m8`：`docs/superpowers/acceptance/2026-09-01-finalize-alert-truthful-exit.md:54` 基线字符串受 `FinalizeFailureAlertSourceGuardTests.acceptanceDocCountsMatchReality()` 约束，需与 `catalyst-total-baseline.txt` 同步。
+- **Round 2 (`PASS`, Commit `9f786844e0b5eda77cfb542c85d64c378ddcb076`)**：
+  - 全量验证 `C1`、`M1`、`m4`、`m6` 均彻底闭环，Track A / Track C / `backend/**` 严格零修改，无任何 Critical/Major 遗留问题。
+  - 记入非阻塞 polish 观察：`F1`（KDJ 参考线当前为 `20/80`，未含 `50` 中线）、`F2`（RSV/WR 仅校验 `.isFinite`，未对 `close > high` 类脏蜡烛加 `[0, 100]` 钳位）、`F3`（`SubChartLayout.swift:5` 头部旧文件名注释）、`S1`（`IndicatorLegendLayoutTests.swift:66` 测试标题文字）、`S2`（RSI/WR 兜底区间未加 5% 留白）。
+
+### Stage C Verification Summary (at `9f786844e0b5eda77cfb542c85d64c378ddcb076`)
+- Host `swift test --disable-sandbox`: `KlineTrainerPersistenceTests`（243 tests / 35 suites + XCTests）与 `KlineTrainerContractsTests`（2357 tests / 284 suites + XCTests）全部通过，0 failures。
+- Mac Catalyst `xcodebuild test`: `** TEST SUCCEEDED **`（`2514 tests in 305 suites passed`，`Sources/` 0 compiler warnings）；`catalyst-gate.sh` `GATE PASS`；`catalyst-gate.test.sh` `58/58` 通过。
+- iOS Simulator App Build (`KlineTrainer` scheme): `** BUILD SUCCEEDED **`，0 errors。
+- Swift Incremental Quality Lint: `blocking=0`。
