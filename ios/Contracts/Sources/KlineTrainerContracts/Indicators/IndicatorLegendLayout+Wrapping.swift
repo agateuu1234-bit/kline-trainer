@@ -1,0 +1,210 @@
+import CoreGraphics
+import Foundation
+
+public struct MainLegendBandLayout: Equatable, Sendable {
+    public let rows: [IndicatorLegendRow]
+    public let safeBandHeight: CGFloat
+    public let hitRect: CGRect
+    public let hasOverflow: Bool
+    public let isExpanded: Bool
+
+    public init(
+        rows: [IndicatorLegendRow],
+        safeBandHeight: CGFloat,
+        hitRect: CGRect,
+        hasOverflow: Bool,
+        isExpanded: Bool
+    ) {
+        self.rows = rows
+        self.safeBandHeight = safeBandHeight
+        self.hitRect = hitRect
+        self.hasOverflow = hasOverflow
+        self.isExpanded = isExpanded
+    }
+}
+
+extension IndicatorLegendLayout {
+
+    private enum MainLegendMetrics {
+        static let fontSize: CGFloat = 10
+        static let leftPad: CGFloat = 6
+        static let rightPad: CGFloat = 8
+        static let periodReserveWidth: CGFloat = 52
+        static let itemGap: CGFloat = 8
+        static let rowHeight: CGFloat = 14
+        static let rowGap: CGFloat = 2
+        static let topPad: CGFloat = 4
+        static let bottomPad: CGFloat = 3
+        static let maxCollapsedRows: Int = 2
+        static let maxBandHeightRatio: CGFloat = 0.22
+    }
+
+    /// 平台无关的保守字宽估算（ASCII/数字按 `0.65 * fontSize`，中文/全角按 `1.05 * fontSize`）。
+    public static func measureTextWidth(_ text: String, fontSize: CGFloat = 10) -> CGFloat {
+        guard fontSize.isFinite, fontSize > 0, !text.isEmpty else { return 0 }
+        var width: CGFloat = 0
+        for character in text {
+            let factor: CGFloat = character.unicodeScalars.allSatisfy(\.isASCII) ? 0.65 : 1.05
+            width += factor * fontSize
+        }
+        return width
+    }
+
+    /// 主图顶部图例安全带与多行折行/展开排版纯函数。
+    public static func resolveMainBand(
+        items: [IndicatorLegendItem],
+        mainFrame: CGRect,
+        expanded: Bool,
+        hasPeriodLabel: Bool
+    ) -> MainLegendBandLayout {
+        guard mainFrame.width.isFinite, mainFrame.height.isFinite,
+              mainFrame.width > 0, mainFrame.height > 0 else {
+            return MainLegendBandLayout(
+                rows: [], safeBandHeight: 0, hitRect: .zero, hasOverflow: false, isExpanded: false
+            )
+        }
+        let maxSafeBandHeight = floor(mainFrame.height * MainLegendMetrics.maxBandHeightRatio)
+        guard !items.isEmpty else {
+            let emptyBandHeight = hasPeriodLabel ? min(maxSafeBandHeight, bandHeight(forRowCount: 1)) : 0
+            return MainLegendBandLayout(
+                rows: [], safeBandHeight: emptyBandHeight, hitRect: .zero, hasOverflow: false, isExpanded: false
+            )
+        }
+
+        let wrappedRows = wrapMainItems(items, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+        let twoRowHeight = bandHeight(forRowCount: MainLegendMetrics.maxCollapsedRows)
+        let collapsedRowCap = (wrappedRows.count >= MainLegendMetrics.maxCollapsedRows && twoRowHeight <= maxSafeBandHeight)
+            ? MainLegendMetrics.maxCollapsedRows
+            : 1
+        let collapsedVisibleCount = min(wrappedRows.count, collapsedRowCap)
+        let safeBandHeight = min(maxSafeBandHeight, bandHeight(forRowCount: collapsedVisibleCount))
+        let hasOverflow = wrappedRows.count > collapsedVisibleCount
+
+        let collapsedItemRows = hasOverflow
+            ? collapseWithOverflowBadge(
+                wrappedRows: wrappedRows,
+                visibleRowCount: collapsedVisibleCount,
+                mainFrame: mainFrame,
+                hasPeriodLabel: hasPeriodLabel
+            )
+            : wrappedRows
+
+        let isExpanded = expanded && hasOverflow
+        let activeItemRows = isExpanded ? wrappedRows : collapsedItemRows
+        let rows = makeLegendRows(from: activeItemRows, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+        let hitHeight = isExpanded
+            ? min(mainFrame.height, bandHeight(forRowCount: rows.count))
+            : safeBandHeight
+        let hitRect = CGRect(x: mainFrame.minX, y: mainFrame.minY, width: mainFrame.width, height: hitHeight)
+
+        return MainLegendBandLayout(
+            rows: rows,
+            safeBandHeight: safeBandHeight,
+            hitRect: hitRect,
+            hasOverflow: hasOverflow,
+            isExpanded: isExpanded
+        )
+    }
+
+    private static func wrapMainItems(
+        _ items: [IndicatorLegendItem],
+        mainFrame: CGRect,
+        hasPeriodLabel: Bool
+    ) -> [[IndicatorLegendItem]] {
+        var rows: [[IndicatorLegendItem]] = []
+        var currentRow: [IndicatorLegendItem] = []
+        var currentWidth: CGFloat = 0
+
+        for item in items {
+            let itemWidth = measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)
+            let rowIndex = rows.count
+            let maxRowWidth = availableRowWidth(rowIndex: rowIndex, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+            if currentRow.isEmpty {
+                currentRow.append(item)
+                currentWidth = itemWidth
+                continue
+            }
+            let needed = currentWidth + MainLegendMetrics.itemGap + itemWidth
+            if needed <= maxRowWidth {
+                currentRow.append(item)
+                currentWidth = needed
+            } else {
+                rows.append(currentRow)
+                currentRow = [item]
+                currentWidth = itemWidth
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+        return rows
+    }
+
+    private static func collapseWithOverflowBadge(
+        wrappedRows: [[IndicatorLegendItem]],
+        visibleRowCount: Int,
+        mainFrame: CGRect,
+        hasPeriodLabel: Bool
+    ) -> [[IndicatorLegendItem]] {
+        let prefixRows = Array(wrappedRows.prefix(visibleRowCount - 1))
+        let lastRowIndex = visibleRowCount - 1
+        var tailItems = wrappedRows[lastRowIndex]
+        var hiddenCount = wrappedRows.dropFirst(visibleRowCount).reduce(0) { $0 + $1.count }
+        let maxRowWidth = availableRowWidth(rowIndex: lastRowIndex, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+
+        while true {
+            let badge = IndicatorLegendItem(text: "+\(hiddenCount)", colorRole: .text)
+            let candidate = tailItems + [badge]
+            if rowItemsWidth(candidate) <= maxRowWidth || tailItems.isEmpty {
+                tailItems = candidate
+                break
+            }
+            tailItems.removeLast()
+            hiddenCount += 1
+        }
+        return prefixRows + [tailItems]
+    }
+
+    private static func makeLegendRows(
+        from itemRows: [[IndicatorLegendItem]],
+        mainFrame: CGRect,
+        hasPeriodLabel: Bool
+    ) -> [IndicatorLegendRow] {
+        itemRows.enumerated().map { rowIndex, rowItems in
+            let rowWidth = availableRowWidth(rowIndex: rowIndex, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel)
+            let rowY = mainFrame.minY
+                + MainLegendMetrics.topPad
+                + CGFloat(rowIndex) * (MainLegendMetrics.rowHeight + MainLegendMetrics.rowGap)
+            let frame = CGRect(
+                x: mainFrame.minX + MainLegendMetrics.leftPad,
+                y: rowY,
+                width: rowWidth,
+                height: MainLegendMetrics.rowHeight
+            )
+            return IndicatorLegendRow(items: rowItems, frame: frame)
+        }
+    }
+
+    private static func availableRowWidth(rowIndex: Int, mainFrame: CGRect, hasPeriodLabel: Bool) -> CGFloat {
+        let rightReserve = (rowIndex == 0 && hasPeriodLabel)
+            ? MainLegendMetrics.periodReserveWidth
+            : MainLegendMetrics.rightPad
+        return max(0, mainFrame.width - MainLegendMetrics.leftPad - rightReserve)
+    }
+
+    private static func rowItemsWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
+        guard !items.isEmpty else { return 0 }
+        let totalText = items.reduce(CGFloat(0)) { partial, item in
+            partial + measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)
+        }
+        return totalText + CGFloat(max(0, items.count - 1)) * MainLegendMetrics.itemGap
+    }
+
+    private static func bandHeight(forRowCount rowCount: Int) -> CGFloat {
+        guard rowCount > 0 else { return 0 }
+        return MainLegendMetrics.topPad
+            + CGFloat(rowCount) * MainLegendMetrics.rowHeight
+            + CGFloat(max(0, rowCount - 1)) * MainLegendMetrics.rowGap
+            + MainLegendMetrics.bottomPad
+    }
+}

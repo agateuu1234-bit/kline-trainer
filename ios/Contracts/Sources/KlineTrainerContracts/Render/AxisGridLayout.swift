@@ -74,7 +74,10 @@ enum AxisGridLayout {
             let y = mapper.priceToY(value)
             lines.append(LineSegment(from: CGPoint(x: frame.minX, y: y),
                                      to: CGPoint(x: frame.maxX, y: y)))
-            let rect = CGRect(x: frame.minX, y: y - labelH / 2, width: labelW, height: labelH)
+            let minOriginY = frame.minY + 2
+            let maxOriginY = max(minOriginY, frame.maxY - labelH - 2)
+            let clampedY = min(max(y - labelH / 2, minOriginY), maxOriginY)
+            let rect = CGRect(x: frame.minX, y: clampedY, width: labelW, height: labelH)
             labels.append(Label(rect: rect, text: String(format: "%.\(decimals)f", value)))
         }
         return (labels, lines)
