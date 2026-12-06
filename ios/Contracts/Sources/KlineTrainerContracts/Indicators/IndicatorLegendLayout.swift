@@ -44,6 +44,12 @@ public struct IndicatorLegendData: Equatable, Sendable {
 /// 主/副图左上角指标图例数值行组装器（十字星吸附某根时追踪该根数值，否则追踪最后一根）。
 public enum IndicatorLegendLayout {
 
+    /// 副图顶部图例安全带高度：`min(15.0, floor(subFrameHeight * 0.30))`，非正/非有限高度返回 `0`。
+    public static func subSafeBandHeight(for subFrameHeight: CGFloat) -> CGFloat {
+        guard subFrameHeight.isFinite, subFrameHeight > 0 else { return 0 }
+        return min(15.0, floor(subFrameHeight * 0.30))
+    }
+
     public static func build(
         config: ChartIndicatorConfig,
         snapshot: PanelIndicatorSnapshot,
@@ -66,7 +72,12 @@ public enum IndicatorLegendLayout {
                 slotIndex: input.slot,
                 title: input.type.shortTitle,
                 frame: input.frame,
-                items: buildSubChartItems(series: series, params: norm.subChartParams, index: focusIndex)
+                items: buildSubChartItems(
+                    series: series,
+                    title: input.type.shortTitle,
+                    params: norm.subChartParams,
+                    index: focusIndex
+                )
             )
         }
         return IndicatorLegendData(mainItems: mainItems, subChartRows: rows)
@@ -99,6 +110,7 @@ public enum IndicatorLegendLayout {
 
     private static func buildSubChartItems(
         series: SubChartComputedSeries,
+        title: String,
         params: SubChartIndicatorParams,
         index: Int
     ) -> [IndicatorLegendItem] {
@@ -149,6 +161,10 @@ public enum IndicatorLegendLayout {
                 items.append(IndicatorLegendItem(text: maText, colorRole: .obvMA))
             }
             return items
+        case .cci, .dmi, .bias, .dma, .trix, .mtm, .roc, .stochRSI,
+             .vr, .mfi, .cmf, .psy, .arbr, .cr, .emv:
+            // Task 6 replaces this placeholder arm with full formatted legend items for all 22 sub-charts.
+            return [IndicatorLegendItem(text: title, colorRole: .text)]
         }
     }
 

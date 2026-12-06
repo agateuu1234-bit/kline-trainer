@@ -78,7 +78,7 @@ struct DynamicChartGeometryTests {
         #expect(withOverlay.max > 120.0)
     }
 
-    @Test("IndicatorPolylineBuilder 与 7 种副图几何构建均不崩溃且零除/全 nil 安全")
+    @Test("IndicatorPolylineBuilder 与全量 22 种副图几何构建均不崩溃且零除/全 nil 安全")
     func polylineSegmentsAndAllSubChartRenderBuilds() {
         let segments = IndicatorPolylineBuilder.segments(
             indices: 0..<5,
@@ -90,25 +90,27 @@ struct DynamicChartGeometryTests {
         #expect(segments[0].count == 2)
         #expect(segments[1].count == 1)
 
-        let bars = (0..<40).map { i in
+        let bars = (0..<60).map { i in
             geoCandle(i, low: 9 + Double(i % 2), high: 12 + Double(i % 3), close: 10 + Double(i % 4))
         }
         var cfg = ChartIndicatorConfig.default
         cfg.main.emaLines[0].isEnabled = true
 
         let frames1 = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 320, height: 400), subChartCount: 1)
-        let geom = ChartGeometry(candleStep: 8, candleWidth: 6, gap: 2)
+        let geom = ChartGeometry(candleStep: 5, candleWidth: 3.5, gap: 1.5)
         let vp = ChartViewport(
             startIndex: 0,
-            visibleCount: 40,
+            visibleCount: 60,
             pixelShift: 0,
             geometry: geom,
             priceRange: PriceRange.calculate(from: bars[...], overlayValues: []),
             mainChartFrame: frames1.mainChart
         )
 
-        let coreSubTypes: [SubChartIndicatorType] = [.vol, .macd, .kdj, .rsi, .wr, .atr, .obv]
-        for subType in coreSubTypes {
+        let allSubTypes = SubChartIndicatorType.allCases.filter { $0 != .none }
+        #expect(allSubTypes.count == 22)
+        let expectedBand = IndicatorLegendLayout.subSafeBandHeight(for: frames1.volumeChart.height)
+        for subType in allSubTypes {
             cfg.subChart1 = subType
             cfg.subChart2 = .none
             let snap = IndicatorCalculator.computeAll(bars[...], config: cfg)
@@ -123,6 +125,8 @@ struct DynamicChartGeometryTests {
             #expect(renderData.count == 1)
             #expect(renderData[0].type == subType)
             #expect(renderData[0].frame == frames1.volumeChart)
+            #expect(abs(renderData[0].plotFrame.minY - (frames1.volumeChart.minY + expectedBand)) < 1e-6)
+            #expect(abs(renderData[0].plotFrame.height - (frames1.volumeChart.height - expectedBand)) < 1e-6)
             #expect(renderData[0].valueRange.span > 0)
         }
     }

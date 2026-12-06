@@ -182,6 +182,21 @@ public enum SubChartComputedSeries: Equatable, Sendable {
     case wr([MAIndicatorSeries])
     case atr(ATRIndicatorSeries)
     case obv(OBVIndicatorSeries)
+    case cci(CCIIndicatorSeries)
+    case dmi(DMIIndicatorSeries)
+    case bias(BIASIndicatorSeries)
+    case dma(DMAIndicatorSeries)
+    case trix(TRIXIndicatorSeries)
+    case mtm(MTMIndicatorSeries)
+    case roc(ROCIndicatorSeries)
+    case stochRSI(StochRSIIndicatorSeries)
+    case vr(VRIndicatorSeries)
+    case mfi(MFIIndicatorSeries)
+    case cmf(CMFIndicatorSeries)
+    case psy(PSYIndicatorSeries)
+    case arbr(ARBRIndicatorSeries)
+    case cr(CRIndicatorSeries)
+    case emv(EMVIndicatorSeries)
 }
 
 /// 单个面板全量激活指标快照（长度与输入序列一致）。
@@ -373,27 +388,6 @@ public enum IndicatorCalculator {
             subChart1: sub1,
             subChart2: sub2
         )
-    }
-
-    private static func computeSubChart(
-        _ type: SubChartIndicatorType,
-        candles: ArraySlice<KLineCandle>,
-        params: SubChartIndicatorParams,
-        lastCandleOverride: KLineCandle?
-    ) -> SubChartComputedSeries? {
-        switch type {
-        case .none: return nil
-        case .vol:  return .vol(vol(candles, params: params.vol, lastCandleOverride: lastCandleOverride))
-        case .macd: return .macd(macd(candles, params: params.macd, lastCandleOverride: lastCandleOverride))
-        case .kdj:  return .kdj(kdj(candles, params: params.kdj, lastCandleOverride: lastCandleOverride))
-        case .rsi:  return .rsi(rsi(candles, lines: params.rsi.lines, lastCandleOverride: lastCandleOverride))
-        case .wr:   return .wr(wr(candles, lines: params.wr.lines, lastCandleOverride: lastCandleOverride))
-        case .atr:  return .atr(atr(candles, params: params.atr, lastCandleOverride: lastCandleOverride))
-        case .obv:  return .obv(obv(candles, params: params.obv, lastCandleOverride: lastCandleOverride))
-        case .cci, .dmi, .bias, .dma, .trix, .mtm, .roc, .stochRSI,
-             .vr, .mfi, .cmf, .psy, .arbr, .cr, .emv:
-            return nil
-        }
     }
 
     static func finiteWindow(_ values: [Double?], end: Int, period: Int) -> [Double]? {

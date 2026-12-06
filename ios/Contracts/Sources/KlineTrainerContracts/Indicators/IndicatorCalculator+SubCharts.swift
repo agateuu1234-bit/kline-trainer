@@ -304,4 +304,74 @@ extension IndicatorCalculator {
         }
         return result
     }
+
+    static func computeSubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        if let core = computeCoreSubChart(type, candles: candles, params: params, lastCandleOverride: lastCandleOverride) {
+            return core
+        }
+        if let osc = computeOscillatorSubChart(type, candles: candles, params: params, lastCandleOverride: lastCandleOverride) {
+            return osc
+        }
+        return computeEnergySubChart(type, candles: candles, params: params, lastCandleOverride: lastCandleOverride)
+    }
+
+    private static func computeCoreSubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        switch type {
+        case .vol:  return .vol(vol(candles, params: params.vol, lastCandleOverride: lastCandleOverride))
+        case .macd: return .macd(macd(candles, params: params.macd, lastCandleOverride: lastCandleOverride))
+        case .kdj:  return .kdj(kdj(candles, params: params.kdj, lastCandleOverride: lastCandleOverride))
+        case .rsi:  return .rsi(rsi(candles, lines: params.rsi.lines, lastCandleOverride: lastCandleOverride))
+        case .wr:   return .wr(wr(candles, lines: params.wr.lines, lastCandleOverride: lastCandleOverride))
+        case .atr:  return .atr(atr(candles, params: params.atr, lastCandleOverride: lastCandleOverride))
+        case .obv:  return .obv(obv(candles, params: params.obv, lastCandleOverride: lastCandleOverride))
+        default:    return nil
+        }
+    }
+
+    private static func computeOscillatorSubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        switch type {
+        case .cci:      return .cci(cci(candles, params: params.cci, lastCandleOverride: lastCandleOverride))
+        case .dmi:      return .dmi(dmi(candles, params: params.dmi, lastCandleOverride: lastCandleOverride))
+        case .bias:     return .bias(bias(candles, params: params.bias, lastCandleOverride: lastCandleOverride))
+        case .dma:      return .dma(dma(candles, params: params.dma, lastCandleOverride: lastCandleOverride))
+        case .trix:     return .trix(trix(candles, params: params.trix, lastCandleOverride: lastCandleOverride))
+        case .mtm:      return .mtm(mtm(candles, params: params.mtm, lastCandleOverride: lastCandleOverride))
+        case .roc:      return .roc(roc(candles, params: params.roc, lastCandleOverride: lastCandleOverride))
+        case .stochRSI: return .stochRSI(stochRSI(candles, params: params.stochRSI, lastCandleOverride: lastCandleOverride))
+        default:        return nil
+        }
+    }
+
+    private static func computeEnergySubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        switch type {
+        case .vr:   return .vr(vr(candles, params: params.vr, lastCandleOverride: lastCandleOverride))
+        case .mfi:  return .mfi(mfi(candles, params: params.mfi, lastCandleOverride: lastCandleOverride))
+        case .cmf:  return .cmf(cmf(candles, params: params.cmf, lastCandleOverride: lastCandleOverride))
+        case .psy:  return .psy(psy(candles, params: params.psy, lastCandleOverride: lastCandleOverride))
+        case .arbr: return .arbr(arbr(candles, params: params.arbr, lastCandleOverride: lastCandleOverride))
+        case .cr:   return .cr(cr(candles, params: params.cr, lastCandleOverride: lastCandleOverride))
+        case .emv:  return .emv(emv(candles, params: params.emv, lastCandleOverride: lastCandleOverride))
+        default:    return nil
+        }
+    }
 }
