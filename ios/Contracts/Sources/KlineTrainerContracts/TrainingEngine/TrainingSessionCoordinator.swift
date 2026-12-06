@@ -176,6 +176,7 @@ public final class TrainingSessionCoordinator {
         do {
             let engine = try makeResumedNormalEngine(pending: pending, loaded: loaded)
             seedDrawingGlobalDefaults(on: engine)
+            seedChartIndicatorConfig(on: engine)
             setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
             activeStartedAt = pending.startedAt
             activeSessionKey = pending.sessionKey

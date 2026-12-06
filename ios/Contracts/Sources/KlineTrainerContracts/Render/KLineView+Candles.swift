@@ -77,6 +77,37 @@ extension KLineView {
             }
         }
     }
+
+    /// 轨道 B2：主图动态均线/布林带渲染（颜色由 `IndicatorColorRole` 实时随 scheme 解析）。
+    static func drawMainOverlays(
+        ctx: CGContext,
+        overlayData: MainChartOverlayData,
+        scheme: AppColorScheme,
+        scale: CGFloat
+    ) {
+        let allLines = overlayData.maPolylines + overlayData.emaPolylines + overlayData.bollPolylines
+        guard !allLines.isEmpty else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        let lineWidth = max(1.0, 2.2 / max(1, scale))
+        ctx.setLineWidth(lineWidth)
+        for polyline in allLines {
+            IndicatorColorPalette.uiColor(polyline.resolvedColor(for: scheme)).setStroke()
+            if let dash = polyline.dashPattern, !dash.isEmpty {
+                ctx.setLineDash(phase: 0, lengths: dash)
+            } else {
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
+            for segment in polyline.segments where segment.count >= 2 {
+                ctx.move(to: segment[0])
+                for point in segment.dropFirst() { ctx.addLine(to: point) }
+                ctx.strokePath()
+            }
+        }
+        ctx.setLineDash(phase: 0, lengths: [])
+    }
 }
 
 #endif

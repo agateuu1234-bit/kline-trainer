@@ -9,4 +9,5 @@ public enum SettingsRoute: Hashable, Sendable {
     case capital
     case commission
     case drawingDefaults
+    case chartIndicators
 }

@@ -56,22 +56,16 @@ enum MainChartLayout {
         return shapes
     }
 
-    /// 按 value 提取折线点，遇 nil 断线分段（D9）。各段内点连续。
+    /// 按 value 提取折线点，遇 nil 断线分段（D9）。复用 `IndicatorPolylineBuilder.segments`。
     private static func polylineSegments(for candles: ArraySlice<KLineCandle>,
                                          mapper: CoordinateMapper,
                                          value: (KLineCandle) -> Double?) -> [[CGPoint]] {
-        var segments: [[CGPoint]] = []
-        var current: [CGPoint] = []
-        for index in candles.indices {
-            if let v = value(candles[index]) {
-                current.append(CGPoint(x: mapper.indexToX(index), y: mapper.priceToY(v)))
-            } else if !current.isEmpty {
-                segments.append(current)
-                current = []
-            }
-        }
-        if !current.isEmpty { segments.append(current) }
-        return segments
+        IndicatorPolylineBuilder.segments(
+            indices: candles.startIndex..<candles.endIndex,
+            valueAt: { value(candles[$0]) },
+            xAt: { mapper.indexToX($0) },
+            yAt: { mapper.priceToY($0) }
+        )
     }
 
     /// MA66 折线（D1：读预计算 candle.ma66，不重算）。
