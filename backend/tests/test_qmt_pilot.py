@@ -576,6 +576,8 @@ def test_real_b1_b2_pipeline_roundtrip_under_pilot(
                 }
             if "SELECT 1 FROM public.training_sets" in sql:
                 return None
+            if "FROM public.stocks" in sql:
+                return {"name": "浦发银行"}
             return await super().fetchrow(sql, *args)
 
     async def _wire_import(
@@ -590,6 +592,7 @@ def test_real_b1_b2_pipeline_roundtrip_under_pilot(
     res = _run_pilot_sync(stg, out, store=_RealDataPilotConn(FakePilotStore()), src=src)
     assert res.verdict == "SUCCESS_NON_SHIPPING"
     assert res.report["counts"]["total"] == 1
+    assert res.report["items"][0]["stock_name"] == "浦发银行"
     assert (out / res.report["items"][0]["relative_path"]).is_file()
 
 

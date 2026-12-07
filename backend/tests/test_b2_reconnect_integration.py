@@ -137,10 +137,13 @@ class _FakeConn:
     """
 
     def __init__(self, stock_code: str, bars: dict, coverage: dict | None,
-                 *, steal_first_insert: bool = False):
+                 *, steal_first_insert: bool = False,
+                 stock_name: str | None = "平安银行", has_stock_row: bool = True):
         self.stock_code = stock_code
         self.bars = bars
         self.coverage = coverage
+        self.stock_name = stock_name
+        self.has_stock_row = has_stock_row
         self.registered: list = []      # 模拟 training_sets 表
         self._next_id = 1
         # 模拟"并发 sweep 在预检之后抢先登记同一起点"：首次 INSERT 撞 ON CONFLICT
@@ -183,6 +186,11 @@ class _FakeConn:
         if "FROM stock_coverage" in query:
             self.calls.append("fetch:_fetch_dense_coverage")
             return self.coverage
+        if "FROM public.stocks" in query:
+            self.calls.append("fetch:_fetch_stock_name")
+            if not self.has_stock_row:
+                return None
+            return {"name": self.stock_name}
         if "FROM public.training_sets WHERE stock_code" in query:
             code, start = args
             hit = any(r["stock_code"] == code and r["start_datetime"] == start
@@ -693,6 +701,12 @@ class _MultiStockFakeConn:
         if "FROM stock_coverage" in query:
             (code,) = args
             return self.stocks[code]["coverage"]
+        if "FROM public.stocks" in query:
+            (code,) = args
+            st = self.stocks[code]
+            if not st.get("has_stock_row", True):
+                return None
+            return {"name": st.get("name", f"{code}测试名")}
         if "FROM public.training_sets WHERE stock_code" in query:
             code, start = args
             hit = any(r["stock_code"] == code and r["start_datetime"] == start
@@ -1243,6 +1257,10 @@ def test_gen_takes_stock_lock_before_rr_snapshot(tmp_path):
         assert ops.index("transaction_open") < ops.index(f"fetch:_fetch_period_bars:{p}"), ops
         assert ops.index(f"fetch:_fetch_period_bars:{p}") < ops.index("transaction_commit"), ops
     assert ops.index("fetch:_fetch_existing_starts") > ops.index("transaction_commit"), ops
+    assert "fetch:_fetch_stock_name" in ops, ops
+    assert (ops.index("transaction_commit")
+            < ops.index("fetch:_fetch_stock_name")
+            < ops.index("advisory_lock(B2_GEN)")), ops
 
 
 def test_gen_stock_lock_busy_skips(tmp_path):
@@ -1370,3 +1388,98 @@ def test_backfill_retired_fail_closed_across_all_entry_points(tmp_path, monkeypa
     err_amain = capsys.readouterr().err
     assert rc_amain == 2
     assert "退役" in err_amain
+
+
+@pytest.mark.parametrize(
+    ("code", "real_name"),
+    [
+        ("000010.SZ", "*ST美丽"),
+        ("000006.SZ", "深振业Ａ"),
+        ("000858.SZ", "五 粮 液"),
+    ],
+)
+def test_generate_one_training_set_propagates_real_stock_name(tmp_path, code, real_name):
+    """public.stocks.name（含 *ST、全角 Ａ、内部空格）必须原样写入 zip SQLite meta 与 PG 登记行。"""
+    days = _trading_days(dt.date(2022, 1, 3), 1000)
+    conn = _FakeConn(
+        code,
+        _pg_fixture(dt.date(2022, 1, 3), 1000),
+        _coverage_row(days),
+        stock_name=real_name,
+    )
+    gts = asyncio.run(generate_one_training_set(conn, code, tmp_path, random.Random(7)))
+    assert gts.stock_name == real_name
+    assert len(conn.registered) == 1
+    assert conn.registered[0]["stock_name"] == real_name
+    with zipfile.ZipFile(gts.path) as zf:
+        db_name = f"{code}_{gts.start_datetime}.db"
+        extracted = tmp_path / f"_inspect_{db_name}"
+        extracted.write_bytes(zf.read(db_name))
+    with sqlite3.connect(extracted) as sconn:
+        row = sconn.execute("SELECT stock_name FROM meta WHERE stock_code = ?", (code,)).fetchone()
+    assert row is not None and row[0] == real_name
+
+
+def test_generate_one_training_set_fails_closed_when_stock_row_missing(tmp_path):
+    """public.stocks 缺行时必须在 B2_GEN 锁前 fail-closed 抛 GenerateSkipException，零写盘零登记。"""
+    days = _trading_days(dt.date(2022, 1, 3), 1000)
+    conn = _FakeConn(
+        "000001.SZ",
+        _pg_fixture(dt.date(2022, 1, 3), 1000),
+        _coverage_row(days),
+        has_stock_row=False,
+    )
+    with pytest.raises(GenerateSkipException, match="public\\.stocks"):
+        asyncio.run(generate_one_training_set(conn, "000001.SZ", tmp_path, random.Random(7)))
+    assert "advisory_lock(B2_GEN)" not in conn.calls
+    assert conn.lock_calls == ["lock", "unlock"]
+    assert conn.registered == []
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [None, "", "   ", "\t\n", "平安\n银行", "平安\u009b银行", "x" * 51],
+)
+def test_generate_one_training_set_fails_closed_on_invalid_stock_name(tmp_path, bad_name):
+    """空串、空白、Unicode Cc 控制字符（含 C1 \\u009b）与 >50 字符均 fail-closed 拒止。"""
+    days = _trading_days(dt.date(2022, 1, 3), 1000)
+    conn = _FakeConn(
+        "000001.SZ",
+        _pg_fixture(dt.date(2022, 1, 3), 1000),
+        _coverage_row(days),
+        stock_name=bad_name,
+    )
+    with pytest.raises(GenerateSkipException, match="public\\.stocks"):
+        asyncio.run(generate_one_training_set(conn, "000001.SZ", tmp_path, random.Random(7)))
+    assert "advisory_lock(B2_GEN)" not in conn.calls
+    assert conn.registered == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_early_skip_missing_coverage_does_not_query_stocks_name(tmp_path):
+    """缺少 stock_coverage 行早退时不得多出 SELECT name FROM public.stocks 往返或触碰 B2 锁。"""
+    conn = _FakeConn("000001.SZ", {}, None)
+    with pytest.raises(GenerateSkipException):
+        asyncio.run(generate_one_training_set(conn, "000001.SZ", tmp_path, random.Random(7)))
+    assert "fetch:_fetch_stock_name" not in conn.calls
+    assert "advisory_lock(B2_GEN)" not in conn.calls
+
+
+def test_generate_batch_skips_missing_stock_name_and_continues(tmp_path):
+    """generate_batch 遇缺行/空白名称股应跳过并继续生成下一只合格股。"""
+    days = _trading_days(dt.date(2022, 1, 3), 1000)
+    bars = _pg_fixture(dt.date(2022, 1, 3), 1000)
+    cov = _coverage_row(days)
+    conn = _MultiStockFakeConn(
+        {
+            "000001.SZ": {"bars": bars, "coverage": cov, "has_stock_row": False},
+            "000002.SZ": {"bars": bars, "coverage": cov, "name": "   "},
+            "000003.SZ": {"bars": bars, "coverage": cov, "name": "万 科Ａ"},
+        }
+    )
+    out = asyncio.run(generate_batch(conn, 1, tmp_path, random.Random(7)))
+    assert len(out) == 1
+    assert out[0].stock_code == "000003.SZ"
+    assert out[0].stock_name == "万 科Ａ"
+    assert conn.registered[0]["stock_name"] == "万 科Ａ"
