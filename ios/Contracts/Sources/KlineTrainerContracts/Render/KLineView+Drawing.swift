@@ -22,6 +22,7 @@ extension KLineView {
                       editingTextDrawingID: DrawingID? = nil,
                       timeRulerDays: [DrawingID: Int] = [:],
                       nodelessDragPreview: NodelessDragPreview? = nil,
+                      ghostDrawingIDs: Set<DrawingID> = [],
                       tools: [DrawingToolType: any DrawingTool]) {
         Self.drawDrawings(ctx: ctx,
                           mapper: mapper,
@@ -32,6 +33,7 @@ extension KLineView {
                           editingTextDrawingID: editingTextDrawingID,
                           timeRulerDays: timeRulerDays,
                           nodelessDragPreview: nodelessDragPreview,
+                          ghostDrawingIDs: ghostDrawingIDs,
                           tools: tools)
     }
 
@@ -44,9 +46,18 @@ extension KLineView {
                              editingTextDrawingID: DrawingID? = nil,
                              timeRulerDays: [DrawingID: Int] = [:],
                              nodelessDragPreview: NodelessDragPreview? = nil,
+                             ghostDrawingIDs: Set<DrawingID> = [],
                              tools: [DrawingToolType: any DrawingTool]) {
         for drawing in drawings {
             guard let tool = tools[drawing.toolType] else { continue }
+            let isGhost = ghostDrawingIDs.contains(drawing.id)
+            if isGhost {
+                ctx.saveGState()
+                ctx.setAlpha(0.30)
+            }
+            defer {
+                if isGhost { ctx.restoreGState() }
+            }
             let isSelected = drawing.id == selectedDrawingID
             let activePreview = (nodelessDragPreview?.drawingID == drawing.id) ? nodelessDragPreview : nil
             // D55：逐条按 id 派发选中态。`selectedDrawingID` 已在 `RenderStateBuilder.make` 过了
@@ -182,20 +193,31 @@ extension KLineView {
                             scheme: AppColorScheme,
                             selectedDrawingID: DrawingID?,
                             selectedNodeIndex: Int? = nil,
+                            selectedDrawingIsReadOnly: Bool = false,
                             tools: [DrawingToolType: any DrawingTool]) {
         guard let id = selectedDrawingID else { return }
         // 数组序即 z-order，重复 id 时取**最后一条**（与既有约定一致：后画的在上）
         guard let drawing = drawings.last(where: { $0.id == id }),
               let tool = tools[drawing.toolType] else { return }
+        let isVisible = tool.isVisible(drawing: drawing, mapper: mapper)
+        let maxAnchors = tool.requiredAnchors.upperBound   // D132 第 1 条：按该工具真正消费的锚数截断
+        let diameter = DrawingNodeGeometry.visualDiameter(forThickness: drawing.thickness)
+        if selectedDrawingIsReadOnly {
+            let marks = DrawingNodeGeometry.readOnlyAnchorMarks(
+                for: drawing, mapper: mapper, isVisible: isVisible, maxAnchors: maxAnchors)
+            DrawingNodeRenderer.drawReadOnly(
+                ctx: ctx, marks: marks, clipTo: mapper.viewport.mainChartFrame, diameter: diameter)
+            return
+        }
         let marks = DrawingNodeGeometry.marks(
             for: drawing, mapper: mapper,
-            isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
-            maxAnchors: tool.requiredAnchors.upperBound)   // D132 第 1 条：按该工具真正消费的锚数截断
+            isVisible: isVisible,
+            maxAnchors: maxAnchors)
         // D125：裁剪只作用于节点与代理标记 —— `DrawingNodeRenderer.draw` 内部自带
         // saveGState/clip/restoreGState，故别处画的线**一点不受影响**。
         DrawingNodeRenderer.draw(ctx: ctx, marks: marks, scheme: scheme,
                                  clipTo: mapper.viewport.mainChartFrame,
-                                 diameter: DrawingNodeGeometry.visualDiameter(forThickness: drawing.thickness),
+                                 diameter: diameter,
                                  selectedNodeIndex: selectedNodeIndex)
     }
 

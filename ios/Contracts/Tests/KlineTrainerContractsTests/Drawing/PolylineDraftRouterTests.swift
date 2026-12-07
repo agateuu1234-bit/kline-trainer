@@ -342,7 +342,7 @@ struct PolylineDraftRouterTests {
         #expect(e.drawingSession.pendingRedoAnchors.isEmpty)
     }
 
-    @Test("D84：复盘模式(.review) finishPolylineDraft 返回 true、写入 reviewDrawings 不动 drawings 且绝不授予选中")
+    @Test("P5：复盘模式(.review) finishPolylineDraft 返回 true、写入 reviewDrawings 并按 continuousDrawingEnabled 以 .review 层自动选中")
     func reviewModeFinishPolylineDraftReturnsTrueAndNeverSelects() {
         let e = TrainingEngine.preview(mode: .review)
         #expect(e.flow.mode == .review)
@@ -363,8 +363,9 @@ struct PolylineDraftRouterTests {
         #expect(e.drawings.count == beforeDrawingsCount)
         #expect(!e.drawingSession.isPolylineDraftActive)
         #expect(e.drawingSession.pendingAnchors.isEmpty)
-        #expect(e.drawingSession.selectedDrawingID == nil)
-        #expect(e.drawingSession.selectedPanel == nil)
+        #expect(e.drawingSession.selectedDrawingID == e.reviewDrawings.last?.id)
+        #expect(e.drawingSession.selectedPanel == .upper)
+        #expect(e.drawingSession.selectedLayer == .review)
     }
 
     @Test("A1.5：continuousDrawingEnabled == false 时 finishPolylineDraft 提交选中并切入 .select，cancelPolylineDraft 仍留 .draw")

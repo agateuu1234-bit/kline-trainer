@@ -19,12 +19,24 @@ import CoreGraphics
 enum DrawingHitTester {
     static func firstHit(in ordered: [DrawingObject], point: CGPoint, mapper: CoordinateMapper,
                          tools: [DrawingToolType: any DrawingTool]) -> DrawingObject? {
-        ordered.reversed().first { drawing in
-            // 注册表里没有的工具**不命中** —— 与渲染 dispatch 的 `guard let tool = tools[...] else { continue }`
-            // 逐字同判据（画不出的就选不中，spec §8 #2）。这里 fail-closed 成"不命中"而不是"跳过继续找"，
-            // 因为 `first(where:)` 本来就会继续找下一条：返回 false 只是说"这一条不算命中"。
-            guard let tool = tools[drawing.toolType] else { return false }
-            return tool.hitTest(point: point, mapper: mapper, drawing: drawing)
+        firstHitLayered(
+            in: ordered.map { ($0, .original) },
+            point: point,
+            mapper: mapper,
+            tools: tools
+        )?.drawing
+    }
+
+    /// D212：双层（`.original` / `.review`）逆序命中，直接消费 `RenderStateBuilder.visibleDrawingsWithLayers(...).entries`。
+    static func firstHitLayered(
+        in ordered: [(drawing: DrawingObject, layer: DrawingLayer)],
+        point: CGPoint,
+        mapper: CoordinateMapper,
+        tools: [DrawingToolType: any DrawingTool]
+    ) -> (drawing: DrawingObject, layer: DrawingLayer)? {
+        ordered.reversed().first { entry in
+            guard let tool = tools[entry.drawing.toolType] else { return false }
+            return tool.hitTest(point: point, mapper: mapper, drawing: entry.drawing)
         }
     }
 }

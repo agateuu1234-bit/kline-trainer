@@ -663,25 +663,31 @@ struct DrawingEditRouterTests {
     //   `updateDrawingStyle`/`deleteDrawing(id:)` 里 `guard flow.mode != .review` 那一行删掉，本测试依然全绿
     //   （已用变异实验验证），说明它测不到本条要测的复盘门。补 `revealTick: 0`（与本文件 `makeSelected` 同款
     //   前提）使这条线结构性可见，`uniqueSelected` 真的能取到它，让下面的 false 断言精确来自 review 门。
-    @Test("交接⑥ 纵深：复盘模式下两个谓词恒假、两条路由恒拒（结构上进不去，进去了也动不了）")
+    @Test("P5 D213：复盘模式下原训练线(.original)只读拒编辑/删，复盘新线(.review)可编辑/删")
     func reviewModeIsInert() {
         let e = TrainingEngine.preview(mode: .review)
-        #expect(e.appendDrawing(makeStyledHLine(id: "R", revealTick: 0, period: e.upperPanel.period,
-                                                candleIndex: 0, price: 50)) == true)
+        let orig = makeStyledHLine(id: "R", revealTick: 0, period: e.upperPanel.period, candleIndex: 0, price: 50)
+        let rev = makeStyledHLine(id: "REV", revealTick: 0, period: e.upperPanel.period, candleIndex: 1, price: 60)
+        e.injectDrawingsForTesting([orig])
+        #expect(e.appendReviewDrawing(rev) == true)
         e.toggleDrawingMode(); e.drawingSession.setMode(.select)
-        e.drawingSession.setSelection(id: "R", panel: .upper)
         e.drawingSession.setViewportMapper(mapper(), panel: .upper)
-        // 前提自足：证明这条线结构性可见（真进了 uniqueSelected 的候选集），下面的 false 断言才精确
-        // 来自 review 门，而不是巧合地来自 D40 的 revealTick/belongsToPanel 过滤。
-        #expect(RenderStateBuilder.visibleDrawings(engine: e, panel: .upper,
-                                                    tick: e.tick.globalTickIndex).contains { $0.id == "R" },
-                "fixture 前提不成立：线结构性不可见，下面的 false 断言测不到 review 门本身")
+
+        e.drawingSession.setSelection(id: "R", panel: .upper, layer: .original)
         #expect(DrawingEditRouter.canEditStyle(engine: e) == false)
         #expect(DrawingEditRouter.canDelete(engine: e) == false)
         var s = DrawingEditRouter.panelStyle(engine: e); s.thickness = 5
         #expect(DrawingEditRouter.applyStyle(s, engine: e) == false)
         #expect(DrawingEditRouter.deleteSelected(engine: e) == false)
         #expect(e.drawings.count == 1)
+
+        e.drawingSession.setSelection(id: "REV", panel: .upper, layer: .review)
+        #expect(DrawingEditRouter.canEditStyle(engine: e) == true)
+        #expect(DrawingEditRouter.canDelete(engine: e) == true)
+        #expect(DrawingEditRouter.applyStyle(s, engine: e) == true)
+        #expect(e.reviewDrawings.first(where: { $0.id == "REV" })?.thickness == 5)
+        #expect(DrawingEditRouter.deleteSelected(engine: e) == true)
+        #expect(e.reviewDrawings.isEmpty)
     }
 
     // MARK: - PR-4 Task6 fix round 1（评审变异实验挖出：D49/N18d「看得见、改不动」这一半从未被验证过）
@@ -821,20 +827,26 @@ struct DrawingEditRouterTests {
     // 评审挖出的缺口（Task 6 codex 评审）：`lockableIgnoringGeometry` 里的
     // `guard engine.flow.mode != .review`（D34 信任边界）零测试覆盖 —— 删掉它，上面 L14-L18b 七条
     // 没有一条会变红（它们全在 normal 模式下跑）。照 `reviewModeIsInert`（:663）的搭法补上。
-    @Test("L19 D34 纵深防御: 复盘模式下 canToggleLock/lockButtonEnabled 恒 false")
+    @Test("L19 P5 D213: 复盘下 .original 不可锁定，.review 可锁定/解锁")
     @MainActor func lockRefusedInReviewMode() throws {
         let e = TrainingEngine.preview(mode: .review)
-        #expect(e.appendDrawing(makeStyledHLine(id: "R", revealTick: 0, period: e.upperPanel.period,
-                                                candleIndex: 0, price: 50)) == true)
+        e.injectDrawingsForTesting([
+            makeStyledHLine(id: "R", revealTick: 0, period: e.upperPanel.period, candleIndex: 0, price: 50)
+        ])
+        #expect(e.appendReviewDrawing(
+            makeStyledHLine(id: "REV_L", revealTick: 0, period: e.upperPanel.period, candleIndex: 1, price: 60)
+        ) == true)
         e.toggleDrawingMode(); e.drawingSession.setMode(.select)
-        e.drawingSession.setSelection(id: "R", panel: .upper)
         e.drawingSession.setViewportMapper(mapper(), panel: .upper)
-        // 前提自足：证明这条线结构性可见（真进了 uniqueSelected 的候选集），下面的 false 断言才精确
-        // 来自 review 门，而不是巧合地来自 D40 的 revealTick/belongsToPanel 过滤。
-        #expect(RenderStateBuilder.visibleDrawings(engine: e, panel: .upper,
-                                                    tick: e.tick.globalTickIndex).contains { $0.id == "R" },
-                "fixture 前提不成立：线结构性不可见，下面的 false 断言测不到 review 门本身")
+
+        e.drawingSession.setSelection(id: "R", panel: .upper, layer: .original)
         #expect(DrawingEditRouter.canToggleLock(engine: e) == false)
         #expect(DrawingEditRouter.lockButtonEnabled(engine: e) == false)
+
+        e.drawingSession.setSelection(id: "REV_L", panel: .upper, layer: .review)
+        #expect(DrawingEditRouter.canToggleLock(engine: e) == true)
+        #expect(DrawingEditRouter.lockButtonEnabled(engine: e) == true)
+        #expect(DrawingEditRouter.toggleLockSelected(engine: e) == true)
+        #expect(e.reviewDrawings.first(where: { $0.id == "REV_L" })?.locked == true)
     }
 }

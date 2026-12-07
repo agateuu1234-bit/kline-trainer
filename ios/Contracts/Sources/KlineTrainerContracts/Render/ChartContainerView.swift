@@ -233,6 +233,10 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.drawingSession.mode
             _ = engine.drawingSession.isPolylineDraftActive
             _ = engine.drawingSession.activeTextEdit
+            _ = engine.drawingSession.selectedLayer
+            _ = engine.drawingSession.revealingHiddenOriginals
+            _ = engine.reviewDrawingsRevision
+            _ = engine.loadedReviewHiddenIds
             // codex R2-F1：瞬态零尺寸 layout（导航/分屏/旋转过渡）不得改 engine 状态。recordRenderBounds(.zero)
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
@@ -454,7 +458,6 @@ public struct ChartContainerView: UIViewRepresentable {
                 let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
                 guard let anchor = inputController.tapToAnchor(at: point, panel: ps, mapper: mapper) else { return }
                 if tool == .text {
-                    guard engine.flow.mode != .review else { return }
                     let style = session.textDefaultStyle
                     let tail = style.textForm == .plain ? nil : TextTool.defaultTailAnchor(from: anchor, mapper: mapper)
                     session.beginTextCreation(panel: panel, anchor: anchor, tailAnchor: tail, style: style)
@@ -483,12 +486,6 @@ public struct ChartContainerView: UIViewRepresentable {
                 // ← 此处**故意没有** engine.commitDrawing(panel:)：连续画线（D38），会话与工具保持不变。
 
             case .select:
-                // D34 / spec §4（**trust-boundary**）：复盘**不得**获得选中能力 —— 复盘的选中要带
-                // `(layer, id)` 层权限门控，那是 P5；本期若放行，复盘就能改写**已归档 record 里的原训练线**。
-                // ⚠️ 门**只包这一支**：`.draw` 在复盘下照常落线（浮动铅笔钮，1a-iii 起的既有功能）。
-                //    把 guard 提到 switch 之前 = 复盘画线功能回归 —— 与 PR-1 那道 `.segment` 门误管所有
-                //    工具是同一类错误：fail-closed 的门必须限定到它真适用的那一类。
-                guard engine.flow.mode != .review else { return }
                 // P1c 第 3 片 Task 11（订正 3，Task 6 传下来的裁定，spec D135c `:253`）：
                 // 「点击造成的选中变更」范围明写包含「tap 未命中时的清空」——但 `clearSelection()`
                 // 内部会连带 `endNodeDrag()`（D135c 的生命周期语义：没有选中 ⇒ 不可能有拖动）。
@@ -527,9 +524,14 @@ public struct ChartContainerView: UIViewRepresentable {
             guard vp.geometry.candleStep > 0 else { return }
             if DrawingEditRouter.nodeDragPreconditions(engine: engine, panel: panel, point: point) {
                 guard let id = engine.drawingSession.selectedDrawingID,
-                      let drawing = RenderStateBuilder.visibleDrawings(
-                          engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-                          .last(where: { $0.id == id }),
+                      let drawing = RenderStateBuilder.visibleDrawingsWithLayers(
+                          engine: engine,
+                          panel: panel,
+                          tick: engine.tick.globalTickIndex,
+                          revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+                      ).entries.last(where: {
+                          $0.drawing.id == id && (engine.flow.mode != .review || $0.layer == .review)
+                      })?.drawing,
                       let tool = KLineView.drawingTools[drawing.toolType] else { return }
                 let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
                 if drawing.toolType == .text {
@@ -620,11 +622,21 @@ public struct ChartContainerView: UIViewRepresentable {
         private func committedDraggableDrawing(drawingID: DrawingID)
             -> (drawing: DrawingObject, tool: any DrawingTool)? {
             guard let engine else { return nil }
-            guard RenderStateBuilder.visibleDrawings(
-                    engine: engine, panel: panel, tick: engine.tick.globalTickIndex)
-                    .contains(where: { $0.id == drawingID })
-            else { return nil }
-            guard let committed = engine.drawings.first(where: { $0.id == drawingID }),
+            let isReview = engine.flow.mode == .review
+            if isReview {
+                guard engine.drawingSession.selectedLayer != .original else { return nil }
+            }
+            let visibleEntries = RenderStateBuilder.visibleDrawingsWithLayers(
+                engine: engine,
+                panel: panel,
+                tick: engine.tick.globalTickIndex,
+                revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+            ).entries
+            guard visibleEntries.contains(where: {
+                $0.drawing.id == drawingID && (!isReview || $0.layer == .review)
+            }) else { return nil }
+            let pool = isReview ? engine.reviewDrawings : engine.drawings
+            guard let committed = pool.first(where: { $0.id == drawingID }),
                   let tool = KLineView.drawingTools[committed.toolType]
             else { return nil }
             return (committed, tool)
@@ -743,7 +755,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 magnification: session.loupeMagnification,
                 displayScale: view.traitCollection.displayScale,
                 timeRulerDays: view.renderState.timeRulerDays,
-                mainOverlayData: view.renderState.mainOverlayData
+                mainOverlayData: view.renderState.mainOverlayData,
+                ghostDrawingIDs: view.renderState.ghostDrawingIDs
             )
             session.setActiveLoupeState(state)
         }
@@ -769,7 +782,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 magnification: session.loupeMagnification,
                 displayScale: view.traitCollection.displayScale,
                 timeRulerDays: view.renderState.timeRulerDays,
-                mainOverlayData: view.renderState.mainOverlayData
+                mainOverlayData: view.renderState.mainOverlayData,
+                ghostDrawingIDs: view.renderState.ghostDrawingIDs
             )
             session.setActiveLoupeState(state)
         }

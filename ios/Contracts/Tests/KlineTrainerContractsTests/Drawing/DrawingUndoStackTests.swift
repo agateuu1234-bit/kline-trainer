@@ -14,7 +14,7 @@ struct DrawingUndoPushTests {
     /// ⚠️ **绝不能直接比 `DrawingObject ==`** —— 它**排除 `id`**（`Models.swift` 实测），
     ///    一次「把 id 改写了、其它字段全同」的坏写入会从所有 == 断言底下溜过去。
     static func topShape(_ e: TrainingEngine) -> String? {
-        guard let d = e.drawingUndoEntryForTesting?.drawingsDelta else { return nil }
+        guard let d = e.drawingUndoEntryForTesting.flatMap(\.drawingsDelta) else { return nil }
         switch d {
         case .inserted(let after, let at):            return "inserted(\(after.id))@\(at)"
         case .removed(let before, let at):            return "removed(\(before.id))@\(at)"
@@ -57,7 +57,7 @@ struct DrawingUndoPushTests {
         var s = DrawingDefaultStyle(); s.thickness = 3
         #expect(e.updateDrawingStyle(id: "A", style: s) == true)
         #expect(Self.topShape(e) == "replaced(A->A)@0")
-        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.thickness == 1, "before 必须是**改动前**的快照")
@@ -69,7 +69,7 @@ struct DrawingUndoPushTests {
         let e = TrainingEngine.preview()
         #expect(e.appendDrawing(makeStyledHLine(id: "A", locked: false)) == true)
         #expect(e.setDrawingLocked(id: "A", locked: true) == true)
-        guard case .replaced(let before, let after, let at) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, let at) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.locked == false && after.locked == true && at == 0)
@@ -86,7 +86,7 @@ struct DrawingUndoPushTests {
         let rev = e.drawingsRevision
         #expect(e.updateDrawingStyle(id: "A", style: s) == true)          // 同一份样式再来一次 = no-op
         #expect(e.drawingsRevision == rev, "D80：内容没变不得递增 revision")
-        guard case .replaced(let before, _, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, _, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.thickness == 1, "栈顶仍必须是那次**真编辑**（before=1），不是被 no-op 覆盖成 before=3")
@@ -398,7 +398,7 @@ struct DrawingUndoRoundTripTests {
         #expect(e.appendDrawing(Self.line("A", e)) == true)
         #expect(e.setDrawingLocked(id: "A", locked: true) == true)
         #expect(e.undoDrawing() == true)
-        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced —— 撤销把自己压进去了"); return
         }
         #expect(before.locked == false && after.locked == true,
@@ -406,50 +406,48 @@ struct DrawingUndoRoundTripTests {
         #expect(e.drawingUndoEntryForTesting?.isUndone == true, "栈顶被标记为已撤销，而不是产生新栈项")
     }
 
-    // ── N-O 复盘门 ──
+    // ── N-O 复盘模式：仅操作 reviewDrawings，original drawings 仍不可变更 ──
 
-    @Test("N-O：复盘模式下 undo / redo 恒 false（D34 纵深防御）")
-    func reviewModeRejectsUndoRedo() {
+    @Test("P5/N-O：复盘模式下 undo / redo 操作 reviewDrawings，stale original 栈项被拒绝")
+    func reviewModeSupportsUndoRedoOnReviewDrawingsOnly() {
         let e = TrainingEngine.preview(mode: .review)
-        e.injectDrawingsForTesting([makeStyledHLine(id: "A")])
+        e.injectDrawingsForTesting([makeStyledHLine(id: "O1")])
+        #expect(e.appendReviewDrawing(makeStyledHLine(id: "R1", thickness: 1)) == true)
+        var s = DrawingDefaultStyle(); s.thickness = 3
+        #expect(e.updateDrawingStyle(id: "R1", style: s) == true)
+        let origBefore = e.drawings, origRev = e.drawingsRevision
+        #expect(e.canUndoDrawing == true)
+        #expect(e.undoDrawing() == true)
+        #expect(e.reviewDrawings.first(where: { $0.id == "R1" })?.thickness == 1)
+        #expect(e.canRedoDrawing == true)
+        #expect(e.redoDrawing() == true)
+        #expect(e.reviewDrawings.first(where: { $0.id == "R1" })?.thickness == 3)
+        expectDrawingsUnchanged(e, origBefore, revisionBefore: origRev)
+
+        // 若栈顶身份对不上 reviewDrawings（只存在于 original drawings），apply fail-closed 清栈并保原线不动
         e.injectDrawingUndoEntryForTesting(
-            DrawingUndoEntry(drawingsDelta: .replaced(before: makeStyledHLine(id: "A"),
-                                                      after: makeStyledHLine(id: "A", thickness: 3), at: 0),
+            DrawingUndoEntry(drawingsDelta: .replaced(before: makeStyledHLine(id: "O1", thickness: 1),
+                                                      after: makeStyledHLine(id: "O1", thickness: 5), at: 0),
                              isUndone: false))
-        let before = e.drawings, rev = e.drawingsRevision
         #expect(e.undoDrawing() == false)
-        #expect(e.redoDrawing() == false)
-        expectDrawingsUnchanged(e, before, revisionBefore: rev)
+        expectDrawingsUnchanged(e, origBefore, revisionBefore: origRev)
     }
 
-    /// 整支终审 Minor-2：两个动作入口 `undoDrawing()`/`redoDrawing()` 都有 `guard flow.mode != .review`，
-    /// 但 D78 的两个**置灰谓词** `canUndoDrawing`/`canRedoDrawing` 原先没有 —— 复盘模式下若栈非空，
-    /// 谓词会是 true、动作恒 false，就是「按钮亮着但点了没反应」那种要防的形态（今天不可达的唯一
-    /// 原因是整条底栏被一条与撤销无关的渲染条件挡住）。本条直接钉谓词本身，不依赖那条渲染条件。
-    @Test("D34 + Minor-2：复盘模式下即使栈非空，↩ / ↪ 两个置灰谓词也必须是 false（不止动作恒 false）")
-    func reviewModePredicatesAreFalseEvenWithNonEmptyStack() {
-        func stale(isUndone: Bool) -> DrawingUndoEntry {
-            DrawingUndoEntry(drawingsDelta: .replaced(before: makeStyledHLine(id: "A"),
-                                                      after: makeStyledHLine(id: "A", thickness: 3), at: 0),
+    @Test("P5：复盘模式下 ↩ / ↪ 置灰谓词随复盘撤销栈准确翻转")
+    func reviewModePredicatesTrackReviewUndoStack() {
+        func entry(isUndone: Bool) -> DrawingUndoEntry {
+            DrawingUndoEntry(drawingsDelta: .replaced(before: makeStyledHLine(id: "R1", thickness: 1),
+                                                      after: makeStyledHLine(id: "R1", thickness: 3), at: 0),
                              isUndone: isUndone)
         }
-        // 对照组（防本条对「复盘门缺失」零判别力）：同样的栈项在**非**复盘引擎上必须真的让谓词亮起来，
-        // 否则下面复盘态的 false 断言证明不了任何事（可能谓词本来就恒 false）。
-        let normal = TrainingEngine.preview()
-        normal.injectDrawingsForTesting([makeStyledHLine(id: "A")])
-        normal.injectDrawingUndoEntryForTesting(stale(isUndone: false))
-        #expect(normal.canUndoDrawing == true, "对照：非复盘态下这条栈项确实会让 ↩ 亮起来")
-        normal.injectDrawingUndoEntryForTesting(stale(isUndone: true))
-        #expect(normal.canRedoDrawing == true, "对照：非复盘态下这条栈项确实会让 ↪ 亮起来")
-
         let review = TrainingEngine.preview(mode: .review)
-        review.injectDrawingsForTesting([makeStyledHLine(id: "A")])
-        review.injectDrawingUndoEntryForTesting(stale(isUndone: false))
-        #expect(review.canUndoDrawing == false,
-                "复盘模式下 ↩ 谓词必须与动作入口同口径为 false —— 否则按钮亮着但点了没反应")
-        review.injectDrawingUndoEntryForTesting(stale(isUndone: true))
-        #expect(review.canRedoDrawing == false,
-                "复盘模式下 ↪ 谓词必须与动作入口同口径为 false —— 否则按钮亮着但点了没反应")
+        #expect(review.appendReviewDrawing(makeStyledHLine(id: "R1", thickness: 1)) == true)
+        review.injectDrawingUndoEntryForTesting(entry(isUndone: false))
+        #expect(review.canUndoDrawing == true)
+        #expect(review.canRedoDrawing == false)
+        review.injectDrawingUndoEntryForTesting(entry(isUndone: true))
+        #expect(review.canUndoDrawing == false)
+        #expect(review.canRedoDrawing == true)
     }
 }
 
@@ -648,7 +646,7 @@ struct DrawingUndoPairedRollbackTests {
     func pairProducesExactlyOneEntry() {
         let e = Self.drawModeEngine()
         DrawingEditRouter.applyPanelStyleMutation({ $0.thickness = 3 }, engine: e)
-        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting!.drawingsDelta else {
+        guard case .replaced(let before, let after, _) = e.drawingUndoEntryForTesting?.drawingsDelta else {
             Issue.record("栈顶不是 replaced"); return
         }
         #expect(before.thickness == 1 && after.thickness == 3, "drawings 那一半必须是这次改动本身")

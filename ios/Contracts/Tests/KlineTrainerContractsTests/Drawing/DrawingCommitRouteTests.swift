@@ -60,19 +60,20 @@ struct DrawingCommitRouteTests {
         #expect(e.drawingSession.selectedDrawingID != "N1")
     }
 
-    // ── D84 复盘门：**两个断言缺一不可**（spec §4.2）──
+    // ── P5 复盘自动选中：.review 提交落入 reviewDrawings 并以 .review 层自动选中（不碰 drawings）──
 
-    @Test("D84：复盘下走一次提交 → reviewDrawings **递增**（落线不回归）且选中 **nil**（不越界）")
+    @Test("P5：复盘下走一次提交 → reviewDrawings 递增且以 .review 层自动选中（不动原训练线）")
     func reviewLandsLineButNeverSelects() {
         let e = Self.drawingEngine(mode: .review)
         #expect(e.flow.mode == .review)
         let before = e.reviewDrawings.count
         let d = Self.upperCandidate(e, id: "R1")
         DrawingEditRouter.routeAndSelect(d, panel: .upper, engine: e)
-        // 断言 ①：落线能力**没有**被门回归掉（浮动铅笔钮，1a-iii 起的既有功能，D26）
-        #expect(e.reviewDrawings.count == before + 1, "复盘落线功能被回归了 —— 门放到 routeDrawingCommit 之前了？")
-        // 断言 ②：复盘**不得**获得选中能力（D34 trust boundary，P5 才做带层权限的选中）
-        #expect(e.drawingSession.selectedDrawingID == nil, "复盘越界拿到了选中")
+        #expect(e.reviewDrawings.count == before + 1)
+        #expect(e.drawings.isEmpty)
+        #expect(e.drawingSession.selectedDrawingID == "R1")
+        #expect(e.drawingSession.selectedPanel == .upper)
+        #expect(e.drawingSession.selectedLayer == .review)
     }
 
     // ── D83 合取项 ①：id 碰撞（出口 e）。**只能经内层构造**（外层的 commitPending 生成全新 UUID）──
@@ -348,7 +349,7 @@ struct DrawingCommitRouteTests {
         #expect(e.drawingSession.mode == .select)
     }
 
-    @Test("A1.5：单次画线下被拒提交（出口 a / 出口 c）清选中并保留 .draw；复盘模式保持 .draw 且无选中")
+    @Test("A1.5：单次画线下被拒提交（出口 a / 出口 c）清选中并保留 .draw；复盘模式单次提交按 .review 层自动选中并切 .select")
     func singleShotRejectedCommitsAndReviewStayInDraw() {
         let m = Self.mapper()
 
@@ -374,14 +375,15 @@ struct DrawingCommitRouteTests {
         #expect(ec.drawingSession.selectedDrawingID == nil)
         #expect(ec.drawingSession.mode == .draw)
 
-        // 复盘模式：D84 绝不授予选中且永不切 .select
+        // 复盘模式：P5 遵循 continuousDrawingEnabled == false 自动以 .review 层选中并切 .select
         let er = Self.drawingEngine(mode: .review)
         er.drawingSession.setContinuousDrawingEnabled(false)
         er.drawingSession.addAnchor(DrawingAnchor(period: er.upperPanel.period, candleIndex: 1, price: 50), panel: .upper)
         DrawingEditRouter.commitPendingAndSelect(panel: .upper, mapper: m, engine: er)
         #expect(er.reviewDrawings.count == 1)
-        #expect(er.drawingSession.selectedDrawingID == nil)
-        #expect(er.drawingSession.mode == .draw)
+        #expect(er.drawingSession.selectedDrawingID == er.reviewDrawings[0].id)
+        #expect(er.drawingSession.selectedLayer == .review)
+        #expect(er.drawingSession.mode == .select)
     }
 
     @Test("A1.5：草稿途中切关保留 pending 并提交后转 .select；.select 态重开保留选中且选工具后恢复连续画线；拖动中/非画线态门控拒改")

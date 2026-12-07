@@ -10,7 +10,8 @@
 /// 一条**可撤销动作**的快照。栈深度 1 —— 引擎里最多存一条（D25）。
 struct DrawingUndoEntry {
 
-    /// `drawings` 那一半。**必存** —— 没有 `drawings` 改动就根本不入栈（D101）。
+    /// D101 / D211：栈条目必须携带 `drawingsDelta != nil || hiddenOriginalIdsDelta != nil` 才入栈。
+    /// `drawingsDelta` 为 `nil` 仅当本次是复盘单条原训练线隐藏/显示操作（只写 `hiddenOriginalIdsDelta`）。
     ///
     /// ⚠️ 三个 case 的 `at` 都是**动作发生时**的下标，D25 逐字：数组序 = z-order。
     ///    撤销必须回到**同一个下标**，不是"放回末尾"—— 否则同价位重合的三条线撤销之后，
@@ -24,7 +25,13 @@ struct DrawingUndoEntry {
         case replaced(before: DrawingObject, after: DrawingObject, at: Int)
     }
 
-    var drawingsDelta: DrawingsDelta
+    /// P5（D211）：复盘单条原训练线隐藏 / 显示的撤销增量。
+    struct HiddenIdsDelta: Equatable, Sendable {
+        let before: [DrawingID]
+        let after: [DrawingID]
+    }
+
+    var drawingsDelta: DrawingsDelta?
 
     /// 栈顶是否**已被撤销**。`false` ⇒ ↩ 可用；`true` ⇒ ↪ 可用（D78）。
     /// ⚠️ 深度 1 的栈用**一个布尔**表达 undo/redo 两个位，而不是两个数组 ——
@@ -37,6 +44,7 @@ struct DrawingUndoEntry {
     /// 下一笔新画的线上、以及断点续训之后复活（自动选中 spec §10.1，**override 不覆盖**）。
     var defaultDelta: DrawingDefaultStyleDelta?
     var textDefaultDelta: DrawingTextDefaultStyleDelta?
+    var hiddenOriginalIdsDelta: HiddenIdsDelta?
 
     /// ⚠️ **显式构造器，不用自动生成的那个**（codex plan-R1，**已核实为真**）。
     ///    自动构造器要求实参**按存储属性声明顺序**给标签；Task 5 要往本结构里加第三个字段
@@ -47,13 +55,15 @@ struct DrawingUndoEntry {
     /// ⚠️ 新参数**必须排在最后且带默认值**（codex plan-R1）：这样 Task 1 / Task 3 里那些
     ///    两参构造点（`DrawingUndoEntry(drawingsDelta:isUndone:)`）**一处都不用改**。
     ///    把它插在中间 = 那些调用点全部编译不过。
-    init(drawingsDelta: DrawingsDelta, isUndone: Bool,
+    init(drawingsDelta: DrawingsDelta? = nil, isUndone: Bool = false,
          defaultDelta: DrawingDefaultStyleDelta? = nil,
-         textDefaultDelta: DrawingTextDefaultStyleDelta? = nil) {
+         textDefaultDelta: DrawingTextDefaultStyleDelta? = nil,
+         hiddenOriginalIdsDelta: HiddenIdsDelta? = nil) {
         self.drawingsDelta = drawingsDelta
         self.isUndone = isUndone
         self.defaultDelta = defaultDelta
         self.textDefaultDelta = textDefaultDelta
+        self.hiddenOriginalIdsDelta = hiddenOriginalIdsDelta
     }
 }
 

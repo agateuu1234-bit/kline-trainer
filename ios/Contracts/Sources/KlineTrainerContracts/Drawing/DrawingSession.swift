@@ -27,6 +27,10 @@ import Observation
 /// `beginDrawingSession` / `endDrawingSessionIfActive` 这两个**唯一会同时更新两个面板 reducer** 的入口，
 /// 于是「会话关了但面板还在 .drawing」/「会话开着但面板是 autoTracking」**又回来了**，正是本期要消灭的漂移。
 /// 包内调用者只有两个：`TrainingEngine`（会话开关）与 `ChartContainerView.Coordinator`（落锚/提交），
+/// D209（P5）：复盘模式双层画线来源归属（原训练期 `.original` 只读 vs 复盘新画 `.review` 可变）。
+/// 放在 `DrawingSession`（UI 瞬态所属文件），不改跨模块 `Models.swift`。
+public enum DrawingLayer: Equatable, Sendable { case original, review }
+
 /// 均由 Task 4 的源码守卫钉死；测试经 `@testable import` 照常可调。
 @MainActor
 @Observable
@@ -50,6 +54,10 @@ public final class DrawingSession {
     /// **D55：瞬时 UI 状态，绝不落盘**（`DrawingObject` 不新增字段，本容器不进任何存储路径）。
     public private(set) var selectedDrawingID: DrawingID?
     public private(set) var selectedPanel: PanelId?
+    /// D209（P5）：选中画线所属层（`.original` / `.review`）；未选中时为 nil。瞬时 UI 状态，不落盘。
+    public private(set) var selectedLayer: DrawingLayer?
+    /// D209（P5）：UI-only 视图覆盖开关「全部显示」（长按底栏第 6 键切换）；不落盘、不改 `hiddenOriginalIds`。
+    public private(set) var revealingHiddenOriginals: Bool = false
     /// P1c-6（Q20/4A）：`.select` 模式下当前被点击选中的节点下标（全 5 工具通用）；换线/空白/拖动/退画线均清空。
     public private(set) var selectedNodeIndex: Int?
     /// D174 2A：`.draw` 模式下最近一次被拖动的节点下标（仅作用于 `.draw` 渲染同心圆 `◎`，换线/清选即清；不影响 `.select` 单节点删除门）。
@@ -107,10 +115,18 @@ public final class DrawingSession {
     /// resume 路径（`TrainingEngine.swift:178` 整体赋值 `self.drawings = seededLossy.drawings`）不经
     /// `appendDrawing` 的 `!id.isEmpty` 门 → 磁盘上一条坏 id 的线可解码进 `drawings`，若放行会让
     /// 渲染 dispatch 按 `drawing.id == selectedDrawingID` 逐条判、把**所有**空 id 的线一起高亮。
-    func setSelection(id: DrawingID, panel: PanelId) {
+    func setRevealingHiddenOriginals(_ value: Bool) {
+        revealingHiddenOriginals = value
+    }
+
+    func resetReviewRevealOverride() {
+        revealingHiddenOriginals = false
+    }
+
+    func setSelection(id: DrawingID, panel: PanelId, layer: DrawingLayer? = nil) {
         guard tapSelectionAllowed() else { return }                 // D135c：拖动进行中点击不改选中
         guard drawingModeActive, mode == .select, !id.isEmpty else { return }
-        assignSelection(id: id, panel: panel)
+        assignSelection(id: id, panel: panel, layer: layer)
     }
 
     /// D82（自动选中 spec §2.3）：**提交路径专用**。画线态下能产生选中的**唯一**入口。
@@ -125,10 +141,10 @@ public final class DrawingSession {
     /// （`DrawingEditRouter.commitPendingAndSelect` 的第 ② 步）——过了那道门即证明此刻几何可见。
     /// internal（同容器 mutator 纪律，见文件顶部大注释：mutator 一旦 public，包外就能绕过
     /// `beginDrawingSession` / `endDrawingSessionIfActive` 这两个唯一收口点）。
-    func setCommittedSelection(id: DrawingID, panel: PanelId) {
+    func setCommittedSelection(id: DrawingID, panel: PanelId, layer: DrawingLayer? = nil) {
         guard tapSelectionAllowed() else { return }                 // D135c：画线态不可能有拖动态，对称保留
         guard drawingModeActive, mode == .draw, !id.isEmpty else { return }
-        assignSelection(id: id, panel: panel)
+        assignSelection(id: id, panel: panel, layer: layer)
         // A1.5：关闭连续画线时，在建立选中之后原子切入 .select（保留刚提交的选中；
         // 不可调用 setMode(.select)，否则会把刚建立的选中清空，且违反 setMode 单点调用守卫）。
         if !continuousDrawingEnabled {
@@ -139,10 +155,11 @@ public final class DrawingSession {
     /// 两个入口**共用的赋值体**（spec §2.3：若要消重，只允许抽一个 `private` 的赋值 helper，
     /// **两个入口各自保留自己的守卫**）。抽出来让「两个入口的函数体一致」由**构造**保证，
     /// 而不是靠两份三行代码日后不漂移这个承诺。
-    private func assignSelection(id: DrawingID, panel: PanelId) {
+    private func assignSelection(id: DrawingID, panel: PanelId, layer: DrawingLayer? = nil) {
         endNodeDrag()                              // D135c：「换了选中 ⇒ 不可能有节点拖动」，语义恒等式由构造保证
         selectedDrawingID = id
         selectedPanel = panel
+        selectedLayer = layer ?? .original
         selectedNodeIndex = nil
         drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = true            // 命中即证明此刻几何可见（hitTest 内部就是 visibleGeometry != nil，D40）
@@ -156,6 +173,7 @@ public final class DrawingSession {
         endNodeDrag()                              // D135c：「没有选中 ⇒ 不可能有节点拖动」，节点只存在于选中的线上
         selectedDrawingID = nil
         selectedPanel = nil
+        selectedLayer = nil
         selectedNodeIndex = nil
         drawModeFocusedNodeIndex = nil
         selectionGeometryVisible = false           // 没有选中就没有可操作对象（🗑 与样式控件一并回灰）

@@ -68,18 +68,30 @@ public struct ReviewWorking: Equatable, Sendable {
 
 /// 复盘 session 净改动判定：工作态 {drawings, hiddenIds} 是否偏离 committed 基线。
 public enum ReviewNetChange {
-    /// 净改动 = 画线集（按 id 归组、保留重数、全字段比较）或隐藏 id 集 与基线不等。
+    /// 净改动 = 画线集（按 id 归组、保留重数、全字段长度前缀单射编码）或隐藏 id 集 与基线不等。
     public static func changed(working: [DrawingObject], committed: [DrawingObject],
                                workingHiddenIds: [DrawingID] = [],
                                committedHiddenIds: [DrawingID] = []) -> Bool {
-        // 全字段稳定序列化（含 id + 所有样式/文本/tailAnchor/period），按 id 排序保留重数。
+        func lp(_ s: String) -> String { "\(s.utf8.count):\(s)" }
         func fullKey(_ d: DrawingObject) -> String {
-            let a = d.anchors.map { "\($0.period.rawValue):\($0.candleIndex):\($0.price)" }.joined(separator: ";")
-            let t = d.tailAnchor.map { "\($0.period.rawValue):\($0.candleIndex):\($0.price)" } ?? "-"
-            return [d.id, d.toolType.rawValue, "\(d.panelPosition)", "\(d.isExtended)", "\(d.revealTick)",
-                    d.period.rawValue, d.lineSubType.rawValue, d.lineStyle.rawValue, "\(d.thickness)",
-                    d.colorToken.rawValue, d.labelMode.rawValue, "\(d.locked)", d.text, "\(d.fontSize)",
-                    d.textColorToken.rawValue, d.textForm.rawValue, t, a].joined(separator: "|")
+            var fields: [String] = [
+                d.id, d.toolType.rawValue, String(d.anchors.count)
+            ]
+            for a in d.anchors {
+                fields.append(a.period.rawValue)
+                fields.append(String(a.candleIndex))
+                fields.append(String(a.price))
+            }
+            fields.append(contentsOf: [
+                String(d.panelPosition), String(d.isExtended), String(d.revealTick),
+                d.period.rawValue, d.lineSubType.rawValue, d.lineStyle.rawValue,
+                String(d.thickness), d.colorToken.rawValue, d.labelMode.rawValue,
+                String(d.locked), d.text, String(d.fontSize),
+                d.textColorToken.rawValue, d.textForm.rawValue,
+                String(d.tailAnchor != nil),
+                d.tailAnchor.map { lp($0.period.rawValue) + lp(String($0.candleIndex)) + lp(String($0.price)) } ?? "",
+            ])
+            return fields.map(lp).joined()
         }
         if working.map(fullKey).sorted() != committed.map(fullKey).sorted() { return true }
         return workingHiddenIds.sorted() != committedHiddenIds.sorted()
@@ -106,6 +118,7 @@ public protocol ReviewArchiveRepository: Sendable {
                      unknownTopLevel: [ReviewArchiveWrapper.UnknownTopLevelEntry]) throws   // saved=lossy，清 working（原子）
     func clearWorking(recordId: Int64) throws                            // 清 working；若 saved 亦 NULL → DELETE 行
     func clearSaved(recordId: Int64) throws                              // 仅清 saved（corrupt 恢复）；若 working 亦 NULL → DELETE 行
+    func clearArchive(recordId: Int64) throws                            // §12.4/D214：删空整行（原子清 saved「已复盘」+ working「复盘中」）
     func loadMarkers() throws -> [Int64: ReviewMarker]                   // 批量轻量（不解码 payload），供首页
     func reviewMarker(recordId: Int64) throws -> ReviewMarker            // 单条轻量，供 action sheet
 }

@@ -66,24 +66,31 @@ struct DrawingHitTesterTests {
         try #require(hits.count == 1, "hitTest 的调用点不是 1 处：\(hits)")
         #expect(hits.first?.file.hasSuffix("/Drawing/DrawingHitTester.swift") == true)
         #expect(hits.first?.count == 1)
-        // ② `firstHit(` 的调用点恰好 1 处 = `.select` 路由入口（P1c-6 起随 G5 迁入 `DrawingEditRouter.swift`）。
-        //    PR-4 若要再加一个命中入口，这条当场红 —— 那个入口必须同样先过 `visibleDrawings`。
-        let entries = try callSiteCount("firstHit(")
-        try #require(entries.count == 1, "firstHit 的调用点不是 1 处：\(entries)")
-        #expect(entries.first?.file.hasSuffix("/Drawing/DrawingEditRouter.swift") == true)
-        #expect(entries.first?.count == 1)
-        // ③ **只数调用点不够（codex plan-R5-F1）**：`firstHit(in: engine.drawings, …)` 同样只有 1 处调用点，
-        //    却绕过了 belongsToPanel + revealTick 过滤 → 能选中本面板根本没渲染的线。故必须钉**入参来源**：
-        //    唯一那处调用的列表必须来自 `RenderStateBuilder.visibleDrawings`。
-        let route = try squeezedSource(entries[0].file)
-        #expect(route.contains(squeeze("let ordered = RenderStateBuilder.visibleDrawings(")),
-                "命中列表必须来自 visibleDrawings（D40 单一真相）")
-        #expect(route.contains(squeeze("DrawingHitTester.firstHit(in: ordered,")),
-                "firstHit 必须消费上面那个 ordered，不得另喂一个集合")
+        // ② `firstHitLayered(` 的调用点只在 `Drawing/DrawingEditRouter.swift`（.select 路由入口）与
+        //    `Drawing/DrawingHitTester.swift`（legacy `firstHit(` 唯一委托）两处；Production Sources 不得另开 `firstHit(` 调用点。
+        let entries = try callSiteCount("firstHitLayered(")
+        let routerEntry = try #require(
+            entries.first(where: { $0.file.hasSuffix("/Drawing/DrawingEditRouter.swift") }),
+            "DrawingEditRouter.swift 未调用 firstHitLayered("
+        )
+        #expect(entries.count == 2 && entries.allSatisfy {
+            $0.count == 1 && ($0.file.hasSuffix("/Drawing/DrawingEditRouter.swift") || $0.file.hasSuffix("/Drawing/DrawingHitTester.swift"))
+        }, "firstHitLayered 调用点集合非预期：\(entries)")
+        let legacyEntries = try callSiteCount("firstHit(")
+        #expect(legacyEntries.isEmpty, "Production Sources 不得另开 firstHit( 调用点：\(legacyEntries)")
+        // ③ **只数调用点不够（codex plan-R5-F1）**：`firstHitLayered(in: ...)` 的入参必须来自 `RenderStateBuilder.visibleDrawingsWithLayers`。
+        let route = try squeezedSource(routerEntry.file)
+        #expect(route.contains(squeeze("let ordered = RenderStateBuilder.visibleDrawingsWithLayers(")),
+                "命中列表必须来自 visibleDrawingsWithLayers（D40/D212 单一真相）")
+        #expect(route.contains(squeeze("DrawingHitTester.firstHitLayered(in: ordered,")),
+                "firstHitLayered 必须消费上面那个 ordered，不得另喂一个集合")
         // 反向：路由里不得直接把引擎数组喂进命中（这才是真正要挡的形状）
         #expect(!route.contains(squeeze("firstHit(in: engine.drawings")))
         #expect(!route.contains(squeeze("firstHit(in: engine.reviewDrawings")))
         #expect(!route.contains(squeeze("firstHit(in: view.renderState.drawings")))
+        #expect(!route.contains(squeeze("firstHitLayered(in: engine.drawings")))
+        #expect(!route.contains(squeeze("firstHitLayered(in: engine.reviewDrawings")))
+        #expect(!route.contains(squeeze("firstHitLayered(in: view.renderState.drawings")))
         // ③ 自足断言：扫描器真的扫到东西了（防扫描根写错 → 空集合 → 上面 `count == 1` 直接红而非假绿，
         //    但仍显式钉一条，与既有守卫的纪律一致）。
         #expect(try !allSwiftFilesUnderSources().isEmpty)

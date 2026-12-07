@@ -66,22 +66,20 @@ struct DrawingInteractionUISourceGuardTests {
         }
     }
 
-    @Test("交接⑥：复盘结构上进不去选择态 —— 类型行随样式面板挂载，而面板判据含 showsTradeButtons")
+    @Test("P5：统一画线外壳（showsDrawingShell）接入交易与复盘；仅选中 .original 只读线时抑制样式面板")
     func reviewCannotReachSelectMode() throws {
         let tvPath = contractsDirForGuards
             .appendingPathComponent("Sources/KlineTrainerContracts/UI/TrainingView.swift").path
-        // 唯一的 toggle 入口在样式面板里，而面板可见性判据天然排除复盘（canBuySell()==false）
         #expect(try squeezedContains(tvPath,
-            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive }"))
-        #expect(try squeezedContains(tvPath, "private var showsTradeButtons: Bool { engine.flow.canBuySell() }"))
-        // 底栏同理：DrawingBottomBar / PolylineDraftBottomBar 挂在 showsTradeButtons → isDrawingActive 分支内。
+            "private var stylePanelWillBeVisible: Bool { showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive && !DrawingEditRouter.isReadOnlySelection(engine: engine) }"))
+        #expect(try squeezedContains(tvPath, "private var showsDrawingShell: Bool { showsTradeButtons || engine.flow.mode == .review }"))
         let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
-        let drawBranchStart = try #require(tv.range(of: squeeze("if isDrawingActive {")))
+        let drawBranchStart = try #require(tv.range(of: squeeze("if showsDrawingShell && isDrawingActive {")))
         let drawBranchTail = String(tv[drawBranchStart.upperBound...])
         let tradeBarBoundary = try #require(drawBranchTail.range(of: squeeze("TradeActionBar(")))
-        let drawBranch = String(drawBranchTail[..<tradeBarBoundary.lowerBound])
-        #expect(drawBranch.contains("DrawingBottomBar("), "常规画线 5 键底栏未接在 showsTradeButtons -> isDrawingActive 内")
-        #expect(drawBranch.contains("PolylineDraftBottomBar("), "折线画制 4 键底栏未接在 showsTradeButtons -> isDrawingActive 内")
+        let shellBranch = String(drawBranchTail[..<tradeBarBoundary.lowerBound])
+        #expect(shellBranch.contains("DrawingBottomBar("), "画线底栏未接在 showsDrawingShell && isDrawingActive 内")
+        #expect(shellBranch.contains("PolylineDraftBottomBar("), "折线画制 4 键底栏未接在 showsDrawingShell && isDrawingActive 内")
     }
 
     // ⭐fix round 1（评审变异 3 抓出，本 Task 自己的缺口）：`typeIconLitMeansDrawMode` 只查
@@ -106,17 +104,19 @@ struct DrawingInteractionUISourceGuardTests {
             "前景色不是绑 isLit 的三元——被硬编码成常量，图标会恒亮/恒灭")
     }
 
-    @Test("P4.1 + P1c-6：常规画线底栏恰 6 键（5 操作 + ⚙ 设置），🔒 回归纯粹锁定，折线画制底栏恰 4 键")
+    @Test("P5：DrawingBottomBar 支持复盘 6 键 + ⚙（含 Key 6 原生 Menu 短按隐藏/长按全显全隐），折线画制底栏保持 4 键")
     func bottomBarHasExactlyFiveKeys() throws {
         let fullBar = try code("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
         let splitRange = try #require(fullBar.range(of: squeeze("struct PolylineDraftBottomBar")),
                                       "找不到 PolylineDraftBottomBar 定义")
         let bar = String(fullBar[..<splitRange.lowerBound])
-        let draftBar = String(fullBar[splitRange.lowerBound...])
+        let draftBar = String(fullBar[splitRange.upperBound...])
         let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
-        // 结构计数（按 struct 各自切片，确保两张底栏按钮数均不被越界污染）
-        #expect(bar.components(separatedBy: "Button").count - 1 == 6,
-                "常规画线底栏按钮数不是 6")
+        // 结构计数（5 基础操作 + 复盘第 6 键 Menu 内 2 个按钮（全部显示/全部隐藏） + 右侧 ⚙ 设置 = 8 个 Button）
+        #expect(bar.components(separatedBy: "Button").count - 1 == 8,
+                "DrawingBottomBar 按钮数应为 8（5 操作 + Menu 内 2 项 + ⚙）")
+        #expect(bar.contains("typeEnabled"), "类型键必须由传入谓词置灰，不得自己判")
+        #expect(bar.contains(squeeze(".disabled(!typeEnabled)")))
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!deleteEnabled)")))
         #expect(bar.contains("lockEnabled"), "🔒 必须由传入谓词置灰，不得自己判")
@@ -130,6 +130,28 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(bar.contains(squeeze(".disabled(!undoEnabled)")))
         #expect(bar.contains("redoEnabled"), "↪ 必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!redoEnabled)")))
+        #expect(bar.contains("showsHideKey"), "复盘隐藏键必须由 showsHideKey 控制显隐")
+        #expect(bar.contains("hideTapEnabled") && bar.contains("bulkHideMenuEnabled"))
+        // Key 6 采用原生 Menu(..., primaryAction:)：短按走 primaryAction，长按原生弹菜单（避免 .bordered Button 吞 LongPressGesture）
+        #expect(bar.contains(squeeze("Menu {")) && bar.contains(squeeze("} primaryAction: {")),
+                "Key 6 必须使用原生 Menu + primaryAction 实现长按弹菜单与短按触发")
+        #expect(bar.contains(squeeze("Divider()")) && bar.contains(squeeze("Toggle(")),
+                "Key 6 长按菜单必须用 Divider() 分隔持久批量操作与 UI-only 虚影 Toggle")
+        #expect(bar.contains(squeeze(".disabled(!hideAllOriginalsEnabled)"))
+                && bar.contains(squeeze(".disabled(!restoreAllOriginalsEnabled)"))
+                && bar.contains(squeeze(".disabled(!revealHiddenOriginalsEnabled)")),
+                "Key 6 长按菜单 3 项必须各自受独立可用性谓词控制")
+        #expect(!bar.contains("LongPressGesture"),
+                "Key 6 不得再在 .bordered Button 上叠 LongPressGesture（真机手势竞争失效）")
+        #expect(!bar.contains(squeeze(".disabled(!hideTapEnabled)")),
+                "Key 6 不得用 .disabled(!hideTapEnabled) 阻断长按批量菜单")
+        #expect(bar.contains(squeeze(".disabled(!hideTapEnabled && !bulkHideMenuEnabled)")),
+                "Key 6 必须仅在短按与批量菜单均不可用时禁用")
+        #expect(bar.contains("onToggleHide()")
+                && bar.contains("onHideAllOriginals()")
+                && bar.contains("onRestoreAllOriginals()")
+                && bar.contains("onSetRevealingHiddenOriginals("),
+                "Key 6 的短按与 3 项长按菜单动作必须全部接线")
         // 折线画制 4 键底栏
         #expect(draftBar.components(separatedBy: "Button").count - 1 == 4,
                 "折线画制底栏按钮数不是 4（取消划线/完成划线/回退/前进）")
@@ -153,6 +175,12 @@ struct DrawingInteractionUISourceGuardTests {
         #expect(barRaw.contains(".accessibilityLabel(\"撤销\")"))
         #expect(barRaw.contains("Image(systemName: \"arrow.uturn.forward\")"), "⑤↪ 未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"前进\")"))
+        #expect(barRaw.contains("hideKeyShowsUnhide ? \"显示\" : \"隐藏\""))
+        #expect(barRaw.contains("Button(\"隐藏全部原线\")")
+                && barRaw.contains("Button(\"恢复全部原线\")")
+                && barRaw.contains("Toggle(\"显示已隐藏虚影\""))
+        #expect(!barRaw.contains("Button(\"全部显示\")") && !barRaw.contains("Button(\"全部隐藏\")"),
+                "旧「全部显示 / 全部隐藏」文案必须已被 P5.1 三项菜单替代")
         #expect(barRaw.contains("Image(systemName: \"gearshape\")"), "⑥⚙ 设置键未接入")
         #expect(barRaw.contains(".accessibilityLabel(\"画线设置\")"))
         for label in ["取消划线", "完成划线", "回退", "前进"] {
@@ -374,21 +402,21 @@ struct DrawingInteractionUISourceGuardTests {
     /// G4b：复盘排除依赖的是**整条合取式**。
     /// ⚠️ **不能用 `contains`**（codex plan-P-R1 high②）：`… && typeRowExpanded || isReview`
     ///    仍然包含原子串、照样绿。改为取出定义式右侧、squeeze 后**精确相等**。
-    @Test("Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于五元合取（D90 + 5A + P3 文字编辑态隐藏）")
+    @Test("Task 7 G4b：stylePanelWillBeVisible 定义式必须精确等于六元合取（统一外壳 + 非草稿 + 非改字 + 非只读原线）")
     func stylePanelVisibilityPredicateIsExactlyTheThreeWayConjunction() throws {
         let src = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
         let rhs = try definitionRHS(of: "stylePanelWillBeVisible", in: src)
-        #expect(rhs == squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive"),
-                "stylePanelWillBeVisible 的定义式被改动了，D90/5A/P3 判据失效，实测：\(rhs)")
+        #expect(rhs == squeeze("showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive && !DrawingEditRouter.isReadOnlySelection(engine: engine)"),
+                "stylePanelWillBeVisible 的定义式被改动了，P5 判据失效，实测：\(rhs)")
     }
 
     /// G4b 的**双向自检**：放宽后的谓词必须被判不合格
     @Test("Task 7 G4b 自检：放宽后的谓词必须被判不合格（防 contains 假绿）")
     func g4bRejectsBroadenedPredicate() throws {
         let fake = squeeze(
-            "private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive || isReview }")
+            "private var stylePanelWillBeVisible: Bool { showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive || isReview }")
         let rhs = try definitionRHS(of: "stylePanelWillBeVisible", in: fake)
-        #expect(rhs != squeeze("showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive"))
+        #expect(rhs != squeeze("showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive && !DrawingEditRouter.isReadOnlySelection(engine: engine)"))
     }
 
     /// G4c：样式面板挂载点在 `Sources/` 里**恰好 1 处**（防「另开一条路径」绕过 G4/G4b）。

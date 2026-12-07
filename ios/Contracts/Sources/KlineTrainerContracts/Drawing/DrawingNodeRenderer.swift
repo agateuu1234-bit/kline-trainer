@@ -16,6 +16,14 @@ public enum DrawingNodeRenderer {
         scheme == .dark ? AppColorRGBA(white: 1) : AppColorRGBA(white: 0)
     }
 
+    /// D212（P5）：只读原训练线选中空心锚环颜色（`#8E8E93`）。
+    public static let readOnlyRingRGBA = AppColorRGBA(
+        red: 0x8E / 255.0,
+        green: 0x8E / 255.0,
+        blue: 0x93 / 255.0,
+        alpha: 1.0
+    )
+
     /// D125：**只把节点与代理标记裁剪到主图框**。
     /// ⛔ 调用方绝不能把线的绘制包进这道裁剪里 —— 线今天就是不裁剪的，给它加上会让贴边的线变细
     ///    （那是本片范围之外的行为改动，`selectionLeavesLinePixelsUntouched` 钉死）。
@@ -59,6 +67,43 @@ public enum DrawingNodeRenderer {
                 ctx.addLine(to: CGPoint(x: baseX, y: p.y + d / 2))
                 ctx.closePath()
                 ctx.fillPath()
+            }
+        }
+    }
+
+    /// D212（P5）：纯 CoreGraphics 绘制复盘只读 `.original` 选中空心灰环（`1.5pt` `#8E8E93` 描边，零填充）。
+    public static func drawReadOnly(
+        ctx: CGContext,
+        marks: [DrawingNodeGeometry.NodeMark],
+        clipTo frame: CGRect,
+        diameter: CGFloat = DrawingNodeGeometry.visualDiameter
+    ) {
+        guard !marks.isEmpty, diameter.isFinite, diameter > 0 else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: frame)
+        let c = readOnlyRingRGBA
+        let cgColor = CGColor(
+            srgbRed: CGFloat(c.red),
+            green: CGFloat(c.green),
+            blue: CGFloat(c.blue),
+            alpha: CGFloat(c.alpha)
+        )
+        ctx.setStrokeColor(cgColor)
+        ctx.setLineWidth(1.5)
+        let d = diameter
+        for mark in marks {
+            switch mark {
+            case let .real(_, p):
+                ctx.strokeEllipse(in: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d))
+            case let .proxy(_, p, pointingLeft):
+                let baseX = pointingLeft ? p.x + d : p.x - d
+                ctx.beginPath()
+                ctx.move(to: p)
+                ctx.addLine(to: CGPoint(x: baseX, y: p.y - d / 2))
+                ctx.addLine(to: CGPoint(x: baseX, y: p.y + d / 2))
+                ctx.closePath()
+                ctx.strokePath()
             }
         }
     }

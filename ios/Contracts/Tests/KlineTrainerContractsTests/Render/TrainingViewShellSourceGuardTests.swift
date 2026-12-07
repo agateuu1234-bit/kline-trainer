@@ -20,28 +20,26 @@ struct TrainingViewShellSourceGuardTests {
     }
     private let tv = "Sources/KlineTrainerContracts/UI/TrainingView.swift"
 
-    @Test("谓词拆成两个：floating=review-only（锚定 body），activePanel 高亮保原语义")
+    @Test("P5 统一外壳：移除浮动铅笔钮，showsDrawingShell 统一门控画线外壳与 activePanel 高亮")
     func predicateSplit() throws {
         let code = try source(tv)
-        // 必须锚定 **body 就是 review-only**（codex plan-R8-medium）——否则实现留个 showsTradeButtons||review
-        // 的 floating 谓词也能过「名字存在」，训练/replay 浮动钮仍可达 = D26 双入口回归。
-        #expect(code.contains("showsFloatingDrawingTool: Bool { engine.flow.mode == .review }"))
-        // activePanel 高亮谓词保留 showsTradeButtons（否则训练下丢下单目标高亮）
+        #expect(code.contains("showsDrawingShell: Bool { showsTradeButtons || engine.flow.mode == .review }"))
+        #expect(!code.contains("showsFloatingDrawingTool"))
+        #expect(!code.contains("DrawingToolFloatingView"))
+        // activePanel 高亮谓词保留 showsTradeButtons || review（否则训练下丢下单目标高亮）
         #expect(code.contains("showsActivePanelHighlight: Bool { showsTradeButtons || engine.flow.mode == .review }"))
     }
 
-    @Test("浮动钮只受 showsFloatingDrawingTool 门控；DrawingBottomBar 只在训练/replay 底栏")
+    @Test("P5 底栏共享：DrawingBottomBar 与 PolylineDraftBottomBar 统一挂载在 showsDrawingShell && isDrawingActive 下")
     func floatingRetiredBarWired() throws {
         let code = try source(tv)
-        #expect(code.contains("if showsFloatingDrawingTool"))     // 浮动钮 gated review-only
         #expect(code.contains("画图"))                            // 入口钮 label
-        // DrawingBottomBar 与 PolylineDraftBottomBar 必须挂在「showsTradeButtons → isDrawingActive」分支内
-        // （复盘 showsTradeButtons==false → 天然无底栏，D26/§4.3-1）。
-        let tradeActiveBranch = try slice(code, from: "if showsTradeButtons {", to: "TradeActionBar(")
-        let afterDrawGuard = try slice(code, from: "if isDrawingActive {", to: "TradeActionBar(")
-        #expect(tradeActiveBranch.contains("if isDrawingActive {"))
-        #expect(afterDrawGuard.contains("DrawingBottomBar("))
-        #expect(afterDrawGuard.contains("PolylineDraftBottomBar("))
+        #expect(code.contains("退出"))                            // 退出画线 label
+        let shellBranch = try slice(code, from: "if showsDrawingShell && isDrawingActive {", to: "TradeActionBar(")
+        #expect(shellBranch.contains("DrawingBottomBar("))
+        #expect(shellBranch.contains("PolylineDraftBottomBar("))
+        #expect(code.contains("} else if showsTradeButtons {"))
+        #expect(code.contains("} else if showsReviewControls {"))
     }
 
     @Test("画线底栏改用单行 DrawingBottomBar，不再在 VStack 直接塞两行 DrawingModeBar")
@@ -149,11 +147,12 @@ struct TrainingViewShellSourceGuardTests {
         #expect(!chain.contains("if "), "闭包体出现 if —— tradeStrip 清理变成条件性，退出方向可能漏清")
     }
 
-    @Test("autosave 触发器盯 drawingsRevision，不再盯 drawings.count（D56）")
+    @Test("autosave 触发器盯 drawingsRevision（与复盘 reviewDrawingsRevision），不再盯 .count（D56/D12）")
     func autosaveTriggerUsesRevision() throws {
         let code = try source(tv)
         #expect(code.contains(".onChange(of: engine.drawingsRevision)"))
         #expect(!code.contains(".onChange(of: engine.drawings.count)"))            // 旧触发器必须消失（防两个并存）
-        #expect(code.contains(".onChange(of: engine.reviewDrawings.count)"))      // review 侧不动
+        #expect(code.contains(".onChange(of: engine.reviewDrawingsRevision)"))
+        #expect(!code.contains(".onChange(of: engine.reviewDrawings.count)"))
     }
 }

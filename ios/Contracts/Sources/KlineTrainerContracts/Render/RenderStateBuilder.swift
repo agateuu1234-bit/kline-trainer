@@ -98,7 +98,14 @@ public enum RenderStateBuilder {
             fallback: -0.001...0.001)
         // review-redesign Task 3 / Task 10 的渐显与双层叠加语义**原样保留**，只是判据搬进了
         // `visibleDrawings`（D40 单一真相，1b-i PR-3）——渲染方从此原样消费，不再内联过滤。
-        let visible = visibleDrawings(engine: engine, panel: panel, tick: tick)
+        let layered = visibleDrawingsWithLayers(
+            engine: engine,
+            panel: panel,
+            tick: tick,
+            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+        )
+        let visible = layered.entries.map(\.drawing)
+        let ghostDrawingIDs = layered.ghostDrawingIDs
         let pendingAnchors = visiblePendingAnchors(engine: engine, panel: panel)
         let pendingStyle = pendingAnchors.isEmpty
             ? DrawingDefaultStyle()
@@ -111,8 +118,11 @@ public enum RenderStateBuilder {
         }
         let selectedDrawingID = engine.drawingSession.selectedPanel == panel
             ? engine.drawingSession.selectedDrawingID : nil
+        let selectedDrawingIsReadOnly = selectedDrawingID != nil
+            && engine.flow.mode == .review
+            && engine.drawingSession.selectedLayer == .original
         let renderSelectedNodeIndex: Int? = {
-            guard let selID = selectedDrawingID else { return nil }
+            guard !selectedDrawingIsReadOnly, let selID = selectedDrawingID else { return nil }
             if let owner = engine.drawingSession.nodeDragOwner,
                owner.panel == panel,
                owner.drawingID == selID,
@@ -205,7 +215,9 @@ public enum RenderStateBuilder {
             editingTextDrawingID: editingTextDrawingID,
             mainOverlayData: indicatorOutputs.mainOverlay,
             subCharts: indicatorOutputs.subCharts,
-            indicatorLegend: indicatorOutputs.legend)
+            indicatorLegend: indicatorOutputs.legend,
+            ghostDrawingIDs: ghostDrawingIDs,
+            selectedDrawingIsReadOnly: selectedDrawingIsReadOnly)
     }
 
     private static func buildIndicatorRenderOutputs(
@@ -244,6 +256,7 @@ public enum RenderStateBuilder {
         visible: [DrawingObject]
     ) -> NodelessDragPreview? {
         let session = engine.drawingSession
+        let sourceDrawings = (engine.flow.mode == .review) ? engine.reviewDrawings : engine.drawings
         guard let owner = session.nodeDragOwner,
               let tx = session.nodeDragTranslationX,
               tx.isFinite,
@@ -252,7 +265,7 @@ public enum RenderStateBuilder {
               owner.drawingID == session.selectedDrawingID,
               owner.mode == .cycleSpacing || owner.mode == .translateAll,
               visible.contains(where: { $0.id == owner.drawingID }),
-              let committed = engine.drawings.first(where: { $0.id == owner.drawingID })
+              let committed = sourceDrawings.first(where: { $0.id == owner.drawingID })
         else { return nil }
 
         switch committed.toolType {
@@ -314,27 +327,62 @@ public enum RenderStateBuilder {
     ///   ③ `revealTick <= tick` 渐显。
     /// 各写一遍的后果不是"多一份代码"：同周期 fail-safe 那个损坏态下，点一个面板会命中甚至（PR-4 起）
     /// 删除**渲染在另一个面板上**的线。
+    /// D40 / D212：双层（`.original` + `.review`）渲染/命中统一真相；同步产出复盘「全部显示」虚影 id 集合。
+    @MainActor
+    static func visibleDrawingsWithLayers(
+        engine: TrainingEngine,
+        panel: PanelId,
+        tick: Int,
+        revealingHiddenOriginals: Bool = false
+    ) -> (entries: [(drawing: DrawingObject, layer: DrawingLayer)], ghostDrawingIDs: Set<DrawingID>) {
+        let isReview = (engine.flow.mode == .review)
+        let hiddenOriginals: Set<DrawingID> = isReview ? Set(engine.loadedReviewHiddenIds) : []
+        var ghostIDs: Set<DrawingID> = []
+        let candidates: [(drawing: DrawingObject, layer: DrawingLayer)] =
+            engine.drawings.map { ($0, DrawingLayer.original) }
+            + (isReview ? engine.reviewDrawings.map { ($0, DrawingLayer.review) } : [])
+        let filtered = candidates.filter { entry in
+            let drawing = entry.drawing
+            guard belongsToPanel(drawing, panel: panel,
+                                 upperPeriod: engine.upperPanel.period, lowerPeriod: engine.lowerPanel.period),
+                  drawing.revealTick <= tick,
+                  DrawingToolRegistry.tools[drawing.toolType] != nil else {
+                return false
+            }
+            if entry.layer == .original && hiddenOriginals.contains(drawing.id) {
+                if revealingHiddenOriginals {
+                    ghostIDs.insert(drawing.id)
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        let dragged = applyNodeDragOverride(filtered, engine: engine, panel: panel)
+        let projected = applyTextEditProjection(dragged, engine: engine, panel: panel)
+        return (entries: projected, ghostDrawingIDs: ghostIDs)
+    }
+
     @MainActor
     static func visibleDrawings(engine: TrainingEngine, panel: PanelId, tick: Int) -> [DrawingObject] {
-        let base = (engine.drawings + (engine.flow.mode == .review ? engine.reviewDrawings : []))
-            .filter { drawing in
-                belongsToPanel(drawing, panel: panel,
-                               upperPeriod: engine.upperPanel.period, lowerPeriod: engine.lowerPanel.period)
-                    && drawing.revealTick <= tick
-            }
-        let dragged = applyNodeDragOverride(base, engine: engine, panel: panel)
-        return applyTextEditProjection(dragged, engine: engine, panel: panel)
+        visibleDrawingsWithLayers(
+            engine: engine,
+            panel: panel,
+            tick: tick,
+            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+        ).entries.map(\.drawing)
     }
 
     @MainActor
     private static func applyTextEditProjection(
-        _ list: [DrawingObject],
+        _ list: [(drawing: DrawingObject, layer: DrawingLayer)],
         engine: TrainingEngine,
         panel: PanelId
-    ) -> [DrawingObject] {
+    ) -> [(drawing: DrawingObject, layer: DrawingLayer)] {
         guard let edit = engine.drawingSession.activeTextEdit, edit.panel == panel else {
             return list
         }
+        let isReview = (engine.flow.mode == .review)
         let panelPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
         switch edit.kind {
         case .creating(let anchor, let tailAnchor, let style):
@@ -354,12 +402,15 @@ public enum RenderStateBuilder {
                 textForm: style.textForm,
                 tailAnchor: style.textForm == .plain ? nil : tailAnchor
             )
-            return list + [preview]
+            return list + [(preview, isReview ? .review : .original)]
 
         case .editing(let drawingID, _):
-            return list.map { d in
-                guard d.id == drawingID, d.period == panelPeriod else { return d }
-                return DrawingObject(
+            return list.map { entry in
+                let d = entry.drawing
+                guard d.id == drawingID, d.period == panelPeriod, !(isReview && entry.layer == .original) else {
+                    return entry
+                }
+                let updated = DrawingObject(
                     id: d.id, toolType: d.toolType, anchors: d.anchors,
                     isExtended: d.isExtended, panelPosition: d.panelPosition,
                     revealTick: d.revealTick, period: d.period,
@@ -370,6 +421,7 @@ public enum RenderStateBuilder {
                     textColorToken: d.textColorToken, textForm: d.textForm,
                     tailAnchor: d.tailAnchor
                 )
+                return (updated, entry.layer)
             }
         }
     }
@@ -381,35 +433,37 @@ public enum RenderStateBuilder {
     /// 「就地定住」是**写入**，只允许发生在手势回调里 —— 在渲染求值里写状态会造成
     /// 「写 → 失效 → 再渲染」的循环（同 `DrawingSession.swift:57-59` 记录的那条陷阱）。
     @MainActor
-    private static func applyNodeDragOverride(_ list: [DrawingObject], engine: TrainingEngine,
-                                              panel: PanelId) -> [DrawingObject] {
+    private static func applyNodeDragOverride(_ list: [(drawing: DrawingObject, layer: DrawingLayer)], engine: TrainingEngine,
+                                              panel: PanelId) -> [(drawing: DrawingObject, layer: DrawingLayer)] {
         let session = engine.drawingSession
         guard let owner = session.nodeDragOwner, let payload = session.nodeDragPayload,
               owner.panel == panel,
               owner.panel == session.selectedPanel,
               owner.drawingID == session.selectedDrawingID           // D135b 不变量
         else { return list }
-        return list.map { d in
-            guard d.id == owner.drawingID else { return d }
+        let isReview = (engine.flow.mode == .review)
+        return list.map { entry in
+            let d = entry.drawing
+            guard d.id == owner.drawingID, !(isReview && entry.layer == .original) else { return entry }
             let anchors: [DrawingAnchor]
             var tailAnchor = d.tailAnchor
             switch payload {
             case .single(let current):
-                guard d.anchors.indices.contains(owner.anchorIndex) else { return d }
+                guard d.anchors.indices.contains(owner.anchorIndex) else { return entry }
                 var copy = d.anchors
                 copy[owner.anchorIndex] = current
                 anchors = copy
             case .all(let nextAnchors):
-                guard nextAnchors.count == d.anchors.count else { return d }
+                guard nextAnchors.count == d.anchors.count else { return entry }
                 anchors = nextAnchors
             case .textGeometry(let nextAnchor, let nextTail):
-                guard d.toolType == .text else { return d }
+                guard d.toolType == .text else { return entry }
                 anchors = [nextAnchor]
                 tailAnchor = nextTail
             case .polylineDraft:
-                return d
+                return entry
             }
-            return DrawingObject(
+            let updated = DrawingObject(
                 id: d.id, toolType: d.toolType, anchors: anchors,
                 isExtended: d.isExtended, panelPosition: d.panelPosition,
                 revealTick: d.revealTick, period: d.period,
@@ -419,6 +473,7 @@ public enum RenderStateBuilder {
                 text: d.text, fontSize: d.fontSize,
                 textColorToken: d.textColorToken, textForm: d.textForm,
                 tailAnchor: tailAnchor)
+            return (updated, entry.layer)
         }
     }
 

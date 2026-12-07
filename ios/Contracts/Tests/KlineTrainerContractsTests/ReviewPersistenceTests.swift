@@ -123,6 +123,7 @@ private final class SlowReviewArchiveRepo: ReviewArchiveRepository, @unchecked S
     }
     func clearWorking(recordId: Int64) throws { try inner.clearWorking(recordId: recordId) }
     func clearSaved(recordId: Int64) throws { try inner.clearSaved(recordId: recordId) }
+    func clearArchive(recordId: Int64) throws { try inner.clearArchive(recordId: recordId) }
     func loadMarkers() throws -> [Int64: ReviewMarker] { try inner.loadMarkers() }
     func reviewMarker(recordId: Int64) throws -> ReviewMarker { try inner.reviewMarker(recordId: recordId) }
 }
@@ -177,6 +178,56 @@ struct ReviewNetChangeTests {
         let saved   = [DrawingObject(id: "rt", toolType: .horizontal, anchors: anchors, isExtended: false, panelPosition: 0, revealTick: 100)]
         let working = [DrawingObject(id: "rt", toolType: .horizontal, anchors: anchors, isExtended: false, panelPosition: 0, revealTick: 100)]
         #expect(ReviewNetChange.changed(working: working, committed: saved) == false)
+    }
+
+    @Test @MainActor func separatorCollisionAcrossIdAndText_detectedAsChanged() {
+        let mid = "horizontal|0|false|1|3m|straight|solid|1|orange|hidden|false"
+        let d1 = DrawingObject(
+            id: "A|\(mid)|B",
+            toolType: .horizontal,
+            anchors: [],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 1,
+            period: .m3,
+            lineSubType: .straight,
+            lineStyle: .solid,
+            thickness: 1,
+            colorToken: .orange,
+            labelMode: .hidden,
+            locked: false,
+            text: "C",
+            fontSize: 14,
+            textColorToken: .orange,
+            textForm: .plain,
+            tailAnchor: nil
+        )
+        let d2 = DrawingObject(
+            id: "A",
+            toolType: .horizontal,
+            anchors: [],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 1,
+            period: .m3,
+            lineSubType: .straight,
+            lineStyle: .solid,
+            thickness: 1,
+            colorToken: .orange,
+            labelMode: .hidden,
+            locked: false,
+            text: "B|\(mid)|C",
+            fontSize: 14,
+            textColorToken: .orange,
+            textForm: .plain,
+            tailAnchor: nil
+        )
+        #expect(ReviewNetChange.changed(working: [d1], committed: [d2]) == true)
+    }
+
+    @Test @MainActor func hideOnlyDirtyAndOrderInsensitive() {
+        #expect(ReviewNetChange.changed(working: [], committed: [], workingHiddenIds: ["O1"], committedHiddenIds: []) == true)
+        #expect(ReviewNetChange.changed(working: [], committed: [], workingHiddenIds: ["O1", "O2"], committedHiddenIds: ["O2", "O1"]) == false)
     }
 }
 
@@ -1025,5 +1076,41 @@ struct ReviewAutosaveFenceTests {
         let utf8Pairs = JSONObjectScan.allTopLevelPairs(invalidUtf8)
         #expect(utf8Pairs.count == 1)
         #expect(utf8Pairs[0].key == "a" && utf8Pairs[0].rawValue == "\"\u{FFFD}\"")
+    }
+
+    @Test func reviewLifecycleResetsRevealOverride() async throws {
+        let h = try ReviewTestHarness.make()
+
+        let e1 = try await h.coordinator.review(recordId: h.seededRecordId)
+        #expect(e1.drawingSession.revealingHiddenOriginals == false)
+        e1.drawingSession.setRevealingHiddenOriginals(true)
+        try await h.coordinator.backReview(engine: e1)
+        #expect(e1.drawingSession.revealingHiddenOriginals == false)
+
+        let e2 = try await h.coordinator.review(recordId: h.seededRecordId)
+        #expect(e2.drawingSession.revealingHiddenOriginals == false)
+        e2.drawingSession.setRevealingHiddenOriginals(true)
+        try await h.coordinator.endReviewSave(engine: e2)
+        #expect(e2.drawingSession.revealingHiddenOriginals == false)
+
+        let e3 = try await h.coordinator.review(recordId: h.seededRecordId)
+        e3.drawingSession.setRevealingHiddenOriginals(true)
+        try await h.coordinator.endReviewDiscard(engine: e3)
+        #expect(e3.drawingSession.revealingHiddenOriginals == false)
+
+        let e4 = try await h.coordinator.review(recordId: h.seededRecordId)
+        e4.drawingSession.setRevealingHiddenOriginals(true)
+        await h.coordinator.abandonReview(engine: e4)
+        #expect(e4.drawingSession.revealingHiddenOriginals == false)
+
+        try h.reviewRepo.saveWorking(
+            recordId: h.seededRecordId,
+            stepTick: 1,
+            lossy: LossyDrawingArray(drawings: [line(10)]),
+            hiddenOriginalIds: [],
+            unknownTopLevel: []
+        )
+        let e5 = try #require(try await h.coordinator.resumePendingReview(recordId: h.seededRecordId))
+        #expect(e5.drawingSession.revealingHiddenOriginals == false)
     }
 }

@@ -113,6 +113,10 @@ enum ReviewArchiveRepositoryImpl {
                        arguments: [recordId])
     }
 
+    static func clearArchive(_ db: Database, recordId: Int64) throws {
+        try db.execute(sql: "DELETE FROM review_archive WHERE record_id = ?", arguments: [recordId])
+    }
+
     static func loadMarkers(_ db: Database) throws -> [Int64: ReviewMarker] {
         var out: [Int64: ReviewMarker] = [:]
         let rows = try Row.fetchAll(db, sql:
