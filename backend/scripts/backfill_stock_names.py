@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import stat
@@ -41,6 +42,8 @@ ZIP_MODE = 0o644
 DEFAULT_APP_NAME = "kline_backfill_apply"
 _MAX_ZIP_BYTES = 64 * 1024 * 1024
 _MAX_DB_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+_STOCK_CODE_RE = re.compile(r"^\d+\.(?:SH|SZ|BJ)$")
+_SAFE_ZIP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$")
 _WRAPPER_BIN_NAMES = frozenset(
     {
         "docker",
@@ -107,6 +110,35 @@ class RepackItem:
     new_size_bytes: int
 
 
+def validate_stock_code(stock_code: object) -> str:
+    """Validate canonical ``<digits>.<SH|SZ|BJ>`` stock code before path construction."""
+    if not isinstance(stock_code, str) or not _STOCK_CODE_RE.fullmatch(stock_code):
+        raise BackfillError(f"非法 stock_code: {stock_code!r}")
+    return stock_code
+
+
+def validate_zip_filename(stock_code: object, start_datetime: int, file_path: object) -> str:
+    """Validate single-component relative v3 archive name (no traversal or separators)."""
+    code = validate_stock_code(stock_code)
+    if start_datetime <= 0:
+        raise BackfillError(f"{code} 非法 start_datetime: {start_datetime}")
+    expected_fp = f"{code}_{start_datetime}.zip"
+    if (
+        not isinstance(file_path, str)
+        or file_path != expected_fp
+        or ".." in file_path
+        or "/" in file_path
+        or "\\" in file_path
+        or Path(file_path).name != file_path
+        or len(file_path) > 255
+        or not _SAFE_ZIP_RE.fullmatch(file_path)
+    ):
+        raise BackfillError(
+            f"{code} file_path 不合法: 期望 {expected_fp}，实得 {file_path!r}"
+        )
+    return file_path
+
+
 def validate_stock_name(stock_code: str, name: object) -> str:
     """Validate a stock display name using the same fail-closed rules as B2."""
     if not isinstance(name, str) or not name or not name.strip():
@@ -164,8 +196,23 @@ def fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def _fsync_ancestor_chain(leaf: Path, ancestor: Path) -> None:
+    """Fsync ``leaf`` and every parent up to and including ``ancestor`` bottom-up."""
+    anc_real = Path(os.path.realpath(ancestor))
+    leaf_real = Path(os.path.realpath(leaf))
+    if leaf_real != anc_real and anc_real not in leaf_real.parents:
+        raise BackfillError(f"目录 {leaf_real} 不在 ancestor {anc_real} 之下")
+    chain = [anc_real]
+    cur = anc_real
+    for part in leaf_real.relative_to(anc_real).parts:
+        cur = cur / part
+        chain.append(cur)
+    for directory in reversed(chain):
+        fsync_dir(directory)
+
+
 def ensure_durable_dir(path: Path, existing_ancestor: Path) -> None:
-    """Create ``path`` under ``existing_ancestor`` and ``fsync`` every directory level."""
+    """Create ``path`` under ``existing_ancestor`` and ``fsync`` parents after creation."""
     if not existing_ancestor.exists() or not existing_ancestor.is_dir():
         raise BackfillError(f"existing_ancestor 不存在或非目录: {existing_ancestor}")
     anc_real = Path(os.path.realpath(existing_ancestor))
@@ -174,14 +221,13 @@ def ensure_durable_dir(path: Path, existing_ancestor: Path) -> None:
         raise BackfillError(
             f"目标目录 {path_real} 不在 existing_ancestor {anc_real} 之下"
         )
-    fsync_dir(anc_real)
     cur = anc_real
     for part in path_real.relative_to(anc_real).parts:
         cur = cur / part
         if cur.exists() and not cur.is_dir():
             raise BackfillError(f"路径已存在但不是目录: {cur}")
         cur.mkdir(exist_ok=True)
-        fsync_dir(cur)
+    _fsync_ancestor_chain(path_real, anc_real)
 
 
 def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
@@ -227,10 +273,7 @@ def _read_qmt_csv_map(csv_path: Path, *, ok_only: bool) -> dict[str, str]:
         reader = csv.DictReader(fh)
         code_col = _pick_csv_col(reader.fieldnames, ("stock", "stock_code", "code"), csv_path)
         name_col = _pick_csv_col(reader.fieldnames, ("name", "stock_name"), csv_path)
-        status_col = next(
-            (c for c in (reader.fieldnames or []) if c.strip().lower() == "status"),
-            None,
-        )
+        status_col = _pick_csv_col(reader.fieldnames, ("status",), csv_path) if ok_only else None
         for row in reader:
             if ok_only and status_col is not None:
                 if (row.get(status_col) or "").strip().lower() != "ok":
@@ -238,6 +281,7 @@ def _read_qmt_csv_map(csv_path: Path, *, ok_only: bool) -> dict[str, str]:
             code = (row.get(code_col) or "").strip()
             if not code:
                 raise BackfillError(f"{csv_path} 存在空股票代码行")
+            code = validate_stock_code(code)
             name = validate_stock_name(code, row.get(name_col))
             prev = mapping.get(code)
             if prev is not None and prev != name:
@@ -416,6 +460,30 @@ def _write_deterministic_zip(dst_zip: Path, db_name: str, db_bytes: bytes) -> tu
         raise
 
 
+def _verify_zip_sqlite(
+    zip_path: Path,
+    *,
+    stock_code: str,
+    expected_stock_name: str,
+    expected_start_datetime: int,
+    expected_end_datetime: int,
+    expected_crc32: str,
+) -> dict[str, int]:
+    """Extract and verify a packed ZIP's CRC32, SQLite header, ``meta``, and 9-period klines."""
+    db_name = f"{stock_code}_{expected_start_datetime}.db"
+    verify_bytes, _, _ = _extract_single_db_bytes(zip_path, db_name, expected_crc32)
+    with tempfile.TemporaryDirectory(prefix="verify_db_") as tmpdir:
+        db_path = Path(tmpdir) / db_name
+        db_path.write_bytes(verify_bytes)
+        return _inspect_sqlite_db(
+            db_path,
+            stock_code=stock_code,
+            expected_stock_name=expected_stock_name,
+            expected_start_datetime=expected_start_datetime,
+            expected_end_datetime=expected_end_datetime,
+        )
+
+
 def repack_one_zip(
     src_zip: Path,
     dst_zip: Path,
@@ -428,8 +496,13 @@ def repack_one_zip(
     expected_end_datetime: int,
 ) -> RepackItem:
     """Update ``meta.stock_name`` inside one v3 training-set ZIP deterministically."""
-    validated_name = validate_stock_name(stock_code, new_stock_name)
-    db_name = f"{stock_code}_{expected_start_datetime}.db"
+    code = validate_stock_code(stock_code)
+    if expected_start_datetime <= 0 or expected_end_datetime < expected_start_datetime:
+        raise BackfillError(
+            f"{code} 时间窗非法: start={expected_start_datetime}, end={expected_end_datetime}"
+        )
+    validated_name = validate_stock_name(code, new_stock_name)
+    db_name = f"{code}_{expected_start_datetime}.db"
     old_db_bytes, old_crc, old_size = _extract_single_db_bytes(
         src_zip, db_name, expected_old_crc32
     )
@@ -439,7 +512,7 @@ def repack_one_zip(
         db_path.write_bytes(old_db_bytes)
         counts_before = _inspect_sqlite_db(
             db_path,
-            stock_code=stock_code,
+            stock_code=code,
             expected_stock_name=expected_old_stock_name,
             expected_start_datetime=expected_start_datetime,
             expected_end_datetime=expected_end_datetime,
@@ -449,7 +522,7 @@ def repack_one_zip(
             conn.execute("PRAGMA journal_mode = DELETE")
             cur = conn.execute(
                 "UPDATE meta SET stock_name = ? WHERE stock_code = ?",
-                (validated_name, stock_code),
+                (validated_name, code),
             )
             if cur.rowcount != 1:
                 raise BackfillError(f"{db_name} 更新 meta.stock_name 行数异常: {cur.rowcount}")
@@ -463,7 +536,7 @@ def repack_one_zip(
 
         counts_after = _inspect_sqlite_db(
             db_path,
-            stock_code=stock_code,
+            stock_code=code,
             expected_stock_name=validated_name,
             expected_start_datetime=expected_start_datetime,
             expected_end_datetime=expected_end_datetime,
@@ -474,25 +547,20 @@ def repack_one_zip(
 
     new_crc, new_size = _write_deterministic_zip(dst_zip, db_name, new_db_bytes)
     try:
-        verify_bytes, verified_crc, _ = _extract_single_db_bytes(dst_zip, db_name, new_crc)
-        if verified_crc != new_crc:
-            raise BackfillError(f"{dst_zip.name} 复读 CRC32 不一致")
-        with tempfile.TemporaryDirectory(prefix="repack_chk_") as chkdir:
-            chk_db = Path(chkdir) / db_name
-            chk_db.write_bytes(verify_bytes)
-            _inspect_sqlite_db(
-                chk_db,
-                stock_code=stock_code,
-                expected_stock_name=validated_name,
-                expected_start_datetime=expected_start_datetime,
-                expected_end_datetime=expected_end_datetime,
-            )
+        _verify_zip_sqlite(
+            dst_zip,
+            stock_code=code,
+            expected_stock_name=validated_name,
+            expected_start_datetime=expected_start_datetime,
+            expected_end_datetime=expected_end_datetime,
+            expected_crc32=new_crc,
+        )
     except Exception:
         dst_zip.unlink(missing_ok=True)
         raise
 
     return RepackItem(
-        stock_code=stock_code,
+        stock_code=code,
         old_stock_name=expected_old_stock_name,
         new_stock_name=validated_name,
         start_datetime=expected_start_datetime,
@@ -512,31 +580,28 @@ def _validate_pg_rows_and_mapping(pg_rows: list[PgRow], mapping: dict[str, str])
     seen_codes: set[str] = set()
     seen_paths: set[str] = set()
     for row in pg_rows:
+        code = validate_stock_code(row.stock_code)
         if row.id in seen_ids:
             raise BackfillError(f"pg_rows 存在重复 id: {row.id}")
         seen_ids.add(row.id)
-        if row.stock_code in seen_codes:
-            raise BackfillError(f"pg_rows 存在重复 stock_code: {row.stock_code}")
-        seen_codes.add(row.stock_code)
-        if row.file_path in seen_paths:
-            raise BackfillError(f"pg_rows 存在重复 file_path: {row.file_path}")
-        seen_paths.add(row.file_path)
+        if code in seen_codes:
+            raise BackfillError(f"pg_rows 存在重复 stock_code: {code}")
+        seen_codes.add(code)
         if row.schema_version != SCHEMA_VERSION:
             raise BackfillError(
-                f"{row.stock_code} schema_version 必须为 {SCHEMA_VERSION}，实得 {row.schema_version}"
-            )
-        expected_fp = f"{row.stock_code}_{row.start_datetime}.zip"
-        if row.file_path != expected_fp:
-            raise BackfillError(
-                f"{row.stock_code} file_path 不合法: 期望 {expected_fp}，实得 {row.file_path}"
+                f"{code} schema_version 必须为 {SCHEMA_VERSION}，实得 {row.schema_version}"
             )
         if row.start_datetime <= 0 or row.end_datetime < row.start_datetime:
             raise BackfillError(
-                f"{row.stock_code} 时间窗非法: start={row.start_datetime}, end={row.end_datetime}"
+                f"{code} 时间窗非法: start={row.start_datetime}, end={row.end_datetime}"
             )
-        if row.stock_code not in mapping:
-            raise BackfillError(f"映射中缺失股票: {row.stock_code}")
-        validate_stock_name(row.stock_code, mapping[row.stock_code])
+        fp = validate_zip_filename(code, row.start_datetime, row.file_path)
+        if fp in seen_paths:
+            raise BackfillError(f"pg_rows 存在重复 file_path: {fp}")
+        seen_paths.add(fp)
+        if code not in mapping:
+            raise BackfillError(f"映射中缺失股票: {code}")
+        validate_stock_name(code, mapping[code])
 
 
 def _is_same_or_nested(a: Path, b: Path) -> bool:
@@ -609,11 +674,22 @@ def prepare_backfill(
     ensure_durable_dir(backup_dir, existing_ancestor)
     ensure_durable_dir(staging_dir, existing_ancestor)
 
-    t_stat = target_dir.stat()
-    r_stat = run_dir.stat()
-    b_stat = backup_dir.stat()
-    if len({t_stat.st_dev, r_stat.st_dev, b_stat.st_dev}) != 1:
-        raise BackfillError("target_dir / run_dir / backup_dir 必须位于同一挂载文件系统")
+    t_stat = os.lstat(target_dir)
+    r_stat = os.lstat(run_dir)
+    s_stat = os.lstat(staging_dir)
+    b_stat = os.lstat(backup_dir)
+    for label, p, st in (
+        ("target_dir", target_dir, t_stat),
+        ("run_dir", run_dir, r_stat),
+        ("staging_dir", staging_dir, s_stat),
+        ("backup_dir", backup_dir, b_stat),
+    ):
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise BackfillError(f"{label} 非法（禁止软链接或非目录）: {p}")
+    if len({t_stat.st_dev, r_stat.st_dev, s_stat.st_dev, b_stat.st_dev}) != 1:
+        raise BackfillError("target_dir / run_dir / staging_dir / backup_dir 必须位于同一挂载文件系统")
+    if len({(t_stat.st_dev, t_stat.st_ino), (s_stat.st_dev, s_stat.st_ino), (b_stat.st_dev, b_stat.st_ino)}) != 3:
+        raise BackfillError("target_dir / staging_dir / backup_dir 目录身份不能相同")
 
     for row in pg_rows:
         src_zip = target_dir / row.file_path
@@ -659,7 +735,11 @@ def prepare_backfill(
         "target_st_dev": t_stat.st_dev,
         "target_st_ino": t_stat.st_ino,
         "backup_dir": os.path.realpath(backup_dir),
+        "backup_st_dev": b_stat.st_dev,
+        "backup_st_ino": b_stat.st_ino,
         "staging_dir": os.path.realpath(staging_dir),
+        "staging_st_dev": s_stat.st_dev,
+        "staging_st_ino": s_stat.st_ino,
         "csv_path": os.path.realpath(csv_path),
         "csv_sha256": sha256_bytes(csv_text.encode("utf-8")),
         "expected_count": len(items),
@@ -671,33 +751,97 @@ def prepare_backfill(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         mode=0o644,
     )
-    fsync_dir(run_dir)
-    fsync_dir(run_dir.parent)
-    fsync_dir(backup_dir.parent)
-    fsync_dir(existing_ancestor)
+    _fsync_ancestor_chain(run_dir, existing_ancestor)
+    _fsync_ancestor_chain(backup_dir, existing_ancestor)
     return manifest
 
 
-def _load_and_verify_manifest(target_dir: Path, run_dir: Path) -> tuple[dict, str]:
-    """Load ``backfill_manifest.json`` and verify live ``target_dir`` + ``pg_update.csv``."""
-    manifest_path = run_dir / "backfill_manifest.json"
-    if not manifest_path.is_file():
-        raise BackfillError(f"缺少 backfill_manifest.json: {manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    t_stat = target_dir.stat()
-    t_real = os.path.realpath(target_dir)
+def _verify_bound_dir(
+    path: Path,
+    *,
+    expected_real: str,
+    expected_dev: int,
+    expected_ino: int,
+    label: str,
+) -> tuple[int, int]:
+    """Verify a directory exists, is not a symlink, and matches bound ``(realpath, dev, ino)``."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise BackfillError(f"{label} 绑定校验失败 ({path}): {exc}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise BackfillError(f"{label} 非法（禁止软链接或非目录）: {path}")
+    actual_real = os.path.realpath(path)
     if (
-        t_real != manifest["target_dir"]
-        or t_stat.st_dev != manifest["target_st_dev"]
-        or t_stat.st_ino != manifest["target_st_ino"]
+        actual_real != expected_real
+        or st.st_dev != expected_dev
+        or st.st_ino != expected_ino
     ):
         raise BackfillError(
-            f"target_dir 与 manifest 不匹配: 实得 {(t_real, t_stat.st_dev, t_stat.st_ino)}"
+            f"{label} 与 manifest 不匹配: 实得 {(actual_real, st.st_dev, st.st_ino)}"
         )
+    return st.st_dev, st.st_ino
+
+
+def _validate_manifest_items(manifest: dict) -> None:
+    """Revalidate all paths, stock codes, windows, and names stored in manifest items."""
+    items = manifest.get("items")
+    if not isinstance(items, list) or not items:
+        raise BackfillError("manifest items 不能为空")
+    for item in items:
+        code = validate_stock_code(item.get("stock_code"))
+        start_dt = int(item["start_datetime"])
+        end_dt = int(item["end_datetime"])
+        if start_dt <= 0 or end_dt < start_dt:
+            raise BackfillError(f"{code} manifest 时间窗非法: start={start_dt}, end={end_dt}")
+        if int(item["schema_version"]) != SCHEMA_VERSION:
+            raise BackfillError(f"{code} manifest schema_version 非法: {item['schema_version']}")
+        validate_zip_filename(code, start_dt, item.get("file_path"))
+        validate_stock_name(code, item.get("new_stock_name"))
+
+
+def _load_and_verify_manifest(
+    target_dir: Path, run_dir: Path, *, require_staging: bool = True
+) -> tuple[dict, str]:
+    """Load ``backfill_manifest.json`` and verify bound dirs, items, and ``pg_update.csv``."""
+    manifest_path = run_dir / "backfill_manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise BackfillError(f"缺少 backfill_manifest.json: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    _validate_manifest_items(manifest)
+
+    t_id = _verify_bound_dir(
+        target_dir,
+        expected_real=manifest["target_dir"],
+        expected_dev=manifest["target_st_dev"],
+        expected_ino=manifest["target_st_ino"],
+        label="target_dir",
+    )
+    backup_dir = Path(manifest["backup_dir"])
+    b_id = _verify_bound_dir(
+        backup_dir,
+        expected_real=manifest["backup_dir"],
+        expected_dev=manifest["backup_st_dev"],
+        expected_ino=manifest["backup_st_ino"],
+        label="backup_dir",
+    )
+    if t_id == b_id or t_id[0] != b_id[0]:
+        raise BackfillError("backup_dir 与 target_dir 身份冲突或跨文件系统")
+
+    if require_staging:
+        staging_dir = Path(manifest["staging_dir"])
+        s_id = _verify_bound_dir(
+            staging_dir,
+            expected_real=manifest["staging_dir"],
+            expected_dev=manifest["staging_st_dev"],
+            expected_ino=manifest["staging_st_ino"],
+            label="staging_dir",
+        )
+        if len({t_id, b_id, s_id}) != 3 or s_id[0] != t_id[0]:
+            raise BackfillError("staging_dir 与 target_dir/backup_dir 身份冲突或跨文件系统")
 
     csv_path = run_dir / "pg_update.csv"
-    if not csv_path.is_file():
+    if not csv_path.is_file() or csv_path.is_symlink():
         raise BackfillError(f"缺少 pg_update.csv: {csv_path}")
     csv_bytes = csv_path.read_bytes()
     actual_sha = sha256_bytes(csv_bytes)
@@ -731,15 +875,18 @@ def classify_pg_state(pg_rows: list[dict], manifest: dict) -> Literal["all_old",
     new_hits = 0
     for row_id, item in expected.items():
         cur = observed[row_id]
-        if cur == (item["old_stock_name"], item["old_content_hash"]):
-            old_hits += 1
-        elif cur == (item["new_stock_name"], item["new_content_hash"]):
-            new_hits += 1
-        else:
+        is_old = cur == (item["old_stock_name"], item["old_content_hash"])
+        is_new = cur == (item["new_stock_name"], item["new_content_hash"])
+        if not is_old and not is_new:
             return "mixed"
-    if old_hits == len(expected):
+        if is_old:
+            old_hits += 1
+        if is_new:
+            new_hits += 1
+    total = len(expected)
+    if old_hits == total and new_hits < total:
         return "all_old"
-    if new_hits == len(expected):
+    if new_hits == total:
         return "all_new"
     return "mixed"
 
@@ -997,6 +1144,15 @@ def verify_disk_backfill(
     if not expected_rows:
         raise BackfillError("expected_rows 不能为空")
 
+    for r in expected_rows:
+        code = validate_stock_code(r.get("stock_code"))
+        start_dt = int(r["start_datetime"])
+        end_dt = int(r["end_datetime"])
+        if start_dt <= 0 or end_dt < start_dt:
+            raise BackfillError(f"{code} 时间窗非法: start={start_dt}, end={end_dt}")
+        validate_zip_filename(code, start_dt, r.get("file_path"))
+        validate_stock_name(code, r.get("stock_name"))
+
     expected_names = sorted(r["file_path"] for r in expected_rows)
     actual_entries = _list_target_entries_for_check(target_dir)
     if actual_entries != expected_names:
@@ -1014,18 +1170,14 @@ def verify_disk_backfill(
             raise BackfillError(
                 f"文件权限不足 0o444 ({oct(stat.S_IMODE(st.st_mode))}): {zip_path}"
             )
-        db_name = f"{row['stock_code']}_{row['start_datetime']}.db"
-        db_bytes, _, _ = _extract_single_db_bytes(zip_path, db_name, row["content_hash"])
-        with tempfile.TemporaryDirectory(prefix="verify_db_") as tmpdir:
-            db_path = Path(tmpdir) / db_name
-            db_path.write_bytes(db_bytes)
-            _inspect_sqlite_db(
-                db_path,
-                stock_code=row["stock_code"],
-                expected_stock_name=row["stock_name"],
-                expected_start_datetime=int(row["start_datetime"]),
-                expected_end_datetime=int(row["end_datetime"]),
-            )
+        _verify_zip_sqlite(
+            zip_path,
+            stock_code=row["stock_code"],
+            expected_stock_name=row["stock_name"],
+            expected_start_datetime=int(row["start_datetime"]),
+            expected_end_datetime=int(row["end_datetime"]),
+            expected_crc32=row["content_hash"],
+        )
 
     if workers == 1:
         for r in expected_rows:
@@ -1042,17 +1194,22 @@ def restore_backup(
     target_dir: Path,
     run_dir: Path,
     confirm_pg_is_old: bool,
+    pg_query_activity_fn: Callable[[], int],
     pg_query_state_fn: Callable[[], list[dict]],
     workers: int = 4,
 ) -> dict:
-    """Idempotently restore ``target_dir`` from hardlink ``backup_dir`` after ``all_old`` check."""
+    """Idempotently restore ``target_dir`` from hardlink ``backup_dir`` after session and ``all_old`` checks."""
     if not confirm_pg_is_old:
         raise BackfillError("必须传 confirm_pg_is_old=True 才允许从 backup_dir 恢复")
 
-    manifest, _ = _load_and_verify_manifest(target_dir, run_dir)
+    manifest, _ = _load_and_verify_manifest(target_dir, run_dir, require_staging=False)
     backup_dir = Path(manifest["backup_dir"])
-    if backup_dir.stat().st_dev != target_dir.stat().st_dev:
-        raise BackfillError("backup_dir 与 target_dir 不在同一文件系统")
+
+    active = pg_query_activity_fn()
+    if isinstance(active, bool) or not isinstance(active, int) or active != 0:
+        raise BackfillError(
+            f"检测到残留 {DEFAULT_APP_NAME} 会话 ({active})，拒绝从 backup_dir 恢复"
+        )
 
     state = classify_pg_state(pg_query_state_fn(), manifest)
     if state != "all_old":
@@ -1073,9 +1230,13 @@ def restore_backup(
     filenames = [it["file_path"] for it in manifest["items"]]
     _hardlink_swap_dir(backup_dir, target_dir, filenames, prefix="restore")
 
-    t_stat = target_dir.stat()
-    if t_stat.st_dev != manifest["target_st_dev"] or t_stat.st_ino != manifest["target_st_ino"]:
-        raise BackfillError("restore 后 target_dir st_dev/st_ino 发生意外变化")
+    _verify_bound_dir(
+        target_dir,
+        expected_real=manifest["target_dir"],
+        expected_dev=manifest["target_st_dev"],
+        expected_ino=manifest["target_st_ino"],
+        label="target_dir",
+    )
 
     expected_old = [
         {
@@ -1114,51 +1275,11 @@ def _read_pgpassword_from_env_file(env_file: Path | None) -> dict[str, str]:
     raise BackfillError(f"env 文件中未找到 POSTGRES_PASSWORD: {env_file}")
 
 
-def _query_pg_rows_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> list[PgRow]:
-    sql = (
-        "SELECT row_to_json(t) FROM ("
-        "SELECT id, stock_code, stock_name, start_datetime, end_datetime, "
-        "schema_version, file_path, content_hash "
-        "FROM public.training_sets ORDER BY id"
-        ") t;"
-    )
-    out = _run_psql_raw(
-        psql_bin=Path(args.psql_bin),
-        pg_host=args.pg_host,
-        pg_port=args.pg_port,
-        pg_user=args.pg_user,
-        pg_db=args.pg_db,
-        sql=sql,
-        extra_env=extra_env,
-        tuples_only=True,
-    )
-    rows: list[PgRow] = []
-    for line in out.splitlines():
-        raw = line.strip()
-        if not raw:
-            continue
-        item = json.loads(raw)
-        rows.append(
-            PgRow(
-                id=int(item["id"]),
-                stock_code=str(item["stock_code"]),
-                stock_name=str(item["stock_name"]),
-                start_datetime=int(item["start_datetime"]),
-                end_datetime=int(item["end_datetime"]),
-                schema_version=int(item["schema_version"]),
-                file_path=str(item["file_path"]),
-                content_hash=str(item["content_hash"]),
-            )
-        )
-    return rows
-
-
-def _query_pg_state_dicts_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> list[dict]:
-    sql = (
-        "SELECT row_to_json(t) FROM ("
-        "SELECT id, stock_name, content_hash FROM public.training_sets ORDER BY id"
-        ") t;"
-    )
+def _query_psql_json_rows(
+    args: argparse.Namespace,
+    extra_env: dict[str, str],
+    sql: str,
+) -> list[dict]:
     out = _run_psql_raw(
         psql_bin=Path(args.psql_bin),
         pg_host=args.pg_host,
@@ -1170,19 +1291,68 @@ def _query_pg_state_dicts_cli(args: argparse.Namespace, extra_env: dict[str, str
         tuples_only=True,
     )
     rows: list[dict] = []
-    for line in out.splitlines():
-        raw = line.strip()
+    for line in out.split("\n"):
+        raw = line.rstrip("\r").strip()
         if not raw:
             continue
-        item = json.loads(raw)
-        rows.append(
-            {
-                "id": int(item["id"]),
-                "stock_name": str(item["stock_name"]),
-                "content_hash": str(item["content_hash"]),
-            }
-        )
+        rows.append(json.loads(raw))
     return rows
+
+
+def _query_active_sessions_cli(
+    args: argparse.Namespace,
+    extra_env: dict[str, str],
+) -> int:
+    act_out = _run_psql_raw(
+        psql_bin=Path(args.psql_bin),
+        pg_host=args.pg_host,
+        pg_port=args.pg_port,
+        pg_user=args.pg_user,
+        pg_db=args.pg_db,
+        sql=build_check_activity_sql(),
+        extra_env=extra_env,
+        tuples_only=True,
+    ).strip()
+    return int(act_out or "0")
+
+
+def _query_pg_rows_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> list[PgRow]:
+    sql = (
+        "SELECT row_to_json(t) FROM ("
+        "SELECT id, stock_code, stock_name, start_datetime, end_datetime, "
+        "schema_version, file_path, content_hash "
+        "FROM public.training_sets ORDER BY id"
+        ") t;"
+    )
+    return [
+        PgRow(
+            id=int(item["id"]),
+            stock_code=str(item["stock_code"]),
+            stock_name=str(item["stock_name"]),
+            start_datetime=int(item["start_datetime"]),
+            end_datetime=int(item["end_datetime"]),
+            schema_version=int(item["schema_version"]),
+            file_path=str(item["file_path"]),
+            content_hash=str(item["content_hash"]),
+        )
+        for item in _query_psql_json_rows(args, extra_env, sql)
+    ]
+
+
+def _query_pg_state_dicts_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> list[dict]:
+    sql = (
+        "SELECT row_to_json(t) FROM ("
+        "SELECT id, stock_name, content_hash FROM public.training_sets ORDER BY id"
+        ") t;"
+    )
+    return [
+        {
+            "id": int(item["id"]),
+            "stock_name": str(item["stock_name"]),
+            "content_hash": str(item["content_hash"]),
+        }
+        for item in _query_psql_json_rows(args, extra_env, sql)
+    ]
 
 
 def _add_pg_args(parser: argparse.ArgumentParser) -> None:
@@ -1240,21 +1410,17 @@ def _build_parser() -> argparse.ArgumentParser:
 def _cmd_check_pg_state(args: argparse.Namespace) -> None:
     extra_env = _read_pgpassword_from_env_file(args.env_file)
     manifest = json.loads((args.run_dir / "backfill_manifest.json").read_text(encoding="utf-8"))
+    active = _query_active_sessions_cli(args, extra_env)
     rows = _query_pg_state_dicts_cli(args, extra_env)
     state = classify_pg_state(rows, manifest)
-    act_out = _run_psql_raw(
-        psql_bin=Path(args.psql_bin),
-        pg_host=args.pg_host,
-        pg_port=args.pg_port,
-        pg_user=args.pg_user,
-        pg_db=args.pg_db,
-        sql=build_check_activity_sql(),
-        extra_env=extra_env,
-        tuples_only=True,
-    ).strip()
     print(
         json.dumps(
-            {"state": state, "pg_rows": len(rows), "active_backfill_sessions": int(act_out or "0")},
+            {
+                "active_backfill_sessions": active,
+                "state": state,
+                "pg_rows": len(rows),
+                "safe_to_restore": (active == 0 and state == "all_old"),
+            },
             ensure_ascii=False,
         )
     )
@@ -1288,18 +1454,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "apply":
         extra_env = _read_pgpassword_from_env_file(args.env_file)
-        act_out = _run_psql_raw(
-            psql_bin=Path(args.psql_bin),
-            pg_host=args.pg_host,
-            pg_port=args.pg_port,
-            pg_user=args.pg_user,
-            pg_db=args.pg_db,
-            sql=build_check_activity_sql(),
-            extra_env=extra_env,
-            tuples_only=True,
-        ).strip()
-        if int(act_out or "0") != 0:
-            raise BackfillError(f"检测到残留 {DEFAULT_APP_NAME} 会话 ({act_out})，拒绝 apply")
+        active = _query_active_sessions_cli(args, extra_env)
+        if active != 0:
+            raise BackfillError(f"检测到残留 {DEFAULT_APP_NAME} 会话 ({active})，拒绝 apply")
         status = apply_backfill(
             target_dir=args.target_dir,
             run_dir=args.run_dir,
@@ -1326,6 +1483,7 @@ def main(argv: list[str] | None = None) -> int:
             target_dir=args.target_dir,
             run_dir=args.run_dir,
             confirm_pg_is_old=args.confirm_pg_is_old,
+            pg_query_activity_fn=lambda: _query_active_sessions_cli(args, extra_env),
             pg_query_state_fn=lambda: _query_pg_state_dicts_cli(args, extra_env),
             workers=args.workers,
         )

@@ -332,7 +332,7 @@ Expected: 空输出。
 - [ ] **Step 3: 执行 `prepare`（独立输入目录与独占 `run-<run_id>/` 分离 + 硬链接备份旧 4,219 包 + 4 进程全量重打包）**
 
 1. 确认既有祖先目录 `/vol1/1000/agate1234/kline-trainer` 已存在；将脚本上传至 `.backfill-tmp/backfill_stock_names.py`，将 `mapping.json` 与 `pg_baseline.json` 上传至**独立输入目录** `/vol1/1000/agate1234/kline-trainer/.backfill-tmp/inputs-<run_id>/`（**不得提前创建 `run-<run_id>/`**）。
-2. 在 NAS 执行 `python3 .backfill-tmp/backfill_stock_names.py prepare --existing-ancestor /vol1/1000/agate1234/kline-trainer --mapping-json .backfill-tmp/inputs-<run_id>/mapping.json --pg-baseline-json .backfill-tmp/inputs-<run_id>/pg_baseline.json --run-dir /vol1/1000/agate1234/kline-trainer/.backfill-tmp/run-<run_id> --backup-dir /vol1/1000/agate1234/kline-trainer/backups/training-sets-before-stock-name-backfill-<run_id> --workers 4`：
+2. 在 NAS 执行 `python3 .backfill-tmp/backfill_stock_names.py prepare --existing-ancestor /vol1/1000/agate1234/kline-trainer --target-dir /vol1/1000/agate1234/kline-trainer/training-sets --mapping-json .backfill-tmp/inputs-<run_id>/mapping.json --pg-rows-json .backfill-tmp/inputs-<run_id>/pg_baseline.json --run-dir /vol1/1000/agate1234/kline-trainer/.backfill-tmp/run-<run_id> --backup-dir /vol1/1000/agate1234/kline-trainer/backups/training-sets-before-stock-name-backfill-<run_id> --workers 4`：
    - 以 `exist_ok=False` 独占创建 `run_dir` 与 `backup_dir`，并对 `existing_ancestor` 之下各级祖先与目标目录无条件 `fsync_dir`；
    - 创建硬链接备份 `/vol1/1000/agate1234/kline-trainer/backups/training-sets-before-stock-name-backfill-<run_id>/`（4,219 个文件）；
    - 将 4,219 个新包产出到 `.backfill-tmp/run-<run_id>/repacked/` 并逐一验证旧包身份（含 `end_datetime` 与 `old_stock_name`）、新包 CRC32、SQLite `user_version=3`、`meta.stock_name` 与 9 周期行数，原子落盘且 `fsync` `pg_update.csv` 与 `backfill_manifest.json`（记录 `csv_sha256`）。未满 4,219/4,219 绝不进入下一步。
@@ -349,9 +349,9 @@ Expected: 空输出。
      1. 宿主机 `pgrep -af 'psql.*kline_trainer'` **必须精确返回退出码 `1`**（表示零匹配进程；退出码 `0` 表示仍存活，退出码 `> 1` 为命令异常均不得视作已退出）；
      2. 随后运行只读 `python3 .backfill-tmp/backfill_stock_names.py check-pg-state --run-dir ... --psql-bin /usr/bin/psql --pg-host 127.0.0.1 --pg-port 5433`（或正面查询 PG）得到**确切返回**：确认 `pg_stat_activity` 中**任意状态**（含 `active`、`idle in transaction` 等全部连接状态，不加 `state` 过滤）均正面查得 `0` 个 `kline_backfill_apply` 后台会话；若连接失败、超时或结论不明，**严禁执行 `pg_restore --clean` 或 `restore-backup`**，保持 `api` 停机并先排通 PG 查询直到拿到正面零会话证明；
    - 在满足上述双正面证明后按精确分类分支处理：
-     - 仅当返回精确 `"all_old"` 时，执行 `restore-backup --run-dir ... --confirm-pg-is-old`；
+     - 仅当返回精确 `"all_old"` 时，执行 `restore-backup --target-dir /vol1/1000/agate1234/kline-trainer/training-sets --run-dir ... --confirm-pg-is-old`（工具内部先复核无残留会话与 PG `"all_old"` 状态，再从备份还原并校验旧态磁盘）；
      - 仅当返回精确 `"all_new"` 时，执行 `verify-disk` 对照新态；
-     - 仅当返回精确 `"mixed"` 时，先执行 Task 4 Step 1 已验 `pg_dump` 还原（`docker exec -i kline-trainer-db-1 pg_restore --clean --if-exists --exit-on-error --no-owner -U kline -d kline_trainer < backups/pg_backup_before_stock_name_backfill_<ts>.dump`）与 `restore-backup --confirm-pg-is-old`；
+     - 仅当返回精确 `"mixed"` 时，先执行 Task 4 Step 1 已验 `pg_dump` 还原（`docker exec -i kline-trainer-db-1 pg_restore --clean --if-exists --exit-on-error --no-owner -U kline -d kline_trainer < backups/pg_backup_before_stock_name_backfill_<ts>.dump`）与 `restore-backup --target-dir /vol1/1000/agate1234/kline-trainer/training-sets --run-dir ... --confirm-pg-is-old`；
 3. ⚠️ **重启 `api` 前置门禁（按路径严格分离）**：
    - **正向回填路径**（正常完成或异常分类精确 `"all_new"`）：保持 `kline-trainer-api-1` 处于停止状态，**直到 Task 5 Gates 1–3（验证新中文名与新 `content_hash`）全部通过**；
    - **任一回滚恢复路径**（`"all_old"` 走 `restore-backup` 或 `"mixed"` 走 `pg_restore --clean` + `restore-backup`）：**绝不套用 Task 5 Gate 1 新名校验**，保持 `api` 停止直至**旧态全量一致性门禁**全部通过才可启动 `api`：(1) `check-pg-state` 返回精确 `"all_old"` 且 PG 全 13 列有序 SHA-256 与 Task 4 Step 2 静默基线完全一致；(2) `verify-disk` 对照 manifest `old_*` 全量 4,219/4,219 通过（CRC32、`meta.stock_name`、`(st_mode & 0o444) == 0o444`、零 `*.tmp`）且 `stat -c '%i %u %g' training-sets == 55220 1000 1001`；(3) `P6b` 63 项检查通过。
@@ -372,7 +372,7 @@ Expected: 空输出。
 
 - [ ] **Step 3: Gate 3 — 在 `api` 保持停止态下执行 P6b 63 项形状硬门**
 
-执行 `backend/sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`，要求返回 `(0 rows)` 与 `P6b GATE PASS`。
+执行 `docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`，要求返回 `(0 rows)` 与 `P6b GATE PASS`。
 
 - [ ] **Step 4: Gate 4 — 重启 `api` 并执行沪/深/北三市场 + 特殊字符股回环只读下载烟测与 8 列不变量**
 

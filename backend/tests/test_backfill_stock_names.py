@@ -445,6 +445,7 @@ def test_apply_pre_mutation_checks_leave_target_dir_untouched(tmp_path: Path) ->
             target_dir=wrong_dir,
             run_dir=run_dir,
             confirm_pg_is_old=True,
+            pg_query_activity_fn=lambda: 0,
             pg_query_state_fn=lambda: pg_old,
         )
     assert _snapshot_tree(backup_dir) == backup_snap
@@ -591,6 +592,7 @@ def test_partial_swap_and_pg_failure_do_not_auto_rollback_and_restore_backup_rec
         target_dir=target_dir,
         run_dir=run_dir,
         confirm_pg_is_old=True,
+        pg_query_activity_fn=lambda: 0,
         pg_query_state_fn=lambda: pg_old,
     )
     assert target_dir.stat().st_ino == inode_before
@@ -624,18 +626,27 @@ def test_partial_swap_and_pg_failure_do_not_auto_rollback_and_restore_backup_rec
     snap_before_reject = _snapshot_tree(target_dir)
     with pytest.raises(B.BackfillError, match="confirm"):
         B.restore_backup(
-            target_dir=target_dir, run_dir=run_dir, confirm_pg_is_old=False, pg_query_state_fn=lambda: pg_old
+            target_dir=target_dir,
+            run_dir=run_dir,
+            confirm_pg_is_old=False,
+            pg_query_activity_fn=lambda: 0,
+            pg_query_state_fn=lambda: pg_old,
         )
     for bad_state in (pg_new, [pg_old[0], pg_new[1], pg_old[2]]):
         with pytest.raises(B.BackfillError, match="all_old"):
             B.restore_backup(
-                target_dir=target_dir, run_dir=run_dir, confirm_pg_is_old=True, pg_query_state_fn=lambda s=bad_state: s
+                target_dir=target_dir,
+                run_dir=run_dir,
+                confirm_pg_is_old=True,
+                pg_query_activity_fn=lambda: 0,
+                pg_query_state_fn=lambda s=bad_state: s,
             )
     with pytest.raises(RuntimeError, match="pg unreachable"):
         B.restore_backup(
             target_dir=target_dir,
             run_dir=run_dir,
             confirm_pg_is_old=True,
+            pg_query_activity_fn=lambda: 0,
             pg_query_state_fn=lambda: (_ for _ in ()).throw(RuntimeError("pg unreachable")),
         )
     assert _snapshot_tree(target_dir) == snap_before_reject
@@ -651,6 +662,7 @@ def test_partial_swap_and_pg_failure_do_not_auto_rollback_and_restore_backup_rec
             target_dir=target_dir,
             run_dir=run_dir,
             confirm_pg_is_old=True,
+            pg_query_activity_fn=lambda: 0,
             pg_query_state_fn=lambda: pg_old,
         )
         assert rep["verified_count"] == 3
@@ -670,35 +682,52 @@ def test_ensure_durable_dir_fsyncs_all_ancestors_on_retry_and_mapping_validation
     existing_tmp = tmp_path / ".backfill-tmp"
     existing_tmp.mkdir()  # simulate prior crash after mkdir but before fsync_dir
 
-    opened_paths: list[str] = []
+    events: list[tuple[str, str]] = []
+    dir_fds: dict[int, str] = {}
     real_open = os.open
+    real_close = os.close
+    real_fsync = os.fsync
+    real_mkdir = os.mkdir
+
+    def _spy_mkdir(path, mode=0o777, *, dir_fd=None):
+        events.append(("mkdir", os.path.realpath(path)))
+        return real_mkdir(path, mode, dir_fd=dir_fd)
 
     def _spy_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
         if flags & getattr(os, "O_DIRECTORY", 0):
-            opened_paths.append(os.path.realpath(path))
-        return real_open(path, flags, mode, dir_fd=dir_fd)
-
-    fsynced_fds: list[int] = []
-    real_fsync = os.fsync
+            dir_fds[fd] = os.path.realpath(path)
+        return fd
 
     def _spy_fsync(fd: int) -> None:
-        fsynced_fds.append(fd)
+        if fd in dir_fds:
+            events.append(("fsync_dir", dir_fds[fd]))
         real_fsync(fd)
 
+    def _spy_close(fd: int) -> None:
+        dir_fds.pop(fd, None)
+        real_close(fd)
+
+    monkeypatch.setattr(os, "mkdir", _spy_mkdir)
     monkeypatch.setattr(os, "open", _spy_open)
     monkeypatch.setattr(os, "fsync", _spy_fsync)
-    target = existing_tmp / "run-001" / "repacked"
+    monkeypatch.setattr(os, "close", _spy_close)
+    target = existing_tmp / "deep" / "run-001" / "repacked"
     B.ensure_durable_dir(target, tmp_path)
     monkeypatch.undo()
 
-    expected_fsync_dirs = {
-        os.path.realpath(tmp_path),
-        os.path.realpath(existing_tmp),
-        os.path.realpath(existing_tmp / "run-001"),
+    expected_fsync_order = [
         os.path.realpath(target),
-    }
-    assert expected_fsync_dirs.issubset(set(opened_paths))
-    assert len(fsynced_fds) >= 4
+        os.path.realpath(existing_tmp / "deep" / "run-001"),
+        os.path.realpath(existing_tmp / "deep"),
+        os.path.realpath(existing_tmp),
+        os.path.realpath(tmp_path),
+    ]
+    mkdir_indices = [i for i, ev in enumerate(events) if ev[0] == "mkdir"]
+    fsync_events = [(i, ev[1]) for i, ev in enumerate(events) if ev[0] == "fsync_dir"]
+    assert mkdir_indices and fsync_events
+    assert max(mkdir_indices) < min(i for i, _ in fsync_events)
+    assert [p for _, p in fsync_events] == expected_fsync_order
 
     # Reject wrapper binaries in run_psql_apply
     for wrapper in ("docker", "docker-compose", "ssh"):
@@ -712,11 +741,17 @@ def test_ensure_durable_dir_fsyncs_all_ancestors_on_retry_and_mapping_validation
                 sql="SELECT 1;",
             )
 
-    # load_authoritative_mapping happy + extra universe code intersection + missing/conflicting CSV rejection
+    # load_authoritative_mapping happy + status='ok' filter + missing status header + extra universe code + conflicts
     u_csv = tmp_path / "universe.csv"
     l_csv = tmp_path / "export_log.csv"
-    u_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n999999.SZ,未导出股\n", encoding="utf-8")
-    l_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n", encoding="utf-8")
+    u_csv.write_text(
+        "code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n999999.SZ,未导出股\n999998.SZ,失败股\n",
+        encoding="utf-8",
+    )
+    l_csv.write_text(
+        "code,name,status\n000010.SZ,*ST美丽,ok\n000006.SZ,深振业Ａ,ok\n999998.SZ,失败股,failed\n",
+        encoding="utf-8",
+    )
     assert B.load_authoritative_mapping(u_csv, l_csv, expected_codes=None) == {
         "000010.SZ": "*ST美丽",
         "000006.SZ": "深振业Ａ",
@@ -727,9 +762,19 @@ def test_ensure_durable_dir_fsyncs_all_ancestors_on_retry_and_mapping_validation
     with pytest.raises(B.BackfillError, match="缺失"):
         B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ", "999999.SZ"})
     with pytest.raises(B.BackfillError, match="缺失"):
+        B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ", "999998.SZ"})
+    with pytest.raises(B.BackfillError, match="缺失"):
         B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ", "000858.SZ"})
 
-    l_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业A\n", encoding="utf-8")
+    l_no_status = tmp_path / "export_log_no_status.csv"
+    l_no_status.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n", encoding="utf-8")
+    with pytest.raises(B.BackfillError, match="status|列名"):
+        B.load_authoritative_mapping(u_csv, l_no_status, expected_codes={"000010.SZ", "000006.SZ"})
+
+    l_csv.write_text(
+        "code,name,status\n000010.SZ,*ST美丽,ok\n000006.SZ,深振业A,ok\n",
+        encoding="utf-8",
+    )
     with pytest.raises(B.BackfillError, match="不一致|冲突"):
         B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ"})
 
@@ -805,3 +850,267 @@ def test_target_dir_allows_publish_import_lock_untouched(tmp_path: Path) -> None
     lock_file.symlink_to(tmp_path / "elsewhere")
     with pytest.raises(B.BackfillError, match="软链接|普通文件"):
         B.verify_disk_backfill(target_dir=target_dir, expected_rows=expected_new)
+
+
+# ===== 8. 路径遍历 / 目录别名防线 + 会话优先级 + 不变行分类 =====
+
+
+def test_rejects_traversal_and_mismatched_paths_across_pipeline(tmp_path: Path) -> None:
+    target_dir = tmp_path / "training-sets"
+    target_dir.mkdir()
+    rows, mapping, _ = _seed_target_fixtures(target_dir)
+
+    evil_zip = target_dir / rows[0].file_path
+    with pytest.raises(B.BackfillError, match="stock_code"):
+        B.repack_one_zip(
+            evil_zip,
+            tmp_path / "out.zip",
+            stock_code="../evil",
+            new_stock_name="*ST美丽",
+            expected_old_crc32=rows[0].content_hash,
+            expected_old_stock_name=rows[0].stock_name,
+            expected_start_datetime=rows[0].start_datetime,
+            expected_end_datetime=rows[0].end_datetime,
+        )
+
+    bad_row = B.PgRow(
+        id=rows[0].id,
+        stock_code="../evil",
+        stock_name="../evil",
+        start_datetime=rows[0].start_datetime,
+        end_datetime=rows[0].end_datetime,
+        schema_version=3,
+        file_path="../evil.zip",
+        content_hash=rows[0].content_hash,
+    )
+    with pytest.raises(B.BackfillError, match="stock_code"):
+        B.prepare_backfill(
+            existing_ancestor=tmp_path,
+            target_dir=target_dir,
+            run_dir=tmp_path / ".backfill-tmp" / "run-evil-code",
+            backup_dir=tmp_path / "backups" / "bak-evil-code",
+            pg_rows=[bad_row, rows[1], rows[2]],
+            mapping=mapping,
+        )
+
+    mismatch_row = B.PgRow(
+        id=rows[0].id,
+        stock_code=rows[0].stock_code,
+        stock_name=rows[0].stock_name,
+        start_datetime=rows[0].start_datetime,
+        end_datetime=rows[0].end_datetime,
+        schema_version=3,
+        file_path=rows[1].file_path,
+        content_hash=rows[0].content_hash,
+    )
+    with pytest.raises(B.BackfillError, match="file_path"):
+        B.prepare_backfill(
+            existing_ancestor=tmp_path,
+            target_dir=target_dir,
+            run_dir=tmp_path / ".backfill-tmp" / "run-evil-path",
+            backup_dir=tmp_path / "backups" / "bak-evil-path",
+            pg_rows=[mismatch_row, rows[1], rows[2]],
+            mapping=mapping,
+        )
+
+    with pytest.raises(B.BackfillError, match="file_path"):
+        B.verify_disk_backfill(
+            target_dir=target_dir,
+            expected_rows=[
+                {
+                    "file_path": "../evil.zip",
+                    "stock_code": rows[0].stock_code,
+                    "stock_name": mapping[rows[0].stock_code],
+                    "start_datetime": rows[0].start_datetime,
+                    "end_datetime": rows[0].end_datetime,
+                    "content_hash": rows[0].content_hash,
+                }
+            ],
+        )
+
+    # Tampered manifest file_path rejected before touching files or PG
+    run_dir = tmp_path / ".backfill-tmp" / "run-manifest-tamper"
+    backup_dir = tmp_path / "backups" / "bak-manifest-tamper"
+    B.prepare_backfill(
+        existing_ancestor=tmp_path,
+        target_dir=target_dir,
+        run_dir=run_dir,
+        backup_dir=backup_dir,
+        pg_rows=rows,
+        mapping=mapping,
+    )
+    snap_before = _snapshot_tree(target_dir)
+    manifest_path = run_dir / "backfill_manifest.json"
+    tampered = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tampered["items"][0]["file_path"] = "../outside.zip"
+    manifest_path.write_text(json.dumps(tampered, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    with pytest.raises(B.BackfillError, match="file_path"):
+        B.apply_backfill(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            pg_query_state_fn=lambda: [],
+            pg_exec_fn=lambda _sql: pytest.fail("must not execute SQL"),
+        )
+    with pytest.raises(B.BackfillError, match="file_path"):
+        B.restore_backup(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            confirm_pg_is_old=True,
+            pg_query_activity_fn=lambda: 0,
+            pg_query_state_fn=lambda: [],
+        )
+    assert _snapshot_tree(target_dir) == snap_before
+
+
+def test_rejects_symlink_or_aliased_dirs_with_zero_mutations(tmp_path: Path) -> None:
+    target_dir = tmp_path / "training-sets"
+    target_dir.mkdir()
+    rows, mapping, _ = _seed_target_fixtures(target_dir)
+    run_dir = tmp_path / ".backfill-tmp" / "run-alias"
+    backup_dir = tmp_path / "backups" / "bak-alias"
+    manifest = B.prepare_backfill(
+        existing_ancestor=tmp_path,
+        target_dir=target_dir,
+        run_dir=run_dir,
+        backup_dir=backup_dir,
+        pg_rows=rows,
+        mapping=mapping,
+    )
+    snap_t = _snapshot_tree(target_dir)
+    snap_b = _snapshot_tree(backup_dir)
+    pg_old = [
+        {"id": it["id"], "stock_name": it["old_stock_name"], "content_hash": it["old_content_hash"]}
+        for it in manifest["items"]
+    ]
+
+    # Case A: replace staging_dir with a symlink to target_dir -> apply_backfill rejects with 0 mutations
+    staging_dir = run_dir / "repacked"
+    saved_staging = run_dir / "repacked.saved"
+    staging_dir.rename(saved_staging)
+    staging_dir.symlink_to(target_dir)
+    with pytest.raises(B.BackfillError, match="staging_dir|软链接"):
+        B.apply_backfill(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            pg_query_state_fn=lambda: pg_old,
+            pg_exec_fn=lambda _sql: pytest.fail("must not execute SQL"),
+        )
+    staging_dir.unlink()
+    saved_staging.rename(staging_dir)
+
+    # Case B: replace backup_dir with a symlink to target_dir -> apply & restore reject with 0 mutations
+    saved_backup = tmp_path / "backups" / "bak-saved"
+    backup_dir.rename(saved_backup)
+    backup_dir.symlink_to(target_dir)
+    with pytest.raises(B.BackfillError, match="backup_dir|软链接"):
+        B.apply_backfill(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            pg_query_state_fn=lambda: pg_old,
+            pg_exec_fn=lambda _sql: pytest.fail("must not execute SQL"),
+        )
+    with pytest.raises(B.BackfillError, match="backup_dir|软链接"):
+        B.restore_backup(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            confirm_pg_is_old=True,
+            pg_query_activity_fn=lambda: 0,
+            pg_query_state_fn=lambda: pg_old,
+        )
+    backup_dir.unlink()
+    saved_backup.rename(backup_dir)
+    assert _snapshot_tree(target_dir) == snap_t
+    assert _snapshot_tree(backup_dir) == snap_b
+
+
+def test_restore_backup_and_check_pg_state_enforce_session_gate_before_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target_dir = tmp_path / "training-sets"
+    target_dir.mkdir()
+    rows, mapping, _ = _seed_target_fixtures(target_dir)
+    run_dir = tmp_path / ".backfill-tmp" / "run-sess"
+    backup_dir = tmp_path / "backups" / "bak-sess"
+    manifest = B.prepare_backfill(
+        existing_ancestor=tmp_path,
+        target_dir=target_dir,
+        run_dir=run_dir,
+        backup_dir=backup_dir,
+        pg_rows=rows,
+        mapping=mapping,
+    )
+    snap_t = _snapshot_tree(target_dir)
+    pg_old = [
+        {"id": it["id"], "stock_name": it["old_stock_name"], "content_hash": it["old_content_hash"]}
+        for it in manifest["items"]
+    ]
+
+    state_called = {"n": 0}
+    with pytest.raises(B.BackfillError, match="kline_backfill_apply"):
+        B.restore_backup(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            confirm_pg_is_old=True,
+            pg_query_activity_fn=lambda: 1,
+            pg_query_state_fn=lambda: state_called.__setitem__("n", state_called["n"] + 1) or pg_old,
+        )
+    assert state_called["n"] == 0
+    assert _snapshot_tree(target_dir) == snap_t
+
+    # CLI check-pg-state queries activity strictly before PG state and reports safe_to_restore
+    sql_calls: list[str] = []
+    json_lines = "\n".join(json.dumps(r, ensure_ascii=False) for r in pg_old) + "\n"
+
+    def _fake_run_psql(*, sql: str, **_kwargs) -> str:
+        sql_calls.append(sql)
+        if "pg_stat_activity" in sql:
+            return " 1 \n"
+        return json_lines
+
+    monkeypatch.setattr(B, "_run_psql_raw", _fake_run_psql)
+    assert B.main(["check-pg-state", "--run-dir", str(run_dir)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "pg_stat_activity" in sql_calls[0]
+    assert "public.training_sets" in sql_calls[1]
+    assert out == {
+        "active_backfill_sessions": 1,
+        "state": "all_old",
+        "pg_rows": 3,
+        "safe_to_restore": False,
+    }
+
+
+def test_classify_pg_state_and_psql_json_newline_parsing() -> None:
+    manifest = {
+        "items": [
+            {"id": 1, "old_stock_name": "万科Ａ", "old_content_hash": "11111111", "new_stock_name": "万科Ａ", "new_content_hash": "11111111"},
+            {"id": 2, "old_stock_name": "000010.SZ", "old_content_hash": "22222222", "new_stock_name": "*ST美丽", "new_content_hash": "aaaaaaaa"},
+        ]
+    }
+    assert B.classify_pg_state(
+        [
+            {"id": 1, "stock_name": "万科Ａ", "content_hash": "11111111"},
+            {"id": 2, "stock_name": "000010.SZ", "content_hash": "22222222"},
+        ],
+        manifest,
+    ) == "all_old"
+    assert B.classify_pg_state(
+        [
+            {"id": 1, "stock_name": "万科Ａ", "content_hash": "11111111"},
+            {"id": 2, "stock_name": "*ST美丽", "content_hash": "aaaaaaaa"},
+        ],
+        manifest,
+    ) == "all_new"
+
+    # _query_psql_json_rows splits strictly on ASCII '\n', preserving Unicode line separators inside strings
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(psql_bin="/usr/bin/psql", pg_host="127.0.0.1", pg_port=5433, pg_user="k", pg_db="d")
+    orig_raw = B._run_psql_raw
+    try:
+        B._run_psql_raw = lambda **_kw: '{"id":1,"name":"A\\u2028B"}\n{"id":2,"name":"C"}\n'
+        parsed = B._query_psql_json_rows(args, {}, "SELECT 1;")
+        assert parsed == [{"id": 1, "name": "A\u2028B"}, {"id": 2, "name": "C"}]
+    finally:
+        B._run_psql_raw = orig_raw
