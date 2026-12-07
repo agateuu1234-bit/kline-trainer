@@ -343,6 +343,17 @@ struct ChartIndicatorConfigTests {
         #expect(naked.main.effectiveSuperTrend == nil)
         #expect(naked.main.effectiveVWAP == nil)
         #expect(naked.main.sar.isEnabled == true)
+
+        #expect(MemoryLayout<MainChartIndicatorConfig>.size == MemoryLayout<Int>.size)
+        #expect(MemoryLayout<SubChartIndicatorParams>.size == MemoryLayout<Int>.size)
+        #expect(MemoryLayout<ChartIndicatorConfig>.stride <= 32)
+        #expect(MemoryLayout<AppSettings>.stride <= 256)
+
+        var cowCopy = cfg
+        cowCopy.main.nakedMode.toggle()
+        cowCopy.subChartParams.macd.fast += 1
+        #expect(cowCopy.main.nakedMode != cfg.main.nakedMode)
+        #expect(cowCopy.subChartParams.macd.fast != cfg.subChartParams.macd.fast)
     }
 
     @Test("单指标重置仅还原目标指标，不影响其余主副图与槽位绑定")

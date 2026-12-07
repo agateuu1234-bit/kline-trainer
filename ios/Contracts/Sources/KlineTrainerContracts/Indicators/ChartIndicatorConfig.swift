@@ -55,20 +55,7 @@ public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, I
 }
 
 public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
-    public var nakedMode: Bool
-    public var maLines: [MovingAverageLineConfig]
-    public var emaLines: [MovingAverageLineConfig]
-    public var wmaLines: [MovingAverageLineConfig]
-    public var temaLines: [MovingAverageLineConfig]
-    public var hmaLines: [MovingAverageLineConfig]
-    public var boll: BOLLConfig
-    public var bbi: BBIConfig
-    public var sar: SARConfig
-    public var superTrend: SuperTrendConfig
-    public var kc: KCConfig
-    public var dc: DCConfig
-    public var env: ENVConfig
-    public var vwap: VWAPConfig
+    var box: IndicatorCoWBox<MainChartIndicatorStorage>
 
     public static let defaultMASlots: [MovingAverageLineConfig] = [
         MovingAverageLineConfig(slotIndex: 0, isEnabled: false, period: 5, colorIndex: 0),
@@ -141,20 +128,24 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         env: ENVConfig = .default,
         vwap: VWAPConfig = .default
     ) {
-        self.nakedMode = nakedMode
-        self.maLines = maLines
-        self.emaLines = emaLines
-        self.wmaLines = wmaLines
-        self.temaLines = temaLines
-        self.hmaLines = hmaLines
-        self.boll = boll
-        self.bbi = bbi
-        self.sar = sar
-        self.superTrend = superTrend
-        self.kc = kc
-        self.dc = dc
-        self.env = env
-        self.vwap = vwap
+        self.box = IndicatorCoWBox(
+            MainChartIndicatorStorage(
+                nakedMode: nakedMode,
+                maLines: maLines,
+                emaLines: emaLines,
+                wmaLines: wmaLines,
+                temaLines: temaLines,
+                hmaLines: hmaLines,
+                boll: boll,
+                bbi: bbi,
+                sar: sar,
+                superTrend: superTrend,
+                kc: kc,
+                dc: dc,
+                env: env,
+                vwap: vwap
+            )
+        )
     }
 
     public var effectiveMALines: [MovingAverageLineConfig] { nakedMode ? [] : maLines.filter(\.isEnabled) }
@@ -301,28 +292,7 @@ public enum SubChartIndicatorType: String, Equatable, Hashable, Codable, Sendabl
 }
 
 public struct SubChartIndicatorParams: Equatable, Hashable, Codable, Sendable {
-    public var vol: VOLParams
-    public var macd: MACDParams
-    public var kdj: KDJParams
-    public var rsi: RSIParams
-    public var wr: WRParams
-    public var atr: ATRParams
-    public var obv: OBVParams
-    public var cci: CCIParams
-    public var dmi: DMIParams
-    public var bias: BIASParams
-    public var dma: DMAParams
-    public var trix: TRIXParams
-    public var mtm: MTMParams
-    public var roc: ROCParams
-    public var stochRSI: StochRSIParams
-    public var vr: VRParams
-    public var mfi: MFIParams
-    public var cmf: CMFParams
-    public var psy: PSYParams
-    public var arbr: ARBRParams
-    public var cr: CRParams
-    public var emv: EMVParams
+    var box: IndicatorCoWBox<SubChartIndicatorStorage>
 
     public static let `default` = SubChartIndicatorParams(
         vol: .default, macd: .default, kdj: .default, rsi: .default, wr: .default, atr: .default, obv: .default
@@ -352,12 +322,16 @@ public struct SubChartIndicatorParams: Equatable, Hashable, Codable, Sendable {
         cr: CRParams = .default,
         emv: EMVParams = .default
     ) {
-        self.vol = vol; self.macd = macd; self.kdj = kdj; self.rsi = rsi
-        self.wr = wr; self.atr = atr; self.obv = obv; self.cci = cci
-        self.dmi = dmi; self.bias = bias; self.dma = dma; self.trix = trix
-        self.mtm = mtm; self.roc = roc; self.stochRSI = stochRSI; self.vr = vr
-        self.mfi = mfi; self.cmf = cmf; self.psy = psy; self.arbr = arbr
-        self.cr = cr; self.emv = emv
+        self.box = IndicatorCoWBox(
+            SubChartIndicatorStorage(
+                vol: vol, macd: macd, kdj: kdj, rsi: rsi,
+                wr: wr, atr: atr, obv: obv, cci: cci,
+                dmi: dmi, bias: bias, dma: dma, trix: trix,
+                mtm: mtm, roc: roc, stochRSI: stochRSI, vr: vr,
+                mfi: mfi, cmf: cmf, psy: psy, arbr: arbr,
+                cr: cr, emv: emv
+            )
+        )
     }
 
     public func normalized() -> SubChartIndicatorParams {
