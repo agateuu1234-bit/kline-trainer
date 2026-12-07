@@ -66,7 +66,7 @@ struct IndicatorLineStylePicker: View {
 
     private var popoverContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            popoverHeader(title: "\(title)样式") { isPresented = false }
+            StylePopoverHeader(title: "\(title)样式") { isPresented = false }
             lineSection("线色") {
                 IndicatorColorPickerSection(
                     selectedSlotIndex: style.colorIndex,
@@ -234,7 +234,7 @@ struct IndicatorPointStylePicker: View {
     private var pointPopoverContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                popoverHeader(title: "\(title)样式") { isPresented = false }
+                StylePopoverHeader(title: "\(title)样式") { isPresented = false }
                 pointColorSection(
                     title: "多头颜色",
                     selectedIndex: style.bullishColorIndex,
@@ -372,12 +372,17 @@ private struct IndicatorLineSampleShape: View {
     }
 }
 
-private func popoverHeader(title: String, onDone: @escaping () -> Void) -> some View {
-    HStack {
-        Text(title)
-            .font(.system(size: 13.5, weight: .bold))
-        Spacer()
-        Button("完成", action: onDone)
-            .font(.system(size: 13, weight: .semibold))
+private struct StylePopoverHeader: View {
+    let title: String
+    let onDone: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 13.5, weight: .bold))
+            Spacer()
+            Button("完成", action: onDone)
+                .font(.system(size: 13, weight: .semibold))
+        }
     }
 }
