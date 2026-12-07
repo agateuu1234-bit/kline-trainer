@@ -55,6 +55,7 @@ _WRAPPER_BIN_NAMES = frozenset(
         "timeout",
     }
 )
+_ALLOWED_TARGET_SIDECAR_FILES = frozenset({".publish_import.lock"})
 _CSV_COLUMNS = (
     "id",
     "stock_code",
@@ -879,16 +880,28 @@ def run_psql_apply(
     )
 
 
+def _list_target_entries_for_check(target_dir: Path) -> list[str]:
+    """List ``target_dir`` package filenames while rejecting ``.tmp`` and preserving known lockfiles."""
+    names: list[str] = []
+    for entry in target_dir.iterdir():
+        if entry.name.endswith(".tmp"):
+            raise BackfillError(f"target_dir 存在未清理的 .tmp 文件: {entry.name}")
+        if entry.name in _ALLOWED_TARGET_SIDECAR_FILES:
+            if not entry.is_file() or entry.is_symlink():
+                raise BackfillError(
+                    f"target_dir 允许的旁路文件 {entry.name} 必须是普通文件而非软链接/目录"
+                )
+            continue
+        names.append(entry.name)
+    return sorted(names)
+
+
 def _check_apply_preflight_files(
     target_dir: Path, manifest: dict, staging_dir: Path, backup_dir: Path
 ) -> None:
     """Verify no stray ``.tmp``, exact target set, and CRC32 integrity of backup & staged ZIPs."""
-    for entry in target_dir.iterdir():
-        if entry.name.endswith(".tmp"):
-            raise BackfillError(f"target_dir 存在未清理的 .tmp 文件: {entry.name}")
-
     expected_names = sorted(it["file_path"] for it in manifest["items"])
-    actual_names = sorted(p.name for p in target_dir.iterdir())
+    actual_names = _list_target_entries_for_check(target_dir)
     if actual_names != expected_names:
         raise BackfillError(
             f"target_dir 文件集合与 manifest 不一致 (实际={len(actual_names)}, 期望={len(expected_names)})"
@@ -985,7 +998,7 @@ def verify_disk_backfill(
         raise BackfillError("expected_rows 不能为空")
 
     expected_names = sorted(r["file_path"] for r in expected_rows)
-    actual_entries = sorted(p.name for p in target_dir.iterdir())
+    actual_entries = _list_target_entries_for_check(target_dir)
     if actual_entries != expected_names:
         raise BackfillError(
             f"target_dir 文件集合或残留临时文件异常: 实得 {len(actual_entries)} 个，期望 {len(expected_names)} 个"

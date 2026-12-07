@@ -732,3 +732,76 @@ def test_ensure_durable_dir_fsyncs_all_ancestors_on_retry_and_mapping_validation
     l_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业A\n", encoding="utf-8")
     with pytest.raises(B.BackfillError, match="不一致|冲突"):
         B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ"})
+
+
+def test_target_dir_allows_publish_import_lock_untouched(tmp_path: Path) -> None:
+    target_dir = tmp_path / "training-sets"
+    target_dir.mkdir()
+    rows, mapping, _ = _seed_target_fixtures(target_dir)
+    lock_file = target_dir / ".publish_import.lock"
+    lock_file.write_bytes(b"")
+    os.chmod(lock_file, 0o755)
+    lock_ino_before = lock_file.stat().st_ino
+
+    run_dir = tmp_path / ".backfill-tmp" / "run-lock"
+    backup_dir = tmp_path / "backups" / "bak-lock"
+    manifest = B.prepare_backfill(
+        existing_ancestor=tmp_path,
+        target_dir=target_dir,
+        run_dir=run_dir,
+        backup_dir=backup_dir,
+        pg_rows=rows,
+        mapping=mapping,
+        workers=2,
+    )
+    assert not (backup_dir / ".publish_import.lock").exists()
+
+    pg_state = [
+        {"id": it["id"], "stock_name": it["old_stock_name"], "content_hash": it["old_content_hash"]}
+        for it in manifest["items"]
+    ]
+
+    def _exec_pg(_sql: str) -> None:
+        pg_state[:] = [
+            {"id": it["id"], "stock_name": it["new_stock_name"], "content_hash": it["new_content_hash"]}
+            for it in manifest["items"]
+        ]
+
+    assert (
+        B.apply_backfill(
+            target_dir=target_dir,
+            run_dir=run_dir,
+            pg_query_state_fn=lambda: list(pg_state),
+            pg_exec_fn=_exec_pg,
+        )
+        == "applied"
+    )
+    assert lock_file.is_file() and not lock_file.is_symlink()
+    assert lock_file.stat().st_ino == lock_ino_before
+    assert lock_file.read_bytes() == b""
+
+    expected_new = [
+        {
+            "file_path": it["file_path"],
+            "stock_code": it["stock_code"],
+            "stock_name": it["new_stock_name"],
+            "start_datetime": it["start_datetime"],
+            "end_datetime": it["end_datetime"],
+            "content_hash": it["new_content_hash"],
+        }
+        for it in manifest["items"]
+    ]
+    assert B.verify_disk_backfill(target_dir=target_dir, expected_rows=expected_new)["verified_count"] == 3
+
+    # Unexpected stray non-lock file still rejected
+    stray = target_dir / "stray.txt"
+    stray.write_text("bad", encoding="utf-8")
+    with pytest.raises(B.BackfillError, match="文件集合"):
+        B.verify_disk_backfill(target_dir=target_dir, expected_rows=expected_new)
+    stray.unlink()
+
+    # Symlink .publish_import.lock rejected
+    lock_file.unlink()
+    lock_file.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(B.BackfillError, match="软链接|普通文件"):
+        B.verify_disk_backfill(target_dir=target_dir, expected_rows=expected_new)
