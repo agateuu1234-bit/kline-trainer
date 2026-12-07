@@ -194,6 +194,7 @@ public final class KLineView: UIView {
                      editingTextDrawingID: renderState.editingTextDrawingID,
                      timeRulerDays: renderState.timeRulerDays,
                      nodelessDragPreview: renderState.nodelessDragPreview,
+                     ghostDrawingIDs: renderState.ghostDrawingIDs,
                      tools: Self.drawingTools)
         drawMarkers(ctx: ctx, viewport: renderState.viewport, mapper: mapper,
                     markers: renderState.markers, resolvedMarkers: renderState.resolvedMarkers,
@@ -214,6 +215,7 @@ public final class KLineView: UIView {
                            scheme: scheme,
                            selectedDrawingID: renderState.selectedDrawingID,
                            selectedNodeIndex: renderState.selectedNodeIndex,
+                           selectedDrawingIsReadOnly: renderState.selectedDrawingIsReadOnly,
                            tools: Self.drawingTools)
         if !renderState.pendingAnchors.isEmpty {
             drawPendingDrawing(ctx: ctx, mapper: mapper, pendingAnchors: renderState.pendingAnchors,

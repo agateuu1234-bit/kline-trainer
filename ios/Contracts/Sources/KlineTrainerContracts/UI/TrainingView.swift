@@ -140,7 +140,7 @@ public struct TrainingView: View {
     // showsTradeButtons（不受本谓词影响）。
     // D26/codex R22-high：原 showsDrawingTools 同时门控浮动钮与 activePanel 高亮 → 拆成两个谓词。
     // 浮动钮只在复盘（训练/replay 改用「画图」钮 + 两行底栏）。
-    private var showsFloatingDrawingTool: Bool { engine.flow.mode == .review }
+    private var showsDrawingShell: Bool { showsTradeButtons || engine.flow.mode == .review }
     // activePanel 红框**保留原语义**（showsTradeButtons || review）——绝不可改 review-only，
     // 否则训练/replay 丢掉「当前对哪个面板下单」的唯一提示（下错面板 autosave 不可逆）。
     private var showsActivePanelHighlight: Bool { showsTradeButtons || engine.flow.mode == .review }
@@ -163,7 +163,7 @@ public struct TrainingView: View {
     // tap 都被 ChartContainerView.handleDrawingTap 拒收（session.shield[k] ?? .unshielded 读到的是
     // .pending），复盘画线永久失效。收敛为单一定义：ChartPanelsContainer 与三个 onChange（见
     // syncPanelShields()）都读这一处。
-    private var stylePanelWillBeVisible: Bool { showsTradeButtons && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive }
+    private var stylePanelWillBeVisible: Bool { showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive && !DrawingEditRouter.isReadOnlySelection(engine: engine) }
     private func toggleDrawing() {
         // 交易边界（codex rebased-R1-high）：进/出画线**同步**作废未确认买卖框——不依赖会被 SwiftUI
         // coalesce 掉的 .onChange（drawingModeActive 若在一次 update 内 false→true→false，onChange 看不到净变化）。
@@ -337,11 +337,6 @@ public struct TrainingView: View {
             Text("复盘进度未能写入。可重试，或放弃本次复盘改动退出（已保存的复盘存档不受影响）。")
         }
         .toastOverlay(toast.message)             // §B.1 复用呈现壳（消费 ToastState.message）
-        .overlay(alignment: .topLeading) {
-            if showsFloatingDrawingTool {          // 只复盘（训练/replay 用「画图」钮）
-                DrawingToolFloatingView(isDrawingActive: isDrawingActive, onToggleTool: toggleDrawing)
-            }
-        }
     }
 
     /// body 前半段（拆分见 body 顶部注释）：主内容 VStack + 全部 onAppear/onChange 中继。
@@ -349,68 +344,94 @@ public struct TrainingView: View {
         VStack(spacing: 0) {
             topBar
             chartPanels
-            if showsTradeButtons {
-                if isDrawingActive {
-                    if DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
-                        PolylineDraftBottomBar(
-                            cancelEnabled: DrawingEditRouter.canCancelPolylineDraft(engine: engine),
-                            finishEnabled: DrawingEditRouter.canFinishPolylineDraft(engine: engine),
-                            undoEnabled: DrawingEditRouter.canUndoPolylineAnchor(engine: engine),
-                            redoEnabled: DrawingEditRouter.canRedoPolylineAnchor(engine: engine),
-                            onCancel: { DrawingEditRouter.cancelPolylineDraft(engine: engine) },
-                            onFinish: { DrawingEditRouter.finishPolylineDraft(engine: engine) },
-                            onUndo: { DrawingEditRouter.undoPolylineAnchor(engine: engine) },
-                            onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) }
-                        )
-                    } else {
-                        DrawingBottomBar(typeRowExpanded: Binding(
-                            get: { typeRowExpanded },
-                            set: { newValue in
-                                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                drawingSettingsPresented = false
-                                typeRowExpanded = newValue
-                            }
-                        ),
-                                         lockEnabled: DrawingEditRouter.lockButtonEnabled(engine: engine),
-                                         lockIsOn: DrawingEditRouter.lockIsOn(engine: engine),
-                                         onToggleLock: {
-                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                             drawingSettingsPresented = false
-                                             DrawingEditRouter.toggleLockSelected(engine: engine)
-                                         },
-                                         deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine),
-                                         onDelete: { if DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine) { confirmingDeletePolylineNode = true } else { confirmingDeleteDrawing = true } },
-                                         undoEnabled: DrawingEditRouter.undoButtonEnabled(engine: engine),
-                                         onUndo: {
-                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                             drawingSettingsPresented = false
-                                             DrawingEditRouter.undo(engine: engine)
-                                         },
-                                         redoEnabled: DrawingEditRouter.redoButtonEnabled(engine: engine),
-                                         onRedo: {
-                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                             drawingSettingsPresented = false
-                                             DrawingEditRouter.redo(engine: engine)
-                                         },
-                                         settingsEnabled: DrawingEditRouter.drawingSettingsEnabled(engine: engine),
-                                         onToggleSettings: {
-                                             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                                             drawingSettingsPresented.toggle()
-                                         })
-                    }
+            if showsDrawingShell && isDrawingActive {
+                if DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
+                    PolylineDraftBottomBar(
+                        cancelEnabled: DrawingEditRouter.canCancelPolylineDraft(engine: engine),
+                        finishEnabled: DrawingEditRouter.canFinishPolylineDraft(engine: engine),
+                        undoEnabled: DrawingEditRouter.canUndoPolylineAnchor(engine: engine),
+                        redoEnabled: DrawingEditRouter.canRedoPolylineAnchor(engine: engine),
+                        onCancel: { DrawingEditRouter.cancelPolylineDraft(engine: engine) },
+                        onFinish: { DrawingEditRouter.finishPolylineDraft(engine: engine) },
+                        onUndo: { DrawingEditRouter.undoPolylineAnchor(engine: engine) },
+                        onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) }
+                    )
                 } else {
-                    TradeActionBar(
-                        content: TradeActionBarContent(price: engine.currentPrice),
-                        upperPeriod: engine.upperPanel.period,
-                        lowerPeriod: engine.lowerPanel.period,
-                        activePanel: $activePanel,
-                        buyEnabled: engine.buyEnabled,
-                        sellEnabled: engine.sellEnabled,
-                        holdLabel: engine.position.shares > 0 ? "持有" : "观察",
-                        onBuy:  { tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
-                        onSell: { tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
-                        onHold: { engine.holdOrObserve(panel: activePanel) })
+                    DrawingBottomBar(typeRowExpanded: Binding(
+                        get: { typeRowExpanded },
+                        set: { newValue in
+                            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                            drawingSettingsPresented = false
+                            typeRowExpanded = newValue
+                        }
+                    ),
+                                     typeEnabled: DrawingEditRouter.typeButtonEnabled(engine: engine),
+                                     lockEnabled: DrawingEditRouter.lockButtonEnabled(engine: engine),
+                                     lockIsOn: DrawingEditRouter.lockIsOn(engine: engine),
+                                     onToggleLock: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.toggleLockSelected(engine: engine)
+                                     },
+                                     deleteEnabled: DrawingEditRouter.deleteButtonEnabled(engine: engine),
+                                     onDelete: { if DrawingEditRouter.shouldOfferSingleNodeDelete(engine: engine) { confirmingDeletePolylineNode = true } else { confirmingDeleteDrawing = true } },
+                                     undoEnabled: DrawingEditRouter.undoButtonEnabled(engine: engine),
+                                     onUndo: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.undo(engine: engine)
+                                     },
+                                     redoEnabled: DrawingEditRouter.redoButtonEnabled(engine: engine),
+                                     onRedo: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.redo(engine: engine)
+                                     },
+                                     showsHideKey: engine.flow.mode == .review,
+                                     hideKeyShowsUnhide: DrawingEditRouter.hideButtonShowsUnhide(engine: engine),
+                                     hideTapEnabled: DrawingEditRouter.hideButtonEnabled(engine: engine),
+                                     bulkHideMenuEnabled: DrawingEditRouter.bulkHideMenuEnabled(engine: engine),
+                                     hideAllOriginalsEnabled: DrawingEditRouter.hideAllOriginalsEnabled(engine: engine),
+                                     restoreAllOriginalsEnabled: DrawingEditRouter.restoreAllOriginalsEnabled(engine: engine),
+                                     revealHiddenOriginalsEnabled: DrawingEditRouter.revealHiddenOriginalsEnabled(engine: engine),
+                                     revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals,
+                                     onToggleHide: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.toggleHideSelectedOriginal(engine: engine)
+                                     },
+                                     onHideAllOriginals: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.hideAllReviewOriginals(engine: engine)
+                                     },
+                                     onRestoreAllOriginals: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.restoreAllReviewOriginals(engine: engine)
+                                     },
+                                     onSetRevealingHiddenOriginals: { revealing in
+                                         drawingSettingsPresented = false
+                                         DrawingEditRouter.setRevealingHiddenOriginals(revealing, engine: engine)
+                                     },
+                                     settingsEnabled: DrawingEditRouter.drawingSettingsEnabled(engine: engine),
+                                     onToggleSettings: {
+                                         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                                         drawingSettingsPresented.toggle()
+                                     })
                 }
+            } else if showsTradeButtons {
+                TradeActionBar(
+                    content: TradeActionBarContent(price: engine.currentPrice),
+                    upperPeriod: engine.upperPanel.period,
+                    lowerPeriod: engine.lowerPanel.period,
+                    activePanel: $activePanel,
+                    buyEnabled: engine.buyEnabled,
+                    sellEnabled: engine.sellEnabled,
+                    holdLabel: engine.position.shares > 0 ? "持有" : "观察",
+                    onBuy:  { tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
+                    onSell: { tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
+                    onHold: { engine.holdOrObserve(panel: activePanel) })
             } else if showsReviewControls {
                 // B4：复盘控件条——仅 Review 可步进态显示（canAdvance && !canBuySell）。
                 // Task 8：训练底栏样式重设计——[上图|下图]分段器选中面板即「下一根」步进的目标面板。
@@ -429,7 +450,7 @@ public struct TrainingView: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .overlay(alignment: .bottomTrailing) {
             if drawingSettingsPresented,
-               showsTradeButtons,
+               showsDrawingShell,
                isDrawingActive,
                !DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
                 DrawingSettingsPopover(
@@ -514,6 +535,11 @@ public struct TrainingView: View {
         .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
             if isDragging { drawingSettingsPresented = false }
         }
+        // P5：仅监听只读选中布尔合取项（而非 selectedLayer/selectedDrawingID），防止 stylePanelVisible 保持 true→true 时
+        // 误调 syncPanelShields() 把两面板重新锁死在 .pending（画完线自动选中或切工具清选中时 ChartPanelsContainer 不重跑 .task(id:)）。
+        .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
+            syncPanelShields()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .active:
@@ -537,9 +563,8 @@ public struct TrainingView: View {
             }
         }
         .modifier(DrawingAutosaveTriggersModifier(engine: engine, lifecycle: lifecycle))
-        .onChange(of: engine.reviewDrawings.count) { _, _ in
-            // review-redesign Task 10：复盘新画线走 reviewDrawings（非 drawings），故上面那条 onChange 不触发；
-            // 镜像同款「画线即存」语义，改调 autosaveReview（Task 7）。非 review 模式下 reviewDrawings 恒不变，no-op。
+        .onChange(of: engine.reviewDrawingsRevision) { _, _ in
+            // P5：覆盖 reviewDrawings 新增/编辑/删除 与 hiddenOriginalIds 隐藏/恢复（全显/全隐 UI 覆盖不改它）。
             lifecycle.autosaveReview(engine: engine)
         }
         .onChange(of: lifecycle.coordinator.autosaveErrorGeneration) { _, _ in
@@ -596,23 +621,21 @@ public struct TrainingView: View {
                     } label: { Image(systemName: "chart.xyaxis.line") }
                         .accessibilityLabel("指标")
                         .accessibilityIdentifier("trainingIndicatorButton")
-                    Spacer().frame(width: showsTradeButtons ? 14 : 20)
+                    Spacer().frame(width: showsDrawingShell ? 14 : 20)
                 }
-                if showsTradeButtons && !isDrawingActive {
+                if showsDrawingShell && !isDrawingActive {
                     Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
                         .accessibilityLabel("画图")
                     Spacer().frame(width: 28)          // 与「结束」留明显间距，防误点
                 }
-                if showsTradeButtons {
-                    if isDrawingActive {
-                        Button("退出") { toggleDrawing() }      // 退出画线（非结束本局）
-                            .font(.callout)
-                            .accessibilityLabel("退出画线")
-                    } else {
-                        Button("结束") { confirmingEnd = true }
-                            .font(.callout).tint(.red)
-                            .accessibilityLabel("结束本局")
-                    }
+                if showsDrawingShell && isDrawingActive {
+                    Button("退出") { toggleDrawing() }      // 退出画线（非结束本局/复盘）
+                        .font(.callout)
+                        .accessibilityLabel("退出画线")
+                } else if showsTradeButtons {
+                    Button("结束") { confirmingEnd = true }
+                        .font(.callout).tint(.red)
+                        .accessibilityLabel("结束本局")
                 } else if isReview {
                     // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
                     Button("结束") {
@@ -724,7 +747,7 @@ public struct TrainingView: View {
                              },
                              onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
                              onTogglePosition: { stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom) },
-                             showsTextInputBar: showsTradeButtons && isDrawingActive && engine.drawingSession.isTextEditingActive,
+                             showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -957,8 +980,22 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
                     // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
                     //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
-                    .background(GeometryReader { g in Color.clear
-                        .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart"))) })
+                    .background(
+                        GeometryReader { g in
+                            Color.clear
+                                .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart")))
+                        }
+                        .id(stylePanelPosition)
+                    )
+                    // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
+                    // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
+                    // 杜绝 ⇅ 切换后 stylePanelChartFrame 滞留旧半区、在下面板留下隐形残留盾。
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named("chart"))
+                    } action: { newFrame in
+                        stylePanelChartFrame = newFrame
+                        refreshShields()
+                    }
                     // 离屏边距加在测量之后 → 只影响面板摆放位置，不进盾（无看不见的死条）。
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)

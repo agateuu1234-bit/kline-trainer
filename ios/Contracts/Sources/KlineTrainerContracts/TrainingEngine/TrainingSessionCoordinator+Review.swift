@@ -212,25 +212,35 @@ extension TrainingSessionCoordinator {
         }
     }
 
-    /// 提交复盘：saved = 当前 `reviewDrawings`，清 working；committed 基线前移。
+    /// 提交复盘：若严格为空（无复盘画线、无隐藏原线、无未知条/未知顶层负载），调用 `clearArchive`
+    /// 原子清除整行（同时清除「已复盘」与「复盘中」）；否则走 `commitSaved` 落盘保存。
     public func commitReview(engine: TrainingEngine) throws {
         guard let id = reviewState.recordId else { return }
         guard activeEngine === engine, engine.flow.mode == .review else {
             throw AppError.internalError(module: "review", detail: "terminal review write on stale/mismatched session")
         }
         let committedLossy = try engine.loadedReviewLossy.reconciled(currentKnown: engine.reviewDrawings)
-        try reviewArchiveRepo.commitSaved(
-            recordId: id,
-            lossy: committedLossy,
-            hiddenOriginalIds: engine.loadedReviewHiddenIds,
-            unknownTopLevel: engine.loadedReviewUnknownTopLevel
-        )
-        reviewState.committed = ReviewCommittedBaseline(
-            drawings: engine.reviewDrawings,
-            hiddenIds: engine.loadedReviewHiddenIds,
-            lossy: committedLossy,
-            unknownTopLevel: engine.loadedReviewUnknownTopLevel
-        )
+        let isStrictlyEmpty = engine.reviewDrawings.isEmpty
+            && engine.loadedReviewHiddenIds.isEmpty
+            && committedLossy.unknownRaw.isEmpty
+            && engine.loadedReviewUnknownTopLevel.isEmpty
+        if isStrictlyEmpty {
+            try reviewArchiveRepo.clearArchive(recordId: id)
+            reviewState.committed = .empty
+        } else {
+            try reviewArchiveRepo.commitSaved(
+                recordId: id,
+                lossy: committedLossy,
+                hiddenOriginalIds: engine.loadedReviewHiddenIds,
+                unknownTopLevel: engine.loadedReviewUnknownTopLevel
+            )
+            reviewState.committed = ReviewCommittedBaseline(
+                drawings: engine.reviewDrawings,
+                hiddenIds: engine.loadedReviewHiddenIds,
+                lossy: committedLossy,
+                unknownTopLevel: engine.loadedReviewUnknownTopLevel
+            )
+        }
     }
 
     /// 丢弃复盘工作态：清 working。
@@ -255,31 +265,35 @@ extension TrainingSessionCoordinator {
         }
     }
 
-    /// 复盘返回（drain → persistReviewWorkingIfChanged → endSession）。
+    /// 复盘返回（drain → persistReviewWorkingIfChanged → reset reveal override → endSession）。
     public func backReview(engine: TrainingEngine) async throws {
         await fenceAndDrainReviewAutosave()
         try persistReviewWorkingIfChanged(engine: engine)
+        engine.drawingSession.resetReviewRevealOverride()
         await endSession()
     }
 
-    /// 复盘保存结束（drain → commitReview → endSession）。
+    /// 复盘保存结束（drain → commitReview → reset reveal override → endSession）。
     public func endReviewSave(engine: TrainingEngine) async throws {
         await fenceAndDrainReviewAutosave()
         try commitReview(engine: engine)
+        engine.drawingSession.resetReviewRevealOverride()
         await endSession()
     }
 
-    /// 复盘丢弃结束（drain → discardReviewWorking → endSession）。
+    /// 复盘丢弃结束（drain → discardReviewWorking → reset reveal override → endSession）。
     public func endReviewDiscard(engine: TrainingEngine) async throws {
         await fenceAndDrainReviewAutosave()
         try discardReviewWorking(engine: engine)
+        engine.drawingSession.resetReviewRevealOverride()
         await endSession()
     }
 
-    /// 稳健放弃：drain → best-effort 清 working → 恒 endSession。
+    /// 稳健放弃：drain → best-effort 清 working → reset reveal override → 恒 endSession。
     public func abandonReview(engine: TrainingEngine) async {
         await fenceAndDrainReviewAutosave()
         try? discardReviewWorking(engine: engine)
+        engine.drawingSession.resetReviewRevealOverride()
         await endSession()
     }
 
@@ -345,6 +359,7 @@ extension TrainingSessionCoordinator {
             hiddenIds: context.reviewHiddenIds,
             unknownTopLevel: context.reviewUnknownTopLevel
         )
+        verified.engine.drawingSession.resetReviewRevealOverride()
         reviewState.beginSession(recordId: recordId, committed: context.committed)
         return verified.engine
     }

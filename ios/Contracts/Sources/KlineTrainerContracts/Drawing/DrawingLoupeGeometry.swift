@@ -24,6 +24,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let pendingAnchors: [DrawingAnchor]?
     public let pendingStyle: DrawingDefaultStyle?
     public let mainOverlayData: MainChartOverlayData?
+    public let ghostDrawingIDs: Set<DrawingID>
 
     public init(
         sourcePanel: PanelId,
@@ -44,7 +45,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         trailingBadgeText: String? = nil,
         pendingAnchors: [DrawingAnchor]? = nil,
         pendingStyle: DrawingDefaultStyle? = nil,
-        mainOverlayData: MainChartOverlayData? = nil
+        mainOverlayData: MainChartOverlayData? = nil,
+        ghostDrawingIDs: Set<DrawingID> = []
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -65,6 +67,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.pendingAnchors = pendingAnchors
         self.pendingStyle = pendingStyle
         self.mainOverlayData = mainOverlayData
+        self.ghostDrawingIDs = ghostDrawingIDs
     }
 }
 
@@ -196,7 +199,8 @@ public enum DrawingLoupeLayout {
         magnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
-        mainOverlayData: MainChartOverlayData? = nil
+        mainOverlayData: MainChartOverlayData? = nil,
+        ghostDrawingIDs: Set<DrawingID> = []
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus else { return nil }
         let previewDrawing = applyPayload(resolved.payload, anchorIndex: anchorIndex, to: draggingDrawing)
@@ -220,7 +224,8 @@ public enum DrawingLoupeLayout {
             showCycleVerticalGuide: focus.showCycleVerticalGuide,
             displayScale: displayScale,
             timeRulerDays: timeRulerDays,
-            mainOverlayData: mainOverlayData
+            mainOverlayData: mainOverlayData,
+            ghostDrawingIDs: ghostDrawingIDs
         )
     }
 
@@ -238,7 +243,8 @@ public enum DrawingLoupeLayout {
         magnification: CGFloat = DrawingDragSnap.defaultLoupeMagnification,
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
-        mainOverlayData: MainChartOverlayData? = nil
+        mainOverlayData: MainChartOverlayData? = nil,
+        ghostDrawingIDs: Set<DrawingID> = []
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus,
               basePendingAnchors.indices.contains(anchorIndex) else { return nil }
@@ -264,7 +270,8 @@ public enum DrawingLoupeLayout {
             timeRulerDays: timeRulerDays,
             pendingAnchors: updatedAnchors,
             pendingStyle: pendingStyle,
-            mainOverlayData: mainOverlayData
+            mainOverlayData: mainOverlayData,
+            ghostDrawingIDs: ghostDrawingIDs
         )
     }
 

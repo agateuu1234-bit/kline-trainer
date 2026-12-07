@@ -208,22 +208,48 @@ struct ChartContainerViewDrawingSessionTests {
         #expect(engine.drawings.isEmpty, "复盘新画线不得污染原训练线")
     }
 
-    @Test("D34 trust-boundary：复盘的**选择态** tap 不选中（否则可改写已归档 record 里的原训练线）")
+    @Test("P5 D213：复盘**选择态**按双层命中（.review 可选中并捕获拖动；.original 只读禁拖且不得写入原训练线）")
     func reviewModeNeverSelects() {
         let (engine, c, v) = makeReviewRig()
-        engine.toggleDrawingMode()
+        let m = CoordinateMapper(viewport: v.renderState.viewport, displayScale: v.traitCollection.displayScale)
         let p = mainChartPoint(v)
-        c.handleDrawingTapForTesting(at: p)                        // 先在画线态落一条，保证 p 上真有线可命中
-        #expect(engine.reviewDrawings.count == 1)                  // 前提成立（否则下面全是恒真）
+        let origYPrice = m.yToPrice(p.y + 30)
+        let orig = DrawingObject(
+            id: "ORIG_H",
+            toolType: .horizontal,
+            anchors: [DrawingAnchor(period: engine.upperPanel.period, candleIndex: 2, price: origYPrice)],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: engine.upperPanel.period
+        )
+        engine.injectDrawingsForTesting([orig])
+
+        engine.toggleDrawingMode()
+        c.handleDrawingTapForTesting(at: p)                        // 画线态落一条复盘线
+        #expect(engine.reviewDrawings.count == 1)
+        let reviewID = engine.reviewDrawings[0].id
         engine.drawingSession.setMode(.select)
         #expect(engine.drawingSession.mode == .select)
 
-        c.handleDrawingTapForTesting(at: p)                        // 同一点，选择态
+        // 点中 .review 线 → 授予 .review 层选中，且允许拖动候选
+        c.handleDrawingTapForTesting(at: p)
+        #expect(engine.drawingSession.selectedDrawingID == reviewID)
+        #expect(engine.drawingSession.selectedPanel == .upper)
+        #expect(engine.drawingSession.selectedLayer == .review)
+        c.captureNodeDragCandidateForTesting(at: p)
+        #expect(c.nodeDragCandidateForTesting?.drawingID == reviewID)
 
-        #expect(engine.drawingSession.selectedDrawingID == nil, "复盘不得获得选中能力（D34 trust-boundary）")
-        #expect(engine.drawingSession.selectedPanel == nil)
-        #expect(engine.reviewDrawings.count == 1, "选择态也不落锚：不得又画出第二条")
-        #expect(engine.drawings.isEmpty)
+        // 点中 .original 线 → 授予 .original 只读选中，但阻断节点拖动候选且不碰原训练线
+        let pOrig = CGPoint(x: p.x, y: m.priceToY(origYPrice))
+        c.handleDrawingTapForTesting(at: pOrig)
+        #expect(engine.drawingSession.selectedDrawingID == "ORIG_H")
+        #expect(engine.drawingSession.selectedPanel == .upper)
+        #expect(engine.drawingSession.selectedLayer == .original)
+        c.captureNodeDragCandidateForTesting(at: pOrig)
+        #expect(c.nodeDragCandidateForTesting == nil)
+        #expect(engine.drawings.count == 1)
+        #expect(engine.reviewDrawings.count == 1)
     }
 
     @Test("D37：选择态未命中 → 清空选中、且不落锚（先命中建立选中，再点空白处）")

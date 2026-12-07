@@ -186,4 +186,39 @@ struct DrawingNodeRendererTests {
         let noneSelected = renderSelected(marks, selectedNodeIndex: nil, scheme: .light)
         #expect(proxySelected == noneSelected, "代理标记不得绘制靶环")
     }
+
+    @Test("D212: drawReadOnly 在中心留白且圆环边缘与代理三角均绘成 #8E8E93 空心描边并裁剪到 frame")
+    func drawReadOnlyRendersHollowGrayRingsAndClippedProxyTriangles() {
+        var data = [UInt8](repeating: 0, count: Self.W * Self.H * 4)
+        let ctx = CGContext(
+            data: &data, width: Self.W, height: Self.H,
+            bitsPerComponent: 8, bytesPerRow: Self.W * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let marks: [DrawingNodeGeometry.NodeMark] = [
+            .real(index: 0, at: CGPoint(x: 400, y: 180)),
+            .proxy(index: 1, at: CGPoint(x: 0, y: 180), pointingLeft: true),
+            .real(index: 2, at: CGPoint(x: 500, y: 365)) // 超出 frame(360) 应被裁剪
+        ]
+        DrawingNodeRenderer.drawReadOnly(
+            ctx: ctx,
+            marks: marks,
+            clipTo: Self.frame,
+            diameter: DrawingNodeGeometry.visualDiameter
+        )
+
+        // 空心：圆心无墨，直径约 7 → 半径 ~3.5 处环周有 #8E8E93 像素
+        #expect(Self.pixel(data, x: 400, y: 180) == nil, "只读空心圆环中心不得有墨")
+        let ringPx = Self.pixel(data, x: 404, y: 180) ?? Self.pixel(data, x: 403, y: 180)
+        #expect(ringPx != nil, "只读圆环边缘应有像素")
+        if let px = ringPx {
+            let expected = CGFloat(0x8E) / 255.0
+            #expect(abs(px.r - expected) < 0.08 && abs(px.g - expected) < 0.08 && abs(px.b - (CGFloat(0x93) / 255.0)) < 0.08)
+        }
+        // 代理空心三角在框内确实描边
+        #expect(Self.columnInk(data, x: 6) > 0, "只读代理三角应在边框内侧有描边像素")
+        // 超出 frame.maxY 裁剪
+        #expect(Self.columnInk(data, x: 500) == 0, "超出 mainChartFrame 的只读节点必须被裁剪")
+    }
 }
