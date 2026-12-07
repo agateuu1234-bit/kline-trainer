@@ -8,7 +8,7 @@ struct IndicatorLegendFusedTopBarTests {
     func legacyTopBarUnchanged() {
         let items = [
             IndicatorLegendItem(text: "MA5:10.00", colorRole: .slot(0)),
-            IndicatorLegendItem(text: "MA10:10.50", colorRole: .slot(1)),
+            IndicatorLegendItem(text: "MA10:10.50", colorRole: .slot(1))
         ]
         let frame = CGRect(x: 0, y: 0, width: 390, height: 220)
         let band = IndicatorLegendLayout.resolveMainBand(
@@ -23,7 +23,7 @@ struct IndicatorLegendFusedTopBarTests {
     }
 
     @Test("Fused top bar allocates row 0 between leading 54pt reserve and trailing 32pt toggle, and computes overflow badge")
-    func fusedTopBarLayoutAndOverflow() {
+    func fusedTopBarLayoutAndOverflow() throws {
         let items = (1...12).map { IndicatorLegendItem(text: "MA\($0):123.45", colorRole: .slot(0)) }
         let frame = CGRect(x: 0, y: 0, width: 390, height: 220)
         let band = IndicatorLegendLayout.resolveMainBand(
@@ -37,8 +37,8 @@ struct IndicatorLegendFusedTopBarTests {
         #expect(band.topBarRect == CGRect(x: 0, y: 0, width: 390, height: 40))
         #expect(band.toggleIconRect == CGRect(x: 358, y: 0, width: 32, height: 24))
         #expect(band.hasOverflow == true)
-        #expect(band.overflowBadgeRect != nil)
-        #expect(band.topBarRect.contains(band.overflowBadgeRect!))
+        let badgeRect = try #require(band.overflowBadgeRect)
+        #expect(band.topBarRect.contains(badgeRect))
 
         // Row 0 respects leading 54 and trailing 32; Row 1 uses wider [6, 390-8]
         #expect(band.rows.count == 2)

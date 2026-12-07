@@ -173,8 +173,10 @@ public struct PeriodPaneConfig: Codable, Equatable, Sendable {
     }
 
     public func sortedLargeToSmall() -> PeriodPaneConfig {
-        var next = normalized()
-        next.enabledOrder = Self.allPeriodsLargeToSmall
+        let current = normalized()
+        let enabledSet = Set(current.enabledOrder)
+        var next = current
+        next.enabledOrder = Self.allPeriodsLargeToSmall.filter { enabledSet.contains($0) }
         return next.normalized()
     }
 

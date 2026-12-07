@@ -75,9 +75,8 @@ struct SessionPeriodPlannerTests {
         #expect(SessionPeriodPlanner.pairForReturningToDual(currentPeriod: .daily, preferredSide: .upper, order: [.daily]) == nil)
     }
 
-    @Test("resolveInitialSessionState handles fresh dual, fresh single, <2 available, legacy nil resume, and D1 saved resume")
-    func resolveInitialSessionStateAllPaths() {
-        // 1. Fresh dual with v2 filtering
+    @Test("resolveInitialSessionState handles fresh dual, fresh single, and <2 available periods")
+    func resolveInitialSessionStateFreshModes() {
         let allNineCfg = PeriodPaneConfig.default.resetAllNine()
         let freshDual = SessionPeriodPlanner.resolveInitialSessionState(
             config: allNineCfg,
@@ -93,7 +92,6 @@ struct SessionPeriodPlannerTests {
         #expect(freshDual.upper == .m60)
         #expect(freshDual.lower == .daily)
 
-        // 2. Fresh single deterministic hidden lower
         var singleCfg = PeriodPaneConfig(
             enabledOrder: [.m15, .m60, .daily],
             defaultPaneMode: .single,
@@ -114,7 +112,6 @@ struct SessionPeriodPlannerTests {
         #expect(freshSingle.upper == .daily)
         #expect(freshSingle.lower == .m60)
 
-        // 3. Only 1 non-empty candle period forces .single(.upper)
         singleCfg.defaultPaneMode = .dual
         let onlyOne = SessionPeriodPlanner.resolveInitialSessionState(
             config: singleCfg,
@@ -128,8 +125,10 @@ struct SessionPeriodPlannerTests {
         #expect(onlyOne.state.periodOrder == [.weekly])
         #expect(onlyOne.upper == .weekly)
         #expect(onlyOne.lower == .weekly)
+    }
 
-        // 4. Legacy resume (isResume == true, savedPending == nil) keeps unpaired fallback cleanly in .dual
+    @Test("resolveInitialSessionState handles legacy nil resume and D1 saved resume")
+    func resolveInitialSessionStateResumeModes() {
         let legacyUnpaired = SessionPeriodPlanner.resolveInitialSessionState(
             config: PeriodPaneConfig.default,
             allCandles: v2Candles,
@@ -142,7 +141,6 @@ struct SessionPeriodPlannerTests {
         #expect(legacyUnpaired.upper == .m3)
         #expect(legacyUnpaired.lower == .monthly)
 
-        // 5. D1 resume restores exact saved order, single mode, active panel, and return side
         let saved = SessionPeriodPaneState(
             periodOrder: [.weekly, .daily, .m15],
             paneMode: .single(.lower),

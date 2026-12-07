@@ -77,7 +77,7 @@ struct TrainingEnginePeriodPaneTests {
         return engine
     }
 
-    @Test("togglePaneMode(.upper/.lower) switches dual <-> single, updates activePanel/singlePaneReturnSide/revision, preserves D31 anchors")
+    @Test("togglePaneMode updates dual/single, activePanel, singlePaneReturnSide, revision, and D31 anchors")
     func togglePaneMode_dualToSingle_preservesAnchors() throws {
         let engine = try makeEngine()
         engine.beginDrawingSession(tool: .trend)
@@ -270,7 +270,7 @@ struct TrainingEnginePeriodPaneTests {
         #expect(reviewEngine.tick.globalTickIndex == 19)
     }
 
-    @Test("Single-pane drawing arms with only visible panel bounds, and toggling single -> dual auto-arms newly mounted panel on recordRenderBounds")
+    @Test("Single-pane drawing arms visible panel bounds and auto-arms hidden panel on dual return")
     func singlePaneDrawing_armsAndAutoArmsHiddenPanelOnReturnToDual() throws {
         // Start directly in .single(.upper); .lower has .zero bounds initially
         let engine = try makeEngine(
@@ -298,5 +298,52 @@ struct TrainingEnginePeriodPaneTests {
         // SwiftUI mounts .lower ChartContainerView and calls recordRenderBounds -> auto-arms .lower!
         engine.recordRenderBounds(CGRect(x: 0, y: 0, width: 360, height: 300), panel: .lower)
         #expect(engine.isDrawingActive(on: .lower))
+    }
+
+    private func makeTestMapper() -> CoordinateMapper {
+        CoordinateMapper(
+            viewport: ChartViewport(
+                startIndex: 0,
+                visibleCount: 80,
+                pixelShift: 0,
+                geometry: ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3),
+                priceRange: PriceRange(min: 90, max: 110),
+                mainChartFrame: CGRect(x: 0, y: 0, width: 360, height: 300)
+            ),
+            displayScale: 2.0
+        )
+    }
+
+    @Test("togglePaneMode commits text edit when its panel is hidden, preserves it when panel remains visible")
+    func togglePaneMode_dualToSingle_handlesActiveTextEdit() throws {
+        let engine = try makeEngine(upper: .m60, lower: .daily)
+        engine.beginDrawingSession(tool: .text)
+        engine.drawingSession.setViewportMapper(makeTestMapper(), panel: .lower)
+        let anchor = DrawingAnchor(period: .daily, candleIndex: 5, price: 100)
+        engine.drawingSession.beginTextCreation(
+            panel: .lower,
+            anchor: anchor,
+            tailAnchor: nil,
+            style: DrawingTextDefaultStyle()
+        )
+        engine.drawingSession.updateTextDraft("Hidden Note")
+        #expect(engine.drawingSession.isTextEditingActive)
+
+        // Switching to .upper hides .lower -> must commit/close .lower text edit
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        #expect(engine.drawingSession.activeTextEdit == nil)
+        #expect(engine.drawings.contains { $0.text == "Hidden Note" && $0.period == .daily })
+
+        // Return to dual and open text edit on .upper; switching to .upper keeps .upper visible -> stays active
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.dual))
+        let upperAnchor = DrawingAnchor(period: .m60, candleIndex: 8, price: 102)
+        engine.drawingSession.beginTextCreation(
+            panel: .upper,
+            anchor: upperAnchor,
+            tailAnchor: nil,
+            style: DrawingTextDefaultStyle()
+        )
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        #expect(engine.drawingSession.activeTextEdit?.panel == .upper)
     }
 }

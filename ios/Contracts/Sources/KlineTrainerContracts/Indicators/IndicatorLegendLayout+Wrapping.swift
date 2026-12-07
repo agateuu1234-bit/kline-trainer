@@ -34,7 +34,7 @@ public struct MainLegendBandLayout: Equatable, Sendable {
 
 extension IndicatorLegendLayout {
 
-    private enum MainLegendMetrics {
+    enum MainLegendMetrics {
         static let fontSize: CGFloat = 10
         static let leftPad: CGFloat = 6
         static let rightPad: CGFloat = 8
@@ -82,6 +82,22 @@ extension IndicatorLegendLayout {
                 expandedMaxHeight: expandedMaxHeight
             )
         }
+        return resolveLegacyMainBand(
+            items: items,
+            mainFrame: mainFrame,
+            expanded: expanded,
+            hasPeriodLabel: hasPeriodLabel,
+            expandedMaxHeight: expandedMaxHeight
+        )
+    }
+
+    private static func resolveLegacyMainBand(
+        items: [IndicatorLegendItem],
+        mainFrame: CGRect,
+        expanded: Bool,
+        hasPeriodLabel: Bool,
+        expandedMaxHeight: CGFloat?
+    ) -> MainLegendBandLayout {
         guard mainFrame.width.isFinite, mainFrame.height.isFinite,
               mainFrame.width > 0, mainFrame.height > 0 else {
             return MainLegendBandLayout(
@@ -109,33 +125,16 @@ extension IndicatorLegendLayout {
         let collapsedVisibleCount = min(wrappedRows.count, collapsedRowCap)
         let safeBandHeight = min(maxSafeBandHeight, bandHeight(forRowCount: collapsedVisibleCount))
         let hasOverflow = wrappedRows.count > collapsedVisibleCount
-
-        let collapsedItemRows = hasOverflow
-            ? collapseWithOverflowBadge(
-                wrappedRows: wrappedRows,
-                visibleRowCount: collapsedVisibleCount,
-                mainFrame: mainFrame,
-                hasPeriodLabel: hasPeriodLabel
-            )
-            : wrappedRows
-
         let isExpanded = expanded && hasOverflow
-        let expandedRows = (isExpanded && hasPeriodLabel)
-            ? wrapMainItems(items, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel, reservePeriodOnAllRows: true)
-            : wrappedRows
-        let activeItemRows = isExpanded ? expandedRows : collapsedItemRows
-        let rows = makeLegendRows(
-            from: activeItemRows,
+        let rows = resolveLegacyVisibleRows(
+            items: items,
+            wrappedRows: wrappedRows,
+            collapsedVisibleCount: collapsedVisibleCount,
+            isExpanded: isExpanded,
             mainFrame: mainFrame,
-            hasPeriodLabel: hasPeriodLabel,
-            reservePeriodOnAllRows: isExpanded
+            hasPeriodLabel: hasPeriodLabel
         )
-        let expandedCapHeight: CGFloat
-        if let expandedMaxHeight, expandedMaxHeight.isFinite {
-            expandedCapHeight = max(mainFrame.height, expandedMaxHeight)
-        } else {
-            expandedCapHeight = mainFrame.height
-        }
+        let expandedCapHeight = resolvedExpandedCapHeight(mainFrame: mainFrame, expandedMaxHeight: expandedMaxHeight)
         let hitHeight = isExpanded
             ? min(expandedCapHeight, bandHeight(forRowCount: rows.count))
             : safeBandHeight
@@ -148,6 +147,45 @@ extension IndicatorLegendLayout {
             hasOverflow: hasOverflow,
             isExpanded: isExpanded
         )
+    }
+
+    private static func resolveLegacyVisibleRows(
+        items: [IndicatorLegendItem],
+        wrappedRows: [[IndicatorLegendItem]],
+        collapsedVisibleCount: Int,
+        isExpanded: Bool,
+        mainFrame: CGRect,
+        hasPeriodLabel: Bool
+    ) -> [IndicatorLegendRow] {
+        let hasOverflow = wrappedRows.count > collapsedVisibleCount
+        let activeItemRows: [[IndicatorLegendItem]]
+        if isExpanded {
+            activeItemRows = hasPeriodLabel
+                ? wrapMainItems(items, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel, reservePeriodOnAllRows: true)
+                : wrappedRows
+        } else if hasOverflow {
+            activeItemRows = collapseWithOverflowBadge(
+                wrappedRows: wrappedRows,
+                visibleRowCount: collapsedVisibleCount,
+                mainFrame: mainFrame,
+                hasPeriodLabel: hasPeriodLabel
+            )
+        } else {
+            activeItemRows = wrappedRows
+        }
+        return makeLegendRows(
+            from: activeItemRows,
+            mainFrame: mainFrame,
+            hasPeriodLabel: hasPeriodLabel,
+            reservePeriodOnAllRows: isExpanded
+        )
+    }
+
+    static func resolvedExpandedCapHeight(mainFrame: CGRect, expandedMaxHeight: CGFloat?) -> CGFloat {
+        if let expandedMaxHeight, expandedMaxHeight.isFinite {
+            return max(mainFrame.height, expandedMaxHeight)
+        }
+        return mainFrame.height
     }
 
     /// 展开态超出 `hitRect` 底边时的最大可滚动偏移（`0` 表示全部行均已在 `hitRect` 内可见）。
@@ -273,7 +311,7 @@ extension IndicatorLegendLayout {
         return max(0, mainFrame.width - MainLegendMetrics.leftPad - rightReserve)
     }
 
-    private static func rowItemsWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
+    static func rowItemsWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
         guard !items.isEmpty else { return 0 }
         let totalText = items.reduce(CGFloat(0)) { partial, item in
             partial + measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)
@@ -287,240 +325,5 @@ extension IndicatorLegendLayout {
             + CGFloat(rowCount) * MainLegendMetrics.rowHeight
             + CGFloat(max(0, rowCount - 1)) * MainLegendMetrics.rowGap
             + MainLegendMetrics.bottomPad
-    }
-
-    private static func fusedBandHeight(forRowCount rowCount: Int, singleRowHeight: CGFloat) -> CGFloat {
-        guard rowCount > 0 else { return 0 }
-        if rowCount == 1 {
-            return singleRowHeight
-        }
-        return MainLegendMetrics.fusedTopPad
-            + CGFloat(rowCount) * MainLegendMetrics.rowHeight
-            + CGFloat(max(0, rowCount - 1)) * MainLegendMetrics.rowGap
-            + MainLegendMetrics.fusedBottomPad
-    }
-
-    private static func resolveFusedMainBand(
-        items: [IndicatorLegendItem],
-        mainFrame: CGRect,
-        expanded: Bool,
-        expandedMaxHeight: CGFloat?
-    ) -> MainLegendBandLayout {
-        let minFusedWidth = MainLegendMetrics.fusedLeadingPeriodReserve + MainLegendMetrics.fusedTrailingToggleReserve
-        guard mainFrame.width.isFinite, mainFrame.height.isFinite,
-              mainFrame.width > minFusedWidth, mainFrame.height >= 40 else {
-            return MainLegendBandLayout(
-                rows: [], safeBandHeight: 0, hitRect: .zero, hasOverflow: false, isExpanded: false
-            )
-        }
-
-        let singleRowHeight: CGFloat
-        let maxSafeBandHeight: CGFloat
-        if mainFrame.height >= 93 {
-            singleRowHeight = MainLegendMetrics.fusedMinSingleRowHeight
-            maxSafeBandHeight = floor(mainFrame.height * MainLegendMetrics.fusedMaxBandHeightRatio)
-        } else {
-            let compact = min(24, max(18, floor(mainFrame.height * 0.45)))
-            singleRowHeight = min(mainFrame.height - 20, compact)
-            maxSafeBandHeight = singleRowHeight
-        }
-
-        let toggleRect = CGRect(
-            x: mainFrame.maxX - MainLegendMetrics.fusedTrailingToggleReserve,
-            y: mainFrame.minY,
-            width: MainLegendMetrics.fusedTrailingToggleReserve,
-            height: min(singleRowHeight, MainLegendMetrics.fusedMinSingleRowHeight)
-        )
-
-        guard !items.isEmpty else {
-            let topBarRect = CGRect(
-                x: mainFrame.minX,
-                y: mainFrame.minY,
-                width: mainFrame.width,
-                height: singleRowHeight
-            )
-            return MainLegendBandLayout(
-                rows: [],
-                safeBandHeight: singleRowHeight,
-                hitRect: topBarRect,
-                hasOverflow: false,
-                isExpanded: false,
-                overflowBadgeRect: nil,
-                toggleIconRect: toggleRect,
-                topBarRect: topBarRect
-            )
-        }
-
-        let wrappedRows = wrapFusedMainItems(items, mainFrame: mainFrame)
-        let twoRowHeight = fusedBandHeight(forRowCount: MainLegendMetrics.maxCollapsedRows, singleRowHeight: singleRowHeight)
-        let collapsedRowCap = (mainFrame.height >= 93
-            && wrappedRows.count >= MainLegendMetrics.maxCollapsedRows
-            && twoRowHeight <= maxSafeBandHeight)
-            ? MainLegendMetrics.maxCollapsedRows
-            : 1
-        let collapsedVisibleCount = min(wrappedRows.count, collapsedRowCap)
-        let safeBandHeight = min(
-            maxSafeBandHeight,
-            fusedBandHeight(forRowCount: collapsedVisibleCount, singleRowHeight: singleRowHeight)
-        )
-        let hasOverflow = wrappedRows.count > collapsedVisibleCount
-
-        let collapsedItemRows = hasOverflow
-            ? collapseFusedWithOverflowBadge(
-                wrappedRows: wrappedRows,
-                visibleRowCount: collapsedVisibleCount,
-                mainFrame: mainFrame
-            )
-            : wrappedRows
-
-        let isExpanded = expanded && hasOverflow
-        let activeItemRows = isExpanded ? wrappedRows : collapsedItemRows
-        let rows = makeFusedLegendRows(
-            from: activeItemRows,
-            mainFrame: mainFrame,
-            singleRowHeight: singleRowHeight
-        )
-
-        let expandedCapHeight: CGFloat
-        if let expandedMaxHeight, expandedMaxHeight.isFinite {
-            expandedCapHeight = max(mainFrame.height, expandedMaxHeight)
-        } else {
-            expandedCapHeight = mainFrame.height
-        }
-        let hitHeight = isExpanded
-            ? min(expandedCapHeight, fusedBandHeight(forRowCount: rows.count, singleRowHeight: singleRowHeight))
-            : safeBandHeight
-        let hitRect = CGRect(x: mainFrame.minX, y: mainFrame.minY, width: mainFrame.width, height: hitHeight)
-        let topBarRect = CGRect(x: mainFrame.minX, y: mainFrame.minY, width: mainFrame.width, height: safeBandHeight)
-
-        let overflowBadgeRect: CGRect?
-        if hasOverflow && !isExpanded, let lastRow = rows.last, let badge = lastRow.items.last {
-            let prefixItems = Array(lastRow.items.dropLast())
-            let prefixWidth = rowItemsWidth(prefixItems)
-            let badgeStartOffset = prefixItems.isEmpty ? 0 : (prefixWidth + MainLegendMetrics.itemGap)
-            let rawBadgeWidth = measureTextWidth(badge.text, fontSize: MainLegendMetrics.fontSize)
-            let slop: CGFloat = 4
-            let rawX = lastRow.frame.minX + badgeStartOffset - slop
-            let rawY = lastRow.frame.minY - slop
-            let rawW = rawBadgeWidth + slop * 2
-            let rawH = MainLegendMetrics.rowHeight + slop * 2
-            let rawRect = CGRect(x: rawX, y: rawY, width: rawW, height: rawH)
-            let allowedRight = (rows.count == 1) ? toggleRect.minX : topBarRect.maxX
-            let safeContainer = CGRect(
-                x: topBarRect.minX,
-                y: topBarRect.minY,
-                width: max(0, allowedRight - topBarRect.minX),
-                height: topBarRect.height
-            )
-            let clamped = rawRect.intersection(safeContainer)
-            overflowBadgeRect = (!clamped.isNull && !clamped.isEmpty) ? clamped : nil
-        } else {
-            overflowBadgeRect = nil
-        }
-
-        return MainLegendBandLayout(
-            rows: rows,
-            safeBandHeight: safeBandHeight,
-            hitRect: hitRect,
-            hasOverflow: hasOverflow,
-            isExpanded: isExpanded,
-            overflowBadgeRect: overflowBadgeRect,
-            toggleIconRect: toggleRect,
-            topBarRect: topBarRect
-        )
-    }
-
-    private static func fusedRowOriginAndWidth(rowIndex: Int, mainFrame: CGRect) -> (x: CGFloat, width: CGFloat) {
-        if rowIndex == 0 {
-            let x = mainFrame.minX + MainLegendMetrics.fusedLeadingPeriodReserve
-            let width = max(0, mainFrame.width - MainLegendMetrics.fusedLeadingPeriodReserve - MainLegendMetrics.fusedTrailingToggleReserve)
-            return (x, width)
-        } else {
-            let x = mainFrame.minX + MainLegendMetrics.leftPad
-            let width = max(0, mainFrame.width - MainLegendMetrics.leftPad - MainLegendMetrics.rightPad)
-            return (x, width)
-        }
-    }
-
-    private static func wrapFusedMainItems(
-        _ items: [IndicatorLegendItem],
-        mainFrame: CGRect
-    ) -> [[IndicatorLegendItem]] {
-        var rows: [[IndicatorLegendItem]] = []
-        var currentRow: [IndicatorLegendItem] = []
-        var currentWidth: CGFloat = 0
-
-        for item in items {
-            let itemWidth = measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)
-            let maxRowWidth = fusedRowOriginAndWidth(rowIndex: rows.count, mainFrame: mainFrame).width
-            if currentRow.isEmpty {
-                currentRow.append(item)
-                currentWidth = itemWidth
-                continue
-            }
-            let needed = currentWidth + MainLegendMetrics.itemGap + itemWidth
-            if needed <= maxRowWidth {
-                currentRow.append(item)
-                currentWidth = needed
-            } else {
-                rows.append(currentRow)
-                currentRow = [item]
-                currentWidth = itemWidth
-            }
-        }
-        if !currentRow.isEmpty {
-            rows.append(currentRow)
-        }
-        return rows
-    }
-
-    private static func collapseFusedWithOverflowBadge(
-        wrappedRows: [[IndicatorLegendItem]],
-        visibleRowCount: Int,
-        mainFrame: CGRect
-    ) -> [[IndicatorLegendItem]] {
-        let prefixRows = Array(wrappedRows.prefix(visibleRowCount - 1))
-        let lastRowIndex = visibleRowCount - 1
-        var tailItems = wrappedRows[lastRowIndex]
-        var hiddenCount = wrappedRows.dropFirst(visibleRowCount).reduce(0) { $0 + $1.count }
-        let maxRowWidth = fusedRowOriginAndWidth(rowIndex: lastRowIndex, mainFrame: mainFrame).width
-
-        while true {
-            let badge = IndicatorLegendItem(text: "+\(hiddenCount)", colorRole: .text)
-            let candidate = tailItems + [badge]
-            if rowItemsWidth(candidate) <= maxRowWidth || tailItems.isEmpty {
-                tailItems = candidate
-                break
-            }
-            tailItems.removeLast()
-            hiddenCount += 1
-        }
-        return prefixRows + [tailItems]
-    }
-
-    private static func makeFusedLegendRows(
-        from itemRows: [[IndicatorLegendItem]],
-        mainFrame: CGRect,
-        singleRowHeight: CGFloat
-    ) -> [IndicatorLegendRow] {
-        let firstRowTopPad = max(2, floor((singleRowHeight - MainLegendMetrics.rowHeight) * 0.5))
-        return itemRows.enumerated().map { rowIndex, rowItems in
-            let rowSpan = fusedRowOriginAndWidth(rowIndex: rowIndex, mainFrame: mainFrame)
-            let rowY: CGFloat
-            if rowIndex == 0 {
-                rowY = mainFrame.minY + firstRowTopPad
-            } else {
-                rowY = mainFrame.minY
-                    + MainLegendMetrics.fusedTopPad
-                    + CGFloat(rowIndex) * (MainLegendMetrics.rowHeight + MainLegendMetrics.rowGap)
-            }
-            let frame = CGRect(
-                x: rowSpan.x,
-                y: rowY,
-                width: rowSpan.width,
-                height: MainLegendMetrics.rowHeight
-            )
-            return IndicatorLegendRow(items: rowItems, frame: frame)
-        }
     }
 }

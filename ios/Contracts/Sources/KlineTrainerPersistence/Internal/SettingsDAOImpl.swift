@@ -148,40 +148,45 @@ enum SettingsDAOImpl {
                 arguments: [keyBackendBaseURL]
             )
         }
-        let normalizedDrawingDefaults = s.drawingGlobalDefaults.normalized()
-        if normalizedDrawingDefaults == .default {
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyDrawingGlobalDefaults,
+            value: s.drawingGlobalDefaults.normalized(),
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyChartIndicatorConfig,
+            value: s.chartIndicatorConfig.normalized(),
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyPeriodPaneConfig,
+            value: s.periodPaneConfig.normalized(),
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
+    }
+
+    private static func saveDefaultableJSONSetting<T: Equatable>(
+        _ db: Database,
+        key: String,
+        value: T,
+        defaultValue: T,
+        encode: (T) -> String?
+    ) throws {
+        if value == defaultValue {
             try db.execute(
                 sql: "DELETE FROM settings WHERE key = ?",
-                arguments: [keyDrawingGlobalDefaults]
+                arguments: [key]
             )
-        } else if let encodedDrawingDefaults = normalizedDrawingDefaults.encodeJSONString() {
+        } else if let encoded = encode(value) {
             try db.execute(
                 sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: [keyDrawingGlobalDefaults, encodedDrawingDefaults]
-            )
-        }
-        let normalizedChartIndicatorConfig = s.chartIndicatorConfig.normalized()
-        if normalizedChartIndicatorConfig == .default {
-            try db.execute(
-                sql: "DELETE FROM settings WHERE key = ?",
-                arguments: [keyChartIndicatorConfig]
-            )
-        } else if let encodedIndicators = normalizedChartIndicatorConfig.encodeJSONString() {
-            try db.execute(
-                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: [keyChartIndicatorConfig, encodedIndicators]
-            )
-        }
-        let normalizedPeriodPaneConfig = s.periodPaneConfig.normalized()
-        if normalizedPeriodPaneConfig == .default {
-            try db.execute(
-                sql: "DELETE FROM settings WHERE key = ?",
-                arguments: [keyPeriodPaneConfig]
-            )
-        } else if let encodedPeriodPane = normalizedPeriodPaneConfig.encodeJSONString() {
-            try db.execute(
-                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: [keyPeriodPaneConfig, encodedPeriodPane]
+                arguments: [key, encoded]
             )
         }
     }

@@ -39,9 +39,9 @@ struct PeriodPaneConfigTests {
     @Test("Moving reorders enabled periods cleanly and produces custom adjacent pairs including large-to-small")
     func movingAndAdjacentPairs() {
         let cfg = PeriodPaneConfig.default.sortedLargeToSmall()
-        #expect(cfg.enabledOrder == PeriodPaneConfig.allPeriodsLargeToSmall)
+        #expect(cfg.enabledOrder == [.monthly, .weekly, .daily, .m60, .m15, .m3])
         #expect(cfg.adjacentPairs.first == PeriodPair(upper: .monthly, lower: .weekly))
-        #expect(cfg.adjacentPairs.last == PeriodPair(upper: .m3, lower: .m1))
+        #expect(cfg.adjacentPairs.last == PeriodPair(upper: .m15, lower: .m3))
 
         let base = PeriodPaneConfig(
             enabledOrder: [.m15, .m60, .daily],
@@ -53,7 +53,7 @@ struct PeriodPaneConfigTests {
         #expect(moved.enabledOrder == [.daily, .m15, .m60])
         #expect(moved.adjacentPairs == [
             PeriodPair(upper: .daily, lower: .m15),
-            PeriodPair(upper: .m15, lower: .m60),
+            PeriodPair(upper: .m15, lower: .m60)
         ])
     }
 
@@ -66,7 +66,7 @@ struct PeriodPaneConfigTests {
             defaultSinglePeriod: .m5
         )
         #expect(custom.sortedSmallToLarge().enabledOrder == [.m5, .daily, .weekly])
-        #expect(custom.sortedLargeToSmall().enabledOrder == PeriodPaneConfig.allPeriodsLargeToSmall)
+        #expect(custom.sortedLargeToSmall().enabledOrder == [.weekly, .daily, .m5])
         #expect(custom.resetAllNine().enabledOrder == PeriodPaneConfig.allPeriodsSmallToLarge)
         #expect(custom.resetCommonPreset().enabledOrder == PeriodPaneConfig.commonPreset)
     }
@@ -124,7 +124,8 @@ struct PeriodPaneConfigTests {
 
         // Partial valid JSON with duplicates & invalid dual pair falls back safely per field
         let partial = """
-        {"schemaVersion":1,"enabledOrder":["5m","5m","bad","15m","1m"],"defaultPaneMode":"bogus","defaultDualPair":{"upper":"monthly","lower":"weekly"},"defaultSinglePeriod":"15m"}
+        {"schemaVersion":1,"enabledOrder":["5m","5m","bad","15m","1m"],\
+        "defaultPaneMode":"bogus","defaultDualPair":{"upper":"monthly","lower":"weekly"},"defaultSinglePeriod":"15m"}
         """
         let partialDecoded = PeriodPaneConfig.decodeTolerant(from: partial)
         #expect(partialDecoded.enabledOrder == [.m5, .m15, .m1])

@@ -38,17 +38,7 @@ extension KLineView {
     ) {
         let hit = legend.mainHitRect
         if legend.isMainExpanded, hit.width > 0, hit.height > 0 {
-            let palette = UIChartPalette.forScheme(scheme)
-            let backdrop = UIBezierPath(roundedRect: hit, cornerRadius: 6)
-            ctx.setFillColor(palette.background.withAlphaComponent(Self.expandedBackdropOpacity).cgColor)
-            ctx.addPath(backdrop.cgPath)
-            ctx.fillPath()
-
-            let hairline = 1.0 / max(1, traitCollection.displayScale)
-            ctx.setStrokeColor(palette.gridLine.cgColor)
-            ctx.setLineWidth(hairline)
-            ctx.addPath(backdrop.cgPath)
-            ctx.strokePath()
+            drawExpandedBackdrop(ctx: ctx, hit: hit, scheme: scheme)
         }
         if showsFusedTopBar {
             drawFusedTopBar(ctx: ctx, legend: legend, scheme: scheme, isExpanded: legend.isMainExpanded)
@@ -60,45 +50,61 @@ extension KLineView {
             ? min(max(0, expandedLegendScrollOffset), maxScroll)
             : 0
         let clipRect = (hit.width > 0 && hit.height > 0) ? hit : mainFrame
-        if clipRect.width > 0 && clipRect.height > 0 {
-            ctx.saveGState()
-            if let badge = periodBadgeRect, badge.width > 0, badge.height > 0 {
-                let excluded = badge.insetBy(dx: -2, dy: -2)
-                if excluded.intersects(clipRect) {
-                    let clipPath = UIBezierPath(rect: clipRect)
-                    clipPath.append(UIBezierPath(rect: excluded))
-                    ctx.addPath(clipPath.cgPath)
-                    ctx.clip(using: .evenOdd)
-                } else {
-                    ctx.clip(to: clipRect)
-                }
-            } else {
-                ctx.clip(to: clipRect)
-            }
-            for row in legend.mainRows {
-                let rowMinY = row.frame.minY - scrollOffset
-                let rowMaxY = row.frame.maxY - scrollOffset
-                guard rowMaxY > clipRect.minY, rowMinY < clipRect.maxY else { continue }
-                drawLegendRow(
-                    items: row.items,
-                    origin: CGPoint(x: row.frame.minX, y: rowMinY),
-                    maxX: row.frame.maxX,
-                    scheme: scheme,
-                    backdropOpacity: legend.isMainExpanded ? Self.expandedBackdropOpacity : 1.0
-                )
-            }
-            if legend.isMainExpanded, maxScroll > 0 {
-                drawExpandedLegendScrollbar(
-                    ctx: ctx,
-                    clipRect: clipRect,
-                    periodBadgeRect: periodBadgeRect,
-                    scrollOffset: scrollOffset,
-                    maxScroll: maxScroll,
-                    scheme: scheme
-                )
-            }
-            ctx.restoreGState()
+        guard clipRect.width > 0 && clipRect.height > 0 else { return }
+
+        ctx.saveGState()
+        applyLegendClip(ctx: ctx, clipRect: clipRect, periodBadgeRect: periodBadgeRect)
+        for row in legend.mainRows {
+            let rowMinY = row.frame.minY - scrollOffset
+            let rowMaxY = row.frame.maxY - scrollOffset
+            guard rowMaxY > clipRect.minY, rowMinY < clipRect.maxY else { continue }
+            drawLegendRow(
+                items: row.items,
+                origin: CGPoint(x: row.frame.minX, y: rowMinY),
+                maxX: row.frame.maxX,
+                scheme: scheme,
+                backdropOpacity: legend.isMainExpanded ? Self.expandedBackdropOpacity : 1.0
+            )
         }
+        if legend.isMainExpanded, maxScroll > 0 {
+            drawExpandedLegendScrollbar(
+                ctx: ctx,
+                clipRect: clipRect,
+                periodBadgeRect: periodBadgeRect,
+                scrollOffset: scrollOffset,
+                maxScroll: maxScroll,
+                scheme: scheme
+            )
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawExpandedBackdrop(ctx: CGContext, hit: CGRect, scheme: AppColorScheme) {
+        let palette = UIChartPalette.forScheme(scheme)
+        let backdrop = UIBezierPath(roundedRect: hit, cornerRadius: 6)
+        ctx.setFillColor(palette.background.withAlphaComponent(Self.expandedBackdropOpacity).cgColor)
+        ctx.addPath(backdrop.cgPath)
+        ctx.fillPath()
+
+        let hairline = 1.0 / max(1, traitCollection.displayScale)
+        ctx.setStrokeColor(palette.gridLine.cgColor)
+        ctx.setLineWidth(hairline)
+        ctx.addPath(backdrop.cgPath)
+        ctx.strokePath()
+    }
+
+    private func applyLegendClip(ctx: CGContext, clipRect: CGRect, periodBadgeRect: CGRect?) {
+        if let badge = periodBadgeRect, badge.width > 0, badge.height > 0 {
+            let excluded = badge.insetBy(dx: -2, dy: -2)
+            if excluded.intersects(clipRect) {
+                let clipPath = UIBezierPath(rect: clipRect)
+                clipPath.append(UIBezierPath(rect: excluded))
+                ctx.addPath(clipPath.cgPath)
+                ctx.clip(using: .evenOdd)
+                return
+            }
+        }
+        ctx.clip(to: clipRect)
     }
 
     private func drawExpandedLegendScrollbar(
@@ -199,18 +205,36 @@ extension KLineView {
         let hairline = 1.0 / max(1, traitCollection.displayScale)
 
         if !isExpanded {
-            ctx.saveGState()
-            ctx.setFillColor(palette.gridLine.withAlphaComponent(0.16).cgColor)
-            ctx.fill(topBarRect)
-            ctx.setStrokeColor(palette.gridLine.withAlphaComponent(0.55).cgColor)
-            ctx.setLineWidth(hairline)
-            let lineY = topBarRect.maxY - hairline * 0.5
-            ctx.move(to: CGPoint(x: topBarRect.minX, y: lineY))
-            ctx.addLine(to: CGPoint(x: topBarRect.maxX, y: lineY))
-            ctx.strokePath()
-            ctx.restoreGState()
+            drawFusedTopBarChrome(ctx: ctx, topBarRect: topBarRect, palette: palette, hairline: hairline)
         }
+        drawFusedPeriodPill(ctx: ctx, topBarRect: topBarRect, palette: palette, hairline: hairline)
+        drawFusedToggleIcon(ctx: ctx, toggleRect: legend.toggleIconRect, palette: palette)
+    }
 
+    private func drawFusedTopBarChrome(
+        ctx: CGContext,
+        topBarRect: CGRect,
+        palette: UIChartPalette,
+        hairline: CGFloat
+    ) {
+        ctx.saveGState()
+        ctx.setFillColor(palette.gridLine.withAlphaComponent(0.16).cgColor)
+        ctx.fill(topBarRect)
+        ctx.setStrokeColor(palette.gridLine.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(hairline)
+        let lineY = topBarRect.maxY - hairline * 0.5
+        ctx.move(to: CGPoint(x: topBarRect.minX, y: lineY))
+        ctx.addLine(to: CGPoint(x: topBarRect.maxX, y: lineY))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawFusedPeriodPill(
+        ctx: CGContext,
+        topBarRect: CGRect,
+        palette: UIChartPalette,
+        hairline: CGFloat
+    ) {
         let firstRowHeight = min(24, topBarRect.height)
         let labelText = renderState.panel.period.shortLabel
         let pillFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
@@ -226,8 +250,11 @@ extension KLineView {
             height: pillHeight
         )
         let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 4)
+        let fillColor = isPanelActive
+            ? UIColor.systemRed.withAlphaComponent(0.14)
+            : palette.gridLine.withAlphaComponent(0.32)
         ctx.saveGState()
-        ctx.setFillColor((isPanelActive ? UIColor.systemRed.withAlphaComponent(0.14) : palette.gridLine.withAlphaComponent(0.32)).cgColor)
+        ctx.setFillColor(fillColor.cgColor)
         ctx.addPath(pillPath.cgPath)
         ctx.fillPath()
         if isPanelActive {
@@ -243,22 +270,22 @@ extension KLineView {
             y: pillRect.midY - textSize.height * 0.5
         )
         (labelText as NSString).draw(at: textOrigin, withAttributes: pillAttrs)
+    }
 
-        let toggleRect = legend.toggleIconRect
-        if toggleRect.width > 0, toggleRect.height > 0 {
-            let glyph = (paneDisplayMode == .dual) ? "⤢" : "⤡"
-            let glyphFont = UIFont.systemFont(ofSize: 13, weight: .medium)
-            let glyphAttrs: [NSAttributedString.Key: Any] = [
-                .font: glyphFont,
-                .foregroundColor: palette.text.withAlphaComponent(0.75)
-            ]
-            let glyphSize = (glyph as NSString).size(withAttributes: glyphAttrs)
-            let glyphOrigin = CGPoint(
-                x: toggleRect.midX - glyphSize.width * 0.5,
-                y: toggleRect.midY - glyphSize.height * 0.5
-            )
-            (glyph as NSString).draw(at: glyphOrigin, withAttributes: glyphAttrs)
-        }
+    private func drawFusedToggleIcon(ctx: CGContext, toggleRect: CGRect, palette: UIChartPalette) {
+        guard toggleRect.width > 0, toggleRect.height > 0 else { return }
+        let glyph = (paneDisplayMode == .dual) ? "⤢" : "⤡"
+        let glyphFont = UIFont.systemFont(ofSize: 13, weight: .medium)
+        let glyphAttrs: [NSAttributedString.Key: Any] = [
+            .font: glyphFont,
+            .foregroundColor: palette.text.withAlphaComponent(0.75)
+        ]
+        let glyphSize = (glyph as NSString).size(withAttributes: glyphAttrs)
+        let glyphOrigin = CGPoint(
+            x: toggleRect.midX - glyphSize.width * 0.5,
+            y: toggleRect.midY - glyphSize.height * 0.5
+        )
+        (glyph as NSString).draw(at: glyphOrigin, withAttributes: glyphAttrs)
     }
 }
 #endif

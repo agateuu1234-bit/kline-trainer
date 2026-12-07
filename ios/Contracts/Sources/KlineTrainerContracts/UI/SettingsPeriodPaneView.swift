@@ -64,9 +64,7 @@ public enum SettingsPeriodPaneContent {
         case .smallToLarge:
             candidate = previous.sortedSmallToLarge()
         case .largeToSmall:
-            let enabledSet = Set(previous.enabledOrder)
-            candidate.enabledOrder = PeriodPaneConfig.allPeriodsLargeToSmall.filter { enabledSet.contains($0) }
-            candidate = candidate.normalized()
+            candidate = previous.sortedLargeToSmall()
         case .allNine:
             candidate = previous.resetAllNine()
         case .commonPreset:

@@ -480,88 +480,114 @@ public final class TrainingEngine {
         let available = SessionPeriodPlanner.availableOrder(from: sessionPeriodOrder, allCandles: allCandles)
         switch paneMode {
         case .dual:
-            let hidden: PanelId = (panel == .upper) ? .lower : .upper
-            animator(for: hidden).stop()
-            setActiveBounds(nil, panel: hidden)
-            paneMode = .single(panel)
-            activePanel = panel
-            singlePaneReturnSide = panel
-            periodStateRevision &+= 1
-            return .switched(.single(panel))
-
+            return enterSinglePane(panel)
         case .single(let visiblePanel):
-            guard available.count >= 2 else {
-                if paneMode != .single(.upper) || activePanel != .upper || singlePaneReturnSide != .upper {
-                    paneMode = .single(.upper)
-                    activePanel = .upper
-                    singlePaneReturnSide = .upper
-                    periodStateRevision &+= 1
-                }
-                return .stayedSingleOnlyOnePeriod
+            return returnToDualPane(from: visiblePanel, available: available)
+        }
+    }
+
+    private func enterSinglePane(_ panel: PanelId) -> PaneToggleOutcome {
+        let hidden: PanelId = (panel == .upper) ? .lower : .upper
+        if drawingSession.activeTextEdit?.panel == hidden {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        animator(for: hidden).stop()
+        setActiveBounds(nil, panel: hidden)
+        paneMode = .single(panel)
+        activePanel = panel
+        singlePaneReturnSide = panel
+        periodStateRevision &+= 1
+        return .switched(.single(panel))
+    }
+
+    private func returnToDualPane(from visiblePanel: PanelId, available: [Period]) -> PaneToggleOutcome {
+        guard available.count >= 2 else {
+            if paneMode != .single(.upper) || activePanel != .upper || singlePaneReturnSide != .upper {
+                paneMode = .single(.upper)
+                activePanel = .upper
+                singlePaneReturnSide = .upper
+                periodStateRevision &+= 1
             }
-            let currentVisiblePeriod = period(of: visiblePanel)
-            guard let pairing = SessionPeriodPlanner.pairForReturningToDual(
-                currentPeriod: currentVisiblePeriod,
-                preferredSide: singlePaneReturnSide,
-                order: available
-            ) else {
-                return .stayedSingleOnlyOnePeriod
+            return .stayedSingleOnlyOnePeriod
+        }
+        let currentVisiblePeriod = period(of: visiblePanel)
+        guard let pairing = SessionPeriodPlanner.pairForReturningToDual(
+            currentPeriod: currentVisiblePeriod,
+            preferredSide: singlePaneReturnSide,
+            order: available
+        ) else {
+            return .stayedSingleOnlyOnePeriod
+        }
+        let upperChanged = pairing.pair.upper != upperPanel.period
+        let lowerChanged = pairing.pair.lower != lowerPanel.period
+        let visibleChanged = (pairing.landedPanel != visiblePanel) ||
+            (pairing.landedPanel == .upper ? upperChanged : lowerChanged)
+        if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        if upperChanged {
+            resetPanelForDualReturn(.upper, newPeriod: pairing.pair.upper)
+        }
+        if lowerChanged {
+            resetPanelForDualReturn(.lower, newPeriod: pairing.pair.lower)
+        }
+        paneMode = .dual
+        activePanel = pairing.landedPanel
+        singlePaneReturnSide = pairing.landedPanel
+        periodStateRevision &+= 1
+        rearmDrawingAfterReturningToDual(visibleChanged: visibleChanged)
+        return .switched(.dual)
+    }
+
+    private func resetPanelForDualReturn(_ panel: PanelId, newPeriod: Period) {
+        animator(for: panel).stop()
+        setActiveBounds(nil, panel: panel)
+        switch panel {
+        case .upper:
+            upperPanel.period = newPeriod
+            _ = upperPanel.reduce(.periodComboSwitched)
+        case .lower:
+            lowerPanel.period = newPeriod
+            _ = lowerPanel.reduce(.periodComboSwitched)
+        }
+        resetOffsetAfterAutoTracking(panel)
+    }
+
+    private func rearmDrawingAfterReturningToDual(visibleChanged: Bool) {
+        guard drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool else { return }
+        if visibleChanged {
+            drawingSession.clearPreviewSources()
+            let hasPending = !drawingSession.pendingAnchors.isEmpty
+                || drawingSession.isPolylineDraftActive
+                || !drawingSession.pendingRedoAnchors.isEmpty
+            if hasPending {
+                drawingSession.discardPendingAnchors()
             }
-            let upperChanged = pairing.pair.upper != upperPanel.period
-            let lowerChanged = pairing.pair.lower != lowerPanel.period
-            let visibleChanged = (pairing.landedPanel != visiblePanel) ||
-                (pairing.landedPanel == .upper ? upperChanged : lowerChanged)
-            if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
-                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+            drawingSession.endNodeDrag()
+            drawingSession.clearSelection()
+        }
+        // Arm any dual panel that already has valid non-zero bounds; a newly mounted
+        // panel with zero bounds will auto-arm inside recordRenderBounds once laid out.
+        for targetPanel in [PanelId.upper, .lower] {
+            let b = renderBounds(targetPanel)
+            if b.width > 0, b.height > 0, !isDrawingActive(on: targetPanel) {
+                armPanelForDrawing(tool, panel: targetPanel)
             }
-            if upperChanged {
-                animator(for: .upper).stop()
-                setActiveBounds(nil, panel: .upper)
-                upperPanel.period = pairing.pair.upper
-                _ = upperPanel.reduce(.periodComboSwitched)
-                resetOffsetAfterAutoTracking(.upper)
-            }
-            if lowerChanged {
-                animator(for: .lower).stop()
-                setActiveBounds(nil, panel: .lower)
-                lowerPanel.period = pairing.pair.lower
-                _ = lowerPanel.reduce(.periodComboSwitched)
-                resetOffsetAfterAutoTracking(.lower)
-            }
-            paneMode = .dual
-            activePanel = pairing.landedPanel
-            singlePaneReturnSide = pairing.landedPanel
-            periodStateRevision &+= 1
-            if drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool {
-                if visibleChanged {
-                    drawingSession.clearPreviewSources()
-                    if !drawingSession.pendingAnchors.isEmpty || drawingSession.isPolylineDraftActive || !drawingSession.pendingRedoAnchors.isEmpty {
-                        drawingSession.discardPendingAnchors()
-                    }
-                    drawingSession.endNodeDrag()
-                    drawingSession.clearSelection()
-                }
-                // Arm any dual panel that already has valid non-zero bounds; a newly mounted
-                // panel with zero bounds will auto-arm inside recordRenderBounds once laid out.
-                for targetPanel in [PanelId.upper, .lower] {
-                    let b = renderBounds(targetPanel)
-                    if b.width > 0, b.height > 0, !isDrawingActive(on: targetPanel) {
-                        armPanelForDrawing(tool, panel: targetPanel)
-                    }
-                }
-            }
-            return .switched(.dual)
         }
     }
 
     public func applySessionPeriodOrder(_ desiredOrder: [Period]) {
+        let currentState = SessionPeriodPaneState(
+            periodOrder: sessionPeriodOrder,
+            paneMode: paneMode,
+            activePanel: activePanel,
+            singlePaneReturnSide: singlePaneReturnSide
+        )
         let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
             newOrder: desiredOrder,
-            paneMode: paneMode,
+            currentState: currentState,
             upper: upperPanel.period,
             lower: lowerPanel.period,
-            activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide,
             allCandles: allCandles
         )
         applyReconciledPeriodPaneState(resolved)

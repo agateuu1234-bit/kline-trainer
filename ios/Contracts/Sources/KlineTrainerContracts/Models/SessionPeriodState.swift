@@ -143,11 +143,14 @@ public enum SessionPeriodPlanner {
             let lowerValid = !(allCandles[fallbackLower] ?? []).isEmpty ? fallbackLower : (available.last ?? fallbackLower)
             return reconcileAfterOrderChange(
                 newOrder: available,
-                paneMode: saved.paneMode,
+                currentState: SessionPeriodPaneState(
+                    periodOrder: saved.periodOrder,
+                    paneMode: saved.paneMode,
+                    activePanel: saved.activePanel,
+                    singlePaneReturnSide: saved.singlePaneReturnSide
+                ),
                 upper: upperValid,
                 lower: lowerValid,
-                activePanel: saved.activePanel,
-                singlePaneReturnSide: saved.singlePaneReturnSide,
                 allCandles: allCandles
             )
         }
@@ -177,11 +180,14 @@ public enum SessionPeriodPlanner {
         }
         return reconcileAfterOrderChange(
             newOrder: order,
-            paneMode: .dual,
+            currentState: SessionPeriodPaneState(
+                periodOrder: order,
+                paneMode: .dual,
+                activePanel: .lower,
+                singlePaneReturnSide: .lower
+            ),
             upper: upperHasData ? fallbackUpper : (order.first ?? fallbackUpper),
             lower: lowerHasData ? fallbackLower : (order.last ?? fallbackLower),
-            activePanel: .lower,
-            singlePaneReturnSide: .lower,
             allCandles: allCandles
         )
     }
@@ -230,20 +236,18 @@ public enum SessionPeriodPlanner {
 
     public static func reconcileAfterOrderChange(
         newOrder: [Period],
-        paneMode: PaneDisplayMode,
+        currentState: SessionPeriodPaneState,
         upper: Period,
         lower: Period,
-        activePanel: PanelId,
-        singlePaneReturnSide: PanelId,
         allCandles: [Period: [KLineCandle]]
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         let available = availableOrder(from: newOrder, allCandles: allCandles)
         guard let firstAvailable = available.first else {
             let fallbackState = SessionPeriodPaneState(
                 periodOrder: newOrder,
-                paneMode: paneMode,
-                activePanel: activePanel,
-                singlePaneReturnSide: singlePaneReturnSide
+                paneMode: currentState.paneMode,
+                activePanel: currentState.activePanel,
+                singlePaneReturnSide: currentState.singlePaneReturnSide
             )
             return (fallbackState, upper, lower)
         }
@@ -257,59 +261,94 @@ public enum SessionPeriodPlanner {
             return (state, firstAvailable, firstAvailable)
         }
 
-        switch paneMode {
+        switch currentState.paneMode {
         case .single(let side):
-            let currentRaw = (side == .upper) ? upper : lower
-            let resolvedVisible = available.contains(currentRaw) ? currentRaw : firstAvailable
-            let otherRaw = (side == .upper) ? lower : upper
-            let resolvedOther = available.contains(otherRaw) && otherRaw != resolvedVisible
-                ? otherRaw
-                : adjacentNeighbor(to: resolvedVisible, in: available)
-            let resolvedUpper = (side == .upper) ? resolvedVisible : resolvedOther
-            let resolvedLower = (side == .upper) ? resolvedOther : resolvedVisible
-            let state = SessionPeriodPaneState(
-                periodOrder: available,
-                paneMode: .single(side),
-                activePanel: side,
-                singlePaneReturnSide: singlePaneReturnSide
+            return reconcileSinglePane(
+                side: side,
+                available: available,
+                firstAvailable: firstAvailable,
+                upper: upper,
+                lower: lower,
+                singlePaneReturnSide: currentState.singlePaneReturnSide
             )
-            return (state, resolvedUpper, resolvedLower)
-
         case .dual:
-            let pairs = adjacentPairs(from: available)
-            let currentPair = PeriodPair(upper: upper, lower: lower)
-            if pairs.contains(currentPair) {
-                let state = SessionPeriodPaneState(
-                    periodOrder: available,
-                    paneMode: .dual,
-                    activePanel: activePanel,
-                    singlePaneReturnSide: singlePaneReturnSide
-                )
-                return (state, upper, lower)
-            }
-            let activeRaw = (activePanel == .upper) ? upper : lower
-            let anchorPeriod = available.contains(activeRaw) ? activeRaw : firstAvailable
-            if let repaired = pairForReturningToDual(
-                currentPeriod: anchorPeriod,
-                preferredSide: activePanel,
-                order: available
-            ) {
-                let state = SessionPeriodPaneState(
-                    periodOrder: available,
-                    paneMode: .dual,
-                    activePanel: repaired.landedPanel,
-                    singlePaneReturnSide: repaired.landedPanel
-                )
-                return (state, repaired.pair.upper, repaired.pair.lower)
-            }
+            return reconcileDualPane(
+                available: available,
+                firstAvailable: firstAvailable,
+                upper: upper,
+                lower: lower,
+                activePanel: currentState.activePanel,
+                singlePaneReturnSide: currentState.singlePaneReturnSide
+            )
+        }
+    }
+
+    private static func reconcileSinglePane(
+        side: PanelId,
+        available: [Period],
+        firstAvailable: Period,
+        upper: Period,
+        lower: Period,
+        singlePaneReturnSide: PanelId
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let currentRaw = (side == .upper) ? upper : lower
+        let resolvedVisible = available.contains(currentRaw) ? currentRaw : firstAvailable
+        let otherRaw = (side == .upper) ? lower : upper
+        let resolvedOther = available.contains(otherRaw) && otherRaw != resolvedVisible
+            ? otherRaw
+            : adjacentNeighbor(to: resolvedVisible, in: available)
+        let resolvedUpper = (side == .upper) ? resolvedVisible : resolvedOther
+        let resolvedLower = (side == .upper) ? resolvedOther : resolvedVisible
+        let state = SessionPeriodPaneState(
+            periodOrder: available,
+            paneMode: .single(side),
+            activePanel: side,
+            singlePaneReturnSide: singlePaneReturnSide
+        )
+        return (state, resolvedUpper, resolvedLower)
+    }
+
+    private static func reconcileDualPane(
+        available: [Period],
+        firstAvailable: Period,
+        upper: Period,
+        lower: Period,
+        activePanel: PanelId,
+        singlePaneReturnSide: PanelId
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let pairs = adjacentPairs(from: available)
+        let currentPair = PeriodPair(upper: upper, lower: lower)
+        if pairs.contains(currentPair) {
             let state = SessionPeriodPaneState(
                 periodOrder: available,
                 paneMode: .dual,
-                activePanel: .lower,
-                singlePaneReturnSide: .lower
+                activePanel: activePanel,
+                singlePaneReturnSide: singlePaneReturnSide
             )
-            return (state, available[0], available[1])
+            return (state, upper, lower)
         }
+        let activeRaw = (activePanel == .upper) ? upper : lower
+        let anchorPeriod = available.contains(activeRaw) ? activeRaw : firstAvailable
+        if let repaired = pairForReturningToDual(
+            currentPeriod: anchorPeriod,
+            preferredSide: activePanel,
+            order: available
+        ) {
+            let state = SessionPeriodPaneState(
+                periodOrder: available,
+                paneMode: .dual,
+                activePanel: repaired.landedPanel,
+                singlePaneReturnSide: repaired.landedPanel
+            )
+            return (state, repaired.pair.upper, repaired.pair.lower)
+        }
+        let state = SessionPeriodPaneState(
+            periodOrder: available,
+            paneMode: .dual,
+            activePanel: .lower,
+            singlePaneReturnSide: .lower
+        )
+        return (state, available[0], available[1])
     }
 
     private static func resolveFreshSession(
