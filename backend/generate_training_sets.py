@@ -761,7 +761,10 @@ async def _fetch_stock_name(conn, stock_code: str) -> str:
         raise GenerateSkipException(
             f"{stock_code}: public.stocks.name 为空，跳过"
         )
-    if any(unicodedata.category(ch) == "Cc" for ch in raw_name) or len(raw_name) > _MAX_STOCK_NAME_LEN:
+    if (
+        any(unicodedata.category(ch) == "Cc" for ch in raw_name)
+        or len(raw_name) > _MAX_STOCK_NAME_LEN
+    ):
         raise GenerateSkipException(
             f"{stock_code}: public.stocks.name 非法（{raw_name!r}），跳过"
         )

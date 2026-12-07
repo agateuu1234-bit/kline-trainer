@@ -1,7 +1,6 @@
 """Unit and failure-mode tests for backend/scripts/backfill_stock_names.py."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path

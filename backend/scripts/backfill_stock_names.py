@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from dataclasses import asdict, dataclass
@@ -17,7 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import Callable, Literal
+from typing import Literal
 import unicodedata
 import zipfile
 import zlib
@@ -707,7 +708,7 @@ def _load_and_verify_manifest(target_dir: Path, run_dir: Path) -> tuple[dict, st
     parsed_rows = list(csv.DictReader(io.StringIO(csv_text)))
     if len(parsed_rows) != manifest["expected_count"] or len(parsed_rows) != len(manifest["items"]):
         raise BackfillError("pg_update.csv 行数与 manifest expected_count 不一致")
-    for row, item in zip(parsed_rows, manifest["items"]):
+    for row, item in zip(parsed_rows, manifest["items"], strict=True):
         for col in _CSV_COLUMNS:
             if row.get(col) != str(item[col]):
                 raise BackfillError(f"pg_update.csv 内容与 manifest 不一致 (id={item['id']}, col={col})")
