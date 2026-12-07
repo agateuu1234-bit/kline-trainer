@@ -163,7 +163,7 @@ public enum IndicatorColorPalette {
     ]
 
     private static let lightSlotRGBA: [AppColorRGBA] = [
-        AppColorRGBA(red: 0.918, green: 0.722, blue: 0.000), // 槽位0: 明黄 (#EAB800，低对比触发描边护套/可读文字)
+        AppColorRGBA(red: 0.722, green: 0.533, blue: 0.000), // 槽位0: 明黄 (#B88800, CR 3.07)
         AppColorRGBA(red: 0.039, green: 0.576, blue: 0.902), // 槽位1: 天蓝 (#0A93E6, CR 3.18)
         AppColorRGBA(red: 0.545, green: 0.239, blue: 1.000), // 槽位2: 亮紫 (#8B3DFF, CR 4.78)
         AppColorRGBA(red: 0.949, green: 0.275, blue: 0.549), // 槽位3: 粉色 (#F2468C, CR 3.34)
@@ -255,7 +255,7 @@ public enum IndicatorColorPalette {
         return (brighter + 0.05) / (darker + 0.05)
     }
 
-    /// 常规 Source-Over Alpha 合成结果（用于计算半透明外框护套在图表背景上的实际对比度）。
+    /// 常规 Source-Over Alpha 合成结果（用于计算半透明图例背板在图表背景上的实际对比度）。
     public static func compositeOver(_ fg: AppColorRGBA, background bg: AppColorRGBA) -> AppColorRGBA {
         let a = fg.alpha
         return AppColorRGBA(
@@ -264,35 +264,6 @@ public enum IndicatorColorPalette {
             blue: fg.blue * a + bg.blue * (1.0 - a),
             alpha: 1.0
         )
-    }
-
-    /// 若前景指标色相对当前背景低于 `minContrast`（如日间明黄 `#EAB800` 或极浅/极暗自定义色），返回对比度 >= 3:1 的底层描边护套色；已达标则返回 `nil`。
-    public static func contrastCasingRGBA(
-        for fg: AppColorRGBA,
-        scheme: AppColorScheme,
-        minContrast: Double = 3.0
-    ) -> AppColorRGBA? {
-        let bg = AppPalette.forScheme(scheme).background
-        guard contrastRatio(fg, bg) < minContrast else { return nil }
-        return scheme == .light
-            ? AppColorRGBA(red: 0.18, green: 0.16, blue: 0.12, alpha: 0.65)
-            : AppColorRGBA(red: 0.94, green: 0.95, blue: 0.98, alpha: 0.65)
-    }
-
-    /// 当虚线需要底层描边护套（`casingWidth` 更大且使用 `.round` 线帽）时，扩宽奇数位的间隔长度，
-    /// 避免加粗护套在两端各延伸 `0.5 * casingWidth` 后把短间隙（如点线 `[1.5, 3.0]`）完全封死成实线。
-    /// 若传入奇数个元素的 dash 模式，会按 CoreGraphics 规则先展开为双倍长度再调整所有间隔位。
-    public static func casedDashPattern(
-        _ dash: [CGFloat],
-        casingWidth: CGFloat,
-        minimumVisualGap: CGFloat = 2.0
-    ) -> [CGFloat] {
-        guard !dash.isEmpty else { return dash }
-        let normalized = dash.count.isMultiple(of: 2) ? dash : (dash + dash)
-        let requiredCenterGap = max(0, casingWidth) + max(0, minimumVisualGap)
-        return normalized.enumerated().map { index, length in
-            index.isMultiple(of: 2) ? length : max(length, requiredCenterGap)
-        }
     }
 
     /// 保证图例 10pt 小字对当前背景满足 `minContrast`（保留原色相，必要时向高对比中性锚色微调混合）。

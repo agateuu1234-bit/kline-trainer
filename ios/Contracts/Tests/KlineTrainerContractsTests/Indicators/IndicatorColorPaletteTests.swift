@@ -5,27 +5,16 @@ import Testing
 @Suite("IndicatorColorPalette 配色池与视觉区分度门禁")
 struct IndicatorColorPaletteTests {
 
-    @Test("深浅两套主题 6 均线槽位、语义色及低对比描边/图例文字全部满足 >= 3.0 可读性门槛")
+    @Test("深浅两套主题 6 均线槽位、语义色及图例文字全部满足 >= 3.0 可读性门槛")
     func wcagContrastForDarkAndLightSchemes() {
         for scheme in [AppColorScheme.dark, AppColorScheme.light] {
             let bg = scheme == .dark ? AppPalette.dark.background : AppPalette.light.background
             let slotColors = (0..<6).map { IndicatorColorPalette.slotColor(index: $0, scheme: scheme) }
             #expect(Set(slotColors.map { "\($0.red)-\($0.green)-\($0.blue)" }).count == 6)
 
-            for (idx, color) in slotColors.enumerated() {
-                if scheme == .dark || idx != 0 {
-                    // 夜间全槽位与日间非明黄槽位（1..<6）均直接满足 WCAG >= 3.0，且不触发冗余描边护套
-                    #expect(IndicatorColorPalette.contrastRatio(color, bg) >= 3.0)
-                    #expect(IndicatorColorPalette.contrastCasingRGBA(for: color, scheme: scheme) == nil)
-                } else {
-                    // 日间槽位 0 保持直观亮明黄，同时触发 >= 3.0 的描边护套与 10pt 可读文字调整
-                    let casing = IndicatorColorPalette.contrastCasingRGBA(for: color, scheme: .light)
-                    #expect(casing != nil)
-                    if let casing {
-                        let composited = IndicatorColorPalette.compositeOver(casing, background: bg)
-                        #expect(IndicatorColorPalette.contrastRatio(composited, bg) >= 3.0)
-                    }
-                }
+            for color in slotColors {
+                // 夜间与日间全槽位均直接满足 WCAG >= 3.0（单笔绘制，无描边护套），同时保留图例 10pt 小字可读性保护
+                #expect(IndicatorColorPalette.contrastRatio(color, bg) >= 3.0)
                 let textRGBA = IndicatorColorPalette.legibleTextRGBA(for: color, scheme: scheme)
                 #expect(IndicatorColorPalette.contrastRatio(textRGBA, bg) >= 3.0)
             }
@@ -63,13 +52,13 @@ struct IndicatorColorPaletteTests {
         }
     }
 
-    @Test("16 色调色板（15/16 日间原生 >=3.0 + 夜间全 >=3.5 + 兼容旧槽位 13/14 原值 + 低对比护套/图例文字）")
+    @Test("16 色调色板（16/16 日间原生 >=3.0 + 夜间全 >=3.5 + 兼容旧槽位 13/14 原值 + 图例文字可读性）")
     func sixteenColorPaletteAndBackwardCompatibility() {
         #expect(IndicatorColorPalette.paletteCount == 16)
 
-        // 验证日间模式关键常规色直观显色（非暗沉棕/墨绿/深藏青/暗酒红）
+        // 验证日间模式关键常规色直观显色（暖金黄原生满足 >= 3.0 对比度，非暗沉棕/墨绿/深藏青/暗酒红）
         let lightYellow = IndicatorColorPalette.slotColor(index: 0, scheme: .light)
-        #expect(lightYellow.red > 0.85 && lightYellow.green > 0.65 && lightYellow.blue < 0.15)
+        #expect(lightYellow.red > 0.68 && lightYellow.green > 0.50 && lightYellow.blue < 0.10 && lightYellow.red > lightYellow.green)
         let lightSkyBlue = IndicatorColorPalette.slotColor(index: 1, scheme: .light)
         #expect(lightSkyBlue.blue > 0.85 && lightSkyBlue.green > 0.50)
         let lightPink = IndicatorColorPalette.slotColor(index: 3, scheme: .light)
@@ -92,21 +81,9 @@ struct IndicatorColorPaletteTests {
                 IndicatorColorPalette.slotColor(index: $0, scheme: scheme)
             }
             #expect(Set(colors.map { "\($0.red)-\($0.green)-\($0.blue)" }).count == 16)
-            for (idx, color) in colors.enumerated() {
-                if scheme == .dark {
-                    #expect(IndicatorColorPalette.contrastRatio(color, bg) >= 3.5)
-                    #expect(IndicatorColorPalette.contrastCasingRGBA(for: color, scheme: .dark) == nil)
-                } else if idx == 0 {
-                    let casing = IndicatorColorPalette.contrastCasingRGBA(for: color, scheme: .light)
-                    #expect(casing != nil)
-                    if let casing {
-                        let composited = IndicatorColorPalette.compositeOver(casing, background: bg)
-                        #expect(IndicatorColorPalette.contrastRatio(composited, bg) >= 3.0)
-                    }
-                } else {
-                    #expect(IndicatorColorPalette.contrastRatio(color, bg) >= 3.0)
-                    #expect(IndicatorColorPalette.contrastCasingRGBA(for: color, scheme: .light) == nil)
-                }
+            for color in colors {
+                let minCR = scheme == .dark ? 3.5 : 3.0
+                #expect(IndicatorColorPalette.contrastRatio(color, bg) >= minCR)
                 let textRGBA = IndicatorColorPalette.legibleTextRGBA(for: color, scheme: scheme)
                 #expect(IndicatorColorPalette.contrastRatio(textRGBA, bg) >= 3.0)
             }
@@ -114,8 +91,7 @@ struct IndicatorColorPaletteTests {
             #expect(IndicatorColorPalette.slotColor(index: 16, scheme: scheme) == IndicatorColorPalette.slotColor(index: 0, scheme: scheme))
         }
 
-        // 极端自定义色（浅底亮黄/纯白、深底极暗黑）均能生成 >= 3.0 描边护套；
-        // 且所有 16 个内置槽位与全部极端自定义色在 .dark/.light 双外观、minContrast = 3.0/4.5（10pt 图例 WCAG AA）
+        // 所有 16 个内置槽位与极端自定义色在 .dark/.light 双外观、minContrast = 3.0/4.5（10pt 图例 WCAG AA）
         // 与展开态 88% 半透明浮层（含黑/白/红/绿K线底透）全矩阵下均达标。
         func assertLegibleMatrix(for rgba: AppColorRGBA) {
             for scheme in [AppColorScheme.dark, .light] {
@@ -160,44 +136,6 @@ struct IndicatorColorPaletteTests {
         for hex in ["#FFFF00", "#FFFFFF", "#111111"] {
             assertLegibleMatrix(for: IndicatorColorPalette.parseHex(hex)!)
         }
-        for (hex, scheme) in [("#FFFF00", AppColorScheme.light), ("#FFFFFF", .light), ("#111111", .dark)] {
-            let rgba = IndicatorColorPalette.parseHex(hex)!
-            let bg = AppPalette.forScheme(scheme).background
-            let casing = IndicatorColorPalette.contrastCasingRGBA(for: rgba, scheme: scheme)
-            #expect(casing != nil)
-            if let casing {
-                let composited = IndicatorColorPalette.compositeOver(casing, background: bg)
-                #expect(IndicatorColorPalette.contrastRatio(composited, bg) >= 3.0)
-            }
-        }
-    }
-
-    @Test("casedDashPattern 在护套线宽与圆头线帽下仍保持净可视间隔并处理奇数元素虚线数组")
-    func casedDashPatternPreservesVisualGaps() throws {
-        for dashStyle in IndicatorLineDashStyle.allCases where dashStyle != .solid {
-            for lineWidth in IndicatorLineWidth.allCases {
-                let widthPt = lineWidth.lineWidthPt
-                let casingWidth = widthPt + 1.5
-                let rawDash = try #require(dashStyle.dashPattern(displayScale: 1.0, lineWidthPt: widthPt))
-                #expect(!rawDash.isEmpty && rawDash.count.isMultiple(of: 2))
-
-                let adjusted = IndicatorColorPalette.casedDashPattern(rawDash, casingWidth: casingWidth)
-                #expect(adjusted.count == rawDash.count)
-                for (index, length) in adjusted.enumerated() {
-                    if index.isMultiple(of: 2) {
-                        // 线段实画段长度保持不变，避免主副色相与原虚线模式错位
-                        #expect(length == rawDash[index])
-                    } else {
-                        // 圆头护套两端共外延 casingWidth，净空白 gap = adjusted[i] - casingWidth >= 2.0
-                        #expect(length - casingWidth >= 2.0)
-                    }
-                }
-            }
-        }
-
-        // 奇数元素数组按 CoreGraphics 规则展开为双倍长度后再补偿全部间隔位
-        let oddPattern = IndicatorColorPalette.casedDashPattern([2.0, 2.0, 5.0], casingWidth: 3.0)
-        #expect(oddPattern == [2.0, 5.0, 5.0, 5.0, 2.0, 5.0])
     }
 
     @Test("14 标准预设色（2×7 赤橙黄绿青蓝紫+粉/天蓝/黑白）全直显、ΔE>=25 互异、全内置主副图默认匹配与旧槽位还原往返")
