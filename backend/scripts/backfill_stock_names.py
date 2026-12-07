@@ -255,17 +255,24 @@ def load_authoritative_mapping(
     univ_map = _read_qmt_csv_map(universe_csv, ok_only=False)
     log_map = _read_qmt_csv_map(export_log_csv, ok_only=True)
 
-    codes_to_check = expected_codes if expected_codes is not None else set(univ_map) | set(log_map)
-    missing_univ = sorted(c for c in codes_to_check if c not in univ_map)
-    if missing_univ:
-        raise BackfillError(
-            f"{universe_csv.name} 缺失 {len(missing_univ)} 只股票: {missing_univ[:5]}"
-        )
-    missing_log = sorted(c for c in codes_to_check if c not in log_map)
-    if missing_log:
-        raise BackfillError(
-            f"{export_log_csv.name} 缺失 {len(missing_log)} 只股票: {missing_log[:5]}"
-        )
+    if expected_codes is not None:
+        codes_to_check = expected_codes
+        missing_univ = sorted(c for c in codes_to_check if c not in univ_map)
+        if missing_univ:
+            raise BackfillError(
+                f"{universe_csv.name} 缺失 {len(missing_univ)} 只股票: {missing_univ[:5]}"
+            )
+        missing_log = sorted(c for c in codes_to_check if c not in log_map)
+        if missing_log:
+            raise BackfillError(
+                f"{export_log_csv.name} 缺失 {len(missing_log)} 只股票: {missing_log[:5]}"
+            )
+    else:
+        codes_to_check = set(univ_map) & set(log_map)
+        if not codes_to_check:
+            raise BackfillError(
+                f"{universe_csv.name} 与 {export_log_csv.name} 交集为空"
+            )
 
     result: dict[str, str] = {}
     for code in sorted(codes_to_check):
@@ -1095,9 +1102,11 @@ def _read_pgpassword_from_env_file(env_file: Path | None) -> dict[str, str]:
 
 def _query_pg_rows_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> list[PgRow]:
     sql = (
+        "SELECT row_to_json(t) FROM ("
         "SELECT id, stock_code, stock_name, start_datetime, end_datetime, "
         "schema_version, file_path, content_hash "
-        "FROM public.training_sets ORDER BY id;"
+        "FROM public.training_sets ORDER BY id"
+        ") t;"
     )
     out = _run_psql_raw(
         psql_bin=Path(args.psql_bin),
@@ -1111,28 +1120,31 @@ def _query_pg_rows_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> l
     )
     rows: list[PgRow] = []
     for line in out.splitlines():
-        if not line.strip():
+        raw = line.strip()
+        if not raw:
             continue
-        parts = line.split("|")
-        if len(parts) != 8:
-            raise BackfillError(f"psql 返回列数异常: {len(parts)}")
+        item = json.loads(raw)
         rows.append(
             PgRow(
-                id=int(parts[0]),
-                stock_code=parts[1],
-                stock_name=parts[2],
-                start_datetime=int(parts[3]),
-                end_datetime=int(parts[4]),
-                schema_version=int(parts[5]),
-                file_path=parts[6],
-                content_hash=parts[7],
+                id=int(item["id"]),
+                stock_code=str(item["stock_code"]),
+                stock_name=str(item["stock_name"]),
+                start_datetime=int(item["start_datetime"]),
+                end_datetime=int(item["end_datetime"]),
+                schema_version=int(item["schema_version"]),
+                file_path=str(item["file_path"]),
+                content_hash=str(item["content_hash"]),
             )
         )
     return rows
 
 
 def _query_pg_state_dicts_cli(args: argparse.Namespace, extra_env: dict[str, str]) -> list[dict]:
-    sql = "SELECT id, stock_name, content_hash FROM public.training_sets ORDER BY id;"
+    sql = (
+        "SELECT row_to_json(t) FROM ("
+        "SELECT id, stock_name, content_hash FROM public.training_sets ORDER BY id"
+        ") t;"
+    )
     out = _run_psql_raw(
         psql_bin=Path(args.psql_bin),
         pg_host=args.pg_host,
@@ -1145,12 +1157,17 @@ def _query_pg_state_dicts_cli(args: argparse.Namespace, extra_env: dict[str, str
     )
     rows: list[dict] = []
     for line in out.splitlines():
-        if not line.strip():
+        raw = line.strip()
+        if not raw:
             continue
-        parts = line.split("|")
-        if len(parts) != 3:
-            raise BackfillError(f"psql 状态行格式异常: {len(parts)}")
-        rows.append({"id": int(parts[0]), "stock_name": parts[1], "content_hash": parts[2]})
+        item = json.loads(raw)
+        rows.append(
+            {
+                "id": int(item["id"]),
+                "stock_name": str(item["stock_name"]),
+                "content_hash": str(item["content_hash"]),
+            }
+        )
     return rows
 
 

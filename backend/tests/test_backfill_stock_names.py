@@ -713,14 +713,20 @@ def test_ensure_durable_dir_fsyncs_all_ancestors_on_retry_and_mapping_validation
                 sql="SELECT 1;",
             )
 
-    # load_authoritative_mapping happy + missing/conflicting CSV rejection
+    # load_authoritative_mapping happy + extra universe code intersection + missing/conflicting CSV rejection
     u_csv = tmp_path / "universe.csv"
     l_csv = tmp_path / "export_log.csv"
-    u_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n", encoding="utf-8")
+    u_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n999999.SZ,未导出股\n", encoding="utf-8")
     l_csv.write_text("code,name\n000010.SZ,*ST美丽\n000006.SZ,深振业Ａ\n", encoding="utf-8")
+    assert B.load_authoritative_mapping(u_csv, l_csv, expected_codes=None) == {
+        "000010.SZ": "*ST美丽",
+        "000006.SZ": "深振业Ａ",
+    }
     m = B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ"})
     assert m == {"000010.SZ": "*ST美丽", "000006.SZ": "深振业Ａ"}
 
+    with pytest.raises(B.BackfillError, match="缺失"):
+        B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ", "999999.SZ"})
     with pytest.raises(B.BackfillError, match="缺失"):
         B.load_authoritative_mapping(u_csv, l_csv, expected_codes={"000010.SZ", "000006.SZ", "000858.SZ"})
 
