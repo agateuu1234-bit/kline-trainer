@@ -48,7 +48,7 @@ def _bundle_conn(bundle) -> _FakeConn:
         "dropped_1m_dates": json.dumps([d.isoformat() for d in cov.dropped_dates]),
         "dense_day_count": cov.dense_day_count,
     }
-    return _FakeConn(_CODE, bars, coverage_row)
+    return _FakeConn(_CODE, bars, coverage_row, stock_name="平安")
 
 
 def test_real_bundle_drives_real_generate_batch_to_zip(bundle, tmp_path):
@@ -65,6 +65,7 @@ def test_real_bundle_drives_real_generate_batch_to_zip(bundle, tmp_path):
 
     assert len(conn.registered) >= 1, "假 training_sets 存储里没有任何登记行"
     row = conn.registered[0]
+    assert row["stock_name"] == "平安"
 
     zip_bytes = zips[0].read_bytes()
     assert row["content_hash"] == crc32_hex(zip_bytes), (
@@ -73,4 +74,5 @@ def test_real_bundle_drives_real_generate_batch_to_zip(bundle, tmp_path):
     from training_set_validate import validate_training_set_zip
     validated = validate_training_set_zip(zips[0])
     assert validated.stock_code == _CODE
+    assert validated.stock_name == "平安"
     assert validated.start_datetime == row["start_datetime"]
