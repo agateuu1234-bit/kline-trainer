@@ -417,6 +417,7 @@ extension TrainingSessionCoordinator {
                 try reviewArchiveRepo.clearWorking(recordId: recordId)
                 throw Self.invalidResumeTickError
             }
+            let periodInit = resolvePeriodPaneInit(allCandles: payload.allCandles)
             engine = try TrainingEngine.make(
                 .review(record: target.record, startTick: metaStartTick),
                 allCandles: payload.allCandles,
@@ -425,7 +426,13 @@ extension TrainingSessionCoordinator {
                 initialCashBalance: target.record.totalCapital + target.record.profit,
                 initialMarkers: markers(from: target.ops),
                 initialDrawings: target.drawings,
-                initialTradeOperations: target.ops
+                initialTradeOperations: target.ops,
+                initialUpperPeriod: periodInit.upper,
+                initialLowerPeriod: periodInit.lower,
+                initialSessionPeriodOrder: periodInit.state.periodOrder,
+                initialPaneMode: periodInit.state.paneMode,
+                initialActivePanel: periodInit.state.activePanel,
+                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
             )
         } catch {
             reader.close()

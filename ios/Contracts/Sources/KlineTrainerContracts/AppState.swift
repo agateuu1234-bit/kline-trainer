@@ -177,6 +177,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     ///    `decodeIfPresent` 只兜「key 缺失或为 null」。今天零风险（本类型的 Codable 生产零消费者），
     ///    **若将来给它接生产消费者，必须先补容错**，否则踩的正是 D92 要消灭的失败模式。
     public let drawingDefaultStyle: DrawingDefaultStyle?
+    public let periodPaneState: SessionPeriodPaneState?
     public private(set) var epochId: Int64? = nil
     public private(set) var epochRevision: Int64? = nil
 
@@ -197,7 +198,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         accumulatedCapital: Double,
         drawdown: DrawdownAccumulator,
         sessionKey: String,
-        drawingDefaultStyle: DrawingDefaultStyle? = nil
+        drawingDefaultStyle: DrawingDefaultStyle? = nil,
+        periodPaneState: SessionPeriodPaneState? = nil
     ) {
         self.trainingSetFilename = trainingSetFilename
         self.trainingSetSchemaVersion = trainingSetSchemaVersion
@@ -214,6 +216,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         self.drawdown = drawdown
         self.sessionKey = sessionKey
         self.drawingDefaultStyle = drawingDefaultStyle
+        self.periodPaneState = periodPaneState
     }
 
     /// 便捷 init：coordinator fresh save 用（纯已知；活编辑保住 unknown = P1b 引擎携带 lossy，§Y）。
@@ -233,7 +236,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         accumulatedCapital: Double,
         drawdown: DrawdownAccumulator,
         sessionKey: String,
-        drawingDefaultStyle: DrawingDefaultStyle? = nil
+        drawingDefaultStyle: DrawingDefaultStyle? = nil,
+        periodPaneState: SessionPeriodPaneState? = nil
     ) throws {
         self.init(
             trainingSetFilename: trainingSetFilename,
@@ -250,7 +254,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
             accumulatedCapital: accumulatedCapital,
             drawdown: drawdown,
             sessionKey: sessionKey,
-            drawingDefaultStyle: drawingDefaultStyle
+            drawingDefaultStyle: drawingDefaultStyle,
+            periodPaneState: periodPaneState
         )
     }
 
@@ -266,7 +271,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case trainingSetFilename, trainingSetSchemaVersion, globalTickIndex, upperPeriod, lowerPeriod, positionData
         case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
-        case accumulatedCapital, drawdown, sessionKey, drawingDefaultStyle
+        case accumulatedCapital, drawdown, sessionKey, drawingDefaultStyle, periodPaneState
         case epochId, epochRevision
     }
 
@@ -293,6 +298,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         drawdown = try c.decode(DrawdownAccumulator.self, forKey: .drawdown)
         sessionKey = try c.decode(String.self, forKey: .sessionKey)
         drawingDefaultStyle = try c.decodeIfPresent(DrawingDefaultStyle.self, forKey: .drawingDefaultStyle)
+        periodPaneState = try c.decodeIfPresent(SessionPeriodPaneState.self, forKey: .periodPaneState)
         epochId = try c.decodeIfPresent(Int64.self, forKey: .epochId)
         epochRevision = try c.decodeIfPresent(Int64.self, forKey: .epochRevision)
     }
@@ -316,6 +322,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         try c.encode(drawdown, forKey: .drawdown)
         try c.encode(sessionKey, forKey: .sessionKey)
         try c.encodeIfPresent(drawingDefaultStyle, forKey: .drawingDefaultStyle)
+        try c.encodeIfPresent(periodPaneState, forKey: .periodPaneState)
         try c.encodeIfPresent(epochId, forKey: .epochId)
         try c.encodeIfPresent(epochRevision, forKey: .epochRevision)
     }
@@ -348,6 +355,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
     ///    `decodeIfPresent` 只兜「key 缺失或为 null」。今天零风险（本类型的 Codable 生产零消费者），
     ///    **若将来给它接生产消费者，必须先补容错**，否则踩的正是 D92 要消灭的失败模式。
     public let drawingDefaultStyle: DrawingDefaultStyle?
+    public let periodPaneState: SessionPeriodPaneState?
 
     public var drawings: [DrawingObject] { lossy.drawings }    // 计算属性（下游消费不变）
 
@@ -366,7 +374,8 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         startedAt: Int64,
         accumulatedCapital: Double,
         drawdown: DrawdownAccumulator,
-        drawingDefaultStyle: DrawingDefaultStyle? = nil
+        drawingDefaultStyle: DrawingDefaultStyle? = nil,
+        periodPaneState: SessionPeriodPaneState? = nil
     ) {
         self.recordId = recordId
         self.trainingSetFilename = trainingSetFilename
@@ -383,6 +392,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         self.accumulatedCapital = accumulatedCapital
         self.drawdown = drawdown
         self.drawingDefaultStyle = drawingDefaultStyle
+        self.periodPaneState = periodPaneState
     }
 
     /// 便捷 init：coordinator fresh save 用（纯已知；活编辑保住 unknown = P1b 引擎携带 lossy，§Y）。
@@ -402,7 +412,8 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         startedAt: Int64,
         accumulatedCapital: Double,
         drawdown: DrawdownAccumulator,
-        drawingDefaultStyle: DrawingDefaultStyle? = nil
+        drawingDefaultStyle: DrawingDefaultStyle? = nil,
+        periodPaneState: SessionPeriodPaneState? = nil
     ) throws {
         self.init(
             recordId: recordId,
@@ -419,7 +430,8 @@ public struct PendingReplay: Codable, Equatable, Sendable {
             startedAt: startedAt,
             accumulatedCapital: accumulatedCapital,
             drawdown: drawdown,
-            drawingDefaultStyle: drawingDefaultStyle
+            drawingDefaultStyle: drawingDefaultStyle,
+            periodPaneState: periodPaneState
         )
     }
 
@@ -428,7 +440,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case recordId, trainingSetFilename, trainingSetSchemaVersion, globalTickIndex, upperPeriod, lowerPeriod, positionData
         case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
-        case accumulatedCapital, drawdown, drawingDefaultStyle
+        case accumulatedCapital, drawdown, drawingDefaultStyle, periodPaneState
     }
 
     public init(from decoder: Decoder) throws {
@@ -454,6 +466,7 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         accumulatedCapital = try c.decode(Double.self, forKey: .accumulatedCapital)
         drawdown = try c.decode(DrawdownAccumulator.self, forKey: .drawdown)
         drawingDefaultStyle = try c.decodeIfPresent(DrawingDefaultStyle.self, forKey: .drawingDefaultStyle)
+        periodPaneState = try c.decodeIfPresent(SessionPeriodPaneState.self, forKey: .periodPaneState)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -475,5 +488,6 @@ public struct PendingReplay: Codable, Equatable, Sendable {
         try c.encode(accumulatedCapital, forKey: .accumulatedCapital)
         try c.encode(drawdown, forKey: .drawdown)
         try c.encodeIfPresent(drawingDefaultStyle, forKey: .drawingDefaultStyle)
+        try c.encodeIfPresent(periodPaneState, forKey: .periodPaneState)
     }
 }

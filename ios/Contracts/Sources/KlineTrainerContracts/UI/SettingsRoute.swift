@@ -10,4 +10,5 @@ public enum SettingsRoute: Hashable, Sendable {
     case commission
     case drawingDefaults
     case chartIndicators
+    case periodPane
 }

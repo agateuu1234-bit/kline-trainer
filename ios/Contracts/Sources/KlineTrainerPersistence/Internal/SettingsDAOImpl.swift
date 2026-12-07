@@ -14,6 +14,7 @@ enum SettingsDAOImpl {
     private static let keyBackendBaseURL = "backend_base_url"
     private static let keyDrawingGlobalDefaults = "drawing_global_defaults"
     private static let keyChartIndicatorConfig = "chart_indicator_config"
+    private static let keyPeriodPaneConfig = "period_pane_config"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -34,6 +35,7 @@ enum SettingsDAOImpl {
         let backendBaseURL = try parseBackendBaseURL(dict[keyBackendBaseURL])
         let drawingGlobalDefaults = DrawingGlobalDefaults.decodeTolerant(from: dict[keyDrawingGlobalDefaults])
         let chartIndicatorConfig = ChartIndicatorConfig.decodeTolerant(from: dict[keyChartIndicatorConfig])
+        let periodPaneConfig = PeriodPaneConfig.decodeTolerant(from: dict[keyPeriodPaneConfig])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -42,7 +44,8 @@ enum SettingsDAOImpl {
                            initialCapital: initialCapital,
                            backendBaseURL: backendBaseURL,
                            drawingGlobalDefaults: drawingGlobalDefaults,
-                           chartIndicatorConfig: chartIndicatorConfig)
+                           chartIndicatorConfig: chartIndicatorConfig,
+                           periodPaneConfig: periodPaneConfig)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -169,6 +172,18 @@ enum SettingsDAOImpl {
                 arguments: [keyChartIndicatorConfig, encodedIndicators]
             )
         }
+        let normalizedPeriodPaneConfig = s.periodPaneConfig.normalized()
+        if normalizedPeriodPaneConfig == .default {
+            try db.execute(
+                sql: "DELETE FROM settings WHERE key = ?",
+                arguments: [keyPeriodPaneConfig]
+            )
+        } else if let encodedPeriodPane = normalizedPeriodPaneConfig.encodeJSONString() {
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [keyPeriodPaneConfig, encodedPeriodPane]
+            )
+        }
     }
 
     /// 遗留 capital-only 重置（协议兼容；当前 UI 改用 TrainingResetPort 全量重置）。
@@ -250,6 +265,10 @@ enum SettingsDAOImpl {
         try db.execute(
             sql: "DELETE FROM settings WHERE key = ?",
             arguments: [keyChartIndicatorConfig]
+        )
+        try db.execute(
+            sql: "DELETE FROM settings WHERE key = ?",
+            arguments: [keyPeriodPaneConfig]
         )
     }
 }

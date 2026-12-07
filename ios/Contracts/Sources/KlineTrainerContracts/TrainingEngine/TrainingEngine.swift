@@ -13,6 +13,11 @@ import Observation
 #endif
 import CoreGraphics
 
+public enum PaneToggleOutcome: Equatable, Sendable {
+    case switched(PaneDisplayMode)
+    case stayedSingleOnlyOnePeriod
+}
+
 @MainActor
 @Observable
 public final class TrainingEngine {
@@ -84,7 +89,26 @@ public final class TrainingEngine {
     @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
     public private(set) var upperPanel: PanelViewState
     public private(set) var lowerPanel: PanelViewState
+    /// D1: session-scoped period order, pane display mode, active panel, and return-side preference.
+    public private(set) var sessionPeriodOrder: [Period]
+    public private(set) var paneMode: PaneDisplayMode
+    public private(set) var activePanel: PanelId
+    public private(set) var singlePaneReturnSide: PanelId
+    public private(set) var periodStateRevision: Int = 0
     public private(set) var tradeOperations: [TradeOperation]
+
+    public var sessionPeriodPaneState: SessionPeriodPaneState {
+        SessionPeriodPaneState(
+            periodOrder: sessionPeriodOrder,
+            paneMode: paneMode,
+            activePanel: activePanel,
+            singlePaneReturnSide: singlePaneReturnSide
+        )
+    }
+
+    public var availablePeriodsInCurrentSet: Set<Period> {
+        Set(allCandles.compactMap { $0.value.isEmpty ? nil : $0.key })
+    }
 
     // 构造后不变量
     public let flow: TrainingFlowController
@@ -148,6 +172,10 @@ public final class TrainingEngine {
                 initialDrawdown: DrawdownAccumulator = .initial,
                 initialUpperPeriod: Period = .m60,             // 默认上区 60m（plan v1.5 L777）；resume 传 PendingTraining.upperPeriod
                 initialLowerPeriod: Period = .daily,            // 默认下区 日线；resume 传 PendingTraining.lowerPeriod
+                initialSessionPeriodOrder: [Period]? = nil,
+                initialPaneMode: PaneDisplayMode = .dual,
+                initialActivePanel: PanelId = .lower,
+                initialSinglePaneReturnSide: PanelId = .lower,
                 decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving =
                     { onTick in RealFrameDriver(onTick: onTick) }) {   // C8b/D5：可注入减速帧驱动（默认真实）
         // 前置不变量（NormalFlow 同风格：trap 调用方 bug，不防御 clamp）
@@ -216,6 +244,10 @@ public final class TrainingEngine {
         self.lowerPanel = PanelViewState(period: initialLowerPeriod, interactionMode: .autoTracking,
                                          visibleCount: RenderStateBuilder.defaultVisibleCount,
                                          offset: 0, revision: 0)
+        self.sessionPeriodOrder = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
+        self.paneMode = initialPaneMode
+        self.activePanel = initialActivePanel
+        self.singlePaneReturnSide = initialSinglePaneReturnSide
 
         self.animators = (
             upper: DecelerationAnimator(makeDriver: decelerationDriverFactory),
@@ -255,7 +287,11 @@ public final class TrainingEngine {
         initialTradeOperations: [TradeOperation] = [],
         initialDrawdown: DrawdownAccumulator = .initial,
         initialUpperPeriod: Period = .m60,
-        initialLowerPeriod: Period = .daily
+        initialLowerPeriod: Period = .daily,
+        initialSessionPeriodOrder: [Period]? = nil,
+        initialPaneMode: PaneDisplayMode = .dual,
+        initialActivePanel: PanelId = .lower,
+        initialSinglePaneReturnSide: PanelId = .lower
     ) throws -> TrainingEngine {
         // 内部建 flow，先验 maxTick>=0 —— 杜绝外部非法 flow 在读 allowedTickRange 时 trap（final-R8-F1）。
         let maxTick: Int
@@ -324,7 +360,12 @@ public final class TrainingEngine {
             initialDrawings: initialDrawings, initialDrawingsLossy: initialDrawingsLossy,
             initialTradeOperations: initialTradeOperations,
             initialDrawdown: initialDrawdown,
-            initialUpperPeriod: initialUpperPeriod, initialLowerPeriod: initialLowerPeriod)
+            initialUpperPeriod: initialUpperPeriod,
+            initialLowerPeriod: initialLowerPeriod,
+            initialSessionPeriodOrder: initialSessionPeriodOrder,
+            initialPaneMode: initialPaneMode,
+            initialActivePanel: initialActivePanel,
+            initialSinglePaneReturnSide: initialSinglePaneReturnSide)
     }
 
     // MARK: - 派生 accessor（只读纯值计算属性；买卖可用门见 E5b / D4）
@@ -409,82 +450,241 @@ public final class TrainingEngine {
 
     // MARK: - 周期组合切换（E5b / D8）
 
-    /// 完整组合序列（plan v1.5 L782）：3m/15m ←→ 15m/60m ←→ 60m/日 ←→ 日/周 ←→ 周/月。
-    /// upper=较细、lower=较粗，整体随 direction 平移一档。
-    private static let periodCombos: [(upper: Period, lower: Period)] = [
-        (.m3, .m15), (.m15, .m60), (.m60, .daily), (.daily, .weekly), (.weekly, .monthly)
-    ]
+    // MARK: - D1 周期顺序 / 单双屏切换 / 活跃面板（红框）
 
-    /// 单指竖滑 / 两指上下滑切换周期组合（plan v1.5 §4.4）。
-    /// - 边界 / 当前组合不在序列(损坏 resume) / target 周期无数据 → no-op（不 advance、不 bump、**不碰 pending 锚**）。
-    /// - 命中 → 改双面板 period + 对两面板派发 `.periodComboSwitched`（硬切 autoTracking）+ offset 归零。
-    /// - **P1b-1a-iv D31**：命中且**周期组合真的变了**才做画线会话善后（见
-    ///   `restoreDrawingSessionAfterPeriodChange`）。1a-ii 的「画线时切周期一律 no-op」守卫本期删除 —— 那是
-    ///   为了在手势层还吞着竖滑时把「碰巧不可达」升级成「结构上不可能」的临时措施，D32 放开后它变成功能焊死。
+    private var requiredDrawingPanels: [PanelId] {
+        switch paneMode {
+        case .dual: return [.upper, .lower]
+        case .single(let visiblePanel): return [visiblePanel]
+        }
+    }
+
+    private func armRequiredPanelsForDrawing(_ tool: DrawingToolType) {
+        for panel in requiredDrawingPanels {
+            armPanelForDrawing(tool, panel: panel)
+        }
+    }
+
+    private func areRequiredPanelsArmedForDrawing() -> Bool {
+        requiredDrawingPanels.allSatisfy { isDrawingActive(on: $0) }
+    }
+
+    public func setActivePanel(_ panel: PanelId) {
+        guard paneMode == .dual, activePanel != panel else { return }
+        activePanel = panel
+        periodStateRevision &+= 1
+    }
+
+    @discardableResult
+    public func togglePaneMode(for panel: PanelId) -> PaneToggleOutcome {
+        let available = SessionPeriodPlanner.availableOrder(from: sessionPeriodOrder, allCandles: allCandles)
+        switch paneMode {
+        case .dual:
+            let hidden: PanelId = (panel == .upper) ? .lower : .upper
+            animator(for: hidden).stop()
+            setActiveBounds(nil, panel: hidden)
+            paneMode = .single(panel)
+            activePanel = panel
+            singlePaneReturnSide = panel
+            periodStateRevision &+= 1
+            return .switched(.single(panel))
+
+        case .single(let visiblePanel):
+            guard available.count >= 2 else {
+                if paneMode != .single(.upper) || activePanel != .upper || singlePaneReturnSide != .upper {
+                    paneMode = .single(.upper)
+                    activePanel = .upper
+                    singlePaneReturnSide = .upper
+                    periodStateRevision &+= 1
+                }
+                return .stayedSingleOnlyOnePeriod
+            }
+            let currentVisiblePeriod = period(of: visiblePanel)
+            guard let pairing = SessionPeriodPlanner.pairForReturningToDual(
+                currentPeriod: currentVisiblePeriod,
+                preferredSide: singlePaneReturnSide,
+                order: available
+            ) else {
+                return .stayedSingleOnlyOnePeriod
+            }
+            let upperChanged = pairing.pair.upper != upperPanel.period
+            let lowerChanged = pairing.pair.lower != lowerPanel.period
+            let visibleChanged = (pairing.landedPanel != visiblePanel) ||
+                (pairing.landedPanel == .upper ? upperChanged : lowerChanged)
+            if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
+                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+            }
+            if upperChanged {
+                animator(for: .upper).stop()
+                setActiveBounds(nil, panel: .upper)
+                upperPanel.period = pairing.pair.upper
+                _ = upperPanel.reduce(.periodComboSwitched)
+                resetOffsetAfterAutoTracking(.upper)
+            }
+            if lowerChanged {
+                animator(for: .lower).stop()
+                setActiveBounds(nil, panel: .lower)
+                lowerPanel.period = pairing.pair.lower
+                _ = lowerPanel.reduce(.periodComboSwitched)
+                resetOffsetAfterAutoTracking(.lower)
+            }
+            paneMode = .dual
+            activePanel = pairing.landedPanel
+            singlePaneReturnSide = pairing.landedPanel
+            periodStateRevision &+= 1
+            if drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool {
+                if visibleChanged {
+                    drawingSession.clearPreviewSources()
+                    if !drawingSession.pendingAnchors.isEmpty || drawingSession.isPolylineDraftActive || !drawingSession.pendingRedoAnchors.isEmpty {
+                        drawingSession.discardPendingAnchors()
+                    }
+                    drawingSession.endNodeDrag()
+                    drawingSession.clearSelection()
+                }
+                // Arm any dual panel that already has valid non-zero bounds; a newly mounted
+                // panel with zero bounds will auto-arm inside recordRenderBounds once laid out.
+                for targetPanel in [PanelId.upper, .lower] {
+                    let b = renderBounds(targetPanel)
+                    if b.width > 0, b.height > 0, !isDrawingActive(on: targetPanel) {
+                        armPanelForDrawing(tool, panel: targetPanel)
+                    }
+                }
+            }
+            return .switched(.dual)
+        }
+    }
+
+    public func applySessionPeriodOrder(_ desiredOrder: [Period]) {
+        let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
+            newOrder: desiredOrder,
+            paneMode: paneMode,
+            upper: upperPanel.period,
+            lower: lowerPanel.period,
+            activePanel: activePanel,
+            singlePaneReturnSide: singlePaneReturnSide,
+            allCandles: allCandles
+        )
+        applyReconciledPeriodPaneState(resolved)
+    }
+
+    public func resetSessionPeriodOrderToGlobal(_ globalConfig: PeriodPaneConfig) {
+        let resolved = SessionPeriodPlanner.resolveInitialSessionState(
+            config: globalConfig,
+            allCandles: allCandles,
+            savedPending: nil,
+            isResume: false,
+            fallbackUpper: upperPanel.period,
+            fallbackLower: lowerPanel.period
+        )
+        applyReconciledPeriodPaneState(resolved)
+    }
+
+    private func applyReconciledPeriodPaneState(
+        _ resolved: (state: SessionPeriodPaneState, upper: Period, lower: Period)
+    ) {
+        let upperChanged = resolved.upper != upperPanel.period
+        let lowerChanged = resolved.lower != lowerPanel.period
+        let orderChanged = resolved.state.periodOrder != sessionPeriodOrder
+        let modeChanged = resolved.state.paneMode != paneMode
+        let activeChanged = resolved.state.activePanel != activePanel
+        let returnSideChanged = resolved.state.singlePaneReturnSide != singlePaneReturnSide
+
+        guard upperChanged || lowerChanged || orderChanged || modeChanged || activeChanged || returnSideChanged else {
+            return
+        }
+        if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        if upperChanged || lowerChanged {
+            stopAllDeceleration()
+        }
+        if upperChanged {
+            upperPanel.period = resolved.upper
+            _ = upperPanel.reduce(.periodComboSwitched)
+            resetOffsetAfterAutoTracking(.upper)
+        }
+        if lowerChanged {
+            lowerPanel.period = resolved.lower
+            _ = lowerPanel.reduce(.periodComboSwitched)
+            resetOffsetAfterAutoTracking(.lower)
+        }
+        sessionPeriodOrder = resolved.state.periodOrder
+        paneMode = resolved.state.paneMode
+        activePanel = resolved.state.activePanel
+        singlePaneReturnSide = resolved.state.singlePaneReturnSide
+        periodStateRevision &+= 1
+
+        if drawingSession.drawingModeActive {
+            if upperChanged || lowerChanged {
+                restoreDrawingSessionAfterPeriodChange()
+            } else if case .dual = paneMode, let tool = drawingSession.activeDrawingTool {
+                for targetPanel in [PanelId.upper, .lower] {
+                    let b = renderBounds(targetPanel)
+                    if b.width > 0, b.height > 0, !isDrawingActive(on: targetPanel) {
+                        armPanelForDrawing(tool, panel: targetPanel)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 单指竖滑切换周期：按本局自定义 `sessionPeriodOrder` 滑动（不强制 upper < lower）。
+    /// - 边界 / 非相邻或无数据 → no-op（不碰 pending 锚）。
+    /// - 命中且周期真变 → 切面板周期 + 派发 `.periodComboSwitched` + offset 归零 + 画线善后。
     public func switchPeriodCombo(direction: PeriodDirection) {
-        let combos = TrainingEngine.periodCombos
-        guard let cur = combos.firstIndex(where: {
-            $0.upper == upperPanel.period && $0.lower == lowerPanel.period
-        }) else { return }   // 当前组合不在序列（损坏 resume 数据）→ no-op
-        let target = direction == .toLarger ? cur + 1 : cur - 1
-        guard combos.indices.contains(target) else { return }   // 边界 → no-op
-        let next = combos[target]
-        // D8 数据完整性守卫：避免后续 stepsForPeriod/渲染落在无数据周期
-        guard let u = allCandles[next.upper], !u.isEmpty,
-              let l = allCandles[next.lower], !l.isEmpty else { return }
-        // D31：判据是「周期组合真的会变吗」，**不是**「用户做了切周期手势」。上面每一道守卫都可能 no-op，
-        // no-op 时绝不能碰 pending 锚。
-        // ⭐**必须在任何副作用之前判**（codex plan-R6-medium）：若把比较放在 `.periodComboSwitched` 之后，
-        // 遇到「目标档与当前档相同」（阶梯表被改/损坏 resume 造成的重复项）时，两面板已被硬切回
-        // `.autoTracking`，而 guard 又提前 return 跳过了重新武装 → `drawingModeActive` 还是 true、
-        // 面板却已不在 `.drawing` = 正是本期要消灭的裂脑态。
+        let next: (upper: Period, lower: Period)
+        switch paneMode {
+        case .dual:
+            guard let pair = SessionPeriodPlanner.stepDual(
+                currentUpper: upperPanel.period,
+                currentLower: lowerPanel.period,
+                direction: direction,
+                order: sessionPeriodOrder,
+                allCandles: allCandles
+            ) else { return }
+            next = (pair.upper, pair.lower)
+        case .single(let visiblePanel):
+            guard let target = SessionPeriodPlanner.stepSingle(
+                current: period(of: visiblePanel),
+                direction: direction,
+                order: sessionPeriodOrder,
+                allCandles: allCandles
+            ) else { return }
+            next = (visiblePanel == .upper)
+                ? (target, lowerPanel.period)
+                : (upperPanel.period, target)
+        }
+        // D31：判据在任何副作用之前（DrawingGestureSourceGuardTests）。
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return }
         if drawingSession.isTextEditingActive {
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
         }
         stopAllDeceleration()                       // D7
-        upperPanel.period = next.upper
-        lowerPanel.period = next.lower
-        _ = upperPanel.reduce(.periodComboSwitched)
-        _ = lowerPanel.reduce(.periodComboSwitched)
-        resetOffsetAfterAutoTracking(.upper)        // D8
-        resetOffsetAfterAutoTracking(.lower)
+        if next.upper != upperPanel.period {
+            upperPanel.period = next.upper
+            _ = upperPanel.reduce(.periodComboSwitched)
+            resetOffsetAfterAutoTracking(.upper)
+        }
+        if next.lower != lowerPanel.period {
+            lowerPanel.period = next.lower
+            _ = lowerPanel.reduce(.periodComboSwitched)
+            resetOffsetAfterAutoTracking(.lower)
+        }
+        periodStateRevision &+= 1
         restoreDrawingSessionAfterPeriodChange()    // 到这儿周期一定真变了
     }
 
-    /// D31（P1b-1a-iv）：周期组合**真的变了**之后的画线会话善后。周期没变时**不会**被调用。
-    /// ① **只丢 pending 锚**（`discardPendingAnchors()`）：锚绑在旧周期的 candleIndex 上，换了周期坐标系就错了。
-    ///    保留 `activeDrawingTool` 与 `drawingModeActive` —— **绝不**调 `deactivate()`：那会连工具一起清掉，
-    ///    连续画线断掉，且 1b-i 的 tap 会误入选择态（spec §5.1 #2 逐字）。
-    /// ② `.periodComboSwitched` 把两面板硬切回 `.autoTracking`，直接破坏不变量「会话开 ⇔ 两面板 .drawing」
-    ///    → 重新武装两个面板。武装依赖 `renderBounds`/reducer 态，理论上可能不生效 → **fail-closed 整场收口**
-    ///    （同 `beginDrawingSession` 的事务性先例），绝不留「铅笔钮亮着、点图没反应」的裂脑态。
+    /// D31（P1b-1a-iv）：周期切换**真的变了**之后的画线会话善后（周期未变时绝不被调用）。
     private func restoreDrawingSessionAfterPeriodChange() {
         drawingSession.clearPreviewSources()
         guard drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool else { return }
         if !drawingSession.pendingAnchors.isEmpty || drawingSession.isPolylineDraftActive || !drawingSession.pendingRedoAnchors.isEmpty {
             drawingSession.discardPendingAnchors()
         }
-        // P1c 第 3 片 Task 11（N8）：周期组合真的变了 ⇒ 正在进行的节点拖动**作废**（D138 末行，
-        // 与「第二根手指落下→就地定住」刻意不同）——新周期下写进去的锚点与旧周期坐标系对不上，
-        // 正是 N8 禁止的混周期坏数据，作废不写。⚠️ 下面 `clearSelection()` 内部本就会连带调
-        // `endNodeDrag()`（D135c：没有选中 ⇒ 不可能有拖动），这里显式再调一次是为了让「周期变化
-        // 作废拖动」这件事不依赖「选中清空」这个旁系副作用来兑现——与 `discardPendingAnchors()`
-        // 并排、各自独立表达各自的善后语义，不许任何一者被悄悄删掉或挪位而让另一者失效。
         drawingSession.endNodeDrag()
-        // ③ D54 clause 3 / D57 表格末行（1b-i PR-3）：**结构性不可见 → 清空选中**。
-        //    锚点绑在旧周期的 candleIndex 上，换了周期坐标系就错了；而且 D29 周期绑定下，这条线
-        //    可能已经**迁到另一个面板**去渲染了 —— 它的 id 仍在 `drawings` 里（存在性谓词判"保留"），
-        //    但结构归属判"清空"，两维正交、取并集（D64）。
-        //    ⚠️ **几何性**不可见（平移把线滑出屏）**不**清空（D63）：那会让一次滑动的惯性余速把选中
-        //    悄悄抖掉。本函数只在**周期真的变了**时被调用（`switchPeriodCombo:408` 的守卫），
-        //    平移根本走不到这里 —— 判据的分流是由"谁调用它"保证的，不是靠这里再判一次。
         drawingSession.clearSelection()
-        armPanelForDrawing(tool, panel: .upper)
-        armPanelForDrawing(tool, panel: .lower)
-        if !(isDrawingActive(on: .upper) && isDrawingActive(on: .lower)) {
-            // fail-closed：宁可退出画线，也不留半武装。`endDrawingSessionIfActive` → `deactivate()`
-            // 里已再清一次选中并复位 `mode`（D57 fail-closed 分支要求），此处无需重复。
+        armRequiredPanelsForDrawing(tool)
+        if !areRequiredPanelsArmedForDrawing() {
             endDrawingSessionIfActive()
         }
     }
@@ -521,6 +721,12 @@ public final class TrainingEngine {
     /// 耗尽面板（stepsForPeriod==0）绝不被选中（codex whole-branch R2-F2）：若一方耗尽则选另一方；
     /// 皆耗尽时（已到结尾）no-op。
     public func stepReviewForward() {
+        if case .single(let visiblePanel) = paneMode {
+            if stepsForPeriod(period(of: visiblePanel)) > 0 {
+                holdOrObserve(panel: visiblePanel)
+            }
+            return
+        }
         let upperSteps = stepsForPeriod(upperPanel.period)
         let lowerSteps = stepsForPeriod(lowerPanel.period)
         let panel: PanelId
@@ -538,6 +744,12 @@ public final class TrainingEngine {
 
     /// 复盘按指定面板步进一根（红框所选周期）。该面板已到末尾则步进另一面板；皆耗尽=到结尾 no-op。
     public func stepReviewForward(panel requested: PanelId) {
+        if case .single(let visiblePanel) = paneMode {
+            if stepsForPeriod(period(of: visiblePanel)) > 0 {
+                holdOrObserve(panel: visiblePanel)
+            }
+            return
+        }
         let requestedSteps = stepsForPeriod(requested == .upper ? upperPanel.period : lowerPanel.period)
         if requestedSteps > 0 {
             holdOrObserve(panel: requested); return
@@ -1098,6 +1310,14 @@ extension TrainingEngine {
         normalizeOffsetForCurrentBounds(panel: panel)
         // R1b-drag E5：resize 中途 active drag → 重同步 dragRaw 到归一后 offset（防下一帧 delta 基于 stale raw 跳变）。
         if dragRawFor(panel) != nil { setDragRaw(panelState(panel).offset, panel: panel) }
+        // D1: When toggling .single -> .dual during drawing mode, auto-arm newly mounted hidden panel once its bounds become non-zero.
+        if drawingSession.drawingModeActive,
+           paneMode == .dual,
+           bounds.width > 0, bounds.height > 0,
+           !isDrawingActive(on: panel),
+           let tool = drawingSession.activeDrawingTool {
+            armPanelForDrawing(tool, panel: panel)
+        }
     }
 
     /// 按**当前** bounds 把 offset 夹回合法区间（resize/旋转后的 stale offset 归一）。
@@ -1813,9 +2033,8 @@ extension TrainingEngine {
         // fail-closed：只放行「真的能提交」的工具。放进来一个 shouldCommit 永远为 false 的工具 =
         // 用户进了画线模式、点了半天、一条线也画不出来、只能取消（codex whole-branch R2-high）。
         guard DrawingToolType.implemented.contains(tool) else { return }
-        armPanelForDrawing(tool, panel: .upper)
-        armPanelForDrawing(tool, panel: .lower)
-        guard isDrawingActive(on: .upper), isDrawingActive(on: .lower) else {
+        armRequiredPanelsForDrawing(tool)
+        guard areRequiredPanelsArmedForDrawing() else {
             let wasActive = drawingSession.drawingModeActive
             cancelDrawingAllPanels()          // 回滚（此刻会话仍未开 → fail-closed 守卫放行）
             drawingSession.deactivate()       // 幂等；确保工具/pending 不残留

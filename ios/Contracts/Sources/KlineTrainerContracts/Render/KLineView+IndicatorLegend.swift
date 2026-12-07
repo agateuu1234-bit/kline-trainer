@@ -36,7 +36,6 @@ extension KLineView {
         periodBadgeRect: CGRect?,
         scheme: AppColorScheme
     ) {
-        guard legend.mainSafeBandHeight >= 14, !legend.mainRows.isEmpty else { return }
         let hit = legend.mainHitRect
         if legend.isMainExpanded, hit.width > 0, hit.height > 0 {
             let palette = UIChartPalette.forScheme(scheme)
@@ -51,6 +50,10 @@ extension KLineView {
             ctx.addPath(backdrop.cgPath)
             ctx.strokePath()
         }
+        if showsFusedTopBar {
+            drawFusedTopBar(ctx: ctx, legend: legend, scheme: scheme, isExpanded: legend.isMainExpanded)
+        }
+        guard legend.mainSafeBandHeight >= 14, !legend.mainRows.isEmpty else { return }
 
         let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(for: legend)
         let scrollOffset = legend.isMainExpanded
@@ -181,6 +184,80 @@ extension KLineView {
             }
             (item.text as NSString).draw(at: CGPoint(x: cursorX, y: origin.y), withAttributes: attrs)
             cursorX += size.width + 8
+        }
+    }
+
+    private func drawFusedTopBar(
+        ctx: CGContext,
+        legend: IndicatorLegendData,
+        scheme: AppColorScheme,
+        isExpanded: Bool
+    ) {
+        let topBarRect = legend.topBarRect
+        guard topBarRect.width > 0, topBarRect.height > 0 else { return }
+        let palette = UIChartPalette.forScheme(scheme)
+        let hairline = 1.0 / max(1, traitCollection.displayScale)
+
+        if !isExpanded {
+            ctx.saveGState()
+            ctx.setFillColor(palette.gridLine.withAlphaComponent(0.16).cgColor)
+            ctx.fill(topBarRect)
+            ctx.setStrokeColor(palette.gridLine.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(hairline)
+            let lineY = topBarRect.maxY - hairline * 0.5
+            ctx.move(to: CGPoint(x: topBarRect.minX, y: lineY))
+            ctx.addLine(to: CGPoint(x: topBarRect.maxX, y: lineY))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        let firstRowHeight = min(24, topBarRect.height)
+        let labelText = renderState.panel.period.shortLabel
+        let pillFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        let pillTextColor: UIColor = isPanelActive ? .systemRed : palette.text.withAlphaComponent(0.88)
+        let pillAttrs: [NSAttributedString.Key: Any] = [.font: pillFont, .foregroundColor: pillTextColor]
+        let textSize = (labelText as NSString).size(withAttributes: pillAttrs)
+        let pillWidth = min(44, max(24, ceil(textSize.width) + 10))
+        let pillHeight = min(17, max(13, firstRowHeight - 6))
+        let pillRect = CGRect(
+            x: topBarRect.minX + 6,
+            y: topBarRect.minY + (firstRowHeight - pillHeight) * 0.5,
+            width: pillWidth,
+            height: pillHeight
+        )
+        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 4)
+        ctx.saveGState()
+        ctx.setFillColor((isPanelActive ? UIColor.systemRed.withAlphaComponent(0.14) : palette.gridLine.withAlphaComponent(0.32)).cgColor)
+        ctx.addPath(pillPath.cgPath)
+        ctx.fillPath()
+        if isPanelActive {
+            ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(hairline)
+            ctx.addPath(pillPath.cgPath)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
+        let textOrigin = CGPoint(
+            x: pillRect.midX - textSize.width * 0.5,
+            y: pillRect.midY - textSize.height * 0.5
+        )
+        (labelText as NSString).draw(at: textOrigin, withAttributes: pillAttrs)
+
+        let toggleRect = legend.toggleIconRect
+        if toggleRect.width > 0, toggleRect.height > 0 {
+            let glyph = (paneDisplayMode == .dual) ? "⤢" : "⤡"
+            let glyphFont = UIFont.systemFont(ofSize: 13, weight: .medium)
+            let glyphAttrs: [NSAttributedString.Key: Any] = [
+                .font: glyphFont,
+                .foregroundColor: palette.text.withAlphaComponent(0.75)
+            ]
+            let glyphSize = (glyph as NSString).size(withAttributes: glyphAttrs)
+            let glyphOrigin = CGPoint(
+                x: toggleRect.midX - glyphSize.width * 0.5,
+                y: toggleRect.midY - glyphSize.height * 0.5
+            )
+            (glyph as NSString).draw(at: glyphOrigin, withAttributes: glyphAttrs)
         }
     }
 }

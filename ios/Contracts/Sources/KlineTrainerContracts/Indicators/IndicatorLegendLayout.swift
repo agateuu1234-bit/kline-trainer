@@ -39,6 +39,11 @@ public struct SubChartLegendRow: Equatable, Sendable {
     }
 }
 
+public enum MainLegendTopBarStyle: Equatable, Sendable {
+    case legacyTrailingPeriod
+    case fusedLeadingPeriodTrailingToggle
+}
+
 public struct IndicatorLegendData: Equatable, Sendable {
     public let mainItems: [IndicatorLegendItem]
     public let mainRows: [IndicatorLegendRow]
@@ -47,6 +52,9 @@ public struct IndicatorLegendData: Equatable, Sendable {
     public let hasMainOverflow: Bool
     public let isMainExpanded: Bool
     public let subChartRows: [SubChartLegendRow]
+    public let overflowBadgeRect: CGRect?
+    public let toggleIconRect: CGRect
+    public let topBarRect: CGRect
 
     public static let empty = IndicatorLegendData(mainItems: [], subChartRows: [])
 
@@ -57,7 +65,10 @@ public struct IndicatorLegendData: Equatable, Sendable {
         mainSafeBandHeight: CGFloat = 0,
         mainHitRect: CGRect = .zero,
         hasMainOverflow: Bool = false,
-        isMainExpanded: Bool = false
+        isMainExpanded: Bool = false,
+        overflowBadgeRect: CGRect? = nil,
+        toggleIconRect: CGRect = .zero,
+        topBarRect: CGRect = .zero
     ) {
         self.mainItems = mainItems
         self.subChartRows = subChartRows
@@ -66,6 +77,9 @@ public struct IndicatorLegendData: Equatable, Sendable {
         self.mainHitRect = mainHitRect
         self.hasMainOverflow = hasMainOverflow
         self.isMainExpanded = isMainExpanded
+        self.overflowBadgeRect = overflowBadgeRect
+        self.toggleIconRect = toggleIconRect
+        self.topBarRect = topBarRect
     }
 }
 
@@ -84,7 +98,8 @@ public enum IndicatorLegendLayout {
         focusIndex: Int,
         panelFrames: ChartPanelFrames,
         mainExpanded: Bool = false,
-        expandedMaxHeight: CGFloat? = nil
+        expandedMaxHeight: CGFloat? = nil,
+        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod
     ) -> IndicatorLegendData {
         let norm = config.normalized()
         let mainItems = buildMainItems(config: norm, snapshot: snapshot, index: focusIndex)
@@ -93,7 +108,8 @@ public enum IndicatorLegendLayout {
             mainFrame: panelFrames.mainChart,
             expanded: mainExpanded,
             hasPeriodLabel: true,
-            expandedMaxHeight: expandedMaxHeight
+            expandedMaxHeight: expandedMaxHeight,
+            topBarStyle: topBarStyle
         )
         let activeTypes = norm.activeSubCharts
         let rawSlots = [
@@ -112,7 +128,10 @@ public enum IndicatorLegendLayout {
         return IndicatorLegendData(
             mainItems: mainItems, subChartRows: rows, mainRows: mainBand.rows,
             mainSafeBandHeight: mainBand.safeBandHeight, mainHitRect: mainBand.hitRect,
-            hasMainOverflow: mainBand.hasOverflow, isMainExpanded: mainBand.isExpanded
+            hasMainOverflow: mainBand.hasOverflow, isMainExpanded: mainBand.isExpanded,
+            overflowBadgeRect: mainBand.overflowBadgeRect,
+            toggleIconRect: mainBand.toggleIconRect,
+            topBarRect: mainBand.topBarRect
         )
     }
 

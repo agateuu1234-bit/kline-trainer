@@ -97,7 +97,6 @@ public struct TrainingView: View {
     // ⛔ 承载**来源**而非 Bool（codex R6-high）：两个弹窗的「放弃」都会失败，丢掉来源就只能猜一个回。
     //    猜错的代价不对称 —— 把中途返回的用户送进结算弹窗，一点「重试」就把没打完的局入账。
     @State private var discardFailedFrom: DiscardFailureOrigin? = nil
-    @State private var activePanel: PanelId = .lower   // RFC-B T2：分段钮选中面板（默认下图）
     @State private var crosshairOwner: PanelId? = nil  // RFC-C：当前持十字光标的面板（跨面板互斥，同时只一个图有光标）
     @State private var drawingTapBridge = ChartDrawingTapBridge()
     // review-redesign Task 13：复盘「结束」保存弹窗 + 专用失败态（不复用 backFailed——那会误走
@@ -107,6 +106,7 @@ public struct TrainingView: View {
     @State internal var reviewFailedAction: ReviewEndAction?
     @State private var drawingSettingsPresented = false
     @State private var showsIndicatorSheet = false
+    @State private var showsPeriodSheet = false
 
     public init(lifecycle: TrainingSessionLifecycle,
                 onExit: @escaping () -> Void,
@@ -127,6 +127,10 @@ public struct TrainingView: View {
     }
 
     internal var engine: TrainingEngine { lifecycle.engine }
+    private var activePanel: PanelId { engine.activePanel }
+    private var activePanelBinding: Binding<PanelId> {
+        Binding(get: { engine.activePanel }, set: { engine.setActivePanel($0) })
+    }
     // D10：交易按钮组可见性用权威能力谓词 `canBuySell()`（Normal/Replay=true、Review=false），而非硬编码
     // `mode != .review`——与按钮自身 `buyEnabled/sellEnabled` 同源（二者均 guard canBuySell），杜绝谓词漂移
     // （code-review Task3 Important；同 Task1 shouldShowSettlement 范式）。
@@ -169,6 +173,7 @@ public struct TrainingView: View {
         // coalesce 掉的 .onChange（drawingModeActive 若在一次 update 内 false→true→false，onChange 看不到净变化）。
         // 这是画线模式唯一的 UI 开/关入口（画图钮/退出钮/复盘浮动钮都走它）。下方 .onChange 保留作纵深。
         tradeStrip = nil
+        showsPeriodSheet = false
         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
         // 1a-iii 切片2 Task2 Step5a（codex 计划-R9-F3/R10-F1）：每次**进入**画线，面板默认展开
         // （spec §2.1）。drawingModeActive 此刻仍是**切换前**的值，故 `!active` == 「即将进入」。
@@ -425,7 +430,8 @@ public struct TrainingView: View {
                     content: TradeActionBarContent(price: engine.currentPrice),
                     upperPeriod: engine.upperPanel.period,
                     lowerPeriod: engine.lowerPanel.period,
-                    activePanel: $activePanel,
+                    activePanel: activePanelBinding,
+                    paneMode: engine.paneMode,
                     buyEnabled: engine.buyEnabled,
                     sellEnabled: engine.sellEnabled,
                     holdLabel: engine.position.shares > 0 ? "持有" : "观察",
@@ -439,7 +445,8 @@ public struct TrainingView: View {
                                  price: engine.currentPrice,
                                  upperPeriod: engine.upperPanel.period,
                                  lowerPeriod: engine.lowerPanel.period,
-                                 activePanel: $activePanel) { action in
+                                 activePanel: activePanelBinding,
+                                 paneMode: engine.paneMode) { action in
                     switch action {
                     case .step:      engine.stepReviewForward(panel: activePanel)   // 逐根步进（Task 4 panel 重载）
                     case .jumpToEnd: engine.jumpToEnd()            // 快进到结尾（B2）
@@ -470,6 +477,13 @@ public struct TrainingView: View {
         }
         .sheet(isPresented: $showsIndicatorSheet) {
             TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
+        }
+        .sheet(isPresented: $showsPeriodSheet) {
+            TrainingPeriodQuickSheet(
+                engine: engine,
+                globalConfig: lifecycle.coordinator.settings.settings.periodPaneConfig,
+                onFlushAutosave: { lifecycle.autosave(immediate: true) }
+            )
         }
         .onAppear {
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
@@ -539,6 +553,18 @@ public struct TrainingView: View {
         // 误调 syncPanelShields() 把两面板重新锁死在 .pending（画完线自动选中或切工具清选中时 ChartPanelsContainer 不重跑 .task(id:)）。
         .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
             syncPanelShields()
+        }
+        .onChange(of: engine.paneMode) { _, newMode in
+            tradeStrip = nil
+            drawingSettingsPresented = false
+            if case .single(let visible) = newMode, crosshairOwner != visible {
+                crosshairOwner = nil
+            }
+            lifecycle.autosave(immediate: true)
+        }
+        .onChange(of: engine.periodStateRevision) { _, _ in
+            tradeStrip = nil
+            lifecycle.autosave(immediate: false)
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
@@ -617,6 +643,16 @@ public struct TrainingView: View {
                     Button {
                         tradeStrip = nil
                         drawingSettingsPresented = false
+                        showsIndicatorSheet = false
+                        showsPeriodSheet = true
+                    } label: { Image(systemName: "clock") }
+                        .accessibilityLabel("本局周期")
+                        .accessibilityIdentifier("trainingPeriodButton")
+                    Spacer().frame(width: 12)
+                    Button {
+                        tradeStrip = nil
+                        drawingSettingsPresented = false
+                        showsPeriodSheet = false
                         showsIndicatorSheet = true
                     } label: { Image(systemName: "chart.xyaxis.line") }
                         .accessibilityLabel("指标")
@@ -678,11 +714,12 @@ public struct TrainingView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { location in
+                        let targetPanel: PanelId = (engine.paneMode == .single(.lower)) ? .lower : .upper
                         guard let target = DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(
                             fromTopBarLocation: location,
                             barWidth: geo.size.width
                         ) else { return }
-                        drawingTapBridge.forwardTap(to: .upper, point: target)
+                        drawingTapBridge.forwardTap(to: targetPanel, point: target)
                     }
             }
             .frame(height: DrawingEdgeTapPolicy.topEdgeSlop)
@@ -753,7 +790,13 @@ public struct TrainingView: View {
 
     private func panel(_ id: PanelId) -> some View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
-                           drawingTapBridge: drawingTapBridge)
+                           drawingTapBridge: drawingTapBridge,
+                           onTogglePane: { handleTogglePane(for: id) },
+                           onActivatePanel: {
+                               if engine.paneMode == .dual {
+                                   engine.setActivePanel(id)
+                               }
+                           })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
@@ -788,6 +831,12 @@ public struct TrainingView: View {
                     Rectangle().strokeBorder(Color.red.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
                 }
             }
+    }
+
+    private func handleTogglePane(for panel: PanelId) {
+        if engine.togglePaneMode(for: panel) == .stayedSingleOnlyOnePeriod {
+            presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
+        }
     }
 
     // 交易动作执行：调 engine.buy/sell → TradeFeedback（纯值决策）→ 触觉/Toast（壳执行）。
@@ -956,13 +1005,24 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            upperPanel()
-                .background(GeometryReader { p in Color.clear
-                    .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-            Divider()
-            lowerPanel()
-                .background(GeometryReader { p in Color.clear
-                    .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            switch engine.paneMode {
+            case .dual:
+                upperPanel()
+                    .background(GeometryReader { p in Color.clear
+                        .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                Divider()
+                lowerPanel()
+                    .background(GeometryReader { p in Color.clear
+                        .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            case .single(.upper):
+                upperPanel()
+                    .background(GeometryReader { p in Color.clear
+                        .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            case .single(.lower):
+                lowerPanel()
+                    .background(GeometryReader { p in Color.clear
+                        .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            }
         }
         .coordinateSpace(name: "chart")
         .overlay(alignment: stylePanelPosition == .top ? .top : .bottom) {
@@ -1027,7 +1087,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             DrawingLoupeHostView(
                 session: engine.drawingSession,
                 upperFrame: upperPanelChartFrame,
-                lowerFrame: lowerPanelChartFrame
+                lowerFrame: lowerPanelChartFrame,
+                paneMode: engine.paneMode
             )
             .allowsHitTesting(false)
         }
@@ -1061,24 +1122,36 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         .task(id: stylePanelPosition) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
         .task(id: showsTextInputBar) { refreshTextInputShields() }
+        .onChange(of: engine.paneMode) { _, newMode in
+            switch newMode {
+            case .dual:
+                break
+            case .single(.upper):
+                lowerPanelChartFrame = nil
+            case .single(.lower):
+                upperPanelChartFrame = nil
+            }
+            refreshShields()
+            refreshTextInputShields()
+        }
     }
 
     @MainActor
     private func refreshTextInputShields() {
-        guard showsTextInputBar else {
+        switch DrawingShieldGeometry.resolveTextInputShields(
+            paneMode: engine.paneMode,
+            showsTextInputBar: showsTextInputBar,
+            overlayFrame: textInputChartFrame,
+            upperFrame: upperPanelChartFrame,
+            lowerFrame: lowerPanelChartFrame
+        ) {
+        case .clearAll:
             engine.drawingSession.clearTextInputShields()
+        case .hold:
             return
-        }
-        guard let overlay = textInputChartFrame,
-              let upper = upperPanelChartFrame,
-              let lower = lowerPanelChartFrame else { return }
-        for (panel, pf) in [(PanelId.upper, upper), (PanelId.lower, lower)] {
-            let hit = overlay.intersection(pf)
-            if hit.isNull || hit.isEmpty {
-                engine.drawingSession.setTextInputShield(nil, panel: panel)
-            } else {
-                engine.drawingSession.setTextInputShield(hit.offsetBy(dx: -pf.minX, dy: -pf.minY), panel: panel)
-            }
+        case .resolved(let upper, let lower):
+            engine.drawingSession.setTextInputShield(upper, panel: .upper)
+            engine.drawingSession.setTextInputShield(lower, panel: .lower)
         }
     }
 
@@ -1089,20 +1162,20 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     /// 语义）；`true` 但几何未到齐 → `setStylePanelVisible(true)` 置两面板 `.pending`（fail-closed 窗口）。
     @MainActor
     private func refreshShields() {
-        guard stylePanelVisible else { engine.drawingSession.clearAllShields(); return }
-        guard stylePanelChartFrame != nil, upperPanelChartFrame != nil, lowerPanelChartFrame != nil else {
+        switch DrawingShieldGeometry.resolveStyleShields(
+            paneMode: engine.paneMode,
+            stylePanelVisible: stylePanelVisible,
+            overlayFrame: stylePanelChartFrame,
+            upperFrame: upperPanelChartFrame,
+            lowerFrame: lowerPanelChartFrame
+        ) {
+        case .clearAll:
+            engine.drawingSession.clearAllShields()
+        case .pendingAll:
             engine.drawingSession.setStylePanelVisible(true)
-            return
-        }
-        let overlay = stylePanelChartFrame!, upper = upperPanelChartFrame!, lower = lowerPanelChartFrame!
-        for (panel, pf) in [(PanelId.upper, upper), (PanelId.lower, lower)] {
-            let hit = overlay.intersection(pf)
-            if hit.isNull || hit.isEmpty {
-                engine.drawingSession.setShield(.unshielded, panel: panel)          // 面板没盖到这半 → 正常落线
-            } else {
-                // canonical 空间 = 目标面板局部（与 handleDrawingTap 的 tap point 同一空间）
-                engine.drawingSession.setShield(.rect(hit.offsetBy(dx: -pf.minX, dy: -pf.minY)), panel: panel)
-            }
+        case .resolved(let upper, let lower):
+            engine.drawingSession.setShield(upper, panel: .upper)
+            engine.drawingSession.setShield(lower, panel: .lower)
         }
     }
 }

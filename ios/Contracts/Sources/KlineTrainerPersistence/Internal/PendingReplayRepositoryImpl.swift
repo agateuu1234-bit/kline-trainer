@@ -40,6 +40,12 @@ enum PendingReplayRepositoryImpl {
                 p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON,
                 DrawingDefaultStyleColumn.encode(p.drawingDefaultStyle)
             ])
+        try PendingPeriodStateSidecar.saveReplayState(
+            db,
+            recordId: p.recordId,
+            startedAt: p.startedAt,
+            state: p.periodPaneState
+        )
     }
 
     static func loadReplay(_ db: Database) throws -> PendingReplay? {
@@ -77,8 +83,15 @@ enum PendingReplayRepositoryImpl {
             throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
         }
         let schemaVersion: Int = row["training_set_schema_version"] ?? 2
+        let recordId: Int64 = row["record_id"]
+        let startedAt: Int64 = row["started_at"]
+        let periodPaneState = try PendingPeriodStateSidecar.loadReplayState(
+            db,
+            recordId: recordId,
+            startedAt: startedAt
+        )
         return PendingReplay(
-            recordId: row["record_id"],
+            recordId: recordId,
             trainingSetFilename: row["training_set_filename"],
             trainingSetSchemaVersion: schemaVersion,
             globalTickIndex: row["global_tick_index"],
@@ -87,21 +100,26 @@ enum PendingReplayRepositoryImpl {
             cashBalance: row["cash_balance"],
             feeSnapshot: fee,
             tradeOperations: ops, lossy: lossy,
-            startedAt: row["started_at"],
+            startedAt: startedAt,
             accumulatedCapital: row["accumulated_capital"],
             drawdown: drawdown,
-            drawingDefaultStyle: DrawingDefaultStyleColumn.decode(row["drawing_default_style"])
+            drawingDefaultStyle: DrawingDefaultStyleColumn.decode(row["drawing_default_style"]),
+            periodPaneState: periodPaneState
         )
     }
 
     static func clearReplay(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM pending_replay WHERE id = 1")
+        try PendingPeriodStateSidecar.clearReplayState(db)
     }
 
     // codex plan-R3-F1：条件清——仅当单槽属于该记录（终局/discard，防删别的记录的槽）。原子，无读写竞态。
     static func clearReplay(_ db: Database, ifRecordId recordId: Int64) throws {
         try db.execute(sql: "DELETE FROM pending_replay WHERE id = 1 AND record_id = ?",
                        arguments: [recordId])
+        if db.changesCount > 0 {
+            try PendingPeriodStateSidecar.clearReplayState(db)
+        }
     }
 
     // codex plan-R11-F1：轻量元数据——只读 record_id/training_set_filename（简单列，不解码 payload），

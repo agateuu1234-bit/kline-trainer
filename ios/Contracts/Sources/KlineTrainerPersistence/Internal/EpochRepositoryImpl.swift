@@ -352,6 +352,9 @@ enum EpochRepositoryImpl {
         }
         let recFilter = "WHERE record_id IN (SELECT id FROM training_records WHERE epoch_id = ?)"
         try db.execute(sql: "DELETE FROM pending_replay \(recFilter)", arguments: [id])
+        if db.changesCount > 0 {
+            try PendingPeriodStateSidecar.clearReplayState(db)
+        }
         try db.execute(sql: "DELETE FROM review_archive \(recFilter)", arguments: [id])
         try db.execute(sql: "DELETE FROM drawings \(recFilter)", arguments: [id])
         try db.execute(sql: "DELETE FROM trade_operations \(recFilter)", arguments: [id])

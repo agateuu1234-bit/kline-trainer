@@ -15,6 +15,7 @@ extension RenderStateBuilder {
         let frames: ChartPanelFrames
         let crosshair: CGPoint?
         let isMainLegendExpanded: Bool
+        let topBarStyle: MainLegendTopBarStyle
     }
 
     struct IndicatorStageOutput {
@@ -58,7 +59,8 @@ extension RenderStateBuilder {
         let legend = IndicatorLegendLayout.build(
             config: input.config, snapshot: snapshot, focusIndex: focusIndex,
             panelFrames: input.frames, mainExpanded: input.isMainLegendExpanded,
-            expandedMaxHeight: expandedMaxHeight
+            expandedMaxHeight: expandedMaxHeight,
+            topBarStyle: input.topBarStyle
         )
         return buildPlotViewportAndOutputs(
             baseViewport: baseViewport, slice: slice, visibleRange: visibleRange,

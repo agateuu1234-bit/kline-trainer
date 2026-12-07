@@ -217,7 +217,8 @@ public final class TrainingSessionCoordinator {
             accumulatedCapital: engine.initialCapital,
             drawdown: engine.drawdown,
             sessionKey: key,
-            drawingDefaultStyle: engine.drawingSession.defaultStyle
+            drawingDefaultStyle: engine.drawingSession.defaultStyle,
+            periodPaneState: engine.sessionPeriodPaneState
         ).withEpoch(id: activeEpochId, revision: activeEpochRevision)
         try pendingRepo.savePending(pending)
     }
@@ -354,29 +355,6 @@ extension TrainingSessionCoordinator {
         let meta = try reader.loadMeta()
         let mt = try maxTick(from: allCandles)
         return LoadedTrainingSet(reader: reader, file: file, allCandles: allCandles, meta: meta, maxTick: mt)
-    }
-
-    private func makeResumedNormalEngine(
-        pending: PendingTraining,
-        loaded: LoadedResumeTrainingSet
-    ) throws -> TrainingEngine {
-        let position = try decodePosition(pending.positionData)
-        let normalizedLossy = try pending.lossy.normalizedUniqueIds()
-        return try TrainingEngine.make(
-            .normal(fees: pending.feeSnapshot, maxTick: loaded.maxTick),
-            allCandles: loaded.allCandles,
-            initialTick: pending.globalTickIndex,
-            initialCapital: pending.accumulatedCapital,
-            initialCashBalance: pending.cashBalance,
-            initialPosition: position,
-            initialMarkers: markers(from: pending.tradeOperations),
-            initialDrawings: normalizedLossy.drawings,
-            initialDrawingsLossy: normalizedLossy,
-            initialTradeOperations: pending.tradeOperations,
-            initialDrawdown: pending.drawdown,
-            initialUpperPeriod: pending.upperPeriod,
-            initialLowerPeriod: pending.lowerPeriod
-        )
     }
 
     private func validateFinalizeDrawingsLossy(for engine: TrainingEngine) throws {

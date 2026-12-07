@@ -197,10 +197,16 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
                 sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ?",
                 arguments: [filename]
             )
+            if db.changesCount > 0 {
+                try PendingPeriodStateSidecar.clearTrainingState(db)
+            }
             try db.execute(
                 sql: "DELETE FROM pending_replay WHERE id = 1 AND training_set_filename = ?",
                 arguments: [filename]
             )
+            if db.changesCount > 0 {
+                try PendingPeriodStateSidecar.clearReplayState(db)
+            }
         }
     }
 
@@ -210,10 +216,16 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
                 sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
                 arguments: [filename, schemaVersion]
             )
+            if db.changesCount > 0 {
+                try PendingPeriodStateSidecar.clearTrainingState(db)
+            }
             try db.execute(
                 sql: "DELETE FROM pending_replay WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
                 arguments: [filename, schemaVersion]
             )
+            if db.changesCount > 0 {
+                try PendingPeriodStateSidecar.clearReplayState(db)
+            }
         }
     }
 

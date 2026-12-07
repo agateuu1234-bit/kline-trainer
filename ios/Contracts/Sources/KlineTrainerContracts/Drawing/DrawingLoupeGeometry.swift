@@ -4,6 +4,11 @@
 import CoreGraphics
 import Foundation
 
+public enum LoupeCorner: Equatable, Sendable {
+    case topLeft
+    case topRight
+}
+
 public struct DrawingLoupeState: Equatable, Sendable {
     public let sourcePanel: PanelId
     public let scheme: AppColorScheme
@@ -25,6 +30,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let pendingStyle: DrawingDefaultStyle?
     public let mainOverlayData: MainChartOverlayData?
     public let ghostDrawingIDs: Set<DrawingID>
+    public let focalPointInPanel: CGPoint?
+    public let topSafeInset: CGFloat
 
     public init(
         sourcePanel: PanelId,
@@ -46,7 +53,9 @@ public struct DrawingLoupeState: Equatable, Sendable {
         pendingAnchors: [DrawingAnchor]? = nil,
         pendingStyle: DrawingDefaultStyle? = nil,
         mainOverlayData: MainChartOverlayData? = nil,
-        ghostDrawingIDs: Set<DrawingID> = []
+        ghostDrawingIDs: Set<DrawingID> = [],
+        focalPointInPanel: CGPoint? = nil,
+        topSafeInset: CGFloat = 24
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -68,6 +77,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.pendingStyle = pendingStyle
         self.mainOverlayData = mainOverlayData
         self.ghostDrawingIDs = ghostDrawingIDs
+        self.focalPointInPanel = focalPointInPanel
+        self.topSafeInset = topSafeInset
     }
 }
 
@@ -113,6 +124,75 @@ public enum DrawingLoupeLayout {
             ? (targetFrame.maxY - outerVerticalInset - height)
             : (targetFrame.minY + outerVerticalInset)
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    public static func focalPointInPanel(
+        sourceViewport: ChartViewport,
+        focalCandleIndex: Double,
+        focalPrice: Double,
+        displayScale: CGFloat
+    ) -> CGPoint? {
+        guard focalCandleIndex.isFinite, focalPrice.isFinite,
+              displayScale.isFinite, displayScale > 0,
+              sourceViewport.geometry.candleStep.isFinite,
+              sourceViewport.geometry.candleStep > 0,
+              sourceViewport.pixelShift.isFinite else {
+            return nil
+        }
+        let x = sourceViewport.pixelShift
+            + CGFloat(focalCandleIndex - Double(sourceViewport.startIndex)) * sourceViewport.geometry.candleStep
+        let y = CoordinateMapper(viewport: sourceViewport, displayScale: displayScale).priceToY(focalPrice)
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    public static func singlePaneLoupeFrame(
+        panelFrame: CGRect,
+        fingerPointInPanel: CGPoint?,
+        topSafeInset: CGFloat = 24,
+        previousCorner: LoupeCorner? = nil
+    ) -> (frame: CGRect, corner: LoupeCorner) {
+        guard panelFrame.minX.isFinite, panelFrame.minY.isFinite,
+              panelFrame.width.isFinite, panelFrame.height.isFinite,
+              panelFrame.width > horizontalInset * 2 else {
+            return (.zero, .topLeft)
+        }
+        let resolvedTopInset = (topSafeInset.isFinite && topSafeInset > 0) ? topSafeInset : 24
+        let maxWidth = panelFrame.width - horizontalInset * 2
+        let loupeWidth = min(max(150, floor(panelFrame.width * 0.46)), maxWidth)
+        let availableVertical = panelFrame.height - max(resolvedTopInset + 4, 28) - bottomInset
+        let loupeHeight = min(max(110, floor(panelFrame.height * 0.30)), max(0, availableVertical))
+        guard loupeWidth.isFinite, loupeHeight.isFinite, loupeWidth > 0, loupeHeight > 0 else {
+            return (.zero, .topLeft)
+        }
+
+        let midX = panelFrame.width * 0.5
+        let hysteresis: CGFloat = 20
+        let corner: LoupeCorner
+        if let finger = fingerPointInPanel, finger.x.isFinite, finger.y.isFinite {
+            switch previousCorner {
+            case nil:
+                corner = (finger.x < midX) ? .topRight : .topLeft
+            case .topRight:
+                corner = (finger.x > midX + hysteresis) ? .topLeft : .topRight
+            case .topLeft:
+                corner = (finger.x < midX - hysteresis) ? .topRight : .topLeft
+            }
+        } else {
+            corner = .topLeft
+        }
+
+        let minAllowedY = panelFrame.minY + max(resolvedTopInset + 4, 28)
+        let maxAllowedY = panelFrame.maxY - bottomInset - loupeHeight
+        let y = min(minAllowedY, max(panelFrame.minY, maxAllowedY))
+        let x: CGFloat
+        switch corner {
+        case .topLeft:
+            x = panelFrame.minX + horizontalInset
+        case .topRight:
+            x = panelFrame.maxX - horizontalInset - loupeWidth
+        }
+        return (CGRect(x: x, y: y, width: loupeWidth, height: loupeHeight), corner)
     }
 
     /// 构造放大镜局部 `CoordinateMapper`，将 `(focalCandleIndex, focalPrice)` 精确映射至 `loupeBounds` 中心，保持横纵真实等比放大。
@@ -200,7 +280,8 @@ public enum DrawingLoupeLayout {
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
         mainOverlayData: MainChartOverlayData? = nil,
-        ghostDrawingIDs: Set<DrawingID> = []
+        ghostDrawingIDs: Set<DrawingID> = [],
+        topSafeInset: CGFloat = 24
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus else { return nil }
         let previewDrawing = applyPayload(resolved.payload, anchorIndex: anchorIndex, to: draggingDrawing)
@@ -209,6 +290,12 @@ public enum DrawingLoupeLayout {
             merged.append(previewDrawing)
         }
         let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+        let focalPoint = focalPointInPanel(
+            sourceViewport: sourceViewport,
+            focalCandleIndex: focus.focalCandleIndex,
+            focalPrice: focus.focalPrice,
+            displayScale: displayScale
+        )
         return DrawingLoupeState(
             sourcePanel: sourcePanel,
             scheme: scheme,
@@ -225,7 +312,9 @@ public enum DrawingLoupeLayout {
             displayScale: displayScale,
             timeRulerDays: timeRulerDays,
             mainOverlayData: mainOverlayData,
-            ghostDrawingIDs: ghostDrawingIDs
+            ghostDrawingIDs: ghostDrawingIDs,
+            focalPointInPanel: focalPoint,
+            topSafeInset: topSafeInset
         )
     }
 
@@ -244,7 +333,8 @@ public enum DrawingLoupeLayout {
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
         mainOverlayData: MainChartOverlayData? = nil,
-        ghostDrawingIDs: Set<DrawingID> = []
+        ghostDrawingIDs: Set<DrawingID> = [],
+        topSafeInset: CGFloat = 24
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus,
               basePendingAnchors.indices.contains(anchorIndex) else { return nil }
@@ -253,6 +343,12 @@ public enum DrawingLoupeLayout {
             updatedAnchors[anchorIndex] = currentAnchor
         }
         let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+        let focalPoint = focalPointInPanel(
+            sourceViewport: sourceViewport,
+            focalCandleIndex: focus.focalCandleIndex,
+            focalPrice: focus.focalPrice,
+            displayScale: displayScale
+        )
         return DrawingLoupeState(
             sourcePanel: sourcePanel,
             scheme: scheme,
@@ -271,7 +367,9 @@ public enum DrawingLoupeLayout {
             pendingAnchors: updatedAnchors,
             pendingStyle: pendingStyle,
             mainOverlayData: mainOverlayData,
-            ghostDrawingIDs: ghostDrawingIDs
+            ghostDrawingIDs: ghostDrawingIDs,
+            focalPointInPanel: focalPoint,
+            topSafeInset: topSafeInset
         )
     }
 
