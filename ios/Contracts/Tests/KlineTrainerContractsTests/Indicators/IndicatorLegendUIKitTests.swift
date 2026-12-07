@@ -454,7 +454,7 @@ struct IndicatorLegendUIKitTests {
         try #require(lx >= 0 && lx < lw && ly >= 0 && ly < lh)
         #expect(LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: lBytes, width: lw, x: lx, y: ly), bearExpected) < 0.15)
 
-        // 日间模式下槽位 0（明黄）点线：护套描边不能把点间隔封死，中心线需同时呈现黄色点与浅底空隙，且边缘出现暗色护套像素
+        // 日间模式下槽位 0（明黄 #B88800）点线：单笔绘制（无深色描边护套），中心线呈现黄色点与浅底空隙，且不产生外缘暗色轮廓
         let lightBg = AppPalette.light.background
         let lightYellow = IndicatorColorPalette.slotColor(index: 0, scheme: .light)
         let dottedDash = IndicatorLineDashStyle.dotted.dashPattern(displayScale: 1.0, lineWidthPt: 1.5)
@@ -492,22 +492,21 @@ struct IndicatorLegendUIKitTests {
             if LegendUIKitHarness.colorDistance(centerPx, lightYellow) < 0.25 {
                 yellowDotHits += 1
             } else if LegendUIKitHarness.colorDistance(centerPx, lightBg) < 0.12 {
-                // 2pt 净空白间隙在 1x CoreGraphics 抗锯齿下中心像素约为 92%+ 浅底（距离 ~0.075，显著低于 50% 护套边缘的 ~0.46）
                 backgroundGapHits += 1
-            } else if centerPx.r < 205 && abs(Int(centerPx.r) - Int(centerPx.b)) < 25 {
-                // 中性深色护套圆帽外延（黄+白抗锯齿混合 r 恒 >= 234 且蓝通道接近 0，不可能落入该范围）
+            } else if centerPx.r < 175 && abs(Int(centerPx.r) - Int(centerPx.b)) < 25 {
+                // 不应出现中性深色护套端帽像素（单笔绘制仅在 #B88800 与 #FAFAFC 之间抗锯齿插值）
                 casingCapHits += 1
             }
             let rimPx = LegendUIKitHarness.pixelAt(bytes: lightBytes, width: lightW, x: x, y: 119)
-            if rimPx.r < 205 && rimPx.g < 180 {
-                // y=119 外缘同样严格低于无护套黄+白混合的最低红/绿阈值 (234, 184)
+            if rimPx.r < 175 && rimPx.g < 140 {
+                // 不应出现比前景色 #B88800 (184, 136, 0) 更暗的深色护套外缘轮廓
                 casingRimHits += 1
             }
         }
         #expect(yellowDotHits >= 20, "日间明黄点线黄色中心点过少: \(yellowDotHits)")
-        #expect(backgroundGapHits >= 20, "日间明黄点线浅底空隙被护套封死: \(backgroundGapHits)")
-        #expect(casingCapHits >= 20, "日间明黄点线中心轴缺少中性深色护套端帽: \(casingCapHits)")
-        #expect(casingRimHits >= 20, "日间明黄点线外缘缺少深色护套描边: \(casingRimHits)")
+        #expect(backgroundGapHits >= 20, "日间明黄点线浅底空隙过少: \(backgroundGapHits)")
+        #expect(casingCapHits == 0, "日间明黄点线中心轴仍存在深色护套端帽像素: \(casingCapHits)")
+        #expect(casingRimHits == 0, "日间明黄点线外缘仍存在深色护套描边像素: \(casingRimHits)")
     }
 }
 #endif

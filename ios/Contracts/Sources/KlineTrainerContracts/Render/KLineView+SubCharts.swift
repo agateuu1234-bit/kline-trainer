@@ -83,23 +83,9 @@ extension KLineView {
         for line in polylines {
             let rgba = line.resolvedColor(for: scheme)
             let fgColor = IndicatorColorPalette.uiColor(rgba).cgColor
-            let casingColor = IndicatorColorPalette.contrastCasingRGBA(for: rgba, scheme: scheme)
-                .map { IndicatorColorPalette.uiColor($0).cgColor }
             let width = (line.lineWidth.isFinite && line.lineWidth > 0) ? line.lineWidth : 1.25
-            let rawDash = line.dashPattern ?? []
-            let casingWidth = width + 1.5
-            let effectiveDash = (casingColor != nil && !rawDash.isEmpty)
-                ? IndicatorColorPalette.casedDashPattern(rawDash, casingWidth: casingWidth)
-                : rawDash
-            ctx.setLineDash(phase: 0, lengths: effectiveDash)
+            ctx.setLineDash(phase: 0, lengths: line.dashPattern ?? [])
             for segment in line.segments where segment.count >= 2 {
-                if let casingColor {
-                    ctx.setStrokeColor(casingColor)
-                    ctx.setLineWidth(casingWidth)
-                    ctx.move(to: segment[0])
-                    for pt in segment.dropFirst() { ctx.addLine(to: pt) }
-                    ctx.strokePath()
-                }
                 ctx.setStrokeColor(fgColor)
                 ctx.setLineWidth(width)
                 ctx.move(to: segment[0])
