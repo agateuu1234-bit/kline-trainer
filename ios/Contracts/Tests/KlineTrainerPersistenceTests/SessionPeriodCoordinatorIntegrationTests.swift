@@ -293,7 +293,10 @@ struct SessionPeriodCoordinatorIntegrationTests {
         let replayEngine = try await coord.replay(recordId: recId)
         #expect(replayEngine.sessionLayoutMode == .dual)
 
-        // Switching only layoutMode to .single dirties ReplayBaseline without mutating global settings
+        // Switching only layoutMode (zoomed .single(.lower) -> pure .single(.lower))
+        // dirties ReplayBaseline without mutating global settings
+        #expect(replayEngine.togglePaneMode(for: .lower) == .switched(.single(.lower)))
+        #expect(replayEngine.sessionLayoutMode == .dual)
         #expect(replayEngine.setSessionLayoutMode(.single) == .switched(.single(.lower)))
         #expect(!replayEngine.allowsVerticalPeriodSwipe)
         #expect(!replayEngine.showsReturnToDualButton)

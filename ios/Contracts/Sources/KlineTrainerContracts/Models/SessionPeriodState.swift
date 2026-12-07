@@ -59,7 +59,7 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
         paneMode: PaneDisplayMode,
         activePanel: PanelId,
         singlePaneReturnSide: PanelId,
-        layoutMode: DefaultPaneMode = .dual
+        layoutMode: DefaultPaneMode
     ) {
         self.periodOrder = periodOrder
         self.paneMode = paneMode

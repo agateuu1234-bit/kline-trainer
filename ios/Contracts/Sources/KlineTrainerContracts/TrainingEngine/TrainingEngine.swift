@@ -100,6 +100,10 @@ public final class TrainingEngine {
 
     public var allowsVerticalPeriodSwipe: Bool { sessionLayoutMode == .dual }
     public var showsReturnToDualButton: Bool { sessionLayoutMode == .dual && paneMode != .dual }
+    public var visibleSinglePanePeriod: Period? {
+        guard case .single(let panel) = paneMode else { return nil }
+        return period(of: panel)
+    }
     public var availableSessionPeriodOrder: [Period] {
         SessionPeriodPlanner.availableOrder(from: sessionPeriodOrder, allCandles: allCandles)
     }
@@ -256,16 +260,15 @@ public final class TrainingEngine {
         self.lowerPanel = PanelViewState(period: initialLowerPeriod, interactionMode: .autoTracking,
                                          visibleCount: RenderStateBuilder.defaultVisibleCount,
                                          offset: 0, revision: 0)
-        self.sessionPeriodOrder = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
-        self.sessionLayoutMode = initialSessionLayoutMode
-        if initialSessionLayoutMode == .single {
-            let side: PanelId = if case .single(let panel) = initialPaneMode { panel } else { initialActivePanel }
-            self.paneMode = .single(side)
-            self.activePanel = side
-        } else {
-            self.paneMode = initialPaneMode
-            self.activePanel = initialActivePanel
-        }
+        let order = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
+        self.sessionPeriodOrder = order
+        let availableCount = order.filter { !(allCandles[$0] ?? []).isEmpty }.count
+        let resolved = Self.resolveInitialLayoutAndPane(
+            orderSpecified: initialSessionPeriodOrder != nil, availableCount: availableCount,
+            requestedLayout: initialSessionLayoutMode, requestedPane: initialPaneMode, requestedActive: initialActivePanel)
+        self.sessionLayoutMode = resolved.layoutMode
+        self.paneMode = resolved.paneMode
+        self.activePanel = resolved.activePanel
         self.singlePaneReturnSide = initialSinglePaneReturnSide
 
         self.animators = (
@@ -498,10 +501,13 @@ public final class TrainingEngine {
 
     @discardableResult
     public func togglePaneMode(for panel: PanelId) -> PaneToggleOutcome {
+        let available = availableSessionPeriodOrder
+        guard available.count >= 2 else {
+            return returnToDualPane(from: activePanel, available: available)
+        }
         guard sessionLayoutMode == .dual else {
             return .switched(paneMode)
         }
-        let available = availableSessionPeriodOrder
         switch paneMode {
         case .dual:
             return enterSinglePane(panel)
@@ -539,6 +545,7 @@ public final class TrainingEngine {
 
     public func selectSinglePanePeriod(_ target: Period) {
         guard case .single(let visiblePanel) = paneMode else { return }
+        guard availableSessionPeriodOrder.contains(target) else { return }
         guard !(allCandles[target] ?? []).isEmpty else { return }
         guard let next = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
         commitPeriodPairChange(nextUpper: next.upper, nextLower: next.lower)
@@ -546,18 +553,24 @@ public final class TrainingEngine {
 
     private func resolvedSinglePanePair(visiblePanel: PanelId, target: Period) -> (upper: Period, lower: Period)? {
         let available = availableSessionPeriodOrder
-        let desiredHidden: Period = (available.count >= 2)
-            ? SessionPeriodPlanner.adjacentNeighbor(to: target, in: available)
-            : target
         let currentVisible = period(of: visiblePanel)
+        guard target != currentVisible else { return nil }
         let hiddenPanel: PanelId = (visiblePanel == .upper) ? .lower : .upper
         let currentHidden = period(of: hiddenPanel)
-        guard target != currentVisible || (available.count >= 2 && currentHidden == target) else { return nil }
+        let desiredHidden: Period
+        if available.count < 2 {
+            desiredHidden = target
+        } else if currentHidden == target {
+            desiredHidden = SessionPeriodPlanner.adjacentNeighbor(to: target, in: available)
+        } else {
+            desiredHidden = currentHidden
+        }
         let nextUpper = (visiblePanel == .upper) ? target : desiredHidden
         let nextLower = (visiblePanel == .upper) ? desiredHidden : target
         return (nextUpper, nextLower)
     }
 
+    // 与 switchPeriodCombo 末尾保持同步（DrawingGestureSourceGuardTests 要求 switchPeriodCombo 内联 D31 切片）。
     private func commitPeriodPairChange(nextUpper: Period, nextLower: Period) {
         guard nextUpper != upperPanel.period || nextLower != lowerPanel.period else { return }
         if drawingSession.isTextEditingActive {
@@ -1081,6 +1094,19 @@ public final class TrainingEngine {
         return min(idx, atomic.count - 1)
     }
 
+    private static func resolveInitialLayoutAndPane(
+        orderSpecified: Bool,
+        availableCount: Int,
+        requestedLayout: DefaultPaneMode,
+        requestedPane: PaneDisplayMode,
+        requestedActive: PanelId
+    ) -> (layoutMode: DefaultPaneMode, paneMode: PaneDisplayMode, activePanel: PanelId) {
+        let layout: DefaultPaneMode = (orderSpecified && availableCount < 2) ? .single : requestedLayout
+        guard layout == .single else { return (layout, requestedPane, requestedActive) }
+        let side: PanelId = if case .single(let panel) = requestedPane { panel } else { requestedActive }
+        return (.single, .single(side), side)
+    }
+
     private static func price(in allCandles: [Period: [KLineCandle]], atTick target: Int) -> Double {
         let candles = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles ?? []
         guard let last = candles.last else { return 0 }
@@ -1270,25 +1296,27 @@ extension TrainingEngine {
         applyOffsetDelta(deltaPixels, panel: panel)
     }
 
-    /// onPan `.changed`（R1b-wire B3，**public** gesture API）：传渲染 `renderBounds`（CGRect，public 类型，
-    /// 不暴露 internal `OffsetBounds`，codex R3）→ engine 内部算 offset 边界 + drag full-clamp 到 [min,max]（不跟手过边）。
-    /// onPan `.changed`：有滚动空间时双边对称 RubberBand 阻尼，无滚动空间时硬钳 `[minOffset, maxOffset]`。
+    /// onPan `.changed`（**public** gesture API）：传渲染 `renderBounds`（engine 内部算 offset 边界）。
+    /// 有滚动空间时双边对称 RubberBand 阻尼，无滚动空间时硬钳 `[minOffset, maxOffset]` 并同步钳住 `dragRaw`。
     public func applyPanOffset(deltaPixels: CGFloat, renderBounds: CGRect, panel: PanelId) {
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
         let cur = panelState(panel).offset
         let raw0 = dragRawFor(panel) ?? cur
         let raw = raw0 + deltaPixels
-        setDragRaw(raw, panel: panel)
         let target: CGFloat
         if ob.bounceEdges.isEmpty {
             target = min(max(raw, ob.minOffset), ob.maxOffset)
+            setDragRaw(target, panel: panel)
         } else if raw < ob.minOffset {
+            setDragRaw(raw, panel: panel)
             let mainW = ChartPanelFrames.split(in: renderBounds).mainChart.width
             target = ob.minOffset - RubberBand.damp(over: ob.minOffset - raw, dimension: mainW)
         } else if raw > ob.maxOffset {
+            setDragRaw(raw, panel: panel)
             let mainW = ChartPanelFrames.split(in: renderBounds).mainChart.width
             target = ob.maxOffset + RubberBand.damp(over: raw - ob.maxOffset, dimension: mainW)
         } else {
+            setDragRaw(raw, panel: panel)
             target = raw
         }
         if target != cur { applyOffsetDelta(target - cur, panel: panel) }

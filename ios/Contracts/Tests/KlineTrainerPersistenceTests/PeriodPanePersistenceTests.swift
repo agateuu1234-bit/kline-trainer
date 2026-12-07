@@ -23,7 +23,8 @@ struct PeriodPanePersistenceTests {
             periodOrder: [.m5, .m30, .daily],
             paneMode: .single(.lower),
             activePanel: .lower,
-            singlePaneReturnSide: .lower
+            singlePaneReturnSide: .lower,
+            layoutMode: .dual
         )
     }
 

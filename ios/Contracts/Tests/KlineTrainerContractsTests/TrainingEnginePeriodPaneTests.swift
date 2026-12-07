@@ -440,8 +440,11 @@ struct TrainingEngineD15SessionModeTests {
         let anchor = DrawingAnchor(period: .m15, candleIndex: 4, price: 100)
         engine.drawingSession.addAnchor(anchor, panel: .upper)
 
-        // Same period selection is D31 no-op: keeps pending anchor
+        // Same period selection and disabled period selection are D31 no-ops: keep pending anchor
+        #expect(engine.visibleSinglePanePeriod == .m15)
         engine.selectSinglePanePeriod(.m15)
+        engine.selectSinglePanePeriod(.m5)
+        #expect(engine.visibleSinglePanePeriod == .m15)
         #expect(engine.drawingSession.pendingAnchors.count == 1)
 
         // Switching to current hidden period shifts hidden panel to adjacentNeighbor so upper != lower

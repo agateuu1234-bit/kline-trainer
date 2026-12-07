@@ -137,7 +137,7 @@ public struct SettingsPeriodPaneView: View {
         } header: {
             Text("周期启用与顺序")
         } footer: {
-            Text("拖动右侧手柄即可排序；点击单屏横排周期条或上下滑将严格按此顺序切换。")
+            Text("拖动右侧手柄即可排序；双屏上下滑及单屏横排周期条将按此顺序排列。")
         }
     }
 

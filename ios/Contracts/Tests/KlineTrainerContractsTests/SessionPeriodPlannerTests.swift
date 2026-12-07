@@ -149,7 +149,8 @@ struct SessionPeriodPlannerTests {
             periodOrder: [.weekly, .daily, .m15],
             paneMode: .single(.lower),
             activePanel: .lower,
-            singlePaneReturnSide: .lower
+            singlePaneReturnSide: .lower,
+            layoutMode: .dual
         )
         let d1Resume = SessionPeriodPlanner.resolveInitialSessionState(
             config: PeriodPaneConfig.default,

@@ -571,7 +571,7 @@ public enum RenderStateBuilder {
         let wholeShift = Int((panelState.offset / candleStep).rounded(.down))   // floor
         let startIndex = min(max(baseStartIndex - wholeShift, 0), upperBound)
         // 余量 ∈ [0,candleStep)；按 startIndex *落位* 判饱和（非按 clamp 是否改值，F3）：
-        // ⚠️ 分支顺序硬约束：必须先判 `startIndex == upperBound`，再判 `else if startIndex == 0`；
+        // ⚠️ 分支顺序硬约束：必须先判 `upperBound == 0`，再判 `else if startIndex == upperBound`，最后判 `else if startIndex == 0`；
         // 否则少根数/恰好满屏（upperBound==0）传入正 offset 时会误入最老边 overscroll 分支将 K 线推出右屏边。
         let rightAlignShift = CGFloat(max(0, -baseStartIndex)) * candleStep
         let scrollShift: CGFloat

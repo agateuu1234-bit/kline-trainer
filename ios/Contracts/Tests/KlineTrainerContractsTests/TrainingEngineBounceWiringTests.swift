@@ -76,7 +76,7 @@ struct TrainingEngineBounceWiringTests {
             #expect(vp.startIndex + vp.visibleCount - 1 <= 150)
         }
         #expect(minSeen < 0)
-        #expect(abs(e.upperPanel.offset) < 1.0)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
     }
 
     @Test("v<0 无滚动空间（bounceEdges==[]）→ plain decel 硬钳 0，不进负越界")
@@ -125,7 +125,7 @@ struct TrainingEngineBounceWiringTests {
             minSeen = min(minSeen, e2.upperPanel.offset)
         }
         #expect(minSeen < -10)                                       // bounce：负向越过 minOffset==0
-        #expect(abs(e2.upperPanel.offset) < 1.0)                     // 弹回最新边 0
+        #expect(abs(e2.upperPanel.offset) < 1e-6)                    // 弹回最新边 0
 
         let (e3, f3) = Self.makeEngine(count: 40, tick: 39)          // 无滚动空间 → plain decel full clamp
         e3.beginPan(panel: .upper)

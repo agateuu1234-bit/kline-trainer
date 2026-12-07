@@ -86,7 +86,7 @@ struct TrainingEngineDragDampingTests {
         #expect(e1.upperPanel.offset < 0)
         e1.endPan(velocity: 0, renderBounds: Self.bounds, panel: .upper)
         for _ in 0..<300 { _ = f1().last?.fire(1.0 / 60.0) }
-        #expect(abs(e1.upperPanel.offset) < 1.0)
+        #expect(abs(e1.upperPanel.offset) < 1e-6)
 
         let (e2, f2) = Self.makeEngine()
         e2.beginPan(panel: .upper)
@@ -97,7 +97,7 @@ struct TrainingEngineDragDampingTests {
             _ = f2().last?.fire(1.0 / 60.0)
             maxSeen = max(maxSeen, e2.upperPanel.offset)
         }
-        #expect(abs(e2.upperPanel.offset) < 1.0)
+        #expect(abs(e2.upperPanel.offset) < 1e-6)
         #expect(maxSeen <= 2.0)
     }
 
@@ -109,6 +109,9 @@ struct TrainingEngineDragDampingTests {
         e.beginPan(panel: .upper)
         e.applyPanOffset(deltaPixels: 500, renderBounds: Self.bounds, panel: .upper)
         #expect(e.upperPanel.offset == 0)                      // 不给
+        // tick 增到有滚动空间后反向拖动不得存在 dead zone
+        e.applyPanOffset(deltaPixels: -500, renderBounds: Self.bounds, panel: .upper)
+        #expect(e.upperPanel.offset == 0)
     }
 
     @Test("endPan 从 overscroll 慢松手（v=0）→ 启动弹簧回 maxOffset（非 no-op strand）D3 killer")
