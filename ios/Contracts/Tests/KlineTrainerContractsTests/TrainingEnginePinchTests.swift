@@ -266,11 +266,33 @@ import CoreGraphics
         #expect(core.upperBound == 10)
         #expect(obAfter.maxOffset == RenderStateBuilder.roundTripEdge(integer: 10, step: newStep))
         #expect(obAfter.maxOffset > 0)
-        #expect(obAfter.bounceEdges == [.max])
+        #expect(obAfter.bounceEdges == [.min, .max])
 
         let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
         #expect(abs(uAfter - 20.0) < 1e-6)
         #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).xToIndex(fx) == 20)
+    }
+
+    @Test("D1.5：最老边放大（visibleCount 减小）不跳出目标区间，最新边缩小（visibleCount 增大）钳回目标 ≥ 0")
+    func pinchClampsAgainstTargetZoomBoundsOnBothEdges() {
+        let (eOld, _) = TrainingEnginePinchTests.engine()
+        let obOld = RenderStateBuilder.offsetBounds(engine: eOld, panel: .upper, bounds: Self.bounds)
+        eOld.beginPan(panel: .upper)
+        eOld.applyPanOffset(deltaPixels: obOld.maxOffset, renderBounds: Self.bounds, panel: .upper)
+        eOld.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        eOld.applyPinch(scale: 2.0, focusX: 400, phase: .changed, panel: .upper)
+        let newObOld = RenderStateBuilder.offsetBounds(engine: eOld, panel: .upper, bounds: Self.bounds)
+        #expect(eOld.upperPanel.offset >= newObOld.minOffset - 1e-6)
+        #expect(eOld.upperPanel.offset <= newObOld.maxOffset + 1e-6)
+
+        let (eNew, _) = TrainingEnginePinchTests.engine()
+        eNew.beginPan(panel: .upper)
+        eNew.applyPanOffset(deltaPixels: 15, renderBounds: Self.bounds, panel: .upper)
+        eNew.applyPinch(scale: 1.0, focusX: 100, phase: .began, panel: .upper)
+        eNew.applyPinch(scale: 0.5, focusX: 100, phase: .changed, panel: .upper)
+        let newObNew = RenderStateBuilder.offsetBounds(engine: eNew, panel: .upper, bounds: Self.bounds)
+        #expect(eNew.upperPanel.offset >= newObNew.minOffset - 1e-6)
+        #expect(eNew.upperPanel.offset <= newObNew.maxOffset + 1e-6)
     }
 }

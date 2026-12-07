@@ -121,4 +121,18 @@ struct DrawingLoupeSinglePaneTests {
             displayScale: 2
         ) == nil)
     }
+
+    @Test("Single-pane loupe clears top period-bar legend band without overlapping wrapped rows")
+    func singlePaneLoupeClearsLegendBandAndAvoidsTopPeriodBarContainer() {
+        let legendBandHeight: CGFloat = 40
+        let loupe = DrawingLoupeLayout.singlePaneLoupeFrame(
+            panelFrame: panelFrame,
+            fingerPointInPanel: CGPoint(x: 90, y: 260),
+            topSafeInset: legendBandHeight,
+            previousCorner: nil
+        )
+        #expect(loupe.corner == .topRight)
+        #expect(loupe.frame.minY >= legendBandHeight + 4)
+        #expect(loupe.frame.maxY <= panelFrame.maxY - DrawingLoupeLayout.bottomInset)
+    }
 }

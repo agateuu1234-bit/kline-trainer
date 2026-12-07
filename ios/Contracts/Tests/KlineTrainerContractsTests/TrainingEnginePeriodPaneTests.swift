@@ -7,9 +7,9 @@ import CoreGraphics
 @Suite("TrainingEnginePeriodPaneTests")
 struct TrainingEnginePeriodPaneTests {
 
-    private static let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
+    static let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
 
-    private static func makeMultiPeriodCandles(
+    static func makeMultiPeriodCandles(
         periods: [Period] = PeriodPaneConfig.allPeriodsSmallToLarge,
         count: Int = 200
     ) -> [Period: [KLineCandle]] {
@@ -41,7 +41,7 @@ struct TrainingEnginePeriodPaneTests {
         return result
     }
 
-    private func makeEngine(
+    static func makeEngine(
         periods: [Period] = PeriodPaneConfig.allPeriodsSmallToLarge,
         order: [Period] = PeriodPaneConfig.commonPreset,
         paneMode: PaneDisplayMode = .dual,
@@ -54,7 +54,7 @@ struct TrainingEnginePeriodPaneTests {
     ) throws -> TrainingEngine {
         let engine = try TrainingEngine.make(
             mode,
-            allCandles: Self.makeMultiPeriodCandles(periods: periods),
+            allCandles: makeMultiPeriodCandles(periods: periods),
             initialCapital: 100_000,
             initialCashBalance: 100_000,
             initialUpperPeriod: upper,
@@ -75,6 +75,30 @@ struct TrainingEnginePeriodPaneTests {
             engine.recordRenderBounds(rect, panel: side)
         }
         return engine
+    }
+
+    private func makeEngine(
+        periods: [Period] = PeriodPaneConfig.allPeriodsSmallToLarge,
+        order: [Period] = PeriodPaneConfig.commonPreset,
+        paneMode: PaneDisplayMode = .dual,
+        activePanel: PanelId = .lower,
+        singleReturnSide: PanelId = .lower,
+        upper: Period = .m60,
+        lower: Period = .daily,
+        mode: TrainingEngine.FlowInput = .normal(fees: fees, maxTick: 199),
+        boundsBoth: Bool = true
+    ) throws -> TrainingEngine {
+        try Self.makeEngine(
+            periods: periods,
+            order: order,
+            paneMode: paneMode,
+            activePanel: activePanel,
+            singleReturnSide: singleReturnSide,
+            upper: upper,
+            lower: lower,
+            mode: mode,
+            boundsBoth: boundsBoth
+        )
     }
 
     @Test("togglePaneMode updates dual/single, activePanel, singlePaneReturnSide, revision, and D31 anchors")
@@ -345,5 +369,110 @@ struct TrainingEnginePeriodPaneTests {
         )
         #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
         #expect(engine.drawingSession.activeTextEdit?.panel == .upper)
+    }
+
+}
+
+@MainActor
+@Suite("TrainingEngineD15SessionModeTests")
+struct TrainingEngineD15SessionModeTests {
+
+    @Test("D1.5: single-mode disables vertical swipe & togglePaneMode, hides returnToDual, and restores mode with global")
+    func singleLayoutModeFlagsAndTransitions() throws {
+        let order: [Period] = [.m15, .m60, .daily, .weekly]
+        let engine = try TrainingEnginePeriodPaneTests.makeEngine(order: order, upper: .m60, lower: .daily)
+        #expect(engine.sessionLayoutMode == .dual)
+        #expect(engine.allowsVerticalPeriodSwipe)
+        #expect(!engine.showsReturnToDualButton)
+        #expect(engine.availableSessionPeriodOrder == order)
+
+        #expect(engine.togglePaneMode(for: .lower) == .switched(.single(.lower)))
+        #expect(engine.allowsVerticalPeriodSwipe)
+        #expect(engine.showsReturnToDualButton)
+
+        #expect(engine.setSessionLayoutMode(.single) == .switched(.single(.lower)))
+        #expect(engine.sessionLayoutMode == .single)
+        #expect(!engine.allowsVerticalPeriodSwipe)
+        #expect(!engine.showsReturnToDualButton)
+        #expect(engine.togglePaneMode(for: .lower) == .switched(.single(.lower)))
+
+        let beforeSwipe = engine.lowerPanel.period
+        engine.switchPeriodCombo(direction: .toSmaller)
+        #expect(engine.lowerPanel.period == beforeSwipe)
+
+        engine.selectSinglePanePeriod(.weekly)
+        #expect(engine.lowerPanel.period == .weekly)
+        #expect(engine.upperPanel.period != engine.lowerPanel.period)
+
+        #expect(engine.setSessionLayoutMode(.dual) == .switched(.dual))
+        #expect(engine.sessionLayoutMode == .dual)
+        #expect(engine.paneMode == .dual)
+        #expect(engine.allowsVerticalPeriodSwipe)
+        #expect(!engine.showsReturnToDualButton)
+        #expect(engine.lowerPanel.period == .weekly)
+        #expect(engine.upperPanel.period == .daily)
+
+        let globalSingleCfg = PeriodPaneConfig(
+            enabledOrder: [.m15, .m60, .daily],
+            defaultPaneMode: .single,
+            defaultDualPair: PeriodPair(upper: .m15, lower: .m60),
+            defaultSinglePeriod: .m60
+        )
+        engine.resetSessionPeriodOrderToGlobal(globalSingleCfg)
+        #expect(engine.sessionLayoutMode == .single)
+        #expect(engine.paneMode == .single(.upper))
+        #expect(engine.upperPanel.period == .m60)
+        #expect(engine.upperPanel.period != engine.lowerPanel.period)
+    }
+
+    @Test("D1.5: selectSinglePanePeriod and single vertical swipe preserve hidden panel distinctness & D31 invariants")
+    func singlePeriodTransitions_distinctHiddenAndD31() throws {
+        let order: [Period] = [.m15, .m60, .daily]
+        let engine = try TrainingEnginePeriodPaneTests.makeEngine(
+            order: order,
+            paneMode: .single(.upper),
+            activePanel: .upper,
+            singleReturnSide: .upper,
+            upper: .m15,
+            lower: .m60
+        )
+        engine.beginDrawingSession(tool: .trend)
+        let anchor = DrawingAnchor(period: .m15, candleIndex: 4, price: 100)
+        engine.drawingSession.addAnchor(anchor, panel: .upper)
+
+        // Same period selection is D31 no-op: keeps pending anchor
+        engine.selectSinglePanePeriod(.m15)
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+
+        // Switching to current hidden period shifts hidden panel to adjacentNeighbor so upper != lower
+        engine.selectSinglePanePeriod(.m60)
+        #expect(engine.upperPanel.period == .m60)
+        #expect(engine.lowerPanel.period != .m60)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
+
+        // Swiping vertically in zoomed .dual single mode also keeps hidden panel distinct
+        engine.switchPeriodCombo(direction: .toSmaller)
+        #expect(engine.upperPanel.period == .m15)
+        #expect(engine.lowerPanel.period != .m15)
+    }
+
+    @Test("D1.5: 1 available period rejects setSessionLayoutMode(.dual) with .stayedSingleOnlyOnePeriod")
+    func onlyOnePeriod_setSessionLayoutModeDualRejected() throws {
+        let engine = try TrainingEngine.make(
+            .normal(fees: TrainingEnginePeriodPaneTests.fees, maxTick: 199),
+            allCandles: TrainingEnginePeriodPaneTests.makeMultiPeriodCandles(periods: [.m3]),
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m3,
+            initialLowerPeriod: .m3,
+            initialSessionPeriodOrder: [.m3],
+            initialPaneMode: .single(.upper),
+            initialActivePanel: .upper,
+            initialSinglePaneReturnSide: .upper,
+            initialSessionLayoutMode: .single
+        )
+        #expect(engine.setSessionLayoutMode(.dual) == .stayedSingleOnlyOnePeriod)
+        #expect(engine.sessionLayoutMode == .single)
+        #expect(engine.paneMode == .single(.upper))
     }
 }

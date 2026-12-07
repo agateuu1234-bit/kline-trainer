@@ -480,34 +480,15 @@ public enum RenderStateBuilder {
                             visibleCount: visibleCount)
     }
 
-    /// bounce 接线所需的 offset 边界（spec §二.B1 / §五.D5，**reveal RFC #113 后**）：带符号——
-    /// `maxOffset = max(0, baseStartIndex)·step`（最老边 startIndex==0 的 offset）、`minOffset = 0`（最新边 = 当前 tick）。
-    /// reveal 禁前窥：autoTracking 锚（baseStartIndex）即最新可见边，前向滚动不可越当前 tick → 故 **minOffset 恒 0**
-    /// （offset=0 即 autoTracking rest = 最新边，在区间内，**无早 tick 负 minOffset 歧义**，消旧 normalize-on-freeScrolling 契约）。
-    /// 与 makeViewport 的 startIndex clamp **共用 geometryCore**（D4 单一真相，upperBound=max(0,baseStartIndex)）：
-    /// maxOffset=roundTripEdge(baseStartIndex)、minOffset=roundTripEdge(baseStartIndex−upperBound)=roundTripEdge(0)=0。
-    /// 供 R1b-wire 的 Coordinator 喂 engine——bounce/overscroll 在 [0, maxOffset]（仅 freeScrolling；autoTracking rest offset=0 照旧 pin）。
-    /// **⚠️ 边非对称（codex R2/R3，reveal）**：`minOffset=0` 是**硬钳**（最新边=当前 tick，前向=未来），**非对称弹簧边**——
-    /// 返回的 `OffsetBounds.bounceEdges` **类型级编码**该非对称（仅含 `.max` 最老边、或无滚动空间时为空；**永不含 `.min`**），
-    /// R1b-wire 据此单边化 `EdgeBounceModel`——**不可**把最新边当对称弹簧端点（否则负速 fling 会 spring offset<0 = 前向揭示）。
-    /// R1a 的 makeViewport 已在 render 层兜底（offset<0 → startIndex 钳 upperBound + scrollShift=0 仅留右对齐与水平安全留白，无前向间隙；
-    /// 见测 `offsetBounds_minOffsetIsHardClampNotSpring`），但 R1b 仍须按 `bounceEdges` 硬钳语义接线以保正确 UX。
-    /// **span == upperBound·candleStep**（=max(0,base)·step）：早 tick base<0 → upperBound=0 → 单点 [0,0]
-    /// （无滚动空间，已显最旧 + 无未来）；中/晚 tick span 随 base 渐增（不再是与 tick 无关常数）。
-    /// **FP round-trip（codex R1-M）**：maxOffset 经 makeViewport plain `floor(offset/step)` 反算须得回 baseStartIndex——
-    /// 非整除 step（如 1000/21）下 `integer·step` 可 FP 偏移致 floor 偏 1 → `roundTripEdge` verify-and-correct 钉死。
-    /// **非有限几何（codex R2-M）**：width/step 非有限 → 返单点 [0,0] 安全退化（交 R1b-wire EdgeBounceModel 端点校验），不 trap。
-    /// **空 candle（codex R3 branch-diff）**：candleCount==0 → visibleCount==0 → 退化 [0,0]，**不依赖 caller 传的 currentIdx**——
-    /// 否则 visibleCount=0 使 baseStartIndex=currentIdx+1，哨兵 currentIdx=0 → upperBound=1 漏过守卫 → 伪非零 maxOffset。
-    /// offsetBounds 返回（codex R3）：offset 区间 + reveal 单边 bounce 策略。`minOffset/maxOffset/candleStep`
-    /// 同旧 tuple；`bounceEdges` **类型级编码非对称**——仅最老边（`.max`）可弹，最新边（`minOffset` 硬钳）**永不可弹**。
+    /// bounce 接线所需的 offset 边界：`minOffset = 0`（最新边），`maxOffset = max(0, baseStartIndex)·step`（最老边）。
+    /// 当 `maxOffset > minOffset` 时，最新边与最老边均为对称阻尼弹簧边（`[.min, .max]`）；无滚动空间时为空。
     struct OffsetBounds: Equatable, Sendable {
-        let minOffset: CGFloat       // 最新边硬钳（reveal：=当前 tick offset 0，前向不可越，非弹簧）
+        let minOffset: CGFloat       // 最新边（当前 tick 处，offset 0；可对称弹簧过拖留白，0 未来 K 线泄露）
         let maxOffset: CGFloat       // 最老边（≥ minOffset）
         let candleStep: CGFloat
         enum Edge: Hashable, Sendable { case min, max }
-        /// reveal 单边 bounce 策略：有滚动空间（max>min）→ `[.max]`（仅最老边弹）；否则空。**`.min` 永不在内**（硬钳）。
-        var bounceEdges: Set<Edge> { maxOffset > minOffset ? [.max] : [] }
+        /// 有滚动空间（max > min）时双边可弹（`[.min, .max]`）；无滚动空间时为空。
+        var bounceEdges: Set<Edge> { maxOffset > minOffset ? [.min, .max] : [] }
     }
 
     static func offsetBounds(mainFrameWidth: CGFloat, rawVisible: Int,
@@ -594,12 +575,15 @@ public enum RenderStateBuilder {
         // 否则少根数/恰好满屏（upperBound==0）传入正 offset 时会误入最老边 overscroll 分支将 K 线推出右屏边。
         let rightAlignShift = CGFloat(max(0, -baseStartIndex)) * candleStep
         let scrollShift: CGFloat
-        if startIndex == upperBound {
-            // 最新边硬钉（含少根数/早 tick upperBound==0；禁前窥且禁止少根数拖入最老边 overscroll）。
+        if upperBound == 0 {
+            // 少根数/早 tick：无滚动空间，硬锁右对齐基线。
             scrollShift = 0
+        } else if startIndex == upperBound {
+            // 有滚动空间时的最新边：offset < 0 允许渲染对称右侧留白区（scrollShift = offset），0 未来 K 线泄露。
+            scrollShift = panelState.offset < 0 ? panelState.offset : 0
         } else if startIndex == 0 {
-            // 最老边：offset>maxOffset → 左露 overscroll 间隙（scrollShift>0）；否则钉左缘基线
-            let maxOffset = roundTripEdge(integer: baseStartIndex, step: candleStep)   // 与 offsetBounds.maxOffset 同源（D4）
+            // 最老边：offset > maxOffset → 左露 overscroll 间隙（scrollShift > 0）；否则钉左缘基线。
+            let maxOffset = roundTripEdge(integer: baseStartIndex, step: candleStep)
             scrollShift = panelState.offset > maxOffset ? panelState.offset - maxOffset : 0
         } else {
             scrollShift = panelState.offset - CGFloat(wholeShift) * candleStep

@@ -42,6 +42,7 @@ public struct SubChartLegendRow: Equatable, Sendable {
 public enum MainLegendTopBarStyle: Equatable, Sendable {
     case legacyTrailingPeriod
     case fusedLeadingPeriodTrailingToggle
+    case legendOnly
 }
 
 public struct IndicatorLegendData: Equatable, Sendable {

@@ -40,6 +40,13 @@ public final class KLineView: UIView {
         }
     }
 
+    public var showsLegacyPeriodBadge: Bool = true {
+        didSet {
+            guard showsLegacyPeriodBadge != oldValue else { return }
+            setNeedsDisplay()
+        }
+    }
+
     public var paneDisplayMode: PaneDisplayMode = .dual {
         didSet {
             guard paneDisplayMode != oldValue else { return }
@@ -225,10 +232,10 @@ public final class KLineView: UIView {
             ctx: ctx,
             legend: renderState.indicatorLegend,
             mainFrame: renderState.frames.mainChart,
-            periodBadgeRect: showsFusedTopBar ? nil : axisGrid.periodLabel.rect,
+            periodBadgeRect: (showsFusedTopBar || !showsLegacyPeriodBadge) ? nil : axisGrid.periodLabel.rect,
             scheme: scheme
         )
-        if !showsFusedTopBar {
+        if !showsFusedTopBar && showsLegacyPeriodBadge {
             drawPeriodLabel(ctx: ctx, resolved: axisGrid)
         }
 

@@ -94,15 +94,23 @@ public final class TrainingEngine {
     public private(set) var paneMode: PaneDisplayMode
     public private(set) var activePanel: PanelId
     public private(set) var singlePaneReturnSide: PanelId
+    public private(set) var sessionLayoutMode: DefaultPaneMode
     public private(set) var periodStateRevision: Int = 0
     public private(set) var tradeOperations: [TradeOperation]
+
+    public var allowsVerticalPeriodSwipe: Bool { sessionLayoutMode == .dual }
+    public var showsReturnToDualButton: Bool { sessionLayoutMode == .dual && paneMode != .dual }
+    public var availableSessionPeriodOrder: [Period] {
+        SessionPeriodPlanner.availableOrder(from: sessionPeriodOrder, allCandles: allCandles)
+    }
 
     public var sessionPeriodPaneState: SessionPeriodPaneState {
         SessionPeriodPaneState(
             periodOrder: sessionPeriodOrder,
             paneMode: paneMode,
             activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide
+            singlePaneReturnSide: singlePaneReturnSide,
+            layoutMode: sessionLayoutMode
         )
     }
 
@@ -158,26 +166,30 @@ public final class TrainingEngine {
     /// 并抛可恢复 `AppError`）。`init` 退为 internal trust-boundary（仅 `make`/`preview`/E6/`@testable` 测试
     /// 在模块内调用），杜绝「两条 public 路径、不同不变量」——外部无法绕过 `make` 造出 render-崩溃引擎。
     /// spec（modules L1591/1607）的 `init` 本就无 `public`，本改与之一致。
-    init(flow: TrainingFlowController,
-                allCandles: [Period: [KLineCandle]],
-                maxTick: Int,
-                initialTick: Int? = nil,                       // R6-F1 resume：PendingTraining.globalTickIndex；nil→flow.initialTick
-                initialCapital: Double,
-                initialCashBalance: Double,
-                initialPosition: PositionManager = .init(),
-                initialMarkers: [TradeMarker] = [],
-                initialDrawings: [DrawingObject] = [],
-                initialDrawingsLossy: LossyDrawingArray? = nil,   // P1a Task 12（Z1）：加载来的完整有损集；nil=纯 initialDrawings 包装
-                initialTradeOperations: [TradeOperation] = [],
-                initialDrawdown: DrawdownAccumulator = .initial,
-                initialUpperPeriod: Period = .m60,             // 默认上区 60m（plan v1.5 L777）；resume 传 PendingTraining.upperPeriod
-                initialLowerPeriod: Period = .daily,            // 默认下区 日线；resume 传 PendingTraining.lowerPeriod
-                initialSessionPeriodOrder: [Period]? = nil,
-                initialPaneMode: PaneDisplayMode = .dual,
-                initialActivePanel: PanelId = .lower,
-                initialSinglePaneReturnSide: PanelId = .lower,
-                decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving =
-                    { onTick in RealFrameDriver(onTick: onTick) }) {   // C8b/D5：可注入减速帧驱动（默认真实）
+    init(
+        flow: TrainingFlowController,
+        allCandles: [Period: [KLineCandle]],
+        maxTick: Int,
+        initialTick: Int? = nil,                       // R6-F1 resume：PendingTraining.globalTickIndex；nil→flow.initialTick
+        initialCapital: Double,
+        initialCashBalance: Double,
+        initialPosition: PositionManager = .init(),
+        initialMarkers: [TradeMarker] = [],
+        initialDrawings: [DrawingObject] = [],
+        initialDrawingsLossy: LossyDrawingArray? = nil,   // P1a Task 12（Z1）：加载来的完整有损集；nil=纯 initialDrawings 包装
+        initialTradeOperations: [TradeOperation] = [],
+        initialDrawdown: DrawdownAccumulator = .initial,
+        initialUpperPeriod: Period = .m60,             // 默认上区 60m（plan v1.5 L777）；resume 传 PendingTraining.upperPeriod
+        initialLowerPeriod: Period = .daily,            // 默认下区 日线；resume 传 PendingTraining.lowerPeriod
+        initialSessionPeriodOrder: [Period]? = nil,
+        initialPaneMode: PaneDisplayMode = .dual,
+        initialActivePanel: PanelId = .lower,
+        initialSinglePaneReturnSide: PanelId = .lower,
+        initialSessionLayoutMode: DefaultPaneMode = .dual,
+        decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving = { onTick in
+            RealFrameDriver(onTick: onTick)
+        }
+    ) {   // C8b/D5：可注入减速帧驱动（默认真实）
         // 前置不变量（NormalFlow 同风格：trap 调用方 bug，不防御 clamp）
         precondition(maxTick >= 0, "maxTick must be >= 0")
         // R4-F1：fail-fast flow/maxTick 契约，杜绝 TickEngine 静默 clamp 掩盖 record/训练组版本错位。
@@ -245,8 +257,15 @@ public final class TrainingEngine {
                                          visibleCount: RenderStateBuilder.defaultVisibleCount,
                                          offset: 0, revision: 0)
         self.sessionPeriodOrder = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
-        self.paneMode = initialPaneMode
-        self.activePanel = initialActivePanel
+        self.sessionLayoutMode = initialSessionLayoutMode
+        if initialSessionLayoutMode == .single {
+            let side: PanelId = if case .single(let panel) = initialPaneMode { panel } else { initialActivePanel }
+            self.paneMode = .single(side)
+            self.activePanel = side
+        } else {
+            self.paneMode = initialPaneMode
+            self.activePanel = initialActivePanel
+        }
         self.singlePaneReturnSide = initialSinglePaneReturnSide
 
         self.animators = (
@@ -291,7 +310,8 @@ public final class TrainingEngine {
         initialSessionPeriodOrder: [Period]? = nil,
         initialPaneMode: PaneDisplayMode = .dual,
         initialActivePanel: PanelId = .lower,
-        initialSinglePaneReturnSide: PanelId = .lower
+        initialSinglePaneReturnSide: PanelId = .lower,
+        initialSessionLayoutMode: DefaultPaneMode = .dual
     ) throws -> TrainingEngine {
         // 内部建 flow，先验 maxTick>=0 —— 杜绝外部非法 flow 在读 allowedTickRange 时 trap（final-R8-F1）。
         let maxTick: Int
@@ -365,7 +385,8 @@ public final class TrainingEngine {
             initialSessionPeriodOrder: initialSessionPeriodOrder,
             initialPaneMode: initialPaneMode,
             initialActivePanel: initialActivePanel,
-            initialSinglePaneReturnSide: initialSinglePaneReturnSide)
+            initialSinglePaneReturnSide: initialSinglePaneReturnSide,
+            initialSessionLayoutMode: initialSessionLayoutMode)
     }
 
     // MARK: - 派生 accessor（只读纯值计算属性；买卖可用门见 E5b / D4）
@@ -477,13 +498,84 @@ public final class TrainingEngine {
 
     @discardableResult
     public func togglePaneMode(for panel: PanelId) -> PaneToggleOutcome {
-        let available = SessionPeriodPlanner.availableOrder(from: sessionPeriodOrder, allCandles: allCandles)
+        guard sessionLayoutMode == .dual else {
+            return .switched(paneMode)
+        }
+        let available = availableSessionPeriodOrder
         switch paneMode {
         case .dual:
             return enterSinglePane(panel)
         case .single(let visiblePanel):
             return returnToDualPane(from: visiblePanel, available: available)
         }
+    }
+
+    @discardableResult
+    public func setSessionLayoutMode(_ mode: DefaultPaneMode) -> PaneToggleOutcome {
+        guard mode != sessionLayoutMode else { return .switched(paneMode) }
+        switch mode {
+        case .single:
+            let targetPanel: PanelId = if case .single(let visible) = paneMode { visible } else { activePanel }
+            sessionLayoutMode = .single
+            if case .single = paneMode {
+                periodStateRevision &+= 1
+                return .switched(paneMode)
+            }
+            return enterSinglePane(targetPanel)
+        case .dual:
+            let available = availableSessionPeriodOrder
+            guard available.count >= 2 else {
+                sessionLayoutMode = .single
+                return returnToDualPane(from: activePanel, available: available)
+            }
+            sessionLayoutMode = .dual
+            guard case .single(let visiblePanel) = paneMode else {
+                periodStateRevision &+= 1
+                return .switched(.dual)
+            }
+            return returnToDualPane(from: visiblePanel, available: available)
+        }
+    }
+
+    public func selectSinglePanePeriod(_ target: Period) {
+        guard case .single(let visiblePanel) = paneMode else { return }
+        guard !(allCandles[target] ?? []).isEmpty else { return }
+        guard let next = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
+        commitPeriodPairChange(nextUpper: next.upper, nextLower: next.lower)
+    }
+
+    private func resolvedSinglePanePair(visiblePanel: PanelId, target: Period) -> (upper: Period, lower: Period)? {
+        let available = availableSessionPeriodOrder
+        let desiredHidden: Period = (available.count >= 2)
+            ? SessionPeriodPlanner.adjacentNeighbor(to: target, in: available)
+            : target
+        let currentVisible = period(of: visiblePanel)
+        let hiddenPanel: PanelId = (visiblePanel == .upper) ? .lower : .upper
+        let currentHidden = period(of: hiddenPanel)
+        guard target != currentVisible || (available.count >= 2 && currentHidden == target) else { return nil }
+        let nextUpper = (visiblePanel == .upper) ? target : desiredHidden
+        let nextLower = (visiblePanel == .upper) ? desiredHidden : target
+        return (nextUpper, nextLower)
+    }
+
+    private func commitPeriodPairChange(nextUpper: Period, nextLower: Period) {
+        guard nextUpper != upperPanel.period || nextLower != lowerPanel.period else { return }
+        if drawingSession.isTextEditingActive {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        stopAllDeceleration()
+        if nextUpper != upperPanel.period {
+            upperPanel.period = nextUpper
+            _ = upperPanel.reduce(.periodComboSwitched)
+            resetOffsetAfterAutoTracking(.upper)
+        }
+        if nextLower != lowerPanel.period {
+            lowerPanel.period = nextLower
+            _ = lowerPanel.reduce(.periodComboSwitched)
+            resetOffsetAfterAutoTracking(.lower)
+        }
+        periodStateRevision &+= 1
+        restoreDrawingSessionAfterPeriodChange()
     }
 
     private func enterSinglePane(_ panel: PanelId) -> PaneToggleOutcome {
@@ -581,7 +673,8 @@ public final class TrainingEngine {
             periodOrder: sessionPeriodOrder,
             paneMode: paneMode,
             activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide
+            singlePaneReturnSide: singlePaneReturnSide,
+            layoutMode: sessionLayoutMode
         )
         let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
             newOrder: desiredOrder,
@@ -614,8 +707,10 @@ public final class TrainingEngine {
         let modeChanged = resolved.state.paneMode != paneMode
         let activeChanged = resolved.state.activePanel != activePanel
         let returnSideChanged = resolved.state.singlePaneReturnSide != singlePaneReturnSide
+        let layoutChanged = resolved.state.layoutMode != sessionLayoutMode
 
-        guard upperChanged || lowerChanged || orderChanged || modeChanged || activeChanged || returnSideChanged else {
+        guard upperChanged || lowerChanged || orderChanged || modeChanged
+                || activeChanged || returnSideChanged || layoutChanged else {
             return
         }
         if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
@@ -638,6 +733,7 @@ public final class TrainingEngine {
         paneMode = resolved.state.paneMode
         activePanel = resolved.state.activePanel
         singlePaneReturnSide = resolved.state.singlePaneReturnSide
+        sessionLayoutMode = resolved.state.layoutMode
         periodStateRevision &+= 1
 
         if drawingSession.drawingModeActive {
@@ -658,6 +754,7 @@ public final class TrainingEngine {
     /// - 边界 / 非相邻或无数据 → no-op（不碰 pending 锚）。
     /// - 命中且周期真变 → 切面板周期 + 派发 `.periodComboSwitched` + offset 归零 + 画线善后。
     public func switchPeriodCombo(direction: PeriodDirection) {
+        guard allowsVerticalPeriodSwipe else { return }
         let next: (upper: Period, lower: Period)
         switch paneMode {
         case .dual:
@@ -675,17 +772,16 @@ public final class TrainingEngine {
                 direction: direction,
                 order: sessionPeriodOrder,
                 allCandles: allCandles
-            ) else { return }
-            next = (visiblePanel == .upper)
-                ? (target, lowerPanel.period)
-                : (upperPanel.period, target)
+            ),
+                  let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
+            next = resolved
         }
-        // D31：判据在任何副作用之前（DrawingGestureSourceGuardTests）。
+        // D31 判据与 .periodComboSwitched 保持在函数体内以满足 DrawingGestureSourceGuardTests 静态切片。
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return }
         if drawingSession.isTextEditingActive {
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
         }
-        stopAllDeceleration()                       // D7
+        stopAllDeceleration()
         if next.upper != upperPanel.period {
             upperPanel.period = next.upper
             _ = upperPanel.reduce(.periodComboSwitched)
@@ -697,7 +793,7 @@ public final class TrainingEngine {
             resetOffsetAfterAutoTracking(.lower)
         }
         periodStateRevision &+= 1
-        restoreDrawingSessionAfterPeriodChange()    // 到这儿周期一定真变了
+        restoreDrawingSessionAfterPeriodChange()
     }
 
     /// D31（P1b-1a-iv）：周期切换**真的变了**之后的画线会话善后（周期未变时绝不被调用）。
@@ -1090,16 +1186,18 @@ extension TrainingEngine {
         if panel == .upper { dragRaw.upper = v } else { dragRaw.lower = v }
     }
 
-    /// 减速/bounce 每帧 delta（onUpdate）：bounce → floor `[min,+∞)`（放最老边 overscroll）；
-    /// decel → full `[min,max]`（硬停两边，含 v>0 无滚动空间不 strand，C1）。无 activeBounds → 无界（旧路径兼容）。
+    /// 减速/bounce 每帧 delta（onUpdate）：按 bounceEdges 对称放行 `.min` / `.max` 越界，否则全区间硬钳。
     private func floorOrFullClampedOffsetDelta(_ delta: CGFloat, panel: PanelId) {
         guard let a = activeBoundsFor(panel) else { applyOffsetDelta(delta, panel: panel); return }
         let cur = panelState(panel).offset
-        let target = a.allowOverscroll
-            ? max(a.bounds.minOffset, cur + delta)                                  // bounce：仅 floor
-            : min(max(cur + delta, a.bounds.minOffset), a.bounds.maxOffset)         // decel：full
-        if target != cur { applyOffsetDelta(target - cur, panel: panel) }           // L2-new：省 0-delta 空 bump
-        propagateLinkage(fromLeader: panel)                                          // RFC #4：减速/bounce 每帧驱动 follower
+        let next = cur + delta
+        let allowMinOverscroll = a.allowOverscroll && (a.bounds.bounceEdges.contains(.min) || cur < a.bounds.minOffset)
+        let allowMaxOverscroll = a.allowOverscroll && (a.bounds.bounceEdges.contains(.max) || cur > a.bounds.maxOffset)
+        var target = next
+        if !allowMinOverscroll { target = max(a.bounds.minOffset, target) }
+        if !allowMaxOverscroll { target = min(a.bounds.maxOffset, target) }
+        if target != cur { applyOffsetDelta(target - cur, panel: panel) }
+        propagateLinkage(fromLeader: panel)
     }
 
     /// 中断进行中减速/bounce（新交互起手：beginPan/activateDrawingTool/pinch.began，D10）：停 + 仅当**活跃** run 时
@@ -1174,29 +1272,30 @@ extension TrainingEngine {
 
     /// onPan `.changed`（R1b-wire B3，**public** gesture API）：传渲染 `renderBounds`（CGRect，public 类型，
     /// 不暴露 internal `OffsetBounds`，codex R3）→ engine 内部算 offset 边界 + drag full-clamp 到 [min,max]（不跟手过边）。
+    /// onPan `.changed`：有滚动空间时双边对称 RubberBand 阻尼，无滚动空间时硬钳 `[minOffset, maxOffset]`。
     public func applyPanOffset(deltaPixels: CGFloat, renderBounds: CGRect, panel: PanelId) {
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
         let cur = panelState(panel).offset
-        // R1b-drag D1：raw 累加器（未阻尼累计意图位移）。E1：beginPan 已 seed；防御惰性回退当前 offset。
         let raw0 = dragRawFor(panel) ?? cur
-        let raw = max(0, raw0 + deltaPixels)                     // E2 下钳 0：最新边硬钳无给 + 无反拖死区
+        let raw = raw0 + deltaPixels
         setDragRaw(raw, panel: panel)
-        // D2 单边映射
         let target: CGFloat
-        if !ob.bounceEdges.contains(.max) {                      // E6 无滚动空间（maxOffset==0）→ 硬钳 0
-            target = min(raw, ob.maxOffset)
-        } else if raw <= ob.maxOffset {                          // 界内 1:1（回归）
-            target = raw
-        } else {                                                 // 最老边阻尼
+        if ob.bounceEdges.isEmpty {
+            target = min(max(raw, ob.minOffset), ob.maxOffset)
+        } else if raw < ob.minOffset {
+            let mainW = ChartPanelFrames.split(in: renderBounds).mainChart.width
+            target = ob.minOffset - RubberBand.damp(over: ob.minOffset - raw, dimension: mainW)
+        } else if raw > ob.maxOffset {
             let mainW = ChartPanelFrames.split(in: renderBounds).mainChart.width
             target = ob.maxOffset + RubberBand.damp(over: raw - ob.maxOffset, dimension: mainW)
+        } else {
+            target = raw
         }
-        if target != cur { applyOffsetDelta(target - cur, panel: panel) }   // L2-new：省 0-delta 空 bump
-        propagateLinkage(fromLeader: panel)                                  // RFC #4：drag 每帧驱动 follower
+        if target != cur { applyOffsetDelta(target - cur, panel: panel) }
+        propagateLinkage(fromLeader: panel)
     }
 
-    /// onPan `.ended`（旧签名，无界 plain decel）。**internal（codex R2-M2）**：同 applyPanOffset，不暴露 public 无界路径
-    /// （生产用带 bounds 新重载；仅模块内测试 @testable 调）。H1：体首清 activeBounds 防 stale 喂 onUpdate。
+    /// onPan `.ended`（旧签名，无界 plain decel）。
     func endPan(velocity: CGFloat, panel: PanelId) {
         setActiveBounds(nil, panel: panel)
         if case .startDeceleration(let v) = reduce(.panEnded(velocity: velocity), on: panel) {
@@ -1204,17 +1303,16 @@ extension TrainingEngine {
         }
     }
 
-    /// onPan `.ended`（R1b-wire B2 + 机制 A，**public** gesture API）：传 `renderBounds`（CGRect，不暴露 OffsetBounds，
-    /// codex R3）→ engine 内部算边界 + 按速度方向分派（D8）。v>0 ∧ .max∈bounceEdges → 对称 bounce（最老边弹）；否则 plain decel。
+    /// onPan `.ended`：双边越界（`offset < minOffset` 或 `offset > maxOffset`）或高速甩向可弹边界时走对称弹簧回弹，
+    /// 无滚动空间时走 plain decel 硬钳。
     public func endPan(velocity: CGFloat, renderBounds: CGRect, panel: PanelId) {
         setDragRaw(nil, panel: panel)
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
         guard case .startDeceleration(let v) = reduce(.panEnded(velocity: velocity), on: panel) else { return }
         let offset = panelState(panel).offset
-        // R1b-drag D3：drag-overscroll（offset>maxOffset）松手**不论速度方向**都弹簧回 maxOffset（防慢松手 no-op strand）；
-        //   否则 R1b-wire 机制 A 既有分派。L1 不变量：post-drag 面板恒 .freeScrolling → .panEnded 返 .startDeceleration（含 v=0）
-        //   → 本分支可达；**勿把 overscroll 检查移出本 guard / 勿放松 guard**（autoTracking 不经此路且已 offset=0）。
-        if offset > ob.maxOffset || (v > 0 && ob.bounceEdges.contains(.max)) {
+        let wantsMinBounce = offset < ob.minOffset || (v < 0 && ob.bounceEdges.contains(.min))
+        let wantsMaxBounce = offset > ob.maxOffset || (v > 0 && ob.bounceEdges.contains(.max))
+        if wantsMinBounce || wantsMaxBounce {
             setActiveBounds(ActiveDecel(bounds: ob, allowOverscroll: true), panel: panel)
             animator(for: panel).start(initialVelocity: v, fromOffset: offset,
                                        minOffset: ob.minOffset, maxOffset: ob.maxOffset)
@@ -1283,9 +1381,13 @@ extension TrainingEngine {
                 let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: candles,
                                                          tick: tick.globalTickIndex, bounds: bounds, atomic: atomic)
                 guard vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0 else { return }
-                let offset = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: cIdx,
-                                                         focusX: focusX, newCount: target,
-                                                         mainWidth: vp.mainChartFrame.width)
+                let rawOffset = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: cIdx,
+                                                            focusX: focusX, newCount: target,
+                                                            mainWidth: vp.mainChartFrame.width)
+                let targetBounds = RenderStateBuilder.offsetBounds(
+                    mainFrameWidth: vp.mainChartFrame.width, rawVisible: target,
+                    candleCount: candles.count, currentIdx: cIdx)
+                let offset = min(max(rawOffset, targetBounds.minOffset), targetBounds.maxOffset)
                 _ = reduce(.zoomApplied(visibleCount: target, offset: offset), on: panel)
             case .autoTracking:
                 _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)   // reducer 右锚显式置 0

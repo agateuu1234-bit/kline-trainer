@@ -51,36 +51,62 @@ struct SettingsPeriodPaneContentTests {
         #expect(dualRes.toastMessage == "默认双屏组合已自动调整为 60分 / 日线")
     }
 
-    @Test("Large-to-small preset reverses enabled set only without force-enabling disabled periods")
-    func largeToSmallPreservesEnabledSubset() {
-        let subset = PeriodPaneConfig(
-            enabledOrder: [.m5, .m60, .daily],
-            defaultPaneMode: .dual,
-            defaultDualPair: PeriodPair(upper: .m60, lower: .daily),
-            defaultSinglePeriod: .daily
-        )
-        let sorted = SettingsPeriodPaneContent.applyPreset(.largeToSmall, to: subset)
-        #expect(sorted.config.enabledOrder == [.daily, .m60, .m5])
-        #expect(SettingsPeriodPaneContent.disabledPeriods(for: sorted.config).count == 6)
-
-        let allNine = SettingsPeriodPaneContent.applyPreset(.allNine, to: subset)
-        #expect(allNine.config.enabledOrder == PeriodPaneConfig.allPeriodsSmallToLarge)
-        #expect(SettingsPeriodPaneContent.disabledPeriods(for: allNine.config).isEmpty)
+    @Test("PeriodListRowID separates enabled, disabled, and unavailable buckets for identical Period")
+    func periodListRowIDDistinctBuckets() {
+        let enabled = PeriodListRowID(bucket: .enabled, period: .m5)
+        let disabled = PeriodListRowID(bucket: .disabled, period: .m5)
+        let unavailable = PeriodListRowID(bucket: .unavailable, period: .m5)
+        #expect(enabled != disabled)
+        #expect(disabled != unavailable)
+        #expect(Set([enabled, disabled, unavailable]).count == 3)
     }
 
-    @Test("Quick sheet helper disables unavailable v2 periods and filters presets safely")
+    @Test("Quick sheet helper filters unavailable v2 periods and enforces toggle guards")
     func quickSheetV2FilteringHelpers() {
         let v2Available: Set<Period> = [.m3, .m15, .m60, .daily, .weekly, .monthly]
         let missing = TrainingPeriodQuickSheetContent.unavailablePeriods(availableInSet: v2Available)
         #expect(missing == [.m1, .m5, .m30])
 
-        let preset = TrainingPeriodQuickSheetContent.applyPreset(
-            .commonPreset,
+        let disabled = TrainingPeriodQuickSheetContent.disabledAvailablePeriods(
             enabledOrder: [.weekly, .daily, .m60],
             availableInSet: v2Available
         )
-        #expect(!preset.contains(.m5))
-        #expect(!preset.contains(.m30))
-        #expect(!preset.contains(.m1))
+        #expect(disabled == [.m3, .m15, .monthly])
+
+        let blocked = TrainingPeriodQuickSheetContent.togglePeriod(
+            .m5,
+            enabledOrder: [.m60, .daily],
+            availableInSet: v2Available
+        )
+        #expect(blocked.nextOrder == [.m60, .daily])
+        #expect(blocked.toastMessage == "当前训练组无数据")
+    }
+
+    @Test("D1.5: Period settings and quick sheet remove presets, separate sections, and wire session mode")
+    func periodListsSeparateSectionsAndRemovePresetsSourceGuard() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let settingsCode = try String(
+            contentsOf: root.appendingPathComponent("Sources/KlineTrainerContracts/UI/SettingsPeriodPaneView.swift"),
+            encoding: .utf8
+        )
+        let quickSheetCode = try String(
+            contentsOf: root.appendingPathComponent("Sources/KlineTrainerContracts/UI/TrainingPeriodQuickSheet.swift"),
+            encoding: .utf8
+        )
+        for forbidden in ["小→大", "大→小", "全 9 周期", "常用预设", "全可用", "presetStrip", "func applyPreset("] {
+            #expect(!settingsCode.contains(forbidden))
+            #expect(!quickSheetCode.contains(forbidden))
+        }
+        #expect(settingsCode.contains("PeriodListRowID(bucket: .enabled, period:"))
+        #expect(settingsCode.contains("PeriodListRowID(bucket: .disabled, period:"))
+        #expect(settingsCode.contains(".onMove"))
+
+        #expect(quickSheetCode.contains("本局模式"))
+        #expect(quickSheetCode.contains("engine.setSessionLayoutMode("))
+        #expect(quickSheetCode.contains("当前训练集仅 1 个可用周期，保持单屏显示"))
+        #expect(quickSheetCode.contains("PeriodListRowID(bucket: .enabled, period:"))
+        #expect(quickSheetCode.contains("PeriodListRowID(bucket: .disabled, period:"))
+        #expect(quickSheetCode.contains("PeriodListRowID(bucket: .unavailable, period:"))
     }
 }

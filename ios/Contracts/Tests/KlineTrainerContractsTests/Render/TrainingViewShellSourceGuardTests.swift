@@ -155,4 +155,24 @@ struct TrainingViewShellSourceGuardTests {
         #expect(code.contains(".onChange(of: engine.reviewDrawingsRevision)"))
         #expect(!code.contains(".onChange(of: engine.reviewDrawings.count)"))
     }
+
+    @Test("D1.5: Red border disabled in ALL single-pane views; topBarDrawingEdgeOverlay & sessionLayoutMode guarded cleanly")
+    func singlePaneNoRedBorderAndObserverPlacement() throws {
+        let code = try source(tv)
+        #expect(code.contains("TrainingPanelHighlight.shouldShowRedBorder"))
+        #expect(!TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true, paneMode: .single(.upper), panel: .upper, activePanel: .upper))
+        #expect(!TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true, paneMode: .single(.lower), panel: .lower, activePanel: .lower))
+        #expect(TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true, paneMode: .dual, panel: .lower, activePanel: .lower))
+        #expect(!TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true, paneMode: .dual, panel: .upper, activePanel: .lower))
+
+        let topEdge = try slice(code, from: "private var topBarDrawingEdgeOverlay: some View {", to: "private static let metricRowH")
+        #expect(topEdge.contains("engine.paneMode == .dual"))
+
+        let secondary = try slice(code, from: "private func attachSecondaryObservers<", to: "private var trainingStackWithOverlays")
+        #expect(secondary.contains(".onChange(of: engine.sessionLayoutMode)"))
+    }
 }

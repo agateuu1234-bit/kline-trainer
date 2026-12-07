@@ -432,6 +432,14 @@ public struct TrainingView: View {
             }
             lifecycle.autosave(immediate: true)
         }
+        .onChange(of: engine.sessionLayoutMode) { _, newLayoutMode in
+            tradeStrip = nil
+            drawingSettingsPresented = false
+            if newLayoutMode == .single {
+                crosshairOwner = nil
+            }
+            lifecycle.autosave(immediate: true)
+        }
         .onChange(of: engine.periodStateRevision) { _, _ in
             tradeStrip = nil
             lifecycle.autosave(immediate: false)
@@ -729,7 +737,7 @@ public struct TrainingView: View {
 
     @ViewBuilder
     private var topBarDrawingEdgeOverlay: some View {
-        if isDrawingActive {
+        if isDrawingActive && engine.paneMode == .dual {
             GeometryReader { geo in
                 Color.clear
                     .contentShape(Rectangle())
@@ -805,6 +813,20 @@ public struct TrainingView: View {
                              onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
                              onTogglePosition: { stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom) },
                              showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
+                             onSelectSinglePanePeriod: { period in
+                                 tradeStrip = nil
+                                 drawingSettingsPresented = false
+                                 crosshairOwner = nil
+                                 engine.selectSinglePanePeriod(period)
+                                 lifecycle.autosave(immediate: true)
+                             },
+                             onReturnToDual: {
+                                 tradeStrip = nil
+                                 drawingSettingsPresented = false
+                                 if case .single(let visible) = engine.paneMode {
+                                     handleTogglePane(for: visible)
+                                 }
+                             },
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -846,8 +868,13 @@ public struct TrainingView: View {
                     .id(TradeBoxContent.boxIdentity(panel: strip.panel, action: strip.action, tick: strip.tick))
                 }
             }
-            .overlay {   // active panel 高亮（红描边 inset，RFC-B T2 D10；1a-iii：门控 showsActivePanelHighlight=showsTradeButtons||review，复盘也高亮）
-                if showsActivePanelHighlight && id == activePanel {
+            .overlay {
+                if TrainingPanelHighlight.shouldShowRedBorder(
+                    showsActivePanelHighlight: showsActivePanelHighlight,
+                    paneMode: engine.paneMode,
+                    panel: id,
+                    activePanel: activePanel
+                ) {
                     Rectangle().strokeBorder(Color.red.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
                 }
             }
@@ -1016,6 +1043,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     let onSelectTool: (DrawingToolType) -> Void    // D151：类型行工具点击分发
     let onTogglePosition: () -> Void               // ⇅ 回调（替代已删的 onLongPressType）
     var showsTextInputBar: Bool = false
+    var onSelectSinglePanePeriod: ((Period) -> Void)?
+    var onReturnToDual: (() -> Void)?
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
@@ -1035,10 +1064,12 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     .background(GeometryReader { p in Color.clear
                         .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
             case .single(.upper):
+                singlePanePeriodBar
                 upperPanel()
                     .background(GeometryReader { p in Color.clear
                         .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
             case .single(.lower):
+                singlePanePeriodBar
                 lowerPanel()
                     .background(GeometryReader { p in Color.clear
                         .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
@@ -1153,6 +1184,31 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             }
             refreshShields()
             refreshTextInputShields()
+        }
+    }
+
+    @ViewBuilder
+    private var singlePanePeriodBar: some View {
+        if case .single(let visiblePanel) = engine.paneMode {
+            SinglePanePeriodBar(
+                periods: engine.availableSessionPeriodOrder,
+                currentPeriod: visiblePanel == .upper ? engine.upperPanel.period : engine.lowerPanel.period,
+                showsReturnToDual: engine.showsReturnToDualButton,
+                onSelectPeriod: { period in
+                    if let onSelectSinglePanePeriod {
+                        onSelectSinglePanePeriod(period)
+                    } else {
+                        engine.selectSinglePanePeriod(period)
+                    }
+                },
+                onReturnToDual: {
+                    if let onReturnToDual {
+                        onReturnToDual()
+                    } else {
+                        _ = engine.togglePaneMode(for: visiblePanel)
+                    }
+                }
+            )
         }
     }
 

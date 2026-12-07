@@ -274,5 +274,42 @@ struct SessionPeriodCoordinatorIntegrationTests {
         #expect(v2Periods.contains(engine.lowerPanel.period))
         await coord.endSession()
     }
+
+    @Test("D1.5: Replay baseline detects layoutMode-only change and resumes single mode without mutating global")
+    func replayAndNormal_sessionLayoutModePersistsWithoutGlobalWriteback() async throws {
+        let (url, db) = try makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let settings = SettingsStore(settingsDAO: db)
+        let globalBefore = PeriodPaneConfig(
+            enabledOrder: [.m3, .m15, .m60, .daily],
+            defaultPaneMode: .dual,
+            defaultDualPair: PeriodPair(upper: .m15, lower: .m60),
+            defaultSinglePeriod: .m60
+        )
+        try await settings.update { $0.periodPaneConfig = globalBefore }
+
+        let coord = makeCoordinator(db: db, settings: settings)
+        let recId = try seedFinishedRecord(db: db)
+        let replayEngine = try await coord.replay(recordId: recId)
+        #expect(replayEngine.sessionLayoutMode == .dual)
+
+        // Switching only layoutMode to .single dirties ReplayBaseline without mutating global settings
+        #expect(replayEngine.setSessionLayoutMode(.single) == .switched(.single(.lower)))
+        #expect(!replayEngine.allowsVerticalPeriodSwipe)
+        #expect(!replayEngine.showsReturnToDualButton)
+        try await coord.saveProgress(engine: replayEngine)
+        #expect(try db.loadReplay()?.periodPaneState?.layoutMode == .single)
+        #expect(settings.settings.periodPaneConfig == globalBefore)
+
+        await coord.endSession()
+        let resumedReplay = try #require(try await coord.resumePendingReplay(recordId: recId))
+        #expect(resumedReplay.sessionLayoutMode == .single)
+        #expect(!resumedReplay.allowsVerticalPeriodSwipe)
+        #expect(!resumedReplay.showsReturnToDualButton)
+        resumedReplay.resetSessionPeriodOrderToGlobal(globalBefore)
+        #expect(resumedReplay.sessionLayoutMode == .dual)
+        #expect(resumedReplay.allowsVerticalPeriodSwipe)
+        await coord.endSession()
+    }
 }
 #endif

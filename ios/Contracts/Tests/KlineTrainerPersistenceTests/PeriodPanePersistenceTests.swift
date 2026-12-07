@@ -335,4 +335,49 @@ struct PeriodPanePersistenceTests {
         try db.deleteArchivedEpoch(id: ep1.id)
         #expect(try countSidecar(PendingPeriodStateSidecar.keyReplayState) == 0)
     }
+
+    @Test("SessionPeriodPaneState layoutMode roundtrips cleanly across pending_training and pending_replay")
+    func layoutModeSidecarRoundtripAndLegacyDecode() throws {
+        let dbURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
+        let db = try DefaultAppDB(dbPath: dbURL)
+        let rawQueue = try AppDBFixture.openRaw(at: dbURL)
+
+        let singleState = SessionPeriodPaneState(
+            periodOrder: [.m15, .m60, .daily],
+            paneMode: .single(.lower),
+            activePanel: .lower,
+            singlePaneReturnSide: .lower,
+            layoutMode: .single
+        )
+        try db.savePending(try makePendingTraining(sessionKey: "lm-1", periodPaneState: singleState))
+        #expect(try db.loadPending()?.periodPaneState == singleState)
+
+        let recId = try insertEpochRecord(db: db)
+        try db.saveReplay(try makePendingReplay(recordId: recId, startedAt: 42, periodPaneState: singleState))
+        #expect(try db.loadReplay()?.periodPaneState == singleState)
+
+        // Legacy D1 JSON lacking layoutMode field decodes safely with .dual default
+        let legacyEnvelopeJSON = """
+        {
+          "sessionKey": "lm-1",
+          "startedAt": 100,
+          "state": {
+            "periodOrder": ["\(Period.m15.rawValue)", "\(Period.m60.rawValue)"],
+            "paneMode": {"kind": "single", "panel": "upper"},
+            "activePanel": "upper",
+            "singlePaneReturnSide": "upper"
+          }
+        }
+        """
+        try rawQueue.write { rawDB in
+            try rawDB.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [PendingPeriodStateSidecar.keyTrainingState, legacyEnvelopeJSON]
+            )
+        }
+        let decodedLegacy = try db.loadPending()?.periodPaneState
+        #expect(decodedLegacy?.layoutMode == .dual)
+        #expect(decodedLegacy?.paneMode == .single(.upper))
+    }
 }

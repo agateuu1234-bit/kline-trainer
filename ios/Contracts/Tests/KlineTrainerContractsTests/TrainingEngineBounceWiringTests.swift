@@ -10,7 +10,7 @@ import CoreGraphics
 struct TrainingEngineBounceWiringTests {
     static let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
 
-    /// 真实 init + initialTick 线程：count=200/tick=150 → mainW=800/step=10/base=71/maxOffset=710/bounceEdges=[.max]。
+    /// 真实 init + initialTick 线程：count=200/tick=150 → mainW=800/step=10/base=71/maxOffset=710/bounceEdges=[.min, .max]。
     static func makeEngine(count: Int, tick: Int) -> (TrainingEngine, () -> [FakeFrameDriver]) {
         final class Box { var fakes: [FakeFrameDriver] = [] }
         let box = Box()
@@ -29,18 +29,18 @@ struct TrainingEngineBounceWiringTests {
         return (e, { box.fakes })
     }
 
-    // §六.3→R1b-drag 更新：drag 过最老边现为「阻尼跟手」（非硬钳）；最新边仍硬钳 0
-    @Test("drag 过最老边 → 阻尼跟手（offset>maxOffset 但被压缩）；推过 0 → 仍硬钳 0")
+    @Test("drag 过双边 → 均阻尼跟手（最老边 >maxOffset 且被压缩，最新边 <0 且被压缩）")
     func dragPastEdgeRubberBands() {
         let (e, _) = Self.makeEngine(count: 200, tick: 150)
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
-        #expect(ob.bounceEdges.contains(.max))
+        #expect(ob.bounceEdges == [.min, .max])
         e.beginPan(panel: .upper)
         e.applyPanOffset(deltaPixels: ob.maxOffset + 999, renderBounds: Self.bounds, panel: .upper)
-        #expect(e.upperPanel.offset > ob.maxOffset)                  // 过界（阻尼跟手，非硬钳停 maxOffset）
-        #expect(e.upperPanel.offset < ob.maxOffset + 999)            // 被压缩
-        e.applyPanOffset(deltaPixels: -99999, renderBounds: Self.bounds, panel: .upper)
-        #expect(e.upperPanel.offset == 0)                            // 最新边仍硬钳 0（单边不变量）
+        #expect(e.upperPanel.offset > ob.maxOffset)                  // 最老边阻尼过界
+        #expect(e.upperPanel.offset < ob.maxOffset + 999)            // 最老边被压缩
+        e.applyPanOffset(deltaPixels: -(ob.maxOffset + 999 + 500), renderBounds: Self.bounds, panel: .upper)
+        #expect(e.upperPanel.offset < 0)                             // 最新边对称阻尼过界
+        #expect(e.upperPanel.offset > -500)                          // 最新边被压缩
     }
 
     // §六.4 机制 A 分派 killer：v>0 → bounce（offset 朝 maxOffset 越界过冲，M5）
@@ -58,19 +58,36 @@ struct TrainingEngineBounceWiringTests {
         #expect(abs(e.upperPanel.offset - ob.maxOffset) < 1.0)       // settle 落 maxOffset
     }
 
-    // §六.4 v<0 → plain decel（offset 朝 0、不越 max）
-    @Test("dispatch v<0 → plain decel（offset 朝 0 单调、不越 maxOffset）")
-    func dispatchNegativeDecel() {
+    @Test("dispatch v<0 有滚动空间 → 右侧过冲 bounce（minSeen < 0 后弹回 0，0 未来泄露）")
+    func dispatchNegativeDecel() throws {
         let (e, fakes) = Self.makeEngine(count: 200, tick: 150)
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
-        #expect(ob.bounceEdges.contains(.max))
+        #expect(ob.bounceEdges.contains(.min))
         e.beginPan(panel: .upper)
-        e.applyPanOffset(deltaPixels: ob.maxOffset * 0.5, renderBounds: Self.bounds, panel: .upper)
+        e.applyPanOffset(deltaPixels: ob.candleStep * 2, renderBounds: Self.bounds, panel: .upper)
         e.endPan(velocity: -4000, renderBounds: Self.bounds, panel: .upper)
-        var maxSeen = e.upperPanel.offset
-        for _ in 0..<240 { _ = fakes().last?.fire(1.0 / 60.0); maxSeen = max(maxSeen, e.upperPanel.offset) }
-        #expect(maxSeen <= ob.maxOffset + 1e-6)                      // 从不越界（plain，非 bounce）
-        #expect(e.upperPanel.offset == 0)                            // full-clamp 硬停 0
+        var minSeen = e.upperPanel.offset
+        let cs = try #require(e.allCandles[.m3])
+        for _ in 0..<240 {
+            _ = fakes().last?.fire(1.0 / 60.0)
+            minSeen = min(minSeen, e.upperPanel.offset)
+            let vp = RenderStateBuilder.makeViewport(
+                panelState: e.upperPanel, candles: cs, tick: e.tick.globalTickIndex, bounds: Self.bounds)
+            #expect(vp.startIndex + vp.visibleCount - 1 <= 150)
+        }
+        #expect(minSeen < 0)
+        #expect(abs(e.upperPanel.offset) < 1.0)
+    }
+
+    @Test("v<0 无滚动空间（bounceEdges==[]）→ plain decel 硬钳 0，不进负越界")
+    func c1NoScrollSpaceNegativeNoOverscroll() {
+        let (e, fakes) = Self.makeEngine(count: 40, tick: 39)
+        let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
+        #expect(ob.bounceEdges.isEmpty)
+        e.beginPan(panel: .upper)
+        e.endPan(velocity: -4000, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<240 { _ = fakes().last?.fire(1.0 / 60.0) }
+        #expect(abs(e.upperPanel.offset) < 1e-6)
     }
 
     // §六.4 C1 killer：v>0 但无滚动空间 → plain decel + full-clamp 钳 0（不 strand 正 offset）
@@ -82,7 +99,7 @@ struct TrainingEngineBounceWiringTests {
         e.beginPan(panel: .upper)
         e.endPan(velocity: 4000, renderBounds: Self.bounds, panel: .upper)   // 正速
         for _ in 0..<240 { _ = fakes().last?.fire(1.0 / 60.0) }
-        #expect(e.upperPanel.offset == 0)                            // 不 strand 成正值
+        #expect(abs(e.upperPanel.offset) < 1e-6)                            // 不 strand 成正值
     }
 
     // §六.5 onUpdate clamp 类型对比（H3）：bounce floor 放 overscroll vs decel full 钳两边
@@ -102,13 +119,45 @@ struct TrainingEngineBounceWiringTests {
         e2.beginPan(panel: .upper)
         e2.applyPanOffset(deltaPixels: ob.maxOffset * 0.3, renderBounds: Self.bounds, panel: .upper)
         e2.endPan(velocity: -6000, renderBounds: Self.bounds, panel: .upper)
-        var decelMin = e2.upperPanel.offset, decelMax = e2.upperPanel.offset
+        var minSeen = e2.upperPanel.offset
         for _ in 0..<240 {
             _ = f2().last?.fire(1.0 / 60.0)
-            decelMin = min(decelMin, e2.upperPanel.offset); decelMax = max(decelMax, e2.upperPanel.offset)
+            minSeen = min(minSeen, e2.upperPanel.offset)
         }
-        #expect(decelMin >= -1e-6)                                   // full 下界：从不 <0
-        #expect(decelMax <= ob.maxOffset + 1e-6)                     // full 上界：从不 >max
+        #expect(minSeen < -10)                                       // bounce：负向越过 minOffset==0
+        #expect(abs(e2.upperPanel.offset) < 1.0)                     // 弹回最新边 0
+
+        let (e3, f3) = Self.makeEngine(count: 40, tick: 39)          // 无滚动空间 → plain decel full clamp
+        e3.beginPan(panel: .upper)
+        e3.endPan(velocity: -6000, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<120 { _ = f3().last?.fire(1.0 / 60.0) }
+        #expect(e3.upperPanel.offset == 0)
+    }
+
+    @Test("右侧负 overscroll 中途 beginPan / cancelPan / autoTracking → 均平滑归 0")
+    func rightOverscrollSettlementPathsNormalizeToZero() {
+        let (e, fakes) = Self.makeEngine(count: 200, tick: 150)
+        e.beginPan(panel: .upper)
+        e.endPan(velocity: -5000, renderBounds: Self.bounds, panel: .upper)
+        var sawNegative = false
+        for _ in 0..<30 {
+            _ = fakes().last?.fire(1.0 / 60.0)
+            if e.upperPanel.offset < -5 { sawNegative = true; break }
+        }
+        #expect(sawNegative)
+        e.beginPan(panel: .upper)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
+
+        e.applyPanOffset(deltaPixels: -300, renderBounds: Self.bounds, panel: .upper)
+        #expect(e.upperPanel.offset < 0)
+        e.cancelPan(panel: .upper)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
+
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: -300, renderBounds: Self.bounds, panel: .upper)
+        e.holdOrObserve(panel: .upper)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
+        #expect(e.upperPanel.interactionMode == .autoTracking)
     }
 
     // §六.8 H3：re-grab 中途 overscroll → beginPan 归 maxOffset
@@ -154,7 +203,7 @@ struct TrainingEngineBounceWiringTests {
         e.applyPanOffset(deltaPixels: ob.maxOffset * 0.5, renderBounds: Self.bounds, panel: .upper)
         e.endPan(velocity: -4000, renderBounds: Self.bounds, panel: .upper)   // decel 到 0、settle
         for _ in 0..<600 { _ = fakes().last?.fire(1.0 / 60.0) }
-        #expect(e.upperPanel.offset == 0)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
         e.beginPan(panel: .upper)                                     // 拖到合法中段
         e.applyPanOffset(deltaPixels: ob.maxOffset * 0.5, renderBounds: Self.bounds, panel: .upper)
         let mid = e.upperPanel.offset

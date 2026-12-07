@@ -163,5 +163,30 @@ struct FusedTopBarUIKitTests {
         upperC.arbiterForTesting.handleTapForTesting(at: nearBottomMain)
         #expect(engine.drawingSession.pendingAnchorPanel != .lower)
     }
+
+    @Test("D1.5: Single-pane switches KLineView to .legendOnly (hiding legacy badge) & disables vertical swipe in pure single mode")
+    func singlePaneLegendOnlyAndVerticalSwipeGate() throws {
+        let (engine, view, coord) = makeFusedSetup(panel: .upper, onTogglePane: {})
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: {})
+        coord.rebuildRenderState(bounds: panelBounds)
+
+        #expect(view.showsFusedTopBar == false)
+        #expect(view.showsLegacyPeriodBadge == false)
+        let legend = try #require(view.renderState.indicatorLegend)
+        #expect(legend.topBarRect == .zero)
+        #expect(legend.toggleIconRect == .zero)
+
+        // Zoomed dual-pane single keeps vertical swipe active
+        let zoomedBefore = engine.upperPanel.period
+        coord.arbiterForTesting.onVerticalSwipe?(.up)
+        #expect(engine.upperPanel.period != zoomedBefore)
+
+        // Pure single-mode blocks vertical swipe handler cleanly
+        #expect(engine.setSessionLayoutMode(.single) == .switched(.single(.upper)))
+        let pureBefore = engine.upperPanel.period
+        coord.arbiterForTesting.onVerticalSwipe?(.down)
+        #expect(engine.upperPanel.period == pureBefore)
+    }
 }
 #endif
