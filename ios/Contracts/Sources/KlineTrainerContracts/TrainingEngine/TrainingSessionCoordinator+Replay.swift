@@ -7,6 +7,7 @@ struct ReplayBaseline: Equatable {
     let upper: Period
     let lower: Period
     let defaultStyle: DrawingDefaultStyle
+    let periodPaneState: SessionPeriodPaneState
 
     @MainActor
     static func capture(from engine: TrainingEngine) -> ReplayBaseline {
@@ -16,7 +17,8 @@ struct ReplayBaseline: Equatable {
             drawingsSig: canonicalDrawingsSignature(engine.drawings),
             upper: engine.upperPanel.period,
             lower: engine.lowerPanel.period,
-            defaultStyle: engine.drawingSession.defaultStyle
+            defaultStyle: engine.drawingSession.defaultStyle,
+            periodPaneState: engine.sessionPeriodPaneState
         )
     }
 
@@ -28,6 +30,7 @@ struct ReplayBaseline: Equatable {
             && upper == engine.upperPanel.period
             && lower == engine.lowerPanel.period
             && defaultStyle == engine.drawingSession.defaultStyle
+            && periodPaneState == engine.sessionPeriodPaneState
     }
 }
 
@@ -104,7 +107,8 @@ extension TrainingSessionCoordinator {
             startedAt: started,
             accumulatedCapital: engine.initialCapital,
             drawdown: engine.drawdown,
-            drawingDefaultStyle: engine.drawingSession.defaultStyle
+            drawingDefaultStyle: engine.drawingSession.defaultStyle,
+            periodPaneState: engine.sessionPeriodPaneState
         )
         try pendingReplayRepo.saveReplay(replay)
         replayHasPersisted = true
@@ -189,12 +193,19 @@ extension TrainingSessionCoordinator {
             let startTick = TrainingEngine.startTick(
                 forStartDatetime: payload.meta.startDatetime, in: payload.allCandles
             )
+            let periodInit = resolvePeriodPaneInit(allCandles: payload.allCandles)
             let engine = try TrainingEngine.make(
                 .replay(fees: record.feeSnapshot, maxTick: payload.maxTick),
                 allCandles: payload.allCandles,
                 initialTick: startTick,
                 initialCapital: record.totalCapital,
-                initialCashBalance: record.totalCapital
+                initialCashBalance: record.totalCapital,
+                initialUpperPeriod: periodInit.upper,
+                initialLowerPeriod: periodInit.lower,
+                initialSessionPeriodOrder: periodInit.state.periodOrder,
+                initialPaneMode: periodInit.state.paneMode,
+                initialActivePanel: periodInit.state.activePanel,
+                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
             )
             seedDrawingGlobalDefaults(on: engine)
             seedChartIndicatorConfig(on: engine)
@@ -243,6 +254,13 @@ extension TrainingSessionCoordinator {
         loaded: LoadedResumeTrainingSet
     ) throws -> TrainingEngine {
         let normalizedLossy = try pending.lossy.normalizedUniqueIds()
+        let periodInit = resolvePeriodPaneInit(
+            allCandles: loaded.allCandles,
+            savedPending: pending.periodPaneState,
+            isResume: true,
+            fallbackUpper: pending.upperPeriod,
+            fallbackLower: pending.lowerPeriod
+        )
         return try TrainingEngine.make(
             .replay(fees: pending.feeSnapshot, maxTick: loaded.maxTick),
             allCandles: loaded.allCandles,
@@ -255,8 +273,12 @@ extension TrainingSessionCoordinator {
             initialDrawingsLossy: normalizedLossy,
             initialTradeOperations: pending.tradeOperations,
             initialDrawdown: pending.drawdown,
-            initialUpperPeriod: pending.upperPeriod,
-            initialLowerPeriod: pending.lowerPeriod
+            initialUpperPeriod: periodInit.upper,
+            initialLowerPeriod: periodInit.lower,
+            initialSessionPeriodOrder: periodInit.state.periodOrder,
+            initialPaneMode: periodInit.state.paneMode,
+            initialActivePanel: periodInit.state.activePanel,
+            initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
         )
     }
 

@@ -44,6 +44,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     public var onHandleLegendTap: ((CGPoint) -> Bool)?
     /// 轨道 B2.5：展开可滚动主图例区域单指拖拽滚动（`.began` 落在可滚动图例区返回 true 即锁定，后续转发 deltaY 增量）。
     public var onHandleLegendPan: ((CGPoint, CGFloat, GesturePhase) -> Bool)?
+    /// D1：非画线、非图例/顶条消费的点击（用于双屏态点击非活跃面板切换红框 activePanel）。
+    public var onNonDrawingTap: (() -> Void)?
 
     /// P1c 第 3 片（D134）：`.began` 时问一句「此刻有没有一个已通过复核的可拖节点候选」。
     /// ⛔ 本闭包**不认识**「画线模式」这个概念 —— 没有会话 / 没有选中时它必然回答 false，
@@ -295,7 +297,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             if onHandleLegendTap?(point) == true { return }
             onTap?(point)
         case .noop:
-            _ = onHandleLegendTap?(point)
+            if onHandleLegendTap?(point) == true { return }
+            onNonDrawingTap?()
         }
     }
 

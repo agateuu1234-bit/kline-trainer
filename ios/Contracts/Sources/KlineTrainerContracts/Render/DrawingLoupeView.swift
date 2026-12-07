@@ -337,9 +337,10 @@ struct DrawingLoupeHostView: UIViewRepresentable {
     let session: DrawingSession
     let upperFrame: CGRect?
     let lowerFrame: CGRect?
+    var paneMode: PaneDisplayMode = .dual
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(upperFrame: upperFrame, lowerFrame: lowerFrame)
+        Coordinator(upperFrame: upperFrame, lowerFrame: lowerFrame, paneMode: paneMode)
     }
 
     func makeUIView(context: Context) -> DrawingLoupeContainerView {
@@ -349,6 +350,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.session = session
         coordinator.upperFrame = upperFrame
         coordinator.lowerFrame = lowerFrame
+        coordinator.paneMode = paneMode
         session.setLoupeObserver(token: coordinator.token) { [weak coordinator] state in
             MainActor.assumeIsolated {
                 coordinator?.apply(state)
@@ -363,6 +365,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.containerView = uiView
         coordinator.upperFrame = upperFrame
         coordinator.lowerFrame = lowerFrame
+        coordinator.paneMode = paneMode
         coordinator.apply(session.activeLoupeState)
     }
 
@@ -379,27 +382,56 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         weak var containerView: DrawingLoupeContainerView?
         var upperFrame: CGRect?
         var lowerFrame: CGRect?
+        var paneMode: PaneDisplayMode
+        var previousSinglePaneCorner: LoupeCorner?
 
-        init(upperFrame: CGRect?, lowerFrame: CGRect?) {
+        init(upperFrame: CGRect?, lowerFrame: CGRect?, paneMode: PaneDisplayMode = .dual) {
             self.upperFrame = upperFrame
             self.lowerFrame = lowerFrame
+            self.paneMode = paneMode
         }
 
         func apply(_ state: DrawingLoupeState?) {
             guard let container = containerView else { return }
-            guard let state,
-                  let upperFrame,
-                  let lowerFrame else {
+            guard let state else {
+                previousSinglePaneCorner = nil
                 container.canvasView.state = nil
                 container.canvasView.isHidden = true
                 container.isHidden = true
                 return
             }
-            let frame = DrawingLoupeLayout.loupeFrame(
-                sourcePanel: state.sourcePanel,
-                upperFrame: upperFrame,
-                lowerFrame: lowerFrame
-            )
+            let frame: CGRect
+            switch paneMode {
+            case .dual:
+                previousSinglePaneCorner = nil
+                guard let upperFrame, let lowerFrame else {
+                    container.canvasView.state = nil
+                    container.canvasView.isHidden = true
+                    container.isHidden = true
+                    return
+                }
+                frame = DrawingLoupeLayout.loupeFrame(
+                    sourcePanel: state.sourcePanel,
+                    upperFrame: upperFrame,
+                    lowerFrame: lowerFrame
+                )
+            case .single(let visiblePanel):
+                guard state.sourcePanel == visiblePanel,
+                      let visibleFrame = (visiblePanel == .upper ? upperFrame : lowerFrame) else {
+                    container.canvasView.state = nil
+                    container.canvasView.isHidden = true
+                    container.isHidden = true
+                    return
+                }
+                let resolved = DrawingLoupeLayout.singlePaneLoupeFrame(
+                    panelFrame: visibleFrame,
+                    fingerPointInPanel: state.focalPointInPanel,
+                    topSafeInset: state.topSafeInset,
+                    previousCorner: previousSinglePaneCorner
+                )
+                previousSinglePaneCorner = resolved.corner
+                frame = resolved.frame
+            }
             guard frame != .zero else {
                 container.canvasView.state = nil
                 container.canvasView.isHidden = true

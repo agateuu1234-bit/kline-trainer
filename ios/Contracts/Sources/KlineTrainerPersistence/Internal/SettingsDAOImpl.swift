@@ -14,6 +14,7 @@ enum SettingsDAOImpl {
     private static let keyBackendBaseURL = "backend_base_url"
     private static let keyDrawingGlobalDefaults = "drawing_global_defaults"
     private static let keyChartIndicatorConfig = "chart_indicator_config"
+    private static let keyPeriodPaneConfig = "period_pane_config"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -34,6 +35,7 @@ enum SettingsDAOImpl {
         let backendBaseURL = try parseBackendBaseURL(dict[keyBackendBaseURL])
         let drawingGlobalDefaults = DrawingGlobalDefaults.decodeTolerant(from: dict[keyDrawingGlobalDefaults])
         let chartIndicatorConfig = ChartIndicatorConfig.decodeTolerant(from: dict[keyChartIndicatorConfig])
+        let periodPaneConfig = PeriodPaneConfig.decodeTolerant(from: dict[keyPeriodPaneConfig])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -42,7 +44,8 @@ enum SettingsDAOImpl {
                            initialCapital: initialCapital,
                            backendBaseURL: backendBaseURL,
                            drawingGlobalDefaults: drawingGlobalDefaults,
-                           chartIndicatorConfig: chartIndicatorConfig)
+                           chartIndicatorConfig: chartIndicatorConfig,
+                           periodPaneConfig: periodPaneConfig)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -145,28 +148,45 @@ enum SettingsDAOImpl {
                 arguments: [keyBackendBaseURL]
             )
         }
-        let normalizedDrawingDefaults = s.drawingGlobalDefaults.normalized()
-        if normalizedDrawingDefaults == .default {
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyDrawingGlobalDefaults,
+            value: s.drawingGlobalDefaults.normalized(),
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyChartIndicatorConfig,
+            value: s.chartIndicatorConfig.normalized(),
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyPeriodPaneConfig,
+            value: s.periodPaneConfig.normalized(),
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
+    }
+
+    private static func saveDefaultableJSONSetting<T: Equatable>(
+        _ db: Database,
+        key: String,
+        value: T,
+        defaultValue: T,
+        encode: (T) -> String?
+    ) throws {
+        if value == defaultValue {
             try db.execute(
                 sql: "DELETE FROM settings WHERE key = ?",
-                arguments: [keyDrawingGlobalDefaults]
+                arguments: [key]
             )
-        } else if let encodedDrawingDefaults = normalizedDrawingDefaults.encodeJSONString() {
+        } else if let encoded = encode(value) {
             try db.execute(
                 sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: [keyDrawingGlobalDefaults, encodedDrawingDefaults]
-            )
-        }
-        let normalizedChartIndicatorConfig = s.chartIndicatorConfig.normalized()
-        if normalizedChartIndicatorConfig == .default {
-            try db.execute(
-                sql: "DELETE FROM settings WHERE key = ?",
-                arguments: [keyChartIndicatorConfig]
-            )
-        } else if let encodedIndicators = normalizedChartIndicatorConfig.encodeJSONString() {
-            try db.execute(
-                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: [keyChartIndicatorConfig, encodedIndicators]
+                arguments: [key, encoded]
             )
         }
     }
@@ -250,6 +270,10 @@ enum SettingsDAOImpl {
         try db.execute(
             sql: "DELETE FROM settings WHERE key = ?",
             arguments: [keyChartIndicatorConfig]
+        )
+        try db.execute(
+            sql: "DELETE FROM settings WHERE key = ?",
+            arguments: [keyPeriodPaneConfig]
         )
     }
 }

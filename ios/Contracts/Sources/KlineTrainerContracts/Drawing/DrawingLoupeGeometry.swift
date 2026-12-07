@@ -25,6 +25,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let pendingStyle: DrawingDefaultStyle?
     public let mainOverlayData: MainChartOverlayData?
     public let ghostDrawingIDs: Set<DrawingID>
+    public let focalPointInPanel: CGPoint?
+    public let topSafeInset: CGFloat
 
     public init(
         sourcePanel: PanelId,
@@ -46,7 +48,9 @@ public struct DrawingLoupeState: Equatable, Sendable {
         pendingAnchors: [DrawingAnchor]? = nil,
         pendingStyle: DrawingDefaultStyle? = nil,
         mainOverlayData: MainChartOverlayData? = nil,
-        ghostDrawingIDs: Set<DrawingID> = []
+        ghostDrawingIDs: Set<DrawingID> = [],
+        focalPointInPanel: CGPoint? = nil,
+        topSafeInset: CGFloat = 24
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -68,6 +72,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.pendingStyle = pendingStyle
         self.mainOverlayData = mainOverlayData
         self.ghostDrawingIDs = ghostDrawingIDs
+        self.focalPointInPanel = focalPointInPanel
+        self.topSafeInset = topSafeInset
     }
 }
 
@@ -113,6 +119,26 @@ public enum DrawingLoupeLayout {
             ? (targetFrame.maxY - outerVerticalInset - height)
             : (targetFrame.minY + outerVerticalInset)
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    public static func focalPointInPanel(
+        sourceViewport: ChartViewport,
+        focalCandleIndex: Double,
+        focalPrice: Double,
+        displayScale: CGFloat
+    ) -> CGPoint? {
+        guard focalCandleIndex.isFinite, focalPrice.isFinite,
+              displayScale.isFinite, displayScale > 0,
+              sourceViewport.geometry.candleStep.isFinite,
+              sourceViewport.geometry.candleStep > 0,
+              sourceViewport.pixelShift.isFinite else {
+            return nil
+        }
+        let x = sourceViewport.pixelShift
+            + CGFloat(focalCandleIndex - Double(sourceViewport.startIndex)) * sourceViewport.geometry.candleStep
+        let y = CoordinateMapper(viewport: sourceViewport, displayScale: displayScale).priceToY(focalPrice)
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: x, y: y)
     }
 
     /// 构造放大镜局部 `CoordinateMapper`，将 `(focalCandleIndex, focalPrice)` 精确映射至 `loupeBounds` 中心，保持横纵真实等比放大。
@@ -200,7 +226,8 @@ public enum DrawingLoupeLayout {
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
         mainOverlayData: MainChartOverlayData? = nil,
-        ghostDrawingIDs: Set<DrawingID> = []
+        ghostDrawingIDs: Set<DrawingID> = [],
+        topSafeInset: CGFloat = 24
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus else { return nil }
         let previewDrawing = applyPayload(resolved.payload, anchorIndex: anchorIndex, to: draggingDrawing)
@@ -209,6 +236,12 @@ public enum DrawingLoupeLayout {
             merged.append(previewDrawing)
         }
         let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+        let focalPoint = focalPointInPanel(
+            sourceViewport: sourceViewport,
+            focalCandleIndex: focus.focalCandleIndex,
+            focalPrice: focus.focalPrice,
+            displayScale: displayScale
+        )
         return DrawingLoupeState(
             sourcePanel: sourcePanel,
             scheme: scheme,
@@ -225,7 +258,9 @@ public enum DrawingLoupeLayout {
             displayScale: displayScale,
             timeRulerDays: timeRulerDays,
             mainOverlayData: mainOverlayData,
-            ghostDrawingIDs: ghostDrawingIDs
+            ghostDrawingIDs: ghostDrawingIDs,
+            focalPointInPanel: focalPoint,
+            topSafeInset: topSafeInset
         )
     }
 
@@ -244,7 +279,8 @@ public enum DrawingLoupeLayout {
         displayScale: CGFloat,
         timeRulerDays: [DrawingID: Int] = [:],
         mainOverlayData: MainChartOverlayData? = nil,
-        ghostDrawingIDs: Set<DrawingID> = []
+        ghostDrawingIDs: Set<DrawingID> = [],
+        topSafeInset: CGFloat = 24
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus,
               basePendingAnchors.indices.contains(anchorIndex) else { return nil }
@@ -253,6 +289,12 @@ public enum DrawingLoupeLayout {
             updatedAnchors[anchorIndex] = currentAnchor
         }
         let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
+        let focalPoint = focalPointInPanel(
+            sourceViewport: sourceViewport,
+            focalCandleIndex: focus.focalCandleIndex,
+            focalPrice: focus.focalPrice,
+            displayScale: displayScale
+        )
         return DrawingLoupeState(
             sourcePanel: sourcePanel,
             scheme: scheme,
@@ -271,7 +313,9 @@ public enum DrawingLoupeLayout {
             pendingAnchors: updatedAnchors,
             pendingStyle: pendingStyle,
             mainOverlayData: mainOverlayData,
-            ghostDrawingIDs: ghostDrawingIDs
+            ghostDrawingIDs: ghostDrawingIDs,
+            focalPointInPanel: focalPoint,
+            topSafeInset: topSafeInset
         )
     }
 

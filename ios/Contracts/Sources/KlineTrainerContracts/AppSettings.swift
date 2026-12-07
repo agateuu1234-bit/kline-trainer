@@ -37,6 +37,7 @@ public struct AppSettings: Equatable, Sendable {
     public var backendBaseURL: String?
     public var drawingGlobalDefaults: DrawingGlobalDefaults
     public var chartIndicatorConfig: ChartIndicatorConfig
+    public var periodPaneConfig: PeriodPaneConfig
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
@@ -45,7 +46,8 @@ public struct AppSettings: Equatable, Sendable {
                 initialCapital: Double = AppSettings.defaultTotalCapital,
                 backendBaseURL: String? = nil,
                 drawingGlobalDefaults: DrawingGlobalDefaults = .default,
-                chartIndicatorConfig: ChartIndicatorConfig = .default) {
+                chartIndicatorConfig: ChartIndicatorConfig = .default,
+                periodPaneConfig: PeriodPaneConfig = .default) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
@@ -54,6 +56,7 @@ public struct AppSettings: Equatable, Sendable {
         self.backendBaseURL = backendBaseURL
         self.drawingGlobalDefaults = drawingGlobalDefaults.normalized()
         self.chartIndicatorConfig = chartIndicatorConfig.normalized()
+        self.periodPaneConfig = periodPaneConfig.normalized()
     }
 }
 

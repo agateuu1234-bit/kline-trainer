@@ -126,10 +126,13 @@ struct DrawingTapHitShieldTests {
         // （两个面板都上报 frame，求交装两个面板的盾）。
         // 切片2 Task3：挂载点内容从 DrawingTypeOverlay( 换成 DrawingStylePanel(（常驻面板替代类型行 overlay）。
         // 切片2 Task4：alignment 随 stylePanelPosition 切（.top/.bottom），旧的固定 ".bottom" 字面量已消失。
+        // D1：几何交集与偏移已下沉到 DrawingShieldGeometry，ChartPanelsContainer 委派给它。
+        let shieldGeo = try readSource("Drawing/DrawingShieldGeometry.swift")
         for marker in [".overlay(alignment: stylePanelPosition == .top ? .top : .bottom)", "DrawingStylePanel(", "DrawingShieldFrameKey",
-                       "DrawingUpperPanelFrameKey", "DrawingLowerPanelFrameKey", "offsetBy"] {
+                       "DrawingUpperPanelFrameKey", "DrawingLowerPanelFrameKey", "DrawingShieldGeometry.resolveStyleShields("] {
             #expect(containerBody.contains(marker))
         }
+        #expect(shieldGeo.contains("offsetBy"))
 
         // 切片2 Task2：setShieldRect 已被 PanelShield 三态 API 取代，接线断言改锚 refreshShields。
         #expect(tv.contains("refreshShields"))
@@ -155,17 +158,21 @@ struct DrawingTapHitShieldTests {
             #expect(settles(overlay: o, upper: u, lower: l) == complete,
                     "几何(overlay:\(o) upper:\(u) lower:\(l)) 的开闸判据错误 —— 部分几何开闸=裸奔窗口")
         } } }
-        // 并断言判据真的写在生产代码里（防等价逻辑与生产漂移）。
+        // 并断言判据真的写在生产代码里（D1 下沉至 DrawingShieldGeometry，双/单屏分别判齐）。
         let tv = try readSource("UI/TrainingView.swift")
-        #expect(tv.contains("stylePanelChartFrame != nil, upperPanelChartFrame != nil, lowerPanelChartFrame != nil"),
-                "refreshShields 未按『几何到齐』开闸 —— 部分几何会打开 fail-closed 窗口")
+        let shieldGeo = try readSource("Drawing/DrawingShieldGeometry.swift")
+        #expect(tv.contains("DrawingShieldGeometry.resolveStyleShields("))
+        #expect(shieldGeo.contains("guard let overlayFrame else { return .pendingAll }"))
+        #expect(shieldGeo.contains("guard let upperFrame, let lowerFrame else { return .pendingAll }"),
+                "refreshShields/DrawingShieldGeometry 未按『几何到齐』开闸 —— 部分几何会打开 fail-closed 窗口")
     }
 
     @Test("源码快检：盾用『overlay ∩ 每个面板 frame』求交装盾，且显式清盾走 clearAllShields（非逐面板漏清）")
     func shieldInstallIsGeometricNotPositionHardcoded() throws {
         let tv = try readSource("UI/TrainingView.swift")
+        let shieldGeo = try readSource("Drawing/DrawingShieldGeometry.swift")
         #expect(tv.contains("refreshShields"))
-        #expect(tv.contains(".intersection("))                       // 求交，而非按位置选面板
+        #expect(shieldGeo.contains(".intersection("))                 // 求交，而非按位置选面板
         #expect(tv.contains("DrawingUpperPanelFrameKey"))            // 上面板也上报 frame
         #expect(tv.contains("clearAllShields"))                      // 显式清盾一次清两面板
         #expect(!tv.contains("setShieldRect"))       // 切片1 的旧 API 必须整体绝迹（已被 PanelShield 三态取代）

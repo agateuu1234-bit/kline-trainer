@@ -7,25 +7,34 @@ public struct MainLegendBandLayout: Equatable, Sendable {
     public let hitRect: CGRect
     public let hasOverflow: Bool
     public let isExpanded: Bool
+    public let overflowBadgeRect: CGRect?
+    public let toggleIconRect: CGRect
+    public let topBarRect: CGRect
 
     public init(
         rows: [IndicatorLegendRow],
         safeBandHeight: CGFloat,
         hitRect: CGRect,
         hasOverflow: Bool,
-        isExpanded: Bool
+        isExpanded: Bool,
+        overflowBadgeRect: CGRect? = nil,
+        toggleIconRect: CGRect = .zero,
+        topBarRect: CGRect = .zero
     ) {
         self.rows = rows
         self.safeBandHeight = safeBandHeight
         self.hitRect = hitRect
         self.hasOverflow = hasOverflow
         self.isExpanded = isExpanded
+        self.overflowBadgeRect = overflowBadgeRect
+        self.toggleIconRect = toggleIconRect
+        self.topBarRect = topBarRect
     }
 }
 
 extension IndicatorLegendLayout {
 
-    private enum MainLegendMetrics {
+    enum MainLegendMetrics {
         static let fontSize: CGFloat = 10
         static let leftPad: CGFloat = 6
         static let rightPad: CGFloat = 8
@@ -37,6 +46,12 @@ extension IndicatorLegendLayout {
         static let bottomPad: CGFloat = 3
         static let maxCollapsedRows: Int = 2
         static let maxBandHeightRatio: CGFloat = 0.22
+        static let fusedLeadingPeriodReserve: CGFloat = 54
+        static let fusedTrailingToggleReserve: CGFloat = 32
+        static let fusedMinSingleRowHeight: CGFloat = 24
+        static let fusedTopPad: CGFloat = 5
+        static let fusedBottomPad: CGFloat = 5
+        static let fusedMaxBandHeightRatio: CGFloat = 0.26
     }
 
     /// 平台无关的保守字宽估算（ASCII/数字按 `0.72 * fontSize`，中文/全角按 `1.22 * fontSize`）。
@@ -56,7 +71,32 @@ extension IndicatorLegendLayout {
         mainFrame: CGRect,
         expanded: Bool,
         hasPeriodLabel: Bool,
-        expandedMaxHeight: CGFloat? = nil
+        expandedMaxHeight: CGFloat? = nil,
+        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod
+    ) -> MainLegendBandLayout {
+        if topBarStyle == .fusedLeadingPeriodTrailingToggle {
+            return resolveFusedMainBand(
+                items: items,
+                mainFrame: mainFrame,
+                expanded: expanded,
+                expandedMaxHeight: expandedMaxHeight
+            )
+        }
+        return resolveLegacyMainBand(
+            items: items,
+            mainFrame: mainFrame,
+            expanded: expanded,
+            hasPeriodLabel: hasPeriodLabel,
+            expandedMaxHeight: expandedMaxHeight
+        )
+    }
+
+    private static func resolveLegacyMainBand(
+        items: [IndicatorLegendItem],
+        mainFrame: CGRect,
+        expanded: Bool,
+        hasPeriodLabel: Bool,
+        expandedMaxHeight: CGFloat?
     ) -> MainLegendBandLayout {
         guard mainFrame.width.isFinite, mainFrame.height.isFinite,
               mainFrame.width > 0, mainFrame.height > 0 else {
@@ -85,33 +125,16 @@ extension IndicatorLegendLayout {
         let collapsedVisibleCount = min(wrappedRows.count, collapsedRowCap)
         let safeBandHeight = min(maxSafeBandHeight, bandHeight(forRowCount: collapsedVisibleCount))
         let hasOverflow = wrappedRows.count > collapsedVisibleCount
-
-        let collapsedItemRows = hasOverflow
-            ? collapseWithOverflowBadge(
-                wrappedRows: wrappedRows,
-                visibleRowCount: collapsedVisibleCount,
-                mainFrame: mainFrame,
-                hasPeriodLabel: hasPeriodLabel
-            )
-            : wrappedRows
-
         let isExpanded = expanded && hasOverflow
-        let expandedRows = (isExpanded && hasPeriodLabel)
-            ? wrapMainItems(items, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel, reservePeriodOnAllRows: true)
-            : wrappedRows
-        let activeItemRows = isExpanded ? expandedRows : collapsedItemRows
-        let rows = makeLegendRows(
-            from: activeItemRows,
+        let rows = resolveLegacyVisibleRows(
+            items: items,
+            wrappedRows: wrappedRows,
+            collapsedVisibleCount: collapsedVisibleCount,
+            isExpanded: isExpanded,
             mainFrame: mainFrame,
-            hasPeriodLabel: hasPeriodLabel,
-            reservePeriodOnAllRows: isExpanded
+            hasPeriodLabel: hasPeriodLabel
         )
-        let expandedCapHeight: CGFloat
-        if let expandedMaxHeight, expandedMaxHeight.isFinite {
-            expandedCapHeight = max(mainFrame.height, expandedMaxHeight)
-        } else {
-            expandedCapHeight = mainFrame.height
-        }
+        let expandedCapHeight = resolvedExpandedCapHeight(mainFrame: mainFrame, expandedMaxHeight: expandedMaxHeight)
         let hitHeight = isExpanded
             ? min(expandedCapHeight, bandHeight(forRowCount: rows.count))
             : safeBandHeight
@@ -124,6 +147,45 @@ extension IndicatorLegendLayout {
             hasOverflow: hasOverflow,
             isExpanded: isExpanded
         )
+    }
+
+    private static func resolveLegacyVisibleRows(
+        items: [IndicatorLegendItem],
+        wrappedRows: [[IndicatorLegendItem]],
+        collapsedVisibleCount: Int,
+        isExpanded: Bool,
+        mainFrame: CGRect,
+        hasPeriodLabel: Bool
+    ) -> [IndicatorLegendRow] {
+        let hasOverflow = wrappedRows.count > collapsedVisibleCount
+        let activeItemRows: [[IndicatorLegendItem]]
+        if isExpanded {
+            activeItemRows = hasPeriodLabel
+                ? wrapMainItems(items, mainFrame: mainFrame, hasPeriodLabel: hasPeriodLabel, reservePeriodOnAllRows: true)
+                : wrappedRows
+        } else if hasOverflow {
+            activeItemRows = collapseWithOverflowBadge(
+                wrappedRows: wrappedRows,
+                visibleRowCount: collapsedVisibleCount,
+                mainFrame: mainFrame,
+                hasPeriodLabel: hasPeriodLabel
+            )
+        } else {
+            activeItemRows = wrappedRows
+        }
+        return makeLegendRows(
+            from: activeItemRows,
+            mainFrame: mainFrame,
+            hasPeriodLabel: hasPeriodLabel,
+            reservePeriodOnAllRows: isExpanded
+        )
+    }
+
+    static func resolvedExpandedCapHeight(mainFrame: CGRect, expandedMaxHeight: CGFloat?) -> CGFloat {
+        if let expandedMaxHeight, expandedMaxHeight.isFinite {
+            return max(mainFrame.height, expandedMaxHeight)
+        }
+        return mainFrame.height
     }
 
     /// 展开态超出 `hitRect` 底边时的最大可滚动偏移（`0` 表示全部行均已在 `hitRect` 内可见）。
@@ -249,7 +311,7 @@ extension IndicatorLegendLayout {
         return max(0, mainFrame.width - MainLegendMetrics.leftPad - rightReserve)
     }
 
-    private static func rowItemsWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
+    static func rowItemsWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
         guard !items.isEmpty else { return 0 }
         let totalText = items.reduce(CGFloat(0)) { partial, item in
             partial + measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)

@@ -55,6 +55,7 @@ struct TradeActionBar: View {
     let upperPeriod: Period
     let lowerPeriod: Period
     @Binding var activePanel: PanelId
+    var paneMode: PaneDisplayMode = .dual
     let buyEnabled: Bool
     let sellEnabled: Bool
     let holdLabel: String           // "持有" / "观察"
@@ -67,13 +68,7 @@ struct TradeActionBar: View {
         // 整条 ignoresSafeArea(.bottom) 下探进底部 home-indicator 空白 → 增加的高度来自那条 strip，
         // 不从上方 K 线/顶栏借（保证图与顶栏高度不变）。横向内收 16pt 离开底部圆角两角。
         HStack(spacing: 8) {
-            Picker("下单周期", selection: $activePanel) {
-                Text(upperPeriod.shortLabel).tag(PanelId.upper)
-                Text(lowerPeriod.shortLabel).tag(PanelId.lower)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 104)
-            .accessibilityLabel("下单周期")
+            periodSelectorView
             Text(content.priceLabel)
                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                 .lineLimit(1).fixedSize()
@@ -94,6 +89,30 @@ struct TradeActionBar: View {
         .frame(height: BottomBarMetrics.height)
         // 仅**背景**下探到屏幕底（吃 home-indicator 空白的视觉），按钮内容留在安全区内 → 不进 home-indicator、不盖图
         .background(.bar, ignoresSafeAreaEdges: .bottom)
+    }
+
+    @ViewBuilder
+    private var periodSelectorView: some View {
+        switch paneMode {
+        case .dual:
+            Picker("下单周期", selection: $activePanel) {
+                Text(upperPeriod.shortLabel).tag(PanelId.upper)
+                Text(lowerPeriod.shortLabel).tag(PanelId.lower)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 104)
+            .accessibilityLabel("下单周期")
+        case .single(let visiblePanel):
+            let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
+            Text(label)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.red)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                .accessibilityLabel("下单周期 \(label)")
+        }
     }
 }
 #endif

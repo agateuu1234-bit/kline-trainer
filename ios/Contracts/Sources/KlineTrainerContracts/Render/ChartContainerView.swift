@@ -20,6 +20,8 @@ public struct ChartContainerView: UIViewRepresentable {
     /// RFC-C 跨面板光标互斥：当前持有十字光标的面板（nil=无）。共享 view-state（**不进 engine**，守 spec §4.2 原则）。
     @Binding public var crosshairOwner: PanelId?
     private let drawingTapBridge: ChartDrawingTapBridge?
+    private let onTogglePane: (() -> Void)?
+    private let onActivatePanel: (() -> Void)?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -28,15 +30,21 @@ public struct ChartContainerView: UIViewRepresentable {
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
         self.drawingTapBridge = nil
+        self.onTogglePane = nil
+        self.onActivatePanel = nil
     }
 
     init(panel: PanelId, engine: TrainingEngine,
          crosshairOwner: Binding<PanelId?> = .constant(nil),
-         drawingTapBridge: ChartDrawingTapBridge?) {
+         drawingTapBridge: ChartDrawingTapBridge?,
+         onTogglePane: (() -> Void)? = nil,
+         onActivatePanel: (() -> Void)? = nil) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
         self.drawingTapBridge = drawingTapBridge
+        self.onTogglePane = onTogglePane
+        self.onActivatePanel = onActivatePanel
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
@@ -53,7 +61,9 @@ public struct ChartContainerView: UIViewRepresentable {
         context.coordinator.sync(panel: panel, engine: engine, view: view,
                                  crosshairOwner: crosshairOwner,
                                  setCrosshairOwner: { crosshairOwner = $0 },
-                                 drawingTapBridge: drawingTapBridge)
+                                 drawingTapBridge: drawingTapBridge,
+                                 onTogglePane: onTogglePane,
+                                 onActivatePanel: onActivatePanel)
         // codex R3-F1：observation 路径与 layout 路径共用同一带 guard 的 rebuild helper（消除无效 bounds
         // guard 在两路径漂移；SwiftUI 在视图瞬态零尺寸期触发 updateUIView 也不会 clamp offset 吞滚动位置）。
         context.coordinator.rebuildRenderState(bounds: view.bounds)
@@ -89,6 +99,12 @@ public struct ChartContainerView: UIViewRepresentable {
         private weak var drawingTapBridge: ChartDrawingTapBridge?
         /// 轨道 B2.5：主图指标图例展开/收起视图瞬态（不进持久化设置，仅驱动安全带浮层）。
         var isMainLegendExpanded = false
+        /// D1：面板顶条切换单/双屏与点击切红框回调。
+        var onTogglePane: (() -> Void)?
+        var onActivatePanel: (() -> Void)?
+        private var topBarStyle: MainLegendTopBarStyle {
+            onTogglePane != nil ? .fusedLeadingPeriodTrailingToggle : .legacyTrailingPeriod
+        }
         var arbiterForTesting: ChartGestureArbiter { arbiter }
 
         public init(panel: PanelId, engine: TrainingEngine) {
@@ -100,13 +116,20 @@ public struct ChartContainerView: UIViewRepresentable {
         func sync(panel: PanelId, engine: TrainingEngine, view: KLineView,
                   crosshairOwner: PanelId? = nil,
                   setCrosshairOwner: ((PanelId?) -> Void)? = nil,
-                  drawingTapBridge: ChartDrawingTapBridge? = nil) {
+                  drawingTapBridge: ChartDrawingTapBridge? = nil,
+                  onTogglePane: (() -> Void)? = nil,
+                  onActivatePanel: (() -> Void)? = nil) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             self.panel = panel
             self.engine = engine
             self.view = view
             self.setCrosshairOwner = setCrosshairOwner
+            self.onTogglePane = onTogglePane
+            self.onActivatePanel = onActivatePanel
             view.panel = panel                                    // Wave 3 13c-R1：draw 区间归属上/下
+            view.showsFusedTopBar = (onTogglePane != nil)
+            view.paneDisplayMode = engine.paneMode
+            view.isPanelActive = (engine.activePanel == panel)
             // RFC-C 跨面板互斥 + RFC-E tap-anywhere 对称退出（纯函数决策，含 standalone 黏滞持久性门控）。
             switch CrosshairTapResolver.resolveSyncExit(incomingOwner: crosshairOwner,
                                                         previousOwner: lastSyncedOwner,
@@ -194,6 +217,9 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onTap = { [weak self] point in
                 self?.handleDrawingTap(at: point)
             }
+            arbiter.onNonDrawingTap = { [weak self] in
+                self?.onActivatePanel?()
+            }
             self.view?.onTouchDown = { [weak self] point in
                 self?.captureNodeDragCandidate(at: point)
             }
@@ -225,6 +251,8 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = (panel == .upper) ? engine.upperPanel.revision : engine.lowerPanel.revision
             _ = engine.tick.globalTickIndex
             _ = engine.chartIndicatorConfig
+            _ = engine.paneMode
+            _ = engine.activePanel
             // 1b-i PR-3：选中态进了 KLineRenderState（D41/D55）→ **两个面板**都必须订阅它，
             // 否则「在另一个面板选中」时，本面板缓存的旧 selectedDrawingID 不会被刷掉，旧高亮留在屏上。
             // 与上面两行同理由、同位置（bounds 守卫**之前**）：`make` 在 bounds<=0 时被跳过，
@@ -268,7 +296,8 @@ public struct ChartContainerView: UIViewRepresentable {
             let makeToken = RenderSignposter.beginMake(panel: panel)
             let newState = RenderStateBuilder.make(
                 engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint,
-                isMainLegendExpanded: isMainLegendExpanded)
+                isMainLegendExpanded: isMainLegendExpanded,
+                topBarStyle: topBarStyle)
             RenderSignposter.end(makeToken)
             syncMainLegendExpansion(for: newState.indicatorLegend, in: view)
             view.renderState = newState
@@ -336,7 +365,8 @@ public struct ChartContainerView: UIViewRepresentable {
             let makeToken = RenderSignposter.beginMakeCrosshair(panel: panel)
             let newState = RenderStateBuilder.make(
                 engine: engine, panel: panel, bounds: view.bounds, crosshair: point,
-                isMainLegendExpanded: isMainLegendExpanded)
+                isMainLegendExpanded: isMainLegendExpanded,
+                topBarStyle: topBarStyle)
             RenderSignposter.end(makeToken)
             view.renderState = newState
         }
@@ -406,6 +436,7 @@ public struct ChartContainerView: UIViewRepresentable {
             viewport: ChartViewport
         ) -> Bool {
             guard let bridge = drawingTapBridge,
+                  engine?.paneMode == .dual,
                   let forwarded = DrawingEdgeTapPolicy.forwardedLowerPanelTopPoint(
                       from: panel,
                       point: point,
@@ -775,7 +806,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 displayScale: view.traitCollection.displayScale,
                 timeRulerDays: view.renderState.timeRulerDays,
                 mainOverlayData: view.renderState.mainOverlayData,
-                ghostDrawingIDs: view.renderState.ghostDrawingIDs
+                ghostDrawingIDs: view.renderState.ghostDrawingIDs,
+                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
             )
             session.setActiveLoupeState(state)
         }
@@ -802,7 +834,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 displayScale: view.traitCollection.displayScale,
                 timeRulerDays: view.renderState.timeRulerDays,
                 mainOverlayData: view.renderState.mainOverlayData,
-                ghostDrawingIDs: view.renderState.ghostDrawingIDs
+                ghostDrawingIDs: view.renderState.ghostDrawingIDs,
+                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
             )
             session.setActiveLoupeState(state)
         }

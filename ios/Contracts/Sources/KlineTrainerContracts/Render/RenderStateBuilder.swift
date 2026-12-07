@@ -46,7 +46,8 @@ public enum RenderStateBuilder {
     @MainActor
     public static func make(engine: TrainingEngine, panel: PanelId, bounds: CGRect,
                             crosshair: CGPoint? = nil,
-                            isMainLegendExpanded: Bool = false) -> KLineRenderState {
+                            isMainLegendExpanded: Bool = false,
+                            topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod) -> KLineRenderState {
         let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
@@ -59,7 +60,8 @@ public enum RenderStateBuilder {
             engine: engine, panel: panel, panelState: panelState, candles: candles,
             tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
             config: config, frames: frames, crosshair: crosshair,
-            isMainLegendExpanded: isMainLegendExpanded
+            isMainLegendExpanded: isMainLegendExpanded,
+            topBarStyle: topBarStyle
         )
         guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
         let slice = stage.slice

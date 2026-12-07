@@ -259,6 +259,14 @@ public struct SettingsPanel: View {
             NavigationLink(value: SettingsRoute.chartIndicators) {
                 SettingsChartIndicatorsEntryRow(settings: dependencies.settings)
             }
+            NavigationLink(value: SettingsRoute.periodPane) {
+                HStack {
+                    Text("周期与单双屏")
+                    Spacer()
+                    Text(SettingsPeriodPaneContent.summarySubtitle(for: dependencies.settings.settings.periodPaneConfig))
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -310,6 +318,8 @@ public struct SettingsPanel: View {
             SettingsDrawingDefaultsView(settings: dependencies.settings)
         case .chartIndicators:
             SettingsChartIndicatorsOverviewView(settings: dependencies.settings)
+        case .periodPane:
+            SettingsPeriodPaneView(settings: dependencies.settings)
         }
     }
 }

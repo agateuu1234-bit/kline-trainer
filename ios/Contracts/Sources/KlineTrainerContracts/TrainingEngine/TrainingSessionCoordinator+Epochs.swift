@@ -55,12 +55,19 @@ extension TrainingSessionCoordinator {
             let startTick = TrainingEngine.startTick(
                 forStartDatetime: loaded.meta.startDatetime, in: loaded.allCandles
             )
+            let periodInit = resolvePeriodPaneInit(allCandles: loaded.allCandles)
             let engine = try TrainingEngine.make(
                 .normal(fees: inputs.fees, maxTick: loaded.maxTick),
                 allCandles: loaded.allCandles,
                 initialTick: startTick,
                 initialCapital: inputs.start,
-                initialCashBalance: inputs.start
+                initialCashBalance: inputs.start,
+                initialUpperPeriod: periodInit.upper,
+                initialLowerPeriod: periodInit.lower,
+                initialSessionPeriodOrder: periodInit.state.periodOrder,
+                initialPaneMode: periodInit.state.paneMode,
+                initialActivePanel: periodInit.state.activePanel,
+                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
             )
             seedDrawingGlobalDefaults(on: engine)
             seedChartIndicatorConfig(on: engine)
@@ -93,5 +100,56 @@ extension TrainingSessionCoordinator {
 
     func seedChartIndicatorConfig(on engine: TrainingEngine) {
         engine.chartIndicatorConfig = settings.settings.chartIndicatorConfig.normalized()
+    }
+
+    func resolvePeriodPaneInit(
+        allCandles: [Period: [KLineCandle]],
+        savedPending: SessionPeriodPaneState? = nil,
+        isResume: Bool = false,
+        fallbackUpper: Period = .m60,
+        fallbackLower: Period = .daily
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        SessionPeriodPlanner.resolveInitialSessionState(
+            config: settings.settings.periodPaneConfig,
+            allCandles: allCandles,
+            savedPending: savedPending,
+            isResume: isResume,
+            fallbackUpper: fallbackUpper,
+            fallbackLower: fallbackLower
+        )
+    }
+
+    func makeResumedNormalEngine(
+        pending: PendingTraining,
+        loaded: LoadedResumeTrainingSet
+    ) throws -> TrainingEngine {
+        let position = try decodePosition(pending.positionData)
+        let normalizedLossy = try pending.lossy.normalizedUniqueIds()
+        let periodInit = resolvePeriodPaneInit(
+            allCandles: loaded.allCandles,
+            savedPending: pending.periodPaneState,
+            isResume: true,
+            fallbackUpper: pending.upperPeriod,
+            fallbackLower: pending.lowerPeriod
+        )
+        return try TrainingEngine.make(
+            .normal(fees: pending.feeSnapshot, maxTick: loaded.maxTick),
+            allCandles: loaded.allCandles,
+            initialTick: pending.globalTickIndex,
+            initialCapital: pending.accumulatedCapital,
+            initialCashBalance: pending.cashBalance,
+            initialPosition: position,
+            initialMarkers: markers(from: pending.tradeOperations),
+            initialDrawings: normalizedLossy.drawings,
+            initialDrawingsLossy: normalizedLossy,
+            initialTradeOperations: pending.tradeOperations,
+            initialDrawdown: pending.drawdown,
+            initialUpperPeriod: periodInit.upper,
+            initialLowerPeriod: periodInit.lower,
+            initialSessionPeriodOrder: periodInit.state.periodOrder,
+            initialPaneMode: periodInit.state.paneMode,
+            initialActivePanel: periodInit.state.activePanel,
+            initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
+        )
     }
 }

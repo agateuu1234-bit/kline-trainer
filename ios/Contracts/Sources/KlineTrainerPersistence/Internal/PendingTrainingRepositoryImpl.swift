@@ -32,6 +32,7 @@ enum PendingTrainingRepositoryImpl {
                 p.epochId,
                 p.epochRevision
             ])
+        try PendingPeriodStateSidecar.saveTrainingState(db, sessionKey: p.sessionKey, state: p.periodPaneState)
     }
 
     static func loadPending(_ db: Database) throws -> PendingTraining? {
@@ -74,6 +75,7 @@ enum PendingTrainingRepositoryImpl {
         let epochId: Int64? = row["epoch_id"]
         let epochRevision: Int64? = row["epoch_revision"]
         let schemaVersion: Int = row["training_set_schema_version"] ?? 2
+        let periodPaneState = try PendingPeriodStateSidecar.loadTrainingState(db, sessionKey: key)
         return PendingTraining(
             trainingSetFilename: row["training_set_filename"],
             trainingSetSchemaVersion: schemaVersion,
@@ -87,11 +89,13 @@ enum PendingTrainingRepositoryImpl {
             accumulatedCapital: row["accumulated_capital"],
             drawdown: drawdown,
             sessionKey: key,
-            drawingDefaultStyle: DrawingDefaultStyleColumn.decode(row["drawing_default_style"])
+            drawingDefaultStyle: DrawingDefaultStyleColumn.decode(row["drawing_default_style"]),
+            periodPaneState: periodPaneState
         ).withEpoch(id: epochId, revision: epochRevision)
     }
 
     static func clearPending(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM pending_training WHERE id = 1")
+        try PendingPeriodStateSidecar.clearTrainingState(db)
     }
 }

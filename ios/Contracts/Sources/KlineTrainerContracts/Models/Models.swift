@@ -55,7 +55,7 @@ public enum DisplayMode: String, Codable, Equatable, Sendable {
     case light, dark, system
 }
 
-public enum PanelId: Equatable, Sendable {
+public enum PanelId: String, Codable, Equatable, Sendable {
     case upper, lower
 }
 

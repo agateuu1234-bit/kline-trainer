@@ -47,26 +47,23 @@ public struct ReviewControlBar: View {
     let upperPeriod: Period
     let lowerPeriod: Period
     @Binding var activePanel: PanelId
+    private let paneMode: PaneDisplayMode
     private let onAction: (ReviewControlAction) -> Void
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
-                activePanel: Binding<PanelId>, onAction: @escaping (ReviewControlAction) -> Void) {
+                activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
+                onAction: @escaping (ReviewControlAction) -> Void) {
         self.content = ReviewControlBarContent(showsJumpToEnd: showsJumpToEnd, price: price)
         self.upperPeriod = upperPeriod
         self.lowerPeriod = lowerPeriod
         self._activePanel = activePanel
+        self.paneMode = paneMode
         self.onAction = onAction
     }
 
     public var body: some View {
         HStack(spacing: 8) {
-            Picker("步进周期", selection: $activePanel) {
-                Text(upperPeriod.shortLabel).tag(PanelId.upper)
-                Text(lowerPeriod.shortLabel).tag(PanelId.lower)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 104)
-            .accessibilityLabel("步进周期")
+            periodSelectorView
             Text(content.priceLabel)
                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                 .lineLimit(1).fixedSize()
@@ -87,6 +84,30 @@ public struct ReviewControlBar: View {
         // 与 TradeActionBar/DrawingBottomBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
         .frame(height: BottomBarMetrics.height)
         .background(.bar, ignoresSafeAreaEdges: .bottom)
+    }
+
+    @ViewBuilder
+    private var periodSelectorView: some View {
+        switch paneMode {
+        case .dual:
+            Picker("步进周期", selection: $activePanel) {
+                Text(upperPeriod.shortLabel).tag(PanelId.upper)
+                Text(lowerPeriod.shortLabel).tag(PanelId.lower)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 104)
+            .accessibilityLabel("步进周期")
+        case .single(let visiblePanel):
+            let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
+            Text(label)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.red)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                .accessibilityLabel("步进周期 \(label)")
+        }
     }
 }
 #endif

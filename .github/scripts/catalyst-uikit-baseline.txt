@@ -122,6 +122,10 @@ codex R2-medium 回归：⇅ 切位置若测出**相同**样式面板几何，�
 codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelPosition) 与 .task(id: stylePanelVisible) 双收敛触发器
 P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾
 P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用
+Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
+Collapsed +N badge expands drawer without toggling; expanded toggle icon collapses and toggles
+Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not
+Single-pane suppresses forwardLowerPanelTopTapIfNeeded across panels
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
 D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）
