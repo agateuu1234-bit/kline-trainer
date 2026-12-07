@@ -436,7 +436,7 @@ struct IndicatorLegendUIKitTests {
 
         let loupeBounds = CGRect(x: 0, y: 0, width: 320, height: 140)
         let zoomed = try #require(DrawingLoupeLayout.zoomedMapper(
-            sourceViewport: srcVP, focalCandleIndex: 4, focalPrice: 115,
+            sourceViewport: srcVP, focalCandleIndex: 5, focalPrice: 118,
             loupeBounds: loupeBounds, magnification: 2.0, displayScale: 1.0
         ))
         let reprojected = DrawingLoupeLayout.reprojectMainOverlay(overlay, from: srcVP, to: zoomed)
@@ -446,13 +446,68 @@ struct IndicatorLegendUIKitTests {
         loupeView.state = DrawingLoupeState(
             sourcePanel: .upper, scheme: .dark, magnification: 2.0, sourceViewport: srcVP,
             visibleCandles: [], drawings: [], draggingDrawingID: nil, draggingNodeIndex: nil,
-            focalCandleIndex: 4, focalPrice: 115, snapMatch: nil, showCycleVerticalGuide: false,
+            focalCandleIndex: 5, focalPrice: 118, snapMatch: nil, showCycleVerticalGuide: false,
             displayScale: 1.0, mainOverlayData: overlay
         )
         let (lBytes, lw, lh) = try LegendUIKitHarness.renderView(loupeView, background: bgColor)
         let lx = Int(repPt.x.rounded()), ly = Int(repPt.y.rounded())
         try #require(lx >= 0 && lx < lw && ly >= 0 && ly < lh)
         #expect(LegendUIKitHarness.colorDistance(LegendUIKitHarness.pixelAt(bytes: lBytes, width: lw, x: lx, y: ly), bearExpected) < 0.15)
+
+        // 日间模式下槽位 0（明黄）点线：护套描边不能把点间隔封死，中心线需同时呈现黄色点与浅底空隙，且边缘出现暗色护套像素
+        let lightBg = AppPalette.light.background
+        let lightYellow = IndicatorColorPalette.slotColor(index: 0, scheme: .light)
+        let dottedDash = IndicatorLineDashStyle.dotted.dashPattern(displayScale: 1.0, lineWidthPt: 1.5)
+        let lightOverlay = MainChartOverlayData(
+            maPolylines: [], emaPolylines: [], bollPolylines: [],
+            extraPolylines: [
+                MainOverlayPolyline(
+                    label: "MA5", colorRole: .slot(0),
+                    segments: [[CGPoint(x: 40, y: 120.5), CGPoint(x: 240, y: 120.5)]],
+                    lineWidthPt: 1.5, dashPattern: dottedDash
+                )
+            ],
+            scatterGroups: [],
+            allOverlayFiniteValues: []
+        )
+        let lightState = KLineRenderState(
+            panel: PanelViewState(period: .m3, interactionMode: .autoTracking, visibleCount: 0, offset: 0, revision: 1),
+            frames: ChartPanelFrames.split(in: bounds, subChartCount: 0),
+            viewport: ChartViewport(
+                startIndex: 0, visibleCount: 0, pixelShift: 0,
+                geometry: ChartGeometry(candleStep: 4, candleWidth: 2.8, gap: 1.2),
+                priceRange: PriceRange(min: 90, max: 150), mainChartFrame: bounds
+            ),
+            visibleCandles: [], volumeRange: NonDegenerateRange.make(values: []),
+            macdRange: NonDegenerateRange.make(values: []), markers: [], drawings: [],
+            crosshairPoint: nil, mainOverlayData: lightOverlay
+        )
+        let lightView = KLineView(frame: bounds)
+        lightView.overrideUserInterfaceStyle = .light
+        lightView.renderState = lightState
+        let (lightBytes, lightW, _) = try LegendUIKitHarness.renderView(lightView, background: UIColor(rgba: lightBg))
+        var yellowDotHits = 0, backgroundGapHits = 0, casingCapHits = 0, casingRimHits = 0
+        for x in 44..<236 {
+            let centerPx = LegendUIKitHarness.pixelAt(bytes: lightBytes, width: lightW, x: x, y: 120)
+            if LegendUIKitHarness.colorDistance(centerPx, lightYellow) < 0.25 {
+                yellowDotHits += 1
+            } else if LegendUIKitHarness.colorDistance(centerPx, lightBg) < 0.12 {
+                // 2pt 净空白间隙在 1x CoreGraphics 抗锯齿下中心像素约为 92%+ 浅底（距离 ~0.075，显著低于 50% 护套边缘的 ~0.46）
+                backgroundGapHits += 1
+            } else if centerPx.r < 205 && abs(Int(centerPx.r) - Int(centerPx.b)) < 25 {
+                // 中性深色护套圆帽外延（黄+白抗锯齿混合 r 恒 >= 234 且蓝通道接近 0，不可能落入该范围）
+                casingCapHits += 1
+            }
+            let rimPx = LegendUIKitHarness.pixelAt(bytes: lightBytes, width: lightW, x: x, y: 119)
+            if rimPx.r < 205 && rimPx.g < 180 {
+                // y=119 外缘同样严格低于无护套黄+白混合的最低红/绿阈值 (234, 184)
+                casingRimHits += 1
+            }
+        }
+        #expect(yellowDotHits >= 20, "日间明黄点线黄色中心点过少: \(yellowDotHits)")
+        #expect(backgroundGapHits >= 20, "日间明黄点线浅底空隙被护套封死: \(backgroundGapHits)")
+        #expect(casingCapHits >= 20, "日间明黄点线中心轴缺少中性深色护套端帽: \(casingCapHits)")
+        #expect(casingRimHits >= 20, "日间明黄点线外缘缺少深色护套描边: \(casingRimHits)")
     }
 }
 #endif

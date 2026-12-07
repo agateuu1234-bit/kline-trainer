@@ -33,7 +33,7 @@ struct IndicatorLineStyleCapsule: View {
     }
 }
 
-/// 连续指标曲线样式选择器（12 标准色 + 自由色盘 + 7 档线宽 + 6 种线型）。
+/// 连续指标曲线样式选择器（14 标准色 + 自由色盘 + 7 档线宽 + 6 种线型）。
 struct IndicatorLineStylePicker: View {
     let title: String
     let style: IndicatorLineStyle

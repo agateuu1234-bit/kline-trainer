@@ -27,6 +27,8 @@ extension KLineView {
         )
     }
 
+    private static let expandedBackdropOpacity: Double = 0.88
+
     private func drawMainLegend(
         ctx: CGContext,
         legend: IndicatorLegendData,
@@ -39,7 +41,7 @@ extension KLineView {
         if legend.isMainExpanded, hit.width > 0, hit.height > 0 {
             let palette = UIChartPalette.forScheme(scheme)
             let backdrop = UIBezierPath(roundedRect: hit, cornerRadius: 6)
-            ctx.setFillColor(palette.background.withAlphaComponent(0.88).cgColor)
+            ctx.setFillColor(palette.background.withAlphaComponent(Self.expandedBackdropOpacity).cgColor)
             ctx.addPath(backdrop.cgPath)
             ctx.fillPath()
 
@@ -78,7 +80,8 @@ extension KLineView {
                     items: row.items,
                     origin: CGPoint(x: row.frame.minX, y: rowMinY),
                     maxX: row.frame.maxX,
-                    scheme: scheme
+                    scheme: scheme,
+                    backdropOpacity: legend.isMainExpanded ? Self.expandedBackdropOpacity : 1.0
                 )
             }
             if legend.isMainExpanded, maxScroll > 0 {
@@ -142,13 +145,21 @@ extension KLineView {
         items: [IndicatorLegendItem],
         origin: CGPoint,
         maxX: CGFloat,
-        scheme: AppColorScheme
+        scheme: AppColorScheme,
+        backdropOpacity: Double = 1.0
     ) {
         guard !items.isEmpty, origin.x < maxX else { return }
         let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         var cursorX = origin.x
         for item in items {
-            let color = IndicatorColorPalette.uiColor(item.resolvedColor(for: scheme))
+            let color = IndicatorColorPalette.uiColor(
+                IndicatorColorPalette.legibleTextRGBA(
+                    for: item.resolvedColor(for: scheme),
+                    scheme: scheme,
+                    minContrast: 4.5,
+                    backdropOpacity: backdropOpacity
+                )
+            )
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = (item.text as NSString).size(withAttributes: attrs)
             if cursorX + size.width > maxX {

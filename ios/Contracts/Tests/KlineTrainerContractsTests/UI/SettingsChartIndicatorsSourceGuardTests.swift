@@ -600,8 +600,10 @@ struct SettingsChartIndicatorsSourceGuardTests {
 
         let colorPickerPath = "Sources/KlineTrainerContracts/UI/IndicatorColorPickerSection.swift"
         let colorPickerCode = try squeezed(colorPickerPath)
-        #expect(colorPickerCode.contains("ifshowExtendedSlots{"))
-        #expect(!colorPickerCode.contains("showExtendedSlots||isSupplementarySlotActive"))
+        #expect(!colorPickerCode.contains("showExtendedSlots"))
+        #expect(!colorPickerCode.contains("supplementaryPresets"))
+        #expect(!colorPickerCode.contains("兼容旧预设"))
+        #expect(colorPickerCode.contains("count:7"))
         #expect(colorPickerCode.contains(".onChange(of:selectionKey)"))
         let schemeChangeBody = try Self.sliceBetween(
             colorPickerCode,
@@ -609,7 +611,6 @@ struct SettingsChartIndicatorsSourceGuardTests {
             end: ".onChange(of:pickedColor)"
         )
         #expect(schemeChangeBody.contains("syncPickedColor()"))
-        #expect(!schemeChangeBody.contains("showExtendedSlots"))
     }
 
     @Test("旧 IndicatorIntStepperRow 与 MainChartIndicatorEditorSection 已彻底移除，无残留死代码")

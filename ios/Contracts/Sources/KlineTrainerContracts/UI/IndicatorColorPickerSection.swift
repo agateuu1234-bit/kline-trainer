@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 指标颜色选择器：12 种高区分度标准色（含日间黑/夜间白）+ 系统原生自由色盘（ColorPicker）。
+/// 指标颜色选择器：14 种高区分度常规标准色（2×7 含赤橙黄绿青蓝紫、粉/天蓝与自适应黑白）+ 系统原生自由色盘（ColorPicker）。
 struct IndicatorColorPickerSection: View {
     let selectedSlotIndex: Int
     let customColorHex: String?
@@ -10,7 +10,6 @@ struct IndicatorColorPickerSection: View {
 
     @State private var pickedColor: Color = .clear
     @State private var lastSyncedHex: String = ""
-    @State private var showExtendedSlots: Bool = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var normalizedCustomHex: String? {
@@ -19,11 +18,6 @@ struct IndicatorColorPickerSection: View {
 
     private var normalizedSlotIndex: Int {
         IndicatorColorPalette.normalizedIndex(selectedSlotIndex)
-    }
-
-    private var isSupplementarySlotActive: Bool {
-        normalizedCustomHex == nil
-            && IndicatorColorPalette.supplementaryPresets.contains { $0.slotIndex == normalizedSlotIndex }
     }
 
     private var resolvedRGBA: AppColorRGBA {
@@ -40,17 +34,12 @@ struct IndicatorColorPickerSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             swatchGrid(presets: IndicatorColorPalette.standardPresets)
-            if showExtendedSlots {
-                swatchGrid(presets: IndicatorColorPalette.supplementaryPresets)
-            }
             customPickerRow
         }
         .onAppear {
-            if isSupplementarySlotActive { showExtendedSlots = true }
             syncPickedColor()
         }
         .onChange(of: selectionKey) { _, _ in
-            if isSupplementarySlotActive { showExtendedSlots = true }
             syncPickedColor()
         }
         .onChange(of: scheme) { _, _ in
@@ -65,7 +54,7 @@ struct IndicatorColorPickerSection: View {
     }
 
     private func swatchGrid(presets: [IndicatorColorPalette.StandardColorPreset]) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 6)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
         return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(presets) { preset in
                 let color = IndicatorColorPalette.color(
@@ -77,7 +66,7 @@ struct IndicatorColorPickerSection: View {
                 } label: {
                     Circle()
                         .fill(color)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 23, height: 23)
                         .overlay(Circle().stroke(HomeSurfaceTheme.hairlineStrong(for: colorScheme), lineWidth: 0.9))
                         .padding(2.5)
                         .overlay(
@@ -94,43 +83,28 @@ struct IndicatorColorPickerSection: View {
     }
 
     private var customPickerRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                ColorPicker(selection: $pickedColor, supportsOpacity: false) {
-                    HStack(spacing: 6) {
-                        Text("自定义色盘")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                        if let hex = normalizedCustomHex {
-                            Text(hex)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                        }
+        HStack(spacing: 8) {
+            ColorPicker(selection: $pickedColor, supportsOpacity: false) {
+                HStack(spacing: 6) {
+                    Text("自定义色盘")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                    if let hex = normalizedCustomHex {
+                        Text(hex)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
                     }
-                }
-
-                if normalizedCustomHex != nil {
-                    Button("还原预设") {
-                        onSelectSlot(normalizedSlotIndex)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                    .buttonStyle(.plain)
                 }
             }
 
-            Button {
-                showExtendedSlots.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(showExtendedSlots ? "收起兼容预设" : "兼容旧预设色 (4)")
-                    Image(systemName: showExtendedSlots ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
+            if normalizedCustomHex != nil {
+                Button("还原预设") {
+                    onSelectSlot(normalizedSlotIndex)
                 }
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)

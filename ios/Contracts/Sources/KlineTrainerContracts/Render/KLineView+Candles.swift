@@ -96,18 +96,33 @@ extension KLineView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for polyline in allLines {
-            let color = IndicatorColorPalette.uiColor(polyline.resolvedColor(for: scheme)).cgColor
-            ctx.setStrokeColor(color)
-            ctx.setFillColor(color)
+            let rgba = polyline.resolvedColor(for: scheme)
+            let color = IndicatorColorPalette.uiColor(rgba).cgColor
+            let casing = IndicatorColorPalette.contrastCasingRGBA(for: rgba, scheme: scheme)
+                .map { IndicatorColorPalette.uiColor($0).cgColor }
             let width = (polyline.lineWidthPt.isFinite && polyline.lineWidthPt > 0) ? polyline.lineWidthPt : 1.5
-            ctx.setLineWidth(width)
             let dash = polyline.dashPattern ?? []
+            let casingWidth = width + 1.5
+            let effectiveDash = (casing != nil && !dash.isEmpty && polyline.segments.contains { $0.count >= 2 })
+                ? IndicatorColorPalette.casedDashPattern(dash, casingWidth: casingWidth)
+                : dash
             for segment in polyline.segments where !segment.isEmpty {
                 if segment.count == 1 {
                     let pt = segment[0]
                     guard pt.x.isFinite, pt.y.isFinite else { continue }
                     let radius = max(width, 2.0)
                     ctx.setLineDash(phase: 0, lengths: [])
+                    if let casing {
+                        let outerRadius = radius + 0.75
+                        ctx.setFillColor(casing)
+                        ctx.fillEllipse(in: CGRect(
+                            x: pt.x - outerRadius,
+                            y: pt.y - outerRadius,
+                            width: outerRadius * 2,
+                            height: outerRadius * 2
+                        ))
+                    }
+                    ctx.setFillColor(color)
                     ctx.fillEllipse(in: CGRect(
                         x: pt.x - radius,
                         y: pt.y - radius,
@@ -115,7 +130,16 @@ extension KLineView {
                         height: radius * 2
                     ))
                 } else {
-                    ctx.setLineDash(phase: 0, lengths: dash)
+                    ctx.setLineDash(phase: 0, lengths: effectiveDash)
+                    if let casing {
+                        ctx.setStrokeColor(casing)
+                        ctx.setLineWidth(casingWidth)
+                        ctx.move(to: segment[0])
+                        for point in segment.dropFirst() { ctx.addLine(to: point) }
+                        ctx.strokePath()
+                    }
+                    ctx.setStrokeColor(color)
+                    ctx.setLineWidth(width)
                     ctx.move(to: segment[0])
                     for point in segment.dropFirst() { ctx.addLine(to: point) }
                     ctx.strokePath()
@@ -131,11 +155,34 @@ extension KLineView {
         groups: [MainOverlayScatterGroup],
         scheme: AppColorScheme
     ) {
+        var resolvedByRole: [IndicatorColorRole: (fg: CGColor, casing: CGColor?)] = [:]
         for group in groups where group.radiusPt.isFinite && group.radiusPt > 0 {
             let radius = group.radiusPt
             let diameter = radius * 2
+            let outerRadius = radius + 0.75
+            let outerDiameter = outerRadius * 2
             for point in group.points where point.center.x.isFinite && point.center.y.isFinite {
-                ctx.setFillColor(IndicatorColorPalette.uiColor(point.resolvedColor(for: scheme)).cgColor)
+                let resolved: (fg: CGColor, casing: CGColor?)
+                if let cached = resolvedByRole[point.colorRole] {
+                    resolved = cached
+                } else {
+                    let rgba = point.resolvedColor(for: scheme)
+                    let fg = IndicatorColorPalette.uiColor(rgba).cgColor
+                    let casing = IndicatorColorPalette.contrastCasingRGBA(for: rgba, scheme: scheme)
+                        .map { IndicatorColorPalette.uiColor($0).cgColor }
+                    resolved = (fg, casing)
+                    resolvedByRole[point.colorRole] = resolved
+                }
+                if let casing = resolved.casing {
+                    ctx.setFillColor(casing)
+                    ctx.fillEllipse(in: CGRect(
+                        x: point.center.x - outerRadius,
+                        y: point.center.y - outerRadius,
+                        width: outerDiameter,
+                        height: outerDiameter
+                    ))
+                }
+                ctx.setFillColor(resolved.fg)
                 let rect = CGRect(
                     x: point.center.x - radius,
                     y: point.center.y - radius,

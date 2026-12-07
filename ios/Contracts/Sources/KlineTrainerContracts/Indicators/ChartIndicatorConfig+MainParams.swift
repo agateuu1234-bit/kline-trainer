@@ -285,16 +285,16 @@ public struct DCConfig: Equatable, Hashable, Codable, Sendable {
         isEnabled: false,
         period: 20,
         upperStyle: .default(colorIndex: 12, dashStyle: .dashed),
-        midStyle: .default(colorIndex: 13, dashStyle: .solid),
-        lowerStyle: .default(colorIndex: 14, dashStyle: .dashed)
+        midStyle: .default(colorIndex: 8, dashStyle: .solid),
+        lowerStyle: .default(colorIndex: 11, dashStyle: .dashed)
     )
 
     public init(
         isEnabled: Bool = false,
         period: Int = 20,
         upperStyle: IndicatorLineStyle = .default(colorIndex: 12, dashStyle: .dashed),
-        midStyle: IndicatorLineStyle = .default(colorIndex: 13, dashStyle: .solid),
-        lowerStyle: IndicatorLineStyle = .default(colorIndex: 14, dashStyle: .dashed)
+        midStyle: IndicatorLineStyle = .default(colorIndex: 8, dashStyle: .solid),
+        lowerStyle: IndicatorLineStyle = .default(colorIndex: 11, dashStyle: .dashed)
     ) {
         self.isEnabled = isEnabled
         self.period = period
