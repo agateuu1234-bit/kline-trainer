@@ -170,4 +170,232 @@ struct RenderStateBuilderIndicatorTests {
         _ = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
         #expect(engine.indicatorCache.cacheMissCount == 2)
     }
+
+    @Test("RSI 与 WR 值域具备 5% 上下留白，且 SubChartRenderData 保留外框 frame 并拆分安全带 plotFrame")
+    func rsiAndWRFivePercentPaddingAndPlotFrame() {
+        let engine = Self.makeEngine(candles: Self.makeCandles())
+        var cfg = ChartIndicatorConfig.default
+        cfg.subChart1 = .rsi
+        cfg.subChart2 = .wr
+        engine.chartIndicatorConfig = cfg
+
+        let rs = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+        #expect(rs.subCharts.count == 2)
+        #expect(rs.subCharts[0].frame == rs.frames.volumeChart)
+        #expect(rs.subCharts[1].frame == rs.frames.macdChart)
+
+        for chart in rs.subCharts {
+            #expect(chart.valueRange.lower < 0.0)
+            #expect(chart.valueRange.upper > 100.0)
+            #expect(abs(chart.valueRange.lower - (-5.0)) < 1e-6)
+            #expect(abs(chart.valueRange.upper - 105.0) < 1e-6)
+            let expectedBand = IndicatorLegendLayout.subSafeBandHeight(for: chart.frame.height)
+            #expect(expectedBand == 15.0)
+            #expect(abs(chart.plotFrame.minY - (chart.frame.minY + expectedBand)) < 1e-6)
+            #expect(abs(chart.plotFrame.maxY - chart.frame.maxY) < 1e-6)
+        }
+        #expect(IndicatorLegendLayout.subSafeBandHeight(for: 0) == 0)
+        #expect(IndicatorLegendLayout.subSafeBandHeight(for: -20) == 0)
+        #expect(IndicatorLegendLayout.subSafeBandHeight(for: 30) == 9.0)
+    }
+
+    @Test("KC / ENV / SuperTrend / SAR 等全量 13 主图可见值扩展 PriceRange 且屏外极值仍隔离")
+    func all13MainOverlaysSweepPriceRangeAndIsolateOffScreen() {
+        let candles = Self.makeCandles(count: 200, offScreenSpikeAt: 10)
+        let engine = Self.makeEngine(candles: candles, tick: 199)
+
+        var nakedCfg = ChartIndicatorConfig.default
+        nakedCfg.main.nakedMode = true
+        engine.chartIndicatorConfig = nakedCfg
+        let nakedRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+
+        var wideCfg = ChartIndicatorConfig.default
+        wideCfg.main.kc = KCConfig(isEnabled: true, emaPeriod: 10, atrPeriod: 10, multiplier: 5.0)
+        wideCfg.main.env = ENVConfig(isEnabled: true, period: 10, shiftPercent: 25.0, useEMA: false)
+        wideCfg.main.superTrend = SuperTrendConfig(isEnabled: true, atrPeriod: 10, multiplier: 6.0)
+        wideCfg.main.sar = SARConfig(isEnabled: true, afStep: 0.02, afMax: 0.20)
+        wideCfg.main.wmaLines[0].isEnabled = true
+        wideCfg.main.temaLines[0].isEnabled = true
+        wideCfg.main.hmaLines[0].isEnabled = true
+        wideCfg.main.bbi.isEnabled = true
+        wideCfg.main.dc.isEnabled = true
+        wideCfg.main.vwap.isEnabled = true
+        engine.chartIndicatorConfig = wideCfg
+
+        let wideRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+        #expect(wideRS.viewport.priceRange.max > nakedRS.viewport.priceRange.max)
+        #expect(wideRS.viewport.priceRange.min < nakedRS.viewport.priceRange.min)
+        #expect(wideRS.viewport.priceRange.max < 250.0)
+
+        let sarPoints = (0..<200).map { idx in
+            SARPoint(value: idx == 150 ? 220.0 : (idx == 10 ? 9999.0 : nil), isBullish: true)
+        }
+        let sarOnlySnap = PanelIndicatorSnapshot(
+            mainMA: [], mainEMA: [], boll: nil,
+            sar: SARIndicatorSeries(afStep: 0.02, afMax: 0.2, pointStyle: .default, points: sarPoints),
+            subChart1: nil, subChart2: nil
+        )
+        let swept = IndicatorRenderDataBuilder.collectVisibleMainOverlayValues(
+            snapshot: sarOnlySnap, config: wideCfg, visibleIndices: 120..<200
+        )
+        #expect(swept == [220.0])
+    }
+
+    @Test("SuperTrend 按多空方向分段着色且 SAR 生成带点径与多空色彩角色的 scatterGroups")
+    func superTrendSegmentationAndSARScatterGroups() {
+        let candles = (0..<80).map { i -> KLineCandle in
+            let close = i < 40 ? (150.0 - Double(i) * 1.5) : (90.0 + Double(i - 40) * 2.0)
+            return KLineCandle(
+                period: .m3, datetime: Int64(i) * 180,
+                open: close - 0.5, high: close + 2.0, low: close - 2.0, close: close,
+                volume: 1000, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i
+            )
+        }
+        let engine = Self.makeEngine(candles: candles, tick: 79)
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.maLines[4].isEnabled = false
+        cfg.main.boll.isEnabled = false
+        cfg.main.superTrend = SuperTrendConfig(
+            isEnabled: true, atrPeriod: 10, multiplier: 2.0,
+            upStyle: IndicatorLineStyle(colorIndex: 9, lineWidth: .bold, dashStyle: .solid),
+            downStyle: IndicatorLineStyle(colorIndex: 11, lineWidth: .thin, dashStyle: .dashed)
+        )
+        cfg.main.sar = SARConfig(
+            isEnabled: true, afStep: 0.02, afMax: 0.20,
+            pointStyle: IndicatorPointStyle(bullishColorIndex: 8, bearishColorIndex: 13, sizeTier: .large)
+        )
+        engine.chartIndicatorConfig = cfg
+
+        let rs = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+        let extras = rs.mainOverlayData?.extraPolylines ?? []
+        let upLine = extras.first { $0.colorRole == .slot(9) }
+        let downLine = extras.first { $0.colorRole == .slot(11) }
+        #expect(upLine != nil)
+        #expect(downLine != nil)
+        #expect(upLine?.lineWidthPt == 2.5)
+        #expect(upLine?.dashPattern == nil)
+        #expect(downLine?.lineWidthPt == 1.0)
+        #expect(downLine?.dashPattern != nil)
+        if let upSegs = upLine?.segments, let downSegs = downLine?.segments {
+            let upXs = Set(upSegs.flatMap { $0.map(\.x) })
+            let downXs = Set(downSegs.flatMap { $0.map(\.x) })
+            #expect(upXs.isDisjoint(with: downXs))
+        }
+
+        let groups = rs.mainOverlayData?.scatterGroups ?? []
+        #expect(groups.count == 1)
+        #expect(groups[0].radiusPt == 3.0)
+        #expect(groups[0].points.contains { $0.colorRole == .slot(8) })
+        #expect(groups[0].points.contains { $0.colorRole == .slot(13) })
+    }
+
+    @Test("单一色彩真相：MACD 默认 DIF=.slot(6)/DEA=.slot(0)，BOLL 默认 4/1/2 且自定义线型生效")
+    func singleColorTruthMACDAndBOLLDefaultsAndCustomStyles() {
+        let engine = Self.makeEngine(candles: Self.makeCandles())
+        let rs = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+
+        let bollPolys = rs.mainOverlayData?.bollPolylines ?? []
+        #expect(bollPolys.map(\.colorRole) == [.slot(4), .slot(1), .slot(2)])
+        #expect(bollPolys.map(\.lineWidthPt) == [1.5, 1.5, 1.5])
+        #expect(bollPolys[0].dashPattern != nil)
+        #expect(bollPolys[1].dashPattern == nil)
+        #expect(bollPolys[2].dashPattern != nil)
+
+        #expect(rs.subCharts.count == 2)
+        let macdPolys = rs.subCharts[1].polylines
+        #expect(macdPolys.map(\.colorRole) == [.slot(6), .slot(0)])
+
+        var custom = ChartIndicatorConfig.default
+        custom.subChartParams.macd.difStyle = IndicatorLineStyle(colorIndex: 14, lineWidth: .bold, dashStyle: .dotted)
+        custom.main.maLines[4].lineWidth = .medium
+        custom.main.maLines[4].dashStyle = .dashed
+        engine.chartIndicatorConfig = custom
+        let customRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+        let customDif = customRS.subCharts[1].polylines.first
+        #expect(customDif?.colorRole == .slot(14))
+        #expect(customDif?.lineWidth == 2.5)
+        #expect(customDif?.dashPattern != nil)
+        let customMA = customRS.mainOverlayData?.maPolylines.first
+        #expect(customMA?.lineWidthPt == 2.0)
+        #expect(customMA?.dashPattern != nil)
+    }
+
+    @Test("SubChartAxisLayout 为全部 15 种新增副图生成正确参考线与标签，且 StochRSI/MFI/PSY 按 5% 留白")
+    func subChartAxisLayoutForAllNewSubCharts() {
+        let frame = CGRect(x: 0, y: 200, width: 320, height: 100)
+        let expectedRefs: [(SubChartIndicatorType, ClosedRange<Double>, [String])] = [
+            (.cci, -150...150, ["-100", "100"]),
+            (.dmi, 0...100, ["20"]),
+            (.stochRSI, -5...105, ["20", "80"]),
+            (.mfi, -5...105, ["20", "80"]),
+            (.vr, 0...200, ["100"]),
+            (.arbr, 0...200, ["100"]),
+            (.cr, 0...200, ["100"]),
+            (.psy, -5...105, ["25", "75"]),
+            (.cmf, -1...1, ["0"]),
+            (.bias, -5...5, ["0"]),
+            (.dma, -5...5, ["0"]),
+            (.trix, -5...5, ["0"]),
+            (.mtm, -5...5, ["0"]),
+            (.roc, -5...5, ["0"]),
+            (.emv, -5...5, ["0"])
+        ]
+        for (type, fallbackRange, expectedLabels) in expectedRefs {
+            let range = NonDegenerateRange.make(values: [], fallback: fallbackRange)
+            let lines = SubChartAxisLayout.referenceLines(for: type, frame: frame, range: range, displayScale: 2.0)
+            let labels = SubChartAxisLayout.axisLabels(for: type, frame: frame, range: range, displayScale: 2.0)
+            #expect(lines.map(\.label) == expectedLabels)
+            #expect(labels.map(\.text) == expectedLabels)
+        }
+
+        let engine = Self.makeEngine(candles: Self.makeCandles())
+        for subType in [SubChartIndicatorType.stochRSI, .mfi, .psy] {
+            var cfg = ChartIndicatorConfig.default
+            cfg.subChart1 = subType
+            cfg.subChart2 = .none
+            engine.chartIndicatorConfig = cfg
+            let rs = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+            #expect(abs(rs.subCharts[0].valueRange.lower - (-5.0)) < 1e-6)
+            #expect(abs(rs.subCharts[0].valueRange.upper - 105.0) < 1e-6)
+        }
+    }
+
+    @Test("SuperTrend 单根多→空→多反转在 buildMainOverlay 中保留单点 segment")
+    func superTrendSingleCandleReversalPreservesSingletonSegment() throws {
+        let stSeries = SuperTrendIndicatorSeries(
+            atrPeriod: 2,
+            multiplier: 2.0,
+            values: [nil, 95.0, 96.0, 112.0, 98.0, 99.0],
+            isBullish: [true, true, true, false, true, true],
+            upStyle: IndicatorLineStyle(colorIndex: 9, lineWidth: .standard, dashStyle: .solid),
+            downStyle: IndicatorLineStyle(colorIndex: 11, lineWidth: .bold, dashStyle: .solid)
+        )
+        let snap = PanelIndicatorSnapshot(
+            mainMA: [], mainEMA: [], boll: nil,
+            superTrend: stSeries,
+            subChart1: nil, subChart2: nil
+        )
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.maLines[4].isEnabled = false
+        cfg.main.boll.isEnabled = false
+        cfg.main.superTrend.isEnabled = true
+
+        let viewport = ChartViewport(
+            startIndex: 0, visibleCount: 6, pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 20, candleWidth: 12, gap: 8),
+            priceRange: PriceRange(min: 90, max: 120),
+            mainChartFrame: CGRect(x: 0, y: 20, width: 200, height: 200)
+        )
+        let mapper = CoordinateMapper(viewport: viewport, displayScale: 2.0)
+        let overlay = IndicatorRenderDataBuilder.buildMainOverlay(
+            snapshot: snap, config: cfg, visibleIndices: 0..<6, mapper: mapper, displayScale: 2.0
+        )
+        let upLine = try #require(overlay.extraPolylines.first { $0.label == "SuperTrend+" })
+        let downLine = try #require(overlay.extraPolylines.first { $0.label == "SuperTrend-" })
+        #expect(upLine.segments.map(\.count) == [2, 2])
+        #expect(downLine.segments.map(\.count) == [1])
+        #expect(abs(downLine.segments[0][0].x - mapper.indexToX(3)) < 1e-6)
+        #expect(abs(downLine.segments[0][0].y - mapper.priceToY(112.0)) < 1e-6)
+    }
 }

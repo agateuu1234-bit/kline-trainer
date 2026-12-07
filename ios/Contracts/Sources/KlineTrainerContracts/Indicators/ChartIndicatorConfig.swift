@@ -1,58 +1,61 @@
 import Foundation
 
+/// 主图叠加技术指标类型（13 种，按均线类 / 通道与趋势 / 量价均线分组）。
+public enum MainIndicatorType: String, Equatable, Hashable, Codable, Sendable, CaseIterable, Identifiable {
+    case ma, ema, wma, tema, hma
+    case boll, bbi, sar, superTrend, kc, dc, env, vwap
+
+    public var id: String { rawValue }
+}
+
 public struct MovingAverageLineConfig: Equatable, Hashable, Codable, Sendable, Identifiable {
     public var id: Int { slotIndex }
     public let slotIndex: Int
     public var isEnabled: Bool
     public var period: Int
     public var colorIndex: Int
+    public var customColorHex: String?
+    public var lineWidth: IndicatorLineWidth
+    public var dashStyle: IndicatorLineDashStyle
 
-    public init(slotIndex: Int, isEnabled: Bool, period: Int, colorIndex: Int) {
+    public init(
+        slotIndex: Int,
+        isEnabled: Bool,
+        period: Int,
+        colorIndex: Int,
+        customColorHex: String? = nil,
+        lineWidth: IndicatorLineWidth = .standard,
+        dashStyle: IndicatorLineDashStyle = .solid
+    ) {
         self.slotIndex = slotIndex
         self.isEnabled = isEnabled
         self.period = period
         self.colorIndex = colorIndex
-    }
-}
-
-public struct BOLLConfig: Equatable, Hashable, Codable, Sendable {
-    public static let minPeriod = 2
-    public static let maxPeriod = 500
-    public static let periodRange: ClosedRange<Int> = minPeriod...maxPeriod
-    public static let minMultiplier = 0.1
-    public static let maxMultiplier = 5.0
-    public static let multiplierRange: ClosedRange<Double> = minMultiplier...maxMultiplier
-
-    public var isEnabled: Bool
-    public var period: Int
-    public var multiplier: Double
-
-    public static let `default` = BOLLConfig(isEnabled: true, period: 20, multiplier: 2.0)
-
-    public init(isEnabled: Bool, period: Int, multiplier: Double) {
-        self.isEnabled = isEnabled
-        self.period = period
-        self.multiplier = multiplier
+        self.customColorHex = IndicatorColorPalette.normalizeHex(customColorHex)
+        self.lineWidth = lineWidth
+        self.dashStyle = dashStyle
     }
 
-    public func normalized() -> BOLLConfig {
-        let clampedPeriod = min(max(period, 2), 500)
-        let rawMultiplier = multiplier.isFinite ? multiplier : Self.default.multiplier
-        let clampedMultiplier = min(max(rawMultiplier, 0.1), 5.0)
-        let roundedMultiplier = (clampedMultiplier * 100.0).rounded() / 100.0
-        return BOLLConfig(
-            isEnabled: isEnabled,
-            period: clampedPeriod,
-            multiplier: roundedMultiplier
-        )
+    public var lineStyle: IndicatorLineStyle {
+        get {
+            IndicatorLineStyle(
+                colorIndex: colorIndex,
+                customColorHex: customColorHex,
+                lineWidth: lineWidth,
+                dashStyle: dashStyle
+            )
+        }
+        set {
+            colorIndex = newValue.colorIndex
+            customColorHex = IndicatorColorPalette.normalizeHex(newValue.customColorHex)
+            lineWidth = newValue.lineWidth
+            dashStyle = newValue.dashStyle
+        }
     }
 }
 
 public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
-    public var nakedMode: Bool
-    public var maLines: [MovingAverageLineConfig]
-    public var emaLines: [MovingAverageLineConfig]
-    public var boll: BOLLConfig
+    var box: IndicatorCoWBox<MainChartIndicatorStorage>
 
     public static let defaultMASlots: [MovingAverageLineConfig] = [
         MovingAverageLineConfig(slotIndex: 0, isEnabled: false, period: 5, colorIndex: 0),
@@ -72,6 +75,36 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         MovingAverageLineConfig(slotIndex: 5, isEnabled: false, period: 200, colorIndex: 5)
     ]
 
+    public static let defaultWMASlots: [MovingAverageLineConfig] = [
+        MovingAverageLineConfig(slotIndex: 0, isEnabled: false, period: 5, colorIndex: 0),
+        MovingAverageLineConfig(slotIndex: 1, isEnabled: false, period: 10, colorIndex: 1),
+        MovingAverageLineConfig(slotIndex: 2, isEnabled: false, period: 20, colorIndex: 2),
+        MovingAverageLineConfig(slotIndex: 3, isEnabled: false, period: 60, colorIndex: 3)
+    ]
+
+    public static let defaultTEMASlots: [MovingAverageLineConfig] = [
+        MovingAverageLineConfig(slotIndex: 0, isEnabled: false, period: 12, colorIndex: 0),
+        MovingAverageLineConfig(slotIndex: 1, isEnabled: false, period: 26, colorIndex: 1),
+        MovingAverageLineConfig(slotIndex: 2, isEnabled: false, period: 50, colorIndex: 2)
+    ]
+
+    public static let defaultHMASlots: [MovingAverageLineConfig] = [
+        MovingAverageLineConfig(slotIndex: 0, isEnabled: false, period: 9, colorIndex: 0),
+        MovingAverageLineConfig(slotIndex: 1, isEnabled: false, period: 21, colorIndex: 1),
+        MovingAverageLineConfig(slotIndex: 2, isEnabled: false, period: 55, colorIndex: 2)
+    ]
+
+    public static func defaultMainSlotLines(for type: MainIndicatorType) -> [MovingAverageLineConfig] {
+        switch type {
+        case .ma: return defaultMASlots
+        case .ema: return defaultEMASlots
+        case .wma: return defaultWMASlots
+        case .tema: return defaultTEMASlots
+        case .hma: return defaultHMASlots
+        default: return []
+        }
+    }
+
     public static let `default` = MainChartIndicatorConfig(
         nakedMode: false,
         maLines: defaultMASlots,
@@ -83,25 +116,120 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         nakedMode: Bool,
         maLines: [MovingAverageLineConfig],
         emaLines: [MovingAverageLineConfig],
-        boll: BOLLConfig
+        boll: BOLLConfig,
+        wmaLines: [MovingAverageLineConfig] = defaultWMASlots,
+        temaLines: [MovingAverageLineConfig] = defaultTEMASlots,
+        hmaLines: [MovingAverageLineConfig] = defaultHMASlots,
+        bbi: BBIConfig = .default,
+        sar: SARConfig = .default,
+        superTrend: SuperTrendConfig = .default,
+        kc: KCConfig = .default,
+        dc: DCConfig = .default,
+        env: ENVConfig = .default,
+        vwap: VWAPConfig = .default
     ) {
-        self.nakedMode = nakedMode
-        self.maLines = maLines
-        self.emaLines = emaLines
-        self.boll = boll
+        self.box = IndicatorCoWBox(
+            MainChartIndicatorStorage(
+                nakedMode: nakedMode,
+                maLines: maLines,
+                emaLines: emaLines,
+                wmaLines: wmaLines,
+                temaLines: temaLines,
+                hmaLines: hmaLines,
+                boll: boll,
+                bbi: bbi,
+                sar: sar,
+                superTrend: superTrend,
+                kc: kc,
+                dc: dc,
+                env: env,
+                vwap: vwap
+            )
+        )
     }
 
-    public var effectiveMALines: [MovingAverageLineConfig] {
-        nakedMode ? [] : maLines.filter(\.isEnabled)
+    public var effectiveMALines: [MovingAverageLineConfig] { nakedMode ? [] : maLines.filter(\.isEnabled) }
+    public var effectiveEMALines: [MovingAverageLineConfig] { nakedMode ? [] : emaLines.filter(\.isEnabled) }
+    public var effectiveWMALines: [MovingAverageLineConfig] { nakedMode ? [] : wmaLines.filter(\.isEnabled) }
+    public var effectiveTEMALines: [MovingAverageLineConfig] { nakedMode ? [] : temaLines.filter(\.isEnabled) }
+    public var effectiveHMALines: [MovingAverageLineConfig] { nakedMode ? [] : hmaLines.filter(\.isEnabled) }
+    public var effectiveBoll: BOLLConfig? { !nakedMode && boll.isEnabled ? boll : nil }
+    public var effectiveBBI: BBIConfig? { !nakedMode && bbi.isEnabled ? bbi : nil }
+    public var effectiveSAR: SARConfig? { !nakedMode && sar.isEnabled ? sar : nil }
+    public var effectiveSuperTrend: SuperTrendConfig? { !nakedMode && superTrend.isEnabled ? superTrend : nil }
+    public var effectiveKC: KCConfig? { !nakedMode && kc.isEnabled ? kc : nil }
+    public var effectiveDC: DCConfig? { !nakedMode && dc.isEnabled ? dc : nil }
+    public var effectiveENV: ENVConfig? { !nakedMode && env.isEnabled ? env : nil }
+    public var effectiveVWAP: VWAPConfig? { !nakedMode && vwap.isEnabled ? vwap : nil }
+
+    public func isMainEnabled(_ type: MainIndicatorType) -> Bool {
+        if let maEnabled = movingAverageGroupEnabled(type) {
+            return maEnabled
+        }
+        return overlayEntityEnabled(type)
     }
 
-    public var effectiveEMALines: [MovingAverageLineConfig] {
-        nakedMode ? [] : emaLines.filter(\.isEnabled)
+    public mutating func setMainEnabled(_ type: MainIndicatorType, _ enabled: Bool) {
+        switch type {
+        case .ma: Self.toggleGroup(&maLines, defaultPrimarySlot: 4, enabled: enabled)
+        case .ema: Self.toggleGroup(&emaLines, defaultPrimarySlot: 0, enabled: enabled)
+        case .wma: Self.toggleGroup(&wmaLines, defaultPrimarySlot: 0, enabled: enabled)
+        case .tema: Self.toggleGroup(&temaLines, defaultPrimarySlot: 0, enabled: enabled)
+        case .hma: Self.toggleGroup(&hmaLines, defaultPrimarySlot: 0, enabled: enabled)
+        default: setOverlayEntityEnabled(type, enabled)
+        }
     }
 
-    public var effectiveBoll: BOLLConfig? {
-        guard !nakedMode, boll.isEnabled else { return nil }
-        return boll
+    private func movingAverageGroupEnabled(_ type: MainIndicatorType) -> Bool? {
+        switch type {
+        case .ma: return maLines.contains(where: \.isEnabled)
+        case .ema: return emaLines.contains(where: \.isEnabled)
+        case .wma: return wmaLines.contains(where: \.isEnabled)
+        case .tema: return temaLines.contains(where: \.isEnabled)
+        case .hma: return hmaLines.contains(where: \.isEnabled)
+        default: return nil
+        }
+    }
+
+    private func overlayEntityEnabled(_ type: MainIndicatorType) -> Bool {
+        switch type {
+        case .boll: return boll.isEnabled
+        case .bbi: return bbi.isEnabled
+        case .sar: return sar.isEnabled
+        case .superTrend: return superTrend.isEnabled
+        case .kc: return kc.isEnabled
+        case .dc: return dc.isEnabled
+        case .env: return env.isEnabled
+        case .vwap: return vwap.isEnabled
+        case .ma, .ema, .wma, .tema, .hma: return false
+        }
+    }
+
+    private mutating func setOverlayEntityEnabled(_ type: MainIndicatorType, _ enabled: Bool) {
+        switch type {
+        case .boll: boll.isEnabled = enabled
+        case .bbi: bbi.isEnabled = enabled
+        case .sar: sar.isEnabled = enabled
+        case .superTrend: superTrend.isEnabled = enabled
+        case .kc: kc.isEnabled = enabled
+        case .dc: dc.isEnabled = enabled
+        case .env: env.isEnabled = enabled
+        case .vwap: vwap.isEnabled = enabled
+        case .ma, .ema, .wma, .tema, .hma: break
+        }
+    }
+
+    private static func toggleGroup(
+        _ lines: inout [MovingAverageLineConfig],
+        defaultPrimarySlot: Int,
+        enabled: Bool
+    ) {
+        if !enabled {
+            for idx in lines.indices { lines[idx].isEnabled = false }
+            return
+        }
+        guard !lines.contains(where: \.isEnabled), lines.indices.contains(defaultPrimarySlot) else { return }
+        lines[defaultPrimarySlot].isEnabled = true
     }
 
     public func normalized() -> MainChartIndicatorConfig {
@@ -109,201 +237,65 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
             nakedMode: nakedMode,
             maLines: ChartIndicatorConfig.normalizeSlots(maLines, defaults: Self.defaultMASlots),
             emaLines: ChartIndicatorConfig.normalizeSlots(emaLines, defaults: Self.defaultEMASlots),
-            boll: boll.normalized()
+            boll: boll.normalized(),
+            wmaLines: ChartIndicatorConfig.normalizeSlots(wmaLines, defaults: Self.defaultWMASlots),
+            temaLines: ChartIndicatorConfig.normalizeSlots(temaLines, defaults: Self.defaultTEMASlots),
+            hmaLines: ChartIndicatorConfig.normalizeSlots(hmaLines, defaults: Self.defaultHMASlots),
+            bbi: bbi.normalized(),
+            sar: sar.normalized(),
+            superTrend: superTrend.normalized(),
+            kc: kc.normalized(),
+            dc: dc.normalized(),
+            env: env.normalized(),
+            vwap: vwap.normalized()
         )
     }
 }
 
 public enum SubChartIndicatorType: String, Equatable, Hashable, Codable, Sendable, CaseIterable, Identifiable {
     case none
-    case vol
-    case macd
-    case kdj
-    case rsi
-    case wr
-    case atr
-    case obv
+    case vol, obv, vr, mfi, cmf, emv
+    case macd, atr, dmi, dma, trix, mtm
+    case kdj, rsi, wr, cci, bias, roc, stochRSI
+    case psy, arbr, cr
 
     public var id: String { rawValue }
 
-    public var displayName: String {
-        switch self {
-        case .none: return "无"
-        case .vol:  return "VOL 成交量"
-        case .macd: return "MACD"
-        case .kdj:  return "KDJ"
-        case .rsi:  return "RSI"
-        case .wr:   return "WR 威廉"
-        case .atr:  return "ATR"
-        case .obv:  return "OBV"
-        }
-    }
-
-    public var shortTitle: String {
-        switch self {
-        case .none: return "无"
-        case .vol:  return "VOL"
-        case .macd: return "MACD"
-        case .kdj:  return "KDJ"
-        case .rsi:  return "RSI"
-        case .wr:   return "WR"
-        case .atr:  return "ATR"
-        case .obv:  return "OBV"
-        }
-    }
-}
-
-public struct VOLParams: Equatable, Hashable, Codable, Sendable {
-    public var maLines: [MovingAverageLineConfig]
-
-    public static let defaultSlots: [MovingAverageLineConfig] = [
-        MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 5, colorIndex: 0),
-        MovingAverageLineConfig(slotIndex: 1, isEnabled: true, period: 10, colorIndex: 4)
+    private static let titles: [SubChartIndicatorType: (display: String, short: String)] = [
+        .none: ("无", "无"),
+        .vol: ("VOL 成交量", "VOL"),
+        .obv: ("OBV", "OBV"),
+        .vr: ("VR 成交量比率", "VR"),
+        .mfi: ("MFI 资金流量", "MFI"),
+        .cmf: ("CMF 蔡金资金流", "CMF"),
+        .emv: ("EMV 简易波动", "EMV"),
+        .macd: ("MACD", "MACD"),
+        .atr: ("ATR", "ATR"),
+        .dmi: ("DMI 趋向指标", "DMI"),
+        .dma: ("DMA 平行线差", "DMA"),
+        .trix: ("TRIX 三重平滑", "TRIX"),
+        .mtm: ("MTM 动量", "MTM"),
+        .kdj: ("KDJ", "KDJ"),
+        .rsi: ("RSI", "RSI"),
+        .wr: ("WR 威廉", "WR"),
+        .cci: ("CCI 顺势指标", "CCI"),
+        .bias: ("BIAS 乖离率", "BIAS"),
+        .roc: ("ROC 变动率", "ROC"),
+        .stochRSI: ("StochRSI 随机强弱", "StochRSI"),
+        .psy: ("PSY 心理线", "PSY"),
+        .arbr: ("ARBR 人气意愿", "ARBR"),
+        .cr: ("CR 能量指标", "CR")
     ]
 
-    public static let `default` = VOLParams(maLines: defaultSlots)
-
-    public init(maLines: [MovingAverageLineConfig]) {
-        self.maLines = maLines
-    }
-
-    public func normalized() -> VOLParams {
-        VOLParams(maLines: ChartIndicatorConfig.normalizeSlots(maLines, defaults: Self.defaultSlots))
-    }
-}
-
-public struct MACDParams: Equatable, Hashable, Codable, Sendable {
-    public var fast: Int
-    public var slow: Int
-    public var signal: Int
-
-    public static let `default` = MACDParams(fast: 12, slow: 26, signal: 9)
-
-    public init(fast: Int, slow: Int, signal: Int) {
-        self.fast = fast
-        self.slow = slow
-        self.signal = signal
-    }
-
-    public func normalized() -> MACDParams {
-        let clampedFast = min(max(fast, 1), 499)
-        let clampedSlow = min(max(slow, clampedFast + 1), 500)
-        let clampedSignal = min(max(signal, 1), 500)
-        return MACDParams(fast: clampedFast, slow: clampedSlow, signal: clampedSignal)
-    }
-}
-
-public struct KDJParams: Equatable, Hashable, Codable, Sendable {
-    public var period: Int
-    public var kSmooth: Int
-    public var dSmooth: Int
-
-    public static let `default` = KDJParams(period: 9, kSmooth: 3, dSmooth: 3)
-
-    public init(period: Int, kSmooth: Int, dSmooth: Int) {
-        self.period = period
-        self.kSmooth = kSmooth
-        self.dSmooth = dSmooth
-    }
-
-    public func normalized() -> KDJParams {
-        KDJParams(
-            period: min(max(period, 1), 500),
-            kSmooth: min(max(kSmooth, 1), 100),
-            dSmooth: min(max(dSmooth, 1), 100)
-        )
-    }
-}
-
-public struct RSIParams: Equatable, Hashable, Codable, Sendable {
-    public var lines: [MovingAverageLineConfig]
-
-    public static let defaultSlots: [MovingAverageLineConfig] = [
-        MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 6, colorIndex: 0),
-        MovingAverageLineConfig(slotIndex: 1, isEnabled: true, period: 12, colorIndex: 1),
-        MovingAverageLineConfig(slotIndex: 2, isEnabled: true, period: 24, colorIndex: 4)
-    ]
-
-    public static let `default` = RSIParams(lines: defaultSlots)
-
-    public init(lines: [MovingAverageLineConfig]) {
-        self.lines = lines
-    }
-
-    public func normalized() -> RSIParams {
-        RSIParams(lines: ChartIndicatorConfig.normalizeSlots(lines, defaults: Self.defaultSlots))
-    }
-}
-
-public struct WRParams: Equatable, Hashable, Codable, Sendable {
-    public var lines: [MovingAverageLineConfig]
-
-    public static let defaultSlots: [MovingAverageLineConfig] = [
-        MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 6, colorIndex: 0),
-        MovingAverageLineConfig(slotIndex: 1, isEnabled: true, period: 10, colorIndex: 1)
-    ]
-
-    public static let `default` = WRParams(lines: defaultSlots)
-
-    public init(lines: [MovingAverageLineConfig]) {
-        self.lines = lines
-    }
-
-    public func normalized() -> WRParams {
-        WRParams(lines: ChartIndicatorConfig.normalizeSlots(lines, defaults: Self.defaultSlots))
-    }
-}
-
-public struct ATRParams: Equatable, Hashable, Codable, Sendable {
-    public var period: Int
-
-    public static let `default` = ATRParams(period: 14)
-
-    public init(period: Int) {
-        self.period = period
-    }
-
-    public func normalized() -> ATRParams {
-        ATRParams(period: min(max(period, 1), 500))
-    }
-}
-
-public struct OBVParams: Equatable, Hashable, Codable, Sendable {
-    public var maEnabled: Bool
-    public var maPeriod: Int
-
-    public static let `default` = OBVParams(maEnabled: true, maPeriod: 30)
-
-    public init(maEnabled: Bool, maPeriod: Int) {
-        self.maEnabled = maEnabled
-        self.maPeriod = maPeriod
-    }
-
-    public func normalized() -> OBVParams {
-        OBVParams(
-            maEnabled: maEnabled,
-            maPeriod: min(max(maPeriod, 1), 500)
-        )
-    }
+    public var displayName: String { Self.titles[self]?.display ?? rawValue.uppercased() }
+    public var shortTitle: String { Self.titles[self]?.short ?? rawValue.uppercased() }
 }
 
 public struct SubChartIndicatorParams: Equatable, Hashable, Codable, Sendable {
-    public var vol: VOLParams
-    public var macd: MACDParams
-    public var kdj: KDJParams
-    public var rsi: RSIParams
-    public var wr: WRParams
-    public var atr: ATRParams
-    public var obv: OBVParams
+    var box: IndicatorCoWBox<SubChartIndicatorStorage>
 
     public static let `default` = SubChartIndicatorParams(
-        vol: .default,
-        macd: .default,
-        kdj: .default,
-        rsi: .default,
-        wr: .default,
-        atr: .default,
-        obv: .default
+        vol: .default, macd: .default, kdj: .default, rsi: .default, wr: .default, atr: .default, obv: .default
     )
 
     public init(
@@ -313,26 +305,43 @@ public struct SubChartIndicatorParams: Equatable, Hashable, Codable, Sendable {
         rsi: RSIParams,
         wr: WRParams,
         atr: ATRParams,
-        obv: OBVParams
+        obv: OBVParams,
+        cci: CCIParams = .default,
+        dmi: DMIParams = .default,
+        bias: BIASParams = .default,
+        dma: DMAParams = .default,
+        trix: TRIXParams = .default,
+        mtm: MTMParams = .default,
+        roc: ROCParams = .default,
+        stochRSI: StochRSIParams = .default,
+        vr: VRParams = .default,
+        mfi: MFIParams = .default,
+        cmf: CMFParams = .default,
+        psy: PSYParams = .default,
+        arbr: ARBRParams = .default,
+        cr: CRParams = .default,
+        emv: EMVParams = .default
     ) {
-        self.vol = vol
-        self.macd = macd
-        self.kdj = kdj
-        self.rsi = rsi
-        self.wr = wr
-        self.atr = atr
-        self.obv = obv
+        self.box = IndicatorCoWBox(
+            SubChartIndicatorStorage(
+                vol: vol, macd: macd, kdj: kdj, rsi: rsi,
+                wr: wr, atr: atr, obv: obv, cci: cci,
+                dmi: dmi, bias: bias, dma: dma, trix: trix,
+                mtm: mtm, roc: roc, stochRSI: stochRSI, vr: vr,
+                mfi: mfi, cmf: cmf, psy: psy, arbr: arbr,
+                cr: cr, emv: emv
+            )
+        )
     }
 
     public func normalized() -> SubChartIndicatorParams {
         SubChartIndicatorParams(
-            vol: vol.normalized(),
-            macd: macd.normalized(),
-            kdj: kdj.normalized(),
-            rsi: rsi.normalized(),
-            wr: wr.normalized(),
-            atr: atr.normalized(),
-            obv: obv.normalized()
+            vol: vol.normalized(), macd: macd.normalized(), kdj: kdj.normalized(),
+            rsi: rsi.normalized(), wr: wr.normalized(), atr: atr.normalized(), obv: obv.normalized(),
+            cci: cci.normalized(), dmi: dmi.normalized(), bias: bias.normalized(), dma: dma.normalized(),
+            trix: trix.normalized(), mtm: mtm.normalized(), roc: roc.normalized(), stochRSI: stochRSI.normalized(),
+            vr: vr.normalized(), mfi: mfi.normalized(), cmf: cmf.normalized(), psy: psy.normalized(),
+            arbr: arbr.normalized(), cr: cr.normalized(), emv: emv.normalized()
         )
     }
 }
@@ -370,8 +379,26 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         [subChart1, subChart2].filter { $0 != .none }
     }
 
-    public var subChartCount: Int {
-        activeSubCharts.count
+    public var subChartCount: Int { activeSubCharts.count }
+
+    public static func normalizeColorIndex(_ raw: Int) -> Int {
+        IndicatorColorPalette.normalizedIndex(raw)
+    }
+
+    static func clampPeriod(_ value: Int, min lower: Int = minPeriod, max upper: Int = maxPeriod) -> Int {
+        min(max(value, lower), upper)
+    }
+
+    static func clampFinite(
+        _ value: Double,
+        min lower: Double,
+        max upper: Double,
+        fallback: Double,
+        scale: Double
+    ) -> Double {
+        let raw = value.isFinite ? value : fallback
+        let clamped = min(max(raw, lower), upper)
+        return (clamped * scale).rounded() / scale
     }
 
     public func normalized() -> ChartIndicatorConfig {
@@ -400,41 +427,44 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         var parts: [String] = []
         let maPeriods = main.effectiveMALines.map { "MA\($0.period)" }
         let emaPeriods = main.effectiveEMALines.map { "EMA\($0.period)" }
-        if !maPeriods.isEmpty {
-            parts.append(maPeriods.prefix(2).joined(separator: "/"))
-        }
-        if !emaPeriods.isEmpty {
-            parts.append(emaPeriods.prefix(2).joined(separator: "/"))
-        }
-        if main.effectiveBoll != nil {
-            parts.append("BOLL")
-        }
-        let mainText = parts.isEmpty ? "裸K" : parts.joined(separator: "·")
+        if !maPeriods.isEmpty { parts.append(maPeriods.prefix(2).joined(separator: "/")) }
+        if !emaPeriods.isEmpty { parts.append(emaPeriods.prefix(2).joined(separator: "/")) }
+        if !main.effectiveWMALines.isEmpty { parts.append("WMA") }
+        if !main.effectiveTEMALines.isEmpty { parts.append("TEMA") }
+        if !main.effectiveHMALines.isEmpty { parts.append("HMA") }
+        if main.effectiveBoll != nil { parts.append("BOLL") }
+        appendExtraOverlaySummaries(to: &parts)
+        let mainText = parts.isEmpty ? "裸K" : parts.prefix(3).joined(separator: "·")
         return "\(mainText) · \(subText)"
+    }
+
+    private func appendExtraOverlaySummaries(to parts: inout [String]) {
+        if main.effectiveBBI != nil { parts.append("BBI") }
+        if main.effectiveSAR != nil { parts.append("SAR") }
+        if main.effectiveSuperTrend != nil { parts.append("ST") }
+        if main.effectiveKC != nil { parts.append("KC") }
+        if main.effectiveDC != nil { parts.append("DC") }
+        if main.effectiveENV != nil { parts.append("ENV") }
+        if main.effectiveVWAP != nil { parts.append("VWAP") }
     }
 
     static func normalizeSlots(
         _ input: [MovingAverageLineConfig],
         defaults: [MovingAverageLineConfig]
     ) -> [MovingAverageLineConfig] {
-        var result: [MovingAverageLineConfig] = []
-        result.reserveCapacity(defaults.count)
-        for index in defaults.indices {
+        defaults.indices.map { index in
             let def = defaults[index]
-            if index < input.count {
-                let raw = input[index]
-                let clampedPeriod = min(max(raw.period, 1), 500)
-                let modColor = ((raw.colorIndex % 6) + 6) % 6
-                result.append(MovingAverageLineConfig(
-                    slotIndex: def.slotIndex,
-                    isEnabled: raw.isEnabled,
-                    period: clampedPeriod,
-                    colorIndex: modColor
-                ))
-            } else {
-                result.append(def)
-            }
+            guard index < input.count else { return def }
+            let raw = input[index]
+            return MovingAverageLineConfig(
+                slotIndex: def.slotIndex,
+                isEnabled: raw.isEnabled,
+                period: clampPeriod(raw.period),
+                colorIndex: normalizeColorIndex(raw.colorIndex),
+                customColorHex: IndicatorColorPalette.normalizeHex(raw.customColorHex),
+                lineWidth: raw.lineWidth,
+                dashStyle: raw.dashStyle
+            )
         }
-        return result
     }
 }

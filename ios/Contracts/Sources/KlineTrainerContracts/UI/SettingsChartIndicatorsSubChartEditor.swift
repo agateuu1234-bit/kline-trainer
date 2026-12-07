@@ -1,285 +1,91 @@
 import SwiftUI
 
-struct IndicatorLineSlotRow: View {
-    let prefix: String
-    let line: MovingAverageLineConfig
-    let enabled: Bool
-    let scheme: AppColorScheme
-    let onToggle: (Bool) -> Void
-    let onChangePeriod: (Int) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(IndicatorColorPalette.color(IndicatorColorPalette.slotColor(index: line.colorIndex, scheme: scheme)))
-                .frame(width: 9, height: 9)
-
-            Toggle(isOn: Binding(get: { line.isEnabled }, set: { onToggle($0) })) {
-                Text("\(prefix)\(line.period)")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-            }
-            .toggleStyle(.switch)
-            .disabled(!enabled)
-
-            Stepper(
-                value: Binding(get: { line.period }, set: { onChangePeriod($0) }),
-                in: ChartIndicatorConfig.periodRange
-            ) {
-                EmptyView()
-            }
-            .labelsHidden()
-            .disabled(!enabled)
-        }
-        .padding(.vertical, 2)
-    }
-}
-
-struct IndicatorIntStepperRow: View {
-    let title: String
-    let value: Int
-    let range: ClosedRange<Int>
-    let enabled: Bool
-    let onChange: (Int) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-            Spacer()
-            Text("\(value)")
-                .font(.system(size: 13, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                .frame(minWidth: 32, alignment: .trailing)
-            Stepper(
-                title,
-                value: Binding(get: { value }, set: { onChange($0) }),
-                in: range
-            )
-            .labelsHidden()
-            .disabled(!enabled)
-        }
-    }
-}
-
+/// 副图 22 项指标参数与样式编辑器（量能 + 趋势与均线差分组；其余分组见 Extra）。
 struct SettingsChartIndicatorsSubChartEditor: View {
+    let type: SubChartIndicatorType
     let config: ChartIndicatorConfig
     let enabled: Bool
     let scheme: AppColorScheme
-    let compact: Bool
-    let onMutate: ((inout ChartIndicatorConfig) -> Void) -> Void
+    let onMutate: (@escaping (inout ChartIndicatorConfig) -> Void) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
-            slotPickerRow(
-                title: "副图 1",
-                selection: config.subChart1,
-                onSelect: { newType in onMutate { $0.subChart1 = newType } }
-            )
-            slotPickerRow(
-                title: "副图 2",
-                selection: config.subChart2,
-                onSelect: { newType in onMutate { $0.subChart2 = newType } }
-            )
-
-            Text(config.layoutRatioSummary())
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
-
-            let activeUnique = uniqueActiveTypes
-            if !activeUnique.isEmpty {
-                Divider()
-                ForEach(activeUnique, id: \.self) { type in
-                    subChartParamsSection(for: type)
-                }
-            }
+        switch IndicatorRegistry.descriptor(for: type)?.category {
+        case .volumeEnergy:
+            volumeEnergyEditor
+        case .trendMomentum:
+            trendMomentumEditor
+        case .oscillator:
+            SubChartOscillatorEditor(type: type, config: config, enabled: enabled, scheme: scheme, onMutate: onMutate)
+        case .sentiment:
+            SubChartSentimentEditor(type: type, config: config, enabled: enabled, scheme: scheme, onMutate: onMutate)
+        default:
+            EmptyView()
         }
     }
 }
 
 private extension SettingsChartIndicatorsSubChartEditor {
-    var uniqueActiveTypes: [SubChartIndicatorType] {
-        var seen: Set<SubChartIndicatorType> = []
-        var result: [SubChartIndicatorType] = []
-        for item in [config.subChart1, config.subChart2] where item != .none {
-            if seen.insert(item).inserted {
-                result.append(item)
-            }
-        }
-        return result
-    }
-
-    func slotPickerRow(
-        title: String,
-        selection: SubChartIndicatorType,
-        onSelect: @escaping (SubChartIndicatorType) -> Void
-    ) -> some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-            Spacer()
-            Picker(title, selection: Binding(get: { selection }, set: { onSelect($0) })) {
-                ForEach(SubChartIndicatorType.allCases) { option in
-                    Text(option.displayName).tag(option)
-                }
-            }
-            .pickerStyle(.menu)
-            .disabled(!enabled)
-        }
-    }
-
     @ViewBuilder
-    func subChartParamsSection(for type: SubChartIndicatorType) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("\(type.displayName) 参数")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            subChartParamsBody(for: type)
-        }
-        .padding(10)
-        .background(
-            HomeSurfaceTheme.mutedBackground(for: colorScheme).opacity(0.45),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-    }
-
-    @ViewBuilder
-    func subChartParamsBody(for type: SubChartIndicatorType) -> some View {
+    var volumeEnergyEditor: some View {
         switch type {
-        case .none:
-            EmptyView()
         case .vol:
             volEditor
-        case .macd:
-            macdEditor
-        case .kdj:
-            kdjEditor
-        case .rsi:
-            rsiEditor
-        case .wr:
-            wrEditor
-        case .atr:
-            atrEditor
         case .obv:
             obvEditor
+        case .vr:
+            vrEditor
+        case .mfi:
+            mfiEditor
+        case .cmf:
+            cmfEditor
+        case .emv:
+            emvEditor
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    var trendMomentumEditor: some View {
+        switch type {
+        case .macd:
+            macdEditor
+        case .atr:
+            atrEditor
+        case .dmi:
+            dmiEditor
+        case .dma:
+            dmaEditor
+        case .trix:
+            trixEditor
+        case .mtm:
+            mtmEditor
+        default:
+            EmptyView()
         }
     }
 
     var volEditor: some View {
-        ForEach(config.subChartParams.vol.maLines.indices, id: \.self) { idx in
-            let line = config.subChartParams.vol.maLines[idx]
-            IndicatorLineSlotRow(
-                prefix: "MA",
-                line: line,
-                enabled: enabled,
-                scheme: scheme,
-                onToggle: { isOn in onMutate { $0.subChartParams.vol.maLines[idx].isEnabled = isOn } },
-                onChangePeriod: { period in onMutate { $0.subChartParams.vol.maLines[idx].period = period } }
-            )
+        IndicatorSlotGroupEditor(
+            prefix: "MA",
+            lines: config.subChartParams.vol.maLines,
+            enabled: enabled,
+            scheme: scheme
+        ) { idx, mutate in
+            onMutate { mutate(&$0.subChartParams.vol.maLines[idx]) }
         }
-    }
-
-    var macdEditor: some View {
-        VStack(spacing: 6) {
-            IndicatorIntStepperRow(
-                title: "快线 Fast",
-                value: config.subChartParams.macd.fast,
-                range: 1...499,
-                enabled: enabled
-            ) { val in onMutate { $0.subChartParams.macd.fast = val } }
-            IndicatorIntStepperRow(
-                title: "慢线 Slow",
-                value: config.subChartParams.macd.slow,
-                range: max(2, config.subChartParams.macd.fast + 1)...500,
-                enabled: enabled
-            ) { val in onMutate { $0.subChartParams.macd.slow = val } }
-            IndicatorIntStepperRow(
-                title: "信号 Signal",
-                value: config.subChartParams.macd.signal,
-                range: ChartIndicatorConfig.periodRange,
-                enabled: enabled
-            ) { val in onMutate { $0.subChartParams.macd.signal = val } }
-        }
-    }
-
-    var kdjEditor: some View {
-        VStack(spacing: 6) {
-            IndicatorIntStepperRow(
-                title: "周期 N",
-                value: config.subChartParams.kdj.period,
-                range: ChartIndicatorConfig.periodRange,
-                enabled: enabled
-            ) { val in onMutate { $0.subChartParams.kdj.period = val } }
-            IndicatorIntStepperRow(
-                title: "K 平滑 M1",
-                value: config.subChartParams.kdj.kSmooth,
-                range: 1...100,
-                enabled: enabled
-            ) { val in onMutate { $0.subChartParams.kdj.kSmooth = val } }
-            IndicatorIntStepperRow(
-                title: "D 平滑 M2",
-                value: config.subChartParams.kdj.dSmooth,
-                range: 1...100,
-                enabled: enabled
-            ) { val in onMutate { $0.subChartParams.kdj.dSmooth = val } }
-        }
-    }
-
-    var rsiEditor: some View {
-        ForEach(config.subChartParams.rsi.lines.indices, id: \.self) { idx in
-            let line = config.subChartParams.rsi.lines[idx]
-            IndicatorLineSlotRow(
-                prefix: "RSI",
-                line: line,
-                enabled: enabled,
-                scheme: scheme,
-                onToggle: { isOn in onMutate { $0.subChartParams.rsi.lines[idx].isEnabled = isOn } },
-                onChangePeriod: { period in onMutate { $0.subChartParams.rsi.lines[idx].period = period } }
-            )
-        }
-    }
-
-    var wrEditor: some View {
-        ForEach(config.subChartParams.wr.lines.indices, id: \.self) { idx in
-            let line = config.subChartParams.wr.lines[idx]
-            IndicatorLineSlotRow(
-                prefix: "WR",
-                line: line,
-                enabled: enabled,
-                scheme: scheme,
-                onToggle: { isOn in onMutate { $0.subChartParams.wr.lines[idx].isEnabled = isOn } },
-                onChangePeriod: { period in onMutate { $0.subChartParams.wr.lines[idx].period = period } }
-            )
-        }
-    }
-
-    var atrEditor: some View {
-        IndicatorIntStepperRow(
-            title: "ATR 周期",
-            value: config.subChartParams.atr.period,
-            range: ChartIndicatorConfig.periodRange,
-            enabled: enabled
-        ) { val in onMutate { $0.subChartParams.atr.period = val } }
     }
 
     var obvEditor: some View {
-        VStack(spacing: 6) {
+        let obv = config.subChartParams.obv
+        let currentMAEnabled = obv.maEnabled
+        let mutate = onMutate
+        return VStack(spacing: 8) {
             Toggle(isOn: Binding(
-                get: { config.subChartParams.obv.maEnabled },
-                set: { isOn in onMutate { $0.subChartParams.obv.maEnabled = isOn } }
+                get: { currentMAEnabled },
+                set: { isOn in mutate { $0.subChartParams.obv.maEnabled = isOn } }
             )) {
                 Text("OBV 均线")
                     .font(.system(size: 13))
@@ -287,13 +93,238 @@ private extension SettingsChartIndicatorsSubChartEditor {
             }
             .disabled(!enabled)
 
-            if config.subChartParams.obv.maEnabled {
-                IndicatorIntStepperRow(
+            if obv.maEnabled {
+                IndicatorNumericInputRow(
                     title: "均线周期",
-                    value: config.subChartParams.obv.maPeriod,
+                    value: obv.maPeriod,
                     range: ChartIndicatorConfig.periodRange,
                     enabled: enabled
                 ) { val in onMutate { $0.subChartParams.obv.maPeriod = val } }
+            }
+            Divider()
+            IndicatorLineStyleRow(title: "OBV 线样式", style: obv.obvStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.obv.obvStyle = style }
+            }
+            IndicatorLineStyleRow(title: "均线样式", style: obv.maStyle, scheme: scheme, enabled: enabled && obv.maEnabled) { style in
+                onMutate { $0.subChartParams.obv.maStyle = style }
+            }
+        }
+    }
+
+    var vrEditor: some View {
+        let vr = config.subChartParams.vr
+        let minTwoRange = 2...ChartIndicatorConfig.maxPeriod
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "周期 N", value: vr.period, range: minTwoRange, enabled: enabled) { val in
+                onMutate { $0.subChartParams.vr.period = val }
+            }
+            IndicatorNumericInputRow(
+                title: "均线周期 M",
+                value: vr.maPeriod,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in
+                onMutate { $0.subChartParams.vr.maPeriod = val }
+            }
+            Divider()
+            IndicatorLineStyleRow(title: "VR 线样式", style: vr.vrStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.vr.vrStyle = style }
+            }
+            IndicatorLineStyleRow(title: "MAVR 样式", style: vr.maStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.vr.maStyle = style }
+            }
+        }
+    }
+
+    var mfiEditor: some View {
+        let mfi = config.subChartParams.mfi
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "周期 N", value: mfi.period, range: 2...ChartIndicatorConfig.maxPeriod, enabled: enabled) { val in
+                onMutate { $0.subChartParams.mfi.period = val }
+            }
+            Divider()
+            IndicatorLineStyleRow(title: "MFI 线样式", style: mfi.lineStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.mfi.lineStyle = style }
+            }
+        }
+    }
+
+    var cmfEditor: some View {
+        let cmf = config.subChartParams.cmf
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "周期 N", value: cmf.period, range: 2...ChartIndicatorConfig.maxPeriod, enabled: enabled) { val in
+                onMutate { $0.subChartParams.cmf.period = val }
+            }
+            Divider()
+            IndicatorLineStyleRow(title: "CMF 线样式", style: cmf.lineStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.cmf.lineStyle = style }
+            }
+        }
+    }
+
+    var emvEditor: some View {
+        let emv = config.subChartParams.emv
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "周期 N", value: emv.period, range: 2...ChartIndicatorConfig.maxPeriod, enabled: enabled) { val in
+                onMutate { $0.subChartParams.emv.period = val }
+            }
+            IndicatorNumericInputRow(
+                title: "均线周期 M",
+                value: emv.maPeriod,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in onMutate { $0.subChartParams.emv.maPeriod = val } }
+            Divider()
+            IndicatorLineStyleRow(title: "EMV 线样式", style: emv.emvStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.emv.emvStyle = style }
+            }
+            IndicatorLineStyleRow(title: "MAEMV 样式", style: emv.maStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.emv.maStyle = style }
+            }
+        }
+    }
+
+    var macdEditor: some View {
+        let macd = config.subChartParams.macd
+        let fastRange = ChartIndicatorConfig.minPeriod...499
+        let slowRange = max(2, macd.fast + 1)...ChartIndicatorConfig.maxPeriod
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "快线 Fast", value: macd.fast, range: fastRange, enabled: enabled) { val in
+                onMutate { $0.subChartParams.macd.fast = val }
+            }
+            IndicatorNumericInputRow(title: "慢线 Slow", value: macd.slow, range: slowRange, enabled: enabled) { val in
+                onMutate { $0.subChartParams.macd.slow = val }
+            }
+            IndicatorNumericInputRow(
+                title: "信号 Signal",
+                value: macd.signal,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in onMutate { $0.subChartParams.macd.signal = val } }
+            Divider()
+            IndicatorLineStyleRow(title: "DIF 线样式", style: macd.difStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.macd.difStyle = style }
+            }
+            IndicatorLineStyleRow(title: "DEA 线样式", style: macd.deaStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.macd.deaStyle = style }
+            }
+        }
+    }
+
+    var atrEditor: some View {
+        let atr = config.subChartParams.atr
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(
+                title: "ATR 周期",
+                value: atr.period,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in onMutate { $0.subChartParams.atr.period = val } }
+            Divider()
+            IndicatorLineStyleRow(title: "ATR 线样式", style: atr.lineStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.atr.lineStyle = style }
+            }
+        }
+    }
+
+    var dmiEditor: some View {
+        let dmi = config.subChartParams.dmi
+        let range = 2...ChartIndicatorConfig.maxPeriod
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "DI 周期", value: dmi.diPeriod, range: range, enabled: enabled) { val in
+                onMutate { $0.subChartParams.dmi.diPeriod = val }
+            }
+            IndicatorNumericInputRow(title: "ADX 周期", value: dmi.adxPeriod, range: range, enabled: enabled) { val in
+                onMutate { $0.subChartParams.dmi.adxPeriod = val }
+            }
+            Divider()
+            IndicatorLineStyleRow(title: "+DI 样式", style: dmi.pdiStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.dmi.pdiStyle = style }
+            }
+            IndicatorLineStyleRow(title: "-DI 样式", style: dmi.mdiStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.dmi.mdiStyle = style }
+            }
+            IndicatorLineStyleRow(title: "ADX 样式", style: dmi.adxStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.dmi.adxStyle = style }
+            }
+            IndicatorLineStyleRow(title: "ADXR 样式", style: dmi.adxrStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.dmi.adxrStyle = style }
+            }
+        }
+    }
+
+    var dmaEditor: some View {
+        let dma = config.subChartParams.dma
+        let shortRange = ChartIndicatorConfig.minPeriod...499
+        let longRange = max(2, dma.shortPeriod + 1)...ChartIndicatorConfig.maxPeriod
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "短期周期", value: dma.shortPeriod, range: shortRange, enabled: enabled) { val in
+                onMutate { $0.subChartParams.dma.shortPeriod = val }
+            }
+            IndicatorNumericInputRow(title: "长期周期", value: dma.longPeriod, range: longRange, enabled: enabled) { val in
+                onMutate { $0.subChartParams.dma.longPeriod = val }
+            }
+            IndicatorNumericInputRow(
+                title: "信号周期",
+                value: dma.signalPeriod,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in onMutate { $0.subChartParams.dma.signalPeriod = val } }
+            Divider()
+            IndicatorLineStyleRow(title: "DIF 样式", style: dma.difStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.dma.difStyle = style }
+            }
+            IndicatorLineStyleRow(title: "AMA 样式", style: dma.amaStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.dma.amaStyle = style }
+            }
+        }
+    }
+
+    var trixEditor: some View {
+        let trix = config.subChartParams.trix
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(
+                title: "周期 N",
+                value: trix.period,
+                range: 2...ChartIndicatorConfig.maxPeriod,
+                enabled: enabled
+            ) { val in
+                onMutate { $0.subChartParams.trix.period = val }
+            }
+            IndicatorNumericInputRow(
+                title: "信号周期 M",
+                value: trix.signalPeriod,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in onMutate { $0.subChartParams.trix.signalPeriod = val } }
+            Divider()
+            IndicatorLineStyleRow(title: "TRIX 样式", style: trix.trixStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.trix.trixStyle = style }
+            }
+            IndicatorLineStyleRow(title: "TRMA 样式", style: trix.trmaStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.trix.trmaStyle = style }
+            }
+        }
+    }
+
+    var mtmEditor: some View {
+        let mtm = config.subChartParams.mtm
+        return VStack(spacing: 8) {
+            IndicatorNumericInputRow(title: "周期 N", value: mtm.period, range: ChartIndicatorConfig.periodRange, enabled: enabled) { val in
+                onMutate { $0.subChartParams.mtm.period = val }
+            }
+            IndicatorNumericInputRow(
+                title: "均线周期 M",
+                value: mtm.maPeriod,
+                range: ChartIndicatorConfig.periodRange,
+                enabled: enabled
+            ) { val in onMutate { $0.subChartParams.mtm.maPeriod = val } }
+            Divider()
+            IndicatorLineStyleRow(title: "MTM 样式", style: mtm.mtmStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.mtm.mtmStyle = style }
+            }
+            IndicatorLineStyleRow(title: "MAMTM 样式", style: mtm.maStyle, scheme: scheme, enabled: enabled) { style in
+                onMutate { $0.subChartParams.mtm.maStyle = style }
             }
         }
     }

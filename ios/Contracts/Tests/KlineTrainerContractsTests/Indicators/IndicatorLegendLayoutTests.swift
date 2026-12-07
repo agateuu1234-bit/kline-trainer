@@ -63,17 +63,307 @@ struct IndicatorLegendLayoutTests {
         #expect(richLegend.mainItems.contains(where: { $0.text.hasPrefix("UPPER:") }))
     }
 
-    @Test("SubChartAxisLayout 为 KDJ(20/80)、RSI(30/70)、WR(-20/-80)、MACD(0) 生成参考线与刻度")
+    @Test("SubChartAxisLayout 为 KDJ(20/50/80)、RSI(30/70)、WR(20/80)、MACD(0) 生成参考线与刻度")
     func subChartAxisReferenceLines() {
         let frame = CGRect(x: 0, y: 200, width: 320, height: 100)
-        let kdjLines = SubChartAxisLayout.referenceLines(for: .kdj, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
-        #expect(kdjLines.map(\.label) == ["20", "80"])
+        let kdjLines = SubChartAxisLayout.referenceLines(
+            for: .kdj, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2
+        )
+        #expect(kdjLines.map(\.label) == ["20", "50", "80"])
         #expect(kdjLines.allSatisfy { $0.y >= frame.minY && $0.y <= frame.maxY })
 
-        let rsiLines = SubChartAxisLayout.referenceLines(for: .rsi, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
+        let rsiLines = SubChartAxisLayout.referenceLines(
+            for: .rsi, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2
+        )
         #expect(rsiLines.map(\.label) == ["30", "70"])
 
-        let wrLines = SubChartAxisLayout.referenceLines(for: .wr, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2)
+        let wrLines = SubChartAxisLayout.referenceLines(
+            for: .wr, frame: frame, range: .make(values: [], fallback: 0...100), displayScale: 2
+        )
         #expect(wrLines.map(\.label) == ["20", "80"])
+    }
+
+    private func makeLegendCandles(count: Int = 80) -> [KLineCandle] {
+        (0..<count).map { i in
+            let close = i < 40 ? (100.0 - Double(i) * 0.4) : (84.0 + Double(i - 40) * 0.8)
+            return KLineCandle(
+                period: .m3,
+                datetime: Int64(i) * 180,
+                open: close - 0.3,
+                high: close + 1.5,
+                low: close - 1.5,
+                close: close,
+                volume: 1000 + Int64(i * 25),
+                amount: nil,
+                ma66: nil,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: i,
+                endGlobalIndex: i
+            )
+        }
+    }
+
+    @Test("全量 13 主图图例文本格式化与单一色彩真相")
+    func all13MainIndicatorsLegendFormattingAndSingleColorTruth() {
+        let candles = makeLegendCandles()
+        let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 600, height: 500), subChartCount: 2)
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.maLines[0].isEnabled = true
+        cfg.main.emaLines[0].isEnabled = true
+        cfg.main.wmaLines[0].isEnabled = true
+        cfg.main.temaLines[0].isEnabled = true
+        cfg.main.hmaLines[0].isEnabled = true
+        cfg.main.boll = BOLLConfig(
+            isEnabled: true, period: 20, multiplier: 2.0,
+            upperStyle: .default(colorIndex: 11), midStyle: .default(colorIndex: 12), lowerStyle: .default(colorIndex: 13)
+        )
+        cfg.main.bbi = BBIConfig(isEnabled: true, lineStyle: .default(colorIndex: 14))
+        cfg.main.sar = SARConfig(
+            isEnabled: true,
+            pointStyle: IndicatorPointStyle(bullishColorIndex: 7, bearishColorIndex: 9, sizeTier: .medium)
+        )
+        cfg.main.superTrend = SuperTrendConfig(
+            isEnabled: true, atrPeriod: 10, multiplier: 2.0,
+            upStyle: .default(colorIndex: 8), downStyle: .default(colorIndex: 10)
+        )
+        cfg.main.kc = KCConfig(
+            isEnabled: true, emaPeriod: 10, atrPeriod: 10, multiplier: 2.0,
+            upperStyle: .default(colorIndex: 3), midStyle: .default(colorIndex: 4), lowerStyle: .default(colorIndex: 5)
+        )
+        cfg.main.dc = DCConfig(isEnabled: true, period: 10, upperStyle: .default(colorIndex: 6))
+        cfg.main.env = ENVConfig(isEnabled: true, period: 10, shiftPercent: 5.0, lowerStyle: .default(colorIndex: 15))
+        cfg.main.vwap = VWAPConfig(isEnabled: true, mode: .rolling, rollingPeriod: 10, lineStyle: .default(colorIndex: 2))
+
+        let snap = IndicatorCalculator.computeAll(candles[...], config: cfg)
+        let focus = candles.count - 1
+        let legend = IndicatorLegendLayout.build(config: cfg, snapshot: snap, focusIndex: focus, panelFrames: frames)
+        for prefix in ["MA5:", "EMA12:", "WMA5:", "TEMA12:", "HMA9:", "UPPER:", "MID:", "LOWER:",
+                       "BBI:", "SAR:", "SuperTrend:", "KC_U:", "DC_U:", "ENV_L:", "VWAP:"] {
+            #expect(legend.mainItems.contains { $0.text.hasPrefix(prefix) }, "缺少主图图例前缀 \(prefix)")
+        }
+        #expect(legend.mainItems.first { $0.text.hasPrefix("UPPER:") }?.colorRole == .slot(11))
+        #expect(legend.mainItems.first { $0.text.hasPrefix("MID:") }?.colorRole == .slot(12))
+        #expect(legend.mainItems.first { $0.text.hasPrefix("LOWER:") }?.colorRole == .slot(13))
+        #expect(legend.mainItems.first { $0.text.hasPrefix("BBI:") }?.colorRole == .slot(14))
+        #expect(legend.mainItems.first { $0.text.hasPrefix("VWAP:") }?.colorRole == .slot(2))
+        let expectedSAR: IndicatorColorRole = (snap.sar?.points[focus].isBullish ?? true) ? .slot(7) : .slot(9)
+        #expect(legend.mainItems.first { $0.text.hasPrefix("SAR:") }?.colorRole == expectedSAR)
+        let expectedST: IndicatorColorRole = (snap.superTrend?.isBullish[focus] ?? true) ? .slot(8) : .slot(10)
+        #expect(legend.mainItems.first { $0.text.hasPrefix("SuperTrend:") }?.colorRole == expectedST)
+    }
+
+    @Test("全量 22 副图图例文本格式化与单一色彩真相")
+    func all22SubChartsLegendFormattingAndSingleColorTruth() {
+        let candles = makeLegendCandles()
+        let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 600, height: 500), subChartCount: 2)
+        var cfg = ChartIndicatorConfig.default
+        cfg.subChartParams.macd.difStyle = .default(colorIndex: 11)
+        cfg.subChartParams.macd.deaStyle = .default(colorIndex: 12)
+        cfg.subChartParams.kdj.kStyle = .default(colorIndex: 9)
+        cfg.subChartParams.atr.lineStyle = .default(colorIndex: 13)
+        cfg.subChartParams.obv.obvStyle = .default(colorIndex: 14)
+        cfg.subChartParams.cci.lineStyle = .default(colorIndex: 7)
+        cfg.subChartParams.dmi.pdiStyle = .default(colorIndex: 8)
+        cfg.subChartParams.stochRSI.kStyle = .default(colorIndex: 10)
+        cfg.subChartParams.vr.vrStyle = .default(colorIndex: 15)
+
+        let focus = candles.count - 1
+        let allSubs = SubChartIndicatorType.allCases.filter { $0 != .none }
+        #expect(allSubs.count == 22)
+        for subType in allSubs {
+            cfg.subChart1 = subType
+            cfg.subChart2 = .none
+            let subSnap = IndicatorCalculator.computeAll(candles[...], config: cfg)
+            let legend = IndicatorLegendLayout.build(config: cfg, snapshot: subSnap, focusIndex: focus, panelFrames: frames)
+            #expect(legend.subChartRows.count == 1)
+            let items = legend.subChartRows[0].items
+            #expect(items.contains { $0.text.contains(":") }, "\(subType) 副图图例须输出带数值的紧凑项")
+            assertExpectedSubColor(subType: subType, items: items)
+        }
+    }
+
+    private func assertExpectedSubColor(subType: SubChartIndicatorType, items: [IndicatorLegendItem]) {
+        switch subType {
+        case .macd:
+            #expect(items.first { $0.text.hasPrefix("DIF:") }?.colorRole == .slot(11))
+            #expect(items.first { $0.text.hasPrefix("DEA:") }?.colorRole == .slot(12))
+        case .kdj:
+            #expect(items.first { $0.text.hasPrefix("K:") }?.colorRole == .slot(9))
+        case .atr:
+            #expect(items.first?.colorRole == .slot(13))
+        case .obv:
+            #expect(items.first?.colorRole == .slot(14))
+        case .cci:
+            #expect(items.first?.colorRole == .slot(7))
+        case .dmi:
+            #expect(items.first { $0.text.hasPrefix("+DI:") }?.colorRole == .slot(8))
+        case .stochRSI:
+            #expect(items.first { $0.text.hasPrefix("K:") }?.colorRole == .slot(10))
+        case .vr:
+            #expect(items.first { $0.text.hasPrefix("VR:") }?.colorRole == .slot(15))
+        default:
+            break
+        }
+    }
+
+    @Test("measureTextWidth 按 ASCII(0.72) 与 CJK(1.22) 确定性估算宽度")
+    func measureTextWidthDeterministic() {
+        #expect(abs(IndicatorLegendLayout.measureTextWidth("MA5:100.00", fontSize: 10) - 72.0) < 1e-6)
+        #expect(abs(IndicatorLegendLayout.measureTextWidth("裸K", fontSize: 10) - 19.4) < 1e-6)
+        #expect(abs(IndicatorLegendLayout.measureTextWidth("布林:100.25", fontSize: 10) - 74.8) < 1e-6)
+        #expect(IndicatorLegendLayout.measureTextWidth("", fontSize: 10) == 0)
+        #expect(IndicatorLegendLayout.measureTextWidth("ABC", fontSize: 0) == 0)
+    }
+
+    @Test("窄屏 320pt 多行折行：第 0 行预留 52pt 周期角标，第 1 行全宽，收起最多 2 行并追加 +N 徽标")
+    func narrow320WrappingCollapsedCapsAtTwoRowsWithOverflowBadge() {
+        let items = (1...10).map { i in
+            IndicatorLegendItem(text: "MA\(i * 5):1234.56", colorRole: .slot(i))
+        }
+        let mainFrame = CGRect(x: 0, y: 0, width: 320, height: 300)
+        let band = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
+        )
+        #expect(band.rows.count == 2)
+        #expect(band.hasOverflow)
+        #expect(!band.isExpanded)
+        #expect(band.safeBandHeight == 37)
+        #expect(band.rows[0].frame.maxX <= 320 - 52)
+        #expect(band.rows[1].frame.maxX <= 320 - 8)
+
+        let row0Used = Self.rowTextWidth(band.rows[0].items)
+        let row1Used = Self.rowTextWidth(band.rows[1].items)
+        #expect(row0Used <= band.rows[0].frame.width)
+        #expect(row1Used <= band.rows[1].frame.width)
+        #expect(band.rows[0].items.count < band.rows[1].items.count + 1)
+
+        let badge = band.rows[1].items.last
+        #expect(badge?.text.hasPrefix("+") == true)
+        let hiddenCount = Int(badge?.text.dropFirst() ?? "") ?? 0
+        #expect(hiddenCount > 0)
+        #expect(band.rows[0].items.count + band.rows[1].items.count - 1 + hiddenCount == items.count)
+    }
+
+    @Test("紧凑 140pt 降为 1 行、极小 60pt 钳位 <= 13pt、裸K 保留 1 行安全带")
+    func compact140AndTiny60AndNakedModeBand() {
+        let items = (1...8).map { i in
+            IndicatorLegendItem(text: "MA\(i * 5):100.00", colorRole: .slot(i))
+        }
+        let compactFrame = CGRect(x: 0, y: 0, width: 320, height: 140)
+        let compact = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: compactFrame, expanded: false, hasPeriodLabel: true
+        )
+        #expect(compact.rows.count == 1)
+        #expect(compact.safeBandHeight == 21)
+        #expect(compact.safeBandHeight <= floor(compactFrame.height * 0.22))
+        #expect(compact.hasOverflow)
+        #expect(compact.rows[0].items.last?.text.hasPrefix("+") == true)
+        #expect(Self.rowTextWidth(compact.rows[0].items) <= compact.rows[0].frame.width)
+
+        let tinyFrame = CGRect(x: 0, y: 0, width: 320, height: 60)
+        let tiny = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: tinyFrame, expanded: false, hasPeriodLabel: true
+        )
+        #expect(tiny.safeBandHeight <= 13)
+        #expect(tinyFrame.height - tiny.safeBandHeight >= tinyFrame.height * 0.78)
+
+        var naked = ChartIndicatorConfig.default
+        naked.main.nakedMode = true
+        let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 320, height: 400), subChartCount: 0)
+        let nakedLegend = IndicatorLegendLayout.build(
+            config: naked, snapshot: .empty, focusIndex: 0, panelFrames: frames
+        )
+        #expect(nakedLegend.mainSafeBandHeight == 21)
+        #expect(nakedLegend.mainRows.count == 1)
+        #expect(!nakedLegend.hasMainOverflow)
+        #expect(nakedLegend.mainRows[0].frame.maxX <= frames.mainChart.maxX - 52)
+    }
+
+    @Test("展开态不变量：mainSafeBandHeight 不变，mainRows 含全部折行，mainHitRect 覆盖展开浮层")
+    func expandedOverlayPreservesSafeBandHeightAndCoversAllRows() {
+        let items = (1...10).map { i in
+            IndicatorLegendItem(text: "EMA\(i * 5):1234.56", colorRole: .slot(i))
+        }
+        for height: CGFloat in [140, 360] {
+            let mainFrame = CGRect(x: 0, y: 0, width: 320, height: height)
+            let collapsed = IndicatorLegendLayout.resolveMainBand(
+                items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
+            )
+            let expanded = IndicatorLegendLayout.resolveMainBand(
+                items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
+            )
+            #expect(expanded.safeBandHeight == collapsed.safeBandHeight)
+            #expect(expanded.isExpanded)
+            #expect(expanded.hasOverflow)
+            #expect(expanded.rows.count > collapsed.rows.count)
+            #expect(expanded.rows.flatMap(\.items) == items)
+            #expect(expanded.hitRect.height > expanded.safeBandHeight)
+            for row in expanded.rows {
+                #expect(expanded.hitRect.contains(row.frame))
+                #expect(row.frame.maxX <= mainFrame.maxX - 52)
+            }
+        }
+    }
+
+    private static func rowTextWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
+        guard !items.isEmpty else { return 0 }
+        let widths = items.map { IndicatorLegendLayout.measureTextWidth($0.text, fontSize: 10) }
+        return widths.reduce(0, +) + CGFloat(max(0, items.count - 1)) * 8
+    }
+
+    @Test("紧凑 320x120 面板展开态 25 项折成 13 行：全部行预留角标宽度、maxExpandedScrollOffset > 0、mainPlotFrame 不变")
+    func compact320x120ExpandedLegendScrollOffsetAndMainPlotFrameInvariance() {
+        let items = (1...25).map { i in
+            let code = String(format: "%03d", i)
+            return IndicatorLegendItem(text: "EMA\(code):100.00", colorRole: .slot(i))
+        }
+        let mainFrame = CGRect(x: 0, y: 0, width: 320, height: 120)
+        let collapsed = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
+        )
+        let expandedCompact = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
+        )
+        #expect(expandedCompact.isExpanded)
+        #expect(expandedCompact.rows.count == 13)
+        #expect(expandedCompact.rows.allSatisfy { $0.frame.maxX <= mainFrame.maxX - 52 })
+        #expect(expandedCompact.safeBandHeight == collapsed.safeBandHeight)
+        let collapsedPlot = CGRect(
+            x: mainFrame.minX,
+            y: mainFrame.minY + collapsed.safeBandHeight,
+            width: mainFrame.width,
+            height: max(1, mainFrame.height - collapsed.safeBandHeight)
+        )
+        let expandedPlot = CGRect(
+            x: mainFrame.minX,
+            y: mainFrame.minY + expandedCompact.safeBandHeight,
+            width: mainFrame.width,
+            height: max(1, mainFrame.height - expandedCompact.safeBandHeight)
+        )
+        #expect(collapsedPlot == expandedPlot)
+        #expect(expandedCompact.hitRect.height == 120)
+        let maxScrollCompact = IndicatorLegendLayout.maxExpandedScrollOffset(
+            rows: expandedCompact.rows, hitRect: expandedCompact.hitRect
+        )
+        #expect(maxScrollCompact > 0)
+        let lastRowMaxY = expandedCompact.rows.last?.frame.maxY ?? 0
+        #expect(lastRowMaxY > expandedCompact.hitRect.maxY)
+        #expect(abs((lastRowMaxY - maxScrollCompact) - (expandedCompact.hitRect.maxY - 3)) < 1e-6)
+
+        let expandedWithCanvasCap = IndicatorLegendLayout.resolveMainBand(
+            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true, expandedMaxHeight: 220
+        )
+        #expect(expandedWithCanvasCap.safeBandHeight == collapsed.safeBandHeight)
+        #expect(expandedWithCanvasCap.rows.count == 13)
+        #expect(expandedWithCanvasCap.rows.allSatisfy { $0.frame.maxX <= mainFrame.maxX - 52 })
+        #expect(expandedWithCanvasCap.hitRect.height == 213)
+        #expect(IndicatorLegendLayout.maxExpandedScrollOffset(
+            rows: expandedWithCanvasCap.rows, hitRect: expandedWithCanvasCap.hitRect
+        ) == 0)
     }
 }

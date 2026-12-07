@@ -45,7 +45,7 @@ extension KLineView {
             cursorPrice: mapper.yToPrice(p.y),
             snappedX: resolved.lines.vertical.from.x,
             mainChartMidX: frames.mainChart.midX)
-        drawSidebar(ctx: ctx, content: content, panelFrame: frames.mainChart)
+        drawSidebar(ctx: ctx, content: content, panelFrame: viewport.mainChartFrame)
     }
 
     /// RFC-C 悬浮信息卡：半透明圆角卡 + 字段行（颜色 up=红/down=绿/flat=白/neutral=黄）。
@@ -111,7 +111,7 @@ extension KLineView {
     func drawLabelBox(ctx: CGContext, rect: CGRect, text: String) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 10),
-            .foregroundColor: currentPalette.text,
+            .foregroundColor: currentPalette.text
         ]
         let str = text as NSString
         let size = str.size(withAttributes: attrs)

@@ -363,27 +363,43 @@ public enum DrawingLoupeLayout {
     ) -> MainChartOverlayData {
         let sourceStep = sourceViewport.geometry.candleStep
         let sourceHeight = sourceViewport.mainChartFrame.height
-        guard sourceStep > 0, sourceHeight > 0 else { return .empty }
         let zoomedStep = zoomedMapper.viewport.geometry.candleStep
+        guard sourceStep > 0, sourceHeight > 0, zoomedStep.isFinite,
+              sourceViewport.priceRange.max > sourceViewport.priceRange.min else { return .empty }
         let sourceMapper = CoordinateMapper(viewport: sourceViewport, displayScale: zoomedMapper.displayScale)
+        func mapPoint(_ pt: CGPoint) -> CGPoint {
+            let dx = (pt.x - sourceViewport.pixelShift) / sourceStep
+            let price = sourceMapper.yToPrice(pt.y)
+            return CGPoint(
+                x: dx * zoomedStep + zoomedMapper.viewport.pixelShift,
+                y: zoomedMapper.priceToY(price)
+            )
+        }
         func mapLine(_ line: MainOverlayPolyline) -> MainOverlayPolyline {
             let mappedSegments = line.segments.map { seg in
-                seg.map { pt in
-                    let dx = (pt.x - sourceViewport.pixelShift) / sourceStep
-                    let price = sourceMapper.yToPrice(pt.y)
-                    return CGPoint(
-                        x: dx * zoomedStep + zoomedMapper.viewport.pixelShift,
-                        y: zoomedMapper.priceToY(price)
-                    )
-                }
+                seg.filter { $0.x.isFinite && $0.y.isFinite }.map(mapPoint)
             }
-            return MainOverlayPolyline(label: line.label, colorRole: line.colorRole,
-                                       segments: mappedSegments, dashPattern: line.dashPattern)
+            return MainOverlayPolyline(
+                label: line.label,
+                colorRole: line.colorRole,
+                segments: mappedSegments,
+                lineWidthPt: line.lineWidthPt,
+                dashPattern: line.dashPattern
+            )
+        }
+        func mapScatterGroup(_ group: MainOverlayScatterGroup) -> MainOverlayScatterGroup {
+            let mappedPoints = group.points.compactMap { pt -> MainOverlayScatterPoint? in
+                guard pt.center.x.isFinite, pt.center.y.isFinite else { return nil }
+                return MainOverlayScatterPoint(center: mapPoint(pt.center), colorRole: pt.colorRole)
+            }
+            return MainOverlayScatterGroup(label: group.label, points: mappedPoints, radiusPt: group.radiusPt)
         }
         return MainChartOverlayData(
             maPolylines: overlay.maPolylines.map(mapLine),
             emaPolylines: overlay.emaPolylines.map(mapLine),
             bollPolylines: overlay.bollPolylines.map(mapLine),
+            extraPolylines: overlay.extraPolylines.map(mapLine),
+            scatterGroups: overlay.scatterGroups.map(mapScatterGroup),
             allOverlayFiniteValues: overlay.allOverlayFiniteValues
         )
     }

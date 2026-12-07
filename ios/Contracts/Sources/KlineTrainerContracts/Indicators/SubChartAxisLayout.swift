@@ -1,8 +1,30 @@
 import CoreGraphics
 import Foundation
 
-/// 副图纵轴刻度与虚线参考线坐标计算（如 KDJ 20/80、RSI 30/70、WR 20/80）。
+/// 副图纵轴刻度与虚线参考线坐标计算（覆盖全部 22 种副图参考线，如 KDJ 20/50/80、CCI -100/100 等）。
 public enum SubChartAxisLayout {
+
+    private static let referenceLevelsTable: [SubChartIndicatorType: [(Double, String)]] = [
+        .kdj: [(20, "20"), (50, "50"), (80, "80")],
+        .rsi: [(30, "30"), (70, "70")],
+        .wr: [(20, "20"), (80, "80")],
+        .stochRSI: [(20, "20"), (80, "80")],
+        .mfi: [(20, "20"), (80, "80")],
+        .psy: [(25, "25"), (75, "75")],
+        .dmi: [(20, "20")],
+        .cci: [(-100, "-100"), (100, "100")],
+        .vr: [(100, "100")],
+        .arbr: [(100, "100")],
+        .cr: [(100, "100")],
+        .macd: [(0, "0")],
+        .bias: [(0, "0")],
+        .dma: [(0, "0")],
+        .trix: [(0, "0")],
+        .mtm: [(0, "0")],
+        .roc: [(0, "0")],
+        .cmf: [(0, "0")],
+        .emv: [(0, "0")]
+    ]
 
     public static func referenceLines(
         for type: SubChartIndicatorType,
@@ -11,19 +33,7 @@ public enum SubChartAxisLayout {
         displayScale: CGFloat
     ) -> [SubChartReferenceLine] {
         guard frame.height > 0, range.span > 0 else { return [] }
-        let levels: [(Double, String)]
-        switch type {
-        case .kdj:
-            levels = [(20, "20"), (80, "80")]
-        case .rsi:
-            levels = [(30, "30"), (70, "70")]
-        case .wr:
-            levels = [(20, "20"), (80, "80")]
-        case .macd:
-            levels = [(0, "0")]
-        case .none, .vol, .atr, .obv:
-            levels = []
-        }
+        let levels = referenceLevelsTable[type] ?? []
         let scale = max(1, displayScale)
         return levels.map { value, label in
             let ratio = (value - range.lower) / range.span
@@ -52,12 +62,12 @@ public enum SubChartAxisLayout {
             let ratio = (0 - range.lower) / range.span
             let zeroY = frame.maxY - CGFloat(ratio) * frame.height
             return [SubChartAxisLabel(text: "0", position: CGPoint(x: x, y: max(frame.minY + 12, min(frame.maxY - 12, zeroY - 6))))]
-        case .kdj, .rsi, .wr:
+        case .atr, .obv:
+            return [SubChartAxisLabel(text: formatCompact(range.upper), position: CGPoint(x: x, y: topY))]
+        default:
             return referenceLines(for: type, frame: frame, range: range, displayScale: displayScale).map { line in
                 SubChartAxisLabel(text: line.label, position: CGPoint(x: x, y: max(frame.minY + 10, min(frame.maxY - 10, line.y - 6))))
             }
-        case .atr, .obv:
-            return [SubChartAxisLabel(text: formatCompact(range.upper), position: CGPoint(x: x, y: topY))]
         }
     }
 

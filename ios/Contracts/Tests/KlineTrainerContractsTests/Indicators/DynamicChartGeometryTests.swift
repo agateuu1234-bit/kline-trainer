@@ -78,7 +78,7 @@ struct DynamicChartGeometryTests {
         #expect(withOverlay.max > 120.0)
     }
 
-    @Test("IndicatorPolylineBuilder 与 7 种副图几何构建均不崩溃且零除/全 nil 安全")
+    @Test("IndicatorPolylineBuilder 与全量 22 种副图几何构建均不崩溃且零除/全 nil 安全")
     func polylineSegmentsAndAllSubChartRenderBuilds() {
         let segments = IndicatorPolylineBuilder.segments(
             indices: 0..<5,
@@ -90,24 +90,27 @@ struct DynamicChartGeometryTests {
         #expect(segments[0].count == 2)
         #expect(segments[1].count == 1)
 
-        let bars = (0..<40).map { i in
+        let bars = (0..<60).map { i in
             geoCandle(i, low: 9 + Double(i % 2), high: 12 + Double(i % 3), close: 10 + Double(i % 4))
         }
         var cfg = ChartIndicatorConfig.default
         cfg.main.emaLines[0].isEnabled = true
 
         let frames1 = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 320, height: 400), subChartCount: 1)
-        let geom = ChartGeometry(candleStep: 8, candleWidth: 6, gap: 2)
+        let geom = ChartGeometry(candleStep: 5, candleWidth: 3.5, gap: 1.5)
         let vp = ChartViewport(
             startIndex: 0,
-            visibleCount: 40,
+            visibleCount: 60,
             pixelShift: 0,
             geometry: geom,
             priceRange: PriceRange.calculate(from: bars[...], overlayValues: []),
             mainChartFrame: frames1.mainChart
         )
 
-        for subType in SubChartIndicatorType.allCases where subType != .none {
+        let allSubTypes = SubChartIndicatorType.allCases.filter { $0 != .none }
+        #expect(allSubTypes.count == 22)
+        let expectedBand = IndicatorLegendLayout.subSafeBandHeight(for: frames1.volumeChart.height)
+        for subType in allSubTypes {
             cfg.subChart1 = subType
             cfg.subChart2 = .none
             let snap = IndicatorCalculator.computeAll(bars[...], config: cfg)
@@ -122,6 +125,8 @@ struct DynamicChartGeometryTests {
             #expect(renderData.count == 1)
             #expect(renderData[0].type == subType)
             #expect(renderData[0].frame == frames1.volumeChart)
+            #expect(abs(renderData[0].plotFrame.minY - (frames1.volumeChart.minY + expectedBand)) < 1e-6)
+            #expect(abs(renderData[0].plotFrame.height - (frames1.volumeChart.height - expectedBand)) < 1e-6)
             #expect(renderData[0].valueRange.span > 0)
         }
     }
@@ -172,5 +177,130 @@ struct DynamicChartGeometryTests {
                 #expect(abs(resolved.timeLabel.rect.maxY - rect.maxY) < 1e-6)
             }
         }
+    }
+
+    @Test("AxisGridLayout.priceTicks 将边界刻度标签 Y 钳制在 [frame.minY+2, frame.maxY-labelH-2]")
+    func priceTicksClampLabelsInsideFrame() {
+        let plotFrame = CGRect(x: 0, y: 37, width: 320, height: 200)
+        let vp = ChartViewport(
+            startIndex: 0,
+            visibleCount: 20,
+            pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 12, candleWidth: 8, gap: 4),
+            priceRange: PriceRange(min: 10.0, max: 20.0),
+            mainChartFrame: plotFrame
+        )
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2.0)
+        let (labels, _) = AxisGridLayout.priceTicks(mapper: mapper)
+        #expect(!labels.isEmpty)
+        for label in labels {
+            #expect(label.rect.minY >= plotFrame.minY + 2)
+            #expect(label.rect.maxY <= plotFrame.maxY - 2)
+        }
+    }
+
+    @MainActor
+    @Test("RenderStateBuilder 4 步管线：mainPlotFrame 隔离安全带、价轴/角标/副图/十字星零重叠、展开态不压缩主图")
+    func renderStateBuilderPipelineZeroOverlapAcrossSubChartCounts() {
+        let bars = (0..<120).map { i in
+            geoCandle(i, low: 95 + Double(i % 3), high: 105 + Double(i % 4), close: 100 + Double(i % 5))
+        }
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: bars.count - 1),
+            allCandles: [.m3: bars],
+            maxTick: bars.count - 1,
+            initialTick: 119,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m3,
+            initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) }
+        )
+
+        var cfg = ChartIndicatorConfig.default
+        for idx in cfg.main.maLines.indices { cfg.main.maLines[idx].isEnabled = true }
+        for idx in cfg.main.emaLines.indices { cfg.main.emaLines[idx].isEnabled = true }
+        cfg.main.kc.isEnabled = true
+        let subConfigs: [(SubChartIndicatorType, SubChartIndicatorType)] = [
+            (.none, .none),
+            (.cci, .none),
+            (.dmi, .stochRSI)
+        ]
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 500)
+
+        for (sub1, sub2) in subConfigs {
+            cfg.subChart1 = sub1
+            cfg.subChart2 = sub2
+            engine.chartIndicatorConfig = cfg
+            assertZeroOverlap(engine: engine, bounds: bounds)
+        }
+    }
+
+    @MainActor
+    private func assertZeroOverlap(engine: TrainingEngine, bounds: CGRect) {
+        let probeX: CGFloat = 160
+        let collapsed = RenderStateBuilder.make(
+            engine: engine, panel: .upper, bounds: bounds,
+            crosshair: CGPoint(x: probeX, y: 200), isMainLegendExpanded: false
+        )
+        let expanded = RenderStateBuilder.make(
+            engine: engine, panel: .upper, bounds: bounds,
+            crosshair: CGPoint(x: probeX, y: 200), isMainLegendExpanded: true
+        )
+        guard let legend = collapsed.indicatorLegend,
+              let expLegend = expanded.indicatorLegend else {
+            Issue.record("缺少 indicatorLegend")
+            return
+        }
+
+        let safeBand = legend.mainSafeBandHeight
+        #expect(safeBand > 0)
+        #expect(abs(collapsed.viewport.mainChartFrame.minY - (collapsed.frames.mainChart.minY + safeBand)) < 1e-6)
+        #expect(abs(collapsed.viewport.mainChartFrame.maxY - collapsed.frames.mainChart.maxY) < 1e-6)
+        #expect(expanded.viewport.mainChartFrame == collapsed.viewport.mainChartFrame)
+        #expect(expLegend.mainSafeBandHeight == safeBand)
+        #expect(expLegend.isMainExpanded)
+        #expect(expLegend.mainRows.count > legend.mainRows.count)
+
+        let legendBandRect = CGRect(
+            x: collapsed.frames.mainChart.minX,
+            y: collapsed.frames.mainChart.minY,
+            width: collapsed.frames.mainChart.width,
+            height: safeBand
+        )
+        let mapper = CoordinateMapper(viewport: collapsed.viewport, displayScale: 2.0)
+        let priceTicks = AxisGridLayout.priceTicks(mapper: mapper)
+        #expect(!priceTicks.labels.isEmpty)
+        for label in priceTicks.labels {
+            #expect(label.rect.minY >= collapsed.viewport.mainChartFrame.minY)
+            #expect(!label.rect.intersects(legendBandRect))
+        }
+
+        let period = AxisGridLayout.periodLabel(period: .m3, frames: collapsed.frames)
+        #expect(abs(period.rect.minY - (collapsed.frames.mainChart.minY + 4)) < 1e-6)
+
+        for sub in collapsed.subCharts {
+            for axisLabel in sub.axisLabels {
+                #expect(axisLabel.position.y >= sub.plotFrame.minY)
+            }
+        }
+
+        let insidePlotY = collapsed.viewport.mainChartFrame.minY + 20
+        let resolvedInside = CrosshairLayout.resolve(
+            at: CGPoint(x: probeX, y: insidePlotY),
+            mapper: mapper, candles: collapsed.visibleCandles, frames: collapsed.frames
+        )
+        #expect(resolvedInside != nil)
+        if let pill = resolvedInside?.priceLabel {
+            #expect(pill.rect.minY >= collapsed.viewport.mainChartFrame.minY)
+            #expect(!pill.rect.intersects(legendBandRect))
+        }
+
+        let insideLegendY = collapsed.frames.mainChart.minY + min(5, safeBand * 0.5)
+        let resolvedInLegend = CrosshairLayout.resolve(
+            at: CGPoint(x: probeX, y: insideLegendY),
+            mapper: mapper, candles: collapsed.visibleCandles, frames: collapsed.frames
+        )
+        #expect(resolvedInLegend == nil)
     }
 }

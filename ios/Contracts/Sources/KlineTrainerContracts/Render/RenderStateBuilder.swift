@@ -45,7 +45,8 @@ public enum RenderStateBuilder {
     /// 不取 displayScale（renderState 无该字段；亚像素对齐在 KLineView.draw 用 traitCollection.displayScale）。
     @MainActor
     public static func make(engine: TrainingEngine, panel: PanelId, bounds: CGRect,
-                            crosshair: CGPoint? = nil) -> KLineRenderState {
+                            crosshair: CGPoint? = nil,
+                            isMainLegendExpanded: Bool = false) -> KLineRenderState {
         let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
@@ -54,42 +55,15 @@ public enum RenderStateBuilder {
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.chartIndicatorConfig.normalized()
         let frames = ChartPanelFrames.split(in: bounds, subChartCount: config.subChartCount)
-        let viewport = makeViewport(
-            panelState: panelState, candles: candles, tick: tick, bounds: bounds, atomic: atomic, mainChartFrame: frames.mainChart)
-        // 聚合感知 reveal（spec 2026-06-15-aggregate-aware-reveal）：进行中聚合 K 线（可见且为当前原子跨度内未收线 K 线）
-        // 用已揭示原子 K 线 partial 合成；**就地改 base-indexed slice**（ArraySlice COW 仅拷可见窗口 ≤target、保 base 索引
-        // slice.startIndex==viewport.startIndex，engine.allCandles 不变，codex R3-H：不拷全 period 数组）+ 重算 priceRange（R1-H2）。
-        var slice = candles[viewport.startIndex ..< viewport.startIndex + viewport.visibleCount]
-        let lastVisibleIdx = viewport.startIndex + viewport.visibleCount - 1
-        let synthesizedPartial: KLineCandle?
-        if let atomic, atomic.indices.contains(tick),
-           isInProgressAggregate(candle: candles[currentIdx], atomic: atomic, tick: tick) {
-            let prev = currentIdx > 0 ? candles[currentIdx - 1] : nil
-            if let synthesized = PartialAggregateCandle.synthesize(
-                original: candles[currentIdx], previousCandle: prev, atomic: atomic, tick: tick) {
-                synthesizedPartial = synthesized
-            } else if lastVisibleIdx == currentIdx {
-                return .empty
-            } else {
-                synthesizedPartial = nil
-            }
-        } else {
-            synthesizedPartial = nil
-        }
-        if lastVisibleIdx == currentIdx, let synthesizedPartial {
-            slice[currentIdx] = synthesizedPartial
-        }
-        let visibleRange = viewport.startIndex ..< (viewport.startIndex + viewport.visibleCount)
-        let snapshot = engine.indicatorCache.snapshot(
-            for: panel, period: panelState.period, currentIdx: currentIdx,
-            candles: candles[0...currentIdx], config: config, lastCandleOverride: synthesizedPartial)
-        let visibleOverlayValues = IndicatorRenderDataBuilder.collectVisibleMainOverlayValues(
-            snapshot: snapshot, config: config, visibleIndices: visibleRange)
-        let renderViewport = ChartViewport(
-            startIndex: viewport.startIndex, visibleCount: viewport.visibleCount,
-            pixelShift: viewport.pixelShift, geometry: viewport.geometry,
-            priceRange: PriceRange.calculate(from: slice, overlayValues: visibleOverlayValues),
-            mainChartFrame: frames.mainChart)
+        let stageInput = IndicatorStageInput(
+            engine: engine, panel: panel, panelState: panelState, candles: candles,
+            tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
+            config: config, frames: frames, crosshair: crosshair,
+            isMainLegendExpanded: isMainLegendExpanded
+        )
+        guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
+        let slice = stage.slice
+        let renderViewport = stage.renderViewport
         // C3-C6 渲染收口（modules L1443-1452 字面）：volume 含 0 下界、macd 全 nil/零 fallback。
         let volumeRange = NonDegenerateRange.make(
             values: [0.0] + slice.map { Double($0.volume) }, fallback: 0.0...1.0)
@@ -187,9 +161,6 @@ public enum RenderStateBuilder {
             }
             return pendingAnchors.count - 1
         }()
-        let indicatorOutputs = buildIndicatorRenderOutputs(
-            config: config, snapshot: snapshot, slice: slice, visibleRange: visibleRange,
-            currentIdx: currentIdx, renderViewport: renderViewport, frames: frames, crosshair: crosshair)
         return KLineRenderState(
             panel: panelState,
             frames: frames,
@@ -200,7 +171,7 @@ public enum RenderStateBuilder {
             markers: engine.markers,
             drawings: visible,
             crosshairPoint: crosshair,   // C8b：长按十字光标由 ChartContainerView.Coordinator 视图层透传（D3）
-            previousCloseBeforeVisible: previousCloseBeforeVisible(candles: candles, startIndex: viewport.startIndex),
+            previousCloseBeforeVisible: previousCloseBeforeVisible(candles: candles, startIndex: renderViewport.startIndex),
             // D41/D55：选中是 `(selectedPanel, selectedDrawingID)` **二元组** —— 只在渲染 `selectedPanel`
             // 那个面板时才带 id 进渲染态。**只带 id 不带 panel 会出错**：D29 下一条线会随切周期迁到
             // 另一个面板，id-only 判据会让它在用户没选的那个面板里继续高亮、继续可操作。
@@ -213,40 +184,11 @@ public enum RenderStateBuilder {
             timeRulerDays: timeRulerDays,
             nodelessDragPreview: nodelessPreview,
             editingTextDrawingID: editingTextDrawingID,
-            mainOverlayData: indicatorOutputs.mainOverlay,
-            subCharts: indicatorOutputs.subCharts,
-            indicatorLegend: indicatorOutputs.legend,
+            mainOverlayData: stage.mainOverlay,
+            subCharts: stage.subCharts,
+            indicatorLegend: stage.legend,
             ghostDrawingIDs: ghostDrawingIDs,
             selectedDrawingIsReadOnly: selectedDrawingIsReadOnly)
-    }
-
-    private static func buildIndicatorRenderOutputs(
-        config: ChartIndicatorConfig,
-        snapshot: PanelIndicatorSnapshot,
-        slice: ArraySlice<KLineCandle>,
-        visibleRange: Range<Int>,
-        currentIdx: Int,
-        renderViewport: ChartViewport,
-        frames: ChartPanelFrames,
-        crosshair: CGPoint?
-    ) -> (mainOverlay: MainChartOverlayData, subCharts: [SubChartRenderData], legend: IndicatorLegendData) {
-        let mapper = CoordinateMapper(viewport: renderViewport, displayScale: 2.0)
-        let mainOverlay = IndicatorRenderDataBuilder.buildMainOverlay(
-            snapshot: snapshot, config: config, visibleIndices: visibleRange, mapper: mapper)
-        let subCharts = IndicatorRenderDataBuilder.buildSubCharts(
-            snapshot: snapshot, config: config, candles: slice, viewport: renderViewport,
-            panelFrames: frames, displayScale: 2.0)
-        let focusIndex: Int
-        if visibleRange.isEmpty {
-            focusIndex = currentIdx
-        } else if let crosshair {
-            focusIndex = min(max(mapper.nearestIndex(forX: crosshair.x), visibleRange.lowerBound), visibleRange.upperBound - 1)
-        } else {
-            focusIndex = visibleRange.upperBound - 1
-        }
-        let legend = IndicatorLegendLayout.build(
-            config: config, snapshot: snapshot, focusIndex: focusIndex, panelFrames: frames)
-        return (mainOverlay, subCharts, legend)
     }
 
     @MainActor
@@ -680,7 +622,7 @@ public enum RenderStateBuilder {
     /// 当前有效 K 线索引：若提供有效 `atomic`，按 `coverageEnd >= atomic[tick].datetime` 与 `candleHasStarted`
     /// 处理轴前并列与跨界周洞（洞内回退至洞前已完成 K 线；开盘前返回 `nil`）。
     /// 未提供 `atomic` 时沿用传统 `endGlobalIndex >= tick` 定位（空数组返回 `nil`）。
-    private static func isInProgressAggregate(
+    static func isInProgressAggregate(
         candle: KLineCandle,
         atomic: [KLineCandle],
         tick: Int

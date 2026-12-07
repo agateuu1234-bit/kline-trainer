@@ -231,4 +231,30 @@ struct IndicatorCalculatorTests {
         let withUpdated = IndicatorCalculator.computeAll(raw[...], config: cfg, lastCandleOverride: updatedTip)
         #expect(Array(withUpdated.mainEMA[0].values.dropLast()) == Array(withOverride.mainEMA[0].values.dropLast()))
     }
+
+    @Test("B2 收口：high < low 倒挂脏蜡烛将 RSV 与 WR 钳位到 [0, 100]")
+    func invertedCandleClampsRSVAndWR() {
+        let baseLowClose: [KLineCandle] = [
+            candle(0, open: 10, high: 12, low: 9, close: 10),
+            candle(1, open: 10, high: 11, low: 9, close: 10),
+            candle(2, open: 8, high: 8, low: 10, close: 7) // high < low 且 close < range.low
+        ]
+        let line3 = [MovingAverageLineConfig(slotIndex: 0, isEnabled: true, period: 3, colorIndex: 0)]
+        let wrLow = IndicatorCalculator.wr(baseLowClose[...], lines: line3)[0].values
+        let kdjLow = IndicatorCalculator.kdj(baseLowClose[...], params: KDJParams(period: 3, kSmooth: 3, dSmooth: 3))
+        #expect(wrLow[2] == 100.0)
+        #expect(abs((kdjLow.k[2] ?? -1) - (2.0 / 3.0 * 50.0)) < 1e-9)
+
+        let baseHighClose: [KLineCandle] = [
+            candle(0, open: 10, high: 12, low: 9, close: 10),
+            candle(1, open: 10, high: 11, low: 9, close: 10),
+            candle(2, open: 14, high: 8, low: 10, close: 15) // high < low 且 close > range.high
+        ]
+        let wrHigh = IndicatorCalculator.wr(baseHighClose[...], lines: line3)[0].values
+        let kdjHigh = IndicatorCalculator.kdj(baseHighClose[...], params: KDJParams(period: 3, kSmooth: 3, dSmooth: 3))
+        #expect(wrHigh[2] == 0.0)
+        let kdjHighActual: Double = kdjHigh.k[2] ?? -1
+        let kdjHighExpected: Double = 2.0 / 3.0 * 50.0 + 100.0 / 3.0
+        #expect(abs(kdjHighActual - kdjHighExpected) < 1e-9)
+    }
 }

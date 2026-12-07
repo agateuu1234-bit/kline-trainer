@@ -99,7 +99,7 @@ extension IndicatorCalculator {
         let closes = window.closes()
         return lines.filter(\.isEnabled).map { line in
             let period = min(max(line.period, 1), 500)
-            return MAIndicatorSeries(config: line, values: wilderRSI(closes, period: period))
+            return MAIndicatorSeries(config: line, values: computeWilderRSIValues(closes, period: period))
         }
     }
 
@@ -117,8 +117,10 @@ extension IndicatorCalculator {
                 for i in (period - 1)..<n {
                     guard let range = extremeRange(window: window, end: i, period: period) else { continue }
                     let span = range.high - range.low
-                    let wrValue = span <= 1e-12 ? 50.0 : (range.high - range.close) / span * 100.0
-                    if wrValue.isFinite { values[i] = wrValue }
+                    let raw = span <= 1e-12 ? 50.0 : (range.high - range.close) / span * 100.0
+                    if raw.isFinite {
+                        values[i] = min(max(raw, 0.0), 100.0)
+                    }
                 }
             }
             return MAIndicatorSeries(config: line, values: values)
@@ -132,26 +134,38 @@ extension IndicatorCalculator {
     ) -> ATRIndicatorSeries {
         let norm = params.normalized()
         let window = CandleWindow(base: candles, overrideCandle: lastCandleOverride)
+        let values = computeWilderATRValues(window: window, period: norm.period)
+        return ATRIndicatorSeries(period: norm.period, values: values)
+    }
+
+    static func computeWilderATRValues(
+        _ candles: ArraySlice<KLineCandle>,
+        period: Int,
+        lastCandleOverride: KLineCandle? = nil
+    ) -> [Double?] {
+        let window = CandleWindow(base: candles, overrideCandle: lastCandleOverride)
+        return computeWilderATRValues(window: window, period: period)
+    }
+
+    static func computeWilderATRValues(window: CandleWindow, period: Int) -> [Double?] {
         let n = window.count
         var out = [Double?](repeating: nil, count: n)
-        guard n >= norm.period else {
-            return ATRIndicatorSeries(period: norm.period, values: out)
-        }
+        guard n > 0, period >= 1, n >= period else { return out }
         let trs = trueRanges(window: window)
         var prevATR: Double?
         var seed: [Double] = []
         for i in 0..<n {
             guard let tr = trs[i], tr.isFinite else { continue }
             if let prev = prevATR {
-                let next = (prev * Double(norm.period - 1) + tr) / Double(norm.period)
+                let next = (prev * Double(period - 1) + tr) / Double(period)
                 if next.isFinite {
                     prevATR = next
                     out[i] = max(0, next)
                 }
             } else {
                 seed.append(tr)
-                if seed.count == norm.period {
-                    let mean = seed.reduce(0, +) / Double(norm.period)
+                if seed.count == period {
+                    let mean = seed.reduce(0, +) / Double(period)
                     if mean.isFinite {
                         prevATR = mean
                         out[i] = max(0, mean)
@@ -159,7 +173,7 @@ extension IndicatorCalculator {
                 }
             }
         }
-        return ATRIndicatorSeries(period: norm.period, values: out)
+        return out
     }
 
     public static func obv(
@@ -216,13 +230,16 @@ extension IndicatorCalculator {
     private static func computeRSV(window: CandleWindow, end: Int, period: Int) -> Double? {
         guard let range = extremeRange(window: window, end: end, period: period) else { return nil }
         let span = range.high - range.low
-        return span <= 1e-12 ? 50.0 : (range.close - range.low) / span * 100.0
+        if span <= 1e-12 { return 50.0 }
+        let raw = (range.close - range.low) / span * 100.0
+        guard raw.isFinite else { return nil }
+        return min(max(raw, 0.0), 100.0)
     }
 
-    private static func wilderRSI(_ closes: [Double?], period: Int) -> [Double?] {
+    static func computeWilderRSIValues(_ closes: [Double?], period: Int) -> [Double?] {
         let n = closes.count
         var out = [Double?](repeating: nil, count: n)
-        guard n > period else { return out }
+        guard period >= 1, n > period else { return out }
         var avgGain: Double?
         var avgLoss: Double?
         var seedGains: [Double] = []
@@ -268,7 +285,7 @@ extension IndicatorCalculator {
         return 100.0 - (100.0 / (1.0 + rs))
     }
 
-    private static func trueRanges(window: CandleWindow) -> [Double?] {
+    static func trueRanges(window: CandleWindow) -> [Double?] {
         let n = window.count
         var result = [Double?](repeating: nil, count: n)
         var prevClose: Double?
@@ -286,5 +303,75 @@ extension IndicatorCalculator {
             if tr.isFinite { result[i] = tr }
         }
         return result
+    }
+
+    static func computeSubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        if let core = computeCoreSubChart(type, candles: candles, params: params, lastCandleOverride: lastCandleOverride) {
+            return core
+        }
+        if let osc = computeOscillatorSubChart(type, candles: candles, params: params, lastCandleOverride: lastCandleOverride) {
+            return osc
+        }
+        return computeEnergySubChart(type, candles: candles, params: params, lastCandleOverride: lastCandleOverride)
+    }
+
+    private static func computeCoreSubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        switch type {
+        case .vol:  return .vol(vol(candles, params: params.vol, lastCandleOverride: lastCandleOverride))
+        case .macd: return .macd(macd(candles, params: params.macd, lastCandleOverride: lastCandleOverride))
+        case .kdj:  return .kdj(kdj(candles, params: params.kdj, lastCandleOverride: lastCandleOverride))
+        case .rsi:  return .rsi(rsi(candles, lines: params.rsi.lines, lastCandleOverride: lastCandleOverride))
+        case .wr:   return .wr(wr(candles, lines: params.wr.lines, lastCandleOverride: lastCandleOverride))
+        case .atr:  return .atr(atr(candles, params: params.atr, lastCandleOverride: lastCandleOverride))
+        case .obv:  return .obv(obv(candles, params: params.obv, lastCandleOverride: lastCandleOverride))
+        default:    return nil
+        }
+    }
+
+    private static func computeOscillatorSubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        switch type {
+        case .cci:      return .cci(cci(candles, params: params.cci, lastCandleOverride: lastCandleOverride))
+        case .dmi:      return .dmi(dmi(candles, params: params.dmi, lastCandleOverride: lastCandleOverride))
+        case .bias:     return .bias(bias(candles, params: params.bias, lastCandleOverride: lastCandleOverride))
+        case .dma:      return .dma(dma(candles, params: params.dma, lastCandleOverride: lastCandleOverride))
+        case .trix:     return .trix(trix(candles, params: params.trix, lastCandleOverride: lastCandleOverride))
+        case .mtm:      return .mtm(mtm(candles, params: params.mtm, lastCandleOverride: lastCandleOverride))
+        case .roc:      return .roc(roc(candles, params: params.roc, lastCandleOverride: lastCandleOverride))
+        case .stochRSI: return .stochRSI(stochRSI(candles, params: params.stochRSI, lastCandleOverride: lastCandleOverride))
+        default:        return nil
+        }
+    }
+
+    private static func computeEnergySubChart(
+        _ type: SubChartIndicatorType,
+        candles: ArraySlice<KLineCandle>,
+        params: SubChartIndicatorParams,
+        lastCandleOverride: KLineCandle?
+    ) -> SubChartComputedSeries? {
+        switch type {
+        case .vr:   return .vr(vr(candles, params: params.vr, lastCandleOverride: lastCandleOverride))
+        case .mfi:  return .mfi(mfi(candles, params: params.mfi, lastCandleOverride: lastCandleOverride))
+        case .cmf:  return .cmf(cmf(candles, params: params.cmf, lastCandleOverride: lastCandleOverride))
+        case .psy:  return .psy(psy(candles, params: params.psy, lastCandleOverride: lastCandleOverride))
+        case .arbr: return .arbr(arbr(candles, params: params.arbr, lastCandleOverride: lastCandleOverride))
+        case .cr:   return .cr(cr(candles, params: params.cr, lastCandleOverride: lastCandleOverride))
+        case .emv:  return .emv(emv(candles, params: params.emv, lastCandleOverride: lastCandleOverride))
+        default:    return nil
+        }
     }
 }
