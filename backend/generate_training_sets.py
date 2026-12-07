@@ -30,6 +30,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import unicodedata
 import zipfile
 import zlib
 from bisect import bisect_left, bisect_right
@@ -737,9 +738,34 @@ async def load_gating_inputs(conn, stock_code: str) -> GatingInputs:
                         month_boundaries=month_boundaries)
 
 
+_MAX_STOCK_NAME_LEN = 50
+
+
 def _stock_name_of(stock_code: str) -> str:
-    """训练组生成不查 stocks 表，stock_name 简化为 code（B3/前端用 stocks.name 显示）。"""
+    """历史 P4 rebuild_training_sets.py 兼容占位；新 B2 路径请调用 _fetch_stock_name。"""
     return stock_code
+
+
+async def _fetch_stock_name(conn, stock_code: str) -> str:
+    """从 public.stocks 读取真实中文名；缺失、空白、含控制字符或超长一律 fail-closed 跳过。"""
+    row = await conn.fetchrow(
+        "SELECT name FROM public.stocks WHERE code = $1",
+        stock_code,
+    )
+    if row is None:
+        raise GenerateSkipException(
+            f"{stock_code}: public.stocks 无该股记录，跳过"
+        )
+    raw_name = row["name"]
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise GenerateSkipException(
+            f"{stock_code}: public.stocks.name 为空，跳过"
+        )
+    if any(unicodedata.category(ch) == "Cc" for ch in raw_name) or len(raw_name) > _MAX_STOCK_NAME_LEN:
+        raise GenerateSkipException(
+            f"{stock_code}: public.stocks.name 非法（{raw_name!r}），跳过"
+        )
+    return raw_name
 
 
 async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
@@ -787,6 +813,7 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
         # 每只股票的六个周期全历史 `SELECT ... FROM klines` 读进 pandas 再扔掉——
         # 这条检查只需要 stock_coverage 那一行是否存在，不依赖 period_bars 里的任何东西。
         gi = await load_gating_inputs(conn, stock_code)
+        stock_name = await _fetch_stock_name(conn, stock_code)
         period_bars = gi.period_bars
         trading_dates = gi.trading_dates
         dense_dates = gi.dense_dates
@@ -857,7 +884,7 @@ async def generate_one_training_set(conn, stock_code: str, output_dir: Path,
             # B3 反复预定却 404 的**永久卡死行**，严格更糟。）上面的写前检查不改变这条
             # 论证——孤儿场景里从未有过登记行，`_exists_start` 恒为 False，直通写入。
             gts = assemble_from_windows(output_dir, stock_code=stock_code,
-                                        stock_name=_stock_name_of(stock_code),
+                                        stock_name=stock_name,
                                         start_datetime=int(start_datetime),
                                         end_datetime=int(after_end), windows=windows,
                                         output_dir_fd=output_dir_fd)
