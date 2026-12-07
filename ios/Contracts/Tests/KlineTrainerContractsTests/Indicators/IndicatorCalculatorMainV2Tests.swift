@@ -227,7 +227,9 @@ struct IndicatorCalculatorMainV2Tests {
         let dailyVWAP = IndicatorCalculator.vwap(dailyBars[...], params: VWAPConfig(isEnabled: true, mode: .sessionDaily, rollingPeriod: 2))
         #expect(dailyVWAP.values[0] == nil)
         #expect(abs((dailyVWAP.values[1] ?? 0) - 12.25) < 1e-9)
-        #expect(abs((dailyVWAP.values[2] ?? 0) - (13.0 * 300.0 + 20.0 * 200.0) / 500.0) < 1e-9)
+        let dailyActual2: Double = dailyVWAP.values[2] ?? 0
+        let dailyExpected2: Double = (13.0 * 300.0 + 20.0 * 200.0) / 500.0
+        #expect(abs(dailyActual2 - dailyExpected2) < 1e-9)
 
         // 零成交量窗口返回 nil，不除零
         let zeroVol = [

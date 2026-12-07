@@ -253,6 +253,8 @@ struct IndicatorCalculatorTests {
         let wrHigh = IndicatorCalculator.wr(baseHighClose[...], lines: line3)[0].values
         let kdjHigh = IndicatorCalculator.kdj(baseHighClose[...], params: KDJParams(period: 3, kSmooth: 3, dSmooth: 3))
         #expect(wrHigh[2] == 0.0)
-        #expect(abs((kdjHigh.k[2] ?? -1) - (2.0 / 3.0 * 50.0 + 100.0 / 3.0)) < 1e-9)
+        let kdjHighActual: Double = kdjHigh.k[2] ?? -1
+        let kdjHighExpected: Double = 2.0 / 3.0 * 50.0 + 100.0 / 3.0
+        #expect(abs(kdjHighActual - kdjHighExpected) < 1e-9)
     }
 }
