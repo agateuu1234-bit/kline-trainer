@@ -87,7 +87,6 @@ struct SessionPeriodPlannerTests {
             fallbackLower: .daily
         )
         #expect(freshDual.state.paneMode == .dual)
-        #expect(freshDual.state.layoutMode == .dual)
         #expect(freshDual.state.activePanel == .lower)
         #expect(freshDual.state.periodOrder == [.m3, .m15, .m60, .daily, .weekly, .monthly])
         #expect(freshDual.upper == .m60)
@@ -108,7 +107,6 @@ struct SessionPeriodPlannerTests {
             fallbackLower: .daily
         )
         #expect(freshSingle.state.paneMode == .single(.upper))
-        #expect(freshSingle.state.layoutMode == .single)
         #expect(freshSingle.state.activePanel == .upper)
         #expect(freshSingle.state.singlePaneReturnSide == .upper)
         #expect(freshSingle.upper == .daily)
@@ -124,7 +122,6 @@ struct SessionPeriodPlannerTests {
             fallbackLower: .daily
         )
         #expect(onlyOne.state.paneMode == .single(.upper))
-        #expect(onlyOne.state.layoutMode == .single)
         #expect(onlyOne.state.periodOrder == [.weekly])
         #expect(onlyOne.upper == .weekly)
         #expect(onlyOne.lower == .weekly)
@@ -141,7 +138,6 @@ struct SessionPeriodPlannerTests {
             fallbackLower: .monthly
         )
         #expect(legacyUnpaired.state.paneMode == .dual)
-        #expect(legacyUnpaired.state.layoutMode == .dual)
         #expect(legacyUnpaired.upper == .m3)
         #expect(legacyUnpaired.lower == .monthly)
 
@@ -149,8 +145,7 @@ struct SessionPeriodPlannerTests {
             periodOrder: [.weekly, .daily, .m15],
             paneMode: .single(.lower),
             activePanel: .lower,
-            singlePaneReturnSide: .lower,
-            layoutMode: .dual
+            singlePaneReturnSide: .lower
         )
         let d1Resume = SessionPeriodPlanner.resolveInitialSessionState(
             config: PeriodPaneConfig.default,
@@ -218,54 +213,55 @@ struct SessionPeriodPlannerTests {
         ) == nil)
     }
 
-    @Test("SessionPeriodPaneState defaults missing legacy layoutMode JSON field to .dual and roundtrips .single")
+    @Test("SessionPeriodPaneState ignores extra legacy layoutMode JSON key and roundtrips .single")
     func sessionPeriodPaneStateLayoutModeCodableAndLegacyFallback() throws {
-        let legacyJSON = Data("""
+        let extraKeyJSON = Data("""
         {
           "periodOrder": ["\(Period.m60.rawValue)", "\(Period.daily.rawValue)"],
           "paneMode": {"kind": "single", "panel": "lower"},
           "activePanel": "lower",
-          "singlePaneReturnSide": "lower"
+          "singlePaneReturnSide": "lower",
+          "layoutMode": "single"
         }
         """.utf8)
-        let decodedLegacy = try JSONDecoder().decode(SessionPeriodPaneState.self, from: legacyJSON)
-        #expect(decodedLegacy.layoutMode == .dual)
-        #expect(decodedLegacy.paneMode == .single(.lower))
+        let decoded = try JSONDecoder().decode(SessionPeriodPaneState.self, from: extraKeyJSON)
+        #expect(decoded.periodOrder == [.m60, .daily])
+        #expect(decoded.paneMode == .single(.lower))
+        #expect(decoded.activePanel == .lower)
+        #expect(decoded.singlePaneReturnSide == .lower)
 
         let singleState = SessionPeriodPaneState(
             periodOrder: [.m15, .m60],
             paneMode: .single(.upper),
             activePanel: .upper,
-            singlePaneReturnSide: .upper,
-            layoutMode: .single
+            singlePaneReturnSide: .upper
         )
         let roundtripped = try JSONDecoder().decode(
             SessionPeriodPaneState.self,
             from: try JSONEncoder().encode(singleState)
         )
         #expect(roundtripped == singleState)
-        #expect(roundtripped.layoutMode == .single)
     }
 
-    @Test("resolveInitialSessionState preserves saved layoutMode, forces .single when <2 available, and handles empty available")
+    @Test("resolveInitialSessionState opens .single when default is single, forces .single when <2 available, and handles empty available")
     func resolveInitialSessionStateLayoutModeMatrix() {
-        let savedSingle = SessionPeriodPaneState(
-            periodOrder: [.weekly, .daily],
-            paneMode: .dual,
-            activePanel: .lower,
-            singlePaneReturnSide: .lower,
-            layoutMode: .single
+        let singleDefaultCfg = PeriodPaneConfig(
+            enabledOrder: [.m15, .m60, .daily],
+            defaultPaneMode: .single,
+            defaultDualPair: PeriodPair(upper: .m15, lower: .m60),
+            defaultSinglePeriod: .m60
         )
-        let resumedSingle = SessionPeriodPlanner.resolveInitialSessionState(
-            config: PeriodPaneConfig.default,
+        let freshSingle = SessionPeriodPlanner.resolveInitialSessionState(
+            config: singleDefaultCfg,
             allCandles: v2Candles,
-            savedPending: savedSingle,
-            isResume: true,
-            fallbackUpper: .weekly,
-            fallbackLower: .daily
+            savedPending: nil,
+            isResume: false,
+            fallbackUpper: .m15,
+            fallbackLower: .m60
         )
-        #expect(resumedSingle.state.layoutMode == .single)
-        #expect(resumedSingle.state.paneMode == .single(.lower))
+        #expect(freshSingle.state.paneMode == .single(.upper))
+        #expect(freshSingle.upper == .m60)
+        #expect(freshSingle.lower == .daily)
 
         let forcedSingle = SessionPeriodPlanner.resolveInitialSessionState(
             config: PeriodPaneConfig.default,
@@ -274,31 +270,23 @@ struct SessionPeriodPlannerTests {
                 periodOrder: [.daily],
                 paneMode: .dual,
                 activePanel: .upper,
-                singlePaneReturnSide: .upper,
-                layoutMode: .dual
+                singlePaneReturnSide: .upper
             ),
             isResume: true,
             fallbackUpper: .daily,
             fallbackLower: .daily
         )
-        #expect(forcedSingle.state.layoutMode == .single)
         #expect(forcedSingle.state.paneMode == .single(.upper))
+        #expect(forcedSingle.upper == .daily)
 
-        let emptySingleCfg = PeriodPaneConfig(
-            enabledOrder: [.m60, .daily],
-            defaultPaneMode: .single,
-            defaultDualPair: PeriodPair(upper: .m60, lower: .daily),
-            defaultSinglePeriod: .daily
-        )
         let emptyFresh = SessionPeriodPlanner.resolveInitialSessionState(
-            config: emptySingleCfg,
+            config: singleDefaultCfg,
             allCandles: [:],
             savedPending: nil,
             isResume: false,
             fallbackUpper: .m60,
             fallbackLower: .daily
         )
-        #expect(emptyFresh.state.layoutMode == .single)
         #expect(emptyFresh.state.paneMode == .single(emptyFresh.state.activePanel))
     }
 }

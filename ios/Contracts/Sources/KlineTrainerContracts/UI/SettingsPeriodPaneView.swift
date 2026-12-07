@@ -1,5 +1,5 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPeriodPaneView.swift
-// D1：全局「周期与单双屏」设置页与平台无关纯辅助函数。
+// D1：全局「周期与视图」设置页与平台无关纯辅助函数。
 
 import Foundation
 
@@ -89,7 +89,7 @@ public struct SettingsPeriodPaneView: View {
         #if canImport(UIKit)
         .environment(\.editMode, .constant(.active))
         #endif
-        .navigationTitle("周期与单双屏")
+        .navigationTitle("周期与视图")
         .toastOverlay(toast.message)
         .onChange(of: settings.settings.periodPaneConfig) { _, latest in
             let norm = latest.normalized()

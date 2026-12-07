@@ -85,7 +85,6 @@ public struct TrainingPeriodQuickSheet: View {
     public var body: some View {
         NavigationStack {
             Form {
-                modeSection
                 enabledSection
                 if !disabledAvailablePeriods.isEmpty {
                     disabledSection
@@ -105,20 +104,6 @@ public struct TrainingPeriodQuickSheet: View {
         .presentationDetents([.medium, .large])
         .onDisappear {
             onFlushAutosave()
-        }
-    }
-
-    private var modeSection: some View {
-        Section {
-            Picker("本局模式", selection: sessionLayoutModeBinding) {
-                Text("双屏").tag(DefaultPaneMode.dual)
-                Text("单屏").tag(DefaultPaneMode.single)
-            }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("本局模式")
-        } footer: {
-            Text("双屏支持上下屏对比与上下滑切周期；单屏顶部显示横排周期条，不显示红框与右上角返回双屏按钮。")
         }
     }
 
@@ -222,19 +207,6 @@ public struct TrainingPeriodQuickSheet: View {
             .fontWeight(.semibold)
         }
         #endif
-    }
-
-    private var sessionLayoutModeBinding: Binding<DefaultPaneMode> {
-        Binding(
-            get: { engine.sessionLayoutMode },
-            set: { target in
-                let outcome = engine.setSessionLayoutMode(target)
-                if case .stayedSingleOnlyOnePeriod = outcome {
-                    presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
-                }
-                onFlushAutosave()
-            }
-        )
     }
 
     private var disabledAvailablePeriods: [Period] {

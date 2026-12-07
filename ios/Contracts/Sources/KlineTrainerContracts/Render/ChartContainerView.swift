@@ -181,7 +181,7 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             // RFC-C：two-finger 不再切周期（改单指竖滑）——不接 onTwoFingerSwipe。
             arbiter.onVerticalSwipe = { [weak self] swipe in
-                guard let self, let engine = self.engine, engine.allowsVerticalPeriodSwipe else { return }
+                guard let self, let engine = self.engine else { return }
                 engine.switchPeriodCombo(direction: periodDirection(for: swipe))
             }
             arbiter.onLongPress = { [weak self] location, phase in

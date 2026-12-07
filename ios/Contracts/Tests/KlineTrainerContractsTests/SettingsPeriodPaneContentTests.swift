@@ -82,10 +82,14 @@ struct SettingsPeriodPaneContentTests {
         #expect(blocked.toastMessage == "当前训练组无数据")
     }
 
-    @Test("D1.5: Period settings and quick sheet remove presets, separate sections, and wire session mode")
+    @Test("D1.5: Period settings and quick sheet remove presets/mode switch, update title+icon, and separate sections")
     func periodListsSeparateSectionsAndRemovePresetsSourceGuard() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let panelCode = try String(
+            contentsOf: root.appendingPathComponent("Sources/KlineTrainerContracts/UI/SettingsPanel.swift"),
+            encoding: .utf8
+        )
         let settingsCode = try String(
             contentsOf: root.appendingPathComponent("Sources/KlineTrainerContracts/UI/SettingsPeriodPaneView.swift"),
             encoding: .utf8
@@ -98,13 +102,17 @@ struct SettingsPeriodPaneContentTests {
             #expect(!settingsCode.contains(forbidden))
             #expect(!quickSheetCode.contains(forbidden))
         }
+        #expect(panelCode.contains("Text(\"周期与视图\")"))
+        #expect(panelCode.contains("systemName: \"timer\""))
+        #expect(!panelCode.contains("周期与单双屏"))
+        #expect(settingsCode.contains(".navigationTitle(\"周期与视图\")"))
+        #expect(!settingsCode.contains("周期与单双屏"))
         #expect(settingsCode.contains("PeriodListRowID(bucket: .enabled, period:"))
         #expect(settingsCode.contains("PeriodListRowID(bucket: .disabled, period:"))
         #expect(settingsCode.contains(".onMove"))
 
-        #expect(quickSheetCode.contains("本局模式"))
-        #expect(quickSheetCode.contains("engine.setSessionLayoutMode("))
-        #expect(quickSheetCode.contains("当前训练集仅 1 个可用周期，保持单屏显示"))
+        #expect(!quickSheetCode.contains("本局模式"))
+        #expect(!quickSheetCode.contains("setSessionLayoutMode"))
         #expect(quickSheetCode.contains("PeriodListRowID(bucket: .enabled, period:"))
         #expect(quickSheetCode.contains("PeriodListRowID(bucket: .disabled, period:"))
         #expect(quickSheetCode.contains("PeriodListRowID(bucket: .unavailable, period:"))

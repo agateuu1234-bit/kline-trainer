@@ -126,7 +126,7 @@ Top bar tap toggles pane cleanly and consumes drawing tap without dropping ancho
 Collapsed +N badge expands drawer without toggling; expanded toggle icon collapses and toggles
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not
 Single-pane suppresses forwardLowerPanelTopTapIfNeeded across panels
-D1.5: Single-pane switches KLineView to .legendOnly (hiding legacy badge) & disables vertical swipe in pure single mode
+D1.5: Single-pane switches KLineView to .legendOnly (hiding legacy badge) & keeps vertical swipe active
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
 D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）

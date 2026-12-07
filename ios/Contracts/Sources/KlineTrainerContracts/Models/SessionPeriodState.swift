@@ -44,37 +44,17 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
     public var paneMode: PaneDisplayMode
     public var activePanel: PanelId
     public var singlePaneReturnSide: PanelId
-    public var layoutMode: DefaultPaneMode
-
-    private enum CodingKeys: String, CodingKey {
-        case periodOrder
-        case paneMode
-        case activePanel
-        case singlePaneReturnSide
-        case layoutMode
-    }
 
     public init(
         periodOrder: [Period],
         paneMode: PaneDisplayMode,
         activePanel: PanelId,
-        singlePaneReturnSide: PanelId,
-        layoutMode: DefaultPaneMode
+        singlePaneReturnSide: PanelId
     ) {
         self.periodOrder = periodOrder
         self.paneMode = paneMode
         self.activePanel = activePanel
         self.singlePaneReturnSide = singlePaneReturnSide
-        self.layoutMode = layoutMode
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.periodOrder = try c.decode([Period].self, forKey: .periodOrder)
-        self.paneMode = try c.decode(PaneDisplayMode.self, forKey: .paneMode)
-        self.activePanel = try c.decode(PanelId.self, forKey: .activePanel)
-        self.singlePaneReturnSide = try c.decode(PanelId.self, forKey: .singlePaneReturnSide)
-        self.layoutMode = try c.decodeIfPresent(DefaultPaneMode.self, forKey: .layoutMode) ?? .dual
     }
 }
 
@@ -167,8 +147,7 @@ public enum SessionPeriodPlanner {
                     periodOrder: saved.periodOrder,
                     paneMode: saved.paneMode,
                     activePanel: saved.activePanel,
-                    singlePaneReturnSide: saved.singlePaneReturnSide,
-                    layoutMode: saved.layoutMode
+                    singlePaneReturnSide: saved.singlePaneReturnSide
                 ),
                 upper: upperValid,
                 lower: lowerValid,
@@ -235,15 +214,11 @@ public enum SessionPeriodPlanner {
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         let available = availableOrder(from: newOrder, allCandles: allCandles)
         guard let firstAvailable = available.first else {
-            let normalizedPane: PaneDisplayMode = (currentState.layoutMode == .single)
-                ? .single(currentState.activePanel)
-                : currentState.paneMode
             let fallbackState = SessionPeriodPaneState(
                 periodOrder: newOrder,
-                paneMode: normalizedPane,
+                paneMode: currentState.paneMode,
                 activePanel: currentState.activePanel,
-                singlePaneReturnSide: currentState.singlePaneReturnSide,
-                layoutMode: currentState.layoutMode
+                singlePaneReturnSide: currentState.singlePaneReturnSide
             )
             return (fallbackState, upper, lower)
         }
@@ -252,16 +227,12 @@ public enum SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .single(.upper),
                 activePanel: .upper,
-                singlePaneReturnSide: .upper,
-                layoutMode: .single
+                singlePaneReturnSide: .upper
             )
             return (state, firstAvailable, firstAvailable)
         }
 
-        let effectivePaneMode: PaneDisplayMode = (currentState.layoutMode == .single)
-            ? .single(currentState.activePanel)
-            : currentState.paneMode
-        switch effectivePaneMode {
+        switch currentState.paneMode {
         case .single(let side):
             return reconcileSinglePane(
                 side: side,
@@ -302,8 +273,7 @@ private extension SessionPeriodPlanner {
             periodOrder: order,
             paneMode: .dual,
             activePanel: .lower,
-            singlePaneReturnSide: .lower,
-            layoutMode: .dual
+            singlePaneReturnSide: .lower
         )
         if order.count >= 2 && upperHasData && lowerHasData {
             return (state, fallbackUpper, fallbackLower)
@@ -337,8 +307,7 @@ private extension SessionPeriodPlanner {
             periodOrder: available,
             paneMode: .single(side),
             activePanel: side,
-            singlePaneReturnSide: currentState.singlePaneReturnSide,
-            layoutMode: currentState.layoutMode
+            singlePaneReturnSide: currentState.singlePaneReturnSide
         )
         return (state, resolvedUpper, resolvedLower)
     }
@@ -356,8 +325,7 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .dual,
                 activePanel: currentState.activePanel,
-                singlePaneReturnSide: currentState.singlePaneReturnSide,
-                layoutMode: currentState.layoutMode
+                singlePaneReturnSide: currentState.singlePaneReturnSide
             )
             return (state, upper, lower)
         }
@@ -372,8 +340,7 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .dual,
                 activePanel: repaired.landedPanel,
-                singlePaneReturnSide: repaired.landedPanel,
-                layoutMode: currentState.layoutMode
+                singlePaneReturnSide: repaired.landedPanel
             )
             return (state, repaired.pair.upper, repaired.pair.lower)
         }
@@ -381,8 +348,7 @@ private extension SessionPeriodPlanner {
             periodOrder: available,
             paneMode: .dual,
             activePanel: .lower,
-            singlePaneReturnSide: .lower,
-            layoutMode: currentState.layoutMode
+            singlePaneReturnSide: .lower
         )
         return (state, available[0], available[1])
     }
@@ -410,8 +376,7 @@ private extension SessionPeriodPlanner {
                 periodOrder: config.enabledOrder,
                 paneMode: isSingle ? .single(.upper) : .dual,
                 activePanel: active,
-                singlePaneReturnSide: active,
-                layoutMode: config.defaultPaneMode
+                singlePaneReturnSide: active
             )
             return (state, fallbackUpper, fallbackLower)
         }
@@ -420,8 +385,7 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .single(.upper),
                 activePanel: .upper,
-                singlePaneReturnSide: .upper,
-                layoutMode: .single
+                singlePaneReturnSide: .upper
             )
             return (state, first, first)
         }
@@ -432,8 +396,7 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .dual,
                 activePanel: .lower,
-                singlePaneReturnSide: .lower,
-                layoutMode: .dual
+                singlePaneReturnSide: .lower
             )
             return (state, pair.upper, pair.lower)
         case .single:
@@ -445,8 +408,7 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .single(.upper),
                 activePanel: .upper,
-                singlePaneReturnSide: .upper,
-                layoutMode: .single
+                singlePaneReturnSide: .upper
             )
             return (state, target, hiddenLower)
         }

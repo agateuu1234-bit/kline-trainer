@@ -21,7 +21,6 @@ public enum SinglePanePeriodBarMetrics {
 struct SinglePanePeriodBar: View {
     let periods: [Period]
     let currentPeriod: Period
-    let showsReturnToDual: Bool
     let onSelectPeriod: (Period) -> Void
     let onReturnToDual: () -> Void
 
@@ -44,18 +43,16 @@ struct SinglePanePeriodBar: View {
                     }
                 }
             }
-            if showsReturnToDual {
-                Button(action: onReturnToDual) {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 24)
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, 6)
-                .accessibilityLabel("返回双屏")
-                .accessibilityIdentifier("singlePaneReturnToDualButton")
+            Button(action: onReturnToDual) {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 24)
             }
+            .buttonStyle(.plain)
+            .padding(.trailing, 6)
+            .accessibilityLabel("返回双屏")
+            .accessibilityIdentifier("singlePaneReturnToDualButton")
         }
         .frame(height: SinglePanePeriodBarMetrics.height)
         .background(Color.secondary.opacity(0.08))

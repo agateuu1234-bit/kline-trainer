@@ -432,14 +432,6 @@ public struct TrainingView: View {
             }
             lifecycle.autosave(immediate: true)
         }
-        .onChange(of: engine.sessionLayoutMode) { _, newLayoutMode in
-            tradeStrip = nil
-            drawingSettingsPresented = false
-            if newLayoutMode == .single {
-                crosshairOwner = nil
-            }
-            lifecycle.autosave(immediate: true)
-        }
         .onChange(of: engine.periodStateRevision) { _, _ in
             tradeStrip = nil
             lifecycle.autosave(immediate: false)
@@ -1193,7 +1185,6 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             SinglePanePeriodBar(
                 periods: engine.availableSessionPeriodOrder,
                 currentPeriod: visiblePanel == .upper ? engine.upperPanel.period : engine.lowerPanel.period,
-                showsReturnToDual: engine.showsReturnToDualButton,
                 onSelectPeriod: { period in
                     if let onSelectSinglePanePeriod {
                         onSelectSinglePanePeriod(period)

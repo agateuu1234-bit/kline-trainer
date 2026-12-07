@@ -23,8 +23,7 @@ struct PeriodPanePersistenceTests {
             periodOrder: [.m5, .m30, .daily],
             paneMode: .single(.lower),
             activePanel: .lower,
-            singlePaneReturnSide: .lower,
-            layoutMode: .dual
+            singlePaneReturnSide: .lower
         )
     }
 
@@ -337,7 +336,7 @@ struct PeriodPanePersistenceTests {
         #expect(try countSidecar(PendingPeriodStateSidecar.keyReplayState) == 0)
     }
 
-    @Test("SessionPeriodPaneState layoutMode roundtrips cleanly across pending_training and pending_replay")
+    @Test("SessionPeriodPaneState roundtrips cleanly across pending_training/pending_replay and ignores extra layoutMode key")
     func layoutModeSidecarRoundtripAndLegacyDecode() throws {
         let dbURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
@@ -348,8 +347,7 @@ struct PeriodPanePersistenceTests {
             periodOrder: [.m15, .m60, .daily],
             paneMode: .single(.lower),
             activePanel: .lower,
-            singlePaneReturnSide: .lower,
-            layoutMode: .single
+            singlePaneReturnSide: .lower
         )
         try db.savePending(try makePendingTraining(sessionKey: "lm-1", periodPaneState: singleState))
         #expect(try db.loadPending()?.periodPaneState == singleState)
@@ -358,7 +356,7 @@ struct PeriodPanePersistenceTests {
         try db.saveReplay(try makePendingReplay(recordId: recId, startedAt: 42, periodPaneState: singleState))
         #expect(try db.loadReplay()?.periodPaneState == singleState)
 
-        // Legacy D1 JSON lacking layoutMode field decodes safely with .dual default
+        // Envelope containing deprecated layoutMode field decodes safely into 4-field state
         let legacyEnvelopeJSON = """
         {
           "sessionKey": "lm-1",
@@ -367,7 +365,8 @@ struct PeriodPanePersistenceTests {
             "periodOrder": ["\(Period.m15.rawValue)", "\(Period.m60.rawValue)"],
             "paneMode": {"kind": "single", "panel": "upper"},
             "activePanel": "upper",
-            "singlePaneReturnSide": "upper"
+            "singlePaneReturnSide": "upper",
+            "layoutMode": "single"
           }
         }
         """
@@ -378,7 +377,7 @@ struct PeriodPanePersistenceTests {
             )
         }
         let decodedLegacy = try db.loadPending()?.periodPaneState
-        #expect(decodedLegacy?.layoutMode == .dual)
         #expect(decodedLegacy?.paneMode == .single(.upper))
+        #expect(decodedLegacy?.periodOrder == [.m15, .m60])
     }
 }

@@ -156,9 +156,11 @@ struct TrainingViewShellSourceGuardTests {
         #expect(!code.contains(".onChange(of: engine.reviewDrawings.count)"))
     }
 
-    @Test("D1.5: Red border disabled in ALL single-pane views; topBarDrawingEdgeOverlay & sessionLayoutMode guarded cleanly")
+    @Test("D1.5: Red border disabled in unified single-pane views; topBarDrawingEdgeOverlay & single bar guarded cleanly")
     func singlePaneNoRedBorderAndObserverPlacement() throws {
         let code = try source(tv)
+        let barCode = try source("Sources/KlineTrainerContracts/UI/SinglePanePeriodBar.swift")
+        let containerCode = try source("Sources/KlineTrainerContracts/Render/ChartContainerView.swift")
         #expect(code.contains("TrainingPanelHighlight.shouldShowRedBorder"))
         #expect(!TrainingPanelHighlight.shouldShowRedBorder(
             showsActivePanelHighlight: true, paneMode: .single(.upper), panel: .upper, activePanel: .upper))
@@ -171,8 +173,9 @@ struct TrainingViewShellSourceGuardTests {
 
         let topEdge = try slice(code, from: "private var topBarDrawingEdgeOverlay: some View {", to: "private static let metricRowH")
         #expect(topEdge.contains("engine.paneMode == .dual"))
-
-        let secondary = try slice(code, from: "private func attachSecondaryObservers<", to: "private var trainingStackWithOverlays")
-        #expect(secondary.contains(".onChange(of: engine.sessionLayoutMode)"))
+        #expect(!code.contains("sessionLayoutMode"))
+        #expect(barCode.contains("arrow.down.right.and.arrow.up.left"))
+        #expect(!barCode.contains("showsReturnToDual"))
+        #expect(!containerCode.contains("allowsVerticalPeriodSwipe"))
     }
 }

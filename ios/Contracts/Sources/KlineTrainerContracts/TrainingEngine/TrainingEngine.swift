@@ -94,12 +94,9 @@ public final class TrainingEngine {
     public private(set) var paneMode: PaneDisplayMode
     public private(set) var activePanel: PanelId
     public private(set) var singlePaneReturnSide: PanelId
-    public private(set) var sessionLayoutMode: DefaultPaneMode
     public private(set) var periodStateRevision: Int = 0
     public private(set) var tradeOperations: [TradeOperation]
 
-    public var allowsVerticalPeriodSwipe: Bool { sessionLayoutMode == .dual }
-    public var showsReturnToDualButton: Bool { sessionLayoutMode == .dual && paneMode != .dual }
     public var visibleSinglePanePeriod: Period? {
         guard case .single(let panel) = paneMode else { return nil }
         return period(of: panel)
@@ -113,8 +110,7 @@ public final class TrainingEngine {
             periodOrder: sessionPeriodOrder,
             paneMode: paneMode,
             activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide,
-            layoutMode: sessionLayoutMode
+            singlePaneReturnSide: singlePaneReturnSide
         )
     }
 
@@ -189,7 +185,6 @@ public final class TrainingEngine {
         initialPaneMode: PaneDisplayMode = .dual,
         initialActivePanel: PanelId = .lower,
         initialSinglePaneReturnSide: PanelId = .lower,
-        initialSessionLayoutMode: DefaultPaneMode = .dual,
         decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving = { onTick in
             RealFrameDriver(onTick: onTick)
         }
@@ -260,15 +255,9 @@ public final class TrainingEngine {
         self.lowerPanel = PanelViewState(period: initialLowerPeriod, interactionMode: .autoTracking,
                                          visibleCount: RenderStateBuilder.defaultVisibleCount,
                                          offset: 0, revision: 0)
-        let order = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
-        self.sessionPeriodOrder = order
-        let availableCount = order.filter { !(allCandles[$0] ?? []).isEmpty }.count
-        let resolved = Self.resolveInitialLayoutAndPane(
-            orderSpecified: initialSessionPeriodOrder != nil, availableCount: availableCount,
-            requestedLayout: initialSessionLayoutMode, requestedPane: initialPaneMode, requestedActive: initialActivePanel)
-        self.sessionLayoutMode = resolved.layoutMode
-        self.paneMode = resolved.paneMode
-        self.activePanel = resolved.activePanel
+        self.sessionPeriodOrder = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
+        self.paneMode = initialPaneMode
+        self.activePanel = initialActivePanel
         self.singlePaneReturnSide = initialSinglePaneReturnSide
 
         self.animators = (
@@ -313,8 +302,7 @@ public final class TrainingEngine {
         initialSessionPeriodOrder: [Period]? = nil,
         initialPaneMode: PaneDisplayMode = .dual,
         initialActivePanel: PanelId = .lower,
-        initialSinglePaneReturnSide: PanelId = .lower,
-        initialSessionLayoutMode: DefaultPaneMode = .dual
+        initialSinglePaneReturnSide: PanelId = .lower
     ) throws -> TrainingEngine {
         // 内部建 flow，先验 maxTick>=0 —— 杜绝外部非法 flow 在读 allowedTickRange 时 trap（final-R8-F1）。
         let maxTick: Int
@@ -388,8 +376,7 @@ public final class TrainingEngine {
             initialSessionPeriodOrder: initialSessionPeriodOrder,
             initialPaneMode: initialPaneMode,
             initialActivePanel: initialActivePanel,
-            initialSinglePaneReturnSide: initialSinglePaneReturnSide,
-            initialSessionLayoutMode: initialSessionLayoutMode)
+            initialSinglePaneReturnSide: initialSinglePaneReturnSide)
     }
 
     // MARK: - 派生 accessor（只读纯值计算属性；买卖可用门见 E5b / D4）
@@ -502,43 +489,10 @@ public final class TrainingEngine {
     @discardableResult
     public func togglePaneMode(for panel: PanelId) -> PaneToggleOutcome {
         let available = availableSessionPeriodOrder
-        guard available.count >= 2 else {
-            return returnToDualPane(from: activePanel, available: available)
-        }
-        guard sessionLayoutMode == .dual else {
-            return .switched(paneMode)
-        }
         switch paneMode {
         case .dual:
             return enterSinglePane(panel)
         case .single(let visiblePanel):
-            return returnToDualPane(from: visiblePanel, available: available)
-        }
-    }
-
-    @discardableResult
-    public func setSessionLayoutMode(_ mode: DefaultPaneMode) -> PaneToggleOutcome {
-        guard mode != sessionLayoutMode else { return .switched(paneMode) }
-        switch mode {
-        case .single:
-            let targetPanel: PanelId = if case .single(let visible) = paneMode { visible } else { activePanel }
-            sessionLayoutMode = .single
-            if case .single = paneMode {
-                periodStateRevision &+= 1
-                return .switched(paneMode)
-            }
-            return enterSinglePane(targetPanel)
-        case .dual:
-            let available = availableSessionPeriodOrder
-            guard available.count >= 2 else {
-                sessionLayoutMode = .single
-                return returnToDualPane(from: activePanel, available: available)
-            }
-            sessionLayoutMode = .dual
-            guard case .single(let visiblePanel) = paneMode else {
-                periodStateRevision &+= 1
-                return .switched(.dual)
-            }
             return returnToDualPane(from: visiblePanel, available: available)
         }
     }
@@ -686,8 +640,7 @@ public final class TrainingEngine {
             periodOrder: sessionPeriodOrder,
             paneMode: paneMode,
             activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide,
-            layoutMode: sessionLayoutMode
+            singlePaneReturnSide: singlePaneReturnSide
         )
         let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
             newOrder: desiredOrder,
@@ -720,10 +673,9 @@ public final class TrainingEngine {
         let modeChanged = resolved.state.paneMode != paneMode
         let activeChanged = resolved.state.activePanel != activePanel
         let returnSideChanged = resolved.state.singlePaneReturnSide != singlePaneReturnSide
-        let layoutChanged = resolved.state.layoutMode != sessionLayoutMode
 
         guard upperChanged || lowerChanged || orderChanged || modeChanged
-                || activeChanged || returnSideChanged || layoutChanged else {
+                || activeChanged || returnSideChanged else {
             return
         }
         if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
@@ -746,7 +698,6 @@ public final class TrainingEngine {
         paneMode = resolved.state.paneMode
         activePanel = resolved.state.activePanel
         singlePaneReturnSide = resolved.state.singlePaneReturnSide
-        sessionLayoutMode = resolved.state.layoutMode
         periodStateRevision &+= 1
 
         if drawingSession.drawingModeActive {
@@ -767,7 +718,6 @@ public final class TrainingEngine {
     /// - 边界 / 非相邻或无数据 → no-op（不碰 pending 锚）。
     /// - 命中且周期真变 → 切面板周期 + 派发 `.periodComboSwitched` + offset 归零 + 画线善后。
     public func switchPeriodCombo(direction: PeriodDirection) {
-        guard allowsVerticalPeriodSwipe else { return }
         let next: (upper: Period, lower: Period)
         switch paneMode {
         case .dual:
@@ -1092,19 +1042,6 @@ public final class TrainingEngine {
         guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles) else { return 0 }
         let idx = atomic.partitioningIndex { $0.datetime >= startDatetime }
         return min(idx, atomic.count - 1)
-    }
-
-    private static func resolveInitialLayoutAndPane(
-        orderSpecified: Bool,
-        availableCount: Int,
-        requestedLayout: DefaultPaneMode,
-        requestedPane: PaneDisplayMode,
-        requestedActive: PanelId
-    ) -> (layoutMode: DefaultPaneMode, paneMode: PaneDisplayMode, activePanel: PanelId) {
-        let layout: DefaultPaneMode = (orderSpecified && availableCount < 2) ? .single : requestedLayout
-        guard layout == .single else { return (layout, requestedPane, requestedActive) }
-        let side: PanelId = if case .single(let panel) = requestedPane { panel } else { requestedActive }
-        return (.single, .single(side), side)
     }
 
     private static func price(in allCandles: [Period: [KLineCandle]], atTick target: Int) -> Double {

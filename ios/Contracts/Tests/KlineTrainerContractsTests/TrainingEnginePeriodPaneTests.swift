@@ -377,40 +377,29 @@ struct TrainingEnginePeriodPaneTests {
 @Suite("TrainingEngineD15SessionModeTests")
 struct TrainingEngineD15SessionModeTests {
 
-    @Test("D1.5: single-mode disables vertical swipe & togglePaneMode, hides returnToDual, and restores mode with global")
+    @Test("D1.5: unified single-pane supports bar tap, vertical swipe, return to dual, and global reset")
     func singleLayoutModeFlagsAndTransitions() throws {
         let order: [Period] = [.m15, .m60, .daily, .weekly]
         let engine = try TrainingEnginePeriodPaneTests.makeEngine(order: order, upper: .m60, lower: .daily)
-        #expect(engine.sessionLayoutMode == .dual)
-        #expect(engine.allowsVerticalPeriodSwipe)
-        #expect(!engine.showsReturnToDualButton)
+        #expect(engine.paneMode == .dual)
         #expect(engine.availableSessionPeriodOrder == order)
 
         #expect(engine.togglePaneMode(for: .lower) == .switched(.single(.lower)))
-        #expect(engine.allowsVerticalPeriodSwipe)
-        #expect(engine.showsReturnToDualButton)
+        #expect(engine.visibleSinglePanePeriod == .daily)
 
-        #expect(engine.setSessionLayoutMode(.single) == .switched(.single(.lower)))
-        #expect(engine.sessionLayoutMode == .single)
-        #expect(!engine.allowsVerticalPeriodSwipe)
-        #expect(!engine.showsReturnToDualButton)
-        #expect(engine.togglePaneMode(for: .lower) == .switched(.single(.lower)))
-
-        let beforeSwipe = engine.lowerPanel.period
-        engine.switchPeriodCombo(direction: .toSmaller)
-        #expect(engine.lowerPanel.period == beforeSwipe)
-
-        engine.selectSinglePanePeriod(.weekly)
+        // Single-finger vertical swipe still steps periods when in single-pane
+        engine.switchPeriodCombo(direction: .toLarger)
         #expect(engine.lowerPanel.period == .weekly)
+
+        // Clicking period chip selects directly and keeps hidden panel distinct
+        engine.selectSinglePanePeriod(.m60)
+        #expect(engine.lowerPanel.period == .m60)
         #expect(engine.upperPanel.period != engine.lowerPanel.period)
 
-        #expect(engine.setSessionLayoutMode(.dual) == .switched(.dual))
-        #expect(engine.sessionLayoutMode == .dual)
-        #expect(engine.paneMode == .dual)
-        #expect(engine.allowsVerticalPeriodSwipe)
-        #expect(!engine.showsReturnToDualButton)
-        #expect(engine.lowerPanel.period == .weekly)
-        #expect(engine.upperPanel.period == .daily)
+        // Return to dual pairs around current visible period (.m60)
+        #expect(engine.togglePaneMode(for: .lower) == .switched(.dual))
+        #expect(engine.upperPanel.period == .m15)
+        #expect(engine.lowerPanel.period == .m60)
 
         let globalSingleCfg = PeriodPaneConfig(
             enabledOrder: [.m15, .m60, .daily],
@@ -419,10 +408,12 @@ struct TrainingEngineD15SessionModeTests {
             defaultSinglePeriod: .m60
         )
         engine.resetSessionPeriodOrderToGlobal(globalSingleCfg)
-        #expect(engine.sessionLayoutMode == .single)
         #expect(engine.paneMode == .single(.upper))
         #expect(engine.upperPanel.period == .m60)
         #expect(engine.upperPanel.period != engine.lowerPanel.period)
+
+        // Resetting into single mode still allows toggling back to dual
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.dual))
     }
 
     @Test("D1.5: selectSinglePanePeriod and single vertical swipe preserve hidden panel distinctness & D31 invariants")
@@ -453,14 +444,14 @@ struct TrainingEngineD15SessionModeTests {
         #expect(engine.lowerPanel.period != .m60)
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
 
-        // Swiping vertically in zoomed .dual single mode also keeps hidden panel distinct
+        // Swiping vertically in single mode also keeps hidden panel distinct
         engine.switchPeriodCombo(direction: .toSmaller)
         #expect(engine.upperPanel.period == .m15)
         #expect(engine.lowerPanel.period != .m15)
     }
 
-    @Test("D1.5: 1 available period rejects setSessionLayoutMode(.dual) with .stayedSingleOnlyOnePeriod")
-    func onlyOnePeriod_setSessionLayoutModeDualRejected() throws {
+    @Test("D1.5: 1 available period stays .single(.upper) across reset and togglePaneMode")
+    func onlyOnePeriod_resetAndToggleStaySingle() throws {
         let engine = try TrainingEngine.make(
             .normal(fees: TrainingEnginePeriodPaneTests.fees, maxTick: 199),
             allCandles: TrainingEnginePeriodPaneTests.makeMultiPeriodCandles(periods: [.m3]),
@@ -471,11 +462,11 @@ struct TrainingEngineD15SessionModeTests {
             initialSessionPeriodOrder: [.m3],
             initialPaneMode: .single(.upper),
             initialActivePanel: .upper,
-            initialSinglePaneReturnSide: .upper,
-            initialSessionLayoutMode: .single
+            initialSinglePaneReturnSide: .upper
         )
-        #expect(engine.setSessionLayoutMode(.dual) == .stayedSingleOnlyOnePeriod)
-        #expect(engine.sessionLayoutMode == .single)
+        #expect(engine.togglePaneMode(for: .upper) == .stayedSingleOnlyOnePeriod)
+        #expect(engine.paneMode == .single(.upper))
+        engine.resetSessionPeriodOrderToGlobal(PeriodPaneConfig.default)
         #expect(engine.paneMode == .single(.upper))
     }
 }
