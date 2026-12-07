@@ -346,10 +346,162 @@ public struct TrainingView: View {
 
     /// body 前半段（拆分见 body 顶部注释）：主内容 VStack + 全部 onAppear/onChange 中继。
     private var trainingContent: some View {
+        attachSecondaryObservers(to: trainingObservedContent)
+    }
+
+    private var trainingObservedContent: some View {
+        trainingStackWithOverlays
+        .onAppear {
+            maybeAutoEnd()                                                       // M2：resume-at-maxTick
+            // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
+            if engine.flow.mode == .review && lifecycle.coordinator.pendingReviewCorruptToast {
+                presentToast("复盘存档损坏已清除，可重新复盘保存")
+                lifecycle.coordinator.clearPendingReviewCorruptToast()
+            }
+        }
+        .onChange(of: activePanel) { _, _ in
+            // RFC-B(codex R1-medium 修)：切分段钮(下单目标 panel)即清掉打开的买卖档位条——
+            // 否则条内捕获的 strip.panel 会过期（条显示在旧 panel、成交也按旧 panel），
+            // 切目标后再选档会对错 panel 下单（autosave 后不可逆）。切目标=取消未确认下单。
+            tradeStrip = nil
+            // P1b-1a-ii D42/R30-medium：**不再**取消画线。activePanel 是「下单目标面板」，
+            // 与画线会话无关；切它不产生新落锚，故 drawingModeActive / activeDrawingTool /
+            // pending 锚**全部原封保留**（丢 pending 只发生在「下一次落锚 tap 落在别的面板」时）。
+        }
+        // codex R2-high：周期也能被两指上下滑手势改（switchPeriodCombo 改 panel.period，activePanel 不变）→
+        // 同样清掉打开的买卖条，防对新周期下单。与上面的执行时守卫(onPick)双保险。
+        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
+        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
+        // codex branch-R3-high / plan-R9-high（交易安全）：画线模式**任一方向切换**都作废未确认买卖框。
+        // 不只清「进画线」——退出也清：否则一个跨 round-trip 幸存的陈旧 tradeStrip 会在退出后（!drawingModeActive）
+        // remount，同 tick/period 下被 TradeConfirmGuard 放行成交。清 nil 恒安全（本就不该跨画线切换留着买卖框）。
+        .onChange(of: engine.drawingSession.drawingModeActive) { _, _ in
+            tradeStrip = nil
+            drawingSettingsPresented = false
+            showsIndicatorSheet = false
+            // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
+            // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
+            // TrainingViewShellSourceGuardTests.tradeBoundary/drawingModeOnChangeStaysUnconditional）。
+            syncPanelShields()
+        }
+        // 收起/展开类型行同样可能改变样式面板是否出现的判据，统一走 syncPanelShields()。
+        .onChange(of: typeRowExpanded) { _, _ in
+            syncPanelShields()
+        }
+        // 1a-iii 切片2 Task4：切面板上/下半区即重置所有盾——旧位置的盾若残留，那半边 K 线会变成
+        // 「怎么点都画不了线」的死区（nil-preference 自动重算是第一层，本行是明确的生命周期第二层）。
+        // ⭐codex 计划-R16-F1：这里绝不能用 settleWithNoShields()（测试逃生舱）。
+        //   切位置正是几何尚未重新收敛的时刻——把两面板标记「已收敛」等于在最需要保护的瞬间
+        //   关掉 fail-closed：新位置的面板已可见、盾还没算出来，此时的 tap 会穿透并 autosave 幽灵线。
+        //   syncPanelShields() 在面板确实会出现时置两面板 .pending 并保持未收敛，直到 refreshShields()
+        //   见到 overlay + 两个面板 frame 齐备才开闸；面板根本不会出现（如复盘）则直接清空，不留裸奔窗口。
+        .onChange(of: stylePanelPosition) { _, _ in
+            syncPanelShields()
+        }
+        .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
+            drawingSettingsPresented = false
+            syncPanelShields()
+        }
+        .onChange(of: engine.drawingSession.isTextEditingActive) { _, _ in
+            syncPanelShields()
+        }
+        .onChange(of: engine.tick.globalTickIndex) { _, _ in
+            tradeStrip = nil                                    // codex R3-high：tick 推进(含持有/观察)即作废未确认买卖条，防按新 tick 价成交
+            drawingSettingsPresented = false
+            lifecycle.autosave(immediate: false)                // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
+            if engine.flow.mode == .review { lifecycle.autosaveReview(engine: engine) }   // Task 13：复盘步进即存
+            maybeAutoEnd()
+        }                                                       // D4/D5
+    }
+
+    private func attachSecondaryObservers<Content: View>(to content: Content) -> some View {
+        content
+        .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
+            if isDragging { drawingSettingsPresented = false }
+        }
+        // P5：仅监听只读选中布尔合取项（而非 selectedLayer/selectedDrawingID），防止 stylePanelVisible 保持 true→true 时
+        // 误调 syncPanelShields() 把两面板重新锁死在 .pending（画完线自动选中或切工具清选中时 ChartPanelsContainer 不重跑 .task(id:)）。
+        .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
+            syncPanelShields()
+        }
+        .onChange(of: engine.paneMode) { _, newMode in
+            tradeStrip = nil
+            drawingSettingsPresented = false
+            if case .single(let visible) = newMode, crosshairOwner != visible {
+                crosshairOwner = nil
+            }
+            lifecycle.autosave(immediate: true)
+        }
+        .onChange(of: engine.periodStateRevision) { _, _ in
+            tradeStrip = nil
+            lifecycle.autosave(immediate: false)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            switch newPhase {
+            case .active:
+                engine.onSceneActivated()                       // modules §U2 既有动画链（不替换）
+                // codex-13a-R2：回前台重放未确认的 autosave 失败。后台 flush 失败时 generation observer
+                // 在 app 不可见时已弹过 toast 并 2s 过期 → 用户回前台无感知「进度可能未落盘」。banner 仍置位
+                // （仅成功/endSession/reset 清），故此处重放使其在可见时呈现。非阻塞、不 teardown。
+                if let e = lifecycle.coordinator.autosaveBannerError, e.shouldShowToast {
+                    presentToast(e.userMessage)
+                }
+            case .inactive, .background:
+                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+                Task {
+                    await lifecycle.flushForBackground()        // §4.6 item4：失活/后台立即 flush（OS 可能随后杀进程）
+                    // codex whole-branch R1：review 的 autosave 只走排队 `autosaveReview`（上面这条对 review no-op），
+                    // 须单独 flush，否则未排空的画线/步进改动可能随进程被杀丢失。
+                    if engine.flow.mode == .review { await lifecycle.flushReviewForBackground(engine: engine) }
+                }
+            @unknown default:
+                break
+            }
+        }
+        .modifier(DrawingAutosaveTriggersModifier(engine: engine, lifecycle: lifecycle))
+        .onChange(of: engine.reviewDrawingsRevision) { _, _ in
+            // P5：覆盖 reviewDrawings 新增/编辑/删除 与 hiddenOriginalIds 隐藏/恢复（全显/全隐 UI 覆盖不改它）。
+            lifecycle.autosaveReview(engine: engine)
+        }
+        .onChange(of: lifecycle.coordinator.autosaveErrorGeneration) { _, _ in
+            // §B.2 + codex-13a-F1：观察失败**计数**（非错误值）——每次失败都递增 → 重复同一错误也 surface，
+            // 持久故障（如磁盘满每 tick 失败）保持可见，非首条 toast 过期即静默。非阻塞、不 teardown
+            // （与 finalize 失败 blocking alert 区分）。shouldShowToast 过滤 .internalError 等。
+            if let e = lifecycle.coordinator.autosaveBannerError, e.shouldShowToast {
+                presentToast(e.userMessage)
+            }
+        }
+        // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
+        // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
+        .onDisappear {
+            engine.drawingSession.clearAllShields()
+            engine.drawingSession.clearTextInputShields()
+        }
+    }
+
+    private var trainingStackWithOverlays: some View {
         VStack(spacing: 0) {
             topBar
             chartPanels
-            if showsDrawingShell && isDrawingActive {
+            bottomBarContent
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
+        .sheet(isPresented: $showsIndicatorSheet) {
+            TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
+        }
+        .sheet(isPresented: $showsPeriodSheet) {
+            TrainingPeriodQuickSheet(
+                engine: engine,
+                globalConfig: lifecycle.coordinator.settings.settings.periodPaneConfig,
+                onFlushAutosave: { lifecycle.autosave(immediate: true) }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var bottomBarContent: some View {
+        if showsDrawingShell && isDrawingActive {
                 if DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
                     PolylineDraftBottomBar(
                         cancelEnabled: DrawingEditRouter.canCancelPolylineDraft(engine: engine),
@@ -453,13 +605,14 @@ public struct TrainingView: View {
                     }
                 }
             }
-        }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .overlay(alignment: .bottomTrailing) {
-            if drawingSettingsPresented,
-               showsDrawingShell,
-               isDrawingActive,
-               !DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
+    }
+
+    @ViewBuilder
+    private var drawingSettingsOverlay: some View {
+        if drawingSettingsPresented,
+           showsDrawingShell,
+           isDrawingActive,
+           !DrawingEditRouter.isPolylineDraftBarActive(engine: engine) {
                 DrawingSettingsPopover(
                     continuousDrawingEnabled: engine.drawingSession.continuousDrawingEnabled,
                     snapEnabled: engine.drawingSession.snapEnabled,
@@ -473,139 +626,6 @@ public struct TrainingView: View {
                     onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },
                     onDismiss: { drawingSettingsPresented = false }
                 )
-            }
-        }
-        .sheet(isPresented: $showsIndicatorSheet) {
-            TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
-        }
-        .sheet(isPresented: $showsPeriodSheet) {
-            TrainingPeriodQuickSheet(
-                engine: engine,
-                globalConfig: lifecycle.coordinator.settings.settings.periodPaneConfig,
-                onFlushAutosave: { lifecycle.autosave(immediate: true) }
-            )
-        }
-        .onAppear {
-            maybeAutoEnd()                                                       // M2：resume-at-maxTick
-            // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
-            if engine.flow.mode == .review && lifecycle.coordinator.pendingReviewCorruptToast {
-                presentToast("复盘存档损坏已清除，可重新复盘保存")
-                lifecycle.coordinator.clearPendingReviewCorruptToast()
-            }
-        }
-        .onChange(of: activePanel) { _, _ in
-            // RFC-B(codex R1-medium 修)：切分段钮(下单目标 panel)即清掉打开的买卖档位条——
-            // 否则条内捕获的 strip.panel 会过期（条显示在旧 panel、成交也按旧 panel），
-            // 切目标后再选档会对错 panel 下单（autosave 后不可逆）。切目标=取消未确认下单。
-            tradeStrip = nil
-            // P1b-1a-ii D42/R30-medium：**不再**取消画线。activePanel 是「下单目标面板」，
-            // 与画线会话无关；切它不产生新落锚，故 drawingModeActive / activeDrawingTool /
-            // pending 锚**全部原封保留**（丢 pending 只发生在「下一次落锚 tap 落在别的面板」时）。
-        }
-        // codex R2-high：周期也能被两指上下滑手势改（switchPeriodCombo 改 panel.period，activePanel 不变）→
-        // 同样清掉打开的买卖条，防对新周期下单。与上面的执行时守卫(onPick)双保险。
-        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
-        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
-        // codex branch-R3-high / plan-R9-high（交易安全）：画线模式**任一方向切换**都作废未确认买卖框。
-        // 不只清「进画线」——退出也清：否则一个跨 round-trip 幸存的陈旧 tradeStrip 会在退出后（!drawingModeActive）
-        // remount，同 tick/period 下被 TradeConfirmGuard 放行成交。清 nil 恒安全（本就不该跨画线切换留着买卖框）。
-        .onChange(of: engine.drawingSession.drawingModeActive) { _, _ in
-            tradeStrip = nil
-            drawingSettingsPresented = false
-            showsIndicatorSheet = false
-            // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
-            // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
-            // TrainingViewShellSourceGuardTests.tradeBoundary/drawingModeOnChangeStaysUnconditional）。
-            syncPanelShields()
-        }
-        // 收起/展开类型行同样可能改变样式面板是否出现的判据，统一走 syncPanelShields()。
-        .onChange(of: typeRowExpanded) { _, _ in
-            syncPanelShields()
-        }
-        // 1a-iii 切片2 Task4：切面板上/下半区即重置所有盾——旧位置的盾若残留，那半边 K 线会变成
-        // 「怎么点都画不了线」的死区（nil-preference 自动重算是第一层，本行是明确的生命周期第二层）。
-        // ⭐codex 计划-R16-F1：这里绝不能用 settleWithNoShields()（测试逃生舱）。
-        //   切位置正是几何尚未重新收敛的时刻——把两面板标记「已收敛」等于在最需要保护的瞬间
-        //   关掉 fail-closed：新位置的面板已可见、盾还没算出来，此时的 tap 会穿透并 autosave 幽灵线。
-        //   syncPanelShields() 在面板确实会出现时置两面板 .pending 并保持未收敛，直到 refreshShields()
-        //   见到 overlay + 两个面板 frame 齐备才开闸；面板根本不会出现（如复盘）则直接清空，不留裸奔窗口。
-        .onChange(of: stylePanelPosition) { _, _ in
-            syncPanelShields()
-        }
-        .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
-            drawingSettingsPresented = false
-            syncPanelShields()
-        }
-        .onChange(of: engine.drawingSession.isTextEditingActive) { _, _ in
-            syncPanelShields()
-        }
-        .onChange(of: engine.tick.globalTickIndex) { _, _ in
-            tradeStrip = nil                                    // codex R3-high：tick 推进(含持有/观察)即作废未确认买卖条，防按新 tick 价成交
-            drawingSettingsPresented = false
-            lifecycle.autosave(immediate: false)                // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
-            if engine.flow.mode == .review { lifecycle.autosaveReview(engine: engine) }   // Task 13：复盘步进即存
-            maybeAutoEnd()
-        }                                                       // D4/D5
-        .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
-            if isDragging { drawingSettingsPresented = false }
-        }
-        // P5：仅监听只读选中布尔合取项（而非 selectedLayer/selectedDrawingID），防止 stylePanelVisible 保持 true→true 时
-        // 误调 syncPanelShields() 把两面板重新锁死在 .pending（画完线自动选中或切工具清选中时 ChartPanelsContainer 不重跑 .task(id:)）。
-        .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
-            syncPanelShields()
-        }
-        .onChange(of: engine.paneMode) { _, newMode in
-            tradeStrip = nil
-            drawingSettingsPresented = false
-            if case .single(let visible) = newMode, crosshairOwner != visible {
-                crosshairOwner = nil
-            }
-            lifecycle.autosave(immediate: true)
-        }
-        .onChange(of: engine.periodStateRevision) { _, _ in
-            tradeStrip = nil
-            lifecycle.autosave(immediate: false)
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            switch newPhase {
-            case .active:
-                engine.onSceneActivated()                       // modules §U2 既有动画链（不替换）
-                // codex-13a-R2：回前台重放未确认的 autosave 失败。后台 flush 失败时 generation observer
-                // 在 app 不可见时已弹过 toast 并 2s 过期 → 用户回前台无感知「进度可能未落盘」。banner 仍置位
-                // （仅成功/endSession/reset 清），故此处重放使其在可见时呈现。非阻塞、不 teardown。
-                if let e = lifecycle.coordinator.autosaveBannerError, e.shouldShowToast {
-                    presentToast(e.userMessage)
-                }
-            case .inactive, .background:
-                _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-                Task {
-                    await lifecycle.flushForBackground()        // §4.6 item4：失活/后台立即 flush（OS 可能随后杀进程）
-                    // codex whole-branch R1：review 的 autosave 只走排队 `autosaveReview`（上面这条对 review no-op），
-                    // 须单独 flush，否则未排空的画线/步进改动可能随进程被杀丢失。
-                    if engine.flow.mode == .review { await lifecycle.flushReviewForBackground(engine: engine) }
-                }
-            @unknown default:
-                break
-            }
-        }
-        .modifier(DrawingAutosaveTriggersModifier(engine: engine, lifecycle: lifecycle))
-        .onChange(of: engine.reviewDrawingsRevision) { _, _ in
-            // P5：覆盖 reviewDrawings 新增/编辑/删除 与 hiddenOriginalIds 隐藏/恢复（全显/全隐 UI 覆盖不改它）。
-            lifecycle.autosaveReview(engine: engine)
-        }
-        .onChange(of: lifecycle.coordinator.autosaveErrorGeneration) { _, _ in
-            // §B.2 + codex-13a-F1：观察失败**计数**（非错误值）——每次失败都递增 → 重复同一错误也 surface，
-            // 持久故障（如磁盘满每 tick 失败）保持可见，非首条 toast 过期即静默。非阻塞、不 teardown
-            // （与 finalize 失败 blocking alert 区分）。shouldShowToast 过滤 .internalError 等。
-            if let e = lifecycle.coordinator.autosaveBannerError, e.shouldShowToast {
-                presentToast(e.userMessage)
-            }
-        }
-        // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
-        // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
-        .onDisappear {
-            engine.drawingSession.clearAllShields()
-            engine.drawingSession.clearTextInputShields()
         }
     }
 
