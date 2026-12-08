@@ -16,6 +16,7 @@ extension RenderStateBuilder {
         let crosshair: CGPoint?
         let isMainLegendExpanded: Bool
         let topBarStyle: MainLegendTopBarStyle
+        let maxVisibleSubCharts: Int
     }
 
     struct IndicatorStageOutput {
@@ -60,7 +61,8 @@ extension RenderStateBuilder {
             config: input.config, snapshot: snapshot, focusIndex: focusIndex,
             panelFrames: input.frames, mainExpanded: input.isMainLegendExpanded,
             expandedMaxHeight: expandedMaxHeight,
-            topBarStyle: input.topBarStyle
+            topBarStyle: input.topBarStyle,
+            maxVisibleSubCharts: input.maxVisibleSubCharts
         )
         return buildPlotViewportAndOutputs(
             baseViewport: baseViewport, slice: slice, visibleRange: visibleRange,
@@ -100,7 +102,8 @@ extension RenderStateBuilder {
         )
         let subCharts = IndicatorRenderDataBuilder.buildSubCharts(
             snapshot: snapshot, config: input.config, candles: slice, viewport: renderViewport,
-            panelFrames: input.frames, displayScale: 2.0
+            panelFrames: input.frames, displayScale: 2.0,
+            maxVisibleSubCharts: input.maxVisibleSubCharts
         )
         return IndicatorStageOutput(
             slice: slice, renderViewport: renderViewport,

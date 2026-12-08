@@ -257,4 +257,39 @@ struct IndicatorCalculatorTests {
         let kdjHighExpected: Double = 2.0 / 3.0 * 50.0 + 100.0 / 3.0
         #expect(abs(kdjHighActual - kdjHighExpected) < 1e-9)
     }
+
+    @Test("B2.6 computeAll 支持 0~4 副图并填充 PanelIndicatorSnapshot.subCharts")
+    func computeAllFourSubCharts() {
+        let candles: [KLineCandle] = (0..<40).map { idx in
+            let offset = Double(idx)
+            let dt = Int64(1_700_000_000) + Int64(idx) * 86_400
+            let vol = Int64(10_000) + Int64(idx) * 500
+            return KLineCandle(
+                period: .daily,
+                datetime: dt,
+                open: 100.0 + offset,
+                high: 104.0 + offset,
+                low: 98.0 + offset,
+                close: 102.0 + offset,
+                volume: vol,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil,
+                globalIndex: idx, endGlobalIndex: idx
+            )
+        }
+        let cfg = ChartIndicatorConfig(
+            main: .default,
+            subChartSlots: [
+                SubChartSlotConfig(items: [.vol]),
+                SubChartSlotConfig(items: [.macd]),
+                SubChartSlotConfig(items: [.kdj]),
+                SubChartSlotConfig(items: [.rsi])
+            ],
+            subChartParams: .default
+        )
+        let snap = IndicatorCalculator.computeAll(candles[0..<40], config: cfg)
+        #expect(snap.subCharts.count == 4)
+        #expect(snap.subChart1 != nil)
+        #expect(snap.subChart2 != nil)
+    }
 }

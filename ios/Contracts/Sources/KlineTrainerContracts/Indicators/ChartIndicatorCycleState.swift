@@ -28,14 +28,7 @@ public struct ChartIndicatorCycleState: Equatable, Hashable, Sendable {
 
     public static func initial(for config: ChartIndicatorConfig) -> ChartIndicatorCycleState {
         let enabled = config.main.enabledMainTypesInOrder
-        let initialMain: MainCycleMode
-        if config.main.nakedMode {
-            initialMain = .naked
-        } else if enabled.count == 1 {
-            initialMain = .single(enabled[0])
-        } else {
-            initialMain = .allOverlay
-        }
+        let initialMain: MainCycleMode = (enabled.count == 1) ? .single(enabled[0]) : .allOverlay
         let slots = ChartIndicatorConfig.normalizeSubChartSlots(config.subChartSlots).map(\.activeType)
         return ChartIndicatorCycleState(mainMode: initialMain, subSlotActiveTypes: slots)
     }
@@ -44,9 +37,7 @@ public struct ChartIndicatorCycleState: Equatable, Hashable, Sendable {
     public func reconciled(to config: ChartIndicatorConfig) -> ChartIndicatorCycleState {
         let enabled = config.main.enabledMainTypesInOrder
         let nextMain: MainCycleMode
-        if config.main.nakedMode {
-            nextMain = .naked
-        } else if enabled.isEmpty {
+        if enabled.isEmpty {
             nextMain = .allOverlay
         } else if enabled.count == 1 {
             switch mainMode {
