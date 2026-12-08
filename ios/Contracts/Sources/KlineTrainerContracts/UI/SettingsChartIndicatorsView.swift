@@ -133,33 +133,49 @@ private extension SettingsChartIndicatorsView {
 
     func leftIndicatorList(width: CGFloat, isWide: Bool) -> some View {
         List {
-            Section {
-                ForEach(orderedMainDescriptors) { descriptor in
-                    leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: isWide ? 1 : 3, leading: isWide ? 6 : 3, bottom: isWide ? 1 : 3, trailing: isWide ? 4 : 2))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            } header: {
-                sectionHeader(isWide ? "主图指标 (13)" : "主图 13")
-            }
-
-            Section {
-                ForEach(IndicatorRegistry.subChartDescriptors) { descriptor in
-                    leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: isWide ? 1 : 3, leading: isWide ? 6 : 3, bottom: isWide ? 1 : 3, trailing: isWide ? 4 : 2))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            } header: {
-                sectionHeader(isWide ? "副图指标 (22)" : "副图 22")
-            }
+            indicatorSection(
+                title: isWide ? "主图指标 (13)" : "主图 13",
+                descriptors: orderedMainDescriptors,
+                isWide: isWide
+            )
+            indicatorSection(
+                title: isWide ? "副图指标 (22)" : "副图 22",
+                descriptors: IndicatorRegistry.subChartDescriptors,
+                isWide: isWide
+            )
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, isWide ? 36 : 34)
         .frame(width: width)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme).opacity(0.65))
+    }
+
+    private func indicatorSection(
+        title: String,
+        descriptors: [IndicatorDescriptor],
+        isWide: Bool
+    ) -> some View {
+        let insets = leftRowInsets(isWide: isWide)
+        return Section {
+            ForEach(descriptors) { descriptor in
+                leftRowButton(for: descriptor, isWide: isWide)
+                    .listRowInsets(insets)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        } header: {
+            sectionHeader(title)
+        }
+    }
+
+    private func leftRowInsets(isWide: Bool) -> EdgeInsets {
+        EdgeInsets(
+            top: isWide ? 1 : 3,
+            leading: isWide ? 6 : 3,
+            bottom: isWide ? 1 : 3,
+            trailing: isWide ? 4 : 2
+        )
     }
 
     var orderedMainDescriptors: [IndicatorDescriptor] {

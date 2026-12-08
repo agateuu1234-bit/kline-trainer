@@ -266,7 +266,8 @@ struct CrosshairWholePanelTests {
         let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: 9, bounds: bounds)
         let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
 
-        #expect(abs(mapper.indexToX(9) - 795) < 1e-6)
+        let expectedRightMargin = RenderStateBuilder.rightMargin(mainFrameWidth: bounds.width, targetVisibleCount: 80)
+        #expect(abs(mapper.indexToX(9) - (bounds.width - expectedRightMargin)) <= 0.5 + 1e-6)
         let rLeftBlank = CrosshairLayout.resolve(at: CGPoint(x: 10, y: 120), mapper: mapper, candles: slice, frames: frames)
         #expect(rLeftBlank?.snappedIndex == 0)
         #expect(rLeftBlank?.lines.vertical.from.x == mapper.indexToX(0))

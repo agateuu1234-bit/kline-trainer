@@ -238,16 +238,7 @@ public final class PeriodSwipeTransitionController {
         cancelTransition()
 
         let mode = engine.paneMode
-        var exitingSnap: PanelSnapshot?
-        switch (mode, swipe) {
-        case (.dual, .up):
-            exitingSnap = preSwitchProviders[.upper]?.provider()
-        case (.dual, .down):
-            exitingSnap = preSwitchProviders[.lower]?.provider()
-        case (.single(let visible), _):
-            exitingSnap = preSwitchProviders[visible]?.provider()
-        }
-
+        let exitingSnap = captureExitingSnapshot(mode: mode, swipe: swipe)
         let before = (engine.upperPanel.period, engine.lowerPanel.period)
         engine.switchPeriodCombo(direction: dir)
         let changed = (engine.upperPanel.period, engine.lowerPanel.period) != before
@@ -256,53 +247,19 @@ public final class PeriodSwipeTransitionController {
             return
         }
 
-        var images: [PeriodConveyorSlotRole: UIImage] = [:]
-        let upperHeight: CGFloat
-        let lowerHeight: CGFloat
-
-        switch (mode, swipe) {
-        case (.dual, .up):
-            guard let newUpper = postSwitchProviders[.upper]?.provider(),
-                  let newLower = postSwitchProviders[.lower]?.provider() else {
-                return
-            }
-            images[.exitingUpper] = exitingSnap.image
-            images[.newUpper] = newUpper.image
-            images[.newLower] = newLower.image
-            upperHeight = newUpper.size.height
-            lowerHeight = newLower.size.height
-
-        case (.dual, .down):
-            guard let newUpper = postSwitchProviders[.upper]?.provider(),
-                  let newLower = postSwitchProviders[.lower]?.provider() else {
-                return
-            }
-            images[.newUpper] = newUpper.image
-            images[.newLower] = newLower.image
-            images[.exitingLower] = exitingSnap.image
-            upperHeight = newUpper.size.height
-            lowerHeight = newLower.size.height
-
-        case (.single(let visible), _):
-            guard let newSingle = postSwitchProviders[visible]?.provider() else {
-                return
-            }
-            images[.exitingSingle] = exitingSnap.image
-            images[.newSingle] = newSingle.image
-            upperHeight = (visible == .upper) ? newSingle.size.height : 0
-            lowerHeight = (visible == .lower) ? newSingle.size.height : 0
+        guard let payload = capturePostSwitchPayload(mode: mode, swipe: swipe, exiting: exitingSnap) else {
+            return
         }
-
         let dividerHeight = resolvedDividerHeight(
             paneMode: mode,
-            upperHeight: upperHeight,
-            lowerHeight: lowerHeight
+            upperHeight: payload.upperHeight,
+            lowerHeight: payload.lowerHeight
         )
         guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
             paneMode: mode,
             swipe: swipe,
-            upperHeight: upperHeight,
-            lowerHeight: lowerHeight,
+            upperHeight: payload.upperHeight,
+            lowerHeight: payload.lowerHeight,
             dividerHeight: dividerHeight,
             reduceMotion: false,
             velocityY: velocityY
@@ -315,8 +272,48 @@ public final class PeriodSwipeTransitionController {
         isAnimating = true
         activeStripSpec = spec
 
-        hostView?.play(spec: spec, images: images, token: token) { [weak self] finishedToken in
+        hostView?.play(spec: spec, images: payload.images, token: token) { [weak self] finishedToken in
             self?.completeTransition(forToken: finishedToken)
+        }
+    }
+
+    private func captureExitingSnapshot(mode: PaneDisplayMode, swipe: SwipeDirection) -> PanelSnapshot? {
+        switch (mode, swipe) {
+        case (.dual, .up):
+            return preSwitchProviders[.upper]?.provider()
+        case (.dual, .down):
+            return preSwitchProviders[.lower]?.provider()
+        case (.single(let visible), _):
+            return preSwitchProviders[visible]?.provider()
+        }
+    }
+
+    private func capturePostSwitchPayload(
+        mode: PaneDisplayMode,
+        swipe: SwipeDirection,
+        exiting: PanelSnapshot
+    ) -> (images: [PeriodConveyorSlotRole: UIImage], upperHeight: CGFloat, lowerHeight: CGFloat)? {
+        switch mode {
+        case .dual:
+            guard let newUpper = postSwitchProviders[.upper]?.provider(),
+                  let newLower = postSwitchProviders[.lower]?.provider() else {
+                return nil
+            }
+            let exitingRole: PeriodConveyorSlotRole = (swipe == .up) ? .exitingUpper : .exitingLower
+            return (
+                images: [exitingRole: exiting.image, .newUpper: newUpper.image, .newLower: newLower.image],
+                upperHeight: newUpper.size.height,
+                lowerHeight: newLower.size.height
+            )
+        case .single(let visible):
+            guard let newSingle = postSwitchProviders[visible]?.provider() else {
+                return nil
+            }
+            return (
+                images: [.exitingSingle: exiting.image, .newSingle: newSingle.image],
+                upperHeight: (visible == .upper) ? newSingle.size.height : 0,
+                lowerHeight: (visible == .lower) ? newSingle.size.height : 0
+            )
         }
     }
 

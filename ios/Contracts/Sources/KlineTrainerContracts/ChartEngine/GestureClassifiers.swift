@@ -348,11 +348,26 @@ func singlePanRouteStep(
     func classifyLegendIntent() -> SinglePanRouteStep {
         switch classifySingleFingerPan(translation: cumulative) {
         case .horizontal:
-            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: true, shouldFallThroughToChart: false, route: .legendScroll)
+            return SinglePanRouteStep(
+                forwardToNodeDrag: false,
+                forwardToLegendScroll: true,
+                shouldFallThroughToChart: false,
+                route: .legendScroll
+            )
         case .vertical:
-            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: true, route: .chart)
+            return SinglePanRouteStep(
+                forwardToNodeDrag: false,
+                forwardToLegendScroll: false,
+                shouldFallThroughToChart: true,
+                route: .chart
+            )
         case .ambiguous:
-            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: false, route: .legendCandidate)
+            return SinglePanRouteStep(
+                forwardToNodeDrag: false,
+                forwardToLegendScroll: false,
+                shouldFallThroughToChart: false,
+                route: .legendCandidate
+            )
         }
     }
 
@@ -362,18 +377,43 @@ func singlePanRouteStep(
             return classifyLegendIntent()
         }
         return candidateAccepted
-            ? SinglePanRouteStep(forwardToNodeDrag: true, forwardToLegendScroll: false, shouldFallThroughToChart: false, route: .nodeDrag)
-            : SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: true, route: .chart)
+            ? SinglePanRouteStep(
+                forwardToNodeDrag: true,
+                forwardToLegendScroll: false,
+                shouldFallThroughToChart: false,
+                route: .nodeDrag
+            )
+            : SinglePanRouteStep(
+                forwardToNodeDrag: false,
+                forwardToLegendScroll: false,
+                shouldFallThroughToChart: true,
+                route: .chart
+            )
     case .changed:
         switch current {
         case .legendCandidate:
             return classifyLegendIntent()
         case .legendScroll:
-            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: true, shouldFallThroughToChart: false, route: .legendScroll)
+            return SinglePanRouteStep(
+                forwardToNodeDrag: false,
+                forwardToLegendScroll: true,
+                shouldFallThroughToChart: false,
+                route: .legendScroll
+            )
         case .nodeDrag:
-            return SinglePanRouteStep(forwardToNodeDrag: true, forwardToLegendScroll: false, shouldFallThroughToChart: false, route: .nodeDrag)
+            return SinglePanRouteStep(
+                forwardToNodeDrag: true,
+                forwardToLegendScroll: false,
+                shouldFallThroughToChart: false,
+                route: .nodeDrag
+            )
         case .chart:
-            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: true, route: .chart)
+            return SinglePanRouteStep(
+                forwardToNodeDrag: false,
+                forwardToLegendScroll: false,
+                shouldFallThroughToChart: true,
+                route: .chart
+            )
         }
     case .ended, .cancelled:
         return SinglePanRouteStep(

@@ -192,7 +192,7 @@ import CoreGraphics
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                        tick: tick, bounds: Self.bounds)
         let mB = CoordinateMapper(viewport: vpBefore, displayScale: 1)
-        let fx = mB.indexToX(110)                          // 锚定已揭示 candle 110 中心 ≤ currentIdx 150
+        let fx = CGFloat(110 - vpBefore.startIndex) * vpBefore.geometry.candleStep + vpBefore.pixelShift
         let uBefore = CGFloat(vpBefore.startIndex) + (fx - vpBefore.pixelShift) / vpBefore.geometry.candleStep
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
@@ -202,6 +202,8 @@ import CoreGraphics
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
         #expect(abs(uAfter - uBefore) < 1e-9)                // focus 落已揭示 candle，invariant 成立
         let mA = CoordinateMapper(viewport: vpAfter, displayScale: 1)
+        #expect(mB.nearestIndex(forX: fx) == 110)
+        #expect(mA.nearestIndex(forX: fx) == 110)
         #expect(mB.xToIndex(fx) == mA.xToIndex(fx))
         #expect(e.upperPanel.interactionMode == .freeScrolling)
     }
@@ -254,7 +256,7 @@ import CoreGraphics
         e.beginPan(panel: .upper) // freeScrolling
         let candles = e.allCandles[.m3]!
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
-        let fx = CoordinateMapper(viewport: vpBefore, displayScale: 1).indexToX(20) // x = 705
+        let fx = CGFloat(20 - vpBefore.startIndex) * vpBefore.geometry.candleStep + vpBefore.pixelShift
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 4.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 20)
@@ -270,7 +272,7 @@ import CoreGraphics
         let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
         #expect(abs(uAfter - 20.0) < 1e-6)
-        #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).xToIndex(fx) == 20)
+        #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).nearestIndex(forX: fx) == 20)
     }
 
     @Test("D1.5：无滚动空间拖过界起手捏合自动归一；有滚动空间最老边放大/最新边缩小均钳回目标区间")

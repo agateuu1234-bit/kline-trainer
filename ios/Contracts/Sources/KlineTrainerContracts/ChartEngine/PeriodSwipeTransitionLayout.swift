@@ -53,9 +53,23 @@ public struct PeriodConveyorStripSpec: Equatable, Sendable {
     }
 }
 
+public struct PeriodTimingControlPoints: Equatable, Sendable {
+    public let c1x: Float
+    public let c1y: Float
+    public let c2x: Float
+    public let c2y: Float
+
+    public init(c1x: Float, c1y: Float, c2x: Float, c2y: Float) {
+        self.c1x = c1x
+        self.c1y = c1y
+        self.c2x = c2x
+        self.c2y = c2y
+    }
+}
+
 public enum PeriodSwipeTransitionLayout {
     public static let defaultDuration: TimeInterval = 0.165
-    public static let timingControlPoints: (c1x: Float, c1y: Float, c2x: Float, c2y: Float) = (0.25, 0.46, 0.45, 0.94)
+    public static let timingControlPoints = PeriodTimingControlPoints(c1x: 0.25, c1y: 0.46, c2x: 0.45, c2y: 0.94)
 
     public static func transitionDuration(velocityY: CGFloat = 0) -> TimeInterval {
         guard velocityY.isFinite else { return defaultDuration }
@@ -78,17 +92,39 @@ public enum PeriodSwipeTransitionLayout {
         let safeDivider = (dividerHeight.isFinite && dividerHeight > 0) ? dividerHeight : 0
         let duration = transitionDuration(velocityY: velocityY)
 
-        switch (paneMode, swipe) {
-        case (.dual, .up):
-            guard upperHeight.isFinite, upperHeight > 0, lowerHeight.isFinite, lowerHeight > 0 else {
-                return nil
-            }
-            let d = safeDivider
+        switch paneMode {
+        case .dual:
+            return makeDualStripSpec(
+                swipe: swipe,
+                upperHeight: upperHeight,
+                lowerHeight: lowerHeight,
+                dividerHeight: safeDivider,
+                duration: duration
+            )
+        case .single(let visible):
+            let panelHeight = (visible == .upper) ? upperHeight : lowerHeight
+            return makeSingleStripSpec(swipe: swipe, panelHeight: panelHeight, duration: duration)
+        }
+    }
+
+    private static func makeDualStripSpec(
+        swipe: SwipeDirection,
+        upperHeight: CGFloat,
+        lowerHeight: CGFloat,
+        dividerHeight: CGFloat,
+        duration: TimeInterval
+    ) -> PeriodConveyorStripSpec? {
+        guard upperHeight.isFinite, upperHeight > 0, lowerHeight.isFinite, lowerHeight > 0 else {
+            return nil
+        }
+        let d = dividerHeight
+        switch swipe {
+        case .up:
             return PeriodConveyorStripSpec(
                 slots: [
                     PeriodConveyorSlotFrame(role: .exitingUpper, y: 0, height: upperHeight),
                     PeriodConveyorSlotFrame(role: .newUpper, y: upperHeight + d, height: upperHeight),
-                    PeriodConveyorSlotFrame(role: .newLower, y: 2 * upperHeight + 2 * d, height: lowerHeight),
+                    PeriodConveyorSlotFrame(role: .newLower, y: 2 * upperHeight + 2 * d, height: lowerHeight)
                 ],
                 dividerOffsetsY: [upperHeight, 2 * upperHeight + d],
                 dividerHeight: d,
@@ -97,17 +133,12 @@ public enum PeriodSwipeTransitionLayout {
                 slideDeltaY: -(upperHeight + d),
                 duration: duration
             )
-
-        case (.dual, .down):
-            guard upperHeight.isFinite, upperHeight > 0, lowerHeight.isFinite, lowerHeight > 0 else {
-                return nil
-            }
-            let d = safeDivider
+        case .down:
             return PeriodConveyorStripSpec(
                 slots: [
                     PeriodConveyorSlotFrame(role: .newUpper, y: 0, height: upperHeight),
                     PeriodConveyorSlotFrame(role: .newLower, y: upperHeight + d, height: lowerHeight),
-                    PeriodConveyorSlotFrame(role: .exitingLower, y: upperHeight + lowerHeight + 2 * d, height: lowerHeight),
+                    PeriodConveyorSlotFrame(role: .exitingLower, y: upperHeight + lowerHeight + 2 * d, height: lowerHeight)
                 ],
                 dividerOffsetsY: [upperHeight, upperHeight + lowerHeight + d],
                 dividerHeight: d,
@@ -116,14 +147,21 @@ public enum PeriodSwipeTransitionLayout {
                 slideDeltaY: upperHeight + d,
                 duration: duration
             )
+        }
+    }
 
-        case (.single(let visible), .up):
-            let panelHeight = (visible == .upper) ? upperHeight : lowerHeight
-            guard panelHeight.isFinite, panelHeight > 0 else { return nil }
+    private static func makeSingleStripSpec(
+        swipe: SwipeDirection,
+        panelHeight: CGFloat,
+        duration: TimeInterval
+    ) -> PeriodConveyorStripSpec? {
+        guard panelHeight.isFinite, panelHeight > 0 else { return nil }
+        switch swipe {
+        case .up:
             return PeriodConveyorStripSpec(
                 slots: [
                     PeriodConveyorSlotFrame(role: .exitingSingle, y: 0, height: panelHeight),
-                    PeriodConveyorSlotFrame(role: .newSingle, y: panelHeight, height: panelHeight),
+                    PeriodConveyorSlotFrame(role: .newSingle, y: panelHeight, height: panelHeight)
                 ],
                 dividerOffsetsY: [],
                 dividerHeight: 0,
@@ -132,14 +170,11 @@ public enum PeriodSwipeTransitionLayout {
                 slideDeltaY: -panelHeight,
                 duration: duration
             )
-
-        case (.single(let visible), .down):
-            let panelHeight = (visible == .upper) ? upperHeight : lowerHeight
-            guard panelHeight.isFinite, panelHeight > 0 else { return nil }
+        case .down:
             return PeriodConveyorStripSpec(
                 slots: [
                     PeriodConveyorSlotFrame(role: .newSingle, y: 0, height: panelHeight),
-                    PeriodConveyorSlotFrame(role: .exitingSingle, y: panelHeight, height: panelHeight),
+                    PeriodConveyorSlotFrame(role: .exitingSingle, y: panelHeight, height: panelHeight)
                 ],
                 dividerOffsetsY: [],
                 dividerHeight: 0,
