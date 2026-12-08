@@ -129,38 +129,12 @@ private extension ChartIndicatorsOverviewContent {
     }
 
     var mainChipsCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("主图叠加指标")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Spacer()
-                    if draftConfig.main.nakedMode {
-                        Text("裸K隐藏中")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(HomeSurfaceTheme.warningColor(for: colorScheme))
-                    }
-                }
-
-                IndicatorChipFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
-                    ForEach(orderedMainDescriptors) { descriptor in
-                        mainChipButton(for: descriptor)
-                    }
-                }
-                .opacity(draftConfig.main.nakedMode ? 0.5 : 1.0)
-            }
-        }
-    }
-
-    var orderedMainDescriptors: [IndicatorDescriptor] {
-        let byType: [MainIndicatorType: IndicatorDescriptor] = Dictionary(
-            uniqueKeysWithValues: IndicatorRegistry.mainDescriptors.compactMap { descriptor in
-                guard case .main(let mainType) = descriptor.id else { return nil }
-                return (mainType, descriptor)
-            }
+        ChartIndicatorsMainSection(
+            config: draftConfig,
+            mainDescriptors: IndicatorRegistry.mainDescriptors,
+            isEditingEnabled: isEditingEnabled,
+            onMutate: { updateConfig($0) }
         )
-        return draftConfig.main.mainOrder.compactMap { byType[$0] }
     }
 
     var subChartChipsCard: some View {
@@ -189,47 +163,6 @@ private extension ChartIndicatorsOverviewContent {
             }
         }
         .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    func mainChipButton(for descriptor: IndicatorDescriptor) -> some View {
-        if case .main(let mainType) = descriptor.id {
-            let active = draftConfig.main.isMainEnabled(mainType)
-            Button {
-                updateConfig {
-                    let next = !$0.main.isMainEnabled(mainType)
-                    $0.main.setMainEnabled(mainType, next)
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(active ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.4))
-                        .frame(width: 6, height: 6)
-                    Text(descriptor.shortTitle)
-                        .font(.system(size: 12, weight: active ? .bold : .medium))
-                }
-                .foregroundStyle(chipForeground(active: active))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(chipBackground(active: active), in: Capsule())
-                .overlay(Capsule().stroke(chipBorder(active: active), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .disabled(!isEditingEnabled)
-            .accessibilityLabel(descriptor.displayName)
-        }
-    }
-
-    func chipForeground(active: Bool) -> Color {
-        active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme)
-    }
-
-    func chipBackground(active: Bool) -> Color {
-        active ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : HomeSurfaceTheme.mutedBackground(for: colorScheme)
-    }
-
-    func chipBorder(active: Bool) -> Color {
-        active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme)
     }
 
     func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -284,49 +217,5 @@ private extension ChartIndicatorsOverviewContent {
             try? await Task.sleep(for: .seconds(2))
             toast.expire(token: token)
         }
-    }
-}
-
-private struct IndicatorChipFlowLayout: Layout {
-    let horizontalSpacing: CGFloat
-    let verticalSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        let layout = arrange(maxWidth: maxWidth, subviews: subviews)
-        return layout.totalSize
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrange(maxWidth: bounds.width, subviews: subviews)
-        for index in subviews.indices {
-            let origin = layout.origins[index]
-            subviews[index].place(
-                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                proposal: .unspecified
-            )
-        }
-    }
-
-    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (origins: [CGPoint], totalSize: CGSize) {
-        var origins: [CGPoint] = []
-        var cursorX: CGFloat = 0
-        var cursorY: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if cursorX > 0, cursorX + size.width > maxWidth {
-                cursorX = 0
-                cursorY += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: cursorX, y: cursorY))
-            cursorX += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-            usedWidth = max(usedWidth, cursorX - horizontalSpacing)
-        }
-        return (origins, CGSize(width: usedWidth, height: cursorY + rowHeight))
     }
 }

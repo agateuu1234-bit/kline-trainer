@@ -531,4 +531,39 @@ struct IndicatorNumericInputConfigTests {
         #expect(migrated.subChart1 == .obv)
         #expect(migrated.subChart2 == .none)
     }
+
+    @Test("主图指标 toggle / move / disableAll 保持顺序稳定且 13 项唯一归一化")
+    func mainIndicatorOrderOperationsMaintainUniqueNormalizedOrder() {
+        var config = MainChartIndicatorConfig.default
+        // Default has .ma, .ema, .boll? Let's verify exact toggle/move/disableAll invariants cleanly.
+        config.disableAllMainIndicators()
+        #expect(config.enabledMainTypesInOrder.isEmpty)
+        #expect(config.mainOrder.count == MainIndicatorType.allCases.count)
+        #expect(Set(config.mainOrder) == Set(MainIndicatorType.allCases))
+
+        // Toggle on in specific sequence -> each newly enabled item appends to enabled list
+        config.toggleMainIndicator(.boll)
+        config.toggleMainIndicator(.ma)
+        config.toggleMainIndicator(.vwap)
+        #expect(config.enabledMainTypesInOrder == [.boll, .ma, .vwap])
+        #expect(config.mainOrder.count == MainIndicatorType.allCases.count)
+        #expect(Set(config.mainOrder) == Set(MainIndicatorType.allCases))
+
+        // Move item from index 2 (.vwap) to index 0
+        config.moveEnabledMainIndicators(from: IndexSet(integer: 2), to: 0)
+        #expect(config.enabledMainTypesInOrder == [.vwap, .boll, .ma])
+        #expect(config.mainOrder.count == MainIndicatorType.allCases.count)
+        #expect(Set(config.mainOrder) == Set(MainIndicatorType.allCases))
+
+        // Move item from index 0 (.vwap) to end (3)
+        config.moveEnabledMainIndicators(from: IndexSet(integer: 0), to: 3)
+        #expect(config.enabledMainTypesInOrder == [.boll, .ma, .vwap])
+
+        // Toggle off middle item (.ma)
+        config.toggleMainIndicator(.ma)
+        #expect(config.isMainEnabled(.ma) == false)
+        #expect(config.enabledMainTypesInOrder == [.boll, .vwap])
+        #expect(config.mainOrder.count == MainIndicatorType.allCases.count)
+        #expect(Set(config.mainOrder) == Set(MainIndicatorType.allCases))
+    }
 }

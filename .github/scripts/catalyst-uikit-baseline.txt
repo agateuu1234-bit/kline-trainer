@@ -184,3 +184,5 @@ updateDrag computes damped offsets, clears on Reduce Motion, and cancels mid-fli
 performAnimatedSwitch captures exiting snapshot on valid switch and skips snapshot at boundary
 ChartGestureArbiter forwards vertical drag progress and terminates cleanly when periodSwipe fires
 TrainingView wires non-nil PeriodSwipeTransitionController to ChartPanelsContainer and ChartContainerView
+PeriodSwipeTransitionController snapshot registration does not trigger Observation invalidation across dual panels
+updateDrag cancels active mid-flight transition when a new drag starts on changed phase

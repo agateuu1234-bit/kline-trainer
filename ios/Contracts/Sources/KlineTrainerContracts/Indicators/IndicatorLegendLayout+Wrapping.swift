@@ -64,6 +64,7 @@ extension IndicatorLegendLayout {
     }
 
     public static func measureTextWidth(_ text: String, fontSize: CGFloat = 10) -> CGFloat {
+        guard fontSize.isFinite, fontSize > 0, !text.isEmpty else { return 0 }
         var width: CGFloat = 0
         for character in text {
             let factor: CGFloat = character.unicodeScalars.allSatisfy(\.isASCII) ? 0.72 : 1.22

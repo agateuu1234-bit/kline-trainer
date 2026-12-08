@@ -109,6 +109,7 @@ public struct ChartContainerView: UIViewRepresentable {
         weak var periodSwipeController: PeriodSwipeTransitionController?
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
+        private weak var registeredSwipeView: KLineView?
         private var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
@@ -491,18 +492,24 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             registeredSwipeController = nil
             registeredSwipePanel = nil
+            registeredSwipeView = nil
             periodSwipeController = nil
         }
 
         private func syncPeriodSwipeProvider(panel: PanelId, view: KLineView, controller: PeriodSwipeTransitionController?) {
-            if registeredSwipeController !== controller || registeredSwipePanel != panel {
-                if let oldPanel = registeredSwipePanel {
-                    registeredSwipeController?.unregisterSnapshotProvider(for: oldPanel)
-                }
+            if registeredSwipeController === controller,
+               registeredSwipePanel == panel,
+               registeredSwipeView === view {
+                periodSwipeController = controller
+                return
+            }
+            if let oldPanel = registeredSwipePanel {
+                registeredSwipeController?.unregisterSnapshotProvider(for: oldPanel)
             }
             periodSwipeController = controller
             registeredSwipeController = controller
             registeredSwipePanel = panel
+            registeredSwipeView = (controller != nil) ? view : nil
             controller?.registerSnapshotProvider(for: panel) { [weak view] in
                 guard let view, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
                 let format = UIGraphicsImageRendererFormat.default()

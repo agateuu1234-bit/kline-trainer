@@ -153,18 +153,9 @@ private extension SettingsChartIndicatorsView {
                         .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 4 : 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .deleteDisabled(true)
-                }
-                .onMove { source, destination in
-                    guard isEditingEnabled else { return }
-                    applyDraftChange {
-                        var order = $0.main.mainOrder
-                        order.move(fromOffsets: source, toOffset: destination)
-                        $0.main.mainOrder = order
-                    }
                 }
             } header: {
-                sectionHeader(isWide ? "主图 13 (可拖排)" : "主图 13")
+                sectionHeader(isWide ? "主图指标 (13)" : "主图 13")
             }
 
             Section {
@@ -173,8 +164,6 @@ private extension SettingsChartIndicatorsView {
                         .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 4 : 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .moveDisabled(true)
-                        .deleteDisabled(true)
                 }
             } header: {
                 sectionHeader(isWide ? "副图指标 (22)" : "副图 22")
@@ -182,9 +171,6 @@ private extension SettingsChartIndicatorsView {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        #if canImport(UIKit)
-        .environment(\.editMode, .constant(.active))
-        #endif
         .frame(width: width)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme).opacity(0.65))
     }

@@ -127,7 +127,10 @@ extension KLineView {
         scheme: AppColorScheme
     ) {
         guard clipRect.width > 16 else { return }
-        let fadeBase = UIChartPalette.forScheme(scheme).background
+        let palette = UIChartPalette.forScheme(scheme)
+        let fadeBase = showsFusedTopBar
+            ? blendedColor(foreground: palette.gridLine, alpha: 0.16, over: palette.background)
+            : palette.background
         let edgeColor = fadeBase.withAlphaComponent(0.92).cgColor
         let clearColor = fadeBase.withAlphaComponent(0).cgColor
         let space = CGColorSpaceCreateDeviceRGB()
@@ -162,6 +165,20 @@ extension KLineView {
                 ctx.restoreGState()
             }
         }
+    }
+
+    private func blendedColor(foreground: UIColor, alpha: CGFloat, over background: UIColor) -> UIColor {
+        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        foreground.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
+        background.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        let weight = min(max(alpha, 0), 1)
+        return UIColor(
+            red: br * (1 - weight) + fr * weight,
+            green: bg * (1 - weight) + fg * weight,
+            blue: bb * (1 - weight) + fb * weight,
+            alpha: 1
+        )
     }
 
     private func drawSubChartLegends(rows: [SubChartLegendRow], scheme: AppColorScheme) {

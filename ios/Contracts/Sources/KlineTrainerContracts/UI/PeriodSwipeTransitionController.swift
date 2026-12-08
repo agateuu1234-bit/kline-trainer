@@ -15,10 +15,11 @@ public final class PeriodSwipeTransitionController {
     public private(set) var exitingSnapshotHeight: CGFloat = 0
     public private(set) var exitingOffsetY: CGFloat = 0
 
-    internal private(set) var lastDragOffsetY: CGFloat = 0
-    internal private(set) var generation: UInt64 = 0
-    private var snapshotProviders: [PanelId: () -> UIImage?] = [:]
-    private let isReduceMotionEnabled: @MainActor () -> Bool
+    @ObservationIgnored internal private(set) var lastDragOffsetY: CGFloat = 0
+    @ObservationIgnored internal private(set) var generation: UInt64 = 0
+    @ObservationIgnored private var snapshotProviders: [PanelId: () -> UIImage?] = [:]
+    @ObservationIgnored private let isReduceMotionEnabled: @MainActor () -> Bool
+    @ObservationIgnored private var isDraggingVertical = false
 
     public init(isReduceMotionEnabled: @escaping @MainActor () -> Bool = { UIAccessibility.isReduceMotionEnabled }) {
         self.isReduceMotionEnabled = isReduceMotionEnabled
@@ -34,11 +35,12 @@ public final class PeriodSwipeTransitionController {
 
     public func cancelTransition() {
         generation &+= 1
-        liveOffsetY = 0
         lastDragOffsetY = 0
-        exitingSnapshot = nil
-        exitingSnapshotHeight = 0
-        exitingOffsetY = 0
+        isDraggingVertical = false
+        if liveOffsetY != 0 { liveOffsetY = 0 }
+        if exitingSnapshot != nil { exitingSnapshot = nil }
+        if exitingSnapshotHeight != 0 { exitingSnapshotHeight = 0 }
+        if exitingOffsetY != 0 { exitingOffsetY = 0 }
     }
 
     public func canStep(direction: PeriodDirection, engine: TrainingEngine) -> Bool {
@@ -69,8 +71,9 @@ public final class PeriodSwipeTransitionController {
         panelHeight: CGFloat
     ) {
         if isReduceMotionEnabled() {
-            liveOffsetY = 0
+            isDraggingVertical = false
             lastDragOffsetY = 0
+            if liveOffsetY != 0 { liveOffsetY = 0 }
             return
         }
         switch phase {
@@ -78,13 +81,23 @@ public final class PeriodSwipeTransitionController {
             if exitingSnapshot != nil || liveOffsetY != 0 {
                 cancelTransition()
             }
+            isDraggingVertical = true
             applyDampedDrag(translationY: translationY, engine: engine, panelHeight: panelHeight)
         case .changed:
+            if !isDraggingVertical {
+                if exitingSnapshot != nil || liveOffsetY != 0 {
+                    cancelTransition()
+                }
+                isDraggingVertical = true
+            }
             applyDampedDrag(translationY: translationY, engine: engine, panelHeight: panelHeight)
         case .ended, .cancelled:
+            isDraggingVertical = false
             lastDragOffsetY = 0
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
-                self.liveOffsetY = 0
+            if liveOffsetY != 0 {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+                    self.liveOffsetY = 0
+                }
             }
         }
     }
@@ -95,6 +108,7 @@ public final class PeriodSwipeTransitionController {
         panelHeight: CGFloat,
         dividerHeight: CGFloat
     ) {
+        isDraggingVertical = false
         let dir = periodDirection(for: swipe)
         guard canStep(direction: dir, engine: engine) else {
             lastDragOffsetY = 0

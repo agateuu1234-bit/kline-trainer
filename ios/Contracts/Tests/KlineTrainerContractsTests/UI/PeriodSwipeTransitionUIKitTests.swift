@@ -225,5 +225,81 @@ struct PeriodSwipeTransitionUIKitTests {
         host.view.layoutIfNeeded()
         #expect(host.view.bounds.size == CGSize(width: 390, height: 844))
     }
+
+    private final class FlagBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        func trigger() {
+            lock.withLock { value = true }
+        }
+
+        var isTriggered: Bool {
+            lock.withLock { value }
+        }
+    }
+
+    @Test("PeriodSwipeTransitionController snapshot registration does not trigger Observation invalidation across dual panels")
+    func snapshotRegistrationDoesNotTriggerObservationInvalidation() {
+        let engine = makeMultiPeriodEngine()
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        let upperView = KLineView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        let lowerView = KLineView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        let upperCoord = ChartContainerView.Coordinator(panel: .upper, engine: engine)
+        let lowerCoord = ChartContainerView.Coordinator(panel: .lower, engine: engine)
+
+        let upperInvalidated = FlagBox()
+        withObservationTracking {
+            upperCoord.sync(
+                panel: .upper,
+                engine: engine,
+                view: upperView,
+                periodSwipeController: controller
+            )
+            _ = controller.liveOffsetY
+            _ = controller.exitingSnapshot
+        } onChange: {
+            upperInvalidated.trigger()
+        }
+
+        lowerCoord.sync(
+            panel: .lower,
+            engine: engine,
+            view: lowerView,
+            periodSwipeController: controller
+        )
+        #expect(upperInvalidated.isTriggered == false)
+
+        let idleInvalidated = FlagBox()
+        withObservationTracking {
+            _ = controller.liveOffsetY
+            _ = controller.exitingSnapshot
+            _ = controller.exitingSnapshotHeight
+            _ = controller.exitingOffsetY
+        } onChange: {
+            idleInvalidated.trigger()
+        }
+        controller.cancelTransition()
+        #expect(idleInvalidated.isTriggered == false)
+    }
+
+    @Test("updateDrag cancels active mid-flight transition when a new drag starts on changed phase")
+    func updateDragCancelsMidFlightTransitionOnChangedPhase() {
+        let engine = makeMultiPeriodEngine()
+        guard engine.sessionPeriodOrder.count >= 3 else { return }
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.registerSnapshotProvider(for: .upper) { makeDummySnapshot() }
+        controller.registerSnapshotProvider(for: .lower) { makeDummySnapshot() }
+
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, panelHeight: 300, dividerHeight: 1)
+        #expect(controller.exitingSnapshot != nil)
+
+        controller.updateDrag(translationY: -24, phase: .changed, engine: engine, panelHeight: 300)
+        #expect(controller.exitingSnapshot == nil)
+        #expect(controller.liveOffsetY < 0)
+
+        controller.updateDrag(translationY: 0, phase: .ended, engine: engine, panelHeight: 300)
+        #expect(controller.lastDragOffsetY == 0)
+    }
 }
 #endif

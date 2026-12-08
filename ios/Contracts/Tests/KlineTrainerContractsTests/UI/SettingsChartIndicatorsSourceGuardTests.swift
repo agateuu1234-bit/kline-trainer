@@ -92,6 +92,7 @@ struct SettingsChartIndicatorsSourceGuardTests {
             "Sources/KlineTrainerContracts/UI/IndicatorColorPickerSection.swift",
             "Sources/KlineTrainerContracts/UI/IndicatorLineStylePicker.swift",
             "Sources/KlineTrainerContracts/UI/ChartIndicatorsOverviewView.swift",
+            "Sources/KlineTrainerContracts/UI/ChartIndicatorsMainSection.swift",
             "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsView.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsDetailView.swift",
@@ -480,7 +481,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(viewCode.contains("publicinit(settings:SettingsStore,engine:TrainingEngine?=nil)"))
         #expect(viewCode.contains("IndicatorRegistry.mainDescriptors"))
         #expect(viewCode.contains("IndicatorRegistry.subChartDescriptors"))
-        #expect(viewCode.contains(".onMove"))
+        #expect(!viewCode.contains(".onMove"))
+        #expect(!viewCode.contains("editMode"))
         #expect(viewCode.contains("mainOrder"))
         #expect(viewCode.contains("GeometryReader"))
         #expect(viewCode.contains("520"))
@@ -560,6 +562,16 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(!overviewCode.contains("inFlightSaveTask"))
         #expect(overviewRaw.contains("纯裸 K 模式"))
         #expect(overviewRaw.contains("管理全部指标与参数"))
+        #expect(overviewCode.contains("ChartIndicatorsMainSection("))
+        let mainSectionPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsMainSection.swift"
+        let mainSectionRaw = try rawText(mainSectionPath)
+        let mainSectionCode = try squeezed(mainSectionPath)
+        #expect(mainSectionRaw.contains("已选主图顺序"))
+        #expect(mainSectionCode.contains(".onMove"))
+        #expect(mainSectionCode.contains("moveEnabledMainIndicators"))
+        #expect(mainSectionCode.contains("toggleMainIndicator"))
+        #expect(mainSectionCode.contains("disableAllMainIndicators"))
+        #expect(mainSectionCode.contains("enabledMainTypesInOrder"))
         let subSlotPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift"
         let subSlotRaw = try rawText(subSlotPath)
         let subSlotCode = try squeezed(subSlotPath)
