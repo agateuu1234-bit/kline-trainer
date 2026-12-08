@@ -18,7 +18,7 @@ extension KLineView {
         guard !candles.isEmpty else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        ctx.setLineWidth(1 / mapper.displayScale)
+        ctx.setLineWidth(MainChartLayout.wickLineWidthPt)
         for shape in MainChartLayout.candleShapes(for: candles, mapper: mapper) {
             let color = shape.isUp ? palette.candleUp : palette.candleDown
             color.setFill()

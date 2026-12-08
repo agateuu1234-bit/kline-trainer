@@ -215,6 +215,8 @@ public struct SubChartRenderData: Equatable, Sendable {
 }
 
 public enum IndicatorRenderDataBuilder {
+    /// B2.6 §1.2: 所有柱状副图最小柱高统一 1.0pt。
+    public static let subChartMinBarHeightPt: CGFloat = 1.0
 
     public static func buildSubCharts(
         snapshot: PanelIndicatorSnapshot,

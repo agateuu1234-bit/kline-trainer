@@ -36,6 +36,9 @@ struct CrosshairResolved: Equatable, Sendable {
 }
 
 enum CrosshairLayout {
+    /// B2.6 §1.1: 十字光标线宽与透明度（在 3x 屏下比 0.33pt 清晰，同时以 0.85 alpha 保持从属层级）。
+    static let lineWidthPt: CGFloat = 0.75
+    static let lineAlpha: CGFloat = 0.85
 
     // per-frame 分配修复：不可变缓存 formatter（固定 tz/locale/format，建后永不变异 → 并发只读安全，spec §3.1）。
     // DateFormatter 在项目工具链(Xcode16)已 Sendable → 纯 static let 即可（编译器全检、零 suppression；加 nonisolated(unsafe) 反触发 "unnecessary" 告警）。

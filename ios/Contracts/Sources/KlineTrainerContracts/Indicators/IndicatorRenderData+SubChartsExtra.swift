@@ -194,7 +194,7 @@ extension IndicatorRenderDataBuilder {
         displayScale: CGFloat
     ) -> [SubChartBarItem] {
         let width = mapper.geometry.candleWidth
-        let minBar = 1 / max(1, displayScale)
+        let minBar = IndicatorRenderDataBuilder.subChartMinBarHeightPt
         let baseline = mapper.frame.maxY
         var bars: [SubChartBarItem] = []
         for idx in indices where candles.indices.contains(idx) {
@@ -216,8 +216,8 @@ extension IndicatorRenderDataBuilder {
         zeroY: CGFloat,
         displayScale: CGFloat
     ) -> [SubChartBarItem] {
-        let width = max(1, mapper.geometry.candleWidth * 0.6)
-        let minBar = 1 / max(1, displayScale)
+        let width = mapper.geometry.candleWidth
+        let minBar = IndicatorRenderDataBuilder.subChartMinBarHeightPt
         var bars: [SubChartBarItem] = []
         for idx in indices {
             guard idx >= 0, idx < barValues.count, let v = barValues[idx], v.isFinite else { continue }

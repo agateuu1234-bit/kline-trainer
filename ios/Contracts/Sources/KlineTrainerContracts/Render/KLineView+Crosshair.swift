@@ -24,8 +24,8 @@ extension KLineView {
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
-        currentPalette.text.setStroke()
-        ctx.setLineWidth(1 / mapper.displayScale)
+        currentPalette.text.withAlphaComponent(CrosshairLayout.lineAlpha).setStroke()
+        ctx.setLineWidth(CrosshairLayout.lineWidthPt)
         let lines = resolved.lines
         ctx.move(to: lines.horizontal.from); ctx.addLine(to: lines.horizontal.to); ctx.strokePath()
         ctx.move(to: lines.vertical.from);   ctx.addLine(to: lines.vertical.to);   ctx.strokePath()
