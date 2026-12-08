@@ -186,3 +186,5 @@ ChartGestureArbiter forwards vertical drag progress and terminates cleanly when 
 TrainingView wires non-nil PeriodSwipeTransitionController to ChartPanelsContainer and ChartContainerView
 PeriodSwipeTransitionController snapshot registration does not trigger Observation invalidation across dual panels
 updateDrag cancels active mid-flight transition when a new drag starts on changed phase
+incoming preview snapshot caches once per drag direction, clears on direction flip, and completes cancel snap-back cleanly
+ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY and RenderStateBuilder.makePeriodPreview is read-only

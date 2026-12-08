@@ -21,7 +21,7 @@ struct SettingsChartIndicatorsEntryRow: View {
     }
 }
 
-/// 文华/同花顺式看盘指标参数管理专页（宽屏 `188pt` / 窄屏 `128pt` 左右分栏 + 单指标恢复 + 说明卡）。
+/// 文华/同花顺式看盘指标参数管理专页（宽屏 `176pt` / 窄屏 `108pt` 左右分栏 + 单指标恢复 + 说明卡）。
 public struct SettingsChartIndicatorsView: View {
     private let settings: SettingsStore
     private let engine: TrainingEngine?
@@ -46,7 +46,7 @@ public struct SettingsChartIndicatorsView: View {
             Divider()
             GeometryReader { proxy in
                 let isWide = proxy.size.width >= 520
-                let leftWidth: CGFloat = isWide ? 188 : 128
+                let leftWidth: CGFloat = isWide ? 176 : 108
                 HStack(spacing: 0) {
                     leftIndicatorList(width: leftWidth, isWide: isWide)
                     Divider()
@@ -334,7 +334,7 @@ private struct IndicatorSidebarRow: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
             if let slotBadge {
                 Text(slotBadge)
@@ -343,6 +343,7 @@ private struct IndicatorSidebarRow: View {
                     .padding(.horizontal, isWide ? 4 : 3.5)
                     .padding(.vertical, 1)
                     .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(1)
             }
         }

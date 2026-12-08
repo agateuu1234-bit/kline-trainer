@@ -82,6 +82,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     private var lastSinglePanTranslationX: CGFloat = 0
     private var lastLegendPanTranslationX: CGFloat = 0
     private var singlePanLifecycle: SinglePanLifecycle = .idle
+    internal private(set) var lastVerticalSwipeVelocityY: CGFloat = 0
     // 单指路由 latch（P1c 第 3 片 D134）。`.began` 决定，终止相位复位。
     private var singlePanRouteState: SinglePanRoute = .chart
 
@@ -205,11 +206,13 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func handleSinglePan(_ g: UIPanGestureRecognizer) {
         guard let ph = phase(from: g.state) else { return }
+        let velocity = g.velocity(in: g.view)
         handleSinglePanForTesting(
             phase: ph,
             location: g.location(in: g.view),
             translation: g.translation(in: g.view),
-            velocityX: g.velocity(in: g.view).x
+            velocityX: velocity.x,
+            velocityY: velocity.y
         )
     }
 
@@ -217,7 +220,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         phase ph: GesturePhase,
         location: CGPoint,
         translation: CGPoint,
-        velocityX: CGFloat = 0
+        velocityX: CGFloat = 0,
+        velocityY: CGFloat = 0
     ) {
         // RFC-C：crosshairMode 下单指 = 移动光标（整图冻结，不发 onPan/切周期）
         if crosshairMode {
@@ -255,16 +259,24 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             }
             return
         }
+        if ph == .began {
+            lastVerticalSwipeVelocityY = 0
+        }
         let step = singlePanStep(phase: ph,
                                  cumulative: translation,
                                  velocityX: velocityX,
+                                 velocityY: velocityY,
                                  lifecycle: singlePanLifecycle,
                                  lastTranslationX: lastSinglePanTranslationX)
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
         if let vDrag = step.verticalDrag { onVerticalSwipeProgress?(vDrag.translationY, vDrag.phase) }
-        if let dir = step.periodSwipe { onVerticalSwipe?(dir) }   // RFC-C 单指竖滑切周期
+        if let dir = step.periodSwipe {
+            lastVerticalSwipeVelocityY = velocityY
+            onVerticalSwipe?(dir)
+            lastVerticalSwipeVelocityY = 0
+        }   // RFC-C 单指竖滑切周期
     }
 
     // 两指 pan 与 pinch 两识别器都喂入同一 twoFingerStep 状态机（顺序无关）；各读对方实时值。

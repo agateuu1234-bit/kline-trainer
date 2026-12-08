@@ -37,9 +37,9 @@ struct ChartIndicatorsSubSlotSection: View {
             headerRow
             slotPicker
             slotNoticeBanner
-            selectedSlotOrderBox
             filterTabsRow
             subChartChipsRow
+            selectedSlotOrderBox
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -154,7 +154,7 @@ private extension ChartIndicatorsSubSlotSection {
             }
 
             if items.isEmpty {
-                Text("当前槽位已关闭，不占画布；点击下方指标可多选开启。")
+                Text("当前槽位已关闭，不占画布；点击上方指标可多选开启。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
                     .padding(.vertical, 4)

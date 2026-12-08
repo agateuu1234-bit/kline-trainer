@@ -383,12 +383,38 @@ struct SingleFingerVerticalSwipeTests {
         #expect(dn.periodSwipe == .down)
     }
 
-    // 松手净竖移 < 阈值 → 不切（防误触）
-    @Test("松手净竖移 < 40 → 不切周期")
+    // 松手净竖移 < 阈值且速度不足 → 不切（防误触）
+    @Test("松手净竖移 < 36 且速度不足 → 不切周期")
     func endedBelowThresholdNoSwitch() {
         let r = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -30), velocityX: 0,
                               lifecycle: .verticalRejected, lastTranslationX: 0)
         #expect(r.periodSwipe == nil)
+    }
+
+    @Test("同向高速轻拂：位移 20pt + 速度 500pt/s → 触发切周期；反向或慢速不触发")
+    func endedFastSameDirectionFlickSwitches() {
+        let fastUp = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -20),
+                                   velocityX: 0, velocityY: -500,
+                                   lifecycle: .verticalRejected, lastTranslationX: 0)
+        #expect(fastUp.periodSwipe == .up)
+
+        let fastDown = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: 18),
+                                     velocityX: 0, velocityY: 480,
+                                     lifecycle: .verticalRejected, lastTranslationX: 0)
+        #expect(fastDown.periodSwipe == .down)
+
+        let oppositeDir = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -20),
+                                        velocityX: 0, velocityY: 600,
+                                        lifecycle: .verticalRejected, lastTranslationX: 0)
+        #expect(oppositeDir.periodSwipe == nil)
+
+        let slowShort = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -20),
+                                      velocityX: 0, velocityY: -120,
+                                      lifecycle: .verticalRejected, lastTranslationX: 0)
+        #expect(slowShort.periodSwipe == nil)
+
+        #expect(shouldCommitVerticalPeriodSwipe(translationY: .nan, velocityY: -600) == false)
+        #expect(shouldCommitVerticalPeriodSwipe(translationY: -20, velocityY: .infinity) == false)
     }
 
     // .cancelled（被两指接管等）→ 不切

@@ -18,20 +18,40 @@ struct PeriodSwipeTransitionLayoutTests {
         #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -40, canSwitchInDirection: true, panelHeight: .nan) == 0)
     }
 
-    @Test("dampedDragOffset preserves direction, respects switchable vs boundary caps, and is symmetric")
+    @Test("dampedDragOffset tracks 1:1 within 0.85 * panelHeight when switchable, soft-caps < panelHeight, and rubber-bands at boundary")
     func dampedDragSymmetryAndCaps() {
         let h: CGFloat = 300
-        let upSwitchable = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -120, canSwitchInDirection: true, panelHeight: h)
-        let downSwitchable = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: 120, canSwitchInDirection: true, panelHeight: h)
+        let upLinear = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -120, canSwitchInDirection: true, panelHeight: h)
+        let downLinear = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: 120, canSwitchInDirection: true, panelHeight: h)
         let upBoundary = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -120, canSwitchInDirection: false, panelHeight: h)
         let extremeSwitchable = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -10_000, canSwitchInDirection: true, panelHeight: h)
         let extremeBoundary = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: 10_000, canSwitchInDirection: false, panelHeight: h)
 
-        #expect(upSwitchable < 0)
-        #expect(abs(upSwitchable + downSwitchable) < 1e-6)
-        #expect(abs(upBoundary) < abs(upSwitchable))
-        #expect(abs(extremeSwitchable) <= h * 0.32 + 1e-6)
-        #expect(abs(extremeBoundary) <= h * 0.14 + 1e-6)
+        #expect(abs(upLinear - (-120)) < 1e-6)
+        #expect(abs(downLinear - 120) < 1e-6)
+        #expect(abs(upLinear + downLinear) < 1e-6)
+        #expect(abs(upBoundary) < abs(upLinear))
+        #expect(abs(extremeSwitchable) <= h + 1e-6)
+        #expect(abs(extremeSwitchable) >= h * 0.99)
+        #expect(abs(extremeBoundary) <= h * 0.18 + 1e-6)
+    }
+
+    @Test("settleDuration and incomingBaseOffsetY compute smooth Wenhua conveyor geometry")
+    func settleDurationAndIncomingBaseOffset() {
+        let dFull = PeriodSwipeTransitionLayout.settleDuration(remainingDistance: 300, stride: 300, velocityY: 0)
+        let dHalf = PeriodSwipeTransitionLayout.settleDuration(remainingDistance: 150, stride: 300, velocityY: 0)
+        let dFlick = PeriodSwipeTransitionLayout.settleDuration(remainingDistance: 280, stride: 300, velocityY: -1200)
+
+        #expect(dFull >= 0.15 && dFull <= 0.24)
+        #expect(dHalf < dFull)
+        #expect(dFlick < dFull)
+        #expect(dFlick >= 0.15)
+
+        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .dual, direction: .toLarger, panelHeight: 0, dividerHeight: 1) == nil)
+        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .dual, direction: .toLarger, panelHeight: 300, dividerHeight: 1) == 602)
+        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .dual, direction: .toSmaller, panelHeight: 300, dividerHeight: 1) == -301)
+        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .single(.upper), direction: .toLarger, panelHeight: 500, dividerHeight: 1) == 500)
+        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .single(.upper), direction: .toSmaller, panelHeight: 500, dividerHeight: 1) == -500)
     }
 
     @Test("makeTransitionPlan returns nil for Reduce Motion or invalid height")
@@ -67,7 +87,7 @@ struct PeriodSwipeTransitionLayoutTests {
             #expect(abs(up.liveStartOffsetY - (stride + upDrag)) < 1e-6)
             #expect(abs(up.exitingStartOffsetY - upDrag) < 1e-6)
             #expect(abs(up.exitingEndOffsetY - (-stride)) < 1e-6)
-            #expect(up.duration == 0.26)
+            #expect(up.duration >= 0.15 && up.duration <= 0.24)
             let liveTravel = 0 - up.liveStartOffsetY
             let exitingTravel = up.exitingEndOffsetY - up.exitingStartOffsetY
             #expect(abs(liveTravel - exitingTravel) < 1e-6)
@@ -84,7 +104,7 @@ struct PeriodSwipeTransitionLayoutTests {
             #expect(abs(down.liveStartOffsetY - (-stride + downDrag)) < 1e-6)
             #expect(abs(down.exitingStartOffsetY - (stride + downDrag)) < 1e-6)
             #expect(abs(down.exitingEndOffsetY - (2 * stride)) < 1e-6)
-            #expect(down.duration == 0.26)
+            #expect(down.duration >= 0.15 && down.duration <= 0.24)
             let liveTravel = 0 - down.liveStartOffsetY
             let exitingTravel = down.exitingEndOffsetY - down.exitingStartOffsetY
             #expect(abs(liveTravel - exitingTravel) < 1e-6)

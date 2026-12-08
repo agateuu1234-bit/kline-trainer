@@ -1039,6 +1039,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var periodSwipeController: PeriodSwipeTransitionController? = nil
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
+    @Environment(\.displayScale) private var displayScale
     @State private var upperPanelChartFrame: CGRect?
     @State private var lowerPanelChartFrame: CGRect?
     @State private var stylePanelChartFrame: CGRect?
@@ -1053,6 +1054,47 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 .frame(height: periodSwipeController?.exitingSnapshotHeight ?? 0)
                 .offset(y: periodSwipeController?.exitingOffsetY ?? 0)
                 .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var incomingSnapshotOverlay: some View {
+        if let controller = periodSwipeController,
+           let snapshot = controller.incomingSnapshot,
+           controller.incomingSnapshotHeight > 0 {
+            let liveOffset = controller.liveOffsetY
+            let baseY = controller.incomingBaseOffsetY
+            let dividerH = 1.0 / max(1.0, displayScale)
+            if engine.paneMode == .dual {
+                if controller.incomingDirection == .toLarger {
+                    VStack(spacing: 0) {
+                        Divider()
+                        Image(uiImage: snapshot)
+                            .resizable()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: controller.incomingSnapshotHeight)
+                    }
+                    .offset(y: baseY - dividerH + liveOffset)
+                    .allowsHitTesting(false)
+                } else {
+                    VStack(spacing: 0) {
+                        Image(uiImage: snapshot)
+                            .resizable()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: controller.incomingSnapshotHeight)
+                        Divider()
+                    }
+                    .offset(y: baseY + liveOffset)
+                    .allowsHitTesting(false)
+                }
+            } else {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: controller.incomingSnapshotHeight)
+                    .offset(y: baseY + liveOffset)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -1075,6 +1117,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                 .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
                     }
                     exitingSnapshotOverlay
+                    incomingSnapshotOverlay
                 }
                 .clipped()
             case .single(.upper):
@@ -1085,6 +1128,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         .background(GeometryReader { p in Color.clear
                             .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
                     exitingSnapshotOverlay
+                    incomingSnapshotOverlay
                 }
                 .clipped()
             case .single(.lower):
@@ -1095,6 +1139,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         .background(GeometryReader { p in Color.clear
                             .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
                     exitingSnapshotOverlay
+                    incomingSnapshotOverlay
                 }
                 .clipped()
             }

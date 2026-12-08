@@ -14,8 +14,8 @@ struct ChartIndicatorsMainSection: View {
         VStack(alignment: .leading, spacing: 10) {
             headerRow
             Group {
-                selectedMainOrderBox
                 chipsFlow
+                selectedMainOrderBox
             }
             .opacity(config.main.nakedMode ? 0.5 : 1.0)
         }
@@ -76,7 +76,7 @@ private extension ChartIndicatorsMainSection {
             }
 
             if items.isEmpty {
-                Text("当前未开启主图叠加指标，点击下方指标可多选开启。")
+                Text("当前未开启主图叠加指标，点击上方指标可多选开启。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
                     .padding(.vertical, 4)

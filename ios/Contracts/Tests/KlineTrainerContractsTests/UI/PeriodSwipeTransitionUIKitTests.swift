@@ -301,5 +301,90 @@ struct PeriodSwipeTransitionUIKitTests {
         controller.updateDrag(translationY: 0, phase: .ended, engine: engine, panelHeight: 300)
         #expect(controller.lastDragOffsetY == 0)
     }
+
+    @Test("incoming preview snapshot caches once per drag direction, clears on direction flip, and completes cancel snap-back cleanly")
+    func incomingPreviewCachingAndCancelCleanup() {
+        let engine = makeMultiPeriodEngine() // initial: .m15 upper, .m60 lower, order: [.m3, .m15, .m60, .daily]
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        var renderRequests: [(Period, PanelId)] = []
+        controller.registerIncomingPreviewProvider(for: .upper) { period, panel in
+            renderRequests.append((period, panel))
+            return makeDummySnapshot(color: .orange)
+        }
+        controller.registerIncomingPreviewProvider(for: .lower) { period, panel in
+            renderRequests.append((period, panel))
+            return makeDummySnapshot(color: .purple)
+        }
+
+        // Start dragging up (.toLarger -> next incoming is .daily with .lower template)
+        controller.updateDrag(translationY: -20, phase: .began, engine: engine, panelHeight: 300, dividerHeight: 1)
+        #expect(controller.incomingSnapshot != nil)
+        #expect(controller.incomingDirection == .toLarger)
+        #expect(controller.incomingBaseOffsetY == 602)
+        #expect(renderRequests.count == 1)
+        #expect(renderRequests.first?.0 == .daily)
+        #expect(renderRequests.first?.1 == .lower)
+
+        // Subsequent .changed in same direction reuses cached snapshot (no redundant offscreen renders)
+        controller.updateDrag(translationY: -45, phase: .changed, engine: engine, panelHeight: 300, dividerHeight: 1)
+        controller.updateDrag(translationY: -80, phase: .changed, engine: engine, panelHeight: 300, dividerHeight: 1)
+        #expect(renderRequests.count == 1)
+        #expect(abs(controller.liveOffsetY - (-80)) < 1e-6)
+
+        // Reverse drag across 0 (.toSmaller -> next incoming is .m3 with .upper template)
+        controller.updateDrag(translationY: 24, phase: .changed, engine: engine, panelHeight: 300, dividerHeight: 1)
+        #expect(renderRequests.count == 2)
+        #expect(renderRequests.last?.0 == .m3)
+        #expect(renderRequests.last?.1 == .upper)
+        #expect(controller.incomingDirection == .toSmaller)
+        #expect(controller.incomingBaseOffsetY == -301)
+
+        // Ended without switch keeps incomingSnapshot until cancel snap-back token completes
+        let tokenBeforeEnd = controller.generation
+        controller.updateDrag(translationY: 18, phase: .ended, engine: engine, panelHeight: 300, dividerHeight: 1)
+        #expect(controller.generation != tokenBeforeEnd)
+        #expect(controller.incomingSnapshot != nil)
+        controller.completeCancelSnapBack(forToken: controller.generation)
+        #expect(controller.incomingSnapshot == nil)
+        #expect(controller.incomingBaseOffsetY == 0)
+    }
+
+    @Test("ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY and RenderStateBuilder.makePeriodPreview is read-only")
+    func fastFlickVelocityAndReadOnlyPeriodPreview() {
+        let engine = makeMultiPeriodEngine()
+        let beforeUpper = engine.upperPanel
+        let beforeLower = engine.lowerPanel
+
+        let previewState = RenderStateBuilder.makePeriodPreview(
+            engine: engine,
+            period: .daily,
+            templatePanel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 280),
+            topBarStyle: .fusedLeadingPeriodTrailingToggle
+        )
+        #expect(previewState.panel.period == .daily)
+        #expect(!previewState.visibleCandles.isEmpty)
+        #expect(engine.upperPanel == beforeUpper)
+        #expect(engine.lowerPanel == beforeLower)
+
+        let arbiter = ChartGestureArbiter()
+        var capturedSwipes: [(SwipeDirection, CGFloat)] = []
+        arbiter.onVerticalSwipe = { dir in
+            capturedSwipes.append((dir, arbiter.lastVerticalSwipeVelocityY))
+        }
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 120, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 120, y: 186), translation: CGPoint(x: 0, y: -14))
+        arbiter.handleSinglePanForTesting(
+            phase: .ended,
+            location: CGPoint(x: 120, y: 178),
+            translation: CGPoint(x: 0, y: -22),
+            velocityX: 0,
+            velocityY: -620
+        )
+        #expect(capturedSwipes.count == 1)
+        #expect(capturedSwipes.first?.0 == .up)
+        #expect(capturedSwipes.first?.1 == -620)
+        #expect(arbiter.lastVerticalSwipeVelocityY == 0)
+    }
 }
 #endif

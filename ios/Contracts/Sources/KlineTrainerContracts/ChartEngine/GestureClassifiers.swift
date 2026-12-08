@@ -5,8 +5,18 @@
 
 import CoreGraphics
 
-/// 单指竖滑切周期的最小净竖移（pt）。低于此不切（防误触）。真机手感可调（runbook 注明）。
-let verticalSwitchThreshold: CGFloat = 40
+/// 单指竖滑切周期的最小净竖移（pt）；高于此阈值或满足同向高速轻拂即切周期。
+let verticalSwitchThreshold: CGFloat = 36
+let verticalFlickMinDistance: CGFloat = 16
+let verticalFlickVelocityThreshold: CGFloat = 420
+
+func shouldCommitVerticalPeriodSwipe(translationY: CGFloat, velocityY: CGFloat) -> Bool {
+    guard translationY.isFinite, velocityY.isFinite else { return false }
+    if abs(translationY) >= verticalSwitchThreshold { return true }
+    return abs(translationY) >= verticalFlickMinDistance
+        && abs(velocityY) >= verticalFlickVelocityThreshold
+        && (translationY * velocityY) > 0
+}
 
 /// 手势生命周期相位（spec §C7）。映射自 UIGestureRecognizer.State，本类型跨平台。
 public enum GesturePhase: Equatable, Sendable {
@@ -115,6 +125,7 @@ struct SinglePanStep: Equatable, Sendable {
 func singlePanStep(phase: GesturePhase,
                    cumulative: CGPoint,
                    velocityX: CGFloat,
+                   velocityY: CGFloat = 0,
                    lifecycle: SinglePanLifecycle,
                    lastTranslationX: CGFloat,
                    minThreshold: CGFloat = 8) -> SinglePanStep {
@@ -174,9 +185,9 @@ func singlePanStep(phase: GesturePhase,
             emissions.append(SinglePanEmission(deltaX: 0, velocityX: v, phase: phase))
             return SinglePanStep(emissions: emissions, lifecycle: .idle, lastTranslationX: cumulative.x, periodSwipe: nil)
         }
-        // 竖直已锁定 + 正常结束 + 净竖移达阈值 → 单指竖滑切周期（一甩一档；.cancelled 不发）
+        // 竖直已锁定 + 正常结束 + 满足位移或同向轻拂速度阈值 → 单指竖滑切周期（一甩一档；.cancelled 不发）
         if lifecycle == .verticalRejected {
-            if phase == .ended, abs(cumulative.y) >= verticalSwitchThreshold {
+            if phase == .ended, shouldCommitVerticalPeriodSwipe(translationY: cumulative.y, velocityY: velocityY) {
                 let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
                 return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX,
                                      periodSwipe: dir, verticalDrag: nil)

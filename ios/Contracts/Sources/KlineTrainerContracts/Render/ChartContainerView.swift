@@ -195,11 +195,13 @@ public struct ChartContainerView: UIViewRepresentable {
                       let engine = self.engine,
                       let view = self.view,
                       let controller = self.periodSwipeController else { return }
+                let dividerHeight = 1.0 / max(1.0, view.traitCollection.displayScale)
                 controller.updateDrag(
                     translationY: translationY,
                     phase: phase,
                     engine: engine,
-                    panelHeight: view.bounds.height
+                    panelHeight: view.bounds.height,
+                    dividerHeight: dividerHeight
                 )
             }
             arbiter.onVerticalSwipe = { [weak self] swipe in
@@ -210,7 +212,8 @@ public struct ChartContainerView: UIViewRepresentable {
                         swipe: swipe,
                         engine: engine,
                         panelHeight: view.bounds.height,
-                        dividerHeight: dividerHeight
+                        dividerHeight: dividerHeight,
+                        velocityY: self.arbiter.lastVerticalSwipeVelocityY
                     )
                 } else {
                     engine.switchPeriodCombo(direction: periodDirection(for: swipe))
@@ -489,6 +492,7 @@ public struct ChartContainerView: UIViewRepresentable {
         func unregisterPeriodSwipeProvider() {
             if let oldPanel = registeredSwipePanel {
                 registeredSwipeController?.unregisterSnapshotProvider(for: oldPanel)
+                registeredSwipeController?.unregisterIncomingPreviewProvider(for: oldPanel)
             }
             registeredSwipeController = nil
             registeredSwipePanel = nil
@@ -505,22 +509,49 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             if let oldPanel = registeredSwipePanel {
                 registeredSwipeController?.unregisterSnapshotProvider(for: oldPanel)
+                registeredSwipeController?.unregisterIncomingPreviewProvider(for: oldPanel)
             }
             periodSwipeController = controller
             registeredSwipeController = controller
             registeredSwipePanel = panel
             registeredSwipeView = (controller != nil) ? view : nil
             controller?.registerSnapshotProvider(for: panel) { [weak view] in
-                guard let view, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-                let format = UIGraphicsImageRendererFormat.default()
-                format.opaque = true
-                format.scale = max(1, view.traitCollection.displayScale)
-                let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
-                return renderer.image { ctx in
-                    view.currentPalette.background.setFill()
-                    ctx.fill(view.bounds)
-                    view.draw(view.bounds)
-                }
+                guard let view else { return nil }
+                return Self.rasterizeKLineView(view)
+            }
+            controller?.registerIncomingPreviewProvider(for: panel) { [weak self, weak view] previewPeriod, templatePanel in
+                guard let self, let engine = self.engine, let view,
+                      view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+                let previewState = RenderStateBuilder.makePeriodPreview(
+                    engine: engine,
+                    period: previewPeriod,
+                    templatePanel: templatePanel,
+                    bounds: view.bounds,
+                    topBarStyle: self.topBarStyle
+                )
+                guard previewState != .empty else { return nil }
+                let offscreen = KLineView(frame: view.bounds)
+                offscreen.panel = templatePanel
+                offscreen.showsFusedTopBar = view.showsFusedTopBar
+                offscreen.showsLegacyPeriodBadge = view.showsLegacyPeriodBadge
+                offscreen.paneDisplayMode = view.paneDisplayMode
+                offscreen.isPanelActive = false
+                offscreen.overrideUserInterfaceStyle = view.traitCollection.userInterfaceStyle
+                offscreen.renderState = previewState
+                return Self.rasterizeKLineView(offscreen)
+            }
+        }
+
+        private static func rasterizeKLineView(_ view: KLineView) -> UIImage? {
+            guard view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+            let format = UIGraphicsImageRendererFormat.default()
+            format.opaque = true
+            format.scale = max(1, view.traitCollection.displayScale)
+            let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
+            return renderer.image { ctx in
+                view.currentPalette.background.setFill()
+                ctx.fill(view.bounds)
+                view.draw(view.bounds)
             }
         }
 

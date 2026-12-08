@@ -486,8 +486,10 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(viewCode.contains("mainOrder"))
         #expect(viewCode.contains("GeometryReader"))
         #expect(viewCode.contains("520"))
-        #expect(viewCode.contains("188"))
-        #expect(viewCode.contains("128"))
+        #expect(viewCode.contains("176"))
+        #expect(viewCode.contains("108"))
+        #expect(viewCode.contains("Spacer(minLength:4)"))
+        #expect(viewCode.contains(".fixedSize(horizontal:true,vertical:false)"))
         #expect(viewRaw.contains("恢复全部默认"))
         #expect(viewCode.contains("ChartIndicatorSync"))
 
@@ -567,17 +569,30 @@ struct SettingsChartIndicatorsSourceGuardTests {
         let mainSectionRaw = try rawText(mainSectionPath)
         let mainSectionCode = try squeezed(mainSectionPath)
         #expect(mainSectionRaw.contains("已选主图顺序"))
+        #expect(mainSectionRaw.contains("点击上方指标可多选开启"))
         #expect(mainSectionCode.contains(".onMove"))
         #expect(mainSectionCode.contains("moveEnabledMainIndicators"))
         #expect(mainSectionCode.contains("toggleMainIndicator"))
         #expect(mainSectionCode.contains("disableAllMainIndicators"))
         #expect(mainSectionCode.contains("enabledMainTypesInOrder"))
+        let chipsMainRange = try #require(mainSectionCode.range(of: "Group{chipsFlow"))
+        let orderMainRange = try #require(mainSectionCode.range(of: "selectedMainOrderBox}", options: [], range: chipsMainRange.upperBound..<mainSectionCode.endIndex))
+        #expect(chipsMainRange.lowerBound < orderMainRange.lowerBound)
+
         let subSlotPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift"
         let subSlotRaw = try rawText(subSlotPath)
         let subSlotCode = try squeezed(subSlotPath)
         #expect(subSlotRaw.contains("第 3、4 副图仅在竖屏单图放大时显示"))
+        #expect(subSlotRaw.contains("点击上方指标可多选开启"))
         #expect(!subSlotRaw.contains("及大屏"))
         #expect(subSlotCode.contains(".onMove"))
+        let subChipsRange = try #require(subSlotCode.range(of: "subChartChipsRow"))
+        let subOrderRange = try #require(subSlotCode.range(of: "selectedSlotOrderBox"))
+        #expect(subChipsRange.lowerBound < subOrderRange.lowerBound)
+
+        let periodPaneRaw = try rawText("Sources/KlineTrainerContracts/UI/SettingsPeriodPaneView.swift")
+        #expect(periodPaneRaw.contains("Text(\"双屏\").tag(DefaultPaneMode.dual)"))
+        #expect(!periodPaneRaw.contains("双屏（推荐）"))
         let filterTabBody = try Self.sliceBetween(
             subSlotCode,
             start: "funcfilterTabButton(",
