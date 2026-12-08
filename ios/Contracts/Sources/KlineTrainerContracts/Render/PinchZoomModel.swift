@@ -10,13 +10,31 @@ public enum PinchZoomModel {
     public static let minVisibleCount = 20
     public static let maxVisibleCount = 240
 
+    /// 按当前周期已揭示 K 线根数推导的最大可缩小根数上限：`clamp(revealedCount, minVisibleCount, maxVisibleCount)`。
+    public static func effectiveMaxVisibleCount(revealedCount: Int) -> Int {
+        min(maxVisibleCount, max(minVisibleCount, revealedCount))
+    }
+
     /// 目标可见根数：clamp(round(base / effectiveScale), MIN, MAX)。
     /// effectiveScale = scale / scaleAtBegan（锁定点归一，消 ±2% 死区，D4/R1-L1）；>1 张开 → 根数变少 → 放大。
+    /// 传入 `revealedCount` 时将最大缩小上界收紧至 `max(effectiveMaxVisibleCount(revealedCount:), min(maxVisibleCount, base))`
+    /// （防止缩放把小样本周期缩出大面积左侧空白，同时保持高基准平滑缩小而不向后反弹）。
     /// **前置条件**：effectiveScale 有限且 > 0（engine applyPinch 守卫，R2-L1——防御不在本模型）。
     /// clamp 在 CGFloat 域先做再转 Int，防极端 scale 下 Int 转换溢出。
-    public static func targetVisibleCount(base: Int, effectiveScale: CGFloat) -> Int {
+    public static func targetVisibleCount(
+        base: Int,
+        effectiveScale: CGFloat,
+        revealedCount: Int? = nil
+    ) -> Int {
         let raw = (CGFloat(base) / effectiveScale).rounded(.toNearestOrAwayFromZero)
-        let clamped = min(max(raw, CGFloat(minVisibleCount)), CGFloat(maxVisibleCount))
+        let upperLimit: Int
+        if let revealedCount {
+            let dynamicMax = effectiveMaxVisibleCount(revealedCount: revealedCount)
+            upperLimit = max(dynamicMax, min(maxVisibleCount, base))
+        } else {
+            upperLimit = maxVisibleCount
+        }
+        let clamped = min(max(raw, CGFloat(minVisibleCount)), CGFloat(upperLimit))
         return Int(clamped)
     }
 

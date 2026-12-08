@@ -20,9 +20,21 @@ public enum RenderStateBuilder {
     static let horizontalPaddingSlotCount = leftPaddingSlotCount + rightPaddingSlotCount
     static let leftSafeMarginSteps: CGFloat = CGFloat(leftPaddingSlotCount) + 0.5
     static let rightSafeMarginSteps: CGFloat = CGFloat(rightPaddingSlotCount) + 0.5
+    /// 右侧留白封顶比例（相对 mainFrameWidth）：最多 4 根 K 线宽，且不超过 8% 屏宽（iPhone ~28~32pt）。
+    /// target >= 46 时（含默认 80/160/240）精确保持 4 槽（W / (target + 4)）；
+    /// target < 46（如放大到 20~40 根）连续封顶至 8% 屏宽，避免放大时右侧留白膨胀到 1/6~1/5 屏宽。
+    static let maxRightPaddingWidthRatio: CGFloat = 0.08
+
+    static func rightPaddingSlotFraction(for targetVisibleCount: Int) -> CGFloat {
+        let safeTarget = max(1, targetVisibleCount)
+        let cappedSlots = (maxRightPaddingWidthRatio / (1 - maxRightPaddingWidthRatio)) * CGFloat(safeTarget)
+        return min(CGFloat(rightPaddingSlotCount), cappedSlots)
+    }
 
     static func candleStep(mainFrameWidth: CGFloat, targetVisibleCount: Int) -> CGFloat {
-        mainFrameWidth / CGFloat(targetVisibleCount + horizontalPaddingSlotCount)
+        let safeTarget = max(1, targetVisibleCount)
+        let rightSlots = rightPaddingSlotFraction(for: safeTarget)
+        return mainFrameWidth / (CGFloat(safeTarget) + CGFloat(leftPaddingSlotCount) + rightSlots)
     }
 
     /// 首根可见 K 线在无右对齐/无滚动时的基准中心横坐标（左缘不留空槽，仅内缩 0.5 * candleStep 保实体不裁切）。
@@ -33,6 +45,12 @@ public enum RenderStateBuilder {
     /// 末根可见 K 线中心距画布右缘的安全留白（4.5 * candleStep；实体右缘距右屏缘 4.15 * candleStep）。
     static func rightMargin(candleStep: CGFloat) -> CGFloat {
         candleStep * rightSafeMarginSteps
+    }
+
+    /// 最新根中心距画布右缘的安全留白（(rightSlots + 0.5) * candleStep）。
+    static func rightMargin(mainFrameWidth: CGFloat, targetVisibleCount: Int) -> CGFloat {
+        let step = candleStep(mainFrameWidth: mainFrameWidth, targetVisibleCount: targetVisibleCount)
+        return (rightPaddingSlotFraction(for: targetVisibleCount) + 0.5) * step
     }
 
     /// RFC-C：可见切片首根之前一根的收盘（startIndex>0 时存在于完整数组、在切片外）。
@@ -615,9 +633,20 @@ public enum RenderStateBuilder {
         }
         let pixelShift = core.leftMargin + rightAlignShift + scrollShift
 
-        // reveal RFC：可见窗口 ⊆ 已揭示前缀 candles[0...currentIdx]；slice 末根恒 ≤ currentIdx（看不到未来）。
-        // 早 tick 左填充时 visibleCount(返回) = sliceEnd−startIndex < target。currentIdx+1 ≤ count（界内）。
-        let sliceEnd = min(startIndex + visibleCount, currentIdx + 1)
+        // reveal RFC + 历史平移右缘铺满：
+        // 1) 最新边（offset <= 0）由 currentIdx + 1 自然截断，保留右侧安全留白且 0 未来泄露；
+        // 2) 向左平移查看历史（startIndex < upperBound）时，将右侧预留空槽区填满已揭示的历史 K 线，
+        //    消除平移过程中的右侧固定空白黑洞；
+        // 3) 至少保留 1 根（max(0, ...) → startIndex + 1），防止极端合成 overscroll 下出现空切片。
+        let halfBodyRatio = candleWidthRatio * 0.5
+        let rightmostOnScreenOffset: Int
+        if candleStep.isFinite, candleStep > 0 {
+            let rawRightIndex = ((mainFrame.width - pixelShift) / candleStep + halfBodyRatio).rounded(.down)
+            rightmostOnScreenOffset = rawRightIndex.isFinite ? max(0, Int(rawRightIndex)) : max(0, visibleCount - 1)
+        } else {
+            rightmostOnScreenOffset = max(0, visibleCount - 1)
+        }
+        let sliceEnd = min(startIndex + rightmostOnScreenOffset + 1, currentIdx + 1)
         let slice = candles[startIndex ..< sliceEnd]
         return ChartViewport(startIndex: startIndex, visibleCount: slice.count,
                              pixelShift: pixelShift, geometry: geometry,

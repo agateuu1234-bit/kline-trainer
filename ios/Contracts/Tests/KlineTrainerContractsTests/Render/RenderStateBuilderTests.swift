@@ -586,14 +586,15 @@ struct RenderStateBuilderTests {
         #expect(abs(vp.geometry.candleWidth - expectedStep * 0.7) < 1e-9)
     }
 
-    @Test("D5 缩放生效 + B1：visibleCount=40 → step=800/44、leftMargin=0.5*step、startIndex=111")
+    @Test("D5 缩放生效 + B1：visibleCount=40 → step=800*0.92/40、leftMargin=0.5*step、startIndex=111")
     func fortyVisible() {
         let ps = PanelViewState(period: .m3, interactionMode: .autoTracking,
                                 visibleCount: 40, offset: 0, revision: 0)
         let vp = RenderStateBuilder.makeViewport(
             panelState: ps, candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
-        let expectedStep = CGFloat(800) / 44
+        let expectedStep = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 40)
+        #expect(abs(expectedStep - CGFloat(800) * 0.92 / 40) < 1e-9)
         #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
         #expect(abs(vp.pixelShift - 0.5 * expectedStep) < 1e-9)
         #expect(vp.startIndex == 111)
@@ -1750,16 +1751,16 @@ struct RenderStateBuilderV8Tests {
 @Suite("RenderStateBuilder B1 留白与右对齐")
 struct RenderStateBuilderB1Tests {
 
-    @Test("B1：左零空槽贴边 + 右侧 4 根 K 线宽留白（静息态右边框距 ≥ 4.0*step，亚像素滑动不贴右缘）")
+    @Test("B1：左零空槽贴边 + 右侧封顶留白（最多 4 根且 ≤8% 屏宽）+ 历史平移铺满右缘")
     func horizontalSafeMarginAtRestAndDuringScroll() {
         let cs = RenderStateBuilderTests.candles(period: .m3, count: 400)
         let tick = 350
         for target in [20, 80, 240] {
             for width in [CGFloat(840), 800, 390, 375] {
                 let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
-                let expectedStep = width / CGFloat(target + 4)
+                let expectedStep = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: target)
                 let expectedLeftMargin = 0.5 * expectedStep
-                let expectedRightMargin = 4.5 * expectedStep
+                let expectedRightMargin = RenderStateBuilder.rightMargin(mainFrameWidth: width, targetVisibleCount: target)
                 let psZero = PanelViewState(period: .m3, interactionMode: .freeScrolling,
                                             visibleCount: target, offset: 0, revision: 0)
                 let vpRight = RenderStateBuilder.makeViewport(panelState: psZero, candles: cs, tick: tick, bounds: bounds)
@@ -1775,26 +1776,33 @@ struct RenderStateBuilderB1Tests {
                 #expect(abs(leftCenter - expectedLeftMargin) < 1e-6)
                 #expect(leftCenter - halfBody >= 0.15 * expectedStep - 1e-6)
                 #expect(leftCenter - halfBody < 0.2 * expectedStep)
-                // 右边留足 4 根 K 线宽度（中心距右缘 4.5*step，实体右缘距右缘 4.15*step >= 4.0*step）
+                // 右边留白在 target>=46 时保持 ≥4.0*step，在 target<46 时封顶在 8% 屏宽内
                 #expect(abs(rightCenter - (width - expectedRightMargin)) < 1e-6)
-                #expect(width - (rightCenter + halfBody) >= 4.0 * expectedStep - 1e-6)
+                if target >= 46 {
+                    #expect(width - (rightCenter + halfBody) >= 4.0 * expectedStep - 1e-6)
+                } else {
+                    let pureRightPadding = width - (rightCenter + 0.5 * expectedStep)
+                    #expect(abs(pureRightPadding - width * RenderStateBuilder.maxRightPaddingWidthRatio) < 1e-6)
+                }
 
-                // 最老边静息 pin
+                // 最老边静息 pin + 历史平移右缘铺满（不再出现右侧整段空洞）
                 let psOldest = PanelViewState(period: .m3, interactionMode: .freeScrolling,
                                               visibleCount: target, offset: ob.maxOffset, revision: 0)
                 let vpOldest = RenderStateBuilder.makeViewport(panelState: psOldest, candles: cs, tick: tick, bounds: bounds)
                 #expect(vpOldest.startIndex == 0)
                 #expect(abs(vpOldest.pixelShift - expectedLeftMargin) < 1e-6)
+                #expect(vpOldest.visibleCount >= target)
 
-                // 亚像素 interior 滑动：scrollShift ∈ (0, step)
-                let subOffset = expectedStep * 2.4
-                let psMid = PanelViewState(period: .m3, interactionMode: .freeScrolling,
-                                           visibleCount: target, offset: subOffset, revision: 0)
-                let vpMid = RenderStateBuilder.makeViewport(panelState: psMid, candles: cs, tick: tick, bounds: bounds)
-                let lastVisibleRightEdge = CGFloat(vpMid.visibleCount - 1) * vpMid.geometry.candleStep
-                    + vpMid.pixelShift + halfBody
-                #expect(lastVisibleRightEdge < width - 3.15 * expectedStep + 1e-6)
-                #expect(lastVisibleRightEdge < width)
+                // 亚像素 interior 滑动：已有历史 K 线铺满至右缘，同时末根索引严格 ≤ tick（0 未来泄露）
+                let deepOffset = expectedStep * 20.4
+                let psDeep = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                            visibleCount: target, offset: deepOffset, revision: 0)
+                let vpDeep = RenderStateBuilder.makeViewport(panelState: psDeep, candles: cs, tick: tick, bounds: bounds)
+                let lastVisibleRightEdge = CGFloat(vpDeep.visibleCount - 1) * vpDeep.geometry.candleStep
+                    + vpDeep.pixelShift + halfBody
+                #expect(lastVisibleRightEdge >= width - expectedStep - 1e-6)
+                #expect(vpDeep.startIndex + vpDeep.visibleCount - 1 <= tick)
+                #expect(vpDeep.visibleCount > target)
             }
         }
     }
@@ -1917,5 +1925,63 @@ struct RenderStateBuilderB1Tests {
         #expect(vpNeg.startIndex + vpNeg.visibleCount - 1 == tick)
         #expect(abs(vpNeg.pixelShift - (leftMargin - 25)) < 1e-6)
         _ = step
+    }
+
+    @Test("B1 封顶留白：20..240 candleStep 单调、46 连续衔接，极限放大 20 根时右留白封顶 8% 屏宽")
+    func cappedRightPaddingContinuityAndBounds() {
+        let width: CGFloat = 390
+        var prevStep = CGFloat.infinity
+        for target in 20...240 {
+            let step = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: target)
+            #expect(step < prevStep)
+            prevStep = step
+        }
+        // C⁰ 衔接校验：target == 46 时 0.92 * W / 46 == W / 50
+        let step46 = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 46)
+        #expect(abs(step46 - width / 50) < 1e-6)
+
+        // target == 20（极限放大）时，净右留白仅占 8%（31.2pt），实体右缘占比 < 9%，绝非 1/6~1/5
+        let step20 = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 20)
+        let margin20 = RenderStateBuilder.rightMargin(mainFrameWidth: width, targetVisibleCount: 20)
+        let purePadding = margin20 - 0.5 * step20
+        #expect(abs(purePadding - width * 0.08) < 1e-6)
+        #expect(margin20 < width * 0.11)
+    }
+
+    @Test("B1 历史平移：左滑看历史右缘铺满 K 线、回到最新边恢复安全留白，极端 overscroll 不产生空切片")
+    func historicalPanFillsRightEdgeAndLatestEdgeRestoresBreathingRoom() {
+        let cs = RenderStateBuilderTests.candles(period: .m3, count: 300)
+        let tick = 250
+        let width: CGFloat = 390
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
+        let target = 20
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: target)
+
+        // 1) 向左平移 10 根：右侧槽位填充已揭示历史 K 线，右缘无空白大洞
+        let psHist = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                    visibleCount: target, offset: step * 10, revision: 0)
+        let vpHist = RenderStateBuilder.makeViewport(panelState: psHist, candles: cs, tick: tick, bounds: bounds)
+        #expect(vpHist.visibleCount > target)
+        #expect(vpHist.startIndex + vpHist.visibleCount - 1 <= tick)
+        let mapperHist = CoordinateMapper(viewport: vpHist, displayScale: 2)
+        let lastCenter = mapperHist.indexToX(vpHist.startIndex + vpHist.visibleCount - 1)
+        #expect(lastCenter + vpHist.geometry.candleWidth * 0.5 >= width - step - 1e-6)
+
+        // 2) 回到最新边（offset = 0）：末根锚定在 W - rightMargin，保留安全呼吸间隙
+        let psLatest = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                      visibleCount: target, offset: 0, revision: 0)
+        let vpLatest = RenderStateBuilder.makeViewport(panelState: psLatest, candles: cs, tick: tick, bounds: bounds)
+        let expectedMargin = RenderStateBuilder.rightMargin(mainFrameWidth: width, targetVisibleCount: target)
+        let latestCenter = CoordinateMapper(viewport: vpLatest, displayScale: 2).indexToX(tick)
+        #expect(abs(latestCenter - (width - expectedMargin)) <= 0.5 + 1e-6)
+
+        // 3) 极端最老边合成 overscroll（offset = maxOffset + 1000）：仍至少保留 1 根 K 线，不崩溃不空切片
+        let ob = RenderStateBuilder.offsetBounds(mainFrameWidth: width, rawVisible: target,
+                                                 candleCount: cs.count, currentIdx: tick)
+        let psExtreme = PanelViewState(period: .m3, interactionMode: .freeScrolling,
+                                       visibleCount: target, offset: ob.maxOffset + 1000, revision: 0)
+        let vpExtreme = RenderStateBuilder.makeViewport(panelState: psExtreme, candles: cs, tick: tick, bounds: bounds)
+        #expect(vpExtreme.startIndex == 0)
+        #expect(vpExtreme.visibleCount >= 1)
     }
 }

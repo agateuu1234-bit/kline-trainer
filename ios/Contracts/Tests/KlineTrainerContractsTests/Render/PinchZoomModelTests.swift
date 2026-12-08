@@ -52,6 +52,21 @@ struct PinchZoomModelTests {
         #expect(PinchZoomModel.targetVisibleCount(base: 80, effectiveScale: 1e9) == 20)
     }
 
+    @Test("动态缩小上限：effectiveMaxVisibleCount 钳在 [20, 240]")
+    func dynamicMaxVisibleCountByRevealed() {
+        #expect(PinchZoomModel.effectiveMaxVisibleCount(revealedCount: 1) == 20)
+        #expect(PinchZoomModel.effectiveMaxVisibleCount(revealedCount: 19) == 20)
+        #expect(PinchZoomModel.effectiveMaxVisibleCount(revealedCount: 20) == 20)
+        #expect(PinchZoomModel.effectiveMaxVisibleCount(revealedCount: 60) == 60)
+        #expect(PinchZoomModel.effectiveMaxVisibleCount(revealedCount: 240) == 240)
+        #expect(PinchZoomModel.effectiveMaxVisibleCount(revealedCount: 500) == 240)
+
+        // 传入 revealedCount 时，从 30 缩小最多停在 60；若 base=80 且 revealedCount=60 则不反向弹回且允许放大
+        #expect(PinchZoomModel.targetVisibleCount(base: 30, effectiveScale: 0.1, revealedCount: 60) == 60)
+        #expect(PinchZoomModel.targetVisibleCount(base: 80, effectiveScale: 0.5, revealedCount: 60) == 80)
+        #expect(PinchZoomModel.targetVisibleCount(base: 80, effectiveScale: 2.0, revealedCount: 60) == 40)
+    }
+
     // MARK: rezoomOffset（D3 + B1：offset′ = (fx − newLeftMargin) − (u_before − cIdx + N′−1)·newStep）
 
     /// 非饱和 freeScrolling 视口构造：统一切经 RenderStateBuilder.candleStep / leftMargin
@@ -64,17 +79,17 @@ struct PinchZoomModelTests {
                              mainChartFrame: frame)
     }
 
-    @Test("右安全线焦点（fx=W−rightMarginOld, offset=0）→ 补偿 4.5*(newStep−oldStep) 保持 focus 不动（autoTracking 另由 engine 置 0）")
+    @Test("右安全线焦点（fx=W−rightMarginOld, offset=0）→ 补偿 rightMarginNew−rightMarginOld 保持 focus 不动（autoTracking 另由 engine 置 0）")
     func rightEdgeFocusYieldsZero() {
         let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
         let leftMargin80 = RenderStateBuilder.leftMargin(candleStep: step80)
-        let rightMargin80 = RenderStateBuilder.rightMargin(candleStep: step80)
-        let step40 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 40)
+        let rightMargin80 = RenderStateBuilder.rightMargin(mainFrameWidth: 800, targetVisibleCount: 80)
+        let rightMargin40 = RenderStateBuilder.rightMargin(mainFrameWidth: 800, targetVisibleCount: 40)
         let vp = Self.viewport(startIndex: 71, pixelShift: leftMargin80, step: step80)
         let fx = 800 - rightMargin80
         let o = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: 150,
                                             focusX: fx, newCount: 40, mainWidth: 800)
-        #expect(abs(o - RenderStateBuilder.rightSafeMarginSteps * (step40 - step80)) < 1e-9)
+        #expect(abs(o - (rightMargin40 - rightMargin80)) < 1e-9)
     }
 
     @Test("中点放大（fx=400, 80→40）→ 精确满足 leftMargin 扣减与 uAfter == uBefore")

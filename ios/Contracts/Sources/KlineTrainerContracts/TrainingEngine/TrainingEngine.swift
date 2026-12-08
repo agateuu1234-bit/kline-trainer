@@ -176,6 +176,13 @@ public final class TrainingEngine {
     @ObservationIgnored private var pinchBase:
         (upper: (base: Int, scaleAtBegan: CGFloat)?, lower: (base: Int, scaleAtBegan: CGFloat)?) = (nil, nil)
 
+    /// 跨周期共享的期望视野根数（ephemeral，随双指捏合更新；切到短历史周期时只收紧当前渲染 `visibleCount`，
+    /// 切回长周期时恢复该偏好密度）。
+    @ObservationIgnored private var preferredVisibleCount: (upper: Int, lower: Int) = (
+        RenderStateBuilder.defaultVisibleCount,
+        RenderStateBuilder.defaultVisibleCount
+    )
+
     /// R1b-wire（D9/D10）：进行中减速/bounce 的 numeric 边界 + 是否允许 overscroll（bounce=true/decel=false）。
     /// onUpdate 据此 floor（bounce 放最老边 overscroll）或 full（decel 硬停两边）clamp；interruptDeceleration 归一用。
     /// `@ObservationIgnored`：纯 numeric（无像素，D1）；endPan 写入不得触发观察重建（同 lastRenderedBounds）。
@@ -575,11 +582,13 @@ public final class TrainingEngine {
             upperPanel.period = nextUpper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
+            reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if nextLower != lowerPanel.period {
             lowerPanel.period = nextLower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
+            reconcileVisibleCountForCurrentPeriod(.lower)
         }
         periodStateRevision &+= 1
         restoreDrawingSessionAfterPeriodChange()
@@ -650,6 +659,7 @@ public final class TrainingEngine {
             _ = lowerPanel.reduce(.periodComboSwitched)
         }
         resetOffsetAfterAutoTracking(panel)
+        reconcileVisibleCountForCurrentPeriod(panel)
     }
 
     private func rearmDrawingAfterReturningToDual(visibleChanged: Bool) {
@@ -728,11 +738,13 @@ public final class TrainingEngine {
             upperPanel.period = resolved.upper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
+            reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if lowerChanged {
             lowerPanel.period = resolved.lower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
+            reconcileVisibleCountForCurrentPeriod(.lower)
         }
         sessionPeriodOrder = resolved.state.periodOrder
         paneMode = resolved.state.paneMode
@@ -789,11 +801,13 @@ public final class TrainingEngine {
             upperPanel.period = next.upper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
+            reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if next.lower != lowerPanel.period {
             lowerPanel.period = next.lower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
+            reconcileVisibleCountForCurrentPeriod(.lower)
         }
         periodStateRevision &+= 1
         restoreDrawingSessionAfterPeriodChange()
@@ -1369,9 +1383,11 @@ extension TrainingEngine {
                 base = seedPinchBase(scale: scale, panel: panel)
             }
             setPinchBase(base, panel: panel)
-            let target = PinchZoomModel.targetVisibleCount(base: base.base,
-                                                           effectiveScale: scale / base.scaleAtBegan)
             let ps = panelState(panel)
+            let revealedCount = revealedCandleCount(for: ps.period)
+            let target = PinchZoomModel.targetVisibleCount(base: base.base,
+                                                           effectiveScale: scale / base.scaleAtBegan,
+                                                           revealedCount: revealedCount)
             guard target != effectiveVisibleCount(ps) else { return }   // N 不变 → 跳过（不 bump）
             switch ps.interactionMode {
             // 1a-iv：.drawing 与 .freeScrolling 同走 focus 不变量（捏合中点的 candle x 不动）。
@@ -1394,8 +1410,10 @@ extension TrainingEngine {
                     candleCount: candles.count, currentIdx: cIdx)
                 let offset = min(max(rawOffset, targetBounds.minOffset), targetBounds.maxOffset)
                 _ = reduce(.zoomApplied(visibleCount: target, offset: offset), on: panel)
+                setPreferredVisibleCount(target, panel: panel)
             case .autoTracking:
                 _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)   // reducer 右锚显式置 0
+                setPreferredVisibleCount(target, panel: panel)
             }
         case .ended, .cancelled:
             setPinchBase(nil, panel: panel)
@@ -1420,6 +1438,38 @@ extension TrainingEngine {
         case .upper: pinchBase.upper = v
         case .lower: pinchBase.lower = v
         }
+    }
+
+    private func preferredVisibleCountFor(_ panel: PanelId) -> Int {
+        panel == .upper ? preferredVisibleCount.upper : preferredVisibleCount.lower
+    }
+
+    private func setPreferredVisibleCount(_ value: Int, panel: PanelId) {
+        switch panel {
+        case .upper: preferredVisibleCount.upper = value
+        case .lower: preferredVisibleCount.lower = value
+        }
+    }
+
+    private func revealedCandleCount(for period: Period) -> Int? {
+        guard let candles = allCandles[period], !candles.isEmpty else { return nil }
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles
+        guard let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+            candles: candles, tick: tick.globalTickIndex, atomic: atomic
+        ) else { return nil }
+        return cIdx + 1
+    }
+
+    /// 切周期后按新周期已揭示根数动态收紧或恢复 `visibleCount`：
+    /// - 新周期根数较少时钳紧到 `effectiveMaxVisibleCount(revealedCount:)`，消除大面积左侧空白；
+    /// - 切回根数充足的周期时按 `preferredVisibleCount` 恢复用户的期望视野密度。
+    private func reconcileVisibleCountForCurrentPeriod(_ panel: PanelId) {
+        let ps = panelState(panel)
+        guard let revealed = revealedCandleCount(for: ps.period) else { return }
+        let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
+        let target = min(preferredVisibleCountFor(panel), maxAllowed)
+        guard target != effectiveVisibleCount(ps) else { return }
+        _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)
     }
 
     // MARK: bounds 记录（渲染路径每次 updateUIView 调）
