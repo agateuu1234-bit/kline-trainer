@@ -226,33 +226,20 @@ private extension ChartIndicatorsSubSlotSection {
     }
 
     func filterTabButton(_ filter: OverviewSubFilter) -> some View {
-        let selected = selectedFilter == filter
-        return Button {
+        IndicatorFilterTabButton(title: filter.rawValue, isSelected: selectedFilter == filter) {
             selectedFilter = filter
-        } label: {
-            Text(filter.rawValue)
-                .font(.system(size: 11.5, weight: selected ? .bold : .medium))
-                .foregroundStyle(
-                    selected
-                        ? HomeSurfaceTheme.accentColor(for: colorScheme)
-                        : HomeSurfaceTheme.secondaryText(for: colorScheme)
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    selected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
-                    in: Capsule()
-                )
         }
-        .buttonStyle(.plain)
     }
 
     func subChartChipButton(title: String, targetType: SubChartIndicatorType) -> some View {
         let slotIndex = selectedSlotIndex
         let items = currentSlotItems
         let active = targetType == .none ? items.isEmpty : items.contains(targetType)
-        let orderLabel = targetType == .none ? nil : items.firstIndex(of: targetType).map { $0 + 1 }
-        return Button {
+        return IndicatorCandidateChipButton(
+            title: title,
+            isActive: active,
+            isEnabled: isEditingEnabled
+        ) {
             onMutate {
                 if targetType == .none {
                     $0.setSubChartSlot(slotIndex, items: [])
@@ -260,35 +247,6 @@ private extension ChartIndicatorsSubSlotSection {
                     $0.toggleSubChartItem(targetType, inSlot: slotIndex)
                 }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(.system(size: 12, weight: active ? .bold : .medium))
-                if let orderLabel {
-                    Text("\(orderLabel)")
-                        .font(.system(size: 10, weight: .bold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(HomeSurfaceTheme.accentColor(for: colorScheme).opacity(0.18), in: Capsule())
-                }
-            }
-            .foregroundStyle(active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                active
-                    ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme)
-                    : HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(
-                    active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme),
-                    lineWidth: 1
-                )
-            )
         }
-        .buttonStyle(.plain)
-        .disabled(!isEditingEnabled)
     }
 }

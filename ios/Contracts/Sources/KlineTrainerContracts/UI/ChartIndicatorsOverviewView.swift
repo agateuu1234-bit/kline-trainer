@@ -13,14 +13,13 @@ public struct SettingsChartIndicatorsOverviewView: View {
     }
 }
 
-/// 看盘指标概览交互主体：纯裸 K 模式 + 13 主图叠加 Chips + 副图 1/2 槽位开关 + 跳转全量参数管理专页。
+/// 看盘指标概览交互主体：13 主图叠加（分类筛选 + 清空关闭 + 多选排序）+ 副图 1~4 槽位开关与排序 + 跳转全量参数管理专页。
 struct ChartIndicatorsOverviewContent: View {
     let settings: SettingsStore
     let engine: TrainingEngine?
     var onDismiss: (() -> Void)? = nil
 
     @State private var draftConfig: ChartIndicatorConfig = .default
-    @State private var syncedNakedMode = false
     @State private var showResetConfirmation = false
     @State private var toast = ToastState()
     @Environment(\.colorScheme) private var colorScheme
@@ -43,7 +42,6 @@ struct ChartIndicatorsOverviewContent: View {
                 if !isEditingEnabled {
                     readOnlyBanner
                 }
-                nakedModeCard
                 mainChipsCard
                 subChartChipsCard
                 manageAllLinkCard
@@ -77,14 +75,11 @@ struct ChartIndicatorsOverviewContent: View {
         }
         .toastOverlay(toast.message)
         .onAppear {
-            let initial = sourceConfig
-            syncedNakedMode = initial.main.nakedMode
-            draftConfig = initial
+            draftConfig = sourceConfig
         }
         .onChange(of: sourceConfig) { _, newValue in
             let normalized = newValue.normalized()
             if draftConfig != normalized {
-                syncedNakedMode = normalized.main.nakedMode
                 draftConfig = normalized
             }
         }
@@ -105,27 +100,6 @@ private extension ChartIndicatorsOverviewContent {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(HomeSurfaceTheme.warningColor(for: colorScheme).opacity(0.45), lineWidth: 1))
-    }
-
-    var nakedModeCard: some View {
-        cardContainer {
-            Toggle(isOn: $draftConfig.main.nakedMode) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("纯裸 K 模式")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Text("关闭所有主图叠加指标，保留已配置的周期与样式")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                }
-            }
-            .disabled(!isEditingEnabled)
-            .onChange(of: draftConfig.main.nakedMode) { _, newValue in
-                guard isEditingEnabled, newValue != syncedNakedMode else { return }
-                syncedNakedMode = newValue
-                updateConfig { $0.main.nakedMode = newValue }
-            }
-        }
     }
 
     var mainChipsCard: some View {
@@ -179,14 +153,12 @@ private extension ChartIndicatorsOverviewContent {
         var next = draftConfig
         mutate(&next)
         let normalized = next.normalized()
-        syncedNakedMode = normalized.main.nakedMode
         draftConfig = normalized
         persistSnapshot(normalized, isReset: false)
     }
 
     func resetToDefault() {
         guard isEditingEnabled else { return }
-        syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
         persistSnapshot(.default, isReset: true)
     }
@@ -206,9 +178,7 @@ private extension ChartIndicatorsOverviewContent {
 
     func rollbackDraftOnHomeSettingsFailure() {
         guard engine == nil else { return }
-        let rollback = settings.settings.chartIndicatorConfig.normalized()
-        syncedNakedMode = rollback.main.nakedMode
-        draftConfig = rollback
+        draftConfig = settings.settings.chartIndicatorConfig.normalized()
     }
 
     func presentToast(_ message: String) {

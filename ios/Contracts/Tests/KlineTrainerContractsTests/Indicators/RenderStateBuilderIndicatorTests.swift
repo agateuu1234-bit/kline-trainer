@@ -460,4 +460,68 @@ struct RenderStateBuilderIndicatorTests {
         #expect(bollState.mainOverlayData?.bollPolylines.isEmpty == false)
         #expect(bollState.mainOverlayData?.maPolylines.isEmpty == true)
     }
+
+    @Test("窄振幅日内全开 13 主图指标（含 ENV ±6%）不把 K 线压缩成细绳")
+    func tightIntradayWithAll13MainOverlaysPreservesCandleVerticalLegibility() {
+        let count = 180
+        let tightCandles: [KLineCandle] = (0..<count).map { i in
+            let wave = sin(Double(i) * 0.15)
+            let close = 6.164 + wave * 0.018
+            let low = max(6.128, close - 0.014)
+            let high = min(6.200, close + 0.014)
+            return KLineCandle(
+                period: .m1,
+                datetime: Int64(i) * 60,
+                open: close,
+                high: high,
+                low: low,
+                close: close,
+                volume: 1000,
+                amount: nil,
+                ma66: nil,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: i,
+                endGlobalIndex: i
+            )
+        }
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: count - 1),
+            allCandles: [.m1: tightCandles],
+            maxTick: count - 1,
+            initialTick: count - 1,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m1,
+            initialLowerPeriod: .m1,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) }
+        )
+
+        var nakedCfg = ChartIndicatorConfig.default
+        nakedCfg.main.disableAllMainIndicators()
+        nakedCfg.main.nakedMode = true
+        engine.chartIndicatorConfig = nakedCfg
+        let nakedRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+
+        var allEnabledCfg = ChartIndicatorConfig.default
+        allEnabledCfg.main.nakedMode = false
+        for type in MainIndicatorType.allCases {
+            allEnabledCfg.main.setMainEnabled(type, true)
+        }
+        engine.chartIndicatorConfig = allEnabledCfg
+        let allRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.bounds)
+
+        let visibleLow = allRS.visibleCandles.map(\.low).min() ?? 0
+        let visibleHigh = allRS.visibleCandles.map(\.high).max() ?? 0
+        let candleSpan = visibleHigh - visibleLow
+        let totalSpan = allRS.viewport.priceRange.max - allRS.viewport.priceRange.min
+        #expect(candleSpan > 0)
+        #expect(candleSpan / totalSpan > 0.50)
+        #expect(allRS.viewport.priceRange.max > nakedRS.viewport.priceRange.max)
+        #expect(allRS.viewport.priceRange.min < nakedRS.viewport.priceRange.min)
+    }
 }

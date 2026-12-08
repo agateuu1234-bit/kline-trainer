@@ -87,7 +87,11 @@ extension RenderStateBuilder {
             visibleCount: baseViewport.visibleCount,
             pixelShift: baseViewport.pixelShift,
             geometry: baseViewport.geometry,
-            priceRange: PriceRange.calculate(from: slice, overlayValues: visibleOverlayValues),
+            priceRange: PriceRange.calculate(
+                from: slice,
+                overlayValues: visibleOverlayValues,
+                maxOverlayExpansionRatio: PriceRange.defaultMainOverlayExpansionRatio
+            ),
             mainChartFrame: mainPlotFrame
         )
         let mapper = CoordinateMapper(viewport: renderViewport, displayScale: 2.0)

@@ -494,6 +494,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(viewCode.contains(".fixedSize(horizontal:true,vertical:false)"))
         #expect(viewCode.contains("VStack(alignment:.leading,spacing:2.5)"))
         #expect(viewRaw.contains("恢复全部默认"))
+        #expect(!viewRaw.contains("纯裸 K 模式"))
+        #expect(!viewCode.contains("nakedModeHeaderBar"))
         #expect(viewCode.contains("ChartIndicatorSync"))
 
         let detailPath = "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsDetailView.swift"
@@ -565,7 +567,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(persistBody.contains("guardresult.isLatest,saveState.isCurrentGeneration(result.generation)"))
         #expect(persistBody.contains("rollbackDraftOnHomeSettingsFailure()"))
         #expect(!overviewCode.contains("inFlightSaveTask"))
-        #expect(overviewRaw.contains("纯裸 K 模式"))
+        #expect(!overviewRaw.contains("纯裸 K 模式"))
+        #expect(!overviewCode.contains("nakedModeCard"))
         #expect(overviewRaw.contains("管理全部指标与参数"))
         #expect(overviewCode.contains("ChartIndicatorsMainSection("))
         let mainSectionPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsMainSection.swift"
@@ -573,15 +576,19 @@ struct SettingsChartIndicatorsSourceGuardTests {
         let mainSectionCode = try squeezed(mainSectionPath)
         #expect(mainSectionRaw.contains("已选主图顺序"))
         #expect(mainSectionRaw.contains("点击上方指标可多选开启"))
+        #expect(mainSectionRaw.contains("清空关闭"))
+        #expect(mainSectionCode.contains("OverviewMainFilter"))
         #expect(mainSectionCode.contains(".onMove"))
         #expect(mainSectionCode.contains("indicatorOrderListContainer("))
         #expect(!mainSectionCode.contains("*40"))
+        #expect(!mainSectionCode.contains("orderLabel"))
+        #expect(!mainSectionCode.contains("IndicatorChipFlowLayout"))
         #expect(mainSectionCode.contains("moveEnabledMainIndicators"))
         #expect(mainSectionCode.contains("toggleMainIndicator"))
         #expect(mainSectionCode.contains("disableAllMainIndicators"))
         #expect(mainSectionCode.contains("enabledMainTypesInOrder"))
-        let chipsMainRange = try #require(mainSectionCode.range(of: "Group{chipsFlow"))
-        let orderMainRange = try #require(mainSectionCode.range(of: "selectedMainOrderBox}", options: [], range: chipsMainRange.upperBound..<mainSectionCode.endIndex))
+        let chipsMainRange = try #require(mainSectionCode.range(of: "mainChipsRow"))
+        let orderMainRange = try #require(mainSectionCode.range(of: "selectedMainOrderBox", options: [], range: chipsMainRange.upperBound..<mainSectionCode.endIndex))
         #expect(chipsMainRange.lowerBound < orderMainRange.lowerBound)
 
         let subSlotPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift"
@@ -590,6 +597,7 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(subSlotRaw.contains("第 3、4 副图仅在竖屏单图放大时显示"))
         #expect(subSlotRaw.contains("点击上方指标可多选开启"))
         #expect(!subSlotRaw.contains("及大屏"))
+        #expect(!subSlotCode.contains("orderLabel"))
         #expect(subSlotCode.contains(".onMove"))
         #expect(subSlotCode.contains("indicatorOrderListContainer("))
         #expect(!subSlotCode.contains("*40"))

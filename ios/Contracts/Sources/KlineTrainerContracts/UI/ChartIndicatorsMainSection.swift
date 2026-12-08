@@ -1,12 +1,31 @@
 import SwiftUI
 
-/// B2.6.1: 全局设置与局内快捷浮层共用的主图叠加指标多选与拖动排序卡片（与副图槽位卡片交互/视觉对齐）。
+private enum OverviewMainFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case movingAverage = "均线"
+    case channelAndTrend = "通道趋势"
+    case volumePrice = "量价"
+
+    var id: String { rawValue }
+
+    var category: IndicatorCategory? {
+        switch self {
+        case .all: return nil
+        case .movingAverage: return .movingAverage
+        case .channelAndTrend: return .channelAndTrend
+        case .volumePrice: return .volumePrice
+        }
+    }
+}
+
+/// B2.6.1: 全局设置与局内快捷浮层共用的主图叠加指标多选与拖动排序卡片（与副图槽位卡片交互/视觉完全统一）。
 struct ChartIndicatorsMainSection: View {
     let config: ChartIndicatorConfig
     let mainDescriptors: [IndicatorDescriptor]
     let isEditingEnabled: Bool
     let onMutate: (@escaping (inout ChartIndicatorConfig) -> Void) -> Void
 
+    @State private var selectedFilter: OverviewMainFilter = .all
     @State private var measuredOrderRowHeight: CGFloat = ChartIndicatorOrderListMetrics.minRowHeight
     @Environment(\.colorScheme) private var colorScheme
 
@@ -14,11 +33,9 @@ struct ChartIndicatorsMainSection: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         VStack(alignment: .leading, spacing: 10) {
             headerRow
-            Group {
-                chipsFlow
-                selectedMainOrderBox
-            }
-            .opacity(config.main.nakedMode ? 0.5 : 1.0)
+            filterTabsRow
+            mainChipsRow
+            selectedMainOrderBox
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -29,7 +46,14 @@ struct ChartIndicatorsMainSection: View {
 
 private extension ChartIndicatorsMainSection {
     var enabledMainTypes: [MainIndicatorType] {
-        config.main.enabledMainTypesInOrder
+        config.main.nakedMode ? [] : config.main.enabledMainTypesInOrder
+    }
+
+    var filteredMainDescriptors: [IndicatorDescriptor] {
+        guard let category = selectedFilter.category else {
+            return mainDescriptors
+        }
+        return mainDescriptors.filter { $0.category == category }
     }
 
     var descriptorsByType: [MainIndicatorType: IndicatorDescriptor] {
@@ -43,15 +67,16 @@ private extension ChartIndicatorsMainSection {
 
     var headerRow: some View {
         HStack {
-            Text("主图叠加指标（已选 \(enabledMainTypes.count) 个）")
+            Text("主图叠加指标（已选 \(enabledMainTypes.count)/\(MainIndicatorType.allCases.count) 个）")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
             Spacer()
-            if config.main.nakedMode {
-                Text("裸K隐藏中")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(HomeSurfaceTheme.warningColor(for: colorScheme))
-            }
+            Text(enabledMainTypes.isEmpty ? "裸K" : "叠加显示")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
         }
     }
 
@@ -66,8 +91,11 @@ private extension ChartIndicatorsMainSection {
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
                 Spacer()
                 if !items.isEmpty {
-                    Button("全部关闭") {
-                        onMutate { $0.main.disableAllMainIndicators() }
+                    Button("清空关闭") {
+                        onMutate {
+                            $0.main.nakedMode = false
+                            $0.main.disableAllMainIndicators()
+                        }
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
@@ -77,7 +105,7 @@ private extension ChartIndicatorsMainSection {
             }
 
             if items.isEmpty {
-                Text("当前未开启主图叠加指标，点击上方指标可多选开启。")
+                Text("当前已清空关闭（裸K显示）；点击上方指标可多选开启。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
                     .padding(.vertical, 4)
@@ -96,7 +124,10 @@ private extension ChartIndicatorsMainSection {
                                 .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                             Spacer()
                             Button {
-                                onMutate { $0.main.toggleMainIndicator(mainType) }
+                                onMutate {
+                                    $0.main.nakedMode = false
+                                    $0.main.toggleMainIndicator(mainType)
+                                }
                             } label: {
                                 Image(systemName: "minus.circle.fill")
                                     .foregroundStyle(.red.opacity(0.8))
@@ -111,7 +142,10 @@ private extension ChartIndicatorsMainSection {
                     }
                     .onMove { source, destination in
                         guard isEditingEnabled else { return }
-                        onMutate { $0.main.moveEnabledMainIndicators(from: source, to: destination) }
+                        onMutate {
+                            $0.main.nakedMode = false
+                            $0.main.moveEnabledMainIndicators(from: source, to: destination)
+                        }
                     }
                 }
                 .indicatorOrderListContainer(itemCount: items.count, measuredRowHeight: $measuredOrderRowHeight)
@@ -124,105 +158,61 @@ private extension ChartIndicatorsMainSection {
         )
     }
 
-    var chipsFlow: some View {
+    var filterTabsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(OverviewMainFilter.allCases) { filter in
+                    filterTabButton(filter)
+                }
+            }
+        }
+    }
+
+    var mainChipsRow: some View {
         let items = enabledMainTypes
-        return IndicatorChipFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
-            ForEach(mainDescriptors) { descriptor in
-                if case .main(let mainType) = descriptor.id {
-                    mainChipButton(descriptor: descriptor, mainType: mainType, enabledItems: items)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                IndicatorCandidateChipButton(
+                    title: "清空关闭",
+                    isActive: items.isEmpty,
+                    isEnabled: isEditingEnabled
+                ) {
+                    onMutate {
+                        $0.main.nakedMode = false
+                        $0.main.disableAllMainIndicators()
+                    }
+                }
+                ForEach(filteredMainDescriptors) { descriptor in
+                    if case .main(let mainType) = descriptor.id {
+                        mainChipButton(descriptor: descriptor, mainType: mainType)
+                    }
                 }
             }
+            .padding(.vertical, 2)
         }
     }
 
-    func mainChipButton(
-        descriptor: IndicatorDescriptor,
-        mainType: MainIndicatorType,
-        enabledItems: [MainIndicatorType]
-    ) -> some View {
-        let active = config.main.isMainEnabled(mainType)
-        let orderLabel = enabledItems.firstIndex(of: mainType).map { $0 + 1 }
-        return Button {
-            onMutate { $0.main.toggleMainIndicator(mainType) }
-        } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(active ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.4))
-                    .frame(width: 6, height: 6)
-                Text(descriptor.shortTitle)
-                    .font(.system(size: 12, weight: active ? .bold : .medium))
-                if let orderLabel {
-                    Text("\(orderLabel)")
-                        .font(.system(size: 10, weight: .bold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(HomeSurfaceTheme.accentColor(for: colorScheme).opacity(0.18), in: Capsule())
+    func filterTabButton(_ filter: OverviewMainFilter) -> some View {
+        IndicatorFilterTabButton(title: filter.rawValue, isSelected: selectedFilter == filter) {
+            selectedFilter = filter
+        }
+    }
+
+    func mainChipButton(descriptor: IndicatorDescriptor, mainType: MainIndicatorType) -> some View {
+        let active = !config.main.nakedMode && config.main.isMainEnabled(mainType)
+        return IndicatorCandidateChipButton(
+            title: descriptor.shortTitle,
+            accessibilityTitle: descriptor.displayName,
+            isActive: active,
+            isEnabled: isEditingEnabled
+        ) {
+            onMutate {
+                if $0.main.nakedMode {
+                    $0.main.nakedMode = false
+                    $0.main.disableAllMainIndicators()
                 }
+                $0.main.toggleMainIndicator(mainType)
             }
-            .foregroundStyle(
-                active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme)
-            )
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                active
-                    ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme)
-                    : HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(
-                    active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme),
-                    lineWidth: 1
-                )
-            )
         }
-        .buttonStyle(.plain)
-        .disabled(!isEditingEnabled)
-        .accessibilityLabel(descriptor.displayName)
-    }
-}
-
-private struct IndicatorChipFlowLayout: Layout {
-    let horizontalSpacing: CGFloat
-    let verticalSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        let layout = arrange(maxWidth: maxWidth, subviews: subviews)
-        return layout.totalSize
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrange(maxWidth: bounds.width, subviews: subviews)
-        for index in subviews.indices {
-            let origin = layout.origins[index]
-            subviews[index].place(
-                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                proposal: .unspecified
-            )
-        }
-    }
-
-    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (origins: [CGPoint], totalSize: CGSize) {
-        var origins: [CGPoint] = []
-        var cursorX: CGFloat = 0
-        var cursorY: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if cursorX > 0, cursorX + size.width > maxWidth {
-                cursorX = 0
-                cursorY += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: cursorX, y: cursorY))
-            cursorX += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-            usedWidth = max(usedWidth, cursorX - horizontalSpacing)
-        }
-        return (origins, CGSize(width: usedWidth, height: cursorY + rowHeight))
     }
 }

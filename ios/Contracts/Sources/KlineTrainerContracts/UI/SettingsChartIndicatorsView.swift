@@ -27,7 +27,6 @@ public struct SettingsChartIndicatorsView: View {
     private let engine: TrainingEngine?
 
     @State private var draftConfig: ChartIndicatorConfig = .default
-    @State private var syncedNakedMode = false
     @State private var selectedID: IndicatorID = .main(.ma)
     @State private var stagedGeneration: UInt64?
     @State private var debounceTask: Task<Void, Never>?
@@ -42,8 +41,10 @@ public struct SettingsChartIndicatorsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            nakedModeHeaderBar
-            Divider()
+            if !isEditingEnabled {
+                readOnlyHeaderBar
+                Divider()
+            }
             GeometryReader { proxy in
                 let isWide = proxy.size.width >= 520
                 let leftWidth: CGFloat = isWide ? 176 : 82
@@ -79,15 +80,12 @@ public struct SettingsChartIndicatorsView: View {
         .toastOverlay(toast.message)
         .onAppear {
             guard debounceTask == nil else { return }
-            let initial = sourceConfig
-            syncedNakedMode = initial.main.nakedMode
-            draftConfig = initial
+            draftConfig = sourceConfig
         }
         .onChange(of: sourceConfig) { _, newValue in
             guard debounceTask == nil, !saveState.hasPendingSave else { return }
             let normalizedNew = newValue.normalized()
             if draftConfig != normalizedNew {
-                syncedNakedMode = normalizedNew.main.nakedMode
                 draftConfig = normalizedNew
             }
         }
@@ -118,27 +116,15 @@ private extension SettingsChartIndicatorsView {
         IndicatorRegistry.descriptor(for: selectedID) ?? IndicatorRegistry.mainDescriptors[0]
     }
 
-    var nakedModeHeaderBar: some View {
-        HStack(spacing: 10) {
-            Toggle(isOn: $draftConfig.main.nakedMode) {
-                HStack(spacing: 6) {
-                    Text("纯裸 K 模式")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    if !isEditingEnabled {
-                        Text("只读预览")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
-                    }
-                }
-            }
-            .toggleStyle(.switch)
-            .disabled(!isEditingEnabled)
-            .onChange(of: draftConfig.main.nakedMode) { _, newValue in
-                guard isEditingEnabled, newValue != syncedNakedMode else { return }
-                syncedNakedMode = newValue
-                applyDraftChange { $0.main.nakedMode = newValue }
-            }
+    var readOnlyHeaderBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(HomeSurfaceTheme.warningColor(for: colorScheme))
+            Text("只读预览：设置文件加载异常，请先在设置首页恢复默认配置")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+            Spacer()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -230,7 +216,6 @@ private extension SettingsChartIndicatorsView {
         var updated = draftConfig
         mutate(&updated)
         updated = updated.normalized()
-        syncedNakedMode = updated.main.nakedMode
         draftConfig = updated
         stagedGeneration = saveState.stageDraft(updated, engine: engine)
         debounceTask?.cancel()
@@ -249,7 +234,6 @@ private extension SettingsChartIndicatorsView {
         debounceTask?.cancel()
         debounceTask = nil
         stagedGeneration = nil
-        syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
         let task = saveState.enqueue(.default, settingsStore: settings, engine: engine)
         Task { @MainActor in
@@ -257,9 +241,7 @@ private extension SettingsChartIndicatorsView {
             guard result.isLatest, saveState.isCurrentGeneration(result.generation), debounceTask == nil else { return }
             if result.errorMessage != nil {
                 if engine == nil {
-                    let rollback = settings.settings.chartIndicatorConfig.normalized()
-                    syncedNakedMode = rollback.main.nakedMode
-                    draftConfig = rollback
+                    draftConfig = settings.settings.chartIndicatorConfig.normalized()
                 }
             } else {
                 presentToast("已恢复全部默认看盘指标")
@@ -294,9 +276,7 @@ private extension SettingsChartIndicatorsView {
             let result = await task.value
             guard result.isLatest, saveState.isCurrentGeneration(result.generation), debounceTask == nil else { return }
             if result.errorMessage != nil, engine == nil {
-                let rollback = settings.settings.chartIndicatorConfig.normalized()
-                syncedNakedMode = rollback.main.nakedMode
-                draftConfig = rollback
+                draftConfig = settings.settings.chartIndicatorConfig.normalized()
             }
         }
     }

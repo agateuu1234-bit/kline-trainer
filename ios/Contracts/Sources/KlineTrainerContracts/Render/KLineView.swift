@@ -204,7 +204,13 @@ public final class KLineView: UIView {
 
         drawCandles(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
         if let overlay = renderState.mainOverlayData {
-            Self.drawMainOverlays(ctx: ctx, overlayData: overlay, scheme: scheme, scale: scale)
+            Self.drawMainOverlays(
+                ctx: ctx,
+                overlayData: overlay,
+                scheme: scheme,
+                scale: scale,
+                clipRect: renderState.viewport.mainChartFrame
+            )
         } else {
             drawMA66(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
             drawBOLL(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)

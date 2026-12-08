@@ -185,3 +185,5 @@ performAnimatedSwitch single pane mode mounts 2-slot conveyor with zero dividers
 TrainingView wires PeriodConveyorOverlayView with zero Observation invalidations on switch or cancel
 ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY
 ChartContainerView.Coordinator post-switch snapshot updates isPanelActive and preserves regular size class sub-chart capacity parity
+Owner-scoped provider unregistration survives Single <-> Dual dismantleUIView out-of-order teardown
+ChartDrawingTapBridge owner-scoped unregister ignores stale owner after new panel registration

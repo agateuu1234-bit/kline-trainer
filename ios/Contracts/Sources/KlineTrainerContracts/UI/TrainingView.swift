@@ -872,6 +872,7 @@ public struct TrainingView: View {
     }
 
     private func handleTogglePane(for panel: PanelId) {
+        periodSwipeController.cancelTransition()
         if engine.togglePaneMode(for: panel) == .stayedSingleOnlyOnePeriod {
             presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
         }
@@ -1054,9 +1055,12 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            switch engine.paneMode {
-            case .dual:
-                ZStack(alignment: .top) {
+            if case .single = engine.paneMode {
+                singlePanePeriodBar
+            }
+            ZStack(alignment: .top) {
+                switch engine.paneMode {
+                case .dual:
                     VStack(spacing: 0) {
                         upperPanel()
                             .background(GeometryReader { p in Color.clear
@@ -1066,28 +1070,18 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                             .background(GeometryReader { p in Color.clear
                                 .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
                     }
-                    conveyorOverlay
-                }
-                .clipped()
-            case .single(.upper):
-                singlePanePeriodBar
-                ZStack(alignment: .top) {
+                case .single(.upper):
                     upperPanel()
                         .background(GeometryReader { p in Color.clear
                             .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                    conveyorOverlay
-                }
-                .clipped()
-            case .single(.lower):
-                singlePanePeriodBar
-                ZStack(alignment: .top) {
+                case .single(.lower):
                     lowerPanel()
                         .background(GeometryReader { p in Color.clear
                             .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                    conveyorOverlay
                 }
-                .clipped()
+                conveyorOverlay
             }
+            .clipped()
         }
         .coordinateSpace(name: "chart")
         .overlay(alignment: stylePanelPosition == .top ? .top : .bottom) {

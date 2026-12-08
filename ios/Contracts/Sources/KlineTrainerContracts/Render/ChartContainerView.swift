@@ -474,13 +474,13 @@ public struct ChartContainerView: UIViewRepresentable {
         }
 
         func unregisterDrawingTapBridge() {
-            drawingTapBridge?.unregister(panel: panel)
+            drawingTapBridge?.unregister(panel: panel, owner: self)
             drawingTapBridge = nil
         }
 
         func unregisterPeriodSwipeProvider() {
             if let oldPanel = registeredSwipePanel {
-                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel)
+                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel, owner: self)
             }
             registeredSwipeController = nil
             registeredSwipePanel = nil
@@ -496,17 +496,17 @@ public struct ChartContainerView: UIViewRepresentable {
                 return
             }
             if let oldPanel = registeredSwipePanel {
-                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel)
+                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel, owner: self)
             }
             periodSwipeController = controller
             registeredSwipeController = controller
             registeredSwipePanel = panel
             registeredSwipeView = (controller != nil) ? view : nil
-            controller?.registerPreSwitchSnapshotProvider(for: panel) { [weak view] in
+            controller?.registerPreSwitchSnapshotProvider(for: panel, owner: self) { [weak view] in
                 guard let view, let image = Self.rasterizeKLineView(view) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
-            controller?.registerPostSwitchSnapshotProvider(for: panel) { [weak self, weak view] in
+            controller?.registerPostSwitchSnapshotProvider(for: panel, owner: self) { [weak self, weak view] in
                 guard let self, let view, let engine = self.engine else { return nil }
                 view.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
                 view.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
@@ -533,10 +533,10 @@ public struct ChartContainerView: UIViewRepresentable {
 
         private func syncDrawingTapBridge(panel: PanelId, bridge: ChartDrawingTapBridge?) {
             if self.drawingTapBridge !== bridge || self.panel != panel {
-                self.drawingTapBridge?.unregister(panel: self.panel)
+                self.drawingTapBridge?.unregister(panel: self.panel, owner: self)
             }
             self.drawingTapBridge = bridge
-            bridge?.register(panel: panel) { [weak self] point in
+            bridge?.register(panel: panel, owner: self) { [weak self] point in
                 self?.handleDrawingTap(at: point, clampToMainPlotTop: true)
             }
         }

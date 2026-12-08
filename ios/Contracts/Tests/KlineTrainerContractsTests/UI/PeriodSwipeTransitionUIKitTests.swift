@@ -327,5 +327,95 @@ struct PeriodSwipeTransitionUIKitTests {
         #expect(controller.isAnimating == true)
         controller.cancelTransition()
     }
+
+    @Test("Owner-scoped provider unregistration survives Single <-> Dual dismantleUIView out-of-order teardown")
+    func ownerScopedProviderSurvivalAcrossSingleDualSwitches() {
+        final class OwnerToken {}
+
+        let engine = makeMultiPeriodEngine()
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        controller.attachHostView(hostView)
+
+        let upperSingleOwnerA = OwnerToken()
+        let upperDualOwnerB = OwnerToken()
+        let lowerDualOwner = OwnerToken()
+        let upperSingleOwnerC = OwnerToken()
+
+        // 1. Enter in .single(.upper), register owner A
+        _ = engine.togglePaneMode(for: .upper)
+        #expect(engine.paneMode == .single(.upper))
+        controller.registerPreSwitchSnapshotProvider(for: .upper, owner: upperSingleOwnerA) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 550))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper, owner: upperSingleOwnerA) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 550))
+        }
+
+        // 2. Switch to .dual: new owner B registers BEFORE old owner A calls dismantleUIView
+        _ = engine.togglePaneMode(for: .upper)
+        #expect(engine.paneMode == .dual)
+        controller.registerPreSwitchSnapshotProvider(for: .upper, owner: upperDualOwnerB) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper, owner: upperDualOwnerB) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPreSwitchSnapshotProvider(for: .lower, owner: lowerDualOwner) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .lower, owner: lowerDualOwner) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 300))
+        }
+        // Old dismantleUIView fires afterward
+        controller.unregisterSnapshotProviders(for: .upper, owner: upperSingleOwnerA)
+
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -650)
+        #expect(controller.isAnimating == true)
+        #expect(controller.activeStripSpec != nil)
+        #expect(hostView.activeStripViewForTesting != nil)
+        controller.cancelTransition()
+
+        // 3. Switch back to .single(.upper): owner C registers BEFORE owner B dismantles
+        _ = engine.togglePaneMode(for: .upper)
+        #expect(engine.paneMode == .single(.upper))
+        controller.registerPreSwitchSnapshotProvider(for: .upper, owner: upperSingleOwnerC) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 550))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper, owner: upperSingleOwnerC) {
+            makeDummySnapshot(size: CGSize(width: 390, height: 550))
+        }
+        controller.unregisterSnapshotProviders(for: .upper, owner: upperDualOwnerB)
+        controller.unregisterSnapshotProviders(for: .lower, owner: lowerDualOwner)
+
+        controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 650)
+        #expect(controller.isAnimating == true)
+        #expect(controller.activeStripSpec != nil)
+        #expect(hostView.activeStripViewForTesting != nil)
+        controller.cancelTransition()
+    }
+
+    @Test("ChartDrawingTapBridge owner-scoped unregister ignores stale owner after new panel registration")
+    func drawingTapBridgeOwnerScopedUnregister() {
+        final class OwnerToken {}
+
+        let bridge = ChartDrawingTapBridge()
+        let ownerA = OwnerToken()
+        let ownerB = OwnerToken()
+        var tappedByA = 0
+        var tappedByB = 0
+
+        bridge.register(panel: .upper, owner: ownerA) { _ in tappedByA += 1 }
+        bridge.register(panel: .upper, owner: ownerB) { _ in tappedByB += 1 }
+        bridge.unregister(panel: .upper, owner: ownerA)
+
+        bridge.forwardTap(to: .upper, point: CGPoint(x: 10, y: 10))
+        #expect(tappedByA == 0)
+        #expect(tappedByB == 1)
+
+        bridge.unregister(panel: .upper, owner: ownerB)
+        bridge.forwardTap(to: .upper, point: CGPoint(x: 10, y: 10))
+        #expect(tappedByB == 1)
+    }
 }
 #endif

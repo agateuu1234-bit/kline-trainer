@@ -36,17 +36,23 @@ enum DrawingEdgeTapPolicy {
 /// 顶栏 / 相邻面板顶边容差区点击 → 目标面板 `handleDrawingTap` 的只读转发桥。
 @MainActor
 final class ChartDrawingTapBridge {
-    private var handlers: [PanelId: (CGPoint) -> Void] = [:]
+    private var handlers: [PanelId: (ownerID: ObjectIdentifier?, handler: (CGPoint) -> Void)] = [:]
 
-    func register(panel: PanelId, handler: @escaping (CGPoint) -> Void) {
-        handlers[panel] = handler
+    func register(panel: PanelId, owner: AnyObject? = nil, handler: @escaping (CGPoint) -> Void) {
+        handlers[panel] = (owner.map(ObjectIdentifier.init), handler)
     }
 
-    func unregister(panel: PanelId) {
-        handlers.removeValue(forKey: panel)
+    func unregister(panel: PanelId, owner: AnyObject? = nil) {
+        guard let owner else {
+            handlers.removeValue(forKey: panel)
+            return
+        }
+        if handlers[panel]?.ownerID == ObjectIdentifier(owner) {
+            handlers.removeValue(forKey: panel)
+        }
     }
 
     func forwardTap(to panel: PanelId, point: CGPoint) {
-        handlers[panel]?(point)
+        handlers[panel]?.handler(point)
     }
 }

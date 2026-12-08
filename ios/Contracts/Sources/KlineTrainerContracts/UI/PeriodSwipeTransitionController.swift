@@ -127,11 +127,16 @@ struct PeriodConveyorOverlayView: UIViewRepresentable {
 @Observable
 @MainActor
 public final class PeriodSwipeTransitionController {
+    private struct OwnedSnapshotProvider {
+        let ownerID: ObjectIdentifier?
+        let provider: () -> PanelSnapshot?
+    }
+
     @ObservationIgnored internal private(set) var generation: UInt64 = 0
     @ObservationIgnored internal private(set) var isAnimating: Bool = false
     @ObservationIgnored internal private(set) var activeStripSpec: PeriodConveyorStripSpec?
-    @ObservationIgnored private var preSwitchProviders: [PanelId: () -> PanelSnapshot?] = [:]
-    @ObservationIgnored private var postSwitchProviders: [PanelId: () -> PanelSnapshot?] = [:]
+    @ObservationIgnored private var preSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
+    @ObservationIgnored private var postSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
     @ObservationIgnored private weak var hostView: PeriodConveyorHostView?
     @ObservationIgnored private let isReduceMotionEnabled: @MainActor () -> Bool
 
@@ -153,17 +158,41 @@ public final class PeriodSwipeTransitionController {
         }
     }
 
-    public func registerPreSwitchSnapshotProvider(for panel: PanelId, provider: @escaping () -> PanelSnapshot?) {
-        preSwitchProviders[panel] = provider
+    public func registerPreSwitchSnapshotProvider(
+        for panel: PanelId,
+        owner: AnyObject? = nil,
+        provider: @escaping () -> PanelSnapshot?
+    ) {
+        preSwitchProviders[panel] = OwnedSnapshotProvider(
+            ownerID: owner.map(ObjectIdentifier.init),
+            provider: provider
+        )
     }
 
-    public func registerPostSwitchSnapshotProvider(for panel: PanelId, provider: @escaping () -> PanelSnapshot?) {
-        postSwitchProviders[panel] = provider
+    public func registerPostSwitchSnapshotProvider(
+        for panel: PanelId,
+        owner: AnyObject? = nil,
+        provider: @escaping () -> PanelSnapshot?
+    ) {
+        postSwitchProviders[panel] = OwnedSnapshotProvider(
+            ownerID: owner.map(ObjectIdentifier.init),
+            provider: provider
+        )
     }
 
-    public func unregisterSnapshotProviders(for panel: PanelId) {
-        preSwitchProviders.removeValue(forKey: panel)
-        postSwitchProviders.removeValue(forKey: panel)
+    public func unregisterSnapshotProviders(for panel: PanelId, owner: AnyObject? = nil) {
+        guard let owner else {
+            preSwitchProviders.removeValue(forKey: panel)
+            postSwitchProviders.removeValue(forKey: panel)
+            return
+        }
+        let ownerID = ObjectIdentifier(owner)
+        if preSwitchProviders[panel]?.ownerID == ownerID {
+            preSwitchProviders.removeValue(forKey: panel)
+        }
+        if postSwitchProviders[panel]?.ownerID == ownerID {
+            postSwitchProviders.removeValue(forKey: panel)
+        }
     }
 
     public func cancelTransition() {
@@ -212,11 +241,11 @@ public final class PeriodSwipeTransitionController {
         var exitingSnap: PanelSnapshot?
         switch (mode, swipe) {
         case (.dual, .up):
-            exitingSnap = preSwitchProviders[.upper]?()
+            exitingSnap = preSwitchProviders[.upper]?.provider()
         case (.dual, .down):
-            exitingSnap = preSwitchProviders[.lower]?()
+            exitingSnap = preSwitchProviders[.lower]?.provider()
         case (.single(let visible), _):
-            exitingSnap = preSwitchProviders[visible]?()
+            exitingSnap = preSwitchProviders[visible]?.provider()
         }
 
         let before = (engine.upperPanel.period, engine.lowerPanel.period)
@@ -233,8 +262,8 @@ public final class PeriodSwipeTransitionController {
 
         switch (mode, swipe) {
         case (.dual, .up):
-            guard let newUpper = postSwitchProviders[.upper]?(),
-                  let newLower = postSwitchProviders[.lower]?() else {
+            guard let newUpper = postSwitchProviders[.upper]?.provider(),
+                  let newLower = postSwitchProviders[.lower]?.provider() else {
                 return
             }
             images[.exitingUpper] = exitingSnap.image
@@ -244,8 +273,8 @@ public final class PeriodSwipeTransitionController {
             lowerHeight = newLower.size.height
 
         case (.dual, .down):
-            guard let newUpper = postSwitchProviders[.upper]?(),
-                  let newLower = postSwitchProviders[.lower]?() else {
+            guard let newUpper = postSwitchProviders[.upper]?.provider(),
+                  let newLower = postSwitchProviders[.lower]?.provider() else {
                 return
             }
             images[.newUpper] = newUpper.image
@@ -255,7 +284,7 @@ public final class PeriodSwipeTransitionController {
             lowerHeight = newLower.size.height
 
         case (.single(let visible), _):
-            guard let newSingle = postSwitchProviders[visible]?() else {
+            guard let newSingle = postSwitchProviders[visible]?.provider() else {
                 return
             }
             images[.exitingSingle] = exitingSnap.image

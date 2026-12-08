@@ -102,6 +102,22 @@ struct DynamicChartGeometryTests {
         let withOverlay = PriceRange.calculate(from: bars[...], overlayValues: [90.0, 120.0, .nan, .infinity])
         #expect(withOverlay.min < 90.0)
         #expect(withOverlay.max > 120.0)
+
+        // 窄振幅日内（如 6.128...6.20）叠加 ENV ±6%（5.79, 6.53）时，限幅保护须确保蜡烛占据超过 50% 纵轴高度
+        let tightBars = [
+            geoCandle(0, low: 6.128, high: 6.165, close: 6.15),
+            geoCandle(1, low: 6.155, high: 6.200, close: 6.18)
+        ]
+        let bounded = PriceRange.calculate(
+            from: tightBars[...],
+            overlayValues: [5.79, 6.53, .nan, .infinity],
+            maxOverlayExpansionRatio: PriceRange.defaultMainOverlayExpansionRatio
+        )
+        let candleSpan = 6.200 - 6.128
+        let totalSpan = bounded.max - bounded.min
+        #expect(candleSpan / totalSpan > 0.50)
+        #expect(bounded.min < 6.128)
+        #expect(bounded.max > 6.200)
     }
 
     @Test("IndicatorPolylineBuilder 与全量 22 种副图几何构建均不崩溃且零除/全 nil 安全")
