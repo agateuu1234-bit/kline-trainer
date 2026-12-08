@@ -75,12 +75,32 @@ enum SinglePanLifecycle: Equatable, Sendable {
     case verticalRejected   // 已判定垂直，本手势剩余全程忽略（latch）
 }
 
+struct VerticalSwipeDragUpdate: Equatable, Sendable {
+    let translationY: CGFloat
+    let phase: GesturePhase
+}
+
 /// 单指平移生命周期一步的纯决策结果。`emissions` 按序发（0/1/2 个）——终止带残量时发 2 个（先 .changed 后终止）。
 struct SinglePanStep: Equatable, Sendable {
     let emissions: [SinglePanEmission]   // [] = 本步不触发任何 onPan 回调
     let lifecycle: SinglePanLifecycle    // 本手势更新后的生命周期态
     let lastTranslationX: CGFloat        // 下一步增量基线
     let periodSwipe: SwipeDirection?     // 非 nil = 单指竖滑切周期（仅 .ended 终止且净竖移达阈值）
+    let verticalDrag: VerticalSwipeDragUpdate?
+
+    init(
+        emissions: [SinglePanEmission],
+        lifecycle: SinglePanLifecycle,
+        lastTranslationX: CGFloat,
+        periodSwipe: SwipeDirection?,
+        verticalDrag: VerticalSwipeDragUpdate? = nil
+    ) {
+        self.emissions = emissions
+        self.lifecycle = lifecycle
+        self.lastTranslationX = lastTranslationX
+        self.periodSwipe = periodSwipe
+        self.verticalDrag = verticalDrag
+    }
 }
 
 /// 单指平移生命周期纯决策。arbiter handler 把识别器原始值喂入、据返回更新状态并发回调。
@@ -106,7 +126,13 @@ func singlePanStep(phase: GesturePhase,
             return SinglePanStep(emissions: [SinglePanEmission(deltaX: 0, velocityX: velocityX, phase: .began)],
                                  lifecycle: .horizontalActive, lastTranslationX: cumulative.x, periodSwipe: nil)
         case .vertical:
-            return SinglePanStep(emissions: [], lifecycle: .verticalRejected, lastTranslationX: 0, periodSwipe: nil)
+            return SinglePanStep(
+                emissions: [],
+                lifecycle: .verticalRejected,
+                lastTranslationX: 0,
+                periodSwipe: nil,
+                verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: phase)
+            )
         case .ambiguous:
             return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: 0, periodSwipe: nil)
         }
@@ -127,7 +153,13 @@ func singlePanStep(phase: GesturePhase,
                 emissions: [SinglePanEmission(deltaX: delta, velocityX: velocityX, phase: .changed)],
                 lifecycle: .horizontalActive, lastTranslationX: cumulative.x, periodSwipe: nil)
         case .verticalRejected:
-            return SinglePanStep(emissions: [], lifecycle: .verticalRejected, lastTranslationX: lastTranslationX, periodSwipe: nil)  // latch
+            return SinglePanStep(
+                emissions: [],
+                lifecycle: .verticalRejected,
+                lastTranslationX: lastTranslationX,
+                periodSwipe: nil,
+                verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: .changed)
+            )  // latch
         case .idle:
             return classifyFromIdle()
         }
@@ -143,19 +175,37 @@ func singlePanStep(phase: GesturePhase,
             return SinglePanStep(emissions: emissions, lifecycle: .idle, lastTranslationX: cumulative.x, periodSwipe: nil)
         }
         // 竖直已锁定 + 正常结束 + 净竖移达阈值 → 单指竖滑切周期（一甩一档；.cancelled 不发）
-        if lifecycle == .verticalRejected, phase == .ended, abs(cumulative.y) >= verticalSwitchThreshold {
-            let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
-            return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX,
-                                 periodSwipe: dir)
+        if lifecycle == .verticalRejected {
+            if phase == .ended, abs(cumulative.y) >= verticalSwitchThreshold {
+                let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
+                return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX,
+                                     periodSwipe: dir, verticalDrag: nil)
+            }
+            return SinglePanStep(
+                emissions: [],
+                lifecycle: .idle,
+                lastTranslationX: lastTranslationX,
+                periodSwipe: nil,
+                verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: phase)
+            )
         }
-        return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: nil)  // idle/verticalRejected → 复位
+        return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: nil)  // idle → 复位
     }
 }
 
 /// 多指接管时**同步**关闭单指生命周期的纯决策（R11 finding：正确性不得依赖 `isEnabled` toggle 的 .cancelled 回调投递）。
 /// `horizontalActive` → 先补末段残量 `.changed`(若非零，R13 finding-2 不丢接管前位移) 再发 `.cancelled` 关闭；
-/// `idle`/`verticalRejected` → 无 emission。一律复位为 `.idle` + 基线 0（arbiter 据此同步更新，再物理 toggle 识别器作防御性清理）。
+/// `verticalRejected` → 发 `.cancelled` 垂直拖拽复位；`idle` → 无 emission。一律复位为 `.idle` + 基线 0。
 func singlePanSupersede(lifecycle: SinglePanLifecycle, cumulative: CGPoint, lastTranslationX: CGFloat) -> SinglePanStep {
+    if lifecycle == .verticalRejected {
+        return SinglePanStep(
+            emissions: [],
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            periodSwipe: nil,
+            verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: .cancelled)
+        )
+    }
     guard lifecycle == .horizontalActive else {
         return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: 0, periodSwipe: nil)
     }
@@ -270,51 +320,76 @@ func twoFingerStep(source: TwoFingerSource, phase: GesturePhase, scale: CGFloat,
 
 // MARK: - 单指路由（P1c 第 3 片 D134）：节点拖动 vs 图表手势
 
-/// 本次单指手势整体走哪条路。**`.began` 决定，其余相位只转发**（D134）。
-enum SinglePanRoute: Equatable, Sendable { case chart, nodeDrag, legendScroll }
+/// 本次单指手势整体走哪条路（含顶部主图图例水平/垂直方向意图仲裁 `.legendCandidate`）。
+enum SinglePanRoute: Equatable, Sendable { case chart, nodeDrag, legendCandidate, legendScroll }
 
-/// 单指路由一步的纯决策结果。⭐ **两件事都在这里定**，仲裁器只负责照着做，自己不再做任何判断：
-///   · `forwardToNodeDrag` = 本次回调要不要转发给节点拖动（**含终止相位**：拖动手势的 `.ended` /
-///     `.cancelled` 必须转发出去，否则收尾信号被吞、线永远提交不了——修复第 1 轮 Critical）；
-///   · `forwardToLegendScroll` = 本次回调要不要转发给展开图例竖向滚动；
-///   · `route` = 更新后的 per-gesture 路由（终止相位复位为 `.chart`，让下一次手势从干净状态起手）。
-/// ⛔ **不得把「要不要转发」留给调用方自己推**（第 1 轮的 bug 正是仲裁器自己拿「覆盖后的 route」去判断，
-///    而覆盖动作已经把「刚才是不是在拖」这条信息抹掉）——判别力必须落在本纯函数这一层，因为仲裁器
-///    整类在 `#if canImport(UIKit)` 内、host 上不可测。
+/// 单指路由一步的纯决策结果。⭐ **所有路由决策都在这里定**，仲裁器只负责照着做：
+///   · `forwardToNodeDrag` = 本次回调要不要转发给节点拖动；
+///   · `forwardToLegendScroll` = 本次回调要不要转发给顶部主图图例横向滚动；
+///   · `shouldFallThroughToChart` = 本次回调是否直接进入主图表手势状态机；
+///   · `route` = 更新后的 per-gesture 路由（终止相位复位为 `.chart`）。
 struct SinglePanRouteStep: Equatable, Sendable {
     let forwardToNodeDrag: Bool
     let forwardToLegendScroll: Bool
+    let shouldFallThroughToChart: Bool
     let route: SinglePanRoute
 
-    init(forwardToNodeDrag: Bool, forwardToLegendScroll: Bool = false, route: SinglePanRoute) {
+    init(
+        forwardToNodeDrag: Bool,
+        forwardToLegendScroll: Bool = false,
+        shouldFallThroughToChart: Bool = false,
+        route: SinglePanRoute
+    ) {
         self.forwardToNodeDrag = forwardToNodeDrag
         self.forwardToLegendScroll = forwardToLegendScroll
+        self.shouldFallThroughToChart = shouldFallThroughToChart
         self.route = route
     }
 }
 
-/// D134：路由 latch 的纯决策。
-func singlePanRouteStep(phase: GesturePhase, candidateAccepted: Bool,
-                        legendScrollAccepted: Bool = false,
-                        current: SinglePanRoute) -> SinglePanRouteStep {
+/// D134 + 图例方向意图仲裁纯决策：在 `.legendCandidate` 状态使用与图表完全一致的 `classifySingleFingerPan` 分流。
+func singlePanRouteStep(
+    phase: GesturePhase,
+    cumulative: CGPoint = .zero,
+    candidateAccepted: Bool,
+    legendScrollAccepted: Bool = false,
+    current: SinglePanRoute
+) -> SinglePanRouteStep {
+    func classifyLegendIntent() -> SinglePanRouteStep {
+        switch classifySingleFingerPan(translation: cumulative) {
+        case .horizontal:
+            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: true, shouldFallThroughToChart: false, route: .legendScroll)
+        case .vertical:
+            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: true, route: .chart)
+        case .ambiguous:
+            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: false, route: .legendCandidate)
+        }
+    }
+
     switch phase {
     case .began:
         if legendScrollAccepted {
-            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: true, route: .legendScroll)
+            return classifyLegendIntent()
         }
         return candidateAccepted
-            ? SinglePanRouteStep(forwardToNodeDrag: true, forwardToLegendScroll: false, route: .nodeDrag)
-            : SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, route: .chart)
+            ? SinglePanRouteStep(forwardToNodeDrag: true, forwardToLegendScroll: false, shouldFallThroughToChart: false, route: .nodeDrag)
+            : SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: true, route: .chart)
     case .changed:
-        return SinglePanRouteStep(
-            forwardToNodeDrag: current == .nodeDrag,
-            forwardToLegendScroll: current == .legendScroll,
-            route: current
-        )
+        switch current {
+        case .legendCandidate:
+            return classifyLegendIntent()
+        case .legendScroll:
+            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: true, shouldFallThroughToChart: false, route: .legendScroll)
+        case .nodeDrag:
+            return SinglePanRouteStep(forwardToNodeDrag: true, forwardToLegendScroll: false, shouldFallThroughToChart: false, route: .nodeDrag)
+        case .chart:
+            return SinglePanRouteStep(forwardToNodeDrag: false, forwardToLegendScroll: false, shouldFallThroughToChart: true, route: .chart)
+        }
     case .ended, .cancelled:
         return SinglePanRouteStep(
             forwardToNodeDrag: current == .nodeDrag,
             forwardToLegendScroll: current == .legendScroll,
+            shouldFallThroughToChart: current == .chart,
             route: .chart
         )
     }

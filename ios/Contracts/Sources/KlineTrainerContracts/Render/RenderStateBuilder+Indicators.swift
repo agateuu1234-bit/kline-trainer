@@ -14,7 +14,6 @@ extension RenderStateBuilder {
         let config: ChartIndicatorConfig
         let frames: ChartPanelFrames
         let crosshair: CGPoint?
-        let isMainLegendExpanded: Bool
         let topBarStyle: MainLegendTopBarStyle
         let maxVisibleSubCharts: Int
     }
@@ -53,14 +52,9 @@ extension RenderStateBuilder {
             visibleRange: visibleRange, currentIdx: input.currentIdx,
             baseViewport: baseViewport, crosshair: input.crosshair
         )
-        let expandedMaxHeight = max(
-            input.frames.mainChart.height,
-            input.bounds.height - input.frames.mainChart.minY
-        )
         let legend = IndicatorLegendLayout.build(
             config: input.config, snapshot: snapshot, focusIndex: focusIndex,
-            panelFrames: input.frames, mainExpanded: input.isMainLegendExpanded,
-            expandedMaxHeight: expandedMaxHeight,
+            panelFrames: input.frames,
             topBarStyle: input.topBarStyle,
             maxVisibleSubCharts: input.maxVisibleSubCharts
         )

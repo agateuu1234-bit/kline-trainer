@@ -666,14 +666,16 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【轨道 D · D1.5 右侧撞边回弹 + 单屏横排周期条与局内开关 + 设置精简与拖拽手柄修复】total 2688→2703（+15），uikit 178→179（+1）：
 #   新增 `FusedTopBarUIKitTests` 1 条 UIKit-gated 用例（178→179）与右侧阻尼回弹/零未来K线/单双屏持久化/无红框/拖拽手柄守卫单测，合计 2703。
 #   【轨道 B · B2.6 K 线/柱状图视觉精修 + 十字光标滑入副图 + 点击同步轮播 + 0~4 副图】total 2703→2729（+26），uikit 179→184（+5）：
-#   新增 `B26ChartInteractionUIKitTests` 5 条 UIKit-gated 用例（179→184）与 B2.6 几何/容量策略/轮播/迁移/十字光标单测，合计 2729。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   新增 `B26ChartInteractionUIKitTests` 5 条 UIKit-gated 用例（179→184）与 B2.6 几何/容量策略/轮播/迁移/十字光标单测，合计 2729。
+#   【轨道 B · B2.6.1 指标管理栏加宽 + 副图提示精简 + 主图图例单行横滑 + 文华式多周期竖滑动画】total 2729→2736（+7），uikit 184→186（+2）：
+#   精简旧竖向展开抽屉 UIKit 用例并新增单行横滑 & `PeriodSwipeTransitionUIKitTests` 5 条 UIKit-gated 用例（184→186）与 5 条纯函数竖滑排版单测，合计 2736。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2729" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 184 / total 2729）→ GATE PASS 且回显 2729 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2736" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 186 / total 2736）→ GATE PASS 且回显 2736 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2729，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2736，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

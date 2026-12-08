@@ -46,7 +46,6 @@ public enum RenderStateBuilder {
     @MainActor
     public static func make(engine: TrainingEngine, panel: PanelId, bounds: CGRect,
                             crosshair: CGPoint? = nil,
-                            isMainLegendExpanded: Bool = false,
                             topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
                             maxVisibleSubCharts: Int? = nil) -> KLineRenderState {
         let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
@@ -67,7 +66,6 @@ public enum RenderStateBuilder {
             engine: engine, panel: panel, panelState: panelState, candles: candles,
             tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
             config: config, frames: frames, crosshair: crosshair,
-            isMainLegendExpanded: isMainLegendExpanded,
             topBarStyle: topBarStyle,
             maxVisibleSubCharts: capacityLimit
         )

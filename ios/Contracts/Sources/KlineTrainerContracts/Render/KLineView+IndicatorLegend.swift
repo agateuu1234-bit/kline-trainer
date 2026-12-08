@@ -27,8 +27,6 @@ extension KLineView {
         )
     }
 
-    private static let expandedBackdropOpacity: Double = 0.88
-
     private func drawMainLegend(
         ctx: CGContext,
         legend: IndicatorLegendData,
@@ -36,61 +34,46 @@ extension KLineView {
         periodBadgeRect: CGRect?,
         scheme: AppColorScheme
     ) {
-        let hit = legend.mainHitRect
-        if legend.isMainExpanded, hit.width > 0, hit.height > 0 {
-            drawExpandedBackdrop(ctx: ctx, hit: hit, scheme: scheme)
-        }
         if showsFusedTopBar {
-            drawFusedTopBar(ctx: ctx, legend: legend, scheme: scheme, isExpanded: legend.isMainExpanded)
+            drawFusedTopBar(ctx: ctx, legend: legend, scheme: scheme)
         }
-        guard legend.mainSafeBandHeight >= 14, !legend.mainRows.isEmpty else { return }
+        guard legend.mainSafeBandHeight >= 14, let row = legend.mainRows.first else { return }
 
-        let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(for: legend)
-        let scrollOffset = legend.isMainExpanded
-            ? min(max(0, expandedLegendScrollOffset), maxScroll)
-            : 0
-        let clipRect = (hit.width > 0 && hit.height > 0) ? hit : mainFrame
+        let clipRect: CGRect = {
+            if legend.mainScrollRect.width > 0 && legend.mainScrollRect.height > 0 {
+                return legend.mainScrollRect
+            }
+            if legend.mainHitRect.width > 0 && legend.mainHitRect.height > 0 {
+                return legend.mainHitRect
+            }
+            return mainFrame
+        }()
         guard clipRect.width > 0 && clipRect.height > 0 else { return }
+
+        let maxScroll = IndicatorLegendLayout.maxHorizontalScrollOffset(for: legend)
+        let scrollOffset = IndicatorLegendLayout.clampedHorizontalScrollOffset(
+            horizontalLegendScrollOffset,
+            for: legend
+        )
 
         ctx.saveGState()
         applyLegendClip(ctx: ctx, clipRect: clipRect, periodBadgeRect: periodBadgeRect)
-        for row in legend.mainRows {
-            let rowMinY = row.frame.minY - scrollOffset
-            let rowMaxY = row.frame.maxY - scrollOffset
-            guard rowMaxY > clipRect.minY, rowMinY < clipRect.maxY else { continue }
-            drawLegendRow(
-                items: row.items,
-                origin: CGPoint(x: row.frame.minX, y: rowMinY),
-                maxX: row.frame.maxX,
-                scheme: scheme,
-                backdropOpacity: legend.isMainExpanded ? Self.expandedBackdropOpacity : 1.0
-            )
-        }
-        if legend.isMainExpanded, maxScroll > 0 {
-            drawExpandedLegendScrollbar(
+        drawHorizontalMainLegendRow(
+            items: row.items,
+            origin: CGPoint(x: row.frame.minX - scrollOffset, y: row.frame.minY),
+            clipRect: clipRect,
+            scheme: scheme
+        )
+        if maxScroll > 0 {
+            drawHorizontalEdgeFades(
                 ctx: ctx,
                 clipRect: clipRect,
-                periodBadgeRect: periodBadgeRect,
                 scrollOffset: scrollOffset,
                 maxScroll: maxScroll,
                 scheme: scheme
             )
         }
         ctx.restoreGState()
-    }
-
-    private func drawExpandedBackdrop(ctx: CGContext, hit: CGRect, scheme: AppColorScheme) {
-        let palette = UIChartPalette.forScheme(scheme)
-        let backdrop = UIBezierPath(roundedRect: hit, cornerRadius: 6)
-        ctx.setFillColor(palette.background.withAlphaComponent(Self.expandedBackdropOpacity).cgColor)
-        ctx.addPath(backdrop.cgPath)
-        ctx.fillPath()
-
-        let hairline = 1.0 / max(1, traitCollection.displayScale)
-        ctx.setStrokeColor(palette.gridLine.cgColor)
-        ctx.setLineWidth(hairline)
-        ctx.addPath(backdrop.cgPath)
-        ctx.strokePath()
     }
 
     private func applyLegendClip(ctx: CGContext, clipRect: CGRect, periodBadgeRect: CGRect?) {
@@ -107,33 +90,78 @@ extension KLineView {
         ctx.clip(to: clipRect)
     }
 
-    private func drawExpandedLegendScrollbar(
+    private func drawHorizontalMainLegendRow(
+        items: [IndicatorLegendItem],
+        origin: CGPoint,
+        clipRect: CGRect,
+        scheme: AppColorScheme
+    ) {
+        guard !items.isEmpty else { return }
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        var cursorX = origin.x
+        for item in items {
+            let color = IndicatorColorPalette.uiColor(
+                IndicatorColorPalette.legibleTextRGBA(
+                    for: item.resolvedColor(for: scheme),
+                    scheme: scheme,
+                    minContrast: 4.5,
+                    backdropOpacity: 1.0
+                )
+            )
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            let size = (item.text as NSString).size(withAttributes: attrs)
+            let itemMaxX = cursorX + size.width
+            if itemMaxX >= clipRect.minX && cursorX <= clipRect.maxX {
+                (item.text as NSString).draw(at: CGPoint(x: cursorX, y: origin.y), withAttributes: attrs)
+            }
+            cursorX = itemMaxX + 8
+            if cursorX > clipRect.maxX { break }
+        }
+    }
+
+    private func drawHorizontalEdgeFades(
         ctx: CGContext,
         clipRect: CGRect,
-        periodBadgeRect: CGRect?,
         scrollOffset: CGFloat,
         maxScroll: CGFloat,
         scheme: AppColorScheme
     ) {
-        let insetY: CGFloat = 4
-        let minTopY = clipRect.minY + insetY
-        let maxBottomY = clipRect.maxY - insetY
-        let badgeClearTopY: CGFloat = {
-            guard let badge = periodBadgeRect, badge.intersects(clipRect) else { return minTopY }
-            return min(max(minTopY, badge.maxY + 4), max(minTopY, maxBottomY - 14))
-        }()
-        let trackTopY = max(minTopY, badgeClearTopY)
-        let trackHeight = max(8, maxBottomY - trackTopY)
-        let contentHeight = clipRect.height + maxScroll
-        let thumbHeight = max(14, min(trackHeight, trackHeight * (clipRect.height / max(1, contentHeight))))
-        let progress = maxScroll > 0 ? min(1, max(0, scrollOffset / maxScroll)) : 0
-        let thumbY = trackTopY + (trackHeight - thumbHeight) * progress
-        let pillRect = CGRect(x: clipRect.maxX - 4.5, y: thumbY, width: 2.5, height: thumbHeight)
-        let palette = UIChartPalette.forScheme(scheme)
-        ctx.setFillColor(palette.text.withAlphaComponent(0.30).cgColor)
-        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 1.25)
-        ctx.addPath(pillPath.cgPath)
-        ctx.fillPath()
+        guard clipRect.width > 16 else { return }
+        let fadeBase = UIChartPalette.forScheme(scheme).background
+        let edgeColor = fadeBase.withAlphaComponent(0.92).cgColor
+        let clearColor = fadeBase.withAlphaComponent(0).cgColor
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        if scrollOffset > 0.5 {
+            let leadWidth = min(8, clipRect.width * 0.2)
+            let leadRect = CGRect(x: clipRect.minX, y: clipRect.minY, width: leadWidth, height: clipRect.height)
+            if let gradient = CGGradient(colorsSpace: space, colors: [edgeColor, clearColor] as CFArray, locations: [0, 1]) {
+                ctx.saveGState()
+                ctx.clip(to: leadRect)
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: leadRect.minX, y: leadRect.midY),
+                    end: CGPoint(x: leadRect.maxX, y: leadRect.midY),
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+        }
+        if scrollOffset < maxScroll - 0.5 {
+            let trailWidth = min(12, clipRect.width * 0.25)
+            let trailRect = CGRect(x: clipRect.maxX - trailWidth, y: clipRect.minY, width: trailWidth, height: clipRect.height)
+            if let gradient = CGGradient(colorsSpace: space, colors: [clearColor, edgeColor] as CFArray, locations: [0, 1]) {
+                ctx.saveGState()
+                ctx.clip(to: trailRect)
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: trailRect.minX, y: trailRect.midY),
+                    end: CGPoint(x: trailRect.maxX, y: trailRect.midY),
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+        }
     }
 
     private func drawSubChartLegends(rows: [SubChartLegendRow], scheme: AppColorScheme) {
@@ -196,17 +224,14 @@ extension KLineView {
     private func drawFusedTopBar(
         ctx: CGContext,
         legend: IndicatorLegendData,
-        scheme: AppColorScheme,
-        isExpanded: Bool
+        scheme: AppColorScheme
     ) {
         let topBarRect = legend.topBarRect
         guard topBarRect.width > 0, topBarRect.height > 0 else { return }
         let palette = UIChartPalette.forScheme(scheme)
         let hairline = 1.0 / max(1, traitCollection.displayScale)
 
-        if !isExpanded {
-            drawFusedTopBarChrome(ctx: ctx, topBarRect: topBarRect, palette: palette, hairline: hairline)
-        }
+        drawFusedTopBarChrome(ctx: ctx, topBarRect: topBarRect, palette: palette, hairline: hairline)
         drawFusedPeriodPill(ctx: ctx, topBarRect: topBarRect, palette: palette, hairline: hairline)
         drawFusedToggleIcon(ctx: ctx, toggleRect: legend.toggleIconRect, palette: palette)
     }

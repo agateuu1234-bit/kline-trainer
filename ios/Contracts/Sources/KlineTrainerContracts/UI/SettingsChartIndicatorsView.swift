@@ -21,7 +21,7 @@ struct SettingsChartIndicatorsEntryRow: View {
     }
 }
 
-/// 文华/同花顺式看盘指标参数管理专页（宽屏 `176pt` / 窄屏 `84pt` 左右分栏 + 单指标恢复 + 说明卡）。
+/// 文华/同花顺式看盘指标参数管理专页（宽屏 `188pt` / 窄屏 `128pt` 左右分栏 + 单指标恢复 + 说明卡）。
 public struct SettingsChartIndicatorsView: View {
     private let settings: SettingsStore
     private let engine: TrainingEngine?
@@ -46,7 +46,7 @@ public struct SettingsChartIndicatorsView: View {
             Divider()
             GeometryReader { proxy in
                 let isWide = proxy.size.width >= 520
-                let leftWidth: CGFloat = isWide ? 176 : 84
+                let leftWidth: CGFloat = isWide ? 188 : 128
                 HStack(spacing: 0) {
                     leftIndicatorList(width: leftWidth, isWide: isWide)
                     Divider()
@@ -150,7 +150,7 @@ private extension SettingsChartIndicatorsView {
             Section {
                 ForEach(orderedMainDescriptors) { descriptor in
                     leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 6 : 2))
+                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 4 : 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .deleteDisabled(true)
@@ -170,7 +170,7 @@ private extension SettingsChartIndicatorsView {
             Section {
                 ForEach(IndicatorRegistry.subChartDescriptors) { descriptor in
                     leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 6 : 2))
+                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 4 : 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .moveDisabled(true)
@@ -333,10 +333,10 @@ private struct IndicatorSidebarRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: isWide ? 6 : 4) {
+        HStack(spacing: isWide ? 6 : 3) {
             Circle()
                 .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
-                .frame(width: isWide ? 7 : 6, height: isWide ? 7 : 6)
+                .frame(width: isWide ? 7 : 5.5, height: isWide ? 7 : 5.5)
 
             Text(isWide ? descriptor.displayName : descriptor.shortTitle)
                 .font(.system(size: isWide ? 12.5 : 11.5, weight: isSelected ? .bold : .medium))
@@ -354,12 +354,13 @@ private struct IndicatorSidebarRow: View {
                 Text(slotBadge)
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, isWide ? 4 : 3.5)
                     .padding(.vertical, 1)
                     .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                    .layoutPriority(1)
             }
         }
-        .padding(.horizontal, isWide ? 8 : 5)
+        .padding(.horizontal, isWide ? 8 : 4)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(

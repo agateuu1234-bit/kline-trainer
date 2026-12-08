@@ -126,7 +126,7 @@ private extension ChartIndicatorsSubSlotSection {
             Image(systemName: "rectangle.stack")
                 .font(.system(size: 11))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            Text("第 3、4 副图仅在竖屏单屏及大屏下显示；各槽位支持多选并点击图面顺序轮播。")
+            Text("第 3、4 副图仅在竖屏单图放大时显示")
                 .font(.system(size: 11))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
         }

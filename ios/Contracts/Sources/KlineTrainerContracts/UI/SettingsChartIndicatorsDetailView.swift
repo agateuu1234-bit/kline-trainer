@@ -113,7 +113,7 @@ private extension SettingsChartIndicatorsDetailView {
             Text(config.layoutRatioSummary())
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            Text("第 3、4 副图仅在竖屏单屏及大屏下显示")
+            Text("第 3、4 副图仅在竖屏单图放大时显示")
                 .font(.system(size: 11))
                 .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
         }

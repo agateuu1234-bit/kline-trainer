@@ -484,8 +484,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(viewCode.contains("mainOrder"))
         #expect(viewCode.contains("GeometryReader"))
         #expect(viewCode.contains("520"))
-        #expect(viewCode.contains("176"))
-        #expect(viewCode.contains("84"))
+        #expect(viewCode.contains("188"))
+        #expect(viewCode.contains("128"))
         #expect(viewRaw.contains("恢复全部默认"))
         #expect(viewCode.contains("ChartIndicatorSync"))
 
@@ -494,7 +494,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         let detailCode = try squeezed(detailPath)
         #expect(detailRaw.contains("指标说明 / 公式含义"))
         #expect(detailRaw.contains("恢复默认"))
-        #expect(detailRaw.contains("第 3、4 副图仅在竖屏单屏及大屏下显示"))
+        #expect(detailRaw.contains("第 3、4 副图仅在竖屏单图放大时显示"))
+        #expect(!detailRaw.contains("及大屏"))
         #expect(detailCode.contains("descriptor.summary"))
         #expect(detailCode.contains("resetMainIndicator"))
         #expect(detailCode.contains("resetSubChartIndicator"))
@@ -562,7 +563,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         let subSlotPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift"
         let subSlotRaw = try rawText(subSlotPath)
         let subSlotCode = try squeezed(subSlotPath)
-        #expect(subSlotRaw.contains("第 3、4 副图仅在竖屏单屏及大屏下显示"))
+        #expect(subSlotRaw.contains("第 3、4 副图仅在竖屏单图放大时显示"))
+        #expect(!subSlotRaw.contains("及大屏"))
         #expect(subSlotCode.contains(".onMove"))
         let filterTabBody = try Self.sliceBetween(
             subSlotCode,

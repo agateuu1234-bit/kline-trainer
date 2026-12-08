@@ -87,8 +87,8 @@ struct FusedTopBarUIKitTests {
         #expect(engine.drawingSession.pendingAnchors.isEmpty)
     }
 
-    @Test("Collapsed +N badge expands drawer without toggling; expanded toggle icon collapses and toggles")
-    func overflowBadgeExpandsAndToggleIconWhileExpandedCollapsesAndToggles() throws {
+    @Test("Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane")
+    func fusedTopBarTapTogglesAndStaysSingleRow() throws {
         var toggleCount = 0
         let (engine, view, coord) = makeFusedSetup(
             config: makeOverflowConfig(),
@@ -96,23 +96,21 @@ struct FusedTopBarUIKitTests {
         )
 
         try withExtendedLifetime(engine) {
-            let collapsed = try #require(view.renderState.indicatorLegend)
-            #expect(collapsed.hasMainOverflow)
-            let badge = try #require(collapsed.overflowBadgeRect)
+            let legend = try #require(view.renderState.indicatorLegend)
+            #expect(legend.hasMainOverflow)
+            #expect(legend.mainRows.count == 1)
+            #expect(legend.mainSafeBandHeight == 24)
+            #expect(legend.maxHorizontalScrollOffset > 0)
 
-            // Tapping +N expands drawer instead of toggling pane.
-            coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: badge.midX, y: badge.midY))
-            #expect(coord.isMainLegendExpanded == true)
-            #expect(view.renderState.indicatorLegend?.isMainExpanded == true)
-            #expect(toggleCount == 0)
-
-            // Tapping toggleIconRect while expanded collapses drawer AND toggles pane.
-            let expanded = try #require(view.renderState.indicatorLegend)
-            let togglePoint = CGPoint(x: expanded.toggleIconRect.midX, y: expanded.toggleIconRect.midY)
-            coord.arbiterForTesting.handleTapForTesting(at: togglePoint)
-            #expect(coord.isMainLegendExpanded == false)
-            #expect(view.renderState.indicatorLegend?.isMainExpanded == false)
+            // Tapping anywhere in topBarRect toggles pane without changing band height.
+            coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.mainScrollRect.midX, y: legend.topBarRect.midY))
             #expect(toggleCount == 1)
+            #expect(view.renderState.indicatorLegend?.mainSafeBandHeight == 24)
+
+            let togglePoint = CGPoint(x: legend.toggleIconRect.midX, y: legend.toggleIconRect.midY)
+            coord.arbiterForTesting.handleTapForTesting(at: togglePoint)
+            #expect(toggleCount == 2)
+            #expect(view.renderState.indicatorLegend?.mainRows.count == 1)
         }
     }
 
@@ -189,10 +187,16 @@ struct FusedTopBarUIKitTests {
         coord.arbiterForTesting.onVerticalSwipe?(.down)
         #expect(engine.upperPanel.period == zoomedBefore)
 
-        // Legend tap in single-pane expands legacy overflow drawer and must not fire onTogglePane
+        // Single-pane supports horizontal legend scrolling and keeps tap non-toggling
         #expect(legend.hasMainOverflow == true)
+        #expect(legend.mainRows.count == 1)
+        #expect(legend.maxHorizontalScrollOffset > 0)
+        let scrollMid = CGPoint(x: legend.mainScrollRect.midX, y: legend.mainScrollRect.midY)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .began, location: scrollMid, translation: .zero)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .changed, location: scrollMid, translation: CGPoint(x: -40, y: 0))
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .ended, location: scrollMid, translation: CGPoint(x: -40, y: 0))
+        #expect(view.horizontalLegendScrollOffset > 0)
         coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.mainHitRect.midX, y: legend.mainHitRect.midY))
-        #expect(coord.isMainLegendExpanded == true)
         #expect(toggled == false)
     }
 }
