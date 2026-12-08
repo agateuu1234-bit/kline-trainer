@@ -2,11 +2,30 @@ import CoreFoundation
 import Foundation
 
 extension ChartIndicatorConfig {
+    static func decodeSubChartSlots(from root: [String: Any]) -> [SubChartSlotConfig] {
+        if let rawSlots = root["subChartSlots"] as? [Any] {
+            return ChartIndicatorConfig.defaultSubChartSlots.indices.map { idx in
+                guard idx < rawSlots.count else { return SubChartSlotConfig() }
+                if let dict = rawSlots[idx] as? [String: Any],
+                   let rawItems = dict["items"] as? [Any] {
+                    let parsed = rawItems.compactMap { ($0 as? String).flatMap(SubChartIndicatorType.init(rawValue:)) }
+                    return SubChartSlotConfig(items: parsed)
+                }
+                return ChartIndicatorConfig.defaultSubChartSlots[idx]
+            }
+        }
+        let s1 = decodeSubType(root["subChart1"], fallback: .vol)
+        let s2 = decodeSubType(root["subChart2"], fallback: .macd)
+        return ChartIndicatorConfig.legacySubChartSlots(subChart1: s1, subChart2: s2)
+    }
+
     static func decodeMain(_ raw: Any?) -> MainChartIndicatorConfig {
         let def = MainChartIndicatorConfig.default
         guard let dict = raw as? [String: Any] else { return def }
+        let rawOrder = (dict["mainOrder"] as? [Any])?.compactMap { ($0 as? String).flatMap(MainIndicatorType.init(rawValue:)) }
         return MainChartIndicatorConfig(
             nakedMode: decodeStrictBool(dict["nakedMode"]) ?? def.nakedMode,
+            mainOrder: MainChartIndicatorConfig.normalizeMainOrder(rawOrder ?? def.mainOrder),
             maLines: decodeSlots(dict["maLines"], defaults: def.maLines),
             emaLines: decodeSlots(dict["emaLines"], defaults: def.emaLines),
             boll: decodeBoll(dict["boll"]),

@@ -1,6 +1,34 @@
 import Foundation
 import os.log
 
+extension ChartIndicatorConfig: Codable {
+    enum CodingKeys: String, CodingKey {
+        case main, subChartSlots, subChart1, subChart2, subChartParams
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.main = try c.decode(MainChartIndicatorConfig.self, forKey: .main)
+        self.subChartParams = try c.decode(SubChartIndicatorParams.self, forKey: .subChartParams)
+        if let slots = try c.decodeIfPresent([SubChartSlotConfig].self, forKey: .subChartSlots) {
+            self.subChartSlots = Self.normalizeSubChartSlots(slots)
+        } else {
+            let s1 = (try c.decodeIfPresent(SubChartIndicatorType.self, forKey: .subChart1)) ?? .vol
+            let s2 = (try c.decodeIfPresent(SubChartIndicatorType.self, forKey: .subChart2)) ?? .macd
+            self.subChartSlots = Self.legacySubChartSlots(subChart1: s1, subChart2: s2)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(main, forKey: .main)
+        try c.encode(Self.normalizeSubChartSlots(subChartSlots), forKey: .subChartSlots)
+        try c.encode(subChart1, forKey: .subChart1)
+        try c.encode(subChart2, forKey: .subChart2)
+        try c.encode(subChartParams, forKey: .subChartParams)
+    }
+}
+
 public extension ChartIndicatorConfig {
     private static let codingLogger = Logger(subsystem: "kline.trainer", category: "chart-indicators")
 
@@ -24,8 +52,7 @@ public extension ChartIndicatorConfig {
         }
         return ChartIndicatorConfig(
             main: decodeMain(root["main"]),
-            subChart1: decodeSubType(root["subChart1"], fallback: .vol),
-            subChart2: decodeSubType(root["subChart2"], fallback: .macd),
+            subChartSlots: decodeSubChartSlots(from: root),
             subChartParams: decodeSubParams(root["subChartParams"])
         ).normalized()
     }

@@ -487,4 +487,48 @@ struct IndicatorNumericInputConfigTests {
         #expect(IndicatorNumericInputRow.formatDouble(2.0, decimalPlaces: 2, locale: frLocale) == "2,0")
         #expect(IndicatorNumericInputRow.formatDouble(2.5, decimalPlaces: 2, locale: Locale(identifier: "en_US")) == "2.5")
     }
+
+    @Test("B2.6 4槽位多选排序与旧版单槽 JSON 无损迁移兼容")
+    func b26FourSlotsMainOrderAndLegacyMigration() throws {
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.mainOrder = [.boll, .ma, .ema] // partial -> normalized appends remaining 10 cases
+        cfg.subChartSlots = [
+            SubChartSlotConfig(items: [.macd, .vol, .macd, .none]),
+            SubChartSlotConfig(items: [.kdj, .rsi]),
+            SubChartSlotConfig(items: [.cci]),
+            SubChartSlotConfig(items: [.wr, .bias])
+        ]
+        let norm = cfg.normalized()
+        #expect(norm.main.mainOrder.count == MainIndicatorType.allCases.count)
+        #expect(Array(norm.main.mainOrder.prefix(3)) == [.boll, .ma, .ema])
+        #expect(norm.subChartSlots[0].items == [.macd, .vol])
+        #expect(norm.subChartSlots[1].items == [.kdj, .rsi])
+        #expect(norm.subChartSlots[2].items == [.cci])
+        #expect(norm.subChartSlots[3].items == [.wr, .bias])
+        #expect(norm.subChartCount == 4)
+        #expect(norm.layoutRatioSummary().contains("4副图"))
+
+        let json = try #require(norm.encodeJSONString())
+        let roundTrip = ChartIndicatorConfig.decodeTolerant(from: json)
+        #expect(roundTrip == norm)
+
+        // Legacy 2-slot JSON without mainOrder or subChartSlots
+        let legacyJSON = """
+        {
+          "subChart1": "obv",
+          "subChart2": "none",
+          "main": { "nakedMode": false },
+          "subChartParams": {}
+        }
+        """
+        let migrated = ChartIndicatorConfig.decodeTolerant(from: legacyJSON)
+        #expect(migrated.main.mainOrder == MainIndicatorType.allCases)
+        #expect(migrated.subChartSlots.count == 4)
+        #expect(migrated.subChartSlots[0].items == [.obv])
+        #expect(migrated.subChartSlots[1].items.isEmpty)
+        #expect(migrated.subChartSlots[2].items.isEmpty)
+        #expect(migrated.subChartSlots[3].items.isEmpty)
+        #expect(migrated.subChart1 == .obv)
+        #expect(migrated.subChart2 == .none)
+    }
 }
