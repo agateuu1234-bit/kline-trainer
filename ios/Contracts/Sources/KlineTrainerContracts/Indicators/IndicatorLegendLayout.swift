@@ -100,7 +100,8 @@ public enum IndicatorLegendLayout {
         panelFrames: ChartPanelFrames,
         mainExpanded: Bool = false,
         expandedMaxHeight: CGFloat? = nil,
-        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod
+        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
+        maxVisibleSubCharts: Int = SubChartCapacityPolicy.fullCapacityMax
     ) -> IndicatorLegendData {
         let norm = config.normalized()
         let mainItems = buildMainItems(config: norm, snapshot: snapshot, index: focusIndex)
@@ -112,17 +113,15 @@ public enum IndicatorLegendLayout {
             expandedMaxHeight: expandedMaxHeight,
             topBarStyle: topBarStyle
         )
-        let activeTypes = norm.activeSubCharts
-        let rawSlots = [
-            SubChartSlotInput(slot: 0, type: activeTypes.indices.contains(0) ? activeTypes[0] : .none,
-                              series: snapshot.subChart1, frame: panelFrames.volumeChart),
-            SubChartSlotInput(slot: 1, type: activeTypes.indices.contains(1) ? activeTypes[1] : .none,
-                              series: snapshot.subChart2, frame: panelFrames.macdChart)
-        ]
-        let rows: [SubChartLegendRow] = rawSlots.compactMap { input in
-            guard input.type != .none, let series = input.series, input.frame.height > 0 else { return nil }
+        let activeEntries = Array(norm.activeSubChartEntries.prefix(max(0, maxVisibleSubCharts)))
+        let visibleCount = min(activeEntries.count, snapshot.subCharts.count, panelFrames.subCharts.count)
+        let rows: [SubChartLegendRow] = (0..<visibleCount).compactMap { renderedIdx in
+            let entry = activeEntries[renderedIdx]
+            let frame = panelFrames.subCharts[renderedIdx]
+            guard entry.type != .none, frame.height > 0 else { return nil }
+            let series = snapshot.subCharts[renderedIdx]
             return SubChartLegendRow(
-                slotIndex: input.slot, title: input.type.shortTitle, frame: input.frame,
+                slotIndex: entry.slotIndex, title: entry.type.shortTitle, frame: frame,
                 items: buildSubChartItems(series: series, params: norm.subChartParams, index: focusIndex)
             )
         }
@@ -143,13 +142,76 @@ public enum IndicatorLegendLayout {
             return [IndicatorLegendItem(text: "裸K", colorRole: .text)]
         }
         var items: [IndicatorLegendItem] = []
-        appendMovingAverageItems(prefix: "MA", seriesList: snapshot.mainMA, index: index, to: &items)
-        appendMovingAverageItems(prefix: "EMA", seriesList: snapshot.mainEMA, index: index, to: &items)
-        appendMovingAverageItems(prefix: "WMA", seriesList: snapshot.mainWMA, index: index, to: &items)
-        appendMovingAverageItems(prefix: "TEMA", seriesList: snapshot.mainTEMA, index: index, to: &items)
-        appendMovingAverageItems(prefix: "HMA", seriesList: snapshot.mainHMA, index: index, to: &items)
-        appendMainOverlayItems(config: config.main, snapshot: snapshot, index: index, to: &items)
+        for type in MainChartIndicatorConfig.normalizeMainOrder(config.main.mainOrder) {
+            appendMainIndicatorLegend(
+                type: type,
+                config: config.main,
+                snapshot: snapshot,
+                index: index,
+                to: &items
+            )
+        }
         return items
+    }
+
+    private static func appendMainIndicatorLegend(
+        type: MainIndicatorType,
+        config: MainChartIndicatorConfig,
+        snapshot: PanelIndicatorSnapshot,
+        index: Int,
+        to items: inout [IndicatorLegendItem]
+    ) {
+        switch type {
+        case .ma:
+            appendMovingAverageItems(prefix: "MA", seriesList: snapshot.mainMA, index: index, to: &items)
+        case .ema:
+            appendMovingAverageItems(prefix: "EMA", seriesList: snapshot.mainEMA, index: index, to: &items)
+        case .wma:
+            appendMovingAverageItems(prefix: "WMA", seriesList: snapshot.mainWMA, index: index, to: &items)
+        case .tema:
+            appendMovingAverageItems(prefix: "TEMA", seriesList: snapshot.mainTEMA, index: index, to: &items)
+        case .hma:
+            appendMovingAverageItems(prefix: "HMA", seriesList: snapshot.mainHMA, index: index, to: &items)
+        case .boll:
+            if let boll = snapshot.boll {
+                items.append(IndicatorLegendItem(text: "UPPER:\(fmt(valueAt(boll.upper, index)))",
+                                                 colorRole: config.boll.upperStyle.resolvedColorRole))
+                items.append(IndicatorLegendItem(text: "MID:\(fmt(valueAt(boll.mid, index)))",
+                                                 colorRole: config.boll.midStyle.resolvedColorRole))
+                items.append(IndicatorLegendItem(text: "LOWER:\(fmt(valueAt(boll.lower, index)))",
+                                                 colorRole: config.boll.lowerStyle.resolvedColorRole))
+            }
+        case .bbi:
+            if let bbi = snapshot.bbi {
+                items.append(IndicatorLegendItem(text: "BBI:\(fmt(valueAt(bbi.values, index)))",
+                                                 colorRole: bbi.lineStyle.resolvedColorRole))
+            }
+        case .sar:
+            if let sar = snapshot.sar {
+                let point = (index >= 0 && index < sar.points.count) ? sar.points[index] : nil
+                let isBullish = point?.isBullish ?? true
+                items.append(IndicatorLegendItem(text: "SAR:\(fmt(point?.value))",
+                                                 colorRole: sar.pointStyle.resolvedColorRole(isBullish: isBullish)))
+            }
+        case .superTrend:
+            if let st = snapshot.superTrend {
+                let isBullish = (index >= 0 && index < st.isBullish.count) ? st.isBullish[index] : true
+                let style = isBullish ? st.upStyle : st.downStyle
+                items.append(IndicatorLegendItem(text: "SuperTrend:\(fmt(valueAt(st.values, index)))",
+                                                 colorRole: style.resolvedColorRole))
+            }
+        case .kc:
+            appendChannelBandItems(prefix: "KC", band: snapshot.kc, index: index, to: &items)
+        case .dc:
+            appendChannelBandItems(prefix: "DC", band: snapshot.dc, index: index, to: &items)
+        case .env:
+            appendChannelBandItems(prefix: "ENV", band: snapshot.env, index: index, to: &items)
+        case .vwap:
+            if let vwap = snapshot.vwap {
+                items.append(IndicatorLegendItem(text: "VWAP:\(fmt(valueAt(vwap.values, index)))",
+                                                 colorRole: vwap.lineStyle.resolvedColorRole))
+            }
+        }
     }
 
     private static func appendMovingAverageItems(
@@ -160,48 +222,6 @@ public enum IndicatorLegendLayout {
                 text: "\(prefix)\(series.config.period):\(fmt(valueAt(series.values, index)))",
                 colorRole: series.config.lineStyle.resolvedColorRole
             ))
-        }
-    }
-
-    private static func appendMainOverlayItems(
-        config: MainChartIndicatorConfig, snapshot: PanelIndicatorSnapshot, index: Int, to items: inout [IndicatorLegendItem]
-    ) {
-        if let boll = snapshot.boll {
-            items.append(IndicatorLegendItem(text: "UPPER:\(fmt(valueAt(boll.upper, index)))",
-                                             colorRole: config.boll.upperStyle.resolvedColorRole))
-            items.append(IndicatorLegendItem(text: "MID:\(fmt(valueAt(boll.mid, index)))",
-                                             colorRole: config.boll.midStyle.resolvedColorRole))
-            items.append(IndicatorLegendItem(text: "LOWER:\(fmt(valueAt(boll.lower, index)))",
-                                             colorRole: config.boll.lowerStyle.resolvedColorRole))
-        }
-        if let bbi = snapshot.bbi {
-            items.append(IndicatorLegendItem(text: "BBI:\(fmt(valueAt(bbi.values, index)))",
-                                             colorRole: bbi.lineStyle.resolvedColorRole))
-        }
-        appendTrendOverlayItems(snapshot: snapshot, index: index, to: &items)
-        appendChannelBandItems(prefix: "KC", band: snapshot.kc, index: index, to: &items)
-        appendChannelBandItems(prefix: "DC", band: snapshot.dc, index: index, to: &items)
-        appendChannelBandItems(prefix: "ENV", band: snapshot.env, index: index, to: &items)
-        if let vwap = snapshot.vwap {
-            items.append(IndicatorLegendItem(text: "VWAP:\(fmt(valueAt(vwap.values, index)))",
-                                             colorRole: vwap.lineStyle.resolvedColorRole))
-        }
-    }
-
-    private static func appendTrendOverlayItems(
-        snapshot: PanelIndicatorSnapshot, index: Int, to items: inout [IndicatorLegendItem]
-    ) {
-        if let sar = snapshot.sar {
-            let point = (index >= 0 && index < sar.points.count) ? sar.points[index] : nil
-            let isBullish = point?.isBullish ?? true
-            let role = sar.pointStyle.resolvedColorRole(isBullish: isBullish)
-            items.append(IndicatorLegendItem(text: "SAR:\(fmt(point?.value))", colorRole: role))
-        }
-        if let st = snapshot.superTrend {
-            let isBullish = (index >= 0 && index < st.isBullish.count) ? st.isBullish[index] : true
-            let style = isBullish ? st.upStyle : st.downStyle
-            items.append(IndicatorLegendItem(text: "SuperTrend:\(fmt(valueAt(st.values, index)))",
-                                             colorRole: style.resolvedColorRole))
         }
     }
 

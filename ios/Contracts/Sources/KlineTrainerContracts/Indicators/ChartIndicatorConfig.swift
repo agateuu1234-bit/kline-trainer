@@ -112,8 +112,25 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         boll: .default
     )
 
+    public static func normalizeMainOrder(_ input: [MainIndicatorType]) -> [MainIndicatorType] {
+        var seen: Set<MainIndicatorType> = []
+        var result: [MainIndicatorType] = []
+        for item in input where seen.insert(item).inserted {
+            result.append(item)
+        }
+        for item in MainIndicatorType.allCases where seen.insert(item).inserted {
+            result.append(item)
+        }
+        return result
+    }
+
+    public var enabledMainTypesInOrder: [MainIndicatorType] {
+        Self.normalizeMainOrder(mainOrder).filter { isMainEnabled($0) }
+    }
+
     public init(
         nakedMode: Bool,
+        mainOrder: [MainIndicatorType] = MainIndicatorType.allCases,
         maLines: [MovingAverageLineConfig],
         emaLines: [MovingAverageLineConfig],
         boll: BOLLConfig,
@@ -131,6 +148,7 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         self.box = IndicatorCoWBox(
             MainChartIndicatorStorage(
                 nakedMode: nakedMode,
+                mainOrder: mainOrder,
                 maLines: maLines,
                 emaLines: emaLines,
                 wmaLines: wmaLines,
@@ -235,6 +253,7 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
     public func normalized() -> MainChartIndicatorConfig {
         MainChartIndicatorConfig(
             nakedMode: nakedMode,
+            mainOrder: Self.normalizeMainOrder(mainOrder),
             maLines: ChartIndicatorConfig.normalizeSlots(maLines, defaults: Self.defaultMASlots),
             emaLines: ChartIndicatorConfig.normalizeSlots(emaLines, defaults: Self.defaultEMASlots),
             boll: boll.normalized(),
@@ -346,20 +365,35 @@ public struct SubChartIndicatorParams: Equatable, Hashable, Codable, Sendable {
     }
 }
 
-public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
+public struct ChartIndicatorConfig: Equatable, Hashable, Sendable {
     public static let minPeriod = 1
     public static let maxPeriod = 500
     public static let periodRange: ClosedRange<Int> = minPeriod...maxPeriod
 
     public var main: MainChartIndicatorConfig
-    public var subChart1: SubChartIndicatorType
-    public var subChart2: SubChartIndicatorType
+    public var subChartSlots: [SubChartSlotConfig] {
+        didSet {
+            let norm = Self.normalizeSubChartSlots(subChartSlots)
+            if subChartSlots != norm {
+                subChartSlots = norm
+            }
+        }
+    }
     public var subChartParams: SubChartIndicatorParams
+
+    public var subChart1: SubChartIndicatorType {
+        get { subChartSlots.indices.contains(0) ? subChartSlots[0].activeType : .none }
+        set { setLegacySubChartSlot(0, newValue) }
+    }
+
+    public var subChart2: SubChartIndicatorType {
+        get { subChartSlots.indices.contains(1) ? subChartSlots[1].activeType : .none }
+        set { setLegacySubChartSlot(1, newValue) }
+    }
 
     public static let `default` = ChartIndicatorConfig(
         main: .default,
-        subChart1: .vol,
-        subChart2: .macd,
+        subChartSlots: defaultSubChartSlots,
         subChartParams: .default
     )
 
@@ -370,13 +404,22 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         subChartParams: SubChartIndicatorParams
     ) {
         self.main = main
-        self.subChart1 = subChart1
-        self.subChart2 = subChart2
+        self.subChartSlots = Self.legacySubChartSlots(subChart1: subChart1, subChart2: subChart2)
+        self.subChartParams = subChartParams
+    }
+
+    public init(
+        main: MainChartIndicatorConfig,
+        subChartSlots: [SubChartSlotConfig],
+        subChartParams: SubChartIndicatorParams
+    ) {
+        self.main = main
+        self.subChartSlots = Self.normalizeSubChartSlots(subChartSlots)
         self.subChartParams = subChartParams
     }
 
     public var activeSubCharts: [SubChartIndicatorType] {
-        [subChart1, subChart2].filter { $0 != .none }
+        activeSubChartEntries.map(\.type)
     }
 
     public var subChartCount: Int { activeSubCharts.count }
@@ -404,48 +447,9 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
     public func normalized() -> ChartIndicatorConfig {
         ChartIndicatorConfig(
             main: main.normalized(),
-            subChart1: subChart1,
-            subChart2: subChart2,
+            subChartSlots: Self.normalizeSubChartSlots(subChartSlots),
             subChartParams: subChartParams.normalized()
         )
-    }
-
-    public func layoutRatioSummary() -> String {
-        switch subChartCount {
-        case 0: return "0副图: 100%主图"
-        case 1: return "1副图: 75%主图 + 25%副图"
-        default: return "2副图: 60%主图 + 15%副图1 + 25%副图2"
-        }
-    }
-
-    public func settingsRowSummary() -> String {
-        let active = activeSubCharts
-        let subText = active.isEmpty ? "0副图" : active.map(\.shortTitle).joined(separator: "+")
-        if main.nakedMode {
-            return "纯裸K · \(subText)"
-        }
-        var parts: [String] = []
-        let maPeriods = main.effectiveMALines.map { "MA\($0.period)" }
-        let emaPeriods = main.effectiveEMALines.map { "EMA\($0.period)" }
-        if !maPeriods.isEmpty { parts.append(maPeriods.prefix(2).joined(separator: "/")) }
-        if !emaPeriods.isEmpty { parts.append(emaPeriods.prefix(2).joined(separator: "/")) }
-        if !main.effectiveWMALines.isEmpty { parts.append("WMA") }
-        if !main.effectiveTEMALines.isEmpty { parts.append("TEMA") }
-        if !main.effectiveHMALines.isEmpty { parts.append("HMA") }
-        if main.effectiveBoll != nil { parts.append("BOLL") }
-        appendExtraOverlaySummaries(to: &parts)
-        let mainText = parts.isEmpty ? "裸K" : parts.prefix(3).joined(separator: "·")
-        return "\(mainText) · \(subText)"
-    }
-
-    private func appendExtraOverlaySummaries(to parts: inout [String]) {
-        if main.effectiveBBI != nil { parts.append("BBI") }
-        if main.effectiveSAR != nil { parts.append("SAR") }
-        if main.effectiveSuperTrend != nil { parts.append("ST") }
-        if main.effectiveKC != nil { parts.append("KC") }
-        if main.effectiveDC != nil { parts.append("DC") }
-        if main.effectiveENV != nil { parts.append("ENV") }
-        if main.effectiveVWAP != nil { parts.append("VWAP") }
     }
 
     static func normalizeSlots(

@@ -59,6 +59,32 @@ struct DynamicChartGeometryTests {
         #expect(abs(two.mainChart.height - 600) < 1e-6)
         #expect(abs(two.volumeChart.height - 150) < 1e-6)
         #expect(abs(two.macdChart.height - 250) < 1e-6)
+        #expect(two.subCharts.count == 2)
+        #expect(two.contentBottomY == rect.maxY)
+
+        let three = ChartPanelFrames.split(in: rect, subChartCount: 3)
+        #expect(three.subCharts.count == 3)
+        #expect(abs(three.mainChart.height - 460) < 1e-6)
+        for frame in three.subCharts {
+            #expect(abs(frame.height - 180) < 1e-6)
+        }
+        #expect(three.subCharts[0].minY == three.mainChart.maxY)
+        #expect(three.subCharts[1].minY == three.subCharts[0].maxY)
+        #expect(three.subCharts[2].minY == three.subCharts[1].maxY)
+        #expect(abs(three.contentBottomY - rect.maxY) < 1e-6)
+
+        let four = ChartPanelFrames.split(in: rect, subChartCount: 4)
+        #expect(four.subCharts.count == 4)
+        #expect(abs(four.mainChart.height - 400) < 1e-6)
+        for frame in four.subCharts {
+            #expect(abs(frame.height - 150) < 1e-6)
+        }
+        #expect(four.subCharts[0].minY == four.mainChart.maxY)
+        #expect(four.subCharts[3].maxY == rect.maxY)
+        #expect(abs(four.contentBottomY - rect.maxY) < 1e-6)
+
+        // >4 clamps safely to 4
+        #expect(ChartPanelFrames.split(in: rect, subChartCount: 6) == four)
     }
 
     @Test("PriceRange.calculate(from:overlayValues:) 忽略蜡烛遗留 ma66/boll 字段并仅由传入叠加值扩展包络")

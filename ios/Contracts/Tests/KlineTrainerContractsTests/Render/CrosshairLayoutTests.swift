@@ -275,4 +275,123 @@ struct CrosshairWholePanelTests {
         #expect(rRightMargin?.snappedIndex == 9)
         #expect(rRightMargin?.lines.vertical.from.x == mapper.indexToX(9))
     }
+
+    @Test("B2.6 十字光标支持滑入任意副图并反算指标读数；缝隙与副图图例带就近吸附不闪烁")
+    func subChartCrosshairLiveReadingAndGapSnap() throws {
+        let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 400, height: 1000), subChartCount: 3)
+        // Main plot starts after 21pt safe band
+        let mainPlot = CGRect(x: 0, y: 21, width: 400, height: frames.mainChart.height - 21)
+        let vp = ChartViewport(
+            startIndex: 0,
+            visibleCount: 10,
+            pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 40, candleWidth: 28, gap: 12),
+            priceRange: PriceRange(min: 90, max: 110),
+            mainChartFrame: mainPlot
+        )
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        let candles = makeCandles(count: 10)[0..<10]
+
+        let subPlots = frames.subCharts.map { frame in
+            CGRect(x: frame.minX, y: frame.minY + 15, width: frame.width, height: frame.height - 15)
+        }
+        let subCharts = [
+            SubChartRenderData(
+                slotIndex: 0,
+                type: .vol,
+                frame: frames.subCharts[0],
+                plotFrame: subPlots[0],
+                valueRange: NonDegenerateRange.make(values: [0, 2_000_000]),
+                zeroLineY: nil,
+                referenceLines: [],
+                bars: [],
+                polylines: [],
+                axisLabels: []
+            ),
+            SubChartRenderData(
+                slotIndex: 1,
+                type: .macd,
+                frame: frames.subCharts[1],
+                plotFrame: subPlots[1],
+                valueRange: NonDegenerateRange.make(values: [-1.0, 1.0]),
+                zeroLineY: subPlots[1].midY,
+                referenceLines: [],
+                bars: [],
+                polylines: [],
+                axisLabels: []
+            ),
+            SubChartRenderData(
+                slotIndex: 2,
+                type: .rsi,
+                frame: frames.subCharts[2],
+                plotFrame: subPlots[2],
+                valueRange: NonDegenerateRange.make(values: [0, 100]),
+                zeroLineY: nil,
+                referenceLines: [],
+                bars: [],
+                polylines: [],
+                axisLabels: []
+            )
+        ]
+
+        // 1. Hovering inside main plot -> stock price reading
+        let mainRes = try #require(CrosshairLayout.resolve(
+            at: CGPoint(x: 100, y: mainPlot.midY),
+            mapper: mapper, candles: candles, frames: frames, subCharts: subCharts
+        ))
+        #expect(mainRes.hoverZone == .mainChart)
+        #expect(mainRes.lines.horizontal.from.y == mainPlot.midY)
+        #expect(mainRes.lines.vertical.to.y == frames.contentBottomY)
+        #expect(mainRes.timeLabel.rect.maxY == frames.contentBottomY)
+
+        // 2. Hovering inside sub-chart 0 (VOL midY = 1,000,000 = 100.0万)
+        let volRes = try #require(CrosshairLayout.resolve(
+            at: CGPoint(x: 100, y: subPlots[0].midY),
+            mapper: mapper, candles: candles, frames: frames, subCharts: subCharts
+        ))
+        if case .subChart(let slotIdx, let subType, _, _) = volRes.hoverZone {
+            #expect(slotIdx == 0)
+            #expect(subType == .vol)
+        } else {
+            Issue.record("Expected VOL subChart hover zone")
+        }
+        #expect(volRes.priceLabel.text == "100.0万")
+        #expect(volRes.cursorReadingText == "100.0万")
+
+        // 3. Hovering inside sub-chart 1 (MACD range [-1.04, 1.04] with 2% padding; upper quarter -> +0.52)
+        let macdY = subPlots[1].minY + subPlots[1].height * 0.25
+        let macdRes = try #require(CrosshairLayout.resolve(
+            at: CGPoint(x: 100, y: macdY),
+            mapper: mapper, candles: candles, frames: frames, subCharts: subCharts
+        ))
+        #expect(macdRes.cursorReadingText == "0.52")
+
+        // 4. Hovering inside sub-chart 2 legend strip seam (above subPlots[2].minY, below subPlots[1].maxY) snaps without disappearing
+        let seamY = frames.subCharts[2].minY + 4
+        let seamRes = CrosshairLayout.resolve(
+            at: CGPoint(x: 100, y: seamY),
+            mapper: mapper, candles: candles, frames: frames, subCharts: subCharts
+        )
+        #expect(seamRes != nil)
+        #expect(seamRes!.lines.horizontal.from.y >= frames.subCharts[1].minY)
+
+        // 5. Top main legend safe band still returns nil
+        #expect(CrosshairLayout.resolve(
+            at: CGPoint(x: 100, y: 10),
+            mapper: mapper, candles: candles, frames: frames, subCharts: subCharts
+        ) == nil)
+    }
+
+    @Test("B2.6 formatSubChartValue 格式化 VOL 万/亿、MACD 小数及振荡指标")
+    func formatSubChartValues() {
+        #expect(CrosshairLayout.formatSubChartValue(1_000_000, type: .vol) == "100.0万")
+        #expect(CrosshairLayout.formatSubChartValue(250_000_000, type: .vol) == "2.50亿")
+        #expect(CrosshairLayout.formatSubChartValue(8_500, type: .vol) == "8500")
+        #expect(CrosshairLayout.formatSubChartValue(-100, type: .vol) == "0")
+        #expect(CrosshairLayout.formatSubChartValue(0.5, type: .macd) == "0.50")
+        #expect(CrosshairLayout.formatSubChartValue(-0.001, type: .macd) == "0.00")
+        #expect(CrosshairLayout.formatSubChartValue(68.24, type: .rsi) == "68.2")
+        #expect(CrosshairLayout.formatSubChartValue(68.24, type: .kdj) == "68.2")
+        #expect(CrosshairLayout.formatSubChartValue(.nan, type: .macd) == "--")
+    }
 }

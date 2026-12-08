@@ -398,4 +398,66 @@ struct RenderStateBuilderIndicatorTests {
         #expect(abs(downLine.segments[0][0].x - mapper.indexToX(3)) < 1e-6)
         #expect(abs(downLine.segments[0][0].y - mapper.priceToY(112.0)) < 1e-6)
     }
+
+    @Test("B2.6 单屏竖屏全显 4 副图、双屏竖屏自动仅显前 2 个，且引擎生效配置响应 cycleState")
+    func fourSubChartsCapacityAndEffectiveCycleConfig() {
+        let candlesM3 = Self.makeCandles(period: .m3)
+        let candlesM15 = Self.makeCandles(period: .m15)
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: candlesM3.count - 1),
+            allCandles: [.m3: candlesM3, .m15: candlesM15],
+            maxTick: candlesM3.count - 1,
+            initialTick: 180,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m3,
+            initialLowerPeriod: .m15,
+            initialPaneMode: .dual,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) }
+        )
+        var cfg = ChartIndicatorConfig(
+            main: .default,
+            subChartSlots: [
+                SubChartSlotConfig(items: [.vol, .obv]),
+                SubChartSlotConfig(items: [.macd]),
+                SubChartSlotConfig(items: [.kdj]),
+                SubChartSlotConfig(items: [.rsi])
+            ],
+            subChartParams: .default
+        )
+        cfg.main.boll.isEnabled = true
+        cfg.main.maLines[4].isEnabled = true
+        engine.chartIndicatorConfig = cfg
+
+        // 竖屏单屏全屏 -> 4 副图全显
+        let enterOutcome = engine.togglePaneMode(for: .upper)
+        #expect(enterOutcome == .switched(.single(.upper)))
+        let portraitBounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let singleState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: portraitBounds)
+        #expect(singleState.subCharts.count == 4)
+        #expect(singleState.subCharts.map(\.type) == [.vol, .macd, .kdj, .rsi])
+        #expect(singleState.frames.subCharts.count == 4)
+
+        // 切回竖屏双屏 -> 自动仅显前 2 个
+        let exitOutcome = engine.togglePaneMode(for: .upper)
+        #expect(exitOutcome == .switched(.dual))
+        let dualState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 390, height: 360))
+        #expect(dualState.subCharts.count == 2)
+        #expect(dualState.subCharts.map(\.type) == [.vol, .macd])
+
+        // 轮播切换主图与第 0 槽位副图（并同步检查双屏生效配置一致）
+        engine.indicatorCycleState.advanceMain(config: engine.chartIndicatorConfig) // -> .single(.ma)
+        engine.indicatorCycleState.advanceSubSlot(0, config: engine.chartIndicatorConfig) // -> .obv
+        let cycledUpper = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 390, height: 360))
+        let cycledLower = RenderStateBuilder.make(engine: engine, panel: .lower, bounds: CGRect(x: 0, y: 0, width: 390, height: 360))
+        #expect(cycledUpper.subCharts.first?.type == .obv)
+        #expect(cycledLower.subCharts.first?.type == .obv)
+        #expect(cycledUpper.mainOverlayData?.maPolylines.isEmpty == false)
+        #expect(cycledUpper.mainOverlayData?.bollPolylines.isEmpty == true)
+
+        engine.indicatorCycleState.advanceMain(config: engine.chartIndicatorConfig) // -> .single(.boll)
+        let bollState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: CGRect(x: 0, y: 0, width: 390, height: 360))
+        #expect(bollState.mainOverlayData?.bollPolylines.isEmpty == false)
+        #expect(bollState.mainOverlayData?.maPolylines.isEmpty == true)
+    }
 }

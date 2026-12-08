@@ -35,11 +35,14 @@ public struct CrosshairSidebarContent: Equatable, Sendable {
     // MARK: - 装配
 
     public static func make(candle: KLineCandle, previousClose: Double?, cursorPrice: Double,
-                            snappedX: CGFloat, mainChartMidX: CGFloat) -> CrosshairSidebarContent {
+                            snappedX: CGFloat, mainChartMidX: CGFloat,
+                            cursorReadingOverride: String? = nil) -> CrosshairSidebarContent {
         let dock: DockSide = snappedX > mainChartMidX ? .left : .right
 
-        let cursorColor = directionColor(value: cursorPrice, base: previousClose)
-        let cursorText = price2(cursorPrice)
+        let cursorColor: ValueColor = (cursorReadingOverride != nil)
+            ? .neutral
+            : directionColor(value: cursorPrice, base: previousClose)
+        let cursorText = cursorReadingOverride ?? price2(cursorPrice)
 
         let (dateText, timeText) = formatDateTime(datetime: candle.datetime, period: candle.period)
 

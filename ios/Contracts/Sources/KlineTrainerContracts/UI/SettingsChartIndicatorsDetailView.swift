@@ -91,19 +91,31 @@ private extension SettingsChartIndicatorsDetailView {
     }
 
     func subChartHeaderControls(for subType: SubChartIndicatorType) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let slots = ChartIndicatorConfig.normalizeSubChartSlots(config.subChartSlots)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                slotToggleButton(title: "设为副图 1", active: config.subChart1 == subType) {
-                    onMutate { $0.subChart1 = ($0.subChart1 == subType) ? .none : subType }
+                ForEach(0..<2, id: \.self) { idx in
+                    let active = slots[idx].items.contains(subType)
+                    slotToggleButton(title: "加入副图 \(idx + 1)", active: active) {
+                        onMutate { $0.toggleSubChartItem(subType, inSlot: idx) }
+                    }
                 }
-                slotToggleButton(title: "设为副图 2", active: config.subChart2 == subType) {
-                    onMutate { $0.subChart2 = ($0.subChart2 == subType) ? .none : subType }
+            }
+            HStack(spacing: 8) {
+                ForEach(2..<4, id: \.self) { idx in
+                    let active = slots[idx].items.contains(subType)
+                    slotToggleButton(title: "加入副图 \(idx + 1)", active: active) {
+                        onMutate { $0.toggleSubChartItem(subType, inSlot: idx) }
+                    }
                 }
             }
 
             Text(config.layoutRatioSummary())
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+            Text("第 3、4 副图仅在竖屏单屏及大屏下显示")
+                .font(.system(size: 11))
+                .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
         }
     }
 

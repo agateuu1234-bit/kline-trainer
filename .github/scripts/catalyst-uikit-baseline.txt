@@ -40,6 +40,11 @@ measureTextWidth 对常见中英文图例字符串保守 >= UIKit 实测宽度
 KLineView 渲染 SAR 散点与定制线宽虚线、展开态半透明图例浮层且不越过安全带
 DrawingLoupeLayout 重投影 extraPolylines（线宽/虚线）与 SAR 散点
 SuperTrend 单点反转段在 KLineView 与 DrawingLoupeCanvasView 上均绘制空头色转向点
+Tapping main chart cycles through allOverlay -> single -> naked -> allOverlay
+Tapping sub-chart cycles configured slot even when earlier slot is closed
+Dual pane shares indicator cycle state across both panels without switching activePanel
+Drawing mode, active crosshair, and legend tap never cycle indicators
+Long press in sub-chart activates crosshair and tracks dragging across plots
 A1-1: 单锚草稿可直接拖动调整，松手仍留在草稿态，继续点击追加第 2 锚并完成划线
 A1-2: 多锚草稿拖中间节点：实时更新放大镜与渲染焦点，提交 .move 且回退/前进往返精确
 A1-3: 轻点已有草稿节点切换 ◎ 焦点并吞掉落锚；节点外按下不捕获拖拽候选

@@ -26,16 +26,19 @@ struct BollPolylines: Equatable, Sendable {
 }
 
 enum MainChartLayout {
+    /// B2.6 §1.1: 影线与十字星统一最小 1.0pt（取代 1/displayScale 在 3x 屏下 0.33pt 发虚）。
+    static let wickLineWidthPt: CGFloat = 1.0
+    static let minDojiBodyHeightPt: CGFloat = 1.0
 
     /// 蜡烛实体+影线几何。D5 中心 / D7 涨跌 / D8 doji 最小高度。
     /// L5 注：body 左右边缘 (cx ± width/2) 不单独 round-to-pixel——沿用 indexToX 已对齐的 cx；
     ///        candleWidth 的偶数像素由 C1a/C8 geometry 构造保证（非 C3 职责）。
-    /// L6 注：minBody = 1/displayScale 不除零——displayScale 来自 traitCollection.displayScale 恒 ≥1；
-    ///        下方 caller(drawCandles) 的 `guard !candles.isEmpty` 只为空 slice 短路，与除零无关。
+    /// L6 注：minBody 使用设备无关 1.0pt（B2.6 §1.1），与 displayScale 独立；
+    ///        下方 caller(drawCandles) 的 `guard !candles.isEmpty` 只为空 slice 短路。
     static func candleShapes(for candles: ArraySlice<KLineCandle>,
                              mapper: CoordinateMapper) -> [CandleShape] {
         let width = mapper.viewport.geometry.candleWidth
-        let minBody = 1 / mapper.displayScale
+        let minBody = minDojiBodyHeightPt
         var shapes: [CandleShape] = []
         shapes.reserveCapacity(candles.count)
         for index in candles.indices {

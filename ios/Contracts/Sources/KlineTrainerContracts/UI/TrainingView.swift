@@ -825,12 +825,7 @@ public struct TrainingView: View {
     private func panel(_ id: PanelId) -> some View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
                            drawingTapBridge: drawingTapBridge,
-                           onTogglePane: { handleTogglePane(for: id) },
-                           onActivatePanel: {
-                               if engine.paneMode == .dual {
-                                   engine.setActivePanel(id)
-                               }
-                           })
+                           onTogglePane: { handleTogglePane(for: id) })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。

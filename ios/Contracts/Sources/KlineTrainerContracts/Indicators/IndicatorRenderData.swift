@@ -215,6 +215,8 @@ public struct SubChartRenderData: Equatable, Sendable {
 }
 
 public enum IndicatorRenderDataBuilder {
+    /// B2.6 §1.2: 所有柱状副图最小柱高统一 1.0pt。
+    public static let subChartMinBarHeightPt: CGFloat = 1.0
 
     public static func buildSubCharts(
         snapshot: PanelIndicatorSnapshot,
@@ -222,30 +224,25 @@ public enum IndicatorRenderDataBuilder {
         candles: ArraySlice<KLineCandle>,
         viewport: ChartViewport,
         panelFrames: ChartPanelFrames,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        maxVisibleSubCharts: Int = SubChartCapacityPolicy.fullCapacityMax
     ) -> [SubChartRenderData] {
         let norm = config.normalized()
-        let activeTypes = norm.activeSubCharts
-        let pairs = [
-            SubChartBuildInput(
-                slot: 0,
-                type: activeTypes.indices.contains(0) ? activeTypes[0] : .none,
-                series: snapshot.subChart1,
-                frame: panelFrames.volumeChart,
-                params: norm.subChartParams
-            ),
-            SubChartBuildInput(
-                slot: 1,
-                type: activeTypes.indices.contains(1) ? activeTypes[1] : .none,
-                series: snapshot.subChart2,
-                frame: panelFrames.macdChart,
+        let activeEntries = Array(norm.activeSubChartEntries.prefix(max(0, maxVisibleSubCharts)))
+        let visibleCount = min(activeEntries.count, snapshot.subCharts.count, panelFrames.subCharts.count)
+        let indices = viewport.startIndex ..< (viewport.startIndex + viewport.visibleCount)
+        return (0..<visibleCount).compactMap { renderedIdx in
+            let entry = activeEntries[renderedIdx]
+            let series = snapshot.subCharts[renderedIdx]
+            let frame = panelFrames.subCharts[renderedIdx]
+            guard entry.type != .none, frame.width > 0, frame.height > 0 else { return nil }
+            let input = SubChartBuildInput(
+                slot: entry.slotIndex,
+                type: entry.type,
+                series: series,
+                frame: frame,
                 params: norm.subChartParams
             )
-        ]
-        let indices = viewport.startIndex ..< (viewport.startIndex + viewport.visibleCount)
-        return pairs.compactMap { input in
-            guard input.type != .none, let series = input.series,
-                  input.frame.width > 0, input.frame.height > 0 else { return nil }
             return buildOneSubChart(
                 input: input, series: series, candles: candles,
                 indices: indices, viewport: viewport, displayScale: displayScale

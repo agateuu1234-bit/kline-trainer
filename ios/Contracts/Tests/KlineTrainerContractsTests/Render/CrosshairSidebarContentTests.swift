@@ -172,4 +172,22 @@ struct CrosshairSidebarContentTests {
             #expect(made.timeText == "10:30")
         }
     }
+
+    @Test("B2.6 悬停副图时悬浮卡顶部居中大字切换为副图读数且下方 OHLC/涨跌幅/成交量照常保留")
+    func subChartCursorReadingOverridePreservesCandleRows() {
+        let content = CrosshairSidebarContent.make(
+            candle: candle(),
+            previousClose: 1672.40,
+            cursorPrice: 1680.00,
+            snappedX: 100,
+            mainChartMidX: 500,
+            cursorReadingOverride: "100.0万"
+        )
+        #expect(content.cursorPriceText == "100.0万")
+        #expect(content.cursorPriceColor == .neutral)
+        #expect(content.rows.first { $0.label == "开" }?.value == "1672.40")
+        #expect(content.rows.first { $0.label == "收" }?.value == "1683.50")
+        #expect(content.rows.contains { $0.label == "涨跌幅" })
+        #expect(content.rows.contains { $0.label == "成交量" })
+    }
 }

@@ -366,4 +366,57 @@ struct IndicatorLegendLayoutTests {
             rows: expandedWithCanvasCap.rows, hitRect: expandedWithCanvasCap.hitRect
         ) == 0)
     }
+
+    @Test("B2.6 mainOrder 决定主图图例顺序且支持 4 副图图例及 maxVisibleSubCharts 截断")
+    func mainOrderAndFourSubChartLegends() throws {
+        var cfg = ChartIndicatorConfig(
+            main: .default,
+            subChartSlots: [
+                SubChartSlotConfig(items: [.vol]),
+                SubChartSlotConfig(items: [.macd]),
+                SubChartSlotConfig(items: [.kdj]),
+                SubChartSlotConfig(items: [.rsi])
+            ],
+            subChartParams: .default
+        )
+        cfg.main.boll.isEnabled = true
+        cfg.main.maLines[4].isEnabled = true
+        cfg.main.mainOrder = [.boll, .ma]
+
+        let candles: [KLineCandle] = (0..<30).map { i in
+            let dt = Int64(1_700_000_000) + Int64(i) * 86_400
+            let close = 101.0 + Double(i % 3)
+            return KLineCandle(
+                period: .daily,
+                datetime: dt,
+                open: 100.0, high: 103.0, low: 98.0, close: close,
+                volume: 5_000, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i
+            )
+        }
+        let snap = IndicatorCalculator.computeAll(candles[0..<30], config: cfg)
+        let frames4 = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 400, height: 800), subChartCount: 4)
+        let legend4 = IndicatorLegendLayout.build(
+            config: cfg,
+            snapshot: snap,
+            focusIndex: 29,
+            panelFrames: frames4,
+            maxVisibleSubCharts: 4
+        )
+        #expect(try #require(legend4.mainItems.first).text.hasPrefix("UPPER:"))
+        #expect(legend4.mainItems.contains { $0.text.hasPrefix("MA66:") })
+        #expect(legend4.subChartRows.count == 4)
+        #expect(legend4.subChartRows.map(\.title) == ["VOL", "MACD", "KDJ", "RSI"])
+
+        let frames2 = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 400, height: 800), subChartCount: 2)
+        let legend2 = IndicatorLegendLayout.build(
+            config: cfg,
+            snapshot: snap,
+            focusIndex: 29,
+            panelFrames: frames2,
+            maxVisibleSubCharts: 2
+        )
+        #expect(legend2.subChartRows.count == 2)
+        #expect(legend2.subChartRows.map(\.title) == ["VOL", "MACD"])
+    }
 }

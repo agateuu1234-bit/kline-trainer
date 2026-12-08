@@ -214,6 +214,7 @@ public struct PanelIndicatorSnapshot: Equatable, Sendable {
     public let dc: StyledBandSeries?
     public let env: StyledBandSeries?
     public let vwap: StyledValueSeries?
+    public let subCharts: [SubChartComputedSeries]
     public let subChart1: SubChartComputedSeries?
     public let subChart2: SubChartComputedSeries?
 
@@ -239,6 +240,7 @@ public struct PanelIndicatorSnapshot: Equatable, Sendable {
         dc: StyledBandSeries? = nil,
         env: StyledBandSeries? = nil,
         vwap: StyledValueSeries? = nil,
+        subCharts: [SubChartComputedSeries]? = nil,
         subChart1: SubChartComputedSeries?,
         subChart2: SubChartComputedSeries?
     ) {
@@ -255,8 +257,10 @@ public struct PanelIndicatorSnapshot: Equatable, Sendable {
         self.dc = dc
         self.env = env
         self.vwap = vwap
-        self.subChart1 = subChart1
-        self.subChart2 = subChart2
+        let resolvedSubs = subCharts ?? [subChart1, subChart2].compactMap { $0 }
+        self.subCharts = resolvedSubs
+        self.subChart1 = subChart1 ?? resolvedSubs.first
+        self.subChart2 = subChart2 ?? (resolvedSubs.count >= 2 ? resolvedSubs[1] : nil)
     }
 }
 
@@ -363,13 +367,11 @@ public enum IndicatorCalculator {
         let envSeries = norm.main.effectiveENV.map { env(candles, params: $0, lastCandleOverride: lastCandleOverride) }
         let vwapSeries = norm.main.effectiveVWAP.map { vwap(candles, params: $0, lastCandleOverride: lastCandleOverride) }
 
-        let activeSubs = norm.activeSubCharts
-        let sub1 = activeSubs.count >= 1
-            ? computeSubChart(activeSubs[0], candles: candles, params: norm.subChartParams, lastCandleOverride: lastCandleOverride)
-            : nil
-        let sub2 = activeSubs.count >= 2
-            ? computeSubChart(activeSubs[1], candles: candles, params: norm.subChartParams, lastCandleOverride: lastCandleOverride)
-            : nil
+        let computedSubs: [SubChartComputedSeries] = norm.activeSubCharts.compactMap { type in
+            computeSubChart(type, candles: candles, params: norm.subChartParams, lastCandleOverride: lastCandleOverride)
+        }
+        let sub1 = computedSubs.first
+        let sub2 = computedSubs.count >= 2 ? computedSubs[1] : nil
 
         return PanelIndicatorSnapshot(
             mainMA: mainMA,
@@ -385,6 +387,7 @@ public enum IndicatorCalculator {
             dc: dcSeries,
             env: envSeries,
             vwap: vwapSeries,
+            subCharts: computedSubs,
             subChart1: sub1,
             subChart2: sub2
         )

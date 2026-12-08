@@ -84,7 +84,47 @@ public final class TrainingEngine {
     /// 会话是**局内瞬态**，不持久化；每局 `TrainingEngine.make` 新建 → 不会跨局泄漏。
     public let drawingSession = DrawingSession()
     /// 轨道 B2：局内实时生效的技术指标配置（随双入口同步读写，开局/恢复时从 SettingsStore 注入）。
-    public var chartIndicatorConfig: ChartIndicatorConfig = .default
+    public var chartIndicatorConfig: ChartIndicatorConfig = .default {
+        didSet {
+            if oldValue.main.nakedMode && !chartIndicatorConfig.main.nakedMode {
+                indicatorCycleState.mainMode = ChartIndicatorCycleState.initial(for: chartIndicatorConfig).mainMode
+            }
+            reconcileIndicatorCycleState()
+        }
+    }
+    /// B2.6 §1.4: 局内点击轮播临时会话态（跨面板共享，配置变更时自动安全收敛）。
+    public var indicatorCycleState: ChartIndicatorCycleState = ChartIndicatorCycleState.initial(for: .default)
+
+    public var effectiveChartIndicatorConfig: ChartIndicatorConfig {
+        chartIndicatorConfig.applying(cycleState: indicatorCycleState)
+    }
+
+    public func reconcileIndicatorCycleState() {
+        let reconciled = indicatorCycleState.reconciled(to: chartIndicatorConfig)
+        if indicatorCycleState != reconciled {
+            indicatorCycleState = reconciled
+        }
+    }
+
+    /// B2.6 §1.4: 点击主图区域推进一档主图轮播（全叠加 → 单指标 → 裸K → 全叠加），跨面板同步。
+    public func cycleMainIndicator() {
+        reconcileIndicatorCycleState()
+        var next = indicatorCycleState
+        next.advanceMain(config: chartIndicatorConfig)
+        if indicatorCycleState != next {
+            indicatorCycleState = next
+        }
+    }
+
+    /// B2.6 §1.4: 点击第 `configuredSlotIndex` 个配置的副图槽位推进其自选列表轮播，跨面板同步。
+    public func cycleSubChartIndicator(configuredSlotIndex: Int) {
+        reconcileIndicatorCycleState()
+        var next = indicatorCycleState
+        next.advanceSubSlot(configuredSlotIndex, config: chartIndicatorConfig)
+        if indicatorCycleState != next {
+            indicatorCycleState = next
+        }
+    }
     /// 轨道 B2：非观测指标序列缓存（避免同帧/微操滑动重复全量重算）。
     @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
     public private(set) var upperPanel: PanelViewState

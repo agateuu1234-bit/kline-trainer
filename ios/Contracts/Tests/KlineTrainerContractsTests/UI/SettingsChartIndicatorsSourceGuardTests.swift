@@ -92,6 +92,7 @@ struct SettingsChartIndicatorsSourceGuardTests {
             "Sources/KlineTrainerContracts/UI/IndicatorColorPickerSection.swift",
             "Sources/KlineTrainerContracts/UI/IndicatorLineStylePicker.swift",
             "Sources/KlineTrainerContracts/UI/ChartIndicatorsOverviewView.swift",
+            "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsView.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsDetailView.swift",
             "Sources/KlineTrainerContracts/UI/SettingsChartIndicatorsMainEditor.swift",
@@ -479,6 +480,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(viewCode.contains("publicinit(settings:SettingsStore,engine:TrainingEngine?=nil)"))
         #expect(viewCode.contains("IndicatorRegistry.mainDescriptors"))
         #expect(viewCode.contains("IndicatorRegistry.subChartDescriptors"))
+        #expect(viewCode.contains(".onMove"))
+        #expect(viewCode.contains("mainOrder"))
         #expect(viewCode.contains("GeometryReader"))
         #expect(viewCode.contains("520"))
         #expect(viewCode.contains("176"))
@@ -491,6 +494,7 @@ struct SettingsChartIndicatorsSourceGuardTests {
         let detailCode = try squeezed(detailPath)
         #expect(detailRaw.contains("指标说明 / 公式含义"))
         #expect(detailRaw.contains("恢复默认"))
+        #expect(detailRaw.contains("第 3、4 副图仅在竖屏单屏及大屏下显示"))
         #expect(detailCode.contains("descriptor.summary"))
         #expect(detailCode.contains("resetMainIndicator"))
         #expect(detailCode.contains("resetSubChartIndicator"))
@@ -555,8 +559,13 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(!overviewCode.contains("inFlightSaveTask"))
         #expect(overviewRaw.contains("纯裸 K 模式"))
         #expect(overviewRaw.contains("管理全部指标与参数"))
+        let subSlotPath = "Sources/KlineTrainerContracts/UI/ChartIndicatorsSubSlotSection.swift"
+        let subSlotRaw = try rawText(subSlotPath)
+        let subSlotCode = try squeezed(subSlotPath)
+        #expect(subSlotRaw.contains("第 3、4 副图仅在竖屏单屏及大屏下显示"))
+        #expect(subSlotCode.contains(".onMove"))
         let filterTabBody = try Self.sliceBetween(
-            overviewCode,
+            subSlotCode,
             start: "funcfilterTabButton(",
             end: "funcsubChartChipButton("
         )

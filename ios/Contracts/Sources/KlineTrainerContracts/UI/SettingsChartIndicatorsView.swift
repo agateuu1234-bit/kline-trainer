@@ -146,24 +146,57 @@ private extension SettingsChartIndicatorsView {
     }
 
     func leftIndicatorList(width: CGFloat, isWide: Bool) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                sectionHeader(isWide ? "主图指标 (13)" : "主图 13")
-                ForEach(IndicatorRegistry.mainDescriptors) { descriptor in
+        List {
+            Section {
+                ForEach(orderedMainDescriptors) { descriptor in
                     leftRowButton(for: descriptor, isWide: isWide)
+                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 6 : 2))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .deleteDisabled(true)
                 }
+                .onMove { source, destination in
+                    guard isEditingEnabled else { return }
+                    applyDraftChange {
+                        var order = $0.main.mainOrder
+                        order.move(fromOffsets: source, toOffset: destination)
+                        $0.main.mainOrder = order
+                    }
+                }
+            } header: {
+                sectionHeader(isWide ? "主图 13 (可拖排)" : "主图 13")
+            }
 
-                sectionHeader(isWide ? "副图指标 (22)" : "副图 22")
-                    .padding(.top, 8)
+            Section {
                 ForEach(IndicatorRegistry.subChartDescriptors) { descriptor in
                     leftRowButton(for: descriptor, isWide: isWide)
+                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 6 : 2))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .moveDisabled(true)
+                        .deleteDisabled(true)
                 }
+            } header: {
+                sectionHeader(isWide ? "副图指标 (22)" : "副图 22")
             }
-            .padding(.vertical, 8)
-            .padding(.horizontal, isWide ? 8 : 4)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        #if canImport(UIKit)
+        .environment(\.editMode, .constant(.active))
+        #endif
         .frame(width: width)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme).opacity(0.65))
+    }
+
+    var orderedMainDescriptors: [IndicatorDescriptor] {
+        let byType: [MainIndicatorType: IndicatorDescriptor] = Dictionary(
+            uniqueKeysWithValues: IndicatorRegistry.mainDescriptors.compactMap { descriptor in
+                guard case .main(let mainType) = descriptor.id else { return nil }
+                return (mainType, descriptor)
+            }
+        )
+        return draftConfig.main.mainOrder.compactMap { byType[$0] }
     }
 
     func sectionHeader(_ title: String) -> some View {
@@ -197,15 +230,11 @@ private extension SettingsChartIndicatorsView {
             let active = !draftConfig.main.nakedMode && draftConfig.main.isMainEnabled(mainType)
             return (active, nil)
         case .subChart(let subType):
-            let in1 = draftConfig.subChart1 == subType
-            let in2 = draftConfig.subChart2 == subType
-            let badge: String? = switch (in1, in2) {
-            case (true, true): "1·2"
-            case (true, false): "1"
-            case (false, true): "2"
-            case (false, false): nil
+            let slots = ChartIndicatorConfig.normalizeSubChartSlots(draftConfig.subChartSlots)
+            let matching = slots.enumerated().compactMap { idx, slot in
+                slot.items.contains(subType) ? "\(idx + 1)" : nil
             }
-            return (in1 || in2, badge)
+            return (!matching.isEmpty, matching.isEmpty ? nil : matching.joined(separator: "·"))
         }
     }
 

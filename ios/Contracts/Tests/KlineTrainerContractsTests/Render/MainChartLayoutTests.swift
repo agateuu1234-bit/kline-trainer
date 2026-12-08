@@ -59,12 +59,12 @@ struct MainChartLayoutCandleTests {
         #expect(s.wickBottom == CGPoint(x: 0, y: 570))
     }
 
-    @Test("平盘 doji：实体高度=1/displayScale（最小 1 设备像素）")
+    @Test("平盘 doji：实体高度=1.0pt（全分辨率清晰一致）")
     func dojiMinBody() {
         let candles = [mc(0, open: 10, high: 12, low: 8, close: 10)]
         let s = MainChartLayout.candleShapes(for: candles[0..<1], mapper: makeMapper(count: 1))[0]
         #expect(s.isUp == true)
-        #expect(s.bodyRect.height == 0.5)
+        #expect(s.bodyRect.height == 1.0)
     }
 
     @Test("slice 起始下标对齐 viewport.startIndex（第二根 x=10）")

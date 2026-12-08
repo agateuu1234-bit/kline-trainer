@@ -37,6 +37,7 @@ struct IndicatorCoWBox<Value: Equatable & Hashable & Sendable>: Equatable, Hasha
 
 struct MainChartIndicatorStorage: Equatable, Hashable, Codable, Sendable {
     var nakedMode: Bool
+    var mainOrder: [MainIndicatorType]
     var maLines: [MovingAverageLineConfig]
     var emaLines: [MovingAverageLineConfig]
     var wmaLines: [MovingAverageLineConfig]
@@ -50,6 +51,66 @@ struct MainChartIndicatorStorage: Equatable, Hashable, Codable, Sendable {
     var dc: DCConfig
     var env: ENVConfig
     var vwap: VWAPConfig
+
+    enum CodingKeys: String, CodingKey {
+        case nakedMode, mainOrder, maLines, emaLines, wmaLines, temaLines, hmaLines
+        case boll, bbi, sar, superTrend, kc, dc, env, vwap
+    }
+
+    init(
+        nakedMode: Bool,
+        mainOrder: [MainIndicatorType] = MainIndicatorType.allCases,
+        maLines: [MovingAverageLineConfig],
+        emaLines: [MovingAverageLineConfig],
+        wmaLines: [MovingAverageLineConfig],
+        temaLines: [MovingAverageLineConfig],
+        hmaLines: [MovingAverageLineConfig],
+        boll: BOLLConfig,
+        bbi: BBIConfig,
+        sar: SARConfig,
+        superTrend: SuperTrendConfig,
+        kc: KCConfig,
+        dc: DCConfig,
+        env: ENVConfig,
+        vwap: VWAPConfig
+    ) {
+        self.nakedMode = nakedMode
+        self.mainOrder = MainChartIndicatorConfig.normalizeMainOrder(mainOrder)
+        self.maLines = maLines
+        self.emaLines = emaLines
+        self.wmaLines = wmaLines
+        self.temaLines = temaLines
+        self.hmaLines = hmaLines
+        self.boll = boll
+        self.bbi = bbi
+        self.sar = sar
+        self.superTrend = superTrend
+        self.kc = kc
+        self.dc = dc
+        self.env = env
+        self.vwap = vwap
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nakedMode = try c.decode(Bool.self, forKey: .nakedMode)
+        mainOrder = MainChartIndicatorConfig.normalizeMainOrder(
+            (try c.decodeIfPresent([MainIndicatorType].self, forKey: .mainOrder)) ?? MainIndicatorType.allCases
+        )
+        maLines = try c.decode([MovingAverageLineConfig].self, forKey: .maLines)
+        emaLines = try c.decode([MovingAverageLineConfig].self, forKey: .emaLines)
+        wmaLines = try c.decode([MovingAverageLineConfig].self, forKey: .wmaLines)
+        temaLines = try c.decode([MovingAverageLineConfig].self, forKey: .temaLines)
+        hmaLines = try c.decode([MovingAverageLineConfig].self, forKey: .hmaLines)
+        boll = try c.decode(BOLLConfig.self, forKey: .boll)
+        bbi = try c.decode(BBIConfig.self, forKey: .bbi)
+        sar = try c.decode(SARConfig.self, forKey: .sar)
+        superTrend = try c.decode(SuperTrendConfig.self, forKey: .superTrend)
+        kc = try c.decode(KCConfig.self, forKey: .kc)
+        dc = try c.decode(DCConfig.self, forKey: .dc)
+        env = try c.decode(ENVConfig.self, forKey: .env)
+        vwap = try c.decode(VWAPConfig.self, forKey: .vwap)
+    }
 }
 
 struct SubChartIndicatorStorage: Equatable, Hashable, Codable, Sendable {
@@ -89,6 +150,11 @@ extension MainChartIndicatorConfig {
     public var nakedMode: Bool {
         get { box.value.nakedMode }
         set { box.value.nakedMode = newValue }
+    }
+
+    public var mainOrder: [MainIndicatorType] {
+        get { box.value.mainOrder }
+        set { box.value.mainOrder = MainChartIndicatorConfig.normalizeMainOrder(newValue) }
     }
 
     public var maLines: [MovingAverageLineConfig] {

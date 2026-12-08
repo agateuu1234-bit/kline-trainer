@@ -47,21 +47,29 @@ public enum RenderStateBuilder {
     public static func make(engine: TrainingEngine, panel: PanelId, bounds: CGRect,
                             crosshair: CGPoint? = nil,
                             isMainLegendExpanded: Bool = false,
-                            topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod) -> KLineRenderState {
+                            topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
+                            maxVisibleSubCharts: Int? = nil) -> KLineRenderState {
         let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
         let tick = engine.tick.globalTickIndex
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
-        let config = engine.chartIndicatorConfig.normalized()
-        let frames = ChartPanelFrames.split(in: bounds, subChartCount: config.subChartCount)
+        let config = engine.effectiveChartIndicatorConfig
+        let capacityLimit = maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
+            paneMode: engine.paneMode,
+            orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
+            formFactor: .compactPhone
+        )
+        let visibleSubCount = min(config.subChartCount, max(0, capacityLimit))
+        let frames = ChartPanelFrames.split(in: bounds, subChartCount: visibleSubCount)
         let stageInput = IndicatorStageInput(
             engine: engine, panel: panel, panelState: panelState, candles: candles,
             tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
             config: config, frames: frames, crosshair: crosshair,
             isMainLegendExpanded: isMainLegendExpanded,
-            topBarStyle: topBarStyle
+            topBarStyle: topBarStyle,
+            maxVisibleSubCharts: capacityLimit
         )
         guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
         let slice = stage.slice
