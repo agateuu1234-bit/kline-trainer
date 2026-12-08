@@ -155,39 +155,10 @@ public enum SessionPeriodPlanner {
             )
         }
 
-        // Legacy v1.19 resume (`isResume == true && savedPending == nil`)
-        let targetPair = PeriodPair(upper: fallbackUpper, lower: fallbackLower)
-        let commonAvailable = availableOrder(from: PeriodPaneConfig.commonPreset, allCandles: allCandles)
-        let order: [Period]
-        if adjacentPairs(from: configAvailable).contains(targetPair) {
-            order = configAvailable
-        } else if adjacentPairs(from: commonAvailable).contains(targetPair) {
-            order = commonAvailable
-        } else {
-            order = commonAvailable
-        }
-
-        let upperHasData = !(allCandles[fallbackUpper] ?? []).isEmpty
-        let lowerHasData = !(allCandles[fallbackLower] ?? []).isEmpty
-        if order.count >= 2 && upperHasData && lowerHasData {
-            let state = SessionPeriodPaneState(
-                periodOrder: order,
-                paneMode: .dual,
-                activePanel: .lower,
-                singlePaneReturnSide: .lower
-            )
-            return (state, fallbackUpper, fallbackLower)
-        }
-        return reconcileAfterOrderChange(
-            newOrder: order,
-            currentState: SessionPeriodPaneState(
-                periodOrder: order,
-                paneMode: .dual,
-                activePanel: .lower,
-                singlePaneReturnSide: .lower
-            ),
-            upper: upperHasData ? fallbackUpper : (order.first ?? fallbackUpper),
-            lower: lowerHasData ? fallbackLower : (order.last ?? fallbackLower),
+        return resolveLegacyV119Resume(
+            configAvailable: configAvailable,
+            fallbackUpper: fallbackUpper,
+            fallbackLower: fallbackLower,
             allCandles: allCandles
         )
     }
@@ -269,7 +240,7 @@ public enum SessionPeriodPlanner {
                 firstAvailable: firstAvailable,
                 upper: upper,
                 lower: lower,
-                singlePaneReturnSide: currentState.singlePaneReturnSide
+                currentState: currentState
             )
         case .dual:
             return reconcileDualPane(
@@ -277,19 +248,52 @@ public enum SessionPeriodPlanner {
                 firstAvailable: firstAvailable,
                 upper: upper,
                 lower: lower,
-                activePanel: currentState.activePanel,
-                singlePaneReturnSide: currentState.singlePaneReturnSide
+                currentState: currentState
             )
         }
     }
+}
 
-    private static func reconcileSinglePane(
+private extension SessionPeriodPlanner {
+    static func resolveLegacyV119Resume(
+        configAvailable: [Period],
+        fallbackUpper: Period,
+        fallbackLower: Period,
+        allCandles: [Period: [KLineCandle]]
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let targetPair = PeriodPair(upper: fallbackUpper, lower: fallbackLower)
+        let commonAvailable = availableOrder(from: PeriodPaneConfig.commonPreset, allCandles: allCandles)
+        let order = adjacentPairs(from: configAvailable).contains(targetPair)
+            ? configAvailable
+            : commonAvailable
+
+        let upperHasData = !(allCandles[fallbackUpper] ?? []).isEmpty
+        let lowerHasData = !(allCandles[fallbackLower] ?? []).isEmpty
+        let state = SessionPeriodPaneState(
+            periodOrder: order,
+            paneMode: .dual,
+            activePanel: .lower,
+            singlePaneReturnSide: .lower
+        )
+        if order.count >= 2 && upperHasData && lowerHasData {
+            return (state, fallbackUpper, fallbackLower)
+        }
+        return reconcileAfterOrderChange(
+            newOrder: order,
+            currentState: state,
+            upper: upperHasData ? fallbackUpper : (order.first ?? fallbackUpper),
+            lower: lowerHasData ? fallbackLower : (order.last ?? fallbackLower),
+            allCandles: allCandles
+        )
+    }
+
+    static func reconcileSinglePane(
         side: PanelId,
         available: [Period],
         firstAvailable: Period,
         upper: Period,
         lower: Period,
-        singlePaneReturnSide: PanelId
+        currentState: SessionPeriodPaneState
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         let currentRaw = (side == .upper) ? upper : lower
         let resolvedVisible = available.contains(currentRaw) ? currentRaw : firstAvailable
@@ -303,35 +307,33 @@ public enum SessionPeriodPlanner {
             periodOrder: available,
             paneMode: .single(side),
             activePanel: side,
-            singlePaneReturnSide: singlePaneReturnSide
+            singlePaneReturnSide: currentState.singlePaneReturnSide
         )
         return (state, resolvedUpper, resolvedLower)
     }
 
-    private static func reconcileDualPane(
+    static func reconcileDualPane(
         available: [Period],
         firstAvailable: Period,
         upper: Period,
         lower: Period,
-        activePanel: PanelId,
-        singlePaneReturnSide: PanelId
+        currentState: SessionPeriodPaneState
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         let pairs = adjacentPairs(from: available)
-        let currentPair = PeriodPair(upper: upper, lower: lower)
-        if pairs.contains(currentPair) {
+        if pairs.contains(PeriodPair(upper: upper, lower: lower)) {
             let state = SessionPeriodPaneState(
                 periodOrder: available,
                 paneMode: .dual,
-                activePanel: activePanel,
-                singlePaneReturnSide: singlePaneReturnSide
+                activePanel: currentState.activePanel,
+                singlePaneReturnSide: currentState.singlePaneReturnSide
             )
             return (state, upper, lower)
         }
-        let activeRaw = (activePanel == .upper) ? upper : lower
+        let activeRaw = (currentState.activePanel == .upper) ? upper : lower
         let anchorPeriod = available.contains(activeRaw) ? activeRaw : firstAvailable
         if let repaired = pairForReturningToDual(
             currentPeriod: anchorPeriod,
-            preferredSide: activePanel,
+            preferredSide: currentState.activePanel,
             order: available
         ) {
             let state = SessionPeriodPaneState(
@@ -351,18 +353,30 @@ public enum SessionPeriodPlanner {
         return (state, available[0], available[1])
     }
 
-    private static func resolveFreshSession(
+    static func pickFreshDualPair(desired: PeriodPair, from pairs: [PeriodPair]) -> PeriodPair {
+        if pairs.contains(desired) {
+            return desired
+        }
+        return pairs.first(where: { $0.upper == desired.upper })
+            ?? pairs.first(where: { $0.lower == desired.lower })
+            ?? pairs.first(where: { $0.upper == desired.lower || $0.lower == desired.upper })
+            ?? pairs[0]
+    }
+
+    static func resolveFreshSession(
         config: PeriodPaneConfig,
         available: [Period],
         fallbackUpper: Period,
         fallbackLower: Period
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         guard let first = available.first else {
+            let isSingle = config.defaultPaneMode == .single
+            let active: PanelId = isSingle ? .upper : .lower
             let state = SessionPeriodPaneState(
                 periodOrder: config.enabledOrder,
-                paneMode: .dual,
-                activePanel: .lower,
-                singlePaneReturnSide: .lower
+                paneMode: isSingle ? .single(.upper) : .dual,
+                activePanel: active,
+                singlePaneReturnSide: active
             )
             return (state, fallbackUpper, fallbackLower)
         }
@@ -375,32 +389,16 @@ public enum SessionPeriodPlanner {
             )
             return (state, first, first)
         }
-
         switch config.defaultPaneMode {
         case .dual:
-            let pairs = adjacentPairs(from: available)
-            let chosenPair: PeriodPair
-            if pairs.contains(config.defaultDualPair) {
-                chosenPair = config.defaultDualPair
-            } else if let matchUpper = pairs.first(where: { $0.upper == config.defaultDualPair.upper }) {
-                chosenPair = matchUpper
-            } else if let matchLower = pairs.first(where: { $0.lower == config.defaultDualPair.lower }) {
-                chosenPair = matchLower
-            } else if let matchEither = pairs.first(where: {
-                $0.upper == config.defaultDualPair.lower || $0.lower == config.defaultDualPair.upper
-            }) {
-                chosenPair = matchEither
-            } else {
-                chosenPair = pairs[0]
-            }
+            let pair = pickFreshDualPair(desired: config.defaultDualPair, from: adjacentPairs(from: available))
             let state = SessionPeriodPaneState(
                 periodOrder: available,
                 paneMode: .dual,
                 activePanel: .lower,
                 singlePaneReturnSide: .lower
             )
-            return (state, chosenPair.upper, chosenPair.lower)
-
+            return (state, pair.upper, pair.lower)
         case .single:
             let target = available.contains(config.defaultSinglePeriod)
                 ? config.defaultSinglePeriod

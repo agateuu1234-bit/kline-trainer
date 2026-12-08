@@ -335,4 +335,49 @@ struct PeriodPanePersistenceTests {
         try db.deleteArchivedEpoch(id: ep1.id)
         #expect(try countSidecar(PendingPeriodStateSidecar.keyReplayState) == 0)
     }
+
+    @Test("SessionPeriodPaneState roundtrips cleanly across pending_training/pending_replay and ignores extra layoutMode key")
+    func layoutModeSidecarRoundtripAndLegacyDecode() throws {
+        let dbURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
+        let db = try DefaultAppDB(dbPath: dbURL)
+        let rawQueue = try AppDBFixture.openRaw(at: dbURL)
+
+        let singleState = SessionPeriodPaneState(
+            periodOrder: [.m15, .m60, .daily],
+            paneMode: .single(.lower),
+            activePanel: .lower,
+            singlePaneReturnSide: .lower
+        )
+        try db.savePending(try makePendingTraining(sessionKey: "lm-1", periodPaneState: singleState))
+        #expect(try db.loadPending()?.periodPaneState == singleState)
+
+        let recId = try insertEpochRecord(db: db)
+        try db.saveReplay(try makePendingReplay(recordId: recId, startedAt: 42, periodPaneState: singleState))
+        #expect(try db.loadReplay()?.periodPaneState == singleState)
+
+        // Envelope containing deprecated layoutMode field decodes safely into 4-field state
+        let legacyEnvelopeJSON = """
+        {
+          "sessionKey": "lm-1",
+          "startedAt": 100,
+          "state": {
+            "periodOrder": ["\(Period.m15.rawValue)", "\(Period.m60.rawValue)"],
+            "paneMode": {"kind": "single", "panel": "upper"},
+            "activePanel": "upper",
+            "singlePaneReturnSide": "upper",
+            "layoutMode": "single"
+          }
+        }
+        """
+        try rawQueue.write { rawDB in
+            try rawDB.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [PendingPeriodStateSidecar.keyTrainingState, legacyEnvelopeJSON]
+            )
+        }
+        let decodedLegacy = try db.loadPending()?.periodPaneState
+        #expect(decodedLegacy?.paneMode == .single(.upper))
+        #expect(decodedLegacy?.periodOrder == [.m15, .m60])
+    }
 }

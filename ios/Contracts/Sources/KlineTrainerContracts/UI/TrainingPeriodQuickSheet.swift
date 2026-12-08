@@ -4,12 +4,6 @@
 import Foundation
 
 public enum TrainingPeriodQuickSheetContent {
-    public enum Preset: Equatable, Sendable {
-        case smallToLarge
-        case largeToSmall
-        case allAvailable
-        case commonPreset
-    }
 
     public static func disabledAvailablePeriods(
         enabledOrder: [Period],
@@ -49,33 +43,6 @@ public enum TrainingPeriodQuickSheetContent {
         var next = availableEnabled
         next.append(period)
         return (next, nil)
-    }
-
-    public static func applyPreset(
-        _ preset: Preset,
-        enabledOrder: [Period],
-        availableInSet: Set<Period>
-    ) -> [Period] {
-        let enabledSet = Set(enabledOrder)
-        let candidate: [Period]
-        switch preset {
-        case .smallToLarge:
-            candidate = PeriodPaneConfig.allPeriodsSmallToLarge.filter {
-                enabledSet.contains($0) && availableInSet.contains($0)
-            }
-        case .largeToSmall:
-            candidate = PeriodPaneConfig.allPeriodsLargeToSmall.filter {
-                enabledSet.contains($0) && availableInSet.contains($0)
-            }
-        case .allAvailable:
-            candidate = PeriodPaneConfig.allPeriodsSmallToLarge.filter { availableInSet.contains($0) }
-        case .commonPreset:
-            candidate = PeriodPaneConfig.commonPreset.filter { availableInSet.contains($0) }
-        }
-        if candidate.isEmpty {
-            return PeriodPaneConfig.allPeriodsSmallToLarge.filter { availableInSet.contains($0) }
-        }
-        return candidate
     }
 
     public static func moveEnabled(
@@ -118,121 +85,12 @@ public struct TrainingPeriodQuickSheet: View {
     public var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    HStack(spacing: 8) {
-                        Button("小→大") {
-                            applyOrder(TrainingPeriodQuickSheetContent.applyPreset(
-                                .smallToLarge,
-                                enabledOrder: engine.sessionPeriodOrder,
-                                availableInSet: availableSet
-                            ))
-                        }
-                        Button("大→小") {
-                            applyOrder(TrainingPeriodQuickSheetContent.applyPreset(
-                                .largeToSmall,
-                                enabledOrder: engine.sessionPeriodOrder,
-                                availableInSet: availableSet
-                            ))
-                        }
-                        Button("全可用") {
-                            applyOrder(TrainingPeriodQuickSheetContent.applyPreset(
-                                .allAvailable,
-                                enabledOrder: engine.sessionPeriodOrder,
-                                availableInSet: availableSet
-                            ))
-                        }
-                        Button("常用") {
-                            applyOrder(TrainingPeriodQuickSheetContent.applyPreset(
-                                .commonPreset,
-                                enabledOrder: engine.sessionPeriodOrder,
-                                availableInSet: availableSet
-                            ))
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .moveDisabled(true)
-                    .deleteDisabled(true)
-
-                    ForEach(Array(engine.sessionPeriodOrder.enumerated()), id: \.element) { index, period in
-                        HStack(spacing: 10) {
-                            Text("\(index + 1)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 18, alignment: .leading)
-                            Text(period.shortLabel)
-                            Spacer()
-                            Button {
-                                let res = TrainingPeriodQuickSheetContent.togglePeriod(
-                                    period,
-                                    enabledOrder: engine.sessionPeriodOrder,
-                                    availableInSet: availableSet
-                                )
-                                if let message = res.toastMessage {
-                                    presentToast(message)
-                                } else {
-                                    applyOrder(res.nextOrder)
-                                }
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .foregroundStyle(.red.opacity(0.8))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .deleteDisabled(true)
-                    }
-                    .onMove { source, destination in
-                        let moved = TrainingPeriodQuickSheetContent.moveEnabled(
-                            fromOffsets: source,
-                            toOffset: destination,
-                            enabledOrder: engine.sessionPeriodOrder
-                        )
-                        applyOrder(moved)
-                    }
-
-                    let disabledAvailable = TrainingPeriodQuickSheetContent.disabledAvailablePeriods(
-                        enabledOrder: engine.sessionPeriodOrder,
-                        availableInSet: availableSet
-                    )
-                    ForEach(disabledAvailable, id: \.self) { period in
-                        HStack {
-                            Text(period.shortLabel)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("启用") {
-                                let res = TrainingPeriodQuickSheetContent.togglePeriod(
-                                    period,
-                                    enabledOrder: engine.sessionPeriodOrder,
-                                    availableInSet: availableSet
-                                )
-                                if let message = res.toastMessage {
-                                    presentToast(message)
-                                } else {
-                                    applyOrder(res.nextOrder)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        .moveDisabled(true)
-                        .deleteDisabled(true)
-                    }
-
-                    let missing = TrainingPeriodQuickSheetContent.unavailablePeriods(availableInSet: availableSet)
-                    ForEach(missing, id: \.self) { period in
-                        HStack {
-                            Text(period.shortLabel)
-                                .foregroundStyle(.tertiary)
-                            Spacer()
-                            Text("当前训练组无数据")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .moveDisabled(true)
-                        .deleteDisabled(true)
-                    }
-                } header: {
-                    Text("仅本局生效 · 不影响全局")
+                enabledSection
+                if !disabledAvailablePeriods.isEmpty {
+                    disabledSection
+                }
+                if !unavailablePeriods.isEmpty {
+                    unavailableSection
                 }
             }
             .navigationTitle("本局周期设置")
@@ -240,35 +98,7 @@ public struct TrainingPeriodQuickSheet: View {
             .environment(\.editMode, .constant(.active))
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                #if canImport(UIKit)
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("恢复全局") {
-                        engine.resetSessionPeriodOrderToGlobal(globalConfig)
-                        presentToast("已恢复全局周期设置")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-                #else
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("恢复全局") {
-                        engine.resetSessionPeriodOrderToGlobal(globalConfig)
-                        presentToast("已恢复全局周期设置")
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-                #endif
-            }
+            .toolbar { sheetToolbar }
         }
         .toastOverlay(toast.message)
         .presentationDetents([.medium, .large])
@@ -277,12 +107,145 @@ public struct TrainingPeriodQuickSheet: View {
         }
     }
 
+    private var enabledSection: some View {
+        let rowIDs = engine.sessionPeriodOrder.map { PeriodListRowID(bucket: .enabled, period: $0) }
+        return Section {
+            ForEach(rowIDs, id: \.self) { rowID in
+                let displayIndex = (engine.sessionPeriodOrder.firstIndex(of: rowID.period) ?? 0) + 1
+                HStack(spacing: 10) {
+                    Text("\(displayIndex)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, alignment: .leading)
+                    Text(rowID.period.shortLabel)
+                    Spacer()
+                    Button {
+                        togglePeriod(rowID.period)
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundStyle(.red.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .deleteDisabled(true)
+            }
+            .onMove { source, destination in
+                let moved = TrainingPeriodQuickSheetContent.moveEnabled(
+                    fromOffsets: source,
+                    toOffset: destination,
+                    enabledOrder: engine.sessionPeriodOrder
+                )
+                applyOrder(moved)
+            }
+        } header: {
+            Text("已启用周期 · 仅本局生效")
+        }
+    }
+
+    private var disabledSection: some View {
+        let rowIDs = disabledAvailablePeriods.map { PeriodListRowID(bucket: .disabled, period: $0) }
+        return Section("未启用周期") {
+            ForEach(rowIDs, id: \.self) { rowID in
+                HStack {
+                    Text(rowID.period.shortLabel)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("启用") {
+                        togglePeriod(rowID.period)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .moveDisabled(true)
+                .deleteDisabled(true)
+            }
+        }
+    }
+
+    private var unavailableSection: some View {
+        let rowIDs = unavailablePeriods.map { PeriodListRowID(bucket: .unavailable, period: $0) }
+        return Section("当前训练组无数据") {
+            ForEach(rowIDs, id: \.self) { rowID in
+                HStack {
+                    Text(rowID.period.shortLabel)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Text("当前训练组无数据")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .moveDisabled(true)
+                .deleteDisabled(true)
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var sheetToolbar: some ToolbarContent {
+        #if canImport(UIKit)
+        ToolbarItem(placement: .topBarLeading) {
+            Button("恢复全局") {
+                resetToGlobal()
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("完成") {
+                dismiss()
+            }
+            .fontWeight(.semibold)
+        }
+        #else
+        ToolbarItem(placement: .cancellationAction) {
+            Button("恢复全局") {
+                resetToGlobal()
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("完成") {
+                dismiss()
+            }
+            .fontWeight(.semibold)
+        }
+        #endif
+    }
+
+    private var disabledAvailablePeriods: [Period] {
+        TrainingPeriodQuickSheetContent.disabledAvailablePeriods(
+            enabledOrder: engine.sessionPeriodOrder,
+            availableInSet: availableSet
+        )
+    }
+
+    private var unavailablePeriods: [Period] {
+        TrainingPeriodQuickSheetContent.unavailablePeriods(availableInSet: availableSet)
+    }
+
     private var availableSet: Set<Period> {
         engine.availablePeriodsInCurrentSet
     }
 
+    private func togglePeriod(_ period: Period) {
+        let res = TrainingPeriodQuickSheetContent.togglePeriod(
+            period,
+            enabledOrder: engine.sessionPeriodOrder,
+            availableInSet: availableSet
+        )
+        if let message = res.toastMessage {
+            presentToast(message)
+        } else {
+            applyOrder(res.nextOrder)
+        }
+    }
+
+    private func resetToGlobal() {
+        engine.resetSessionPeriodOrderToGlobal(globalConfig)
+        onFlushAutosave()
+        presentToast("已恢复全局周期设置")
+    }
+
     private func applyOrder(_ order: [Period]) {
         engine.applySessionPeriodOrder(order)
+        onFlushAutosave()
     }
 
     private func presentToast(_ message: String) {

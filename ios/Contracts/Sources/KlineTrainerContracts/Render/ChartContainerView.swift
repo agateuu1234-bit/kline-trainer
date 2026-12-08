@@ -103,7 +103,11 @@ public struct ChartContainerView: UIViewRepresentable {
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
         private var topBarStyle: MainLegendTopBarStyle {
-            onTogglePane != nil ? .fusedLeadingPeriodTrailingToggle : .legacyTrailingPeriod
+            guard onTogglePane != nil else { return .legacyTrailingPeriod }
+            if let engine, engine.paneMode != .dual {
+                return .legendOnly
+            }
+            return .fusedLeadingPeriodTrailingToggle
         }
         var arbiterForTesting: ChartGestureArbiter { arbiter }
 
@@ -127,7 +131,8 @@ public struct ChartContainerView: UIViewRepresentable {
             self.onTogglePane = onTogglePane
             self.onActivatePanel = onActivatePanel
             view.panel = panel                                    // Wave 3 13c-R1：draw 区间归属上/下
-            view.showsFusedTopBar = (onTogglePane != nil)
+            view.showsFusedTopBar = (topBarStyle == .fusedLeadingPeriodTrailingToggle)
+            view.showsLegacyPeriodBadge = (topBarStyle == .legacyTrailingPeriod)
             view.paneDisplayMode = engine.paneMode
             view.isPanelActive = (engine.activePanel == panel)
             // RFC-C 跨面板互斥 + RFC-E tap-anywhere 对称退出（纯函数决策，含 standalone 黏滞持久性门控）。

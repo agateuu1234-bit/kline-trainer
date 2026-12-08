@@ -163,5 +163,37 @@ struct FusedTopBarUIKitTests {
         upperC.arbiterForTesting.handleTapForTesting(at: nearBottomMain)
         #expect(engine.drawingSession.pendingAnchorPanel != .lower)
     }
+
+    @Test("D1.5: Single-pane switches KLineView to .legendOnly (hiding legacy badge) & keeps vertical swipe active")
+    func singlePaneLegendOnlyAndVerticalSwipeGate() throws {
+        var toggled = false
+        let (engine, view, coord) = makeFusedSetup(
+            panel: .upper,
+            config: makeOverflowConfig(),
+            onTogglePane: { toggled = true }
+        )
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: { toggled = true })
+        coord.rebuildRenderState(bounds: panelBounds)
+
+        #expect(view.showsFusedTopBar == false)
+        #expect(view.showsLegacyPeriodBadge == false)
+        let legend = try #require(view.renderState.indicatorLegend)
+        #expect(legend.topBarRect == .zero)
+        #expect(legend.toggleIconRect == .zero)
+
+        // Unified single-pane keeps vertical swipe active in both directions
+        let zoomedBefore = engine.upperPanel.period
+        coord.arbiterForTesting.onVerticalSwipe?(.up)
+        #expect(engine.upperPanel.period != zoomedBefore)
+        coord.arbiterForTesting.onVerticalSwipe?(.down)
+        #expect(engine.upperPanel.period == zoomedBefore)
+
+        // Legend tap in single-pane expands legacy overflow drawer and must not fire onTogglePane
+        #expect(legend.hasMainOverflow == true)
+        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.mainHitRect.midX, y: legend.mainHitRect.midY))
+        #expect(coord.isMainLegendExpanded == true)
+        #expect(toggled == false)
+    }
 }
 #endif

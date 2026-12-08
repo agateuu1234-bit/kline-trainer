@@ -65,14 +65,40 @@ struct TrainingEngineDragDampingTests {
         #expect(abs(e.upperPanel.offset - ob.maxOffset * 0.5) < 1e-6)   // 1:1
     }
 
-    @Test("最新边硬钳无给（单边 killer）：往最新边推 → 恒 0、反向立即响应、永不 <0")
-    func newestEdgeHardClamp() {
+    @Test("最新边对称阻尼：负向拖过 0 按 RubberBand 压缩，反拉可连续回到界内")
+    func newestEdgeSymmetricRubberBandAndUnwind() {
         let (e, _) = Self.makeEngine()
-        e.beginPan(panel: .upper)                               // 起于 offset 0（autoTracking tick=150 → 0）
-        e.applyPanOffset(deltaPixels: -500, renderBounds: Self.bounds, panel: .upper)  // 往最新边硬推
-        #expect(e.upperPanel.offset == 0)                      // 硬钳 0，不给
-        e.applyPanOffset(deltaPixels: 200, renderBounds: Self.bounds, panel: .upper)   // 立即反向
-        #expect(abs(e.upperPanel.offset - 200) < 1e-6)         // 无死区，立即响应到 200（raw=max(0,-500)+200=200）
+        let mainW: CGFloat = 800
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: -500, renderBounds: Self.bounds, panel: .upper)
+        let expected = -RubberBand.damp(over: 500, dimension: mainW)
+        #expect(abs(e.upperPanel.offset - expected) < 1e-6)
+        #expect(e.upperPanel.offset < 0 && e.upperPanel.offset > -500)
+        e.applyPanOffset(deltaPixels: 700, renderBounds: Self.bounds, panel: .upper)
+        #expect(abs(e.upperPanel.offset - 200) < 1e-6)
+    }
+
+    @Test("endPan 从右侧负 overscroll 松手(v=0) 与内向甩(v>0) → 均弹回 0 且不过冲进 2px")
+    func endPanFromRightOverscrollSpringsBackToZero() {
+        let (e1, f1) = Self.makeEngine()
+        e1.beginPan(panel: .upper)
+        e1.applyPanOffset(deltaPixels: -600, renderBounds: Self.bounds, panel: .upper)
+        #expect(e1.upperPanel.offset < 0)
+        e1.endPan(velocity: 0, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<300 { _ = f1().last?.fire(1.0 / 60.0) }
+        #expect(abs(e1.upperPanel.offset) < 1e-6)
+
+        let (e2, f2) = Self.makeEngine()
+        e2.beginPan(panel: .upper)
+        e2.applyPanOffset(deltaPixels: -600, renderBounds: Self.bounds, panel: .upper)
+        e2.endPan(velocity: 2000, renderBounds: Self.bounds, panel: .upper)
+        var maxSeen = e2.upperPanel.offset
+        for _ in 0..<300 {
+            _ = f2().last?.fire(1.0 / 60.0)
+            maxSeen = max(maxSeen, e2.upperPanel.offset)
+        }
+        #expect(abs(e2.upperPanel.offset) < 1e-6)
+        #expect(maxSeen <= 2.0)
     }
 
     @Test("无滚动空间硬钳（E6）：maxOffset==0 → 任意 drag 恒 0")
@@ -83,6 +109,9 @@ struct TrainingEngineDragDampingTests {
         e.beginPan(panel: .upper)
         e.applyPanOffset(deltaPixels: 500, renderBounds: Self.bounds, panel: .upper)
         #expect(e.upperPanel.offset == 0)                      // 不给
+        // tick 增到有滚动空间后反向拖动不得存在 dead zone
+        e.applyPanOffset(deltaPixels: -500, renderBounds: Self.bounds, panel: .upper)
+        #expect(e.upperPanel.offset == 0)
     }
 
     @Test("endPan 从 overscroll 慢松手（v=0）→ 启动弹簧回 maxOffset（非 no-op strand）D3 killer")
@@ -149,5 +178,35 @@ struct TrainingEngineDragDampingTests {
         let after = e.upperPanel.offset
         e.applyPanOffset(deltaPixels: 0, renderBounds: narrow, panel: .upper)
         #expect(abs(e.upperPanel.offset - after) < 1e-6)
+    }
+
+    @Test("属性测试：任意负 offset × tick × 缩放下，双屏视口末根严格 ≤ currentIdx（0 未来 K 线泄露）")
+    func propertyRightOverscrollZeroFutureLeakageAcrossTicksAndZooms() throws {
+        let closes = Array(repeating: 10.0, count: 200)
+        let allCandles = TrainingEngineActionsTests.m3Candles(closes)
+        let ticks = [0, 15, 79, 80, 120, 150, 199]
+        let zooms = [20, 40, 80, 160]
+        let negOffsets: [CGFloat] = [-1, -25, -180, -600]
+        let cs = try #require(allCandles[.m3])
+        for t in ticks {
+            let e = TrainingEngine(
+                flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 199),
+                allCandles: allCandles, maxTick: 199, initialTick: t,
+                initialCapital: 100_000, initialCashBalance: 100_000,
+                initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+                decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+            e.recordRenderBounds(Self.bounds, panel: .upper)
+            e.recordRenderBounds(Self.bounds, panel: .lower)
+            e.beginPan(panel: .upper)
+            e.applyPanOffset(deltaPixels: -500, renderBounds: Self.bounds, panel: .upper)
+            #expect(e.lowerPanel.offset >= 0)
+            for vc in zooms {
+                for neg in negOffsets {
+                    let ps = PanelViewState(period: .m3, interactionMode: .freeScrolling, visibleCount: vc, offset: neg, revision: 0)
+                    let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: t, bounds: Self.bounds)
+                    #expect(vp.startIndex + vp.visibleCount - 1 <= t)
+                }
+            }
+        }
     }
 }

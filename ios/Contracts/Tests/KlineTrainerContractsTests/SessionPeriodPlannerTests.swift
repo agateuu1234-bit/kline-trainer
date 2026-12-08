@@ -212,4 +212,81 @@ struct SessionPeriodPlannerTests {
             allCandles: v2Candles
         ) == nil)
     }
+
+    @Test("SessionPeriodPaneState ignores extra legacy layoutMode JSON key and roundtrips .single")
+    func sessionPeriodPaneStateLayoutModeCodableAndLegacyFallback() throws {
+        let extraKeyJSON = Data("""
+        {
+          "periodOrder": ["\(Period.m60.rawValue)", "\(Period.daily.rawValue)"],
+          "paneMode": {"kind": "single", "panel": "lower"},
+          "activePanel": "lower",
+          "singlePaneReturnSide": "lower",
+          "layoutMode": "single"
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(SessionPeriodPaneState.self, from: extraKeyJSON)
+        #expect(decoded.periodOrder == [.m60, .daily])
+        #expect(decoded.paneMode == .single(.lower))
+        #expect(decoded.activePanel == .lower)
+        #expect(decoded.singlePaneReturnSide == .lower)
+
+        let singleState = SessionPeriodPaneState(
+            periodOrder: [.m15, .m60],
+            paneMode: .single(.upper),
+            activePanel: .upper,
+            singlePaneReturnSide: .upper
+        )
+        let roundtripped = try JSONDecoder().decode(
+            SessionPeriodPaneState.self,
+            from: try JSONEncoder().encode(singleState)
+        )
+        #expect(roundtripped == singleState)
+    }
+
+    @Test("resolveInitialSessionState opens .single when default is single, forces .single when <2 available, and handles empty available")
+    func resolveInitialSessionStateLayoutModeMatrix() {
+        let singleDefaultCfg = PeriodPaneConfig(
+            enabledOrder: [.m15, .m60, .daily],
+            defaultPaneMode: .single,
+            defaultDualPair: PeriodPair(upper: .m15, lower: .m60),
+            defaultSinglePeriod: .m60
+        )
+        let freshSingle = SessionPeriodPlanner.resolveInitialSessionState(
+            config: singleDefaultCfg,
+            allCandles: v2Candles,
+            savedPending: nil,
+            isResume: false,
+            fallbackUpper: .m15,
+            fallbackLower: .m60
+        )
+        #expect(freshSingle.state.paneMode == .single(.upper))
+        #expect(freshSingle.upper == .m60)
+        #expect(freshSingle.lower == .daily)
+
+        let forcedSingle = SessionPeriodPlanner.resolveInitialSessionState(
+            config: PeriodPaneConfig.default,
+            allCandles: makeCandles([.daily]),
+            savedPending: SessionPeriodPaneState(
+                periodOrder: [.daily],
+                paneMode: .dual,
+                activePanel: .upper,
+                singlePaneReturnSide: .upper
+            ),
+            isResume: true,
+            fallbackUpper: .daily,
+            fallbackLower: .daily
+        )
+        #expect(forcedSingle.state.paneMode == .single(.upper))
+        #expect(forcedSingle.upper == .daily)
+
+        let emptyFresh = SessionPeriodPlanner.resolveInitialSessionState(
+            config: singleDefaultCfg,
+            allCandles: [:],
+            savedPending: nil,
+            isResume: false,
+            fallbackUpper: .m60,
+            fallbackLower: .daily
+        )
+        #expect(emptyFresh.state.paneMode == .single(emptyFresh.state.activePanel))
+    }
 }

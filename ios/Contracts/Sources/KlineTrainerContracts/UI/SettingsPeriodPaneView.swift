@@ -1,15 +1,25 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPeriodPaneView.swift
-// D1：全局「周期与单双屏」设置页与平台无关纯辅助函数。
+// D1：全局「周期与视图」设置页与平台无关纯辅助函数。
 
 import Foundation
 
-public enum SettingsPeriodPaneContent {
-    public enum QuickPreset: Equatable, Sendable {
-        case smallToLarge
-        case largeToSmall
-        case allNine
-        case commonPreset
+public struct PeriodListRowID: Hashable, Sendable {
+    public enum Bucket: String, Hashable, Sendable {
+        case enabled
+        case disabled
+        case unavailable
     }
+
+    public let bucket: Bucket
+    public let period: Period
+
+    public init(bucket: Bucket, period: Period) {
+        self.bucket = bucket
+        self.period = period
+    }
+}
+
+public enum SettingsPeriodPaneContent {
 
     public static func pairLabel(_ pair: PeriodPair) -> String {
         "\(pair.upper.shortLabel) / \(pair.lower.shortLabel)"
@@ -54,25 +64,6 @@ public enum SettingsPeriodPaneContent {
         return (reconciled.config, reconciled.fallbackNotice)
     }
 
-    public static func applyPreset(
-        _ preset: QuickPreset,
-        to config: PeriodPaneConfig
-    ) -> (config: PeriodPaneConfig, toastMessage: String?) {
-        let previous = config.normalized()
-        var candidate = previous
-        switch preset {
-        case .smallToLarge:
-            candidate = previous.sortedSmallToLarge()
-        case .largeToSmall:
-            candidate = previous.sortedLargeToSmall()
-        case .allNine:
-            candidate = previous.resetAllNine()
-        case .commonPreset:
-            candidate = previous.resetCommonPreset()
-        }
-        let reconciled = PeriodPaneConfig.reconcile(afterEditing: previous, candidate: candidate)
-        return (reconciled.config, reconciled.fallbackNotice)
-    }
 }
 
 import SwiftUI
@@ -89,82 +80,16 @@ public struct SettingsPeriodPaneView: View {
 
     public var body: some View {
         Form {
-            Section {
-                presetStrip
-                ForEach(Array(config.enabledOrder.enumerated()), id: \.element) { index, period in
-                    HStack(spacing: 10) {
-                        Text("\(index + 1)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18, alignment: .leading)
-                        Text(period.shortLabel)
-                            .font(.body)
-                        Spacer()
-                        Button {
-                            applyOutcome(SettingsPeriodPaneContent.togglePeriod(period, in: config))
-                        } label: {
-                            Image(systemName: "minus.circle.fill")
-                                .foregroundStyle(.red.opacity(0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("移除 \(period.shortLabel)")
-                    }
-                    .deleteDisabled(true)
-                }
-                .onMove { source, destination in
-                    applyOutcome(SettingsPeriodPaneContent.moveEnabled(
-                        fromOffsets: source, toOffset: destination, in: config
-                    ))
-                }
-
-                let disabled = SettingsPeriodPaneContent.disabledPeriods(for: config)
-                ForEach(disabled, id: \.self) { period in
-                    HStack {
-                        Text(period.shortLabel)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("启用") {
-                            applyOutcome(SettingsPeriodPaneContent.togglePeriod(period, in: config))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .moveDisabled(true)
-                    .deleteDisabled(true)
-                }
-            } header: {
-                Text("周期启用与顺序")
-            } footer: {
-                Text("拖动右侧手柄即可排序；双击双屏或单指上下滑将严格按此顺序切换。")
+            enabledSection
+            if !disabledPeriods.isEmpty {
+                disabledSection
             }
-
-            Section("开局默认形态与周期") {
-                Picker("开局默认形态", selection: paneModeBinding) {
-                    Text("双屏（推荐）").tag(DefaultPaneMode.dual)
-                    Text("单屏").tag(DefaultPaneMode.single)
-                }
-                .pickerStyle(.segmented)
-
-                switch config.defaultPaneMode {
-                case .dual:
-                    Picker("默认双屏组合", selection: dualPairBinding) {
-                        ForEach(config.adjacentPairs, id: \.self) { pair in
-                            Text(SettingsPeriodPaneContent.pairLabel(pair)).tag(pair)
-                        }
-                    }
-                case .single:
-                    Picker("默认单屏周期", selection: singlePeriodBinding) {
-                        ForEach(config.enabledOrder, id: \.self) { period in
-                            Text(period.shortLabel).tag(period)
-                        }
-                    }
-                }
-            }
+            defaultModeSection
         }
         #if canImport(UIKit)
         .environment(\.editMode, .constant(.active))
         #endif
-        .navigationTitle("周期与单双屏")
+        .navigationTitle("周期与视图")
         .toastOverlay(toast.message)
         .onChange(of: settings.settings.periodPaneConfig) { _, latest in
             let norm = latest.normalized()
@@ -174,27 +99,91 @@ public struct SettingsPeriodPaneView: View {
         }
     }
 
-    private var presetStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Button("小→大") {
-                    applyOutcome(SettingsPeriodPaneContent.applyPreset(.smallToLarge, to: config))
+    private var disabledPeriods: [Period] {
+        SettingsPeriodPaneContent.disabledPeriods(for: config)
+    }
+
+    private var enabledSection: some View {
+        let rowIDs = config.enabledOrder.map { PeriodListRowID(bucket: .enabled, period: $0) }
+        return Section {
+            ForEach(rowIDs, id: \.self) { rowID in
+                let displayIndex = (config.enabledOrder.firstIndex(of: rowID.period) ?? 0) + 1
+                HStack(spacing: 10) {
+                    Text("\(displayIndex)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, alignment: .leading)
+                    Text(rowID.period.shortLabel)
+                        .font(.body)
+                    Spacer()
+                    Button {
+                        applyOutcome(SettingsPeriodPaneContent.togglePeriod(rowID.period, in: config))
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundStyle(.red.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("移除 \(rowID.period.shortLabel)")
                 }
-                Button("大→小") {
-                    applyOutcome(SettingsPeriodPaneContent.applyPreset(.largeToSmall, to: config))
+                .deleteDisabled(true)
+            }
+            .onMove { source, destination in
+                applyOutcome(SettingsPeriodPaneContent.moveEnabled(
+                    fromOffsets: source,
+                    toOffset: destination,
+                    in: config
+                ))
+            }
+        } header: {
+            Text("周期启用与顺序")
+        } footer: {
+            Text("拖动右侧手柄即可排序；双屏上下滑及单屏横排周期条将按此顺序排列。")
+        }
+    }
+
+    private var disabledSection: some View {
+        let rowIDs = disabledPeriods.map { PeriodListRowID(bucket: .disabled, period: $0) }
+        return Section("未启用周期") {
+            ForEach(rowIDs, id: \.self) { rowID in
+                HStack {
+                    Text(rowID.period.shortLabel)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("启用") {
+                        applyOutcome(SettingsPeriodPaneContent.togglePeriod(rowID.period, in: config))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                Button("全 9 周期") {
-                    applyOutcome(SettingsPeriodPaneContent.applyPreset(.allNine, to: config))
+                .moveDisabled(true)
+                .deleteDisabled(true)
+            }
+        }
+    }
+
+    private var defaultModeSection: some View {
+        Section("开局默认形态与周期") {
+            Picker("开局默认形态", selection: paneModeBinding) {
+                Text("双屏（推荐）").tag(DefaultPaneMode.dual)
+                Text("单屏").tag(DefaultPaneMode.single)
+            }
+            .pickerStyle(.segmented)
+
+            switch config.defaultPaneMode {
+            case .dual:
+                Picker("默认双屏组合", selection: dualPairBinding) {
+                    ForEach(config.adjacentPairs, id: \.self) { pair in
+                        Text(SettingsPeriodPaneContent.pairLabel(pair)).tag(pair)
+                    }
                 }
-                Button("常用预设") {
-                    applyOutcome(SettingsPeriodPaneContent.applyPreset(.commonPreset, to: config))
+            case .single:
+                Picker("默认单屏周期", selection: singlePeriodBinding) {
+                    ForEach(config.enabledOrder, id: \.self) { period in
+                        Text(period.shortLabel).tag(period)
+                    }
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
-        .moveDisabled(true)
-        .deleteDisabled(true)
     }
 
     private var paneModeBinding: Binding<DefaultPaneMode> {

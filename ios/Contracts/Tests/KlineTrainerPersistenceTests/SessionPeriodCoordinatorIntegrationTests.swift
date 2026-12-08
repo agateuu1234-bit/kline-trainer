@@ -274,5 +274,42 @@ struct SessionPeriodCoordinatorIntegrationTests {
         #expect(v2Periods.contains(engine.lowerPanel.period))
         await coord.endSession()
     }
+
+    @Test("D1.5: Replay persists single-pane bar period selection and resumes without mutating global")
+    func replayAndNormal_singlePanePersistsWithoutGlobalWriteback() async throws {
+        let (url, db) = try makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let settings = SettingsStore(settingsDAO: db)
+        let globalBefore = PeriodPaneConfig(
+            enabledOrder: [.m3, .m15, .m60, .daily],
+            defaultPaneMode: .dual,
+            defaultDualPair: PeriodPair(upper: .m15, lower: .m60),
+            defaultSinglePeriod: .m60
+        )
+        try await settings.update { $0.periodPaneConfig = globalBefore }
+
+        let coord = makeCoordinator(db: db, settings: settings)
+        let recId = try seedFinishedRecord(db: db)
+        let replayEngine = try await coord.replay(recordId: recId)
+        #expect(replayEngine.paneMode == .dual)
+
+        #expect(replayEngine.togglePaneMode(for: .lower) == .switched(.single(.lower)))
+        replayEngine.selectSinglePanePeriod(.daily)
+        #expect(replayEngine.visibleSinglePanePeriod == .daily)
+        try await coord.saveProgress(engine: replayEngine)
+        #expect(try db.loadReplay()?.periodPaneState?.paneMode == .single(.lower))
+        #expect(settings.settings.periodPaneConfig == globalBefore)
+
+        await coord.endSession()
+        let resumedReplay = try #require(try await coord.resumePendingReplay(recordId: recId))
+        #expect(resumedReplay.paneMode == .single(.lower))
+        #expect(resumedReplay.visibleSinglePanePeriod == .daily)
+        #expect(resumedReplay.togglePaneMode(for: .lower) == .switched(.dual))
+        resumedReplay.resetSessionPeriodOrderToGlobal(globalBefore)
+        #expect(resumedReplay.paneMode == .dual)
+        #expect(resumedReplay.upperPanel.period == .m15)
+        #expect(resumedReplay.lowerPanel.period == .m60)
+        await coord.endSession()
+    }
 }
 #endif

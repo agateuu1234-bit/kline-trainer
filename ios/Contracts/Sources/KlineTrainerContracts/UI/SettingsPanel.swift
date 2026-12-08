@@ -260,11 +260,18 @@ public struct SettingsPanel: View {
                 SettingsChartIndicatorsEntryRow(settings: dependencies.settings)
             }
             NavigationLink(value: SettingsRoute.periodPane) {
-                HStack {
-                    Text("周期与单双屏")
+                HStack(spacing: 10) {
+                    SettingsRowBadge(
+                        systemName: "timer",
+                        color: HomeSurfaceTheme.accentColor(for: colorScheme)
+                    )
+                    Text("周期与视图")
                     Spacer()
                     Text(SettingsPeriodPaneContent.summarySubtitle(for: dependencies.settings.settings.periodPaneConfig))
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
         }

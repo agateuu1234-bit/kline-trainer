@@ -82,11 +82,12 @@ extension IndicatorLegendLayout {
                 expandedMaxHeight: expandedMaxHeight
             )
         }
+        let effectiveHasPeriodLabel = (topBarStyle == .legendOnly) ? false : hasPeriodLabel
         return resolveLegacyMainBand(
             items: items,
             mainFrame: mainFrame,
             expanded: expanded,
-            hasPeriodLabel: hasPeriodLabel,
+            hasPeriodLabel: effectiveHasPeriodLabel,
             expandedMaxHeight: expandedMaxHeight
         )
     }
