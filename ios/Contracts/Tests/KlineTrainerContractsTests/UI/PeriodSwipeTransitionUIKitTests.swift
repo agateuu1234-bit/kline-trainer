@@ -386,5 +386,38 @@ struct PeriodSwipeTransitionUIKitTests {
         #expect(capturedSwipes.first?.1 == -620)
         #expect(arbiter.lastVerticalSwipeVelocityY == 0)
     }
+
+    @Test("ChartContainerView.Coordinator incoming preview respects regular size class sub-chart capacity parity")
+    func incomingPreviewRespectsRegularSizeClassCapacityParity() throws {
+        let engine = makeMultiPeriodEngine()
+        var subConfig = ChartIndicatorConfig.default
+        subConfig.setSubChartSlot(0, items: [.vol])
+        subConfig.setSubChartSlot(1, items: [.macd])
+        subConfig.setSubChartSlot(2, items: [.rsi])
+        subConfig.setSubChartSlot(3, items: [.kdj])
+        engine.chartIndicatorConfig = subConfig
+
+        let klineView = KLineView(frame: CGRect(x: 0, y: 0, width: 800, height: 300))
+        #expect(klineView.traitCollection.horizontalSizeClass == .regular)
+        #expect(klineView.traitCollection.verticalSizeClass == .regular)
+
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        let coord = ChartContainerView.Coordinator(panel: .lower, engine: engine)
+        coord.sync(panel: .lower, engine: engine, view: klineView, periodSwipeController: controller)
+        coord.rebuildRenderState(bounds: klineView.bounds)
+
+        #expect(klineView.renderState.subCharts.count == 4)
+        let previewState = try #require(coord.makeIncomingPreviewState(period: .daily, templatePanel: .lower))
+        #expect(previewState.subCharts.count == 4)
+
+        let compactPreview = RenderStateBuilder.makePeriodPreview(
+            engine: engine,
+            period: .daily,
+            templatePanel: .lower,
+            bounds: klineView.bounds,
+            maxVisibleSubCharts: 2
+        )
+        #expect(compactPreview.subCharts.count == 2)
+    }
 }
 #endif

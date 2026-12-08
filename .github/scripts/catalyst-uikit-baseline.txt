@@ -188,3 +188,4 @@ PeriodSwipeTransitionController snapshot registration does not trigger Observati
 updateDrag cancels active mid-flight transition when a new drag starts on changed phase
 incoming preview snapshot caches once per drag direction, clears on direction flip, and completes cancel snap-back cleanly
 ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY and RenderStateBuilder.makePeriodPreview is read-only
+ChartContainerView.Coordinator incoming preview respects regular size class sub-chart capacity parity

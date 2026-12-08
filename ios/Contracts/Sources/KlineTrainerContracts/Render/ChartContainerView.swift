@@ -520,16 +520,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 return Self.rasterizeKLineView(view)
             }
             controller?.registerIncomingPreviewProvider(for: panel) { [weak self, weak view] previewPeriod, templatePanel in
-                guard let self, let engine = self.engine, let view,
-                      view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-                let previewState = RenderStateBuilder.makePeriodPreview(
-                    engine: engine,
-                    period: previewPeriod,
-                    templatePanel: templatePanel,
-                    bounds: view.bounds,
-                    topBarStyle: self.topBarStyle
-                )
-                guard previewState != .empty else { return nil }
+                guard let self, let view,
+                      let previewState = self.makeIncomingPreviewState(period: previewPeriod, templatePanel: templatePanel),
+                      previewState != .empty else { return nil }
                 let offscreen = KLineView(frame: view.bounds)
                 offscreen.panel = templatePanel
                 offscreen.showsFusedTopBar = view.showsFusedTopBar
@@ -540,6 +533,19 @@ public struct ChartContainerView: UIViewRepresentable {
                 offscreen.renderState = previewState
                 return Self.rasterizeKLineView(offscreen)
             }
+        }
+
+        internal func makeIncomingPreviewState(period previewPeriod: Period, templatePanel: PanelId) -> KLineRenderState? {
+            guard let engine, let view, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+            let maxVisibleSubs = currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
+            return RenderStateBuilder.makePeriodPreview(
+                engine: engine,
+                period: previewPeriod,
+                templatePanel: templatePanel,
+                bounds: view.bounds,
+                topBarStyle: topBarStyle,
+                maxVisibleSubCharts: maxVisibleSubs
+            )
         }
 
         private static func rasterizeKLineView(_ view: KLineView) -> UIImage? {

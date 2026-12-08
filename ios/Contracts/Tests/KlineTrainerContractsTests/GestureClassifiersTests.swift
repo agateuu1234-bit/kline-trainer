@@ -368,8 +368,8 @@ struct SingleFingerVerticalSwipeTests {
         #expect(began.periodSwipe == nil)
     }
 
-    // 松手净竖移 >= 阈值(40) → 发竖滑切周期；上滑(y<0)=up、下滑(y>0)=down
-    @Test("松手净竖移 >= 40 → 切周期；上滑 up / 下滑 down")
+    // 松手净竖移 >= 阈值(36) → 发竖滑切周期；上滑(y<0)=up、下滑(y>0)=down
+    @Test("松手净竖移 >= 36 → 切周期；上滑 up / 下滑 down")
     func endedAboveThresholdSwitches() {
         // 上滑：y = -50
         let up = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -50), velocityX: 0,
