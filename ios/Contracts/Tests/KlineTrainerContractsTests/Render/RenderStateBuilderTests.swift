@@ -374,20 +374,22 @@ struct RenderStateBuilderTests {
         }
     }
 
-    @Test("offsetBounds.bounceEdges 不变量：有滚动空间双边可弹 [.min, .max]，无滚动空间 []")
+    @Test("offsetBounds.bounceEdges 不变量：有效正几何双边可弹 [.min, .max]，退化空几何 []")
     func offsetBounds_bothEdgesBounceWhenScrollableAndZeroRoomStaysHardClamped() {
         let w = ChartPanelFrames.split(in: Self.bounds).mainChart.width
         for tickIdx in [0, 5, 79, 80, 150, 199] {
             for vc in [0, 40, 80, 160] {
                 let b = RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: vc,
                                                         candleCount: 200, currentIdx: tickIdx)
-                let hasRoom = b.maxOffset > b.minOffset
-                #expect(b.bounceEdges == (hasRoom ? [.min, .max] : []), "tick=\(tickIdx) vc=\(vc)：[.min, .max] iff 有滚动空间")
+                #expect(b.bounceEdges == [.min, .max], "tick=\(tickIdx) vc=\(vc)：所有有效非空正几何均支持双边回弹")
             }
         }
+        #expect(RenderStateBuilder.offsetBounds(mainFrameWidth: 0, rawVisible: 80, candleCount: 200, currentIdx: 150).bounceEdges.isEmpty)
+        #expect(RenderStateBuilder.offsetBounds(mainFrameWidth: .nan, rawVisible: 80, candleCount: 200, currentIdx: 150).bounceEdges.isEmpty)
+        #expect(RenderStateBuilder.offsetBounds(mainFrameWidth: w, rawVisible: 80, candleCount: 0, currentIdx: 0).bounceEdges.isEmpty)
     }
 
-    @Test("offsetBounds 退化：count<=visibleCount(无滚动空间) → upperBound==0, min/max 同号无区间")
+    @Test("offsetBounds 退化：count<=visibleCount(无滚动空间) → upperBound==0, min/max 为 [0, 0] 且允许双边回弹")
     func offsetBounds_degenerate() {
         // count=30 < target=80 → step=800/84; currentIdx=29 → baseStartIndex=29-79=-50 → upperBound=0
         let b = RenderStateBuilder.offsetBounds(
@@ -396,7 +398,7 @@ struct RenderStateBuilderTests {
         #expect(b.maxOffset == 0)
         #expect(b.minOffset == 0)
         #expect(abs(b.candleStep - CGFloat(800) / 84) < 1e-9)
-        #expect(b.bounceEdges.isEmpty)
+        #expect(b.bounceEdges == [.min, .max])
     }
 
     // codex R3（branch-diff）：空 candle（candleCount==0 → visibleCount==0）须退化 [0,0]，**不依赖 caller 传的 currentIdx**。
@@ -415,8 +417,8 @@ struct RenderStateBuilderTests {
     }
 
     // reveal D5：早 tick currentIdx=10 → baseStartIndex=10−79=−69 → upperBound=max(0,−69)=0 → offsetBounds=[0,0]
-    // （无滚动空间：已显最旧 candles[0..]，前向不可越 currentIdx=禁前窥）。区别于旧 true-motion-range [-1890,-690]（codex R2-H 旧解，reveal 后失效）。
-    @Test("offsetBounds 早 tick（reveal D5 + B1）：base<0 → [0,0]，任意 offset 仍右对齐且锁最新根")
+    // 静止锁右对齐基线（offset==0），非零 offset 渲染双边对称弹性偏移且严守禁前窥（slice 末根 ≤ 10）。
+    @Test("offsetBounds 早 tick（reveal D5 + B1）：base<0 → [0,0]，双边可弹且非零 offset 对称平移不前窥")
     func offsetBounds_earlyTickNoScrollRoom() {
         let w = ChartPanelFrames.split(in: Self.bounds).mainChart.width
         let expectedStep = w / 84
@@ -425,16 +427,22 @@ struct RenderStateBuilderTests {
         #expect(b.maxOffset == 0)
         #expect(b.minOffset == 0)
         #expect(abs(b.candleStep - expectedStep) < 1e-9)
-        #expect(b.bounceEdges.isEmpty)
+        #expect(b.bounceEdges == [.min, .max])
         let cs = Self.candles(period: .m3, count: 200)
+        let zero = RenderStateBuilder.makeViewport(
+            panelState: Self.panel(offset: 0), candles: cs, tick: 10, bounds: Self.bounds)
+        #expect(zero.startIndex == 0)
+        #expect(abs(zero.pixelShift - expectedShift) < 1e-9)
         let pos = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: 100), candles: cs, tick: 10, bounds: Self.bounds)
         #expect(pos.startIndex == 0)
-        #expect(abs(pos.pixelShift - expectedShift) < 1e-9)
+        #expect(pos.startIndex + pos.visibleCount - 1 <= 10)
+        #expect(abs(pos.pixelShift - (expectedShift + 100)) < 1e-9)
         let neg = RenderStateBuilder.makeViewport(
             panelState: Self.panel(offset: -100), candles: cs, tick: 10, bounds: Self.bounds)
         #expect(neg.startIndex == 0)
-        #expect(abs(neg.pixelShift - expectedShift) < 1e-9)
+        #expect(neg.startIndex + neg.visibleCount - 1 <= 10)
+        #expect(abs(neg.pixelShift - (expectedShift - 100)) < 1e-9)
     }
 
     @Test("offsetBounds span==roundTripEdge(upperBound, step)（reveal D5 + B1）")
@@ -531,15 +539,23 @@ struct RenderStateBuilderTests {
         #expect(abs(vp.pixelShift - (margin + 35 - CGFloat(wholeShift) * step)) < 1e-6)
     }
 
-    @Test("B4 早 tick upperBound==0：任意大 offset → rightAlign + leftMargin（硬钉，不入 overscroll 分支）")
+    @Test("B4 早 tick upperBound==0：offset==0 锁右对齐基线，非零 offset 对称弹性偏移且 0 未来泄露")
     func b4EarlyTickPinned() {
-        let vp = RenderStateBuilder.makeViewport(
-            panelState: Self.panel(offset: 500),
-            candles: Self.candles(period: .m3, count: 200), tick: 10, bounds: Self.bounds)
-        let step = vp.geometry.candleStep
+        let cs = Self.candles(period: .m3, count: 200)
+        let vpZero = RenderStateBuilder.makeViewport(
+            panelState: Self.panel(offset: 0), candles: cs, tick: 10, bounds: Self.bounds)
+        let step = vpZero.geometry.candleStep
         let expectedShift = (0.5 + 69) * step
+        #expect(vpZero.startIndex == 0)
+        #expect(vpZero.visibleCount == 11)
+        #expect(abs(vpZero.pixelShift - expectedShift) < 1e-6)
+
+        let vp = RenderStateBuilder.makeViewport(
+            panelState: Self.panel(offset: 500), candles: cs, tick: 10, bounds: Self.bounds)
         #expect(vp.startIndex == 0)
-        #expect(abs(vp.pixelShift - expectedShift) < 1e-6)
+        #expect(vp.visibleCount >= 1)
+        #expect(vp.startIndex + vp.visibleCount - 1 <= 10)
+        #expect(abs(vp.pixelShift - (expectedShift + 500)) < 1e-6)
     }
 
     @Test("B4 最新边（upperBound>0）：offset<0 → startIndex==upperBound + pixelShift==leftMargin+offset（对称右侧留白）")
@@ -609,10 +625,10 @@ struct RenderStateBuilderTests {
             panelState: ps, candles: Self.candles(period: .m3, count: 200),
             tick: 150, bounds: Self.bounds)
         let expectedStep = CGFloat(800) / 164
-        // baseStart=150-159=-9 → upperBound=0 → rightAlignShift=9*step, scrollShift=0 → pixelShift=9.5*step
+        // baseStart=150-159=-9 → upperBound=0 → rightAlignShift=9*step, scrollShift=15 → pixelShift=9.5*step+15
         #expect(abs(vp.geometry.candleStep - expectedStep) < 1e-9)
         #expect(vp.startIndex == 0)
-        #expect(abs(vp.pixelShift - 9.5 * expectedStep) < 1e-9)
+        #expect(abs(vp.pixelShift - (9.5 * expectedStep + 15)) < 1e-9)
         #expect(vp.visibleCount == 151)
     }
 
@@ -1838,7 +1854,7 @@ struct RenderStateBuilderB1Tests {
                 let expectedShift = leftMargin + CGFloat(target - revealedCount) * step
                 #expect(abs(vp.pixelShift - expectedShift) < 1e-6)
                 #expect(ob.minOffset == 0 && ob.maxOffset == 0)
-                #expect(ob.bounceEdges.isEmpty)
+                #expect(ob.bounceEdges == [.min, .max])
             } else {
                 #expect(vp.startIndex == sc.tick - (target - 1))
                 #expect(vp.visibleCount == target)
@@ -1859,7 +1875,7 @@ struct RenderStateBuilderB1Tests {
         }
     }
 
-    @Test("B1：少根数禁前窥与分支顺序防回归（upperBound==0 时正负 offset 均锁右安全线；空数组退化 [0,0]）")
+    @Test("B1：少根数禁前窥与弹性偏移不变量（upperBound==0 时 offset=0 锁右安全线，非零对称随 offset 平移；空数组退化 [0,0]）")
     func fewBarNoLookaheadAndBranchOrderInvariant() {
         let width: CGFloat = 840
         let bounds = CGRect(x: 0, y: 0, width: width, height: 600)
@@ -1874,8 +1890,9 @@ struct RenderStateBuilderB1Tests {
                                     visibleCount: target, offset: offset, revision: 0)
             let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: 9, bounds: bounds)
             #expect(vp.startIndex == 0)
-            #expect(vp.visibleCount == 10)
-            #expect(abs(vp.pixelShift - expectedShift) < 1e-6)
+            #expect(vp.visibleCount >= 1)
+            #expect(vp.startIndex + vp.visibleCount - 1 <= 9)
+            #expect(abs(vp.pixelShift - (expectedShift + offset)) < 1e-6)
         }
 
         // 空数组防御：即便传入非零 currentIdx 也必须退化 [0, 0]

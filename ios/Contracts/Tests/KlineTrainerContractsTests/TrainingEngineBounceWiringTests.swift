@@ -79,26 +79,42 @@ struct TrainingEngineBounceWiringTests {
         #expect(abs(e.upperPanel.offset) < 1e-6)
     }
 
-    @Test("v<0 无滚动空间（bounceEdges==[]）→ plain decel 硬钳 0，不进负越界")
-    func c1NoScrollSpaceNegativeNoOverscroll() {
+    @Test("v<0 无滚动空间（upperBound==0, bounceEdges==[.min,.max]）→ 负向弹跳后回弹归 0，0 未来泄露")
+    func c1NoScrollSpaceNegativeNoOverscroll() throws {
         let (e, fakes) = Self.makeEngine(count: 40, tick: 39)
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
-        #expect(ob.bounceEdges.isEmpty)
+        #expect(ob.minOffset == 0 && ob.maxOffset == 0)
+        #expect(ob.bounceEdges == [.min, .max])
         e.beginPan(panel: .upper)
         e.endPan(velocity: -4000, renderBounds: Self.bounds, panel: .upper)
-        for _ in 0..<240 { _ = fakes().last?.fire(1.0 / 60.0) }
+        var minSeen = e.upperPanel.offset
+        let cs = try #require(e.allCandles[.m3])
+        for _ in 0..<240 {
+            _ = fakes().last?.fire(1.0 / 60.0)
+            minSeen = min(minSeen, e.upperPanel.offset)
+            let vp = RenderStateBuilder.makeViewport(
+                panelState: e.upperPanel, candles: cs, tick: e.tick.globalTickIndex, bounds: Self.bounds)
+            #expect(vp.startIndex + vp.visibleCount - 1 <= 39)
+        }
+        #expect(minSeen < 0)
         #expect(abs(e.upperPanel.offset) < 1e-6)
     }
 
-    // §六.4 C1 killer：v>0 但无滚动空间 → plain decel + full-clamp 钳 0（不 strand 正 offset）
-    @Test("C1：v>0 无滚动空间（bounceEdges==[]）→ plain decel full-clamp 钳 0，不 strand")
+    // 无滚动空间 v>0 → 正向过冲后弹簧回 0（不 strand 正 offset）
+    @Test("C1：v>0 无滚动空间（upperBound==0, bounceEdges==[.min,.max]）→ 正向弹跳后回弹归 0，不 strand")
     func c1NoScrollSpacePositiveNoStrand() {
         let (e, fakes) = Self.makeEngine(count: 40, tick: 39)   // count<=visibleCount → base=0 → upperBound=0 → [0,0]
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
-        #expect(ob.bounceEdges.isEmpty)                              // 前提：无滚动空间
+        #expect(ob.minOffset == 0 && ob.maxOffset == 0)
+        #expect(ob.bounceEdges == [.min, .max])
         e.beginPan(panel: .upper)
         e.endPan(velocity: 4000, renderBounds: Self.bounds, panel: .upper)   // 正速
-        for _ in 0..<240 { _ = fakes().last?.fire(1.0 / 60.0) }
+        var maxSeen = e.upperPanel.offset
+        for _ in 0..<240 {
+            _ = fakes().last?.fire(1.0 / 60.0)
+            maxSeen = max(maxSeen, e.upperPanel.offset)
+        }
+        #expect(maxSeen > 0)
         #expect(abs(e.upperPanel.offset) < 1e-6)                            // 不 strand 成正值
     }
 
@@ -127,9 +143,9 @@ struct TrainingEngineBounceWiringTests {
         #expect(minSeen < -10)                                       // bounce：负向越过 minOffset==0
         #expect(abs(e2.upperPanel.offset) < 1e-6)                    // 弹回最新边 0
 
-        let (e3, f3) = Self.makeEngine(count: 40, tick: 39)          // 无滚动空间 → plain decel full clamp
+        let (e3, f3) = Self.makeEngine(count: 40, tick: 39)          // 退化零宽 → bounceEdges==[] plain decel full clamp
         e3.beginPan(panel: .upper)
-        e3.endPan(velocity: -6000, renderBounds: Self.bounds, panel: .upper)
+        e3.endPan(velocity: -6000, renderBounds: .zero, panel: .upper)
         for _ in 0..<120 { _ = f3().last?.fire(1.0 / 60.0) }
         #expect(e3.upperPanel.offset == 0)
     }
@@ -246,5 +262,29 @@ struct TrainingEngineBounceWiringTests {
         #expect(freshOb.maxOffset < ob.maxOffset)
         e.recordRenderBounds(smaller, panel: .upper)                                    // 无 animator 也须归一
         #expect(e.upperPanel.offset <= freshOb.maxOffset + 1e-6)                        // 归一新 max 355，不 strand
+    }
+
+    @Test("无滚动空间双边回弹中断：re-grab / cancelPan 均归一 0，且双面板联动无漂移")
+    func zeroScrollRoomInterruptAndLinkageNormalizeToZero() {
+        let (e, fakes) = Self.makeEngine(count: 40, tick: 39)
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: 300, renderBounds: Self.bounds, panel: .upper)
+        #expect(e.upperPanel.offset > 0)
+        #expect(abs(e.lowerPanel.offset) < 1e-6)
+        e.cancelPan(panel: .upper)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
+        #expect(abs(e.lowerPanel.offset) < 1e-6)
+
+        e.beginPan(panel: .upper)
+        e.endPan(velocity: -5000, renderBounds: Self.bounds, panel: .upper)
+        var sawNeg = false
+        for _ in 0..<30 {
+            _ = fakes().last?.fire(1.0 / 60.0)
+            if e.upperPanel.offset < -5 { sawNeg = true; break }
+        }
+        #expect(sawNeg)
+        e.beginPan(panel: .upper)
+        #expect(abs(e.upperPanel.offset) < 1e-6)
+        #expect(abs(e.lowerPanel.offset) < 1e-6)
     }
 }

@@ -143,8 +143,8 @@ import CoreGraphics
                                                        tick: tick, bounds: Self.bounds)
         let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
         let leftMargin80 = RenderStateBuilder.leftMargin(candleStep: step80)
-        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐至 W - rightMargin80
-        #expect(abs(vpBefore.pixelShift - (leftMargin80 + 79 * step80)) < 1e-6)
+        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐基线 + 弹性 offset=15
+        #expect(abs(vpBefore.pixelShift - (leftMargin80 + 79 * step80 + 15)) < 1e-6)
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 40)
@@ -232,7 +232,7 @@ import CoreGraphics
         #expect(vp.startIndex == 0 && vp.visibleCount == 10)
         #expect(abs(mapper.indexToX(9) - (width - newRightMargin)) <= 0.5 + 1e-6)
         #expect(ob.minOffset == 0 && ob.maxOffset == 0)
-        #expect(ob.bounceEdges.isEmpty)
+        #expect(ob.bounceEdges == [.min, .max])
     }
 
     @Test("B1：30 根周期从 80 放大到 20 自动解锁历史滑动且焦点 K 线对齐")
@@ -273,24 +273,53 @@ import CoreGraphics
         #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).xToIndex(fx) == 20)
     }
 
-    @Test("D1.5：最老边放大（visibleCount 减小）不跳出目标区间，最新边缩小（visibleCount 增大）钳回目标 ≥ 0")
+    @Test("D1.5：无滚动空间拖过界起手捏合自动归一；有滚动空间最老边放大/最新边缩小均钳回目标区间")
     func pinchClampsAgainstTargetZoomBoundsOnBothEdges() {
-        let (eOld, _) = TrainingEnginePinchTests.engine()
+        // 1) 无滚动空间（tick == 0）：拖入弹性越界后直接起手捏合，.began 自动归一且缩小早退不滞留越界
+        let (eZero, _) = TrainingEnginePinchTests.engine()
+        eZero.beginPan(panel: .upper)
+        eZero.applyPanOffset(deltaPixels: 15, renderBounds: Self.bounds, panel: .upper)
+        #expect(eZero.upperPanel.offset > 0)
+        eZero.applyPinch(scale: 1.0, focusX: 100, phase: .began, panel: .upper)
+        #expect(eZero.upperPanel.offset == 0)
+        eZero.applyPinch(scale: 0.5, focusX: 100, phase: .changed, panel: .upper)
+        let newObZero = RenderStateBuilder.offsetBounds(engine: eZero, panel: .upper, bounds: Self.bounds)
+        #expect(eZero.upperPanel.offset >= newObZero.minOffset - 1e-6)
+        #expect(eZero.upperPanel.offset <= newObZero.maxOffset + 1e-6)
+
+        // 2) 有滚动空间（tick == 150, 200 bars）：最老边放大（80->40）与最新边缩小（80->151）均钳在目标区间内
+        func makeMidEngine() -> TrainingEngine {
+            let maxTick = 199
+            let e = TrainingEngine(
+                flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: maxTick),
+                allCandles: TrainingEngineActionsTests.m3Candles(Array(repeating: 10, count: 200)),
+                maxTick: maxTick, initialTick: 150,
+                initialCapital: 100_000, initialCashBalance: 100_000,
+                initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+                decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+            e.recordRenderBounds(Self.bounds, panel: .upper)
+            e.recordRenderBounds(Self.bounds, panel: .lower)
+            return e
+        }
+
+        let eOld = makeMidEngine()
         let obOld = RenderStateBuilder.offsetBounds(engine: eOld, panel: .upper, bounds: Self.bounds)
         eOld.beginPan(panel: .upper)
         eOld.applyPanOffset(deltaPixels: obOld.maxOffset, renderBounds: Self.bounds, panel: .upper)
         eOld.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
         eOld.applyPinch(scale: 2.0, focusX: 400, phase: .changed, panel: .upper)
         let newObOld = RenderStateBuilder.offsetBounds(engine: eOld, panel: .upper, bounds: Self.bounds)
+        #expect(eOld.upperPanel.visibleCount == 40)
         #expect(eOld.upperPanel.offset >= newObOld.minOffset - 1e-6)
         #expect(eOld.upperPanel.offset <= newObOld.maxOffset + 1e-6)
 
-        let (eNew, _) = TrainingEnginePinchTests.engine()
+        let eNew = makeMidEngine()
         eNew.beginPan(panel: .upper)
         eNew.applyPanOffset(deltaPixels: 15, renderBounds: Self.bounds, panel: .upper)
         eNew.applyPinch(scale: 1.0, focusX: 100, phase: .began, panel: .upper)
         eNew.applyPinch(scale: 0.5, focusX: 100, phase: .changed, panel: .upper)
         let newObNew = RenderStateBuilder.offsetBounds(engine: eNew, panel: .upper, bounds: Self.bounds)
+        #expect(eNew.upperPanel.visibleCount == 151)
         #expect(eNew.upperPanel.offset >= newObNew.minOffset - 1e-6)
         #expect(eNew.upperPanel.offset <= newObNew.maxOffset + 1e-6)
     }

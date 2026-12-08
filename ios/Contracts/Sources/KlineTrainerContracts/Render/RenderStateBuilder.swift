@@ -524,28 +524,40 @@ public enum RenderStateBuilder {
     }
 
     /// bounce 接线所需的 offset 边界：`minOffset = 0`（最新边），`maxOffset = max(0, baseStartIndex)·step`（最老边）。
-    /// 当 `maxOffset > minOffset` 时，最新边与最老边均为对称阻尼弹簧边（`[.min, .max]`）；无滚动空间时为空。
+    /// 所有有效非空正几何（含无滚动空间 `upperBound == 0`）均开放双边对称阻尼弹簧边（`[.min, .max]`）；
+    /// 仅空 K 线或非有限/非正退化几何为 `[]`。
     struct OffsetBounds: Equatable, Sendable {
         let minOffset: CGFloat       // 最新边（当前 tick 处，offset 0；可对称弹簧过拖留白，0 未来 K 线泄露）
         let maxOffset: CGFloat       // 最老边（≥ minOffset）
         let candleStep: CGFloat
+        let bounceEdges: Set<Edge>
         enum Edge: Hashable, Sendable { case min, max }
-        /// 有滚动空间（max > min）时双边可弹（`[.min, .max]`）；无滚动空间时为空。
-        var bounceEdges: Set<Edge> { maxOffset > minOffset ? [.min, .max] : [] }
+
+        init(minOffset: CGFloat, maxOffset: CGFloat, candleStep: CGFloat, bounceEdges: Set<Edge>? = nil) {
+            self.minOffset = minOffset
+            self.maxOffset = maxOffset
+            self.candleStep = candleStep
+            self.bounceEdges = bounceEdges ?? ((candleStep.isFinite && candleStep > 0) ? [.min, .max] : [])
+        }
     }
 
     static func offsetBounds(mainFrameWidth: CGFloat, rawVisible: Int,
                              candleCount: Int, currentIdx: Int) -> OffsetBounds {
         let core = geometryCore(mainFrameWidth: mainFrameWidth, rawVisible: rawVisible,
                                 candleCount: candleCount, currentIdx: currentIdx)
-        // 空 candle（visibleCount==0）/ 非有限几何（NaN/inf width → NaN/inf step）/ 无滚动空间 → 单点 [0,0] 安全退化（codex R3 / R2-M / 退化）。
-        guard core.visibleCount > 0, core.candleStep.isFinite, core.candleStep > 0, core.upperBound > 0 else {
-            let safeStep = core.candleStep.isFinite ? core.candleStep : 0
-            return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: safeStep)
+        // 空 candle（visibleCount == 0）或非有限/非正几何（width <= 0 / NaN / inf）→ 退化单点 [0, 0] 且不可弹（codex R3 / R2-M / 退化）。
+        guard core.visibleCount > 0, core.candleStep.isFinite, core.candleStep > 0 else {
+            let safeStep = (core.visibleCount > 0 && core.candleStep.isFinite) ? core.candleStep : 0
+            return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: safeStep, bounceEdges: [])
+        }
+        // 无滚动空间（upperBound == 0，如少根数/早 tick/缩到最小全部在屏内）：
+        // 静止区间为 [0, 0]，但仍允许双边对称弹性回弹 [.min, .max]，避免拖动时纹丝不动像卡死。
+        guard core.upperBound > 0 else {
+            return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: core.candleStep, bounceEdges: [.min, .max])
         }
         let maxOffset = roundTripEdge(integer: core.baseStartIndex, step: core.candleStep)
         let minOffset = roundTripEdge(integer: core.baseStartIndex - core.upperBound, step: core.candleStep)
-        return OffsetBounds(minOffset: minOffset, maxOffset: maxOffset, candleStep: core.candleStep)
+        return OffsetBounds(minOffset: minOffset, maxOffset: maxOffset, candleStep: core.candleStep, bounceEdges: [.min, .max])
     }
 
     /// R1b-wire 便捷重载（D1）：从 engine 抽取 candles/tick/visibleCount + split 出 mainChart 宽，算 numeric
@@ -619,8 +631,9 @@ public enum RenderStateBuilder {
         let rightAlignShift = CGFloat(max(0, -baseStartIndex)) * candleStep
         let scrollShift: CGFloat
         if upperBound == 0 {
-            // 少根数/早 tick：无滚动空间，硬锁右对齐基线。
-            scrollShift = 0
+            // 无滚动空间（少根数/早 tick/缩到最小全在屏内）：静止锚定在右对齐基线（offset == 0），
+            // 非零 offset 渲染双边对称弹性回弹偏移，松手弹簧归 0，且 sliceEnd <= currentIdx + 1（0 未来泄露）。
+            scrollShift = panelState.offset.isFinite ? panelState.offset : 0
         } else if startIndex == upperBound {
             // 有滚动空间时的最新边：offset < 0 允许渲染对称右侧留白区（scrollShift = offset），0 未来 K 线泄露。
             scrollShift = panelState.offset < 0 ? panelState.offset : 0

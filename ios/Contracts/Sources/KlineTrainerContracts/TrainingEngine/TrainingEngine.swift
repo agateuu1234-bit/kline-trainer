@@ -1288,7 +1288,7 @@ extension TrainingEngine {
     }
 
     /// onPan `.changed`（**public** gesture API）：传渲染 `renderBounds`（engine 内部算 offset 边界）。
-    /// 有滚动空间时双边对称 RubberBand 阻尼，无滚动空间时硬钳 `[minOffset, maxOffset]` 并同步钳住 `dragRaw`。
+    /// 有效几何下双边对称 RubberBand 阻尼（含无滚动空间）；仅空/退化几何硬钳 `[minOffset, maxOffset]` 并同步钳住 `dragRaw`。
     public func applyPanOffset(deltaPixels: CGFloat, renderBounds: CGRect, panel: PanelId) {
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
         let cur = panelState(panel).offset
@@ -1322,8 +1322,8 @@ extension TrainingEngine {
         }
     }
 
-    /// onPan `.ended`：双边越界（`offset < minOffset` 或 `offset > maxOffset`）或高速甩向可弹边界时走对称弹簧回弹，
-    /// 无滚动空间时走 plain decel 硬钳。
+    /// onPan `.ended`：双边越界（`offset < minOffset` 或 `offset > maxOffset`）或朝可弹边界甩动时走对称弹簧回弹，
+    /// 仅空/退化几何（`bounceEdges.isEmpty`）走 plain decel 硬钳。
     public func endPan(velocity: CGFloat, renderBounds: CGRect, panel: PanelId) {
         setDragRaw(nil, panel: panel)
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
@@ -1370,6 +1370,15 @@ extension TrainingEngine {
         switch phase {
         case .began:
             settleDeceleration(initiatedBy: panel)   // R1b-wire D10：同 beginPan 先例，停 + 归一中途 overscroll
+            setDragRaw(nil, panel: panel)
+            let currentBounds = renderBounds(panel)
+            if currentBounds.width > 0, currentBounds.height > 0 {
+                let beforeOffset = panelState(panel).offset
+                normalizeOffsetForCurrentBounds(panel: panel)
+                if panelState(panel).offset != beforeOffset {
+                    propagateLinkage(fromLeader: panel)
+                }
+            }
             setPinchBase(seedPinchBase(scale: scale, panel: panel), panel: panel)
         case .changed:
             // R2-L1：非有限/非正 scale → 真无操作（不派发、状态零改动；防御在 engine 不在模型）
