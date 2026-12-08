@@ -1,33 +1,5 @@
 import SwiftUI
 
-private enum OverviewSubSlot: Int, CaseIterable, Identifiable {
-    case slot1 = 1
-    case slot2 = 2
-
-    var id: Int { rawValue }
-    var title: String { self == .slot1 ? "副图 1" : "副图 2" }
-}
-
-private enum OverviewSubFilter: String, CaseIterable, Identifiable {
-    case all = "全部"
-    case energy = "能量"
-    case trend = "均线"
-    case oscillator = "震荡"
-    case sentiment = "情绪"
-
-    var id: String { rawValue }
-
-    var category: IndicatorCategory? {
-        switch self {
-        case .all: return nil
-        case .energy: return .volumeEnergy
-        case .trend: return .trendMomentum
-        case .oscillator: return .oscillator
-        case .sentiment: return .sentiment
-        }
-    }
-}
-
 /// 主页设置与训练内页共用的看盘指标概览页（不含外层 NavigationStack，避免在 SettingsPanel 内嵌套栈）。
 public struct SettingsChartIndicatorsOverviewView: View {
     private let settings: SettingsStore
@@ -49,8 +21,6 @@ struct ChartIndicatorsOverviewContent: View {
 
     @State private var draftConfig: ChartIndicatorConfig = .default
     @State private var syncedNakedMode = false
-    @State private var selectedSlot: OverviewSubSlot = .slot1
-    @State private var selectedFilter: OverviewSubFilter = .all
     @State private var showResetConfirmation = false
     @State private var toast = ToastState()
     @Environment(\.colorScheme) private var colorScheme
@@ -174,7 +144,7 @@ private extension ChartIndicatorsOverviewContent {
                 }
 
                 IndicatorChipFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
-                    ForEach(IndicatorRegistry.mainDescriptors) { descriptor in
+                    ForEach(orderedMainDescriptors) { descriptor in
                         mainChipButton(for: descriptor)
                     }
                 }
@@ -183,51 +153,23 @@ private extension ChartIndicatorsOverviewContent {
         }
     }
 
-    var subChartChipsCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("副图槽位（\(draftConfig.subChartCount) 个）")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Spacer()
-                    Text(draftConfig.layoutRatioSummary())
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
-                }
-
-                Picker("副图槽位", selection: $selectedSlot) {
-                    ForEach(OverviewSubSlot.allCases) { slot in
-                        let current = slot == .slot1 ? draftConfig.subChart1 : draftConfig.subChart2
-                        Text("\(slot.title): \(current.shortTitle)").tag(slot)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(OverviewSubFilter.allCases) { filter in
-                            filterTabButton(filter)
-                        }
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        subChartChipButton(title: "关闭(无)", targetType: .none)
-                        ForEach(filteredSubDescriptors) { descriptor in
-                            if case .subChart(let subType) = descriptor.id {
-                                subChartChipButton(title: descriptor.shortTitle, targetType: subType)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
+    var orderedMainDescriptors: [IndicatorDescriptor] {
+        let byType: [MainIndicatorType: IndicatorDescriptor] = Dictionary(
+            uniqueKeysWithValues: IndicatorRegistry.mainDescriptors.compactMap { descriptor in
+                guard case .main(let mainType) = descriptor.id else { return nil }
+                return (mainType, descriptor)
             }
-        }
+        )
+        return draftConfig.main.mainOrder.compactMap { byType[$0] }
+    }
+
+    var subChartChipsCard: some View {
+        ChartIndicatorsSubSlotSection(
+            config: draftConfig,
+            subDescriptors: IndicatorRegistry.subChartDescriptors,
+            isEditingEnabled: isEditingEnabled,
+            onMutate: { updateConfig($0) }
+        )
     }
 
     var manageAllLinkCard: some View {
@@ -247,17 +189,6 @@ private extension ChartIndicatorsOverviewContent {
             }
         }
         .buttonStyle(.plain)
-    }
-
-    var filteredSubDescriptors: [IndicatorDescriptor] {
-        guard let category = selectedFilter.category else {
-            return IndicatorRegistry.subChartDescriptors
-        }
-        return IndicatorRegistry.subChartDescriptors.filter { $0.category == category }
-    }
-
-    var activeSlotType: SubChartIndicatorType {
-        selectedSlot == .slot1 ? draftConfig.subChart1 : draftConfig.subChart2
     }
 
     @ViewBuilder
@@ -287,51 +218,6 @@ private extension ChartIndicatorsOverviewContent {
             .disabled(!isEditingEnabled)
             .accessibilityLabel(descriptor.displayName)
         }
-    }
-
-    func filterTabButton(_ filter: OverviewSubFilter) -> some View {
-        let selected = selectedFilter == filter
-        return Button {
-            selectedFilter = filter
-        } label: {
-            Text(filter.rawValue)
-                .font(.system(size: 11.5, weight: selected ? .bold : .medium))
-                .foregroundStyle(
-                    selected
-                        ? HomeSurfaceTheme.accentColor(for: colorScheme)
-                        : HomeSurfaceTheme.secondaryText(for: colorScheme)
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    selected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
-                    in: Capsule()
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    func subChartChipButton(title: String, targetType: SubChartIndicatorType) -> some View {
-        let active = activeSlotType == targetType
-        return Button {
-            updateConfig {
-                if selectedSlot == .slot1 {
-                    $0.subChart1 = targetType
-                } else {
-                    $0.subChart2 = targetType
-                }
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 12, weight: active ? .bold : .medium))
-                .foregroundStyle(chipForeground(active: active))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(chipBackground(active: active), in: Capsule())
-                .overlay(Capsule().stroke(chipBorder(active: active), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEditingEnabled)
     }
 
     func chipForeground(active: Bool) -> Color {
