@@ -188,91 +188,6 @@ public enum RenderStateBuilder {
             selectedDrawingIsReadOnly: selectedDrawingIsReadOnly)
     }
 
-    /// 只读离屏邻周期预览渲染态：不写入 `engine` 与 `indicatorCache`，用于竖滑跟手过程中无缝展示即将入场的周期面板。
-    @MainActor
-    public static func makePeriodPreview(
-        engine: TrainingEngine,
-        period: Period,
-        templatePanel: PanelId,
-        bounds: CGRect,
-        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
-        maxVisibleSubCharts: Int? = nil
-    ) -> KLineRenderState {
-        let templateState = (templatePanel == .upper) ? engine.upperPanel : engine.lowerPanel
-        let panelState = PanelViewState(
-            period: period,
-            interactionMode: .autoTracking,
-            visibleCount: templateState.visibleCount,
-            offset: 0,
-            revision: 0
-        )
-        let candles = engine.allCandles[period] ?? []
-        guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
-        let tick = engine.tick.globalTickIndex
-        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
-        guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
-        let config = engine.effectiveChartIndicatorConfig
-        let capacityLimit = maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
-            paneMode: engine.paneMode,
-            orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
-            formFactor: .compactPhone
-        )
-        let visibleSubCount = min(config.subChartCount, max(0, capacityLimit))
-        let frames = ChartPanelFrames.split(in: bounds, subChartCount: visibleSubCount)
-        let stageInput = IndicatorStageInput(
-            engine: engine, panel: templatePanel, panelState: panelState, candles: candles,
-            tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
-            config: config, frames: frames, crosshair: nil,
-            topBarStyle: topBarStyle,
-            maxVisibleSubCharts: capacityLimit,
-            bypassIndicatorCache: true
-        )
-        guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
-        let slice = stage.slice
-        let renderViewport = stage.renderViewport
-        let volumeRange = NonDegenerateRange.make(
-            values: [0.0] + slice.map { Double($0.volume) }, fallback: 0.0...1.0)
-        let macdRange = NonDegenerateRange.make(
-            values: slice.flatMap { [$0.macdDiff, $0.macdDea, $0.macdBar].compactMap { $0 } },
-            fallback: -0.001...0.001)
-        let layered = visibleDrawingsWithLayers(
-            engine: engine,
-            panel: templatePanel,
-            tick: tick,
-            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals,
-            periodOverride: period
-        )
-        let visible = layered.entries.map(\.drawing)
-        let resolvedMarkers = resolveMarkers(engine: engine, candles: candles, atomic: atomic, tick: tick, slice: slice)
-        let timeRulerDays = resolveTimeRulerDays(visible: visible, period: period, candles: candles)
-        return KLineRenderState(
-            panel: panelState,
-            frames: frames,
-            viewport: renderViewport,
-            visibleCandles: slice,
-            volumeRange: volumeRange,
-            macdRange: macdRange,
-            markers: engine.markers,
-            drawings: visible,
-            crosshairPoint: nil,
-            previousCloseBeforeVisible: previousCloseBeforeVisible(candles: candles, startIndex: renderViewport.startIndex),
-            selectedDrawingID: nil,
-            selectedNodeIndex: nil,
-            pendingAnchors: [],
-            pendingStyle: DrawingDefaultStyle(),
-            pendingSelectedNodeIndex: nil,
-            resolvedMarkers: resolvedMarkers,
-            timeRulerDays: timeRulerDays,
-            nodelessDragPreview: nil,
-            editingTextDrawingID: nil,
-            mainOverlayData: stage.mainOverlay,
-            subCharts: stage.subCharts,
-            indicatorLegend: stage.legend,
-            ghostDrawingIDs: layered.ghostDrawingIDs,
-            selectedDrawingIsReadOnly: false
-        )
-    }
-
     @MainActor
     private static func resolveMarkers(
         engine: TrainingEngine,
@@ -387,21 +302,10 @@ public enum RenderStateBuilder {
         engine: TrainingEngine,
         panel: PanelId,
         tick: Int,
-        revealingHiddenOriginals: Bool = false,
-        periodOverride: Period? = nil
+        revealingHiddenOriginals: Bool = false
     ) -> (entries: [(drawing: DrawingObject, layer: DrawingLayer)], ghostDrawingIDs: Set<DrawingID>) {
         let isReview = (engine.flow.mode == .review)
         let hiddenOriginals: Set<DrawingID> = isReview ? Set(engine.loadedReviewHiddenIds) : []
-        let upperPeriod: Period
-        let lowerPeriod: Period
-        if let periodOverride {
-            let distinctOther = Period.allCases.first { $0 != periodOverride } ?? periodOverride
-            upperPeriod = (panel == .upper) ? periodOverride : distinctOther
-            lowerPeriod = (panel == .lower) ? periodOverride : distinctOther
-        } else {
-            upperPeriod = engine.upperPanel.period
-            lowerPeriod = engine.lowerPanel.period
-        }
         var ghostIDs: Set<DrawingID> = []
         let candidates: [(drawing: DrawingObject, layer: DrawingLayer)] =
             engine.drawings.map { ($0, DrawingLayer.original) }
@@ -409,7 +313,7 @@ public enum RenderStateBuilder {
         let filtered = candidates.filter { entry in
             let drawing = entry.drawing
             guard belongsToPanel(drawing, panel: panel,
-                                 upperPeriod: upperPeriod, lowerPeriod: lowerPeriod),
+                                 upperPeriod: engine.upperPanel.period, lowerPeriod: engine.lowerPanel.period),
                   drawing.revealTick <= tick,
                   DrawingToolRegistry.tools[drawing.toolType] != nil else {
                 return false
@@ -422,9 +326,6 @@ public enum RenderStateBuilder {
                 }
             }
             return true
-        }
-        guard periodOverride == nil else {
-            return (entries: filtered, ghostDrawingIDs: ghostIDs)
         }
         let dragged = applyNodeDragOverride(filtered, engine: engine, panel: panel)
         let projected = applyTextEditProjection(dragged, engine: engine, panel: panel)

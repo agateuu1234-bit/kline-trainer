@@ -1,293 +1,317 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/PeriodSwipeTransitionController.swift
-// B2.6.1 §1.4: 多周期竖滑跟手偏移 + 退出快照传送带动画控制器
+// B2.6.1 §1.4: 多周期竖滑 CoreAnimation GPU 合成刚体传送带控制器（零逐帧 SwiftUI 重算）
 
 #if canImport(UIKit)
 import Foundation
 import Observation
+import QuartzCore
 import SwiftUI
 import UIKit
+
+public struct PanelSnapshot: Sendable {
+    public let image: UIImage
+    public let size: CGSize
+
+    public init(image: UIImage, size: CGSize) {
+        self.image = image
+        self.size = size
+    }
+}
+
+@MainActor
+final class PeriodConveyorHostView: UIView {
+    private var activeStrip: UIView?
+    internal var activeStripViewForTesting: UIView? { activeStrip }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func play(
+        spec: PeriodConveyorStripSpec,
+        images: [PeriodConveyorSlotRole: UIImage],
+        token: UInt64,
+        onComplete: @escaping @MainActor (UInt64) -> Void
+    ) {
+        cancelAnimation()
+
+        let fallbackWidth = images.values.first?.size.width ?? 0
+        let stripWidth = bounds.width > 0 ? bounds.width : fallbackWidth
+        guard stripWidth > 0 else { return }
+
+        let strip = UIView(frame: CGRect(x: 0, y: spec.startOriginY, width: stripWidth, height: spec.stripHeight))
+        strip.isUserInteractionEnabled = false
+        strip.backgroundColor = .clear
+
+        for slot in spec.slots {
+            guard let image = images[slot.role] else {
+                cancelAnimation()
+                return
+            }
+            let imageView = UIImageView(frame: CGRect(x: 0, y: slot.y, width: stripWidth, height: slot.height))
+            imageView.image = image
+            imageView.contentMode = .scaleToFill
+            imageView.isOpaque = true
+            strip.addSubview(imageView)
+        }
+
+        if spec.dividerHeight > 0 {
+            for offsetY in spec.dividerOffsetsY {
+                let divider = UIView(frame: CGRect(x: 0, y: offsetY, width: stripWidth, height: spec.dividerHeight))
+                divider.backgroundColor = .separator
+                divider.isUserInteractionEnabled = false
+                strip.addSubview(divider)
+            }
+        }
+
+        addSubview(strip)
+        activeStrip = strip
+
+        let points = PeriodSwipeTransitionLayout.timingControlPoints
+        let animation = CABasicAnimation(keyPath: "transform.translation.y")
+        animation.fromValue = CGFloat(0)
+        animation.toValue = spec.slideDeltaY
+        animation.duration = spec.duration
+        animation.timingFunction = CAMediaTimingFunction(
+            controlPoints: points.c1x, points.c1y, points.c2x, points.c2y
+        )
+        animation.isRemovedOnCompletion = false
+        animation.fillMode = .forwards
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
+            Task { @MainActor in
+                onComplete(token)
+            }
+        }
+        strip.layer.transform = CATransform3DMakeTranslation(0, spec.slideDeltaY, 0)
+        strip.layer.add(animation, forKey: "periodConveyorSlide")
+        CATransaction.commit()
+    }
+
+    func cancelAnimation() {
+        if let strip = activeStrip {
+            strip.layer.removeAllAnimations()
+            strip.removeFromSuperview()
+            activeStrip = nil
+        }
+    }
+}
+
+struct PeriodConveyorOverlayView: UIViewRepresentable {
+    let controller: PeriodSwipeTransitionController
+
+    func makeUIView(context: Context) -> PeriodConveyorHostView {
+        let view = PeriodConveyorHostView(frame: .zero)
+        controller.attachHostView(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: PeriodConveyorHostView, context: Context) {
+        controller.attachHostView(uiView)
+    }
+
+    static func dismantleUIView(_ uiView: PeriodConveyorHostView, coordinator: ()) {
+        uiView.cancelAnimation()
+    }
+}
 
 @Observable
 @MainActor
 public final class PeriodSwipeTransitionController {
-    public private(set) var liveOffsetY: CGFloat = 0
-    public private(set) var exitingSnapshot: UIImage?
-    public private(set) var exitingSnapshotHeight: CGFloat = 0
-    public private(set) var exitingOffsetY: CGFloat = 0
-    public private(set) var incomingSnapshot: UIImage?
-    public private(set) var incomingSnapshotHeight: CGFloat = 0
-    public private(set) var incomingBaseOffsetY: CGFloat = 0
-    public private(set) var incomingDirection: PeriodDirection?
-
-    @ObservationIgnored internal private(set) var lastDragOffsetY: CGFloat = 0
     @ObservationIgnored internal private(set) var generation: UInt64 = 0
-    @ObservationIgnored private var snapshotProviders: [PanelId: () -> UIImage?] = [:]
-    @ObservationIgnored private var incomingPreviewProviders: [PanelId: (Period, PanelId) -> UIImage?] = [:]
+    @ObservationIgnored internal private(set) var isAnimating: Bool = false
+    @ObservationIgnored internal private(set) var activeStripSpec: PeriodConveyorStripSpec?
+    @ObservationIgnored private var preSwitchProviders: [PanelId: () -> PanelSnapshot?] = [:]
+    @ObservationIgnored private var postSwitchProviders: [PanelId: () -> PanelSnapshot?] = [:]
+    @ObservationIgnored private weak var hostView: PeriodConveyorHostView?
     @ObservationIgnored private let isReduceMotionEnabled: @MainActor () -> Bool
-    @ObservationIgnored private var isDraggingVertical = false
-    @ObservationIgnored private var cachedIncomingDirection: PeriodDirection?
-
-    private static let settleAnimationCurve = Animation.timingCurve(0.20, 0.90, 0.30, 1.0, duration: 0.18)
 
     public init(isReduceMotionEnabled: @escaping @MainActor () -> Bool = { UIAccessibility.isReduceMotionEnabled }) {
         self.isReduceMotionEnabled = isReduceMotionEnabled
     }
 
-    public func registerSnapshotProvider(for panel: PanelId, provider: @escaping () -> UIImage?) {
-        snapshotProviders[panel] = provider
+    internal func attachHostView(_ view: PeriodConveyorHostView) {
+        if hostView !== view {
+            hostView?.cancelAnimation()
+            hostView = view
+        }
     }
 
-    public func unregisterSnapshotProvider(for panel: PanelId) {
-        snapshotProviders.removeValue(forKey: panel)
+    internal func detachHostView(_ view: PeriodConveyorHostView) {
+        view.cancelAnimation()
+        if hostView === view {
+            hostView = nil
+        }
     }
 
-    public func registerIncomingPreviewProvider(for panel: PanelId, provider: @escaping (Period, PanelId) -> UIImage?) {
-        incomingPreviewProviders[panel] = provider
+    public func registerPreSwitchSnapshotProvider(for panel: PanelId, provider: @escaping () -> PanelSnapshot?) {
+        preSwitchProviders[panel] = provider
     }
 
-    public func unregisterIncomingPreviewProvider(for panel: PanelId) {
-        incomingPreviewProviders.removeValue(forKey: panel)
+    public func registerPostSwitchSnapshotProvider(for panel: PanelId, provider: @escaping () -> PanelSnapshot?) {
+        postSwitchProviders[panel] = provider
+    }
+
+    public func unregisterSnapshotProviders(for panel: PanelId) {
+        preSwitchProviders.removeValue(forKey: panel)
+        postSwitchProviders.removeValue(forKey: panel)
     }
 
     public func cancelTransition() {
         generation &+= 1
-        lastDragOffsetY = 0
-        isDraggingVertical = false
-        cachedIncomingDirection = nil
-        if liveOffsetY != 0 { liveOffsetY = 0 }
-        clearExitingState()
-        clearIncomingState()
+        isAnimating = false
+        activeStripSpec = nil
+        hostView?.cancelAnimation()
     }
 
     public func canStep(direction: PeriodDirection, engine: TrainingEngine) -> Bool {
-        nextIncomingTarget(direction: direction, engine: engine) != nil
-    }
-
-    public func nextIncomingTarget(direction: PeriodDirection, engine: TrainingEngine) -> (period: Period, templatePanel: PanelId)? {
         switch engine.paneMode {
         case .dual:
-            guard let pair = SessionPeriodPlanner.stepDual(
+            return SessionPeriodPlanner.stepDual(
                 currentUpper: engine.upperPanel.period,
                 currentLower: engine.lowerPanel.period,
                 direction: direction,
                 order: engine.sessionPeriodOrder,
                 allCandles: engine.allCandles
-            ) else { return nil }
-            switch direction {
-            case .toLarger:
-                return (period: pair.lower, templatePanel: .lower)
-            case .toSmaller:
-                return (period: pair.upper, templatePanel: .upper)
-            }
+            ) != nil
         case .single(let visible):
             let current = (visible == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
-            guard let next = SessionPeriodPlanner.stepSingle(
+            return SessionPeriodPlanner.stepSingle(
                 current: current,
                 direction: direction,
                 order: engine.sessionPeriodOrder,
                 allCandles: engine.allCandles
-            ) else { return nil }
-            return (period: next, templatePanel: visible)
-        }
-    }
-
-    public func updateDrag(
-        translationY: CGFloat,
-        phase: GesturePhase,
-        engine: TrainingEngine,
-        panelHeight: CGFloat,
-        dividerHeight: CGFloat = 0.5
-    ) {
-        if isReduceMotionEnabled() {
-            isDraggingVertical = false
-            lastDragOffsetY = 0
-            cachedIncomingDirection = nil
-            clearIncomingState()
-            if liveOffsetY != 0 { liveOffsetY = 0 }
-            return
-        }
-        switch phase {
-        case .began:
-            if exitingSnapshot != nil || liveOffsetY != 0 || incomingSnapshot != nil {
-                cancelTransition()
-            }
-            isDraggingVertical = true
-            applyLiveDrag(translationY: translationY, engine: engine, panelHeight: panelHeight, dividerHeight: dividerHeight)
-        case .changed:
-            if !isDraggingVertical {
-                if exitingSnapshot != nil || liveOffsetY != 0 || incomingSnapshot != nil {
-                    cancelTransition()
-                }
-                isDraggingVertical = true
-            }
-            applyLiveDrag(translationY: translationY, engine: engine, panelHeight: panelHeight, dividerHeight: dividerHeight)
-        case .ended, .cancelled:
-            isDraggingVertical = false
-            lastDragOffsetY = 0
-            cachedIncomingDirection = nil
-            if liveOffsetY != 0 {
-                generation &+= 1
-                let token = generation
-                withAnimation(Self.settleAnimationCurve) {
-                    self.liveOffsetY = 0
-                } completion: { [weak self] in
-                    Task { @MainActor [weak self] in
-                        self?.completeCancelSnapBack(forToken: token)
-                    }
-                }
-            } else {
-                clearIncomingState()
-            }
+            ) != nil
         }
     }
 
     public func performAnimatedSwitch(
         swipe: SwipeDirection,
         engine: TrainingEngine,
-        panelHeight: CGFloat,
-        dividerHeight: CGFloat,
         velocityY: CGFloat = 0
     ) {
-        isDraggingVertical = false
-        cachedIncomingDirection = nil
-        clearIncomingState()
         let dir = periodDirection(for: swipe)
-        guard canStep(direction: dir, engine: engine) else {
-            lastDragOffsetY = 0
-            if isReduceMotionEnabled() {
-                liveOffsetY = 0
-            } else if liveOffsetY != 0 {
-                withAnimation(Self.settleAnimationCurve) {
-                    self.liveOffsetY = 0
-                }
-            }
+        guard canStep(direction: dir, engine: engine), !isReduceMotionEnabled() else {
+            cancelTransition()
             engine.switchPeriodCombo(direction: dir)
             return
         }
 
-        let exitingPanel: PanelId
-        switch (engine.paneMode, swipe) {
+        cancelTransition()
+
+        let mode = engine.paneMode
+        var exitingSnap: PanelSnapshot?
+        switch (mode, swipe) {
         case (.dual, .up):
-            exitingPanel = .upper
+            exitingSnap = preSwitchProviders[.upper]?()
         case (.dual, .down):
-            exitingPanel = .lower
+            exitingSnap = preSwitchProviders[.lower]?()
         case (.single(let visible), _):
-            exitingPanel = visible
+            exitingSnap = preSwitchProviders[visible]?()
         }
 
-        let snapshot = snapshotProviders[exitingPanel]?()
-        let dragOffset = lastDragOffsetY
         let before = (engine.upperPanel.period, engine.lowerPanel.period)
-        let mode = engine.paneMode
-        lastDragOffsetY = 0
-
         engine.switchPeriodCombo(direction: dir)
-
         let changed = (engine.upperPanel.period, engine.lowerPanel.period) != before
-        guard changed,
-              let snapshot,
-              let plan = PeriodSwipeTransitionLayout.makeTransitionPlan(
-                  paneMode: mode,
-                  swipe: swipe,
-                  currentDragOffsetY: dragOffset,
-                  panelHeight: panelHeight,
-                  dividerHeight: dividerHeight,
-                  reduceMotion: isReduceMotionEnabled(),
-                  velocityY: velocityY
-              ) else {
+        guard changed, let exitingSnap else {
             cancelTransition()
             return
         }
 
-        exitingSnapshot = snapshot
-        exitingSnapshotHeight = panelHeight
-        liveOffsetY = plan.liveStartOffsetY
-        exitingOffsetY = plan.exitingStartOffsetY
+        var images: [PeriodConveyorSlotRole: UIImage] = [:]
+        let upperHeight: CGFloat
+        let lowerHeight: CGFloat
+
+        switch (mode, swipe) {
+        case (.dual, .up):
+            guard let newUpper = postSwitchProviders[.upper]?(),
+                  let newLower = postSwitchProviders[.lower]?() else {
+                return
+            }
+            images[.exitingUpper] = exitingSnap.image
+            images[.newUpper] = newUpper.image
+            images[.newLower] = newLower.image
+            upperHeight = newUpper.size.height
+            lowerHeight = newLower.size.height
+
+        case (.dual, .down):
+            guard let newUpper = postSwitchProviders[.upper]?(),
+                  let newLower = postSwitchProviders[.lower]?() else {
+                return
+            }
+            images[.newUpper] = newUpper.image
+            images[.newLower] = newLower.image
+            images[.exitingLower] = exitingSnap.image
+            upperHeight = newUpper.size.height
+            lowerHeight = newLower.size.height
+
+        case (.single(let visible), _):
+            guard let newSingle = postSwitchProviders[visible]?() else {
+                return
+            }
+            images[.exitingSingle] = exitingSnap.image
+            images[.newSingle] = newSingle.image
+            upperHeight = (visible == .upper) ? newSingle.size.height : 0
+            lowerHeight = (visible == .lower) ? newSingle.size.height : 0
+        }
+
+        let dividerHeight = resolvedDividerHeight(
+            paneMode: mode,
+            upperHeight: upperHeight,
+            lowerHeight: lowerHeight
+        )
+        guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: mode,
+            swipe: swipe,
+            upperHeight: upperHeight,
+            lowerHeight: lowerHeight,
+            dividerHeight: dividerHeight,
+            reduceMotion: false,
+            velocityY: velocityY
+        ) else {
+            return
+        }
+
         generation &+= 1
         let token = generation
+        isAnimating = true
+        activeStripSpec = spec
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == token else { return }
-            withAnimation(.timingCurve(0.20, 0.90, 0.30, 1.0, duration: plan.duration)) {
-                self.liveOffsetY = 0
-                self.exitingOffsetY = plan.exitingEndOffsetY
-            } completion: { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.completeTransition(forToken: token)
-                }
-            }
+        hostView?.play(spec: spec, images: images, token: token) { [weak self] finishedToken in
+            self?.completeTransition(forToken: finishedToken)
         }
     }
 
     internal func completeTransition(forToken token: UInt64) {
         guard generation == token else { return }
-        clearExitingState()
+        isAnimating = false
+        activeStripSpec = nil
+        hostView?.cancelAnimation()
     }
 
-    internal func completeCancelSnapBack(forToken token: UInt64) {
-        guard generation == token else { return }
-        clearIncomingState()
-    }
-
-    private func applyLiveDrag(
-        translationY: CGFloat,
-        engine: TrainingEngine,
-        panelHeight: CGFloat,
-        dividerHeight: CGFloat
-    ) {
-        let dir: PeriodDirection = translationY < 0 ? .toLarger : .toSmaller
-        let target = translationY != 0 ? nextIncomingTarget(direction: dir, engine: engine) : nil
-        let canSwitch = target != nil
-        let offset = PeriodSwipeTransitionLayout.dampedDragOffset(
-            rawTranslationY: translationY,
-            canSwitchInDirection: canSwitch,
-            panelHeight: panelHeight
-        )
-        liveOffsetY = offset
-        lastDragOffsetY = offset
-
-        guard let target,
-              let baseY = PeriodSwipeTransitionLayout.incomingBaseOffsetY(
-                  paneMode: engine.paneMode,
-                  direction: dir,
-                  panelHeight: panelHeight,
-                  dividerHeight: dividerHeight
-              ) else {
-            cachedIncomingDirection = nil
-            clearIncomingState()
-            return
-        }
-
-        if cachedIncomingDirection != dir || incomingSnapshot == nil {
-            let provider = incomingPreviewProviders[target.templatePanel] ?? incomingPreviewProviders.values.first
-            if let preview = provider?(target.period, target.templatePanel) {
-                incomingSnapshot = preview
-                incomingSnapshotHeight = panelHeight
-                incomingBaseOffsetY = baseY
-                incomingDirection = dir
-                cachedIncomingDirection = dir
-            } else {
-                cachedIncomingDirection = nil
-                clearIncomingState()
+    private func resolvedDividerHeight(
+        paneMode: PaneDisplayMode,
+        upperHeight: CGFloat,
+        lowerHeight: CGFloat
+    ) -> CGFloat {
+        guard paneMode == .dual else { return 0 }
+        if let hostView, hostView.bounds.height > 0 {
+            let rawGap = hostView.bounds.height - upperHeight - lowerHeight
+            if rawGap > 0 && rawGap <= 2.0 {
+                return rawGap
             }
-        } else {
-            if incomingSnapshotHeight != panelHeight { incomingSnapshotHeight = panelHeight }
-            if incomingBaseOffsetY != baseY { incomingBaseOffsetY = baseY }
-            if incomingDirection != dir { incomingDirection = dir }
+            return 1.0 / max(1.0, hostView.traitCollection.displayScale)
         }
-    }
-
-    private func clearExitingState() {
-        if exitingSnapshot != nil { exitingSnapshot = nil }
-        if exitingSnapshotHeight != 0 { exitingSnapshotHeight = 0 }
-        if exitingOffsetY != 0 { exitingOffsetY = 0 }
-    }
-
-    private func clearIncomingState() {
-        if incomingSnapshot != nil { incomingSnapshot = nil }
-        if incomingSnapshotHeight != 0 { incomingSnapshotHeight = 0 }
-        if incomingBaseOffsetY != 0 { incomingBaseOffsetY = 0 }
-        if incomingDirection != nil { incomingDirection = nil }
+        return 0.5
     }
 }
 #endif

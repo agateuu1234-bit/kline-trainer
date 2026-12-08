@@ -85,31 +85,23 @@ enum SinglePanLifecycle: Equatable, Sendable {
     case verticalRejected   // 已判定垂直，本手势剩余全程忽略（latch）
 }
 
-struct VerticalSwipeDragUpdate: Equatable, Sendable {
-    let translationY: CGFloat
-    let phase: GesturePhase
-}
-
 /// 单指平移生命周期一步的纯决策结果。`emissions` 按序发（0/1/2 个）——终止带残量时发 2 个（先 .changed 后终止）。
 struct SinglePanStep: Equatable, Sendable {
     let emissions: [SinglePanEmission]   // [] = 本步不触发任何 onPan 回调
     let lifecycle: SinglePanLifecycle    // 本手势更新后的生命周期态
     let lastTranslationX: CGFloat        // 下一步增量基线
     let periodSwipe: SwipeDirection?     // 非 nil = 单指竖滑切周期（仅 .ended 终止且净竖移达阈值）
-    let verticalDrag: VerticalSwipeDragUpdate?
 
     init(
         emissions: [SinglePanEmission],
         lifecycle: SinglePanLifecycle,
         lastTranslationX: CGFloat,
-        periodSwipe: SwipeDirection?,
-        verticalDrag: VerticalSwipeDragUpdate? = nil
+        periodSwipe: SwipeDirection?
     ) {
         self.emissions = emissions
         self.lifecycle = lifecycle
         self.lastTranslationX = lastTranslationX
         self.periodSwipe = periodSwipe
-        self.verticalDrag = verticalDrag
     }
 }
 
@@ -141,8 +133,7 @@ func singlePanStep(phase: GesturePhase,
                 emissions: [],
                 lifecycle: .verticalRejected,
                 lastTranslationX: 0,
-                periodSwipe: nil,
-                verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: phase)
+                periodSwipe: nil
             )
         case .ambiguous:
             return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: 0, periodSwipe: nil)
@@ -168,8 +159,7 @@ func singlePanStep(phase: GesturePhase,
                 emissions: [],
                 lifecycle: .verticalRejected,
                 lastTranslationX: lastTranslationX,
-                periodSwipe: nil,
-                verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: .changed)
+                periodSwipe: nil
             )  // latch
         case .idle:
             return classifyFromIdle()
@@ -189,15 +179,13 @@ func singlePanStep(phase: GesturePhase,
         if lifecycle == .verticalRejected {
             if phase == .ended, shouldCommitVerticalPeriodSwipe(translationY: cumulative.y, velocityY: velocityY) {
                 let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
-                return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX,
-                                     periodSwipe: dir, verticalDrag: nil)
+                return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: dir)
             }
             return SinglePanStep(
                 emissions: [],
                 lifecycle: .idle,
                 lastTranslationX: lastTranslationX,
-                periodSwipe: nil,
-                verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: phase)
+                periodSwipe: nil
             )
         }
         return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: nil)  // idle → 复位
@@ -206,17 +194,8 @@ func singlePanStep(phase: GesturePhase,
 
 /// 多指接管时**同步**关闭单指生命周期的纯决策（R11 finding：正确性不得依赖 `isEnabled` toggle 的 .cancelled 回调投递）。
 /// `horizontalActive` → 先补末段残量 `.changed`(若非零，R13 finding-2 不丢接管前位移) 再发 `.cancelled` 关闭；
-/// `verticalRejected` → 发 `.cancelled` 垂直拖拽复位；`idle` → 无 emission。一律复位为 `.idle` + 基线 0。
+/// `verticalRejected` / `idle` → 无 emission，一律复位为 `.idle` + 基线 0。
 func singlePanSupersede(lifecycle: SinglePanLifecycle, cumulative: CGPoint, lastTranslationX: CGFloat) -> SinglePanStep {
-    if lifecycle == .verticalRejected {
-        return SinglePanStep(
-            emissions: [],
-            lifecycle: .idle,
-            lastTranslationX: 0,
-            periodSwipe: nil,
-            verticalDrag: VerticalSwipeDragUpdate(translationY: cumulative.y, phase: .cancelled)
-        )
-    }
     guard lifecycle == .horizontalActive else {
         return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: 0, periodSwipe: nil)
     }

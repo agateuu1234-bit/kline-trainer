@@ -181,7 +181,9 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onPan = { [weak self] deltaX, velocityX, phase in
                 guard let self, let engine = self.engine, let view = self.view else { return }
                 switch phase {
-                case .began:   engine.beginPan(panel: self.panel)
+                case .began:
+                    self.periodSwipeController?.cancelTransition()
+                    engine.beginPan(panel: self.panel)
                 case .changed:   // R1b-wire：传 view.bounds，engine 内部算边界 + drag full-clamp（D1）
                     engine.applyPanOffset(deltaPixels: deltaX, renderBounds: view.bounds, panel: self.panel)
                 case .ended:     // R1b-wire：传 view.bounds，engine 内部算边界 + 机制 A 速度方向分派
@@ -190,29 +192,12 @@ public struct ChartContainerView: UIViewRepresentable {
                 }
             }
             // RFC-C：two-finger 不再切周期（改单指竖滑）——不接 onTwoFingerSwipe。
-            arbiter.onVerticalSwipeProgress = { [weak self] translationY, phase in
-                guard let self,
-                      let engine = self.engine,
-                      let view = self.view,
-                      let controller = self.periodSwipeController else { return }
-                let dividerHeight = 1.0 / max(1.0, view.traitCollection.displayScale)
-                controller.updateDrag(
-                    translationY: translationY,
-                    phase: phase,
-                    engine: engine,
-                    panelHeight: view.bounds.height,
-                    dividerHeight: dividerHeight
-                )
-            }
             arbiter.onVerticalSwipe = { [weak self] swipe in
                 guard let self, let engine = self.engine else { return }
-                if let controller = self.periodSwipeController, let view = self.view {
-                    let dividerHeight = 1.0 / max(1.0, view.traitCollection.displayScale)
+                if let controller = self.periodSwipeController {
                     controller.performAnimatedSwitch(
                         swipe: swipe,
                         engine: engine,
-                        panelHeight: view.bounds.height,
-                        dividerHeight: dividerHeight,
                         velocityY: self.arbiter.lastVerticalSwipeVelocityY
                     )
                 } else {
@@ -246,6 +231,9 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             arbiter.onPinch = { [weak self] scale, focus, phase in
                 guard let self, let engine = self.engine else { return }
+                if phase == .began {
+                    self.periodSwipeController?.cancelTransition()
+                }
                 engine.applyPinch(scale: scale, focusX: focus.x, phase: phase, panel: self.panel)
             }
             arbiter.onHandleLegendTap = { [weak self] point in
@@ -445,6 +433,7 @@ public struct ChartContainerView: UIViewRepresentable {
                   ) else { return }
             crosshairActive = true
             arbiter.crosshairMode = true
+            periodSwipeController?.cancelTransition()
             setCrosshairOwner?(panel)              // RFC-C：宣示持有光标 → 另一面板 sync 见 owner≠自己即退出（跨面板互斥）
             snapHaptic.prepare()
             lastSnappedIndex = nil
@@ -491,8 +480,7 @@ public struct ChartContainerView: UIViewRepresentable {
 
         func unregisterPeriodSwipeProvider() {
             if let oldPanel = registeredSwipePanel {
-                registeredSwipeController?.unregisterSnapshotProvider(for: oldPanel)
-                registeredSwipeController?.unregisterIncomingPreviewProvider(for: oldPanel)
+                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel)
             }
             registeredSwipeController = nil
             registeredSwipePanel = nil
@@ -508,44 +496,26 @@ public struct ChartContainerView: UIViewRepresentable {
                 return
             }
             if let oldPanel = registeredSwipePanel {
-                registeredSwipeController?.unregisterSnapshotProvider(for: oldPanel)
-                registeredSwipeController?.unregisterIncomingPreviewProvider(for: oldPanel)
+                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel)
             }
             periodSwipeController = controller
             registeredSwipeController = controller
             registeredSwipePanel = panel
             registeredSwipeView = (controller != nil) ? view : nil
-            controller?.registerSnapshotProvider(for: panel) { [weak view] in
-                guard let view else { return nil }
-                return Self.rasterizeKLineView(view)
+            controller?.registerPreSwitchSnapshotProvider(for: panel) { [weak view] in
+                guard let view, let image = Self.rasterizeKLineView(view) else { return nil }
+                return PanelSnapshot(image: image, size: view.bounds.size)
             }
-            controller?.registerIncomingPreviewProvider(for: panel) { [weak self, weak view] previewPeriod, templatePanel in
-                guard let self, let view,
-                      let previewState = self.makeIncomingPreviewState(period: previewPeriod, templatePanel: templatePanel),
-                      previewState != .empty else { return nil }
-                let offscreen = KLineView(frame: view.bounds)
-                offscreen.panel = templatePanel
-                offscreen.showsFusedTopBar = view.showsFusedTopBar
-                offscreen.showsLegacyPeriodBadge = view.showsLegacyPeriodBadge
-                offscreen.paneDisplayMode = view.paneDisplayMode
-                offscreen.isPanelActive = false
-                offscreen.overrideUserInterfaceStyle = view.traitCollection.userInterfaceStyle
-                offscreen.renderState = previewState
-                return Self.rasterizeKLineView(offscreen)
+            controller?.registerPostSwitchSnapshotProvider(for: panel) { [weak self, weak view] in
+                guard let self, let view, let engine = self.engine else { return nil }
+                view.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
+                view.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
+                view.paneDisplayMode = engine.paneMode
+                view.isPanelActive = (engine.activePanel == self.panel)
+                self.rebuildRenderState(bounds: view.bounds)
+                guard let image = Self.rasterizeKLineView(view) else { return nil }
+                return PanelSnapshot(image: image, size: view.bounds.size)
             }
-        }
-
-        internal func makeIncomingPreviewState(period previewPeriod: Period, templatePanel: PanelId) -> KLineRenderState? {
-            guard let engine, let view, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-            let maxVisibleSubs = currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
-            return RenderStateBuilder.makePeriodPreview(
-                engine: engine,
-                period: previewPeriod,
-                templatePanel: templatePanel,
-                bounds: view.bounds,
-                topBarStyle: topBarStyle,
-                maxVisibleSubCharts: maxVisibleSubs
-            )
         }
 
         private static func rasterizeKLineView(_ view: KLineView) -> UIImage? {

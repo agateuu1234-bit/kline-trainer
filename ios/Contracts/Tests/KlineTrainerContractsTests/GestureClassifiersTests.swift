@@ -469,32 +469,6 @@ struct DrawingModePanReleaseTests {
         #expect(s.emissions.isEmpty)      // 切周期是离散动作，不发 pan 位移
     }
 
-    @Test("竖直甩动拖拽进度：verticalRejected 全程透传 verticalDrag，切周期触发帧抑制，multiswitch 接管发 .cancelled")
-    func verticalSwipeDragProgressLifecycle() {
-        let began = singlePanStep(phase: .began, cumulative: CGPoint(x: 0, y: -15), velocityX: 0,
-                                  lifecycle: .idle, lastTranslationX: 0)
-        #expect(began.lifecycle == .verticalRejected)
-        #expect(began.verticalDrag == VerticalSwipeDragUpdate(translationY: -15, phase: .began))
-
-        let changed = singlePanStep(phase: .changed, cumulative: CGPoint(x: 0, y: -32), velocityX: 0,
-                                    lifecycle: .verticalRejected, lastTranslationX: 0)
-        #expect(changed.verticalDrag == VerticalSwipeDragUpdate(translationY: -32, phase: .changed))
-
-        let shortEnded = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -30), velocityX: 0,
-                                       lifecycle: .verticalRejected, lastTranslationX: 0)
-        #expect(shortEnded.periodSwipe == nil)
-        #expect(shortEnded.verticalDrag == VerticalSwipeDragUpdate(translationY: -30, phase: .ended))
-
-        let switchedEnded = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -60), velocityX: 0,
-                                          lifecycle: .verticalRejected, lastTranslationX: 0)
-        #expect(switchedEnded.periodSwipe == .up)
-        #expect(switchedEnded.verticalDrag == nil)
-
-        let superseded = singlePanSupersede(lifecycle: .verticalRejected, cumulative: CGPoint(x: 0, y: -25), lastTranslationX: 0)
-        #expect(superseded.verticalDrag == VerticalSwipeDragUpdate(translationY: -25, phase: .cancelled))
-        #expect(superseded.lifecycle == .idle)
-    }
-
     @Test("阈值以下的竖直甩动仍不切周期（放开截获 ≠ 放宽防误触阈值）")
     func shortVerticalFlickStillNoSwipe() {
         let s = singlePanStep(phase: .ended, cumulative: CGPoint(x: 0, y: -20), velocityX: 0,

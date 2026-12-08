@@ -1039,107 +1039,52 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var periodSwipeController: PeriodSwipeTransitionController? = nil
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
-    @Environment(\.displayScale) private var displayScale
     @State private var upperPanelChartFrame: CGRect?
     @State private var lowerPanelChartFrame: CGRect?
     @State private var stylePanelChartFrame: CGRect?
     @State private var textInputChartFrame: CGRect?
 
     @ViewBuilder
-    private var exitingSnapshotOverlay: some View {
-        if let snapshot = periodSwipeController?.exitingSnapshot {
-            Image(uiImage: snapshot)
-                .resizable()
-                .frame(maxWidth: .infinity)
-                .frame(height: periodSwipeController?.exitingSnapshotHeight ?? 0)
-                .offset(y: periodSwipeController?.exitingOffsetY ?? 0)
+    private var conveyorOverlay: some View {
+        if let periodSwipeController {
+            PeriodConveyorOverlayView(controller: periodSwipeController)
                 .allowsHitTesting(false)
         }
     }
 
-    @ViewBuilder
-    private var incomingSnapshotOverlay: some View {
-        if let controller = periodSwipeController,
-           let snapshot = controller.incomingSnapshot,
-           controller.incomingSnapshotHeight > 0 {
-            let liveOffset = controller.liveOffsetY
-            let baseY = controller.incomingBaseOffsetY
-            let dividerH = 1.0 / max(1.0, displayScale)
-            if engine.paneMode == .dual {
-                if controller.incomingDirection == .toLarger {
-                    VStack(spacing: 0) {
-                        Divider()
-                        Image(uiImage: snapshot)
-                            .resizable()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: controller.incomingSnapshotHeight)
-                    }
-                    .offset(y: baseY - dividerH + liveOffset)
-                    .allowsHitTesting(false)
-                } else {
-                    VStack(spacing: 0) {
-                        Image(uiImage: snapshot)
-                            .resizable()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: controller.incomingSnapshotHeight)
-                        Divider()
-                    }
-                    .offset(y: baseY + liveOffset)
-                    .allowsHitTesting(false)
-                }
-            } else {
-                Image(uiImage: snapshot)
-                    .resizable()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: controller.incomingSnapshotHeight)
-                    .offset(y: baseY + liveOffset)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
     var body: some View {
-        let liveOffset = periodSwipeController?.liveOffsetY ?? 0
         VStack(spacing: 0) {
             switch engine.paneMode {
             case .dual:
                 ZStack(alignment: .top) {
                     VStack(spacing: 0) {
                         upperPanel()
-                            .offset(y: liveOffset)
                             .background(GeometryReader { p in Color.clear
                                 .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
                         Divider()
-                            .offset(y: liveOffset)
                         lowerPanel()
-                            .offset(y: liveOffset)
                             .background(GeometryReader { p in Color.clear
                                 .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
                     }
-                    exitingSnapshotOverlay
-                    incomingSnapshotOverlay
+                    conveyorOverlay
                 }
                 .clipped()
             case .single(.upper):
                 singlePanePeriodBar
                 ZStack(alignment: .top) {
                     upperPanel()
-                        .offset(y: liveOffset)
                         .background(GeometryReader { p in Color.clear
                             .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                    exitingSnapshotOverlay
-                    incomingSnapshotOverlay
+                    conveyorOverlay
                 }
                 .clipped()
             case .single(.lower):
                 singlePanePeriodBar
                 ZStack(alignment: .top) {
                     lowerPanel()
-                        .offset(y: liveOffset)
                         .background(GeometryReader { p in Color.clear
                             .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                    exitingSnapshotOverlay
-                    incomingSnapshotOverlay
+                    conveyorOverlay
                 }
                 .clipped()
             }

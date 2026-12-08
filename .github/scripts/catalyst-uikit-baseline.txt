@@ -180,12 +180,8 @@ resolve(trait:) .dark forced 忽略 light trait
 resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）
 UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）
 canStep reports dual and single mode boundary limits accurately
-updateDrag computes damped offsets, clears on Reduce Motion, and cancels mid-flight on began
-performAnimatedSwitch captures exiting snapshot on valid switch and skips snapshot at boundary
-ChartGestureArbiter forwards vertical drag progress and terminates cleanly when periodSwipe fires
-TrainingView wires non-nil PeriodSwipeTransitionController to ChartPanelsContainer and ChartContainerView
-PeriodSwipeTransitionController snapshot registration does not trigger Observation invalidation across dual panels
-updateDrag cancels active mid-flight transition when a new drag starts on changed phase
-incoming preview snapshot caches once per drag direction, clears on direction flip, and completes cancel snap-back cleanly
-ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY and RenderStateBuilder.makePeriodPreview is read-only
-ChartContainerView.Coordinator incoming preview respects regular size class sub-chart capacity parity
+performAnimatedSwitch builds rigid CoreAnimation strip in dual mode, skips boundaries, and handles rapid consecutive switches
+performAnimatedSwitch single pane mode mounts 2-slot conveyor with zero dividers and cancelTransition clears synchronously
+TrainingView wires PeriodConveyorOverlayView with zero Observation invalidations on switch or cancel
+ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY
+ChartContainerView.Coordinator post-switch snapshot updates isPanelActive and preserves regular size class sub-chart capacity parity

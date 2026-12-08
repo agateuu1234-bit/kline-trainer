@@ -29,6 +29,7 @@ struct ChartIndicatorsSubSlotSection: View {
 
     @State private var selectedSlotIndex: Int = 0
     @State private var selectedFilter: OverviewSubFilter = .all
+    @State private var measuredOrderRowHeight: CGFloat = ChartIndicatorOrderListMetrics.minRowHeight
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -164,7 +165,7 @@ private extension ChartIndicatorsSubSlotSection {
                         let idx = (items.firstIndex(of: subType) ?? 0) + 1
                         HStack(spacing: 8) {
                             Text("\(idx)")
-                                .font(.caption.monospacedDigit())
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .frame(width: 16, alignment: .leading)
                             Text(subType.shortTitle)
@@ -180,7 +181,8 @@ private extension ChartIndicatorsSubSlotSection {
                             .buttonStyle(.plain)
                             .disabled(!isEditingEnabled)
                         }
-                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        .frame(minHeight: ChartIndicatorOrderListMetrics.minRowHeight)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
                         .listRowBackground(HomeSurfaceTheme.mutedBackground(for: colorScheme))
                         .deleteDisabled(true)
                     }
@@ -189,14 +191,7 @@ private extension ChartIndicatorsSubSlotSection {
                         onMutate { $0.moveSubChartItems(inSlot: slotIndex, from: source, to: destination) }
                     }
                 }
-                .listStyle(.plain)
-                .scrollDisabled(true)
-                .scrollContentBackground(.hidden)
-                #if canImport(UIKit)
-                .environment(\.editMode, .constant(.active))
-                #endif
-                .frame(height: CGFloat(items.count) * 40)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .indicatorOrderListContainer(itemCount: items.count, measuredRowHeight: $measuredOrderRowHeight)
             }
         }
         .padding(8)

@@ -1,5 +1,7 @@
+import CoreGraphics
 import Foundation
 import Testing
+@testable import KlineTrainerContracts
 
 @Suite("看盘指标 UI 与渲染源码守卫")
 struct SettingsChartIndicatorsSourceGuardTests {
@@ -487,9 +489,10 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(viewCode.contains("GeometryReader"))
         #expect(viewCode.contains("520"))
         #expect(viewCode.contains("176"))
-        #expect(viewCode.contains("108"))
+        #expect(viewCode.contains("82"))
         #expect(viewCode.contains("Spacer(minLength:4)"))
         #expect(viewCode.contains(".fixedSize(horizontal:true,vertical:false)"))
+        #expect(viewCode.contains("VStack(alignment:.leading,spacing:2.5)"))
         #expect(viewRaw.contains("恢复全部默认"))
         #expect(viewCode.contains("ChartIndicatorSync"))
 
@@ -571,6 +574,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(mainSectionRaw.contains("已选主图顺序"))
         #expect(mainSectionRaw.contains("点击上方指标可多选开启"))
         #expect(mainSectionCode.contains(".onMove"))
+        #expect(mainSectionCode.contains("indicatorOrderListContainer("))
+        #expect(!mainSectionCode.contains("*40"))
         #expect(mainSectionCode.contains("moveEnabledMainIndicators"))
         #expect(mainSectionCode.contains("toggleMainIndicator"))
         #expect(mainSectionCode.contains("disableAllMainIndicators"))
@@ -586,6 +591,8 @@ struct SettingsChartIndicatorsSourceGuardTests {
         #expect(subSlotRaw.contains("点击上方指标可多选开启"))
         #expect(!subSlotRaw.contains("及大屏"))
         #expect(subSlotCode.contains(".onMove"))
+        #expect(subSlotCode.contains("indicatorOrderListContainer("))
+        #expect(!subSlotCode.contains("*40"))
         let subChipsRange = try #require(subSlotCode.range(of: "subChartChipsRow"))
         let subOrderRange = try #require(subSlotCode.range(of: "selectedSlotOrderBox"))
         #expect(subChipsRange.lowerBound < subOrderRange.lowerBound)
@@ -658,5 +665,17 @@ struct SettingsChartIndicatorsSourceGuardTests {
             #expect(!code.contains("IndicatorIntStepperRow"), "\(filePath) 仍残留旧 IndicatorIntStepperRow")
             #expect(!code.contains("MainChartIndicatorEditorSection"), "\(filePath) 仍残留旧 MainChartIndicatorEditorSection")
         }
+    }
+
+    @Test("ChartIndicatorOrderListMetrics 实测行高计算覆盖 5/8/13/22 项及异常值且绝不低估高行高")
+    func indicatorOrderListMetricsComputesExactHeight() {
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 0, itemCount: 5) == 44)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 220, itemCount: 0) == 44)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: .nan, itemCount: 8) == 44)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 200, itemCount: 5) == 44)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 416, itemCount: 8) == 52)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 624, itemCount: 13) == 48)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 1100, itemCount: 22) == 50)
+        #expect(ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(contentHeight: 9999, itemCount: 5) == 72)
     }
 }

@@ -16,39 +16,6 @@ extension RenderStateBuilder {
         let crosshair: CGPoint?
         let topBarStyle: MainLegendTopBarStyle
         let maxVisibleSubCharts: Int
-        let bypassIndicatorCache: Bool
-
-        init(
-            engine: TrainingEngine,
-            panel: PanelId,
-            panelState: PanelViewState,
-            candles: [KLineCandle],
-            tick: Int,
-            atomic: [KLineCandle]?,
-            currentIdx: Int,
-            bounds: CGRect,
-            config: ChartIndicatorConfig,
-            frames: ChartPanelFrames,
-            crosshair: CGPoint?,
-            topBarStyle: MainLegendTopBarStyle,
-            maxVisibleSubCharts: Int,
-            bypassIndicatorCache: Bool = false
-        ) {
-            self.engine = engine
-            self.panel = panel
-            self.panelState = panelState
-            self.candles = candles
-            self.tick = tick
-            self.atomic = atomic
-            self.currentIdx = currentIdx
-            self.bounds = bounds
-            self.config = config
-            self.frames = frames
-            self.crosshair = crosshair
-            self.topBarStyle = topBarStyle
-            self.maxVisibleSubCharts = maxVisibleSubCharts
-            self.bypassIndicatorCache = bypassIndicatorCache
-        }
     }
 
     struct IndicatorStageOutput {
@@ -76,20 +43,11 @@ extension RenderStateBuilder {
         }
 
         let visibleRange = baseViewport.startIndex ..< (baseViewport.startIndex + baseViewport.visibleCount)
-        let snapshot: PanelIndicatorSnapshot
-        if input.bypassIndicatorCache {
-            snapshot = IndicatorCalculator.computeAll(
-                input.candles[0...input.currentIdx],
-                config: input.config.normalized(),
-                lastCandleOverride: synthesizedPartial
-            )
-        } else {
-            snapshot = input.engine.indicatorCache.snapshot(
-                for: input.panel, period: input.panelState.period, currentIdx: input.currentIdx,
-                candles: input.candles[0...input.currentIdx], config: input.config,
-                lastCandleOverride: synthesizedPartial
-            )
-        }
+        let snapshot = input.engine.indicatorCache.snapshot(
+            for: input.panel, period: input.panelState.period, currentIdx: input.currentIdx,
+            candles: input.candles[0...input.currentIdx], config: input.config,
+            lastCandleOverride: synthesizedPartial
+        )
         let focusIndex = resolveLegendFocusIndex(
             visibleRange: visibleRange, currentIdx: input.currentIdx,
             baseViewport: baseViewport, crosshair: input.crosshair

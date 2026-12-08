@@ -33,8 +33,6 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     /// RFC-C 单指竖滑切周期（普通态，一甩一档）。
     public var onVerticalSwipe: ((SwipeDirection) -> Void)?
-    /// B2.6.1 §1.4 单指竖滑跟手偏移实时进度（phase + cumulative translationY）。
-    public var onVerticalSwipeProgress: ((CGFloat, GesturePhase) -> Void)?
     /// RFC-C 十字光标模式：crosshairMode 下单指拖动移动光标的绝对触点。
     public var onCrosshairMove: ((CGPoint) -> Void)?
     /// RFC-C 十字光标模式下单指点击 → 退出。
@@ -176,7 +174,6 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
-        if let vDrag = step.verticalDrag { onVerticalSwipeProgress?(vDrag.translationY, vDrag.phase) }
         if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
     }
 
@@ -271,7 +268,6 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
-        if let vDrag = step.verticalDrag { onVerticalSwipeProgress?(vDrag.translationY, vDrag.phase) }
         if let dir = step.periodSwipe {
             lastVerticalSwipeVelocityY = velocityY
             onVerticalSwipe?(dir)

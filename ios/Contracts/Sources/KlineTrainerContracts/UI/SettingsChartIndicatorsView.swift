@@ -46,7 +46,7 @@ public struct SettingsChartIndicatorsView: View {
             Divider()
             GeometryReader { proxy in
                 let isWide = proxy.size.width >= 520
-                let leftWidth: CGFloat = isWide ? 176 : 108
+                let leftWidth: CGFloat = isWide ? 176 : 82
                 HStack(spacing: 0) {
                     leftIndicatorList(width: leftWidth, isWide: isWide)
                     Divider()
@@ -150,7 +150,7 @@ private extension SettingsChartIndicatorsView {
             Section {
                 ForEach(orderedMainDescriptors) { descriptor in
                     leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 4 : 0))
+                        .listRowInsets(EdgeInsets(top: isWide ? 1 : 3, leading: isWide ? 6 : 3, bottom: isWide ? 1 : 3, trailing: isWide ? 4 : 2))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
@@ -161,7 +161,7 @@ private extension SettingsChartIndicatorsView {
             Section {
                 ForEach(IndicatorRegistry.subChartDescriptors) { descriptor in
                     leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 4 : 0))
+                        .listRowInsets(EdgeInsets(top: isWide ? 1 : 3, leading: isWide ? 6 : 3, bottom: isWide ? 1 : 3, trailing: isWide ? 4 : 2))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
@@ -171,6 +171,7 @@ private extension SettingsChartIndicatorsView {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, isWide ? 36 : 34)
         .frame(width: width)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme).opacity(0.65))
     }
@@ -319,41 +320,77 @@ private struct IndicatorSidebarRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: isWide ? 6 : 3) {
-            Circle()
-                .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
-                .frame(width: isWide ? 7 : 5.5, height: isWide ? 7 : 5.5)
+        rowContent
+            .padding(.horizontal, isWide ? 8 : 5)
+            .padding(.vertical, isWide ? 7 : 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
 
-            Text(isWide ? descriptor.displayName : descriptor.shortTitle)
-                .font(.system(size: isWide ? 12.5 : 11.5, weight: isSelected ? .bold : .medium))
-                .foregroundStyle(
-                    isSelected
-                        ? HomeSurfaceTheme.accentColor(for: colorScheme)
-                        : HomeSurfaceTheme.primaryText(for: colorScheme)
-                )
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+    @ViewBuilder
+    private var rowContent: some View {
+        if isWide {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
+                    .frame(width: 7, height: 7)
 
-            Spacer(minLength: 4)
+                Text(descriptor.displayName)
+                    .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(
+                        isSelected
+                            ? HomeSurfaceTheme.accentColor(for: colorScheme)
+                            : HomeSurfaceTheme.primaryText(for: colorScheme)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
 
-            if let slotBadge {
-                Text(slotBadge)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                    .padding(.horizontal, isWide ? 4 : 3.5)
-                    .padding(.vertical, 1)
-                    .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
+                Spacer(minLength: 4)
+
+                if let slotBadge {
+                    Text(slotBadge)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
+                        .frame(width: 5.5, height: 5.5)
+
+                    Text(descriptor.shortTitle)
+                        .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                        .foregroundStyle(
+                            isSelected
+                                ? HomeSurfaceTheme.accentColor(for: colorScheme)
+                                : HomeSurfaceTheme.primaryText(for: colorScheme)
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+
+                if let slotBadge {
+                    Text(slotBadge)
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.leading, 9.5)
+                }
             }
         }
-        .padding(.horizontal, isWide ? 8 : 4)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            isSelected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
     }
 }
 

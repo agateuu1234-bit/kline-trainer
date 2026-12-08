@@ -1,5 +1,5 @@
 // ios/Contracts/Tests/KlineTrainerContractsTests/ChartEngine/PeriodSwipeTransitionLayoutTests.swift
-// B2.6.1 §1.4: 多周期竖滑跟手阻尼与双向传送带位移动画纯函数单测
+// B2.6.1 §1.4: 多周期竖滑刚体传送带布局与文华缓动时序纯函数单测
 
 import CoreGraphics
 import Testing
@@ -8,128 +8,128 @@ import Testing
 @Suite("B2.6.1 PeriodSwipeTransitionLayoutTests")
 struct PeriodSwipeTransitionLayoutTests {
 
-    @Test("dampedDragOffset handles invalid inputs and zero translation")
-    func dampedDragInvalidAndZero() {
-        #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: 0, canSwitchInDirection: true, panelHeight: 300) == 0)
-        #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -40, canSwitchInDirection: true, panelHeight: 0) == 0)
-        #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -40, canSwitchInDirection: true, panelHeight: -100) == 0)
-        #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: .nan, canSwitchInDirection: true, panelHeight: 300) == 0)
-        #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: .infinity, canSwitchInDirection: true, panelHeight: 300) == 0)
-        #expect(PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -40, canSwitchInDirection: true, panelHeight: .nan) == 0)
+    @Test("transitionDuration and timingControlPoints match Wenhua crisp quadratic ease-out curve")
+    func transitionDurationAndTimingCurve() {
+        #expect(abs(PeriodSwipeTransitionLayout.defaultDuration - 0.165) < 1e-6)
+        let cp = PeriodSwipeTransitionLayout.timingControlPoints
+        #expect(cp.c1x == Float(0.25))
+        #expect(cp.c1y == Float(0.46))
+        #expect(cp.c2x == Float(0.45))
+        #expect(cp.c2y == Float(0.94))
+
+        let normal = PeriodSwipeTransitionLayout.transitionDuration(velocityY: -300)
+        let threshold = PeriodSwipeTransitionLayout.transitionDuration(velocityY: -800)
+        let fast = PeriodSwipeTransitionLayout.transitionDuration(velocityY: -1200)
+        let ultraFast = PeriodSwipeTransitionLayout.transitionDuration(velocityY: -3000)
+        let invalidNan = PeriodSwipeTransitionLayout.transitionDuration(velocityY: .nan)
+        let invalidInf = PeriodSwipeTransitionLayout.transitionDuration(velocityY: .infinity)
+
+        #expect(abs(normal - 0.165) < 1e-6)
+        #expect(abs(threshold - 0.165) < 1e-6)
+        #expect(fast < normal && fast >= 0.145 && fast <= 0.170)
+        #expect(abs(ultraFast - 0.145) < 1e-6)
+        #expect(abs(invalidNan - 0.165) < 1e-6)
+        #expect(abs(invalidInf - 0.165) < 1e-6)
     }
 
-    @Test("dampedDragOffset tracks 1:1 within 0.85 * panelHeight when switchable, soft-caps < panelHeight, and rubber-bands at boundary")
-    func dampedDragSymmetryAndCaps() {
-        let h: CGFloat = 300
-        let upLinear = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -120, canSwitchInDirection: true, panelHeight: h)
-        let downLinear = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: 120, canSwitchInDirection: true, panelHeight: h)
-        let upBoundary = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -120, canSwitchInDirection: false, panelHeight: h)
-        let extremeSwitchable = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: -10_000, canSwitchInDirection: true, panelHeight: h)
-        let extremeBoundary = PeriodSwipeTransitionLayout.dampedDragOffset(rawTranslationY: 10_000, canSwitchInDirection: false, panelHeight: h)
-
-        #expect(abs(upLinear - (-120)) < 1e-6)
-        #expect(abs(downLinear - 120) < 1e-6)
-        #expect(abs(upLinear + downLinear) < 1e-6)
-        #expect(abs(upBoundary) < abs(upLinear))
-        #expect(abs(extremeSwitchable) <= h + 1e-6)
-        #expect(abs(extremeSwitchable) >= h * 0.99)
-        #expect(abs(extremeBoundary) <= h * 0.18 + 1e-6)
-    }
-
-    @Test("settleDuration and incomingBaseOffsetY compute smooth Wenhua conveyor geometry")
-    func settleDurationAndIncomingBaseOffset() {
-        let dFull = PeriodSwipeTransitionLayout.settleDuration(remainingDistance: 300, stride: 300, velocityY: 0)
-        let dHalf = PeriodSwipeTransitionLayout.settleDuration(remainingDistance: 150, stride: 300, velocityY: 0)
-        let dFlick = PeriodSwipeTransitionLayout.settleDuration(remainingDistance: 280, stride: 300, velocityY: -1200)
-
-        #expect(dFull >= 0.15 && dFull <= 0.24)
-        #expect(dHalf < dFull)
-        #expect(dFlick < dFull)
-        #expect(dFlick >= 0.15)
-
-        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .dual, direction: .toLarger, panelHeight: 0, dividerHeight: 1) == nil)
-        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .dual, direction: .toLarger, panelHeight: 300, dividerHeight: 1) == 602)
-        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .dual, direction: .toSmaller, panelHeight: 300, dividerHeight: 1) == -301)
-        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .single(.upper), direction: .toLarger, panelHeight: 500, dividerHeight: 1) == 500)
-        #expect(PeriodSwipeTransitionLayout.incomingBaseOffsetY(paneMode: .single(.upper), direction: .toSmaller, panelHeight: 500, dividerHeight: 1) == -500)
-    }
-
-    @Test("makeTransitionPlan returns nil for Reduce Motion or invalid height")
-    func transitionPlanGuards() {
-        #expect(PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .dual, swipe: .up, currentDragOffsetY: -18,
-            panelHeight: 280, dividerHeight: 1, reduceMotion: true
+    @Test("makeStripSpec returns nil for Reduce Motion or invalid panel heights")
+    func makeStripSpecGuards() {
+        #expect(PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .dual, swipe: .up, upperHeight: 280, lowerHeight: 280,
+            dividerHeight: 1, reduceMotion: true
         ) == nil)
-        #expect(PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .dual, swipe: .up, currentDragOffsetY: -18,
-            panelHeight: 0, dividerHeight: 1, reduceMotion: false
+        #expect(PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .dual, swipe: .up, upperHeight: 0, lowerHeight: 280,
+            dividerHeight: 1, reduceMotion: false
         ) == nil)
-        #expect(PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .single(.upper), swipe: .down, currentDragOffsetY: 12,
-            panelHeight: .nan, dividerHeight: 1, reduceMotion: false
+        #expect(PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .dual, swipe: .down, upperHeight: 280, lowerHeight: -10,
+            dividerHeight: 1, reduceMotion: false
+        ) == nil)
+        #expect(PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .single(.upper), swipe: .up, upperHeight: .nan, lowerHeight: 500,
+            dividerHeight: 0, reduceMotion: false
+        ) == nil)
+        #expect(PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .single(.lower), swipe: .down, upperHeight: 500, lowerHeight: 0,
+            dividerHeight: 0, reduceMotion: false
         ) == nil)
     }
 
-    @Test("makeTransitionPlan dual up and down satisfy rigid-body conveyor invariant")
-    func transitionPlanDualMode() {
-        let h: CGFloat = 300
-        let d: CGFloat = 1
-        let stride = h + d
+    @Test("makeStripSpec dual mode computes rigid 3-slot conveyor and exact post-slide alignment including asymmetric odd-pixel panels")
+    func makeStripSpecDualMode() {
+        let upperH: CGFloat = 299.5
+        let lowerH: CGFloat = 300.0
+        let d: CGFloat = 0.5
 
-        let upDrag: CGFloat = -24
-        let up = PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .dual, swipe: .up, currentDragOffsetY: upDrag,
-            panelHeight: h, dividerHeight: d, reduceMotion: false
+        let up = PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .dual, swipe: .up,
+            upperHeight: upperH, lowerHeight: lowerH, dividerHeight: d,
+            reduceMotion: false, velocityY: -600
         )
         #expect(up != nil)
         if let up {
-            #expect(up.exitingPanel == .upper)
-            #expect(abs(up.liveStartOffsetY - (stride + upDrag)) < 1e-6)
-            #expect(abs(up.exitingStartOffsetY - upDrag) < 1e-6)
-            #expect(abs(up.exitingEndOffsetY - (-stride)) < 1e-6)
-            #expect(up.duration >= 0.15 && up.duration <= 0.24)
-            let liveTravel = 0 - up.liveStartOffsetY
-            let exitingTravel = up.exitingEndOffsetY - up.exitingStartOffsetY
-            #expect(abs(liveTravel - exitingTravel) < 1e-6)
+            #expect(up.slots.map(\.role) == [.exitingUpper, .newUpper, .newLower])
+            #expect(abs(up.stripHeight - (2 * upperH + lowerH + 2 * d)) < 1e-6)
+            #expect(abs(up.startOriginY - 0) < 1e-6)
+            #expect(abs(up.slideDeltaY - (-(upperH + d))) < 1e-6)
+            #expect(up.dividerOffsetsY == [upperH, 2 * upperH + d])
+            let finalOrigin = up.startOriginY + up.slideDeltaY
+            let newUpperSlot = up.slots[1]
+            let newLowerSlot = up.slots[2]
+            #expect(abs(finalOrigin + newUpperSlot.y - 0) < 1e-6)
+            #expect(abs(finalOrigin + newLowerSlot.y - (upperH + d)) < 1e-6)
         }
 
-        let downDrag: CGFloat = 20
-        let down = PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .dual, swipe: .down, currentDragOffsetY: downDrag,
-            panelHeight: h, dividerHeight: d, reduceMotion: false
+        let down = PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .dual, swipe: .down,
+            upperHeight: upperH, lowerHeight: lowerH, dividerHeight: d,
+            reduceMotion: false, velocityY: 1200
         )
         #expect(down != nil)
         if let down {
-            #expect(down.exitingPanel == .lower)
-            #expect(abs(down.liveStartOffsetY - (-stride + downDrag)) < 1e-6)
-            #expect(abs(down.exitingStartOffsetY - (stride + downDrag)) < 1e-6)
-            #expect(abs(down.exitingEndOffsetY - (2 * stride)) < 1e-6)
-            #expect(down.duration >= 0.15 && down.duration <= 0.24)
-            let liveTravel = 0 - down.liveStartOffsetY
-            let exitingTravel = down.exitingEndOffsetY - down.exitingStartOffsetY
-            #expect(abs(liveTravel - exitingTravel) < 1e-6)
+            #expect(down.slots.map(\.role) == [.newUpper, .newLower, .exitingLower])
+            #expect(abs(down.stripHeight - (upperH + 2 * lowerH + 2 * d)) < 1e-6)
+            #expect(abs(down.startOriginY - (-(upperH + d))) < 1e-6)
+            #expect(abs(down.slideDeltaY - (upperH + d)) < 1e-6)
+            #expect(down.dividerOffsetsY == [upperH, upperH + lowerH + d])
+            #expect(down.duration < PeriodSwipeTransitionLayout.defaultDuration)
+            let finalOrigin = down.startOriginY + down.slideDeltaY
+            let newUpperSlot = down.slots[0]
+            let newLowerSlot = down.slots[1]
+            #expect(abs(finalOrigin + newUpperSlot.y - 0) < 1e-6)
+            #expect(abs(finalOrigin + newLowerSlot.y - (upperH + d)) < 1e-6)
         }
     }
 
-    @Test("makeTransitionPlan single pane upper and lower satisfy rigid-body conveyor invariant")
-    func transitionPlanSingleMode() {
-        let h: CGFloat = 500
-        let upSingle = PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .single(.lower), swipe: .up, currentDragOffsetY: -30,
-            panelHeight: h, dividerHeight: 1, reduceMotion: false
+    @Test("makeStripSpec single pane upper and lower satisfy rigid 2-slot conveyor invariant")
+    func makeStripSpecSingleMode() {
+        let upSingle = PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .single(.lower), swipe: .up,
+            upperHeight: 0, lowerHeight: 540, dividerHeight: 1, reduceMotion: false
         )
-        #expect(upSingle?.exitingPanel == .lower)
-        #expect(upSingle?.liveStartOffsetY == h - 30)
-        #expect(upSingle?.exitingStartOffsetY == -30)
-        #expect(upSingle?.exitingEndOffsetY == -h)
+        #expect(upSingle != nil)
+        if let upSingle {
+            #expect(upSingle.slots.map(\.role) == [.exitingSingle, .newSingle])
+            #expect(upSingle.dividerOffsetsY.isEmpty)
+            #expect(upSingle.stripHeight == 1080)
+            #expect(upSingle.startOriginY == 0)
+            #expect(upSingle.slideDeltaY == -540)
+            #expect(upSingle.startOriginY + upSingle.slideDeltaY + upSingle.slots[1].y == 0)
+        }
 
-        let downSingle = PeriodSwipeTransitionLayout.makeTransitionPlan(
-            paneMode: .single(.upper), swipe: .down, currentDragOffsetY: 18,
-            panelHeight: h, dividerHeight: 1, reduceMotion: false
+        let downSingle = PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .single(.upper), swipe: .down,
+            upperHeight: 520, lowerHeight: 0, dividerHeight: 1, reduceMotion: false
         )
-        #expect(downSingle?.exitingPanel == .upper)
-        #expect(downSingle?.liveStartOffsetY == -h + 18)
-        #expect(downSingle?.exitingStartOffsetY == 18)
-        #expect(downSingle?.exitingEndOffsetY == h)
+        #expect(downSingle != nil)
+        if let downSingle {
+            #expect(downSingle.slots.map(\.role) == [.newSingle, .exitingSingle])
+            #expect(downSingle.dividerOffsetsY.isEmpty)
+            #expect(downSingle.stripHeight == 1040)
+            #expect(downSingle.startOriginY == -520)
+            #expect(downSingle.slideDeltaY == 520)
+            #expect(downSingle.startOriginY + downSingle.slideDeltaY + downSingle.slots[0].y == 0)
+        }
     }
 }
