@@ -299,10 +299,12 @@ public struct ChartContainerView: UIViewRepresentable {
             // 缓存停在 .zero → 出图后 pinch no-op。recordRenderBounds 内 `previous!=bounds` 守卫保幂等，不扰常态。
             engine.recordRenderBounds(bounds, panel: panel)
             let makeToken = RenderSignposter.beginMake(panel: panel)
+            let maxVisibleSubs = currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine)
             let newState = RenderStateBuilder.make(
                 engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint,
                 isMainLegendExpanded: isMainLegendExpanded,
-                topBarStyle: topBarStyle)
+                topBarStyle: topBarStyle,
+                maxVisibleSubCharts: maxVisibleSubs)
             RenderSignposter.end(makeToken)
             syncMainLegendExpansion(for: newState.indicatorLegend, in: view)
             view.renderState = newState
@@ -362,28 +364,49 @@ public struct ChartContainerView: UIViewRepresentable {
             engine.drawingSession.drawingModeActive
         }
 
+        private func currentMaxVisibleSubCharts(
+            for bounds: CGRect,
+            view: KLineView,
+            engine: TrainingEngine
+        ) -> Int {
+            let isLargeScreen = view.traitCollection.horizontalSizeClass == .regular
+                && view.traitCollection.verticalSizeClass == .regular
+            return SubChartCapacityPolicy.maxVisibleSubCharts(
+                paneMode: engine.paneMode,
+                orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
+                formFactor: SubChartCapacityPolicy.formFactor(isRegularWidthAndHeight: isLargeScreen)
+            )
+        }
+
         /// 设置/清空十字光标并即时重渲染（视图层瞬态，不经 SwiftUI observation）。
         private func setCrosshair(_ point: CGPoint?) {
             crosshairPoint = point
             guard let view, let engine else { return }
             // Wave 3 13c-R1：crosshair 旁路 make 用独立区间名（make-crosshair-*），与 update-pass make 分离
             let makeToken = RenderSignposter.beginMakeCrosshair(panel: panel)
+            let maxVisibleSubs = currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
             let newState = RenderStateBuilder.make(
                 engine: engine, panel: panel, bounds: view.bounds, crosshair: point,
                 isMainLegendExpanded: isMainLegendExpanded,
-                topBarStyle: topBarStyle)
+                topBarStyle: topBarStyle,
+                maxVisibleSubCharts: maxVisibleSubs)
             RenderSignposter.end(makeToken)
             view.renderState = newState
         }
 
-        /// RFC-C 进入黏滞十字光标：**先守卫（仅主图区 + 有效渲染态）再置状态**——防 volume/MACD/轴区
-        /// 长按导致「隐形冻结」（codex M1）。守卫不过 = no-op，不冻结、不置 crosshairMode。
+        /// B2.6 §1.3 进入黏滞十字光标：放开至主图 + 全部可见副图区域；顶部图例安全带外守卫仍生效。
         private func enterCrosshair(at location: CGPoint) {
             guard let view else { return }
-            let vp = view.renderState.viewport
+            let state = view.renderState
+            let vp = state.viewport
             guard vp.geometry.candleStep > 0,
-                  !view.renderState.visibleCandles.isEmpty,
-                  vp.mainChartFrame.contains(location) else { return }   // 非主图区 → 不进光标、不冻结
+                  !state.visibleCandles.isEmpty,
+                  CrosshairLayout.containsInteractivePoint(
+                      location,
+                      mainPlotFrame: vp.mainChartFrame,
+                      frames: state.frames,
+                      subCharts: state.subCharts
+                  ) else { return }
             crosshairActive = true
             arbiter.crosshairMode = true
             setCrosshairOwner?(panel)              // RFC-C：宣示持有光标 → 另一面板 sync 见 owner≠自己即退出（跨面板互斥）
@@ -392,19 +415,24 @@ public struct ChartContainerView: UIViewRepresentable {
             moveCrosshair(to: location)
         }
 
-        /// RFC-C 移动光标：**先守卫（主图区内）再刷新**；出主图区则忽略本次移动（保留上次有效位置，不消失）。
-        /// 吸附 index 变化时震一次（去重）。
+        /// B2.6 §1.3 移动光标：允许在主图与全部可见副图之间连续滑动；越界则保留上次有效位置，不消失。
         private func moveCrosshair(to location: CGPoint) {
             guard let view else { return }
-            let vp = view.renderState.viewport
-            guard vp.geometry.candleStep > 0,                            // 空图守卫（Int(NaN) 防崩）
-                  !view.renderState.visibleCandles.isEmpty,
-                  vp.mainChartFrame.contains(location) else { return }   // 出主图区忽略本次（保留上次）
-            setCrosshair(location)                                       // 既有：置点 + rebuild renderState
+            let state = view.renderState
+            let vp = state.viewport
+            guard vp.geometry.candleStep > 0,
+                  !state.visibleCandles.isEmpty,
+                  CrosshairLayout.containsInteractivePoint(
+                      location,
+                      mainPlotFrame: vp.mainChartFrame,
+                      frames: state.frames,
+                      subCharts: state.subCharts
+                  ) else { return }
+            setCrosshair(location)
             let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
             let idx = CrosshairLayout.snappedCandleIndex(at: location.x, mapper: mapper,
-                                                         candles: view.renderState.visibleCandles)
-            if idx != lastSnappedIndex {                                 // 每根一次（去重）
+                                                         candles: state.visibleCandles)
+            if idx != lastSnappedIndex {
                 snapHaptic.impactOccurred()
                 lastSnappedIndex = idx
             }

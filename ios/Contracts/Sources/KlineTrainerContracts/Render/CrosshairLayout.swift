@@ -22,12 +22,24 @@ struct CrosshairLines: Equatable, Sendable {
     }
 }
 
+enum CrosshairHoverZone: Equatable, Sendable {
+    case mainChart
+    case subChart(
+        slotIndex: Int,
+        type: SubChartIndicatorType,
+        plotFrame: CGRect,
+        valueRange: NonDegenerateRange
+    )
+}
+
 /// resolve 聚合结果：竖线吸附 + 横线/价签自由 Y + 时签吸附 X，单一 snappedIndex 真相。
 struct CrosshairResolved: Equatable, Sendable {
     let lines: CrosshairLines
     let priceLabel: Label
     let timeLabel: Label
     let snappedIndex: Int
+    let hoverZone: CrosshairHoverZone
+    let cursorReadingText: String
 
     struct Label: Equatable, Sendable {
         let rect: CGRect
@@ -75,47 +87,156 @@ enum CrosshairLayout {
         return min(max(best, candles.startIndex), candles.endIndex - 1)
     }
 
-    /// 单一入口（spec D6 + RFC-C frames 扩展）。frames 非 nil → 竖线贯穿整 panel + 时签底贴 macdChart.maxY。
-    /// point==nil / frame 外 / 空切片 → nil（spec D3 守卫）。触发区仍限 mainChartFrame。
+    /// B2.6 §1.3: 判断触点是否落在十字光标可交互范围（主图安全带以下至底部可见副图）。
+    static func containsInteractivePoint(
+        _ point: CGPoint,
+        mainPlotFrame: CGRect,
+        frames: ChartPanelFrames?,
+        subCharts: [SubChartRenderData]
+    ) -> Bool {
+        guard mainPlotFrame.width > 0, mainPlotFrame.height > 0,
+              point.x >= mainPlotFrame.minX, point.x < mainPlotFrame.maxX else {
+            return false
+        }
+        if subCharts.isEmpty {
+            return point.y >= mainPlotFrame.minY && point.y < mainPlotFrame.maxY
+        }
+        let bottomY = frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? mainPlotFrame.maxY)
+        return point.y >= mainPlotFrame.minY && point.y < bottomY
+    }
+
+    static func formatSubChartValue(_ value: Double, type: SubChartIndicatorType) -> String {
+        guard value.isFinite else { return "--" }
+        switch type {
+        case .vol, .obv:
+            let base = abs(value) < 0.5 ? 0.0 : value
+            let normalized = (type == .vol) ? max(0.0, base) : base
+            let mag = abs(normalized)
+            if mag >= 1e8 {
+                let scaled = (normalized / 1e8 * 100.0).rounded() / 100.0
+                return String(format: "%.2f亿", scaled == 0 ? 0.0 : scaled)
+            }
+            if mag >= 1e4 {
+                let scaled = (normalized / 1e4 * 10.0).rounded() / 10.0
+                return String(format: "%.1f万", scaled == 0 ? 0.0 : scaled)
+            }
+            return String(format: "%.0f", normalized == 0 ? 0.0 : normalized)
+        case .kdj, .rsi, .wr, .cci, .dmi, .vr, .mfi, .psy, .arbr, .cr, .stochRSI:
+            let rounded = (value * 10.0).rounded() / 10.0
+            return String(format: "%.1f", rounded == 0 ? 0.0 : rounded)
+        case .none, .macd, .atr, .bias, .dma, .trix, .mtm, .roc, .cmf, .emv:
+            let rounded = (value * 100.0).rounded() / 100.0
+            return String(format: "%.2f", rounded == 0 ? 0.0 : rounded)
+        }
+    }
+
+    private static func resolveZone(
+        atY y: CGFloat,
+        mainPlotFrame: CGRect,
+        subCharts: [SubChartRenderData]
+    ) -> (zone: CrosshairHoverZone, clampedY: CGFloat) {
+        if subCharts.isEmpty {
+            return (.mainChart, y)
+        }
+        var candidates: [(zone: CrosshairHoverZone, minY: CGFloat, maxY: CGFloat)] = [
+            (.mainChart, mainPlotFrame.minY, mainPlotFrame.maxY)
+        ]
+        for sub in subCharts where sub.plotFrame.height > 0 {
+            candidates.append((
+                .subChart(slotIndex: sub.slotIndex, type: sub.type, plotFrame: sub.plotFrame, valueRange: sub.valueRange),
+                sub.plotFrame.minY,
+                sub.plotFrame.maxY
+            ))
+        }
+        for c in candidates where y >= c.minY && y < c.maxY {
+            return (c.zone, y)
+        }
+        // 缝隙 / 副图图例带内：安全吸附到最近的合法绘图区，不闪烁、不消失。
+        var best = candidates[0]
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for c in candidates {
+            let upper = max(c.minY, c.maxY - 0.5)
+            let dist: CGFloat
+            if y < c.minY {
+                dist = c.minY - y
+            } else if y > upper {
+                dist = y - upper
+            } else {
+                dist = 0
+            }
+            if dist < bestDist {
+                bestDist = dist
+                best = c
+            }
+        }
+        let upper = max(best.minY, best.maxY - 0.5)
+        return (best.zone, min(max(y, best.minY), upper))
+    }
+
+    /// 单一入口（spec D6 + RFC-C + B2.6 全区扩展）。
+    /// frames 非 nil → 竖线贯穿整 panel（mainChart.minY..contentBottomY）；传 `subCharts` 时支持滑入任意可见副图并实时显示副图纵坐标数值。
     static func resolve(at point: CGPoint?, mapper: CoordinateMapper,
                         candles: ArraySlice<KLineCandle>,
-                        frames: ChartPanelFrames? = nil) -> CrosshairResolved? {
+                        frames: ChartPanelFrames? = nil,
+                        subCharts: [SubChartRenderData] = []) -> CrosshairResolved? {
         guard let point else { return nil }
         let frame = mapper.viewport.mainChartFrame
-        guard frame.contains(point) else { return nil }     // D8 frame 守卫（触发区仍限主图）
+        guard containsInteractivePoint(point, mainPlotFrame: frame, frames: frames, subCharts: subCharts) else {
+            return nil
+        }
         guard !candles.isEmpty else { return nil }          // D3 空切片守卫
 
         let snappedIndex = snappedCandleIndex(at: point.x, mapper: mapper, candles: candles)
         let snappedX = mapper.indexToX(snappedIndex)
+        let resolvedZone = resolveZone(atY: point.y, mainPlotFrame: frame, subCharts: subCharts)
+        let horizontalY = resolvedZone.clampedY
 
-        // 竖线纵向延展：frames 非 nil → 贯穿 mainChart.minY..macdChart.maxY；nil → 限 mainChartFrame（旧行为）。
+        // 竖线纵向延展：frames 非 nil → 贯穿 mainChart.minY..contentBottomY；nil → 限 mainChartFrame（旧行为）。
         let verticalTop = frames?.mainChart.minY ?? frame.minY
-        let verticalBottom = frames?.macdChart.maxY ?? frame.maxY
+        let verticalBottom = frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? frame.maxY)
 
         let lines = CrosshairLines(
-            horizontal: .init(from: CGPoint(x: frame.minX, y: point.y),
-                              to:   CGPoint(x: frame.maxX, y: point.y)),
+            horizontal: .init(from: CGPoint(x: frame.minX, y: horizontalY),
+                              to:   CGPoint(x: frame.maxX, y: horizontalY)),
             vertical:   .init(from: CGPoint(x: snappedX, y: verticalTop),
                               to:   CGPoint(x: snappedX, y: verticalBottom)))
 
-        // RFC-C：价标移左缘（对齐 RFC-B 左移价轴）；自由 Y 不变。
-        let price = mapper.yToPrice(point.y)
-        let priceWidth: CGFloat = 60, priceHeight: CGFloat = 18
-        let priceRect = CGRect(x: frame.minX, y: point.y - priceHeight / 2,
-                               width: priceWidth, height: priceHeight)
-        let priceLabel = CrosshairResolved.Label(rect: priceRect,
-                                                 text: String(format: "%.2f", price))
+        // 左侧实时读数标签：主图显股价，副图由 IndicatorMapper.yToValue 反算并按指标类型格式化。
+        let cursorReadingText: String
+        switch resolvedZone.zone {
+        case .mainChart:
+            cursorReadingText = String(format: "%.2f", mapper.yToPrice(horizontalY))
+        case .subChart(_, let subType, let subPlotFrame, let subRange):
+            let indMapper = IndicatorMapper(
+                frame: subPlotFrame,
+                valueRange: subRange,
+                geometry: mapper.viewport.geometry,
+                viewport: mapper.viewport,
+                displayScale: mapper.displayScale
+            )
+            cursorReadingText = formatSubChartValue(indMapper.yToValue(horizontalY), type: subType)
+        }
 
-        // 时签：吸附蜡烛 datetime（UTC+8 / en_US_POSIX，D4）；水平居中 snappedX。
-        // 时签底：frames 非 nil → macdChart.maxY（整图最底）；nil → mainChartFrame.maxY（旧）。
+        let priceWidth: CGFloat = 60, priceHeight: CGFloat = 18
+        let priceRect = CGRect(x: frame.minX, y: horizontalY - priceHeight / 2,
+                               width: priceWidth, height: priceHeight)
+        let priceLabel = CrosshairResolved.Label(rect: priceRect, text: cursorReadingText)
+
+        // 时签：吸附蜡烛 datetime（UTC+8 / en_US_POSIX，D4）；水平居中 snappedX，底贴 contentBottomY。
         let datetime = candles[snappedIndex].datetime
-        let timeBottom = frames?.macdChart.maxY ?? frame.maxY
+        let timeBottom = frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? frame.maxY)
         let timeWidth: CGFloat = 120, timeHeight: CGFloat = 18
         let timeRect = CGRect(x: snappedX - timeWidth / 2, y: timeBottom - timeHeight,
                               width: timeWidth, height: timeHeight)
         let timeLabel = CrosshairResolved.Label(rect: timeRect, text: Self.formatTimeLabel(datetime))
 
-        return CrosshairResolved(lines: lines, priceLabel: priceLabel,
-                                 timeLabel: timeLabel, snappedIndex: snappedIndex)
+        return CrosshairResolved(
+            lines: lines,
+            priceLabel: priceLabel,
+            timeLabel: timeLabel,
+            snappedIndex: snappedIndex,
+            hoverZone: resolvedZone.zone,
+            cursorReadingText: cursorReadingText
+        )
     }
 }

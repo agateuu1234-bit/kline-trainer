@@ -18,8 +18,10 @@ extension KLineView {
                                       displayScale: self.traitCollection.displayScale)
         let candles = self.renderState.visibleCandles
         let frames = self.renderState.frames
+        let subCharts = self.renderState.subCharts
         guard let resolved = CrosshairLayout.resolve(at: point, mapper: mapper,
-                                                     candles: candles, frames: frames) else { return }
+                                                     candles: candles, frames: frames,
+                                                     subCharts: subCharts) else { return }
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -40,11 +42,18 @@ extension KLineView {
         let prevClose: Double? = resolved.snappedIndex > candles.startIndex
             ? candles[resolved.snappedIndex - 1].close
             : self.renderState.previousCloseBeforeVisible
+        let readingOverride: String? = {
+            if case .subChart = resolved.hoverZone {
+                return resolved.cursorReadingText
+            }
+            return nil
+        }()
         let content = CrosshairSidebarContent.make(
             candle: snapped, previousClose: prevClose,
             cursorPrice: mapper.yToPrice(p.y),
             snappedX: resolved.lines.vertical.from.x,
-            mainChartMidX: frames.mainChart.midX)
+            mainChartMidX: frames.mainChart.midX,
+            cursorReadingOverride: readingOverride)
         drawSidebar(ctx: ctx, content: content, panelFrame: viewport.mainChartFrame)
     }
 
