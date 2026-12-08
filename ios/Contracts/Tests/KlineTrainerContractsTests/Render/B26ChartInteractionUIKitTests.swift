@@ -111,7 +111,7 @@ struct B26ChartInteractionUIKitTests {
     @Test("Dual pane shares indicator cycle state across both panels without switching activePanel")
     func dualPaneSyncsCycleAcrossPanelsWithoutChangingActivePanel() throws {
         let engine = TrainingEngine.preview()
-        engine.setPaneMode(.dual)
+        #expect(engine.paneMode == .dual)
         engine.setActivePanel(.upper)
         engine.chartIndicatorConfig = makeDualSlotConfig()
 
@@ -160,9 +160,9 @@ struct B26ChartInteractionUIKitTests {
 
             // 2. Active crosshair blocks cycling and exits crosshair on tap
             coord.arbiterForTesting.onLongPress?(mainTap, .began)
-            #expect(view.renderState.crosshair != nil)
+            #expect(view.renderState.crosshairPoint != nil)
             coord.arbiterForTesting.handleTapForTesting(at: mainTap)
-            #expect(view.renderState.crosshair == nil)
+            #expect(view.renderState.crosshairPoint == nil)
             #expect(engine.indicatorCycleState.mainMode == .allOverlay)
 
             // 3. Fused top bar / legend tap blocks cycling
@@ -185,16 +185,36 @@ struct B26ChartInteractionUIKitTests {
             let subPoint = CGPoint(x: sub.plotFrame.midX, y: sub.plotFrame.midY)
 
             coord.arbiterForTesting.onLongPress?(subPoint, .began)
-            let entered = try #require(view.renderState.crosshair)
-            #expect(entered.hoverZone == .subChart(slotIndex: 0))
-            #expect(entered.cursorReadingText != nil)
+            let enteredPoint = try #require(view.renderState.crosshairPoint)
+            let mapper = CoordinateMapper(viewport: view.renderState.viewport, displayScale: 2.0)
+            let entered = try #require(CrosshairLayout.resolve(
+                at: enteredPoint,
+                mapper: mapper,
+                candles: view.renderState.visibleCandles,
+                frames: view.renderState.frames,
+                subCharts: view.renderState.subCharts
+            ))
+            if case .subChart(let slotIndex, let type, _, _) = entered.hoverZone {
+                #expect(slotIndex == 0)
+                #expect(type == .vol)
+            } else {
+                Issue.record("Expected .subChart hoverZone, got \(entered.hoverZone)")
+            }
+            #expect(!entered.cursorReadingText.isEmpty)
 
             let mainPlot = view.renderState.viewport.mainChartFrame
             let mainPoint = CGPoint(x: mainPlot.midX, y: mainPlot.midY)
             coord.arbiterForTesting.onCrosshairMove?(mainPoint)
-            let moved = try #require(view.renderState.crosshair)
-            #expect(moved.hoverZone == .main)
-            #expect(moved.cursorReadingText == nil)
+            let movedPoint = try #require(view.renderState.crosshairPoint)
+            let moved = try #require(CrosshairLayout.resolve(
+                at: movedPoint,
+                mapper: mapper,
+                candles: view.renderState.visibleCandles,
+                frames: view.renderState.frames,
+                subCharts: view.renderState.subCharts
+            ))
+            #expect(moved.hoverZone == .mainChart)
+            #expect(moved.cursorReadingText == moved.priceLabel.text)
         }
     }
 }
