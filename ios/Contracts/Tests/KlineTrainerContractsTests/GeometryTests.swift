@@ -696,4 +696,19 @@ struct IndicatorMapperTests {
         #expect(m2.valueToY(42).isFinite)
         #expect(m3.valueToY(0).isFinite)
     }
+
+    @Test("yToValue 与 valueToY 互逆（上界/下界/中点及零高守卫）")
+    func yToValueRoundTrip() {
+        let r = NonDegenerateRange.make(values: [-50, 150])
+        let frame = CGRect(x: 0, y: 600, width: 400, height: 200)
+        let m = makeMapper(valueRange: r, frame: frame)
+        #expect(abs(m.yToValue(frame.minY) - r.upper) < 1e-6)
+        #expect(abs(m.yToValue(frame.maxY) - r.lower) < 1e-6)
+        let sample = 62.5
+        let y = m.valueToY(sample)
+        #expect(abs(m.yToValue(y) - sample) < 1.0)
+
+        let zeroMapper = makeMapper(valueRange: r, frame: CGRect(x: 0, y: 600, width: 400, height: 0))
+        #expect(zeroMapper.yToValue(600) == r.lower)
+    }
 }

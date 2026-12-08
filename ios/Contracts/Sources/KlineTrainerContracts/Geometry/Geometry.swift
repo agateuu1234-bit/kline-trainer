@@ -21,39 +21,87 @@ public struct ChartGeometry: Equatable, Sendable {
 
 public struct ChartPanelFrames: Equatable, Sendable {
     public let mainChart: CGRect
+    public let subCharts: [CGRect]
     public let volumeChart: CGRect
     public let macdChart: CGRect
+
+    /// 最底部可见图表面板 Y 坐标（用于贯穿竖线与时间轴底缘对齐）。
+    public var contentBottomY: CGFloat {
+        subCharts.last?.maxY ?? max(mainChart.maxY, macdChart.maxY)
+    }
 
     public init(mainChart: CGRect, volumeChart: CGRect, macdChart: CGRect) {
         self.mainChart = mainChart
         self.volumeChart = volumeChart
         self.macdChart = macdChart
+        self.subCharts = [volumeChart, macdChart].filter { $0.height > 0 }
     }
 
-    /// 动态按激活副图数量拆分区域：
-    /// - 0 副图：100% 主图，空副图区退化为贴底零高矩形 `CGRect(minX, maxY, width, 0)`，保持 `macdChart.maxY == rect.maxY` 不变量
-    /// - 1 副图：75% 主图 + 25% 副图1，`macdChart` 退化为贴底零高矩形以维持竖直网格线与十字星竖线贯穿全图
-    /// - 2 副图：60% 主图 + 15% 副图1 + 25% 副图2
+    public init(mainChart: CGRect, subCharts: [CGRect]) {
+        self.mainChart = mainChart
+        self.subCharts = subCharts
+        let bottomAnchor = CGRect(
+            x: mainChart.minX,
+            y: subCharts.last?.maxY ?? mainChart.maxY,
+            width: mainChart.width,
+            height: 0
+        )
+        self.volumeChart = subCharts.first ?? bottomAnchor
+        self.macdChart = subCharts.count >= 2 ? subCharts[1] : bottomAnchor
+    }
+
+    /// 动态按激活副图数量拆分区域（支持 0~4 副图，超过 4 安全夹紧到 4）：
+    /// - 0 副图：100% 主图，空副图区退化为贴底零高矩形 `CGRect(minX, maxY, width, 0)`，保持 `contentBottomY == rect.maxY` 不变量
+    /// - 1 副图：75% 主图 + 25% 副图1
+    /// - 2 副图：60% 主图 + 15% 副图1 + 25% 副图2（保持既有 60/15/25 契约）
+    /// - 3 副图：46% 主图 + 18% × 3 副图
+    /// - 4 副图：40% 主图 + 15% × 4 副图
     public static func split(in rect: CGRect, subChartCount: Int) -> ChartPanelFrames {
-        let bottomAnchor = CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: 0)
-        switch subChartCount {
-        case ...0:
-            return ChartPanelFrames(mainChart: rect, volumeChart: bottomAnchor, macdChart: bottomAnchor)
+        let clampedCount = min(max(subChartCount, 0), SubChartCapacityPolicy.fullCapacityMax)
+        switch clampedCount {
+        case 0:
+            return ChartPanelFrames(mainChart: rect, subCharts: [])
         case 1:
             let mainH = rect.height * 0.75
             let subH = rect.height - mainH
             let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainH)
             let sub = CGRect(x: rect.minX, y: rect.minY + mainH, width: rect.width, height: subH)
-            return ChartPanelFrames(mainChart: main, volumeChart: sub, macdChart: bottomAnchor)
-        default:
+            return ChartPanelFrames(mainChart: main, subCharts: [sub])
+        case 2:
             let mainH = rect.height * 0.60
             let volH = rect.height * 0.15
-            let macdH = rect.height * 0.25
+            let macdH = rect.height - mainH - volH
             let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainH)
             let vol = CGRect(x: rect.minX, y: rect.minY + mainH, width: rect.width, height: volH)
             let macd = CGRect(x: rect.minX, y: rect.minY + mainH + volH, width: rect.width, height: macdH)
-            return ChartPanelFrames(mainChart: main, volumeChart: vol, macdChart: macd)
+            return ChartPanelFrames(mainChart: main, subCharts: [vol, macd])
+        case 3:
+            let mainH = rect.height * 0.46
+            let subH = rect.height * 0.18
+            return splitUniform(rect: rect, mainHeight: mainH, subHeight: subH, count: 3)
+        default:
+            let mainH = rect.height * 0.40
+            let subH = rect.height * 0.15
+            return splitUniform(rect: rect, mainHeight: mainH, subHeight: subH, count: 4)
         }
+    }
+
+    private static func splitUniform(
+        rect: CGRect,
+        mainHeight: CGFloat,
+        subHeight: CGFloat,
+        count: Int
+    ) -> ChartPanelFrames {
+        let main = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: mainHeight)
+        var subs: [CGRect] = []
+        subs.reserveCapacity(count)
+        var cursorY = rect.minY + mainHeight
+        for idx in 0..<count {
+            let h = (idx == count - 1) ? max(0, rect.maxY - cursorY) : subHeight
+            subs.append(CGRect(x: rect.minX, y: cursorY, width: rect.width, height: h))
+            cursorY += h
+        }
+        return ChartPanelFrames(mainChart: main, subCharts: subs)
     }
 
     /// 60/15/25 纵向堆叠（向后兼容 2 副图）
@@ -266,5 +314,12 @@ public struct IndicatorMapper: Equatable, Sendable {
         let ratio = (value - valueRange.lower) / valueRange.span    // span > 0 when constructed via .make (外部 caller 契约 — 见 design doc §Residuals #9)
         let raw = frame.maxY - CGFloat(ratio) * frame.height
         return (raw * displayScale).rounded(.toNearestOrAwayFromZero) / displayScale
+    }
+
+    /// B2.6 §1.3: 从副图 Y 坐标反算指标数值（镜像 CoordinateMapper.yToPrice）。
+    public func yToValue(_ y: CGFloat) -> Double {
+        guard frame.height > 0 else { return valueRange.lower }
+        let ratio = Double((frame.maxY - y) / frame.height)
+        return valueRange.lower + ratio * valueRange.span
     }
 }

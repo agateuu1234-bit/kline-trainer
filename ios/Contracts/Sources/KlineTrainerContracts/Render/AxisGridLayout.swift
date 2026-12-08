@@ -126,10 +126,10 @@ enum AxisGridLayout {
         for idx in absIndices {
             let x = mapper.indexToX(idx)
             lines.append(LineSegment(from: CGPoint(x: x, y: frames.mainChart.minY),
-                                     to: CGPoint(x: x, y: frames.macdChart.maxY)))
+                                     to: CGPoint(x: x, y: frames.contentBottomY)))
             let rawX = x - labelW / 2
             let clampedX = min(max(rawX, frames.mainChart.minX), frames.mainChart.maxX - labelW)
-            let rect = CGRect(x: clampedX, y: frames.macdChart.maxY - labelH, width: labelW, height: labelH)
+            let rect = CGRect(x: clampedX, y: frames.contentBottomY - labelH, width: labelW, height: labelH)
             labels.append(Label(rect: rect, text: Self.formatTimeLabel(datetime: candles[idx].datetime, period: period)))
         }
         return (labels, lines)
