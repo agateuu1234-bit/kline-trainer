@@ -46,6 +46,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     public var onHandleLegendPan: ((CGPoint, CGFloat, GesturePhase) -> Bool)?
     /// D1：非画线、非图例/顶条消费的点击（用于双屏态点击非活跃面板切换红框 activePanel）。
     public var onNonDrawingTap: (() -> Void)?
+    /// B2.6 §1.4：非画线、非十字光标、非图例/顶条消费的图表区域点击（带面板局部坐标用于主/副图指标轮播）。
+    public var onChartTap: ((CGPoint) -> Void)?
 
     /// P1c 第 3 片（D134）：`.began` 时问一句「此刻有没有一个已通过复核的可拖节点候选」。
     /// ⛔ 本闭包**不认识**「画线模式」这个概念 —— 没有会话 / 没有选中时它必然回答 false，
@@ -299,6 +301,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         case .noop:
             if onHandleLegendTap?(point) == true { return }
             onNonDrawingTap?()
+            onChartTap?(point)
         }
     }
 

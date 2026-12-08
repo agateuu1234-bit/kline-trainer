@@ -187,4 +187,42 @@ struct ChartIndicatorCycleStateTests {
         #expect(ChartTapZoneResolver.resolve(at: CGPoint(x: 100, y: frames.subCharts[1].midY), frames: frames, subCharts: subCharts) == .subChart(configuredSlotIndex: 3))
         #expect(ChartTapZoneResolver.resolve(at: CGPoint(x: -5, y: 200), frames: frames, subCharts: subCharts) == nil)
     }
+
+    @Test("TrainingEngine.cycleMainIndicator & cycleSubChartIndicator mutate session state without mutating activePanel or persisted config")
+    @MainActor
+    func trainingEngineCyclesMainAndSubChartIndependently() {
+        let engine = TrainingEngine.preview()
+        var config = ChartIndicatorConfig.default
+        config.main.setMainEnabled(.ma, true)
+        config.main.setMainEnabled(.boll, true)
+        config.main.mainOrder = [.ma, .boll] + MainIndicatorType.allCases.filter { $0 != .ma && $0 != .boll }
+        config.subChartSlots = [
+            SubChartSlotConfig(items: [.vol, .macd]),
+            SubChartSlotConfig(),
+            SubChartSlotConfig(items: [.kdj, .rsi]),
+            SubChartSlotConfig()
+        ]
+        engine.chartIndicatorConfig = config
+        engine.setActivePanel(.upper)
+
+        #expect(engine.indicatorCycleState.mainMode == .allOverlay)
+        engine.cycleMainIndicator()
+        #expect(engine.indicatorCycleState.mainMode == .single(.ma))
+        #expect(engine.effectiveChartIndicatorConfig.main.enabledMainTypesInOrder == [.ma])
+        #expect(engine.chartIndicatorConfig.main.enabledMainTypesInOrder == [.ma, .boll])
+
+        engine.cycleMainIndicator()
+        #expect(engine.indicatorCycleState.mainMode == .single(.boll))
+        engine.cycleMainIndicator()
+        #expect(engine.indicatorCycleState.mainMode == .naked)
+        #expect(engine.chartIndicatorConfig.main.nakedMode == false)
+        engine.cycleMainIndicator()
+        #expect(engine.indicatorCycleState.mainMode == .allOverlay)
+
+        engine.cycleSubChartIndicator(configuredSlotIndex: 2)
+        #expect(engine.indicatorCycleState.subSlotActiveTypes[2] == .rsi)
+        #expect(engine.effectiveChartIndicatorConfig.subChartSlots[2].activeType == .rsi)
+        #expect(engine.chartIndicatorConfig.subChartSlots[2].activeType == .kdj)
+        #expect(engine.activePanel == .upper)
+    }
 }

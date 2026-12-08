@@ -225,6 +225,9 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onNonDrawingTap = { [weak self] in
                 self?.onActivatePanel?()
             }
+            arbiter.onChartTap = { [weak self] point in
+                self?.handleNonDrawingChartTap(at: point)
+            }
             self.view?.onTouchDown = { [weak self] point in
                 self?.captureNodeDragCandidate(at: point)
             }
@@ -256,6 +259,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = (panel == .upper) ? engine.upperPanel.revision : engine.lowerPanel.revision
             _ = engine.tick.globalTickIndex
             _ = engine.chartIndicatorConfig
+            _ = engine.indicatorCycleState
             _ = engine.paneMode
             _ = engine.activePanel
             // 1b-i PR-3：选中态进了 KLineRenderState（D41/D55）→ **两个面板**都必须订阅它，
@@ -486,6 +490,23 @@ public struct ChartContainerView: UIViewRepresentable {
         /// **不再调 engine.commitDrawing(panel:)** —— 那会退出 `.drawing`，即旧的「画一条就退出」（D38）。
         /// 测试入口：`handleDrawingTapForTesting`（internal；生产路径仍只经 arbiter.onTap）。
         func handleDrawingTapForTesting(at point: CGPoint) { handleDrawingTap(at: point) }
+
+        /// B2.6 §1.4: 非画线/非光标/非图例区域点击主图或第 k 个副图槽位时，同步推进全屏指标轮播。
+        private func handleNonDrawingChartTap(at point: CGPoint) {
+            guard let engine, let view else { return }
+            let state = view.renderState
+            guard let zone = ChartTapZoneResolver.resolve(
+                at: point,
+                frames: state.frames,
+                subCharts: state.subCharts
+            ) else { return }
+            switch zone {
+            case .mainChart:
+                engine.cycleMainIndicator()
+            case .subChart(let slotIndex):
+                engine.cycleSubChartIndicator(configuredSlotIndex: slotIndex)
+            }
+        }
 
         private func handleDrawingTap(at point: CGPoint) {
             handleDrawingTap(at: point, clampToMainPlotTop: false)

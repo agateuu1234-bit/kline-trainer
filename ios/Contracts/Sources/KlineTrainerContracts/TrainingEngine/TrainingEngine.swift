@@ -105,6 +105,26 @@ public final class TrainingEngine {
             indicatorCycleState = reconciled
         }
     }
+
+    /// B2.6 §1.4: 点击主图区域推进一档主图轮播（全叠加 → 单指标 → 裸K → 全叠加），跨面板同步。
+    public func cycleMainIndicator() {
+        reconcileIndicatorCycleState()
+        var next = indicatorCycleState
+        next.advanceMain(config: chartIndicatorConfig)
+        if indicatorCycleState != next {
+            indicatorCycleState = next
+        }
+    }
+
+    /// B2.6 §1.4: 点击第 `configuredSlotIndex` 个配置的副图槽位推进其自选列表轮播，跨面板同步。
+    public func cycleSubChartIndicator(configuredSlotIndex: Int) {
+        reconcileIndicatorCycleState()
+        var next = indicatorCycleState
+        next.advanceSubSlot(configuredSlotIndex, config: chartIndicatorConfig)
+        if indicatorCycleState != next {
+            indicatorCycleState = next
+        }
+    }
     /// 轨道 B2：非观测指标序列缓存（避免同帧/微操滑动重复全量重算）。
     @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
     public private(set) var upperPanel: PanelViewState
