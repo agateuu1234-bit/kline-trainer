@@ -200,7 +200,10 @@ private extension ChartIndicatorsSubSlotSection {
             }
         }
         .padding(8)
-        .background(HomeSurfaceTheme.mutedBackground(for: colorScheme).opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(
+            HomeSurfaceTheme.mutedBackground(for: colorScheme).opacity(0.65),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
     }
 
     var filterTabsRow: some View {
@@ -277,8 +280,18 @@ private extension ChartIndicatorsSubSlotSection {
             .foregroundStyle(active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme))
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(active ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : HomeSurfaceTheme.mutedBackground(for: colorScheme), in: Capsule())
-            .overlay(Capsule().stroke(active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1))
+            .background(
+                active
+                    ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme)
+                    : HomeSurfaceTheme.mutedBackground(for: colorScheme),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(
+                    active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme),
+                    lineWidth: 1
+                )
+            )
         }
         .buttonStyle(.plain)
         .disabled(!isEditingEnabled)

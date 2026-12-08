@@ -197,9 +197,9 @@ enum CrosshairLayout {
 
         let lines = CrosshairLines(
             horizontal: .init(from: CGPoint(x: frame.minX, y: horizontalY),
-                              to:   CGPoint(x: frame.maxX, y: horizontalY)),
-            vertical:   .init(from: CGPoint(x: snappedX, y: verticalTop),
-                              to:   CGPoint(x: snappedX, y: verticalBottom)))
+                              to: CGPoint(x: frame.maxX, y: horizontalY)),
+            vertical: .init(from: CGPoint(x: snappedX, y: verticalTop),
+                            to: CGPoint(x: snappedX, y: verticalBottom)))
 
         // 左侧实时读数标签：主图显股价，副图由 IndicatorMapper.yToValue 反算并按指标类型格式化。
         let cursorReadingText: String
