@@ -101,16 +101,39 @@ struct TrainingEngineDragDampingTests {
         #expect(maxSeen <= 2.0)
     }
 
-    @Test("无滚动空间硬钳（E6）：maxOffset==0 → 任意 drag 恒 0")
+    @Test("无滚动空间双边橡皮筋回弹：upperBound==0 时左右拖动按 RubberBand 阻尼并回弹归 0，退化零宽仍硬钳 0")
     func noScrollRoomHardClamp() {
-        let (e, _) = TrainingEngineBounceWiringTests.makeEngine(count: 5, tick: 0)   // count≤visibleCount → 无空间
+        let (e, fakes) = TrainingEngineBounceWiringTests.makeEngine(count: 5, tick: 0)   // count≤visibleCount → upperBound==0
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
-        #expect(!ob.bounceEdges.contains(.max))                // 无滚动空间
+        let mainW: CGFloat = 800
+        #expect(ob.minOffset == 0 && ob.maxOffset == 0)
+        #expect(ob.bounceEdges == [.min, .max])
+
+        // 1) 正向（向右/历史方向）拖动 → RubberBand 正向阻尼（非僵死 0）
         e.beginPan(panel: .upper)
         e.applyPanOffset(deltaPixels: 500, renderBounds: Self.bounds, panel: .upper)
-        #expect(e.upperPanel.offset == 0)                      // 不给
-        // tick 增到有滚动空间后反向拖动不得存在 dead zone
-        e.applyPanOffset(deltaPixels: -500, renderBounds: Self.bounds, panel: .upper)
+        let expectedPos = RubberBand.damp(over: 500, dimension: mainW)
+        #expect(abs(e.upperPanel.offset - expectedPos) < 1e-6)
+        #expect(e.upperPanel.offset > 0 && e.upperPanel.offset < 500)
+
+        // 2) 连续反拖越过 0 到负向（向左/最新方向）→ RubberBand 负向对称阻尼，无死区
+        e.applyPanOffset(deltaPixels: -1000, renderBounds: Self.bounds, panel: .upper)
+        let expectedNeg = -RubberBand.damp(over: 500, dimension: mainW)
+        #expect(abs(e.upperPanel.offset - expectedNeg) < 1e-6)
+        #expect(e.upperPanel.offset < 0 && e.upperPanel.offset > -500)
+
+        // 3) 松手后弹簧平稳归 0
+        e.endPan(velocity: 0, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<300 { _ = fakes().last?.fire(1.0 / 60.0) }
+        #expect(abs(e.upperPanel.offset) < 1e-6)
+
+        // 4) 退化零宽几何 → bounceEdges==[] 且硬钳 0
+        let emptyOb = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: .zero)
+        #expect(emptyOb.bounceEdges.isEmpty)
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: 500, renderBounds: .zero, panel: .upper)
+        #expect(e.upperPanel.offset == 0)
+        e.applyPanOffset(deltaPixels: -500, renderBounds: .zero, panel: .upper)
         #expect(e.upperPanel.offset == 0)
     }
 

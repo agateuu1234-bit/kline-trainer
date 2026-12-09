@@ -156,6 +156,8 @@ public struct PriceRange: Equatable, Sendable {
     /// 可见振幅上下留白比例（底部 8%，顶部 14% 以为最高 K 线及顶部点选预留足够交互空间；平盘退化区间仍按底部比例对称兜底）
     static let topPaddingRatio: Double = 0.14
     static let bottomPaddingRatio: Double = 0.08
+    /// 主图叠加指标向蜡烛实体上下扩展的最大幅度比例（相对可见蜡烛振幅，防止 ENV ±6% 等宽幅叠加把 K 线压缩成细绳）
+    public static let defaultMainOverlayExpansionRatio: Double = 0.30
 
     /// 计算可见区间（蜡烛 + BOLL + MA66）价格值域，按可见振幅 (hi - lo) 上下留白；
     /// hi == lo 退化区间沿用 NonDegenerateRange 对称兜底保 span > 0。
@@ -175,18 +177,43 @@ public struct PriceRange: Equatable, Sendable {
 
     /// 按裸 K 蜡烛与动态传入的激活叠加值扩幅（显式忽略蜡烛遗留 ma66/boll 字段）。
     public static func calculate(from candles: ArraySlice<KLineCandle>, overlayValues: [Double]) -> PriceRange {
+        calculate(from: candles, overlayValues: overlayValues, maxOverlayExpansionRatio: nil)
+    }
+
+    /// 按裸 K 蜡烛与动态传入的激活叠加值扩幅；传入 `maxOverlayExpansionRatio` 时将单个叠加极值对纵轴的撑宽限制在
+    /// `[candleLo - baseSpan * ratio, candleHi + baseSpan * ratio]`，保证 K 线在任何窄振幅行情下维持清晰纵向高度。
+    public static func calculate(
+        from candles: ArraySlice<KLineCandle>,
+        overlayValues: [Double],
+        maxOverlayExpansionRatio: Double?
+    ) -> PriceRange {
         guard !candles.isEmpty else { return PriceRange(min: 0, max: 1) }
-        var lo = Double.infinity
-        var hi = -Double.infinity
+        var candleLo = Double.infinity
+        var candleHi = -Double.infinity
         for c in candles {
-            if c.low.isFinite { lo = Swift.min(lo, c.low) }
-            if c.high.isFinite { hi = Swift.max(hi, c.high) }
+            if c.low.isFinite { candleLo = Swift.min(candleLo, c.low) }
+            if c.high.isFinite { candleHi = Swift.max(candleHi, c.high) }
         }
-        for value in overlayValues where value.isFinite {
-            lo = Swift.min(lo, value)
-            hi = Swift.max(hi, value)
+        guard candleLo.isFinite, candleHi.isFinite else { return PriceRange(min: 0, max: 1) }
+
+        var lo = candleLo
+        var hi = candleHi
+        if let ratio = maxOverlayExpansionRatio, ratio.isFinite, ratio >= 0 {
+            let candleSpan = candleHi - candleLo
+            let baseSpan = candleSpan > 0 ? candleSpan : Swift.max(abs(candleHi) * 0.005, 1e-6)
+            let allowedLo = candleLo - baseSpan * ratio
+            let allowedHi = candleHi + baseSpan * ratio
+            for value in overlayValues where value.isFinite {
+                let clamped = Swift.min(Swift.max(value, allowedLo), allowedHi)
+                lo = Swift.min(lo, clamped)
+                hi = Swift.max(hi, clamped)
+            }
+        } else {
+            for value in overlayValues where value.isFinite {
+                lo = Swift.min(lo, value)
+                hi = Swift.max(hi, value)
+            }
         }
-        guard lo.isFinite, hi.isFinite else { return PriceRange(min: 0, max: 1) }
         return paddedRange(lo: lo, hi: hi)
     }
 

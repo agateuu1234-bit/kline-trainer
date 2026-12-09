@@ -21,13 +21,12 @@ struct SettingsChartIndicatorsEntryRow: View {
     }
 }
 
-/// 文华/同花顺式看盘指标参数管理专页（宽屏 `176pt` / 窄屏 `84pt` 左右分栏 + 单指标恢复 + 说明卡）。
+/// 文华/同花顺式看盘指标参数管理专页（宽屏 `176pt` / 窄屏 `108pt` 左右分栏 + 单指标恢复 + 说明卡）。
 public struct SettingsChartIndicatorsView: View {
     private let settings: SettingsStore
     private let engine: TrainingEngine?
 
     @State private var draftConfig: ChartIndicatorConfig = .default
-    @State private var syncedNakedMode = false
     @State private var selectedID: IndicatorID = .main(.ma)
     @State private var stagedGeneration: UInt64?
     @State private var debounceTask: Task<Void, Never>?
@@ -42,11 +41,13 @@ public struct SettingsChartIndicatorsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            nakedModeHeaderBar
-            Divider()
+            if !isEditingEnabled {
+                readOnlyHeaderBar
+                Divider()
+            }
             GeometryReader { proxy in
                 let isWide = proxy.size.width >= 520
-                let leftWidth: CGFloat = isWide ? 176 : 84
+                let leftWidth: CGFloat = isWide ? 176 : 82
                 HStack(spacing: 0) {
                     leftIndicatorList(width: leftWidth, isWide: isWide)
                     Divider()
@@ -79,15 +80,12 @@ public struct SettingsChartIndicatorsView: View {
         .toastOverlay(toast.message)
         .onAppear {
             guard debounceTask == nil else { return }
-            let initial = sourceConfig
-            syncedNakedMode = initial.main.nakedMode
-            draftConfig = initial
+            draftConfig = sourceConfig
         }
         .onChange(of: sourceConfig) { _, newValue in
             guard debounceTask == nil, !saveState.hasPendingSave else { return }
             let normalizedNew = newValue.normalized()
             if draftConfig != normalizedNew {
-                syncedNakedMode = normalizedNew.main.nakedMode
                 draftConfig = normalizedNew
             }
         }
@@ -118,27 +116,15 @@ private extension SettingsChartIndicatorsView {
         IndicatorRegistry.descriptor(for: selectedID) ?? IndicatorRegistry.mainDescriptors[0]
     }
 
-    var nakedModeHeaderBar: some View {
-        HStack(spacing: 10) {
-            Toggle(isOn: $draftConfig.main.nakedMode) {
-                HStack(spacing: 6) {
-                    Text("纯裸 K 模式")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    if !isEditingEnabled {
-                        Text("只读预览")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
-                    }
-                }
-            }
-            .toggleStyle(.switch)
-            .disabled(!isEditingEnabled)
-            .onChange(of: draftConfig.main.nakedMode) { _, newValue in
-                guard isEditingEnabled, newValue != syncedNakedMode else { return }
-                syncedNakedMode = newValue
-                applyDraftChange { $0.main.nakedMode = newValue }
-            }
+    var readOnlyHeaderBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(HomeSurfaceTheme.warningColor(for: colorScheme))
+            Text("只读预览：设置文件加载异常，请先在设置首页恢复默认配置")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+            Spacer()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -147,46 +133,49 @@ private extension SettingsChartIndicatorsView {
 
     func leftIndicatorList(width: CGFloat, isWide: Bool) -> some View {
         List {
-            Section {
-                ForEach(orderedMainDescriptors) { descriptor in
-                    leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 6 : 2))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .deleteDisabled(true)
-                }
-                .onMove { source, destination in
-                    guard isEditingEnabled else { return }
-                    applyDraftChange {
-                        var order = $0.main.mainOrder
-                        order.move(fromOffsets: source, toOffset: destination)
-                        $0.main.mainOrder = order
-                    }
-                }
-            } header: {
-                sectionHeader(isWide ? "主图 13 (可拖排)" : "主图 13")
-            }
-
-            Section {
-                ForEach(IndicatorRegistry.subChartDescriptors) { descriptor in
-                    leftRowButton(for: descriptor, isWide: isWide)
-                        .listRowInsets(EdgeInsets(top: 1, leading: isWide ? 6 : 2, bottom: 1, trailing: isWide ? 6 : 2))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .moveDisabled(true)
-                        .deleteDisabled(true)
-                }
-            } header: {
-                sectionHeader(isWide ? "副图指标 (22)" : "副图 22")
-            }
+            indicatorSection(
+                title: isWide ? "主图指标 (13)" : "主图 13",
+                descriptors: orderedMainDescriptors,
+                isWide: isWide
+            )
+            indicatorSection(
+                title: isWide ? "副图指标 (22)" : "副图 22",
+                descriptors: IndicatorRegistry.subChartDescriptors,
+                isWide: isWide
+            )
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        #if canImport(UIKit)
-        .environment(\.editMode, .constant(.active))
-        #endif
+        .environment(\.defaultMinListRowHeight, isWide ? 36 : 34)
         .frame(width: width)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme).opacity(0.65))
+    }
+
+    private func indicatorSection(
+        title: String,
+        descriptors: [IndicatorDescriptor],
+        isWide: Bool
+    ) -> some View {
+        let insets = leftRowInsets(isWide: isWide)
+        return Section {
+            ForEach(descriptors) { descriptor in
+                leftRowButton(for: descriptor, isWide: isWide)
+                    .listRowInsets(insets)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        } header: {
+            sectionHeader(title)
+        }
+    }
+
+    private func leftRowInsets(isWide: Bool) -> EdgeInsets {
+        EdgeInsets(
+            top: isWide ? 1 : 3,
+            leading: isWide ? 6 : 3,
+            bottom: isWide ? 1 : 3,
+            trailing: isWide ? 4 : 2
+        )
     }
 
     var orderedMainDescriptors: [IndicatorDescriptor] {
@@ -243,7 +232,6 @@ private extension SettingsChartIndicatorsView {
         var updated = draftConfig
         mutate(&updated)
         updated = updated.normalized()
-        syncedNakedMode = updated.main.nakedMode
         draftConfig = updated
         stagedGeneration = saveState.stageDraft(updated, engine: engine)
         debounceTask?.cancel()
@@ -262,7 +250,6 @@ private extension SettingsChartIndicatorsView {
         debounceTask?.cancel()
         debounceTask = nil
         stagedGeneration = nil
-        syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
         let task = saveState.enqueue(.default, settingsStore: settings, engine: engine)
         Task { @MainActor in
@@ -270,9 +257,7 @@ private extension SettingsChartIndicatorsView {
             guard result.isLatest, saveState.isCurrentGeneration(result.generation), debounceTask == nil else { return }
             if result.errorMessage != nil {
                 if engine == nil {
-                    let rollback = settings.settings.chartIndicatorConfig.normalized()
-                    syncedNakedMode = rollback.main.nakedMode
-                    draftConfig = rollback
+                    draftConfig = settings.settings.chartIndicatorConfig.normalized()
                 }
             } else {
                 presentToast("已恢复全部默认看盘指标")
@@ -307,9 +292,7 @@ private extension SettingsChartIndicatorsView {
             let result = await task.value
             guard result.isLatest, saveState.isCurrentGeneration(result.generation), debounceTask == nil else { return }
             if result.errorMessage != nil, engine == nil {
-                let rollback = settings.settings.chartIndicatorConfig.normalized()
-                syncedNakedMode = rollback.main.nakedMode
-                draftConfig = rollback
+                draftConfig = settings.settings.chartIndicatorConfig.normalized()
             }
         }
     }
@@ -333,39 +316,77 @@ private struct IndicatorSidebarRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: isWide ? 6 : 4) {
-            Circle()
-                .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
-                .frame(width: isWide ? 7 : 6, height: isWide ? 7 : 6)
+        rowContent
+            .padding(.horizontal, isWide ? 8 : 5)
+            .padding(.vertical, isWide ? 7 : 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
 
-            Text(isWide ? descriptor.displayName : descriptor.shortTitle)
-                .font(.system(size: isWide ? 12.5 : 11.5, weight: isSelected ? .bold : .medium))
-                .foregroundStyle(
-                    isSelected
-                        ? HomeSurfaceTheme.accentColor(for: colorScheme)
-                        : HomeSurfaceTheme.primaryText(for: colorScheme)
-                )
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+    @ViewBuilder
+    private var rowContent: some View {
+        if isWide {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
+                    .frame(width: 7, height: 7)
 
-            Spacer(minLength: 2)
+                Text(descriptor.displayName)
+                    .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(
+                        isSelected
+                            ? HomeSurfaceTheme.accentColor(for: colorScheme)
+                            : HomeSurfaceTheme.primaryText(for: colorScheme)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
 
-            if let slotBadge {
-                Text(slotBadge)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                Spacer(minLength: 4)
+
+                if let slotBadge {
+                    Text(slotBadge)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(isActive ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.35))
+                        .frame(width: 5.5, height: 5.5)
+
+                    Text(descriptor.shortTitle)
+                        .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                        .foregroundStyle(
+                            isSelected
+                                ? HomeSurfaceTheme.accentColor(for: colorScheme)
+                                : HomeSurfaceTheme.primaryText(for: colorScheme)
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+
+                if let slotBadge {
+                    Text(slotBadge)
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(HomeSurfaceTheme.accentSoftBackground(for: colorScheme), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.leading, 9.5)
+                }
             }
         }
-        .padding(.horizontal, isWide ? 8 : 5)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            isSelected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
     }
 }
 

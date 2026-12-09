@@ -82,23 +82,71 @@ struct SinglePanRouteTests {
         #expect(charting.route == .chart)
     }
 
-    @Test("展开可滚动图例路由：.began 锁定 .legendScroll，转发 .changed/.ended/.cancelled 后复位 .chart")
-    func legendScrollLatchesAndResetsOnTerminal() {
-        let began = singlePanRouteStep(phase: .began, candidateAccepted: true, legendScrollAccepted: true, current: .chart)
-        #expect(began.route == .legendScroll)
-        #expect(began.forwardToLegendScroll == true)
-        #expect(began.forwardToNodeDrag == false)
+    @Test("图例横滑方向仲裁：.began 歧义进入 .legendCandidate，水平锁 .legendScroll，竖直回退 .chart")
+    func legendScrollDirectionIntentArbitration() {
+        // 1) Ambiguous .began enters .legendCandidate without forwarding scroll or chart pan
+        let beganAmb = singlePanRouteStep(
+            phase: .began, cumulative: .zero, candidateAccepted: true, legendScrollAccepted: true, current: .chart
+        )
+        #expect(beganAmb.route == .legendCandidate)
+        #expect(!beganAmb.forwardToLegendScroll)
+        #expect(!beganAmb.forwardToNodeDrag)
+        #expect(!beganAmb.shouldFallThroughToChart)
 
-        let changed = singlePanRouteStep(phase: .changed, candidateAccepted: false, legendScrollAccepted: false, current: began.route)
-        #expect(changed.route == .legendScroll)
-        #expect(changed.forwardToLegendScroll == true)
-        #expect(changed.forwardToNodeDrag == false)
+        // Ambiguous .changed stays .legendCandidate
+        let stillAmb = singlePanRouteStep(
+            phase: .changed, cumulative: CGPoint(x: 2, y: 1), candidateAccepted: false, legendScrollAccepted: false, current: beganAmb.route
+        )
+        #expect(stillAmb.route == .legendCandidate)
+        #expect(!stillAmb.forwardToLegendScroll)
+        #expect(!stillAmb.shouldFallThroughToChart)
+
+        // Horizontal intent locks .legendScroll through terminal
+        let hLock = singlePanRouteStep(
+            phase: .changed, cumulative: CGPoint(x: -20, y: 2), candidateAccepted: false, legendScrollAccepted: false, current: stillAmb.route
+        )
+        #expect(hLock.route == .legendScroll)
+        #expect(hLock.forwardToLegendScroll)
+        #expect(!hLock.shouldFallThroughToChart)
 
         for terminal in [GesturePhase.ended, .cancelled] {
-            let ended = singlePanRouteStep(phase: terminal, candidateAccepted: false, legendScrollAccepted: false, current: changed.route)
+            let ended = singlePanRouteStep(
+                phase: terminal, cumulative: CGPoint(x: -40, y: 2), candidateAccepted: false, legendScrollAccepted: false, current: hLock.route
+            )
             #expect(ended.route == .chart)
-            #expect(ended.forwardToLegendScroll == true)
-            #expect(ended.forwardToNodeDrag == false)
+            #expect(ended.forwardToLegendScroll)
+            #expect(!ended.forwardToNodeDrag)
         }
+
+        // 2) Vertical intent from .legendCandidate falls back cleanly to .chart (vertical period swipe)
+        let vFallback = singlePanRouteStep(
+            phase: .changed, cumulative: CGPoint(x: 2, y: -18), candidateAccepted: false, legendScrollAccepted: false, current: .legendCandidate
+        )
+        #expect(vFallback.route == .chart)
+        #expect(!vFallback.forwardToLegendScroll)
+        #expect(vFallback.shouldFallThroughToChart)
+
+        // 3) Immediate horizontal/vertical .began (R14 pre-translated recognizer)
+        let beganHoriz = singlePanRouteStep(
+            phase: .began, cumulative: CGPoint(x: 20, y: 0), candidateAccepted: false, legendScrollAccepted: true, current: .chart
+        )
+        #expect(beganHoriz.route == .legendScroll)
+        #expect(beganHoriz.forwardToLegendScroll)
+
+        let beganVert = singlePanRouteStep(
+            phase: .began, cumulative: CGPoint(x: 0, y: -20), candidateAccepted: false, legendScrollAccepted: true, current: .chart
+        )
+        #expect(beganVert.route == .chart)
+        #expect(!beganVert.forwardToLegendScroll)
+        #expect(beganVert.shouldFallThroughToChart)
+
+        // 4) Ambiguous cancel terminates cleanly to .chart without side effects
+        let ambCancel = singlePanRouteStep(
+            phase: .ended, cumulative: CGPoint(x: 2, y: 1), candidateAccepted: false, legendScrollAccepted: false, current: .legendCandidate
+        )
+        #expect(ambCancel.route == .chart)
+        #expect(!ambCancel.forwardToLegendScroll)
+        #expect(!ambCancel.forwardToNodeDrag)
+        #expect(!ambCancel.shouldFallThroughToChart)
     }
 }

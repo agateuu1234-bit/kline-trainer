@@ -189,7 +189,8 @@ struct DefaultDrawingInputControllerTests {
         let m = CoordinateMapper(viewport: vp, displayScale: 2)
         let ctrl = DefaultDrawingInputController()
 
-        #expect(abs(m.indexToX(9) - 795) < 1e-6)
+        let expectedRightMargin = RenderStateBuilder.rightMargin(mainFrameWidth: bounds.width, targetVisibleCount: 80)
+        #expect(abs(m.indexToX(9) - (bounds.width - expectedRightMargin)) <= 0.5 + 1e-6)
         #expect(ctrl.tapToAnchor(at: CGPoint(x: 10, y: 144), panel: p, mapper: m) == nil)
         #expect(ctrl.tapToAnchor(at: CGPoint(x: 830, y: 144), panel: p, mapper: m) == nil)
         let anchor = try #require(ctrl.tapToAnchor(at: CGPoint(x: m.indexToX(9), y: 144), panel: p, mapper: m))

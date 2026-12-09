@@ -15,20 +15,20 @@ import CoreGraphics
 public final class KLineView: UIView {
     public var renderState: KLineRenderState = .empty {
         didSet {
-            syncExpandedLegendScrollOffset()
+            syncHorizontalLegendScrollOffset()
             guard renderState != oldValue else { return }
             setNeedsDisplay()
         }
     }
 
-    public var expandedLegendScrollOffset: CGFloat = 0 {
+    public var horizontalLegendScrollOffset: CGFloat = 0 {
         didSet {
-            let clamped = clampedExpandedLegendScrollOffset(expandedLegendScrollOffset)
-            if expandedLegendScrollOffset != clamped {
-                expandedLegendScrollOffset = clamped
+            let clamped = clampedHorizontalLegendScrollOffset(horizontalLegendScrollOffset)
+            if horizontalLegendScrollOffset != clamped {
+                horizontalLegendScrollOffset = clamped
                 return
             }
-            guard expandedLegendScrollOffset != oldValue else { return }
+            guard horizontalLegendScrollOffset != oldValue else { return }
             setNeedsDisplay()
         }
     }
@@ -62,30 +62,25 @@ public final class KLineView: UIView {
     }
 
     @discardableResult
-    public func scrollExpandedLegend(by deltaY: CGFloat) -> Bool {
-        guard deltaY.isFinite else { return false }
-        let previous = expandedLegendScrollOffset
-        let target = clampedExpandedLegendScrollOffset(previous + deltaY)
+    public func scrollHorizontalLegend(by deltaX: CGFloat) -> Bool {
+        guard deltaX.isFinite else { return false }
+        let previous = horizontalLegendScrollOffset
+        let target = clampedHorizontalLegendScrollOffset(previous + deltaX)
         guard abs(target - previous) > 1e-6 else { return false }
-        expandedLegendScrollOffset = target
+        horizontalLegendScrollOffset = target
         return true
     }
 
-    private func syncExpandedLegendScrollOffset() {
-        let clamped = clampedExpandedLegendScrollOffset(expandedLegendScrollOffset)
-        if expandedLegendScrollOffset != clamped {
-            expandedLegendScrollOffset = clamped
+    private func syncHorizontalLegendScrollOffset() {
+        let clamped = clampedHorizontalLegendScrollOffset(horizontalLegendScrollOffset)
+        if horizontalLegendScrollOffset != clamped {
+            horizontalLegendScrollOffset = clamped
         }
     }
 
-    private func clampedExpandedLegendScrollOffset(_ offset: CGFloat) -> CGFloat {
-        guard offset.isFinite,
-              let legend = renderState.indicatorLegend,
-              legend.isMainExpanded else {
-            return 0
-        }
-        let maxScroll = IndicatorLegendLayout.maxExpandedScrollOffset(for: legend)
-        return min(max(0, offset), maxScroll)
+    private func clampedHorizontalLegendScrollOffset(_ offset: CGFloat) -> CGFloat {
+        guard let legend = renderState.indicatorLegend else { return 0 }
+        return IndicatorLegendLayout.clampedHorizontalScrollOffset(offset, for: legend)
     }
 
     /// Wave 3 13c-R1：本 view 的面板归属（上/下），由 ChartContainerView.Coordinator 设置。
@@ -209,7 +204,13 @@ public final class KLineView: UIView {
 
         drawCandles(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
         if let overlay = renderState.mainOverlayData {
-            Self.drawMainOverlays(ctx: ctx, overlayData: overlay, scheme: scheme, scale: scale)
+            Self.drawMainOverlays(
+                ctx: ctx,
+                overlayData: overlay,
+                scheme: scheme,
+                scale: scale,
+                clipRect: renderState.viewport.mainChartFrame
+            )
         } else {
             drawMA66(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
             drawBOLL(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)

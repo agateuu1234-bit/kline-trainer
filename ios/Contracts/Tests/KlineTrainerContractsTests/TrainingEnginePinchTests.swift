@@ -143,8 +143,8 @@ import CoreGraphics
                                                        tick: tick, bounds: Self.bounds)
         let step80 = RenderStateBuilder.candleStep(mainFrameWidth: 800, targetVisibleCount: 80)
         let leftMargin80 = RenderStateBuilder.leftMargin(candleStep: step80)
-        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐至 W - rightMargin80
-        #expect(abs(vpBefore.pixelShift - (leftMargin80 + 79 * step80)) < 1e-6)
+        #expect(vpBefore.startIndex == 0)                    // reveal：upperBound=max(0,−79)=0，右对齐基线 + 弹性 offset=15
+        #expect(abs(vpBefore.pixelShift - (leftMargin80 + 79 * step80 + 15)) < 1e-6)
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 40)
@@ -192,7 +192,7 @@ import CoreGraphics
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles,
                                                        tick: tick, bounds: Self.bounds)
         let mB = CoordinateMapper(viewport: vpBefore, displayScale: 1)
-        let fx = mB.indexToX(110)                          // 锚定已揭示 candle 110 中心 ≤ currentIdx 150
+        let fx = CGFloat(110 - vpBefore.startIndex) * vpBefore.geometry.candleStep + vpBefore.pixelShift
         let uBefore = CGFloat(vpBefore.startIndex) + (fx - vpBefore.pixelShift) / vpBefore.geometry.candleStep
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 2.0, focusX: fx, phase: .changed, panel: .upper)
@@ -202,6 +202,8 @@ import CoreGraphics
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
         #expect(abs(uAfter - uBefore) < 1e-9)                // focus 落已揭示 candle，invariant 成立
         let mA = CoordinateMapper(viewport: vpAfter, displayScale: 1)
+        #expect(mB.nearestIndex(forX: fx) == 110)
+        #expect(mA.nearestIndex(forX: fx) == 110)
         #expect(mB.xToIndex(fx) == mA.xToIndex(fx))
         #expect(e.upperPanel.interactionMode == .freeScrolling)
     }
@@ -227,13 +229,12 @@ import CoreGraphics
         let candles = e.allCandles[.m3]!
         let vp = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 9, bounds: bounds)
         let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
-        let newStep = RenderStateBuilder.candleStep(mainFrameWidth: width, targetVisibleCount: 20)
-        let newRightMargin = RenderStateBuilder.rightMargin(candleStep: newStep)
+        let newRightMargin = RenderStateBuilder.rightMargin(mainFrameWidth: width, targetVisibleCount: 20)
         let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: bounds)
         #expect(vp.startIndex == 0 && vp.visibleCount == 10)
         #expect(abs(mapper.indexToX(9) - (width - newRightMargin)) <= 0.5 + 1e-6)
         #expect(ob.minOffset == 0 && ob.maxOffset == 0)
-        #expect(ob.bounceEdges.isEmpty)
+        #expect(ob.bounceEdges == [.min, .max])
     }
 
     @Test("B1：30 根周期从 80 放大到 20 自动解锁历史滑动且焦点 K 线对齐")
@@ -255,7 +256,7 @@ import CoreGraphics
         e.beginPan(panel: .upper) // freeScrolling
         let candles = e.allCandles[.m3]!
         let vpBefore = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
-        let fx = CoordinateMapper(viewport: vpBefore, displayScale: 1).indexToX(20) // x = 705
+        let fx = CGFloat(20 - vpBefore.startIndex) * vpBefore.geometry.candleStep + vpBefore.pixelShift
         e.applyPinch(scale: 1.0, focusX: fx, phase: .began, panel: .upper)
         e.applyPinch(scale: 4.0, focusX: fx, phase: .changed, panel: .upper)
         #expect(e.upperPanel.visibleCount == 20)
@@ -271,28 +272,163 @@ import CoreGraphics
         let vpAfter = RenderStateBuilder.makeViewport(panelState: e.upperPanel, candles: candles, tick: 29, bounds: bounds)
         let uAfter = CGFloat(vpAfter.startIndex) + (fx - vpAfter.pixelShift) / vpAfter.geometry.candleStep
         #expect(abs(uAfter - 20.0) < 1e-6)
-        #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).xToIndex(fx) == 20)
+        #expect(CoordinateMapper(viewport: vpAfter, displayScale: 1).nearestIndex(forX: fx) == 20)
     }
 
-    @Test("D1.5：最老边放大（visibleCount 减小）不跳出目标区间，最新边缩小（visibleCount 增大）钳回目标 ≥ 0")
+    @Test("D1.5：无滚动空间拖过界起手捏合自动归一；有滚动空间最老边放大/最新边缩小均钳回目标区间")
     func pinchClampsAgainstTargetZoomBoundsOnBothEdges() {
-        let (eOld, _) = TrainingEnginePinchTests.engine()
+        // 1) 无滚动空间（tick == 0）：拖入弹性越界后直接起手捏合，.began 自动归一且缩小早退不滞留越界
+        let (eZero, _) = TrainingEnginePinchTests.engine()
+        eZero.beginPan(panel: .upper)
+        eZero.applyPanOffset(deltaPixels: 15, renderBounds: Self.bounds, panel: .upper)
+        #expect(eZero.upperPanel.offset > 0)
+        eZero.applyPinch(scale: 1.0, focusX: 100, phase: .began, panel: .upper)
+        #expect(eZero.upperPanel.offset == 0)
+        eZero.applyPinch(scale: 0.5, focusX: 100, phase: .changed, panel: .upper)
+        let newObZero = RenderStateBuilder.offsetBounds(engine: eZero, panel: .upper, bounds: Self.bounds)
+        #expect(eZero.upperPanel.offset >= newObZero.minOffset - 1e-6)
+        #expect(eZero.upperPanel.offset <= newObZero.maxOffset + 1e-6)
+
+        // 2) 有滚动空间（tick == 150, 200 bars）：最老边放大（80->40）与最新边缩小（80->151）均钳在目标区间内
+        func makeMidEngine() -> TrainingEngine {
+            let maxTick = 199
+            let e = TrainingEngine(
+                flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: maxTick),
+                allCandles: TrainingEngineActionsTests.m3Candles(Array(repeating: 10, count: 200)),
+                maxTick: maxTick, initialTick: 150,
+                initialCapital: 100_000, initialCashBalance: 100_000,
+                initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+                decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+            e.recordRenderBounds(Self.bounds, panel: .upper)
+            e.recordRenderBounds(Self.bounds, panel: .lower)
+            return e
+        }
+
+        let eOld = makeMidEngine()
         let obOld = RenderStateBuilder.offsetBounds(engine: eOld, panel: .upper, bounds: Self.bounds)
         eOld.beginPan(panel: .upper)
         eOld.applyPanOffset(deltaPixels: obOld.maxOffset, renderBounds: Self.bounds, panel: .upper)
         eOld.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
         eOld.applyPinch(scale: 2.0, focusX: 400, phase: .changed, panel: .upper)
         let newObOld = RenderStateBuilder.offsetBounds(engine: eOld, panel: .upper, bounds: Self.bounds)
+        #expect(eOld.upperPanel.visibleCount == 40)
         #expect(eOld.upperPanel.offset >= newObOld.minOffset - 1e-6)
         #expect(eOld.upperPanel.offset <= newObOld.maxOffset + 1e-6)
 
-        let (eNew, _) = TrainingEnginePinchTests.engine()
+        let eNew = makeMidEngine()
         eNew.beginPan(panel: .upper)
         eNew.applyPanOffset(deltaPixels: 15, renderBounds: Self.bounds, panel: .upper)
         eNew.applyPinch(scale: 1.0, focusX: 100, phase: .began, panel: .upper)
         eNew.applyPinch(scale: 0.5, focusX: 100, phase: .changed, panel: .upper)
         let newObNew = RenderStateBuilder.offsetBounds(engine: eNew, panel: .upper, bounds: Self.bounds)
+        #expect(eNew.upperPanel.visibleCount == 151)
         #expect(eNew.upperPanel.offset >= newObNew.minOffset - 1e-6)
         #expect(eNew.upperPanel.offset <= newObNew.maxOffset + 1e-6)
+    }
+
+    @Test("动态缩小上限：已揭示 60 根的周期捏拢缩小时停在 60（消除左侧大空白），初始不足 20 根停在 20")
+    func pinchZoomOutClampsToRevealedCountForPeriod() {
+        let closes60 = Array(repeating: 10.0, count: 60)
+        let e60 = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 59),
+            allCandles: TrainingEngineActionsTests.m3Candles(closes60),
+            maxTick: 59, initialTick: 59,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+        e60.recordRenderBounds(Self.bounds, panel: .upper)
+        // 先放大到 30 根，再大幅捏拢缩小：应停在 60（而非 240）
+        e60.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e60.applyPinch(scale: 80.0 / 30.0, focusX: 400, phase: .changed, panel: .upper)
+        e60.applyPinch(scale: 80.0 / 30.0, focusX: 400, phase: .ended, panel: .upper)
+        #expect(e60.upperPanel.visibleCount == 30)
+
+        e60.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e60.applyPinch(scale: 0.1, focusX: 400, phase: .changed, panel: .upper)
+        #expect(e60.upperPanel.visibleCount == 60)
+
+        let vp = RenderStateBuilder.makeViewport(
+            panelState: e60.upperPanel, candles: e60.allCandles[.m3]!, tick: 59, bounds: Self.bounds
+        )
+        #expect(vp.startIndex == 0 && vp.visibleCount == 60)
+        #expect(abs(vp.pixelShift - RenderStateBuilder.leftMargin(candleStep: vp.geometry.candleStep)) < 1e-6)
+
+        // 仅揭示 12 根时，允许缩小的动态上限最低保留到 20（防止寥寥几根被强行铺成巨柱）
+        let e12 = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 11),
+            allCandles: TrainingEngineActionsTests.m3Candles(Array(repeating: 10.0, count: 12)),
+            maxTick: 11, initialTick: 11,
+            initialCapital: 100_000, initialCashBalance: 100_000,
+            initialUpperPeriod: .m3, initialLowerPeriod: .m3,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) })
+        e12.recordRenderBounds(Self.bounds, panel: .upper)
+        e12.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e12.applyPinch(scale: 4.0, focusX: 400, phase: .changed, panel: .upper)
+        e12.applyPinch(scale: 4.0, focusX: 400, phase: .ended, panel: .upper)
+        #expect(e12.upperPanel.visibleCount == 20)
+        e12.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e12.applyPinch(scale: 0.1, focusX: 400, phase: .changed, panel: .upper)
+        #expect(e12.upperPanel.visibleCount == 20)
+    }
+
+    @Test("切周期视野协调：切到短周期按已揭示根数收紧消除左侧空白，切回长周期恢复用户偏好根数")
+    func periodSwitchClampsVisibleCountToShortPeriodAndRestoresOnReturn() {
+        func makeSeries(period: Period, count: Int) -> [KLineCandle] {
+            (0..<count).map { i in
+                let startTick = (i * 239) / count
+                let endTick = (i == count - 1) ? 239 : (((i + 1) * 239) / count)
+                return KLineCandle(
+                    period: period, datetime: Int64(endTick) * 180, open: 10, high: 11, low: 9, close: 10,
+                    volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                    macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: startTick, endGlobalIndex: endTick
+                )
+            }
+        }
+        let m3 = (0..<240).map { i in
+            KLineCandle(period: .m3, datetime: Int64(i) * 180, open: 10, high: 11, low: 9, close: 10,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: i, endGlobalIndex: i)
+        }
+        let m15 = makeSeries(period: .m15, count: 240)
+        let m60 = makeSeries(period: .m60, count: 120)
+        let daily = makeSeries(period: .daily, count: 45)
+        let weekly = makeSeries(period: .weekly, count: 12)
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: 239),
+            allCandles: [.m3: m3, .m15: m15, .m60: m60, .daily: daily, .weekly: weekly],
+            maxTick: 239,
+            initialTick: 239,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m15,
+            initialLowerPeriod: .m60,
+            initialSessionPeriodOrder: [.m15, .m60, .daily, .weekly],
+            initialPaneMode: .dual,
+            initialActivePanel: .upper,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) }
+        )
+        e.recordRenderBounds(Self.bounds, panel: .upper)
+        e.recordRenderBounds(Self.bounds, panel: .lower)
+
+        // 1) 在长周期 .m15 上将 upper 缩小到 180
+        e.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e.applyPinch(scale: 80.0 / 180.0, focusX: 400, phase: .changed, panel: .upper)
+        e.applyPinch(scale: 80.0 / 180.0, focusX: 400, phase: .ended, panel: .upper)
+        #expect(e.upperPanel.visibleCount == 180)
+
+        // 2) 竖滑切大周期：(.m15, .m60) → (.m60, .daily) → (.daily, .weekly)
+        e.switchPeriodCombo(direction: .toLarger)
+        #expect(e.upperPanel.period == .m60 && e.upperPanel.visibleCount == 120)
+        #expect(e.lowerPanel.period == .daily && e.lowerPanel.visibleCount == 45)
+
+        e.switchPeriodCombo(direction: .toLarger)
+        #expect(e.upperPanel.period == .daily && e.upperPanel.visibleCount == 45)
+        #expect(e.lowerPanel.period == .weekly && e.lowerPanel.visibleCount == 20)
+
+        // 3) 切回富数据周期：偏好根数恢复，无永久降级
+        e.switchPeriodCombo(direction: .toSmaller)
+        e.switchPeriodCombo(direction: .toSmaller)
+        #expect(e.upperPanel.period == .m15 && e.upperPanel.visibleCount == 180)
+        #expect(e.lowerPanel.period == .m60 && e.lowerPanel.visibleCount == 80)
     }
 }

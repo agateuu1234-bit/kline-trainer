@@ -128,6 +128,32 @@ public struct MainChartIndicatorConfig: Equatable, Hashable, Codable, Sendable {
         Self.normalizeMainOrder(mainOrder).filter { isMainEnabled($0) }
     }
 
+    public mutating func toggleMainIndicator(_ type: MainIndicatorType) {
+        if isMainEnabled(type) {
+            setMainEnabled(type, false)
+            return
+        }
+        setMainEnabled(type, true)
+        let normalized = Self.normalizeMainOrder(mainOrder)
+        let otherEnabled = normalized.filter { $0 != type && isMainEnabled($0) }
+        let disabled = normalized.filter { !isMainEnabled($0) }
+        mainOrder = otherEnabled + [type] + disabled
+    }
+
+    public mutating func moveEnabledMainIndicators(from source: IndexSet, to destination: Int) {
+        let normalized = Self.normalizeMainOrder(mainOrder)
+        var enabled = normalized.filter { isMainEnabled($0) }
+        let disabled = normalized.filter { !isMainEnabled($0) }
+        enabled.move(fromOffsets: source, toOffset: destination)
+        mainOrder = enabled + disabled
+    }
+
+    public mutating func disableAllMainIndicators() {
+        for type in MainIndicatorType.allCases {
+            setMainEnabled(type, false)
+        }
+    }
+
     public init(
         nakedMode: Bool,
         mainOrder: [MainIndicatorType] = MainIndicatorType.allCases,

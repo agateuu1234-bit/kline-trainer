@@ -2,6 +2,9 @@ import Foundation
 #if canImport(Observation)
 import Observation
 #endif
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
 
 /// 看盘指标跨页面统一保存协调态（按 SettingsStore 隔离，保证概览页与参数管理页切换不丢改）。
 @MainActor
@@ -165,3 +168,153 @@ public enum ChartIndicatorSync {
         await apply(.default, settingsStore: settingsStore, engine: engine)
     }
 }
+
+#if canImport(SwiftUI)
+enum ChartIndicatorOrderListMetrics {
+    static let minRowHeight: CGFloat = 44
+    static let maxRowHeight: CGFloat = 72
+
+    static func clampedMeasuredRowHeight(
+        contentHeight: CGFloat,
+        itemCount: Int,
+        minRowHeight: CGFloat = minRowHeight,
+        maxRowHeight: CGFloat = maxRowHeight
+    ) -> CGFloat {
+        guard itemCount > 0, contentHeight.isFinite, contentHeight > 0 else {
+            return minRowHeight
+        }
+        let perRow = ceil(contentHeight / CGFloat(itemCount))
+        return min(max(perRow, minRowHeight), maxRowHeight)
+    }
+}
+
+private struct IndicatorOrderListAutoHeightModifier: ViewModifier {
+    let itemCount: Int
+    @Binding var measuredRowHeight: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height
+            } action: { _, newHeight in
+                let nextRowHeight = ChartIndicatorOrderListMetrics.clampedMeasuredRowHeight(
+                    contentHeight: newHeight,
+                    itemCount: itemCount
+                )
+                if abs(nextRowHeight - measuredRowHeight) >= 0.5 {
+                    measuredRowHeight = nextRowHeight
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    @MainActor
+    func indicatorOrderListContainer(itemCount: Int, measuredRowHeight: Binding<CGFloat>) -> some View {
+        let base = listStyle(.plain)
+            .scrollDisabled(true)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, ChartIndicatorOrderListMetrics.minRowHeight)
+            .contentMargins(.vertical, 0, for: .scrollContent)
+        #if canImport(UIKit)
+        let configured = base
+            .listSectionSpacing(0)
+            .environment(\.editMode, .constant(.active))
+        #else
+        let configured = base
+        #endif
+        return configured
+            .modifier(
+                IndicatorOrderListAutoHeightModifier(
+                    itemCount: itemCount,
+                    measuredRowHeight: measuredRowHeight
+                )
+            )
+            .frame(height: CGFloat(itemCount) * max(ChartIndicatorOrderListMetrics.minRowHeight, measuredRowHeight.wrappedValue))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// 看盘指标概览主/副图共用的分类筛选标签按钮（不绑定编辑启用态，只读切换候选过滤）。
+struct IndicatorFilterTabButton: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                .foregroundStyle(
+                    isSelected
+                        ? HomeSurfaceTheme.accentColor(for: colorScheme)
+                        : HomeSurfaceTheme.secondaryText(for: colorScheme)
+                )
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    isSelected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 看盘指标概览主/副图共用的横向候选指标胶囊按钮（无序号角标且恒定字重，选中前后尺寸零抖动）。
+struct IndicatorCandidateChipButton: View {
+    let title: String
+    let accessibilityTitle: String
+    let isActive: Bool
+    let isEnabled: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        title: String,
+        accessibilityTitle: String? = nil,
+        isActive: Bool,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.accessibilityTitle = accessibilityTitle ?? title
+        self.isActive = isActive
+        self.isEnabled = isEnabled
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(
+                    isActive ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme)
+                )
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    isActive
+                        ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme)
+                        : HomeSurfaceTheme.mutedBackground(for: colorScheme),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().stroke(
+                        isActive ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme),
+                        lineWidth: 1
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(accessibilityTitle)
+    }
+}
+#endif

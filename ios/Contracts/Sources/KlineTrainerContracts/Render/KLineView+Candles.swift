@@ -83,7 +83,8 @@ extension KLineView {
         ctx: CGContext,
         overlayData: MainChartOverlayData,
         scheme: AppColorScheme,
-        scale: CGFloat
+        scale: CGFloat,
+        clipRect: CGRect? = nil
     ) {
         _ = scale
         let allLines = overlayData.maPolylines
@@ -93,6 +94,9 @@ extension KLineView {
         guard !allLines.isEmpty || !overlayData.scatterGroups.isEmpty else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        if let clipRect, clipRect.width > 0, clipRect.height > 0 {
+            ctx.clip(to: clipRect)
+        }
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for polyline in allLines {

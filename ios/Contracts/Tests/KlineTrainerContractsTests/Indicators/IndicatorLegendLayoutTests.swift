@@ -227,47 +227,37 @@ struct IndicatorLegendLayoutTests {
         }
         let mainFrame = CGRect(x: 0, y: 0, width: 320, height: 300)
         let band = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
+            items: items, mainFrame: mainFrame, hasPeriodLabel: true
         )
-        #expect(band.rows.count == 2)
+        #expect(band.rows.count == 1)
+        #expect(band.rows[0].items == items)
         #expect(band.hasOverflow)
-        #expect(!band.isExpanded)
-        #expect(band.safeBandHeight == 37)
-        #expect(band.rows[0].frame.maxX <= 320 - 52)
-        #expect(band.rows[1].frame.maxX <= 320 - 8)
-
-        let row0Used = Self.rowTextWidth(band.rows[0].items)
-        let row1Used = Self.rowTextWidth(band.rows[1].items)
-        #expect(row0Used <= band.rows[0].frame.width)
-        #expect(row1Used <= band.rows[1].frame.width)
-        #expect(band.rows[0].items.count < band.rows[1].items.count + 1)
-
-        let badge = band.rows[1].items.last
-        #expect(badge?.text.hasPrefix("+") == true)
-        let hiddenCount = Int(badge?.text.dropFirst() ?? "") ?? 0
-        #expect(hiddenCount > 0)
-        #expect(band.rows[0].items.count + band.rows[1].items.count - 1 + hiddenCount == items.count)
+        #expect(band.safeBandHeight == 21)
+        #expect(band.mainScrollRect == CGRect(x: 6, y: 0, width: 320 - 6 - 52, height: 21))
+        #expect(band.mainContentWidth == Self.rowTextWidth(items))
+        #expect(abs(band.maxHorizontalScrollOffset - (band.mainContentWidth - band.mainScrollRect.width)) < 1e-6)
+        #expect(band.maxHorizontalScrollOffset > 0)
     }
 
-    @Test("紧凑 140pt 降为 1 行、极小 60pt 钳位 <= 13pt、裸K 保留 1 行安全带")
+    @Test("紧凑 140pt 保持单行横向滚动、极小 60pt 钳位 <= 13pt、裸K 保留 1 行安全带")
     func compact140AndTiny60AndNakedModeBand() {
         let items = (1...8).map { i in
             IndicatorLegendItem(text: "MA\(i * 5):100.00", colorRole: .slot(i))
         }
         let compactFrame = CGRect(x: 0, y: 0, width: 320, height: 140)
         let compact = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: compactFrame, expanded: false, hasPeriodLabel: true
+            items: items, mainFrame: compactFrame, hasPeriodLabel: true
         )
         #expect(compact.rows.count == 1)
+        #expect(compact.rows[0].items == items)
         #expect(compact.safeBandHeight == 21)
         #expect(compact.safeBandHeight <= floor(compactFrame.height * 0.22))
         #expect(compact.hasOverflow)
-        #expect(compact.rows[0].items.last?.text.hasPrefix("+") == true)
-        #expect(Self.rowTextWidth(compact.rows[0].items) <= compact.rows[0].frame.width)
+        #expect(compact.maxHorizontalScrollOffset > 0)
 
         let tinyFrame = CGRect(x: 0, y: 0, width: 320, height: 60)
         let tiny = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: tinyFrame, expanded: false, hasPeriodLabel: true
+            items: items, mainFrame: tinyFrame, hasPeriodLabel: true
         )
         #expect(tiny.safeBandHeight <= 13)
         #expect(tinyFrame.height - tiny.safeBandHeight >= tinyFrame.height * 0.78)
@@ -281,90 +271,100 @@ struct IndicatorLegendLayoutTests {
         #expect(nakedLegend.mainSafeBandHeight == 21)
         #expect(nakedLegend.mainRows.count == 1)
         #expect(!nakedLegend.hasMainOverflow)
+        #expect(nakedLegend.maxHorizontalScrollOffset == 0)
         #expect(nakedLegend.mainRows[0].frame.maxX <= frames.mainChart.maxX - 52)
     }
 
-    @Test("展开态不变量：mainSafeBandHeight 不变，mainRows 含全部折行，mainHitRect 覆盖展开浮层")
-    func expandedOverlayPreservesSafeBandHeightAndCoversAllRows() {
-        let items = (1...10).map { i in
+    @Test("恒定单行与横向滚动工具函数：clampedHorizontalScrollOffset 与 shouldBeginHorizontalLegendPan")
+    func horizontalScrollClampingAndHitDetermination() {
+        let manyItems = (1...12).map { i in
             IndicatorLegendItem(text: "EMA\(i * 5):1234.56", colorRole: .slot(i))
         }
-        for height: CGFloat in [140, 360] {
-            let mainFrame = CGRect(x: 0, y: 0, width: 320, height: height)
-            let collapsed = IndicatorLegendLayout.resolveMainBand(
-                items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
+        let shortItems = [IndicatorLegendItem(text: "MA5:10.00", colorRole: .slot(0))]
+        for style in [MainLegendTopBarStyle.legacyTrailingPeriod, .legendOnly, .fusedLeadingPeriodTrailingToggle] {
+            let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 320, height: 220), subChartCount: 0)
+            let overflowing = IndicatorLegendLayout.resolveMainBand(
+                items: manyItems, mainFrame: frames.mainChart, hasPeriodLabel: true, topBarStyle: style
             )
-            let expanded = IndicatorLegendLayout.resolveMainBand(
-                items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
+            let legend = IndicatorLegendData(
+                mainItems: manyItems,
+                subChartRows: [],
+                mainRows: overflowing.rows,
+                mainSafeBandHeight: overflowing.safeBandHeight,
+                mainHitRect: overflowing.hitRect,
+                mainScrollRect: overflowing.mainScrollRect,
+                mainContentWidth: overflowing.mainContentWidth,
+                maxHorizontalScrollOffset: overflowing.maxHorizontalScrollOffset,
+                hasMainOverflow: overflowing.hasOverflow,
+                toggleIconRect: overflowing.toggleIconRect,
+                topBarRect: overflowing.topBarRect
             )
-            #expect(expanded.safeBandHeight == collapsed.safeBandHeight)
-            #expect(expanded.isExpanded)
-            #expect(expanded.hasOverflow)
-            #expect(expanded.rows.count > collapsed.rows.count)
-            #expect(expanded.rows.flatMap(\.items) == items)
-            #expect(expanded.hitRect.height > expanded.safeBandHeight)
-            for row in expanded.rows {
-                #expect(expanded.hitRect.contains(row.frame))
-                #expect(row.frame.maxX <= mainFrame.maxX - 52)
+            #expect(legend.mainRows.count == 1)
+            #expect(legend.maxHorizontalScrollOffset > 0)
+            #expect(IndicatorLegendLayout.clampedHorizontalScrollOffset(-20, for: legend) == 0)
+            #expect(IndicatorLegendLayout.clampedHorizontalScrollOffset(.nan, for: legend) == 0)
+            #expect(IndicatorLegendLayout.clampedHorizontalScrollOffset(.infinity, for: legend) == 0)
+            #expect(IndicatorLegendLayout.clampedHorizontalScrollOffset(99_999, for: legend) == legend.maxHorizontalScrollOffset)
+            #expect(IndicatorLegendLayout.clampedHorizontalScrollOffset(24, for: legend) == 24)
+
+            let inside = CGPoint(x: legend.mainScrollRect.midX, y: legend.mainScrollRect.midY)
+            #expect(IndicatorLegendLayout.shouldBeginHorizontalLegendPan(at: inside, legend: legend))
+            let outsideCanvas = CGPoint(x: legend.mainScrollRect.midX, y: legend.mainScrollRect.maxY + 20)
+            #expect(!IndicatorLegendLayout.shouldBeginHorizontalLegendPan(at: outsideCanvas, legend: legend))
+            if style == .fusedLeadingPeriodTrailingToggle {
+                let onPeriod = CGPoint(x: 20, y: legend.mainScrollRect.midY)
+                let onToggle = CGPoint(x: legend.toggleIconRect.midX, y: legend.toggleIconRect.midY)
+                #expect(!IndicatorLegendLayout.shouldBeginHorizontalLegendPan(at: onPeriod, legend: legend))
+                #expect(!IndicatorLegendLayout.shouldBeginHorizontalLegendPan(at: onToggle, legend: legend))
             }
+
+            let fittingBand = IndicatorLegendLayout.resolveMainBand(
+                items: shortItems, mainFrame: frames.mainChart, hasPeriodLabel: true, topBarStyle: style
+            )
+            let fittingLegend = IndicatorLegendData(
+                mainItems: shortItems,
+                subChartRows: [],
+                mainRows: fittingBand.rows,
+                mainSafeBandHeight: fittingBand.safeBandHeight,
+                mainHitRect: fittingBand.hitRect,
+                mainScrollRect: fittingBand.mainScrollRect,
+                mainContentWidth: fittingBand.mainContentWidth,
+                maxHorizontalScrollOffset: fittingBand.maxHorizontalScrollOffset,
+                hasMainOverflow: fittingBand.hasOverflow,
+                toggleIconRect: fittingBand.toggleIconRect,
+                topBarRect: fittingBand.topBarRect
+            )
+            #expect(fittingLegend.maxHorizontalScrollOffset == 0)
+            #expect(!IndicatorLegendLayout.shouldBeginHorizontalLegendPan(at: inside, legend: fittingLegend))
         }
+
+        // Tiny mainSafeBandHeight (< 14) must reject legend pan even with content overflow
+        let tinyFrame = CGRect(x: 0, y: 0, width: 320, height: 50)
+        let tinyBand = IndicatorLegendLayout.resolveMainBand(
+            items: manyItems, mainFrame: tinyFrame, hasPeriodLabel: true, topBarStyle: .legacyTrailingPeriod
+        )
+        let tinyLegend = IndicatorLegendData(
+            mainItems: manyItems,
+            subChartRows: [],
+            mainRows: tinyBand.rows,
+            mainSafeBandHeight: tinyBand.safeBandHeight,
+            mainHitRect: tinyBand.hitRect,
+            mainScrollRect: tinyBand.mainScrollRect,
+            mainContentWidth: tinyBand.mainContentWidth,
+            maxHorizontalScrollOffset: tinyBand.maxHorizontalScrollOffset,
+            hasMainOverflow: tinyBand.hasOverflow
+        )
+        #expect(tinyBand.safeBandHeight < 14)
+        #expect(!IndicatorLegendLayout.shouldBeginHorizontalLegendPan(
+            at: CGPoint(x: tinyBand.mainScrollRect.midX, y: tinyBand.mainScrollRect.midY),
+            legend: tinyLegend
+        ))
     }
 
     private static func rowTextWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
         guard !items.isEmpty else { return 0 }
         let widths = items.map { IndicatorLegendLayout.measureTextWidth($0.text, fontSize: 10) }
         return widths.reduce(0, +) + CGFloat(max(0, items.count - 1)) * 8
-    }
-
-    @Test("紧凑 320x120 面板展开态 25 项折成 13 行：全部行预留角标宽度、maxExpandedScrollOffset > 0、mainPlotFrame 不变")
-    func compact320x120ExpandedLegendScrollOffsetAndMainPlotFrameInvariance() {
-        let items = (1...25).map { i in
-            let code = String(format: "%03d", i)
-            return IndicatorLegendItem(text: "EMA\(code):100.00", colorRole: .slot(i))
-        }
-        let mainFrame = CGRect(x: 0, y: 0, width: 320, height: 120)
-        let collapsed = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: mainFrame, expanded: false, hasPeriodLabel: true
-        )
-        let expandedCompact = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true
-        )
-        #expect(expandedCompact.isExpanded)
-        #expect(expandedCompact.rows.count == 13)
-        #expect(expandedCompact.rows.allSatisfy { $0.frame.maxX <= mainFrame.maxX - 52 })
-        #expect(expandedCompact.safeBandHeight == collapsed.safeBandHeight)
-        let collapsedPlot = CGRect(
-            x: mainFrame.minX,
-            y: mainFrame.minY + collapsed.safeBandHeight,
-            width: mainFrame.width,
-            height: max(1, mainFrame.height - collapsed.safeBandHeight)
-        )
-        let expandedPlot = CGRect(
-            x: mainFrame.minX,
-            y: mainFrame.minY + expandedCompact.safeBandHeight,
-            width: mainFrame.width,
-            height: max(1, mainFrame.height - expandedCompact.safeBandHeight)
-        )
-        #expect(collapsedPlot == expandedPlot)
-        #expect(expandedCompact.hitRect.height == 120)
-        let maxScrollCompact = IndicatorLegendLayout.maxExpandedScrollOffset(
-            rows: expandedCompact.rows, hitRect: expandedCompact.hitRect
-        )
-        #expect(maxScrollCompact > 0)
-        let lastRowMaxY = expandedCompact.rows.last?.frame.maxY ?? 0
-        #expect(lastRowMaxY > expandedCompact.hitRect.maxY)
-        #expect(abs((lastRowMaxY - maxScrollCompact) - (expandedCompact.hitRect.maxY - 3)) < 1e-6)
-
-        let expandedWithCanvasCap = IndicatorLegendLayout.resolveMainBand(
-            items: items, mainFrame: mainFrame, expanded: true, hasPeriodLabel: true, expandedMaxHeight: 220
-        )
-        #expect(expandedWithCanvasCap.safeBandHeight == collapsed.safeBandHeight)
-        #expect(expandedWithCanvasCap.rows.count == 13)
-        #expect(expandedWithCanvasCap.rows.allSatisfy { $0.frame.maxX <= mainFrame.maxX - 52 })
-        #expect(expandedWithCanvasCap.hitRect.height == 213)
-        #expect(IndicatorLegendLayout.maxExpandedScrollOffset(
-            rows: expandedWithCanvasCap.rows, hitRect: expandedWithCanvasCap.hitRect
-        ) == 0)
     }
 
     @Test("B2.6 mainOrder 决定主图图例顺序且支持 4 副图图例及 maxVisibleSubCharts 截断")

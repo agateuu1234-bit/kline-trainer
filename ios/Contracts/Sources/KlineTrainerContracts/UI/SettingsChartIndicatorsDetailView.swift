@@ -69,25 +69,25 @@ private extension SettingsChartIndicatorsDetailView {
     }
 
     func mainHeaderControls(for mainType: MainIndicatorType) -> some View {
-        let currentEnabled = config.main.isMainEnabled(mainType)
+        let currentEnabled = !config.main.nakedMode && config.main.isMainEnabled(mainType)
         let mutate = onMutate
-        return VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: Binding(
-                get: { currentEnabled },
-                set: { isOn in mutate { $0.main.setMainEnabled(mainType, isOn) } }
-            )) {
-                Text("启用主图叠加")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+        return Toggle(isOn: Binding(
+            get: { currentEnabled },
+            set: { isOn in
+                mutate {
+                    if $0.main.nakedMode {
+                        $0.main.nakedMode = false
+                        $0.main.disableAllMainIndicators()
+                    }
+                    $0.main.setMainEnabled(mainType, isOn)
+                }
             }
-            .disabled(!enabled)
-
-            if config.main.nakedMode {
-                Text("当前已开启「纯裸 K 模式」：可预设参数与样式，关闭裸 K 后显示")
-                    .font(.system(size: 11))
-                    .foregroundStyle(HomeSurfaceTheme.warningColor(for: colorScheme))
-            }
+        )) {
+            Text("启用主图叠加")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
         }
+        .disabled(!enabled)
     }
 
     func subChartHeaderControls(for subType: SubChartIndicatorType) -> some View {
@@ -113,7 +113,7 @@ private extension SettingsChartIndicatorsDetailView {
             Text(config.layoutRatioSummary())
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            Text("第 3、4 副图仅在竖屏单屏及大屏下显示")
+            Text("第 3、4 副图仅在竖屏单图放大时显示")
                 .font(.system(size: 11))
                 .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
         }

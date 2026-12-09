@@ -50,10 +50,11 @@ public struct IndicatorLegendData: Equatable, Sendable {
     public let mainRows: [IndicatorLegendRow]
     public let mainSafeBandHeight: CGFloat
     public let mainHitRect: CGRect
+    public let mainScrollRect: CGRect
+    public let mainContentWidth: CGFloat
+    public let maxHorizontalScrollOffset: CGFloat
     public let hasMainOverflow: Bool
-    public let isMainExpanded: Bool
     public let subChartRows: [SubChartLegendRow]
-    public let overflowBadgeRect: CGRect?
     public let toggleIconRect: CGRect
     public let topBarRect: CGRect
 
@@ -65,9 +66,10 @@ public struct IndicatorLegendData: Equatable, Sendable {
         mainRows: [IndicatorLegendRow] = [],
         mainSafeBandHeight: CGFloat = 0,
         mainHitRect: CGRect = .zero,
+        mainScrollRect: CGRect = .zero,
+        mainContentWidth: CGFloat = 0,
+        maxHorizontalScrollOffset: CGFloat = 0,
         hasMainOverflow: Bool = false,
-        isMainExpanded: Bool = false,
-        overflowBadgeRect: CGRect? = nil,
         toggleIconRect: CGRect = .zero,
         topBarRect: CGRect = .zero
     ) {
@@ -76,9 +78,10 @@ public struct IndicatorLegendData: Equatable, Sendable {
         self.mainRows = mainRows
         self.mainSafeBandHeight = mainSafeBandHeight
         self.mainHitRect = mainHitRect
+        self.mainScrollRect = mainScrollRect
+        self.mainContentWidth = mainContentWidth
+        self.maxHorizontalScrollOffset = maxHorizontalScrollOffset
         self.hasMainOverflow = hasMainOverflow
-        self.isMainExpanded = isMainExpanded
-        self.overflowBadgeRect = overflowBadgeRect
         self.toggleIconRect = toggleIconRect
         self.topBarRect = topBarRect
     }
@@ -98,8 +101,6 @@ public enum IndicatorLegendLayout {
         snapshot: PanelIndicatorSnapshot,
         focusIndex: Int,
         panelFrames: ChartPanelFrames,
-        mainExpanded: Bool = false,
-        expandedMaxHeight: CGFloat? = nil,
         topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
         maxVisibleSubCharts: Int = SubChartCapacityPolicy.fullCapacityMax
     ) -> IndicatorLegendData {
@@ -108,9 +109,7 @@ public enum IndicatorLegendLayout {
         let mainBand = resolveMainBand(
             items: mainItems,
             mainFrame: panelFrames.mainChart,
-            expanded: mainExpanded,
             hasPeriodLabel: true,
-            expandedMaxHeight: expandedMaxHeight,
             topBarStyle: topBarStyle
         )
         let activeEntries = Array(norm.activeSubChartEntries.prefix(max(0, maxVisibleSubCharts)))
@@ -126,10 +125,15 @@ public enum IndicatorLegendLayout {
             )
         }
         return IndicatorLegendData(
-            mainItems: mainItems, subChartRows: rows, mainRows: mainBand.rows,
-            mainSafeBandHeight: mainBand.safeBandHeight, mainHitRect: mainBand.hitRect,
-            hasMainOverflow: mainBand.hasOverflow, isMainExpanded: mainBand.isExpanded,
-            overflowBadgeRect: mainBand.overflowBadgeRect,
+            mainItems: mainItems,
+            subChartRows: rows,
+            mainRows: mainBand.rows,
+            mainSafeBandHeight: mainBand.safeBandHeight,
+            mainHitRect: mainBand.hitRect,
+            mainScrollRect: mainBand.mainScrollRect,
+            mainContentWidth: mainBand.mainContentWidth,
+            maxHorizontalScrollOffset: mainBand.maxHorizontalScrollOffset,
+            hasMainOverflow: mainBand.hasOverflow,
             toggleIconRect: mainBand.toggleIconRect,
             topBarRect: mainBand.topBarRect
         )

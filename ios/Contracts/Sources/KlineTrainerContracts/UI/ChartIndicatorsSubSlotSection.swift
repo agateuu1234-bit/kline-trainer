@@ -29,6 +29,7 @@ struct ChartIndicatorsSubSlotSection: View {
 
     @State private var selectedSlotIndex: Int = 0
     @State private var selectedFilter: OverviewSubFilter = .all
+    @State private var measuredOrderRowHeight: CGFloat = ChartIndicatorOrderListMetrics.minRowHeight
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -37,9 +38,9 @@ struct ChartIndicatorsSubSlotSection: View {
             headerRow
             slotPicker
             slotNoticeBanner
-            selectedSlotOrderBox
             filterTabsRow
             subChartChipsRow
+            selectedSlotOrderBox
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -126,7 +127,7 @@ private extension ChartIndicatorsSubSlotSection {
             Image(systemName: "rectangle.stack")
                 .font(.system(size: 11))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            Text("第 3、4 副图仅在竖屏单屏及大屏下显示；各槽位支持多选并点击图面顺序轮播。")
+            Text("第 3、4 副图仅在竖屏单图放大时显示")
                 .font(.system(size: 11))
                 .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
         }
@@ -154,7 +155,7 @@ private extension ChartIndicatorsSubSlotSection {
             }
 
             if items.isEmpty {
-                Text("当前槽位已关闭，不占画布；点击下方指标可多选开启。")
+                Text("当前槽位已关闭，不占画布；点击上方指标可多选开启。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
                     .padding(.vertical, 4)
@@ -164,7 +165,7 @@ private extension ChartIndicatorsSubSlotSection {
                         let idx = (items.firstIndex(of: subType) ?? 0) + 1
                         HStack(spacing: 8) {
                             Text("\(idx)")
-                                .font(.caption.monospacedDigit())
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .frame(width: 16, alignment: .leading)
                             Text(subType.shortTitle)
@@ -180,7 +181,8 @@ private extension ChartIndicatorsSubSlotSection {
                             .buttonStyle(.plain)
                             .disabled(!isEditingEnabled)
                         }
-                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        .frame(minHeight: ChartIndicatorOrderListMetrics.minRowHeight)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
                         .listRowBackground(HomeSurfaceTheme.mutedBackground(for: colorScheme))
                         .deleteDisabled(true)
                     }
@@ -189,14 +191,7 @@ private extension ChartIndicatorsSubSlotSection {
                         onMutate { $0.moveSubChartItems(inSlot: slotIndex, from: source, to: destination) }
                     }
                 }
-                .listStyle(.plain)
-                .scrollDisabled(true)
-                .scrollContentBackground(.hidden)
-                #if canImport(UIKit)
-                .environment(\.editMode, .constant(.active))
-                #endif
-                .frame(height: CGFloat(items.count) * 40)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .indicatorOrderListContainer(itemCount: items.count, measuredRowHeight: $measuredOrderRowHeight)
             }
         }
         .padding(8)
@@ -231,33 +226,20 @@ private extension ChartIndicatorsSubSlotSection {
     }
 
     func filterTabButton(_ filter: OverviewSubFilter) -> some View {
-        let selected = selectedFilter == filter
-        return Button {
+        IndicatorFilterTabButton(title: filter.rawValue, isSelected: selectedFilter == filter) {
             selectedFilter = filter
-        } label: {
-            Text(filter.rawValue)
-                .font(.system(size: 11.5, weight: selected ? .bold : .medium))
-                .foregroundStyle(
-                    selected
-                        ? HomeSurfaceTheme.accentColor(for: colorScheme)
-                        : HomeSurfaceTheme.secondaryText(for: colorScheme)
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    selected ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : Color.clear,
-                    in: Capsule()
-                )
         }
-        .buttonStyle(.plain)
     }
 
     func subChartChipButton(title: String, targetType: SubChartIndicatorType) -> some View {
         let slotIndex = selectedSlotIndex
         let items = currentSlotItems
         let active = targetType == .none ? items.isEmpty : items.contains(targetType)
-        let orderLabel = targetType == .none ? nil : items.firstIndex(of: targetType).map { $0 + 1 }
-        return Button {
+        return IndicatorCandidateChipButton(
+            title: title,
+            isActive: active,
+            isEnabled: isEditingEnabled
+        ) {
             onMutate {
                 if targetType == .none {
                     $0.setSubChartSlot(slotIndex, items: [])
@@ -265,35 +247,6 @@ private extension ChartIndicatorsSubSlotSection {
                     $0.toggleSubChartItem(targetType, inSlot: slotIndex)
                 }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(.system(size: 12, weight: active ? .bold : .medium))
-                if let orderLabel {
-                    Text("\(orderLabel)")
-                        .font(.system(size: 10, weight: .bold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(HomeSurfaceTheme.accentColor(for: colorScheme).opacity(0.18), in: Capsule())
-                }
-            }
-            .foregroundStyle(active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                active
-                    ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme)
-                    : HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(
-                    active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme),
-                    lineWidth: 1
-                )
-            )
         }
-        .buttonStyle(.plain)
-        .disabled(!isEditingEnabled)
     }
 }

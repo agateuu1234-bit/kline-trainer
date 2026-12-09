@@ -164,7 +164,7 @@ public struct SettingsPeriodPaneView: View {
     private var defaultModeSection: some View {
         Section("开局默认形态与周期") {
             Picker("开局默认形态", selection: paneModeBinding) {
-                Text("双屏（推荐）").tag(DefaultPaneMode.dual)
+                Text("双屏").tag(DefaultPaneMode.dual)
                 Text("单屏").tag(DefaultPaneMode.single)
             }
             .pickerStyle(.segmented)

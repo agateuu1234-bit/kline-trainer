@@ -13,14 +13,13 @@ public struct SettingsChartIndicatorsOverviewView: View {
     }
 }
 
-/// 看盘指标概览交互主体：纯裸 K 模式 + 13 主图叠加 Chips + 副图 1/2 槽位开关 + 跳转全量参数管理专页。
+/// 看盘指标概览交互主体：13 主图叠加（分类筛选 + 清空关闭 + 多选排序）+ 副图 1~4 槽位开关与排序 + 跳转全量参数管理专页。
 struct ChartIndicatorsOverviewContent: View {
     let settings: SettingsStore
     let engine: TrainingEngine?
     var onDismiss: (() -> Void)? = nil
 
     @State private var draftConfig: ChartIndicatorConfig = .default
-    @State private var syncedNakedMode = false
     @State private var showResetConfirmation = false
     @State private var toast = ToastState()
     @Environment(\.colorScheme) private var colorScheme
@@ -43,7 +42,6 @@ struct ChartIndicatorsOverviewContent: View {
                 if !isEditingEnabled {
                     readOnlyBanner
                 }
-                nakedModeCard
                 mainChipsCard
                 subChartChipsCard
                 manageAllLinkCard
@@ -77,14 +75,11 @@ struct ChartIndicatorsOverviewContent: View {
         }
         .toastOverlay(toast.message)
         .onAppear {
-            let initial = sourceConfig
-            syncedNakedMode = initial.main.nakedMode
-            draftConfig = initial
+            draftConfig = sourceConfig
         }
         .onChange(of: sourceConfig) { _, newValue in
             let normalized = newValue.normalized()
             if draftConfig != normalized {
-                syncedNakedMode = normalized.main.nakedMode
                 draftConfig = normalized
             }
         }
@@ -107,60 +102,13 @@ private extension ChartIndicatorsOverviewContent {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(HomeSurfaceTheme.warningColor(for: colorScheme).opacity(0.45), lineWidth: 1))
     }
 
-    var nakedModeCard: some View {
-        cardContainer {
-            Toggle(isOn: $draftConfig.main.nakedMode) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("纯裸 K 模式")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Text("关闭所有主图叠加指标，保留已配置的周期与样式")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                }
-            }
-            .disabled(!isEditingEnabled)
-            .onChange(of: draftConfig.main.nakedMode) { _, newValue in
-                guard isEditingEnabled, newValue != syncedNakedMode else { return }
-                syncedNakedMode = newValue
-                updateConfig { $0.main.nakedMode = newValue }
-            }
-        }
-    }
-
     var mainChipsCard: some View {
-        cardContainer {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("主图叠加指标")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    Spacer()
-                    if draftConfig.main.nakedMode {
-                        Text("裸K隐藏中")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(HomeSurfaceTheme.warningColor(for: colorScheme))
-                    }
-                }
-
-                IndicatorChipFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
-                    ForEach(orderedMainDescriptors) { descriptor in
-                        mainChipButton(for: descriptor)
-                    }
-                }
-                .opacity(draftConfig.main.nakedMode ? 0.5 : 1.0)
-            }
-        }
-    }
-
-    var orderedMainDescriptors: [IndicatorDescriptor] {
-        let byType: [MainIndicatorType: IndicatorDescriptor] = Dictionary(
-            uniqueKeysWithValues: IndicatorRegistry.mainDescriptors.compactMap { descriptor in
-                guard case .main(let mainType) = descriptor.id else { return nil }
-                return (mainType, descriptor)
-            }
+        ChartIndicatorsMainSection(
+            config: draftConfig,
+            mainDescriptors: IndicatorRegistry.mainDescriptors,
+            isEditingEnabled: isEditingEnabled,
+            onMutate: { updateConfig($0) }
         )
-        return draftConfig.main.mainOrder.compactMap { byType[$0] }
     }
 
     var subChartChipsCard: some View {
@@ -191,47 +139,6 @@ private extension ChartIndicatorsOverviewContent {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    func mainChipButton(for descriptor: IndicatorDescriptor) -> some View {
-        if case .main(let mainType) = descriptor.id {
-            let active = draftConfig.main.isMainEnabled(mainType)
-            Button {
-                updateConfig {
-                    let next = !$0.main.isMainEnabled(mainType)
-                    $0.main.setMainEnabled(mainType, next)
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(active ? HomeSurfaceTheme.healthyGreen : HomeSurfaceTheme.tertiaryText(for: colorScheme).opacity(0.4))
-                        .frame(width: 6, height: 6)
-                    Text(descriptor.shortTitle)
-                        .font(.system(size: 12, weight: active ? .bold : .medium))
-                }
-                .foregroundStyle(chipForeground(active: active))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(chipBackground(active: active), in: Capsule())
-                .overlay(Capsule().stroke(chipBorder(active: active), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .disabled(!isEditingEnabled)
-            .accessibilityLabel(descriptor.displayName)
-        }
-    }
-
-    func chipForeground(active: Bool) -> Color {
-        active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.primaryText(for: colorScheme)
-    }
-
-    func chipBackground(active: Bool) -> Color {
-        active ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme) : HomeSurfaceTheme.mutedBackground(for: colorScheme)
-    }
-
-    func chipBorder(active: Bool) -> Color {
-        active ? HomeSurfaceTheme.accentColor(for: colorScheme) : HomeSurfaceTheme.hairline(for: colorScheme)
-    }
-
     func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return content()
@@ -246,14 +153,12 @@ private extension ChartIndicatorsOverviewContent {
         var next = draftConfig
         mutate(&next)
         let normalized = next.normalized()
-        syncedNakedMode = normalized.main.nakedMode
         draftConfig = normalized
         persistSnapshot(normalized, isReset: false)
     }
 
     func resetToDefault() {
         guard isEditingEnabled else { return }
-        syncedNakedMode = ChartIndicatorConfig.default.main.nakedMode
         draftConfig = .default
         persistSnapshot(.default, isReset: true)
     }
@@ -273,9 +178,7 @@ private extension ChartIndicatorsOverviewContent {
 
     func rollbackDraftOnHomeSettingsFailure() {
         guard engine == nil else { return }
-        let rollback = settings.settings.chartIndicatorConfig.normalized()
-        syncedNakedMode = rollback.main.nakedMode
-        draftConfig = rollback
+        draftConfig = settings.settings.chartIndicatorConfig.normalized()
     }
 
     func presentToast(_ message: String) {
@@ -284,49 +187,5 @@ private extension ChartIndicatorsOverviewContent {
             try? await Task.sleep(for: .seconds(2))
             toast.expire(token: token)
         }
-    }
-}
-
-private struct IndicatorChipFlowLayout: Layout {
-    let horizontalSpacing: CGFloat
-    let verticalSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        let layout = arrange(maxWidth: maxWidth, subviews: subviews)
-        return layout.totalSize
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrange(maxWidth: bounds.width, subviews: subviews)
-        for index in subviews.indices {
-            let origin = layout.origins[index]
-            subviews[index].place(
-                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
-                proposal: .unspecified
-            )
-        }
-    }
-
-    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (origins: [CGPoint], totalSize: CGSize) {
-        var origins: [CGPoint] = []
-        var cursorX: CGFloat = 0
-        var cursorY: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if cursorX > 0, cursorX + size.width > maxWidth {
-                cursorX = 0
-                cursorY += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: cursorX, y: cursorY))
-            cursorX += size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-            usedWidth = max(usedWidth, cursorX - horizontalSpacing)
-        }
-        return (origins, CGSize(width: usedWidth, height: cursorY + rowHeight))
     }
 }

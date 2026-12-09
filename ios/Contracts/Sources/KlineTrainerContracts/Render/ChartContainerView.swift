@@ -22,6 +22,7 @@ public struct ChartContainerView: UIViewRepresentable {
     private let drawingTapBridge: ChartDrawingTapBridge?
     private let onTogglePane: (() -> Void)?
     private let onActivatePanel: (() -> Void)?
+    private let periodSwipeController: PeriodSwipeTransitionController?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -32,19 +33,22 @@ public struct ChartContainerView: UIViewRepresentable {
         self.drawingTapBridge = nil
         self.onTogglePane = nil
         self.onActivatePanel = nil
+        self.periodSwipeController = nil
     }
 
     init(panel: PanelId, engine: TrainingEngine,
          crosshairOwner: Binding<PanelId?> = .constant(nil),
          drawingTapBridge: ChartDrawingTapBridge?,
          onTogglePane: (() -> Void)? = nil,
-         onActivatePanel: (() -> Void)? = nil) {
+         onActivatePanel: (() -> Void)? = nil,
+         periodSwipeController: PeriodSwipeTransitionController? = nil) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
         self.drawingTapBridge = drawingTapBridge
         self.onTogglePane = onTogglePane
         self.onActivatePanel = onActivatePanel
+        self.periodSwipeController = periodSwipeController
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
@@ -63,7 +67,8 @@ public struct ChartContainerView: UIViewRepresentable {
                                  setCrosshairOwner: { crosshairOwner = $0 },
                                  drawingTapBridge: drawingTapBridge,
                                  onTogglePane: onTogglePane,
-                                 onActivatePanel: onActivatePanel)
+                                 onActivatePanel: onActivatePanel,
+                                 periodSwipeController: periodSwipeController)
         // codex R3-F1：observation 路径与 layout 路径共用同一带 guard 的 rebuild helper（消除无效 bounds
         // guard 在两路径漂移；SwiftUI 在视图瞬态零尺寸期触发 updateUIView 也不会 clamp offset 吞滚动位置）。
         context.coordinator.rebuildRenderState(bounds: view.bounds)
@@ -71,6 +76,7 @@ public struct ChartContainerView: UIViewRepresentable {
 
     public static func dismantleUIView(_ uiView: KLineView, coordinator: Coordinator) {
         coordinator.unregisterDrawingTapBridge()
+        coordinator.unregisterPeriodSwipeProvider()
     }
 
     /// C7 手势仲裁接线（spec §C7 + plan v1.5 §手势仲裁规则）。持 arbiter + 视图层十字光标本地状态。
@@ -97,11 +103,13 @@ public struct ChartContainerView: UIViewRepresentable {
         private var lastSyncedOwner: PanelId?
         /// 顶栏 / 相邻面板顶边容差区点击转发桥（weak，生命周期归 TrainingView @State）。
         private weak var drawingTapBridge: ChartDrawingTapBridge?
-        /// 轨道 B2.5：主图指标图例展开/收起视图瞬态（不进持久化设置，仅驱动安全带浮层）。
-        var isMainLegendExpanded = false
         /// D1：面板顶条切换单/双屏与点击切红框回调。
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
+        weak var periodSwipeController: PeriodSwipeTransitionController?
+        private weak var registeredSwipeController: PeriodSwipeTransitionController?
+        private var registeredSwipePanel: PanelId?
+        private weak var registeredSwipeView: KLineView?
         private var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
@@ -122,8 +130,10 @@ public struct ChartContainerView: UIViewRepresentable {
                   setCrosshairOwner: ((PanelId?) -> Void)? = nil,
                   drawingTapBridge: ChartDrawingTapBridge? = nil,
                   onTogglePane: (() -> Void)? = nil,
-                  onActivatePanel: (() -> Void)? = nil) {
+                  onActivatePanel: (() -> Void)? = nil,
+                  periodSwipeController: PeriodSwipeTransitionController? = nil) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
+            syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
             self.engine = engine
             self.view = view
@@ -171,7 +181,9 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onPan = { [weak self] deltaX, velocityX, phase in
                 guard let self, let engine = self.engine, let view = self.view else { return }
                 switch phase {
-                case .began:   engine.beginPan(panel: self.panel)
+                case .began:
+                    self.periodSwipeController?.cancelTransition()
+                    engine.beginPan(panel: self.panel)
                 case .changed:   // R1b-wire：传 view.bounds，engine 内部算边界 + drag full-clamp（D1）
                     engine.applyPanOffset(deltaPixels: deltaX, renderBounds: view.bounds, panel: self.panel)
                 case .ended:     // R1b-wire：传 view.bounds，engine 内部算边界 + 机制 A 速度方向分派
@@ -182,7 +194,15 @@ public struct ChartContainerView: UIViewRepresentable {
             // RFC-C：two-finger 不再切周期（改单指竖滑）——不接 onTwoFingerSwipe。
             arbiter.onVerticalSwipe = { [weak self] swipe in
                 guard let self, let engine = self.engine else { return }
-                engine.switchPeriodCombo(direction: periodDirection(for: swipe))
+                if let controller = self.periodSwipeController {
+                    controller.performAnimatedSwitch(
+                        swipe: swipe,
+                        engine: engine,
+                        velocityY: self.arbiter.lastVerticalSwipeVelocityY
+                    )
+                } else {
+                    engine.switchPeriodCombo(direction: periodDirection(for: swipe))
+                }
             }
             arbiter.onLongPress = { [weak self] location, phase in
                 guard let self else { return }
@@ -211,13 +231,16 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             arbiter.onPinch = { [weak self] scale, focus, phase in
                 guard let self, let engine = self.engine else { return }
+                if phase == .began {
+                    self.periodSwipeController?.cancelTransition()
+                }
                 engine.applyPinch(scale: scale, focusX: focus.x, phase: phase, panel: self.panel)
             }
             arbiter.onHandleLegendTap = { [weak self] point in
                 self?.handleLegendTap(at: point, in: self?.view) ?? false
             }
-            arbiter.onHandleLegendPan = { [weak self] point, deltaY, phase in
-                self?.handleLegendPan(at: point, deltaY: deltaY, phase: phase, in: self?.view) ?? false
+            arbiter.onHandleLegendPan = { [weak self] point, deltaX, phase in
+                self?.handleLegendPan(at: point, deltaX: deltaX, phase: phase, in: self?.view) ?? false
             }
             arbiter.onTap = { [weak self] point in
                 self?.handleDrawingTap(at: point)
@@ -306,11 +329,9 @@ public struct ChartContainerView: UIViewRepresentable {
             let maxVisibleSubs = currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine)
             let newState = RenderStateBuilder.make(
                 engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint,
-                isMainLegendExpanded: isMainLegendExpanded,
                 topBarStyle: topBarStyle,
                 maxVisibleSubCharts: maxVisibleSubs)
             RenderSignposter.end(makeToken)
-            syncMainLegendExpansion(for: newState.indicatorLegend, in: view)
             view.renderState = newState
             // PR-4（PD1/PD2）：发布**这一帧真的用过**的视口 —— SwiftUI 层（🗑 / 样式面板）没有 mapper，
             // 而重新推导会与 `make` 的聚合分支（重算 priceRange）分叉。
@@ -391,7 +412,6 @@ public struct ChartContainerView: UIViewRepresentable {
             let maxVisibleSubs = currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
             let newState = RenderStateBuilder.make(
                 engine: engine, panel: panel, bounds: view.bounds, crosshair: point,
-                isMainLegendExpanded: isMainLegendExpanded,
                 topBarStyle: topBarStyle,
                 maxVisibleSubCharts: maxVisibleSubs)
             RenderSignposter.end(makeToken)
@@ -413,6 +433,7 @@ public struct ChartContainerView: UIViewRepresentable {
                   ) else { return }
             crosshairActive = true
             arbiter.crosshairMode = true
+            periodSwipeController?.cancelTransition()
             setCrosshairOwner?(panel)              // RFC-C：宣示持有光标 → 另一面板 sync 见 owner≠自己即退出（跨面板互斥）
             snapHaptic.prepare()
             lastSnappedIndex = nil
@@ -453,16 +474,69 @@ public struct ChartContainerView: UIViewRepresentable {
         }
 
         func unregisterDrawingTapBridge() {
-            drawingTapBridge?.unregister(panel: panel)
+            drawingTapBridge?.unregister(panel: panel, owner: self)
             drawingTapBridge = nil
+        }
+
+        func unregisterPeriodSwipeProvider() {
+            if let oldPanel = registeredSwipePanel {
+                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel, owner: self)
+            }
+            registeredSwipeController = nil
+            registeredSwipePanel = nil
+            registeredSwipeView = nil
+            periodSwipeController = nil
+        }
+
+        private func syncPeriodSwipeProvider(panel: PanelId, view: KLineView, controller: PeriodSwipeTransitionController?) {
+            if registeredSwipeController === controller,
+               registeredSwipePanel == panel,
+               registeredSwipeView === view {
+                periodSwipeController = controller
+                return
+            }
+            if let oldPanel = registeredSwipePanel {
+                registeredSwipeController?.unregisterSnapshotProviders(for: oldPanel, owner: self)
+            }
+            periodSwipeController = controller
+            registeredSwipeController = controller
+            registeredSwipePanel = panel
+            registeredSwipeView = (controller != nil) ? view : nil
+            controller?.registerPreSwitchSnapshotProvider(for: panel, owner: self) { [weak view] in
+                guard let view, let image = Self.rasterizeKLineView(view) else { return nil }
+                return PanelSnapshot(image: image, size: view.bounds.size)
+            }
+            controller?.registerPostSwitchSnapshotProvider(for: panel, owner: self) { [weak self, weak view] in
+                guard let self, let view, let engine = self.engine else { return nil }
+                view.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
+                view.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
+                view.paneDisplayMode = engine.paneMode
+                view.isPanelActive = (engine.activePanel == self.panel)
+                self.rebuildRenderState(bounds: view.bounds)
+                guard let image = Self.rasterizeKLineView(view) else { return nil }
+                return PanelSnapshot(image: image, size: view.bounds.size)
+            }
+        }
+
+        private static func rasterizeKLineView(_ view: KLineView) -> UIImage? {
+            guard view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+            let format = UIGraphicsImageRendererFormat.default()
+            format.opaque = true
+            format.scale = max(1, view.traitCollection.displayScale)
+            let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
+            return renderer.image { ctx in
+                view.currentPalette.background.setFill()
+                ctx.fill(view.bounds)
+                view.draw(view.bounds)
+            }
         }
 
         private func syncDrawingTapBridge(panel: PanelId, bridge: ChartDrawingTapBridge?) {
             if self.drawingTapBridge !== bridge || self.panel != panel {
-                self.drawingTapBridge?.unregister(panel: self.panel)
+                self.drawingTapBridge?.unregister(panel: self.panel, owner: self)
             }
             self.drawingTapBridge = bridge
-            bridge?.register(panel: panel) { [weak self] point in
+            bridge?.register(panel: panel, owner: self) { [weak self] point in
                 self?.handleDrawingTap(at: point, clampToMainPlotTop: true)
             }
         }

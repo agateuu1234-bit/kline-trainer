@@ -102,6 +102,22 @@ struct DynamicChartGeometryTests {
         let withOverlay = PriceRange.calculate(from: bars[...], overlayValues: [90.0, 120.0, .nan, .infinity])
         #expect(withOverlay.min < 90.0)
         #expect(withOverlay.max > 120.0)
+
+        // 窄振幅日内（如 6.128...6.20）叠加 ENV ±6%（5.79, 6.53）时，限幅保护须确保蜡烛占据超过 50% 纵轴高度
+        let tightBars = [
+            geoCandle(0, low: 6.128, high: 6.165, close: 6.15),
+            geoCandle(1, low: 6.155, high: 6.200, close: 6.18)
+        ]
+        let bounded = PriceRange.calculate(
+            from: tightBars[...],
+            overlayValues: [5.79, 6.53, .nan, .infinity],
+            maxOverlayExpansionRatio: PriceRange.defaultMainOverlayExpansionRatio
+        )
+        let candleSpan = 6.200 - 6.128
+        let totalSpan = bounded.max - bounded.min
+        #expect(candleSpan / totalSpan > 0.50)
+        #expect(bounded.min < 6.128)
+        #expect(bounded.max > 6.200)
     }
 
     @Test("IndicatorPolylineBuilder 与全量 22 种副图几何构建均不崩溃且零除/全 nil 安全")
@@ -265,67 +281,61 @@ struct DynamicChartGeometryTests {
     @MainActor
     private func assertZeroOverlap(engine: TrainingEngine, bounds: CGRect) {
         let probeX: CGFloat = 160
-        let collapsed = RenderStateBuilder.make(
+        let state = RenderStateBuilder.make(
             engine: engine, panel: .upper, bounds: bounds,
-            crosshair: CGPoint(x: probeX, y: 200), isMainLegendExpanded: false
+            crosshair: CGPoint(x: probeX, y: 200)
         )
-        let expanded = RenderStateBuilder.make(
-            engine: engine, panel: .upper, bounds: bounds,
-            crosshair: CGPoint(x: probeX, y: 200), isMainLegendExpanded: true
-        )
-        guard let legend = collapsed.indicatorLegend,
-              let expLegend = expanded.indicatorLegend else {
+        guard let legend = state.indicatorLegend else {
             Issue.record("缺少 indicatorLegend")
             return
         }
 
         let safeBand = legend.mainSafeBandHeight
         #expect(safeBand > 0)
-        #expect(abs(collapsed.viewport.mainChartFrame.minY - (collapsed.frames.mainChart.minY + safeBand)) < 1e-6)
-        #expect(abs(collapsed.viewport.mainChartFrame.maxY - collapsed.frames.mainChart.maxY) < 1e-6)
-        #expect(expanded.viewport.mainChartFrame == collapsed.viewport.mainChartFrame)
-        #expect(expLegend.mainSafeBandHeight == safeBand)
-        #expect(expLegend.isMainExpanded)
-        #expect(expLegend.mainRows.count > legend.mainRows.count)
+        #expect(abs(state.viewport.mainChartFrame.minY - (state.frames.mainChart.minY + safeBand)) < 1e-6)
+        #expect(abs(state.viewport.mainChartFrame.maxY - state.frames.mainChart.maxY) < 1e-6)
+        #expect(legend.mainRows.count == 1)
+        #expect(legend.hasMainOverflow)
+        #expect(legend.maxHorizontalScrollOffset > 0)
 
         let legendBandRect = CGRect(
-            x: collapsed.frames.mainChart.minX,
-            y: collapsed.frames.mainChart.minY,
-            width: collapsed.frames.mainChart.width,
+            x: state.frames.mainChart.minX,
+            y: state.frames.mainChart.minY,
+            width: state.frames.mainChart.width,
             height: safeBand
         )
-        let mapper = CoordinateMapper(viewport: collapsed.viewport, displayScale: 2.0)
+        let mapper = CoordinateMapper(viewport: state.viewport, displayScale: 2.0)
         let priceTicks = AxisGridLayout.priceTicks(mapper: mapper)
         #expect(!priceTicks.labels.isEmpty)
         for label in priceTicks.labels {
-            #expect(label.rect.minY >= collapsed.viewport.mainChartFrame.minY)
+            #expect(label.rect.minY >= state.viewport.mainChartFrame.minY)
             #expect(!label.rect.intersects(legendBandRect))
         }
 
-        let period = AxisGridLayout.periodLabel(period: .m3, frames: collapsed.frames)
-        #expect(abs(period.rect.minY - (collapsed.frames.mainChart.minY + 4)) < 1e-6)
+        let period = AxisGridLayout.periodLabel(period: .m3, frames: state.frames)
+        #expect(abs(period.rect.minY - (state.frames.mainChart.minY + 4)) < 1e-6)
 
-        for sub in collapsed.subCharts {
+        for sub in state.subCharts {
             for axisLabel in sub.axisLabels {
                 #expect(axisLabel.position.y >= sub.plotFrame.minY)
             }
         }
 
-        let insidePlotY = collapsed.viewport.mainChartFrame.minY + 20
+        let insidePlotY = state.viewport.mainChartFrame.minY + 20
         let resolvedInside = CrosshairLayout.resolve(
             at: CGPoint(x: probeX, y: insidePlotY),
-            mapper: mapper, candles: collapsed.visibleCandles, frames: collapsed.frames
+            mapper: mapper, candles: state.visibleCandles, frames: state.frames
         )
         #expect(resolvedInside != nil)
         if let pill = resolvedInside?.priceLabel {
-            #expect(pill.rect.minY >= collapsed.viewport.mainChartFrame.minY)
+            #expect(pill.rect.minY >= state.viewport.mainChartFrame.minY)
             #expect(!pill.rect.intersects(legendBandRect))
         }
 
-        let insideLegendY = collapsed.frames.mainChart.minY + min(5, safeBand * 0.5)
+        let insideLegendY = state.frames.mainChart.minY + min(5, safeBand * 0.5)
         let resolvedInLegend = CrosshairLayout.resolve(
             at: CGPoint(x: probeX, y: insideLegendY),
-            mapper: mapper, candles: collapsed.visibleCandles, frames: collapsed.frames
+            mapper: mapper, candles: state.visibleCandles, frames: state.frames
         )
         #expect(resolvedInLegend == nil)
     }

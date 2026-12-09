@@ -176,6 +176,13 @@ public final class TrainingEngine {
     @ObservationIgnored private var pinchBase:
         (upper: (base: Int, scaleAtBegan: CGFloat)?, lower: (base: Int, scaleAtBegan: CGFloat)?) = (nil, nil)
 
+    /// 跨周期共享的期望视野根数（ephemeral，随双指捏合更新；切到短历史周期时只收紧当前渲染 `visibleCount`，
+    /// 切回长周期时恢复该偏好密度）。
+    @ObservationIgnored private var preferredVisibleCount: (upper: Int, lower: Int) = (
+        RenderStateBuilder.defaultVisibleCount,
+        RenderStateBuilder.defaultVisibleCount
+    )
+
     /// R1b-wire（D9/D10）：进行中减速/bounce 的 numeric 边界 + 是否允许 overscroll（bounce=true/decel=false）。
     /// onUpdate 据此 floor（bounce 放最老边 overscroll）或 full（decel 硬停两边）clamp；interruptDeceleration 归一用。
     /// `@ObservationIgnored`：纯 numeric（无像素，D1）；endPan 写入不得触发观察重建（同 lastRenderedBounds）。
@@ -575,11 +582,13 @@ public final class TrainingEngine {
             upperPanel.period = nextUpper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
+            reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if nextLower != lowerPanel.period {
             lowerPanel.period = nextLower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
+            reconcileVisibleCountForCurrentPeriod(.lower)
         }
         periodStateRevision &+= 1
         restoreDrawingSessionAfterPeriodChange()
@@ -650,6 +659,7 @@ public final class TrainingEngine {
             _ = lowerPanel.reduce(.periodComboSwitched)
         }
         resetOffsetAfterAutoTracking(panel)
+        reconcileVisibleCountForCurrentPeriod(panel)
     }
 
     private func rearmDrawingAfterReturningToDual(visibleChanged: Bool) {
@@ -728,11 +738,13 @@ public final class TrainingEngine {
             upperPanel.period = resolved.upper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
+            reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if lowerChanged {
             lowerPanel.period = resolved.lower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
+            reconcileVisibleCountForCurrentPeriod(.lower)
         }
         sessionPeriodOrder = resolved.state.periodOrder
         paneMode = resolved.state.paneMode
@@ -789,11 +801,13 @@ public final class TrainingEngine {
             upperPanel.period = next.upper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
+            reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if next.lower != lowerPanel.period {
             lowerPanel.period = next.lower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
+            reconcileVisibleCountForCurrentPeriod(.lower)
         }
         periodStateRevision &+= 1
         restoreDrawingSessionAfterPeriodChange()
@@ -1274,7 +1288,7 @@ extension TrainingEngine {
     }
 
     /// onPan `.changed`（**public** gesture API）：传渲染 `renderBounds`（engine 内部算 offset 边界）。
-    /// 有滚动空间时双边对称 RubberBand 阻尼，无滚动空间时硬钳 `[minOffset, maxOffset]` 并同步钳住 `dragRaw`。
+    /// 有效几何下双边对称 RubberBand 阻尼（含无滚动空间）；仅空/退化几何硬钳 `[minOffset, maxOffset]` 并同步钳住 `dragRaw`。
     public func applyPanOffset(deltaPixels: CGFloat, renderBounds: CGRect, panel: PanelId) {
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
         let cur = panelState(panel).offset
@@ -1308,8 +1322,8 @@ extension TrainingEngine {
         }
     }
 
-    /// onPan `.ended`：双边越界（`offset < minOffset` 或 `offset > maxOffset`）或高速甩向可弹边界时走对称弹簧回弹，
-    /// 无滚动空间时走 plain decel 硬钳。
+    /// onPan `.ended`：双边越界（`offset < minOffset` 或 `offset > maxOffset`）或朝可弹边界甩动时走对称弹簧回弹，
+    /// 仅空/退化几何（`bounceEdges.isEmpty`）走 plain decel 硬钳。
     public func endPan(velocity: CGFloat, renderBounds: CGRect, panel: PanelId) {
         setDragRaw(nil, panel: panel)
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
@@ -1355,51 +1369,83 @@ extension TrainingEngine {
     public func applyPinch(scale: CGFloat, focusX: CGFloat, phase: GesturePhase, panel: PanelId) {
         switch phase {
         case .began:
-            settleDeceleration(initiatedBy: panel)   // R1b-wire D10：同 beginPan 先例，停 + 归一中途 overscroll
-            setPinchBase(seedPinchBase(scale: scale, panel: panel), panel: panel)
+            handlePinchBegan(scale: scale, panel: panel)
         case .changed:
-            // R2-L1：非有限/非正 scale → 真无操作（不派发、状态零改动；防御在 engine 不在模型）
-            guard scale.isFinite, scale > 0 else { return }
-            let bounds = renderBounds(panel)
-            guard bounds.width > 0, bounds.height > 0 else { return }   // 未渲染过 → no-op
-            // 自愈（D6）：base 缺失或非法（began 携非法 scale）→ 以当前值+当前 scale 重 seed；
-            // 重 seed 后首拍 effectiveScale=1 → target==current → 跳过，无跳变。
-            var base = pinchBaseFor(panel) ?? seedPinchBase(scale: scale, panel: panel)
-            if !(base.scaleAtBegan.isFinite && base.scaleAtBegan > 0) {
-                base = seedPinchBase(scale: scale, panel: panel)
-            }
-            setPinchBase(base, panel: panel)
-            let target = PinchZoomModel.targetVisibleCount(base: base.base,
-                                                           effectiveScale: scale / base.scaleAtBegan)
-            let ps = panelState(panel)
-            guard target != effectiveVisibleCount(ps) else { return }   // N 不变 → 跳过（不 bump）
-            switch ps.interactionMode {
-            // 1a-iv：.drawing 与 .freeScrolling 同走 focus 不变量（捏合中点的 candle x 不动）。
-            // 画线模式下用户很可能已经平移到历史区间，右锚缩放会把视口跳回最新、把刚画的线甩出屏幕。
-            case .freeScrolling, .drawing:
-                assert(bounds.origin == .zero, "focus 数学假设 view-local bounds 原点 .zero（R1-L6）")
-                let candles = allCandles[ps.period] ?? []
-                let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles
-                guard !candles.isEmpty,
-                      let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
-                          candles: candles, tick: tick.globalTickIndex, atomic: atomic) else { return }
-                let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: candles,
-                                                         tick: tick.globalTickIndex, bounds: bounds, atomic: atomic)
-                guard vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0 else { return }
-                let rawOffset = PinchZoomModel.rezoomOffset(viewport: vp, currentIdx: cIdx,
-                                                            focusX: focusX, newCount: target,
-                                                            mainWidth: vp.mainChartFrame.width)
-                let targetBounds = RenderStateBuilder.offsetBounds(
-                    mainFrameWidth: vp.mainChartFrame.width, rawVisible: target,
-                    candleCount: candles.count, currentIdx: cIdx)
-                let offset = min(max(rawOffset, targetBounds.minOffset), targetBounds.maxOffset)
-                _ = reduce(.zoomApplied(visibleCount: target, offset: offset), on: panel)
-            case .autoTracking:
-                _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)   // reducer 右锚显式置 0
-            }
+            handlePinchChanged(scale: scale, focusX: focusX, panel: panel)
         case .ended, .cancelled:
             setPinchBase(nil, panel: panel)
         }
+    }
+
+    private func handlePinchBegan(scale: CGFloat, panel: PanelId) {
+        settleDeceleration(initiatedBy: panel)   // R1b-wire D10：同 beginPan 先例，停 + 归一中途 overscroll
+        setDragRaw(nil, panel: panel)
+        let currentBounds = renderBounds(panel)
+        if currentBounds.width > 0, currentBounds.height > 0 {
+            let beforeOffset = panelState(panel).offset
+            normalizeOffsetForCurrentBounds(panel: panel)
+            if panelState(panel).offset != beforeOffset {
+                propagateLinkage(fromLeader: panel)
+            }
+        }
+        setPinchBase(seedPinchBase(scale: scale, panel: panel), panel: panel)
+    }
+
+    private func handlePinchChanged(scale: CGFloat, focusX: CGFloat, panel: PanelId) {
+        // R2-L1：非有限/非正 scale → 真无操作（不派发、状态零改动；防御在 engine 不在模型）
+        guard scale.isFinite, scale > 0 else { return }
+        let bounds = renderBounds(panel)
+        guard bounds.width > 0, bounds.height > 0 else { return }   // 未渲染过 → no-op
+        // 自愈（D6）：base 缺失或非法（began 携非法 scale）→ 以当前值+当前 scale 重 seed；
+        // 重 seed 后首拍 effectiveScale=1 → target==current → 跳过，无跳变。
+        var base = pinchBaseFor(panel) ?? seedPinchBase(scale: scale, panel: panel)
+        if !(base.scaleAtBegan.isFinite && base.scaleAtBegan > 0) {
+            base = seedPinchBase(scale: scale, panel: panel)
+        }
+        setPinchBase(base, panel: panel)
+        let ps = panelState(panel)
+        let revealedCount = revealedCandleCount(for: ps.period)
+        let target = PinchZoomModel.targetVisibleCount(
+            base: base.base,
+            effectiveScale: scale / base.scaleAtBegan,
+            revealedCount: revealedCount
+        )
+        guard target != effectiveVisibleCount(ps) else { return }   // N 不变 → 跳过（不 bump）
+        switch ps.interactionMode {
+        // 1a-iv：.drawing 与 .freeScrolling 同走 focus 不变量（捏合中点的 candle x 不动）。
+        // 画线模式下用户很可能已经平移到历史区间，右锚缩放会把视口跳回最新、把刚画的线甩出屏幕。
+        case .freeScrolling, .drawing:
+            applyFocusPreservingPinch(ps: ps, bounds: bounds, focusX: focusX, target: target, panel: panel)
+        case .autoTracking:
+            _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)   // reducer 右锚显式置 0
+            setPreferredVisibleCount(target, panel: panel)
+        }
+    }
+
+    private func applyFocusPreservingPinch(
+        ps: PanelViewState,
+        bounds: CGRect,
+        focusX: CGFloat,
+        target: Int,
+        panel: PanelId
+    ) {
+        assert(bounds.origin == .zero, "focus 数学假设 view-local bounds 原点 .zero（R1-L6）")
+        let candles = allCandles[ps.period] ?? []
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles
+        guard !candles.isEmpty,
+              let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+                  candles: candles, tick: tick.globalTickIndex, atomic: atomic) else { return }
+        let vp = RenderStateBuilder.makeViewport(
+            panelState: ps, candles: candles, tick: tick.globalTickIndex, bounds: bounds, atomic: atomic)
+        guard vp.geometry.candleStep.isFinite, vp.geometry.candleStep > 0 else { return }
+        let rawOffset = PinchZoomModel.rezoomOffset(
+            viewport: vp, currentIdx: cIdx, focusX: focusX, newCount: target, mainWidth: vp.mainChartFrame.width)
+        let targetBounds = RenderStateBuilder.offsetBounds(
+            mainFrameWidth: vp.mainChartFrame.width, rawVisible: target,
+            candleCount: candles.count, currentIdx: cIdx)
+        let offset = min(max(rawOffset, targetBounds.minOffset), targetBounds.maxOffset)
+        _ = reduce(.zoomApplied(visibleCount: target, offset: offset), on: panel)
+        setPreferredVisibleCount(target, panel: panel)
     }
 
     /// 有效 visibleCount（≤0 → 80 fallback；engine init 已 seed 80，此处纯防御，D5/R1-L7）。
@@ -1420,6 +1466,38 @@ extension TrainingEngine {
         case .upper: pinchBase.upper = v
         case .lower: pinchBase.lower = v
         }
+    }
+
+    private func preferredVisibleCountFor(_ panel: PanelId) -> Int {
+        panel == .upper ? preferredVisibleCount.upper : preferredVisibleCount.lower
+    }
+
+    private func setPreferredVisibleCount(_ value: Int, panel: PanelId) {
+        switch panel {
+        case .upper: preferredVisibleCount.upper = value
+        case .lower: preferredVisibleCount.lower = value
+        }
+    }
+
+    private func revealedCandleCount(for period: Period) -> Int? {
+        guard let candles = allCandles[period], !candles.isEmpty else { return nil }
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles
+        guard let cIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+            candles: candles, tick: tick.globalTickIndex, atomic: atomic
+        ) else { return nil }
+        return cIdx + 1
+    }
+
+    /// 切周期后按新周期已揭示根数动态收紧或恢复 `visibleCount`：
+    /// - 新周期根数较少时钳紧到 `effectiveMaxVisibleCount(revealedCount:)`，消除大面积左侧空白；
+    /// - 切回根数充足的周期时按 `preferredVisibleCount` 恢复用户的期望视野密度。
+    private func reconcileVisibleCountForCurrentPeriod(_ panel: PanelId) {
+        let ps = panelState(panel)
+        guard let revealed = revealedCandleCount(for: ps.period) else { return }
+        let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
+        let target = min(preferredVisibleCountFor(panel), maxAllowed)
+        guard target != effectiveVisibleCount(ps) else { return }
+        _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)
     }
 
     // MARK: bounds 记录（渲染路径每次 updateUIView 调）

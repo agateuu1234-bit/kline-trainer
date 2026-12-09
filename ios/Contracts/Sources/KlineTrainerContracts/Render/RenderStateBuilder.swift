@@ -13,16 +13,25 @@ public enum RenderStateBuilder {
     static let defaultVisibleCount = 80
     static let candleWidthRatio: CGFloat = 0.7
     /// 水平留白布局（B1）：左侧不留空槽（0 槽，首根中心内缩 0.5 槽以完整显示实体不裁切，左缘留 0.15*step 半缝），
-    /// 右侧预留 4 根 K 线宽度空槽（末根中心距右屏缘 4.5*step，实体右缘距右屏缘 4.15*step >= 4.0*step）。
-    /// 总宽划分为 `target + 4` 槽位。
+    /// 右侧固定物理留白：末根 K 线实体右缘距 mainFrame 右缘恒定 15.0 pt
+    /// （iPhone 15 Pro Max 460 PPI @3x ≈ 6.037 pt/mm → 15.0 pt ≈ 2.48 mm，处于 2~3 mm 舒适区）。
+    /// 跨全周期与全缩放档位（20..240）一致，不随单根 K 线宽度缩放漂移。
     static let leftPaddingSlotCount = 0
-    static let rightPaddingSlotCount = 4
-    static let horizontalPaddingSlotCount = leftPaddingSlotCount + rightPaddingSlotCount
     static let leftSafeMarginSteps: CGFloat = CGFloat(leftPaddingSlotCount) + 0.5
-    static let rightSafeMarginSteps: CGFloat = CGFloat(rightPaddingSlotCount) + 0.5
+    static let fixedRightPaddingPt: CGFloat = 15.0
+    /// 极端窄画布（< 60 pt）退化保护：右留白最多占画布宽 25%，保证 usableWidth > 0。
+    static let maxRightPaddingWidthRatio: CGFloat = 0.25
+
+    static func rightPaddingPt(mainFrameWidth: CGFloat) -> CGFloat {
+        guard mainFrameWidth.isFinite, mainFrameWidth > 0 else { return 0 }
+        return min(fixedRightPaddingPt, mainFrameWidth * maxRightPaddingWidthRatio)
+    }
 
     static func candleStep(mainFrameWidth: CGFloat, targetVisibleCount: Int) -> CGFloat {
-        mainFrameWidth / CGFloat(targetVisibleCount + horizontalPaddingSlotCount)
+        let safeTarget = max(1, targetVisibleCount)
+        let halfGapRatio = (1 - candleWidthRatio) * 0.5
+        let usableWidth = mainFrameWidth - rightPaddingPt(mainFrameWidth: mainFrameWidth)
+        return usableWidth / (CGFloat(safeTarget) + CGFloat(leftPaddingSlotCount) - halfGapRatio)
     }
 
     /// 首根可见 K 线在无右对齐/无滚动时的基准中心横坐标（左缘不留空槽，仅内缩 0.5 * candleStep 保实体不裁切）。
@@ -30,9 +39,10 @@ public enum RenderStateBuilder {
         candleStep * leftSafeMarginSteps
     }
 
-    /// 末根可见 K 线中心距画布右缘的安全留白（4.5 * candleStep；实体右缘距右屏缘 4.15 * candleStep）。
-    static func rightMargin(candleStep: CGFloat) -> CGFloat {
-        candleStep * rightSafeMarginSteps
+    /// 末根可见 K 线中心距画布右缘的留白（固定实体右缘留白 rightPaddingPt + 0.35 * candleStep）。
+    static func rightMargin(mainFrameWidth: CGFloat, targetVisibleCount: Int) -> CGFloat {
+        let step = candleStep(mainFrameWidth: mainFrameWidth, targetVisibleCount: targetVisibleCount)
+        return rightPaddingPt(mainFrameWidth: mainFrameWidth) + step * (candleWidthRatio * 0.5)
     }
 
     /// RFC-C：可见切片首根之前一根的收盘（startIndex>0 时存在于完整数组、在切片外）。
@@ -46,7 +56,6 @@ public enum RenderStateBuilder {
     @MainActor
     public static func make(engine: TrainingEngine, panel: PanelId, bounds: CGRect,
                             crosshair: CGPoint? = nil,
-                            isMainLegendExpanded: Bool = false,
                             topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
                             maxVisibleSubCharts: Int? = nil) -> KLineRenderState {
         let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
@@ -67,7 +76,6 @@ public enum RenderStateBuilder {
             engine: engine, panel: panel, panelState: panelState, candles: candles,
             tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
             config: config, frames: frames, crosshair: crosshair,
-            isMainLegendExpanded: isMainLegendExpanded,
             topBarStyle: topBarStyle,
             maxVisibleSubCharts: capacityLimit
         )
@@ -94,12 +102,7 @@ public enum RenderStateBuilder {
         let pendingStyle = pendingAnchors.isEmpty
             ? DrawingDefaultStyle()
             : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)
-        let resolvedMarkers: [ResolvedMarker] = engine.markers.compactMap { marker in
-            guard marker.globalTick <= tick,
-                  let idx = MarkersLayout.findCandleIndex(for: marker, in: candles[...], atomic: atomic),
-                  slice.indices.contains(idx) else { return nil }
-            return ResolvedMarker(candleIndex: idx, direction: marker.direction)
-        }
+        let resolvedMarkers = resolveMarkers(engine: engine, candles: candles, atomic: atomic, tick: tick, slice: slice)
         let selectedDrawingID = engine.drawingSession.selectedPanel == panel
             ? engine.drawingSession.selectedDrawingID : nil
         let selectedDrawingIsReadOnly = selectedDrawingID != nil
@@ -140,13 +143,7 @@ public enum RenderStateBuilder {
             }
             return engine.drawingSession.selectedNodeIndex
         }()
-        // D178：在 applyNodeDragOverride 后计算可见时间尺的天数估算，确保拖动节点时实时刷新
-        var timeRulerDays: [DrawingID: Int] = [:]
-        for d in visible where d.toolType == .timeRuler {
-            if let days = TimeRulerMetrics.estimatedDays(drawing: d, period: panelState.period, candles: candles) {
-                timeRulerDays[d.id] = days
-            }
-        }
+        let timeRulerDays = resolveTimeRulerDays(visible: visible, period: panelState.period, candles: candles)
         let nodelessPreview = makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
         let editingTextDrawingID: DrawingID? = {
             guard let edit = engine.drawingSession.activeTextEdit,
@@ -199,6 +196,36 @@ public enum RenderStateBuilder {
             indicatorLegend: stage.legend,
             ghostDrawingIDs: ghostDrawingIDs,
             selectedDrawingIsReadOnly: selectedDrawingIsReadOnly)
+    }
+
+    @MainActor
+    private static func resolveMarkers(
+        engine: TrainingEngine,
+        candles: [KLineCandle],
+        atomic: [KLineCandle]?,
+        tick: Int,
+        slice: ArraySlice<KLineCandle>
+    ) -> [ResolvedMarker] {
+        engine.markers.compactMap { marker in
+            guard marker.globalTick <= tick,
+                  let idx = MarkersLayout.findCandleIndex(for: marker, in: candles[...], atomic: atomic),
+                  slice.indices.contains(idx) else { return nil }
+            return ResolvedMarker(candleIndex: idx, direction: marker.direction)
+        }
+    }
+
+    private static func resolveTimeRulerDays(
+        visible: [DrawingObject],
+        period: Period,
+        candles: [KLineCandle]
+    ) -> [DrawingID: Int] {
+        var result: [DrawingID: Int] = [:]
+        for d in visible where d.toolType == .timeRuler {
+            if let days = TimeRulerMetrics.estimatedDays(drawing: d, period: period, candles: candles) {
+                result[d.id] = days
+            }
+        }
+        return result
     }
 
     @MainActor
@@ -489,28 +516,40 @@ public enum RenderStateBuilder {
     }
 
     /// bounce 接线所需的 offset 边界：`minOffset = 0`（最新边），`maxOffset = max(0, baseStartIndex)·step`（最老边）。
-    /// 当 `maxOffset > minOffset` 时，最新边与最老边均为对称阻尼弹簧边（`[.min, .max]`）；无滚动空间时为空。
+    /// 所有有效非空正几何（含无滚动空间 `upperBound == 0`）均开放双边对称阻尼弹簧边（`[.min, .max]`）；
+    /// 仅空 K 线或非有限/非正退化几何为 `[]`。
     struct OffsetBounds: Equatable, Sendable {
         let minOffset: CGFloat       // 最新边（当前 tick 处，offset 0；可对称弹簧过拖留白，0 未来 K 线泄露）
         let maxOffset: CGFloat       // 最老边（≥ minOffset）
         let candleStep: CGFloat
+        let bounceEdges: Set<Edge>
         enum Edge: Hashable, Sendable { case min, max }
-        /// 有滚动空间（max > min）时双边可弹（`[.min, .max]`）；无滚动空间时为空。
-        var bounceEdges: Set<Edge> { maxOffset > minOffset ? [.min, .max] : [] }
+
+        init(minOffset: CGFloat, maxOffset: CGFloat, candleStep: CGFloat, bounceEdges: Set<Edge>? = nil) {
+            self.minOffset = minOffset
+            self.maxOffset = maxOffset
+            self.candleStep = candleStep
+            self.bounceEdges = bounceEdges ?? ((candleStep.isFinite && candleStep > 0) ? [.min, .max] : [])
+        }
     }
 
     static func offsetBounds(mainFrameWidth: CGFloat, rawVisible: Int,
                              candleCount: Int, currentIdx: Int) -> OffsetBounds {
         let core = geometryCore(mainFrameWidth: mainFrameWidth, rawVisible: rawVisible,
                                 candleCount: candleCount, currentIdx: currentIdx)
-        // 空 candle（visibleCount==0）/ 非有限几何（NaN/inf width → NaN/inf step）/ 无滚动空间 → 单点 [0,0] 安全退化（codex R3 / R2-M / 退化）。
-        guard core.visibleCount > 0, core.candleStep.isFinite, core.candleStep > 0, core.upperBound > 0 else {
-            let safeStep = core.candleStep.isFinite ? core.candleStep : 0
-            return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: safeStep)
+        // 空 candle（visibleCount == 0）或非有限/非正几何（width <= 0 / NaN / inf）→ 退化单点 [0, 0] 且不可弹（codex R3 / R2-M / 退化）。
+        guard core.visibleCount > 0, core.candleStep.isFinite, core.candleStep > 0 else {
+            let safeStep = (core.visibleCount > 0 && core.candleStep.isFinite) ? core.candleStep : 0
+            return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: safeStep, bounceEdges: [])
+        }
+        // 无滚动空间（upperBound == 0，如少根数/早 tick/缩到最小全部在屏内）：
+        // 静止区间为 [0, 0]，但仍允许双边对称弹性回弹 [.min, .max]，避免拖动时纹丝不动像卡死。
+        guard core.upperBound > 0 else {
+            return OffsetBounds(minOffset: 0, maxOffset: 0, candleStep: core.candleStep, bounceEdges: [.min, .max])
         }
         let maxOffset = roundTripEdge(integer: core.baseStartIndex, step: core.candleStep)
         let minOffset = roundTripEdge(integer: core.baseStartIndex - core.upperBound, step: core.candleStep)
-        return OffsetBounds(minOffset: minOffset, maxOffset: maxOffset, candleStep: core.candleStep)
+        return OffsetBounds(minOffset: minOffset, maxOffset: maxOffset, candleStep: core.candleStep, bounceEdges: [.min, .max])
     }
 
     /// R1b-wire 便捷重载（D1）：从 engine 抽取 candles/tick/visibleCount + split 出 mainChart 宽，算 numeric
@@ -573,39 +612,77 @@ public enum RenderStateBuilder {
                                      gap: candleStep - candleStep * candleWidthRatio)
         let baseStartIndex = core.baseStartIndex
         let upperBound = core.upperBound        // reveal RFC：= max(0, baseStartIndex)（禁前窥，语义在 geometryCore）
-        let visibleCount = core.visibleCount
         // offset 分解（C8b freeScrolling 复用；C8a offset=0 且满屏时 rightAlignShift=0/scrollShift=0）。
         // 符号契约（CoordinateMapper Geometry.swift）：pixelShift>0 = candles 右移。
         let wholeShift = Int((panelState.offset / candleStep).rounded(.down))   // floor
         let startIndex = min(max(baseStartIndex - wholeShift, 0), upperBound)
-        // 余量 ∈ [0,candleStep)；按 startIndex *落位* 判饱和（非按 clamp 是否改值，F3）：
-        // ⚠️ 分支顺序硬约束：必须先判 `upperBound == 0`，再判 `else if startIndex == upperBound`，最后判 `else if startIndex == 0`；
-        // 否则少根数/恰好满屏（upperBound==0）传入正 offset 时会误入最老边 overscroll 分支将 K 线推出右屏边。
         let rightAlignShift = CGFloat(max(0, -baseStartIndex)) * candleStep
-        let scrollShift: CGFloat
-        if upperBound == 0 {
-            // 少根数/早 tick：无滚动空间，硬锁右对齐基线。
-            scrollShift = 0
-        } else if startIndex == upperBound {
-            // 有滚动空间时的最新边：offset < 0 允许渲染对称右侧留白区（scrollShift = offset），0 未来 K 线泄露。
-            scrollShift = panelState.offset < 0 ? panelState.offset : 0
-        } else if startIndex == 0 {
-            // 最老边：offset > maxOffset → 左露 overscroll 间隙（scrollShift > 0）；否则钉左缘基线。
-            let maxOffset = roundTripEdge(integer: baseStartIndex, step: candleStep)
-            scrollShift = panelState.offset > maxOffset ? panelState.offset - maxOffset : 0
-        } else {
-            scrollShift = panelState.offset - CGFloat(wholeShift) * candleStep
-        }
+        let scrollShift = resolveScrollShift(
+            offset: panelState.offset,
+            baseStartIndex: baseStartIndex,
+            upperBound: upperBound,
+            startIndex: startIndex,
+            wholeShift: wholeShift,
+            candleStep: candleStep
+        )
         let pixelShift = core.leftMargin + rightAlignShift + scrollShift
-
-        // reveal RFC：可见窗口 ⊆ 已揭示前缀 candles[0...currentIdx]；slice 末根恒 ≤ currentIdx（看不到未来）。
-        // 早 tick 左填充时 visibleCount(返回) = sliceEnd−startIndex < target。currentIdx+1 ≤ count（界内）。
-        let sliceEnd = min(startIndex + visibleCount, currentIdx + 1)
+        let sliceEnd = resolveSliceEnd(
+            startIndex: startIndex,
+            currentIdx: currentIdx,
+            visibleCount: core.visibleCount,
+            mainFrameWidth: mainFrame.width,
+            pixelShift: pixelShift,
+            candleStep: candleStep
+        )
         let slice = candles[startIndex ..< sliceEnd]
         return ChartViewport(startIndex: startIndex, visibleCount: slice.count,
                              pixelShift: pixelShift, geometry: geometry,
                              priceRange: PriceRange.calculate(from: slice),
                              mainChartFrame: mainFrame)
+    }
+
+    /// 余量 ∈ [0,candleStep)；按 startIndex *落位* 判饱和（非按 clamp 是否改值，F3）。
+    /// ⚠️ 分支顺序硬约束：必须先判 `upperBound == 0`，再判 `startIndex == upperBound`，最后判 `startIndex == 0`。
+    private static func resolveScrollShift(
+        offset: CGFloat,
+        baseStartIndex: Int,
+        upperBound: Int,
+        startIndex: Int,
+        wholeShift: Int,
+        candleStep: CGFloat
+    ) -> CGFloat {
+        if upperBound == 0 {
+            // 无滚动空间（少根数/早 tick/缩到最小全在屏内）：静止锚定右对齐基线，非零渲染对称回弹。
+            return offset.isFinite ? offset : 0
+        }
+        if startIndex == upperBound {
+            return offset < 0 ? offset : 0
+        }
+        if startIndex == 0 {
+            let maxOffset = roundTripEdge(integer: baseStartIndex, step: candleStep)
+            return offset > maxOffset ? offset - maxOffset : 0
+        }
+        return offset - CGFloat(wholeShift) * candleStep
+    }
+
+    /// reveal RFC + 历史平移右缘铺满（消除历史查看时右侧空白，同时严格 ≤ currentIdx + 1 禁前窥）。
+    private static func resolveSliceEnd(
+        startIndex: Int,
+        currentIdx: Int,
+        visibleCount: Int,
+        mainFrameWidth: CGFloat,
+        pixelShift: CGFloat,
+        candleStep: CGFloat
+    ) -> Int {
+        let halfBodyRatio = candleWidthRatio * 0.5
+        var rightmostOnScreenOffset = max(0, visibleCount - 1)
+        if candleStep.isFinite, candleStep > 0 {
+            let rawRightIndex = ((mainFrameWidth - pixelShift) / candleStep + halfBodyRatio).rounded(.down)
+            if rawRightIndex.isFinite {
+                rightmostOnScreenOffset = max(0, Int(rawRightIndex))
+            }
+        }
+        return min(startIndex + rightmostOnScreenOffset + 1, currentIdx + 1)
     }
 
     static func makeViewport(panelState: PanelViewState, candles: [KLineCandle],

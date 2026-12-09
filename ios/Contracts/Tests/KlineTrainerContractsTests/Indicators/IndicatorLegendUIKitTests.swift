@@ -205,7 +205,7 @@ enum LegendUIKitHarness {
     }
 
     @MainActor
-    static func verifyExpandedLegendBackdrop(candles: [KLineCandle], bounds: CGRect, bgRGBA: AppColorRGBA) throws {
+    static func verifySingleRowHorizontalLegendScroll(candles: [KLineCandle], bounds: CGRect, bgRGBA: AppColorRGBA) throws {
         let bgColor = UIColor(rgba: bgRGBA)
         var richConfig = ChartIndicatorConfig.default
         for idx in richConfig.main.maLines.indices { richConfig.main.maLines[idx].isEnabled = true }
@@ -214,27 +214,39 @@ enum LegendUIKitHarness {
         richConfig.subChart1 = .cci
         richConfig.subChart2 = .none
         let engine = makeEngine(candles: candles, config: richConfig)
-        let colRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds, isMainLegendExpanded: false)
-        let expRS = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds, isMainLegendExpanded: true)
-        let expLegend = try #require(expRS.indicatorLegend)
-        #expect(expLegend.isMainExpanded && expLegend.mainHitRect.height > expLegend.mainSafeBandHeight)
+        let state = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
+        let legend = try #require(state.indicatorLegend)
+        #expect(legend.mainRows.count == 1)
+        #expect(legend.maxHorizontalScrollOffset > 0)
 
-        let colView = KLineView(frame: bounds), expView = KLineView(frame: bounds)
-        colView.overrideUserInterfaceStyle = .dark
-        expView.overrideUserInterfaceStyle = .dark
-        colView.renderState = colRS
-        expView.renderState = expRS
-        let (colBytes, w, h) = try renderView(colView, background: bgColor)
-        let (expBytes, _, _) = try renderView(expView, background: bgColor)
-        var diff = 0
-        for y in (Int(expLegend.mainSafeBandHeight) + 2)..<min(h - 1, Int(expLegend.mainHitRect.maxY) - 2) {
-            for x in 8..<(w - 8) {
-                let c = pixelAt(bytes: colBytes, width: w, x: x, y: y)
-                let e = pixelAt(bytes: expBytes, width: w, x: x, y: y)
-                if abs(Int(c.r) - Int(e.r)) > 4 || abs(Int(c.g) - Int(e.g)) > 4 || abs(Int(c.b) - Int(e.b)) > 4 { diff += 1 }
+        let zeroView = KLineView(frame: bounds), scrolledView = KLineView(frame: bounds)
+        zeroView.overrideUserInterfaceStyle = .dark
+        scrolledView.overrideUserInterfaceStyle = .dark
+        zeroView.renderState = state
+        scrolledView.renderState = state
+        #expect(scrolledView.scrollHorizontalLegend(by: min(40, legend.maxHorizontalScrollOffset)))
+        let (zeroBytes, w, h) = try renderView(zeroView, background: bgColor)
+        let (scrolledBytes, _, _) = try renderView(scrolledView, background: bgColor)
+        let band = legend.mainScrollRect
+        var bandDiff = 0
+        for y in max(0, Int(band.minY))..<min(h, Int(band.maxY)) {
+            for x in max(0, Int(band.minX))..<min(w, Int(band.maxX)) {
+                let c = pixelAt(bytes: zeroBytes, width: w, x: x, y: y)
+                let e = pixelAt(bytes: scrolledBytes, width: w, x: x, y: y)
+                if abs(Int(c.r) - Int(e.r)) > 4 || abs(Int(c.g) - Int(e.g)) > 4 || abs(Int(c.b) - Int(e.b)) > 4 { bandDiff += 1 }
             }
         }
-        #expect(diff > 100)
+        #expect(bandDiff > 20)
+        // Below legend safe band stays untouched by horizontal legend scroll
+        var canvasDiff = 0
+        for y in Int(legend.mainSafeBandHeight) + 2 ..< min(h - 1, Int(legend.mainSafeBandHeight) + 18) {
+            for x in 8..<(w - 8) {
+                let c = pixelAt(bytes: zeroBytes, width: w, x: x, y: y)
+                let e = pixelAt(bytes: scrolledBytes, width: w, x: x, y: y)
+                if abs(Int(c.r) - Int(e.r)) > 4 || abs(Int(c.g) - Int(e.g)) > 4 || abs(Int(c.b) - Int(e.b)) > 4 { canvasDiff += 1 }
+            }
+        }
+        #expect(canvasDiff == 0)
     }
 
     @MainActor
@@ -307,13 +319,13 @@ struct IndicatorLegendUIKitTests {
         }
     }
 
-    @Test("KLineView 渲染 SAR 散点与定制线宽虚线、展开态半透明图例浮层且不越过安全带")
-    func klineViewRendersSARDotsStyledDashedOverlayAndExpandedLegend() throws {
+    @Test("KLineView 渲染 SAR 散点与定制线宽虚线、恒定单行横向滚动图例且不越过安全带")
+    func klineViewRendersSARDotsStyledDashedOverlayAndHorizontalLegend() throws {
         let bounds = CGRect(x: 0, y: 0, width: 320, height: 400)
         let bgRGBA = AppPalette.dark.background
         let candles = LegendUIKitHarness.makeTrendCandles()
         try LegendUIKitHarness.verifyStyledDashedAndSARPixels(bounds: bounds, bgRGBA: bgRGBA)
-        try LegendUIKitHarness.verifyExpandedLegendBackdrop(candles: candles, bounds: bounds, bgRGBA: bgRGBA)
+        try LegendUIKitHarness.verifySingleRowHorizontalLegendScroll(candles: candles, bounds: bounds, bgRGBA: bgRGBA)
         try LegendUIKitHarness.verifyTinySkipAndSidebarAlignment(candles: candles, bounds: bounds, bgRGBA: bgRGBA)
     }
 

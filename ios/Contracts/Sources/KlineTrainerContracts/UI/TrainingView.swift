@@ -99,6 +99,7 @@ public struct TrainingView: View {
     @State private var discardFailedFrom: DiscardFailureOrigin? = nil
     @State private var crosshairOwner: PanelId? = nil  // RFC-C：当前持十字光标的面板（跨面板互斥，同时只一个图有光标）
     @State private var drawingTapBridge = ChartDrawingTapBridge()
+    @State private var periodSwipeController = PeriodSwipeTransitionController()
     // review-redesign Task 13：复盘「结束」保存弹窗 + 专用失败态（不复用 backFailed——那会误走
     // lifecycle.back()=review no-op saveProgress，丢已 drain 的 saved）。
     @State private var confirmingEndReview = false
@@ -474,6 +475,7 @@ public struct TrainingView: View {
         // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
         // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
         .onDisappear {
+            periodSwipeController.cancelTransition()
             engine.drawingSession.clearAllShields()
             engine.drawingSession.clearTextInputShields()
         }
@@ -819,13 +821,15 @@ public struct TrainingView: View {
                                      handleTogglePane(for: visible)
                                  }
                              },
+                             periodSwipeController: periodSwipeController,
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
     private func panel(_ id: PanelId) -> some View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
                            drawingTapBridge: drawingTapBridge,
-                           onTogglePane: { handleTogglePane(for: id) })
+                           onTogglePane: { handleTogglePane(for: id) },
+                           periodSwipeController: periodSwipeController)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
@@ -868,6 +872,7 @@ public struct TrainingView: View {
     }
 
     private func handleTogglePane(for panel: PanelId) {
+        periodSwipeController.cancelTransition()
         if engine.togglePaneMode(for: panel) == .stayedSingleOnlyOnePeriod {
             presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
         }
@@ -1032,6 +1037,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var showsTextInputBar: Bool = false
     var onSelectSinglePanePeriod: ((Period) -> Void)?
     var onReturnToDual: (() -> Void)?
+    var periodSwipeController: PeriodSwipeTransitionController? = nil
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
@@ -1039,28 +1045,43 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     @State private var stylePanelChartFrame: CGRect?
     @State private var textInputChartFrame: CGRect?
 
+    @ViewBuilder
+    private var conveyorOverlay: some View {
+        if let periodSwipeController {
+            PeriodConveyorOverlayView(controller: periodSwipeController)
+                .allowsHitTesting(false)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            switch engine.paneMode {
-            case .dual:
-                upperPanel()
-                    .background(GeometryReader { p in Color.clear
-                        .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                Divider()
-                lowerPanel()
-                    .background(GeometryReader { p in Color.clear
-                        .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-            case .single(.upper):
+            if case .single = engine.paneMode {
                 singlePanePeriodBar
-                upperPanel()
-                    .background(GeometryReader { p in Color.clear
-                        .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-            case .single(.lower):
-                singlePanePeriodBar
-                lowerPanel()
-                    .background(GeometryReader { p in Color.clear
-                        .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
             }
+            ZStack(alignment: .top) {
+                switch engine.paneMode {
+                case .dual:
+                    VStack(spacing: 0) {
+                        upperPanel()
+                            .background(GeometryReader { p in Color.clear
+                                .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                        Divider()
+                        lowerPanel()
+                            .background(GeometryReader { p in Color.clear
+                                .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    }
+                case .single(.upper):
+                    upperPanel()
+                        .background(GeometryReader { p in Color.clear
+                            .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                case .single(.lower):
+                    lowerPanel()
+                        .background(GeometryReader { p in Color.clear
+                            .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                }
+                conveyorOverlay
+            }
+            .clipped()
         }
         .coordinateSpace(name: "chart")
         .overlay(alignment: stylePanelPosition == .top ? .top : .bottom) {
@@ -1161,6 +1182,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         .task(id: stylePanelVisible) { refreshShields() }
         .task(id: showsTextInputBar) { refreshTextInputShields() }
         .onChange(of: engine.paneMode) { _, newMode in
+            periodSwipeController?.cancelTransition()
             switch newMode {
             case .dual:
                 break

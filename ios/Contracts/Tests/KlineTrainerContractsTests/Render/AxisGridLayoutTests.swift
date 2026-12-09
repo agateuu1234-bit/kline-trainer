@@ -151,14 +151,16 @@ struct TimeTicksTests {
         let (labels, lines) = AxisGridLayout.timeTicks(mapper: mapper, candles: slice, period: .m3, frames: f)
         #expect(!lines.isEmpty)
         #expect(labels.count == lines.count)
-        let step: CGFloat = 10
+        let step = RenderStateBuilder.candleStep(mainFrameWidth: bounds.width, targetVisibleCount: 80)
+        let rightMargin = RenderStateBuilder.rightMargin(mainFrameWidth: bounds.width, targetVisibleCount: 80)
+        let halfPixel = 0.5 / mapper.displayScale
         let minAllowed = 0.5 * step
-        let maxAllowed = bounds.width - 4.5 * step
-        #expect(abs(mapper.indexToX(9) - maxAllowed) < 1e-6)
+        let maxAllowed = bounds.width - rightMargin
+        #expect(abs(mapper.indexToX(9) - maxAllowed) <= halfPixel + 1e-6)
         for line in lines {
             #expect(line.from.x >= mapper.indexToX(0) - 1e-6)
             #expect(line.from.x >= minAllowed - 1e-6)
-            #expect(line.from.x <= maxAllowed + 1e-6)
+            #expect(line.from.x <= maxAllowed + halfPixel + 1e-6)
         }
     }
 }
