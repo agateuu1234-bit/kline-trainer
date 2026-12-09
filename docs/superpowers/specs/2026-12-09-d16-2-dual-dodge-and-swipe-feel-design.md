@@ -20,7 +20,7 @@
    - `ChartGestureArbiter.handleSinglePan..handleTwoFingerPan` 禁止引用 `drawingMode` 或 `panPolicyInDrawingMode`；
    - `PeriodSwipeTransitionController()` 保持零参初始化，全部内部动画状态保持 `@ObservationIgnored`（动画与实时拖拽 `.changed` 过程中零 `@Observable` / SwiftUI `@State` 视图树失效重绘）；
    - 保留 `PeriodSwipeTransitionLayout.defaultDuration (0.165)`、`flickDurationFloor (0.145)`、`flickDurationCeiling (0.170)`、`defaultBounceDuration (0.24)`、`timingControlPoints` 及无预设参数老签名不变，确保既有 `PeriodSwipeTransitionLayoutTests` / `PeriodSwipeTransitionUIKitTests` 锁定的基准回归契约严格成立；
-   - `TrainingView.stylePanelWillBeVisible`（`DrawingStylePanelSourceGuardTests` 唯一计算属性守卫）与 `syncPanelShields()` 保持不变；放大镜遮避仍沿用既有的挂载态透明/禁点 + `ChartPanelsContainer.refreshShields()`（通过 `stylePanelVisible && !suppressStylePanelForLoupe` + `.task(id: suppressStylePanelForLoupe)`）的 fail-closed 几何收敛机制，绝不使用 `settleWithNoShields`。
+   - `TrainingView.stylePanelWillBeVisible`（受多个源码守卫测试套件共同保护）与 `syncPanelShields()` 保持不变；放大镜遮避仍沿用既有的挂载态透明/禁点 + `ChartPanelsContainer.refreshShields()`（通过 `stylePanelVisible && !suppressStylePanelForLoupe` + `.task(id: suppressStylePanelForLoupe)`）的 fail-closed 几何收敛机制，绝不使用 `settleWithNoShields`。
 
 ---
 
@@ -29,11 +29,11 @@
 ### 1.1 问题定位与目标态
 
 当前 D1.6.1 仅在 `isCompactLandscape && engine.paneMode == .single` 下触发 `DrawingStylePanelLayout.autoDodgedDockSide(...)` 与放大镜互斥隐藏 `suppressStylePanelForLoupe`：
-- `ChartContainerView` 当前的 `onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?` 未携带 `ChartPanelID`；
+- `ChartContainerView` 当前的 `onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?` 未携带 `PanelId`；
 - `TrainingView.handleSinglePaneDrawingTouch(at:panelWidth:)` 因 `guard case .single = engine.paneMode` 在双屏下直接返回；
 - `suppressStylePanelForLoupe`（`TrainingView.swift:1041-1043`）仅在 `engine.paneMode != .dual` 时成立，双屏画线开启对侧放大镜时无法隐藏同侧的 `DrawingStylePanel`。
 
-D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoint, CGFloat) -> Void)?`（更新 `ChartContainerView` 与 `TrainingView` 调用契约），并将横屏单屏与横屏左右双屏纳入同一面板容器坐标系模型：
+D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((PanelId, CGPoint, CGFloat) -> Void)?`（更新 `ChartContainerView` 与 `TrainingView` 调用契约），并将横屏单屏与横屏左右双屏纳入同一面板容器坐标系模型：
 - 坐标系定义在 `ChartPanelsContainer` 的双屏容器本身（不含安全区左右内边距 `horizontalLeadingInset` / `horizontalTrailingInset`），因此等分左右双屏容器的中心线始终严格与两屏 `Divider` 重合，不受刘海/灵动岛非对称缩进干扰；
 - 手指触碰左屏（`.upper`）区域时面板自动停靠 `.trailing`；触碰右屏（`.lower`）区域时自动停靠 `.leading`；
 - 保留 `⇄` (`onTogglePosition`) 手动最左/最右切换（`.easeInOut(duration: 0.18)` 平滑动画）；
@@ -44,11 +44,11 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
 1. **`containerTouchMetrics(...)`**
    ```swift
    public static func containerTouchMetrics(
-       panel: ChartPanelID,
+       panel: PanelId,
        touchXInPanel: CGFloat,
        panelWidth: CGFloat,
        containerWidth: CGFloat? = nil,
-       paneMode: ChartPaneMode,
+       paneMode: PaneDisplayMode,
        dualPaneAxis: DualPaneLayoutAxis,
        upperPanelWidth: CGFloat? = nil,
        dividerWidth: CGFloat = 1
@@ -69,11 +69,11 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
    public static func resolvedLandscapeDockSide(
        isCompactLandscape: Bool,
        drawingModeActive: Bool,
-       panel: ChartPanelID,
+       panel: PanelId,
        touchXInPanel: CGFloat,
        panelWidth: CGFloat,
        containerWidth: CGFloat? = nil,
-       paneMode: ChartPaneMode,
+       paneMode: PaneDisplayMode,
        dualPaneAxis: DualPaneLayoutAxis,
        upperPanelWidth: CGFloat? = nil,
        dividerWidth: CGFloat = 1,
@@ -90,7 +90,7 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
        isCompactLandscape: Bool,
        drawingModeActive: Bool,
        isLoupeActive: Bool,
-       paneMode: ChartPaneMode,
+       paneMode: PaneDisplayMode,
        dualPaneAxis: DualPaneLayoutAxis
    ) -> Bool
    ```
@@ -187,8 +187,8 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
    - `ChartContainerView` 新增 `onVerticalDrag: ((VerticalDragEmission) -> Void)?` 并由 `TrainingView` 接入；在 `.changed` 期间该回调直接调用 `PeriodSwipeTransitionController`，不改动任何 SwiftUI `@State` 或 `@Observable` 属性。
 
 3. **只读预览渲染与控制器/宿主视图 API（`TrainingEngine` + `RenderStateBuilder` + `PeriodSwipeTransitionController`）**：
-   - **只读目标计算**：`TrainingEngine` 新增 `previewPanelStatesAfterStep(_ direction: PeriodDirection) -> (upper: ChartPanelState, lower: ChartPanelState)?`，纯基于 `SessionPeriodPlanner.stepSingle/stepDual` 与当前面板周期计算出临时 `ChartPanelState` 副本，**零 engine 状态变异、零领域事件、零锚点破坏**；
-   - **只读截图生成**：`RenderStateBuilder.make(...)` 增加可选参数 `panelStateOverride: ChartPanelState? = nil`，`PeriodSwipeTransitionController` 新增 `registerPreviewSnapshotProvider(for panel: PanelId, owner: AnyObject? = nil, provider: @escaping (PeriodDirection) -> PanelSnapshot?)`（并在 `ChartContainerView.syncPeriodSwipeProvider()` 与 pre/post 同步注册，使用独立可复用离屏 `KLineView` 绘制，不触碰屏幕可见 `KLineView` 的渲染状态）；
+   - **只读目标计算**：`TrainingEngine` 新增 `previewPanelStatesAfterStep(_ direction: PeriodDirection) -> (upper: PanelViewState, lower: PanelViewState)?`，纯基于 `SessionPeriodPlanner.stepSingle/stepDual` 与当前面板周期计算出临时 `PanelViewState` 副本，**零 engine 状态变异、零领域事件、零锚点破坏**；
+   - **只读截图生成**：`RenderStateBuilder.make(...)` 增加可选参数 `panelStateOverride: PanelViewState? = nil`，`PeriodSwipeTransitionController` 新增 `registerPreviewSnapshotProvider(for panel: PanelId, owner: AnyObject? = nil, provider: @escaping (PeriodDirection) -> PanelSnapshot?)`（并在 `ChartContainerView.syncPeriodSwipeProvider()` 与 pre/post 同步注册，使用独立可复用离屏 `KLineView` 绘制，不触碰屏幕可见 `KLineView` 的渲染状态）；
    - **交互驱动接口（全 `@ObservationIgnored`）**：`PeriodSwipeTransitionController` 新增：
      - `updateInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, directionForSwipe: (SwipeDirection) -> PeriodDirection, hasTargetForDirection: (PeriodDirection) -> Bool, containerSize: CGSize)`
      - `endInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, directionForSwipe: (SwipeDirection) -> PeriodDirection, hasTargetForDirection: (PeriodDirection) -> Bool, commitPeriodChange: () -> Void)`
@@ -196,7 +196,7 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
    - 手指按下拖拽出首帧位移时：controller 按需懒抓取当前屏幕快照（作为离场/固定底）与候选方向目标快照（最多缓存 `.next`/`.prev` 共 2 个方向），并直接命令 `PeriodConveyorHostView` 创建无隐式动画的 `activeStrip`（随 `.changed` 直接修改 `layer.transform` / 视差位置，零 CALayer 动画阻塞、零 SwiftUI diff）。
 
 4. **交互拖拽物理判决（`PeriodSwipeInteractivePhysics` 纯逻辑）**：
-   - **首尾边界**：当拖动方向对应 `hasTarget == false` 时，位置使用 `RubberBand.damp(over: abs(translationY), dimension: max(containerHeight, 120))`（单侧最大软上限约 `0.24 * containerHeight`），且**松手永远不提交切换**（无视释放速度直接弹性回退到 `0`）；
+   - **首尾边界**：当拖动方向对应 `hasTarget == false` 时，使用缩小有效尺度后的既有公式 `RubberBand.damp(over: abs(translationY), dimension: max(containerHeight, 120) * 0.30)`（渐近线上限为 `0.30 * containerHeight`，正常单屏拉动通常柔和停在 `~0.12–0.18 * containerHeight`），且**松手永远不提交切换**（无视释放速度直接弹性回退到 `0`）；
    - **有目标时提交判决 (`shouldCommitRelease`)**：
      - 设当前净拖动方向对应的正向标量位移 `distance = abs(translationY)`、沿该方向的甩动速度为 `velocityAlongCandidate`（上拉为 `-velocityY`，下拉为 `+velocityY`）；
      - 提交切换条件：`containerHeight > 0` 且满足 `(distance / containerHeight >= 0.28 && velocityAlongCandidate >= -180)` OR `(velocityAlongCandidate >= 320 && distance >= 12)`；
@@ -213,7 +213,7 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
    - 向 `PeriodConveyorStripSpec`、`PeriodBoundaryBounceSpec`、`PeriodConveyorHorizontalDualStripSpec`、`PeriodConveyorHorizontalDualBounceSpec`（以及控制器执行方法）**仅以带默认值 `.baseline` 的扩展形式注入 `animationProfile`**，完整保留所有现网公开签名与默认常数值。
 2. **弹簧提交动画（`CASpringAnimation`）**：
    - 在 `PeriodConveyorHostView.commitSlideAnimation(...)` 中，当 `timingMode` 为 `.spring(mass, dampingRatio, targetDuration, maxNormalizedVelocity)` 时构造 `CASpringAnimation(keyPath: "transform.translation.y")`：
-     - 根据无阻尼角频率 `ω0` 与阻尼比 `ζ = 0.92` 解析 `stiffness = mass * ω0^2`、`damping = 2 * ζ * sqrt(stiffness * mass)`；
+     - 按 2% 稳定判据推导无阻尼自然角频率：`ω0 = 4.0 / (dampingRatio * max(targetDuration, 0.12))`，进而解析 `stiffness = mass * ω0^2`、`damping = 2.0 * dampingRatio * sqrt(stiffness * mass)`（在 `targetDuration = 0.39s, ζ = 0.92` 下 `settlingDuration` 稳定落在 `~0.38s–0.41s`）；
      - 将手势垂直速度 `velocityY` 归一化除以位移距离并限幅到 `[-maxNormalizedVelocity, maxNormalizedVelocity]` 作为 `animation.initialVelocity`；
      - `CASpringAnimation` 继承自 `CABasicAnimation`，既具备真实物理阻尼弹簧落位，又自然兼容既有 `animation(forKey: "periodConveyorSlide") as? CABasicAnimation` 验证契约。
 3. **微视差层叠（Scheme 5 渲染结构）**：
@@ -246,3 +246,13 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoi
    - 同步更新 `.github/scripts/catalyst-uikit-baseline.txt`、`catalyst-total-baseline.txt`、fixture 与 `catalyst-gate.test.sh`。
 3. **iOS Simulator 构建验证**：`xcodebuild build ... -destination 'generic/platform=iOS Simulator'`。
 4. **独立评审**：Spec -> L2 Spec Review -> Plan -> L2 Plan Review -> Pre-PR Review (L2)。
+
+---
+
+## 4. 独立规格评审记录（Independent Review Record — Spec）
+
+- **Stage / Tier**: Spec / L2
+- **Reviewer**: `go_glm53` (requested & observed: `opencode-go` / `glm-5.3`, effort `high`, `omp_review` `repository_read_only`)
+- **Round 1 Verdict**: `FAIL`（3 MAJOR、4 MINOR、3 NOTE：定位出放大镜显隐与 `syncPanelShields()` 统一机制、Scheme 4 非 `@Observable` 消费端闭环、以及 `CASpringAnimation` 布局参数串联三项架构缺口）
+- **Round 2 Verdict**: `PASS`（0 BLOCKER、0 MAJOR；核实 MAJOR-1/2/3 与 MINOR-1..4 已全部收口，附带的 3 条类型名 / `RubberBand` 渐近线 / `ω0` 公式 `MINOR` 已在本版同步修正）
+
