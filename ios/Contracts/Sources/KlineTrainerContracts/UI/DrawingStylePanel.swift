@@ -26,6 +26,7 @@ struct DrawingStylePanel: View {
     let onSelectTool: (DrawingToolType) -> Void   // D151：类型行工具点击分发
     let onTogglePosition: () -> Void
     var isCompactLandscape: Bool = false
+    var compactLandscapeWidth: CGFloat? = nil
 
     @ViewBuilder
     private var paramsContent: some View {
@@ -42,8 +43,8 @@ struct DrawingStylePanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 镜像只翻「类型行 ↔ 参数」两大块；参数内部顺序两态相同、不翻（user 确认）。
-            if position == .top {
+            // 横屏靠左/靠右窄卡固定「类型行在上、参数在下」；竖屏维持 .top/.bottom 上下镜像。
+            if isCompactLandscape || position == .top {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                                    isCompactLandscape: isCompactLandscape)
@@ -57,6 +58,7 @@ struct DrawingStylePanel: View {
                                    isCompactLandscape: isCompactLandscape)
             }
         }
+        .frame(width: isCompactLandscape ? compactLandscapeWidth : nil, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
         // 第一道盾：吞掉落在面板上的点击，不穿透到下层图表（第二道盾 = ChartPanelsContainer 经 refreshShields() 写入的 session.shield）。

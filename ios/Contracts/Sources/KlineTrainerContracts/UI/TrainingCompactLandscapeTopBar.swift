@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-/// 横屏单行紧凑顶栏（约 35pt 高）：左区（返回 + 盲测标的 + ↩ 竖屏）、中区（5 项核心资金指标）、右区（⏱/📈/✏️/结束或退出）。
+/// 横屏单行紧凑顶栏（40pt 高）：左区（返回 + 盲测标的 + ↩ 竖屏）、中区（5 项核心资金指标）、右区（放大点击区的 ⏱/📈/✏️/结束或退出）。
 struct TrainingCompactLandscapeTopBar: View {
     let content: TrainingTopBarContent
     let colorScheme: ColorScheme
@@ -11,6 +11,8 @@ struct TrainingCompactLandscapeTopBar: View {
     let showsTradeButtons: Bool
     let isReview: Bool
     let showsManualRotationButton: Bool
+    var horizontalSafeLeading: CGFloat = 0
+    var horizontalSafeTrailing: CGFloat = 0
     let onBack: () -> Void
     let onRotateToPortrait: () -> Void
     let onOpenPeriodSheet: () -> Void
@@ -19,7 +21,7 @@ struct TrainingCompactLandscapeTopBar: View {
     let onEndSession: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             leftCluster
             Spacer(minLength: 4)
             metricsCluster
@@ -27,7 +29,8 @@ struct TrainingCompactLandscapeTopBar: View {
             rightCluster
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 8)
+        .padding(.leading, max(10, horizontalSafeLeading))
+        .padding(.trailing, max(10, horizontalSafeTrailing))
         .frame(maxWidth: .infinity)
         .frame(height: TrainingLayoutConfiguration.compactLandscapeTopBarHeight)
         .background(.bar, ignoresSafeAreaEdges: [.top, .horizontal])
@@ -36,19 +39,24 @@ struct TrainingCompactLandscapeTopBar: View {
 
     private var leftCluster: some View {
         HStack(spacing: 6) {
-            Button("返回", action: onBack)
-                .font(.system(size: 12, weight: .medium))
-                .fixedSize()
+            Button(action: onBack) {
+                Text("返回")
+                    .font(.system(size: 14, weight: .medium))
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .fixedSize()
             Text(content.stockNameDisplay)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.7)
             if showsManualRotationButton {
                 Button("↩ 竖屏", action: onRotateToPortrait)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                     .fixedSize()
                     .accessibilityLabel("切换竖屏")
                     .accessibilityIdentifier("trainingOrientationToggleButton")
@@ -63,7 +71,7 @@ struct TrainingCompactLandscapeTopBar: View {
             ? Color(uiColor: palette.profitRed)
             : (content.sessionPnLSign < 0 ? Color(uiColor: palette.lossGreen) : .secondary)
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             compactMetric("总资金", content.totalCapital)
             compactMetric("成本", content.holdingCostPerShare)
             compactMetric("股数", content.sharesText)
@@ -99,16 +107,22 @@ struct TrainingCompactLandscapeTopBar: View {
     }
 
     private var rightCluster: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             if !isDrawingActive {
                 Button(action: onOpenPeriodSheet) {
                     Image(systemName: "clock")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("本局周期")
                 .accessibilityIdentifier("trainingPeriodButton")
 
                 Button(action: onOpenIndicatorSheet) {
                     Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("指标")
                 .accessibilityIdentifier("trainingIndicatorButton")
@@ -116,25 +130,43 @@ struct TrainingCompactLandscapeTopBar: View {
                 if showsDrawingShell {
                     Button(action: onToggleDrawing) {
                         Image(systemName: "pencil.tip.crop.circle")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("画图")
                 }
             }
 
             if showsDrawingShell && isDrawingActive {
-                Button("退出", action: onToggleDrawing)
-                    .font(.system(size: 12, weight: .medium))
-                    .accessibilityLabel("退出画线")
+                Button(action: onToggleDrawing) {
+                    Text("退出")
+                        .font(.system(size: 14, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("退出画线")
             } else if showsTradeButtons {
-                Button("结束", action: onEndSession)
-                    .font(.system(size: 12, weight: .medium))
-                    .tint(.red)
-                    .accessibilityLabel("结束本局")
+                Button(action: onEndSession) {
+                    Text("结束")
+                        .font(.system(size: 14, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .tint(.red)
+                .accessibilityLabel("结束本局")
             } else if isReview {
-                Button("结束", action: onEndSession)
-                    .font(.system(size: 12, weight: .medium))
-                    .tint(.red)
-                    .accessibilityLabel("结束复盘")
+                Button(action: onEndSession) {
+                    Text("结束")
+                        .font(.system(size: 14, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .tint(.red)
+                .accessibilityLabel("结束复盘")
             }
         }
         .fixedSize()

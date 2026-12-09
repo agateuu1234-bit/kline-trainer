@@ -80,6 +80,7 @@ struct DrawingLayoutInvariantTests {
         isCompactLandscape: Bool = false,
         singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height,
         singlePane: PanelId? = nil,
+        landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing,
         panelWidth: CGFloat = invariantPanelWidth,
         panelHeight: CGFloat = invariantPanelHeight
     ) throws -> CGRect {
@@ -109,6 +110,7 @@ struct DrawingLayoutInvariantTests {
             dualPaneAxis: dualPaneAxis,
             isCompactLandscape: isCompactLandscape,
             singlePanePeriodBarHeight: singlePanePeriodBarHeight,
+            landscapeStylePanelSide: landscapeStylePanelSide,
             upperPanel: { Color.clear.frame(width: panelWidth, height: panelHeight) },
             lowerPanel: { Color.clear.frame(width: panelWidth, height: panelHeight) })
             .coordinateSpace(name: measureRoot)
@@ -181,42 +183,64 @@ struct DrawingLayoutInvariantTests {
         #expect(top == training)
     }
 
-    @Test("横屏单屏全屏布局不变量：含 25pt 紧凑周期条，展开样式面板不改容器尺寸")
+    @Test("横屏单屏全屏布局不变量：含 28pt 紧凑周期条，展开样式面板不改容器尺寸")
     @MainActor
     func compactLandscapeSinglePaneChartFrameIdentical() throws {
         let training = try chartFrame(
             isDrawing: false, expanded: false,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 25,
+            singlePanePeriodBarHeight: 28,
             singlePane: .upper,
             panelWidth: 734, panelHeight: 285
         )
         let collapsed = try chartFrame(
             isDrawing: true, expanded: false,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 25,
+            singlePanePeriodBarHeight: 28,
             singlePane: .upper,
             panelWidth: 734, panelHeight: 285
         )
-        let bottom = try chartFrame(
-            isDrawing: true, expanded: true, position: .bottom,
+        let leadingDock = try chartFrame(
+            isDrawing: true, expanded: true,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 25,
+            singlePanePeriodBarHeight: 28,
             singlePane: .upper,
+            landscapeStylePanelSide: .leading,
             panelWidth: 734, panelHeight: 285
         )
-        let top = try chartFrame(
-            isDrawing: true, expanded: true, position: .top,
+        let trailingDock = try chartFrame(
+            isDrawing: true, expanded: true,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 25,
+            singlePanePeriodBarHeight: 28,
             singlePane: .upper,
+            landscapeStylePanelSide: .trailing,
             panelWidth: 734, panelHeight: 285
         )
         #expect(abs(training.width - 734) <= 1.0)
-        #expect(abs(training.height - 310) <= 1.0)
+        #expect(abs(training.height - 313) <= 1.0)
         #expect(collapsed == training)
-        #expect(bottom == training)
-        #expect(top == training)
+        #expect(leadingDock == training)
+        #expect(trailingDock == training)
+    }
+
+    @Test("D1.6 横屏左右双屏靠左与靠右停靠样式面板：容器尺寸不变且窄卡不溢出单侧面板")
+    @MainActor
+    func horizontalDualPaneDockSidesPreserveFrame() throws {
+        let leading = try chartFrame(
+            isDrawing: true, expanded: true,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            landscapeStylePanelSide: .leading,
+            panelWidth: 366, panelHeight: 285
+        )
+        let trailing = try chartFrame(
+            isDrawing: true, expanded: true,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            landscapeStylePanelSide: .trailing,
+            panelWidth: 366, panelHeight: 285
+        )
+        #expect(abs(leading.width - 733) <= 1.0)
+        #expect(abs(leading.height - 285) <= 1.0)
+        #expect(leading == trailing)
     }
 
     // ── 补充源码快检（快检，非达标判据——阻塞判据是上面的 hosted 几何测试）──

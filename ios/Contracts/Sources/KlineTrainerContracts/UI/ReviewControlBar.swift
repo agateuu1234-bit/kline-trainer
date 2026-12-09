@@ -48,20 +48,43 @@ public struct ReviewControlBar: View {
     let lowerPeriod: Period
     @Binding var activePanel: PanelId
     private let paneMode: PaneDisplayMode
+    private let isCompactLandscape: Bool
+    private let landscapeHandedness: LandscapeHandedness
+    private let onToggleLandscapeHandedness: (() -> Void)?
+    private let horizontalSafeLeading: CGFloat
+    private let horizontalSafeTrailing: CGFloat
     private let onAction: (ReviewControlAction) -> Void
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
+                isCompactLandscape: Bool = false,
+                landscapeHandedness: LandscapeHandedness = .rightHanded,
+                onToggleLandscapeHandedness: (() -> Void)? = nil,
+                horizontalSafeLeading: CGFloat = 0,
+                horizontalSafeTrailing: CGFloat = 0,
                 onAction: @escaping (ReviewControlAction) -> Void) {
         self.content = ReviewControlBarContent(showsJumpToEnd: showsJumpToEnd, price: price)
         self.upperPeriod = upperPeriod
         self.lowerPeriod = lowerPeriod
         self._activePanel = activePanel
         self.paneMode = paneMode
+        self.isCompactLandscape = isCompactLandscape
+        self.landscapeHandedness = landscapeHandedness
+        self.onToggleLandscapeHandedness = onToggleLandscapeHandedness
+        self.horizontalSafeLeading = horizontalSafeLeading
+        self.horizontalSafeTrailing = horizontalSafeTrailing
         self.onAction = onAction
     }
 
     public var body: some View {
+        if isCompactLandscape {
+            landscapeBody
+        } else {
+            portraitBody
+        }
+    }
+
+    private var portraitBody: some View {
         HStack(spacing: 8) {
             periodSelectorView
             Text(content.priceLabel)
@@ -84,6 +107,50 @@ public struct ReviewControlBar: View {
         // 与 TradeActionBar/DrawingBottomBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
         .frame(height: BottomBarMetrics.height)
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
+    }
+
+    private var landscapeBody: some View {
+        LandscapeSymmetricBottomBar(
+            priceLabel: content.priceLabel,
+            handedness: landscapeHandedness,
+            horizontalSafeLeading: horizontalSafeLeading,
+            horizontalSafeTrailing: horizontalSafeTrailing,
+            selectorAndToggle: { selectorCluster },
+            actionButtons: { reviewActionGroup }
+        )
+    }
+
+    private var selectorCluster: some View {
+        HStack(spacing: 6) {
+            if landscapeHandedness == .rightHanded {
+                periodSelectorView
+                handednessToggleView
+            } else {
+                handednessToggleView
+                periodSelectorView
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var handednessToggleView: some View {
+        if let onToggleLandscapeHandedness {
+            LandscapeHandednessToggleButton(
+                handedness: landscapeHandedness,
+                onToggle: onToggleLandscapeHandedness
+            )
+        }
+    }
+
+    private var reviewActionGroup: some View {
+        HStack(spacing: 6) {
+            ForEach(content.buttons, id: \.action) { btn in
+                Button { onAction(btn.action) } label: {
+                    Text(btn.title).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .tint(.blue)
+            }
+        }
     }
 
     @ViewBuilder

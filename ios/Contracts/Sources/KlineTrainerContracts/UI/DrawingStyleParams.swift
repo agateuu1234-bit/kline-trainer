@@ -68,7 +68,7 @@ struct DrawingStyleParams: View {
             group("颜色") { colorRow }
             group("标注") { labelModeRow }
         }
-        .padding(.horizontal, 11)
+        .padding(.horizontal, isCompactLandscape ? 8 : 11)
         .padding(.vertical, isCompactLandscape ? 4 : 7)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)      // 灰＝只降饱和，无解释字（母 spec §3）
@@ -76,8 +76,9 @@ struct DrawingStyleParams: View {
 
     // 一组 = 组名 caption + 一排选项。caption 是组名，不是解释文案。
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        HStack(alignment: .center, spacing: 9) {
-            Text(title).font(.caption2).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
+        HStack(alignment: .center, spacing: isCompactLandscape ? 6 : 9) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+                .frame(width: isCompactLandscape ? 30 : 34, alignment: .leading)
             content()
             Spacer(minLength: 0)
         }
@@ -91,7 +92,7 @@ struct DrawingStyleParams: View {
                                                label: @escaping (T) -> String,
                                                @ViewBuilder icon: @escaping (T) -> I,
                                                pick: @escaping (T) -> Void) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: isCompactLandscape ? 5 : 6) {
             ForEach(items, id: \.self) { item in
                 let on = enabled(item)
                 Button { pick(item) } label: {
@@ -118,7 +119,7 @@ struct DrawingStyleParams: View {
     private static let chromaticColors: [DrawingColorToken] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple]
 
     private var colorRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: isCompactLandscape ? 5 : 6) {
             ForEach(Self.chromaticColors, id: \.self) { token in
                 colorSwatch(token, label: colorAccessibilityLabel(token))
             }
@@ -129,9 +130,10 @@ struct DrawingStyleParams: View {
     }
 
     private func colorSwatch(_ token: DrawingColorToken, label: String) -> some View {
-        Button { commit { $0.colorToken = token } } label: {
+        let size: CGFloat = isCompactLandscape ? 20 : 22
+        return Button { commit { $0.colorToken = token } } label: {
             Circle().fill(swatchColor(token))
-                .frame(width: 22, height: 22)
+                .frame(width: size, height: size)
                 .overlay(Circle().stroke(Color.accentColor,
                                          lineWidth: token == style.colorToken ? 2.5 : 0))
                 .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 1))
@@ -142,12 +144,13 @@ struct DrawingStyleParams: View {
 
     // 标注组：spec §3 表格明确「维持现状」——本组是面板里唯一保留文字的组。
     private var labelModeRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: isCompactLandscape ? 5 : 6) {
             ForEach(LabelMode.allCases, id: \.self) { mode in
                 let on = DrawingStyleAvailability.uiLabelModeEnabled(mode, lineSubType: style.lineSubType, toolType: toolType)
                 Button { commit { $0.labelMode = mode } } label: {
                     Text(labelModeText(mode)).font(.caption)
-                        .padding(.horizontal, 8).frame(height: 26)
+                        .padding(.horizontal, isCompactLandscape ? 6 : 8)
+                        .frame(height: isCompactLandscape ? 22 : 26)
                         .background(mode == style.labelMode ? Color.accentColor.opacity(0.18) : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7)

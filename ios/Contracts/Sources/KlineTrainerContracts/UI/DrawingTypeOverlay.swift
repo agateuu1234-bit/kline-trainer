@@ -29,23 +29,27 @@ struct DrawingTypeOverlay: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: isCompactLandscape ? 4 : 6) {
-            HStack(spacing: isCompactLandscape ? 6 : 8) {
+            HStack(spacing: isCompactLandscape ? 5 : 8) {
                 ForEach(Self.row1Tools, id: \.self) { toolButton($0) }
             }
-            HStack(spacing: isCompactLandscape ? 6 : 8) {
+            HStack(spacing: isCompactLandscape ? 5 : 8) {
                 ForEach(Self.row2Tools, id: \.self) { toolButton($0) }
-                Spacer()
+                if isCompactLandscape {
+                    Spacer(minLength: 4)
+                } else {
+                    Spacer()
+                }
                 Button(action: onTogglePosition) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .frame(width: isCompactLandscape ? 28 : 32, height: isCompactLandscape ? 24 : 32)
+                    Image(systemName: isCompactLandscape ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
+                        .frame(width: isCompactLandscape ? 32 : 32, height: isCompactLandscape ? 26 : 32)
                         .foregroundStyle(Color.secondary)
                 }
-                .accessibilityLabel("切换面板位置")
+                .accessibilityLabel(isCompactLandscape ? "切换面板左右位置" : "切换面板位置")
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, isCompactLandscape ? 8 : 10)
         .padding(.vertical, isCompactLandscape ? 4 : 6)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: isCompactLandscape ? nil : .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -53,7 +57,7 @@ struct DrawingTypeOverlay: View {
         let isLit = isDrawMode && activeTool == t
         Button { onSelectTool(t) } label: {
             Self.toolIcon(for: t)
-                .frame(width: isCompactLandscape ? 34 : 38, height: isCompactLandscape ? 24 : 30)
+                .frame(width: isCompactLandscape ? 36 : 38, height: isCompactLandscape ? 26 : 30)
                 .overlay(RoundedRectangle(cornerRadius: 6)
                     .stroke(isLit ? Color.accentColor : Color.secondary.opacity(0.35),
                             lineWidth: 1.5))

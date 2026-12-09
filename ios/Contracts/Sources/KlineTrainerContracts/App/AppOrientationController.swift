@@ -138,6 +138,22 @@ public final class AppOrientationController {
         uiInterfaceOrientationMask(for: state.supportedOrientations)
     }
 
+    /// Returns which horizontal edge carries the hardware Dynamic Island/notch in the active iOS scene.
+    public static func currentLandscapeIslandEdge() -> LandscapeDynamicIslandEdge {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        switch activeScene?.interfaceOrientation {
+        case .landscapeRight:
+            // Home indicator at bottom, Dynamic Island sits on the physical leading (left) edge.
+            return .leading
+        case .landscapeLeft:
+            // Home indicator at bottom, Dynamic Island sits on the physical trailing (right) edge.
+            return .trailing
+        default:
+            return .none
+        }
+    }
+
     private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for scene in scenes {
@@ -167,6 +183,10 @@ public final class AppOrientationController {
         return mask.isEmpty ? .portrait : mask
     }
     #else
+    public static func currentLandscapeIslandEdge() -> LandscapeDynamicIslandEdge {
+        .none
+    }
+
     private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {}
     #endif
 }

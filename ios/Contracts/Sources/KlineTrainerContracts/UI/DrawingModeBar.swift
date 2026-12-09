@@ -41,6 +41,8 @@ struct DrawingBottomBar: View {
     /// P4.1：右侧 `⚙` 画线设置键的可用谓词（来自 `DrawingEditRouter.drawingSettingsEnabled`）。
     var settingsEnabled: Bool = true
     var onToggleSettings: () -> Void = {}
+    var horizontalSafeLeading: CGFloat = 0
+    var horizontalSafeTrailing: CGFloat = 0
 
     var body: some View {
         HStack(spacing: showsHideKey ? 4 : 6) {
@@ -109,7 +111,8 @@ struct DrawingBottomBar: View {
         .buttonStyle(.bordered)
         .controlSize(.regular)
         .font(.system(size: 14).weight(.semibold))
-        .padding(.horizontal, showsHideKey ? 8 : 12)
+        .padding(.leading, max(showsHideKey ? 8 : 12, horizontalSafeLeading))
+        .padding(.trailing, max(showsHideKey ? 8 : 12, horizontalSafeTrailing))
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
@@ -129,6 +132,8 @@ struct PolylineDraftBottomBar: View {
     let onFinish: () -> Void
     let onUndo: () -> Void
     let onRedo: () -> Void
+    var horizontalSafeLeading: CGFloat = 0
+    var horizontalSafeTrailing: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 8) {
@@ -159,7 +164,8 @@ struct PolylineDraftBottomBar: View {
         .buttonStyle(.bordered)
         .controlSize(.regular)
         .font(.system(size: 14).weight(.semibold))
-        .padding(.horizontal, 16)
+        .padding(.leading, max(16, horizontalSafeLeading))
+        .padding(.trailing, max(16, horizontalSafeTrailing))
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         .frame(height: BottomBarMetrics.height)

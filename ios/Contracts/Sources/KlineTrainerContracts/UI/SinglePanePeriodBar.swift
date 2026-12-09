@@ -16,7 +16,7 @@ public enum TrainingPanelHighlight {
 
 public enum SinglePanePeriodBarMetrics {
     public static let height: CGFloat = 30
-    public static let compactLandscapeHeight: CGFloat = 25
+    public static let compactLandscapeHeight: CGFloat = 28
 
     public static func height(isCompactLandscape: Bool) -> CGFloat {
         isCompactLandscape ? compactLandscapeHeight : height
@@ -29,6 +29,8 @@ struct SinglePanePeriodBar: View {
     let onSelectPeriod: (Period) -> Void
     let onReturnToDual: () -> Void
     var barHeight: CGFloat = SinglePanePeriodBarMetrics.height
+    var horizontalLeadingInset: CGFloat = 0
+    var horizontalTrailingInset: CGFloat = 0
 
     private var isCompactBar: Bool {
         barHeight <= SinglePanePeriodBarMetrics.compactLandscapeHeight
@@ -55,17 +57,20 @@ struct SinglePanePeriodBar: View {
             }
             Button(action: onReturnToDual) {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: isCompactBar ? 14 : 13, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: min(24, barHeight))
+                    .frame(width: 36, height: barHeight)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 6)
+            .padding(.trailing, 4)
             .accessibilityLabel("返回双屏")
             .accessibilityIdentifier("singlePaneReturnToDualButton")
         }
+        .padding(.leading, horizontalLeadingInset)
+        .padding(.trailing, horizontalTrailingInset)
         .frame(height: barHeight)
-        .background(Color.secondary.opacity(0.08))
+        .background(Color.secondary.opacity(0.08), ignoresSafeAreaEdges: .horizontal)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("singlePanePeriodBar")

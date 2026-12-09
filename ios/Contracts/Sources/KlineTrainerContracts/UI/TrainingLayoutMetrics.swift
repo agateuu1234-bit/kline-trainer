@@ -7,9 +7,116 @@ public enum DualPaneLayoutAxis: Equatable, Sendable {
     case horizontal
 }
 
+/// Dynamic Island horizontal edge position when running on iPhone in landscape orientation.
+public enum LandscapeDynamicIslandEdge: Equatable, Sendable {
+    case none
+    case leading
+    case trailing
+}
+
+/// Asymmetric leading/trailing insets applied to landscape chart panels to clear only the Dynamic Island edge.
+public struct LandscapeHorizontalInsets: Equatable, Sendable {
+    public let leading: CGFloat
+    public let trailing: CGFloat
+
+    public init(leading: CGFloat, trailing: CGFloat) {
+        self.leading = leading
+        self.trailing = trailing
+    }
+}
+
+/// Preferred horizontal ergonomics for action controls in landscape training mode.
+public enum LandscapeHandedness: String, Equatable, Sendable, CaseIterable {
+    case rightHanded
+    case leftHanded
+
+    public var toggled: LandscapeHandedness {
+        switch self {
+        case .rightHanded: return .leftHanded
+        case .leftHanded: return .rightHanded
+        }
+    }
+
+    public var toggleButtonTitle: String {
+        switch self {
+        case .rightHanded: return "右手"
+        case .leftHanded: return "左手"
+        }
+    }
+
+    public var toggleAccessibilityLabel: String {
+        switch self {
+        case .rightHanded: return "切换为左手模式"
+        case .leftHanded: return "切换为右手模式"
+        }
+    }
+}
+
+/// Side on which the compact landscape drawing style panel docks.
+public enum DrawingLandscapeDockSide: Equatable, Sendable {
+    case leading
+    case trailing
+
+    public var toggled: DrawingLandscapeDockSide {
+        switch self {
+        case .leading: return .trailing
+        case .trailing: return .leading
+        }
+    }
+}
+
+/// Compact landscape sizing and single-pane auto-dodging rules for `DrawingStylePanel`.
+public enum DrawingStylePanelLayout {
+    public static let compactLandscapeTargetWidth: CGFloat = 292
+
+    /// Resolves a compact landscape card width that fits cleanly inside the current dual/single layout.
+    public static func compactLandscapePanelWidth(
+        containerWidth: CGFloat,
+        paneMode: PaneDisplayMode
+    ) -> CGFloat {
+        guard containerWidth.isFinite, containerWidth > 0 else {
+            return compactLandscapeTargetWidth
+        }
+        let horizontalMargin: CGFloat = 16
+        let maxAvailable = max(0, containerWidth - horizontalMargin)
+        let preferredWidth: CGFloat
+        switch paneMode {
+        case .dual:
+            let half = max(0, floor((containerWidth - 1) * 0.5) - horizontalMargin)
+            preferredWidth = min(compactLandscapeTargetWidth, max(220, half))
+        case .single:
+            preferredWidth = min(compactLandscapeTargetWidth, max(220, maxAvailable))
+        }
+        return min(preferredWidth, maxAvailable)
+    }
+
+    /// Moves the single-pane style panel to the opposite horizontal side of active drawing touches with hysteresis.
+    public static func autoDodgedDockSide(
+        touchXInContainer: CGFloat?,
+        containerWidth: CGFloat,
+        currentSide: DrawingLandscapeDockSide,
+        hysteresis: CGFloat = 24
+    ) -> DrawingLandscapeDockSide {
+        guard let x = touchXInContainer,
+              x.isFinite,
+              containerWidth.isFinite,
+              containerWidth > 0 else {
+            return currentSide
+        }
+        let midX = containerWidth * 0.5
+        let safeHysteresis = (hysteresis.isFinite && hysteresis >= 0) ? hysteresis : 0
+        switch currentSide {
+        case .trailing:
+            return (x > midX + safeHysteresis) ? .leading : .trailing
+        case .leading:
+            return (x < midX - safeHysteresis) ? .trailing : .leading
+        }
+    }
+}
+
 /// Platform-agnostic responsive layout specification resolved from container bounds and size class.
 public struct TrainingLayoutConfiguration: Equatable, Sendable {
-    public static let compactLandscapeTopBarHeight: CGFloat = 35
+    public static let compactLandscapeTopBarHeight: CGFloat = 40
     public static let sharedBottomBarHeight: CGFloat = 43
 
     public let formFactor: SubChartCapacityPolicy.ScreenFormFactor
@@ -80,5 +187,27 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
             orientation: orientation,
             formFactor: formFactor
         )
+    }
+
+    /// Computes horizontal chart container insets so only the Dynamic Island edge avoids cutouts.
+    public static func chartHorizontalInsets(
+        isCompactLandscape: Bool,
+        safeLeading: CGFloat,
+        safeTrailing: CGFloat,
+        islandEdge: LandscapeDynamicIslandEdge
+    ) -> LandscapeHorizontalInsets {
+        guard isCompactLandscape else {
+            return LandscapeHorizontalInsets(leading: 0, trailing: 0)
+        }
+        let clampedLeading = (safeLeading.isFinite && safeLeading > 0) ? safeLeading : 0
+        let clampedTrailing = (safeTrailing.isFinite && safeTrailing > 0) ? safeTrailing : 0
+        switch islandEdge {
+        case .leading:
+            return LandscapeHorizontalInsets(leading: clampedLeading, trailing: 0)
+        case .trailing:
+            return LandscapeHorizontalInsets(leading: 0, trailing: clampedTrailing)
+        case .none:
+            return LandscapeHorizontalInsets(leading: 0, trailing: 0)
+        }
     }
 }

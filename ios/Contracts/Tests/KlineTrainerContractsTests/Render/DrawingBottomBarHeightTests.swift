@@ -116,7 +116,7 @@ struct DrawingBottomBarHeightTests {
         return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
     }
 
-    @Test("横屏单行顶栏在 667x375 与 852x393 均保持 35pt 固定高且不超出容器宽度")
+    @Test("横屏单行顶栏在 667/734/852/932 宽度下均保持 40pt 固定高且不超出容器宽度")
     @MainActor
     func compactLandscapeTopBarFitsWidthAndFixedHeight() {
         let content = TrainingTopBarContent(
@@ -129,7 +129,7 @@ struct DrawingBottomBarHeightTests {
             stockName: "贵州茅台",
             stockCode: "600519"
         )
-        for width in [CGFloat(667), CGFloat(734), CGFloat(852)] {
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852), CGFloat(932)] {
             let bar = TrainingCompactLandscapeTopBar(
                 content: content,
                 colorScheme: .light,
@@ -148,7 +148,78 @@ struct DrawingBottomBarHeightTests {
             let size = measuredSize(bar, width: width)
             #expect(size.width <= width + 0.5, "TopBar width=\(size.width) exceeded container=\(width)")
             #expect(abs(size.height - TrainingLayoutConfiguration.compactLandscapeTopBarHeight) <= 0.5,
-                    "TopBar height=\(size.height) != 35")
+                    "TopBar height=\(size.height) != 40")
+        }
+    }
+
+    @Test("横屏左右手对称底栏：TradeActionBar 与 ReviewControlBar 在左右手模式下维持 43pt 等高且不溢出")
+    @MainActor
+    func landscapeSymmetricBottomBarsFitAndKeepFixedHeight() {
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852)] {
+            for handedness in LandscapeHandedness.allCases {
+                let tradeBar = TradeActionBar(
+                    content: TradeActionBarContent(price: 123.45),
+                    upperPeriod: .m60,
+                    lowerPeriod: .daily,
+                    activePanel: .constant(.upper),
+                    paneMode: .dual,
+                    buyEnabled: true,
+                    sellEnabled: true,
+                    holdLabel: "持有",
+                    isCompactLandscape: true,
+                    landscapeHandedness: handedness,
+                    onToggleLandscapeHandedness: {},
+                    onBuy: {},
+                    onSell: {},
+                    onHold: {}
+                )
+                let tradeSize = measuredSize(tradeBar, width: width)
+                #expect(tradeSize.width <= width + 0.5, "Landscape TradeActionBar width=\(tradeSize.width) > \(width)")
+                #expect(abs(tradeSize.height - BottomBarMetrics.height) <= 0.5, "Landscape TradeActionBar height=\(tradeSize.height)")
+
+                let reviewBar = ReviewControlBar(
+                    showsJumpToEnd: true,
+                    price: 123.45,
+                    upperPeriod: .m60,
+                    lowerPeriod: .daily,
+                    activePanel: .constant(.upper),
+                    paneMode: .dual,
+                    isCompactLandscape: true,
+                    landscapeHandedness: handedness,
+                    onToggleLandscapeHandedness: {},
+                    onAction: { _ in }
+                )
+                let reviewSize = measuredSize(reviewBar, width: width)
+                #expect(reviewSize.width <= width + 0.5, "Landscape ReviewControlBar width=\(reviewSize.width) > \(width)")
+                #expect(abs(reviewSize.height - BottomBarMetrics.height) <= 0.5, "Landscape ReviewControlBar height=\(reviewSize.height)")
+            }
+        }
+    }
+
+    @Test("横屏紧凑画线面板：常规与文字样式宽度均收敛在 292pt 窄卡内不浪费右区")
+    @MainActor
+    func compactLandscapeDrawingStylePanelFitsNarrowCard() {
+        let session = DrawingSession()
+        session.activate(tool: .trend)
+        for tool in [DrawingToolType.trend, DrawingToolType.text] {
+            let panel = DrawingStylePanel(
+                session: session,
+                scheme: .light,
+                position: .bottom,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: tool,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                isCompactLandscape: true,
+                compactLandscapeWidth: DrawingStylePanelLayout.compactLandscapeTargetWidth
+            )
+            let size = measuredSize(panel, width: DrawingStylePanelLayout.compactLandscapeTargetWidth)
+            #expect(size.width <= DrawingStylePanelLayout.compactLandscapeTargetWidth + 1.0,
+                    "Compact DrawingStylePanel(\(tool)) width=\(size.width) exceeded 292pt")
+            #expect(size.height > 0 && size.height <= 260,
+                    "Compact DrawingStylePanel(\(tool)) height=\(size.height)")
         }
     }
 

@@ -59,11 +59,24 @@ struct TradeActionBar: View {
     let buyEnabled: Bool
     let sellEnabled: Bool
     let holdLabel: String           // "持有" / "观察"
+    var isCompactLandscape: Bool = false
+    var landscapeHandedness: LandscapeHandedness = .rightHanded
+    var onToggleLandscapeHandedness: (() -> Void)? = nil
+    var horizontalSafeLeading: CGFloat = 0
+    var horizontalSafeTrailing: CGFloat = 0
     let onBuy: () -> Void
     let onSell: () -> Void
     let onHold: () -> Void
 
     var body: some View {
+        if isCompactLandscape {
+            landscapeBody
+        } else {
+            portraitBody
+        }
+    }
+
+    private var portraitBody: some View {
         // 单行：周期钮 + 小下单价 + 买/卖/持有 大按钮（controlSize 大=更高更大点击区）。
         // 整条 ignoresSafeArea(.bottom) 下探进底部 home-indicator 空白 → 增加的高度来自那条 strip，
         // 不从上方 K 线/顶栏借（保证图与顶栏高度不变）。横向内收 16pt 离开底部圆角两角。
@@ -91,6 +104,57 @@ struct TradeActionBar: View {
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 
+    private var landscapeBody: some View {
+        LandscapeSymmetricBottomBar(
+            priceLabel: content.priceLabel,
+            handedness: landscapeHandedness,
+            horizontalSafeLeading: horizontalSafeLeading,
+            horizontalSafeTrailing: horizontalSafeTrailing,
+            selectorAndToggle: { selectorCluster },
+            actionButtons: { tradeActionGroup }
+        )
+    }
+
+    private var selectorCluster: some View {
+        HStack(spacing: 6) {
+            if landscapeHandedness == .rightHanded {
+                periodSelectorView
+                handednessToggleView
+            } else {
+                handednessToggleView
+                periodSelectorView
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var handednessToggleView: some View {
+        if let onToggleLandscapeHandedness {
+            LandscapeHandednessToggleButton(
+                handedness: landscapeHandedness,
+                onToggle: onToggleLandscapeHandedness
+            )
+        }
+    }
+
+    private var tradeActionGroup: some View {
+        HStack(spacing: 6) {
+            Button("买入", action: onBuy)
+                .disabled(!buyEnabled)
+                .tint(.red)
+                .frame(width: 64)
+                .accessibilityLabel("买入")
+            Button("卖出", action: onSell)
+                .disabled(!sellEnabled)
+                .tint(.green)
+                .frame(width: 64)
+                .accessibilityLabel("卖出")
+            Button(holdLabel, action: onHold)
+                .frame(width: 64)
+                .accessibilityLabel(holdLabel)
+        }
+    }
+
     @ViewBuilder
     private var periodSelectorView: some View {
         switch paneMode {
@@ -113,6 +177,68 @@ struct TradeActionBar: View {
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
                 .accessibilityLabel("下单周期 \(label)")
         }
+    }
+}
+
+/// 横屏左右对称底栏容器：动作按钮组按左手/右手偏好靠左或靠右，周期与左右手开关对向镜像，单价居底正中。
+struct LandscapeSymmetricBottomBar<SelectorContent: View, ActionContent: View>: View {
+    let priceLabel: String
+    let handedness: LandscapeHandedness
+    let horizontalSafeLeading: CGFloat
+    let horizontalSafeTrailing: CGFloat
+    @ViewBuilder let selectorAndToggle: () -> SelectorContent
+    @ViewBuilder let actionButtons: () -> ActionContent
+
+    var body: some View {
+        ZStack {
+            Text(priceLabel)
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .allowsHitTesting(false)
+
+            HStack(spacing: 8) {
+                if handedness == .rightHanded {
+                    selectorAndToggle()
+                    Spacer(minLength: 8)
+                    actionButtons()
+                } else {
+                    actionButtons()
+                    Spacer(minLength: 8)
+                    selectorAndToggle()
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .font(.system(size: 14).weight(.semibold))
+        .padding(.leading, max(12, horizontalSafeLeading))
+        .padding(.trailing, max(12, horizontalSafeTrailing))
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .frame(height: BottomBarMetrics.height)
+        .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
+    }
+}
+
+struct LandscapeHandednessToggleButton: View {
+    let handedness: LandscapeHandedness
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(handedness.toggleButtonTitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+        }
+        .controlSize(.small)
+        .accessibilityLabel(handedness.toggleAccessibilityLabel)
+        .accessibilityIdentifier("landscapeHandednessToggleButton")
     }
 }
 #endif

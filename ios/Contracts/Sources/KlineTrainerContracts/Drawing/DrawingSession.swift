@@ -310,6 +310,8 @@ public final class DrawingSession {
     public private(set) var continuousDrawingEnabled: Bool = true
     /// P4 局部放大镜瞬态快照；`@ObservationIgnored` 防 60fps 拖帧触发 SwiftUI body 重排，经 `loupeObserver` 直连 UIKit 重绘。
     @ObservationIgnored public private(set) var activeLoupeState: DrawingLoupeState?
+    /// 局部放大镜是否处于活跃态（仅在 nil <-> non-nil 跃迁时更新，零 60fps 拖帧重排；供横屏单屏自动避让样式面板）。
+    public private(set) var isLoupeActive: Bool = false
     @ObservationIgnored private var previewSources: [PanelId: LoupePreviewSource] = [:]
     @ObservationIgnored private var loupeObserverToken: UUID?
     @ObservationIgnored private var loupeObserver: ((DrawingLoupeState?) -> Void)?
@@ -387,6 +389,10 @@ public final class DrawingSession {
 
     func setActiveLoupeState(_ state: DrawingLoupeState?) {
         activeLoupeState = state
+        let active = (state != nil)
+        if isLoupeActive != active {
+            isLoupeActive = active
+        }
         loupeObserver?(state)
     }
 

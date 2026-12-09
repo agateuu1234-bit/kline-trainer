@@ -314,13 +314,16 @@ struct DrawingLoupeGeometryTests {
         let payload = DrawingSession.NodeDragPayload.single(DrawingAnchor(period: .m3, candleIndex: 15, price: 16.0))
         session.beginNodeDrag(owner, payload: payload)
         session.setNodeDragQuantizedCandleDelta(2)
+        #expect(!session.isLoupeActive)
         session.setActiveLoupeState(dummyState)
         #expect(session.activeLoupeState == dummyState)
+        #expect(session.isLoupeActive)
         #expect(observedByNew.last == dummyState)
 
         // endNodeDrag clears activeLoupeState and quantized delta
         session.endNodeDrag()
         #expect(session.activeLoupeState == nil)
+        #expect(!session.isLoupeActive)
         #expect(session.nodeDragQuantizedCandleDelta == nil)
 
         // deactivate clears loupe state and previewSources

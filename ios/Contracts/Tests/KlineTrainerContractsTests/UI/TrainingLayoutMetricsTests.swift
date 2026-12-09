@@ -32,8 +32,8 @@ struct TrainingLayoutMetricsTests {
             #expect(config.orientation == .landscape)
             #expect(config.dualPaneAxis == .horizontal)
             #expect(config.isCompactLandscape == true)
-            #expect(config.topBarHeight == 35)
-            #expect(config.singlePanePeriodBarHeight == 25)
+            #expect(config.topBarHeight == 40)
+            #expect(config.singlePanePeriodBarHeight == 28)
             #expect(config.bottomBarHeight == 43)
             #expect(config.showsManualRotationButton == true)
         }
@@ -82,6 +82,124 @@ struct TrainingLayoutMetricsTests {
         #expect(portrait.maxVisibleSubCharts(paneMode: .dual) == 2)
         #expect(portrait.maxVisibleSubCharts(paneMode: .single(.upper)) == 4)
         #expect(portrait.maxVisibleSubCharts(paneMode: .single(.lower)) == 4)
+    }
+
+    @Test func chartHorizontalInsetsProtectOnlyDynamicIslandEdge() {
+        #expect(
+            TrainingLayoutConfiguration.chartHorizontalInsets(
+                isCompactLandscape: true,
+                safeLeading: 59,
+                safeTrailing: 59,
+                islandEdge: .leading
+            ) == LandscapeHorizontalInsets(leading: 59, trailing: 0)
+        )
+        #expect(
+            TrainingLayoutConfiguration.chartHorizontalInsets(
+                isCompactLandscape: true,
+                safeLeading: 59,
+                safeTrailing: 59,
+                islandEdge: .trailing
+            ) == LandscapeHorizontalInsets(leading: 0, trailing: 59)
+        )
+        #expect(
+            TrainingLayoutConfiguration.chartHorizontalInsets(
+                isCompactLandscape: true,
+                safeLeading: 59,
+                safeTrailing: 59,
+                islandEdge: .none
+            ) == LandscapeHorizontalInsets(leading: 0, trailing: 0)
+        )
+        #expect(
+            TrainingLayoutConfiguration.chartHorizontalInsets(
+                isCompactLandscape: false,
+                safeLeading: 59,
+                safeTrailing: 59,
+                islandEdge: .leading
+            ) == LandscapeHorizontalInsets(leading: 0, trailing: 0)
+        )
+        #expect(
+            TrainingLayoutConfiguration.chartHorizontalInsets(
+                isCompactLandscape: true,
+                safeLeading: .nan,
+                safeTrailing: -12,
+                islandEdge: .leading
+            ) == LandscapeHorizontalInsets(leading: 0, trailing: 0)
+        )
+    }
+
+    @Test func landscapeHandednessTogglesAndExposesLabels() {
+        #expect(LandscapeHandedness.rightHanded.toggled == .leftHanded)
+        #expect(LandscapeHandedness.leftHanded.toggled == .rightHanded)
+        #expect(LandscapeHandedness.rightHanded.toggleButtonTitle == "右手")
+        #expect(LandscapeHandedness.leftHanded.toggleButtonTitle == "左手")
+        #expect(LandscapeHandedness.rightHanded.toggleAccessibilityLabel == "切换为左手模式")
+        #expect(LandscapeHandedness.leftHanded.toggleAccessibilityLabel == "切换为右手模式")
+    }
+
+    @Test func drawingStylePanelWidthFitsHalfPaneInDualAndCompactCardInSingle() {
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852), CGFloat(932)] {
+            let dualWidth = DrawingStylePanelLayout.compactLandscapePanelWidth(
+                containerWidth: width,
+                paneMode: .dual
+            )
+            let halfWidth = floor((width - 1) * 0.5)
+            #expect(dualWidth >= 220 && dualWidth <= DrawingStylePanelLayout.compactLandscapeTargetWidth)
+            #expect(dualWidth <= halfWidth)
+
+            let singleWidth = DrawingStylePanelLayout.compactLandscapePanelWidth(
+                containerWidth: width,
+                paneMode: .single(.upper)
+            )
+            #expect(singleWidth == DrawingStylePanelLayout.compactLandscapeTargetWidth)
+        }
+    }
+
+    @Test func singlePaneStylePanelAutoDodgesActiveTouchWithHysteresis() {
+        let width: CGFloat = 800
+        #expect(
+            DrawingStylePanelLayout.autoDodgedDockSide(
+                touchXInContainer: 450,
+                containerWidth: width,
+                currentSide: .trailing
+            ) == .leading
+        )
+        #expect(
+            DrawingStylePanelLayout.autoDodgedDockSide(
+                touchXInContainer: 410,
+                containerWidth: width,
+                currentSide: .trailing
+            ) == .trailing
+        )
+        #expect(
+            DrawingStylePanelLayout.autoDodgedDockSide(
+                touchXInContainer: 350,
+                containerWidth: width,
+                currentSide: .leading
+            ) == .trailing
+        )
+        #expect(
+            DrawingStylePanelLayout.autoDodgedDockSide(
+                touchXInContainer: 390,
+                containerWidth: width,
+                currentSide: .leading
+            ) == .leading
+        )
+        for badX in [CGFloat?.none, CGFloat.nan, CGFloat.infinity] {
+            #expect(
+                DrawingStylePanelLayout.autoDodgedDockSide(
+                    touchXInContainer: badX,
+                    containerWidth: width,
+                    currentSide: .leading
+                ) == .leading
+            )
+        }
+        #expect(
+            DrawingStylePanelLayout.autoDodgedDockSide(
+                touchXInContainer: 200,
+                containerWidth: 0,
+                currentSide: .trailing
+            ) == .trailing
+        )
     }
 }
 
