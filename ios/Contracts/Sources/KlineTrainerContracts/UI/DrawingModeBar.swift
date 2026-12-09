@@ -44,6 +44,7 @@ struct DrawingBottomBar: View {
     var horizontalSafeLeading: CGFloat = 0
     var horizontalSafeTrailing: CGFloat = 0
     var isCompactLandscape: Bool = false
+    var isSpaciousWidth: Bool = false
     var bottomSafeInset: CGFloat = 0
 
     var body: some View {
@@ -116,6 +117,7 @@ struct DrawingBottomBar: View {
         .padding(.leading, max(showsHideKey ? 8 : 12, horizontalSafeLeading))
         .padding(.trailing, max(showsHideKey ? 8 : 12, horizontalSafeTrailing))
         .padding(.vertical, isCompactLandscape ? 2 : 6)
+        .frame(maxWidth: (!isCompactLandscape && isSpaciousWidth) ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
         .frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))
@@ -138,6 +140,7 @@ struct PolylineDraftBottomBar: View {
     var horizontalSafeLeading: CGFloat = 0
     var horizontalSafeTrailing: CGFloat = 0
     var isCompactLandscape: Bool = false
+    var isSpaciousWidth: Bool = false
     var bottomSafeInset: CGFloat = 0
 
     var body: some View {
@@ -172,6 +175,7 @@ struct PolylineDraftBottomBar: View {
         .padding(.leading, max(16, horizontalSafeLeading))
         .padding(.trailing, max(16, horizontalSafeTrailing))
         .padding(.vertical, isCompactLandscape ? 2 : 6)
+        .frame(maxWidth: (!isCompactLandscape && isSpaciousWidth) ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         .frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))
         .padding(.bottom, isCompactLandscape ? max(0, bottomSafeInset) : 0)

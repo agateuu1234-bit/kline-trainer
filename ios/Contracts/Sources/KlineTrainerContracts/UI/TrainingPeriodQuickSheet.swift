@@ -70,8 +70,16 @@ public struct TrainingPeriodQuickSheet: View {
     private let onFlushAutosave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var toast = ToastState()
+
+    private var sheetDetents: Set<PresentationDetent> {
+        if horizontalSizeClass == .regular && AppOrientationController.currentDeviceFamily == .padOrDesktop {
+            return [.large]
+        }
+        return verticalSizeClass == .compact ? [.large] : [.medium, .large]
+    }
 
     public init(
         engine: TrainingEngine,
@@ -103,7 +111,10 @@ public struct TrainingPeriodQuickSheet: View {
             .toolbar { sheetToolbar }
         }
         .toastOverlay(toast.message)
-        .presentationDetents(verticalSizeClass == .compact ? [.large] : [.medium, .large])
+        .presentationDetents(sheetDetents)
+        #if canImport(UIKit)
+        .background(SheetPreferredSizeBridge(kind: .periodQuick))
+        #endif
         .onDisappear {
             onFlushAutosave()
         }

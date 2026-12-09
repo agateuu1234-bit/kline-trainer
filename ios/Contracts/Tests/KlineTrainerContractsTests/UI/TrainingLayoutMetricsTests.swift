@@ -51,19 +51,48 @@ struct TrainingLayoutMetricsTests {
         }
     }
 
-    @Test func largeTabletOrDesktopKeepsVerticalDualAxisAndHidesManualRotationButton() {
-        let config = TrainingLayoutConfiguration.resolve(
+    @Test func largeTabletOrDesktopResolvesHorizontalDualInLandscapeAndPortraitInVertical() {
+        let landscape = TrainingLayoutConfiguration.resolve(
             containerSize: CGSize(width: 1024, height: 768),
-            isRegularWidthAndHeight: true
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
         )
-        #expect(config.formFactor == .largeTabletOrDesktop)
-        #expect(config.dualPaneAxis == .vertical)
-        #expect(config.isCompactLandscape == false)
-        #expect(config.topBarHeight == nil)
-        #expect(config.singlePanePeriodBarHeight == 30)
-        #expect(config.showsManualRotationButton == false)
-        #expect(config.maxVisibleSubCharts(paneMode: .single(.upper)) == 4)
-        #expect(config.maxVisibleSubCharts(paneMode: .dual) == 4)
+        #expect(landscape.formFactor == .largeTabletOrDesktop)
+        #expect(landscape.dualPaneAxis == .horizontal)
+        #expect(landscape.isCompactLandscape == false)
+        #expect(landscape.topBarHeight == nil)
+        #expect(landscape.singlePanePeriodBarHeight == 36)
+        #expect(landscape.showsManualRotationButton == false)
+        #expect(landscape.isWideTopBar == true)
+        #expect(landscape.isSpaciousBottomBar == true)
+        #expect(landscape.maxVisibleSubCharts(paneMode: .single(.upper)) == 4)
+        #expect(landscape.maxVisibleSubCharts(paneMode: .dual) == 4)
+
+        let portrait = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 744, height: 1133),
+            isRegularWidthAndHeight: false,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(portrait.formFactor == .largeTabletOrDesktop)
+        #expect(portrait.dualPaneAxis == .vertical)
+        #expect(portrait.isCompactLandscape == false)
+        #expect(portrait.singlePanePeriodBarHeight == 36)
+        #expect(portrait.showsManualRotationButton == false)
+        #expect(portrait.isWideTopBar == true)
+        #expect(portrait.isSpaciousBottomBar == true)
+
+        let slideOver = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 320, height: 744),
+            isRegularWidthAndHeight: false,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(slideOver.formFactor == .largeTabletOrDesktop)
+        #expect(slideOver.dualPaneAxis == .vertical)
+        #expect(slideOver.isCompactLandscape == false)
+        #expect(slideOver.singlePanePeriodBarHeight == 36)
+        #expect(slideOver.showsManualRotationButton == false)
+        #expect(slideOver.isWideTopBar == false)
+        #expect(slideOver.isSpaciousBottomBar == false)
     }
 
     @Test func subChartCapacityCapsCompactLandscapeDualAtTwoAndAllowsFourInSinglePane() {
@@ -378,6 +407,34 @@ struct TrainingLayoutMetricsTests {
             paneMode: .dual,
             dualPaneAxis: .vertical
         ))
+        // D2a iPad landscape (non-compact, horizontal dual axis): enables side-dock dodge & loupe suppression
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal
+        ))
+        let padDodge = DrawingStylePanelLayout.resolvedLandscapeDockSide(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            panel: .upper,
+            touchXInPanel: 150,
+            panelWidth: 500,
+            containerWidth: 1001,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 500,
+            dividerWidth: 1,
+            currentSide: .leading
+        )
+        #expect(padDodge == .trailing)
+        let padPanelWidth = DrawingStylePanelLayout.horizontalSideDockedPanelWidth(
+            containerWidth: 1133,
+            paneMode: .dual,
+            isCompactLandscape: false
+        )
+        #expect(padPanelWidth == 360)
     }
 }
 

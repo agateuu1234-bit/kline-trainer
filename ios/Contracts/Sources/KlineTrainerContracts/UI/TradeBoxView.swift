@@ -11,16 +11,19 @@ public struct TradeBoxView: View {
     @FocusState private var qtyFocused: Bool   // R-plan-23-1：失焦规范化数量
     private let onConfirm: (Int) -> Void
     private let onCancel: () -> Void
+    private let onQtyFocusChanged: ((Bool) -> Void)?
 
     public init(action: TradeAction, price: Double, cash: Double, holding: Int,
                 fees: FeeSnapshot, initialQty: Int, isCompactLandscape: Bool = false,
-                onConfirm: @escaping (Int) -> Void, onCancel: @escaping () -> Void) {
+                onConfirm: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
+                onQtyFocusChanged: ((Bool) -> Void)? = nil) {
         self._qty = State(initialValue: initialQty)
         self.isCompactLandscape = isCompactLandscape
         self.content = TradeBoxContent(action: action, price: price, cash: cash,
                                        holding: holding, fees: fees, qty: initialQty)
         self.onConfirm = onConfirm
         self.onCancel = onCancel
+        self.onQtyFocusChanged = onQtyFocusChanged
     }
 
     // 用当前 qty 重算的瞬时 content（步进/填入后刷新标签）
@@ -58,7 +61,10 @@ public struct TradeBoxView: View {
                     .focused($qtyFocused)
                     .onSubmit { qty = normalize(qty) }
                     // R-plan-23-1：**失焦**时规范化（手动输入期间不抖；输入完移焦即 floor/clamp 进 state）。
-                    .onChange(of: qtyFocused) { _, focused in if !focused { qty = normalize(qty) } }
+                    .onChange(of: qtyFocused) { _, focused in
+                        if !focused { qty = normalize(qty) }
+                        onQtyFocusChanged?(focused)
+                    }
                 Button("+100") { setQty(live.effectiveShares + TradeCalculator.shareLotSize) }
                     .buttonStyle(.bordered).accessibilityLabel("加100股")
             }
@@ -76,7 +82,10 @@ public struct TradeBoxView: View {
             .buttonStyle(.borderedProminent).tint(tint).disabled(!live.confirmEnabled)
             .accessibilityLabel(live.confirmLabel)
         }
-        .padding(12).background(.thinMaterial)
+        .padding(12)
+        .frame(maxWidth: 440)
+        .background(.thinMaterial)
+        .onDisappear { onQtyFocusChanged?(false) }
     }
 
     private var compactLandscapeBody: some View {
@@ -101,7 +110,10 @@ public struct TradeBoxView: View {
                     .textFieldStyle(.roundedBorder).accessibilityLabel("数量")
                     .focused($qtyFocused)
                     .onSubmit { qty = normalize(qty) }
-                    .onChange(of: qtyFocused) { _, focused in if !focused { qty = normalize(qty) } }
+                    .onChange(of: qtyFocused) { _, focused in
+                        if !focused { qty = normalize(qty) }
+                        onQtyFocusChanged?(focused)
+                    }
                 Button("+100") { setQty(live.effectiveShares + TradeCalculator.shareLotSize) }
                     .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("加100股")
                 Button(action: { let s = live.effectiveShares; qty = s; onConfirm(s) }) {
@@ -125,6 +137,7 @@ public struct TradeBoxView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(.thinMaterial)
+        .onDisappear { onQtyFocusChanged?(false) }
     }
 
     // R-plan-23-1：把任意原始数量规范化为有效下单股数（lot-floor + clamp [0,limit]，含 D7 清仓例外），

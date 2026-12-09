@@ -27,6 +27,7 @@ public struct AnalyticsView: View {
     private let epochPresentation: AnalyticsEpochPresentation
     private let epochActions: AnalyticsEpochActions
     @State private var isArchiveSheetPresented = false
+    @State private var availableWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
@@ -102,6 +103,13 @@ public struct AnalyticsView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
+                .frame(maxWidth: AnalyticsLayoutMetrics.maxContentWidth)
+                .frame(maxWidth: .infinity)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                availableWidth = newWidth
             }
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
@@ -128,17 +136,34 @@ public struct AnalyticsView: View {
                 overview: content.overview,
                 points: content.equityPoints
             )
-            AnalyticsDistributionCardView(summary: content.distribution)
-            AnalyticsDisciplineCardView(
-                discipline: content.discipline,
-                sessionCount: content.sessionCount
-            )
-            AnalyticsTradeDiagnosticsCardView(diagnostics: content.diagnostics)
-            AnalyticsExtremesCardView(
-                summary: content.extremes,
-                onSelectRecord: actions.onSelectRecord
-            )
+            if AnalyticsLayoutMetrics.gridColumns(forWidth: availableWidth) == 2 {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 16, alignment: .top),
+                        GridItem(.flexible(), spacing: 16, alignment: .top)
+                    ],
+                    spacing: 14
+                ) {
+                    analyticsDetailCards
+                }
+            } else {
+                analyticsDetailCards
+            }
         }
+    }
+
+    @ViewBuilder
+    private var analyticsDetailCards: some View {
+        AnalyticsDistributionCardView(summary: content.distribution)
+        AnalyticsDisciplineCardView(
+            discipline: content.discipline,
+            sessionCount: content.sessionCount
+        )
+        AnalyticsTradeDiagnosticsCardView(diagnostics: content.diagnostics)
+        AnalyticsExtremesCardView(
+            summary: content.extremes,
+            onSelectRecord: actions.onSelectRecord
+        )
     }
 
     private var topNavigationBar: some View {

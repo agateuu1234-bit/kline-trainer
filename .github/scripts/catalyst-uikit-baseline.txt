@@ -1,5 +1,7 @@
 WindowAppearanceApplier：夜间切回跟随系统时清除多窗口与导航子控制器残留暗色并同步 KLineView
 AppRootView 源码守卫：根视图与 sheet 均通过 WindowAppearanceBridge 同步窗口样式而非 .preferredColorScheme
+ChartGestureArbiter configures allowedTouchTypes and longPress tolerance for Apple Pencil
+KLineView installs UIScribbleInteraction that disables system Scribble on canvas
 UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32
 三处 .all 收尾兜底路径回归：timeRuler 拖 anchorIndex==1 与 cycle translateAll 均写入完整 nodeDragPayload
 §5.3 #14 drawDrawings with empty list calls no render
@@ -31,6 +33,7 @@ P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（t
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
 像素级：粗细 1…5 的墨量**严格递增**（图标真的越来越粗，不是 5 根同宽线）
+iPad panel renders 0..4 sub-charts by height, supports crosshair and indicator cycling, and keeps bounce bounds valid
 ChartGestureArbiter 图例点击优先级：退远端光标优先；融合顶栏触达 toggle，单图模式透传轮播
 KLineView.scrollHorizontalLegend 横向平移恒定单行像素并钳位至 [0, maxScrollX]
 顶部图例水平拖拽滚动而不带动主 K 线平移；竖向起手回落切周期；无溢出时照常平移 K 线

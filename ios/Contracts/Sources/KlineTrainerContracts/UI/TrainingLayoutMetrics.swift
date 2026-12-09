@@ -83,9 +83,10 @@ public enum DrawingLandscapeDockSide: Equatable, Sendable {
     }
 }
 
-/// Compact landscape sizing and single-pane auto-dodging rules for `DrawingStylePanel`.
+/// Compact landscape and horizontal-dual sizing and single-pane auto-dodging rules for `DrawingStylePanel`.
 public enum DrawingStylePanelLayout {
     public static let compactLandscapeTargetWidth: CGFloat = 292
+    public static let padLandscapeStylePanelTargetWidth: CGFloat = 360
 
     /// Resolves a compact landscape card width that fits cleanly inside the current dual/single layout.
     public static func compactLandscapePanelWidth(
@@ -104,6 +105,31 @@ public enum DrawingStylePanelLayout {
             preferredWidth = min(compactLandscapeTargetWidth, max(220, half))
         case .single:
             preferredWidth = min(compactLandscapeTargetWidth, max(220, maxAvailable))
+        }
+        return min(preferredWidth, maxAvailable)
+    }
+
+    /// Resolves side-docked card width across compact iPhone landscape and spacious iPad landscape.
+    public static func horizontalSideDockedPanelWidth(
+        containerWidth: CGFloat,
+        paneMode: PaneDisplayMode,
+        isCompactLandscape: Bool
+    ) -> CGFloat {
+        if isCompactLandscape {
+            return compactLandscapePanelWidth(containerWidth: containerWidth, paneMode: paneMode)
+        }
+        guard containerWidth.isFinite, containerWidth > 0 else {
+            return padLandscapeStylePanelTargetWidth
+        }
+        let horizontalMargin: CGFloat = 16
+        let maxAvailable = max(0, containerWidth - horizontalMargin)
+        let preferredWidth: CGFloat
+        switch paneMode {
+        case .dual:
+            let half = max(0, floor((containerWidth - 1) * 0.5) - horizontalMargin)
+            preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, half))
+        case .single:
+            preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, maxAvailable))
         }
         return min(preferredWidth, maxAvailable)
     }
@@ -187,7 +213,7 @@ public enum DrawingStylePanelLayout {
         currentSide: DrawingLandscapeDockSide,
         hysteresis: CGFloat = 24
     ) -> DrawingLandscapeDockSide {
-        guard isCompactLandscape,
+        guard isCompactLandscape || dualPaneAxis == .horizontal,
               drawingModeActive,
               let metrics = containerTouchMetrics(
                   panel: panel,
@@ -217,7 +243,7 @@ public enum DrawingStylePanelLayout {
         paneMode: PaneDisplayMode,
         dualPaneAxis: DualPaneLayoutAxis
     ) -> Bool {
-        guard isCompactLandscape, drawingModeActive, isLoupeActive else { return false }
+        guard isCompactLandscape || dualPaneAxis == .horizontal, drawingModeActive, isLoupeActive else { return false }
         return paneMode != .dual || dualPaneAxis == .horizontal
     }
 }
@@ -246,6 +272,8 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
     public let singlePanePeriodBarHeight: CGFloat
     public let bottomBarHeight: CGFloat
     public let showsManualRotationButton: Bool
+    public let isWideTopBar: Bool
+    public let isSpaciousBottomBar: Bool
 
     public init(
         formFactor: SubChartCapacityPolicy.ScreenFormFactor,
@@ -255,7 +283,9 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
         topBarHeight: CGFloat?,
         singlePanePeriodBarHeight: CGFloat,
         bottomBarHeight: CGFloat,
-        showsManualRotationButton: Bool
+        showsManualRotationButton: Bool,
+        isWideTopBar: Bool = false,
+        isSpaciousBottomBar: Bool = false
     ) {
         self.formFactor = formFactor
         self.orientation = orientation
@@ -265,16 +295,16 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
         self.singlePanePeriodBarHeight = singlePanePeriodBarHeight
         self.bottomBarHeight = bottomBarHeight
         self.showsManualRotationButton = showsManualRotationButton
+        self.isWideTopBar = isWideTopBar
+        self.isSpaciousBottomBar = isSpaciousBottomBar
     }
 
     /// Resolves responsive training layout configuration from the training container bounds.
     public static func resolve(
         containerSize: CGSize,
-        isRegularWidthAndHeight: Bool
+        isRegularWidthAndHeight: Bool,
+        deviceFamily: AppDeviceFamily = .phone
     ) -> TrainingLayoutConfiguration {
-        let formFactor = SubChartCapacityPolicy.formFactor(
-            isRegularWidthAndHeight: isRegularWidthAndHeight
-        )
         let hasValidBounds = containerSize.width.isFinite
             && containerSize.height.isFinite
             && containerSize.width > 0
@@ -282,6 +312,28 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
         let orientation: SubChartCapacityPolicy.ScreenOrientation = hasValidBounds
             ? SubChartCapacityPolicy.orientation(boundsSize: containerSize)
             : .portrait
+
+        if deviceFamily == .padOrDesktop {
+            let dualPaneAxis: DualPaneLayoutAxis = orientation == .landscape ? .horizontal : .vertical
+            let isWideTopBar = hasValidBounds ? containerSize.width >= 700 : true
+            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 680 : true
+            return TrainingLayoutConfiguration(
+                formFactor: .largeTabletOrDesktop,
+                orientation: orientation,
+                dualPaneAxis: dualPaneAxis,
+                isCompactLandscape: false,
+                topBarHeight: nil,
+                singlePanePeriodBarHeight: 36,
+                bottomBarHeight: bottomBarHeight(isCompactLandscape: false),
+                showsManualRotationButton: false,
+                isWideTopBar: isWideTopBar,
+                isSpaciousBottomBar: isSpaciousBottomBar
+            )
+        }
+
+        let formFactor = SubChartCapacityPolicy.formFactor(
+            isRegularWidthAndHeight: isRegularWidthAndHeight
+        )
         let isCompactLandscape = formFactor == .compactPhone && orientation == .landscape
         let dualPaneAxis: DualPaneLayoutAxis = isCompactLandscape ? .horizontal : .vertical
 
@@ -295,7 +347,9 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
                 isCompactLandscape: isCompactLandscape
             ),
             bottomBarHeight: bottomBarHeight(isCompactLandscape: isCompactLandscape),
-            showsManualRotationButton: formFactor == .compactPhone
+            showsManualRotationButton: formFactor == .compactPhone,
+            isWideTopBar: false,
+            isSpaciousBottomBar: false
         )
     }
 

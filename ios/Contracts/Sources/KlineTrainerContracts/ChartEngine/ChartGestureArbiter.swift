@@ -79,8 +79,16 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     private weak var pinchRecognizer: UIPinchGestureRecognizer?
     private weak var twoFingerPanRecognizer: UIPanGestureRecognizer?
     private weak var singlePanRecognizer: UIPanGestureRecognizer?   // 两指起手时确定性取消单指（R10 finding-1）
+    private weak var longPressRecognizer: UILongPressGestureRecognizer?
+    private weak var tapRecognizer: UITapGestureRecognizer?
     // 已挂载的目标视图（weak）；attach 幂等性判定用（R6 finding-2）。
     private weak var attachedView: UIView?
+
+    var singlePanRecognizerForTesting: UIPanGestureRecognizer? { singlePanRecognizer }
+    var twoFingerPanRecognizerForTesting: UIPanGestureRecognizer? { twoFingerPanRecognizer }
+    var pinchRecognizerForTesting: UIPinchGestureRecognizer? { pinchRecognizer }
+    var longPressRecognizerForTesting: UILongPressGestureRecognizer? { longPressRecognizer }
+    var tapRecognizerForTesting: UITapGestureRecognizer? { tapRecognizer }
 
     // 单指平移 per-gesture 状态（生命周期决策在纯函数 singlePanStep，本类仅存状态）。
     private var lastSinglePanTranslationX: CGFloat = 0
@@ -107,22 +115,35 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         }
         resetGestureState()
 
+        let singleTouchTypes = ChartPencilGesturePolicy.allowedUIKitTouchTypes(
+            for: ChartPencilGesturePolicy.singleTouchAllowedKinds
+        )
+        let multiTouchTypes = ChartPencilGesturePolicy.allowedUIKitTouchTypes(
+            for: ChartPencilGesturePolicy.multiTouchAllowedKinds
+        )
+
         let single = UIPanGestureRecognizer(target: self, action: #selector(handleSinglePan(_:)))
         single.maximumNumberOfTouches = 1
+        single.allowedTouchTypes = singleTouchTypes
         single.delegate = self
 
         let twoFinger = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
         twoFinger.minimumNumberOfTouches = 2
         twoFinger.maximumNumberOfTouches = 2
+        twoFinger.allowedTouchTypes = multiTouchTypes
         twoFinger.delegate = self
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.allowedTouchTypes = multiTouchTypes
         pinch.delegate = self
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        longPress.allowedTouchTypes = singleTouchTypes
+        longPress.allowableMovement = ChartPencilGesturePolicy.longPressAllowableMovement
         longPress.delegate = self
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.allowedTouchTypes = singleTouchTypes
         tap.delegate = self
 
         // 两指优先级（spec L95）：靠 maxTouches=1（单指）/ minTouches=2（两指）+ 委托对 pan+pan 返回 false（互斥）覆盖
@@ -140,6 +161,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         pinchRecognizer = pinch
         twoFingerPanRecognizer = twoFinger
         singlePanRecognizer = single
+        longPressRecognizer = longPress
+        tapRecognizer = tap
         attachedView = view
     }
 

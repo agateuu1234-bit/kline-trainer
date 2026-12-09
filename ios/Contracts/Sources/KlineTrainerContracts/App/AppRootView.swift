@@ -44,7 +44,8 @@ public struct AppRootView: View {
         AppOrientationPolicy.scope(
             isTrainingActive: router.activeTraining != nil,
             isAnalyticsPresented: router.isAnalyticsPresented,
-            hasActiveModal: router.activeModal != nil
+            hasActiveModal: router.activeModal != nil,
+            deviceFamily: AppOrientationController.currentDeviceFamily
         )
     }
 
@@ -172,7 +173,8 @@ public struct AppRootView: View {
                         presentReplaySettlement: { record, token in
                             router.presentReplaySettlement(record: record, teardownToken: token)
                         }
-                    )
+                    ),
+                    isRootModalActive: router.activeModal != nil
                 )
                 .navigationBarBackButtonHidden(true)
             }
@@ -201,6 +203,7 @@ public struct AppRootView: View {
         case .settlement(let record):
             SettlementView(record: record, onConfirm: { Task { await router.confirmSettlement() } })
                 .interactiveDismissDisabled(true)
+                .background(SheetPreferredSizeBridge(kind: .settlement))
         case .settings:
             SettingsPanel(
                 dependencies: SettingsPanelDependencies(
@@ -229,6 +232,11 @@ public struct AppRootView: View {
                 epochCorruptionMessage: router.hasEpochCorruption
                     ? "账本轮次状态损坏，仅修复活跃轮次，保留个人偏好与服务器配置"
                     : nil
+            )
+            .background(
+                SheetPreferredSizeBridge(
+                    kind: router.settingsInitialRoute == .cache ? .cacheManagement : .settings
+                )
             )
         case .history:
             EmptyView()

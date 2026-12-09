@@ -64,6 +64,7 @@ public struct TrainingView: View {
     internal let onSessionEnded: (Int64?) -> Void
     internal let onReplaySettlement: (TrainingRecord) -> Void
     internal let teardownHooks: TrainingTeardownHooks
+    internal let isRootModalActive: Bool
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -119,16 +120,19 @@ public struct TrainingView: View {
     @State private var drawingSettingsPresented = false
     @State private var showsIndicatorSheet = false
     @State private var showsPeriodSheet = false
+    @State private var isTradeBoxTextFieldFocused = false
 
     public init(lifecycle: TrainingSessionLifecycle,
                 onExit: @escaping () -> Void,
                 onSessionEnded: @escaping (Int64?) -> Void,
                 onReplaySettlement: @escaping (TrainingRecord) -> Void,
-                teardownHooks: TrainingTeardownHooks? = nil) {
+                teardownHooks: TrainingTeardownHooks? = nil,
+                isRootModalActive: Bool = false) {
         self.lifecycle = lifecycle
         self.onExit = onExit
         self.onSessionEnded = onSessionEnded
         self.onReplaySettlement = onReplaySettlement
+        self.isRootModalActive = isRootModalActive
         self.teardownHooks = teardownHooks ?? TrainingTeardownHooks(
             beginTeardown: { UUID() },
             cancelTeardown: { _ in },
@@ -143,7 +147,8 @@ public struct TrainingView: View {
     private var layoutConfig: TrainingLayoutConfiguration {
         TrainingLayoutConfiguration.resolve(
             containerSize: viewportSize,
-            isRegularWidthAndHeight: horizontalSizeClass == .regular && verticalSizeClass == .regular
+            isRegularWidthAndHeight: horizontalSizeClass == .regular && verticalSizeClass == .regular,
+            deviceFamily: AppOrientationController.currentDeviceFamily
         )
     }
 
@@ -613,6 +618,12 @@ public struct TrainingView: View {
         }
         .toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)
         .statusBarHidden(layoutConfig.isCompactLandscape)
+        .background(
+            TrainingKeyboardShortcutBridge(
+                context: keyboardShortcutContext,
+                onAction: handleKeyboardShortcutAction
+            )
+        )
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
@@ -646,6 +657,7 @@ public struct TrainingView: View {
                         horizontalSafeLeading: horizontalSafeLeading,
                         horizontalSafeTrailing: horizontalSafeTrailing,
                         isCompactLandscape: layoutConfig.isCompactLandscape,
+                        isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
                         bottomSafeInset: landscapeBottomSafeInset
                     )
                 } else {
@@ -714,6 +726,7 @@ public struct TrainingView: View {
                                      horizontalSafeLeading: horizontalSafeLeading,
                                      horizontalSafeTrailing: horizontalSafeTrailing,
                                      isCompactLandscape: layoutConfig.isCompactLandscape,
+                                     isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
                                      bottomSafeInset: landscapeBottomSafeInset)
                 }
             } else if showsTradeButtons {
@@ -727,6 +740,7 @@ public struct TrainingView: View {
                     sellEnabled: engine.sellEnabled,
                     holdLabel: engine.position.shares > 0 ? "持有" : "观察",
                     isCompactLandscape: layoutConfig.isCompactLandscape,
+                    isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
                     landscapeHandedness: landscapeHandedness,
                     onToggleLandscapeHandedness: {
                         landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
@@ -747,6 +761,7 @@ public struct TrainingView: View {
                                  activePanel: activePanelBinding,
                                  paneMode: engine.paneMode,
                                  isCompactLandscape: layoutConfig.isCompactLandscape,
+                                 isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
                                  landscapeHandedness: landscapeHandedness,
                                  onToggleLandscapeHandedness: {
                                      landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
@@ -826,6 +841,8 @@ public struct TrainingView: View {
                     onToggleDrawing: { toggleDrawing() },
                     onEndSession: { handleTopBarEnd(isReview: isReview) }
                 )
+            } else if layoutConfig.isWideTopBar {
+                wideTopBar(bar: bar, isReview: isReview)
             } else {
                 portraitTopBar(bar: bar, isReview: isReview)
             }
@@ -938,6 +955,61 @@ public struct TrainingView: View {
         .padding(.vertical, 7)
     }
 
+    private func wideTopBar(bar: TrainingTopBarContent, isReview: Bool) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Button("返回") {
+                    handleTopBarBack(isReview: isReview)
+                }
+                Text(bar.stockNameDisplay)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 12)
+            HStack(alignment: .top, spacing: 16) {
+                metricCell("总资金", bar.totalCapital, width: 84)
+                metricCell("成本/股", bar.holdingCostPerShare, width: 64)
+                metricCell("股数", bar.sharesText, width: 68)
+                metricCell("仓位", bar.positionShort, width: 34)
+                pnlCell(amount: bar.sessionPnLAmount, percent: bar.sessionPnLPercent, sign: bar.sessionPnLSign)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 14) {
+                if !isDrawingActive {
+                    Button(action: openPeriodSheet) { Image(systemName: "clock") }
+                        .accessibilityLabel("本局周期")
+                        .accessibilityIdentifier("trainingPeriodButton")
+                    Button(action: openIndicatorSheet) { Image(systemName: "chart.xyaxis.line") }
+                        .accessibilityLabel("指标")
+                        .accessibilityIdentifier("trainingIndicatorButton")
+                }
+                if showsDrawingShell && !isDrawingActive {
+                    Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
+                        .accessibilityLabel("画图")
+                }
+                if showsDrawingShell && isDrawingActive {
+                    Button("退出") { toggleDrawing() }
+                        .font(.callout)
+                        .accessibilityLabel("退出画线")
+                } else if showsTradeButtons {
+                    Button("结束") { confirmingEnd = true }
+                        .font(.callout).tint(.red)
+                        .accessibilityLabel("结束本局")
+                } else if isReview {
+                    Button("结束") { handleTopBarEnd(isReview: true) }
+                        .font(.callout).tint(.red)
+                        .accessibilityLabel("结束复盘")
+                } else {
+                    Color.clear.frame(width: 36, height: 1)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
     @ViewBuilder
     private var topBarDrawingEdgeOverlay: some View {
         if isDrawingActive && engine.paneMode == .dual {
@@ -1016,7 +1088,7 @@ public struct TrainingView: View {
                              },
                              onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
                              onTogglePosition: {
-                                 if layoutConfig.isCompactLandscape {
+                                 if layoutConfig.isCompactLandscape || layoutConfig.dualPaneAxis == .horizontal {
                                      landscapeStylePanelSide = landscapeStylePanelSide.toggled
                                  } else {
                                      stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom)
@@ -1088,9 +1160,16 @@ public struct TrainingView: View {
                                                                            capturedTick: strip.tick,
                                                                            currentTick: engine.tick.globalTickIndex),
                                 onProceed: { performTrade(strip.action, panel: id, shares: shares) })
+                            isTradeBoxTextFieldFocused = false
                             tradeStrip = nil   // 两条路径都收起买卖框（成交与否都关框）
                         },
-                        onCancel: { tradeStrip = nil })
+                        onCancel: {
+                            isTradeBoxTextFieldFocused = false
+                            tradeStrip = nil
+                        },
+                        onQtyFocusChanged: { focused in
+                            isTradeBoxTextFieldFocused = focused
+                        })
                     // codex R-plan-21-1：SwiftUI @State 由视图身份保持，不因 action/panel 变化重置。
                     // 同 panel 上 买入→卖出 切换若不绑身份，旧 qty 会残留进新框并可被提交。
                     // 把身份绑到 strip 请求 → 请求(panel/action/tick)变即新身份 → qty @State 重置为 initialQty(0)。
@@ -1108,6 +1187,73 @@ public struct TrainingView: View {
                     Rectangle().strokeBorder(Color.red.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
                 }
             }
+    }
+
+    private var hasBlockingKeyboardModal: Bool {
+        finalizeFailed
+            || replaySettlementFailed
+            || confirmingEnd
+            || confirmingDeleteDrawing
+            || confirmingDeletePolylineNode
+            || backFailed
+            || exitInFlight
+            || cannotPreserveOnExit
+            || discardFailedFrom != nil
+            || confirmingEndReview
+            || reviewFailedAction != nil
+            || drawingSettingsPresented
+            || showsIndicatorSheet
+            || showsPeriodSheet
+            || isRootModalActive
+    }
+
+    private var isKeyboardTextInputActive: Bool {
+        isTradeBoxTextFieldFocused || engine.drawingSession.isTextEditingActive
+    }
+
+    private var keyboardShortcutContext: TrainingKeyboardShortcutContext {
+        TrainingKeyboardShortcutContext(
+            canAdvance: engine.flow.canAdvance(),
+            canBuySell: showsTradeButtons,
+            canBuy: engine.buyEnabled,
+            canSell: engine.sellEnabled,
+            paneMode: engine.paneMode,
+            isTradeBoxOpen: tradeStrip != nil,
+            hasCrosshair: crosshairOwner != nil,
+            isDrawingActive: isDrawingActive,
+            isTextInputActive: isKeyboardTextInputActive,
+            hasBlockingModalOrAlert: hasBlockingKeyboardModal
+        )
+    }
+
+    private func handleKeyboardShortcutAction(_ action: TrainingKeyboardAction) {
+        switch action {
+        case .holdOrObserve:
+            engine.holdOrObserve(panel: activePanel)
+        case .stepReviewForward:
+            engine.stepReviewForward(panel: activePanel)
+        case .switchPeriod(let direction):
+            periodSwipeController.cancelTransition()
+            engine.switchPeriodCombo(direction: direction)
+        case .openTradeBox(let tradeAction):
+            tradeStrip = TradeStripRequest(
+                panel: activePanel,
+                action: tradeAction,
+                period: currentPeriod(of: activePanel),
+                tick: engine.tick.globalTickIndex
+            )
+        case .dismissTradeBox:
+            isTradeBoxTextFieldFocused = false
+            tradeStrip = nil
+        case .dismissCrosshair:
+            crosshairOwner = nil
+        case .exitDrawingMode:
+            if isDrawingActive {
+                toggleDrawing()
+            }
+        case .selectActivePanel(let panel):
+            engine.setActivePanel(panel)
+        }
     }
 
     private func handleTogglePane(for panel: PanelId) {
@@ -1302,22 +1448,27 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         }
     }
 
+    private var usesHorizontalSideDock: Bool {
+        isCompactLandscape || dualPaneAxis == .horizontal
+    }
+
     private var stylePanelOverlayAlignment: Alignment {
-        if isCompactLandscape {
+        if usesHorizontalSideDock {
             return landscapeStylePanelSide == .leading ? .bottomLeading : .bottomTrailing
         }
         return stylePanelPosition == .top ? .top : .bottom
     }
 
     private var stylePanelShieldIdentity: AnyHashable {
-        isCompactLandscape ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)
+        usesHorizontalSideDock ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)
     }
 
     private var compactLandscapeStylePanelWidth: CGFloat? {
-        guard isCompactLandscape else { return nil }
-        return DrawingStylePanelLayout.compactLandscapePanelWidth(
+        guard usesHorizontalSideDock else { return nil }
+        return DrawingStylePanelLayout.horizontalSideDockedPanelWidth(
             containerWidth: panelsAreaWidth,
-            paneMode: engine.paneMode
+            paneMode: engine.paneMode,
+            isCompactLandscape: isCompactLandscape
         )
     }
 
@@ -1377,6 +1528,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                   onTextStyleChange: onTextStyleChange,
                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                                   isCompactLandscape: isCompactLandscape,
+                                  isHorizontalSideDocked: !isCompactLandscape && dualPaneAxis == .horizontal,
                                   compactLandscapeWidth: compactLandscapeStylePanelWidth)
                     .opacity(suppressStylePanelForLoupe ? 0 : 1)
                     .allowsHitTesting(!suppressStylePanelForLoupe)
@@ -1403,7 +1555,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     .padding(.vertical, 8)
                     .padding(.leading, horizontalLeadingInset)
                     .padding(.trailing, horizontalTrailingInset)
-                    .animation(isCompactLandscape ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)
+                    .animation(usesHorizontalSideDock ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)
             }
         }
         .accessibilityIdentifier("chartPanels")

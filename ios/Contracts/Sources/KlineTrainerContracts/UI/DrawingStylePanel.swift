@@ -26,6 +26,7 @@ struct DrawingStylePanel: View {
     let onSelectTool: (DrawingToolType) -> Void   // D151：类型行工具点击分发
     let onTogglePosition: () -> Void
     var isCompactLandscape: Bool = false
+    var isHorizontalSideDocked: Bool = false
     var compactLandscapeWidth: CGFloat? = nil
 
     @ViewBuilder
@@ -42,12 +43,14 @@ struct DrawingStylePanel: View {
     }
 
     var body: some View {
+        let usesHorizontalSideDock = isCompactLandscape || isHorizontalSideDocked
         VStack(spacing: 0) {
             // 横屏靠左/靠右窄卡固定「类型行在上、参数在下」；竖屏维持 .top/.bottom 上下镜像。
-            if isCompactLandscape || position == .top {
+            if usesHorizontalSideDock || position == .top {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
-                                   isCompactLandscape: isCompactLandscape)
+                                   isCompactLandscape: isCompactLandscape,
+                                   isHorizontalSideDocked: isHorizontalSideDocked)
                 Divider()
                 paramsContent
             } else {
@@ -55,10 +58,11 @@ struct DrawingStylePanel: View {
                 Divider()
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
-                                   isCompactLandscape: isCompactLandscape)
+                                   isCompactLandscape: isCompactLandscape,
+                                   isHorizontalSideDocked: isHorizontalSideDocked)
             }
         }
-        .frame(width: isCompactLandscape ? compactLandscapeWidth : nil, alignment: .leading)
+        .frame(width: usesHorizontalSideDock ? compactLandscapeWidth : nil, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
         // 第一道盾：吞掉落在面板上的点击，不穿透到下层图表（第二道盾 = ChartPanelsContainer 经 refreshShields() 写入的 session.shield）。

@@ -426,13 +426,19 @@ public struct ChartContainerView: UIViewRepresentable {
         ) -> Int {
             let isLargeScreen = view.traitCollection.horizontalSizeClass == .regular
                 && view.traitCollection.verticalSizeClass == .regular
+            let formFactor: SubChartCapacityPolicy.ScreenFormFactor =
+                AppOrientationController.currentDeviceFamily == .padOrDesktop
+                ? .largeTabletOrDesktop
+                : SubChartCapacityPolicy.formFactor(isRegularWidthAndHeight: isLargeScreen)
             let referenceSize = (view.window?.bounds.size).flatMap {
                 ($0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0) ? $0 : nil
             } ?? bounds.size
+            let livePanelHeight = (bounds.height.isFinite && bounds.height > 0) ? bounds.height : nil
             return SubChartCapacityPolicy.maxVisibleSubCharts(
                 paneMode: engine.paneMode,
                 orientation: SubChartCapacityPolicy.orientation(boundsSize: referenceSize),
-                formFactor: SubChartCapacityPolicy.formFactor(isRegularWidthAndHeight: isLargeScreen)
+                formFactor: formFactor,
+                panelHeight: livePanelHeight
             )
         }
 
@@ -572,11 +578,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 previewView.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
                 previewView.paneDisplayMode = engine.paneMode
                 previewView.isPanelActive = (engine.activePanel == self.panel)
-                let maxSubCharts = SubChartCapacityPolicy.maxVisibleSubCharts(
-                    paneMode: engine.paneMode,
-                    orientation: SubChartCapacityPolicy.orientation(boundsSize: view.bounds.size),
-                    formFactor: .compactPhone
-                )
+                let maxSubCharts = self.currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
                 let targetPanelState = (self.panel == .upper) ? preview.upper : preview.lower
                 previewView.renderState = RenderStateBuilder.make(
                     engine: engine,

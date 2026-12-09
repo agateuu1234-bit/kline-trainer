@@ -15,14 +15,23 @@ public struct OrientationMaskOptions: OptionSet, Equatable, Sendable {
     public static let portrait = OrientationMaskOptions(rawValue: 1 << 0)
     public static let landscapeLeft = OrientationMaskOptions(rawValue: 1 << 1)
     public static let landscapeRight = OrientationMaskOptions(rawValue: 1 << 2)
+    public static let portraitUpsideDown = OrientationMaskOptions(rawValue: 1 << 3)
     public static let landscape: OrientationMaskOptions = [.landscapeLeft, .landscapeRight]
     public static let allButUpsideDown: OrientationMaskOptions = [.portrait, .landscapeLeft, .landscapeRight]
+    public static let all: OrientationMaskOptions = [.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight]
+}
+
+/// Device family governing orientation lock policy (decoupled from Split View size classes).
+public enum AppDeviceFamily: Equatable, Sendable {
+    case phone
+    case padOrDesktop
 }
 
 /// Top-level route scope controlling whether landscape orientation is allowed.
 public enum AppOrientationScope: Equatable, Sendable {
     case portraitOnly
     case trainingAllowLandscape
+    case allOrientations
 }
 
 /// User-triggered override inside the training page when toggling portrait/landscape.
@@ -34,12 +43,16 @@ public enum AppOrientationLockPreference: Equatable, Sendable {
 
 /// Maps active app navigation state into an orientation scope.
 public enum AppOrientationPolicy {
-    /// Allows landscape only during an active training session without blocking overlays.
+    /// Allows all 4 orientations on iPad/desktop across all pages; keeps iPhone training-only landscape policy.
     public static func scope(
         isTrainingActive: Bool,
         isAnalyticsPresented: Bool,
-        hasActiveModal: Bool
+        hasActiveModal: Bool,
+        deviceFamily: AppDeviceFamily = .phone
     ) -> AppOrientationScope {
+        if deviceFamily == .padOrDesktop {
+            return .allOrientations
+        }
         guard isTrainingActive, !isAnalyticsPresented, !hasActiveModal else {
             return .portraitOnly
         }
@@ -62,16 +75,20 @@ public struct AppOrientationState: Equatable, Sendable {
 
     /// Supported orientations implied by the current scope and manual override.
     public var supportedOrientations: OrientationMaskOptions {
-        guard scope == .trainingAllowLandscape else {
+        switch scope {
+        case .allOrientations:
+            return .all
+        case .portraitOnly:
             return .portrait
-        }
-        switch manualPreference {
-        case .automatic:
-            return .allButUpsideDown
-        case .forcedLandscape:
-            return .landscape
-        case .forcedPortrait:
-            return .portrait
+        case .trainingAllowLandscape:
+            switch manualPreference {
+            case .automatic:
+                return .allButUpsideDown
+            case .forcedLandscape:
+                return .landscape
+            case .forcedPortrait:
+                return .portrait
+            }
         }
     }
 
@@ -81,7 +98,7 @@ public struct AppOrientationState: Equatable, Sendable {
         let previousScope = scope
         scope = newScope
         manualPreference = .automatic
-        if previousScope == .trainingAllowLandscape, newScope == .portraitOnly {
+        if newScope == .portraitOnly, previousScope != .portraitOnly {
             return .portrait
         }
         return nil
@@ -112,6 +129,16 @@ public final class AppOrientationController {
 
     public var scope: AppOrientationScope { state.scope }
     public var manualPreference: AppOrientationLockPreference { state.manualPreference }
+
+    public static var currentDeviceFamily: AppDeviceFamily {
+        #if targetEnvironment(macCatalyst)
+        return .padOrDesktop
+        #elseif canImport(UIKit)
+        return UIDevice.current.userInterfaceIdiom == .pad ? .padOrDesktop : .phone
+        #else
+        return .phone
+        #endif
+    }
 
     /// Applies the active route's orientation scope and notifies UIKit when scope changes.
     public func apply(scope newScope: AppOrientationScope) {
@@ -155,6 +182,9 @@ public final class AppOrientationController {
 
     /// Returns which horizontal edge carries the hardware Dynamic Island/notch in the active iOS scene.
     public static func currentLandscapeIslandEdge() -> LandscapeDynamicIslandEdge {
+        guard currentDeviceFamily != .padOrDesktop else {
+            return .none
+        }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         switch activeScene?.interfaceOrientation {
@@ -206,6 +236,9 @@ public final class AppOrientationController {
         var mask: UIInterfaceOrientationMask = []
         if options.contains(.portrait) {
             mask.insert(.portrait)
+        }
+        if options.contains(.portraitUpsideDown) {
+            mask.insert(.portraitUpsideDown)
         }
         if options.contains(.landscapeLeft) {
             mask.insert(.landscapeLeft)

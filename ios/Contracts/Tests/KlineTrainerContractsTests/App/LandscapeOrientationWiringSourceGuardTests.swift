@@ -42,12 +42,22 @@ struct LandscapeOrientationWiringSourceGuardTests {
 
     @Test func appTargetAndPbxprojEnableLandscapeStrictlyForIPhoneWithDelegateIsolation() throws {
         let pbxproj = try iosFile("KlineTrainer/KlineTrainer.xcodeproj/project.pbxproj")
-        let expectedIPhone = "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = \"UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight\";"
-        let expectedIPad = "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = \"UIInterfaceOrientationPortrait\";"
+        let expectedIPhone = [
+            "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = \"UIInterfaceOrientationPortrait",
+            "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight\";"
+        ].joined(separator: " ")
+        let expectedIPad = [
+            "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = \"UIInterfaceOrientationPortrait",
+            "UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft",
+            "UIInterfaceOrientationLandscapeRight\";"
+        ].joined(separator: " ")
+        let expectedRequiresFullScreen = "INFOPLIST_KEY_UIRequiresFullScreen = NO;"
         let phoneMatches = pbxproj.components(separatedBy: expectedIPhone).count - 1
         let padMatches = pbxproj.components(separatedBy: expectedIPad).count - 1
+        let fullScreenMatches = pbxproj.components(separatedBy: expectedRequiresFullScreen).count - 1
         #expect(phoneMatches == 2)
         #expect(padMatches == 2)
+        #expect(fullScreenMatches == 2)
 
         let appCode = try iosFile("KlineTrainer/KlineTrainer/KlineTrainerApp.swift")
         #expect(appCode.contains("#if canImport(UIKit) && !targetEnvironment(macCatalyst)"))

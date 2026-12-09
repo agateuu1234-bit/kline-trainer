@@ -100,4 +100,46 @@ struct AppOrientationPolicyTests {
         #expect(state.manualPreference == .automatic)
         #expect(state.supportedOrientations == .portrait)
     }
+
+    @Test func padOrDesktopAlwaysResolvesAllOrientationsAcrossAllStates() {
+        let combinations: [(Bool, Bool, Bool)] = [
+            (false, false, false),
+            (false, false, true),
+            (false, true, false),
+            (false, true, true),
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true)
+        ]
+        for (isTrainingActive, isAnalyticsPresented, hasActiveModal) in combinations {
+            let actual = AppOrientationPolicy.scope(
+                isTrainingActive: isTrainingActive,
+                isAnalyticsPresented: isAnalyticsPresented,
+                hasActiveModal: hasActiveModal,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(actual == .allOrientations)
+        }
+    }
+
+    @Test func allOrientationsStateAllowsAllFourOrientationsAndIgnoresManualToggle() {
+        var state = AppOrientationState()
+        let enterRequested = state.setScope(.allOrientations)
+        #expect(enterRequested == nil)
+        #expect(state.scope == .allOrientations)
+        #expect(state.supportedOrientations == .all)
+        #expect(OrientationMaskOptions.all.contains(.portrait))
+        #expect(OrientationMaskOptions.all.contains(.portraitUpsideDown))
+        #expect(OrientationMaskOptions.all.contains(.landscapeLeft))
+        #expect(OrientationMaskOptions.all.contains(.landscapeRight))
+        #expect(state.requestManualToggle(isCurrentlyLandscape: false) == nil)
+        #expect(state.requestManualToggle(isCurrentlyLandscape: true) == nil)
+        #expect(state.setScope(.allOrientations) == nil)
+
+        let exitRequested = state.setScope(.portraitOnly)
+        #expect(exitRequested == .portrait)
+        #expect(state.scope == .portraitOnly)
+        #expect(state.supportedOrientations == .portrait)
+    }
 }

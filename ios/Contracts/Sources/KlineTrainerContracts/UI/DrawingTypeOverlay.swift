@@ -23,6 +23,11 @@ struct DrawingTypeOverlay: View {
     let onSelectTool: (DrawingToolType) -> Void   // D151：点亮工具退入 `.select`；换工具切换工具并丢 pending
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
     var isCompactLandscape: Bool = false
+    var isHorizontalSideDocked: Bool = false
+
+    private var usesHorizontalSideDock: Bool {
+        isCompactLandscape || isHorizontalSideDocked
+    }
 
     static let row1Tools: [DrawingToolType] = [.horizontal, .trend, .channel, .rect, .polyline, .golden]
     static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler, .text]
@@ -40,16 +45,16 @@ struct DrawingTypeOverlay: View {
                     Spacer()
                 }
                 Button(action: onTogglePosition) {
-                    Image(systemName: isCompactLandscape ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
+                    Image(systemName: usesHorizontalSideDock ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
                         .frame(width: isCompactLandscape ? 32 : 32, height: isCompactLandscape ? 26 : 32)
                         .foregroundStyle(Color.secondary)
                 }
-                .accessibilityLabel(isCompactLandscape ? "切换面板左右位置" : "切换面板位置")
+                .accessibilityLabel(usesHorizontalSideDock ? "切换面板左右位置" : "切换面板位置")
             }
         }
         .padding(.horizontal, isCompactLandscape ? 8 : 10)
         .padding(.vertical, isCompactLandscape ? 4 : 6)
-        .frame(maxWidth: isCompactLandscape ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: usesHorizontalSideDock ? nil : .infinity, alignment: .leading)
     }
 
     @ViewBuilder

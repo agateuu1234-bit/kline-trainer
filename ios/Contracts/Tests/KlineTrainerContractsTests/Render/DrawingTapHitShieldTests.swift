@@ -873,7 +873,7 @@ extension DrawingTapHitShieldTests {
         #expect(tv.contains(".task(id: stylePanelVisible) { refreshShields() }"),
                 "缺 .task(id: stylePanelVisible) —— 几何不变时切面板可见性会永久卡 .pending")
         #expect(tv.contains(".id(stylePanelShieldIdentity)")
-                && tv.contains("isCompactLandscape ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)"),
+                && tv.contains("usesHorizontalSideDock ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)"),
                 "缺 .id(stylePanelShieldIdentity) —— GeometryReader 仅原点改变时可能不重测导致旧半区残留盾")
         #expect(tv.contains(".onGeometryChange(for: CGRect.self)"),
                 "缺 .onGeometryChange(for: CGRect.self) —— 样式面板在 chart 坐标系内平移未触发盾重算")

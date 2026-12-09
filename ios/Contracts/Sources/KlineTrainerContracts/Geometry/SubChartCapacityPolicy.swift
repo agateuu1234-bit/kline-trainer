@@ -16,15 +16,23 @@ public enum SubChartCapacityPolicy {
     public static let phonePortraitDualOrLandscapeMax = 2
     public static let fullCapacityMax = 4
 
-    /// 按屏幕形态、方向与单双屏决定当前最多渲染的副图槽位数。
+    /// 按屏幕形态、方向、面板高度与单双屏决定当前最多渲染的副图槽位数。
     public static func maxVisibleSubCharts(
         paneMode: PaneDisplayMode,
         orientation: ScreenOrientation = .portrait,
-        formFactor: ScreenFormFactor = .compactPhone
+        formFactor: ScreenFormFactor = .compactPhone,
+        panelHeight: CGFloat? = nil
     ) -> Int {
         switch formFactor {
         case .largeTabletOrDesktop:
-            return fullCapacityMax
+            guard let panelHeight, panelHeight.isFinite else {
+                return fullCapacityMax
+            }
+            if panelHeight >= 300 { return 4 }
+            if panelHeight >= 230 { return 3 }
+            if panelHeight >= 160 { return 2 }
+            if panelHeight >= 110 { return 1 }
+            return 0
         case .compactPhone:
             switch paneMode {
             case .single:

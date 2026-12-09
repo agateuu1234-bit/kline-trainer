@@ -108,7 +108,14 @@ public final class KLineView: UIView {
         // （touches 只含**本次新增**的那些，第二指落下时它也是 1）。
         let total = event?.allTouches?.count ?? touches.count
         if total == 1, let t = touches.first {
-            onTouchDown?(t.location(in: self))       // 本面板局部坐标（D134e 的坐标空间契约）
+            let touchKind: ChartTouchKind = switch t.type {
+            case .direct: .direct
+            case .pencil: .pencil
+            default: .indirect
+            }
+            if ChartPencilGesturePolicy.acceptsSingleTouchCandidate(touchKind) {
+                onTouchDown?(t.location(in: self))       // 本面板局部坐标（D134e 的坐标空间契约）
+            }
         } else {
             onMultiTouchBegan?()
         }
@@ -153,6 +160,7 @@ public final class KLineView: UIView {
         // 只覆写了 `touchesBegan` 一个方法，`:40` 的分支判据早已按 `total != 1` 写好、只是此前够
         // 不到——打开开关即可让它真正接住。
         isMultipleTouchEnabled = true
+        addInteraction(UIScribbleInteraction(delegate: self))
         // 顺位9：trait 的 userInterfaceStyle 变化（系统切暗/亮，或 WindowAppearanceBridge 改 display_mode）→ 重绘。
         // 用「系统传入实例」重载 (view, previousTrait)，零 self 捕获，无 retain cycle（勿改成捕获 self）。
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: KLineView, _: UITraitCollection) in
@@ -270,6 +278,12 @@ public final class KLineView: UIView {
                                selectedNodeIndex: renderState.pendingSelectedNodeIndex)
         }
         drawCrosshair(ctx: ctx, at: renderState.crosshairPoint, viewport: renderState.viewport)
+    }
+}
+
+extension KLineView: UIScribbleInteractionDelegate {
+    public func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
+        ChartPencilGesturePolicy.shouldBeginScribbleOnCanvas
     }
 }
 

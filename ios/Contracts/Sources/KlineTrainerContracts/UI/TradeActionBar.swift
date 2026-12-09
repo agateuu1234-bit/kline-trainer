@@ -60,6 +60,7 @@ struct TradeActionBar: View {
     let sellEnabled: Bool
     let holdLabel: String           // "持有" / "观察"
     var isCompactLandscape: Bool = false
+    var isSpaciousWidth: Bool = false
     var landscapeHandedness: LandscapeHandedness = .rightHanded
     var onToggleLandscapeHandedness: (() -> Void)? = nil
     var horizontalSafeLeading: CGFloat = 0
@@ -98,6 +99,7 @@ struct TradeActionBar: View {
         .font(.system(size: 14).weight(.semibold))
         .padding(.horizontal, 16)
         .padding(.vertical, 6)        // ≈ 原始高度 → 图区不压缩、不盖 MACD
+        .frame(maxWidth: isSpaciousWidth ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         // 与 DrawingBottomBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
         .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
