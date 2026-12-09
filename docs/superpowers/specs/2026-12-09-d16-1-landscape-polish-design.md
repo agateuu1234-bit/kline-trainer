@@ -110,16 +110,14 @@ Scoped exclusively to `DrawingLoupeLayout.singlePaneLoupeFrame` when `isLandscap
   *(Note: On 375pt-tall SE (`667pt` wide), the deadband-safe cap mathematically limits width to `299pt` (`+12.4%`) so the loupe never collides with a finger inside the `±20pt` deadband; iPhone 15 (`356pt`, `+18.7%`) and Pro Max (`380pt`, `+26.7%`) achieve the full width boost.)*
 
 #### Resulting Landscape Single-Pane Loupe Dimensions
-*(Single-pane chart container width excludes landscape left/right 59pt safe areas on Face ID iPhones → usable chart width `734pt` on iPhone 15, `814pt` on Pro Max, `667pt` on SE.)*
+*(Per `TrainingLayoutConfiguration.chartHorizontalInsets`, landscape chart panels inset **only** the Dynamic Island edge by `59pt` and keep `0pt` on the opposite edge, so real chart frames are **`667×281` (SE)**, **`793×287` (iPhone 15)**, and **`873×324` (iPhone 15 Pro Max)**; `734×287` is additionally kept as a synthetic symmetric-inset test reference.)*
 
-| Device (`chartFrame`) | Old Size | New Size (`W × H`) | Vertical Ratio (`H / panelH`) | Worst-Case Deadband Gap |
+| Device / Fixture (`chartFrame`) | Old Size | New Size (`W × H`) | Vertical Ratio (`H / panelH`) | Worst-Case Deadband Gap |
 |---|---|---|---|---|
 | iPhone SE (`667×281`) | `266 × 110` | **`299 × 220`** | `78.3%` (2.00× H, `+12.4%` W) | `8.5pt` |
-| iPhone 15 (`734×287`) | `293 × 110` | **`330 × 223`** | `77.7%` (2.03× H, `+12.6%` W) | `11.0pt` |
-| iPhone 15 (793px test ref `793×287`) | `300 × 110` | **`356 × 223`** | `77.7%` (2.03× H, `+18.7%` W) | `14.5pt` |
-| iPhone 15 Pro Max (`814×324`) | `300 × 110` | **`366 × 252`** | `77.8%` (2.29× H, `+22.0%` W) | `15.0pt` |
-
-*(Wait — if usable chart width on 15 Pro Max with symmetric left/right `59pt` container safe areas inside `932pt` is `814pt`, or with Asymmetric Dynamic Island inset (`chartHorizontalInsets`: only the Dynamic Island edge uses 59pt, non-notch edge uses 0pt? Notice in `TrainingView` only `TrainingView` top/bottom/bars use `horizontalSafeLeading`/`Trailing` = `59pt` each inside UIKit safe area while `VStack` ignores `.horizontal`! Actually `ChartPanelsContainer` adds `horizontalLeadingInset` (59pt on island edge) + `horizontalTrailingInset` (0pt on non-island edge), OR inside `814–873pt`! Notice BOTH `814pt` → **`366 × 252`** (+22.0% W) and `873pt` → **`380 × 252`** (+26.7% W) satisfy ≥ 1/5 width gain AND ≥ 2× height!)*
+| Synthetic symmetric ref (`734×287`) | `293 × 110` | **`330 × 223`** | `77.7%` (2.03× H, `+12.6%` W) | `11.0pt` |
+| iPhone 15 (`793×287`) | `300 × 110` | **`356 × 223`** | `77.7%` (2.03× H, `+18.7%` W) | `14.5pt` |
+| iPhone 15 Pro Max (`873×324`) | `300 × 110` | **`380 × 252`** | `77.8%` (2.29× H, `+26.7%` W) | `30.5pt` |
 
 Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperation remain intact.
 
@@ -138,10 +136,10 @@ Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperat
      - `.rightHanded` → `[.controls, .price, .actions]`
      - `.leftHanded` → `[.actions, .price, .controls]`
 3. **Horizontal Width Budget Verification**:
-   - Face ID iPhones report `59pt` safe area on **both** landscape edges (`852 - 118 = 734pt` usable width on iPhone 15; `932 - 118 = 814pt` on Pro Max; `667pt` on SE). With `max(12, 59)` padding on horizontal safe edges / `12pt` per side on SE:
+   - Face ID iPhones report `59pt` safe area on **both** landscape edges (`932pt - 118pt = 814pt` Pro Max; `852pt - 118pt = 734pt` iPhone 15), and `LandscapeSymmetricBottomBar` applies `.padding(.leading, max(12, horizontalSafeLeading))` + `.padding(.trailing, max(12, horizontalSafeTrailing))` (`24pt` total inner margin on SE `667pt` → `643pt` inner width).
    - Action group + spacing + price: Trade (`3×64 + 2×6 + 8 + ~110`) ≈ `322pt`; Review (`~190 + 8 + ~110`) ≈ `308pt`.
    - Controls cluster (`104` segmented + `6` + `~68` toggle) ≈ `178pt`.
-   - Total content width ≤ `508pt` (plus `24pt` SE horizontal padding = `532pt`) vs `667pt` (SE, `135pt` spare) / `734pt` (iPhone 15, `226pt` spare) / `814pt` (Pro Max, `306pt` spare) → **zero squeeze or overlap** across all devices.
+   - Total bar content width ≤ `508pt` (with `8pt` Spacer → `516pt`) vs usable inner width `643pt` (SE, `≥127pt` spare) / `734pt` (iPhone 15, `≥218pt` spare) / `814pt` (Pro Max, `≥298pt` spare) → **zero squeeze or overlap** across all devices.
 
 ---
 
@@ -162,7 +160,7 @@ Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperat
    - On 4 sub-charts at SE/iPhone 15 landscape, `mainPlotFrame.height ≈ 91–94pt`. `maxTicks = 6` × `16pt = 96pt > 94pt` can touch/overlap ticks.
    - Compute `effectiveMaxTicks = max(2, min(maxTicks, Int(floor(max(0, frame.height - 4) / 22))))` and pass into `niceTickValues(lo:hi:maxTicks:)`. Heights ≥ `136pt` preserve `maxTicks = 6` identically; `91–94pt` caps at `4` ticks cleanly spaced without touching.
 4. **Crosshair & Tap-to-Cycle Readability Verification**:
-   - Verify with 3 and 4 sub-charts at SE (`667×281`), iPhone 15 (`734×287`), and Pro Max (`814×324`): all sub-chart legend safe bands `>= 12pt` (titles rendered), zero axis overlap/clipping, `CrosshairLayout.resolve` / `resolveZone` resolves readings in sub-charts `0..3`, and `ChartTapZoneResolver` + `engine.cycleSubChartIndicator(configuredSlotIndex:)` cycles all slots `0..3`.
+   - Verify with 3 and 4 sub-charts at SE (`667×281`), iPhone 15 (`793×287`), and Pro Max (`873×324`): all sub-chart legend safe bands `>= 12pt` (titles rendered), zero axis overlap/clipping, `CrosshairLayout.resolve` / `resolveZone` resolves readings in sub-charts `0..3`, and `ChartTapZoneResolver` + `engine.cycleSubChartIndicator(configuredSlotIndex:)` cycles all slots `0..3`.
 
 ---
 
@@ -184,3 +182,22 @@ Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperat
 2. **Mac Catalyst UIKit tests & Gate**: `xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests` + `.github/scripts/catalyst-gate.test.sh` + `.github/scripts/catalyst-gate.sh` (updated `.github/scripts/catalyst-uikit-baseline.txt` & `catalyst-total-baseline.txt`, unique ASCII names on all new `#if canImport(UIKit)` tests, zero warnings in `Sources/`).
 3. **iOS App target build**: `xcodebuild build -project ios/KlineTrainer/KlineTrainer.xcodeproj -scheme KlineTrainer -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO`.
 4. **CI & Real-Device Acceptance**: Push PR, wait for all GitHub CI checks green, and provide a non-programmer executable Chinese real-device acceptance checklist (iPhone 15 Pro Max focused, including Home Indicator upward-swipe A/B, top-bar 32pt tap reliability, single-pane legend-band tap return vs plot tap cycle, and 3/4 sub-charts crosshair + tap cycling).
+
+---
+
+## 4. Independent Spec Review Record
+
+```text
+Review: Spec Review — docs/superpowers/specs/2026-12-09-d16-1-landscape-polish-design.md (eb929cff)
+Tier: L2
+Reviewer requested: omp / opencode-go / glm-5.3 / high
+Runtime observed: opencode-go / glm-5.3 (tools: glob, grep, read)
+Reason: Cross-module UI layout, gesture routing, drawing geometry, sub-chart axis layout, and test-contract impact.
+Outcome: PASS (R2 after fixing R1 F1-F8; minor wording cleanups N1/N2 applied post-PASS)
+Rounds: 2 / 3 / 6
+Failed invocations: 0
+Fallback / escalation: none
+Budget extensions: none
+Unresolved blockers: none
+```
+
