@@ -132,4 +132,86 @@ struct PeriodSwipeTransitionLayoutTests {
             #expect(downSingle.startOriginY + downSingle.slideDeltaY + downSingle.slots[0].y == 0)
         }
     }
+
+    @Test("boundaryBounceDistance produces clamped signed bounce distance respecting height and velocity")
+    func boundaryBounceDistanceSizingAndSign() {
+        let lowUp = PeriodSwipeTransitionLayout.boundaryBounceDistance(
+            swipe: .up, velocityY: -100, containerHeight: 600
+        )
+        let highUp = PeriodSwipeTransitionLayout.boundaryBounceDistance(
+            swipe: .up, velocityY: -2200, containerHeight: 600
+        )
+        #expect(lowUp < 0)
+        #expect(abs(lowUp) >= PeriodSwipeTransitionLayout.minBounceOffset)
+        #expect(abs(highUp) <= PeriodSwipeTransitionLayout.maxBounceOffset)
+        #expect(abs(highUp) >= abs(lowUp))
+
+        let down = PeriodSwipeTransitionLayout.boundaryBounceDistance(
+            swipe: .down, velocityY: 900, containerHeight: 600
+        )
+        #expect(down > 0)
+        #expect(down >= PeriodSwipeTransitionLayout.minBounceOffset)
+        #expect(down <= PeriodSwipeTransitionLayout.maxBounceOffset)
+
+        let compact = PeriodSwipeTransitionLayout.boundaryBounceDistance(
+            swipe: .down, velocityY: 2000, containerHeight: 40
+        )
+        #expect(compact > 0 && compact <= 40 * 0.25)
+
+        #expect(PeriodSwipeTransitionLayout.boundaryBounceDistance(swipe: .up, velocityY: 0, containerHeight: 0) == 0)
+        #expect(PeriodSwipeTransitionLayout.boundaryBounceDistance(swipe: .up, velocityY: .nan, containerHeight: 300) < 0)
+    }
+
+    @Test("makeBoundaryBounceSpec supports dual and single modes and guards ReduceMotion or invalid bounds")
+    func makeBoundaryBounceSpecDualSingleAndGuards() {
+        let dualUp = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
+            paneMode: .dual, swipe: .up,
+            upperHeight: 299.5, lowerHeight: 300.0, dividerHeight: 0.5,
+            reduceMotion: false, velocityY: -900
+        )
+        #expect(dualUp != nil)
+        if let dualUp {
+            #expect(dualUp.slots.map(\.role) == [.currentUpper, .currentLower])
+            #expect(dualUp.slots[0].y == 0)
+            #expect(dualUp.slots[0].height == 299.5)
+            #expect(dualUp.slots[1].y == 300.0)
+            #expect(dualUp.slots[1].height == 300.0)
+            #expect(dualUp.dividerOffsetsY == [299.5])
+            #expect(dualUp.stripHeight == 600.0)
+            #expect(dualUp.bounceDeltaY < 0)
+            #expect(dualUp.duration == PeriodSwipeTransitionLayout.defaultBounceDuration)
+        }
+
+        let singleDown = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
+            paneMode: .single(.lower), swipe: .down,
+            upperHeight: 0, lowerHeight: 540, dividerHeight: 1,
+            reduceMotion: false, velocityY: 600
+        )
+        #expect(singleDown != nil)
+        if let singleDown {
+            #expect(singleDown.slots.map(\.role) == [.currentSingle])
+            #expect(singleDown.slots[0].y == 0)
+            #expect(singleDown.slots[0].height == 540)
+            #expect(singleDown.dividerOffsetsY.isEmpty)
+            #expect(singleDown.dividerHeight == 0)
+            #expect(singleDown.stripHeight == 540)
+            #expect(singleDown.bounceDeltaY > 0)
+        }
+
+        #expect(PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
+            paneMode: .dual, swipe: .up,
+            upperHeight: 300, lowerHeight: 300, dividerHeight: 0.5,
+            reduceMotion: true, velocityY: -900
+        ) == nil)
+        #expect(PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
+            paneMode: .dual, swipe: .up,
+            upperHeight: 0, lowerHeight: 300, dividerHeight: 0.5,
+            reduceMotion: false, velocityY: -900
+        ) == nil)
+        #expect(PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
+            paneMode: .single(.upper), swipe: .down,
+            upperHeight: 0, lowerHeight: 500, dividerHeight: 0.5,
+            reduceMotion: false, velocityY: 900
+        ) == nil)
+    }
 }

@@ -108,15 +108,22 @@ struct PeriodSwipeTransitionUIKitTests {
             return makeDummySnapshot(color: .orange, size: CGSize(width: 390, height: 300))
         }
 
-        // At smallest boundary (.m3 / .m15), swipe down must skip snapshots and create no strip
+        // At smallest boundary (.m3 / .m15), swipe down triggers boundary bounce without switching period or capturing post snapshots
         while controller.canStep(direction: .toSmaller, engine: engine) {
             engine.switchPeriodCombo(direction: .toSmaller)
         }
+        let minPair = (engine.upperPanel.period, engine.lowerPanel.period)
         controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 500)
-        #expect(preCaptures == 0)
+        #expect((engine.upperPanel.period, engine.lowerPanel.period) == minPair)
+        #expect(preCaptures == 2)
         #expect(postCaptures == 0)
-        #expect(controller.isAnimating == false)
+        #expect(controller.isAnimating == true)
+        #expect(controller.activeBoundaryBounceSpec != nil)
+        #expect(hostView.activeBounceContentViewForTesting != nil)
+        controller.cancelTransition()
         #expect(hostView.subviews.isEmpty)
+        preCaptures = 0
+        postCaptures = 0
 
         // Move back to (.m15, .m60) so both .up and .down are switchable
         engine.switchPeriodCombo(direction: .toLarger)
@@ -416,6 +423,171 @@ struct PeriodSwipeTransitionUIKitTests {
         bridge.unregister(panel: .upper, owner: ownerB)
         bridge.forwardTap(to: .upper, point: CGPoint(x: 10, y: 10))
         #expect(tappedByB == 1)
+    }
+
+    @Test("Boundary bounce animates dual/single borders with opaque backdrop, preserves D31 session, respects ReduceMotion, and emits zero @Observable invalidations")
+    func boundaryBounceDualSingleReduceMotionD31AndZeroInvalidations() throws {
+        let engine = makeMultiPeriodEngine()
+        var reduceMotion = false
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { reduceMotion })
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        controller.attachHostView(hostView)
+
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .blue, size: CGSize(width: 390, height: 299.5))
+        }
+        controller.registerPreSwitchSnapshotProvider(for: .lower) {
+            makeDummySnapshot(color: .green, size: CGSize(width: 390, height: 300))
+        }
+
+        // Observe controller to confirm zero @Observable invalidations during bounce
+        let bounceObserved = FlagBox()
+        withObservationTracking {
+            _ = controller.isAnimating
+            _ = controller.activeBoundaryBounceSpec
+        } onChange: {
+            bounceObserved.trigger()
+        }
+
+        // 1) Dual max boundary (.m60 / .daily), swipe .up -> bounceDeltaY < 0, Keyframe animation attached, opaque backdrop
+        while controller.canStep(direction: .toLarger, engine: engine) {
+            engine.switchPeriodCombo(direction: .toLarger)
+        }
+        // Enter drawing tool mode to confirm D31 drawing session is completely untouched by boundary bounce
+        engine.recordRenderBounds(CGRect(x: 0, y: 0, width: 390, height: 300), panel: .upper)
+        engine.recordRenderBounds(CGRect(x: 0, y: 0, width: 390, height: 300), panel: .lower)
+        engine.beginDrawingSession(tool: .trend)
+        engine.setActivePanel(.upper)
+        #expect(engine.drawingSession.drawingModeActive == true)
+        #expect(engine.drawingSession.activeDrawingTool == .trend)
+        #expect(engine.activePanel == .upper)
+
+        let maxRevBefore = engine.periodStateRevision
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -1200)
+        #expect(engine.periodStateRevision == maxRevBefore)
+        #expect(engine.drawingSession.drawingModeActive == true)
+        #expect(engine.drawingSession.activeDrawingTool == .trend)
+        #expect(engine.activePanel == .upper)
+        #expect(controller.isAnimating == true)
+        let dualSpec = try #require(controller.activeBoundaryBounceSpec)
+        #expect(dualSpec.bounceDeltaY < 0)
+        let dualBackdrop = try #require(hostView.activeStripViewForTesting)
+        #expect(dualBackdrop.isOpaque == true)
+        #expect(dualBackdrop.backgroundColor != nil && dualBackdrop.backgroundColor != .clear)
+        let dualContent = try #require(hostView.activeBounceContentViewForTesting)
+        #expect(dualContent.layer.animation(forKey: "periodBoundaryBounce") is CAKeyframeAnimation)
+
+        // Stale token completion does NOT clear active animation after generation advances
+        let staleToken = controller.generation
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -800)
+        let freshToken = controller.generation
+        #expect(freshToken != staleToken)
+        controller.completeTransition(forToken: staleToken)
+        #expect(controller.isAnimating == true)
+        #expect(hostView.activeBounceContentViewForTesting != nil)
+
+        controller.completeTransition(forToken: freshToken)
+        #expect(controller.isAnimating == false)
+        #expect(controller.activeBoundaryBounceSpec == nil)
+        #expect(hostView.subviews.isEmpty)
+
+        // 2) Single pane min boundary (.m3), swipe .down -> bounceDeltaY > 0
+        while controller.canStep(direction: .toSmaller, engine: engine) {
+            engine.switchPeriodCombo(direction: .toSmaller)
+        }
+        _ = engine.togglePaneMode(for: .upper)
+        #expect(engine.paneMode == .single(.upper))
+        controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 900)
+        let singleSpec = try #require(controller.activeBoundaryBounceSpec)
+        #expect(singleSpec.slots.map(\.role) == [.currentSingle])
+        #expect(singleSpec.bounceDeltaY > 0)
+        #expect(controller.isAnimating == true)
+        controller.cancelTransition()
+        #expect(controller.isAnimating == false)
+        #expect(hostView.subviews.isEmpty)
+
+        // 3) Reduce Motion enabled at boundary -> no strip / no bounce / no period change
+        reduceMotion = true
+        let revBeforeRM = engine.periodStateRevision
+        controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 900)
+        #expect(engine.periodStateRevision == revBeforeRM)
+        #expect(controller.isAnimating == false)
+        #expect(controller.activeBoundaryBounceSpec == nil)
+        #expect(hostView.subviews.isEmpty)
+        #expect(bounceObserved.isTriggered == false)
+    }
+
+    @Test("Dual swipe controller + KLineView renderState parity preserves surviving period zoom and scrolled offset")
+    func dualSwipeRenderStateParityPreservesSurvivingPeriodViewport() {
+        let count = 200
+        func makeSeries(period: Period) -> [KLineCandle] {
+            (0..<count).map { i in
+                KLineCandle(
+                    period: period, datetime: Int64(i) * 180,
+                    open: 10, high: 11, low: 9, close: 10 + Double(i) * 0.05,
+                    volume: 100, amount: nil, ma66: nil,
+                    bollUpper: nil, bollMid: nil, bollLower: nil,
+                    macdDiff: nil, macdDea: nil, macdBar: nil,
+                    globalIndex: i, endGlobalIndex: i
+                )
+            }
+        }
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: count - 1),
+            allCandles: [
+                .m3: makeSeries(period: .m3),
+                .m15: makeSeries(period: .m15),
+                .m60: makeSeries(period: .m60),
+                .daily: makeSeries(period: .daily)
+            ],
+            maxTick: count - 1,
+            initialTick: count - 1,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m15,
+            initialLowerPeriod: .m60,
+            initialSessionPeriodOrder: [.m3, .m15, .m60, .daily]
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 300)
+        engine.recordRenderBounds(bounds, panel: .upper)
+        engine.recordRenderBounds(bounds, panel: .lower)
+
+        // Zoom lower (.m60) to 44 and scroll into history
+        engine.applyPinch(scale: 1.0, focusX: 195, phase: .began, panel: .lower)
+        engine.applyPinch(scale: 80.0 / 44.0, focusX: 195, phase: .changed, panel: .lower)
+        engine.applyPinch(scale: 80.0 / 44.0, focusX: 195, phase: .ended, panel: .lower)
+        engine.beginPan(panel: .lower)
+        engine.applyPanOffset(deltaPixels: 140, renderBounds: bounds, panel: .lower)
+        engine.endPan(velocity: 0, panel: .lower)
+
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 601))
+        controller.attachHostView(hostView)
+
+        let upperView = KLineView(frame: bounds)
+        let lowerView = KLineView(frame: bounds)
+        let upperCoord = ChartContainerView.Coordinator(panel: .upper, engine: engine)
+        let lowerCoord = ChartContainerView.Coordinator(panel: .lower, engine: engine)
+        upperCoord.attach(to: upperView)
+        lowerCoord.attach(to: lowerView)
+        upperCoord.sync(panel: .upper, engine: engine, view: upperView, periodSwipeController: controller)
+        lowerCoord.sync(panel: .lower, engine: engine, view: lowerView, periodSwipeController: controller)
+        upperCoord.rebuildRenderState(bounds: bounds)
+        lowerCoord.rebuildRenderState(bounds: bounds)
+
+        let preLowerState = lowerView.renderState
+        #expect(preLowerState.panel.period == .m60)
+        #expect(preLowerState.panel.visibleCount == 44)
+        #expect(preLowerState.panel.offset > 0)
+
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -700)
+
+        let postUpperState = upperView.renderState
+        #expect(postUpperState.panel.period == .m60)
+        #expect(postUpperState.panel.visibleCount == preLowerState.panel.visibleCount)
+        #expect(abs(postUpperState.panel.offset - preLowerState.panel.offset) < 1e-6)
+        #expect(postUpperState.visibleCandles.map(\.datetime) == preLowerState.visibleCandles.map(\.datetime))
+        controller.cancelTransition()
     }
 }
 #endif

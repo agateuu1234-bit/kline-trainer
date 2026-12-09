@@ -193,5 +193,12 @@ struct UIChartPaletteTests {
         #expect(abs(dr - 0.10) < 0.02)
         #expect(abs(lr - 0.98) < 0.02)
     }
+
+    @Test("uiUserInterfaceStyle 映射：.light→.light / .dark→.dark / .system→.unspecified")
+    func uiUserInterfaceStyleMapping() {
+        #expect(uiUserInterfaceStyle(for: .light) == .light)
+        #expect(uiUserInterfaceStyle(for: .dark) == .dark)
+        #expect(uiUserInterfaceStyle(for: .system) == .unspecified)
+    }
 }
 #endif

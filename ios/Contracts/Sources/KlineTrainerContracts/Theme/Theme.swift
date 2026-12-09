@@ -193,4 +193,68 @@ public struct UIChartPalette: Sendable {
         scheme == .dark ? dark : light
     }
 }
+
+/// 将用户设置 `DisplayMode` 映射为 UIKit `UIUserInterfaceStyle`（`.system` → `.unspecified` 以恢复系统外观继承）。
+public func uiUserInterfaceStyle(for mode: DisplayMode) -> UIUserInterfaceStyle {
+    switch mode {
+    case .light:  return .light
+    case .dark:   return .dark
+    case .system: return .unspecified
+    }
+}
+
+/// 抽象窗口外观同步目标，便于在不实例化 `UIWindow(frame:)`（Catalyst SPM 测试宿主无 `NSApplication`）下验证窗口与控制器样式清理逻辑。
+@MainActor
+internal protocol AppearanceWindowTarget: AnyObject {
+    var overrideUserInterfaceStyle: UIUserInterfaceStyle { get set }
+    var rootViewController: UIViewController? { get }
+}
+
+extension UIWindow: AppearanceWindowTarget {}
+
+/// 窗口级外观同步器：直接驱动 `UIWindow.overrideUserInterfaceStyle` 并清除已呈现控制器残留的显式覆盖，
+/// 避免 SwiftUI `.preferredColorScheme(nil)` 从 `.dark` 切回 `.system` 时在已打开 sheet 上残留暗色。
+@MainActor
+public enum WindowAppearanceApplier {
+    public static func apply(displayMode: DisplayMode, to window: UIWindow) {
+        var targetWindows: [UIWindow] = [window]
+        if let sceneWindows = window.windowScene?.windows {
+            for candidate in sceneWindows where candidate !== window {
+                targetWindows.append(candidate)
+            }
+        }
+        apply(displayMode: displayMode, to: targetWindows)
+    }
+
+    internal static func apply(displayMode: DisplayMode, to targets: [any AppearanceWindowTarget]) {
+        let targetStyle = uiUserInterfaceStyle(for: displayMode)
+        var visited = Set<ObjectIdentifier>()
+        for target in targets {
+            if target.overrideUserInterfaceStyle != targetStyle {
+                target.overrideUserInterfaceStyle = targetStyle
+            }
+            if let root = target.rootViewController {
+                clearStaleOverrides(from: root, visited: &visited)
+            }
+        }
+    }
+
+    private static func clearStaleOverrides(
+        from root: UIViewController,
+        visited: inout Set<ObjectIdentifier>
+    ) {
+        var stack: [UIViewController] = [root]
+        while let vc = stack.popLast() {
+            let id = ObjectIdentifier(vc)
+            guard visited.insert(id).inserted else { continue }
+            if vc.overrideUserInterfaceStyle != .unspecified {
+                vc.overrideUserInterfaceStyle = .unspecified
+            }
+            if let presented = vc.presentedViewController {
+                stack.append(presented)
+            }
+            stack.append(contentsOf: vc.children)
+        }
+    }
+}
 #endif

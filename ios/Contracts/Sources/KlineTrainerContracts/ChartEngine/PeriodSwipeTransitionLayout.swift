@@ -11,6 +11,9 @@ public enum PeriodConveyorSlotRole: Equatable, Sendable {
     case newUpper
     case newLower
     case newSingle
+    case currentUpper
+    case currentLower
+    case currentSingle
 }
 
 public struct PeriodConveyorSlotFrame: Equatable, Sendable {
@@ -53,6 +56,31 @@ public struct PeriodConveyorStripSpec: Equatable, Sendable {
     }
 }
 
+public struct PeriodBoundaryBounceSpec: Equatable, Sendable {
+    public let slots: [PeriodConveyorSlotFrame]
+    public let dividerOffsetsY: [CGFloat]
+    public let dividerHeight: CGFloat
+    public let stripHeight: CGFloat
+    public let bounceDeltaY: CGFloat
+    public let duration: TimeInterval
+
+    public init(
+        slots: [PeriodConveyorSlotFrame],
+        dividerOffsetsY: [CGFloat],
+        dividerHeight: CGFloat,
+        stripHeight: CGFloat,
+        bounceDeltaY: CGFloat,
+        duration: TimeInterval
+    ) {
+        self.slots = slots
+        self.dividerOffsetsY = dividerOffsetsY
+        self.dividerHeight = dividerHeight
+        self.stripHeight = stripHeight
+        self.bounceDeltaY = bounceDeltaY
+        self.duration = duration
+    }
+}
+
 public struct PeriodTimingControlPoints: Equatable, Sendable {
     public let c1x: Float
     public let c1y: Float
@@ -69,6 +97,9 @@ public struct PeriodTimingControlPoints: Equatable, Sendable {
 
 public enum PeriodSwipeTransitionLayout {
     public static let defaultDuration: TimeInterval = 0.165
+    public static let defaultBounceDuration: TimeInterval = 0.24
+    public static let minBounceOffset: CGFloat = 14
+    public static let maxBounceOffset: CGFloat = 32
     public static let timingControlPoints = PeriodTimingControlPoints(c1x: 0.25, c1y: 0.46, c2x: 0.45, c2y: 0.94)
 
     public static func transitionDuration(velocityY: CGFloat = 0) -> TimeInterval {
@@ -77,6 +108,76 @@ public enum PeriodSwipeTransitionLayout {
         guard absV > 800 else { return defaultDuration }
         let velocityBoost = min(0.020, (absV - 800) / 40_000.0)
         return min(0.170, max(0.145, defaultDuration - velocityBoost))
+    }
+
+    public static func boundaryBounceDistance(
+        swipe: SwipeDirection,
+        velocityY: CGFloat = 0,
+        containerHeight: CGFloat
+    ) -> CGFloat {
+        guard containerHeight.isFinite, containerHeight > 0 else { return 0 }
+        let safeVelocity = velocityY.isFinite ? abs(velocityY) : 0
+        let t = min(1, max(0, (safeVelocity - 300) / 1_400))
+        let preferred = minBounceOffset + t * (maxBounceOffset - minBounceOffset)
+        let capped = min(preferred, containerHeight * 0.25)
+        guard capped > 0 else { return 0 }
+        return swipe == .up ? -capped : capped
+    }
+
+    public static func makeBoundaryBounceSpec(
+        paneMode: PaneDisplayMode,
+        swipe: SwipeDirection,
+        upperHeight: CGFloat,
+        lowerHeight: CGFloat,
+        dividerHeight: CGFloat,
+        reduceMotion: Bool,
+        velocityY: CGFloat = 0
+    ) -> PeriodBoundaryBounceSpec? {
+        guard !reduceMotion else { return nil }
+        let safeDivider = (dividerHeight.isFinite && dividerHeight >= 0) ? dividerHeight : 0
+        switch paneMode {
+        case .dual:
+            guard upperHeight.isFinite, upperHeight > 0, lowerHeight.isFinite, lowerHeight > 0 else {
+                return nil
+            }
+            let stripHeight = upperHeight + safeDivider + lowerHeight
+            let deltaY = boundaryBounceDistance(
+                swipe: swipe,
+                velocityY: velocityY,
+                containerHeight: stripHeight
+            )
+            guard deltaY != 0 else { return nil }
+            return PeriodBoundaryBounceSpec(
+                slots: [
+                    PeriodConveyorSlotFrame(role: .currentUpper, y: 0, height: upperHeight),
+                    PeriodConveyorSlotFrame(role: .currentLower, y: upperHeight + safeDivider, height: lowerHeight)
+                ],
+                dividerOffsetsY: safeDivider > 0 ? [upperHeight] : [],
+                dividerHeight: safeDivider,
+                stripHeight: stripHeight,
+                bounceDeltaY: deltaY,
+                duration: defaultBounceDuration
+            )
+        case .single(let visible):
+            let panelHeight = (visible == .upper) ? upperHeight : lowerHeight
+            guard panelHeight.isFinite, panelHeight > 0 else { return nil }
+            let deltaY = boundaryBounceDistance(
+                swipe: swipe,
+                velocityY: velocityY,
+                containerHeight: panelHeight
+            )
+            guard deltaY != 0 else { return nil }
+            return PeriodBoundaryBounceSpec(
+                slots: [
+                    PeriodConveyorSlotFrame(role: .currentSingle, y: 0, height: panelHeight)
+                ],
+                dividerOffsetsY: [],
+                dividerHeight: 0,
+                stripHeight: panelHeight,
+                bounceDeltaY: deltaY,
+                duration: defaultBounceDuration
+            )
+        }
     }
 
     public static func makeStripSpec(
