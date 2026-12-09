@@ -347,8 +347,8 @@ struct DrawingBottomBarHeightTests {
                         holdLabel: "持有",
                         isCompactLandscape: true,
                         landscapeHandedness: handedness,
-                        bottomSafeInset: 12,
                         onToggleLandscapeHandedness: {},
+                        bottomSafeInset: 12,
                         onBuy: {},
                         onSell: {},
                         onHold: {}
@@ -366,8 +366,8 @@ struct DrawingBottomBarHeightTests {
                         paneMode: paneMode,
                         isCompactLandscape: true,
                         landscapeHandedness: handedness,
-                        bottomSafeInset: 12,
                         onToggleLandscapeHandedness: {},
+                        bottomSafeInset: 12,
                         onAction: { _ in }
                     )
                     let reviewSize = measuredSize(reviewBar, width: width)

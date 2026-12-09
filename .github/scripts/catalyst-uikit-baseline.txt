@@ -92,9 +92,11 @@ D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一
 宽度 430pt：四个底栏等高（≤0.5pt 容差）
 横屏宽度 734pt：四个底栏等高且等于 BottomBarMetrics.height（≤0.5pt 容差）
 横屏单行顶栏在 667/734/852/932 宽度下均保持 40pt 固定高且不超出容器宽度
-横屏左右手对称底栏：TradeActionBar 与 ReviewControlBar 在左右手模式下维持 43pt 等高且不溢出
+横屏左右手对称底栏：TradeActionBar 与 ReviewControlBar 在左右手模式下维持 36pt 等高且不溢出
+D1.6.1-1A compactLandscapeFourBottomBarsKeepExactEqualHeightWithSafeInset
 横屏紧凑画线面板：常规与文字样式宽度均收敛在 292pt 窄卡内不浪费右区
 横屏紧凑下单框 TradeBoxView 在 667x375 宽度下不溢出且保持紧凑高度
+D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness
 上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
 上图底部 12pt 容差区点击在 .select 下选中下图顶边线
 任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截
@@ -103,7 +105,7 @@ topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
 P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等
 横屏左右双屏四态布局不变量：水平 HStack 容器宽 2*W+1、高度相等且不挤压 K 线
-横屏单屏全屏布局不变量：含 28pt 紧凑周期条，展开样式面板不改容器尺寸
+横屏单屏全屏布局不变量：含 24pt 紧凑周期条，展开样式面板不改容器尺寸
 D1.6 dockSides：横屏左右双屏靠左与靠右停靠样式面板，容器尺寸不变且窄卡不溢出单侧面板
 D1.6 safeAreaInsets：横屏安全区映射与容器缩进，UIWindow 映射 LTR/RTL 并驱动灵动岛单侧避让
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
@@ -140,7 +142,8 @@ Top bar tap toggles pane cleanly and consumes drawing tap without dropping ancho
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not
 Single-pane suppresses forwardLowerPanelTopTapIfNeeded across panels
-D1.5: Single-pane switches KLineView to .legendOnly (hiding legacy badge) & keeps vertical swipe active
+D1.5+D1.6.1: Single-pane switches KLineView to .legendOnly, keeps vertical swipe & legend scroll, and returns on topBar tap
+D1.6.1-2A: Single-pane legend tap & pan respect DrawingShield and toggle when unshielded
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
 D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）
@@ -204,3 +207,4 @@ Boundary bounce animates dual/single borders with opaque backdrop, preserves D31
 Dual swipe controller + KLineView renderState parity preserves surviving period zoom and scrolled offset
 performAnimatedSwitchHorizontalDualConveyorAndBoundaryBounce()
 sharedBottomBarHeightMatchesBottomBarMetricsHeight()
+D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics
