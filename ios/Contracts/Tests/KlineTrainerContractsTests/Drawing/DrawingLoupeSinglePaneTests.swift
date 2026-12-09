@@ -143,7 +143,7 @@ struct DrawingLoupeSinglePaneTests {
         #expect(loupe.frame.maxY <= panelBelowBar.maxY - DrawingLoupeLayout.bottomInset)
     }
 
-    @Test("Landscape single-pane loupe caps width at 300pt, avoids finger, and preserves corner hysteresis")
+    @Test("Landscape single-pane loupe enlarges height >= 220pt and deadband-safe width <= 380pt while preserving hysteresis")
     func landscapeSinglePaneLoupeBoundsAndHysteresis() {
         for landscapePanel in [
             CGRect(x: 0, y: 25, width: 734, height: 285),
@@ -158,20 +158,31 @@ struct DrawingLoupeSinglePaneTests {
                 previousCorner: nil
             )
             #expect(rightCorner.corner == .topRight)
-            #expect(rightCorner.frame.width <= 300)
+            #expect(rightCorner.frame.width >= 240 && rightCorner.frame.width <= 380)
+            #expect(rightCorner.frame.height >= 220)
             #expect(landscapePanel.contains(rightCorner.frame))
             #expect(rightCorner.frame.minY >= landscapePanel.minY + safeInset + 4)
             #expect(!rightCorner.frame.insetBy(dx: -8, dy: -8).contains(leftFinger))
 
-            let nearDeadband = CGPoint(x: landscapePanel.midX + 10, y: 180)
-            let stickyCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
+            for offset in [CGFloat(10), CGFloat(19)] {
+                let nearDeadband = CGPoint(x: landscapePanel.midX + offset, y: 180)
+                let stickyCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
+                    panelFrame: landscapePanel,
+                    fingerPointInPanel: nearDeadband,
+                    topSafeInset: safeInset,
+                    previousCorner: .topRight
+                )
+                #expect(stickyCorner.corner == .topRight)
+                #expect(!stickyCorner.frame.insetBy(dx: -7, dy: -7).contains(nearDeadband))
+            }
+
+            let crossLeft = DrawingLoupeLayout.singlePaneLoupeFrame(
                 panelFrame: landscapePanel,
-                fingerPointInPanel: nearDeadband,
+                fingerPointInPanel: CGPoint(x: landscapePanel.midX + 21, y: 180),
                 topSafeInset: safeInset,
                 previousCorner: .topRight
             )
-            #expect(stickyCorner.corner == .topRight)
-            #expect(!stickyCorner.frame.contains(nearDeadband))
+            #expect(crossLeft.corner == .topLeft)
 
             let farRightFinger = CGPoint(x: landscapePanel.maxX - 90, y: 180)
             let flippedCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
@@ -183,6 +194,78 @@ struct DrawingLoupeSinglePaneTests {
             #expect(flippedCorner.corner == .topLeft)
             #expect(landscapePanel.contains(flippedCorner.frame))
             #expect(!flippedCorner.frame.insetBy(dx: -8, dy: -8).contains(farRightFinger))
+
+            let crossRight = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: landscapePanel,
+                fingerPointInPanel: CGPoint(x: landscapePanel.midX - 21, y: 180),
+                topSafeInset: safeInset,
+                previousCorner: .topLeft
+            )
+            #expect(crossRight.corner == .topRight)
         }
+    }
+
+    @Test("D1.6.1: Landscape single-pane loupe device matrix (SE / iPhone 15 / Pro Max) & portrait/dual invariance")
+    func landscapeSinglePaneLoupeDeviceMatrixAndInvariance() {
+        let matrix: [(panel: CGRect, expectedSize: CGSize)] = [
+            (CGRect(x: 0, y: 0, width: 667, height: 281), CGSize(width: 299, height: 220)),
+            (CGRect(x: 0, y: 0, width: 793, height: 287), CGSize(width: 356, height: 223)),
+            (CGRect(x: 0, y: 0, width: 873, height: 324), CGSize(width: 380, height: 252)),
+        ]
+        for entry in matrix {
+            let panel = entry.panel
+            let leftFinger = CGPoint(x: 110, y: 140)
+            let rightLoupe = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: leftFinger,
+                topSafeInset: 24,
+                previousCorner: nil
+            )
+            #expect(rightLoupe.corner == .topRight)
+            #expect(rightLoupe.frame.size == entry.expectedSize)
+            #expect(rightLoupe.frame.height >= 220)
+            #expect(panel.contains(rightLoupe.frame))
+            #expect(!rightLoupe.frame.insetBy(dx: -8, dy: -8).contains(leftFinger))
+
+            let deadbandRight = CGPoint(x: panel.midX + 19, y: 140)
+            let stickyRight = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: deadbandRight,
+                topSafeInset: 24,
+                previousCorner: .topRight
+            )
+            #expect(stickyRight.corner == .topRight)
+            #expect(!stickyRight.frame.contains(deadbandRight))
+
+            let deadbandLeft = CGPoint(x: panel.midX - 19, y: 140)
+            let stickyLeft = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: deadbandLeft,
+                topSafeInset: 24,
+                previousCorner: .topLeft
+            )
+            #expect(stickyLeft.corner == .topLeft)
+            #expect(!stickyLeft.frame.contains(deadbandLeft))
+        }
+
+        // Portrait single-pane loupe size remains 100% unchanged
+        let portrait = DrawingLoupeLayout.singlePaneLoupeFrame(
+            panelFrame: CGRect(x: 0, y: 0, width: 390, height: 600),
+            fingerPointInPanel: CGPoint(x: 90, y: 300),
+            topSafeInset: 24,
+            previousCorner: nil
+        )
+        #expect(portrait.frame.size == CGSize(width: 179, height: 180))
+
+        // Dual-pane opposite-side loupe remains 100% unchanged
+        let upper = CGRect(x: 0, y: 0, width: 400, height: 280)
+        let lower = CGRect(x: 404, y: 0, width: 400, height: 280)
+        let dualLoupe = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .horizontal
+        )
+        #expect(lower.contains(dualLoupe))
     }
 }
