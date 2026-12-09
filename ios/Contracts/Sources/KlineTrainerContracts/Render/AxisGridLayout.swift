@@ -66,9 +66,10 @@ enum AxisGridLayout {
         guard span.isFinite, span > 0 else { return ([], []) }
         let frame = mapper.viewport.mainChartFrame
         let labelW: CGFloat = 56, labelH: CGFloat = 16
+        let effectiveMaxTicks = max(2, min(maxTicks, Int(floor(max(0, frame.height - 4) / 22))))
         var labels: [Label] = []
         var lines: [LineSegment] = []
-        let (values, step) = niceTickValues(lo: lo, hi: hi)
+        let (values, step) = niceTickValues(lo: lo, hi: hi, maxTicks: effectiveMaxTicks)
         let decimals = max(2, Int(ceil(-log10(step))))   // step<0.01 → 更多小数位；常态 step≥0.01 → 2 位
         for value in values {
             let y = mapper.priceToY(value)
@@ -85,7 +86,7 @@ enum AxisGridLayout {
 
     /// nice-step：候选 {1,2,5}×10^k 由细到粗，取满足 count≤maxTicks 的最小 step（不超 6 档的最细网格）。
     /// 调用方已保 span>0、有限。极窄区间致空 → 回退单档（区间中点）。
-    private static func niceTickValues(lo: Double, hi: Double) -> (values: [Double], step: Double) {
+    private static func niceTickValues(lo: Double, hi: Double, maxTicks: Int = maxTicks) -> (values: [Double], step: Double) {
         let span = hi - lo
         let baseExp = Int(floor(log10(span)))
         var candidates: [Double] = []

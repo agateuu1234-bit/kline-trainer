@@ -524,4 +524,147 @@ struct RenderStateBuilderIndicatorTests {
         #expect(allRS.viewport.priceRange.max > nakedRS.viewport.priceRange.max)
         #expect(allRS.viewport.priceRange.min < nakedRS.viewport.priceRange.min)
     }
+
+    @Test("D1.6.1: Landscape single-pane renders 3~4 readable sub-charts with non-clipped labels, crosshair readings & tap-to-cycle")
+    func landscapeSinglePaneFourSubChartsReadabilityAndInteraction() throws {
+        let engine = Self.makeEngine(candles: Self.makeCandles())
+        var cfg = ChartIndicatorConfig.default
+        cfg.subChartSlots = [
+            SubChartSlotConfig(items: [.vol, .obv]),
+            SubChartSlotConfig(items: [.macd, .atr]),
+            SubChartSlotConfig(items: [.kdj, .cci]),
+            SubChartSlotConfig(items: [.rsi, .wr])
+        ]
+        engine.chartIndicatorConfig = cfg
+
+        let landscapeSizes: [CGSize] = [
+            CGSize(width: 667, height: 281),  // iPhone SE compact landscape single-pane
+            CGSize(width: 793, height: 287),  // iPhone 15 compact landscape single-pane
+            CGSize(width: 873, height: 324)   // iPhone 15 Pro Max compact landscape single-pane
+        ]
+
+        for size in landscapeSizes {
+            let maxSingle = SubChartCapacityPolicy.maxVisibleSubCharts(
+                paneMode: .single(.upper),
+                orientation: .landscape,
+                formFactor: .compactPhone
+            )
+            let maxDual = SubChartCapacityPolicy.maxVisibleSubCharts(
+                paneMode: .dual,
+                orientation: .landscape,
+                formFactor: .compactPhone
+            )
+            #expect(maxSingle == 4)
+            #expect(maxDual == 2)
+
+            let bounds = CGRect(origin: .zero, size: size)
+            let rs4 = RenderStateBuilder.make(
+                engine: engine,
+                panel: .upper,
+                bounds: bounds,
+                topBarStyle: .legendOnly,
+                maxVisibleSubCharts: maxSingle
+            )
+            #expect(rs4.subCharts.count == 4)
+            #expect(rs4.frames.mainChart.height >= 90)
+
+            let mapper = CoordinateMapper(viewport: rs4.viewport, displayScale: 3.0)
+            let visibleSlice = rs4.visibleCandles[...]
+            for (slotIdx, sub) in rs4.subCharts.enumerated() {
+                #expect(sub.plotFrame.minY - sub.frame.minY >= 12)
+                #expect(sub.plotFrame.height > 16)
+                #expect(sub.plotFrame.maxY <= sub.frame.maxY + 1e-6)
+
+                // Every axis label stays inside plotFrame and never collides pairwise
+                for label in sub.axisLabels {
+                    #expect(label.position.y >= sub.plotFrame.minY)
+                    #expect(label.position.y + 14 <= sub.plotFrame.maxY)
+                }
+                for i in sub.axisLabels.indices {
+                    for j in (i + 1)..<sub.axisLabels.count {
+                        #expect(abs(sub.axisLabels[i].position.y - sub.axisLabels[j].position.y) >= 14)
+                    }
+                }
+
+                // Crosshair probing inside each sub-chart 0..3 produces valid readings
+                let probe = CGPoint(x: sub.plotFrame.midX, y: sub.plotFrame.midY)
+                let resolved = try #require(CrosshairLayout.resolve(
+                    at: probe,
+                    mapper: mapper,
+                    candles: visibleSlice,
+                    frames: rs4.frames,
+                    subCharts: rs4.subCharts
+                ))
+                if case .subChart(let hoverSlot, let hoverType, _, _) = resolved.hoverZone {
+                    #expect(hoverSlot == slotIdx)
+                    #expect(hoverType == sub.type)
+                } else {
+                    Issue.record("Expected .subChart hoverZone for slot \(slotIdx), got \(resolved.hoverZone)")
+                }
+                #expect(!resolved.cursorReadingText.isEmpty)
+
+                // Tap zone resolves all 4 sub-chart slots
+                #expect(ChartTapZoneResolver.resolve(at: probe, frames: rs4.frames, subCharts: rs4.subCharts) == .subChart(configuredSlotIndex: slotIdx))
+            }
+        }
+
+        // All 7 reference-line & compact indicator families obey bounds & non-overlap at compact 32pt height, while tall 100pt keeps all KDJ levels
+        let compactPlot = CGRect(x: 0, y: 0, width: 793, height: 32)
+        let compactTests: [(SubChartIndicatorType, ClosedRange<Double>)] = [
+            (.vol, 0...10_000), (.macd, -2...2), (.kdj, 0...100),
+            (.rsi, 0...100), (.cci, -150...150), (.atr, 0...10), (.obv, 0...50_000)
+        ]
+        for (type, fallback) in compactTests {
+            let labels = SubChartAxisLayout.axisLabels(
+                for: type,
+                frame: compactPlot,
+                range: NonDegenerateRange.make(values: [], fallback: fallback),
+                displayScale: 3.0
+            )
+            #expect(!labels.isEmpty)
+            for label in labels {
+                #expect(label.position.y >= compactPlot.minY)
+                #expect(label.position.y + 14 <= compactPlot.maxY)
+            }
+            for i in labels.indices {
+                for j in (i + 1)..<labels.count {
+                    #expect(abs(labels[i].position.y - labels[j].position.y) >= 14)
+                }
+            }
+        }
+        let tallKDJ = SubChartAxisLayout.axisLabels(
+            for: .kdj,
+            frame: CGRect(x: 0, y: 0, width: 400, height: 100),
+            range: NonDegenerateRange.make(values: [], fallback: 0...100),
+            displayScale: 2.0
+        )
+        #expect(tallKDJ.map(\.text) == ["20", "50", "80"])
+
+        // 3 active sub-charts (when 4th slot is disabled/.none) and tap-to-cycle across all 4 configured slots
+        var cfg3 = cfg
+        cfg3.subChartSlots[3] = SubChartSlotConfig(items: [.none])
+        engine.chartIndicatorConfig = cfg3
+        let rs3 = RenderStateBuilder.make(
+            engine: engine,
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 793, height: 287),
+            topBarStyle: .legendOnly,
+            maxVisibleSubCharts: 4
+        )
+        #expect(rs3.subCharts.count == 3)
+
+        engine.chartIndicatorConfig = cfg
+        let expectedNext: [SubChartIndicatorType] = [.obv, .atr, .cci, .wr]
+        for slotIdx in 0..<4 {
+            engine.cycleSubChartIndicator(configuredSlotIndex: slotIdx)
+        }
+        let cycledRS = RenderStateBuilder.make(
+            engine: engine,
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 793, height: 287),
+            topBarStyle: .legendOnly,
+            maxVisibleSubCharts: 4
+        )
+        #expect(cycledRS.subCharts.map(\.type) == expectedNext)
+    }
 }

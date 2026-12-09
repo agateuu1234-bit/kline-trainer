@@ -66,14 +66,14 @@ struct TrainingLayoutMetricsTests {
         #expect(config.maxVisibleSubCharts(paneMode: .dual) == 4)
     }
 
-    @Test func subChartCapacityCapsCompactLandscapeAtTwoAndRestoresFourInPortraitSinglePane() {
+    @Test func subChartCapacityCapsCompactLandscapeDualAtTwoAndAllowsFourInSinglePane() {
         let landscape = TrainingLayoutConfiguration.resolve(
             containerSize: CGSize(width: 852, height: 393),
             isRegularWidthAndHeight: false
         )
         #expect(landscape.maxVisibleSubCharts(paneMode: .dual) == 2)
-        #expect(landscape.maxVisibleSubCharts(paneMode: .single(.upper)) == 2)
-        #expect(landscape.maxVisibleSubCharts(paneMode: .single(.lower)) == 2)
+        #expect(landscape.maxVisibleSubCharts(paneMode: .single(.upper)) == 4)
+        #expect(landscape.maxVisibleSubCharts(paneMode: .single(.lower)) == 4)
 
         let portrait = TrainingLayoutConfiguration.resolve(
             containerSize: CGSize(width: 393, height: 852),

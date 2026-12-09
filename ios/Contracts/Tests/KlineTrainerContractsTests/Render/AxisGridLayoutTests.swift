@@ -80,6 +80,25 @@ struct PriceTicksTests {
         #expect(labels.count <= 6)
         #expect(Set(labels.map(\.text)).count == labels.count)   // 子分步长不得塌缩成重复标签
     }
+
+    @Test("D1.6.1: Compact 91pt landscape main chart emits non-overlapping price ticks while >= 136pt keeps up to 6")
+    func compactLandscapeMainChartPriceTicksAvoidOverlap() {
+        for (lo, hi) in [(10.0, 11.2), (99.1, 104.8), (123.0, 135.0)] {
+            let compactMapper = makeMapper(priceMin: lo, priceMax: hi, frameWidth: 793, frameHeight: 91)
+            let (compactLabels, _) = AxisGridLayout.priceTicks(mapper: compactMapper)
+            #expect(compactLabels.count >= 2)
+            for idx in compactLabels.indices {
+                for jdx in (idx + 1)..<compactLabels.count {
+                    #expect(!compactLabels[idx].rect.intersects(compactLabels[jdx].rect))
+                    #expect(abs(compactLabels[idx].rect.minY - compactLabels[jdx].rect.minY) >= 16)
+                }
+            }
+        }
+
+        let tallMapper = makeMapper(priceMin: 10.0, priceMax: 15.0, frameWidth: 793, frameHeight: 136)
+        let (tallLabels, _) = AxisGridLayout.priceTicks(mapper: tallMapper)
+        #expect(tallLabels.count >= 4 && tallLabels.count <= 6)
+    }
 }
 
 private func makeFrames(width: CGFloat = 1000, height: CGFloat = 600) -> ChartPanelFrames {

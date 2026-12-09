@@ -26,16 +26,11 @@ public enum SubChartCapacityPolicy {
         case .largeTabletOrDesktop:
             return fullCapacityMax
         case .compactPhone:
-            switch orientation {
-            case .landscape:
+            switch paneMode {
+            case .single:
+                return fullCapacityMax
+            case .dual:
                 return phonePortraitDualOrLandscapeMax
-            case .portrait:
-                switch paneMode {
-                case .single:
-                    return fullCapacityMax
-                case .dual:
-                    return phonePortraitDualOrLandscapeMax
-                }
             }
         }
     }
