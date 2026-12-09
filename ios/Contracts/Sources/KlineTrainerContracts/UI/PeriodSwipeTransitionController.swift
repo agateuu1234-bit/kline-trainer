@@ -782,6 +782,52 @@ final class PeriodConveyorHostView: UIView {
         }
         CATransaction.commit()
     }
+
+    func capturePresentedSnapshot(in region: CGRect) -> PanelSnapshot? {
+        guard let strip = activeStrip,
+              bounds.width > 0,
+              bounds.height > 0,
+              region.width > 0,
+              region.height > 0 else {
+            return nil
+        }
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = window?.screen.scale ?? traitCollection.displayScale
+        if format.scale <= 0 { format.scale = 1 }
+        format.opaque = true
+        format.preferredRange = .standard
+        let backdrop = resolvedBackdropColor()
+        let renderer = UIGraphicsImageRenderer(size: region.size, format: format)
+        let image = renderer.image { ctx in
+            backdrop.setFill()
+            ctx.fill(CGRect(origin: .zero, size: region.size))
+            ctx.cgContext.translateBy(x: -region.origin.x, y: -region.origin.y)
+            renderPresentedLayer(strip.layer, in: ctx.cgContext)
+        }
+        return PanelSnapshot(image: image, size: region.size)
+    }
+
+    private func renderPresentedLayer(_ layer: CALayer, in ctx: CGContext) {
+        let pres = layer.presentation() ?? layer
+        guard !pres.isHidden, pres.opacity > 0.001 else { return }
+        ctx.saveGState()
+        ctx.setAlpha(CGFloat(pres.opacity))
+        ctx.translateBy(x: pres.position.x, y: pres.position.y)
+        ctx.concatenate(pres.affineTransform())
+        ctx.translateBy(
+            x: -pres.bounds.size.width * pres.anchorPoint.x - pres.bounds.origin.x,
+            y: -pres.bounds.size.height * pres.anchorPoint.y - pres.bounds.origin.y
+        )
+        if layer === activeStrip?.layer,
+           let outgoing = activeParallaxOutgoingViewForTesting,
+           let incoming = activeParallaxIncomingViewForTesting {
+            renderPresentedLayer(outgoing.layer, in: ctx)
+            renderPresentedLayer(incoming.layer, in: ctx)
+        } else {
+            pres.render(in: ctx)
+        }
+        ctx.restoreGState()
+    }
 }
 
 struct PeriodConveyorOverlayView: UIViewRepresentable {
@@ -1277,6 +1323,9 @@ public final class PeriodSwipeTransitionController {
     }
 
     private func captureExitingSnapshot(mode: PaneDisplayMode, swipe: SwipeDirection) -> PanelSnapshot? {
+        if let inFlight = captureInFlightExitingSnapshot(mode: mode, swipe: swipe) {
+            return inFlight
+        }
         switch (mode, swipe) {
         case (.dual, .up):
             return preSwitchProviders[.upper]?.provider()
@@ -1285,6 +1334,57 @@ public final class PeriodSwipeTransitionController {
         case (.single(let visible), _):
             return preSwitchProviders[visible]?.provider()
         }
+    }
+
+    private func captureInFlightExitingSnapshot(mode: PaneDisplayMode, swipe: SwipeDirection) -> PanelSnapshot? {
+        guard let hostView,
+              hostView.activeStripViewForTesting != nil,
+              hostView.bounds.width > 0,
+              hostView.bounds.height > 0 else {
+            return nil
+        }
+        let region: CGRect
+        switch (mode, swipe) {
+        case (.single(_), _):
+            region = CGRect(origin: .zero, size: hostView.bounds.size)
+        case (.dual, .up):
+            let upperH = activeStripSpec?.slots.first(where: { $0.role == .newUpper })?.height
+                ?? activeBoundaryBounceSpec?.slots.first(where: { $0.role == .currentUpper })?.height
+                ?? max(1, (hostView.bounds.height - 1) / 2)
+            region = CGRect(x: 0, y: 0, width: hostView.bounds.width, height: min(hostView.bounds.height, upperH))
+        case (.dual, .down):
+            let lowerH = activeStripSpec?.slots.first(where: { $0.role == .newLower })?.height
+                ?? activeBoundaryBounceSpec?.slots.first(where: { $0.role == .currentLower })?.height
+                ?? max(1, (hostView.bounds.height - 1) / 2)
+            let clampedH = min(hostView.bounds.height, lowerH)
+            region = CGRect(x: 0, y: max(0, hostView.bounds.height - clampedH), width: hostView.bounds.width, height: clampedH)
+        }
+        return hostView.capturePresentedSnapshot(in: region)
+    }
+
+    private func captureInFlightHorizontalExitingSnapshots() -> (left: PanelSnapshot, right: PanelSnapshot)? {
+        guard let hostView,
+              hostView.activeStripViewForTesting != nil,
+              hostView.bounds.width > 0,
+              hostView.bounds.height > 0 else {
+            return nil
+        }
+        let leftW = activeHorizontalStripSpec?.slots.first(where: { $0.role == .newUpper })?.frame.width
+            ?? activeHorizontalBoundaryBounceSpec?.slots.first(where: { $0.role == .currentUpper })?.frame.width
+            ?? max(1, (hostView.bounds.width - 1) / 2)
+        let rightW = activeHorizontalStripSpec?.slots.first(where: { $0.role == .newLower })?.frame.width
+            ?? activeHorizontalBoundaryBounceSpec?.slots.first(where: { $0.role == .currentLower })?.frame.width
+            ?? max(1, (hostView.bounds.width - 1) / 2)
+        let clampedLeft = min(hostView.bounds.width, leftW)
+        let clampedRight = min(hostView.bounds.width, rightW)
+        guard let left = hostView.capturePresentedSnapshot(
+            in: CGRect(x: 0, y: 0, width: clampedLeft, height: hostView.bounds.height)
+        ), let right = hostView.capturePresentedSnapshot(
+            in: CGRect(x: max(0, hostView.bounds.width - clampedRight), y: 0, width: clampedRight, height: hostView.bounds.height)
+        ) else {
+            return nil
+        }
+        return (left, right)
     }
 
     private func capturePostSwitchPayload(
@@ -1334,8 +1434,9 @@ public final class PeriodSwipeTransitionController {
         config: PeriodSwipeFeelConfig,
         profile: PeriodSwipeAnimationProfile
     ) {
-        let oldLeft = preSwitchProviders[.upper]?.provider()
-        let oldRight = preSwitchProviders[.lower]?.provider()
+        let inFlightPair = captureInFlightHorizontalExitingSnapshots()
+        let oldLeft = inFlightPair?.left ?? preSwitchProviders[.upper]?.provider()
+        let oldRight = inFlightPair?.right ?? preSwitchProviders[.lower]?.provider()
         let before = (engine.upperPanel.period, engine.lowerPanel.period)
         engine.switchPeriodCombo(direction: direction)
         let changed = (engine.upperPanel.period, engine.lowerPanel.period) != before

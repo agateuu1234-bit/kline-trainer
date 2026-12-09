@@ -184,14 +184,15 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((PanelId, CGPoint, C
      - `public var onVerticalDrag: ((VerticalDragEmission) -> Void)?`
      - `public var isInteractiveVerticalDragEnabled: (() -> Bool)?`（默认读取 `PeriodSwipeLabPreferences.currentConfig().preset == .interactiveDrag`，可被测试注入覆写）
    - `handleSinglePan` / `supersedeSinglePanForMultitouch` 仅传递 `enableInteractiveVerticalDrag` 给 `singlePanStep` / `singlePanSupersede`，并将非 nil `step.verticalDrag` 转发给 `onVerticalDrag`，**绝不引用 `drawingMode` 或 `panPolicyInDrawingMode`**（严守 `DrawingGestureSourceGuardTests`）。
-   - `ChartContainerView` 新增 `onVerticalDrag: ((VerticalDragEmission) -> Void)?` 并由 `TrainingView` 接入；在 `.changed` 期间该回调直接调用 `PeriodSwipeTransitionController`，不改动任何 SwiftUI `@State` 或 `@Observable` 属性。
+   - 由 `ChartContainerView.Coordinator` 在注册 `arbiter` 时直接将 `arbiter.onVerticalDrag` 绑定至 `periodSwipeController?.handleVerticalDragEmission(_:engine:)`；在 `.changed` 期间直接调用 `PeriodSwipeTransitionController`（内部通过 `engine` 只读判定目标与边界），不改动任何 SwiftUI `@State` 或 `@Observable` 属性，也无需在 `ChartContainerView`/`TrainingView` 额外增设视图闭包属性。
 
 3. **只读预览渲染与控制器/宿主视图 API（`TrainingEngine` + `RenderStateBuilder` + `PeriodSwipeTransitionController`）**：
    - **只读目标计算**：`TrainingEngine` 新增 `previewPanelStatesAfterStep(_ direction: PeriodDirection) -> (upper: PanelViewState, lower: PanelViewState)?`，纯基于 `SessionPeriodPlanner.stepSingle/stepDual` 与当前面板周期计算出临时 `PanelViewState` 副本，**零 engine 状态变异、零领域事件、零锚点破坏**；
    - **只读截图生成**：`RenderStateBuilder.make(...)` 增加可选参数 `panelStateOverride: PanelViewState? = nil`，`PeriodSwipeTransitionController` 新增 `registerPreviewSnapshotProvider(for panel: PanelId, owner: AnyObject? = nil, provider: @escaping (PeriodDirection) -> PanelSnapshot?)`（并在 `ChartContainerView.syncPeriodSwipeProvider()` 与 pre/post 同步注册，使用独立可复用离屏 `KLineView` 绘制，不触碰屏幕可见 `KLineView` 的渲染状态）；
    - **交互驱动接口（全 `@ObservationIgnored`）**：`PeriodSwipeTransitionController` 新增：
-     - `updateInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, directionForSwipe: (SwipeDirection) -> PeriodDirection, hasTargetForDirection: (PeriodDirection) -> Bool, containerSize: CGSize)`
-     - `endInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, directionForSwipe: (SwipeDirection) -> PeriodDirection, hasTargetForDirection: (PeriodDirection) -> Bool, commitPeriodChange: () -> Void)`
+     - `handleVerticalDragEmission(_ emission: VerticalDragEmission, engine: TrainingEngine)`
+     - `updateInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, engine: TrainingEngine)`
+     - `endInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, engine: TrainingEngine)`
      - `cancelInteractiveDrag()`
    - 手指按下拖拽出首帧位移时：controller 按需懒抓取当前屏幕快照（作为离场/固定底）与候选方向目标快照（最多缓存 `.next`/`.prev` 共 2 个方向），并直接命令 `PeriodConveyorHostView` 创建无隐式动画的 `activeStrip`（随 `.changed` 直接修改 `layer.transform` / 视差位置，零 CALayer 动画阻塞、零 SwiftUI diff）。
 
@@ -223,7 +224,7 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((PanelId, CGPoint, C
 
 1. **首帧快速快照（`KLineView` + `ChartContainerView`）**：
    - `KLineView` 增加 `public private(set) var hasPendingDisplay: Bool = false`，覆写 `setNeedsDisplay()` / `setNeedsDisplay(_:)` 置 `true`，在 `draw(_:)` 完成后置 `false`；
-   - `ChartContainerView.rasterizeKLineView(_:)` 将 `UIGraphicsImageRendererFormat.preferredRange` 固定为 `.standard`（将 P3 广色域 16-bit 离屏纹理体积减半，显著降低 iPhone 15 Pro Max 主线程与显存带宽尖峰）；若 `!view.hasPendingDisplay && !view.bounds.isEmpty`，优先直接执行 `view.layer.render(in: ctx)` 免去隐式 offscreen commit  stalls，仅在存在待刷内容时走 `drawHierarchy(in: bounds, afterScreenUpdates: true)`。
+   - `ChartContainerView.rasterizeKLineView(_:)` 将 `UIGraphicsImageRendererFormat.preferredRange` 固定为 `.standard`（将 P3 广色域 16-bit 离屏纹理体积减半，显著降低 iPhone 15 Pro Max 主线程与显存带宽尖峰）；若 `!view.hasPendingDisplay && view.layer.contents != nil && !view.bounds.isEmpty`，优先直接执行 `view.layer.render(in: ctx)` 免去隐式 offscreen commit stalls，仅在存在待刷内容或离屏重绘时回退同步 `view.draw(view.bounds)`（兼顾窗口外/headless 测试与真机零等待首帧）。
 2. **零闪白撤除衔接**：
    - `PeriodConveyorHostView` 动画完成并在 `PeriodSwipeTransitionController.completeTransition(forToken:)` 验证 `token == generation` 后，使用 `CATransaction.begin(); CATransaction.setDisableActions(true); ...; CATransaction.commit()` 原子摘除 `activeStrip`，此时底层真实 `KLineView` 已经完成周期渲染与坐标/十字线同步且带不透明图表主题背景底色，避免露白。
 3. **连续快速上下滑打断衔接**：

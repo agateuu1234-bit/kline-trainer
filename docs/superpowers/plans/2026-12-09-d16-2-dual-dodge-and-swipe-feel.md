@@ -75,7 +75,7 @@
   1. `PeriodSwipeFeelConfigTests.swift`：
      - 验证 `PeriodSwipePreset` 包含全部 5 个枚举值（`.baseline`、`.wenhuaSteady`、`.dampedSpring`、`.interactiveDrag`、`.parallaxLayered`）及默认值 `.wenhuaSteady`；
      - 验证 `PeriodSwipeSpeedScale`（`1.0` / `1.35` / `1.7`）作用于非基准预设并严格豁免 `.baseline`（始终保持 `0.165s` / `0.145s..0.170s` / `0.24s` 静音）；
-     - 验证 `PeriodSwipeFeelConfig.animationProfile(velocityY:)` 输出各预设的时长区间、曲线控制点、Scheme 3 弹簧角频率 `ω0 = 4.0 / (0.92 * targetDuration)`（1.0x `settlingDuration` ∈ `[0.35, 0.45]`）、Scheme 5 视差参数，及 `effectiveHapticsEnabled` 门控；
+     - 验证 `PeriodSwipeFeelConfig.animationProfile(velocityY:)` 输出各预设的时长区间、曲线控制点、Scheme 3 弹簧角频率 `ω0 = 8.0 / (0.92 * targetDuration)`（1.0x `settlingDuration` ∈ `[0.35, 0.45]`）、Scheme 5 视差参数，及 `effectiveHapticsEnabled` 门控；
      - 验证隔离 `UserDefaults(suiteName:)` 下 `PeriodSwipeLabPreferences` 读写一致及坏值自动回退默认值；
      - 验证 `PeriodSwipeInteractivePhysics`：边界 `RubberBand.damp(over:dimension: max(containerHeight, 120) * 0.30)` 软上限（`< 0.30 * containerHeight` 且包含 `max(..., 120)` 下界）与“边界永不提交切换”、有目标 `>= 0.28 * height` 提交、反向甩回否定提交（`velocityAlongCandidate < -180`）、甩动快速提交（`>= 320 pt/s && distance >= 12`）。
   2. `PeriodSwipeTransitionLayoutTests.swift`：补充验证传入新 `animationProfile` 的 `makeStripSpec` / `makeBoundaryBounceSpec` / `makeHorizontalDual*` 工厂方法，同时保留原无参基准断言不变。
@@ -129,7 +129,7 @@
      - 保持零参初始化与全 `@ObservationIgnored` 内部状态；
      - 显式实现 `PeriodSwipeHapticsEngine`（含可选可测 `sink` 计数/录制接口，受 `effectiveHapticsEnabled` 门控）、`registerPreviewSnapshotProvider` 及按手势清理的两方向截图缓存；
      - 显式实现 `updateInteractiveDrag(...)`、`endInteractiveDrag(...)`、`cancelInteractiveDrag()` 与 `feelConfigProvider` 注入点（默认 `PeriodSwipeLabPreferences.currentConfig`）；
-     - 在 `PeriodConveyorHostView` 实现 `CASpringAnimation` 提交（`ω0 = 4.0 / (0.92 * targetDuration)`）、Scheme 5 视差容器、Scheme 4 实时跟手容器构建及无隐式动画位移/惯性收尾、以及 `CATransaction.setDisableActions(true)` 原子撤除叠层；
+     - 在 `PeriodConveyorHostView` 实现 `CASpringAnimation` 提交（`ω0 = 8.0 / (0.92 * targetDuration)`）、Scheme 5 视差容器、Scheme 4 实时跟手容器构建及无隐式动画位移/惯性收尾、以及 `CATransaction.setDisableActions(true)` 原子撤除叠层；
      - 连续快切打断时若 `activeStrip` 存在则优先以 `activeStrip` 当前视觉快照承接过渡，并递增 `generation` 保护新动画；
   4. `TrainingView.swift`：将 `ChartPanelsContainer` / `ChartContainerView` 的 `onVerticalDrag` 接入 `periodSwipeController`（按当前 `engine.paneMode`、`layoutConfig.dualPaneAxis`、`engine.sessionPeriodOrder`、`SessionPeriodPlanner.availableOrder(from: engine.sessionPeriodOrder, allCandles: engine.allCandles)` 与 `periodDirection(for:)` 计算方向与边界，全程零 `@State` 写入）。
 - **验证命令**：

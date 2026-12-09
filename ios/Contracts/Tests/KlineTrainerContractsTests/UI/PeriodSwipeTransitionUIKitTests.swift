@@ -851,11 +851,11 @@ struct PeriodSwipeTransitionUIKitTests {
 
     @Test("D1.6.2 supports all 4 layout permutations and preserves token safety under rapid interrupts")
     func d162AllFourLayoutsAndRapidInterruptSafety() throws {
-        for (axis, makeSingle) in [
-            (DualPaneLayoutAxis.vertical, false),
-            (.vertical, true),
-            (.horizontal, false),
-            (.horizontal, true)
+        for (axis, makeSingle, preset) in [
+            (DualPaneLayoutAxis.vertical, false, PeriodSwipePreset.wenhuaSteady),
+            (.vertical, true, .wenhuaSteady),
+            (.horizontal, false, .wenhuaSteady),
+            (.horizontal, true, .parallaxLayered)
         ] {
             let engine = makeMultiPeriodEngine()
             if makeSingle {
@@ -869,21 +869,42 @@ struct PeriodSwipeTransitionUIKitTests {
             let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
             controller.dualPaneAxis = axis
             controller.feelConfigProvider = {
-                PeriodSwipeFeelConfig(preset: .wenhuaSteady, speedScale: .standard1x, hapticsEnabled: false)
+                PeriodSwipeFeelConfig(preset: preset, speedScale: .standard1x, hapticsEnabled: false)
             }
             controller.attachHostView(hostView)
-            let sz = axis == .horizontal ? CGSize(width: 366, height: 280) : CGSize(width: 390, height: 300)
-            controller.registerPreSwitchSnapshotProvider(for: .upper) { makeDummySnapshot(color: .red, size: sz) }
-            controller.registerPreSwitchSnapshotProvider(for: .lower) { makeDummySnapshot(color: .blue, size: sz) }
+            let sz: CGSize = if makeSingle {
+                hostView.bounds.size
+            } else if axis == .horizontal {
+                CGSize(width: 366, height: 280)
+            } else {
+                CGSize(width: 390, height: 300)
+            }
+            var preCaptures = 0
+            controller.registerPreSwitchSnapshotProvider(for: .upper) {
+                preCaptures += 1
+                return makeDummySnapshot(color: .red, size: sz)
+            }
+            controller.registerPreSwitchSnapshotProvider(for: .lower) {
+                preCaptures += 1
+                return makeDummySnapshot(color: .blue, size: sz)
+            }
             controller.registerPostSwitchSnapshotProvider(for: .upper) { makeDummySnapshot(color: .green, size: sz) }
             controller.registerPostSwitchSnapshotProvider(for: .lower) { makeDummySnapshot(color: .orange, size: sz) }
 
             controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -600)
+            let expectedInitialPre = (axis == .horizontal && !makeSingle) ? 2 : 1
+            #expect(preCaptures == expectedInitialPre)
             let t1 = controller.generation
+            let firstStrip = try #require(hostView.activeStripViewForTesting)
+
+            // Rapid consecutive interrupt while firstStrip is in flight captures activeStrip presentation instead of re-reading settled preSwitchProviders.
             controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 600)
+            #expect(preCaptures == expectedInitialPre)
             let t2 = controller.generation
             #expect(t2 > t1)
             #expect(hostView.subviews.count == 1)
+            let secondStrip = try #require(hostView.activeStripViewForTesting)
+            #expect(secondStrip !== firstStrip)
             controller.completeTransition(forToken: t1) // stale token ignored
             #expect(hostView.subviews.count == 1)
             controller.completeTransition(forToken: t2) // active completes atomically
