@@ -23,7 +23,7 @@
   - Update `ios/Contracts/Tests/KlineTrainerContractsTests/UI/TrainingLayoutMetricsTests.swift`:
     - Update `compactLandscapeResolvesHorizontalDualAxisAndCompactMetrics` for `topBarHeight == 34`, `singlePanePeriodBarHeight == 24`, `bottomBarHeight == 36`.
     - Add unit test checking `TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom:)` across `-5, 0, 8, 12, 21, 34, .nan, .infinity` (returns `0, 0, 8, 12, 12, 12, 0, 0`).
-    - Under `#if canImport(UIKit)`, add test verifying `TrainingLayoutConfiguration.sharedLandscapeBottomBarHeight == BottomBarMetrics.compactLandscapeHeight` and `BottomBarMetrics.height(isCompactLandscape: true) == 36`, `height(isCompactLandscape: false) == 43`.
+    - Under `#if canImport(UIKit)`, add test verifying `TrainingLayoutConfiguration.compactLandscapeBottomBarHeight == BottomBarMetrics.compactLandscapeHeight` and `BottomBarMetrics.height(isCompactLandscape: true) == 36`, `height(isCompactLandscape: false) == 43`.
   - Update `ios/Contracts/Tests/KlineTrainerContractsTests/Render/TrainingViewShellSourceGuardTests.swift`:
     - Extend `threeBottomBarsShareFixedHeightConstant` to assert ALL 4 bottom bars (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar`) pin `BottomBarMetrics.height(isCompactLandscape:` for both portrait (`false`) and landscape (`true` / passed flag) height parity.
     - Add source guard test verifying `TrainingView.swift` applies `.toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)`, `.statusBarHidden(layoutConfig.isCompactLandscape)`, and `.ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? [.horizontal, .bottom] : [])`.
@@ -31,6 +31,8 @@
     - Update `compactLandscapeTopBarFitsWidthAndFixedHeight` expectation from `40` → `34` (`TrainingLayoutConfiguration.compactLandscapeTopBarHeight`).
     - Update `landscapeSymmetricBottomBarsFitAndKeepFixedHeight` (`height == 36` when `bottomSafeInset == 0`, and `36 + 12 = 48` when `bottomSafeInset == 12`).
     - Add `#if canImport(UIKit)` test (`D1.6.1-1A`) asserting all 4 compact-landscape bottom bars (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar`) measure identical height (`<= 0.5pt` tolerance) at widths `667, 734, 852, 932` with both `bottomSafeInset: 0` (`36pt`) and `bottomSafeInset: 12` (`48pt`).
+  - Update `ios/Contracts/Tests/KlineTrainerContractsTests/Render/DrawingLayoutInvariantTests.swift`:
+    - Update `compactLandscapeSinglePaneChartFrameIdentical` period bar height parameter `28 → 24` and expected total frame height `313 → 309`.
 - **Implementation**:
   - `ios/Contracts/Sources/KlineTrainerContracts/UI/BottomBarMetrics.swift`:
     - Add `static let compactLandscapeHeight: CGFloat = 36` and `static func height(isCompactLandscape: Bool) -> CGFloat { isCompactLandscape ? compactLandscapeHeight : height }`.
@@ -63,6 +65,8 @@
 ## Task 2: Single-Pane Top Bar Tap Symmetry Across Portrait & Landscape (§1.2)
 
 - **TDD First**:
+  - Update `ios/Contracts/Tests/KlineTrainerContractsTests/Indicators/IndicatorLegendFusedTopBarTests.swift`:
+    - Update `legendOnlyTopBarStyle` (`:105`) so non-empty `.legendOnly` asserts `band.topBarRect == band.hitRect` (while `emptyBand.topBarRect == .zero` remains unchanged).
   - Add host tests in `ios/Contracts/Tests/KlineTrainerContractsTests/Indicators/IndicatorLegendLayoutTests.swift`:
     - `.legendOnly` with non-empty items sets `topBarRect == hitRect` (full width × `safeBandHeight`), whereas `.legacyTrailingPeriod` keeps `topBarRect == .zero`, and empty items keep `topBarRect == .zero`.
   - Add source-guard test in `TrainingViewShellSourceGuardTests.swift` confirming `SinglePanePeriodBar.swift` attaches empty-area tap return (`Color.clear.contentShape(Rectangle()).onTapGesture(perform: onReturnToDual)`, `ScrollView` `.contentShape(Rectangle()).onTapGesture(perform: onReturnToDual)`) plus inner chip-group `.onTapGesture {}` seam absorber.
@@ -72,6 +76,7 @@
       - In `.single(.upper)` drawing mode with `session.shield[0] == .pending` or `.rect` covering `legend.topBarRect`, `handleTapForTesting` on `legend.topBarRect` does NOT toggle pane AND `handleSinglePanForTesting` does NOT scroll legend.
       - When `session.shield[0] == .unshielded` (and no `textInputShields[0]` hit), `handleTapForTesting` on `legend.topBarRect` toggles pane (`toggled == true`).
     - Add host/engine test verifying 1-period training set `handleTogglePane` continues returning `.stayedSingleOnlyOnePeriod` and does not exit single-pane.
+    - *(Note: On single-pane `topBarRect` taps, `ChartGestureArbiter` returns on `onHandleLegendTap` before `.noop` panel activation `onNonDrawingTap`, which is safe because single-pane only has one panel.)*
 - **Implementation**:
   - `ios/Contracts/Sources/KlineTrainerContracts/UI/SinglePanePeriodBar.swift`:
     - Wrap `HStack(spacing: 6)` in `ZStack` with sibling `Color.clear.contentShape(Rectangle()).onTapGesture(perform: onReturnToDual)` behind it.
@@ -82,7 +87,7 @@
     - Add private `isPointShieldedInDrawingMode(_ point: CGPoint) -> Bool` checking `engine?.drawingSession.drawingModeActive`, `session.shield[panelIndex]` (`.pending` / `.rect`), and `session.textInputShields[panelIndex]`.
     - Update `handleLegendTap` to return `false` when `isPointShieldedInDrawingMode(point)` is true, and allow `(view.showsFusedTopBar || view.paneDisplayMode != .dual)` with `onTogglePane != nil` and `legend.topBarRect.contains(point)` to invoke `onTogglePane?()` and return `true`.
     - Update `handleLegendPan` `.began` branch to return `false` when `isPointShieldedInDrawingMode(point)` is true.
-- **Verification**: `swift test --package-path ios/Contracts --filter "IndicatorLegendLayoutTests|TrainingViewShellSourceGuardTests"`.
+- **Verification**: `swift test --package-path ios/Contracts --filter "IndicatorLegendFusedTopBarTests|IndicatorLegendLayoutTests|TrainingViewShellSourceGuardTests"`.
 
 ---
 
@@ -137,7 +142,7 @@
         - `subCharts.count` matches 3 / 4 (`maxVisibleSubCharts == 4` vs `.dual == 2`).
         - Every sub-chart satisfies `subSafeBandHeight >= 12` and `plotFrame.height > 16`.
         - Every `SubChartAxisLabel` across `.vol`, `.macd`, `.kdj`, `.rsi`, `.cci`, `.atr`, `.obv` satisfies `position.y >= plotFrame.minY`, `position.y + 14 <= plotFrame.maxY`, and pairwise separation `>= 14pt` (zero clipping, zero overlap; tall `100pt` frame still emits KDJ `["20", "50", "80"]`).
-        - `CrosshairLayout.resolve` / `CrosshairLayout.resolveZone` returns valid readings when probing inside each of sub-charts `0, 1, 2, 3`.
+        - `CrosshairLayout.resolve(at:mapper:candles:frames:)` returns non-nil `CrosshairResolved` with `resolved.hoverZone` matching `.subChart(slotIndex: i, ...)` and non-empty `resolved.cursorReadingText` when probing inside each of sub-charts `0, 1, 2, 3`.
         - `ChartTapZoneResolver.resolve` resolves `.subChart(slotIndex: 0..3)` and `engine.cycleSubChartIndicator(configuredSlotIndex:)` advances all 4 slots.
 - **Implementation**:
   - `ios/Contracts/Sources/KlineTrainerContracts/Geometry/SubChartCapacityPolicy.swift`:
@@ -157,10 +162,10 @@
 1. Regenerate `.github/scripts/catalyst-uikit-baseline.txt` with `python3 .github/scripts/uikit-expected-tests.py > .github/scripts/catalyst-uikit-baseline.txt` and verify `sort | uniq -d` is empty.
 2. Run all 5 local verification commands:
    - `swift test --package-path ios/Contracts`
-   - `xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests -derivedDataPath /tmp/d16-1-derived -resultBundlePath /tmp/d16-1-catalyst.xcresult` (inside `ios/Contracts`, teeing to `/tmp/d16-1-catalyst.log`)
+   - `rm -rf /tmp/catalyst.xcresult && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests -derivedDataPath /tmp/derived -resultBundlePath /tmp/catalyst.xcresult 2>&1 | tee /tmp/catalyst-build.log` (inside `ios/Contracts`, matching `.github/workflows/catalyst-build.yml` and `.github/scripts/catalyst-result-tests.sh`'s default `/tmp/catalyst.xcresult` bundle path)
    - Update `.github/scripts/catalyst-total-baseline.txt` to exact observed swift-testing total count if delta exceeded; re-run Catalyst test + gate if changed
    - `bash .github/scripts/catalyst-gate.test.sh`
-   - `bash .github/scripts/catalyst-gate.sh /tmp/d16-1-catalyst.log`
+   - `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` (reads `/tmp/catalyst.xcresult`)
    - `xcodebuild build -project ios/KlineTrainer/KlineTrainer.xcodeproj -scheme KlineTrainer -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO`
 3. Run L2 Independent Pre-PR Review (`origin/main..HEAD`), fix any blockers, re-verify, record `FINAL_SHA`.
 4. Push `feat/d16-landscape-polish`, open PR, monitor all GitHub CI checks to green, and deliver Chinese real-device acceptance checklist.

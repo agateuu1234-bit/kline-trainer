@@ -79,7 +79,7 @@ Unified across **both portrait and landscape** single-pane modes:
      - If `(view.showsFusedTopBar || view.paneDisplayMode != .dual)`, `onTogglePane != nil`, `legend.topBarRect.contains(point)` → call `onTogglePane?()` and return `true`.
    - `handleLegendPan(at point: CGPoint, ...)`: on `.began`, return `false` if `isPointShieldedInDrawingMode(point)` so a `.top`-docked `DrawingStylePanel` shield blocks legend pan as well as tap; normal horizontal legend scrolling continues when unshielded.
    - **Intentional behavior deltas**:
-     - Tapping the single-pane legend band (`topBarRect`, ~`21pt` top strip) now returns to dual-pane instead of cycling main indicator (users still cycle main indicators anywhere in the main chart plot area below `legend.topBarRect`, preserving full `subChart` / `mainChart` tap cycling).
+     - Tapping the single-pane legend band (`topBarRect`, ~`21pt` top strip) now returns to dual-pane instead of cycling main indicator (and consumes the tap before arbiter panel-activation callback `onNonDrawingTap`, which is already a no-op in single-pane; users still cycle main indicators anywhere in the main chart plot area below `legend.topBarRect`, preserving full `subChart` / `mainChart` tap cycling).
      - In drawing mode, unshielded taps inside `legend.topBarRect` return to dual-pane (symmetric with existing dual-pane fused bar behavior verified by `FusedTopBarUIKitTests.topBarTapTogglesPaneAndSuppressesDrawingAnchor`, where `returnToDualPane` re-arms drawing via `rearmDrawingAfterReturningToDual`).
    - 1-period Toast behavior: `onTogglePane` invokes `TrainingView.handleTogglePane(for:)`, which preserves `engine.togglePaneMode(for:)` returning `.stayedSingleOnlyOnePeriod` (`TrainingEngine.swift:18`, consumed at `TrainingView.swift:1078`) and displaying the existing Toast.
 
@@ -90,7 +90,7 @@ Unified across **both portrait and landscape** single-pane modes:
 Scoped exclusively to `DrawingLoupeLayout.singlePaneLoupeFrame` when `isLandscapePanel = panelFrame.width > panelFrame.height`. **Portrait `singlePaneLoupeFrame` and dual-pane `loupeFrame` stay 100% unchanged.**
 
 #### Exact Geometry Formula (Landscape Single-Pane)
-- Constants: `horizontalInset = 6`, `bottomInset = 8`, `hysteresis = 20`, `fingerClearanceGap = 8`.
+- Constants (from `DrawingLoupeLayout`): `horizontalInset = 6`, `bottomInset = 3`, `hysteresis = 20`, `fingerClearanceGap = 8`.
 - **Height**:
   ```swift
   let landscapePreferredHeight = max(220, floor(panelFrame.height * 0.78))
@@ -170,6 +170,8 @@ Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperat
 | File | Test Name | Old Expectation → New Expectation |
 |---|---|---|
 | `Render/FusedTopBarUIKitTests.swift` | `singlePaneLegendOnlyAndVerticalSwipeGate` (`:180`, `:199`) | `legend.topBarRect == .zero` / `toggled == false` → `legend.topBarRect == legend.mainHitRect` / tapping toggles to dual (`toggled == true`) |
+| `Indicators/IndicatorLegendFusedTopBarTests.swift` | `legendOnlyTopBarStyle` (`:105`) | `.legendOnly` with non-empty items: `band.topBarRect == .zero` → `band.topBarRect == band.hitRect` (empty items remains `.zero`) |
+| `Render/DrawingLayoutInvariantTests.swift` | `compactLandscapeSinglePaneChartFrameIdentical` (`:192-220`) | Update period bar fixture parameter `28 → 24` and expected height `313 → 309` to match production |
 | `App/LandscapeOrientationWiringSourceGuardTests.swift` | `landscapeWindowBoundsCapSubChartsAtTwoEvenWhenSinglePaneWidthIsNarrowerThanHeight` (`:74-79`) | Rename / update `.single` assertion from `2` → `4` while keeping `.dual == 2` |
 | `UI/TrainingLayoutMetricsTests.swift` | `compactLandscapeResolvesHorizontalDualAxisAndCompactMetrics` (`:35-37`) & `subChartCapacityCapsCompactLandscapeAtTwoAndRestoresFourInPortraitSinglePane` (`:74-76`) | Top bar `40→34`, period bar `28→24`, bottom bar `43→36`, single-landscape sub-chart capacity `2→4` (dual stays `2`) |
 | `Geometry/SubChartCapacityPolicyTests.swift` | `landscapePhoneCapacity` (`:33-49`) | `.single == 4`, `.dual == 2` under `.compactPhone` + `.landscape` |
