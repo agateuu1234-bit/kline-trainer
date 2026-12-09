@@ -85,6 +85,8 @@ public struct TrainingView: View {
     // 在 .top/.bottom 间切换，DrawingStylePanel 据此镜像「参数/类型行」两大块顺序）。
     @State private var stylePanelPosition: DrawingStylePanelPosition = .bottom
     @State private var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
+    @State private var landscapeDualUpperPanelWidth: CGFloat? = nil
+    @State private var landscapePanelsContainerWidth: CGFloat? = nil
     @State private var toast = ToastState()      // §B.1：latest-wins 调度核（host-tested）
     @State private var confirmingEnd = false
     @State private var confirmingDeleteDrawing = false      // 1b-i PR-4：🗑 的删除确认框
@@ -193,15 +195,17 @@ public struct TrainingView: View {
         windowBottomSafeArea = AppOrientationController.currentWindowBottomSafeAreaInset()
     }
 
-    private func handleSinglePaneDrawingTouch(at point: CGPoint, panelWidth: CGFloat) {
-        guard layoutConfig.isCompactLandscape,
-              case .single = engine.paneMode,
-              engine.drawingSession.drawingModeActive else {
-            return
-        }
-        let nextSide = DrawingStylePanelLayout.autoDodgedDockSide(
-            touchXInContainer: point.x,
-            containerWidth: panelWidth,
+    private func handleLandscapeDrawingTouch(panel: PanelId, at point: CGPoint, panelWidth: CGFloat) {
+        let nextSide = DrawingStylePanelLayout.resolvedLandscapeDockSide(
+            isCompactLandscape: layoutConfig.isCompactLandscape,
+            drawingModeActive: engine.drawingSession.drawingModeActive,
+            panel: panel,
+            touchXInPanel: point.x,
+            panelWidth: panelWidth,
+            containerWidth: landscapePanelsContainerWidth,
+            paneMode: engine.paneMode,
+            dualPaneAxis: layoutConfig.dualPaneAxis,
+            upperPanelWidth: landscapeDualUpperPanelWidth,
             currentSide: landscapeStylePanelSide
         )
         if nextSide != landscapeStylePanelSide {
@@ -1038,12 +1042,20 @@ public struct TrainingView: View {
                              isCompactLandscape: layoutConfig.isCompactLandscape,
                              singlePanePeriodBarHeight: layoutConfig.singlePanePeriodBarHeight,
                              landscapeStylePanelSide: landscapeStylePanelSide,
-                             suppressStylePanelForLoupe: layoutConfig.isCompactLandscape
-                                 && engine.paneMode != .dual
-                                 && engine.drawingSession.isLoupeActive,
+                             suppressStylePanelForLoupe: DrawingStylePanelLayout.shouldSuppressForLoupe(
+                                 isCompactLandscape: layoutConfig.isCompactLandscape,
+                                 drawingModeActive: engine.drawingSession.drawingModeActive,
+                                 isLoupeActive: engine.drawingSession.isLoupeActive,
+                                 paneMode: engine.paneMode,
+                                 dualPaneAxis: layoutConfig.dualPaneAxis
+                             ),
                              horizontalLeadingInset: chartHorizontalInsets.leading,
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
                              bottomBarHeight: effectiveBottomBarHeight,
+                             onHorizontalDualMetricsChanged: { upperWidth, totalWidth in
+                                 landscapeDualUpperPanelWidth = upperWidth
+                                 landscapePanelsContainerWidth = totalWidth
+                             },
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -1053,8 +1065,8 @@ public struct TrainingView: View {
                            onTogglePane: { handleTogglePane(for: id) },
                            periodSwipeController: periodSwipeController,
                            dualPaneAxis: layoutConfig.dualPaneAxis,
-                           onDrawingTouchPoint: { point, panelWidth in
-                               handleSinglePaneDrawingTouch(at: point, panelWidth: panelWidth)
+                           onDrawingTouchPoint: { touchPanel, point, panelWidth in
+                               handleLandscapeDrawingTouch(panel: touchPanel, at: point, panelWidth: panelWidth)
                            })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
@@ -1273,6 +1285,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
     var bottomBarHeight: CGFloat = BottomBarMetrics.height
+    var onHorizontalDualMetricsChanged: ((CGFloat?, CGFloat?) -> Void)? = nil
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
@@ -1340,6 +1353,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 proxy.size.width
             } action: { newWidth in
                 panelsAreaWidth = newWidth
+                onHorizontalDualMetricsChanged?(
+                    upperPanelChartFrame?.width,
+                    newWidth > 0 ? newWidth : nil
+                )
             }
             .clipped()
             .padding(.leading, horizontalLeadingInset)
@@ -1482,6 +1499,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 proxy.frame(in: .named("chart"))
             } action: { newFrame in
                 upperPanelChartFrame = newFrame
+                onHorizontalDualMetricsChanged?(
+                    newFrame.width > 0 ? newFrame.width : nil,
+                    panelsAreaWidth > 0 ? panelsAreaWidth : nil
+                )
                 refreshShields()
                 refreshTextInputShields()
             }
