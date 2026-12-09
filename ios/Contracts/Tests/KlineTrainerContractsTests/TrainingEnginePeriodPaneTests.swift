@@ -469,4 +469,51 @@ struct TrainingEngineD15SessionModeTests {
         engine.resetSessionPeriodOrderToGlobal(PeriodPaneConfig.default)
         #expect(engine.paneMode == .single(.upper))
     }
+
+    @Test("D1.6.2 previewPanelStatesAfterStep computes target snapshots read-only and respects boundaries")
+    @MainActor
+    func d162PreviewPanelStatesReadOnly() throws {
+        let engine = try TrainingEnginePeriodPaneTests.makeEngine(
+            order: [.m3, .m15, .m60, .daily],
+            paneMode: .dual,
+            upper: .m3,
+            lower: .m15
+        )
+        engine.beginDrawingSession(tool: .horizontal)
+        engine.drawingSession.addAnchor(DrawingAnchor(period: .m3, candleIndex: 5, price: 100), panel: .upper)
+        let beforeUpper = engine.upperPanel
+        let beforeLower = engine.lowerPanel
+        let beforeTick = engine.tick
+        let beforeRevision = engine.periodStateRevision
+        let beforePending = engine.drawingSession.pendingAnchors.count
+
+        // At start boundary (m3/m15), stepping .toSmaller returns nil.
+        #expect(engine.previewPanelStatesAfterStep(.toSmaller) == nil)
+
+        // Stepping .toLarger predicts (m15, m60) without mutating any engine state.
+        let nextPreview = try #require(engine.previewPanelStatesAfterStep(.toLarger))
+        #expect(nextPreview.upper.period == .m15)
+        #expect(nextPreview.lower.period == .m60)
+
+        // Engine state, pending anchors, and revision remain strictly unmutated.
+        #expect(engine.upperPanel == beforeUpper)
+        #expect(engine.lowerPanel == beforeLower)
+        #expect(engine.tick == beforeTick)
+        #expect(engine.periodStateRevision == beforeRevision)
+        #expect(engine.drawingSession.pendingAnchors.count == beforePending)
+
+        // RenderStateBuilder.make with panelStateOverride builds candles for target period without touching engine.
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 280)
+        let previewRender = RenderStateBuilder.make(
+            engine: engine,
+            panel: .lower,
+            bounds: bounds,
+            panelStateOverride: nextPreview.lower,
+            previewPanelPeriods: (nextPreview.upper.period, nextPreview.lower.period)
+        )
+        #expect(previewRender.panel.period == .m60)
+        #expect(!previewRender.visibleCandles.isEmpty)
+        #expect(previewRender.visibleCandles.first?.period == .m60)
+        #expect(engine.lowerPanel == beforeLower)
+    }
 }

@@ -85,6 +85,7 @@ public struct SettingsPeriodPaneView: View {
                 disabledSection
             }
             defaultModeSection
+            PeriodSwipeLabSection()
         }
         #if canImport(UIKit)
         .environment(\.editMode, .constant(.active))

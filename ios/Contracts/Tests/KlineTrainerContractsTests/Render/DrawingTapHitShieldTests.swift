@@ -1045,5 +1045,63 @@ extension DrawingTapHitShieldTests {
         renderAndConverge(makeContainer(suppressed: false))
         #expect(shieldRectOf(engine, 1) != nil)
     }
+
+    @Test("D1.6.2 landscape dual-pane auto-dodge dock switching and loupe suppression converge both shields fail-closed")
+    @MainActor
+    func d162LandscapeDualPaneAutoDodgeAndLoupeShieldConvergence() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 360, height: 280)
+        )
+
+        func makeDualContainer(side: DrawingLandscapeDockSide, suppressed: Bool) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: .bottom,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .trend,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                dualPaneAxis: .horizontal,
+                isCompactLandscape: true,
+                landscapeStylePanelSide: side,
+                suppressStylePanelForLoupe: suppressed,
+                upperPanel: { Color.clear.frame(width: 360, height: 280) },
+                lowerPanel: { Color.clear.frame(width: 360, height: 280) }
+            )
+            .frame(width: 721, height: 280)
+        }
+
+        // Docked .trailing (after left-pane touch): right pane (.lower, key 1) shielded, left pane (.upper, key 0) unshielded.
+        renderAndConverge(makeDualContainer(side: .trailing, suppressed: false))
+        #expect(engine.drawingSession.shield[0] == .unshielded)
+        #expect(shieldRectOf(engine, 1) != nil)
+
+        // Switch to .leading (after right-pane touch): old half clears to .unshielded, left pane gets .rect shield.
+        renderAndConverge(makeDualContainer(side: .leading, suppressed: false))
+        #expect(shieldRectOf(engine, 0) != nil)
+        #expect(engine.drawingSession.shield[1] == .unshielded)
+
+        // Loupe active on horizontal dual pane suppresses style panel and clears shields across both panes.
+        let shouldSuppress = DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true,
+            drawingModeActive: engine.drawingSession.drawingModeActive,
+            isLoupeActive: true,
+            paneMode: engine.paneMode,
+            dualPaneAxis: .horizontal
+        )
+        #expect(shouldSuppress)
+        renderAndConverge(makeDualContainer(side: .leading, suppressed: shouldSuppress))
+        #expect(engine.drawingSession.shield.isEmpty)
+
+        // Release loupe restores .leading shield cleanly without stale opposite shield.
+        renderAndConverge(makeDualContainer(side: .leading, suppressed: false))
+        #expect(shieldRectOf(engine, 0) != nil)
+        #expect(engine.drawingSession.shield[1] == .unshielded)
+    }
 }
 #endif

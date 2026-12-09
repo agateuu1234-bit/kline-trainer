@@ -275,4 +275,40 @@ struct PeriodSwipeTransitionLayoutTests {
             #expect(bounceUp.bounceDeltaY < 0)
         }
     }
+
+    @Test("D1.6.2 preset-aware factory overloads propagate animationProfile while preserving baseline constants")
+    func d162PresetAwareSpecFactories() {
+        let steady = PeriodSwipeFeelConfig(
+            preset: .wenhuaSteady,
+            speedScale: .slower135x,
+            hapticsEnabled: true
+        ).animationProfile(velocityY: 0)
+
+        let strip = PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: .single(.lower),
+            swipe: .up,
+            upperHeight: 200,
+            lowerHeight: 300,
+            dividerHeight: 1,
+            reduceMotion: false,
+            velocityY: 0,
+            animationProfile: steady
+        )
+        #expect(strip != nil)
+        #expect(abs((strip?.duration ?? 0) - steady.duration) < 1e-6)
+        #expect(strip?.animationProfile == steady)
+
+        let horizStrip = PeriodSwipeTransitionLayout.makeHorizontalDualStripSpec(
+            swipe: .down,
+            leftWidth: 360,
+            rightWidth: 360,
+            panelHeight: 280,
+            dividerWidth: 1,
+            reduceMotion: false,
+            velocityY: 0,
+            animationProfile: steady
+        )
+        #expect(horizStrip?.animationProfile == steady)
+        #expect(abs((horizStrip?.duration ?? 0) - steady.duration) < 1e-6)
+    }
 }

@@ -220,6 +220,165 @@ struct TrainingLayoutMetricsTests {
         #expect(LandscapeHandedness.rightHanded.bottomBarSlotOrder == [.controls, .price, .actions])
         #expect(LandscapeHandedness.leftHanded.bottomBarSlotOrder == [.actions, .price, .controls])
     }
+
+    @Test("D1.6.2 containerTouchMetrics maps single pane, horizontal dual pane, and ignores vertical dual")
+    func d162ContainerTouchMetrics() {
+        let single = DrawingStylePanelLayout.containerTouchMetrics(
+            panel: .upper,
+            touchXInPanel: 180,
+            panelWidth: 700,
+            paneMode: .single(.upper),
+            dualPaneAxis: .horizontal
+        )
+        #expect(single?.touchXInContainer == 180)
+        #expect(single?.containerWidth == 700)
+
+        let leftDual = DrawingStylePanelLayout.containerTouchMetrics(
+            panel: .upper,
+            touchXInPanel: 210,
+            panelWidth: 360,
+            containerWidth: 721,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 360,
+            dividerWidth: 1
+        )
+        #expect(leftDual?.touchXInContainer == 210)
+        #expect(leftDual?.containerWidth == 721)
+
+        let rightDual = DrawingStylePanelLayout.containerTouchMetrics(
+            panel: .lower,
+            touchXInPanel: 120,
+            panelWidth: 360,
+            containerWidth: 721,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 360,
+            dividerWidth: 1
+        )
+        // lower touch = 360 + 1 + 120 = 481
+        #expect(rightDual?.touchXInContainer == 481)
+        #expect(rightDual?.containerWidth == 721)
+
+        // Asymmetric or fallback widths still produce consistent container coordinates.
+        let inferredRight = DrawingStylePanelLayout.containerTouchMetrics(
+            panel: .lower,
+            touchXInPanel: 90,
+            panelWidth: 350,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 370,
+            dividerWidth: 1
+        )
+        #expect(inferredRight?.touchXInContainer == 461)
+        #expect(inferredRight?.containerWidth == 721)
+
+        // Portrait vertical dual pane does not use left/right horizontal dodging.
+        let portraitDual = DrawingStylePanelLayout.containerTouchMetrics(
+            panel: .lower,
+            touchXInPanel: 100,
+            panelWidth: 390,
+            paneMode: .dual,
+            dualPaneAxis: .vertical
+        )
+        #expect(portraitDual == nil)
+    }
+
+    @Test("D1.6.2 resolvedLandscapeDockSide auto-dodges horizontal dual panes with hysteresis and manual coexistence")
+    func d162ResolvedLandscapeDockSideDualPane() {
+        // Manual toggle places panel on .leading; next touch inside left pane (x=150 < 360.5 - 24) auto-dodges to .trailing.
+        let dodgedFromLeftTouch = DrawingStylePanelLayout.resolvedLandscapeDockSide(
+            isCompactLandscape: true,
+            drawingModeActive: true,
+            panel: .upper,
+            touchXInPanel: 150,
+            panelWidth: 360,
+            containerWidth: 721,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 360,
+            dividerWidth: 1,
+            currentSide: .leading
+        )
+        #expect(dodgedFromLeftTouch == .trailing)
+
+        // Touch in right pane (360 + 1 + 200 = 561 > 360.5 + 24) auto-dodges to .leading.
+        let dodgedFromRightTouch = DrawingStylePanelLayout.resolvedLandscapeDockSide(
+            isCompactLandscape: true,
+            drawingModeActive: true,
+            panel: .lower,
+            touchXInPanel: 200,
+            panelWidth: 360,
+            containerWidth: 721,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 360,
+            dividerWidth: 1,
+            currentSide: .trailing
+        )
+        #expect(dodgedFromRightTouch == .leading)
+
+        // Near center divider (+10pt within ±24pt hysteresis): keeps manual/current side without jitter.
+        let hysteresisHeld = DrawingStylePanelLayout.resolvedLandscapeDockSide(
+            isCompactLandscape: true,
+            drawingModeActive: true,
+            panel: .lower,
+            touchXInPanel: 10, // 361 + 10 = 371 <= 360.5 + 24
+            panelWidth: 360,
+            containerWidth: 721,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal,
+            upperPanelWidth: 360,
+            dividerWidth: 1,
+            currentSide: .trailing
+        )
+        #expect(hysteresisHeld == .trailing)
+
+        // Not compact landscape or not drawing mode: keeps currentSide.
+        let inactive = DrawingStylePanelLayout.resolvedLandscapeDockSide(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            panel: .lower,
+            touchXInPanel: 200,
+            panelWidth: 360,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            currentSide: .trailing
+        )
+        #expect(inactive == .trailing)
+    }
+
+    @Test("D1.6.2 shouldSuppressForLoupe covers single and horizontal dual landscape without triggering portrait dual")
+    func d162ShouldSuppressForLoupeDualAndVertical() {
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .single(.upper),
+            dualPaneAxis: .horizontal
+        ))
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal
+        ))
+        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true,
+            drawingModeActive: false,
+            isLoupeActive: true,
+            paneMode: .dual,
+            dualPaneAxis: .horizontal
+        ))
+        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .dual,
+            dualPaneAxis: .vertical
+        ))
+    }
 }
 
 #if canImport(UIKit)

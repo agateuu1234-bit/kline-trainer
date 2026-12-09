@@ -130,6 +130,96 @@ public enum DrawingStylePanelLayout {
             return (x < midX - safeHysteresis) ? .trailing : .leading
         }
     }
+
+    /// Converts panel-local horizontal touch coordinates into container-wide metrics (panels stack without safe-area padding).
+    public static func containerTouchMetrics(
+        panel: PanelId,
+        touchXInPanel: CGFloat,
+        panelWidth: CGFloat,
+        containerWidth: CGFloat? = nil,
+        paneMode: PaneDisplayMode,
+        dualPaneAxis: DualPaneLayoutAxis,
+        upperPanelWidth: CGFloat? = nil,
+        dividerWidth: CGFloat = 1
+    ) -> (touchXInContainer: CGFloat, containerWidth: CGFloat)? {
+        guard touchXInPanel.isFinite,
+              panelWidth.isFinite,
+              panelWidth > 0 else {
+            return nil
+        }
+        switch paneMode {
+        case .single:
+            let totalWidth = containerWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? panelWidth
+            return (touchXInPanel, totalWidth)
+        case .dual:
+            guard dualPaneAxis == .horizontal else { return nil }
+            let safeDivider = (dividerWidth.isFinite && dividerWidth >= 0) ? dividerWidth : 0
+            let leftWidth: CGFloat = switch panel {
+            case .upper:
+                panelWidth
+            case .lower:
+                upperPanelWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? panelWidth
+            }
+            let touchXInContainer = panel == .upper ? touchXInPanel : (leftWidth + safeDivider + touchXInPanel)
+            let inferredTotal = panel == .upper ? (panelWidth * 2 + safeDivider) : (leftWidth + safeDivider + panelWidth)
+            let resolvedContainerWidth: CGFloat
+            if let containerWidth, containerWidth.isFinite, containerWidth >= panelWidth {
+                resolvedContainerWidth = containerWidth
+            } else {
+                resolvedContainerWidth = inferredTotal
+            }
+            return (touchXInContainer, resolvedContainerWidth)
+        }
+    }
+
+    /// Resolves landscape dock side across both compact landscape single-pane and horizontal dual-pane layouts.
+    public static func resolvedLandscapeDockSide(
+        isCompactLandscape: Bool,
+        drawingModeActive: Bool,
+        panel: PanelId,
+        touchXInPanel: CGFloat,
+        panelWidth: CGFloat,
+        containerWidth: CGFloat? = nil,
+        paneMode: PaneDisplayMode,
+        dualPaneAxis: DualPaneLayoutAxis,
+        upperPanelWidth: CGFloat? = nil,
+        dividerWidth: CGFloat = 1,
+        currentSide: DrawingLandscapeDockSide,
+        hysteresis: CGFloat = 24
+    ) -> DrawingLandscapeDockSide {
+        guard isCompactLandscape,
+              drawingModeActive,
+              let metrics = containerTouchMetrics(
+                  panel: panel,
+                  touchXInPanel: touchXInPanel,
+                  panelWidth: panelWidth,
+                  containerWidth: containerWidth,
+                  paneMode: paneMode,
+                  dualPaneAxis: dualPaneAxis,
+                  upperPanelWidth: upperPanelWidth,
+                  dividerWidth: dividerWidth
+              ) else {
+            return currentSide
+        }
+        return autoDodgedDockSide(
+            touchXInContainer: metrics.touchXInContainer,
+            containerWidth: metrics.containerWidth,
+            currentSide: currentSide,
+            hysteresis: hysteresis
+        )
+    }
+
+    /// Suppresses the landscape drawing style panel while the opposite-side magnifier loupe is active.
+    public static func shouldSuppressForLoupe(
+        isCompactLandscape: Bool,
+        drawingModeActive: Bool,
+        isLoupeActive: Bool,
+        paneMode: PaneDisplayMode,
+        dualPaneAxis: DualPaneLayoutAxis
+    ) -> Bool {
+        guard isCompactLandscape, drawingModeActive, isLoupeActive else { return false }
+        return paneMode != .dual || dualPaneAxis == .horizontal
+    }
 }
 
 /// Platform-agnostic responsive layout specification resolved from container bounds and size class.

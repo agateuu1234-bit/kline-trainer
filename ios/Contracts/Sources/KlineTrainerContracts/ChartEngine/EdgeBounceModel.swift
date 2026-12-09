@@ -97,9 +97,11 @@ struct EdgeBounceModel: Equatable, Sendable {
         return abs(velocity) >= decel.stopThreshold            // 界内 → 需有惯性
     }
 
-    // 测试缝（internal，@testable 可见）
+    // 测试与事件观测缝（internal，@testable 可见）
     var debugOffset: CGFloat { offset }
     var debugVelocity: CGFloat { velocity }
+    var isSpringing: Bool { phase == .springing }
+    var isAtMaxEdge: Bool { springEdge == maxOffset }
     /// 越过最近被违反边界的量（界内 = 0；正 = 越上界，负 = 越下界）。供峰值穿透测量。
     var debugOverscroll: CGFloat {
         if offset > maxOffset { return offset - maxOffset }

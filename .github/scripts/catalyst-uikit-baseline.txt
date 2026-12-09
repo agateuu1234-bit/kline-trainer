@@ -138,6 +138,7 @@ codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelP
 P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾
 P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用
 D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结束放大镜后恢复屏蔽盾
+D1.6.2 landscape dual-pane auto-dodge dock switching and loupe suppression converge both shields fail-closed
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not
@@ -206,5 +207,16 @@ ChartDrawingTapBridge owner-scoped unregister ignores stale owner after new pane
 Boundary bounce animates dual/single borders with opaque backdrop, preserves D31 session, respects ReduceMotion, and emits zero @Observable invalidations
 Dual swipe controller + KLineView renderState parity preserves surviving period zoom and scrolled offset
 performAnimatedSwitchHorizontalDualConveyorAndBoundaryBounce()
+D1.6.2 Scheme 1 baseline preserves exact 0.165s conveyor animation and stays silent under all multipliers
+D1.6.2 Scheme 2 wenhuaSteady slows duration into [0.28, 0.32] and honors 1.35x/1.7x speed multipliers
+D1.6.2 Scheme 3 dampedSpring mounts CASpringAnimation within [0.35, 0.45] settling window
+D1.6.2 Scheme 5 parallaxLayered builds separate outgoing dim scrim and incoming hairline edge
+D1.6.2 Scheme 4 interactiveDrag tracks live offset with zero @Observable invalidation, handles reversal, boundary rubber-band, commit and cancel
+D1.6.2 supports all 4 layout permutations and preserves token safety under rapid interrupts
+D1.6.2 haptics gate triggers non-baseline commits/boundaries and mutes baseline or disabled toggle
+D1.6.2 PeriodSwipeLabSection renders in editMode Form and reflects live UserDefaults updates
+D1.6.2 d162BackdropMatchesSystemBackgroundLightDarkNoFlash: dark and light backdrops equal UIColor.systemBackground
+D1.6.2 d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded: ChartGestureArbiter emits on changed
+D1.6.2 d162HorizontalBoundaryHapticsObeysSingleMasterToggle: fires with baseline preset and respects cooldown
 sharedBottomBarHeightMatchesBottomBarMetricsHeight()
 D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics

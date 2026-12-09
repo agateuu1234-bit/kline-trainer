@@ -40,6 +40,9 @@ public final class DecelerationAnimator {
     /// 外部 `stop()` / `resetOnSceneActive()` **不**触发（调用方主动终止）。
     public var onFinish: (() -> Void)?
 
+    /// 惯性首次触及左/右边界进入弹簧回弹时触发一次（参数 `isMaxEdge`：`true = .max` 最老端，`false = .min` 最新端）。
+    public var onBoundaryCrossed: ((Bool) -> Void)?
+
     /// 配置模板（velocity 0）：读取校验后的 friction/stopThreshold，并派生每 run 的模型。
     private let configModel: DecelerationModel
     /// 当前 run 的模型（decel 或 bounce）。每次 start 重建。
@@ -51,17 +54,20 @@ public final class DecelerationAnimator {
     private enum RunModel {
         case decel(DecelerationModel)
         case bounce(EdgeBounceModel)
-        mutating func advance(dt: CGFloat) -> FrameOutcome {
+        mutating func advance(dt: CGFloat) -> (frame: FrameOutcome, crossedMaxEdge: Bool?) {
             switch self {
             case .decel(var m):
                 let o = m.advance(dt: dt); self = .decel(m)
                 switch o {
-                case .move(let d): return .move(delta: d)
-                case .stop:        return .finish(finalDelta: nil, notifyFinish: true)
+                case .move(let d): return (.move(delta: d), nil)
+                case .stop:        return (.finish(finalDelta: nil, notifyFinish: true), nil)
                 }
             case .bounce(var m):
-                let o = m.advance(dt: dt); self = .bounce(m)
-                return o
+                let wasSpringing = m.isSpringing
+                let o = m.advance(dt: dt)
+                let crossedMaxEdge: Bool? = (!wasSpringing && m.isSpringing) ? m.isAtMaxEdge : nil
+                self = .bounce(m)
+                return (o, crossedMaxEdge)
             }
         }
     }
@@ -91,11 +97,27 @@ public final class DecelerationAnimator {
         self.makeDriver = makeDriver
     }
 
+    private func resolvedFriction(_ frictionOverride: CGFloat?) -> CGFloat {
+        guard let frictionOverride,
+              frictionOverride.isFinite,
+              frictionOverride > 0,
+              frictionOverride < 1 else {
+            return configModel.friction
+        }
+        return frictionOverride
+    }
+
     /// 以初速度启动惯性滚动。重复调用会重置（先 stop 失活旧驱动 + 代次自增 + 归位）。
-    public func start(initialVelocity: CGFloat) {
+    public func start(initialVelocity: CGFloat, frictionOverride: CGFloat? = nil) {
         stop()
+        let effectiveFriction = resolvedFriction(frictionOverride)
         guard initialVelocity.isFinite, abs(initialVelocity) >= configModel.stopThreshold else { return }
-        var m = configModel
+        var m = DecelerationModel(
+            friction: effectiveFriction,
+            stopThreshold: configModel.stopThreshold,
+            refInterval: configModel.refInterval,
+            velocity: initialVelocity
+        )
         m.velocity = initialVelocity
         runModel = .decel(m)
         beginRun()
@@ -104,11 +126,13 @@ public final class DecelerationAnimator {
     /// 边缘回弹启动面（Wave 3 顺位 11）：注入初速度 + 当前 offset + 分离 offset 边界。
     /// 几何无效 / 界内亚阈速度 → no-op（不建驱动、不触发回调）。零速越界仍回弹（服务 cancelPan）。
     public func start(initialVelocity: CGFloat, fromOffset offset: CGFloat,
-                      minOffset: CGFloat, maxOffset: CGFloat) {
+                      minOffset: CGFloat, maxOffset: CGFloat,
+                      frictionOverride: CGFloat? = nil) {
         stop()
+        let effectiveFriction = resolvedFriction(frictionOverride)
         let model = EdgeBounceModel(initialVelocity: initialVelocity, offset: offset,
                                     minOffset: minOffset, maxOffset: maxOffset,
-                                    friction: configModel.friction,
+                                    friction: effectiveFriction,
                                     stopThreshold: configModel.stopThreshold)
         guard model.shouldRun else { return }
         runModel = .bounce(model)
@@ -152,7 +176,12 @@ public final class DecelerationAnimator {
     /// 推进一帧并派发回调；代次不符直接忽略（R2-F1）。
     func handleTick(dt: CGFloat, generation: Int) {
         guard isDecelerating, generation == currentGeneration else { return }
-        switch runModel.advance(dt: dt) {
+        let outcome = runModel.advance(dt: dt)
+        if let crossedMaxEdge = outcome.crossedMaxEdge {
+            onBoundaryCrossed?(crossedMaxEdge)
+            guard isDecelerating, generation == currentGeneration else { return }
+        }
+        switch outcome.frame {
         case .move(let delta):
             if delta != 0 { onUpdate?(delta) }   // 累加器在 dt<refInterval 帧可返 0（既有路径 .move 恒非 0，guard 无害）
         case .finish(let finalDelta, let notifyFinish):
@@ -194,6 +223,9 @@ final class RealFrameDriver: FrameDriving {
         self.lastTimestamp = CACurrentMediaTime()
         #if canImport(UIKit)
         let l = CADisplayLink(target: self, selector: #selector(step(_:)))
+        if #available(iOS 15.0, macCatalyst 15.0, *) {
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        }
         l.add(to: .main, forMode: .common)
         link = l
         #else

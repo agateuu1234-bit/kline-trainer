@@ -491,3 +491,224 @@ struct GestureValueTypeTests {
         #expect(GesturePhase.ended != .cancelled)
     }
 }
+
+@Suite("D1.6.2 单指竖滑实时跟手状态机")
+struct InteractiveVerticalDragClassifierTests {
+    @Test("enableInteractiveVerticalDrag == false 保持旧行为（.changed 不发 verticalDrag）")
+    func defaultDisabledEmitsNoVerticalDrag() {
+        let step1 = singlePanStep(
+            phase: .changed,
+            cumulative: CGPoint(x: 0, y: -30),
+            velocityX: 0,
+            velocityY: -120,
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0
+        )
+        #expect(step1.verticalDrag == nil)
+
+        let ended = singlePanStep(
+            phase: .ended,
+            cumulative: CGPoint(x: 0, y: -60),
+            velocityX: 0,
+            velocityY: -200,
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0
+        )
+        #expect(ended.periodSwipe == .up)
+        #expect(ended.verticalDrag == nil)
+    }
+
+    @Test("enableInteractiveVerticalDrag == true：.changed 发 .updated、.ended 发 .ended 且不重复发 periodSwipe")
+    func interactiveDragEmitsUpdatedAndEnded() {
+        // idle -> verticalRejected on threshold crossing already emits .updated
+        let lock = singlePanStep(
+            phase: .changed,
+            cumulative: CGPoint(x: 2, y: -14),
+            velocityX: 0,
+            velocityY: -180,
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            enableInteractiveVerticalDrag: true
+        )
+        #expect(lock.lifecycle == .verticalRejected)
+        #expect(lock.verticalDrag == .updated(translationY: -14, velocityY: -180))
+
+        let drag = singlePanStep(
+            phase: .changed,
+            cumulative: CGPoint(x: 3, y: -72),
+            velocityX: 0,
+            velocityY: -450,
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            enableInteractiveVerticalDrag: true
+        )
+        #expect(drag.emissions.isEmpty)
+        #expect(drag.verticalDrag == .updated(translationY: -72, velocityY: -450))
+        #expect(drag.periodSwipe == nil)
+
+        let end = singlePanStep(
+            phase: .ended,
+            cumulative: CGPoint(x: 3, y: -96),
+            velocityX: 0,
+            velocityY: -500,
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            enableInteractiveVerticalDrag: true
+        )
+        #expect(end.lifecycle == .idle)
+        #expect(end.verticalDrag == .ended(translationY: -96, velocityY: -500))
+        #expect(end.periodSwipe == nil)
+    }
+
+    @Test("enableInteractiveVerticalDrag == true：.cancelled 与多指 supersede 均发 .cancelled")
+    func cancelledAndSupersedeEmitCancelled() {
+        let cancel = singlePanStep(
+            phase: .cancelled,
+            cumulative: CGPoint(x: 0, y: -40),
+            velocityX: 0,
+            velocityY: -100,
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            enableInteractiveVerticalDrag: true
+        )
+        #expect(cancel.lifecycle == .idle)
+        #expect(cancel.verticalDrag == .cancelled)
+
+        let sup = singlePanSupersede(
+            lifecycle: .verticalRejected,
+            cumulative: CGPoint(x: 0, y: -50),
+            lastTranslationX: 0,
+            enableInteractiveVerticalDrag: true
+        )
+        #expect(sup.lifecycle == .idle)
+        #expect(sup.emissions.isEmpty)
+        #expect(sup.verticalDrag == .cancelled)
+
+        // Horizontal active pan ignores vertical drag even when enabled.
+        let horiz = singlePanStep(
+            phase: .changed,
+            cumulative: CGPoint(x: 40, y: 2),
+            velocityX: 300,
+            velocityY: 10,
+            lifecycle: .horizontalActive,
+            lastTranslationX: 20,
+            enableInteractiveVerticalDrag: true
+        )
+        #expect(horiz.verticalDrag == nil)
+        #expect(horiz.emissions.count == 1)
+    }
+
+    @Test("enableMidStrokeVerticalSwipe == true：竖滑在 .changed 过阈值即刻触发一次，不重复也不吞短轻拂与横向拖动")
+    func midStrokeVerticalSwipeFiresOnceAndPreservesHorizontal() {
+        let began = singlePanStep(
+            phase: .began,
+            cumulative: CGPoint(x: 0, y: -12),
+            velocityX: 0,
+            velocityY: -200,
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(began.lifecycle == .verticalRejected)
+        #expect(began.periodSwipe == nil)
+
+        // Crossing verticalSwitchThreshold (36pt) mid-stroke commits immediately and latches .verticalCommitted.
+        let crossed = singlePanStep(
+            phase: .changed,
+            cumulative: CGPoint(x: 1, y: -38),
+            velocityX: 0,
+            velocityY: -350,
+            lifecycle: began.lifecycle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(crossed.lifecycle == .verticalCommitted)
+        #expect(crossed.periodSwipe == .up)
+        #expect(crossed.emissions.isEmpty)
+
+        // Subsequent .changed and .ended must not fire a duplicate switch.
+        let moreChanged = singlePanStep(
+            phase: .changed,
+            cumulative: CGPoint(x: 0, y: -90),
+            velocityX: 0,
+            velocityY: -600,
+            lifecycle: crossed.lifecycle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(moreChanged.lifecycle == .verticalCommitted)
+        #expect(moreChanged.periodSwipe == nil)
+
+        let ended = singlePanStep(
+            phase: .ended,
+            cumulative: CGPoint(x: 0, y: -95),
+            velocityX: 0,
+            velocityY: -600,
+            lifecycle: moreChanged.lifecycle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(ended.lifecycle == .idle)
+        #expect(ended.periodSwipe == nil)
+
+        // Direct .began already >= threshold fires once immediately.
+        let jumpDown = singlePanStep(
+            phase: .began,
+            cumulative: CGPoint(x: 2, y: 40),
+            velocityX: 0,
+            velocityY: 300,
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(jumpDown.lifecycle == .verticalCommitted)
+        #expect(jumpDown.periodSwipe == .down)
+
+        // Short fast flick (16..35pt, >= 420pt/s) still commits on .ended fallback.
+        let shortStart = singlePanStep(
+            phase: .began,
+            cumulative: CGPoint(x: 0, y: -15),
+            velocityX: 0,
+            velocityY: -500,
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(shortStart.lifecycle == .verticalRejected)
+        let shortFlickEnd = singlePanStep(
+            phase: .ended,
+            cumulative: CGPoint(x: 0, y: -22),
+            velocityX: 0,
+            velocityY: -520,
+            lifecycle: shortStart.lifecycle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(shortFlickEnd.lifecycle == .idle)
+        #expect(shortFlickEnd.periodSwipe == .up)
+
+        // Supersede resets .verticalCommitted cleanly with zero emissions.
+        let sup = singlePanSupersede(
+            lifecycle: .verticalCommitted,
+            cumulative: CGPoint(x: 0, y: -50),
+            lastTranslationX: 0,
+            enableInteractiveVerticalDrag: false
+        )
+        #expect(sup.lifecycle == .idle)
+        #expect(sup.emissions.isEmpty)
+        #expect(sup.periodSwipe == nil)
+
+        // Horizontal gesture still locks .horizontalActive and never commits vertical swipe.
+        let horizStart = singlePanStep(
+            phase: .began,
+            cumulative: CGPoint(x: 20, y: 2),
+            velocityX: 400,
+            velocityY: 20,
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            enableMidStrokeVerticalSwipe: true
+        )
+        #expect(horizStart.lifecycle == .horizontalActive)
+        #expect(horizStart.periodSwipe == nil)
+    }
+}

@@ -24,7 +24,7 @@ public struct ChartContainerView: UIViewRepresentable {
     private let onActivatePanel: (() -> Void)?
     private let periodSwipeController: PeriodSwipeTransitionController?
     private let dualPaneAxis: DualPaneLayoutAxis
-    private let onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?
+    private let onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -47,7 +47,7 @@ public struct ChartContainerView: UIViewRepresentable {
          onActivatePanel: (() -> Void)? = nil,
          periodSwipeController: PeriodSwipeTransitionController? = nil,
          dualPaneAxis: DualPaneLayoutAxis = .vertical,
-         onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)? = nil) {
+         onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)? = nil) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
@@ -117,11 +117,12 @@ public struct ChartContainerView: UIViewRepresentable {
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
         var dualPaneAxis: DualPaneLayoutAxis = .vertical
-        var onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?
+        var onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)?
         weak var periodSwipeController: PeriodSwipeTransitionController?
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
         private weak var registeredSwipeView: KLineView?
+        private var offscreenPreviewView: KLineView?
         private var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
@@ -145,11 +146,19 @@ public struct ChartContainerView: UIViewRepresentable {
                   onActivatePanel: (() -> Void)? = nil,
                   periodSwipeController: PeriodSwipeTransitionController? = nil,
                   dualPaneAxis: DualPaneLayoutAxis = .vertical,
-                  onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)? = nil) {
+                  onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)? = nil) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
             self.engine = engine
+            if engine.horizontalFrictionProvider == nil {
+                engine.horizontalFrictionProvider = { PeriodSwipeLabPreferences.currentHorizontalFriction() }
+            }
+            if engine.onHorizontalBoundaryBounce == nil {
+                engine.onHorizontalBoundaryBounce = { _, _ in
+                    ChartBoundaryHapticsDispatcher.shared.triggerHorizontalBoundaryIfEnabled()
+                }
+            }
             self.view = view
             self.setCrosshairOwner = setCrosshairOwner
             self.onTogglePane = onTogglePane
@@ -219,6 +228,10 @@ public struct ChartContainerView: UIViewRepresentable {
                 } else {
                     engine.switchPeriodCombo(direction: periodDirection(for: swipe))
                 }
+            }
+            arbiter.onVerticalDrag = { [weak self] emission in
+                guard let self, let engine = self.engine else { return }
+                self.periodSwipeController?.handleVerticalDragEmission(emission, engine: engine)
             }
             arbiter.onLongPress = { [weak self] location, phase in
                 guard let self else { return }
@@ -523,7 +536,7 @@ public struct ChartContainerView: UIViewRepresentable {
             registeredSwipePanel = panel
             registeredSwipeView = (controller != nil) ? view : nil
             controller?.registerPreSwitchSnapshotProvider(for: panel, owner: self) { [weak view] in
-                guard let view, let image = Self.rasterizeKLineView(view) else { return nil }
+                guard let view, let image = Self.rasterizeKLineView(view, traitCollection: view.traitCollection) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
             controller?.registerPostSwitchSnapshotProvider(for: panel, owner: self) { [weak self, weak view] in
@@ -533,21 +546,82 @@ public struct ChartContainerView: UIViewRepresentable {
                 view.paneDisplayMode = engine.paneMode
                 view.isPanelActive = (engine.activePanel == self.panel)
                 self.rebuildRenderState(bounds: view.bounds)
-                guard let image = Self.rasterizeKLineView(view) else { return nil }
+                guard let image = Self.rasterizeKLineView(view, traitCollection: view.traitCollection) else { return nil }
+                return PanelSnapshot(image: image, size: view.bounds.size)
+            }
+            controller?.registerPreviewSnapshotProvider(for: panel, owner: self) { [weak self, weak view] direction in
+                guard let self, let view, let engine = self.engine,
+                      view.bounds.width > 0, view.bounds.height > 0,
+                      let preview = engine.previewPanelStatesAfterStep(direction) else {
+                    return nil
+                }
+                let previewView: KLineView
+                if let existing = self.offscreenPreviewView {
+                    previewView = existing
+                } else {
+                    let created = KLineView(frame: view.bounds)
+                    self.offscreenPreviewView = created
+                    previewView = created
+                }
+                previewView.frame = view.bounds
+                previewView.panel = self.panel
+                previewView.overrideUserInterfaceStyle = view.overrideUserInterfaceStyle != .unspecified
+                    ? view.overrideUserInterfaceStyle
+                    : view.traitCollection.userInterfaceStyle
+                previewView.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
+                previewView.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
+                previewView.paneDisplayMode = engine.paneMode
+                previewView.isPanelActive = (engine.activePanel == self.panel)
+                let maxSubCharts = SubChartCapacityPolicy.maxVisibleSubCharts(
+                    paneMode: engine.paneMode,
+                    orientation: SubChartCapacityPolicy.orientation(boundsSize: view.bounds.size),
+                    formFactor: .compactPhone
+                )
+                let targetPanelState = (self.panel == .upper) ? preview.upper : preview.lower
+                previewView.renderState = RenderStateBuilder.make(
+                    engine: engine,
+                    panel: self.panel,
+                    bounds: view.bounds,
+                    crosshair: nil,
+                    topBarStyle: self.topBarStyle,
+                    maxVisibleSubCharts: maxSubCharts,
+                    panelStateOverride: targetPanelState,
+                    previewPanelPeriods: (preview.upper.period, preview.lower.period)
+                )
+                guard let image = Self.rasterizeKLineView(
+                    previewView,
+                    traitCollection: view.traitCollection,
+                    forceRedraw: true
+                ) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
         }
 
-        private static func rasterizeKLineView(_ view: KLineView) -> UIImage? {
+        internal static func rasterizeKLineView(
+            _ view: KLineView,
+            traitCollection: UITraitCollection? = nil,
+            forceRedraw: Bool = false
+        ) -> UIImage? {
             guard view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+            let baseTraits = traitCollection ?? view.traitCollection
+            let effectiveTraits = view.overrideUserInterfaceStyle == .unspecified
+                ? baseTraits
+                : baseTraits.modifyingTraits { $0.userInterfaceStyle = view.overrideUserInterfaceStyle }
             let format = UIGraphicsImageRendererFormat.default()
             format.opaque = true
-            format.scale = max(1, view.traitCollection.displayScale)
+            format.preferredRange = .standard
+            format.scale = max(1, effectiveTraits.displayScale)
             let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
             return renderer.image { ctx in
-                view.currentPalette.background.setFill()
+                // KLineView 本身 backgroundColor = .clear 透出系统底色（OLED 纯黑 #000 / 纯白 #FFF），
+                // 截屏底色必须与 systemBackground 严格一致，杜绝切周期时整屏从纯黑跳变至调色板深灰的闪烁。
+                UIColor.systemBackground.resolvedColor(with: effectiveTraits).setFill()
                 ctx.fill(view.bounds)
-                view.draw(view.bounds)
+                if !forceRedraw, !view.hasPendingDisplay, view.layer.contents != nil {
+                    view.layer.render(in: ctx.cgContext)
+                } else {
+                    view.draw(view.bounds)
+                }
             }
         }
 
@@ -619,7 +693,7 @@ public struct ChartContainerView: UIViewRepresentable {
                inputShield.contains(point) {
                 return
             }
-            onDrawingTouchPoint?(point, view.bounds.width)
+            onDrawingTouchPoint?(panel, point, view.bounds.width)
         }
 
         private func handleDrawingTap(at point: CGPoint) {
