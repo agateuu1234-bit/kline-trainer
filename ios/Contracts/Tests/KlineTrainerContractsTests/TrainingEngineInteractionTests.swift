@@ -123,9 +123,9 @@ import CoreGraphics
         #expect(e.upperPanel.offset == 0)                  // 归零（makeViewport mode-agnostic 下保 autoTracking 锁最新）
     }
 
-    @Test("switchPeriodCombo 硬切 autoTracking 同样停减速 + 归零")
-    func periodComboStopsAndZeroes() {
-        // 双面板需多周期数据：用 60m/日 默认组合，向 toSmaller 切到 15m/60m
+    @Test("switchPeriodCombo 停减速并在单屏/未滚动时硬切 autoTracking + 归零，双屏留屏保留 freeScrolling")
+    func periodComboStopsAndZeroes() throws {
+        // 1) 双面板 (.m60, .daily) 平移后切 .toSmaller -> (.m15, .m60)：停减速，留屏 .m60 保留 freeScrolling
         let (e, fakes) = Self.engineMultiPeriod()
         e.beginPan(panel: .upper)
         e.applyPanOffset(deltaPixels: 30, panel: .upper)
@@ -133,6 +133,18 @@ import CoreGraphics
         let upperFake = fakes()[0]
         e.switchPeriodCombo(direction: .toSmaller)
         #expect(upperFake.isInvalidated == true)
+        #expect(upperFake.fire(1.0 / 120.0) == false)
+        #expect(e.lowerPanel.period == .m60)
+        #expect(e.lowerPanel.interactionMode == .freeScrolling)
+
+        // 2) 单屏切换无留屏槽位：停减速并硬切 autoTracking + 归零
+        _ = e.togglePaneMode(for: .upper)
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: 30, panel: .upper)
+        e.endPan(velocity: 1000, panel: .upper)
+        let singleFake = try #require(fakes().last)
+        e.switchPeriodCombo(direction: .toLarger)
+        #expect(singleFake.isInvalidated == true)
         #expect(e.upperPanel.offset == 0)
         #expect(e.upperPanel.interactionMode == .autoTracking)
     }

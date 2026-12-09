@@ -176,12 +176,8 @@ public final class TrainingEngine {
     @ObservationIgnored private var pinchBase:
         (upper: (base: Int, scaleAtBegan: CGFloat)?, lower: (base: Int, scaleAtBegan: CGFloat)?) = (nil, nil)
 
-    /// 跨周期共享的期望视野根数（ephemeral，随双指捏合更新；切到短历史周期时只收紧当前渲染 `visibleCount`，
-    /// 切回长周期时恢复该偏好密度）。
-    @ObservationIgnored private var preferredVisibleCount: (upper: Int, lower: Int) = (
-        RenderStateBuilder.defaultVisibleCount,
-        RenderStateBuilder.defaultVisibleCount
-    )
+    /// 按周期记住的期望视野根数（ephemeral，随双指捏合更新；双屏竖滑留屏与切到短历史周期再切回时均保持各周期自身缩放偏好）。
+    @ObservationIgnored private var preferredVisibleCountByPeriod: [Period: Int] = [:]
 
     /// R1b-wire（D9/D10）：进行中减速/bounce 的 numeric 边界 + 是否允许 overscroll（bounce=true/decel=false）。
     /// onUpdate 据此 floor（bounce 放最老边 overscroll）或 full（decel 硬停两边）clamp；interruptDeceleration 归一用。
@@ -797,6 +793,7 @@ public final class TrainingEngine {
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
         }
         stopAllDeceleration()
+        let migration = captureDualSurvivingMigration(nextUpper: next.upper, nextLower: next.lower)
         if next.upper != upperPanel.period {
             upperPanel.period = next.upper
             _ = upperPanel.reduce(.periodComboSwitched)
@@ -809,8 +806,76 @@ public final class TrainingEngine {
             resetOffsetAfterAutoTracking(.lower)
             reconcileVisibleCountForCurrentPeriod(.lower)
         }
+        if let migration {
+            applyDualSurvivingMigration(migration)
+        }
         periodStateRevision &+= 1
         restoreDrawingSessionAfterPeriodChange()
+    }
+
+    private struct DualSurvivingViewportMigration {
+        let destinationPanel: PanelId
+        let enteringPanel: PanelId
+        let survivingPeriod: Period
+        let visibleCount: Int
+        let offset: CGFloat
+        let wasFreeScrolling: Bool
+        let wasDrawing: Bool
+    }
+
+    private func captureDualSurvivingMigration(
+        nextUpper: Period,
+        nextLower: Period
+    ) -> DualSurvivingViewportMigration? {
+        guard case .dual = paneMode else { return nil }
+        let sourcePanel: PanelId
+        let destinationPanel: PanelId
+        let enteringPanel: PanelId
+        if nextUpper == lowerPanel.period && nextLower != lowerPanel.period {
+            sourcePanel = .lower
+            destinationPanel = .upper
+            enteringPanel = .lower
+        } else if nextLower == upperPanel.period && nextUpper != upperPanel.period {
+            sourcePanel = .upper
+            destinationPanel = .lower
+            enteringPanel = .upper
+        } else {
+            return nil
+        }
+        let sourceState = panelState(sourcePanel)
+        return DualSurvivingViewportMigration(
+            destinationPanel: destinationPanel,
+            enteringPanel: enteringPanel,
+            survivingPeriod: sourceState.period,
+            visibleCount: effectiveVisibleCount(sourceState),
+            offset: sourceState.offset,
+            wasFreeScrolling: sourceState.interactionMode == .freeScrolling,
+            wasDrawing: drawingSession.drawingModeActive
+        )
+    }
+
+    private func applyDualSurvivingMigration(_ migration: DualSurvivingViewportMigration) {
+        let clampedVisible: Int
+        if let revealed = revealedCandleCount(for: migration.survivingPeriod) {
+            let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
+            clampedVisible = min(migration.visibleCount, maxAllowed)
+        } else {
+            clampedVisible = migration.visibleCount
+        }
+        preferredVisibleCountByPeriod[migration.survivingPeriod] = clampedVisible
+
+        let preserveOffset = migration.wasFreeScrolling || (migration.wasDrawing && migration.offset != 0)
+        if preserveOffset {
+            // .autoTracking 下的 .zoomApplied 会强制把 offset 归零，必须先进入 .freeScrolling。
+            _ = reduce(.panStarted, on: migration.destinationPanel)
+            _ = reduce(.zoomApplied(visibleCount: clampedVisible, offset: migration.offset), on: migration.destinationPanel)
+            normalizeOffsetForCurrentBounds(panel: migration.destinationPanel)
+            _ = reduce(.panStarted, on: migration.enteringPanel)
+            propagateLinkage(fromLeader: migration.destinationPanel)
+            normalizeOffsetForCurrentBounds(panel: migration.enteringPanel)
+        } else if effectiveVisibleCount(panelState(migration.destinationPanel)) != clampedVisible {
+            _ = reduce(.zoomApplied(visibleCount: clampedVisible, offset: 0), on: migration.destinationPanel)
+        }
     }
 
     /// D31（P1b-1a-iv）：周期切换**真的变了**之后的画线会话善后（周期未变时绝不被调用）。
@@ -1468,15 +1533,16 @@ extension TrainingEngine {
         }
     }
 
+    private func preferredVisibleCountFor(period: Period) -> Int {
+        preferredVisibleCountByPeriod[period] ?? RenderStateBuilder.defaultVisibleCount
+    }
+
     private func preferredVisibleCountFor(_ panel: PanelId) -> Int {
-        panel == .upper ? preferredVisibleCount.upper : preferredVisibleCount.lower
+        preferredVisibleCountFor(period: period(of: panel))
     }
 
     private func setPreferredVisibleCount(_ value: Int, panel: PanelId) {
-        switch panel {
-        case .upper: preferredVisibleCount.upper = value
-        case .lower: preferredVisibleCount.lower = value
-        }
+        preferredVisibleCountByPeriod[period(of: panel)] = value
     }
 
     private func revealedCandleCount(for period: Period) -> Int? {
@@ -1497,7 +1563,8 @@ extension TrainingEngine {
         let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
         let target = min(preferredVisibleCountFor(panel), maxAllowed)
         guard target != effectiveVisibleCount(ps) else { return }
-        _ = reduce(.zoomApplied(visibleCount: target, offset: 0), on: panel)
+        let targetOffset: CGFloat = (ps.interactionMode == .autoTracking) ? 0 : ps.offset
+        _ = reduce(.zoomApplied(visibleCount: target, offset: targetOffset), on: panel)
     }
 
     // MARK: bounds 记录（渲染路径每次 updateUIView 调）

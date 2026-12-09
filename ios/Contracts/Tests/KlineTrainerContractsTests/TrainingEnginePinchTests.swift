@@ -418,17 +418,288 @@ import CoreGraphics
 
         // 2) 竖滑切大周期：(.m15, .m60) → (.m60, .daily) → (.daily, .weekly)
         e.switchPeriodCombo(direction: .toLarger)
-        #expect(e.upperPanel.period == .m60 && e.upperPanel.visibleCount == 120)
+        // 原下盘 .m60 上移到上盘，保留自身在切换前的 visibleCount == 80（按周期记住缩放）
+        #expect(e.upperPanel.period == .m60 && e.upperPanel.visibleCount == 80)
         #expect(e.lowerPanel.period == .daily && e.lowerPanel.visibleCount == 45)
 
         e.switchPeriodCombo(direction: .toLarger)
         #expect(e.upperPanel.period == .daily && e.upperPanel.visibleCount == 45)
         #expect(e.lowerPanel.period == .weekly && e.lowerPanel.visibleCount == 20)
 
-        // 3) 切回富数据周期：偏好根数恢复，无永久降级
+        // 3) 切回富数据周期：.m15 恢复先前的 180 根偏好，.m60 保持 80，无永久降级
         e.switchPeriodCombo(direction: .toSmaller)
         e.switchPeriodCombo(direction: .toSmaller)
         #expect(e.upperPanel.period == .m15 && e.upperPanel.visibleCount == 180)
         #expect(e.lowerPanel.period == .m60 && e.lowerPanel.visibleCount == 80)
+    }
+
+    /// 多周期双屏连续性测试夹具：每个周期提供充足 K 线与可选非对称上/下盘 bounds。
+    private static func continuityEngine(
+        m3Count: Int = 480,
+        m15Count: Int = 240,
+        m60Count: Int = 180,
+        dailyCount: Int = 120,
+        weeklyCount: Int = 90,
+        upperBounds: CGRect = Self.bounds,
+        lowerBounds: CGRect = Self.bounds
+    ) -> TrainingEngine {
+        func makeSeries(period: Period, count: Int) -> [KLineCandle] {
+            (0..<count).map { i in
+                let startTick = (i * (m3Count - 1)) / count
+                let endTick = (i == count - 1) ? (m3Count - 1) : (((i + 1) * (m3Count - 1)) / count)
+                return KLineCandle(
+                    period: period, datetime: Int64(endTick) * 180,
+                    open: 10, high: 11, low: 9, close: 10 + Double(i) * 0.05,
+                    volume: 100, amount: nil, ma66: nil,
+                    bollUpper: nil, bollMid: nil, bollLower: nil,
+                    macdDiff: nil, macdDea: nil, macdBar: nil,
+                    globalIndex: startTick, endGlobalIndex: endTick
+                )
+            }
+        }
+        let m3 = (0..<m3Count).map { i in
+            KLineCandle(
+                period: .m3, datetime: Int64(i) * 180,
+                open: 10, high: 11, low: 9, close: 10 + Double(i) * 0.05,
+                volume: 100, amount: nil, ma66: nil,
+                bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil,
+                globalIndex: i, endGlobalIndex: i
+            )
+        }
+        let e = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: m3Count - 1),
+            allCandles: [
+                .m3: m3,
+                .m15: makeSeries(period: .m15, count: m15Count),
+                .m60: makeSeries(period: .m60, count: m60Count),
+                .daily: makeSeries(period: .daily, count: dailyCount),
+                .weekly: makeSeries(period: .weekly, count: weeklyCount)
+            ],
+            maxTick: m3Count - 1,
+            initialTick: m3Count - 1,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m15,
+            initialLowerPeriod: .m60,
+            initialSessionPeriodOrder: [.m15, .m60, .daily, .weekly],
+            initialPaneMode: .dual,
+            initialActivePanel: .upper,
+            decelerationDriverFactory: { FakeFrameDriver(onTick: $0) }
+        )
+        e.recordRenderBounds(upperBounds, panel: .upper)
+        e.recordRenderBounds(lowerBounds, panel: .lower)
+        return e
+    }
+
+    @Test("双屏留屏连续性 1：autoTracking 下各周期独立记忆缩放根数并随留屏周期迁移")
+    func dualAutoTrackingPreservesPerPeriodZoomAcrossSwipes() {
+        let e = Self.continuityEngine()
+        // 上盘 .m15 缩放到 140，下盘 .m60 缩放到 48
+        e.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e.applyPinch(scale: 80.0 / 140.0, focusX: 400, phase: .changed, panel: .upper)
+        e.applyPinch(scale: 80.0 / 140.0, focusX: 400, phase: .ended, panel: .upper)
+        e.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .lower)
+        e.applyPinch(scale: 80.0 / 48.0, focusX: 400, phase: .changed, panel: .lower)
+        e.applyPinch(scale: 80.0 / 48.0, focusX: 400, phase: .ended, panel: .lower)
+        #expect(e.upperPanel.visibleCount == 140)
+        #expect(e.lowerPanel.visibleCount == 48)
+
+        // 上滑 (.m15, .m60) → (.m60, .daily)：.m60 移至上盘保持 48，.daily 用默认 80
+        e.switchPeriodCombo(direction: .toLarger)
+        #expect(e.upperPanel.period == .m60)
+        #expect(e.upperPanel.visibleCount == 48)
+        #expect(e.upperPanel.offset == 0)
+        #expect(e.upperPanel.interactionMode == .autoTracking)
+        #expect(e.lowerPanel.period == .daily)
+        #expect(e.lowerPanel.visibleCount == RenderStateBuilder.defaultVisibleCount)
+
+        // 下滑回 (.m15, .m60)：.m60 移回下盘仍保持 48，.m15 恢复记忆的 140
+        e.switchPeriodCombo(direction: .toSmaller)
+        #expect(e.upperPanel.period == .m15)
+        #expect(e.upperPanel.visibleCount == 140)
+        #expect(e.lowerPanel.period == .m60)
+        #expect(e.lowerPanel.visibleCount == 48)
+    }
+
+    @Test("双屏留屏连续性 2：freeScrolling 向上滑（旧下盘→新上盘）保留缩放/偏移且新下盘按 PanLinkage 对齐")
+    func dualFreeScrollingSwipeUpPreservesLowerViewportAndAlignsEnteringLower() {
+        let e = Self.continuityEngine()
+        e.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .lower)
+        e.applyPinch(scale: 80.0 / 42.0, focusX: 400, phase: .changed, panel: .lower)
+        e.applyPinch(scale: 80.0 / 42.0, focusX: 400, phase: .ended, panel: .lower)
+
+        e.beginPan(panel: .lower)
+        e.applyPanOffset(deltaPixels: 220, renderBounds: Self.bounds, panel: .lower)
+        e.endPan(velocity: 0, panel: .lower)
+
+        let savedVisible = e.lowerPanel.visibleCount
+        let savedOffset = e.lowerPanel.offset
+        #expect(savedVisible == 42)
+        #expect(savedOffset > 0)
+        #expect(e.lowerPanel.interactionMode == .freeScrolling)
+
+        e.switchPeriodCombo(direction: .toLarger)
+
+        #expect(e.upperPanel.period == .m60)
+        #expect(e.upperPanel.visibleCount == savedVisible)
+        #expect(abs(e.upperPanel.offset - savedOffset) < 1e-6)
+        #expect(e.upperPanel.interactionMode == .freeScrolling)
+
+        #expect(e.lowerPanel.period == .daily)
+        #expect(e.lowerPanel.interactionMode == .freeScrolling)
+
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: e.allCandles)?.candles ?? []
+        let upperEnd = PanLinkage.rightEdgeCoverageEnd(
+            offset: e.upperPanel.offset,
+            candles: e.allCandles[.m60] ?? [],
+            atomic: atomic,
+            rawVisible: e.upperPanel.visibleCount,
+            bounds: Self.bounds,
+            tick: e.tick.globalTickIndex
+        )
+        let expectedLowerOffset = upperEnd.map {
+            PanLinkage.followerOffset(
+                targetCoverageEnd: $0,
+                candles: e.allCandles[.daily] ?? [],
+                atomic: atomic,
+                rawVisible: e.lowerPanel.visibleCount,
+                bounds: Self.bounds,
+                tick: e.tick.globalTickIndex
+            )
+        }
+        #expect(expectedLowerOffset != nil)
+        if let expectedLowerOffset {
+            #expect(abs(e.lowerPanel.offset - expectedLowerOffset) < 1e-4)
+        }
+    }
+
+    @Test("双屏留屏连续性 3：freeScrolling 向下滑（旧上盘→新下盘）保留缩放/偏移且新上盘按 PanLinkage 对齐")
+    func dualFreeScrollingSwipeDownPreservesUpperViewportAndAlignsEnteringUpper() {
+        let e = Self.continuityEngine()
+        e.switchPeriodCombo(direction: .toLarger) // (.m60, .daily)
+        e.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .upper)
+        e.applyPinch(scale: 80.0 / 50.0, focusX: 400, phase: .changed, panel: .upper)
+        e.applyPinch(scale: 80.0 / 50.0, focusX: 400, phase: .ended, panel: .upper)
+
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: 240, renderBounds: Self.bounds, panel: .upper)
+        e.endPan(velocity: 0, panel: .upper)
+
+        let savedVisible = e.upperPanel.visibleCount
+        let savedOffset = e.upperPanel.offset
+        #expect(savedVisible == 50)
+        #expect(savedOffset > 0)
+
+        e.switchPeriodCombo(direction: .toSmaller) // (.m15, .m60)
+
+        #expect(e.lowerPanel.period == .m60)
+        #expect(e.lowerPanel.visibleCount == savedVisible)
+        #expect(abs(e.lowerPanel.offset - savedOffset) < 1e-6)
+        #expect(e.lowerPanel.interactionMode == .freeScrolling)
+
+        #expect(e.upperPanel.period == .m15)
+        #expect(e.upperPanel.interactionMode == .freeScrolling)
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: e.allCandles)?.candles ?? []
+        let lowerEnd = PanLinkage.rightEdgeCoverageEnd(
+            offset: e.lowerPanel.offset,
+            candles: e.allCandles[.m60] ?? [],
+            atomic: atomic,
+            rawVisible: e.lowerPanel.visibleCount,
+            bounds: Self.bounds,
+            tick: e.tick.globalTickIndex
+        )
+        let expectedUpperOffset = lowerEnd.map {
+            PanLinkage.followerOffset(
+                targetCoverageEnd: $0,
+                candles: e.allCandles[.m15] ?? [],
+                atomic: atomic,
+                rawVisible: e.upperPanel.visibleCount,
+                bounds: Self.bounds,
+                tick: e.tick.globalTickIndex
+            )
+        }
+        #expect(expectedUpperOffset != nil)
+        if let expectedUpperOffset {
+            #expect(abs(e.upperPanel.offset - expectedUpperOffset) < 1e-4)
+        }
+    }
+
+    @Test("双屏留屏连续性 4：水平回弹越界中途触发竖滑切换时将留屏偏移安全钳回目标边界")
+    func dualSwipeMidHorizontalOverscrollClampsSurvivingOffsetToBounds() {
+        let e = Self.continuityEngine()
+        e.beginPan(panel: .lower)
+        let lowerBounds = RenderStateBuilder.offsetBounds(engine: e, panel: .lower, bounds: Self.bounds)
+        // 故意拖至超过 maxOffset（处于橡皮筋越界态且未 endPan）
+        e.applyPanOffset(deltaPixels: lowerBounds.maxOffset + 500, renderBounds: Self.bounds, panel: .lower)
+        #expect(e.lowerPanel.offset > lowerBounds.maxOffset)
+
+        e.switchPeriodCombo(direction: .toLarger)
+
+        let destBounds = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
+        #expect(e.upperPanel.period == .m60)
+        #expect(e.upperPanel.interactionMode == .freeScrolling)
+        #expect(e.upperPanel.offset > 0)
+        #expect(e.upperPanel.offset <= destBounds.maxOffset + 1e-6)
+        #expect(e.upperPanel.offset >= destBounds.minOffset - 1e-6)
+        let enteringBounds = RenderStateBuilder.offsetBounds(engine: e, panel: .lower, bounds: Self.bounds)
+        #expect(e.lowerPanel.offset <= enteringBounds.maxOffset + 1e-6)
+        #expect(e.lowerPanel.offset >= enteringBounds.minOffset - 1e-6)
+    }
+
+    @Test("双屏留屏连续性 5：非对称上/下盘渲染尺寸下迁移后偏移自动按新槽位 bounds 安全归一")
+    func dualAsymmetricPanelBoundsNormalizesSurvivingOffset() {
+        let narrowUpper = CGRect(x: 0, y: 0, width: 390, height: 220)
+        let wideLower = CGRect(x: 0, y: 0, width: 760, height: 320)
+        let e = Self.continuityEngine(upperBounds: narrowUpper, lowerBounds: wideLower)
+
+        e.beginPan(panel: .lower)
+        let preBounds = RenderStateBuilder.offsetBounds(engine: e, panel: .lower, bounds: wideLower)
+        e.applyPanOffset(deltaPixels: preBounds.maxOffset, renderBounds: wideLower, panel: .lower)
+        e.endPan(velocity: 0, panel: .lower)
+
+        e.switchPeriodCombo(direction: .toLarger)
+
+        let postUpperBounds = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: narrowUpper)
+        #expect(e.upperPanel.period == .m60)
+        #expect(e.upperPanel.interactionMode == .freeScrolling)
+        #expect(e.upperPanel.offset > 0)
+        #expect(e.upperPanel.offset >= postUpperBounds.minOffset - 1e-6)
+        #expect(e.upperPanel.offset <= postUpperBounds.maxOffset + 1e-6)
+    }
+
+    @Test("双屏留屏连续性 6：画线模式下历史平移+自定义缩放切周期保留留屏视口并重筑对称 DrawingSnapshot")
+    func dualDrawingModePreservesSurvivingViewportAndRearmsSymmetricDrawingSnapshots() {
+        let e = Self.continuityEngine()
+        e.applyPinch(scale: 1.0, focusX: 400, phase: .began, panel: .lower)
+        e.applyPinch(scale: 80.0 / 45.0, focusX: 400, phase: .changed, panel: .lower)
+        e.applyPinch(scale: 80.0 / 45.0, focusX: 400, phase: .ended, panel: .lower)
+
+        e.beginPan(panel: .lower)
+        e.applyPanOffset(deltaPixels: 180, renderBounds: Self.bounds, panel: .lower)
+        e.endPan(velocity: 0, panel: .lower)
+
+        let savedVisible = e.lowerPanel.visibleCount
+        let savedOffset = e.lowerPanel.offset
+        e.beginDrawingSession(tool: .trend)
+        #expect(e.drawingSession.drawingModeActive == true)
+
+        e.switchPeriodCombo(direction: .toLarger)
+
+        #expect(e.drawingSession.drawingModeActive == true)
+        #expect(e.upperPanel.period == .m60)
+        #expect(e.upperPanel.visibleCount == savedVisible)
+        #expect(abs(e.upperPanel.offset - savedOffset) < 1e-6)
+        guard case .drawing(let upperSnap) = e.upperPanel.interactionMode else {
+            Issue.record("upperPanel should remain in .drawing after period switch")
+            return
+        }
+        guard case .drawing = e.lowerPanel.interactionMode else {
+            Issue.record("lowerPanel should remain in .drawing after period switch")
+            return
+        }
+        #expect(upperSnap.frozen.period == .m60)
+        #expect(upperSnap.frozen.visibleCount == savedVisible)
+        #expect(abs(upperSnap.frozen.offset - savedOffset) < 1e-6)
     }
 }
