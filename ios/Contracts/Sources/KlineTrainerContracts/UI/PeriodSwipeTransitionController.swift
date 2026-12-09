@@ -21,7 +21,9 @@ public struct PanelSnapshot: Sendable {
 @MainActor
 final class PeriodConveyorHostView: UIView {
     private var activeStrip: UIView?
+    private var activeBounceContentView: UIView?
     internal var activeStripViewForTesting: UIView? { activeStrip }
+    internal var activeBounceContentViewForTesting: UIView? { activeBounceContentView }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -45,31 +47,17 @@ final class PeriodConveyorHostView: UIView {
 
         let fallbackWidth = images.values.first?.size.width ?? 0
         let stripWidth = bounds.width > 0 ? bounds.width : fallbackWidth
-        guard stripWidth > 0 else { return }
-
-        let strip = UIView(frame: CGRect(x: 0, y: spec.startOriginY, width: stripWidth, height: spec.stripHeight))
-        strip.isUserInteractionEnabled = false
-        strip.backgroundColor = .clear
-
-        for slot in spec.slots {
-            guard let image = images[slot.role] else {
-                cancelAnimation()
-                return
-            }
-            let imageView = UIImageView(frame: CGRect(x: 0, y: slot.y, width: stripWidth, height: slot.height))
-            imageView.image = image
-            imageView.contentMode = .scaleToFill
-            imageView.isOpaque = true
-            strip.addSubview(imageView)
-        }
-
-        if spec.dividerHeight > 0 {
-            for offsetY in spec.dividerOffsetsY {
-                let divider = UIView(frame: CGRect(x: 0, y: offsetY, width: stripWidth, height: spec.dividerHeight))
-                divider.backgroundColor = .separator
-                divider.isUserInteractionEnabled = false
-                strip.addSubview(divider)
-            }
+        guard stripWidth > 0,
+              let strip = buildSlotContainer(
+                  frame: CGRect(x: 0, y: spec.startOriginY, width: stripWidth, height: spec.stripHeight),
+                  slots: spec.slots,
+                  dividerOffsetsY: spec.dividerOffsetsY,
+                  dividerHeight: spec.dividerHeight,
+                  images: images,
+                  backgroundColor: .clear,
+                  isOpaque: false
+              ) else {
+            return
         }
 
         addSubview(strip)
@@ -97,7 +85,111 @@ final class PeriodConveyorHostView: UIView {
         CATransaction.commit()
     }
 
+    func playBoundaryBounce(
+        spec: PeriodBoundaryBounceSpec,
+        images: [PeriodConveyorSlotRole: UIImage],
+        token: UInt64,
+        onComplete: @escaping @MainActor (UInt64) -> Void
+    ) {
+        cancelAnimation()
+
+        let fallbackWidth = images.values.first?.size.width ?? 0
+        let stripWidth = bounds.width > 0 ? bounds.width : fallbackWidth
+        guard stripWidth > 0 else { return }
+
+        let resolvedScheme = ThemeController().resolve(trait: traitCollection)
+        let backdropColor = UIChartPalette.forScheme(resolvedScheme).background
+
+        let stripFrame = CGRect(x: 0, y: 0, width: stripWidth, height: spec.stripHeight)
+        guard let contentView = buildSlotContainer(
+            frame: stripFrame,
+            slots: spec.slots,
+            dividerOffsetsY: spec.dividerOffsetsY,
+            dividerHeight: spec.dividerHeight,
+            images: images,
+            backgroundColor: backdropColor,
+            isOpaque: true
+        ) else {
+            return
+        }
+
+        // 不透明底板遮住下方活 KLineView，避免边界回弹露出缝隙时产生重影。
+        let backdrop = UIView(frame: stripFrame)
+        backdrop.isUserInteractionEnabled = false
+        backdrop.backgroundColor = backdropColor
+        backdrop.isOpaque = true
+        backdrop.clipsToBounds = true
+        backdrop.addSubview(contentView)
+
+        addSubview(backdrop)
+        activeStrip = backdrop
+        activeBounceContentView = contentView
+
+        let animation = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        animation.values = [
+            CGFloat(0),
+            spec.bounceDeltaY,
+            -spec.bounceDeltaY * 0.10,
+            CGFloat(0)
+        ]
+        animation.keyTimes = [0, 0.38, 0.78, 1]
+        animation.timingFunctions = [
+            CAMediaTimingFunction(name: .easeOut),
+            CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .easeOut)
+        ]
+        animation.duration = spec.duration
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
+            Task { @MainActor in
+                onComplete(token)
+            }
+        }
+        contentView.layer.transform = CATransform3DIdentity
+        contentView.layer.add(animation, forKey: "periodBoundaryBounce")
+        CATransaction.commit()
+    }
+
+    private func buildSlotContainer(
+        frame: CGRect,
+        slots: [PeriodConveyorSlotFrame],
+        dividerOffsetsY: [CGFloat],
+        dividerHeight: CGFloat,
+        images: [PeriodConveyorSlotRole: UIImage],
+        backgroundColor: UIColor,
+        isOpaque: Bool
+    ) -> UIView? {
+        let container = UIView(frame: frame)
+        container.isUserInteractionEnabled = false
+        container.backgroundColor = backgroundColor
+        container.isOpaque = isOpaque
+
+        for slot in slots {
+            guard let image = images[slot.role] else {
+                return nil
+            }
+            let imageView = UIImageView(frame: CGRect(x: 0, y: slot.y, width: frame.width, height: slot.height))
+            imageView.image = image
+            imageView.contentMode = .scaleToFill
+            imageView.isOpaque = true
+            container.addSubview(imageView)
+        }
+
+        if dividerHeight > 0 {
+            for offsetY in dividerOffsetsY {
+                let divider = UIView(frame: CGRect(x: 0, y: offsetY, width: frame.width, height: dividerHeight))
+                divider.backgroundColor = .separator
+                divider.isUserInteractionEnabled = false
+                container.addSubview(divider)
+            }
+        }
+        return container
+    }
+
     func cancelAnimation() {
+        activeBounceContentView?.layer.removeAllAnimations()
+        activeBounceContentView = nil
         if let strip = activeStrip {
             strip.layer.removeAllAnimations()
             strip.removeFromSuperview()
@@ -135,6 +227,7 @@ public final class PeriodSwipeTransitionController {
     @ObservationIgnored internal private(set) var generation: UInt64 = 0
     @ObservationIgnored internal private(set) var isAnimating: Bool = false
     @ObservationIgnored internal private(set) var activeStripSpec: PeriodConveyorStripSpec?
+    @ObservationIgnored internal private(set) var activeBoundaryBounceSpec: PeriodBoundaryBounceSpec?
     @ObservationIgnored private var preSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
     @ObservationIgnored private var postSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
     @ObservationIgnored private weak var hostView: PeriodConveyorHostView?
@@ -199,6 +292,7 @@ public final class PeriodSwipeTransitionController {
         generation &+= 1
         isAnimating = false
         activeStripSpec = nil
+        activeBoundaryBounceSpec = nil
         hostView?.cancelAnimation()
     }
 
@@ -229,7 +323,11 @@ public final class PeriodSwipeTransitionController {
         velocityY: CGFloat = 0
     ) {
         let dir = periodDirection(for: swipe)
-        guard canStep(direction: dir, engine: engine), !isReduceMotionEnabled() else {
+        guard canStep(direction: dir, engine: engine) else {
+            performBoundaryBounce(swipe: swipe, engine: engine, velocityY: velocityY)
+            return
+        }
+        guard !isReduceMotionEnabled() else {
             cancelTransition()
             engine.switchPeriodCombo(direction: dir)
             return
@@ -273,6 +371,67 @@ public final class PeriodSwipeTransitionController {
         activeStripSpec = spec
 
         hostView?.play(spec: spec, images: payload.images, token: token) { [weak self] finishedToken in
+            self?.completeTransition(forToken: finishedToken)
+        }
+    }
+
+    private func performBoundaryBounce(
+        swipe: SwipeDirection,
+        engine: TrainingEngine,
+        velocityY: CGFloat
+    ) {
+        guard !isReduceMotionEnabled() else {
+            cancelTransition()
+            return
+        }
+        cancelTransition()
+
+        let mode = engine.paneMode
+        let images: [PeriodConveyorSlotRole: UIImage]
+        let upperHeight: CGFloat
+        let lowerHeight: CGFloat
+
+        switch mode {
+        case .dual:
+            guard let upperSnap = preSwitchProviders[.upper]?.provider(),
+                  let lowerSnap = preSwitchProviders[.lower]?.provider() else {
+                return
+            }
+            images = [.currentUpper: upperSnap.image, .currentLower: lowerSnap.image]
+            upperHeight = upperSnap.size.height
+            lowerHeight = lowerSnap.size.height
+        case .single(let visible):
+            guard let singleSnap = preSwitchProviders[visible]?.provider() else {
+                return
+            }
+            images = [.currentSingle: singleSnap.image]
+            upperHeight = (visible == .upper) ? singleSnap.size.height : 0
+            lowerHeight = (visible == .lower) ? singleSnap.size.height : 0
+        }
+
+        let dividerHeight = resolvedDividerHeight(
+            paneMode: mode,
+            upperHeight: upperHeight,
+            lowerHeight: lowerHeight
+        )
+        guard let spec = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
+            paneMode: mode,
+            swipe: swipe,
+            upperHeight: upperHeight,
+            lowerHeight: lowerHeight,
+            dividerHeight: dividerHeight,
+            reduceMotion: false,
+            velocityY: velocityY
+        ) else {
+            return
+        }
+
+        generation &+= 1
+        let token = generation
+        isAnimating = true
+        activeBoundaryBounceSpec = spec
+
+        hostView?.playBoundaryBounce(spec: spec, images: images, token: token) { [weak self] finishedToken in
             self?.completeTransition(forToken: finishedToken)
         }
     }
@@ -321,6 +480,7 @@ public final class PeriodSwipeTransitionController {
         guard generation == token else { return }
         isAnimating = false
         activeStripSpec = nil
+        activeBoundaryBounceSpec = nil
         hostView?.cancelAnimation()
     }
 
