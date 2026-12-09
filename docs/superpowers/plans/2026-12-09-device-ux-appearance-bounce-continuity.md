@@ -17,6 +17,8 @@
 
 - Develop on dedicated branch `fix/device-ux-appearance-bounce-continuity` branched from `origin/main` (`521abad9`); deliver via PR.
 - Production code in `ios/Contracts/Sources/` MUST have 0 compiler warnings (`catalyst-gate.sh` G4).
+- **Per-period zoom policy:** `preferredVisibleCountByPeriod: [Period: Int]` stores zoom density per `Period` when pinched (`handlePinchChanged` / `applyFocusPreservingPinch`), and `preferredVisibleCount(for period: Period)` falls back to `RenderStateBuilder.defaultVisibleCount` (`80`) for any unpinched/unvisited period. `commitPeriodPairChange`, `applyReconciledPeriodPaneState`, and `resetPanelForDualReturn` keep reset semantics (their comment at `TrainingEngine.swift:574` is updated accordingly).
+- **Backward compatibility:** Retain `displayModePrefersDark(_:)` in `Theme.swift` as a pure cross-platform public helper (covered by `ThemePaletteTests`), while `AppRootView` delegates live UIKit window styling to `WindowAppearanceBridge` + `uiUserInterfaceStyle(for:)`.
 - Respect `DrawingGestureSourceGuardTests`: in `TrainingEngine.switchPeriodCombo(direction:)`, `next.upper != upperPanel.period` check MUST precede `.periodComboSwitched`, and `restoreDrawingSessionAfterPeriodChange()` MUST remain at the end of the function.
 - Respect `TrackDUIViewSourceGuardTests` and `TrackDAnalyticsSourceGuardTests` on `AppRootView.swift` (`NavigationStack(path:)`, `.navigationBarBackButtonHidden(true)`, `.sheet(item:onDismiss:)`, no `.popover(`).
 - Respect `PeriodSwipeTransitionController` zero `@Observable` invalidation invariant (`activeBoundaryBounceSpec` MUST be `@ObservationIgnored`).
@@ -39,6 +41,7 @@
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Theme/Theme.swift`
 - Create: `ios/Contracts/Sources/KlineTrainerContracts/App/WindowAppearanceBridge.swift`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/App/AppRootView.swift`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Render/KLineView.swift` (update stale comments referencing `AppRootView.preferredColorScheme`)
 - Modify: `ios/Contracts/Tests/KlineTrainerContractsTests/ThemePaletteTests.swift`
 - Create: `ios/Contracts/Tests/KlineTrainerContractsTests/App/WindowAppearanceSyncUIKitTests.swift`
 
@@ -49,19 +52,22 @@
 - [ ] **Step 1: Write failing UIKit + mapping tests**
   - Add `@Test` in `ThemePaletteTests.swift` (`#if canImport(UIKit)`) asserting `uiUserInterfaceStyle(for: .system) == .unspecified`, `.light -> .light`, `.dark -> .dark`.
   - Create `WindowAppearanceSyncUIKitTests.swift` (`#if canImport(UIKit)`) testing:
-    - `WindowAppearanceApplier.apply(displayMode:to:)` + `WindowAppearanceProbeView` on a `UIWindow` with `rootViewController`, a presented VC pre-set to `overrideUserInterfaceStyle = .dark`, and an embedded `KLineView`: transitions `.system -> .dark -> .system -> .light -> .system` verify window style, presented VC style reset to `.unspecified`, and `klineView.resolvedColorScheme`.
+    - `WindowAppearanceApplier.apply(displayMode:to:)` + `WindowAppearanceProbeView` on a live `UIWindow` (`makeKeyAndVisible()`) with `rootViewController`, a presented VC pre-set to `overrideUserInterfaceStyle = .dark` (waiting on main runloop until `rootVC.presentedViewController === presentedVC` before asserting), and an embedded `KLineView`: transitions `.system -> .dark -> .system -> .light -> .system` verify window style, presented VC style reset to `.unspecified`, and `klineView.resolvedColorScheme`.
     - Source guard on `AppRootView.swift`: contains `WindowAppearanceBridge(displayMode:` and does NOT contain `.preferredColorScheme(`.
-- [ ] **Step 2: Run tests to verify failure**
-  - Run: `swift test --package-path ios/Contracts --filter DisplayMode` (or `xcodebuild test` for UIKit target); expect compile error for missing `uiUserInterfaceStyle` / `WindowAppearanceApplier`.
-- [ ] **Step 3: Implement Theme mapping, WindowAppearanceBridge, and AppRootView wiring**
-  - Add `uiUserInterfaceStyle(for:)` and `WindowAppearanceApplier.apply(displayMode:to:)` in `Theme.swift` (`#if canImport(UIKit)`).
+- [ ] **Step 2: Run Mac Catalyst UIKit tests to verify failure**
+  - Run: `cd ios/Contracts && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests/UIChartPaletteTests -only-testing:KlineTrainerContractsTests/WindowAppearanceSyncUIKitTests -derivedDataPath /tmp/derived-t1`
+  - Expected: FAIL to compile (`uiUserInterfaceStyle` / `WindowAppearanceApplier` / `WindowAppearanceProbeView` missing).
+- [ ] **Step 3: Implement Theme mapping, WindowAppearanceBridge, AppRootView wiring, and KLineView comments**
+  - Add `uiUserInterfaceStyle(for:)` and `WindowAppearanceApplier.apply(displayMode:to:)` in `Theme.swift` (`#if canImport(UIKit)`). Keep `displayModePrefersDark(_:)` untouched.
   - Create `WindowAppearanceBridge.swift` (`UIViewRepresentable` wrapping `WindowAppearanceProbeView`).
   - Update `AppRootView.swift`: remove `preferredColorScheme` computed property and both `.preferredColorScheme(...)` modifiers; attach `.background(WindowAppearanceBridge(displayMode: settings.settings.displayMode))` on `.sheet` content and root view.
-- [ ] **Step 4: Run targeted tests**
-  - Run: `swift test --package-path ios/Contracts --filter DisplayMode`
+  - Update stale comments in `KLineView.swift` (`:118`, `:140`, `:156`) to reference `WindowAppearanceBridge` / `UIWindow.overrideUserInterfaceStyle`.
+- [ ] **Step 4: Run targeted Catalyst UIKit + Host tests**
+  - Run: `cd ios/Contracts && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests/UIChartPaletteTests -only-testing:KlineTrainerContractsTests/WindowAppearanceSyncUIKitTests -derivedDataPath /tmp/derived-t1`
+  - Run: `swift test --package-path ios/Contracts --filter DisplayModePrefersDarkTests`
   - Expected: PASS.
 - [ ] **Step 5: Commit Task 1**
-  - Commit `Theme.swift`, `WindowAppearanceBridge.swift`, `AppRootView.swift`, `ThemePaletteTests.swift`, `WindowAppearanceSyncUIKitTests.swift`.
+  - Commit `Theme.swift`, `WindowAppearanceBridge.swift`, `AppRootView.swift`, `KLineView.swift`, `ThemePaletteTests.swift`, `WindowAppearanceSyncUIKitTests.swift`.
 
 ---
 
@@ -80,15 +86,17 @@
 - [ ] **Step 1: Write failing layout & UIKit tests**
   - In `PeriodSwipeTransitionLayoutTests.swift`: add tests for `boundaryBounceDistance` bounds/velocity modulation/NaN/Inf/compact heights and `makeBoundaryBounceSpec` (dual `.up`/`.down`, single `.upper`/`.lower`, `reduceMotion: true` returning `nil`, invalid heights returning `nil`).
   - In `PeriodSwipeTransitionUIKitTests.swift`: update boundary step inside `performAnimatedSwitchDualConveyorAndTokens` and add a dedicated boundary bounce test covering dual top/bottom, single top/bottom, Reduce Motion suppression, D31 drawing-session preservation (pending anchors + selection untouched), opaque backdrop presence, `CAKeyframeAnimation(forKey: "periodBoundaryBounce")`, stale token isolation, `cancelTransition()`, and zero `@Observable` invalidations.
-- [ ] **Step 2: Run layout tests to verify failure**
+- [ ] **Step 2: Run layout & UIKit tests to verify failure**
   - Run: `swift test --package-path ios/Contracts --filter PeriodSwipeTransitionLayoutTests`
-  - Expected: FAIL (missing `PeriodBoundaryBounceSpec` / `makeBoundaryBounceSpec`).
+  - Run: `cd ios/Contracts && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests/PeriodSwipeTransitionUIKitTests -derivedDataPath /tmp/derived-t2`
+  - Expected: FAIL (missing `PeriodBoundaryBounceSpec` / `makeBoundaryBounceSpec` / `activeBoundaryBounceSpec`).
 - [ ] **Step 3: Implement boundary bounce layout & CoreAnimation playback**
   - Add `.currentUpper`, `.currentLower`, `.currentSingle`, `PeriodBoundaryBounceSpec`, `boundaryBounceDistance`, and `makeBoundaryBounceSpec` in `PeriodSwipeTransitionLayout.swift`.
-  - Add `activeBounceContentViewForTesting` and `playBoundaryBounce(...)` with opaque theme-matched `backdropView` and `CAKeyframeAnimation(keyPath: "transform.translation.y")` in `PeriodConveyorHostView`.
+  - Add `activeBounceContentViewForTesting` and `playBoundaryBounce(...)` with opaque `backdropView` (`backgroundColor = backdropColor`, where `backdropColor = UIChartPalette.forScheme(resolvedScheme).background` resolved from `hostView`'s `ThemeController` + `traitCollection` so the exposed 24–34pt band matches `rasterizeKLineView`) and `CAKeyframeAnimation(keyPath: "transform.translation.y")` in `PeriodConveyorHostView`.
   - Update `PeriodSwipeTransitionController.performAnimatedSwitch` to trigger `performBoundaryBounce` when `!canStep(...)` and `!isReduceMotionEnabled()`, without calling `engine.switchPeriodCombo(direction:)`.
-- [ ] **Step 4: Run targeted tests**
+- [ ] **Step 4: Run targeted layout & Catalyst UIKit tests**
   - Run: `swift test --package-path ios/Contracts --filter PeriodSwipeTransitionLayoutTests`
+  - Run: `cd ios/Contracts && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests/PeriodSwipeTransitionUIKitTests -derivedDataPath /tmp/derived-t2`
   - Expected: PASS.
 - [ ] **Step 5: Commit Task 2**
   - Commit `PeriodSwipeTransitionLayout.swift`, `PeriodSwipeTransitionController.swift`, `PeriodSwipeTransitionLayoutTests.swift`, `PeriodSwipeTransitionUIKitTests.swift`.
@@ -116,16 +124,19 @@
     5. Dual swipe across asymmetric panel bounds clamping migrated `offset` safely to target slot's `offsetBounds`.
     6. Dual swipe in drawing mode (`drawingModeActive == true`) with historical `offset > 0` and custom zoom preserving surviving viewport, clearing pending anchors/selection (D31/D54), re-arming both panels to `.drawing(snapshot:)`, and syncing entering snapshot to surviving history.
   - Add end-to-end UIKit test in `PeriodSwipeTransitionUIKitTests.swift` verifying `upperView.renderState` post-up-swipe matches `lowerView.renderState` pre-swipe (`period`, `visibleCount`, `offset`, `visibleCandles`).
-- [ ] **Step 2: Run targeted tests to verify failure**
+- [ ] **Step 2: Run targeted host & Catalyst tests to verify failure**
   - Run: `swift test --package-path ios/Contracts --filter TrainingEnginePinchTests`
+  - Run: `cd ios/Contracts && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests/PeriodSwipeTransitionUIKitTests -derivedDataPath /tmp/derived-t3`
   - Expected: FAIL on surviving panel viewport continuity assertions.
 - [ ] **Step 3: Implement period-scoped zoom preference & surviving viewport migration in `TrainingEngine.swift`**
-  - Replace `preferredVisibleCount: (upper: Int, lower: Int)` with `preferredVisibleCountByPeriod: [Period: Int]`.
-  - Update pinch handlers and `reconcileVisibleCountForCurrentPeriod` (preserving `ps.offset` instead of hardcoding `0`).
-  - Add `DualSurvivingViewportMigration`, `captureDualSurvivingMigration`, and `applyDualSurvivingMigration` helpers, and wire into `switchPeriodCombo(direction:)` while keeping `DrawingGestureSourceGuardTests` anchors (`next.upper != upperPanel.period` before `.periodComboSwitched`, `restoreDrawingSessionAfterPeriodChange()` at the end).
-- [ ] **Step 4: Run full host test suite**
+  - Replace `preferredVisibleCount: (upper: Int, lower: Int)` with `preferredVisibleCountByPeriod: [Period: Int]` (`preferredVisibleCount(for:)` falls back to `RenderStateBuilder.defaultVisibleCount = 80`; updated in `handlePinchChanged` and `applyFocusPreservingPinch`).
+  - Update `reconcileVisibleCountForCurrentPeriod` to read `preferredVisibleCount(for: ps.period)` and pass `offset: ps.offset`. Update `commitPeriodPairChange` comment (`:574`) to note that `commitPeriodPairChange` / order-change / return-to-dual paths retain reset semantics while `switchPeriodCombo` migrates the dual-pane surviving viewport.
+  - Add `DualSurvivingViewportMigration`, `captureDualSurvivingMigration`, and `applyDualSurvivingMigration` helpers: after `.periodComboSwitched` resets mode to `.autoTracking`, `applyDualSurvivingMigration` uses `reduce(.panStarted)` + `reduce(.zoomApplied(visibleCount: clampedCount, offset: ...))` + `normalizeOffsetForCurrentBounds` to restore `.freeScrolling` with preserved offset (and aligns the entering panel via `.panStarted` + `propagateLinkage` when scrolled in history), while `restoreDrawingSessionAfterPeriodChange()` at the end calls `armRequiredPanelsForDrawing(tool)` to transition both panels into `.drawing(snapshot:)` when `drawingSession.drawingModeActive == true` (preserving `drawingModeActive ⇔ both .drawing`).
+  - Keep `DrawingGestureSourceGuardTests` anchors (`next.upper != upperPanel.period` before `.periodComboSwitched`, `restoreDrawingSessionAfterPeriodChange()` at the end).
+- [ ] **Step 4: Run full host test suite & Catalyst UIKit continuity test**
   - Run: `swift test --package-path ios/Contracts`
-  - Expected: All host tests PASS, 0 warnings in `Sources/`.
+  - Run: `cd ios/Contracts && xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests/PeriodSwipeTransitionUIKitTests -derivedDataPath /tmp/derived-t3`
+  - Expected: All host tests PASS (0 warnings in `Sources/`), Catalyst UIKit continuity test PASS.
 - [ ] **Step 5: Commit Task 3**
   - Commit `TrainingEngine.swift`, `TrainingEnginePinchTests.swift`, `PeriodSwipeTransitionUIKitTests.swift`.
 
@@ -145,6 +156,7 @@
   - Run `xcodebuild build -project ios/KlineTrainer/KlineTrainer.xcodeproj -scheme KlineTrainer -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/app-derived CODE_SIGNING_ALLOWED=NO`.
   - Expected: `** BUILD SUCCEEDED **`, 0 compiler/linker errors.
 - [ ] **Step 4: Incremental static & complexity quality check**
+  - Verify `QUALITY_VENV="/Users/maziming/Coding/Prj_Kline trainer/.venv"` exists (and check fallback if not) before running:
   - Run: `QUALITY_VENV="/Users/maziming/Coding/Prj_Kline trainer/.venv" ./scripts/quality-check.sh --incremental --swift --base origin/main --head HEAD --enforce-mode observe`
   - Verify `blocking=0` and inspect changed-scope complexity/findings; refactor any material regression and re-verify if needed.
 - [ ] **Step 5: Commit baseline/fixture updates, run L2 Pre-PR review (`omp`), push & create PR**
