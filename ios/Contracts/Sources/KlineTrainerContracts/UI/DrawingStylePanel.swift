@@ -25,15 +25,18 @@ struct DrawingStylePanel: View {
     var onTextStyleChange: (@escaping (inout DrawingTextDefaultStyle) -> Void) -> Void = { _ in }
     let onSelectTool: (DrawingToolType) -> Void   // D151：类型行工具点击分发
     let onTogglePosition: () -> Void
+    var isCompactLandscape: Bool = false
 
     @ViewBuilder
     private var paramsContent: some View {
         if toolType == .text {
             DrawingTextStyleParams(style: textStyle, enabled: styleEnabled,
-                                   scheme: scheme, onChange: onTextStyleChange)
+                                   scheme: scheme, onChange: onTextStyleChange,
+                                   isCompactLandscape: isCompactLandscape)
         } else {
             DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
-                               scheme: scheme, onChange: onStyleChange)
+                               scheme: scheme, onChange: onStyleChange,
+                               isCompactLandscape: isCompactLandscape)
         }
     }
 
@@ -42,14 +45,16 @@ struct DrawingStylePanel: View {
             // 镜像只翻「类型行 ↔ 参数」两大块；参数内部顺序两态相同、不翻（user 确认）。
             if position == .top {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
-                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
+                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
+                                   isCompactLandscape: isCompactLandscape)
                 Divider()
                 paramsContent
             } else {
                 paramsContent
                 Divider()
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
-                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
+                                   onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
+                                   isCompactLandscape: isCompactLandscape)
             }
         }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))

@@ -94,6 +94,83 @@ struct DrawingBottomBarHeightTests {
         #expect(abs(trade - polyDraft) <= 0.5, "TradeActionBar=\(trade) PolylineDraftBottomBar=\(polyDraft) @430pt")
     }
 
+    @Test("横屏宽度 734pt：四个底栏等高且等于 BottomBarMetrics.height（≤0.5pt 容差）")
+    @MainActor
+    func equalHeight_734() {
+        let trade = tradeActionBarHeight(width: 734)
+        let drawing = drawingBottomBarHeight(width: 734)
+        let review = reviewControlBarHeight(width: 734)
+        let polyDraft = polylineDraftBottomBarHeight(width: 734)
+        #expect(abs(trade - BottomBarMetrics.height) <= 0.5, "TradeActionBar=\(trade) @734pt")
+        #expect(abs(trade - drawing) <= 0.5, "TradeActionBar=\(trade) DrawingBottomBar=\(drawing) @734pt")
+        #expect(abs(trade - review) <= 0.5, "TradeActionBar=\(trade) ReviewControlBar=\(review) @734pt")
+        #expect(abs(trade - polyDraft) <= 0.5, "TradeActionBar=\(trade) PolylineDraftBottomBar=\(polyDraft) @734pt")
+    }
+
+    @MainActor
+    private func measuredSize<V: View>(_ view: V, width: CGFloat) -> CGSize {
+        let host = UIHostingController(rootView: view.frame(width: width))
+        host.view.bounds = CGRect(x: 0, y: 0, width: width, height: 0)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+
+    @Test("横屏单行顶栏在 667x375 与 852x393 均保持 35pt 固定高且不超出容器宽度")
+    @MainActor
+    func compactLandscapeTopBarFitsWidthAndFixedHeight() {
+        let content = TrainingTopBarContent(
+            totalCapital: 123_456.78,
+            initialCapital: 100_000,
+            averageCost: 14.32,
+            shares: 2_300,
+            returnRate: 0.2345,
+            positionTier: 3,
+            stockName: "贵州茅台",
+            stockCode: "600519"
+        )
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852)] {
+            let bar = TrainingCompactLandscapeTopBar(
+                content: content,
+                colorScheme: .light,
+                showsDrawingShell: true,
+                isDrawingActive: false,
+                showsTradeButtons: true,
+                isReview: false,
+                showsManualRotationButton: true,
+                onBack: {},
+                onRotateToPortrait: {},
+                onOpenPeriodSheet: {},
+                onOpenIndicatorSheet: {},
+                onToggleDrawing: {},
+                onEndSession: {}
+            )
+            let size = measuredSize(bar, width: width)
+            #expect(size.width <= width + 0.5, "TopBar width=\(size.width) exceeded container=\(width)")
+            #expect(abs(size.height - TrainingLayoutConfiguration.compactLandscapeTopBarHeight) <= 0.5,
+                    "TopBar height=\(size.height) != 35")
+        }
+    }
+
+    @Test("横屏紧凑下单框 TradeBoxView 在 667x375 宽度下不溢出且保持紧凑高度")
+    @MainActor
+    func compactLandscapeTradeBoxFitsSELandscape() {
+        let view = TradeBoxView(
+            action: .buy,
+            price: 12.34,
+            cash: 100_000,
+            holding: 500,
+            fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            initialQty: 1_000,
+            isCompactLandscape: true,
+            onConfirm: { _ in },
+            onCancel: {}
+        )
+        let size = measuredSize(view, width: 667)
+        #expect(size.width <= 667 + 0.5)
+        #expect(size.height > 0 && size.height <= 180, "Compact TradeBox height=\(size.height)")
+    }
+
     // trashButtonDisabledFollowsPredicate（PR-4，验 🗑 渲染出的 accessibilityTraits 真跟随
     // deleteEnabled）连同它专用的 traits(ofLabel:in:) helper 已删除，原因：
     // 原写法（UIHostingController + layoutIfNeeded()，不挂真 window）在 Catalyst 上真跑，

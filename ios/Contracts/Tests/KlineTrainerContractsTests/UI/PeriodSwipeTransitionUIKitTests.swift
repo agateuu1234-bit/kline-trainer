@@ -589,5 +589,41 @@ struct PeriodSwipeTransitionUIKitTests {
         #expect(postUpperState.visibleCandles.map(\.datetime) == preLowerState.visibleCandles.map(\.datetime))
         controller.cancelTransition()
     }
+
+    @Test func performAnimatedSwitchHorizontalDualConveyorAndBoundaryBounce() {
+        let engine = makeMultiPeriodEngine()
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.dualPaneAxis = .horizontal
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 734, height: 280))
+        controller.attachHostView(hostView)
+
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .red, size: CGSize(width: 366, height: 280))
+        }
+        controller.registerPreSwitchSnapshotProvider(for: .lower) {
+            makeDummySnapshot(color: .green, size: CGSize(width: 367, height: 280))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .orange, size: CGSize(width: 366, height: 280))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .lower) {
+            makeDummySnapshot(color: .blue, size: CGSize(width: 367, height: 280))
+        }
+
+        let initialUpper = engine.upperPanel.period
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -650)
+        #expect(engine.upperPanel.period != initialUpper)
+        #expect(hostView.activeHorizontalStripSpec != nil)
+
+        while controller.canStep(direction: .toLarger, engine: engine) {
+            engine.switchPeriodCombo(direction: .toLarger)
+        }
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -650)
+        #expect(hostView.activeHorizontalBoundaryBounceSpec != nil)
+
+        controller.cancelTransition()
+        #expect(hostView.activeHorizontalStripSpec == nil)
+        #expect(hostView.activeHorizontalBoundaryBounceSpec == nil)
+    }
 }
 #endif

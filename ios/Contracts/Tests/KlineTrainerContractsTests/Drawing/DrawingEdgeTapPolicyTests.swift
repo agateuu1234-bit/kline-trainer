@@ -36,6 +36,16 @@ struct DrawingEdgeTapPolicyTests {
             mainChartFrame: frames.mainChart
         )
         #expect(atBottomEdge == CGPoint(x: 0, y: 0))
+
+        #expect(
+            DrawingEdgeTapPolicy.forwardedLowerPanelTopPoint(
+                from: .upper,
+                point: CGPoint(x: 200, y: bounds.maxY - 1),
+                bounds: bounds,
+                mainChartFrame: frames.mainChart,
+                dualAxis: .horizontal
+            ) == nil
+        )
     }
 
     private struct InvalidLowerTapCase {
@@ -89,29 +99,58 @@ struct DrawingEdgeTapPolicyTests {
         }
     }
 
-    @Test("forwardedUpperPanelTopPoint：顶栏底带有效横坐标转发为上图 y=0，越界与非有限返回 nil")
-    func upperPanelTopSlopValidation() {
-        #expect(
-            DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(
-                fromTopBarLocation: CGPoint(x: 0, y: 2), barWidth: 390
-            ) == CGPoint(x: 0, y: 0)
+    @Test("forwardedTopBarTapTarget：竖屏转上图；横屏左右分流至对应面板并屏蔽分隔线与异常输入")
+    func topBarTapTargetRouting() {
+        let verticalTarget = DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
+            fromTopBarLocation: CGPoint(x: 185.5, y: 11),
+            barWidth: 390,
+            dualAxis: .vertical,
+            dividerThickness: 1
         )
-        #expect(
-            DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(
-                fromTopBarLocation: CGPoint(x: 185.5, y: 11), barWidth: 390
-            ) == CGPoint(x: 185.5, y: 0)
-        )
+        #expect(verticalTarget?.panel == .upper)
+        #expect(verticalTarget?.point == CGPoint(x: 185.5, y: 0))
 
-        let invalid: [(CGPoint, CGFloat)] = [
-            (CGPoint(x: -0.1, y: 5), 390),
-            (CGPoint(x: 390, y: 5), 390),
-            (CGPoint(x: 10, y: 5), 0),
-            (CGPoint(x: 10, y: 5), -100),
-            (CGPoint(x: CGFloat.nan, y: 5), 390),
-            (CGPoint(x: 10, y: CGFloat.infinity), 390)
+        let leftTarget = DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
+            fromTopBarLocation: CGPoint(x: 120, y: 4),
+            barWidth: 734,
+            dualAxis: .horizontal,
+            dividerThickness: 1
+        )
+        #expect(leftTarget?.panel == .upper)
+        #expect(leftTarget?.point == CGPoint(x: 120, y: 0))
+
+        let onDivider = DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
+            fromTopBarLocation: CGPoint(x: 366.8, y: 4),
+            barWidth: 734,
+            dualAxis: .horizontal,
+            dividerThickness: 1
+        )
+        #expect(onDivider == nil)
+
+        let rightTarget = DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
+            fromTopBarLocation: CGPoint(x: 420, y: 4),
+            barWidth: 734,
+            dualAxis: .horizontal,
+            dividerThickness: 1
+        )
+        #expect(rightTarget?.panel == .lower)
+        #expect(rightTarget?.point == CGPoint(x: 52.5, y: 0))
+
+        let invalid: [(CGPoint, CGFloat, DualPaneLayoutAxis, CGFloat)] = [
+            (CGPoint(x: -0.1, y: 5), 390, .vertical, 1),
+            (CGPoint(x: 390, y: 5), 390, .vertical, 1),
+            (CGPoint(x: 10, y: 5), 0, .horizontal, 1),
+            (CGPoint(x: 10, y: 5), 1, .horizontal, 1),
+            (CGPoint(x: CGFloat.nan, y: 5), 734, .horizontal, 1),
+            (CGPoint(x: 10, y: CGFloat.infinity), 734, .horizontal, 1)
         ]
-        for (loc, width) in invalid {
-            #expect(DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(fromTopBarLocation: loc, barWidth: width) == nil)
+        for (loc, width, axis, divider) in invalid {
+            #expect(DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
+                fromTopBarLocation: loc,
+                barWidth: width,
+                dualAxis: axis,
+                dividerThickness: divider
+            ) == nil)
         }
     }
 

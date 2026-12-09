@@ -67,6 +67,9 @@ public struct TrainingView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var viewportSize: CGSize = .zero
     @State private var didFinalize = false
     @State internal var finalizeFailed = false
     @State internal var finalizing = false      // R1-H2：in-flight 门，阻重试双击/并发 finalize Task
@@ -128,6 +131,13 @@ public struct TrainingView: View {
     }
 
     internal var engine: TrainingEngine { lifecycle.engine }
+
+    private var layoutConfig: TrainingLayoutConfiguration {
+        TrainingLayoutConfiguration.resolve(
+            containerSize: viewportSize,
+            isRegularWidthAndHeight: horizontalSizeClass == .regular && verticalSizeClass == .regular
+        )
+    }
     private var activePanel: PanelId { engine.activePanel }
     private var activePanelBinding: Binding<PanelId> {
         Binding(get: { engine.activePanel }, set: { engine.setActivePanel($0) })
@@ -353,12 +363,21 @@ public struct TrainingView: View {
     private var trainingObservedContent: some View {
         trainingStackWithOverlays
         .onAppear {
+            periodSwipeController.dualPaneAxis = layoutConfig.dualPaneAxis
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
             // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
             if engine.flow.mode == .review && lifecycle.coordinator.pendingReviewCorruptToast {
                 presentToast("复盘存档损坏已清除，可重新复盘保存")
                 lifecycle.coordinator.clearPendingReviewCorruptToast()
             }
+        }
+        .onChange(of: layoutConfig.dualPaneAxis) { _, newAxis in
+            periodSwipeController.dualPaneAxis = newAxis
+        }
+        .onChange(of: layoutConfig.isCompactLandscape) { _, _ in
+            periodSwipeController.cancelTransition()
+            drawingSettingsPresented = false
+            syncPanelShields()
         }
         .onChange(of: activePanel) { _, _ in
             // RFC-B(codex R1-medium 修)：切分段钮(下单目标 panel)即清掉打开的买卖档位条——
@@ -488,6 +507,11 @@ public struct TrainingView: View {
             bottomBarContent
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            viewportSize = newSize
+        }
         .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
         .sheet(isPresented: $showsIndicatorSheet) {
             TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
@@ -626,7 +650,8 @@ public struct TrainingView: View {
                     onSetSnapEnabled: { DrawingEditRouter.setSnapEnabled($0, engine: engine) },
                     onSetSnapTargets: { DrawingEditRouter.setSnapTargets($0, engine: engine) },
                     onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },
-                    onDismiss: { drawingSettingsPresented = false }
+                    onDismiss: { drawingSettingsPresented = false },
+                    isCompactLandscape: layoutConfig.isCompactLandscape
                 )
         }
     }
@@ -650,41 +675,100 @@ public struct TrainingView: View {
             returnRate: ledger?.returnRate ?? engine.returnRate,
             positionTier: ledger?.positionTier ?? engine.currentPositionTier,
             stockName: rec?.stockName, stockCode: rec?.stockCode)
-        return VStack(spacing: 6) {
-            HStack {
+        return Group {
+            if layoutConfig.isCompactLandscape {
+                TrainingCompactLandscapeTopBar(
+                    content: bar,
+                    colorScheme: colorScheme,
+                    showsDrawingShell: showsDrawingShell,
+                    isDrawingActive: isDrawingActive,
+                    showsTradeButtons: showsTradeButtons,
+                    isReview: isReview,
+                    showsManualRotationButton: layoutConfig.showsManualRotationButton,
+                    onBack: { handleTopBarBack(isReview: isReview) },
+                    onRotateToPortrait: {
+                        AppOrientationController.shared.toggleManualOrientation(isCurrentlyLandscape: true)
+                    },
+                    onOpenPeriodSheet: openPeriodSheet,
+                    onOpenIndicatorSheet: openIndicatorSheet,
+                    onToggleDrawing: { toggleDrawing() },
+                    onEndSession: { handleTopBarEnd(isReview: isReview) }
+                )
+            } else {
+                portraitTopBar(bar: bar, isReview: isReview)
+            }
+        }
+        .overlay(alignment: .bottom) { topBarDrawingEdgeOverlay }
+    }
+
+    private func handleTopBarBack(isReview: Bool) {
+        if isReview { performReviewEnd(.back); return }
+        performBackExit { backFailed = true }
+    }
+
+    private func openPeriodSheet() {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        showsIndicatorSheet = false
+        showsPeriodSheet = true
+    }
+
+    private func openIndicatorSheet() {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        showsPeriodSheet = false
+        showsIndicatorSheet = true
+    }
+
+    private func handleTopBarEnd(isReview: Bool) {
+        if showsTradeButtons {
+            confirmingEnd = true
+        } else if isReview {
+            if ReviewEndPrompt.shouldPrompt(netChanged: lifecycle.reviewNetChanged()) {
+                confirmingEndReview = true
+            } else {
+                performReviewEnd(.discard)
+            }
+        }
+    }
+
+    private func portraitTopBar(bar: TrainingTopBarContent, isReview: Bool) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
                 Button("返回") {
-                    // Task 13：review 走专用保存分支（失败进专用 alert，重试同动作——不误走 lifecycle.back()
-                    // 那是 review no-op saveProgress，会丢掉已 drain 的 saved）。
-                    if isReview { performReviewEnd(.back); return }
-                    performBackExit { backFailed = true }
+                    handleTopBarBack(isReview: isReview)
                 }
-                Spacer()
-                Text(bar.stockNameDisplay).font(.callout).foregroundStyle(.secondary)
-                Spacer()
+                if layoutConfig.showsManualRotationButton {
+                    Button("↻ 横屏") {
+                        AppOrientationController.shared.toggleManualOrientation(isCurrentlyLandscape: false)
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .accessibilityLabel("切换横屏")
+                    .accessibilityIdentifier("trainingOrientationToggleButton")
+                }
+                Spacer(minLength: 4)
+                Text(bar.stockNameDisplay)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: 4)
                 if !isDrawingActive {
-                    Button {
-                        tradeStrip = nil
-                        drawingSettingsPresented = false
-                        showsIndicatorSheet = false
-                        showsPeriodSheet = true
-                    } label: { Image(systemName: "clock") }
+                    Button(action: openPeriodSheet) { Image(systemName: "clock") }
                         .accessibilityLabel("本局周期")
                         .accessibilityIdentifier("trainingPeriodButton")
-                    Spacer().frame(width: 12)
-                    Button {
-                        tradeStrip = nil
-                        drawingSettingsPresented = false
-                        showsPeriodSheet = false
-                        showsIndicatorSheet = true
-                    } label: { Image(systemName: "chart.xyaxis.line") }
+                    Spacer().frame(width: 10)
+                    Button(action: openIndicatorSheet) { Image(systemName: "chart.xyaxis.line") }
                         .accessibilityLabel("指标")
                         .accessibilityIdentifier("trainingIndicatorButton")
-                    Spacer().frame(width: showsDrawingShell ? 14 : 20)
+                    Spacer().frame(width: showsDrawingShell ? 12 : 18)
                 }
                 if showsDrawingShell && !isDrawingActive {
                     Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
                         .accessibilityLabel("画图")
-                    Spacer().frame(width: 28)          // 与「结束」留明显间距，防误点
+                    Spacer().frame(width: 22)          // 与「结束」留明显间距，防误点
                 }
                 if showsDrawingShell && isDrawingActive {
                     Button("退出") { toggleDrawing() }      // 退出画线（非结束本局/复盘）
@@ -696,15 +780,9 @@ public struct TrainingView: View {
                         .accessibilityLabel("结束本局")
                 } else if isReview {
                     // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
-                    Button("结束") {
-                        if ReviewEndPrompt.shouldPrompt(netChanged: lifecycle.reviewNetChanged()) {
-                            confirmingEndReview = true
-                        } else {
-                            performReviewEnd(.discard)
-                        }
-                    }
-                    .font(.callout).tint(.red)
-                    .accessibilityLabel("结束复盘")
+                    Button("结束") { handleTopBarEnd(isReview: true) }
+                        .font(.callout).tint(.red)
+                        .accessibilityLabel("结束复盘")
                 } else {
                     // 不可达：Normal/Replay 命中 showsTradeButtons 分支、Review 命中 isReview 分支；占位保三段对称
                     Color.clear.frame(width: 36, height: 1)
@@ -726,7 +804,6 @@ public struct TrainingView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .overlay(alignment: .bottom) { topBarDrawingEdgeOverlay }
     }
 
     @ViewBuilder
@@ -736,12 +813,13 @@ public struct TrainingView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { location in
-                        let targetPanel: PanelId = (engine.paneMode == .single(.lower)) ? .lower : .upper
-                        guard let target = DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(
+                        guard let routed = DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
                             fromTopBarLocation: location,
-                            barWidth: geo.size.width
+                            barWidth: geo.size.width,
+                            dualAxis: layoutConfig.dualPaneAxis,
+                            dividerThickness: 1
                         ) else { return }
-                        drawingTapBridge.forwardTap(to: targetPanel, point: target)
+                        drawingTapBridge.forwardTap(to: routed.panel, point: routed.point)
                     }
             }
             .frame(height: DrawingEdgeTapPolicy.topEdgeSlop)
@@ -822,6 +900,9 @@ public struct TrainingView: View {
                                  }
                              },
                              periodSwipeController: periodSwipeController,
+                             dualPaneAxis: layoutConfig.dualPaneAxis,
+                             isCompactLandscape: layoutConfig.isCompactLandscape,
+                             singlePanePeriodBarHeight: layoutConfig.singlePanePeriodBarHeight,
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -829,7 +910,8 @@ public struct TrainingView: View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
                            drawingTapBridge: drawingTapBridge,
                            onTogglePane: { handleTogglePane(for: id) },
-                           periodSwipeController: periodSwipeController)
+                           periodSwipeController: periodSwipeController,
+                           dualPaneAxis: layoutConfig.dualPaneAxis)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
@@ -840,6 +922,7 @@ public struct TrainingView: View {
                         action: strip.action, price: engine.currentPrice,
                         cash: engine.cashBalance, holding: engine.position.shares,
                         fees: engine.fees, initialQty: 0,
+                        isCompactLandscape: layoutConfig.isCompactLandscape,
                         onConfirm: { shares in
                             // codex plan-R1/R3-high：confirm transition 走可测 apply——画线中 onProceed(performTrade) 绝不触发。
                             TradeConfirmGuard.apply(
@@ -1038,6 +1121,9 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var onSelectSinglePanePeriod: ((Period) -> Void)?
     var onReturnToDual: (() -> Void)?
     var periodSwipeController: PeriodSwipeTransitionController? = nil
+    var dualPaneAxis: DualPaneLayoutAxis = .vertical
+    var isCompactLandscape: Bool = false
+    var singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
@@ -1061,23 +1147,23 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             ZStack(alignment: .top) {
                 switch engine.paneMode {
                 case .dual:
-                    VStack(spacing: 0) {
-                        upperPanel()
-                            .background(GeometryReader { p in Color.clear
-                                .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                        Divider()
-                        lowerPanel()
-                            .background(GeometryReader { p in Color.clear
-                                .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    if dualPaneAxis == .horizontal {
+                        HStack(spacing: 0) {
+                            upperPanelWithFrameTracking
+                            Divider()
+                            lowerPanelWithFrameTracking
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            upperPanelWithFrameTracking
+                            Divider()
+                            lowerPanelWithFrameTracking
+                        }
                     }
                 case .single(.upper):
-                    upperPanel()
-                        .background(GeometryReader { p in Color.clear
-                            .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    upperPanelWithFrameTracking
                 case .single(.lower):
-                    lowerPanel()
-                        .background(GeometryReader { p in Color.clear
-                            .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    lowerPanelWithFrameTracking
                 }
                 conveyorOverlay
             }
@@ -1096,7 +1182,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                   textStyle: textStyle,
                                   onStyleChange: onStyleChange,
                                   onTextStyleChange: onTextStyleChange,
-                                  onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
+                                  onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
+                                  isCompactLandscape: isCompactLandscape)
                     // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
                     //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
                     .background(
@@ -1147,7 +1234,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 session: engine.drawingSession,
                 upperFrame: upperPanelChartFrame,
                 lowerFrame: lowerPanelChartFrame,
-                paneMode: engine.paneMode
+                paneMode: engine.paneMode,
+                dualAxis: dualPaneAxis
             )
             .allowsHitTesting(false)
         }
@@ -1180,6 +1268,11 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
+        .task(id: dualPaneAxis) {
+            periodSwipeController?.dualPaneAxis = dualPaneAxis
+            refreshShields()
+            refreshTextInputShields()
+        }
         .task(id: showsTextInputBar) { refreshTextInputShields() }
         .onChange(of: engine.paneMode) { _, newMode in
             periodSwipeController?.cancelTransition()
@@ -1194,6 +1287,32 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             refreshShields()
             refreshTextInputShields()
         }
+    }
+
+    private var upperPanelWithFrameTracking: some View {
+        upperPanel()
+            .background(GeometryReader { p in Color.clear
+                .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("chart"))
+            } action: { newFrame in
+                upperPanelChartFrame = newFrame
+                refreshShields()
+                refreshTextInputShields()
+            }
+    }
+
+    private var lowerPanelWithFrameTracking: some View {
+        lowerPanel()
+            .background(GeometryReader { p in Color.clear
+                .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("chart"))
+            } action: { newFrame in
+                lowerPanelChartFrame = newFrame
+                refreshShields()
+                refreshTextInputShields()
+            }
     }
 
     @ViewBuilder
@@ -1215,7 +1334,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     } else {
                         _ = engine.togglePaneMode(for: visiblePanel)
                     }
-                }
+                },
+                barHeight: singlePanePeriodBarHeight
             )
         }
     }

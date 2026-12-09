@@ -70,6 +70,7 @@ public struct TrainingPeriodQuickSheet: View {
     private let onFlushAutosave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var toast = ToastState()
 
     public init(
@@ -101,7 +102,7 @@ public struct TrainingPeriodQuickSheet: View {
             .toolbar { sheetToolbar }
         }
         .toastOverlay(toast.message)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(verticalSizeClass == .compact ? [.large] : [.medium, .large])
         .onDisappear {
             onFlushAutosave()
         }

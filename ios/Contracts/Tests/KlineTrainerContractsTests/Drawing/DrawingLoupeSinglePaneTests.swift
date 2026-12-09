@@ -142,4 +142,47 @@ struct DrawingLoupeSinglePaneTests {
         #expect(loupe.frame.minY >= panelBelowBar.minY + legendBandHeight + 4)
         #expect(loupe.frame.maxY <= panelBelowBar.maxY - DrawingLoupeLayout.bottomInset)
     }
+
+    @Test("Landscape single-pane loupe caps width at 300pt, avoids finger, and preserves corner hysteresis")
+    func landscapeSinglePaneLoupeBoundsAndHysteresis() {
+        for landscapePanel in [
+            CGRect(x: 0, y: 25, width: 734, height: 285),
+            CGRect(x: 0, y: 25, width: 549, height: 270),
+        ] {
+            let safeInset: CGFloat = 22
+            let leftFinger = CGPoint(x: 120, y: 180)
+            let rightCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: landscapePanel,
+                fingerPointInPanel: leftFinger,
+                topSafeInset: safeInset,
+                previousCorner: nil
+            )
+            #expect(rightCorner.corner == .topRight)
+            #expect(rightCorner.frame.width <= 300)
+            #expect(landscapePanel.contains(rightCorner.frame))
+            #expect(rightCorner.frame.minY >= landscapePanel.minY + safeInset + 4)
+            #expect(!rightCorner.frame.insetBy(dx: -8, dy: -8).contains(leftFinger))
+
+            let nearDeadband = CGPoint(x: landscapePanel.midX + 10, y: 180)
+            let stickyCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: landscapePanel,
+                fingerPointInPanel: nearDeadband,
+                topSafeInset: safeInset,
+                previousCorner: .topRight
+            )
+            #expect(stickyCorner.corner == .topRight)
+            #expect(!stickyCorner.frame.contains(nearDeadband))
+
+            let farRightFinger = CGPoint(x: landscapePanel.maxX - 90, y: 180)
+            let flippedCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: landscapePanel,
+                fingerPointInPanel: farRightFinger,
+                topSafeInset: safeInset,
+                previousCorner: .topRight
+            )
+            #expect(flippedCorner.corner == .topLeft)
+            #expect(landscapePanel.contains(flippedCorner.frame))
+            #expect(!flippedCorner.frame.insetBy(dx: -8, dy: -8).contains(farRightFinger))
+        }
+    }
 }

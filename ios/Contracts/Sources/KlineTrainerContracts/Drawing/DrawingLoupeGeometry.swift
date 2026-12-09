@@ -84,11 +84,15 @@ public enum DrawingLoupeLayout {
     public static let cornerRadius: CGFloat = 12.0
     public static let visualHorizontalGridStepPt: CGFloat = 24.0
 
-    /// 对面板定位几何：上面板拖动 -> 下面板贴底半高；下面板拖动 -> 上面板贴顶半高；任意退化尺寸 fail-closed 返回 .zero。
+    /// 对面板定位几何：
+    /// - `.vertical`: 上面板拖动 -> 下面板贴底半高；下面板拖动 -> 上面板贴顶半高。
+    /// - `.horizontal`: 左面板（`.upper`）拖动 -> 右面板居中；右面板（`.lower`）拖动 -> 左面板居中。
+    /// 任意退化尺寸 fail-closed 返回 .zero。
     public static func loupeFrame(
         sourcePanel: PanelId,
         upperFrame: CGRect,
-        lowerFrame: CGRect
+        lowerFrame: CGRect,
+        dualAxis: DualPaneLayoutAxis = .vertical
     ) -> CGRect {
         let targetFrame: CGRect
         let outerVerticalInset: CGFloat
@@ -111,14 +115,30 @@ public enum DrawingLoupeLayout {
         else { return .zero }
 
         let width = targetFrame.width - horizontalInset * 2
-        let height = floor(targetFrame.height * 0.5) - outerVerticalInset
-        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
-
         let x = targetFrame.minX + horizontalInset
-        let y = placeAtBottom
-            ? (targetFrame.maxY - outerVerticalInset - height)
-            : (targetFrame.minY + outerVerticalInset)
-        return CGRect(x: x, y: y, width: width, height: height)
+
+        switch dualAxis {
+        case .vertical:
+            let height = floor(targetFrame.height * 0.5) - outerVerticalInset
+            guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
+            let y = placeAtBottom
+                ? (targetFrame.maxY - outerVerticalInset - height)
+                : (targetFrame.minY + outerVerticalInset)
+            return CGRect(x: x, y: y, width: width, height: height)
+
+        case .horizontal:
+            let safeTop = targetFrame.minY + topInset
+            let safeBottom = targetFrame.maxY - bottomInset
+            let availableHeight = safeBottom - safeTop
+            guard width.isFinite, width > 0,
+                  availableHeight.isFinite, availableHeight >= 44 else {
+                return .zero
+            }
+            let height = min(floor(targetFrame.height * 0.58), availableHeight)
+            guard height.isFinite, height > 0 else { return .zero }
+            let y = floor(safeTop + (availableHeight - height) * 0.5)
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
     }
 
     public static func focalPointInPanel(

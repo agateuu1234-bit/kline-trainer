@@ -9,6 +9,7 @@ struct DrawingTextStyleParams: View {
     let enabled: Bool
     let scheme: AppColorScheme
     let onChange: (@escaping (inout DrawingTextDefaultStyle) -> Void) -> Void
+    var isCompactLandscape: Bool = false
 
     private static let chromaticColors: [DrawingColorToken] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple]
 
@@ -22,13 +23,13 @@ struct DrawingTextStyleParams: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: isCompactLandscape ? 3 : 6) {
             group("字号") { fontSizeRow }
             group("颜色") { colorRow }
             group("形式") { formRow }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.vertical, isCompactLandscape ? 4 : 7)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
     }

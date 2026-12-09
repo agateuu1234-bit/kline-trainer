@@ -1,0 +1,172 @@
+import Foundation
+import Observation
+#if canImport(UIKit) && !targetEnvironment(macCatalyst)
+import UIKit
+#endif
+
+/// Platform-agnostic interface orientation mask options for page-level rotation control.
+public struct OrientationMaskOptions: OptionSet, Equatable, Sendable {
+    public let rawValue: UInt
+
+    public init(rawValue: UInt) {
+        self.rawValue = rawValue
+    }
+
+    public static let portrait = OrientationMaskOptions(rawValue: 1 << 0)
+    public static let landscapeLeft = OrientationMaskOptions(rawValue: 1 << 1)
+    public static let landscapeRight = OrientationMaskOptions(rawValue: 1 << 2)
+    public static let landscape: OrientationMaskOptions = [.landscapeLeft, .landscapeRight]
+    public static let allButUpsideDown: OrientationMaskOptions = [.portrait, .landscapeLeft, .landscapeRight]
+}
+
+/// Top-level route scope controlling whether landscape orientation is allowed.
+public enum AppOrientationScope: Equatable, Sendable {
+    case portraitOnly
+    case trainingAllowLandscape
+}
+
+/// User-triggered override inside the training page when toggling portrait/landscape.
+public enum AppOrientationLockPreference: Equatable, Sendable {
+    case automatic
+    case forcedLandscape
+    case forcedPortrait
+}
+
+/// Maps active app navigation state into an orientation scope.
+public enum AppOrientationPolicy {
+    /// Allows landscape only during an active training session without blocking overlays.
+    public static func scope(
+        isTrainingActive: Bool,
+        isAnalyticsPresented: Bool,
+        hasActiveModal: Bool
+    ) -> AppOrientationScope {
+        guard isTrainingActive, !isAnalyticsPresented, !hasActiveModal else {
+            return .portraitOnly
+        }
+        return .trainingAllowLandscape
+    }
+}
+
+/// Pure state machine driving allowed interface orientations and geometry update requests.
+public struct AppOrientationState: Equatable, Sendable {
+    public private(set) var scope: AppOrientationScope
+    public private(set) var manualPreference: AppOrientationLockPreference
+
+    public init(
+        scope: AppOrientationScope = .portraitOnly,
+        manualPreference: AppOrientationLockPreference = .automatic
+    ) {
+        self.scope = scope
+        self.manualPreference = manualPreference
+    }
+
+    /// Supported orientations implied by the current scope and manual override.
+    public var supportedOrientations: OrientationMaskOptions {
+        guard scope == .trainingAllowLandscape else {
+            return .portrait
+        }
+        switch manualPreference {
+        case .automatic:
+            return .allButUpsideDown
+        case .forcedLandscape:
+            return .landscape
+        case .forcedPortrait:
+            return .portrait
+        }
+    }
+
+    /// Transitions scope and returns a geometry update target when an immediate snap-back is required.
+    public mutating func setScope(_ newScope: AppOrientationScope) -> OrientationMaskOptions? {
+        guard newScope != scope else { return nil }
+        let previousScope = scope
+        scope = newScope
+        manualPreference = .automatic
+        if previousScope == .trainingAllowLandscape, newScope == .portraitOnly {
+            return .portrait
+        }
+        return nil
+    }
+
+    /// Toggles between forced landscape and forced portrait while in training; returns `nil` elsewhere.
+    public mutating func requestManualToggle(isCurrentlyLandscape: Bool) -> OrientationMaskOptions? {
+        guard scope == .trainingAllowLandscape else { return nil }
+        if isCurrentlyLandscape {
+            manualPreference = .forcedPortrait
+            return .portrait
+        } else {
+            manualPreference = .forcedLandscape
+            return .landscapeRight
+        }
+    }
+}
+
+/// Observable coordinator bridging `AppOrientationState` to iOS `UIWindowScene` orientation updates.
+@MainActor
+@Observable
+public final class AppOrientationController {
+    public static let shared = AppOrientationController()
+
+    public private(set) var state = AppOrientationState()
+
+    public init() {}
+
+    public var scope: AppOrientationScope { state.scope }
+    public var manualPreference: AppOrientationLockPreference { state.manualPreference }
+
+    /// Applies the active route's orientation scope and notifies UIKit when scope changes.
+    public func apply(scope newScope: AppOrientationScope) {
+        let previousScope = state.scope
+        let requestedGeometry = state.setScope(newScope)
+        if newScope != previousScope || requestedGeometry != nil {
+            syncSystemOrientation(requestedGeometry: requestedGeometry)
+        }
+    }
+
+    /// Forces landscape or portrait inside training so users can rotate even under iOS Portrait Lock.
+    public func toggleManualOrientation(isCurrentlyLandscape: Bool) {
+        guard let requestedGeometry = state.requestManualToggle(
+            isCurrentlyLandscape: isCurrentlyLandscape
+        ) else {
+            return
+        }
+        syncSystemOrientation(requestedGeometry: requestedGeometry)
+    }
+
+    #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+    /// Mask returned from `UIApplicationDelegate.application(_:supportedInterfaceOrientationsFor:)`.
+    public var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        uiInterfaceOrientationMask(for: state.supportedOrientations)
+    }
+
+    private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            if let requestedGeometry {
+                let mask = uiInterfaceOrientationMask(for: requestedGeometry)
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+            }
+        }
+    }
+
+    private func uiInterfaceOrientationMask(
+        for options: OrientationMaskOptions
+    ) -> UIInterfaceOrientationMask {
+        var mask: UIInterfaceOrientationMask = []
+        if options.contains(.portrait) {
+            mask.insert(.portrait)
+        }
+        if options.contains(.landscapeLeft) {
+            mask.insert(.landscapeLeft)
+        }
+        if options.contains(.landscapeRight) {
+            mask.insert(.landscapeRight)
+        }
+        return mask.isEmpty ? .portrait : mask
+    }
+    #else
+    private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {}
+    #endif
+}

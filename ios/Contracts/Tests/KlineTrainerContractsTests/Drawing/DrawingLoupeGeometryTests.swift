@@ -77,6 +77,59 @@ struct DrawingLoupeGeometryTests {
         #expect(DrawingLoupeLayout.loupeFrame(sourcePanel: .upper, upperFrame: upper, lowerFrame: CGRect(x: 0, y: 0, width: 200, height: 4)) == .zero)
     }
 
+    @Test("横屏左右双屏位置计算：左拖右置、右拖左置、同对侧面板居中内缩且不相交、异常输入 fail-closed")
+    func horizontalDualPaneCrossPanelLoupeFrame() {
+        let leftFrame = CGRect(x: 0, y: 0, width: 366, height: 280)
+        let rightFrame = CGRect(x: 367, y: 0, width: 367, height: 280)
+
+        let whenDraggingLeft = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal
+        )
+        #expect(whenDraggingLeft.minX == rightFrame.minX + DrawingLoupeLayout.horizontalInset)
+        #expect(whenDraggingLeft.width == rightFrame.width - DrawingLoupeLayout.horizontalInset * 2)
+        #expect(whenDraggingLeft.minY >= rightFrame.minY + DrawingLoupeLayout.topInset)
+        #expect(whenDraggingLeft.maxY <= rightFrame.maxY - DrawingLoupeLayout.bottomInset)
+        #expect(whenDraggingLeft.intersects(leftFrame) == false)
+        #expect(rightFrame.contains(whenDraggingLeft))
+        let rightSafeCenterY = (rightFrame.minY + DrawingLoupeLayout.topInset + rightFrame.maxY - DrawingLoupeLayout.bottomInset) * 0.5
+        #expect(abs(whenDraggingLeft.midY - rightSafeCenterY) <= 1.0)
+
+        let whenDraggingRight = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal
+        )
+        #expect(whenDraggingRight.minX == leftFrame.minX + DrawingLoupeLayout.horizontalInset)
+        #expect(whenDraggingRight.width == leftFrame.width - DrawingLoupeLayout.horizontalInset * 2)
+        #expect(whenDraggingRight.minY >= leftFrame.minY + DrawingLoupeLayout.topInset)
+        #expect(whenDraggingRight.maxY <= leftFrame.maxY - DrawingLoupeLayout.bottomInset)
+        #expect(whenDraggingRight.intersects(rightFrame) == false)
+        #expect(leftFrame.contains(whenDraggingRight))
+
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: CGRect(x: 367, y: 0, width: 12, height: 280),
+            dualAxis: .horizontal
+        ) == .zero)
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: CGRect(x: 367, y: 0, width: 367, height: 20),
+            dualAxis: .horizontal
+        ) == .zero)
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: CGRect(x: CGFloat.nan, y: 0, width: 366, height: 280),
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal
+        ) == .zero)
+    }
+
     // MARK: - 2.2x Zoomed Mapper Centering
 
     @Test("2.2x 放大视口映射：被拖焦点精确居中于 (midX, midY)，非有限或退化输入 fail-closed")

@@ -17,6 +17,7 @@ struct DrawingSettingsPopover: View {
     let onSetSnapTargets: (DrawingSnapTargets) -> Void
     let onSetMagnification: (CGFloat) -> Void
     let onDismiss: () -> Void
+    var isCompactLandscape: Bool = false
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -24,35 +25,17 @@ struct DrawingSettingsPopover: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onDismiss)
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("画线设置")
-                        .font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    Text("仅本局生效")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+            Group {
+                if isCompactLandscape {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        popoverContent
+                    }
+                    .frame(maxWidth: 360, maxHeight: 224)
+                } else {
+                    popoverContent
+                        .frame(maxWidth: 336)
                 }
-
-                DrawingSnapLoupeControlsView(
-                    continuousDrawingEnabled: continuousDrawingEnabled,
-                    snapEnabled: snapEnabled,
-                    snapTargets: snapTargets,
-                    magnification: magnification,
-                    previewSource: previewSource,
-                    effectiveScheme: effectiveScheme,
-                    isEditingEnabled: true,
-                    onSetContinuousDrawingEnabled: onSetContinuousDrawingEnabled,
-                    onSetSnapEnabled: onSetSnapEnabled,
-                    onSetSnapTargets: onSetSnapTargets,
-                    onSetMagnification: onSetMagnification
-                )
             }
-            .padding(12)
-            .frame(maxWidth: 336)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -64,6 +47,37 @@ struct DrawingSettingsPopover: View {
             .accessibilityElement(children: .contain)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+    }
+
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: isCompactLandscape ? 8 : 10) {
+            HStack(spacing: 8) {
+                Text("画线设置")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Text("仅本局生效")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+
+            DrawingSnapLoupeControlsView(
+                continuousDrawingEnabled: continuousDrawingEnabled,
+                snapEnabled: snapEnabled,
+                snapTargets: snapTargets,
+                magnification: magnification,
+                previewSource: previewSource,
+                effectiveScheme: effectiveScheme,
+                isEditingEnabled: true,
+                onSetContinuousDrawingEnabled: onSetContinuousDrawingEnabled,
+                onSetSnapEnabled: onSetSnapEnabled,
+                onSetSnapTargets: onSetSnapTargets,
+                onSetMagnification: onSetMagnification
+            )
+        }
+        .padding(isCompactLandscape ? 10 : 12)
     }
 }
 #endif

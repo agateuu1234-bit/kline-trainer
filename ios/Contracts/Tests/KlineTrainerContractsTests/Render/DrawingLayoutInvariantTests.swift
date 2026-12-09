@@ -75,22 +75,28 @@ struct DrawingLayoutInvariantTests {
         expanded: Bool,
         position: DrawingStylePanelPosition = .bottom,
         toolType: DrawingToolType = .horizontal,
-        showsTextInputBar: Bool = false
+        showsTextInputBar: Bool = false,
+        dualPaneAxis: DualPaneLayoutAxis = .vertical,
+        isCompactLandscape: Bool = false,
+        singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height,
+        singlePane: PanelId? = nil,
+        panelWidth: CGFloat = invariantPanelWidth,
+        panelHeight: CGFloat = invariantPanelHeight
     ) throws -> CGRect {
         let engine = TrainingEngine.preview()
+        if let singlePane {
+            _ = engine.togglePaneMode(for: singlePane)
+        }
         if showsTextInputBar {
             engine.beginDrawingSession(tool: .text)
             engine.drawingSession.beginTextCreation(
-                panel: .lower,
+                panel: singlePane ?? .lower,
                 anchor: DrawingAnchor(period: .m60, candleIndex: 5, price: 10),
                 tailAnchor: nil,
                 style: DrawingTextDefaultStyle()
             )
         }
         let box = FrameBox()
-        // P1b-1a-iii 回归修复：ChartPanelsContainer 现只收一个收敛后的 stylePanelVisible 参数——
-        // showsTradeButtons 恒 true（这是交易态类型行能出现的前提，正是要测的场景），三态由
-        // (isDrawing, expanded, !showsTextInputBar) 驱动，调用处自己算好布尔合取传入。
         let measured = ChartPanelsContainer(
             engine: engine,
             stylePanelVisible: isDrawing && expanded && !showsTextInputBar,
@@ -100,8 +106,11 @@ struct DrawingLayoutInvariantTests {
             onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅
             showsTextInputBar: showsTextInputBar,
-            upperPanel: { Color.clear.frame(width: invariantPanelWidth, height: invariantPanelHeight) },
-            lowerPanel: { Color.clear.frame(width: invariantPanelWidth, height: invariantPanelHeight) })
+            dualPaneAxis: dualPaneAxis,
+            isCompactLandscape: isCompactLandscape,
+            singlePanePeriodBarHeight: singlePanePeriodBarHeight,
+            upperPanel: { Color.clear.frame(width: panelWidth, height: panelHeight) },
+            lowerPanel: { Color.clear.frame(width: panelWidth, height: panelHeight) })
             .coordinateSpace(name: measureRoot)
             .overlay {
                 GeometryReader { g in Color.clear
@@ -112,8 +121,9 @@ struct DrawingLayoutInvariantTests {
         renderer.scale = 1
         _ = renderer.uiImage   // 强制同步渲染 → preference 收敛 → onPreferenceChange 落值
         let f = try #require(box.rect, "chartPanels 未上报 frame（isDrawing=\(isDrawing) expanded=\(expanded)）")
+        let expectedWidth = (singlePane == nil && dualPaneAxis == .horizontal) ? (panelWidth * 2 + 1) : panelWidth
         // 防退化假绿：若渲染塌陷、preference 只回落 defaultValue(.zero)，三态会全 .zero、相等断言假过。
-        try #require(f.width == invariantPanelWidth && f.height > 0, "测到退化 frame=\(f)（非真实布局，判据失效）")
+        try #require(abs(f.width - expectedWidth) <= 1.0 && f.height > 0, "测到退化 frame=\(f) expectedWidth=\(expectedWidth)")
         return f
     }
 
@@ -139,6 +149,74 @@ struct DrawingLayoutInvariantTests {
         #expect(textPanelBottom == training)
         #expect(textPanelTop == training)
         #expect(textInputActive == training)
+    }
+
+    @Test("横屏左右双屏四态布局不变量：水平 HStack 容器宽 2*W+1、高度相等且不挤压 K 线")
+    @MainActor
+    func horizontalDualPaneChartFrameIdenticalAcrossFourStates() throws {
+        let training = try chartFrame(
+            isDrawing: false, expanded: false,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            panelWidth: 366, panelHeight: 285
+        )
+        let collapsed = try chartFrame(
+            isDrawing: true, expanded: false,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            panelWidth: 366, panelHeight: 285
+        )
+        let bottom = try chartFrame(
+            isDrawing: true, expanded: true, position: .bottom,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            panelWidth: 366, panelHeight: 285
+        )
+        let top = try chartFrame(
+            isDrawing: true, expanded: true, position: .top,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            panelWidth: 366, panelHeight: 285
+        )
+        #expect(abs(training.width - 733) <= 1.0)
+        #expect(abs(training.height - 285) <= 1.0)
+        #expect(collapsed == training)
+        #expect(bottom == training)
+        #expect(top == training)
+    }
+
+    @Test("横屏单屏全屏布局不变量：含 25pt 紧凑周期条，展开样式面板不改容器尺寸")
+    @MainActor
+    func compactLandscapeSinglePaneChartFrameIdentical() throws {
+        let training = try chartFrame(
+            isDrawing: false, expanded: false,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            singlePanePeriodBarHeight: 25,
+            singlePane: .upper,
+            panelWidth: 734, panelHeight: 285
+        )
+        let collapsed = try chartFrame(
+            isDrawing: true, expanded: false,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            singlePanePeriodBarHeight: 25,
+            singlePane: .upper,
+            panelWidth: 734, panelHeight: 285
+        )
+        let bottom = try chartFrame(
+            isDrawing: true, expanded: true, position: .bottom,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            singlePanePeriodBarHeight: 25,
+            singlePane: .upper,
+            panelWidth: 734, panelHeight: 285
+        )
+        let top = try chartFrame(
+            isDrawing: true, expanded: true, position: .top,
+            dualPaneAxis: .horizontal, isCompactLandscape: true,
+            singlePanePeriodBarHeight: 25,
+            singlePane: .upper,
+            panelWidth: 734, panelHeight: 285
+        )
+        #expect(abs(training.width - 734) <= 1.0)
+        #expect(abs(training.height - 310) <= 1.0)
+        #expect(collapsed == training)
+        #expect(bottom == training)
+        #expect(top == training)
     }
 
     // ── 补充源码快检（快检，非达标判据——阻塞判据是上面的 hosted 几何测试）──

@@ -87,8 +87,8 @@ struct TradeActionBar: View {
         .frame(maxWidth: .infinity)
         // 与 DrawingBottomBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
         .frame(height: BottomBarMetrics.height)
-        // 仅**背景**下探到屏幕底（吃 home-indicator 空白的视觉），按钮内容留在安全区内 → 不进 home-indicator、不盖图
-        .background(.bar, ignoresSafeAreaEdges: .bottom)
+        // 仅**背景**下探到屏幕底与横屏两侧安全区（内容留在安全区内）
+        .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 
     @ViewBuilder

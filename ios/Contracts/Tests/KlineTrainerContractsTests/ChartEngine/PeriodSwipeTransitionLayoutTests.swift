@@ -214,4 +214,65 @@ struct PeriodSwipeTransitionLayoutTests {
             reduceMotion: false, velocityY: 900
         ) == nil)
     }
+
+    @Test("makeHorizontalDualStripSpec computes 2-column rigid conveyor, vertical divider, and guards reduceMotion")
+    func makeHorizontalDualStripSpecTests() {
+        #expect(PeriodSwipeTransitionLayout.makeHorizontalDualStripSpec(
+            swipe: .up, leftWidth: 366, rightWidth: 367, panelHeight: 280,
+            dividerWidth: 1, reduceMotion: true
+        ) == nil)
+        #expect(PeriodSwipeTransitionLayout.makeHorizontalDualStripSpec(
+            swipe: .up, leftWidth: 0, rightWidth: 367, panelHeight: 280,
+            dividerWidth: 1, reduceMotion: false
+        ) == nil)
+
+        let up = PeriodSwipeTransitionLayout.makeHorizontalDualStripSpec(
+            swipe: .up, leftWidth: 366, rightWidth: 367, panelHeight: 280,
+            dividerWidth: 1, reduceMotion: false, velocityY: -600
+        )
+        #expect(up != nil)
+        if let up {
+            #expect(up.slots.map(\.role) == [.exitingUpper, .newUpper, .exitingLower, .newLower])
+            #expect(up.slots[0].frame == CGRect(x: 0, y: 0, width: 366, height: 280))
+            #expect(up.slots[1].frame == CGRect(x: 0, y: 280, width: 366, height: 280))
+            #expect(up.slots[2].frame == CGRect(x: 367, y: 0, width: 367, height: 280))
+            #expect(up.slots[3].frame == CGRect(x: 367, y: 280, width: 367, height: 280))
+            #expect(up.dividerFrame == CGRect(x: 366, y: 0, width: 1, height: 560))
+            #expect(up.stripSize == CGSize(width: 734, height: 560))
+            #expect(up.startOriginY == 0)
+            #expect(up.slideDeltaY == -280)
+        }
+
+        let down = PeriodSwipeTransitionLayout.makeHorizontalDualStripSpec(
+            swipe: .down, leftWidth: 366, rightWidth: 367, panelHeight: 280,
+            dividerWidth: 1, reduceMotion: false, velocityY: 900
+        )
+        #expect(down != nil)
+        if let down {
+            #expect(down.slots.map(\.role) == [.newUpper, .exitingUpper, .newLower, .exitingLower])
+            #expect(down.slots[0].frame == CGRect(x: 0, y: 0, width: 366, height: 280))
+            #expect(down.slots[1].frame == CGRect(x: 0, y: 280, width: 366, height: 280))
+            #expect(down.slots[2].frame == CGRect(x: 367, y: 0, width: 367, height: 280))
+            #expect(down.slots[3].frame == CGRect(x: 367, y: 280, width: 367, height: 280))
+            #expect(down.startOriginY == -280)
+            #expect(down.slideDeltaY == 280)
+        }
+    }
+
+    @Test("makeHorizontalDualBounceSpec computes side-by-side boundary bounce with vertical divider")
+    func makeHorizontalDualBounceSpecTests() {
+        let bounceUp = PeriodSwipeTransitionLayout.makeHorizontalDualBounceSpec(
+            swipe: .up, leftWidth: 366, rightWidth: 367, panelHeight: 280,
+            dividerWidth: 1, reduceMotion: false, velocityY: -700
+        )
+        #expect(bounceUp != nil)
+        if let bounceUp {
+            #expect(bounceUp.slots.map(\.role) == [.currentUpper, .currentLower])
+            #expect(bounceUp.slots[0].frame == CGRect(x: 0, y: 0, width: 366, height: 280))
+            #expect(bounceUp.slots[1].frame == CGRect(x: 367, y: 0, width: 367, height: 280))
+            #expect(bounceUp.dividerFrame == CGRect(x: 366, y: 0, width: 1, height: 280))
+            #expect(bounceUp.stripSize == CGSize(width: 734, height: 280))
+            #expect(bounceUp.bounceDeltaY < 0)
+        }
+    }
 }

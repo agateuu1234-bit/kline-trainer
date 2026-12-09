@@ -81,6 +81,63 @@ public struct PeriodBoundaryBounceSpec: Equatable, Sendable {
     }
 }
 
+public struct PeriodConveyorColumnSlotFrame: Equatable, Sendable {
+    public let role: PeriodConveyorSlotRole
+    public let frame: CGRect
+
+    public init(role: PeriodConveyorSlotRole, frame: CGRect) {
+        self.role = role
+        self.frame = frame
+    }
+}
+
+public struct PeriodConveyorHorizontalDualStripSpec: Equatable, Sendable {
+    public let slots: [PeriodConveyorColumnSlotFrame]
+    public let dividerFrame: CGRect?
+    public let stripSize: CGSize
+    public let startOriginY: CGFloat
+    public let slideDeltaY: CGFloat
+    public let duration: TimeInterval
+
+    public init(
+        slots: [PeriodConveyorColumnSlotFrame],
+        dividerFrame: CGRect?,
+        stripSize: CGSize,
+        startOriginY: CGFloat,
+        slideDeltaY: CGFloat,
+        duration: TimeInterval
+    ) {
+        self.slots = slots
+        self.dividerFrame = dividerFrame
+        self.stripSize = stripSize
+        self.startOriginY = startOriginY
+        self.slideDeltaY = slideDeltaY
+        self.duration = duration
+    }
+}
+
+public struct PeriodConveyorHorizontalDualBounceSpec: Equatable, Sendable {
+    public let slots: [PeriodConveyorColumnSlotFrame]
+    public let dividerFrame: CGRect?
+    public let stripSize: CGSize
+    public let bounceDeltaY: CGFloat
+    public let duration: TimeInterval
+
+    public init(
+        slots: [PeriodConveyorColumnSlotFrame],
+        dividerFrame: CGRect?,
+        stripSize: CGSize,
+        bounceDeltaY: CGFloat,
+        duration: TimeInterval
+    ) {
+        self.slots = slots
+        self.dividerFrame = dividerFrame
+        self.stripSize = stripSize
+        self.bounceDeltaY = bounceDeltaY
+        self.duration = duration
+    }
+}
+
 public struct PeriodTimingControlPoints: Equatable, Sendable {
     public let c1x: Float
     public let c1y: Float
@@ -285,5 +342,81 @@ public enum PeriodSwipeTransitionLayout {
                 duration: duration
             )
         }
+    }
+
+    public static func makeHorizontalDualStripSpec(
+        swipe: SwipeDirection,
+        leftWidth: CGFloat,
+        rightWidth: CGFloat,
+        panelHeight: CGFloat,
+        dividerWidth: CGFloat,
+        reduceMotion: Bool,
+        velocityY: CGFloat = 0
+    ) -> PeriodConveyorHorizontalDualStripSpec? {
+        guard !reduceMotion,
+              leftWidth.isFinite, leftWidth > 0,
+              rightWidth.isFinite, rightWidth > 0,
+              panelHeight.isFinite, panelHeight > 0 else {
+            return nil
+        }
+        let d = (dividerWidth.isFinite && dividerWidth > 0) ? dividerWidth : 0
+        let rightX = leftWidth + d
+        let stripWidth = leftWidth + d + rightWidth
+        let stripHeight = 2 * panelHeight
+        let duration = transitionDuration(velocityY: velocityY)
+        let dividerFrame: CGRect? = d > 0 ? CGRect(x: leftWidth, y: 0, width: d, height: stripHeight) : nil
+
+        let leftTopRole: PeriodConveyorSlotRole = (swipe == .up) ? .exitingUpper : .newUpper
+        let leftBottomRole: PeriodConveyorSlotRole = (swipe == .up) ? .newUpper : .exitingUpper
+        let rightTopRole: PeriodConveyorSlotRole = (swipe == .up) ? .exitingLower : .newLower
+        let rightBottomRole: PeriodConveyorSlotRole = (swipe == .up) ? .newLower : .exitingLower
+
+        let slots = [
+            PeriodConveyorColumnSlotFrame(role: leftTopRole, frame: CGRect(x: 0, y: 0, width: leftWidth, height: panelHeight)),
+            PeriodConveyorColumnSlotFrame(role: leftBottomRole, frame: CGRect(x: 0, y: panelHeight, width: leftWidth, height: panelHeight)),
+            PeriodConveyorColumnSlotFrame(role: rightTopRole, frame: CGRect(x: rightX, y: 0, width: rightWidth, height: panelHeight)),
+            PeriodConveyorColumnSlotFrame(role: rightBottomRole, frame: CGRect(x: rightX, y: panelHeight, width: rightWidth, height: panelHeight))
+        ]
+        return PeriodConveyorHorizontalDualStripSpec(
+            slots: slots,
+            dividerFrame: dividerFrame,
+            stripSize: CGSize(width: stripWidth, height: stripHeight),
+            startOriginY: swipe == .up ? 0 : -panelHeight,
+            slideDeltaY: swipe == .up ? -panelHeight : panelHeight,
+            duration: duration
+        )
+    }
+
+    public static func makeHorizontalDualBounceSpec(
+        swipe: SwipeDirection,
+        leftWidth: CGFloat,
+        rightWidth: CGFloat,
+        panelHeight: CGFloat,
+        dividerWidth: CGFloat,
+        reduceMotion: Bool,
+        velocityY: CGFloat = 0
+    ) -> PeriodConveyorHorizontalDualBounceSpec? {
+        guard !reduceMotion,
+              leftWidth.isFinite, leftWidth > 0,
+              rightWidth.isFinite, rightWidth > 0,
+              panelHeight.isFinite, panelHeight > 0 else {
+            return nil
+        }
+        let d = (dividerWidth.isFinite && dividerWidth > 0) ? dividerWidth : 0
+        let deltaY = boundaryBounceDistance(swipe: swipe, velocityY: velocityY, containerHeight: panelHeight)
+        guard deltaY != 0 else { return nil }
+        let rightX = leftWidth + d
+        let stripWidth = leftWidth + d + rightWidth
+        let dividerFrame: CGRect? = d > 0 ? CGRect(x: leftWidth, y: 0, width: d, height: panelHeight) : nil
+        return PeriodConveyorHorizontalDualBounceSpec(
+            slots: [
+                PeriodConveyorColumnSlotFrame(role: .currentUpper, frame: CGRect(x: 0, y: 0, width: leftWidth, height: panelHeight)),
+                PeriodConveyorColumnSlotFrame(role: .currentLower, frame: CGRect(x: rightX, y: 0, width: rightWidth, height: panelHeight))
+            ],
+            dividerFrame: dividerFrame,
+            stripSize: CGSize(width: stripWidth, height: panelHeight),
+            bounceDeltaY: deltaY,
+            duration: defaultBounceDuration
+        )
     }
 }

@@ -28,13 +28,14 @@ struct DrawingStyleParams: View {
     ///   下放给调用方（`DrawingEditRouter.applyPanelStyleMutation`），
     ///   本视图只负责转发意图。
     let onChange: (@escaping (inout DrawingDefaultStyle) -> Void) -> Void
+    var isCompactLandscape: Bool = false
 
     private func commit(_ mutate: @escaping (inout DrawingDefaultStyle) -> Void) {
         onChange(mutate)   // ⚠️ 这里不许再读 `style`——见上方 onChange 注释。
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: isCompactLandscape ? 3 : 6) {
             group("线型") {
                 options(LineSubType.allCases, current: style.lineSubType,
                         enabled: { DrawingStyleAvailability.uiLineSubTypeEnabled($0, toolType: toolType) },
@@ -68,7 +69,7 @@ struct DrawingStyleParams: View {
             group("标注") { labelModeRow }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.vertical, isCompactLandscape ? 4 : 7)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)      // 灰＝只降饱和，无解释字（母 spec §3）
     }
@@ -96,7 +97,7 @@ struct DrawingStyleParams: View {
                 Button { pick(item) } label: {
                     icon(item)
                         .padding(.horizontal, 4)
-                        .frame(height: 26)
+                        .frame(height: isCompactLandscape ? 22 : 26)
                         .background(item == current ? Color.accentColor.opacity(0.18) : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7)

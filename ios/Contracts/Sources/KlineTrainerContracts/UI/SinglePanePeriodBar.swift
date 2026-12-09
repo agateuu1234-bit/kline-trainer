@@ -16,6 +16,11 @@ public enum TrainingPanelHighlight {
 
 public enum SinglePanePeriodBarMetrics {
     public static let height: CGFloat = 30
+    public static let compactLandscapeHeight: CGFloat = 25
+
+    public static func height(isCompactLandscape: Bool) -> CGFloat {
+        isCompactLandscape ? compactLandscapeHeight : height
+    }
 }
 
 struct SinglePanePeriodBar: View {
@@ -23,6 +28,11 @@ struct SinglePanePeriodBar: View {
     let currentPeriod: Period
     let onSelectPeriod: (Period) -> Void
     let onReturnToDual: () -> Void
+    var barHeight: CGFloat = SinglePanePeriodBarMetrics.height
+
+    private var isCompactBar: Bool {
+        barHeight <= SinglePanePeriodBarMetrics.compactLandscapeHeight
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -47,14 +57,14 @@ struct SinglePanePeriodBar: View {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 24)
+                    .frame(width: 28, height: min(24, barHeight))
             }
             .buttonStyle(.plain)
             .padding(.trailing, 6)
             .accessibilityLabel("返回双屏")
             .accessibilityIdentifier("singlePaneReturnToDualButton")
         }
-        .frame(height: SinglePanePeriodBarMetrics.height)
+        .frame(height: barHeight)
         .background(Color.secondary.opacity(0.08))
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
@@ -65,10 +75,10 @@ struct SinglePanePeriodBar: View {
         let isSelected = (period == currentPeriod)
         return Button { onSelectPeriod(period) } label: {
             Text(period.shortLabel)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: isCompactBar ? 11 : 12, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.vertical, isCompactBar ? 2 : 4)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
                         .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
