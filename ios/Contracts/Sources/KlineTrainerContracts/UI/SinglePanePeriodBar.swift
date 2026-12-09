@@ -16,7 +16,7 @@ public enum TrainingPanelHighlight {
 
 public enum SinglePanePeriodBarMetrics {
     public static let height: CGFloat = 30
-    public static let compactLandscapeHeight: CGFloat = 28
+    public static let compactLandscapeHeight: CGFloat = 24
 
     public static func height(isCompactLandscape: Bool) -> CGFloat {
         isCompactLandscape ? compactLandscapeHeight : height

@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-/// 横屏单行紧凑顶栏（40pt 高）：左区（返回 + 盲测标的 + ↩ 竖屏）、中区（5 项核心资金指标）、右区（放大点击区的 ⏱/📈/✏️/结束或退出）。
+/// 横屏单行紧凑顶栏（34pt 高）：左区（返回 + 盲测标的 + ↩ 竖屏）、中区（5 项核心资金指标）、右区（⏱/📈/✏️/结束或退出）。
 struct TrainingCompactLandscapeTopBar: View {
     let content: TrainingTopBarContent
     let colorScheme: ColorScheme
@@ -43,7 +43,7 @@ struct TrainingCompactLandscapeTopBar: View {
                 Text("返回")
                     .font(.system(size: 14, weight: .medium))
                     .padding(.horizontal, 4)
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 32)
                     .contentShape(Rectangle())
             }
             .fixedSize()
@@ -54,9 +54,9 @@ struct TrainingCompactLandscapeTopBar: View {
                 .minimumScaleFactor(0.7)
             if showsManualRotationButton {
                 Button("↩ 竖屏", action: onRotateToPortrait)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.mini)
                     .fixedSize()
                     .accessibilityLabel("切换竖屏")
                     .accessibilityIdentifier("trainingOrientationToggleButton")
@@ -111,8 +111,8 @@ struct TrainingCompactLandscapeTopBar: View {
             if !isDrawingActive {
                 Button(action: onOpenPeriodSheet) {
                     Image(systemName: "clock")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 36, height: 36)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 34, height: 32)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("本局周期")
@@ -120,8 +120,8 @@ struct TrainingCompactLandscapeTopBar: View {
 
                 Button(action: onOpenIndicatorSheet) {
                     Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 36, height: 36)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 34, height: 32)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("指标")
@@ -130,8 +130,8 @@ struct TrainingCompactLandscapeTopBar: View {
                 if showsDrawingShell {
                     Button(action: onToggleDrawing) {
                         Image(systemName: "pencil.tip.crop.circle")
-                            .font(.system(size: 16, weight: .medium))
-                            .frame(width: 36, height: 36)
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(width: 34, height: 32)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("画图")
@@ -143,7 +143,7 @@ struct TrainingCompactLandscapeTopBar: View {
                     Text("退出")
                         .font(.system(size: 14, weight: .medium))
                         .padding(.horizontal, 6)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("退出画线")
@@ -152,7 +152,7 @@ struct TrainingCompactLandscapeTopBar: View {
                     Text("结束")
                         .font(.system(size: 14, weight: .medium))
                         .padding(.horizontal, 6)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
                 .tint(.red)
@@ -162,7 +162,7 @@ struct TrainingCompactLandscapeTopBar: View {
                     Text("结束")
                         .font(.system(size: 14, weight: .medium))
                         .padding(.horizontal, 6)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
                 .tint(.red)

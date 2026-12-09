@@ -32,9 +32,9 @@ struct TrainingLayoutMetricsTests {
             #expect(config.orientation == .landscape)
             #expect(config.dualPaneAxis == .horizontal)
             #expect(config.isCompactLandscape == true)
-            #expect(config.topBarHeight == 40)
-            #expect(config.singlePanePeriodBarHeight == 28)
-            #expect(config.bottomBarHeight == 43)
+            #expect(config.topBarHeight == 34)
+            #expect(config.singlePanePeriodBarHeight == 24)
+            #expect(config.bottomBarHeight == 36)
             #expect(config.showsManualRotationButton == true)
         }
     }
@@ -201,12 +201,32 @@ struct TrainingLayoutMetricsTests {
             ) == .trailing
         )
     }
+
+    @Test func compactLandscapeBottomSafeInsetClampsToMax12ptAndRejectsInvalidInputs() {
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: -5) == 0)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: 0) == 0)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: 8) == 8)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: 12) == 12)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: 21) == 12)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: 34) == 12)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: .nan) == 0)
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: .infinity) == 0)
+        #expect(TrainingLayoutConfiguration.bottomBarHeight(isCompactLandscape: false) == 43)
+        #expect(TrainingLayoutConfiguration.bottomBarHeight(isCompactLandscape: true) == 36)
+    }
 }
 
 #if canImport(UIKit)
 struct TrainingLayoutMetricsUIKitTests {
     @Test func sharedBottomBarHeightMatchesBottomBarMetricsHeight() {
         #expect(TrainingLayoutConfiguration.sharedBottomBarHeight == BottomBarMetrics.height)
+    }
+
+    @Test("D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics")
+    func compactLandscapeBottomBarHeightMatchesBottomBarMetrics() {
+        #expect(TrainingLayoutConfiguration.compactLandscapeBottomBarHeight == BottomBarMetrics.compactLandscapeHeight)
+        #expect(BottomBarMetrics.height(isCompactLandscape: true) == 36)
+        #expect(BottomBarMetrics.height(isCompactLandscape: false) == 43)
     }
 }
 #endif

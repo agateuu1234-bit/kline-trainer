@@ -64,6 +64,7 @@ struct TradeActionBar: View {
     var onToggleLandscapeHandedness: (() -> Void)? = nil
     var horizontalSafeLeading: CGFloat = 0
     var horizontalSafeTrailing: CGFloat = 0
+    var bottomSafeInset: CGFloat = 0
     let onBuy: () -> Void
     let onSell: () -> Void
     let onHold: () -> Void
@@ -98,8 +99,8 @@ struct TradeActionBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)        // ≈ 原始高度 → 图区不压缩、不盖 MACD
         .frame(maxWidth: .infinity)
-        // 与 DrawingBottomBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
-        .frame(height: BottomBarMetrics.height)
+        // 与 DrawingBottomBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
         // 仅**背景**下探到屏幕底与横屏两侧安全区（内容留在安全区内）
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
@@ -110,6 +111,7 @@ struct TradeActionBar: View {
             handedness: landscapeHandedness,
             horizontalSafeLeading: horizontalSafeLeading,
             horizontalSafeTrailing: horizontalSafeTrailing,
+            bottomSafeInset: bottomSafeInset,
             selectorAndToggle: { selectorCluster },
             actionButtons: { tradeActionGroup }
         )
@@ -186,6 +188,7 @@ struct LandscapeSymmetricBottomBar<SelectorContent: View, ActionContent: View>: 
     let handedness: LandscapeHandedness
     let horizontalSafeLeading: CGFloat
     let horizontalSafeTrailing: CGFloat
+    var bottomSafeInset: CGFloat = 0
     @ViewBuilder let selectorAndToggle: () -> SelectorContent
     @ViewBuilder let actionButtons: () -> ActionContent
 
@@ -215,9 +218,10 @@ struct LandscapeSymmetricBottomBar<SelectorContent: View, ActionContent: View>: 
         .font(.system(size: 14).weight(.semibold))
         .padding(.leading, max(12, horizontalSafeLeading))
         .padding(.trailing, max(12, horizontalSafeTrailing))
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
         .frame(maxWidth: .infinity)
-        .frame(height: BottomBarMetrics.height)
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: true))
+        .padding(.bottom, max(0, bottomSafeInset))
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 }

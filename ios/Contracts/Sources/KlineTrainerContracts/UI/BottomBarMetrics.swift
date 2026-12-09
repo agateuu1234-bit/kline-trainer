@@ -13,5 +13,10 @@ import SwiftUI
 
 enum BottomBarMetrics {
     static let height: CGFloat = 43
+    static let compactLandscapeHeight: CGFloat = 36
+
+    static func height(isCompactLandscape: Bool) -> CGFloat {
+        isCompactLandscape ? compactLandscapeHeight : height
+    }
 }
 #endif

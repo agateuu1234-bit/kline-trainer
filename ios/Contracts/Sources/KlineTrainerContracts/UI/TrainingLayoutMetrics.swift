@@ -116,8 +116,19 @@ public enum DrawingStylePanelLayout {
 
 /// Platform-agnostic responsive layout specification resolved from container bounds and size class.
 public struct TrainingLayoutConfiguration: Equatable, Sendable {
-    public static let compactLandscapeTopBarHeight: CGFloat = 40
+    public static let compactLandscapeTopBarHeight: CGFloat = 34
     public static let sharedBottomBarHeight: CGFloat = 43
+    public static let compactLandscapeBottomBarHeight: CGFloat = 36
+    public static let compactLandscapeMaxBottomSafeInset: CGFloat = 12
+
+    public static func bottomBarHeight(isCompactLandscape: Bool) -> CGFloat {
+        isCompactLandscape ? compactLandscapeBottomBarHeight : sharedBottomBarHeight
+    }
+
+    public static func compactLandscapeBottomSafeInset(safeBottom: CGFloat) -> CGFloat {
+        guard safeBottom.isFinite, safeBottom > 0 else { return 0 }
+        return min(safeBottom, compactLandscapeMaxBottomSafeInset)
+    }
 
     public let formFactor: SubChartCapacityPolicy.ScreenFormFactor
     public let orientation: SubChartCapacityPolicy.ScreenOrientation
@@ -175,7 +186,7 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
             singlePanePeriodBarHeight: SinglePanePeriodBarMetrics.height(
                 isCompactLandscape: isCompactLandscape
             ),
-            bottomBarHeight: sharedBottomBarHeight,
+            bottomBarHeight: bottomBarHeight(isCompactLandscape: isCompactLandscape),
             showsManualRotationButton: formFactor == .compactPhone
         )
     }

@@ -73,6 +73,7 @@ public struct TrainingView: View {
     @State private var viewportSize: CGSize = .zero
     @State private var rootSafeAreaInsets = EdgeInsets()
     @State private var windowHorizontalSafeArea: LandscapeHorizontalInsets = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
+    @State private var windowBottomSafeArea: CGFloat = AppOrientationController.currentWindowBottomSafeAreaInset()
     @State private var landscapeIslandEdge: LandscapeDynamicIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
     @State private var didFinalize = false
     @State internal var finalizeFailed = false
@@ -173,9 +174,23 @@ public struct TrainingView: View {
         )
     }
 
+    private var effectiveSafeBottom: CGFloat {
+        max(rootSafeAreaInsets.bottom, windowBottomSafeArea)
+    }
+
+    private var landscapeBottomSafeInset: CGFloat {
+        guard layoutConfig.isCompactLandscape else { return 0 }
+        return TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: effectiveSafeBottom)
+    }
+
+    private var effectiveBottomBarHeight: CGFloat {
+        BottomBarMetrics.height(isCompactLandscape: layoutConfig.isCompactLandscape) + landscapeBottomSafeInset
+    }
+
     private func refreshLandscapeIslandEdge() {
         landscapeIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
         windowHorizontalSafeArea = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
+        windowBottomSafeArea = AppOrientationController.currentWindowBottomSafeAreaInset()
     }
 
     private func handleSinglePaneDrawingTouch(at point: CGPoint, panelWidth: CGFloat) {
@@ -589,9 +604,11 @@ public struct TrainingView: View {
                 bottomBarContent
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            .ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? .horizontal : [])
+            .ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? [.horizontal, .bottom] : [])
             .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
         }
+        .toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)
+        .statusBarHidden(layoutConfig.isCompactLandscape)
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
@@ -623,7 +640,9 @@ public struct TrainingView: View {
                         onUndo: { DrawingEditRouter.undoPolylineAnchor(engine: engine) },
                         onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) },
                         horizontalSafeLeading: horizontalSafeLeading,
-                        horizontalSafeTrailing: horizontalSafeTrailing
+                        horizontalSafeTrailing: horizontalSafeTrailing,
+                        isCompactLandscape: layoutConfig.isCompactLandscape,
+                        bottomSafeInset: landscapeBottomSafeInset
                     )
                 } else {
                     DrawingBottomBar(typeRowExpanded: Binding(
@@ -689,7 +708,9 @@ public struct TrainingView: View {
                                          drawingSettingsPresented.toggle()
                                      },
                                      horizontalSafeLeading: horizontalSafeLeading,
-                                     horizontalSafeTrailing: horizontalSafeTrailing)
+                                     horizontalSafeTrailing: horizontalSafeTrailing,
+                                     isCompactLandscape: layoutConfig.isCompactLandscape,
+                                     bottomSafeInset: landscapeBottomSafeInset)
                 }
             } else if showsTradeButtons {
                 TradeActionBar(
@@ -708,6 +729,7 @@ public struct TrainingView: View {
                     },
                     horizontalSafeLeading: horizontalSafeLeading,
                     horizontalSafeTrailing: horizontalSafeTrailing,
+                    bottomSafeInset: landscapeBottomSafeInset,
                     onBuy:  { tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
                     onSell: { tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
                     onHold: { engine.holdOrObserve(panel: activePanel) })
@@ -726,7 +748,8 @@ public struct TrainingView: View {
                                      landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
                                  },
                                  horizontalSafeLeading: horizontalSafeLeading,
-                                 horizontalSafeTrailing: horizontalSafeTrailing) { action in
+                                 horizontalSafeTrailing: horizontalSafeTrailing,
+                                 bottomSafeInset: landscapeBottomSafeInset) { action in
                     switch action {
                     case .step:      engine.stepReviewForward(panel: activePanel)   // 逐根步进（Task 4 panel 重载）
                     case .jumpToEnd: engine.jumpToEnd()            // 快进到结尾（B2）
@@ -753,7 +776,8 @@ public struct TrainingView: View {
                     onSetSnapTargets: { DrawingEditRouter.setSnapTargets($0, engine: engine) },
                     onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },
                     onDismiss: { drawingSettingsPresented = false },
-                    isCompactLandscape: layoutConfig.isCompactLandscape
+                    isCompactLandscape: layoutConfig.isCompactLandscape,
+                    bottomBarTotalHeight: effectiveBottomBarHeight
                 )
         }
     }
@@ -1019,6 +1043,7 @@ public struct TrainingView: View {
                                  && engine.drawingSession.isLoupeActive,
                              horizontalLeadingInset: chartHorizontalInsets.leading,
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
+                             bottomBarHeight: effectiveBottomBarHeight,
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -1247,6 +1272,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var suppressStylePanelForLoupe: Bool = false
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
+    var bottomBarHeight: CGFloat = BottomBarMetrics.height
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
@@ -1380,6 +1406,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                             }
                         }
                     ),
+                    bottomBarHeight: bottomBarHeight,
                     onSubmitText: {},
                     onDismissTap: { _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine) }
                 )
