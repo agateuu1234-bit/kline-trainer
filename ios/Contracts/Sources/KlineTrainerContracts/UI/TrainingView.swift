@@ -72,6 +72,7 @@ public struct TrainingView: View {
     @AppStorage("klineTrainer.landscapeHandedness") private var landscapeHandednessRaw: String = LandscapeHandedness.rightHanded.rawValue
     @State private var viewportSize: CGSize = .zero
     @State private var rootSafeAreaInsets = EdgeInsets()
+    @State private var windowHorizontalSafeArea: LandscapeHorizontalInsets = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
     @State private var landscapeIslandEdge: LandscapeDynamicIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
     @State private var didFinalize = false
     @State internal var finalizeFailed = false
@@ -147,37 +148,45 @@ public struct TrainingView: View {
         LandscapeHandedness(rawValue: landscapeHandednessRaw) ?? .rightHanded
     }
 
+    private var effectiveSafeLeading: CGFloat {
+        max(rootSafeAreaInsets.leading, windowHorizontalSafeArea.leading)
+    }
+
+    private var effectiveSafeTrailing: CGFloat {
+        max(rootSafeAreaInsets.trailing, windowHorizontalSafeArea.trailing)
+    }
+
     private var horizontalSafeLeading: CGFloat {
-        layoutConfig.isCompactLandscape ? rootSafeAreaInsets.leading : 0
+        layoutConfig.isCompactLandscape ? effectiveSafeLeading : 0
     }
 
     private var horizontalSafeTrailing: CGFloat {
-        layoutConfig.isCompactLandscape ? rootSafeAreaInsets.trailing : 0
+        layoutConfig.isCompactLandscape ? effectiveSafeTrailing : 0
     }
 
     private var chartHorizontalInsets: LandscapeHorizontalInsets {
         TrainingLayoutConfiguration.chartHorizontalInsets(
             isCompactLandscape: layoutConfig.isCompactLandscape,
-            safeLeading: rootSafeAreaInsets.leading,
-            safeTrailing: rootSafeAreaInsets.trailing,
+            safeLeading: effectiveSafeLeading,
+            safeTrailing: effectiveSafeTrailing,
             islandEdge: landscapeIslandEdge
         )
     }
 
     private func refreshLandscapeIslandEdge() {
         landscapeIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
+        windowHorizontalSafeArea = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
     }
 
-    private func handleSinglePaneDrawingTouch(at point: CGPoint) {
+    private func handleSinglePaneDrawingTouch(at point: CGPoint, panelWidth: CGFloat) {
         guard layoutConfig.isCompactLandscape,
               case .single = engine.paneMode,
               engine.drawingSession.drawingModeActive else {
             return
         }
-        let usableWidth = max(1, viewportSize.width - chartHorizontalInsets.leading - chartHorizontalInsets.trailing)
         let nextSide = DrawingStylePanelLayout.autoDodgedDockSide(
             touchXInContainer: point.x,
-            containerWidth: usableWidth,
+            containerWidth: panelWidth,
             currentSide: landscapeStylePanelSide
         )
         if nextSide != landscapeStylePanelSide {
@@ -549,6 +558,9 @@ public struct TrainingView: View {
         #if canImport(UIKit) && !targetEnvironment(macCatalyst)
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             refreshLandscapeIslandEdge()
+            DispatchQueue.main.async {
+                refreshLandscapeIslandEdge()
+            }
         }
         #endif
         // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
@@ -563,12 +575,13 @@ public struct TrainingView: View {
     private var trainingStackWithOverlays: some View {
         ZStack {
             Color.clear
-                .allowsHitTesting(false)
                 .onGeometryChange(for: EdgeInsets.self) { proxy in
                     proxy.safeAreaInsets
                 } action: { newInsets in
                     rootSafeAreaInsets = newInsets
                 }
+                .ignoresSafeArea(.container, edges: .horizontal)
+                .allowsHitTesting(false)
 
             VStack(spacing: 0) {
                 topBar
@@ -1015,8 +1028,8 @@ public struct TrainingView: View {
                            onTogglePane: { handleTogglePane(for: id) },
                            periodSwipeController: periodSwipeController,
                            dualPaneAxis: layoutConfig.dualPaneAxis,
-                           onDrawingTouchPoint: { point in
-                               handleSinglePaneDrawingTouch(at: point)
+                           onDrawingTouchPoint: { point, panelWidth in
+                               handleSinglePaneDrawingTouch(at: point, panelWidth: panelWidth)
                            })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
@@ -1411,6 +1424,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
         .task(id: landscapeStylePanelSide) { refreshShields() }
+        .task(id: suppressStylePanelForLoupe) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
         .task(id: dualPaneAxis) {
             periodSwipeController?.dualPaneAxis = dualPaneAxis
@@ -1514,7 +1528,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     private func refreshShields() {
         switch DrawingShieldGeometry.resolveStyleShields(
             paneMode: engine.paneMode,
-            stylePanelVisible: stylePanelVisible,
+            stylePanelVisible: stylePanelVisible && !suppressStylePanelForLoupe,
             overlayFrame: stylePanelChartFrame,
             upperFrame: upperPanelChartFrame,
             lowerFrame: lowerPanelChartFrame

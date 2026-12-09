@@ -223,7 +223,7 @@ struct DrawingLayoutInvariantTests {
         #expect(trailingDock == training)
     }
 
-    @Test("D1.6 横屏左右双屏靠左与靠右停靠样式面板：容器尺寸不变且窄卡不溢出单侧面板")
+    @Test("D1.6 dockSides：横屏左右双屏靠左与靠右停靠样式面板，容器尺寸不变且窄卡不溢出单侧面板")
     @MainActor
     func horizontalDualPaneDockSidesPreserveFrame() throws {
         let leading = try chartFrame(
@@ -241,6 +241,64 @@ struct DrawingLayoutInvariantTests {
         #expect(abs(leading.width - 733) <= 1.0)
         #expect(abs(leading.height - 285) <= 1.0)
         #expect(leading == trailing)
+    }
+
+    @Test("D1.6 safeAreaInsets：横屏安全区映射与容器缩进，UIWindow 映射 LTR/RTL 并驱动灵动岛单侧避让")
+    @MainActor
+    func landscapeSafeAreaMappingAndContainerInsets() throws {
+        // 1) AppOrientationController.horizontalSafeAreaInsets: LTR/RTL 与负值夹紧
+        let ltr = AppOrientationController.horizontalSafeAreaInsets(
+            from: UIEdgeInsets(top: 0, left: 59, bottom: 0, right: 21),
+            isRTL: false
+        )
+        #expect(ltr == LandscapeHorizontalInsets(leading: 59, trailing: 21))
+
+        let rtl = AppOrientationController.horizontalSafeAreaInsets(
+            from: UIEdgeInsets(top: 0, left: 59, bottom: 0, right: 21),
+            isRTL: true
+        )
+        #expect(rtl == LandscapeHorizontalInsets(leading: 21, trailing: 59))
+
+        let clamped = AppOrientationController.horizontalSafeAreaInsets(
+            from: UIEdgeInsets(top: 0, left: -10, bottom: 0, right: .nan),
+            isRTL: false
+        )
+        #expect(clamped == LandscapeHorizontalInsets(leading: 0, trailing: 0))
+
+        // 2) UIView.safeAreaInsets (59pt/21pt) -> horizontalSafeAreaInsets -> 仅对灵动岛侧施加缩进
+        final class StubWindowSafeAreaView: UIView {
+            override var safeAreaInsets: UIEdgeInsets {
+                UIEdgeInsets(top: 0, left: 59, bottom: 0, right: 21)
+            }
+        }
+        let stubWindow = StubWindowSafeAreaView(frame: CGRect(x: 0, y: 0, width: 852, height: 393))
+        let hostInsets = AppOrientationController.horizontalSafeAreaInsets(
+            from: stubWindow.safeAreaInsets,
+            isRTL: false
+        )
+        #expect(hostInsets.leading == 59)
+        #expect(hostInsets.trailing == 21)
+
+        let leftIslandChart = TrainingLayoutConfiguration.chartHorizontalInsets(
+            isCompactLandscape: true,
+            safeLeading: hostInsets.leading,
+            safeTrailing: hostInsets.trailing,
+            islandEdge: .leading
+        )
+        #expect(leftIslandChart == LandscapeHorizontalInsets(leading: 59, trailing: 0))
+
+        let rightIslandChart = TrainingLayoutConfiguration.chartHorizontalInsets(
+            isCompactLandscape: true,
+            safeLeading: hostInsets.leading,
+            safeTrailing: hostInsets.trailing,
+            islandEdge: .trailing
+        )
+        #expect(rightIslandChart == LandscapeHorizontalInsets(leading: 0, trailing: 21))
+
+        // 3) 源码接线守卫：TrainingView 的 safeAreaInsets 探测器必须忽略容器水平安全区并兜底合并 KeyWindow Insets
+        let tv = try readSource("UI/TrainingView.swift")
+        #expect(tv.contains(".ignoresSafeArea(.container, edges: .horizontal)"))
+        #expect(tv.contains("AppOrientationController.currentWindowHorizontalSafeAreaInsets()"))
     }
 
     // ── 补充源码快检（快检，非达标判据——阻塞判据是上面的 hosted 几何测试）──

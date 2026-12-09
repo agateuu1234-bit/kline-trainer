@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-#if canImport(UIKit) && !targetEnvironment(macCatalyst)
+#if canImport(UIKit)
 import UIKit
 #endif
 
@@ -132,6 +132,21 @@ public final class AppOrientationController {
         syncSystemOrientation(requestedGeometry: requestedGeometry)
     }
 
+    #if canImport(UIKit)
+    /// Maps UIKit horizontal safe-area insets to layout-direction-aware leading/trailing values, clamping negatives to 0.
+    public static func horizontalSafeAreaInsets(
+        from insets: UIEdgeInsets,
+        isRTL: Bool
+    ) -> LandscapeHorizontalInsets {
+        let rawLeading = isRTL ? insets.right : insets.left
+        let rawTrailing = isRTL ? insets.left : insets.right
+        return LandscapeHorizontalInsets(
+            leading: rawLeading.isFinite ? max(0, rawLeading) : 0,
+            trailing: rawTrailing.isFinite ? max(0, rawTrailing) : 0
+        )
+    }
+    #endif
+
     #if canImport(UIKit) && !targetEnvironment(macCatalyst)
     /// Mask returned from `UIApplicationDelegate.application(_:supportedInterfaceOrientationsFor:)`.
     public var supportedInterfaceOrientations: UIInterfaceOrientationMask {
@@ -152,6 +167,16 @@ public final class AppOrientationController {
         default:
             return .none
         }
+    }
+
+    /// Returns the active key window's horizontal hardware safe-area insets (e.g. 59pt on Dynamic Island iPhones).
+    public static func currentWindowHorizontalSafeAreaInsets() -> LandscapeHorizontalInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        let insets = window?.safeAreaInsets ?? .zero
+        let isRTL = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+        return horizontalSafeAreaInsets(from: insets, isRTL: isRTL)
     }
 
     private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {
@@ -185,6 +210,10 @@ public final class AppOrientationController {
     #else
     public static func currentLandscapeIslandEdge() -> LandscapeDynamicIslandEdge {
         .none
+    }
+
+    public static func currentWindowHorizontalSafeAreaInsets() -> LandscapeHorizontalInsets {
+        LandscapeHorizontalInsets(leading: 0, trailing: 0)
     }
 
     private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {}

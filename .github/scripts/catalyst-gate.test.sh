@@ -671,15 +671,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `WindowAppearanceSyncUIKitTests` 2 条与 `uiUserInterfaceStyle` 1 条（外观桥接与清理验证）、`PeriodSwipeTransitionLayoutTests` 2 条、`PeriodSwipeTransitionUIKitTests` 2 条（边界阻尼回弹与双屏留屏 renderState 连续性）与 `TrainingEnginePinchTests` 6 条连续性单测（合计 +13 新增 + 1 既有计数基线校正，实得 2760 / uikit 194）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【轨道 D · D1.6 iPhone 训练页横屏模式（全屏单屏 & 左右双屏看盘）】total 2760→2789（+29），uikit 194→201（+7）：
 #   新增 `AppOrientationPolicyTests` 9 条、`TrainingLayoutMetricsTests` 6 条（含 1 条 UIKit）、`LandscapeOrientationWiringSourceGuardTests` 4 条、横屏放大镜/边缘转发/双栏传送带几何与 UIKit 单测 5 条，以及横屏顶栏/底栏/下单框/全屏单屏与左右双屏 `ChartPanelsContainer` hosted UIKit 单测 5 条（实得 2789 / uikit 201）。
-#   【轨道 D · D1.6 横屏真机体验精修（大图标/2.5mm右边距/左右手底栏/窄画图卡/单屏自动避让）】total 2789→2796（+7），uikit 201→204（+3）：
-#   新增 `TrainingLayoutMetricsTests` 4 条（安全区动态岛缩进、`LandscapeHandedness`、292pt 窄卡算宽、`autoDodgedDockSide`）与 `DrawingBottomBarHeightTests` / `DrawingLayoutInvariantTests` 3 条 UIKit 用例（对称左右手底栏、292pt 窄样式面板、横屏单屏左右停靠容器）（实得 2796 / uikit 204）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【轨道 D · D1.6 横屏真机体验精修（大图标/2.5mm右边距/左右手底栏/窄画图卡/单屏自动避让）】total 2789→2798（+9），uikit 201→206（+5）：
+#   新增 `TrainingLayoutMetricsTests` 4 条（安全区动态岛缩进、`LandscapeHandedness`、292pt 窄卡算宽、`autoDodgedDockSide`）与 `DrawingBottomBarHeightTests` / `DrawingLayoutInvariantTests` / `DrawingTapHitShieldTests` 5 条 UIKit 用例（对称左右手底栏、292pt 窄样式面板、横屏单屏左右停靠容器、安全区 LTR/RTL 映射、放大镜抑制面板清盾）（实得 2798 / uikit 206）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2796" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 204 / total 2796）→ GATE PASS 且回显 2796 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2798" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 206 / total 2798）→ GATE PASS 且回显 2798 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2796，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2798，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

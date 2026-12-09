@@ -1001,5 +1001,49 @@ extension DrawingTapHitShieldTests {
         #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .fib) == true)
         #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .timeRuler) == false)
     }
+
+    @Test("D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结束放大镜后恢复屏蔽盾")
+    @MainActor
+    func loupeSuppressionClearsAndRestoresShield() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 734, height: 280)
+        )
+        _ = engine.togglePaneMode(for: .lower)
+
+        func makeContainer(suppressed: Bool) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: .bottom,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .trend,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                dualPaneAxis: .horizontal,
+                isCompactLandscape: true,
+                landscapeStylePanelSide: .trailing,
+                suppressStylePanelForLoupe: suppressed,
+                upperPanel: { Color.clear.frame(width: 734, height: 280) },
+                lowerPanel: { Color.clear.frame(width: 734, height: 280) }
+            )
+            .frame(width: 734)
+        }
+
+        // 未被放大镜抑制时：下面板存在 .rect 屏蔽盾
+        renderAndConverge(makeContainer(suppressed: false))
+        #expect(shieldRectOf(engine, 1) != nil)
+
+        // 放大镜活跃抑制面板期间：清空屏蔽盾，无隐形拦截区
+        renderAndConverge(makeContainer(suppressed: true))
+        #expect(engine.drawingSession.shield.isEmpty)
+
+        // 退出放大镜后：重新恢复 .rect 屏蔽盾
+        renderAndConverge(makeContainer(suppressed: false))
+        #expect(shieldRectOf(engine, 1) != nil)
+    }
 }
 #endif
