@@ -23,8 +23,28 @@ struct PeriodSwipeFeelConfigTests {
         #expect(PeriodSwipePreset.wenhuaReplica.triggersMidStroke == true)
         #expect(PeriodSwipePreset.baseline.triggersMidStroke == false)
         #expect(PeriodSwipePreset.wenhuaSteady.triggersMidStroke == false)
-        #expect(HorizontalInertiaPreset.wenhuaSilky.friction == 0.972)
+        #expect(HorizontalInertiaPreset.allCases == [.baseline, .wenhuaSilky, .ultraGlide])
         #expect(HorizontalInertiaPreset.baseline.friction == 0.94)
+        #expect(HorizontalInertiaPreset.wenhuaSilky.friction == 0.9835)
+        #expect(HorizontalInertiaPreset.ultraGlide.friction == 0.990)
+
+        let forbiddenCustomerTokens = ["文华", "现网", "实验室", "对照组", "easeOut", "0.1", "0.3", "0.9", "ζ", "1.0x", "1.35x", "1.7x"]
+        for preset in PeriodSwipePreset.allCases {
+            for token in forbiddenCustomerTokens {
+                #expect(!preset.displayTitle.contains(token), "Preset title leaked \(token): \(preset.displayTitle)")
+                #expect(!preset.shortDescription.contains(token), "Preset desc leaked \(token): \(preset.shortDescription)")
+            }
+        }
+        for inertia in HorizontalInertiaPreset.allCases {
+            for token in forbiddenCustomerTokens {
+                #expect(!inertia.displayLabel.contains(token), "Inertia label leaked \(token): \(inertia.displayLabel)")
+            }
+        }
+        for scale in PeriodSwipeSpeedScale.allCases {
+            for token in forbiddenCustomerTokens {
+                #expect(!scale.displayLabel.contains(token), "Scale label leaked \(token): \(scale.displayLabel)")
+            }
+        }
     }
 
     @Test("D1.6.2 wenhuaReplica profile matches measured 0.18s iOS easeOut curve and honors speed multipliers")
@@ -168,7 +188,17 @@ struct PeriodSwipeFeelConfigTests {
         #expect(fallback.hapticsEnabled == false)
         #expect(fallback.horizontalInertia == PeriodSwipeFeelConfig.defaultConfig.horizontalInertia)
         #expect(PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled(userDefaults: defaults) == true)
-        #expect(PeriodSwipeLabPreferences.currentHorizontalFriction(userDefaults: defaults) == 0.972)
+        #expect(PeriodSwipeLabPreferences.currentHorizontalFriction(userDefaults: defaults) == 0.9835)
+
+        let ultra = PeriodSwipeFeelConfig(
+            preset: .wenhuaReplica,
+            speedScale: .standard1x,
+            hapticsEnabled: true,
+            horizontalInertia: .ultraGlide
+        )
+        PeriodSwipeLabPreferences.save(ultra, userDefaults: defaults)
+        #expect(PeriodSwipeLabPreferences.currentConfig(userDefaults: defaults) == ultra)
+        #expect(PeriodSwipeLabPreferences.currentHorizontalFriction(userDefaults: defaults) == 0.990)
     }
 
     @Test("D1.6.2 PeriodSwipeInteractivePhysics applies bounded rubber-band and release commit rules")

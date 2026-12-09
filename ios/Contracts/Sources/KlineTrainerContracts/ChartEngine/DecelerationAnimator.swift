@@ -223,6 +223,9 @@ final class RealFrameDriver: FrameDriving {
         self.lastTimestamp = CACurrentMediaTime()
         #if canImport(UIKit)
         let l = CADisplayLink(target: self, selector: #selector(step(_:)))
+        if #available(iOS 15.0, macCatalyst 15.0, *) {
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        }
         l.add(to: .main, forMode: .common)
         link = l
         #else

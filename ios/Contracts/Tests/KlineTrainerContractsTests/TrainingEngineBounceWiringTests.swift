@@ -290,22 +290,26 @@ struct TrainingEngineBounceWiringTests {
 
     @Test("D1.6.2 horizontalFrictionProvider 控制横滑惯性滑行距离且不影响默认 0.94")
     func horizontalFrictionProviderScalesInertiaCoastDistance() {
-        let (eDefault, fDefault) = Self.makeEngine(count: 400, tick: 350)
-        eDefault.beginPan(panel: .upper)
-        eDefault.applyPanOffset(deltaPixels: 20, renderBounds: Self.bounds, panel: .upper)
-        eDefault.endPan(velocity: 1800, renderBounds: Self.bounds, panel: .upper)
-        for _ in 0..<240 { _ = fDefault().last?.fire(1.0 / 60.0) }
-        let baseDist = eDefault.upperPanel.offset
+        func runCoast(friction: CGFloat?) -> CGFloat {
+            let (engine, fakes) = Self.makeEngine(count: 600, tick: 550)
+            if let friction {
+                engine.horizontalFrictionProvider = { friction }
+            }
+            engine.beginPan(panel: .upper)
+            engine.applyPanOffset(deltaPixels: 20, renderBounds: Self.bounds, panel: .upper)
+            engine.endPan(velocity: 1800, renderBounds: Self.bounds, panel: .upper)
+            for _ in 0..<360 { _ = fakes().last?.fire(1.0 / 60.0) }
+            return engine.upperPanel.offset
+        }
 
-        let (eSilky, fSilky) = Self.makeEngine(count: 400, tick: 350)
-        eSilky.horizontalFrictionProvider = { HorizontalInertiaPreset.wenhuaSilky.friction }
-        eSilky.beginPan(panel: .upper)
-        eSilky.applyPanOffset(deltaPixels: 20, renderBounds: Self.bounds, panel: .upper)
-        eSilky.endPan(velocity: 1800, renderBounds: Self.bounds, panel: .upper)
-        for _ in 0..<240 { _ = fSilky().last?.fire(1.0 / 60.0) }
-        let silkyDist = eSilky.upperPanel.offset
+        let defaultDist = runCoast(friction: nil)
+        let baseDist = runCoast(friction: HorizontalInertiaPreset.baseline.friction)
+        let silkyDist = runCoast(friction: HorizontalInertiaPreset.wenhuaSilky.friction)
+        let ultraDist = runCoast(friction: HorizontalInertiaPreset.ultraGlide.friction)
 
-        #expect(silkyDist > baseDist * 1.6)
+        #expect(abs(defaultDist - baseDist) < 1e-6)
+        #expect(silkyDist > baseDist * 3.0)
+        #expect(ultraDist > silkyDist * 1.4)
     }
 
     @Test("D1.6.2 onHorizontalBoundaryBounce：拖拽越界与惯性触边各触发一次，深拖不连震且松手不重发")

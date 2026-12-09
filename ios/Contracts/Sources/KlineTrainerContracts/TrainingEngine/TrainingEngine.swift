@@ -199,7 +199,7 @@ public final class TrainingEngine {
         case max
     }
 
-    /// D1.6.2 横滑惯性阻尼读取缝（默认 nil → 保持 0.94；UI Coordinator 注入读取实验室设置 `0.972`/`0.94`）。
+    /// D1.6.2 横滑惯性阻尼读取缝（默认 nil → 保持 0.94；UI Coordinator 注入读取动效设置 `0.94`/`0.9835`/`0.990`）。
     @ObservationIgnored public var horizontalFrictionProvider: (() -> CGFloat)?
     /// D1.6.2 横滑拖拽或惯性甩到左/右边界回弹时触发一次（同一边界不连震）。
     @ObservationIgnored public var onHorizontalBoundaryBounce: ((PanelId, HorizontalBoundaryEdge) -> Void)?

@@ -91,15 +91,15 @@ public struct PeriodSwipeLabSection: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("全局速度倍率")
+                    Text("切换节奏")
                     Spacer()
                     if selectedPreset.isBaseline {
-                        Text("基准方案锁定 1.0x")
+                        Text("极速直切固定标准节奏")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Picker("全局速度倍率", selection: speedScaleBinding) {
+                Picker("切换节奏", selection: speedScaleBinding) {
                     ForEach(PeriodSwipeSpeedScale.allCases, id: \.self) { scale in
                         Text(scale.displayLabel).tag(scale)
                     }
@@ -125,7 +125,7 @@ public struct PeriodSwipeLabSection: View {
             Toggle(isOn: $hapticsEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("图表触觉反馈")
-                    Text("切周期落位、上下周期触底及左右横滑触边回弹时提供震动反馈")
+                    Text("切周期落位、上下周期触底及左右横滑撞边回弹时轻震提示")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -133,12 +133,12 @@ public struct PeriodSwipeLabSection: View {
             .moveDisabled(true)
             .deleteDisabled(true)
         } header: {
-            Text("切周期动效与手势实验室")
+            Text("图表手感与动效")
         } footer: {
             if selectedPreset.isBaseline {
-                Text("方案 1 仅锁定竖向切周期为 0.165s 静音对照，左右横滑惯性与左右触边触觉反馈仍按上方开关生效。")
+                Text("「极速直切」固定为轻量快切且切周期静音，左右横滑惯性与触边反馈仍按下方设置生效。")
             } else {
-                Text("切换后无需重启即刻生效，方便在真机上逐一对比；竖屏/横屏及单/双屏通用。")
+                Text("所有手感选项实时生效，无需重启；竖屏、横屏与单/双屏通用。")
             }
         }
     }

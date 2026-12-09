@@ -25,29 +25,29 @@ public enum PeriodSwipePreset: String, CaseIterable, Codable, Sendable {
 
     public var displayTitle: String {
         switch self {
-        case .baseline: return "方案 1｜现网基准（对照）"
-        case .wenhuaReplica: return "方案 2｜文华 1:1 复刻（推荐）"
-        case .wenhuaSteady: return "方案 3｜文华稳重慢滑"
-        case .dampedSpring: return "方案 4｜柔和阻尼弹簧"
-        case .interactiveDrag: return "方案 5｜实时跟手拖拽"
-        case .parallaxLayered: return "方案 6｜微视差层叠"
+        case .baseline: return "极速直切"
+        case .wenhuaReplica: return "瞬切跟手（推荐）"
+        case .wenhuaSteady: return "沉稳平推"
+        case .dampedSpring: return "柔和弹性"
+        case .interactiveDrag: return "实时拖拽"
+        case .parallaxLayered: return "景深层叠"
         }
     }
 
     public var shortDescription: String {
         switch self {
         case .baseline:
-            return "固定 0.165s 现网快切与静音状态，仅用于与新方案 A/B 对比"
+            return "抬手即刻快速切入下一周期，节奏干脆利落"
         case .wenhuaReplica:
-            return "划中过阈值即刻起跑（不等松手）+ 实测 0.18s 原生 easeOut 曲线，零闪屏干脆顺滑"
+            return "手指滑过触发线即刻响应，不等抬手、顺滑干脆"
         case .wenhuaSteady:
-            return "约 0.30s 急出缓停平推，过程从容清晰、顺滑不闪眼"
+            return "节奏更舒缓的平推切换，新旧周期交替清晰从容"
         case .dampedSpring:
-            return "约 0.39s 自然阻尼弹簧（ζ=0.92），借势甩动并柔和落位"
+            return "顺着甩动力度柔和回弹落位，手感轻柔自然"
         case .interactiveDrag:
-            return "手指上下拖动即实时跟随，支持中途反悔与首尾边界橡皮筋拉扯"
+            return "画面紧贴手指上下移动，支持中途收回与首尾橡皮筋回弹"
         case .parallaxLayered:
-            return "约 0.32s 微视差压暗退场 + 进场边线层次，附清晰触觉卡点"
+            return "旧图微暗慢退、新图贴边顶入，过渡更有空间层次"
         }
     }
 
@@ -57,20 +57,23 @@ public enum PeriodSwipePreset: String, CaseIterable, Codable, Sendable {
 }
 
 public enum HorizontalInertiaPreset: String, CaseIterable, Codable, Sendable {
-    case wenhuaSilky
     case baseline
+    case wenhuaSilky
+    case ultraGlide
 
     public var displayLabel: String {
         switch self {
-        case .wenhuaSilky: return "文华丝滑"
-        case .baseline: return "现网原版"
+        case .baseline: return "干脆短停"
+        case .wenhuaSilky: return "经典顺滑"
+        case .ultraGlide: return "轻盈长滑"
         }
     }
 
     public var friction: CGFloat {
         switch self {
-        case .wenhuaSilky: return 0.972
         case .baseline: return 0.94
+        case .wenhuaSilky: return 0.9835
+        case .ultraGlide: return 0.990
         }
     }
 }
@@ -90,9 +93,9 @@ public enum PeriodSwipeSpeedScale: String, CaseIterable, Codable, Sendable {
 
     public var displayLabel: String {
         switch self {
-        case .standard1x: return "1.0x 标准"
-        case .slower135x: return "1.35x 很慢"
-        case .ultraSlow17x: return "1.7x 超慢"
+        case .standard1x: return "标准"
+        case .slower135x: return "舒缓"
+        case .ultraSlow17x: return "慢放"
         }
     }
 }
