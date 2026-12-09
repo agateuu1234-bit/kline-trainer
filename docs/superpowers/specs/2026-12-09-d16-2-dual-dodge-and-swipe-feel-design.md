@@ -18,8 +18,9 @@
    - 保持画线迁移、买卖/平仓结算、时间旅行快照与既有手势仲裁边界不受回归。
 3. **既有架构与源码守卫不变量**：
    - `ChartGestureArbiter.handleSinglePan..handleTwoFingerPan` 禁止引用 `drawingMode` 或 `panPolicyInDrawingMode`；
-   - `PeriodSwipeTransitionController()` 保持零参初始化，全部内部动画状态保持 `@ObservationIgnored`（动画过程中零 `@Observable` 视图树失效重绘）；
-   - `TrainingView` 中的 `syncPanelShields()` 与核心生命周期 `.onChange` 顺序维持 fail-closed 语义（面板可见即 `setStylePanelVisible(true)`，不可见即 `clearAllShields()`，绝不使用 `settleWithNoShields`）。
+   - `PeriodSwipeTransitionController()` 保持零参初始化，全部内部动画状态保持 `@ObservationIgnored`（动画与实时拖拽 `.changed` 过程中零 `@Observable` / SwiftUI `@State` 视图树失效重绘）；
+   - 保留 `PeriodSwipeTransitionLayout.defaultDuration (0.165)`、`flickDurationFloor (0.145)`、`flickDurationCeiling (0.170)`、`defaultBounceDuration (0.24)`、`timingControlPoints` 及无预设参数老签名不变，确保既有 `PeriodSwipeTransitionLayoutTests` / `PeriodSwipeTransitionUIKitTests` 锁定的基准回归契约严格成立；
+   - `TrainingView.stylePanelWillBeVisible`（`DrawingStylePanelSourceGuardTests` 唯一计算属性守卫）与 `syncPanelShields()` 保持不变；放大镜遮避仍沿用既有的挂载态透明/禁点 + `ChartPanelsContainer.refreshShields()`（通过 `stylePanelVisible && !suppressStylePanelForLoupe` + `.task(id: suppressStylePanelForLoupe)`）的 fail-closed 几何收敛机制，绝不使用 `settleWithNoShields`。
 
 ---
 
@@ -27,153 +28,219 @@
 
 ### 1.1 问题定位与目标态
 
-当前 D1.6.1 仅在 `isCompactLandscape && engine.paneMode == .single` 下触发 `DrawingStylePanelLayout.autoDodgedDockSide(...)` 与放大镜互斥隐藏 `suppressStylePanelForLoupe`。当进入横屏左右双屏（`isCompactLandscape && dualPaneAxis == .horizontal && engine.paneMode == .dual`）时：
-- 左屏（`.upper`）或右屏（`.lower`）仅回调面板局部 `(point, panelWidth)`，且 `handleSinglePaneDrawingTouch` 因 `guard case .single = engine.paneMode` 直接返回；
-- 放大镜激活时 `engine.paneMode != .dual` 为 `false`，面板不会被临时隐藏，导致对侧放大镜（`DrawingLoupeHostView`）与自动避让后的 `DrawingStylePanel` 重叠于同一对侧区域。
+当前 D1.6.1 仅在 `isCompactLandscape && engine.paneMode == .single` 下触发 `DrawingStylePanelLayout.autoDodgedDockSide(...)` 与放大镜互斥隐藏 `suppressStylePanelForLoupe`：
+- `ChartContainerView` 当前的 `onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?` 未携带 `ChartPanelID`；
+- `TrainingView.handleSinglePaneDrawingTouch(at:panelWidth:)` 因 `guard case .single = engine.paneMode` 在双屏下直接返回；
+- `suppressStylePanelForLoupe`（`TrainingView.swift:1041-1043`）仅在 `engine.paneMode != .dual` 时成立，双屏画线开启对侧放大镜时无法隐藏同侧的 `DrawingStylePanel`。
 
-D1.6.2 要求将单屏与横屏左右双屏纳入统一容器坐标系模型：
-- 左屏触控点换算至双屏容器左半区（`0 ..< leftWidth`），面板自动停靠容器最右 `.trailing`；
-- 右屏触控点换算至双屏容器右半区（`leftWidth + dividerWidth ..< totalWidth`），面板自动停靠容器最左 `.leading`；
-- 保留工具栏 `⇄` (`onTogglePosition`) 手动最左/最右切换（`.easeInOut(duration: 0.18)` 平滑位移）；
-- 对侧放大镜激活期间同步隐藏样式面板，松手即恢复；
-- 任意停靠边变化或放大镜隐藏状态变化均触发左右双面板 `DrawingShield` 完整 fail-closed 收敛更新。
+D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((ChartPanelID, CGPoint, CGFloat) -> Void)?`（更新 `ChartContainerView` 与 `TrainingView` 调用契约），并将横屏单屏与横屏左右双屏纳入同一面板容器坐标系模型：
+- 坐标系定义在 `ChartPanelsContainer` 的双屏容器本身（不含安全区左右内边距 `horizontalLeadingInset` / `horizontalTrailingInset`），因此等分左右双屏容器的中心线始终严格与两屏 `Divider` 重合，不受刘海/灵动岛非对称缩进干扰；
+- 手指触碰左屏（`.upper`）区域时面板自动停靠 `.trailing`；触碰右屏（`.lower`）区域时自动停靠 `.leading`；
+- 保留 `⇄` (`onTogglePosition`) 手动最左/最右切换（`.easeInOut(duration: 0.18)` 平滑动画）；
+- 放大镜激活期间保持面板透明禁点隐藏，松手即恢复；任意停靠边变化或放大镜显隐变化均完整收敛左右双屏 `DrawingShield`。
 
 ### 1.2 纯逻辑设计（`DrawingStylePanelLayout` in `TrainingLayoutMetrics.swift`）
 
-新增或扩展平台无关纯逻辑 API：
-
 1. **`containerTouchMetrics(...)`**
-   - 输入：`panel: ChartPanelID`、`touchXInPanel: CGFloat`、`panelWidth: CGFloat`、`paneMode: ChartPaneMode`、`dualPaneAxis: DualPaneLayoutAxis`、`upperPanelWidth: CGFloat?`、`dividerWidth: CGFloat = 1`
-   - 输出：`(touchXInContainer: CGFloat, containerWidth: CGFloat)?`
-   - 规则：
-     - `.single`：直接返回 `(touchXInPanel, panelWidth)`（校验有限且 `panelWidth > 0`）；
-     - `.dual` 且 `dualPaneAxis == .horizontal`：
-       - 若调用方传入真实测量的 `upperPanelWidth`（来自 `ChartPanelsContainer` 已有的 `upperPaneRect` 或显式宽度）及容器总宽/面板宽度，`containerWidth = leftW + dividerWidth + rightW`（当右屏触发时 `leftW = upperPanelWidth ?? panelWidth`、`rightW = panelWidth`；当左屏触发时按等分或实测总宽计算：若未注入总宽则取 `panelWidth * 2 + dividerWidth`）；
-       - `.upper`（左屏）：`touchXInContainer = touchXInPanel`；
-       - `.lower`（右屏）：`touchXInContainer = leftW + dividerWidth + touchXInPanel`；
-     - `.dual` 且 `dualPaneAxis == .vertical`（竖屏上下双屏）：不使用横屏左右停靠避让，返回 `nil`。
+   ```swift
+   public static func containerTouchMetrics(
+       panel: ChartPanelID,
+       touchXInPanel: CGFloat,
+       panelWidth: CGFloat,
+       containerWidth: CGFloat? = nil,
+       paneMode: ChartPaneMode,
+       dualPaneAxis: DualPaneLayoutAxis,
+       upperPanelWidth: CGFloat? = nil,
+       dividerWidth: CGFloat = 1
+   ) -> (touchXInContainer: CGFloat, containerWidth: CGFloat)?
+   ```
+   - 若 `touchXInPanel` 或 `panelWidth` 非有限或 `panelWidth <= 0`，返回 `nil`；
+   - `.single`：返回 `(touchXInPanel, containerWidth ?? panelWidth)`（要求总宽有限且 `> 0`）；
+   - `.dual` 且 `dualPaneAxis == .horizontal`：
+     - 取有效分割线宽 `safeDivider = (dividerWidth.isFinite && dividerWidth >= 0) ? dividerWidth : 0`；
+     - `leftWidth`：当 `panel == .upper` 时取 `panelWidth`，当 `panel == .lower` 时取 `upperPanelWidth`（若未传或非正有限数则退回等分假定 `panelWidth`）；
+     - 换算容器横坐标：`.upper` 为 `touchXInPanel`，`.lower` 为 `leftWidth + safeDivider + touchXInPanel`；
+     - 解析有效容器总宽 `resolvedContainerWidth`：若显式传入有限正 `containerWidth` 且不小于已观测到的局部宽则使用该值，否则在 `.upper` 下取 `panelWidth * 2 + safeDivider`、在 `.lower` 下取 `leftWidth + safeDivider + panelWidth`；
+     - 返回 `(touchXInContainer, resolvedContainerWidth)`；
+   - `.dual` 且 `dualPaneAxis == .vertical`：竖屏上下双屏不启用左右停靠避让，返回 `nil`。
 
 2. **`resolvedLandscapeDockSide(...)`**
-   - 复用 `DrawingStylePanelLayout.autoDodgedDockSide(touchXInContainer:containerWidth:currentSide:hysteresis:)`（默认 `hysteresis = 24`）；
-   - 当 `isCompactLandscape == true`、`drawingModeActive == true` 且 `(paneMode == .single || dualPaneAxis == .horizontal)` 时计算容器坐标并决定目标停靠边；否则维持 `currentSide`。
+   ```swift
+   public static func resolvedLandscapeDockSide(
+       isCompactLandscape: Bool,
+       drawingModeActive: Bool,
+       panel: ChartPanelID,
+       touchXInPanel: CGFloat,
+       panelWidth: CGFloat,
+       containerWidth: CGFloat? = nil,
+       paneMode: ChartPaneMode,
+       dualPaneAxis: DualPaneLayoutAxis,
+       upperPanelWidth: CGFloat? = nil,
+       dividerWidth: CGFloat = 1,
+       currentSide: DrawingLandscapeDockSide,
+       hysteresis: CGFloat = 24
+   ) -> DrawingLandscapeDockSide
+   ```
+   - 若 `!isCompactLandscape || !drawingModeActive` 或 `containerTouchMetrics(...)` 返回 `nil`，直接返回 `currentSide`；
+   - 否则调用既有的 `autoDodgedDockSide(touchXInContainer:containerWidth:currentSide:hysteresis:)`。
 
 3. **`shouldSuppressForLoupe(...)`**
-   - 规则：`isCompactLandscape && drawingModeActive && isLoupeActive && (paneMode == .single || dualPaneAxis == .horizontal)`；
-   - 竖屏模式（上下双屏或单屏）面板原本停靠底部/顶部，不与横屏对侧放大镜模式混合。
+   ```swift
+   public static func shouldSuppressForLoupe(
+       isCompactLandscape: Bool,
+       drawingModeActive: Bool,
+       isLoupeActive: Bool,
+       paneMode: ChartPaneMode,
+       dualPaneAxis: DualPaneLayoutAxis
+   ) -> Bool
+   ```
+   - 返回 `isCompactLandscape && drawingModeActive && isLoupeActive && (paneMode == .single || dualPaneAxis == .horizontal)`；
+   - 说明：在当前 `TrainingLayoutConfiguration.resolve` 下 `isCompactLandscape` 且 `.dual` 本就只会产生 `dualPaneAxis == .horizontal`，但显式检查可保证纯函数在任意直接调用传参下都不误伤竖屏双屏。
 
 ### 1.3 手动切换与自动避让协同规则
 
-1. **手动 `⇄` 切换优先保底**：点击 `onTogglePosition` 在 `.leading` ↔ `.trailing` 之间切换 `landscapeStylePanelSide`，伴随 `.easeInOut(duration: 0.18)` 动画；切换瞬间不触发任何虚假触控点重算，面板停留在用户指定的一侧；
-2. **下一次图表触碰按自动避让响应**：当用户在任一图表面板（未命中盾牌屏蔽区的 `KLineView` 区域）产生下一次点击或拖动时，`onDrawingTouchPoint(panel, point, panelWidth)` 触发 `handleLandscapeDrawingTouch(...)`，按容器坐标 + 24pt 迟滞区决定是否切到对侧。由于手动切边后停靠区已生成对应 `DrawingShield`，手若继续落在安全工作区或按迟滞区跨过容器中心线（`midX ± 24pt`），不会发生来回抽搐；
-3. **跨分界线迟滞**：双屏容器中心恰与两屏分隔线重合，`hysteresis = 24pt` 确保贴近分隔线左右 ±24pt 边界小幅晃动时面板保持当前侧稳定不抖动。
+1. **手动 `⇄` 切换优先保底**：点击 `onTogglePosition` 在 `.leading` ↔ `.trailing` 之间手动切换 `landscapeStylePanelSide`，驱动 `.easeInOut(duration: 0.18)` 位移动画；点击控件本身受 `DrawingShield` 保护，不会触发图表的 `onDrawingTouchPoint`，因此切换后面板稳定停留在用户指定的一侧；
+2. **下一次图表触碰按自动避让响应**：用户在图表未屏蔽区域发生下一次点击或拖动时，`ChartContainerView.notifyDrawingTouchIfUnshielded` 向 `TrainingView.handleLandscapeDrawingTouch(panel:at:panelWidth:)` 回调三元组 `(panelID, point, panelWidth)`，按双屏容器坐标与 `±24pt` 迟滞判定目标停靠侧：
+   - 例如面板被手动切到 `.trailing` 且下一触碰在右屏超过中线 `+24pt`，面板切向 `.leading`；若下一触碰仍在左屏，则保持 `.trailing`；
+   - 若手指贴近中线左右 `±24pt` 区间晃动，保持当前 `currentSide` 不抖动；
+   - 若 `ChartPanelsContainer` 已测量 `upperPanelChartFrame.width` 与容器宽度，经回调传入避免非等分/边界帧误差。
 
-### 1.4 放大镜互斥避让与防残影盾 fail-closed 收敛
+### 1.4 放大镜互斥避让与防残影盾 fail-closed 收敛（统一机制）
 
-1. **放大镜互斥**：`TrainingView` 计算 `suppressStylePanelForLoupe = DrawingStylePanelLayout.shouldSuppressForLoupe(...)` 并传给 `ChartPanelsContainer`；激活期间 `stylePanelWillBeVisible` 变为 `false`，`DrawingStylePanel` 临时隐藏；松手 `isLoupeActive` 回 `false` 时立即按当前 `landscapeStylePanelSide` 恢复显示；
-2. **防残影盾收敛**：
-   - `DrawingStylePanel` 仅存在于单个活跃半区/顶边/底边停靠位置，`GeometryReader` 通过 `DrawingShieldFrameKey` 上报最新全局坐标后，由 `ChartPanelsContainer` 与各面板自身 `globalFrame` 求交更新左右面板各自的 `setShield(_:panel:)`（`.upper` 与 `.lower` 独立收敛）；
-   - 当 `stylePanelWillBeVisible == false`（如放大镜激活隐藏面板、退出画线模式、多边形草图或文本编辑期间），`syncPanelShields()` 立即调用 `engine.drawingSession.clearAllShields()`；
-   - 为避免破坏既有 `DrawingStylePanelSourceGuardTests` 的核心生命周期 `.onChange` 切片结构，新增的 `.onChange(of: suppressStylePanelForLoupe)` 挂在 `attachSecondaryObservers` 中统一调用 `syncPanelShields()`，确保左右停靠切换与放大镜显隐切换 100% 触发左右双屏盾牌收敛，消除旧半区残留死条。
+严格沿用并扩展既有 `TrainingView` + `ChartPanelsContainer` 已验证的**挂载态隐藏 + 几何交集双写收敛机制**，不修改 `stylePanelWillBeVisible` 定义，也不在 `trainingObservedContent` 守卫链之外引入额外 `.onChange` 竞态：
+1. **放大镜互斥显隐**：
+   - `TrainingView` 通过 `DrawingStylePanelLayout.shouldSuppressForLoupe(...)` 计算 `suppressStylePanelForLoupe` 并传入 `ChartPanelsContainer`；
+   - `ChartPanelsContainer` 对已挂载的 `DrawingStylePanel` 应用 `.opacity(suppressStylePanelForLoupe ? 0 : 1)` 与 `.allowsHitTesting(!suppressStylePanelForLoupe)`，激活放大镜期间面板视觉完全消失、不阻挡放大镜及触摸，松手 `isLoupeActive` 恢复 `false` 时面板立即原位恢复显示。
+2. **防残影盾 fail-closed 收敛**：
+   - 当手势或点击触发 `landscapeStylePanelSide` 改变时，`TrainingView` 已有的 `.onChange(of: landscapeStylePanelSide) { _, _ in syncPanelShields() }` 将 `.upper` / `.lower` 两面板均先置为 `.pending`（fail-closed）；随后 `DrawingShieldFrameKey` 与 `.task(id: landscapeStylePanelSide) { refreshShields() }` 触发 `DrawingShieldGeometry.resolveStyleShields(paneMode:stylePanelVisible:overlayFrame:upperFrame:lowerFrame:)`，按面板全局坐标系与左/右面板真实 `upperPanelChartFrame` / `lowerPanelChartFrame` 求交，旧半区因不再相交被显式置为 `.unshielded`，新半区收敛为精确遮挡矩形；
+   - 当放大镜激活/松手触发 `suppressStylePanelForLoupe` 翻转时，`ChartPanelsContainer` 已有的 `.task(id: suppressStylePanelForLoupe) { refreshShields() }` 自动调用 `resolveStyleShields(..., stylePanelVisible: stylePanelVisible && !suppressStylePanelForLoupe, ...)`：
+     - 激活放大镜时，`stylePanelVisible && !suppressStylePanelForLoupe == false`，分支 `case .clearAll:` 立即调用 `engine.drawingSession.clearAllShields()`，左右双屏无残余死条；
+     - 松手恢复显示时，分支恢复并用缓存的最新 `stylePanelChartFrame` 与左右面板框重新收敛盾牌。
+   - **单一可信源保证**：所有盾牌写入仍由 `syncPanelShields()`（生命周期 `.pending`/`.clearAll`）与 `ChartPanelsContainer.refreshShields()`（几何收敛 + `.task(id:)`）协同完成，100% 满足 §0.3 与既有 `DrawingStylePanelSourceGuardTests`。
 
 ---
 
 ## 2. 上滑/下滑切周期动效实验室与文华式手感深度打磨（Part 2）
 
-### 2.1 问题根因与设计原则
+### 2.1 问题根因与总体方案
 
 既有实现存在三大体感瓶颈：
-1. **单指竖滑“拖时不动、松手才跳”**：`GestureClassifiers.singlePanStep` 进入 `.verticalRejected` 后 `.changed` 阶段完全静默，直到 `.ended` 才发 `.periodSwipe`；
-2. **默认切换过快、缺少减速与层次**：`defaultDuration = 0.165s`（高速甩动缩至 `0.145s`）搭配线性感较强的三阶曲线 `(0.25, 0.46, 0.45, 0.94)`，人眼难以看清上一周期滑出与下一周期顶入；
-3. **真机流畅度细节**：切图与截图管线存在额外全尺寸/高精度栅格开销、叠加层撤除时若底层视图刚切周期未完成首帧易感知顿挫、无柔和触觉卡点、高速连续打断及触底回弹缺少物理跟手衔接。
+1. **单指竖滑“拖时不动、松手才跳”**：`GestureClassifiers.singlePanStep` 进入 `.verticalRejected` 后 `.changed` 阶段静默，直到 `.ended` 才一次性提交；
+2. **默认切换过快且缺少从容减速/层次感**：`0.165s` 快切让人眼来不及看清上一周期与下一周期的交替衔接；
+3. **底层渲染管线与微交互细节缺失**：高精度 offscreen 渲染带宽开销大、切换期间缺少只读预览态管线、连续快滑与边界回弹缺乏顺滑打断与触觉卡点。
 
-### 2.2 「切周期动效实验室」配置与持久化模型（`PeriodSwipeFeelConfig.swift`）
-
-创建平台无关纯 Swift 类型，全部持久化于 `UserDefaults.standard`：
+### 2.2 「切周期动效实验室」配置与持久化（`PeriodSwipeFeelConfig.swift`）
 
 1. **`PeriodSwipePreset: String, CaseIterable, Codable, Sendable`**（5 套方案）：
-   - `baseline`（方案 1｜现网基准）：`0.165s`（flick 缩至 `0.145s`），曲线 `(0.25, 0.46, 0.45, 0.94)`，作为 A/B 对照组（强制静音触觉反馈，不叠加速度倍率或严格按基准参数执行：为了真实还原现网对照体验，`baseline` 固定以原版 `0.165s / 0.145s` 作为基准，仅非基准方案受或全方案按约定倍率缩放——明确约定：`baseline` 在 `1.0x` 下严格等于现网 `0.165s / 0.145s`；当用户切换全局速度倍率到 `1.35x / 1.7x` 时，`baseline` 保持原始对照常数不变，`preset != .baseline` 按倍率放慢，这样真机 A/B 对比“现网基准”永远不会被误调，规格明确可测试）；
-   - `wenhuaSteady`（方案 2｜文华稳重慢滑，**新用户默认值**）：基础时长 `0.30s`（处于 `0.28s–0.32s` 区间，按速度倍率缩放，轻微高速甩动缩短幅度控制在 ≤ 8% 即最低 `~0.28s`），`easeOutQuint` 曲线 `(0.22, 1.0, 0.36, 1.0)`；
-   - `dampedSpring`（方案 3｜柔和阻尼弹簧）：基础稳定参考时长 `0.39s`（`0.36s–0.42s`），`CASpringAnimation` 参数 `mass = 1.0`，阻尼比 `ζ ≈ 0.92`（无过冲/极微柔和落位），根据手势甩动初速度映射到 `CA` `initialVelocity` 并限幅防止过冲；
-   - `interactiveDrag`（方案 4｜实时跟手交互拖拽）：手势 `.changed` 阶段实时联动传送带位移，支持往返反转、首尾边界 `RubberBand.damp` 阻尼拉扯；松手后按位移进度（`>= 0.28`）或释放速度（`|v| >= 320 pt/s`）判断提交切换或回弹回退，并使用阻尼弹簧/减速动画平滑收尾；
-   - `parallaxLayered`（方案 5｜微视差层叠 + 触觉卡点）：基础时长 `0.32s`（`0.30s–0.35s`），`easeOutQuart` 曲线 `(0.16, 1.0, 0.30, 1.0)`；离场截图以 `0.38×` 慢速退场并叠加渐暗遮罩（alpha `0 -> 0.22`），进场截图覆盖在上层以 `1.0×` 完整平推顶入并附带柔和侧缘阴影与 `1px` 分隔亮/暗细线；切换触发与触底边界附加质感震动反馈。
+   - `baseline`（方案 1｜现网基准）：`0.165s`（flick 缩至 `0.145s`），曲线 `(0.25, 0.46, 0.45, 0.94)`，回弹 `0.24s`。**作为严格对照组，固定免除速度倍率与触觉反馈（始终静音、始终保持现网原始节奏）**；
+   - `wenhuaSteady`（方案 2｜文华稳重慢滑，**默认方案**）：`1.0x` 基础时长 `0.30s`（轻度高速甩动下限 `0.28s`，上限 `0.32s`），`easeOutQuint` 曲线 `(0.22, 1.0, 0.36, 1.0)`；
+   - `dampedSpring`（方案 3｜柔和阻尼弹簧）：`1.0x` 目标稳定时长 `0.39s`（区间 `0.36s–0.42s`），采用真实 `CASpringAnimation`（`mass = 1.0`，阻尼比 `ζ = 0.92`，将手势甩动初速度映射为限幅归一化 `initialVelocity`）实现从容加速与柔和落位；
+   - `interactiveDrag`（方案 4｜实时跟手交互拖拽）：手势 `.changed` 阶段实时联动传送带位移、支持方向反转及首尾边界 `RubberBand.damp` 阻尼拉扯，松手后按物理判定提交或回弹；
+   - `parallaxLayered`（方案 5｜微视差层叠 + 触觉卡点）：`1.0x` 基础时长 `0.32s`（区间 `0.30s–0.35s`），`easeOutQuart` 曲线 `(0.16, 1.0, 0.30, 1.0)`；离场层按 `0.38×` 慢退并叠加渐暗遮罩（`alpha: 0 -> 0.22`），进场层按 `1.0×` 覆盖顶入并带有柔和侧缘阴影与 `1px` 分隔亮/暗边线。
 
-2. **`PeriodSwipeSpeedScale: String, CaseIterable, Codable, Sendable`**：
-   - `slow1x`（`1.0x 偏慢`，raw `"1.0"` -> 倍率 `1.0`）
-   - `slower135x`（`1.35x 很慢`，raw `"1.35"` -> 倍率 `1.35`）
-   - `ultraSlow17x`（`1.7x 超慢`，raw `"1.7"` -> 倍率 `1.7`）
+2. **`PeriodSwipeSpeedScale: String, CaseIterable, Codable, Sendable`**（全局时长倍率乘数，`baseline` 方案固定豁免）：
+   - `standard1x`（`"1.0"` -> `1.0`，展示标签「1.0x 标准（默认）」）
+   - `slower135x`（`"1.35"` -> `1.35`，展示标签「1.35x 很慢」）
+   - `ultraSlow17x`（`"1.7"` -> `1.7`，展示标签「1.7x 超慢」）
 
-3. **`PeriodSwipeLabPreferences`**（`UserDefaults` 读写封装，支持自定义注入 `UserDefaults` 用于无污染单测）：
-   - Keys（供 SwiftUI `@AppStorage` 双向共享，切换即刻生效、零重启）：
-     - `"d16.2.periodSwipe.preset"`（默认值 `wenhuaSteady`）
-     - `"d16.2.periodSwipe.speedScale"`（默认值 `slow1x`）
-     - `"d16.2.periodSwipe.hapticsEnabled"`（默认值 `true`）
-   - 若外部或单元测试从旧存储读取无效枚举值，安全回退到默认值。
+3. **`PeriodSwipeLabPreferences`**（`UserDefaults` 持久化与校验）：
+   - Keys（供 SwiftUI `@AppStorage` 双向绑定，切换零重启即刻生效）：
+     - `"d16.2.periodSwipe.preset"`（默认 `.wenhuaSteady`）
+     - `"d16.2.periodSwipe.speedScale"`（默认 `.standard1x`）
+     - `"d16.2.periodSwipe.hapticsEnabled"`（默认 `true`）
+   - 若读到未识别 rawValue，回退默认值；支持传入隔离 `UserDefaults(suiteName:)` 供无污染单测。
+   - **触觉门控规则**：`effectiveHapticsEnabled = config.hapticsEnabled && config.preset != .baseline`。开启时在方案 2/3/4/5 的真实切换触发与首次触底回弹产生质感反馈；关闭 `hapticsEnabled` 后包含方案 5 在内的所有方案均静音；方案 1（`baseline`）永远静音。
 
-### 2.3 Lab UI 入口（`PeriodSwipeLabSection`）
+### 2.3 Lab UI 入口（`PeriodSwipeLabSection.swift`）
 
-1. 新建共享 SwiftUI Section 组件 `PeriodSwipeLabSection`：
-   - **5 套动效方案选择**（Menu Picker / 分组单选列表，带副标题说明每套手感特征，包含“现网基准”“文华稳重慢滑”“柔和阻尼弹簧”“实时跟手拖拽”“微视差层叠”）；
-   - **全局速度倍率分段选择器**：`1.0x 偏慢` / `1.35x 很慢` / `1.7x 超慢`（选 `现网基准` 时显示辅助提示“现网基准维持 0.165s 对照节奏”）；
-   - **触觉卡点开关**：`Toggle("切周期与边界触觉反馈", ...)`（选 `现网基准` 时提示对照组静音）；
-   - 遵循 `Form` 内 `.environment(\.editMode, .constant(.active))` 约束：所有行均加 `.moveDisabled(true).deleteDisabled(true)`。
-2. 同时嵌入两个高频入口，改动立竿见影：
-   - **训练页周期快捷菜单**：`TrainingPeriodQuickSheet`（点击顶部周期标签/计时按钮弹出，无需中断看盘直接切换体验）；
-   - **设置页周期与视图面板**：`SettingsPeriodPaneView`。
+1. 共享 SwiftUI Section 组件 `PeriodSwipeLabSection`（通过 `@AppStorage` 绑定上述三个 key）：
+   - 5 套方案选择器（含一句话体感描述与编号 1–5）；
+   - 全局速度倍率分段器（`1.0x` / `1.35x` / `1.7x`，选 `现网基准` 时显示说明“对照组固定现网 0.165s 节奏”）；
+   - 触觉反馈开关（选 `现网基准` 时显示对照组静音提示）；
+   - 所有行遵守宿主 `Form` 的 `.environment(\.editMode, .constant(.active))` 约束，统一附带 `.moveDisabled(true).deleteDisabled(true)`。
+2. 嵌入双入口：
+   - **训练页周期快捷面板** `TrainingPeriodQuickSheet`；
+   - **设置页周期与视图面板** `SettingsPeriodPaneView`。
 
-### 2.4 手势实时跟手链路（Scheme 4 核心打通）
+### 2.4 手势实时跟手与消费者链路（方案 4 完整闭环）
 
-1. **纯手势状态机扩展（`GestureClassifiers.swift`）**：
-   - 新增 `VerticalDragEmission: Equatable, Sendable`：
+为严格保证**拖拽过程中零 `@Observable` / SwiftUI `@State` 重绘**，定义如下完整非可观测端到端链路：
+
+1. **纯手势分类器（`GestureClassifiers.swift`）**：
+   - 新增 `public enum VerticalDragEmission: Equatable, Sendable`：
      - `case updated(translationY: CGFloat, velocityY: CGFloat)`
      - `case ended(translationY: CGFloat, velocityY: CGFloat)`
      - `case cancelled`
-   - `SinglePanStep` 新增字段 `let verticalDrag: VerticalDragEmission?`（旧单测仅构造/断言既有字段或使用默认 `nil` 参数保留源码兼容）；
-   - 当 `singlePanStep` 处于 `.verticalRejected` 时：
-     - `.changed`：若 `enableInteractiveVerticalDrag == true`（默认可由 `ChartGestureArbiter` 根据当前预设是否为 `.interactiveDrag` 传入），发出 `.updated(translationY: cumulative.y, velocityY: velocityY)`；否则维持 `nil` 零回调开销；
-     - `.ended`：若启用实时拖拽，发出 `.ended(translationY: cumulative.y, velocityY: velocityY)`（由物理控制器根据累计位移 + 末速度决定是否跨周期），同时 `periodSwipe` 为 `nil` 以防双重触发；未启用实时拖拽时仍沿用既有 `shouldCommitVerticalPeriodSwipe` 在 `.ended` 发 `periodSwipe`；
-     - `.cancelled`：若处于 `.verticalRejected` 且启用实时拖拽，发出 `.cancelled`。
-   - `singlePanSupersede`（双指接管打断单指竖滑）：新增 `enableInteractiveVerticalDrag: Bool = false` 参数；当从 `.verticalRejected` 被打断且启用实时拖拽时，额外发射 `.cancelled` 并归回 `.idle`，保证跟手传送带被双指缩放打断时立即平滑收尾复原，不留卡死遮罩。
-   - **硬性守卫遵守**：`GestureClassifiers` 与 `ChartGestureArbiter.handleSinglePan..handleTwoFingerPan` 绝不读取 `drawingMode`；画线模式下手指落在图表面时若已由屏蔽盾或笔刷拦截自成一条，未拦截的常规单指竖滑按既有单指仲裁路由一致处理。
+   - `SinglePanStep` 新增字段 `public let verticalDrag: VerticalDragEmission?`（默认初始化保持原有 4 字段调用源码兼容）；
+   - `singlePanStep` 与 `singlePanSupersede` 增加可选参数 `enableInteractiveVerticalDrag: Bool = false`：
+     - `.verticalRejected` 且 `enableInteractiveVerticalDrag == true` 时：
+       - `.changed` 发射 `.updated(translationY: cumulative.y, velocityY: velocityY)`；
+       - `.ended` 发射 `.ended(translationY: cumulative.y, velocityY: velocityY)`（且 `periodSwipe` 为 `nil` 防重复切周期）；
+       - `.cancelled` 或多指 `singlePanSupersede` 打断 `.verticalRejected` 时发射 `.cancelled` 并归 `.idle`；
+     - `enableInteractiveVerticalDrag == false` 时，行为与 D1.6.1 逐字节一致。
 
-2. **交互拖拽物理判定（`PeriodSwipeInteractivePhysics` 纯逻辑结构体）**：
-   - 纯函数确定：
-     - `isNextBoundary` / `draggingDirection(for translationY: CGFloat)`：上拉（`translationY < 0`）对应下一周期（`.next` / 更大周期取决于既有 `periodDirection(for: .up)` 映射，严格与非交互切周期方向一致！），下拉对应反向；
-     - 有目标周期时：主屏 `1:1` 随 `translationY` 位移，目标屏紧邻其上方/下方同步跟随；
-     - 到达首/尾边界无下一周期时：使用既有 `RubberBand.damp(over:dimension:)` 生成渐进橡皮筋阻尼位移（最大拉扯上限约 `dimension * 0.24`），松手回弹零停顿；
-     - **中途方向反转**：若同一拖拽手势从向上拉跨过 `0` 变成向下拉（且反方向有目标周期），无缝切换/复用反向预览截图，无须重新截图主图或撕裂状态；
-     - **松手提交判决 (`shouldCommitRelease`)**：满足「`abs(effectiveTranslation) >= containerHeight * 0.28`」或「同向甩动速度 `abs(velocityY) >= 320` 且方向未反拉回原位超过阈限」即提交切换到目标周期并用剩余距离 + 初速度做顺滑惯性收尾；否则弹簧/减速滚回原点并撤销过渡，周期不变。
+2. **手势仲裁器与图表容器（`ChartGestureArbiter.swift` + `ChartContainerView.swift`）**：
+   - `ChartGestureArbiter` 新增：
+     - `public var onVerticalDrag: ((VerticalDragEmission) -> Void)?`
+     - `public var isInteractiveVerticalDragEnabled: (() -> Bool)?`（默认读取 `PeriodSwipeLabPreferences.currentConfig().preset == .interactiveDrag`，可被测试注入覆写）
+   - `handleSinglePan` / `supersedeSinglePanForMultitouch` 仅传递 `enableInteractiveVerticalDrag` 给 `singlePanStep` / `singlePanSupersede`，并将非 nil `step.verticalDrag` 转发给 `onVerticalDrag`，**绝不引用 `drawingMode` 或 `panPolicyInDrawingMode`**（严守 `DrawingGestureSourceGuardTests`）。
+   - `ChartContainerView` 新增 `onVerticalDrag: ((VerticalDragEmission) -> Void)?` 并由 `TrainingView` 接入；在 `.changed` 期间该回调直接调用 `PeriodSwipeTransitionController`，不改动任何 SwiftUI `@State` 或 `@Observable` 属性。
 
-3. **只读预览渲染（零副作用生成目标周期快照）**：
-   - `TrainingEngine.previewPanelStatesAfterStep(_ direction: PeriodDirection)`（仅在未实际切换周期时基于 `SessionPeriodPlanner` + 既有 `upperPanel` / `lowerPanel` 计算临时 `ChartPanelState` 副本与标题文字，不改动真实 `engine` 状态、不发领域事件、不破坏画线锚点与交易仓位）；
-   - `RenderStateBuilder.make(...)` 增加可选只读覆写参数（如临时替换 `panelState` 计算目标周期 K 线数组与可见画线快照，默认 `nil` 完全兼容既有全部调用点）；
-   - 仅当开启 `.interactiveDrag` 且拖出非零方向时按方向按需懒生成并缓存在本次手势会话中的“上一/下一方向目标面板截图”，最多 2 张离线轻量 `UIImage`，手势结束后立即释放。
+3. **只读预览渲染与控制器/宿主视图 API（`TrainingEngine` + `RenderStateBuilder` + `PeriodSwipeTransitionController`）**：
+   - **只读目标计算**：`TrainingEngine` 新增 `previewPanelStatesAfterStep(_ direction: PeriodDirection) -> (upper: ChartPanelState, lower: ChartPanelState)?`，纯基于 `SessionPeriodPlanner.stepSingle/stepDual` 与当前面板周期计算出临时 `ChartPanelState` 副本，**零 engine 状态变异、零领域事件、零锚点破坏**；
+   - **只读截图生成**：`RenderStateBuilder.make(...)` 增加可选参数 `panelStateOverride: ChartPanelState? = nil`，`PeriodSwipeTransitionController` 新增 `registerPreviewSnapshotProvider(for panel: PanelId, owner: AnyObject? = nil, provider: @escaping (PeriodDirection) -> PanelSnapshot?)`（并在 `ChartContainerView.syncPeriodSwipeProvider()` 与 pre/post 同步注册，使用独立可复用离屏 `KLineView` 绘制，不触碰屏幕可见 `KLineView` 的渲染状态）；
+   - **交互驱动接口（全 `@ObservationIgnored`）**：`PeriodSwipeTransitionController` 新增：
+     - `updateInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, directionForSwipe: (SwipeDirection) -> PeriodDirection, hasTargetForDirection: (PeriodDirection) -> Bool, containerSize: CGSize)`
+     - `endInteractiveDrag(translationY: CGFloat, velocityY: CGFloat, directionForSwipe: (SwipeDirection) -> PeriodDirection, hasTargetForDirection: (PeriodDirection) -> Bool, commitPeriodChange: () -> Void)`
+     - `cancelInteractiveDrag()`
+   - 手指按下拖拽出首帧位移时：controller 按需懒抓取当前屏幕快照（作为离场/固定底）与候选方向目标快照（最多缓存 `.next`/`.prev` 共 2 个方向），并直接命令 `PeriodConveyorHostView` 创建无隐式动画的 `activeStrip`（随 `.changed` 直接修改 `layer.transform` / 视差位置，零 CALayer 动画阻塞、零 SwiftUI diff）。
 
-### 2.5 渲染管线、流畅度与多排版对齐专项优化
+4. **交互拖拽物理判决（`PeriodSwipeInteractivePhysics` 纯逻辑）**：
+   - **首尾边界**：当拖动方向对应 `hasTarget == false` 时，位置使用 `RubberBand.damp(over: abs(translationY), dimension: max(containerHeight, 120))`（单侧最大软上限约 `0.24 * containerHeight`），且**松手永远不提交切换**（无视释放速度直接弹性回退到 `0`）；
+   - **有目标时提交判决 (`shouldCommitRelease`)**：
+     - 设当前净拖动方向对应的正向标量位移 `distance = abs(translationY)`、沿该方向的甩动速度为 `velocityAlongCandidate`（上拉为 `-velocityY`，下拉为 `+velocityY`）；
+     - 提交切换条件：`containerHeight > 0` 且满足 `(distance / containerHeight >= 0.28 && velocityAlongCandidate >= -180)` OR `(velocityAlongCandidate >= 320 && distance >= 12)`；
+     - 说明：上述阈值仅用于 `.interactiveDrag` 实时跟手松手判决；非交互方案 1/2/3/5 继续使用既有 `shouldCommitVerticalPeriodSwipe`（`36pt` / `420 pt/s`），避免快速甩动手感退化；若用户拖拽超过 28% 后反向往回甩（`velocityAlongCandidate < -180`），合理判为取消切换并回弹归位；
+   - **提交/回弹收尾动画**：松手后，提交时先调 `commitPeriodChange()` 更新真实周期并在当前位置到目标终点之间执行剩余惯性动画（带入释放初速度），取消时平滑回退到 `y = 0` 再原子撤除覆盖层。
 
-1. **首帧快拍与零主线程毛刺（`KLineView` + `ChartContainerView`）**：
-   - `KLineView` 维护轻量的 `private(set) var hasPendingDisplay: Bool = false`（仅 `setNeedsDisplay` 到下次 `draw(_:)` 完成期间为 `true`）；
-   - 当无挂起重绘、图幅/可见态正常且存在实体层内容时，`rasterizeKLineView` 优先通过 `view.layer.render(in: ctx)`（不触发额外 CoreAnimation offscreen commit 等待）或高精度快速通路 + `UIGraphicsImageRendererFormat.preferredRange = .standard`（避免 iPhone 15 Pro Max ProMotion/P3 16-bit half-float 离屏纹理翻倍带宽开销，实测减半显存与合成压力）；当存在待刷新渲染时才调用 `drawHierarchy(in: bounds, afterScreenUpdates: true)` 确保首帧状态最新。
+### 2.5 布局与宿主动画管线扩展（`PeriodSwipeTransitionLayout` + `PeriodConveyorHostView`）
+
+1. **Timing Profile（`PeriodSwipeAnimationProfile`）**：
+   - 将 `PeriodSwipeFeelConfig` 解析为：
+     - `timingMode`: `.cubicBezier(c1x, c1y, c2x, c2y, duration)`（方案 1/2/5）或 `.spring(mass: 1.0, dampingRatio: 0.92, targetDuration: TimeInterval, maxNormalizedVelocity: 12.0)`（方案 3 & 方案 4 释放收尾）；
+     - `parallax`: 可选 `PeriodSwipeParallaxSpec(outgoingTranslationFactor: 0.38, outgoingDimAlpha: 0.22, edgeShadowOpacity: 0.16, dividerLineWidth: 1.0)`（仅方案 5 启用）；
+     - `bounceDuration`: 边界回弹时长（方案 1 为原 `0.24s`，非基准按缩放与柔和曲线计算）。
+   - 向 `PeriodConveyorStripSpec`、`PeriodBoundaryBounceSpec`、`PeriodConveyorHorizontalDualStripSpec`、`PeriodConveyorHorizontalDualBounceSpec`（以及控制器执行方法）**仅以带默认值 `.baseline` 的扩展形式注入 `animationProfile`**，完整保留所有现网公开签名与默认常数值。
+2. **弹簧提交动画（`CASpringAnimation`）**：
+   - 在 `PeriodConveyorHostView.commitSlideAnimation(...)` 中，当 `timingMode` 为 `.spring(mass, dampingRatio, targetDuration, maxNormalizedVelocity)` 时构造 `CASpringAnimation(keyPath: "transform.translation.y")`：
+     - 根据无阻尼角频率 `ω0` 与阻尼比 `ζ = 0.92` 解析 `stiffness = mass * ω0^2`、`damping = 2 * ζ * sqrt(stiffness * mass)`；
+     - 将手势垂直速度 `velocityY` 归一化除以位移距离并限幅到 `[-maxNormalizedVelocity, maxNormalizedVelocity]` 作为 `animation.initialVelocity`；
+     - `CASpringAnimation` 继承自 `CABasicAnimation`，既具备真实物理阻尼弹簧落位，又自然兼容既有 `animation(forKey: "periodConveyorSlide") as? CABasicAnimation` 验证契约。
+3. **微视差层叠（Scheme 5 渲染结构）**：
+   - 相比普通平推把 `.outgoing` 与 `.incoming` 放入同一个平移容器，Scheme 5 创建上下两层宿主：底层为 `.outgoing` + 黑色渐暗遮罩 `dimView`（`alpha` 同步从 `0` 动画到 `0.22`，位移为 `0.38 * deltaY`），顶层为 `.incoming` + 边缘阴影与 `1px` 分割线（位移为 `1.0 * deltaY`）；两种布局（竖屏单/双屏、横屏单/双屏）统一支持该分层容器构建。
+
+### 2.6 底层渲染、首帧快拍、无闪烁与快速连续打断优化
+
+1. **首帧快速快照（`KLineView` + `ChartContainerView`）**：
+   - `KLineView` 增加 `public private(set) var hasPendingDisplay: Bool = false`，覆写 `setNeedsDisplay()` / `setNeedsDisplay(_:)` 置 `true`，在 `draw(_:)` 完成后置 `false`；
+   - `ChartContainerView.rasterizeKLineView(_:)` 将 `UIGraphicsImageRendererFormat.preferredRange` 固定为 `.standard`（将 P3 广色域 16-bit 离屏纹理体积减半，显著降低 iPhone 15 Pro Max 主线程与显存带宽尖峰）；若 `!view.hasPendingDisplay && !view.bounds.isEmpty`，优先直接执行 `view.layer.render(in: ctx)` 免去隐式 offscreen commit  stalls，仅在存在待刷内容时走 `drawHierarchy(in: bounds, afterScreenUpdates: true)`。
 2. **零闪白撤除衔接**：
-   - 在动画完成回调撤除 `PeriodConveyorOverlayView` 前，使用 `CATransaction` 禁用隐式动画并将底层真实 `KLineView` 的最新 `renderState` 同步到位并完成一次同步显示刷新；叠加层底色使用宿主当前图表主题底色遮罩或瞬时原子移除，避免露出白色窗口底导致“闪白”。
-3. **连续快速上下滑打断恢复**：
-   - 非交互模式（方案 1/2/3/5）：若上一个切周期动画尚未结束再次触发 `triggerTransition`，立即截取**当前正在呈现的合成叠加层**作为新起点继续连贯滑向下一目标周期，清理旧动画完成态标记（`transitionGeneration` 令牌严格防旧回调误删新遮罩）；
-   - 交互模式（方案 4）：若松手收尾弹簧仍在运行中再次被单指按下竖滑，就地停下当前动画，以当前层偏移位置或新快照立刻无缝接入新交互，并在双指捏合触发 `supersedeSinglePanForMultitouch` 时强制清理并发射取消回调。
-4. **边界回弹手感与触觉反馈（Haptics）**：
-   - 非交互到达首/尾边界时，保留并按当前预设倍率与曲线润色三段微回弹（Scheme 2/3/5 更柔和，Scheme 1 保留原 `0.24s` 参数）；Scheme 5 与开启触觉的 Scheme 2/3/4 在「周期真正切换触发瞬间」及「首次触及首/尾边界瞬间」分别触发轻质感 `UIImpactFeedbackGenerator(style: .light / .soft)` 或 `UISelectionFeedbackGenerator()`（仅实体设备真机运行时生效，Catalyst / 测试环境优雅降级无副作用，`.baseline` 保持静音）。
-5. **四种排版全覆盖验证**：
-   - 竖屏单屏（单 `UIImageView` 垂直传送带）
-   - 竖屏上下双屏（上下联动双面板垂直传送带）
-   - 横屏全屏单屏（全宽单面板垂直传送带，避让顶部紧凑条）
-   - 横屏左右双屏（`PeriodConveyorHorizontalDualStripSpec` / `BounceSpec` 左右双列各自同步竖直顶入，中心分割线保持稳定）
+   - `PeriodConveyorHostView` 动画完成并在 `PeriodSwipeTransitionController.completeTransition(forToken:)` 验证 `token == generation` 后，使用 `CATransaction.begin(); CATransaction.setDisableActions(true); ...; CATransaction.commit()` 原子摘除 `activeStrip`，此时底层真实 `KLineView` 已经完成周期渲染与坐标/十字线同步且带不透明图表主题背景底色，避免露白。
+3. **连续快速上下滑打断衔接**：
+   - **非交互动画被打断**：若上一次动画仍在运行（`hostView` 持有未完成 `activeStrip`），捕获当前呈现层作为新的 `preSwitch` 起步底图，累加递增 `generation` 令牌使旧动画完成回调自动失效（仅最新 `completeTransition(forToken:)` 有权撤除叠层），无缝转向下一目标周期；
+   - **交互模式被打断**：若收尾弹簧运行中被新手指下滑再次介入，立即以 `cancelAnimation()` 清除旧层并平滑接管最新偏移；若双指捏合缩放介入，通过 `singlePanSupersede` -> `onVerticalDrag(.cancelled)` -> `cancelInteractiveDrag()` 复原传送带。
+4. **触觉反馈与四排版全验证**：
+   - 在周期确认切换以及首次触达首/尾边界时由 `@MainActor` 轻量化调用 `UISelectionFeedbackGenerator` / `UIImpactFeedbackGenerator(style: .soft)`（受 `effectiveHapticsEnabled` 门控）；
+   - 四种排版（竖屏单屏、竖屏上下双屏、横屏全屏单屏、横屏左右双屏）统一接入以上全套预设与底层优化，且不误伤单指横滑看盘、画线点选拖拽及双指缩放。
 
 ---
 
 ## 3. 验证与门禁计划
 
 1. **平台无关 Swift Package 测试** (`swift test --package-path ios/Contracts`)：
-   - `TrainingLayoutMetricsTests`：横屏单/双屏坐标转换、手动切换+下一次自动避让无抖动、放大镜互斥、竖屏不误触发；
-   - `PeriodSwipeFeelConfigTests`：5 套 Preset 时长/曲线/弹簧/视差/触觉定义、3 档速度倍率（含 `baseline` 保持不变）、`UserDefaults` 持久化与无效值回退、`PeriodSwipeInteractivePhysics` 阈值与 `RubberBand` 计算；
-   - `GestureClassifiersTests` & `TrainingEnginePeriodPaneTests`：`VerticalDragEmission`、打断取消、`previewPanelStatesAfterStep` 无状态污染与 `RenderStateBuilder.make` 预览覆写。
+   - `TrainingLayoutMetricsTests`：横屏单/双屏容器坐标转换、手动切换+下一次自动避让无抖动、`±24pt` 迟滞防抖、放大镜互斥、竖屏双屏不误触发；
+   - `PeriodSwipeFeelConfigTests`：5 套 Preset 时长/曲线/弹簧/视差/触觉定义、3 档速度倍率（含 `baseline` 豁免）、`UserDefaults` 持久化与无效值回退、`PeriodSwipeInteractivePhysics` 阈值/反转/`RubberBand` 计算；
+   - `GestureClassifiersTests` & `TrainingEnginePeriodPaneTests`：`VerticalDragEmission`、多指打断 `.cancelled`、`previewPanelStatesAfterStep` 无状态污染与 `RenderStateBuilder.make` 预览覆写。
 2. **Mac Catalyst UIKit 测试与 CI Gate** (`xcodebuild test` + `catalyst-gate.test.sh` + `catalyst-gate.sh`)：
    - 新增唯一 ASCII 命名的 `#if canImport(UIKit)` 测试覆盖 Part 1 真机树屏蔽收敛与 Part 2 五套动效、四排版、零 `@Observable` 失效、Lab UI 承载；
    - 同步更新 `.github/scripts/catalyst-uikit-baseline.txt`、`catalyst-total-baseline.txt`、fixture 与 `catalyst-gate.test.sh`。
