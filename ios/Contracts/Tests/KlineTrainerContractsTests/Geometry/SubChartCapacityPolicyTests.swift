@@ -30,14 +30,21 @@ struct SubChartCapacityPolicyTests {
         )
     }
 
-    @Test("Landscape compactPhone caps both single and dual pane at 2")
+    @Test("Landscape compactPhone allows 4 sub-charts in single-pane and caps dual-pane at 2")
     func landscapePhoneCapacity() {
         #expect(
             SubChartCapacityPolicy.maxVisibleSubCharts(
                 paneMode: .single(.upper),
                 orientation: .landscape,
                 formFactor: .compactPhone
-            ) == 2
+            ) == 4
+        )
+        #expect(
+            SubChartCapacityPolicy.maxVisibleSubCharts(
+                paneMode: .single(.lower),
+                orientation: .landscape,
+                formFactor: .compactPhone
+            ) == 4
         )
         #expect(
             SubChartCapacityPolicy.maxVisibleSubCharts(

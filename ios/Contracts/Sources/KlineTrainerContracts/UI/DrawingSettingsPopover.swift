@@ -18,6 +18,7 @@ struct DrawingSettingsPopover: View {
     let onSetMagnification: (CGFloat) -> Void
     let onDismiss: () -> Void
     var isCompactLandscape: Bool = false
+    var bottomBarTotalHeight: CGFloat = BottomBarMetrics.height
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -43,7 +44,7 @@ struct DrawingSettingsPopover: View {
             )
             .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
             .padding(.trailing, 12)
-            .padding(.bottom, BottomBarMetrics.height + 8)
+            .padding(.bottom, bottomBarTotalHeight + 8)
             .accessibilityElement(children: .contain)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

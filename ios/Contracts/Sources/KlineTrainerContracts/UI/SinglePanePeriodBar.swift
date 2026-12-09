@@ -16,7 +16,7 @@ public enum TrainingPanelHighlight {
 
 public enum SinglePanePeriodBarMetrics {
     public static let height: CGFloat = 30
-    public static let compactLandscapeHeight: CGFloat = 28
+    public static let compactLandscapeHeight: CGFloat = 24
 
     public static func height(isCompactLandscape: Bool) -> CGFloat {
         isCompactLandscape ? compactLandscapeHeight : height
@@ -37,35 +37,46 @@ struct SinglePanePeriodBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(periods, id: \.self) { period in
-                            periodButton(period)
-                                .id(period)
+        ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onReturnToDual)
+
+            HStack(spacing: 6) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(periods, id: \.self) { period in
+                                periodButton(period)
+                                    .id(period)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        // Absorb empty seam gaps between period pills so near-chip misses don't exit single-pane.
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onReturnToDual)
+                    .onAppear { proxy.scrollTo(currentPeriod, anchor: .center) }
+                    .onChange(of: currentPeriod) { _, next in
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            proxy.scrollTo(next, anchor: .center)
                         }
                     }
-                    .padding(.horizontal, 8)
                 }
-                .onAppear { proxy.scrollTo(currentPeriod, anchor: .center) }
-                .onChange(of: currentPeriod) { _, next in
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        proxy.scrollTo(next, anchor: .center)
-                    }
+                Button(action: onReturnToDual) {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: isCompactBar ? 14 : 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: barHeight)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .padding(.trailing, 4)
+                .accessibilityLabel("返回双屏")
+                .accessibilityIdentifier("singlePaneReturnToDualButton")
             }
-            Button(action: onReturnToDual) {
-                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                    .font(.system(size: isCompactBar ? 14 : 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: barHeight)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.trailing, 4)
-            .accessibilityLabel("返回双屏")
-            .accessibilityIdentifier("singlePaneReturnToDualButton")
         }
         .padding(.leading, horizontalLeadingInset)
         .padding(.trailing, horizontalTrailingInset)

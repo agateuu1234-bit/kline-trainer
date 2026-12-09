@@ -92,8 +92,8 @@ public struct ChartContainerView: UIViewRepresentable {
     /// C7 手势仲裁接线（spec §C7 + plan v1.5 §手势仲裁规则）。持 arbiter + 视图层十字光标本地状态。
     @MainActor
     public final class Coordinator {
-        private var panel: PanelId
-        private weak var engine: TrainingEngine?
+        var panel: PanelId
+        weak var engine: TrainingEngine?
         private weak var view: KLineView?
         private let arbiter = ChartGestureArbiter()
         /// P1b-1a-ii D39：画线状态**不再**由 Coordinator 私有持有 —— 真相在 `engine.drawingSession`

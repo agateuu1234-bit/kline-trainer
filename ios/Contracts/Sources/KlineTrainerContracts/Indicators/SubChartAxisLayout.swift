@@ -51,7 +51,10 @@ public enum SubChartAxisLayout {
     ) -> [SubChartAxisLabel] {
         guard frame.height > 16, frame.width > 20 else { return [] }
         let x = frame.minX + 4
-        let topY = frame.minY + 14
+        let labelHeight: CGFloat = 14
+        let minY = frame.minY + 1
+        let maxY = max(minY, frame.maxY - labelHeight - 1)
+        let topY = min(frame.minY + 2, maxY)
         switch type {
         case .none:
             return []
@@ -61,14 +64,45 @@ public enum SubChartAxisLayout {
         case .macd:
             let ratio = (0 - range.lower) / range.span
             let zeroY = frame.maxY - CGFloat(ratio) * frame.height
-            return [SubChartAxisLabel(text: "0", position: CGPoint(x: x, y: max(frame.minY + 12, min(frame.maxY - 12, zeroY - 6))))]
+            let clampedY = max(minY, min(maxY, zeroY - labelHeight * 0.5))
+            return [SubChartAxisLabel(text: "0", position: CGPoint(x: x, y: clampedY))]
         case .atr, .obv:
             return [SubChartAxisLabel(text: formatCompact(range.upper), position: CGPoint(x: x, y: topY))]
         default:
-            return referenceLines(for: type, frame: frame, range: range, displayScale: displayScale).map { line in
-                SubChartAxisLabel(text: line.label, position: CGPoint(x: x, y: max(frame.minY + 10, min(frame.maxY - 10, line.y - 6))))
+            let rawLabels = referenceLines(for: type, frame: frame, range: range, displayScale: displayScale).map { line in
+                let clampedY = max(minY, min(maxY, line.y - labelHeight * 0.5))
+                return SubChartAxisLabel(text: line.label, position: CGPoint(x: x, y: clampedY))
+            }
+            return filterOverlappingReferenceLabels(rawLabels, minSeparation: labelHeight)
+        }
+    }
+
+    private static func filterOverlappingReferenceLabels(
+        _ labels: [SubChartAxisLabel],
+        minSeparation: CGFloat
+    ) -> [SubChartAxisLabel] {
+        guard labels.count > 1 else { return labels }
+        // Prioritize outer boundary labels first so compact sub-charts keep high/low bounds readable.
+        var prioritizedIndices: [Int] = []
+        prioritizedIndices.append(0)
+        if labels.count > 1 {
+            prioritizedIndices.append(labels.count - 1)
+        }
+        if labels.count > 2 {
+            prioritizedIndices.append(contentsOf: 1..<(labels.count - 1))
+        }
+
+        var acceptedIndices: [Int] = []
+        for idx in prioritizedIndices {
+            let candidateY = labels[idx].position.y
+            let collides = acceptedIndices.contains { existingIdx in
+                abs(labels[existingIdx].position.y - candidateY) < minSeparation
+            }
+            if !collides {
+                acceptedIndices.append(idx)
             }
         }
+        return acceptedIndices.sorted().map { labels[$0] }
     }
 
     static func formatCompact(_ value: Double) -> String {

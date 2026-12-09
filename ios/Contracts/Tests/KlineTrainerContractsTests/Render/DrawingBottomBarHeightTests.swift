@@ -148,11 +148,11 @@ struct DrawingBottomBarHeightTests {
             let size = measuredSize(bar, width: width)
             #expect(size.width <= width + 0.5, "TopBar width=\(size.width) exceeded container=\(width)")
             #expect(abs(size.height - TrainingLayoutConfiguration.compactLandscapeTopBarHeight) <= 0.5,
-                    "TopBar height=\(size.height) != 40")
+                    "TopBar height=\(size.height) != \(TrainingLayoutConfiguration.compactLandscapeTopBarHeight)")
         }
     }
 
-    @Test("横屏左右手对称底栏：TradeActionBar 与 ReviewControlBar 在左右手模式下维持 43pt 等高且不溢出")
+    @Test("横屏左右手对称底栏：TradeActionBar 与 ReviewControlBar 在左右手模式下维持 36pt 等高且不溢出")
     @MainActor
     func landscapeSymmetricBottomBarsFitAndKeepFixedHeight() {
         for width in [CGFloat(667), CGFloat(734), CGFloat(852)] {
@@ -175,7 +175,7 @@ struct DrawingBottomBarHeightTests {
                 )
                 let tradeSize = measuredSize(tradeBar, width: width)
                 #expect(tradeSize.width <= width + 0.5, "Landscape TradeActionBar width=\(tradeSize.width) > \(width)")
-                #expect(abs(tradeSize.height - BottomBarMetrics.height) <= 0.5, "Landscape TradeActionBar height=\(tradeSize.height)")
+                #expect(abs(tradeSize.height - BottomBarMetrics.compactLandscapeHeight) <= 0.5, "Landscape TradeActionBar height=\(tradeSize.height)")
 
                 let reviewBar = ReviewControlBar(
                     showsJumpToEnd: true,
@@ -191,7 +191,85 @@ struct DrawingBottomBarHeightTests {
                 )
                 let reviewSize = measuredSize(reviewBar, width: width)
                 #expect(reviewSize.width <= width + 0.5, "Landscape ReviewControlBar width=\(reviewSize.width) > \(width)")
-                #expect(abs(reviewSize.height - BottomBarMetrics.height) <= 0.5, "Landscape ReviewControlBar height=\(reviewSize.height)")
+                #expect(abs(reviewSize.height - BottomBarMetrics.compactLandscapeHeight) <= 0.5, "Landscape ReviewControlBar height=\(reviewSize.height)")
+            }
+        }
+    }
+
+    @Test("D1.6.1-1A compactLandscapeFourBottomBarsKeepExactEqualHeightWithSafeInset")
+    @MainActor
+    func compactLandscapeFourBottomBarsEqualHeight() {
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852), CGFloat(932)] {
+            for safeInset in [CGFloat(0), CGFloat(12)] {
+                let expectedHeight = BottomBarMetrics.compactLandscapeHeight + safeInset
+                let trade = measuredHeight(
+                    TradeActionBar(
+                        content: TradeActionBarContent(price: 123.45),
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: .dual,
+                        buyEnabled: true,
+                        sellEnabled: true,
+                        holdLabel: "持有",
+                        isCompactLandscape: true,
+                        bottomSafeInset: safeInset,
+                        onBuy: {},
+                        onSell: {},
+                        onHold: {}
+                    ),
+                    width: width
+                )
+                let review = measuredHeight(
+                    ReviewControlBar(
+                        showsJumpToEnd: true,
+                        price: 123.45,
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: .dual,
+                        isCompactLandscape: true,
+                        bottomSafeInset: safeInset,
+                        onAction: { _ in }
+                    ),
+                    width: width
+                )
+                let drawing = measuredHeight(
+                    DrawingBottomBar(
+                        typeRowExpanded: .constant(false),
+                        lockEnabled: false,
+                        lockIsOn: false,
+                        onToggleLock: {},
+                        deleteEnabled: false,
+                        onDelete: {},
+                        undoEnabled: false,
+                        onUndo: {},
+                        redoEnabled: false,
+                        onRedo: {},
+                        isCompactLandscape: true,
+                        bottomSafeInset: safeInset
+                    ),
+                    width: width
+                )
+                let polyDraft = measuredHeight(
+                    PolylineDraftBottomBar(
+                        cancelEnabled: true,
+                        finishEnabled: false,
+                        undoEnabled: true,
+                        redoEnabled: false,
+                        onCancel: {},
+                        onFinish: {},
+                        onUndo: {},
+                        onRedo: {},
+                        isCompactLandscape: true,
+                        bottomSafeInset: safeInset
+                    ),
+                    width: width
+                )
+                #expect(abs(trade - expectedHeight) <= 0.5, "TradeActionBar=\(trade) != \(expectedHeight) @\(width)")
+                #expect(abs(review - expectedHeight) <= 0.5, "ReviewControlBar=\(review) != \(expectedHeight) @\(width)")
+                #expect(abs(drawing - expectedHeight) <= 0.5, "DrawingBottomBar=\(drawing) != \(expectedHeight) @\(width)")
+                #expect(abs(polyDraft - expectedHeight) <= 0.5, "PolylineDraftBottomBar=\(polyDraft) != \(expectedHeight) @\(width)")
             }
         }
     }
@@ -252,7 +330,52 @@ struct DrawingBottomBarHeightTests {
     // 抛 `NSInternalInconsistencyException: NSApplication has not been created yet`，
     // **崩溃整个 xctest 进程**（比原失败更差——xcodebuild 崩溃重启后把几百条本来会过的
     // 测试错误计入 Failing tests）。两条路都不可行，遂整条删除，不留弱化断言顶替。
-    // 🗑 置灰目前只有源码守卫覆盖（DrawingModeBar.swift 里 `.disabled(!deleteEnabled)` 的存在
-    // 由 spec §1.1 #1 静态断言钉住），没有运行时证据；已列入真机验收必验项。
+    @Test("D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness")
+    @MainActor
+    func landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness_D161_4A() {
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852), CGFloat(932)] {
+            for paneMode in [PaneDisplayMode.dual, .single(.upper)] {
+                for handedness in LandscapeHandedness.allCases {
+                    let tradeBar = TradeActionBar(
+                        content: TradeActionBarContent(price: 1234.56),
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: paneMode,
+                        buyEnabled: true,
+                        sellEnabled: true,
+                        holdLabel: "持有",
+                        isCompactLandscape: true,
+                        landscapeHandedness: handedness,
+                        onToggleLandscapeHandedness: {},
+                        bottomSafeInset: 12,
+                        onBuy: {},
+                        onSell: {},
+                        onHold: {}
+                    )
+                    let tradeSize = measuredSize(tradeBar, width: width)
+                    #expect(tradeSize.width <= width + 0.5)
+                    #expect(abs(tradeSize.height - (BottomBarMetrics.compactLandscapeHeight + 12)) <= 0.5)
+
+                    let reviewBar = ReviewControlBar(
+                        showsJumpToEnd: true,
+                        price: 1234.56,
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: paneMode,
+                        isCompactLandscape: true,
+                        landscapeHandedness: handedness,
+                        onToggleLandscapeHandedness: {},
+                        bottomSafeInset: 12,
+                        onAction: { _ in }
+                    )
+                    let reviewSize = measuredSize(reviewBar, width: width)
+                    #expect(reviewSize.width <= width + 0.5)
+                    #expect(abs(reviewSize.height - (BottomBarMetrics.compactLandscapeHeight + 12)) <= 0.5)
+                }
+            }
+        }
+    }
 }
 #endif

@@ -3,11 +3,27 @@ import CoreGraphics
 
 extension ChartContainerView.Coordinator {
 
+    private func isPointShieldedInDrawingMode(_ point: CGPoint) -> Bool {
+        guard let engine, engine.drawingSession.drawingModeActive else {
+            return false
+        }
+        return !DrawingEditRouter.passesPanelShields(
+            session: engine.drawingSession,
+            panel: panel,
+            point: point
+        )
+    }
+
     func handleLegendTap(at point: CGPoint, in view: KLineView?) -> Bool {
         guard let view, let legend = view.renderState.indicatorLegend else {
             return false
         }
-        if view.showsFusedTopBar, legend.topBarRect.contains(point) {
+        guard !isPointShieldedInDrawingMode(point) else {
+            return false
+        }
+        if (view.showsFusedTopBar || view.paneDisplayMode != .dual),
+           onTogglePane != nil,
+           legend.topBarRect.contains(point) {
             onTogglePane?()
             return true
         }
@@ -20,6 +36,9 @@ extension ChartContainerView.Coordinator {
         }
         switch phase {
         case .began:
+            guard !isPointShieldedInDrawingMode(point) else {
+                return false
+            }
             return IndicatorLegendLayout.shouldBeginHorizontalLegendPan(at: point, legend: legend)
         case .changed, .ended, .cancelled:
             guard IndicatorLegendLayout.maxHorizontalScrollOffset(for: legend) > 0 else {

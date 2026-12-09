@@ -131,7 +131,7 @@ enum DrawingEditRouter {
     /// `point` 的契约（D134e）：探针传**那一次触摸的按下点**，复核传**候选记下的那个按下点**
     /// ——⇒ 同一个点。坐标空间一律是**本面板视图的局部坐标**，与 `PanelShield.rect`
     /// （`DrawingSession.swift:223` 注释「面板局部坐标」）和 `handleDrawingTap` 拿到的 `point` 同一空间。
-    private static func passesPanelShields(session: DrawingSession, panel: PanelId, point: CGPoint) -> Bool {
+    static func passesPanelShields(session: DrawingSession, panel: PanelId, point: CGPoint) -> Bool {
         let key = panel == .upper ? 0 : 1
         switch session.shield[key] ?? .unshielded {
         case .unshielded:       break

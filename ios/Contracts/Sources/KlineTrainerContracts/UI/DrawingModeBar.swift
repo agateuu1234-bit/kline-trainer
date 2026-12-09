@@ -43,6 +43,8 @@ struct DrawingBottomBar: View {
     var onToggleSettings: () -> Void = {}
     var horizontalSafeLeading: CGFloat = 0
     var horizontalSafeTrailing: CGFloat = 0
+    var isCompactLandscape: Bool = false
+    var bottomSafeInset: CGFloat = 0
 
     var body: some View {
         HStack(spacing: showsHideKey ? 4 : 6) {
@@ -113,16 +115,17 @@ struct DrawingBottomBar: View {
         .font(.system(size: 14).weight(.semibold))
         .padding(.leading, max(showsHideKey ? 8 : 12, horizontalSafeLeading))
         .padding(.trailing, max(showsHideKey ? 8 : 12, horizontalSafeTrailing))
-        .padding(.vertical, 6)
+        .padding(.vertical, isCompactLandscape ? 2 : 6)
         .frame(maxWidth: .infinity)
-        // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
-        .frame(height: BottomBarMetrics.height)
+        // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))
+        .padding(.bottom, isCompactLandscape ? max(0, bottomSafeInset) : 0)
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 }
 
 /// P1c-6（Q4/Q5/D159）：折线画制期间临时 4 键底栏（等宽：`[取消划线] [完成划线] [回退] [前进]`）。
-/// 高度与 `DrawingBottomBar` / `TradeActionBar` / `ReviewControlBar` 共享 `BottomBarMetrics.height`。
+/// 高度与 `DrawingBottomBar` / `TradeActionBar` / `ReviewControlBar` 共享 `BottomBarMetrics.height(isCompactLandscape:)`。
 struct PolylineDraftBottomBar: View {
     let cancelEnabled: Bool
     let finishEnabled: Bool
@@ -134,6 +137,8 @@ struct PolylineDraftBottomBar: View {
     let onRedo: () -> Void
     var horizontalSafeLeading: CGFloat = 0
     var horizontalSafeTrailing: CGFloat = 0
+    var isCompactLandscape: Bool = false
+    var bottomSafeInset: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 8) {
@@ -166,9 +171,10 @@ struct PolylineDraftBottomBar: View {
         .font(.system(size: 14).weight(.semibold))
         .padding(.leading, max(16, horizontalSafeLeading))
         .padding(.trailing, max(16, horizontalSafeTrailing))
-        .padding(.vertical, 6)
+        .padding(.vertical, isCompactLandscape ? 2 : 6)
         .frame(maxWidth: .infinity)
-        .frame(height: BottomBarMetrics.height)
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))
+        .padding(.bottom, isCompactLandscape ? max(0, bottomSafeInset) : 0)
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 }

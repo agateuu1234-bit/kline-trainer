@@ -120,14 +120,16 @@ extension IndicatorLegendLayout {
         return resolveLegacyMainBand(
             items: items,
             mainFrame: mainFrame,
-            hasPeriodLabel: effectiveHasPeriodLabel
+            hasPeriodLabel: effectiveHasPeriodLabel,
+            exposesTopBarRect: topBarStyle == .legendOnly
         )
     }
 
     private static func resolveLegacyMainBand(
         items: [IndicatorLegendItem],
         mainFrame: CGRect,
-        hasPeriodLabel: Bool
+        hasPeriodLabel: Bool,
+        exposesTopBarRect: Bool = false
     ) -> MainLegendBandLayout {
         guard mainFrame.width.isFinite, mainFrame.height.isFinite,
               mainFrame.width > 0, mainFrame.height > 0 else {
@@ -172,7 +174,8 @@ extension IndicatorLegendLayout {
             mainScrollRect: mainScrollRect,
             mainContentWidth: contentWidth,
             maxHorizontalScrollOffset: maxScroll,
-            hasOverflow: maxScroll > 0
+            hasOverflow: maxScroll > 0,
+            topBarRect: exposesTopBarRect ? hitRect : .zero
         )
     }
 

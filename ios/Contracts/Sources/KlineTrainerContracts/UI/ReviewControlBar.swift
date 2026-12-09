@@ -53,6 +53,7 @@ public struct ReviewControlBar: View {
     private let onToggleLandscapeHandedness: (() -> Void)?
     private let horizontalSafeLeading: CGFloat
     private let horizontalSafeTrailing: CGFloat
+    private let bottomSafeInset: CGFloat
     private let onAction: (ReviewControlAction) -> Void
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
@@ -62,6 +63,7 @@ public struct ReviewControlBar: View {
                 onToggleLandscapeHandedness: (() -> Void)? = nil,
                 horizontalSafeLeading: CGFloat = 0,
                 horizontalSafeTrailing: CGFloat = 0,
+                bottomSafeInset: CGFloat = 0,
                 onAction: @escaping (ReviewControlAction) -> Void) {
         self.content = ReviewControlBarContent(showsJumpToEnd: showsJumpToEnd, price: price)
         self.upperPeriod = upperPeriod
@@ -73,6 +75,7 @@ public struct ReviewControlBar: View {
         self.onToggleLandscapeHandedness = onToggleLandscapeHandedness
         self.horizontalSafeLeading = horizontalSafeLeading
         self.horizontalSafeTrailing = horizontalSafeTrailing
+        self.bottomSafeInset = bottomSafeInset
         self.onAction = onAction
     }
 
@@ -104,8 +107,8 @@ public struct ReviewControlBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        // 与 TradeActionBar/DrawingBottomBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 三者切换零跳动。
-        .frame(height: BottomBarMetrics.height)
+        // 与 TradeActionBar/DrawingBottomBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 
@@ -115,6 +118,7 @@ public struct ReviewControlBar: View {
             handedness: landscapeHandedness,
             horizontalSafeLeading: horizontalSafeLeading,
             horizontalSafeTrailing: horizontalSafeTrailing,
+            bottomSafeInset: bottomSafeInset,
             selectorAndToggle: { selectorCluster },
             actionButtons: { reviewActionGroup }
         )

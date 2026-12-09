@@ -56,7 +56,7 @@ struct LandscapeOrientationWiringSourceGuardTests {
         #expect(appCode.contains("AppOrientationController.shared.supportedInterfaceOrientations"))
     }
 
-    @Test func landscapeWindowBoundsCapSubChartsAtTwoEvenWhenSinglePaneWidthIsNarrowerThanHeight() {
+    @Test func landscapeWindowBoundsAllowFourSubChartsInSinglePaneAndCapDualAtTwo() {
         let landscapeWindowSize = CGSize(width: 852, height: 393)
         let narrowHalfPaneSize = CGSize(width: 274, height: 297)
 
@@ -76,6 +76,6 @@ struct LandscapeOrientationWiringSourceGuardTests {
             orientation: windowOrientation,
             formFactor: .compactPhone
         )
-        #expect(singleLandscapeCapacity == 2)
+        #expect(singleLandscapeCapacity == 4)
     }
 }

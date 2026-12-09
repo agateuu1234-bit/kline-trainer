@@ -51,17 +51,27 @@ struct TrainingViewShellSourceGuardTests {
         #expect(!code.contains("DrawingModeBar(typeRowExpanded"))
     }
 
-    @Test("三个互斥 swap 底栏（TradeActionBar/DrawingBottomBar/ReviewControlBar）都显式钉同一个 BottomBarMetrics.height——防漂移回归（1a-iii 切片1 Task1 fix）")
+    @Test("四个互斥 swap 底栏（TradeActionBar/DrawingBottomBar/PolylineDraftBottomBar/ReviewControlBar）在竖屏与横屏分别共享同一个 BottomBarMetrics 高度（D1.6.1）")
     func threeBottomBarsShareFixedHeightConstant() throws {
         // 曾经指望「三者共享同一套 intrinsic 配方（buttonStyle/controlSize/padding 逐项照抄）天然等高」，
         // 但 Catalyst 真机测量证伪：内容量不同（图标 vs 图标+多文案按钮），配方相同不保证测出来的高度相同。
-        // 现改为三者都显式钉同一个 BottomBarMetrics.height 常量；任一侧以后被改动/漏钉，本测试即失败。
+        // 现改为四者都显式钉同一个 BottomBarMetrics.height(isCompactLandscape:) 常量；任一侧以后被改动/漏钉，本测试即失败。
         let trade = try source("Sources/KlineTrainerContracts/UI/TradeActionBar.swift")
         let drawing = try source("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
         let review = try source("Sources/KlineTrainerContracts/UI/ReviewControlBar.swift")
-        #expect(trade.contains(".frame(height: BottomBarMetrics.height)"), "TradeActionBar 未钉 BottomBarMetrics.height")
-        #expect(drawing.contains(".frame(height: BottomBarMetrics.height)"), "DrawingBottomBar 未钉 BottomBarMetrics.height")
-        #expect(review.contains(".frame(height: BottomBarMetrics.height)"), "ReviewControlBar 未钉 BottomBarMetrics.height")
+        #expect(trade.contains(".frame(height: BottomBarMetrics.height(isCompactLandscape: false))"), "TradeActionBar 竖屏未钉 BottomBarMetrics.height(isCompactLandscape: false)")
+        #expect(trade.contains(".frame(height: BottomBarMetrics.height(isCompactLandscape: true))"), "LandscapeSymmetricBottomBar 未钉 BottomBarMetrics.height(isCompactLandscape: true)")
+        #expect(drawing.contains(".frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))"), "DrawingBottomBar/PolylineDraftBottomBar 未钉 BottomBarMetrics.height(isCompactLandscape:)")
+        #expect(review.contains(".frame(height: BottomBarMetrics.height(isCompactLandscape: false))"), "ReviewControlBar 竖屏未钉 BottomBarMetrics.height(isCompactLandscape: false)")
+    }
+
+    @Test("D1.6.1: TrainingView 横屏隐藏 NavBar/StatusBar 并接管底部安全区")
+    func compactLandscapeHidesNavBarAndManagesBottomSafeArea() throws {
+        let code = try source(tv)
+        #expect(code.contains(".toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)"))
+        #expect(code.contains(".statusBarHidden(layoutConfig.isCompactLandscape)"))
+        #expect(code.contains(".ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? [.horizontal, .bottom] : [])"))
+        #expect(code.contains("bottomSafeInset: landscapeBottomSafeInset"))
     }
 
     @Test("交易边界：清 tradeStrip + overlay 门控 + onConfirm 经 TradeConfirmGuard.apply（窄锚定）")
@@ -177,5 +187,28 @@ struct TrainingViewShellSourceGuardTests {
         #expect(barCode.contains("arrow.down.right.and.arrow.up.left"))
         #expect(!barCode.contains("showsReturnToDual"))
         #expect(!containerCode.contains("allowsVerticalPeriodSwipe"))
+    }
+
+    @Test("D1.6.1: SinglePanePeriodBar empty areas return to dual while period chips absorb seam taps")
+    func singlePanePeriodBarEmptyTapSymmetrySourceGuard() throws {
+        let barCode = try source("Sources/KlineTrainerContracts/UI/SinglePanePeriodBar.swift")
+        let barBody = try slice(barCode, from: "var body: some View {", to: "private func periodButton(")
+        #expect(barBody.contains("Color.clear"))
+        #expect(barBody.contains(".contentShape(Rectangle())"))
+        #expect(barBody.contains(".onTapGesture(perform: onReturnToDual)"))
+        #expect(barBody.contains(".onTapGesture {}"))
+        let scrollIndex = try #require(barBody.range(of: "ScrollView(.horizontal, showsIndicators: false)")?.lowerBound)
+        let afterScroll = String(barBody[scrollIndex...])
+        #expect(afterScroll.contains(".onTapGesture(perform: onReturnToDual)"))
+    }
+
+    @Test("D1.6.1: LandscapeSymmetricBottomBar places priceView adjacent to actionButtons without ZStack center overlay")
+    func landscapeSymmetricBottomBarPriceAdjacentSourceGuard() throws {
+        let tradeBarCode = try source("Sources/KlineTrainerContracts/UI/TradeActionBar.swift")
+        let symmetricBody = try slice(tradeBarCode, from: "struct LandscapeSymmetricBottomBar", to: "struct LandscapeHandednessToggleButton")
+        #expect(!symmetricBody.contains("ZStack"))
+        #expect(symmetricBody.contains("HStack(spacing: 8) {\n                    priceView\n                    actionButtons()\n                }"))
+        #expect(symmetricBody.contains("HStack(spacing: 8) {\n                    actionButtons()\n                    priceView\n                }"))
+        #expect(symmetricBody.contains(".fixedSize(horizontal: true, vertical: false)"))
     }
 }

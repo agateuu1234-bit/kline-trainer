@@ -179,6 +179,14 @@ public final class AppOrientationController {
         return horizontalSafeAreaInsets(from: insets, isRTL: isRTL)
     }
 
+    /// Returns the active key window's bottom safe-area inset (e.g. 21pt on Face ID iPhones in landscape).
+    public static func currentWindowBottomSafeAreaInset() -> CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        return max(0, window?.safeAreaInsets.bottom ?? 0)
+    }
+
     private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for scene in scenes {
@@ -214,6 +222,10 @@ public final class AppOrientationController {
 
     public static func currentWindowHorizontalSafeAreaInsets() -> LandscapeHorizontalInsets {
         LandscapeHorizontalInsets(leading: 0, trailing: 0)
+    }
+
+    public static func currentWindowBottomSafeAreaInset() -> CGFloat {
+        0
     }
 
     private func syncSystemOrientation(requestedGeometry: OrientationMaskOptions?) {}

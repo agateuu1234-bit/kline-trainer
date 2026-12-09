@@ -183,27 +183,27 @@ struct DrawingLayoutInvariantTests {
         #expect(top == training)
     }
 
-    @Test("横屏单屏全屏布局不变量：含 28pt 紧凑周期条，展开样式面板不改容器尺寸")
+    @Test("横屏单屏全屏布局不变量：含 24pt 紧凑周期条，展开样式面板不改容器尺寸")
     @MainActor
     func compactLandscapeSinglePaneChartFrameIdentical() throws {
         let training = try chartFrame(
             isDrawing: false, expanded: false,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 28,
+            singlePanePeriodBarHeight: 24,
             singlePane: .upper,
             panelWidth: 734, panelHeight: 285
         )
         let collapsed = try chartFrame(
             isDrawing: true, expanded: false,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 28,
+            singlePanePeriodBarHeight: 24,
             singlePane: .upper,
             panelWidth: 734, panelHeight: 285
         )
         let leadingDock = try chartFrame(
             isDrawing: true, expanded: true,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 28,
+            singlePanePeriodBarHeight: 24,
             singlePane: .upper,
             landscapeStylePanelSide: .leading,
             panelWidth: 734, panelHeight: 285
@@ -211,13 +211,13 @@ struct DrawingLayoutInvariantTests {
         let trailingDock = try chartFrame(
             isDrawing: true, expanded: true,
             dualPaneAxis: .horizontal, isCompactLandscape: true,
-            singlePanePeriodBarHeight: 28,
+            singlePanePeriodBarHeight: 24,
             singlePane: .upper,
             landscapeStylePanelSide: .trailing,
             panelWidth: 734, panelHeight: 285
         )
         #expect(abs(training.width - 734) <= 1.0)
-        #expect(abs(training.height - 313) <= 1.0)
+        #expect(abs(training.height - 309) <= 1.0)
         #expect(collapsed == training)
         #expect(leadingDock == training)
         #expect(trailingDock == training)

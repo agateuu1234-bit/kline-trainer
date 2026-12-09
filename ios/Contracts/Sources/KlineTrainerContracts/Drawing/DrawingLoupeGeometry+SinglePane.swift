@@ -23,18 +23,29 @@ extension DrawingLoupeLayout {
         }
         let resolvedTopInset = (topSafeInset.isFinite && topSafeInset > 0) ? topSafeInset : 24
         let maxWidth = panelFrame.width - horizontalInset * 2
+        let hysteresis: CGFloat = 20
         let isLandscapePanel = panelFrame.width > panelFrame.height
-        let loupeWidth = isLandscapePanel
-            ? min(max(150, floor(panelFrame.width * 0.40)), min(300, maxWidth))
-            : min(max(150, floor(panelFrame.width * 0.46)), maxWidth)
+        let loupeWidth: CGFloat
+        if isLandscapePanel {
+            let fingerGap: CGFloat = 8
+            let deadbandSafeMaxWidth = floor(panelFrame.width * 0.5 - horizontalInset - hysteresis - fingerGap)
+            let landscapeWidthCap = min(maxWidth, max(0, deadbandSafeMaxWidth))
+            let landscapePreferredWidth = min(max(150, floor(panelFrame.width * 0.45)), 380)
+            loupeWidth = landscapeWidthCap > 0
+                ? min(landscapePreferredWidth, landscapeWidthCap)
+                : min(landscapePreferredWidth, maxWidth)
+        } else {
+            loupeWidth = min(max(150, floor(panelFrame.width * 0.46)), maxWidth)
+        }
         let availableVertical = panelFrame.height - max(resolvedTopInset + 4, 28) - bottomInset
-        let loupeHeight = min(max(110, floor(panelFrame.height * 0.30)), max(0, availableVertical))
+        let loupeHeight = isLandscapePanel
+            ? min(max(220, floor(panelFrame.height * 0.78)), min(340, max(0, availableVertical)))
+            : min(max(110, floor(panelFrame.height * 0.30)), max(0, availableVertical))
         guard loupeWidth.isFinite, loupeHeight.isFinite, loupeWidth > 0, loupeHeight > 0 else {
             return (.zero, .topLeft)
         }
 
         let midX = panelFrame.width * 0.5
-        let hysteresis: CGFloat = 20
         let corner = resolvedSinglePaneCorner(
             fingerPointInPanel: fingerPointInPanel,
             midX: midX,
