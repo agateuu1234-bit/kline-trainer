@@ -1,3 +1,5 @@
+WindowAppearanceApplier：夜间切回跟随系统时清除多窗口与导航子控制器残留暗色并同步 KLineView
+AppRootView 源码守卫：根视图与 sheet 均通过 WindowAppearanceBridge 同步窗口样式而非 .preferredColorScheme
 UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32
 三处 .all 收尾兜底路径回归：timeRuler 拖 anchorIndex==1 与 cycle translateAll 均写入完整 nodeDragPayload
 §5.3 #14 drawDrawings with empty list calls no render
@@ -173,6 +175,7 @@ forScheme(.light) 13 字段桥 = AppPalette.light
 light/dark UIColor 真不同（防退化为单集）
 KLineView 非 opaque（codex R4-F1：透明画布须 isOpaque=false，防 scheme 切换残留伪影）
 trait dark → 选 dark 集 / trait light → 选 light 集（currentPalette 选取链）
+uiUserInterfaceStyle 映射：.light→.light / .dark→.dark / .system→.unspecified
 默认 displayMode == .system
 resolve(trait:) .system + dark trait → .dark
 resolve(trait:) .light forced 忽略 dark trait
@@ -187,3 +190,5 @@ ChartGestureArbiter fast flick triggers onVerticalSwipe with velocityY
 ChartContainerView.Coordinator post-switch snapshot updates isPanelActive and preserves regular size class sub-chart capacity parity
 Owner-scoped provider unregistration survives Single <-> Dual dismantleUIView out-of-order teardown
 ChartDrawingTapBridge owner-scoped unregister ignores stale owner after new panel registration
+Boundary bounce animates dual/single borders with opaque backdrop, preserves D31 session, respects ReduceMotion, and emits zero @Observable invalidations
+Dual swipe controller + KLineView renderState parity preserves surviving period zoom and scrolled offset

@@ -667,15 +667,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `FusedTopBarUIKitTests` 1 条 UIKit-gated 用例（178→179）与右侧阻尼回弹/零未来K线/单双屏持久化/无红框/拖拽手柄守卫单测，合计 2703。
 #   【轨道 B · B2.6 K 线/柱状图视觉精修 + 十字光标滑入副图 + 点击同步轮播 + 0~4 副图】total 2703→2729（+26），uikit 179→184（+5）：
 #   新增 `B26ChartInteractionUIKitTests` 5 条 UIKit-gated 用例（179→184）与 B2.6 几何/容量策略/轮播/迁移/十字光标单测，合计 2729。
-#   【轨道 B · B2.6.1 指标管理栏加宽 + 副图提示精简 + 主图图例单行横滑 + 文华式多周期竖滑动画 + 真机精修】total 2729→2746（+17），uikit 184→189（+5）：
-#   精简旧竖向展开抽屉 UIKit 用例并新增单行横滑、`PeriodSwipeTransitionUIKitTests`（含 Single↔Dual 所有权生命周期与 TapBridge 回归，184→189）与竖滑刚性履带排版/速度曲线/尺寸类容量/主图顺序/窄振幅 Y 轴限幅防压缩/右留白封顶与动态缩小上限纯函数单测，合计 2746。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【真机体验修复 · 外观跟随系统同步 + 周期滑到头阻尼回弹 + 双屏留屏视口连续性】total 2746→2760（+14），uikit 189→194（+5）：
+#   新增 `WindowAppearanceSyncUIKitTests` 2 条与 `uiUserInterfaceStyle` 1 条（外观桥接与清理验证）、`PeriodSwipeTransitionLayoutTests` 2 条、`PeriodSwipeTransitionUIKitTests` 2 条（边界阻尼回弹与双屏留屏 renderState 连续性）与 `TrainingEnginePinchTests` 6 条连续性单测（合计 +13 新增 + 1 既有计数基线校正，实得 2760 / uikit 194）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2746" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 189 / total 2746）→ GATE PASS 且回显 2746 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2760" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 194 / total 2760）→ GATE PASS 且回显 2760 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2746，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2760，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
