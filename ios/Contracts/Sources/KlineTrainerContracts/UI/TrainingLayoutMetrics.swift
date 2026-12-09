@@ -52,6 +52,24 @@ public enum LandscapeHandedness: String, Equatable, Sendable, CaseIterable {
     }
 }
 
+/// Ordered slot arrangement in compact landscape bottom bars (`TradeActionBar` / `ReviewControlBar`).
+public enum LandscapeBottomBarSlot: Equatable, Sendable {
+    case controls
+    case price
+    case actions
+}
+
+public extension LandscapeHandedness {
+    var bottomBarSlotOrder: [LandscapeBottomBarSlot] {
+        switch self {
+        case .rightHanded:
+            return [.controls, .price, .actions]
+        case .leftHanded:
+            return [.actions, .price, .controls]
+        }
+    }
+}
+
 /// Side on which the compact landscape drawing style panel docks.
 public enum DrawingLandscapeDockSide: Equatable, Sendable {
     case leading

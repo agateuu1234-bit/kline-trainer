@@ -201,4 +201,14 @@ struct TrainingViewShellSourceGuardTests {
         let afterScroll = String(barBody[scrollIndex...])
         #expect(afterScroll.contains(".onTapGesture(perform: onReturnToDual)"))
     }
+
+    @Test("D1.6.1: LandscapeSymmetricBottomBar places priceView adjacent to actionButtons without ZStack center overlay")
+    func landscapeSymmetricBottomBarPriceAdjacentSourceGuard() throws {
+        let tradeBarCode = try source("Sources/KlineTrainerContracts/UI/TradeActionBar.swift")
+        let symmetricBody = try slice(tradeBarCode, from: "struct LandscapeSymmetricBottomBar", to: "struct LandscapeHandednessToggleButton")
+        #expect(!symmetricBody.contains("ZStack"))
+        #expect(symmetricBody.contains("HStack(spacing: 8) {\n                    priceView\n                    actionButtons()\n                }"))
+        #expect(symmetricBody.contains("HStack(spacing: 8) {\n                    actionButtons()\n                    priceView\n                }"))
+        #expect(symmetricBody.contains(".fixedSize(horizontal: true, vertical: false)"))
+    }
 }

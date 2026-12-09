@@ -330,7 +330,52 @@ struct DrawingBottomBarHeightTests {
     // 抛 `NSInternalInconsistencyException: NSApplication has not been created yet`，
     // **崩溃整个 xctest 进程**（比原失败更差——xcodebuild 崩溃重启后把几百条本来会过的
     // 测试错误计入 Failing tests）。两条路都不可行，遂整条删除，不留弱化断言顶替。
-    // 🗑 置灰目前只有源码守卫覆盖（DrawingModeBar.swift 里 `.disabled(!deleteEnabled)` 的存在
-    // 由 spec §1.1 #1 静态断言钉住），没有运行时证据；已列入真机验收必验项。
+    @Test("D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness")
+    @MainActor
+    func landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness_D161_4A() {
+        for width in [CGFloat(667), CGFloat(734), CGFloat(852), CGFloat(932)] {
+            for paneMode in [PaneDisplayMode.dual, .single(.upper)] {
+                for handedness in LandscapeHandedness.allCases {
+                    let tradeBar = TradeActionBar(
+                        content: TradeActionBarContent(price: 1234.56),
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: paneMode,
+                        buyEnabled: true,
+                        sellEnabled: true,
+                        holdLabel: "持有",
+                        isCompactLandscape: true,
+                        landscapeHandedness: handedness,
+                        bottomSafeInset: 12,
+                        onToggleLandscapeHandedness: {},
+                        onBuy: {},
+                        onSell: {},
+                        onHold: {}
+                    )
+                    let tradeSize = measuredSize(tradeBar, width: width)
+                    #expect(tradeSize.width <= width + 0.5)
+                    #expect(abs(tradeSize.height - (BottomBarMetrics.compactLandscapeHeight + 12)) <= 0.5)
+
+                    let reviewBar = ReviewControlBar(
+                        showsJumpToEnd: true,
+                        price: 1234.56,
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: paneMode,
+                        isCompactLandscape: true,
+                        landscapeHandedness: handedness,
+                        bottomSafeInset: 12,
+                        onToggleLandscapeHandedness: {},
+                        onAction: { _ in }
+                    )
+                    let reviewSize = measuredSize(reviewBar, width: width)
+                    #expect(reviewSize.width <= width + 0.5)
+                    #expect(abs(reviewSize.height - (BottomBarMetrics.compactLandscapeHeight + 12)) <= 0.5)
+                }
+            }
+        }
+    }
 }
 #endif

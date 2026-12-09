@@ -214,6 +214,12 @@ struct TrainingLayoutMetricsTests {
         #expect(TrainingLayoutConfiguration.bottomBarHeight(isCompactLandscape: false) == 43)
         #expect(TrainingLayoutConfiguration.bottomBarHeight(isCompactLandscape: true) == 36)
     }
+
+    @Test("D1.6.1: LandscapeHandedness bottomBarSlotOrder places price adjacent to action buttons symmetrically")
+    func bottomBarSlotOrderMirrorsByHandedness() {
+        #expect(LandscapeHandedness.rightHanded.bottomBarSlotOrder == [.controls, .price, .actions])
+        #expect(LandscapeHandedness.leftHanded.bottomBarSlotOrder == [.actions, .price, .controls])
+    }
 }
 
 #if canImport(UIKit)

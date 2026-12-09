@@ -192,25 +192,31 @@ struct LandscapeSymmetricBottomBar<SelectorContent: View, ActionContent: View>: 
     @ViewBuilder let selectorAndToggle: () -> SelectorContent
     @ViewBuilder let actionButtons: () -> ActionContent
 
-    var body: some View {
-        ZStack {
-            Text(priceLabel)
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .allowsHitTesting(false)
+    private var priceView: some View {
+        Text(priceLabel)
+            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .allowsHitTesting(false)
+    }
 
-            HStack(spacing: 8) {
-                if handedness == .rightHanded {
-                    selectorAndToggle()
-                    Spacer(minLength: 8)
+    var body: some View {
+        HStack(spacing: 8) {
+            if handedness == .rightHanded {
+                selectorAndToggle()
+                Spacer(minLength: 8)
+                HStack(spacing: 8) {
+                    priceView
                     actionButtons()
-                } else {
-                    actionButtons()
-                    Spacer(minLength: 8)
-                    selectorAndToggle()
                 }
+            } else {
+                HStack(spacing: 8) {
+                    actionButtons()
+                    priceView
+                }
+                Spacer(minLength: 8)
+                selectorAndToggle()
             }
         }
         .buttonStyle(.bordered)
