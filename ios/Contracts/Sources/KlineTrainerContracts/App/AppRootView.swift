@@ -40,10 +40,6 @@ public struct AppRootView: View {
         HistoryDialogPresentation.isHistoryPresented(router.activeModal)
     }
 
-    private var preferredColorScheme: ColorScheme? {
-        displayModePrefersDark(settings.settings.displayMode).map { $0 ? .dark : .light }
-    }
-
     public var body: some View {
         NavigationStack(path: $navPath) {
             homeScreen
@@ -57,7 +53,7 @@ public struct AppRootView: View {
         .onChange(of: navPath) { _, newPath in handleNavPathChange(newPath) }
         .sheet(item: sheetModalBinding, onDismiss: handleSheetDismiss) { modal in
             sheetContent(for: modal)
-                .preferredColorScheme(preferredColorScheme)
+                .background(WindowAppearanceBridge(displayMode: settings.settings.displayMode))
                 .onAppear { lastPresentedSheetId = modal.id }
         }
         .onChange(of: HistoryDialogPresentation.sheetItem(for: router.activeModal)?.id) { _, newId in
@@ -91,7 +87,7 @@ public struct AppRootView: View {
             Text(router.errorMessage ?? "")
         }
         .task { await router.runLaunchRecovery() }
-        .preferredColorScheme(preferredColorScheme)
+        .background(WindowAppearanceBridge(displayMode: settings.settings.displayMode))
     }
 
     private var homeScreen: some View {

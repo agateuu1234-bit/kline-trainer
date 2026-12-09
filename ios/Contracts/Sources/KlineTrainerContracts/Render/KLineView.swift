@@ -114,8 +114,8 @@ public final class KLineView: UIView {
         }
     }
 
-    /// 顺位9 夜间：图表 scheme 解析器。`displayMode` 保持 `.system`——override 由 SwiftUI
-    /// `AppRootView.preferredColorScheme` 烤进 trait，本控制器只读生效 trait（RFC §4.3 item 3）。
+    /// 顺位9 夜间：图表 scheme 解析器。`displayMode` 保持 `.system`——override 由
+    /// `WindowAppearanceBridge` 同步到 `UIWindow.overrideUserInterfaceStyle` 烤进 trait，本控制器只读生效 trait（RFC §4.3 item 3）。
     private let themeController = ThemeController()
 
     var resolvedColorScheme: AppColorScheme {
@@ -137,7 +137,7 @@ public final class KLineView: UIView {
     public override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        // 顺位9/codex R4-F1：画布透明（底色来自 SwiftUI 系统背景，随 preferredColorScheme 适配）须配 isOpaque=false。
+        // 顺位9/codex R4-F1：画布透明（底色来自 SwiftUI 系统背景，随 WindowAppearanceBridge 同步的窗口外观适配）须配 isOpaque=false。
         // UIView 默认 opaque——opaque 视图绘制上下文不在帧间清空，且要求填满 bounds；本 view draw() 仅稀疏描绘
         // candle/线/标记，不填整 bounds。切换 scheme 重绘时残留旧 scheme 像素 → 明暗混杂伪影。isOpaque=false
         // 令 UIKit 每帧清空上下文 + 透出 SwiftUI 底色，消除伪影并符合透明画布设计意图。
@@ -153,7 +153,7 @@ public final class KLineView: UIView {
         // 只覆写了 `touchesBegan` 一个方法，`:40` 的分支判据早已按 `total != 1` 写好、只是此前够
         // 不到——打开开关即可让它真正接住。
         isMultipleTouchEnabled = true
-        // 顺位9：trait 的 userInterfaceStyle 变化（系统切暗/亮，或 preferredColorScheme 改 display_mode）→ 重绘。
+        // 顺位9：trait 的 userInterfaceStyle 变化（系统切暗/亮，或 WindowAppearanceBridge 改 display_mode）→ 重绘。
         // 用「系统传入实例」重载 (view, previousTrait)，零 self 捕获，无 retain cycle（勿改成捕获 self）。
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: KLineView, _: UITraitCollection) in
             view.setNeedsDisplay()
