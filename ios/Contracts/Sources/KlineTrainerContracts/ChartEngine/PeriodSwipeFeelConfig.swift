@@ -90,11 +90,11 @@ public struct PeriodSwipeSpringSpec: Equatable, Sendable {
         self.maxNormalizedVelocity = maxNormalizedVelocity
     }
 
-    /// 2% 稳定判据自然角频率 ω0 = 4.0 / (ζ · max(T, 0.12))
+    /// CoreAnimation 亚像素稳定判据自然角频率 ω0 = 8.0 / (ζ · max(T, 0.12))
     public var omega0: Double {
         let safeZeta = max(Double(dampingRatio), 0.1)
         let safeDuration = max(targetDuration, 0.12)
-        return 4.0 / (safeZeta * safeDuration)
+        return 8.0 / (safeZeta * safeDuration)
     }
 
     public var stiffness: CGFloat {

@@ -60,7 +60,7 @@ struct PeriodSwipeFeelConfigTests {
             #expect(spec.mass == 1.0)
             #expect(abs(spec.dampingRatio - 0.92) < 1e-6)
             #expect(spec.targetDuration >= 0.36 && spec.targetDuration <= 0.42)
-            let expectedOmega0 = 4.0 / (0.92 * max(spec.targetDuration, 0.12))
+            let expectedOmega0 = 8.0 / (0.92 * max(spec.targetDuration, 0.12))
             #expect(abs(spec.omega0 - expectedOmega0) < 1e-6)
             let clamped = spec.normalizedInitialVelocity(gestureVelocityY: -12000, travelDistance: 100)
             #expect(abs(clamped) <= spec.maxNormalizedVelocity)

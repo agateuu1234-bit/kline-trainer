@@ -122,6 +122,7 @@ public struct ChartContainerView: UIViewRepresentable {
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
         private weak var registeredSwipeView: KLineView?
+        private var offscreenPreviewView: KLineView?
         private var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
@@ -219,6 +220,10 @@ public struct ChartContainerView: UIViewRepresentable {
                 } else {
                     engine.switchPeriodCombo(direction: periodDirection(for: swipe))
                 }
+            }
+            arbiter.onVerticalDrag = { [weak self] emission in
+                guard let self, let engine = self.engine else { return }
+                self.periodSwipeController?.handleVerticalDragEmission(emission, engine: engine)
             }
             arbiter.onLongPress = { [weak self] location, phase in
                 guard let self else { return }
@@ -536,18 +541,63 @@ public struct ChartContainerView: UIViewRepresentable {
                 guard let image = Self.rasterizeKLineView(view) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
+            controller?.registerPreviewSnapshotProvider(for: panel, owner: self) { [weak self, weak view] direction in
+                guard let self, let view, let engine = self.engine,
+                      view.bounds.width > 0, view.bounds.height > 0,
+                      let preview = engine.previewPanelStatesAfterStep(direction) else {
+                    return nil
+                }
+                let previewView: KLineView
+                if let existing = self.offscreenPreviewView {
+                    previewView = existing
+                } else {
+                    let created = KLineView(frame: view.bounds)
+                    self.offscreenPreviewView = created
+                    previewView = created
+                }
+                previewView.frame = view.bounds
+                previewView.panel = self.panel
+                previewView.overrideUserInterfaceStyle = view.overrideUserInterfaceStyle
+                previewView.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
+                previewView.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
+                previewView.paneDisplayMode = engine.paneMode
+                previewView.isPanelActive = (engine.activePanel == self.panel)
+                let maxSubCharts = SubChartCapacityPolicy.maxVisibleSubCharts(
+                    paneMode: engine.paneMode,
+                    orientation: SubChartCapacityPolicy.orientation(boundsSize: view.bounds.size),
+                    formFactor: .compactPhone
+                )
+                let targetPanelState = (self.panel == .upper) ? preview.upper : preview.lower
+                previewView.renderState = RenderStateBuilder.make(
+                    engine: engine,
+                    panel: self.panel,
+                    bounds: view.bounds,
+                    crosshair: nil,
+                    topBarStyle: self.topBarStyle,
+                    maxVisibleSubCharts: maxSubCharts,
+                    panelStateOverride: targetPanelState,
+                    previewPanelPeriods: (preview.upper.period, preview.lower.period)
+                )
+                guard let image = Self.rasterizeKLineView(previewView, forceRedraw: true) else { return nil }
+                return PanelSnapshot(image: image, size: view.bounds.size)
+            }
         }
 
-        private static func rasterizeKLineView(_ view: KLineView) -> UIImage? {
+        private static func rasterizeKLineView(_ view: KLineView, forceRedraw: Bool = false) -> UIImage? {
             guard view.bounds.width > 0, view.bounds.height > 0 else { return nil }
             let format = UIGraphicsImageRendererFormat.default()
             format.opaque = true
+            format.preferredRange = .standard
             format.scale = max(1, view.traitCollection.displayScale)
             let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
             return renderer.image { ctx in
                 view.currentPalette.background.setFill()
                 ctx.fill(view.bounds)
-                view.draw(view.bounds)
+                if !forceRedraw, !view.hasPendingDisplay, view.layer.contents != nil {
+                    view.layer.render(in: ctx.cgContext)
+                } else {
+                    view.draw(view.bounds)
+                }
             }
         }
 

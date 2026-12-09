@@ -762,6 +762,87 @@ public final class TrainingEngine {
         }
     }
 
+    /// 只读计算若沿指定方向切换周期后的面板视图状态副本（零副作用、零领域事件，供交互拖拽预览快照使用）。
+    public func previewPanelStatesAfterStep(_ direction: PeriodDirection) -> (upper: PanelViewState, lower: PanelViewState)? {
+        let next: (upper: Period, lower: Period)
+        switch paneMode {
+        case .dual:
+            guard let pair = SessionPeriodPlanner.stepDual(
+                currentUpper: upperPanel.period,
+                currentLower: lowerPanel.period,
+                direction: direction,
+                order: sessionPeriodOrder,
+                allCandles: allCandles
+            ) else { return nil }
+            next = (pair.upper, pair.lower)
+        case .single(let visiblePanel):
+            guard let target = SessionPeriodPlanner.stepSingle(
+                current: period(of: visiblePanel),
+                direction: direction,
+                order: sessionPeriodOrder,
+                allCandles: allCandles
+            ),
+                  let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return nil }
+            next = resolved
+        }
+        guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return nil }
+
+        func previewState(for panel: PanelId, nextPeriod: Period) -> PanelViewState {
+            let current = panelState(panel)
+            guard nextPeriod != current.period else { return current }
+            var mode = current.interactionMode
+            var offset: CGFloat = current.offset
+            switch mode {
+            case .autoTracking:
+                offset = 0
+            case .freeScrolling:
+                mode = .autoTracking
+                offset = 0
+            case .drawing:
+                offset = 0
+            }
+            var visibleCount = preferredVisibleCountByPeriod[nextPeriod] ?? effectiveVisibleCount(current)
+            if let revealed = revealedCandleCount(for: nextPeriod) {
+                let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
+                visibleCount = min(visibleCount, maxAllowed)
+            }
+            return PanelViewState(
+                period: nextPeriod,
+                interactionMode: mode,
+                visibleCount: visibleCount,
+                offset: offset,
+                revision: current.revision
+            )
+        }
+
+        var previewUpper = previewState(for: .upper, nextPeriod: next.upper)
+        var previewLower = previewState(for: .lower, nextPeriod: next.lower)
+        if let migration = captureDualSurvivingMigration(nextUpper: next.upper, nextLower: next.lower) {
+            let clampedVisible: Int
+            if let revealed = revealedCandleCount(for: migration.survivingPeriod) {
+                clampedVisible = min(migration.visibleCount, PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed))
+            } else {
+                clampedVisible = migration.visibleCount
+            }
+            let preserveOffset = migration.wasFreeScrolling || (migration.wasDrawing && migration.offset != 0)
+            let destOffset = preserveOffset ? migration.offset : 0
+            let destMode: ChartInteractionMode = preserveOffset ? .freeScrolling : previewState(for: migration.destinationPanel, nextPeriod: migration.survivingPeriod).interactionMode
+            let destState = PanelViewState(
+                period: migration.survivingPeriod,
+                interactionMode: destMode,
+                visibleCount: clampedVisible,
+                offset: destOffset,
+                revision: panelState(migration.destinationPanel).revision
+            )
+            if migration.destinationPanel == .upper {
+                previewUpper = destState
+            } else {
+                previewLower = destState
+            }
+        }
+        return (previewUpper, previewLower)
+    }
+
     /// 单指竖滑切换周期：按本局自定义 `sessionPeriodOrder` 滑动（不强制 upper < lower）。
     /// - 边界 / 非相邻或无数据 → no-op（不碰 pending 锚）。
     /// - 命中且周期真变 → 切面板周期 + 派发 `.periodComboSwitched` + offset 归零 + 画线善后。

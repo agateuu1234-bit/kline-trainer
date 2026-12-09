@@ -33,6 +33,10 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     /// RFC-C 单指竖滑切周期（普通态，一甩一档）。
     public var onVerticalSwipe: ((SwipeDirection) -> Void)?
+    /// D1.6.2 方案 4 实时竖滑跟手回调（`.updated` / `.ended` / `.cancelled`）。
+    public var onVerticalDrag: ((VerticalDragEmission) -> Void)?
+    /// D1.6.2 查询是否开启交互实时拖拽；默认读取 `PeriodSwipeLabPreferences.isInteractiveDragEnabled()`。
+    public var isInteractiveVerticalDragEnabled: (() -> Bool)?
     /// RFC-C 十字光标模式：crosshairMode 下单指拖动移动光标的绝对触点。
     public var onCrosshairMove: ((CGPoint) -> Void)?
     /// RFC-C 十字光标模式下单指点击 → 退出。
@@ -169,11 +173,15 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         // 读单指识别器当前累积，结算时补末段残量（R13 finding-2 不丢接管前位移）。
         // 注意顺序：translation 必须在下方 isEnabled toggle 取消识别器之前读取（此处为 toggle 前，cumulative 为实时有效值）。
         let cumulative = singlePanRecognizer?.translation(in: view) ?? .zero
+        let interactiveEnabled = isInteractiveVerticalDragEnabled?()
+            ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
         let step = singlePanSupersede(lifecycle: singlePanLifecycle, cumulative: cumulative,
-                                      lastTranslationX: lastSinglePanTranslationX)
+                                      lastTranslationX: lastSinglePanTranslationX,
+                                      enableInteractiveVerticalDrag: interactiveEnabled)
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
+        if let drag = step.verticalDrag { onVerticalDrag?(drag) }
         if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
     }
 
@@ -259,15 +267,21 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         if ph == .began {
             lastVerticalSwipeVelocityY = 0
         }
+        let interactiveEnabled = isInteractiveVerticalDragEnabled?()
+            ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
         let step = singlePanStep(phase: ph,
                                  cumulative: translation,
                                  velocityX: velocityX,
                                  velocityY: velocityY,
                                  lifecycle: singlePanLifecycle,
-                                 lastTranslationX: lastSinglePanTranslationX)
+                                 lastTranslationX: lastSinglePanTranslationX,
+                                 enableInteractiveVerticalDrag: interactiveEnabled)
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
+        if let drag = step.verticalDrag {
+            onVerticalDrag?(drag)
+        }
         if let dir = step.periodSwipe {
             lastVerticalSwipeVelocityY = velocityY
             onVerticalSwipe?(dir)

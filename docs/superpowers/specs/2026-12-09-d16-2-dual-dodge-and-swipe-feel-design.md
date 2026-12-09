@@ -213,7 +213,7 @@ D1.6.2 将跨文件签名 `onDrawingTouchPoint` 升级为 `((PanelId, CGPoint, C
    - 向 `PeriodConveyorStripSpec`、`PeriodBoundaryBounceSpec`、`PeriodConveyorHorizontalDualStripSpec`、`PeriodConveyorHorizontalDualBounceSpec`（以及控制器执行方法）**仅以带默认值 `.baseline` 的扩展形式注入 `animationProfile`**，完整保留所有现网公开签名与默认常数值。
 2. **弹簧提交动画（`CASpringAnimation`）**：
    - 在 `PeriodConveyorHostView.commitSlideAnimation(...)` 中，当 `timingMode` 为 `.spring(mass, dampingRatio, targetDuration, maxNormalizedVelocity)` 时构造 `CASpringAnimation(keyPath: "transform.translation.y")`：
-     - 按 2% 稳定判据推导无阻尼自然角频率：`ω0 = 4.0 / (dampingRatio * max(targetDuration, 0.12))`，进而解析 `stiffness = mass * ω0^2`、`damping = 2.0 * dampingRatio * sqrt(stiffness * mass)`（在 `targetDuration = 0.39s, ζ = 0.92` 下 `settlingDuration` 稳定落在 `~0.38s–0.41s`）；
+     - 按 CoreAnimation 亚像素稳定判据推导无阻尼自然角频率：`ω0 = 8.0 / (dampingRatio * max(targetDuration, 0.12))`，进而解析 `stiffness = mass * ω0^2`、`damping = 2.0 * dampingRatio * sqrt(stiffness * mass)`（在 `targetDuration = 0.39s, ζ = 0.92` 下 `settlingDuration` 稳定落在 `~0.39s–0.40s`）；
      - 将手势垂直速度 `velocityY` 归一化除以位移距离并限幅到 `[-maxNormalizedVelocity, maxNormalizedVelocity]` 作为 `animation.initialVelocity`；
      - `CASpringAnimation` 继承自 `CABasicAnimation`，既具备真实物理阻尼弹簧落位，又自然兼容既有 `animation(forKey: "periodConveyorSlide") as? CABasicAnimation` 验证契约。
 3. **微视差层叠（Scheme 5 渲染结构）**：

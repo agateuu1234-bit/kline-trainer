@@ -57,8 +57,10 @@ public enum RenderStateBuilder {
     public static func make(engine: TrainingEngine, panel: PanelId, bounds: CGRect,
                             crosshair: CGPoint? = nil,
                             topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
-                            maxVisibleSubCharts: Int? = nil) -> KLineRenderState {
-        let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
+                            maxVisibleSubCharts: Int? = nil,
+                            panelStateOverride: PanelViewState? = nil,
+                            previewPanelPeriods: (upper: Period, lower: Period)? = nil) -> KLineRenderState {
+        let panelState = panelStateOverride ?? ((panel == .upper) ? engine.upperPanel : engine.lowerPanel)
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
         let tick = engine.tick.globalTickIndex
@@ -90,21 +92,24 @@ public enum RenderStateBuilder {
             fallback: -0.001...0.001)
         // review-redesign Task 3 / Task 10 的渐显与双层叠加语义**原样保留**，只是判据搬进了
         // `visibleDrawings`（D40 单一真相，1b-i PR-3）——渲染方从此原样消费，不再内联过滤。
+        let isPreview = panelStateOverride != nil
         let layered = visibleDrawingsWithLayers(
             engine: engine,
             panel: panel,
             tick: tick,
-            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals
+            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals,
+            upperPeriodOverride: previewPanelPeriods?.upper,
+            lowerPeriodOverride: previewPanelPeriods?.lower
         )
         let visible = layered.entries.map(\.drawing)
         let ghostDrawingIDs = layered.ghostDrawingIDs
-        let pendingAnchors = visiblePendingAnchors(engine: engine, panel: panel)
+        let pendingAnchors = isPreview ? [] : visiblePendingAnchors(engine: engine, panel: panel)
         let pendingStyle = pendingAnchors.isEmpty
             ? DrawingDefaultStyle()
             : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)
         let resolvedMarkers = resolveMarkers(engine: engine, candles: candles, atomic: atomic, tick: tick, slice: slice)
-        let selectedDrawingID = engine.drawingSession.selectedPanel == panel
-            ? engine.drawingSession.selectedDrawingID : nil
+        let selectedDrawingID = isPreview ? nil : (engine.drawingSession.selectedPanel == panel
+            ? engine.drawingSession.selectedDrawingID : nil)
         let selectedDrawingIsReadOnly = selectedDrawingID != nil
             && engine.flow.mode == .review
             && engine.drawingSession.selectedLayer == .original
@@ -144,9 +149,9 @@ public enum RenderStateBuilder {
             return engine.drawingSession.selectedNodeIndex
         }()
         let timeRulerDays = resolveTimeRulerDays(visible: visible, period: panelState.period, candles: candles)
-        let nodelessPreview = makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
+        let nodelessPreview = isPreview ? nil : makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
         let editingTextDrawingID: DrawingID? = {
-            guard let edit = engine.drawingSession.activeTextEdit,
+            guard !isPreview, let edit = engine.drawingSession.activeTextEdit,
                   edit.panel == panel,
                   case .editing(let id, _) = edit.kind,
                   visible.contains(where: { $0.id == id && $0.period == panelState.period })
@@ -312,18 +317,22 @@ public enum RenderStateBuilder {
         engine: TrainingEngine,
         panel: PanelId,
         tick: Int,
-        revealingHiddenOriginals: Bool = false
+        revealingHiddenOriginals: Bool = false,
+        upperPeriodOverride: Period? = nil,
+        lowerPeriodOverride: Period? = nil
     ) -> (entries: [(drawing: DrawingObject, layer: DrawingLayer)], ghostDrawingIDs: Set<DrawingID>) {
         let isReview = (engine.flow.mode == .review)
         let hiddenOriginals: Set<DrawingID> = isReview ? Set(engine.loadedReviewHiddenIds) : []
         var ghostIDs: Set<DrawingID> = []
+        let resolvedUpper = upperPeriodOverride ?? engine.upperPanel.period
+        let resolvedLower = lowerPeriodOverride ?? engine.lowerPanel.period
         let candidates: [(drawing: DrawingObject, layer: DrawingLayer)] =
             engine.drawings.map { ($0, DrawingLayer.original) }
             + (isReview ? engine.reviewDrawings.map { ($0, DrawingLayer.review) } : [])
         let filtered = candidates.filter { entry in
             let drawing = entry.drawing
             guard belongsToPanel(drawing, panel: panel,
-                                 upperPeriod: engine.upperPanel.period, lowerPeriod: engine.lowerPanel.period),
+                                 upperPeriod: resolvedUpper, lowerPeriod: resolvedLower),
                   drawing.revealTick <= tick,
                   DrawingToolRegistry.tools[drawing.toolType] != nil else {
                 return false

@@ -167,6 +167,18 @@ public final class KLineView: UIView {
 
     /// Wave 3 修 #2：bounds 真正变化时（首帧 .zero→有效尺寸、旋转/resize）回调 Coordinator 重算 renderState。
     /// 仅 bounds 改变才触发（去重，避免重复 make）；回调内只改 renderState（didSet→setNeedsDisplay，不再触发 layout，无环）。
+    public private(set) var hasPendingDisplay: Bool = false
+
+    public override func setNeedsDisplay() {
+        hasPendingDisplay = true
+        super.setNeedsDisplay()
+    }
+
+    public override func setNeedsDisplay(_ rect: CGRect) {
+        hasPendingDisplay = true
+        super.setNeedsDisplay(rect)
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds != lastLaidOutBounds else { return }
@@ -196,6 +208,7 @@ public final class KLineView: UIView {
         let drawToken = RenderSignposter.beginDraw(panel: panel)
         defer { RenderSignposter.end(drawToken) }
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        defer { hasPendingDisplay = false }
         let scale = traitCollection.displayScale
         let scheme = resolvedColorScheme
         let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)

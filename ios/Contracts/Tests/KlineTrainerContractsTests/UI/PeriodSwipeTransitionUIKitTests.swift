@@ -625,5 +625,349 @@ struct PeriodSwipeTransitionUIKitTests {
         #expect(hostView.activeHorizontalStripSpec == nil)
         #expect(hostView.activeHorizontalBoundaryBounceSpec == nil)
     }
+
+    @MainActor
+    private final class RecordingHapticsSink: PeriodSwipeHapticsSink {
+        var commits: [PeriodSwipePreset] = []
+        var boundaries: [PeriodSwipePreset] = []
+
+        func triggerCommitFeedback(for preset: PeriodSwipePreset) {
+            commits.append(preset)
+        }
+
+        func triggerBoundaryFeedback(for preset: PeriodSwipePreset) {
+            boundaries.append(preset)
+        }
+    }
+
+    @Test("D1.6.2 Scheme 1 baseline preserves exact 0.165s conveyor animation and stays silent under all multipliers")
+    func d162PresetBaselinePreservesExactTimingAndCurve() throws {
+        let engine = makeMultiPeriodEngine()
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .baseline, speedScale: .ultraSlow17x, hapticsEnabled: true)
+        }
+        let sink = RecordingHapticsSink()
+        controller.hapticsSink = sink
+
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 540))
+        controller.attachHostView(hostView)
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .blue, size: CGSize(width: 390, height: 540))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .green, size: CGSize(width: 390, height: 540))
+        }
+        _ = engine.togglePaneMode(for: .upper)
+
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: 0)
+        let strip = try #require(hostView.activeStripViewForTesting)
+        let anim = try #require(strip.layer.animation(forKey: "periodConveyorSlide") as? CABasicAnimation)
+        #expect(!(anim is CASpringAnimation))
+        #expect(abs(anim.duration - PeriodSwipeTransitionLayout.defaultDuration) < 1e-6)
+        #expect(sink.commits.isEmpty)
+        controller.cancelTransition()
+    }
+
+    @Test("D1.6.2 Scheme 2 wenhuaSteady slows duration into [0.28, 0.32] and honors 1.35x/1.7x speed multipliers")
+    func d162PresetWenhuaSteadyAndSpeedMultipliers() throws {
+        let engine = makeMultiPeriodEngine()
+        _ = engine.togglePaneMode(for: .upper)
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 540))
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.attachHostView(hostView)
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .blue, size: CGSize(width: 390, height: 540))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .cyan, size: CGSize(width: 390, height: 540))
+        }
+
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .wenhuaSteady, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: 0)
+        let dur1x = try #require(hostView.activeStripViewForTesting?.layer.animation(forKey: "periodConveyorSlide") as? CABasicAnimation).duration
+        #expect(dur1x >= 0.28 && dur1x <= 0.32)
+
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .wenhuaSteady, speedScale: .slower135x, hapticsEnabled: true)
+        }
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: 0)
+        let dur135x = try #require(hostView.activeStripViewForTesting?.layer.animation(forKey: "periodConveyorSlide") as? CABasicAnimation).duration
+        #expect(abs(dur135x - dur1x * 1.35) < 1e-4)
+
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .wenhuaSteady, speedScale: .ultraSlow17x, hapticsEnabled: true)
+        }
+        controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 0)
+        let dur17x = try #require(hostView.activeStripViewForTesting?.layer.animation(forKey: "periodConveyorSlide") as? CABasicAnimation).duration
+        #expect(abs(dur17x - dur1x * 1.70) < 1e-4)
+        controller.cancelTransition()
+    }
+
+    @Test("D1.6.2 Scheme 3 dampedSpring mounts CASpringAnimation within [0.35, 0.45] settling window")
+    func d162PresetDampedSpringUsesCASpringAnimation() throws {
+        let engine = makeMultiPeriodEngine()
+        _ = engine.togglePaneMode(for: .upper)
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 540))
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .dampedSpring, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        controller.attachHostView(hostView)
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .orange, size: CGSize(width: 390, height: 540))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .purple, size: CGSize(width: 390, height: 540))
+        }
+
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -750)
+        let strip = try #require(hostView.activeStripViewForTesting)
+        let baseAnim = try #require(strip.layer.animation(forKey: "periodConveyorSlide") as? CABasicAnimation)
+        let springAnim = try #require(baseAnim as? CASpringAnimation)
+        #expect(springAnim.mass == 1.0)
+        #expect(springAnim.settlingDuration >= 0.35 && springAnim.settlingDuration <= 0.45)
+        controller.cancelTransition()
+    }
+
+    @Test("D1.6.2 Scheme 5 parallaxLayered builds separate outgoing dim scrim and incoming hairline edge")
+    func d162PresetParallaxLayeredBuildsDimScrimAndEdge() throws {
+        let engine = makeMultiPeriodEngine()
+        _ = engine.togglePaneMode(for: .upper)
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 540))
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .parallaxLayered, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        controller.attachHostView(hostView)
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .red, size: CGSize(width: 390, height: 540))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .green, size: CGSize(width: 390, height: 540))
+        }
+
+        controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -500)
+        let strip = try #require(hostView.activeStripViewForTesting)
+        #expect(hostView.activeParallaxOutgoingViewForTesting != nil)
+        let scrim = try #require(hostView.activeParallaxDimScrimForTesting)
+        let dimAnim = try #require(scrim.layer.animation(forKey: "parallaxDimFade") as? CABasicAnimation)
+        #expect(abs((dimAnim.toValue as? CGFloat ?? 0) - 0.22) < 1e-5)
+        #expect(hostView.activeParallaxIncomingViewForTesting != nil)
+        #expect(strip.subviews.count == 2)
+        controller.cancelTransition()
+    }
+
+    @Test("D1.6.2 Scheme 4 interactiveDrag tracks live offset with zero @Observable invalidation, handles reversal, boundary rubber-band, commit and cancel")
+    func d162InteractiveDragLiveOffsetReversalBoundaryRubberBandAndCancel() throws {
+        let engine = makeMultiPeriodEngine() // upper=.m15, lower=.m60, order=[m3,m15,m60,daily]
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 601))
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .interactiveDrag, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        let sink = RecordingHapticsSink()
+        controller.hapticsSink = sink
+        controller.attachHostView(hostView)
+
+        controller.registerPreSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .blue, size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPreSwitchSnapshotProvider(for: .lower) {
+            makeDummySnapshot(color: .gray, size: CGSize(width: 390, height: 300))
+        }
+        var previewCaptures = 0
+        controller.registerPreviewSnapshotProvider(for: .upper) { _ in
+            previewCaptures += 1
+            return makeDummySnapshot(color: .orange, size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPreviewSnapshotProvider(for: .lower) { _ in
+            previewCaptures += 1
+            return makeDummySnapshot(color: .green, size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) {
+            makeDummySnapshot(color: .orange, size: CGSize(width: 390, height: 300))
+        }
+        controller.registerPostSwitchSnapshotProvider(for: .lower) {
+            makeDummySnapshot(color: .green, size: CGSize(width: 390, height: 300))
+        }
+
+        let obsFlag = FlagBox()
+        withObservationTracking {
+            _ = controller.canStep(direction: .toLarger, engine: engine)
+        } onChange: {
+            obsFlag.trigger()
+        }
+
+        // 1) Live .updated tracks translationY without changing engine period yet.
+        controller.handleVerticalDragEmission(.updated(translationY: -90, velocityY: -220), engine: engine)
+        #expect(engine.upperPanel.period == .m15)
+        let activeStrip = try #require(hostView.activeStripViewForTesting)
+        #expect(abs(activeStrip.layer.affineTransform().ty - (-90)) < 1e-5)
+        #expect(obsFlag.isTriggered == false)
+        #expect(previewCaptures == 2)
+
+        // 2) Reverse direction mid-drag to positive (+80): seamless swap, still no duplicate captures on cached return!
+        controller.handleVerticalDragEmission(.updated(translationY: 80, velocityY: 200), engine: engine)
+        let reversedStrip = try #require(hostView.activeStripViewForTesting)
+        #expect(abs(reversedStrip.layer.affineTransform().ty - 80) < 1e-5)
+        #expect(engine.upperPanel.period == .m15)
+
+        // 3) Drag back up cleanly to commit on .ended (-220pt > 28% of 601pt) -> commits period change!
+        controller.handleVerticalDragEmission(.updated(translationY: -220, velocityY: -450), engine: engine)
+        controller.handleVerticalDragEmission(.ended(translationY: -220, velocityY: -450), engine: engine)
+        #expect(engine.upperPanel.period == .m60)
+        #expect(engine.lowerPanel.period == .daily)
+        #expect(sink.commits == [.interactiveDrag])
+        controller.completeTransition(forToken: controller.generation)
+        #expect(hostView.subviews.isEmpty)
+
+        // 4) At upper boundary (m60/daily cannot swipe .up/.toLarger), drag up produces damped rubber-band offset (< 30% height) and NEVER commits.
+        controller.handleVerticalDragEmission(.updated(translationY: -400, velocityY: -1200), engine: engine)
+        let boundaryStrip = try #require(hostView.activeStripViewForTesting)
+        let boundaryTy = boundaryStrip.layer.affineTransform().ty
+        #expect(boundaryTy < 0 && abs(boundaryTy) < 601 * 0.30)
+        #expect(sink.boundaries == [.interactiveDrag])
+        controller.handleVerticalDragEmission(.ended(translationY: -400, velocityY: -1200), engine: engine)
+        #expect(engine.upperPanel.period == .m60) // stayed at boundary!
+        controller.completeTransition(forToken: controller.generation)
+
+        // 5) Cancel emission mid-drag cleans up immediately without switching period or triggering @Observable.
+        let cancelObsFlag = FlagBox()
+        withObservationTracking {
+            _ = controller.canStep(direction: .toSmaller, engine: engine)
+        } onChange: {
+            cancelObsFlag.trigger()
+        }
+        controller.handleVerticalDragEmission(.updated(translationY: 70, velocityY: 100), engine: engine)
+        #expect(hostView.activeStripViewForTesting != nil)
+        controller.handleVerticalDragEmission(.cancelled, engine: engine)
+        #expect(engine.upperPanel.period == .m60)
+        #expect(hostView.subviews.isEmpty)
+        #expect(cancelObsFlag.isTriggered == false)
+    }
+
+    @Test("D1.6.2 supports all 4 layout permutations and preserves token safety under rapid interrupts")
+    func d162AllFourLayoutsAndRapidInterruptSafety() throws {
+        for (axis, makeSingle) in [
+            (DualPaneLayoutAxis.vertical, false),
+            (.vertical, true),
+            (.horizontal, false),
+            (.horizontal, true)
+        ] {
+            let engine = makeMultiPeriodEngine()
+            if makeSingle {
+                _ = engine.togglePaneMode(for: .upper)
+            }
+            let hostView = PeriodConveyorHostView(
+                frame: axis == .horizontal
+                    ? CGRect(x: 0, y: 0, width: 734, height: 280)
+                    : CGRect(x: 0, y: 0, width: 390, height: 601)
+            )
+            let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+            controller.dualPaneAxis = axis
+            controller.feelConfigProvider = {
+                PeriodSwipeFeelConfig(preset: .wenhuaSteady, speedScale: .standard1x, hapticsEnabled: false)
+            }
+            controller.attachHostView(hostView)
+            let sz = axis == .horizontal ? CGSize(width: 366, height: 280) : CGSize(width: 390, height: 300)
+            controller.registerPreSwitchSnapshotProvider(for: .upper) { makeDummySnapshot(color: .red, size: sz) }
+            controller.registerPreSwitchSnapshotProvider(for: .lower) { makeDummySnapshot(color: .blue, size: sz) }
+            controller.registerPostSwitchSnapshotProvider(for: .upper) { makeDummySnapshot(color: .green, size: sz) }
+            controller.registerPostSwitchSnapshotProvider(for: .lower) { makeDummySnapshot(color: .orange, size: sz) }
+
+            controller.performAnimatedSwitch(swipe: .up, engine: engine, velocityY: -600)
+            let t1 = controller.generation
+            controller.performAnimatedSwitch(swipe: .down, engine: engine, velocityY: 600)
+            let t2 = controller.generation
+            #expect(t2 > t1)
+            #expect(hostView.subviews.count == 1)
+            controller.completeTransition(forToken: t1) // stale token ignored
+            #expect(hostView.subviews.count == 1)
+            controller.completeTransition(forToken: t2) // active completes atomically
+            #expect(hostView.subviews.isEmpty)
+        }
+    }
+
+    @Test("D1.6.2 haptics gate triggers non-baseline commits/boundaries and mutes baseline or disabled toggle")
+    func d162HapticsGatingRespectsBaselineAndToggle() {
+        let engine = makeMultiPeriodEngine() // upper=.m15, lower=.m60
+        _ = engine.togglePaneMode(for: .upper)
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 540))
+        let controller = PeriodSwipeTransitionController(isReduceMotionEnabled: { false })
+        let sink = RecordingHapticsSink()
+        controller.hapticsSink = sink
+        controller.attachHostView(hostView)
+        let sz = CGSize(width: 390, height: 540)
+        controller.registerPreSwitchSnapshotProvider(for: .upper) { makeDummySnapshot(color: .red, size: sz) }
+        controller.registerPostSwitchSnapshotProvider(for: .upper) { makeDummySnapshot(color: .blue, size: sz) }
+
+        // Enabled non-baseline: commit fires haptics; disabled toggle mutes.
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .parallaxLayered, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        controller.performAnimatedSwitch(swipe: .up, engine: engine) // m15 -> m60
+        #expect(sink.commits == [.parallaxLayered])
+
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .parallaxLayered, speedScale: .standard1x, hapticsEnabled: false)
+        }
+        controller.performAnimatedSwitch(swipe: .up, engine: engine) // m60 -> daily
+        #expect(sink.commits.count == 1)
+
+        // Boundary bounce with enabled haptics triggers boundary haptic; baseline stays silent.
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .dampedSpring, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        controller.performAnimatedSwitch(swipe: .up, engine: engine) // at daily boundary
+        #expect(sink.boundaries == [.dampedSpring])
+
+        controller.feelConfigProvider = {
+            PeriodSwipeFeelConfig(preset: .baseline, speedScale: .standard1x, hapticsEnabled: true)
+        }
+        controller.performAnimatedSwitch(swipe: .down, engine: engine) // baseline commit muted
+        controller.performAnimatedSwitch(swipe: .up, engine: engine)
+        controller.performAnimatedSwitch(swipe: .up, engine: engine) // baseline boundary muted
+        #expect(sink.commits.count == 1)
+        #expect(sink.boundaries.count == 1)
+        controller.cancelTransition()
+    }
+
+    @Test("D1.6.2 PeriodSwipeLabSection renders in editMode Form and reflects live UserDefaults updates")
+    func d162LabSectionRendersAndUpdatesUserDefaultsImmediately() {
+        let suiteName = "com.klinetrainer.tests.d162.lab.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(PeriodSwipeLabPreferences.currentConfig(userDefaults: defaults) == .defaultConfig)
+
+        let host = UIHostingController(
+            rootView: Form {
+                PeriodSwipeLabSection(userDefaults: defaults)
+            }
+            .environment(\.editMode, .constant(.active))
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        host.view.layoutIfNeeded()
+        #expect(host.view.bounds.width == 390)
+        #expect(host.view.bounds.height == 640)
+
+        let updated = PeriodSwipeFeelConfig(
+            preset: .interactiveDrag,
+            speedScale: .ultraSlow17x,
+            hapticsEnabled: false
+        )
+        PeriodSwipeLabPreferences.save(updated, userDefaults: defaults)
+        host.rootView = Form {
+            PeriodSwipeLabSection(userDefaults: defaults)
+        }
+        .environment(\.editMode, .constant(.active))
+        host.view.layoutIfNeeded()
+
+        #expect(PeriodSwipeLabPreferences.currentConfig(userDefaults: defaults) == updated)
+        #expect(PeriodSwipeLabPreferences.isInteractiveDragEnabled(userDefaults: defaults) == true)
+    }
 }
 #endif

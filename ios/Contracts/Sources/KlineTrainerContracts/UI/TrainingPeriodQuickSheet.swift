@@ -93,6 +93,7 @@ public struct TrainingPeriodQuickSheet: View {
                 if !unavailablePeriods.isEmpty {
                     unavailableSection
                 }
+                PeriodSwipeLabSection()
             }
             .navigationTitle("本局周期设置")
             #if canImport(UIKit)
