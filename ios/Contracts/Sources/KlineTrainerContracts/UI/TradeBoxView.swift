@@ -6,15 +6,17 @@ import SwiftUI
 
 public struct TradeBoxView: View {
     private let content: TradeBoxContent
+    private let isCompactLandscape: Bool
     @State private var qty: Int
     @FocusState private var qtyFocused: Bool   // R-plan-23-1：失焦规范化数量
     private let onConfirm: (Int) -> Void
     private let onCancel: () -> Void
 
     public init(action: TradeAction, price: Double, cash: Double, holding: Int,
-                fees: FeeSnapshot, initialQty: Int,
+                fees: FeeSnapshot, initialQty: Int, isCompactLandscape: Bool = false,
                 onConfirm: @escaping (Int) -> Void, onCancel: @escaping () -> Void) {
         self._qty = State(initialValue: initialQty)
+        self.isCompactLandscape = isCompactLandscape
         self.content = TradeBoxContent(action: action, price: price, cash: cash,
                                        holding: holding, fees: fees, qty: initialQty)
         self.onConfirm = onConfirm
@@ -28,7 +30,16 @@ public struct TradeBoxView: View {
     }
     private var tint: Color { content.action == .buy ? .red : .green }
 
+    @ViewBuilder
     public var body: some View {
+        if isCompactLandscape {
+            compactLandscapeBody
+        } else {
+            portraitBody
+        }
+    }
+
+    private var portraitBody: some View {
         VStack(spacing: 10) {
             HStack {
                 Text(content.action == .buy ? "买入" : "卖出").foregroundStyle(tint).bold()
@@ -66,6 +77,54 @@ public struct TradeBoxView: View {
             .accessibilityLabel(live.confirmLabel)
         }
         .padding(12).background(.thinMaterial)
+    }
+
+    private var compactLandscapeBody: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Text(content.action == .buy ? "买入" : "卖出").font(.system(size: 13, weight: .bold)).foregroundStyle(tint)
+                Text("¥\(String(format: "%.2f", content.price))").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text("·").foregroundStyle(.secondary)
+                Text(live.limitLabel).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 4)
+                Text(live.estimateLabel).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                Button(action: onCancel) { Image(systemName: "xmark") }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .accessibilityLabel("关闭")
+            }
+            HStack(spacing: 6) {
+                Button("−100") { setQty(live.effectiveShares - TradeCalculator.shareLotSize) }
+                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("减100股")
+                TextField("数量", value: $qty, format: .number)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                    .textFieldStyle(.roundedBorder).accessibilityLabel("数量")
+                    .focused($qtyFocused)
+                    .onSubmit { qty = normalize(qty) }
+                    .onChange(of: qtyFocused) { _, focused in if !focused { qty = normalize(qty) } }
+                Button("+100") { setQty(live.effectiveShares + TradeCalculator.shareLotSize) }
+                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("加100股")
+                Button(action: { let s = live.effectiveShares; qty = s; onConfirm(s) }) {
+                    Text(live.confirmLabel).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small).tint(tint).disabled(!live.confirmEnabled)
+                .accessibilityLabel(live.confirmLabel)
+            }
+            HStack(spacing: 4) {
+                ForEach(Array(zip(PositionTier.allCases, live.tierLabels)), id: \.0) { tier, label in
+                    Button(label) { setQty(live.fillShares(tier)) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(label)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.thinMaterial)
     }
 
     // R-plan-23-1：把任意原始数量规范化为有效下单股数（lot-floor + clamp [0,limit]，含 D7 清仓例外），

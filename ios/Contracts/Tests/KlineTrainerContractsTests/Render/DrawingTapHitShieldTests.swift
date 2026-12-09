@@ -128,7 +128,7 @@ struct DrawingTapHitShieldTests {
         // 切片2 Task4：alignment 随 stylePanelPosition 切（.top/.bottom），旧的固定 ".bottom" 字面量已消失。
         // D1：几何交集与偏移已下沉到 DrawingShieldGeometry，ChartPanelsContainer 委派给它。
         let shieldGeo = try readSource("Drawing/DrawingShieldGeometry.swift")
-        for marker in [".overlay(alignment: stylePanelPosition == .top ? .top : .bottom)", "DrawingStylePanel(", "DrawingShieldFrameKey",
+        for marker in [".overlay(alignment: stylePanelOverlayAlignment)", "stylePanelPosition == .top ? .top : .bottom", "DrawingStylePanel(", "DrawingShieldFrameKey",
                        "DrawingUpperPanelFrameKey", "DrawingLowerPanelFrameKey", "DrawingShieldGeometry.resolveStyleShields("] {
             #expect(containerBody.contains(marker))
         }
@@ -868,10 +868,13 @@ extension DrawingTapHitShieldTests {
         let tv = try readSource("UI/TrainingView.swift")
         #expect(tv.contains(".task(id: stylePanelPosition) { refreshShields() }"),
                 "缺 .task(id: stylePanelPosition) —— 几何不变时切上/下半区会永久卡 .pending")
+        #expect(tv.contains(".task(id: landscapeStylePanelSide) { refreshShields() }"),
+                "缺 .task(id: landscapeStylePanelSide) —— 几何不变时切横屏左右半区会永久卡 .pending")
         #expect(tv.contains(".task(id: stylePanelVisible) { refreshShields() }"),
                 "缺 .task(id: stylePanelVisible) —— 几何不变时切面板可见性会永久卡 .pending")
-        #expect(tv.contains(".id(stylePanelPosition)"),
-                "缺 .id(stylePanelPosition) —— GeometryReader 仅原点改变时可能不重测导致旧半区残留盾")
+        #expect(tv.contains(".id(stylePanelShieldIdentity)")
+                && tv.contains("isCompactLandscape ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)"),
+                "缺 .id(stylePanelShieldIdentity) —— GeometryReader 仅原点改变时可能不重测导致旧半区残留盾")
         #expect(tv.contains(".onGeometryChange(for: CGRect.self)"),
                 "缺 .onGeometryChange(for: CGRect.self) —— 样式面板在 chart 坐标系内平移未触发盾重算")
     }
@@ -997,6 +1000,50 @@ extension DrawingTapHitShieldTests {
         #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .cycle) == true)
         #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .fib) == true)
         #expect(DrawingStyleAvailability.hasAnyEnabledLabelMode(for: .timeRuler) == false)
+    }
+
+    @Test("D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结束放大镜后恢复屏蔽盾")
+    @MainActor
+    func loupeSuppressionClearsAndRestoresShield() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 734, height: 280)
+        )
+        _ = engine.togglePaneMode(for: .lower)
+
+        func makeContainer(suppressed: Bool) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: .bottom,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .trend,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                dualPaneAxis: .horizontal,
+                isCompactLandscape: true,
+                landscapeStylePanelSide: .trailing,
+                suppressStylePanelForLoupe: suppressed,
+                upperPanel: { Color.clear.frame(width: 734, height: 280) },
+                lowerPanel: { Color.clear.frame(width: 734, height: 280) }
+            )
+            .frame(width: 734)
+        }
+
+        // 未被放大镜抑制时：下面板存在 .rect 屏蔽盾
+        renderAndConverge(makeContainer(suppressed: false))
+        #expect(shieldRectOf(engine, 1) != nil)
+
+        // 放大镜活跃抑制面板期间：清空屏蔽盾，无隐形拦截区
+        renderAndConverge(makeContainer(suppressed: true))
+        #expect(engine.drawingSession.shield.isEmpty)
+
+        // 退出放大镜后：重新恢复 .rect 屏蔽盾
+        renderAndConverge(makeContainer(suppressed: false))
+        #expect(shieldRectOf(engine, 1) != nil)
     }
 }
 #endif

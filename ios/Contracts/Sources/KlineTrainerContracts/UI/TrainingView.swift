@@ -67,6 +67,13 @@ public struct TrainingView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @AppStorage("klineTrainer.landscapeHandedness") private var landscapeHandednessRaw: String = LandscapeHandedness.rightHanded.rawValue
+    @State private var viewportSize: CGSize = .zero
+    @State private var rootSafeAreaInsets = EdgeInsets()
+    @State private var windowHorizontalSafeArea: LandscapeHorizontalInsets = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
+    @State private var landscapeIslandEdge: LandscapeDynamicIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
     @State private var didFinalize = false
     @State internal var finalizeFailed = false
     @State internal var finalizing = false      // R1-H2：in-flight 门，阻重试双击/并发 finalize Task
@@ -76,6 +83,7 @@ public struct TrainingView: View {
     // 1a-iii 切片2 Task3：常驻样式面板替代长按卡片；面板上/下半区位置（Task4 已接 ⇅ 真行为——onTogglePosition
     // 在 .top/.bottom 间切换，DrawingStylePanel 据此镜像「参数/类型行」两大块顺序）。
     @State private var stylePanelPosition: DrawingStylePanelPosition = .bottom
+    @State private var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
     @State private var toast = ToastState()      // §B.1：latest-wins 调度核（host-tested）
     @State private var confirmingEnd = false
     @State private var confirmingDeleteDrawing = false      // 1b-i PR-4：🗑 的删除确认框
@@ -128,6 +136,63 @@ public struct TrainingView: View {
     }
 
     internal var engine: TrainingEngine { lifecycle.engine }
+
+    private var layoutConfig: TrainingLayoutConfiguration {
+        TrainingLayoutConfiguration.resolve(
+            containerSize: viewportSize,
+            isRegularWidthAndHeight: horizontalSizeClass == .regular && verticalSizeClass == .regular
+        )
+    }
+
+    private var landscapeHandedness: LandscapeHandedness {
+        LandscapeHandedness(rawValue: landscapeHandednessRaw) ?? .rightHanded
+    }
+
+    private var effectiveSafeLeading: CGFloat {
+        max(rootSafeAreaInsets.leading, windowHorizontalSafeArea.leading)
+    }
+
+    private var effectiveSafeTrailing: CGFloat {
+        max(rootSafeAreaInsets.trailing, windowHorizontalSafeArea.trailing)
+    }
+
+    private var horizontalSafeLeading: CGFloat {
+        layoutConfig.isCompactLandscape ? effectiveSafeLeading : 0
+    }
+
+    private var horizontalSafeTrailing: CGFloat {
+        layoutConfig.isCompactLandscape ? effectiveSafeTrailing : 0
+    }
+
+    private var chartHorizontalInsets: LandscapeHorizontalInsets {
+        TrainingLayoutConfiguration.chartHorizontalInsets(
+            isCompactLandscape: layoutConfig.isCompactLandscape,
+            safeLeading: effectiveSafeLeading,
+            safeTrailing: effectiveSafeTrailing,
+            islandEdge: landscapeIslandEdge
+        )
+    }
+
+    private func refreshLandscapeIslandEdge() {
+        landscapeIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
+        windowHorizontalSafeArea = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
+    }
+
+    private func handleSinglePaneDrawingTouch(at point: CGPoint, panelWidth: CGFloat) {
+        guard layoutConfig.isCompactLandscape,
+              case .single = engine.paneMode,
+              engine.drawingSession.drawingModeActive else {
+            return
+        }
+        let nextSide = DrawingStylePanelLayout.autoDodgedDockSide(
+            touchXInContainer: point.x,
+            containerWidth: panelWidth,
+            currentSide: landscapeStylePanelSide
+        )
+        if nextSide != landscapeStylePanelSide {
+            landscapeStylePanelSide = nextSide
+        }
+    }
     private var activePanel: PanelId { engine.activePanel }
     private var activePanelBinding: Binding<PanelId> {
         Binding(get: { engine.activePanel }, set: { engine.setActivePanel($0) })
@@ -353,12 +418,24 @@ public struct TrainingView: View {
     private var trainingObservedContent: some View {
         trainingStackWithOverlays
         .onAppear {
+            periodSwipeController.dualPaneAxis = layoutConfig.dualPaneAxis
+            refreshLandscapeIslandEdge()
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
             // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
             if engine.flow.mode == .review && lifecycle.coordinator.pendingReviewCorruptToast {
                 presentToast("复盘存档损坏已清除，可重新复盘保存")
                 lifecycle.coordinator.clearPendingReviewCorruptToast()
             }
+        }
+        .onChange(of: layoutConfig.dualPaneAxis) { _, newAxis in
+            periodSwipeController.dualPaneAxis = newAxis
+            refreshLandscapeIslandEdge()
+        }
+        .onChange(of: layoutConfig.isCompactLandscape) { _, _ in
+            periodSwipeController.cancelTransition()
+            drawingSettingsPresented = false
+            refreshLandscapeIslandEdge()
+            syncPanelShields()
         }
         .onChange(of: activePanel) { _, _ in
             // RFC-B(codex R1-medium 修)：切分段钮(下单目标 panel)即清掉打开的买卖档位条——
@@ -399,6 +476,9 @@ public struct TrainingView: View {
         .onChange(of: stylePanelPosition) { _, _ in
             syncPanelShields()
         }
+        .onChange(of: landscapeStylePanelSide) { _, _ in
+            syncPanelShields()
+        }
         .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
             drawingSettingsPresented = false
             syncPanelShields()
@@ -437,6 +517,9 @@ public struct TrainingView: View {
             tradeStrip = nil
             lifecycle.autosave(immediate: false)
         }
+        .onChange(of: viewportSize) { _, _ in
+            refreshLandscapeIslandEdge()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .active:
@@ -472,6 +555,14 @@ public struct TrainingView: View {
                 presentToast(e.userMessage)
             }
         }
+        #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            refreshLandscapeIslandEdge()
+            DispatchQueue.main.async {
+                refreshLandscapeIslandEdge()
+            }
+        }
+        #endif
         // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
         // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
         .onDisappear {
@@ -482,13 +573,30 @@ public struct TrainingView: View {
     }
 
     private var trainingStackWithOverlays: some View {
-        VStack(spacing: 0) {
-            topBar
-            chartPanels
-            bottomBarContent
+        ZStack {
+            Color.clear
+                .onGeometryChange(for: EdgeInsets.self) { proxy in
+                    proxy.safeAreaInsets
+                } action: { newInsets in
+                    rootSafeAreaInsets = newInsets
+                }
+                .ignoresSafeArea(.container, edges: .horizontal)
+                .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                topBar
+                chartPanels
+                bottomBarContent
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? .horizontal : [])
+            .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            viewportSize = newSize
+        }
         .sheet(isPresented: $showsIndicatorSheet) {
             TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
         }
@@ -513,7 +621,9 @@ public struct TrainingView: View {
                         onCancel: { DrawingEditRouter.cancelPolylineDraft(engine: engine) },
                         onFinish: { DrawingEditRouter.finishPolylineDraft(engine: engine) },
                         onUndo: { DrawingEditRouter.undoPolylineAnchor(engine: engine) },
-                        onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) }
+                        onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) },
+                        horizontalSafeLeading: horizontalSafeLeading,
+                        horizontalSafeTrailing: horizontalSafeTrailing
                     )
                 } else {
                     DrawingBottomBar(typeRowExpanded: Binding(
@@ -577,7 +687,9 @@ public struct TrainingView: View {
                                      onToggleSettings: {
                                          _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
                                          drawingSettingsPresented.toggle()
-                                     })
+                                     },
+                                     horizontalSafeLeading: horizontalSafeLeading,
+                                     horizontalSafeTrailing: horizontalSafeTrailing)
                 }
             } else if showsTradeButtons {
                 TradeActionBar(
@@ -589,6 +701,13 @@ public struct TrainingView: View {
                     buyEnabled: engine.buyEnabled,
                     sellEnabled: engine.sellEnabled,
                     holdLabel: engine.position.shares > 0 ? "持有" : "观察",
+                    isCompactLandscape: layoutConfig.isCompactLandscape,
+                    landscapeHandedness: landscapeHandedness,
+                    onToggleLandscapeHandedness: {
+                        landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
+                    },
+                    horizontalSafeLeading: horizontalSafeLeading,
+                    horizontalSafeTrailing: horizontalSafeTrailing,
                     onBuy:  { tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
                     onSell: { tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
                     onHold: { engine.holdOrObserve(panel: activePanel) })
@@ -600,7 +719,14 @@ public struct TrainingView: View {
                                  upperPeriod: engine.upperPanel.period,
                                  lowerPeriod: engine.lowerPanel.period,
                                  activePanel: activePanelBinding,
-                                 paneMode: engine.paneMode) { action in
+                                 paneMode: engine.paneMode,
+                                 isCompactLandscape: layoutConfig.isCompactLandscape,
+                                 landscapeHandedness: landscapeHandedness,
+                                 onToggleLandscapeHandedness: {
+                                     landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
+                                 },
+                                 horizontalSafeLeading: horizontalSafeLeading,
+                                 horizontalSafeTrailing: horizontalSafeTrailing) { action in
                     switch action {
                     case .step:      engine.stepReviewForward(panel: activePanel)   // 逐根步进（Task 4 panel 重载）
                     case .jumpToEnd: engine.jumpToEnd()            // 快进到结尾（B2）
@@ -626,7 +752,8 @@ public struct TrainingView: View {
                     onSetSnapEnabled: { DrawingEditRouter.setSnapEnabled($0, engine: engine) },
                     onSetSnapTargets: { DrawingEditRouter.setSnapTargets($0, engine: engine) },
                     onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },
-                    onDismiss: { drawingSettingsPresented = false }
+                    onDismiss: { drawingSettingsPresented = false },
+                    isCompactLandscape: layoutConfig.isCompactLandscape
                 )
         }
     }
@@ -650,41 +777,102 @@ public struct TrainingView: View {
             returnRate: ledger?.returnRate ?? engine.returnRate,
             positionTier: ledger?.positionTier ?? engine.currentPositionTier,
             stockName: rec?.stockName, stockCode: rec?.stockCode)
-        return VStack(spacing: 6) {
-            HStack {
+        return Group {
+            if layoutConfig.isCompactLandscape {
+                TrainingCompactLandscapeTopBar(
+                    content: bar,
+                    colorScheme: colorScheme,
+                    showsDrawingShell: showsDrawingShell,
+                    isDrawingActive: isDrawingActive,
+                    showsTradeButtons: showsTradeButtons,
+                    isReview: isReview,
+                    showsManualRotationButton: layoutConfig.showsManualRotationButton,
+                    horizontalSafeLeading: horizontalSafeLeading,
+                    horizontalSafeTrailing: horizontalSafeTrailing,
+                    onBack: { handleTopBarBack(isReview: isReview) },
+                    onRotateToPortrait: {
+                        AppOrientationController.shared.toggleManualOrientation(isCurrentlyLandscape: true)
+                    },
+                    onOpenPeriodSheet: openPeriodSheet,
+                    onOpenIndicatorSheet: openIndicatorSheet,
+                    onToggleDrawing: { toggleDrawing() },
+                    onEndSession: { handleTopBarEnd(isReview: isReview) }
+                )
+            } else {
+                portraitTopBar(bar: bar, isReview: isReview)
+            }
+        }
+        .overlay(alignment: .bottom) { topBarDrawingEdgeOverlay }
+    }
+
+    private func handleTopBarBack(isReview: Bool) {
+        if isReview { performReviewEnd(.back); return }
+        performBackExit { backFailed = true }
+    }
+
+    private func openPeriodSheet() {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        showsIndicatorSheet = false
+        showsPeriodSheet = true
+    }
+
+    private func openIndicatorSheet() {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        showsPeriodSheet = false
+        showsIndicatorSheet = true
+    }
+
+    private func handleTopBarEnd(isReview: Bool) {
+        if showsTradeButtons {
+            confirmingEnd = true
+        } else if isReview {
+            if ReviewEndPrompt.shouldPrompt(netChanged: lifecycle.reviewNetChanged()) {
+                confirmingEndReview = true
+            } else {
+                performReviewEnd(.discard)
+            }
+        }
+    }
+
+    private func portraitTopBar(bar: TrainingTopBarContent, isReview: Bool) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
                 Button("返回") {
-                    // Task 13：review 走专用保存分支（失败进专用 alert，重试同动作——不误走 lifecycle.back()
-                    // 那是 review no-op saveProgress，会丢掉已 drain 的 saved）。
-                    if isReview { performReviewEnd(.back); return }
-                    performBackExit { backFailed = true }
+                    handleTopBarBack(isReview: isReview)
                 }
-                Spacer()
-                Text(bar.stockNameDisplay).font(.callout).foregroundStyle(.secondary)
-                Spacer()
+                if layoutConfig.showsManualRotationButton {
+                    Button("↻ 横屏") {
+                        AppOrientationController.shared.toggleManualOrientation(isCurrentlyLandscape: false)
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .accessibilityLabel("切换横屏")
+                    .accessibilityIdentifier("trainingOrientationToggleButton")
+                }
+                Spacer(minLength: 4)
+                Text(bar.stockNameDisplay)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: 4)
                 if !isDrawingActive {
-                    Button {
-                        tradeStrip = nil
-                        drawingSettingsPresented = false
-                        showsIndicatorSheet = false
-                        showsPeriodSheet = true
-                    } label: { Image(systemName: "clock") }
+                    Button(action: openPeriodSheet) { Image(systemName: "clock") }
                         .accessibilityLabel("本局周期")
                         .accessibilityIdentifier("trainingPeriodButton")
-                    Spacer().frame(width: 12)
-                    Button {
-                        tradeStrip = nil
-                        drawingSettingsPresented = false
-                        showsPeriodSheet = false
-                        showsIndicatorSheet = true
-                    } label: { Image(systemName: "chart.xyaxis.line") }
+                    Spacer().frame(width: 10)
+                    Button(action: openIndicatorSheet) { Image(systemName: "chart.xyaxis.line") }
                         .accessibilityLabel("指标")
                         .accessibilityIdentifier("trainingIndicatorButton")
-                    Spacer().frame(width: showsDrawingShell ? 14 : 20)
+                    Spacer().frame(width: showsDrawingShell ? 12 : 18)
                 }
                 if showsDrawingShell && !isDrawingActive {
                     Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
                         .accessibilityLabel("画图")
-                    Spacer().frame(width: 28)          // 与「结束」留明显间距，防误点
+                    Spacer().frame(width: 22)          // 与「结束」留明显间距，防误点
                 }
                 if showsDrawingShell && isDrawingActive {
                     Button("退出") { toggleDrawing() }      // 退出画线（非结束本局/复盘）
@@ -696,15 +884,9 @@ public struct TrainingView: View {
                         .accessibilityLabel("结束本局")
                 } else if isReview {
                     // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
-                    Button("结束") {
-                        if ReviewEndPrompt.shouldPrompt(netChanged: lifecycle.reviewNetChanged()) {
-                            confirmingEndReview = true
-                        } else {
-                            performReviewEnd(.discard)
-                        }
-                    }
-                    .font(.callout).tint(.red)
-                    .accessibilityLabel("结束复盘")
+                    Button("结束") { handleTopBarEnd(isReview: true) }
+                        .font(.callout).tint(.red)
+                        .accessibilityLabel("结束复盘")
                 } else {
                     // 不可达：Normal/Replay 命中 showsTradeButtons 分支、Review 命中 isReview 分支；占位保三段对称
                     Color.clear.frame(width: 36, height: 1)
@@ -726,7 +908,6 @@ public struct TrainingView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .overlay(alignment: .bottom) { topBarDrawingEdgeOverlay }
     }
 
     @ViewBuilder
@@ -736,12 +917,13 @@ public struct TrainingView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { location in
-                        let targetPanel: PanelId = (engine.paneMode == .single(.lower)) ? .lower : .upper
-                        guard let target = DrawingEdgeTapPolicy.forwardedUpperPanelTopPoint(
+                        guard let routed = DrawingEdgeTapPolicy.forwardedTopBarTapTarget(
                             fromTopBarLocation: location,
-                            barWidth: geo.size.width
+                            barWidth: geo.size.width,
+                            dualAxis: layoutConfig.dualPaneAxis,
+                            dividerThickness: 1
                         ) else { return }
-                        drawingTapBridge.forwardTap(to: targetPanel, point: target)
+                        drawingTapBridge.forwardTap(to: routed.panel, point: routed.point)
                     }
             }
             .frame(height: DrawingEdgeTapPolicy.topEdgeSlop)
@@ -805,7 +987,13 @@ public struct TrainingView: View {
                                  DrawingEditRouter.applyPanelTextStyleMutation(mutate, engine: engine)
                              },
                              onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
-                             onTogglePosition: { stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom) },
+                             onTogglePosition: {
+                                 if layoutConfig.isCompactLandscape {
+                                     landscapeStylePanelSide = landscapeStylePanelSide.toggled
+                                 } else {
+                                     stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom)
+                                 }
+                             },
                              showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              onSelectSinglePanePeriod: { period in
                                  tradeStrip = nil
@@ -822,6 +1010,15 @@ public struct TrainingView: View {
                                  }
                              },
                              periodSwipeController: periodSwipeController,
+                             dualPaneAxis: layoutConfig.dualPaneAxis,
+                             isCompactLandscape: layoutConfig.isCompactLandscape,
+                             singlePanePeriodBarHeight: layoutConfig.singlePanePeriodBarHeight,
+                             landscapeStylePanelSide: landscapeStylePanelSide,
+                             suppressStylePanelForLoupe: layoutConfig.isCompactLandscape
+                                 && engine.paneMode != .dual
+                                 && engine.drawingSession.isLoupeActive,
+                             horizontalLeadingInset: chartHorizontalInsets.leading,
+                             horizontalTrailingInset: chartHorizontalInsets.trailing,
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
     }
 
@@ -829,7 +1026,11 @@ public struct TrainingView: View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
                            drawingTapBridge: drawingTapBridge,
                            onTogglePane: { handleTogglePane(for: id) },
-                           periodSwipeController: periodSwipeController)
+                           periodSwipeController: periodSwipeController,
+                           dualPaneAxis: layoutConfig.dualPaneAxis,
+                           onDrawingTouchPoint: { point, panelWidth in
+                               handleSinglePaneDrawingTouch(at: point, panelWidth: panelWidth)
+                           })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
@@ -840,6 +1041,7 @@ public struct TrainingView: View {
                         action: strip.action, price: engine.currentPrice,
                         cash: engine.cashBalance, holding: engine.position.shares,
                         fees: engine.fees, initialQty: 0,
+                        isCompactLandscape: layoutConfig.isCompactLandscape,
                         onConfirm: { shares in
                             // codex plan-R1/R3-high：confirm transition 走可测 apply——画线中 onProceed(performTrade) 绝不触发。
                             TradeConfirmGuard.apply(
@@ -1038,12 +1240,20 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var onSelectSinglePanePeriod: ((Period) -> Void)?
     var onReturnToDual: (() -> Void)?
     var periodSwipeController: PeriodSwipeTransitionController? = nil
+    var dualPaneAxis: DualPaneLayoutAxis = .vertical
+    var isCompactLandscape: Bool = false
+    var singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height
+    var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
+    var suppressStylePanelForLoupe: Bool = false
+    var horizontalLeadingInset: CGFloat = 0
+    var horizontalTrailingInset: CGFloat = 0
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
     @State private var upperPanelChartFrame: CGRect?
     @State private var lowerPanelChartFrame: CGRect?
     @State private var stylePanelChartFrame: CGRect?
     @State private var textInputChartFrame: CGRect?
+    @State private var panelsAreaWidth: CGFloat = 0
 
     @ViewBuilder
     private var conveyorOverlay: some View {
@@ -1051,6 +1261,25 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             PeriodConveyorOverlayView(controller: periodSwipeController)
                 .allowsHitTesting(false)
         }
+    }
+
+    private var stylePanelOverlayAlignment: Alignment {
+        if isCompactLandscape {
+            return landscapeStylePanelSide == .leading ? .bottomLeading : .bottomTrailing
+        }
+        return stylePanelPosition == .top ? .top : .bottom
+    }
+
+    private var stylePanelShieldIdentity: AnyHashable {
+        isCompactLandscape ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)
+    }
+
+    private var compactLandscapeStylePanelWidth: CGFloat? {
+        guard isCompactLandscape else { return nil }
+        return DrawingStylePanelLayout.compactLandscapePanelWidth(
+            containerWidth: panelsAreaWidth,
+            paneMode: engine.paneMode
+        )
     }
 
     var body: some View {
@@ -1061,30 +1290,37 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             ZStack(alignment: .top) {
                 switch engine.paneMode {
                 case .dual:
-                    VStack(spacing: 0) {
-                        upperPanel()
-                            .background(GeometryReader { p in Color.clear
-                                .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-                        Divider()
-                        lowerPanel()
-                            .background(GeometryReader { p in Color.clear
-                                .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    if dualPaneAxis == .horizontal {
+                        HStack(spacing: 0) {
+                            upperPanelWithFrameTracking
+                            Divider()
+                            lowerPanelWithFrameTracking
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            upperPanelWithFrameTracking
+                            Divider()
+                            lowerPanelWithFrameTracking
+                        }
                     }
                 case .single(.upper):
-                    upperPanel()
-                        .background(GeometryReader { p in Color.clear
-                            .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    upperPanelWithFrameTracking
                 case .single(.lower):
-                    lowerPanel()
-                        .background(GeometryReader { p in Color.clear
-                            .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+                    lowerPanelWithFrameTracking
                 }
                 conveyorOverlay
             }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                panelsAreaWidth = newWidth
+            }
             .clipped()
+            .padding(.leading, horizontalLeadingInset)
+            .padding(.trailing, horizontalTrailingInset)
         }
         .coordinateSpace(name: "chart")
-        .overlay(alignment: stylePanelPosition == .top ? .top : .bottom) {
+        .overlay(alignment: stylePanelOverlayAlignment) {
             // codex 计划-R4-medium：挂载条件必须排除复盘（复盘用浮动铅笔钮，本切片不改其行为）——否则复盘
             // 经浮动钮 drawingModeActive 时也会挂 overlay+装两面板盾、吞复盘图表点。P1b-1a-iii 回归修复后，
             // call site 传入的 stylePanelVisible 唯一定义在 TrainingView.stylePanelWillBeVisible
@@ -1096,7 +1332,11 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                   textStyle: textStyle,
                                   onStyleChange: onStyleChange,
                                   onTextStyleChange: onTextStyleChange,
-                                  onSelectTool: onSelectTool, onTogglePosition: onTogglePosition)
+                                  onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
+                                  isCompactLandscape: isCompactLandscape,
+                                  compactLandscapeWidth: compactLandscapeStylePanelWidth)
+                    .opacity(suppressStylePanelForLoupe ? 0 : 1)
+                    .allowsHitTesting(!suppressStylePanelForLoupe)
                     // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
                     //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
                     .background(
@@ -1104,11 +1344,11 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                             Color.clear
                                 .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart")))
                         }
-                        .id(stylePanelPosition)
+                        .id(stylePanelShieldIdentity)
                     )
                     // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
                     // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
-                    // 杜绝 ⇅ 切换后 stylePanelChartFrame 滞留旧半区、在下面板留下隐形残留盾。
+                    // 杜绝 ⇅/⇄ 切换后 stylePanelChartFrame 滞留旧半区、在另一面板留下隐形残留盾。
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named("chart"))
                     } action: { newFrame in
@@ -1118,6 +1358,9 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     // 离屏边距加在测量之后 → 只影响面板摆放位置，不进盾（无看不见的死条）。
                     .padding(.horizontal, 8)
                     .padding(.vertical, 8)
+                    .padding(.leading, horizontalLeadingInset)
+                    .padding(.trailing, horizontalTrailingInset)
+                    .animation(isCompactLandscape ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)
             }
         }
         .accessibilityIdentifier("chartPanels")
@@ -1147,7 +1390,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 session: engine.drawingSession,
                 upperFrame: upperPanelChartFrame,
                 lowerFrame: lowerPanelChartFrame,
-                paneMode: engine.paneMode
+                paneMode: engine.paneMode,
+                dualAxis: dualPaneAxis
             )
             .allowsHitTesting(false)
         }
@@ -1179,7 +1423,14 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         // 负责用它们把 .pending 收敛掉。两个 id 各自独立触发，覆盖「位置切换」与「面板可见性切换」两类
         // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
+        .task(id: landscapeStylePanelSide) { refreshShields() }
+        .task(id: suppressStylePanelForLoupe) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
+        .task(id: dualPaneAxis) {
+            periodSwipeController?.dualPaneAxis = dualPaneAxis
+            refreshShields()
+            refreshTextInputShields()
+        }
         .task(id: showsTextInputBar) { refreshTextInputShields() }
         .onChange(of: engine.paneMode) { _, newMode in
             periodSwipeController?.cancelTransition()
@@ -1194,6 +1445,32 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             refreshShields()
             refreshTextInputShields()
         }
+    }
+
+    private var upperPanelWithFrameTracking: some View {
+        upperPanel()
+            .background(GeometryReader { p in Color.clear
+                .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("chart"))
+            } action: { newFrame in
+                upperPanelChartFrame = newFrame
+                refreshShields()
+                refreshTextInputShields()
+            }
+    }
+
+    private var lowerPanelWithFrameTracking: some View {
+        lowerPanel()
+            .background(GeometryReader { p in Color.clear
+                .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("chart"))
+            } action: { newFrame in
+                lowerPanelChartFrame = newFrame
+                refreshShields()
+                refreshTextInputShields()
+            }
     }
 
     @ViewBuilder
@@ -1215,7 +1492,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     } else {
                         _ = engine.togglePaneMode(for: visiblePanel)
                     }
-                }
+                },
+                barHeight: singlePanePeriodBarHeight,
+                horizontalLeadingInset: horizontalLeadingInset,
+                horizontalTrailingInset: horizontalTrailingInset
             )
         }
     }
@@ -1248,7 +1528,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     private func refreshShields() {
         switch DrawingShieldGeometry.resolveStyleShields(
             paneMode: engine.paneMode,
-            stylePanelVisible: stylePanelVisible,
+            stylePanelVisible: stylePanelVisible && !suppressStylePanelForLoupe,
             overlayFrame: stylePanelChartFrame,
             upperFrame: upperPanelChartFrame,
             lowerFrame: lowerPanelChartFrame

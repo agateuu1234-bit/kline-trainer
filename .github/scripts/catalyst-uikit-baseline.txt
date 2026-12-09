@@ -90,6 +90,11 @@ D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一
 对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）
 宽度 390pt：四个底栏等高（≤0.5pt 容差）
 宽度 430pt：四个底栏等高（≤0.5pt 容差）
+横屏宽度 734pt：四个底栏等高且等于 BottomBarMetrics.height（≤0.5pt 容差）
+横屏单行顶栏在 667/734/852/932 宽度下均保持 40pt 固定高且不超出容器宽度
+横屏左右手对称底栏：TradeActionBar 与 ReviewControlBar 在左右手模式下维持 43pt 等高且不溢出
+横屏紧凑画线面板：常规与文字样式宽度均收敛在 292pt 窄卡内不浪费右区
+横屏紧凑下单框 TradeBoxView 在 667x375 宽度下不溢出且保持紧凑高度
 上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
 上图底部 12pt 容差区点击在 .select 下选中下图顶边线
 任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截
@@ -97,6 +102,10 @@ topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
 上图容差带以上的 MACD 区域点击不转发给下图
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
 P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等
+横屏左右双屏四态布局不变量：水平 HStack 容器宽 2*W+1、高度相等且不挤压 K 线
+横屏单屏全屏布局不变量：含 28pt 紧凑周期条，展开样式面板不改容器尺寸
+D1.6 dockSides：横屏左右双屏靠左与靠右停靠样式面板，容器尺寸不变且窄卡不溢出单侧面板
+D1.6 safeAreaInsets：横屏安全区映射与容器缩进，UIWindow 映射 LTR/RTL 并驱动灵动岛单侧避让
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
 节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零
 周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜
@@ -126,6 +135,7 @@ codex R2-medium 回归：⇅ 切位置若测出**相同**样式面板几何，�
 codex R2-medium 接线守卫：ChartPanelsContainer 挂了 .task(id: stylePanelPosition) 与 .task(id: stylePanelVisible) 双收敛触发器
 P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾区可自由落第 2 锚），退出草稿后恢复面板与盾
 P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用
+D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结束放大镜后恢复屏蔽盾
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not
@@ -192,3 +202,5 @@ Owner-scoped provider unregistration survives Single <-> Dual dismantleUIView ou
 ChartDrawingTapBridge owner-scoped unregister ignores stale owner after new panel registration
 Boundary bounce animates dual/single borders with opaque backdrop, preserves D31 session, respects ReduceMotion, and emits zero @Observable invalidations
 Dual swipe controller + KLineView renderState parity preserves surviving period zoom and scrolled offset
+performAnimatedSwitchHorizontalDualConveyorAndBoundaryBounce()
+sharedBottomBarHeightMatchesBottomBarMetricsHeight()

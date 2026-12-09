@@ -23,6 +23,8 @@ public struct ChartContainerView: UIViewRepresentable {
     private let onTogglePane: (() -> Void)?
     private let onActivatePanel: (() -> Void)?
     private let periodSwipeController: PeriodSwipeTransitionController?
+    private let dualPaneAxis: DualPaneLayoutAxis
+    private let onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -34,6 +36,8 @@ public struct ChartContainerView: UIViewRepresentable {
         self.onTogglePane = nil
         self.onActivatePanel = nil
         self.periodSwipeController = nil
+        self.dualPaneAxis = .vertical
+        self.onDrawingTouchPoint = nil
     }
 
     init(panel: PanelId, engine: TrainingEngine,
@@ -41,7 +45,9 @@ public struct ChartContainerView: UIViewRepresentable {
          drawingTapBridge: ChartDrawingTapBridge?,
          onTogglePane: (() -> Void)? = nil,
          onActivatePanel: (() -> Void)? = nil,
-         periodSwipeController: PeriodSwipeTransitionController? = nil) {
+         periodSwipeController: PeriodSwipeTransitionController? = nil,
+         dualPaneAxis: DualPaneLayoutAxis = .vertical,
+         onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)? = nil) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
@@ -49,6 +55,8 @@ public struct ChartContainerView: UIViewRepresentable {
         self.onTogglePane = onTogglePane
         self.onActivatePanel = onActivatePanel
         self.periodSwipeController = periodSwipeController
+        self.dualPaneAxis = dualPaneAxis
+        self.onDrawingTouchPoint = onDrawingTouchPoint
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
@@ -68,7 +76,9 @@ public struct ChartContainerView: UIViewRepresentable {
                                  drawingTapBridge: drawingTapBridge,
                                  onTogglePane: onTogglePane,
                                  onActivatePanel: onActivatePanel,
-                                 periodSwipeController: periodSwipeController)
+                                 periodSwipeController: periodSwipeController,
+                                 dualPaneAxis: dualPaneAxis,
+                                 onDrawingTouchPoint: onDrawingTouchPoint)
         // codex R3-F1：observation 路径与 layout 路径共用同一带 guard 的 rebuild helper（消除无效 bounds
         // guard 在两路径漂移；SwiftUI 在视图瞬态零尺寸期触发 updateUIView 也不会 clamp offset 吞滚动位置）。
         context.coordinator.rebuildRenderState(bounds: view.bounds)
@@ -106,6 +116,8 @@ public struct ChartContainerView: UIViewRepresentable {
         /// D1：面板顶条切换单/双屏与点击切红框回调。
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
+        var dualPaneAxis: DualPaneLayoutAxis = .vertical
+        var onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)?
         weak var periodSwipeController: PeriodSwipeTransitionController?
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
@@ -131,7 +143,9 @@ public struct ChartContainerView: UIViewRepresentable {
                   drawingTapBridge: ChartDrawingTapBridge? = nil,
                   onTogglePane: (() -> Void)? = nil,
                   onActivatePanel: (() -> Void)? = nil,
-                  periodSwipeController: PeriodSwipeTransitionController? = nil) {
+                  periodSwipeController: PeriodSwipeTransitionController? = nil,
+                  dualPaneAxis: DualPaneLayoutAxis = .vertical,
+                  onDrawingTouchPoint: ((CGPoint, CGFloat) -> Void)? = nil) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
@@ -140,6 +154,8 @@ public struct ChartContainerView: UIViewRepresentable {
             self.setCrosshairOwner = setCrosshairOwner
             self.onTogglePane = onTogglePane
             self.onActivatePanel = onActivatePanel
+            self.dualPaneAxis = dualPaneAxis
+            self.onDrawingTouchPoint = onDrawingTouchPoint
             view.panel = panel                                    // Wave 3 13c-R1：draw 区间归属上/下
             view.showsFusedTopBar = (topBarStyle == .fusedLeadingPeriodTrailingToggle)
             view.showsLegacyPeriodBadge = (topBarStyle == .legacyTrailingPeriod)
@@ -253,6 +269,7 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             self.view?.onTouchDown = { [weak self] point in
                 self?.captureNodeDragCandidate(at: point)
+                self?.notifyDrawingTouchIfUnshielded(point)
             }
             self.view?.onMultiTouchBegan = { [weak self] in
                 self?.nodeDragCandidate = nil            // D140c fail-closed
@@ -396,9 +413,12 @@ public struct ChartContainerView: UIViewRepresentable {
         ) -> Int {
             let isLargeScreen = view.traitCollection.horizontalSizeClass == .regular
                 && view.traitCollection.verticalSizeClass == .regular
+            let referenceSize = (view.window?.bounds.size).flatMap {
+                ($0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0) ? $0 : nil
+            } ?? bounds.size
             return SubChartCapacityPolicy.maxVisibleSubCharts(
                 paneMode: engine.paneMode,
-                orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
+                orientation: SubChartCapacityPolicy.orientation(boundsSize: referenceSize),
                 formFactor: SubChartCapacityPolicy.formFactor(isRegularWidthAndHeight: isLargeScreen)
             )
         }
@@ -552,7 +572,8 @@ public struct ChartContainerView: UIViewRepresentable {
                       from: panel,
                       point: point,
                       bounds: view.bounds,
-                      mainChartFrame: viewport.mainChartFrame
+                      mainChartFrame: viewport.mainChartFrame,
+                      dualAxis: dualPaneAxis
                   ) else { return false }
             bridge.forwardTap(to: .lower, point: forwarded)
             return true
@@ -580,6 +601,25 @@ public struct ChartContainerView: UIViewRepresentable {
             case .subChart(let slotIndex):
                 engine.cycleSubChartIndicator(configuredSlotIndex: slotIndex)
             }
+        }
+
+        private func notifyDrawingTouchIfUnshielded(_ point: CGPoint) {
+            guard let engine,
+                  let view,
+                  view.bounds.width > 0,
+                  engine.drawingSession.drawingModeActive else { return }
+            let session = engine.drawingSession
+            let panelIndex = (panel == .upper) ? 0 : 1
+            switch session.shield[panelIndex] ?? .unshielded {
+            case .unshielded: break
+            case .pending: return
+            case .rect(let shield): if shield.contains(point) { return }
+            }
+            if let inputShield = session.textInputShields[panelIndex],
+               inputShield.contains(point) {
+                return
+            }
+            onDrawingTouchPoint?(point, view.bounds.width)
         }
 
         private func handleDrawingTap(at point: CGPoint) {
@@ -620,6 +660,7 @@ public struct ChartContainerView: UIViewRepresentable {
             let effectivePoint = clampToMainPlotTop
                 ? CGPoint(x: point.x, y: max(point.y, viewport.mainChartFrame.minY))
                 : point
+            notifyDrawingTouchIfUnshielded(effectivePoint)
             let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
             switch session.mode {
@@ -1048,6 +1089,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 }
                 session.beginNodeDrag(c, payload: began.resolved.payload)
                 session.setNodeDragTranslationX(translation.x)
+                let fingerPoint = CGPoint(x: c.grabPoint.x + translation.x, y: c.grabPoint.y + translation.y)
+                notifyDrawingTouchIfUnshielded(fingerPoint)
                 switch began {
                 case .drawing(let resolved, let drawing):
                     syncLoupeForResolvedDrag(resolved, owner: c, drawing: drawing, view: view, session: session)
@@ -1076,6 +1119,7 @@ public struct ChartContainerView: UIViewRepresentable {
                             snapTargets: session.snapTargets) else { return }
                     session.updateNodeDragPayload(resolved.payload)
                     session.setNodeDragTranslationX(translation.x)
+                    notifyDrawingTouchIfUnshielded(CGPoint(x: owner.grabPoint.x + translation.x, y: owner.grabPoint.y + translation.y))
                     syncLoupeForResolvedDrag(resolved, owner: owner, drawing: drawing, view: view, session: session)
                     rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
                 case .readyPending(let owner, let anchors, let mapper):
@@ -1091,6 +1135,7 @@ public struct ChartContainerView: UIViewRepresentable {
                             snapTargets: session.snapTargets) else { return }
                     session.updateNodeDragPayload(resolved.payload)
                     session.setNodeDragTranslationX(translation.x)
+                    notifyDrawingTouchIfUnshielded(CGPoint(x: owner.grabPoint.x + translation.x, y: owner.grabPoint.y + translation.y))
                     syncLoupeForResolvedPendingDrag(resolved, owner: owner, anchors: anchors, view: view, session: session)
                     rebuildRenderState(bounds: view.bounds)
                 }

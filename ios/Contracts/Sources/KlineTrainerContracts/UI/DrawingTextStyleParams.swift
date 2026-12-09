@@ -9,6 +9,7 @@ struct DrawingTextStyleParams: View {
     let enabled: Bool
     let scheme: AppColorScheme
     let onChange: (@escaping (inout DrawingTextDefaultStyle) -> Void) -> Void
+    var isCompactLandscape: Bool = false
 
     private static let chromaticColors: [DrawingColorToken] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple]
 
@@ -22,20 +23,21 @@ struct DrawingTextStyleParams: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: isCompactLandscape ? 3 : 6) {
             group("字号") { fontSizeRow }
             group("颜色") { colorRow }
             group("形式") { formRow }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.horizontal, isCompactLandscape ? 8 : 11)
+        .padding(.vertical, isCompactLandscape ? 4 : 7)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
     }
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        HStack(alignment: .center, spacing: 9) {
-            Text(title).font(.caption2).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
+        HStack(alignment: .center, spacing: isCompactLandscape ? 6 : 9) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+                .frame(width: isCompactLandscape ? 30 : 34, alignment: .leading)
             content()
             Spacer(minLength: 0)
         }
@@ -64,7 +66,7 @@ struct DrawingTextStyleParams: View {
     }
 
     private var colorRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: isCompactLandscape ? 5 : 6) {
             ForEach(Self.chromaticColors, id: \.self) { token in
                 colorSwatch(token, label: colorAccessibilityLabel(token))
             }
@@ -73,12 +75,13 @@ struct DrawingTextStyleParams: View {
     }
 
     private func colorSwatch(_ token: DrawingColorToken, label: String) -> some View {
+        let size: CGFloat = isCompactLandscape ? 20 : 22
         let isSelected = (token == .black)
             ? (style.textColorToken == .black || style.textColorToken == .white)
             : (style.textColorToken == token)
         return Button { commit { $0.textColorToken = token } } label: {
             Circle().fill(swatchColor(token))
-                .frame(width: 22, height: 22)
+                .frame(width: size, height: size)
                 .overlay(Circle().stroke(Color.accentColor, lineWidth: isSelected ? 2.5 : 0))
                 .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 1))
         }
@@ -87,7 +90,7 @@ struct DrawingTextStyleParams: View {
     }
 
     private var formRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: isCompactLandscape ? 5 : 6) {
             ForEach(TextForm.allCases, id: \.self) { form in
                 let isSelected = (form == style.textForm)
                 Button { commit { $0.textForm = form } } label: {
@@ -97,8 +100,8 @@ struct DrawingTextStyleParams: View {
                             .font(.caption2)
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 6)
-                    .frame(height: 26)
+                    .padding(.horizontal, isCompactLandscape ? 5 : 6)
+                    .frame(height: isCompactLandscape ? 22 : 26)
                     .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7)

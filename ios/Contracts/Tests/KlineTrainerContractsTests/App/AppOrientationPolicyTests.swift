@@ -1,0 +1,103 @@
+import Testing
+@testable import KlineTrainerContracts
+
+struct AppOrientationPolicyTests {
+    @Test func scopeAllowsLandscapeOnlyWhenTrainingActiveAndNoAnalyticsOrModal() {
+        let combinations: [(Bool, Bool, Bool, AppOrientationScope)] = [
+            (false, false, false, .portraitOnly),
+            (false, false, true, .portraitOnly),
+            (false, true, false, .portraitOnly),
+            (false, true, true, .portraitOnly),
+            (true, false, false, .trainingAllowLandscape),
+            (true, false, true, .portraitOnly),
+            (true, true, false, .portraitOnly),
+            (true, true, true, .portraitOnly),
+        ]
+
+        for (isTrainingActive, isAnalyticsPresented, hasActiveModal, expected) in combinations {
+            let actual = AppOrientationPolicy.scope(
+                isTrainingActive: isTrainingActive,
+                isAnalyticsPresented: isAnalyticsPresented,
+                hasActiveModal: hasActiveModal
+            )
+            #expect(actual == expected)
+        }
+    }
+
+    @Test func initialStateIsPortraitOnlyAutomatic() {
+        let state = AppOrientationState()
+        #expect(state.scope == .portraitOnly)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.supportedOrientations == .portrait)
+    }
+
+    @Test func setScopePortraitOnlyWhenAlreadyPortraitOnlyIsNoOp() {
+        var state = AppOrientationState()
+        let requested = state.setScope(.portraitOnly)
+        #expect(requested == nil)
+        #expect(state.scope == .portraitOnly)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.supportedOrientations == .portrait)
+    }
+
+    @Test func enteringTrainingAllowLandscapeEnablesAutoRotationWithoutGeometryRequest() {
+        var state = AppOrientationState()
+        let requested = state.setScope(.trainingAllowLandscape)
+        #expect(requested == nil)
+        #expect(state.scope == .trainingAllowLandscape)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.supportedOrientations == .allButUpsideDown)
+    }
+
+    @Test func manualToggleFromPortraitInTrainingForcesLandscape() {
+        var state = AppOrientationState()
+        _ = state.setScope(.trainingAllowLandscape)
+
+        let requested = state.requestManualToggle(isCurrentlyLandscape: false)
+        #expect(requested == .landscapeRight)
+        #expect(state.manualPreference == .forcedLandscape)
+        #expect(state.supportedOrientations == .landscape)
+    }
+
+    @Test func manualToggleFromLandscapeInTrainingForcesPortrait() {
+        var state = AppOrientationState()
+        _ = state.setScope(.trainingAllowLandscape)
+
+        let requested = state.requestManualToggle(isCurrentlyLandscape: true)
+        #expect(requested == .portrait)
+        #expect(state.manualPreference == .forcedPortrait)
+        #expect(state.supportedOrientations == .portrait)
+    }
+
+    @Test func manualToggleInPortraitOnlyIsNoOp() {
+        var state = AppOrientationState()
+        let requested = state.requestManualToggle(isCurrentlyLandscape: false)
+        #expect(requested == nil)
+        #expect(state.scope == .portraitOnly)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.supportedOrientations == .portrait)
+    }
+
+    @Test func exitingTrainingResetsManualPreferenceAndRequestsPortrait() {
+        var state = AppOrientationState()
+        _ = state.setScope(.trainingAllowLandscape)
+        _ = state.requestManualToggle(isCurrentlyLandscape: false)
+
+        let requested = state.setScope(.portraitOnly)
+        #expect(requested == .portrait)
+        #expect(state.scope == .portraitOnly)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.supportedOrientations == .portrait)
+    }
+
+    @Test func exitingAutoRotatedTrainingRequestsPortraitEvenWithoutManualToggle() {
+        var state = AppOrientationState()
+        _ = state.setScope(.trainingAllowLandscape)
+
+        let requested = state.setScope(.portraitOnly)
+        #expect(requested == .portrait)
+        #expect(state.scope == .portraitOnly)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.supportedOrientations == .portrait)
+    }
+}

@@ -7,6 +7,7 @@ public struct TrainingIndicatorQuickSheet: View {
 
     @State private var toast = ToastState()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var saveState: ChartIndicatorSaveState {
         ChartIndicatorSync.state(for: settings)
@@ -36,7 +37,7 @@ public struct TrainingIndicatorQuickSheet: View {
                 presentToast(message)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(verticalSizeClass == .compact ? [.large] : [.medium, .large])
     }
 
     private func presentToast(_ message: String) {

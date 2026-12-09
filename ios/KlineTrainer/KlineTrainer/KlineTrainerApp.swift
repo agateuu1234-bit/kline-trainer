@@ -1,9 +1,24 @@
 import SwiftUI
 import KlineTrainerContracts
 import KlineTrainerPersistence
+#if canImport(UIKit) && !targetEnvironment(macCatalyst)
+import UIKit
+
+final class KlineTrainerAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        AppOrientationController.shared.supportedInterfaceOrientations
+    }
+}
+#endif
 
 @main
 struct KlineTrainerApp: App {
+    #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+    @UIApplicationDelegateAdaptor(KlineTrainerAppDelegate.self) private var appDelegate
+    #endif
     @State private var container: AppContainer?
     @State private var initError: Error?
 

@@ -40,6 +40,14 @@ public struct AppRootView: View {
         HistoryDialogPresentation.isHistoryPresented(router.activeModal)
     }
 
+    private var desiredOrientationScope: AppOrientationScope {
+        AppOrientationPolicy.scope(
+            isTrainingActive: router.activeTraining != nil,
+            isAnalyticsPresented: router.isAnalyticsPresented,
+            hasActiveModal: router.activeModal != nil
+        )
+    }
+
     public var body: some View {
         NavigationStack(path: $navPath) {
             homeScreen
@@ -47,7 +55,13 @@ public struct AppRootView: View {
                     destinationView(for: destination)
                 }
         }
-        .onAppear { reconcileNavPath() }
+        .onAppear {
+            reconcileNavPath()
+            AppOrientationController.shared.apply(scope: desiredOrientationScope)
+        }
+        .onChange(of: desiredOrientationScope) { _, newScope in
+            AppOrientationController.shared.apply(scope: newScope)
+        }
         .onChange(of: router.isAnalyticsPresented) { _, _ in reconcileNavPath() }
         .onChange(of: router.activeTraining != nil) { _, _ in reconcileNavPath() }
         .onChange(of: navPath) { _, newPath in handleNavPathChange(newPath) }
