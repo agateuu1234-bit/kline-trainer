@@ -159,3 +159,12 @@
 5. `xcodebuild build -project ios/KlineTrainer/KlineTrainer.xcodeproj -scheme KlineTrainer -destination 'generic/platform=iOS Simulator' CODE_SIGN_ALLOWED=NO`（编译全绿）
 6. `rm -f /tmp/catalyst.log && rm -rf /tmp/catalyst.xcresult` 清理临时产物；`git diff --stat` 检查零触碰 `backend/`、`CONTRACT_VERSION`、冻结契约文档；按 `engineering-quality` 检查改动面简洁性与无重复逻辑
 7. 独立 L2 Pre-PR Review（`omp_review`）-> 记录 `FINAL_SHA` -> 推送开 PR -> GitHub Actions CI 全绿 -> 交付非程序员中文真机验收清单 & 5 套动效对比打分表
+
+---
+
+## 4. 独立计划评审记录（Independent Review Record — Plan）
+
+- **Stage / Tier**: Plan / L2
+- **Reviewer**: `go_glm53` (requested & observed: `opencode-go` / `glm-5.3`, effort `high`, `omp_review` `repository_read_only`)
+- **Round 1 Verdict**: `FAIL`（3 MAJOR、5 MINOR、5 NOTE：定位 `/tmp/catalyst.xcresult` 路径契约、`ChartPanelsContainer` 闭包兼容性防止 `DrawingLayoutInvariantTests` 编译破坏、各切片 Catalyst 验证命令完整性及若干精确符号名）
+- **Round 2 Verdict**: `PASS`（0 BLOCKER、0 MAJOR、0 MINOR；确认所有切片、路径契约、符号名称与源码守卫兼容性已完整就绪；实现阶段保留 `max(targetDuration, 0.12)` 除数保护下界）
