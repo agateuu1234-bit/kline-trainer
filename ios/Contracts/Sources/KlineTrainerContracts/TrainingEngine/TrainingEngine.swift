@@ -193,6 +193,18 @@ public final class TrainingEngine {
     /// `@ObservationIgnored`：纯 numeric（同 activeBounds 模式）。
     @ObservationIgnored private var dragRaw: (upper: CGFloat?, lower: CGFloat?) = (nil, nil)
 
+    /// 横滑触边标识（`.min` 最新端 / `.max` 最老端），供统一触觉总开关派发单次轻震。
+    public enum HorizontalBoundaryEdge: Equatable, Sendable {
+        case min
+        case max
+    }
+
+    /// D1.6.2 横滑惯性阻尼读取缝（默认 nil → 保持 0.94；UI Coordinator 注入读取实验室设置 `0.972`/`0.94`）。
+    @ObservationIgnored public var horizontalFrictionProvider: (() -> CGFloat)?
+    /// D1.6.2 横滑拖拽或惯性甩到左/右边界回弹时触发一次（同一边界不连震）。
+    @ObservationIgnored public var onHorizontalBoundaryBounce: ((PanelId, HorizontalBoundaryEdge) -> Void)?
+    @ObservationIgnored private var activeHorizontalOverscrollEdge: (upper: HorizontalBoundaryEdge?, lower: HorizontalBoundaryEdge?) = (nil, nil)
+
     /// 构造运行时引擎（D9 校验边界契约）。
     ///
     /// **`allCandles` 必须是已校验数据。** 训练组数据的「可恢复」校验（空 `[:]` / 缺 `.m3` /
@@ -311,6 +323,12 @@ public final class TrainingEngine {
         // R1b-wire（D9）：减速/bounce 每帧 delta 经 floor-or-full clamp（bounce floor 放 overscroll / decel full 硬停）。
         self.animators.upper.onUpdate = { [weak self] delta in self?.floorOrFullClampedOffsetDelta(delta, panel: .upper) }
         self.animators.lower.onUpdate = { [weak self] delta in self?.floorOrFullClampedOffsetDelta(delta, panel: .lower) }
+        self.animators.upper.onBoundaryCrossed = { [weak self] isMaxEdge in
+            self?.onHorizontalBoundaryBounce?(.upper, isMaxEdge ? .max : .min)
+        }
+        self.animators.lower.onBoundaryCrossed = { [weak self] isMaxEdge in
+            self?.onHorizontalBoundaryBounce?(.lower, isMaxEdge ? .max : .min)
+        }
     }
 
     /// `make` 的构造输入：工厂内部据此**先验 maxTick 再建 flow**，杜绝外部传入会 trap 的非法 flow——
@@ -1348,6 +1366,12 @@ extension TrainingEngine {
     private func setDragRaw(_ v: CGFloat?, panel: PanelId) {
         if panel == .upper { dragRaw.upper = v } else { dragRaw.lower = v }
     }
+    private func overscrollEdgeFor(_ panel: PanelId) -> HorizontalBoundaryEdge? {
+        panel == .upper ? activeHorizontalOverscrollEdge.upper : activeHorizontalOverscrollEdge.lower
+    }
+    private func setOverscrollEdge(_ edge: HorizontalBoundaryEdge?, panel: PanelId) {
+        if panel == .upper { activeHorizontalOverscrollEdge.upper = edge } else { activeHorizontalOverscrollEdge.lower = edge }
+    }
 
     /// 减速/bounce 每帧 delta（onUpdate）：按 bounceEdges 对称放行 `.min` / `.max` 越界，否则全区间硬钳。
     private func floorOrFullClampedOffsetDelta(_ delta: CGFloat, panel: PanelId) {
@@ -1421,6 +1445,7 @@ extension TrainingEngine {
     /// 残余减速 onUpdate 与手指 `applyPanOffset` 同时喂 `offsetApplied` 致跳动（final-review F1，与 D7 硬切同精神）。
     public func beginPan(panel: PanelId) {
         settleDeceleration(initiatedBy: panel)                // R1b-wire D10：停 + 归一中途 overscroll（H3），再 seed/.panStarted
+        setOverscrollEdge(nil, panel: panel)
         setDragRaw(panelState(panel).offset, panel: panel)   // R1b-drag D1：raw 基线=归一后 offset∈[0,maxOffset]（E1）
         _ = reduce(.panStarted, on: panel)
         _ = reduce(.panStarted, on: follower(of: panel))     // RFC #4 D7：follower 转 freeScrolling（drawing 态 .none 自然不动）
@@ -1441,20 +1466,32 @@ extension TrainingEngine {
         let raw0 = dragRawFor(panel) ?? cur
         let raw = raw0 + deltaPixels
         let target: CGFloat
+        let newEdge: HorizontalBoundaryEdge?
         if ob.bounceEdges.isEmpty {
             target = min(max(raw, ob.minOffset), ob.maxOffset)
             setDragRaw(target, panel: panel)
+            newEdge = nil
         } else if raw < ob.minOffset {
             setDragRaw(raw, panel: panel)
             let mainW = ChartPanelFrames.split(in: renderBounds).mainChart.width
             target = ob.minOffset - RubberBand.damp(over: ob.minOffset - raw, dimension: mainW)
+            newEdge = .min
         } else if raw > ob.maxOffset {
             setDragRaw(raw, panel: panel)
             let mainW = ChartPanelFrames.split(in: renderBounds).mainChart.width
             target = ob.maxOffset + RubberBand.damp(over: raw - ob.maxOffset, dimension: mainW)
+            newEdge = .max
         } else {
             setDragRaw(raw, panel: panel)
             target = raw
+            newEdge = nil
+        }
+        let previousEdge = overscrollEdgeFor(panel)
+        if newEdge != previousEdge {
+            setOverscrollEdge(newEdge, panel: panel)
+            if let newEdge {
+                onHorizontalBoundaryBounce?(panel, newEdge)
+            }
         }
         if target != cur { applyOffsetDelta(target - cur, panel: panel) }
         propagateLinkage(fromLeader: panel)
@@ -1463,8 +1500,9 @@ extension TrainingEngine {
     /// onPan `.ended`（旧签名，无界 plain decel）。
     func endPan(velocity: CGFloat, panel: PanelId) {
         setActiveBounds(nil, panel: panel)
+        setOverscrollEdge(nil, panel: panel)
         if case .startDeceleration(let v) = reduce(.panEnded(velocity: velocity), on: panel) {
-            animator(for: panel).start(initialVelocity: v)
+            animator(for: panel).start(initialVelocity: v, frictionOverride: horizontalFrictionProvider?())
         }
     }
 
@@ -1472,18 +1510,21 @@ extension TrainingEngine {
     /// 仅空/退化几何（`bounceEdges.isEmpty`）走 plain decel 硬钳。
     public func endPan(velocity: CGFloat, renderBounds: CGRect, panel: PanelId) {
         setDragRaw(nil, panel: panel)
+        setOverscrollEdge(nil, panel: panel)
         let ob = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds)
         guard case .startDeceleration(let v) = reduce(.panEnded(velocity: velocity), on: panel) else { return }
         let offset = panelState(panel).offset
+        let frictionOverride = horizontalFrictionProvider?()
         let wantsMinBounce = offset < ob.minOffset || (v < 0 && ob.bounceEdges.contains(.min))
         let wantsMaxBounce = offset > ob.maxOffset || (v > 0 && ob.bounceEdges.contains(.max))
         if wantsMinBounce || wantsMaxBounce {
             setActiveBounds(ActiveDecel(bounds: ob, allowOverscroll: true), panel: panel)
             animator(for: panel).start(initialVelocity: v, fromOffset: offset,
-                                       minOffset: ob.minOffset, maxOffset: ob.maxOffset)
+                                       minOffset: ob.minOffset, maxOffset: ob.maxOffset,
+                                       frictionOverride: frictionOverride)
         } else {
             setActiveBounds(ActiveDecel(bounds: ob, allowOverscroll: false), panel: panel)
-            animator(for: panel).start(initialVelocity: v)
+            animator(for: panel).start(initialVelocity: v, frictionOverride: frictionOverride)
         }
     }
 
@@ -1492,6 +1533,7 @@ extension TrainingEngine {
     /// 后续两指切周期/交易再硬切 autoTracking）；忽略其 `.startDeceleration(0)` effect（不调 start）。
     public func cancelPan(panel: PanelId) {
         setDragRaw(nil, panel: panel)
+        setOverscrollEdge(nil, panel: panel)
         _ = reduce(.panEnded(velocity: 0), on: panel)
         // R1b-drag E4：cancel-于-overscroll（两指接管/画线截获于越界）→ 归一 maxOffset 防残留间隙。
         // 1a-iv（codex plan-R7-high）：夹回后**必须补一次联动** —— 与 settleDeceleration(initiatedBy:) 同理，

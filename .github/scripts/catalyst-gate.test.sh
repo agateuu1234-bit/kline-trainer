@@ -677,13 +677,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 4 条 UIKit 用例（`D1.6.1-1A` 四底栏等高、`D1.6.1-1B` 紧凑底栏常量、`D1.6.1-2A` 单屏顶部横条点击与 DrawingShield 尊重、`D1.6.1-4A` 横屏底栏贴边价格对称适配）与 9 条 host 几何/容量/图例/坐标轴/可读性单测（实得 2811 / uikit 210）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【轨道 D · D1.6.2 横屏双屏画线工具自动避让 + 切周期竖滑动效实验室与文华手感打磨】total 2811→2833（+22），uikit 210→219（+9）：
 #   新增 `TrainingLayoutMetricsTests`（+3）、`DrawingTapHitShieldTests`（+1 UIKit）、`PeriodSwipeFeelConfigTests`（+5）、`PeriodSwipeTransitionLayoutTests`（+2）、`GestureClassifiersTests`（+2）、`TrainingEnginePeriodPaneTests`（+1）、`PeriodSwipeTransitionUIKitTests`（+8 UIKit：5 套预设 / 速度倍率 / 阻尼弹簧 / 微视差 / 实时拖拽 / 4 种布局与快切打断 / 触觉门控 / 实验室 Form），实得 2833 / uikit 219。pass-main-current.log 与 all-passed.tests.json 已用本轮真冷 Mac Catalyst 构建同步重裁。
+#   【轨道 D · D1.6.2 补充打磨：防闪屏 + 文华1:1中途触发切周期 + 左右横滑惯性对比 + 单一图表触觉总开关】total 2833→2840（+7），uikit 219→222（+3）：
+#   新增 `PeriodSwipeFeelConfigTests`（+1）、`GestureClassifiersTests`（+1）、`TrainingEngineBounceWiringTests`（+2）、`PeriodSwipeTransitionUIKitTests`（+3 UIKit：浅深色 systemBackground 防闪屏、文华1:1 中途触发不重发、左右撞边统一触觉总开关），实得 2840 / uikit 222。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2833" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 219 / total 2833）→ GATE PASS 且回显 2833 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2840" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 222 / total 2840）→ GATE PASS 且回显 2840 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2833，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2840，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

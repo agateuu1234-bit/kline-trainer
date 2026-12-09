@@ -1,11 +1,12 @@
 // ios/Contracts/Sources/KlineTrainerContracts/ChartEngine/PeriodSwipeFeelConfig.swift
-// D1.6.2: 切周期竖滑动效实验室配置（5 套预设 + 3 档速度倍率 + 触觉开关 + 实时拖拽物理公式）
+// D1.6.2: 切周期竖滑动效实验室配置（6 套预设 + 3 档倍率 + 横滑惯性对照 + 统一触觉总开关）
 
 import CoreGraphics
 import Foundation
 
 public enum PeriodSwipePreset: String, CaseIterable, Codable, Sendable {
     case baseline
+    case wenhuaReplica
     case wenhuaSteady
     case dampedSpring
     case interactiveDrag
@@ -14,20 +15,22 @@ public enum PeriodSwipePreset: String, CaseIterable, Codable, Sendable {
     public var numberPrefix: String {
         switch self {
         case .baseline: return "1"
-        case .wenhuaSteady: return "2"
-        case .dampedSpring: return "3"
-        case .interactiveDrag: return "4"
-        case .parallaxLayered: return "5"
+        case .wenhuaReplica: return "2"
+        case .wenhuaSteady: return "3"
+        case .dampedSpring: return "4"
+        case .interactiveDrag: return "5"
+        case .parallaxLayered: return "6"
         }
     }
 
     public var displayTitle: String {
         switch self {
         case .baseline: return "方案 1｜现网基准（对照）"
-        case .wenhuaSteady: return "方案 2｜文华稳重慢滑"
-        case .dampedSpring: return "方案 3｜柔和阻尼弹簧"
-        case .interactiveDrag: return "方案 4｜实时跟手拖拽"
-        case .parallaxLayered: return "方案 5｜微视差层叠"
+        case .wenhuaReplica: return "方案 2｜文华 1:1 复刻（推荐）"
+        case .wenhuaSteady: return "方案 3｜文华稳重慢滑"
+        case .dampedSpring: return "方案 4｜柔和阻尼弹簧"
+        case .interactiveDrag: return "方案 5｜实时跟手拖拽"
+        case .parallaxLayered: return "方案 6｜微视差层叠"
         }
     }
 
@@ -35,6 +38,8 @@ public enum PeriodSwipePreset: String, CaseIterable, Codable, Sendable {
         switch self {
         case .baseline:
             return "固定 0.165s 现网快切与静音状态，仅用于与新方案 A/B 对比"
+        case .wenhuaReplica:
+            return "划中过阈值即刻起跑（不等松手）+ 实测 0.18s 原生 easeOut 曲线，零闪屏干脆顺滑"
         case .wenhuaSteady:
             return "约 0.30s 急出缓停平推，过程从容清晰、顺滑不闪眼"
         case .dampedSpring:
@@ -48,6 +53,26 @@ public enum PeriodSwipePreset: String, CaseIterable, Codable, Sendable {
 
     public var isBaseline: Bool { self == .baseline }
     public var isInteractiveDrag: Bool { self == .interactiveDrag }
+    public var triggersMidStroke: Bool { self == .wenhuaReplica }
+}
+
+public enum HorizontalInertiaPreset: String, CaseIterable, Codable, Sendable {
+    case wenhuaSilky
+    case baseline
+
+    public var displayLabel: String {
+        switch self {
+        case .wenhuaSilky: return "文华丝滑"
+        case .baseline: return "现网原版"
+        }
+    }
+
+    public var friction: CGFloat {
+        switch self {
+        case .wenhuaSilky: return 0.972
+        case .baseline: return 0.94
+        }
+    }
 }
 
 public enum PeriodSwipeSpeedScale: String, CaseIterable, Codable, Sendable {
@@ -185,21 +210,25 @@ public struct PeriodSwipeFeelConfig: Equatable, Sendable {
     public let preset: PeriodSwipePreset
     public let speedScale: PeriodSwipeSpeedScale
     public let hapticsEnabled: Bool
+    public let horizontalInertia: HorizontalInertiaPreset
 
     public static let defaultConfig = PeriodSwipeFeelConfig(
-        preset: .wenhuaSteady,
+        preset: .wenhuaReplica,
         speedScale: .standard1x,
-        hapticsEnabled: true
+        hapticsEnabled: true,
+        horizontalInertia: .wenhuaSilky
     )
 
     public init(
         preset: PeriodSwipePreset = PeriodSwipeFeelConfig.defaultConfig.preset,
         speedScale: PeriodSwipeSpeedScale = PeriodSwipeFeelConfig.defaultConfig.speedScale,
-        hapticsEnabled: Bool = PeriodSwipeFeelConfig.defaultConfig.hapticsEnabled
+        hapticsEnabled: Bool = PeriodSwipeFeelConfig.defaultConfig.hapticsEnabled,
+        horizontalInertia: HorizontalInertiaPreset = PeriodSwipeFeelConfig.defaultConfig.horizontalInertia
     ) {
         self.preset = preset
         self.speedScale = speedScale
         self.hapticsEnabled = hapticsEnabled
+        self.horizontalInertia = horizontalInertia
     }
 
     public var effectiveSpeedMultiplier: Double {
@@ -210,12 +239,31 @@ public struct PeriodSwipeFeelConfig: Equatable, Sendable {
         preset != .baseline && hapticsEnabled
     }
 
+    public var effectiveHorizontalBoundaryHapticsEnabled: Bool {
+        hapticsEnabled
+    }
+
     public func animationProfile(velocityY: CGFloat = 0) -> PeriodSwipeAnimationProfile {
         let absV = velocityY.isFinite ? abs(Double(velocityY)) : 0
         let scale = effectiveSpeedMultiplier
         switch preset {
         case .baseline:
             return .baseline(velocityY: velocityY)
+        case .wenhuaReplica:
+            let boost = absV > 900 ? min(0.015, (absV - 900) / 50_000.0) : 0
+            let base = min(0.180, max(0.165, 0.180 - boost))
+            let duration = base * scale
+            return PeriodSwipeAnimationProfile(
+                preset: .wenhuaReplica,
+                duration: duration,
+                bounceDuration: 0.24 * scale,
+                timingMode: .cubicBezier(
+                    PeriodTimingControlPoints(c1x: 0.0, c1y: 0.0, c2x: 0.58, c2y: 1.0),
+                    duration: duration
+                ),
+                parallax: nil,
+                hapticsEnabled: effectiveHapticsEnabled
+            )
         case .wenhuaSteady:
             let boost = absV > 800 ? min(0.020, (absV - 800) / 45_000.0) : 0
             let base = min(0.32, max(0.28, 0.30 - boost))
@@ -293,6 +341,7 @@ public enum PeriodSwipeLabPreferences {
     public static let presetKey = "d16.2.periodSwipe.preset"
     public static let speedScaleKey = "d16.2.periodSwipe.speedScale"
     public static let hapticsKey = "d16.2.periodSwipe.hapticsEnabled"
+    public static let horizontalInertiaKey = "d16.2.horizontalInertia.preset"
 
     public static func currentConfig(userDefaults: UserDefaults = .standard) -> PeriodSwipeFeelConfig {
         let preset = userDefaults.string(forKey: presetKey)
@@ -301,17 +350,33 @@ public enum PeriodSwipeLabPreferences {
             .flatMap(PeriodSwipeSpeedScale.init(rawValue:)) ?? PeriodSwipeFeelConfig.defaultConfig.speedScale
         let haptics = (userDefaults.object(forKey: hapticsKey) as? Bool)
             ?? PeriodSwipeFeelConfig.defaultConfig.hapticsEnabled
-        return PeriodSwipeFeelConfig(preset: preset, speedScale: speedScale, hapticsEnabled: haptics)
+        let horizontalInertia = userDefaults.string(forKey: horizontalInertiaKey)
+            .flatMap(HorizontalInertiaPreset.init(rawValue:)) ?? PeriodSwipeFeelConfig.defaultConfig.horizontalInertia
+        return PeriodSwipeFeelConfig(
+            preset: preset,
+            speedScale: speedScale,
+            hapticsEnabled: haptics,
+            horizontalInertia: horizontalInertia
+        )
     }
 
     public static func isInteractiveDragEnabled(userDefaults: UserDefaults = .standard) -> Bool {
         currentConfig(userDefaults: userDefaults).preset.isInteractiveDrag
     }
 
+    public static func isMidStrokeSwipeEnabled(userDefaults: UserDefaults = .standard) -> Bool {
+        currentConfig(userDefaults: userDefaults).preset.triggersMidStroke
+    }
+
+    public static func currentHorizontalFriction(userDefaults: UserDefaults = .standard) -> CGFloat {
+        currentConfig(userDefaults: userDefaults).horizontalInertia.friction
+    }
+
     public static func save(_ config: PeriodSwipeFeelConfig, userDefaults: UserDefaults = .standard) {
         userDefaults.set(config.preset.rawValue, forKey: presetKey)
         userDefaults.set(config.speedScale.rawValue, forKey: speedScaleKey)
         userDefaults.set(config.hapticsEnabled, forKey: hapticsKey)
+        userDefaults.set(config.horizontalInertia.rawValue, forKey: horizontalInertiaKey)
     }
 }
 

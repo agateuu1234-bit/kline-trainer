@@ -978,7 +978,8 @@ struct PeriodSwipeTransitionUIKitTests {
         let updated = PeriodSwipeFeelConfig(
             preset: .interactiveDrag,
             speedScale: .ultraSlow17x,
-            hapticsEnabled: false
+            hapticsEnabled: false,
+            horizontalInertia: .baseline
         )
         PeriodSwipeLabPreferences.save(updated, userDefaults: defaults)
         host.rootView = Form {
@@ -989,6 +990,106 @@ struct PeriodSwipeTransitionUIKitTests {
 
         #expect(PeriodSwipeLabPreferences.currentConfig(userDefaults: defaults) == updated)
         #expect(PeriodSwipeLabPreferences.isInteractiveDragEnabled(userDefaults: defaults) == true)
+        #expect(PeriodSwipeLabPreferences.currentHorizontalFriction(userDefaults: defaults) == 0.94)
+    }
+
+    @Test("D1.6.2 d162BackdropMatchesSystemBackgroundLightDarkNoFlash: dark and light backdrops equal UIColor.systemBackground")
+    func d162BackdropMatchesSystemBackgroundLightDarkNoFlash() throws {
+        let hostView = PeriodConveyorHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let kline = KLineView(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+
+        func rgba(_ color: UIColor, traits: UITraitCollection) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (r, g, b, a)
+        }
+
+        for style in [UIUserInterfaceStyle.dark, UIUserInterfaceStyle.light] {
+            let traits = UITraitCollection(traitsFrom: [
+                UITraitCollection(userInterfaceStyle: style),
+                UITraitCollection(displayScale: 2)
+            ])
+            hostView.overrideUserInterfaceStyle = style
+            kline.overrideUserInterfaceStyle = style
+
+            let expected = rgba(.systemBackground, traits: traits)
+            let actualHost = rgba(hostView.resolvedBackdropColorForTesting, traits: traits)
+            #expect(abs(actualHost.0 - expected.0) < 0.01)
+            #expect(abs(actualHost.1 - expected.1) < 0.01)
+            #expect(abs(actualHost.2 - expected.2) < 0.01)
+
+            // Also verify rasterizeKLineView top-left backdrop pixel matches systemBackground.
+            let img = try #require(ChartContainerView.Coordinator.rasterizeKLineView(kline, traitCollection: traits, forceRedraw: true))
+            let cg = try #require(img.cgImage)
+            var pixel: [UInt8] = [0, 0, 0, 0]
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = try #require(CGContext(
+                data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let rPx = CGFloat(pixel[0]) / 255.0
+            let gPx = CGFloat(pixel[1]) / 255.0
+            let bPx = CGFloat(pixel[2]) / 255.0
+            #expect(abs(rPx - expected.0) < 0.03)
+            #expect(abs(gPx - expected.1) < 0.03)
+            #expect(abs(bPx - expected.2) < 0.03)
+        }
+    }
+
+    @Test("D1.6.2 d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded: ChartGestureArbiter emits on changed")
+    func d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded() {
+        let arbiter = ChartGestureArbiter()
+        arbiter.isInteractiveVerticalDragEnabled = { false }
+        arbiter.isMidStrokeVerticalSwipeEnabled = { true }
+
+        var swipes: [SwipeDirection] = []
+        arbiter.onVerticalSwipe = { swipes.append($0) }
+
+        arbiter.handleSinglePanForTesting(
+            phase: .began, location: CGPoint(x: 120, y: 200),
+            translation: CGPoint(x: 0, y: -12), velocityX: 0, velocityY: -200
+        )
+        #expect(swipes.isEmpty)
+
+        arbiter.handleSinglePanForTesting(
+            phase: .changed, location: CGPoint(x: 120, y: 158),
+            translation: CGPoint(x: 0, y: -42), velocityX: 0, velocityY: -450
+        )
+        #expect(swipes == [.up])
+
+        arbiter.handleSinglePanForTesting(
+            phase: .ended, location: CGPoint(x: 120, y: 120),
+            translation: CGPoint(x: 0, y: -80), velocityX: 0, velocityY: -500
+        )
+        #expect(swipes == [.up])
+    }
+
+    @Test("D1.6.2 d162HorizontalBoundaryHapticsObeysSingleMasterToggle: fires with baseline preset and respects cooldown")
+    func d162HorizontalBoundaryHapticsObeysSingleMasterToggle() {
+        let suiteName = "com.klinetrainer.tests.d162.hhaptics.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let dispatcher = ChartBoundaryHapticsDispatcher()
+        var fireCount = 0
+
+        // Even with vertical .baseline preset, master haptics toggle enabled allows horizontal edge haptics.
+        PeriodSwipeLabPreferences.save(
+            PeriodSwipeFeelConfig(preset: .baseline, speedScale: .standard1x, hapticsEnabled: true, horizontalInertia: .wenhuaSilky),
+            userDefaults: defaults
+        )
+        dispatcher.triggerHorizontalBoundaryIfEnabled(userDefaults: defaults, now: 10.00) { fireCount += 1 }
+        dispatcher.triggerHorizontalBoundaryIfEnabled(userDefaults: defaults, now: 10.05) { fireCount += 1 } // cooldown blocks
+        dispatcher.triggerHorizontalBoundaryIfEnabled(userDefaults: defaults, now: 10.20) { fireCount += 1 } // fires again
+        #expect(fireCount == 2)
+
+        PeriodSwipeLabPreferences.save(
+            PeriodSwipeFeelConfig(preset: .wenhuaReplica, speedScale: .standard1x, hapticsEnabled: false, horizontalInertia: .baseline),
+            userDefaults: defaults
+        )
+        dispatcher.triggerHorizontalBoundaryIfEnabled(userDefaults: defaults, now: 11.00) { fireCount += 1 }
+        #expect(fireCount == 2)
     }
 }
 #endif

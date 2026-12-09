@@ -151,6 +151,14 @@ public struct ChartContainerView: UIViewRepresentable {
             syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
             self.engine = engine
+            if engine.horizontalFrictionProvider == nil {
+                engine.horizontalFrictionProvider = { PeriodSwipeLabPreferences.currentHorizontalFriction() }
+            }
+            if engine.onHorizontalBoundaryBounce == nil {
+                engine.onHorizontalBoundaryBounce = { _, _ in
+                    ChartBoundaryHapticsDispatcher.shared.triggerHorizontalBoundaryIfEnabled()
+                }
+            }
             self.view = view
             self.setCrosshairOwner = setCrosshairOwner
             self.onTogglePane = onTogglePane
@@ -528,7 +536,7 @@ public struct ChartContainerView: UIViewRepresentable {
             registeredSwipePanel = panel
             registeredSwipeView = (controller != nil) ? view : nil
             controller?.registerPreSwitchSnapshotProvider(for: panel, owner: self) { [weak view] in
-                guard let view, let image = Self.rasterizeKLineView(view) else { return nil }
+                guard let view, let image = Self.rasterizeKLineView(view, traitCollection: view.traitCollection) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
             controller?.registerPostSwitchSnapshotProvider(for: panel, owner: self) { [weak self, weak view] in
@@ -538,7 +546,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 view.paneDisplayMode = engine.paneMode
                 view.isPanelActive = (engine.activePanel == self.panel)
                 self.rebuildRenderState(bounds: view.bounds)
-                guard let image = Self.rasterizeKLineView(view) else { return nil }
+                guard let image = Self.rasterizeKLineView(view, traitCollection: view.traitCollection) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
             controller?.registerPreviewSnapshotProvider(for: panel, owner: self) { [weak self, weak view] direction in
@@ -557,7 +565,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 }
                 previewView.frame = view.bounds
                 previewView.panel = self.panel
-                previewView.overrideUserInterfaceStyle = view.overrideUserInterfaceStyle
+                previewView.overrideUserInterfaceStyle = view.overrideUserInterfaceStyle != .unspecified
+                    ? view.overrideUserInterfaceStyle
+                    : view.traitCollection.userInterfaceStyle
                 previewView.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
                 previewView.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
                 previewView.paneDisplayMode = engine.paneMode
@@ -578,20 +588,34 @@ public struct ChartContainerView: UIViewRepresentable {
                     panelStateOverride: targetPanelState,
                     previewPanelPeriods: (preview.upper.period, preview.lower.period)
                 )
-                guard let image = Self.rasterizeKLineView(previewView, forceRedraw: true) else { return nil }
+                guard let image = Self.rasterizeKLineView(
+                    previewView,
+                    traitCollection: view.traitCollection,
+                    forceRedraw: true
+                ) else { return nil }
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
         }
 
-        private static func rasterizeKLineView(_ view: KLineView, forceRedraw: Bool = false) -> UIImage? {
+        internal static func rasterizeKLineView(
+            _ view: KLineView,
+            traitCollection: UITraitCollection? = nil,
+            forceRedraw: Bool = false
+        ) -> UIImage? {
             guard view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+            let baseTraits = traitCollection ?? view.traitCollection
+            let effectiveTraits = view.overrideUserInterfaceStyle == .unspecified
+                ? baseTraits
+                : baseTraits.modifyingTraits { $0.userInterfaceStyle = view.overrideUserInterfaceStyle }
             let format = UIGraphicsImageRendererFormat.default()
             format.opaque = true
             format.preferredRange = .standard
-            format.scale = max(1, view.traitCollection.displayScale)
+            format.scale = max(1, effectiveTraits.displayScale)
             let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
             return renderer.image { ctx in
-                view.currentPalette.background.setFill()
+                // KLineView 本身 backgroundColor = .clear 透出系统底色（OLED 纯黑 #000 / 纯白 #FFF），
+                // 截屏底色必须与 systemBackground 严格一致，杜绝切周期时整屏从纯黑跳变至调色板深灰的闪烁。
+                UIColor.systemBackground.resolvedColor(with: effectiveTraits).setFill()
                 ctx.fill(view.bounds)
                 if !forceRedraw, !view.hasPendingDisplay, view.layer.contents != nil {
                     view.layer.render(in: ctx.cgContext)

@@ -38,7 +38,7 @@ private final class SystemPeriodSwipeHapticsSink: PeriodSwipeHapticsSink {
             lightImpactGenerator = generator
             generator.prepare()
             generator.impactOccurred(intensity: 0.9)
-        case .wenhuaSteady, .dampedSpring, .interactiveDrag:
+        case .wenhuaReplica, .wenhuaSteady, .dampedSpring, .interactiveDrag:
             let generator = selectionGenerator ?? UISelectionFeedbackGenerator()
             selectionGenerator = generator
             generator.prepare()
@@ -48,6 +48,39 @@ private final class SystemPeriodSwipeHapticsSink: PeriodSwipeHapticsSink {
 
     func triggerBoundaryFeedback(for preset: PeriodSwipePreset) {
         guard preset != .baseline else { return }
+        let generator = softImpactGenerator ?? UIImpactFeedbackGenerator(style: .soft)
+        softImpactGenerator = generator
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.75)
+    }
+}
+
+/// D1.6.2 统一横滑触边触觉调度器：受单一「图表触觉反馈」总开关控制，带 0.12s 防连震冷却。
+@MainActor
+final class ChartBoundaryHapticsDispatcher {
+    static let shared = ChartBoundaryHapticsDispatcher()
+
+    private var softImpactGenerator: UIImpactFeedbackGenerator?
+    private var lastTriggerTime: CFTimeInterval = -.greatestFiniteMagnitude
+    private let minInterval: CFTimeInterval = 0.12
+
+    init() {}
+
+    func triggerHorizontalBoundaryIfEnabled(
+        userDefaults: UserDefaults = .standard,
+        now: CFTimeInterval = CACurrentMediaTime(),
+        onFire: (() -> Void)? = nil
+    ) {
+        guard PeriodSwipeLabPreferences.currentConfig(userDefaults: userDefaults)
+            .effectiveHorizontalBoundaryHapticsEnabled else {
+            return
+        }
+        guard (now - lastTriggerTime) >= minInterval else { return }
+        lastTriggerTime = now
+        if let onFire {
+            onFire()
+            return
+        }
         let generator = softImpactGenerator ?? UIImpactFeedbackGenerator(style: .soft)
         softImpactGenerator = generator
         generator.prepare()
@@ -572,9 +605,13 @@ final class PeriodConveyorHostView: UIView {
 
     // MARK: - CoreAnimation Execution
 
+    internal var resolvedBackdropColorForTesting: UIColor { resolvedBackdropColor() }
+
     private func resolvedBackdropColor() -> UIColor {
-        let resolvedScheme = ThemeController().resolve(trait: traitCollection)
-        return UIChartPalette.forScheme(resolvedScheme).background
+        let effectiveTraits = overrideUserInterfaceStyle == .unspecified
+            ? traitCollection
+            : traitCollection.modifyingTraits { $0.userInterfaceStyle = overrideUserInterfaceStyle }
+        return UIColor.systemBackground.resolvedColor(with: effectiveTraits)
     }
 
     private func replaceActiveStripAtomically(

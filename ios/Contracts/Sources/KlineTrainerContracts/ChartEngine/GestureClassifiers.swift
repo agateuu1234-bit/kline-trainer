@@ -83,6 +83,7 @@ enum SinglePanLifecycle: Equatable, Sendable {
     case idle               // 方向未定，仍可锁定水平 / 拒绝为垂直
     case horizontalActive   // 已锁定水平平移
     case verticalRejected   // 已判定垂直，本手势剩余全程忽略（latch）
+    case verticalCommitted  // 划中过阈值已触发切周期，本手势剩余全程静默直至抬手/取消
 }
 
 /// 单指竖滑实时跟手事件（仅启用实时跟手预设时由 `.verticalRejected` 分支产出）。
@@ -131,25 +132,46 @@ func singlePanStep(phase: GesturePhase,
                    lifecycle: SinglePanLifecycle,
                    lastTranslationX: CGFloat,
                    minThreshold: CGFloat = 8,
-                   enableInteractiveVerticalDrag: Bool = false) -> SinglePanStep {
+                   enableInteractiveVerticalDrag: Bool = false,
+                   enableMidStrokeVerticalSwipe: Bool = false) -> SinglePanStep {
+    func verticalStep(retainedTranslationX: CGFloat) -> SinglePanStep {
+        if enableInteractiveVerticalDrag {
+            return SinglePanStep(
+                emissions: [],
+                lifecycle: .verticalRejected,
+                lastTranslationX: retainedTranslationX,
+                periodSwipe: nil,
+                verticalDrag: .updated(translationY: cumulative.y, velocityY: velocityY)
+            )
+        }
+        if enableMidStrokeVerticalSwipe,
+           cumulative.y.isFinite,
+           abs(cumulative.y) >= verticalSwitchThreshold {
+            let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
+            return SinglePanStep(
+                emissions: [],
+                lifecycle: .verticalCommitted,
+                lastTranslationX: retainedTranslationX,
+                periodSwipe: dir
+            )
+        }
+        return SinglePanStep(
+            emissions: [],
+            lifecycle: .verticalRejected,
+            lastTranslationX: retainedTranslationX,
+            periodSwipe: nil
+        )
+    }
+
     // 空闲态按当前累积分类（`.began` 与 idle `.changed` 共用）：水平→锁定+发 `.began`(panStarted)、基线设当前累积（deadzone 不计入）；
-    // 垂直→latch verticalRejected；ambiguous→保持 idle 等待。
+    // 垂直→latch verticalRejected（或划中即发时直落 verticalCommitted）；ambiguous→保持 idle 等待。
     func classifyFromIdle() -> SinglePanStep {
         switch classifySingleFingerPan(translation: cumulative, minThreshold: minThreshold) {
         case .horizontal:
             return SinglePanStep(emissions: [SinglePanEmission(deltaX: 0, velocityX: velocityX, phase: .began)],
                                  lifecycle: .horizontalActive, lastTranslationX: cumulative.x, periodSwipe: nil)
         case .vertical:
-            let dragEmission: VerticalDragEmission? = enableInteractiveVerticalDrag
-                ? .updated(translationY: cumulative.y, velocityY: velocityY)
-                : nil
-            return SinglePanStep(
-                emissions: [],
-                lifecycle: .verticalRejected,
-                lastTranslationX: 0,
-                periodSwipe: nil,
-                verticalDrag: dragEmission
-            )
+            return verticalStep(retainedTranslationX: 0)
         case .ambiguous:
             return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: 0, periodSwipe: nil)
         }
@@ -170,16 +192,14 @@ func singlePanStep(phase: GesturePhase,
                 emissions: [SinglePanEmission(deltaX: delta, velocityX: velocityX, phase: .changed)],
                 lifecycle: .horizontalActive, lastTranslationX: cumulative.x, periodSwipe: nil)
         case .verticalRejected:
-            let dragEmission: VerticalDragEmission? = enableInteractiveVerticalDrag
-                ? .updated(translationY: cumulative.y, velocityY: velocityY)
-                : nil
+            return verticalStep(retainedTranslationX: lastTranslationX)
+        case .verticalCommitted:
             return SinglePanStep(
                 emissions: [],
-                lifecycle: .verticalRejected,
+                lifecycle: .verticalCommitted,
                 lastTranslationX: lastTranslationX,
-                periodSwipe: nil,
-                verticalDrag: dragEmission
-            )  // latch
+                periodSwipe: nil
+            )
         case .idle:
             return classifyFromIdle()
         }
@@ -193,6 +213,14 @@ func singlePanStep(phase: GesturePhase,
             }
             emissions.append(SinglePanEmission(deltaX: 0, velocityX: v, phase: phase))
             return SinglePanStep(emissions: emissions, lifecycle: .idle, lastTranslationX: cumulative.x, periodSwipe: nil)
+        }
+        if lifecycle == .verticalCommitted {
+            return SinglePanStep(
+                emissions: [],
+                lifecycle: .idle,
+                lastTranslationX: lastTranslationX,
+                periodSwipe: nil
+            )
         }
         // 竖直已锁定 + 正常结束 + 满足位移或同向轻拂速度阈值 → 单指竖滑切周期（一甩一档；.cancelled 不发）
         if lifecycle == .verticalRejected {
@@ -230,6 +258,14 @@ func singlePanSupersede(lifecycle: SinglePanLifecycle,
                         cumulative: CGPoint,
                         lastTranslationX: CGFloat,
                         enableInteractiveVerticalDrag: Bool = false) -> SinglePanStep {
+    if lifecycle == .verticalCommitted {
+        return SinglePanStep(
+            emissions: [],
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            periodSwipe: nil
+        )
+    }
     if lifecycle == .verticalRejected {
         return SinglePanStep(
             emissions: [],

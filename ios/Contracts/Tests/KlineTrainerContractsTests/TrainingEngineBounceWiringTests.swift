@@ -287,4 +287,53 @@ struct TrainingEngineBounceWiringTests {
         #expect(abs(e.upperPanel.offset) < 1e-6)
         #expect(abs(e.lowerPanel.offset) < 1e-6)
     }
+
+    @Test("D1.6.2 horizontalFrictionProvider 控制横滑惯性滑行距离且不影响默认 0.94")
+    func horizontalFrictionProviderScalesInertiaCoastDistance() {
+        let (eDefault, fDefault) = Self.makeEngine(count: 400, tick: 350)
+        eDefault.beginPan(panel: .upper)
+        eDefault.applyPanOffset(deltaPixels: 20, renderBounds: Self.bounds, panel: .upper)
+        eDefault.endPan(velocity: 1800, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<240 { _ = fDefault().last?.fire(1.0 / 60.0) }
+        let baseDist = eDefault.upperPanel.offset
+
+        let (eSilky, fSilky) = Self.makeEngine(count: 400, tick: 350)
+        eSilky.horizontalFrictionProvider = { HorizontalInertiaPreset.wenhuaSilky.friction }
+        eSilky.beginPan(panel: .upper)
+        eSilky.applyPanOffset(deltaPixels: 20, renderBounds: Self.bounds, panel: .upper)
+        eSilky.endPan(velocity: 1800, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<240 { _ = fSilky().last?.fire(1.0 / 60.0) }
+        let silkyDist = eSilky.upperPanel.offset
+
+        #expect(silkyDist > baseDist * 1.6)
+    }
+
+    @Test("D1.6.2 onHorizontalBoundaryBounce：拖拽越界与惯性触边各触发一次，深拖不连震且松手不重发")
+    func horizontalBoundaryBounceFiresOncePerEdgeHit() {
+        let (e, fakes) = Self.makeEngine(count: 200, tick: 150)
+        let ob = RenderStateBuilder.offsetBounds(engine: e, panel: .upper, bounds: Self.bounds)
+        var events: [(PanelId, TrainingEngine.HorizontalBoundaryEdge)] = []
+        e.onHorizontalBoundaryBounce = { panel, edge in events.append((panel, edge)) }
+
+        // 1. Drag across minOffset -> fires once; deeper drag stays silent; releasing overscroll does not double-fire.
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: -10, renderBounds: Self.bounds, panel: .upper)
+        e.applyPanOffset(deltaPixels: -30, renderBounds: Self.bounds, panel: .upper)
+        e.applyPanOffset(deltaPixels: -40, renderBounds: Self.bounds, panel: .upper)
+        #expect(events.count == 1)
+        #expect(events[0].0 == .upper && events[0].1 == .min)
+
+        e.endPan(velocity: 0, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<120 { _ = fakes().last?.fire(1.0 / 60.0) }
+        #expect(events.count == 1) // Spring settles back without re-triggering
+
+        // 2. Drag back in bounds, then flick toward maxOffset -> fires once on crossing max edge.
+        e.beginPan(panel: .upper)
+        e.applyPanOffset(deltaPixels: ob.maxOffset - 30, renderBounds: Self.bounds, panel: .upper)
+        #expect(events.count == 1)
+        e.endPan(velocity: 3000, renderBounds: Self.bounds, panel: .upper)
+        for _ in 0..<180 { _ = fakes().last?.fire(1.0 / 60.0) }
+        #expect(events.count == 2)
+        #expect(events[1].0 == .upper && events[1].1 == .max)
+    }
 }

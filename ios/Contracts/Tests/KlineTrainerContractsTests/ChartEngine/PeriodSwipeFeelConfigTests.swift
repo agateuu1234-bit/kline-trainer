@@ -6,18 +6,71 @@ import Testing
 @testable import KlineTrainerContracts
 
 struct PeriodSwipeFeelConfigTests {
-    @Test("D1.6.2 preset catalog exposes all 5 presets with wenhuaSteady as default")
+    @Test("D1.6.2 preset catalog exposes all 6 presets with wenhuaReplica and wenhuaSilky as default")
     func presetCatalogAndDefault() {
         #expect(PeriodSwipePreset.allCases == [
             .baseline,
+            .wenhuaReplica,
             .wenhuaSteady,
             .dampedSpring,
             .interactiveDrag,
             .parallaxLayered
         ])
-        #expect(PeriodSwipeFeelConfig.defaultConfig.preset == .wenhuaSteady)
+        #expect(PeriodSwipeFeelConfig.defaultConfig.preset == .wenhuaReplica)
         #expect(PeriodSwipeFeelConfig.defaultConfig.speedScale == .standard1x)
         #expect(PeriodSwipeFeelConfig.defaultConfig.hapticsEnabled == true)
+        #expect(PeriodSwipeFeelConfig.defaultConfig.horizontalInertia == .wenhuaSilky)
+        #expect(PeriodSwipePreset.wenhuaReplica.triggersMidStroke == true)
+        #expect(PeriodSwipePreset.baseline.triggersMidStroke == false)
+        #expect(PeriodSwipePreset.wenhuaSteady.triggersMidStroke == false)
+        #expect(HorizontalInertiaPreset.wenhuaSilky.friction == 0.972)
+        #expect(HorizontalInertiaPreset.baseline.friction == 0.94)
+    }
+
+    @Test("D1.6.2 wenhuaReplica profile matches measured 0.18s iOS easeOut curve and honors speed multipliers")
+    func wenhuaReplicaProfileAndHorizontalMasterHaptic() {
+        let rep1x = PeriodSwipeFeelConfig(
+            preset: .wenhuaReplica,
+            speedScale: .standard1x,
+            hapticsEnabled: true,
+            horizontalInertia: .wenhuaSilky
+        ).animationProfile(velocityY: 0)
+        let rep135x = PeriodSwipeFeelConfig(
+            preset: .wenhuaReplica,
+            speedScale: .slower135x,
+            hapticsEnabled: true
+        ).animationProfile(velocityY: 0)
+        #expect(abs(rep1x.duration - 0.180) < 1e-6)
+        #expect(abs(rep135x.duration - 0.180 * 1.35) < 1e-6)
+        #expect(rep1x.hapticsEnabled == true)
+        #expect(rep1x.parallax == nil)
+        if case .cubicBezier(let points, let dur) = rep1x.timingMode {
+            #expect(points.c1x == Float(0.0))
+            #expect(points.c1y == Float(0.0))
+            #expect(points.c2x == Float(0.58))
+            #expect(points.c2y == Float(1.0))
+            #expect(abs(dur - 0.180) < 1e-6)
+        } else {
+            Issue.record("Expected cubicBezier timingMode for wenhuaReplica")
+        }
+
+        // Single master toggle controls horizontal boundary haptics even when vertical preset is .baseline.
+        let baseHapticOn = PeriodSwipeFeelConfig(
+            preset: .baseline,
+            speedScale: .standard1x,
+            hapticsEnabled: true,
+            horizontalInertia: .baseline
+        )
+        #expect(baseHapticOn.effectiveHapticsEnabled == false)
+        #expect(baseHapticOn.effectiveHorizontalBoundaryHapticsEnabled == true)
+
+        let baseHapticOff = PeriodSwipeFeelConfig(
+            preset: .baseline,
+            speedScale: .standard1x,
+            hapticsEnabled: false,
+            horizontalInertia: .baseline
+        )
+        #expect(baseHapticOff.effectiveHorizontalBoundaryHapticsEnabled == false)
     }
 
     @Test("D1.6.2 speed scale multiplies non-baseline presets and leaves baseline A/B control invariant and muted")
@@ -98,17 +151,24 @@ struct PeriodSwipeFeelConfigTests {
         let custom = PeriodSwipeFeelConfig(
             preset: .parallaxLayered,
             speedScale: .ultraSlow17x,
-            hapticsEnabled: false
+            hapticsEnabled: false,
+            horizontalInertia: .baseline
         )
         PeriodSwipeLabPreferences.save(custom, userDefaults: defaults)
         #expect(PeriodSwipeLabPreferences.currentConfig(userDefaults: defaults) == custom)
+        #expect(PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled(userDefaults: defaults) == false)
+        #expect(PeriodSwipeLabPreferences.currentHorizontalFriction(userDefaults: defaults) == 0.94)
 
         defaults.set("unknown_preset", forKey: PeriodSwipeLabPreferences.presetKey)
         defaults.set("9.9x", forKey: PeriodSwipeLabPreferences.speedScaleKey)
+        defaults.set("unknown_inertia", forKey: PeriodSwipeLabPreferences.horizontalInertiaKey)
         let fallback = PeriodSwipeLabPreferences.currentConfig(userDefaults: defaults)
         #expect(fallback.preset == PeriodSwipeFeelConfig.defaultConfig.preset)
         #expect(fallback.speedScale == PeriodSwipeFeelConfig.defaultConfig.speedScale)
         #expect(fallback.hapticsEnabled == false)
+        #expect(fallback.horizontalInertia == PeriodSwipeFeelConfig.defaultConfig.horizontalInertia)
+        #expect(PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled(userDefaults: defaults) == true)
+        #expect(PeriodSwipeLabPreferences.currentHorizontalFriction(userDefaults: defaults) == 0.972)
     }
 
     @Test("D1.6.2 PeriodSwipeInteractivePhysics applies bounded rubber-band and release commit rules")

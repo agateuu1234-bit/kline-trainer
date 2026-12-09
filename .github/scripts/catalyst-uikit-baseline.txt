@@ -215,5 +215,8 @@ D1.6.2 Scheme 4 interactiveDrag tracks live offset with zero @Observable invalid
 D1.6.2 supports all 4 layout permutations and preserves token safety under rapid interrupts
 D1.6.2 haptics gate triggers non-baseline commits/boundaries and mutes baseline or disabled toggle
 D1.6.2 PeriodSwipeLabSection renders in editMode Form and reflects live UserDefaults updates
+D1.6.2 d162BackdropMatchesSystemBackgroundLightDarkNoFlash: dark and light backdrops equal UIColor.systemBackground
+D1.6.2 d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded: ChartGestureArbiter emits on changed
+D1.6.2 d162HorizontalBoundaryHapticsObeysSingleMasterToggle: fires with baseline preset and respects cooldown
 sharedBottomBarHeightMatchesBottomBarMetricsHeight()
 D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics

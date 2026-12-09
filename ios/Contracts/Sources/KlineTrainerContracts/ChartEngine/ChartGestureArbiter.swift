@@ -33,10 +33,12 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     /// RFC-C 单指竖滑切周期（普通态，一甩一档）。
     public var onVerticalSwipe: ((SwipeDirection) -> Void)?
-    /// D1.6.2 方案 4 实时竖滑跟手回调（`.updated` / `.ended` / `.cancelled`）。
+    /// D1.6.2 方案 5 实时竖滑跟手回调（`.updated` / `.ended` / `.cancelled`）。
     public var onVerticalDrag: ((VerticalDragEmission) -> Void)?
     /// D1.6.2 查询是否开启交互实时拖拽；默认读取 `PeriodSwipeLabPreferences.isInteractiveDragEnabled()`。
     public var isInteractiveVerticalDragEnabled: (() -> Bool)?
+    /// D1.6.2 文华 1:1 复刻：竖滑 `.changed` 过阈值时立即触发（不等抬手）；默认读取 `PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled()`。
+    public var isMidStrokeVerticalSwipeEnabled: (() -> Bool)?
     /// RFC-C 十字光标模式：crosshairMode 下单指拖动移动光标的绝对触点。
     public var onCrosshairMove: ((CGPoint) -> Void)?
     /// RFC-C 十字光标模式下单指点击 → 退出。
@@ -269,13 +271,16 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         }
         let interactiveEnabled = isInteractiveVerticalDragEnabled?()
             ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
+        let midStrokeEnabled = isMidStrokeVerticalSwipeEnabled?()
+            ?? PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled()
         let step = singlePanStep(phase: ph,
                                  cumulative: translation,
                                  velocityX: velocityX,
                                  velocityY: velocityY,
                                  lifecycle: singlePanLifecycle,
                                  lastTranslationX: lastSinglePanTranslationX,
-                                 enableInteractiveVerticalDrag: interactiveEnabled)
+                                 enableInteractiveVerticalDrag: interactiveEnabled,
+                                 enableMidStrokeVerticalSwipe: midStrokeEnabled)
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }

@@ -1,5 +1,5 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/PeriodSwipeLabSection.swift
-// D1.6.2: 切周期动效实验室（5 套预设 × 3 档倍率 × 触觉反馈开关，UserDefaults 持久化且即时生效）
+// D1.6.2: 切周期动效与横滑手感实验室（6 套预设 × 3 档倍率 × 横滑惯性对照 × 统一触觉总开关，即时生效）
 
 import Foundation
 import SwiftUI
@@ -8,6 +8,7 @@ public struct PeriodSwipeLabSection: View {
     @AppStorage private var presetRaw: String
     @AppStorage private var speedScaleRaw: String
     @AppStorage private var hapticsEnabled: Bool
+    @AppStorage private var horizontalInertiaRaw: String
 
     public init(userDefaults: UserDefaults = .standard) {
         let fallback = PeriodSwipeFeelConfig.defaultConfig
@@ -26,6 +27,11 @@ public struct PeriodSwipeLabSection: View {
             PeriodSwipeLabPreferences.hapticsKey,
             store: userDefaults
         )
+        self._horizontalInertiaRaw = AppStorage(
+            wrappedValue: fallback.horizontalInertia.rawValue,
+            PeriodSwipeLabPreferences.horizontalInertiaKey,
+            store: userDefaults
+        )
     }
 
     private var selectedPreset: PeriodSwipePreset {
@@ -39,6 +45,17 @@ public struct PeriodSwipeLabSection: View {
             },
             set: { newValue in
                 speedScaleRaw = newValue.rawValue
+            }
+        )
+    }
+
+    private var horizontalInertiaBinding: Binding<HorizontalInertiaPreset> {
+        Binding(
+            get: {
+                HorizontalInertiaPreset(rawValue: horizontalInertiaRaw) ?? PeriodSwipeFeelConfig.defaultConfig.horizontalInertia
+            },
+            set: { newValue in
+                horizontalInertiaRaw = newValue.rawValue
             }
         )
     }
@@ -93,22 +110,33 @@ public struct PeriodSwipeLabSection: View {
             .moveDisabled(true)
             .deleteDisabled(true)
 
+            VStack(alignment: .leading, spacing: 8) {
+                Text("左右横滑惯性")
+                Picker("左右横滑惯性", selection: horizontalInertiaBinding) {
+                    ForEach(HorizontalInertiaPreset.allCases, id: \.self) { inertia in
+                        Text(inertia.displayLabel).tag(inertia)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+            .moveDisabled(true)
+            .deleteDisabled(true)
+
             Toggle(isOn: $hapticsEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("切周期触觉反馈")
-                    Text("切换落位与触顶/触底回弹时提供震动卡点")
+                    Text("图表触觉反馈")
+                    Text("切周期落位、上下周期触底及左右横滑触边回弹时提供震动反馈")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            .disabled(selectedPreset.isBaseline)
             .moveDisabled(true)
             .deleteDisabled(true)
         } header: {
-            Text("切周期动效实验室")
+            Text("切周期动效与手势实验室")
         } footer: {
             if selectedPreset.isBaseline {
-                Text("方案 1 为现网基准对照，固定 0.165s 且不受速度倍率与触觉开关影响。")
+                Text("方案 1 仅锁定竖向切周期为 0.165s 静音对照，左右横滑惯性与左右触边触觉反馈仍按上方开关生效。")
             } else {
                 Text("切换后无需重启即刻生效，方便在真机上逐一对比；竖屏/横屏及单/双屏通用。")
             }
