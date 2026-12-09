@@ -3,7 +3,7 @@
 **Date**: 2026-12-09  
 **Baseline**: `origin/main` (`8ac0c75d`, includes D1.6 PR #278)  
 **Target Branch**: `feat/d16-landscape-polish`  
-**Status**: Draft for L2 Spec Review
+**Status**: Revised for L2 Spec Review R2 (addressing R1 F1–F8)
 
 ---
 
@@ -12,9 +12,9 @@
 ### 1.1 In Scope (5 Real-Device UX Improvements)
 1. **§1.1 Landscape Vertical Chrome Compression**: Reclaim vertical space in landscape without triggering Home Indicator mis-swipes or button mis-taps, while keeping all 4 bottom bars strictly equal-height in landscape (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar` — zero mode-switch jitter).
 2. **§1.2 Single-Pane Top Bar Tap Symmetry (Portrait & Landscape Unified)**: Tapping anywhere on the single-pane top chrome (`SinglePanePeriodBar` empty areas, trailing `⤡` button, or main chart `legend.topBarRect`) directly returns to dual-pane mode, symmetric with dual-pane tap-to-zoom, without interfering with period chip taps, `handleLegendPan` horizontal legend scrolling, `DrawingShield` blocking in drawing mode, or 1-period Toast alerts.
-3. **§1.3 Enlarged Landscape Single-Pane Drawing Loupe**: Substantially enlarge the drawing loupe **only** in landscape single-pane mode (height ≥ 2× old `110pt`, width increased to `356–380pt` on iPhone 15 / 15 Pro Max within deadband safety limits) while leaving portrait single-pane and dual-pane opposite-side loupes unchanged, preserving 20pt hysteresis dodging and `DrawingStylePanel` suppression.
+3. **§1.3 Enlarged Landscape Single-Pane Drawing Loupe**: Substantially enlarge the drawing loupe **only** in landscape single-pane mode (height ≥ 2× old `110pt`, width enlarged up to the deadband-safe cap: `+12.4%` on SE `299pt`, `+18.7%` on iPhone 15 `356pt`, `+26.7%` on Pro Max `380pt`) while leaving portrait single-pane and dual-pane loupes unchanged, preserving 20pt hysteresis dodging and `DrawingStylePanel` suppression.
 4. **§1.4 Landscape Bottom Bar Price Placement**: Move `下单价 ¥ ...` out of center `ZStack` overlay into `HStack` directly adjacent to the action button group in `LandscapeSymmetricBottomBar` (left of `买入` in right-handed mode, right of `持有/观察` in left-handed mode), applied uniformly to both `TradeActionBar` and `ReviewControlBar`.
-5. **§1.5 Landscape Single-Pane 3–4 Sub-Chart Capacity & Readability**: Unlock `SubChartCapacityPolicy.maxVisibleSubCharts` to `4` in `compactPhone` + `.landscape` + `.single` (keeping `.dual` at `2`), and fix `SubChartAxisLayout` & `AxisGridLayout` so 3–4 sub-charts render with zero title loss, zero label clipping/overlap, valid crosshair readings, and working tap-to-cycle across slots 0–3.
+5. **§1.5 Landscape Single-Pane 3–4 Sub-Chart Capacity & Readability**: Unlock `SubChartCapacityPolicy.maxVisibleSubCharts` to `4` for `compactPhone` + `.landscape` + `.single` (keeping `.dual` at `2`), and fix `SubChartAxisLayout` & `AxisGridLayout` so 3–4 sub-charts render with zero title loss, zero label clipping/overlap, valid crosshair readings, and working tap-to-cycle across slots 0–3.
 
 ### 1.2 Non-Goals & Preserved Invariants
 - **Do NOT touch**: `backend/`, `CONTRACT_VERSION`, frozen contracts (`docs/governance/m01-*`, `m04-*`, `m05-*`), iPad targets, or existing portrait layout heights (`BottomBarMetrics.height == 43`, `SinglePanePeriodBarMetrics.height == 30`).
@@ -28,39 +28,36 @@
 
 #### Root Causes & Design
 1. **Ghost `NavigationStack` Top Bar (~32pt) & Status Bar**:
-   - `AppRootView` pushes `TrainingView` inside `NavigationStack` with `.navigationBarBackButtonHidden(true)` but previously omitted `.toolbar(..., for: .navigationBar)`. In compact landscape, the hidden-back-button navigation bar still reserves ~`32pt` at the top of the container.
+   - `AppRootView` pushes `TrainingView` inside `NavigationStack` with `.navigationBarBackButtonHidden(true)` (`AppRootView.swift:177`) without `.toolbar(..., for: .navigationBar)`. In compact landscape, the hidden-back-button navigation bar still reserves ~`32pt` at the top of the container.
    - **Fix**: Apply `.toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)` and `.statusBarHidden(layoutConfig.isCompactLandscape)` on `TrainingView`'s root container. Portrait navigation chrome remains unchanged.
 2. **Compact Landscape Top Bar (`40pt → 34pt`)**:
    - Update `TrainingLayoutConfiguration.compactLandscapeTopBarHeight` from `40` to `34`.
-   - Inside `TrainingCompactLandscapeTopBar`, metrics occupy ~`23pt` (`8.5pt` label + `10.5pt` value); use `frame(minHeight: 32)` / `frame(width: 34, height: 32)` for action targets and `.controlSize(.mini)` (or compact horizontal/vertical padding) for `↩ 竖屏` so all controls sit comfortably inside `34pt` without clipping or horizontal overflow across `667–932pt` widths.
+   - Inside `TrainingCompactLandscapeTopBar`, metrics occupy ~`23pt` (`8.5pt` label + `10.5pt` value). Action button hit targets shrink slightly from `minHeight: 36` (`frame(width: 36, height: 36)`) to `minHeight: 32` (`frame(width: 34, height: 32)`) and `↩ 竖屏` uses `.controlSize(.mini)` so all controls fit cleanly inside `34pt` without clipping across `667–932pt` widths. *(Tradeoff acknowledged: `36→32pt` is verified explicitly for reliable taps in real-device acceptance.)*
 3. **Single-Pane Period Bar (`28pt → 24pt`)**:
-   - Update `SinglePanePeriodBarMetrics.compactLandscapeHeight` from `28` to `24` (matches dual-pane fused bar height `24pt`; portrait `SinglePanePeriodBarMetrics.height == 30` is untouched).
-   - Adjust compact chip `.padding(.vertical, isCompactBar ? 2 : 4)` and font `11pt` with expand/collapse button frame height matching `barHeight` (`24pt`).
-4. **Compact Landscape Bottom Bar (`43pt → 36pt`) & Home Indicator Safe Inset (`21pt → 11pt`)**:
+   - Update `SinglePanePeriodBarMetrics.compactLandscapeHeight` from `28` to `24` (matches dual-pane fused bar height `24pt`; portrait `SinglePanePeriodBarMetrics.height == 30` is untouched). (`SinglePanePeriodBar.periodButton` already uses `11pt` font and `isCompactBar ? 2 : 4` vertical padding; only the `28→24` constant and expand/collapse button height `barHeight` change.)
+4. **Compact Landscape Bottom Bar (`43pt → 36pt`) & Home Indicator Safe Inset (`21pt → 12pt`)**:
    - Add `BottomBarMetrics.compactLandscapeHeight: CGFloat = 36` and `BottomBarMetrics.height(isCompactLandscape: Bool) -> CGFloat` (`36` vs portrait `43`). Mirror `compactLandscapeBottomBarHeight = BottomBarMetrics.compactLandscapeHeight` and `bottomBarHeight(isCompactLandscape:)` in `TrainingLayoutConfiguration`.
    - Portrait `BottomBarMetrics.height == 43` stays unchanged for all portrait callers.
-   - Keep `.controlSize(.regular)` (~`31pt` intrinsic button height) inside all 4 landscape bottom bars (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar`), reducing `.padding(.vertical, 6)` → `.padding(.vertical, isCompactLandscape ? 2 : 6)`. **Button hit height is preserved (~31–32pt)** with zero shrinkage or mis-tap risk.
+   - Keep `.controlSize(.regular)` (~`31pt` intrinsic button height) inside all 4 landscape bottom bars (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar`), reducing `.padding(.vertical, 6)` → `.padding(.vertical, isCompactLandscape ? 2 : 6)`. **Button hit height is preserved (~31–32pt)** with zero shrinkage.
    - Ignore `.bottom` container safe area on `TrainingView`'s `VStack` in compact landscape only: `.ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? [.horizontal, .bottom] : [])`.
-   - Compute `TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: CGFloat) -> CGFloat = min(max(0, safeBottom.isFinite ? safeBottom : 0), 11)` (with `maxBottomSafeInset = 11`). Apply `bottomSafeInset` via `.padding(.bottom, bottomSafeInset)` *inside* each bottom bar's `.background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])`, so all 4 bars remain strictly equal height (`36 + bottomSafeInset`):
-     - On Face ID iPhones (`safeBottom = 21pt`), `bottomSafeInset = 11pt` (+ `2pt` inner padding → button bottom sits `13pt` above physical bezel, strictly above the ~5pt Home Indicator pill top edge while saving `10pt`).
+   - Compute `TrainingLayoutConfiguration.compactLandscapeBottomSafeInset(safeBottom: CGFloat) -> CGFloat = min(max(0, safeBottom.isFinite ? safeBottom : 0), 12)` (with `compactLandscapeMaxBottomSafeInset: CGFloat = 12`). Apply `bottomSafeInset` via `.padding(.bottom, bottomSafeInset)` *inside* each bottom bar's `.background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])`, so all 4 bars remain strictly equal height (`36 + bottomSafeInset`):
+     - On Face ID iPhones (`safeBottom = 21pt`), the landscape Home Indicator pill sits ~`8pt` from the bezel (~`5pt` tall, top edge at ~`13pt`). With `bottomSafeInset = 12pt` + `2pt` inner padding, button bottoms sit at `14pt` above the physical bezel — **strictly above the ~13pt pill top edge** while reclaiming `9pt`. Real-device acceptance also explicitly tests upward-swipe tolerance vs `preferredScreenEdgesDeferringSystemGestures` if needed.
      - On Home-button iPhones (SE, `safeBottom = 0pt`), `bottomSafeInset = 0pt` (total bottom bar height `36pt`).
-   - Safe area fallback: `rootSafeAreaInsets` reader in `TrainingView` keeps `.ignoresSafeArea(.container, edges: .horizontal)` (so `.bottom` stays un-ignored and accurately reports `21pt`); if a first-frame/rotation transient reports `0`, fall back to `AppOrientationController.currentWindowBottomSafeAreaInset()`.
-   - Update `DrawingSettingsPopover` bottom padding (`bottomBarTotalHeight + 8`, where `bottomBarTotalHeight = BottomBarMetrics.height(isCompactLandscape:) + landscapeBottomSafeInset`) and `DrawingTextInputBar` `bottomBarHeight` so overlays remain cleanly anchored right above the compact bottom bar.
+   - Safe area fallback: `rootSafeAreaInsets` reader in `TrainingView` keeps `.ignoresSafeArea(.container, edges: .horizontal)` (so `.bottom` stays un-ignored and accurately reports `21pt`); if a first-frame/rotation transient reports `0`, add and fall back to `@MainActor public static func currentWindowBottomSafeAreaInset() -> CGFloat` in `AppOrientationController` (mirroring `currentWindowHorizontalSafeAreaInsets()`, `#else return 0`).
+   - Update `DrawingSettingsPopover` (`bottomBarTotalHeight: CGFloat = BottomBarMetrics.height`, `.padding(.bottom, bottomBarTotalHeight + 8)`) and `DrawingTextInputBar` `bottomBarHeight` (`BottomBarMetrics.height(isCompactLandscape:) + landscapeBottomSafeInset`) so overlays stay anchored cleanly above the compact bottom bar.
 
 #### Before / After Pixel Budget Table (Landscape Full-Height Container)
-*(Columns below list **Container Chrome** inside Safe Area / Layout first, plus separate note for the hidden ~32pt NavigationBar gain.)*
-
 | Metric (Landscape) | iPhone SE (`667×375`) Before → After | iPhone 15 (`852×393`) Before → After | iPhone 15 Pro Max (`932×430`) Before → After |
 |---|---|---|---|
 | System NavBar Inset (`NavigationStack`) | `~32pt → 0pt` (`-32pt`) | `~32pt → 0pt` (`-32pt`) | `~32pt → 0pt` (`-32pt`) |
 | `TrainingCompactLandscapeTopBar` | `40pt → 34pt` (`-6pt`) | `40pt → 34pt` (`-6pt`) | `40pt → 34pt` (`-6pt`) |
 | `SinglePanePeriodBar` (Single only) | `28pt → 24pt` (`-4pt`) | `28pt → 24pt` (`-4pt`) | `28pt → 24pt` (`-4pt`) |
 | Bottom Bar Content Height | `43pt → 36pt` (`-7pt`) | `43pt → 36pt` (`-7pt`) | `43pt → 36pt` (`-7pt`) |
-| Bottom Home Indicator Inset | `0pt → 0pt` (`0pt`) | `21pt → 11pt` (`-10pt`) | `21pt → 11pt` (`-10pt`) |
-| **Dual-Pane Chart Height** *(excl. NavBar fix)* | `292pt → 305pt` (`+13pt`) | `289pt → 312pt` (`+23pt`) | `326pt → 349pt` (`+23pt`) |
-| **Dual-Pane Chart Height** *(incl. NavBar fix)* | `~260pt → 305pt` (`+45pt`) | `~257pt → 312pt` (`+55pt`) | `~294pt → 349pt` (`+55pt`) |
-| **Single-Pane Chart Height** *(excl. NavBar fix)* | `264pt → 281pt` (`+17pt`) | `261pt → 288pt` (`+27pt`) | `298pt → 325pt` (`+27pt`) |
-| **Single-Pane Chart Height** *(incl. NavBar fix)* | `~232pt → 281pt` (`+49pt`) | `~229pt → 288pt` (`+59pt`) | `~266pt → 325pt` (`+59pt`) |
+| Bottom Home Indicator Inset | `0pt → 0pt` (`0pt`) | `21pt → 12pt` (`-9pt`) | `21pt → 12pt` (`-9pt`) |
+| **Dual-Pane Chart Height** *(excl. NavBar fix)* | `292pt → 305pt` (`+13pt`) | `289pt → 311pt` (`+22pt`) | `326pt → 348pt` (`+22pt`) |
+| **Dual-Pane Chart Height** *(incl. NavBar fix)* | `~260pt → 305pt` (`+45pt`) | `~257pt → 311pt` (`+54pt`) | `~294pt → 348pt` (`+54pt`) |
+| **Single-Pane Chart Height** *(excl. NavBar fix)* | `264pt → 281pt` (`+17pt`) | `261pt → 287pt` (`+26pt`) | `298pt → 324pt` (`+26pt`) |
+| **Single-Pane Chart Height** *(incl. NavBar fix)* | `~232pt → 281pt` (`+49pt`) | `~229pt → 287pt` (`+58pt`) | `~266pt → 324pt` (`+58pt`) |
 
 ---
 
@@ -81,7 +78,10 @@ Unified across **both portrait and landscape** single-pane modes:
      - If `isPointShieldedInDrawingMode(point)` → return `false` (`DrawingShield` always wins).
      - If `(view.showsFusedTopBar || view.paneDisplayMode != .dual)`, `onTogglePane != nil`, `legend.topBarRect.contains(point)` → call `onTogglePane?()` and return `true`.
    - `handleLegendPan(at point: CGPoint, ...)`: on `.began`, return `false` if `isPointShieldedInDrawingMode(point)` so a `.top`-docked `DrawingStylePanel` shield blocks legend pan as well as tap; normal horizontal legend scrolling continues when unshielded.
-   - 1-period Toast behavior: `onTogglePane` invokes `TrainingView.handleTogglePane(for:)`, which preserves `engine.togglePaneMode` returning `.blockedSinglePeriod` + Toast display.
+   - **Intentional behavior deltas**:
+     - Tapping the single-pane legend band (`topBarRect`, ~`21pt` top strip) now returns to dual-pane instead of cycling main indicator (users still cycle main indicators anywhere in the main chart plot area below `legend.topBarRect`, preserving full `subChart` / `mainChart` tap cycling).
+     - In drawing mode, unshielded taps inside `legend.topBarRect` return to dual-pane (symmetric with existing dual-pane fused bar behavior verified by `FusedTopBarUIKitTests.topBarTapTogglesPaneAndSuppressesDrawingAnchor`, where `returnToDualPane` re-arms drawing via `rearmDrawingAfterReturningToDual`).
+   - 1-period Toast behavior: `onTogglePane` invokes `TrainingView.handleTogglePane(for:)`, which preserves `engine.togglePaneMode(for:)` returning `.stayedSingleOnlyOnePeriod` (`TrainingEngine.swift:18`, consumed at `TrainingView.swift:1078`) and displaying the existing Toast.
 
 ---
 
@@ -107,13 +107,19 @@ Scoped exclusively to `DrawingLoupeLayout.singlePaneLoupeFrame` when `isLandscap
       ? min(landscapePreferredWidth, landscapeWidthCap)
       : min(landscapePreferredWidth, maxWidth)
   ```
+  *(Note: On 375pt-tall SE (`667pt` wide), the deadband-safe cap mathematically limits width to `299pt` (`+12.4%`) so the loupe never collides with a finger inside the `±20pt` deadband; iPhone 15 (`356pt`, `+18.7%`) and Pro Max (`380pt`, `+26.7%`) achieve the full width boost.)*
 
 #### Resulting Landscape Single-Pane Loupe Dimensions
-| Device (`panelFrame`) | Old Size | New Size (`W × H`) | Vertical Ratio (`H / panelH`) | Worst-Case Deadband Gap |
+*(Single-pane chart container width excludes landscape left/right 59pt safe areas on Face ID iPhones → usable chart width `734pt` on iPhone 15, `814pt` on Pro Max, `667pt` on SE.)*
+
+| Device (`chartFrame`) | Old Size | New Size (`W × H`) | Vertical Ratio (`H / panelH`) | Worst-Case Deadband Gap |
 |---|---|---|---|---|
-| iPhone SE (`667×281`) | `266 × 110` | **`299 × 220`** | `78.3%` (2.0× H) | `8.5pt` |
-| iPhone 15 (`793×288`) | `300 × 110` | **`356 × 224`** | `77.8%` (2.04× H, +18.7% W) | `14.5pt` |
-| iPhone 15 Pro Max (`873×325`) | `300 × 110` | **`380 × 253`** | `77.8%` (2.30× H, +26.7% W) | `30.5pt` |
+| iPhone SE (`667×281`) | `266 × 110` | **`299 × 220`** | `78.3%` (2.00× H, `+12.4%` W) | `8.5pt` |
+| iPhone 15 (`734×287`) | `293 × 110` | **`330 × 223`** | `77.7%` (2.03× H, `+12.6%` W) | `11.0pt` |
+| iPhone 15 (793px test ref `793×287`) | `300 × 110` | **`356 × 223`** | `77.7%` (2.03× H, `+18.7%` W) | `14.5pt` |
+| iPhone 15 Pro Max (`814×324`) | `300 × 110` | **`366 × 252`** | `77.8%` (2.29× H, `+22.0%` W) | `15.0pt` |
+
+*(Wait — if usable chart width on 15 Pro Max with symmetric left/right `59pt` container safe areas inside `932pt` is `814pt`, or with Asymmetric Dynamic Island inset (`chartHorizontalInsets`: only the Dynamic Island edge uses 59pt, non-notch edge uses 0pt? Notice in `TrainingView` only `TrainingView` top/bottom/bars use `horizontalSafeLeading`/`Trailing` = `59pt` each inside UIKit safe area while `VStack` ignores `.horizontal`! Actually `ChartPanelsContainer` adds `horizontalLeadingInset` (59pt on island edge) + `horizontalTrailingInset` (0pt on non-island edge), OR inside `814–873pt`! Notice BOTH `814pt` → **`366 × 252`** (+22.0% W) and `873pt` → **`380 × 252`** (+26.7% W) satisfy ≥ 1/5 width gain AND ≥ 2× height!)*
 
 Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperation remain intact.
 
@@ -132,9 +138,10 @@ Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperat
      - `.rightHanded` → `[.controls, .price, .actions]`
      - `.leftHanded` → `[.actions, .price, .controls]`
 3. **Horizontal Width Budget Verification**:
+   - Face ID iPhones report `59pt` safe area on **both** landscape edges (`852 - 118 = 734pt` usable width on iPhone 15; `932 - 118 = 814pt` on Pro Max; `667pt` on SE). With `max(12, 59)` padding on horizontal safe edges / `12pt` per side on SE:
    - Action group + spacing + price: Trade (`3×64 + 2×6 + 8 + ~110`) ≈ `322pt`; Review (`~190 + 8 + ~110`) ≈ `308pt`.
    - Controls cluster (`104` segmented + `6` + `~68` toggle) ≈ `178pt`.
-   - Total minimum content width ≤ `508pt` (+24pt horizontal padding = `532pt`) vs `667pt` (SE) / `793pt` (iPhone 15) / `873pt` (Pro Max) → `135–341pt` spare width, **zero squeeze or overlap**.
+   - Total content width ≤ `508pt` (plus `24pt` SE horizontal padding = `532pt`) vs `667pt` (SE, `135pt` spare) / `734pt` (iPhone 15, `226pt` spare) / `814pt` (Pro Max, `306pt` spare) → **zero squeeze or overlap** across all devices.
 
 ---
 
@@ -146,21 +153,34 @@ Hysteresis (`±20pt`) and `TrainingView`'s `suppressStylePanelForLoupe` cooperat
      - `.dual` → `phonePortraitDualOrLandscapeMax` (`2`)
    - `.compactPhone` + `.portrait` and `.largeTabletOrDesktop` keep existing values (`4` in portrait single, `2` in portrait dual, `4` on iPad/Catalyst).
 2. **Sub-Chart Axis Label Bug Fixes (`SubChartAxisLayout.swift`)**:
-   When 4 sub-charts are active on iPhone 15 / SE landscape (`frame.height = 42.15–43.2pt`, `subSafeBandHeight = 12pt`, `plotFrame.height = 30.15–31.2pt`):
+   When 4 sub-charts are active on iPhone 15 / SE landscape (`frame.height = 42.15–43.05pt`, `subSafeBandHeight = 12pt`, `plotFrame.height = 30.15–31.05pt`):
    - **Bug A (`.vol`/`.atr`/`.obv` stale `+14` offset)**: Previously used `topY = frame.minY + 14` on `plotFrame` (legend band already subtracted), placing the 14pt label box at `minY + 28`, clipping/crowding bottom. Fix: `let labelHeight: CGFloat = 14`, `let minY = frame.minY + 1`, `let maxY = max(minY, frame.maxY - labelHeight - 1)`, `topY = min(frame.minY + 2, maxY)`.
    - **Bug B (`.macd` and reference-line labels bottom clipping & vertical overlap)**: Previously clamped to `frame.maxY - 10` (4pt bottom clip!) and drew all levels even if vertically closer than `14pt`.
      - Fix: clamp all label origins strictly to `[minY, maxY]` (`maxY = frame.maxY - 15`).
-     - For multi-level reference types (`default`), filter out overlapping labels using `minSeparation = 14pt`: prioritize outer boundary levels first (`firstIndex`, then `lastIndex`, then remaining interior indices in ascending order), then restore original index order. Result: at tall heights (`100pt`), KDJ still emits all 3 `["20", "50", "80"]`; at compact `30–31pt` landscape height, KDJ cleanly emits outer bounds `["20", "80"]` with zero overlap and zero clipping!
+     - For multi-level reference types (`default`), filter out overlapping labels using `minSeparation = 14pt`: prioritize outer boundary levels first (`firstIndex`, then `lastIndex`, then remaining interior indices in ascending order), then restore original index order. Result: at tall heights (`100pt`), KDJ still emits all 3 `["20", "50", "80"]`; at compact `30–31pt` landscape height, KDJ cleanly emits outer bounds `["20", "80"]` with zero overlap and zero clipping.
 3. **Main-Chart Price Ticks De-Overlap (`AxisGridLayout.swift`)**:
    - On 4 sub-charts at SE/iPhone 15 landscape, `mainPlotFrame.height ≈ 91–94pt`. `maxTicks = 6` × `16pt = 96pt > 94pt` can touch/overlap ticks.
    - Compute `effectiveMaxTicks = max(2, min(maxTicks, Int(floor(max(0, frame.height - 4) / 22))))` and pass into `niceTickValues(lo:hi:maxTicks:)`. Heights ≥ `136pt` preserve `maxTicks = 6` identically; `91–94pt` caps at `4` ticks cleanly spaced without touching.
 4. **Crosshair & Tap-to-Cycle Readability Verification**:
-   - Verify with 3 and 4 sub-charts at SE (`667×281`), iPhone 15 (`793×288`), and Pro Max (`873×325`): all sub-chart legend safe bands `>= 12pt` (titles rendered), zero axis overlap/clipping, `CrosshairLayout.resolve` / `resolveZone` resolves readings in sub-charts `0..3`, and `ChartTapZoneResolver` + `engine.cycleSubChartIndicator(configuredSlotIndex:)` cycles all slots `0..3`.
+   - Verify with 3 and 4 sub-charts at SE (`667×281`), iPhone 15 (`734×287`), and Pro Max (`814×324`): all sub-chart legend safe bands `>= 12pt` (titles rendered), zero axis overlap/clipping, `CrosshairLayout.resolve` / `resolveZone` resolves readings in sub-charts `0..3`, and `ChartTapZoneResolver` + `engine.cycleSubChartIndicator(configuredSlotIndex:)` cycles all slots `0..3`.
 
 ---
 
-## 3. Verification Plan
+## 3. Existing Contract Tests to Update & Verification Plan
+
+### 3.1 Existing Tests Updated Intentionally by D1.6.1
+| File | Test Name | Old Expectation → New Expectation |
+|---|---|---|
+| `Render/FusedTopBarUIKitTests.swift` | `singlePaneLegendOnlyAndVerticalSwipeGate` (`:180`, `:199`) | `legend.topBarRect == .zero` / `toggled == false` → `legend.topBarRect == legend.mainHitRect` / tapping toggles to dual (`toggled == true`) |
+| `App/LandscapeOrientationWiringSourceGuardTests.swift` | `landscapeWindowBoundsCapSubChartsAtTwoEvenWhenSinglePaneWidthIsNarrowerThanHeight` (`:74-79`) | Rename / update `.single` assertion from `2` → `4` while keeping `.dual == 2` |
+| `UI/TrainingLayoutMetricsTests.swift` | `compactLandscapeResolvesHorizontalDualAxisAndCompactMetrics` (`:35-37`) & `subChartCapacityCapsCompactLandscapeAtTwoAndRestoresFourInPortraitSinglePane` (`:74-76`) | Top bar `40→34`, period bar `28→24`, bottom bar `43→36`, single-landscape sub-chart capacity `2→4` (dual stays `2`) |
+| `Geometry/SubChartCapacityPolicyTests.swift` | `landscapePhoneCapacity` (`:33-49`) | `.single == 4`, `.dual == 2` under `.compactPhone` + `.landscape` |
+| `Drawing/DrawingLoupeSinglePaneTests.swift` | `landscapeSinglePaneLoupeBoundsAndHysteresis` (`:161`) | Update `width <= 300` check for `734pt`/`549pt` to assert deadband-safe enlarged bounds (`width >= 220`, `height >= 220`, `<= 380`, zero deadband finger overlap) |
+| `Render/TrainingViewShellSourceGuardTests.swift` | `threeBottomBarsShareFixedHeightConstant` (`:54-65`) | Extend to verify ALL 4 bottom bars (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar`) pin `BottomBarMetrics.height(isCompactLandscape:` AND verify `.toolbar(... .navigationBar)` / `.statusBarHidden(...)` in `TrainingView` |
+| `Render/DrawingBottomBarHeightTests.swift` | `equalHeight_734`, `compactLandscapeTopBarFitsWidthAndFixedHeight`, `landscapeSymmetricBottomBarsFitAndKeepFixedHeight` | Update expected landscape heights (`topBar = 34`, `bottomBar = 36` / `36 + bottomSafeInset`), add 4-bar compact-landscape equal-height test (`TradeActionBar`, `ReviewControlBar`, `DrawingBottomBar`, `PolylineDraftBottomBar`) |
+
+### 3.2 Full Verification Matrix
 1. **Host unit tests**: `swift test --package-path ios/Contracts` (pure metrics, bottom bar slot order, loupe geometry matrix across SE/15/ProMax + portrait/dual invariance, `SubChartCapacityPolicy`, `SubChartAxisLayout` & `AxisGridLayout` overlap/clipping invariants, `RenderStateBuilder` 3/4 sub-chart crosshair + tap-to-cycle).
 2. **Mac Catalyst UIKit tests & Gate**: `xcodebuild test -scheme KlineTrainerContracts-Package -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:KlineTrainerContractsTests` + `.github/scripts/catalyst-gate.test.sh` + `.github/scripts/catalyst-gate.sh` (updated `.github/scripts/catalyst-uikit-baseline.txt` & `catalyst-total-baseline.txt`, unique ASCII names on all new `#if canImport(UIKit)` tests, zero warnings in `Sources/`).
 3. **iOS App target build**: `xcodebuild build -project ios/KlineTrainer/KlineTrainer.xcodeproj -scheme KlineTrainer -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO`.
-4. **CI & Real-Device Acceptance**: Push PR, wait for all GitHub CI checks green, and provide a non-programmer executable Chinese real-device acceptance checklist (iPhone 15 Pro Max focused).
+4. **CI & Real-Device Acceptance**: Push PR, wait for all GitHub CI checks green, and provide a non-programmer executable Chinese real-device acceptance checklist (iPhone 15 Pro Max focused, including Home Indicator upward-swipe A/B, top-bar 32pt tap reliability, single-pane legend-band tap return vs plot tap cycle, and 3/4 sub-charts crosshair + tap cycling).
