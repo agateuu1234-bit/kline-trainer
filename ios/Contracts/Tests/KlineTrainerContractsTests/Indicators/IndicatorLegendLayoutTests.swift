@@ -419,4 +419,35 @@ struct IndicatorLegendLayoutTests {
         #expect(legend2.subChartRows.count == 2)
         #expect(legend2.subChartRows.map(\.title) == ["VOL", "MACD"])
     }
+
+    @Test("D1.6.1: .legendOnly exposes hitRect as topBarRect for non-empty items while keeping .legacyTrailingPeriod and empty at .zero")
+    func legendOnlyExposesFullBandTopBarRect() {
+        let items = [IndicatorLegendItem(text: "MA5:10.00", colorRole: .slot(0))]
+        let mainFrame = CGRect(x: 0, y: 0, width: 390, height: 220)
+
+        let legendOnly = IndicatorLegendLayout.resolveMainBand(
+            items: items,
+            mainFrame: mainFrame,
+            hasPeriodLabel: false,
+            topBarStyle: .legendOnly
+        )
+        #expect(legendOnly.topBarRect == legendOnly.hitRect)
+        #expect(legendOnly.topBarRect == CGRect(x: 0, y: 0, width: 390, height: legendOnly.safeBandHeight))
+
+        let legacy = IndicatorLegendLayout.resolveMainBand(
+            items: items,
+            mainFrame: mainFrame,
+            hasPeriodLabel: true,
+            topBarStyle: .legacyTrailingPeriod
+        )
+        #expect(legacy.topBarRect == .zero)
+
+        let emptyLegendOnly = IndicatorLegendLayout.resolveMainBand(
+            items: [],
+            mainFrame: mainFrame,
+            hasPeriodLabel: false,
+            topBarStyle: .legendOnly
+        )
+        #expect(emptyLegendOnly.topBarRect == .zero)
+    }
 }

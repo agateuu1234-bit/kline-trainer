@@ -89,7 +89,7 @@ struct IndicatorLegendFusedTopBarTests {
         #expect(tiny.topBarRect == .zero)
     }
 
-    @Test("Legend-only topBarStyle uses full row width, zeros topBar/toggle rects, and returns 0 when items empty")
+    @Test("Legend-only topBarStyle uses full row width, exposes hitRect as topBarRect when non-empty, and returns 0 when items empty")
     func legendOnlyTopBarStyle() {
         let items = [
             IndicatorLegendItem(text: "MA5:10.00", colorRole: .slot(0)),
@@ -102,7 +102,8 @@ struct IndicatorLegendFusedTopBarTests {
             hasPeriodLabel: true,
             topBarStyle: .legendOnly
         )
-        #expect(band.topBarRect == .zero)
+        #expect(band.topBarRect == band.hitRect)
+        #expect(band.topBarRect == CGRect(x: 0, y: 0, width: 390, height: 21))
         #expect(band.toggleIconRect == .zero)
         #expect(band.rows.count == 1)
         #expect(band.rows[0].frame.minX == 6)

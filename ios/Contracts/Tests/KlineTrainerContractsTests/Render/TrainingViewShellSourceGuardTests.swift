@@ -188,4 +188,17 @@ struct TrainingViewShellSourceGuardTests {
         #expect(!barCode.contains("showsReturnToDual"))
         #expect(!containerCode.contains("allowsVerticalPeriodSwipe"))
     }
+
+    @Test("D1.6.1: SinglePanePeriodBar empty areas return to dual while period chips absorb seam taps")
+    func singlePanePeriodBarEmptyTapSymmetrySourceGuard() throws {
+        let barCode = try source("Sources/KlineTrainerContracts/UI/SinglePanePeriodBar.swift")
+        let barBody = try slice(barCode, from: "var body: some View {", to: "private func periodButton(")
+        #expect(barBody.contains("Color.clear"))
+        #expect(barBody.contains(".contentShape(Rectangle())"))
+        #expect(barBody.contains(".onTapGesture(perform: onReturnToDual)"))
+        #expect(barBody.contains(".onTapGesture {}"))
+        let scrollIndex = try #require(barBody.range(of: "ScrollView(.horizontal, showsIndicators: false)")?.lowerBound)
+        let afterScroll = String(barBody[scrollIndex...])
+        #expect(afterScroll.contains(".onTapGesture(perform: onReturnToDual)"))
+    }
 }

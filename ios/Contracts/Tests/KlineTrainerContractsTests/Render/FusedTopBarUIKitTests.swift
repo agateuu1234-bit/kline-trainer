@@ -162,22 +162,22 @@ struct FusedTopBarUIKitTests {
         #expect(engine.drawingSession.pendingAnchorPanel != .lower)
     }
 
-    @Test("D1.5: Single-pane switches KLineView to .legendOnly (hiding legacy badge) & keeps vertical swipe active")
+    @Test("D1.5+D1.6.1: Single-pane switches KLineView to .legendOnly, keeps vertical swipe & legend scroll, and returns on topBar tap")
     func singlePaneLegendOnlyAndVerticalSwipeGate() throws {
-        var toggled = false
+        var toggleCount = 0
         let (engine, view, coord) = makeFusedSetup(
             panel: .upper,
             config: makeOverflowConfig(),
-            onTogglePane: { toggled = true }
+            onTogglePane: { toggleCount += 1 }
         )
         #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
-        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: { toggled = true })
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: { toggleCount += 1 })
         coord.rebuildRenderState(bounds: panelBounds)
 
         #expect(view.showsFusedTopBar == false)
         #expect(view.showsLegacyPeriodBadge == false)
         let legend = try #require(view.renderState.indicatorLegend)
-        #expect(legend.topBarRect == .zero)
+        #expect(legend.topBarRect == legend.mainHitRect)
         #expect(legend.toggleIconRect == .zero)
 
         // Unified single-pane keeps vertical swipe active in both directions
@@ -187,7 +187,7 @@ struct FusedTopBarUIKitTests {
         coord.arbiterForTesting.onVerticalSwipe?(.down)
         #expect(engine.upperPanel.period == zoomedBefore)
 
-        // Single-pane supports horizontal legend scrolling and keeps tap non-toggling
+        // Single-pane supports horizontal legend scrolling and returns to dual when tapping topBarRect
         #expect(legend.hasMainOverflow == true)
         #expect(legend.mainRows.count == 1)
         #expect(legend.maxHorizontalScrollOffset > 0)
@@ -196,8 +196,56 @@ struct FusedTopBarUIKitTests {
         coord.arbiterForTesting.handleSinglePanForTesting(phase: .changed, location: scrollMid, translation: CGPoint(x: -40, y: 0))
         coord.arbiterForTesting.handleSinglePanForTesting(phase: .ended, location: scrollMid, translation: CGPoint(x: -40, y: 0))
         #expect(view.horizontalLegendScrollOffset > 0)
-        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.mainHitRect.midX, y: legend.mainHitRect.midY))
-        #expect(toggled == false)
+        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.topBarRect.midX, y: legend.topBarRect.midY))
+        #expect(toggleCount == 1)
+    }
+
+    @Test("D1.6.1-2A: Single-pane legend tap & pan respect DrawingShield and toggle when unshielded")
+    func singlePaneLegendTapRespectsDrawingShieldAndTogglesWhenUnshielded_D161_2A() throws {
+        var toggleCount = 0
+        let (engine, view, coord) = makeFusedSetup(
+            panel: .upper,
+            config: makeOverflowConfig(),
+            onTogglePane: { toggleCount += 1 }
+        )
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        engine.toggleDrawingMode()
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: { toggleCount += 1 })
+        coord.rebuildRenderState(bounds: panelBounds)
+
+        let legend = try #require(view.renderState.indicatorLegend)
+        let tapPoint = CGPoint(x: legend.topBarRect.midX, y: legend.topBarRect.midY)
+
+        // 1. .pending shield blocks both topBar tap return and legend horizontal pan
+        engine.drawingSession.setShield(.pending, panel: .upper)
+        coord.arbiterForTesting.handleTapForTesting(at: tapPoint)
+        #expect(toggleCount == 0)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .began, location: tapPoint, translation: .zero)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .changed, location: tapPoint, translation: CGPoint(x: -40, y: 0))
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .ended, location: tapPoint, translation: CGPoint(x: -40, y: 0))
+        #expect(view.horizontalLegendScrollOffset == 0)
+
+        // 2. .rect shield covering topBarRect blocks both tap and pan
+        engine.drawingSession.setShield(.rect(legend.topBarRect.insetBy(dx: -4, dy: -4)), panel: .upper)
+        coord.arbiterForTesting.handleTapForTesting(at: tapPoint)
+        #expect(toggleCount == 0)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .began, location: tapPoint, translation: .zero)
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .changed, location: tapPoint, translation: CGPoint(x: -40, y: 0))
+        coord.arbiterForTesting.handleSinglePanForTesting(phase: .ended, location: tapPoint, translation: CGPoint(x: -40, y: 0))
+        #expect(view.horizontalLegendScrollOffset == 0)
+
+        // 3. textInputShields covering topBarRect blocks tap when panel shield is .unshielded
+        engine.drawingSession.setShield(.unshielded, panel: .upper)
+        engine.drawingSession.setTextInputShield(legend.topBarRect.insetBy(dx: -4, dy: -4), panel: .upper)
+        coord.arbiterForTesting.handleTapForTesting(at: tapPoint)
+        #expect(toggleCount == 0)
+
+        // 4. Completely unshielded toggles back to dual without consuming drawing anchor
+        engine.drawingSession.clearTextInputShields()
+        coord.arbiterForTesting.handleTapForTesting(at: tapPoint)
+        #expect(toggleCount == 1)
+        #expect(engine.drawings.isEmpty)
+        #expect(engine.drawingSession.pendingAnchors.isEmpty)
     }
 }
 #endif
