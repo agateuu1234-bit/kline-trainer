@@ -104,12 +104,15 @@ D1.6.1-1A compactLandscapeFourBottomBarsKeepExactEqualHeightWithSafeInset
 横屏紧凑下单框 TradeBoxView 在 667x375 宽度下不溢出且保持紧凑高度
 D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness
 iPad 竖横屏底栏（含折线 4 键与左右手切换）：保持 43pt 等高且不溢出
+R3：DrawingBottomBar 在全端多宽度下零溢出、保持等高、宽屏/横屏紧凑归组且左右手对称镜像
+R3：DrawingSettingsPopover 随 anchorLeading 在底部左侧/右侧精准对齐
 上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
 上图底部 12pt 容差区点击在 .select 下选中下图顶边线
 任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截
 topBar 桥接转发到上图 y=0：受盾与 drawingModeActive 约束
 上图容差带以上的 MACD 区域点击不转发给下图
 四态布局不变量：训练 / 画线-收起 / 画线-展开(下半区) / 画线-展开(上半区)——chartPanels 容器 frame 逐像素相等
+R1 单屏竖屏布局不变量：.top（含让出 SinglePanePeriodBar 间距）与 .bottom 不改变 chartPanels 容器尺寸
 P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等
 横屏左右双屏四态布局不变量：水平 HStack 容器宽 2*W+1、高度相等且不挤压 K 线
 横屏单屏全屏布局不变量：含 24pt 紧凑周期条，展开样式面板不改容器尺寸
@@ -131,6 +134,8 @@ A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线�
 D2a DrawingLoupeHostView 在 iPad 竖/横双屏与单屏间切换时精准对齐且不残留旧半区矩形
 D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避
 D2a 双屏跨轴旧几何兜底与 Container bounds 变化自动重算放大镜区域（不互换半屏）
+R2 ChartGestureArbiter .guarded 拦截 17pt 微滑防误切并保留微滑点恢复、允许 85pt 释放切周期且水平平移无阻
+R2 Coordinator 绑定 verticalPeriodSwipePolicyProvider：画线态返回 .guarded、非画线态返回 .standard，且 onRequestPeriodSwitch 可拦截草稿期竖滑
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
 真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验
@@ -154,6 +159,7 @@ D2a iPad 竖屏双屏中线停靠切换（.bottom ⇄ .top）：切走后旧半�
 D2a iPad 竖屏双屏折线草稿隐藏(.bottom)->完成显出(.top) 与 横竖旋转切换：无下面板顶部 1/8 残盾死区
 D2a 非零顶部顶栏偏移下，iPad 竖屏中线停靠与 iPhone 贴顶屏蔽盾必须对齐 chart 坐标空间
 D2a 非零顶部顶栏偏移下，DrawingTextInputBar 屏蔽盾对齐 chart 坐标空间
+R1 单屏竖屏自动避让 .bottom ⇄ .top 清除对侧残盾且顶部停靠让出 SinglePanePeriodBar 高度
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not
