@@ -23,6 +23,7 @@ final class DrawingLoupeCanvasView: UIView {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
+        contentMode = .redraw
         isUserInteractionEnabled = false
         clipsToBounds = false
         layer.shadowColor = UIColor.black.cgColor
@@ -321,6 +322,7 @@ final class DrawingLoupeContainerView: UIView {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
+        contentMode = .redraw
         isUserInteractionEnabled = false
         isHidden = true
         canvasView.isHidden = true

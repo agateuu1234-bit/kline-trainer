@@ -1103,5 +1103,47 @@ extension DrawingTapHitShieldTests {
         #expect(shieldRectOf(engine, 0) != nil)
         #expect(engine.drawingSession.shield[1] == .unshielded)
     }
+
+    @Test("D2a iPad 竖屏双屏中线停靠切换（.bottom ⇄ .top）：切走后旧半区完全解禁，下面板顶部 1/5 不留隐形死区")
+    @MainActor
+    func padVerticalMidlineDockPositionSwitchLeavesNoLowerTopDeadZone() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 768, height: 420)
+        )
+
+        func makePadContainer(position: DrawingStylePanelPosition) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                upperPanel: { Color.clear.frame(width: 768, height: 420) },
+                lowerPanel: { Color.clear.frame(width: 768, height: 420) }
+            )
+            .frame(width: 768, height: 841)
+        }
+
+        // 1. Docked in lower panel (.bottom -> top edge of lower panel midline).
+        renderAndConverge(makePadContainer(position: .bottom))
+        #expect(engine.drawingSession.shield[0] == .unshielded)
+        let lowerShield = try #require(shieldRectOf(engine, 1))
+        #expect(lowerShield.minY <= 20, "When docked on lower midline, shield protects lower panel's top band")
+
+        // 2. Flip to upper panel (.top -> bottom edge of upper panel midline): lower panel MUST have zero shield.
+        renderAndConverge(makePadContainer(position: .top))
+        #expect(engine.drawingSession.shield[1] == .unshielded, "Lower panel top 1/5 must be completely unshielded after flip")
+        let upperShield = try #require(shieldRectOf(engine, 0))
+        #expect(upperShield.maxY >= 380, "Upper panel midline shield sits near upper panel bottom")
+    }
 }
 #endif

@@ -682,14 +682,16 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【轨道 D · D2a iPad 大屏全应用响应式适配 + Apple Pencil 全手势 + 外接键盘快捷键 + 真机体验精修】total 2840→2864（+24），uikit 222→226（+4）：
 #   新增 `AppOrientationPolicyTests`、`AdaptiveLayoutPolicyTests`（含防重入显示模式状态机与 detent 判定）、`SubChartCapacityPolicyTests`、`TrainingLayoutMetricsTests`、`ChartPencilGesturePolicyTests`、`TrainingKeyboardShortcutPolicyTests`、`DrawingNodeGeometryTests`（iPad 20pt 边缘节点命中）与 `DrawingBottomBarHeightTests`（+1 UIKit：iPad 对称底栏 43pt 等高），实得 2864 / uikit 226。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【轨道 D · D2a 第二轮 iPad 交互体验打磨】total 2864→2872（+8），uikit 226→227（+1）：
-#   新增 `AppOrientationPolicyTests`（+3：iPad 初始全向策略、物理旋转自动交还重力感应）、`TrainingLayoutMetricsTests`（+2：买入/卖出/观察按宽适配、iPad 竖屏双屏画线面板自动避让与放大镜抑制）、`DrawingLoupeGeometryTests`（+1：iPad 竖屏双屏占满对面板）、`DrawingLoupeSinglePaneTests`（+1：iPad 竖屏单屏全宽×1/3高放大镜）与 `DrawingLayoutInvariantTests`（+1 UIKit：iPad 竖屏双屏中线停靠四态布局不变量），实得 2872 / uikit 227。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   新增 `AppOrientationPolicyTests`（+3）、`TrainingLayoutMetricsTests`（+2）、`DrawingLoupeGeometryTests`（+1）、`DrawingLoupeSinglePaneTests`（+1）与 `DrawingLayoutInvariantTests`（+1 UIKit）。
+#   【轨道 D · D2a 第三轮真机画线死区/折线拖点/放大镜全区精修】total 2872→2877（+5），uikit 227→230（+3）：
+#   新增 `DrawingLoupeGeometryTests`（+1：iPad 横屏双屏占满对面板）、`DrawingLoupeSinglePaneTests`（+1：iPad 横屏单屏全高×1/3宽放大镜）、`DrawingLoupeIntegrationTests`（+2 UIKit：iPad 全模式放大镜几何切换与折线选态拖点防自动躲避误锁）与 `DrawingTapHitShieldTests`（+1 UIKit：iPad 竖屏双屏中线停靠切换无下面板顶部 1/5 死区），实得 2877 / uikit 230。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2872" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 227 / total 2872）→ GATE PASS 且回显 2872 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2877" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 230 / total 2877）→ GATE PASS 且回显 2877 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2872，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2877，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

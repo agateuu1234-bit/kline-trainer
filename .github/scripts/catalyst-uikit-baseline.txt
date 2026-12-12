@@ -125,6 +125,8 @@ P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲�
 P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩
 P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中
 A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点
+D2a DrawingLoupeHostView 在 iPad 竖/横双屏与单屏间切换时精准对齐且不残留旧半区矩形
+D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
 真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验
@@ -144,6 +146,7 @@ P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾
 P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用
 D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结束放大镜后恢复屏蔽盾
 D1.6.2 landscape dual-pane auto-dodge dock switching and loupe suppression converge both shields fail-closed
+D2a iPad 竖屏双屏中线停靠切换（.bottom ⇄ .top）：切走后旧半区完全解禁，下面板顶部 1/5 不留隐形死区
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not

@@ -165,6 +165,51 @@ struct DrawingLoupeGeometryTests {
         ) == .zero)
     }
 
+    @Test("D2a iPad 横屏左右双屏位置计算：左拖占满右面板、右拖占满左面板（6pt 留白），且 iPhone 默认不变")
+    func padHorizontalDualPaneFullOppositePanelLoupeFrame() {
+        let leftFrame = CGRect(x: 0, y: 0, width: 511, height: 680)
+        let rightFrame = CGRect(x: 512, y: 0, width: 512, height: 680)
+
+        let whenDraggingLeft = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingLeft == rightFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingLeft.intersects(leftFrame))
+
+        let whenDraggingRight = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingRight == leftFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingRight.intersects(rightFrame))
+
+        // Degenerate bounds still fail-closed.
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: CGRect(x: 512, y: 0, width: 512, height: 10),
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        ) == .zero)
+
+        // iPhone horizontal dual-pane keeps centered 58% height card.
+        let phoneHorizontal = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: CGRect(x: 0, y: 0, width: 366, height: 280),
+            lowerFrame: CGRect(x: 367, y: 0, width: 367, height: 280),
+            dualAxis: .horizontal,
+            deviceFamily: .phone
+        )
+        #expect(phoneHorizontal.height == 162)
+    }
+
     // MARK: - 2.2x Zoomed Mapper Centering
 
     @Test("2.2x 放大视口映射：被拖焦点精确居中于 (midX, midY)，非有限或退化输入 fail-closed")

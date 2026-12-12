@@ -20,7 +20,14 @@ extension DrawingLoupeLayout {
         deviceFamily: AppDeviceFamily = .phone
     ) -> (frame: CGRect, corner: LoupeCorner) {
         let isLandscapePanel = panelFrame.width > panelFrame.height
-        if deviceFamily == .padOrDesktop && !isLandscapePanel {
+        if deviceFamily == .padOrDesktop {
+            if isLandscapePanel {
+                return padLandscapeSinglePaneLoupeFrame(
+                    panelFrame: panelFrame,
+                    fingerPointInPanel: fingerPointInPanel,
+                    previousCorner: previousCorner
+                )
+            }
             return padPortraitSinglePaneLoupeFrame(
                 panelFrame: panelFrame,
                 fingerPointInPanel: fingerPointInPanel,
@@ -114,6 +121,48 @@ extension DrawingLoupeLayout {
             y = max(minAllowedY, panelFrame.maxY - bottomInset - loupeHeight)
         }
         return (CGRect(x: x, y: y, width: loupeWidth, height: loupeHeight), placement)
+    }
+
+    private static func padLandscapeSinglePaneLoupeFrame(
+        panelFrame: CGRect,
+        fingerPointInPanel: CGPoint?,
+        previousCorner: LoupeCorner?
+    ) -> (frame: CGRect, corner: LoupeCorner) {
+        guard panelFrame.minX.isFinite, panelFrame.minY.isFinite,
+              panelFrame.width.isFinite, panelFrame.height.isFinite,
+              panelFrame.width > horizontalInset * 2,
+              panelFrame.height > horizontalInset * 2 else {
+            return (.zero, .topLeft)
+        }
+        let hysteresis: CGFloat = 20
+        let fingerGap: CGFloat = 8
+        let maxWidth = panelFrame.width - horizontalInset * 2
+        let deadbandSafeMaxWidth = floor(panelFrame.width * 0.5 - horizontalInset - hysteresis - fingerGap)
+        let oneThirdWidth = floor(panelFrame.width / 3.0)
+        let loupeWidth = deadbandSafeMaxWidth > 0
+            ? min(oneThirdWidth, min(maxWidth, deadbandSafeMaxWidth))
+            : min(oneThirdWidth, maxWidth)
+        let loupeHeight = panelFrame.height - horizontalInset * 2
+        guard loupeWidth.isFinite, loupeHeight.isFinite, loupeWidth > 0, loupeHeight > 0 else {
+            return (.zero, .topLeft)
+        }
+
+        let midX = panelFrame.width * 0.5
+        let corner = resolvedSinglePaneCorner(
+            fingerPointInPanel: fingerPointInPanel,
+            midX: midX,
+            hysteresis: hysteresis,
+            previousCorner: previousCorner
+        )
+        let y = panelFrame.minY + horizontalInset
+        let x: CGFloat
+        switch corner {
+        case .topLeft, .topFullWidth, .bottomFullWidth:
+            x = panelFrame.minX + horizontalInset
+        case .topRight:
+            x = panelFrame.maxX - horizontalInset - loupeWidth
+        }
+        return (CGRect(x: x, y: y, width: loupeWidth, height: loupeHeight), corner)
     }
 
     private static func resolvedPadPortraitPlacement(

@@ -135,6 +135,11 @@ public enum DrawingLoupeLayout {
             return CGRect(x: x, y: y, width: width, height: height)
 
         case .horizontal:
+            if deviceFamily == .padOrDesktop {
+                let height = targetFrame.height - horizontalInset * 2
+                guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
+                return CGRect(x: x, y: targetFrame.minY + horizontalInset, width: width, height: height)
+            }
             let safeTop = targetFrame.minY + topInset
             let safeBottom = targetFrame.maxY - bottomInset
             let availableHeight = safeBottom - safeTop

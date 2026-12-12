@@ -1632,28 +1632,22 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             // （= showsTradeButtons && isDrawingActive && typeRowExpanded，天然排除复盘），本容器不再自算。
             if stylePanelVisible {
                 if usesPadVerticalMidlineDock {
-                    VStack(spacing: 0) {
-                        Color.clear
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .allowsHitTesting(false)
-                            .overlay(alignment: .bottom) {
-                                if stylePanelPosition == .top {
-                                    stylePanelCard
-                                }
-                            }
-                        Divider()
-                            .opacity(0)
-                            .allowsHitTesting(false)
-                        Color.clear
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .allowsHitTesting(false)
-                            .overlay(alignment: .top) {
-                                if stylePanelPosition == .bottom {
-                                    stylePanelCard
-                                }
-                            }
+                    GeometryReader { geo in
+                        let halfHeight = max(0, (geo.size.height - 1) * 0.5)
+                        VStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: stylePanelPosition == .bottom ? (halfHeight + 1) : 0)
+                                .allowsHitTesting(false)
+                            stylePanelCard
+                                .frame(
+                                    maxWidth: .infinity,
+                                    maxHeight: halfHeight,
+                                    alignment: stylePanelPosition == .top ? .bottom : .top
+                                )
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
-                    .animation(.easeInOut(duration: 0.18), value: stylePanelPosition)
                 } else {
                     stylePanelCard
                 }

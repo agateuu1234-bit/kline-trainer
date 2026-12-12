@@ -282,14 +282,12 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             self.view?.onTouchDown = { [weak self] point in
                 self?.captureNodeDragCandidate(at: point)
-                self?.notifyDrawingTouchIfUnshielded(point)
             }
             self.view?.onMultiTouchBegan = { [weak self] in
                 self?.nodeDragCandidate = nil            // D140c fail-closed
             }
             arbiter.onSingleTouchDown = { [weak self] point in
                 self?.captureNodeDragCandidate(at: point)
-                self?.notifyDrawingTouchIfUnshielded(point)
             }
             arbiter.onMultiTouchDown = { [weak self] in
                 self?.view?.onMultiTouchBegan?()
@@ -743,7 +741,12 @@ public struct ChartContainerView: UIViewRepresentable {
             let effectivePoint = clampToMainPlotTop
                 ? CGPoint(x: point.x, y: max(point.y, viewport.mainChartFrame.minY))
                 : point
-            notifyDrawingTouchIfUnshielded(effectivePoint)
+            var shouldNotifyDrawingTouch = false
+            defer {
+                if shouldNotifyDrawingTouch {
+                    notifyDrawingTouchIfUnshielded(effectivePoint)
+                }
+            }
             let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
             let nodeHitRadius = DrawingNodeGeometry.hitRadius(for: AppOrientationController.currentDeviceFamily)
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
@@ -751,6 +754,7 @@ public struct ChartContainerView: UIViewRepresentable {
             case .draw:
                 // D174 2A：画线态拖动节点进行中，忽略另一指的误触落锚
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
+                shouldNotifyDrawingTouch = true
                 // A1 Task 6：折线草稿态轻点已有节点切换 ◎ 焦点并吞掉落锚，节点外继续走加锚流程
                 if DrawingEditRouter.handlePolylineDraftNodeTapIfHit(
                     point: effectivePoint, panel: panel, mapper: mapper, engine: engine, hitRadius: nodeHitRadius
@@ -798,6 +802,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 // ⛔ 只挡 `.select` 这一支（落锚 `.draw` 分支不受影响，超出 D135c 范围）；
                 // ⛔ 复用 Task 5 的既有判据，不新写一份「拖动中」判断。
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
+                shouldNotifyDrawingTouch = true
                 DrawingEditRouter.handleSelectTap(
                     point: effectivePoint, panel: panel, mapper: mapper, engine: engine, hitRadius: nodeHitRadius
                 )
@@ -1178,8 +1183,6 @@ public struct ChartContainerView: UIViewRepresentable {
                 }
                 session.beginNodeDrag(c, payload: began.resolved.payload)
                 session.setNodeDragTranslationX(translation.x)
-                let fingerPoint = CGPoint(x: c.grabPoint.x + translation.x, y: c.grabPoint.y + translation.y)
-                notifyDrawingTouchIfUnshielded(fingerPoint)
                 switch began {
                 case .drawing(let resolved, let drawing):
                     syncLoupeForResolvedDrag(resolved, owner: c, drawing: drawing, view: view, session: session)
@@ -1208,7 +1211,6 @@ public struct ChartContainerView: UIViewRepresentable {
                             snapTargets: session.snapTargets) else { return }
                     session.updateNodeDragPayload(resolved.payload)
                     session.setNodeDragTranslationX(translation.x)
-                    notifyDrawingTouchIfUnshielded(CGPoint(x: owner.grabPoint.x + translation.x, y: owner.grabPoint.y + translation.y))
                     syncLoupeForResolvedDrag(resolved, owner: owner, drawing: drawing, view: view, session: session)
                     rebuildRenderState(bounds: view.bounds)   // ⛔ 直连重绘：nodeDragPayload 不参与 observation
                 case .readyPending(let owner, let anchors, let mapper):
@@ -1224,13 +1226,13 @@ public struct ChartContainerView: UIViewRepresentable {
                             snapTargets: session.snapTargets) else { return }
                     session.updateNodeDragPayload(resolved.payload)
                     session.setNodeDragTranslationX(translation.x)
-                    notifyDrawingTouchIfUnshielded(CGPoint(x: owner.grabPoint.x + translation.x, y: owner.grabPoint.y + translation.y))
                     syncLoupeForResolvedPendingDrag(resolved, owner: owner, anchors: anchors, view: view, session: session)
                     rebuildRenderState(bounds: view.bounds)
                 }
 
             case .ended, .cancelled:
                 let isCommitPhase = (phase == .ended)
+                var endedTouchPoint: CGPoint?
                 switch activeNodeDrag() {
                 case .notOurs:
                     return                                // ① 陈旧回调/别人的槽 —— 不碰任何状态
@@ -1251,6 +1253,9 @@ public struct ChartContainerView: UIViewRepresentable {
                         snapEnabled: session.snapEnabled,
                         snapTargets: session.snapTargets)?.payload ?? session.nodeDragPayload
                     finalizeAndCommit(owner: owner, payload: payload, commitDraftMove: isCommitPhase)
+                    if isCommitPhase {
+                        endedTouchPoint = CGPoint(x: owner.grabPoint.x + translation.x, y: owner.grabPoint.y + translation.y)
+                    }
                 case .readyPending(let owner, let anchors, let mapper):
                     let renderState = view.renderState
                     let payload = DrawingNodeDrag.resolvePendingPayload(
@@ -1263,6 +1268,9 @@ public struct ChartContainerView: UIViewRepresentable {
                         snapEnabled: session.snapEnabled,
                         snapTargets: session.snapTargets)?.payload ?? session.nodeDragPayload
                     finalizeAndCommit(owner: owner, payload: payload, commitDraftMove: isCommitPhase)
+                    if isCommitPhase {
+                        endedTouchPoint = CGPoint(x: owner.grabPoint.x + translation.x, y: owner.grabPoint.y + translation.y)
+                    }
                 case .ownedButGeometryUnavailable(let owner):
                     // ⭐⭐ 订正 2（Critical）本体：归属对得上，但 viewport/线/工具这一帧取不到——
                     //   仍必须无条件收尾，⛔ 不许 `return` 丢在这里不管，否则 nodeDragOwner 残留，
@@ -1270,6 +1278,9 @@ public struct ChartContainerView: UIViewRepresentable {
                     finalizeAndCommit(owner: owner, payload: session.nodeDragPayload, commitDraftMove: isCommitPhase)
                 }
                 rebuildRenderState(bounds: view.bounds)
+                if let endedTouchPoint {
+                    notifyDrawingTouchIfUnshielded(endedTouchPoint)
+                }
             }
         }
 
