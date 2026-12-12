@@ -100,6 +100,9 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     internal private(set) var lastVerticalSwipeVelocityY: CGFloat = 0
     // 单指路由 latch（P1c 第 3 片 D134）。`.began` 决定，终止相位复位。
     private var singlePanRouteState: SinglePanRoute = .chart
+    private var singlePanOrigin: CGPoint?
+    private var singlePanMaxDistance: CGFloat = 0
+    private var singlePanEmittedHorizontalDelta: CGFloat = 0
 
     // 两指 per-gesture 状态（生命周期决策在纯函数 twoFingerStep）。
     private var twoFingerState = TwoFingerState()
@@ -180,12 +183,14 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             _ = onHandleLegendPan?(loc, deltaX, .cancelled)
             singlePanRouteState = .chart
             lastLegendPanTranslationX = 0
+            resetSinglePanTracking()
             if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
             return
         }
         if singlePanRouteState == .legendCandidate {
             singlePanRouteState = .chart
             lastLegendPanTranslationX = 0
+            resetSinglePanTracking()
             if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
             return
         }
@@ -195,6 +200,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             let t = singlePanRecognizer?.translation(in: view) ?? .zero
             onNodeDrag?(t, .ended)                   // .ended 而非 .cancelled：定住不是作废
             singlePanRouteState = .chart
+            resetSinglePanTracking()
             if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
             return
         }
@@ -210,7 +216,14 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
         if let drag = step.verticalDrag { onVerticalDrag?(drag) }
+        resetSinglePanTracking()
         if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
+    }
+
+    private func resetSinglePanTracking() {
+        singlePanOrigin = nil
+        singlePanMaxDistance = 0
+        singlePanEmittedHorizontalDelta = 0
     }
 
     /// 复位 per-gesture 状态（attach 切 view 时调，防跨 view/代次状态串）。
@@ -219,6 +232,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         lastLegendPanTranslationX = 0
         singlePanLifecycle = .idle
         singlePanRouteState = .chart
+        resetSinglePanTracking()
         twoFingerState = TwoFingerState()
     }
 
@@ -259,7 +273,18 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         // RFC-C：crosshairMode 下单指 = 移动光标（整图冻结，不发 onPan/切周期）
         if crosshairMode {
             if ph == .began || ph == .changed { onCrosshairMove?(location) }
+            if ph == .ended || ph == .cancelled { resetSinglePanTracking() }
             return
+        }
+        if ph == .began {
+            singlePanOrigin = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+            singlePanMaxDistance = 0
+            singlePanEmittedHorizontalDelta = 0
+        }
+        if translation.x.isFinite && translation.y.isFinite {
+            singlePanMaxDistance = max(singlePanMaxDistance, hypot(translation.x, translation.y))
+        } else {
+            singlePanMaxDistance = .infinity
         }
         let legendOrigin = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
         let legendAccepted = (ph == .began) ? (onHandleLegendPan?(legendOrigin, translation.x, .began) ?? false) : false
@@ -267,6 +292,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             lastLegendPanTranslationX = 0
         }
         let candidateAccepted = (ph == .began && !legendAccepted) ? (onHasNodeDragCandidate?() ?? false) : false
+        let routeBeforeStep = singlePanRouteState
         let routeStep = singlePanRouteStep(
             phase: ph,
             cumulative: translation,
@@ -280,15 +306,33 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
                 lastLegendPanTranslationX = (ph == .ended || ph == .cancelled) ? 0 : translation.x
                 _ = onHandleLegendPan?(location, deltaX, ph)
             }
+            if ph == .ended || ph == .cancelled { resetSinglePanTracking() }
             return
         }
         if routeStep.forwardToNodeDrag {
             onNodeDrag?(translation, ph)
+            if ph == .ended || ph == .cancelled { resetSinglePanTracking() }
             return                                   // ⛔ 整个手势不进 singlePanStep
         }
         guard routeStep.shouldFallThroughToChart else {
             if ph == .ended || ph == .cancelled {
                 lastLegendPanTranslationX = 0
+                let origin = singlePanOrigin
+                let maxDistance = singlePanMaxDistance
+                let emittedDelta = singlePanEmittedHorizontalDelta
+                let lifecycleBeforeEnd = singlePanLifecycle
+                resetSinglePanTracking()
+                maybeRecoverTapAfterSinglePan(
+                    phase: ph,
+                    routeBeforeEnd: routeBeforeStep,
+                    lifecycleBeforeEnd: lifecycleBeforeEnd,
+                    origin: origin,
+                    maxDistance: maxDistance,
+                    totalEmittedHorizontalDelta: emittedDelta,
+                    velocityX: velocityX,
+                    periodSwipe: nil,
+                    verticalDrag: nil
+                )
             }
             return
         }
@@ -299,6 +343,7 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
         let midStrokeEnabled = isMidStrokeVerticalSwipeEnabled?()
             ?? PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled()
+        let lifecycleBeforeStep = singlePanLifecycle
         let step = singlePanStep(phase: ph,
                                  cumulative: translation,
                                  velocityX: velocityX,
@@ -309,7 +354,12 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
                                  enableMidStrokeVerticalSwipe: midStrokeEnabled)
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
-        for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
+        for e in step.emissions {
+            singlePanEmittedHorizontalDelta = (singlePanEmittedHorizontalDelta.isFinite && e.deltaX.isFinite)
+                ? singlePanEmittedHorizontalDelta + abs(e.deltaX)
+                : .infinity
+            onPan?(e.deltaX, e.velocityX, e.phase)
+        }
         if let drag = step.verticalDrag {
             onVerticalDrag?(drag)
         }
@@ -318,6 +368,23 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             onVerticalSwipe?(dir)
             lastVerticalSwipeVelocityY = 0
         }   // RFC-C 单指竖滑切周期
+        if ph == .ended || ph == .cancelled {
+            let origin = singlePanOrigin
+            let maxDistance = singlePanMaxDistance
+            let emittedDelta = singlePanEmittedHorizontalDelta
+            resetSinglePanTracking()
+            maybeRecoverTapAfterSinglePan(
+                phase: ph,
+                routeBeforeEnd: routeBeforeStep,
+                lifecycleBeforeEnd: lifecycleBeforeStep,
+                origin: origin,
+                maxDistance: maxDistance,
+                totalEmittedHorizontalDelta: emittedDelta,
+                velocityX: velocityX,
+                periodSwipe: step.periodSwipe,
+                verticalDrag: step.verticalDrag
+            )
+        }
     }
 
     // 两指 pan 与 pinch 两识别器都喂入同一 twoFingerStep 状态机（顺序无关）；各读对方实时值。
@@ -374,6 +441,40 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             onNonDrawingTap?()
             onChartTap?(point)
         }
+    }
+
+    private func maybeRecoverTapAfterSinglePan(
+        phase: GesturePhase,
+        routeBeforeEnd: SinglePanRoute,
+        lifecycleBeforeEnd: SinglePanLifecycle,
+        origin: CGPoint?,
+        maxDistance: CGFloat,
+        totalEmittedHorizontalDelta: CGFloat,
+        velocityX: CGFloat,
+        periodSwipe: SwipeDirection?,
+        verticalDrag: VerticalDragEmission?
+    ) {
+        guard drawingMode,
+              !crosshairMode,
+              let origin,
+              origin.x.isFinite,
+              origin.y.isFinite else {
+            return
+        }
+        guard shouldRecoverMicroSlipAsTap(
+            phase: phase,
+            routeBeforeEnd: routeBeforeEnd,
+            lifecycleBeforeEnd: lifecycleBeforeEnd,
+            maxDistance: maxDistance,
+            totalEmittedHorizontalDelta: totalEmittedHorizontalDelta,
+            velocityX: velocityX,
+            periodSwipe: periodSwipe,
+            verticalDrag: verticalDrag,
+            allowTinyHorizontalRecovery: true
+        ) else {
+            return
+        }
+        handleTapForTesting(at: origin)
     }
 
     // MARK: - UIGestureRecognizerDelegate

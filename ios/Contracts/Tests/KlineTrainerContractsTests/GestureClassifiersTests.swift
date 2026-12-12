@@ -712,3 +712,245 @@ struct InteractiveVerticalDragClassifierTests {
         #expect(horizStart.periodSwipe == nil)
     }
 }
+
+@Suite("Micro-slip tap recovery")
+struct MicroSlipTapRecoveryTests {
+    @Test("diagonal .idle micro-slip recovers as tap within 18pt")
+    func diagonalIdleMicroSlipRecovers() {
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: 12,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 40,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == true)
+
+        // Boundary 18pt recovers, 18.1pt does not.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: microSlipTapMaxDistance,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == true)
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: microSlipTapMaxDistance + 0.1,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+    }
+
+    @Test("short vertical .verticalRejected micro-slip without swipe or drag recovers")
+    func shortVerticalRejectedMicroSlipRecovers() {
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .verticalRejected,
+            maxDistance: 15,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == true)
+
+        // Real flick with periodSwipe != nil never recovers as tap.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .verticalRejected,
+            maxDistance: 15,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: .up,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+
+        // Interactive vertical drag never recovers as tap.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .verticalRejected,
+            maxDistance: 15,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: .ended(translationY: 15, velocityY: 120),
+            allowTinyHorizontalRecovery: true
+        ) == false)
+
+        // Committed vertical swipe never recovers as tap.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .verticalCommitted,
+            maxDistance: 15,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+    }
+
+    @Test(".legendCandidate micro-slip recovers when never promoted to .legendScroll")
+    func legendCandidateMicroSlipRecovers() {
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .legendCandidate,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: 6,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == true)
+
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .legendScroll,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: 6,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .nodeDrag,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: 6,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+    }
+
+    @Test("tiny .horizontalActive micro-slip respects thresholds and allowTinyHorizontalRecovery")
+    func tinyHorizontalActiveMicroSlipBehavior() {
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .horizontalActive,
+            maxDistance: 12,
+            totalEmittedHorizontalDelta: microSlipHorizontalMaxEmittedDelta,
+            velocityX: 499,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == true)
+
+        // Disallowed outside drawing mode.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .horizontalActive,
+            maxDistance: 12,
+            totalEmittedHorizontalDelta: 2,
+            velocityX: 100,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: false
+        ) == false)
+
+        // Emitted pan delta > 4pt means real horizontal pan.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .horizontalActive,
+            maxDistance: 12,
+            totalEmittedHorizontalDelta: microSlipHorizontalMaxEmittedDelta + 0.1,
+            velocityX: 100,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+
+        // Fast horizontal flick (|velocityX| >= 500) never recovers as tap.
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .horizontalActive,
+            maxDistance: 12,
+            totalEmittedHorizontalDelta: 2,
+            velocityX: -microSlipHorizontalMaxVelocityX,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+    }
+
+    @Test("rejects non-ended phases and non-finite inputs")
+    func rejectsInvalidPhasesAndNonFinite() {
+        for phase: GesturePhase in [.began, .changed, .cancelled] {
+            #expect(shouldRecoverMicroSlipAsTap(
+                phase: phase,
+                routeBeforeEnd: .chart,
+                lifecycleBeforeEnd: .idle,
+                maxDistance: 4,
+                totalEmittedHorizontalDelta: 0,
+                velocityX: 0,
+                periodSwipe: nil,
+                verticalDrag: nil,
+                allowTinyHorizontalRecovery: true
+            ) == false)
+        }
+
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .idle,
+            maxDistance: .infinity,
+            totalEmittedHorizontalDelta: 0,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .horizontalActive,
+            maxDistance: 10,
+            totalEmittedHorizontalDelta: .nan,
+            velocityX: 0,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+
+        #expect(shouldRecoverMicroSlipAsTap(
+            phase: .ended,
+            routeBeforeEnd: .chart,
+            lifecycleBeforeEnd: .horizontalActive,
+            maxDistance: 10,
+            totalEmittedHorizontalDelta: 1,
+            velocityX: .nan,
+            periodSwipe: nil,
+            verticalDrag: nil,
+            allowTinyHorizontalRecovery: true
+        ) == false)
+    }
+}

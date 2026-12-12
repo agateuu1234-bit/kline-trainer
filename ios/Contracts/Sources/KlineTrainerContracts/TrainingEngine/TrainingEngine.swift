@@ -1423,10 +1423,13 @@ extension TrainingEngine {
     /// 明明在**上**面板起手时把上面板的 offset 改掉 —— 图当场跳一下，或者锚落错 candle。
     /// 正确顺序：**先把两个都停+夹完，再从「本次交互的发起面板」propagate 一次**。
     /// `initiatedBy` = 谁被拖 / 被捏 / 被点。都没夹过则不 propagate（整个函数 no-op）。
-    func settleDeceleration(initiatedBy panel: PanelId) {
+    @discardableResult
+    func settleDeceleration(initiatedBy panel: PanelId) -> Bool {
         let upperClamped = interruptDeceleration(panel: .upper)
         let lowerClamped = interruptDeceleration(panel: .lower)
-        if upperClamped || lowerClamped { propagateLinkage(fromLeader: panel) }
+        let clamped = upperClamped || lowerClamped
+        if clamped { propagateLinkage(fromLeader: panel) }
+        return clamped
     }
 
     /// D8：硬切 autoTracking 后经 reducer 把 offset 归零（spec L1153「offset 只经 reducer」）。

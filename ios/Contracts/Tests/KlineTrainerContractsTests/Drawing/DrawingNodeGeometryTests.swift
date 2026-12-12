@@ -631,4 +631,12 @@ struct DrawingNodeGeometryTests {
             hitRadius: padRadius
         ) == nil)
     }
+
+    @Test("折线草稿态 tap 切换焦点保持 11pt 紧致半径（iPad 拖点仍保持 20pt）")
+    func polylineDraftTapHitRadiusStaysCompactOnPad() {
+        #expect(DrawingNodeGeometry.polylineDraftTapHitRadius(for: .phone) == DrawingNodeGeometry.hitRadius)
+        #expect(DrawingNodeGeometry.polylineDraftTapHitRadius(for: .padOrDesktop) == DrawingNodeGeometry.hitRadius)
+        #expect(DrawingNodeGeometry.polylineDraftTapHitRadius(for: .padOrDesktop) == 11)
+        #expect(DrawingNodeGeometry.hitRadius(for: .padOrDesktop) == 20)
+    }
 }

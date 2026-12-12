@@ -197,5 +197,204 @@ struct ChartContainerDraftNodeDragTests {
         #expect(s.pendingDraftRedoStack == [.append(a1)])
         #expect(!rig.engine.drawings.contains(where: { $0.id == DrawingSession.polylineDraftPreviewID }))
     }
+
+    private func makeMultiCandleRig(candleCount: Int = 80, initialTick: Int = 40) -> Rig {
+        let bounds = CGRect(x: 0, y: 0, width: 360, height: 480)
+        let candles = (0..<candleCount).map {
+            KLineCandle(
+                period: .m3,
+                datetime: Int64($0) * 180,
+                open: 10,
+                high: 12,
+                low: 8,
+                close: 10 + Double($0 % 5) * 0.2,
+                volume: 1000,
+                amount: nil,
+                ma66: nil,
+                bollUpper: nil,
+                bollMid: nil,
+                bollLower: nil,
+                macdDiff: nil,
+                macdDea: nil,
+                macdBar: nil,
+                globalIndex: $0,
+                endGlobalIndex: $0
+            )
+        }
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true), maxTick: candleCount - 1),
+            allCandles: [.m3: candles],
+            maxTick: candleCount - 1,
+            initialTick: initialTick,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .m3,
+            initialLowerPeriod: .m3
+        )
+        engine.beginDrawingSession(tool: .polyline)
+        engine.drawingSession.setSnapEnabled(false)
+        engine.drawingSession.setShield(.unshielded, panel: .upper)
+        engine.drawingSession.setShield(.unshielded, panel: .lower)
+        let coordinator = ChartContainerView(panel: .upper, engine: engine).makeCoordinator()
+        let view = KLineView(frame: bounds)
+        coordinator.attach(to: view)
+        coordinator.rebuildRenderState(bounds: bounds)
+        return Rig(engine: engine, coordinator: coordinator, view: view, bounds: bounds)
+    }
+
+    @Test("折线快速连点混入微滑（对角/短竖向/微水平）全部逐击落锚不吞点")
+    func rapidPolylineTapsWithMicroSlipNeverDropAnchors() {
+        let rig = makeMultiCandleRig()
+        rig.coordinator.arbiterForTesting.drawingMode = true
+        let s = rig.engine.drawingSession
+        let vp = rig.view.renderState.viewport
+        let m = mapper(for: rig)
+        let midY = (vp.mainChartFrame.minY + vp.mainChartFrame.maxY) / 2
+        let xAt: (Int) -> CGFloat = { offset in
+            let idx = min(vp.startIndex + max(vp.visibleCount - 1, 0), vp.startIndex + offset)
+            return m.indexToX(idx)
+        }
+
+        // 1) 干净轻点
+        let p0 = CGPoint(x: xAt(1), y: midY - 40)
+        rig.coordinator.arbiterForTesting.handleTapForTesting(at: p0)
+
+        // 2) 对角微滑（9pt x 9pt ≈ 12.7pt，singlePanStep 停在 .idle）
+        let p1 = CGPoint(x: xAt(5), y: midY + 35)
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .began, location: p1, translation: .zero
+        )
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .changed, location: CGPoint(x: p1.x + 9, y: p1.y + 9), translation: CGPoint(x: 9, y: 9)
+        )
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .ended, location: CGPoint(x: p1.x + 9, y: p1.y + 9), translation: CGPoint(x: 9, y: 9),
+            velocityX: 40, velocityY: 40
+        )
+
+        // 3) 短竖向微滑（14pt，未达切周期阈值，停在 .verticalRejected）
+        let p2 = CGPoint(x: xAt(9), y: midY - 25)
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .began, location: p2, translation: .zero
+        )
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .changed, location: CGPoint(x: p2.x + 1, y: p2.y + 14), translation: CGPoint(x: 1, y: 14)
+        )
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .ended, location: CGPoint(x: p2.x + 1, y: p2.y + 14), translation: CGPoint(x: 1, y: 14),
+            velocityX: 10, velocityY: 120
+        )
+
+        // 4) 微水平抖动（总位移 12pt <= 18pt，已发射水平 delta 2pt <= 4pt）
+        let p3 = CGPoint(x: xAt(13), y: midY + 25)
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .began, location: p3, translation: .zero
+        )
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .changed, location: CGPoint(x: p3.x + 10, y: p3.y), translation: CGPoint(x: 10, y: 0),
+            velocityX: 60, velocityY: 0
+        )
+        rig.coordinator.arbiterForTesting.handleSinglePanForTesting(
+            phase: .ended, location: CGPoint(x: p3.x + 12, y: p3.y), translation: CGPoint(x: 12, y: 0),
+            velocityX: 60, velocityY: 0
+        )
+
+        #expect(s.pendingAnchors.count == 4)
+        #expect(abs(rig.engine.upperPanel.offset) <= 2.5)
+
+        // 验证恢复的锚点落在 touch-down 起点 p3 而非抬起终点
+        if s.pendingAnchors.count == 4 {
+            let refreshedMapper = mapper(for: rig)
+            let expectedX3 = refreshedMapper.indexToX(s.pendingAnchors[3].candleIndex)
+            #expect(abs(expectedX3 - p3.x) <= max(refreshedMapper.viewport.geometry.candleStep, 12))
+        }
+    }
+
+    @Test("真实水平平移/真竖滑切周期/取消手势/非画线态微滑/双指接管均不误恢复为点击")
+    func realPansSwipesAndCancelledDoNotRecoverAsTap() {
+        let rig = makeMultiCandleRig()
+        let arbiter = rig.coordinator.arbiterForTesting
+        arbiter.drawingMode = true
+        let s = rig.engine.drawingSession
+        let vp = rig.view.renderState.viewport
+        let m = mapper(for: rig)
+        let midY = (vp.mainChartFrame.minY + vp.mainChartFrame.maxY) / 2
+        let centerIdx = vp.startIndex + max(vp.visibleCount / 2, 0)
+        let center = CGPoint(x: m.indexToX(centerIdx), y: midY)
+
+        // 1) 真实水平平移（60pt）
+        arbiter.handleSinglePanForTesting(phase: .began, location: center, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: center.x + 30, y: center.y), translation: CGPoint(x: 30, y: 0), velocityX: 300)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: center.x + 60, y: center.y), translation: CGPoint(x: 60, y: 0), velocityX: 400)
+        #expect(s.pendingAnchors.isEmpty)
+
+        // 2) 真实竖滑切周期（48pt）
+        arbiter.handleSinglePanForTesting(phase: .began, location: center, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: center.x, y: center.y - 48), translation: CGPoint(x: 0, y: -48), velocityY: -600)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: center.x, y: center.y - 48), translation: CGPoint(x: 0, y: -48), velocityY: -600)
+        #expect(s.pendingAnchors.isEmpty)
+
+        // 3) .cancelled 微滑不落锚
+        arbiter.handleSinglePanForTesting(phase: .began, location: center, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: center.x + 6, y: center.y + 6), translation: CGPoint(x: 6, y: 6))
+        arbiter.handleSinglePanForTesting(phase: .cancelled, location: CGPoint(x: center.x + 6, y: center.y + 6), translation: CGPoint(x: 6, y: 6))
+        #expect(s.pendingAnchors.isEmpty)
+
+        // 4) 双指/接管打断进行中的微滑后（supersede 触发 .cancelled）不落锚，且不串扰后续手势
+        arbiter.handleSinglePanForTesting(phase: .began, location: center, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: center.x + 9, y: center.y), translation: CGPoint(x: 9, y: 0))
+        arbiter.crosshairMode = true
+        arbiter.handleSinglePanForTesting(phase: .cancelled, location: CGPoint(x: center.x + 9, y: center.y), translation: CGPoint(x: 9, y: 0))
+        arbiter.crosshairMode = false
+        #expect(s.pendingAnchors.isEmpty)
+
+        // 5) 非画线态（normal mode）微滑不触发 onChartTap / onNonDrawingTap
+        arbiter.drawingMode = false
+        var chartTapCount = 0
+        var nonDrawingTapCount = 0
+        arbiter.onChartTap = { _ in chartTapCount += 1 }
+        arbiter.onNonDrawingTap = { nonDrawingTapCount += 1 }
+        arbiter.handleSinglePanForTesting(phase: .began, location: center, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: center.x + 8, y: center.y + 8), translation: CGPoint(x: 8, y: 8))
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: center.x + 8, y: center.y + 8), translation: CGPoint(x: 8, y: 8))
+        #expect(chartTapCount == 0)
+        #expect(nonDrawingTapCount == 0)
+    }
+
+    @Test("紧凑折线草稿 15pt 处继续落锚不误切焦点，11pt 内仍切焦点，iPad 16pt 拖拽边缘节点仍可用，静止连点视口一致")
+    func compactDraftTapAppendsWhileEdgeDragAndFocusStayIntact() throws {
+        let rig = makeMultiCandleRig()
+        let s = rig.engine.drawingSession
+        let vp = rig.view.renderState.viewport
+        let p = rig.engine.upperPanel.period
+        let span = max(vp.priceRange.max - vp.priceRange.min, 0.01)
+        let a0 = DrawingAnchor(period: p, candleIndex: vp.startIndex, price: vp.priceRange.min + span * 0.25)
+        let aEdge = DrawingAnchor(period: p, candleIndex: max(vp.startIndex, vp.startIndex + vp.visibleCount - 1), price: vp.priceRange.min + span * 0.75)
+        s.addAnchor(a0, panel: .upper)
+        s.addAnchor(aEdge, panel: .upper)
+        rig.coordinator.rebuildRenderState(bounds: rig.bounds)
+        let baselineViewport = rig.view.renderState.viewport
+
+        let p0 = try pendingScreenPoint(rig, anchorIndex: 0)
+        let pEdge = try pendingScreenPoint(rig, anchorIndex: 1)
+        #expect(abs(pEdge.x - p0.x) > 50)
+
+        // 15pt 偏移点击：若在 iPad/Catalyst 上曾误用 20pt 会切焦点吞点；修复后应正常落第 3 锚
+        rig.coordinator.handleDrawingTapForTesting(at: CGPoint(x: p0.x, y: p0.y - 15))
+        #expect(s.pendingAnchors.count == 3)
+        #expect(rig.view.renderState.viewport == baselineViewport)
+
+        // 8pt 偏移点击（<= 11pt）：仍切焦点到 node 0
+        rig.coordinator.handleDrawingTapForTesting(at: CGPoint(x: p0.x + 6, y: p0.y - 5))
+        #expect(s.pendingAnchors.count == 3)
+        #expect(s.polylineDraftFocusedNodeIndex == 0)
+
+        // 边缘节点 16pt 内按下拖点候选（Catalyst/iPad 为 20pt）：仍能捕获草稿节点拖拽
+        if AppOrientationController.currentDeviceFamily == .padOrDesktop {
+            rig.coordinator.captureNodeDragCandidateForTesting(at: CGPoint(x: pEdge.x - 16, y: pEdge.y))
+            #expect(rig.coordinator.nodeDragCandidateForTesting?.anchorIndex == 1)
+            #expect(rig.coordinator.nodeDragCandidateForTesting?.mode == .polylineDraftAnchor)
+        }
+    }
 }
 #endif
