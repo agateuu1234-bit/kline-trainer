@@ -149,6 +149,8 @@ D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结�
 D1.6.2 landscape dual-pane auto-dodge dock switching and loupe suppression converge both shields fail-closed
 D2a iPad 竖屏双屏中线停靠切换（.bottom ⇄ .top）：切走后旧半区完全解禁，下面板顶部 1/5 不留隐形死区
 D2a iPad 竖屏双屏折线草稿隐藏(.bottom)->完成显出(.top) 与 横竖旋转切换：无下面板顶部 1/8 残盾死区
+D2a 非零顶部顶栏偏移下，iPad 竖屏中线停靠与 iPhone 贴顶屏蔽盾必须对齐 chart 坐标空间
+D2a 非零顶部顶栏偏移下，DrawingTextInputBar 屏蔽盾对齐 chart 坐标空间
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not

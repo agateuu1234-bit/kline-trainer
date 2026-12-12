@@ -1620,7 +1620,6 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             .padding(.leading, horizontalLeadingInset)
             .padding(.trailing, horizontalTrailingInset)
         }
-        .coordinateSpace(name: "chart")
         .overlay(alignment: stylePanelOverlayAlignment) {
             // codex 计划-R4-medium：挂载条件必须排除复盘（复盘用浮动铅笔钮，本切片不改其行为）——否则复盘
             // 经浮动钮 drawingModeActive 时也会挂 overlay+装两面板盾、吞复盘图表点。P1b-1a-iii 回归修复后，
@@ -1631,16 +1630,21 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     GeometryReader { geo in
                         let halfHeight = max(0, (geo.size.height - 1) * 0.5)
                         VStack(spacing: 0) {
-                            Color.clear
-                                .frame(height: stylePanelPosition == .bottom ? (halfHeight + 1) : 0)
-                                .allowsHitTesting(false)
-                            stylePanelCard
-                                .frame(
-                                    maxWidth: .infinity,
-                                    maxHeight: halfHeight,
-                                    alignment: stylePanelPosition == .top ? .bottom : .top
-                                )
-                            Spacer(minLength: 0)
+                            if stylePanelPosition == .top {
+                                VStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    stylePanelCard
+                                }
+                                .frame(height: halfHeight, alignment: .bottom)
+                                .frame(maxWidth: .infinity)
+                                Spacer(minLength: 0)
+                            } else {
+                                Color.clear
+                                    .frame(height: halfHeight + 1)
+                                    .allowsHitTesting(false)
+                                stylePanelCard
+                                Spacer(minLength: 0)
+                            }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
@@ -1685,6 +1689,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             )
             .allowsHitTesting(false)
         }
+        // `.coordinateSpace(name: "chart")` 必须包住上述全部 `.overlay(...)`（stylePanelCard 与 DrawingTextInputBar）；
+        // 若只包内层主内容而不包 overlay，overlay 里的 `frame(in: .named("chart"))` 会找不到命名空间而回退到 `.global`，
+        // 叠加顶栏偏移导致 `.bottom` 下方隐形死区与 `.top` 时下面板顶部 1/8 残盾。
+        .coordinateSpace(name: "chart")
         // 三个 frame **任一**变化都重算盾：不假设 preference 的到达顺序（切片1 只在 shield frame 变化时算、
         // 把 panel frame 当已知值读——若 panel frame 后到，盾会被算成 nil 并永远停在那，是一条靠收敛顺序侥幸的隐患）。
         .onPreferenceChange(DrawingUpperPanelFrameKey.self) {

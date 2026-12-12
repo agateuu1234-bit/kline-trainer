@@ -687,13 +687,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `DrawingLoupeGeometryTests`（+1：iPad 横屏双屏占满对面板）、`DrawingLoupeSinglePaneTests`（+1：iPad 横屏单屏全高×1/3宽放大镜）、`DrawingLoupeIntegrationTests`（+2 UIKit：iPad 全模式放大镜几何切换与折线选态拖点防自动躲避误锁）与 `DrawingTapHitShieldTests`（+1 UIKit：iPad 竖屏双屏中线停靠切换无下面板顶部 1/5 死区），实得 2877 / uikit 230。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【轨道 D · D2a 第四轮双屏旋转放大镜半屏互换与折线完结残盾修复】total 2877→2880（+3），uikit 230→232（+2）：
 #   新增 `DrawingLoupeGeometryTests`（+1：`resolvedDualPanelFrames` 跨轴旧半区校验与 Split View 缩容回退）、`DrawingLoupeIntegrationTests`（+1 UIKit：跨轴旧几何兜底与 Container bounds 变化自动重算）与 `DrawingTapHitShieldTests`（+1 UIKit：折线草稿隐藏(.bottom)->完成显出(.top) 与横竖旋转切换无下面板顶部残盾死区），实得 2880 / uikit 232。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【轨道 D · D2a 第五轮 iPad 竖屏双屏画线顶部 1/8 死区与 .bottom 工具栏下延迟卡顿修复】total 2880→2882（+2），uikit 232→234（+2）：
+#   新增 `DrawingTapHitShieldTests`（+2 UIKit：`padVerticalMidlineDockShieldAlignsUnderNonZeroTopHeader` 与 `textInputBarShieldAlignsUnderNonZeroTopHeader`，覆盖非零顶栏偏移下 `.coordinateSpace(name: "chart")` 包裹所有 overlay），实得 2882 / uikit 234。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2880" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 232 / total 2880）→ GATE PASS 且回显 2880 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2882" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 234 / total 2882）→ GATE PASS 且回显 2882 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2880，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2882，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
