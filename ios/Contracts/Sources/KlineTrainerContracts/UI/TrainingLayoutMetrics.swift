@@ -259,39 +259,90 @@ public enum DrawingStylePanelLayout {
         )
     }
 
-    /// Moves the portrait dual-pane style panel on iPad to the opposite panel so drawing touches never sit under the panel.
+    /// Flips a single-pane portrait style panel vertically away from the latest touch Y coordinate with deadband hysteresis.
+    public static func autoDodgedVerticalPosition(
+        touchYInPanel: CGFloat?,
+        panelHeight: CGFloat,
+        currentPosition: DrawingStylePanelPosition,
+        hysteresis: CGFloat = 24
+    ) -> DrawingStylePanelPosition {
+        guard let y = touchYInPanel,
+              y.isFinite,
+              panelHeight.isFinite,
+              panelHeight > 0 else {
+            return currentPosition
+        }
+        let midY = panelHeight * 0.5
+        let safeHysteresis = (hysteresis.isFinite && hysteresis >= 0) ? hysteresis : 0
+        switch currentPosition {
+        case .bottom:
+            return (y > midY + safeHysteresis) ? .top : .bottom
+        case .top:
+            return (y < midY - safeHysteresis) ? .bottom : .top
+        }
+    }
+
+    /// Resolves portrait vertical style panel position across dual-pane (opposite chart) and single-pane (Y-axis hysteresis) on all devices.
+    public static func resolvedVerticalDockPosition(
+        drawingModeActive: Bool,
+        panel: PanelId,
+        touchYInPanel: CGFloat,
+        panelHeight: CGFloat,
+        paneMode: PaneDisplayMode,
+        dualPaneAxis: DualPaneLayoutAxis,
+        currentPosition: DrawingStylePanelPosition,
+        hysteresis: CGFloat = 24
+    ) -> DrawingStylePanelPosition {
+        guard drawingModeActive,
+              dualPaneAxis == .vertical else {
+            return currentPosition
+        }
+        switch paneMode {
+        case .dual:
+            return panel == .upper ? .bottom : .top
+        case .single:
+            return autoDodgedVerticalPosition(
+                touchYInPanel: touchYInPanel,
+                panelHeight: panelHeight,
+                currentPosition: currentPosition,
+                hysteresis: hysteresis
+            )
+        }
+    }
+
+    /// Moves the portrait dual-pane style panel to the opposite panel so drawing touches never sit under the panel.
+    /// `deviceFamily` is retained for source compatibility across existing callers and tests.
     public static func resolvedVerticalDualDockPosition(
-        deviceFamily: AppDeviceFamily,
+        deviceFamily _: AppDeviceFamily,
         drawingModeActive: Bool,
         panel: PanelId,
         paneMode: PaneDisplayMode,
         dualPaneAxis: DualPaneLayoutAxis,
         currentPosition: DrawingStylePanelPosition
     ) -> DrawingStylePanelPosition {
-        guard deviceFamily == .padOrDesktop,
-              drawingModeActive,
-              paneMode == .dual,
-              dualPaneAxis == .vertical else {
-            return currentPosition
-        }
-        return panel == .upper ? .bottom : .top
+        guard paneMode == .dual else { return currentPosition }
+        return resolvedVerticalDockPosition(
+            drawingModeActive: drawingModeActive,
+            panel: panel,
+            touchYInPanel: 0,
+            panelHeight: 1,
+            paneMode: paneMode,
+            dualPaneAxis: dualPaneAxis,
+            currentPosition: currentPosition
+        )
     }
 
-    /// Suppresses the drawing style panel while a conflicting magnifier loupe is active.
+    /// Suppresses the drawing style panel while a conflicting magnifier loupe is active across all devices and pane modes.
+    /// Trailing layout parameters (`isCompactLandscape`, `paneMode`, `dualPaneAxis`, `deviceFamily`) are retained for source compatibility.
     public static func shouldSuppressForLoupe(
-        isCompactLandscape: Bool,
+        isCompactLandscape _: Bool,
         drawingModeActive: Bool,
         isLoupeActive: Bool,
-        paneMode: PaneDisplayMode,
-        dualPaneAxis: DualPaneLayoutAxis,
-        deviceFamily: AppDeviceFamily = .phone
+        paneMode _: PaneDisplayMode,
+        dualPaneAxis _: DualPaneLayoutAxis,
+        deviceFamily _: AppDeviceFamily = .phone
     ) -> Bool {
-        guard drawingModeActive, isLoupeActive else { return false }
-        if deviceFamily == .padOrDesktop {
-            return true
-        }
-        guard isCompactLandscape || dualPaneAxis == .horizontal else { return false }
-        return paneMode != .dual || dualPaneAxis == .horizontal
+        drawingModeActive && isLoupeActive
     }
 }
 
