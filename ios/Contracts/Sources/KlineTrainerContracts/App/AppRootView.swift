@@ -44,7 +44,8 @@ public struct AppRootView: View {
         AppOrientationPolicy.scope(
             isTrainingActive: router.activeTraining != nil,
             isAnalyticsPresented: router.isAnalyticsPresented,
-            hasActiveModal: router.activeModal != nil
+            hasActiveModal: router.activeModal != nil,
+            deviceFamily: AppOrientationController.currentDeviceFamily
         )
     }
 
@@ -63,7 +64,12 @@ public struct AppRootView: View {
             AppOrientationController.shared.apply(scope: newScope)
         }
         .onChange(of: router.isAnalyticsPresented) { _, _ in reconcileNavPath() }
-        .onChange(of: router.activeTraining != nil) { _, _ in reconcileNavPath() }
+        .onChange(of: router.activeTraining != nil) { _, isTraining in
+            if !isTraining {
+                AppOrientationController.shared.clearManualOverride()
+            }
+            reconcileNavPath()
+        }
         .onChange(of: navPath) { _, newPath in handleNavPathChange(newPath) }
         .sheet(item: sheetModalBinding, onDismiss: handleSheetDismiss) { modal in
             sheetContent(for: modal)
@@ -172,7 +178,8 @@ public struct AppRootView: View {
                         presentReplaySettlement: { record, token in
                             router.presentReplaySettlement(record: record, teardownToken: token)
                         }
-                    )
+                    ),
+                    isRootModalActive: router.activeModal != nil
                 )
                 .navigationBarBackButtonHidden(true)
             }
@@ -201,6 +208,7 @@ public struct AppRootView: View {
         case .settlement(let record):
             SettlementView(record: record, onConfirm: { Task { await router.confirmSettlement() } })
                 .interactiveDismissDisabled(true)
+                .background(SheetPreferredSizeBridge(kind: .settlement))
         case .settings:
             SettingsPanel(
                 dependencies: SettingsPanelDependencies(
@@ -229,6 +237,11 @@ public struct AppRootView: View {
                 epochCorruptionMessage: router.hasEpochCorruption
                     ? "账本轮次状态损坏，仅修复活跃轮次，保留个人偏好与服务器配置"
                     : nil
+            )
+            .background(
+                SheetPreferredSizeBridge(
+                    kind: router.settingsInitialRoute == .cache ? .cacheManagement : .settings
+                )
             )
         case .history:
             EmptyView()

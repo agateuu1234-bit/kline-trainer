@@ -85,14 +85,101 @@ public enum DrawingLoupeLayout {
     public static let visualHorizontalGridStepPt: CGFloat = 24.0
 
     /// 对面板定位几何：
-    /// - `.vertical`: 上面板拖动 -> 下面板贴底半高；下面板拖动 -> 上面板贴顶半高。
-    /// - `.horizontal`: 左面板（`.upper`）拖动 -> 右面板居中；右面板（`.lower`）拖动 -> 左面板居中。
+    /// - `.vertical`:
+    ///   - `.phone`: 上面板拖动 -> 下面板贴底半高；下面板拖动 -> 上面板贴顶半高。
+    ///   - `.padOrDesktop`: 占满对侧完整周期面板（四周 6pt 卡片留白）。
+    /// - `.horizontal`:
+    ///   - `.phone`: 左面板（`.upper`）拖动 -> 右面板居中；右面板（`.lower`）拖动 -> 左面板居中。
+    ///   - `.padOrDesktop`: 占满对侧完整左右面板（四周 6pt 卡片留白）。
     /// 任意退化尺寸 fail-closed 返回 .zero。
+    public static func areDualPanelFramesConsistent(
+        upperFrame: CGRect,
+        lowerFrame: CGRect,
+        dualAxis: DualPaneLayoutAxis
+    ) -> Bool {
+        guard isPositiveFinite(upperFrame), isPositiveFinite(lowerFrame) else {
+            return false
+        }
+        let tolerance: CGFloat = 2.0
+        switch dualAxis {
+        case .vertical:
+            return upperFrame.midY < lowerFrame.midY
+                && upperFrame.maxY <= lowerFrame.minY + tolerance
+                && abs(upperFrame.minX - lowerFrame.minX) <= tolerance
+                && abs(upperFrame.width - lowerFrame.width) <= tolerance
+        case .horizontal:
+            return upperFrame.midX < lowerFrame.midX
+                && upperFrame.maxX <= lowerFrame.minX + tolerance
+                && abs(upperFrame.minY - lowerFrame.minY) <= tolerance
+                && abs(upperFrame.height - lowerFrame.height) <= tolerance
+        }
+    }
+
+    /// 校验 SwiftUI 上报的双屏面板几何是否与当前 `dualAxis` 与容器尺寸一致；
+    /// 若在旋转切换瞬间残留跨轴旧半区矩形或缺失测量值，按 `containerBounds` 与当前 `dualAxis` 确定性切分。
+    public static func resolvedDualPanelFrames(
+        upperFrame: CGRect?,
+        lowerFrame: CGRect?,
+        containerBounds: CGRect,
+        dualAxis: DualPaneLayoutAxis,
+        horizontalLeadingInset: CGFloat = 0,
+        horizontalTrailingInset: CGFloat = 0,
+        dividerThickness: CGFloat = 1
+    ) -> (upper: CGRect, lower: CGRect)? {
+        let hasValidContainer = isPositiveFinite(containerBounds)
+        if let upper = upperFrame,
+           let lower = lowerFrame,
+           areDualPanelFramesConsistent(upperFrame: upper, lowerFrame: lower, dualAxis: dualAxis) {
+            if !hasValidContainer {
+                return (upper, lower)
+            }
+            let paddedBounds = containerBounds.insetBy(dx: -2, dy: -2)
+            if paddedBounds.contains(upper), paddedBounds.contains(lower) {
+                return (upper, lower)
+            }
+        }
+
+        guard hasValidContainer else { return nil }
+        let leading = (horizontalLeadingInset.isFinite && horizontalLeadingInset > 0) ? horizontalLeadingInset : 0
+        let trailing = (horizontalTrailingInset.isFinite && horizontalTrailingInset > 0) ? horizontalTrailingInset : 0
+        let divider = (dividerThickness.isFinite && dividerThickness >= 0) ? dividerThickness : 0
+        let availW = containerBounds.width - leading - trailing
+        let availH = containerBounds.height
+        let baseX = containerBounds.minX + leading
+        let baseY = containerBounds.minY
+
+        switch dualAxis {
+        case .vertical:
+            guard availW > 0, availH > divider else { return nil }
+            let halfH = (availH - divider) * 0.5
+            guard halfH > 0 else { return nil }
+            return (
+                CGRect(x: baseX, y: baseY, width: availW, height: halfH),
+                CGRect(x: baseX, y: baseY + halfH + divider, width: availW, height: halfH)
+            )
+        case .horizontal:
+            guard availW > divider, availH > 0 else { return nil }
+            let halfW = (availW - divider) * 0.5
+            guard halfW > 0 else { return nil }
+            return (
+                CGRect(x: baseX, y: baseY, width: halfW, height: availH),
+                CGRect(x: baseX + halfW + divider, y: baseY, width: halfW, height: availH)
+            )
+        }
+    }
+
+    private static func isPositiveFinite(_ rect: CGRect) -> Bool {
+        rect.minX.isFinite && rect.minY.isFinite
+            && rect.width.isFinite && rect.height.isFinite
+            && rect.width > 0 && rect.height > 0
+    }
+
     public static func loupeFrame(
         sourcePanel: PanelId,
         upperFrame: CGRect,
         lowerFrame: CGRect,
-        dualAxis: DualPaneLayoutAxis = .vertical
+        dualAxis: DualPaneLayoutAxis = .vertical,
+        deviceFamily: AppDeviceFamily = .phone
     ) -> CGRect {
         let targetFrame: CGRect
         let outerVerticalInset: CGFloat
@@ -119,6 +206,11 @@ public enum DrawingLoupeLayout {
 
         switch dualAxis {
         case .vertical:
+            if deviceFamily == .padOrDesktop {
+                let height = targetFrame.height - horizontalInset * 2
+                guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
+                return CGRect(x: x, y: targetFrame.minY + horizontalInset, width: width, height: height)
+            }
             let height = floor(targetFrame.height * 0.5) - outerVerticalInset
             guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
             let y = placeAtBottom
@@ -127,6 +219,11 @@ public enum DrawingLoupeLayout {
             return CGRect(x: x, y: y, width: width, height: height)
 
         case .horizontal:
+            if deviceFamily == .padOrDesktop {
+                let height = targetFrame.height - horizontalInset * 2
+                guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
+                return CGRect(x: x, y: targetFrame.minY + horizontalInset, width: width, height: height)
+            }
             let safeTop = targetFrame.minY + topInset
             let safeBottom = targetFrame.maxY - bottomInset
             let availableHeight = safeBottom - safeTop

@@ -60,12 +60,14 @@ public struct SettingsChartIndicatorsView: View {
                         onNotify: { message in presentToast(message) }
                     )
                 }
+                .clipped()
             }
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("看盘指标管理")
         #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -73,9 +75,11 @@ public struct SettingsChartIndicatorsView: View {
                     .disabled(!isEditingEnabled)
             }
         }
-        .confirmationDialog("恢复全部默认看盘指标", isPresented: $showResetConfirmation, titleVisibility: .visible) {
-            Button("恢复全部默认指标与参数", role: .destructive) { resetToDefault() }
+        .alert("恢复全部默认看盘指标", isPresented: $showResetConfirmation) {
             Button("取消", role: .cancel) {}
+            Button("恢复全部默认指标与参数", role: .destructive) { resetToDefault() }
+        } message: {
+            Text("将清空当前全部看盘指标叠加、副图配置与自定义参数。")
         }
         .toastOverlay(toast.message)
         .onAppear {
@@ -132,23 +136,24 @@ private extension SettingsChartIndicatorsView {
     }
 
     func leftIndicatorList(width: CGFloat, isWide: Bool) -> some View {
-        List {
-            indicatorSection(
-                title: isWide ? "主图指标 (13)" : "主图 13",
-                descriptors: orderedMainDescriptors,
-                isWide: isWide
-            )
-            indicatorSection(
-                title: isWide ? "副图指标 (22)" : "副图 22",
-                descriptors: IndicatorRegistry.subChartDescriptors,
-                isWide: isWide
-            )
+        ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                indicatorSection(
+                    title: isWide ? "主图指标 (13)" : "主图 13",
+                    descriptors: orderedMainDescriptors,
+                    isWide: isWide
+                )
+                indicatorSection(
+                    title: isWide ? "副图指标 (22)" : "副图 22",
+                    descriptors: IndicatorRegistry.subChartDescriptors,
+                    isWide: isWide
+                )
+            }
+            .padding(.vertical, 6)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, isWide ? 36 : 34)
         .frame(width: width)
         .background(HomeSurfaceTheme.cardBackground(for: colorScheme).opacity(0.65))
+        .clipped()
     }
 
     private func indicatorSection(
@@ -157,15 +162,12 @@ private extension SettingsChartIndicatorsView {
         isWide: Bool
     ) -> some View {
         let insets = leftRowInsets(isWide: isWide)
-        return Section {
+        return VStack(alignment: .leading, spacing: 2) {
+            sectionHeader(title)
             ForEach(descriptors) { descriptor in
                 leftRowButton(for: descriptor, isWide: isWide)
-                    .listRowInsets(insets)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .padding(insets)
             }
-        } header: {
-            sectionHeader(title)
         }
     }
 

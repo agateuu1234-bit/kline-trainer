@@ -812,5 +812,224 @@ struct DrawingLoupeIntegrationTests {
         #expect((ny - 1...ny + 1).contains { isSnapGreen(x: 12, y: $0) })
         #expect((nx - 1...nx + 1).contains { isSnapGreen(x: $0, y: h - 8) })
     }
+
+    @Test("D2a DrawingLoupeHostView 在 iPad 竖/横双屏与单屏间切换时精准对齐且不残留旧半区矩形")
+    func padLoupeHostViewAllModesAndAxisTransitions() {
+        let state = Self.seedRenderState()
+        let session = DrawingSession()
+        let loupeState = DrawingLoupeState(
+            sourcePanel: .upper,
+            scheme: .dark,
+            magnification: 2.2,
+            sourceViewport: state.viewport,
+            visibleCandles: state.visibleCandles,
+            drawings: [],
+            draggingDrawingID: nil,
+            draggingNodeIndex: nil,
+            focalCandleIndex: Double(state.viewport.startIndex + 5),
+            focalPrice: 110.0,
+            snapMatch: nil,
+            showCycleVerticalGuide: false,
+            displayScale: 2.0,
+            focalPointInPanel: CGPoint(x: 80, y: 120),
+            topSafeInset: 28
+        )
+
+        let portraitUpper = CGRect(x: 0, y: 0, width: 768, height: 420)
+        let portraitLower = CGRect(x: 0, y: 421, width: 768, height: 420)
+        let host = DrawingLoupeHostView(
+            session: session,
+            upperFrame: portraitUpper,
+            lowerFrame: portraitLower,
+            paneMode: .dual,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        let coordinator = host.makeCoordinator()
+        let container = DrawingLoupeContainerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 900))
+        coordinator.containerView = container
+        coordinator.session = session
+
+        // 1. Portrait Dual -> fills opposite lower panel horizontally & vertically (6pt inset).
+        coordinator.apply(loupeState)
+        #expect(!container.isHidden)
+        #expect(container.canvasView.frame == portraitLower.insetBy(dx: 6, dy: 6))
+
+        // 2. Rotate to Landscape Dual -> fills opposite right panel cleanly.
+        let landscapeLeft = CGRect(x: 0, y: 0, width: 511, height: 640)
+        let landscapeRight = CGRect(x: 512, y: 0, width: 512, height: 640)
+        coordinator.upperFrame = landscapeLeft
+        coordinator.lowerFrame = landscapeRight
+        coordinator.dualAxis = .horizontal
+        coordinator.apply(loupeState)
+        #expect(container.canvasView.frame == landscapeRight.insetBy(dx: 6, dy: 6))
+
+        // 3. Rotate back to Portrait Dual -> must NOT keep left/right half frame.
+        coordinator.upperFrame = portraitUpper
+        coordinator.lowerFrame = portraitLower
+        coordinator.dualAxis = .vertical
+        coordinator.apply(loupeState)
+        #expect(container.canvasView.frame == portraitLower.insetBy(dx: 6, dy: 6))
+
+        // 4. Portrait Single -> full width x 1/3 height.
+        let portraitSingle = CGRect(x: 0, y: 36, width: 768, height: 840)
+        coordinator.paneMode = .single(.upper)
+        coordinator.upperFrame = portraitSingle
+        coordinator.lowerFrame = nil
+        coordinator.apply(loupeState)
+        #expect(container.canvasView.frame.width == portraitSingle.width - 12)
+        #expect(container.canvasView.frame.height == floor(portraitSingle.height / 3.0))
+
+        // 5. Landscape Single -> 1/3 width x full chart height.
+        let landscapeSingle = CGRect(x: 0, y: 36, width: 1112, height: 640)
+        coordinator.dualAxis = .horizontal
+        coordinator.upperFrame = landscapeSingle
+        coordinator.apply(loupeState)
+        #expect(container.canvasView.frame.width == floor(landscapeSingle.width / 3.0))
+        #expect(container.canvasView.frame.height == landscapeSingle.height - 12)
+    }
+
+    @Test("D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避")
+    func polylineSelectNodeDragSurvivesAutoDodgeOnTouchDown() throws {
+        let state = Self.seedRenderState()
+        let candles = Array(state.visibleCandles)
+        let startIdx = state.viewport.startIndex
+        let a0Idx = startIdx + 3
+        let a1Idx = startIdx + 7
+        let a2Idx = startIdx + 12
+        let targetIdx = startIdx + 14
+        let a0Price = candles[3].low
+        let a1Price = candles[7].high
+        let a2Price = (candles[12].high + candles[12].low) * 0.5
+        let targetPrice = candles[14].high
+
+        let polyline = DrawingObject(
+            id: "POLYLINE-SELECT-DRAG",
+            toolType: .polyline,
+            anchors: [
+                DrawingAnchor(period: .m3, candleIndex: a0Idx, price: a0Price),
+                DrawingAnchor(period: .m3, candleIndex: a1Idx, price: a1Price),
+                DrawingAnchor(period: .m3, candleIndex: a2Idx, price: a2Price),
+            ],
+            isExtended: false,
+            panelPosition: 0,
+            revealTick: 0,
+            period: .m3
+        )
+
+        let (engine, coord, view, mapper) = Self.makeRig(drawing: polyline, mode: .select, snapEnabled: true)
+        var touchNotifyCount = 0
+        coord.onDrawingTouchPoint = { _, _, _ in
+            touchNotifyCount += 1
+            // Simulate TrainingView flipping style panel position and entering .pending before SwiftUI re-layout.
+            engine.drawingSession.setStylePanelVisible(true)
+        }
+
+        let p2 = CGPoint(x: mapper.indexToX(a2Idx), y: mapper.priceToY(a2Price))
+        let targetPt = CGPoint(x: mapper.indexToX(targetIdx), y: mapper.priceToY(targetPrice))
+        let translation = CGPoint(x: targetPt.x - p2.x, y: targetPt.y - p2.y)
+
+        withExtendedLifetime(view) {
+            // Simulate touch down via arbiter + view hooks.
+            coord.arbiterForTesting.onSingleTouchDown?(p2)
+            view.onTouchDown?(p2)
+            #expect(touchNotifyCount == 0, "Touch-down must stay read-only and never trigger auto-dodge .pending")
+            #expect(coord.acceptNodeDragCandidateForTesting())
+
+            coord.handleNodeDragForTesting(translation: .zero, phase: .began)
+            #expect(touchNotifyCount == 0)
+
+            coord.handleNodeDragForTesting(translation: translation, phase: .changed)
+            #expect(touchNotifyCount == 0, "120Hz drag frames must not trigger SwiftUI auto-dodge invalidations")
+            #expect(engine.drawingSession.nodeDragOwner != nil)
+
+            coord.handleNodeDragForTesting(translation: translation, phase: .ended)
+            #expect(touchNotifyCount == 1, "Completed drag notifies auto-dodge once after commit")
+        }
+
+        #expect(engine.drawingSession.nodeDragOwner == nil)
+        let committed = try #require(engine.drawings.first)
+        #expect(committed.anchors[2].candleIndex == targetIdx)
+        #expect(committed.anchors[2].price == targetPrice)
+    }
+
+    @Test("D2a 双屏跨轴旧几何兜底与 Container bounds 变化自动重算放大镜区域（不互换半屏）")
+    func dualPaneHostResistsStaleCrossAxisFramesAndRelayoutsOnBoundsChange() {
+        let state = Self.seedRenderState()
+        let session = DrawingSession()
+
+        func makeLoupeState(sourcePanel: PanelId) -> DrawingLoupeState {
+            DrawingLoupeState(
+                sourcePanel: sourcePanel,
+                scheme: .dark,
+                magnification: 2.2,
+                sourceViewport: state.viewport,
+                visibleCandles: state.visibleCandles,
+                drawings: [],
+                draggingDrawingID: nil,
+                draggingNodeIndex: nil,
+                focalCandleIndex: Double(state.viewport.startIndex + 5),
+                focalPrice: 110.0,
+                snapMatch: nil,
+                showCycleVerticalGuide: false,
+                displayScale: 2.0,
+                focalPointInPanel: CGPoint(x: 80, y: 120),
+                topSafeInset: 28
+            )
+        }
+
+        let host = DrawingLoupeHostView(
+            session: session,
+            upperFrame: CGRect(x: 0, y: 0, width: 372, height: 960),
+            lowerFrame: CGRect(x: 373, y: 0, width: 371, height: 960),
+            paneMode: .dual,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        let coordinator = host.makeCoordinator()
+        let container = DrawingLoupeContainerView(frame: CGRect(x: 0, y: 0, width: 744, height: 960))
+        coordinator.containerView = container
+        coordinator.session = session
+        container.onBoundsChange = { [weak coordinator] in
+            coordinator?.reapplyCurrentState()
+        }
+
+        // 1. Portrait vertical dual-pane with stale left/right upperFrame/lowerFrame -> must still fill full bottom/top halves.
+        coordinator.apply(makeLoupeState(sourcePanel: .upper))
+        #expect(!container.isHidden)
+        #expect(container.canvasView.frame.minY > 480)
+        #expect(container.canvasView.frame.width == CGFloat(744 - 12))
+
+        coordinator.apply(makeLoupeState(sourcePanel: .lower))
+        #expect(!container.isHidden)
+        #expect(container.canvasView.frame.maxY < 480)
+        #expect(container.canvasView.frame.width == CGFloat(744 - 12))
+
+        // 2. Landscape horizontal dual-pane with stale top/bottom upperFrame/lowerFrame -> must still fill full right/left halves.
+        coordinator.dualAxis = .horizontal
+        coordinator.upperFrame = CGRect(x: 0, y: 0, width: 1133, height: 299.5)
+        coordinator.lowerFrame = CGRect(x: 0, y: 300.5, width: 1133, height: 299.5)
+        container.frame = CGRect(x: 0, y: 0, width: 1133, height: 600)
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+
+        coordinator.apply(makeLoupeState(sourcePanel: .upper))
+        #expect(container.canvasView.frame.minX > 566)
+        #expect(container.canvasView.frame.height == CGFloat(600 - 12))
+
+        coordinator.apply(makeLoupeState(sourcePanel: .lower))
+        #expect(container.canvasView.frame.maxX < 567)
+        #expect(container.canvasView.frame.height == CGFloat(600 - 12))
+
+        // 3. Active loupe on container resize -> layoutSubviews triggers reapplyCurrentState automatically.
+        let activeState = makeLoupeState(sourcePanel: .upper)
+        session.setActiveLoupeState(activeState)
+        container.frame = CGRect(x: 0, y: 0, width: 980, height: 540)
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        #expect(container.canvasView.frame.minX > 490)
+        #expect(container.canvasView.frame.height == CGFloat(540 - 12))
+        session.setActiveLoupeState(nil)
+    }
 }
 #endif

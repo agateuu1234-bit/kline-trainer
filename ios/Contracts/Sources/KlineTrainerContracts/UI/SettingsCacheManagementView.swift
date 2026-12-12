@@ -53,6 +53,7 @@ public struct SettingsCacheManagementView: View {
                 cachedItemsCard
             }
             .padding(16)
+            .frame(maxWidth: 680).frame(maxWidth: .infinity)
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("离线缓存管理")
@@ -77,7 +78,6 @@ public struct SettingsCacheManagementView: View {
         .onDisappear { downloadTask?.cancel() }
     }
 }
-
 private extension SettingsCacheManagementView {
     var inventoryCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -108,15 +108,12 @@ private extension SettingsCacheManagementView {
                     .monospacedDigit()
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
             }
-
             ProgressView(value: summary.capacityRatio)
                 .tint(HomeSurfaceTheme.accentColor(for: colorScheme))
         }
         .cacheCardStyle(colorScheme: colorScheme)
     }
-
     // MARK: - 卡片 2：批量下载
-
     var batchDownloadCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {

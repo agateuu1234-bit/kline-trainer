@@ -64,6 +64,7 @@ public struct HomeView: View {
 
     @State private var isPrivacyHidden = false
     @State private var selectedFilter: HomeHistoryFilter = .all
+    @State private var availableWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
     public init(content: HomeContent, actions: HomeViewActions) {
@@ -91,32 +92,46 @@ public struct HomeView: View {
     }
 
     public var body: some View {
+        let layoutMode = HomeLayoutMetrics.mode(forWidth: availableWidth)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 homeHeader
                 if content.hasConfigError {
                     configErrorBanner
                 }
-                HomeAssetCardView(
-                    content: content,
-                    isPrivacyHidden: $isPrivacyHidden,
-                    onOpenInitialCapital: actions.settings.onOpenInitialCapital,
-                    onOpenAnalytics: actions.primary.onOpenAnalytics
-                )
-                primaryCTASection
-                HomeHistorySection(
-                    content: content,
-                    selectedFilter: $selectedFilter,
-                    isPrivacyHidden: isPrivacyHidden,
-                    onSelectRecord: actions.primary.onSelectRecord,
-                    onOpenArchiveHistory: actions.primary.onOpenArchiveHistory
-                )
+                adaptiveSections(layoutMode: layoutMode)
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 28)
+            .frame(maxWidth: layoutMode.contentMaxWidth ?? .infinity)
+            .frame(maxWidth: .infinity)
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            availableWidth = newWidth
         }
         .background(HomeSurfaceTheme.canvasBackground(for: colorScheme).ignoresSafeArea())
+    }
+
+    var assetCardView: some View {
+        HomeAssetCardView(
+            content: content,
+            isPrivacyHidden: $isPrivacyHidden,
+            onOpenInitialCapital: actions.settings.onOpenInitialCapital,
+            onOpenAnalytics: actions.primary.onOpenAnalytics
+        )
+    }
+
+    var historySectionView: some View {
+        HomeHistorySection(
+            content: content,
+            selectedFilter: $selectedFilter,
+            isPrivacyHidden: isPrivacyHidden,
+            onSelectRecord: actions.primary.onSelectRecord,
+            onOpenArchiveHistory: actions.primary.onOpenArchiveHistory
+        )
     }
 
     private var homeHeader: some View {
@@ -208,7 +223,7 @@ public struct HomeView: View {
     }
 
     @ViewBuilder
-    private var primaryCTASection: some View {
+    var primaryCTASection: some View {
         if content.shouldShowEmptyCacheGuide {
             emptyCacheGuideCard
         } else if content.isResuming {

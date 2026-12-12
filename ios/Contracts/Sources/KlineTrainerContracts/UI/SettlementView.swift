@@ -8,6 +8,7 @@ public struct SettlementView: View {
     private let content: SettlementContent
     private let onConfirm: () -> Void
 
+    @State private var availableWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
     public init(record: TrainingRecord, onConfirm: @escaping () -> Void) {
@@ -17,6 +18,7 @@ public struct SettlementView: View {
 
     public var body: some View {
         let t = SettlementTheme.forScheme(colorScheme == .dark)
+        let layoutMode = SettlementLayoutMetrics.mode(forWidth: availableWidth)
         VStack(spacing: 0) {
             headerBar(theme: t)
 
@@ -25,16 +27,21 @@ public struct SettlementView: View {
                     if let notice = content.replayNoticeText {
                         replayNoticeBanner(notice, theme: t)
                     }
-                    heroCard(theme: t)
-                    kpiGrid(theme: t)
-                    executionBasisSection(theme: t)
+                    adaptiveSections(layoutMode: layoutMode, theme: t)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 16)
+                .frame(maxWidth: 960)
+                .frame(maxWidth: .infinity)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                availableWidth = newWidth
             }
 
-            footerBar(theme: t)
+            footerBar(theme: t, confirmMaxWidth: SettlementLayoutMetrics.confirmButtonMaxWidth(forWidth: availableWidth))
         }
         .background(t.sheetBg.ignoresSafeArea())
     }
@@ -90,7 +97,7 @@ public struct SettlementView: View {
 
     // MARK: - Hero 盲测揭晓与盈亏主卡
 
-    private func heroCard(theme t: SettlementTheme) -> some View {
+    func heroCard(theme t: SettlementTheme) -> some View {
         VStack(spacing: 0) {
             Rectangle()
                 .fill(t.directionColor(content.profitDirection, flat: t.textTertiary))
@@ -187,7 +194,7 @@ public struct SettlementView: View {
 
     // MARK: - 2x2 KPI 指标网格
 
-    private func kpiGrid(theme t: SettlementTheme) -> some View {
+    func kpiGrid(theme t: SettlementTheme) -> some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
             kpiCard(KpiMetric(title: "总收益率", dotColor: t.accent, value: content.returnRate,
@@ -257,7 +264,7 @@ public struct SettlementView: View {
 
     // MARK: - 本局执行口径（InsetGrouped）
 
-    private func executionBasisSection(theme t: SettlementTheme) -> some View {
+    func executionBasisSection(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("本局执行口径")
                 .font(.system(size: 12, weight: .bold))
@@ -303,7 +310,7 @@ public struct SettlementView: View {
 
     // MARK: - 底部固定毛玻璃操作栏
 
-    private func footerBar(theme t: SettlementTheme) -> some View {
+    private func footerBar(theme t: SettlementTheme, confirmMaxWidth: CGFloat? = nil) -> some View {
         VStack(spacing: 0) {
             Rectangle().fill(t.hairline).frame(height: 1)
 
@@ -320,6 +327,8 @@ public struct SettlementView: View {
                     .shadow(color: t.accent.opacity(0.25), radius: 10, x: 0, y: 6)
             }
             .buttonStyle(.plain)
+            .frame(maxWidth: confirmMaxWidth ?? .infinity)
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 16)
@@ -354,7 +363,7 @@ private struct KpiMetric {
     let subtitle: String
 }
 
-private struct SettlementTheme {
+struct SettlementTheme {
     let sheetBg, cardBg, mutedBg, hairline, hairlineStrong: Color
     let textPrimary, textSecondary, textTertiary: Color
     let profit, profitSoft, loss, lossSoft, neutralSoft: Color

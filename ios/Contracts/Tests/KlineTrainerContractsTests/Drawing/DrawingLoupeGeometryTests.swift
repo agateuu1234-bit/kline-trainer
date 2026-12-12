@@ -130,6 +130,86 @@ struct DrawingLoupeGeometryTests {
         ) == .zero)
     }
 
+    @Test("D2a iPad 竖屏双屏位置计算：上拖占满下面板、下拖占满上面板（6pt 留白），且 iPhone 默认不变")
+    func padPortraitDualPaneFullOppositePanelLoupeFrame() {
+        let upper = CGRect(x: 0, y: 0, width: 744, height: 480)
+        let lower = CGRect(x: 0, y: 481, width: 744, height: 480)
+
+        let whenDraggingUpper = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingUpper == lower.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingUpper.intersects(upper))
+
+        let whenDraggingLower = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingLower == upper.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingLower.intersects(lower))
+
+        // Degenerate dimensions still fail-closed.
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: CGRect(x: 0, y: 481, width: 744, height: 8),
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        ) == .zero)
+    }
+
+    @Test("D2a iPad 横屏左右双屏位置计算：左拖占满右面板、右拖占满左面板（6pt 留白），且 iPhone 默认不变")
+    func padHorizontalDualPaneFullOppositePanelLoupeFrame() {
+        let leftFrame = CGRect(x: 0, y: 0, width: 511, height: 680)
+        let rightFrame = CGRect(x: 512, y: 0, width: 512, height: 680)
+
+        let whenDraggingLeft = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingLeft == rightFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingLeft.intersects(leftFrame))
+
+        let whenDraggingRight = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingRight == leftFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingRight.intersects(rightFrame))
+
+        // Degenerate bounds still fail-closed.
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: CGRect(x: 512, y: 0, width: 512, height: 10),
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        ) == .zero)
+
+        // iPhone horizontal dual-pane keeps centered 58% height card.
+        let phoneHorizontal = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: CGRect(x: 0, y: 0, width: 366, height: 280),
+            lowerFrame: CGRect(x: 367, y: 0, width: 367, height: 280),
+            dualAxis: .horizontal,
+            deviceFamily: .phone
+        )
+        #expect(phoneHorizontal.height == 162)
+    }
+
     // MARK: - 2.2x Zoomed Mapper Centering
 
     @Test("2.2x 放大视口映射：被拖焦点精确居中于 (midX, midY)，非有限或退化输入 fail-closed")
@@ -614,5 +694,148 @@ struct DrawingLoupeGeometryTests {
         #expect(group.points[0].colorRole == .slot(7))
         #expect(abs(group.points[0].center.x - zoomed.indexToX(20)) <= 1.0)
         #expect(abs(group.points[0].center.y - zoomed.priceToY(17)) <= 1.0)
+    }
+
+    // MARK: - Dual-Pane Frame Consistency & Rotation Fallback
+
+    @Test("resolvedDualPanelFrames：跨轴旧半区矩形与 Split View 缩容回退、安全区与 fail-closed")
+    func resolvedDualPanelFramesGuardsCrossAxisAndSplitView() throws {
+        let portraitContainer = CGRect(x: 0, y: 0, width: 744, height: 960)
+        let portraitUpper = CGRect(x: 0, y: 0, width: 744, height: 479.5)
+        let portraitLower = CGRect(x: 0, y: 480.5, width: 744, height: 479.5)
+
+        // 1. Valid vertical frames in portrait container -> kept verbatim.
+        let validVertical = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: portraitUpper,
+                lowerFrame: portraitLower,
+                containerBounds: portraitContainer,
+                dualAxis: .vertical
+            )
+        )
+        #expect(validVertical.upper == portraitUpper)
+        #expect(validVertical.lower == portraitLower)
+
+        let landscapeContainer = CGRect(x: 0, y: 0, width: 1133, height: 600)
+        let landscapeLeft = CGRect(x: 0, y: 0, width: 566, height: 600)
+        let landscapeRight = CGRect(x: 567, y: 0, width: 566, height: 600)
+
+        // 2. Valid horizontal frames in landscape container -> kept verbatim.
+        let validHorizontal = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: landscapeLeft,
+                lowerFrame: landscapeRight,
+                containerBounds: landscapeContainer,
+                dualAxis: .horizontal
+            )
+        )
+        #expect(validHorizontal.upper == landscapeLeft)
+        #expect(validHorizontal.lower == landscapeRight)
+
+        // 3. Stale landscape (left/right) frames passed while dualAxis == .vertical -> rejected and synthesized top/bottom.
+        let staleLeft = CGRect(x: 0, y: 0, width: 372, height: 960)
+        let staleRight = CGRect(x: 373, y: 0, width: 371, height: 960)
+        let recoveredPortrait = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: staleLeft,
+                lowerFrame: staleRight,
+                containerBounds: portraitContainer,
+                dualAxis: .vertical
+            )
+        )
+        #expect(recoveredPortrait.upper.midY < recoveredPortrait.lower.midY)
+        #expect(recoveredPortrait.upper.width == portraitContainer.width)
+        #expect(recoveredPortrait.lower.width == portraitContainer.width)
+        let padUpperDragLoupe = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: recoveredPortrait.upper,
+            lowerFrame: recoveredPortrait.lower,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(padUpperDragLoupe.minY >= recoveredPortrait.lower.minY)
+        #expect(padUpperDragLoupe.width == portraitContainer.width - DrawingLoupeLayout.horizontalInset * 2)
+        let padLowerDragLoupe = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: recoveredPortrait.upper,
+            lowerFrame: recoveredPortrait.lower,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(padLowerDragLoupe.maxY <= recoveredPortrait.upper.maxY)
+
+        // 4. Stale portrait (top/bottom) frames passed while dualAxis == .horizontal -> rejected and synthesized left/right.
+        let staleTop = CGRect(x: 0, y: 0, width: 1133, height: 299.5)
+        let staleBottom = CGRect(x: 0, y: 300.5, width: 1133, height: 299.5)
+        let recoveredLandscape = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: staleTop,
+                lowerFrame: staleBottom,
+                containerBounds: landscapeContainer,
+                dualAxis: .horizontal
+            )
+        )
+        #expect(recoveredLandscape.upper.midX < recoveredLandscape.lower.midX)
+        #expect(recoveredLandscape.upper.height == landscapeContainer.height)
+        #expect(recoveredLandscape.lower.height == landscapeContainer.height)
+        let padLeftDragLoupe = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: recoveredLandscape.upper,
+            lowerFrame: recoveredLandscape.lower,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(padLeftDragLoupe.minX >= recoveredLandscape.lower.minX)
+        let padRightDragLoupe = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: recoveredLandscape.upper,
+            lowerFrame: recoveredLandscape.lower,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(padRightDragLoupe.maxX <= recoveredLandscape.upper.maxX)
+
+        // 5. Same-axis oversized stale frames after Split View shrink -> falls back to current containerBounds.
+        let splitBounds = CGRect(x: 0, y: 0, width: 420, height: 600)
+        let splitRecovered = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: portraitUpper,
+                lowerFrame: portraitLower,
+                containerBounds: splitBounds,
+                dualAxis: .vertical
+            )
+        )
+        #expect(splitRecovered.upper.width == 420)
+        #expect(splitRecovered.lower.maxY == 600)
+
+        // 6. Horizontal safe insets + nil frames fallback + degenerate container fail-closed.
+        let insetRecovered = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: nil,
+                lowerFrame: nil,
+                containerBounds: CGRect(x: 0, y: 0, width: 844, height: 320),
+                dualAxis: .horizontal,
+                horizontalLeadingInset: 50,
+                horizontalTrailingInset: 34
+            )
+        )
+        #expect(insetRecovered.upper.minX == 50)
+        #expect(insetRecovered.lower.maxX == 810)
+        #expect(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: nil,
+                lowerFrame: nil,
+                containerBounds: .zero,
+                dualAxis: .vertical
+            ) == nil
+        )
+        #expect(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: staleLeft,
+                lowerFrame: staleRight,
+                containerBounds: .zero,
+                dualAxis: .vertical
+            ) == nil
+        )
     }
 }

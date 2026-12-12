@@ -377,5 +377,71 @@ struct DrawingBottomBarHeightTests {
             }
         }
     }
+
+    @Test("iPad 竖横屏底栏（含折线 4 键与左右手切换）：保持 43pt 等高且不溢出")
+    @MainActor
+    func padSpaciousBottomBarsKeepEqualHeightAcrossHandedness() {
+        for width in [CGFloat(744), CGFloat(1024)] {
+            for handedness in LandscapeHandedness.allCases {
+                let tradeSize = measuredSize(
+                    TradeActionBar(
+                        content: TradeActionBarContent(price: 1234.56),
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: .dual,
+                        buyEnabled: true,
+                        sellEnabled: true,
+                        holdLabel: "持有",
+                        isCompactLandscape: false,
+                        isSpaciousWidth: true,
+                        landscapeHandedness: handedness,
+                        onToggleLandscapeHandedness: {},
+                        onBuy: {},
+                        onSell: {},
+                        onHold: {}
+                    ),
+                    width: width
+                )
+                let reviewSize = measuredSize(
+                    ReviewControlBar(
+                        showsJumpToEnd: true,
+                        price: 1234.56,
+                        upperPeriod: .m60,
+                        lowerPeriod: .daily,
+                        activePanel: .constant(.upper),
+                        paneMode: .dual,
+                        isCompactLandscape: false,
+                        isSpaciousWidth: true,
+                        landscapeHandedness: handedness,
+                        onToggleLandscapeHandedness: {},
+                        onAction: { _ in }
+                    ),
+                    width: width
+                )
+                let polyDraftSize = measuredSize(
+                    PolylineDraftBottomBar(
+                        cancelEnabled: true,
+                        finishEnabled: true,
+                        undoEnabled: true,
+                        redoEnabled: true,
+                        onCancel: {},
+                        onFinish: {},
+                        onUndo: {},
+                        onRedo: {},
+                        landscapeHandedness: handedness,
+                        onToggleLandscapeHandedness: {},
+                        isCompactLandscape: false,
+                        isSpaciousWidth: true
+                    ),
+                    width: width
+                )
+                for size in [tradeSize, reviewSize, polyDraftSize] {
+                    #expect(size.width <= width + 0.5)
+                    #expect(abs(size.height - BottomBarMetrics.height) <= 0.5)
+                }
+            }
+        }
+    }
 }
 #endif

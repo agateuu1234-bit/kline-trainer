@@ -60,6 +60,8 @@ struct TradeActionBar: View {
     let sellEnabled: Bool
     let holdLabel: String           // "持有" / "观察"
     var isCompactLandscape: Bool = false
+    var isSpaciousWidth: Bool = false
+    var padActionButtonWidth: CGFloat = 112
     var landscapeHandedness: LandscapeHandedness = .rightHanded
     var onToggleLandscapeHandedness: (() -> Void)? = nil
     var horizontalSafeLeading: CGFloat = 0
@@ -72,6 +74,8 @@ struct TradeActionBar: View {
     var body: some View {
         if isCompactLandscape {
             landscapeBody
+        } else if isSpaciousWidth {
+            padBody
         } else {
             portraitBody
         }
@@ -98,6 +102,7 @@ struct TradeActionBar: View {
         .font(.system(size: 14).weight(.semibold))
         .padding(.horizontal, 16)
         .padding(.vertical, 6)        // ≈ 原始高度 → 图区不压缩、不盖 MACD
+        .frame(maxWidth: isSpaciousWidth ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         // 与 DrawingBottomBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
         .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
@@ -114,6 +119,17 @@ struct TradeActionBar: View {
             bottomSafeInset: bottomSafeInset,
             selectorAndToggle: { selectorCluster },
             actionButtons: { tradeActionGroup }
+        )
+    }
+
+    private var padBody: some View {
+        PadSymmetricBottomBar(
+            priceLabel: content.priceLabel,
+            handedness: landscapeHandedness,
+            horizontalSafeLeading: horizontalSafeLeading,
+            horizontalSafeTrailing: horizontalSafeTrailing,
+            selectorAndToggle: { selectorCluster },
+            actionButtons: { padTradeActionGroup }
         )
     }
 
@@ -154,6 +170,36 @@ struct TradeActionBar: View {
             Button(holdLabel, action: onHold)
                 .frame(width: 64)
                 .accessibilityLabel(holdLabel)
+        }
+    }
+
+    private var padTradeActionGroup: some View {
+        HStack(spacing: 8) {
+            Button(action: onBuy) {
+                Text("买入")
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!buyEnabled)
+            .tint(.red)
+            .frame(width: padActionButtonWidth)
+            .accessibilityLabel("买入")
+            Button(action: onSell) {
+                Text("卖出")
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!sellEnabled)
+            .tint(.green)
+            .frame(width: padActionButtonWidth)
+            .accessibilityLabel("卖出")
+            Button(action: onHold) {
+                Text(holdLabel)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(width: padActionButtonWidth)
+            .accessibilityLabel(holdLabel)
         }
     }
 
@@ -249,6 +295,50 @@ struct LandscapeHandednessToggleButton: View {
         .controlSize(.small)
         .accessibilityLabel(handedness.toggleAccessibilityLabel)
         .accessibilityIdentifier("landscapeHandednessToggleButton")
+    }
+}
+
+/// iPad 底栏对称容器（竖屏 & 横屏统一）：动作键聚拢分组、周期+左右手+下单价贴对侧，按左右手偏好镜像。
+struct PadSymmetricBottomBar<SelectorContent: View, ActionContent: View>: View {
+    let priceLabel: String
+    let handedness: LandscapeHandedness
+    let horizontalSafeLeading: CGFloat
+    let horizontalSafeTrailing: CGFloat
+    @ViewBuilder let selectorAndToggle: () -> SelectorContent
+    @ViewBuilder let actionButtons: () -> ActionContent
+
+    private var priceView: some View {
+        Text(priceLabel)
+            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .allowsHitTesting(false)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if handedness == .rightHanded {
+                selectorAndToggle()
+                priceView
+                Spacer(minLength: 12)
+                actionButtons()
+            } else {
+                actionButtons()
+                Spacer(minLength: 12)
+                priceView
+                selectorAndToggle()
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .font(.system(size: 14.5, weight: .semibold))
+        .padding(.leading, max(16, horizontalSafeLeading))
+        .padding(.trailing, max(16, horizontalSafeTrailing))
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
+        .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 }
 #endif

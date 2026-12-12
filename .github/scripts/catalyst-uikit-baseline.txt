@@ -1,5 +1,7 @@
 WindowAppearanceApplier：夜间切回跟随系统时清除多窗口与导航子控制器残留暗色并同步 KLineView
 AppRootView 源码守卫：根视图与 sheet 均通过 WindowAppearanceBridge 同步窗口样式而非 .preferredColorScheme
+ChartGestureArbiter configures allowedTouchTypes and longPress tolerance for Apple Pencil
+KLineView installs UIScribbleInteraction that disables system Scribble on canvas
 UIKit 起手分流：.cycle 第 2 根→.cycleSpacing / 其它根→.translateAll；locked 拒拖；空白落 D32
 三处 .all 收尾兜底路径回归：timeRuler 拖 anchorIndex==1 与 cycle translateAll 均写入完整 nodeDragPayload
 §5.3 #14 drawDrawings with empty list calls no render
@@ -31,6 +33,7 @@ P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（t
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
 像素级：粗细 1…5 的墨量**严格递增**（图标真的越来越粗，不是 5 根同宽线）
+iPad panel renders 0..4 sub-charts by height, supports crosshair and indicator cycling, and keeps bounce bounds valid
 ChartGestureArbiter 图例点击优先级：退远端光标优先；融合顶栏触达 toggle，单图模式透传轮播
 KLineView.scrollHorizontalLegend 横向平移恒定单行像素并钳位至 [0, maxScrollX]
 顶部图例水平拖拽滚动而不带动主 K 线平移；竖向起手回落切周期；无溢出时照常平移 K 线
@@ -97,6 +100,7 @@ D1.6.1-1A compactLandscapeFourBottomBarsKeepExactEqualHeightWithSafeInset
 横屏紧凑画线面板：常规与文字样式宽度均收敛在 292pt 窄卡内不浪费右区
 横屏紧凑下单框 TradeBoxView 在 667x375 宽度下不溢出且保持紧凑高度
 D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness
+iPad 竖横屏底栏（含折线 4 键与左右手切换）：保持 43pt 等高且不溢出
 上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
 上图底部 12pt 容差区点击在 .select 下选中下图顶边线
 任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截
@@ -109,6 +113,7 @@ P3 文字工具与输入条布局不变量：.text 样式面板展开与输入�
 D1.6 dockSides：横屏左右双屏靠左与靠右停靠样式面板，容器尺寸不变且窄卡不溢出单侧面板
 D1.6 safeAreaInsets：横屏安全区映射与容器缩进，UIWindow 映射 LTR/RTL 并驱动灵动岛单侧避让
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
+iPad 竖屏双屏中线停靠四态布局不变量：.top/.bottom 均不撑大容器尺寸
 节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零
 周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜
 斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜
@@ -120,6 +125,9 @@ P4.1：ChartContainerView 发布 previewSource 且 DrawingLoupePreviewView 渲�
 P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩
 P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中
 A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点
+D2a DrawingLoupeHostView 在 iPad 竖/横双屏与单屏间切换时精准对齐且不残留旧半区矩形
+D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避
+D2a 双屏跨轴旧几何兜底与 Container bounds 变化自动重算放大镜区域（不互换半屏）
 点落在样式面板 shield 内 → 不落锚、不 commit（drawings.count 不变）——面板吃触摸不穿透
 点落在面板 shield 外的 K 线区 → 正常落线（屏蔽只挡面板内）
 真路径差分（codex 计划-R6-high）：面板 shield 覆盖的、**本可落线**的点——装盾时被拒、清盾时落线；count 与 pendingAnchors 都验
@@ -139,6 +147,10 @@ P1c-6 5A：折线落第 1 锚进入草稿隐藏浮动面板并释放盾（原盾
 P3 11 工具类型行 6+5 两行紧凑布局与屏蔽罩：390pt/430pt 不溢出（高 <= 86pt），展开态下屏蔽罩完整覆盖，且文字参数与输入条可用
 D1.6 loupeShield：放大镜活跃态隐藏样式面板时释放屏蔽盾，结束放大镜后恢复屏蔽盾
 D1.6.2 landscape dual-pane auto-dodge dock switching and loupe suppression converge both shields fail-closed
+D2a iPad 竖屏双屏中线停靠切换（.bottom ⇄ .top）：切走后旧半区完全解禁，下面板顶部 1/5 不留隐形死区
+D2a iPad 竖屏双屏折线草稿隐藏(.bottom)->完成显出(.top) 与 横竖旋转切换：无下面板顶部 1/8 残盾死区
+D2a 非零顶部顶栏偏移下，iPad 竖屏中线停靠与 iPhone 贴顶屏蔽盾必须对齐 chart 坐标空间
+D2a 非零顶部顶栏偏移下，DrawingTextInputBar 屏蔽盾对齐 chart 坐标空间
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not

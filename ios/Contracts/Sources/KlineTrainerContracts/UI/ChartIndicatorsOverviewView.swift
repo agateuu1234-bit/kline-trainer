@@ -69,9 +69,11 @@ struct ChartIndicatorsOverviewContent: View {
                 }
             }
         }
-        .confirmationDialog("恢复全部默认看盘指标", isPresented: $showResetConfirmation, titleVisibility: .visible) {
-            Button("恢复全部默认指标与参数", role: .destructive) { resetToDefault() }
+        .alert("恢复全部默认看盘指标", isPresented: $showResetConfirmation) {
             Button("取消", role: .cancel) {}
+            Button("恢复全部默认指标与参数", role: .destructive) { resetToDefault() }
+        } message: {
+            Text("将清空当前全部看盘指标叠加、副图配置与自定义参数。")
         }
         .toastOverlay(toast.message)
         .onAppear {

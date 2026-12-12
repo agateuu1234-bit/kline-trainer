@@ -49,6 +49,7 @@ public struct ReviewControlBar: View {
     @Binding var activePanel: PanelId
     private let paneMode: PaneDisplayMode
     private let isCompactLandscape: Bool
+    private let isSpaciousWidth: Bool
     private let landscapeHandedness: LandscapeHandedness
     private let onToggleLandscapeHandedness: (() -> Void)?
     private let horizontalSafeLeading: CGFloat
@@ -59,6 +60,7 @@ public struct ReviewControlBar: View {
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
                 isCompactLandscape: Bool = false,
+                isSpaciousWidth: Bool = false,
                 landscapeHandedness: LandscapeHandedness = .rightHanded,
                 onToggleLandscapeHandedness: (() -> Void)? = nil,
                 horizontalSafeLeading: CGFloat = 0,
@@ -71,6 +73,7 @@ public struct ReviewControlBar: View {
         self._activePanel = activePanel
         self.paneMode = paneMode
         self.isCompactLandscape = isCompactLandscape
+        self.isSpaciousWidth = isSpaciousWidth
         self.landscapeHandedness = landscapeHandedness
         self.onToggleLandscapeHandedness = onToggleLandscapeHandedness
         self.horizontalSafeLeading = horizontalSafeLeading
@@ -82,6 +85,8 @@ public struct ReviewControlBar: View {
     public var body: some View {
         if isCompactLandscape {
             landscapeBody
+        } else if isSpaciousWidth {
+            padBody
         } else {
             portraitBody
         }
@@ -106,6 +111,7 @@ public struct ReviewControlBar: View {
         .font(.system(size: 14).weight(.semibold))
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+        .frame(maxWidth: isSpaciousWidth ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/DrawingBottomBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
         .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
@@ -121,6 +127,17 @@ public struct ReviewControlBar: View {
             bottomSafeInset: bottomSafeInset,
             selectorAndToggle: { selectorCluster },
             actionButtons: { reviewActionGroup }
+        )
+    }
+
+    private var padBody: some View {
+        PadSymmetricBottomBar(
+            priceLabel: content.priceLabel,
+            handedness: landscapeHandedness,
+            horizontalSafeLeading: horizontalSafeLeading,
+            horizontalSafeTrailing: horizontalSafeTrailing,
+            selectorAndToggle: { selectorCluster },
+            actionButtons: { padReviewActionGroup }
         )
     }
 
@@ -151,6 +168,20 @@ public struct ReviewControlBar: View {
             ForEach(content.buttons, id: \.action) { btn in
                 Button { onAction(btn.action) } label: {
                     Text(btn.title).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .tint(.blue)
+            }
+        }
+    }
+
+    private var padReviewActionGroup: some View {
+        HStack(spacing: 8) {
+            ForEach(content.buttons, id: \.action) { btn in
+                Button { onAction(btn.action) } label: {
+                    Text(btn.title)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(minWidth: btn.action == .step ? 92 : 108)
                 }
                 .tint(.blue)
             }

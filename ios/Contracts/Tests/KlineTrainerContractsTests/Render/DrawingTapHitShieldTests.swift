@@ -134,6 +134,14 @@ struct DrawingTapHitShieldTests {
         }
         #expect(shieldGeo.contains("offsetBy"))
 
+        let coordIdx = try #require(containerBody.range(of: ".coordinateSpace(name: \"chart\")")?.lowerBound)
+        let styleOverlayIdx = try #require(containerBody.range(of: ".overlay(alignment: stylePanelOverlayAlignment)")?.lowerBound)
+        let bottomOverlayIdx = try #require(containerBody.range(of: ".overlay(alignment: .bottom)")?.lowerBound)
+        let textInputIdx = try #require(containerBody.range(of: "DrawingTextInputBar(")?.lowerBound)
+        #expect(coordIdx > styleOverlayIdx, ".coordinateSpace(name: \"chart\") must wrap stylePanel overlay")
+        #expect(coordIdx > bottomOverlayIdx, ".coordinateSpace(name: \"chart\") must wrap bottom DrawingTextInputBar overlay")
+        #expect(coordIdx > textInputIdx, ".coordinateSpace(name: \"chart\") must sit outside DrawingTextInputBar")
+
         // 切片2 Task2：setShieldRect 已被 PanelShield 三态 API 取代，接线断言改锚 refreshShields。
         #expect(tv.contains("refreshShields"))
         // P1b-1a-iii → P5 演进：旧 showsTradeButtons 门放开为统一画线外壳 showsDrawingShell（覆盖活跃与复盘态），
@@ -873,7 +881,7 @@ extension DrawingTapHitShieldTests {
         #expect(tv.contains(".task(id: stylePanelVisible) { refreshShields() }"),
                 "缺 .task(id: stylePanelVisible) —— 几何不变时切面板可见性会永久卡 .pending")
         #expect(tv.contains(".id(stylePanelShieldIdentity)")
-                && tv.contains("isCompactLandscape ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)"),
+                && tv.contains("usesHorizontalSideDock ? AnyHashable(landscapeStylePanelSide) : AnyHashable(stylePanelPosition)"),
                 "缺 .id(stylePanelShieldIdentity) —— GeometryReader 仅原点改变时可能不重测导致旧半区残留盾")
         #expect(tv.contains(".onGeometryChange(for: CGRect.self)"),
                 "缺 .onGeometryChange(for: CGRect.self) —— 样式面板在 chart 坐标系内平移未触发盾重算")
@@ -1102,6 +1110,242 @@ extension DrawingTapHitShieldTests {
         renderAndConverge(makeDualContainer(side: .leading, suppressed: false))
         #expect(shieldRectOf(engine, 0) != nil)
         #expect(engine.drawingSession.shield[1] == .unshielded)
+    }
+
+    @Test("D2a iPad 竖屏双屏中线停靠切换（.bottom ⇄ .top）：切走后旧半区完全解禁，下面板顶部 1/5 不留隐形死区")
+    @MainActor
+    func padVerticalMidlineDockPositionSwitchLeavesNoLowerTopDeadZone() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 768, height: 420)
+        )
+
+        func makePadContainer(position: DrawingStylePanelPosition) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                upperPanel: { Color.clear.frame(width: 768, height: 420) },
+                lowerPanel: { Color.clear.frame(width: 768, height: 420) }
+            )
+            .frame(width: 768, height: 841)
+        }
+
+        // 1. Docked in lower panel (.bottom -> top edge of lower panel midline).
+        renderAndConverge(makePadContainer(position: .bottom))
+        #expect(engine.drawingSession.shield[0] == .unshielded)
+        let lowerShield = try #require(shieldRectOf(engine, 1))
+        #expect(lowerShield.minY <= 20, "When docked on lower midline, shield protects lower panel's top band")
+
+        // 2. Flip to upper panel (.top -> bottom edge of upper panel midline): lower panel MUST have zero shield.
+        renderAndConverge(makePadContainer(position: .top))
+        #expect(engine.drawingSession.shield[1] == .unshielded, "Lower panel top 1/5 must be completely unshielded after flip")
+        let upperShield = try #require(shieldRectOf(engine, 0))
+        #expect(upperShield.maxY >= 380, "Upper panel midline shield sits near upper panel bottom")
+    }
+
+    @Test("D2a iPad 竖屏双屏折线草稿隐藏(.bottom)->完成显出(.top) 与 横竖旋转切换：无下面板顶部 1/8 残盾死区")
+    @MainActor
+    func padPolylineHideToShowAndAxisSwitchClearsStaleLowerTopShield() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 744, height: 420)
+        )
+
+        func makePadContainer(
+            visible: Bool,
+            position: DrawingStylePanelPosition,
+            axis: DualPaneLayoutAxis,
+            width: CGFloat,
+            height: CGFloat
+        ) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: visible,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .polyline,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: axis,
+                isCompactLandscape: false,
+                upperPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) },
+                lowerPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
+            )
+            .frame(width: width, height: height)
+        }
+
+        // 1. Visible at .bottom (protects top edge of lower panel).
+        renderAndConverge(makePadContainer(visible: true, position: .bottom, axis: .vertical, width: 744, height: 841))
+        #expect(shieldRectOf(engine, 1) != nil)
+        #expect(engine.drawingSession.shield[0] == .unshielded)
+
+        // 2. Enter polyline draft (overlay hidden, position already flipped to .top) -> shields cleared completely.
+        renderAndConverge(makePadContainer(visible: false, position: .top, axis: .vertical, width: 744, height: 841))
+        #expect(engine.drawingSession.shield.isEmpty)
+
+        // 3. Finish polyline (overlay re-mounts at .top) -> upper panel has shield, lower panel MUST remain .unshielded (zero top 1/8 dead zone).
+        renderAndConverge(makePadContainer(visible: true, position: .top, axis: .vertical, width: 744, height: 841))
+        #expect(engine.drawingSession.shield[1] == .unshielded, "Stale .bottom stylePanelChartFrame must never shield lower panel after polyline finish")
+        #expect(shieldRectOf(engine, 0) != nil)
+
+        // 4. Switch axis landscape (.horizontal) -> portrait (.vertical) with AnyLayout -> vertical shields settle cleanly without cross-axis corruption.
+        renderAndConverge(makePadContainer(visible: true, position: .top, axis: .horizontal, width: 1133, height: 600))
+        renderAndConverge(makePadContainer(visible: true, position: .top, axis: .vertical, width: 744, height: 841))
+        #expect(engine.drawingSession.shield[1] == .unshielded)
+        let settledUpperShield = try #require(shieldRectOf(engine, 0))
+        #expect(settledUpperShield.maxY <= 421)
+    }
+
+    @Test("D2a 非零顶部顶栏偏移下，iPad 竖屏中线停靠与 iPhone 贴顶屏蔽盾必须对齐 chart 坐标空间")
+    @MainActor
+    func padVerticalMidlineDockShieldAlignsUnderNonZeroTopHeader() throws {
+        let lowerBounds = CGRect(x: 0, y: 0, width: 744, height: 500)
+        let (lowerHandle, engine) = makeDrawingActiveChart(panel: .lower, bounds: lowerBounds)
+
+        func makeHostedContainer(
+            targetEngine: TrainingEngine,
+            deviceFamily: AppDeviceFamily,
+            position: DrawingStylePanelPosition,
+            width: CGFloat,
+            panelHeight: CGFloat,
+            headerHeight: CGFloat
+        ) -> some View {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: headerHeight)
+                ChartPanelsContainer(
+                    engine: targetEngine,
+                    stylePanelVisible: true,
+                    scheme: .light,
+                    stylePanelPosition: position,
+                    style: DrawingDefaultStyle(),
+                    styleEnabled: true,
+                    toolType: .horizontal,
+                    onStyleChange: { _ in },
+                    onSelectTool: { _ in },
+                    onTogglePosition: {},
+                    deviceFamily: deviceFamily,
+                    dualPaneAxis: .vertical,
+                    isCompactLandscape: false,
+                    upperPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) },
+                    lowerPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                )
+                .frame(width: width, height: panelHeight * 2 + 1)
+            }
+            .frame(width: width, height: headerHeight + panelHeight * 2 + 1)
+        }
+
+        // 1. iPad .bottom under a 110pt non-zero top header: shield sits cleanly at lower panel top edge.
+        renderAndConverge(makeHostedContainer(
+            targetEngine: engine,
+            deviceFamily: .padOrDesktop,
+            position: .bottom,
+            width: 744,
+            panelHeight: 500,
+            headerHeight: 110
+        ))
+        #expect(engine.drawingSession.shield[0] == .unshielded)
+        let lowerShield = try #require(shieldRectOf(engine, 1))
+        #expect(lowerShield.minY <= 12)
+        #expect(lowerShield.maxY < 290)
+
+        let vp = lowerHandle.renderState.viewport
+        let mapper = CoordinateMapper(viewport: vp, displayScale: lowerHandle.kLineView.traitCollection.displayScale)
+        let tapX = mapper.indexToX(vp.startIndex)
+        let pointBelowToolbar = CGPoint(x: tapX, y: lowerShield.maxY + 14)
+        try #require(vp.mainChartFrame.contains(pointBelowToolbar))
+        let count0 = engine.drawings.count
+        lowerHandle.handleDrawingTapForTesting(at: pointBelowToolbar)
+        #expect(engine.drawings.count == count0 + 1, "点在 .bottom 工具栏紧下方不应存在向下偏移的隐形屏蔽死区")
+
+        // 2. iPad .top under the same 110pt top header: upper shield stays inside upper panel, lower top 1/8 is open.
+        renderAndConverge(makeHostedContainer(
+            targetEngine: engine,
+            deviceFamily: .padOrDesktop,
+            position: .top,
+            width: 744,
+            panelHeight: 500,
+            headerHeight: 110
+        ))
+        #expect(engine.drawingSession.shield[1] == .unshielded)
+        let upperShield = try #require(shieldRectOf(engine, 0))
+        #expect(upperShield.maxY <= 500.5)
+        #expect(upperShield.minY >= 200)
+
+        let pointInLowerTopBand = CGPoint(x: tapX, y: max(vp.mainChartFrame.minY + 10, 40))
+        try #require(vp.mainChartFrame.contains(pointInLowerTopBand))
+        let count1 = engine.drawings.count
+        lowerHandle.handleDrawingTapForTesting(at: pointInLowerTopBand)
+        #expect(engine.drawings.count == count1 + 1, "工具栏切到 .top 后下面板顶部 1/8 必须可落线")
+
+        // 3. iPhone .top under a 100pt top header: upper shield hugs top edge (minY <= 12).
+        let (_, phoneEngine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 340)
+        )
+        renderAndConverge(makeHostedContainer(
+            targetEngine: phoneEngine,
+            deviceFamily: .phone,
+            position: .top,
+            width: 390,
+            panelHeight: 340,
+            headerHeight: 100
+        ))
+        let phoneUpperShield = try #require(shieldRectOf(phoneEngine, 0))
+        #expect(phoneUpperShield.minY <= 12)
+    }
+
+    @Test("D2a 非零顶部顶栏偏移下，DrawingTextInputBar 屏蔽盾对齐 chart 坐标空间")
+    @MainActor
+    func textInputBarShieldAlignsUnderNonZeroTopHeader() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 744, height: 420)
+        )
+
+        let view = VStack(spacing: 0) {
+            Color.clear.frame(height: 110)
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: false,
+                scheme: .light,
+                stylePanelPosition: .bottom,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .text,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                showsTextInputBar: true,
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                bottomBarHeight: 43,
+                upperPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) },
+                lowerPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
+            )
+            .frame(width: 744, height: 841)
+        }
+        .frame(width: 744, height: 951)
+
+        renderAndConverge(view)
+        let textShield = try #require(engine.drawingSession.textInputShields[1])
+        #expect(textShield.maxY <= 420.5)
+        #expect(textShield.height >= 35)
     }
 }
 #endif

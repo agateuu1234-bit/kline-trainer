@@ -23,6 +23,7 @@ final class DrawingLoupeCanvasView: UIView {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
+        contentMode = .redraw
         isUserInteractionEnabled = false
         clipsToBounds = false
         layer.shadowColor = UIColor.black.cgColor
@@ -316,11 +317,14 @@ final class DrawingLoupeCanvasView: UIView {
 /// 不参与 SwiftUI body 高频重排的放大镜宿主容器：通过 `UUID` token 订阅 `DrawingSession.loupeObserver`。
 final class DrawingLoupeContainerView: UIView {
     let canvasView = DrawingLoupeCanvasView()
+    var onBoundsChange: (() -> Void)?
+    private var lastLayoutBounds: CGRect = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
+        contentMode = .redraw
         isUserInteractionEnabled = false
         isHidden = true
         canvasView.isHidden = true
@@ -331,6 +335,13 @@ final class DrawingLoupeContainerView: UIView {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds != lastLayoutBounds else { return }
+        lastLayoutBounds = bounds
+        onBoundsChange?()
+    }
 }
 
 struct DrawingLoupeHostView: UIViewRepresentable {
@@ -339,9 +350,20 @@ struct DrawingLoupeHostView: UIViewRepresentable {
     let lowerFrame: CGRect?
     var paneMode: PaneDisplayMode = .dual
     var dualAxis: DualPaneLayoutAxis = .vertical
+    var deviceFamily: AppDeviceFamily = .phone
+    var horizontalLeadingInset: CGFloat = 0
+    var horizontalTrailingInset: CGFloat = 0
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(upperFrame: upperFrame, lowerFrame: lowerFrame, paneMode: paneMode, dualAxis: dualAxis)
+        Coordinator(
+            upperFrame: upperFrame,
+            lowerFrame: lowerFrame,
+            paneMode: paneMode,
+            dualAxis: dualAxis,
+            deviceFamily: deviceFamily,
+            horizontalLeadingInset: horizontalLeadingInset,
+            horizontalTrailingInset: horizontalTrailingInset
+        )
     }
 
     func makeUIView(context: Context) -> DrawingLoupeContainerView {
@@ -353,6 +375,12 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.lowerFrame = lowerFrame
         coordinator.paneMode = paneMode
         coordinator.dualAxis = dualAxis
+        coordinator.deviceFamily = deviceFamily
+        coordinator.horizontalLeadingInset = horizontalLeadingInset
+        coordinator.horizontalTrailingInset = horizontalTrailingInset
+        container.onBoundsChange = { [weak coordinator] in
+            coordinator?.reapplyCurrentState()
+        }
         session.setLoupeObserver(token: coordinator.token) { [weak coordinator] state in
             MainActor.assumeIsolated {
                 coordinator?.apply(state)
@@ -369,10 +397,17 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.lowerFrame = lowerFrame
         coordinator.paneMode = paneMode
         coordinator.dualAxis = dualAxis
+        coordinator.deviceFamily = deviceFamily
+        coordinator.horizontalLeadingInset = horizontalLeadingInset
+        coordinator.horizontalTrailingInset = horizontalTrailingInset
+        uiView.onBoundsChange = { [weak coordinator] in
+            coordinator?.reapplyCurrentState()
+        }
         coordinator.apply(session.activeLoupeState)
     }
 
     static func dismantleUIView(_ uiView: DrawingLoupeContainerView, coordinator: Coordinator) {
+        uiView.onBoundsChange = nil
         coordinator.session?.clearLoupeObserver(token: coordinator.token)
         coordinator.session = nil
         coordinator.containerView = nil
@@ -387,18 +422,31 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         var lowerFrame: CGRect?
         var paneMode: PaneDisplayMode
         var dualAxis: DualPaneLayoutAxis
+        var deviceFamily: AppDeviceFamily
+        var horizontalLeadingInset: CGFloat
+        var horizontalTrailingInset: CGFloat
         var previousSinglePaneCorner: LoupeCorner?
 
         init(
             upperFrame: CGRect?,
             lowerFrame: CGRect?,
             paneMode: PaneDisplayMode = .dual,
-            dualAxis: DualPaneLayoutAxis = .vertical
+            dualAxis: DualPaneLayoutAxis = .vertical,
+            deviceFamily: AppDeviceFamily = .phone,
+            horizontalLeadingInset: CGFloat = 0,
+            horizontalTrailingInset: CGFloat = 0
         ) {
             self.upperFrame = upperFrame
             self.lowerFrame = lowerFrame
             self.paneMode = paneMode
             self.dualAxis = dualAxis
+            self.deviceFamily = deviceFamily
+            self.horizontalLeadingInset = horizontalLeadingInset
+            self.horizontalTrailingInset = horizontalTrailingInset
+        }
+
+        func reapplyCurrentState() {
+            apply(session?.activeLoupeState)
         }
 
         func apply(_ state: DrawingLoupeState?) {
@@ -414,7 +462,14 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             switch paneMode {
             case .dual:
                 previousSinglePaneCorner = nil
-                guard let upperFrame, let lowerFrame else {
+                guard let panels = DrawingLoupeLayout.resolvedDualPanelFrames(
+                    upperFrame: upperFrame,
+                    lowerFrame: lowerFrame,
+                    containerBounds: container.bounds,
+                    dualAxis: dualAxis,
+                    horizontalLeadingInset: horizontalLeadingInset,
+                    horizontalTrailingInset: horizontalTrailingInset
+                ) else {
                     container.canvasView.state = nil
                     container.canvasView.isHidden = true
                     container.isHidden = true
@@ -422,9 +477,10 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                 }
                 frame = DrawingLoupeLayout.loupeFrame(
                     sourcePanel: state.sourcePanel,
-                    upperFrame: upperFrame,
-                    lowerFrame: lowerFrame,
-                    dualAxis: dualAxis
+                    upperFrame: panels.upper,
+                    lowerFrame: panels.lower,
+                    dualAxis: dualAxis,
+                    deviceFamily: deviceFamily
                 )
             case .single(let visiblePanel):
                 guard state.sourcePanel == visiblePanel,
@@ -438,7 +494,8 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                     panelFrame: visibleFrame,
                     fingerPointInPanel: state.focalPointInPanel,
                     topSafeInset: state.topSafeInset,
-                    previousCorner: previousSinglePaneCorner
+                    previousCorner: previousSinglePaneCorner,
+                    deviceFamily: deviceFamily
                 )
                 previousSinglePaneCorner = resolved.corner
                 frame = resolved.frame

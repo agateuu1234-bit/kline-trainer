@@ -244,14 +244,10 @@ public struct SettingsPanel: View {
                 SettingsRowBadge(systemName: "paintpalette", color: .purple)
                 Text("显示模式")
                 Spacer(minLength: 8)
-                Picker("显示模式", selection: displayModeBinding) {
-                    Text("系统").tag(DisplayMode.system)
-                    Text("白天").tag(DisplayMode.light)
-                    Text("夜间").tag(DisplayMode.dark)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 180)
+                SettingsPanelDisplayModePicker(
+                    settings: dependencies.settings,
+                    onError: { presentToast($0) }
+                )
             }
             NavigationLink(value: SettingsRoute.drawingDefaults) {
                 SettingsDrawingDefaultsEntryRow(settings: dependencies.settings)
@@ -344,21 +340,6 @@ private extension SettingsPanel {
 
     var cacheSummaryLabel: String {
         cacheSummaryText.isEmpty ? "加载中…" : cacheSummaryText
-    }
-
-    var displayModeBinding: Binding<DisplayMode> {
-        Binding(
-            get: { dependencies.settings.settings.displayMode },
-            set: { newMode in
-                Task {
-                    do {
-                        try await dependencies.settings.update { $0.displayMode = newMode }
-                    } catch {
-                        presentToast((error as? AppError)?.userMessage ?? "请先在下方恢复本地设置")
-                    }
-                }
-            }
-        )
     }
 
     func refreshCacheSummary() async {

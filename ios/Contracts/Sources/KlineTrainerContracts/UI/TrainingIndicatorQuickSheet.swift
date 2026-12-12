@@ -7,7 +7,15 @@ public struct TrainingIndicatorQuickSheet: View {
 
     @State private var toast = ToastState()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var sheetDetents: Set<PresentationDetent> {
+        if horizontalSizeClass == .regular && AppOrientationController.currentDeviceFamily == .padOrDesktop {
+            return [.large]
+        }
+        return verticalSizeClass == .compact ? [.large] : [.medium, .large]
+    }
 
     private var saveState: ChartIndicatorSaveState {
         ChartIndicatorSync.state(for: settings)
@@ -37,7 +45,13 @@ public struct TrainingIndicatorQuickSheet: View {
                 presentToast(message)
             }
         }
-        .presentationDetents(verticalSizeClass == .compact ? [.large] : [.medium, .large])
+        .applyAdaptiveSheetDetents(
+            sheetDetents,
+            deviceFamily: AppOrientationController.currentDeviceFamily
+        )
+        #if canImport(UIKit)
+        .background(SheetPreferredSizeBridge(kind: .indicatorQuick))
+        #endif
     }
 
     private func presentToast(_ message: String) {
