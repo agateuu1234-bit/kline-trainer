@@ -438,6 +438,102 @@ struct TrainingLayoutMetricsTests {
         )
         #expect(padPanelWidth == 360)
     }
+
+    @Test("D2a iPad Buy/Sell/Hold button widths adapt cleanly across Split View, portrait, and landscape")
+    func d2aPadTradeActionButtonWidths() {
+        #expect(TrainingLayoutConfiguration.padTradeActionButtonWidth(containerWidth: 560) == 68)
+        #expect(TrainingLayoutConfiguration.padTradeActionButtonWidth(containerWidth: 744) == 112)
+        #expect(TrainingLayoutConfiguration.padTradeActionButtonWidth(containerWidth: 834) == 112)
+        #expect(TrainingLayoutConfiguration.padTradeActionButtonWidth(containerWidth: 1133) == 120)
+        #expect(TrainingLayoutConfiguration.padTradeActionButtonWidth(containerWidth: .nan) == 112)
+        #expect(TrainingLayoutConfiguration.padTradeActionButtonWidth(containerWidth: 0) == 112)
+
+        let miniPortrait = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 744, height: 1133),
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(miniPortrait.padTradeActionButtonWidth == 112)
+
+        let proLandscape = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 1366, height: 1024),
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(proLandscape.padTradeActionButtonWidth == 120)
+    }
+
+    @Test("D2a iPad portrait dual-pane drawing style panel auto-dodges to opposite chart and suppresses during loupe")
+    func d2aPadPortraitDualAutoDodgeAndLoupeSuppression() {
+        #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+            deviceFamily: .padOrDesktop,
+            drawingModeActive: true,
+            panel: .upper,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            currentPosition: .top
+        ) == .bottom)
+        #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+            deviceFamily: .padOrDesktop,
+            drawingModeActive: true,
+            panel: .lower,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            currentPosition: .bottom
+        ) == .top)
+
+        // Inactive drawing, single-pane, horizontal dual, and iPhone keep current position unchanged.
+        #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+            deviceFamily: .phone,
+            drawingModeActive: true,
+            panel: .upper,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            currentPosition: .top
+        ) == .top)
+        #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+            deviceFamily: .padOrDesktop,
+            drawingModeActive: true,
+            panel: .upper,
+            paneMode: .single(.upper),
+            dualPaneAxis: .vertical,
+            currentPosition: .bottom
+        ) == .bottom)
+        #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+            deviceFamily: .padOrDesktop,
+            drawingModeActive: false,
+            panel: .lower,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            currentPosition: .bottom
+        ) == .bottom)
+
+        // iPad suppresses style panel while loupe is active in portrait dual & portrait single pane.
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        ))
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .single(.upper),
+            dualPaneAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        ))
+        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false,
+            drawingModeActive: true,
+            isLoupeActive: true,
+            paneMode: .dual,
+            dualPaneAxis: .vertical,
+            deviceFamily: .phone
+        ))
+    }
 }
 
 #if canImport(UIKit)

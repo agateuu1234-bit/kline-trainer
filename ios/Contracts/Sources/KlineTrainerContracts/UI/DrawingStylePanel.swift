@@ -6,12 +6,6 @@
 #if canImport(UIKit)
 import SwiftUI
 
-/// 面板挂靠的半区。Task 4 已接 ⇅ 真行为：两态均可达，`onTogglePosition` 在两者间切换。
-enum DrawingStylePanelPosition {
-    case top
-    case bottom
-}
-
 struct DrawingStylePanel: View {
     let session: DrawingSession
     let scheme: AppColorScheme
@@ -27,6 +21,7 @@ struct DrawingStylePanel: View {
     let onTogglePosition: () -> Void
     var isCompactLandscape: Bool = false
     var isHorizontalSideDocked: Bool = false
+    var isVerticalMidlineDocked: Bool = false
     var compactLandscapeWidth: CGFloat? = nil
 
     @ViewBuilder
@@ -44,9 +39,10 @@ struct DrawingStylePanel: View {
 
     var body: some View {
         let usesHorizontalSideDock = isCompactLandscape || isHorizontalSideDocked
+        // iPad 竖屏双屏靠中线停靠时，把类型行贴向中央分隔线（离手最近）；其余保持既有 .top/.bottom 镜像。
+        let typeRowOnTop = usesHorizontalSideDock || (isVerticalMidlineDocked ? (position == .bottom) : (position == .top))
         VStack(spacing: 0) {
-            // 横屏靠左/靠右窄卡固定「类型行在上、参数在下」；竖屏维持 .top/.bottom 上下镜像。
-            if usesHorizontalSideDock || position == .top {
+            if typeRowOnTop {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                                    isCompactLandscape: isCompactLandscape,

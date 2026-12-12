@@ -88,6 +88,12 @@ public extension LandscapeHandedness {
     }
 }
 
+/// Panel region where the portrait drawing style panel docks.
+public enum DrawingStylePanelPosition: Equatable, Sendable {
+    case top
+    case bottom
+}
+
 /// Side on which the compact landscape drawing style panel docks.
 public enum DrawingLandscapeDockSide: Equatable, Sendable {
     case leading
@@ -253,15 +259,38 @@ public enum DrawingStylePanelLayout {
         )
     }
 
-    /// Suppresses the landscape drawing style panel while the opposite-side magnifier loupe is active.
+    /// Moves the portrait dual-pane style panel on iPad to the opposite panel so drawing touches never sit under the panel.
+    public static func resolvedVerticalDualDockPosition(
+        deviceFamily: AppDeviceFamily,
+        drawingModeActive: Bool,
+        panel: PanelId,
+        paneMode: PaneDisplayMode,
+        dualPaneAxis: DualPaneLayoutAxis,
+        currentPosition: DrawingStylePanelPosition
+    ) -> DrawingStylePanelPosition {
+        guard deviceFamily == .padOrDesktop,
+              drawingModeActive,
+              paneMode == .dual,
+              dualPaneAxis == .vertical else {
+            return currentPosition
+        }
+        return panel == .upper ? .bottom : .top
+    }
+
+    /// Suppresses the drawing style panel while a conflicting magnifier loupe is active.
     public static func shouldSuppressForLoupe(
         isCompactLandscape: Bool,
         drawingModeActive: Bool,
         isLoupeActive: Bool,
         paneMode: PaneDisplayMode,
-        dualPaneAxis: DualPaneLayoutAxis
+        dualPaneAxis: DualPaneLayoutAxis,
+        deviceFamily: AppDeviceFamily = .phone
     ) -> Bool {
-        guard isCompactLandscape || dualPaneAxis == .horizontal, drawingModeActive, isLoupeActive else { return false }
+        guard drawingModeActive, isLoupeActive else { return false }
+        if deviceFamily == .padOrDesktop {
+            return true
+        }
+        guard isCompactLandscape || dualPaneAxis == .horizontal else { return false }
         return paneMode != .dual || dualPaneAxis == .horizontal
     }
 }
@@ -292,6 +321,7 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
     public let showsManualRotationButton: Bool
     public let isWideTopBar: Bool
     public let isSpaciousBottomBar: Bool
+    public let padTradeActionButtonWidth: CGFloat
 
     public init(
         formFactor: SubChartCapacityPolicy.ScreenFormFactor,
@@ -303,7 +333,8 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
         bottomBarHeight: CGFloat,
         showsManualRotationButton: Bool,
         isWideTopBar: Bool = false,
-        isSpaciousBottomBar: Bool = false
+        isSpaciousBottomBar: Bool = false,
+        padTradeActionButtonWidth: CGFloat = 112
     ) {
         self.formFactor = formFactor
         self.orientation = orientation
@@ -315,6 +346,15 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
         self.showsManualRotationButton = showsManualRotationButton
         self.isWideTopBar = isWideTopBar
         self.isSpaciousBottomBar = isSpaciousBottomBar
+        self.padTradeActionButtonWidth = padTradeActionButtonWidth
+    }
+
+    /// Resolves button width for the iPad Buy / Sell / Hold action cluster across Split View, portrait, and landscape.
+    public static func padTradeActionButtonWidth(containerWidth: CGFloat) -> CGFloat {
+        guard containerWidth.isFinite, containerWidth > 0 else { return 112 }
+        if containerWidth >= 960 { return 120 }
+        if containerWidth >= 700 { return 112 }
+        return 68
     }
 
     /// Resolves responsive training layout configuration from the training container bounds.
@@ -335,6 +375,9 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
             let dualPaneAxis: DualPaneLayoutAxis = orientation == .landscape ? .horizontal : .vertical
             let isWideTopBar = hasValidBounds ? containerSize.width >= 900 : true
             let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 560 : true
+            let actionButtonWidth = hasValidBounds
+                ? padTradeActionButtonWidth(containerWidth: containerSize.width)
+                : 112
             return TrainingLayoutConfiguration(
                 formFactor: .largeTabletOrDesktop,
                 orientation: orientation,
@@ -345,7 +388,8 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
                 bottomBarHeight: bottomBarHeight(isCompactLandscape: false),
                 showsManualRotationButton: true,
                 isWideTopBar: isWideTopBar,
-                isSpaciousBottomBar: isSpaciousBottomBar
+                isSpaciousBottomBar: isSpaciousBottomBar,
+                padTradeActionButtonWidth: actionButtonWidth
             )
         }
 

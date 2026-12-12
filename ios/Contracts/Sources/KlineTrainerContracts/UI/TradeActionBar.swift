@@ -61,6 +61,7 @@ struct TradeActionBar: View {
     let holdLabel: String           // "持有" / "观察"
     var isCompactLandscape: Bool = false
     var isSpaciousWidth: Bool = false
+    var padActionButtonWidth: CGFloat = 112
     var landscapeHandedness: LandscapeHandedness = .rightHanded
     var onToggleLandscapeHandedness: (() -> Void)? = nil
     var horizontalSafeLeading: CGFloat = 0
@@ -174,19 +175,31 @@ struct TradeActionBar: View {
 
     private var padTradeActionGroup: some View {
         HStack(spacing: 8) {
-            Button("买入", action: onBuy)
-                .disabled(!buyEnabled)
-                .tint(.red)
-                .frame(width: 84)
-                .accessibilityLabel("买入")
-            Button("卖出", action: onSell)
-                .disabled(!sellEnabled)
-                .tint(.green)
-                .frame(width: 84)
-                .accessibilityLabel("卖出")
-            Button(holdLabel, action: onHold)
-                .frame(width: 84)
-                .accessibilityLabel(holdLabel)
+            Button(action: onBuy) {
+                Text("买入")
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!buyEnabled)
+            .tint(.red)
+            .frame(width: padActionButtonWidth)
+            .accessibilityLabel("买入")
+            Button(action: onSell) {
+                Text("卖出")
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!sellEnabled)
+            .tint(.green)
+            .frame(width: padActionButtonWidth)
+            .accessibilityLabel("卖出")
+            Button(action: onHold) {
+                Text(holdLabel)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(width: padActionButtonWidth)
+            .accessibilityLabel(holdLabel)
         }
     }
 

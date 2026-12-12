@@ -85,14 +85,17 @@ public enum DrawingLoupeLayout {
     public static let visualHorizontalGridStepPt: CGFloat = 24.0
 
     /// 对面板定位几何：
-    /// - `.vertical`: 上面板拖动 -> 下面板贴底半高；下面板拖动 -> 上面板贴顶半高。
+    /// - `.vertical`:
+    ///   - `.phone`: 上面板拖动 -> 下面板贴底半高；下面板拖动 -> 上面板贴顶半高。
+    ///   - `.padOrDesktop`: 占满对侧完整周期面板（四周 6pt 卡片留白）。
     /// - `.horizontal`: 左面板（`.upper`）拖动 -> 右面板居中；右面板（`.lower`）拖动 -> 左面板居中。
     /// 任意退化尺寸 fail-closed 返回 .zero。
     public static func loupeFrame(
         sourcePanel: PanelId,
         upperFrame: CGRect,
         lowerFrame: CGRect,
-        dualAxis: DualPaneLayoutAxis = .vertical
+        dualAxis: DualPaneLayoutAxis = .vertical,
+        deviceFamily: AppDeviceFamily = .phone
     ) -> CGRect {
         let targetFrame: CGRect
         let outerVerticalInset: CGFloat
@@ -119,6 +122,11 @@ public enum DrawingLoupeLayout {
 
         switch dualAxis {
         case .vertical:
+            if deviceFamily == .padOrDesktop {
+                let height = targetFrame.height - horizontalInset * 2
+                guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
+                return CGRect(x: x, y: targetFrame.minY + horizontalInset, width: width, height: height)
+            }
             let height = floor(targetFrame.height * 0.5) - outerVerticalInset
             guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
             let y = placeAtBottom

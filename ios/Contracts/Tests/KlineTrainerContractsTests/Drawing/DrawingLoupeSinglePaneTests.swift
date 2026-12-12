@@ -268,4 +268,82 @@ struct DrawingLoupeSinglePaneTests {
         )
         #expect(lower.contains(dualLoupe))
     }
+
+    @Test("D2a iPad portrait single-pane loupe fills full chart width x 1/3 height with vertical auto-dodge & hysteresis")
+    func padPortraitSinglePaneFullWidthOneThirdHeightLoupe() {
+        for panel in [
+            CGRect(x: 0, y: 0, width: 744, height: 970),
+            CGRect(x: 0, y: 36, width: 834, height: 1050),
+        ] {
+            let expectedWidth = panel.width - DrawingLoupeLayout.horizontalInset * 2
+            let expectedHeight = floor(panel.height / 3.0)
+            let midY = panel.height * 0.5
+
+            // Finger in upper half -> bottomFullWidth
+            let upperFinger = CGPoint(x: 320, y: 180)
+            let bottomDock = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: upperFinger,
+                topSafeInset: 24,
+                previousCorner: nil,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(bottomDock.corner == .bottomFullWidth)
+            #expect(bottomDock.frame.width == expectedWidth)
+            #expect(bottomDock.frame.height == expectedHeight)
+            #expect(bottomDock.frame.maxY == panel.maxY - DrawingLoupeLayout.bottomInset)
+            #expect(panel.contains(bottomDock.frame))
+
+            // Vertical 20pt deadband hysteresis around midY
+            let stayBottom = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: CGPoint(x: 320, y: midY + 19),
+                topSafeInset: 24,
+                previousCorner: .bottomFullWidth,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(stayBottom.corner == .bottomFullWidth)
+
+            let flipTop = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: CGPoint(x: 320, y: midY + 21),
+                topSafeInset: 24,
+                previousCorner: .bottomFullWidth,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(flipTop.corner == .topFullWidth)
+            #expect(flipTop.frame.width == expectedWidth)
+            #expect(flipTop.frame.height == expectedHeight)
+            #expect(flipTop.frame.minY >= panel.minY + 28)
+
+            let stayTop = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: CGPoint(x: 320, y: midY - 19),
+                topSafeInset: 24,
+                previousCorner: .topFullWidth,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(stayTop.corner == .topFullWidth)
+
+            let flipBottom = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: panel,
+                fingerPointInPanel: CGPoint(x: 320, y: midY - 21),
+                topSafeInset: 24,
+                previousCorner: .topFullWidth,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(flipBottom.corner == .bottomFullWidth)
+
+            // Degenerate bounds fail-closed
+            let degenerate = DrawingLoupeLayout.singlePaneLoupeFrame(
+                panelFrame: CGRect(x: 0, y: 0, width: 10, height: 10),
+                fingerPointInPanel: CGPoint(x: 5, y: 5),
+                topSafeInset: 24,
+                previousCorner: nil,
+                deviceFamily: .padOrDesktop
+            )
+            #expect(degenerate.frame == .zero)
+            #expect(degenerate.corner == .topFullWidth)
+        }
+    }
 }

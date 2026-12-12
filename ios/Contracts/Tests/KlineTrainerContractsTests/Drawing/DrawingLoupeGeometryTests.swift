@@ -130,6 +130,41 @@ struct DrawingLoupeGeometryTests {
         ) == .zero)
     }
 
+    @Test("D2a iPad 竖屏双屏位置计算：上拖占满下面板、下拖占满上面板（6pt 留白），且 iPhone 默认不变")
+    func padPortraitDualPaneFullOppositePanelLoupeFrame() {
+        let upper = CGRect(x: 0, y: 0, width: 744, height: 480)
+        let lower = CGRect(x: 0, y: 481, width: 744, height: 480)
+
+        let whenDraggingUpper = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingUpper == lower.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingUpper.intersects(upper))
+
+        let whenDraggingLower = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(whenDraggingLower == upper.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(!whenDraggingLower.intersects(lower))
+
+        // Degenerate dimensions still fail-closed.
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: CGRect(x: 0, y: 481, width: 744, height: 8),
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        ) == .zero)
+    }
+
     // MARK: - 2.2x Zoomed Mapper Centering
 
     @Test("2.2x 放大视口映射：被拖焦点精确居中于 (midX, midY)，非有限或退化输入 fail-closed")

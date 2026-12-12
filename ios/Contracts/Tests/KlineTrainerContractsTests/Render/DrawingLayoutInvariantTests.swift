@@ -77,6 +77,7 @@ struct DrawingLayoutInvariantTests {
         toolType: DrawingToolType = .horizontal,
         showsTextInputBar: Bool = false,
         dualPaneAxis: DualPaneLayoutAxis = .vertical,
+        deviceFamily: AppDeviceFamily = .phone,
         isCompactLandscape: Bool = false,
         singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height,
         singlePane: PanelId? = nil,
@@ -107,6 +108,7 @@ struct DrawingLayoutInvariantTests {
             onSelectTool: { _ in },                // 测试不驱动工具选择
             onTogglePosition: {},           // 测试不驱动 ⇅
             showsTextInputBar: showsTextInputBar,
+            deviceFamily: deviceFamily,
             dualPaneAxis: dualPaneAxis,
             isCompactLandscape: isCompactLandscape,
             singlePanePeriodBarHeight: singlePanePeriodBarHeight,
@@ -317,6 +319,28 @@ struct DrawingLayoutInvariantTests {
         let tv = try readSource("UI/TrainingView.swift")
         // 切片2 Task3：挂载点内容从 DrawingTypeOverlay( 换成常驻面板 DrawingStylePanel(。
         #expect(tv.contains("DrawingStylePanel(") && tv.contains(".accessibilityIdentifier(\"chartPanels\")"))
+    }
+
+    @Test("iPad 竖屏双屏中线停靠四态布局不变量：.top/.bottom 均不撑大容器尺寸")
+    @MainActor
+    func padVerticalMidlineDockLayoutInvariant() throws {
+        let training = try chartFrame(
+            isDrawing: false, expanded: false,
+            dualPaneAxis: .vertical, deviceFamily: .padOrDesktop,
+            panelWidth: 744, panelHeight: 420
+        )
+        let topMidline = try chartFrame(
+            isDrawing: true, expanded: true, position: .top,
+            dualPaneAxis: .vertical, deviceFamily: .padOrDesktop,
+            panelWidth: 744, panelHeight: 420
+        )
+        let bottomMidline = try chartFrame(
+            isDrawing: true, expanded: true, position: .bottom,
+            dualPaneAxis: .vertical, deviceFamily: .padOrDesktop,
+            panelWidth: 744, panelHeight: 420
+        )
+        #expect(topMidline == training)
+        #expect(bottomMidline == training)
     }
 }
 #endif

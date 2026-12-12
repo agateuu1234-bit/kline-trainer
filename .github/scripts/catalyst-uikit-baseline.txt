@@ -113,6 +113,7 @@ P3 文字工具与输入条布局不变量：.text 样式面板展开与输入�
 D1.6 dockSides：横屏左右双屏靠左与靠右停靠样式面板，容器尺寸不变且窄卡不溢出单侧面板
 D1.6 safeAreaInsets：横屏安全区映射与容器缩进，UIWindow 映射 LTR/RTL 并驱动灵动岛单侧避让
 补充快检：类型行只经 overlay、图表面板不在 typeRowExpanded 分支内
+iPad 竖屏双屏中线停靠四态布局不变量：.top/.bottom 均不撑大容器尺寸
 节点拖动激活放大镜，靠近 K 线 high 时触发 snapMatch 并于 ended 归零
 周期线拖线触发放大镜垂直参考线且无价格磁吸，cancelled 清空放大镜
 斐波那契与文字标注气泡本体拖动不激活放大镜，文字尾巴尖触发放大镜

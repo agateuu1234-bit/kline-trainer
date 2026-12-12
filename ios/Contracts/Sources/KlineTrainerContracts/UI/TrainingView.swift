@@ -216,6 +216,18 @@ public struct TrainingView: View {
         if nextSide != landscapeStylePanelSide {
             landscapeStylePanelSide = nextSide
         }
+
+        let nextPosition = DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+            deviceFamily: AppOrientationController.currentDeviceFamily,
+            drawingModeActive: engine.drawingSession.drawingModeActive,
+            panel: panel,
+            paneMode: engine.paneMode,
+            dualPaneAxis: layoutConfig.dualPaneAxis,
+            currentPosition: stylePanelPosition
+        )
+        if nextPosition != stylePanelPosition {
+            stylePanelPosition = nextPosition
+        }
     }
     private var activePanel: PanelId { engine.activePanel }
     private var activePanelBinding: Binding<PanelId> {
@@ -747,6 +759,7 @@ public struct TrainingView: View {
                     holdLabel: engine.position.shares > 0 ? "持有" : "观察",
                     isCompactLandscape: layoutConfig.isCompactLandscape,
                     isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
+                    padActionButtonWidth: layoutConfig.padTradeActionButtonWidth,
                     landscapeHandedness: landscapeHandedness,
                     onToggleLandscapeHandedness: {
                         landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
@@ -1159,6 +1172,7 @@ public struct TrainingView: View {
                                  }
                              },
                              periodSwipeController: periodSwipeController,
+                             deviceFamily: AppOrientationController.currentDeviceFamily,
                              dualPaneAxis: layoutConfig.dualPaneAxis,
                              isCompactLandscape: layoutConfig.isCompactLandscape,
                              singlePanePeriodBarHeight: layoutConfig.singlePanePeriodBarHeight,
@@ -1168,7 +1182,8 @@ public struct TrainingView: View {
                                  drawingModeActive: engine.drawingSession.drawingModeActive,
                                  isLoupeActive: engine.drawingSession.isLoupeActive,
                                  paneMode: engine.paneMode,
-                                 dualPaneAxis: layoutConfig.dualPaneAxis
+                                 dualPaneAxis: layoutConfig.dualPaneAxis,
+                                 deviceFamily: AppOrientationController.currentDeviceFamily
                              ),
                              horizontalLeadingInset: chartHorizontalInsets.leading,
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
@@ -1473,6 +1488,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var onSelectSinglePanePeriod: ((Period) -> Void)?
     var onReturnToDual: (() -> Void)?
     var periodSwipeController: PeriodSwipeTransitionController? = nil
+    var deviceFamily: AppDeviceFamily = .phone
     var dualPaneAxis: DualPaneLayoutAxis = .vertical
     var isCompactLandscape: Bool = false
     var singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height
@@ -1502,6 +1518,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         isCompactLandscape || dualPaneAxis == .horizontal
     }
 
+    private var usesPadVerticalMidlineDock: Bool {
+        deviceFamily == .padOrDesktop && engine.paneMode == .dual && dualPaneAxis == .vertical
+    }
+
     private var stylePanelOverlayAlignment: Alignment {
         if usesHorizontalSideDock {
             return landscapeStylePanelSide == .leading ? .bottomLeading : .bottomTrailing
@@ -1520,6 +1540,47 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             paneMode: engine.paneMode,
             isCompactLandscape: isCompactLandscape
         )
+    }
+
+    @ViewBuilder
+    private var stylePanelCard: some View {
+        DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
+                          position: stylePanelPosition,
+                          style: style, styleEnabled: styleEnabled, toolType: toolType,
+                          textStyle: textStyle,
+                          onStyleChange: onStyleChange,
+                          onTextStyleChange: onTextStyleChange,
+                          onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
+                          isCompactLandscape: isCompactLandscape,
+                          isHorizontalSideDocked: !isCompactLandscape && dualPaneAxis == .horizontal,
+                          isVerticalMidlineDocked: usesPadVerticalMidlineDock,
+                          compactLandscapeWidth: compactLandscapeStylePanelWidth)
+            .opacity(suppressStylePanelForLoupe ? 0 : 1)
+            .allowsHitTesting(!suppressStylePanelForLoupe)
+            // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
+            //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
+            .background(
+                GeometryReader { g in
+                    Color.clear
+                        .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart")))
+                }
+                .id(stylePanelShieldIdentity)
+            )
+            // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
+            // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
+            // 杜绝 ⇅/⇄ 切换后 stylePanelChartFrame 滞留旧半区、在另一面板留下隐形残留盾。
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named("chart"))
+            } action: { newFrame in
+                stylePanelChartFrame = newFrame
+                refreshShields()
+            }
+            // 离屏边距加在测量之后 → 只影响面板摆放位置，不进盾（无看不见的死条）。
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .padding(.leading, horizontalLeadingInset)
+            .padding(.trailing, horizontalTrailingInset)
+            .animation(usesHorizontalSideDock ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)
     }
 
     var body: some View {
@@ -1570,42 +1631,32 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             // call site 传入的 stylePanelVisible 唯一定义在 TrainingView.stylePanelWillBeVisible
             // （= showsTradeButtons && isDrawingActive && typeRowExpanded，天然排除复盘），本容器不再自算。
             if stylePanelVisible {
-                DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
-                                  position: stylePanelPosition,
-                                  style: style, styleEnabled: styleEnabled, toolType: toolType,
-                                  textStyle: textStyle,
-                                  onStyleChange: onStyleChange,
-                                  onTextStyleChange: onTextStyleChange,
-                                  onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
-                                  isCompactLandscape: isCompactLandscape,
-                                  isHorizontalSideDocked: !isCompactLandscape && dualPaneAxis == .horizontal,
-                                  compactLandscapeWidth: compactLandscapeStylePanelWidth)
-                    .opacity(suppressStylePanelForLoupe ? 0 : 1)
-                    .allowsHitTesting(!suppressStylePanelForLoupe)
-                    // ⭐codex 计划-R1-F2：GeometryReader 必须量**未加 padding 的可见面板本体**——
-                    //   量到的 frame 就是写进 shield（经 refreshShields() 的 .rect case）的盾。先量、后 padding：
-                    .background(
-                        GeometryReader { g in
-                            Color.clear
-                                .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart")))
-                        }
-                        .id(stylePanelShieldIdentity)
-                    )
-                    // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
-                    // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
-                    // 杜绝 ⇅/⇄ 切换后 stylePanelChartFrame 滞留旧半区、在另一面板留下隐形残留盾。
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .named("chart"))
-                    } action: { newFrame in
-                        stylePanelChartFrame = newFrame
-                        refreshShields()
+                if usesPadVerticalMidlineDock {
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .allowsHitTesting(false)
+                            .overlay(alignment: .bottom) {
+                                if stylePanelPosition == .top {
+                                    stylePanelCard
+                                }
+                            }
+                        Divider()
+                            .opacity(0)
+                            .allowsHitTesting(false)
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .allowsHitTesting(false)
+                            .overlay(alignment: .top) {
+                                if stylePanelPosition == .bottom {
+                                    stylePanelCard
+                                }
+                            }
                     }
-                    // 离屏边距加在测量之后 → 只影响面板摆放位置，不进盾（无看不见的死条）。
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                    .padding(.leading, horizontalLeadingInset)
-                    .padding(.trailing, horizontalTrailingInset)
-                    .animation(usesHorizontalSideDock ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)
+                    .animation(.easeInOut(duration: 0.18), value: stylePanelPosition)
+                } else {
+                    stylePanelCard
+                }
             }
         }
         .accessibilityIdentifier("chartPanels")
@@ -1637,7 +1688,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 upperFrame: upperPanelChartFrame,
                 lowerFrame: lowerPanelChartFrame,
                 paneMode: engine.paneMode,
-                dualAxis: dualPaneAxis
+                dualAxis: dualPaneAxis,
+                deviceFamily: deviceFamily
             )
             .allowsHitTesting(false)
         }

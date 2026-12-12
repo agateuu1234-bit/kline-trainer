@@ -149,4 +149,69 @@ struct AppOrientationPolicyTests {
         #expect(state.scope == .portraitOnly)
         #expect(state.supportedOrientations == .portrait)
     }
+
+    @Test func initialStateFactoryResolvesPadAllOrientationsAndPhonePortraitOnly() {
+        let padInitial = AppOrientationState.initial(for: .padOrDesktop)
+        #expect(padInitial.scope == .allOrientations)
+        #expect(padInitial.manualPreference == .automatic)
+        #expect(padInitial.supportedOrientations == .all)
+
+        let phoneInitial = AppOrientationState.initial(for: .phone)
+        #expect(phoneInitial.scope == .portraitOnly)
+        #expect(phoneInitial.manualPreference == .automatic)
+        #expect(phoneInitial.supportedOrientations == .portrait)
+    }
+
+    @Test func manualPortraitOverrideReleasesBackToGravityWhenPhysicallyRotatedToLandscape() {
+        var state = AppOrientationState.initial(for: .padOrDesktop)
+
+        // Device rotated back to portrait; user taps "↩ 竖屏" -> immediately armed because physical axis == .portrait.
+        let requested = state.requestManualToggle(
+            isCurrentlyLandscape: true,
+            currentPhysicalAxis: .portrait
+        )
+        #expect(requested == .portrait)
+        #expect(state.manualPreference == .forcedPortrait)
+        #expect(state.manualOverrideHasMatchedPhysicalAxis == true)
+
+        // Duplicate portrait sensor ticks keep override safely intact.
+        #expect(state.handlePhysicalOrientationChange(.portrait) == false)
+        #expect(state.manualPreference == .forcedPortrait)
+
+        // Rotating physically to landscape with gravity unlocked releases temporary override.
+        #expect(state.handlePhysicalOrientationChange(.landscape) == true)
+        #expect(state.manualPreference == .automatic)
+        #expect(state.manualOverrideHasMatchedPhysicalAxis == false)
+        #expect(state.supportedOrientations == .all)
+    }
+
+    @Test func manualLandscapeOverrideHoldUnderPortraitLockThenReleasesAfterRotatingToLandscapeAndBack() {
+        for scope in [AppOrientationScope.allOrientations, .trainingAllowLandscape] {
+            var state = AppOrientationState(scope: scope)
+
+            // User holds device in portrait (e.g. system Portrait Lock ON) and taps "↻ 横屏".
+            let requested = state.requestManualToggle(
+                isCurrentlyLandscape: false,
+                currentPhysicalAxis: .portrait
+            )
+            #expect(requested == .landscapeRight)
+            #expect(state.manualPreference == .forcedLandscape)
+            #expect(state.manualOverrideHasMatchedPhysicalAxis == false)
+
+            // Device sensor still reports portrait while locked -> MUST stay forcedLandscape (do not snap back!).
+            #expect(state.handlePhysicalOrientationChange(.portrait) == false)
+            #expect(state.manualPreference == .forcedLandscape)
+            #expect(state.supportedOrientations == .landscape)
+
+            // User physically turns iPad to landscape -> arms release check, still forcedLandscape.
+            #expect(state.handlePhysicalOrientationChange(.landscape) == false)
+            #expect(state.manualPreference == .forcedLandscape)
+            #expect(state.manualOverrideHasMatchedPhysicalAxis == true)
+
+            // User physically turns iPad back to portrait -> releases temporary override back to system gravity.
+            #expect(state.handlePhysicalOrientationChange(.portrait) == true)
+            #expect(state.manualPreference == .automatic)
+            #expect(state.manualOverrideHasMatchedPhysicalAxis == false)
+        }
+    }
 }
