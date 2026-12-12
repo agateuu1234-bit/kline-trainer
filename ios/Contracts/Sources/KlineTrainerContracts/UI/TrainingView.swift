@@ -783,7 +783,11 @@ public struct TrainingView: View {
                                      horizontalSafeTrailing: horizontalSafeTrailing,
                                      isCompactLandscape: layoutConfig.isCompactLandscape,
                                      isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
-                                     bottomSafeInset: landscapeBottomSafeInset)
+                                     bottomSafeInset: landscapeBottomSafeInset,
+                                     landscapeHandedness: landscapeHandedness,
+                                     onToggleLandscapeHandedness: {
+                                         landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
+                                     })
                 }
             } else if showsTradeButtons {
                 TradeActionBar(
@@ -853,7 +857,8 @@ public struct TrainingView: View {
                     onSetMagnification: { DrawingEditRouter.setLoupeMagnification($0, engine: engine) },
                     onDismiss: { drawingSettingsPresented = false },
                     isCompactLandscape: layoutConfig.isCompactLandscape,
-                    bottomBarTotalHeight: effectiveBottomBarHeight
+                    bottomBarTotalHeight: effectiveBottomBarHeight,
+                    anchorLeading: (layoutConfig.isCompactLandscape || layoutConfig.isSpaciousBottomBar) && landscapeHandedness == .leftHanded
                 )
         }
     }

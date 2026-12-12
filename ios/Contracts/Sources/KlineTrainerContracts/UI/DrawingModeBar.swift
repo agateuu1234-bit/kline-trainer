@@ -46,70 +46,120 @@ struct DrawingBottomBar: View {
     var isCompactLandscape: Bool = false
     var isSpaciousWidth: Bool = false
     var bottomSafeInset: CGFloat = 0
+    var landscapeHandedness: LandscapeHandedness = .rightHanded
+    var onToggleLandscapeHandedness: (() -> Void)? = nil
+
+    private var usesHandednessCluster: Bool {
+        isCompactLandscape || isSpaciousWidth
+    }
+
+    @ViewBuilder
+    private var coreActions: some View {
+        Button { typeRowExpanded.toggle() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "minus")   // 与类型行水平线图标一致（DrawingTypeOverlay）
+                Text("类型")
+                Image(systemName: "chevron.down")
+                    .rotationEffect(.degrees(typeRowExpanded ? 0 : 180))   // 收起态朝上，展开态朝下
+            }
+        }
+        .accessibilityLabel("类型")
+        .disabled(!typeEnabled)
+        Button(action: onToggleLock) {
+            Image(systemName: lockIsOn ? "lock" : "lock.open")
+        }
+        .accessibilityLabel(lockIsOn ? "解锁" : "锁定")
+        .disabled(!lockEnabled)
+        Button(action: onDelete) { Image(systemName: "trash") }
+            .accessibilityLabel("删除")
+            .disabled(!deleteEnabled)
+        Button(action: onUndo) { Image(systemName: "arrow.uturn.backward") }
+            .accessibilityLabel("撤销")
+            .disabled(!undoEnabled)
+        Button(action: onRedo) { Image(systemName: "arrow.uturn.forward") }
+            .accessibilityLabel("前进")
+            .disabled(!redoEnabled)
+        if showsHideKey {
+            Menu {
+                Button("隐藏全部原线") {
+                    guard hideAllOriginalsEnabled else { return }
+                    onHideAllOriginals()
+                }
+                .disabled(!hideAllOriginalsEnabled)
+                Button("恢复全部原线") {
+                    guard restoreAllOriginalsEnabled else { return }
+                    onRestoreAllOriginals()
+                }
+                .disabled(!restoreAllOriginalsEnabled)
+                Divider()
+                Toggle("显示已隐藏虚影", isOn: Binding(
+                    get: { revealingHiddenOriginals },
+                    set: { newValue in
+                        guard revealHiddenOriginalsEnabled else { return }
+                        onSetRevealingHiddenOriginals(newValue)
+                    }
+                ))
+                .disabled(!revealHiddenOriginalsEnabled)
+            } label: {
+                Image(systemName: hideKeyShowsUnhide ? "eye" : "eye.slash")
+                    .opacity(hideTapEnabled ? 1.0 : 0.45)
+            } primaryAction: {
+                guard hideTapEnabled else { return }
+                onToggleHide()
+            }
+            .menuOrder(.fixed)
+            .menuIndicator(.hidden)
+            .accessibilityLabel(hideKeyShowsUnhide ? "显示" : "隐藏")
+            .disabled(!hideTapEnabled && !bulkHideMenuEnabled)
+        }
+    }
+
+    @ViewBuilder
+    private var settingsKey: some View {
+        Button(action: onToggleSettings) { Image(systemName: "gearshape") }
+            .accessibilityLabel("画线设置")
+            .disabled(!settingsEnabled)
+    }
+
+    @ViewBuilder
+    private var compactCluster: some View {
+        HStack(spacing: showsHideKey ? 4 : 6) {
+            coreActions
+            settingsKey
+        }
+    }
+
+    @ViewBuilder
+    private var handednessToggleView: some View {
+        if let onToggleLandscapeHandedness {
+            LandscapeHandednessToggleButton(
+                handedness: landscapeHandedness,
+                onToggle: onToggleLandscapeHandedness
+            )
+        }
+    }
 
     var body: some View {
-        HStack(spacing: showsHideKey ? 4 : 6) {
-            Button { typeRowExpanded.toggle() } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "minus")   // 与类型行水平线图标一致（DrawingTypeOverlay）
-                    Text("类型")
-                    Image(systemName: "chevron.down")
-                        .rotationEffect(.degrees(typeRowExpanded ? 0 : 180))   // 收起态朝上，展开态朝下
+        Group {
+            if usesHandednessCluster {
+                HStack(spacing: 8) {
+                    if landscapeHandedness == .leftHanded {
+                        compactCluster
+                        Spacer(minLength: 12)
+                        handednessToggleView
+                    } else {
+                        handednessToggleView
+                        Spacer(minLength: 12)
+                        compactCluster
+                    }
+                }
+            } else {
+                HStack(spacing: showsHideKey ? 4 : 6) {
+                    coreActions
+                    Spacer(minLength: showsHideKey ? 0 : 4)
+                    settingsKey
                 }
             }
-            .accessibilityLabel("类型")
-            .disabled(!typeEnabled)
-            Button(action: onToggleLock) {
-                Image(systemName: lockIsOn ? "lock" : "lock.open")
-            }
-            .accessibilityLabel(lockIsOn ? "解锁" : "锁定")
-            .disabled(!lockEnabled)
-            Button(action: onDelete) { Image(systemName: "trash") }
-                .accessibilityLabel("删除")
-                .disabled(!deleteEnabled)
-            Button(action: onUndo) { Image(systemName: "arrow.uturn.backward") }
-                .accessibilityLabel("撤销")
-                .disabled(!undoEnabled)
-            Button(action: onRedo) { Image(systemName: "arrow.uturn.forward") }
-                .accessibilityLabel("前进")
-                .disabled(!redoEnabled)
-            if showsHideKey {
-                Menu {
-                    Button("隐藏全部原线") {
-                        guard hideAllOriginalsEnabled else { return }
-                        onHideAllOriginals()
-                    }
-                    .disabled(!hideAllOriginalsEnabled)
-                    Button("恢复全部原线") {
-                        guard restoreAllOriginalsEnabled else { return }
-                        onRestoreAllOriginals()
-                    }
-                    .disabled(!restoreAllOriginalsEnabled)
-                    Divider()
-                    Toggle("显示已隐藏虚影", isOn: Binding(
-                        get: { revealingHiddenOriginals },
-                        set: { newValue in
-                            guard revealHiddenOriginalsEnabled else { return }
-                            onSetRevealingHiddenOriginals(newValue)
-                        }
-                    ))
-                    .disabled(!revealHiddenOriginalsEnabled)
-                } label: {
-                    Image(systemName: hideKeyShowsUnhide ? "eye" : "eye.slash")
-                        .opacity(hideTapEnabled ? 1.0 : 0.45)
-                } primaryAction: {
-                    guard hideTapEnabled else { return }
-                    onToggleHide()
-                }
-                .menuOrder(.fixed)
-                .menuIndicator(.hidden)
-                .accessibilityLabel(hideKeyShowsUnhide ? "显示" : "隐藏")
-                .disabled(!hideTapEnabled && !bulkHideMenuEnabled)
-            }
-            Spacer(minLength: showsHideKey ? 0 : 4)
-            Button(action: onToggleSettings) { Image(systemName: "gearshape") }
-                .accessibilityLabel("画线设置")
-                .disabled(!settingsEnabled)
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
@@ -117,7 +167,6 @@ struct DrawingBottomBar: View {
         .padding(.leading, max(showsHideKey ? 8 : 12, horizontalSafeLeading))
         .padding(.trailing, max(showsHideKey ? 8 : 12, horizontalSafeTrailing))
         .padding(.vertical, isCompactLandscape ? 2 : 6)
-        .frame(maxWidth: (!isCompactLandscape && isSpaciousWidth) ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         // 与 TradeActionBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
         .frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))

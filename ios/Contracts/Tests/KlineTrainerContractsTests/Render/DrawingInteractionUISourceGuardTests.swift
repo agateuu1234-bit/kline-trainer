@@ -112,9 +112,17 @@ struct DrawingInteractionUISourceGuardTests {
         let bar = String(fullBar[..<splitRange.lowerBound])
         let draftBar = String(fullBar[splitRange.upperBound...])
         let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
-        // 结构计数（5 基础操作 + 复盘第 6 键 Menu 内 2 个按钮（全部显示/全部隐藏） + 右侧 ⚙ 设置 = 8 个 Button）
-        #expect(bar.components(separatedBy: "Button").count - 1 == 8,
-                "DrawingBottomBar 按钮数应为 8（5 操作 + Menu 内 2 项 + ⚙）")
+        // 结构计数（5 基础操作 + 复盘第 6 键 Menu 内 2 个按钮 + 右侧 ⚙ 设置 + 宽屏/横屏左右手切换键 = 9 个 Button）
+        #expect(bar.components(separatedBy: "Button").count - 1 == 9,
+                "DrawingBottomBar 按钮数应为 9（5 操作 + Menu 内 2 项 + ⚙ + LandscapeHandednessToggleButton）")
+        #expect(bar.contains("LandscapeHandednessToggleButton("),
+                "DrawingBottomBar 必须挂载左右手切换按钮")
+        #expect(bar.contains("usesHandednessCluster"),
+                "DrawingBottomBar 必须通过 usesHandednessCluster 切换紧凑归组与窄屏布局")
+        let coreBody = try closureBody(after: "private var coreActions: some View", in: bar)
+        let clusterBody = try closureBody(after: "private var compactCluster: some View", in: bar)
+        #expect(!coreBody.contains("Spacer("), "coreActions 内禁止插入 Spacer")
+        #expect(!clusterBody.contains("Spacer("), "compactCluster 内必须紧凑聚合，禁止插入 Spacer")
         #expect(bar.contains("typeEnabled"), "类型键必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!typeEnabled)")))
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
