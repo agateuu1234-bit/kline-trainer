@@ -503,3 +503,52 @@ func singlePanRouteStep(
         )
     }
 }
+
+/// 微滑防吞点：单指 pan 若最终未走实水平平移 / 未走实竖滑切周期 / 未接管节点或图例滚动，
+/// 且全程距 touch-down 起点位移 <= 18pt、未触发实质平移，则结束时恢复为一次轻点。
+let microSlipTapMaxDistance: CGFloat = 18
+let microSlipHorizontalMaxEmittedDelta: CGFloat = 4
+let microSlipHorizontalMaxVelocityX: CGFloat = 500
+
+func shouldRecoverMicroSlipAsTap(
+    phase: GesturePhase,
+    routeBeforeEnd: SinglePanRoute,
+    lifecycleBeforeEnd: SinglePanLifecycle,
+    maxDistance: CGFloat,
+    totalEmittedHorizontalDelta: CGFloat,
+    velocityX: CGFloat,
+    periodSwipe: SwipeDirection?,
+    verticalDrag: VerticalDragEmission?,
+    allowTinyHorizontalRecovery: Bool
+) -> Bool {
+    guard phase == .ended,
+          periodSwipe == nil,
+          verticalDrag == nil,
+          maxDistance.isFinite,
+          maxDistance >= 0,
+          maxDistance <= microSlipTapMaxDistance else {
+        return false
+    }
+    switch routeBeforeEnd {
+    case .chart, .legendCandidate:
+        break
+    case .nodeDrag, .legendScroll:
+        return false
+    }
+    switch lifecycleBeforeEnd {
+    case .idle, .verticalRejected:
+        return true
+    case .horizontalActive:
+        guard allowTinyHorizontalRecovery,
+              totalEmittedHorizontalDelta.isFinite,
+              totalEmittedHorizontalDelta >= 0,
+              totalEmittedHorizontalDelta <= microSlipHorizontalMaxEmittedDelta,
+              velocityX.isFinite,
+              abs(velocityX) < microSlipHorizontalMaxVelocityX else {
+            return false
+        }
+        return true
+    case .verticalCommitted:
+        return false
+    }
+}
