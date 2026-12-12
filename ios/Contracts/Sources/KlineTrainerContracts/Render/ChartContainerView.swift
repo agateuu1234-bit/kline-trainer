@@ -25,6 +25,7 @@ public struct ChartContainerView: UIViewRepresentable {
     private let periodSwipeController: PeriodSwipeTransitionController?
     private let dualPaneAxis: DualPaneLayoutAxis
     private let onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)?
+    private let onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -38,6 +39,7 @@ public struct ChartContainerView: UIViewRepresentable {
         self.periodSwipeController = nil
         self.dualPaneAxis = .vertical
         self.onDrawingTouchPoint = nil
+        self.onRequestPeriodSwitch = nil
     }
 
     init(panel: PanelId, engine: TrainingEngine,
@@ -47,7 +49,8 @@ public struct ChartContainerView: UIViewRepresentable {
          onActivatePanel: (() -> Void)? = nil,
          periodSwipeController: PeriodSwipeTransitionController? = nil,
          dualPaneAxis: DualPaneLayoutAxis = .vertical,
-         onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil) {
+         onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil,
+         onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)? = nil) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
@@ -57,6 +60,7 @@ public struct ChartContainerView: UIViewRepresentable {
         self.periodSwipeController = periodSwipeController
         self.dualPaneAxis = dualPaneAxis
         self.onDrawingTouchPoint = onDrawingTouchPoint
+        self.onRequestPeriodSwitch = onRequestPeriodSwitch
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
@@ -78,7 +82,8 @@ public struct ChartContainerView: UIViewRepresentable {
                                  onActivatePanel: onActivatePanel,
                                  periodSwipeController: periodSwipeController,
                                  dualPaneAxis: dualPaneAxis,
-                                 onDrawingTouchPoint: onDrawingTouchPoint)
+                                 onDrawingTouchPoint: onDrawingTouchPoint,
+                                 onRequestPeriodSwitch: onRequestPeriodSwitch)
         // codex R3-F1：observation 路径与 layout 路径共用同一带 guard 的 rebuild helper（消除无效 bounds
         // guard 在两路径漂移；SwiftUI 在视图瞬态零尺寸期触发 updateUIView 也不会 clamp offset 吞滚动位置）。
         context.coordinator.rebuildRenderState(bounds: view.bounds)
@@ -118,6 +123,7 @@ public struct ChartContainerView: UIViewRepresentable {
         var onActivatePanel: (() -> Void)?
         var dualPaneAxis: DualPaneLayoutAxis = .vertical
         var onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)?
+        var onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)?
         weak var periodSwipeController: PeriodSwipeTransitionController?
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
@@ -190,7 +196,8 @@ public struct ChartContainerView: UIViewRepresentable {
                   onActivatePanel: (() -> Void)? = nil,
                   periodSwipeController: PeriodSwipeTransitionController? = nil,
                   dualPaneAxis: DualPaneLayoutAxis = .vertical,
-                  onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil) {
+                  onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil,
+                  onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)? = nil) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
@@ -209,6 +216,7 @@ public struct ChartContainerView: UIViewRepresentable {
             self.onActivatePanel = onActivatePanel
             self.dualPaneAxis = dualPaneAxis
             self.onDrawingTouchPoint = onDrawingTouchPoint
+            self.onRequestPeriodSwitch = onRequestPeriodSwitch
             view.panel = panel                                    // Wave 3 13c-R1：draw 区间归属上/下
             view.showsFusedTopBar = (topBarStyle == .fusedLeadingPeriodTrailingToggle)
             view.showsLegacyPeriodBadge = (topBarStyle == .legacyTrailingPeriod)
@@ -260,17 +268,26 @@ public struct ChartContainerView: UIViewRepresentable {
                 case .cancelled: engine.cancelPan(panel: self.panel)
                 }
             }
+            arbiter.verticalPeriodSwipePolicyProvider = { [weak self] in
+                guard let self, let engine = self.engine else { return .standard }
+                return self.isDrawing(engine: engine) ? .guarded : .standard
+            }
             // RFC-C：two-finger 不再切周期（改单指竖滑）——不接 onTwoFingerSwipe。
             arbiter.onVerticalSwipe = { [weak self] swipe in
                 guard let self, let engine = self.engine else { return }
+                let dir = periodDirection(for: swipe)
+                let velocityY = self.arbiter.lastVerticalSwipeVelocityY
+                if self.onRequestPeriodSwitch?(dir, swipe, velocityY) == true {
+                    return
+                }
                 if let controller = self.periodSwipeController {
                     controller.performAnimatedSwitch(
                         swipe: swipe,
                         engine: engine,
-                        velocityY: self.arbiter.lastVerticalSwipeVelocityY
+                        velocityY: velocityY
                     )
                 } else {
-                    engine.switchPeriodCombo(direction: periodDirection(for: swipe))
+                    engine.switchPeriodCombo(direction: dir)
                 }
             }
             arbiter.onVerticalDrag = { [weak self] emission in

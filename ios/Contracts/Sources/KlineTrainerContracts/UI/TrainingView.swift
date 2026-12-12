@@ -89,9 +89,15 @@ public struct TrainingView: View {
     @State private var landscapeDualUpperPanelWidth: CGFloat? = nil
     @State private var landscapePanelsContainerWidth: CGFloat? = nil
     @State private var toast = ToastState()      // §B.1：latest-wins 调度核（host-tested）
+    private enum PendingDraftPeriodSwitch {
+        case combo(direction: PeriodDirection, swipe: SwipeDirection?, velocityY: CGFloat)
+        case singlePane(Period)
+    }
+
     @State private var confirmingEnd = false
     @State private var confirmingDeleteDrawing = false      // 1b-i PR-4：🗑 的删除确认框
     @State private var confirmingDeletePolylineNode = false // P1c-6：折线节点选中时 🗑 弹三选一确认框
+    @State private var pendingDraftPeriodSwitch: PendingDraftPeriodSwitch? = nil
     @State internal var backFailed = false      // §4.7a/§4.6：返回保存失败 → alert 重试/放弃（不丢数据）
     @State internal var exitInFlight = false   // 退出路径 in-flight 门（对齐 finalizing 模式）：阻返回/放弃双击并发触发 onExit
     // Q13（codex R2-high）：安全退出**什么都没保住**时的诚实提示（既没落盘、磁盘上也没有旧存档）。
@@ -277,6 +283,7 @@ public struct TrainingView: View {
         // 这是画线模式唯一的 UI 开/关入口（画图钮/退出钮/复盘浮动钮都走它）。下方 .onChange 保留作纵深。
         tradeStrip = nil
         showsPeriodSheet = false
+        pendingDraftPeriodSwitch = nil
         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
         // 1a-iii 切片2 Task2 Step5a（codex 计划-R9-F3/R10-F1）：每次**进入**画线，面板默认展开
         // （spec §2.1）。drawingModeActive 此刻仍是**切换前**的值，故 `!active` == 「即将进入」。
@@ -418,6 +425,34 @@ public struct TrainingView: View {
             Button("删除整条划线", role: .destructive) { DrawingEditRouter.deleteSelected(engine: engine) }
             Button("取消", role: .cancel) {}
         }
+        // R2：存在未完成划线草稿时切周期弹出二次确认（完成并切换 / 放弃草稿并切换 / 取消）。
+        .confirmationDialog("当前有未完成的划线草稿",
+                            isPresented: Binding(
+                                get: { pendingDraftPeriodSwitch != nil },
+                                set: { if !$0 { pendingDraftPeriodSwitch = nil } }
+                            ),
+                            titleVisibility: .visible) {
+            if DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: engine) {
+                Button("完成并切换") {
+                    let target = pendingDraftPeriodSwitch
+                    pendingDraftPeriodSwitch = nil
+                    guard DrawingEditRouter.finishPolylineDraft(engine: engine) else { return }
+                    if let target {
+                        executePeriodSwitch(target)
+                    }
+                }
+            }
+            Button("放弃草稿并切换", role: .destructive) {
+                let target = pendingDraftPeriodSwitch
+                pendingDraftPeriodSwitch = nil
+                if let target {
+                    executePeriodSwitch(target)
+                }
+            }
+            Button("取消", role: .cancel) {
+                pendingDraftPeriodSwitch = nil
+            }
+        }
         // review-redesign Task 13：复盘「结束」仅在有净改动时弹（ReviewEndPrompt.shouldPrompt 门控于 action 内）。
         .alert("结束复盘", isPresented: $confirmingEndReview) {
             Button("取消", role: .cancel) {}
@@ -496,6 +531,7 @@ public struct TrainingView: View {
             tradeStrip = nil
             drawingSettingsPresented = false
             showsIndicatorSheet = false
+            pendingDraftPeriodSwitch = nil
             // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
             // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
             // TrainingViewShellSourceGuardTests.tradeBoundary/drawingModeOnChangeStaysUnconditional）。
@@ -605,6 +641,7 @@ public struct TrainingView: View {
         // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
         // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
         .onDisappear {
+            pendingDraftPeriodSwitch = nil
             periodSwipeController.cancelTransition()
             engine.drawingSession.clearAllShields()
             engine.drawingSession.clearTextInputShields()
@@ -1159,6 +1196,7 @@ public struct TrainingView: View {
                              },
                              showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              onSelectSinglePanePeriod: { period in
+                                 if requestPeriodSwitchIfNeeded(.singlePane(period)) { return }
                                  tradeStrip = nil
                                  drawingSettingsPresented = false
                                  crosshairOwner = nil
@@ -1205,6 +1243,9 @@ public struct TrainingView: View {
                            dualPaneAxis: layoutConfig.dualPaneAxis,
                            onDrawingTouchPoint: { touchPanel, point, panelSize in
                                handleLandscapeDrawingTouch(panel: touchPanel, at: point, panelSize: panelSize)
+                           },
+                           onRequestPeriodSwitch: { dir, swipe, velocityY in
+                               requestPeriodSwitchIfNeeded(.combo(direction: dir, swipe: swipe, velocityY: velocityY))
                            })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
@@ -1261,6 +1302,7 @@ public struct TrainingView: View {
             || confirmingEnd
             || confirmingDeleteDrawing
             || confirmingDeletePolylineNode
+            || pendingDraftPeriodSwitch != nil
             || backFailed
             || exitInFlight
             || cannotPreserveOnExit
@@ -1299,6 +1341,7 @@ public struct TrainingView: View {
         case .stepReviewForward:
             engine.stepReviewForward(panel: activePanel)
         case .switchPeriod(let direction):
+            if requestPeriodSwitchIfNeeded(.combo(direction: direction, swipe: nil, velocityY: 0)) { return }
             periodSwipeController.cancelTransition()
             engine.switchPeriodCombo(direction: direction)
         case .openTradeBox(let tradeAction):
@@ -1326,6 +1369,36 @@ public struct TrainingView: View {
         periodSwipeController.cancelTransition()
         if engine.togglePaneMode(for: panel) == .stayedSingleOnlyOnePeriod {
             presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
+        }
+    }
+
+    private func requestPeriodSwitchIfNeeded(_ target: PendingDraftPeriodSwitch) -> Bool {
+        guard DrawingEditRouter.hasUnfinishedDraft(engine: engine) else { return false }
+        switch target {
+        case .combo(let direction, _, _):
+            guard engine.canSwitchPeriodCombo(direction: direction) else { return false }
+        case .singlePane(let period):
+            guard engine.canSelectSinglePanePeriod(period) else { return false }
+        }
+        pendingDraftPeriodSwitch = target
+        return true
+    }
+
+    private func executePeriodSwitch(_ target: PendingDraftPeriodSwitch) {
+        switch target {
+        case .combo(let direction, let swipe, let velocityY):
+            if let swipe {
+                periodSwipeController.performAnimatedSwitch(swipe: swipe, engine: engine, velocityY: velocityY)
+            } else {
+                periodSwipeController.cancelTransition()
+                engine.switchPeriodCombo(direction: direction)
+            }
+        case .singlePane(let period):
+            tradeStrip = nil
+            drawingSettingsPresented = false
+            crosshairOwner = nil
+            engine.selectSinglePanePeriod(period)
+            lifecycle.autosave(immediate: true)
         }
     }
 

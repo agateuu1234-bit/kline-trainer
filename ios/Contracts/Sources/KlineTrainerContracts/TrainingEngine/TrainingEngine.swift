@@ -558,6 +558,17 @@ public final class TrainingEngine {
         }
     }
 
+    public func canSelectSinglePanePeriod(_ target: Period) -> Bool {
+        guard case .single(let visiblePanel) = paneMode else { return false }
+        guard availableSessionPeriodOrder.contains(target) else { return false }
+        guard !(allCandles[target] ?? []).isEmpty else { return false }
+        return resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) != nil
+    }
+
+    public func canSwitchPeriodCombo(direction: PeriodDirection) -> Bool {
+        previewPanelStatesAfterStep(direction) != nil
+    }
+
     public func selectSinglePanePeriod(_ target: Period) {
         guard case .single(let visiblePanel) = paneMode else { return }
         guard availableSessionPeriodOrder.contains(target) else { return }

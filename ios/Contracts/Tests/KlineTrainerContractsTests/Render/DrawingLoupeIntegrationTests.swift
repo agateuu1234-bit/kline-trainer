@@ -1105,5 +1105,83 @@ struct DrawingLoupeIntegrationTests {
         arbiter.crosshairMode = true
         #expect(drags.isEmpty)
     }
+
+    @Test("R2 Coordinator 绑定 verticalPeriodSwipePolicyProvider：画线态返回 .guarded、非画线态返回 .standard，且 onRequestPeriodSwitch 可拦截草稿期竖滑")
+    func coordinatorWiresPolicyProviderAndDraftPeriodSwitchInterception() throws {
+        let engine = try TrainingEnginePeriodPaneTests.makeEngine(
+            order: [.m3, .m15, .m60, .daily],
+            paneMode: .dual,
+            upper: .m15,
+            lower: .m60
+        )
+        let view = KLineView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let coordinator = ChartContainerView.Coordinator(panel: .upper, engine: engine)
+        coordinator.attach(to: view)
+
+        var interceptedTargets: [(PeriodDirection, SwipeDirection?, CGFloat)] = []
+        var allowSwitch = true
+        coordinator.sync(
+            panel: .upper,
+            engine: engine,
+            view: view,
+            onRequestPeriodSwitch: { direction, swipe, velocityY in
+                interceptedTargets.append((direction, swipe, velocityY))
+                if !allowSwitch { return false }
+                return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
+            }
+        )
+
+        let arbiter = coordinator.arbiterForTesting
+        #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .standard)
+
+        // 进入折线画线态并落两个草稿点
+        engine.beginDrawingSession(tool: .polyline)
+        coordinator.sync(
+            panel: .upper,
+            engine: engine,
+            view: view,
+            onRequestPeriodSwitch: { direction, swipe, velocityY in
+                interceptedTargets.append((direction, swipe, velocityY))
+                if !allowSwitch { return false }
+                return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
+            }
+        )
+        #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .guarded)
+
+        let p = engine.upperPanel.period
+        engine.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 100), panel: .upper)
+        engine.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 10, price: 110), panel: .upper)
+        let periodBefore = engine.upperPanel.period
+        let anchorsBefore = engine.drawingSession.pendingAnchors.count
+
+        // 17pt 微滑在 .guarded 下被拦截：既不触发 onRequestPeriodSwitch，也不清草稿
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 150, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        #expect(interceptedTargets.isEmpty)
+        #expect(engine.upperPanel.period == periodBefore)
+        #expect(engine.drawingSession.pendingAnchors.count == anchorsBefore)
+
+        // 85pt 大幅向下竖滑（.down → .toSmaller）进入 onRequestPeriodSwitch 并被草稿拦截：周期与草稿点原封不动
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 150, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        #expect(interceptedTargets.count == 1)
+        #expect(interceptedTargets.first?.0 == .toSmaller)
+        #expect(interceptedTargets.first?.1 == .down)
+        #expect(engine.upperPanel.period == periodBefore)
+        #expect(engine.drawingSession.pendingAnchors.count == anchorsBefore)
+
+        // 放行重放（如用户确认「放弃并切换」或「完成并切换」）后，周期正常切换
+        allowSwitch = false
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 150, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        #expect(engine.upperPanel.period != periodBefore)
+
+        // 退出画线模式恢复 .standard
+        engine.endDrawingSessionIfActive()
+        #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .standard)
+    }
 }
 #endif
