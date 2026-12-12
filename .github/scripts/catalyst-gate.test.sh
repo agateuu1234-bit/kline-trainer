@@ -692,7 +692,7 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【专项修复：折线快速连点微滑吞点 + 草稿节点 11pt 紧致命中 + 静止免冗余 rebuild】total 2882→2891（+9），uikit 234→237（+3）：
 #   新增 `GestureClassifiersTests`（+5：微滑恢复纯函数全边界）、`DrawingNodeGeometryTests`（+1：`polylineDraftTapHitRadius` 保持 11pt 而拖点保持 20pt）与 `ChartContainerDraftNodeDragTests`（+3 UIKit：快速连点混合微滑逐击落锚、真实平移/切周期/取消/非画线态不误恢复、15pt 紧凑落锚不吞点且 11pt 切焦点与 16pt 边缘拖点不退化），实得 2891 / uikit 237。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【画线交互三项体验升级：全端自动避让 + 画线态防误触切周期与草稿保护 + 宽屏/横屏紧凑归组与左右手切换】total 2891→2903（+12），uikit 237→243（+6）：
-#   新增 `TrainingLayoutMetricsTests`（+2）、`GestureClassifiersTests`（+1）、`PolylineDraftRouterTests`（+1）、`DrawingEditRouterTests`（+1）、`TrainingEnginePeriodPaneTests`（+1）与 UIKit（`DrawingBottomBarHeightTests` +2、`DrawingLayoutInvariantTests` +1、`DrawingLoupeIntegrationTests` +2、`DrawingTapHitShieldTests` +1），实得 2903 / uikit 243。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   新增 `TrainingLayoutMetricsTests`（+1）、`GestureClassifiersTests`（+2）、`PolylineDraftRouterTests`（+1）、`DrawingEditRouterTests`（+1）、`TrainingEnginePeriodPaneTests`（+1）与 UIKit（`DrawingBottomBarHeightTests` +2、`DrawingLayoutInvariantTests` +1、`DrawingLoupeIntegrationTests` +2、`DrawingTapHitShieldTests` +1），实得 2903 / uikit 243。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
 if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2903" <<<"$out"; then
