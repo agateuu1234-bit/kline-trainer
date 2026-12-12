@@ -952,5 +952,84 @@ struct DrawingLoupeIntegrationTests {
         #expect(committed.anchors[2].candleIndex == targetIdx)
         #expect(committed.anchors[2].price == targetPrice)
     }
+
+    @Test("D2a 双屏跨轴旧几何兜底与 Container bounds 变化自动重算放大镜区域（不互换半屏）")
+    func dualPaneHostResistsStaleCrossAxisFramesAndRelayoutsOnBoundsChange() {
+        let state = Self.seedRenderState()
+        let session = DrawingSession()
+
+        func makeLoupeState(sourcePanel: PanelId) -> DrawingLoupeState {
+            DrawingLoupeState(
+                sourcePanel: sourcePanel,
+                scheme: .dark,
+                magnification: 2.2,
+                sourceViewport: state.viewport,
+                visibleCandles: state.visibleCandles,
+                drawings: [],
+                draggingDrawingID: nil,
+                draggingNodeIndex: nil,
+                focalCandleIndex: Double(state.viewport.startIndex + 5),
+                focalPrice: 110.0,
+                snapMatch: nil,
+                showCycleVerticalGuide: false,
+                displayScale: 2.0,
+                focalPointInPanel: CGPoint(x: 80, y: 120),
+                topSafeInset: 28
+            )
+        }
+
+        let host = DrawingLoupeHostView(
+            session: session,
+            upperFrame: CGRect(x: 0, y: 0, width: 372, height: 960),
+            lowerFrame: CGRect(x: 373, y: 0, width: 371, height: 960),
+            paneMode: .dual,
+            dualAxis: .vertical,
+            deviceFamily: .padOrDesktop
+        )
+        let coordinator = host.makeCoordinator()
+        let container = DrawingLoupeContainerView(frame: CGRect(x: 0, y: 0, width: 744, height: 960))
+        coordinator.containerView = container
+        coordinator.session = session
+        container.onBoundsChange = { [weak coordinator] in
+            coordinator?.reapplyCurrentState()
+        }
+
+        // 1. Portrait vertical dual-pane with stale left/right upperFrame/lowerFrame -> must still fill full bottom/top halves.
+        coordinator.apply(makeLoupeState(sourcePanel: .upper))
+        #expect(!container.isHidden)
+        #expect(container.canvasView.frame.minY > 480)
+        #expect(container.canvasView.frame.width == CGFloat(744 - 12))
+
+        coordinator.apply(makeLoupeState(sourcePanel: .lower))
+        #expect(!container.isHidden)
+        #expect(container.canvasView.frame.maxY < 480)
+        #expect(container.canvasView.frame.width == CGFloat(744 - 12))
+
+        // 2. Landscape horizontal dual-pane with stale top/bottom upperFrame/lowerFrame -> must still fill full right/left halves.
+        coordinator.dualAxis = .horizontal
+        coordinator.upperFrame = CGRect(x: 0, y: 0, width: 1133, height: 299.5)
+        coordinator.lowerFrame = CGRect(x: 0, y: 300.5, width: 1133, height: 299.5)
+        container.frame = CGRect(x: 0, y: 0, width: 1133, height: 600)
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+
+        coordinator.apply(makeLoupeState(sourcePanel: .upper))
+        #expect(container.canvasView.frame.minX > 566)
+        #expect(container.canvasView.frame.height == CGFloat(600 - 12))
+
+        coordinator.apply(makeLoupeState(sourcePanel: .lower))
+        #expect(container.canvasView.frame.maxX < 567)
+        #expect(container.canvasView.frame.height == CGFloat(600 - 12))
+
+        // 3. Active loupe on container resize -> layoutSubviews triggers reapplyCurrentState automatically.
+        let activeState = makeLoupeState(sourcePanel: .upper)
+        session.setActiveLoupeState(activeState)
+        container.frame = CGRect(x: 0, y: 0, width: 980, height: 540)
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        #expect(container.canvasView.frame.minX > 490)
+        #expect(container.canvasView.frame.height == CGFloat(540 - 12))
+        session.setActiveLoupeState(nil)
+    }
 }
 #endif

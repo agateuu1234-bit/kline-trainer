@@ -1572,6 +1572,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named("chart"))
             } action: { newFrame in
+                guard stylePanelVisible else { return }
                 stylePanelChartFrame = newFrame
                 refreshShields()
             }
@@ -1591,18 +1592,13 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             ZStack(alignment: .top) {
                 switch engine.paneMode {
                 case .dual:
-                    if dualPaneAxis == .horizontal {
-                        HStack(spacing: 0) {
-                            upperPanelWithFrameTracking
-                            Divider()
-                            lowerPanelWithFrameTracking
-                        }
-                    } else {
-                        VStack(spacing: 0) {
-                            upperPanelWithFrameTracking
-                            Divider()
-                            lowerPanelWithFrameTracking
-                        }
+                    let dualLayout = dualPaneAxis == .horizontal
+                        ? AnyLayout(HStackLayout(spacing: 0))
+                        : AnyLayout(VStackLayout(spacing: 0))
+                    dualLayout {
+                        upperPanelWithFrameTracking
+                        Divider()
+                        lowerPanelWithFrameTracking
                     }
                 case .single(.upper):
                     upperPanelWithFrameTracking
@@ -1683,7 +1679,9 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 lowerFrame: lowerPanelChartFrame,
                 paneMode: engine.paneMode,
                 dualAxis: dualPaneAxis,
-                deviceFamily: deviceFamily
+                deviceFamily: deviceFamily,
+                horizontalLeadingInset: horizontalLeadingInset,
+                horizontalTrailingInset: horizontalTrailingInset
             )
             .allowsHitTesting(false)
         }
@@ -1699,7 +1697,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             refreshShields()
             refreshTextInputShields()
         }
-        .onPreferenceChange(DrawingShieldFrameKey.self) { stylePanelChartFrame = $0; refreshShields() }
+        .onPreferenceChange(DrawingShieldFrameKey.self) {
+            stylePanelChartFrame = stylePanelVisible ? $0 : nil
+            refreshShields()
+        }
         .onPreferenceChange(DrawingTextInputShieldFrameKey.self) {
             textInputChartFrame = $0
             refreshTextInputShields()
@@ -1718,6 +1719,12 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         .task(id: landscapeStylePanelSide) { refreshShields() }
         .task(id: suppressStylePanelForLoupe) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
+        .onChange(of: stylePanelVisible) { _, visible in
+            if !visible {
+                stylePanelChartFrame = nil
+            }
+            refreshShields()
+        }
         .task(id: dualPaneAxis) {
             periodSwipeController?.dualPaneAxis = dualPaneAxis
             refreshShields()
@@ -1796,14 +1803,32 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         }
     }
 
+    private func validatedPanelFramesForShields() -> (upper: CGRect?, lower: CGRect?) {
+        guard engine.paneMode == .dual else {
+            return (upperPanelChartFrame, lowerPanelChartFrame)
+        }
+        guard let upper = upperPanelChartFrame,
+              let lower = lowerPanelChartFrame,
+              DrawingLoupeLayout.areDualPanelFramesConsistent(
+                  upperFrame: upper,
+                  lowerFrame: lower,
+                  dualAxis: dualPaneAxis
+              )
+        else {
+            return (nil, nil)
+        }
+        return (upper, lower)
+    }
+
     @MainActor
     private func refreshTextInputShields() {
+        let panelFrames = validatedPanelFramesForShields()
         switch DrawingShieldGeometry.resolveTextInputShields(
             paneMode: engine.paneMode,
             showsTextInputBar: showsTextInputBar,
             overlayFrame: textInputChartFrame,
-            upperFrame: upperPanelChartFrame,
-            lowerFrame: lowerPanelChartFrame
+            upperFrame: panelFrames.upper,
+            lowerFrame: panelFrames.lower
         ) {
         case .clearAll:
             engine.drawingSession.clearTextInputShields()
@@ -1822,12 +1847,13 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     /// 语义）；`true` 但几何未到齐 → `setStylePanelVisible(true)` 置两面板 `.pending`（fail-closed 窗口）。
     @MainActor
     private func refreshShields() {
+        let panelFrames = validatedPanelFramesForShields()
         switch DrawingShieldGeometry.resolveStyleShields(
             paneMode: engine.paneMode,
             stylePanelVisible: stylePanelVisible && !suppressStylePanelForLoupe,
             overlayFrame: stylePanelChartFrame,
-            upperFrame: upperPanelChartFrame,
-            lowerFrame: lowerPanelChartFrame
+            upperFrame: panelFrames.upper,
+            lowerFrame: panelFrames.lower
         ) {
         case .clearAll:
             engine.drawingSession.clearAllShields()

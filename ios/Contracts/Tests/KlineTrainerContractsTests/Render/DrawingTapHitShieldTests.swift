@@ -1145,5 +1145,62 @@ extension DrawingTapHitShieldTests {
         let upperShield = try #require(shieldRectOf(engine, 0))
         #expect(upperShield.maxY >= 380, "Upper panel midline shield sits near upper panel bottom")
     }
+
+    @Test("D2a iPad 竖屏双屏折线草稿隐藏(.bottom)->完成显出(.top) 与 横竖旋转切换：无下面板顶部 1/8 残盾死区")
+    @MainActor
+    func padPolylineHideToShowAndAxisSwitchClearsStaleLowerTopShield() throws {
+        let (_, engine) = makeDrawingActiveChart(
+            panel: .lower,
+            bounds: CGRect(x: 0, y: 0, width: 744, height: 420)
+        )
+
+        func makePadContainer(
+            visible: Bool,
+            position: DrawingStylePanelPosition,
+            axis: DualPaneLayoutAxis,
+            width: CGFloat,
+            height: CGFloat
+        ) -> some View {
+            ChartPanelsContainer(
+                engine: engine,
+                stylePanelVisible: visible,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .polyline,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: axis,
+                isCompactLandscape: false,
+                upperPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) },
+                lowerPanel: { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
+            )
+            .frame(width: width, height: height)
+        }
+
+        // 1. Visible at .bottom (protects top edge of lower panel).
+        renderAndConverge(makePadContainer(visible: true, position: .bottom, axis: .vertical, width: 744, height: 841))
+        #expect(shieldRectOf(engine, 1) != nil)
+        #expect(engine.drawingSession.shield[0] == .unshielded)
+
+        // 2. Enter polyline draft (overlay hidden, position already flipped to .top) -> shields cleared completely.
+        renderAndConverge(makePadContainer(visible: false, position: .top, axis: .vertical, width: 744, height: 841))
+        #expect(engine.drawingSession.shield.isEmpty)
+
+        // 3. Finish polyline (overlay re-mounts at .top) -> upper panel has shield, lower panel MUST remain .unshielded (zero top 1/8 dead zone).
+        renderAndConverge(makePadContainer(visible: true, position: .top, axis: .vertical, width: 744, height: 841))
+        #expect(engine.drawingSession.shield[1] == .unshielded, "Stale .bottom stylePanelChartFrame must never shield lower panel after polyline finish")
+        #expect(shieldRectOf(engine, 0) != nil)
+
+        // 4. Switch axis landscape (.horizontal) -> portrait (.vertical) with AnyLayout -> vertical shields settle cleanly without cross-axis corruption.
+        renderAndConverge(makePadContainer(visible: true, position: .top, axis: .horizontal, width: 1133, height: 600))
+        renderAndConverge(makePadContainer(visible: true, position: .top, axis: .vertical, width: 744, height: 841))
+        #expect(engine.drawingSession.shield[1] == .unshielded)
+        let settledUpperShield = try #require(shieldRectOf(engine, 0))
+        #expect(settledUpperShield.maxY <= 421)
+    }
 }
 #endif
