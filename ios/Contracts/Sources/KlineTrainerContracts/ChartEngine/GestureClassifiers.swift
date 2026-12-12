@@ -10,12 +10,69 @@ let verticalSwitchThreshold: CGFloat = 36
 let verticalFlickMinDistance: CGFloat = 16
 let verticalFlickVelocityThreshold: CGFloat = 420
 
-func shouldCommitVerticalPeriodSwipe(translationY: CGFloat, velocityY: CGFloat) -> Bool {
-    guard translationY.isFinite, velocityY.isFinite else { return false }
-    if abs(translationY) >= verticalSwitchThreshold { return true }
-    return abs(translationY) >= verticalFlickMinDistance
+/// 单指竖滑切周期的策略配置（普通态 vs 受保护态；与业务模式完全解耦）。
+public struct VerticalPeriodSwipePolicy: Equatable, Sendable {
+    public let minVerticalDistance: CGFloat
+    public let verticalDominanceRatio: CGFloat
+    public let allowShortFlick: Bool
+    public let allowMidStrokeTrigger: Bool
+    public let allowInteractiveVerticalDrag: Bool
+
+    public init(
+        minVerticalDistance: CGFloat,
+        verticalDominanceRatio: CGFloat,
+        allowShortFlick: Bool,
+        allowMidStrokeTrigger: Bool,
+        allowInteractiveVerticalDrag: Bool
+    ) {
+        self.minVerticalDistance = minVerticalDistance
+        self.verticalDominanceRatio = verticalDominanceRatio
+        self.allowShortFlick = allowShortFlick
+        self.allowMidStrokeTrigger = allowMidStrokeTrigger
+        self.allowInteractiveVerticalDrag = allowInteractiveVerticalDrag
+    }
+
+    public static let standard = VerticalPeriodSwipePolicy(
+        minVerticalDistance: verticalSwitchThreshold,
+        verticalDominanceRatio: 0,
+        allowShortFlick: true,
+        allowMidStrokeTrigger: true,
+        allowInteractiveVerticalDrag: true
+    )
+
+    public static let guarded = VerticalPeriodSwipePolicy(
+        minVerticalDistance: 72,
+        verticalDominanceRatio: 1.8,
+        allowShortFlick: false,
+        allowMidStrokeTrigger: false,
+        allowInteractiveVerticalDrag: false
+    )
+}
+
+func shouldCommitVerticalPeriodSwipe(
+    translation: CGPoint,
+    velocityY: CGFloat,
+    policy: VerticalPeriodSwipePolicy = .standard
+) -> Bool {
+    guard translation.x.isFinite, translation.y.isFinite, velocityY.isFinite else { return false }
+    if policy.verticalDominanceRatio > 0 {
+        guard abs(translation.y) > abs(translation.x) * policy.verticalDominanceRatio else {
+            return false
+        }
+    }
+    if abs(translation.y) >= policy.minVerticalDistance { return true }
+    guard policy.allowShortFlick else { return false }
+    return abs(translation.y) >= verticalFlickMinDistance
         && abs(velocityY) >= verticalFlickVelocityThreshold
-        && (translationY * velocityY) > 0
+        && (translation.y * velocityY) > 0
+}
+
+func shouldCommitVerticalPeriodSwipe(translationY: CGFloat, velocityY: CGFloat) -> Bool {
+    shouldCommitVerticalPeriodSwipe(
+        translation: CGPoint(x: 0, y: translationY),
+        velocityY: velocityY,
+        policy: .standard
+    )
 }
 
 /// 手势生命周期相位（spec §C7）。映射自 UIGestureRecognizer.State，本类型跨平台。
@@ -133,9 +190,13 @@ func singlePanStep(phase: GesturePhase,
                    lastTranslationX: CGFloat,
                    minThreshold: CGFloat = 8,
                    enableInteractiveVerticalDrag: Bool = false,
-                   enableMidStrokeVerticalSwipe: Bool = false) -> SinglePanStep {
+                   enableMidStrokeVerticalSwipe: Bool = false,
+                   verticalSwipePolicy: VerticalPeriodSwipePolicy = .standard) -> SinglePanStep {
+    let effectiveInteractive = enableInteractiveVerticalDrag && verticalSwipePolicy.allowInteractiveVerticalDrag
+    let effectiveMidStroke = enableMidStrokeVerticalSwipe && verticalSwipePolicy.allowMidStrokeTrigger
+
     func verticalStep(retainedTranslationX: CGFloat) -> SinglePanStep {
-        if enableInteractiveVerticalDrag {
+        if effectiveInteractive {
             return SinglePanStep(
                 emissions: [],
                 lifecycle: .verticalRejected,
@@ -144,9 +205,11 @@ func singlePanStep(phase: GesturePhase,
                 verticalDrag: .updated(translationY: cumulative.y, velocityY: velocityY)
             )
         }
-        if enableMidStrokeVerticalSwipe,
+        if effectiveMidStroke,
+           cumulative.x.isFinite,
            cumulative.y.isFinite,
-           abs(cumulative.y) >= verticalSwitchThreshold {
+           (verticalSwipePolicy.verticalDominanceRatio <= 0 || abs(cumulative.y) > abs(cumulative.x) * verticalSwipePolicy.verticalDominanceRatio),
+           abs(cumulative.y) >= verticalSwipePolicy.minVerticalDistance {
             let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
             return SinglePanStep(
                 emissions: [],
@@ -224,7 +287,7 @@ func singlePanStep(phase: GesturePhase,
         }
         // 竖直已锁定 + 正常结束 + 满足位移或同向轻拂速度阈值 → 单指竖滑切周期（一甩一档；.cancelled 不发）
         if lifecycle == .verticalRejected {
-            if enableInteractiveVerticalDrag {
+            if effectiveInteractive {
                 let dragEmission: VerticalDragEmission = (phase == .ended)
                     ? .ended(translationY: cumulative.y, velocityY: velocityY)
                     : .cancelled
@@ -236,7 +299,8 @@ func singlePanStep(phase: GesturePhase,
                     verticalDrag: dragEmission
                 )
             }
-            if phase == .ended, shouldCommitVerticalPeriodSwipe(translationY: cumulative.y, velocityY: velocityY) {
+            if phase == .ended,
+               shouldCommitVerticalPeriodSwipe(translation: cumulative, velocityY: velocityY, policy: verticalSwipePolicy) {
                 let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
                 return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: dir)
             }

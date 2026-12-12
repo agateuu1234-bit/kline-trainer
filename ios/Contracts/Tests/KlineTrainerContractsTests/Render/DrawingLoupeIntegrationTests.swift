@@ -1054,5 +1054,56 @@ struct DrawingLoupeIntegrationTests {
         #expect(container.canvasView.frame.height == CGFloat(540 - 12))
         session.setActiveLoupeState(nil)
     }
+
+    @Test("R2 ChartGestureArbiter .guarded 拦截 17pt 微滑防误切并保留微滑点恢复、允许 85pt 释放切周期且水平平移无阻")
+    func arbiterGuardedPolicyProtectsMicroSlipRecoveryAndAllowsDeliberateSwipe() {
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let arbiter = ChartGestureArbiter()
+        arbiter.attach(to: view)
+        arbiter.drawingMode = true
+        arbiter.verticalPeriodSwipePolicyProvider = { .guarded }
+        arbiter.isInteractiveVerticalDragEnabled = { true }
+        arbiter.isMidStrokeVerticalSwipeEnabled = { true }
+
+        var swipes: [SwipeDirection] = []
+        var drags: [VerticalDragEmission] = []
+        var taps: [CGPoint] = []
+        var pans: [(CGFloat, GesturePhase)] = []
+        arbiter.onVerticalSwipe = { swipes.append($0) }
+        arbiter.onVerticalDrag = { drags.append($0) }
+        arbiter.onTap = { taps.append($0) }
+        arbiter.onPan = { delta, _, phase in pans.append((delta, phase)) }
+
+        // 1. 17pt fast vertical micro-slip -> zero swipe/drag, recovers tap via PR #282 micro-slip rule.
+        let origin1 = CGPoint(x: 150, y: 200)
+        arbiter.handleSinglePanForTesting(phase: .began, location: origin1, translation: .zero, velocityX: 0, velocityY: 0)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        #expect(swipes.isEmpty)
+        #expect(drags.isEmpty)
+        #expect(taps == [origin1])
+
+        // 2. Deliberate 85pt vertical swipe -> suppressed mid-stroke, emits .up on .ended only.
+        let origin2 = CGPoint(x: 150, y: 300)
+        arbiter.handleSinglePanForTesting(phase: .began, location: origin2, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 160, y: 215), translation: CGPoint(x: 10, y: -85), velocityX: 0, velocityY: -300)
+        #expect(swipes.isEmpty)
+        #expect(drags.isEmpty)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 160, y: 215), translation: CGPoint(x: 10, y: -85), velocityX: 0, velocityY: -300)
+        #expect(swipes == [.up])
+        #expect(drags.isEmpty)
+
+        // 3. Horizontal pan emits normal pan deltas unblocked.
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 120, y: 200), translation: CGPoint(x: 30, y: 0), velocityX: 300, velocityY: 0)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 180, y: 200), translation: CGPoint(x: 90, y: 0), velocityX: 350, velocityY: 0)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 180, y: 200), translation: CGPoint(x: 90, y: 0), velocityX: 350, velocityY: 0)
+        #expect(pans.contains { $0.0 == 60 && $0.1 == .changed })
+
+        // 4. Supersede during vertical movement under .guarded emits zero .cancelled verticalDrag.
+        arbiter.handleSinglePanForTesting(phase: .began, location: origin2, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 250), translation: CGPoint(x: 0, y: -50))
+        arbiter.crosshairMode = true
+        #expect(drags.isEmpty)
+    }
 }
 #endif
