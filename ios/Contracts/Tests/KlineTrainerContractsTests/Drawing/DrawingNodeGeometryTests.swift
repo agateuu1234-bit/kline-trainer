@@ -590,4 +590,45 @@ struct DrawingNodeGeometryTests {
             drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max
         ) == 2)
     }
+
+    @Test("iPad 节点命中半径扩容至 20pt（iPhone 保持 11pt），末根 K 线折线末节点可稳定命中")
+    func padHitRadiusAllowsRightmostEdgePolylineNodeSelection() {
+        #expect(DrawingNodeGeometry.hitRadius(for: .phone) == DrawingNodeGeometry.hitRadius)
+        #expect(DrawingNodeGeometry.hitRadius(for: .padOrDesktop) == DrawingNodeGeometry.padHitRadius)
+        #expect(DrawingNodeGeometry.padHitRadius == 20)
+
+        // 右缘 800pt、最后可见 K 线贴右留白内侧，验证 padHitRadius 在偏左 16pt 处可命中、21pt 处不命中
+        let m = Self.mapper(startIndex: 0)
+        let rightmostIndex = 78
+        let anchors = [
+            DrawingAnchor(period: .m15, candleIndex: 40, price: 14),
+            DrawingAnchor(period: .m15, candleIndex: rightmostIndex, price: 16),
+        ]
+        let poly = DrawingObject(
+            id: "poly-right-edge", toolType: .polyline, anchors: anchors,
+            isExtended: false, panelPosition: 0, revealTick: 0, period: .m15,
+            lineSubType: .segment, lineStyle: .solid, thickness: 2,
+            colorToken: .orange, labelMode: .hidden
+        )
+        let lastNode = CGPoint(x: m.indexToX(rightmostIndex), y: m.priceToY(16))
+        let padRadius = DrawingNodeGeometry.hitRadius(for: .padOrDesktop)
+
+        // 向内偏 16pt：phone 11pt 不命中，iPad 20pt 命中末节点 1
+        let inwardPoint = CGPoint(x: lastNode.x - 16, y: lastNode.y)
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: inwardPoint, drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max,
+            hitRadius: DrawingNodeGeometry.hitRadius(for: .phone)
+        ) == nil)
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: inwardPoint, drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max,
+            hitRadius: padRadius
+        ) == 1)
+
+        // 超出 20pt（21pt）：仍不命中
+        let tooFar = CGPoint(x: lastNode.x - 21, y: lastNode.y)
+        #expect(DrawingNodeGeometry.hitTestNode(
+            point: tooFar, drawing: poly, mapper: m, isVisible: true, maxAnchors: Int.max,
+            hitRadius: padRadius
+        ) == nil)
+    }
 }

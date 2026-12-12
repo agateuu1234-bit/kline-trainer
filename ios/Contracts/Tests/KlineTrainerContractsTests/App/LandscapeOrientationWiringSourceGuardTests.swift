@@ -51,7 +51,7 @@ struct LandscapeOrientationWiringSourceGuardTests {
             "UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft",
             "UIInterfaceOrientationLandscapeRight\";"
         ].joined(separator: " ")
-        let expectedRequiresFullScreen = "INFOPLIST_KEY_UIRequiresFullScreen = NO;"
+        let expectedRequiresFullScreen = "INFOPLIST_KEY_UIRequiresFullScreen = YES;"
         let phoneMatches = pbxproj.components(separatedBy: expectedIPhone).count - 1
         let padMatches = pbxproj.components(separatedBy: expectedIPad).count - 1
         let fullScreenMatches = pbxproj.components(separatedBy: expectedRequiresFullScreen).count - 1

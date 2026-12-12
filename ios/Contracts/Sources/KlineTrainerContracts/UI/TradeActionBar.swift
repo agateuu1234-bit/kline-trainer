@@ -73,6 +73,8 @@ struct TradeActionBar: View {
     var body: some View {
         if isCompactLandscape {
             landscapeBody
+        } else if isSpaciousWidth {
+            padBody
         } else {
             portraitBody
         }
@@ -119,6 +121,17 @@ struct TradeActionBar: View {
         )
     }
 
+    private var padBody: some View {
+        PadSymmetricBottomBar(
+            priceLabel: content.priceLabel,
+            handedness: landscapeHandedness,
+            horizontalSafeLeading: horizontalSafeLeading,
+            horizontalSafeTrailing: horizontalSafeTrailing,
+            selectorAndToggle: { selectorCluster },
+            actionButtons: { padTradeActionGroup }
+        )
+    }
+
     private var selectorCluster: some View {
         HStack(spacing: 6) {
             if landscapeHandedness == .rightHanded {
@@ -155,6 +168,24 @@ struct TradeActionBar: View {
                 .accessibilityLabel("卖出")
             Button(holdLabel, action: onHold)
                 .frame(width: 64)
+                .accessibilityLabel(holdLabel)
+        }
+    }
+
+    private var padTradeActionGroup: some View {
+        HStack(spacing: 8) {
+            Button("买入", action: onBuy)
+                .disabled(!buyEnabled)
+                .tint(.red)
+                .frame(width: 84)
+                .accessibilityLabel("买入")
+            Button("卖出", action: onSell)
+                .disabled(!sellEnabled)
+                .tint(.green)
+                .frame(width: 84)
+                .accessibilityLabel("卖出")
+            Button(holdLabel, action: onHold)
+                .frame(width: 84)
                 .accessibilityLabel(holdLabel)
         }
     }
@@ -251,6 +282,50 @@ struct LandscapeHandednessToggleButton: View {
         .controlSize(.small)
         .accessibilityLabel(handedness.toggleAccessibilityLabel)
         .accessibilityIdentifier("landscapeHandednessToggleButton")
+    }
+}
+
+/// iPad 底栏对称容器（竖屏 & 横屏统一）：动作键聚拢分组、周期+左右手+下单价贴对侧，按左右手偏好镜像。
+struct PadSymmetricBottomBar<SelectorContent: View, ActionContent: View>: View {
+    let priceLabel: String
+    let handedness: LandscapeHandedness
+    let horizontalSafeLeading: CGFloat
+    let horizontalSafeTrailing: CGFloat
+    @ViewBuilder let selectorAndToggle: () -> SelectorContent
+    @ViewBuilder let actionButtons: () -> ActionContent
+
+    private var priceView: some View {
+        Text(priceLabel)
+            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .allowsHitTesting(false)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if handedness == .rightHanded {
+                selectorAndToggle()
+                priceView
+                Spacer(minLength: 12)
+                actionButtons()
+            } else {
+                actionButtons()
+                Spacer(minLength: 12)
+                priceView
+                selectorAndToggle()
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .font(.system(size: 14.5, weight: .semibold))
+        .padding(.leading, max(16, horizontalSafeLeading))
+        .padding(.trailing, max(16, horizontalSafeTrailing))
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
+        .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
     }
 }
 #endif

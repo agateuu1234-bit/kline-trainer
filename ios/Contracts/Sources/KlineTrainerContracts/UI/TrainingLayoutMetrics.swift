@@ -59,6 +59,15 @@ public enum LandscapeBottomBarSlot: Equatable, Sendable {
     case actions
 }
 
+/// Ordered slot arrangement in iPad bottom bars where price stays adjacent to the period cluster.
+public enum PadBottomBarSlot: Equatable, Sendable {
+    case period
+    case handednessToggle
+    case price
+    case spacer
+    case actions
+}
+
 public extension LandscapeHandedness {
     var bottomBarSlotOrder: [LandscapeBottomBarSlot] {
         switch self {
@@ -66,6 +75,15 @@ public extension LandscapeHandedness {
             return [.controls, .price, .actions]
         case .leftHanded:
             return [.actions, .price, .controls]
+        }
+    }
+
+    var padBottomBarSlotOrder: [PadBottomBarSlot] {
+        switch self {
+        case .rightHanded:
+            return [.period, .handednessToggle, .price, .spacer, .actions]
+        case .leftHanded:
+            return [.actions, .spacer, .price, .handednessToggle, .period]
         }
     }
 }
@@ -315,8 +333,8 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
 
         if deviceFamily == .padOrDesktop {
             let dualPaneAxis: DualPaneLayoutAxis = orientation == .landscape ? .horizontal : .vertical
-            let isWideTopBar = hasValidBounds ? containerSize.width >= 700 : true
-            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 680 : true
+            let isWideTopBar = hasValidBounds ? containerSize.width >= 900 : true
+            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 560 : true
             return TrainingLayoutConfiguration(
                 formFactor: .largeTabletOrDesktop,
                 orientation: orientation,
@@ -325,7 +343,7 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
                 topBarHeight: nil,
                 singlePanePeriodBarHeight: 36,
                 bottomBarHeight: bottomBarHeight(isCompactLandscape: false),
-                showsManualRotationButton: false,
+                showsManualRotationButton: true,
                 isWideTopBar: isWideTopBar,
                 isSpaciousBottomBar: isSpaciousBottomBar
             )

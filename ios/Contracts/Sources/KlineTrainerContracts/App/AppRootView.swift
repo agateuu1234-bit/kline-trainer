@@ -64,7 +64,12 @@ public struct AppRootView: View {
             AppOrientationController.shared.apply(scope: newScope)
         }
         .onChange(of: router.isAnalyticsPresented) { _, _ in reconcileNavPath() }
-        .onChange(of: router.activeTraining != nil) { _, _ in reconcileNavPath() }
+        .onChange(of: router.activeTraining != nil) { _, isTraining in
+            if !isTraining {
+                AppOrientationController.shared.clearManualOverride()
+            }
+            reconcileNavPath()
+        }
         .onChange(of: navPath) { _, newPath in handleNavPathChange(newPath) }
         .sheet(item: sheetModalBinding, onDismiss: handleSheetDismiss) { modal in
             sheetContent(for: modal)

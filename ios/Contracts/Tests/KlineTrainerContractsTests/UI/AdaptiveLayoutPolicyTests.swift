@@ -8,19 +8,17 @@ struct AdaptiveLayoutPolicyTests {
         #expect(HomeLayoutMetrics.mode(forWidth: 320) == .compactSingleColumn)
         #expect(HomeLayoutMetrics.mode(forWidth: 393) == .compactSingleColumn)
         #expect(HomeLayoutMetrics.mode(forWidth: 699) == .compactSingleColumn)
+        #expect(HomeLayoutMetrics.mode(forWidth: 699).contentMaxWidth == nil)
 
         #expect(HomeLayoutMetrics.mode(forWidth: 700) == .centeredSingleColumn(maxWidth: 700))
         #expect(HomeLayoutMetrics.mode(forWidth: 744) == .centeredSingleColumn(maxWidth: 700))
-        #expect(HomeLayoutMetrics.mode(forWidth: 819) == .centeredSingleColumn(maxWidth: 700))
+        #expect(HomeLayoutMetrics.mode(forWidth: 959) == .centeredSingleColumn(maxWidth: 700))
+        #expect(HomeLayoutMetrics.mode(forWidth: 744).contentMaxWidth == 700)
 
-        let twoColMiniLandscape = HomeLayoutMetrics.mode(forWidth: 1133)
-        #expect(twoColMiniLandscape == .twoColumn(leftColumnWidth: 460, spacing: 20))
-
-        let twoColBoundary = HomeLayoutMetrics.mode(forWidth: 820)
-        #expect(twoColBoundary == .twoColumn(leftColumnWidth: 352, spacing: 20))
-
-        let twoColProLandscape = HomeLayoutMetrics.mode(forWidth: 1366)
-        #expect(twoColProLandscape == .twoColumn(leftColumnWidth: 460, spacing: 20))
+        #expect(HomeLayoutMetrics.mode(forWidth: 960) == .centeredSingleColumn(maxWidth: 840))
+        #expect(HomeLayoutMetrics.mode(forWidth: 1133) == .centeredSingleColumn(maxWidth: 840))
+        #expect(HomeLayoutMetrics.mode(forWidth: 1366) == .centeredSingleColumn(maxWidth: 840))
+        #expect(HomeLayoutMetrics.mode(forWidth: 1133).contentMaxWidth == 840)
     }
 
     @Test func analyticsGridColumnsSwitchAt760pt() {
@@ -68,5 +66,37 @@ struct AdaptiveLayoutPolicyTests {
 
         let nilWindow = AdaptiveSheetSizing.preferredSize(for: .settings, windowSize: nil)
         #expect(nilWindow == CGSize(width: 720, height: 760))
+        #expect(AdaptiveSheetSizing.usesPresentationDetents(for: .phone) == true)
+        #expect(AdaptiveSheetSizing.usesPresentationDetents(for: .padOrDesktop) == false)
+    }
+
+    @Test func optimisticDisplayModeStateSwitchesImmediatelyAndProtectsLatestSelection() {
+        var state = OptimisticDisplayModeState(initialMode: .system)
+        #expect(state.selectedMode == .system)
+        #expect(state.select(.system) == nil)
+
+        let t1 = state.select(.dark)
+        #expect(t1 != nil)
+        #expect(state.selectedMode == .dark)
+
+        // Rapid second switch supersedes first task's failure rollback.
+        let t2 = state.select(.light)
+        #expect(t2 != nil)
+        #expect(state.selectedMode == .light)
+
+        if let t1 {
+            state.failAndRollbackIfLatest(token: t1, storeMode: .system)
+        }
+        #expect(state.selectedMode == .light)
+
+        // External store lag does not overwrite an in-flight selection.
+        state.syncFromStore(.system)
+        #expect(state.selectedMode == .light)
+
+        // Latest failure rolls back cleanly to authoritative store value.
+        if let t2 {
+            state.failAndRollbackIfLatest(token: t2, storeMode: .system)
+        }
+        #expect(state.selectedMode == .system)
     }
 }

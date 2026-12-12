@@ -188,13 +188,15 @@ enum DrawingEditRouter {
         point: CGPoint,
         panel: PanelId,
         mapper: CoordinateMapper,
-        engine: TrainingEngine
+        engine: TrainingEngine,
+        hitRadius: CGFloat = DrawingNodeGeometry.hitRadius
     ) -> Bool {
         guard let session = activePolylineDraftSession(engine: engine, panel: panel) else { return false }
         guard let idx = DrawingPendingGeometry.hitTestNode(
             anchors: session.pendingAnchors,
             point: point,
-            mapper: mapper
+            mapper: mapper,
+            hitRadius: hitRadius
         ) else { return false }
         session.focusPolylineDraftNode(at: idx)
         return true
@@ -1004,7 +1006,13 @@ enum DrawingEditRouter {
     /// `.select` 模式点击处理（G5 唯一 `setSelection(id:` 调用点）：
     /// ① 若当前已在本面板选中一条折线且点中其真实节点 → 置 `selectedNodeIndex`；
     /// ② 否则按全局 `DrawingHitTester.firstHit` 命中画线：命中同一条仅清节点选中态，命中他线切线（附清节点选中态），未命中清空全部选中。
-    static func handleSelectTap(point: CGPoint, panel: PanelId, mapper: CoordinateMapper, engine: TrainingEngine) {
+    static func handleSelectTap(
+        point: CGPoint,
+        panel: PanelId,
+        mapper: CoordinateMapper,
+        engine: TrainingEngine,
+        hitRadius: CGFloat = DrawingNodeGeometry.hitRadius
+    ) {
         guard !nodeDragInFlight(engine: engine) else { return }
         let session = engine.drawingSession
         guard session.drawingModeActive, session.mode == .select else { return }
@@ -1019,7 +1027,8 @@ enum DrawingEditRouter {
                drawing: selected,
                mapper: mapper,
                isVisible: tool.isVisible(drawing: selected, mapper: mapper),
-               maxAnchors: tool.requiredAnchors.upperBound
+               maxAnchors: tool.requiredAnchors.upperBound,
+               hitRadius: hitRadius
            ) {
             session.setSelectedNodeIndex(nodeIdx)
             return

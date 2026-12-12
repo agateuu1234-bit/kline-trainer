@@ -77,7 +77,14 @@ public struct AppOrientationState: Equatable, Sendable {
     public var supportedOrientations: OrientationMaskOptions {
         switch scope {
         case .allOrientations:
-            return .all
+            switch manualPreference {
+            case .automatic:
+                return .all
+            case .forcedLandscape:
+                return .landscape
+            case .forcedPortrait:
+                return .portrait
+            }
         case .portraitOnly:
             return .portrait
         case .trainingAllowLandscape:
@@ -106,7 +113,7 @@ public struct AppOrientationState: Equatable, Sendable {
 
     /// Toggles between forced landscape and forced portrait while in training; returns `nil` elsewhere.
     public mutating func requestManualToggle(isCurrentlyLandscape: Bool) -> OrientationMaskOptions? {
-        guard scope == .trainingAllowLandscape else { return nil }
+        guard scope == .trainingAllowLandscape || scope == .allOrientations else { return nil }
         if isCurrentlyLandscape {
             manualPreference = .forcedPortrait
             return .portrait
@@ -114,6 +121,14 @@ public struct AppOrientationState: Equatable, Sendable {
             manualPreference = .forcedLandscape
             return .landscapeRight
         }
+    }
+
+    /// Resets any manual rotation override back to automatic gravity rotation; returns `true` when state changed.
+    @discardableResult
+    public mutating func resetManualPreference() -> Bool {
+        guard manualPreference != .automatic else { return false }
+        manualPreference = .automatic
+        return true
     }
 }
 
@@ -157,6 +172,12 @@ public final class AppOrientationController {
             return
         }
         syncSystemOrientation(requestedGeometry: requestedGeometry)
+    }
+
+    /// Restores gravity-driven orientation after leaving training on iPad without snapping the current orientation.
+    public func clearManualOverride() {
+        guard state.resetManualPreference() else { return }
+        syncSystemOrientation(requestedGeometry: nil)
     }
 
     #if canImport(UIKit)

@@ -32,8 +32,8 @@
   - `DrawingGestureSourceGuardTests`: `ChartGestureArbiter.handleSinglePan` remains free of `drawingMode` / `panPolicyInDrawingMode` tokens.
   - `ChartContainerView.swift`: `currentMaxVisibleSubCharts` keeps `view.window?.bounds.size` and `SubChartCapacityPolicy.orientation(boundsSize: referenceSize)` required by `LandscapeOrientationWiringSourceGuardTests`.
 - **Deliberately Updated Contracts for D2a**:
-  - `LandscapeOrientationWiringSourceGuardTests`: update `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad` expectation from portrait-only to all 4 orientations (preserving the iPhone 3-orientation check, `KlineTrainerApp.swift` delegate check, and adding `INFOPLIST_KEY_UIRequiresFullScreen = NO` × 2 check).
-  - `TrainingLayoutMetricsTests`: update `largeTabletOrDesktop` landscape test (`1024×768`) to expect `dualPaneAxis == .horizontal`, add iPad portrait (`dualPaneAxis == .vertical`) & Split View (`deviceFamily: .padOrDesktop` with compact size class) tests, preserving all phone tests.
+  - `LandscapeOrientationWiringSourceGuardTests`: update `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad` expectation from portrait-only to all 4 orientations (preserving the iPhone 3-orientation check, `KlineTrainerApp.swift` delegate check, and keeping `INFOPLIST_KEY_UIRequiresFullScreen = YES` × 2 so programmatic manual rotation toggles work cleanly on iPad under Portrait Lock).
+  - `TrainingLayoutMetricsTests`: update `largeTabletOrDesktop` landscape test (`1024×768`) to expect `dualPaneAxis == .horizontal`, add iPad portrait (`744×1133`, `dualPaneAxis == .vertical`, `isWideTopBar == false`, `showsManualRotationButton == true`), Split View / compact width (`isWideTopBar == false`, `isSpaciousBottomBar == false`), and `PadBottomBarSlot` tests, preserving all phone tests.
   - `SubChartCapacityPolicyTests`: extend with `panelHeight` tests covering `0..4` dynamic sub-charts on `.largeTabletOrDesktop` while preserving all `.compactPhone` tests.
 
 ---
@@ -53,10 +53,10 @@ D2a separates device capabilities from responsive window sizing:
 
 ## 3. Detailed Design per Requirement
 
-### 3.1 iPad 4-Direction Rotation & Split View (`1.1`)
+### 3.1 iPad 4-Direction Rotation & Full-Screen Manual Toggle (`1.1`)
 - **`ios/KlineTrainer/KlineTrainer.xcodeproj/project.pbxproj`** (Debug & Release target settings):
   - `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";`
-  - `INFOPLIST_KEY_UIRequiresFullScreen = NO;` (enables Split View / Slide Over on iPadOS; previously `YES`).
+  - `INFOPLIST_KEY_UIRequiresFullScreen = YES;` (per user decision: allows programmatic `↻ 横屏 / ↩ 竖屏` rotation toggles even when iPad system Portrait Lock is active, while supporting all 4 physical orientations when unlocked).
   - Keep `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone` and target-level `IPHONEOS_DEPLOYMENT_TARGET = 17.6` untouched.
 - **`AppOrientationController.swift`** (complete mask & delegate wiring):
   - `OrientationMaskOptions`: add `public static let portraitUpsideDown = OrientationMaskOptions(rawValue: 1 << 3)` and `public static let all: OrientationMaskOptions = [.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight]`.
@@ -67,21 +67,21 @@ D2a separates device capabilities from responsive window sizing:
     - `.phone` → preserves exact existing logic (`.trainingAllowLandscape` when training active and no modal/analytics, else `.portraitOnly`).
   - `AppOrientationState`:
     - `supportedOrientations`: switch on `scope`:
-      - `.allOrientations` → returns `.all`.
+      - `.allOrientations` → respects `manualPreference` (`.automatic` → `.all`, `.forcedLandscape` → `.landscape`, `.forcedPortrait` → `.portrait`).
       - `.portraitOnly` → returns `.portrait`.
       - `.trainingAllowLandscape` → returns existing `.allButUpsideDown` / `.landscape` / `.portrait` per `manualPreference`.
     - `setScope(_ newScope:)`: if `newScope == .allOrientations`, set `scope = .allOrientations`, `manualPreference = .automatic`, return `nil` (no forced snap-back); if transitioning to `.portraitOnly` from `.trainingAllowLandscape` (or `.allOrientations`), return `.portrait`.
-    - `requestManualToggle`: returns `nil` when `scope != .trainingAllowLandscape` (no manual toggle on iPad).
-  - `AppOrientationController.uiInterfaceOrientationMask(for:)`: add `if options.contains(.portraitUpsideDown) { mask.insert(.portraitUpsideDown) }`, guaranteeing `KlineTrainerAppDelegate.application(_:supportedInterfaceOrientationsFor:)` returns `UIInterfaceOrientationMask.all` on iPad across all 4 orientations.
+    - `requestManualToggle`: works in both `.trainingAllowLandscape` and `.allOrientations`, toggling between `.forcedLandscape` and `.forcedPortrait`; leaving training calls `clearManualOverride()` (`resetManualPreference()`) to restore `.all` gravity rotation without snapping orientation.
+  - `AppOrientationController.uiInterfaceOrientationMask(for:)`: add `if options.contains(.portraitUpsideDown) { mask.insert(.portraitUpsideDown) }`, guaranteeing `KlineTrainerAppDelegate.application(_:supportedInterfaceOrientationsFor:)` returns the active mask across all 4 orientations on iPad.
   - `AppOrientationController.currentDeviceFamily`: `.padOrDesktop` on Catalyst or `UIDevice.current.userInterfaceIdiom == .pad`, else `.phone`.
   - `AppOrientationController.currentLandscapeIslandEdge()`: returns `.none` immediately when `currentDeviceFamily == .padOrDesktop` (defense-in-depth alongside `chartHorizontalInsets` checking `isCompactLandscape == false`).
-- **`AppRootView.swift`**: passes `deviceFamily: AppOrientationController.currentDeviceFamily` into `AppOrientationPolicy.scope(...)`.
+- **`AppRootView.swift`**: passes `deviceFamily: AppOrientationController.currentDeviceFamily` into `AppOrientationPolicy.scope(...)` and calls `clearManualOverride()` when exiting training.
 
 ### 3.2 Responsive Non-Training Views & iOS 17.6-Safe Sheets (`1.2`)
 - **Pure Policy Module (`AdaptiveLayoutPolicy.swift`)**:
-  - `HomeLayoutMode`:
-    - `width >= 820`: `.twoColumn(leftColumnWidth: min(460, max(340, floor(width * 0.43))), spacing: 20)` — left column: asset card, equity sparkline, primary training CTAs; right column: recent training records list.
-    - `700 <= width < 820`: `.centeredSingleColumn(maxWidth: 700)`.
+  - `HomeLayoutMode` (unified vertical structure across iPad portrait & landscape, aligned header + cards):
+    - `width >= 960`: `.centeredSingleColumn(maxWidth: 840)` (iPad landscape proportionally widened).
+    - `700 <= width < 960`: `.centeredSingleColumn(maxWidth: 700)` (iPad portrait).
     - `width < 700`: `.compactSingleColumn`.
   - `AnalyticsLayoutMetrics`: `gridColumns(forWidth:)` returns `2` when `width >= 760`, else `1`; `maxContentWidth = 1160`.
   - `SettlementLayoutMode`:
@@ -89,10 +89,10 @@ D2a separates device capabilities from responsive window sizing:
     - `600 <= width < 780`: `.centeredSingleColumn(maxWidth: 640)`.
     - `width < 600`: `.compactSingleColumn`.
     - `confirmButtonMaxWidth(forWidth:)`: `420` when `width >= 600`, else `nil`.
-  - `AdaptiveSheetKind` (`.settings`, `.cacheManagement`, `.periodQuick`, `.indicatorQuick`, `.settlement`) and `AdaptiveSheetSizing.preferredSize(for:windowSize:)`: ideal sizes `.settings` `(720, 760)`, `.cacheManagement` `(680, 700)`, `.periodQuick` `(600, 620)`, `.indicatorQuick` `(700, 680)`, `.settlement` `(760, 740)`, clamped to `min(ideal, windowSize * 0.90)` for Split View / Slide Over.
+  - `AdaptiveSheetKind` (`.settings`, `.cacheManagement`, `.periodQuick`, `.indicatorQuick`, `.settlement`) and `AdaptiveSheetSizing.preferredSize(for:windowSize:)`: ideal sizes `.settings` `(720, 760)`, `.cacheManagement` `(680, 700)`, `.periodQuick` `(600, 620)`, `.indicatorQuick` `(700, 680)`, `.settlement` `(760, 740)`, clamped to `min(ideal, windowSize * 0.90)`. `usesPresentationDetents(for:)` returns `true` only on `.phone` so iPad sheets open directly at full `preferredContentSize` instead of collapsing to `.medium`.
 - **`SheetPreferredSizeBridge.swift`** (`#if canImport(UIKit)`, iOS 17.6 compatible — NO `.presentationSizing`):
-  - Walks the responder chain (`parent` / `next` up to the nearest `UIViewController` whose `presentingViewController != nil`, i.e. UIKit's hosting sheet controller) and sets its `preferredContentSize` (also updating `sheetPresentationController?.preferredCornerRadius` if appropriate) in `viewDidAppear`, `viewWillLayoutSubviews`, and `updateUIViewController` when running on `.padOrDesktop` with `traitCollection.horizontalSizeClass == .regular`.
-  - Wired at the `AppRootView.swift` sheet call site (keeping `SettlementView.swift` free of UIKit), `TrainingPeriodQuickSheet.swift`, and `TrainingIndicatorQuickSheet.swift` (paired with `.presentationDetents([.large])` on regular-width iPad).
+  - Walks the responder chain (`parent` / `next` up to the nearest `UIViewController` whose `presentingViewController != nil`) and sets its `preferredContentSize` in `didMoveToWindow`, `viewWillAppear`, `viewDidAppear`, and `viewWillLayoutSubviews` when running on `.padOrDesktop` with a regular-width window (`>= 600pt`).
+  - Wired at the `AppRootView.swift` sheet call site (keeping `SettlementView.swift` free of UIKit), `TrainingPeriodQuickSheet.swift`, and `TrainingIndicatorQuickSheet.swift`.
 
 ### 3.3 iPad Training Layout & Dynamic Sub-Chart Capacity (`1.3`)
 - **`SubChartCapacityPolicy.swift`**:
@@ -110,9 +110,9 @@ D2a separates device capabilities from responsive window sizing:
   - `TrainingView.layoutConfig` (`TrainingView.swift:144`) passes `deviceFamily: AppOrientationController.currentDeviceFamily` into `TrainingLayoutConfiguration.resolve(...)`.
   - `resolve(containerSize:isRegularWidthAndHeight:deviceFamily: AppDeviceFamily = .phone)`:
     - Defaulting `deviceFamily = .phone` preserves full source compatibility with existing 2-argument phone tests in `TrainingLayoutMetricsTests`.
-    - `.padOrDesktop`: `formFactor = .largeTabletOrDesktop`, `isCompactLandscape = false`, `showsManualRotationButton = false`, `dualPaneAxis = (containerSize.width > containerSize.height) ? .horizontal : .vertical`, `singlePanePeriodBarHeight = 36`, `isWideTopBar = containerSize.width >= 700`, `isSpaciousBottomBar = containerSize.width >= 680`.
+    - `.padOrDesktop`: `formFactor = .largeTabletOrDesktop`, `isCompactLandscape = false`, `showsManualRotationButton = true`, `dualPaneAxis = (containerSize.width > containerSize.height) ? .horizontal : .vertical`, `singlePanePeriodBarHeight = 36`, `isWideTopBar = containerSize.width >= 900`, `isSpaciousBottomBar = containerSize.width >= 560`.
     - `.phone`: preserves exact size-class expression `SubChartCapacityPolicy.formFactor(isRegularWidthAndHeight: isRegularWidthAndHeight)` and all existing rules unchanged.
-  - Narrow iPad Split View fallback (e.g., `1/3` ~320–420pt, Slide Over `320pt`): `!isWideTopBar && !isCompactLandscape` renders the existing clean non-compact vertical-style top bar and standard portrait bottom bar — NEVER `TrainingCompactLandscapeTopBar`.
+  - Compact fallback (`< 560pt`): `!isWideTopBar && !isCompactLandscape` renders the compact vertical top/bottom bars without `TrainingCompactLandscapeTopBar`.
   - `DrawingStylePanelLayout`:
     - `resolvedLandscapeDockSide` & `shouldSuppressForLoupe` activate whenever `isCompactLandscape || dualPaneAxis == .horizontal` (so iPad landscape gets side-docking, auto-dodge, and loupe suppression while portrait retains top/bottom docking).
     - Add `horizontalSideDockedPanelWidth(containerWidth:paneMode:isCompactLandscape:)`: iPhone uses `compactLandscapePanelWidth`; iPad landscape uses target `360pt` clamped cleanly to `halfPane - 16pt` (min `260pt`).
@@ -120,9 +120,9 @@ D2a separates device capabilities from responsive window sizing:
   - Compute `isPadOrDesktop = (AppOrientationController.currentDeviceFamily == .padOrDesktop)` and pass `formFactor = isPadOrDesktop ? .largeTabletOrDesktop : SubChartCapacityPolicy.formFactor(isRegularWidthAndHeight:)` plus `panelHeight: bounds.height`.
   - Preserve `view.window?.bounds.size` and `SubChartCapacityPolicy.orientation(boundsSize: referenceSize)` tokens inside `currentMaxVisibleSubCharts`.
   - Replace hardcoded `.compactPhone` in `syncPeriodSwipeProvider`'s preview snapshot provider with `self.currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)`.
-- **Bars, `TradeBoxView.swift`, `DrawingStylePanel.swift`**:
-  - Top bar renders spacious wide horizontal metrics on `formFactor == .largeTabletOrDesktop && isWideTopBar`.
-  - Bottom bars preserve `.frame(height: BottomBarMetrics.height(isCompactLandscape: ...))` and `LandscapeSymmetricBottomBar` HStack structure, capping inner action row (`maxWidth: 720`) on wide iPad.
+- **Bars, Alerts, `TradeBoxView.swift`, `DrawingStylePanel.swift`**:
+  - Top bar shows `↻ 横屏 / ↩ 竖屏`, keeps stock title readable, enlarges clock/indicator/pencil icons (`20pt`, `38×34`), and uses horizontal bordered `结束` / `退出` buttons on iPad; `wideTopBar` engages at `width >= 900` so portrait (e.g., 744pt iPad mini) uses 2-row `portraitTopBar` cleanly. End-training / end-review prompts use `.alert` with explicit Cancel (`否`/`取消`) + Destructive actions.
+  - Bottom bars (`TradeActionBar`, `ReviewControlBar`, `PolylineDraftBottomBar`) preserve `.frame(height: BottomBarMetrics.height(isCompactLandscape: ...))` and `LandscapeSymmetricBottomBar` structure while adding `PadSymmetricBottomBar` & handedness-aligned `PolylineDraftBottomBar` (`LandscapeHandednessToggleButton`, period + price adjacent on one side, grouped larger action buttons on the preferred hand side).
   - `TradeBoxView` caps card width (`maxWidth: 440`) when non-compact inside wide panels.
   - `DrawingStylePanel` adds `isHorizontalSideDocked: Bool` (`⇄` toggle & horizontal param arrangement) without violating any `DrawingStylePanelSourceGuardTests` rule (zero `.padding(`, intact `.contentShape` / `.onTapGesture` / `.accessibilityIdentifier`, intact `DrawingTypeOverlay` call sites).
 

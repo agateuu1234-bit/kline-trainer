@@ -152,12 +152,14 @@ struct DrawingInteractionUISourceGuardTests {
                 && bar.contains("onRestoreAllOriginals()")
                 && bar.contains("onSetRevealingHiddenOriginals("),
                 "Key 6 的短按与 3 项长按菜单动作必须全部接线")
-        // 折线画制 4 键底栏
-        #expect(draftBar.components(separatedBy: "Button").count - 1 == 4,
-                "折线画制底栏按钮数不是 4（取消划线/完成划线/回退/前进）")
+        // 折线画制 4 键底栏 + 对称左右手切换
+        #expect(draftBar.components(separatedBy: "draftActionButton(").count - 1 == 5,
+                "折线画制底栏应精确包含 4 键定义调用与 1 处辅助函数声明")
+        #expect(draftBar.contains("LandscapeHandednessToggleButton("),
+                "折线画制底栏必须挂载左右手切换按钮")
         for pred in ["cancelEnabled", "finishEnabled", "undoEnabled", "redoEnabled"] {
             #expect(draftBar.contains(pred))
-            #expect(draftBar.contains(squeeze(".disabled(!\(pred))")))
+            #expect(draftBar.contains(squeeze(".disabled(!enabled)")))
         }
         #expect(draftBar.contains("BottomBarMetrics.height"))
         // 底栏不得自己读任何状态 —— 判据必须在路由里

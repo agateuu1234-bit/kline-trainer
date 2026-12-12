@@ -382,9 +382,11 @@ public struct TrainingView: View {
         } message: {
             Text("当前进度未能写入存档。可重试保存，或放弃本局退出。")
         }
-        .confirmationDialog("结束本局训练", isPresented: $confirmingEnd, titleVisibility: .visible) {
-            Button("是", role: .destructive) { endManually() }
+        .alert("结束本局训练", isPresented: $confirmingEnd) {
             Button("否", role: .cancel) {}
+            Button("是", role: .destructive) { endManually() }
+        } message: {
+            Text("确定要提前结束本局训练并进入结算吗？")
         }
         // 1b-i PR-4（spec §1.1 #5）：删除必须确认。**几何在这里重算**（`deleteSelected` 内部调
         // `canDelete`）——弹框期间惯性/自动推进可能把线带出屏，只在点 🗑 那一刻判是时序 bug（D65 R13-F1）。
@@ -404,10 +406,10 @@ public struct TrainingView: View {
             Button("取消", role: .cancel) {}
         }
         // review-redesign Task 13：复盘「结束」仅在有净改动时弹（ReviewEndPrompt.shouldPrompt 门控于 action 内）。
-        .confirmationDialog("结束复盘", isPresented: $confirmingEndReview, titleVisibility: .visible) {
-            Button("保存") { performReviewEnd(.save) }
-            Button("不保存", role: .destructive) { performReviewEnd(.discard) }
+        .alert("结束复盘", isPresented: $confirmingEndReview) {
             Button("取消", role: .cancel) {}
+            Button("不保存", role: .destructive) { performReviewEnd(.discard) }
+            Button("保存") { performReviewEnd(.save) }
         } message: {
             Text("是否保存本次复盘记录？")
         }
@@ -654,6 +656,10 @@ public struct TrainingView: View {
                         onFinish: { DrawingEditRouter.finishPolylineDraft(engine: engine) },
                         onUndo: { DrawingEditRouter.undoPolylineAnchor(engine: engine) },
                         onRedo: { DrawingEditRouter.redoPolylineAnchor(engine: engine) },
+                        landscapeHandedness: landscapeHandedness,
+                        onToggleLandscapeHandedness: {
+                            landscapeHandednessRaw = landscapeHandedness.toggled.rawValue
+                        },
                         horizontalSafeLeading: horizontalSafeLeading,
                         horizontalSafeTrailing: horizontalSafeTrailing,
                         isCompactLandscape: layoutConfig.isCompactLandscape,
@@ -882,60 +888,37 @@ public struct TrainingView: View {
     }
 
     private func portraitTopBar(bar: TrainingTopBarContent, isReview: Bool) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 6) {
+        let isPadTopBar = layoutConfig.formFactor == .largeTabletOrDesktop
+        return VStack(spacing: 6) {
+            HStack(spacing: isPadTopBar ? 10 : 6) {
                 Button("返回") {
                     handleTopBarBack(isReview: isReview)
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 if layoutConfig.showsManualRotationButton {
-                    Button("↻ 横屏") {
-                        AppOrientationController.shared.toggleManualOrientation(isCurrentlyLandscape: false)
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .accessibilityLabel("切换横屏")
-                    .accessibilityIdentifier("trainingOrientationToggleButton")
+                    topBarManualRotationButton
                 }
-                Spacer(minLength: 4)
                 Text(bar.stockNameDisplay)
-                    .font(.callout)
+                    .font(isPadTopBar ? .subheadline.weight(.medium) : .callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(isPadTopBar ? 0.85 : 0.75)
+                    .layoutPriority(1)
                 Spacer(minLength: 4)
                 if !isDrawingActive {
-                    Button(action: openPeriodSheet) { Image(systemName: "clock") }
-                        .accessibilityLabel("本局周期")
+                    topBarIconButton(systemName: "clock", label: "本局周期", isPad: isPadTopBar, action: openPeriodSheet)
                         .accessibilityIdentifier("trainingPeriodButton")
-                    Spacer().frame(width: 10)
-                    Button(action: openIndicatorSheet) { Image(systemName: "chart.xyaxis.line") }
-                        .accessibilityLabel("指标")
+                    if !isPadTopBar { Spacer().frame(width: 4) }
+                    topBarIconButton(systemName: "chart.xyaxis.line", label: "指标", isPad: isPadTopBar, action: openIndicatorSheet)
                         .accessibilityIdentifier("trainingIndicatorButton")
-                    Spacer().frame(width: showsDrawingShell ? 12 : 18)
+                    if !isPadTopBar { Spacer().frame(width: showsDrawingShell ? 6 : 12) }
                 }
                 if showsDrawingShell && !isDrawingActive {
-                    Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
-                        .accessibilityLabel("画图")
-                    Spacer().frame(width: 22)          // 与「结束」留明显间距，防误点
+                    topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: toggleDrawing)
+                    Spacer().frame(width: isPadTopBar ? 8 : 16)
                 }
-                if showsDrawingShell && isDrawingActive {
-                    Button("退出") { toggleDrawing() }      // 退出画线（非结束本局/复盘）
-                        .font(.callout)
-                        .accessibilityLabel("退出画线")
-                } else if showsTradeButtons {
-                    Button("结束") { confirmingEnd = true }
-                        .font(.callout).tint(.red)
-                        .accessibilityLabel("结束本局")
-                } else if isReview {
-                    // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
-                    Button("结束") { handleTopBarEnd(isReview: true) }
-                        .font(.callout).tint(.red)
-                        .accessibilityLabel("结束复盘")
-                } else {
-                    // 不可达：Normal/Replay 命中 showsTradeButtons 分支、Review 命中 isReview 分支；占位保三段对称
-                    Color.clear.frame(width: 36, height: 1)
-                }
+                topBarEndOrExitControl(isReview: isReview, isPad: isPadTopBar)
             }
             // 方案A 横向均匀分布：每格 worst-case 定宽（留够极限值）+ 格间等距 Spacer 把剩余空间均匀摊到间隙；
             // 浮动盈亏不再独吞剩余（定宽 92），自适应屏宽（宽屏间隙等比增大）。Σ定宽320+min间隙 ≤ 375pt 内容宽。
@@ -951,63 +934,129 @@ public struct TrainingView: View {
                 pnlCell(amount: bar.sessionPnLAmount, percent: bar.sessionPnLPercent, sign: bar.sessionPnLSign)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, isPadTopBar ? 16 : 12)
         .padding(.vertical, 7)
     }
 
     private func wideTopBar(bar: TrainingTopBarContent, isReview: Bool) -> some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 10) {
+        let isPadTopBar = layoutConfig.formFactor == .largeTabletOrDesktop
+        return HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button("返回") {
                     handleTopBarBack(isReview: isReview)
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                if layoutConfig.showsManualRotationButton {
+                    topBarManualRotationButton
+                }
                 Text(bar.stockNameDisplay)
-                    .font(.callout)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            Spacer(minLength: 12)
-            HStack(alignment: .top, spacing: 16) {
-                metricCell("总资金", bar.totalCapital, width: 84)
-                metricCell("成本/股", bar.holdingCostPerShare, width: 64)
-                metricCell("股数", bar.sharesText, width: 68)
-                metricCell("仓位", bar.positionShort, width: 34)
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            HStack(alignment: .top, spacing: 12) {
+                metricCell("总资金", bar.totalCapital, width: 80)
+                metricCell("成本/股", bar.holdingCostPerShare, width: 60)
+                metricCell("股数", bar.sharesText, width: 64)
+                metricCell("仓位", bar.positionShort, width: 32)
                 pnlCell(amount: bar.sessionPnLAmount, percent: bar.sessionPnLPercent, sign: bar.sessionPnLSign)
             }
-            Spacer(minLength: 12)
-            HStack(spacing: 14) {
+            Spacer(minLength: 8)
+            HStack(spacing: 10) {
                 if !isDrawingActive {
-                    Button(action: openPeriodSheet) { Image(systemName: "clock") }
-                        .accessibilityLabel("本局周期")
+                    topBarIconButton(systemName: "clock", label: "本局周期", isPad: isPadTopBar, action: openPeriodSheet)
                         .accessibilityIdentifier("trainingPeriodButton")
-                    Button(action: openIndicatorSheet) { Image(systemName: "chart.xyaxis.line") }
-                        .accessibilityLabel("指标")
+                    topBarIconButton(systemName: "chart.xyaxis.line", label: "指标", isPad: isPadTopBar, action: openIndicatorSheet)
                         .accessibilityIdentifier("trainingIndicatorButton")
                 }
                 if showsDrawingShell && !isDrawingActive {
-                    Button { toggleDrawing() } label: { Image(systemName: "pencil.tip.crop.circle") }
-                        .accessibilityLabel("画图")
+                    topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: toggleDrawing)
                 }
-                if showsDrawingShell && isDrawingActive {
-                    Button("退出") { toggleDrawing() }
-                        .font(.callout)
-                        .accessibilityLabel("退出画线")
-                } else if showsTradeButtons {
-                    Button("结束") { confirmingEnd = true }
-                        .font(.callout).tint(.red)
-                        .accessibilityLabel("结束本局")
-                } else if isReview {
-                    Button("结束") { handleTopBarEnd(isReview: true) }
-                        .font(.callout).tint(.red)
-                        .accessibilityLabel("结束复盘")
-                } else {
-                    Color.clear.frame(width: 36, height: 1)
-                }
+                topBarEndOrExitControl(isReview: isReview, isPad: isPadTopBar)
             }
+            .layoutPriority(1)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+    }
+
+    private var topBarManualRotationButton: some View {
+        let isCurrentlyLandscape = layoutConfig.orientation == .landscape
+        return Button(isCurrentlyLandscape ? "↩ 竖屏" : "↻ 横屏") {
+            AppOrientationController.shared.toggleManualOrientation(isCurrentlyLandscape: isCurrentlyLandscape)
+        }
+        .font(.caption.weight(.medium))
+        .buttonStyle(.bordered)
+        .controlSize(layoutConfig.formFactor == .largeTabletOrDesktop ? .small : .mini)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(isCurrentlyLandscape ? "切换竖屏" : "切换横屏")
+        .accessibilityIdentifier("trainingOrientationToggleButton")
+    }
+
+    @ViewBuilder
+    private func topBarIconButton(
+        systemName: String,
+        label: String,
+        isPad: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: isPad ? 20 : 16, weight: .medium))
+                .frame(width: isPad ? 38 : 26, height: isPad ? 34 : 26)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private func topBarEndOrExitControl(isReview: Bool, isPad: Bool) -> some View {
+        if showsDrawingShell && isDrawingActive {
+            topBarHorizontalAction("退出", tint: nil, accessibility: "退出画线", isPad: isPad, action: { toggleDrawing() })
+        } else if showsTradeButtons {
+            topBarHorizontalAction("结束", tint: .red, accessibility: "结束本局", isPad: isPad, action: { confirmingEnd = true })
+        } else if isReview {
+            // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
+            topBarHorizontalAction("结束", tint: .red, accessibility: "结束复盘", isPad: isPad, action: { handleTopBarEnd(isReview: true) })
+        } else {
+            Color.clear.frame(width: 36, height: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func topBarHorizontalAction(
+        _ title: String,
+        tint: Color?,
+        accessibility: String,
+        isPad: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        if isPad {
+            Button(action: action) {
+                Text(title)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(tint)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(accessibility)
+        } else {
+            Button(title, action: action)
+                .font(.callout)
+                .tint(tint)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(accessibility)
+        }
     }
 
     @ViewBuilder
@@ -1129,6 +1178,7 @@ public struct TrainingView: View {
                                  landscapePanelsContainerWidth = totalWidth
                              },
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
+            .defersSystemGestures(on: isDrawingActive ? .all : [.leading, .trailing])
     }
 
     private func panel(_ id: PanelId) -> some View {

@@ -45,7 +45,10 @@ public struct TrainingIndicatorQuickSheet: View {
                 presentToast(message)
             }
         }
-        .presentationDetents(sheetDetents)
+        .applyAdaptiveSheetDetents(
+            sheetDetents,
+            deviceFamily: AppOrientationController.currentDeviceFamily
+        )
         #if canImport(UIKit)
         .background(SheetPreferredSizeBridge(kind: .indicatorQuick))
         #endif

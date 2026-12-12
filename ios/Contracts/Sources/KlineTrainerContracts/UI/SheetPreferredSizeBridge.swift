@@ -1,5 +1,5 @@
-#if canImport(UIKit)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
 
 /// iOS 17.6-compatible sheet sizing bridge: walks responder chain to the presented
@@ -41,6 +41,11 @@ final class SheetSizeHostController: UIViewController {
         view = v
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        applyPreferredSheetSizeIfNeeded()
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         applyPreferredSheetSizeIfNeeded()
@@ -54,8 +59,10 @@ final class SheetSizeHostController: UIViewController {
     func applyPreferredSheetSizeIfNeeded() {
         guard AppOrientationController.currentDeviceFamily == .padOrDesktop else { return }
         guard let targetVC = nearestPresentedHostingController() else { return }
-        guard isRegularWidth || traitCollection.horizontalSizeClass == .regular else { return }
         let windowSize = view.window?.bounds.size ?? view.window?.windowScene?.screen.bounds.size
+        let windowIsRegular = (view.window?.traitCollection.horizontalSizeClass == .regular)
+            || ((windowSize?.width ?? 0) >= 600)
+        guard isRegularWidth || windowIsRegular else { return }
         let desired = AdaptiveSheetSizing.preferredSize(for: kind, windowSize: windowSize)
         if targetVC.preferredContentSize != desired {
             targetVC.preferredContentSize = desired
@@ -81,3 +88,17 @@ final class SheetSizeHostController: UIViewController {
     }
 }
 #endif
+
+extension View {
+    @ViewBuilder
+    func applyAdaptiveSheetDetents(
+        _ detents: Set<PresentationDetent>,
+        deviceFamily: AppDeviceFamily
+    ) -> some View {
+        if AdaptiveSheetSizing.usesPresentationDetents(for: deviceFamily) {
+            presentationDetents(detents)
+        } else {
+            self
+        }
+    }
+}

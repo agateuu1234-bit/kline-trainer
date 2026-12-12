@@ -100,6 +100,7 @@ D1.6.1-1A compactLandscapeFourBottomBarsKeepExactEqualHeightWithSafeInset
 横屏紧凑画线面板：常规与文字样式宽度均收敛在 292pt 窄卡内不浪费右区
 横屏紧凑下单框 TradeBoxView 在 667x375 宽度下不溢出且保持紧凑高度
 D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness
+iPad 竖横屏底栏（含折线 4 键与左右手切换）：保持 43pt 等高且不溢出
 上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
 上图底部 12pt 容差区点击在 .select 下选中下图顶边线
 任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截

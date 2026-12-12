@@ -62,6 +62,9 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     /// P1c 第 3 片：节点拖动的位移转发。(translation, phase)
     /// ⛔ 传的是 **`translation`** 不是 `location` —— 位移换算全程不碰屏幕投影（D134c / D134d）。
     public var onNodeDrag: ((CGPoint, GesturePhase) -> Void)?
+    /// D140b/iPad 屏幕边缘防漏兜底：手势识别器收到单指/多指 `.began` 事件时触发，避免边缘系统手势延后 `touchesBegan`。
+    public var onSingleTouchDown: ((CGPoint) -> Void)?
+    public var onMultiTouchDown: (() -> Void)?
 
     /// Drawing 模式开关。true 时单指点击 fire onTap（落锚）。**不影响**单指 Pan / 两指缩放（1a-iv D32）。
     public var drawingMode: Bool = false
@@ -374,6 +377,30 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     }
 
     // MARK: - UIGestureRecognizerDelegate
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        guard gestureRecognizer === singlePanRecognizer,
+              event.type == .touches,
+              let view = attachedView else {
+            return true
+        }
+        let activeTouches = (event.allTouches ?? []).filter {
+            $0.phase != .ended && $0.phase != .cancelled
+        }
+        if activeTouches.count == 1, let touch = activeTouches.first, touch.phase == .began {
+            let touchKind: ChartTouchKind = switch touch.type {
+            case .direct: .direct
+            case .pencil: .pencil
+            default: .indirect
+            }
+            if ChartPencilGesturePolicy.acceptsSingleTouchCandidate(touchKind) {
+                onSingleTouchDown?(touch.location(in: view))
+            }
+        } else if activeTouches.count > 1 {
+            onMultiTouchDown?()
+        }
+        return true
+    }
 
     /// 长按+Pan 共存（spec 仲裁表）；Pinch+两指Pan 共存（供 classifyTwoFingerGesture 同时拿 scale+translation 仲裁）；
     /// **单指Pan+两指Pan 共存**（R15 finding-1：让两指 pan 在单指已识别时仍能 `.began` → 触发 `supersedeSinglePanForMultitouch`

@@ -111,7 +111,10 @@ public struct TrainingPeriodQuickSheet: View {
             .toolbar { sheetToolbar }
         }
         .toastOverlay(toast.message)
-        .presentationDetents(sheetDetents)
+        .applyAdaptiveSheetDetents(
+            sheetDetents,
+            deviceFamily: AppOrientationController.currentDeviceFamily
+        )
         #if canImport(UIKit)
         .background(SheetPreferredSizeBridge(kind: .periodQuick))
         #endif

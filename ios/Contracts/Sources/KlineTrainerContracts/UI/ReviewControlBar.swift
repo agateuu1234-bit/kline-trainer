@@ -85,6 +85,8 @@ public struct ReviewControlBar: View {
     public var body: some View {
         if isCompactLandscape {
             landscapeBody
+        } else if isSpaciousWidth {
+            padBody
         } else {
             portraitBody
         }
@@ -128,6 +130,17 @@ public struct ReviewControlBar: View {
         )
     }
 
+    private var padBody: some View {
+        PadSymmetricBottomBar(
+            priceLabel: content.priceLabel,
+            handedness: landscapeHandedness,
+            horizontalSafeLeading: horizontalSafeLeading,
+            horizontalSafeTrailing: horizontalSafeTrailing,
+            selectorAndToggle: { selectorCluster },
+            actionButtons: { padReviewActionGroup }
+        )
+    }
+
     private var selectorCluster: some View {
         HStack(spacing: 6) {
             if landscapeHandedness == .rightHanded {
@@ -155,6 +168,20 @@ public struct ReviewControlBar: View {
             ForEach(content.buttons, id: \.action) { btn in
                 Button { onAction(btn.action) } label: {
                     Text(btn.title).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .tint(.blue)
+            }
+        }
+    }
+
+    private var padReviewActionGroup: some View {
+        HStack(spacing: 8) {
+            ForEach(content.buttons, id: \.action) { btn in
+                Button { onAction(btn.action) } label: {
+                    Text(btn.title)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(minWidth: btn.action == .step ? 92 : 108)
                 }
                 .tint(.blue)
             }

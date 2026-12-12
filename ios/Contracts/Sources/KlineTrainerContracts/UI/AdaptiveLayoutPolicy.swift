@@ -5,15 +5,22 @@ import Foundation
 public enum HomeLayoutMode: Equatable, Sendable {
     case compactSingleColumn
     case centeredSingleColumn(maxWidth: CGFloat)
-    case twoColumn(leftColumnWidth: CGFloat, spacing: CGFloat)
+
+    public var contentMaxWidth: CGFloat? {
+        switch self {
+        case .compactSingleColumn:
+            return nil
+        case .centeredSingleColumn(let maxWidth):
+            return maxWidth
+        }
+    }
 }
 
 public enum HomeLayoutMetrics {
     public static func mode(forWidth width: CGFloat) -> HomeLayoutMode {
         guard width.isFinite else { return .compactSingleColumn }
-        if width >= 820 {
-            let leftWidth = min(460, max(340, floor(width * 0.43)))
-            return .twoColumn(leftColumnWidth: leftWidth, spacing: 20)
+        if width >= 960 {
+            return .centeredSingleColumn(maxWidth: 840)
         }
         if width >= 700 {
             return .centeredSingleColumn(maxWidth: 700)
@@ -67,6 +74,10 @@ public enum AdaptiveSheetKind: Equatable, Sendable {
 }
 
 public enum AdaptiveSheetSizing {
+    public static func usesPresentationDetents(for deviceFamily: AppDeviceFamily) -> Bool {
+        deviceFamily == .phone
+    }
+
     public static func preferredSize(
         for kind: AdaptiveSheetKind,
         windowSize: CGSize?

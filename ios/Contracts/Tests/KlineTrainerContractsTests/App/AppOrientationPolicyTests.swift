@@ -123,7 +123,7 @@ struct AppOrientationPolicyTests {
         }
     }
 
-    @Test func allOrientationsStateAllowsAllFourOrientationsAndIgnoresManualToggle() {
+    @Test func allOrientationsStateAllowsAllFourOrientationsAndSupportsManualToggle() {
         var state = AppOrientationState()
         let enterRequested = state.setScope(.allOrientations)
         #expect(enterRequested == nil)
@@ -133,8 +133,15 @@ struct AppOrientationPolicyTests {
         #expect(OrientationMaskOptions.all.contains(.portraitUpsideDown))
         #expect(OrientationMaskOptions.all.contains(.landscapeLeft))
         #expect(OrientationMaskOptions.all.contains(.landscapeRight))
-        #expect(state.requestManualToggle(isCurrentlyLandscape: false) == nil)
-        #expect(state.requestManualToggle(isCurrentlyLandscape: true) == nil)
+
+        // On iPad full-screen mode, manual rotation toggles work even with Portrait Lock on.
+        #expect(state.requestManualToggle(isCurrentlyLandscape: false) == .landscapeRight)
+        #expect(state.supportedOrientations == .landscape)
+        #expect(state.requestManualToggle(isCurrentlyLandscape: true) == .portrait)
+        #expect(state.supportedOrientations == .portrait)
+        #expect(state.resetManualPreference() == true)
+        #expect(state.supportedOrientations == .all)
+        #expect(state.resetManualPreference() == false)
         #expect(state.setScope(.allOrientations) == nil)
 
         let exitRequested = state.setScope(.portraitOnly)

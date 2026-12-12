@@ -287,6 +287,13 @@ public struct ChartContainerView: UIViewRepresentable {
             self.view?.onMultiTouchBegan = { [weak self] in
                 self?.nodeDragCandidate = nil            // D140c fail-closed
             }
+            arbiter.onSingleTouchDown = { [weak self] point in
+                self?.captureNodeDragCandidate(at: point)
+                self?.notifyDrawingTouchIfUnshielded(point)
+            }
+            arbiter.onMultiTouchDown = { [weak self] in
+                self?.view?.onMultiTouchBegan?()
+            }
             arbiter.onHasNodeDragCandidate = { [weak self] in
                 self?.acceptNodeDragCandidate() ?? false
             }
@@ -738,6 +745,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 : point
             notifyDrawingTouchIfUnshielded(effectivePoint)
             let mapper = CoordinateMapper(viewport: viewport, displayScale: view.traitCollection.displayScale)
+            let nodeHitRadius = DrawingNodeGeometry.hitRadius(for: AppOrientationController.currentDeviceFamily)
             // D38/D54（1b-i PR-3）：盾之后才分叉 —— 落在面板上的点击**既不落锚、也不选中**（D53）。
             switch session.mode {
             case .draw:
@@ -745,7 +753,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
                 // A1 Task 6：折线草稿态轻点已有节点切换 ◎ 焦点并吞掉落锚，节点外继续走加锚流程
                 if DrawingEditRouter.handlePolylineDraftNodeTapIfHit(
-                    point: effectivePoint, panel: panel, mapper: mapper, engine: engine
+                    point: effectivePoint, panel: panel, mapper: mapper, engine: engine, hitRadius: nodeHitRadius
                 ) {
                     rebuildRenderState(bounds: view.bounds)
                     return
@@ -790,7 +798,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 // ⛔ 只挡 `.select` 这一支（落锚 `.draw` 分支不受影响，超出 D135c 范围）；
                 // ⛔ 复用 Task 5 的既有判据，不新写一份「拖动中」判断。
                 guard !DrawingEditRouter.nodeDragInFlight(engine: engine) else { return }
-                DrawingEditRouter.handleSelectTap(point: effectivePoint, panel: panel, mapper: mapper, engine: engine)
+                DrawingEditRouter.handleSelectTap(
+                    point: effectivePoint, panel: panel, mapper: mapper, engine: engine, hitRadius: nodeHitRadius
+                )
                 // ⚠️ 选中态变了必须**立刻**重建渲染态（codex plan-R3-F2）：本函数开头 `:280` 的
                 //    `rebuildRenderState` 发生在选中改变**之前**，而高亮渲染读的是
                 //    `KLineRenderState.selectedDrawingID` → 不补这一次重建，本帧画出来的还是旧选中。
@@ -817,6 +827,8 @@ public struct ChartContainerView: UIViewRepresentable {
             guard let engine, let view else { return }
             let vp = view.renderState.viewport
             guard vp.geometry.candleStep > 0 else { return }
+            let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
+            let nodeHitRadius = DrawingNodeGeometry.hitRadius(for: AppOrientationController.currentDeviceFamily)
             if DrawingEditRouter.nodeDragPreconditions(engine: engine, panel: panel, point: point) {
                 guard let id = engine.drawingSession.selectedDrawingID,
                       let drawing = RenderStateBuilder.visibleDrawingsWithLayers(
@@ -828,12 +840,12 @@ public struct ChartContainerView: UIViewRepresentable {
                           $0.drawing.id == id && (engine.flow.mode != .review || $0.layer == .review)
                       })?.drawing,
                       let tool = KLineView.drawingTools[drawing.toolType] else { return }
-                let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
                 if drawing.toolType == .text {
                     if let idx = DrawingNodeGeometry.hitTestNode(
                         point: point, drawing: drawing, mapper: mapper,
                         isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
-                        maxAnchors: tool.requiredAnchors.upperBound) {
+                        maxAnchors: tool.requiredAnchors.upperBound,
+                        hitRadius: nodeHitRadius) {
                         nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
                                                   grabPoint: point, mode: .textTail)
                     } else if TextTool.hitTestBody(drawing: drawing, point: point, mapper: mapper) {
@@ -844,7 +856,8 @@ public struct ChartContainerView: UIViewRepresentable {
                     guard let idx = DrawingNodeGeometry.hitTestNode(
                         point: point, drawing: drawing, mapper: mapper,
                         isVisible: tool.isVisible(drawing: drawing, mapper: mapper),
-                        maxAnchors: tool.requiredAnchors.upperBound) else { return }
+                        maxAnchors: tool.requiredAnchors.upperBound,
+                        hitRadius: nodeHitRadius) else { return }
                     let dragMode: DrawingSession.NodeDragMode = (drawing.toolType == .timeRuler)
                         ? .timeRulerHorizontal : .singleAnchor
                     nodeDragCandidate = .init(panel: panel, drawingID: id, anchorIndex: idx,
@@ -865,11 +878,11 @@ public struct ChartContainerView: UIViewRepresentable {
                                               grabPoint: point, mode: .translateAll)
                 }
             } else if DrawingEditRouter.polylineDraftNodeDragPreconditions(engine: engine, panel: panel, point: point) {
-                let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
                 guard let idx = DrawingPendingGeometry.hitTestNode(
                     anchors: engine.drawingSession.pendingAnchors,
                     point: point,
-                    mapper: mapper
+                    mapper: mapper,
+                    hitRadius: nodeHitRadius
                 ) else { return }
                 nodeDragCandidate = .init(
                     panel: panel,

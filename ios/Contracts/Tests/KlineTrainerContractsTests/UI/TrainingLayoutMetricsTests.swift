@@ -62,7 +62,7 @@ struct TrainingLayoutMetricsTests {
         #expect(landscape.isCompactLandscape == false)
         #expect(landscape.topBarHeight == nil)
         #expect(landscape.singlePanePeriodBarHeight == 36)
-        #expect(landscape.showsManualRotationButton == false)
+        #expect(landscape.showsManualRotationButton == true)
         #expect(landscape.isWideTopBar == true)
         #expect(landscape.isSpaciousBottomBar == true)
         #expect(landscape.maxVisibleSubCharts(paneMode: .single(.upper)) == 4)
@@ -77,8 +77,8 @@ struct TrainingLayoutMetricsTests {
         #expect(portrait.dualPaneAxis == .vertical)
         #expect(portrait.isCompactLandscape == false)
         #expect(portrait.singlePanePeriodBarHeight == 36)
-        #expect(portrait.showsManualRotationButton == false)
-        #expect(portrait.isWideTopBar == true)
+        #expect(portrait.showsManualRotationButton == true)
+        #expect(portrait.isWideTopBar == false)
         #expect(portrait.isSpaciousBottomBar == true)
 
         let slideOver = TrainingLayoutConfiguration.resolve(
@@ -90,7 +90,7 @@ struct TrainingLayoutMetricsTests {
         #expect(slideOver.dualPaneAxis == .vertical)
         #expect(slideOver.isCompactLandscape == false)
         #expect(slideOver.singlePanePeriodBarHeight == 36)
-        #expect(slideOver.showsManualRotationButton == false)
+        #expect(slideOver.showsManualRotationButton == true)
         #expect(slideOver.isWideTopBar == false)
         #expect(slideOver.isSpaciousBottomBar == false)
     }
@@ -248,6 +248,8 @@ struct TrainingLayoutMetricsTests {
     func bottomBarSlotOrderMirrorsByHandedness() {
         #expect(LandscapeHandedness.rightHanded.bottomBarSlotOrder == [.controls, .price, .actions])
         #expect(LandscapeHandedness.leftHanded.bottomBarSlotOrder == [.actions, .price, .controls])
+        #expect(LandscapeHandedness.rightHanded.padBottomBarSlotOrder == [.period, .handednessToggle, .price, .spacer, .actions])
+        #expect(LandscapeHandedness.leftHanded.padBottomBarSlotOrder == [.actions, .spacer, .price, .handednessToggle, .period])
     }
 
     @Test("D1.6.2 containerTouchMetrics maps single pane, horizontal dual pane, and ignores vertical dual")

@@ -104,7 +104,7 @@ public struct HomeView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 28)
-            .frame(maxWidth: 1180)
+            .frame(maxWidth: layoutMode.contentMaxWidth ?? .infinity)
             .frame(maxWidth: .infinity)
         }
         .onGeometryChange(for: CGFloat.self) { proxy in

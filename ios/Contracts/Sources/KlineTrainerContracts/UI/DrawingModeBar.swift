@@ -137,49 +137,106 @@ struct PolylineDraftBottomBar: View {
     let onFinish: () -> Void
     let onUndo: () -> Void
     let onRedo: () -> Void
+    var landscapeHandedness: LandscapeHandedness = .rightHanded
+    var onToggleLandscapeHandedness: (() -> Void)? = nil
     var horizontalSafeLeading: CGFloat = 0
     var horizontalSafeTrailing: CGFloat = 0
     var isCompactLandscape: Bool = false
     var isSpaciousWidth: Bool = false
     var bottomSafeInset: CGFloat = 0
 
+    private var usesHandednessCluster: Bool {
+        isCompactLandscape || isSpaciousWidth
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onCancel) {
-                Text("取消划线")
-                    .frame(maxWidth: .infinity)
+        Group {
+            if usesHandednessCluster {
+                handednessAlignedContent
+            } else {
+                compactEqualWidthContent
             }
-            .disabled(!cancelEnabled)
-
-            Button(action: onFinish) {
-                Text("完成划线")
-                    .frame(maxWidth: .infinity)
-            }
-            .disabled(!finishEnabled)
-
-            Button(action: onUndo) {
-                Text("回退")
-                    .frame(maxWidth: .infinity)
-            }
-            .disabled(!undoEnabled)
-
-            Button(action: onRedo) {
-                Text("前进")
-                    .frame(maxWidth: .infinity)
-            }
-            .disabled(!redoEnabled)
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
-        .font(.system(size: 14).weight(.semibold))
+        .font(.system(size: isSpaciousWidth ? 14.5 : 14).weight(.semibold))
         .padding(.leading, max(16, horizontalSafeLeading))
         .padding(.trailing, max(16, horizontalSafeTrailing))
         .padding(.vertical, isCompactLandscape ? 2 : 6)
-        .frame(maxWidth: (!isCompactLandscape && isSpaciousWidth) ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         .frame(height: BottomBarMetrics.height(isCompactLandscape: isCompactLandscape))
         .padding(.bottom, isCompactLandscape ? max(0, bottomSafeInset) : 0)
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
+    }
+
+    private var compactEqualWidthContent: some View {
+        HStack(spacing: 8) {
+            draftActionButtons(equalWidth: true)
+        }
+    }
+
+    private var handednessAlignedContent: some View {
+        HStack(spacing: 8) {
+            if landscapeHandedness == .rightHanded {
+                handednessToggleView
+                Spacer(minLength: 12)
+                HStack(spacing: isCompactLandscape ? 6 : 8) {
+                    draftActionButtons(equalWidth: false)
+                }
+            } else {
+                HStack(spacing: isCompactLandscape ? 6 : 8) {
+                    draftActionButtons(equalWidth: false)
+                }
+                Spacer(minLength: 12)
+                handednessToggleView
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var handednessToggleView: some View {
+        if let onToggleLandscapeHandedness {
+            LandscapeHandednessToggleButton(
+                handedness: landscapeHandedness,
+                onToggle: onToggleLandscapeHandedness
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func draftActionButtons(equalWidth: Bool) -> some View {
+        let minButtonWidth: CGFloat? = equalWidth ? nil : (isCompactLandscape ? 54 : 74)
+        let minUndoRedoWidth: CGFloat? = equalWidth ? nil : (isCompactLandscape ? 46 : 64)
+        draftActionButton(enabled: cancelEnabled, minWidth: minButtonWidth, equalWidth: equalWidth, action: onCancel) {
+            Text("取消划线")
+        }
+        draftActionButton(enabled: finishEnabled, minWidth: minButtonWidth, equalWidth: equalWidth, action: onFinish) {
+            Text("完成划线")
+        }
+        draftActionButton(enabled: undoEnabled, minWidth: minUndoRedoWidth, equalWidth: equalWidth, action: onUndo) {
+            Text("回退")
+        }
+        draftActionButton(enabled: redoEnabled, minWidth: minUndoRedoWidth, equalWidth: equalWidth, action: onRedo) {
+            Text("前进")
+        }
+    }
+
+    @ViewBuilder
+    private func draftActionButton(
+        enabled: Bool,
+        minWidth: CGFloat?,
+        equalWidth: Bool,
+        action: @escaping () -> Void,
+        label: () -> Text
+    ) -> some View {
+        Button(action: action) {
+            label()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(minWidth: minWidth, maxWidth: equalWidth ? .infinity : nil)
+        }
+        .fixedSize(horizontal: !equalWidth, vertical: false)
+        .disabled(!enabled)
     }
 }
 #endif

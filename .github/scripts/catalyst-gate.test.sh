@@ -679,15 +679,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `TrainingLayoutMetricsTests`（+3）、`DrawingTapHitShieldTests`（+1 UIKit）、`PeriodSwipeFeelConfigTests`（+5）、`PeriodSwipeTransitionLayoutTests`（+2）、`GestureClassifiersTests`（+2）、`TrainingEnginePeriodPaneTests`（+1）、`PeriodSwipeTransitionUIKitTests`（+8 UIKit：5 套预设 / 速度倍率 / 阻尼弹簧 / 微视差 / 实时拖拽 / 4 种布局与快切打断 / 触觉门控 / 实验室 Form），实得 2833 / uikit 219。pass-main-current.log 与 all-passed.tests.json 已用本轮真冷 Mac Catalyst 构建同步重裁。
 #   【轨道 D · D1.6.2 补充打磨：防闪屏 + 文华1:1中途触发切周期 + 左右横滑惯性对比 + 单一图表触觉总开关】total 2833→2840（+7），uikit 219→222（+3）：
 #   新增 `PeriodSwipeFeelConfigTests`（+1）、`GestureClassifiersTests`（+1）、`TrainingEngineBounceWiringTests`（+2）、`PeriodSwipeTransitionUIKitTests`（+3 UIKit：浅深色 systemBackground 防闪屏、文华1:1 中途触发不重发、左右撞边统一触觉总开关），实得 2840 / uikit 222。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
-#   【轨道 D · D2a iPad 大屏全应用响应式适配 + Apple Pencil 全手势 + 外接键盘快捷键】total 2840→2861（+21），uikit 222→225（+3）：
-#   新增 `AppOrientationPolicyTests`（+3）、`AdaptiveLayoutPolicyTests`（+7）、`SubChartCapacityPolicyTests`（+1 host +1 UIKit）、`TrainingLayoutMetricsTests`（+4）、`ChartPencilGesturePolicyTests`（+4 host +2 UIKit）、`TrainingKeyboardShortcutPolicyTests`（+7），实得 2861 / uikit 225（注：21 净增含既有宿主机/Catalyst 分流对齐）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【轨道 D · D2a iPad 大屏全应用响应式适配 + Apple Pencil 全手势 + 外接键盘快捷键 + 真机体验精修】total 2840→2864（+24），uikit 222→226（+4）：
+#   新增 `AppOrientationPolicyTests`、`AdaptiveLayoutPolicyTests`（含防重入显示模式状态机与 detent 判定）、`SubChartCapacityPolicyTests`、`TrainingLayoutMetricsTests`、`ChartPencilGesturePolicyTests`、`TrainingKeyboardShortcutPolicyTests`、`DrawingNodeGeometryTests`（iPad 20pt 边缘节点命中）与 `DrawingBottomBarHeightTests`（+1 UIKit：iPad 对称底栏 43pt 等高），实得 2864 / uikit 226。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2861" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 225 / total 2861）→ GATE PASS 且回显 2861 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2864" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 226 / total 2864）→ GATE PASS 且回显 2864 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2861，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2864，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

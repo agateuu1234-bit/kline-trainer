@@ -25,6 +25,15 @@ public enum DrawingNodeGeometry {
     /// D124：节点**命中**半径（pt）。与线的命中容差（8pt，`HorizontalLineTool.swift:24`）**各自一份** ——
     /// 两者量纲不同：线是一维带宽，节点是二维圆盘。11 ≥ 8 保证「节点附近凡线命中的点、节点也命中」。
     public static let hitRadius: CGFloat = 11
+    /// iPad/桌面端放大手指/Pencil 命中半径（含贴近右缘最后一根 K 线的节点）。
+    public static let padHitRadius: CGFloat = 20
+
+    public static func hitRadius(for deviceFamily: AppDeviceFamily) -> CGFloat {
+        switch deviceFamily {
+        case .phone: hitRadius
+        case .padOrDesktop: padHitRadius
+        }
+    }
 
     /// D122 / P3：本构建**画得出节点**的工具表（9 个含 `.text`）。
     /// 与 `toolsWithoutNodes`（`.cycle`, `.fib`）构成对 `DrawingToolType.implemented`（11 个）的互斥完备分区（由 `nodeTableIsSetEquality` 钉死）。
@@ -146,7 +155,8 @@ public enum DrawingNodeGeometry {
     /// 返回值是该锚点在 `drawing.anchors` 里的**原下标**（⛔ 不是筛选后数组的位置）。
     /// ⚠️ 本片只提供本函数，**不接任何手势**；第 3 片接拖动时必须自己定「先问节点还是先问线」（Q19）。
     public static func hitTestNode(point: CGPoint, drawing: DrawingObject, mapper: CoordinateMapper,
-                                   isVisible: Bool, maxAnchors: Int) -> Int? {
+                                   isVisible: Bool, maxAnchors: Int,
+                                   hitRadius: CGFloat = DrawingNodeGeometry.hitRadius) -> Int? {
         // ⛔ `maxAnchors` 必须**原样透传**给 `marks` —— 写死任何常数都会让命中集合与渲染集合分叉（D131）
         let visible: [(index: Int, at: CGPoint)] = marks(for: drawing, mapper: mapper,
                                                          isVisible: isVisible, maxAnchors: maxAnchors)
