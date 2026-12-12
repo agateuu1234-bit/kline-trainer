@@ -919,8 +919,20 @@ struct DrawingLoupeIntegrationTests {
 
         let (engine, coord, view, mapper) = Self.makeRig(drawing: polyline, mode: .select, snapEnabled: true)
         var touchNotifyCount = 0
-        coord.onDrawingTouchPoint = { _, _, _ in
+        var lastPanelSize: CGSize?
+        var simulatedSinglePanePosition: DrawingStylePanelPosition = .bottom
+        coord.onDrawingTouchPoint = { touchPanel, point, panelSize in
             touchNotifyCount += 1
+            lastPanelSize = panelSize
+            simulatedSinglePanePosition = DrawingStylePanelLayout.resolvedVerticalDockPosition(
+                drawingModeActive: engine.drawingSession.drawingModeActive,
+                panel: touchPanel,
+                touchYInPanel: point.y,
+                panelHeight: panelSize.height,
+                paneMode: .single(touchPanel),
+                dualPaneAxis: .vertical,
+                currentPosition: simulatedSinglePanePosition
+            )
             // Simulate TrainingView flipping style panel position and entering .pending before SwiftUI re-layout.
             engine.drawingSession.setStylePanelVisible(true)
         }
@@ -934,6 +946,7 @@ struct DrawingLoupeIntegrationTests {
             coord.arbiterForTesting.onSingleTouchDown?(p2)
             view.onTouchDown?(p2)
             #expect(touchNotifyCount == 0, "Touch-down must stay read-only and never trigger auto-dodge .pending")
+            #expect(simulatedSinglePanePosition == .bottom)
             #expect(coord.acceptNodeDragCandidateForTesting())
 
             coord.handleNodeDragForTesting(translation: .zero, phase: .began)
@@ -945,6 +958,16 @@ struct DrawingLoupeIntegrationTests {
 
             coord.handleNodeDragForTesting(translation: translation, phase: .ended)
             #expect(touchNotifyCount == 1, "Completed drag notifies auto-dodge once after commit")
+            #expect(lastPanelSize == view.bounds.size)
+
+            // Post-commit tap in the lower half of the main plot moves single-pane position .bottom -> .top.
+            engine.drawingSession.setShield(.unshielded, panel: .upper)
+            let lowerHalfY = mapper.viewport.mainChartFrame.maxY - 2
+            #expect(lowerHalfY > view.bounds.height * 0.5 + 24)
+            #expect(lowerHalfY <= mapper.viewport.mainChartFrame.maxY)
+            coord.handleDrawingTapForTesting(at: CGPoint(x: mapper.indexToX(a0Idx), y: lowerHalfY))
+            #expect(touchNotifyCount == 2)
+            #expect(simulatedSinglePanePosition == .top)
         }
 
         #expect(engine.drawingSession.nodeDragOwner == nil)

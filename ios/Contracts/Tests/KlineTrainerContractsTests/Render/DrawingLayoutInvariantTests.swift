@@ -143,6 +143,16 @@ struct DrawingLayoutInvariantTests {
         #expect(top == training,     "切到上半区改变了图表容器尺寸 → 面板在挤压 K 线，不是 overlay")
     }
 
+    @Test("R1 单屏竖屏布局不变量：.top（含让出 SinglePanePeriodBar 间距）与 .bottom 不改变 chartPanels 容器尺寸")
+    @MainActor
+    func singlePanePortraitChartFrameIdenticalAcrossDrawingAndTopClearanceStates() throws {
+        let training = try chartFrame(isDrawing: false, expanded: false, singlePane: .upper)
+        let bottom = try chartFrame(isDrawing: true, expanded: true, position: .bottom, singlePane: .upper)
+        let top = try chartFrame(isDrawing: true, expanded: true, position: .top, singlePane: .upper)
+        #expect(bottom == training)
+        #expect(top == training)
+    }
+
     @Test("P3 文字工具与输入条布局不变量：.text 样式面板展开与输入条显示态 chartPanels 容器 frame 与训练态逐像素相等")
     @MainActor
     func chartFrameIdenticalDuringTextStylePanelAndTextInputBar() throws {

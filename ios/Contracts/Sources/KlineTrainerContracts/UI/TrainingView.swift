@@ -200,13 +200,13 @@ public struct TrainingView: View {
         windowBottomSafeArea = AppOrientationController.currentWindowBottomSafeAreaInset()
     }
 
-    private func handleLandscapeDrawingTouch(panel: PanelId, at point: CGPoint, panelWidth: CGFloat) {
+    private func handleLandscapeDrawingTouch(panel: PanelId, at point: CGPoint, panelSize: CGSize) {
         let nextSide = DrawingStylePanelLayout.resolvedLandscapeDockSide(
             isCompactLandscape: layoutConfig.isCompactLandscape,
             drawingModeActive: engine.drawingSession.drawingModeActive,
             panel: panel,
             touchXInPanel: point.x,
-            panelWidth: panelWidth,
+            panelWidth: panelSize.width,
             containerWidth: landscapePanelsContainerWidth,
             paneMode: engine.paneMode,
             dualPaneAxis: layoutConfig.dualPaneAxis,
@@ -217,10 +217,11 @@ public struct TrainingView: View {
             landscapeStylePanelSide = nextSide
         }
 
-        let nextPosition = DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
-            deviceFamily: AppOrientationController.currentDeviceFamily,
+        let nextPosition = DrawingStylePanelLayout.resolvedVerticalDockPosition(
             drawingModeActive: engine.drawingSession.drawingModeActive,
             panel: panel,
+            touchYInPanel: point.y,
+            panelHeight: panelSize.height,
             paneMode: engine.paneMode,
             dualPaneAxis: layoutConfig.dualPaneAxis,
             currentPosition: stylePanelPosition
@@ -1202,8 +1203,8 @@ public struct TrainingView: View {
                            onTogglePane: { handleTogglePane(for: id) },
                            periodSwipeController: periodSwipeController,
                            dualPaneAxis: layoutConfig.dualPaneAxis,
-                           onDrawingTouchPoint: { touchPanel, point, panelWidth in
-                               handleLandscapeDrawingTouch(panel: touchPanel, at: point, panelWidth: panelWidth)
+                           onDrawingTouchPoint: { touchPanel, point, panelSize in
+                               handleLandscapeDrawingTouch(panel: touchPanel, at: point, panelSize: panelSize)
                            })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
@@ -1542,6 +1543,10 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         )
     }
 
+    private var singlePaneTopClearance: CGFloat {
+        (!usesHorizontalSideDock && stylePanelPosition == .top && engine.paneMode != .dual) ? singlePanePeriodBarHeight : 0
+    }
+
     @ViewBuilder
     private var stylePanelCard: some View {
         DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
@@ -1579,6 +1584,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             // 离屏边距加在测量之后 → 只影响面板摆放位置，不进盾（无看不见的死条）。
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
+            .padding(.top, singlePaneTopClearance)
             .padding(.leading, horizontalLeadingInset)
             .padding(.trailing, horizontalTrailingInset)
             .animation(usesHorizontalSideDock ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)

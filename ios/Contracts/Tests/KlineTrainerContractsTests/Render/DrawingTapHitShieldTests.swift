@@ -1347,5 +1347,96 @@ extension DrawingTapHitShieldTests {
         #expect(textShield.maxY <= 420.5)
         #expect(textShield.height >= 35)
     }
+
+    @Test("R1 单屏竖屏自动避让 .bottom ⇄ .top 清除对侧残盾且顶部停靠让出 SinglePanePeriodBar 高度")
+    @MainActor
+    func singlePanePortraitAutoDodgeAndTopClearanceShieldMatchesVisibleCard() throws {
+        // 1. Single-pane .upper (.bottom <-> .top) with self-consistent test fixture bar height = 36
+        //    (production uses SinglePanePeriodBarMetrics.height: 30 portrait / 24 compactLandscape).
+        let (handle, singleEngine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 560)
+        )
+        _ = singleEngine.togglePaneMode(for: .upper)
+        let fixtureBarHeight: CGFloat = 36
+
+        func makeSingleContainer(position: DrawingStylePanelPosition) -> some View {
+            ChartPanelsContainer(
+                engine: singleEngine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .phone,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                singlePanePeriodBarHeight: fixtureBarHeight,
+                upperPanel: { Color.clear.frame(width: 390, height: 524) },
+                lowerPanel: { Color.clear.frame(width: 390, height: 524) }
+            )
+            .frame(width: 390, height: 560)
+        }
+
+        renderAndConverge(makeSingleContainer(position: .bottom))
+        let bottomShield = try #require(shieldRectOf(singleEngine, 0))
+        #expect(bottomShield.maxY >= 500 && bottomShield.minY > 240)
+
+        var lastPanelSize: CGSize?
+        handle.coordinator.onDrawingTouchPoint = { _, _, size in
+            lastPanelSize = size
+        }
+        handle.handleDrawingTapForTesting(at: leftmostMainChartPoint(handle))
+        #expect(lastPanelSize == CGSize(width: 390, height: 560))
+
+        renderAndConverge(makeSingleContainer(position: .top))
+        let topShield = try #require(shieldRectOf(singleEngine, 0))
+        // `upperPanel` starts at y = fixtureBarHeight (36) in `"chart"` coords, so clearing `SinglePanePeriodBar`
+        // + 8pt vertical margin places the card at y = 44 in `"chart"` => `minY == 8` inside `upperPanel` with zero clipping.
+        #expect(abs(topShield.minY - 8.0) <= 1.0,
+                "Top-docked single-pane shield must sit 8pt below upperPanel top (clearing 36pt bar), got \(topShield.minY)")
+        #expect(abs(topShield.height - bottomShield.height) <= 1.0,
+                "Cleared top card must not overlap/clip behind SinglePanePeriodBar (top=\(topShield.height) vs bottom=\(bottomShield.height))")
+        // Previous bottom area must no longer be shielded when panel flipped to .top.
+        #expect(!topShield.contains(CGPoint(x: 195, y: 500)))
+
+        // 2. iPhone portrait dual-pane (.vertical) flip .bottom <-> .top clears opposite pane to .unshielded.
+        let (_, phoneDualEngine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 280)
+        )
+        func makePhoneDualContainer(position: DrawingStylePanelPosition) -> some View {
+            ChartPanelsContainer(
+                engine: phoneDualEngine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .phone,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                upperPanel: { Color.clear.frame(width: 390, height: 280) },
+                lowerPanel: { Color.clear.frame(width: 390, height: 280) }
+            )
+            .frame(width: 390, height: 561)
+        }
+
+        renderAndConverge(makePhoneDualContainer(position: .bottom))
+        #expect(phoneDualEngine.drawingSession.shield[0] == .unshielded)
+        #expect(shieldRectOf(phoneDualEngine, 1) != nil)
+
+        renderAndConverge(makePhoneDualContainer(position: .top))
+        #expect(phoneDualEngine.drawingSession.shield[1] == .unshielded)
+        #expect(shieldRectOf(phoneDualEngine, 0) != nil)
+    }
 }
 #endif

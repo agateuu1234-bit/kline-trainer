@@ -24,7 +24,7 @@ public struct ChartContainerView: UIViewRepresentable {
     private let onActivatePanel: (() -> Void)?
     private let periodSwipeController: PeriodSwipeTransitionController?
     private let dualPaneAxis: DualPaneLayoutAxis
-    private let onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)?
+    private let onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -47,7 +47,7 @@ public struct ChartContainerView: UIViewRepresentable {
          onActivatePanel: (() -> Void)? = nil,
          periodSwipeController: PeriodSwipeTransitionController? = nil,
          dualPaneAxis: DualPaneLayoutAxis = .vertical,
-         onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)? = nil) {
+         onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
@@ -117,7 +117,7 @@ public struct ChartContainerView: UIViewRepresentable {
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
         var dualPaneAxis: DualPaneLayoutAxis = .vertical
-        var onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)?
+        var onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)?
         weak var periodSwipeController: PeriodSwipeTransitionController?
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
@@ -190,7 +190,7 @@ public struct ChartContainerView: UIViewRepresentable {
                   onActivatePanel: (() -> Void)? = nil,
                   periodSwipeController: PeriodSwipeTransitionController? = nil,
                   dualPaneAxis: DualPaneLayoutAxis = .vertical,
-                  onDrawingTouchPoint: ((PanelId, CGPoint, CGFloat) -> Void)? = nil) {
+                  onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
@@ -735,6 +735,7 @@ public struct ChartContainerView: UIViewRepresentable {
             guard let engine,
                   let view,
                   view.bounds.width > 0,
+                  view.bounds.height > 0,
                   engine.drawingSession.drawingModeActive else { return }
             let session = engine.drawingSession
             let panelIndex = (panel == .upper) ? 0 : 1
@@ -747,7 +748,7 @@ public struct ChartContainerView: UIViewRepresentable {
                inputShield.contains(point) {
                 return
             }
-            onDrawingTouchPoint?(panel, point, view.bounds.width)
+            onDrawingTouchPoint?(panel, point, view.bounds.size)
         }
 
         private func handleDrawingTap(at point: CGPoint) {
