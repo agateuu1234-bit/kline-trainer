@@ -24,8 +24,7 @@ public struct ChartContainerView: UIViewRepresentable {
     private let onActivatePanel: (() -> Void)?
     private let periodSwipeController: PeriodSwipeTransitionController?
     private let dualPaneAxis: DualPaneLayoutAxis
-    private let onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)?
-    private let onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)?
+    private let drawingCallbacks: ChartDrawingInteractionCallbacks
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -38,8 +37,7 @@ public struct ChartContainerView: UIViewRepresentable {
         self.onActivatePanel = nil
         self.periodSwipeController = nil
         self.dualPaneAxis = .vertical
-        self.onDrawingTouchPoint = nil
-        self.onRequestPeriodSwitch = nil
+        self.drawingCallbacks = ChartDrawingInteractionCallbacks()
     }
 
     init(panel: PanelId, engine: TrainingEngine,
@@ -49,8 +47,7 @@ public struct ChartContainerView: UIViewRepresentable {
          onActivatePanel: (() -> Void)? = nil,
          periodSwipeController: PeriodSwipeTransitionController? = nil,
          dualPaneAxis: DualPaneLayoutAxis = .vertical,
-         onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil,
-         onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)? = nil) {
+         drawingCallbacks: ChartDrawingInteractionCallbacks = .init()) {
         self.panel = panel
         self._engine = Bindable(wrappedValue: engine)
         self._crosshairOwner = crosshairOwner
@@ -59,8 +56,7 @@ public struct ChartContainerView: UIViewRepresentable {
         self.onActivatePanel = onActivatePanel
         self.periodSwipeController = periodSwipeController
         self.dualPaneAxis = dualPaneAxis
-        self.onDrawingTouchPoint = onDrawingTouchPoint
-        self.onRequestPeriodSwitch = onRequestPeriodSwitch
+        self.drawingCallbacks = drawingCallbacks
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
@@ -82,8 +78,7 @@ public struct ChartContainerView: UIViewRepresentable {
                                  onActivatePanel: onActivatePanel,
                                  periodSwipeController: periodSwipeController,
                                  dualPaneAxis: dualPaneAxis,
-                                 onDrawingTouchPoint: onDrawingTouchPoint,
-                                 onRequestPeriodSwitch: onRequestPeriodSwitch)
+                                 drawingCallbacks: drawingCallbacks)
         // codex R3-F1：observation 路径与 layout 路径共用同一带 guard 的 rebuild helper（消除无效 bounds
         // guard 在两路径漂移；SwiftUI 在视图瞬态零尺寸期触发 updateUIView 也不会 clamp offset 吞滚动位置）。
         context.coordinator.rebuildRenderState(bounds: view.bounds)
@@ -196,8 +191,7 @@ public struct ChartContainerView: UIViewRepresentable {
                   onActivatePanel: (() -> Void)? = nil,
                   periodSwipeController: PeriodSwipeTransitionController? = nil,
                   dualPaneAxis: DualPaneLayoutAxis = .vertical,
-                  onDrawingTouchPoint: ((PanelId, CGPoint, CGSize) -> Void)? = nil,
-                  onRequestPeriodSwitch: ((PeriodDirection, SwipeDirection?, CGFloat) -> Bool)? = nil) {
+                  drawingCallbacks: ChartDrawingInteractionCallbacks = .init()) {
             syncDrawingTapBridge(panel: panel, bridge: drawingTapBridge)
             syncPeriodSwipeProvider(panel: panel, view: view, controller: periodSwipeController)
             self.panel = panel
@@ -215,8 +209,8 @@ public struct ChartContainerView: UIViewRepresentable {
             self.onTogglePane = onTogglePane
             self.onActivatePanel = onActivatePanel
             self.dualPaneAxis = dualPaneAxis
-            self.onDrawingTouchPoint = onDrawingTouchPoint
-            self.onRequestPeriodSwitch = onRequestPeriodSwitch
+            self.onDrawingTouchPoint = drawingCallbacks.onDrawingTouchPoint
+            self.onRequestPeriodSwitch = drawingCallbacks.onRequestPeriodSwitch
             view.panel = panel                                    // Wave 3 13c-R1：draw 区间归属上/下
             view.showsFusedTopBar = (topBarStyle == .fusedLeadingPeriodTrailingToggle)
             view.showsLegacyPeriodBadge = (topBarStyle == .legacyTrailingPeriod)
@@ -247,64 +241,83 @@ public struct ChartContainerView: UIViewRepresentable {
 
         /// attach-once（C7 R6 幂等）：makeUIView 调一次；路由 5 类回调进 engine。
         func attach(to view: UIView) {
-            self.view = view as? KLineView
-            self.view?.panel = panel                              // Wave 3 13c-R1：首帧前初值（sync 后续刷新）
+            let klineView = view as? KLineView
+            self.view = klineView
+            klineView?.panel = panel                              // Wave 3 13c-R1：首帧前初值（sync 后续刷新）
             // Wave 3 修 #2：layout 拿到有效 bounds 时用当前 engine 重算 renderState。
             // 静态 engine（Review：tick 冻结无 observation 触发 updateUIView）首帧零 bounds → .empty 后永不重算致空白；
             // 本回调补此路径（attach-once，闭包读 self.engine/self.panel，sync 后续刷新引用故恒为当前值）。
-            self.view?.onBoundsChange = { [weak self] bounds in
+            klineView?.onBoundsChange = { [weak self] bounds in
                 self?.rebuildRenderState(bounds: bounds)
             }
+            wirePanAndPinchCallbacks()
+            wireVerticalPeriodCallbacks()
+            wireCrosshairCallbacks()
+            wireLegendCallbacks()
+            wireDrawingAndTapCallbacks(on: klineView)
+            arbiter.attach(to: view)
+        }
+
+        private func wirePanAndPinchCallbacks() {
             arbiter.onPan = { [weak self] deltaX, velocityX, phase in
-                guard let self, let engine = self.engine, let view = self.view else { return }
-                switch phase {
-                case .began:
-                    self.periodSwipeController?.cancelTransition()
-                    engine.beginPan(panel: self.panel)
-                case .changed:   // R1b-wire：传 view.bounds，engine 内部算边界 + drag full-clamp（D1）
-                    engine.applyPanOffset(deltaPixels: deltaX, renderBounds: view.bounds, panel: self.panel)
-                case .ended:     // R1b-wire：传 view.bounds，engine 内部算边界 + 机制 A 速度方向分派
-                    engine.endPan(velocity: velocityX, renderBounds: view.bounds, panel: self.panel)
-                case .cancelled: engine.cancelPan(panel: self.panel)
-                }
+                self?.handlePanPhase(deltaX: deltaX, velocityX: velocityX, phase: phase)
             }
+            arbiter.onPinch = { [weak self] scale, focus, phase in
+                guard let self, let engine = self.engine else { return }
+                if phase == .began {
+                    self.periodSwipeController?.cancelTransition()
+                }
+                engine.applyPinch(scale: scale, focusX: focus.x, phase: phase, panel: self.panel)
+            }
+        }
+
+        private func handlePanPhase(deltaX: CGFloat, velocityX: CGFloat, phase: GesturePhase) {
+            guard let engine, let view else { return }
+            switch phase {
+            case .began:
+                periodSwipeController?.cancelTransition()
+                engine.beginPan(panel: panel)
+            case .changed:   // R1b-wire：传 view.bounds，engine 内部算边界 + drag full-clamp（D1）
+                engine.applyPanOffset(deltaPixels: deltaX, renderBounds: view.bounds, panel: panel)
+            case .ended:     // R1b-wire：传 view.bounds，engine 内部算边界 + 机制 A 速度方向分派
+                engine.endPan(velocity: velocityX, renderBounds: view.bounds, panel: panel)
+            case .cancelled:
+                engine.cancelPan(panel: panel)
+            }
+        }
+
+        private func wireVerticalPeriodCallbacks() {
             arbiter.verticalPeriodSwipePolicyProvider = { [weak self] in
                 guard let self, let engine = self.engine else { return .standard }
                 return self.isDrawing(engine: engine) ? .guarded : .standard
             }
             // RFC-C：two-finger 不再切周期（改单指竖滑）——不接 onTwoFingerSwipe。
             arbiter.onVerticalSwipe = { [weak self] swipe in
-                guard let self, let engine = self.engine else { return }
-                let dir = periodDirection(for: swipe)
-                let velocityY = self.arbiter.lastVerticalSwipeVelocityY
-                if self.onRequestPeriodSwitch?(dir, swipe, velocityY) == true {
-                    return
-                }
-                if let controller = self.periodSwipeController {
-                    controller.performAnimatedSwitch(
-                        swipe: swipe,
-                        engine: engine,
-                        velocityY: velocityY
-                    )
-                } else {
-                    engine.switchPeriodCombo(direction: dir)
-                }
+                self?.handleVerticalPeriodSwipe(swipe)
             }
             arbiter.onVerticalDrag = { [weak self] emission in
                 guard let self, let engine = self.engine else { return }
                 self.periodSwipeController?.handleVerticalDragEmission(emission, engine: engine)
             }
+        }
+
+        private func handleVerticalPeriodSwipe(_ swipe: SwipeDirection) {
+            guard let engine else { return }
+            let dir = periodDirection(for: swipe)
+            let velocityY = arbiter.lastVerticalSwipeVelocityY
+            if onRequestPeriodSwitch?(dir, swipe, velocityY) == true {
+                return
+            }
+            if let periodSwipeController {
+                periodSwipeController.performAnimatedSwitch(swipe: swipe, engine: engine, velocityY: velocityY)
+            } else {
+                engine.switchPeriodCombo(direction: dir)
+            }
+        }
+
+        private func wireCrosshairCallbacks() {
             arbiter.onLongPress = { [weak self] location, phase in
-                guard let self else { return }
-                switch phase {
-                case .began:
-                    guard let engine = self.engine, !self.isDrawing(engine: engine) else { return }
-                    self.enterCrosshair(at: location)            // drawing 优先：drawing 时不进光标
-                case .changed:
-                    if self.crosshairActive { self.moveCrosshair(to: location) }
-                case .ended, .cancelled:
-                    break                                         // 黏滞：松手保留，不清
-                }
+                self?.handleLongPress(location: location, phase: phase)
             }
             arbiter.onCrosshairMove = { [weak self] location in
                 guard let self, self.crosshairActive else { return }
@@ -319,19 +332,30 @@ public struct ChartContainerView: UIViewRepresentable {
                 // crosshairMode 已 false 但 lastSyncedOwner 仍==自己，若不排除会把首个画线 tap 误判成退光标吞掉。
                 return CrosshairTapResolver.remoteOwnerPresent(syncedOwner: self.lastSyncedOwner, panel: self.panel)
             }
-            arbiter.onPinch = { [weak self] scale, focus, phase in
-                guard let self, let engine = self.engine else { return }
-                if phase == .began {
-                    self.periodSwipeController?.cancelTransition()
-                }
-                engine.applyPinch(scale: scale, focusX: focus.x, phase: phase, panel: self.panel)
+        }
+
+        private func handleLongPress(location: CGPoint, phase: GesturePhase) {
+            switch phase {
+            case .began:
+                guard let engine, !isDrawing(engine: engine) else { return }
+                enterCrosshair(at: location)                     // drawing 优先：drawing 时不进光标
+            case .changed:
+                if crosshairActive { moveCrosshair(to: location) }
+            case .ended, .cancelled:
+                break                                            // 黏滞：松手保留，不清
             }
+        }
+
+        private func wireLegendCallbacks() {
             arbiter.onHandleLegendTap = { [weak self] point in
                 self?.handleLegendTap(at: point, in: self?.view) ?? false
             }
             arbiter.onHandleLegendPan = { [weak self] point, deltaX, phase in
                 self?.handleLegendPan(at: point, deltaX: deltaX, phase: phase, in: self?.view) ?? false
             }
+        }
+
+        private func wireDrawingAndTapCallbacks(on klineView: KLineView?) {
             arbiter.onTap = { [weak self] point in
                 self?.handleDrawingTap(at: point)
             }
@@ -341,7 +365,7 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onChartTap = { [weak self] point in
                 self?.handleNonDrawingChartTap(at: point)
             }
-            self.view?.onTouchDown = { [weak self] point in
+            klineView?.onTouchDown = { [weak self] point in
                 self?.captureNodeDragCandidate(at: point)
             }
             self.view?.onMultiTouchBegan = { [weak self] in
@@ -359,7 +383,6 @@ public struct ChartContainerView: UIViewRepresentable {
             arbiter.onNodeDrag = { [weak self] translation, phase in
                 self?.handleNodeDrag(translation: translation, phase: phase)
             }
-            arbiter.attach(to: view)
         }
 
         /// Wave 3 修 #2：bounds 依赖渲染的**唯一**入口——updateUIView（observation 驱动）与 KLineView.layoutSubviews
@@ -748,23 +771,25 @@ public struct ChartContainerView: UIViewRepresentable {
             }
         }
 
-        private func notifyDrawingTouchIfUnshielded(_ point: CGPoint) {
-            guard let engine,
-                  let view,
-                  view.bounds.width > 0,
-                  view.bounds.height > 0,
-                  engine.drawingSession.drawingModeActive else { return }
-            let session = engine.drawingSession
+        private func isPointShielded(_ point: CGPoint, in session: DrawingSession) -> Bool {
             let panelIndex = (panel == .upper) ? 0 : 1
             switch session.shield[panelIndex] ?? .unshielded {
             case .unshielded: break
-            case .pending: return
-            case .rect(let shield): if shield.contains(point) { return }
+            case .pending: return true
+            case .rect(let shield): if shield.contains(point) { return true }
             }
-            if let inputShield = session.textInputShields[panelIndex],
-               inputShield.contains(point) {
-                return
+            if let inputShield = session.textInputShields[panelIndex], inputShield.contains(point) {
+                return true
             }
+            return false
+        }
+
+        private func notifyDrawingTouchIfUnshielded(_ point: CGPoint) {
+            guard let engine,
+                  let view,
+                  !view.bounds.isEmpty,
+                  engine.drawingSession.drawingModeActive,
+                  !isPointShielded(point, in: engine.drawingSession) else { return }
             onDrawingTouchPoint?(panel, point, view.bounds.size)
         }
 

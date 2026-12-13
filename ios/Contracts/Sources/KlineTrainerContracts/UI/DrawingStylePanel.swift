@@ -23,7 +23,7 @@ struct DrawingStylePanel: View {
     var isHorizontalSideDocked: Bool = false
     var isVerticalMidlineDocked: Bool = false
     var isPadPortraitSideLocked: Bool = false
-    var onToggleHorizontalSide: (() -> Void)? = nil
+    var onToggleHorizontalSide: (() -> Void)?
     var compactLandscapeWidth: CGFloat? = nil
 
     @ViewBuilder

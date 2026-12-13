@@ -10,71 +10,6 @@ let verticalSwitchThreshold: CGFloat = 36
 let verticalFlickMinDistance: CGFloat = 16
 let verticalFlickVelocityThreshold: CGFloat = 420
 
-/// 单指竖滑切周期的策略配置（普通态 vs 受保护态；与业务模式完全解耦）。
-public struct VerticalPeriodSwipePolicy: Equatable, Sendable {
-    public let minVerticalDistance: CGFloat
-    public let verticalDominanceRatio: CGFloat
-    public let allowShortFlick: Bool
-    public let allowMidStrokeTrigger: Bool
-    public let allowInteractiveVerticalDrag: Bool
-
-    public init(
-        minVerticalDistance: CGFloat,
-        verticalDominanceRatio: CGFloat,
-        allowShortFlick: Bool,
-        allowMidStrokeTrigger: Bool,
-        allowInteractiveVerticalDrag: Bool
-    ) {
-        self.minVerticalDistance = minVerticalDistance
-        self.verticalDominanceRatio = verticalDominanceRatio
-        self.allowShortFlick = allowShortFlick
-        self.allowMidStrokeTrigger = allowMidStrokeTrigger
-        self.allowInteractiveVerticalDrag = allowInteractiveVerticalDrag
-    }
-
-    public static let standard = VerticalPeriodSwipePolicy(
-        minVerticalDistance: verticalSwitchThreshold,
-        verticalDominanceRatio: 0,
-        allowShortFlick: true,
-        allowMidStrokeTrigger: true,
-        allowInteractiveVerticalDrag: true
-    )
-
-    public static let guarded = VerticalPeriodSwipePolicy(
-        minVerticalDistance: 72,
-        verticalDominanceRatio: 1.8,
-        allowShortFlick: false,
-        allowMidStrokeTrigger: false,
-        allowInteractiveVerticalDrag: false
-    )
-}
-
-func shouldCommitVerticalPeriodSwipe(
-    translation: CGPoint,
-    velocityY: CGFloat,
-    policy: VerticalPeriodSwipePolicy = .standard
-) -> Bool {
-    guard translation.x.isFinite, translation.y.isFinite, velocityY.isFinite else { return false }
-    if policy.verticalDominanceRatio > 0 {
-        guard abs(translation.y) > abs(translation.x) * policy.verticalDominanceRatio else {
-            return false
-        }
-    }
-    if abs(translation.y) >= policy.minVerticalDistance { return true }
-    guard policy.allowShortFlick else { return false }
-    return abs(translation.y) >= verticalFlickMinDistance
-        && abs(velocityY) >= verticalFlickVelocityThreshold
-        && (translation.y * velocityY) > 0
-}
-
-func shouldCommitVerticalPeriodSwipe(translationY: CGFloat, velocityY: CGFloat) -> Bool {
-    shouldCommitVerticalPeriodSwipe(
-        translation: CGPoint(x: 0, y: translationY),
-        velocityY: velocityY,
-        policy: .standard
-    )
-}
-
 /// 手势生命周期相位（spec §C7）。映射自 UIGestureRecognizer.State，本类型跨平台。
 public enum GesturePhase: Equatable, Sendable {
     case began, changed, ended, cancelled
@@ -190,128 +125,45 @@ func singlePanStep(phase: GesturePhase,
                    lastTranslationX: CGFloat,
                    minThreshold: CGFloat = 8,
                    enableInteractiveVerticalDrag: Bool = false,
-                   enableMidStrokeVerticalSwipe: Bool = false,
-                   verticalSwipePolicy: VerticalPeriodSwipePolicy = .standard) -> SinglePanStep {
-    let effectiveInteractive = enableInteractiveVerticalDrag && verticalSwipePolicy.allowInteractiveVerticalDrag
-    let effectiveMidStroke = enableMidStrokeVerticalSwipe && verticalSwipePolicy.allowMidStrokeTrigger
-
-    func verticalStep(retainedTranslationX: CGFloat) -> SinglePanStep {
-        if effectiveInteractive {
-            return SinglePanStep(
-                emissions: [],
-                lifecycle: .verticalRejected,
-                lastTranslationX: retainedTranslationX,
-                periodSwipe: nil,
-                verticalDrag: .updated(translationY: cumulative.y, velocityY: velocityY)
-            )
-        }
-        if effectiveMidStroke,
-           cumulative.x.isFinite,
-           cumulative.y.isFinite,
-           (verticalSwipePolicy.verticalDominanceRatio <= 0 || abs(cumulative.y) > abs(cumulative.x) * verticalSwipePolicy.verticalDominanceRatio),
-           abs(cumulative.y) >= verticalSwipePolicy.minVerticalDistance {
-            let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
-            return SinglePanStep(
-                emissions: [],
-                lifecycle: .verticalCommitted,
-                lastTranslationX: retainedTranslationX,
-                periodSwipe: dir
-            )
-        }
-        return SinglePanStep(
-            emissions: [],
-            lifecycle: .verticalRejected,
-            lastTranslationX: retainedTranslationX,
-            periodSwipe: nil
+                   enableMidStrokeVerticalSwipe: Bool = false) -> SinglePanStep {
+    singlePanStep(
+        phase: phase,
+        kinematics: SinglePanKinematics(cumulative: cumulative, velocityX: velocityX, velocityY: velocityY),
+        lifecycle: lifecycle,
+        lastTranslationX: lastTranslationX,
+        minThreshold: minThreshold,
+        verticalOptions: SinglePanVerticalOptions(
+            enableInteractiveVerticalDrag: enableInteractiveVerticalDrag,
+            enableMidStrokeVerticalSwipe: enableMidStrokeVerticalSwipe
         )
-    }
+    )
+}
 
-    // 空闲态按当前累积分类（`.began` 与 idle `.changed` 共用）：水平→锁定+发 `.began`(panStarted)、基线设当前累积（deadzone 不计入）；
-    // 垂直→latch verticalRejected（或划中即发时直落 verticalCommitted）；ambiguous→保持 idle 等待。
-    func classifyFromIdle() -> SinglePanStep {
-        switch classifySingleFingerPan(translation: cumulative, minThreshold: minThreshold) {
-        case .horizontal:
-            return SinglePanStep(emissions: [SinglePanEmission(deltaX: 0, velocityX: velocityX, phase: .began)],
-                                 lifecycle: .horizontalActive, lastTranslationX: cumulative.x, periodSwipe: nil)
-        case .vertical:
-            return verticalStep(retainedTranslationX: 0)
-        case .ambiguous:
-            return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: 0, periodSwipe: nil)
-        }
-    }
+func singlePanStep(phase: GesturePhase,
+                   kinematics: SinglePanKinematics,
+                   lifecycle: SinglePanLifecycle,
+                   lastTranslationX: CGFloat,
+                   minThreshold: CGFloat = 8,
+                   verticalOptions: SinglePanVerticalOptions = .init()) -> SinglePanStep {
     switch phase {
     case .began:
-        // 复位 + 立即分类（R14 finding：UIKit `.began` 可能已带过阈值 translation，防 `.began`→`.ended` 直达漏 flick）
-        return classifyFromIdle()
+        return classifySinglePanFromIdle(kinematics: kinematics, minThreshold: minThreshold, options: verticalOptions)
     case .changed:
-        switch lifecycle {
-        case .horizontalActive:
-            let delta = panIncrement(current: cumulative.x, last: lastTranslationX)
-            // 零 delta（识别器重复回调 x 不变）→ 不发，避免下游 offsetApplied(0) 空 bump revision（R13 finding-1）
-            if delta == 0 {
-                return SinglePanStep(emissions: [], lifecycle: .horizontalActive, lastTranslationX: lastTranslationX, periodSwipe: nil)
-            }
-            return SinglePanStep(
-                emissions: [SinglePanEmission(deltaX: delta, velocityX: velocityX, phase: .changed)],
-                lifecycle: .horizontalActive, lastTranslationX: cumulative.x, periodSwipe: nil)
-        case .verticalRejected:
-            return verticalStep(retainedTranslationX: lastTranslationX)
-        case .verticalCommitted:
-            return SinglePanStep(
-                emissions: [],
-                lifecycle: .verticalCommitted,
-                lastTranslationX: lastTranslationX,
-                periodSwipe: nil
-            )
-        case .idle:
-            return classifyFromIdle()
-        }
+        return stepChangedSinglePan(
+            kinematics: kinematics,
+            lifecycle: lifecycle,
+            lastTranslationX: lastTranslationX,
+            minThreshold: minThreshold,
+            options: verticalOptions
+        )
     case .ended, .cancelled:
-        if lifecycle == .horizontalActive {
-            let residual = panIncrement(current: cumulative.x, last: lastTranslationX)
-            let v: CGFloat = phase == .ended ? velocityX : 0
-            var emissions: [SinglePanEmission] = []
-            if residual != 0 {   // 末段残量先补 offset（R7 finding-2），再发终止
-                emissions.append(SinglePanEmission(deltaX: residual, velocityX: v, phase: .changed))
-            }
-            emissions.append(SinglePanEmission(deltaX: 0, velocityX: v, phase: phase))
-            return SinglePanStep(emissions: emissions, lifecycle: .idle, lastTranslationX: cumulative.x, periodSwipe: nil)
-        }
-        if lifecycle == .verticalCommitted {
-            return SinglePanStep(
-                emissions: [],
-                lifecycle: .idle,
-                lastTranslationX: lastTranslationX,
-                periodSwipe: nil
-            )
-        }
-        // 竖直已锁定 + 正常结束 + 满足位移或同向轻拂速度阈值 → 单指竖滑切周期（一甩一档；.cancelled 不发）
-        if lifecycle == .verticalRejected {
-            if effectiveInteractive {
-                let dragEmission: VerticalDragEmission = (phase == .ended)
-                    ? .ended(translationY: cumulative.y, velocityY: velocityY)
-                    : .cancelled
-                return SinglePanStep(
-                    emissions: [],
-                    lifecycle: .idle,
-                    lastTranslationX: lastTranslationX,
-                    periodSwipe: nil,
-                    verticalDrag: dragEmission
-                )
-            }
-            if phase == .ended,
-               shouldCommitVerticalPeriodSwipe(translation: cumulative, velocityY: velocityY, policy: verticalSwipePolicy) {
-                let dir: SwipeDirection = cumulative.y < 0 ? .up : .down
-                return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: dir)
-            }
-            return SinglePanStep(
-                emissions: [],
-                lifecycle: .idle,
-                lastTranslationX: lastTranslationX,
-                periodSwipe: nil
-            )
-        }
-        return SinglePanStep(emissions: [], lifecycle: .idle, lastTranslationX: lastTranslationX, periodSwipe: nil)  // idle → 复位
+        return finishSinglePan(
+            phase: phase,
+            kinematics: kinematics,
+            lifecycle: lifecycle,
+            lastTranslationX: lastTranslationX,
+            options: verticalOptions
+        )
     }
 }
 

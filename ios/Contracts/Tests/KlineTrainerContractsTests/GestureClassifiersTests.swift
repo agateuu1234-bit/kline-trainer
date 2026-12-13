@@ -488,17 +488,23 @@ struct VerticalPeriodSwipePolicyTests {
             translation: CGPoint(x: 0, y: -16), velocityY: -420, policy: .standard
         ))
         let midStroke = singlePanStep(
-            phase: .changed, cumulative: CGPoint(x: 0, y: -38), velocityX: 0, velocityY: -200,
-            lifecycle: .verticalRejected, lastTranslationX: 0,
-            enableInteractiveVerticalDrag: false, enableMidStrokeVerticalSwipe: true,
-            verticalSwipePolicy: .standard
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -38), velocityX: 0, velocityY: -200),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: SinglePanVerticalOptions(
+                enableInteractiveVerticalDrag: false, enableMidStrokeVerticalSwipe: true, policy: .standard
+            )
         )
         #expect(midStroke.periodSwipe == .up)
         let interactive = singlePanStep(
-            phase: .changed, cumulative: CGPoint(x: 0, y: -38), velocityX: 0, velocityY: -200,
-            lifecycle: .verticalRejected, lastTranslationX: 0,
-            enableInteractiveVerticalDrag: true, enableMidStrokeVerticalSwipe: true,
-            verticalSwipePolicy: .standard
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -38), velocityX: 0, velocityY: -200),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: SinglePanVerticalOptions(
+                enableInteractiveVerticalDrag: true, enableMidStrokeVerticalSwipe: true, policy: .standard
+            )
         )
         #expect(interactive.verticalDrag == .updated(translationY: -38, velocityY: -200))
     }
@@ -515,49 +521,71 @@ struct VerticalPeriodSwipePolicyTests {
         #expect(!shouldCommitVerticalPeriodSwipe(
             translation: CGPoint(x: 0, y: -17), velocityY: -500, policy: .guarded
         ))
+        let guardedOptions = SinglePanVerticalOptions(policy: .guarded)
         // 56pt vertical drag < 72pt must NOT commit.
         let short56 = singlePanStep(
-            phase: .ended, cumulative: CGPoint(x: 0, y: -56), velocityX: 0, velocityY: -500,
-            lifecycle: .verticalRejected, lastTranslationX: 0, verticalSwipePolicy: .guarded
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -56), velocityX: 0, velocityY: -500),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
         )
         #expect(short56.periodSwipe == nil)
         // 80pt vertical with 50pt horizontal (80 <= 50 * 1.8 = 90) must NOT commit.
         let diagonalSuppressed = singlePanStep(
-            phase: .ended, cumulative: CGPoint(x: 50, y: -80), velocityX: 0, velocityY: -500,
-            lifecycle: .verticalRejected, lastTranslationX: 0, verticalSwipePolicy: .guarded
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 50, y: -80), velocityX: 0, velocityY: -500),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
         )
         #expect(diagonalSuppressed.periodSwipe == nil)
         // 80pt vertical with 30pt horizontal (80 > 54 and >= 72) commits on .ended.
         let dominantUp = singlePanStep(
-            phase: .ended, cumulative: CGPoint(x: 30, y: -80), velocityX: 0, velocityY: -300,
-            lifecycle: .verticalRejected, lastTranslationX: 0, verticalSwipePolicy: .guarded
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 30, y: -80), velocityX: 0, velocityY: -300),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
         )
         #expect(dominantUp.periodSwipe == .up)
         let dominantDown = singlePanStep(
-            phase: .ended, cumulative: CGPoint(x: -30, y: 80), velocityX: 0, velocityY: 300,
-            lifecycle: .verticalRejected, lastTranslationX: 0, verticalSwipePolicy: .guarded
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: -30, y: 80), velocityX: 0, velocityY: 300),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
         )
         #expect(dominantDown.periodSwipe == .down)
 
         // Mid-stroke and interactive drag stay suppressed even when user preferences enable them.
         let changedStep = singlePanStep(
-            phase: .changed, cumulative: CGPoint(x: 0, y: -90), velocityX: 0, velocityY: -600,
-            lifecycle: .verticalRejected, lastTranslationX: 0,
-            enableInteractiveVerticalDrag: true, enableMidStrokeVerticalSwipe: true,
-            verticalSwipePolicy: .guarded
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -90), velocityX: 0, velocityY: -600),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: SinglePanVerticalOptions(
+                enableInteractiveVerticalDrag: true, enableMidStrokeVerticalSwipe: true, policy: .guarded
+            )
         )
         #expect(changedStep.periodSwipe == nil)
         #expect(changedStep.verticalDrag == nil)
 
         // Horizontal pan remains 100% unblocked under .guarded.
         let horizBegan = singlePanStep(
-            phase: .began, cumulative: CGPoint(x: 30, y: 2), velocityX: 400,
-            lifecycle: .idle, lastTranslationX: 0, verticalSwipePolicy: .guarded
+            phase: .began,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 30, y: 2), velocityX: 400, velocityY: 0),
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
         )
         #expect(horizBegan.lifecycle == .horizontalActive)
         let horizChanged = singlePanStep(
-            phase: .changed, cumulative: CGPoint(x: 75, y: 4), velocityX: 450,
-            lifecycle: .horizontalActive, lastTranslationX: 30, verticalSwipePolicy: .guarded
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 75, y: 4), velocityX: 450, velocityY: 0),
+            lifecycle: .horizontalActive,
+            lastTranslationX: 30,
+            verticalOptions: guardedOptions
         )
         #expect(horizChanged.emissions == [SinglePanEmission(deltaX: 45, velocityX: 450, phase: .changed)])
 

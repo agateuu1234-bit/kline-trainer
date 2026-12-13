@@ -548,8 +548,12 @@ struct TrainingLayoutMetricsTests {
                 paneMode: .dual, dualPaneAxis: .vertical, currentPosition: .bottom
             ) == .top)
             #expect(DrawingStylePanelLayout.resolvedVerticalDockPosition(
-                drawingModeActive: true, panel: .lower, touchYInPanel: 100, panelHeight: 400,
-                paneMode: .dual, dualPaneAxis: .vertical, currentPosition: .bottom
+                drawingModeActive: true,
+                touch: VerticalDockTouchContext(
+                    panel: .lower, touchYInPanel: 100, panelHeight: 400,
+                    paneMode: .dual, dualPaneAxis: .vertical
+                ),
+                currentPosition: .bottom
             ) == .top)
         }
 
@@ -570,12 +574,20 @@ struct TrainingLayoutMetricsTests {
             touchYInPanel: 100, panelHeight: 0, currentPosition: .bottom
         ) == .bottom)
         #expect(DrawingStylePanelLayout.resolvedVerticalDockPosition(
-            drawingModeActive: true, panel: .upper, touchYInPanel: 450, panelHeight: 600,
-            paneMode: .single(.upper), dualPaneAxis: .vertical, currentPosition: .bottom
+            drawingModeActive: true,
+            touch: VerticalDockTouchContext(
+                panel: .upper, touchYInPanel: 450, panelHeight: 600,
+                paneMode: .single(.upper), dualPaneAxis: .vertical
+            ),
+            currentPosition: .bottom
         ) == .top)
         #expect(DrawingStylePanelLayout.resolvedVerticalDockPosition(
-            drawingModeActive: false, panel: .upper, touchYInPanel: 450, panelHeight: 600,
-            paneMode: .single(.upper), dualPaneAxis: .vertical, currentPosition: .bottom
+            drawingModeActive: false,
+            touch: VerticalDockTouchContext(
+                panel: .upper, touchYInPanel: 450, panelHeight: 600,
+                paneMode: .single(.upper), dualPaneAxis: .vertical
+            ),
+            currentPosition: .bottom
         ) == .bottom)
 
         // Unified loupe suppression: active across phone & pad, portrait & landscape, dual & single

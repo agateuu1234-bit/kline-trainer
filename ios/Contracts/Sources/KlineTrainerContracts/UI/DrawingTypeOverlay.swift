@@ -24,46 +24,58 @@ struct DrawingTypeOverlay: View {
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
     var isCompactLandscape: Bool = false
     var isHorizontalSideDocked: Bool = false
-    var onToggleHorizontalSide: (() -> Void)? = nil
+    var onToggleHorizontalSide: (() -> Void)?
 
     private var usesHorizontalSideDock: Bool {
         isCompactLandscape || isHorizontalSideDocked
     }
 
+    private var rowSpacing: CGFloat { isCompactLandscape ? 4 : 6 }
+    private var itemSpacing: CGFloat { isCompactLandscape ? 5 : 8 }
+
     static let row1Tools: [DrawingToolType] = [.horizontal, .trend, .channel, .rect, .polyline, .golden]
     static let row2Tools: [DrawingToolType] = [.wave, .cycle, .fib, .timeRuler, .text]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isCompactLandscape ? 4 : 6) {
-            HStack(spacing: isCompactLandscape ? 5 : 8) {
+        VStack(alignment: .leading, spacing: rowSpacing) {
+            HStack(spacing: itemSpacing) {
                 ForEach(Self.row1Tools, id: \.self) { toolButton($0) }
             }
-            HStack(spacing: isCompactLandscape ? 5 : 8) {
+            HStack(spacing: itemSpacing) {
                 ForEach(Self.row2Tools, id: \.self) { toolButton($0) }
                 if isCompactLandscape {
                     Spacer(minLength: 4)
                 } else {
                     Spacer()
                 }
-                if let onToggleHorizontalSide, !usesHorizontalSideDock {
-                    Button(action: onToggleHorizontalSide) {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .frame(width: 30, height: 32)
-                            .foregroundStyle(Color.secondary)
-                    }
-                    .accessibilityLabel("切换面板左右位置")
-                }
-                Button(action: onTogglePosition) {
-                    Image(systemName: usesHorizontalSideDock ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
-                        .frame(width: isCompactLandscape ? 32 : 32, height: isCompactLandscape ? 26 : 32)
-                        .foregroundStyle(Color.secondary)
-                }
-                .accessibilityLabel(usesHorizontalSideDock ? "切换面板左右位置" : "切换面板位置")
+                horizontalSideToggleControl
+                positionToggleControl
             }
         }
         .padding(.horizontal, isCompactLandscape ? 8 : 10)
-        .padding(.vertical, isCompactLandscape ? 4 : 6)
+        .padding(.vertical, rowSpacing)
         .frame(maxWidth: usesHorizontalSideDock ? nil : .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var horizontalSideToggleControl: some View {
+        if let onToggleHorizontalSide, !usesHorizontalSideDock {
+            Button(action: onToggleHorizontalSide) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .frame(width: 30, height: 32)
+                    .foregroundStyle(Color.secondary)
+            }
+            .accessibilityLabel("切换面板左右位置")
+        }
+    }
+
+    private var positionToggleControl: some View {
+        Button(action: onTogglePosition) {
+            Image(systemName: usesHorizontalSideDock ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
+                .frame(width: 32, height: isCompactLandscape ? 26 : 32)
+                .foregroundStyle(Color.secondary)
+        }
+        .accessibilityLabel(usesHorizontalSideDock ? "切换面板左右位置" : "切换面板位置")
     }
 
     @ViewBuilder
@@ -89,48 +101,28 @@ struct DrawingTypeOverlay: View {
         case .trend:
             Image(systemName: "line.diagonal")
         case .channel:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
+            strokeIconCanvas(StrokeStyle(lineWidth: 1.5, lineCap: .round)) { p, w, h in
                 p.move(to: CGPoint(x: w * 0.14, y: h * 0.80))
                 p.addLine(to: CGPoint(x: w * 0.72, y: h * 0.20))
                 p.move(to: CGPoint(x: w * 0.28, y: h * 0.88))
                 p.addLine(to: CGPoint(x: w * 0.86, y: h * 0.28))
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
             }
-            .frame(width: 16, height: 16)
         case .rect:
             Image(systemName: "rectangle")
         case .polyline:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
+            strokeIconCanvas(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)) { p, w, h in
                 p.move(to: CGPoint(x: w * 0.12, y: h * 0.72))
                 p.addLine(to: CGPoint(x: w * 0.38, y: h * 0.25))
                 p.addLine(to: CGPoint(x: w * 0.64, y: h * 0.65))
                 p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.22))
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
-            .frame(width: 16, height: 16)
         case .golden:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
-                p.move(to: CGPoint(x: w * 0.12, y: h * 0.22))
-                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.22))
-                p.move(to: CGPoint(x: w * 0.12, y: h * 0.50))
-                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.50))
-                p.move(to: CGPoint(x: w * 0.12, y: h * 0.78))
-                p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.78))
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+            strokeIconCanvas(StrokeStyle(lineWidth: 1.4, lineCap: .round)) { p, w, h in
+                for ry in [0.22, 0.50, 0.78] as [CGFloat] {
+                    p.move(to: CGPoint(x: w * 0.12, y: h * ry))
+                    p.addLine(to: CGPoint(x: w * 0.88, y: h * ry))
+                }
             }
-            .frame(width: 16, height: 16)
         case .wave:
             Canvas { ctx, size in
                 let w = size.width
@@ -153,51 +145,20 @@ struct DrawingTypeOverlay: View {
             }
             .frame(width: 16, height: 16)
         case .cycle:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
-                for rx in [0.16, 0.39, 0.62, 0.85] as [CGFloat] {
-                    p.move(to: CGPoint(x: w * rx, y: h * 0.15))
-                    p.addLine(to: CGPoint(x: w * rx, y: h * 0.85))
-                }
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
-            }
-            .frame(width: 16, height: 16)
+            verticalLinesIcon(ratios: [0.16, 0.39, 0.62, 0.85])
         case .fib:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
-                for rx in [0.14, 0.28, 0.50, 0.84] as [CGFloat] {
-                    p.move(to: CGPoint(x: w * rx, y: h * 0.15))
-                    p.addLine(to: CGPoint(x: w * rx, y: h * 0.85))
-                }
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
-            }
-            .frame(width: 16, height: 16)
+            verticalLinesIcon(ratios: [0.14, 0.28, 0.50, 0.84])
         case .timeRuler:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
+            strokeIconCanvas(StrokeStyle(lineWidth: 1.4, lineCap: .round)) { p, w, h in
                 p.move(to: CGPoint(x: w * 0.12, y: h * 0.50))
                 p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.50))
                 p.move(to: CGPoint(x: w * 0.12, y: h * 0.28))
                 p.addLine(to: CGPoint(x: w * 0.12, y: h * 0.72))
                 p.move(to: CGPoint(x: w * 0.88, y: h * 0.28))
                 p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.72))
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
             }
-            .frame(width: 16, height: 16)
         case .text:
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var p = Path()
+            strokeIconCanvas(StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)) { p, w, h in
                 p.move(to: CGPoint(x: w * 0.22, y: h * 0.20))
                 p.addLine(to: CGPoint(x: w * 0.78, y: h * 0.20))
                 p.addQuadCurve(to: CGPoint(x: w * 0.88, y: h * 0.30), control: CGPoint(x: w * 0.88, y: h * 0.20))
@@ -210,10 +171,7 @@ struct DrawingTypeOverlay: View {
                 p.addQuadCurve(to: CGPoint(x: w * 0.12, y: h * 0.62), control: CGPoint(x: w * 0.12, y: h * 0.72))
                 p.addLine(to: CGPoint(x: w * 0.12, y: h * 0.30))
                 p.addQuadCurve(to: CGPoint(x: w * 0.22, y: h * 0.20), control: CGPoint(x: w * 0.12, y: h * 0.20))
-                ctx.stroke(p, with: .style(.foreground),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
             }
-            .frame(width: 16, height: 16)
         default:
             EmptyView()
         }
@@ -238,6 +196,27 @@ struct DrawingTypeOverlay: View {
 
     static func toolShortLabel(for tool: DrawingToolType) -> String {
         DrawingGlobalDefaults.toolShortLabel(for: tool)
+    }
+
+    private static func strokeIconCanvas(
+        _ style: StrokeStyle,
+        build: @escaping (inout Path, CGFloat, CGFloat) -> Void
+    ) -> some View {
+        Canvas { ctx, size in
+            var p = Path()
+            build(&p, size.width, size.height)
+            ctx.stroke(p, with: .style(.foreground), style: style)
+        }
+        .frame(width: 16, height: 16)
+    }
+
+    private static func verticalLinesIcon(ratios: [CGFloat]) -> some View {
+        strokeIconCanvas(StrokeStyle(lineWidth: 1.4, lineCap: .round)) { p, w, h in
+            for rx in ratios {
+                p.move(to: CGPoint(x: w * rx, y: h * 0.15))
+                p.addLine(to: CGPoint(x: w * rx, y: h * 0.85))
+            }
+        }
     }
 }
 #endif

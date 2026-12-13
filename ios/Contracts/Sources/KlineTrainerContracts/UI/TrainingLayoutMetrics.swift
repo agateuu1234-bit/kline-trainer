@@ -88,30 +88,10 @@ public extension LandscapeHandedness {
     }
 }
 
-/// Panel region where the portrait drawing style panel docks.
-public enum DrawingStylePanelPosition: Equatable, Sendable {
-    case top
-    case bottom
-}
-
-/// Side on which the compact landscape or iPad portrait drawing style panel docks.
-public enum DrawingLandscapeDockSide: String, Equatable, Sendable {
-    case leading
-    case trailing
-
-    public var toggled: DrawingLandscapeDockSide {
-        switch self {
-        case .leading: return .trailing
-        case .trailing: return .leading
-        }
-    }
-}
-
 /// Compact landscape and horizontal-dual sizing and single-pane auto-dodging rules for `DrawingStylePanel`.
 public enum DrawingStylePanelLayout {
     public static let compactLandscapeTargetWidth: CGFloat = 292
     public static let padLandscapeStylePanelTargetWidth: CGFloat = 360
-    public static let padPortraitStylePanelTargetWidth: CGFloat = 360
 
     /// Resolves a compact landscape card width that fits cleanly inside the current dual/single layout.
     public static func compactLandscapePanelWidth(
@@ -157,16 +137,6 @@ public enum DrawingStylePanelLayout {
             preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, maxAvailable))
         }
         return min(preferredWidth, maxAvailable)
-    }
-
-    /// Resolves compact side-locked card width for iPad portrait (both dual-pane and full-screen single-pane).
-    public static func padPortraitPanelWidth(containerWidth: CGFloat) -> CGFloat {
-        guard containerWidth.isFinite, containerWidth > 0 else {
-            return padPortraitStylePanelTargetWidth
-        }
-        let horizontalMargin: CGFloat = 16
-        let maxAvailable = max(0, containerWidth - horizontalMargin)
-        return min(padPortraitStylePanelTargetWidth, maxAvailable)
     }
 
     /// Moves the single-pane style panel to the opposite horizontal side of active drawing touches with hysteresis.
@@ -267,79 +237,6 @@ public enum DrawingStylePanelLayout {
             containerWidth: metrics.containerWidth,
             currentSide: currentSide,
             hysteresis: hysteresis
-        )
-    }
-
-    /// Flips a single-pane portrait style panel vertically away from the latest touch Y coordinate with deadband hysteresis.
-    public static func autoDodgedVerticalPosition(
-        touchYInPanel: CGFloat?,
-        panelHeight: CGFloat,
-        currentPosition: DrawingStylePanelPosition,
-        hysteresis: CGFloat = 24
-    ) -> DrawingStylePanelPosition {
-        guard let y = touchYInPanel,
-              y.isFinite,
-              panelHeight.isFinite,
-              panelHeight > 0 else {
-            return currentPosition
-        }
-        let midY = panelHeight * 0.5
-        let safeHysteresis = (hysteresis.isFinite && hysteresis >= 0) ? hysteresis : 0
-        switch currentPosition {
-        case .bottom:
-            return (y > midY + safeHysteresis) ? .top : .bottom
-        case .top:
-            return (y < midY - safeHysteresis) ? .bottom : .top
-        }
-    }
-
-    /// Resolves portrait vertical style panel position across dual-pane (opposite chart) and single-pane (Y-axis hysteresis) on all devices.
-    public static func resolvedVerticalDockPosition(
-        drawingModeActive: Bool,
-        panel: PanelId,
-        touchYInPanel: CGFloat,
-        panelHeight: CGFloat,
-        paneMode: PaneDisplayMode,
-        dualPaneAxis: DualPaneLayoutAxis,
-        currentPosition: DrawingStylePanelPosition,
-        hysteresis: CGFloat = 24
-    ) -> DrawingStylePanelPosition {
-        guard drawingModeActive,
-              dualPaneAxis == .vertical else {
-            return currentPosition
-        }
-        switch paneMode {
-        case .dual:
-            return panel == .upper ? .bottom : .top
-        case .single:
-            return autoDodgedVerticalPosition(
-                touchYInPanel: touchYInPanel,
-                panelHeight: panelHeight,
-                currentPosition: currentPosition,
-                hysteresis: hysteresis
-            )
-        }
-    }
-
-    /// Moves the portrait dual-pane style panel to the opposite panel so drawing touches never sit under the panel.
-    /// `deviceFamily` is retained for source compatibility across existing callers and tests.
-    public static func resolvedVerticalDualDockPosition(
-        deviceFamily _: AppDeviceFamily,
-        drawingModeActive: Bool,
-        panel: PanelId,
-        paneMode: PaneDisplayMode,
-        dualPaneAxis: DualPaneLayoutAxis,
-        currentPosition: DrawingStylePanelPosition
-    ) -> DrawingStylePanelPosition {
-        guard paneMode == .dual else { return currentPosition }
-        return resolvedVerticalDockPosition(
-            drawingModeActive: drawingModeActive,
-            panel: panel,
-            touchYInPanel: 0,
-            panelHeight: 1,
-            paneMode: paneMode,
-            dualPaneAxis: dualPaneAxis,
-            currentPosition: currentPosition
         )
     }
 

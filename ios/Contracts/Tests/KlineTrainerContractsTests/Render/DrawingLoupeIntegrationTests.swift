@@ -926,11 +926,13 @@ struct DrawingLoupeIntegrationTests {
             lastPanelSize = panelSize
             simulatedSinglePanePosition = DrawingStylePanelLayout.resolvedVerticalDockPosition(
                 drawingModeActive: engine.drawingSession.drawingModeActive,
-                panel: touchPanel,
-                touchYInPanel: point.y,
-                panelHeight: panelSize.height,
-                paneMode: .single(touchPanel),
-                dualPaneAxis: .vertical,
+                touch: VerticalDockTouchContext(
+                    panel: touchPanel,
+                    touchYInPanel: point.y,
+                    panelHeight: panelSize.height,
+                    paneMode: .single(touchPanel),
+                    dualPaneAxis: .vertical
+                ),
                 currentPosition: simulatedSinglePanePosition
             )
             // Simulate TrainingView flipping style panel position and entering .pending before SwiftUI re-layout.
@@ -1124,11 +1126,13 @@ struct DrawingLoupeIntegrationTests {
             panel: .upper,
             engine: engine,
             view: view,
-            onRequestPeriodSwitch: { direction, swipe, velocityY in
-                interceptedTargets.append((direction, swipe, velocityY))
-                if !allowSwitch { return false }
-                return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
-            }
+            drawingCallbacks: ChartDrawingInteractionCallbacks(
+                onRequestPeriodSwitch: { direction, swipe, velocityY in
+                    interceptedTargets.append((direction, swipe, velocityY))
+                    if !allowSwitch { return false }
+                    return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
+                }
+            )
         )
 
         let arbiter = coordinator.arbiterForTesting
@@ -1140,11 +1144,13 @@ struct DrawingLoupeIntegrationTests {
             panel: .upper,
             engine: engine,
             view: view,
-            onRequestPeriodSwitch: { direction, swipe, velocityY in
-                interceptedTargets.append((direction, swipe, velocityY))
-                if !allowSwitch { return false }
-                return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
-            }
+            drawingCallbacks: ChartDrawingInteractionCallbacks(
+                onRequestPeriodSwitch: { direction, swipe, velocityY in
+                    interceptedTargets.append((direction, swipe, velocityY))
+                    if !allowSwitch { return false }
+                    return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
+                }
+            )
         )
         #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .guarded)
 
