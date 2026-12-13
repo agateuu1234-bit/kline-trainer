@@ -6,65 +6,74 @@ struct DrawingLoupeSinglePaneTests {
 
     private let panelFrame = CGRect(x: 0, y: 0, width: 390, height: 600)
 
-    @Test("Single-pane loupe places opposite the finger horizontally with 20pt hysteresis")
+    @Test("Portrait single-pane loupe fills full chart width x 1/3 height with vertical auto-dodge and 20pt hysteresis")
     func cornerAvoidanceAndHysteresis() {
-        let midX = panelFrame.width * 0.5 // 195
-        // Finger on left -> topRight
-        let left = DrawingLoupeLayout.singlePaneLoupeFrame(
+        let expectedWidth = panelFrame.width - DrawingLoupeLayout.horizontalInset * 2 // 378
+        let expectedHeight = floor(panelFrame.height / 3.0) // 200
+        let midY = panelFrame.height * 0.5 // 300
+
+        // Finger in upper half -> bottomFullWidth
+        let upperFinger = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
-            fingerPointInPanel: CGPoint(x: 100, y: 300),
+            fingerPointInPanel: CGPoint(x: 100, y: 120),
             topSafeInset: 24,
             previousCorner: nil
         )
-        #expect(left.corner == .topRight)
-        #expect(left.frame.maxX == panelFrame.maxX - DrawingLoupeLayout.horizontalInset)
+        #expect(upperFinger.corner == .bottomFullWidth)
+        #expect(upperFinger.frame.width == expectedWidth)
+        #expect(upperFinger.frame.height == expectedHeight)
+        #expect(upperFinger.frame.minX == panelFrame.minX + DrawingLoupeLayout.horizontalInset)
+        #expect(upperFinger.frame.maxY == panelFrame.maxY - DrawingLoupeLayout.bottomInset)
 
-        // Finger on right -> topLeft
-        let right = DrawingLoupeLayout.singlePaneLoupeFrame(
+        // Finger in lower half -> topFullWidth
+        let lowerFinger = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
-            fingerPointInPanel: CGPoint(x: 280, y: 300),
+            fingerPointInPanel: CGPoint(x: 280, y: 480),
             topSafeInset: 24,
             previousCorner: nil
         )
-        #expect(right.corner == .topLeft)
-        #expect(right.frame.minX == panelFrame.minX + DrawingLoupeLayout.horizontalInset)
+        #expect(lowerFinger.corner == .topFullWidth)
+        #expect(lowerFinger.frame.width == expectedWidth)
+        #expect(lowerFinger.frame.height == expectedHeight)
+        #expect(lowerFinger.frame.minX == panelFrame.minX + DrawingLoupeLayout.horizontalInset)
+        #expect(lowerFinger.frame.minY == 28)
 
-        // Deadband hysteresis when previousCorner == .topRight (stays until x > midX + 20)
-        let stayRight = DrawingLoupeLayout.singlePaneLoupeFrame(
+        // Deadband hysteresis when previousCorner == .bottomFullWidth (stays until y > midY + 20)
+        let stayBottom = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
-            fingerPointInPanel: CGPoint(x: midX + 19, y: 300),
+            fingerPointInPanel: CGPoint(x: 195, y: midY + 19),
             topSafeInset: 24,
-            previousCorner: .topRight
+            previousCorner: .bottomFullWidth
         )
-        #expect(stayRight.corner == .topRight)
+        #expect(stayBottom.corner == .bottomFullWidth)
 
-        let flipToLeft = DrawingLoupeLayout.singlePaneLoupeFrame(
+        let flipToTop = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
-            fingerPointInPanel: CGPoint(x: midX + 21, y: 300),
+            fingerPointInPanel: CGPoint(x: 195, y: midY + 21),
             topSafeInset: 24,
-            previousCorner: .topRight
+            previousCorner: .bottomFullWidth
         )
-        #expect(flipToLeft.corner == .topLeft)
+        #expect(flipToTop.corner == .topFullWidth)
 
-        // Deadband hysteresis when previousCorner == .topLeft (stays until x < midX - 20)
-        let stayLeft = DrawingLoupeLayout.singlePaneLoupeFrame(
+        // Deadband hysteresis when previousCorner == .topFullWidth (stays until y < midY - 20)
+        let stayTop = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
-            fingerPointInPanel: CGPoint(x: midX - 19, y: 300),
+            fingerPointInPanel: CGPoint(x: 195, y: midY - 19),
             topSafeInset: 24,
-            previousCorner: .topLeft
+            previousCorner: .topFullWidth
         )
-        #expect(stayLeft.corner == .topLeft)
+        #expect(stayTop.corner == .topFullWidth)
 
-        let flipToRight = DrawingLoupeLayout.singlePaneLoupeFrame(
+        let flipToBottom = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
-            fingerPointInPanel: CGPoint(x: midX - 21, y: 300),
+            fingerPointInPanel: CGPoint(x: 195, y: midY - 21),
             topSafeInset: 24,
-            previousCorner: .topLeft
+            previousCorner: .topFullWidth
         )
-        #expect(flipToRight.corner == .topRight)
+        #expect(flipToBottom.corner == .bottomFullWidth)
     }
 
-    @Test("Single-pane loupe stays below fused topSafeInset and handles nil or degenerate bounds safely")
+    @Test("Single-pane loupe stays below fused topSafeInset and handles nil or degenerate bounds fail-closed")
     func safeVerticalPlacementAndFailClosedBounds() {
         let res = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelFrame,
@@ -72,18 +81,56 @@ struct DrawingLoupeSinglePaneTests {
             topSafeInset: 40,
             previousCorner: nil
         )
-        #expect(res.corner == .topLeft)
-        #expect(res.frame.minY >= 44)
+        #expect(res.corner == .topFullWidth)
+        #expect(res.frame.minY == 44)
+        #expect(res.frame.width == 378)
+        #expect(res.frame.height == 200)
         #expect(res.frame.maxY <= panelFrame.maxY - DrawingLoupeLayout.bottomInset)
 
-        let degenerate = DrawingLoupeLayout.singlePaneLoupeFrame(
-            panelFrame: CGRect(x: 0, y: 0, width: 10, height: 10),
-            fingerPointInPanel: CGPoint(x: 5, y: 5),
-            topSafeInset: 24,
-            previousCorner: nil
-        )
-        #expect(degenerate.frame == .zero)
-        #expect(degenerate.corner == .topLeft)
+        let invalidOrPortraitDegenerate: [(rect: CGRect, topInset: CGFloat)] = [
+            (.zero, 24),
+            (.null, 24),
+            (CGRect(x: CGFloat.nan, y: 0, width: 390, height: 600), 24),
+            (CGRect(x: 0, y: CGFloat.nan, width: 390, height: 600), 24),
+            (CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 600), 24),
+            (CGRect(x: 0, y: 0, width: 390, height: CGFloat.infinity), 24),
+            (CGRect(x: 0, y: 0, width: -390, height: 600), 24),
+            (CGRect(x: 0, y: 0, width: 793, height: -287), 24),
+            (CGRect(x: 0, y: 0, width: 10, height: 10), 24),
+            (CGRect(x: 0, y: 0, width: 12, height: 600), 24),
+            (CGRect(x: 0, y: 0, width: 30, height: 31), 24),
+            (CGRect(x: 0, y: 0, width: 390, height: 600), 1000),
+            (CGRect(x: 0, y: CGFloat.greatestFiniteMagnitude, width: 390, height: CGFloat.greatestFiniteMagnitude), 24)
+        ]
+        for family in [AppDeviceFamily.phone, AppDeviceFamily.padOrDesktop] {
+            for entry in invalidOrPortraitDegenerate {
+                let res = DrawingLoupeLayout.singlePaneLoupeFrame(
+                    panelFrame: entry.rect,
+                    fingerPointInPanel: CGPoint(x: 5, y: 5),
+                    topSafeInset: entry.topInset,
+                    previousCorner: .bottomFullWidth,
+                    deviceFamily: family
+                )
+                #expect(res.frame == .zero)
+                #expect(res.corner == .topFullWidth)
+            }
+
+            for badLandscape in [
+                CGRect(x: 0, y: 0, width: 20, height: 10),
+                CGRect(x: 0, y: 0, width: 200, height: 12),
+                CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 600)
+            ] {
+                let res = DrawingLoupeLayout.singlePaneLoupeFrame(
+                    panelFrame: badLandscape,
+                    fingerPointInPanel: CGPoint(x: 10, y: 5),
+                    topSafeInset: 24,
+                    previousCorner: .topRight,
+                    deviceFamily: family
+                )
+                #expect(res.frame == .zero)
+                #expect(res.corner == .topLeft)
+            }
+        }
     }
 
     @Test("focalPointInPanel projects viewport coordinates accurately and fails closed on invalid step")
@@ -130,27 +177,48 @@ struct DrawingLoupeSinglePaneTests {
             y: SinglePanePeriodBarMetrics.height,
             width: panelFrame.width,
             height: panelFrame.height - SinglePanePeriodBarMetrics.height
-        )
+        ) // height = 570
         let legendBandHeight: CGFloat = 40
-        let loupe = DrawingLoupeLayout.singlePaneLoupeFrame(
+        let topLoupe = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: panelBelowBar,
-            fingerPointInPanel: CGPoint(x: 90, y: 260),
+            fingerPointInPanel: CGPoint(x: 90, y: 420),
             topSafeInset: legendBandHeight,
             previousCorner: nil
         )
-        #expect(loupe.corner == .topRight)
-        #expect(loupe.frame.minY >= panelBelowBar.minY + legendBandHeight + 4)
-        #expect(loupe.frame.maxY <= panelBelowBar.maxY - DrawingLoupeLayout.bottomInset)
+        #expect(topLoupe.corner == .topFullWidth)
+        #expect(topLoupe.frame.width == 378)
+        #expect(topLoupe.frame.height == 190)
+        #expect(topLoupe.frame.minY == panelBelowBar.minY + legendBandHeight + 4)
+        #expect(topLoupe.frame.maxY <= panelBelowBar.maxY - DrawingLoupeLayout.bottomInset)
+
+        let bottomLoupe = DrawingLoupeLayout.singlePaneLoupeFrame(
+            panelFrame: panelBelowBar,
+            fingerPointInPanel: CGPoint(x: 90, y: 120),
+            topSafeInset: legendBandHeight,
+            previousCorner: nil
+        )
+        #expect(bottomLoupe.corner == .bottomFullWidth)
+        #expect(bottomLoupe.frame.width == 378)
+        #expect(bottomLoupe.frame.height == 190)
+        #expect(bottomLoupe.frame.maxY == panelBelowBar.maxY - DrawingLoupeLayout.bottomInset)
     }
 
-    @Test("Landscape single-pane loupe enlarges height >= 220pt and deadband-safe width <= 380pt while preserving hysteresis")
+    @Test("Landscape single-pane loupe fills 1/3 width x full chart height while preserving 20pt hysteresis")
     func landscapeSinglePaneLoupeBoundsAndHysteresis() {
         for landscapePanel in [
             CGRect(x: 0, y: 25, width: 734, height: 285),
             CGRect(x: 0, y: 25, width: 549, height: 270),
+            CGRect(x: 59, y: 24, width: 793, height: 287)
         ] {
             let safeInset: CGFloat = 22
+            let expectedWidth = floor(landscapePanel.width / 3.0)
+            let expectedHeight = landscapePanel.height - DrawingLoupeLayout.horizontalInset * 2
+            let localMidX = landscapePanel.width * 0.5
             let leftFinger = CGPoint(x: 120, y: 180)
+            let leftFingerInGlobal = CGPoint(
+                x: landscapePanel.minX + leftFinger.x,
+                y: landscapePanel.minY + leftFinger.y
+            )
             let rightCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
                 panelFrame: landscapePanel,
                 fingerPointInPanel: leftFinger,
@@ -158,14 +226,19 @@ struct DrawingLoupeSinglePaneTests {
                 previousCorner: nil
             )
             #expect(rightCorner.corner == .topRight)
-            #expect(rightCorner.frame.width >= 240 && rightCorner.frame.width <= 380)
-            #expect(rightCorner.frame.height >= 220)
+            #expect(rightCorner.frame.width == expectedWidth)
+            #expect(rightCorner.frame.height == expectedHeight)
+            #expect(rightCorner.frame.minY == landscapePanel.minY + DrawingLoupeLayout.horizontalInset)
+            #expect(rightCorner.frame.maxX == landscapePanel.maxX - DrawingLoupeLayout.horizontalInset)
             #expect(landscapePanel.contains(rightCorner.frame))
-            #expect(rightCorner.frame.minY >= landscapePanel.minY + safeInset + 4)
-            #expect(!rightCorner.frame.insetBy(dx: -8, dy: -8).contains(leftFinger))
+            #expect(!rightCorner.frame.insetBy(dx: -8, dy: -8).contains(leftFingerInGlobal))
 
             for offset in [CGFloat(10), CGFloat(19)] {
-                let nearDeadband = CGPoint(x: landscapePanel.midX + offset, y: 180)
+                let nearDeadband = CGPoint(x: localMidX + offset, y: 180)
+                let nearDeadbandGlobal = CGPoint(
+                    x: landscapePanel.minX + nearDeadband.x,
+                    y: landscapePanel.minY + nearDeadband.y
+                )
                 let stickyCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
                     panelFrame: landscapePanel,
                     fingerPointInPanel: nearDeadband,
@@ -173,18 +246,22 @@ struct DrawingLoupeSinglePaneTests {
                     previousCorner: .topRight
                 )
                 #expect(stickyCorner.corner == .topRight)
-                #expect(!stickyCorner.frame.insetBy(dx: -7, dy: -7).contains(nearDeadband))
+                #expect(!stickyCorner.frame.insetBy(dx: -7, dy: -7).contains(nearDeadbandGlobal))
             }
 
             let crossLeft = DrawingLoupeLayout.singlePaneLoupeFrame(
                 panelFrame: landscapePanel,
-                fingerPointInPanel: CGPoint(x: landscapePanel.midX + 21, y: 180),
+                fingerPointInPanel: CGPoint(x: localMidX + 21, y: 180),
                 topSafeInset: safeInset,
                 previousCorner: .topRight
             )
             #expect(crossLeft.corner == .topLeft)
 
-            let farRightFinger = CGPoint(x: landscapePanel.maxX - 90, y: 180)
+            let farRightFinger = CGPoint(x: landscapePanel.width - 90, y: 180)
+            let farRightGlobal = CGPoint(
+                x: landscapePanel.minX + farRightFinger.x,
+                y: landscapePanel.minY + farRightFinger.y
+            )
             let flippedCorner = DrawingLoupeLayout.singlePaneLoupeFrame(
                 panelFrame: landscapePanel,
                 fingerPointInPanel: farRightFinger,
@@ -193,11 +270,11 @@ struct DrawingLoupeSinglePaneTests {
             )
             #expect(flippedCorner.corner == .topLeft)
             #expect(landscapePanel.contains(flippedCorner.frame))
-            #expect(!flippedCorner.frame.insetBy(dx: -8, dy: -8).contains(farRightFinger))
+            #expect(!flippedCorner.frame.insetBy(dx: -8, dy: -8).contains(farRightGlobal))
 
             let crossRight = DrawingLoupeLayout.singlePaneLoupeFrame(
                 panelFrame: landscapePanel,
-                fingerPointInPanel: CGPoint(x: landscapePanel.midX - 21, y: 180),
+                fingerPointInPanel: CGPoint(x: localMidX - 21, y: 180),
                 topSafeInset: safeInset,
                 previousCorner: .topLeft
             )
@@ -205,12 +282,12 @@ struct DrawingLoupeSinglePaneTests {
         }
     }
 
-    @Test("D1.6.1: Landscape single-pane loupe device matrix (SE / iPhone 15 / Pro Max) & portrait/dual invariance")
+    @Test("Landscape single-pane loupe device matrix (SE / iPhone 15 / Pro Max) & portrait/dual invariance")
     func landscapeSinglePaneLoupeDeviceMatrixAndInvariance() {
         let matrix: [(panel: CGRect, expectedSize: CGSize)] = [
-            (CGRect(x: 0, y: 0, width: 667, height: 281), CGSize(width: 299, height: 220)),
-            (CGRect(x: 0, y: 0, width: 793, height: 287), CGSize(width: 356, height: 223)),
-            (CGRect(x: 0, y: 0, width: 873, height: 324), CGSize(width: 380, height: 252)),
+            (CGRect(x: 0, y: 0, width: 667, height: 281), CGSize(width: 222, height: 269)),
+            (CGRect(x: 0, y: 0, width: 793, height: 287), CGSize(width: 264, height: 275)),
+            (CGRect(x: 0, y: 0, width: 873, height: 324), CGSize(width: 291, height: 312)),
         ]
         for entry in matrix {
             let panel = entry.panel
@@ -223,7 +300,7 @@ struct DrawingLoupeSinglePaneTests {
             )
             #expect(rightLoupe.corner == .topRight)
             #expect(rightLoupe.frame.size == entry.expectedSize)
-            #expect(rightLoupe.frame.height >= 220)
+            #expect(rightLoupe.frame.minY == panel.minY + DrawingLoupeLayout.horizontalInset)
             #expect(panel.contains(rightLoupe.frame))
             #expect(!rightLoupe.frame.insetBy(dx: -8, dy: -8).contains(leftFinger))
 
@@ -248,16 +325,17 @@ struct DrawingLoupeSinglePaneTests {
             #expect(!stickyLeft.frame.contains(deadbandLeft))
         }
 
-        // Portrait single-pane loupe size remains 100% unchanged
+        // Portrait single-pane loupe uses full width x 1/3 height
         let portrait = DrawingLoupeLayout.singlePaneLoupeFrame(
             panelFrame: CGRect(x: 0, y: 0, width: 390, height: 600),
             fingerPointInPanel: CGPoint(x: 90, y: 300),
             topSafeInset: 24,
             previousCorner: nil
         )
-        #expect(portrait.frame.size == CGSize(width: 179, height: 180))
+        #expect(portrait.corner == .topFullWidth)
+        #expect(portrait.frame.size == CGSize(width: 378, height: 200))
 
-        // Dual-pane opposite-side loupe fills the full opposite panel (6pt inset) while single-pane remains untouched.
+        // Dual-pane opposite-side loupe fills the full opposite panel (6pt inset) while single-pane remains unified.
         let upper = CGRect(x: 0, y: 0, width: 400, height: 280)
         let lower = CGRect(x: 404, y: 0, width: 400, height: 280)
         let dualLoupe = DrawingLoupeLayout.loupeFrame(
@@ -417,5 +495,136 @@ struct DrawingLoupeSinglePaneTests {
             #expect(degenerate.frame == .zero)
             #expect(degenerate.corner == .topLeft)
         }
+    }
+
+    @Test("iPhone (.phone) and iPad (.padOrDesktop) single-pane loupe geometry are 100% identical across portrait, square, and landscape")
+    func phoneAndPadSinglePaneLoupeExactParity() {
+        let panels = [
+            CGRect(x: 0, y: 30, width: 390, height: 600),
+            CGRect(x: 0, y: 30, width: 430, height: 740),
+            CGRect(x: 0, y: 0, width: 400, height: 400), // square treated as portrait
+            CGRect(x: 0, y: 36, width: 744, height: 970),
+            CGRect(x: 59, y: 24, width: 793, height: 287),
+            CGRect(x: 0, y: 24, width: 873, height: 324),
+            CGRect(x: 0, y: 36, width: 1133, height: 650)
+        ]
+        let prevCorners: [LoupeCorner?] = [nil, .topLeft, .topRight, .topFullWidth, .bottomFullWidth]
+        for panel in panels {
+            let fingers: [CGPoint?] = [
+                nil,
+                CGPoint(x: panel.width * 0.2, y: panel.height * 0.2),
+                CGPoint(x: panel.width * 0.8, y: panel.height * 0.8),
+                CGPoint(x: panel.width * 0.5 + 15, y: panel.height * 0.5 - 15)
+            ]
+            for finger in fingers {
+                for prev in prevCorners {
+                    let phone = DrawingLoupeLayout.singlePaneLoupeFrame(
+                        panelFrame: panel,
+                        fingerPointInPanel: finger,
+                        topSafeInset: 28,
+                        previousCorner: prev,
+                        deviceFamily: .phone
+                    )
+                    let pad = DrawingLoupeLayout.singlePaneLoupeFrame(
+                        panelFrame: panel,
+                        fingerPointInPanel: finger,
+                        topSafeInset: 28,
+                        previousCorner: prev,
+                        deviceFamily: .padOrDesktop
+                    )
+                    #expect(phone.frame == pad.frame)
+                    #expect(phone.corner == pad.corner)
+                    if panel.width <= panel.height {
+                        #expect(phone.frame.width == panel.width - DrawingLoupeLayout.horizontalInset * 2)
+                        #expect(phone.frame.height == floor(panel.height / 3.0))
+                    } else {
+                        #expect(phone.frame.width == floor(panel.width / 3.0))
+                        #expect(phone.frame.height == panel.height - DrawingLoupeLayout.horizontalInset * 2)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("resolvedSinglePanelFrame enforces safe bounds, handles 180/90-degree stale frames, and fails closed on degenerate inputs")
+    func resolvedSinglePanelFrameGuardsSafeAreaAndStaleFrames() {
+        // 1. Valid portrait frame inside container
+        let portraitContainer = CGRect(x: 0, y: 0, width: 390, height: 660)
+        let portraitPanel = CGRect(x: 0, y: 30, width: 390, height: 630)
+        #expect(DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: portraitPanel,
+            containerBounds: portraitContainer,
+            topBarHeight: 30
+        ) == portraitPanel)
+
+        // 2. 180-degree Dynamic Island flip: leading=0, trailing=59 with stale leading=59 panel frame
+        let landscapeContainer = CGRect(x: 0, y: 0, width: 844, height: 320)
+        let staleLeadingFrame = CGRect(x: 59, y: 24, width: 785, height: 296)
+        let flippedRightIsland = DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: staleLeadingFrame,
+            containerBounds: landscapeContainer,
+            horizontalLeadingInset: 0,
+            horizontalTrailingInset: 59,
+            topBarHeight: 24
+        )
+        #expect(flippedRightIsland == CGRect(x: 0, y: 24, width: 785, height: 296))
+
+        // 3. 180-degree flip back: leading=59, trailing=0 with stale trailing=59 frame
+        let staleTrailingFrame = CGRect(x: 0, y: 24, width: 785, height: 296)
+        let flippedLeftIsland = DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: staleTrailingFrame,
+            containerBounds: landscapeContainer,
+            horizontalLeadingInset: 59,
+            horizontalTrailingInset: 0,
+            topBarHeight: 24
+        )
+        #expect(flippedLeftIsland == CGRect(x: 59, y: 24, width: 785, height: 296))
+
+        // 4. 90-degree rotation to portrait with stale landscape panel frame
+        let rotatedPortrait = DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: staleLeadingFrame,
+            containerBounds: portraitContainer,
+            topBarHeight: 30
+        )
+        #expect(rotatedPortrait == CGRect(x: 0, y: 30, width: 390, height: 630))
+
+        // 5. Nil panelFrame synthesizes safe panel frame from containerBounds
+        let synthesized = DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: nil,
+            containerBounds: landscapeContainer,
+            horizontalLeadingInset: 59,
+            horizontalTrailingInset: 0,
+            topBarHeight: 24
+        )
+        #expect(synthesized == CGRect(x: 59, y: 24, width: 785, height: 296))
+
+        // 6. Zero containerBounds passes valid panelFrame through
+        #expect(DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: portraitPanel,
+            containerBounds: .zero,
+            topBarHeight: 30
+        ) == portraitPanel)
+
+        // 7. Degenerate insets / negative sizes fail closed to nil
+        #expect(DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: nil,
+            containerBounds: landscapeContainer,
+            horizontalLeadingInset: 500,
+            horizontalTrailingInset: 400,
+            topBarHeight: 24
+        ) == nil)
+        #expect(DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: nil,
+            containerBounds: portraitContainer,
+            topBarHeight: 700
+        ) == nil)
+        #expect(DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: CGRect(x: 0, y: 0, width: -390, height: 600),
+            containerBounds: .zero
+        ) == nil)
+        #expect(DrawingLoupeLayout.resolvedSinglePanelFrame(
+            panelFrame: nil,
+            containerBounds: CGRect(x: 0, y: 0, width: 390, height: -600)
+        ) == nil)
     }
 }
