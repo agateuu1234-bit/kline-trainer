@@ -516,4 +516,45 @@ struct TrainingEngineD15SessionModeTests {
         #expect(previewRender.visibleCandles.first?.period == .m60)
         #expect(engine.lowerPanel == beforeLower)
     }
+
+    @Test("R2：canSwitchPeriodCombo 与 canSelectSinglePanePeriod 为只读边界判定，零副作用")
+    @MainActor
+    func readOnlyPeriodSwitchBoundaryQueriesHaveNoSideEffects() throws {
+        let dualEngine = try TrainingEnginePeriodPaneTests.makeEngine(
+            order: [.m3, .m15, .m60, .daily],
+            paneMode: .dual,
+            upper: .m3,
+            lower: .m15
+        )
+        dualEngine.beginDrawingSession(tool: .polyline)
+        dualEngine.drawingSession.addAnchor(DrawingAnchor(period: .m3, candleIndex: 5, price: 100), panel: .upper)
+        let dualRevBefore = dualEngine.periodStateRevision
+        let dualPendingBefore = dualEngine.drawingSession.pendingAnchors.count
+
+        #expect(dualEngine.canSwitchPeriodCombo(direction: .toSmaller) == false)
+        #expect(dualEngine.canSwitchPeriodCombo(direction: .toLarger) == true)
+        // 双屏状态下不可走单屏点选切周期
+        #expect(dualEngine.canSelectSinglePanePeriod(.m60) == false)
+        #expect(dualEngine.periodStateRevision == dualRevBefore)
+        #expect(dualEngine.drawingSession.pendingAnchors.count == dualPendingBefore)
+
+        let singleEngine = try TrainingEnginePeriodPaneTests.makeEngine(
+            order: [.m3, .m15, .m60, .daily],
+            paneMode: .single(.upper),
+            upper: .m15,
+            lower: .m60
+        )
+        singleEngine.beginDrawingSession(tool: .polyline)
+        singleEngine.drawingSession.addAnchor(DrawingAnchor(period: .m15, candleIndex: 5, price: 100), panel: .upper)
+        let singleRevBefore = singleEngine.periodStateRevision
+        let singlePendingBefore = singleEngine.drawingSession.pendingAnchors.count
+
+        // 同周期或未启用周期返回 false；可用其它周期返回 true
+        #expect(singleEngine.canSelectSinglePanePeriod(.m15) == false)
+        #expect(singleEngine.canSelectSinglePanePeriod(.m5) == false)
+        #expect(singleEngine.canSelectSinglePanePeriod(.m60) == true)
+        #expect(singleEngine.canSelectSinglePanePeriod(.daily) == true)
+        #expect(singleEngine.periodStateRevision == singleRevBefore)
+        #expect(singleEngine.drawingSession.pendingAnchors.count == singlePendingBefore)
+    }
 }

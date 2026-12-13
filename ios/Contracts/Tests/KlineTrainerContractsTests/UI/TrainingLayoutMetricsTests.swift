@@ -402,7 +402,7 @@ struct TrainingLayoutMetricsTests {
             paneMode: .dual,
             dualPaneAxis: .horizontal
         ))
-        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
             isCompactLandscape: false,
             drawingModeActive: true,
             isLoupeActive: true,
@@ -482,7 +482,7 @@ struct TrainingLayoutMetricsTests {
             currentPosition: .bottom
         ) == .top)
 
-        // Inactive drawing, single-pane, horizontal dual, and iPhone keep current position unchanged.
+        // Vertical dual auto-dodge now applies uniformly across phone and iPad; single-pane & inactive keep current position in legacy helper.
         #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
             deviceFamily: .phone,
             drawingModeActive: true,
@@ -490,7 +490,7 @@ struct TrainingLayoutMetricsTests {
             paneMode: .dual,
             dualPaneAxis: .vertical,
             currentPosition: .top
-        ) == .top)
+        ) == .bottom)
         #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
             deviceFamily: .padOrDesktop,
             drawingModeActive: true,
@@ -525,7 +525,7 @@ struct TrainingLayoutMetricsTests {
             dualPaneAxis: .vertical,
             deviceFamily: .padOrDesktop
         ))
-        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
             isCompactLandscape: false,
             drawingModeActive: true,
             isLoupeActive: true,
@@ -533,6 +533,92 @@ struct TrainingLayoutMetricsTests {
             dualPaneAxis: .vertical,
             deviceFamily: .phone
         ))
+    }
+
+    @Test("R1 unified vertical dodge covers iPhone & iPad portrait dual and single pane with 24pt hysteresis")
+    func unifiedVerticalAutoDodgeAndLoupeSuppression() {
+        // Portrait dual pane: upper touch -> .bottom, lower touch -> .top on both phone and pad
+        for family in [AppDeviceFamily.phone, .padOrDesktop] {
+            #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+                deviceFamily: family, drawingModeActive: true, panel: .upper,
+                paneMode: .dual, dualPaneAxis: .vertical, currentPosition: .top
+            ) == .bottom)
+            #expect(DrawingStylePanelLayout.resolvedVerticalDualDockPosition(
+                deviceFamily: family, drawingModeActive: true, panel: .lower,
+                paneMode: .dual, dualPaneAxis: .vertical, currentPosition: .bottom
+            ) == .top)
+            #expect(DrawingStylePanelLayout.resolvedVerticalDockPosition(
+                drawingModeActive: true,
+                touch: VerticalDockTouchContext(
+                    panel: .lower, touchYInPanel: 100, panelHeight: 400,
+                    paneMode: .dual, dualPaneAxis: .vertical
+                ),
+                currentPosition: .bottom
+            ) == .top)
+        }
+
+        // Portrait single pane: midY = 300, hysteresis = 24
+        #expect(DrawingStylePanelLayout.autoDodgedVerticalPosition(
+            touchYInPanel: 325, panelHeight: 600, currentPosition: .bottom
+        ) == .top)
+        #expect(DrawingStylePanelLayout.autoDodgedVerticalPosition(
+            touchYInPanel: 310, panelHeight: 600, currentPosition: .bottom
+        ) == .bottom) // deadband retains
+        #expect(DrawingStylePanelLayout.autoDodgedVerticalPosition(
+            touchYInPanel: 275, panelHeight: 600, currentPosition: .top
+        ) == .bottom)
+        #expect(DrawingStylePanelLayout.autoDodgedVerticalPosition(
+            touchYInPanel: .nan, panelHeight: 600, currentPosition: .top
+        ) == .top)
+        #expect(DrawingStylePanelLayout.autoDodgedVerticalPosition(
+            touchYInPanel: 100, panelHeight: 0, currentPosition: .bottom
+        ) == .bottom)
+        #expect(DrawingStylePanelLayout.resolvedVerticalDockPosition(
+            drawingModeActive: true,
+            touch: VerticalDockTouchContext(
+                panel: .upper, touchYInPanel: 450, panelHeight: 600,
+                paneMode: .single(.upper), dualPaneAxis: .vertical
+            ),
+            currentPosition: .bottom
+        ) == .top)
+        #expect(DrawingStylePanelLayout.resolvedVerticalDockPosition(
+            drawingModeActive: false,
+            touch: VerticalDockTouchContext(
+                panel: .upper, touchYInPanel: 450, panelHeight: 600,
+                paneMode: .single(.upper), dualPaneAxis: .vertical
+            ),
+            currentPosition: .bottom
+        ) == .bottom)
+
+        // Unified loupe suppression: active across phone & pad, portrait & landscape, dual & single
+        for family in [AppDeviceFamily.phone, .padOrDesktop] {
+            for axis in [DualPaneLayoutAxis.vertical, .horizontal] {
+                for mode in [PaneDisplayMode.dual, .single(.upper)] {
+                    #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+                        isCompactLandscape: false, drawingModeActive: true, isLoupeActive: true,
+                        paneMode: mode, dualPaneAxis: axis, deviceFamily: family
+                    ))
+                    #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+                        isCompactLandscape: false, drawingModeActive: false, isLoupeActive: true,
+                        paneMode: mode, dualPaneAxis: axis, deviceFamily: family
+                    ))
+                }
+            }
+        }
+    }
+
+    @Test("iPad 竖屏样式面板定宽与左右靠边枚举编码")
+    func padPortraitPanelWidthAndSideRoundTrip() {
+        #expect(DrawingStylePanelLayout.padPortraitStylePanelTargetWidth == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 744) == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 1024) == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 320) == 304)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 0) == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: .nan) == 360)
+
+        #expect(DrawingLandscapeDockSide(rawValue: DrawingLandscapeDockSide.leading.rawValue) == .leading)
+        #expect(DrawingLandscapeDockSide(rawValue: DrawingLandscapeDockSide.trailing.rawValue) == .trailing)
+        #expect(DrawingLandscapeDockSide.leading.toggled == .trailing)
     }
 }
 

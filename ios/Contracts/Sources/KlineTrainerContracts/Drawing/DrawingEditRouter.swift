@@ -951,6 +951,15 @@ enum DrawingEditRouter {
             && engine.drawingSession.pendingAnchors.count >= 2
     }
 
+    static func hasUnfinishedDraft(engine: TrainingEngine) -> Bool {
+        let s = engine.drawingSession
+        return s.drawingModeActive && (s.isPolylineDraftActive || !s.pendingAnchors.isEmpty)
+    }
+
+    static func canFinishUnfinishedDraftForPeriodSwitch(engine: TrainingEngine) -> Bool {
+        canFinishPolylineDraft(engine: engine)
+    }
+
     static func canUndoPolylineAnchor(engine: TrainingEngine) -> Bool {
         !nodeDragInFlight(engine: engine)
             && isPolylineDraftBarActive(engine: engine)

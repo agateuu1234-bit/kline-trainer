@@ -22,6 +22,8 @@ struct DrawingStylePanel: View {
     var isCompactLandscape: Bool = false
     var isHorizontalSideDocked: Bool = false
     var isVerticalMidlineDocked: Bool = false
+    var isPadPortraitSideLocked: Bool = false
+    var onToggleHorizontalSide: (() -> Void)?
     var compactLandscapeWidth: CGFloat? = nil
 
     @ViewBuilder
@@ -46,7 +48,8 @@ struct DrawingStylePanel: View {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                                    isCompactLandscape: isCompactLandscape,
-                                   isHorizontalSideDocked: isHorizontalSideDocked)
+                                   isHorizontalSideDocked: isHorizontalSideDocked,
+                                   onToggleHorizontalSide: isPadPortraitSideLocked ? onToggleHorizontalSide : nil)
                 Divider()
                 paramsContent
             } else {
@@ -55,10 +58,11 @@ struct DrawingStylePanel: View {
                 DrawingTypeOverlay(activeTool: session.activeDrawingTool, isDrawMode: session.mode == .draw,
                                    onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                                    isCompactLandscape: isCompactLandscape,
-                                   isHorizontalSideDocked: isHorizontalSideDocked)
+                                   isHorizontalSideDocked: isHorizontalSideDocked,
+                                   onToggleHorizontalSide: isPadPortraitSideLocked ? onToggleHorizontalSide : nil)
             }
         }
-        .frame(width: usesHorizontalSideDock ? compactLandscapeWidth : nil, alignment: .leading)
+        .frame(width: (usesHorizontalSideDock || isPadPortraitSideLocked) ? compactLandscapeWidth : nil, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
         // 第一道盾：吞掉落在面板上的点击，不穿透到下层图表（第二道盾 = ChartPanelsContainer 经 refreshShields() 写入的 session.shield）。

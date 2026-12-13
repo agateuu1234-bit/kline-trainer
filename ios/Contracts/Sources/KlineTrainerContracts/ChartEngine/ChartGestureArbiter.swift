@@ -39,6 +39,8 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
     public var isInteractiveVerticalDragEnabled: (() -> Bool)?
     /// D1.6.2 文华 1:1 复刻：竖滑 `.changed` 过阈值时立即触发（不等抬手）；默认读取 `PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled()`。
     public var isMidStrokeVerticalSwipeEnabled: (() -> Bool)?
+    /// 竖滑切周期策略（默认 `.standard`；由外部注入方在需要提高防误触门槛时提供 `.guarded`）。
+    public var verticalPeriodSwipePolicyProvider: (() -> VerticalPeriodSwipePolicy)?
     /// RFC-C 十字光标模式：crosshairMode 下单指拖动移动光标的绝对触点。
     public var onCrosshairMove: ((CGPoint) -> Void)?
     /// RFC-C 十字光标模式下单指点击 → 退出。
@@ -183,15 +185,13 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             _ = onHandleLegendPan?(loc, deltaX, .cancelled)
             singlePanRouteState = .chart
             lastLegendPanTranslationX = 0
-            resetSinglePanTracking()
-            if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
+            finishSupersedeSinglePan()
             return
         }
         if singlePanRouteState == .legendCandidate {
             singlePanRouteState = .chart
             lastLegendPanTranslationX = 0
-            resetSinglePanTracking()
-            if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
+            finishSupersedeSinglePan()
             return
         }
         // D138：拖节点时第二根手指落下 ⇒ **就地定住**，走与抬手**同一条**收尾路径。
@@ -200,24 +200,29 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
             let t = singlePanRecognizer?.translation(in: view) ?? .zero
             onNodeDrag?(t, .ended)                   // .ended 而非 .cancelled：定住不是作废
             singlePanRouteState = .chart
-            resetSinglePanTracking()
-            if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
+            finishSupersedeSinglePan()
             return
         }
         // 读单指识别器当前累积，结算时补末段残量（R13 finding-2 不丢接管前位移）。
         // 注意顺序：translation 必须在下方 isEnabled toggle 取消识别器之前读取（此处为 toggle 前，cumulative 为实时有效值）。
         let cumulative = singlePanRecognizer?.translation(in: view) ?? .zero
-        let interactiveEnabled = isInteractiveVerticalDragEnabled?()
-            ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
+        let verticalOptions = resolvedVerticalSwipeOptions()
         let step = singlePanSupersede(lifecycle: singlePanLifecycle, cumulative: cumulative,
                                       lastTranslationX: lastSinglePanTranslationX,
-                                      enableInteractiveVerticalDrag: interactiveEnabled)
+                                      enableInteractiveVerticalDrag: verticalOptions.isInteractiveVerticalDragEnabled)
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions { onPan?(e.deltaX, e.velocityX, e.phase) }
         if let drag = step.verticalDrag { onVerticalDrag?(drag) }
+        finishSupersedeSinglePan()
+    }
+
+    private func finishSupersedeSinglePan() {
         resetSinglePanTracking()
-        if let s = singlePanRecognizer, s.isEnabled { s.isEnabled = false; s.isEnabled = true }
+        if let recognizer = singlePanRecognizer, recognizer.isEnabled {
+            recognizer.isEnabled = false
+            recognizer.isEnabled = true
+        }
     }
 
     private func resetSinglePanTracking() {
@@ -247,6 +252,17 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         case .possible: return nil
         @unknown default: return nil
         }
+    }
+
+    private func resolvedVerticalSwipeOptions() -> SinglePanVerticalOptions {
+        let swipePolicy = verticalPeriodSwipePolicyProvider?() ?? .standard
+        let interactivePref = isInteractiveVerticalDragEnabled?() ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
+        let midStrokePref = isMidStrokeVerticalSwipeEnabled?() ?? PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled()
+        return SinglePanVerticalOptions(
+            enableInteractiveVerticalDrag: interactivePref,
+            enableMidStrokeVerticalSwipe: midStrokePref,
+            policy: swipePolicy
+        )
     }
 
     // MARK: - Handlers
@@ -339,19 +355,15 @@ public final class ChartGestureArbiter: NSObject, UIGestureRecognizerDelegate {
         if ph == .began {
             lastVerticalSwipeVelocityY = 0
         }
-        let interactiveEnabled = isInteractiveVerticalDragEnabled?()
-            ?? PeriodSwipeLabPreferences.isInteractiveDragEnabled()
-        let midStrokeEnabled = isMidStrokeVerticalSwipeEnabled?()
-            ?? PeriodSwipeLabPreferences.isMidStrokeSwipeEnabled()
+        let verticalOptions = resolvedVerticalSwipeOptions()
         let lifecycleBeforeStep = singlePanLifecycle
-        let step = singlePanStep(phase: ph,
-                                 cumulative: translation,
-                                 velocityX: velocityX,
-                                 velocityY: velocityY,
-                                 lifecycle: singlePanLifecycle,
-                                 lastTranslationX: lastSinglePanTranslationX,
-                                 enableInteractiveVerticalDrag: interactiveEnabled,
-                                 enableMidStrokeVerticalSwipe: midStrokeEnabled)
+        let step = singlePanStep(
+            phase: ph,
+            kinematics: SinglePanKinematics(cumulative: translation, velocityX: velocityX, velocityY: velocityY),
+            lifecycle: singlePanLifecycle,
+            lastTranslationX: lastSinglePanTranslationX,
+            verticalOptions: verticalOptions
+        )
         singlePanLifecycle = step.lifecycle
         lastSinglePanTranslationX = step.lastTranslationX
         for e in step.emissions {

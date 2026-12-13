@@ -88,25 +88,6 @@ public extension LandscapeHandedness {
     }
 }
 
-/// Panel region where the portrait drawing style panel docks.
-public enum DrawingStylePanelPosition: Equatable, Sendable {
-    case top
-    case bottom
-}
-
-/// Side on which the compact landscape drawing style panel docks.
-public enum DrawingLandscapeDockSide: Equatable, Sendable {
-    case leading
-    case trailing
-
-    public var toggled: DrawingLandscapeDockSide {
-        switch self {
-        case .leading: return .trailing
-        case .trailing: return .leading
-        }
-    }
-}
-
 /// Compact landscape and horizontal-dual sizing and single-pane auto-dodging rules for `DrawingStylePanel`.
 public enum DrawingStylePanelLayout {
     public static let compactLandscapeTargetWidth: CGFloat = 292
@@ -259,39 +240,17 @@ public enum DrawingStylePanelLayout {
         )
     }
 
-    /// Moves the portrait dual-pane style panel on iPad to the opposite panel so drawing touches never sit under the panel.
-    public static func resolvedVerticalDualDockPosition(
-        deviceFamily: AppDeviceFamily,
-        drawingModeActive: Bool,
-        panel: PanelId,
-        paneMode: PaneDisplayMode,
-        dualPaneAxis: DualPaneLayoutAxis,
-        currentPosition: DrawingStylePanelPosition
-    ) -> DrawingStylePanelPosition {
-        guard deviceFamily == .padOrDesktop,
-              drawingModeActive,
-              paneMode == .dual,
-              dualPaneAxis == .vertical else {
-            return currentPosition
-        }
-        return panel == .upper ? .bottom : .top
-    }
-
-    /// Suppresses the drawing style panel while a conflicting magnifier loupe is active.
+    /// Suppresses the drawing style panel while a conflicting magnifier loupe is active across all devices and pane modes.
+    /// Trailing layout parameters (`isCompactLandscape`, `paneMode`, `dualPaneAxis`, `deviceFamily`) are retained for source compatibility.
     public static func shouldSuppressForLoupe(
-        isCompactLandscape: Bool,
+        isCompactLandscape _: Bool,
         drawingModeActive: Bool,
         isLoupeActive: Bool,
-        paneMode: PaneDisplayMode,
-        dualPaneAxis: DualPaneLayoutAxis,
-        deviceFamily: AppDeviceFamily = .phone
+        paneMode _: PaneDisplayMode,
+        dualPaneAxis _: DualPaneLayoutAxis,
+        deviceFamily _: AppDeviceFamily = .phone
     ) -> Bool {
-        guard drawingModeActive, isLoupeActive else { return false }
-        if deviceFamily == .padOrDesktop {
-            return true
-        }
-        guard isCompactLandscape || dualPaneAxis == .horizontal else { return false }
-        return paneMode != .dual || dualPaneAxis == .horizontal
+        drawingModeActive && isLoupeActive
     }
 }
 

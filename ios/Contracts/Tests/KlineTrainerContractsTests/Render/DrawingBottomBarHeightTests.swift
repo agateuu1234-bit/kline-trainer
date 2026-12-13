@@ -443,5 +443,204 @@ struct DrawingBottomBarHeightTests {
             }
         }
     }
+
+    @MainActor
+    private func renderPixels<V: View>(_ view: V, size: CGSize) throws -> (width: Int, height: Int, bytes: [UInt8]) {
+        let renderer = ImageRenderer(
+            content: view
+                .frame(width: size.width, height: size.height)
+                .environment(\.colorScheme, .light)
+        )
+        renderer.scale = 1
+        let cgImage = try #require(renderer.cgImage)
+        let w = cgImage.width
+        let h = cgImage.height
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try #require(CGContext(
+            data: &bytes,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (w, h, bytes)
+    }
+
+    @Test("R3：DrawingBottomBar 在全端多宽度下零溢出、保持等高、宽屏/横屏紧凑归组且左右手对称镜像")
+    @MainActor
+    func drawingBottomBarHeightsOverflowAndHandednessMirroring() throws {
+        let cases: [(width: CGFloat, compactLandscape: Bool, spacious: Bool)] = [
+            (390, false, false),
+            (430, false, false),
+            (560, false, true),
+            (734, true, false),
+            (1024, false, true),
+            (1133, false, true)
+        ]
+
+        for scenario in cases {
+            for showsHideKey in [false, true] {
+                for handedness in LandscapeHandedness.allCases {
+                    let bar = DrawingBottomBar(
+                        typeRowExpanded: .constant(true),
+                        lockEnabled: true,
+                        lockIsOn: false,
+                        onToggleLock: {},
+                        deleteEnabled: true,
+                        onDelete: {},
+                        undoEnabled: true,
+                        onUndo: {},
+                        redoEnabled: false,
+                        onRedo: {},
+                        showsHideKey: showsHideKey,
+                        hideKeyShowsUnhide: false,
+                        hideTapEnabled: showsHideKey,
+                        bulkHideMenuEnabled: showsHideKey,
+                        hideAllOriginalsEnabled: showsHideKey,
+                        restoreAllOriginalsEnabled: false,
+                        revealHiddenOriginalsEnabled: showsHideKey,
+                        revealingHiddenOriginals: false,
+                        settingsEnabled: true,
+                        onToggleSettings: {},
+                        isCompactLandscape: scenario.compactLandscape,
+                        isSpaciousWidth: scenario.spacious,
+                        landscapeHandedness: handedness,
+                        onToggleLandscapeHandedness: {}
+                    )
+                    let size = measuredSize(bar, width: scenario.width)
+                    let expectedHeight = BottomBarMetrics.height(isCompactLandscape: scenario.compactLandscape)
+                    #expect(size.width <= scenario.width + 0.5,
+                            "DrawingBottomBar width=\(size.width) > \(scenario.width) showsHideKey=\(showsHideKey)")
+                    #expect(abs(size.height - expectedHeight) <= 0.5,
+                            "DrawingBottomBar height=\(size.height) != \(expectedHeight) @\(scenario.width)")
+                }
+            }
+        }
+
+        // 1024pt 宽屏：核心控制键紧凑归组在单侧（与对侧左右手键之间保留 >=250pt 空白间距），并随左右手镜像翻转
+        let spaciousWidth: CGFloat = 1024
+        let spaciousHeight = BottomBarMetrics.height(isCompactLandscape: false)
+
+        func groupSpan(handedness: LandscapeHandedness) throws -> (leftMin: Int, leftMax: Int, rightMin: Int, rightMax: Int) {
+            let bar = DrawingBottomBar(
+                typeRowExpanded: .constant(true),
+                lockEnabled: true,
+                lockIsOn: false,
+                onToggleLock: {},
+                deleteEnabled: true,
+                onDelete: {},
+                undoEnabled: true,
+                onUndo: {},
+                redoEnabled: true,
+                onRedo: {},
+                showsHideKey: false,
+                settingsEnabled: true,
+                onToggleSettings: {},
+                isCompactLandscape: false,
+                isSpaciousWidth: true,
+                landscapeHandedness: handedness,
+                onToggleLandscapeHandedness: {}
+            )
+            let img = try renderPixels(bar, size: CGSize(width: spaciousWidth, height: spaciousHeight))
+            let midX = img.width / 2
+            let midY = img.height / 2
+            let bgOffset = (midY * img.width + midX) * 4
+            let bgR = Int(img.bytes[bgOffset])
+            let bgG = Int(img.bytes[bgOffset + 1])
+            let bgB = Int(img.bytes[bgOffset + 2])
+            let bgA = Int(img.bytes[bgOffset + 3])
+
+            var activeCols: [Int] = []
+            for x in 0..<img.width {
+                var colHasInk = false
+                for y in 0..<img.height {
+                    let off = (y * img.width + x) * 4
+                    let diff = max(
+                        abs(Int(img.bytes[off]) - bgR),
+                        abs(Int(img.bytes[off + 1]) - bgG),
+                        abs(Int(img.bytes[off + 2]) - bgB),
+                        abs(Int(img.bytes[off + 3]) - bgA)
+                    )
+                    if diff > 15 {
+                        colHasInk = true
+                        break
+                    }
+                }
+                if colHasInk { activeCols.append(x) }
+            }
+
+            let leftCols = activeCols.filter { $0 < midX }
+            let rightCols = activeCols.filter { $0 > midX }
+            let leftMin = try #require(leftCols.first)
+            let leftMax = try #require(leftCols.last)
+            let rightMin = try #require(rightCols.first)
+            let rightMax = try #require(rightCols.last)
+            return (leftMin, leftMax, rightMin, rightMax)
+        }
+
+        let rightHandedSpan = try groupSpan(handedness: .rightHanded)
+        let rightGap = rightHandedSpan.rightMin - rightHandedSpan.leftMax
+        let rightHandedLeftWidth = rightHandedSpan.leftMax - rightHandedSpan.leftMin
+        let rightHandedRightWidth = rightHandedSpan.rightMax - rightHandedSpan.rightMin
+        #expect(rightGap >= 250, "右手态居中间距不足以证明控件紧凑归组：gap=\(rightGap)")
+        #expect(rightHandedLeftWidth + 80 < rightHandedRightWidth,
+                "右手态应左窄（切换键）右宽（聚合控制组）：left=\(rightHandedLeftWidth) right=\(rightHandedRightWidth)")
+
+        let leftHandedSpan = try groupSpan(handedness: .leftHanded)
+        let leftGap = leftHandedSpan.rightMin - leftHandedSpan.leftMax
+        let leftHandedLeftWidth = leftHandedSpan.leftMax - leftHandedSpan.leftMin
+        let leftHandedRightWidth = leftHandedSpan.rightMax - leftHandedSpan.rightMin
+        #expect(leftGap >= 250, "左手态居中间距不足以证明控件紧凑归组：gap=\(leftGap)")
+        #expect(leftHandedLeftWidth > leftHandedRightWidth + 80,
+                "左手态应左宽（聚合控制组）右窄（切换键）：left=\(leftHandedLeftWidth) right=\(leftHandedRightWidth)")
+    }
+
+    @Test("R3：DrawingSettingsPopover 随 anchorLeading 在底部左侧/右侧精准对齐")
+    @MainActor
+    func drawingSettingsPopoverAlignsLeadingOrTrailing() throws {
+        func opaqueCardBounds(anchorLeading: Bool) throws -> (minX: Int, maxX: Int) {
+            let popover = DrawingSettingsPopover(
+                continuousDrawingEnabled: true,
+                snapEnabled: true,
+                snapTargets: DrawingSnapTargets(),
+                magnification: 2.0,
+                previewSource: nil,
+                effectiveScheme: .light,
+                onSetContinuousDrawingEnabled: { _ in },
+                onSetSnapEnabled: { _ in },
+                onSetSnapTargets: { _ in },
+                onSetMagnification: { _ in },
+                onDismiss: {},
+                isCompactLandscape: false,
+                bottomBarTotalHeight: BottomBarMetrics.height,
+                anchorLeading: anchorLeading
+            )
+            let img = try renderPixels(popover, size: CGSize(width: 900, height: 420))
+            var opaqueCols: [Int] = []
+            for x in 0..<img.width {
+                for y in 0..<img.height {
+                    let a = img.bytes[(y * img.width + x) * 4 + 3]
+                    if a > 20 {
+                        opaqueCols.append(x)
+                        break
+                    }
+                }
+            }
+            return (try #require(opaqueCols.first), try #require(opaqueCols.last))
+        }
+
+        let leadingBounds = try opaqueCardBounds(anchorLeading: true)
+        #expect(leadingBounds.minX <= 24 && leadingBounds.maxX < 450,
+                "anchorLeading=true 时浮层应靠左对齐：\(leadingBounds)")
+
+        let trailingBounds = try opaqueCardBounds(anchorLeading: false)
+        #expect(trailingBounds.minX > 450 && trailingBounds.maxX >= 900 - 24,
+                "anchorLeading=false 时浮层应靠右对齐：\(trailingBounds)")
+    }
 }
 #endif

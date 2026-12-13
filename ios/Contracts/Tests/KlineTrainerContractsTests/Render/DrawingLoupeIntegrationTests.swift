@@ -919,8 +919,22 @@ struct DrawingLoupeIntegrationTests {
 
         let (engine, coord, view, mapper) = Self.makeRig(drawing: polyline, mode: .select, snapEnabled: true)
         var touchNotifyCount = 0
-        coord.onDrawingTouchPoint = { _, _, _ in
+        var lastPanelSize: CGSize?
+        var simulatedSinglePanePosition: DrawingStylePanelPosition = .bottom
+        coord.onDrawingTouchPoint = { touchPanel, point, panelSize in
             touchNotifyCount += 1
+            lastPanelSize = panelSize
+            simulatedSinglePanePosition = DrawingStylePanelLayout.resolvedVerticalDockPosition(
+                drawingModeActive: engine.drawingSession.drawingModeActive,
+                touch: VerticalDockTouchContext(
+                    panel: touchPanel,
+                    touchYInPanel: point.y,
+                    panelHeight: panelSize.height,
+                    paneMode: .single(touchPanel),
+                    dualPaneAxis: .vertical
+                ),
+                currentPosition: simulatedSinglePanePosition
+            )
             // Simulate TrainingView flipping style panel position and entering .pending before SwiftUI re-layout.
             engine.drawingSession.setStylePanelVisible(true)
         }
@@ -934,6 +948,7 @@ struct DrawingLoupeIntegrationTests {
             coord.arbiterForTesting.onSingleTouchDown?(p2)
             view.onTouchDown?(p2)
             #expect(touchNotifyCount == 0, "Touch-down must stay read-only and never trigger auto-dodge .pending")
+            #expect(simulatedSinglePanePosition == .bottom)
             #expect(coord.acceptNodeDragCandidateForTesting())
 
             coord.handleNodeDragForTesting(translation: .zero, phase: .began)
@@ -945,6 +960,16 @@ struct DrawingLoupeIntegrationTests {
 
             coord.handleNodeDragForTesting(translation: translation, phase: .ended)
             #expect(touchNotifyCount == 1, "Completed drag notifies auto-dodge once after commit")
+            #expect(lastPanelSize == view.bounds.size)
+
+            // Post-commit tap in the lower half of the main plot moves single-pane position .bottom -> .top.
+            engine.drawingSession.setShield(.unshielded, panel: .upper)
+            let lowerHalfY = mapper.viewport.mainChartFrame.maxY - 2
+            #expect(lowerHalfY > view.bounds.height * 0.5 + 24)
+            #expect(lowerHalfY <= mapper.viewport.mainChartFrame.maxY)
+            coord.handleDrawingTapForTesting(at: CGPoint(x: mapper.indexToX(a0Idx), y: lowerHalfY))
+            #expect(touchNotifyCount == 2)
+            #expect(simulatedSinglePanePosition == .top)
         }
 
         #expect(engine.drawingSession.nodeDragOwner == nil)
@@ -1030,6 +1055,139 @@ struct DrawingLoupeIntegrationTests {
         #expect(container.canvasView.frame.minX > 490)
         #expect(container.canvasView.frame.height == CGFloat(540 - 12))
         session.setActiveLoupeState(nil)
+    }
+
+    @Test("R2 ChartGestureArbiter .guarded 拦截 17pt 微滑防误切并保留微滑点恢复、允许 85pt 释放切周期且水平平移无阻")
+    func arbiterGuardedPolicyProtectsMicroSlipRecoveryAndAllowsDeliberateSwipe() {
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let arbiter = ChartGestureArbiter()
+        arbiter.attach(to: view)
+        arbiter.drawingMode = true
+        arbiter.verticalPeriodSwipePolicyProvider = { .guarded }
+        arbiter.isInteractiveVerticalDragEnabled = { true }
+        arbiter.isMidStrokeVerticalSwipeEnabled = { true }
+
+        var swipes: [SwipeDirection] = []
+        var drags: [VerticalDragEmission] = []
+        var taps: [CGPoint] = []
+        var pans: [(CGFloat, GesturePhase)] = []
+        arbiter.onVerticalSwipe = { swipes.append($0) }
+        arbiter.onVerticalDrag = { drags.append($0) }
+        arbiter.onTap = { taps.append($0) }
+        arbiter.onPan = { delta, _, phase in pans.append((delta, phase)) }
+
+        // 1. 17pt fast vertical micro-slip -> zero swipe/drag, recovers tap via PR #282 micro-slip rule.
+        let origin1 = CGPoint(x: 150, y: 200)
+        arbiter.handleSinglePanForTesting(phase: .began, location: origin1, translation: .zero, velocityX: 0, velocityY: 0)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        #expect(swipes.isEmpty)
+        #expect(drags.isEmpty)
+        #expect(taps == [origin1])
+
+        // 2. Deliberate 85pt vertical swipe -> suppressed mid-stroke, emits .up on .ended only.
+        let origin2 = CGPoint(x: 150, y: 300)
+        arbiter.handleSinglePanForTesting(phase: .began, location: origin2, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 160, y: 215), translation: CGPoint(x: 10, y: -85), velocityX: 0, velocityY: -300)
+        #expect(swipes.isEmpty)
+        #expect(drags.isEmpty)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 160, y: 215), translation: CGPoint(x: 10, y: -85), velocityX: 0, velocityY: -300)
+        #expect(swipes == [.up])
+        #expect(drags.isEmpty)
+
+        // 3. Horizontal pan emits normal pan deltas unblocked.
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 120, y: 200), translation: CGPoint(x: 30, y: 0), velocityX: 300, velocityY: 0)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 180, y: 200), translation: CGPoint(x: 90, y: 0), velocityX: 350, velocityY: 0)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 180, y: 200), translation: CGPoint(x: 90, y: 0), velocityX: 350, velocityY: 0)
+        #expect(pans.contains { $0.0 == 60 && $0.1 == .changed })
+
+        // 4. Supersede during vertical movement under .guarded emits zero .cancelled verticalDrag.
+        arbiter.handleSinglePanForTesting(phase: .began, location: origin2, translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 250), translation: CGPoint(x: 0, y: -50))
+        arbiter.crosshairMode = true
+        #expect(drags.isEmpty)
+    }
+
+    @Test("R2 Coordinator 绑定 verticalPeriodSwipePolicyProvider：画线态返回 .guarded、非画线态返回 .standard，且 onRequestPeriodSwitch 可拦截草稿期竖滑")
+    func coordinatorWiresPolicyProviderAndDraftPeriodSwitchInterception() throws {
+        let engine = try TrainingEnginePeriodPaneTests.makeEngine(
+            order: [.m3, .m15, .m60, .daily],
+            paneMode: .dual,
+            upper: .m15,
+            lower: .m60
+        )
+        let view = KLineView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let coordinator = ChartContainerView.Coordinator(panel: .upper, engine: engine)
+        coordinator.attach(to: view)
+
+        var interceptedTargets: [(PeriodDirection, SwipeDirection?, CGFloat)] = []
+        var allowSwitch = true
+        coordinator.sync(
+            panel: .upper,
+            engine: engine,
+            view: view,
+            drawingCallbacks: ChartDrawingInteractionCallbacks(
+                onRequestPeriodSwitch: { direction, swipe, velocityY in
+                    interceptedTargets.append((direction, swipe, velocityY))
+                    if !allowSwitch { return false }
+                    return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
+                }
+            )
+        )
+
+        let arbiter = coordinator.arbiterForTesting
+        #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .standard)
+
+        // 进入折线画线态并落两个草稿点
+        engine.beginDrawingSession(tool: .polyline)
+        coordinator.sync(
+            panel: .upper,
+            engine: engine,
+            view: view,
+            drawingCallbacks: ChartDrawingInteractionCallbacks(
+                onRequestPeriodSwitch: { direction, swipe, velocityY in
+                    interceptedTargets.append((direction, swipe, velocityY))
+                    if !allowSwitch { return false }
+                    return DrawingEditRouter.hasUnfinishedDraft(engine: engine)
+                }
+            )
+        )
+        #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .guarded)
+
+        let p = engine.upperPanel.period
+        engine.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 100), panel: .upper)
+        engine.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 10, price: 110), panel: .upper)
+        let periodBefore = engine.upperPanel.period
+        let anchorsBefore = engine.drawingSession.pendingAnchors.count
+
+        // 17pt 微滑在 .guarded 下被拦截：既不触发 onRequestPeriodSwitch，也不清草稿
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 150, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 183), translation: CGPoint(x: 0, y: -17), velocityX: 0, velocityY: -450)
+        #expect(interceptedTargets.isEmpty)
+        #expect(engine.upperPanel.period == periodBefore)
+        #expect(engine.drawingSession.pendingAnchors.count == anchorsBefore)
+
+        // 85pt 大幅向下竖滑（.down → .toSmaller）进入 onRequestPeriodSwitch 并被草稿拦截：周期与草稿点原封不动
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 150, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        #expect(interceptedTargets.count == 1)
+        #expect(interceptedTargets.first?.0 == .toSmaller)
+        #expect(interceptedTargets.first?.1 == .down)
+        #expect(engine.upperPanel.period == periodBefore)
+        #expect(engine.drawingSession.pendingAnchors.count == anchorsBefore)
+
+        // 放行重放（如用户确认「放弃并切换」或「完成并切换」）后，周期正常切换
+        allowSwitch = false
+        arbiter.handleSinglePanForTesting(phase: .began, location: CGPoint(x: 150, y: 200), translation: .zero)
+        arbiter.handleSinglePanForTesting(phase: .changed, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        arbiter.handleSinglePanForTesting(phase: .ended, location: CGPoint(x: 150, y: 285), translation: CGPoint(x: 0, y: 85), velocityX: 0, velocityY: 300)
+        #expect(engine.upperPanel.period != periodBefore)
+
+        // 退出画线模式恢复 .standard
+        engine.endDrawingSessionIfActive()
+        #expect(arbiter.verticalPeriodSwipePolicyProvider?() == .standard)
     }
 }
 #endif
