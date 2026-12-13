@@ -439,8 +439,21 @@ def test_verify_generated_sql_rejects_missing_begin_or_split_transactions(kind):
     assert "事务" in str(ei3.value) or "COMMIT" in str(ei3.value)
 
     # 4) B45：LOCK TABLE 排在 BEGIN 之前（总事务节点数仍为 2，专测第一条语句必须是 BEGIN）
-    lock_stmt = "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;"
-    lock_before_begin = sql.replace(lock_stmt + "\n", "").replace(
+    if kind == "p15":
+        lock_stmt = (
+            "DO $$\n"
+            "BEGIN\n"
+            "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n"
+            "        LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    ELSE\n"
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    END IF;\n"
+            "END $$;"
+        )
+    else:
+        lock_stmt = "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;"
+    assert lock_stmt + "\n" in sql, f"{kind} 未匹配到标准锁语句块"
+    lock_before_begin = sql.replace(lock_stmt + "\n", "", 1).replace(
         "BEGIN;\n", lock_stmt + "\nBEGIN;\n", 1
     )
     assert lock_before_begin != sql
@@ -453,21 +466,43 @@ def test_verify_generated_sql_rejects_missing_begin_or_split_transactions(kind):
 
 @pytest.mark.parametrize("kind", ["p11", "p15", "p11b"])
 def test_verify_generated_sql_rejects_missing_access_exclusive_lock(kind):
-    """三份脚本事务内均必须有 LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE。"""
+    """三份脚本事务内均必须有首条 ACCESS EXCLUSIVE 表锁。"""
     sql, new_rows, old_rows = _render_sample_by_kind(kind)
     exp_old = old_rows if kind == "p11b" else None
 
-    no_lock = sql.replace("LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
+    if kind == "p15":
+        lock_block = (
+            "DO $$\n"
+            "BEGIN\n"
+            "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n"
+            "        LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    ELSE\n"
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    END IF;\n"
+            "END $$;\n"
+        )
+        no_lock = sql.replace(lock_block, "", 1)
+    else:
+        no_lock = sql.replace("LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
+    assert no_lock != sql
     with pytest.raises(r.RebuildMismatch) as ei1:
         gsql.verify_generated_sql(
             no_lock, kind=kind, expected_new=new_rows, expected_old=exp_old
         )
     assert "ACCESS EXCLUSIVE" in str(ei1.value)
 
-    weak_lock = sql.replace(
-        "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
-        "LOCK TABLE training_sets IN SHARE MODE;",
-    )
+    if kind == "p15":
+        weak_lock = sql.replace(
+            "LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;",
+            "LOCK TABLE public.training_sets, public.user_training_sets IN SHARE MODE;",
+            1,
+        )
+    else:
+        weak_lock = sql.replace(
+            "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
+            "LOCK TABLE training_sets IN SHARE MODE;",
+        )
+    assert weak_lock != sql
     with pytest.raises(r.RebuildMismatch) as ei2:
         gsql.verify_generated_sql(
             weak_lock, kind=kind, expected_new=new_rows, expected_old=exp_old
@@ -1545,3 +1580,111 @@ def test_verify_p11c_rollback_rejects_missing_constraint_absence_guard_and_excep
             expected_new=expected_new,
             expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
         )
+
+
+def test_verify_generated_sql_p15_includes_2table_lock_0007_guards_and_child_cleanup():
+    """P15 模板须具备 0007 双表排他锁、kline.legacy_tenant 校验、多租户/completed 阻断及子表先删。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+    gsql.verify_generated_sql(sql, kind="p15", expected_new=new_rows)
+    assert "LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;" in sql
+    assert "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;" in sql
+    assert "current_setting('kline.legacy_tenant', true)" in sql
+    assert r"^[A-Za-z0-9._:@-]{1,128}$" in sql
+    assert "user_id <>" in sql
+    assert "status = 'completed'" in sql
+    del_pos = sql.find("DELETE FROM public.user_training_sets")
+    upd_pos = sql.find("UPDATE training_sets")
+    assert del_pos != -1 and upd_pos != -1 and del_pos < upd_pos
+
+
+def test_verify_generated_sql_rejects_p15_missing_or_weak_2table_lock():
+    """P15 缺失 user_training_sets 联合锁、降级或删掉 0006 兼容分支锁均必拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    single_table_only = sql.replace(
+        "LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;",
+        "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;",
+        1,
+    )
+    assert single_table_only != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(single_table_only, kind="p15", expected_new=new_rows)
+
+    weak_else = sql.replace(
+        "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;",
+        "        LOCK TABLE public.training_sets IN SHARE MODE;",
+        1,
+    )
+    assert weak_else != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(weak_else, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_missing_legacy_tenant_or_state_guards():
+    """P15 缺失 kline.legacy_tenant 校验、非遗留租户阻断或 completed 阻断均必拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    no_regex = sql.replace(r"^[A-Za-z0-9._:@-]{1,128}$", ".*", 1)
+    assert no_regex != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_regex, kind="p15", expected_new=new_rows)
+
+    no_tenant_guard = sql.replace("user_id <> v_legacy_tenant", "FALSE", 1)
+    assert no_tenant_guard != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_tenant_guard, kind="p15", expected_new=new_rows)
+
+    no_completed_guard = sql.replace("status = 'completed'", "FALSE", 1)
+    assert no_completed_guard != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_completed_guard, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_missing_or_late_child_cleanup():
+    """P15 缺失子表清理、子表清理晚于父表 UPDATE 或缺少 WHERE 子句均必拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    no_where_del = sql.replace(
+        "DELETE FROM public.user_training_sets\n         WHERE training_set_id IN (SELECT id FROM p15_targets);",
+        "DELETE FROM public.user_training_sets;",
+        1,
+    )
+    assert no_where_del != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_where_del, kind="p15", expected_new=new_rows)
+
+    child_block = (
+        "DO $$\n"
+        "DECLARE left_cnt int;\n"
+        "BEGIN\n"
+        "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n"
+        "        DELETE FROM public.user_training_sets\n"
+        "         WHERE training_set_id IN (SELECT id FROM p15_targets);\n"
+        "        SELECT count(*) INTO left_cnt\n"
+        "          FROM public.user_training_sets\n"
+        "         WHERE training_set_id IN (SELECT id FROM p15_targets);\n"
+        "        IF left_cnt <> 0 THEN\n"
+        "            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;\n"
+        "        END IF;\n"
+        "    END IF;\n"
+        "END $$;\n\n"
+    )
+    assert child_block in sql
+    upd_stmt = (
+        "UPDATE training_sets\n"
+        "   SET status = 'unsent',\n"
+        "       lease_id = NULL,\n"
+        "       lease_expires_at = NULL,\n"
+        "       reserved_at = NULL\n"
+        " WHERE id IN (SELECT id FROM p15_targets);\n\n"
+    )
+    assert upd_stmt in sql
+    late_child = sql.replace(child_block + upd_stmt, upd_stmt + child_block, 1)
+    assert late_child != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(late_child, kind="p15", expected_new=new_rows)
+
+    no_post_uts = sql.replace("SELECT count(*) INTO uts_bad FROM public.user_training_sets;", "uts_bad := 0;", 1)
+    assert no_post_uts != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_post_uts, kind="p15", expected_new=new_rows)

@@ -71,8 +71,10 @@ SCHEMA_SQL="${REPO_ROOT}/backend/sql/schema.sql"
 CATALOG_FIXTURE="${REPO_ROOT}/backend/tests/fixtures/business_catalog_fingerprint.txt"
 
 # 固定历史提交基线（绝不动态算 merge-base）：
+# - POST_0006_SHA：0006 完成态基线（origin/main@506f9c80，4 表 / 63 项 P6b）
 # - PRE_MIGRATION_SHA：0005 之后的基线（无 DEFAULT 1、无 ck_training_sets_file_path_relative、62 项 P6b）
 # - PRE_0005_SHA：0004 之后、0005 之前的基线（带 DEFAULT 1）
+POST_0006_SHA="506f9c80"
 PRE_MIGRATION_SHA="b9ceb359"
 PRE_0005_SHA="6760955"
 
@@ -101,7 +103,7 @@ do
   fi
 done
 
-for sha in "${PRE_MIGRATION_SHA}" "${PRE_0005_SHA}"; do
+for sha in "${POST_0006_SHA}" "${PRE_MIGRATION_SHA}" "${PRE_0005_SHA}"; do
   if git -C "${REPO_ROOT}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
     :
   else
@@ -109,6 +111,15 @@ for sha in "${PRE_MIGRATION_SHA}" "${PRE_0005_SHA}"; do
     exit 1
   fi
 done
+
+POST_0006_SCHEMA_TEXT="$(git -C "${REPO_ROOT}" show "${POST_0006_SHA}:backend/sql/schema.sql")"
+if printf '%s' "${POST_0006_SCHEMA_TEXT}" | grep -q "ck_training_sets_file_path_relative" \
+   && ! printf '%s' "${POST_0006_SCHEMA_TEXT}" | grep -q "user_training_sets"; then
+  :
+else
+  echo "[FAIL] 提交 ${POST_0006_SHA} 的 schema.sql 不符合 0006 完成态 4 表预期形状"
+  exit 1
+fi
 
 # 形状防呆：确保两个历史基线提交真的处于期望形态（防自证空转）
 if git -C "${REPO_ROOT}" show "${PRE_0005_SHA}:backend/sql/schema.sql" \
@@ -136,7 +147,7 @@ else
   exit 1
 fi
 
-echo "[PASS] 依赖文件与历史基线提交（${PRE_0005_SHA} / ${PRE_MIGRATION_SHA}）形状校验通过"
+echo "[PASS] 依赖文件与历史基线提交（${PRE_0005_SHA} / ${PRE_MIGRATION_SHA} / ${POST_0006_SHA}）形状校验通过"
 
 TMP_DIR="$(mktemp -d)"
 
@@ -315,21 +326,23 @@ VALUES
 SQL
 }
 
-load_catalog_fp_sql() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import _BUSINESS_CATALOG_FINGERPRINT_SQL
-sys.stdout.write(_BUSINESS_CATALOG_FINGERPRINT_SQL)
+load_post0006_catalog_fp_sql() {
+  python3 - "${POST_0006_PILOT_DB}" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("qmt_pilot_db_0006", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sys.stdout.write(mod._BUSINESS_CATALOG_FINGERPRINT_SQL)
 PYEOF
 }
 
-load_canonical_catalog_sha() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import CANONICAL_BUSINESS_CATALOG_SHA256
-print(CANONICAL_BUSINESS_CATALOG_SHA256)
+load_post0006_canonical_catalog_sha() {
+  python3 - "${POST_0006_PILOT_DB}" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("qmt_pilot_db_0006", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.CANONICAL_BUSINESS_CATALOG_SHA256)
 PYEOF
 }
 
@@ -372,7 +385,13 @@ if [ "${MODE}" = "generate_snapshot" ]; then
   pg_query postgres "CREATE DATABASE ${DB_SNAP} TEMPLATE template0;" >/dev/null
   pg_run_file "${DB_SNAP}" "${SCHEMA_SQL}" >/dev/null
 
-  FP_SQL="$(load_catalog_fp_sql)"
+  FP_SQL="$(python3 - "${REPO_ROOT}" <<'PYEOF'
+import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
+from qmt_pilot_db import _BUSINESS_CATALOG_FINGERPRINT_SQL
+sys.stdout.write(_BUSINESS_CATALOG_FINGERPRINT_SQL)
+PYEOF
+)"
   LIVE_FP="$(pg_query "${DB_SNAP}" "${FP_SQL}")"
   LIVE_SHA="$(printf '%s' "${LIVE_FP}" | shasum -a 256 | cut -d' ' -f1)"
   SCHEMA_MD5="$(md5 -q "${SCHEMA_SQL}" 2>/dev/null || md5sum "${SCHEMA_SQL}" | cut -d' ' -f1)"
@@ -441,9 +460,17 @@ fi
 PRE_0005_SCHEMA="${TMP_DIR}/schema_pre_0005.sql"
 PRE_MIG_SCHEMA="${TMP_DIR}/schema_0005.sql"
 PRE_MIG_P6B="${TMP_DIR}/p6b_0005.sql"
+POST_0006_SCHEMA="${TMP_DIR}/schema_0006.sql"
+POST_0006_P6B="${TMP_DIR}/p6b_0006.sql"
+POST_0006_FIXTURE="${TMP_DIR}/business_catalog_fingerprint_0006.txt"
+POST_0006_PILOT_DB="${TMP_DIR}/qmt_pilot_db_0006.py"
 git -C "${REPO_ROOT}" show "${PRE_0005_SHA}:backend/sql/schema.sql" > "${PRE_0005_SCHEMA}"
 git -C "${REPO_ROOT}" show "${PRE_MIGRATION_SHA}:backend/sql/schema.sql" > "${PRE_MIG_SCHEMA}"
 git -C "${REPO_ROOT}" show "${PRE_MIGRATION_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${PRE_MIG_P6B}"
+git -C "${REPO_ROOT}" show "${POST_0006_SHA}:backend/sql/schema.sql" > "${POST_0006_SCHEMA}"
+git -C "${REPO_ROOT}" show "${POST_0006_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${POST_0006_P6B}"
+git -C "${REPO_ROOT}" show "${POST_0006_SHA}:backend/tests/fixtures/business_catalog_fingerprint.txt" > "${POST_0006_FIXTURE}"
+git -C "${REPO_ROOT}" show "${POST_0006_SHA}:backend/qmt_pilot_db.py" > "${POST_0006_PILOT_DB}"
 
 # ---------- 场景 1：db_pre0005（S-PRE0005 -> S0 -> S1 -> S2） ----------
 
@@ -541,9 +568,9 @@ assert_eq "S2 态混合生命周期 4 列依然逐字节不变" \
   "${SNAP_LIFECYCLE}"
 
 if [ "${MODE}" = "full" ]; then
-  P6B_S2_OUT="$(pg_run_file_capture "${DB_MIG}" "${P6B_SQL}")"
-  printf '%s\n' "${P6B_S2_OUT}" | grep -q "P6b GATE PASS" || { fail_msg "S2 态新版 P6b 未通过：${P6B_S2_OUT}"; exit 1; }
-  pass_msg "S2 态新版 P6b（63 项）PASS"
+  P6B_S2_OUT="$(pg_run_file_capture "${DB_MIG}" "${POST_0006_P6B}")"
+  printf '%s\n' "${P6B_S2_OUT}" | grep -q "P6b GATE PASS: 38 列 + 16 约束" || { fail_msg "S2 态 506f9c80 基线 P6b 未通过：${P6B_S2_OUT}"; exit 1; }
+  pass_msg "S2 态 ${POST_0006_SHA} 基线 P6b（63 项）PASS"
 fi
 
 # 早于 p15 的回滚往返验证
@@ -576,9 +603,9 @@ pg_run_file "${DB_MIG}" "${FORWARD_SQL}" >/dev/null
 assert_triage_state "重前向后回到 S2" "${DB_MIG}" "S2" "3" "0" "0" "1" "1"
 
 if [ "${MODE}" = "full" ]; then
-  P6B_RE_OUT="$(pg_run_file_capture "${DB_MIG}" "${P6B_SQL}")"
-  printf '%s\n' "${P6B_RE_OUT}" | grep -q "P6b GATE PASS" || { fail_msg "重前向后新版 P6b 未通过：${P6B_RE_OUT}"; exit 1; }
-  pass_msg "重前向后新版 P6b（63/63）PASS"
+  P6B_RE_OUT="$(pg_run_file_capture "${DB_MIG}" "${POST_0006_P6B}")"
+  printf '%s\n' "${P6B_RE_OUT}" | grep -q "P6b GATE PASS: 38 列 + 16 约束" || { fail_msg "重前向后 506f9c80 基线 P6b 未通过：${P6B_RE_OUT}"; exit 1; }
+  pass_msg "重前向后 ${POST_0006_SHA} 基线 P6b（63/63）PASS"
 fi
 
 P15_OUT="$(pg_run_file_capture "${DB_MIG}" "${P15_SQL}")"
@@ -749,24 +776,24 @@ SQL
 assert_triage_state "(e) UNLOGGED training_sets 经 triage.sql 精准返回 S-UNKNOWN（绝非 S2）" \
   "${DB_UNK_UNLOGGED}" "S-UNKNOWN" "3" "0" "0" "1" "1"
 if [ "${MODE}" = "full" ]; then
-  assert_file_rejects "(e) UNLOGGED training_sets 被新版 P6b 拒绝" \
-    "${DB_UNK_UNLOGGED}" "${P6B_SQL}" "P6b GATE FAIL" "relpersistence <> p"
+  assert_file_rejects "(e) UNLOGGED training_sets 被 506f9c80 基线 P6b 拒绝" \
+    "${DB_UNK_UNLOGGED}" "${POST_0006_P6B}" "P6b GATE FAIL" "relpersistence <> p"
 fi
 
-# ---------- 场景 5：db_fresh（仅 Stage 2 全量模式） ----------
+# ---------- 场景 5：db_fresh（锚定 506f9c80 post-0006 4 表基线） ----------
 
 if [ "${MODE}" = "full" ]; then
   echo ""
-  echo "===== 场景 5 · db_fresh（Stage 2 新版 schema.sql + P6b + P11 + P15 + 三方活目录指纹）====="
+  echo "===== 场景 5 · db_fresh（锚定 ${POST_0006_SHA} 0006 schema.sql + P6b 63 项 + P11 + P15 + 4 表活目录指纹）====="
 
   DB_FRESH="rehearse_0006_fresh"
   pg_query postgres "CREATE DATABASE ${DB_FRESH} TEMPLATE template0;" >/dev/null
-  pg_run_file "${DB_FRESH}" "${SCHEMA_SQL}" >/dev/null
-  pass_msg "用 HEAD schema.sql 建库 ${DB_FRESH} 完成"
+  pg_run_file "${DB_FRESH}" "${POST_0006_SCHEMA}" >/dev/null
+  pass_msg "用 ${POST_0006_SHA} schema.sql 建库 ${DB_FRESH} 完成"
 
-  P6B_FRESH_OUT="$(pg_run_file_capture "${DB_FRESH}" "${P6B_SQL}")"
-  printf '%s\n' "${P6B_FRESH_OUT}" | grep -q "P6b GATE PASS" || { fail_msg "db_fresh 新版 P6b 未通过：${P6B_FRESH_OUT}"; exit 1; }
-  pass_msg "db_fresh 新版 P6b（63/63）PASS"
+  P6B_FRESH_OUT="$(pg_run_file_capture "${DB_FRESH}" "${POST_0006_P6B}")"
+  printf '%s\n' "${P6B_FRESH_OUT}" | grep -q "P6b GATE PASS: 38 列 + 16 约束" || { fail_msg "db_fresh 506f9c80 P6b 未通过：${P6B_FRESH_OUT}"; exit 1; }
+  pass_msg "db_fresh ${POST_0006_SHA} P6b（63/63）PASS"
 
   P11_FRESH_OUT="$(pg_run_file_capture "${DB_FRESH}" "${P11_SQL}")"
   printf '%s\n' "${P11_FRESH_OUT}" | grep -q "P11 GATE PASS" || { fail_msg "db_fresh 新版 P11 未通过：${P11_FRESH_OUT}"; exit 1; }
@@ -776,11 +803,11 @@ if [ "${MODE}" = "full" ]; then
   printf '%s\n' "${P15_FRESH_OUT}" | grep -q "P15 GATE PASS" || { fail_msg "db_fresh 新版 P15 未通过：${P15_FRESH_OUT}"; exit 1; }
   pass_msg "db_fresh 新版 P15 PASS"
 
-  FP_SQL="$(load_catalog_fp_sql)"
+  FP_SQL="$(load_post0006_catalog_fp_sql)"
   FRESH_FP="$(pg_query "${DB_FRESH}" "${FP_SQL}")"
   MIG_FP="$(pg_query "${DB_MIG}" "${FP_SQL}")"
 
-  assert_eq "db_fresh 与 db_migrated（重前向后）活目录指纹逐字节一致" "${FRESH_FP}" "${MIG_FP}"
+  assert_eq "db_fresh（506f9c80）与 db_migrated（重前向后）4 表活目录指纹逐字节一致" "${FRESH_FP}" "${MIG_FP}"
 
   if printf '%s' "${FRESH_FP}" | grep -q "ck_training_sets_file_path_relative"; then
     pass_msg "活目录指纹已包含 ck_training_sets_file_path_relative"
@@ -790,19 +817,19 @@ if [ "${MODE}" = "full" ]; then
   fi
 
   FRESH_SHA="$(printf '%s' "${FRESH_FP}" | shasum -a 256 | cut -d' ' -f1)"
-  FIXTURE_SHA="$(shasum -a 256 "${CATALOG_FIXTURE}" | cut -d' ' -f1)"
-  CONST_SHA="$(load_canonical_catalog_sha)"
+  FIXTURE_SHA="$(shasum -a 256 "${POST_0006_FIXTURE}" | cut -d' ' -f1)"
+  CONST_SHA="$(load_post0006_canonical_catalog_sha)"
 
-  if printf '%s' "${FRESH_FP}" | diff -u "${CATALOG_FIXTURE}" - > "${TMP_DIR}/fp.diff" 2>&1; then
-    pass_msg "活库指纹 ↔ business_catalog_fingerprint.txt 逐字节相等"
+  if printf '%s' "${FRESH_FP}" | diff -u "${POST_0006_FIXTURE}" - > "${TMP_DIR}/fp.diff" 2>&1; then
+    pass_msg "活库 4 表指纹 ↔ ${POST_0006_SHA} business_catalog_fingerprint.txt 逐字节相等"
   else
-    fail_msg "活库指纹与 business_catalog_fingerprint.txt 不一致（请用 --generate-snapshot 更新）："
+    fail_msg "活库 4 表指纹与 ${POST_0006_SHA} business_catalog_fingerprint.txt 不一致："
     cat "${TMP_DIR}/fp.diff"
     exit 1
   fi
 
-  assert_eq "CANONICAL_BUSINESS_CATALOG_SHA256 ↔ 活库指纹 sha256 相等" "${CONST_SHA}" "${FRESH_SHA}"
-  assert_eq "固件 sha256 ↔ 常量相等" "${FIXTURE_SHA}" "${CONST_SHA}"
+  assert_eq "506f9c80 CANONICAL_BUSINESS_CATALOG_SHA256 ↔ 活库 4 表指纹 sha256 相等" "${CONST_SHA}" "${FRESH_SHA}"
+  assert_eq "506f9c80 固件 sha256 ↔ 常量相等" "${FIXTURE_SHA}" "${CONST_SHA}"
 else
   echo ""
   echo "[INFO] --stage1 模式跳过 db_fresh（HEAD schema.sql / 新版 P6b 63 项 / 三方指纹在 Stage 2 Task 8 启用）。"

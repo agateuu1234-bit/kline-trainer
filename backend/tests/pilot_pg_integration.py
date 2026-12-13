@@ -113,7 +113,8 @@ async def _disposable_pilot_db():
                 f"GRANT USAGE ON SCHEMA public TO {app_role}",
                 "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
                 "public.stocks, public.klines, public.stock_coverage, "
-                f"public.training_sets, public.pilot_stock_source TO {app_role}",
+                "public.training_sets, public.user_training_sets, "
+                f"public.pilot_stock_source TO {app_role}",
                 "GRANT USAGE, SELECT ON SEQUENCE "
                 f"public.klines_id_seq, public.training_sets_id_seq TO {app_role}",
                 f"GRANT SELECT ON TABLE public.pilot_meta TO {app_role}",
@@ -154,6 +155,7 @@ def test_real_pilot_container_role_sentinel_and_fingerprint() -> None:
                 "DELETE FROM public.pilot_meta WHERE key = 'role'",
                 "TRUNCATE public.pilot_meta",
                 "TRUNCATE public.stocks",
+                "TRUNCATE public.user_training_sets",
             ):
                 tx = app_conn.transaction()
                 await tx.start()
@@ -258,12 +260,19 @@ async def _seed_pilot_rows(app_conn: asyncpg.Connection) -> None:
         "(stock_code, dense_1m_start_date, dense_1m_end_date, dropped_1m_dates, dense_day_count) "
         "VALUES ('000001.SZ', '2025-09-01', '2025-09-01', '[]'::jsonb, 1)"
     )
-    await app_conn.execute(
+    ts_id = await app_conn.fetchval(
         "INSERT INTO public.training_sets "
         "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
         "file_path, content_hash) "
         "VALUES ('000001.SZ', '平安银行', 1756656000, 1756659600, 3, "
-        "'000001.SZ_1756656000.zip', 'deadbeef')"
+        "'000001.SZ_1756656000.zip', 'deadbeef') RETURNING id"
+    )
+    await app_conn.execute(
+        "INSERT INTO public.user_training_sets "
+        "(user_id, training_set_id, status, lease_id, leased_at, lease_expires_at) "
+        "VALUES ('anonymous_default', $1, 'reserved', "
+        "'11111111-1111-4111-8111-111111111111'::uuid, NOW(), NOW() + interval '10 minutes')",
+        ts_id,
     )
     await app_conn.execute(
         "INSERT INTO public.pilot_stock_source (stock_code, sha_1m, sha_daily) "
@@ -346,6 +355,7 @@ def test_real_pilot_container_dml_lock_drift_and_admin_reset() -> None:
                     "stocks",
                     "klines",
                     "stock_coverage",
+                    "user_training_sets",
                     "training_sets",
                     "pilot_stock_source",
                 ):
@@ -355,7 +365,39 @@ def test_real_pilot_container_dml_lock_drift_and_admin_reset() -> None:
                 await _seed_pilot_rows(app_conn)
                 assert await app_conn.fetchval("SELECT id FROM public.klines") == 1
                 assert await app_conn.fetchval("SELECT id FROM public.training_sets") == 1
+                assert await app_conn.fetchval("SELECT count(*) FROM public.user_training_sets") == 1
 
             await _assert_inheritance_and_drift_rejected(db_name, app_role, app_dsn, admin_dsn)
+
+    asyncio.run(_scenario())
+
+
+def test_real_pilot_container_5table_fingerprint_tamper_mutations() -> None:
+    _require_pilot_pg_reachable()
+
+    tamper_ddls = (
+        ("alter_column_type", "ALTER TABLE public.user_training_sets ALTER COLUMN status TYPE VARCHAR(32)"),
+        ("drop_check", "ALTER TABLE public.user_training_sets DROP CONSTRAINT ck_user_training_sets_state_invariant"),
+        ("drop_pk", "ALTER TABLE public.user_training_sets DROP CONSTRAINT user_training_sets_pkey"),
+        ("drop_index", "DROP INDEX public.idx_user_training_sets_lease_expire"),
+    )
+
+    async def _scenario() -> None:
+        for label, ddl in tamper_ddls:
+            async with _disposable_pilot_db() as (_db_name, _app_role, app_dsn, admin_dsn):
+                async with _open_pg(app_dsn) as app_conn:
+                    assert await verify_business_catalog_fingerprint(app_conn) == CANONICAL_BUSINESS_CATALOG_SHA256
+
+                async with _open_pg(admin_dsn) as adm:
+                    await adm.execute(ddl)
+
+                async with _open_pg(app_dsn) as app_conn:
+                    with pytest.raises(PilotDbBoundaryError, match="指纹漂移") as err_fp:
+                        await verify_business_catalog_fingerprint(app_conn)
+                    assert err_fp.value.code == "business_catalog_drift", label
+
+                with pytest.raises(PilotDbBoundaryError) as err_chk:
+                    await check_pilot_db(pilot_dsn=app_dsn)
+                assert err_chk.value.code == "business_catalog_drift", label
 
     asyncio.run(_scenario())

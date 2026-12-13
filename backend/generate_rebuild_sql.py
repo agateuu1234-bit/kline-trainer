@@ -855,7 +855,7 @@ def _require_unqualified_rel(rv, expected_name: str, *, where: str) -> None:
     _require_rel(rv, expected_name, expected_schema=None, where=where)
 
 
-def _extract_do_body(node, *, kind: str) -> str:
+def _extract_do_body(node, *, kind: str, require_raise: bool = True) -> str:
     bodies = [
         a.arg.sval
         for a in (node.args or ())
@@ -864,7 +864,7 @@ def _extract_do_body(node, *, kind: str) -> str:
     if not bodies:
         raise RebuildMismatch(f"{kind} 存在空 DO 语句")
     body = "\n".join(bodies)
-    if "RAISE EXCEPTION" not in body:
+    if require_raise and "RAISE EXCEPTION" not in body:
         raise RebuildMismatch(f"{kind} 的 DO 检查块缺少 RAISE EXCEPTION")
     return body
 
@@ -918,6 +918,47 @@ def _verify_p11_trailing_select(stmt) -> None:
     _CheckSelectOnly()(stmt)
 
 
+def _verify_p15_lock_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch(
+            "p15 缺少紧随 BEGIN 后的条件表锁 DO 块（LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE）"
+        )
+    body = _extract_do_body(stmt, kind="p15", require_raise=False)
+    m = re.search(
+        r"IF\s+to_regclass\(\s*'public\.user_training_sets'\s*\)\s+IS\s+NOT\s+NULL\s+THEN\s*(.*?)\s*ELSE\s*(.*?)\s*END\s+IF\s*;",
+        body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch(
+            "p15 首位表锁缺少 to_regclass('public.user_training_sets') IS NOT NULL 双分支条件（ACCESS EXCLUSIVE）"
+        )
+    if_branch_sql, else_branch_sql = m.group(1), m.group(2)
+
+    def _parse_single_lock(sql_fragment: str, label: str):
+        try:
+            parsed = parse_sql(sql_fragment)
+        except Exception as exc:
+            raise RebuildMismatch(f"p15 {label} 锁语句解析失败：{exc}") from None
+        if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "LockStmt":
+            raise RebuildMismatch(f"p15 {label} 必须为单条 LOCK TABLE ... IN ACCESS EXCLUSIVE MODE")
+        lock_stmt = parsed[0].stmt
+        if lock_stmt.mode != AccessExclusiveLock:
+            raise RebuildMismatch(f"p15 {label} 必须使用 ACCESS EXCLUSIVE MODE")
+        return [(rv.schemaname, rv.relname) for rv in (lock_stmt.relations or ())]
+
+    if_rels = _parse_single_lock(if_branch_sql, "0007+ 双表锁")
+    if if_rels != [("public", "training_sets"), ("public", "user_training_sets")]:
+        raise RebuildMismatch(
+            f"p15 0007+ 锁必须精确为 public.training_sets, public.user_training_sets，实际：{if_rels!r}"
+        )
+    else_rels = _parse_single_lock(else_branch_sql, "0006 兼容单表锁")
+    if else_rels != [("public", "training_sets")]:
+        raise RebuildMismatch(
+            f"p15 0006 兼容分支锁必须精确为 public.training_sets，实际：{else_rels!r}"
+        )
+
+
 def _verify_transaction_and_lock(
     stmts: list,
     *,
@@ -955,8 +996,16 @@ def _verify_transaction_and_lock(
             f"{kind} 在 COMMIT 之后不允许存在任何语句，实际有 {len(trailing)} 条"
         )
 
-    lock_target = f"{lock_schema}.training_sets" if lock_schema else "training_sets"
     inner = stmts[1:commit_idx]
+    if kind == "p15":
+        if not inner:
+            raise RebuildMismatch(
+                "p15 缺少紧随 BEGIN 后的 LOCK TABLE ... IN ACCESS EXCLUSIVE MODE"
+            )
+        _verify_p15_lock_do(inner[0])
+        return inner
+
+    lock_target = f"{lock_schema}.training_sets" if lock_schema else "training_sets"
     if not inner or inner[0].__class__.__name__ != "LockStmt":
         raise RebuildMismatch(
             f"{kind} 缺少紧随 BEGIN 后的 LOCK TABLE {lock_target} IN ACCESS EXCLUSIVE MODE"
@@ -1274,21 +1323,21 @@ def _verify_p11_body(
     )
 
 
-def _verify_p15_where_pk_sublink(where) -> None:
+def _verify_p15_where_pk_sublink(where, *, col_name: str = "id", where_label: str = "p15 UPDATE") -> None:
     if (
         where is None
         or where.__class__.__name__ != "SubLink"
         or where.subLinkType != SubLinkType.ANY_SUBLINK
         or where.operName is not None
     ):
-        raise RebuildMismatch("p15 UPDATE WHERE 必须严格为 id IN (SELECT id FROM p15_targets)")
+        raise RebuildMismatch(f"{where_label} WHERE 必须严格为 {col_name} IN (SELECT id FROM p15_targets)")
     te = where.testexpr
     if (
         te is None
         or te.__class__.__name__ != "ColumnRef"
-        or [f.sval for f in te.fields] != ["id"]
+        or [f.sval for f in te.fields] != [col_name]
     ):
-        raise RebuildMismatch("p15 UPDATE WHERE 左侧必须为主键 id")
+        raise RebuildMismatch(f"{where_label} WHERE 左侧必须为主键/键列 {col_name}")
     sub = where.subselect
     if (
         sub is None
@@ -1306,11 +1355,42 @@ def _verify_p15_where_pk_sublink(where) -> None:
         or len(sub.targetList or ()) != 1
         or len(sub.fromClause or ()) != 1
     ):
-        raise RebuildMismatch("p15 UPDATE WHERE 子查询必须为 SELECT id FROM p15_targets")
-    _require_unqualified_rel(sub.fromClause[0], "p15_targets", where="p15 UPDATE 子查询")
+        raise RebuildMismatch(f"{where_label} WHERE 子查询必须为 SELECT id FROM p15_targets")
+    _require_unqualified_rel(sub.fromClause[0], "p15_targets", where=f"{where_label} 子查询")
     tv = sub.targetList[0].val
     if tv.__class__.__name__ != "ColumnRef" or [f.sval for f in tv.fields] != ["id"]:
-        raise RebuildMismatch("p15 UPDATE WHERE 子查询必须仅选择 id")
+        raise RebuildMismatch(f"{where_label} WHERE 子查询必须仅选择 id")
+
+
+def _verify_p15_child_cleanup_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch("p15 在 UPDATE training_sets 之前缺少 user_training_sets 子表清理 DO 块")
+    body = _extract_do_body(stmt, kind="p15")
+    if "to_regclass('public.user_training_sets') IS NOT NULL" not in body:
+        raise RebuildMismatch("p15 子表清理 DO 块缺少 to_regclass('public.user_training_sets') IS NOT NULL 守卫")
+    m = re.search(
+        r"DELETE\s+FROM\s+public\.user_training_sets\b.*?;",
+        body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch("p15 子表清理 DO 块缺少 DELETE FROM public.user_training_sets")
+    try:
+        parsed = parse_sql(m.group(0))
+    except Exception as exc:
+        raise RebuildMismatch(f"p15 子表 DELETE 解析失败：{exc}") from None
+    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "DeleteStmt":
+        raise RebuildMismatch("p15 子表清理必须为单一 DeleteStmt")
+    del_stmt = parsed[0].stmt
+    _require_rel(del_stmt.relation, "user_training_sets", expected_schema="public", where="p15 子表清理")
+    _verify_p15_where_pk_sublink(
+        del_stmt.whereClause, col_name="training_set_id", where_label="p15 子表 DELETE"
+    )
+    _require_do_guard_if(
+        body,
+        r"SELECT\s+count\(\*\)\s+INTO\s+left_cnt\s+FROM\s+public\.user_training_sets\s+WHERE\s+training_set_id\s+IN\s*\(\s*SELECT\s+id\s+FROM\s+p15_targets\s*\);.*?IF\s+left_cnt\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
+        msg="p15 子表清理 DO 块缺少清理后零残留断言",
+    )
 
 
 def _verify_p15_body(
@@ -1320,10 +1400,10 @@ def _verify_p15_body(
     file_path_mode: FilePathMode = "relative",
     expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
-    # 顺序：[0:Lock, 1:Create(p15_expected), 2:Insert(p15_expected), 3:Create(p15_targets),
-    #        4:DO(gate), 5:Insert(p15_targets), 6:DO(count), 7:Update(training_sets), 8:DO(post)]
-    if len(inner) != 9:
-        raise RebuildMismatch(f"p15 事务内语句数应为 9 条，实际 {len(inner)} 条")
+    # 顺序：[0:DO(lock), 1:Create(p15_expected), 2:Insert(p15_expected), 3:Create(p15_targets),
+    #        4:DO(gate), 5:Insert(p15_targets), 6:DO(count), 7:DO(child_cleanup), 8:Update(training_sets), 9:DO(post)]
+    if len(inner) != 10:
+        raise RebuildMismatch(f"p15 事务内语句数应为 10 条，实际 {len(inner)} 条")
     _verify_expected_temp_table(
         inner[1], inner[2],
         table_name="p15_expected",
@@ -1343,6 +1423,23 @@ def _verify_p15_body(
         gate_do,
         rf"IF\s+n_total\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_extra\s*<>\s*0\s+OR\s+n_missing\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
         msg="p15 身份闸缺少严格中止条件",
+    )
+    _require_do_guard_if(
+        gate_do,
+        r"COALESCE\(NULLIF\(current_setting\('kline\.legacy_tenant',\s*true\),\s*''\),\s*'anonymous_default'\)",
+        msg="p15 缺少参数化 kline.legacy_tenant 解析",
+    )
+    _require_do_guard_if(
+        gate_do,
+        r"IF\s+v_legacy_tenant\s*!~\s*'\^\[A-Za-z0-9\._:@-\]\{1,128\}\$'\s+THEN\s+RAISE\s+EXCEPTION",
+        msg="p15 缺少 kline.legacy_tenant 正则校验与 RAISE EXCEPTION 阻断",
+    )
+    _require_do_guard_if(
+        gate_do,
+        r"IF\s+to_regclass\('public\.user_training_sets'\)\s+IS\s+NOT\s+NULL\s+THEN.*?"
+        r"IF\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.user_training_sets\s+WHERE\s+user_id\s*<>\s*v_legacy_tenant\s*\)\s+THEN\s+RAISE\s+EXCEPTION.*?"
+        r"IF\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.user_training_sets\s+WHERE\s+status\s*=\s*'completed'\s*\)\s+THEN\s+RAISE\s+EXCEPTION",
+        msg="p15 缺少 0007 非遗留租户或 status='completed' 阻断守卫",
     )
 
     ins_tgt = inner[5]
@@ -1373,7 +1470,9 @@ def _verify_p15_body(
         msg="p15 缺少 p15_targets 主键计数中止检查",
     )
 
-    upd = inner[7]
+    _verify_p15_child_cleanup_do(inner[7])
+
+    upd = inner[8]
     if upd.__class__.__name__ != "UpdateStmt":
         raise RebuildMismatch("p15 缺少对 training_sets 的 UPDATE 语句")
     _require_unqualified_rel(upd.relation, "training_sets", where="p15 UPDATE")
@@ -1399,13 +1498,20 @@ def _verify_p15_body(
             raise RebuildMismatch(f"p15 UPDATE 必须将 {lease_col} 置为 NULL")
     _verify_p15_where_pk_sublink(upd.whereClause)
 
-    if inner[8].__class__.__name__ != "DoStmt":
+    if inner[9].__class__.__name__ != "DoStmt":
         raise RebuildMismatch("p15 缺少复位后置复核 DO 检查")
-    post_do = _extract_do_body(inner[8], kind="p15")
+    post_do = _extract_do_body(inner[9], kind="p15")
     _require_do_guard_if(
         post_do,
         r"status\s*<>\s*'unsent'\s+OR\s+lease_id\s+IS\s+NOT\s+NULL.*?IF\s+bad\s*>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
         msg="p15 缺少复位后 unsent + lease 全空检查",
+    )
+    _require_do_guard_if(
+        post_do,
+        r"IF\s+to_regclass\('public\.user_training_sets'\)\s+IS\s+NOT\s+NULL\s+THEN.*?"
+        r"SELECT\s+count\(\*\)\s+INTO\s+uts_bad\s+FROM\s+public\.user_training_sets;.*?"
+        r"IF\s+uts_bad\s*>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
+        msg="p15 缺少复位后 public.user_training_sets 清空检查",
     )
 
 
