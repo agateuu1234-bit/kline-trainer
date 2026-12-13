@@ -100,7 +100,7 @@ struct DrawingLoupeSinglePaneTests {
             (CGRect(x: 0, y: 0, width: 12, height: 600), 24),
             (CGRect(x: 0, y: 0, width: 30, height: 31), 24),
             (CGRect(x: 0, y: 0, width: 390, height: 600), 1000),
-            (CGRect(x: 0, y: CGFloat.greatestFiniteMagnitude, width: 390, height: CGFloat.greatestFiniteMagnitude), 24),
+            (CGRect(x: 0, y: CGFloat.greatestFiniteMagnitude, width: 390, height: CGFloat.greatestFiniteMagnitude), 24)
         ]
         for family in [AppDeviceFamily.phone, AppDeviceFamily.padOrDesktop] {
             for entry in invalidOrPortraitDegenerate {
@@ -118,7 +118,7 @@ struct DrawingLoupeSinglePaneTests {
             for badLandscape in [
                 CGRect(x: 0, y: 0, width: 20, height: 10),
                 CGRect(x: 0, y: 0, width: 200, height: 12),
-                CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 600),
+                CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 600)
             ] {
                 let res = DrawingLoupeLayout.singlePaneLoupeFrame(
                     panelFrame: badLandscape,
@@ -208,7 +208,7 @@ struct DrawingLoupeSinglePaneTests {
         for landscapePanel in [
             CGRect(x: 0, y: 25, width: 734, height: 285),
             CGRect(x: 0, y: 25, width: 549, height: 270),
-            CGRect(x: 59, y: 24, width: 793, height: 287),
+            CGRect(x: 59, y: 24, width: 793, height: 287)
         ] {
             let safeInset: CGFloat = 22
             let expectedWidth = floor(landscapePanel.width / 3.0)
@@ -506,7 +506,7 @@ struct DrawingLoupeSinglePaneTests {
             CGRect(x: 0, y: 36, width: 744, height: 970),
             CGRect(x: 59, y: 24, width: 793, height: 287),
             CGRect(x: 0, y: 24, width: 873, height: 324),
-            CGRect(x: 0, y: 36, width: 1133, height: 650),
+            CGRect(x: 0, y: 36, width: 1133, height: 650)
         ]
         let prevCorners: [LoupeCorner?] = [nil, .topLeft, .topRight, .topFullWidth, .bottomFullWidth]
         for panel in panels {
@@ -514,7 +514,7 @@ struct DrawingLoupeSinglePaneTests {
                 nil,
                 CGPoint(x: panel.width * 0.2, y: panel.height * 0.2),
                 CGPoint(x: panel.width * 0.8, y: panel.height * 0.8),
-                CGPoint(x: panel.width * 0.5 + 15, y: panel.height * 0.5 - 15),
+                CGPoint(x: panel.width * 0.5 + 15, y: panel.height * 0.5 - 15)
             ]
             for finger in fingers {
                 for prev in prevCorners {

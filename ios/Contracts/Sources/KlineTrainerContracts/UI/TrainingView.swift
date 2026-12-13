@@ -1788,8 +1788,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 paneMode: engine.paneMode,
                 dualAxis: dualPaneAxis,
                 deviceFamily: deviceFamily,
-                horizontalLeadingInset: horizontalLeadingInset,
-                horizontalTrailingInset: horizontalTrailingInset,
+                horizontalLeadingInset: horizontalLeadingInset, horizontalTrailingInset: horizontalTrailingInset,
                 singlePanePeriodBarHeight: singlePanePeriodBarHeight
             )
             .allowsHitTesting(false)

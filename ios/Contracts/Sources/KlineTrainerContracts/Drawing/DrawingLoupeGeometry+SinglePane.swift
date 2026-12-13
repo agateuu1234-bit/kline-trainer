@@ -50,41 +50,55 @@ extension DrawingLoupeLayout {
         horizontalTrailingInset: CGFloat = 0,
         topBarHeight: CGFloat = 0
     ) -> CGRect? {
-        let hasValidContainer = isValidPositiveSingleRect(containerBounds)
-        let leading = (horizontalLeadingInset.isFinite && horizontalLeadingInset > 0) ? horizontalLeadingInset : 0
-        let trailing = (horizontalTrailingInset.isFinite && horizontalTrailingInset > 0) ? horizontalTrailingInset : 0
-        let barH = (topBarHeight.isFinite && topBarHeight > 0) ? topBarHeight : 0
-
-        let baseX = containerBounds.minX + leading
-        let baseY = containerBounds.minY + barH
-        let availW = containerBounds.size.width - leading - trailing
-        let availH = containerBounds.size.height - barH
-        let hasValidSafeArea = hasValidContainer
-            && baseX.isFinite && baseY.isFinite
-            && availW.isFinite && availH.isFinite
-            && availW > 0 && availH > 0
-
-        if let frame = panelFrame, isValidPositiveSingleRect(frame) {
-            if !hasValidContainer {
-                return frame
-            }
-            if hasValidSafeArea {
-                let safeBounds = CGRect(x: baseX, y: baseY, width: availW, height: availH)
-                if safeBounds.insetBy(dx: -2, dy: -2).contains(frame) {
-                    return frame
-                }
-            }
+        let validPanel = panelFrame.flatMap { isValidPositiveSingleRect($0) ? $0 : nil }
+        guard let safeBounds = resolvedSafeBounds(
+            containerBounds: containerBounds,
+            leading: positiveFiniteValue(horizontalLeadingInset),
+            trailing: positiveFiniteValue(horizontalTrailingInset),
+            barHeight: positiveFiniteValue(topBarHeight)
+        ) else {
+            return isValidPositiveSingleRect(containerBounds) ? nil : validPanel
         }
+        if let validPanel, safeBounds.insetBy(dx: -2, dy: -2).contains(validPanel) {
+            return validPanel
+        }
+        return safeBounds
+    }
 
-        guard hasValidSafeArea else { return nil }
-        return CGRect(x: baseX, y: baseY, width: availW, height: availH)
+    private static func positiveFiniteValue(_ value: CGFloat, fallback: CGFloat = 0) -> CGFloat {
+        (value.isFinite && value > 0) ? value : fallback
+    }
+
+    private static func resolvedSafeBounds(
+        containerBounds: CGRect,
+        leading: CGFloat,
+        trailing: CGFloat,
+        barHeight: CGFloat
+    ) -> CGRect? {
+        guard isValidPositiveSingleRect(containerBounds) else { return nil }
+        let safeRect = CGRect(
+            x: containerBounds.minX + leading,
+            y: containerBounds.minY + barHeight,
+            width: containerBounds.size.width - leading - trailing,
+            height: containerBounds.size.height - barHeight
+        )
+        return isValidPositiveSingleRect(safeRect) ? safeRect : nil
+    }
+
+    private static func validatedLoupeRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) -> CGRect? {
+        let rect = CGRect(x: x, y: y, width: width, height: height)
+        guard isValidPositiveSingleRect(rect), (x + width).isFinite, (y + height).isFinite else {
+            return nil
+        }
+        return rect
     }
 
     private static func isValidPositiveSingleRect(_ rect: CGRect) -> Bool {
-        !rect.isNull
-            && rect.origin.x.isFinite && rect.origin.y.isFinite
-            && rect.size.width.isFinite && rect.size.height.isFinite
-            && rect.size.width > 0 && rect.size.height > 0
+        let coords = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+        return !rect.isNull
+            && coords.allSatisfy(\.isFinite)
+            && rect.size.width > 0
+            && rect.size.height > 0
     }
 
     private static func portraitSinglePaneLoupeFrame(
@@ -93,43 +107,33 @@ extension DrawingLoupeLayout {
         topSafeInset: CGFloat,
         previousCorner: LoupeCorner?
     ) -> (frame: CGRect, corner: LoupeCorner) {
-        guard panelFrame.size.width > horizontalInset * 2 else {
-            return (.zero, .topFullWidth)
-        }
-        let resolvedTopInset = (topSafeInset.isFinite && topSafeInset > 0) ? topSafeInset : 24
-        let topClearance = max(resolvedTopInset + 4, 28)
+        let topClearance = max(positiveFiniteValue(topSafeInset, fallback: 24) + 4, 28)
         let loupeWidth = panelFrame.size.width - horizontalInset * 2
         let availableVertical = panelFrame.size.height - topClearance - bottomInset
-        guard availableVertical.isFinite, availableVertical > 0 else {
-            return (.zero, .topFullWidth)
-        }
         let loupeHeight = min(floor(panelFrame.size.height / 3.0), availableVertical)
-        guard loupeWidth.isFinite, loupeHeight.isFinite, loupeWidth > 0, loupeHeight > 0 else {
+        guard loupeWidth > 0, availableVertical > 0, loupeHeight > 0 else {
             return (.zero, .topFullWidth)
         }
-
-        let midY = panelFrame.size.height * 0.5
-        let hysteresis: CGFloat = 20
         let placement = resolvedPortraitPlacement(
             fingerPointInPanel: fingerPointInPanel,
-            midY: midY,
-            hysteresis: hysteresis,
+            midY: panelFrame.size.height * 0.5,
+            hysteresis: 20,
             previousCorner: previousCorner
         )
         let minAllowedY = panelFrame.minY + topClearance
         let maxAllowedY = panelFrame.maxY - bottomInset - loupeHeight
-        let x = panelFrame.minX + horizontalInset
-        let y: CGFloat
-        switch placement {
-        case .topFullWidth, .topLeft, .topRight:
-            y = min(minAllowedY, max(panelFrame.minY, maxAllowedY))
-        case .bottomFullWidth:
-            y = max(minAllowedY, maxAllowedY)
-        }
-        guard x.isFinite, y.isFinite, (x + loupeWidth).isFinite, (y + loupeHeight).isFinite else {
+        let y = placement == .bottomFullWidth
+            ? max(minAllowedY, maxAllowedY)
+            : min(minAllowedY, max(panelFrame.minY, maxAllowedY))
+        guard let rect = validatedLoupeRect(
+            x: panelFrame.minX + horizontalInset,
+            y: y,
+            width: loupeWidth,
+            height: loupeHeight
+        ) else {
             return (.zero, .topFullWidth)
         }
-        return (CGRect(x: x, y: y, width: loupeWidth, height: loupeHeight), placement)
+        return (rect, placement)
     }
 
     private static func landscapeSinglePaneLoupeFrame(
@@ -137,42 +141,36 @@ extension DrawingLoupeLayout {
         fingerPointInPanel: CGPoint?,
         previousCorner: LoupeCorner?
     ) -> (frame: CGRect, corner: LoupeCorner) {
-        guard panelFrame.size.width > horizontalInset * 2,
-              panelFrame.size.height > horizontalInset * 2 else {
-            return (.zero, .topLeft)
-        }
         let hysteresis: CGFloat = 20
-        let fingerGap: CGFloat = 8
         let maxWidth = panelFrame.size.width - horizontalInset * 2
-        let deadbandSafeMaxWidth = floor(panelFrame.size.width * 0.5 - horizontalInset - hysteresis - fingerGap)
-        let oneThirdWidth = floor(panelFrame.size.width / 3.0)
-        let loupeWidth = deadbandSafeMaxWidth > 0
-            ? min(oneThirdWidth, min(maxWidth, deadbandSafeMaxWidth))
-            : min(oneThirdWidth, maxWidth)
         let loupeHeight = panelFrame.size.height - horizontalInset * 2
-        guard loupeWidth.isFinite, loupeHeight.isFinite, loupeWidth > 0, loupeHeight > 0 else {
+        guard maxWidth > 0, loupeHeight > 0 else {
             return (.zero, .topLeft)
         }
-
-        let midX = panelFrame.size.width * 0.5
+        let deadbandSafeMaxWidth = floor(panelFrame.size.width * 0.5 - horizontalInset - hysteresis - 8)
+        let oneThirdWidth = floor(panelFrame.size.width / 3.0)
+        let loupeWidth = min(
+            oneThirdWidth,
+            deadbandSafeMaxWidth > 0 ? min(maxWidth, deadbandSafeMaxWidth) : maxWidth
+        )
         let corner = resolvedSinglePaneCorner(
             fingerPointInPanel: fingerPointInPanel,
-            midX: midX,
+            midX: panelFrame.size.width * 0.5,
             hysteresis: hysteresis,
             previousCorner: previousCorner
         )
-        let y = panelFrame.minY + horizontalInset
-        let x: CGFloat
-        switch corner {
-        case .topLeft, .topFullWidth, .bottomFullWidth:
-            x = panelFrame.minX + horizontalInset
-        case .topRight:
-            x = panelFrame.maxX - horizontalInset - loupeWidth
-        }
-        guard x.isFinite, y.isFinite, (x + loupeWidth).isFinite, (y + loupeHeight).isFinite else {
+        let x = corner == .topRight
+            ? panelFrame.maxX - horizontalInset - loupeWidth
+            : panelFrame.minX + horizontalInset
+        guard let rect = validatedLoupeRect(
+            x: x,
+            y: panelFrame.minY + horizontalInset,
+            width: loupeWidth,
+            height: loupeHeight
+        ) else {
             return (.zero, .topLeft)
         }
-        return (CGRect(x: x, y: y, width: loupeWidth, height: loupeHeight), corner)
+        return (rect, corner)
     }
 
     private static func resolvedPortraitPlacement(
