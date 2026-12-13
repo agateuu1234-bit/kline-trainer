@@ -353,6 +353,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
     var deviceFamily: AppDeviceFamily = .phone
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
+    var singlePanePeriodBarHeight: CGFloat = 0
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -362,7 +363,8 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             dualAxis: dualAxis,
             deviceFamily: deviceFamily,
             horizontalLeadingInset: horizontalLeadingInset,
-            horizontalTrailingInset: horizontalTrailingInset
+            horizontalTrailingInset: horizontalTrailingInset,
+            singlePanePeriodBarHeight: singlePanePeriodBarHeight
         )
     }
 
@@ -378,6 +380,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.deviceFamily = deviceFamily
         coordinator.horizontalLeadingInset = horizontalLeadingInset
         coordinator.horizontalTrailingInset = horizontalTrailingInset
+        coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
         container.onBoundsChange = { [weak coordinator] in
             coordinator?.reapplyCurrentState()
         }
@@ -400,6 +403,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.deviceFamily = deviceFamily
         coordinator.horizontalLeadingInset = horizontalLeadingInset
         coordinator.horizontalTrailingInset = horizontalTrailingInset
+        coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
         uiView.onBoundsChange = { [weak coordinator] in
             coordinator?.reapplyCurrentState()
         }
@@ -425,6 +429,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         var deviceFamily: AppDeviceFamily
         var horizontalLeadingInset: CGFloat
         var horizontalTrailingInset: CGFloat
+        var singlePanePeriodBarHeight: CGFloat
         var previousSinglePaneCorner: LoupeCorner?
 
         init(
@@ -434,7 +439,8 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             dualAxis: DualPaneLayoutAxis = .vertical,
             deviceFamily: AppDeviceFamily = .phone,
             horizontalLeadingInset: CGFloat = 0,
-            horizontalTrailingInset: CGFloat = 0
+            horizontalTrailingInset: CGFloat = 0,
+            singlePanePeriodBarHeight: CGFloat = 0
         ) {
             self.upperFrame = upperFrame
             self.lowerFrame = lowerFrame
@@ -443,6 +449,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             self.deviceFamily = deviceFamily
             self.horizontalLeadingInset = horizontalLeadingInset
             self.horizontalTrailingInset = horizontalTrailingInset
+            self.singlePanePeriodBarHeight = singlePanePeriodBarHeight
         }
 
         func reapplyCurrentState() {
@@ -484,7 +491,14 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                 )
             case .single(let visiblePanel):
                 guard state.sourcePanel == visiblePanel,
-                      let visibleFrame = (visiblePanel == .upper ? upperFrame : lowerFrame) else {
+                      let visibleFrame = DrawingLoupeLayout.resolvedSinglePanelFrame(
+                          panelFrame: visiblePanel == .upper ? upperFrame : lowerFrame,
+                          containerBounds: container.bounds,
+                          horizontalLeadingInset: horizontalLeadingInset,
+                          horizontalTrailingInset: horizontalTrailingInset,
+                          topBarHeight: singlePanePeriodBarHeight
+                      ) else {
+                    previousSinglePaneCorner = nil
                     container.canvasView.state = nil
                     container.canvasView.isHidden = true
                     container.isHidden = true
@@ -501,6 +515,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                 frame = resolved.frame
             }
             guard frame != .zero else {
+                previousSinglePaneCorner = nil
                 container.canvasView.state = nil
                 container.canvasView.isHidden = true
                 container.isHidden = true

@@ -132,7 +132,8 @@ P4.1：390pt 屏宽下 6 键 DrawingBottomBar 不溢出、等高且不压缩
 P4.1b：放大镜全幅十字星始终穿过被拖节点中心而非固定居中
 A1 Task 5：DrawingLoupeCanvasView 在草稿 pendingAnchors 拖动态渲染线段、◎ 与准星锁节点
 D2a DrawingLoupeHostView 在 iPad 竖/横双屏与单屏间切换时精准对齐且不残留旧半区矩形
-iPhone 竖/横双周期 DrawingLoupeHostView 占满对侧全区域（主图+副图）、遵守紧凑横屏安全区且保持单屏不变
+iPhone 竖/横双周期 DrawingLoupeHostView 占满对侧全区域（主图+副图）且遵守紧凑横屏安全区
+iPhone 竖/横单周期 DrawingLoupeHostView 全屏尺寸、自动避让、180°安全区翻转与样式面板压制恢复
 D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避
 D2a 双屏跨轴旧几何兜底与 Container bounds 变化自动重算放大镜区域（不互换半屏）
 R2 ChartGestureArbiter .guarded 拦截 17pt 微滑防误切并保留微滑点恢复、允许 85pt 释放切周期且水平平移无阻

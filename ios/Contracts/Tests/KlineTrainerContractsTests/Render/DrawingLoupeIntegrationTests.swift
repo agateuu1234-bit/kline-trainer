@@ -882,6 +882,7 @@ struct DrawingLoupeIntegrationTests {
 
         // 5. Landscape Single -> 1/3 width x full chart height.
         let landscapeSingle = CGRect(x: 0, y: 36, width: 1112, height: 640)
+        container.frame = CGRect(x: 0, y: 0, width: 1112, height: 676)
         coordinator.dualAxis = .horizontal
         coordinator.upperFrame = landscapeSingle
         coordinator.apply(loupeState)
@@ -913,7 +914,7 @@ struct DrawingLoupeIntegrationTests {
         )
     }
 
-    @Test("iPhone 竖/横双周期 DrawingLoupeHostView 占满对侧全区域（主图+副图）、遵守紧凑横屏安全区且保持单屏不变")
+    @Test("iPhone 竖/横双周期 DrawingLoupeHostView 占满对侧全区域（主图+副图）且遵守紧凑横屏安全区")
     func phoneDualPaneLoupeHostFillsFullOppositePanelAndRespectsSafeInsets() {
         let state = Self.seedRenderState()
         let session = DrawingSession()
@@ -986,7 +987,9 @@ struct DrawingLoupeIntegrationTests {
         coordinator.upperFrame = portraitSingle
         coordinator.lowerFrame = nil
         coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 90, y: 300)))
-        #expect(container.canvasView.frame.size == CGSize(width: 179, height: 180))
+        #expect(container.canvasView.frame.size == CGSize(width: 378, height: 200))
+        #expect(container.canvasView.frame.minX == 6)
+        #expect(container.canvasView.frame.minY == 28)
 
         coordinator.apply(nil)
         #expect(container.isHidden && container.canvasView.isHidden)
@@ -994,6 +997,126 @@ struct DrawingLoupeIntegrationTests {
             isCompactLandscape: true, drawingModeActive: true, isLoupeActive: false,
             paneMode: .dual, dualPaneAxis: .horizontal, deviceFamily: .phone
         ))
+    }
+
+    @Test("iPhone 竖/横单周期 DrawingLoupeHostView 全屏尺寸、自动避让、180°安全区翻转与样式面板压制恢复")
+    func phoneSinglePaneLoupeHostFullSizeAvoidanceSafeAreaAndSuppression() {
+        let state = Self.seedRenderState()
+        let session = DrawingSession()
+        let portraitContainer = CGRect(x: 0, y: 0, width: 390, height: 660)
+        let portraitUpper = CGRect(x: 0, y: 30, width: 390, height: 630)
+        let host = DrawingLoupeHostView(
+            session: session,
+            upperFrame: portraitUpper,
+            lowerFrame: nil,
+            paneMode: .single(.upper),
+            dualAxis: .vertical,
+            deviceFamily: .phone,
+            singlePanePeriodBarHeight: 30
+        )
+        let coordinator = host.makeCoordinator()
+        let container = DrawingLoupeContainerView(frame: portraitContainer)
+        coordinator.containerView = container
+        coordinator.session = session
+        container.onBoundsChange = { [weak coordinator] in
+            coordinator?.reapplyCurrentState()
+        }
+
+        // 1. iPhone 竖屏单周期：手指在上半区 -> 停靠底部全宽 x 1/3 高
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 120, y: 120)))
+        #expect(!container.isHidden && !container.canvasView.isHidden)
+        #expect(container.canvasView.frame == CGRect(x: 6, y: 447, width: 378, height: 210))
+        #expect(container.canvasView.frame.maxY == 657)
+
+        // 20pt 垂直滞回死区内保持底部停靠；越过 midY + 20 切回顶部全宽并避开图例带
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 120, y: 315 + 19)))
+        #expect(container.canvasView.frame.maxY == 657)
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 120, y: 315 + 21)))
+        #expect(container.canvasView.frame.minY == 58)
+        #expect(container.canvasView.frame.size == CGSize(width: 378, height: 210))
+
+        // 2. iPhone 紧凑横屏单周期：左半侧手指停靠右侧 1/3 宽 x 全高；右半侧手指停靠左侧
+        let landscapeContainer = CGRect(x: 0, y: 0, width: 844, height: 320)
+        let landscapeLeadingUpper = CGRect(x: 59, y: 24, width: 785, height: 296)
+        container.frame = landscapeContainer
+        coordinator.dualAxis = .horizontal
+        coordinator.horizontalLeadingInset = 59
+        coordinator.horizontalTrailingInset = 0
+        coordinator.singlePanePeriodBarHeight = 24
+        coordinator.upperFrame = landscapeLeadingUpper
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 100, y: 140)))
+        #expect(container.canvasView.frame == CGRect(x: 577, y: 30, width: 261, height: 284))
+        #expect(container.canvasView.frame.maxX == 838)
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 650, y: 140)))
+        #expect(container.canvasView.frame == CGRect(x: 65, y: 30, width: 261, height: 284))
+
+        // 3. 180° 灵动岛翻转（leading=0, trailing=59），即使残留旧 upperFrame 也不越过安全区或周期栏
+        coordinator.horizontalLeadingInset = 0
+        coordinator.horizontalTrailingInset = 59
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 100, y: 140)))
+        #expect(container.canvasView.frame.minX >= 6 && container.canvasView.frame.maxX <= 844 - 59 - 6)
+        #expect(container.canvasView.frame.minY == 30)
+        #expect(container.canvasView.frame.size == CGSize(width: 261, height: 284))
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 650, y: 140)))
+        #expect(container.canvasView.frame.minX == 6)
+        #expect(container.canvasView.frame.maxX <= 844 - 59 - 6)
+        #expect(container.canvasView.frame.minY == 30)
+        #expect(container.canvasView.frame.size == CGSize(width: 261, height: 284))
+
+        // 4. 90° 旋回竖屏且 upperFrame 仍残留横屏几何时，container bounds 变化通过 onBoundsChange 重算为竖屏全宽 x 1/3 高
+        let activeUpperFinger = Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 120, y: 120))
+        session.setActiveLoupeState(activeUpperFinger)
+        coordinator.dualAxis = .vertical
+        coordinator.horizontalLeadingInset = 0
+        coordinator.horizontalTrailingInset = 0
+        coordinator.singlePanePeriodBarHeight = 30
+        container.frame = portraitContainer
+        container.setNeedsLayout()
+        container.layoutIfNeeded()
+        #expect(container.canvasView.frame == CGRect(x: 6, y: 447, width: 378, height: 210))
+        #expect(container.bounds.contains(container.canvasView.frame))
+
+        // 5. 放大镜激活期样式面板被 shouldSuppressForLoupe 压制且清盾；松手后恢复且无下面板残盾
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false, drawingModeActive: true, isLoupeActive: true,
+            paneMode: .single(.upper), dualPaneAxis: .vertical, deviceFamily: .phone
+        ))
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true, drawingModeActive: true, isLoupeActive: true,
+            paneMode: .single(.upper), dualPaneAxis: .horizontal, deviceFamily: .phone
+        ))
+        let styleOverlayFrame = CGRect(x: 8, y: 38, width: 374, height: 48)
+        #expect(DrawingShieldGeometry.resolveStyleShields(
+            paneMode: .single(.upper),
+            stylePanelVisible: false,
+            overlayFrame: styleOverlayFrame,
+            upperFrame: portraitUpper,
+            lowerFrame: nil
+        ) == .clearAll)
+
+        session.setActiveLoupeState(nil)
+        coordinator.apply(nil)
+        #expect(container.isHidden && container.canvasView.isHidden)
+        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false, drawingModeActive: true, isLoupeActive: false,
+            paneMode: .single(.upper), dualPaneAxis: .vertical, deviceFamily: .phone
+        ))
+        if case .resolved(let upperShield, let lowerShield) = DrawingShieldGeometry.resolveStyleShields(
+            paneMode: .single(.upper),
+            stylePanelVisible: true,
+            overlayFrame: styleOverlayFrame,
+            upperFrame: portraitUpper,
+            lowerFrame: nil
+        ) {
+            #expect(upperShield != .unshielded)
+            #expect(lowerShield == .unshielded)
+        } else {
+            Issue.record("松手恢复后单周期样式面板盾应准确恢复到 .upper 且零 .lower 残盾")
+        }
     }
 
     @Test("D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避")
