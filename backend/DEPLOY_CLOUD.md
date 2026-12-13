@@ -89,7 +89,8 @@
          prefix = os.environ.get("S3_KEY_PREFIX", "").strip("/")
          missing = []
          for r in rows:
-             key = f"{prefix}/{r[\"file_path\"]}" if prefix else r["file_path"]
+             fp = r["file_path"].lstrip("/")
+             key = f"{prefix}/{fp}" if prefix else fp
              try:
                  s3.head_object(Bucket=os.environ["S3_BUCKET"], Key=key)
              except Exception as exc:

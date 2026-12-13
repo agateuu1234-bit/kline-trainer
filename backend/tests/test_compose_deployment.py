@@ -37,18 +37,46 @@ def _build_type_services(path: Path = COMPOSE_PATH) -> dict:
     return {n: s for n, s in _services(path).items() if "build" in s}
 
 
+_COMPOSE_SCRUB_PREFIXES = (
+    "AUTH_",
+    "LEGACY_",
+    "ALLOW_LEGACY_",
+    "POSTGRES_",
+    "S3_",
+    "RATE_LIMIT_",
+    "TRAINING_SETS_",
+    "MINIO_",
+)
+_COMPOSE_SCRUB_EXACT = {
+    "DATABASE_URL",
+    "DEFAULT_TENANT_ID",
+    "STORAGE_BACKEND",
+    "SCHEDULER_MODE",
+    "MAX_RATE_LIMIT_BUCKETS",
+    "LEASE_RECLAIM_INTERVAL_SECONDS",
+    "CADDY_SITE_ADDRESS",
+    "TRAINING_SET_CACHE_POLICY",
+}
+
+
 def _compose_cli(tmp_path: Path) -> tuple[list[str], dict[str, str]]:
-    """返回可用的 compose CLI 命令及隔离 DOCKER_CONFIG 的运行环境（无 daemon 依赖）。"""
-    env = dict(os.environ)
+    """返回可用的 compose CLI 命令及隔离宿主机环境变量的运行环境（无 daemon 依赖）。"""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _COMPOSE_SCRUB_EXACT and not k.startswith(_COMPOSE_SCRUB_PREFIXES)
+    }
     env["DOCKER_HOST"] = "unix:///nonexistent-compose-config.sock"
-    probe = subprocess.run(
-        ["docker", "compose", "version"],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    if probe.returncode == 0:
-        return ["docker", "compose"], env
+    docker_bin = shutil.which("docker")
+    if docker_bin:
+        probe = subprocess.run(
+            [docker_bin, "compose", "version"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if probe.returncode == 0:
+            return [docker_bin, "compose"], env
 
     dc_bin = shutil.which("docker-compose")
     if dc_bin:
