@@ -19,9 +19,14 @@ struct DrawingSettingsPopover: View {
     let onDismiss: () -> Void
     var isCompactLandscape: Bool = false
     var bottomBarTotalHeight: CGFloat = BottomBarMetrics.height
+    var anchorLeading: Bool = false
+
+    private var cardAlignment: Alignment {
+        anchorLeading ? .bottomLeading : .bottomTrailing
+    }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: cardAlignment) {
             Color.black.opacity(0.001)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onDismiss)
@@ -43,11 +48,11 @@ struct DrawingSettingsPopover: View {
                     .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
-            .padding(.trailing, 12)
+            .padding(anchorLeading ? .leading : .trailing, 12)
             .padding(.bottom, bottomBarTotalHeight + 8)
             .accessibilityElement(children: .contain)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cardAlignment)
     }
 
     private var popoverContent: some View {

@@ -112,9 +112,17 @@ struct DrawingInteractionUISourceGuardTests {
         let bar = String(fullBar[..<splitRange.lowerBound])
         let draftBar = String(fullBar[splitRange.upperBound...])
         let barRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingModeBar.swift")
-        // 结构计数（5 基础操作 + 复盘第 6 键 Menu 内 2 个按钮（全部显示/全部隐藏） + 右侧 ⚙ 设置 = 8 个 Button）
-        #expect(bar.components(separatedBy: "Button").count - 1 == 8,
-                "DrawingBottomBar 按钮数应为 8（5 操作 + Menu 内 2 项 + ⚙）")
+        // 结构计数（5 基础操作 + 复盘第 6 键 Menu 内 2 个按钮 + 右侧 ⚙ 设置 + 宽屏/横屏左右手切换键 = 9 个 Button）
+        #expect(bar.components(separatedBy: "Button").count - 1 == 9,
+                "DrawingBottomBar 按钮数应为 9（5 操作 + Menu 内 2 项 + ⚙ + LandscapeHandednessToggleButton）")
+        #expect(bar.contains("LandscapeHandednessToggleButton("),
+                "DrawingBottomBar 必须挂载左右手切换按钮")
+        #expect(bar.contains("usesHandednessCluster"),
+                "DrawingBottomBar 必须通过 usesHandednessCluster 切换紧凑归组与窄屏布局")
+        let coreBody = try closureBody(after: "private var coreActions: some View", in: bar)
+        let clusterBody = try closureBody(after: "private var compactCluster: some View", in: bar)
+        #expect(!coreBody.contains("Spacer("), "coreActions 内禁止插入 Spacer")
+        #expect(!clusterBody.contains("Spacer("), "compactCluster 内必须紧凑聚合，禁止插入 Spacer")
         #expect(bar.contains("typeEnabled"), "类型键必须由传入谓词置灰，不得自己判")
         #expect(bar.contains(squeeze(".disabled(!typeEnabled)")))
         #expect(bar.contains("deleteEnabled"), "🗑 必须由传入谓词置灰，不得自己判")
@@ -436,5 +444,28 @@ struct DrawingInteractionUISourceGuardTests {
         let fake = "DrawingStylePanel(a: 1)\nDrawingStylePanel(b: 2)"
         let n = fake.components(separatedBy: "DrawingStylePanel(").count - 1
         #expect(n == 2)
+    }
+
+    @Test("R2 未完成草稿切周期弹窗使用 alert presenting 快照语义与 iPad 竖屏纯图标左右切换")
+    func draftPeriodSwitchUsesAlertWithPresentingSnapshotAndPortraitSideToggle() throws {
+        let tvRaw = try raw("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(!tvRaw.contains(".confirmationDialog(\"当前有未完成的划线草稿\""))
+        #expect(tvRaw.contains(".alert(\"当前有未完成的划线草稿\""))
+        #expect(tvRaw.contains("presenting: pendingDraftPeriodSwitch"))
+        #expect(tvRaw.contains("切换周期前，可以选择先完成当前折线，或放弃未完成的草稿。"))
+        #expect(tvRaw.contains("当前草稿不足 2 个锚点，无法直接完成；切换周期将放弃当前未完成的草稿。"))
+
+        #expect(tvRaw.contains("@AppStorage(\"klineTrainer.padPortraitStylePanelSide\")"))
+
+        let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(tv.contains(squeeze("canFinish: DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: engine)")))
+        #expect(tv.contains(squeeze("if draft.canFinish {")))
+        #expect(tv.contains(squeeze("padPortraitStylePanelSideRaw")))
+
+        let overlayRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift")
+        #expect(overlayRaw.contains("onToggleHorizontalSide"))
+        #expect(overlayRaw.contains("arrow.left.arrow.right"))
+        #expect(!overlayRaw.contains("Text(\"左\")") && !overlayRaw.contains("Text(\"右\")")
+                && !overlayRaw.contains("Text(\"左手\")") && !overlayRaw.contains("Text(\"右手\")"))
     }
 }

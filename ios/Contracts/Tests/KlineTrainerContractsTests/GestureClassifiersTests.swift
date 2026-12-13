@@ -477,6 +477,131 @@ struct DrawingModePanReleaseTests {
     }
 }
 
+@Suite("R2 VerticalPeriodSwipePolicy")
+struct VerticalPeriodSwipePolicyTests {
+    @Test("standard policy preserves 36pt threshold, 16pt/420pt/s flick, mid-stroke, and interactive drag")
+    func standardPolicyBehavior() {
+        #expect(shouldCommitVerticalPeriodSwipe(
+            translation: CGPoint(x: 0, y: -36), velocityY: 0, policy: .standard
+        ))
+        #expect(shouldCommitVerticalPeriodSwipe(
+            translation: CGPoint(x: 0, y: -16), velocityY: -420, policy: .standard
+        ))
+        let midStroke = singlePanStep(
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -38), velocityX: 0, velocityY: -200),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: SinglePanVerticalOptions(
+                enableInteractiveVerticalDrag: false, enableMidStrokeVerticalSwipe: true, policy: .standard
+            )
+        )
+        #expect(midStroke.periodSwipe == .up)
+        let interactive = singlePanStep(
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -38), velocityX: 0, velocityY: -200),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: SinglePanVerticalOptions(
+                enableInteractiveVerticalDrag: true, enableMidStrokeVerticalSwipe: true, policy: .standard
+            )
+        )
+        #expect(interactive.verticalDrag == .updated(translationY: -38, velocityY: -200))
+    }
+
+    @Test("guarded policy suppresses flick, <72pt drag, diagonal drift, mid-stroke, and interactive drag while keeping horizontal pan")
+    func guardedPolicyBehavior() {
+        #expect(VerticalPeriodSwipePolicy.guarded.minVerticalDistance == 72)
+        #expect(VerticalPeriodSwipePolicy.guarded.verticalDominanceRatio == 1.8)
+        #expect(!VerticalPeriodSwipePolicy.guarded.allowShortFlick)
+        #expect(!VerticalPeriodSwipePolicy.guarded.allowMidStrokeTrigger)
+        #expect(!VerticalPeriodSwipePolicy.guarded.allowInteractiveVerticalDrag)
+
+        // 17pt / 500pt/s flick must NOT commit under .guarded.
+        #expect(!shouldCommitVerticalPeriodSwipe(
+            translation: CGPoint(x: 0, y: -17), velocityY: -500, policy: .guarded
+        ))
+        let guardedOptions = SinglePanVerticalOptions(policy: .guarded)
+        // 56pt vertical drag < 72pt must NOT commit.
+        let short56 = singlePanStep(
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -56), velocityX: 0, velocityY: -500),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
+        )
+        #expect(short56.periodSwipe == nil)
+        // 80pt vertical with 50pt horizontal (80 <= 50 * 1.8 = 90) must NOT commit.
+        let diagonalSuppressed = singlePanStep(
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 50, y: -80), velocityX: 0, velocityY: -500),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
+        )
+        #expect(diagonalSuppressed.periodSwipe == nil)
+        // 80pt vertical with 30pt horizontal (80 > 54 and >= 72) commits on .ended.
+        let dominantUp = singlePanStep(
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 30, y: -80), velocityX: 0, velocityY: -300),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
+        )
+        #expect(dominantUp.periodSwipe == .up)
+        let dominantDown = singlePanStep(
+            phase: .ended,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: -30, y: 80), velocityX: 0, velocityY: 300),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
+        )
+        #expect(dominantDown.periodSwipe == .down)
+
+        // Mid-stroke and interactive drag stay suppressed even when user preferences enable them.
+        let changedStep = singlePanStep(
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 0, y: -90), velocityX: 0, velocityY: -600),
+            lifecycle: .verticalRejected,
+            lastTranslationX: 0,
+            verticalOptions: SinglePanVerticalOptions(
+                enableInteractiveVerticalDrag: true, enableMidStrokeVerticalSwipe: true, policy: .guarded
+            )
+        )
+        #expect(changedStep.periodSwipe == nil)
+        #expect(changedStep.verticalDrag == nil)
+
+        // Horizontal pan remains 100% unblocked under .guarded.
+        let horizBegan = singlePanStep(
+            phase: .began,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 30, y: 2), velocityX: 400, velocityY: 0),
+            lifecycle: .idle,
+            lastTranslationX: 0,
+            verticalOptions: guardedOptions
+        )
+        #expect(horizBegan.lifecycle == .horizontalActive)
+        let horizChanged = singlePanStep(
+            phase: .changed,
+            kinematics: SinglePanKinematics(cumulative: CGPoint(x: 75, y: 4), velocityX: 450, velocityY: 0),
+            lifecycle: .horizontalActive,
+            lastTranslationX: 30,
+            verticalOptions: guardedOptions
+        )
+        #expect(horizChanged.emissions == [SinglePanEmission(deltaX: 45, velocityX: 450, phase: .changed)])
+
+        // Non-finite inputs return false.
+        #expect(!shouldCommitVerticalPeriodSwipe(
+            translation: CGPoint(x: CGFloat.nan, y: -100), velocityY: 0, policy: .guarded
+        ))
+        #expect(!shouldCommitVerticalPeriodSwipe(
+            translation: CGPoint(x: 0, y: CGFloat.infinity), velocityY: 0, policy: .guarded
+        ))
+        #expect(!shouldCommitVerticalPeriodSwipe(
+            translation: CGPoint(x: 0, y: -100), velocityY: CGFloat.nan, policy: .guarded
+        ))
+    }
+}
+
 @Suite("Gesture value types Equatable")
 struct GestureValueTypeTests {
     @Test("switchPeriod 方向区分")

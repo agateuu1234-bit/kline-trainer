@@ -391,4 +391,37 @@ struct PolylineDraftRouterTests {
         #expect(!e.drawingSession.isPolylineDraftActive)
         #expect(e.drawingSession.mode == .select)
     }
+
+    @Test("R2：hasUnfinishedDraft 与 canFinishUnfinishedDraftForPeriodSwitch 精确区分 0/1/2+ 折线草稿")
+    func unfinishedDraftAndFinishForPeriodSwitchPredicates() {
+        let e = engineInPolylineDraw()
+        let p = e.upperPanel.period
+
+        // 尚未落锚（草稿未激活）：false
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == false)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == false)
+
+        // 1 个落锚：有未完成草稿，仍不足 2 点，不可「完成并切换」
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 12), panel: .upper)
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == true)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == false)
+
+        // Q4=1A 撤销回 0 锚但草稿仍活跃：仍属未完成草稿，但不可「完成并切换」
+        #expect(DrawingEditRouter.undoPolylineAnchor(engine: e) == true)
+        #expect(e.drawingSession.pendingAnchors.isEmpty)
+        #expect(e.drawingSession.isPolylineDraftActive == true)
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == true)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == false)
+
+        // 重新落满 2 个锚点：可「完成并切换」
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 5, price: 12), panel: .upper)
+        e.drawingSession.addAnchor(DrawingAnchor(period: p, candleIndex: 15, price: 16), panel: .upper)
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == true)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == true)
+
+        // 退出画线模式后立即为 false
+        e.toggleDrawingMode()
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == false)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == false)
+    }
 }

@@ -849,4 +849,19 @@ struct DrawingEditRouterTests {
         #expect(DrawingEditRouter.toggleLockSelected(engine: e) == true)
         #expect(e.reviewDrawings.first(where: { $0.id == "REV_L" })?.locked == true)
     }
+
+    @Test("R2：非折线单锚未完成草稿触发 hasUnfinishedDraft，但不可作为折线完成提交")
+    @MainActor func nonPolylineSingleAnchorTriggersUnfinishedDraftOnly() {
+        let e = TrainingEngine.preview(mode: .normal)
+        e.beginDrawingSession(tool: .trend)
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == false)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == false)
+
+        e.drawingSession.addAnchor(DrawingAnchor(period: e.upperPanel.period, candleIndex: 4, price: 100), panel: .upper)
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == true)
+        #expect(DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: e) == false)
+
+        e.endDrawingSessionIfActive()
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: e) == false)
+    }
 }

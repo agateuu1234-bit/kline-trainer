@@ -1347,5 +1347,190 @@ extension DrawingTapHitShieldTests {
         #expect(textShield.maxY <= 420.5)
         #expect(textShield.height >= 35)
     }
+
+    @Test("R1 单屏竖屏自动避让 .bottom ⇄ .top 清除对侧残盾且顶部停靠让出 SinglePanePeriodBar 高度")
+    @MainActor
+    func singlePanePortraitAutoDodgeAndTopClearanceShieldMatchesVisibleCard() throws {
+        // 1. Single-pane .upper (.bottom <-> .top) with self-consistent test fixture bar height = 36
+        //    (production uses SinglePanePeriodBarMetrics.height: 30 portrait / 24 compactLandscape).
+        let (handle, singleEngine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 560)
+        )
+        _ = singleEngine.togglePaneMode(for: .upper)
+        let fixtureBarHeight: CGFloat = 36
+
+        func makeSingleContainer(position: DrawingStylePanelPosition) -> some View {
+            ChartPanelsContainer(
+                engine: singleEngine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .phone,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                singlePanePeriodBarHeight: fixtureBarHeight,
+                upperPanel: { Color.clear.frame(width: 390, height: 524) },
+                lowerPanel: { Color.clear.frame(width: 390, height: 524) }
+            )
+            .frame(width: 390, height: 560)
+        }
+
+        renderAndConverge(makeSingleContainer(position: .bottom))
+        let bottomShield = try #require(shieldRectOf(singleEngine, 0))
+        #expect(bottomShield.maxY >= 500 && bottomShield.minY > 240)
+
+        var lastPanelSize: CGSize?
+        handle.coordinator.onDrawingTouchPoint = { _, _, size in
+            lastPanelSize = size
+        }
+        handle.handleDrawingTapForTesting(at: leftmostMainChartPoint(handle))
+        #expect(lastPanelSize == CGSize(width: 390, height: 560))
+
+        renderAndConverge(makeSingleContainer(position: .top))
+        let topShield = try #require(shieldRectOf(singleEngine, 0))
+        // `upperPanel` starts at y = fixtureBarHeight (36) in `"chart"` coords, so clearing `SinglePanePeriodBar`
+        // + 8pt vertical margin places the card at y = 44 in `"chart"` => `minY == 8` inside `upperPanel` with zero clipping.
+        #expect(abs(topShield.minY - 8.0) <= 1.0,
+                "Top-docked single-pane shield must sit 8pt below upperPanel top (clearing 36pt bar), got \(topShield.minY)")
+        #expect(abs(topShield.height - bottomShield.height) <= 1.0,
+                "Cleared top card must not overlap/clip behind SinglePanePeriodBar (top=\(topShield.height) vs bottom=\(bottomShield.height))")
+        // Previous bottom area must no longer be shielded when panel flipped to .top.
+        #expect(!topShield.contains(CGPoint(x: 195, y: 500)))
+
+        // 2. iPhone portrait dual-pane (.vertical) flip .bottom <-> .top clears opposite pane to .unshielded.
+        let (_, phoneDualEngine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 280)
+        )
+        func makePhoneDualContainer(position: DrawingStylePanelPosition) -> some View {
+            ChartPanelsContainer(
+                engine: phoneDualEngine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .phone,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                upperPanel: { Color.clear.frame(width: 390, height: 280) },
+                lowerPanel: { Color.clear.frame(width: 390, height: 280) }
+            )
+            .frame(width: 390, height: 561)
+        }
+
+        renderAndConverge(makePhoneDualContainer(position: .bottom))
+        #expect(phoneDualEngine.drawingSession.shield[0] == .unshielded)
+        #expect(shieldRectOf(phoneDualEngine, 1) != nil)
+
+        renderAndConverge(makePhoneDualContainer(position: .top))
+        #expect(phoneDualEngine.drawingSession.shield[1] == .unshielded)
+        #expect(shieldRectOf(phoneDualEngine, 0) != nil)
+    }
+
+    @Test("iPad 竖屏（双屏/全屏单屏）样式面板保持紧凑宽度且支持左右贴边切换不留旧侧残盾")
+    @MainActor
+    func padPortraitCompactWidthAndHorizontalSideToggleClearsOldShield() throws {
+        // 1. iPad portrait dual-pane (.vertical, 744x841)
+        let (_, dualEngine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 744, height: 420)
+        )
+        func makePadDualContainer(
+            position: DrawingStylePanelPosition,
+            side: DrawingLandscapeDockSide
+        ) -> some View {
+            ChartPanelsContainer(
+                engine: dualEngine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                padPortraitStylePanelSide: side,
+                onTogglePadPortraitHorizontalSide: {},
+                upperPanel: { Color.clear.frame(width: 744, height: 420) },
+                lowerPanel: { Color.clear.frame(width: 744, height: 420) }
+            )
+            .frame(width: 744, height: 841)
+        }
+
+        renderAndConverge(makePadDualContainer(position: .bottom, side: .leading))
+        #expect(dualEngine.drawingSession.shield[0] == .unshielded)
+        let dualLeadingShield = try #require(shieldRectOf(dualEngine, 1))
+        #expect(dualLeadingShield.width <= 364, "iPad portrait dual card must stay compact, got \(dualLeadingShield.width)")
+        #expect(dualLeadingShield.minX <= 20, "Leading side lock must hug left edge, got minX=\(dualLeadingShield.minX)")
+        #expect(!dualLeadingShield.contains(CGPoint(x: 700, y: dualLeadingShield.midY)))
+
+        renderAndConverge(makePadDualContainer(position: .bottom, side: .trailing))
+        let dualTrailingShield = try #require(shieldRectOf(dualEngine, 1))
+        #expect(dualTrailingShield.width <= 364)
+        #expect(dualTrailingShield.maxX >= 724, "Trailing side lock must hug right edge, got maxX=\(dualTrailingShield.maxX)")
+        #expect(!dualTrailingShield.contains(CGPoint(x: 40, y: dualTrailingShield.midY)))
+
+        // 2. iPad portrait single-pane full-screen (744x841, SinglePanePeriodBar = 36)
+        let (_, singleEngine) = makeDrawingActiveChart(
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 744, height: 841)
+        )
+        _ = singleEngine.togglePaneMode(for: .upper)
+        func makePadSingleContainer(
+            position: DrawingStylePanelPosition,
+            side: DrawingLandscapeDockSide
+        ) -> some View {
+            ChartPanelsContainer(
+                engine: singleEngine,
+                stylePanelVisible: true,
+                scheme: .light,
+                stylePanelPosition: position,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                deviceFamily: .padOrDesktop,
+                dualPaneAxis: .vertical,
+                isCompactLandscape: false,
+                singlePanePeriodBarHeight: 36,
+                padPortraitStylePanelSide: side,
+                onTogglePadPortraitHorizontalSide: {},
+                upperPanel: { Color.clear.frame(width: 744, height: 805) },
+                lowerPanel: { Color.clear.frame(width: 744, height: 805) }
+            )
+            .frame(width: 744, height: 841)
+        }
+
+        renderAndConverge(makePadSingleContainer(position: .top, side: .leading))
+        let singleTopLeading = try #require(shieldRectOf(singleEngine, 0))
+        #expect(singleTopLeading.width <= 364, "iPad portrait single card must stay compact, got \(singleTopLeading.width)")
+        #expect(singleTopLeading.minX <= 20)
+        #expect(abs(singleTopLeading.minY - 8.0) <= 1.0, "Top-docked card must clear SinglePanePeriodBar, got minY=\(singleTopLeading.minY)")
+        #expect(!singleTopLeading.contains(CGPoint(x: 700, y: singleTopLeading.midY)))
+
+        renderAndConverge(makePadSingleContainer(position: .top, side: .trailing))
+        let singleTopTrailing = try #require(shieldRectOf(singleEngine, 0))
+        #expect(singleTopTrailing.width <= 364)
+        #expect(singleTopTrailing.maxX >= 724)
+        #expect(!singleTopTrailing.contains(CGPoint(x: 40, y: singleTopTrailing.midY)))
+    }
 }
 #endif
