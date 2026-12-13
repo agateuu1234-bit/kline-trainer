@@ -1251,7 +1251,7 @@ def _assert_remote_docker_pinning(remote: str, *, start_line: int) -> int:
 
 
 def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
-    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public 的 compose exec 执行。"""
+    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public（0007 含 kline.legacy_tenant）的 compose exec 执行。"""
     exec_snippet = (
         f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public" db psql'
     )
@@ -1271,6 +1271,40 @@ def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
             for remote in _extract_ssh_remotes_from_block(block)
         )
         assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS search_path=public 执行 {sql_rel} 的命令块"
+
+    exec_0007_prefix = (
+        f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public -c kline.legacy_tenant='
+    )
+    for sql_rel in (
+        "sql/migrations/0007_multi_tenant_user_training_sets/forward.sql",
+        "sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql",
+    ):
+        found = any(
+            _EXPECTED_PIN_STR in remote
+            and exec_0007_prefix in remote
+            and f"< {sql_rel}" in remote
+            for _, block_lines in _iter_code_blocks(lines)
+            for block in ("\n".join(block_lines).strip(),)
+            if sql_rel in block
+            for remote in _extract_ssh_remotes_from_block(block)
+        )
+        assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS(search_path=public, kline.legacy_tenant) 执行 {sql_rel} 的命令块"
+
+    full_text = "\n".join(lines)
+    p6_sec = re.search(r"## P6 ·[\s\S]*?(?=\n### P6-RESET|\n## P6b |\Z)", full_text)
+    assert p6_sec, "deployment.md 找不到 P6 章节"
+    p6_text = p6_sec.group(0)
+    idx_rb_0007 = p6_text.find("0007_multi_tenant_user_training_sets/rollback.sql")
+    idx_rb_0006 = p6_text.find("0006_training_sets_relative_file_path/rollback.sql")
+    idx_rb_p11c = p6_text.find("2026-12-02-qmt-nas-p11c-rollback-file-path.sql")
+    assert 0 <= idx_rb_0007 < idx_rb_0006 < idx_rb_p11c, (
+        "P6 应急回滚次序必须严格为 0007/rollback.sql -> 0006/rollback.sql -> p11c-rollback"
+    )
+
+    assert "46 列 + 22 约束（含主键/外键）+ 13 索引" in full_text, "P6b 章节必须同步至 HEAD 81 项（46 列 + 22 约束 + 13 索引）"
+    assert "81/81 PASS" in full_text, "deployment.md 必须标注 HEAD P6b 81/81 PASS"
+    assert "0007_multi_tenant_user_training_sets/forward.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" in full_text
+    assert "0007_multi_tenant_user_training_sets/rollback.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" in full_text
 
 
 def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path():

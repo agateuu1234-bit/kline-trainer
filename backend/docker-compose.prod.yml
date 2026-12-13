@@ -118,7 +118,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-:80}
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:?Set CADDY_SITE_ADDRESS to a public domain (HTTPS required)}
     volumes:
       - type: bind
         source: ./Caddyfile

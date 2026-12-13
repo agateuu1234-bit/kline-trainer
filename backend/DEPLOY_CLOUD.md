@@ -27,7 +27,8 @@
 ### 2.1 私有桶与最小前缀只读 IAM 策略
 
 1. **严格私有桶**：对象存储桶必须关闭 `public-read`、公共 ACL 与匿名 `ListBucket`（未鉴权 HTTP GET 必须返回 `403 Forbidden`）。
-2. **最小权限凭证**：API 运行时所使用的 `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` 仅授予目标前缀 `<S3_KEY_PREFIX>*` 的 `s3:GetObject` 只读权限，严禁授予 `s3:PutObject`、`s3:DeleteObject`、`s3:ListBucket` 或管理员密钥。
+2. **最小权限凭证**：API 运行时所使用的 `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` 仅授予目标前缀 `<S3_KEY_PREFIX>*` 的 `s3:GetObject` 只读权限（AWS IAM 中 `s3:GetObject` 同时覆盖 `GET` 与 `HEAD` / `HeadObject` API 操作，不存在单独的 HeadObject IAM Action），严禁授予 `s3:PutObject`、`s3:DeleteObject`、`s3:ListBucket` 或管理员密钥。
+   - **省略 `s3:ListBucket` 时的 `403` vs `404` 语义**：在 AWS S3 中，当凭据仅拥有 `s3:GetObject` 而未授予 `s3:ListBucket` 时，对**不存在**的 Key 发起 `GetObject`/`HeadObject` 会返回 `403 AccessDenied`（而非 `404 NoSuchKey`），以避免枚举对象存在性；由于 API 运行期仅本地签发预签名 URL、不在热路径调用 `HeadObject`，省略 `s3:ListBucket` 是有意且安全的最小权限边界（仅离线对账凭据需额外授予桶级 `s3:ListBucket` 以精确区分 `404` 缺包与 `403` 鉴权失败）。
 
 ```json
 {
@@ -71,31 +72,69 @@
 ### 3.2 缺包（`404 NoSuchKey`）失败处理与目录对账 Runbook
 
 - **运行期表现**：若因人工误删桶对象导致 DB 目录存在而 S3 缺失对应 Key，客户端在跟随 `307`（或请求 `mode=json` 中的 `download_url`）向 S3 拉包时会收到 `404 NoSuchKey` 且不会调用 `/confirm`；该租约将在到期后由 `scheduler`（`SCHEDULER_MODE=reclaim_only`）自动回收。
-- **离线对账与清理步骤**（使用具备 `s3:ListBucket` / `s3:HeadObject` 的**离线运维凭证**，非 API 只读 Key）：
+- **离线对账与清理步骤**（使用具备 `s3:ListBucket`〔桶级，建议配合 `s3:prefix` 条件〕+ `s3:GetObject`〔对象前缀级；在 AWS S3 IAM 中 `s3:GetObject` 同时覆盖 `GET` 与 `HEAD` / `HeadObject` API 操作；若缺少 `s3:ListBucket`，对不存在对象的 `HeadObject` 会返回 `403` 而非 `404`〕的**离线运维凭证**，非 API 只读 Key）：
   1. 导出数据库中所有有效目录行：`SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;`
-  2. 逐条核对 `<S3_KEY_PREFIX><file_path>` 是否存在于私有桶：
+  2. 逐条核对 `<S3_KEY_PREFIX><file_path>` 是否存在于私有桶（与运行时 `validate_relative_file_path` + `_normalize_key_prefix` 语义一致；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
      ```bash
      python3 -c '
-     import asyncio, asyncpg, boto3, os
+     import asyncio, asyncpg, boto3, os, re
      from botocore.config import Config
+     from botocore.exceptions import BotoCoreError, ClientError
+
+     REL_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip", re.ASCII)
+
+     def normalize_key_prefix(raw: str) -> str:
+         if "\x00" in raw or "\\" in raw:
+             raise SystemExit(f"INVALID S3_KEY_PREFIX: {raw!r}")
+         parts = [p for p in raw.strip("/").split("/") if p]
+         if any(p in (".", "..") for p in parts):
+             raise SystemExit(f"INVALID S3_KEY_PREFIX: {raw!r}")
+         return ("/".join(parts) + "/") if parts else ""
+
+     def validate_relative_file_path(fp: str) -> str:
+         if not isinstance(fp, str) or not (1 <= len(fp) <= 255) or ".." in fp or REL_FILE_RE.fullmatch(fp) is None:
+             raise SystemExit(f"INVALID file_path in catalog: {fp!r}")
+         return fp
+
      async def audit():
          conn = await asyncpg.connect(os.environ["DATABASE_URL"])
-         rows = await conn.fetch("SELECT id, file_path FROM public.training_sets ORDER BY id")
-         await conn.close()
-         s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT_URL"], region_name=os.environ["S3_REGION"],
-                           aws_access_key_id=os.environ["ADMIN_S3_ACCESS_KEY_ID"],
-                           aws_secret_access_key=os.environ["ADMIN_S3_SECRET_ACCESS_KEY"],
-                           config=Config(signature_version="s3v4", s3={"addressing_style": os.environ.get("S3_ADDRESSING_STYLE", "path")}))
-         prefix = os.environ.get("S3_KEY_PREFIX", "").strip("/")
+         try:
+             rows = await conn.fetch("SELECT id, file_path FROM public.training_sets ORDER BY id")
+         finally:
+             await conn.close()
+         s3 = boto3.client(
+             "s3",
+             endpoint_url=os.environ["S3_ENDPOINT_URL"],
+             region_name=os.environ.get("S3_REGION", "us-east-1"),
+             aws_access_key_id=os.environ["ADMIN_S3_ACCESS_KEY_ID"],
+             aws_secret_access_key=os.environ["ADMIN_S3_SECRET_ACCESS_KEY"],
+             config=Config(
+                 signature_version="s3v4",
+                 s3={"addressing_style": os.environ.get("S3_ADDRESSING_STYLE", "path")},
+                 request_checksum_calculation="when_required",
+                 response_checksum_validation="when_required",
+             ),
+         )
+         prefix = normalize_key_prefix(os.environ.get("S3_KEY_PREFIX", ""))
+         bucket = os.environ["S3_BUCKET"]
          missing = []
          for r in rows:
-             fp = r["file_path"].lstrip("/")
-             key = f"{prefix}/{fp}" if prefix else fp
+             row_id = r["id"]
+             fp = validate_relative_file_path(r["file_path"])
+             key = f"{prefix}{fp}"
              try:
-                 s3.head_object(Bucket=os.environ["S3_BUCKET"], Key=key)
-             except Exception as exc:
-                 missing.append((r["id"], key, type(exc).__name__))
+                 s3.head_object(Bucket=bucket, Key=key)
+             except ClientError as exc:
+                 status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                 code = str(exc.response.get("Error", {}).get("Code", ""))
+                 if status == 404 or code in ("404", "NoSuchKey", "NotFound"):
+                     missing.append((row_id, key))
+                 else:
+                     raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: status={status} code={code}") from exc
+             except (BotoCoreError, Exception) as exc:
+                 raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: {type(exc).__name__}: {exc}") from exc
          print("MISSING_OBJECTS:", missing)
+
      asyncio.run(audit())
      '
      ```
@@ -109,9 +148,24 @@
 
 ```bash
 python3 -c '
-import os, urllib.request
+import os, re, urllib.request
 import boto3
 from botocore.config import Config
+
+REL_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip", re.ASCII)
+
+def normalize_key_prefix(raw: str) -> str:
+    if "\x00" in raw or "\\" in raw:
+        raise SystemExit(f"INVALID S3_KEY_PREFIX: {raw!r}")
+    parts = [p for p in raw.strip("/").split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        raise SystemExit(f"INVALID S3_KEY_PREFIX: {raw!r}")
+    return ("/".join(parts) + "/") if parts else ""
+
+def validate_relative_file_path(fp: str) -> str:
+    if not isinstance(fp, str) or not (1 <= len(fp) <= 255) or ".." in fp or REL_FILE_RE.fullmatch(fp) is None:
+        raise SystemExit(f"INVALID SAMPLE_FILE_PATH: {fp!r}")
+    return fp
 
 s3 = boto3.client(
     "s3",
@@ -126,9 +180,9 @@ s3 = boto3.client(
         response_checksum_validation="when_required",
     ),
 )
-prefix = os.environ.get("S3_KEY_PREFIX", "").strip("/")
-sample = os.environ["SAMPLE_FILE_PATH"].lstrip("/")
-key = f"{prefix}/{sample}" if prefix else sample
+prefix = normalize_key_prefix(os.environ.get("S3_KEY_PREFIX", ""))
+sample = validate_relative_file_path(os.environ["SAMPLE_FILE_PATH"])
+key = f"{prefix}{sample}"
 url = s3.generate_presigned_url("get_object", Params={"Bucket": os.environ["S3_BUCKET"], "Key": key}, ExpiresIn=60)
 with urllib.request.urlopen(url, timeout=10) as resp:
     data = resp.read()

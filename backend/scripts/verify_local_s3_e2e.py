@@ -346,7 +346,10 @@ def _write_isolated_compose_files(
                 f"MINIO_ROOT_USER={_MINIO_ADMIN_USER}",
                 f"MINIO_ROOT_PASSWORD={_MINIO_ADMIN_PASS}",
                 "LEASE_RECLAIM_INTERVAL_SECONDS=1",
-                "CADDY_SITE_ADDRESS=:80",
+                "RATE_LIMIT_WINDOW_SECONDS=60",
+                "RATE_LIMIT_IP_MAX_REQUESTS=30",
+                "RATE_LIMIT_USER_MAX_REQUESTS=100",
+                "CADDY_SITE_ADDRESS=localhost",
             ]
         )
         + "\n",
@@ -586,6 +589,232 @@ def _verify_expiry_confirm_and_missing_reclaim(
     _log("Verified B4 scheduler (reclaim_only) physically reclaimed expired NoSuchKey lease")
 
 
+def _wait_for_caddy_ready(
+    caddy_cid: str,
+    ca_cert_path: Path,
+    caddy_https_port: int,
+    *,
+    timeout_sec: float = 30.0,
+) -> None:
+    deadline = time.monotonic() + timeout_sec
+    last_err = "waiting for Caddy internal CA & HTTPS"
+    while time.monotonic() < deadline:
+        if not ca_cert_path.exists():
+            res = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    caddy_cid,
+                    "cat",
+                    "/data/caddy/pki/authorities/local/root.crt",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0 and "BEGIN CERTIFICATE" in res.stdout:
+                ca_cert_path.write_text(res.stdout, encoding="utf-8")
+        if ca_cert_path.exists():
+            try:
+                resp = httpx.get(
+                    f"https://127.0.0.1:{caddy_https_port}/healthz",
+                    verify=str(ca_cert_path),
+                    timeout=3.0,
+                )
+                if resp.status_code == 200:
+                    return
+                last_err = f"status={resp.status_code}"
+            except Exception as exc:  # noqa: BLE001
+                last_err = repr(exc)
+        time.sleep(0.4)
+    raise AssertionError(f"Caddy HTTPS did not become ready within {timeout_sec}s: {last_err}")
+
+
+def _verify_caddy_https_redirect_and_xff(
+    *,
+    tmp_dir: Path,
+    proj_name: str,
+    compose_cmd: list[str],
+    minio_endpoint: str,
+    seeded: _SeededCatalog,
+) -> None:
+    import json
+
+    api_cid = subprocess.check_output([*compose_cmd, "ps", "-q", "api"], text=True).strip()
+    assert api_cid, "API container ID not found"
+    internal_net = f"{proj_name}_internal"
+    networks_raw = subprocess.check_output(
+        ["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", api_cid],
+        text=True,
+    )
+    api_internal_ip = (json.loads(networks_raw).get(internal_net) or {}).get("IPAddress", "").strip()
+    assert api_internal_ip, f"Could not resolve api IP on {internal_net}: {networks_raw}"
+
+    caddy_http_port = _free_local_port()
+    caddy_https_port = _free_local_port()
+    caddyfile_path = tmp_dir / "Caddyfile.e2e"
+    caddyfile_path.write_text(
+        (
+            "{\n"
+            "\tservers {\n"
+            "\t\ttrusted_proxies static\n"
+            "\t}\n"
+            "\tdefault_sni 127.0.0.1\n"
+            "\thttp_port 80\n"
+            "\thttps_port 443\n"
+            "}\n\n"
+            "https://localhost, https://127.0.0.1 {\n"
+            "\ttls internal\n"
+            f"\treverse_proxy {api_internal_ip}:8000 {{\n"
+            "\t\theader_up X-Forwarded-For {remote_host}\n"
+            "\t\theader_up -X-Real-IP\n"
+            "\t}\n"
+            "}\n"
+        ),
+        encoding="utf-8",
+    )
+
+    caddy_image = (
+        "caddy:2.9.1-alpine@"
+        "sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0"
+    )
+    caddy_name = f"{proj_name}-caddy"
+    ca_cert_path = tmp_dir / "caddy-root.crt"
+    caddy_cid: str | None = None
+    try:
+        caddy_cid = subprocess.check_output(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                caddy_name,
+                "-p",
+                f"127.0.0.1:{caddy_http_port}:80",
+                "-p",
+                f"127.0.0.1:{caddy_https_port}:443",
+                "-v",
+                f"{caddyfile_path}:/etc/caddy/Caddyfile:ro",
+                caddy_image,
+            ],
+            text=True,
+        ).strip()
+        subprocess.run(["docker", "network", "connect", internal_net, caddy_cid], check=True)
+        _wait_for_caddy_ready(caddy_cid, ca_cert_path, caddy_https_port)
+        _log(
+            f"Caddy HTTPS proxy ready (http={caddy_http_port}, https={caddy_https_port}, "
+            f"upstream={api_internal_ip}:8000)"
+        )
+
+        # 1. HTTP listener must only emit 308 redirect to https://..., never proxy directly
+        for path in ("/healthz", "/training-sets/meta"):
+            r_http = httpx.get(
+                f"http://127.0.0.1:{caddy_http_port}{path}",
+                follow_redirects=False,
+                timeout=5.0,
+            )
+            assert r_http.status_code == 308, (
+                f"Expected HTTP->HTTPS 308 on {path}, got {r_http.status_code}"
+            )
+            assert r_http.headers.get("location", "").startswith("https://"), (
+                f"Expected https:// redirect Location, got {r_http.headers.get('location')!r}"
+            )
+        _log("Verified Caddy HTTP listener returns 308 redirect-only to https://")
+
+        # 2. HTTPS reverse proxy serves /healthz, /readyz, and authenticated API routes
+        https_base = f"https://127.0.0.1:{caddy_https_port}"
+        with httpx.Client(verify=str(ca_cert_path), timeout=10.0) as client:
+            hz = client.get(f"{https_base}/healthz")
+            assert hz.status_code == 200 and hz.json() == {"status": "ok"}
+
+            rz = client.get(f"{https_base}/readyz")
+            assert rz.status_code == 200 and rz.json() == {
+                "status": "ok",
+                "database": "asyncpg_ok",
+                "storage": "s3_configured",
+            }
+
+            unauth = client.post(f"{https_base}/training-sets/meta", params={"count": 1})
+            assert unauth.status_code == 401
+
+            caddy_headers = {"Authorization": f"Bearer {_make_jwt('caddy_https_e2e_user')}"}
+            meta = client.post(
+                f"{https_base}/training-sets/meta",
+                params={"count": 1},
+                headers=caddy_headers,
+            )
+            assert meta.status_code == 200, meta.text
+            assert [s["id"] for s in meta.json()["sets"]] == [seeded.id1]
+            caddy_lease = meta.json()["lease_id"]
+
+            dl_json = client.get(
+                f"{https_base}/training-set/{seeded.id1}/download",
+                params={"lease_id": caddy_lease, "mode": "json"},
+                headers=caddy_headers,
+            )
+            assert dl_json.status_code == 200
+            assert dl_json.json()["download_url"].startswith(
+                f"{minio_endpoint}/{_BUCKET}/{seeded.key1}?"
+            )
+
+            dl_307 = client.get(
+                f"{https_base}/training-set/{seeded.id1}/download",
+                params={"lease_id": caddy_lease},
+                headers=caddy_headers,
+                follow_redirects=False,
+            )
+            assert dl_307.status_code == 307
+            dl_zip = client.get(dl_307.headers["location"])
+            assert dl_zip.status_code == 200
+            assert dl_zip.content == seeded.zip1_bytes
+            assert f"{zlib.crc32(dl_zip.content) & 0xFFFFFFFF:08x}" == seeded.zip1_crc32
+        _log("Verified Caddy HTTPS reverse proxy serves /healthz, /readyz & authenticated API routes")
+
+        # 3. Spoofed X-Forwarded-For & X-Real-IP overwritten by Caddy -> 429 by real client IP
+        hit_429 = False
+        with httpx.Client(verify=str(ca_cert_path), timeout=10.0) as client:
+            for i in range(1, 41):
+                spoof_headers = {
+                    "Authorization": f"Bearer {_make_jwt(f'caddy_xff_user_{i}')}",
+                    "X-Forwarded-For": f"198.51.100.{i}, 10.0.0.{i}",
+                    "X-Real-IP": f"203.0.113.{i}",
+                }
+                resp = client.post(
+                    f"{https_base}/training-sets/meta",
+                    params={"count": 1},
+                    headers=spoof_headers,
+                )
+                if resp.status_code == 429:
+                    assert resp.json() == {"error": "rate_limited"}
+                    assert int(resp.headers["retry-after"]) >= 1
+                    hit_429 = True
+                    break
+                assert resp.status_code == 200, (
+                    f"Unexpected status {resp.status_code} before IP 429: {resp.text}"
+                )
+            assert hit_429, "Expected spoofed-XFF requests through Caddy to trigger IP 429"
+
+            probe_429 = client.post(
+                f"{https_base}/training-sets/meta",
+                params={"count": 1},
+                headers={
+                    "Authorization": f"Bearer {_make_jwt('caddy_xff_user_probe')}",
+                    "X-Forwarded-For": "203.0.113.254",
+                    "X-Real-IP": "203.0.113.254",
+                },
+            )
+            assert probe_429.status_code == 429 and probe_429.json() == {"error": "rate_limited"}
+
+            hz_while_limited = client.get(f"{https_base}/healthz")
+            assert hz_while_limited.status_code == 200
+        _log("Verified Caddy overwrites spoofed XFF/X-Real-IP -> Uvicorn enforces 429 by real client IP")
+    finally:
+        if caddy_cid:
+            subprocess.run(["docker", "rm", "-f", caddy_cid], check=False, capture_output=True)
+        for p in (caddyfile_path, ca_cert_path):
+            if p.exists():
+                p.unlink()
+
+
 def _verify_minio_stopped_readyz_and_download_failure(
     compose_cmd: list[str],
     api_base_url: str,
@@ -710,6 +939,16 @@ def run_e2e() -> None:
             lease2 = m2.json()["lease_id"]
 
             _verify_expiry_confirm_and_missing_reclaim(ctx, lease1, lease2)
+            _verify_caddy_https_redirect_and_xff(
+                tmp_dir=Path(tmp_str),
+                proj_name=proj_name,
+                compose_cmd=compose_cmd,
+                minio_endpoint=minio_endpoint,
+                seeded=seeded,
+            )
+            # Reset in-memory rate limiter state before MinIO-stopped download test
+            subprocess.run([*compose_cmd, "restart", "api"], check=True)
+            _wait_for_http_ready(api_base_url)
             _verify_minio_stopped_readyz_and_download_failure(compose_cmd, api_base_url)
             _log("ALL LIVE LOCAL-S3 MINIO E2E CHECKS PASSED")
         finally:

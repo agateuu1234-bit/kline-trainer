@@ -714,3 +714,201 @@ def test_real_pg_concurrent_expiry_overwrite_vs_rollback_and_sent_preservation()
                 await pool.close()
 
     asyncio.run(_scenario())
+
+
+def test_real_pg_routes_custom_default_tenant_cutover_nas_legacy_01(tmp_path: Path) -> None:
+    """真 PG + FastAPI routes 自定义 DEFAULT_TENANT_ID='nas_legacy_01' 平滑切换演练。"""
+    _require_pilot_pg_reachable()
+    import io
+    import time
+    import zipfile
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+    import jwt
+
+    import app.routes as routes
+    from app.config import AppSettings
+    from app.lease_repo import AsyncpgLeaseRepository
+    from app.main import app
+
+    custom_tenant = "nas_legacy_01"
+    jwt_secret = "pilot-custom-tenant-cutover-secret-32bytes"
+    rollback_0007_sql = (
+        REPO_ROOT / "backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"
+    ).read_text(encoding="utf-8")
+    forward_0007_sql = (
+        REPO_ROOT / "backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql"
+    ).read_text(encoding="utf-8")
+
+    zip_dir = tmp_path / "training-sets"
+    zip_dir.mkdir()
+    payloads: dict[str, bytes] = {}
+    for fname in ("600519.SH_1.zip", "600519.SH_2.zip", "600519.SH_3.zip"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("kline.db", f"payload-{fname}".encode("utf-8"))
+        raw = buf.getvalue()
+        (zip_dir / fname).write_bytes(raw)
+        payloads[fname] = raw
+
+    now = datetime.now(timezone.utc)
+    past = now - timedelta(minutes=2)
+    future = now + timedelta(minutes=10)
+    sent_lease = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    reserved_lease = uuid.UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+
+    async def _scenario() -> None:
+        async with _disposable_pilot_db() as (_db_name, app_role, app_dsn, admin_dsn):
+            async with _open_pg(admin_dsn) as adm:
+                # 1. 回退至 pre-0007 态，写入历史 sent / reserved / unsent 三类目录行
+                await adm.execute(rollback_0007_sql)
+                id_sent = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+                    "file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) "
+                    "VALUES ('600519.SH', '贵州茅台', 1756656000, 1756659600, 3, "
+                    "'600519.SH_1.zip', '11111111', 'sent', $1, $2, $3) RETURNING id",
+                    sent_lease,
+                    future,
+                    past,
+                )
+                id_reserved = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+                    "file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) "
+                    "VALUES ('600519.SH', '贵州茅台', 1756659600, 1756663200, 3, "
+                    "'600519.SH_2.zip', '22222222', 'reserved', $1, $2, $3) RETURNING id",
+                    reserved_lease,
+                    future,
+                    past,
+                )
+                id_unsent = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+                    "file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) "
+                    "VALUES ('600519.SH', '贵州茅台', 1756663200, 1756666800, 3, "
+                    "'600519.SH_3.zip', '33333333', 'unsent', NULL, NULL, NULL) RETURNING id",
+                )
+
+                # 2. 按相同 kline.legacy_tenant='nas_legacy_01' 执行真实 0007/forward.sql 并授权 app_role
+                async with adm.transaction():
+                    await adm.execute(
+                        "SELECT set_config('kline.legacy_tenant', $1, true)", custom_tenant
+                    )
+                    await adm.execute(forward_0007_sql)
+                await adm.execute(
+                    f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_training_sets TO {app_role}"
+                )
+
+            pool = await asyncpg.create_pool(app_dsn, min_size=2, max_size=4)
+            repo = AsyncpgLeaseRepository(pool)
+            settings = AppSettings(
+                auth_mode="legacy_compat",
+                legacy_compat_acknowledged=True,
+                allow_legacy_get_meta=True,
+                allow_legacy_leaseless_download=True,
+                default_tenant_id=custom_tenant,
+                auth_jwt_secret=jwt_secret,
+                storage_backend="local",
+                training_sets_dir=str(zip_dir),
+                rate_limit_enabled=False,
+            )
+
+            app.dependency_overrides[routes.get_repository] = lambda: repo
+            app.dependency_overrides[routes.get_settings] = lambda: settings
+            app.dependency_overrides[routes.get_training_sets_dir] = lambda: str(zip_dir)
+            app.dependency_overrides[routes.get_rate_limiter] = lambda: None
+            try:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                    # A. 兼容匿名抽题仅选中历史 unsent 行，不重复发历史 sent / reserved
+                    meta_resp = await client.post("/training-sets/meta", params={"count": 5})
+                    assert meta_resp.status_code == 200, meta_resp.text
+                    meta_body = meta_resp.json()
+                    assert [s["id"] for s in meta_body["sets"]] == [id_unsent]
+                    new_lease = meta_body["lease_id"]
+
+                    # B. 历史 sent 行无 lease_id 兼容下载仍成功，新 lease_id 对已 sent 仍 409
+                    dl_hist_sent = await client.get(f"/training-set/{id_sent}/download")
+                    assert dl_hist_sent.status_code == 200
+                    assert dl_hist_sent.content == payloads["600519.SH_1.zip"]
+
+                    # C. 历史 reserved 行持原 lease_id 可下载并确认转 sent
+                    dl_hist_res = await client.get(
+                        f"/training-set/{id_reserved}/download",
+                        params={"lease_id": str(reserved_lease)},
+                    )
+                    assert dl_hist_res.status_code == 200
+                    assert dl_hist_res.content == payloads["600519.SH_2.zip"]
+                    cf_hist_res = await client.post(
+                        f"/training-set/{id_reserved}/confirm",
+                        params={"lease_id": str(reserved_lease)},
+                    )
+                    assert cf_hist_res.status_code == 200 and cf_hist_res.json() == {"ok": True}
+
+                    # D. 新抽到的历史 unsent 行归属 nas_legacy_01，下载+确认均成功
+                    dl_new = await client.get(
+                        f"/training-set/{id_unsent}/download",
+                        params={"lease_id": new_lease},
+                    )
+                    assert dl_new.status_code == 200
+                    assert dl_new.content == payloads["600519.SH_3.zip"]
+                    cf_new = await client.post(
+                        f"/training-set/{id_unsent}/confirm",
+                        params={"lease_id": new_lease},
+                    )
+                    assert cf_new.status_code == 200 and cf_new.json() == {"ok": True}
+
+                    # E. 再次兼容抽题返回空，且数据库零 anonymous_default 幽灵行
+                    meta_empty = await client.get("/training-sets/meta", params={"count": 5})
+                    assert meta_empty.status_code == 200
+                    assert meta_empty.json()["sets"] == []
+
+                    # F. 认证 JWT 用户仍独立拥有全部 3 套，且禁止冒用保留名 nas_legacy_01
+                    reserved_sub_tok = jwt.encode(
+                        {"sub": custom_tenant, "exp": int(time.time()) + 300},
+                        jwt_secret,
+                        algorithm="HS256",
+                    )
+                    rej_resp = await client.post(
+                        "/training-sets/meta",
+                        params={"count": 1},
+                        headers={"Authorization": f"Bearer {reserved_sub_tok}"},
+                    )
+                    assert rej_resp.status_code == 401
+
+                    jwt_tok = jwt.encode(
+                        {"sub": "cloud_user_01", "exp": int(time.time()) + 300},
+                        jwt_secret,
+                        algorithm="HS256",
+                    )
+                    jwt_meta = await client.post(
+                        "/training-sets/meta",
+                        params={"count": 5},
+                        headers={"Authorization": f"Bearer {jwt_tok}"},
+                    )
+                    assert jwt_meta.status_code == 200
+                    assert sorted(s["id"] for s in jwt_meta.json()["sets"]) == sorted(
+                        [id_sent, id_reserved, id_unsent]
+                    )
+
+                async with pool.acquire() as chk:
+                    rows = await chk.fetch(
+                        "SELECT user_id, training_set_id, status FROM public.user_training_sets"
+                    )
+                    by_user = {}
+                    for r in rows:
+                        by_user.setdefault(r["user_id"], {})[r["training_set_id"]] = r["status"]
+                    assert "anonymous_default" not in by_user
+                    assert by_user[custom_tenant] == {
+                        id_sent: "sent",
+                        id_reserved: "sent",
+                        id_unsent: "sent",
+                    }
+                    assert len(by_user["cloud_user_01"]) == 3
+            finally:
+                app.dependency_overrides.clear()
+                await pool.close()
+
+    asyncio.run(_scenario())

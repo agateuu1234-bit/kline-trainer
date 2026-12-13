@@ -43,7 +43,6 @@ ENV_FILE_KEYS = {
     "DB_URL",             # 宿主侧管理用 DSN；scripts/nas-preflight.sh 的必需变量循环读
     "DATABASE_URL",       # 后端代码读；容器内走 compose 内网 db:5432
     "DB_BIND_HOST",       # docker-compose.yml DB 端口绑定地址（默认 127.0.0.1）
-    "API_BIND_HOST",      # docker-compose.yml API 端口绑定地址（默认 127.0.0.1）
     "TRAINING_SETS_HOST_DIR",  # docker-compose.yml 训练组宿主目录 bind source
     "TRAINING_SETS_DIR",       # 训练组根目录（compose 容器固定注入 /data/training-sets；宿主跑进程需设为宿主目录）
     # 认证与 JWT
@@ -368,9 +367,10 @@ services:
 
 
 def test_compose_scanner_catches_real_compose_variables():
-    """真实 Compose 文件扫描必须检出关键绑定与必填变量，并忽略 `$${POSTGRES_USER}` 等转义。"""
+    """真实 Compose 文件扫描必须检出关键绑定与必填变量，确认移除 API_BIND_HOST，并忽略 `$${POSTGRES_USER}` 等转义。"""
     compose_keys = _scan_compose_keys()
-    assert {"DB_BIND_HOST", "API_BIND_HOST", "DATABASE_URL", "TRAINING_SETS_HOST_DIR"} <= compose_keys
+    assert {"DB_BIND_HOST", "DEFAULT_TENANT_ID", "DATABASE_URL", "TRAINING_SETS_HOST_DIR"} <= compose_keys
+    assert "API_BIND_HOST" not in compose_keys
 
 
 def test_caddy_scanner_extracts_placeholders_and_defaults():

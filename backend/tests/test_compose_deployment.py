@@ -127,10 +127,10 @@ def test_api_has_restart_policy():
     assert "restart" in _services()["api"]
 
 
-def test_api_host_port_defaults_to_loopback():
+def test_api_host_port_is_hardbound_to_loopback():
     ports = _services()["api"]["ports"]
-    assert any(str(p).startswith("${API_BIND_HOST:-127.0.0.1}:") for p in ports), (
-        f"api 的宿主端口绑定默认值不是 127.0.0.1: {ports!r}"
+    assert [str(p) for p in ports] == ["127.0.0.1:8010:8000"], (
+        f"api 的宿主端口必须硬绑定为 127.0.0.1:8010:8000（禁止环境变量放开），实际: {ports!r}"
     )
 
 
@@ -140,10 +140,52 @@ def test_every_published_host_port_defaults_to_loopback():
         for entry in svc.get("ports") or []:
             text = str(entry)
             examined.append(text)
-            assert text.startswith("${") and ":-127.0.0.1}:" in text, (
+            is_hardbound = text.startswith("127.0.0.1:")
+            is_loopback_default = text.startswith("${") and ":-127.0.0.1}:" in text
+            assert is_hardbound or is_loopback_default, (
                 f"服务 {name} 的宿主端口绑定默认值不是 127.0.0.1: {text!r}"
             )
     assert examined, "没有任何服务发布宿主端口 —— 本条判据恒真通过，已失效"
+
+
+def test_local_compose_ignores_hostile_api_bind_host_and_forwards_default_tenant_id(
+    tmp_path: Path,
+):
+    """本地 Compose 必须忽略恶意 API_BIND_HOST=0.0.0.0 并把 DEFAULT_TENANT_ID 透传进 api 容器。"""
+    cli, run_env = _compose_cli(tmp_path)
+    compose_copy = tmp_path / "docker-compose.yml"
+    compose_copy.write_text(COMPOSE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    ts_dir = tmp_path / "training-sets"
+    ts_dir.mkdir()
+    env_file = _write_env_file(
+        tmp_path / ".env",
+        {
+            "POSTGRES_USER": "kline",
+            "POSTGRES_PASSWORD": "strong_pg_password_123",
+            "POSTGRES_DB": "kline_trainer",
+            "DATABASE_URL": "postgresql://kline:strong_pg_password_123@db:5432/kline_trainer",
+            "TRAINING_SETS_HOST_DIR": str(ts_dir),
+            "API_BIND_HOST": "0.0.0.0",
+            "DEFAULT_TENANT_ID": "nas_legacy_01",
+        },
+    )
+
+    proc = subprocess.run(
+        [*cli, "--env-file", str(env_file), "-f", str(compose_copy), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert proc.returncode == 0, f"local compose config 失败: {proc.stderr}"
+
+    rendered = yaml.safe_load(proc.stdout)
+    api_svc = rendered["services"]["api"]
+    ports = api_svc["ports"]
+    assert len(ports) == 1
+    assert ports[0]["host_ip"] == "127.0.0.1"
+    assert str(ports[0]["published"]) == "8010"
+    assert int(ports[0]["target"]) == 8000
+    assert api_svc["environment"].get("DEFAULT_TENANT_ID") == "nas_legacy_01"
 
 
 def test_training_sets_mount_is_readonly_at_fixed_container_path():
@@ -335,7 +377,7 @@ def test_prod_compose_scheduler_runs_reclaim_only_without_training_sets_dir():
 
 
 def test_caddyfile_disables_trusted_proxies_and_overwrites_untrusted_xff():
-    """Caddyfile 必须显式清空 trusted_proxies、覆写 X-Forwarded-For 并剥离 X-Real-IP。"""
+    """Caddyfile 必须显式清空 trusted_proxies、覆写 X-Forwarded-For、剥离 X-Real-IP，且强制 https:// 监听。"""
     assert CADDYFILE_PATH.is_file(), "缺少 backend/Caddyfile"
     raw = CADDYFILE_PATH.read_text(encoding="utf-8")
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
@@ -345,7 +387,105 @@ def test_caddyfile_disables_trusted_proxies_and_overwrites_untrusted_xff():
     assert "reverse_proxy api:8000" in joined
     assert "header_up X-Forwarded-For {remote_host}" in joined
     assert "header_up -X-Real-IP" in joined
-    assert "{$CADDY_SITE_ADDRESS:" in joined
+    import re
+
+    assert "https://{$CADDY_SITE_ADDRESS}" in joined
+    assert "{$CADDY_SITE_ADDRESS:" not in joined
+    assert re.search(r":80(?!\d)", joined) is None
+
+
+def test_prod_compose_and_caddyfile_have_no_plaintext_80_fallback():
+    """prod Compose 与 Caddyfile 均严禁包含 :80 默认回退；CADDY_SITE_ADDRESS 必须为必填变量。"""
+    caddy_env = str(_services(PROD_COMPOSE_PATH)["caddy"]["environment"]["CADDY_SITE_ADDRESS"])
+    assert caddy_env.startswith("${CADDY_SITE_ADDRESS:?"), (
+        f"CADDY_SITE_ADDRESS 必须使用必填语法 :?，实际: {caddy_env!r}"
+    )
+    assert ":-:80" not in caddy_env
+    assert ":-:80" not in PROD_COMPOSE_PATH.read_text(encoding="utf-8")
+    assert "::80" not in CADDYFILE_PATH.read_text(encoding="utf-8")
+
+
+def test_caddyfile_validates_and_adapts_to_https_only_with_caddy():
+    """使用 caddy:2.9.1-alpine 实测 validate + adapt，证明 :80 无直接反代路由且 HTTPS 代理至 api:8000。"""
+    import json
+
+    docker_bin = shutil.which("docker")
+    assert docker_bin, "需要 docker CLI 运行 Caddy validate/adapt"
+    caddy_image = str(_services(PROD_COMPOSE_PATH)["caddy"]["image"])
+    caddyfile_text = CADDYFILE_PATH.read_text(encoding="utf-8")
+    proc = subprocess.run(
+        [
+            docker_bin,
+            "run",
+            "--rm",
+            "-i",
+            "-e",
+            "CADDY_SITE_ADDRESS=api.example.com",
+            caddy_image,
+            "sh",
+            "-c",
+            (
+                "cat > /tmp/Caddyfile && "
+                "caddy validate --config /tmp/Caddyfile --adapter caddyfile >/dev/null && "
+                "caddy adapt --config /tmp/Caddyfile --adapter caddyfile"
+            ),
+        ],
+        input=caddyfile_text,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"caddy validate/adapt 失败:\nstdout={proc.stdout}\nstderr={proc.stderr}"
+
+    adapted = json.loads(proc.stdout)
+    servers = adapted["apps"]["http"]["servers"]
+    assert servers, "adapted Caddy JSON 缺少 HTTP server"
+    found_https_proxy = False
+    for srv_name, srv in servers.items():
+        listens = srv.get("listen") or []
+        assert all(":80" not in addr for addr in listens), (
+            f"Caddy server {srv_name} 不得定义 :80 直接路由监听: {listens!r}"
+        )
+        assert srv.get("trusted_proxies") == {"source": "static"}
+        for route in srv.get("routes") or []:
+            for sub in route.get("handle") or []:
+                for inner_route in sub.get("routes") or [route]:
+                    for handler in inner_route.get("handle") or []:
+                        if handler.get("handler") == "reverse_proxy":
+                            upstreams = handler.get("upstreams") or []
+                            assert upstreams == [{"dial": "api:8000"}]
+                            req_headers = (handler.get("headers") or {}).get("request") or {}
+                            assert req_headers.get("delete") == ["X-Real-IP"]
+                            assert req_headers.get("set") == {
+                                "X-Forwarded-For": ["{http.request.remote.host}"]
+                            }
+                            found_https_proxy = True
+    assert found_https_proxy, f"adapted Caddy JSON 未找到 api:8000 reverse_proxy 路由: {adapted!r}"
+
+
+def test_deploy_cloud_python_snippets_parse_cleanly_and_have_no_headobject_iam():
+    """DEPLOY_CLOUD.md 禁止虚构 s3:HeadObject 权限、须说明 403 vs 404，且内联 Python 片段全部通过 ast.parse。"""
+    import ast
+    import re
+    import textwrap
+
+    deploy_md = BACKEND_DIR / "DEPLOY_CLOUD.md"
+    text = deploy_md.read_text(encoding="utf-8")
+    assert "s3:HeadObject" not in text, "AWS IAM 不存在 s3:HeadObject，必须改为 s3:GetObject"
+    assert "s3:GetObject" in text
+    assert "s3:ListBucket" in text
+    assert "403" in text and "404" in text
+
+    py_snippets = re.findall(r"python3 -c '\n(.*?)\n[ \t]*'", text, re.DOTALL)
+    assert len(py_snippets) >= 2, f"DEPLOY_CLOUD.md 中预期至少 2 段 python3 -c 脚本，实测 {len(py_snippets)}"
+    for idx, raw_snippet in enumerate(py_snippets, start=1):
+        snippet = textwrap.dedent(raw_snippet)
+        ast.parse(snippet, filename=f"DEPLOY_CLOUD.md#snippet-{idx}")
+        assert '.lstrip("/")' not in snippet, "脚本不得用 .lstrip('/') 静默放行带前导斜杠的非法 file_path"
+    audit_snippet = textwrap.dedent(py_snippets[0])
+    assert "ClientError" in audit_snippet
+    assert "BotoCoreError" in audit_snippet
+    assert "404" in audit_snippet and "NoSuchKey" in audit_snippet
+    assert "raise SystemExit" in audit_snippet
 
 
 def _write_env_file(path: Path, values: dict[str, str]) -> Path:
@@ -367,7 +507,32 @@ def _base_prod_env() -> dict[str, str]:
         "S3_BUCKET": "kline-prod-sets",
         "S3_ACCESS_KEY_ID": "AKIA_TEST_READONLY",
         "S3_SECRET_ACCESS_KEY": "secret_test_readonly_key",
+        "CADDY_SITE_ADDRESS": "api.example.com",
     }
+
+
+@pytest.mark.parametrize("caddy_addr_mode", ["absent", "empty"])
+def test_prod_compose_config_fails_when_caddy_site_address_missing_or_empty(
+    tmp_path: Path, caddy_addr_mode: str
+):
+    """CADDY_SITE_ADDRESS 缺失或为空串时，`docker compose -f docker-compose.prod.yml config` 必须失败。"""
+    cli, run_env = _compose_cli(tmp_path)
+    values = _base_prod_env()
+    if caddy_addr_mode == "absent":
+        values.pop("CADDY_SITE_ADDRESS")
+    else:
+        values["CADDY_SITE_ADDRESS"] = ""
+    env_file = _write_env_file(tmp_path / "missing_caddy.env", values)
+
+    proc = subprocess.run(
+        [*cli, "--env-file", str(env_file), "-f", str(PROD_COMPOSE_PATH), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert proc.returncode != 0, "CADDY_SITE_ADDRESS 缺失/为空时 compose config 绝不能成功"
+    combined = proc.stdout + proc.stderr
+    assert "CADDY_SITE_ADDRESS" in combined
 
 
 @pytest.mark.parametrize("jwt_secret_mode", ["absent", "empty"])
