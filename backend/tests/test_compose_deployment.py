@@ -516,20 +516,32 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert "404 NoSuchKey" in s32_text
     assert "403 AccessDenied" in s32_text and "s3:ListBucket" in s32_text
     assert "EMPTY_CATALOG" in s32_text
+    assert "TRUNCATED_CATALOG" in s32_text
+    assert "END_OF_CATALOG" in s32_text
     assert "AUDITED_ROWS=" in s32_text
     assert "CHECKSUM_MISMATCHES:" in s32_text
     assert "CATALOG_FILE" in s32_text
     assert "AUDIT_MODE" in s32_text and "checksum" in s32_text and "head" in s32_text
     assert "SOURCE_ZIP_DIR" in s32_text
-    assert (
-        'docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db'
-        in s32_text
-    )
-    assert "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" in s32_text
 
     # 解析 §3.2 宿主机对账脚本：严禁依赖 asyncpg 或宿主机直连 DATABASE_URL
     snippet_m = re.search(r"python3 -c '\n(.*?)\n[ \t]*'", s32_text, re.DOTALL)
     assert snippet_m, "§3.2 缺少内联 python3 对账脚本"
+    step2_intro = s32_text[: snippet_m.start()]
+    for required_cred_token in (
+        "ADMIN_S3_ACCESS_KEY_ID",
+        "ADMIN_S3_SECRET_ACCESS_KEY",
+        "export ADMIN_S3_ACCESS_KEY_ID",
+        "export ADMIN_S3_SECRET_ACCESS_KEY",
+        "backend/.env",
+        ".env.example",
+        "s3:ListBucket",
+        "s3:GetObject",
+    ):
+        assert required_cred_token in step2_intro, (
+            f"§3.2 Step 2 必须明确说明单独导出离线审计凭据 ({required_cred_token!r})"
+        )
+
     audit_src = textwrap.dedent(snippet_m.group(1))
     ast.parse(audit_src, filename="DEPLOY_CLOUD.md#sec32")
     assert "asyncpg" not in audit_src, "§3.2 宿主机脚本严禁依赖 asyncpg 直连内置 db"
@@ -547,9 +559,11 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     corrupt_bytes, _ = _make_zip(b"corrupted-training-set")
     other_src_bytes, _ = _make_zip(b"different-source-zip")
 
-    catalog_file = tmp_path / "catalog.psv"
+    catalog_file = tmp_path / "catalog.tsv"
     source_dir = tmp_path / "source_zips"
     source_dir.mkdir()
+    sample_fp = "000001.SZ_1756656000.zip"
+    sample_key = f"prod/v3/{sample_fp}"
 
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("CATALOG_FILE", str(catalog_file))
@@ -561,26 +575,46 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     monkeypatch.setenv("AUDIT_MODE", "checksum")
     monkeypatch.setenv("SOURCE_ZIP_DIR", str(source_dir))
 
-    # 1. 空目录与畸形目录行 -> SystemExit
-    catalog_file.write_text("", encoding="utf-8")
+    # 1a. 缺失 CATALOG_FILE（模拟 exec/psql 在 mv 前失败）-> INVALID CATALOG_FILE
+    missing_catalog = tmp_path / "missing_catalog.tsv"
+    assert not missing_catalog.exists()
+    monkeypatch.setenv("CATALOG_FILE", str(missing_catalog))
+    with pytest.raises(SystemExit, match="INVALID CATALOG_FILE"):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-missing-file", "exec"), {"__name__": "__main__"})
+    monkeypatch.setenv("CATALOG_FILE", str(catalog_file))
+
+    # 1b. 截断/缺尾标/行数不匹配/伪造尾标 -> TRUNCATED_CATALOG；合法 0 行尾标 -> EMPTY_CATALOG
+    for truncated_body in (
+        "",
+        f"1|{sample_fp}|{zip1_crc32}\n",
+        f"1|{sample_fp}|{zip1_crc32}\nEND_OF_CATALOG\n",
+        "END_OF_CATALOG|abc\n",
+        "END_OF_CATALOG|1|2\n",
+        f"1|{sample_fp}|{zip1_crc32}\nEND_OF_CATALOG|2\n",
+        f"1|{sample_fp}|{zip1_crc32}\nEND_OF_CATALOG|1\n2|{sample_fp}|{zip1_crc32}\nEND_OF_CATALOG|3\n",
+    ):
+        catalog_file.write_text(truncated_body, encoding="utf-8")
+        with pytest.raises(SystemExit, match="TRUNCATED_CATALOG"):
+            exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-truncated", "exec"), {"__name__": "__main__"})
+
+    catalog_file.write_text("END_OF_CATALOG|0\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="EMPTY_CATALOG"):
         exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-empty", "exec"), {"__name__": "__main__"})
 
     for bad_line, err_pat in (
         ("1|000001.SZ_1756656000.zip\n", "MALFORMED_CATALOG_LINE"),
         ("abc|000001.SZ_1756656000.zip|12345678\n", "INVALID catalog id"),
+        ("0|000001.SZ_1756656000.zip|12345678\n", "INVALID catalog id"),
         ("1|../escape.zip|12345678\n", "INVALID file_path"),
         ("1|000001.SZ_1756656000.zip|DEADBEEF\n", "INVALID content_hash"),
     ):
-        catalog_file.write_text(bad_line, encoding="utf-8")
+        catalog_file.write_text(f"{bad_line}END_OF_CATALOG|1\n", encoding="utf-8")
         with pytest.raises(SystemExit, match=err_pat):
             exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-bad-line", "exec"), {"__name__": "__main__"})
 
     # 2. AUDIT_MODE 未显式设置时默认走 checksum（+ SOURCE_ZIP_DIR 命中一致对象）-> 通过
     monkeypatch.delenv("AUDIT_MODE", raising=False)
-    sample_fp = "000001.SZ_1756656000.zip"
-    sample_key = f"prod/v3/{sample_fp}"
-    catalog_file.write_text(f"1|{sample_fp}|{zip1_crc32}\n", encoding="utf-8")
+    catalog_file.write_text(f"1|{sample_fp}|{zip1_crc32}\nEND_OF_CATALOG|1\n", encoding="utf-8")
     (source_dir / sample_fp).write_bytes(zip1_bytes)
 
     s3_actions: dict[str, object] = {}
@@ -704,6 +738,23 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert path_a_m and path_b_m
     path_a = path_a_m.group(0)
     path_b = path_b_m.group(0)
+
+    # §3.2 Step 1、§7 路径 A Step 5、§7 路径 B Step 7 三处目录导出均须原子写暂存再 mv，且带 REPEATABLE READ READ ONLY + END_OF_CATALOG 尾标
+    required_export_tokens = (
+        'CATALOG_TMP="$(mktemp)"',
+        'CATALOG_FILE="${CATALOG_TMP}.tsv"',
+        "trap 'rm -f \"$CATALOG_TMP\" \"$CATALOG_FILE\"' EXIT",
+        'docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db',
+        "psql -q -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -v ON_ERROR_STOP=1 -AtF '|'",
+        'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;',
+        'SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;',
+        "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;",
+        'COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"',
+    )
+    for sec_name, sec_body in (("§3.2 Step 1", s32_text), ("§7 路径 A Step 5", path_a), ("§7 路径 B Step 7", path_b)):
+        assert '> "$CATALOG_FILE"' not in sec_body, f"{sec_name} 禁止直接覆盖写入 CATALOG_FILE"
+        for tok in required_export_tokens:
+            assert tok in sec_body, f"{sec_name} 缺少原子快照导出关键片段: {tok!r}"
 
     # 路径 A 必须拆分 Step 4 (Object-First 上传与导入前清单核验，禁止空表跑 §3.2) 与 Step 5 (Catalog-Second 落库后 compose exec 导出 + AUDIT_MODE=checksum 对账) -> Step 6 (up -d)
     assert "严禁在空表状态执行" in path_a and "3.2" in path_a

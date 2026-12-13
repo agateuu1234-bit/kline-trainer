@@ -23,6 +23,7 @@ import io
 import math
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -984,35 +985,52 @@ def _verify_deploy_cloud_audit_without_published_db() -> None:
                 stdout=subprocess.DEVNULL,
             )
 
-            catalog_file = tmp_dir / "catalog.psv"
-            export_proc = subprocess.run(
-                [
-                    *compose_cmd,
-                    "exec",
-                    "-T",
-                    "-e",
-                    "PGOPTIONS=-c search_path=public",
-                    "db",
-                    "psql",
-                    "-U",
-                    "kline_s3_user",
-                    "-d",
-                    "kline_s3_db",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                    "-AtF",
-                    "|",
-                    "-c",
-                    "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;",
-                ],
+            catalog_tmp = tmp_dir / "catalog.tmp"
+            catalog_file = tmp_dir / "catalog.tsv"
+            export_cmd = [
+                *compose_cmd,
+                "exec",
+                "-T",
+                "-e",
+                "PGOPTIONS=-c search_path=public",
+                "db",
+                "psql",
+                "-q",
+                "-U",
+                "kline_s3_user",
+                "-d",
+                "kline_s3_db",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-AtF",
+                "|",
+                "-c",
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+                "-c",
+                "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;",
+                "-c",
+                "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;",
+                "-c",
+                "COMMIT;",
+            ]
+            shell_export_cmd = (
+                f"{shlex.join(export_cmd)} > {shlex.quote(str(catalog_tmp))} "
+                f"&& mv -f {shlex.quote(str(catalog_tmp))} {shlex.quote(str(catalog_file))}"
+            )
+            subprocess.run(
+                ["/bin/sh", "-c", shell_export_cmd],
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            catalog_file.write_text(export_proc.stdout, encoding="utf-8")
-            exported_lines = [ln for ln in export_proc.stdout.splitlines() if ln.strip()]
-            assert len(exported_lines) == 2, (
-                f"Expected 2 exported catalog rows, got: {exported_lines!r}"
+            assert catalog_file.is_file() and not catalog_tmp.exists(), (
+                "Expected atomic export mv to create catalog_file and remove catalog_tmp"
+            )
+            exported_lines = [
+                ln for ln in catalog_file.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+            assert len(exported_lines) == 3 and exported_lines[-1] == "END_OF_CATALOG|2", (
+                f"Expected 2 exported catalog rows + END_OF_CATALOG|2 footer, got: {exported_lines!r}"
             )
 
             audit_env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
@@ -1046,6 +1064,25 @@ def _verify_deploy_cloud_audit_without_published_db() -> None:
             assert "CHECKSUM_MISMATCHES: []" in pass_proc.stdout
             _log(
                 "Verified §3.2 host audit PASSES (AUDITED_ROWS=2) against unpublished db with DATABASE_URL unset"
+            )
+
+            truncated_catalog = tmp_dir / "catalog.truncated.tsv"
+            truncated_catalog.write_text(f"{exported_lines[0]}\n", encoding="utf-8")
+            truncated_env = {**audit_env, "CATALOG_FILE": str(truncated_catalog)}
+            truncated_proc = subprocess.run(
+                [sys.executable, "-c", audit_src],
+                env=truncated_env,
+                capture_output=True,
+                text=True,
+            )
+            assert truncated_proc.returncode != 0, (
+                "Expected §3.2 host audit to fail closed on truncated export without END_OF_CATALOG footer"
+            )
+            assert "TRUNCATED_CATALOG" in truncated_proc.stderr, (
+                f"Expected TRUNCATED_CATALOG error in stderr, got: {truncated_proc.stderr!r}"
+            )
+            _log(
+                "Verified §3.2 host audit FAILS CLOSED (TRUNCATED_CATALOG) on partial export missing END_OF_CATALOG footer"
             )
 
             admin_s3.put_object(

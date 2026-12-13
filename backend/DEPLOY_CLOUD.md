@@ -74,15 +74,26 @@
 - **运行期表现**：若因人工误删桶对象导致 DB 目录存在而 S3 缺失对应 Key，客户端在跟随 `307`（或请求 `mode=json` 中的 `download_url`）向 S3 拉包时会收到 `404 NoSuchKey`（或在 AWS S3 上因按 §2.1 省略 `s3:ListBucket` 而返回 `403 AccessDenied`）且不会调用 `/confirm`；该租约将在到期后由 `scheduler`（`SCHEDULER_MODE=reclaim_only`）自动回收。
 - **离线对账与清理步骤**（使用具备 `s3:ListBucket`〔桶级，建议配合 `s3:prefix` 条件〕+ `s3:GetObject`〔对象前缀级；在 AWS S3 IAM 中 `s3:GetObject` 同时覆盖 `GET` 与 `HEAD` / `HeadObject` API 操作；若缺少 `s3:ListBucket`，对不存在对象的 `HeadObject` 会返回 `403` 而非 `404`〕的**离线运维凭证**，非 API 只读 Key）：
   > **模式选择与切库门禁要求**：`AUDIT_MODE` 默认为 `"checksum"`，**路径 A / 路径 B 切换门禁必须使用 `AUDIT_MODE=checksum`**（本地源 `.zip` 可用时必须同时传入 `SOURCE_ZIP_DIR`，同时校验远端对象存在性、非空字节数、CRC32 与数据库 `content_hash` 一致性，以及与本地源 `.zip` 的精确字节数与 SHA-256 一致性）；`AUDIT_MODE=head` 仅用于日常快速存在性巡检（仅调用 `HeadObject` 校验存在与 `ContentLength > 0`），不得替代切库完整性门禁。因模板内置 `db` 服务仅位于 `internal` 网络且零宿主端口暴露，宿主机脚本**禁止**尝试直连 PostgreSQL 网络端口，必须先通过 `compose exec -T` 导出目录清单再在宿主机执行离线对账。
-  1. 从模板内置 `db` 容器内导出所有有效目录行（`id|file_path|content_hash`）到宿主机临时文件 `CATALOG_FILE`（需已加载 `backend/.env` 中的 `POSTGRES_USER` 与 `POSTGRES_DB`）：
+  1. 从模板内置 `db` 容器内以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出所有有效目录行（`id|file_path|content_hash`）及 `END_OF_CATALOG|<count>` 完整性尾标到宿主机文件 `CATALOG_FILE`（需已加载 `backend/.env` 中的 `POSTGRES_USER` 与 `POSTGRES_DB`）：
      ```bash
-     CATALOG_FILE="$(mktemp)"
-     trap 'rm -f "$CATALOG_FILE"' EXIT
+     CATALOG_TMP="$(mktemp)"
+     CATALOG_FILE="${CATALOG_TMP}.tsv"
+     trap 'rm -f "$CATALOG_TMP" "$CATALOG_FILE"' EXIT
      docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
-       psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
-       -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" > "$CATALOG_FILE"
+       psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+       -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+       -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
+       -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
+       -c "COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"
      ```
-  2. 在宿主机运行只读 S3 对账脚本读取 `CATALOG_FILE`（纯 `boto3` + Python 标准库，零 `asyncpg` 且零宿主机 DB 网络连接；严格校验 `id`、`validate_relative_file_path`、`content_hash` 与 `_normalize_key_prefix` 语义，空目录立即 fail-closed；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
+  2. 在宿主机运行只读 S3 对账脚本读取 `CATALOG_FILE`（纯 `boto3` + Python 标准库，零 `asyncpg` 且零宿主机 DB 网络连接；严格校验 `END_OF_CATALOG|<count>` 完整性尾标防截断、`id`、`validate_relative_file_path`、`content_hash` 与 `_normalize_key_prefix` 语义，空目录立即 fail-closed；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
+
+     > **离线对账凭据单独导出说明**：`backend/.env` 与 [`backend/.env.example`](./.env.example) 仅保存运行期最小权限（仅 `s3:GetObject`）的 API 凭据 `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`，**不包含**离线审计/管理密钥。运行下方脚本前，运维人员**必须**先在当前 Shell 中单独导出具备桶级 `s3:ListBucket` 与对象级 `s3:GetObject`（覆盖 `GET` / `HEAD`）权限的离线对账凭据：
+     > ```bash
+     > export ADMIN_S3_ACCESS_KEY_ID="<offline-audit-access-key>"
+     > export ADMIN_S3_SECRET_ACCESS_KEY="<offline-audit-secret-key>"
+     > ```
+
      ```bash
      # 切库门禁必须使用 AUDIT_MODE=checksum（有本地源 .zip 时同时传入 SOURCE_ZIP_DIR=/path/to/training-sets）
      CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE="${AUDIT_MODE:-checksum}" SOURCE_ZIP_DIR="${SOURCE_ZIP_DIR:-}" python3 -c '
@@ -116,10 +127,27 @@
          if not path.is_file():
              raise SystemExit(f"INVALID CATALOG_FILE: {path}")
          lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-         if not lines:
+         if not lines or not lines[-1].startswith("END_OF_CATALOG|"):
+             raise SystemExit(f"TRUNCATED_CATALOG: missing END_OF_CATALOG footer in {path}")
+         footer_parts = lines[-1].split("|")
+         if len(footer_parts) != 2:
+             raise SystemExit(f"TRUNCATED_CATALOG: invalid END_OF_CATALOG footer in {path}")
+         marker, expected_count_str = footer_parts
+         if marker != "END_OF_CATALOG" or not expected_count_str.isascii() or not expected_count_str.isdigit():
+             raise SystemExit(f"TRUNCATED_CATALOG: invalid END_OF_CATALOG footer in {path}")
+         expected_count = int(expected_count_str, 10)
+         data_lines = lines[:-1]
+         for ln in data_lines:
+             if ln.startswith("END_OF_CATALOG|"):
+                 raise SystemExit(f"TRUNCATED_CATALOG: unexpected END_OF_CATALOG marker before EOF in {path}")
+         if len(data_lines) != expected_count:
+             raise SystemExit(
+                 f"TRUNCATED_CATALOG: expected {expected_count} rows before footer, got {len(data_lines)}"
+             )
+         if expected_count == 0 or not data_lines:
              raise SystemExit("EMPTY_CATALOG: public.training_sets has 0 rows; run §3.2 audit after Catalog-Second import")
          rows: list[tuple[int, str, str]] = []
-         for ln in lines:
+         for ln in data_lines:
              parts = ln.split("|")
              if len(parts) != 3:
                  raise SystemExit(f"MALFORMED_CATALOG_LINE: {ln!r}")
@@ -359,13 +387,17 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
    docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
    ```
 4. **Object-First 上传与导入前清单核验**：上传待发布 `.zip` 至私有桶 `<S3_KEY_PREFIX><file_path>`，并针对**待导入清单中的每个对象键**核验对象存在性、`ContentLength` 与校验和（严禁在空表状态执行第 3.2 节脚本替代导入前核验）。
-5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，先从内置 `db` 容器导出目录清单到 `CATALOG_FILE`：
+5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，先从内置 `db` 容器以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出目录清单到 `CATALOG_FILE`：
    ```bash
-   CATALOG_FILE="$(mktemp)"
-   trap 'rm -f "$CATALOG_FILE"' EXIT
+   CATALOG_TMP="$(mktemp)"
+   CATALOG_FILE="${CATALOG_TMP}.tsv"
+   trap 'rm -f "$CATALOG_TMP" "$CATALOG_FILE"' EXIT
    docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
-     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
-     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" > "$CATALOG_FILE"
+     psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+     -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
+     -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
+     -c "COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"
    ```
    随后在宿主机带上 `CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地源目录>` 运行第 3.2 节对账脚本，确认已落库目录行数 `> 0`（输出 `AUDITED_ROWS=<N>`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
 6. **启动 `api`、`scheduler`、`caddy` 并验收**：
@@ -398,13 +430,17 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
    docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT DISTINCT user_id FROM public.user_training_sets ORDER BY user_id;"
    ```
    - 立即核验 `SELECT DISTINCT user_id FROM public.user_training_sets ORDER BY user_id;` 输出：仅允许 **0 行（当旧库所有行均为 `unsent` 时属正常——`0007` 有意既不回填 `unsent` 行也不写入租户占位行）** 或 **仅 `${LEGACY_TENANT}` 一行**；若出现任何其他 `user_id`（例如误落入 `anonymous_default` 或其他意外租户行），必须**立即中止迁移**。
-7. **全量上传与校验对象存储一致性（Object-First）**：将既有 NAS `.zip` 训练包上传至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`，先从内置 `db` 容器导出目录清单到 `CATALOG_FILE`：
+7. **全量上传与校验对象存储一致性（Object-First）**：将既有 NAS `.zip` 训练包上传至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`，先从内置 `db` 容器以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出目录清单到 `CATALOG_FILE`：
    ```bash
-   CATALOG_FILE="$(mktemp)"
-   trap 'rm -f "$CATALOG_FILE"' EXIT
+   CATALOG_TMP="$(mktemp)"
+   CATALOG_FILE="${CATALOG_TMP}.tsv"
+   trap 'rm -f "$CATALOG_TMP" "$CATALOG_FILE"' EXIT
    docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
-     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
-     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" > "$CATALOG_FILE"
+     psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+     -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
+     -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
+     -c "COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"
    ```
    随后在宿主机带上 `CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地导出的 training-sets 目录>` 运行第 3.2 节对账脚本，逐包核验远端对象存在性、精确字节大小、SHA-256（对照本地源 `.zip`）与 CRC32（对照目录 `content_hash`），确认输出 `AUDITED_ROWS=<N>`（`> 0`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
 8. **启动 `api`、`scheduler`、`caddy` 并验收**：
