@@ -265,6 +265,7 @@ def test_loopback_s3_307_redirect_strips_bearer_verifies_zip_and_confirm_409(
         assert httpx.get(f"{s3_srv.base_url}{object_path}", timeout=5.0).status_code == 403
 
         settings = _s3_settings(s3_srv.base_url)
+        provider = routes.build_storage_provider(settings)
         repo = InMemoryLeaseRepository(
             rows=[
                 MetaRow(
@@ -280,9 +281,8 @@ def test_loopback_s3_307_redirect_strips_bearer_verifies_zip_and_confirm_409(
         )
         app.dependency_overrides[routes.get_settings] = lambda: settings
         app.dependency_overrides[routes.get_repository] = lambda: repo
-        app.dependency_overrides[routes.get_storage_provider] = (
-            lambda: routes.build_storage_provider(settings)
-        )
+        app.dependency_overrides[routes.get_storage_provider] = lambda: provider
+        app.dependency_overrides[routes.get_rate_limiter] = lambda: None
 
         tok = _make_jwt("tenant_loopback_1")
         auth_headers = {"Authorization": f"Bearer {tok}"}
@@ -357,6 +357,7 @@ def test_loopback_s3_missing_object_and_unreachable_endpoint_with_readyz(
 
     with _start_loopback_s3(objects={}) as s3_srv:
         settings = _s3_settings(s3_srv.base_url)
+        provider = routes.build_storage_provider(settings)
         repo = InMemoryLeaseRepository(
             rows=[
                 MetaRow(
@@ -372,9 +373,8 @@ def test_loopback_s3_missing_object_and_unreachable_endpoint_with_readyz(
         )
         app.dependency_overrides[routes.get_settings] = lambda: settings
         app.dependency_overrides[routes.get_repository] = lambda: repo
-        app.dependency_overrides[routes.get_storage_provider] = (
-            lambda: routes.build_storage_provider(settings)
-        )
+        app.dependency_overrides[routes.get_storage_provider] = lambda: provider
+        app.dependency_overrides[routes.get_rate_limiter] = lambda: None
 
         tok = _make_jwt("tenant_missing_obj")
         auth_headers = {"Authorization": f"Bearer {tok}"}

@@ -208,6 +208,24 @@ async def _fetch_lease_row(host_db_dsn: str, user_id: str, ts_id: int) -> dict |
         await conn.close()
 
 
+async def _clamp_lease_remaining_45s_in_db(host_db_dsn: str, user_id: str, ts_id: int) -> None:
+    conn = await asyncpg.connect(host_db_dsn)
+    try:
+        updated = await conn.execute(
+            """
+            UPDATE public.user_training_sets
+               SET leased_at = NOW() - INTERVAL '555 seconds',
+                   lease_expires_at = NOW() + INTERVAL '45 seconds'
+             WHERE user_id = $1 AND training_set_id = $2 AND status = 'reserved'
+            """,
+            user_id,
+            ts_id,
+        )
+        assert updated == "UPDATE 1", f"Expected UPDATE 1, got {updated}"
+    finally:
+        await conn.close()
+
+
 async def _expire_lease_in_db(host_db_dsn: str, user_id: str, ts_id: int) -> None:
     conn = await asyncpg.connect(host_db_dsn)
     try:
@@ -491,6 +509,19 @@ def _verify_307_json_and_retry(ctx: _E2EContext, lease1: str) -> None:
     assert db_lease1_after is not None
     assert db_lease1_after["lease_expires_at"] == db_lease1["lease_expires_at"]
     _log("Verified mode=json & valid-lease retry TTL bounded without extending lease")
+
+    # Verify < 300s lease remainder clamping against live API + MinIO
+    asyncio.run(_clamp_lease_remaining_45s_in_db(ctx.host_db_dsn, ctx.user_id, ctx.seeded.id1))
+    j1_clamped = httpx.get(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id1}/download",
+        params={"lease_id": lease1, "mode": "json"},
+        headers=ctx.auth_headers,
+        timeout=10.0,
+    )
+    assert j1_clamped.status_code == 200
+    clamped_ttl = j1_clamped.json()["expires_in"]
+    assert 1 <= clamped_ttl <= 45, f"Expected clamped expires_in in 1..45, got {clamped_ttl}"
+    _log(f"Verified <300s lease remainder clamping: expires_in={clamped_ttl}s <= 45s")
 
 
 def _verify_expiry_confirm_and_missing_reclaim(
