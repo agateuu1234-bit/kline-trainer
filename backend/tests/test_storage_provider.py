@@ -19,7 +19,6 @@ from app.training_set_paths import (
     verify_training_sets_root,
 )
 
-# 按 TDD 先写失败测试：app.storage 尚未创建时允许在测试内明确报错定位 RED。
 import app.storage as storage
 from app.storage import (
     LocalFileTarget,
@@ -396,15 +395,18 @@ def test_s3_provider_passes_explicit_boto3_client_config_and_ignores_ambient_cre
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient-ak")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-sk")
     monkeypatch.setenv("AWS_SESSION_TOKEN", "ambient-token")
+    monkeypatch.setenv("AWS_PROFILE", "nonexistent-host-profile")
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "nonexistent-default")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
 
     captured: list[tuple[tuple, dict]] = []
-    real_boto3_client = boto3.client
+    real_session_client = boto3.session.Session.client
 
-    def _spy_boto3_client(*args, **kwargs):
+    def _spy_session_client(self, *args, **kwargs):
         captured.append((args, kwargs))
-        return real_boto3_client(*args, **kwargs)
+        return real_session_client(self, *args, **kwargs)
 
-    monkeypatch.setattr(storage.boto3, "client", _spy_boto3_client)
+    monkeypatch.setattr(storage.boto3.session.Session, "client", _spy_session_client)
 
     provider = S3CompatibleStorageProvider(
         bucket="kline-bucket",
@@ -436,6 +438,79 @@ def test_s3_provider_passes_explicit_boto3_client_config_and_ignores_ambient_cre
     assert frozen.token is None
     assert "static-ak-only" not in repr(provider)
     assert "static-sk-only" not in repr(provider)
+
+
+def test_s3_provider_isolates_from_ambient_aws_profile_and_config_files(monkeypatch, tmp_path):
+    """不 mock Session，真实构造 botocore client，验证 AWS_PROFILE 与宿主机 config/credentials 文件完全隔离。"""
+    cfg_file = tmp_path / "aws_config"
+    cfg_file.write_text(
+        "[profile bogus-host-profile]\n"
+        "region = ap-northeast-1\n"
+        "s3 =\n"
+        "    addressing_style = virtual\n",
+        encoding="utf-8",
+    )
+    creds_file = tmp_path / "aws_credentials"
+    creds_file.write_text(
+        "[bogus-host-profile]\n"
+        "aws_access_key_id = leaked-file-ak\n"
+        "aws_secret_access_key = leaked-file-sk\n",
+        encoding="utf-8",
+    )
+
+    # 1. 不存在的 profile 不应触发 botocore ProfileNotFound
+    monkeypatch.setenv("AWS_PROFILE", "nonexistent-host-profile")
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "nonexistent")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+    provider_missing = S3CompatibleStorageProvider(
+        bucket="kline-bucket",
+        endpoint_url="http://127.0.0.1:9000",
+        region_name="us-east-1",
+        access_key_id="static-ak-1",
+        secret_access_key="static-sk-1",
+        addressing_style="path",
+    )
+    target_missing = provider_missing.resolve_download(
+        "x.zip",
+        content_hash="deadbeef",
+        lease_expires_at=NOW + timedelta(seconds=90),
+        now=NOW,
+    )
+    assert "static-ak-1" in target_missing.url
+    cred_missing = parse_qs(urlsplit(target_missing.url).query)["X-Amz-Credential"][0]
+    assert "/us-east-1/s3/aws4_request" in cred_missing
+
+    # 2. 存在且带冲突配置的 profile 文件也不得覆盖显式静态配置
+    monkeypatch.setenv("AWS_PROFILE", "bogus-host-profile")
+    monkeypatch.setenv("AWS_DEFAULT_PROFILE", "bogus-host-profile")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(cfg_file))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(creds_file))
+
+    provider_profiled = S3CompatibleStorageProvider(
+        bucket="kline-bucket",
+        endpoint_url="http://127.0.0.1:9000",
+        region_name="cn-shanghai",
+        access_key_id="static-ak-2",
+        secret_access_key="static-sk-2",
+        addressing_style="path",
+    )
+    assert provider_profiled._client.meta.region_name == "cn-shanghai"
+    assert provider_profiled._client._client_config.s3 == {"addressing_style": "path"}
+    frozen = provider_profiled._client._get_credentials().get_frozen_credentials()
+    assert (frozen.access_key, frozen.secret_key, frozen.token) == ("static-ak-2", "static-sk-2", None)
+
+    target_profiled = provider_profiled.resolve_download(
+        "x.zip",
+        content_hash="deadbeef",
+        lease_expires_at=NOW + timedelta(seconds=90),
+        now=NOW,
+    )
+    parsed = urlsplit(target_profiled.url)
+    assert parsed.path == "/kline-bucket/x.zip"
+    cred_profiled = parse_qs(parsed.query)["X-Amz-Credential"][0]
+    assert "static-ak-2" in cred_profiled
+    assert "leaked-file-ak" not in target_profiled.url
+    assert "/cn-shanghai/s3/aws4_request" in cred_profiled
 
 
 @pytest.mark.parametrize(
@@ -575,6 +650,18 @@ def test_redact_url_for_log_strips_sigv4_query_and_secrets():
     assert "super-secret-value" not in redacted
     assert "AKIAEXAMPLEKEY" not in redacted
     assert "s3.example.com/kline-bucket/prod/x.zip" in redacted
+
+    # 换行/引号紧跟 URL 以及短子串与长秘钥同时传入时，不得残留尾部片段
+    embedded = (
+        "url='https://s3.example.com/b/x.zip?X-Amz-Signature=sig1&X-Amz-Credential=cred1'\n"
+        "secret=secret-full-value"
+    )
+    redacted_embedded = redact_url_for_log(embedded, secrets=("sec", "secret-full-value"))
+    assert "X-Amz-Signature" not in redacted_embedded
+    assert "X-Amz-Credential" not in redacted_embedded
+    assert "secret-full-value" not in redacted_embedded
+    assert "full-value" not in redacted_embedded
+    assert "url='https://s3.example.com/b/x.zip'\n" in redacted_embedded
 
 
 def test_s3_provider_redacts_secrets_and_presign_query_on_exception(caplog):

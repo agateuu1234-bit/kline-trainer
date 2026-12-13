@@ -16,6 +16,8 @@ from typing import Any, Iterable, Optional, Union
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import boto3
+import boto3.session
+import botocore.session
 from botocore.config import Config
 
 from app.training_set_paths import (
@@ -114,12 +116,7 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def compute_effective_presign_ttl(
-    presign_ttl_seconds: int,
-    lease_expires_at: Optional[datetime],
-    now: datetime,
-) -> int:
-    """按 Spec §3.2 #4 计算并截断单次预签名有效秒数；过期或不足 1 秒时 fail-closed。"""
+def _validate_presign_ttl_seconds(presign_ttl_seconds: int) -> int:
     if (
         isinstance(presign_ttl_seconds, bool)
         or not isinstance(presign_ttl_seconds, int)
@@ -128,6 +125,16 @@ def compute_effective_presign_ttl(
         raise StorageConfigError(
             f"S3_PRESIGN_TTL_SECONDS 必须在 {MIN_PRESIGN_TTL_SECONDS}..{MAX_PRESIGN_TTL_SECONDS} 之间"
         )
+    return presign_ttl_seconds
+
+
+def compute_effective_presign_ttl(
+    presign_ttl_seconds: int,
+    lease_expires_at: Optional[datetime],
+    now: datetime,
+) -> int:
+    """按 Spec §3.2 #4 计算并截断单次预签名有效秒数；过期或不足 1 秒时 fail-closed。"""
+    ttl_seconds = _validate_presign_ttl_seconds(presign_ttl_seconds)
     if lease_expires_at is None:
         raise StorageLeaseExpiredError("缺少租约过期时间，拒绝签发预签名 URL")
 
@@ -135,7 +142,7 @@ def compute_effective_presign_ttl(
     if remaining_seconds < 1:
         raise StorageLeaseExpiredError("租约已过期或剩余不足 1 秒，拒绝签发预签名 URL")
 
-    return min(presign_ttl_seconds, remaining_seconds)
+    return min(ttl_seconds, remaining_seconds)
 
 
 def _strip_single_url_sensitive_parts(raw_url: str) -> str:
@@ -162,17 +169,12 @@ def redact_url_for_log(text_or_url: str, *, secrets: Iterable[str] = ()) -> str:
     if not text_or_url:
         return ""
 
-    if _EMBEDDED_URL_RE.match(text_or_url.strip()) and " " not in text_or_url.strip():
-        result = _strip_single_url_sensitive_parts(text_or_url.strip())
-    else:
-        result = _EMBEDDED_URL_RE.sub(
-            lambda m: _strip_single_url_sensitive_parts(m.group(0)),
-            text_or_url,
-        )
+    result = _EMBEDDED_URL_RE.sub(
+        lambda m: _strip_single_url_sensitive_parts(m.group(0)),
+        text_or_url,
+    )
 
-    for secret in secrets:
-        if not secret:
-            continue
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
         result = result.replace(secret, "[REDACTED]")
         encoded = quote(secret, safe="")
         if encoded and encoded != secret:
@@ -316,14 +318,7 @@ class S3CompatibleStorageProvider(StorageProvider):
             raise StorageConfigError("S3_ACCESS_KEY_ID 必须为非空静态凭据")
         if not isinstance(secret_access_key, str) or not secret_access_key.strip():
             raise StorageConfigError("S3_SECRET_ACCESS_KEY 必须为非空静态凭据")
-        if (
-            isinstance(presign_ttl_seconds, bool)
-            or not isinstance(presign_ttl_seconds, int)
-            or not (MIN_PRESIGN_TTL_SECONDS <= presign_ttl_seconds <= MAX_PRESIGN_TTL_SECONDS)
-        ):
-            raise StorageConfigError(
-                f"S3_PRESIGN_TTL_SECONDS 必须在 {MIN_PRESIGN_TTL_SECONDS}..{MAX_PRESIGN_TTL_SECONDS} 之间"
-            )
+        validated_ttl = _validate_presign_ttl_seconds(presign_ttl_seconds)
         if addressing_style not in VALID_ADDRESSING_STYLES:
             raise StorageConfigError(
                 f"S3_ADDRESSING_STYLE 必须为 {sorted(VALID_ADDRESSING_STYLES)} 之一"
@@ -337,7 +332,7 @@ class S3CompatibleStorageProvider(StorageProvider):
             allow_insecure_http=allow_insecure_http,
         )
         self.key_prefix = _normalize_key_prefix(key_prefix)
-        self.presign_ttl_seconds = presign_ttl_seconds
+        self.presign_ttl_seconds = validated_ttl
         self.addressing_style = addressing_style
         self.cache_policy = _validate_cache_policy(cache_policy)
         self.strict_mode = strict_mode
@@ -353,7 +348,17 @@ class S3CompatibleStorageProvider(StorageProvider):
                 request_checksum_calculation="when_required",
                 response_checksum_validation="when_required",
             )
-            self._client = boto3.client(
+            # 构造完全隔离的 botocore/boto3 Session，禁用 AWS_PROFILE / ~/.aws/* / 默认区域环境查找
+            isolated_botocore_session = botocore.session.Session(
+                session_vars={
+                    "profile": (None, None, None, None),
+                    "config_file": (None, None, None, None),
+                    "credentials_file": (None, None, None, None),
+                    "region": ("region", None, None, None),
+                }
+            )
+            isolated_session = boto3.session.Session(botocore_session=isolated_botocore_session)
+            self._client = isolated_session.client(
                 "s3",
                 endpoint_url=self.endpoint_url,
                 region_name=self.region_name,
