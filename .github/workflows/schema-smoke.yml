@@ -516,8 +516,8 @@ jobs:
         run: |
           set -euo pipefail
           pytest_spec=$(grep -m1 -E '^pytest==' backend/requirements-test.txt)
-          asyncpg_spec=$(grep -m1 -E '^asyncpg==' backend/requirements.txt)
-          python -m pip install --no-cache-dir "$pytest_spec" "$asyncpg_spec"
+          httpx_spec=$(grep -m1 -E '^httpx==' backend/requirements-test.txt)
+          python -m pip install --no-cache-dir -r backend/requirements-api.txt "$pytest_spec" "$httpx_spec"
       - name: Start ephemeral Pilot PostgreSQL 15.12 container
         run: docker compose -f backend/docker-compose.pilot.yml up -d --wait
       - name: Run pilot_pg_integration.py (0-skip)
