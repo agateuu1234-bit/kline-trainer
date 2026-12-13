@@ -401,3 +401,316 @@ def test_real_pilot_container_5table_fingerprint_tamper_mutations() -> None:
                 assert err_chk.value.code == "business_catalog_drift", label
 
     asyncio.run(_scenario())
+
+
+async def _seed_catalog_batch(conn: asyncpg.Connection, count: int) -> list[int]:
+    ids: list[int] = []
+    for i in range(1, count + 1):
+        ts_id = await conn.fetchval(
+            "INSERT INTO public.training_sets "
+            "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+            "file_path, content_hash) "
+            "VALUES ('000001.SZ', '平安银行', $1, $2, 3, $3, $4) RETURNING id",
+            1756656000 + i * 3600,
+            1756659600 + i * 3600,
+            f"000001.SZ_{i}.zip",
+            f"{i:08x}",
+        )
+        ids.append(ts_id)
+    return ids
+
+
+def test_real_pg_multi_tenant_lease_isolation_and_count_unsent() -> None:
+    _require_pilot_pg_reachable()
+    from datetime import datetime, timedelta, timezone
+
+    from app.lease_logic import DEFAULT_TENANT_ID, ConfirmOutcome, DownloadOutcome
+    from app.lease_repo import AsyncpgLeaseRepository
+
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    future = now + timedelta(minutes=10)
+    past = now - timedelta(minutes=5)
+    lease_a1 = uuid.UUID("aaaaaaaa-1111-4111-8111-111111111111")
+    lease_b1 = uuid.UUID("bbbbbbbb-1111-4111-8111-111111111111")
+    lease_a2 = uuid.UUID("aaaaaaaa-2222-4222-8222-222222222222")
+
+    async def _scenario() -> None:
+        async with _disposable_pilot_db() as (_db_name, _app_role, app_dsn, _admin_dsn):
+            async with _open_pg(app_dsn) as seed_conn:
+                ids = await _seed_catalog_batch(seed_conn, 5)
+
+            pool = await asyncpg.create_pool(app_dsn, min_size=2, max_size=4)
+            try:
+                repo = AsyncpgLeaseRepository(pool)
+
+                # Case 1: 0 租户 -> remaining = 5
+                assert await repo.count_unsent(now) == 5
+                assert await repo.count_unsent(now, include_default_tenant=True) == 5
+
+                # 两租户独立抽同一题
+                res_a = await repo.reserve_meta(2, lease_a1, future, now, user_id="user_a")
+                res_b = await repo.reserve_meta(1, lease_b1, future, now, user_id="user_b")
+                assert [r["id"] for r in res_a] == ids[:2]
+                assert [r["id"] for r in res_b] == ids[:1]
+                assert await repo.count_unsent(now) == 3  # 5 - max(2, 1)
+
+                # 跨租户越权校验
+                assert (
+                    await repo.confirm(ids[0], lease_a1, now, user_id="user_b")
+                    is ConfirmOutcome.LEASE_INVALID
+                )
+                assert (
+                    (await repo.authorize_download(ids[0], lease_id=lease_a1, user_id="user_b", now=now)).outcome
+                    is DownloadOutcome.LEASE_INVALID
+                )
+
+                # 同租户下载/确认/post-sent 阻止下载/过期幂等
+                dl_ok = await repo.authorize_download(ids[0], lease_id=lease_a1, user_id="user_a", now=now)
+                assert dl_ok.outcome is DownloadOutcome.AUTHORIZED
+                assert dl_ok.content_hash == "00000001"
+                assert await repo.confirm(ids[0], lease_a1, now, user_id="user_a") is ConfirmOutcome.COMMIT_SENT
+                assert (
+                    (await repo.authorize_download(ids[0], lease_id=lease_a1, user_id="user_a", now=now)).outcome
+                    is DownloadOutcome.LEASE_INVALID
+                )
+                assert (
+                    await repo.confirm(ids[0], lease_a1, now + timedelta(hours=1), user_id="user_a")
+                    is ConfirmOutcome.IDEMPOTENT_OK
+                )
+
+                # DEFAULT_TENANT_ID leaseless compat 放行未完成行，拒绝 JWT 用户无 lease 下载
+                assert (
+                    (
+                        await repo.authorize_download(
+                            ids[0], lease_id=None, user_id=DEFAULT_TENANT_ID, allow_leaseless=True, now=now
+                        )
+                    ).outcome
+                    is DownloadOutcome.AUTHORIZED
+                )
+                assert (
+                    (
+                        await repo.authorize_download(
+                            ids[0], lease_id=None, user_id="user_a", allow_leaseless=True, now=now
+                        )
+                    ).outcome
+                    is DownloadOutcome.LEASE_INVALID
+                )
+
+                # user_a 抽空全部 5 套 → remaining = 0
+                res_a2 = await repo.reserve_meta(5, lease_a2, future, now, user_id="user_a")
+                assert [r["id"] for r in res_a2] == ids[2:]
+                assert await repo.count_unsent(now) == 0
+
+                # 过期回收跨租户释放并恢复 remaining
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "INSERT INTO public.user_training_sets "
+                        "(user_id, training_set_id, status, lease_id, leased_at, lease_expires_at) "
+                        "VALUES ('user_expired', $1, 'reserved', $2, $3, $4)",
+                        ids[0],
+                        uuid.uuid4(),
+                        past - timedelta(minutes=10),
+                        past,
+                    )
+                rolled = await repo.rollback_expired(now)
+                assert rolled == [ids[0]]
+                # user_a 的 1 个 sent + 4 个 reserved(future) 仍有效 → remaining 仍 0；
+                # 若推进时间到 future + 1s，user_a 的 4 个 reserved 也被回收 → remaining = 4
+                rolled_later = await repo.rollback_expired(future + timedelta(seconds=1))
+                assert sorted(rolled_later) == sorted(ids[1:] + [ids[0]])
+                assert await repo.count_unsent(future + timedelta(seconds=1)) == 4
+            finally:
+                await pool.close()
+
+    asyncio.run(_scenario())
+
+
+def test_real_pg_concurrent_same_user_reserve_meta_serialized() -> None:
+    _require_pilot_pg_reachable()
+    from datetime import datetime, timedelta, timezone
+
+    from app.lease_repo import AsyncpgLeaseRepository
+
+    now = datetime(2026, 6, 1, 13, 0, 0, tzinfo=timezone.utc)
+    future = now + timedelta(minutes=10)
+
+    async def _scenario() -> None:
+        async with _disposable_pilot_db() as (_db_name, _app_role, app_dsn, _admin_dsn):
+            async with _open_pg(app_dsn) as seed_conn:
+                ids = await _seed_catalog_batch(seed_conn, 4)
+
+            pool = await asyncpg.create_pool(app_dsn, min_size=4, max_size=8)
+            try:
+                repo = AsyncpgLeaseRepository(pool)
+
+                # 1) 显式证明 pg_advisory_xact_lock 阻塞同用户并发而不阻塞其他用户
+                async with pool.acquire() as holder_conn:
+                    tx = holder_conn.transaction()
+                    await tx.start()
+                    await holder_conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('uts:' || $1::text, 0))",
+                        "user_lock_test",
+                    )
+                    waiter = asyncio.create_task(
+                        repo.reserve_meta(2, uuid.uuid4(), future, now, user_id="user_lock_test")
+                    )
+                    await asyncio.sleep(0.15)
+                    assert not waiter.done(), "同用户 reserve_meta 必须阻塞等待 pg_advisory_xact_lock"
+
+                    # 另一用户不受阻塞
+                    other_res = await repo.reserve_meta(2, uuid.uuid4(), future, now, user_id="user_independent")
+                    assert [r["id"] for r in other_res] == ids[:2]
+
+                    # 持锁方先占用前 2 题再提交 → 等待方解封后只能拿到后 2 题，零重叠、零超发
+                    await holder_conn.execute(
+                        "INSERT INTO public.user_training_sets "
+                        "(user_id, training_set_id, status, lease_id, leased_at, lease_expires_at) "
+                        "VALUES ('user_lock_test', $1, 'reserved', $3, $4, $5), "
+                        "       ('user_lock_test', $2, 'reserved', $3, $4, $5)",
+                        ids[0],
+                        ids[1],
+                        uuid.uuid4(),
+                        now,
+                        future,
+                    )
+                    await tx.commit()
+
+                    waited_res = await waiter
+                    assert [r["id"] for r in waited_res] == ids[2:]
+
+                # 2) 高并发 gather 同用户抢 4 题（4×count=2=8 > 4）：不重复、不超发
+                batches = await asyncio.gather(
+                    *(
+                        repo.reserve_meta(2, uuid.uuid4(), future, now, user_id="user_storm")
+                        for _ in range(4)
+                    )
+                )
+                issued_ids = [item["id"] for batch in batches for item in batch]
+                assert len(issued_ids) == 4
+                assert sorted(issued_ids) == sorted(ids)
+                assert sorted(len(b) for b in batches) == [0, 0, 2, 2]
+            finally:
+                await pool.close()
+
+    asyncio.run(_scenario())
+
+
+def test_real_pg_concurrent_expiry_overwrite_vs_rollback_and_sent_preservation() -> None:
+    _require_pilot_pg_reachable()
+    from datetime import datetime, timedelta, timezone
+
+    from app.lease_repo import AsyncpgLeaseRepository
+
+    now = datetime(2026, 6, 1, 14, 0, 0, tzinfo=timezone.utc)
+    past = now - timedelta(minutes=5)
+    future = now + timedelta(minutes=10)
+
+    async def _scenario() -> None:
+        async with _disposable_pilot_db() as (_db_name, _app_role, app_dsn, _admin_dsn):
+            async with _open_pg(app_dsn) as seed_conn:
+                ids = await _seed_catalog_batch(seed_conn, 2)
+
+            pool = await asyncpg.create_pool(app_dsn, min_size=4, max_size=6)
+            try:
+                repo = AsyncpgLeaseRepository(pool)
+                old_lease_1 = uuid.UUID("11111111-1111-4111-8111-111111111111")
+                new_lease_1 = uuid.UUID("22222222-2222-4222-8222-222222222222")
+                old_lease_2 = uuid.UUID("33333333-3333-4333-8333-333333333333")
+                new_lease_2 = uuid.UUID("44444444-4444-4444-8444-444444444444")
+
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "INSERT INTO public.user_training_sets "
+                        "(user_id, training_set_id, status, lease_id, leased_at, lease_expires_at) "
+                        "VALUES ('user_a', $1, 'reserved', $3, $4, $5), "
+                        "       ('user_b', $2, 'reserved', $6, $4, $7)",
+                        ids[0],
+                        ids[1],
+                        old_lease_1,
+                        past - timedelta(minutes=10),
+                        past,  # id[0] 已过期
+                        old_lease_2,
+                        now,   # id[1] 处于 == now 边界：confirm 有效，meta 也视作可重选
+                    )
+
+                # Case A: rollback_expired 删除锁行 vs reserve_meta 插入竞争（不丢失新租约）
+                async with pool.acquire() as rb_conn:
+                    rb_tx = rb_conn.transaction()
+                    await rb_tx.start()
+                    deleted = await rb_conn.fetch(
+                        "DELETE FROM public.user_training_sets "
+                        "WHERE status = 'reserved' AND lease_expires_at < $1 RETURNING training_set_id",
+                        now,
+                    )
+                    assert [r["training_set_id"] for r in deleted] == [ids[0]]
+
+                    reserve_task = asyncio.create_task(
+                        repo.reserve_meta(1, new_lease_1, future, now, user_id="user_a")
+                    )
+                    await asyncio.sleep(0.15)
+                    assert not reserve_task.done(), "reserve_meta 必须等待并发 DELETE 行锁释放"
+                    await rb_tx.commit()
+
+                    reserved_a = await reserve_task
+                    assert [r["id"] for r in reserved_a] == [ids[0]]
+
+                async with pool.acquire() as check_conn:
+                    row_a = await check_conn.fetchrow(
+                        "SELECT status, lease_id, lease_expires_at FROM public.user_training_sets "
+                        "WHERE user_id = 'user_a' AND training_set_id = $1",
+                        ids[0],
+                    )
+                    assert row_a["status"] == "reserved" and row_a["lease_id"] == new_lease_1
+
+                # Case B: confirm(FOR UPDATE -> sent) 与并发 reserve_meta 过期覆写竞争，必须保住 sent
+                async with pool.acquire() as cf_conn:
+                    cf_tx = cf_conn.transaction()
+                    await cf_tx.start()
+                    locked_row = await cf_conn.fetchrow(
+                        "SELECT status, lease_id, lease_expires_at FROM public.user_training_sets "
+                        "WHERE user_id = 'user_b' AND training_set_id = $1 FOR UPDATE",
+                        ids[1],
+                    )
+                    assert locked_row["status"] == "reserved"
+
+                    # 锁定状态下 reserve_meta 尝试覆写 ids[1] 会等待行锁，先让 ids[0] 标记 sent 避免干扰
+                    await cf_conn.execute(
+                        "INSERT INTO public.user_training_sets "
+                        "(user_id, training_set_id, status, lease_id, leased_at, lease_expires_at) "
+                        "VALUES ('user_b', $1, 'sent', $2, $3, $4)",
+                        ids[0],
+                        old_lease_2,
+                        now,
+                        future,
+                    )
+                    overwrite_task = asyncio.create_task(
+                        repo.reserve_meta(1, new_lease_2, future, now, user_id="user_b")
+                    )
+                    await asyncio.sleep(0.15)
+                    assert not overwrite_task.done(), "reserve_meta ON CONFLICT 必须等待 FOR UPDATE 行锁"
+
+                    await cf_conn.execute(
+                        "UPDATE public.user_training_sets SET status = 'sent', updated_at = $3 "
+                        "WHERE user_id = 'user_b' AND training_set_id = $1 AND lease_id = $2",
+                        ids[1],
+                        old_lease_2,
+                        now,
+                    )
+                    await cf_tx.commit()
+
+                    overwrite_res = await overwrite_task
+                    assert overwrite_res == []
+
+                # 再跑一次未来的 rollback_expired，sent 绝对不能被删
+                await repo.rollback_expired(future + timedelta(hours=1))
+                async with pool.acquire() as check_conn:
+                    row_b = await check_conn.fetchrow(
+                        "SELECT status, lease_id FROM public.user_training_sets "
+                        "WHERE user_id = 'user_b' AND training_set_id = $1",
+                        ids[1],
+                    )
+                    assert row_b["status"] == "sent" and row_b["lease_id"] == old_lease_2
+            finally:
+                await pool.close()
+
+    asyncio.run(_scenario())
