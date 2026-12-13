@@ -439,8 +439,21 @@ def test_verify_generated_sql_rejects_missing_begin_or_split_transactions(kind):
     assert "事务" in str(ei3.value) or "COMMIT" in str(ei3.value)
 
     # 4) B45：LOCK TABLE 排在 BEGIN 之前（总事务节点数仍为 2，专测第一条语句必须是 BEGIN）
-    lock_stmt = "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;"
-    lock_before_begin = sql.replace(lock_stmt + "\n", "").replace(
+    if kind == "p15":
+        lock_stmt = (
+            "DO $$\n"
+            "BEGIN\n"
+            "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n"
+            "        LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    ELSE\n"
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    END IF;\n"
+            "END $$;"
+        )
+    else:
+        lock_stmt = "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;"
+    assert lock_stmt + "\n" in sql, f"{kind} 未匹配到标准锁语句块"
+    lock_before_begin = sql.replace(lock_stmt + "\n", "", 1).replace(
         "BEGIN;\n", lock_stmt + "\nBEGIN;\n", 1
     )
     assert lock_before_begin != sql
@@ -453,21 +466,43 @@ def test_verify_generated_sql_rejects_missing_begin_or_split_transactions(kind):
 
 @pytest.mark.parametrize("kind", ["p11", "p15", "p11b"])
 def test_verify_generated_sql_rejects_missing_access_exclusive_lock(kind):
-    """三份脚本事务内均必须有 LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE。"""
+    """三份脚本事务内均必须有首条 ACCESS EXCLUSIVE 表锁。"""
     sql, new_rows, old_rows = _render_sample_by_kind(kind)
     exp_old = old_rows if kind == "p11b" else None
 
-    no_lock = sql.replace("LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
+    if kind == "p15":
+        lock_block = (
+            "DO $$\n"
+            "BEGIN\n"
+            "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n"
+            "        LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    ELSE\n"
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n"
+            "    END IF;\n"
+            "END $$;\n"
+        )
+        no_lock = sql.replace(lock_block, "", 1)
+    else:
+        no_lock = sql.replace("LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;\n", "")
+    assert no_lock != sql
     with pytest.raises(r.RebuildMismatch) as ei1:
         gsql.verify_generated_sql(
             no_lock, kind=kind, expected_new=new_rows, expected_old=exp_old
         )
     assert "ACCESS EXCLUSIVE" in str(ei1.value)
 
-    weak_lock = sql.replace(
-        "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
-        "LOCK TABLE training_sets IN SHARE MODE;",
-    )
+    if kind == "p15":
+        weak_lock = sql.replace(
+            "LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;",
+            "LOCK TABLE public.training_sets, public.user_training_sets IN SHARE MODE;",
+            1,
+        )
+    else:
+        weak_lock = sql.replace(
+            "LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;",
+            "LOCK TABLE training_sets IN SHARE MODE;",
+        )
+    assert weak_lock != sql
     with pytest.raises(r.RebuildMismatch) as ei2:
         gsql.verify_generated_sql(
             weak_lock, kind=kind, expected_new=new_rows, expected_old=exp_old
@@ -1545,3 +1580,315 @@ def test_verify_p11c_rollback_rejects_missing_constraint_absence_guard_and_excep
             expected_new=expected_new,
             expect_schema_version=gsql.HISTORICAL_V2_SCHEMA_VERSION,
         )
+
+
+def test_verify_generated_sql_p15_includes_2table_lock_0007_guards_and_child_cleanup():
+    """P15 模板须具备 0007 双表排他锁、kline.legacy_tenant 校验、多租户/completed 阻断及子表先删。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+    gsql.verify_generated_sql(sql, kind="p15", expected_new=new_rows)
+    assert "LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;" in sql
+    assert "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;" in sql
+    assert "current_setting('kline.legacy_tenant', true)" in sql
+    assert r"^[A-Za-z0-9._:@-]{1,128}$" in sql
+    assert "user_id <>" in sql
+    assert "status = 'completed'" in sql
+    del_pos = sql.find("DELETE FROM public.user_training_sets")
+    upd_pos = sql.find("UPDATE public.training_sets")
+    assert del_pos != -1 and upd_pos != -1 and del_pos < upd_pos
+
+
+def test_verify_generated_sql_rejects_p15_missing_or_weak_2table_lock():
+    """P15 缺失 user_training_sets 联合锁、降级或删掉 0006 兼容分支锁均必拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    single_table_only = sql.replace(
+        "LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;",
+        "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;",
+        1,
+    )
+    assert single_table_only != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(single_table_only, kind="p15", expected_new=new_rows)
+
+    weak_else = sql.replace(
+        "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;",
+        "        LOCK TABLE public.training_sets IN SHARE MODE;",
+        1,
+    )
+    assert weak_else != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(weak_else, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_missing_legacy_tenant_or_state_guards():
+    """P15 缺失 kline.legacy_tenant 校验、非遗留租户阻断或 completed 阻断均必拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    no_regex = sql.replace(r"^[A-Za-z0-9._:@-]{1,128}$", ".*", 1)
+    assert no_regex != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_regex, kind="p15", expected_new=new_rows)
+
+    no_tenant_guard = sql.replace("user_id <> v_legacy_tenant", "FALSE", 1)
+    assert no_tenant_guard != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_tenant_guard, kind="p15", expected_new=new_rows)
+
+    no_completed_guard = sql.replace("status = 'completed'", "FALSE", 1)
+    assert no_completed_guard != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_completed_guard, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_missing_or_late_child_cleanup():
+    """P15 缺失子表清理、子表清理晚于父表 UPDATE 或缺少 WHERE 子句均必拒。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    no_where_del = sql.replace(
+        "DELETE FROM public.user_training_sets\n         WHERE training_set_id IN (SELECT id FROM p15_targets);",
+        "DELETE FROM public.user_training_sets;",
+        1,
+    )
+    assert no_where_del != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_where_del, kind="p15", expected_new=new_rows)
+
+    child_block = (
+        "DO $$\n"
+        "DECLARE left_cnt int;\n"
+        "BEGIN\n"
+        "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n"
+        "        DELETE FROM public.user_training_sets\n"
+        "         WHERE training_set_id IN (SELECT id FROM p15_targets);\n"
+        "        SELECT count(*) INTO left_cnt\n"
+        "          FROM public.user_training_sets\n"
+        "         WHERE training_set_id IN (SELECT id FROM p15_targets);\n"
+        "        IF left_cnt <> 0 THEN\n"
+        "            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;\n"
+        "        END IF;\n"
+        "    END IF;\n"
+        "END $$;\n\n"
+    )
+    assert child_block in sql
+    upd_stmt = (
+        "UPDATE public.training_sets\n"
+        "   SET status = 'unsent',\n"
+        "       lease_id = NULL,\n"
+        "       lease_expires_at = NULL,\n"
+        "       reserved_at = NULL\n"
+        " WHERE id IN (SELECT id FROM p15_targets);\n\n"
+    )
+    assert upd_stmt in sql
+    late_child = sql.replace(child_block + upd_stmt, upd_stmt + child_block, 1)
+    assert late_child != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(late_child, kind="p15", expected_new=new_rows)
+
+    no_post_uts = sql.replace("SELECT count(*) INTO uts_bad FROM public.user_training_sets;", "uts_bad := 0;", 1)
+    assert no_post_uts != sql
+    with pytest.raises(r.RebuildMismatch):
+        gsql.verify_generated_sql(no_post_uts, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_unqualified_training_sets_and_do_tampering():
+    """Major #3：P15 所有 training_sets 引用必须限定 public.training_sets，且 DO 块不得注入 RETURN 或隐藏语句。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    # 1. 顶级语句或 DO 块内退化为未限定 training_sets 均必拒
+    for qualified, unqualified in (
+        ("SELECT count(*) INTO n_total FROM public.training_sets;", "SELECT count(*) INTO n_total FROM training_sets;"),
+        ("schema_version, file_path, content_hash FROM public.training_sets\n        EXCEPT ALL", "schema_version, file_path, content_hash FROM training_sets\n        EXCEPT ALL"),
+        ("EXCEPT ALL\n        SELECT stock_code, stock_name, start_datetime, end_datetime,\n               schema_version, file_path, content_hash FROM public.training_sets",
+         "EXCEPT ALL\n        SELECT stock_code, stock_name, start_datetime, end_datetime,\n               schema_version, file_path, content_hash FROM training_sets"),
+        ("FROM public.training_sets t", "FROM training_sets t"),
+        ("UPDATE public.training_sets", "UPDATE training_sets"),
+        ("SELECT count(*) INTO bad FROM public.training_sets", "SELECT count(*) INTO bad FROM training_sets"),
+    ):
+        assert qualified in sql, f"P15 尚未将 {qualified!r} 限定为 public.training_sets"
+        mutated = sql.replace(qualified, unqualified, 1)
+        assert mutated != sql
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated, kind="p15", expected_new=new_rows)
+
+    # 2. 任意 P15 DO 块内注入 RETURN;（含带注释伪装）必拒
+    for anchor, injected in (
+        (
+            "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n",
+            "    RETURN;\n    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n",
+        ),
+        (
+            "    SELECT count(*) INTO n_expected FROM p15_expected;\n",
+            "    RETURN; -- skip gate\n    SELECT count(*) INTO n_expected FROM p15_expected;\n",
+        ),
+        (
+            "    SELECT count(*) INTO n FROM p15_targets;\n",
+            "    RETURN;\n    SELECT count(*) INTO n FROM p15_targets;\n",
+        ),
+        (
+            "        DELETE FROM public.user_training_sets\n",
+            "        RETURN;\n        DELETE FROM public.user_training_sets\n",
+        ),
+        (
+            "    SELECT count(*) INTO bad FROM public.training_sets\n",
+            "    RETURN;\n    SELECT count(*) INTO bad FROM public.training_sets\n",
+        ),
+    ):
+        assert anchor in sql, f"未找到锚点 {anchor!r}"
+        mutated_ret = sql.replace(anchor, injected, 1)
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated_ret, kind="p15", expected_new=new_rows)
+
+    # 3. P15 DO 块内追加隐藏语句必拒
+    for end_anchor, extra_stmt in (
+        (
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n    END IF;\nEND $$;",
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n    END IF;\n    DELETE FROM public.training_sets;\nEND $$;",
+        ),
+        (
+            "        IF EXISTS (SELECT 1 FROM public.user_training_sets WHERE status = 'completed') THEN\n"
+            "            RAISE EXCEPTION\n"
+            "                'P15 GATE FAIL: public.user_training_sets 存在 status = completed 终态记录，拒绝复位';\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "END $$;",
+            "        IF EXISTS (SELECT 1 FROM public.user_training_sets WHERE status = 'completed') THEN\n"
+            "            RAISE EXCEPTION\n"
+            "                'P15 GATE FAIL: public.user_training_sets 存在 status = completed 终态记录，拒绝复位';\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "    n_extra := 0;\n"
+            "END $$;",
+        ),
+        (
+            "        IF left_cnt <> 0 THEN\n"
+            "            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "END $$;",
+            "        IF left_cnt <> 0 THEN\n"
+            "            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "    RAISE NOTICE 'sneaky';\n"
+            "END $$;",
+        ),
+        (
+            "    RAISE NOTICE 'P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL';\nEND $$;",
+            "    RAISE NOTICE 'P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL';\n    DELETE FROM public.training_sets;\nEND $$;",
+        ),
+    ):
+        assert end_anchor in sql, f"未找到结束锚点 {end_anchor!r}"
+        mutated_extra = sql.replace(end_anchor, extra_stmt, 1)
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated_extra, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_except_all_limit_offset_and_target_spoofing():
+    """Major #2：P15 双向 EXCEPT ALL 与外层 count(*) 均必须拒绝 LIMIT / OFFSET / 排序 / 伪造投影列。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    extra_block = (
+        "    SELECT count(*) INTO n_extra FROM (\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM public.training_sets\n"
+        "        EXCEPT ALL\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM p15_expected\n"
+        "    ) AS x;"
+    )
+    assert extra_block in sql
+
+    mutations = [
+        # 1. EXCEPT ALL ... LIMIT 0
+        extra_block.replace(
+            "FROM p15_expected\n    ) AS x;",
+            "FROM p15_expected LIMIT 0\n    ) AS x;",
+        ),
+        # 2. EXCEPT ALL ... OFFSET 10
+        extra_block.replace(
+            "FROM p15_expected\n    ) AS x;",
+            "FROM p15_expected OFFSET 10\n    ) AS x;",
+        ),
+        # 3. (SELECT ... FROM public.training_sets LIMIT 0) EXCEPT ALL ...
+        extra_block.replace(
+            "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "               schema_version, file_path, content_hash FROM public.training_sets\n"
+            "        EXCEPT ALL",
+            "        (SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "                schema_version, file_path, content_hash FROM public.training_sets LIMIT 0)\n"
+            "        EXCEPT ALL",
+        ),
+        # 4. ... EXCEPT ALL (SELECT ... FROM p15_expected OFFSET 1)
+        extra_block.replace(
+            "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "               schema_version, file_path, content_hash FROM p15_expected\n",
+            "        (SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "                schema_version, file_path, content_hash FROM p15_expected OFFSET 1)\n",
+        ),
+        # 5. Outer SELECT count(*) FROM (...) AS d OFFSET 1 / LIMIT 0 / ORDER BY 1 / FOR UPDATE
+        extra_block.replace(") AS x;", ") AS d OFFSET 1;"),
+        extra_block.replace(") AS x;", ") AS d LIMIT 0;"),
+        extra_block.replace(") AS x;", ") AS d ORDER BY 1;"),
+        extra_block.replace(") AS x;", ") AS d FOR UPDATE;"),
+        # 6. Spoofed projection list: extra literal, cast, alias spoof
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT stock_code, 'spoof', stock_name,",
+            1,
+        ),
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT stock_code::text, stock_name,",
+            1,
+        ),
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT 'spoof' AS stock_code, stock_name,",
+            1,
+        ),
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT stock_name AS stock_code, stock_name,",
+            1,
+        ),
+        # 7. Relation alias or column alias list swapping columns in EXCEPT ALL
+        extra_block.replace(
+            "FROM public.training_sets\n",
+            "FROM public.training_sets AS t(stock_code, stock_name, end_datetime, start_datetime, schema_version, file_path, content_hash)\n",
+        ),
+        extra_block.replace(
+            "FROM public.training_sets\n",
+            "FROM public.training_sets AS t\n",
+        ),
+    ]
+
+    for idx, mut_block in enumerate(mutations, start=1):
+        assert mut_block != extra_block, f"mutation #{idx} did not change block"
+        mut_sql = sql.replace(extra_block, mut_block, 1)
+        with pytest.raises(r.RebuildMismatch, match=r".+"):
+            gsql.verify_generated_sql(mut_sql, kind="p15", expected_new=new_rows)
+
+    # Also test q_missing outer OFFSET 1, inner LIMIT 0, and column alias list
+    missing_block = (
+        "    SELECT count(*) INTO n_missing FROM (\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM p15_expected\n"
+        "        EXCEPT ALL\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM public.training_sets\n"
+        "    ) AS x;"
+    )
+    assert missing_block in sql
+    for bad_missing in (
+        missing_block.replace(") AS x;", ") AS d OFFSET 1;"),
+        missing_block.replace("FROM public.training_sets\n", "FROM public.training_sets LIMIT 0\n"),
+        missing_block.replace(
+            "FROM public.training_sets\n",
+            "FROM public.training_sets AS t(stock_code, stock_name, end_datetime, start_datetime, schema_version, file_path, content_hash)\n",
+        ),
+    ):
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(
+                sql.replace(missing_block, bad_missing, 1), kind="p15", expected_new=new_rows
+            )
+

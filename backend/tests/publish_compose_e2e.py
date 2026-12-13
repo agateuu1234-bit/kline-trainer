@@ -496,8 +496,10 @@ def _prepare_compose_stack(base: Path, target_dir: Path) -> tuple[list[str], str
 async def _read_lease_state(host_db_dsn: str, set_id: int) -> dict:
     async with _open_pg(host_db_dsn) as conn:
         row = await conn.fetchrow(
-            "SELECT status, lease_id, reserved_at, lease_expires_at, content_hash "
-            "FROM public.training_sets WHERE id = $1",
+            "SELECT uts.status, uts.lease_id, uts.leased_at, uts.lease_expires_at, ts.content_hash "
+            "FROM public.user_training_sets uts "
+            "JOIN public.training_sets ts ON ts.id = uts.training_set_id "
+            "WHERE uts.user_id = 'anonymous_default' AND uts.training_set_id = $1",
             set_id,
         )
         assert row is not None
@@ -637,8 +639,9 @@ def test_live_publish_export_import_and_compose_api_roundtrip(tmp_path: Path) ->
     schema_sql = (BACKEND_DIR / "sql" / "schema.sql").read_text(encoding="utf-8")
 
     try:
-        subprocess.run([*compose_cmd, "up", "-d", "--build", "--wait"], check=True)
+        subprocess.run([*compose_cmd, "up", "-d", "--wait", "db"], check=True)
         asyncio.run(_wait_and_apply_schema(host_db_dsn, schema_sql))
+        subprocess.run([*compose_cmd, "up", "-d", "--build", "--wait", "api"], check=True)
         health = _wait_for_http_health(api_base_url)
         assert health == {"status": "ok", "repository": "asyncpg"}
 

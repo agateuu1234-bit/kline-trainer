@@ -19,6 +19,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.routes as routes
+import app.storage as storage
+from app.config import AppSettings
 from app.main import app
 from app.routes import get_repository
 from app.lease_repo import InMemoryLeaseRepository, MetaRow
@@ -47,9 +49,28 @@ def _make_zip(
     return p.read_bytes()
 
 
+def _legacy_compat_settings() -> AppSettings:
+    return AppSettings(
+        auth_mode="legacy_compat",
+        legacy_compat_acknowledged=True,
+        allow_legacy_get_meta=True,
+        allow_legacy_leaseless_download=True,
+        rate_limit_enabled=False,
+    )
+
+
+def _set_legacy_compat_env(monkeypatch) -> None:
+    monkeypatch.setenv("AUTH_MODE", "legacy_compat")
+    monkeypatch.setenv("LEGACY_COMPAT_ACKNOWLEDGED", "true")
+    monkeypatch.setenv("ALLOW_LEGACY_GET_META", "true")
+    monkeypatch.setenv("ALLOW_LEGACY_LEASELESS_DOWNLOAD", "true")
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+
+
 def _client(rows, training_sets_dir: Path | str | None = None):
     repo = InMemoryLeaseRepository(rows=rows)
     app.dependency_overrides[get_repository] = lambda: repo
+    app.dependency_overrides[routes.get_settings] = _legacy_compat_settings
     if training_sets_dir is not None:
         resolved = str(Path(training_sets_dir).resolve())
         app.dependency_overrides[routes.get_training_sets_dir] = lambda: resolved
@@ -300,6 +321,7 @@ def test_download_returns_500_when_verified_root_deleted_at_runtime(monkeypatch,
     ts_dir.mkdir()
     zip_bytes = _make_zip(ts_dir, "x.zip")
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
@@ -328,6 +350,7 @@ def test_download_returns_500_when_verified_root_replaced_with_symlink_at_runtim
     other_dir.mkdir()
     _make_zip(other_dir, "x.zip", inner_bytes=b"other")
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
@@ -353,6 +376,7 @@ def test_download_returns_500_when_verified_root_replaced_with_regular_file_at_r
     ts_dir.mkdir()
     zip_bytes = _make_zip(ts_dir, "x.zip")
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
@@ -380,6 +404,7 @@ def test_download_returns_500_when_verified_root_replaced_with_empty_dir_at_runt
     zip_bytes = _make_zip(ts_dir, "x.zip")
     moved = root / "moved"
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     row = _unsent_row(101, "600519", "贵州茅台", "x.zip", "deadbeef", file_path="x.zip")
@@ -407,7 +432,7 @@ def test_download_runtime_oserror_eio_returns_500(monkeypatch, tmp_path):
     def _raise_eio(*args, **kwargs):
         raise OSError(errno.EIO, f"I/O error at {ts_dir}")
 
-    monkeypatch.setattr(routes, "read_training_set_bytes_from_root", _raise_eio)
+    monkeypatch.setattr(storage, "read_training_set_bytes_from_root", _raise_eio)
     r = client.get("/training-set/101/download")
     assert r.status_code == 500
     assert r.json() == {"error": "internal_error"}
@@ -460,7 +485,7 @@ def test_download_bare_file_not_found_error_returns_500(monkeypatch, tmp_path):
     def _raise_bare_fnf(*args, **kwargs):
         raise FileNotFoundError(errno.ENOENT, f"post-open/close failure at {ts_dir}")
 
-    monkeypatch.setattr(routes, "read_training_set_bytes_from_root", _raise_bare_fnf)
+    monkeypatch.setattr(storage, "read_training_set_bytes_from_root", _raise_bare_fnf)
     r = client.get("/training-set/101/download")
     assert r.status_code == 500
     assert r.json() == {"error": "internal_error"}

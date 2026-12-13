@@ -21,18 +21,24 @@
 
 BEGIN;
 
--- ⚠️ 表级排他锁（codex plan-R13 F2）：本脚本「先校验、后写」，而 PostgreSQL 默认
---    READ COMMITTED 下，校验之后、写之前提交的一次预占会被**悄悄覆盖** ——
---    客户端手里还攥着它以为有效的租约，同一批数据却又变成可下载了（重复投递 +
---    随后 confirm 失效）。关掉对外端点**并不能**排空「已经被接受的请求」，
---    也挡不住 NAS 本机直连后端的流量。故在第一条校验之前就把表锁住。
-LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;
+-- ⚠️ 表级排他锁（codex plan-R13 F2 + 0007 多租户扩展）：
+--    本脚本「先校验、后写」，而 PostgreSQL 默认 READ COMMITTED 下，校验之后、
+--    写之前提交的预占会被**悄悄覆盖**。故在第一条校验之前就把 public.training_sets
+--    锁住；若已存在 0007 子表 public.user_training_sets，亦一并锁住。
+LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;
 
 DO $$
-DECLARE n_total int; n_smoke int; n_other int;
 BEGIN
-    SELECT count(*) INTO n_total FROM training_sets;
-    SELECT count(*) INTO n_smoke FROM training_sets
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        LOCK TABLE public.user_training_sets IN ACCESS EXCLUSIVE MODE;
+    END IF;
+END $$;
+
+DO $$
+DECLARE n_total int; n_smoke int; n_other int; n_uts_other int := 0;
+BEGIN
+    SELECT count(*) INTO n_total FROM public.training_sets;
+    SELECT count(*) INTO n_smoke FROM public.training_sets
      WHERE stock_code IN ('SMOKE-A', 'SMOKE-B');
     n_other := n_total - n_smoke;
 
@@ -43,6 +49,18 @@ BEGIN
             ' 不要重跑 P10；若要复位那 3 行，走 §7.1 的 P15 复位脚本。', n_other;
     END IF;
 
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        SELECT count(*) INTO n_uts_other
+          FROM public.user_training_sets u
+          LEFT JOIN public.training_sets t ON t.id = u.training_set_id
+         WHERE t.id IS NULL OR t.stock_code NOT IN ('SMOKE-A', 'SMOKE-B');
+        IF n_uts_other > 0 THEN
+            RAISE EXCEPTION
+                'P10 GATE FAIL: public.user_training_sets 里有 % 行不归属烟测行，拒绝删除（本次一行都没动）。',
+                n_uts_other;
+        END IF;
+    END IF;
+
     IF n_total = 0 THEN
         RAISE NOTICE 'P10 GATE PASS（幂等）: 表本来就是空的，无需清理';
     ELSE
@@ -50,14 +68,30 @@ BEGIN
     END IF;
 END $$;
 
-DELETE FROM training_sets WHERE stock_code IN ('SMOKE-A', 'SMOKE-B');
+DO $$
+BEGIN
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        DELETE FROM public.user_training_sets
+         WHERE training_set_id IN (
+             SELECT id FROM public.training_sets WHERE stock_code IN ('SMOKE-A', 'SMOKE-B')
+         );
+    END IF;
+END $$;
+
+DELETE FROM public.training_sets WHERE stock_code IN ('SMOKE-A', 'SMOKE-B');
 
 DO $$
-DECLARE n int;
+DECLARE n int; n_uts int := 0;
 BEGIN
-    SELECT count(*) INTO n FROM training_sets;
+    SELECT count(*) INTO n FROM public.training_sets;
     IF n <> 0 THEN
-        RAISE EXCEPTION 'P10 GATE FAIL: 清理后表里还剩 % 行（应为 0）', n;
+        RAISE EXCEPTION 'P10 GATE FAIL: 清理后 public.training_sets 表里还剩 % 行（应为 0）', n;
+    END IF;
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        SELECT count(*) INTO n_uts FROM public.user_training_sets;
+        IF n_uts <> 0 THEN
+            RAISE EXCEPTION 'P10 GATE FAIL: 清理后 public.user_training_sets 表里还剩 % 行（应为 0）', n_uts;
+        END IF;
     END IF;
     RAISE NOTICE 'P10 GATE PASS: 表已清空，可以执行 P11';
 END $$;

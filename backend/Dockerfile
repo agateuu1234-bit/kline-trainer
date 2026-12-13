@@ -9,7 +9,7 @@
 #
 # ⚠️ 这里钉死的到底是什么，说准一点，别把话说大：
 #   - 基础镜像：由 digest 钉死；
-#   - requirements-api.txt 里那三个**直接**依赖：由 `==` 精确版本钉死；
+#   - requirements-api.txt 里那六个**直接**依赖：由 `==` 精确版本钉死；
 #   - 它们各自的**间接（传递）**依赖：**没有钉死**。fastapi 会带来 starlette /
 #     pydantic / pydantic-core / anyio / typing-extensions，uvicorn 会带来 click / h11，
 #     这些都按安装当时 PyPI 上的可用版本解析。

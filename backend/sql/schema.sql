@@ -1,6 +1,6 @@
--- Kline Trainer PostgreSQL schema v1.4 + migration 0004（QMT：OHLC DOUBLE / file_path TEXT / stock_coverage）
--- 覆盖范围：stocks / klines / training_sets
--- Baseline：v1.4 fresh state（含 lease 三列 + content_hash CHAR(8) NOT NULL + UNIQUE）
+-- Kline Trainer PostgreSQL schema v1.4 + migration 0004/0007（QMT + 多租户 user_training_sets）
+-- 覆盖范围：stocks / klines / stock_coverage / training_sets / user_training_sets
+-- Baseline：v1.4 fresh state + 0004 + 0005 + 0006 + 0007（多租户稀疏租约隔离）
 -- 变更策略：加列只追加；破坏性变更走 migration forward/rollback（Wave 1 B3 owner）
 
 BEGIN;
@@ -116,5 +116,50 @@ COMMENT ON COLUMN training_sets.file_path
   IS '相对训练组根目录的规范单层 .zip 文件名（如 000001.SZ_1756656000.zip）；禁止绝对路径、目录分隔符与 ..。';
 COMMENT ON COLUMN training_sets.schema_version
   IS '产物代号。⛔ 刻意不设默认值：漏填必须当场失败，不能被静默标成第 1 代。';
+
+-- P0-2（migration 0007）：多租户稀疏租约表。未出现行等价于该用户未抽取（unsent）。
+-- 公共目录 public.training_sets 保留历史租约列不动（遵循 M0.1 Wave 1+ 禁删列约束），
+-- 运行时租约状态以本表为唯一真相。
+CREATE TABLE IF NOT EXISTS user_training_sets (
+    user_id          TEXT NOT NULL,
+    training_set_id  INTEGER NOT NULL REFERENCES public.training_sets(id) ON DELETE RESTRICT,
+    status           VARCHAR(16) NOT NULL,
+    lease_id         UUID NOT NULL,
+    leased_at        TIMESTAMPTZ NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL,
+    completed_at     TIMESTAMPTZ NULL,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, training_set_id),
+    CONSTRAINT ck_user_training_sets_user_id CHECK (user_id ~ '^[A-Za-z0-9._:@-]{1,128}$'),
+    CONSTRAINT ck_user_training_sets_status CHECK (status IN ('reserved', 'sent', 'completed')),
+    CONSTRAINT ck_user_training_sets_time_order CHECK (lease_expires_at >= leased_at),
+    CONSTRAINT ck_user_training_sets_state_invariant CHECK (
+        (status IN ('reserved', 'sent') AND completed_at IS NULL)
+        OR
+        (status = 'completed' AND completed_at IS NOT NULL)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_training_sets_lease_expire
+  ON user_training_sets(lease_expires_at) WHERE status = 'reserved';
+
+CREATE INDEX IF NOT EXISTS idx_user_training_sets_user_status
+  ON user_training_sets(user_id, status, lease_expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_user_training_sets_training_set_id
+  ON user_training_sets(training_set_id);
+
+COMMENT ON COLUMN user_training_sets.user_id
+  IS '租户标识（JWT sub 或兼容默认租户），须匹配 ^[A-Za-z0-9._:@-]{1,128}$。';
+COMMENT ON COLUMN user_training_sets.status
+  IS '租户级训练组状态：reserved / sent / completed（未出现行即未抽取）。';
+COMMENT ON COLUMN user_training_sets.leased_at
+  IS '租约创建时间（对应原 public.training_sets.reserved_at）。';
+COMMENT ON COLUMN user_training_sets.lease_expires_at
+  IS '租约过期时间戳（必须 >= leased_at）。';
+COMMENT ON COLUMN user_training_sets.completed_at
+  IS '训练完成时间戳：仅 status = completed 时非空。';
+COMMENT ON COLUMN user_training_sets.updated_at
+  IS '最近一次状态更新时间戳。';
 
 COMMIT;

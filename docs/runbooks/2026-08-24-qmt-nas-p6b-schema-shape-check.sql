@@ -16,10 +16,10 @@
 --   ② 约束：PRIMARY KEY / FOREIGN KEY / UNIQUE / CHECK 全部四类，按 (所属表, 名字)
 --      匹配、比对 pg_get_constraintdef() 完整定义，限定 connamespace='public'；
 --   ③ 索引：pg_indexes 的完整 indexdef（**含部分索引的 WHERE 谓词与有序列**）；
---   ④ 表持久性：四张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
+--   ④ 表持久性：五张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
 --
 -- ⚠️ 本文件是 backend/sql/schema.sql 在 PostgreSQL 15.12 上产出形状的**快照**：
---    schema.sql md5 = e2a6423778a1d6724318d5155ad9575a
+--    schema.sql md5 = 73c6757b83de08ae318cf370342d06ab
 --    若 schema.sql 变了，本文件必须重新生成（症状：在**全新空卷**上本门也会红 ——
 --    全新卷还红就说明是快照过期，不是部署有问题）。
 --
@@ -65,7 +65,15 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('training_sets', 'status', $p6b$character varying(10)$p6b$, $p6b$NOT NULL$p6b$, $p6b$'unsent'::character varying$p6b$),
     ('training_sets', 'lease_id', $p6b$uuid$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
     ('training_sets', 'lease_expires_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
-    ('training_sets', 'reserved_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$);
+    ('training_sets', 'reserved_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'training_set_id', $p6b$integer$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'status', $p6b$character varying(16)$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'lease_id', $p6b$uuid$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'leased_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'lease_expires_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'completed_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('user_training_sets', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$);
 
 CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('klines', 'ck_klines_price_finite_positive', $p6b$CHECK (((open > (0)::double precision) AND (open <> 'NaN'::double precision) AND (open <> 'Infinity'::double precision) AND (high > (0)::double precision) AND (high <> 'NaN'::double precision) AND (high <> 'Infinity'::double precision) AND (low > (0)::double precision) AND (low <> 'NaN'::double precision) AND (low <> 'Infinity'::double precision) AND (close > (0)::double precision) AND (close <> 'NaN'::double precision) AND (close <> 'Infinity'::double precision)))$p6b$),
@@ -83,7 +91,13 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('training_sets', 'ck_status_enum', $p6b$CHECK (((status)::text = ANY ((ARRAY['unsent'::character varying, 'reserved'::character varying, 'sent'::character varying])::text[])))$p6b$),
     ('training_sets', 'ck_training_sets_file_path_relative', $p6b$CHECK (((file_path ~ '^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$'::text) AND (POSITION(('..'::text) IN (file_path)) = 0) AND (char_length(file_path) <= 255)))$p6b$),
     ('training_sets', 'training_sets_pkey', $p6b$PRIMARY KEY (id)$p6b$),
-    ('training_sets', 'uq_stock_start', $p6b$UNIQUE (stock_code, start_datetime)$p6b$);
+    ('training_sets', 'uq_stock_start', $p6b$UNIQUE (stock_code, start_datetime)$p6b$),
+    ('user_training_sets', 'ck_user_training_sets_state_invariant', $p6b$CHECK (((((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying])::text[])) AND (completed_at IS NULL)) OR (((status)::text = 'completed'::text) AND (completed_at IS NOT NULL))))$p6b$),
+    ('user_training_sets', 'ck_user_training_sets_status', $p6b$CHECK (((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying, 'completed'::character varying])::text[])))$p6b$),
+    ('user_training_sets', 'ck_user_training_sets_time_order', $p6b$CHECK ((lease_expires_at >= leased_at))$p6b$),
+    ('user_training_sets', 'ck_user_training_sets_user_id', $p6b$CHECK ((user_id ~ '^[A-Za-z0-9._:@-]{1,128}$'::text))$p6b$),
+    ('user_training_sets', 'user_training_sets_pkey', $p6b$PRIMARY KEY (user_id, training_set_id)$p6b$),
+    ('user_training_sets', 'user_training_sets_training_set_id_fkey', $p6b$FOREIGN KEY (training_set_id) REFERENCES training_sets(id) ON DELETE RESTRICT$p6b$);
 
 CREATE TEMP VIEW p6b_want_idx(tbl, idxname, want_def) AS VALUES
     ('klines', 'idx_klines_lookup', $p6b$CREATE INDEX idx_klines_lookup ON public.klines USING btree (stock_code, period, datetime)$p6b$),
@@ -94,7 +108,11 @@ CREATE TEMP VIEW p6b_want_idx(tbl, idxname, want_def) AS VALUES
     ('training_sets', 'idx_training_sets_lease', $p6b$CREATE INDEX idx_training_sets_lease ON public.training_sets USING btree (lease_id) WHERE (lease_id IS NOT NULL)$p6b$),
     ('training_sets', 'idx_training_sets_lease_expire', $p6b$CREATE INDEX idx_training_sets_lease_expire ON public.training_sets USING btree (lease_expires_at) WHERE ((status)::text = 'reserved'::text)$p6b$),
     ('training_sets', 'training_sets_pkey', $p6b$CREATE UNIQUE INDEX training_sets_pkey ON public.training_sets USING btree (id)$p6b$),
-    ('training_sets', 'uq_stock_start', $p6b$CREATE UNIQUE INDEX uq_stock_start ON public.training_sets USING btree (stock_code, start_datetime)$p6b$);
+    ('training_sets', 'uq_stock_start', $p6b$CREATE UNIQUE INDEX uq_stock_start ON public.training_sets USING btree (stock_code, start_datetime)$p6b$),
+    ('user_training_sets', 'idx_user_training_sets_lease_expire', $p6b$CREATE INDEX idx_user_training_sets_lease_expire ON public.user_training_sets USING btree (lease_expires_at) WHERE ((status)::text = 'reserved'::text)$p6b$),
+    ('user_training_sets', 'idx_user_training_sets_training_set_id', $p6b$CREATE INDEX idx_user_training_sets_training_set_id ON public.user_training_sets USING btree (training_set_id)$p6b$),
+    ('user_training_sets', 'idx_user_training_sets_user_status', $p6b$CREATE INDEX idx_user_training_sets_user_status ON public.user_training_sets USING btree (user_id, status, lease_expires_at)$p6b$),
+    ('user_training_sets', 'user_training_sets_pkey', $p6b$CREATE UNIQUE INDEX user_training_sets_pkey ON public.user_training_sets USING btree (user_id, training_set_id)$p6b$);
 
 CREATE TEMP VIEW p6b_got_col AS
 SELECT c.relname AS tbl, a.attname AS col,
@@ -165,7 +183,7 @@ SELECT * FROM p6b_col_report
 UNION ALL SELECT * FROM p6b_con_report
 UNION ALL SELECT * FROM p6b_idx_report;
 
--- 只打印不合格项（合格项 63 条，全打出来会淹没结论）
+-- 只打印不合格项（合格项 81 条，全打出来会淹没结论）
 SELECT kind, name, verdict, left(expected, 70) AS expected_head, left(actual, 70) AS actual_head
 FROM p6b WHERE verdict <> 'pass' ORDER BY kind, name;
 
@@ -175,13 +193,13 @@ BEGIN
     SELECT count(*) INTO n_col FROM p6b_want_col;
     SELECT count(*) INTO n_con FROM p6b_want_con;
     SELECT count(*) INTO n_idx FROM p6b_want_idx;
-    IF n_col <> 38 OR n_con <> 16 OR n_idx <> 9 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/38，约束 %/16，索引 %/9）', n_col, n_con, n_idx;
+    IF n_col <> 46 OR n_con <> 22 OR n_idx <> 13 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/46，约束 %/22，索引 %/13）', n_col, n_con, n_idx;
     END IF;
     SELECT count(*) FILTER (WHERE verdict <> 'pass'), count(*) FILTER (WHERE verdict = 'pass')
       INTO bad, n_pass FROM p6b;
     IF bad > 0 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: % 条不符（见上表）—— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请转 0005/0006 只读分诊与迁移恢复', bad;
+        RAISE EXCEPTION 'P6b GATE FAIL: % 条不符（见上表）—— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请转 0005/0006/0007 只读分诊与迁移恢复', bad;
     END IF;
     SELECT string_agg(c.relname || '(' || c.relpersistence::text || ')', ', ' ORDER BY c.relname)
       INTO unlogged_tbls
@@ -189,13 +207,13 @@ BEGIN
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public'
        AND c.relkind = 'r'
-       AND c.relname IN ('klines', 'stock_coverage', 'stocks', 'training_sets')
+       AND c.relname IN ('klines', 'stock_coverage', 'stocks', 'training_sets', 'user_training_sets')
        AND c.relpersistence <> 'p';
     IF unlogged_tbls IS NOT NULL THEN
         RAISE EXCEPTION 'P6b GATE FAIL: 业务表非持久 logged 表（relpersistence <> p）：% —— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请人工只读排查恢复', unlogged_tbls;
     END IF;
-    IF n_pass <> 63 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 63 条 —— 判据本身没跑满', n_pass;
+    IF n_pass <> 81 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 81 条 —— 判据本身没跑满', n_pass;
     END IF;
-    RAISE NOTICE 'P6b GATE PASS: 38 列 + 16 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项';
+    RAISE NOTICE 'P6b GATE PASS: 46 列 + 22 约束（含主键/外键）+ 13 索引，逐条吻合且无多余项';
 END $$;

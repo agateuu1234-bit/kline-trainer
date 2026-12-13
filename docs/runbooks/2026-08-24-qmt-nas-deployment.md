@@ -133,11 +133,11 @@ rsync -av --delete --exclude '__pycache__' "$WT/backend/app/" $NAS:$DIR/app/
 ```
 
 ```
-ssh $NAS "mkdir -p $DIR/sql/migrations/0005_schema_version_fail_closed $DIR/sql/migrations/0006_training_sets_relative_file_path" && rsync -av "$WT/backend/sql/schema.sql" $NAS:$DIR/sql/
+ssh $NAS "mkdir -p $DIR/sql/migrations/0005_schema_version_fail_closed $DIR/sql/migrations/0006_training_sets_relative_file_path $DIR/sql/migrations/0007_multi_tenant_user_training_sets" && rsync -av "$WT/backend/sql/schema.sql" $NAS:$DIR/sql/
 ```
 
 ```
-rsync -av "$WT/backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" "$WT/backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" $NAS:$DIR/sql/migrations/0005_schema_version_fail_closed/ && rsync -av "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql" $NAS:$DIR/sql/migrations/0006_training_sets_relative_file_path/
+rsync -av "$WT/backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" "$WT/backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" $NAS:$DIR/sql/migrations/0005_schema_version_fail_closed/ && rsync -av "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql" $NAS:$DIR/sql/migrations/0006_training_sets_relative_file_path/ && rsync -av "$WT/backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" "$WT/backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" $NAS:$DIR/sql/migrations/0007_multi_tenant_user_training_sets/
 ```
 
 ```
@@ -160,7 +160,9 @@ rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT
     "sql/migrations/0005_schema_version_fail_closed/rollback.sql:backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" \
     "sql/migrations/0006_training_sets_relative_file_path/forward.sql:backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" \
     "sql/migrations/0006_training_sets_relative_file_path/rollback.sql:backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" \
-    "sql/migrations/0006_training_sets_relative_file_path/triage.sql:backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql"; do
+    "sql/migrations/0006_training_sets_relative_file_path/triage.sql:backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql" \
+    "sql/migrations/0007_multi_tenant_user_training_sets/forward.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" \
+    "sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"; do
     r="${pair%%:*}"; l="${pair##*:}"
     ssh -n $NAS "test -f \"$DIR/$r\" && cat \"$DIR/$r\"" | diff -q - "$WT/$l" || { echo "SYNC_DIFF_FAIL: $r"; exit 1; }
   done
@@ -255,7 +257,7 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
 按上述输出严格走三路分流（缺 `QUERY_OK` 立即停机查 `ssh`/`docker`）：
 
 1. **全新空卷（`VOLUME_ABSENT` 且 `ENV_ABSENT`）**：
-   - 执行下方 **P5** 生成并写入 `$DIR/.env`（含 `test ! -e "$D/.env"` 与 `set -C` 防覆写，口令永不入屏幕或模型上下文）→ 执行 **P6** 加载 HEAD `schema.sql` 建库 → 直接执行新版 **P6b** 校验（38 列 + 16 约束 + 9 索引 = 63/63 PASS；无存量 3 行，**不跑** `0006/triage.sql`）→ **P7** 复制并校验 3 个第 2 代 ZIP CRC32 → **P8**（仅测 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
+   - 执行下方 **P5** 生成并写入 `$DIR/.env`（含 `test ! -e "$D/.env"` 与 `set -C` 防覆写，口令永不入屏幕或模型上下文）→ 执行 **P6** 加载 HEAD `schema.sql` 建库 → 直接执行新版 **P6b** 校验（46 列 + 22 约束 + 13 索引 = 81/81 PASS；无存量 3 行，**不跑** `0006/triage.sql`）→ **P7** 复制并校验 3 个第 2 代 ZIP CRC32 → **P8**（仅测 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
 2. **冲突现场（`VOLUME_ABSENT` 但 `ENV_EXISTS`）**：
    - ⛔ **立即停机！** 先只读排查是否连错 NAS / Docker context 或误判卷名（核查 `ssh $NAS "hostname; docker context ls; env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker volume ls --format '{{.Name}}'"`）；
    - **仅当确认绝对无历史数据卷且经人工显式确认后**，将旧 `.env` 归档移走（例如 `mv "$DIR/.env" "$DIR/.env.archived.$(date +%Y%m%d-%H%M%S)"`）再重跑 P5。
@@ -420,7 +422,7 @@ except Exception:
   - **F1（空库未灌 schema 或 P6b 失败且 `training_sets` 不存在或 0 条业务行）**：加载 HEAD `schema.sql`（⚠️ `CREATE TABLE IF NOT EXISTS` **仅覆盖缺失表场景**；若已建表存在列/约束/索引形状不匹配，`IF NOT EXISTS` 不会修复错表，必须**立即停机等待显式独立授权的 `P6-RESET`**，绝不静默假设能修好）并校验新版 P6b PASS → 执行 **P7** 复制并核对 3 个第 2 代 ZIP CRC32 → 从 **P8** 续跑；
   - **F2（新版 P6b PASS 且 `training_sets` 精确 `0` 行）**：先核实 `$DIR/training-sets/` 已存在全部 3 个第 2 代 ZIP 且逐一通过 P7 CRC32 指纹校验（任一缺失或未过检须先补 **P7**）→ 从 **P8**（含启动前脱敏回环端口检查与 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**续跑；
   - **F3（新版 P6b PASS 且 `training_sets` 仅含 P9 烟测行 `'none-a.zip'`/`'none-b.zip'` 且 `0` 条真实业务行）**：先核实 P7 3 个第 2 代 ZIP 与 CRC32 完好，并**先完成 P8 脱敏回环端口检查与 `/health == {"status":"ok","repository":"asyncpg"}`** 确认 `api` 正常且仅绑回环；随后**仅当操作者持有此前已完整通过 P9 B.1–B.4（`:684-715`）的明确记录时**，才在 **P10** 清理归零后直接进 **P11 → P11 后 3 行只读下载烟测**；否则 **P10** 归零后必须重跑 **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
-- **路线 B · 已有生产卷**：⛔ **严禁走 `P6-RESET` 或 P9–P11**，立即转入下方 **P6「已有生产卷唯一有序迁移规程」**（先跑 `0006/triage.sql` 五态分诊，到达 `S2` 后跑新版 P6b，然后在 **P8 原地**做 3 行回环只读下载烟测并直跳 P11b）。
+- **路线 B · 已有生产卷**：⛔ **严禁走 `P6-RESET` 或 P9–P11**，立即转入下方 **P6「已有生产卷唯一有序迁移规程」**（先跑 `0006/triage.sql` 五态分诊，到达 `S2` 后执行 `0007/forward.sql` 并跑新版 P6b `81/81 PASS`，然后在 **P8 原地**做 3 行回环只读下载烟测并直跳 P11b）。
 
 ---
 
@@ -581,8 +583,21 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
      **跳过 `p11c`**（严禁重跑），直接续跑上方的 `sql/migrations/0006_training_sets_relative_file_path/forward.sql` → 复跑 `triage.sql` 确认为 **`S2`**；
    - **`S2`**（`n_total=3 AND new_extra=0 AND new_missing=0 AND con_any=1 AND con_valid=1 AND sv_default IS NULL`）：
      **跳过 `p11c` 与 `0006/forward.sql`**，直接进入第 4 步。
-4. **仅在确认进入 `S2` 终态后**，执行下方 **P6b** 硬门校验全部吻合（63/63 PASS），随后直接跳至 **P8**（并在 P8 原地做 3 行回环只读下载烟测，跳过 P9–P11）。
-5. **应急回滚次序**：若因故须回退到仍读取容器路径的旧版镜像，必须严格按序执行 **`0006/rollback.sql` → `p11c-rollback`** 回到 `S0`，复查 `triage.sql == S0` 并用历史 `b9ceb359` 的 62 项 P6b 校验通过后方可启回旧版镜像：
+4. **在确认进入 `S2` 态后，执行 `0007/forward.sql`（若库中尚无 `public.user_training_sets`）并过新版 `P6b` 硬门（81/81 PASS）**：
+   - ⚠️ **自定义 `DEFAULT_TENANT_ID` 一致性铁律**：`kline.legacy_tenant` **必须**与现网 `DEFAULT_TENANT_ID` 完全一致（默认 `anonymous_default`；若自定义如 `nas_legacy_01`，请在执行前导出 `DEFAULT_TENANT_ID=nas_legacy_01` 并确保 Compose `.env` 中 `DEFAULT_TENANT_ID` 同值）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0007_multi_tenant_user_training_sets/forward.sql"
+```
+
+   - 执行下方 **P6b** 硬门校验全部吻合（46 列 + 22 约束 + 13 索引 = **81/81 PASS**），随后直接跳至 **P8**（并在 P8 原地做 3 行回环只读下载烟测，跳过 P9–P11）。
+5. **应急回滚次序**：
+   - 若仅需从 HEAD（`0007`）退回 `S2`（`0006` 终态），执行 `0007/rollback.sql`（须传入与前向迁移**完全相同**的 `kline.legacy_tenant`，且若库中已存在非遗留租户行或 `status = 'completed'` 行将 fail-closed 中止）并复核历史 `506f9c80` 的 63 项 P6b；
+   - 若因故须回退到仍读取容器路径的旧版镜像，必须严格按序执行 **`0007/rollback.sql` → `0006/rollback.sql` → `p11c-rollback`** 回到 `S0`，复查 `triage.sql == S0` 并用历史 `b9ceb359` 的 62 项 P6b 校验通过后方可启回旧版镜像：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"
+```
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0006_training_sets_relative_file_path/rollback.sql"
@@ -795,20 +810,20 @@ ssh $NAS "grep -c ERROR /tmp/schema-load.log; echo GREP_DONE"
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
 ```
 
-- ✅ 通过：命令**只打印不合格项**，所以健康库上表格是 `(0 rows)`，末尾出现 `NOTICE: P6b GATE PASS: 38 列 + 16 约束（含主键/外键）+ 9 索引，逐条吻合且无多余项`
+- ✅ 通过：命令**只打印不合格项**，所以健康库上表格是 `(0 rows)`，末尾出现 `NOTICE: P6b GATE PASS: 46 列 + 22 约束（含主键/外键）+ 13 索引，逐条吻合且无多余项`
 - ❌ 有任何一行被打出来：命令会以**非零码**退出并打印 `P6b GATE FAIL`。**严禁直接默认跳 `P6-RESET`**：
   - 若为**全新空卷**或已获独立销毁授权的重建：停下核查 `schema.sql` 与快照是否对齐或走授权 `P6-RESET`；
   - 若为**半成品新卷**：转回 P5-pre **F1** 核查（`CREATE TABLE IF NOT EXISTS` 仅覆盖缺失表；错表结构需停机授权 `P6-RESET`）；
-  - 若为**已有生产卷**（⛔ **严禁走 `P6-RESET` 销毁**）：先比对 NAS 上 `sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 与仓库 HEAD 的 `diff -q` 排查快照过期，若快照最新再按失败标签参照 `0005/README.md`、`0006/README.md` 与 `0006/triage.sql` 走非破坏性迁移恢复。
+  - 若为**已有生产卷**（⛔ **严禁走 `P6-RESET` 销毁**）：先比对 NAS 上 `sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 与仓库 HEAD 的 `diff -q` 排查快照过期，若快照最新再按失败标签参照 `0005/README.md`、`0006/README.md`、`0007/README.md` 与 `0006/triage.sql` 走非破坏性迁移恢复。
   **不得**在 P6b 红灯时继续往下插数据或启动 `api`。
 
 **它查的是「完整形状契约」，三类各自双向比对**（缺、多、改都会红）：
 
 | 类别 | 查什么 |
 |---|---|
-| 列（38 个） | 每张表每一列的**类型**（含长度精度）、**能不能为空**、**默认值** |
-| 约束（16 条） | **主键 / 外键 / 唯一 / CHECK 全四类**，按「所属表 + 名字」匹配，比对**完整定义原文** |
-| 索引（9 条） | 完整索引定义，**含部分索引的 `WHERE` 条件与列的顺序** |
+| 列（46 个） | 每张表每一列的**类型**（含长度精度）、**能不能为空**、**默认值** |
+| 约束（22 条） | **主键 / 外键 / 唯一 / CHECK 全四类**，按「所属表 + 名字」匹配，比对**完整定义原文** |
+| 索引（13 条） | 完整索引定义，**含部分索引的 `WHERE` 条件与列的顺序** |
 
 六种失败标签各自的含义：
 
@@ -823,7 +838,7 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 
 ⚠️ **如果是在一个全新空卷上本门也红**：那说明 `backend/sql/schema.sql` 改过了，而这份闸门文件是它的形状快照（文件头记着 schema.sql 的 md5）。这时要**重新生成闸门文件**，不是怀疑部署。
 
-⚠️ **说明**：若从旧库按受控迁移序列（`0005/forward.sql` → `p11c` → `0006/forward.sql`）完成升级，新约束 `ck_training_sets_file_path_relative` 与列元数据与 HEAD `schema.sql` 完全一致，在进入 `S2` 后应直接通过对应 P6b 硬门。仅当曾出现未迁移的旧 `ALTER COLUMN ... TYPE` 重渲染或未受控形状漂移时才会报 `FAIL-definition-drift`——此时**已有生产卷仍严禁擅自 `P6-RESET`**，须先停机做 `0006/triage.sql` 只读排查并由人明确裁决；只有确认全新空卷意外旧形状或独立授权重建时才走 `P6-RESET`。
+⚠️ **说明**：若从旧库按受控迁移序列（`0005/forward.sql` → `p11c` → `0006/forward.sql` → `0007/forward.sql`）完成升级，新约束 `ck_training_sets_file_path_relative`、`public.user_training_sets` 与列元数据与 HEAD `schema.sql` 完全一致，应直接通过 HEAD `81/81` 项 P6b 硬门。仅当曾出现未迁移的旧 `ALTER COLUMN ... TYPE` 重渲染或未受控形状漂移时才会报 `FAIL-definition-drift`——此时**已有生产卷仍严禁擅自 `P6-RESET`**，须先停机做 `0006/triage.sql` 只读排查并由人明确裁决；只有确认全新空卷意外旧形状或独立授权重建时才走 `P6-RESET`。
 
 **判别力已逐档实测**（2026-08-24，本机真 PostgreSQL 15.12。⚠️ **每一档都在一个全新建的库上跑**，不用「就地复原」—— 因为 `ALTER COLUMN TYPE` 会顺带改写约束文字，就地复原会把后面几档的结果污染成假的）：
 
@@ -959,7 +974,7 @@ docker save kline-trainer-api:latest | ssh $NAS 'env -i PATH="$PATH" DOCKER_HOST
 **启动前强制脱敏渲染配置与入口硬门控（⛔ 必须在执行下方 `docker compose up -d api` 之前全部通过）**：
 
 1. 确认 **「轨道 D 切片二已部署」且「共用 fixture 端到端测试已通过」** 两者同时满足（否则即使数据库已完成 `S2`，也必须继续保持 `api` 停止）；
-2. 确认 `tailscale serve status` 输出 `No serve config`、`TRAINING_SETS_HOST_DIR` 目录真实存在且权限受控（与宿主机 B2 CLI / B4 `scheduler` 一致）、已有卷已完成 `S2` 与 P6b PASS（或新卷已完成 F1 / P6b PASS）；
+2. 确认 `tailscale serve status` 输出 `No serve config`、`TRAINING_SETS_HOST_DIR` 目录真实存在且权限受控（与宿主机 B2 CLI / B4 `scheduler` 一致）、已有卷已完成 `S2 + 0007` 与 P6b PASS（或新卷已完成 F1 / P6b PASS）；
 3. **使用与后续 `up` 完全一致的 Compose 调用方式与受控环境**（显式指定 `--project-name kline-trainer --project-directory "$DIR" -f "$DIR/docker-compose.yml" --env-file "$DIR/.env"` 且用 `env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/docker.sock"` 钉死 NAS 本机 Docker daemon），在 NAS 远端通过 `( set -o pipefail; ... config --format json 2>/dev/null | env -u PYTHONOPTIMIZE python3 -c ... ) && echo PORTS_OK` 于内存中校验渲染出的 `services.api.ports` **有且仅有一项绑定**且精确等于 `127.0.0.1:8010->8000`（**严禁打印完整 JSON、口令或 `DATABASE_URL`**，异常兜底仅打印固定非敏感诊断 `BAD_COMPOSE_PORTS`，且仅当整条 `pipefail` 管线退出码为 `0` 后才输出 `PORTS_OK`）：
 
 ```
@@ -1020,7 +1035,8 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 **三行回环只读下载烟测（仅在真实 3 行均存在于 `training_sets` 时执行，且不修改租约状态）**：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK && \
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT user_id, training_set_id, status, lease_id, leased_at, lease_expires_at, completed_at FROM public.user_training_sets ORDER BY user_id, training_set_id;'" > /tmp/smoke_uts_before.txt && echo SMOKE_UTS_BEFORE_OK
 ```
 
 对 `/tmp/smoke_before.txt` 中的**全部 3 个 `id`** 在 NAS 回环逐一调用 `GET http://127.0.0.1:8010/training-set/{id}/download`，校验 HTTP `200`、`Content-Type: application/zip`、`Content-MD5` 与下载字节 CRC32 均与库内 `content_hash` 完全一致：
@@ -1056,10 +1072,12 @@ print(\"LOOPBACK_3ROW_DOWNLOAD_OK\")
 PY"
 ```
 
-烟测后再次只读导出同一 8 列快照并与 `/tmp/smoke_before.txt` 逐字节比对（必须前后 `id` 集合与全部 8 列逐字段一致，任一差异即中止）：
+烟测后再次只读导出同一 `public.training_sets` 8 列快照与 `public.user_training_sets` 权威租约快照并逐字节比对（必须两表前后逐行逐字段全等，任一差异即中止；双哨兵 `SMOKE_8COL_INVARIANT_OK` 与 `SMOKE_UTS_INVARIANT_OK` 均通过后再清理 4 个 `/tmp/smoke_*.txt` 临时文件）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_after.txt && diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt && echo SMOKE_8COL_INVARIANT_OK && rm -f /tmp/smoke_before.txt /tmp/smoke_after.txt
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_after.txt && diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt && echo SMOKE_8COL_INVARIANT_OK && \
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT user_id, training_set_id, status, lease_id, leased_at, lease_expires_at, completed_at FROM public.user_training_sets ORDER BY user_id, training_set_id;'" > /tmp/smoke_uts_after.txt && diff -u /tmp/smoke_uts_before.txt /tmp/smoke_uts_after.txt && echo SMOKE_UTS_INVARIANT_OK && \
+rm -f /tmp/smoke_before.txt /tmp/smoke_after.txt /tmp/smoke_uts_before.txt /tmp/smoke_uts_after.txt
 ```
 
 ---
@@ -1164,10 +1182,10 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p11-insert-training-sets.sql"
 ```
 
-- ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `d05c7a27` / `3ed63584` / `3b487658`（注：仅全新空表建库在 P10 清理后运行 P11；已有生产卷按 P6 `0006/triage.sql → 0005 → p11c → 0006` 迁移并于 P8 完成 3 行只读下载烟测，跳过 P9–P11 直接进 P11b）
+- ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `d05c7a27` / `3ed63584` / `3b487658`（注：仅全新空表建库在 P10 清理后运行 P11；已有生产卷按 P6 `0006/triage.sql → 0005 → p11c → 0006 → 0007` 迁移并于 P8 完成 3 行只读下载烟测，跳过 P9–P11 直接进 P11b）
 - ❌ 非零退出：**停止**（表非空时它会拒绝插入，不会往已有内容上叠加）
 
-⛔ **全新空卷 / F2 / F3 必做后置门**：`P11 GATE PASS` 之后、进入 `P11b` / `P12` 之前，**必须立即执行 P8 节定义的那套「三行回环只读下载烟测」**（`LOOPBACK_3ROW_DOWNLOAD_OK` + `SMOKE_8COL_INVARIANT_OK`），严禁空表跳测后直接开对外端点！
+⛔ **全新空卷 / F2 / F3 必做后置门**：`P11 GATE PASS` 之后、进入 `P11b` / `P12` 之前，**必须立即执行 P8 节定义的那套「三行回环只读下载烟测」**（`LOOPBACK_3ROW_DOWNLOAD_OK` + `SMOKE_8COL_INVARIANT_OK` + `SMOKE_UTS_INVARIANT_OK`），严禁空表跳测后直接开对外端点！
 
 > ⚠️ 判据是**完整七元组双向比对**（股票代码 / 名称 / 起止时间 / schema 版本 / 文件路径 / 指纹），不是「3 行 + 路径前缀对」。理由见 P15 那一节 —— 指纹只有 8 位且表上没有唯一约束，单靠它认不出身份。
 >
@@ -1208,12 +1226,12 @@ print('GATE', 'PASS' if not bad else 'FAIL')
 ⛔ **每次打开或重新打开 `P12` 之前，必须逐项满足以下全部硬前置门控（缺一严禁执行 `open`）**：
 
 1. **切片二与 E2E 就绪**：轨道 D 切片二已部署 **且** 共用 fixture 端到端测试已通过；
-2. **回环 3 行只读下载烟测已通过**：`/health == {"status":"ok","repository":"asyncpg"}`、`LOOPBACK_3ROW_DOWNLOAD_OK`（3 个 `id` 均返回 `200`/`application/zip`/`Content-MD5`/CRC32 吻合）与 `SMOKE_8COL_INVARIANT_OK`（烟测前后 `id` 集合与 8 列全等）全部已验；
+2. **回环 3 行只读下载烟测已通过**：`/health == {"status":"ok","repository":"asyncpg"}`、`LOOPBACK_3ROW_DOWNLOAD_OK`（3 个 `id` 均返回 `200`/`application/zip`/`Content-MD5`/CRC32 吻合）、`SMOKE_8COL_INVARIANT_OK`（`public.training_sets` 烟测前后 `id` 集合与 8 列全等）与 `SMOKE_UTS_INVARIANT_OK`（`public.user_training_sets` 权威租约快照烟测前后全等）全部已验；
 3. **当场重跑 `P11b`**：每次打开或重新打开 `P12` 前，**必须当场重新执行 `## P11b`（`tailscale status --json` peer 检查）并取得当前 `GATE PASS`**（不可沿用历史结果）；
-4. **库存精确 3 行且全部可租约门控**：每次打开或重新打开 `P12` 前，查实总行数与当前可租约行数**同时精确等于 `3`**：
+4. **库存精确 3 行且全部可租约门控**：每次打开或重新打开 `P12` 前，查实总行数与当前可租约行数**同时精确等于 `3`**（若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT count(*) AS total_rows, count(*) FILTER (WHERE status = 'unsent' OR (status = 'reserved' AND lease_expires_at <= NOW())) AS reservable_rows FROM public.training_sets;\""
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT count(*) AS total_rows, count(*) FILTER (WHERE u.training_set_id IS NULL OR (u.status = 'reserved' AND u.lease_expires_at <= NOW())) AS reservable_rows FROM public.training_sets t LEFT JOIN public.user_training_sets u ON u.training_set_id = t.id AND u.user_id = COALESCE(NULLIF(current_setting('kline.legacy_tenant', true), ''), 'anonymous_default');\""
 ```
 
    - 若 `total_rows <> 3`（即使多出的第 4 行已为 `'sent'`）：**立即停机排查**（否则 P14 G3 与严格 3 行 P15 均会失败）；
@@ -1319,10 +1337,10 @@ xcrun devicectl device process launch --device <你的设备ID> --environment-va
 | G3 | （我来跑）查数据库那 3 行 | 打印 3 行 | `status` 全部是 `sent` |
 | G4 | 训练组列表里**任选一条**点进去 | 图表区出现蜡烛图 | 真的画出了 K 线（不是空白、不是报错） |
 
-G3 的命令（我跑）：
+G3 的命令（我跑；若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c 'SELECT id, stock_code, status FROM public.training_sets ORDER BY id;'"
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT t.id, t.stock_code, COALESCE(u.status, 'unsent') AS status FROM public.training_sets t LEFT JOIN public.user_training_sets u ON u.training_set_id = t.id AND u.user_id = COALESCE(NULLIF(current_setting('kline.legacy_tenant', true), ''), 'anonymous_default') ORDER BY t.id;\""
 ```
 
 ### 验收时会看到、但**不是** bug 的两件事
@@ -1340,10 +1358,10 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 
 **执行者：库侧 Claude / 设备侧 你**
 
-**库侧**：
+**库侧**（若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 
 ```
-ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
 ```
 
 - ✅ 通过：打印 `P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL`

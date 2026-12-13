@@ -29,12 +29,18 @@
 
 BEGIN;
 
--- ⚠️ 表级排他锁（codex plan-R13 F2）：本脚本「先校验、后写」，而 PostgreSQL 默认
---    READ COMMITTED 下，校验之后、写之前提交的一次预占会被**悄悄覆盖** ——
---    客户端手里还攥着它以为有效的租约，同一批数据却又变成可下载了（重复投递 +
---    随后 confirm 失效）。关掉对外端点**并不能**排空「已经被接受的请求」，
---    也挡不住 NAS 本机直连后端的流量。故在第一条校验之前就把表锁住。
-LOCK TABLE training_sets IN ACCESS EXCLUSIVE MODE;
+-- ⚠️ 表级排他锁（codex plan-R13 F2 + P0-2 0007 扩展）：
+--    本脚本「先校验、后写」，而 PostgreSQL 默认 READ COMMITTED 下，校验之后、
+--    写之前提交的预占会被悄悄覆盖。若已迁移 0007（public.user_training_sets 存在），
+--    必须在第一条校验之前同时排他锁住两张表；对纯 0006 历史库则仅锁 public.training_sets。
+DO $$
+BEGIN
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE;
+    ELSE
+        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;
+    END IF;
+END $$;
 
 CREATE TEMP TABLE p15_expected (
     stock_code     varchar(10),
@@ -57,19 +63,24 @@ INSERT INTO p15_expected VALUES
 CREATE TEMP TABLE p15_targets (id integer) ON COMMIT DROP;
 
 DO $$
-DECLARE n_total int; n_expected int; n_extra int; n_missing int;
+DECLARE
+    n_total int;
+    n_expected int;
+    n_extra int;
+    n_missing int;
+    v_legacy_tenant text := COALESCE(NULLIF(current_setting('kline.legacy_tenant', true), ''), 'anonymous_default');
 BEGIN
     SELECT count(*) INTO n_expected FROM p15_expected;
     IF n_expected <> 3 THEN
         RAISE EXCEPTION 'P15 GATE FAIL: 期望表被改坏了（% 行，应为 3 行）', n_expected;
     END IF;
 
-    SELECT count(*) INTO n_total FROM training_sets;
+    SELECT count(*) INTO n_total FROM public.training_sets;
 
     -- 表里有、期望里没有（含重数）
     SELECT count(*) INTO n_extra FROM (
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
                schema_version, file_path, content_hash FROM p15_expected
@@ -81,7 +92,7 @@ BEGIN
                schema_version, file_path, content_hash FROM p15_expected
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
     ) AS x;
 
     IF n_total <> 3 OR n_extra <> 0 OR n_missing <> 0 THEN
@@ -91,12 +102,31 @@ BEGIN
             ' 先查清楚库里到底是什么再决定 —— 不要放宽这道判据。',
             n_total, n_extra, n_missing;
     END IF;
+
+    IF v_legacy_tenant !~ '^[A-Za-z0-9._:@-]{1,128}$' THEN
+        RAISE EXCEPTION
+            'P15 GATE FAIL: 非法 kline.legacy_tenant=%（须匹配 ^[A-Za-z0-9._:@-]{1,128}$）',
+            v_legacy_tenant;
+    END IF;
+
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM public.user_training_sets WHERE user_id <> v_legacy_tenant) THEN
+            RAISE EXCEPTION
+                'P15 GATE FAIL: public.user_training_sets 存在非遗留租户（user_id <> %）记录，拒绝复位',
+                v_legacy_tenant;
+        END IF;
+
+        IF EXISTS (SELECT 1 FROM public.user_training_sets WHERE status = 'completed') THEN
+            RAISE EXCEPTION
+                'P15 GATE FAIL: public.user_training_sets 存在 status = completed 终态记录，拒绝复位';
+        END IF;
+    END IF;
 END $$;
 
 -- 主键从「完整七元组精确匹配」中取，不用 CRC32 当身份
 INSERT INTO p15_targets (id)
 SELECT t.id
-  FROM training_sets t
+  FROM public.training_sets t
   JOIN p15_expected e
     ON  e.stock_code     = t.stock_code
     AND e.stock_name     = t.stock_name
@@ -115,7 +145,22 @@ BEGIN
     END IF;
 END $$;
 
-UPDATE training_sets
+DO $$
+DECLARE left_cnt int;
+BEGIN
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        DELETE FROM public.user_training_sets
+         WHERE training_set_id IN (SELECT id FROM p15_targets);
+        SELECT count(*) INTO left_cnt
+          FROM public.user_training_sets
+         WHERE training_set_id IN (SELECT id FROM p15_targets);
+        IF left_cnt <> 0 THEN
+            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;
+        END IF;
+    END IF;
+END $$;
+
+UPDATE public.training_sets
    SET status = 'unsent',
        lease_id = NULL,
        lease_expires_at = NULL,
@@ -123,13 +168,19 @@ UPDATE training_sets
  WHERE id IN (SELECT id FROM p15_targets);
 
 DO $$
-DECLARE bad int;
+DECLARE bad int; uts_bad int := 0;
 BEGIN
-    SELECT count(*) INTO bad FROM training_sets
+    SELECT count(*) INTO bad FROM public.training_sets
      WHERE status <> 'unsent' OR lease_id IS NOT NULL
         OR lease_expires_at IS NOT NULL OR reserved_at IS NOT NULL;
     IF bad > 0 THEN
         RAISE EXCEPTION 'P15 GATE FAIL: % 行没有回到 unsent + 三列全 NULL', bad;
+    END IF;
+    IF to_regclass('public.user_training_sets') IS NOT NULL THEN
+        SELECT count(*) INTO uts_bad FROM public.user_training_sets;
+        IF uts_bad > 0 THEN
+            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 仍有 % 行未清理', uts_bad;
+        END IF;
     END IF;
     RAISE NOTICE 'P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL';
 END $$;
