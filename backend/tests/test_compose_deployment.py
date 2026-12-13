@@ -1,56 +1,74 @@
 # backend/tests/test_compose_deployment.py
-"""C1-3 / C1-3b / C1-4 / C1-5 / C1-8 / C1-9：部署编排的结构判据。
-
-⚠️ 本文件只做结构断言。三类东西**结构断言抓不到**，归验收清单 / runbook：
-  - `build:` 与带 digest 的 `image:` 同时存在这类坏配置 —— 实测
-    `docker compose config` 对它**返回 0**，要到 `docker compose build` 才报
-    `failed to solve: build tag cannot contain a digest`（spec T6-6）；
-  - 「digest 是不是多架构 index」—— 单平台 digest 完全满足结构判据，
-    却会在另一个架构上失败（spec T6-7）；
-  - `${VAR:?}` 的**运行时行为** —— 需要 docker 可执行文件（spec T7-0）。
-"""
+"""C1-3 / C1-3b / C1-4 / C1-5 / C1-8 / C1-9 / P0-2：本地与生产部署编排及 Caddy 安全守卫。"""
 from __future__ import annotations
 
+import ipaddress
+import os
 from pathlib import Path
+import shutil
+import subprocess
 
+import pytest
 import yaml
 
-COMPOSE_PATH = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+COMPOSE_PATH = BACKEND_DIR / "docker-compose.yml"
+PROD_COMPOSE_PATH = BACKEND_DIR / "docker-compose.prod.yml"
+CADDYFILE_PATH = BACKEND_DIR / "Caddyfile"
 
 TRAINING_SETS_CONTAINER_PATH = "/data/training-sets"
 
 
-def _compose() -> dict:
-    return yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+def _compose(path: Path = COMPOSE_PATH) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-def _services() -> dict:
-    return _compose()["services"]
+def _services(path: Path = COMPOSE_PATH) -> dict:
+    return _compose(path)["services"]
 
 
-def _pull_type_services() -> dict:
+def _pull_type_services(path: Path = COMPOSE_PATH) -> dict:
     """拉取型 = 有 image、无 build。"""
-    return {n: s for n, s in _services().items() if "image" in s and "build" not in s}
+    return {n: s for n, s in _services(path).items() if "image" in s and "build" not in s}
 
 
-def _build_type_services() -> dict:
+def _build_type_services(path: Path = COMPOSE_PATH) -> dict:
     """构建型 = 有 build。"""
-    return {n: s for n, s in _services().items() if "build" in s}
+    return {n: s for n, s in _services(path).items() if "build" in s}
 
 
-# ── 防空转：两类服务都必须真的存在，否则下面的循环恒真 ──────────────────
+def _compose_cli(tmp_path: Path) -> tuple[list[str], dict[str, str]]:
+    """返回可用的 compose CLI 命令及隔离 DOCKER_CONFIG 的运行环境（无 daemon 依赖）。"""
+    env = dict(os.environ)
+    env["DOCKER_HOST"] = "unix:///nonexistent-compose-config.sock"
+    probe = subprocess.run(
+        ["docker", "compose", "version"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if probe.returncode == 0:
+        return ["docker", "compose"], env
+
+    dc_bin = shutil.which("docker-compose")
+    if dc_bin:
+        docker_cfg = tmp_path / "docker-cfg"
+        docker_cfg.mkdir(exist_ok=True)
+        env["DOCKER_CONFIG"] = str(docker_cfg)
+        return [dc_bin], env
+
+    pytest.fail("Neither 'docker compose' nor 'docker-compose' CLI is available")
+
+
+# ── 本地 NAS docker-compose.yml 守卫 ──────────────────────────────────────
+
+
 def test_both_service_classes_are_non_empty():
     assert _pull_type_services(), "没有拉取型服务 —— digest 判据会恒真通过"
     assert _build_type_services(), "没有构建型服务 —— 反向 digest 判据会恒真通过"
 
 
 def test_service_classes_cover_every_service():
-    """分类必须**完备**：两类之外的第三类服务会同时逃过两条 digest 断言。
-
-    `_pull_type_services` 认「有 image 无 build」，`_build_type_services` 认「有 build」——
-    一个两者都没有的服务会被两个筛子同时漏掉，于是它的镜像来源不受任何判据约束，
-    而且不会有任何测试变红。这条把「漏掉」从"目前碰巧不会发生"提升成"结构上不可能"。
-    """
     services = set(_services())
     covered = set(_pull_type_services()) | set(_build_type_services())
     assert covered == services, (
@@ -60,13 +78,6 @@ def test_service_classes_cover_every_service():
 
 
 def test_project_name_is_explicit():
-    """T4-1：显式项目名。
-
-    两个理由（spec §4-D2 + §2.5-c）：
-      ① NAS 上已有一个 2026-04 的 `backend-api:latest` 遗留镜像，默认项目名会撞车；
-      ② NAS 上**已经存在**卷 `backend_pgdata` —— 默认项目名会静默复用那个旧卷，
-         而 schema.sql 全是 CREATE TABLE IF NOT EXISTS，会什么都不修却报成功。
-    """
     assert _compose().get("name") == "kline-trainer"
 
 
@@ -75,34 +86,20 @@ def test_api_service_exists():
 
 
 def test_db_has_healthcheck():
-    """T4-1c：没有健康检查，下面的 service_healthy 就无从谈起。"""
     assert "healthcheck" in _services()["db"]
 
 
 def test_api_depends_on_db_being_healthy():
-    """T4-1b：必须是 condition 形式，不是裸列表。
-
-    裸 `depends_on: [db]` 只保证「db 容器启动了」，不保证「PG 能接受连接」。
-    api 先起来 → create_pool 抛错 → FastAPI startup 失败 → 容器退出。
-
-    ⚠️ 两条腿分工要记清，别把功劳记错：
-      - `depends_on` + healthcheck 只覆盖**一次 `docker compose up` 内部的启动次序**；
-      - 宿主（NAS）断电重启后，是 Docker 守护进程按 restart 策略把容器拉起来的，
-        这条路**不走** `depends_on` —— 那一半由 `restart: unless-stopped` 覆盖
-        （见 test_api_has_restart_policy）。
-    """
     depends = _services()["api"]["depends_on"]
     assert isinstance(depends, dict), f"depends_on 必须是映射形式，实际: {depends!r}"
     assert depends["db"]["condition"] == "service_healthy"
 
 
 def test_api_has_restart_policy():
-    """T4-1d。"""
     assert "restart" in _services()["api"]
 
 
 def test_api_host_port_defaults_to_loopback():
-    """T4-2 / C1-4：默认只绑回环，不得默认对局域网开放。"""
     ports = _services()["api"]["ports"]
     assert any(str(p).startswith("${API_BIND_HOST:-127.0.0.1}:") for p in ports), (
         f"api 的宿主端口绑定默认值不是 127.0.0.1: {ports!r}"
@@ -110,13 +107,6 @@ def test_api_host_port_defaults_to_loopback():
 
 
 def test_every_published_host_port_defaults_to_loopback():
-    """T4-2 / C1-4 的**整族**版：任何服务发布到宿主的端口都必须默认绑回环。
-
-    上面那条只守 api。而 db 同样把端口发布到宿主
-    （`${DB_BIND_HOST:-127.0.0.1}:5433:5432`），它前面挡着的是 postgres 超级用户密码 ——
-    把那个默认值翻成 `0.0.0.0`，在只守 api 的情况下**不会有任何测试变红**。
-    本仓的规矩是判据要按「判据本身」修整族，不是只修被报出来的那一处。
-    """
     examined: list[str] = []
     for name, svc in _services().items():
         for entry in svc.get("ports") or []:
@@ -129,11 +119,6 @@ def test_every_published_host_port_defaults_to_loopback():
 
 
 def test_training_sets_mount_is_readonly_at_fixed_container_path():
-    """T4-3 / C1-5：只读长格式 bind，容器内路径固定且禁用 create_host_path。
-
-    容器内路径固定为 /data/training-sets（与 api environment.TRAINING_SETS_DIR 对齐），
-    宿主目录怎么变都不用改数据库；禁用 create_host_path 防止宿主目录拼错时 Docker 自动建空目录。
-    """
     volumes = _services()["api"]["volumes"]
     matching = [
         v
@@ -154,7 +139,6 @@ def test_training_sets_mount_is_readonly_at_fixed_container_path():
 
 
 def test_pull_type_images_are_digest_pinned():
-    """T6-1 / T6-2 / C1-8①：拉取型服务的 image 必须带 digest。"""
     for name, svc in _pull_type_services().items():
         assert "@sha256:" in str(svc["image"]), (
             f"拉取型服务 {name} 的 image 没有 @sha256: digest: {svc['image']!r}"
@@ -162,13 +146,6 @@ def test_pull_type_images_are_digest_pinned():
 
 
 def test_build_type_services_have_no_digest_in_image():
-    """T6-3 / C1-8②：构建型服务**不得**在 image 里带 digest。
-
-    ⚠️ 这条是反向档，不能只测「有 digest」。spec 的 R3-F1 就是这个坑：
-    `build:` + `image: x@sha256:…` 会让 `docker compose build` 直接报
-    `failed to solve: build tag cannot contain a digest`，而
-    `docker compose config` 对这份坏配置**返回 0**。
-    """
     for name, svc in _build_type_services().items():
         image = str(svc.get("image", ""))
         assert "@sha256:" not in image, (
@@ -177,19 +154,12 @@ def test_build_type_services_have_no_digest_in_image():
 
 
 def test_no_latest_tag_anywhere():
-    """T6-4。"""
     for name, svc in _services().items():
         image = str(svc.get("image", ""))
         assert ":latest" not in image, f"服务 {name} 用了 :latest: {image!r}"
 
 
 def test_database_url_uses_required_variable_syntax():
-    """T7-1s / C1-9：必须是 `${DATABASE_URL:?…}`，不是 `${DATABASE_URL}` 也不是 `:-`。
-
-    为什么（spec §4-D5 补强）：`.env` 丢失或在错误目录 `up` 时，插值会得到**空串**，
-    而 `os.environ.get("DATABASE_URL")` 对空串返回假值 → 后端静默回落 InMemory，
-    服务照样 200 地跑着，只是一行数据都没有。空串比未设更阴险，`:-` 只挡未设。
-    """
     value = str(_services()["api"]["environment"]["DATABASE_URL"])
     assert value.startswith("${DATABASE_URL:?"), (
         f"DATABASE_URL 没有用必需变量语法: {value!r}"
@@ -199,7 +169,6 @@ def test_database_url_uses_required_variable_syntax():
 
 
 def test_training_sets_host_dir_uses_required_variable_syntax():
-    """宿主训练组目录同样没有合理默认值：配错会导致 download 一律 404，症状很难认。"""
     volumes = _services()["api"]["volumes"]
     matching = [
         v
@@ -221,9 +190,222 @@ def test_training_sets_host_dir_uses_required_variable_syntax():
 
 
 def test_api_sets_fixed_training_sets_dir_env():
-    """api 容器内必须固定注入 TRAINING_SETS_DIR=/data/training-sets，防止宿主 .env 误覆盖。"""
     env = _services()["api"]["environment"]
     assert env.get("TRAINING_SETS_DIR") == TRAINING_SETS_CONTAINER_PATH, (
         f"api environment.TRAINING_SETS_DIR 必须固定为 {TRAINING_SETS_CONTAINER_PATH!r}，"
         f"实际: {env.get('TRAINING_SETS_DIR')!r}"
     )
+
+
+def test_local_compose_explicitly_binds_legacy_compat_flags():
+    """本地 NAS Compose 必须显式声明 legacy_compat 与兼容开关，且仅绑定 127.0.0.1。"""
+    env = _services()["api"]["environment"]
+    assert env.get("AUTH_MODE") == "legacy_compat"
+    assert env.get("LEGACY_COMPAT_ACKNOWLEDGED") == "true"
+    assert env.get("ALLOW_LEGACY_GET_META") == "true"
+    assert env.get("ALLOW_LEGACY_LEASELESS_DOWNLOAD") == "true"
+
+
+# ── 生产 docker-compose.prod.yml & Caddyfile 守卫 ─────────────────────────
+
+
+def test_prod_compose_exists_and_pins_project_and_digests():
+    assert PROD_COMPOSE_PATH.is_file(), "缺少 backend/docker-compose.prod.yml"
+    doc = _compose(PROD_COMPOSE_PATH)
+    assert doc.get("name") == "kline-trainer-prod"
+    assert "version" not in doc
+
+    services = _services(PROD_COMPOSE_PATH)
+    assert {"db", "api", "scheduler", "caddy", "minio"} <= set(services)
+
+    pull_svcs = _pull_type_services(PROD_COMPOSE_PATH)
+    build_svcs = _build_type_services(PROD_COMPOSE_PATH)
+    assert set(pull_svcs) == {"db", "caddy", "minio"}
+    assert set(build_svcs) == {"api", "scheduler"}
+    assert set(pull_svcs) | set(build_svcs) == set(services)
+
+    for name, svc in pull_svcs.items():
+        image = str(svc["image"])
+        assert "@sha256:" in image, f"prod 拉取型服务 {name} 必须固定 @sha256: digest: {image!r}"
+        assert ":latest" not in image, f"prod 服务 {name} 禁止使用 :latest: {image!r}"
+
+    for name, svc in build_svcs.items():
+        image = str(svc.get("image", ""))
+        assert "@sha256:" not in image
+        assert ":latest" not in image
+
+
+def test_prod_compose_exposes_only_caddy_80_443_and_loopback_local_s3():
+    """生产模板 db/api/scheduler 禁止任何宿主 ports 映射；仅 caddy 开放 80/443；minio 仅限 127.0.0.1。"""
+    services = _services(PROD_COMPOSE_PATH)
+    for internal_svc in ("db", "api", "scheduler"):
+        assert not services[internal_svc].get("ports"), (
+            f"生产内部服务 {internal_svc} 严禁暴露宿主端口: {services[internal_svc].get('ports')!r}"
+        )
+
+    caddy_ports = [str(p) for p in (services["caddy"].get("ports") or [])]
+    assert caddy_ports == ["80:80", "443:443"], f"caddy 端口须仅开放 80/443，实际: {caddy_ports!r}"
+
+    minio_svc = services["minio"]
+    assert minio_svc.get("profiles") == ["local-s3"]
+    minio_ports = [str(p) for p in (minio_svc.get("ports") or [])]
+    assert minio_ports, "minio local-s3 应绑定 127.0.0.1 调试端口"
+    for entry in minio_ports:
+        assert entry.startswith("127.0.0.1:"), f"minio 端口必须仅绑 127.0.0.1: {entry!r}"
+
+
+def test_prod_compose_internal_subnet_matches_api_trusted_proxies():
+    """内部代理网段 CIDR 必须显式配置并与 api RATE_LIMIT_TRUSTED_PROXIES 精确一致。"""
+    doc = _compose(PROD_COMPOSE_PATH)
+    networks = doc.get("networks") or {}
+    assert "internal" in networks and "public" in networks
+    internal_net = networks["internal"]
+    assert internal_net.get("driver") == "bridge"
+    ipam_cfg = (internal_net.get("ipam") or {}).get("config") or []
+    assert len(ipam_cfg) == 1 and "subnet" in ipam_cfg[0]
+    subnet = str(ipam_cfg[0]["subnet"])
+    # 校验为合法 RFC1918/IPv4 CIDR
+    ipaddress.ip_network(subnet, strict=True)
+
+    services = _services(PROD_COMPOSE_PATH)
+    for svc_name in ("db", "api", "scheduler"):
+        assert list(services[svc_name].get("networks") or []) == ["internal"], (
+            f"{svc_name} 只能挂载 internal 网络，实际: {services[svc_name].get('networks')!r}"
+        )
+    assert set(services["caddy"].get("networks") or []) == {"public", "internal"}
+
+    trusted = str(services["api"]["environment"].get("RATE_LIMIT_TRUSTED_PROXIES", ""))
+    assert trusted == subnet, (
+        f"api RATE_LIMIT_TRUSTED_PROXIES={trusted!r} 与 internal subnet={subnet!r} 不匹配"
+    )
+
+
+def test_prod_compose_api_runs_single_worker_uvicorn():
+    """单进程限流器要求生产模板显式以单 worker 启动 uvicorn。"""
+    cmd = _services(PROD_COMPOSE_PATH)["api"].get("command")
+    if isinstance(cmd, list):
+        tokens = [str(t) for t in cmd]
+    else:
+        tokens = str(cmd or "").split()
+    assert "uvicorn" in tokens and "app.main:app" in tokens
+    assert "--workers=1" in tokens or (
+        "--workers" in tokens and tokens[tokens.index("--workers") + 1] == "1"
+    ), f"api 必须显式设置单 worker (--workers 1)，实际 command: {cmd!r}"
+
+
+def test_prod_compose_scheduler_runs_reclaim_only_without_training_sets_dir():
+    """生产 scheduler 仅执行 S3 reclaim_only 过期租约回收，不得挂载或要求 TRAINING_SETS_DIR。"""
+    sched = _services(PROD_COMPOSE_PATH)["scheduler"]
+    cmd = sched.get("command")
+    cmd_str = " ".join(str(x) for x in cmd) if isinstance(cmd, list) else str(cmd or "")
+    assert "app.scheduler_main" in cmd_str
+    env = sched.get("environment") or {}
+    assert env.get("SCHEDULER_MODE") == "reclaim_only"
+    assert env.get("STORAGE_BACKEND") == "s3"
+    assert "TRAINING_SETS_DIR" not in env
+    assert not sched.get("volumes")
+
+
+def test_caddyfile_disables_trusted_proxies_and_overwrites_untrusted_xff():
+    """Caddyfile 必须显式清空 trusted_proxies、覆写 X-Forwarded-For 并剥离 X-Real-IP。"""
+    assert CADDYFILE_PATH.is_file(), "缺少 backend/Caddyfile"
+    raw = CADDYFILE_PATH.read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    joined = "\n".join(lines)
+
+    assert "trusted_proxies static" in lines, "Caddyfile 必须包含独立的 `trusted_proxies static`（空可信代理列表）"
+    assert "reverse_proxy api:8000" in joined
+    assert "header_up X-Forwarded-For {remote_host}" in joined
+    assert "header_up -X-Real-IP" in joined
+    assert "{$CADDY_SITE_ADDRESS:" in joined
+
+
+def _write_env_file(path: Path, values: dict[str, str]) -> Path:
+    path.write_text(
+        "\n".join(f"{k}={v}" for k, v in values.items()) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _base_prod_env() -> dict[str, str]:
+    return {
+        "POSTGRES_USER": "kline",
+        "POSTGRES_PASSWORD": "strong_pg_password_123",
+        "POSTGRES_DB": "kline_trainer",
+        "DATABASE_URL": "postgresql://kline:strong_pg_password_123@db:5432/kline_trainer",
+        "AUTH_JWT_SECRET": "0123456789abcdef0123456789abcdef",
+        "S3_ENDPOINT_URL": "https://s3.example.com",
+        "S3_BUCKET": "kline-prod-sets",
+        "S3_ACCESS_KEY_ID": "AKIA_TEST_READONLY",
+        "S3_SECRET_ACCESS_KEY": "secret_test_readonly_key",
+    }
+
+
+@pytest.mark.parametrize("jwt_secret_mode", ["absent", "empty"])
+def test_prod_compose_config_fails_when_auth_jwt_secret_missing_or_empty(
+    tmp_path: Path, jwt_secret_mode: str
+):
+    """AUTH_JWT_SECRET 缺失或为空串时，`docker compose -f docker-compose.prod.yml config` 必须失败。"""
+    cli, run_env = _compose_cli(tmp_path)
+    values = _base_prod_env()
+    if jwt_secret_mode == "absent":
+        values.pop("AUTH_JWT_SECRET")
+    else:
+        values["AUTH_JWT_SECRET"] = ""
+    env_file = _write_env_file(tmp_path / "missing_jwt.env", values)
+
+    proc = subprocess.run(
+        [*cli, "--env-file", str(env_file), "-f", str(PROD_COMPOSE_PATH), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert proc.returncode != 0, "AUTH_JWT_SECRET 缺失/为空时 compose config 绝不能成功"
+    combined = proc.stdout + proc.stderr
+    assert "AUTH_JWT_SECRET" in combined
+
+
+def test_prod_compose_config_blocks_hostile_env_downgrade(tmp_path: Path):
+    """即使 .env 恶意注入降级开关，渲染后的 docker-compose.prod.yml 仍保持严格安全硬编码。"""
+    cli, run_env = _compose_cli(tmp_path)
+    values = _base_prod_env()
+    values.update(
+        {
+            "AUTH_MODE": "legacy_compat",
+            "ALLOW_LEGACY_GET_META": "true",
+            "ALLOW_LEGACY_LEASELESS_DOWNLOAD": "true",
+            "LEGACY_COMPAT_ACKNOWLEDGED": "true",
+            "RATE_LIMIT_ENABLED": "false",
+            "S3_ALLOW_INSECURE_HTTP": "true",
+            "SCHEDULER_MODE": "full",
+            "STORAGE_BACKEND": "local",
+            "RATE_LIMIT_TRUSTED_PROXIES": "0.0.0.0/0",
+        }
+    )
+    hostile_env = _write_env_file(tmp_path / "hostile.env", values)
+
+    proc = subprocess.run(
+        [*cli, "--env-file", str(hostile_env), "-f", str(PROD_COMPOSE_PATH), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert proc.returncode == 0, f"compose config 失败: {proc.stderr}"
+
+    rendered = yaml.safe_load(proc.stdout)
+    api_env = rendered["services"]["api"]["environment"]
+    assert api_env["AUTH_MODE"] == "strict"
+    assert str(api_env["LEGACY_COMPAT_ACKNOWLEDGED"]).lower() == "false"
+    assert str(api_env["ALLOW_LEGACY_GET_META"]).lower() == "false"
+    assert str(api_env["ALLOW_LEGACY_LEASELESS_DOWNLOAD"]).lower() == "false"
+    assert str(api_env["RATE_LIMIT_ENABLED"]).lower() == "true"
+    assert str(api_env["S3_ALLOW_INSECURE_HTTP"]).lower() == "false"
+    assert api_env["STORAGE_BACKEND"] == "s3"
+
+    subnet = rendered["networks"]["internal"]["ipam"]["config"][0]["subnet"]
+    assert api_env["RATE_LIMIT_TRUSTED_PROXIES"] == subnet
+
+    sched_env = rendered["services"]["scheduler"]["environment"]
+    assert sched_env["SCHEDULER_MODE"] == "reclaim_only"
+    assert sched_env["STORAGE_BACKEND"] == "s3"

@@ -1,0 +1,18 @@
+# backend/Caddyfile —— 生产 HTTPS 反向代理模板（Spec §7.1, §7.3）
+#
+# 安全边界：
+#   1. 全局 servers.trusted_proxies static（空列表）：不信任客户端或任何上游转发头；
+#   2. 在公网边缘显式覆写 X-Forwarded-For 为直连对端 IP（{remote_host}）并删除伪造的 X-Real-IP；
+#   3. 本地联调默认使用 :80（无需域名与公网 TLS）；公网部署时通过 .env 设置 CADDY_SITE_ADDRESS=api.example.com。
+{
+	servers {
+		trusted_proxies static
+	}
+}
+
+{$CADDY_SITE_ADDRESS::80} {
+	reverse_proxy api:8000 {
+		header_up X-Forwarded-For {remote_host}
+		header_up -X-Real-IP
+	}
+}

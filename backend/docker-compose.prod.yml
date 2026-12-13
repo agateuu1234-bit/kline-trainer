@@ -1,0 +1,165 @@
+# backend/docker-compose.prod.yml —— 公网生产多租户部署模板（Spec §7.3）
+#
+# ⚠️ 声明：本文件仅供 P0-4 按正式审批流程上线参考，不构成任何云资源采购或真实生产部署授权。
+#
+# 安全与供应链边界：
+#   - 显式项目名 kline-trainer-prod（无 version: 键）；
+#   - 拉取型镜像全部固定版本 tag + 多架构 @sha256: digest（经 docker buildx imagetools inspect 实测）：
+#     - postgres:15.12: sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c
+#     - caddy:2.9.1-alpine: sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0
+#     - coollabsio/minio:RELEASE.2025-04-22T22-12-26Z: sha256:a4938f37f1be1841b8e7b627ad0207b265345fd0d063e42d7410c78af0e63e68
+#       （注：官方 minio/minio 已自 Docker Hub 下线，采用经多架构 index 校验的不可变 RELEASE 镜像）
+#   - db / api / scheduler 仅挂于 internal 网络且零宿主 ports 暴露；仅 caddy 开放 80/443；
+#   - api 与 scheduler 硬编码 fail-closed 严格模式，禁止被 .env 降级为 legacy_compat 或关闭限流/HTTPS；
+#   - api 显式以单 worker（--workers 1）启动以匹配单进程内存滑动窗口限流器。
+name: kline-trainer-prod
+
+networks:
+  public:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24
+
+services:
+  db:
+    image: postgres:15.12@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER 未设或为空 —— 必须配置 PostgreSQL 用户名}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未设或为空 —— 必须配置高强度 PostgreSQL 密码}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB 未设或为空 —— 必须配置 PostgreSQL 数据库名}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - internal
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL 未设或为空 —— 生产环境必须配置 PostgreSQL DSN}
+      # ── 硬编码安全围栏：禁止通过 .env 降级 ──
+      AUTH_MODE: "strict"
+      LEGACY_COMPAT_ACKNOWLEDGED: "false"
+      ALLOW_LEGACY_GET_META: "false"
+      ALLOW_LEGACY_LEASELESS_DOWNLOAD: "false"
+      STORAGE_BACKEND: "s3"
+      S3_ALLOW_INSECURE_HTTP: "false"
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_TRUSTED_PROXIES: "172.30.240.0/24"
+      # ── 租户与 JWT 校验 ──
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-anonymous_default}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET 未设或为空 —— strict 模式强制要求 >= 32 字节密钥}
+      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-}
+      AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-}
+      AUTH_JWT_LEEWAY_SECONDS: ${AUTH_JWT_LEEWAY_SECONDS:-30}
+      # ── S3 只读预签名对象存储 ──
+      TRAINING_SET_CACHE_POLICY: ${TRAINING_SET_CACHE_POLICY:-standard-v1}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:?S3_ENDPOINT_URL 未设或为空 —— 生产环境必须配置 HTTPS 对象存储端点}
+      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET 未设或为空 —— 生产环境必须配置私有存储桶名}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID 未设或为空 —— 生产环境必须配置只读 S3 AccessKey}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY 未设或为空 —— 生产环境必须配置只读 S3 SecretKey}
+      S3_ADDRESSING_STYLE: ${S3_ADDRESSING_STYLE:-path}
+      S3_KEY_PREFIX: ${S3_KEY_PREFIX:-}
+      S3_PRESIGN_TTL_SECONDS: ${S3_PRESIGN_TTL_SECONDS:-300}
+      # ── 单进程有界限流参数 ──
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      RATE_LIMIT_IP_MAX_REQUESTS: ${RATE_LIMIT_IP_MAX_REQUESTS:-120}
+      RATE_LIMIT_USER_MAX_REQUESTS: ${RATE_LIMIT_USER_MAX_REQUESTS:-60}
+      MAX_RATE_LIMIT_BUCKETS: ${MAX_RATE_LIMIT_BUCKETS:-10000}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - internal
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.scheduler_main"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL 未设或为空 —— scheduler 必须配置 PostgreSQL DSN}
+      # ── S3 模式强制仅运行过期租约回收（不依赖 TRAINING_SETS_DIR、不产题） ──
+      STORAGE_BACKEND: "s3"
+      SCHEDULER_MODE: "reclaim_only"
+      LEASE_RECLAIM_INTERVAL_SECONDS: ${LEASE_RECLAIM_INTERVAL_SECONDS:-60}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2.9.1-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-:80}
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - public
+      - internal
+
+  # 可选本地 S3 联调对象存储（仅用于本地零云花费联调，严禁暴露到公网端口）
+  minio:
+    image: coollabsio/minio:RELEASE.2025-04-22T22-12-26Z@sha256:a4938f37f1be1841b8e7b627ad0207b265345fd0d063e42d7410c78af0e63e68
+    profiles:
+      - local-s3
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf \"GET /minio/health/live HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && head -n 1 <&3 | grep -q \"200 OK\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - public
+      - internal
+
+volumes:
+  pgdata_prod:
+  caddy_data:
+  caddy_config:
+  minio_data:
