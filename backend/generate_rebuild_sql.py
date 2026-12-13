@@ -1191,7 +1191,12 @@ def _verify_expected_temp_table(
 
 
 def _rel_label_or_none(rv, *, allowed_base_schema: str | None) -> str | None:
-    if rv is None or rv.__class__.__name__ != "RangeVar" or not getattr(rv, "inh", True):
+    if (
+        rv is None
+        or rv.__class__.__name__ != "RangeVar"
+        or not getattr(rv, "inh", True)
+        or getattr(rv, "alias", None) is not None
+    ):
         return None
     schema = getattr(rv, "schemaname", None)
     if allowed_base_schema is not None and rv.relname == "training_sets":

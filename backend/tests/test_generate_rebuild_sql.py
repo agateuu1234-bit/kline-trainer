@@ -1851,6 +1851,15 @@ def test_verify_generated_sql_rejects_p15_except_all_limit_offset_and_target_spo
             "SELECT stock_name AS stock_code, stock_name,",
             1,
         ),
+        # 7. Relation alias or column alias list swapping columns in EXCEPT ALL
+        extra_block.replace(
+            "FROM public.training_sets\n",
+            "FROM public.training_sets AS t(stock_code, stock_name, end_datetime, start_datetime, schema_version, file_path, content_hash)\n",
+        ),
+        extra_block.replace(
+            "FROM public.training_sets\n",
+            "FROM public.training_sets AS t\n",
+        ),
     ]
 
     for idx, mut_block in enumerate(mutations, start=1):
@@ -1859,7 +1868,7 @@ def test_verify_generated_sql_rejects_p15_except_all_limit_offset_and_target_spo
         with pytest.raises(r.RebuildMismatch, match=r".+"):
             gsql.verify_generated_sql(mut_sql, kind="p15", expected_new=new_rows)
 
-    # Also test q_missing outer OFFSET 1 and inner LIMIT 0
+    # Also test q_missing outer OFFSET 1, inner LIMIT 0, and column alias list
     missing_block = (
         "    SELECT count(*) INTO n_missing FROM (\n"
         "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
@@ -1873,6 +1882,10 @@ def test_verify_generated_sql_rejects_p15_except_all_limit_offset_and_target_spo
     for bad_missing in (
         missing_block.replace(") AS x;", ") AS d OFFSET 1;"),
         missing_block.replace("FROM public.training_sets\n", "FROM public.training_sets LIMIT 0\n"),
+        missing_block.replace(
+            "FROM public.training_sets\n",
+            "FROM public.training_sets AS t(stock_code, stock_name, end_datetime, start_datetime, schema_version, file_path, content_hash)\n",
+        ),
     ):
         with pytest.raises(r.RebuildMismatch):
             gsql.verify_generated_sql(

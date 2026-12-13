@@ -102,6 +102,8 @@
              rows = await conn.fetch("SELECT id, file_path FROM public.training_sets ORDER BY id")
          finally:
              await conn.close()
+         if not rows:
+             raise SystemExit("EMPTY_CATALOG: public.training_sets has 0 rows; run §3.2 audit after Catalog-Second import")
          s3 = boto3.client(
              "s3",
              endpoint_url=os.environ["S3_ENDPOINT_URL"],
@@ -133,6 +135,7 @@
                      raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: status={status} code={code}") from exc
              except (BotoCoreError, Exception) as exc:
                  raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: {type(exc).__name__}: {exc}") from exc
+         print(f"AUDITED_ROWS={len(rows)}")
          print("MISSING_OBJECTS:", missing)
 
      asyncio.run(audit())
@@ -224,9 +227,14 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
 
 ### 路径 A（全新云端建库）
 
-1. **准备生产 `.env` 并预检渲染配置**：
+1. **准备生产 `.env`、预检渲染配置并导出环境变量**：
    - 填写 `POSTGRES_*`、`DATABASE_URL`、`AUTH_JWT_SECRET`（≥32 字节强随机值）、`S3_*`、`CADDY_SITE_ADDRESS`；
-   - 执行 `docker compose -f backend/docker-compose.prod.yml config --quiet` 确认无缺失/报错（`AUTH_MODE` 将自动锁定为 `strict`）。
+   - 执行 `docker compose -f backend/docker-compose.prod.yml config --quiet` 确认无缺失/报错（`AUTH_MODE` 将自动锁定为 `strict`）；
+   - 加载 `.env` 并确认 `POSTGRES_USER`、`POSTGRES_DB` 非空：
+     ```bash
+     set -a && source backend/.env && set +a
+     test -n "${POSTGRES_USER:-}" && test -n "${POSTGRES_DB:-}"
+     ```
 2. **启动目标 `db` 并初始化 Schema**：
    ```bash
    docker compose -f backend/docker-compose.prod.yml up -d --wait db
@@ -236,29 +244,42 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
    ```bash
    docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
    ```
-4. **Object-First 上传、§3.2 对账与目录导入**：将 `.zip` 训练包上传至私有 S3 桶并运行第 3.2 节对账脚本确认零缺包，再执行目录导入写入 `public.training_sets`。
-5. **启动 `api`、`scheduler`、`caddy` 并验收**：
+4. **Object-First 上传与导入前清单核验**：上传待发布 `.zip` 至私有桶 `<S3_KEY_PREFIX><file_path>`，并针对**待导入清单中的每个对象键**核验对象存在性、`ContentLength` 与校验和（严禁在空表状态执行第 3.2 节脚本替代导入前核验）。
+5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，再运行第 3.2 节对账脚本确认已落库目录行数 `> 0`（输出 `AUDITED_ROWS=<N>`）且与 S3 私有桶零缺包（`MISSING_OBJECTS: []`）。
+6. **启动 `api`、`scheduler`、`caddy` 并验收**：
    - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本。
 
-### 路径 B（旧 NAS 迁移到目标 `pgdata_prod` / 外部托管 PG）
+### 路径 B（旧 NAS 迁移到本模板内置 `db` / `pgdata_prod` 卷）
 
 1. **停服旧服务**：停止 NAS 上旧版 `api` 与旧版 `b4-scheduler`（确认无残留写入）。
 2. **备份数据库**：使用 `pg_dump` 完成全库备份并校验备份可读。
-3. **核对遗留租户标识**：确认现网 `DEFAULT_TENANT_ID`（默认 `anonymous_default`）；若为自定义值（如 `nas_legacy_01`），记录并在生产 `.env`、下一步迁移及未来任何 `0007/rollback.sql` 中使用完全相同的 `kline.legacy_tenant`。
-4. **启动目标 `db` 并恢复备份**：
-   - 若使用编排内置 `pgdata_prod` 卷，先准备 `.env` 并执行 `docker compose -f backend/docker-compose.prod.yml up -d --wait db`，再将备份恢复至该 `db`（`pgdata_prod`）；若使用外部托管 PG，先确认目标实例健康并恢复备份。
-5. **执行 `0007` 迁移与 `P6b` 结构门禁（`81/81 PASS`）**（若尚未处于 `0007` 终态；对容器内 `db` 经 `docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < ...` 执行）：
+3. **核对遗留租户标识**：确认现网 `DEFAULT_TENANT_ID`（默认 `anonymous_default`）；若为自定义值（如 `nas_legacy_01`），记录并在生产 `backend/.env`、下一步迁移及未来任何 `0007/rollback.sql` 中使用完全相同的 `kline.legacy_tenant`。
+4. **准备生产 `backend/.env`、校验渲染配置并显式导出环境变量**：
+   - 核验 `POSTGRES_*`、`DATABASE_URL`、`AUTH_JWT_SECRET`（≥32 字节强随机值）、`S3_*`、`CADDY_SITE_ADDRESS` 与 `DEFAULT_TENANT_ID`（须与现网一致）；
+   - 在启动 `db` 前先执行 `docker compose -f backend/docker-compose.prod.yml config --quiet` 确认无缺失/报错（`AUTH_MODE` 将自动锁定为 `strict`）；
+   - 在当前 Shell 显式加载 `.env`、校验非空 `POSTGRES_USER` / `POSTGRES_DB` 并绑定 `LEGACY_TENANT`：
+     ```bash
+     set -a && source backend/.env && set +a
+     test -n "${POSTGRES_USER:-}" && test -n "${POSTGRES_DB:-}"
+     LEGACY_TENANT="${DEFAULT_TENANT_ID:-anonymous_default}"
+     ```
+5. **启动内置 `db`（`pgdata_prod` 卷）并恢复备份**：
    ```bash
-   PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" \
-     psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql
-   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
+   docker compose -f backend/docker-compose.prod.yml up -d --wait db
+   docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < backup.sql
    ```
-6. **全量校验对象存储一致性（Object-First）**：将既有 `.zip` 训练包上传至私有 S3 桶并运行第 3.2 节对账脚本确认零缺包。
-7. **准备生产 `.env` 并预检渲染配置**：
-   - 核验 `POSTGRES_*`、`DATABASE_URL`、`AUTH_JWT_SECRET`、`S3_*`、`CADDY_SITE_ADDRESS` 与 `DEFAULT_TENANT_ID`（须与第 5 步 `kline.legacy_tenant` 一致）；
-   - 执行 `docker compose -f backend/docker-compose.prod.yml config --quiet` 确认无缺失/报错（`AUTH_MODE` 将自动锁定为 `strict`）。
+6. **在内置 `db` 容器内执行 `0007` 迁移、`P6b` 结构门禁（`81/81 PASS`）并核验租户归属**：
+   ```bash
+   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${LEGACY_TENANT}" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql
+   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
+   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT DISTINCT user_id FROM public.user_training_sets ORDER BY user_id;"
+   ```
+   - 立即确认 `SELECT DISTINCT user_id FROM public.user_training_sets;` 结果与 `${LEGACY_TENANT}` 一致（无误落入 `anonymous_default` 或其他意外租户行）。
+7. **全量校验对象存储一致性（Object-First）**：将既有 `.zip` 训练包上传至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`，并运行第 3.2 节对账脚本确认 `AUDITED_ROWS=<N>`（`> 0`）且 `MISSING_OBJECTS: []`。
 8. **启动 `api`、`scheduler`、`caddy` 并验收**：
    - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本；
    - **客户端兼容性提示**：旧版无登录 iOS App（`1.19`）仅兼容内网 `legacy_compat`，切换至公网 `strict` 后须配合 P0-3 认证版客户端接入。
+
+> **架构拓扑范围说明**：[`backend/docker-compose.prod.yml`](./docker-compose.prod.yml) 将 `api`、`scheduler` 与内置 `db` 隔离于 `internal: true` 网络且显式配置 `depends_on: db: condition: service_healthy`，因此上述路径 A / 路径 B 仅适用于该内置 `db`（`pgdata_prod`）模板拓扑。若 P0-4 采用外部托管 PostgreSQL（RDS / 托管 DB），运维必须另行编写独立的 Compose override 文件以移除内置 `db` 服务及依赖，并为 `api` / `scheduler` 挂载具备私有/VPC 出站可达性的网络，严禁直接运行此内置 `db` 模板。

@@ -1035,7 +1035,8 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 **三行回环只读下载烟测（仅在真实 3 行均存在于 `training_sets` 时执行，且不修改租约状态）**：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_before.txt && [ "$(wc -l < /tmp/smoke_before.txt)" -eq 3 ] && echo SMOKE_BEFORE_3_OK && \
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT user_id, training_set_id, status, lease_id, leased_at, lease_expires_at, completed_at FROM public.user_training_sets ORDER BY user_id, training_set_id;'" > /tmp/smoke_uts_before.txt && echo SMOKE_UTS_BEFORE_OK
 ```
 
 对 `/tmp/smoke_before.txt` 中的**全部 3 个 `id`** 在 NAS 回环逐一调用 `GET http://127.0.0.1:8010/training-set/{id}/download`，校验 HTTP `200`、`Content-Type: application/zip`、`Content-MD5` 与下载字节 CRC32 均与库内 `content_hash` 完全一致：
@@ -1071,10 +1072,12 @@ print(\"LOOPBACK_3ROW_DOWNLOAD_OK\")
 PY"
 ```
 
-烟测后再次只读导出同一 8 列快照并与 `/tmp/smoke_before.txt` 逐字节比对（必须前后 `id` 集合与全部 8 列逐字段一致，任一差异即中止）：
+烟测后再次只读导出同一 `public.training_sets` 8 列快照与 `public.user_training_sets` 权威租约快照并逐字节比对（必须两表前后逐行逐字段全等，任一差异即中止；双哨兵 `SMOKE_8COL_INVARIANT_OK` 与 `SMOKE_UTS_INVARIANT_OK` 均通过后再清理 4 个 `/tmp/smoke_*.txt` 临时文件）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_after.txt && diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt && echo SMOKE_8COL_INVARIANT_OK && rm -f /tmp/smoke_before.txt /tmp/smoke_after.txt
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at FROM public.training_sets ORDER BY id;'" > /tmp/smoke_after.txt && diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt && echo SMOKE_8COL_INVARIANT_OK && \
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c 'SELECT user_id, training_set_id, status, lease_id, leased_at, lease_expires_at, completed_at FROM public.user_training_sets ORDER BY user_id, training_set_id;'" > /tmp/smoke_uts_after.txt && diff -u /tmp/smoke_uts_before.txt /tmp/smoke_uts_after.txt && echo SMOKE_UTS_INVARIANT_OK && \
+rm -f /tmp/smoke_before.txt /tmp/smoke_after.txt /tmp/smoke_uts_before.txt /tmp/smoke_uts_after.txt
 ```
 
 ---
@@ -1182,7 +1185,7 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 - ✅ 通过：打印 `P11 GATE PASS: 恰好 3 行、逐字段与期望吻合、全部 unsent`，随后列出 3 行，`content_hash` 依次是 `d05c7a27` / `3ed63584` / `3b487658`（注：仅全新空表建库在 P10 清理后运行 P11；已有生产卷按 P6 `0006/triage.sql → 0005 → p11c → 0006 → 0007` 迁移并于 P8 完成 3 行只读下载烟测，跳过 P9–P11 直接进 P11b）
 - ❌ 非零退出：**停止**（表非空时它会拒绝插入，不会往已有内容上叠加）
 
-⛔ **全新空卷 / F2 / F3 必做后置门**：`P11 GATE PASS` 之后、进入 `P11b` / `P12` 之前，**必须立即执行 P8 节定义的那套「三行回环只读下载烟测」**（`LOOPBACK_3ROW_DOWNLOAD_OK` + `SMOKE_8COL_INVARIANT_OK`），严禁空表跳测后直接开对外端点！
+⛔ **全新空卷 / F2 / F3 必做后置门**：`P11 GATE PASS` 之后、进入 `P11b` / `P12` 之前，**必须立即执行 P8 节定义的那套「三行回环只读下载烟测」**（`LOOPBACK_3ROW_DOWNLOAD_OK` + `SMOKE_8COL_INVARIANT_OK` + `SMOKE_UTS_INVARIANT_OK`），严禁空表跳测后直接开对外端点！
 
 > ⚠️ 判据是**完整七元组双向比对**（股票代码 / 名称 / 起止时间 / schema 版本 / 文件路径 / 指纹），不是「3 行 + 路径前缀对」。理由见 P15 那一节 —— 指纹只有 8 位且表上没有唯一约束，单靠它认不出身份。
 >
@@ -1223,7 +1226,7 @@ print('GATE', 'PASS' if not bad else 'FAIL')
 ⛔ **每次打开或重新打开 `P12` 之前，必须逐项满足以下全部硬前置门控（缺一严禁执行 `open`）**：
 
 1. **切片二与 E2E 就绪**：轨道 D 切片二已部署 **且** 共用 fixture 端到端测试已通过；
-2. **回环 3 行只读下载烟测已通过**：`/health == {"status":"ok","repository":"asyncpg"}`、`LOOPBACK_3ROW_DOWNLOAD_OK`（3 个 `id` 均返回 `200`/`application/zip`/`Content-MD5`/CRC32 吻合）与 `SMOKE_8COL_INVARIANT_OK`（烟测前后 `id` 集合与 8 列全等）全部已验；
+2. **回环 3 行只读下载烟测已通过**：`/health == {"status":"ok","repository":"asyncpg"}`、`LOOPBACK_3ROW_DOWNLOAD_OK`（3 个 `id` 均返回 `200`/`application/zip`/`Content-MD5`/CRC32 吻合）、`SMOKE_8COL_INVARIANT_OK`（`public.training_sets` 烟测前后 `id` 集合与 8 列全等）与 `SMOKE_UTS_INVARIANT_OK`（`public.user_training_sets` 权威租约快照烟测前后全等）全部已验；
 3. **当场重跑 `P11b`**：每次打开或重新打开 `P12` 前，**必须当场重新执行 `## P11b`（`tailscale status --json` peer 检查）并取得当前 `GATE PASS`**（不可沿用历史结果）；
 4. **库存精确 3 行且全部可租约门控**：每次打开或重新打开 `P12` 前，查实总行数与当前可租约行数**同时精确等于 `3`**（若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 

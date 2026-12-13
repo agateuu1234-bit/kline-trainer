@@ -997,12 +997,91 @@ def _extract_runbook_p12_and_p14_sql() -> tuple[str, str]:
     return _extract_psql_c(p12_m.group(0)), _extract_psql_c(p14_m.group(0))
 
 
-def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
+def _extract_runbook_p8_snapshot_sqls() -> tuple[str, str]:
+    import re
+    import shlex
+
+    text = (REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-deployment.md").read_text(
+        encoding="utf-8"
+    )
+    p8_m = re.search(r"## P8 ·[\s\S]*?(?=\n## P9 ·)", text)
+    assert p8_m
+    p8_text = p8_m.group(0)
+
+    def _extract_from_block(marker_a: str, marker_b: str) -> tuple[str, str]:
+        for block in re.findall(r"```\n(.*?)\n```", p8_text, re.DOTALL):
+            if marker_a not in block or marker_b not in block:
+                continue
+            ts_sql: str | None = None
+            uts_sql: str | None = None
+            for tok in shlex.split(block):
+                if "psql" not in tok or "docker compose" not in tok:
+                    continue
+                inner_tokens = shlex.split(tok)
+                for idx, itok in enumerate(inner_tokens):
+                    if itok == "-c" and idx + 1 < len(inner_tokens):
+                        sql = inner_tokens[idx + 1]
+                        if "FROM public.training_sets" in sql:
+                            ts_sql = sql
+                        elif "FROM public.user_training_sets" in sql:
+                            uts_sql = sql
+            if ts_sql and uts_sql:
+                return ts_sql, uts_sql
+        raise AssertionError(f"未能从 P8 代码块提取 {marker_a}/{marker_b} 的受控双表快照 SQL")
+
+    pre_sqls = _extract_from_block("SMOKE_BEFORE_3_OK", "SMOKE_UTS_BEFORE_OK")
+    post_sqls = _extract_from_block("SMOKE_8COL_INVARIANT_OK", "SMOKE_UTS_INVARIANT_OK")
+    assert pre_sqls == post_sqls, "P8 烟测前/后两张表的快照 SQL 必须严格一致"
+    return pre_sqls
+
+
+def _build_zip_with_crc32(entry_name: str, payload: bytes, target_crc_hex: str) -> bytes:
+    import io
+    import zipfile
+    import zlib
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(entry_name, payload)
+        zf.comment = b"\x00\x00\x00\x00"
+    prefix = buf.getvalue()[:-4]
+    target_crc = int(target_crc_hex, 16)
+
+    tbl = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ 0xEDB88320 if (c & 1) else (c >> 1)
+        tbl.append(c)
+    inv_top = {tbl[i] >> 24: i for i in range(256)}
+
+    cur = target_crc ^ 0xFFFFFFFF
+    idxs: list[int] = []
+    for _ in range(4):
+        idx = inv_top[cur >> 24]
+        idxs.append(idx)
+        cur = ((cur ^ tbl[idx]) << 8) & 0xFFFFFFFF
+
+    patch = bytearray()
+    c = zlib.crc32(prefix) ^ 0xFFFFFFFF
+    for idx in reversed(idxs):
+        b = (c & 0xFF) ^ idx
+        patch.append(b)
+        c = (c >> 8) ^ tbl[idx]
+    out = prefix + bytes(patch)
+    assert f"{zlib.crc32(out) & 0xffffffff:08x}" == target_crc_hex
+    return out
+
+
+def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths(tmp_path: Path) -> None:
     """Live PG 演练 NAS 0007 两条验收路径（定制 DEFAULT_TENANT_ID='nas_legacy_01'）：
-    1. 新卷路径：P9(GET meta + POST confirm) -> P10(清父子表) -> P11 -> P12(3,3) -> 抽确认3行 -> P14 G3(3 sent) & P12(3,0) -> P15 -> P12(3,3)
-    2. 已有卷路径：0006 -> 0007/forward.sql -> P12 & P14 真实跟踪 user_training_sets（与冻结 training_sets.status 分叉）-> P15 -> P12(3,3)
+    1. 新卷路径：P9(GET meta + POST confirm) -> P10(清父子表) -> P11 -> P8 3行只读下载烟测(双表快照不变) -> P12(3,3) -> 抽确认3行 -> P14 G3(3 sent) & P12(3,0) -> P15 -> P12(3,3)
+    2. 已有卷路径：0006 -> 0007/forward.sql -> P8 3行只读下载烟测(双表快照不变) -> P12 & P14 真实跟踪 user_training_sets（与冻结 training_sets.status 分叉）-> P15 -> P12(3,3)
     """
     _require_pilot_pg_reachable()
+    import base64
+    import hashlib
+    import zlib
     from datetime import datetime, timedelta, timezone
 
     import httpx
@@ -1013,6 +1092,7 @@ def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
     from app.main import app
 
     custom_tenant = "nas_legacy_01"
+    p8_ts_sql, p8_uts_sql = _extract_runbook_p8_snapshot_sqls()
     p12_sql, p14_g3_sql = _extract_runbook_p12_and_p14_sql()
     p10_path = REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql"
     p11_path = REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql"
@@ -1023,6 +1103,50 @@ def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
     rollback_0007_sql = (
         REPO_ROOT / "backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"
     ).read_text(encoding="utf-8")
+
+    zip_dir = tmp_path / "training-sets"
+    zip_dir.mkdir()
+    for fname, crc_hex in (
+        ("000001.SZ_1756656000.zip", "d05c7a27"),
+        ("600519.SH_1762099200.zip", "3ed63584"),
+        ("000001.SZ_1762099200.zip", "3b487658"),
+    ):
+        (zip_dir / fname).write_bytes(
+            _build_zip_with_crc32("kline.db", f"payload-{fname}".encode("utf-8"), crc_hex)
+        )
+
+    def _p8_snapshot(db_name: str, sql_cmd: str) -> str:
+        res = _run_pilot_psql(db_name, sql_cmd=sql_cmd, tuples_only=True)
+        assert res.returncode == 0, res.stderr
+        return res.stdout
+
+    async def _verify_p8_readonly_download_smoke(
+        db_name: str, client: httpx.AsyncClient, *, expect_uts_nonempty: bool
+    ) -> None:
+        ts_before = _p8_snapshot(db_name, p8_ts_sql)
+        uts_before = _p8_snapshot(db_name, p8_uts_sql)
+        ts_lines = ts_before.splitlines()
+        assert len(ts_lines) == 3, ts_before
+        if expect_uts_nonempty:
+            assert len(uts_before.splitlines()) >= 1
+        else:
+            assert uts_before == ""
+
+        for line in ts_lines:
+            parts = line.split("|")
+            tid, want_crc = int(parts[0]), parts[3]
+            dl = await client.get(f"/training-set/{tid}/download")
+            assert dl.status_code == 200, f"P8 download failed id={tid}: {dl.text}"
+            assert dl.headers.get("content-type", "").startswith("application/zip")
+            got_crc = f"{zlib.crc32(dl.content) & 0xffffffff:08x}"
+            assert got_crc == want_crc, f"CRC mismatch id={tid}: {got_crc} != {want_crc}"
+            want_md5 = base64.b64encode(hashlib.md5(dl.content).digest()).decode("ascii")
+            assert dl.headers.get("content-md5") == want_md5
+
+        ts_after = _p8_snapshot(db_name, p8_ts_sql)
+        uts_after = _p8_snapshot(db_name, p8_uts_sql)
+        assert ts_after == ts_before
+        assert uts_after == uts_before
 
     def _p12_counts(db_name: str) -> tuple[int, int]:
         res = _run_pilot_psql(
@@ -1068,10 +1192,12 @@ def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
                 allow_legacy_leaseless_download=True,
                 default_tenant_id=custom_tenant,
                 storage_backend="local",
+                training_sets_dir=str(zip_dir),
                 rate_limit_enabled=False,
             )
             app.dependency_overrides[routes.get_repository] = lambda: repo
             app.dependency_overrides[routes.get_settings] = lambda: settings
+            app.dependency_overrides[routes.get_training_sets_dir] = lambda: str(zip_dir)
             app.dependency_overrides[routes.get_rate_limiter] = lambda: None
             try:
                 transport = httpx.ASGITransport(app=app)
@@ -1108,10 +1234,13 @@ def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
                         assert await chk.fetchval("SELECT count(*) FROM public.training_sets") == 0
                         assert await chk.fetchval("SELECT count(*) FROM public.user_training_sets") == 0
 
-                    # Insert 3 canonical rows via P11 -> P12 reports (3, 3)
+                    # Insert 3 canonical rows via P11 -> P8 3-row read-only smoke -> P12 reports (3, 3)
                     p11_res = _run_pilot_psql(db_name, sql_file=p11_path)
                     assert p11_res.returncode == 0, p11_res.stderr
                     assert "P11 GATE PASS" in (p11_res.stdout + p11_res.stderr)
+                    await _verify_p8_readonly_download_smoke(
+                        db_name, client, expect_uts_nonempty=False
+                    )
                     assert _p12_counts(db_name) == (3, 3)
 
                     # API leases & confirms all 3
@@ -1198,16 +1327,23 @@ def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
                 allow_legacy_leaseless_download=True,
                 default_tenant_id=custom_tenant,
                 storage_backend="local",
+                training_sets_dir=str(zip_dir),
                 rate_limit_enabled=False,
             )
             app.dependency_overrides[routes.get_repository] = lambda: repo
             app.dependency_overrides[routes.get_settings] = lambda: settings
+            app.dependency_overrides[routes.get_training_sets_dir] = lambda: str(zip_dir)
             app.dependency_overrides[routes.get_rate_limiter] = lambda: None
             try:
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(
                     transport=transport, base_url="http://testserver"
                 ) as client:
+                    # P8 3-row read-only smoke right after 0007/forward.sql: both tables unchanged
+                    await _verify_p8_readonly_download_smoke(
+                        db_name, client, expect_uts_nonempty=True
+                    )
+
                     # Confirm row 2 (frozen training_sets.status stays 'reserved') & lease row 3 (frozen stays 'unsent')
                     cf_2 = await client.post(
                         f"/training-set/{id_res}/confirm",

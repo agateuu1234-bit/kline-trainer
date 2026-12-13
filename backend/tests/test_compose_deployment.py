@@ -488,45 +488,137 @@ def test_deploy_cloud_python_snippets_parse_cleanly_and_have_no_headobject_iam()
     assert "raise SystemExit" in audit_snippet
 
 
-def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_paths():
-    """DEPLOY_CLOUD.md §3.2 须兼容 404/403 缺包语义，§7 须在起 api/scheduler 前覆盖路径 A/B 目标库建库与迁移。"""
+def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_paths(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """DEPLOY_CLOUD.md §3.2 须兼容 404/403 缺包语义与空目录 fail-closed，§7 须在起 api/scheduler 前覆盖路径 A/B 顺序、.env 导出与内置 db 拓扑边界。"""
+    import asyncio
     import re
+    import sys
+    import textwrap
+    import types
 
     deploy_md = BACKEND_DIR / "DEPLOY_CLOUD.md"
     text = deploy_md.read_text(encoding="utf-8")
+    assert 'psql "$DATABASE_URL"' not in text, "DEPLOY_CLOUD.md 禁止出现裸 psql \"$DATABASE_URL\" 参数"
 
     sec32 = re.search(r"### 3\.2 [\s\S]*?(?=\n---|\n## 4\.)", text)
     assert sec32, "DEPLOY_CLOUD.md 缺少 §3.2 章节"
     s32_text = sec32.group(0)
     assert "404 NoSuchKey" in s32_text
     assert "403 AccessDenied" in s32_text and "s3:ListBucket" in s32_text
+    assert "EMPTY_CATALOG" in s32_text
+    assert "AUDITED_ROWS=" in s32_text
+
+    # 运行 §3.2 离线对账脚本，验证空目录（0 行）必抛 SystemExit(EMPTY_CATALOG) 且非空输出 AUDITED_ROWS=<N>
+    snippet_m = re.search(r"python3 -c '\n(.*?)\n[ \t]*'", s32_text, re.DOTALL)
+    assert snippet_m, "§3.2 缺少内联 python3 对账脚本"
+    audit_src = textwrap.dedent(snippet_m.group(1))
+
+    class _FakeConn:
+        def __init__(self, rows):
+            self._rows = rows
+
+        async def fetch(self, _sql):
+            return self._rows
+
+        async def close(self):
+            return None
+
+    fake_rows_ref: dict[str, list[dict[str, object]]] = {"rows": []}
+
+    async def _fake_connect(_dsn):
+        return _FakeConn(fake_rows_ref["rows"])
+
+    monkeypatch.setitem(sys.modules, "asyncpg", types.SimpleNamespace(connect=_fake_connect))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://kline:pw@db:5432/kline_trainer")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.example.com")
+    monkeypatch.setenv("ADMIN_S3_ACCESS_KEY_ID", "AKIA_ADMIN")
+    monkeypatch.setenv("ADMIN_S3_SECRET_ACCESS_KEY", "SECRET_ADMIN")
+    monkeypatch.setenv("S3_BUCKET", "kline-prod-sets")
+
+    with pytest.raises(SystemExit, match="EMPTY_CATALOG"):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-empty", "exec"), {"__name__": "__main__"})
+
+    class _FakeS3:
+        def head_object(self, *, Bucket, Key):
+            return {"ContentLength": 123}
+
+    import boto3
+    import io
+    from contextlib import redirect_stdout
+
+    monkeypatch.setattr(boto3, "client", lambda *a, **kw: _FakeS3())
+    fake_rows_ref["rows"] = [{"id": 1, "file_path": "000001.SZ_1756656000.zip"}]
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-nonempty", "exec"), {"__name__": "__main__"})
+    assert "AUDITED_ROWS=1" in buf.getvalue()
+    assert "MISSING_OBJECTS: []" in buf.getvalue()
 
     sec7 = re.search(r"## 7\. [\s\S]*\Z", text)
     assert sec7, "DEPLOY_CLOUD.md 缺少 §7 Cutover Checklist 章节"
     s7_text = sec7.group(0)
 
-    # 路径 A（全新云端建库）必须在启动 api/scheduler 前初始化目标 db 与 P6b
+    # 路径 A（全新云端建库）必须在启动 api/scheduler 前初始化目标 db 与 P6b，且严格先导库再跑 §3.2
     assert "路径 A" in s7_text and "backend/sql/schema.sql" in s7_text
     assert "up -d --wait db" in s7_text
     assert "docker compose -f backend/docker-compose.prod.yml exec -T db psql" in s7_text
 
-    # 路径 B（旧 NAS 迁移到目标 pgdata_prod / 外部托管 PG）
+    # 路径 B（仅适用本模板内置 db / pgdata_prod 卷）
     assert "路径 B" in s7_text and "pgdata_prod" in s7_text
     assert "pg_dump" in s7_text
-    assert "0007/forward.sql" in s7_text or "0007_multi_tenant_user_training_sets/forward.sql" in s7_text
-    assert "kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" in s7_text
+    assert "0007_multi_tenant_user_training_sets/forward.sql" in s7_text
     assert "81/81" in s7_text
     assert "docker compose -f backend/docker-compose.prod.yml config --quiet" in s7_text
 
-    # 顺序校验：路径 A 与路径 B 各自的 schema/0007 与 P6b 均须先于各自启动 api/scheduler
+    # 顺序与拓扑校验
     path_a_m = re.search(r"### 路径 A[\s\S]*?(?=\n### 路径 B)", s7_text)
     path_b_m = re.search(r"### 路径 B[\s\S]*\Z", s7_text)
     assert path_a_m and path_b_m
     path_a = path_a_m.group(0)
     path_b = path_b_m.group(0)
-    assert path_a.find("backend/sql/schema.sql") < path_a.find("P6b") < path_a.find("up -d api scheduler caddy")
-    assert path_b.find("0007_multi_tenant_user_training_sets/forward.sql") < path_b.find("up -d api scheduler caddy")
-    assert path_b.find("docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql") < path_b.find("up -d api scheduler caddy")
+
+    # 路径 A 必须拆分 Step 4 (Object-First 上传与导入前清单核验，禁止空表跑 §3.2) 与 Step 5 (Catalog-Second 落库后跑 §3.2) -> Step 6 (up -d)
+    assert "严禁在空表状态执行" in path_a and "3.2" in path_a
+    pos_schema = path_a.find("backend/sql/schema.sql")
+    pos_p6b_a = path_a.find("P6b")
+    pos_obj_first = path_a.find("Object-First")
+    pos_cat_second = path_a.find("Catalog-Second")
+    pos_s32_post = path_a.find("第 3.2 节对账脚本", pos_cat_second)
+    pos_up_a = path_a.find("up -d api scheduler caddy")
+    assert -1 not in (pos_schema, pos_p6b_a, pos_obj_first, pos_cat_second, pos_s32_post, pos_up_a)
+    assert pos_schema < pos_p6b_a < pos_obj_first < pos_cat_second < pos_s32_post < pos_up_a
+
+    # 路径 B 必须显式限定内置 db / pgdata_prod 拓扑、加载 .env、绑定 LEGACY_TENANT 进 kline.legacy_tenant、校验 DISTINCT user_id，再起 api/scheduler/caddy
+    path_b_heading = path_b.splitlines()[0]
+    assert "内置" in path_b_heading and "pgdata_prod" in path_b_heading
+    assert "外部托管 PG" not in path_b_heading
+    assert "set -a && source backend/.env && set +a" in path_b
+    assert 'LEGACY_TENANT="${DEFAULT_TENANT_ID:-anonymous_default}"' in path_b
+    assert "POSTGRES_USER" in path_b and "POSTGRES_DB" in path_b
+    assert (
+        'docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${LEGACY_TENANT}" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql'
+        in path_b
+    )
+    assert "SELECT DISTINCT user_id FROM public.user_training_sets" in path_b
+    pos_cfg_b = path_b.find("docker compose -f backend/docker-compose.prod.yml config --quiet")
+    pos_env_b = path_b.find("set -a && source backend/.env && set +a")
+    pos_leg_b = path_b.find('LEGACY_TENANT="${DEFAULT_TENANT_ID:-anonymous_default}"')
+    pos_db_b = path_b.find("up -d --wait db")
+    pos_0007_b = path_b.find("0007_multi_tenant_user_training_sets/forward.sql")
+    pos_p6b_b = path_b.find("docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql")
+    pos_chk_b = path_b.find("SELECT DISTINCT user_id FROM public.user_training_sets")
+    pos_up_b = path_b.find("up -d api scheduler caddy")
+    assert -1 not in (pos_cfg_b, pos_env_b, pos_leg_b, pos_db_b, pos_0007_b, pos_p6b_b, pos_chk_b, pos_up_b)
+    assert pos_cfg_b < pos_db_b < pos_0007_b < pos_p6b_b < pos_chk_b < pos_up_b
+    assert pos_env_b < pos_leg_b < pos_0007_b
+
+    # §7 必须明确说明 docker-compose.prod.yml 为 internal: true + depends_on db，外部托管 PG 须另写 Compose override
+    assert "internal: true" in s7_text
+    assert "depends_on" in s7_text and "service_healthy" in s7_text
+    assert "override" in s7_text and ("RDS" in s7_text or "外部托管 PostgreSQL" in s7_text)
+    assert "VPC" in s7_text or "私有" in s7_text
 
 
 def _write_env_file(path: Path, values: dict[str, str]) -> Path:
