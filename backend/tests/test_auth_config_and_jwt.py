@@ -1,0 +1,509 @@
+# backend/tests/test_auth_config_and_jwt.py
+"""Spec §4.1-4.2 & §7.1-7.3 启动配置、PyJWT 验签与 TenantIdentity 边界单元测试。"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import time
+
+import jwt
+import pytest
+
+from app.auth import AuthError, TenantIdentity, resolve_tenant_identity
+from app.config import AppSettings, ConfigError, load_settings_from_env
+
+VALID_SECRET = "test-jwt-secret-key-at-least-32-bytes-long!"
+OTHER_SECRET = "other-jwt-secret-key-at-least-32-bytes-long!"
+
+
+def _b64url(data: dict) -> str:
+    raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _strict_env(**overrides: str) -> dict[str, str]:
+    env = {
+        "AUTH_MODE": "strict",
+        "AUTH_JWT_SECRET": VALID_SECRET,
+    }
+    env.update(overrides)
+    return env
+
+
+def _compat_env(**overrides: str) -> dict[str, str]:
+    env = {
+        "AUTH_MODE": "legacy_compat",
+        "LEGACY_COMPAT_ACKNOWLEDGED": "true",
+    }
+    env.update(overrides)
+    return env
+
+
+def _s3_env(**overrides: str) -> dict[str, str]:
+    env = _strict_env(
+        STORAGE_BACKEND="s3",
+        S3_BUCKET="kline-private-bucket",
+        S3_ENDPOINT_URL="https://s3.example.com",
+        S3_REGION="us-east-1",
+        S3_ACCESS_KEY_ID="AKIAEXAMPLEKEY",
+        S3_SECRET_ACCESS_KEY="very-secret-s3-access-key-value",
+    )
+    env.update(overrides)
+    return env
+
+
+def _make_hs256_token(
+    payload: dict,
+    *,
+    secret: str = VALID_SECRET,
+) -> str:
+    return jwt.encode(payload, secret, algorithm="HS256")
+
+
+# ── 1. Startup fail-closed configuration checks ───────────────────────────────
+
+
+def test_empty_env_defaults_to_strict_and_fails_without_jwt_secret() -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env({})
+
+
+@pytest.mark.parametrize("bad_mode", ["", "   ", "off", "compat", "disabled", "DEBUG"])
+def test_invalid_auth_mode_fails_closed(bad_mode: str) -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env({"AUTH_MODE": bad_mode, "AUTH_JWT_SECRET": VALID_SECRET})
+
+
+@pytest.mark.parametrize(
+    "ack_value",
+    [None, "", "false", "0", "no", "maybe", "TRUE_ISH"],
+)
+def test_legacy_compat_without_explicit_acknowledgement_fails_closed(
+    ack_value: str | None,
+) -> None:
+    env = {"AUTH_MODE": "legacy_compat"}
+    if ack_value is not None:
+        env["LEGACY_COMPAT_ACKNOWLEDGED"] = ack_value
+    with pytest.raises(ConfigError):
+        load_settings_from_env(env)
+
+
+@pytest.mark.parametrize(
+    "forbidden_flag",
+    [
+        "LEGACY_COMPAT_ACKNOWLEDGED",
+        "ALLOW_LEGACY_GET_META",
+        "ALLOW_LEGACY_LEASELESS_DOWNLOAD",
+    ],
+)
+def test_strict_mode_rejects_any_legacy_compat_flag(forbidden_flag: str) -> None:
+    with pytest.raises((ConfigError, RuntimeError, ValueError)):
+        load_settings_from_env(_strict_env(**{forbidden_flag: "true"}))
+
+
+def test_legacy_compat_defaults_legacy_endpoints_disabled_unless_explicit() -> None:
+    settings = load_settings_from_env(_compat_env())
+    assert settings.auth_mode == "legacy_compat"
+    assert settings.legacy_compat_acknowledged is True
+    assert settings.allow_legacy_get_meta is False
+    assert settings.allow_legacy_leaseless_download is False
+    assert settings.auth_jwt_secret is None
+    assert settings.default_tenant_id == "anonymous_default"
+
+
+def test_legacy_compat_explicit_flags_and_custom_tenant_succeed() -> None:
+    settings = load_settings_from_env(
+        _compat_env(
+            ALLOW_LEGACY_GET_META="true",
+            ALLOW_LEGACY_LEASELESS_DOWNLOAD="true",
+            DEFAULT_TENANT_ID="nas_legacy:01@host-a",
+        )
+    )
+    assert settings.allow_legacy_get_meta is True
+    assert settings.allow_legacy_leaseless_download is True
+    assert settings.default_tenant_id == "nas_legacy:01@host-a"
+
+
+@pytest.mark.parametrize(
+    "weak_secret",
+    [
+        "",
+        "   ",
+        "short-secret-under-32-bytes",
+        "   short-padded   " + " " * 20,
+        "x" * 31,
+        "秘" * 10,  # 30 UTF-8 bytes < 32
+        "changeme",
+        "CHANGEME",
+        "  changeme  ",
+        "secret",
+        "dev-secret",
+        "dev_secret",
+        "password",
+        "placeholder",
+        "test-secret",
+        "default",
+    ],
+)
+def test_short_or_weak_jwt_secret_fails_closed_in_strict_and_compat(
+    weak_secret: str,
+) -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_strict_env(AUTH_JWT_SECRET=weak_secret))
+
+    # Empty string in legacy_compat means unconfigured; non-empty weak secrets must still fail.
+    if weak_secret != "":
+        with pytest.raises(ConfigError):
+            load_settings_from_env(_compat_env(AUTH_JWT_SECRET=weak_secret))
+
+
+def test_multibyte_utf8_jwt_secret_at_least_32_bytes_is_accepted() -> None:
+    # 11 CJK characters = 33 UTF-8 bytes (>= 32)
+    secret_33_bytes = "秘" * 11
+    settings = load_settings_from_env(_strict_env(AUTH_JWT_SECRET=secret_33_bytes))
+    assert settings.auth_jwt_secret == secret_33_bytes
+
+
+@pytest.mark.parametrize("bad_leeway", ["-1", "121", "999", "abc", "1.5", "true", "false"])
+def test_invalid_jwt_leeway_seconds_fails_closed(bad_leeway: str) -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_strict_env(AUTH_JWT_LEEWAY_SECONDS=bad_leeway))
+
+
+def test_bool_jwt_leeway_rejected_on_direct_settings_construction() -> None:
+    with pytest.raises(ConfigError):
+        AppSettings(
+            auth_mode="strict",
+            auth_jwt_secret=VALID_SECRET,
+            auth_jwt_leeway_seconds=True,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("valid_leeway", ["0", "1", "30", "120"])
+def test_valid_jwt_leeway_bounds_accepted(valid_leeway: str) -> None:
+    settings = load_settings_from_env(_strict_env(AUTH_JWT_LEEWAY_SECONDS=valid_leeway))
+    assert settings.auth_jwt_leeway_seconds == int(valid_leeway)
+
+
+@pytest.mark.parametrize(
+    "bad_tenant",
+    ["", "   ", "bad tenant", "bad/tenant", "bad$tenant", "tenant\n", "a" * 129],
+)
+def test_invalid_default_tenant_id_fails_closed(bad_tenant: str) -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_strict_env(DEFAULT_TENANT_ID=bad_tenant))
+
+
+def test_strict_s3_non_loopback_http_fails_closed_without_explicit_flag() -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_s3_env(S3_ENDPOINT_URL="http://minio:9000"))
+
+
+@pytest.mark.parametrize(
+    "loopback_url",
+    ["http://127.0.0.1:9000", "http://localhost:9000", "http://[::1]:9000"],
+)
+def test_strict_s3_loopback_http_allowed_without_insecure_flag(loopback_url: str) -> None:
+    settings = load_settings_from_env(_s3_env(S3_ENDPOINT_URL=loopback_url))
+    assert settings.storage_backend == "s3"
+    assert settings.s3_endpoint_url == loopback_url
+    assert settings.scheduler_mode == "reclaim_only"
+
+
+def test_strict_s3_non_loopback_http_allowed_only_with_explicit_insecure_flag() -> None:
+    settings = load_settings_from_env(
+        _s3_env(S3_ENDPOINT_URL="http://minio:9000", S3_ALLOW_INSECURE_HTTP="true")
+    )
+    assert settings.s3_allow_insecure_http is True
+    assert settings.s3_endpoint_url == "http://minio:9000"
+
+
+def test_s3_missing_required_vars_and_full_scheduler_mode_fail_closed() -> None:
+    for missing_key in (
+        "S3_BUCKET",
+        "S3_ENDPOINT_URL",
+        "S3_REGION",
+        "S3_ACCESS_KEY_ID",
+        "S3_SECRET_ACCESS_KEY",
+    ):
+        env = _s3_env()
+        del env[missing_key]
+        with pytest.raises(ConfigError):
+            load_settings_from_env(env)
+
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_s3_env(SCHEDULER_MODE="full"))
+
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_s3_env(S3_PRESIGN_TTL_SECONDS="29"))
+
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_s3_env(S3_PRESIGN_TTL_SECONDS="901"))
+
+
+def test_rate_limit_and_scheduler_validation_and_trusted_proxy_cidrs() -> None:
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_strict_env(RATE_LIMIT_TRUSTED_PROXIES="10.0.0.1,not-a-cidr"))
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_strict_env(MAX_RATE_LIMIT_BUCKETS="0"))
+    with pytest.raises(ConfigError):
+        load_settings_from_env(_strict_env(LEASE_RECLAIM_INTERVAL_SECONDS="0"))
+
+    settings = load_settings_from_env(
+        _strict_env(
+            RATE_LIMIT_TRUSTED_PROXIES="172.28.0.0/24, 10.0.0.5",
+            TRAINING_SET_CACHE_POLICY="immutable-v1",
+        )
+    )
+    assert settings.rate_limit_trusted_proxies == ("172.28.0.0/24", "10.0.0.5/32")
+    assert settings.training_set_cache_policy == "immutable-v1"
+
+
+def test_settings_repr_masks_secrets_and_loads_from_os_environ(monkeypatch) -> None:
+    monkeypatch.setenv("AUTH_MODE", "strict")
+    monkeypatch.setenv("AUTH_JWT_SECRET", VALID_SECRET)
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("S3_BUCKET", "kline-private-bucket")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.example.com")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "AKIA_MASKED_TEST_KEY")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "SUPER_SECRET_S3_KEY_DO_NOT_LEAK")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://kline:SUPER_SECRET_DB_PASS@db:5432/kline")
+
+    settings = load_settings_from_env()
+    rendered = repr(settings)
+    assert VALID_SECRET not in rendered
+    assert "SUPER_SECRET_S3_KEY_DO_NOT_LEAK" not in rendered
+    assert "AKIA_MASKED_TEST_KEY" not in rendered
+    assert "SUPER_SECRET_DB_PASS" not in rendered
+    assert "***" in rendered
+
+
+# ── 2. JWT rejection matrix & TenantIdentity boundary ─────────────────────────
+
+
+def test_missing_header_rejected_in_strict_mode_with_401_and_audit_log(caplog) -> None:
+    settings = load_settings_from_env(_strict_env())
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(AuthError) as exc_info:
+            resolve_tenant_identity(None, settings)
+
+    err = exc_info.value
+    assert err.status_code == 401
+    assert err.body == {"error": "unauthorized"}
+    assert err.headers == {"WWW-Authenticate": "Bearer"}
+    assert err.reason == "auth_missing"
+    assert "auth_missing" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "bad_header",
+    [
+        "",
+        "   ",
+        "Basic dXNlcjpwYXNz",
+        "Token some-token",
+        "Bearer",
+        "Bearer ",
+        "Bearer   ",
+        "Bearer part1 part2",
+        "just-a-raw-token",
+        "Bearer tok\r\n",
+    ],
+)
+def test_invalid_or_empty_authorization_header_fails_in_both_strict_and_compat(
+    bad_header: str,
+    caplog,
+) -> None:
+    strict_settings = load_settings_from_env(_strict_env())
+    compat_settings = load_settings_from_env(_compat_env(AUTH_JWT_SECRET=VALID_SECRET))
+
+    for settings in (strict_settings, compat_settings):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(AuthError) as exc_info:
+                resolve_tenant_identity(bad_header, settings)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.body == {"error": "unauthorized"}
+        assert exc_info.value.headers == {"WWW-Authenticate": "Bearer"}
+        assert exc_info.value.reason.startswith("auth_invalid_")
+        assert VALID_SECRET not in caplog.text
+        if bad_header.strip():
+            assert bad_header.strip() not in caplog.text
+
+
+def test_bearer_token_in_compat_without_configured_secret_returns_401() -> None:
+    compat_no_secret = load_settings_from_env(_compat_env())
+    tok = _make_hs256_token({"sub": "user_1", "exp": int(time.time()) + 300})
+    with pytest.raises(AuthError) as exc_info:
+        resolve_tenant_identity(f"Bearer {tok}", compat_no_secret)
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.reason == "auth_invalid_unconfigured_secret"
+
+
+def test_jwt_wrong_signature_alg_none_and_rs256_rejected(caplog) -> None:
+    settings = load_settings_from_env(_strict_env())
+    now = int(time.time())
+
+    wrong_sig = _make_hs256_token({"sub": "user_1", "exp": now + 300}, secret=OTHER_SECRET)
+    alg_none = f"{_b64url({'alg': 'none', 'typ': 'JWT'})}.{_b64url({'sub': 'user_1', 'exp': now + 300})}."
+    rs256 = f"{_b64url({'alg': 'RS256', 'typ': 'JWT'})}.{_b64url({'sub': 'user_1', 'exp': now + 300})}.fakesig"
+
+    for tok in (wrong_sig, alg_none, rs256):
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(AuthError) as exc_info:
+                resolve_tenant_identity(f"Bearer {tok}", settings)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.body == {"error": "unauthorized"}
+        assert exc_info.value.reason.startswith("auth_invalid_")
+        assert tok not in caplog.text
+        assert tok not in str(exc_info.value)
+        assert VALID_SECRET not in caplog.text
+        assert VALID_SECRET not in str(exc_info.value)
+
+
+def test_jwt_missing_exp_and_expired_beyond_leeway_rejected() -> None:
+    settings = load_settings_from_env(_strict_env(AUTH_JWT_LEEWAY_SECONDS="30"))
+    now = int(time.time())
+
+    missing_exp = _make_hs256_token({"sub": "user_1"})
+    expired_beyond_leeway = _make_hs256_token({"sub": "user_1", "exp": now - 35})
+
+    for tok in (missing_exp, expired_beyond_leeway):
+        with pytest.raises(AuthError) as exc_info:
+            resolve_tenant_identity(f"Bearer {tok}", settings)
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.reason.startswith("auth_invalid_")
+
+    within_leeway = _make_hs256_token({"sub": "user_1", "exp": now - 10})
+    identity = resolve_tenant_identity(f"Bearer {within_leeway}", settings)
+    assert identity == TenantIdentity(user_id="user_1", is_anonymous_compat=False)
+
+
+@pytest.mark.parametrize(
+    "bad_sub",
+    [
+        None,
+        12345,
+        ["user_1"],
+        "",
+        "   ",
+        " user_1",
+        "user_1 ",
+        "user/1",
+        "user$1",
+        "user\n1",
+        "a" * 129,
+    ],
+)
+def test_jwt_missing_blank_nonstring_or_invalid_sub_rejected(bad_sub) -> None:
+    settings = load_settings_from_env(_strict_env())
+    payload: dict = {"exp": int(time.time()) + 300}
+    if bad_sub is not None:
+        payload["sub"] = bad_sub
+    tok = _make_hs256_token(payload)
+
+    with pytest.raises(AuthError) as exc_info:
+        resolve_tenant_identity(f"Bearer {tok}", settings)
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.reason.startswith("auth_invalid_")
+
+
+def test_jwt_sub_colliding_with_default_tenant_id_rejected() -> None:
+    default_settings = load_settings_from_env(_strict_env())
+    tok_default = _make_hs256_token(
+        {"sub": "anonymous_default", "exp": int(time.time()) + 300}
+    )
+    with pytest.raises(AuthError) as exc_info:
+        resolve_tenant_identity(f"Bearer {tok_default}", default_settings)
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.reason == "auth_invalid_reserved_sub"
+
+    custom_settings = load_settings_from_env(
+        _strict_env(DEFAULT_TENANT_ID="nas_legacy_01")
+    )
+    tok_custom = _make_hs256_token(
+        {"sub": "nas_legacy_01", "exp": int(time.time()) + 300}
+    )
+    with pytest.raises(AuthError) as exc_info2:
+        resolve_tenant_identity(f"Bearer {tok_custom}", custom_settings)
+    assert exc_info2.value.status_code == 401
+    assert exc_info2.value.reason == "auth_invalid_reserved_sub"
+
+
+def test_jwt_issuer_and_audience_enforcement() -> None:
+    settings = load_settings_from_env(
+        _strict_env(
+            AUTH_JWT_ISSUER="https://auth.kline.local",
+            AUTH_JWT_AUDIENCE="kline-api",
+        )
+    )
+    now = int(time.time())
+
+    # Missing iss / wrong iss / missing aud / wrong aud
+    bad_payloads = [
+        {"sub": "u1", "exp": now + 300, "aud": "kline-api"},
+        {"sub": "u1", "exp": now + 300, "iss": "wrong-iss", "aud": "kline-api"},
+        {"sub": "u1", "exp": now + 300, "iss": "https://auth.kline.local"},
+        {"sub": "u1", "exp": now + 300, "iss": "https://auth.kline.local", "aud": "other-aud"},
+    ]
+    for payload in bad_payloads:
+        tok = _make_hs256_token(payload)
+        with pytest.raises(AuthError) as exc_info:
+            resolve_tenant_identity(f"Bearer {tok}", settings)
+        assert exc_info.value.status_code == 401
+
+    # Unexpected aud when audience is not configured is also rejected by PyJWT
+    no_aud_settings = load_settings_from_env(_strict_env())
+    tok_unexpected_aud = _make_hs256_token(
+        {"sub": "u1", "exp": now + 300, "aud": "other-service"}
+    )
+    with pytest.raises(AuthError):
+        resolve_tenant_identity(f"Bearer {tok_unexpected_aud}", no_aud_settings)
+
+    # Matching iss & aud succeeds
+    good_tok = _make_hs256_token(
+        {
+            "sub": "user.1:ok@host-a",
+            "exp": now + 300,
+            "iss": "https://auth.kline.local",
+            "aud": "kline-api",
+        }
+    )
+    identity = resolve_tenant_identity(f"Bearer {good_tok}", settings)
+    assert identity == TenantIdentity(user_id="user.1:ok@host-a", is_anonymous_compat=False)
+
+
+# ── 3. Accepted paths & legacy_compat warning log ─────────────────────────────
+
+
+def test_valid_hs256_accepted_and_zero_secret_or_token_in_logs(caplog) -> None:
+    settings = load_settings_from_env(_strict_env())
+    tok = _make_hs256_token({"sub": "tenant_alpha", "exp": int(time.time()) + 300})
+
+    with caplog.at_level(logging.DEBUG):
+        identity = resolve_tenant_identity(f"Bearer {tok}", settings)
+
+    assert identity == TenantIdentity(user_id="tenant_alpha", is_anonymous_compat=False)
+    assert tok not in caplog.text
+    assert VALID_SECRET not in caplog.text
+
+
+def test_missing_header_allowed_only_in_acknowledged_legacy_compat_with_warning(
+    caplog,
+) -> None:
+    settings = load_settings_from_env(_compat_env(DEFAULT_TENANT_ID="nas_compat_user"))
+
+    with caplog.at_level(logging.WARNING):
+        identity = resolve_tenant_identity(None, settings)
+
+    assert identity == TenantIdentity(
+        user_id="nas_compat_user",
+        is_anonymous_compat=True,
+    )
+    assert any(
+        rec.levelno == logging.WARNING and "auth_missing" in rec.getMessage()
+        for rec in caplog.records
+    )
