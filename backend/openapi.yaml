@@ -1,14 +1,20 @@
 openapi: 3.0.3
 info:
   title: Kline Trainer API
-  version: "1.4"
+  version: "1.5"
   description: >
-    Kline Trainer 后端 REST API。Lease-based 训练组预占-下载-确认流程。
-    详见 kline_trainer_modules_v1.4.md §M0.2 及 kline_trainer_plan_v1.5.md §8.1。
+    Kline Trainer 后端 REST API（OpenAPI v1.5 多租户云就绪契约）。
+    详见 docs/superpowers/specs/2026-12-12-p0-2-backend-cloud-ready-infra-design.md。
 
-    部署场景（决定以下契约选择）：单用户 iOS app 客户端 + 内网 NAS FastAPI 服务端（docker-compose），非公网 / 非多租户。
-    GET 侧效应 + download 无 lease_id 的 REST 正式性问题为**已知 residual**，通过 lease TTL=10 分钟 + B4 APScheduler 每日回滚 + 内网访问边界兜底；公网迁移时 spec v1.5+ 收紧（见 plan 文档 §"Spec v1.4 REST 设计选择"）。
+    主流程采用 Bearer JWT 认证、`POST /training-sets/meta` 批量预占、
+    `GET /training-set/{id}/download` 强制 `lease_id` 归属校验（支持 Local 流式/JSON 与 S3 307/JSON）、
+    以及 `POST /training-set/{id}/confirm` 幂等确认。
+    过渡期兼容开关仅限于显式确认的 `AUTH_MODE=legacy_compat` 内网 NAS 部署。
 servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: api.example.com
   - url: http://{host}:{port}
     variables:
       host:
@@ -18,21 +24,18 @@ servers:
 
 paths:
   /training-sets/meta:
-    get:
-      summary: 批量预占 N 个 training set
+    post:
+      summary: 批量预占 N 个 training set（主抽题接口）
       description: >
-        **已知 REST 非幂等**：此 GET 有 side-effect（mark reserved + 发 lease_id）。
-        spec v1.4 选择沿用 GET 语义；residual 通过 lease TTL=10 分钟（spec M0.1）+ B4
-        调度器每日 05:00 把 lease_expires_at ≤ now 的 reserved 回滚为 unsent 兜底。
-        内网单用户场景下 prefetch/CDN/浏览器 retry 均不适用（客户端固定是 iOS app）。
+        按已认证租户身份（或受控 `legacy_compat` 默认租户）批量预占最多 `count` 个未抽取或租约已过期的训练组。
 
-        **库存不足行为（contract-freeze，Wave 1 顺位 2 Task 0）**：unsent 行数 < count
+        **库存不足行为（contract-freeze，Wave 1 顺位 2 Task 0）**：可用行数 < count
         时，服务端返回 **200 LeaseResponse**，sets 含 0..count 项（partial fulfillment，
-        从不为库存不足返回错误码）。count 是上界而非保证；客户端 P1 按返回的实际 sets 数
-        处理，空 sets（[]）是合法响应。B4 调度器每日 05:00 补足 unsent 至 100 使 partial
-        触发概率极低。B3 FastAPI（顺位 18）实现必须遵循本冻结契约，与
+        从不为库存不足返回错误码）。count 是上界而非保证；空 sets（[]）是合法响应，与
         tests/contract-fixtures/lease_response_{empty,partial,full}.json 一致。
       operationId: reserveTrainingSets
+      security:
+        - bearerAuth: []
       parameters:
         - in: query
           name: count
@@ -41,37 +44,162 @@ paths:
             type: integer
             minimum: 1
             maximum: 100
-          description: 预占数量
+          description: 预占数量（1..100）
       responses:
         '200':
-          description: 预占成功；标记这 N 个 training set 为 reserved 状态（lease TTL=10 分钟）
+          description: 预占成功；为当前租户标记这 N 个 training set 为 reserved 状态（lease TTL=10 分钟）
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LeaseResponse'
+        '401':
+          description: 未认证或 Bearer JWT 无效
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求参数校验失败（如 count 越界或缺失）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发单进程滑动窗口限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    get:
+      deprecated: true
+      summary: 批量预占 N 个 training set（已弃用过渡别名）
+      description: >
+        **已弃用过渡端点**：仅在 `AUTH_MODE=legacy_compat` 且 `ALLOW_LEGACY_GET_META=true` 时开放，
+        响应附带 `Deprecation: true` 头。`AUTH_MODE=strict` 下固定返回 `405 {"error": "method_not_allowed"}` 与 `Allow: POST`。
+
+        **库存不足行为（contract-freeze）**：可用行数 < count 时返回 **200 LeaseResponse**，
+        sets 含 0..count 项（partial fulfillment，从不为库存不足返回错误码）。
+      operationId: reserveTrainingSetsLegacy
+      parameters:
+        - in: query
+          name: count
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+          description: 预占数量（1..100）
+      responses:
+        '200':
+          description: 兼容期预占成功
+          headers:
+            Deprecation:
+              description: 标记该 GET 别名已弃用（固定 `"true"`）
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaseResponse'
+        '401':
+          description: 认证无效
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          description: strict 模式或禁用 legacy GET 时禁止 GET 调用
+          headers:
+            Allow:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求参数校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /training-set/{id}/download:
     get:
-      summary: 下载已预占的 training set zip
+      summary: 下载已预占的 training set（Local 流式/JSON 或 S3 预签名 307/JSON）
       description: >
-        **已知无 lease_id 参数**：spec v1.4 选择 download 阶段不强制 lease_id。
-        理由：单用户内网场景下 id 猜测攻击不适用；跨客户端（单人多设备）重复下载
-        无数据损坏风险（zip CRC32 保护）。lease 隔离的真正目标（防库存耗尽）由
-        confirm 阶段的 lease_id 必填卡住 sent 状态转换兜底。
-        公网部署时 spec v1.5+ 将补 `lease_id` query + 409/404 响应。
+        校验租户身份与 `(user_id, training_set_id, lease_id)` 活跃 `reserved` 租约后分发训练包。
+        `strict` 模式与全部 JWT 认证用户均必须传递有效 `lease_id`；已确认 `sent` 租约再次请求一律返回 `409 lease_expired`。
+        无 `lease_id` 仅在 `AUTH_MODE=legacy_compat` + `ALLOW_LEGACY_LEASELESS_DOWNLOAD=true` + 无头匿名默认租户下兼容放行。
       operationId: downloadTrainingSet
+      security:
+        - bearerAuth: []
       parameters:
         - in: path
           name: id
           required: true
           schema:
             type: integer
+        - in: query
+          name: lease_id
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: 预占租约 UUID（strict 与 JWT 用户必填；compat 匿名过渡可选）
+        - in: query
+          name: mode
+          required: false
+          schema:
+            type: string
+            enum: [stream, json]
+            default: stream
+          description: 下载返回模式（stream 返回 zip 字节流或 S3 307；json 返回下载描述符）
       responses:
         '200':
-          description: zip 文件流
+          description: Local zip 字节流（mode=stream）或下载描述符 JSON（mode=json）
           headers:
             Content-MD5:
-              description: zip 文件 MD5 hash（客户端可二次校验）
+              description: zip 文件 MD5 base64（Local stream）
+              schema:
+                type: string
+            X-Content-SHA256:
+              description: zip 文件 64 位小写十六进制 SHA-256（Local stream）
+              schema:
+                type: string
+            X-Training-Set-Cache-Policy:
+              description: 缓存策略标识（如 standard-v1）
+              schema:
+                type: string
+            Cache-Control:
+              description: mode=json 固定为 no-store
+              schema:
+                type: string
+            Vary:
+              description: mode=json 固定含 Authorization
               schema:
                 type: string
           content:
@@ -79,8 +207,75 @@ paths:
               schema:
                 type: string
                 format: binary
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadDescriptor'
+        '307':
+          description: S3 兼容存储临时重定向到短时只读预签名 URL（mode=stream）
+          headers:
+            Location:
+              description: s3v4 预签名 GET URL（有效期受租约剩余时间硬截断）
+              schema:
+                type: string
+                format: uri
+            Cache-Control:
+              description: 固定 no-store
+              schema:
+                type: string
+            Vary:
+              description: 固定 Authorization
+              schema:
+                type: string
+            X-Training-Set-Cache-Policy:
+              description: 缓存策略标识
+              schema:
+                type: string
+        '401':
+          description: 未认证或 JWT 无效
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: training set 不存在（terminal，客户端不应重试该 id）
+          description: training set 不存在或本地叶子文件异常（terminal）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: lease 过期、不匹配、跨租户越权或已确认 sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 参数非法或缺少必填 lease_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 本地存储根目录故障或运行期 I/O 错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: S3 预签名生成异常
           content:
             application/json:
               schema:
@@ -90,6 +285,8 @@ paths:
     post:
       summary: 确认已下载 training set，标记为 sent；幂等
       operationId: confirmTrainingSet
+      security:
+        - bearerAuth: []
       parameters:
         - in: path
           name: id
@@ -102,10 +299,10 @@ paths:
           schema:
             type: string
             format: uuid
-          description: 必须匹配 /training-sets/meta 返回的 lease_id
+          description: 必须匹配当前租户持有的活跃 lease_id
       responses:
         '200':
-          description: 确认成功（幂等：同一 (id, lease_id) 重复调用仍返回 200）
+          description: 确认成功（幂等：同一 (user_id, id, lease_id) 重复调用仍返回 200）
           content:
             application/json:
               schema:
@@ -114,8 +311,12 @@ paths:
                   ok:
                     type: boolean
                 required: [ok]
-        '409':
-          description: lease 过期或 lease_id 不匹配
+        '401':
+          description: 未认证或 JWT 无效
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -126,8 +327,82 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: lease 过期、不匹配或跨租户越权
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 缺少或非法的 lease_id / id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /health:
+    get:
+      summary: 既有部署身份端点（免认证、免限流）
+      operationId: health
+      responses:
+        '200':
+          description: 进程装配仓储身份
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /healthz:
+    get:
+      summary: 进程存活探针 Liveness（免认证、免限流）
+      operationId: healthz
+      responses:
+        '200':
+          description: API 进程存活
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+
+  /readyz:
+    get:
+      summary: 依赖就绪探针 Readiness（免认证、免限流）
+      operationId: readyz
+      responses:
+        '200':
+          description: 数据库与存储配置均就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: 数据库探针超时/失败、未完成 0007 迁移或本地存储目录不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
   schemas:
     LeaseResponse:
       type: object
@@ -167,10 +442,59 @@ components:
           pattern: '^[0-9a-f]{8}$'
           description: zip 文件 CRC32 十六进制（8 字符小写；与 PostgreSQL ck_content_hash_crc32_lowercase CHECK 对齐）
 
+    DownloadDescriptor:
+      type: object
+      required: [download_url, content_hash, cache_policy]
+      properties:
+        download_url:
+          type: string
+        expires_in:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        content_hash:
+          type: string
+        content_md5:
+          type: string
+        sha256:
+          type: string
+        cache_policy:
+          type: string
+
+    HealthResponse:
+      type: object
+      required: [status, repository]
+      properties:
+        status:
+          type: string
+        repository:
+          type: string
+          enum: [asyncpg, inmemory]
+
+    ReadinessResponse:
+      type: object
+      required: [status, database, storage]
+      properties:
+        status:
+          type: string
+          enum: [ok, not_ready]
+        database:
+          type: string
+        storage:
+          type: string
+
     ErrorResponse:
       type: object
       required: [error]
       properties:
         error:
           type: string
-          enum: [lease_expired, not_found]
+          enum:
+            - lease_expired
+            - not_found
+            - unauthorized
+            - validation_error
+            - rate_limited
+            - method_not_allowed
+            - internal_error

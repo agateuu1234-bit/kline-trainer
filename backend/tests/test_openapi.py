@@ -25,25 +25,44 @@ def test_openapi_yaml_is_valid_openapi3():
     validate(_load_spec())
 
 
-def test_three_endpoints_present():
-    """M0.2 requires exactly these 3 paths (meta / download / confirm)."""
+def test_openapi_1_5_endpoints_and_security_present():
+    """OpenAPI 1.5 必须完整登记 6 条路径与 Bearer JWT 安全定义。"""
     spec = _load_spec()
+    assert spec["info"]["version"] == "1.5"
+    schemes = spec["components"]["securitySchemes"]
+    assert schemes["bearerAuth"]["type"] == "http"
+    assert schemes["bearerAuth"]["scheme"] == "bearer"
     paths = set(spec["paths"].keys())
     assert paths == {
         "/training-sets/meta",
         "/training-set/{id}/download",
         "/training-set/{id}/confirm",
+        "/health",
+        "/healthz",
+        "/readyz",
     }, f"unexpected paths: {paths}"
 
 
 def test_meta_count_query_has_bounds():
-    """count parameter must be 1..100 (spec says N is arbitrary but sane bounds required)."""
+    """POST/GET /training-sets/meta count 必须 1..100；GET 标记 deprecated 且文档化 405。"""
     spec = _load_spec()
-    params = spec["paths"]["/training-sets/meta"]["get"]["parameters"]
-    count_param = next(p for p in params if p["name"] == "count")
-    assert count_param["required"] is True
-    assert count_param["schema"]["minimum"] == 1
-    assert count_param["schema"]["maximum"] == 100
+    meta_item = spec["paths"]["/training-sets/meta"]
+    assert "post" in meta_item and "get" in meta_item
+
+    for method in ("post", "get"):
+        params = meta_item[method]["parameters"]
+        count_param = next(p for p in params if p["name"] == "count")
+        assert count_param["required"] is True
+        assert count_param["schema"]["minimum"] == 1
+        assert count_param["schema"]["maximum"] == 100
+        for code in ("200", "401", "422", "429"):
+            assert code in meta_item[method]["responses"]
+
+    assert meta_item["post"]["security"] == [{"bearerAuth": []}]
+    assert meta_item["get"].get("deprecated") is True
+    assert "Deprecation" in meta_item["get"]["responses"]["200"]["headers"]
+    assert "405" in meta_item["get"]["responses"]
+    assert "Allow" in meta_item["get"]["responses"]["405"]["headers"]
 
 
 def test_confirm_requires_lease_id_as_uuid():
@@ -57,10 +76,12 @@ def test_confirm_requires_lease_id_as_uuid():
 
 
 def test_confirm_returns_200_409_404():
-    """M0.2 confirm 三种响应：200 成功 / 409 lease 过期 / 404 不存在。"""
+    """confirm 响应码覆盖 200/401/404/409/422/429。"""
     spec = _load_spec()
-    responses = spec["paths"]["/training-set/{id}/confirm"]["post"]["responses"]
-    assert set(responses.keys()) == {"200", "409", "404"}
+    confirm_op = spec["paths"]["/training-set/{id}/confirm"]["post"]
+    assert confirm_op["security"] == [{"bearerAuth": []}]
+    responses = confirm_op["responses"]
+    assert set(responses.keys()) == {"200", "401", "404", "409", "422", "429"}
 
 
 def test_confirm_200_has_ok_boolean():
@@ -83,10 +104,13 @@ def test_content_hash_pattern_matches_sql_check():
 
 
 def test_error_response_enum_is_exact():
-    """ErrorResponse.error enum 只含 lease_expired / not_found。"""
+    """ErrorResponse.error enum 必须与 OpenAPI 1.5 错误码全集严格一致。"""
     spec = _load_spec()
     err_enum = spec["components"]["schemas"]["ErrorResponse"]["properties"]["error"]["enum"]
-    assert set(err_enum) == {"lease_expired", "not_found"}
+    assert set(err_enum) == {
+        "lease_expired", "not_found", "unauthorized", "validation_error",
+        "rate_limited", "method_not_allowed", "internal_error",
+    }
 
 
 def test_lease_response_required_fields():
@@ -109,12 +133,29 @@ def test_training_set_meta_item_required_fields():
 
 
 def test_download_has_content_md5_header():
-    """M0.2 download 响应带 Content-MD5 头（客户端二次校验）."""
+    """download 响应文档化 Content-MD5、SHA256、Cache-Policy、307 重定向及 mode=json。"""
     spec = _load_spec()
-    headers = (
-        spec["paths"]["/training-set/{id}/download"]["get"]["responses"]["200"]["headers"]
-    )
+    op = spec["paths"]["/training-set/{id}/download"]["get"]
+    assert op["security"] == [{"bearerAuth": []}]
+    params = {p["name"]: p for p in op["parameters"]}
+    assert params["lease_id"]["schema"]["format"] == "uuid"
+    assert set(params["mode"]["schema"]["enum"]) == {"stream", "json"}
+
+    resp_200 = op["responses"]["200"]
+    headers = resp_200["headers"]
     assert "Content-MD5" in headers
+    assert "X-Content-SHA256" in headers
+    assert "X-Training-Set-Cache-Policy" in headers
+    assert "application/zip" in resp_200["content"]
+    assert "application/json" in resp_200["content"]
+
+    resp_307 = op["responses"]["307"]
+    assert "Location" in resp_307["headers"]
+    assert "Cache-Control" in resp_307["headers"]
+    assert "Vary" in resp_307["headers"]
+
+    for code in ("401", "404", "409", "422", "429"):
+        assert code in op["responses"]
 
 
 CONTRACT_FIXTURES_DIR = (
@@ -151,9 +192,10 @@ def test_meta_sets_allows_empty_array():
 def test_meta_description_freezes_partial_behavior():
     """meta description 必须冻结库存不足 = partial-200（不再 defer 到 B3）。"""
     spec = _load_spec()
-    desc = spec["paths"]["/training-sets/meta"]["get"]["description"]
-    assert "partial fulfillment" in desc.lower()
-    assert "未在本契约冻结" not in desc
+    for method in ("post", "get"):
+        desc = spec["paths"]["/training-sets/meta"][method]["description"]
+        assert "partial fulfillment" in desc.lower()
+        assert "未在本契约冻结" not in desc
 
 
 def test_full_lease_fixture_matches_schema():
@@ -188,3 +230,12 @@ def test_download_documents_404_not_found():
     spec = _load_spec()
     responses = spec["paths"]["/training-set/{id}/download"]["get"]["responses"]
     assert "404" in responses
+
+
+def test_probe_endpoints_documented_in_openapi_1_5():
+    """OpenAPI 1.5 文档化 /health、/healthz、/readyz 三探针。"""
+    spec = _load_spec()
+    assert "200" in spec["paths"]["/health"]["get"]["responses"]
+    assert "200" in spec["paths"]["/healthz"]["get"]["responses"]
+    readyz_responses = spec["paths"]["/readyz"]["get"]["responses"]
+    assert {"200", "503"} <= set(readyz_responses.keys())

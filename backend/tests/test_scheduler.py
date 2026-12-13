@@ -315,8 +315,18 @@ def test_start_b4_scheduler_starts_running():
     asyncio.run(run())
 
 
+def _set_legacy_compat_env(monkeypatch) -> None:
+    monkeypatch.setenv("AUTH_MODE", "legacy_compat")
+    monkeypatch.setenv("LEGACY_COMPAT_ACKNOWLEDGED", "true")
+    monkeypatch.setenv("ALLOW_LEGACY_GET_META", "true")
+    monkeypatch.setenv("ALLOW_LEGACY_LEASELESS_DOWNLOAD", "true")
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("RATE_LIMIT_ENABLED", raising=False)
+
+
 def test_main_app_startup_without_dsn_keeps_inmemory(monkeypatch):
     # lifespan 无 DATABASE_URL 分支 no-op，不破坏现有 /health + InMemory 默认
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
     from fastapi.testclient import TestClient
@@ -378,6 +388,7 @@ def test_main_lifespan_dsn_swaps_repo_only(monkeypatch, tmp_path):
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
     st = os.stat(ts_dir)
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     closed = {"pool": False}
@@ -410,6 +421,7 @@ def test_health_identity_not_stale_after_dsn_lifespan_exits(monkeypatch, tmp_pat
 
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     closed = {"pool": False}
@@ -440,6 +452,7 @@ def _enter_dsn_lifespan(monkeypatch, closed, training_sets_dir, **fake_kwargs):
     """
     import app.main as main
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(training_sets_dir))
     _install_fake_asyncpg(monkeypatch, closed, **fake_kwargs)
@@ -508,6 +521,7 @@ def test_main_lifespan_dsn_missing_or_empty_training_sets_dir_fails_closed(monke
     import app.routes as routes
     from fastapi.testclient import TestClient
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     if mode == "missing":
         monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
@@ -557,6 +571,7 @@ def test_main_lifespan_dsn_invalid_training_sets_dir_fails_closed(monkeypatch, t
         ts_val = str(reg)
         expected_exc = TrainingSetRootAccessError
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", ts_val)
 
@@ -583,6 +598,7 @@ def test_main_lifespan_dsn_fstat_oserror_fails_closed_and_closes_root_fd_once(
 
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
 
@@ -631,6 +647,7 @@ def test_main_lifespan_no_dsn_and_no_training_sets_dir_download_returns_500(monk
     import app.routes as routes
     from fastapi.testclient import TestClient
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
     row = _meta(101, "unsent")
@@ -659,6 +676,7 @@ def test_main_lifespan_no_dsn_with_valid_training_sets_dir_sets_and_resets(monke
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
     st = os.stat(ts_dir)
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
 
@@ -692,6 +710,7 @@ def test_main_lifespan_no_dsn_with_invalid_training_sets_dir_fails_closed(
     else:
         ts_val = str(parent / "missing")
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", ts_val)
 
@@ -699,6 +718,30 @@ def test_main_lifespan_no_dsn_with_invalid_training_sets_dir_fails_closed(
         with TestClient(main.app):
             pass
 
+    assert routes._default_training_sets_dir is None
+    assert routes._default_training_sets_root_identity is None
+
+
+def test_main_lifespan_fails_closed_when_0007_schema_missing(monkeypatch, tmp_path):
+    import app.main as main
+    import app.routes as routes
+    from app.lease_repo import AsyncpgLeaseRepository
+    from fastapi.testclient import TestClient
+
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    _set_legacy_compat_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgres://x")
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    closed = {"pool": False}
+    _install_fake_asyncpg(monkeypatch, closed, schema_ready=False)
+
+    with pytest.raises(RuntimeError, match="user_training_sets"):
+        with TestClient(main.app):
+            pass
+
+    assert closed["pool"] is True
+    assert not isinstance(routes._default_repo, AsyncpgLeaseRepository)
     assert routes._default_training_sets_dir is None
     assert routes._default_training_sets_root_identity is None
 
