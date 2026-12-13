@@ -8,6 +8,7 @@ import sys
 import time
 import types
 
+import httpx
 import jwt
 import pytest
 from fastapi.testclient import TestClient
@@ -302,6 +303,78 @@ def test_http_user_dimension_rate_limit_isolates_tenants_behind_trusted_proxy() 
         "/training-sets/meta", params={"count": 1}, headers={"Authorization": f"Bearer {tok_b}"}
     )
     assert ok_b.status_code == 200
+
+
+def test_http_duplicate_xff_headers_folded_right_to_left_for_trusted_proxy() -> None:
+    """多条 X-Forwarded-For 头必须按 RFC 9110 §5.3 折叠，防止攻击者首条头旁路限流。"""
+    settings = AppSettings(
+        auth_mode="strict",
+        auth_jwt_secret=VALID_SECRET,
+        rate_limit_enabled=True,
+        rate_limit_ip_max_requests=2,
+        rate_limit_user_max_requests=50,
+        rate_limit_trusted_proxies=("172.28.0.0/24",),
+    )
+    limiter = BoundedSlidingWindowRateLimiter(
+        enabled=True,
+        window_seconds=60,
+        ip_max_requests=2,
+        user_max_requests=50,
+        max_buckets=100,
+        trusted_proxies=settings.rate_limit_trusted_proxies,
+    )
+    app.dependency_overrides[routes.get_settings] = lambda: settings
+    app.dependency_overrides[routes.get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[routes.get_repository] = lambda: InMemoryLeaseRepository(
+        rows=[_row(1), _row(2), _row(3)]
+    )
+
+    tok = _make_token("xff_multi_user")
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app, client=("172.28.0.5", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            r1 = await ac.post(
+                "/training-sets/meta?count=1",
+                headers=[
+                    ("Authorization", f"Bearer {tok}"),
+                    ("X-Forwarded-For", "198.51.100.1"),
+                    ("X-Forwarded-For", "203.0.113.50"),
+                ],
+            )
+            r2 = await ac.post(
+                "/training-sets/meta?count=1",
+                headers=[
+                    ("Authorization", f"Bearer {tok}"),
+                    ("X-Forwarded-For", "198.51.100.2"),
+                    ("X-Forwarded-For", "203.0.113.50"),
+                ],
+            )
+            # 攻击者变更首条 XFF 伪造源 IP，但可信代理追加的第二条头仍为 203.0.113.50 → 必须 429
+            r3 = await ac.post(
+                "/training-sets/meta?count=1",
+                headers=[
+                    ("Authorization", f"Bearer {tok}"),
+                    ("X-Forwarded-For", "198.51.100.99"),
+                    ("X-Forwarded-For", "203.0.113.50"),
+                ],
+            )
+            # 另一真实客户端 IP 拥有独立桶 → 200
+            r_other = await ac.post(
+                "/training-sets/meta?count=1",
+                headers=[
+                    ("Authorization", f"Bearer {tok}"),
+                    ("X-Forwarded-For", "198.51.100.99"),
+                    ("X-Forwarded-For", "203.0.113.51"),
+                ],
+            )
+            assert r1.status_code == 200
+            assert r2.status_code == 200
+            assert r3.status_code == 429
+            assert r3.json() == {"error": "rate_limited"}
+            assert r_other.status_code == 200
+
+    asyncio.run(_run())
 
 
 # ---- /health、/healthz、/readyz 探针测试 ----

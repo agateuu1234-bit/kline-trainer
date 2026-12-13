@@ -167,6 +167,12 @@ def test_get_meta_strict_405_and_legacy_compat_deprecation_header() -> None:
     assert r_compat.headers.get("deprecation") == "true"
     assert len(r_compat.json()["sets"]) == 1
 
+    # 4. Unicode 非 ASCII 数字（如上标 "²" / 全角外数字）不得触发 500 ValueError，统一返 422
+    for unicode_count in ("\u00b2", "²", "\u0661"):
+        r_uni = client.get("/training-sets/meta", params={"count": unicode_count})
+        assert r_uni.status_code == 422
+        assert r_uni.json() == {"error": "validation_error"}
+
 
 # ---- 2. 路由级 401 + WWW-Authenticate 与 422 统一结构 ----
 

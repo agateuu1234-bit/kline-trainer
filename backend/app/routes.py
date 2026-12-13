@@ -90,8 +90,14 @@ def build_storage_provider(
     root_identity: Optional[tuple[int, int]] = None,
 ) -> StorageProvider:
     if settings.storage_backend == "s3":
-        assert settings.s3_bucket and settings.s3_endpoint_url and settings.s3_region
-        assert settings.s3_access_key_id and settings.s3_secret_access_key
+        if not (
+            settings.s3_bucket
+            and settings.s3_endpoint_url
+            and settings.s3_region
+            and settings.s3_access_key_id
+            and settings.s3_secret_access_key
+        ):
+            raise ConfigError("S3 storage backend requires bucket, endpoint, region, and keys")
         return S3CompatibleStorageProvider(
             bucket=settings.s3_bucket, endpoint_url=settings.s3_endpoint_url,
             region_name=settings.s3_region, access_key_id=settings.s3_access_key_id,
@@ -182,9 +188,12 @@ def _parse_bounded_count(raw: Optional[str]) -> Optional[int]:
     if raw is None:
         return None
     stripped = raw.strip()
-    if not stripped or not stripped.isdigit():
+    if not stripped or not (stripped.isascii() and stripped.isdigit()):
         return None
-    value = int(stripped, 10)
+    try:
+        value = int(stripped, 10)
+    except ValueError:
+        return None
     if not (1 <= value <= 100):
         return None
     return value

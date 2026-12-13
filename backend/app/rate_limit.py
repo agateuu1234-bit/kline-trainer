@@ -24,15 +24,6 @@ _IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 _IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
 
-class RateLimitExceededError(Exception):
-    """触发限流时抛出的受控异常（由应用异常处理器统一映射为 HTTP 429）。"""
-
-    def __init__(self, retry_after: int, *, dimension: str = "user") -> None:
-        self.retry_after = max(1, int(retry_after))
-        self.dimension = dimension
-        super().__init__(f"rate_limited:{dimension}")
-
-
 @dataclass(frozen=True)
 class RateLimitDecision:
     """单次限流判定结果。"""

@@ -17,7 +17,6 @@ from app.lease_repo import AsyncpgLeaseRepository, InMemoryLeaseRepository
 from app.rate_limit import (
     EXEMPT_PROBE_PATHS,
     BoundedSlidingWindowRateLimiter,
-    RateLimitExceededError,
 )
 from app.training_set_paths import verify_training_sets_root
 
@@ -31,11 +30,9 @@ async def lifespan(app: FastAPI):
     root_identity: Optional[tuple[int, int]] = None
 
     if settings.storage_backend == "local":
-        if settings.database_url:
-            if not settings.training_sets_dir:
-                raise RuntimeError("TRAINING_SETS_DIR must be set when DATABASE_URL is configured")
-            normalized_root, root_identity = verify_training_sets_root(settings.training_sets_dir)
-        elif settings.training_sets_dir:
+        if settings.database_url and not settings.training_sets_dir:
+            raise RuntimeError("TRAINING_SETS_DIR must be set when DATABASE_URL is configured")
+        if settings.training_sets_dir:
             normalized_root, root_identity = verify_training_sets_root(settings.training_sets_dir)
 
     storage_provider = routes.build_storage_provider(
@@ -106,7 +103,8 @@ async def rate_limit_middleware(request: Request, call_next):
     limiter = override() if override is not None else routes.get_rate_limiter()
     if limiter is not None and limiter.enabled:
         peer_ip = request.client.host if request.client else None
-        xff = request.headers.get("x-forwarded-for")
+        xff_values = request.headers.getlist("x-forwarded-for")
+        xff = ", ".join(xff_values) if xff_values else None
         decision = limiter.check_ip(peer_ip=peer_ip, x_forwarded_for=xff)
         if not decision.allowed:
             return JSONResponse(
@@ -125,15 +123,6 @@ async def validation_exception_handler(_request: Request, _exc: RequestValidatio
 @app.exception_handler(AuthError)
 async def auth_exception_handler(_request: Request, exc: AuthError):
     return JSONResponse(status_code=exc.status_code, content=exc.body, headers=exc.headers)
-
-
-@app.exception_handler(RateLimitExceededError)
-async def rate_limit_exception_handler(_request: Request, exc: RateLimitExceededError):
-    return JSONResponse(
-        status_code=429,
-        content={"error": "rate_limited"},
-        headers={"Retry-After": str(exc.retry_after)},
-    )
 
 
 @app.exception_handler(StarletteHTTPException)
