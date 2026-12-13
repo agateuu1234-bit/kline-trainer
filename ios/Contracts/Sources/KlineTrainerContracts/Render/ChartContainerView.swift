@@ -144,6 +144,7 @@ public struct ChartContainerView: UIViewRepresentable {
             let candleCount: Int
             let globalTickIndex: Int
             let indicatorConfig: ChartIndicatorConfig
+            let candleGlyphStyle: CandleGlyphStyle
         }
         private var lastBuiltViewportKey: ViewportFreshnessKey?
         var arbiterForTesting: ChartGestureArbiter { arbiter }
@@ -167,7 +168,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 offset: panelState.offset,
                 candleCount: candleCount,
                 globalTickIndex: engine.tick.globalTickIndex,
-                indicatorConfig: engine.effectiveChartIndicatorConfig
+                indicatorConfig: engine.effectiveChartIndicatorConfig,
+                candleGlyphStyle: engine.candleGlyphStyle
             )
         }
 
@@ -402,6 +404,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.tick.globalTickIndex
             _ = engine.chartIndicatorConfig
             _ = engine.indicatorCycleState
+            _ = engine.candleGlyphStyle
             _ = engine.paneMode
             _ = engine.activePanel
             // 1b-i PR-3：选中态进了 KLineRenderState（D41/D55）→ **两个面板**都必须订阅它，
@@ -1163,7 +1166,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 timeRulerDays: view.renderState.timeRulerDays,
                 mainOverlayData: view.renderState.mainOverlayData,
                 ghostDrawingIDs: view.renderState.ghostDrawingIDs,
-                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
+                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24),
+                candleGlyphStyle: view.renderState.candleGlyphStyle,
+                visualCandles: view.renderState.visualCandles
             )
             session.setActiveLoupeState(state)
         }
@@ -1191,7 +1196,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 timeRulerDays: view.renderState.timeRulerDays,
                 mainOverlayData: view.renderState.mainOverlayData,
                 ghostDrawingIDs: view.renderState.ghostDrawingIDs,
-                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
+                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24),
+                candleGlyphStyle: view.renderState.candleGlyphStyle,
+                visualCandles: view.renderState.visualCandles
             )
             session.setActiveLoupeState(state)
         }

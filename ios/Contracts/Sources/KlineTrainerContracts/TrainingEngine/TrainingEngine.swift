@@ -94,6 +94,8 @@ public final class TrainingEngine {
     }
     /// B2.6 §1.4: 局内点击轮播临时会话态（跨面板共享，配置变更时自动安全收敛）。
     public var indicatorCycleState: ChartIndicatorCycleState = ChartIndicatorCycleState.initial(for: .default)
+    /// WP-A1：局内主图 K 线形态样式（仅作用于主图与放大镜视觉渲染，不影响真实 OHLC 撮合与读数）。
+    public var candleGlyphStyle: CandleGlyphStyle = .default
 
     public var effectiveChartIndicatorConfig: ChartIndicatorConfig {
         chartIndicatorConfig.applying(cycleState: indicatorCycleState)

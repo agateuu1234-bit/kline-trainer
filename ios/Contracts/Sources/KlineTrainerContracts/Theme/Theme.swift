@@ -38,6 +38,17 @@ public struct AppColorRGBA: Equatable, Sendable {
     public func maxChannelDiff(to other: AppColorRGBA) -> Double {
         max(abs(red - other.red), abs(green - other.green), abs(blue - other.blue))
     }
+
+    /// 线性插值混合（fraction 夹取到 [0, 1]），供 WP-A1/WP-A2 派生圆柱高光与柔和填充色。
+    public func blended(with other: AppColorRGBA, fraction: Double) -> AppColorRGBA {
+        let t = fraction.isFinite ? min(max(0, fraction), 1) : 0
+        return AppColorRGBA(
+            red: red + (other.red - red) * t,
+            green: green + (other.green - green) * t,
+            blue: blue + (other.blue - blue) * t,
+            alpha: alpha + (other.alpha - alpha) * t
+        )
+    }
 }
 
 /// 13 默认色 token（spec 字面 8 + "..."派生 5；中文红涨绿跌；v1.5 §2 DIF白/DEA黄）。
@@ -103,6 +114,20 @@ public struct AppPalette: Equatable, Sendable {
 
     public static func forScheme(_ scheme: AppColorScheme) -> AppPalette {
         scheme == .dark ? .dark : .light
+    }
+
+    // MARK: - WP-A1 K 线多形态派生语义色阶（供 WP-A2 皮肤无缝接管）
+
+    public var candleUpCylinderHighlight: AppColorRGBA {
+        candleUp.blended(with: AppColorRGBA(white: 1.0), fraction: 0.45)
+    }
+
+    public var candleDownCylinderHighlight: AppColorRGBA {
+        candleDown.blended(with: AppColorRGBA(white: 1.0), fraction: 0.45)
+    }
+
+    public var candleStepLine: AppColorRGBA {
+        candleUp
     }
 }
 
@@ -177,6 +202,16 @@ public struct UIChartPalette: Sendable {
     public let macdBarPositive, macdBarNegative, profitRed, lossGreen: UIColor
     public let background, gridLine, text: UIColor
 
+    // MARK: - WP-A1 预置缓存色阶与透明度契约（WP-A2 按皮肤覆写）
+    public let candleUpStroke, candleUpFill, candleDownStroke, candleDownFill: UIColor
+    public let candleUpCylinderHighlight, candleDownCylinderHighlight, candleStepLine: UIColor
+
+    public static let candleCapsuleOuterAlpha: CGFloat = 0.18
+    public static let candleDumbbellSpineAlpha: CGFloat = 0.28
+    public static let candleEllipseFillAlpha: CGFloat = 0.84
+    public static let candleStepUpBlockAlpha: CGFloat = 0.18
+    public static let candleStepDownBlockAlpha: CGFloat = 0.34
+
     public init(_ p: AppPalette) {
         candleUp = UIColor(rgba: p.candleUp);   candleDown = UIColor(rgba: p.candleDown)
         ma66 = UIColor(rgba: p.ma66);           bollLine = UIColor(rgba: p.bollLine)
@@ -185,6 +220,13 @@ public struct UIChartPalette: Sendable {
         profitRed = UIColor(rgba: p.profitRed); lossGreen = UIColor(rgba: p.lossGreen)
         background = UIColor(rgba: p.background); gridLine = UIColor(rgba: p.gridLine)
         text = UIColor(rgba: p.text)
+        candleUpStroke = candleUp
+        candleUpFill = candleUp
+        candleDownStroke = candleDown
+        candleDownFill = candleDown
+        candleUpCylinderHighlight = UIColor(rgba: p.candleUpCylinderHighlight)
+        candleDownCylinderHighlight = UIColor(rgba: p.candleDownCylinderHighlight)
+        candleStepLine = UIColor(rgba: p.candleStepLine)
     }
 
     public static let dark  = UIChartPalette(.dark)
