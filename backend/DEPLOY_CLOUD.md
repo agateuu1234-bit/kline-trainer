@@ -76,15 +76,18 @@
   > **模式选择与切库门禁要求**：`AUDIT_MODE` 默认为 `"checksum"`，**路径 A / 路径 B 切换门禁必须使用 `AUDIT_MODE=checksum`**（本地源 `.zip` 可用时必须同时传入 `SOURCE_ZIP_DIR`，同时校验远端对象存在性、非空字节数、CRC32 与数据库 `content_hash` 一致性，以及与本地源 `.zip` 的精确字节数与 SHA-256 一致性）；`AUDIT_MODE=head` 仅用于日常快速存在性巡检（仅调用 `HeadObject` 校验存在与 `ContentLength > 0`），不得替代切库完整性门禁。因模板内置 `db` 服务仅位于 `internal` 网络且零宿主端口暴露，宿主机脚本**禁止**尝试直连 PostgreSQL 网络端口，必须先通过 `compose exec -T` 导出目录清单再在宿主机执行离线对账。
   1. 从模板内置 `db` 容器内以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出所有有效目录行（`id|file_path|content_hash`）及 `END_OF_CATALOG|<count>` 完整性尾标到宿主机文件 `CATALOG_FILE`（需已加载 `backend/.env` 中的 `POSTGRES_USER` 与 `POSTGRES_DB`）：
      ```bash
-     CATALOG_TMP="$(mktemp)"
-     CATALOG_FILE="${CATALOG_TMP}.tsv"
-     trap 'rm -f "$CATALOG_TMP" "$CATALOG_FILE"' EXIT
-     docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
-       psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
-       -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
-       -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
-       -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
-       -c "COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"
+     unset CATALOG_DIR CATALOG_FILE
+     CATALOG_DIR="$(mktemp -d)" \
+       && [ -n "$CATALOG_DIR" ] && [ -d "$CATALOG_DIR" ] \
+       && trap '[ -n "${CATALOG_DIR:-}" ] && rm -rf -- "$CATALOG_DIR"' EXIT \
+       && docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
+         psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+         -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+         -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
+         -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
+         -c "COMMIT;" > "$CATALOG_DIR/catalog.tmp" \
+       && mv -f -- "$CATALOG_DIR/catalog.tmp" "$CATALOG_DIR/catalog.tsv" \
+       && CATALOG_FILE="$CATALOG_DIR/catalog.tsv"
      ```
   2. 在宿主机运行只读 S3 对账脚本读取 `CATALOG_FILE`（纯 `boto3` + Python 标准库，零 `asyncpg` 且零宿主机 DB 网络连接；严格校验 `END_OF_CATALOG|<count>` 完整性尾标防截断、`id`、`validate_relative_file_path`、`content_hash` 与 `_normalize_key_prefix` 语义，空目录立即 fail-closed；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
 
@@ -96,7 +99,8 @@
 
      ```bash
      # 切库门禁必须使用 AUDIT_MODE=checksum（有本地源 .zip 时同时传入 SOURCE_ZIP_DIR=/path/to/training-sets）
-     CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE="${AUDIT_MODE:-checksum}" SOURCE_ZIP_DIR="${SOURCE_ZIP_DIR:-}" python3 -c '
+     CATALOG_FILE="${CATALOG_FILE:?CATALOG_FILE unset: run Step 1 catalog export successfully first}" \
+       AUDIT_MODE="${AUDIT_MODE:-checksum}" SOURCE_ZIP_DIR="${SOURCE_ZIP_DIR:-}" python3 -c '
      import boto3, hashlib, os, re, zlib
      from pathlib import Path
      from botocore.config import Config
@@ -184,7 +188,10 @@
              if not source_dir.is_dir():
                  raise SystemExit(f"INVALID SOURCE_ZIP_DIR: {source_dir}")
 
-         rows = load_catalog(Path(os.environ["CATALOG_FILE"]))
+         catalog_file_raw = os.environ.get("CATALOG_FILE", "").strip()
+         if not catalog_file_raw:
+             raise SystemExit("INVALID CATALOG_FILE: empty or unset")
+         rows = load_catalog(Path(catalog_file_raw))
          s3 = boto3.client(
              "s3",
              endpoint_url=os.environ["S3_ENDPOINT_URL"],
@@ -389,17 +396,20 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
 4. **Object-First 上传与导入前清单核验**：上传待发布 `.zip` 至私有桶 `<S3_KEY_PREFIX><file_path>`，并针对**待导入清单中的每个对象键**核验对象存在性、`ContentLength` 与校验和（严禁在空表状态执行第 3.2 节脚本替代导入前核验）。
 5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，先从内置 `db` 容器以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出目录清单到 `CATALOG_FILE`：
    ```bash
-   CATALOG_TMP="$(mktemp)"
-   CATALOG_FILE="${CATALOG_TMP}.tsv"
-   trap 'rm -f "$CATALOG_TMP" "$CATALOG_FILE"' EXIT
-   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
-     psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
-     -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
-     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
-     -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
-     -c "COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"
+   unset CATALOG_DIR CATALOG_FILE
+   CATALOG_DIR="$(mktemp -d)" \
+     && [ -n "$CATALOG_DIR" ] && [ -d "$CATALOG_DIR" ] \
+     && trap '[ -n "${CATALOG_DIR:-}" ] && rm -rf -- "$CATALOG_DIR"' EXIT \
+     && docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
+       psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+       -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+       -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
+       -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
+       -c "COMMIT;" > "$CATALOG_DIR/catalog.tmp" \
+     && mv -f -- "$CATALOG_DIR/catalog.tmp" "$CATALOG_DIR/catalog.tsv" \
+     && CATALOG_FILE="$CATALOG_DIR/catalog.tsv"
    ```
-   随后在宿主机带上 `CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地源目录>` 运行第 3.2 节对账脚本，确认已落库目录行数 `> 0`（输出 `AUDITED_ROWS=<N>`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
+   确认上述 Step 1 目录导出以退出码 `0` 完成并发布 `CATALOG_FILE` 后，再在宿主机带上 `CATALOG_FILE="${CATALOG_FILE:?CATALOG_FILE unset: run Step 1 catalog export successfully first}" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地源目录>` 运行第 3.2 节对账脚本（Step 2），确认已落库目录行数 `> 0`（输出 `AUDITED_ROWS=<N>`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
 6. **启动 `api`、`scheduler`、`caddy` 并验收**：
    - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本。
@@ -432,17 +442,20 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
    - 立即核验 `SELECT DISTINCT user_id FROM public.user_training_sets ORDER BY user_id;` 输出：仅允许 **0 行（当旧库所有行均为 `unsent` 时属正常——`0007` 有意既不回填 `unsent` 行也不写入租户占位行）** 或 **仅 `${LEGACY_TENANT}` 一行**；若出现任何其他 `user_id`（例如误落入 `anonymous_default` 或其他意外租户行），必须**立即中止迁移**。
 7. **全量上传与校验对象存储一致性（Object-First）**：将既有 NAS `.zip` 训练包上传至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`，先从内置 `db` 容器以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出目录清单到 `CATALOG_FILE`：
    ```bash
-   CATALOG_TMP="$(mktemp)"
-   CATALOG_FILE="${CATALOG_TMP}.tsv"
-   trap 'rm -f "$CATALOG_TMP" "$CATALOG_FILE"' EXIT
-   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
-     psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
-     -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
-     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
-     -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
-     -c "COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"
+   unset CATALOG_DIR CATALOG_FILE
+   CATALOG_DIR="$(mktemp -d)" \
+     && [ -n "$CATALOG_DIR" ] && [ -d "$CATALOG_DIR" ] \
+     && trap '[ -n "${CATALOG_DIR:-}" ] && rm -rf -- "$CATALOG_DIR"' EXIT \
+     && docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
+       psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+       -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+       -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \
+       -c "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;" \
+       -c "COMMIT;" > "$CATALOG_DIR/catalog.tmp" \
+     && mv -f -- "$CATALOG_DIR/catalog.tmp" "$CATALOG_DIR/catalog.tsv" \
+     && CATALOG_FILE="$CATALOG_DIR/catalog.tsv"
    ```
-   随后在宿主机带上 `CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地导出的 training-sets 目录>` 运行第 3.2 节对账脚本，逐包核验远端对象存在性、精确字节大小、SHA-256（对照本地源 `.zip`）与 CRC32（对照目录 `content_hash`），确认输出 `AUDITED_ROWS=<N>`（`> 0`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
+   确认上述 Step 1 目录导出以退出码 `0` 完成并发布 `CATALOG_FILE` 后，再在宿主机带上 `CATALOG_FILE="${CATALOG_FILE:?CATALOG_FILE unset: run Step 1 catalog export successfully first}" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地导出的 training-sets 目录>` 运行第 3.2 节对账脚本（Step 2），逐包核验远端对象存在性、精确字节大小、SHA-256（对照本地源 `.zip`）与 CRC32（对照目录 `content_hash`），确认输出 `AUDITED_ROWS=<N>`（`> 0`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
 8. **启动 `api`、`scheduler`、`caddy` 并验收**：
    - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本；

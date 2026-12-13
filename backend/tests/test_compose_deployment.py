@@ -581,6 +581,15 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     monkeypatch.setenv("CATALOG_FILE", str(missing_catalog))
     with pytest.raises(SystemExit, match="INVALID CATALOG_FILE"):
         exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-missing-file", "exec"), {"__name__": "__main__"})
+
+    # 1a-bis. 未设置/空串/纯空白 CATALOG_FILE -> INVALID CATALOG_FILE: empty or unset
+    monkeypatch.delenv("CATALOG_FILE", raising=False)
+    with pytest.raises(SystemExit, match="INVALID CATALOG_FILE: empty or unset"):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-unset-env", "exec"), {"__name__": "__main__"})
+    for blank_val in ("", "   \t "):
+        monkeypatch.setenv("CATALOG_FILE", blank_val)
+        with pytest.raises(SystemExit, match="INVALID CATALOG_FILE: empty or unset"):
+            exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-blank-env", "exec"), {"__name__": "__main__"})
     monkeypatch.setenv("CATALOG_FILE", str(catalog_file))
 
     # 1b. 截断/缺尾标/行数不匹配/伪造尾标 -> TRUNCATED_CATALOG；合法 0 行尾标 -> EMPTY_CATALOG
@@ -739,22 +748,68 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     path_a = path_a_m.group(0)
     path_b = path_b_m.group(0)
 
-    # §3.2 Step 1、§7 路径 A Step 5、§7 路径 B Step 7 三处目录导出均须原子写暂存再 mv，且带 REPEATABLE READ READ ONLY + END_OF_CATALOG 尾标
+    # §3.2 Step 1、§7 路径 A Step 5、§7 路径 B Step 7 三处目录导出均须使用私有 mktemp -d + trap + 原子暂存 mv + 仅成功后发布 CATALOG_FILE
+    expected_export_block = "\n".join(
+        [
+            "unset CATALOG_DIR CATALOG_FILE",
+            'CATALOG_DIR="$(mktemp -d)" \\',
+            '  && [ -n "$CATALOG_DIR" ] && [ -d "$CATALOG_DIR" ] \\',
+            '  && trap \'[ -n "${CATALOG_DIR:-}" ] && rm -rf -- "$CATALOG_DIR"\' EXIT \\',
+            '  && docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \\',
+            "    psql -q -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -v ON_ERROR_STOP=1 -AtF '|' \\",
+            '    -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \\',
+            '    -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \\',
+            '    -c "SELECT \'END_OF_CATALOG\', count(*) FROM public.training_sets;" \\',
+            '    -c "COMMIT;" > "$CATALOG_DIR/catalog.tmp" \\',
+            '  && mv -f -- "$CATALOG_DIR/catalog.tmp" "$CATALOG_DIR/catalog.tsv" \\',
+            '  && CATALOG_FILE="$CATALOG_DIR/catalog.tsv"',
+        ]
+    )
     required_export_tokens = (
-        'CATALOG_TMP="$(mktemp)"',
-        'CATALOG_FILE="${CATALOG_TMP}.tsv"',
-        "trap 'rm -f \"$CATALOG_TMP\" \"$CATALOG_FILE\"' EXIT",
+        "unset CATALOG_DIR CATALOG_FILE",
+        'CATALOG_DIR="$(mktemp -d)"',
+        '[ -n "$CATALOG_DIR" ] && [ -d "$CATALOG_DIR" ]',
+        "trap '[ -n \"${CATALOG_DIR:-}\" ] && rm -rf -- \"$CATALOG_DIR\"' EXIT",
         'docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db',
         "psql -q -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -v ON_ERROR_STOP=1 -AtF '|'",
         'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;',
         'SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;',
         "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;",
-        'COMMIT;" > "$CATALOG_TMP" && mv -f "$CATALOG_TMP" "$CATALOG_FILE"',
+        'COMMIT;" > "$CATALOG_DIR/catalog.tmp"',
+        'mv -f -- "$CATALOG_DIR/catalog.tmp" "$CATALOG_DIR/catalog.tsv"',
+        'CATALOG_FILE="$CATALOG_DIR/catalog.tsv"',
     )
     for sec_name, sec_body in (("§3.2 Step 1", s32_text), ("§7 路径 A Step 5", path_a), ("§7 路径 B Step 7", path_b)):
         assert '> "$CATALOG_FILE"' not in sec_body, f"{sec_name} 禁止直接覆盖写入 CATALOG_FILE"
+        assert "CATALOG_TMP=" not in sec_body, f"{sec_name} 不得使用旧版共享 TMP 目录 CATALOG_TMP"
         for tok in required_export_tokens:
-            assert tok in sec_body, f"{sec_name} 缺少原子快照导出关键片段: {tok!r}"
+            assert tok in sec_body, f"{sec_name} 缺少私有目录原子快照导出关键片段: {tok!r}"
+        sec_bash_blocks = [
+            textwrap.dedent(blk).strip()
+            for blk in re.findall(
+                r"(?m)^[ \t]*(?:>[ \t]*)?```bash[ \t]*\n(.*?)\n[ \t]*(?:>[ \t]*)?```[ \t]*$",
+                sec_body,
+                re.DOTALL,
+            )
+        ]
+        export_blocks = [
+            blk for blk in sec_bash_blocks if "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" in blk
+        ]
+        assert export_blocks == [expected_export_block], (
+            f"{sec_name} 的目录导出代码块必须与私有 mktemp -d 原子管道完全一致:\n{export_blocks!r}"
+        )
+
+    required_gate_expr = (
+        'CATALOG_FILE="${CATALOG_FILE:?CATALOG_FILE unset: run Step 1 catalog export successfully first}"'
+    )
+    assert 'CATALOG_FILE="$CATALOG_FILE"' not in s32_text
+    assert 'CATALOG_FILE="$CATALOG_FILE"' not in path_a
+    assert 'CATALOG_FILE="$CATALOG_FILE"' not in path_b
+    assert required_gate_expr in s32_text[: snippet_m.start()], (
+        "§3.2 Step 2 必须使用 ${CATALOG_FILE:?...} 强制门禁"
+    )
+    assert required_gate_expr in path_a, "§7 路径 A Step 5 后续说明必须显式携带 ${CATALOG_FILE:?...} 门禁"
+    assert required_gate_expr in path_b, "§7 路径 B Step 7 后续说明必须显式携带 ${CATALOG_FILE:?...} 门禁"
 
     # 路径 A 必须拆分 Step 4 (Object-First 上传与导入前清单核验，禁止空表跑 §3.2) 与 Step 5 (Catalog-Second 落库后 compose exec 导出 + AUDIT_MODE=checksum 对账) -> Step 6 (up -d)
     assert "严禁在空表状态执行" in path_a and "3.2" in path_a
@@ -783,6 +838,9 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert pos_cat_second < pos_chk_a < pos_up_a
     assert pos_cat_second < pos_src_a < pos_up_a
     assert "CHECKSUM_MISMATCHES: []" in path_a
+    followup_a = path_a[pos_export_a:pos_up_a]
+    assert "Step 1" in followup_a and "0" in followup_a and "CATALOG_FILE" in followup_a
+    assert required_gate_expr in followup_a
 
     # 路径 B 必须显式限定内置 db / pgdata_prod 拓扑、加载 .env、绑定 LEGACY_TENANT 进 kline.legacy_tenant、校验 DISTINCT user_id（接受 0 行全 unsent 或仅 LEGACY_TENANT 一行）、compose exec 导出 + checksum 对账，再起 api/scheduler/caddy
     path_b_heading = path_b.splitlines()[0]
@@ -826,12 +884,204 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     )
     assert pos_cfg_b < pos_db_b < pos_0007_b < pos_p6b_b < pos_chk_b < pos_export_b < pos_audit_b < pos_up_b
     assert pos_env_b < pos_leg_b < pos_0007_b
+    followup_b = path_b[pos_export_b:pos_up_b]
+    assert "Step 1" in followup_b and "0" in followup_b and "CATALOG_FILE" in followup_b
+    assert required_gate_expr in followup_b
 
     # §7 必须明确说明 docker-compose.prod.yml 为 internal: true + depends_on db，外部托管 PG 须另写 Compose override
     assert "internal: true" in s7_text
     assert "depends_on" in s7_text and "service_healthy" in s7_text
     assert "override" in s7_text and ("RDS" in s7_text or "外部托管 PostgreSQL" in s7_text)
     assert "VPC" in s7_text or "私有" in s7_text
+
+
+def _extract_deploy_cloud_sec32_shell_blocks() -> tuple[str, str]:
+    import re
+    import textwrap
+
+    text = (BACKEND_DIR / "DEPLOY_CLOUD.md").read_text(encoding="utf-8")
+    sec32_m = re.search(r"### 3\.2 [\s\S]*?(?=\n---|\n## 4\.)", text)
+    assert sec32_m is not None, "DEPLOY_CLOUD.md 缺少 §3.2"
+    s32_text = sec32_m.group(0)
+
+    bash_blocks = [
+        textwrap.dedent(blk).strip()
+        for blk in re.findall(
+            r"(?m)^[ \t]*(?:>[ \t]*)?```bash[ \t]*\n(.*?)\n[ \t]*(?:>[ \t]*)?```[ \t]*$",
+            s32_text,
+            re.DOTALL,
+        )
+    ]
+    export_blocks = [
+        blk for blk in bash_blocks if "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" in blk
+    ]
+    assert len(export_blocks) == 1, f"预期 §3.2 仅有 1 个导出 bash 块，实测 {len(export_blocks)}"
+
+    step2_blocks = [blk for blk in bash_blocks if "python3 -c '" in blk]
+    assert len(step2_blocks) == 1, f"预期 §3.2 仅有 1 个对账 bash 块，实测 {len(step2_blocks)}"
+    gate_m = re.search(
+        r"(CATALOG_FILE=\"\$\{CATALOG_FILE:\?[^\n]+\}\"\s*\\\n\s*AUDIT_MODE=[^\n]+?\s+)python3 -c '",
+        step2_blocks[0],
+    )
+    assert gate_m is not None, "§3.2 Step 2 缺少 CATALOG_FILE:? 门禁前缀"
+    return export_blocks[0], gate_m.group(1)
+
+
+def test_deploy_cloud_step1_export_and_step2_shell_gate_in_bash(tmp_path: Path):
+    """在无 -e 的真实 bash 中执行提取出的 §3.2 Step 1 导出块 + Step 2 门禁：验证 mktemp 失败、docker/psql 中途失败与成功路径。"""
+    import re
+    import sys
+
+    step1_block, step2_gate_prefix = _extract_deploy_cloud_sec32_shell_blocks()
+    bash_bin = shutil.which("bash") or "/bin/bash"
+    venv_bin = str(Path(sys.executable).parent)
+    sentinel_body = "1|000001_1756659600.zip|01234567\nEND_OF_CATALOG|1\n"
+
+    def _build_bash_script(step2_py_code: str) -> str:
+        return (
+            'case "$-" in *e*) echo "ERR_SET_E_ACTIVE";; *) echo "BASH_NO_E";; esac\n'
+            f"{step1_block}\n"
+            "STEP1_RC=$?\n"
+            'echo "STEP1_RC=$STEP1_RC"\n'
+            'echo "CATALOG_DIR_STATE=${CATALOG_DIR:-<EMPTY>}"\n'
+            'echo "CATALOG_FILE_STATE=${CATALOG_FILE-<UNSET>}"\n'
+            'if [ -n "${CATALOG_DIR:-}" ] && [ -e "$CATALOG_DIR/catalog.tmp" ]; then echo "CATALOG_TMP_EXISTS=1"; else echo "CATALOG_TMP_EXISTS=0"; fi\n'
+            'if [ -n "${CATALOG_DIR:-}" ] && [ -e "$CATALOG_DIR/catalog.tsv" ]; then echo "CATALOG_TSV_EXISTS=1"; else echo "CATALOG_TSV_EXISTS=0"; fi\n'
+            f'{step2_gate_prefix}python3 -c "{step2_py_code}"\n'
+        )
+
+    # 1. mktemp 失败路径：清除陈旧 CATALOG_FILE、Step 1 返回非零、Step 2 在 python3 前中止、CWD sentinel .tsv 未被触碰
+    cwd_mktemp = tmp_path / "cwd_mktemp_fail"
+    cwd_mktemp.mkdir()
+    sentinel_mktemp = cwd_mktemp / "catalog.tsv"
+    sentinel_mktemp.write_text(sentinel_body, encoding="utf-8")
+    stale_dir = tmp_path / "stale_catalog_dir"
+    stale_dir.mkdir()
+
+    stub_mktemp = tmp_path / "stubs_mktemp_fail"
+    stub_mktemp.mkdir()
+    mktemp_bin = stub_mktemp / "mktemp"
+    mktemp_bin.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    mktemp_bin.chmod(0o755)
+    docker_spy = stub_mktemp / "docker"
+    docker_spy.write_text('#!/bin/sh\necho "DOCKER_SHOULD_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
+    docker_spy.chmod(0o755)
+
+    env_mktemp = {
+        "PATH": f"{stub_mktemp}:{venv_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "POSTGRES_USER": "kline",
+        "POSTGRES_DB": "kline_trainer",
+        "CATALOG_DIR": str(stale_dir),
+        "CATALOG_FILE": str(sentinel_mktemp),
+    }
+    proc_mktemp = subprocess.run(
+        [bash_bin, "-c", _build_bash_script("print('RECONCILE_STARTED')")],
+        cwd=cwd_mktemp,
+        env=env_mktemp,
+        capture_output=True,
+        text=True,
+    )
+    assert "BASH_NO_E" in proc_mktemp.stdout
+    step1_rc_m = re.search(r"^STEP1_RC=(\d+)$", proc_mktemp.stdout, re.MULTILINE)
+    assert step1_rc_m and int(step1_rc_m.group(1)) != 0, proc_mktemp.stdout
+    assert "CATALOG_DIR_STATE=<EMPTY>" in proc_mktemp.stdout
+    assert "CATALOG_FILE_STATE=<UNSET>" in proc_mktemp.stdout
+    assert proc_mktemp.returncode != 0
+    assert "RECONCILE_STARTED" not in proc_mktemp.stdout
+    assert "DOCKER_SHOULD_NOT_RUN" not in proc_mktemp.stderr
+    assert "CATALOG_FILE unset: run Step 1 catalog export successfully first" in proc_mktemp.stderr
+    assert sentinel_mktemp.is_file() and sentinel_mktemp.read_text(encoding="utf-8") == sentinel_body
+    assert stale_dir.is_dir(), "mktemp 失败时不得注册删除外部陈旧 CATALOG_DIR 的 trap"
+
+    # 2. psql/docker 中途失败路径：真实 mktemp -d 成功、docker 吐出 1 行后 exit 1 -> catalog.tsv 未创建、CATALOG_FILE 未设置、Step 2 中止、EXIT trap 删除 CATALOG_DIR
+    cwd_docker = tmp_path / "cwd_docker_fail"
+    cwd_docker.mkdir()
+    sentinel_docker = cwd_docker / "catalog.tsv"
+    sentinel_docker.write_text(sentinel_body, encoding="utf-8")
+
+    stub_docker = tmp_path / "stubs_docker_fail"
+    stub_docker.mkdir()
+    docker_fail_bin = stub_docker / "docker"
+    docker_fail_bin.write_text(
+        "#!/bin/sh\nprintf '1|000001_1756659600.zip|01234567\\n'\nexit 1\n",
+        encoding="utf-8",
+    )
+    docker_fail_bin.chmod(0o755)
+
+    env_docker = {
+        "PATH": f"{stub_docker}:{venv_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "POSTGRES_USER": "kline",
+        "POSTGRES_DB": "kline_trainer",
+        "CATALOG_FILE": str(sentinel_docker),
+    }
+    proc_docker = subprocess.run(
+        [bash_bin, "-c", _build_bash_script("print('RECONCILE_STARTED')")],
+        cwd=cwd_docker,
+        env=env_docker,
+        capture_output=True,
+        text=True,
+    )
+    assert "BASH_NO_E" in proc_docker.stdout
+    step1_rc_d = re.search(r"^STEP1_RC=(\d+)$", proc_docker.stdout, re.MULTILINE)
+    assert step1_rc_d and int(step1_rc_d.group(1)) != 0, proc_docker.stdout
+    dir_m = re.search(r"^CATALOG_DIR_STATE=(.+)$", proc_docker.stdout, re.MULTILINE)
+    assert dir_m is not None
+    created_catalog_dir = Path(dir_m.group(1))
+    assert created_catalog_dir.is_absolute()
+    assert created_catalog_dir != cwd_docker and created_catalog_dir.parent != cwd_docker
+    assert "CATALOG_TMP_EXISTS=1" in proc_docker.stdout
+    assert "CATALOG_TSV_EXISTS=0" in proc_docker.stdout
+    assert "CATALOG_FILE_STATE=<UNSET>" in proc_docker.stdout
+    assert proc_docker.returncode != 0
+    assert "RECONCILE_STARTED" not in proc_docker.stdout
+    assert "CATALOG_FILE unset: run Step 1 catalog export successfully first" in proc_docker.stderr
+    assert not created_catalog_dir.exists(), "shell 退出后 EXIT trap 必须清理私有 CATALOG_DIR"
+    assert sentinel_docker.is_file() and sentinel_docker.read_text(encoding="utf-8") == sentinel_body
+
+    # 3. 导出成功路径：docker 返回完整目录 + END_OF_CATALOG -> Step 1 exit 0、Step 2 执行并读取私有 catalog.tsv、EXIT trap 退出清理
+    cwd_ok = tmp_path / "cwd_ok"
+    cwd_ok.mkdir()
+    sentinel_ok = cwd_ok / "catalog.tsv"
+    sentinel_ok.write_text(sentinel_body, encoding="utf-8")
+
+    stub_ok = tmp_path / "stubs_ok"
+    stub_ok.mkdir()
+    docker_ok_bin = stub_ok / "docker"
+    docker_ok_bin.write_text(
+        "#!/bin/sh\nprintf '1|000001_1756659600.zip|01234567\\nEND_OF_CATALOG|1\\n'\nexit 0\n",
+        encoding="utf-8",
+    )
+    docker_ok_bin.chmod(0o755)
+
+    env_ok = {
+        "PATH": f"{stub_ok}:{venv_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "POSTGRES_USER": "kline",
+        "POSTGRES_DB": "kline_trainer",
+    }
+    proc_ok = subprocess.run(
+        [
+            bash_bin,
+            "-c",
+            _build_bash_script("import os; print('RECONCILE_STARTED', os.environ['CATALOG_FILE'])"),
+        ],
+        cwd=cwd_ok,
+        env=env_ok,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_ok.returncode == 0, f"stdout={proc_ok.stdout}\nstderr={proc_ok.stderr}"
+    assert "BASH_NO_E" in proc_ok.stdout
+    assert "STEP1_RC=0" in proc_ok.stdout
+    assert "CATALOG_TSV_EXISTS=1" in proc_ok.stdout
+    dir_ok_m = re.search(r"^CATALOG_DIR_STATE=(.+)$", proc_ok.stdout, re.MULTILINE)
+    assert dir_ok_m is not None
+    ok_catalog_dir = Path(dir_ok_m.group(1))
+    assert ok_catalog_dir.is_absolute()
+    assert ok_catalog_dir != cwd_ok and ok_catalog_dir.parent != cwd_ok
+    assert f"CATALOG_FILE_STATE={ok_catalog_dir / 'catalog.tsv'}" in proc_ok.stdout
+    assert f"RECONCILE_STARTED {ok_catalog_dir / 'catalog.tsv'}" in proc_ok.stdout
+    assert not ok_catalog_dir.exists()
+    assert sentinel_ok.is_file() and sentinel_ok.read_text(encoding="utf-8") == sentinel_body
 
 
 def _write_env_file(path: Path, values: dict[str, str]) -> Path:

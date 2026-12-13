@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -877,6 +878,46 @@ def _extract_deploy_cloud_sec32_audit_script() -> str:
     return audit_src
 
 
+def _extract_deploy_cloud_sec32_export_and_audit_bash() -> tuple[str, str]:
+    text = DEPLOY_CLOUD_PATH.read_text(encoding="utf-8")
+    sec32 = re.search(r"### 3\.2 [\s\S]*?(?=\n---|\n## 4\.)", text)
+    assert sec32 is not None, "DEPLOY_CLOUD.md missing §3.2 section"
+    s32_text = sec32.group(0)
+
+    bash_blocks = [
+        textwrap.dedent(blk).strip()
+        for blk in re.findall(
+            r"(?m)^[ \t]*(?:>[ \t]*)?```bash[ \t]*\n(.*?)\n[ \t]*(?:>[ \t]*)?```[ \t]*$",
+            s32_text,
+            re.DOTALL,
+        )
+    ]
+    export_blocks = [
+        blk for blk in bash_blocks if "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" in blk
+    ]
+    assert len(export_blocks) == 1, (
+        f"Expected 1 export bash block in §3.2, found {len(export_blocks)}"
+    )
+    step1_export_bash = export_blocks[0]
+    assert "unset CATALOG_DIR CATALOG_FILE" in step1_export_bash
+    assert 'CATALOG_DIR="$(mktemp -d)"' in step1_export_bash
+    assert "docker compose -f backend/docker-compose.prod.yml" in step1_export_bash
+    assert 'CATALOG_FILE="$CATALOG_DIR/catalog.tsv"' in step1_export_bash
+
+    step2_blocks = [blk for blk in bash_blocks if "python3 -c '" in blk]
+    assert len(step2_blocks) == 1, (
+        f"Expected 1 audit bash block in §3.2, found {len(step2_blocks)}"
+    )
+    step2_audit_bash = step2_blocks[0]
+    assert (
+        'CATALOG_FILE="${CATALOG_FILE:?CATALOG_FILE unset: run Step 1 catalog export successfully first}"'
+        in step2_audit_bash
+    )
+    assert "asyncpg" not in step2_audit_bash, "§3.2 host audit script must not import asyncpg"
+    assert "DATABASE_URL" not in step2_audit_bash, "§3.2 host audit script must not reference DATABASE_URL"
+    return step1_export_bash, step2_audit_bash
+
+
 def _verify_deploy_cloud_audit_without_published_db() -> None:
     """Verify DEPLOY_CLOUD.md §3.2 export + checksum audit against bundled db with ZERO published ports."""
     minio_port = _free_local_port()
@@ -985,58 +1026,25 @@ def _verify_deploy_cloud_audit_without_published_db() -> None:
                 stdout=subprocess.DEVNULL,
             )
 
-            catalog_tmp = tmp_dir / "catalog.tmp"
-            catalog_file = tmp_dir / "catalog.tsv"
-            export_cmd = [
-                *compose_cmd,
-                "exec",
-                "-T",
-                "-e",
-                "PGOPTIONS=-c search_path=public",
-                "db",
-                "psql",
-                "-q",
-                "-U",
-                "kline_s3_user",
-                "-d",
-                "kline_s3_db",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-AtF",
-                "|",
-                "-c",
-                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
-                "-c",
-                "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;",
-                "-c",
-                "SELECT 'END_OF_CATALOG', count(*) FROM public.training_sets;",
-                "-c",
-                "COMMIT;",
-            ]
-            shell_export_cmd = (
-                f"{shlex.join(export_cmd)} > {shlex.quote(str(catalog_tmp))} "
-                f"&& mv -f {shlex.quote(str(catalog_tmp))} {shlex.quote(str(catalog_file))}"
+            step1_export_bash, step2_audit_bash = _extract_deploy_cloud_sec32_export_and_audit_bash()
+            live_step1_bash = step1_export_bash.replace(
+                "docker compose -f backend/docker-compose.prod.yml",
+                shlex.join(compose_cmd),
+                1,
             )
-            subprocess.run(
-                ["/bin/sh", "-c", shell_export_cmd],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            assert catalog_file.is_file() and not catalog_tmp.exists(), (
-                "Expected atomic export mv to create catalog_file and remove catalog_tmp"
-            )
-            exported_lines = [
-                ln for ln in catalog_file.read_text(encoding="utf-8").splitlines() if ln.strip()
-            ]
-            assert len(exported_lines) == 3 and exported_lines[-1] == "END_OF_CATALOG|2", (
-                f"Expected 2 exported catalog rows + END_OF_CATALOG|2 footer, got: {exported_lines!r}"
-            )
+            assert live_step1_bash != step1_export_bash
+            bash_bin = shutil.which("bash") or "/bin/bash"
+            venv_bin = str(Path(sys.executable).parent)
 
-            audit_env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
-            audit_env.update(
+            base_bash_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("DATABASE_URL", "CATALOG_DIR", "CATALOG_FILE")
+            }
+            base_bash_env.update(
                 {
-                    "CATALOG_FILE": str(catalog_file),
+                    "POSTGRES_USER": "kline_s3_user",
+                    "POSTGRES_DB": "kline_s3_db",
                     "S3_ENDPOINT_URL": minio_endpoint,
                     "S3_REGION": "us-east-1",
                     "ADMIN_S3_ACCESS_KEY_ID": _MINIO_ADMIN_USER,
@@ -1049,22 +1057,205 @@ def _verify_deploy_cloud_audit_without_published_db() -> None:
                 }
             )
 
+            # 1. Exact §3.2 Step 1 private-dir mktemp -d export + Step 2 ${CATALOG_FILE:?...} gate in bash (NO -e)
+            pass_cwd = tmp_dir / "pass-cwd"
+            pass_cwd.mkdir()
+            pass_sentinel_body = "999|stale.zip|deadbeef\nEND_OF_CATALOG|1\n"
+            pass_sentinel = pass_cwd / "catalog.tsv"
+            pass_sentinel.write_text(pass_sentinel_body, encoding="utf-8")
+            catalog_file = tmp_dir / "catalog.tsv"
+            pass_script = (
+                'case "$-" in *e*) echo "ERR_SET_E_ACTIVE";; *) echo "BASH_NO_E";; esac\n'
+                f"{live_step1_bash}\n"
+                "STEP1_RC=$?\n"
+                'echo "STEP1_RC=$STEP1_RC"\n'
+                'echo "CATALOG_DIR_STATE=${CATALOG_DIR:-<EMPTY>}"\n'
+                'echo "CATALOG_FILE_STATE=${CATALOG_FILE-<UNSET>}"\n'
+                f"{step2_audit_bash}\n"
+                "STEP2_RC=$?\n"
+                'echo "STEP2_RC=$STEP2_RC"\n'
+                f'cp -- "$CATALOG_FILE" {shlex.quote(str(catalog_file))}\n'
+                'exit "$STEP2_RC"\n'
+            )
+            pass_env = {
+                **base_bash_env,
+                "PATH": f"{venv_bin}:{os.pathsep.join(os.get_exec_path())}",
+                "CATALOG_FILE": str(pass_sentinel),
+            }
             pass_proc = subprocess.run(
-                [sys.executable, "-c", audit_src],
-                env=audit_env,
+                [bash_bin, "-c", pass_script],
+                cwd=pass_cwd,
+                env=pass_env,
                 capture_output=True,
                 text=True,
             )
             assert pass_proc.returncode == 0, (
-                f"Expected §3.2 host audit to pass without DATABASE_URL; rc={pass_proc.returncode}\n"
-                f"stdout={pass_proc.stdout}\nstderr={pass_proc.stderr}"
+                f"Expected §3.2 Step 1+2 bash pipeline to pass without DATABASE_URL; "
+                f"rc={pass_proc.returncode}\nstdout={pass_proc.stdout}\nstderr={pass_proc.stderr}"
             )
+            assert "BASH_NO_E" in pass_proc.stdout
+            assert "STEP1_RC=0" in pass_proc.stdout
+            assert "STEP2_RC=0" in pass_proc.stdout
             assert "AUDITED_ROWS=2" in pass_proc.stdout
             assert "MISSING_OBJECTS: []" in pass_proc.stdout
             assert "CHECKSUM_MISMATCHES: []" in pass_proc.stdout
-            _log(
-                "Verified §3.2 host audit PASSES (AUDITED_ROWS=2) against unpublished db with DATABASE_URL unset"
+            pass_dir_m = re.search(r"^CATALOG_DIR_STATE=(.+)$", pass_proc.stdout, re.MULTILINE)
+            assert pass_dir_m is not None
+            pass_catalog_dir = Path(pass_dir_m.group(1))
+            assert pass_catalog_dir.is_absolute()
+            assert pass_catalog_dir != pass_cwd and pass_catalog_dir.parent != pass_cwd
+            assert f"CATALOG_FILE_STATE={pass_catalog_dir / 'catalog.tsv'}" in pass_proc.stdout
+            assert not pass_catalog_dir.exists(), (
+                f"Expected EXIT trap to remove private CATALOG_DIR {pass_catalog_dir}"
             )
+            assert pass_sentinel.read_text(encoding="utf-8") == pass_sentinel_body
+            assert catalog_file.is_file()
+            exported_lines = [
+                ln for ln in catalog_file.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+            assert len(exported_lines) == 3 and exported_lines[-1] == "END_OF_CATALOG|2", (
+                f"Expected 2 exported catalog rows + END_OF_CATALOG|2 footer, got: {exported_lines!r}"
+            )
+            _log(
+                "Verified §3.2 Step 1 private mktemp -d export + Step 2 bash gate PASSES "
+                "(AUDITED_ROWS=2) against unpublished db with DATABASE_URL unset"
+            )
+
+            valid_sentinel_body = catalog_file.read_text(encoding="utf-8")
+
+            # 2a. Failing mktemp stub in bash (NO -e): Step 1 fails, CATALOG_FILE unset, Step 2 aborts before reconciliation, CWD sentinel untouched
+            mktemp_fail_cwd = tmp_dir / "mktemp-fail-cwd"
+            mktemp_fail_cwd.mkdir()
+            sentinel_mktemp = mktemp_fail_cwd / "catalog.tsv"
+            sentinel_mktemp.write_text(valid_sentinel_body, encoding="utf-8")
+            stale_dir = tmp_dir / "mktemp-stale-dir"
+            stale_dir.mkdir()
+            stub_mktemp = tmp_dir / "stubs-mktemp-fail"
+            stub_mktemp.mkdir()
+            mktemp_stub_bin = stub_mktemp / "mktemp"
+            mktemp_stub_bin.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            mktemp_stub_bin.chmod(0o755)
+            py_spy_mktemp = stub_mktemp / "python3"
+            py_spy_mktemp.write_text(
+                '#!/bin/sh\necho "RECONCILE_STARTED"\nexit 99\n', encoding="utf-8"
+            )
+            py_spy_mktemp.chmod(0o755)
+
+            mktemp_fail_script = (
+                'case "$-" in *e*) echo "ERR_SET_E_ACTIVE";; *) echo "BASH_NO_E";; esac\n'
+                f"{live_step1_bash}\n"
+                "STEP1_RC=$?\n"
+                'echo "STEP1_RC=$STEP1_RC"\n'
+                'echo "CATALOG_DIR_STATE=${CATALOG_DIR:-<EMPTY>}"\n'
+                'echo "CATALOG_FILE_STATE=${CATALOG_FILE-<UNSET>}"\n'
+                f"{step2_audit_bash}\n"
+            )
+            mktemp_fail_env = {
+                **base_bash_env,
+                "PATH": f"{stub_mktemp}:{os.pathsep.join(os.get_exec_path())}",
+                "CATALOG_DIR": str(stale_dir),
+                "CATALOG_FILE": str(sentinel_mktemp),
+            }
+            mktemp_proc = subprocess.run(
+                [bash_bin, "-c", mktemp_fail_script],
+                cwd=mktemp_fail_cwd,
+                env=mktemp_fail_env,
+                capture_output=True,
+                text=True,
+            )
+            assert "BASH_NO_E" in mktemp_proc.stdout
+            mktemp_rc_m = re.search(r"^STEP1_RC=(\d+)$", mktemp_proc.stdout, re.MULTILINE)
+            assert mktemp_rc_m and int(mktemp_rc_m.group(1)) != 0, mktemp_proc.stdout
+            assert "CATALOG_DIR_STATE=<EMPTY>" in mktemp_proc.stdout
+            assert "CATALOG_FILE_STATE=<UNSET>" in mktemp_proc.stdout
+            assert mktemp_proc.returncode != 0
+            assert "RECONCILE_STARTED" not in mktemp_proc.stdout
+            assert "AUDITED_ROWS=" not in mktemp_proc.stdout
+            assert (
+                "CATALOG_FILE unset: run Step 1 catalog export successfully first"
+                in mktemp_proc.stderr
+            )
+            assert sentinel_mktemp.read_text(encoding="utf-8") == valid_sentinel_body
+            assert stale_dir.is_dir()
+            _log(
+                "Verified failing mktemp stub -> Step 1 fails non-zero, CATALOG_FILE unset, "
+                "Step 2 gate aborts before reconciliation, CWD sentinel .tsv untouched"
+            )
+
+            # 2b. Live psql ON_ERROR_STOP=1 failing mid-stream (SELECT 1/0 after streaming training_sets rows) in bash (NO -e)
+            psql_fail_cwd = tmp_dir / "psql-fail-cwd"
+            psql_fail_cwd.mkdir()
+            sentinel_psql = psql_fail_cwd / "catalog.tsv"
+            sentinel_psql.write_text(valid_sentinel_body, encoding="utf-8")
+            stub_psql = tmp_dir / "stubs-psql-fail"
+            stub_psql.mkdir()
+            py_spy_psql = stub_psql / "python3"
+            py_spy_psql.write_text(
+                '#!/bin/sh\necho "RECONCILE_STARTED"\nexit 99\n', encoding="utf-8"
+            )
+            py_spy_psql.chmod(0o755)
+
+            target_select = (
+                '-c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" \\'
+            )
+            assert target_select in live_step1_bash
+            live_psql_fail_step1_bash = live_step1_bash.replace(
+                target_select,
+                f'{target_select}\n    -c "SELECT 1/0;" \\',
+                1,
+            )
+            psql_fail_script = (
+                'case "$-" in *e*) echo "ERR_SET_E_ACTIVE";; *) echo "BASH_NO_E";; esac\n'
+                f"{live_psql_fail_step1_bash}\n"
+                "STEP1_RC=$?\n"
+                'echo "STEP1_RC=$STEP1_RC"\n'
+                'echo "CATALOG_DIR_STATE=${CATALOG_DIR:-<EMPTY>}"\n'
+                'echo "CATALOG_FILE_STATE=${CATALOG_FILE-<UNSET>}"\n'
+                'if [ -n "${CATALOG_DIR:-}" ] && [ -s "$CATALOG_DIR/catalog.tmp" ]; then echo "CATALOG_TMP_NONEMPTY=1"; else echo "CATALOG_TMP_NONEMPTY=0"; fi\n'
+                'if [ -n "${CATALOG_DIR:-}" ] && [ -e "$CATALOG_DIR/catalog.tsv" ]; then echo "CATALOG_TSV_EXISTS=1"; else echo "CATALOG_TSV_EXISTS=0"; fi\n'
+                f"{step2_audit_bash}\n"
+            )
+            psql_fail_env = {
+                **base_bash_env,
+                "PATH": f"{stub_psql}:{os.pathsep.join(os.get_exec_path())}",
+                "CATALOG_FILE": str(sentinel_psql),
+            }
+            psql_proc = subprocess.run(
+                [bash_bin, "-c", psql_fail_script],
+                cwd=psql_fail_cwd,
+                env=psql_fail_env,
+                capture_output=True,
+                text=True,
+            )
+            assert "BASH_NO_E" in psql_proc.stdout
+            psql_rc_m = re.search(r"^STEP1_RC=(\d+)$", psql_proc.stdout, re.MULTILINE)
+            assert psql_rc_m and int(psql_rc_m.group(1)) != 0, psql_proc.stdout
+            assert "division by zero" in psql_proc.stderr, psql_proc.stderr
+            psql_dir_m = re.search(r"^CATALOG_DIR_STATE=(.+)$", psql_proc.stdout, re.MULTILINE)
+            assert psql_dir_m is not None
+            psql_catalog_dir = Path(psql_dir_m.group(1))
+            assert psql_catalog_dir.is_absolute()
+            assert psql_catalog_dir != psql_fail_cwd and psql_catalog_dir.parent != psql_fail_cwd
+            assert "CATALOG_TMP_NONEMPTY=1" in psql_proc.stdout, psql_proc.stdout
+            assert "CATALOG_TSV_EXISTS=0" in psql_proc.stdout, psql_proc.stdout
+            assert "CATALOG_FILE_STATE=<UNSET>" in psql_proc.stdout, psql_proc.stdout
+            assert psql_proc.returncode != 0
+            assert "RECONCILE_STARTED" not in psql_proc.stdout
+            assert "AUDITED_ROWS=" not in psql_proc.stdout
+            assert (
+                "CATALOG_FILE unset: run Step 1 catalog export successfully first"
+                in psql_proc.stderr
+            )
+            assert not psql_catalog_dir.exists(), (
+                f"Expected EXIT trap to remove private CATALOG_DIR {psql_catalog_dir}"
+            )
+            assert sentinel_psql.read_text(encoding="utf-8") == valid_sentinel_body
+            _log(
+                "Verified live psql SELECT 1/0 failure after streaming rows -> catalog.tsv "
+                "unpublished, CATALOG_FILE unset, Step 2 gate aborts, EXIT trap removes CATALOG_DIR"
+            )
+
+            audit_env = {**base_bash_env, "CATALOG_FILE": str(catalog_file)}
 
             truncated_catalog = tmp_dir / "catalog.truncated.tsv"
             truncated_catalog.write_text(f"{exported_lines[0]}\n", encoding="utf-8")
