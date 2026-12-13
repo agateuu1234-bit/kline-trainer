@@ -1251,7 +1251,7 @@ def _assert_remote_docker_pinning(remote: str, *, start_line: int) -> int:
 
 
 def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
-    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public 的 compose exec 执行。"""
+    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public（0007 含 kline.legacy_tenant）的 compose exec 执行。"""
     exec_snippet = (
         f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public" db psql'
     )
@@ -1271,6 +1271,40 @@ def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
             for remote in _extract_ssh_remotes_from_block(block)
         )
         assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS search_path=public 执行 {sql_rel} 的命令块"
+
+    exec_0007_prefix = (
+        f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public -c kline.legacy_tenant='
+    )
+    for sql_rel in (
+        "sql/migrations/0007_multi_tenant_user_training_sets/forward.sql",
+        "sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql",
+    ):
+        found = any(
+            _EXPECTED_PIN_STR in remote
+            and exec_0007_prefix in remote
+            and f"< {sql_rel}" in remote
+            for _, block_lines in _iter_code_blocks(lines)
+            for block in ("\n".join(block_lines).strip(),)
+            if sql_rel in block
+            for remote in _extract_ssh_remotes_from_block(block)
+        )
+        assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS(search_path=public, kline.legacy_tenant) 执行 {sql_rel} 的命令块"
+
+    full_text = "\n".join(lines)
+    p6_sec = re.search(r"## P6 ·[\s\S]*?(?=\n### P6-RESET|\n## P6b |\Z)", full_text)
+    assert p6_sec, "deployment.md 找不到 P6 章节"
+    p6_text = p6_sec.group(0)
+    idx_rb_0007 = p6_text.find("0007_multi_tenant_user_training_sets/rollback.sql")
+    idx_rb_0006 = p6_text.find("0006_training_sets_relative_file_path/rollback.sql")
+    idx_rb_p11c = p6_text.find("2026-12-02-qmt-nas-p11c-rollback-file-path.sql")
+    assert 0 <= idx_rb_0007 < idx_rb_0006 < idx_rb_p11c, (
+        "P6 应急回滚次序必须严格为 0007/rollback.sql -> 0006/rollback.sql -> p11c-rollback"
+    )
+
+    assert "46 列 + 22 约束（含主键/外键）+ 13 索引" in full_text, "P6b 章节必须同步至 HEAD 81 项（46 列 + 22 约束 + 13 索引）"
+    assert "81/81 PASS" in full_text, "deployment.md 必须标注 HEAD P6b 81/81 PASS"
+    assert "0007_multi_tenant_user_training_sets/forward.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" in full_text
+    assert "0007_multi_tenant_user_training_sets/rollback.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" in full_text
 
 
 def test_deployment_pins_nas_local_docker_daemon_compose_project_and_search_path():
@@ -1537,3 +1571,157 @@ def test_p6_reset_barrier_enforces_network_none_and_unix_socket_only():
     assert "SHOW listen_addresses;" in sec
     assert "pg_stat_activity" in sec
     assert "BARRIER_OK" in sec
+
+
+def test_p10_sql_cleans_user_training_sets_before_training_sets_with_0006_and_0007_safety():
+    """Major #1：P10 SQL 须限定 public.*、双锁、fail-closed 拦截非烟测子表行，并先删 user_training_sets 再删 training_sets。"""
+    p10_path = RUNBOOKS / "2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql"
+    text = p10_path.read_text(encoding="utf-8")
+
+    assert "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;" in text
+    assert "to_regclass('public.user_training_sets') IS NOT NULL" in text
+    assert "LOCK TABLE public.user_training_sets IN ACCESS EXCLUSIVE MODE;" in text
+    assert "LEFT JOIN public.training_sets" in text
+    assert "t.id IS NULL OR t.stock_code NOT IN ('SMOKE-A', 'SMOKE-B')" in text
+
+    # SQL 正文中所有 training_sets 引用必须限定 public.training_sets（跳过顶部注释）
+    sql_body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("--"))
+    unqualified_ts = re.findall(r"(?<!public\.)(?<!\.)\btraining_sets\b", sql_body)
+    assert not unqualified_ts, f"P10 SQL 正文残留未限定 public.training_sets 引用：{unqualified_ts}"
+
+    pos_del_uts = text.find("DELETE FROM public.user_training_sets")
+    pos_del_ts = text.find("DELETE FROM public.training_sets")
+    assert pos_del_uts != -1 and pos_del_ts != -1
+    assert pos_del_uts < pos_del_ts, "P10 必须先删 public.user_training_sets 再删 public.training_sets"
+
+    # 后置校验必须同时覆盖两张表
+    post_idx = text.rfind("DO $$")
+    post_block = text[post_idx:]
+    assert "FROM public.training_sets" in post_block
+    assert "FROM public.user_training_sets" in post_block
+
+
+def test_deployment_p12_p14_p15_use_controlled_compose_exec_with_legacy_tenant_and_user_training_sets():
+    """Major #1：deployment.md P12/P14 G3 须通过受控 compose exec 查询 public.user_training_sets，P15 须传入 kline.legacy_tenant。"""
+    text = DEPLOYMENT_MD.read_text(encoding="utf-8")
+    expected_pgopt = 'PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}"'
+    expected_compose_exec = (
+        f"docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e {expected_pgopt} db psql"
+    )
+
+    p12_m = re.search(r"## P12 ·[\s\S]*?(?=\n## P12b )", text)
+    assert p12_m, "deployment.md 找不到 P12 章节"
+    p12_text = p12_m.group(0)
+    p12_remotes = [
+        remote
+        for _, blk in _iter_code_blocks(p12_text.splitlines())
+        for remote in _extract_ssh_remotes_from_block("\n".join(blk))
+    ]
+    assert any(
+        _EXPECTED_PIN_STR in r
+        and expected_compose_exec in r
+        and "LEFT JOIN public.user_training_sets u" in r
+        and "current_setting('kline.legacy_tenant', true)" in r
+        and "reservable_rows" in r
+        for r in p12_remotes
+    ), "P12 库存门控未使用受控 compose exec + kline.legacy_tenant 查询 public.user_training_sets"
+    assert "WHERE status = 'unsent'" not in p12_text
+    assert "docker exec kline-trainer-db-1" not in p12_text
+    assert "DEFAULT_TENANT_ID" in p12_text
+
+    p14_m = re.search(r"## P14 ·[\s\S]*?(?=\n## P15 )", text)
+    assert p14_m, "deployment.md 找不到 P14 章节"
+    p14_text = p14_m.group(0)
+    p14_remotes = [
+        remote
+        for _, blk in _iter_code_blocks(p14_text.splitlines())
+        for remote in _extract_ssh_remotes_from_block("\n".join(blk))
+    ]
+    assert any(
+        _EXPECTED_PIN_STR in r
+        and expected_compose_exec in r
+        and "LEFT JOIN public.user_training_sets u" in r
+        and "COALESCE(u.status, 'unsent') AS status" in r
+        and "current_setting('kline.legacy_tenant', true)" in r
+        for r in p14_remotes
+    ), "P14 G3 未使用受控 compose exec + kline.legacy_tenant 查询 public.user_training_sets"
+    assert "docker exec kline-trainer-db-1" not in p14_text
+    assert "DEFAULT_TENANT_ID" in p14_text
+
+    p15_m = re.search(r"## P15 ·[\s\S]*?(?=\n## P16 )", text)
+    assert p15_m, "deployment.md 找不到 P15 章节"
+    p15_text = p15_m.group(0)
+    p15_remotes = [
+        remote
+        for _, blk in _iter_code_blocks(p15_text.splitlines())
+        for remote in _extract_ssh_remotes_from_block("\n".join(blk))
+    ]
+    assert any(
+        _EXPECTED_PIN_STR in r
+        and expected_compose_exec in r
+        and "2026-08-24-qmt-nas-p15-reset-training-sets.sql" in r
+        and 'PGOPTIONS="-c search_path=public"' not in r
+        for r in p15_remotes
+    ), "P15 复位命令缺少受控 compose exec + kline.legacy_tenant"
+    assert "DEFAULT_TENANT_ID" in p15_text
+
+
+def test_deployment_p8_smoke_and_p12_prereq_enforce_dual_table_snapshots():
+    """Major #1：P8 读前/读后快照必须经受控 compose exec 覆盖 public.training_sets 与 public.user_training_sets，且 P12 #2 强制要求双哨兵。"""
+    text = DEPLOYMENT_MD.read_text(encoding="utf-8")
+    p8_m = re.search(r"## P8 ·[\s\S]*?(?=\n## P9 ·)", text)
+    assert p8_m, "deployment.md 找不到 P8 章节"
+    p8_text = p8_m.group(0)
+
+    expected_exec = (
+        f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public" '
+        "db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -AtF '|' -c"
+    )
+    ts_query = (
+        "SELECT id, stock_code, file_path, content_hash, status, lease_id, lease_expires_at, reserved_at "
+        "FROM public.training_sets ORDER BY id;"
+    )
+    uts_query = (
+        "SELECT user_id, training_set_id, status, lease_id, leased_at, lease_expires_at, completed_at "
+        "FROM public.user_training_sets ORDER BY user_id, training_set_id;"
+    )
+
+    pre_block = _extract_unique_code_block("SMOKE_BEFORE_3_OK", "SMOKE_UTS_BEFORE_OK")
+    post_block = _extract_unique_code_block("SMOKE_8COL_INVARIANT_OK", "SMOKE_UTS_INVARIANT_OK")
+    assert pre_block in p8_text and post_block in p8_text, "P8 双表快照代码块必须位于 ## P8 章节内"
+
+    for label, blk, file_ts, file_uts in (
+        ("P8 pre-smoke", pre_block, "/tmp/smoke_before.txt", "/tmp/smoke_uts_before.txt"),
+        ("P8 post-smoke", post_block, "/tmp/smoke_after.txt", "/tmp/smoke_uts_after.txt"),
+    ):
+        assert "docker exec kline-trainer-db-1" not in blk, f"{label} 禁止残留硬编码容器名 docker exec kline-trainer-db-1"
+        assert file_ts in blk and file_uts in blk, f"{label} 缺少快照输出路径 {file_ts} / {file_uts}"
+        remotes = _extract_ssh_remotes_from_block(blk)
+        assert len(remotes) == 2, f"{label} 应恰好包含 2 条受控 ssh 快照命令，实测 {len(remotes)}"
+        assert all(_EXPECTED_PIN_STR in r and expected_exec in r for r in remotes), (
+            f"{label} 未全面使用受控 docker compose ... exec -T -e PGOPTIONS=\"-c search_path=public\" db psql"
+        )
+        assert any(ts_query in r for r in remotes), f"{label} 缺少 public.training_sets 8 列快照"
+        assert any(uts_query in r for r in remotes), f"{label} 缺少 public.user_training_sets 权威租约快照"
+
+    assert "diff -u /tmp/smoke_before.txt /tmp/smoke_after.txt" in post_block
+    assert "diff -u /tmp/smoke_uts_before.txt /tmp/smoke_uts_after.txt" in post_block
+    for tmp_path_str in (
+        "/tmp/smoke_before.txt",
+        "/tmp/smoke_after.txt",
+        "/tmp/smoke_uts_before.txt",
+        "/tmp/smoke_uts_after.txt",
+    ):
+        assert re.search(rf"\brm\s+-f\b[^\n]*\s{re.escape(tmp_path_str)}(?=\s|$)", post_block), (
+            f"P8 post-smoke 结束后必须清理临时快照文件 {tmp_path_str}"
+        )
+
+    p12_m = re.search(r"## P12 ·[\s\S]*?(?=\n## P12b )", text)
+    assert p12_m, "deployment.md 找不到 P12 章节"
+    p12_text = p12_m.group(0)
+    prereq2_m = re.search(r"2\.\s+\*\*回环 3 行只读下载烟测已通过\*\*：([^\n]+)", p12_text)
+    assert prereq2_m, "P12 缺少前置条件 #2（回环 3 行只读下载烟测已通过）"
+    prereq2 = prereq2_m.group(0)
+    assert "LOOPBACK_3ROW_DOWNLOAD_OK" in prereq2
+    assert "SMOKE_8COL_INVARIANT_OK" in prereq2
+    assert "SMOKE_UTS_INVARIANT_OK" in prereq2

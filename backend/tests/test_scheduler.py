@@ -10,7 +10,8 @@ from uuid import UUID
 
 import pytest
 
-from app.lease_repo import InMemoryLeaseRepository, MetaRow
+from app.lease_logic import DEFAULT_TENANT_ID
+from app.lease_repo import InMemoryLeaseRepository, MetaRow, UserLeaseState
 
 NOW = datetime(2026, 5, 30, 12, 0, 0, tzinfo=timezone.utc)
 PAST = NOW - timedelta(minutes=5)
@@ -18,41 +19,62 @@ FUTURE = NOW + timedelta(minutes=5)
 LID = UUID("6f8a9c1d-2b3e-4f50-8a12-7d9e0f1b2c3d")
 
 
-def _meta(id, status, lease_id=None, exp=None, reserved_at=None):
+def _meta(id, status="unsent", lease_id=None, exp=None, reserved_at=None):
     return MetaRow(id=id, stock_code="600519", stock_name="贵州茅台",
                    filename=f"{id}.zip", schema_version=1, content_hash="deadbeef",
                    status=status, lease_id=lease_id, lease_expires_at=exp,
                    file_path=f"/tmp/{id}.zip", reserved_at=reserved_at)
 
 
+def _lease(user_id, ts_id, status, lease_id=LID, exp=FUTURE, leased_at=NOW):
+    return UserLeaseState(
+        user_id=user_id,
+        training_set_id=ts_id,
+        status=status,
+        lease_id=lease_id,
+        leased_at=leased_at,
+        lease_expires_at=exp,
+    )
+
+
 def test_inmemory_count_unsent():
-    repo = InMemoryLeaseRepository(rows=[
-        _meta(1, "unsent"), _meta(2, "unsent"),
-        _meta(3, "reserved", LID, FUTURE, NOW),
-    ])
-    assert asyncio.run(repo.count_unsent()) == 2
+    repo = InMemoryLeaseRepository(
+        rows=[_meta(1), _meta(2), _meta(3)],
+        leases=[_lease(DEFAULT_TENANT_ID, 3, "reserved", LID, FUTURE, NOW)],
+    )
+    assert asyncio.run(repo.count_unsent(NOW)) == 2
 
 
-def test_inmemory_rollback_expired_resets_four_columns():
-    repo = InMemoryLeaseRepository(rows=[
-        _meta(1, "reserved", LID, PAST, NOW),
-        _meta(2, "reserved", LID, FUTURE, NOW),
-    ])
+def test_inmemory_rollback_expired_deletes_expired_user_leases():
+    repo = InMemoryLeaseRepository(
+        rows=[_meta(1), _meta(2)],
+        leases=[
+            _lease(DEFAULT_TENANT_ID, 1, "reserved", LID, PAST, NOW),
+            _lease("user_b", 2, "reserved", LID, FUTURE, NOW),
+        ],
+    )
     rolled = asyncio.run(repo.rollback_expired(NOW))
     assert rolled == [1]
-    r1 = repo._by_id(1)
-    assert (r1.status == "unsent" and r1.lease_id is None
-            and r1.lease_expires_at is None and r1.reserved_at is None)
-    r2 = repo._by_id(2)
-    assert r2.status == "reserved" and r2.lease_id == LID
+    assert repo.get_user_lease(1, user_id=DEFAULT_TENANT_ID) is None
+    r2 = repo.get_user_lease(2, user_id="user_b")
+    assert r2 is not None and r2.status == "reserved" and r2.lease_id == LID
 
 
 def test_inmemory_rollback_five_expired():
-    # 验收场景 A：5 条过期 reserved → 全回滚
-    repo = InMemoryLeaseRepository(rows=[
-        _meta(i, "reserved", LID, PAST, NOW) for i in range(1, 6)])
-    assert asyncio.run(repo.rollback_expired(NOW)) == [1, 2, 3, 4, 5]
-    assert asyncio.run(repo.count_unsent()) == 5
+    # 验收场景 A：跨租户 5 条过期 reserved → 全删除，count_unsent 恢复为 5
+    repo = InMemoryLeaseRepository(
+        rows=[_meta(i) for i in range(1, 6)],
+        leases=[
+            _lease(DEFAULT_TENANT_ID, 1, "reserved", LID, PAST, NOW),
+            _lease(DEFAULT_TENANT_ID, 2, "reserved", LID, PAST, NOW),
+            _lease("user_a", 3, "reserved", LID, PAST, NOW),
+            _lease("user_b", 4, "reserved", LID, PAST, NOW),
+            _lease("user_b", 5, "reserved", LID, PAST, NOW),
+        ],
+    )
+    assert sorted(asyncio.run(repo.rollback_expired(NOW))) == [1, 2, 3, 4, 5]
+    assert repo._leases == {}
+    assert asyncio.run(repo.count_unsent(NOW)) == 5
 
 
 def _spy_generate_batch():
@@ -134,7 +156,7 @@ def test_run_sweep_until_target_retries_partial():
     result = asyncio.run(run_sweep_until_target(repo, NOW, gen))
     assert calls[0] == 70                       # 首轮请求 100-30
     assert len(calls) >= 2                       # 触发重试
-    assert asyncio.run(repo.count_unsent()) == 100
+    assert asyncio.run(repo.count_unsent(NOW)) == 100
     assert result.deficit == 0                   # 最终库存达 target（基于实际 count）
     assert result.generated == 70                # 累计实际生成
 
@@ -168,13 +190,12 @@ def test_run_sweep_until_target_rechecks_actual_count_not_generated():
             repo._rows.append(_meta(base + 1 + k, "unsent"))
         if state["steal"]:                       # 首轮生成后模拟并发 reserve 偷走一半
             state["steal"] = False
-            for r in [x for x in repo._rows if x.status == "unsent"][: n // 2]:
-                r.status = "reserved"
+            await repo.reserve_meta(n // 2, LID, FUTURE, NOW, user_id="concurrent_user")
         return n
 
     result = asyncio.run(run_sweep_until_target(repo, NOW, gen, max_attempts=5))
     assert len(calls) >= 2                        # 首轮 generated=70>=deficit70 但被偷走 → 仍按实际 count 重试
-    assert asyncio.run(repo.count_unsent()) >= 100
+    assert asyncio.run(repo.count_unsent(NOW)) >= 100
     assert result.deficit == 0                    # 最终按实际库存达 target
 
 
@@ -294,8 +315,18 @@ def test_start_b4_scheduler_starts_running():
     asyncio.run(run())
 
 
+def _set_legacy_compat_env(monkeypatch) -> None:
+    monkeypatch.setenv("AUTH_MODE", "legacy_compat")
+    monkeypatch.setenv("LEGACY_COMPAT_ACKNOWLEDGED", "true")
+    monkeypatch.setenv("ALLOW_LEGACY_GET_META", "true")
+    monkeypatch.setenv("ALLOW_LEGACY_LEASELESS_DOWNLOAD", "true")
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("RATE_LIMIT_ENABLED", raising=False)
+
+
 def test_main_app_startup_without_dsn_keeps_inmemory(monkeypatch):
     # lifespan 无 DATABASE_URL 分支 no-op，不破坏现有 /health + InMemory 默认
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
     from fastapi.testclient import TestClient
@@ -309,6 +340,7 @@ def _install_fake_asyncpg(
     closed,
     *,
     lock_result=True,
+    schema_ready=True,
     close_raises=False,
     create_calls=None,
 ):
@@ -317,6 +349,10 @@ def _install_fake_asyncpg(
 
     class _FakeConn:
         async def fetchval(self, q, *a):
+            if "to_regclass" in q:
+                if "IS NOT NULL" in q:
+                    return schema_ready
+                return "public.user_training_sets" if schema_ready else None
             return lock_result          # pg_try_advisory_lock 结果
         async def execute(self, q, *a):
             return "ok"                 # pg_advisory_unlock
@@ -352,6 +388,7 @@ def test_main_lifespan_dsn_swaps_repo_only(monkeypatch, tmp_path):
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
     st = os.stat(ts_dir)
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     closed = {"pool": False}
@@ -384,6 +421,7 @@ def test_health_identity_not_stale_after_dsn_lifespan_exits(monkeypatch, tmp_pat
 
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
     closed = {"pool": False}
@@ -414,6 +452,7 @@ def _enter_dsn_lifespan(monkeypatch, closed, training_sets_dir, **fake_kwargs):
     """
     import app.main as main
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(training_sets_dir))
     _install_fake_asyncpg(monkeypatch, closed, **fake_kwargs)
@@ -482,6 +521,7 @@ def test_main_lifespan_dsn_missing_or_empty_training_sets_dir_fails_closed(monke
     import app.routes as routes
     from fastapi.testclient import TestClient
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     if mode == "missing":
         monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
@@ -531,6 +571,7 @@ def test_main_lifespan_dsn_invalid_training_sets_dir_fails_closed(monkeypatch, t
         ts_val = str(reg)
         expected_exc = TrainingSetRootAccessError
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", ts_val)
 
@@ -557,6 +598,7 @@ def test_main_lifespan_dsn_fstat_oserror_fails_closed_and_closes_root_fd_once(
 
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
 
@@ -605,6 +647,7 @@ def test_main_lifespan_no_dsn_and_no_training_sets_dir_download_returns_500(monk
     import app.routes as routes
     from fastapi.testclient import TestClient
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
     row = _meta(101, "unsent")
@@ -633,6 +676,7 @@ def test_main_lifespan_no_dsn_with_valid_training_sets_dir_sets_and_resets(monke
     ts_dir = tmp_path.resolve() / "ts"
     ts_dir.mkdir()
     st = os.stat(ts_dir)
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
 
@@ -666,6 +710,7 @@ def test_main_lifespan_no_dsn_with_invalid_training_sets_dir_fails_closed(
     else:
         ts_val = str(parent / "missing")
 
+    _set_legacy_compat_env(monkeypatch)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("TRAINING_SETS_DIR", ts_val)
 
@@ -677,14 +722,40 @@ def test_main_lifespan_no_dsn_with_invalid_training_sets_dir_fails_closed(
     assert routes._default_training_sets_root_identity is None
 
 
+def test_main_lifespan_fails_closed_when_0007_schema_missing(monkeypatch, tmp_path):
+    import app.main as main
+    import app.routes as routes
+    from app.lease_repo import AsyncpgLeaseRepository
+    from fastapi.testclient import TestClient
+
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    _set_legacy_compat_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgres://x")
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    closed = {"pool": False}
+    _install_fake_asyncpg(monkeypatch, closed, schema_ready=False)
+
+    with pytest.raises(RuntimeError, match="user_training_sets"):
+        with TestClient(main.app):
+            pass
+
+    assert closed["pool"] is True
+    assert not isinstance(routes._default_repo, AsyncpgLeaseRepository)
+    assert routes._default_training_sets_dir is None
+    assert routes._default_training_sets_root_identity is None
+
+
 def test_scheduler_main_run_wires_and_cleans_up(monkeypatch, tmp_path):
-    # D12：独立进程接线——建 pool/repo/adapter/start，block 立即返回后清理（关 pool）
+    # D12：独立进程接线——默认 local -> full 建 pool/repo/adapter/start，block 立即返回后清理（关 pool）
     pytest.importorskip("apscheduler")
     import generate_training_sets as gts
 
     async def fake_gb(conn, target_count, output_dir, rng):
         return []
 
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("SCHEDULER_MODE", raising=False)
     monkeypatch.setattr(gts, "generate_batch", fake_gb)
     closed = {"pool": False}
     _install_fake_asyncpg(monkeypatch, closed)
@@ -701,6 +772,8 @@ def test_scheduler_main_run_wires_and_cleans_up(monkeypatch, tmp_path):
 def test_scheduler_main_exits_when_lock_held(monkeypatch, tmp_path):
     # D14：拿不到 advisory lock（已有 scheduler 持锁）→ 直接返回，不 start 调度器
     import app.scheduler as scheduler_mod
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("SCHEDULER_MODE", raising=False)
     closed = {"pool": False}
     _install_fake_asyncpg(monkeypatch, closed, lock_result=False)
     started = {"n": 0}
@@ -714,9 +787,29 @@ def test_scheduler_main_exits_when_lock_held(monkeypatch, tmp_path):
     assert closed["pool"] is True     # 仍清理 pool
 
 
+def test_scheduler_main_fails_closed_when_0007_schema_missing(monkeypatch, tmp_path):
+    import app.scheduler as scheduler_mod
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("SCHEDULER_MODE", raising=False)
+    closed = {"pool": False}
+    _install_fake_asyncpg(monkeypatch, closed, schema_ready=False)
+    started = {"n": 0}
+    monkeypatch.setattr(scheduler_mod, "start_b4_scheduler",
+                        lambda *a, **k: started.__setitem__("n", started["n"] + 1))
+
+    from app.scheduler_main import run_scheduler_process
+
+    with pytest.raises(RuntimeError, match="user_training_sets"):
+        asyncio.run(run_scheduler_process("postgres://x", str(tmp_path / "ts")))
+    assert started["n"] == 0
+    assert closed["pool"] is True
+
+
 def test_scheduler_main_requires_absolute_training_sets_dir(monkeypatch):
-    # D15：TRAINING_SETS_DIR 缺失或相对路径 → SystemExit（防 scheduler/web 路径不一致 404）
+    # D15：full 模式下 TRAINING_SETS_DIR 缺失或相对路径 → SystemExit（防 scheduler/web 路径不一致 404）
     import app.scheduler_main as sm
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("SCHEDULER_MODE", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgres://x")
     monkeypatch.delenv("TRAINING_SETS_DIR", raising=False)
     with pytest.raises(SystemExit):
@@ -737,7 +830,7 @@ def test_build_scheduler_job_swallows_sweep_exception(caplog):
         async def rollback_expired(self, now):
             raise RuntimeError("db down")
 
-        async def count_unsent(self):
+        async def count_unsent(self, now=None):
             return 0
 
     async def gen(n):

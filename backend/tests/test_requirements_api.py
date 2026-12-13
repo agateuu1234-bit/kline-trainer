@@ -2,8 +2,8 @@
 """C1-1 / T1：API 容器依赖清单必须裁剪且与主清单 pin 一致；兼守卫 CI dev/test 共享 pin。
 
 为什么要裁剪（spec §4-D2）：`requirements.txt` 含 `pandas-ta==0.3.14b1`，
-那是数据导入脚本用的，且是已知的安装陷阱。API 运行只需 fastapi / uvicorn / asyncpg
-（读 `backend/app/*.py` 的 import 得到）。
+那是数据导入脚本用的，且是已知的安装陷阱。API / scheduler 容器运行只需
+fastapi / uvicorn / asyncpg / apscheduler / boto3 / PyJWT（含 P0-2 S3、JWT 与调度器运行时需求）。
 
 为什么要双向锁 pin：两份清单各自漂移会让「本地 pytest 用的版本」与
 「容器里真跑的版本」悄悄分家 —— 那是最难查的一类线上问题。
@@ -30,7 +30,14 @@ TEST_REQS = BACKEND_DIR / "requirements-test.txt"
 ROOT_DEV_REQS = REPO_ROOT / "requirements-dev.txt"
 DEV_REQS = BACKEND_DIR / "requirements-dev.txt"
 
-EXPECTED_API_PACKAGES = {"fastapi", "uvicorn", "asyncpg"}
+EXPECTED_API_PACKAGES = {
+    "fastapi",
+    "uvicorn",
+    "asyncpg",
+    "apscheduler",
+    "boto3",
+    "pyjwt",
+}
 
 # 只认单一 PEP 440 精确 pin：`name==version`（含可选 epoch `1!`、预发布 `2.0-rc1`、`post`/`dev` 与 `+local`）；
 # 拒绝无数字的伪版本（`latest`）、>= / <= / ~= / > / <、通配符（7.*）与复合多约束。
@@ -75,7 +82,7 @@ def test_api_requirements_is_not_empty():
 
 
 def test_api_requirements_package_set_is_exact():
-    """T1-4：包集合恰好三项，多一个少一个都红。"""
+    """T1-4：包集合恰好六项，多一个少一个都红。"""
     assert set(_parse(API_REQS)) == EXPECTED_API_PACKAGES
 
 
@@ -137,10 +144,10 @@ def test_api_and_test_requirements_pins_match():
     的话，把 requirements-test.txt 里的 fastapi 单独提一个版本，**没有任何测试会红** ——
     那正好就是承诺要挡住的那种漂移。
 
-    交集为什么现在只有 {fastapi}：uvicorn 与 asyncpg 是**刻意**不在测试清单里的
-    （测试里没有任何东西 import 它们，装了只是浪费 CI 时间）。所以这条比对的
-    公共包目前就 fastapi 一个 —— 下面那句防空转断言就是用来在「哪天交集变空了」
-    时当场报错的，否则循环会静默地一条都不比。
+    交集为什么不是全部：uvicorn 与 asyncpg 是**刻意**不在测试清单里的
+    （测试里没有任何东西 import 它们，装了只是浪费 CI 时间）。其余共享包
+    （fastapi / apscheduler / boto3 / pyjwt）必须与测试清单逐字同版本 ——
+    下面那句防空转断言就是用来在「哪天交集变空了」时当场报错的，否则循环会静默地一条都不比。
     """
     _assert_shared_pins_match(
         "requirements-api.txt",

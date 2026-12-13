@@ -5,8 +5,7 @@
 InMemoryLeaseRepository。手机拉到假数据时表面一切正常——这正是本仓反复踩的
 假绿家族。这个字段把「有没有走 asyncpg」从不可验证变成一条 curl。
 
-⚠️ /health 不在 openapi.yaml 里（该文件恰好 3 条 path，被 test_openapi.py
-   ::test_three_endpoints_present 精确锁死），所以加字段不触碰契约冻结文件。
+⚠️ /health 须保持与既有 NAS 客户端及 runbook 兼容（OpenAPI 1.5 已正式入档，免认证、免限流）。
 ⚠️ 本文件不得 import asyncpg —— requirements-test.txt 里没有它，CI 会整套收集失败。
    T3-2 用一个不做任何事的假 pool 对象构造 AsyncpgLeaseRepository（其 __init__
    只是把 pool 存起来，实测 lease_repo.py:112-113）。

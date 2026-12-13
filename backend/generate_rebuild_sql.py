@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pglast import parse_sql
+from pglast import parse_sql, parser as pg_parser
 from pglast.enums import A_Expr_Kind, JoinType, OnCommitAction
 from pglast.enums.lockdefs import AccessExclusiveLock
 from pglast.enums.parsenodes import SetOperation, TransactionStmtKind
@@ -855,7 +855,7 @@ def _require_unqualified_rel(rv, expected_name: str, *, where: str) -> None:
     _require_rel(rv, expected_name, expected_schema=None, where=where)
 
 
-def _extract_do_body(node, *, kind: str) -> str:
+def _extract_do_body(node, *, kind: str, require_raise: bool = True) -> str:
     bodies = [
         a.arg.sval
         for a in (node.args or ())
@@ -864,7 +864,7 @@ def _extract_do_body(node, *, kind: str) -> str:
     if not bodies:
         raise RebuildMismatch(f"{kind} 存在空 DO 语句")
     body = "\n".join(bodies)
-    if "RAISE EXCEPTION" not in body:
+    if require_raise and "RAISE EXCEPTION" not in body:
         raise RebuildMismatch(f"{kind} 的 DO 检查块缺少 RAISE EXCEPTION")
     return body
 
@@ -918,6 +918,119 @@ def _verify_p11_trailing_select(stmt) -> None:
     _CheckSelectOnly()(stmt)
 
 
+_RAISE_ARGS_RE = r"(?:'(?:[^']|'')*'\s*)+(?:,\s*[A-Za-z_][A-Za-z0-9_]*)*\s*;"
+_RAISE_EXCEPTION_RE = rf"RAISE\s+EXCEPTION\s+{_RAISE_ARGS_RE}"
+_RAISE_NOTICE_RE = rf"RAISE\s+NOTICE\s+{_RAISE_ARGS_RE}"
+
+
+def _extract_clean_do_body(stmt, *, kind: str, require_raise: bool = True) -> str:
+    """提取 DO 块体、使用 pglast 词法器剥离注释并拦截任何 RETURN 语句。"""
+    raw_body = _extract_do_body(stmt, kind=kind, require_raise=False)
+    try:
+        tokens = pg_parser.scan(raw_body)
+    except Exception as exc:
+        raise RebuildMismatch(f"{kind} DO 块词法扫描失败：{exc}") from None
+    out: list[str] = []
+    pos = 0
+    for tok in tokens:
+        if tok.name == "RETURN":
+            raise RebuildMismatch(f"{kind} DO 块禁止包含 RETURN 语句")
+        if tok.name in ("SQL_COMMENT", "C_COMMENT"):
+            out.append(raw_body[pos : tok.start])
+            out.append(" ")
+            pos = tok.end + 1
+    out.append(raw_body[pos:])
+    clean_body = "".join(out).strip()
+    if require_raise and not re.search(
+        r"\bRAISE\s+EXCEPTION\b", clean_body, flags=re.IGNORECASE
+    ):
+        raise RebuildMismatch(f"{kind} 的 DO 检查块缺少 RAISE EXCEPTION")
+    return clean_body
+
+
+def _parse_single_sql_fragment(fragment: str, *, where: str, expected_stmt_type: str):
+    try:
+        parsed = parse_sql(fragment)
+    except Exception as exc:
+        raise RebuildMismatch(f"{where} 解析失败：{exc}") from None
+    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != expected_stmt_type:
+        raise RebuildMismatch(f"{where} 必须为单一 {expected_stmt_type}")
+    return parsed[0].stmt
+
+
+def _assert_p15_qualified_relations(node, *, where: str) -> None:
+    """校验 P15 AST 中所有基准表必须显式限定为 public.*，临时表不得带 schema 前缀。"""
+    into_rel = getattr(node, "intoClause", None)
+    into_rv = getattr(into_rel, "rel", None) if into_rel is not None else None
+
+    class _Visitor(Visitor):
+        def visit_RangeVar(self, _ancestors, rv):
+            if into_rv is not None and rv is into_rv:
+                return
+            if rv.relname in ("training_sets", "user_training_sets"):
+                if rv.schemaname != "public":
+                    got = f"{rv.schemaname}.{rv.relname}" if rv.schemaname else rv.relname
+                    raise RebuildMismatch(
+                        f"{where} 必须引用 public.{rv.relname}，实际为：{got!r}"
+                    )
+            elif rv.relname in ("p15_expected", "p15_targets"):
+                if rv.schemaname is not None:
+                    raise RebuildMismatch(
+                        f"{where} 临时表 {rv.relname} 不得带 schema 前缀，实际为：{rv.schemaname}.{rv.relname}"
+                    )
+            else:
+                got = f"{rv.schemaname}.{rv.relname}" if rv.schemaname else rv.relname
+                raise RebuildMismatch(f"{where} 引用了未授权表：{got!r}")
+
+    _Visitor()(node)
+
+
+def _verify_p15_lock_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch(
+            "p15 缺少紧随 BEGIN 后的条件表锁 DO 块（LOCK TABLE public.training_sets, public.user_training_sets IN ACCESS EXCLUSIVE MODE）"
+        )
+    clean_body = _extract_clean_do_body(stmt, kind="p15", require_raise=False)
+    m = re.fullmatch(
+        r"BEGIN\s+"
+        r"IF\s+to_regclass\(\s*'public\.user_training_sets'\s*\)\s+IS\s+NOT\s+NULL\s+THEN\s+"
+        r"(?P<if_sql>.*?)\s+"
+        r"ELSE\s+"
+        r"(?P<else_sql>.*?)\s+"
+        r"END\s+IF\s*;\s*"
+        r"END\s*;?",
+        clean_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch(
+            "p15 首位表锁缺少完整合法的 to_regclass('public.user_training_sets') IS NOT NULL 双分支条件（ACCESS EXCLUSIVE）"
+        )
+    if_branch_sql, else_branch_sql = m.group("if_sql"), m.group("else_sql")
+
+    def _parse_single_lock(sql_fragment: str, label: str):
+        lock_stmt = _parse_single_sql_fragment(
+            sql_fragment,
+            where=f"p15 {label} 锁语句",
+            expected_stmt_type="LockStmt",
+        )
+        if lock_stmt.mode != AccessExclusiveLock:
+            raise RebuildMismatch(f"p15 {label} 必须使用 ACCESS EXCLUSIVE MODE")
+        _assert_p15_qualified_relations(lock_stmt, where=f"p15 {label} 锁语句")
+        return [(rv.schemaname, rv.relname) for rv in (lock_stmt.relations or ())]
+
+    if_rels = _parse_single_lock(if_branch_sql, "0007+ 双表锁")
+    if if_rels != [("public", "training_sets"), ("public", "user_training_sets")]:
+        raise RebuildMismatch(
+            f"p15 0007+ 锁必须精确为 public.training_sets, public.user_training_sets，实际：{if_rels!r}"
+        )
+    else_rels = _parse_single_lock(else_branch_sql, "0006 兼容单表锁")
+    if else_rels != [("public", "training_sets")]:
+        raise RebuildMismatch(
+            f"p15 0006 兼容分支锁必须精确为 public.training_sets，实际：{else_rels!r}"
+        )
+
+
 def _verify_transaction_and_lock(
     stmts: list,
     *,
@@ -955,8 +1068,16 @@ def _verify_transaction_and_lock(
             f"{kind} 在 COMMIT 之后不允许存在任何语句，实际有 {len(trailing)} 条"
         )
 
-    lock_target = f"{lock_schema}.training_sets" if lock_schema else "training_sets"
     inner = stmts[1:commit_idx]
+    if kind == "p15":
+        if not inner:
+            raise RebuildMismatch(
+                "p15 缺少紧随 BEGIN 后的 LOCK TABLE ... IN ACCESS EXCLUSIVE MODE"
+            )
+        _verify_p15_lock_do(inner[0])
+        return inner
+
+    lock_target = f"{lock_schema}.training_sets" if lock_schema else "training_sets"
     if not inner or inner[0].__class__.__name__ != "LockStmt":
         raise RebuildMismatch(
             f"{kind} 缺少紧随 BEGIN 后的 LOCK TABLE {lock_target} IN ACCESS EXCLUSIVE MODE"
@@ -1070,6 +1191,13 @@ def _verify_expected_temp_table(
 
 
 def _rel_label_or_none(rv, *, allowed_base_schema: str | None) -> str | None:
+    if (
+        rv is None
+        or rv.__class__.__name__ != "RangeVar"
+        or not getattr(rv, "inh", True)
+        or getattr(rv, "alias", None) is not None
+    ):
+        return None
     schema = getattr(rv, "schemaname", None)
     if allowed_base_schema is not None and rv.relname == "training_sets":
         return f"{allowed_base_schema}.training_sets" if schema == allowed_base_schema else None
@@ -1077,11 +1205,94 @@ def _rel_label_or_none(rv, *, allowed_base_schema: str | None) -> str | None:
 
 
 def _target_column_names(target_list) -> tuple[str, ...]:
-    return tuple(
-        t.val.fields[-1].sval
-        for t in (target_list or ())
-        if hasattr(t, "val") and hasattr(t.val, "fields")
+    cols: list[str] = []
+    for rt in target_list or ():
+        if rt.__class__.__name__ != "ResTarget" or rt.name is not None or rt.indirection:
+            return ()
+        val = getattr(rt, "val", None)
+        if val is None or val.__class__.__name__ != "ColumnRef":
+            return ()
+        fields = val.fields or ()
+        if len(fields) != 1 or fields[0].__class__.__name__ != "String":
+            return ()
+        cols.append(fields[0].sval)
+    return tuple(cols)
+
+
+def _has_disallowed_select_clauses(sel, *, allow_into: bool = False) -> bool:
+    return bool(
+        sel.whereClause is not None
+        or sel.limitCount is not None
+        or sel.limitOffset is not None
+        or sel.sortClause
+        or sel.groupClause
+        or sel.havingClause is not None
+        or sel.distinctClause
+        or sel.windowClause
+        or sel.withClause is not None
+        or sel.lockingClause
+        or sel.valuesLists
+        or (not allow_into and sel.intoClause is not None)
     )
+
+
+def _is_strict_count_star_target_list(target_list) -> bool:
+    targets = list(target_list or ())
+    if len(targets) != 1:
+        return False
+    rt = targets[0]
+    if rt.__class__.__name__ != "ResTarget" or rt.name is not None or rt.indirection:
+        return False
+    fc = getattr(rt, "val", None)
+    if fc is None or fc.__class__.__name__ != "FuncCall":
+        return False
+    funcname = [n.sval for n in (fc.funcname or ()) if hasattr(n, "sval")]
+    return (
+        funcname == ["count"]
+        and bool(fc.agg_star) is True
+        and not fc.agg_distinct
+        and not fc.agg_order
+        and fc.agg_filter is None
+        and not fc.agg_within_group
+        and not fc.args
+        and not fc.func_variadic
+        and fc.over is None
+    )
+
+
+def _validate_except_all_select_stmt(
+    sel, *, allowed_base_schema: str | None
+) -> tuple[str, str] | None:
+    if (
+        sel is None
+        or sel.__class__.__name__ != "SelectStmt"
+        or sel.op != SetOperation.SETOP_EXCEPT
+        or bool(sel.all) is not True
+        or sel.larg is None
+        or sel.rarg is None
+        or sel.fromClause
+        or sel.targetList
+        or _has_disallowed_select_clauses(sel, allow_into=False)
+    ):
+        return None
+    for side in (sel.larg, sel.rarg):
+        if (
+            side.__class__.__name__ != "SelectStmt"
+            or side.op != SetOperation.SETOP_NONE
+            or bool(side.all)
+            or side.larg is not None
+            or side.rarg is not None
+            or _has_disallowed_select_clauses(side, allow_into=False)
+            or len(side.targetList or ()) != len(_P11_EXPECTED_COLUMNS)
+            or _target_column_names(side.targetList) != _P11_EXPECTED_COLUMNS
+            or len(side.fromClause or ()) != 1
+        ):
+            return None
+    l_label = _rel_label_or_none(sel.larg.fromClause[0], allowed_base_schema=allowed_base_schema)
+    r_label = _rel_label_or_none(sel.rarg.fromClause[0], allowed_base_schema=allowed_base_schema)
+    if l_label is None or r_label is None:
+        return None
+    return (l_label, r_label)
 
 
 def _parse_single_except_all_pair(
@@ -1091,33 +1302,11 @@ def _parse_single_except_all_pair(
         parsed = parse_sql(inner_sql)
     except Exception:
         return None
-    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "SelectStmt":
+    if len(parsed) != 1:
         return None
-    sel = parsed[0].stmt
-    larg, rarg = sel.larg, sel.rarg
-    if (
-        sel.op != SetOperation.SETOP_EXCEPT
-        or not sel.all
-        or not larg
-        or not rarg
-        or larg.whereClause is not None
-        or rarg.whereClause is not None
-    ):
-        return None
-    lcols = _target_column_names(larg.targetList)
-    rcols = _target_column_names(rarg.targetList)
-    if (
-        lcols != _P11_EXPECTED_COLUMNS
-        or rcols != _P11_EXPECTED_COLUMNS
-        or len(larg.fromClause or ()) != 1
-        or len(rarg.fromClause or ()) != 1
-    ):
-        return None
-    l_label = _rel_label_or_none(larg.fromClause[0], allowed_base_schema=allowed_base_schema)
-    r_label = _rel_label_or_none(rarg.fromClause[0], allowed_base_schema=allowed_base_schema)
-    if l_label is None or r_label is None:
-        return None
-    return (l_label, r_label)
+    return _validate_except_all_select_stmt(
+        parsed[0].stmt, allowed_base_schema=allowed_base_schema
+    )
 
 
 def _extract_except_all_pairs(
@@ -1274,21 +1463,21 @@ def _verify_p11_body(
     )
 
 
-def _verify_p15_where_pk_sublink(where) -> None:
+def _verify_p15_where_pk_sublink(where, *, col_name: str = "id", where_label: str = "p15 UPDATE") -> None:
     if (
         where is None
         or where.__class__.__name__ != "SubLink"
         or where.subLinkType != SubLinkType.ANY_SUBLINK
         or where.operName is not None
     ):
-        raise RebuildMismatch("p15 UPDATE WHERE 必须严格为 id IN (SELECT id FROM p15_targets)")
+        raise RebuildMismatch(f"{where_label} WHERE 必须严格为 {col_name} IN (SELECT id FROM p15_targets)")
     te = where.testexpr
     if (
         te is None
         or te.__class__.__name__ != "ColumnRef"
-        or [f.sval for f in te.fields] != ["id"]
+        or [f.sval for f in te.fields] != [col_name]
     ):
-        raise RebuildMismatch("p15 UPDATE WHERE 左侧必须为主键 id")
+        raise RebuildMismatch(f"{where_label} WHERE 左侧必须为主键/键列 {col_name}")
     sub = where.subselect
     if (
         sub is None
@@ -1306,11 +1495,179 @@ def _verify_p15_where_pk_sublink(where) -> None:
         or len(sub.targetList or ()) != 1
         or len(sub.fromClause or ()) != 1
     ):
-        raise RebuildMismatch("p15 UPDATE WHERE 子查询必须为 SELECT id FROM p15_targets")
-    _require_unqualified_rel(sub.fromClause[0], "p15_targets", where="p15 UPDATE 子查询")
+        raise RebuildMismatch(f"{where_label} WHERE 子查询必须为 SELECT id FROM p15_targets")
+    _require_unqualified_rel(sub.fromClause[0], "p15_targets", where=f"{where_label} 子查询")
     tv = sub.targetList[0].val
     if tv.__class__.__name__ != "ColumnRef" or [f.sval for f in tv.fields] != ["id"]:
-        raise RebuildMismatch("p15 UPDATE WHERE 子查询必须仅选择 id")
+        raise RebuildMismatch(f"{where_label} WHERE 子查询必须仅选择 id")
+
+
+def _verify_p15_child_cleanup_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch("p15 在 UPDATE public.training_sets 之前缺少 user_training_sets 子表清理 DO 块")
+    clean_body = _extract_clean_do_body(stmt, kind="p15")
+    m = re.fullmatch(
+        rf"DECLARE\s+left_cnt\s+int\s*;\s*"
+        rf"BEGIN\s+"
+        rf"IF\s+to_regclass\(\s*'public\.user_training_sets'\s*\)\s+IS\s+NOT\s+NULL\s+THEN\s+"
+        rf"(?P<del_sql>DELETE\s+FROM\s+public\.user_training_sets\b.*?;)\s+"
+        rf"(?P<chk_sql>SELECT\s+count\(\*\)\s+INTO\s+left_cnt\s+FROM\s+public\.user_training_sets\b.*?;)\s+"
+        rf"IF\s+left_cnt\s*<>\s*0\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"END\s+IF\s*;\s*"
+        rf"END\s*;?",
+        clean_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch("p15 子表清理 DO 块结构偏离规范模板")
+
+    del_stmt = _parse_single_sql_fragment(
+        m.group("del_sql"), where="p15 子表 DELETE", expected_stmt_type="DeleteStmt"
+    )
+    _require_rel(del_stmt.relation, "user_training_sets", expected_schema="public", where="p15 子表清理")
+    _assert_p15_qualified_relations(del_stmt, where="p15 子表清理")
+    _verify_p15_where_pk_sublink(
+        del_stmt.whereClause, col_name="training_set_id", where_label="p15 子表 DELETE"
+    )
+
+    chk_stmt = _parse_single_sql_fragment(
+        m.group("chk_sql"), where="p15 子表清理复核查询", expected_stmt_type="SelectStmt"
+    )
+    _assert_p15_qualified_relations(chk_stmt, where="p15 子表清理复核查询")
+    _verify_p15_where_pk_sublink(
+        chk_stmt.whereClause, col_name="training_set_id", where_label="p15 子表清理复核"
+    )
+
+
+def _verify_p15_gate_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch("p15 缺少身份闸 DO 检查")
+    clean_body = _extract_clean_do_body(stmt, kind="p15")
+    m = re.fullmatch(
+        rf"DECLARE\s+"
+        rf"n_total\s+int\s*;\s*"
+        rf"n_expected\s+int\s*;\s*"
+        rf"n_extra\s+int\s*;\s*"
+        rf"n_missing\s+int\s*;\s*"
+        rf"v_legacy_tenant\s+text\s*:=\s*"
+        rf"COALESCE\(\s*NULLIF\(\s*current_setting\(\s*'kline\.legacy_tenant'\s*,\s*true\s*\)\s*,\s*''\s*\)\s*,\s*'anonymous_default'\s*\)\s*;\s*"
+        rf"BEGIN\s+"
+        rf"(?P<q_expected>SELECT\s+count\(\*\)\s+INTO\s+n_expected\s+FROM\s+p15_expected\s*;)\s+"
+        rf"IF\s+n_expected\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"(?P<q_total>SELECT\s+count\(\*\)\s+INTO\s+n_total\s+FROM\s+public\.training_sets\s*;)\s+"
+        rf"(?P<q_extra>SELECT\s+count\(\*\)\s+INTO\s+n_extra\b.*?;)\s+"
+        rf"(?P<q_missing>SELECT\s+count\(\*\)\s+INTO\s+n_missing\b.*?;)\s+"
+        rf"IF\s+n_total\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_extra\s*<>\s*0\s+OR\s+n_missing\s*<>\s*0\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"IF\s+v_legacy_tenant\s*!~\s*'\^\[A-Za-z0-9\._:@-\]\{{1,128\}}\$'\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"IF\s+to_regclass\(\s*'public\.user_training_sets'\s*\)\s+IS\s+NOT\s+NULL\s+THEN\s+"
+        rf"IF\s+EXISTS\s*\(\s*(?P<q_non_legacy>SELECT\s+1\s+FROM\s+public\.user_training_sets\s+WHERE\s+user_id\s*<>\s*v_legacy_tenant)\s*\)\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"IF\s+EXISTS\s*\(\s*(?P<q_completed>SELECT\s+1\s+FROM\s+public\.user_training_sets\s+WHERE\s+status\s*=\s*'completed')\s*\)\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"END\s+IF\s*;\s*"
+        rf"END\s*;?",
+        clean_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch(
+            "p15 身份闸 DO 块结构偏离规范模板（禁止省略守卫、注入 RETURN、附加语句或未限定 public.training_sets）"
+        )
+    parsed_queries = {}
+    for label, key in (
+        ("p15 期望行计数查询", "q_expected"),
+        ("p15 总行数查询", "q_total"),
+        ("p15 多余行 EXCEPT ALL 查询", "q_extra"),
+        ("p15 缺失行 EXCEPT ALL 查询", "q_missing"),
+        ("p15 非遗留租户检查查询", "q_non_legacy"),
+        ("p15 completed 终态检查查询", "q_completed"),
+    ):
+        sel = _parse_single_sql_fragment(
+            m.group(key), where=label, expected_stmt_type="SelectStmt"
+        )
+        _assert_p15_qualified_relations(sel, where=label)
+        if key in ("q_expected", "q_total", "q_extra", "q_missing") and (
+            _has_disallowed_select_clauses(sel, allow_into=True)
+            or sel.op != SetOperation.SETOP_NONE
+            or not _is_strict_count_star_target_list(sel.targetList)
+        ):
+            raise RebuildMismatch(
+                f"{label} 禁止附加 WHERE / GROUP / LIMIT / OFFSET / ORDER / 锁定 / 窗口 / 集合运算或非 count(*) 投影"
+            )
+        parsed_queries[key] = sel
+
+    for key, want_pair in (
+        ("q_extra", ("public.training_sets", "p15_expected")),
+        ("q_missing", ("p15_expected", "public.training_sets")),
+    ):
+        sel = parsed_queries[key]
+        from_items = list(sel.fromClause or ())
+        if (
+            len(from_items) != 1
+            or from_items[0].__class__.__name__ != "RangeSubselect"
+            or getattr(from_items[0], "lateral", False)
+        ):
+            raise RebuildMismatch(
+                "p15 缺少 public.training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸"
+            )
+        pair = _validate_except_all_select_stmt(
+            from_items[0].subquery, allowed_base_schema="public"
+        )
+        if pair != want_pair:
+            raise RebuildMismatch(
+                "p15 缺少 public.training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸"
+            )
+
+
+def _verify_p15_count_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch("p15 缺少 p15_targets 主键计数 DO 检查")
+    clean_body = _extract_clean_do_body(stmt, kind="p15")
+    m = re.fullmatch(
+        rf"DECLARE\s+n\s+int\s*;\s*"
+        rf"BEGIN\s+"
+        rf"(?P<q_cnt>SELECT\s+count\(\*\)\s+INTO\s+n\s+FROM\s+p15_targets\s*;)\s+"
+        rf"IF\s+n\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s*"
+        rf"END\s*;?",
+        clean_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch("p15 主键计数 DO 块结构偏离规范模板")
+    sel = _parse_single_sql_fragment(
+        m.group("q_cnt"), where="p15 主键计数查询", expected_stmt_type="SelectStmt"
+    )
+    _assert_p15_qualified_relations(sel, where="p15 主键计数查询")
+
+
+def _verify_p15_post_do(stmt) -> None:
+    if stmt.__class__.__name__ != "DoStmt":
+        raise RebuildMismatch("p15 缺少复位后置复核 DO 检查")
+    clean_body = _extract_clean_do_body(stmt, kind="p15")
+    m = re.fullmatch(
+        rf"DECLARE\s+bad\s+int\s*;\s*uts_bad\s+int\s*:=\s*0\s*;\s*"
+        rf"BEGIN\s+"
+        rf"(?P<q_bad>SELECT\s+count\(\*\)\s+INTO\s+bad\s+FROM\s+public\.training_sets\s+"
+        rf"WHERE\s+status\s*<>\s*'unsent'\s+OR\s+lease_id\s+IS\s+NOT\s+NULL\s+"
+        rf"OR\s+lease_expires_at\s+IS\s+NOT\s+NULL\s+OR\s+reserved_at\s+IS\s+NOT\s+NULL\s*;)\s+"
+        rf"IF\s+bad\s*>\s*0\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"IF\s+to_regclass\(\s*'public\.user_training_sets'\s*\)\s+IS\s+NOT\s+NULL\s+THEN\s+"
+        rf"(?P<q_uts_bad>SELECT\s+count\(\*\)\s+INTO\s+uts_bad\s+FROM\s+public\.user_training_sets\s*;)\s+"
+        rf"IF\s+uts_bad\s*>\s*0\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
+        rf"END\s+IF\s*;\s+"
+        rf"{_RAISE_NOTICE_RE}\s*"
+        rf"END\s*;?",
+        clean_body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        raise RebuildMismatch("p15 复位后置复核 DO 块结构偏离规范模板")
+    for label, key in (
+        ("p15 后置主表复核查询", "q_bad"),
+        ("p15 后置子表复核查询", "q_uts_bad"),
+    ):
+        sel = _parse_single_sql_fragment(
+            m.group(key), where=label, expected_stmt_type="SelectStmt"
+        )
+        _assert_p15_qualified_relations(sel, where=label)
 
 
 def _verify_p15_body(
@@ -1320,10 +1677,10 @@ def _verify_p15_body(
     file_path_mode: FilePathMode = "relative",
     expect_schema_version: int = SCHEMA_VERSION,
 ) -> None:
-    # 顺序：[0:Lock, 1:Create(p15_expected), 2:Insert(p15_expected), 3:Create(p15_targets),
-    #        4:DO(gate), 5:Insert(p15_targets), 6:DO(count), 7:Update(training_sets), 8:DO(post)]
-    if len(inner) != 9:
-        raise RebuildMismatch(f"p15 事务内语句数应为 9 条，实际 {len(inner)} 条")
+    # 顺序：[0:DO(lock), 1:Create(p15_expected), 2:Insert(p15_expected), 3:Create(p15_targets),
+    #        4:DO(gate), 5:Insert(p15_targets), 6:DO(count), 7:DO(child_cleanup), 8:Update(public.training_sets), 9:DO(post)]
+    if len(inner) != 10:
+        raise RebuildMismatch(f"p15 事务内语句数应为 10 条，实际 {len(inner)} 条")
     _verify_expected_temp_table(
         inner[1], inner[2],
         table_name="p15_expected",
@@ -1333,50 +1690,36 @@ def _verify_p15_body(
     )
     _verify_temp_table_ddl(inner[3], table_name="p15_targets")
 
-    if inner[4].__class__.__name__ != "DoStmt":
-        raise RebuildMismatch("p15 缺少身份闸 DO 检查")
-    gate_do = _extract_do_body(inner[4], kind="p15")
-    pairs = _extract_except_all_pairs(gate_do)
-    if ("training_sets", "p15_expected") not in pairs or ("p15_expected", "training_sets") not in pairs:
-        raise RebuildMismatch("p15 缺少 training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸")
-    _require_do_guard_if(
-        gate_do,
-        rf"IF\s+n_total\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_extra\s*<>\s*0\s+OR\s+n_missing\s*<>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
-        msg="p15 身份闸缺少严格中止条件",
-    )
+    _verify_p15_gate_do(inner[4])
 
     ins_tgt = inner[5]
     if ins_tgt.__class__.__name__ != "InsertStmt":
         raise RebuildMismatch("p15 缺少向 p15_targets 取主键的 INSERT")
     _require_unqualified_rel(ins_tgt.relation, "p15_targets", where="p15_targets 插入")
+    _assert_p15_qualified_relations(ins_tgt, where="p15_targets 插入")
     if tuple(c.name for c in (ins_tgt.cols or ())) != ("id",):
         raise RebuildMismatch("p15_targets INSERT 必须显式指定目标列 (id)")
     _verify_select_insert_modifiers(ins_tgt, where="p15_targets 插入")
     sel = ins_tgt.selectStmt
-    aliases = _alias_map(sel.fromClause if sel else ())
-    if "training_sets" not in aliases or "p15_expected" not in aliases:
-        raise RebuildMismatch("p15_targets 必须连接 training_sets 与 p15_expected")
+    aliases = _alias_map(sel.fromClause if sel else (), allowed_base_schema="public")
+    if "public.training_sets" not in aliases or "p15_expected" not in aliases:
+        raise RebuildMismatch("p15_targets 必须连接 public.training_sets 与 p15_expected")
     edges = _collect_join_eq_columns(sel)
-    t_al, e_al = aliases["training_sets"], aliases["p15_expected"]
+    t_al, e_al = aliases["public.training_sets"], aliases["p15_expected"]
     missing_join = [c for c in _P11_EXPECTED_COLUMNS if ((t_al, c), (e_al, c)) not in edges]
     if missing_join:
         raise RebuildMismatch(
             f"p15 身份匹配连接缺少完整七元组列 {missing_join}（禁止仅用 CRC32 认身份）"
         )
 
-    if inner[6].__class__.__name__ != "DoStmt":
-        raise RebuildMismatch("p15 缺少 p15_targets 主键计数 DO 检查")
-    cnt_do = _extract_do_body(inner[6], kind="p15")
-    _require_do_guard_if(
-        cnt_do,
-        rf"IF\s+n\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+RAISE\s+EXCEPTION",
-        msg="p15 缺少 p15_targets 主键计数中止检查",
-    )
+    _verify_p15_count_do(inner[6])
+    _verify_p15_child_cleanup_do(inner[7])
 
-    upd = inner[7]
+    upd = inner[8]
     if upd.__class__.__name__ != "UpdateStmt":
-        raise RebuildMismatch("p15 缺少对 training_sets 的 UPDATE 语句")
-    _require_unqualified_rel(upd.relation, "training_sets", where="p15 UPDATE")
+        raise RebuildMismatch("p15 缺少对 public.training_sets 的 UPDATE 语句")
+    _require_rel(upd.relation, "training_sets", expected_schema="public", where="p15 UPDATE")
+    _assert_p15_qualified_relations(upd, where="p15 UPDATE")
     if upd.returningList or upd.withClause is not None or upd.fromClause:
         raise RebuildMismatch("p15 UPDATE 禁止带 FROM / RETURNING / WITH")
     targets_by_col = {rt.name: rt.val for rt in (upd.targetList or ())}
@@ -1399,14 +1742,7 @@ def _verify_p15_body(
             raise RebuildMismatch(f"p15 UPDATE 必须将 {lease_col} 置为 NULL")
     _verify_p15_where_pk_sublink(upd.whereClause)
 
-    if inner[8].__class__.__name__ != "DoStmt":
-        raise RebuildMismatch("p15 缺少复位后置复核 DO 检查")
-    post_do = _extract_do_body(inner[8], kind="p15")
-    _require_do_guard_if(
-        post_do,
-        r"status\s*<>\s*'unsent'\s+OR\s+lease_id\s+IS\s+NOT\s+NULL.*?IF\s+bad\s*>\s*0\s+THEN\s+RAISE\s+EXCEPTION",
-        msg="p15 缺少复位后 unsent + lease 全空检查",
-    )
+    _verify_p15_post_do(inner[9])
 
 
 def _verify_p11b_body(

@@ -144,7 +144,14 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.19"
+    assert CONTRACT_VERSION == "1.20"
+    assert "user_training_sets" in qmt_pilot_db.PILOT_REQUIRED_TABLES
+    assert "public.user_training_sets" in qmt_pilot_db.PILOT_RESET_TABLES
+    assert (
+        qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.training_sets")
+    )
+    assert "to_regclass('public.user_training_sets')" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
     fixture_path = REPO_ROOT / "backend/tests/fixtures/business_catalog_fingerprint.txt"
     fixture_sha = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
     assert fixture_sha == CANONICAL_BUSINESS_CATALOG_SHA256

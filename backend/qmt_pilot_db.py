@@ -22,7 +22,7 @@ import sys
 
 # 与 ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift 的 CONTRACT_VERSION
 # 及 docs/governance/m01-schema-versioning-contract.md 保持三方单源一致。
-CONTRACT_VERSION = "1.19"
+CONTRACT_VERSION = "1.20"
 
 # 独立会话互斥锁 key（与 SCHEDULER_LOCK_KEY=0x42345CED、
 # B2_GENERATION_LOCK_KEY=0x42345CEE、IMPORT_GEN_LOCK_KEY=0x42345CF0 互不冲突）。
@@ -38,6 +38,7 @@ PILOT_REQUIRED_TABLES: tuple[str, ...] = (
     "klines",
     "stock_coverage",
     "training_sets",
+    "user_training_sets",
     "pilot_meta",
     "pilot_stock_source",
 )
@@ -46,19 +47,21 @@ PILOT_RESET_TABLES: tuple[str, ...] = (
     "public.stocks",
     "public.klines",
     "public.stock_coverage",
+    "public.user_training_sets",
     "public.training_sets",
     "public.pilot_stock_source",
 )
 
 _PIN_SEARCH_PATH_SQL = "SET search_path = public, pg_temp"
 
-# 供 backend/sql/migrations/0005_schema_version_fail_closed/rehearse.sh 与本模块共用。
+# 供 backend/sql/migrations/0007_multi_tenant_user_training_sets/rehearse.sh 与本模块共用。
 _BUSINESS_CATALOG_FINGERPRINT_SQL = """
 WITH t(oid) AS (
   SELECT o FROM unnest(ARRAY[to_regclass('public.stocks'),
                              to_regclass('public.klines'),
                              to_regclass('public.stock_coverage'),
-                             to_regclass('public.training_sets')]) o
+                             to_regclass('public.training_sets'),
+                             to_regclass('public.user_training_sets')]) o
    WHERE o IS NOT NULL
 )
 SELECT
@@ -115,7 +118,7 @@ SELECT
 """
 
 CANONICAL_BUSINESS_CATALOG_SHA256 = (
-    "c0918b4772ec89fc77cd86e6f883eee650dfd8ba8ebafe0df6aa371058994e98"
+    "d46b2757fae3bb37688bccfed4772bd2c7aa7b438365b9553c1e31cc1d83b041"
 )
 
 _CHECK_PILOT_META_TRUST_SQL = """
@@ -338,7 +341,7 @@ async def assert_pilot_role_restricted(conn) -> None:
 
 
 async def verify_business_catalog_fingerprint(conn) -> str:
-    """核验活库 4 张业务表的目录指纹是否与 `CANONICAL_BUSINESS_CATALOG_SHA256` 一致。"""
+    """核验活库 5 张业务表的目录指纹是否与 `CANONICAL_BUSINESS_CATALOG_SHA256` 一致。"""
     await pin_search_path(conn)
     live = await conn.fetchval(_BUSINESS_CATALOG_FINGERPRINT_SQL)
     if not isinstance(live, str) or not live:

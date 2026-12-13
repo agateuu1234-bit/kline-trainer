@@ -1,74 +1,155 @@
 # backend/app/main.py
-import os
+"""FastAPI 应用组合根：Fail-Closed 配置加载、0007 Schema 门禁、限流中间件、异常收口与 /health。"""
+from __future__ import annotations
+
 from contextlib import asynccontextmanager
+from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import routes
+import app.routes as routes
+from app.auth import AuthError
+from app.config import load_settings_from_env
 from app.lease_repo import AsyncpgLeaseRepository, InMemoryLeaseRepository
+from app.rate_limit import (
+    EXEMPT_PROBE_PATHS,
+    BoundedSlidingWindowRateLimiter,
+)
 from app.training_set_paths import verify_training_sets_root
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """有 DATABASE_URL：强制校验 TRAINING_SETS_DIR 并起 asyncpg pool + swap repo；退出关 pool 并复位全局。
-    无 DSN（本地/CI）走模块级 InMemory 默认，不接 live pool；若显式设了 TRAINING_SETS_DIR 同样严格校验。
-    B4 调度器不在此进程起——见 app/scheduler_main.py 独立单例进程（D12）。"""
-    dsn = os.environ.get("DATABASE_URL")
-    ts_dir = os.environ.get("TRAINING_SETS_DIR")
-    pool = None
-    if dsn:
-        if not ts_dir:
-            raise RuntimeError("TRAINING_SETS_DIR must be set when DATABASE_URL is configured")
-        normalized_root, root_identity = verify_training_sets_root(ts_dir)
-        import asyncpg
+    """加载并严格校验 AppSettings → 校验本地目录/构造 StorageProvider → 建池并校验 0007 表 →
+    装配限流器与默认仓储；退出时在最内层 finally 中关闭连接池并复原全局状态。"""
+    settings = load_settings_from_env()
+    normalized_root: Optional[str] = None
+    root_identity: Optional[tuple[int, int]] = None
 
-        pool = await asyncpg.create_pool(dsn)
-        routes.set_default_training_sets_dir(normalized_root, root_identity=root_identity)
-        routes.set_default_repo(AsyncpgLeaseRepository(pool))
-    elif ts_dir:
-        normalized_root, root_identity = verify_training_sets_root(ts_dir)
-        routes.set_default_training_sets_dir(normalized_root, root_identity=root_identity)
-    else:
-        routes.set_default_training_sets_dir(None)
+    if settings.storage_backend == "local":
+        if settings.database_url and not settings.training_sets_dir:
+            raise RuntimeError("TRAINING_SETS_DIR must be set when DATABASE_URL is configured")
+        if settings.training_sets_dir:
+            normalized_root, root_identity = verify_training_sets_root(settings.training_sets_dir)
+
+    storage_provider = routes.build_storage_provider(
+        settings,
+        normalized_root=normalized_root,
+        root_identity=root_identity,
+    )
+    rate_limiter = BoundedSlidingWindowRateLimiter(
+        enabled=settings.rate_limit_enabled,
+        window_seconds=settings.rate_limit_window_seconds,
+        ip_max_requests=settings.rate_limit_ip_max_requests,
+        user_max_requests=settings.rate_limit_user_max_requests,
+        max_buckets=settings.max_rate_limit_buckets,
+        trusted_proxies=settings.rate_limit_trusted_proxies,
+    )
+
+    pool = None
     try:
+        if settings.database_url:
+            import asyncpg
+
+            pool = await asyncpg.create_pool(settings.database_url)
+            conn = await pool.acquire()
+            try:
+                schema_ready = await conn.fetchval(
+                    "SELECT to_regclass('public.user_training_sets') IS NOT NULL"
+                )
+            finally:
+                await pool.release(conn)
+            if not schema_ready:
+                raise RuntimeError(
+                    "Schema migration 0007 required: public.user_training_sets does not exist"
+                )
+            routes.set_default_repo(AsyncpgLeaseRepository(pool))
+        else:
+            routes.set_default_repo(InMemoryLeaseRepository())
+
+        routes.set_default_training_sets_dir(normalized_root, root_identity=root_identity)
+        routes.set_default_settings(settings)
+        routes.set_default_storage_provider(storage_provider)
+        routes.set_default_rate_limiter(rate_limiter)
+
         yield
     finally:
-        # 关 pool 之后必须把全局还原（codex R2）：无 DSN 那条分支不做任何数据库赋值，
-        # 所以同一个 app 再走一次 lifespan 时，一个「底下 pool 已关」的 Asyncpg repo
-        # 会原样存活下来 —— 数据路径必然失败，而 /health 照报 "asyncpg"，
-        # 正是本 PR 要消灭的那种假绿。让这个坏状态**不可表达**，而不是让每个测试各自兜底
-        # （test_scheduler.py 此前正是在替生产代码擦这个屁股）。
-        #
-        # 为什么是 try/finally 而不是裸 yield 后接清理（codex R3）：@asynccontextmanager
-        # 会把 body 的异常**抛在 yield 这一点上**，裸 yield 之后的语句整段都不会执行 ——
-        # 那样异常退出时 pool 不关、全局也不还原，恰好是本段要消灭的状态。
-        # 还原放在**最内层 finally**：pool.close() 自己抛错时也必须同步还原 repo 与根目录状态。
         try:
             if pool is not None:
                 await pool.close()
         finally:
             routes.set_default_repo(InMemoryLeaseRepository())
             routes.set_default_training_sets_dir(None)
+            routes.set_default_settings(None)
+            routes.set_default_storage_provider(None)
+            routes.set_default_rate_limiter(None)
 
 
-app = FastAPI(title="Kline Trainer API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Kline Trainer API", version="1.5", lifespan=lifespan)
 
 # 默认 repo：无 DATABASE_URL 时用 InMemory（本地 dev / 测试基线）；
 # 有 DSN 时 lifespan startup 覆盖为 AsyncpgLeaseRepository(pool)。
 routes.set_default_repo(InMemoryLeaseRepository())
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    if request.url.path in EXEMPT_PROBE_PATHS:
+        return await call_next(request)
+    override = app.dependency_overrides.get(routes.get_rate_limiter)
+    limiter = override() if override is not None else routes.get_rate_limiter()
+    if limiter is not None and limiter.enabled:
+        peer_ip = request.client.host if request.client else None
+        xff_values = request.headers.getlist("x-forwarded-for")
+        xff = ", ".join(xff_values) if xff_values else None
+        decision = limiter.check_ip(peer_ip=peer_ip, x_forwarded_for=xff)
+        if not decision.allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"error": "rate_limited"},
+                headers={"Retry-After": str(decision.retry_after)},
+            )
+    return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, _exc: RequestValidationError):
+    return JSONResponse(status_code=422, content={"error": "validation_error"})
+
+
+@app.exception_handler(AuthError)
+async def auth_exception_handler(_request: Request, exc: AuthError):
+    return JSONResponse(status_code=exc.status_code, content=exc.body, headers=exc.headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(_request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 405:
+        return JSONResponse(
+            status_code=405,
+            content={"error": "method_not_allowed"},
+            headers=exc.headers,
+        )
+    if exc.status_code == 429:
+        return JSONResponse(
+            status_code=429,
+            content={"error": "rate_limited"},
+            headers=exc.headers,
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
+
 
 app.include_router(routes.router)
 
 
 @app.get("/health")
 async def health():
-    # repository 字段（spec §4-D5）：DATABASE_URL 缺失时后端会静默回落 InMemory，
-    # 这个字段让「本进程装配的是哪一种 repository」变成一条可 curl 的判据。
-    # 注意它报的是**装配结果**，不是此刻的连通性：因为 asyncpg.create_pool() 在 startup
-    # 真的会去建连接，所以报 "asyncpg" 确实意味着「启动时连上过 PG」；但 PG 若在运行中挂掉，
-    # /health 仍会返回 200 + "asyncpg"。要判「现在还活着吗」需要另做一次真查询。
-    # 边界（刻意如此）：这是「配置身份」端点、不是数据库就绪探针。本次改动**之前**它同样
-    # 无条件 200（原文 {"status": "ok"}），故「PG 挂了仍 200」是既有性质、非本次引入；且响应体
-    # 被已合并的部署 runbook 逐字钉死三处。真要就绪探针（SELECT 1 + 超时 + 非 2xx）另开端点、另走 spec。
+    """既有部署身份端点：保持原契约与响应体不变。"""
     return {"status": "ok", "repository": routes.current_repository_kind()}

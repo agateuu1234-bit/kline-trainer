@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 import pglast
-from pglast.ast import AlterTableStmt, CommentStmt, Constraint
+from pglast.ast import AlterTableStmt, CommentStmt, Constraint, CreateStmt, DropStmt, IndexStmt, InsertStmt, UpdateStmt
 from pglast.enums import AlterTableType, ConstrType, ObjectType, TransactionStmtKind
 from pglast.visitors import Visitor
 
@@ -18,6 +18,7 @@ MIGRATIONS_DIR = Path(__file__).parent.parent / "sql" / "migrations"
 MIG_0004 = MIGRATIONS_DIR / "0004_qmt_price_double_and_coverage"
 MIG_0005 = MIGRATIONS_DIR / "0005_schema_version_fail_closed"
 MIG_0006 = MIGRATIONS_DIR / "0006_training_sets_relative_file_path"
+MIG_0007 = MIGRATIONS_DIR / "0007_multi_tenant_user_training_sets"
 
 
 def _sql_normalized(path: Path) -> str:
@@ -148,10 +149,12 @@ def test_rehearse_script_braces_vars_before_cjk():
     """
     import re
     scripts = sorted(MIGRATIONS_DIR.glob("*/rehearse.sh"))
-    assert len(scripts) >= 3, (
-        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005 与 0006 三个，"
+    assert len(scripts) >= 4, (
+        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005、0006 与 0007 四个，"
         "glob 坏了（防空转）")
-    assert "0006_training_sets_relative_file_path" in {p.parent.name for p in scripts}
+    names = {p.parent.name for p in scripts}
+    assert "0006_training_sets_relative_file_path" in names
+    assert "0007_multi_tenant_user_training_sets" in names
     bad = [
         (path.parent.name, i, line)
         for path in scripts
@@ -465,3 +468,187 @@ def test_migration_0006_check_ast_matches_schema_sql():
     assert schema_expr == fwd_expr, (
         f"0006/forward.sql 与 schema.sql CHECK AST 不一致:\n  schema={schema_expr}\n  0006={fwd_expr}"
     )
+
+
+# ---- Migration 0007：多租户 user_training_sets 稀疏租约表与无损回填/fail-closed 回滚 ----
+
+
+def test_migration_0007_has_four_piece_set():
+    """0007 四件套（forward/rollback/README/可执行 rehearse.sh）必须齐全。"""
+    for name in ("forward.sql", "rollback.sql", "README.md", "rehearse.sh"):
+        assert (MIG_0007 / name).is_file(), f"0007 缺少 {name}"
+    assert os.access(MIG_0007 / "rehearse.sh", os.X_OK), "0007/rehearse.sh 必须具备可执行权限"
+
+
+def test_migration_0007_forward_and_rollback_are_valid_postgres():
+    """forward.sql 与 rollback.sql 均为合法 PostgreSQL 15 SQL 且包在单事务 BEGIN..COMMIT 内。"""
+    for name in ("forward.sql", "rollback.sql"):
+        sql = (MIG_0007 / name).read_text(encoding="utf-8")
+        stmts = [s.stmt for s in pglast.parse_sql(sql)]
+        assert len(stmts) >= 3, f"0007/{name} 语句数异常"
+        assert stmts[0].__class__.__name__ == "TransactionStmt"
+        assert stmts[0].kind == TransactionStmtKind.TRANS_STMT_BEGIN
+        assert stmts[-1].__class__.__name__ == "TransactionStmt"
+        assert stmts[-1].kind == TransactionStmtKind.TRANS_STMT_COMMIT
+
+
+def test_migration_0007_forward_creates_user_training_sets_and_backfills():
+    """0007/forward.sql 须 fail-closed 建表、校验 kline.legacy_tenant、对齐 schema.sql 并无损回填。"""
+    import pglast.stream
+
+    fwd_text = (MIG_0007 / "forward.sql").read_text(encoding="utf-8")
+    stmts = [s.stmt for s in pglast.parse_sql(fwd_text)]
+
+    create_idx = next(
+        (
+            i
+            for i, st in enumerate(stmts)
+            if isinstance(st, CreateStmt)
+            and st.relation
+            and st.relation.schemaname == "public"
+            and st.relation.relname == "user_training_sets"
+        ),
+        None,
+    )
+    assert create_idx is not None, "0007/forward.sql 缺少 CREATE TABLE public.user_training_sets"
+    create_stmt = stmts[create_idx]
+    assert not create_stmt.if_not_exists, "0007/forward.sql 禁止使用 CREATE TABLE IF NOT EXISTS"
+
+    # 建表前必须先校验 kline.legacy_tenant 格式
+    do_indices = [i for i, st in enumerate(stmts) if st.__class__.__name__ == "DoStmt" and i < create_idx]
+    assert do_indices, "0007/forward.sql 必须在 CREATE TABLE 之前校验 kline.legacy_tenant"
+    pre_do_body = "\n".join(
+        a.arg.sval
+        for i in do_indices
+        for a in (stmts[i].args or ())
+        if a.defname == "as" and hasattr(a.arg, "sval")
+    )
+    assert "current_setting('kline.legacy_tenant', true)" in pre_do_body
+    assert "anonymous_default" in pre_do_body
+    assert r"^[A-Za-z0-9._:@-]{1,128}$" in pre_do_body
+    assert "RAISE EXCEPTION" in pre_do_body
+
+    # 校验约束与索引与 schema.sql 对齐
+    schema_stmts = [
+        s.stmt
+        for s in pglast.parse_sql((MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8"))
+    ]
+    schema_create = next(
+        st
+        for st in schema_stmts
+        if isinstance(st, CreateStmt) and st.relation and st.relation.relname == "user_training_sets"
+    )
+    fwd_checks = {
+        e.conname: pglast.stream.RawStream()(e.raw_expr)
+        for e in create_stmt.tableElts
+        if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+    }
+    schema_checks = {
+        e.conname: pglast.stream.RawStream()(e.raw_expr)
+        for e in schema_create.tableElts
+        if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+    }
+    assert fwd_checks == schema_checks, "0007/forward.sql CHECK 约束与 schema.sql 不一致"
+
+    fwd_indexes = {
+        st.idxname: (
+            st.relation.schemaname,
+            st.relation.relname,
+            [p.name for p in st.indexParams],
+            pglast.stream.RawStream()(st.whereClause) if st.whereClause else None,
+        )
+        for st in stmts
+        if isinstance(st, IndexStmt)
+    }
+    assert set(fwd_indexes) == {
+        "idx_user_training_sets_lease_expire",
+        "idx_user_training_sets_user_status",
+        "idx_user_training_sets_training_set_id",
+    }
+    for idx_name, (sch, rel, _cols, _w) in fwd_indexes.items():
+        assert sch == "public" and rel == "user_training_sets", f"{idx_name} 须显式限定 public.user_training_sets"
+    assert not any(st.if_not_exists for st in stmts if isinstance(st, IndexStmt)), (
+        "0007/forward.sql 索引创建禁止使用 IF NOT EXISTS"
+    )
+
+    # 回填 INSERT 语句：从 public.training_sets 仅迁移 reserved/sent，leased_at = COALESCE(reserved_at, NOW())
+    backfill_inserts = [
+        st
+        for st in stmts
+        if isinstance(st, InsertStmt)
+        and st.relation
+        and st.relation.schemaname == "public"
+        and st.relation.relname == "user_training_sets"
+    ]
+    assert len(backfill_inserts) == 1, "0007/forward.sql 应恰好有 1 条回填 INSERT"
+    norm_fwd = _sql_normalized(MIG_0007 / "forward.sql")
+    assert "coalesce(reserved_at, now())" in norm_fwd
+    assert "status in ('reserved', 'sent')" in norm_fwd
+
+    # 表/列注释文字与 schema.sql 逐字一致
+    schema_text = (MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8")
+    col_pat = re.compile(
+        r"COMMENT\s+ON\s+COLUMN\s+(?:public\.)?(user_training_sets\.\w+)\s+IS\s+'([^']*)'",
+        re.IGNORECASE,
+    )
+    schema_comments = dict(col_pat.findall(schema_text))
+    fwd_comments = dict(col_pat.findall(fwd_text))
+    assert schema_comments and fwd_comments == schema_comments, (
+        f"user_training_sets 列注释在 schema.sql 与 0007/forward.sql 间不一致: {fwd_comments!r} != {schema_comments!r}"
+    )
+
+
+def test_migration_0007_rollback_guards_before_writeback_and_drop():
+    """0007/rollback.sql 须在任何回写或 DROP TABLE 前校验租户格式、非遗留租户与 completed 终态。"""
+    rb_text = (MIG_0007 / "rollback.sql").read_text(encoding="utf-8")
+    stmts = [s.stmt for s in pglast.parse_sql(rb_text)]
+
+    do_idx = next((i for i, st in enumerate(stmts) if st.__class__.__name__ == "DoStmt"), None)
+    upd_indices = [
+        i
+        for i, st in enumerate(stmts)
+        if isinstance(st, UpdateStmt)
+        and st.relation
+        and st.relation.schemaname == "public"
+        and st.relation.relname == "training_sets"
+    ]
+    drop_idx = next(
+        (
+            i
+            for i, st in enumerate(stmts)
+            if isinstance(st, DropStmt) and st.removeType == ObjectType.OBJECT_TABLE
+        ),
+        None,
+    )
+    assert do_idx is not None, "0007/rollback.sql 缺少 DO 守卫块"
+    assert len(upd_indices) >= 2, "0007/rollback.sql 须同步回写租约行并重置已收回/未抽取行"
+    assert drop_idx is not None, "0007/rollback.sql 缺少 DROP TABLE public.user_training_sets"
+    assert do_idx < min(upd_indices) < drop_idx, "守卫 DO 块必须严格早于回写 UPDATE 与 DROP TABLE"
+
+    do_body = "\n".join(
+        a.arg.sval
+        for a in (stmts[do_idx].args or ())
+        if a.defname == "as" and hasattr(a.arg, "sval")
+    )
+    assert "current_setting('kline.legacy_tenant', true)" in do_body
+    assert "anonymous_default" in do_body
+    assert r"^[A-Za-z0-9._:@-]{1,128}$" in do_body
+    assert "user_id <>" in do_body
+    assert "status = 'completed'" in do_body
+    assert do_body.count("RAISE EXCEPTION") >= 3
+
+    drop_stmt = stmts[drop_idx]
+    assert not drop_stmt.missing_ok, "0007/rollback.sql DROP TABLE 不得使用 IF EXISTS"
+    dropped_objs = [
+        [n.sval for n in obj if hasattr(n, "sval")]
+        for obj in (drop_stmt.objects or ())
+    ]
+    assert dropped_objs == [["public", "user_training_sets"]], (
+        f"DROP TABLE 必须精确为 public.user_training_sets，实测 {dropped_objs!r}"
+    )
+
+    norm_rb = _sql_normalized(MIG_0007 / "rollback.sql")
+    assert "status = 'unsent'" in norm_rb
+    assert "lease_id = null" in norm_rb
+    assert "lease_expires_at = null" in norm_rb
+    assert "reserved_at = null" in norm_rb

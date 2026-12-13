@@ -75,6 +75,13 @@ services:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL 未设或为空 —— 后端会静默回落 InMemory 假件，拒绝启动}
       # 刻意写死容器内挂载目标 /data/training-sets 而非 ${TRAINING_SETS_DIR}，防止宿主 .env 误覆盖容器内路径。
       TRAINING_SETS_DIR: /data/training-sets
+      # 隔离定位（Spec §4.1 / §7.3）：本编排仅用于本地 / NAS Tailscale 内网过渡兼容，
+      # 显式绑定 legacy_compat 与兼容开关，并严格保持下方 127.0.0.1 回环端口绑定。
+      AUTH_MODE: "legacy_compat"
+      LEGACY_COMPAT_ACKNOWLEDGED: "true"
+      ALLOW_LEGACY_GET_META: "true"
+      ALLOW_LEGACY_LEASELESS_DOWNLOAD: "true"
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-anonymous_default}
     depends_on:
       # condition 形式（C1-3b）：等 PG 真的能接受连接，不只是「容器起来了」。
       # api 先起 → create_pool 抛错 → FastAPI startup 失败 → 容器退出。
@@ -86,8 +93,8 @@ services:
       db:
         condition: service_healthy
     ports:
-      # 默认只绑回环（C1-4）。对外暴露由 NAS 上的 tailscale serve 承担，不在这里开。
-      - "${API_BIND_HOST:-127.0.0.1}:8010:8000"
+      # 强制仅绑回环（C1-4 / Spec §7.3）。对外暴露由 NAS 上的 tailscale serve 承担，禁止经环境变量放开至 LAN。
+      - "127.0.0.1:8010:8000"
     volumes:
       # 只读长格式 bind（C1-5）。容器内路径固定为 /data/training-sets（与上方 TRAINING_SETS_DIR 对齐）：
       # training_sets.file_path 已统一存相对训练组根目录的文件名，宿主目录与容器目录通过各自配置解耦，

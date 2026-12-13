@@ -29,16 +29,23 @@ def test_schema_is_valid_postgres_syntax():
     assert len(stmts) > 0, "empty parse result"
 
 
-def test_three_tables_created():
-    """Expect CREATE TABLE for stocks, klines, training_sets."""
+def test_five_tables_created():
+    """Expect CREATE TABLE for stocks, klines, training_sets, stock_coverage, user_training_sets."""
     stmts = _parse_schema()
     table_names = {
         s.stmt.relation.relname
         for s in stmts
         if isinstance(s.stmt, CreateStmt)
     }
-    assert table_names == {"stocks", "klines", "training_sets", "stock_coverage"}, (
-        f"expected {{stocks,klines,training_sets,stock_coverage}}, got {table_names}"
+    assert table_names == {
+        "stocks",
+        "klines",
+        "training_sets",
+        "stock_coverage",
+        "user_training_sets",
+    }, (
+        "expected {stocks,klines,training_sets,stock_coverage,user_training_sets}, "
+        f"got {table_names}"
     )
 
 
@@ -440,3 +447,193 @@ def test_p6b_snapshot_records_the_actual_schema_md5():
         f"P6b 快照文件头注释里记的 md5 与 schema.sql 实际 md5 不符。\n"
         f"  实际 md5：{actual}\n"
         f"  改了 schema.sql 就必须重新生成 {gate.name} 并同步这一行。")
+
+
+# ---- P0-2：public.user_training_sets 多租户租约表 AST 守卫 ----
+
+def _get_create_stmt(table: str) -> CreateStmt:
+    stmts = _parse_schema()
+    return next(
+        s.stmt
+        for s in stmts
+        if isinstance(s.stmt, CreateStmt) and s.stmt.relation.relname == table
+    )
+
+
+def test_user_training_sets_columns_types_and_nullability():
+    """user_training_sets 须具备 8 列、准确类型与 NOT NULL / DEFAULT 约束。"""
+    tbl = _get_create_stmt("user_training_sets")
+    cols = {
+        e.colname: e
+        for e in tbl.tableElts
+        if hasattr(e, "colname")
+    }
+    assert set(cols) == {
+        "user_id",
+        "training_set_id",
+        "status",
+        "lease_id",
+        "leased_at",
+        "lease_expires_at",
+        "completed_at",
+        "updated_at",
+    }
+
+    expected_types = {
+        "user_id": "text",
+        "training_set_id": "int4",
+        "status": "varchar",
+        "lease_id": "uuid",
+        "leased_at": "timestamptz",
+        "lease_expires_at": "timestamptz",
+        "completed_at": "timestamptz",
+        "updated_at": "timestamptz",
+    }
+    for colname, want_type in expected_types.items():
+        actual_type = cols[colname].typeName.names[-1].sval.lower()
+        assert actual_type == want_type, f"user_training_sets.{colname}: {actual_type} != {want_type}"
+
+    status_mods = cols["status"].typeName.typmods or ()
+    assert len(status_mods) == 1 and status_mods[0].val.ival == 16, "status 须为 VARCHAR(16)"
+
+    for colname in (
+        "user_id",
+        "training_set_id",
+        "status",
+        "lease_id",
+        "leased_at",
+        "lease_expires_at",
+        "updated_at",
+    ):
+        has_not_null = any(
+            getattr(c, "contype", None) == pglast.enums.ConstrType.CONSTR_NOTNULL
+            for c in (cols[colname].constraints or ())
+        )
+        assert has_not_null, f"user_training_sets.{colname} 须为 NOT NULL"
+
+    completed_not_null = any(
+        getattr(c, "contype", None) == pglast.enums.ConstrType.CONSTR_NOTNULL
+        for c in (cols["completed_at"].constraints or ())
+    )
+    assert not completed_not_null, "user_training_sets.completed_at 须允许为 NULL"
+
+    updated_defaults = [
+        c
+        for c in (cols["updated_at"].constraints or ())
+        if getattr(c, "contype", None) == pglast.enums.ConstrType.CONSTR_DEFAULT
+    ]
+    assert len(updated_defaults) == 1, "user_training_sets.updated_at 须有 DEFAULT NOW()"
+    assert updated_defaults[0].raw_expr.__class__.__name__ == "FuncCall"
+    assert [n.sval.lower() for n in updated_defaults[0].raw_expr.funcname][-1] == "now"
+
+
+def test_user_training_sets_primary_key_and_restrict_fk():
+    """PK (user_id, training_set_id) 与 REFERENCES public.training_sets(id) ON DELETE RESTRICT。"""
+    tbl = _get_create_stmt("user_training_sets")
+    pks = [
+        c
+        for c in tbl.tableElts
+        if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_PRIMARY
+    ]
+    assert len(pks) == 1, f"expected 1 PK on user_training_sets, got {len(pks)}"
+    assert [k.sval for k in (pks[0].keys or ())] == ["user_id", "training_set_id"]
+
+    fks = [
+        c
+        for c in tbl.tableElts
+        if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_FOREIGN
+    ]
+    for elt in tbl.tableElts:
+        if hasattr(elt, "colname") and elt.colname == "training_set_id":
+            for c in (elt.constraints or ()):
+                if getattr(c, "contype", None) == pglast.enums.ConstrType.CONSTR_FOREIGN:
+                    fks.append(c)
+
+    assert len(fks) == 1, f"expected 1 FK on user_training_sets.training_set_id, got {len(fks)}"
+    fk = fks[0]
+    assert fk.pktable is not None and fk.pktable.relname == "training_sets"
+    assert [a.sval for a in (fk.pk_attrs or ())] == ["id"]
+    assert fk.fk_del_action == "r", f"FK must use ON DELETE RESTRICT ('r'), got {fk.fk_del_action!r}"
+
+
+def test_user_training_sets_check_constraints_ast():
+    """user_training_sets 须具备 4 条命名 CHECK 约束与准确表达式 AST。"""
+    import pglast.stream
+
+    tbl = _get_create_stmt("user_training_sets")
+    checks = {
+        c.conname: c
+        for c in tbl.tableElts
+        if isinstance(c, Constraint)
+        and c.contype == pglast.enums.ConstrType.CONSTR_CHECK
+        and c.conname
+    }
+    expected_names = {
+        "ck_user_training_sets_user_id",
+        "ck_user_training_sets_status",
+        "ck_user_training_sets_time_order",
+        "ck_user_training_sets_state_invariant",
+    }
+    assert expected_names <= set(checks), f"missing CHECKs: {expected_names - set(checks)}"
+
+    # 1) ck_user_training_sets_user_id: user_id ~ '^[A-Za-z0-9._:@-]{1,128}$'
+    uid_expr = checks["ck_user_training_sets_user_id"].raw_expr
+    assert uid_expr.__class__.__name__ == "A_Expr"
+    assert [n.sval for n in (uid_expr.name or ())] == ["~"]
+    assert [f.sval for f in uid_expr.lexpr.fields] == ["user_id"]
+    assert uid_expr.rexpr.val.sval == r"^[A-Za-z0-9._:@-]{1,128}$"
+
+    # 2) ck_user_training_sets_status
+    status_sql = pglast.stream.RawStream()(checks["ck_user_training_sets_status"].raw_expr).lower()
+    assert "status in ('reserved', 'sent', 'completed')" in status_sql
+
+    # 3) ck_user_training_sets_time_order
+    time_sql = pglast.stream.RawStream()(checks["ck_user_training_sets_time_order"].raw_expr).lower()
+    assert time_sql == "lease_expires_at >= leased_at"
+
+    # 4) ck_user_training_sets_state_invariant
+    inv_sql = re.sub(
+        r"\s+",
+        " ",
+        pglast.stream.RawStream()(checks["ck_user_training_sets_state_invariant"].raw_expr).lower(),
+    )
+    assert "status in ('reserved', 'sent')" in inv_sql
+    assert "completed_at is null" in inv_sql
+    assert "status = 'completed'" in inv_sql
+    assert "completed_at is not null" in inv_sql
+
+
+def test_user_training_sets_indexes():
+    """user_training_sets 须具备 lease_expire 部分索引与 user_status / training_set_id 索引。"""
+    import pglast.stream
+
+    stmts = _parse_schema()
+    indexes = {
+        s.stmt.idxname: s.stmt
+        for s in stmts
+        if isinstance(s.stmt, IndexStmt)
+    }
+    for name in (
+        "idx_user_training_sets_lease_expire",
+        "idx_user_training_sets_user_status",
+        "idx_user_training_sets_training_set_id",
+    ):
+        assert name in indexes, f"missing index {name}"
+        assert indexes[name].relation.relname == "user_training_sets"
+
+    expire_idx = indexes["idx_user_training_sets_lease_expire"]
+    assert [p.name for p in expire_idx.indexParams] == ["lease_expires_at"]
+    assert expire_idx.whereClause is not None
+    assert "status = 'reserved'" in pglast.stream.RawStream()(expire_idx.whereClause).lower()
+
+    user_status_idx = indexes["idx_user_training_sets_user_status"]
+    assert [p.name for p in user_status_idx.indexParams] == [
+        "user_id",
+        "status",
+        "lease_expires_at",
+    ]
+    assert user_status_idx.whereClause is None
+
+    ts_id_idx = indexes["idx_user_training_sets_training_set_id"]
+    assert [p.name for p in ts_id_idx.indexParams] == ["training_set_id"]
+    assert ts_id_idx.whereClause is None
