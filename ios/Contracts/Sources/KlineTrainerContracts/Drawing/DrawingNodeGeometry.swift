@@ -35,6 +35,11 @@ public enum DrawingNodeGeometry {
         }
     }
 
+    /// 折线草稿态 tap 切换 ◎ 焦点的命中半径：保持紧致 11pt，避免 iPad 20pt 半径在快速紧凑连点时误吞新锚点。
+    public static func polylineDraftTapHitRadius(for deviceFamily: AppDeviceFamily) -> CGFloat {
+        hitRadius
+    }
+
     /// D122 / P3：本构建**画得出节点**的工具表（9 个含 `.text`）。
     /// 与 `toolsWithoutNodes`（`.cycle`, `.fib`）构成对 `DrawingToolType.implemented`（11 个）的互斥完备分区（由 `nodeTableIsSetEquality` 钉死）。
     public static let toolsWithNodes: Set<DrawingToolType> = [

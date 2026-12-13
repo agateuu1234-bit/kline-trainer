@@ -689,13 +689,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `DrawingLoupeGeometryTests`（+1：`resolvedDualPanelFrames` 跨轴旧半区校验与 Split View 缩容回退）、`DrawingLoupeIntegrationTests`（+1 UIKit：跨轴旧几何兜底与 Container bounds 变化自动重算）与 `DrawingTapHitShieldTests`（+1 UIKit：折线草稿隐藏(.bottom)->完成显出(.top) 与横竖旋转切换无下面板顶部残盾死区），实得 2880 / uikit 232。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【轨道 D · D2a 第五轮 iPad 竖屏双屏画线顶部 1/8 死区与 .bottom 工具栏下延迟卡顿修复】total 2880→2882（+2），uikit 232→234（+2）：
 #   新增 `DrawingTapHitShieldTests`（+2 UIKit：`padVerticalMidlineDockShieldAlignsUnderNonZeroTopHeader` 与 `textInputBarShieldAlignsUnderNonZeroTopHeader`，覆盖非零顶栏偏移下 `.coordinateSpace(name: "chart")` 包裹所有 overlay），实得 2882 / uikit 234。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【专项修复：折线快速连点微滑吞点 + 草稿节点 11pt 紧致命中 + 静止免冗余 rebuild】total 2882→2891（+9），uikit 234→237（+3）：
+#   新增 `GestureClassifiersTests`（+5：微滑恢复纯函数全边界）、`DrawingNodeGeometryTests`（+1：`polylineDraftTapHitRadius` 保持 11pt 而拖点保持 20pt）与 `ChartContainerDraftNodeDragTests`（+3 UIKit：快速连点混合微滑逐击落锚、真实平移/切周期/取消/非画线态不误恢复、15pt 紧凑落锚不吞点且 11pt 切焦点与 16pt 边缘拖点不退化），实得 2891 / uikit 237。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2882" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 234 / total 2882）→ GATE PASS 且回显 2882 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2891" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 237 / total 2891）→ GATE PASS 且回显 2891 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2882，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2891，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
