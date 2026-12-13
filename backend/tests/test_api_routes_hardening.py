@@ -622,3 +622,157 @@ def test_main_lifespan_fails_closed_on_invalid_startup_config(monkeypatch) -> No
     with pytest.raises(ConfigError):
         with TestClient(app):
             pass
+
+
+def test_duplicate_authorization_headers_rejected_401_in_strict_and_compat() -> None:
+    repo = InMemoryLeaseRepository(rows=[_row(101)])
+    app.dependency_overrides[routes.get_repository] = lambda: repo
+    client = TestClient(app)
+
+    tok_a = _token("tenant_a")
+    tok_b = _token("tenant_b")
+    lid = "6f8a9c1d-2b3e-4f50-8a12-7d9e0f1b2c3d"
+
+    for settings in (_strict_settings(), _compat_settings()):
+        app.dependency_overrides[routes.get_settings] = lambda s=settings: s
+        for dup_headers in (
+            [("Authorization", f"Bearer {tok_a}"), ("Authorization", f"Bearer {tok_b}")],
+            [("Authorization", f"Bearer {tok_a}"), ("authorization", "Bearer invalid")],
+        ):
+            for method, url in (
+                ("POST", "/training-sets/meta?count=1"),
+                ("GET", f"/training-set/101/download?lease_id={lid}"),
+                ("POST", f"/training-set/101/confirm?lease_id={lid}"),
+            ):
+                r = client.request(method, url, headers=dup_headers)
+                assert r.status_code == 401
+                assert r.json() == {"error": "unauthorized"}
+                assert r.headers["www-authenticate"] == "Bearer"
+
+        if settings.auth_mode == "legacy_compat":
+            r_get_meta = client.get(
+                "/training-sets/meta",
+                params={"count": 1},
+                headers=[("Authorization", f"Bearer {tok_a}"), ("Authorization", f"Bearer {tok_b}")],
+            )
+            assert r_get_meta.status_code == 401
+            assert r_get_meta.json() == {"error": "unauthorized"}
+            assert r_get_meta.headers["www-authenticate"] == "Bearer"
+
+
+def test_malformed_numeric_date_exp_returns_401_on_route() -> None:
+    repo = InMemoryLeaseRepository(rows=[_row(101)])
+    app.dependency_overrides[routes.get_settings] = lambda: _strict_settings()
+    app.dependency_overrides[routes.get_repository] = lambda: repo
+    client = TestClient(app)
+
+    for bad_exp in ("not-a-number", None, [123], True):
+        payload: dict[str, object] = {"sub": "user_bad_exp"}
+        if bad_exp is not None:
+            payload["exp"] = bad_exp
+        tok = _make_hs256_token(payload)
+        r = client.post(
+            "/training-sets/meta",
+            params={"count": 1},
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert r.status_code == 401
+        assert r.json() == {"error": "unauthorized"}
+        assert r.headers["www-authenticate"] == "Bearer"
+
+
+def test_download_clock_advance_across_authorize_download_clamps_ttl_and_expires(
+    monkeypatch, tmp_path
+) -> None:
+    import asyncio
+
+    base_now = datetime(2026, 12, 13, 3, 0, 0, tzinfo=timezone.utc)
+    lid = UUID("6f8a9c1d-2b3e-4f50-8a12-7d9e0f1b2c3d")
+    repo = InMemoryLeaseRepository(rows=[_row(101)])
+    asyncio.run(
+        repo.reserve_meta(
+            1,
+            lid,
+            base_now + timedelta(seconds=120),
+            base_now,
+            user_id="drift_user",
+        )
+    )
+
+    recorded_nows: list[datetime] = []
+
+    class _FakePresignClient:
+        def generate_presigned_url(self, ClientMethod, Params=None, ExpiresIn=3600, HttpMethod=None):
+            del ClientMethod, Params, HttpMethod
+            return (
+                "https://s3.example.com/b/600519_202001.zip"
+                f"?X-Amz-Date={base_now.strftime('%Y%m%dT%H%M%SZ')}&X-Amz-Expires={ExpiresIn}"
+            )
+
+    class _SpyProvider(S3CompatibleStorageProvider):
+        def resolve_download(self, file_path, *, content_hash, lease_expires_at, now):
+            recorded_nows.append(now)
+            return super().resolve_download(
+                file_path,
+                content_hash=content_hash,
+                lease_expires_at=lease_expires_at,
+                now=now,
+            )
+
+    s3_provider = _SpyProvider(
+        bucket="b",
+        endpoint_url="https://s3.example.com",
+        region_name="us-east-1",
+        access_key_id="ak",
+        secret_access_key="sk",
+        presign_ttl_seconds=300,
+        client=_FakePresignClient(),
+    )
+
+    # 1. 时钟在 authorize_download 之后前进 45s：传入 resolve_download 的 now 必须是 sign_now（+45s），且 TTL 被缩窄为 75s
+    ticks = iter([base_now, base_now + timedelta(seconds=45)])
+    monkeypatch.setattr(routes, "_utc_now", lambda: next(ticks))
+    app.dependency_overrides[routes.get_settings] = lambda: _strict_settings()
+    app.dependency_overrides[routes.get_repository] = lambda: repo
+    app.dependency_overrides[routes.get_storage_provider] = lambda: s3_provider
+    client = TestClient(app)
+
+    r_ok = client.get(
+        "/training-set/101/download",
+        params={"lease_id": str(lid), "mode": "json"},
+        headers={"Authorization": f"Bearer {_token('drift_user')}"},
+    )
+    assert r_ok.status_code == 200
+    assert recorded_nows == [base_now + timedelta(seconds=45)]
+    assert r_ok.json()["expires_in"] == 75
+
+    # 2. 时钟在 authorize_download 之后跨越租约过期（>=120s）：S3 返回 409 lease_expired
+    expired_ticks = iter([base_now, base_now + timedelta(seconds=121)])
+    monkeypatch.setattr(routes, "_utc_now", lambda: next(expired_ticks))
+    r_s3_exp = client.get(
+        "/training-set/101/download",
+        params={"lease_id": str(lid)},
+        headers={"Authorization": f"Bearer {_token('drift_user')}"},
+        follow_redirects=False,
+    )
+    assert r_s3_exp.status_code == 409
+    assert r_s3_exp.json() == {"error": "lease_expired"}
+
+    # 3. LocalStorageProvider 同样必须在 sign_now 已过期时 fail-closed 返回 409 lease_expired
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    _make_zip(ts_dir, "600519_202001.zip")
+    normalized, identity = verify_training_sets_root(str(ts_dir))
+    app.dependency_overrides[routes.get_storage_provider] = lambda: LocalStorageProvider(
+        normalized, expected_root_identity=identity
+    )
+    local_ticks = iter([base_now, base_now + timedelta(seconds=121)])
+    monkeypatch.setattr(routes, "_utc_now", lambda: next(local_ticks))
+    r_local_exp = client.get(
+        "/training-set/101/download",
+        params={"lease_id": str(lid)},
+        headers={"Authorization": f"Bearer {_token('drift_user')}"},
+    )
+    assert r_local_exp.status_code == 409
+    assert r_local_exp.json() == {"error": "lease_expired"}
+

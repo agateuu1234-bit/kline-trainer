@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -112,6 +113,12 @@ def resolve_tenant_identity(
         )
     except jwt_exceptions.InvalidTokenError as exc:
         raise _fail_auth(_map_jwt_error_reason(exc)) from None
+    except (TypeError, ValueError, OverflowError):
+        raise _fail_auth("auth_invalid_malformed_token") from None
+
+    exp = claims.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp):
+        raise _fail_auth("auth_invalid_malformed_token")
 
     sub = claims.get("sub")
     if not isinstance(sub, str) or not TENANT_ID_RE.fullmatch(sub):

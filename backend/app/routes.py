@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.auth import TenantIdentity, resolve_tenant_identity
+from app.auth import AuthError, TenantIdentity, resolve_tenant_identity
 from app.config import AppSettings, ConfigError, load_settings_from_env
 from app.lease_logic import LEASE_TTL, ConfirmOutcome, DownloadOutcome, format_expires_at
 from app.lease_repo import AsyncpgLeaseRepository, LeaseRepository
@@ -152,12 +152,21 @@ def current_repository_kind() -> str:
     return "asyncpg" if isinstance(_default_repo, AsyncpgLeaseRepository) else "inmemory"
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _authorize_tenant(
     request: Request,
     settings: AppSettings,
     limiter: Optional[Any],
 ) -> TenantIdentity:
-    tenant = resolve_tenant_identity(request.headers.get("authorization"), settings)
+    auth_headers = request.headers.getlist("authorization")
+    if len(auth_headers) > 1:
+        logger.warning("Authentication rejected: reason=auth_invalid_duplicate_header")
+        raise AuthError("auth_invalid_duplicate_header")
+    auth_header = auth_headers[0] if auth_headers else None
+    tenant = resolve_tenant_identity(auth_header, settings)
     if limiter is not None and limiter.enabled and not tenant.is_anonymous_compat:
         decision = limiter.check_user(tenant.user_id)
         if not decision.allowed:
@@ -351,7 +360,7 @@ async def download_training_set(
     if lease_id is None and not allow_leaseless:
         return JSONResponse(status_code=422, content={"error": "validation_error"})
 
-    now = datetime.now(timezone.utc)
+    now = _utc_now()
     authz = await repo.authorize_download(
         id, lease_id=lease_id, user_id=tenant.user_id, allow_leaseless=allow_leaseless,
         default_tenant_id=settings.default_tenant_id, now=now,
@@ -361,8 +370,18 @@ async def download_training_set(
     if authz.outcome is DownloadOutcome.LEASE_INVALID or authz.file_path is None:
         return JSONResponse(status_code=409, content={"error": "lease_expired"})
 
+    sign_now = _utc_now()
+    if lease_id is not None and authz.lease_expires_at is not None:
+        lease_exp_utc = (
+            authz.lease_expires_at.replace(tzinfo=timezone.utc)
+            if authz.lease_expires_at.tzinfo is None
+            else authz.lease_expires_at.astimezone(timezone.utc)
+        )
+        if lease_exp_utc < sign_now:
+            return JSONResponse(status_code=409, content={"error": "lease_expired"})
+
     target, err_resp = _resolve_storage_target(
-        id, authz.file_path, storage_provider, authz, tenant_user_id=tenant.user_id, now=now
+        id, authz.file_path, storage_provider, authz, tenant_user_id=tenant.user_id, now=sign_now
     )
     if err_resp is not None:
         return err_resp

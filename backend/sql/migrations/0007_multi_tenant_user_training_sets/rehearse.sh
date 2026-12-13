@@ -666,6 +666,69 @@ assert_eq "HEAD P15 执行后 user_training_sets 清空且 training_sets 全归 
   "$(pg_query "${P15_FRESH_SEED_OK}" "SELECT (SELECT count(*) FROM public.user_training_sets) || ':' || (SELECT count(*) FROM public.training_sets WHERE status = 'unsent' AND lease_id IS NULL);")" \
   "0:3"
 
+# search_path 劫持探针：shadow_p15.training_sets 存在同名同七元组行且 search_path=shadow_p15,public 时，
+# HEAD P15 必须只复位 public.training_sets / public.user_training_sets，shadow_p15.training_sets 逐字节保持不变
+P15_SHADOW_DB="rehearse_0007_p15_shadow"
+pg_query postgres "CREATE DATABASE ${P15_SHADOW_DB} TEMPLATE template0;" >/dev/null
+pg_run_file "${P15_SHADOW_DB}" "${SCHEMA_SQL}" >/dev/null
+pg_exec "${P15_SHADOW_DB}" >/dev/null <<'SQL'
+INSERT INTO public.stocks (code, name)
+VALUES ('000001.SZ', '000001.SZ'),
+       ('600519.SH', '600519.SH')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO public.training_sets
+    (stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash,
+     status, lease_id, lease_expires_at, reserved_at)
+VALUES
+    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,
+     '000001.SZ_1756656000.zip', 'd05c7a27',
+     'reserved', '11111111-1111-4111-8111-111111111111'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+    ('600519.SH', '600519.SH', 1762099200, 1782835199, 2,
+     '600519.SH_1762099200.zip', '3ed63584',
+     'sent', '22222222-2222-4222-8222-222222222222'::uuid,
+     TIMESTAMPTZ '2026-12-03 11:00:00+00', TIMESTAMPTZ '2026-12-03 10:50:00+00'),
+    ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 2,
+     '000001.SZ_1762099200.zip', '3b487658',
+     'unsent', NULL, NULL, NULL);
+
+INSERT INTO public.user_training_sets
+    (user_id, training_set_id, status, lease_id, leased_at, lease_expires_at)
+SELECT 'anonymous_default', id, status, lease_id, reserved_at, lease_expires_at
+  FROM public.training_sets
+ WHERE status IN ('reserved', 'sent');
+
+CREATE SCHEMA shadow_p15;
+CREATE TABLE shadow_p15.training_sets (LIKE public.training_sets INCLUDING CONSTRAINTS);
+INSERT INTO shadow_p15.training_sets
+    (id, stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash,
+     status, lease_id, lease_expires_at, reserved_at)
+VALUES
+    (901, '000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,
+     '000001.SZ_1756656000.zip', 'd05c7a27',
+     'reserved', '99999999-9999-4999-8999-999999999999'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+    (902, '600519.SH', '600519.SH', 1762099200, 1782835199, 2,
+     '600519.SH_1762099200.zip', '3ed63584',
+     'reserved', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+    (903, '000001.SZ', '000001.SZ', 1762099200, 1782835199, 2,
+     '000001.SZ_1762099200.zip', '3b487658',
+     'reserved', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00');
+SQL
+
+SNAP_SHADOW_0007_BEFORE="$(pg_query "${P15_SHADOW_DB}" "SELECT md5(string_agg(s::text, E'\n' ORDER BY s.id)) FROM shadow_p15.training_sets s;")"
+P15_SHADOW_0007_OUT="$(docker exec -i -e PGPASSWORD="${PG_PASSWORD}" -e PGOPTIONS="-c search_path=shadow_p15,public" "${CONTAINER_NAME}" psql -U postgres -h 127.0.0.1 -d "${P15_SHADOW_DB}" -v ON_ERROR_STOP=1 -f - < "${P15_SQL}" 2>&1)"
+printf '%s\n' "${P15_SHADOW_0007_OUT}" | grep -q "P15 GATE PASS" || { fail_msg "0007 shadow_p15 search_path 探针 P15 未通过：${P15_SHADOW_0007_OUT}"; exit 1; }
+assert_eq "0007 shadow_p15 search_path=shadow_p15,public 探针后 shadow_p15.training_sets 逐字节未受影响" \
+  "$(pg_query "${P15_SHADOW_DB}" "SELECT md5(string_agg(s::text, E'\n' ORDER BY s.id)) FROM shadow_p15.training_sets s;")" \
+  "${SNAP_SHADOW_0007_BEFORE}"
+assert_eq "0007 shadow_p15 探针中 public.user_training_sets 已清空且 public.training_sets 全部归 unsent" \
+  "$(pg_query "${P15_SHADOW_DB}" "SELECT (SELECT count(*) FROM public.user_training_sets) || ':' || (SELECT count(*) FROM public.training_sets WHERE status = 'unsent' AND lease_id IS NULL AND lease_expires_at IS NULL AND reserved_at IS NULL);")" \
+  "0:3"
+
 FP_SQL="$(load_catalog_fp_sql)"
 FRESH_FP="$(pg_query "${DB_FRESH}" "${FP_SQL}")"
 MIG_FP="$(pg_query "${DB_S345}" "${FP_SQL}")"

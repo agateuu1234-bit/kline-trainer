@@ -615,6 +615,64 @@ assert_eq "p15 后 3 行全部回到 unsent 且 lease 三列全 NULL" \
   "$(pg_query "${DB_MIG}" "SELECT count(*) FROM public.training_sets WHERE status = 'unsent' AND lease_id IS NULL AND lease_expires_at IS NULL AND reserved_at IS NULL;")" \
   "3"
 
+# search_path 劫持探针：0006 库下 shadow_p15.training_sets 存在同名同七元组 reserved 行且 search_path=shadow_p15,public 时，
+# HEAD P15 必须只复位 public.training_sets，shadow_p15.training_sets 逐字节保持不变
+DB_P15_SHADOW="rehearse_0006_p15_shadow"
+pg_query postgres "CREATE DATABASE ${DB_P15_SHADOW} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_P15_SHADOW}" "${PRE_MIG_SCHEMA}" >/dev/null
+pg_run_file "${DB_P15_SHADOW}" "${FORWARD_SQL}" >/dev/null
+pg_exec "${DB_P15_SHADOW}" >/dev/null <<'SQL'
+INSERT INTO public.stocks (code, name)
+VALUES ('000001.SZ', '000001.SZ'),
+       ('600519.SH', '600519.SH')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO public.training_sets
+    (stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash,
+     status, lease_id, lease_expires_at, reserved_at)
+VALUES
+    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,
+     '000001.SZ_1756656000.zip', 'd05c7a27',
+     'reserved', '11111111-1111-4111-8111-111111111111'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+    ('600519.SH', '600519.SH', 1762099200, 1782835199, 2,
+     '600519.SH_1762099200.zip', '3ed63584',
+     'sent', '22222222-2222-4222-8222-222222222222'::uuid,
+     TIMESTAMPTZ '2026-12-03 11:00:00+00', TIMESTAMPTZ '2026-12-03 10:50:00+00'),
+    ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 2,
+     '000001.SZ_1762099200.zip', '3b487658',
+     'unsent', NULL, NULL, NULL);
+
+CREATE SCHEMA shadow_p15;
+CREATE TABLE shadow_p15.training_sets (LIKE public.training_sets INCLUDING CONSTRAINTS);
+INSERT INTO shadow_p15.training_sets
+    (id, stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash,
+     status, lease_id, lease_expires_at, reserved_at)
+VALUES
+    (901, '000001.SZ', '000001.SZ', 1756656000, 1777996799, 2,
+     '000001.SZ_1756656000.zip', 'd05c7a27',
+     'reserved', '99999999-9999-4999-8999-999999999999'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+    (902, '600519.SH', '600519.SH', 1762099200, 1782835199, 2,
+     '600519.SH_1762099200.zip', '3ed63584',
+     'reserved', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00'),
+    (903, '000001.SZ', '000001.SZ', 1762099200, 1782835199, 2,
+     '000001.SZ_1762099200.zip', '3b487658',
+     'reserved', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'::uuid,
+     TIMESTAMPTZ '2026-12-03 10:00:00+00', TIMESTAMPTZ '2026-12-03 09:50:00+00');
+SQL
+
+SNAP_SHADOW_0006_BEFORE="$(pg_query "${DB_P15_SHADOW}" "SELECT md5(string_agg(s::text, E'\n' ORDER BY s.id)) FROM shadow_p15.training_sets s;")"
+P15_SHADOW_0006_OUT="$(docker exec -i -e PGPASSWORD="${PG_PASSWORD}" -e PGOPTIONS="-c search_path=shadow_p15,public" "${CONTAINER_NAME}" psql -U postgres -h 127.0.0.1 -d "${DB_P15_SHADOW}" -v ON_ERROR_STOP=1 -f - < "${P15_SQL}" 2>&1)"
+printf '%s\n' "${P15_SHADOW_0006_OUT}" | grep -q "P15 GATE PASS" || { fail_msg "0006 shadow_p15 search_path 探针 P15 未通过：${P15_SHADOW_0006_OUT}"; exit 1; }
+assert_eq "0006 shadow_p15 search_path=shadow_p15,public 探针后 shadow_p15.training_sets 逐字节未受影响" \
+  "$(pg_query "${DB_P15_SHADOW}" "SELECT md5(string_agg(s::text, E'\n' ORDER BY s.id)) FROM shadow_p15.training_sets s;")" \
+  "${SNAP_SHADOW_0006_BEFORE}"
+assert_eq "0006 shadow_p15 探针中 public.training_sets 全部回到 unsent 且 lease 三列全 NULL" \
+  "$(pg_query "${DB_P15_SHADOW}" "SELECT count(*) FROM public.training_sets WHERE status = 'unsent' AND lease_id IS NULL AND lease_expires_at IS NULL AND reserved_at IS NULL;")" \
+  "3"
+
 # ---------- 场景 3：db_probes（独立干净库测约束正/反边界探针） ----------
 
 echo ""

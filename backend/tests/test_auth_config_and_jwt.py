@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import logging
 import time
@@ -507,3 +509,37 @@ def test_missing_header_allowed_only_in_acknowledged_legacy_compat_with_warning(
         rec.levelno == logging.WARNING and "auth_missing" in rec.getMessage()
         for rec in caplog.records
     )
+
+
+def _raw_hs256_token(payload_json: str, *, secret: str = VALID_SECRET) -> str:
+    header_b64 = _b64url({"alg": "HS256", "typ": "JWT"})
+    payload_b64 = base64.urlsafe_b64encode(payload_json.encode("utf-8")).rstrip(b"=").decode("ascii")
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+    return f"{header_b64}.{payload_b64}.{sig_b64}"
+
+
+@pytest.mark.parametrize(
+    "bad_exp_json",
+    [
+        '"not-a-number"',
+        '"9999999999"',
+        "null",
+        "[123]",
+        "true",
+        "false",
+        '{"a":1}',
+        "1e1000",
+    ],
+)
+def test_jwt_malformed_numeric_date_exp_rejected_without_500(bad_exp_json: str) -> None:
+    settings = load_settings_from_env(_strict_env())
+    tok = _raw_hs256_token(f'{{"sub":"user_1","exp":{bad_exp_json}}}')
+    with pytest.raises(AuthError) as exc_info:
+        resolve_tenant_identity(f"Bearer {tok}", settings)
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.body == {"error": "unauthorized"}
+    assert exc_info.value.headers == {"WWW-Authenticate": "Bearer"}
+    assert exc_info.value.reason.startswith("auth_invalid_")
+

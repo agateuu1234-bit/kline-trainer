@@ -75,12 +75,12 @@ BEGIN
         RAISE EXCEPTION 'P15 GATE FAIL: 期望表被改坏了（% 行，应为 3 行）', n_expected;
     END IF;
 
-    SELECT count(*) INTO n_total FROM training_sets;
+    SELECT count(*) INTO n_total FROM public.training_sets;
 
     -- 表里有、期望里没有（含重数）
     SELECT count(*) INTO n_extra FROM (
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
                schema_version, file_path, content_hash FROM p15_expected
@@ -92,7 +92,7 @@ BEGIN
                schema_version, file_path, content_hash FROM p15_expected
         EXCEPT ALL
         SELECT stock_code, stock_name, start_datetime, end_datetime,
-               schema_version, file_path, content_hash FROM training_sets
+               schema_version, file_path, content_hash FROM public.training_sets
     ) AS x;
 
     IF n_total <> 3 OR n_extra <> 0 OR n_missing <> 0 THEN
@@ -126,7 +126,7 @@ END $$;
 -- 主键从「完整七元组精确匹配」中取，不用 CRC32 当身份
 INSERT INTO p15_targets (id)
 SELECT t.id
-  FROM training_sets t
+  FROM public.training_sets t
   JOIN p15_expected e
     ON  e.stock_code     = t.stock_code
     AND e.stock_name     = t.stock_name
@@ -160,7 +160,7 @@ BEGIN
     END IF;
 END $$;
 
-UPDATE training_sets
+UPDATE public.training_sets
    SET status = 'unsent',
        lease_id = NULL,
        lease_expires_at = NULL,
@@ -170,7 +170,7 @@ UPDATE training_sets
 DO $$
 DECLARE bad int; uts_bad int := 0;
 BEGIN
-    SELECT count(*) INTO bad FROM training_sets
+    SELECT count(*) INTO bad FROM public.training_sets
      WHERE status <> 'unsent' OR lease_id IS NOT NULL
         OR lease_expires_at IS NOT NULL OR reserved_at IS NOT NULL;
     IF bad > 0 THEN

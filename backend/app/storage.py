@@ -7,7 +7,6 @@ import base64
 import hashlib
 import ipaddress
 import logging
-import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -128,6 +127,10 @@ def _validate_presign_ttl_seconds(presign_ttl_seconds: int) -> int:
     return presign_ttl_seconds
 
 
+def _remaining_whole_seconds(lease_expires_at: datetime, reference_now: datetime) -> int:
+    return (_as_utc(lease_expires_at) - _as_utc(reference_now)) // timedelta(seconds=1)
+
+
 def compute_effective_presign_ttl(
     presign_ttl_seconds: int,
     lease_expires_at: Optional[datetime],
@@ -138,11 +141,24 @@ def compute_effective_presign_ttl(
     if lease_expires_at is None:
         raise StorageLeaseExpiredError("缺少租约过期时间，拒绝签发预签名 URL")
 
-    remaining_seconds = math.floor((_as_utc(lease_expires_at) - _as_utc(now)).total_seconds())
+    remaining_seconds = _remaining_whole_seconds(lease_expires_at, now)
     if remaining_seconds < 1:
         raise StorageLeaseExpiredError("租约已过期或剩余不足 1 秒，拒绝签发预签名 URL")
 
     return min(ttl_seconds, remaining_seconds)
+
+
+def _extract_amz_signed_at(url: str) -> Optional[datetime]:
+    parsed = urlsplit(url)
+    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+        if key.lower() == "x-amz-date" and value:
+            try:
+                return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                raise StorageOperationalError(
+                    "S3 presigned URL contains invalid X-Amz-Date"
+                ) from None
+    return None
 
 
 def _strip_single_url_sensitive_parts(raw_url: str) -> str:
@@ -375,27 +391,12 @@ class S3CompatibleStorageProvider(StorageProvider):
             f"key_prefix={self.key_prefix!r}, addressing_style={self.addressing_style!r})"
         )
 
-    def resolve_download(
-        self,
-        file_path: str,
-        *,
-        content_hash: Optional[str],
-        lease_expires_at: Optional[datetime],
-        now: datetime,
-    ) -> PresignedUrlTarget:
-        validated_name = validate_relative_file_path(file_path)
-        effective_ttl = compute_effective_presign_ttl(
-            self.presign_ttl_seconds,
-            lease_expires_at,
-            now,
-        )
-        object_key = f"{self.key_prefix}{validated_name}"
-
+    def _presign_get_object(self, object_key: str, ttl_seconds: int) -> str:
         try:
-            url = self._client.generate_presigned_url(
+            return self._client.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": self.bucket, "Key": object_key},
-                ExpiresIn=effective_ttl,
+                ExpiresIn=ttl_seconds,
             )
         except Exception as exc:
             sanitized_err = redact_url_for_log(str(exc), secrets=self._secret_values)
@@ -410,7 +411,52 @@ class S3CompatibleStorageProvider(StorageProvider):
                 f"S3 presign failed for key={object_key}: {type(exc).__name__}"
             ) from None
 
-        expires_at = _as_utc(now) + timedelta(seconds=effective_ttl)
+    def resolve_download(
+        self,
+        file_path: str,
+        *,
+        content_hash: Optional[str],
+        lease_expires_at: Optional[datetime],
+        now: datetime,
+    ) -> PresignedUrlTarget:
+        validated_name = validate_relative_file_path(file_path)
+        now_utc = _as_utc(now)
+        lease_expiry_utc = _as_utc(lease_expires_at) if lease_expires_at is not None else None
+        effective_ttl = compute_effective_presign_ttl(
+            self.presign_ttl_seconds,
+            lease_expiry_utc,
+            now_utc,
+        )
+        assert lease_expiry_utc is not None
+        object_key = f"{self.key_prefix}{validated_name}"
+
+        url = self._presign_get_object(object_key, effective_ttl)
+        signed_at = _extract_amz_signed_at(url)
+        if signed_at is not None:
+            if signed_at + timedelta(seconds=effective_ttl) > lease_expiry_utc:
+                reclamped_ttl = _remaining_whole_seconds(lease_expiry_utc, signed_at)
+                if reclamped_ttl < 1:
+                    raise StorageLeaseExpiredError(
+                        "租约已过期或剩余不足 1 秒，拒绝签发预签名 URL"
+                    )
+                effective_ttl = min(effective_ttl, reclamped_ttl)
+                url = self._presign_get_object(object_key, effective_ttl)
+                final_signed_at = _extract_amz_signed_at(url)
+                signed_at = final_signed_at if final_signed_at is not None else signed_at
+                if _remaining_whole_seconds(lease_expiry_utc, signed_at) < 1:
+                    raise StorageLeaseExpiredError(
+                        "租约已过期或剩余不足 1 秒，拒绝签发预签名 URL"
+                    )
+                expires_at = signed_at + timedelta(seconds=effective_ttl)
+                if expires_at > lease_expiry_utc:
+                    raise StorageLeaseExpiredError(
+                        "对象存储签名时间漂移导致预签名过期时间超出租约有效期"
+                    )
+            else:
+                expires_at = signed_at + timedelta(seconds=effective_ttl)
+        else:
+            expires_at = now_utc + timedelta(seconds=effective_ttl)
+
         return PresignedUrlTarget(
             url=url,
             expires_in=effective_ttl,

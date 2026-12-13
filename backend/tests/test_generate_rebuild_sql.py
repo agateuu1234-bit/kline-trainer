@@ -1593,7 +1593,7 @@ def test_verify_generated_sql_p15_includes_2table_lock_0007_guards_and_child_cle
     assert "user_id <>" in sql
     assert "status = 'completed'" in sql
     del_pos = sql.find("DELETE FROM public.user_training_sets")
-    upd_pos = sql.find("UPDATE training_sets")
+    upd_pos = sql.find("UPDATE public.training_sets")
     assert del_pos != -1 and upd_pos != -1 and del_pos < upd_pos
 
 
@@ -1671,7 +1671,7 @@ def test_verify_generated_sql_rejects_p15_missing_or_late_child_cleanup():
     )
     assert child_block in sql
     upd_stmt = (
-        "UPDATE training_sets\n"
+        "UPDATE public.training_sets\n"
         "   SET status = 'unsent',\n"
         "       lease_id = NULL,\n"
         "       lease_expires_at = NULL,\n"
@@ -1688,3 +1688,97 @@ def test_verify_generated_sql_rejects_p15_missing_or_late_child_cleanup():
     assert no_post_uts != sql
     with pytest.raises(r.RebuildMismatch):
         gsql.verify_generated_sql(no_post_uts, kind="p15", expected_new=new_rows)
+
+
+def test_verify_generated_sql_rejects_p15_unqualified_training_sets_and_do_tampering():
+    """Major #3：P15 所有 training_sets 引用必须限定 public.training_sets，且 DO 块不得注入 RETURN 或隐藏语句。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    # 1. 顶级语句或 DO 块内退化为未限定 training_sets 均必拒
+    for qualified, unqualified in (
+        ("SELECT count(*) INTO n_total FROM public.training_sets;", "SELECT count(*) INTO n_total FROM training_sets;"),
+        ("schema_version, file_path, content_hash FROM public.training_sets\n        EXCEPT ALL", "schema_version, file_path, content_hash FROM training_sets\n        EXCEPT ALL"),
+        ("EXCEPT ALL\n        SELECT stock_code, stock_name, start_datetime, end_datetime,\n               schema_version, file_path, content_hash FROM public.training_sets",
+         "EXCEPT ALL\n        SELECT stock_code, stock_name, start_datetime, end_datetime,\n               schema_version, file_path, content_hash FROM training_sets"),
+        ("FROM public.training_sets t", "FROM training_sets t"),
+        ("UPDATE public.training_sets", "UPDATE training_sets"),
+        ("SELECT count(*) INTO bad FROM public.training_sets", "SELECT count(*) INTO bad FROM training_sets"),
+    ):
+        assert qualified in sql, f"P15 尚未将 {qualified!r} 限定为 public.training_sets"
+        mutated = sql.replace(qualified, unqualified, 1)
+        assert mutated != sql
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated, kind="p15", expected_new=new_rows)
+
+    # 2. 任意 P15 DO 块内注入 RETURN;（含带注释伪装）必拒
+    for anchor, injected in (
+        (
+            "    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n",
+            "    RETURN;\n    IF to_regclass('public.user_training_sets') IS NOT NULL THEN\n",
+        ),
+        (
+            "    SELECT count(*) INTO n_expected FROM p15_expected;\n",
+            "    RETURN; -- skip gate\n    SELECT count(*) INTO n_expected FROM p15_expected;\n",
+        ),
+        (
+            "    SELECT count(*) INTO n FROM p15_targets;\n",
+            "    RETURN;\n    SELECT count(*) INTO n FROM p15_targets;\n",
+        ),
+        (
+            "        DELETE FROM public.user_training_sets\n",
+            "        RETURN;\n        DELETE FROM public.user_training_sets\n",
+        ),
+        (
+            "    SELECT count(*) INTO bad FROM public.training_sets\n",
+            "    RETURN;\n    SELECT count(*) INTO bad FROM public.training_sets\n",
+        ),
+    ):
+        assert anchor in sql, f"未找到锚点 {anchor!r}"
+        mutated_ret = sql.replace(anchor, injected, 1)
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated_ret, kind="p15", expected_new=new_rows)
+
+    # 3. P15 DO 块内追加隐藏语句必拒
+    for end_anchor, extra_stmt in (
+        (
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n    END IF;\nEND $$;",
+            "        LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;\n    END IF;\n    DELETE FROM public.training_sets;\nEND $$;",
+        ),
+        (
+            "        IF EXISTS (SELECT 1 FROM public.user_training_sets WHERE status = 'completed') THEN\n"
+            "            RAISE EXCEPTION\n"
+            "                'P15 GATE FAIL: public.user_training_sets 存在 status = completed 终态记录，拒绝复位';\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "END $$;",
+            "        IF EXISTS (SELECT 1 FROM public.user_training_sets WHERE status = 'completed') THEN\n"
+            "            RAISE EXCEPTION\n"
+            "                'P15 GATE FAIL: public.user_training_sets 存在 status = completed 终态记录，拒绝复位';\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "    n_extra := 0;\n"
+            "END $$;",
+        ),
+        (
+            "        IF left_cnt <> 0 THEN\n"
+            "            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "END $$;",
+            "        IF left_cnt <> 0 THEN\n"
+            "            RAISE EXCEPTION 'P15 GATE FAIL: public.user_training_sets 清理后仍有 % 行残留', left_cnt;\n"
+            "        END IF;\n"
+            "    END IF;\n"
+            "    RAISE NOTICE 'sneaky';\n"
+            "END $$;",
+        ),
+        (
+            "    RAISE NOTICE 'P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL';\nEND $$;",
+            "    RAISE NOTICE 'P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL';\n    DELETE FROM public.training_sets;\nEND $$;",
+        ),
+    ):
+        assert end_anchor in sql, f"未找到结束锚点 {end_anchor!r}"
+        mutated_extra = sql.replace(end_anchor, extra_stmt, 1)
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(mutated_extra, kind="p15", expected_new=new_rows)
+

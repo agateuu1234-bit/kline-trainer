@@ -7,9 +7,11 @@ import errno
 import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import boto3
+import botocore.auth
 import pytest
 
 from app.training_set_paths import (
@@ -440,8 +442,24 @@ def test_s3_provider_passes_explicit_boto3_client_config_and_ignores_ambient_cre
     assert "static-sk-only" not in repr(provider)
 
 
+def _freeze_botocore_clock(monkeypatch, at: datetime) -> None:
+    naive_utc = at.astimezone(timezone.utc).replace(tzinfo=None)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def utcnow(cls):
+            return naive_utc
+
+    monkeypatch.setattr(
+        botocore.auth,
+        "datetime",
+        SimpleNamespace(datetime=_FrozenDatetime, timedelta=timedelta, timezone=timezone),
+    )
+
+
 def test_s3_provider_isolates_from_ambient_aws_profile_and_config_files(monkeypatch, tmp_path):
     """不 mock Session，真实构造 botocore client，验证 AWS_PROFILE 与宿主机 config/credentials 文件完全隔离。"""
+    _freeze_botocore_clock(monkeypatch, NOW)
     cfg_file = tmp_path / "aws_config"
     cfg_file.write_text(
         "[profile bogus-host-profile]\n"
@@ -523,7 +541,10 @@ def test_s3_provider_isolates_from_ambient_aws_profile_and_config_files(monkeypa
         ("/prod/v3/", "prod/v3/600519_202401.zip"),
     ],
 )
-def test_s3_provider_key_prefix_normalization_and_only_presign_called(raw_prefix, expected_key):
+def test_s3_provider_key_prefix_normalization_and_only_presign_called(
+    monkeypatch, raw_prefix, expected_key
+):
+    _freeze_botocore_clock(monkeypatch, NOW)
     rec = _make_offline_s3_client(endpoint_url="http://127.0.0.1:9000", addressing_style="path")
     provider = S3CompatibleStorageProvider(
         bucket="kline-bucket",
@@ -706,3 +727,135 @@ def test_s3_provider_redacts_secrets_and_presign_query_on_exception(caplog):
     ):
         assert forbidden not in combined
     assert exc_info.value.__cause__ is None
+
+
+def test_s3_provider_reclamps_and_resigns_once_on_x_amz_date_drift():
+    calls: list[int] = []
+
+    class _DriftedClient:
+        def generate_presigned_url(self, ClientMethod, Params=None, ExpiresIn=3600, HttpMethod=None):
+            del ClientMethod, Params, HttpMethod
+            calls.append(ExpiresIn)
+            return (
+                "https://s3.example.com/b/x.zip"
+                "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+                "&X-Amz-Date=20261213T020010Z"
+                f"&X-Amz-Expires={ExpiresIn}"
+                "&X-Amz-Signature=sig"
+            )
+
+    provider = S3CompatibleStorageProvider(
+        bucket="b",
+        endpoint_url="https://s3.example.com",
+        region_name="us-east-1",
+        access_key_id="ak",
+        secret_access_key="sk",
+        presign_ttl_seconds=300,
+        client=_DriftedClient(),
+    )
+
+    lease_expires_at = NOW + timedelta(seconds=30, milliseconds=500)
+    target = provider.resolve_download(
+        "x.zip",
+        content_hash="deadbeef",
+        lease_expires_at=lease_expires_at,
+        now=NOW,
+    )
+    assert calls == [30, 20]
+    assert target.expires_in == 20
+    assert target.expires_at == datetime(2026, 12, 13, 2, 0, 30, tzinfo=timezone.utc)
+    assert target.expires_at <= lease_expires_at
+    assert "X-Amz-Expires=20" in target.url
+
+
+def test_s3_provider_raises_lease_expired_when_x_amz_date_drift_leaves_sub_1s():
+    calls: list[int] = []
+
+    class _Sub1sDriftedClient:
+        def generate_presigned_url(self, ClientMethod, Params=None, ExpiresIn=3600, HttpMethod=None):
+            del ClientMethod, Params, HttpMethod
+            calls.append(ExpiresIn)
+            return (
+                "https://s3.example.com/b/x.zip"
+                "?X-Amz-Date=20261213T020010Z"
+                f"&X-Amz-Expires={ExpiresIn}"
+            )
+
+    provider = S3CompatibleStorageProvider(
+        bucket="b",
+        endpoint_url="https://s3.example.com",
+        region_name="us-east-1",
+        access_key_id="ak",
+        secret_access_key="sk",
+        presign_ttl_seconds=300,
+        client=_Sub1sDriftedClient(),
+    )
+
+    with pytest.raises(StorageLeaseExpiredError):
+        provider.resolve_download(
+            "x.zip",
+            content_hash="deadbeef",
+            lease_expires_at=NOW + timedelta(seconds=10, milliseconds=500),
+            now=NOW,
+        )
+    assert calls == [10]
+
+    # 若第一次重签把 TTL 截断后，第二次签名 X-Amz-Date 进一步漂移至剩余 <1s，同样必须拒绝
+    seq_calls: list[int] = []
+
+    class _SecondSignExpiredClient:
+        def generate_presigned_url(self, ClientMethod, Params=None, ExpiresIn=3600, HttpMethod=None):
+            del ClientMethod, Params, HttpMethod
+            seq_calls.append(ExpiresIn)
+            amz_date = "20261213T020005Z" if len(seq_calls) == 1 else "20261213T020010Z"
+            return (
+                "https://s3.example.com/b/x.zip"
+                f"?X-Amz-Date={amz_date}"
+                f"&X-Amz-Expires={ExpiresIn}"
+            )
+
+    provider2 = S3CompatibleStorageProvider(
+        bucket="b",
+        endpoint_url="https://s3.example.com",
+        region_name="us-east-1",
+        access_key_id="ak",
+        secret_access_key="sk",
+        presign_ttl_seconds=300,
+        client=_SecondSignExpiredClient(),
+    )
+    with pytest.raises(StorageLeaseExpiredError):
+        provider2.resolve_download(
+            "x.zip",
+            content_hash="deadbeef",
+            lease_expires_at=NOW + timedelta(seconds=10, milliseconds=500),
+            now=NOW,
+        )
+    assert seq_calls == [10, 5]
+
+
+def test_s3_provider_falls_back_to_now_when_x_amz_date_absent():
+    class _SyntheticClient:
+        def generate_presigned_url(self, ClientMethod, Params=None, ExpiresIn=3600, HttpMethod=None):
+            del ClientMethod, Params, HttpMethod
+            return f"https://s3.example.com/b/x.zip?ttl={ExpiresIn}"
+
+    provider = S3CompatibleStorageProvider(
+        bucket="b",
+        endpoint_url="https://s3.example.com",
+        region_name="us-east-1",
+        access_key_id="ak",
+        secret_access_key="sk",
+        presign_ttl_seconds=300,
+        client=_SyntheticClient(),
+    )
+    lease_expires_at = NOW + timedelta(seconds=45, milliseconds=900)
+    target = provider.resolve_download(
+        "x.zip",
+        content_hash="deadbeef",
+        lease_expires_at=lease_expires_at,
+        now=NOW,
+    )
+    assert target.expires_in == 45
+    assert target.expires_at == NOW + timedelta(seconds=45)
+    assert target.expires_at <= lease_expires_at
+
