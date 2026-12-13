@@ -912,3 +912,342 @@ def test_real_pg_routes_custom_default_tenant_cutover_nas_legacy_01(tmp_path: Pa
                 await pool.close()
 
     asyncio.run(_scenario())
+
+
+def _run_pilot_psql(
+    db_name: str,
+    *,
+    sql_file: Path | None = None,
+    sql_cmd: str | None = None,
+    legacy_tenant: str | None = None,
+    tuples_only: bool = False,
+):
+    import os
+    import shutil
+    import subprocess
+
+    docker_bin = shutil.which("docker")
+    assert docker_bin, "需要 docker CLI 执行 pilot-db psql"
+    compose_file = REPO_ROOT / "backend" / "docker-compose.pilot.yml"
+    pgoptions = "-c search_path=public"
+    if legacy_tenant is not None:
+        pgoptions += f" -c kline.legacy_tenant={legacy_tenant}"
+
+    cmd = [
+        docker_bin,
+        "compose",
+        "-f",
+        str(compose_file),
+        "exec",
+        "-T",
+        "-e",
+        "PGPASSWORD=pilot_local_admin",
+        "-e",
+        f"PGOPTIONS={pgoptions}",
+        "pilot-db",
+        "psql",
+        "-U",
+        "kline_pilot_admin",
+        "-d",
+        db_name,
+        "-v",
+        "ON_ERROR_STOP=1",
+    ]
+    if tuples_only:
+        cmd.extend(["-AtF", "|"])
+    stdin_text: str | None = None
+    if sql_file is not None:
+        cmd.extend(["-f", "-"])
+        stdin_text = sql_file.read_text(encoding="utf-8")
+    elif sql_cmd is not None:
+        cmd.extend(["-c", sql_cmd])
+    else:
+        raise ValueError("sql_file or sql_cmd required")
+
+    env = dict(os.environ)
+    env.pop("PGOPTIONS", None)
+    return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, env=env)
+
+
+def _extract_runbook_p12_and_p14_sql() -> tuple[str, str]:
+    import re
+    import shlex
+
+    text = (REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-deployment.md").read_text(
+        encoding="utf-8"
+    )
+    p12_m = re.search(r"## P12 ·[\s\S]*?(?=\n## P12b )", text)
+    p14_m = re.search(r"## P14 ·[\s\S]*?(?=\n## P15 )", text)
+    assert p12_m and p14_m
+
+    def _extract_psql_c(sec_text: str) -> str:
+        for block in re.findall(r"```\n(.*?)\n```", sec_text, re.DOTALL):
+            if "psql" not in block or "public.user_training_sets" not in block:
+                continue
+            tokens = shlex.split(block)
+            for tok in tokens:
+                if "psql" not in tok:
+                    continue
+                inner_tokens = shlex.split(tok)
+                for idx, itok in enumerate(inner_tokens):
+                    if itok == "-c" and idx + 1 < len(inner_tokens):
+                        return inner_tokens[idx + 1]
+        raise AssertionError("未能从 runbook 章节提取受控 psql -c SQL")
+
+    return _extract_psql_c(p12_m.group(0)), _extract_psql_c(p14_m.group(0))
+
+
+def test_real_pg_nas_0007_fresh_and_existing_volume_acceptance_paths() -> None:
+    """Live PG 演练 NAS 0007 两条验收路径（定制 DEFAULT_TENANT_ID='nas_legacy_01'）：
+    1. 新卷路径：P9(GET meta + POST confirm) -> P10(清父子表) -> P11 -> P12(3,3) -> 抽确认3行 -> P14 G3(3 sent) & P12(3,0) -> P15 -> P12(3,3)
+    2. 已有卷路径：0006 -> 0007/forward.sql -> P12 & P14 真实跟踪 user_training_sets（与冻结 training_sets.status 分叉）-> P15 -> P12(3,3)
+    """
+    _require_pilot_pg_reachable()
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+
+    import app.routes as routes
+    from app.config import AppSettings
+    from app.lease_repo import AsyncpgLeaseRepository
+    from app.main import app
+
+    custom_tenant = "nas_legacy_01"
+    p12_sql, p14_g3_sql = _extract_runbook_p12_and_p14_sql()
+    p10_path = REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql"
+    p11_path = REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql"
+    p15_path = REPO_ROOT / "docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
+    forward_0007_sql = (
+        REPO_ROOT / "backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql"
+    ).read_text(encoding="utf-8")
+    rollback_0007_sql = (
+        REPO_ROOT / "backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"
+    ).read_text(encoding="utf-8")
+
+    def _p12_counts(db_name: str) -> tuple[int, int]:
+        res = _run_pilot_psql(
+            db_name, sql_cmd=p12_sql, legacy_tenant=custom_tenant, tuples_only=True
+        )
+        assert res.returncode == 0, res.stderr
+        parts = res.stdout.strip().split("|")
+        assert len(parts) == 2, res.stdout
+        return int(parts[0]), int(parts[1])
+
+    def _p14_g3_rows(db_name: str) -> list[tuple[int, str, str]]:
+        res = _run_pilot_psql(
+            db_name, sql_cmd=p14_g3_sql, legacy_tenant=custom_tenant, tuples_only=True
+        )
+        assert res.returncode == 0, res.stderr
+        out = []
+        for line in res.stdout.strip().splitlines():
+            tid, code, st = line.split("|")
+            out.append((int(tid), code, st))
+        return out
+
+    async def _scenario() -> None:
+        # ── Path 1: Fresh-volume path ──────────────────────────────────────────
+        async with _disposable_pilot_db() as (db_name, _app_role, app_dsn, admin_dsn):
+            async with _open_pg(admin_dsn) as adm:
+                id_a = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash) "
+                    "VALUES ('SMOKE-A', 'SMOKE-A', 0, 0, 1, 'none-a.zip', 'deadbeef') RETURNING id"
+                )
+                id_b = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash) "
+                    "VALUES ('SMOKE-B', 'SMOKE-B', 0, 0, 1, 'none-b.zip', 'deadbeef') RETURNING id"
+                )
+
+            pool = await asyncpg.create_pool(app_dsn, min_size=2, max_size=4)
+            repo = AsyncpgLeaseRepository(pool)
+            settings = AppSettings(
+                auth_mode="legacy_compat",
+                legacy_compat_acknowledged=True,
+                allow_legacy_get_meta=True,
+                allow_legacy_leaseless_download=True,
+                default_tenant_id=custom_tenant,
+                storage_backend="local",
+                rate_limit_enabled=False,
+            )
+            app.dependency_overrides[routes.get_repository] = lambda: repo
+            app.dependency_overrides[routes.get_settings] = lambda: settings
+            app.dependency_overrides[routes.get_rate_limiter] = lambda: None
+            try:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://testserver"
+                ) as client:
+                    # P9: reserve SMOKE-A (stays reserved), reserve & confirm SMOKE-B (becomes sent)
+                    r_a = await client.get("/training-sets/meta", params={"count": 1})
+                    assert r_a.status_code == 200 and [s["id"] for s in r_a.json()["sets"]] == [id_a]
+
+                    r_b = await client.get("/training-sets/meta", params={"count": 1})
+                    assert r_b.status_code == 200 and [s["id"] for s in r_b.json()["sets"]] == [id_b]
+                    lease_b = r_b.json()["lease_id"]
+
+                    cf_b = await client.post(
+                        f"/training-set/{id_b}/confirm", params={"lease_id": lease_b}
+                    )
+                    assert cf_b.status_code == 200 and cf_b.json() == {"ok": True}
+
+                    async with pool.acquire() as chk:
+                        uts_states = await chk.fetch(
+                            "SELECT user_id, training_set_id, status FROM public.user_training_sets ORDER BY training_set_id"
+                        )
+                        assert [(r["user_id"], r["training_set_id"], r["status"]) for r in uts_states] == [
+                            (custom_tenant, id_a, "reserved"),
+                            (custom_tenant, id_b, "sent"),
+                        ]
+
+                    # Real P10 clears both public.user_training_sets and public.training_sets
+                    p10_res = _run_pilot_psql(db_name, sql_file=p10_path)
+                    assert p10_res.returncode == 0, p10_res.stderr
+                    assert "P10 GATE PASS" in (p10_res.stdout + p10_res.stderr)
+                    async with pool.acquire() as chk:
+                        assert await chk.fetchval("SELECT count(*) FROM public.training_sets") == 0
+                        assert await chk.fetchval("SELECT count(*) FROM public.user_training_sets") == 0
+
+                    # Insert 3 canonical rows via P11 -> P12 reports (3, 3)
+                    p11_res = _run_pilot_psql(db_name, sql_file=p11_path)
+                    assert p11_res.returncode == 0, p11_res.stderr
+                    assert "P11 GATE PASS" in (p11_res.stdout + p11_res.stderr)
+                    assert _p12_counts(db_name) == (3, 3)
+
+                    # API leases & confirms all 3
+                    r_all = await client.get("/training-sets/meta", params={"count": 3})
+                    assert r_all.status_code == 200 and len(r_all.json()["sets"]) == 3
+                    lease_all = r_all.json()["lease_id"]
+                    for item in r_all.json()["sets"]:
+                        cf = await client.post(
+                            f"/training-set/{item['id']}/confirm",
+                            params={"lease_id": lease_all},
+                        )
+                        assert cf.status_code == 200 and cf.json() == {"ok": True}
+
+                    # P14 G3 reports 3 'sent' rows & P12 reports (3, 0)
+                    g3_sent = _p14_g3_rows(db_name)
+                    assert len(g3_sent) == 3 and all(st == "sent" for _, _, st in g3_sent), g3_sent
+                    assert _p12_counts(db_name) == (3, 0)
+
+                    # Real P15 with kline.legacy_tenant='nas_legacy_01' resets cleanly -> P12 reports (3, 3)
+                    p15_res = _run_pilot_psql(
+                        db_name, sql_file=p15_path, legacy_tenant=custom_tenant
+                    )
+                    assert p15_res.returncode == 0, p15_res.stderr
+                    assert "P15 GATE PASS" in (p15_res.stdout + p15_res.stderr)
+                    assert _p12_counts(db_name) == (3, 3)
+                    async with pool.acquire() as chk:
+                        assert await chk.fetchval("SELECT count(*) FROM public.user_training_sets") == 0
+            finally:
+                app.dependency_overrides.clear()
+                await pool.close()
+
+        # ── Path 2: Existing-volume path (0006 -> 0007/forward.sql) ───────────
+        now = datetime.now(timezone.utc)
+        past = now - timedelta(minutes=2)
+        future = now + timedelta(minutes=10)
+        sent_lease = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        reserved_lease = uuid.UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+
+        async with _disposable_pilot_db() as (db_name, app_role, app_dsn, admin_dsn):
+            async with _open_pg(admin_dsn) as adm:
+                await adm.execute(rollback_0007_sql)
+                await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+                    "file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) "
+                    "VALUES ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2, "
+                    "'000001.SZ_1756656000.zip', 'd05c7a27', 'sent', $1, $2, $3) RETURNING id",
+                    sent_lease, future, past,
+                )
+                id_res = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+                    "file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) "
+                    "VALUES ('600519.SH', '600519.SH', 1762099200, 1782835199, 2, "
+                    "'600519.SH_1762099200.zip', '3ed63584', 'reserved', $1, $2, $3) RETURNING id",
+                    reserved_lease, future, past,
+                )
+                id_uns = await adm.fetchval(
+                    "INSERT INTO public.training_sets "
+                    "(stock_code, stock_name, start_datetime, end_datetime, schema_version, "
+                    "file_path, content_hash, status, lease_id, lease_expires_at, reserved_at) "
+                    "VALUES ('000001.SZ', '000001.SZ', 1762099200, 1782835199, 2, "
+                    "'000001.SZ_1762099200.zip', '3b487658', 'unsent', NULL, NULL, NULL) RETURNING id",
+                )
+
+                async with adm.transaction():
+                    await adm.execute(
+                        "SELECT set_config('kline.legacy_tenant', $1, true)", custom_tenant
+                    )
+                    await adm.execute(forward_0007_sql)
+                await adm.execute(
+                    f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_training_sets TO {app_role}"
+                )
+
+            assert _p12_counts(db_name) == (3, 1)
+            assert [st for _, _, st in _p14_g3_rows(db_name)] == ["sent", "reserved", "unsent"]
+
+            pool = await asyncpg.create_pool(app_dsn, min_size=2, max_size=4)
+            repo = AsyncpgLeaseRepository(pool)
+            settings = AppSettings(
+                auth_mode="legacy_compat",
+                legacy_compat_acknowledged=True,
+                allow_legacy_get_meta=True,
+                allow_legacy_leaseless_download=True,
+                default_tenant_id=custom_tenant,
+                storage_backend="local",
+                rate_limit_enabled=False,
+            )
+            app.dependency_overrides[routes.get_repository] = lambda: repo
+            app.dependency_overrides[routes.get_settings] = lambda: settings
+            app.dependency_overrides[routes.get_rate_limiter] = lambda: None
+            try:
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://testserver"
+                ) as client:
+                    # Confirm row 2 (frozen training_sets.status stays 'reserved') & lease row 3 (frozen stays 'unsent')
+                    cf_2 = await client.post(
+                        f"/training-set/{id_res}/confirm",
+                        params={"lease_id": str(reserved_lease)},
+                    )
+                    assert cf_2.status_code == 200 and cf_2.json() == {"ok": True}
+
+                    r_3 = await client.get("/training-sets/meta", params={"count": 1})
+                    assert r_3.status_code == 200 and [s["id"] for s in r_3.json()["sets"]] == [id_uns]
+                    lease_3 = r_3.json()["lease_id"]
+
+                    # P12 & P14 G3 track user_training_sets (3, 0) & [sent, sent, reserved], NOT frozen training_sets [sent, reserved, unsent]
+                    assert _p12_counts(db_name) == (3, 0)
+                    assert [st for _, _, st in _p14_g3_rows(db_name)] == ["sent", "sent", "reserved"]
+
+                    # Confirm row 3 -> [sent, sent, sent] even though frozen training_sets still has [sent, reserved, unsent]
+                    cf_3 = await client.post(
+                        f"/training-set/{id_uns}/confirm",
+                        params={"lease_id": lease_3},
+                    )
+                    assert cf_3.status_code == 200 and cf_3.json() == {"ok": True}
+                    assert _p12_counts(db_name) == (3, 0)
+                    assert [st for _, _, st in _p14_g3_rows(db_name)] == ["sent", "sent", "sent"]
+
+                    # Wrong legacy_tenant (default anonymous_default) must fail closed on P15
+                    p15_wrong = _run_pilot_psql(db_name, sql_file=p15_path)
+                    assert p15_wrong.returncode != 0
+                    assert "P15 GATE FAIL" in (p15_wrong.stdout + p15_wrong.stderr)
+                    assert _p12_counts(db_name) == (3, 0)
+
+                    # Real P15 with matching kline.legacy_tenant='nas_legacy_01' resets both tables cleanly
+                    p15_ok = _run_pilot_psql(
+                        db_name, sql_file=p15_path, legacy_tenant=custom_tenant
+                    )
+                    assert p15_ok.returncode == 0, p15_ok.stderr
+                    assert "P15 GATE PASS" in (p15_ok.stdout + p15_ok.stderr)
+                    assert _p12_counts(db_name) == (3, 3)
+                    assert [st for _, _, st in _p14_g3_rows(db_name)] == ["unsent", "unsent", "unsent"]
+            finally:
+                app.dependency_overrides.clear()
+                await pool.close()
+
+    asyncio.run(_scenario())

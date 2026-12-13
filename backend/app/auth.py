@@ -117,7 +117,13 @@ def resolve_tenant_identity(
         raise _fail_auth("auth_invalid_malformed_token") from None
 
     exp = claims.get("exp")
-    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp):
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        raise _fail_auth("auth_invalid_malformed_token")
+    try:
+        is_finite_exp = math.isfinite(exp)
+    except OverflowError:
+        raise _fail_auth("auth_invalid_malformed_token") from None
+    if not is_finite_exp:
         raise _fail_auth("auth_invalid_malformed_token")
 
     sub = claims.get("sub")

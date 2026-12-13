@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.routes as routes
-from app.config import AppSettings
+from app.config import AppSettings, ConfigError
 from app.lease_repo import AsyncpgLeaseRepository, InMemoryLeaseRepository, MetaRow
 from app.main import app
 from app.rate_limit import (
@@ -583,3 +583,20 @@ def test_main_lifespan_s3_with_dsn_does_not_require_training_sets_dir(monkeypatc
         assert r.status_code == 200
         assert r.json() == {"status": "ok", "database": "asyncpg_ok", "storage": "s3_configured"}
     assert closed["pool"] is True
+
+
+@pytest.mark.parametrize("blank_dsn", ["", "   ", "\t\n"])
+def test_main_lifespan_fails_closed_on_present_blank_database_url(
+    monkeypatch, tmp_path, blank_dsn: str
+) -> None:
+    ts_dir = tmp_path.resolve() / "ts"
+    ts_dir.mkdir()
+    monkeypatch.setenv("AUTH_MODE", "strict")
+    monkeypatch.setenv("AUTH_JWT_SECRET", VALID_SECRET)
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("TRAINING_SETS_DIR", str(ts_dir))
+    monkeypatch.setenv("DATABASE_URL", blank_dsn)
+
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        with TestClient(app):
+            pass

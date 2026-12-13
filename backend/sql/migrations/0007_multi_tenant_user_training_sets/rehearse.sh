@@ -55,6 +55,7 @@ REPO_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
 FORWARD_SQL="${SCRIPT_DIR}/forward.sql"
 ROLLBACK_SQL="${SCRIPT_DIR}/rollback.sql"
 P6B_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
+P10_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql"
 P15_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
 SCHEMA_SQL="${REPO_ROOT}/backend/sql/schema.sql"
 CATALOG_FIXTURE="${REPO_ROOT}/backend/tests/fixtures/business_catalog_fingerprint.txt"
@@ -66,7 +67,7 @@ PG_IMAGE="postgres:15.12"
 CONTAINER_NAME="kline-rehearse-0007-${$}-$(date +%s)"
 PG_PASSWORD="rehearse_throwaway_${$}"
 
-for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${P6B_SQL}" "${P15_SQL}" "${SCHEMA_SQL}" "${CATALOG_FIXTURE}"; do
+for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${P6B_SQL}" "${P10_SQL}" "${P15_SQL}" "${SCHEMA_SQL}" "${CATALOG_FIXTURE}"; do
   if [ ! -f "${f}" ]; then
     echo "[FAIL] 找不到文件：${f}"
     exit 1
@@ -728,6 +729,68 @@ assert_eq "0007 shadow_p15 search_path=shadow_p15,public 探针后 shadow_p15.tr
 assert_eq "0007 shadow_p15 探针中 public.user_training_sets 已清空且 public.training_sets 全部归 unsent" \
   "$(pg_query "${P15_SHADOW_DB}" "SELECT (SELECT count(*) FROM public.user_training_sets) || ':' || (SELECT count(*) FROM public.training_sets WHERE status = 'unsent' AND lease_id IS NULL AND lease_expires_at IS NULL AND reserved_at IS NULL);")" \
   "0:3"
+
+# ---------- P10 烟测清理与 fail-closed 子表保护（fresh 0007 库） ----------
+
+echo ""
+echo "===== P10 · 烟测清理（含 user_training_sets reserved/sent 子表行）、幂等重跑与混合非烟测行阻断 ====="
+
+P10_DB="rehearse_0007_p10_smoke"
+pg_query postgres "CREATE DATABASE ${P10_DB} TEMPLATE template0;" >/dev/null
+pg_run_file "${P10_DB}" "${SCHEMA_SQL}" >/dev/null
+pg_exec "${P10_DB}" >/dev/null <<'SQL'
+INSERT INTO public.training_sets
+    (stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+VALUES
+    ('SMOKE-A', 'SMOKE-A', 0, 0, 1, 'none-a.zip', 'deadbeef'),
+    ('SMOKE-B', 'SMOKE-B', 0, 0, 1, 'none-b.zip', 'deadbeef');
+
+INSERT INTO public.user_training_sets
+    (user_id, training_set_id, status, lease_id, leased_at, lease_expires_at)
+SELECT 'anonymous_default', id,
+       CASE WHEN stock_code = 'SMOKE-A' THEN 'reserved' ELSE 'sent' END,
+       gen_random_uuid(), NOW(), NOW() + interval '10 minutes'
+  FROM public.training_sets
+ WHERE stock_code IN ('SMOKE-A', 'SMOKE-B');
+SQL
+
+P10_OK_OUT="$(pg_run_file_capture "${P10_DB}" "${P10_SQL}")"
+printf '%s\n' "${P10_OK_OUT}" | grep -q "P10 GATE PASS" || { fail_msg "fresh 0007 P10 烟测清理未通过：${P10_OK_OUT}"; exit 1; }
+assert_eq "fresh 0007 P10 清理后 public.training_sets 与 public.user_training_sets 均已清空" \
+  "$(pg_query "${P10_DB}" "SELECT (SELECT count(*) FROM public.training_sets) || ':' || (SELECT count(*) FROM public.user_training_sets);")" \
+  "0:0"
+
+P10_IDEMP_OUT="$(pg_run_file_capture "${P10_DB}" "${P10_SQL}")"
+printf '%s\n' "${P10_IDEMP_OUT}" | grep -q "P10 GATE PASS（幂等）" || { fail_msg "fresh 0007 P10 幂等重跑未通过：${P10_IDEMP_OUT}"; exit 1; }
+assert_eq "P10 幂等重跑后两表仍为 0:0" \
+  "$(pg_query "${P10_DB}" "SELECT (SELECT count(*) FROM public.training_sets) || ':' || (SELECT count(*) FROM public.user_training_sets);")" \
+  "0:0"
+
+pg_exec "${P10_DB}" >/dev/null <<'SQL'
+INSERT INTO public.training_sets
+    (stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+VALUES
+    ('SMOKE-A', 'SMOKE-A', 0, 0, 1, 'none-a.zip', 'deadbeef'),
+    ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2, '000001.SZ_1756656000.zip', 'd05c7a27');
+
+INSERT INTO public.user_training_sets
+    (user_id, training_set_id, status, lease_id, leased_at, lease_expires_at)
+SELECT 'anonymous_default', id, 'reserved', gen_random_uuid(), NOW(), NOW() + interval '10 minutes'
+  FROM public.training_sets;
+SQL
+
+SNAP_P10_TS_BEFORE="$(pg_query "${P10_DB}" "SELECT md5(string_agg(t::text, E'\n' ORDER BY t.id)) FROM public.training_sets t;")"
+SNAP_P10_UTS_BEFORE="$(pg_query "${P10_DB}" "SELECT md5(string_agg(u::text, E'\n' ORDER BY u.user_id, u.training_set_id)) FROM public.user_training_sets u;")"
+
+assert_file_rejects "混入非烟测行与子表行时 P10 fail-closed 阻断" \
+  "${P10_DB}" "${P10_SQL}" "P10 GATE FAIL"
+
+assert_eq "P10 阻断后 public.training_sets 逐字节未动" \
+  "$(pg_query "${P10_DB}" "SELECT md5(string_agg(t::text, E'\n' ORDER BY t.id)) FROM public.training_sets t;")" \
+  "${SNAP_P10_TS_BEFORE}"
+assert_eq "P10 阻断后 public.user_training_sets 逐字节未动" \
+  "$(pg_query "${P10_DB}" "SELECT md5(string_agg(u::text, E'\n' ORDER BY u.user_id, u.training_set_id)) FROM public.user_training_sets u;")" \
+  "${SNAP_P10_UTS_BEFORE}"
 
 FP_SQL="$(load_catalog_fp_sql)"
 FRESH_FP="$(pg_query "${DB_FRESH}" "${FP_SQL}")"

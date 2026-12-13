@@ -1225,10 +1225,10 @@ print('GATE', 'PASS' if not bad else 'FAIL')
 1. **切片二与 E2E 就绪**：轨道 D 切片二已部署 **且** 共用 fixture 端到端测试已通过；
 2. **回环 3 行只读下载烟测已通过**：`/health == {"status":"ok","repository":"asyncpg"}`、`LOOPBACK_3ROW_DOWNLOAD_OK`（3 个 `id` 均返回 `200`/`application/zip`/`Content-MD5`/CRC32 吻合）与 `SMOKE_8COL_INVARIANT_OK`（烟测前后 `id` 集合与 8 列全等）全部已验；
 3. **当场重跑 `P11b`**：每次打开或重新打开 `P12` 前，**必须当场重新执行 `## P11b`（`tailscale status --json` peer 检查）并取得当前 `GATE PASS`**（不可沿用历史结果）；
-4. **库存精确 3 行且全部可租约门控**：每次打开或重新打开 `P12` 前，查实总行数与当前可租约行数**同时精确等于 `3`**：
+4. **库存精确 3 行且全部可租约门控**：每次打开或重新打开 `P12` 前，查实总行数与当前可租约行数**同时精确等于 `3`**（若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT count(*) AS total_rows, count(*) FILTER (WHERE status = 'unsent' OR (status = 'reserved' AND lease_expires_at <= NOW())) AS reservable_rows FROM public.training_sets;\""
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT count(*) AS total_rows, count(*) FILTER (WHERE u.training_set_id IS NULL OR (u.status = 'reserved' AND u.lease_expires_at <= NOW())) AS reservable_rows FROM public.training_sets t LEFT JOIN public.user_training_sets u ON u.training_set_id = t.id AND u.user_id = COALESCE(NULLIF(current_setting('kline.legacy_tenant', true), ''), 'anonymous_default');\""
 ```
 
    - 若 `total_rows <> 3`（即使多出的第 4 行已为 `'sent'`）：**立即停机排查**（否则 P14 G3 与严格 3 行 P15 均会失败）；
@@ -1334,10 +1334,10 @@ xcrun devicectl device process launch --device <你的设备ID> --environment-va
 | G3 | （我来跑）查数据库那 3 行 | 打印 3 行 | `status` 全部是 `sent` |
 | G4 | 训练组列表里**任选一条**点进去 | 图表区出现蜡烛图 | 真的画出了 K 线（不是空白、不是报错） |
 
-G3 的命令（我跑）：
+G3 的命令（我跑；若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 
 ```
-ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker exec kline-trainer-db-1 psql -U kline -d kline_trainer -c 'SELECT id, stock_code, status FROM public.training_sets ORDER BY id;'"
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -c \"SELECT t.id, t.stock_code, COALESCE(u.status, 'unsent') AS status FROM public.training_sets t LEFT JOIN public.user_training_sets u ON u.training_set_id = t.id AND u.user_id = COALESCE(NULLIF(current_setting('kline.legacy_tenant', true), ''), 'anonymous_default') ORDER BY t.id;\""
 ```
 
 ### 验收时会看到、但**不是** bug 的两件事
@@ -1355,10 +1355,10 @@ ssh $NAS "env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" doc
 
 **执行者：库侧 Claude / 设备侧 你**
 
-**库侧**：
+**库侧**（若 `.env` 自定义了非默认 `DEFAULT_TENANT_ID`，执行前请在本机导出同值 `DEFAULT_TENANT_ID`）：
 
 ```
-ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -v ON_ERROR_STOP=1 -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
 ```
 
 - ✅ 通过：打印 `P15 GATE PASS: 3 行全部 unsent 且 lease 三列全 NULL`

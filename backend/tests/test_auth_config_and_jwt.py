@@ -282,6 +282,21 @@ def test_settings_repr_masks_secrets_and_loads_from_os_environ(monkeypatch) -> N
     assert "***" in rendered
 
 
+def test_absent_database_url_resolves_none_and_present_blank_fails_closed() -> None:
+    absent_settings = load_settings_from_env(_strict_env())
+    assert absent_settings.database_url is None
+
+    for blank_dsn in ("", "   ", "\t\n"):
+        with pytest.raises(ConfigError, match="DATABASE_URL"):
+            load_settings_from_env(_strict_env(DATABASE_URL=blank_dsn))
+        with pytest.raises(ConfigError, match="DATABASE_URL"):
+            AppSettings(
+                auth_mode="strict",
+                auth_jwt_secret=VALID_SECRET,
+                database_url=blank_dsn,
+            )
+
+
 # ── 2. JWT rejection matrix & TenantIdentity boundary ─────────────────────────
 
 
@@ -531,11 +546,25 @@ def _raw_hs256_token(payload_json: str, *, secret: str = VALID_SECRET) -> str:
         "false",
         '{"a":1}',
         "1e1000",
+        str(10**400),
+        str(-(10**400)),
     ],
 )
 def test_jwt_malformed_numeric_date_exp_rejected_without_500(bad_exp_json: str) -> None:
     settings = load_settings_from_env(_strict_env())
     tok = _raw_hs256_token(f'{{"sub":"user_1","exp":{bad_exp_json}}}')
+    with pytest.raises(AuthError) as exc_info:
+        resolve_tenant_identity(f"Bearer {tok}", settings)
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.body == {"error": "unauthorized"}
+    assert exc_info.value.headers == {"WWW-Authenticate": "Bearer"}
+    assert exc_info.value.reason.startswith("auth_invalid_")
+
+
+@pytest.mark.parametrize("huge_exp", [10**400, -(10**400)])
+def test_jwt_signed_huge_int_exp_rejected_with_auth_error_not_overflow(huge_exp: int) -> None:
+    settings = load_settings_from_env(_strict_env())
+    tok = _make_hs256_token({"sub": "user_1", "exp": huge_exp})
     with pytest.raises(AuthError) as exc_info:
         resolve_tenant_identity(f"Bearer {tok}", settings)
     assert exc_info.value.status_code == 401

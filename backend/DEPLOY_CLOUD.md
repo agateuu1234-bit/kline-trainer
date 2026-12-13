@@ -69,9 +69,9 @@
 2. **Catalog-Second（后写数据库目录）**：
    - 确认 S3 对象就绪后，再向 `public.training_sets` 插入/导入对应目录行。
 
-### 3.2 缺包（`404 NoSuchKey`）失败处理与目录对账 Runbook
+### 3.2 缺包（`404 NoSuchKey` / `403 AccessDenied`）失败处理与目录对账 Runbook
 
-- **运行期表现**：若因人工误删桶对象导致 DB 目录存在而 S3 缺失对应 Key，客户端在跟随 `307`（或请求 `mode=json` 中的 `download_url`）向 S3 拉包时会收到 `404 NoSuchKey` 且不会调用 `/confirm`；该租约将在到期后由 `scheduler`（`SCHEDULER_MODE=reclaim_only`）自动回收。
+- **运行期表现**：若因人工误删桶对象导致 DB 目录存在而 S3 缺失对应 Key，客户端在跟随 `307`（或请求 `mode=json` 中的 `download_url`）向 S3 拉包时会收到 `404 NoSuchKey`（或在 AWS S3 上因按 §2.1 省略 `s3:ListBucket` 而返回 `403 AccessDenied`）且不会调用 `/confirm`；该租约将在到期后由 `scheduler`（`SCHEDULER_MODE=reclaim_only`）自动回收。
 - **离线对账与清理步骤**（使用具备 `s3:ListBucket`〔桶级，建议配合 `s3:prefix` 条件〕+ `s3:GetObject`〔对象前缀级；在 AWS S3 IAM 中 `s3:GetObject` 同时覆盖 `GET` 与 `HEAD` / `HeadObject` API 操作；若缺少 `s3:ListBucket`，对不存在对象的 `HeadObject` 会返回 `403` 而非 `404`〕的**离线运维凭证**，非 API 只读 Key）：
   1. 导出数据库中所有有效目录行：`SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;`
   2. 逐条核对 `<S3_KEY_PREFIX><file_path>` 是否存在于私有桶（与运行时 `validate_relative_file_path` + `_normalize_key_prefix` 语义一致；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
@@ -220,22 +220,45 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
 
 ## 7. NAS → 云端停机切换核对清单（Cutover Checklist）
 
-P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.user_training_sets`）。若 NAS 曾自定义过 `DEFAULT_TENANT_ID`，迁移全程的 `kline.legacy_tenant` **必须与之一致**：
+P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.user_training_sets`）。若 NAS 曾自定义过 `DEFAULT_TENANT_ID`，迁移全程的 `kline.legacy_tenant` **必须与之一致**。无论是全新云端建库还是从旧 NAS 迁移，**必须在启动 `api` / `scheduler` / `caddy` 之前**完成目标数据库建库/恢复、`P6b` 81/81 结构门禁与对象存储对账：
+
+### 路径 A（全新云端建库）
+
+1. **准备生产 `.env` 并预检渲染配置**：
+   - 填写 `POSTGRES_*`、`DATABASE_URL`、`AUTH_JWT_SECRET`（≥32 字节强随机值）、`S3_*`、`CADDY_SITE_ADDRESS`；
+   - 执行 `docker compose -f backend/docker-compose.prod.yml config --quiet` 确认无缺失/报错（`AUTH_MODE` 将自动锁定为 `strict`）。
+2. **启动目标 `db` 并初始化 Schema**：
+   ```bash
+   docker compose -f backend/docker-compose.prod.yml up -d --wait db
+   docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < backend/sql/schema.sql
+   ```
+3. **执行 `P6b` 结构门禁（确认 `81/81 PASS`）**：
+   ```bash
+   docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
+   ```
+4. **Object-First 上传、§3.2 对账与目录导入**：将 `.zip` 训练包上传至私有 S3 桶并运行第 3.2 节对账脚本确认零缺包，再执行目录导入写入 `public.training_sets`。
+5. **启动 `api`、`scheduler`、`caddy` 并验收**：
+   - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
+   - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本。
+
+### 路径 B（旧 NAS 迁移到目标 `pgdata_prod` / 外部托管 PG）
 
 1. **停服旧服务**：停止 NAS 上旧版 `api` 与旧版 `b4-scheduler`（确认无残留写入）。
 2. **备份数据库**：使用 `pg_dump` 完成全库备份并校验备份可读。
-3. **核对遗留租户标识**：确认现网 `DEFAULT_TENANT_ID`（默认 `anonymous_default`）；若为自定义值（如 `nas_legacy_01`），记录并在下一步及未来任何 `0007/rollback.sql` 中使用完全相同的 `kline.legacy_tenant`。
-4. **执行 `0007` 迁移与 P6b 结构门禁**：
+3. **核对遗留租户标识**：确认现网 `DEFAULT_TENANT_ID`（默认 `anonymous_default`）；若为自定义值（如 `nas_legacy_01`），记录并在生产 `.env`、下一步迁移及未来任何 `0007/rollback.sql` 中使用完全相同的 `kline.legacy_tenant`。
+4. **启动目标 `db` 并恢复备份**：
+   - 若使用编排内置 `pgdata_prod` 卷，先准备 `.env` 并执行 `docker compose -f backend/docker-compose.prod.yml up -d --wait db`，再将备份恢复至该 `db`（`pgdata_prod`）；若使用外部托管 PG，先确认目标实例健康并恢复备份。
+5. **执行 `0007` 迁移与 `P6b` 结构门禁（`81/81 PASS`）**（若尚未处于 `0007` 终态；对容器内 `db` 经 `docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < ...` 执行）：
    ```bash
-   PGOPTIONS="-c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" \
+   PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" \
      psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql
    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
    ```
-5. **全量校验对象存储一致性（Object-First）**：将既有 `.zip` 训练包上传至私有 S3 桶并运行第 3.2 节对账脚本确认零缺包。
-6. **准备生产 `.env` 并预检渲染配置**：
-   - 填写 `POSTGRES_*`、`DATABASE_URL`、`AUTH_JWT_SECRET`（≥32 字节强随机值）、`S3_*`、`CADDY_SITE_ADDRESS`；
+6. **全量校验对象存储一致性（Object-First）**：将既有 `.zip` 训练包上传至私有 S3 桶并运行第 3.2 节对账脚本确认零缺包。
+7. **准备生产 `.env` 并预检渲染配置**：
+   - 核验 `POSTGRES_*`、`DATABASE_URL`、`AUTH_JWT_SECRET`、`S3_*`、`CADDY_SITE_ADDRESS` 与 `DEFAULT_TENANT_ID`（须与第 5 步 `kline.legacy_tenant` 一致）；
    - 执行 `docker compose -f backend/docker-compose.prod.yml config --quiet` 确认无缺失/报错（`AUTH_MODE` 将自动锁定为 `strict`）。
-7. **按顺序启动并验收**：
-   - 启动 `db` → `api` → `scheduler` → `caddy`；
+8. **启动 `api`、`scheduler`、`caddy` 并验收**：
+   - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本；
    - **客户端兼容性提示**：旧版无登录 iOS App（`1.19`）仅兼容内网 `legacy_compat`，切换至公网 `strict` 后须配合 P0-3 认证版客户端接入。

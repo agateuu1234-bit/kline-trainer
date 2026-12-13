@@ -1782,3 +1782,100 @@ def test_verify_generated_sql_rejects_p15_unqualified_training_sets_and_do_tampe
         with pytest.raises(r.RebuildMismatch):
             gsql.verify_generated_sql(mutated_extra, kind="p15", expected_new=new_rows)
 
+
+def test_verify_generated_sql_rejects_p15_except_all_limit_offset_and_target_spoofing():
+    """Major #2：P15 双向 EXCEPT ALL 与外层 count(*) 均必须拒绝 LIMIT / OFFSET / 排序 / 伪造投影列。"""
+    sql, new_rows, _ = _render_sample_by_kind("p15")
+
+    extra_block = (
+        "    SELECT count(*) INTO n_extra FROM (\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM public.training_sets\n"
+        "        EXCEPT ALL\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM p15_expected\n"
+        "    ) AS x;"
+    )
+    assert extra_block in sql
+
+    mutations = [
+        # 1. EXCEPT ALL ... LIMIT 0
+        extra_block.replace(
+            "FROM p15_expected\n    ) AS x;",
+            "FROM p15_expected LIMIT 0\n    ) AS x;",
+        ),
+        # 2. EXCEPT ALL ... OFFSET 10
+        extra_block.replace(
+            "FROM p15_expected\n    ) AS x;",
+            "FROM p15_expected OFFSET 10\n    ) AS x;",
+        ),
+        # 3. (SELECT ... FROM public.training_sets LIMIT 0) EXCEPT ALL ...
+        extra_block.replace(
+            "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "               schema_version, file_path, content_hash FROM public.training_sets\n"
+            "        EXCEPT ALL",
+            "        (SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "                schema_version, file_path, content_hash FROM public.training_sets LIMIT 0)\n"
+            "        EXCEPT ALL",
+        ),
+        # 4. ... EXCEPT ALL (SELECT ... FROM p15_expected OFFSET 1)
+        extra_block.replace(
+            "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "               schema_version, file_path, content_hash FROM p15_expected\n",
+            "        (SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+            "                schema_version, file_path, content_hash FROM p15_expected OFFSET 1)\n",
+        ),
+        # 5. Outer SELECT count(*) FROM (...) AS d OFFSET 1 / LIMIT 0 / ORDER BY 1 / FOR UPDATE
+        extra_block.replace(") AS x;", ") AS d OFFSET 1;"),
+        extra_block.replace(") AS x;", ") AS d LIMIT 0;"),
+        extra_block.replace(") AS x;", ") AS d ORDER BY 1;"),
+        extra_block.replace(") AS x;", ") AS d FOR UPDATE;"),
+        # 6. Spoofed projection list: extra literal, cast, alias spoof
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT stock_code, 'spoof', stock_name,",
+            1,
+        ),
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT stock_code::text, stock_name,",
+            1,
+        ),
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT 'spoof' AS stock_code, stock_name,",
+            1,
+        ),
+        extra_block.replace(
+            "SELECT stock_code, stock_name,",
+            "SELECT stock_name AS stock_code, stock_name,",
+            1,
+        ),
+    ]
+
+    for idx, mut_block in enumerate(mutations, start=1):
+        assert mut_block != extra_block, f"mutation #{idx} did not change block"
+        mut_sql = sql.replace(extra_block, mut_block, 1)
+        with pytest.raises(r.RebuildMismatch, match=r".+"):
+            gsql.verify_generated_sql(mut_sql, kind="p15", expected_new=new_rows)
+
+    # Also test q_missing outer OFFSET 1 and inner LIMIT 0
+    missing_block = (
+        "    SELECT count(*) INTO n_missing FROM (\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM p15_expected\n"
+        "        EXCEPT ALL\n"
+        "        SELECT stock_code, stock_name, start_datetime, end_datetime,\n"
+        "               schema_version, file_path, content_hash FROM public.training_sets\n"
+        "    ) AS x;"
+    )
+    assert missing_block in sql
+    for bad_missing in (
+        missing_block.replace(") AS x;", ") AS d OFFSET 1;"),
+        missing_block.replace("FROM public.training_sets\n", "FROM public.training_sets LIMIT 0\n"),
+    ):
+        with pytest.raises(r.RebuildMismatch):
+            gsql.verify_generated_sql(
+                sql.replace(missing_block, bad_missing, 1), kind="p15", expected_new=new_rows
+            )
+

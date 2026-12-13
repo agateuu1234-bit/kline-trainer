@@ -1571,3 +1571,96 @@ def test_p6_reset_barrier_enforces_network_none_and_unix_socket_only():
     assert "SHOW listen_addresses;" in sec
     assert "pg_stat_activity" in sec
     assert "BARRIER_OK" in sec
+
+
+def test_p10_sql_cleans_user_training_sets_before_training_sets_with_0006_and_0007_safety():
+    """Major #1：P10 SQL 须限定 public.*、双锁、fail-closed 拦截非烟测子表行，并先删 user_training_sets 再删 training_sets。"""
+    p10_path = RUNBOOKS / "2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql"
+    text = p10_path.read_text(encoding="utf-8")
+
+    assert "LOCK TABLE public.training_sets IN ACCESS EXCLUSIVE MODE;" in text
+    assert "to_regclass('public.user_training_sets') IS NOT NULL" in text
+    assert "LOCK TABLE public.user_training_sets IN ACCESS EXCLUSIVE MODE;" in text
+    assert "LEFT JOIN public.training_sets" in text
+    assert "t.id IS NULL OR t.stock_code NOT IN ('SMOKE-A', 'SMOKE-B')" in text
+
+    # SQL 正文中所有 training_sets 引用必须限定 public.training_sets（跳过顶部注释）
+    sql_body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("--"))
+    unqualified_ts = re.findall(r"(?<!public\.)(?<!\.)\btraining_sets\b", sql_body)
+    assert not unqualified_ts, f"P10 SQL 正文残留未限定 public.training_sets 引用：{unqualified_ts}"
+
+    pos_del_uts = text.find("DELETE FROM public.user_training_sets")
+    pos_del_ts = text.find("DELETE FROM public.training_sets")
+    assert pos_del_uts != -1 and pos_del_ts != -1
+    assert pos_del_uts < pos_del_ts, "P10 必须先删 public.user_training_sets 再删 public.training_sets"
+
+    # 后置校验必须同时覆盖两张表
+    post_idx = text.rfind("DO $$")
+    post_block = text[post_idx:]
+    assert "FROM public.training_sets" in post_block
+    assert "FROM public.user_training_sets" in post_block
+
+
+def test_deployment_p12_p14_p15_use_controlled_compose_exec_with_legacy_tenant_and_user_training_sets():
+    """Major #1：deployment.md P12/P14 G3 须通过受控 compose exec 查询 public.user_training_sets，P15 须传入 kline.legacy_tenant。"""
+    text = DEPLOYMENT_MD.read_text(encoding="utf-8")
+    expected_pgopt = 'PGOPTIONS="-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}"'
+    expected_compose_exec = (
+        f"docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e {expected_pgopt} db psql"
+    )
+
+    p12_m = re.search(r"## P12 ·[\s\S]*?(?=\n## P12b )", text)
+    assert p12_m, "deployment.md 找不到 P12 章节"
+    p12_text = p12_m.group(0)
+    p12_remotes = [
+        remote
+        for _, blk in _iter_code_blocks(p12_text.splitlines())
+        for remote in _extract_ssh_remotes_from_block("\n".join(blk))
+    ]
+    assert any(
+        _EXPECTED_PIN_STR in r
+        and expected_compose_exec in r
+        and "LEFT JOIN public.user_training_sets u" in r
+        and "current_setting('kline.legacy_tenant', true)" in r
+        and "reservable_rows" in r
+        for r in p12_remotes
+    ), "P12 库存门控未使用受控 compose exec + kline.legacy_tenant 查询 public.user_training_sets"
+    assert "WHERE status = 'unsent'" not in p12_text
+    assert "docker exec kline-trainer-db-1" not in p12_text
+    assert "DEFAULT_TENANT_ID" in p12_text
+
+    p14_m = re.search(r"## P14 ·[\s\S]*?(?=\n## P15 )", text)
+    assert p14_m, "deployment.md 找不到 P14 章节"
+    p14_text = p14_m.group(0)
+    p14_remotes = [
+        remote
+        for _, blk in _iter_code_blocks(p14_text.splitlines())
+        for remote in _extract_ssh_remotes_from_block("\n".join(blk))
+    ]
+    assert any(
+        _EXPECTED_PIN_STR in r
+        and expected_compose_exec in r
+        and "LEFT JOIN public.user_training_sets u" in r
+        and "COALESCE(u.status, 'unsent') AS status" in r
+        and "current_setting('kline.legacy_tenant', true)" in r
+        for r in p14_remotes
+    ), "P14 G3 未使用受控 compose exec + kline.legacy_tenant 查询 public.user_training_sets"
+    assert "docker exec kline-trainer-db-1" not in p14_text
+    assert "DEFAULT_TENANT_ID" in p14_text
+
+    p15_m = re.search(r"## P15 ·[\s\S]*?(?=\n## P16 )", text)
+    assert p15_m, "deployment.md 找不到 P15 章节"
+    p15_text = p15_m.group(0)
+    p15_remotes = [
+        remote
+        for _, blk in _iter_code_blocks(p15_text.splitlines())
+        for remote in _extract_ssh_remotes_from_block("\n".join(blk))
+    ]
+    assert any(
+        _EXPECTED_PIN_STR in r
+        and expected_compose_exec in r
+        and "2026-08-24-qmt-nas-p15-reset-training-sets.sql" in r
+        and 'PGOPTIONS="-c search_path=public"' not in r
+        for r in p15_remotes
+    ), "P15 复位命令缺少受控 compose exec + kline.legacy_tenant"
+    assert "DEFAULT_TENANT_ID" in p15_text

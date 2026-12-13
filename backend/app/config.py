@@ -301,6 +301,14 @@ class AppSettings:
             except ValueError as exc:
                 raise ConfigError(f"Invalid CIDR in rate_limit_trusted_proxies: {proxy!r}") from exc
 
+        if self.database_url is not None and (
+            not isinstance(self.database_url, str) or not self.database_url.strip()
+        ):
+            raise ConfigError(
+                "DATABASE_URL is set but empty/whitespace-only; "
+                "unset DATABASE_URL for local InMemory dev or provide a valid PostgreSQL DSN"
+            )
+
     def __repr__(self) -> str:
         masked_jwt = "***" if self.auth_jwt_secret is not None else None
         masked_ak = "***" if self.s3_access_key_id is not None else None
@@ -491,7 +499,13 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
     )
     rate_limit_trusted_proxies = _parse_trusted_proxies(env.get("RATE_LIMIT_TRUSTED_PROXIES"))
 
-    database_url = _parse_optional_str(env.get("DATABASE_URL"))
+    raw_database_url = env.get("DATABASE_URL")
+    if raw_database_url is not None and not raw_database_url.strip():
+        raise ConfigError(
+            "DATABASE_URL is set but empty/whitespace-only; "
+            "unset DATABASE_URL for local InMemory dev or provide a valid PostgreSQL DSN"
+        )
+    database_url = _parse_optional_str(raw_database_url)
 
     return AppSettings(
         auth_mode=auth_mode,

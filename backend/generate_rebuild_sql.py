@@ -1191,6 +1191,8 @@ def _verify_expected_temp_table(
 
 
 def _rel_label_or_none(rv, *, allowed_base_schema: str | None) -> str | None:
+    if rv is None or rv.__class__.__name__ != "RangeVar" or not getattr(rv, "inh", True):
+        return None
     schema = getattr(rv, "schemaname", None)
     if allowed_base_schema is not None and rv.relname == "training_sets":
         return f"{allowed_base_schema}.training_sets" if schema == allowed_base_schema else None
@@ -1198,11 +1200,94 @@ def _rel_label_or_none(rv, *, allowed_base_schema: str | None) -> str | None:
 
 
 def _target_column_names(target_list) -> tuple[str, ...]:
-    return tuple(
-        t.val.fields[-1].sval
-        for t in (target_list or ())
-        if hasattr(t, "val") and hasattr(t.val, "fields")
+    cols: list[str] = []
+    for rt in target_list or ():
+        if rt.__class__.__name__ != "ResTarget" or rt.name is not None or rt.indirection:
+            return ()
+        val = getattr(rt, "val", None)
+        if val is None or val.__class__.__name__ != "ColumnRef":
+            return ()
+        fields = val.fields or ()
+        if len(fields) != 1 or fields[0].__class__.__name__ != "String":
+            return ()
+        cols.append(fields[0].sval)
+    return tuple(cols)
+
+
+def _has_disallowed_select_clauses(sel, *, allow_into: bool = False) -> bool:
+    return bool(
+        sel.whereClause is not None
+        or sel.limitCount is not None
+        or sel.limitOffset is not None
+        or sel.sortClause
+        or sel.groupClause
+        or sel.havingClause is not None
+        or sel.distinctClause
+        or sel.windowClause
+        or sel.withClause is not None
+        or sel.lockingClause
+        or sel.valuesLists
+        or (not allow_into and sel.intoClause is not None)
     )
+
+
+def _is_strict_count_star_target_list(target_list) -> bool:
+    targets = list(target_list or ())
+    if len(targets) != 1:
+        return False
+    rt = targets[0]
+    if rt.__class__.__name__ != "ResTarget" or rt.name is not None or rt.indirection:
+        return False
+    fc = getattr(rt, "val", None)
+    if fc is None or fc.__class__.__name__ != "FuncCall":
+        return False
+    funcname = [n.sval for n in (fc.funcname or ()) if hasattr(n, "sval")]
+    return (
+        funcname == ["count"]
+        and bool(fc.agg_star) is True
+        and not fc.agg_distinct
+        and not fc.agg_order
+        and fc.agg_filter is None
+        and not fc.agg_within_group
+        and not fc.args
+        and not fc.func_variadic
+        and fc.over is None
+    )
+
+
+def _validate_except_all_select_stmt(
+    sel, *, allowed_base_schema: str | None
+) -> tuple[str, str] | None:
+    if (
+        sel is None
+        or sel.__class__.__name__ != "SelectStmt"
+        or sel.op != SetOperation.SETOP_EXCEPT
+        or bool(sel.all) is not True
+        or sel.larg is None
+        or sel.rarg is None
+        or sel.fromClause
+        or sel.targetList
+        or _has_disallowed_select_clauses(sel, allow_into=False)
+    ):
+        return None
+    for side in (sel.larg, sel.rarg):
+        if (
+            side.__class__.__name__ != "SelectStmt"
+            or side.op != SetOperation.SETOP_NONE
+            or bool(side.all)
+            or side.larg is not None
+            or side.rarg is not None
+            or _has_disallowed_select_clauses(side, allow_into=False)
+            or len(side.targetList or ()) != len(_P11_EXPECTED_COLUMNS)
+            or _target_column_names(side.targetList) != _P11_EXPECTED_COLUMNS
+            or len(side.fromClause or ()) != 1
+        ):
+            return None
+    l_label = _rel_label_or_none(sel.larg.fromClause[0], allowed_base_schema=allowed_base_schema)
+    r_label = _rel_label_or_none(sel.rarg.fromClause[0], allowed_base_schema=allowed_base_schema)
+    if l_label is None or r_label is None:
+        return None
+    return (l_label, r_label)
 
 
 def _parse_single_except_all_pair(
@@ -1212,33 +1297,11 @@ def _parse_single_except_all_pair(
         parsed = parse_sql(inner_sql)
     except Exception:
         return None
-    if len(parsed) != 1 or parsed[0].stmt.__class__.__name__ != "SelectStmt":
+    if len(parsed) != 1:
         return None
-    sel = parsed[0].stmt
-    larg, rarg = sel.larg, sel.rarg
-    if (
-        sel.op != SetOperation.SETOP_EXCEPT
-        or not sel.all
-        or not larg
-        or not rarg
-        or larg.whereClause is not None
-        or rarg.whereClause is not None
-    ):
-        return None
-    lcols = _target_column_names(larg.targetList)
-    rcols = _target_column_names(rarg.targetList)
-    if (
-        lcols != _P11_EXPECTED_COLUMNS
-        or rcols != _P11_EXPECTED_COLUMNS
-        or len(larg.fromClause or ()) != 1
-        or len(rarg.fromClause or ()) != 1
-    ):
-        return None
-    l_label = _rel_label_or_none(larg.fromClause[0], allowed_base_schema=allowed_base_schema)
-    r_label = _rel_label_or_none(rarg.fromClause[0], allowed_base_schema=allowed_base_schema)
-    if l_label is None or r_label is None:
-        return None
-    return (l_label, r_label)
+    return _validate_except_all_select_stmt(
+        parsed[0].stmt, allowed_base_schema=allowed_base_schema
+    )
 
 
 def _extract_except_all_pairs(
@@ -1487,8 +1550,8 @@ def _verify_p15_gate_do(stmt) -> None:
         rf"(?P<q_expected>SELECT\s+count\(\*\)\s+INTO\s+n_expected\s+FROM\s+p15_expected\s*;)\s+"
         rf"IF\s+n_expected\s*<>\s*{_EXPECTED_COUNT}\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
         rf"(?P<q_total>SELECT\s+count\(\*\)\s+INTO\s+n_total\s+FROM\s+public\.training_sets\s*;)\s+"
-        rf"(?P<q_extra>SELECT\s+count\(\*\)\s+INTO\s+n_extra\s+FROM\s*\(\s*SELECT\b.*?\)\s*AS\s+[A-Za-z_][A-Za-z0-9_]*\s*;)\s+"
-        rf"(?P<q_missing>SELECT\s+count\(\*\)\s+INTO\s+n_missing\s+FROM\s*\(\s*SELECT\b.*?\)\s*AS\s+[A-Za-z_][A-Za-z0-9_]*\s*;)\s+"
+        rf"(?P<q_extra>SELECT\s+count\(\*\)\s+INTO\s+n_extra\b.*?;)\s+"
+        rf"(?P<q_missing>SELECT\s+count\(\*\)\s+INTO\s+n_missing\b.*?;)\s+"
         rf"IF\s+n_total\s*<>\s*{_EXPECTED_COUNT}\s+OR\s+n_extra\s*<>\s*0\s+OR\s+n_missing\s*<>\s*0\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
         rf"IF\s+v_legacy_tenant\s*!~\s*'\^\[A-Za-z0-9\._:@-\]\{{1,128\}}\$'\s+THEN\s+{_RAISE_EXCEPTION_RE}\s*END\s+IF\s*;\s+"
         rf"IF\s+to_regclass\(\s*'public\.user_training_sets'\s*\)\s+IS\s+NOT\s+NULL\s+THEN\s+"
@@ -1503,6 +1566,7 @@ def _verify_p15_gate_do(stmt) -> None:
         raise RebuildMismatch(
             "p15 身份闸 DO 块结构偏离规范模板（禁止省略守卫、注入 RETURN、附加语句或未限定 public.training_sets）"
         )
+    parsed_queries = {}
     for label, key in (
         ("p15 期望行计数查询", "q_expected"),
         ("p15 总行数查询", "q_total"),
@@ -1516,24 +1580,36 @@ def _verify_p15_gate_do(stmt) -> None:
         )
         _assert_p15_qualified_relations(sel, where=label)
         if key in ("q_expected", "q_total", "q_extra", "q_missing") and (
-            sel.whereClause is not None
-            or sel.limitCount is not None
-            or sel.groupClause
-            or sel.havingClause is not None
-            or sel.distinctClause
-            or sel.withClause is not None
+            _has_disallowed_select_clauses(sel, allow_into=True)
             or sel.op != SetOperation.SETOP_NONE
+            or not _is_strict_count_star_target_list(sel.targetList)
         ):
-            raise RebuildMismatch(f"{label} 禁止附加 WHERE / GROUP / LIMIT / 集合运算或 WITH 子句")
+            raise RebuildMismatch(
+                f"{label} 禁止附加 WHERE / GROUP / LIMIT / OFFSET / ORDER / 锁定 / 窗口 / 集合运算或非 count(*) 投影"
+            )
+        parsed_queries[key] = sel
 
-    extra_pairs = _extract_except_all_pairs(m.group("q_extra"), allowed_base_schema="public")
-    missing_pairs = _extract_except_all_pairs(m.group("q_missing"), allowed_base_schema="public")
-    if extra_pairs != {("public.training_sets", "p15_expected")} or missing_pairs != {
-        ("p15_expected", "public.training_sets")
-    }:
-        raise RebuildMismatch(
-            "p15 缺少 public.training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸"
+    for key, want_pair in (
+        ("q_extra", ("public.training_sets", "p15_expected")),
+        ("q_missing", ("p15_expected", "public.training_sets")),
+    ):
+        sel = parsed_queries[key]
+        from_items = list(sel.fromClause or ())
+        if (
+            len(from_items) != 1
+            or from_items[0].__class__.__name__ != "RangeSubselect"
+            or getattr(from_items[0], "lateral", False)
+        ):
+            raise RebuildMismatch(
+                "p15 缺少 public.training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸"
+            )
+        pair = _validate_except_all_select_stmt(
+            from_items[0].subquery, allowed_base_schema="public"
         )
+        if pair != want_pair:
+            raise RebuildMismatch(
+                "p15 缺少 public.training_sets 与 p15_expected 完整七元组双向 EXCEPT ALL 身份闸"
+            )
 
 
 def _verify_p15_count_do(stmt) -> None:

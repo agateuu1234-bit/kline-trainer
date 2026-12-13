@@ -488,6 +488,47 @@ def test_deploy_cloud_python_snippets_parse_cleanly_and_have_no_headobject_iam()
     assert "raise SystemExit" in audit_snippet
 
 
+def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_paths():
+    """DEPLOY_CLOUD.md §3.2 须兼容 404/403 缺包语义，§7 须在起 api/scheduler 前覆盖路径 A/B 目标库建库与迁移。"""
+    import re
+
+    deploy_md = BACKEND_DIR / "DEPLOY_CLOUD.md"
+    text = deploy_md.read_text(encoding="utf-8")
+
+    sec32 = re.search(r"### 3\.2 [\s\S]*?(?=\n---|\n## 4\.)", text)
+    assert sec32, "DEPLOY_CLOUD.md 缺少 §3.2 章节"
+    s32_text = sec32.group(0)
+    assert "404 NoSuchKey" in s32_text
+    assert "403 AccessDenied" in s32_text and "s3:ListBucket" in s32_text
+
+    sec7 = re.search(r"## 7\. [\s\S]*\Z", text)
+    assert sec7, "DEPLOY_CLOUD.md 缺少 §7 Cutover Checklist 章节"
+    s7_text = sec7.group(0)
+
+    # 路径 A（全新云端建库）必须在启动 api/scheduler 前初始化目标 db 与 P6b
+    assert "路径 A" in s7_text and "backend/sql/schema.sql" in s7_text
+    assert "up -d --wait db" in s7_text
+    assert "docker compose -f backend/docker-compose.prod.yml exec -T db psql" in s7_text
+
+    # 路径 B（旧 NAS 迁移到目标 pgdata_prod / 外部托管 PG）
+    assert "路径 B" in s7_text and "pgdata_prod" in s7_text
+    assert "pg_dump" in s7_text
+    assert "0007/forward.sql" in s7_text or "0007_multi_tenant_user_training_sets/forward.sql" in s7_text
+    assert "kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}" in s7_text
+    assert "81/81" in s7_text
+    assert "docker compose -f backend/docker-compose.prod.yml config --quiet" in s7_text
+
+    # 顺序校验：路径 A 与路径 B 各自的 schema/0007 与 P6b 均须先于各自启动 api/scheduler
+    path_a_m = re.search(r"### 路径 A[\s\S]*?(?=\n### 路径 B)", s7_text)
+    path_b_m = re.search(r"### 路径 B[\s\S]*\Z", s7_text)
+    assert path_a_m and path_b_m
+    path_a = path_a_m.group(0)
+    path_b = path_b_m.group(0)
+    assert path_a.find("backend/sql/schema.sql") < path_a.find("P6b") < path_a.find("up -d api scheduler caddy")
+    assert path_b.find("0007_multi_tenant_user_training_sets/forward.sql") < path_b.find("up -d api scheduler caddy")
+    assert path_b.find("docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql") < path_b.find("up -d api scheduler caddy")
+
+
 def _write_env_file(path: Path, values: dict[str, str]) -> Path:
     path.write_text(
         "\n".join(f"{k}={v}" for k, v in values.items()) + "\n",
