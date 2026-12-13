@@ -889,6 +889,113 @@ struct DrawingLoupeIntegrationTests {
         #expect(container.canvasView.frame.height == landscapeSingle.height - 12)
     }
 
+    private static func makePhoneTestLoupeState(
+        from state: KLineRenderState,
+        sourcePanel: PanelId,
+        focalPoint: CGPoint = CGPoint(x: 80, y: 120)
+    ) -> DrawingLoupeState {
+        DrawingLoupeState(
+            sourcePanel: sourcePanel,
+            scheme: .dark,
+            magnification: 2.2,
+            sourceViewport: state.viewport,
+            visibleCandles: state.visibleCandles,
+            drawings: [],
+            draggingDrawingID: nil,
+            draggingNodeIndex: nil,
+            focalCandleIndex: Double(state.viewport.startIndex + 5),
+            focalPrice: 110.0,
+            snapMatch: nil,
+            showCycleVerticalGuide: false,
+            displayScale: 2.0,
+            focalPointInPanel: focalPoint,
+            topSafeInset: 24
+        )
+    }
+
+    @Test("iPhone 竖/横双周期 DrawingLoupeHostView 占满对侧全区域（主图+副图）、遵守紧凑横屏安全区且保持单屏不变")
+    func phoneDualPaneLoupeHostFillsFullOppositePanelAndRespectsSafeInsets() {
+        let state = Self.seedRenderState()
+        let session = DrawingSession()
+        let portraitUpper = CGRect(x: 0, y: 0, width: 390, height: 340)
+        let portraitLower = CGRect(x: 0, y: 341, width: 390, height: 340)
+        let host = DrawingLoupeHostView(
+            session: session,
+            upperFrame: portraitUpper,
+            lowerFrame: portraitLower,
+            paneMode: .dual,
+            dualAxis: .vertical,
+            deviceFamily: .phone
+        )
+        let coordinator = host.makeCoordinator()
+        let container = DrawingLoupeContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 681))
+        coordinator.containerView = container
+        coordinator.session = session
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper))
+        #expect(!container.isHidden && !container.canvasView.isHidden)
+        #expect(container.canvasView.frame == portraitLower.insetBy(dx: 6, dy: 6))
+        #expect(!container.canvasView.frame.intersects(portraitUpper))
+        #expect(container.bounds.contains(container.canvasView.frame))
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: false, drawingModeActive: true, isLoupeActive: true,
+            paneMode: .dual, dualPaneAxis: .vertical, deviceFamily: .phone
+        ))
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .lower))
+        #expect(container.canvasView.frame == portraitUpper.insetBy(dx: 6, dy: 6))
+        #expect(!container.canvasView.frame.intersects(portraitLower))
+        #expect(container.bounds.contains(container.canvasView.frame))
+
+        let landscapeLeft = CGRect(x: 59, y: 0, width: 392, height: 320)
+        let landscapeRight = CGRect(x: 452, y: 0, width: 392, height: 320)
+        container.frame = CGRect(x: 0, y: 0, width: 844, height: 320)
+        coordinator.dualAxis = .horizontal
+        coordinator.horizontalLeadingInset = 59
+        coordinator.horizontalTrailingInset = 0
+        coordinator.upperFrame = landscapeLeft
+        coordinator.lowerFrame = landscapeRight
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper))
+        #expect(container.canvasView.frame == landscapeRight.insetBy(dx: 6, dy: 6))
+        #expect(container.canvasView.frame.height == 308 && container.canvasView.frame.maxX <= 838)
+        #expect(!container.canvasView.frame.intersects(landscapeLeft))
+        #expect(DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true, drawingModeActive: true, isLoupeActive: true,
+            paneMode: .dual, dualPaneAxis: .horizontal, deviceFamily: .phone
+        ))
+
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .lower))
+        #expect(container.canvasView.frame == landscapeLeft.insetBy(dx: 6, dy: 6))
+        #expect(container.canvasView.frame.minX == 65 && container.canvasView.frame.height == 308)
+        #expect(!container.canvasView.frame.intersects(landscapeRight))
+
+        // Dynamic Island 180-degree flip with stale pre-flip frames must stay inside trailing safe area.
+        coordinator.horizontalLeadingInset = 0
+        coordinator.horizontalTrailingInset = 59
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper))
+        #expect(container.canvasView.frame.minX >= 6 && container.canvasView.frame.maxX <= 844 - 59 - 6)
+        #expect(container.canvasView.frame.height == 308)
+
+        let portraitSingle = CGRect(x: 0, y: 0, width: 390, height: 600)
+        container.frame = portraitSingle
+        coordinator.paneMode = .single(.upper)
+        coordinator.dualAxis = .vertical
+        coordinator.horizontalLeadingInset = 0
+        coordinator.horizontalTrailingInset = 0
+        coordinator.upperFrame = portraitSingle
+        coordinator.lowerFrame = nil
+        coordinator.apply(Self.makePhoneTestLoupeState(from: state, sourcePanel: .upper, focalPoint: CGPoint(x: 90, y: 300)))
+        #expect(container.canvasView.frame.size == CGSize(width: 179, height: 180))
+
+        coordinator.apply(nil)
+        #expect(container.isHidden && container.canvasView.isHidden)
+        #expect(!DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: true, drawingModeActive: true, isLoupeActive: false,
+            paneMode: .dual, dualPaneAxis: .horizontal, deviceFamily: .phone
+        ))
+    }
+
     @Test("D2a 折线选择态拖动节点时：按下/拖动中不触发自动躲避置 .pending，抬手正常落盘并触发躲避")
     func polylineSelectNodeDragSurvivesAutoDodgeOnTouchDown() throws {
         let state = Self.seedRenderState()

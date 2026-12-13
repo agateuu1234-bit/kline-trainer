@@ -257,7 +257,7 @@ struct DrawingLoupeSinglePaneTests {
         )
         #expect(portrait.frame.size == CGSize(width: 179, height: 180))
 
-        // Dual-pane opposite-side loupe remains 100% unchanged
+        // Dual-pane opposite-side loupe fills the full opposite panel (6pt inset) while single-pane remains untouched.
         let upper = CGRect(x: 0, y: 0, width: 400, height: 280)
         let lower = CGRect(x: 404, y: 0, width: 400, height: 280)
         let dualLoupe = DrawingLoupeLayout.loupeFrame(
@@ -267,6 +267,7 @@ struct DrawingLoupeSinglePaneTests {
             dualAxis: .horizontal
         )
         #expect(lower.contains(dualLoupe))
+        #expect(dualLoupe == lower.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
     }
 
     @Test("D2a iPad portrait single-pane loupe fills full chart width x 1/3 height with vertical auto-dodge & hysteresis")
