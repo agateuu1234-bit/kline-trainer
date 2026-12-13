@@ -71,6 +71,7 @@ public struct TrainingView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage("klineTrainer.landscapeHandedness") private var landscapeHandednessRaw: String = LandscapeHandedness.rightHanded.rawValue
+    @AppStorage("klineTrainer.padPortraitStylePanelSide") private var padPortraitStylePanelSideRaw: String = DrawingLandscapeDockSide.trailing.rawValue
     @State private var viewportSize: CGSize = .zero
     @State private var rootSafeAreaInsets = EdgeInsets()
     @State private var windowHorizontalSafeArea: LandscapeHorizontalInsets = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
@@ -89,9 +90,13 @@ public struct TrainingView: View {
     @State private var landscapeDualUpperPanelWidth: CGFloat? = nil
     @State private var landscapePanelsContainerWidth: CGFloat? = nil
     @State private var toast = ToastState()      // §B.1：latest-wins 调度核（host-tested）
-    private enum PendingDraftPeriodSwitch {
-        case combo(direction: PeriodDirection, swipe: SwipeDirection?, velocityY: CGFloat)
-        case singlePane(Period)
+    private struct PendingDraftPeriodSwitch {
+        enum Target {
+            case combo(direction: PeriodDirection, swipe: SwipeDirection?, velocityY: CGFloat)
+            case singlePane(Period)
+        }
+        let target: Target
+        let canFinish: Bool
     }
 
     @State private var confirmingEnd = false
@@ -160,6 +165,10 @@ public struct TrainingView: View {
 
     private var landscapeHandedness: LandscapeHandedness {
         LandscapeHandedness(rawValue: landscapeHandednessRaw) ?? .rightHanded
+    }
+
+    private var padPortraitStylePanelSide: DrawingLandscapeDockSide {
+        DrawingLandscapeDockSide(rawValue: padPortraitStylePanelSideRaw) ?? .trailing
     }
 
     private var effectiveSafeLeading: CGFloat {
@@ -426,31 +435,32 @@ public struct TrainingView: View {
             Button("取消", role: .cancel) {}
         }
         // R2：存在未完成划线草稿时切周期弹出二次确认（完成并切换 / 放弃草稿并切换 / 取消）。
-        .confirmationDialog("当前有未完成的划线草稿",
-                            isPresented: Binding(
-                                get: { pendingDraftPeriodSwitch != nil },
-                                set: { if !$0 { pendingDraftPeriodSwitch = nil } }
-                            ),
-                            titleVisibility: .visible) {
-            if DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: engine) {
+        // 改用带 presenting 快照的 .alert，避免 iPadOS .confirmationDialog 跨旋转重渲染与 2-action popover 裁切取消项。
+        .alert("当前有未完成的划线草稿",
+               isPresented: Binding(
+                   get: { pendingDraftPeriodSwitch != nil },
+                   set: { if !$0 { pendingDraftPeriodSwitch = nil } }
+               ),
+               presenting: pendingDraftPeriodSwitch) { draft in
+            if draft.canFinish {
                 Button("完成并切换") {
-                    let target = pendingDraftPeriodSwitch
                     pendingDraftPeriodSwitch = nil
                     guard DrawingEditRouter.finishPolylineDraft(engine: engine) else { return }
-                    if let target {
-                        executePeriodSwitch(target)
-                    }
+                    executePeriodSwitch(draft.target)
                 }
             }
             Button("放弃草稿并切换", role: .destructive) {
-                let target = pendingDraftPeriodSwitch
                 pendingDraftPeriodSwitch = nil
-                if let target {
-                    executePeriodSwitch(target)
-                }
+                executePeriodSwitch(draft.target)
             }
             Button("取消", role: .cancel) {
                 pendingDraftPeriodSwitch = nil
+            }
+        } message: { draft in
+            if draft.canFinish {
+                Text("切换周期前，可以选择先完成当前折线，或放弃未完成的草稿。")
+            } else {
+                Text("当前草稿不足 2 个锚点，无法直接完成；切换周期将放弃当前未完成的草稿。")
             }
         }
         // review-redesign Task 13：复盘「结束」仅在有净改动时弹（ReviewEndPrompt.shouldPrompt 门控于 action 内）。
@@ -552,6 +562,9 @@ public struct TrainingView: View {
             syncPanelShields()
         }
         .onChange(of: landscapeStylePanelSide) { _, _ in
+            syncPanelShields()
+        }
+        .onChange(of: padPortraitStylePanelSideRaw) { _, _ in
             syncPanelShields()
         }
         .onChange(of: engine.drawingSession.isPolylineDraftActive) { _, _ in
@@ -1221,6 +1234,10 @@ public struct TrainingView: View {
                              isCompactLandscape: layoutConfig.isCompactLandscape,
                              singlePanePeriodBarHeight: layoutConfig.singlePanePeriodBarHeight,
                              landscapeStylePanelSide: landscapeStylePanelSide,
+                             padPortraitStylePanelSide: padPortraitStylePanelSide,
+                             onTogglePadPortraitHorizontalSide: {
+                                 padPortraitStylePanelSideRaw = padPortraitStylePanelSide.toggled.rawValue
+                             },
                              suppressStylePanelForLoupe: DrawingStylePanelLayout.shouldSuppressForLoupe(
                                  isCompactLandscape: layoutConfig.isCompactLandscape,
                                  drawingModeActive: engine.drawingSession.drawingModeActive,
@@ -1377,7 +1394,7 @@ public struct TrainingView: View {
         }
     }
 
-    private func requestPeriodSwitchIfNeeded(_ target: PendingDraftPeriodSwitch) -> Bool {
+    private func requestPeriodSwitchIfNeeded(_ target: PendingDraftPeriodSwitch.Target) -> Bool {
         guard DrawingEditRouter.hasUnfinishedDraft(engine: engine) else { return false }
         switch target {
         case .combo(let direction, _, _):
@@ -1385,11 +1402,14 @@ public struct TrainingView: View {
         case .singlePane(let period):
             guard engine.canSelectSinglePanePeriod(period) else { return false }
         }
-        pendingDraftPeriodSwitch = target
+        pendingDraftPeriodSwitch = PendingDraftPeriodSwitch(
+            target: target,
+            canFinish: DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: engine)
+        )
         return true
     }
 
-    private func executePeriodSwitch(_ target: PendingDraftPeriodSwitch) {
+    private func executePeriodSwitch(_ target: PendingDraftPeriodSwitch.Target) {
         switch target {
         case .combo(let direction, let swipe, let velocityY):
             if let swipe {
@@ -1572,6 +1592,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var isCompactLandscape: Bool = false
     var singlePanePeriodBarHeight: CGFloat = SinglePanePeriodBarMetrics.height
     var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
+    var padPortraitStylePanelSide: DrawingLandscapeDockSide = .trailing
+    var onTogglePadPortraitHorizontalSide: (() -> Void)? = nil
     var suppressStylePanelForLoupe: Bool = false
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
@@ -1601,9 +1623,21 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         deviceFamily == .padOrDesktop && engine.paneMode == .dual && dualPaneAxis == .vertical
     }
 
+    private var usesPadPortraitSideLock: Bool {
+        deviceFamily == .padOrDesktop && !usesHorizontalSideDock
+    }
+
     private var stylePanelOverlayAlignment: Alignment {
         if usesHorizontalSideDock {
             return landscapeStylePanelSide == .leading ? .bottomLeading : .bottomTrailing
+        }
+        if usesPadPortraitSideLock {
+            switch (stylePanelPosition, padPortraitStylePanelSide) {
+            case (.top, .leading): return .topLeading
+            case (.top, .trailing): return .topTrailing
+            case (.bottom, .leading): return .bottomLeading
+            case (.bottom, .trailing): return .bottomTrailing
+            }
         }
         return stylePanelPosition == .top ? .top : .bottom
     }
@@ -1613,12 +1647,17 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     }
 
     private var compactLandscapeStylePanelWidth: CGFloat? {
-        guard usesHorizontalSideDock else { return nil }
-        return DrawingStylePanelLayout.horizontalSideDockedPanelWidth(
-            containerWidth: panelsAreaWidth,
-            paneMode: engine.paneMode,
-            isCompactLandscape: isCompactLandscape
-        )
+        if usesHorizontalSideDock {
+            return DrawingStylePanelLayout.horizontalSideDockedPanelWidth(
+                containerWidth: panelsAreaWidth,
+                paneMode: engine.paneMode,
+                isCompactLandscape: isCompactLandscape
+            )
+        }
+        if usesPadPortraitSideLock {
+            return DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: panelsAreaWidth)
+        }
+        return nil
     }
 
     private var singlePaneTopClearance: CGFloat {
@@ -1637,6 +1676,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                           isCompactLandscape: isCompactLandscape,
                           isHorizontalSideDocked: !isCompactLandscape && dualPaneAxis == .horizontal,
                           isVerticalMidlineDocked: usesPadVerticalMidlineDock,
+                          isPadPortraitSideLocked: usesPadPortraitSideLock,
+                          onToggleHorizontalSide: usesPadPortraitSideLock ? onTogglePadPortraitHorizontalSide : nil,
                           compactLandscapeWidth: compactLandscapeStylePanelWidth)
             .opacity(suppressStylePanelForLoupe ? 0 : 1)
             .allowsHitTesting(!suppressStylePanelForLoupe)
@@ -1648,6 +1689,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         .preference(key: DrawingShieldFrameKey.self, value: g.frame(in: .named("chart")))
                 }
                 .id(stylePanelShieldIdentity)
+                .id(usesPadPortraitSideLock ? padPortraitStylePanelSide : .trailing)
             )
             // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
             // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
@@ -1666,6 +1708,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             .padding(.leading, horizontalLeadingInset)
             .padding(.trailing, horizontalTrailingInset)
             .animation(usesHorizontalSideDock ? .easeInOut(duration: 0.18) : nil, value: landscapeStylePanelSide)
+            .animation(usesPadPortraitSideLock ? .easeInOut(duration: 0.18) : nil, value: padPortraitStylePanelSide)
     }
 
     var body: some View {
@@ -1713,14 +1756,17 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 if usesPadVerticalMidlineDock {
                     GeometryReader { geo in
                         let halfHeight = max(0, (geo.size.height - 1) * 0.5)
-                        VStack(spacing: 0) {
+                        let sideAlignment: HorizontalAlignment = padPortraitStylePanelSide == .leading ? .leading : .trailing
+                        let topFrameAlignment: Alignment = padPortraitStylePanelSide == .leading ? .bottomLeading : .bottomTrailing
+                        let bottomFrameAlignment: Alignment = padPortraitStylePanelSide == .leading ? .topLeading : .topTrailing
+                        VStack(alignment: sideAlignment, spacing: 0) {
                             if stylePanelPosition == .top {
-                                VStack(spacing: 0) {
+                                VStack(alignment: sideAlignment, spacing: 0) {
                                     Spacer(minLength: 0)
                                     stylePanelCard
                                 }
-                                .frame(height: halfHeight, alignment: .bottom)
-                                .frame(maxWidth: .infinity)
+                                .frame(height: halfHeight, alignment: topFrameAlignment)
+                                .frame(maxWidth: .infinity, alignment: topFrameAlignment)
                                 Spacer(minLength: 0)
                             } else {
                                 Color.clear
@@ -1730,7 +1776,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                                 Spacer(minLength: 0)
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: bottomFrameAlignment)
                     }
                 } else {
                     stylePanelCard
@@ -1809,6 +1855,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
         .task(id: landscapeStylePanelSide) { refreshShields() }
+        .task(id: padPortraitStylePanelSide) { refreshShields() }
         .task(id: suppressStylePanelForLoupe) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
         .onChange(of: stylePanelVisible) { _, visible in

@@ -445,4 +445,27 @@ struct DrawingInteractionUISourceGuardTests {
         let n = fake.components(separatedBy: "DrawingStylePanel(").count - 1
         #expect(n == 2)
     }
+
+    @Test("R2 未完成草稿切周期弹窗使用 alert presenting 快照语义与 iPad 竖屏纯图标左右切换")
+    func draftPeriodSwitchUsesAlertWithPresentingSnapshotAndPortraitSideToggle() throws {
+        let tvRaw = try raw("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(!tvRaw.contains(".confirmationDialog(\"当前有未完成的划线草稿\""))
+        #expect(tvRaw.contains(".alert(\"当前有未完成的划线草稿\""))
+        #expect(tvRaw.contains("presenting: pendingDraftPeriodSwitch"))
+        #expect(tvRaw.contains("切换周期前，可以选择先完成当前折线，或放弃未完成的草稿。"))
+        #expect(tvRaw.contains("当前草稿不足 2 个锚点，无法直接完成；切换周期将放弃当前未完成的草稿。"))
+
+        #expect(tvRaw.contains("@AppStorage(\"klineTrainer.padPortraitStylePanelSide\")"))
+
+        let tv = try code("Sources/KlineTrainerContracts/UI/TrainingView.swift")
+        #expect(tv.contains(squeeze("canFinish: DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: engine)")))
+        #expect(tv.contains(squeeze("if draft.canFinish {")))
+        #expect(tv.contains(squeeze("padPortraitStylePanelSideRaw")))
+
+        let overlayRaw = try raw("Sources/KlineTrainerContracts/UI/DrawingTypeOverlay.swift")
+        #expect(overlayRaw.contains("onToggleHorizontalSide"))
+        #expect(overlayRaw.contains("arrow.left.arrow.right"))
+        #expect(!overlayRaw.contains("Text(\"左\")") && !overlayRaw.contains("Text(\"右\")")
+                && !overlayRaw.contains("Text(\"左手\")") && !overlayRaw.contains("Text(\"右手\")"))
+    }
 }

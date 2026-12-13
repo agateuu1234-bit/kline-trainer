@@ -24,6 +24,7 @@ struct DrawingTypeOverlay: View {
     let onTogglePosition: () -> Void              // 1a-iii 切片2 Task3：⇅ 切换面板上/下半区
     var isCompactLandscape: Bool = false
     var isHorizontalSideDocked: Bool = false
+    var onToggleHorizontalSide: (() -> Void)? = nil
 
     private var usesHorizontalSideDock: Bool {
         isCompactLandscape || isHorizontalSideDocked
@@ -43,6 +44,14 @@ struct DrawingTypeOverlay: View {
                     Spacer(minLength: 4)
                 } else {
                     Spacer()
+                }
+                if let onToggleHorizontalSide, !usesHorizontalSideDock {
+                    Button(action: onToggleHorizontalSide) {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .frame(width: 30, height: 32)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .accessibilityLabel("切换面板左右位置")
                 }
                 Button(action: onTogglePosition) {
                     Image(systemName: usesHorizontalSideDock ? "arrow.left.arrow.right" : "arrow.up.arrow.down")

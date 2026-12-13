@@ -160,6 +160,7 @@ D2a iPad 竖屏双屏折线草稿隐藏(.bottom)->完成显出(.top) 与 横竖�
 D2a 非零顶部顶栏偏移下，iPad 竖屏中线停靠与 iPhone 贴顶屏蔽盾必须对齐 chart 坐标空间
 D2a 非零顶部顶栏偏移下，DrawingTextInputBar 屏蔽盾对齐 chart 坐标空间
 R1 单屏竖屏自动避让 .bottom ⇄ .top 清除对侧残盾且顶部停靠让出 SinglePanePeriodBar 高度
+iPad 竖屏（双屏/全屏单屏）样式面板保持紧凑宽度且支持左右贴边切换不留旧侧残盾
 Top bar tap toggles pane cleanly and consumes drawing tap without dropping anchor
 Fused top bar stays single-row on overflow and tapping anywhere on topBarRect toggles pane
 Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap does not

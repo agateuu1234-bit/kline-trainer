@@ -94,8 +94,8 @@ public enum DrawingStylePanelPosition: Equatable, Sendable {
     case bottom
 }
 
-/// Side on which the compact landscape drawing style panel docks.
-public enum DrawingLandscapeDockSide: Equatable, Sendable {
+/// Side on which the compact landscape or iPad portrait drawing style panel docks.
+public enum DrawingLandscapeDockSide: String, Equatable, Sendable {
     case leading
     case trailing
 
@@ -111,6 +111,7 @@ public enum DrawingLandscapeDockSide: Equatable, Sendable {
 public enum DrawingStylePanelLayout {
     public static let compactLandscapeTargetWidth: CGFloat = 292
     public static let padLandscapeStylePanelTargetWidth: CGFloat = 360
+    public static let padPortraitStylePanelTargetWidth: CGFloat = 360
 
     /// Resolves a compact landscape card width that fits cleanly inside the current dual/single layout.
     public static func compactLandscapePanelWidth(
@@ -156,6 +157,16 @@ public enum DrawingStylePanelLayout {
             preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, maxAvailable))
         }
         return min(preferredWidth, maxAvailable)
+    }
+
+    /// Resolves compact side-locked card width for iPad portrait (both dual-pane and full-screen single-pane).
+    public static func padPortraitPanelWidth(containerWidth: CGFloat) -> CGFloat {
+        guard containerWidth.isFinite, containerWidth > 0 else {
+            return padPortraitStylePanelTargetWidth
+        }
+        let horizontalMargin: CGFloat = 16
+        let maxAvailable = max(0, containerWidth - horizontalMargin)
+        return min(padPortraitStylePanelTargetWidth, maxAvailable)
     }
 
     /// Moves the single-pane style panel to the opposite horizontal side of active drawing touches with hysteresis.

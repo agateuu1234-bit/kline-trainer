@@ -594,6 +594,20 @@ struct TrainingLayoutMetricsTests {
             }
         }
     }
+
+    @Test("iPad 竖屏样式面板定宽与左右靠边枚举编码")
+    func padPortraitPanelWidthAndSideRoundTrip() {
+        #expect(DrawingStylePanelLayout.padPortraitStylePanelTargetWidth == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 744) == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 1024) == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 320) == 304)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: 0) == 360)
+        #expect(DrawingStylePanelLayout.padPortraitPanelWidth(containerWidth: .nan) == 360)
+
+        #expect(DrawingLandscapeDockSide(rawValue: DrawingLandscapeDockSide.leading.rawValue) == .leading)
+        #expect(DrawingLandscapeDockSide(rawValue: DrawingLandscapeDockSide.trailing.rawValue) == .trailing)
+        #expect(DrawingLandscapeDockSide.leading.toggled == .trailing)
+    }
 }
 
 #if canImport(UIKit)
