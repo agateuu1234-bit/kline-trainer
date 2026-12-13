@@ -51,7 +51,7 @@ struct DrawingLoupeGeometryTests {
 
     // MARK: - Loupe Frame Cross-Panel Placement
 
-    @Test("对面板位置计算：上拖下置（bottom=3）、下拖上置（top=16）、全宽内缩 6pt、半高与 fail-closed")
+    @Test("竖屏双周期对面板位置计算：iPhone 上拖占满下面板、下拖占满上面板（四周 6pt 留白）与边界退化 fail-closed")
     func crossPanelLoupeFrame() {
         let upper = CGRect(x: 0, y: 0, width: 390, height: 300)
         let lower = CGRect(x: 0, y: 301, width: 390, height: 280)
@@ -59,25 +59,42 @@ struct DrawingLoupeGeometryTests {
         let whenDraggingUpper = DrawingLoupeLayout.loupeFrame(
             sourcePanel: .upper, upperFrame: upper, lowerFrame: lower
         )
+        #expect(whenDraggingUpper == lower.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
         #expect(whenDraggingUpper.minX == 6)
+        #expect(whenDraggingUpper.minY == 307)
         #expect(whenDraggingUpper.width == 378)
-        #expect(whenDraggingUpper.height == 137) // floor(280 * 0.5) - 3
-        #expect(whenDraggingUpper.maxY == lower.maxY - 3)
+        #expect(whenDraggingUpper.height == 268) // 280 - 6 * 2
+        #expect(whenDraggingUpper.maxY == lower.maxY - 6)
+        #expect(!whenDraggingUpper.intersects(upper))
 
         let whenDraggingLower = DrawingLoupeLayout.loupeFrame(
             sourcePanel: .lower, upperFrame: upper, lowerFrame: lower
         )
+        #expect(whenDraggingLower == upper.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
         #expect(whenDraggingLower.minX == 6)
+        #expect(whenDraggingLower.minY == 6)
         #expect(whenDraggingLower.width == 378)
-        #expect(whenDraggingLower.minY == upper.minY + 16)
-        #expect(whenDraggingLower.height == 134) // floor(300 * 0.5) - 16
+        #expect(whenDraggingLower.height == 288) // 300 - 6 * 2
+        #expect(whenDraggingLower.maxY == upper.maxY - 6)
+        #expect(!whenDraggingLower.intersects(lower))
 
-        #expect(DrawingLoupeLayout.loupeFrame(sourcePanel: .upper, upperFrame: upper, lowerFrame: .zero) == .zero)
-        #expect(DrawingLoupeLayout.loupeFrame(sourcePanel: .lower, upperFrame: CGRect(x: 0, y: 0, width: 12, height: 100), lowerFrame: lower) == .zero)
-        #expect(DrawingLoupeLayout.loupeFrame(sourcePanel: .upper, upperFrame: upper, lowerFrame: CGRect(x: 0, y: 0, width: 200, height: 4)) == .zero)
+        let degenerateFrames: [CGRect] = [
+            .zero,
+            CGRect(x: 0, y: 0, width: 12, height: 100),
+            CGRect(x: 0, y: 0, width: 100, height: 12),
+            CGRect(x: 0, y: 0, width: 200, height: 4),
+            CGRect(x: 0, y: 0, width: -100, height: 200),
+            CGRect(x: CGFloat.nan, y: 0, width: 200, height: 200),
+            CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 200),
+            .null
+        ]
+        for badFrame in degenerateFrames {
+            #expect(DrawingLoupeLayout.loupeFrame(sourcePanel: .upper, upperFrame: upper, lowerFrame: badFrame) == .zero)
+            #expect(DrawingLoupeLayout.loupeFrame(sourcePanel: .lower, upperFrame: badFrame, lowerFrame: lower) == .zero)
+        }
     }
 
-    @Test("横屏左右双屏位置计算：左拖右置、右拖左置、同对侧面板居中内缩且不相交、异常输入 fail-closed")
+    @Test("横屏左右双周期位置计算：iPhone 左拖占满右面板、右拖占满左面板（四周 6pt 留白）且不相交、异常输入 fail-closed")
     func horizontalDualPaneCrossPanelLoupeFrame() {
         let leftFrame = CGRect(x: 0, y: 0, width: 366, height: 280)
         let rightFrame = CGRect(x: 367, y: 0, width: 367, height: 280)
@@ -88,14 +105,13 @@ struct DrawingLoupeGeometryTests {
             lowerFrame: rightFrame,
             dualAxis: .horizontal
         )
-        #expect(whenDraggingLeft.minX == rightFrame.minX + DrawingLoupeLayout.horizontalInset)
-        #expect(whenDraggingLeft.width == rightFrame.width - DrawingLoupeLayout.horizontalInset * 2)
-        #expect(whenDraggingLeft.minY >= rightFrame.minY + DrawingLoupeLayout.topInset)
-        #expect(whenDraggingLeft.maxY <= rightFrame.maxY - DrawingLoupeLayout.bottomInset)
+        #expect(whenDraggingLeft == rightFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(whenDraggingLeft.minX == 373)
+        #expect(whenDraggingLeft.minY == 6)
+        #expect(whenDraggingLeft.width == 355)
+        #expect(whenDraggingLeft.height == 268)
         #expect(whenDraggingLeft.intersects(leftFrame) == false)
         #expect(rightFrame.contains(whenDraggingLeft))
-        let rightSafeCenterY = (rightFrame.minY + DrawingLoupeLayout.topInset + rightFrame.maxY - DrawingLoupeLayout.bottomInset) * 0.5
-        #expect(abs(whenDraggingLeft.midY - rightSafeCenterY) <= 1.0)
 
         let whenDraggingRight = DrawingLoupeLayout.loupeFrame(
             sourcePanel: .lower,
@@ -103,25 +119,26 @@ struct DrawingLoupeGeometryTests {
             lowerFrame: rightFrame,
             dualAxis: .horizontal
         )
-        #expect(whenDraggingRight.minX == leftFrame.minX + DrawingLoupeLayout.horizontalInset)
-        #expect(whenDraggingRight.width == leftFrame.width - DrawingLoupeLayout.horizontalInset * 2)
-        #expect(whenDraggingRight.minY >= leftFrame.minY + DrawingLoupeLayout.topInset)
-        #expect(whenDraggingRight.maxY <= leftFrame.maxY - DrawingLoupeLayout.bottomInset)
+        #expect(whenDraggingRight == leftFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(whenDraggingRight.minX == 6)
+        #expect(whenDraggingRight.minY == 6)
+        #expect(whenDraggingRight.width == 354)
+        #expect(whenDraggingRight.height == 268)
         #expect(whenDraggingRight.intersects(rightFrame) == false)
         #expect(leftFrame.contains(whenDraggingRight))
 
-        #expect(DrawingLoupeLayout.loupeFrame(
-            sourcePanel: .upper,
-            upperFrame: leftFrame,
-            lowerFrame: CGRect(x: 367, y: 0, width: 12, height: 280),
-            dualAxis: .horizontal
-        ) == .zero)
-        #expect(DrawingLoupeLayout.loupeFrame(
-            sourcePanel: .upper,
-            upperFrame: leftFrame,
-            lowerFrame: CGRect(x: 367, y: 0, width: 367, height: 20),
-            dualAxis: .horizontal
-        ) == .zero)
+        for badRect in [
+            CGRect(x: 367, y: 0, width: 12, height: 280),
+            CGRect(x: 367, y: 0, width: 367, height: 12),
+            CGRect(x: 367, y: 0, width: 367, height: 10)
+        ] {
+            #expect(DrawingLoupeLayout.loupeFrame(
+                sourcePanel: .upper,
+                upperFrame: leftFrame,
+                lowerFrame: badRect,
+                dualAxis: .horizontal
+            ) == .zero)
+        }
         #expect(DrawingLoupeLayout.loupeFrame(
             sourcePanel: .lower,
             upperFrame: CGRect(x: CGFloat.nan, y: 0, width: 366, height: 280),
@@ -130,7 +147,7 @@ struct DrawingLoupeGeometryTests {
         ) == .zero)
     }
 
-    @Test("D2a iPad 竖屏双屏位置计算：上拖占满下面板、下拖占满上面板（6pt 留白），且 iPhone 默认不变")
+    @Test("D2a 竖屏双屏全端（iPad 与 iPhone 一致）位置计算：上拖占满下面板、下拖占满上面板（四周 6pt 留白）")
     func padPortraitDualPaneFullOppositePanelLoupeFrame() {
         let upper = CGRect(x: 0, y: 0, width: 744, height: 480)
         let lower = CGRect(x: 0, y: 481, width: 744, height: 480)
@@ -145,6 +162,15 @@ struct DrawingLoupeGeometryTests {
         #expect(whenDraggingUpper == lower.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
         #expect(!whenDraggingUpper.intersects(upper))
 
+        let phoneDraggingUpper = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .vertical,
+            deviceFamily: .phone
+        )
+        #expect(phoneDraggingUpper == whenDraggingUpper)
+
         let whenDraggingLower = DrawingLoupeLayout.loupeFrame(
             sourcePanel: .lower,
             upperFrame: upper,
@@ -155,6 +181,15 @@ struct DrawingLoupeGeometryTests {
         #expect(whenDraggingLower == upper.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
         #expect(!whenDraggingLower.intersects(lower))
 
+        let phoneDraggingLower = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: upper,
+            lowerFrame: lower,
+            dualAxis: .vertical,
+            deviceFamily: .phone
+        )
+        #expect(phoneDraggingLower == whenDraggingLower)
+
         // Degenerate dimensions still fail-closed.
         #expect(DrawingLoupeLayout.loupeFrame(
             sourcePanel: .upper,
@@ -163,9 +198,16 @@ struct DrawingLoupeGeometryTests {
             dualAxis: .vertical,
             deviceFamily: .padOrDesktop
         ) == .zero)
+        #expect(DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: upper,
+            lowerFrame: CGRect(x: 0, y: 481, width: 744, height: 8),
+            dualAxis: .vertical,
+            deviceFamily: .phone
+        ) == .zero)
     }
 
-    @Test("D2a iPad 横屏左右双屏位置计算：左拖占满右面板、右拖占满左面板（6pt 留白），且 iPhone 默认不变")
+    @Test("D2a 横屏左右双屏全端（iPad 与 iPhone 一致）位置计算：左拖占满右面板、右拖占满左面板（四周 6pt 留白）")
     func padHorizontalDualPaneFullOppositePanelLoupeFrame() {
         let leftFrame = CGRect(x: 0, y: 0, width: 511, height: 680)
         let rightFrame = CGRect(x: 512, y: 0, width: 512, height: 680)
@@ -180,6 +222,15 @@ struct DrawingLoupeGeometryTests {
         #expect(whenDraggingLeft == rightFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
         #expect(!whenDraggingLeft.intersects(leftFrame))
 
+        let phoneDraggingLeft = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal,
+            deviceFamily: .phone
+        )
+        #expect(phoneDraggingLeft == whenDraggingLeft)
+
         let whenDraggingRight = DrawingLoupeLayout.loupeFrame(
             sourcePanel: .lower,
             upperFrame: leftFrame,
@@ -190,6 +241,15 @@ struct DrawingLoupeGeometryTests {
         #expect(whenDraggingRight == leftFrame.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
         #expect(!whenDraggingRight.intersects(rightFrame))
 
+        let phoneDraggingRight = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .lower,
+            upperFrame: leftFrame,
+            lowerFrame: rightFrame,
+            dualAxis: .horizontal,
+            deviceFamily: .phone
+        )
+        #expect(phoneDraggingRight == whenDraggingRight)
+
         // Degenerate bounds still fail-closed.
         #expect(DrawingLoupeLayout.loupeFrame(
             sourcePanel: .upper,
@@ -199,15 +259,24 @@ struct DrawingLoupeGeometryTests {
             deviceFamily: .padOrDesktop
         ) == .zero)
 
-        // iPhone horizontal dual-pane keeps centered 58% height card.
+        // iPhone horizontal dual-pane matches iPad full opposite panel (6pt inset on all sides).
+        let phoneLeft = CGRect(x: 0, y: 0, width: 366, height: 280)
+        let phoneRight = CGRect(x: 367, y: 0, width: 367, height: 280)
         let phoneHorizontal = DrawingLoupeLayout.loupeFrame(
             sourcePanel: .upper,
-            upperFrame: CGRect(x: 0, y: 0, width: 366, height: 280),
-            lowerFrame: CGRect(x: 367, y: 0, width: 367, height: 280),
+            upperFrame: phoneLeft,
+            lowerFrame: phoneRight,
             dualAxis: .horizontal,
             deviceFamily: .phone
         )
-        #expect(phoneHorizontal.height == 162)
+        #expect(phoneHorizontal == phoneRight.insetBy(dx: DrawingLoupeLayout.horizontalInset, dy: DrawingLoupeLayout.horizontalInset))
+        #expect(phoneHorizontal == DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: phoneLeft,
+            lowerFrame: phoneRight,
+            dualAxis: .horizontal,
+            deviceFamily: .padOrDesktop
+        ))
     }
 
     // MARK: - 2.2x Zoomed Mapper Centering
@@ -808,7 +877,7 @@ struct DrawingLoupeGeometryTests {
         #expect(splitRecovered.upper.width == 420)
         #expect(splitRecovered.lower.maxY == 600)
 
-        // 6. Horizontal safe insets + nil frames fallback + degenerate container fail-closed.
+        // 6. Horizontal safe insets + stale flipped inset guard + nil frames fallback + degenerate container fail-closed.
         let insetRecovered = try #require(
             DrawingLoupeLayout.resolvedDualPanelFrames(
                 upperFrame: nil,
@@ -821,6 +890,37 @@ struct DrawingLoupeGeometryTests {
         )
         #expect(insetRecovered.upper.minX == 50)
         #expect(insetRecovered.lower.maxX == 810)
+
+        let stalePreFlipLeft = CGRect(x: 59, y: 0, width: 392, height: 320)
+        let stalePreFlipRight = CGRect(x: 452, y: 0, width: 392, height: 320)
+        let flippedLandscape = try #require(
+            DrawingLoupeLayout.resolvedDualPanelFrames(
+                upperFrame: stalePreFlipLeft,
+                lowerFrame: stalePreFlipRight,
+                containerBounds: CGRect(x: 0, y: 0, width: 844, height: 320),
+                dualAxis: .horizontal,
+                horizontalLeadingInset: 0,
+                horizontalTrailingInset: 59
+            )
+        )
+        #expect(flippedLandscape.upper.minX == 0)
+        #expect(flippedLandscape.lower.maxX == 785)
+        let flippedUpperDragLoupe = DrawingLoupeLayout.loupeFrame(
+            sourcePanel: .upper,
+            upperFrame: flippedLandscape.upper,
+            lowerFrame: flippedLandscape.lower,
+            dualAxis: .horizontal,
+            deviceFamily: .phone
+        )
+        #expect(flippedUpperDragLoupe.minX >= 6)
+        #expect(flippedUpperDragLoupe.maxX <= 844 - 59 - 6)
+        #expect(
+            flippedUpperDragLoupe == flippedLandscape.lower.insetBy(
+                dx: DrawingLoupeLayout.horizontalInset,
+                dy: DrawingLoupeLayout.horizontalInset
+            )
+        )
+
         #expect(
             DrawingLoupeLayout.resolvedDualPanelFrames(
                 upperFrame: nil,
