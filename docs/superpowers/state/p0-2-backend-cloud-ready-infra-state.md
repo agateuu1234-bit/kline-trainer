@@ -15,8 +15,8 @@
 - **Preserved Peer Worktree (Untouched)**: `/Users/maziming/orca/workspaces/Prj_Kline trainer/轨道B` on branch `fix/device-ux-appearance-bounce-continuity` (`b484a22e`, clean)
 - **Workflow Level**: **W3 — Full** (`workflow-routing` V1.1.1 — major architectural/cross-system redesign spanning DB schema, auth boundary, pluggable object storage, API hardening, and production orchestration)
 - **Review Tier**: **L3 — Flagship** (`review-routing` V1.8.2 — authentication, authorization, multi-tenant data isolation, DB migration `0007`, concurrency invariants, public API hardening)
-- **Current Stage**: `IMPLEMENTATION_SDD` (Plan Rev 4 approved by user; Subagent-driven execution of Tasks 1–8 active)
-- **Git / PR State**: Branch initialized cleanly at `origin/main`; no commits yet; no PR opened yet.
+- **Current Stage**: `PRE_PR_PASS_AWAITING_USER_PUSH` (Tasks 1–8 implemented and verified; L3 Pre-PR Review `PASS` at Round 7 on `f3cce55dad2ef41d58ab65dc6a4ff000a16ee6b0`; stopped before push/PR)
+- **Git / PR State**: 20 commits ahead of `origin/main@506f9c808968ea72548bd12a0af1e432b9475438` (`HEAD=f3cce55dad2ef41d58ab65dc6a4ff000a16ee6b0` before final state update); unpushed; no PR opened yet.
 - **Resource & Cost Budget**: **Zero new cash spend**; local Docker / local MinIO / local PostgreSQL 15.12 only; no cloud server purchase, no real domain setup, no paid API usage/overages, no production NAS mutation.
 
 ---
@@ -79,6 +79,11 @@
 - **User Decision**: Explicit approval (`批准采用subagent的方式执行`) of Implementation Plan Rev 4 (`docs/superpowers/plans/2026-12-13-p0-2-backend-cloud-ready-infra.md`).
 - **Authorized Scope**: Execute Tasks 1–8 via **Subagent-Driven Development** inside `p0-2-backend-cloud-ready-infra`, pass all verification gates, complete **L3 Independent Pre-PR Review** (`0 / 3 soft / 6 hard`), and **STOP** before `git push` / `gh pr create` for user final confirmation. Zero cash spend; `轨道B` untouched.
 
+### 2.8 Pre-PR Hard-Cap Extension Authorization (2026-12-13)
+
+- **User Decision**: Explicit approval (`a` — Option A) after Pre-PR Review Round 6 reached the automatic hard limit (`6/6`, `VERDICT: FAIL` on `c149cf73` solely for `DEPLOY_CLOUD.md` `mktemp` failure / CWD `.tsv` gating).
+- **Authorized Scope**: One-time `review-routing` §4 extension of `+2` substantive rounds (new hard limit `8`), scoped fixes strictly limited to `backend/DEPLOY_CLOUD.md`, `backend/tests/test_compose_deployment.py`, and `backend/scripts/verify_local_s3_e2e.py`, fresh verification on new `HEAD`, Round 7 independent re-review, durable state finalization, cleanup, and stop before `git push` / `gh pr create`.
+
 ---
 
 ## 3. AGC Snapshot & Sanitized Failure / Recovery Evidence
@@ -103,7 +108,7 @@
     - *Reviewer Strategy*: Reuse `kimi_k31_pro_max` (`kimi-code/k3.1-pro`, `max`, pool `kimi_code`) for targeted corrective verification of `M3-1` closure and regression check.
     - *Remaining Hard Budget After Round 4*: `2` rounds (`4 / 6`).
 - **Pre-PR Review (Tier L3 — Flagship)**:
-  - Soft Limit: `3` | Hard Limit: `6` | Consumed Substantive Rounds: `0` | Status: `NOT_STARTED` (blocked behind implementation & verification)
+  - Soft Limit: `3` | Authorized Allowed Rounds: `7` (automatically extended `4/6`, `5/6`, `6/6`; user-authorized `+2` hard-cap extension `6 -> 8` on 2026-12-13) | Hard Limit: `8` (`6` automatic + `2` user-authorized) | Consumed Substantive Rounds: `7` | Failed Invocations: `0` | Status: `PASS (Round 7 on HEAD f3cce55dad2ef41d58ab65dc6a4ff000a16ee6b0)`
 
 ### 4.1 Audit Log
 
@@ -206,13 +211,52 @@
 - **Verdict**: **`PASS`** (`0` Critical, `0` Major, `0` Minor, `0` Suggestion).
 - **Resolution Summary**: `M3-1` verified **CLOSED** via exhaustive `grep` of `TestClient`/`lifespan` across `backend/tests/`; zero regressions across Tasks 1–8 and Option B boundaries (`7` authorized `ios/Contracts/` files intact). Total gate budget consumed: `4 / 4 allowed / 6 hard`, failed invocations: `1`.
 
+#### Pre-PR Review — Rounds 1–6 (`FAIL`) & Round 7 (`PASS`)
+- **Stage / Tier**: `Pre-PR Review` / `L3 — Flagship`
+- **Reviewer**: `codex_sol_high` (`omp` / `openai-codex/gpt-6.2-sol` / effort `high`, read-only tools `glob`/`grep`/`read`, `0` failed calls across all 7 rounds).
+- **Progression**:
+  - **Round 1 (`8937a24e`, `1/3/6`)**: `FAIL` (`1` Critical, `4` Majors) -> fixed in `24e7a82b` & `6ee80203` (Caddy mandatory `CADDY_SITE_ADDRESS`, `127.0.0.1` compose binding, presign TTL drift re-clamp, auth header hardening, P15 `public.` schema qualification).
+  - **Round 2 (`6ee80203`, `2/3/6`)**: `FAIL` (`0` Critical, `4` Majors, `1` Minor) -> fixed in `4fdd35da` (P10 `user_training_sets` cleanup, `generate_rebuild_sql.py` AST `EXCEPT ALL`, blank `DATABASE_URL` fail-closed, `exp` `OverflowError`, `DEPLOY_CLOUD.md` cutover paths).
+  - **Round 3 (`4fdd35da`, `3/3/6`)**: `FAIL` (`0` Critical, `4` Majors, `1` Minor) -> fixed in `51031e56` (P8 dual-table snapshot `SMOKE_8COL_INVARIANT_OK` + `SMOKE_UTS_INVARIANT_OK`, `DEPLOY_CLOUD.md` `EMPTY_CATALOG` / Path A-B cutover, `_rel_label_or_none` alias reject).
+  - **Round 4 (`51031e56`, `4/4/6`, auto-extended)**: `FAIL` (`0` Critical, `2` Majors, `1` Minor in `DEPLOY_CLOUD.md`) -> fixed in `953ff5a0` (`compose exec` catalog export replacing host `asyncpg`, `AUDIT_MODE=checksum` + `SOURCE_ZIP_DIR`, live unpublished-`db` check).
+  - **Round 5 (`953ff5a0`, `5/5/6`, auto-extended)**: `FAIL` (`0` Critical, `1` Major, `1` Minor in `DEPLOY_CLOUD.md`) -> fixed in `c149cf73` (atomic temp export + `REPEATABLE READ READ ONLY` + `END_OF_CATALOG` integrity footer + `ADMIN_S3_*` separate export note).
+  - **Round 6 (`c149cf73`, `6/6/6`, hard automatic limit)**: `FAIL` (`0` Critical, `1` Major, `1` Minor in `DEPLOY_CLOUD.md`: empty `mktemp` `.tsv` CWD fallback without `set -e` + failed-publication tests) -> stopped as `BLOCKED`; user authorized Option A (`+2` rounds, hard limit `6 -> 8`); fixed in `f3cce55d` (private `mktemp -d` + `unset CATALOG_DIR CATALOG_FILE` + `${CATALOG_FILE:?...}` shell gate + `bash` no-`-e` failed-publication unit & live `psql SELECT 1/0` E2E tests).
+  - **Round 7 (`f3cce55dad2ef41d58ab65dc6a4ff000a16ee6b0`, `7/7/8`, user-extended)**: **`PASS`** (`0` Critical, `0` Major, `2` non-blocking Minors, `0` INSUFFICIENT). Runtime observed: `openai-codex/gpt-6.2-sol`, tools `['grep', 'read']`, exit `0`, stderr empty. Raw temporary `/tmp/omp-*p0-2*` captures deleted after audit.
+
 ---
 
-## 5. Deliverables & Next Action
+## 5. Deliverables, Verification Matrix & Next Action
 
-- **Current Deliverables (Implementation Phase — SDD Tasks 1–8 Active)**:
-  - `docs/superpowers/specs/2026-12-12-p0-2-backend-cloud-ready-infra-design.md` (formal W3 Design Spec — Rev 3, L3 Spec Review `PASS`, User Approved)
-  - `docs/superpowers/plans/2026-12-13-p0-2-backend-cloud-ready-infra.md` (formal W3 Implementation Plan — Rev 4, L3 Plan Review `PASS`, User Approved)
-  - `docs/superpowers/state/p0-2-backend-cloud-ready-infra-state.md` (this durable state record)
-  - `.agc/tasks/p0-2-backend-cloud-ready-infra.json` (local untracked AGC state snapshot)
-- **Next Action**: Execute Tasks 1–8 via `subagent-driven-development`, run all local verification gates (`pytest`, PG `15.12`, MinIO `local-s3`, Swift, `quality-check.sh`), run L3 Independent Pre-PR Review, and STOP before `git push` / PR creation.
+- **Commits Ahead of `origin/main@506f9c80` (20 commits before this final state commit)**:
+  - `02b1b3da` docs(p0-2): record approved spec, plan, and state baseline
+  - `c604883c` chore(deps): pin apscheduler, boto3, and PyJWT for API and scheduler runtime
+  - `b5b84389` feat(schema): add 0007 multi-tenant user_training_sets migration, 5-table catalog, P15 guards, and v1.20 M0.1 sync
+  - `299c930e` feat(lease,scheduler): add multi-tenant sparse lease state machine and dual-mode B4 scheduler
+  - `9d76c358` feat(storage): add pluggable Local and S3Compatible StorageProvider (Task 4)
+  - `b0b252de` fix(storage): isolate S3 botocore session from ambient AWS_PROFILE and config files
+  - `ee270761` feat(backend): add fail-closed startup config, PyJWT validation, and TenantIdentity boundary
+  - `d4720032` feat(api): harden public routes, bounded rate limiter, probes, and OpenAPI 1.5 (Task 6)
+  - `8736d29c` fix(api): guard non-ASCII count param, fold duplicate XFF headers, and polish routes/lifespan
+  - `ef24e991` feat(backend): add prod compose, Caddy proxy, env scanner, and cloud guide (Task 7)
+  - `a707ea87` fix(backend): fix DEPLOY_CLOUD f-string syntax, scrub compose test env, and remove grep from minio healthcheck
+  - `f31032e9` test(backend): add offline loopback S3 E2E and live Docker local-s3 MinIO E2E runner (Task 8)
+  - `8937a24e` test(backend): verify <300s lease remainder clamp and explicit rate_limiter override (Fix Round 1)
+  - `24e7a82b` fix(backend,sql): harden download presign TTL drift, JWT/auth headers, and P15 public schema qualification
+  - `6ee80203` fix(p0-2): harden Caddy HTTPS-only, local compose loopback/tenant, DEPLOY_CLOUD IAM, and 0007 runbook sync
+  - `4fdd35da` fix(p0-2): harden 0007 NAS runbooks, P15 AST guards, blank DATABASE_URL, DEPLOY_CLOUD cutover, and exp OverflowError
+  - `51031e56` fix(ops,sql): harden P8 dual-table snapshot, cloud cutover ordering, and SQL alias guard
+  - `953ff5a0` fix(ops,tests): make DEPLOY_CLOUD §3.2 host-safe via compose exec + checksum audit and verify against unpublished db
+  - `c149cf73` fix(p0-2): atomic catalog export with integrity footer in deploy audit
+  - `f3cce55d` fix(p0-2): use private mktemp dir and export-success gate for deploy audit
+- **Final Verification Matrix**:
+  - **Fresh on `HEAD=f3cce55dad2ef41d58ab65dc6a4ff000a16ee6b0`**:
+    - `/tmp/p0-2-venv-test/bin/pytest backend/tests/ -q -rs`: `1288 passed, 29 skipped, 1 warning in 128.08s` (all 29 skips strictly Linux `flock/dash//proc` in `backend/tests/test_nas_expose_watchdog_flock.py`).
+    - `/tmp/p0-2-venv-full/bin/python backend/scripts/verify_local_s3_e2e.py`: Exit `0` (`ALL LIVE LOCAL-S3 MINIO E2E CHECKS PASSED`, including live Caddy HTTP `308`/HTTPS/`429` XFF, unpublished-`db` §3.2 atomic export `AUDITED_ROWS=2`, failed `mktemp` & live `psql SELECT 1/0` failed-publication abort, `TRUNCATED_CATALOG`, corrupt-ZIP, missing-object).
+    - `QUALITY_VENV="/Users/maziming/orca/workspaces/Prj_Kline trainer/CI/.venv" ./scripts/quality-check.sh --incremental --python --shell`: Exit `0` (`blocking=15 advisory=546 pre_existing=419 fp_filtered=0`).
+    - Boundary audit: `73` changed files total vs `origin/main@506f9c80`; `ios/` & `.github/scripts/` strictly the 7 authorized `ios/Contracts/` files; `轨道B` untouched/clean; zero leftover Docker test containers.
+  - **Unchanged Verified Baselines**:
+    - Linux Docker zero-skip proof (`4fdd35da`, `python:3.11-slim`): `pytest backend/tests/test_nas_expose_watchdog_flock.py -q -rs` -> `31 passed, 0 skipped` in `342.76s`.
+    - Swift Contracts (`4fdd35da`): `swift test --package-path ios/Contracts` -> `2649 tests in 315 suites passed` in `11.341s`.
+    - Live Pilot PG + Compose E2E (`51031e56`): `pytest backend/tests/pilot_pg_integration.py backend/tests/publish_compose_e2e.py -q -rs` -> `11 passed` in `41.03s`.
+    - SQL migration rehearsals (`51031e56`): `0007/rehearse.sh` -> 44/44 PASS (`full`); `0006/rehearse.sh` -> 68/68 PASS (`full`).
+- **Next Action**: Branch `feat/p0-2-backend-cloud-ready-infra` is verified and L3 Pre-PR `PASS`; awaiting explicit user instruction before `git push` / `gh pr create`.
