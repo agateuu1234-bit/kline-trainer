@@ -73,15 +73,26 @@
 
 - **运行期表现**：若因人工误删桶对象导致 DB 目录存在而 S3 缺失对应 Key，客户端在跟随 `307`（或请求 `mode=json` 中的 `download_url`）向 S3 拉包时会收到 `404 NoSuchKey`（或在 AWS S3 上因按 §2.1 省略 `s3:ListBucket` 而返回 `403 AccessDenied`）且不会调用 `/confirm`；该租约将在到期后由 `scheduler`（`SCHEDULER_MODE=reclaim_only`）自动回收。
 - **离线对账与清理步骤**（使用具备 `s3:ListBucket`〔桶级，建议配合 `s3:prefix` 条件〕+ `s3:GetObject`〔对象前缀级；在 AWS S3 IAM 中 `s3:GetObject` 同时覆盖 `GET` 与 `HEAD` / `HeadObject` API 操作；若缺少 `s3:ListBucket`，对不存在对象的 `HeadObject` 会返回 `403` 而非 `404`〕的**离线运维凭证**，非 API 只读 Key）：
-  1. 导出数据库中所有有效目录行：`SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;`
-  2. 逐条核对 `<S3_KEY_PREFIX><file_path>` 是否存在于私有桶（与运行时 `validate_relative_file_path` + `_normalize_key_prefix` 语义一致；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
+  > **模式选择与切库门禁要求**：`AUDIT_MODE` 默认为 `"checksum"`，**路径 A / 路径 B 切换门禁必须使用 `AUDIT_MODE=checksum`**（本地源 `.zip` 可用时必须同时传入 `SOURCE_ZIP_DIR`，同时校验远端对象存在性、非空字节数、CRC32 与数据库 `content_hash` 一致性，以及与本地源 `.zip` 的精确字节数与 SHA-256 一致性）；`AUDIT_MODE=head` 仅用于日常快速存在性巡检（仅调用 `HeadObject` 校验存在与 `ContentLength > 0`），不得替代切库完整性门禁。因模板内置 `db` 服务仅位于 `internal` 网络且零宿主端口暴露，宿主机脚本**禁止**尝试直连 PostgreSQL 网络端口，必须先通过 `compose exec -T` 导出目录清单再在宿主机执行离线对账。
+  1. 从模板内置 `db` 容器内导出所有有效目录行（`id|file_path|content_hash`）到宿主机临时文件 `CATALOG_FILE`（需已加载 `backend/.env` 中的 `POSTGRES_USER` 与 `POSTGRES_DB`）：
      ```bash
-     python3 -c '
-     import asyncio, asyncpg, boto3, os, re
+     CATALOG_FILE="$(mktemp)"
+     trap 'rm -f "$CATALOG_FILE"' EXIT
+     docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
+       psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+       -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" > "$CATALOG_FILE"
+     ```
+  2. 在宿主机运行只读 S3 对账脚本读取 `CATALOG_FILE`（纯 `boto3` + Python 标准库，零 `asyncpg` 且零宿主机 DB 网络连接；严格校验 `id`、`validate_relative_file_path`、`content_hash` 与 `_normalize_key_prefix` 语义，空目录立即 fail-closed；遇到 `403`、`5xx`、传输或未知异常立即中止，绝不混入 `MISSING_OBJECTS`）：
+     ```bash
+     # 切库门禁必须使用 AUDIT_MODE=checksum（有本地源 .zip 时同时传入 SOURCE_ZIP_DIR=/path/to/training-sets）
+     CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE="${AUDIT_MODE:-checksum}" SOURCE_ZIP_DIR="${SOURCE_ZIP_DIR:-}" python3 -c '
+     import boto3, hashlib, os, re, zlib
+     from pathlib import Path
      from botocore.config import Config
      from botocore.exceptions import BotoCoreError, ClientError
 
      REL_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip", re.ASCII)
+     CRC32_HEX_RE = re.compile(r"[0-9a-f]{8}", re.ASCII)
 
      def normalize_key_prefix(raw: str) -> str:
          if "\x00" in raw or "\\" in raw:
@@ -96,14 +107,56 @@
              raise SystemExit(f"INVALID file_path in catalog: {fp!r}")
          return fp
 
-     async def audit():
-         conn = await asyncpg.connect(os.environ["DATABASE_URL"])
-         try:
-             rows = await conn.fetch("SELECT id, file_path FROM public.training_sets ORDER BY id")
-         finally:
-             await conn.close()
-         if not rows:
+     def validate_crc32_hex(val: str) -> str:
+         if not isinstance(val, str) or CRC32_HEX_RE.fullmatch(val) is None:
+             raise SystemExit(f"INVALID content_hash in catalog: {val!r}")
+         return val
+
+     def load_catalog(path: Path) -> list[tuple[int, str, str]]:
+         if not path.is_file():
+             raise SystemExit(f"INVALID CATALOG_FILE: {path}")
+         lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+         if not lines:
              raise SystemExit("EMPTY_CATALOG: public.training_sets has 0 rows; run §3.2 audit after Catalog-Second import")
+         rows: list[tuple[int, str, str]] = []
+         for ln in lines:
+             parts = ln.split("|")
+             if len(parts) != 3:
+                 raise SystemExit(f"MALFORMED_CATALOG_LINE: {ln!r}")
+             raw_id, raw_fp, raw_hash = parts
+             if not raw_id.isascii() or not raw_id.isdigit():
+                 raise SystemExit(f"INVALID catalog id: {raw_id!r}")
+             row_id = int(raw_id, 10)
+             if row_id <= 0:
+                 raise SystemExit(f"INVALID catalog id (must be > 0): {row_id!r}")
+             rows.append((row_id, validate_relative_file_path(raw_fp), validate_crc32_hex(raw_hash)))
+         return rows
+
+     def hash_local_file(src_path: Path) -> tuple[int, str]:
+         sha = hashlib.sha256()
+         total = 0
+         with src_path.open("rb") as fh:
+             while True:
+                 chunk = fh.read(65536)
+                 if not chunk:
+                     break
+                 sha.update(chunk)
+                 total += len(chunk)
+         return total, sha.hexdigest()
+
+     def audit() -> None:
+         audit_mode = os.environ.get("AUDIT_MODE", "checksum").strip().lower()
+         if audit_mode not in ("checksum", "head"):
+             raise SystemExit(f"INVALID AUDIT_MODE: {audit_mode!r} (expected checksum or head)")
+
+         source_dir_raw = os.environ.get("SOURCE_ZIP_DIR", "").strip()
+         source_dir: Path | None = None
+         if audit_mode == "checksum" and source_dir_raw:
+             source_dir = Path(source_dir_raw)
+             if not source_dir.is_dir():
+                 raise SystemExit(f"INVALID SOURCE_ZIP_DIR: {source_dir}")
+
+         rows = load_catalog(Path(os.environ["CATALOG_FILE"]))
          s3 = boto3.client(
              "s3",
              endpoint_url=os.environ["S3_ENDPOINT_URL"],
@@ -119,26 +172,87 @@
          )
          prefix = normalize_key_prefix(os.environ.get("S3_KEY_PREFIX", ""))
          bucket = os.environ["S3_BUCKET"]
-         missing = []
-         for r in rows:
-             row_id = r["id"]
-             fp = validate_relative_file_path(r["file_path"])
+         missing: list[tuple[int, str]] = []
+         mismatches: list[tuple[int, str, str]] = []
+
+         for row_id, fp, want_crc32 in rows:
              key = f"{prefix}{fp}"
+             if audit_mode == "head":
+                 try:
+                     head = s3.head_object(Bucket=bucket, Key=key)
+                 except ClientError as exc:
+                     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                     code = str(exc.response.get("Error", {}).get("Code", ""))
+                     if status == 404 or code in ("404", "NoSuchKey", "NotFound"):
+                         missing.append((row_id, key))
+                         continue
+                     raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: status={status} code={code}") from exc
+                 except (BotoCoreError, Exception) as exc:
+                     raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: {type(exc).__name__}: {exc}") from exc
+                 content_len = int(head.get("ContentLength") or 0)
+                 if content_len <= 0:
+                     mismatches.append((row_id, key, f"empty_object:content_length={content_len}"))
+                 continue
+
              try:
-                 s3.head_object(Bucket=bucket, Key=key)
+                 resp = s3.get_object(Bucket=bucket, Key=key)
+                 body = resp["Body"]
+                 crc = 0
+                 sha = hashlib.sha256()
+                 total_bytes = 0
+                 try:
+                     if hasattr(body, "iter_chunks"):
+                         for chunk in body.iter_chunks(chunk_size=65536):
+                             if not chunk:
+                                 continue
+                             crc = zlib.crc32(chunk, crc)
+                             sha.update(chunk)
+                             total_bytes += len(chunk)
+                     else:
+                         while True:
+                             chunk = body.read(65536)
+                             if not chunk:
+                                 break
+                             crc = zlib.crc32(chunk, crc)
+                             sha.update(chunk)
+                             total_bytes += len(chunk)
+                 finally:
+                     if hasattr(body, "close"):
+                         body.close()
              except ClientError as exc:
                  status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
                  code = str(exc.response.get("Error", {}).get("Code", ""))
                  if status == 404 or code in ("404", "NoSuchKey", "NotFound"):
                      missing.append((row_id, key))
-                 else:
-                     raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: status={status} code={code}") from exc
+                     continue
+                 raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: status={status} code={code}") from exc
              except (BotoCoreError, Exception) as exc:
                  raise SystemExit(f"AUDIT ABORTED id={row_id} key={key}: {type(exc).__name__}: {exc}") from exc
+
+             got_crc32 = f"{crc & 0xffffffff:08x}"
+             got_sha256 = sha.hexdigest()
+             if total_bytes <= 0:
+                 mismatches.append((row_id, key, f"empty_object:bytes={total_bytes}"))
+             if got_crc32 != want_crc32:
+                 mismatches.append((row_id, key, f"crc32_mismatch:got={got_crc32}:want={want_crc32}"))
+             if source_dir is not None:
+                 src_path = source_dir / fp
+                 if src_path.is_symlink() or not src_path.is_file():
+                     mismatches.append((row_id, key, f"source_missing_or_not_regular:{src_path}"))
+                 else:
+                     src_bytes, src_sha256 = hash_local_file(src_path)
+                     if total_bytes != src_bytes or got_sha256 != src_sha256:
+                         mismatches.append(
+                             (row_id, key, f"source_mismatch:s3_bytes={total_bytes}:src_bytes={src_bytes}:s3_sha256={got_sha256}:src_sha256={src_sha256}")
+                         )
+
          print(f"AUDITED_ROWS={len(rows)}")
          print("MISSING_OBJECTS:", missing)
+         print("CHECKSUM_MISMATCHES:", mismatches)
+         if missing or mismatches:
+             raise SystemExit(f"AUDIT FAILED: missing={len(missing)} mismatches={len(mismatches)}")
 
-     asyncio.run(audit())
+     audit()
      '
      ```
   3. 对确认已永久丢失且无法补传的孤立行，先检查 `public.user_training_sets`（受 `ON DELETE RESTRICT` 外键保护）并补传原 `.zip`（首选）或按停机维护流程清理关联租约行后再移除孤立目录行。
@@ -245,7 +359,15 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
    docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
    ```
 4. **Object-First 上传与导入前清单核验**：上传待发布 `.zip` 至私有桶 `<S3_KEY_PREFIX><file_path>`，并针对**待导入清单中的每个对象键**核验对象存在性、`ContentLength` 与校验和（严禁在空表状态执行第 3.2 节脚本替代导入前核验）。
-5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，再运行第 3.2 节对账脚本确认已落库目录行数 `> 0`（输出 `AUDITED_ROWS=<N>`）且与 S3 私有桶零缺包（`MISSING_OBJECTS: []`）。
+5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，先从内置 `db` 容器导出目录清单到 `CATALOG_FILE`：
+   ```bash
+   CATALOG_FILE="$(mktemp)"
+   trap 'rm -f "$CATALOG_FILE"' EXIT
+   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
+     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" > "$CATALOG_FILE"
+   ```
+   随后在宿主机带上 `CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地源目录>` 运行第 3.2 节对账脚本，确认已落库目录行数 `> 0`（输出 `AUDITED_ROWS=<N>`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
 6. **启动 `api`、`scheduler`、`caddy` 并验收**：
    - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本。
@@ -275,8 +397,16 @@ P0-2 采用**无双写受控单次切换**（Single Source of Truth：`public.us
    docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
    docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT DISTINCT user_id FROM public.user_training_sets ORDER BY user_id;"
    ```
-   - 立即确认 `SELECT DISTINCT user_id FROM public.user_training_sets;` 结果与 `${LEGACY_TENANT}` 一致（无误落入 `anonymous_default` 或其他意外租户行）。
-7. **全量校验对象存储一致性（Object-First）**：将既有 `.zip` 训练包上传至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`，并运行第 3.2 节对账脚本确认 `AUDITED_ROWS=<N>`（`> 0`）且 `MISSING_OBJECTS: []`。
+   - 立即核验 `SELECT DISTINCT user_id FROM public.user_training_sets ORDER BY user_id;` 输出：仅允许 **0 行（当旧库所有行均为 `unsent` 时属正常——`0007` 有意既不回填 `unsent` 行也不写入租户占位行）** 或 **仅 `${LEGACY_TENANT}` 一行**；若出现任何其他 `user_id`（例如误落入 `anonymous_default` 或其他意外租户行），必须**立即中止迁移**。
+7. **全量上传与校验对象存储一致性（Object-First）**：将既有 NAS `.zip` 训练包上传至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`，先从内置 `db` 容器导出目录清单到 `CATALOG_FILE`：
+   ```bash
+   CATALOG_FILE="$(mktemp)"
+   trap 'rm -f "$CATALOG_FILE"' EXIT
+   docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db \
+     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -AtF '|' \
+     -c "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" > "$CATALOG_FILE"
+   ```
+   随后在宿主机带上 `CATALOG_FILE="$CATALOG_FILE" AUDIT_MODE=checksum SOURCE_ZIP_DIR=<本地导出的 training-sets 目录>` 运行第 3.2 节对账脚本，逐包核验远端对象存在性、精确字节大小、SHA-256（对照本地源 `.zip`）与 CRC32（对照目录 `content_hash`），确认输出 `AUDITED_ROWS=<N>`（`> 0`）、`MISSING_OBJECTS: []` 且 `CHECKSUM_MISMATCHES: []`。
 8. **启动 `api`、`scheduler`、`caddy` 并验收**：
    - 启动服务：`docker compose -f backend/docker-compose.prod.yml up -d api scheduler caddy`；
    - 验证 `GET /healthz`（`200`）、`GET /readyz`（`200` 且 `"storage": "s3_configured"`）以及第 4 节独立 S3 冒烟脚本；

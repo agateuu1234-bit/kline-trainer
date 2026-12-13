@@ -21,9 +21,13 @@ import asyncio
 import hashlib
 import io
 import math
+import os
+import re
 import socket
 import subprocess
+import sys
 import tempfile
+import textwrap
 import time
 import zipfile
 import zlib
@@ -43,6 +47,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_DIR = REPO_ROOT / "backend"
 PROD_COMPOSE_PATH = BACKEND_DIR / "docker-compose.prod.yml"
 SCHEMA_SQL_PATH = BACKEND_DIR / "sql" / "schema.sql"
+DEPLOY_CLOUD_PATH = BACKEND_DIR / "DEPLOY_CLOUD.md"
 
 _JWT_SECRET = "p0-2-live-minio-e2e-jwt-secret-key-32bytes-minimum"
 _MINIO_ADMIN_USER = "minioadmin"
@@ -321,10 +326,11 @@ def _assert_iam_boundaries(minio_endpoint: str, uploaded_key: str) -> None:
 def _write_isolated_compose_files(
     tmp_dir: Path,
     *,
-    db_port: int,
-    api_port: int,
+    db_port: int | None,
+    api_port: int | None,
     minio_port: int,
     minio_console_port: int,
+    publish_db_and_api: bool = True,
 ) -> tuple[Path, Path]:
     env_file = tmp_dir / "local-s3.env"
     env_file.write_text(
@@ -356,11 +362,11 @@ def _write_isolated_compose_files(
         encoding="utf-8",
     )
 
-    override_yml = tmp_dir / "override.yml"
-    override_yml.write_text(
-        "\n".join(
+    override_lines = ["services:"]
+    if publish_db_and_api:
+        assert db_port is not None and api_port is not None
+        override_lines.extend(
             [
-                "services:",
                 "  db:",
                 "    ports: !override",
                 f'      - "127.0.0.1:{db_port}:5432"',
@@ -377,15 +383,19 @@ def _write_isolated_compose_files(
                 "    networks: !override",
                 "      - public",
                 "      - internal",
-                "  minio:",
-                "    ports: !override",
-                f'      - "127.0.0.1:{minio_port}:9000"',
-                f'      - "127.0.0.1:{minio_console_port}:9001"',
             ]
         )
-        + "\n",
-        encoding="utf-8",
+    override_lines.extend(
+        [
+            "  minio:",
+            "    ports: !override",
+            f'      - "127.0.0.1:{minio_port}:9000"',
+            f'      - "127.0.0.1:{minio_console_port}:9001"',
+        ]
     )
+
+    override_yml = tmp_dir / "override.yml"
+    override_yml.write_text("\n".join(override_lines) + "\n", encoding="utf-8")
     return env_file, override_yml
 
 
@@ -854,6 +864,232 @@ def _verify_minio_stopped_readyz_and_download_failure(
         _log(f"Verified download fails cleanly when MinIO is stopped: {type(exc).__name__}")
 
 
+def _extract_deploy_cloud_sec32_audit_script() -> str:
+    text = DEPLOY_CLOUD_PATH.read_text(encoding="utf-8")
+    sec32 = re.search(r"### 3\.2 [\s\S]*?(?=\n---|\n## 4\.)", text)
+    assert sec32 is not None, "DEPLOY_CLOUD.md missing §3.2 section"
+    snippet_m = re.search(r"python3 -c '\n(.*?)\n[ \t]*'", sec32.group(0), re.DOTALL)
+    assert snippet_m is not None, "DEPLOY_CLOUD.md §3.2 missing inline python3 audit script"
+    audit_src = textwrap.dedent(snippet_m.group(1))
+    assert "asyncpg" not in audit_src, "§3.2 host audit script must not import asyncpg"
+    assert "DATABASE_URL" not in audit_src, "§3.2 host audit script must not reference DATABASE_URL"
+    return audit_src
+
+
+def _verify_deploy_cloud_audit_without_published_db() -> None:
+    """Verify DEPLOY_CLOUD.md §3.2 export + checksum audit against bundled db with ZERO published ports."""
+    minio_port = _free_local_port()
+    minio_console_port = _free_local_port()
+    proj_name = f"kline-s3-noport-audit-{uuid4().hex[:8]}"
+    minio_endpoint = f"http://127.0.0.1:{minio_port}"
+    audit_src = _extract_deploy_cloud_sec32_audit_script()
+
+    with tempfile.TemporaryDirectory(prefix="kline-noport-audit-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        env_file, override_yml = _write_isolated_compose_files(
+            tmp_dir,
+            db_port=None,
+            api_port=None,
+            minio_port=minio_port,
+            minio_console_port=minio_console_port,
+            publish_db_and_api=False,
+        )
+        compose_cmd = [
+            "docker", "compose", "-p", proj_name, "--env-file", str(env_file),
+            "-f", str(PROD_COMPOSE_PATH), "-f", str(override_yml), "--profile", "local-s3",
+        ]
+
+        try:
+            _log(
+                f"Starting unpublished-db + MinIO audit stack (project={proj_name}, minio={minio_endpoint})"
+            )
+            subprocess.run([*compose_cmd, "up", "-d", "--wait", "db", "minio"], check=True)
+
+            db_cid = subprocess.check_output([*compose_cmd, "ps", "-q", "db"], text=True).strip()
+            assert db_cid, "Bundled db container ID not found"
+            db_ports = subprocess.check_output(["docker", "port", db_cid], text=True).strip()
+            assert db_ports == "", (
+                f"Expected bundled db to publish zero host ports, got: {db_ports!r}"
+            )
+            _log(f"Verified bundled db container {db_cid[:12]} exposes zero host ports")
+
+            subprocess.run(
+                [
+                    *compose_cmd,
+                    "exec",
+                    "-T",
+                    "db",
+                    "psql",
+                    "-U",
+                    "kline_s3_user",
+                    "-d",
+                    "kline_s3_db",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                ],
+                input=SCHEMA_SQL_PATH.read_text(encoding="utf-8"),
+                text=True,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
+            minio_cid = subprocess.check_output(
+                [*compose_cmd, "ps", "-q", "minio"], text=True
+            ).strip()
+            assert minio_cid, "MinIO container ID not found"
+            _setup_minio_iam_ro_user(minio_cid)
+
+            source_zip_dir = tmp_dir / "source-zips"
+            source_zip_dir.mkdir()
+            file1 = "600519_1756656000.zip"
+            file2 = "000001_1756659600.zip"
+            zip1_bytes, zip1_crc32, _ = _make_zip_bytes("audit1.sqlite", b"noport-audit-payload-1")
+            zip2_bytes, zip2_crc32, _ = _make_zip_bytes("audit2.sqlite", b"noport-audit-payload-2")
+            corrupt_bytes, _, _ = _make_zip_bytes("audit2.sqlite", b"noport-audit-CORRUPTED-2")
+            (source_zip_dir / file1).write_bytes(zip1_bytes)
+            (source_zip_dir / file2).write_bytes(zip2_bytes)
+            key1 = f"{_KEY_PREFIX}{file1}"
+            key2 = f"{_KEY_PREFIX}{file2}"
+
+            admin_s3 = _build_s3_client(minio_endpoint, _MINIO_ADMIN_USER, _MINIO_ADMIN_PASS)
+            admin_s3.put_object(Bucket=_BUCKET, Key=key1, Body=zip1_bytes, ContentType="application/zip")
+            admin_s3.put_object(Bucket=_BUCKET, Key=key2, Body=zip2_bytes, ContentType="application/zip")
+
+            seed_sql = (
+                "INSERT INTO public.training_sets "
+                "(stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash) "
+                "VALUES "
+                f"('600519', '贵州茅台', 1756656000, 1756659600, 3, '{file1}', '{zip1_crc32}'), "
+                f"('000001', '平安银行', 1756659600, 1756663200, 3, '{file2}', '{zip2_crc32}');\n"
+            )
+            subprocess.run(
+                [
+                    *compose_cmd,
+                    "exec",
+                    "-T",
+                    "-e",
+                    "PGOPTIONS=-c search_path=public",
+                    "db",
+                    "psql",
+                    "-U",
+                    "kline_s3_user",
+                    "-d",
+                    "kline_s3_db",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                ],
+                input=seed_sql,
+                text=True,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
+            catalog_file = tmp_dir / "catalog.psv"
+            export_proc = subprocess.run(
+                [
+                    *compose_cmd,
+                    "exec",
+                    "-T",
+                    "-e",
+                    "PGOPTIONS=-c search_path=public",
+                    "db",
+                    "psql",
+                    "-U",
+                    "kline_s3_user",
+                    "-d",
+                    "kline_s3_db",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-AtF",
+                    "|",
+                    "-c",
+                    "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            catalog_file.write_text(export_proc.stdout, encoding="utf-8")
+            exported_lines = [ln for ln in export_proc.stdout.splitlines() if ln.strip()]
+            assert len(exported_lines) == 2, (
+                f"Expected 2 exported catalog rows, got: {exported_lines!r}"
+            )
+
+            audit_env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+            audit_env.update(
+                {
+                    "CATALOG_FILE": str(catalog_file),
+                    "S3_ENDPOINT_URL": minio_endpoint,
+                    "S3_REGION": "us-east-1",
+                    "ADMIN_S3_ACCESS_KEY_ID": _MINIO_ADMIN_USER,
+                    "ADMIN_S3_SECRET_ACCESS_KEY": _MINIO_ADMIN_PASS,
+                    "S3_ADDRESSING_STYLE": "path",
+                    "S3_KEY_PREFIX": _KEY_PREFIX,
+                    "S3_BUCKET": _BUCKET,
+                    "AUDIT_MODE": "checksum",
+                    "SOURCE_ZIP_DIR": str(source_zip_dir),
+                }
+            )
+
+            pass_proc = subprocess.run(
+                [sys.executable, "-c", audit_src],
+                env=audit_env,
+                capture_output=True,
+                text=True,
+            )
+            assert pass_proc.returncode == 0, (
+                f"Expected §3.2 host audit to pass without DATABASE_URL; rc={pass_proc.returncode}\n"
+                f"stdout={pass_proc.stdout}\nstderr={pass_proc.stderr}"
+            )
+            assert "AUDITED_ROWS=2" in pass_proc.stdout
+            assert "MISSING_OBJECTS: []" in pass_proc.stdout
+            assert "CHECKSUM_MISMATCHES: []" in pass_proc.stdout
+            _log(
+                "Verified §3.2 host audit PASSES (AUDITED_ROWS=2) against unpublished db with DATABASE_URL unset"
+            )
+
+            admin_s3.put_object(
+                Bucket=_BUCKET, Key=key2, Body=corrupt_bytes, ContentType="application/zip"
+            )
+            corrupt_proc = subprocess.run(
+                [sys.executable, "-c", audit_src],
+                env=audit_env,
+                capture_output=True,
+                text=True,
+            )
+            assert corrupt_proc.returncode != 0, (
+                f"Expected §3.2 host audit to fail closed on corrupted ZIP at {key2}, got rc=0:\n"
+                f"{corrupt_proc.stdout}"
+            )
+            assert "AUDITED_ROWS=2" in corrupt_proc.stdout
+            assert "MISSING_OBJECTS: []" in corrupt_proc.stdout
+            assert key2 in corrupt_proc.stdout and "CHECKSUM_MISMATCHES:" in corrupt_proc.stdout
+            assert "AUDIT FAILED" in corrupt_proc.stderr
+            _log(f"Verified §3.2 host audit FAILS CLOSED on corrupted ZIP at {key2}")
+
+            admin_s3.delete_object(Bucket=_BUCKET, Key=key2)
+            missing_proc = subprocess.run(
+                [sys.executable, "-c", audit_src],
+                env=audit_env,
+                capture_output=True,
+                text=True,
+            )
+            assert missing_proc.returncode != 0, (
+                f"Expected §3.2 host audit to fail closed on missing key {key2}, got rc=0:\n"
+                f"{missing_proc.stdout}"
+            )
+            assert "AUDITED_ROWS=2" in missing_proc.stdout
+            assert key2 in missing_proc.stdout and "MISSING_OBJECTS:" in missing_proc.stdout
+            assert "AUDIT FAILED" in missing_proc.stderr
+            _log(f"Verified §3.2 host audit FAILS CLOSED on missing object {key2}")
+        finally:
+            _log(f"Tearing down unpublished-db audit stack (project={proj_name})")
+            subprocess.run(
+                [*compose_cmd, "down", "-v", "--rmi", "local", "--remove-orphans"],
+                check=False,
+            )
+
+
 def run_e2e() -> None:
     db_port = _free_local_port()
     api_port = _free_local_port()
@@ -950,13 +1186,15 @@ def run_e2e() -> None:
             subprocess.run([*compose_cmd, "restart", "api"], check=True)
             _wait_for_http_ready(api_base_url)
             _verify_minio_stopped_readyz_and_download_failure(compose_cmd, api_base_url)
-            _log("ALL LIVE LOCAL-S3 MINIO E2E CHECKS PASSED")
         finally:
             _log(f"Tearing down compose stack (project={proj_name})")
             subprocess.run(
                 [*compose_cmd, "down", "-v", "--rmi", "local", "--remove-orphans"],
                 check=False,
             )
+
+    _verify_deploy_cloud_audit_without_published_db()
+    _log("ALL LIVE LOCAL-S3 MINIO E2E CHECKS PASSED")
 
 
 if __name__ == "__main__":

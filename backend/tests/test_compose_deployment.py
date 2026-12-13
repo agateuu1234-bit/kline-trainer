@@ -490,13 +490,21 @@ def test_deploy_cloud_python_snippets_parse_cleanly_and_have_no_headobject_iam()
 
 def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_paths(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ):
-    """DEPLOY_CLOUD.md §3.2 须兼容 404/403 缺包语义与空目录 fail-closed，§7 须在起 api/scheduler 前覆盖路径 A/B 顺序、.env 导出与内置 db 拓扑边界。"""
-    import asyncio
+    """DEPLOY_CLOUD.md §3.2 须脱离宿主机直连 DB 改为 compose exec 导出 CATALOG_FILE + checksum/head 对账，§7 须覆盖路径 A/B 导出对账与 0007 租户 0 行/单行语义。"""
+    import ast
+    from contextlib import redirect_stdout
+    import hashlib
+    import io
     import re
-    import sys
     import textwrap
-    import types
+    import zipfile
+    import zlib
+
+    import boto3
+    from botocore.exceptions import ClientError
+    from botocore.response import StreamingBody
 
     deploy_md = BACKEND_DIR / "DEPLOY_CLOUD.md"
     text = deploy_md.read_text(encoding="utf-8")
@@ -509,52 +517,170 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert "403 AccessDenied" in s32_text and "s3:ListBucket" in s32_text
     assert "EMPTY_CATALOG" in s32_text
     assert "AUDITED_ROWS=" in s32_text
+    assert "CHECKSUM_MISMATCHES:" in s32_text
+    assert "CATALOG_FILE" in s32_text
+    assert "AUDIT_MODE" in s32_text and "checksum" in s32_text and "head" in s32_text
+    assert "SOURCE_ZIP_DIR" in s32_text
+    assert (
+        'docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db'
+        in s32_text
+    )
+    assert "SELECT id, file_path, content_hash FROM public.training_sets ORDER BY id;" in s32_text
 
-    # 运行 §3.2 离线对账脚本，验证空目录（0 行）必抛 SystemExit(EMPTY_CATALOG) 且非空输出 AUDITED_ROWS=<N>
+    # 解析 §3.2 宿主机对账脚本：严禁依赖 asyncpg 或宿主机直连 DATABASE_URL
     snippet_m = re.search(r"python3 -c '\n(.*?)\n[ \t]*'", s32_text, re.DOTALL)
     assert snippet_m, "§3.2 缺少内联 python3 对账脚本"
     audit_src = textwrap.dedent(snippet_m.group(1))
+    ast.parse(audit_src, filename="DEPLOY_CLOUD.md#sec32")
+    assert "asyncpg" not in audit_src, "§3.2 宿主机脚本严禁依赖 asyncpg 直连内置 db"
+    assert "DATABASE_URL" not in audit_src, "§3.2 宿主机脚本严禁读取 DATABASE_URL 直连内置 db"
+    assert "CATALOG_FILE" in audit_src
 
-    class _FakeConn:
-        def __init__(self, rows):
-            self._rows = rows
+    def _make_zip(payload: bytes) -> tuple[bytes, str]:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bars.sqlite", payload)
+        raw = buf.getvalue()
+        return raw, f"{zlib.crc32(raw) & 0xFFFFFFFF:08x}"
 
-        async def fetch(self, _sql):
-            return self._rows
+    zip1_bytes, zip1_crc32 = _make_zip(b"valid-training-set-1")
+    corrupt_bytes, _ = _make_zip(b"corrupted-training-set")
+    other_src_bytes, _ = _make_zip(b"different-source-zip")
 
-        async def close(self):
-            return None
+    catalog_file = tmp_path / "catalog.psv"
+    source_dir = tmp_path / "source_zips"
+    source_dir.mkdir()
 
-    fake_rows_ref: dict[str, list[dict[str, object]]] = {"rows": []}
-
-    async def _fake_connect(_dsn):
-        return _FakeConn(fake_rows_ref["rows"])
-
-    monkeypatch.setitem(sys.modules, "asyncpg", types.SimpleNamespace(connect=_fake_connect))
-    monkeypatch.setenv("DATABASE_URL", "postgresql://kline:pw@db:5432/kline_trainer")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("CATALOG_FILE", str(catalog_file))
     monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.example.com")
     monkeypatch.setenv("ADMIN_S3_ACCESS_KEY_ID", "AKIA_ADMIN")
     monkeypatch.setenv("ADMIN_S3_SECRET_ACCESS_KEY", "SECRET_ADMIN")
     monkeypatch.setenv("S3_BUCKET", "kline-prod-sets")
+    monkeypatch.setenv("S3_KEY_PREFIX", "prod/v3/")
+    monkeypatch.setenv("AUDIT_MODE", "checksum")
+    monkeypatch.setenv("SOURCE_ZIP_DIR", str(source_dir))
 
+    # 1. 空目录与畸形目录行 -> SystemExit
+    catalog_file.write_text("", encoding="utf-8")
     with pytest.raises(SystemExit, match="EMPTY_CATALOG"):
         exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-empty", "exec"), {"__name__": "__main__"})
 
-    class _FakeS3:
-        def head_object(self, *, Bucket, Key):
-            return {"ContentLength": 123}
+    for bad_line, err_pat in (
+        ("1|000001.SZ_1756656000.zip\n", "MALFORMED_CATALOG_LINE"),
+        ("abc|000001.SZ_1756656000.zip|12345678\n", "INVALID catalog id"),
+        ("1|../escape.zip|12345678\n", "INVALID file_path"),
+        ("1|000001.SZ_1756656000.zip|DEADBEEF\n", "INVALID content_hash"),
+    ):
+        catalog_file.write_text(bad_line, encoding="utf-8")
+        with pytest.raises(SystemExit, match=err_pat):
+            exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-bad-line", "exec"), {"__name__": "__main__"})
 
-    import boto3
-    import io
-    from contextlib import redirect_stdout
+    # 2. AUDIT_MODE 未显式设置时默认走 checksum（+ SOURCE_ZIP_DIR 命中一致对象）-> 通过
+    monkeypatch.delenv("AUDIT_MODE", raising=False)
+    sample_fp = "000001.SZ_1756656000.zip"
+    sample_key = f"prod/v3/{sample_fp}"
+    catalog_file.write_text(f"1|{sample_fp}|{zip1_crc32}\n", encoding="utf-8")
+    (source_dir / sample_fp).write_bytes(zip1_bytes)
+
+    s3_actions: dict[str, object] = {}
+
+    class _FakeS3:
+        def get_object(self, *, Bucket, Key):
+            assert Bucket == "kline-prod-sets"
+            handler = s3_actions["get_object"]
+            return handler(Key)
+
+        def head_object(self, *, Bucket, Key):
+            assert Bucket == "kline-prod-sets"
+            handler = s3_actions["head_object"]
+            return handler(Key)
 
     monkeypatch.setattr(boto3, "client", lambda *a, **kw: _FakeS3())
-    fake_rows_ref["rows"] = [{"id": 1, "file_path": "000001.SZ_1756656000.zip"}]
+
+    s3_actions["get_object"] = lambda key: {
+        "Body": StreamingBody(io.BytesIO(zip1_bytes), len(zip1_bytes))
+    }
+    s3_actions["head_object"] = lambda key: (_ for _ in ()).throw(
+        AssertionError("默认 AUDIT_MODE 必须为 checksum，不得静默降级为 head_object")
+    )
     buf = io.StringIO()
     with redirect_stdout(buf):
-        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-nonempty", "exec"), {"__name__": "__main__"})
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-ok", "exec"), {"__name__": "__main__"})
     assert "AUDITED_ROWS=1" in buf.getvalue()
     assert "MISSING_OBJECTS: []" in buf.getvalue()
+    assert "CHECKSUM_MISMATCHES: []" in buf.getvalue()
+    assert hashlib.sha256(zip1_bytes).hexdigest()  # sanity
+    monkeypatch.setenv("AUDIT_MODE", "checksum")
+
+    # 3a. 目标键被错误/损坏 zip 覆盖 -> fail-closed (CHECKSUM_MISMATCH / SystemExit)
+    s3_actions["get_object"] = lambda key: {
+        "Body": StreamingBody(io.BytesIO(corrupt_bytes), len(corrupt_bytes))
+    }
+    buf_corrupt = io.StringIO()
+    with redirect_stdout(buf_corrupt), pytest.raises(SystemExit):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-corrupt", "exec"), {"__name__": "__main__"})
+    assert "MISSING_OBJECTS: []" in buf_corrupt.getvalue()
+    assert "CHECKSUM_MISMATCHES: [(1, " in buf_corrupt.getvalue()
+    assert sample_key in buf_corrupt.getvalue()
+
+    # 3b. S3 对象与目录 CRC32 一致但与 SOURCE_ZIP_DIR 本地源包 SHA-256/长度不一致 -> fail-closed
+    (source_dir / sample_fp).write_bytes(other_src_bytes)
+    s3_actions["get_object"] = lambda key: {
+        "Body": StreamingBody(io.BytesIO(zip1_bytes), len(zip1_bytes))
+    }
+    buf_src_mismatch = io.StringIO()
+    with redirect_stdout(buf_src_mismatch), pytest.raises(SystemExit):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-src-mismatch", "exec"), {"__name__": "__main__"})
+    assert "CHECKSUM_MISMATCHES: [(1, " in buf_src_mismatch.getvalue()
+    (source_dir / sample_fp).write_bytes(zip1_bytes)
+
+    # 4. 缺包 (404 NoSuchKey) -> fail-closed 并归入 MISSING_OBJECTS
+    def _raise_404(_key: str):
+        raise ClientError(
+            {
+                "ResponseMetadata": {"HTTPStatusCode": 404},
+                "Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."},
+            },
+            "GetObject",
+        )
+
+    s3_actions["get_object"] = _raise_404
+    buf_missing = io.StringIO()
+    with redirect_stdout(buf_missing), pytest.raises(SystemExit):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-missing", "exec"), {"__name__": "__main__"})
+    assert f"MISSING_OBJECTS: [(1, {sample_key!r})]" in buf_missing.getvalue()
+
+    # 5. 403 AccessDenied -> 立即以 AUDIT ABORTED 中止（绝不混入 MISSING_OBJECTS）
+    def _raise_403(_key: str):
+        raise ClientError(
+            {
+                "ResponseMetadata": {"HTTPStatusCode": 403},
+                "Error": {"Code": "AccessDenied", "Message": "Access Denied"},
+            },
+            "GetObject",
+        )
+
+    s3_actions["get_object"] = _raise_403
+    with pytest.raises(SystemExit, match="AUDIT ABORTED"):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-403", "exec"), {"__name__": "__main__"})
+
+    # 6. AUDIT_MODE=head 仅走 head_object 存在性快速巡检，并拒绝非法 AUDIT_MODE
+    monkeypatch.setenv("AUDIT_MODE", "head")
+    s3_actions["head_object"] = lambda key: {"ContentLength": len(zip1_bytes)}
+    s3_actions["get_object"] = lambda key: (_ for _ in ()).throw(
+        AssertionError("AUDIT_MODE=head 不应调用 get_object")
+    )
+    buf_head = io.StringIO()
+    with redirect_stdout(buf_head):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-head", "exec"), {"__name__": "__main__"})
+    assert "AUDITED_ROWS=1" in buf_head.getvalue()
+    assert "MISSING_OBJECTS: []" in buf_head.getvalue()
+    assert "CHECKSUM_MISMATCHES: []" in buf_head.getvalue()
+
+    monkeypatch.setenv("AUDIT_MODE", "bogus")
+    with pytest.raises(SystemExit, match="AUDIT_MODE"):
+        exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-bad-mode", "exec"), {"__name__": "__main__"})
 
     sec7 = re.search(r"## 7\. [\s\S]*\Z", text)
     assert sec7, "DEPLOY_CLOUD.md 缺少 §7 Cutover Checklist 章节"
@@ -579,18 +705,35 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     path_a = path_a_m.group(0)
     path_b = path_b_m.group(0)
 
-    # 路径 A 必须拆分 Step 4 (Object-First 上传与导入前清单核验，禁止空表跑 §3.2) 与 Step 5 (Catalog-Second 落库后跑 §3.2) -> Step 6 (up -d)
+    # 路径 A 必须拆分 Step 4 (Object-First 上传与导入前清单核验，禁止空表跑 §3.2) 与 Step 5 (Catalog-Second 落库后 compose exec 导出 + AUDIT_MODE=checksum 对账) -> Step 6 (up -d)
     assert "严禁在空表状态执行" in path_a and "3.2" in path_a
     pos_schema = path_a.find("backend/sql/schema.sql")
     pos_p6b_a = path_a.find("P6b")
     pos_obj_first = path_a.find("Object-First")
     pos_cat_second = path_a.find("Catalog-Second")
+    pos_export_a = path_a.find("exec -T -e PGOPTIONS=\"-c search_path=public\" db", pos_cat_second)
     pos_s32_post = path_a.find("第 3.2 节对账脚本", pos_cat_second)
+    pos_chk_a = path_a.find("AUDIT_MODE=checksum", pos_cat_second)
+    pos_src_a = path_a.find("SOURCE_ZIP_DIR=", pos_cat_second)
     pos_up_a = path_a.find("up -d api scheduler caddy")
-    assert -1 not in (pos_schema, pos_p6b_a, pos_obj_first, pos_cat_second, pos_s32_post, pos_up_a)
-    assert pos_schema < pos_p6b_a < pos_obj_first < pos_cat_second < pos_s32_post < pos_up_a
+    assert -1 not in (
+        pos_schema,
+        pos_p6b_a,
+        pos_obj_first,
+        pos_cat_second,
+        pos_export_a,
+        pos_s32_post,
+        pos_chk_a,
+        pos_src_a,
+        pos_up_a,
+    )
+    assert pos_schema < pos_p6b_a < pos_obj_first < pos_cat_second < pos_export_a < pos_up_a
+    assert pos_cat_second < pos_s32_post < pos_up_a
+    assert pos_cat_second < pos_chk_a < pos_up_a
+    assert pos_cat_second < pos_src_a < pos_up_a
+    assert "CHECKSUM_MISMATCHES: []" in path_a
 
-    # 路径 B 必须显式限定内置 db / pgdata_prod 拓扑、加载 .env、绑定 LEGACY_TENANT 进 kline.legacy_tenant、校验 DISTINCT user_id，再起 api/scheduler/caddy
+    # 路径 B 必须显式限定内置 db / pgdata_prod 拓扑、加载 .env、绑定 LEGACY_TENANT 进 kline.legacy_tenant、校验 DISTINCT user_id（接受 0 行全 unsent 或仅 LEGACY_TENANT 一行）、compose exec 导出 + checksum 对账，再起 api/scheduler/caddy
     path_b_heading = path_b.splitlines()[0]
     assert "内置" in path_b_heading and "pgdata_prod" in path_b_heading
     assert "外部托管 PG" not in path_b_heading
@@ -602,6 +745,12 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
         in path_b
     )
     assert "SELECT DISTINCT user_id FROM public.user_training_sets" in path_b
+    assert "0 行" in path_b and "unsent" in path_b and "${LEGACY_TENANT}" in path_b
+    assert 'exec -T -e PGOPTIONS="-c search_path=public" db' in path_b
+    assert "CATALOG_FILE" in path_b
+    assert "AUDIT_MODE=checksum" in path_b
+    assert "SOURCE_ZIP_DIR=" in path_b
+    assert "CHECKSUM_MISMATCHES: []" in path_b
     pos_cfg_b = path_b.find("docker compose -f backend/docker-compose.prod.yml config --quiet")
     pos_env_b = path_b.find("set -a && source backend/.env && set +a")
     pos_leg_b = path_b.find('LEGACY_TENANT="${DEFAULT_TENANT_ID:-anonymous_default}"')
@@ -609,9 +758,22 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     pos_0007_b = path_b.find("0007_multi_tenant_user_training_sets/forward.sql")
     pos_p6b_b = path_b.find("docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql")
     pos_chk_b = path_b.find("SELECT DISTINCT user_id FROM public.user_training_sets")
+    pos_export_b = path_b.find('exec -T -e PGOPTIONS="-c search_path=public" db', pos_chk_b)
+    pos_audit_b = path_b.find("AUDIT_MODE=checksum", pos_chk_b)
     pos_up_b = path_b.find("up -d api scheduler caddy")
-    assert -1 not in (pos_cfg_b, pos_env_b, pos_leg_b, pos_db_b, pos_0007_b, pos_p6b_b, pos_chk_b, pos_up_b)
-    assert pos_cfg_b < pos_db_b < pos_0007_b < pos_p6b_b < pos_chk_b < pos_up_b
+    assert -1 not in (
+        pos_cfg_b,
+        pos_env_b,
+        pos_leg_b,
+        pos_db_b,
+        pos_0007_b,
+        pos_p6b_b,
+        pos_chk_b,
+        pos_export_b,
+        pos_audit_b,
+        pos_up_b,
+    )
+    assert pos_cfg_b < pos_db_b < pos_0007_b < pos_p6b_b < pos_chk_b < pos_export_b < pos_audit_b < pos_up_b
     assert pos_env_b < pos_leg_b < pos_0007_b
 
     # §7 必须明确说明 docker-compose.prod.yml 为 internal: true + depends_on db，外部托管 PG 须另写 Compose override
