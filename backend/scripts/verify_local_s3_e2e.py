@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""Live Docker E2E runner for P0-2 S3/MinIO (`local-s3`) + PostgreSQL 15.12 + API + B4 reclaim_only.
+
+Exercises without mutating checked-in ``backend/docker-compose.prod.yml``:
+1. Isolated temp compose override + ``--profile local-s3`` (PG 15.12 + MinIO + API + B4).
+2. MinIO IAM separation via ``mc``: private bucket (anonymous GET -> 403) + prefix-scoped
+   ``s3:GetObject``-only API user (PutObject / DeleteObject -> 403 AccessDenied).
+3. Object-First -> Catalog-Second upload & DB registration.
+4. Authenticated JWT flow: ``POST /training-sets/meta`` -> ``307`` redirect download (Bearer
+   stripping, CRC32 & SHA-256 parity) -> ``mode=json`` -> retry TTL check -> simulated expiry
+   -> ``409 lease_expired`` -> second lease ``POST /confirm`` -> post-``sent`` ``409``.
+5. Missing-object (``NoSuchKey``) DB row: API signs ``307`` without hot-path ``HeadObject``,
+   MinIO returns ``404 NoSuchKey``, client skips ``/confirm``, B4 ``reclaim_only`` reclaims lease.
+6. Stopping MinIO container: ``/readyz`` honestly reports ``"storage": "s3_configured"`` (200)
+   while signed URL download fails cleanly.
+7. Guaranteed ``try ... finally`` teardown (``down -v --rmi local --remove-orphans``).
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import math
+import socket
+import subprocess
+import tempfile
+import time
+import zipfile
+import zlib
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import asyncpg
+import boto3
+import httpx
+import jwt
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = REPO_ROOT / "backend"
+PROD_COMPOSE_PATH = BACKEND_DIR / "docker-compose.prod.yml"
+SCHEMA_SQL_PATH = BACKEND_DIR / "sql" / "schema.sql"
+
+_JWT_SECRET = "p0-2-live-minio-e2e-jwt-secret-key-32bytes-minimum"
+_MINIO_ADMIN_USER = "minioadmin"
+_MINIO_ADMIN_PASS = "minioadmin_e2e_secret"
+_RO_API_USER = "kline_api_ro_user"
+_RO_API_PASS = "kline_api_ro_secret_12345"
+_BUCKET = "kline-e2e-private"
+_KEY_PREFIX = "prod/v3/"
+
+
+@dataclass(frozen=True)
+class _SeededCatalog:
+    id1: int
+    id2: int
+    id3_missing: int
+    key1: str
+    zip1_bytes: bytes
+    zip1_crc32: str
+    zip1_sha256: str
+
+
+@dataclass(frozen=True)
+class _E2EContext:
+    api_base_url: str
+    minio_endpoint: str
+    host_db_dsn: str
+    user_id: str
+    auth_headers: dict[str, str]
+    seeded: _SeededCatalog
+
+
+def _log(msg: str) -> None:
+    print(f"[local-s3-e2e] {msg}", flush=True)
+
+
+def _free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _make_zip_bytes(inner_name: str, payload: bytes) -> tuple[bytes, str, str]:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(inner_name, payload)
+    raw = buf.getvalue()
+    crc32 = f"{zlib.crc32(raw) & 0xFFFFFFFF:08x}"
+    sha256 = hashlib.sha256(raw).hexdigest()
+    return raw, crc32, sha256
+
+
+def _make_jwt(sub: str, exp_offset: int = 600) -> str:
+    return jwt.encode(
+        {"sub": sub, "exp": int(time.time()) + exp_offset},
+        _JWT_SECRET,
+        algorithm="HS256",
+    )
+
+
+def _build_s3_client(endpoint_url: str, access_key: str, secret_key: str):
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint_url,
+        region_name="us-east-1",
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
+    )
+
+
+def _wait_for_http_ready(base_url: str, *, timeout_sec: float = 60.0) -> dict:
+    deadline = time.monotonic() + timeout_sec
+    last_err = "timeout"
+    while time.monotonic() < deadline:
+        try:
+            resp = httpx.get(f"{base_url}/readyz", timeout=3.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("status") == "ok" and data.get("storage") == "s3_configured":
+                    return data
+                last_err = f"unexpected /readyz payload: {data}"
+            else:
+                last_err = f"status={resp.status_code} body={resp.text}"
+        except Exception as exc:  # noqa: BLE001
+            last_err = repr(exc)
+        time.sleep(0.5)
+    raise AssertionError(f"API /readyz did not become ready within {timeout_sec}s: {last_err}")
+
+
+async def _wait_and_apply_schema(
+    host_db_dsn: str,
+    schema_sql: str,
+    *,
+    timeout_sec: float = 45.0,
+) -> None:
+    deadline = time.monotonic() + timeout_sec
+    last_exc: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            conn = await asyncpg.connect(host_db_dsn)
+            try:
+                await conn.execute(schema_sql)
+                return
+            finally:
+                await conn.close()
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            await asyncio.sleep(0.5)
+    raise AssertionError(f"PostgreSQL schema setup timed out: {last_exc}")
+
+
+async def _insert_catalog_row(
+    host_db_dsn: str,
+    *,
+    stock_code: str,
+    stock_name: str,
+    start_dt: int,
+    file_path: str,
+    content_hash: str,
+) -> int:
+    conn = await asyncpg.connect(host_db_dsn)
+    try:
+        row_id = await conn.fetchval(
+            """
+            INSERT INTO public.training_sets (
+                stock_code, stock_name, start_datetime, end_datetime,
+                schema_version, file_path, content_hash
+            )
+            VALUES ($1, $2, $3, $4, 3, $5, $6)
+            RETURNING id
+            """,
+            stock_code,
+            stock_name,
+            start_dt,
+            start_dt + 3600,
+            file_path,
+            content_hash,
+        )
+        return int(row_id)
+    finally:
+        await conn.close()
+
+
+async def _fetch_lease_row(host_db_dsn: str, user_id: str, ts_id: int) -> dict | None:
+    conn = await asyncpg.connect(host_db_dsn)
+    try:
+        row = await conn.fetchrow(
+            """
+            SELECT status, lease_id, leased_at, lease_expires_at
+            FROM public.user_training_sets
+            WHERE user_id = $1 AND training_set_id = $2
+            """,
+            user_id,
+            ts_id,
+        )
+        return None if row is None else dict(row)
+    finally:
+        await conn.close()
+
+
+async def _expire_lease_in_db(host_db_dsn: str, user_id: str, ts_id: int) -> None:
+    conn = await asyncpg.connect(host_db_dsn)
+    try:
+        updated = await conn.execute(
+            """
+            UPDATE public.user_training_sets
+               SET leased_at = NOW() - INTERVAL '11 minutes',
+                   lease_expires_at = NOW() - INTERVAL '5 seconds'
+             WHERE user_id = $1 AND training_set_id = $2 AND status = 'reserved'
+            """,
+            user_id,
+            ts_id,
+        )
+        assert updated == "UPDATE 1", f"Expected UPDATE 1, got {updated}"
+    finally:
+        await conn.close()
+
+
+async def _wait_for_b4_reclaim(
+    host_db_dsn: str,
+    user_id: str,
+    ts_id: int,
+    *,
+    timeout_sec: float = 15.0,
+) -> None:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        row = await _fetch_lease_row(host_db_dsn, user_id, ts_id)
+        if row is None:
+            return
+        await asyncio.sleep(0.4)
+    raise AssertionError(
+        f"B4 reclaim_only did not delete expired lease (user={user_id}, id={ts_id})"
+        f" within {timeout_sec}s"
+    )
+
+
+def _setup_minio_iam_ro_user(minio_container_id: str) -> None:
+    policy_json = (
+        '{"Version":"2012-10-17","Statement":[{"Effect":"Allow",'
+        '"Action":["s3:GetObject"],'
+        f'"Resource":["arn:aws:s3:::{_BUCKET}/{_KEY_PREFIX}*"]'
+        "}]}"
+    )
+    script = (
+        "set -e\n"
+        f"mc alias set local http://127.0.0.1:9000 {_MINIO_ADMIN_USER} {_MINIO_ADMIN_PASS}\n"
+        f"mc mb --ignore-existing local/{_BUCKET}\n"
+        f"cat <<'EOF' > /tmp/kline_ro_policy.json\n{policy_json}\nEOF\n"
+        "mc admin policy create local kline-ro-policy /tmp/kline_ro_policy.json\n"
+        f"mc admin user add local {_RO_API_USER} {_RO_API_PASS}\n"
+        f"mc admin policy attach local kline-ro-policy --user {_RO_API_USER}\n"
+    )
+    subprocess.run(
+        ["docker", "exec", minio_container_id, "/bin/sh", "-c", script],
+        check=True,
+    )
+
+
+def _assert_iam_boundaries(minio_endpoint: str, uploaded_key: str) -> None:
+    anon_resp = httpx.get(f"{minio_endpoint}/{_BUCKET}/{uploaded_key}", timeout=5.0)
+    assert anon_resp.status_code == 403, (
+        f"Expected 403 for anonymous GET, got {anon_resp.status_code}"
+    )
+    _log(f"Verified anonymous GET -> {anon_resp.status_code} Forbidden")
+
+    ro_s3 = _build_s3_client(minio_endpoint, _RO_API_USER, _RO_API_PASS)
+    for op_name, fn in (
+        (
+            "PutObject",
+            lambda: ro_s3.put_object(
+                Bucket=_BUCKET, Key=f"{_KEY_PREFIX}unauthorized_upload.zip", Body=b"denied"
+            ),
+        ),
+        (
+            "DeleteObject",
+            lambda: ro_s3.delete_object(Bucket=_BUCKET, Key=uploaded_key),
+        ),
+    ):
+        try:
+            fn()
+            raise AssertionError(f"Expected {op_name} with RO credentials to fail with 403")
+        except ClientError as exc:
+            status_code = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            err_code = exc.response.get("Error", {}).get("Code")
+            assert status_code == 403, (
+                f"{op_name} expected HTTP 403, got {status_code} ({err_code})"
+            )
+            assert err_code == "AccessDenied", f"{op_name} expected AccessDenied, got {err_code}"
+            _log(f"Verified API RO credential {op_name} -> 403 {err_code}")
+
+
+def _write_isolated_compose_files(
+    tmp_dir: Path,
+    *,
+    db_port: int,
+    api_port: int,
+    minio_port: int,
+    minio_console_port: int,
+) -> tuple[Path, Path]:
+    env_file = tmp_dir / "local-s3.env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "POSTGRES_USER=kline_s3_user",
+                "POSTGRES_PASSWORD=kline_s3_pg_password",
+                "POSTGRES_DB=kline_s3_db",
+                "DATABASE_URL=postgresql://kline_s3_user:kline_s3_pg_password@db:5432/kline_s3_db",
+                f"AUTH_JWT_SECRET={_JWT_SECRET}",
+                f"S3_ENDPOINT_URL=http://127.0.0.1:{minio_port}",
+                f"S3_BUCKET={_BUCKET}",
+                "S3_REGION=us-east-1",
+                f"S3_ACCESS_KEY_ID={_RO_API_USER}",
+                f"S3_SECRET_ACCESS_KEY={_RO_API_PASS}",
+                "S3_ADDRESSING_STYLE=path",
+                f"S3_KEY_PREFIX={_KEY_PREFIX}",
+                "S3_PRESIGN_TTL_SECONDS=300",
+                f"MINIO_ROOT_USER={_MINIO_ADMIN_USER}",
+                f"MINIO_ROOT_PASSWORD={_MINIO_ADMIN_PASS}",
+                "LEASE_RECLAIM_INTERVAL_SECONDS=1",
+                "CADDY_SITE_ADDRESS=:80",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    override_yml = tmp_dir / "override.yml"
+    override_yml.write_text(
+        "\n".join(
+            [
+                "services:",
+                "  db:",
+                "    ports: !override",
+                f'      - "127.0.0.1:{db_port}:5432"',
+                "    networks: !override",
+                "      - public",
+                "      - internal",
+                "  api:",
+                "    ports: !override",
+                f'      - "127.0.0.1:{api_port}:8000"',
+                "    networks: !override",
+                "      - public",
+                "      - internal",
+                "  scheduler:",
+                "    networks: !override",
+                "      - public",
+                "      - internal",
+                "  minio:",
+                "    ports: !override",
+                f'      - "127.0.0.1:{minio_port}:9000"',
+                f'      - "127.0.0.1:{minio_console_port}:9001"',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return env_file, override_yml
+
+
+def _seed_object_first_then_catalog(minio_endpoint: str, host_db_dsn: str) -> _SeededCatalog:
+    zip1_bytes, zip1_crc32, zip1_sha256 = _make_zip_bytes("item1.sqlite", b"payload-item-1")
+    zip2_bytes, zip2_crc32, _ = _make_zip_bytes("item2.sqlite", b"payload-item-2")
+    file1 = "600519_1756656000.zip"
+    file2 = "600519_1756659600.zip"
+    file3_missing = "000001_1756663200.zip"
+    key1 = f"{_KEY_PREFIX}{file1}"
+    key2 = f"{_KEY_PREFIX}{file2}"
+
+    admin_s3 = _build_s3_client(minio_endpoint, _MINIO_ADMIN_USER, _MINIO_ADMIN_PASS)
+    admin_s3.put_object(Bucket=_BUCKET, Key=key1, Body=zip1_bytes, ContentType="application/zip")
+    admin_s3.put_object(Bucket=_BUCKET, Key=key2, Body=zip2_bytes, ContentType="application/zip")
+    head1 = admin_s3.head_object(Bucket=_BUCKET, Key=key1)
+    assert int(head1["ContentLength"]) == len(zip1_bytes)
+    _log("Object-First upload & HeadObject verification complete")
+
+    _assert_iam_boundaries(minio_endpoint, key1)
+
+    id1 = asyncio.run(
+        _insert_catalog_row(
+            host_db_dsn,
+            stock_code="600519",
+            stock_name="贵州茅台",
+            start_dt=1756656000,
+            file_path=file1,
+            content_hash=zip1_crc32,
+        )
+    )
+    id2 = asyncio.run(
+        _insert_catalog_row(
+            host_db_dsn,
+            stock_code="600519",
+            stock_name="贵州茅台",
+            start_dt=1756659600,
+            file_path=file2,
+            content_hash=zip2_crc32,
+        )
+    )
+    id3_missing = asyncio.run(
+        _insert_catalog_row(
+            host_db_dsn,
+            stock_code="000001",
+            stock_name="平安银行",
+            start_dt=1756663200,
+            file_path=file3_missing,
+            content_hash="deadbeef",
+        )
+    )
+    _log(f"Catalog-Second rows inserted: id1={id1}, id2={id2}, id3_missing={id3_missing}")
+    return _SeededCatalog(
+        id1=id1,
+        id2=id2,
+        id3_missing=id3_missing,
+        key1=key1,
+        zip1_bytes=zip1_bytes,
+        zip1_crc32=zip1_crc32,
+        zip1_sha256=zip1_sha256,
+    )
+
+
+def _verify_307_json_and_retry(ctx: _E2EContext, lease1: str) -> None:
+    r307 = httpx.get(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id1}/download",
+        params={"lease_id": lease1},
+        headers=ctx.auth_headers,
+        follow_redirects=False,
+        timeout=10.0,
+    )
+    assert r307.status_code == 307
+    assert r307.headers["cache-control"] == "no-store"
+    assert "authorization" in r307.headers["vary"].lower()
+    presigned_loc = r307.headers["location"]
+    assert presigned_loc.startswith(f"{ctx.minio_endpoint}/{_BUCKET}/{ctx.seeded.key1}?")
+
+    leak_check = httpx.get(presigned_loc, headers=ctx.auth_headers, timeout=5.0)
+    assert leak_check.status_code == 400, (
+        f"Expected MinIO to reject Authorization+SigV4 with 400, got {leak_check.status_code}"
+    )
+
+    with httpx.Client(follow_redirects=True, timeout=10.0) as client:
+        dl1 = client.get(
+            f"{ctx.api_base_url}/training-set/{ctx.seeded.id1}/download",
+            params={"lease_id": lease1},
+            headers=ctx.auth_headers,
+        )
+    assert dl1.status_code == 200, dl1.text
+    assert dl1.content == ctx.seeded.zip1_bytes
+    assert f"{zlib.crc32(dl1.content) & 0xFFFFFFFF:08x}" == ctx.seeded.zip1_crc32
+    assert hashlib.sha256(dl1.content).hexdigest() == ctx.seeded.zip1_sha256
+    _log("Verified 307 redirect -> Bearer stripped -> 200 zip CRC32 & SHA-256 match")
+
+    db_lease1 = asyncio.run(_fetch_lease_row(ctx.host_db_dsn, ctx.user_id, ctx.seeded.id1))
+    assert db_lease1 is not None
+    j1 = httpx.get(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id1}/download",
+        params={"lease_id": lease1, "mode": "json"},
+        headers=ctx.auth_headers,
+        timeout=10.0,
+    )
+    assert j1.status_code == 200
+    assert j1.headers["cache-control"] == "no-store"
+    j1_body = j1.json()
+    rem_before = (db_lease1["lease_expires_at"] - datetime.now(UTC)).total_seconds()
+    assert 1 <= j1_body["expires_in"] <= min(300, math.ceil(rem_before))
+
+    time.sleep(1.2)
+    j1_retry = httpx.get(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id1}/download",
+        params={"lease_id": lease1, "mode": "json"},
+        headers=ctx.auth_headers,
+        timeout=10.0,
+    )
+    assert j1_retry.status_code == 200
+    j1_retry_body = j1_retry.json()
+    rem_after = (db_lease1["lease_expires_at"] - datetime.now(UTC)).total_seconds()
+    assert j1_retry_body["expires_in"] <= j1_body["expires_in"]
+    assert j1_retry_body["expires_in"] <= min(300, math.ceil(rem_after))
+    db_lease1_after = asyncio.run(
+        _fetch_lease_row(ctx.host_db_dsn, ctx.user_id, ctx.seeded.id1)
+    )
+    assert db_lease1_after is not None
+    assert db_lease1_after["lease_expires_at"] == db_lease1["lease_expires_at"]
+    _log("Verified mode=json & valid-lease retry TTL bounded without extending lease")
+
+
+def _verify_expiry_confirm_and_missing_reclaim(
+    ctx: _E2EContext, lease1: str, lease2: str
+) -> None:
+    asyncio.run(_expire_lease_in_db(ctx.host_db_dsn, ctx.user_id, ctx.seeded.id1))
+    r_exp = httpx.get(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id1}/download",
+        params={"lease_id": lease1},
+        headers=ctx.auth_headers,
+        follow_redirects=False,
+        timeout=10.0,
+    )
+    assert r_exp.status_code == 409
+    assert r_exp.json() == {"error": "lease_expired"}
+    _log("Verified simulated DB lease expiry -> 409 lease_expired")
+
+    cf2 = httpx.post(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id2}/confirm",
+        params={"lease_id": lease2},
+        headers=ctx.auth_headers,
+        timeout=10.0,
+    )
+    assert cf2.status_code == 200
+    assert cf2.json() == {"ok": True}
+    dl2_after = httpx.get(
+        f"{ctx.api_base_url}/training-set/{ctx.seeded.id2}/download",
+        params={"lease_id": lease2},
+        headers=ctx.auth_headers,
+        follow_redirects=False,
+        timeout=10.0,
+    )
+    assert dl2_after.status_code == 409
+    assert dl2_after.json() == {"error": "lease_expired"}
+    _log("Verified POST /confirm -> sent -> post-sent download 409 lease_expired")
+
+    m3 = httpx.post(
+        f"{ctx.api_base_url}/training-sets/meta",
+        params={"count": 3},
+        headers=ctx.auth_headers,
+        timeout=10.0,
+    )
+    assert m3.status_code == 200
+    m3_ids = [s["id"] for s in m3.json()["sets"]]
+    assert ctx.seeded.id3_missing in m3_ids, (
+        f"Expected missing item {ctx.seeded.id3_missing} in {m3_ids}"
+    )
+    lease3 = m3.json()["lease_id"]
+
+    with httpx.Client(follow_redirects=True, timeout=10.0) as client:
+        dl_missing = client.get(
+            f"{ctx.api_base_url}/training-set/{ctx.seeded.id3_missing}/download",
+            params={"lease_id": lease3},
+            headers=ctx.auth_headers,
+        )
+    assert dl_missing.status_code == 404
+    assert "NoSuchKey" in dl_missing.text
+    _log("Verified missing S3 object -> API signs 307 without HeadObject -> MinIO 404 NoSuchKey")
+
+    asyncio.run(_expire_lease_in_db(ctx.host_db_dsn, ctx.user_id, ctx.seeded.id3_missing))
+    asyncio.run(_wait_for_b4_reclaim(ctx.host_db_dsn, ctx.user_id, ctx.seeded.id3_missing))
+    _log("Verified B4 scheduler (reclaim_only) physically reclaimed expired NoSuchKey lease")
+
+
+def _verify_minio_stopped_readyz_and_download_failure(
+    compose_cmd: list[str],
+    api_base_url: str,
+) -> None:
+    subprocess.run([*compose_cmd, "stop", "minio"], check=True)
+    ready_down = httpx.get(f"{api_base_url}/readyz", timeout=5.0)
+    assert ready_down.status_code == 200
+    assert ready_down.json() == {
+        "status": "ok",
+        "database": "asyncpg_ok",
+        "storage": "s3_configured",
+    }
+    _log("Verified /readyz honestly returns 200 s3_configured even when MinIO is stopped")
+
+    user2_headers = {"Authorization": f"Bearer {_make_jwt('live_e2e_user_2')}"}
+    m_down = httpx.post(
+        f"{api_base_url}/training-sets/meta",
+        params={"count": 1},
+        headers=user2_headers,
+        timeout=10.0,
+    )
+    assert m_down.status_code == 200
+    down_id = m_down.json()["sets"][0]["id"]
+    down_lease = m_down.json()["lease_id"]
+    r_down_307 = httpx.get(
+        f"{api_base_url}/training-set/{down_id}/download",
+        params={"lease_id": down_lease},
+        headers=user2_headers,
+        follow_redirects=False,
+        timeout=10.0,
+    )
+    assert r_down_307.status_code == 307
+    try:
+        httpx.get(r_down_307.headers["location"], timeout=3.0)
+        raise AssertionError("Expected download against stopped MinIO to fail cleanly")
+    except httpx.TransportError as exc:
+        _log(f"Verified download fails cleanly when MinIO is stopped: {type(exc).__name__}")
+
+
+def run_e2e() -> None:
+    db_port = _free_local_port()
+    api_port = _free_local_port()
+    minio_port = _free_local_port()
+    minio_console_port = _free_local_port()
+    proj_name = f"kline-s3-e2e-{uuid4().hex[:8]}"
+
+    minio_endpoint = f"http://127.0.0.1:{minio_port}"
+    api_base_url = f"http://127.0.0.1:{api_port}"
+    host_db_dsn = f"postgresql://kline_s3_user:kline_s3_pg_password@127.0.0.1:{db_port}/kline_s3_db"
+
+    with tempfile.TemporaryDirectory(prefix="kline-local-s3-e2e-") as tmp_str:
+        env_file, override_yml = _write_isolated_compose_files(
+            Path(tmp_str),
+            db_port=db_port,
+            api_port=api_port,
+            minio_port=minio_port,
+            minio_console_port=minio_console_port,
+        )
+        compose_cmd = [
+            "docker", "compose", "-p", proj_name, "--env-file", str(env_file),
+            "-f", str(PROD_COMPOSE_PATH), "-f", str(override_yml), "--profile", "local-s3",
+        ]
+
+        try:
+            _log(f"Starting db & minio (project={proj_name}, minio={minio_endpoint})")
+            subprocess.run([*compose_cmd, "up", "-d", "--wait", "db", "minio"], check=True)
+            asyncio.run(_wait_and_apply_schema(host_db_dsn, SCHEMA_SQL_PATH.read_text("utf-8")))
+            _log("Applied schema.sql (0007 multi-tenant ready)")
+
+            minio_cid = subprocess.check_output(
+                [*compose_cmd, "ps", "-q", "minio"], text=True
+            ).strip()
+            assert minio_cid, "MinIO container ID not found"
+            _setup_minio_iam_ro_user(minio_cid)
+            _log("Provisioned private MinIO bucket & prefix-scoped s3:GetObject-only user")
+
+            seeded = _seed_object_first_then_catalog(minio_endpoint, host_db_dsn)
+
+            _log("Building & starting api + scheduler (reclaim_only)")
+            subprocess.run(
+                [*compose_cmd, "up", "-d", "--build", "--wait", "api", "scheduler"],
+                check=True,
+            )
+            _log(f"API /readyz -> {_wait_for_http_ready(api_base_url)}")
+
+            health_resp = httpx.get(f"{api_base_url}/health", timeout=5.0)
+            assert health_resp.status_code == 200
+            assert health_resp.json() == {"status": "ok", "repository": "asyncpg"}
+
+            user_id = "live_e2e_user_1"
+            auth_headers = {"Authorization": f"Bearer {_make_jwt(user_id)}"}
+
+            m1 = httpx.post(
+                f"{api_base_url}/training-sets/meta",
+                params={"count": 1},
+                headers=auth_headers,
+                timeout=10.0,
+            )
+            assert m1.status_code == 200, m1.text
+            assert [s["id"] for s in m1.json()["sets"]] == [seeded.id1]
+            lease1 = m1.json()["lease_id"]
+            assert m1.json()["sets"][0]["content_hash"] == seeded.zip1_crc32
+
+            ctx = _E2EContext(
+                api_base_url=api_base_url,
+                minio_endpoint=minio_endpoint,
+                host_db_dsn=host_db_dsn,
+                user_id=user_id,
+                auth_headers=auth_headers,
+                seeded=seeded,
+            )
+            _verify_307_json_and_retry(ctx, lease1)
+
+            m2 = httpx.post(
+                f"{api_base_url}/training-sets/meta",
+                params={"count": 1},
+                headers=auth_headers,
+                timeout=10.0,
+            )
+            assert m2.status_code == 200
+            assert [s["id"] for s in m2.json()["sets"]] == [seeded.id2]
+            lease2 = m2.json()["lease_id"]
+
+            _verify_expiry_confirm_and_missing_reclaim(ctx, lease1, lease2)
+            _verify_minio_stopped_readyz_and_download_failure(compose_cmd, api_base_url)
+            _log("ALL LIVE LOCAL-S3 MINIO E2E CHECKS PASSED")
+        finally:
+            _log(f"Tearing down compose stack (project={proj_name})")
+            subprocess.run(
+                [*compose_cmd, "down", "-v", "--rmi", "local", "--remove-orphans"],
+                check=False,
+            )
+
+
+if __name__ == "__main__":
+    run_e2e()
