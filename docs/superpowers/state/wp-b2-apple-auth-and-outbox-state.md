@@ -7,7 +7,7 @@
 - **Base Commit (`origin/main`)**: `4ca6040aacaaa7c1f7eecfed39a51b3057db5749` (includes PR #288 `WP-B1` @ `a145a51e`, `CONTRACT_VERSION = "1.21"`, `0008_auth_core`)
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L3 — Flagship` (`review-routing` V1.8.2; 3 soft / 6 hard rounds per gate)
-- **Current Stage**: `blocked_review_budget_exhausted`
+- **Current Stage**: `pre_pr_review`
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md` (`PASS`, Round 5)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-14-wp-b2-apple-auth-and-outbox.md` (`PASS`, Round 4)
 - **AGC Snapshot (local untracked, NEVER commit)**: `.agc/tasks/wp-b2-apple-auth-and-outbox.json`
@@ -78,7 +78,7 @@
 
 ### 4.3 Pre-PR Review
 - Reviewer: `codex_sol_high` (`omp` CLI, `openai-codex/gpt-6.2-sol`, `effort=high`, read-only)
-- Budget: `8 / 8` (Round 8 — final round of user-authorized `+2` extension [`批准` on `2026-12-14`, raising hard ceiling from `6` to `8` rounds], keeping `codex_sol_high` for continuity across Rounds 1–7 to verify closure of all 3 Round 7 HTTP/JWT boundary fixes)
+- Budget: `9 / 10` (Round 9 — user approved `方案B` `+2` extension on `2026-12-14`, raising hard ceiling from `8` to `10` rounds, stopping immediately on Round 9 `PASS`; keeping `codex_sol_high` to verify closure of the single Round 8 HTTP/1.0 finding + bundled proactive RFC 9112 parser & JWT claims limit hardening in `eac6b137`)
 - Rounds:
   - Round 1 (at `d1f3eb55`): `CHANGES_REQUIRED` — 5 Major + 1 Minor findings (all resolved in `8ccb7f25` & `445ad375`):
     1. `[Major]` `backend/app/apple_auth.py` — `SingleOriginHttpsClient._send_once` switched to `_PinnedIpHTTPSConnection(http.client.HTTPSConnection)` dialing pre-resolved IPs directly with `server_hostname=host`, shared `deadline`, incremental `max_bytes` reading, and immediate socket `shutdown`/`close` abort without blocking on TLS `close_notify` (verified by `test_single_origin_client_silent_tls_shutdown_does_not_exceed_deadline`).
@@ -117,21 +117,23 @@
     1. `[Major]` `backend/app/apple_auth.py:899` — Rejected prohibited `Content-Length` and `Transfer-Encoding` framing headers on `1xx` informational responses before consuming subsequent final responses (`invalid_100_with_content_length`, `invalid_103_with_transfer_encoding` -> `pending_retry`, decryptable ciphertext preserved).
     2. `[Major]` `backend/app/apple_auth.py:1020` — Rejected trailing SP/HTAB on chunk-size lines and after valueless chunk extensions before CRLF (`malformed_data_chunk_ext_trailing_space`, `malformed_final_chunk_ext_trailing_tab` -> `pending_retry`, decryptable ciphertext preserved).
     3. `[Major]` `backend/app/apple_auth.py:1301` (and `:1320`) — Caught `(jwt.PyJWTError, ValueError, RecursionError, TypeError)` plus dict shape assertions around `jwt.get_unverified_header(token)` and `jwt.decode(...)`, mapping deeply nested / oversized-int JWT header attacks within route length bounds to `AppleTokenInvalidError` (`401 {"error": "unauthorized"}`) without fetching JWKS (`test_apple_auth_route_rejects_malformed_jwt_header_json_limits_with_401_no_jwks`, `jwks_calls == 0`).
-  - Round 8 (at `9fd1e971`): `CHANGES_REQUIRED` — All 3 Round 7 findings verified **Closed** (`1xx` prohibited framing headers, chunk extension trailing whitespace, JWT JSON limits on header + claims); raised 1 remaining `Major` finding:
-    1. `[Major]` `backend/app/apple_auth.py:923` — Status parser accepts `HTTP/1.0`, while `"transfer-encoding" in headers` accepts `chunked` without rejecting `Transfer-Encoding` on `HTTP/1.0` responses (RFC 9112 §6.1 faulty framing can confirm revocation and scrub ciphertext); reject `Transfer-Encoding` on `HTTP/1.0` with `AppleTransportError` and add raw-TLS regression verifying `pending_retry` + decryptable ciphertext.
+  - Round 8 (at `9fd1e971`): `CHANGES_REQUIRED` — All 3 Round 7 findings verified **Closed** (`1xx` prohibited framing headers, chunk extension trailing whitespace, JWT JSON limits on header + claims); raised 1 remaining `Major` finding (resolved + bundled with sibling RFC 9112/JWT guards in `eac6b137`):
+    1. `[Major]` `backend/app/apple_auth.py:923` — Status parser accepts `HTTP/1.0`, while `"transfer-encoding" in headers` accepts `chunked` without rejecting `Transfer-Encoding` on `HTTP/1.0` responses (RFC 9112 §6.1 faulty framing can confirm revocation and scrub ciphertext); rejected `Transfer-Encoding` and `1xx` responses on `HTTP/1.0`, rejected C0/DEL control bytes in status reason phrases, capped chunked trailer byte totals and banned `transfer-encoding`/`content-length` in trailers, and added raw-TLS `HTTP/1.0` + `Transfer-Encoding` (`200`/`202`), `HTTP/1.0 100`, reason-phrase NUL, trailer framing, and end-to-end signed RS256 JWT claims JSON limit (`401`) regressions (`eac6b137`).
 - Runtime observed (Round 8): `openai-codex/gpt-6.2-sol` (`TOOLS: ['grep', 'read']`, `STDERR: ''`, `ERRORS: []`, temporary raw JSONL/stderr/prompt/overlay captures deleted).
-- Status: `BLOCKED` (`8 / 8` user-extended Pre-PR round budget exhausted per `review-routing` §4; Round 9 MUST NOT run without explicit user authorization).
+- Status: `IN_PROGRESS` (`9 / 10` Round 9 ready at `eac6b137`).
 
 ## 5. Verification Evidence Log
 - `cryptography==51.0.1` wheel preflight (`2026-12-14`): installed in `.venv` (`Python 3.11.15`) and verified in `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` (`--no-cache-dir --only-binary=:all:`) with `PyJWT==2.10.1` (`RS256` JWKS + `ES256` signing + `HKDF` + `AESGCM`).
-- **Full Backend Unit/Contract Suite (`478139ad` source)**: `cd backend && ../.venv/bin/python -m pytest tests/ -q` -> `1456 passed, 29 skipped, 1 warning in 158.44s` (29 skips are Linux-only `util-linux flock`/`dash`/`/proc` checks in `tests/test_nas_expose_watchdog_flock.py` on macOS).
-- **Live PG 15.12 Integration Suites (`478139ad` source)**:
-  - `tests/pilot_pg_integration.py` (`docker-compose.pilot.yml`): `9 passed, 0 skipped, 0 failed, 0 errors` (`5.88s`, `/tmp/pilot-pg-pytest-r8.xml`).
-  - `tests/auth_core_pg_integration.py`: `6 passed, 0 skipped, 0 failed, 0 errors` (`1.46s`, `/tmp/auth-core-pg-pytest-r8.xml`).
-  - `tests/apple_auth_pg_integration.py` (ephemeral `postgres:15.12` + `schema.sql` + local self-signed TLS HTTPS server + standalone `python -m app.scheduler_main` subprocess without `AUTH_JWT_SECRET`, incl. `test_pg_10` & `test_pg_11` restricted non-superuser runtime role + malformed metadata): `10 passed, 0 skipped, 0 failed, 0 errors` (`8.14s`, `/tmp/apple-auth-pg-pytest-r8.xml`).
-- **Migration Rehearsals & Snapshot Sync (`478139ad` source)**:
+- **Full Backend Unit/Contract Suite (`eac6b137` source)**:
+  - Targeted Apple suite (`tests/test_apple_auth.py tests/test_apple_auth_routes.py tests/test_apple_outbox.py -q`): `65 passed, 1 warning in 15.03s` (`0 skipped`).
+  - Full suite (`cd backend && ../.venv/bin/python -m pytest tests/ -q`): `1464 passed, 29 skipped, 1 warning in 159.40s` (29 skips are Linux-only `util-linux flock`/`dash`/`/proc` checks in `tests/test_nas_expose_watchdog_flock.py` on macOS).
+- **Live PG 15.12 Integration Suites (`eac6b137` source)**:
+  - `tests/pilot_pg_integration.py` (`docker-compose.pilot.yml`): `9 passed, 0 skipped, 0 failed, 0 errors` (`6.46s`, `/tmp/pilot-pg-pytest-r9.xml`).
+  - `tests/auth_core_pg_integration.py`: `6 passed, 0 skipped, 0 failed, 0 errors` (`1.59s`, `/tmp/auth-core-pg-pytest-r9.xml`).
+  - `tests/apple_auth_pg_integration.py` (ephemeral `postgres:15.12` + `schema.sql` + local self-signed TLS HTTPS server + standalone `python -m app.scheduler_main` subprocess without `AUTH_JWT_SECRET`, incl. `test_pg_10` & `test_pg_11` restricted non-superuser runtime role + malformed metadata): `10 passed, 0 skipped, 0 failed, 0 errors` (`8.05s`, `/tmp/apple-auth-pg-pytest-r9.xml`).
+- **Migration Rehearsals & Snapshot Sync (`eac6b137` source)**:
   - `./backend/sql/migrations/0008_auth_core/rehearse.sh`: `PASS` (`20/20` assertions, post-`0008` P6b pinned to `a145a51e`, `7` tables).
   - `./backend/sql/migrations/0009_apple_auth_and_outbox/rehearse.sh`: `PASS` (`31/31` assertions, drifted-baseline preflight incl. `DB_DRIFT_NOT_VALID`, `DB_DRIFT_RT_FK` & `DB_DRIFT_IDX_INVALID` + `forward` + `rehearse_app_role`/`rehearse_ro_role` least-privilege checks + `{}`/null/plaintext constraint checks -> two-level rollback -> `re-forward`, `10` tables + `1` owned sequence, `CANONICAL_BUSINESS_CATALOG_SHA256 = c9c7b5530ff415191eeb66fc186502ba263bf71f3ee50be70510e6d49755a59a`, `schema.sql md5 = 5d8b8ec7c262db0a8c1b53fdd78c4e9c`).
 - **Local Docker Compose Smoke (`445ad375`; zero functional edits in `backend/docker-compose.yml` since)**: `backend/docker-compose.yml` image build + DB schema load + `/readyz` HTTP `200` (`{"status":"ok","database":"asyncpg_ok","storage":"local_ok"}`); `docker inspect` confirmed `db` has zero `APPLE_*`/`AUTH_*` env vars and `api` has `APPLE_AUTH_ENABLED=false` with zero leaked `APPLE_PRIVATE_KEY_PEM`/`APPLE_TOKEN_ENCRYPTION_KEYS` from host shell (`docker compose down -v` torn down cleanly).
 - **iOS Contracts & Persistence (`8ccb7f25`; zero files under `ios/` modified since `8ccb7f25`)**: `cd ios/Contracts && swift test --scratch-path /tmp/kt-swift-build` -> `2693 tests in 322 suites passed` (`.build` dir absent).
-- **Quality & Boundary Audits (`478139ad` source)**: `./scripts/quality-check.sh --shell` -> exit 0 (`blocking=0`; `shellcheck 0.11.0`; `ruff` binary not installed locally in `.venv`/host PATH, reported honestly); 57-file `git diff --name-status origin/main...HEAD` boundary audit verified (strictly 7 allowlisted iOS files, zero prod/NAS/baseline/`0008/forward.sql`/`.agc/` changes, zero `/sync/*` or `sync_*` additions).
+- **Quality & Boundary Audits (`eac6b137` source)**: `./scripts/quality-check.sh --shell` -> exit 0 (`blocking=0`; `shellcheck 0.11.0`; `ruff` binary not installed locally in `.venv`/host PATH, reported honestly); 57-file `git diff --name-status origin/main...HEAD` boundary audit verified (strictly 7 allowlisted iOS files, zero prod/NAS/baseline/`0008/forward.sql`/`.agc/` changes, zero `/sync/*` or `sync_*` additions).
