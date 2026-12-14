@@ -230,7 +230,17 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
                     "email": "u@example.com",
                     "password_hash": "hash",
                     "display_name": None,
-                    "status": "disabled" if self._mode == "reuse" else "active",
+                    "status": "disabled" if self._mode in ("reuse", "reenabled_after_lock") else "active",
+                    "created_at": NOW,
+                    "updated_at": NOW,
+                }
+            if "FROM public.users" in sql and "FOR KEY SHARE" not in sql and "FOR UPDATE" not in sql:
+                return {
+                    "user_id": uid,
+                    "email": "u@example.com",
+                    "password_hash": "hash",
+                    "display_name": None,
+                    "status": "disabled" if self._mode in ("reuse", "disabled_after_lock") else "active",
                     "created_at": NOW,
                     "updated_at": NOW,
                 }
@@ -303,6 +313,16 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
         asyncio.run(disabled_repo.rotate_refresh_token("active-tok", now=NOW + timedelta(minutes=5)))
     assert tx_events == ["begin", "commit"]
     assert not any("INSERT INTO public.refresh_tokens" in s for _op, s, _args in sql_log)
+
+    # Intervening re-enable read post-wait serializes active profile from live_user_row (not stale pre-wait row)
+    sql_log.clear()
+    tx_events.clear()
+    reenabled_repo = AsyncpgAuthRepository(_FakePool("reenabled_after_lock"))
+    rot_reenabled = asyncio.run(
+        reenabled_repo.rotate_refresh_token("active-tok", now=NOW + timedelta(minutes=5))
+    )
+    assert tx_events == ["begin", "commit"]
+    assert rot_reenabled.user.status == "active"
 
     # 1b. get_user_by_email uses lower(email) = $1
     sql_log.clear()

@@ -553,14 +553,19 @@ class AsyncpgAuthRepository(AuthRepository):
                 ):
                     raise InvalidRefreshTokenError("refresh token not found")
 
-                # Re-read status AFTER waiting on rtfam:/token_hash locks (FOR KEY SHARE does
-                # not block status='disabled' updates); reuse check below still runs first.
-                live_status = await conn.fetchval(
-                    "SELECT status FROM public.users WHERE user_id = $1",
+                # Re-read full profile AFTER waiting on rtfam:/token_hash locks (FOR KEY SHARE does
+                # not block status='disabled' or profile/reenable updates); reuse check below still runs first.
+                live_user_row = await conn.fetchrow(
+                    """
+                    SELECT user_id, email, password_hash, display_name,
+                           status, created_at, updated_at
+                    FROM public.users
+                    WHERE user_id = $1
+                    """,
                     user_id,
                 )
 
-                # Sample effective_now AFTER acquiring all locks/status so expiry checks post-wait time.
+                # Sample effective_now AFTER acquiring all locks/profile so expiry checks post-wait time.
                 effective_now = (
                     now
                     if now is not None
@@ -579,7 +584,7 @@ class AsyncpgAuthRepository(AuthRepository):
                         effective_now,
                     )
                     reused = True
-                elif live_status != "active":
+                elif live_user_row is None or live_user_row["status"] != "active":
                     inactive = True
                 elif target["expires_at"] <= effective_now:
                     expired = True
@@ -622,7 +627,7 @@ class AsyncpgAuthRepository(AuthRepository):
                         new_hash,
                     )
                     result = RefreshRotationResult(
-                        user=_row_to_user(user_row),
+                        user=_row_to_user(live_user_row),
                         new_refresh_token=new_raw,
                         auth_time=target["auth_time"],
                         family_id=family_id,
