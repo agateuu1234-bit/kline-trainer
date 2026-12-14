@@ -66,5 +66,6 @@ GRANT USAGE, SELECT ON SEQUENCE
     public.training_sets_id_seq,
     public.user_identities_id_seq
     TO :"app_user";
+GRANT EXECUTE ON FUNCTION public.is_valid_apple_revocation_credentials(jsonb) TO :"app_user";
 GRANT SELECT ON TABLE public.pilot_meta TO :"app_user";
 SQL

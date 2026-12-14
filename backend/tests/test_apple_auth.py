@@ -1066,7 +1066,8 @@ def _run_raw_tls_outbox_sequence(
     responses: Sequence[Callable[[int], tuple[bytes, bool]]],
     tokens: Sequence[str],
 ) -> tuple[list[Any], dict[Any, Any], Any]:
-    """Serve scripted raw TLS responses to deliver_outbox_items and return results + DB rows."""
+    """Serve scripted raw TLS responses to a single concurrent deliver_outbox_items batch."""
+    from urllib.parse import parse_qs
     from uuid import uuid4
     from app.apple_auth import AppleAuthService, AppleTokenCipher
     from app.apple_outbox import deliver_outbox_items
@@ -1076,52 +1077,65 @@ def _run_raw_tls_outbox_sequence(
         tls_mat = _build_local_tls(tmp_path)
         srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv_sock.bind(("127.0.0.1", 0))
-        srv_sock.listen(len(responses) + 2)
+        srv_sock.listen(max(8, len(responses) + 2))
         port = srv_sock.getsockname()[1]
-        scripted = [fn(port) for fn in responses]
+        scripted_by_token = {tok: fn(port) for tok, fn in zip(tokens, responses)}
+        conn_threads: list[threading.Thread] = []
 
-        def _serve() -> None:
-            for payload, clean_tls_close in scripted:
-                try:
-                    raw_conn, _addr = srv_sock.accept()
-                except OSError:
-                    return
-                tls_conn = None
-                try:
-                    tls_conn = tls_mat.server_ssl_context.wrap_socket(raw_conn, server_side=True)
-                    tls_conn.settimeout(3.0)
-                    buf = b""
-                    while b"\r\n\r\n" not in buf:
+        def _handle_conn(raw_conn: socket.socket) -> None:
+            tls_conn = None
+            clean_tls_close = True
+            try:
+                tls_conn = tls_mat.server_ssl_context.wrap_socket(raw_conn, server_side=True)
+                tls_conn.settimeout(3.0)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = tls_conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                body_bytes = b""
+                if b"\r\n\r\n" in buf:
+                    raw_head, body_part = buf.split(b"\r\n\r\n", 1)
+                    headers_part = raw_head.decode("ascii", errors="ignore")
+                    content_len = 0
+                    for line in headers_part.split("\r\n")[1:]:
+                        if line.lower().startswith("content-length:"):
+                            content_len = int(line.split(":", 1)[1].strip())
+                    body_buf = bytearray(body_part)
+                    while len(body_buf) < content_len:
                         chunk = tls_conn.recv(4096)
                         if not chunk:
                             break
-                        buf += chunk
-                    if b"\r\n\r\n" in buf:
-                        headers_part = buf.split(b"\r\n\r\n", 1)[0].decode("ascii", errors="ignore")
-                        content_len = 0
-                        for line in headers_part.split("\r\n")[1:]:
-                            if line.lower().startswith("content-length:"):
-                                content_len = int(line.split(":", 1)[1].strip())
-                        already = len(buf.split(b"\r\n\r\n", 1)[1])
-                        while already < content_len:
-                            chunk = tls_conn.recv(4096)
-                            if not chunk:
-                                break
-                            already += len(chunk)
-                    tls_conn.sendall(payload)
-                    if clean_tls_close:
+                        body_buf.extend(chunk)
+                    body_bytes = bytes(body_buf[:content_len])
+                form = parse_qs(body_bytes.decode("utf-8", errors="ignore"), keep_blank_values=True)
+                tok = (form.get("token") or [""])[0]
+                payload, clean_tls_close = scripted_by_token[tok]
+                tls_conn.sendall(payload)
+                if clean_tls_close:
+                    try:
+                        tls_conn.unwrap()
+                    except OSError:
+                        pass
+            finally:
+                # Abrupt close skips tls_conn.unwrap() so suppress_ragged_eofs=False fires SSLEOFError
+                for s in ((tls_conn, raw_conn) if clean_tls_close else (raw_conn, tls_conn)):
+                    if s is not None:
                         try:
-                            tls_conn.unwrap()
+                            s.close()
                         except OSError:
                             pass
-                finally:
-                    # Abrupt close skips tls_conn.unwrap() so suppress_ragged_eofs=False fires SSLEOFError
-                    for s in ((tls_conn, raw_conn) if clean_tls_close else (raw_conn, tls_conn)):
-                        if s is not None:
-                            try:
-                                s.close()
-                            except OSError:
-                                pass
+
+        def _serve() -> None:
+            for _ in range(len(tokens)):
+                try:
+                    raw_conn, _addr = srv_sock.accept()
+                except OSError:
+                    break
+                t = threading.Thread(target=_handle_conn, args=(raw_conn,), daemon=True)
+                t.start()
+                conn_threads.append(t)
 
         srv_thread = threading.Thread(target=_serve, daemon=True)
         srv_thread.start()
@@ -1147,7 +1161,7 @@ def _run_raw_tls_outbox_sequence(
                 revoke_url=f"https://127.0.0.1:{port}/auth/revoke",
                 jwks_cache_ttl_seconds=300,
                 http_timeout_seconds=3,
-                http_max_inflight=8,
+                http_max_inflight=max(8, len(tokens)),
                 ssl_context=tls_mat.client_ssl_context,
             )
             repo = InMemoryAuthRepository()
@@ -1182,14 +1196,10 @@ def _run_raw_tls_outbox_sequence(
                     )
             oids = await repo.delete_user_account_and_enqueue_apple_revocations(cand_uid, now=now)
             assert len(oids) == len(tokens)
-            # Deliver sequentially in deterministic enqueue order so each outbox item maps 1-to-1
-            # to the scripted TLS response while proving subsequent worker ticks continue normally.
-            results: list[Any] = []
-            for oid in oids:
-                batch = await deliver_outbox_items(
-                    repo, svc, outbox_ids=[oid], enabled=True, max_attempts=8, now_fn=lambda: now
-                )
-                results.extend(batch)
+            # Single concurrent worker batch: every item runs via asyncio.create_task together
+            results = await deliver_outbox_items(
+                repo, svc, outbox_ids=oids, enabled=True, max_attempts=8, now_fn=lambda: now
+            )
             rows = await repo.get_apple_revocation_outbox_statuses(oids)
             return results, rows, cipher
         finally:
@@ -1198,6 +1208,8 @@ def _run_raw_tls_outbox_sequence(
             except OSError:
                 pass
             srv_thread.join(timeout=2.0)
+            for t in conn_threads:
+                t.join(timeout=2.0)
 
     return asyncio.run(_run())
 
@@ -1235,6 +1247,31 @@ def _run_raw_tls_outbox_sequence(
             True,
             id="incomplete_chunked_200",
         ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ntest\r\n0\r\n",
+            True,
+            id="incomplete_chunked_trailer_no_final_crlf",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ntest\r\n0\r\nX-Checksum: abc\r\n",
+            True,
+            id="incomplete_chunked_trailer_with_header_no_final_crlf",
+        ),
+        pytest.param(
+            b"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+            True,
+            id="invalid_204_with_transfer_encoding",
+        ),
+        pytest.param(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\nConnection: close\r\n\r\n",
+            True,
+            id="invalid_204_with_nonzero_content_length",
+        ),
+        pytest.param(
+            b"HTTP/1.1 777 Weird\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="out_of_range_http_777",
+        ),
     ],
 )
 def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
@@ -1251,6 +1288,7 @@ def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphert
     assert results[0].final_status == "pending_retry"
     row = next(iter(rows.values()))
     assert row.status == "pending_retry"
+    assert row.last_http_status is None
     assert row.last_error_code == "upstream_transport_error"
     assert row.token_ciphertext is not None
     assert (
@@ -1263,9 +1301,41 @@ def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphert
     )
 
 
+def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
+    tmp_path: Path,
+) -> None:
+    results, rows, _cipher = _run_raw_tls_outbox_sequence(
+        tmp_path,
+        responses=[
+            lambda _p: (b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n", True),
+            lambda _p: (
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                b"4\r\ntest\r\n0\r\nX-Trailer: ok\r\n\r\n",
+                True,
+            ),
+        ],
+        tokens=["rt-valid-204", "rt-valid-chunked-200"],
+    )
+    by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
+    assert by_client["com.kline.app.0"][0].final_status == "succeeded"
+    assert by_client["com.kline.app.0"][1].last_http_status == 204
+    assert by_client["com.kline.app.0"][1].token_ciphertext is None
+    assert by_client["com.kline.app.1"][0].final_status == "succeeded"
+    assert by_client["com.kline.app.1"][1].last_http_status == 200
+    assert by_client["com.kline.app.1"][1].token_ciphertext is None
+
+
 def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker(
     tmp_path: Path,
 ) -> None:
+    expected_specs = [
+        ("com.kline.app.0", "rt-malformed", "dead_letter", "unsafe_redirect", None),
+        ("com.kline.app.1", "rt-http-downgrade", "dead_letter", "unsafe_redirect", None),
+        ("com.kline.app.2", "rt-non-ascii-redirect", "dead_letter", "unsafe_redirect", None),
+        ("com.kline.app.3", "rt-300", "dead_letter", "http_300", 300),
+        ("com.kline.app.4", "rt-304", "dead_letter", "http_304", 304),
+        ("com.kline.app.5", "rt-ok-after", "succeeded", None, 200),
+    ]
     results, rows, cipher = _run_raw_tls_outbox_sequence(
         tmp_path,
         responses=[
@@ -1275,6 +1345,10 @@ def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker
             ),
             lambda p: (
                 f"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{p}/auth/revoke\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode("ascii"),
+                True,
+            ),
+            lambda _p: (
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /auth/revoke/中文\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode("utf-8"),
                 True,
             ),
             lambda p: (
@@ -1290,35 +1364,56 @@ def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker
                 True,
             ),
         ],
-        tokens=["rt-malformed", "rt-http-downgrade", "rt-300", "rt-304", "rt-ok-after"],
+        tokens=[spec[1] for spec in expected_specs],
     )
-    assert [r.final_status for r in results] == [
-        "dead_letter",
-        "dead_letter",
-        "dead_letter",
-        "dead_letter",
-        "succeeded",
-    ]
-    assert [r.error_code for r in results] == [
-        "unsafe_redirect",
-        "unsafe_redirect",
-        "http_300",
-        "http_304",
-        None,
-    ]
-    row_list = [rows[r.outbox_id] for r in results]
-    for row, expected_tok in zip(row_list[:4], ["rt-malformed", "rt-http-downgrade", "rt-300", "rt-304"]):
-        assert row.status == "dead_letter"
-        assert row.token_ciphertext is not None
-        assert (
-            cipher.decrypt(
-                row.token_ciphertext,
-                user_id=row.user_id,
-                apple_client_id=row.apple_client_id,
+    by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
+    for client_id, tok, exp_status, exp_err, exp_http in expected_specs:
+        res, row = by_client[client_id]
+        assert res.final_status == exp_status
+        assert res.error_code == exp_err
+        assert res.http_status == exp_http
+        assert row.status == exp_status
+        assert row.last_http_status == exp_http
+        if exp_status == "dead_letter":
+            assert row.token_ciphertext is not None
+            assert (
+                cipher.decrypt(
+                    row.token_ciphertext,
+                    user_id=row.user_id,
+                    apple_client_id=client_id,
+                )
+                == tok
             )
-            == expected_tok
-        )
-    assert row_list[4].status == "succeeded"
-    assert results[4].http_status == 200
-    assert row_list[4].last_http_status == 200
-    assert row_list[4].token_ciphertext is None
+        else:
+            assert row.token_ciphertext is None
+
+
+def test_malformed_retry_after_and_nul_error_code_sanitized_in_revoke(
+    tmp_path: Path,
+) -> None:
+    results, rows, _cipher = _run_raw_tls_outbox_sequence(
+        tmp_path,
+        responses=[
+            lambda _p: (
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: \xc2\xb2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"bad\\u0000cd\"}",
+                True,
+            ),
+        ],
+        tokens=["rt-unicode-digit", "rt-nul-err"],
+    )
+    by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
+    r_429, row_429 = by_client["com.kline.app.0"]
+    assert r_429.final_status == "pending_retry"
+    assert row_429.last_http_status == 429
+    assert row_429.last_error_code == "http_429"
+    assert row_429.token_ciphertext is not None
+
+    r_400, row_400 = by_client["com.kline.app.1"]
+    assert r_400.final_status == "dead_letter"
+    assert row_400.last_http_status == 400
+    assert row_400.last_error_code == "http_400"
+    assert row_400.token_ciphertext is not None

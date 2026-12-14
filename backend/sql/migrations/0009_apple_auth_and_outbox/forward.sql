@@ -292,4 +292,54 @@ CREATE TABLE public.apple_revocation_outbox (
 CREATE INDEX idx_apple_revocation_outbox_due
   ON public.apple_revocation_outbox (next_retry_at, created_at) WHERE status = 'pending_retry';
 
+-- Staged least-privilege grant propagation for existing non-superuser, non-owner runtime roles
+-- holding full DML (SELECT/INSERT/UPDATE/DELETE) on BOTH public.users AND public.refresh_tokens.
+DO $$
+DECLARE
+    v_role RECORD;
+BEGIN
+    FOR v_role IN
+        WITH users_dml AS (
+            SELECT acl.grantee
+              FROM pg_catalog.pg_class c
+              CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS acl
+             WHERE c.oid = 'public.users'::regclass
+               AND acl.grantee <> 0
+               AND acl.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+             GROUP BY acl.grantee
+            HAVING count(DISTINCT acl.privilege_type) = 4
+        ),
+        rt_dml AS (
+            SELECT acl.grantee
+              FROM pg_catalog.pg_class c
+              CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS acl
+             WHERE c.oid = 'public.refresh_tokens'::regclass
+               AND acl.grantee <> 0
+               AND acl.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+             GROUP BY acl.grantee
+            HAVING count(DISTINCT acl.privilege_type) = 4
+        )
+        SELECT r.rolname
+          FROM users_dml u
+          JOIN rt_dml rt ON rt.grantee = u.grantee
+          JOIN pg_catalog.pg_roles r ON r.oid = u.grantee
+         WHERE NOT r.rolsuper
+           AND r.oid <> (SELECT relowner FROM pg_catalog.pg_class WHERE oid = 'public.users'::regclass)
+    LOOP
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_identities, public.apple_auth_challenges, public.apple_revocation_outbox TO %I',
+            v_role.rolname
+        );
+        EXECUTE format(
+            'GRANT USAGE, SELECT ON SEQUENCE public.user_identities_id_seq TO %I',
+            v_role.rolname
+        );
+        EXECUTE format(
+            'GRANT EXECUTE ON FUNCTION public.is_valid_apple_revocation_credentials(jsonb) TO %I',
+            v_role.rolname
+        );
+    END LOOP;
+END
+$$;
+
 COMMIT;

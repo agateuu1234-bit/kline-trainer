@@ -43,6 +43,8 @@ _TOKEN_REVOKE_MAX_BODY_BYTES = 64 * 1024
 _FORCE_JWKS_COOLDOWN_SECONDS = 30.0
 _DEFAULT_LEEWAY_SECONDS = 30
 _MAX_RETRY_AFTER_SECONDS = 3600
+_MAX_CHUNK_LINE_BYTES = 8192
+_MAX_TRAILER_LINES = 64
 
 
 class AppleAuthError(Exception):
@@ -256,8 +258,10 @@ def _parse_https_url(url: str) -> tuple[str, int, str, str]:
     if not isinstance(url, str) or not url.strip():
         raise AppleTransportError("URL must be non-empty")
     stripped = url.strip()
-    if any(ch.isspace() for ch in stripped):
-        raise AppleTransportError("URL must not contain whitespace")
+    if any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in stripped):
+        raise AppleTransportError(
+            "URL must contain only printable ASCII characters without whitespace"
+        )
     try:
         parsed = urlsplit(stripped)
     except ValueError as exc:
@@ -498,20 +502,25 @@ class SingleOriginHttpsClient:
                 if conn.sock is not None:
                     conn.sock.settimeout(remaining)
 
-                conn.putrequest(
-                    method,
-                    path_and_query,
-                    skip_host=True,
-                    skip_accept_encoding=True,
-                )
-                conn.putheader("Host", host_header)
-                conn.putheader("Accept", "application/json")
-                conn.putheader("Connection", "close")
-                if body is not None:
-                    if content_type:
-                        conn.putheader("Content-Type", content_type)
-                    conn.putheader("Content-Length", str(len(body)))
-                conn.endheaders(body)
+                try:
+                    conn.putrequest(
+                        method,
+                        path_and_query,
+                        skip_host=True,
+                        skip_accept_encoding=True,
+                    )
+                    conn.putheader("Host", host_header)
+                    conn.putheader("Accept", "application/json")
+                    conn.putheader("Connection", "close")
+                    if body is not None:
+                        if content_type:
+                            conn.putheader("Content-Type", content_type)
+                        conn.putheader("Content-Length", str(len(body)))
+                    conn.endheaders(body)
+                except UnicodeEncodeError as exc:
+                    raise AppleTransportError(
+                        "Non-ASCII HTTP request target or header"
+                    ) from exc
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -519,6 +528,10 @@ class SingleOriginHttpsClient:
                 if conn.sock is not None:
                     conn.sock.settimeout(remaining)
                 resp = conn.getresponse()
+                if not (100 <= resp.status <= 599):
+                    raise AppleTransportError(
+                        f"Out-of-range HTTP status code: {resp.status}"
+                    )
 
                 headers: dict[str, str] = {}
                 for raw_name, raw_val in resp.headers.items():
@@ -530,6 +543,19 @@ class SingleOriginHttpsClient:
                         headers[key] = val
 
                 if resp.status in (204, 304):
+                    if "transfer-encoding" in headers:
+                        raise AppleTransportError(
+                            f"Invalid Transfer-Encoding on HTTP {resp.status}"
+                        )
+                    if "content-length" in headers:
+                        try:
+                            content_len = _parse_strict_nonneg_int(headers["content-length"])
+                        except ValueError as exc:
+                            raise AppleTransportError("Invalid Content-Length header") from exc
+                        if resp.status == 204 and content_len != 0:
+                            raise AppleTransportError(
+                                f"Invalid non-zero Content-Length {content_len} on HTTP 204"
+                            )
                     return HttpResponse(status=resp.status, headers=headers, body=b"")
 
                 expected_content_length: Optional[int] = None
@@ -543,12 +569,22 @@ class SingleOriginHttpsClient:
                         raise AppleTransportError(
                             f"Unsupported Transfer-Encoding header: {transfer_encoding}"
                         )
+                    if resp.fp is None:
+                        raise AppleTransportError("Missing response stream for chunked body")
+                    chunked_body = _read_chunked_body_strict(
+                        resp.fp,
+                        sock=conn.sock,
+                        deadline=deadline,
+                        abort_event=abort_event,
+                        max_bytes=max_bytes,
+                    )
+                    return HttpResponse(status=resp.status, headers=headers, body=chunked_body)
                 else:
                     if resp.chunked:
                         raise AppleTransportError("Inconsistent chunked response framing")
                     if "content-length" in headers:
                         try:
-                            content_len = int(headers["content-length"], 10)
+                            content_len = _parse_strict_nonneg_int(headers["content-length"])
                         except ValueError as exc:
                             raise AppleTransportError("Invalid Content-Length header") from exc
                         if content_len < 0 or content_len > max_bytes:
@@ -821,6 +857,81 @@ class AppleJwksCache:
         self._expires_at = self._clock() + self._cache_ttl
 
 
+def _parse_strict_nonneg_int(raw: str) -> int:
+    if not raw or not raw.isascii() or not raw.isdigit():
+        raise ValueError(f"Invalid ASCII non-negative integer: {raw!r}")
+    return int(raw, 10)
+
+
+def _sanitize_error_code(raw: str, *, fallback: str) -> str:
+    def _valid_ascii_code(val: str) -> Optional[str]:
+        cleaned = val.strip()[:128]
+        if cleaned and all(0x20 <= ord(ch) <= 0x7E for ch in cleaned):
+            return cleaned
+        return None
+
+    return _valid_ascii_code(raw) or _valid_ascii_code(fallback) or "unknown_error"
+
+
+def _read_chunked_body_strict(
+    fp: Any,
+    *,
+    sock: Any,
+    deadline: float,
+    abort_event: threading.Event,
+    max_bytes: int,
+) -> bytes:
+    """Strictly parse HTTP/1.1 chunked framing including complete chunk trailer CRLF termination."""
+
+    def _apply_deadline() -> None:
+        if abort_event.is_set():
+            raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Timed out reading Apple chunked HTTP body")
+        if sock is not None:
+            sock.settimeout(remaining)
+
+    body_buf = bytearray()
+    while True:
+        _apply_deadline()
+        line = fp.readline(_MAX_CHUNK_LINE_BYTES + 1)
+        if not line or len(line) > _MAX_CHUNK_LINE_BYTES or not line.endswith(b"\r\n"):
+            raise AppleTransportError("Incomplete or oversized chunk size line")
+        size_token = line[:-2].split(b";", 1)[0].strip(b" \t")
+        if not size_token or not all(b in b"0123456789abcdefABCDEF" for b in size_token):
+            raise AppleTransportError("Invalid chunk size syntax")
+        chunk_size = int(size_token, 16)
+        if chunk_size == 0:
+            for _ in range(_MAX_TRAILER_LINES + 1):
+                _apply_deadline()
+                tline = fp.readline(_MAX_CHUNK_LINE_BYTES + 1)
+                if not tline or len(tline) > _MAX_CHUNK_LINE_BYTES or not tline.endswith(b"\r\n"):
+                    raise AppleTransportError("Incomplete or oversized chunked trailer section")
+                if tline == b"\r\n":
+                    return bytes(body_buf)
+            raise AppleTransportError("Too many chunked trailer lines")
+        if len(body_buf) + chunk_size > max_bytes:
+            raise AppleTransportError(f"Response body exceeded {max_bytes} byte cap")
+        rem = chunk_size
+        while rem > 0:
+            _apply_deadline()
+            piece = fp.read(min(16384, rem))
+            if not piece:
+                raise AppleTransportError("Truncated chunked HTTP data")
+            body_buf.extend(piece)
+            rem -= len(piece)
+        crlf = bytearray()
+        while len(crlf) < 2:
+            _apply_deadline()
+            part = fp.read(2 - len(crlf))
+            if not part:
+                raise AppleTransportError("Missing CRLF terminator after chunk data")
+            crlf.extend(part)
+        if bytes(crlf) != b"\r\n":
+            raise AppleTransportError("Invalid CRLF terminator after chunk data")
+
+
 def _normalize_optional_email(raw: Any) -> Optional[str]:
     if not isinstance(raw, str):
         return None
@@ -834,7 +945,7 @@ def _parse_retry_after(header_value: Optional[str]) -> Optional[int]:
     if not header_value:
         return None
     trimmed = header_value.strip()
-    if trimmed.isdigit():
+    if trimmed.isascii() and trimmed.isdigit():
         return max(1, min(int(trimmed, 10), _MAX_RETRY_AFTER_SECONDS))
     try:
         dt = parsedate_to_datetime(trimmed)
@@ -850,12 +961,10 @@ def _extract_apple_error_code(body: bytes, *, fallback: str) -> str:
     try:
         parsed = json.loads(body.decode("utf-8"))
     except Exception:  # noqa: BLE001
-        return fallback[:128]
+        return _sanitize_error_code("", fallback=fallback)
     if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
-        err = parsed["error"].strip()
-        if err:
-            return err[:128]
-    return fallback[:128]
+        return _sanitize_error_code(parsed["error"], fallback=fallback)
+    return _sanitize_error_code("", fallback=fallback)
 
 
 class AppleAuthService:
@@ -1159,6 +1268,8 @@ class AppleAuthService:
         except AppleTransportError:
             return RevokeRetryableFailure(error_code="upstream_transport_error")
 
+        if not (100 <= resp.status <= 599):
+            return RevokeRetryableFailure(error_code="upstream_transport_error")
         if resp.status in (200, 202, 204):
             return RevokeSucceeded(http_status=resp.status)
         if resp.status in (201, 203):
@@ -1166,7 +1277,7 @@ class AppleAuthService:
                 error_code=f"unexpected_http_{resp.status}",
                 http_status=resp.status,
             )
-        if resp.status in (408, 425, 429) or resp.status >= 500:
+        if resp.status in (408, 425, 429) or 500 <= resp.status <= 599:
             return RevokeRetryableFailure(
                 error_code=_extract_apple_error_code(
                     resp.body, fallback=f"http_{resp.status}"

@@ -12,7 +12,18 @@
 
 `WP-B1` 与 `WP-B2` 的 `scheduler_main` 共用同一数据库单例咨询锁 `SCHEDULER_LOCK_KEY`（`pg_try_advisory_lock`）。若旧 `WP-B1` `scheduler_main` 仍持有该锁，新启的 `WP-B2` `scheduler_main` 会打印告警并**立即退出**而不会启动 Apple 吊销 worker；此外若旧 `WP-B1` API 实例仍处理 `DELETE /auth/account`，会级联删光 `user_identities` 而**不写入** `apple_revocation_outbox`。因此生产/测试前向切流**必须**严格按以下五步顺序执行：
 
-1. **停留在关闭状态执行迁移**：保持所有运行中进程 `APPLE_AUTH_ENABLED=false`，执行 `forward.sql`（对 `WP-B1` 邮箱+密码接口 100% 向后兼容）。
+1. **停留在关闭状态执行迁移与最小权限授权**：保持所有运行中进程 `APPLE_AUTH_ENABLED=false`，执行 `forward.sql`（对 `WP-B1` 邮箱+密码接口 100% 向后兼容；注意新版邮箱登录会读取 `public.user_identities`，独立 `scheduler_main` 即使在 `APPLE_AUTH_ENABLED=false` 下也会清理过期 `public.apple_auth_challenges`）。
+   - `forward.sql` 会自动向已同时持有 `public.users` 与 `public.refresh_tokens` 完整 DML（`SELECT, INSERT, UPDATE, DELETE`）的非超级用户/非属主运行时角色（如 `kline_pilot_app`）传播新表、序列与校验函数的最小权限。
+   - 若部署使用了独立新建的受限运行时角色，须在切换步骤 2 前显式补齐最小权限：
+     ```sql
+     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+         public.user_identities,
+         public.apple_auth_challenges,
+         public.apple_revocation_outbox
+         TO <runtime_app_role>;
+     GRANT USAGE, SELECT ON SEQUENCE public.user_identities_id_seq TO <runtime_app_role>;
+     GRANT EXECUTE ON FUNCTION public.is_valid_apple_revocation_credentials(jsonb) TO <runtime_app_role>;
+     ```
 2. **全量滚动升级 API 并排空旧删号处理器**：将全部 API 实例升级为 `WP-B2`（此时仍保持 `APPLE_AUTH_ENABLED=false`），并等待全部在途旧 `WP-B1` `DELETE /auth/account` 请求完全排空至零。
 3. **停止 `WP-B1` `scheduler_main` 并确认释放 `SCHEDULER_LOCK_KEY`**：停止旧版独立调度器，核验 PostgreSQL 上 `SCHEDULER_LOCK_KEY` 对应的 `pg_try_advisory_lock` 已释放。
 4. **启动 `WP-B2` `scheduler_main` 并核验就绪**：以一致的 `DATABASE_URL`、加密密钥与 `APPLE_AUTH_ENABLED=true` 启动 `WP-B2` `scheduler_main`（按 `STORAGE_BACKEND` / `SCHEDULER_MODE` 环境变量配置模式：`SCHEDULER_MODE=full` 时必须提供绝对路径 `TRAINING_SETS_DIR`；`STORAGE_BACKEND=s3` 时使用 `SCHEDULER_MODE=reclaim_only` 且跳过 `TRAINING_SETS_DIR`）：

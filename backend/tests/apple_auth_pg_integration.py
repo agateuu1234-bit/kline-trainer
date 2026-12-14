@@ -1170,3 +1170,200 @@ def test_pg_9_end_to_end_scheduler_subprocess_with_ssl_cert_file(tmp_path: Path)
             await pool.close()
 
     asyncio.run(scenario())
+
+
+def test_pg_11_restricted_runtime_role_and_malformed_metadata_persistence(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        base_url = _db_url()
+        parsed = urlparse(base_url)
+        suffix = uuid4().hex[:8]
+        temp_db = f"kt_auth_int_r5_{suffix}"
+        app_role = f"kt_r5_runtime_app_{suffix}"
+        admin_dsn = parsed._replace(path="/postgres").geturl()
+        temp_admin_dsn = parsed._replace(path=f"/{temp_db}").geturl()
+        host_port = f"{parsed.hostname or '127.0.0.1'}:{parsed.port or 5432}"
+        role_dsn = f"postgresql://{app_role}:r5_app_pw@{host_port}/{temp_db}"
+
+        repo_root = Path(__file__).resolve().parents[2]
+        pre_0009_sql = subprocess.run(
+            ["git", "show", "a145a51e:backend/sql/schema.sql"],
+            cwd=str(repo_root),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        forward_0009_sql = (
+            repo_root / "backend/sql/migrations/0009_apple_auth_and_outbox/forward.sql"
+        ).read_text(encoding="utf-8")
+
+        admin_conn = await asyncpg.connect(admin_dsn)
+        mock_srv = _PgMockAppleHttpsServer(tmp_path)
+        role_pool: Optional[asyncpg.Pool] = None
+        temp_admin_conn: Optional[asyncpg.Connection] = None
+        try:
+            await admin_conn.execute(f"DROP DATABASE IF EXISTS {temp_db}")
+            await admin_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
+            await admin_conn.execute(
+                f"CREATE ROLE {app_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD 'r5_app_pw'"
+            )
+            await admin_conn.execute(f"CREATE DATABASE {temp_db} TEMPLATE template0")
+
+            temp_admin_conn = await asyncpg.connect(temp_admin_dsn)
+            await temp_admin_conn.execute(pre_0009_sql)
+            await temp_admin_conn.execute(
+                f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {app_role}; "
+                f"GRANT CONNECT ON DATABASE {temp_db} TO {app_role}; "
+                f"GRANT USAGE ON SCHEMA public TO {app_role}; "
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+                "public.stocks, public.klines, public.stock_coverage, public.training_sets, "
+                f"public.user_training_sets, public.users, public.refresh_tokens TO {app_role}; "
+                f"GRANT USAGE, SELECT ON SEQUENCE public.klines_id_seq, public.training_sets_id_seq TO {app_role};"
+            )
+            # Apply 0009 forward migration as DB owner (postgres)
+            await temp_admin_conn.execute(forward_0009_sql)
+            await temp_admin_conn.close()
+            temp_admin_conn = None
+
+            # Authenticate strictly as the restricted non-superuser runtime role
+            role_pool = await asyncpg.create_pool(role_dsn)
+            role_repo = AsyncpgAuthRepository(role_pool)
+            now = datetime.now(timezone.utc)
+
+            # 1. Email user creation + email login query (reads public.user_identities)
+            email_user, _raw_rt, _fid, _exp = await role_repo.create_user_with_refresh_session(
+                email="restricted-role@example.com",
+                password_hash="scrypt$n=16384$r=8$p=1$abcd$efgh",
+                display_name="Restricted",
+                now=now,
+                refresh_ttl_seconds=3600,
+            )
+            fetched_email = await role_repo.get_user_by_email("restricted-role@example.com")
+            assert fetched_email is not None
+            assert fetched_email.user_id == email_user.user_id
+            assert fetched_email.linked_providers == ()
+
+            # 2. Scheduler challenge pruning with Apple auth disabled
+            await role_repo.create_apple_challenge(
+                purpose="login",
+                user_id=None,
+                expires_at=now - timedelta(seconds=10),
+                now=now - timedelta(seconds=60),
+            )
+            pruned = await role_repo.prune_expired_apple_challenges(now=now, older_than_seconds=0)
+            assert pruned == 1
+
+            # 3. Apple signup + delete + outbox claim + malformed metadata completion under restricted role
+            p256_priv = ec.generate_private_key(ec.SECP256R1())
+            p256_pem = p256_priv.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode("ascii")
+            from app.apple_auth import AppleTokenCipher
+
+            cipher = AppleTokenCipher(keyring={"k1": b"\x33" * 32}, active_key_id="k1")
+            svc = AppleAuthService(
+                issuer="https://appleid.apple.com",
+                allowed_audiences=("com.kline.app", "com.kline.b", "com.kline.c", "com.kline.d"),
+                team_id="TEAM123456",
+                key_id="KEY1234567",
+                private_key_pem=p256_pem,
+                cipher=cipher,
+                allowed_origin=mock_srv.origin,
+                jwks_url=f"{mock_srv.origin}/auth/keys",
+                token_url=f"{mock_srv.origin}/auth/token",
+                revoke_url=f"{mock_srv.origin}/auth/revoke",
+                jwks_cache_ttl_seconds=300,
+                http_timeout_seconds=3,
+                http_max_inflight=4,
+                ssl_context=mock_srv.client_ssl_context,
+            )
+            uid = f"usr_{uuid4().hex}"
+            await role_repo.authenticate_or_create_apple_user(
+                provider_subject="sub-restricted-role",
+                apple_client_id="com.kline.app",
+                email=None,
+                display_name="AppleRestricted",
+                known_user_id=None,
+                candidate_new_user_id=uid,
+                encrypted_refresh_token=cipher.encrypt("rt-400-nul", user_id=uid, apple_client_id="com.kline.app"),
+                refresh_ttl_seconds=3600,
+                now=now,
+            )
+            for extra_cid, extra_tok in (
+                ("com.kline.b", "rt-429-sup"),
+                ("com.kline.c", "rt-777"),
+                ("com.kline.d", "rt-204-ok"),
+            ):
+                await role_repo.authenticate_or_create_apple_user(
+                    provider_subject="sub-restricted-role",
+                    apple_client_id=extra_cid,
+                    email=None,
+                    display_name="AppleRestricted",
+                    known_user_id=uid,
+                    candidate_new_user_id=None,
+                    encrypted_refresh_token=cipher.encrypt(extra_tok, user_id=uid, apple_client_id=extra_cid),
+                    refresh_ttl_seconds=3600,
+                    now=now,
+                )
+            oids = await role_repo.delete_user_account_and_enqueue_apple_revocations(uid, now=now)
+            assert len(oids) == 4
+
+            def _malformed_handler(form: dict[str, str]) -> tuple[int, dict[str, Any]]:
+                tok = form["token"]
+                if tok == "rt-400-nul":
+                    return 400, {"error": "bad\x00code"}
+                if tok == "rt-429-sup":
+                    return 429, {"error": "rate_limited"}
+                if tok == "rt-777":
+                    return 777, {}
+                return 204, {}
+
+            # Preserve real PG outbox completion; exercise _parse_retry_after with '²' & status 777
+            mock_srv.revoke_handler = _malformed_handler
+            # Run deliver_outbox_items against mock_srv (with Retry-After: '²' injected via helper)
+            from app.apple_auth import HttpResponse
+
+            orig_post_form = svc._http_client.post_form
+
+            async def _post_form_with_sup(url: str, form_data: dict[str, str], *, max_bytes: int):
+                if form_data.get("token") == "rt-429-sup":
+                    return HttpResponse(status=429, headers={"retry-after": "²"}, body=b'{"error":"rate_limited"}')
+                return await orig_post_form(url, form_data, max_bytes=max_bytes)
+
+            svc._http_client.post_form = _post_form_with_sup  # type: ignore[method-assign]
+            results = await deliver_outbox_items(
+                role_repo, svc, outbox_ids=oids, enabled=True, max_attempts=8, now_fn=lambda: now
+            )
+            statuses = await role_repo.get_apple_revocation_outbox_statuses(oids)
+            by_cid = {statuses[r.outbox_id].apple_client_id: statuses[r.outbox_id] for r in results}
+
+            assert by_cid["com.kline.app"].status == "dead_letter"
+            assert by_cid["com.kline.app"].last_http_status == 400
+            assert by_cid["com.kline.app"].last_error_code == "http_400"
+            assert by_cid["com.kline.app"].token_ciphertext is not None
+
+            assert by_cid["com.kline.b"].status == "pending_retry"
+            assert by_cid["com.kline.b"].last_http_status == 429
+            assert by_cid["com.kline.b"].last_error_code == "rate_limited"
+            assert by_cid["com.kline.b"].token_ciphertext is not None
+
+            assert by_cid["com.kline.c"].status == "pending_retry"
+            assert by_cid["com.kline.c"].last_http_status is None
+            assert by_cid["com.kline.c"].last_error_code == "upstream_transport_error"
+            assert by_cid["com.kline.c"].token_ciphertext is not None
+
+            assert by_cid["com.kline.d"].status == "succeeded"
+            assert by_cid["com.kline.d"].last_http_status == 204
+            assert by_cid["com.kline.d"].token_ciphertext is None
+        finally:
+            if temp_admin_conn is not None:
+                await temp_admin_conn.close()
+            if role_pool is not None:
+                await role_pool.close()
+            mock_srv.close()
+            await admin_conn.execute(f"DROP DATABASE IF EXISTS {temp_db} WITH (FORCE)")
+            await admin_conn.execute(f"DROP ROLE IF EXISTS {app_role}")
+            await admin_conn.close()
+
+    asyncio.run(scenario())

@@ -380,10 +380,44 @@ VALUES ('1111111111111111111111111111111111111111111111111111111111111111',
 INSERT INTO public.user_training_sets (user_id, training_set_id, status, lease_id, leased_at, lease_expires_at)
 SELECT 'usr_11111111111111111111111111111111', id, 'reserved', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'::uuid, NOW(), NOW() + interval '10 minutes'
 FROM public.training_sets WHERE stock_code = '000001.SZ';
+
+CREATE ROLE rehearse_app_role LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD 'rehearse_app_pw';
+CREATE ROLE rehearse_ro_role  LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD 'rehearse_ro_pw';
+GRANT CONNECT ON DATABASE rehearse_0009_mig TO rehearse_app_role, rehearse_ro_role;
+GRANT USAGE ON SCHEMA public TO rehearse_app_role, rehearse_ro_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    public.stocks, public.klines, public.stock_coverage,
+    public.training_sets, public.user_training_sets,
+    public.users, public.refresh_tokens
+    TO rehearse_app_role;
+GRANT USAGE, SELECT ON SEQUENCE public.klines_id_seq, public.training_sets_id_seq TO rehearse_app_role;
+GRANT SELECT ON TABLE public.users, public.refresh_tokens TO rehearse_ro_role;
 SQL
 
 pg_run_file "${DB_MIG}" "${FORWARD_SQL}" >/dev/null
 pass_msg "0009/forward.sql 前向迁移成功"
+
+# 必须用受限非属主 runtime role 验证 staged grant 自动传播（邮箱登录读 user_identities + challenge 清理 + 只读角色未越权）
+APP_ROLE_OUT="$(docker exec -i -e PGPASSWORD=rehearse_app_pw "${CONTAINER_NAME}" \
+  psql -U rehearse_app_role -h 127.0.0.1 -d "${DB_MIG}" -v ON_ERROR_STOP=1 -q -tA <<SQL
+SELECT count(*) FROM public.user_identities;
+INSERT INTO public.apple_auth_challenges (nonce_hash, purpose, user_id, expires_at)
+VALUES ('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'login', NULL, NOW() + interval '5 minutes');
+DELETE FROM public.apple_auth_challenges
+ WHERE nonce_hash = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+INSERT INTO public.user_identities (user_id, provider, provider_subject, revocation_credentials)
+VALUES ('usr_11111111111111111111111111111111', 'apple', 'sub_role_check', '{"com.kline.app":"v1:k2026:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBB"}'::jsonb);
+DELETE FROM public.user_identities WHERE user_id = 'usr_11111111111111111111111111111111';
+INSERT INTO public.apple_revocation_outbox (id, user_id, apple_client_id, token_ciphertext, status, next_retry_at)
+VALUES ('12121212-1212-4121-8121-121212121212'::uuid, 'usr_11111111111111111111111111111111', 'com.kline.app', 'v1:k2026:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBB', 'pending_retry', NOW());
+DELETE FROM public.apple_revocation_outbox WHERE id = '12121212-1212-4121-8121-121212121212'::uuid;
+SQL
+)"
+assert_eq "受限 runtime role (rehearse_app_role) 具备 0009 新表/序列最小读写权限" "${APP_ROLE_OUT}" "0"
+
+assert_eq "只读角色 (rehearse_ro_role) 未被越权授予 0009 新表或序列权限" \
+  "$(pg_query "${DB_MIG}" "SELECT has_table_privilege('rehearse_ro_role', 'public.user_identities', 'SELECT') || '|' || has_table_privilege('rehearse_ro_role', 'public.user_identities', 'INSERT') || '|' || has_table_privilege('rehearse_ro_role', 'public.apple_auth_challenges', 'SELECT') || '|' || has_table_privilege('rehearse_ro_role', 'public.apple_revocation_outbox', 'INSERT') || '|' || has_sequence_privilege('rehearse_ro_role', 'public.user_identities_id_seq', 'USAGE');")" \
+  "false|false|false|false|false"
 
 assert_file_rejects "重复执行 0009/forward.sql 被 fail-closed 拒绝（无 IF NOT EXISTS）" \
   "${DB_MIG}" "${FORWARD_SQL}" "already exist"
