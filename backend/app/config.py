@@ -961,95 +961,95 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
     )
 
 
-def _parse_apple_fields_from_env(env: Mapping[str, str]) -> dict[str, Any]:
+def _parse_apple_fields_from_env(environ: Mapping[str, str]) -> dict[str, Any]:
     apple_auth_enabled = _parse_bool(
-        env.get("APPLE_AUTH_ENABLED"),
+        environ.get("APPLE_AUTH_ENABLED"),
         default=False,
         name="APPLE_AUTH_ENABLED",
     )
-    raw_apple_issuer = _parse_optional_str(env.get("APPLE_ISSUER"))
+    raw_apple_issuer = _parse_optional_str(environ.get("APPLE_ISSUER"))
     apple_issuer = validate_apple_issuer(raw_apple_issuer or DEFAULT_APPLE_ISSUER)
 
-    apple_allowed_audiences = parse_apple_allowed_audiences(env.get("APPLE_ALLOWED_AUDIENCES"))
+    apple_allowed_audiences = parse_apple_allowed_audiences(environ.get("APPLE_ALLOWED_AUDIENCES"))
 
-    raw_apple_origin = _parse_optional_str(env.get("APPLE_ALLOWED_ORIGIN"))
+    raw_apple_origin = _parse_optional_str(environ.get("APPLE_ALLOWED_ORIGIN"))
     apple_allowed_origin = validate_apple_allowed_origin(
         raw_apple_origin or DEFAULT_APPLE_ALLOWED_ORIGIN
     )
 
     apple_jwks_url = validate_apple_endpoint_url(
-        _parse_optional_str(env.get("APPLE_JWKS_URL")) or DEFAULT_APPLE_JWKS_URL,
+        _parse_optional_str(environ.get("APPLE_JWKS_URL")) or DEFAULT_APPLE_JWKS_URL,
         allowed_origin=apple_allowed_origin,
         field_name="APPLE_JWKS_URL",
     )
     apple_token_url = validate_apple_endpoint_url(
-        _parse_optional_str(env.get("APPLE_TOKEN_URL")) or DEFAULT_APPLE_TOKEN_URL,
+        _parse_optional_str(environ.get("APPLE_TOKEN_URL")) or DEFAULT_APPLE_TOKEN_URL,
         allowed_origin=apple_allowed_origin,
         field_name="APPLE_TOKEN_URL",
     )
     apple_revoke_url = validate_apple_endpoint_url(
-        _parse_optional_str(env.get("APPLE_REVOKE_URL")) or DEFAULT_APPLE_REVOKE_URL,
+        _parse_optional_str(environ.get("APPLE_REVOKE_URL")) or DEFAULT_APPLE_REVOKE_URL,
         allowed_origin=apple_allowed_origin,
         field_name="APPLE_REVOKE_URL",
     )
 
-    apple_team_id = _parse_optional_str(env.get("APPLE_TEAM_ID"))
-    apple_key_id = _parse_optional_str(env.get("APPLE_KEY_ID"))
-    raw_apple_pem = _parse_optional_str(env.get("APPLE_PRIVATE_KEY_PEM"))
+    apple_team_id = _parse_optional_str(environ.get("APPLE_TEAM_ID"))
+    apple_key_id = _parse_optional_str(environ.get("APPLE_KEY_ID"))
+    raw_apple_pem = _parse_optional_str(environ.get("APPLE_PRIVATE_KEY_PEM"))
     apple_private_key_pem = (
         validate_apple_private_key_pem(raw_apple_pem) if raw_apple_pem is not None else None
     )
 
-    raw_enc_keys = env.get("APPLE_TOKEN_ENCRYPTION_KEYS")
+    raw_enc_keys = environ.get("APPLE_TOKEN_ENCRYPTION_KEYS")
     apple_token_encryption_keys = parse_apple_token_encryption_keyring(raw_enc_keys)
     apple_token_encryption_active_key_id = _parse_optional_str(
-        env.get("APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID")
+        environ.get("APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID")
     )
 
     apple_challenge_ttl_seconds = _parse_int(
-        env.get("APPLE_CHALLENGE_TTL_SECONDS"),
+        environ.get("APPLE_CHALLENGE_TTL_SECONDS"),
         default=DEFAULT_APPLE_CHALLENGE_TTL_SECONDS,
         name="APPLE_CHALLENGE_TTL_SECONDS",
         min_value=30,
         max_value=900,
     )
     apple_jwks_cache_ttl_seconds = _parse_int(
-        env.get("APPLE_JWKS_CACHE_TTL_SECONDS"),
+        environ.get("APPLE_JWKS_CACHE_TTL_SECONDS"),
         default=DEFAULT_APPLE_JWKS_CACHE_TTL_SECONDS,
         name="APPLE_JWKS_CACHE_TTL_SECONDS",
         min_value=60,
         max_value=3600,
     )
     apple_http_timeout_seconds = _parse_int(
-        env.get("APPLE_HTTP_TIMEOUT_SECONDS"),
+        environ.get("APPLE_HTTP_TIMEOUT_SECONDS"),
         default=DEFAULT_APPLE_HTTP_TIMEOUT_SECONDS,
         name="APPLE_HTTP_TIMEOUT_SECONDS",
         min_value=1,
         max_value=30,
     )
     apple_http_max_inflight = _parse_int(
-        env.get("APPLE_HTTP_MAX_INFLIGHT"),
+        environ.get("APPLE_HTTP_MAX_INFLIGHT"),
         default=DEFAULT_APPLE_HTTP_MAX_INFLIGHT,
         name="APPLE_HTTP_MAX_INFLIGHT",
         min_value=1,
         max_value=64,
     )
     apple_revocation_poll_interval_seconds = _parse_int(
-        env.get("APPLE_REVOCATION_POLL_INTERVAL_SECONDS"),
+        environ.get("APPLE_REVOCATION_POLL_INTERVAL_SECONDS"),
         default=DEFAULT_APPLE_REVOCATION_POLL_INTERVAL_SECONDS,
         name="APPLE_REVOCATION_POLL_INTERVAL_SECONDS",
         min_value=1,
         max_value=300,
     )
     apple_revocation_lease_seconds = _parse_int(
-        env.get("APPLE_REVOCATION_LEASE_SECONDS"),
+        environ.get("APPLE_REVOCATION_LEASE_SECONDS"),
         default=DEFAULT_APPLE_REVOCATION_LEASE_SECONDS,
         name="APPLE_REVOCATION_LEASE_SECONDS",
         min_value=15,
         max_value=600,
     )
     apple_revocation_max_attempts = _parse_int(
-        env.get("APPLE_REVOCATION_MAX_ATTEMPTS"),
+        environ.get("APPLE_REVOCATION_MAX_ATTEMPTS"),
         default=DEFAULT_APPLE_REVOCATION_MAX_ATTEMPTS,
         name="APPLE_REVOCATION_MAX_ATTEMPTS",
         min_value=1,
@@ -1079,8 +1079,8 @@ def _parse_apple_fields_from_env(env: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-def _parse_database_url(env: Mapping[str, str]) -> Optional[str]:
-    raw_database_url = env.get("DATABASE_URL")
+def _parse_database_url(environ: Mapping[str, str]) -> Optional[str]:
+    raw_database_url = environ.get("DATABASE_URL")
     if raw_database_url is not None and not raw_database_url.strip():
         raise ConfigError(
             "DATABASE_URL is set but empty/whitespace-only; "
