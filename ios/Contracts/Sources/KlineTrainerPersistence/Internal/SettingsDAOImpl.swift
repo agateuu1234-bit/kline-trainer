@@ -15,6 +15,7 @@ enum SettingsDAOImpl {
     private static let keyDrawingGlobalDefaults = "drawing_global_defaults"
     private static let keyChartIndicatorConfig = "chart_indicator_config"
     private static let keyPeriodPaneConfig = "period_pane_config"
+    private static let keyCandleGlyphStyle = "candle_glyph_style"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -36,6 +37,7 @@ enum SettingsDAOImpl {
         let drawingGlobalDefaults = DrawingGlobalDefaults.decodeTolerant(from: dict[keyDrawingGlobalDefaults])
         let chartIndicatorConfig = ChartIndicatorConfig.decodeTolerant(from: dict[keyChartIndicatorConfig])
         let periodPaneConfig = PeriodPaneConfig.decodeTolerant(from: dict[keyPeriodPaneConfig])
+        let candleGlyphStyle = CandleGlyphStyle.decodeTolerant(from: dict[keyCandleGlyphStyle])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -45,7 +47,8 @@ enum SettingsDAOImpl {
                            backendBaseURL: backendBaseURL,
                            drawingGlobalDefaults: drawingGlobalDefaults,
                            chartIndicatorConfig: chartIndicatorConfig,
-                           periodPaneConfig: periodPaneConfig)
+                           periodPaneConfig: periodPaneConfig,
+                           candleGlyphStyle: candleGlyphStyle)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -106,7 +109,7 @@ enum SettingsDAOImpl {
         return url.absoluteString
     }
 
-    static func saveSettings(_ db: Database, settings s: AppSettings) throws {
+    private static func validateNumericSettingsForSave(_ s: AppSettings) throws {
         // R2 修订（codex med-3）：拒入参为 NaN / inf 的 commission/capital，避免毒入 DB
         // R-plan-6-1：同时拒负值（commission 与 capital 均为非负量）。
         guard s.commissionRate.isFinite, s.commissionRate >= 0 else {
@@ -124,6 +127,10 @@ enum SettingsDAOImpl {
                 module: "P4-SettingsDAO",
                 detail: "saveSettings refused: initialCapital invalid (\(s.initialCapital))")
         }
+    }
+
+    static func saveSettings(_ db: Database, settings s: AppSettings) throws {
+        try validateNumericSettingsForSave(s)
         let normalizedBackendBaseURL = try validateBackendBaseURLForSave(s.backendBaseURL)
         let pairs: [(String, String)] = [
             (keyCommissionRate, String(s.commissionRate)),
@@ -168,6 +175,13 @@ enum SettingsDAOImpl {
             value: s.periodPaneConfig.normalized(),
             defaultValue: .default,
             encode: { $0.encodeJSONString() }
+        )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyCandleGlyphStyle,
+            value: s.candleGlyphStyle,
+            defaultValue: .default,
+            encode: { $0.rawValue }
         )
     }
 
@@ -259,21 +273,21 @@ enum SettingsDAOImpl {
                 "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
                 arguments: [k, v])
         }
-        try db.execute(
-            sql: "DELETE FROM settings WHERE key = ?",
-            arguments: [keyBackendBaseURL]
-        )
-        try db.execute(
-            sql: "DELETE FROM settings WHERE key = ?",
-            arguments: [keyDrawingGlobalDefaults]
-        )
-        try db.execute(
-            sql: "DELETE FROM settings WHERE key = ?",
-            arguments: [keyChartIndicatorConfig]
-        )
-        try db.execute(
-            sql: "DELETE FROM settings WHERE key = ?",
-            arguments: [keyPeriodPaneConfig]
-        )
+        try deleteSettingsKeys(db, keys: [
+            keyBackendBaseURL,
+            keyDrawingGlobalDefaults,
+            keyChartIndicatorConfig,
+            keyPeriodPaneConfig,
+            keyCandleGlyphStyle
+        ])
+    }
+
+    private static func deleteSettingsKeys(_ db: Database, keys: [String]) throws {
+        for key in keys {
+            try db.execute(
+                sql: "DELETE FROM settings WHERE key = ?",
+                arguments: [key]
+            )
+        }
     }
 }

@@ -79,7 +79,8 @@ public enum RenderStateBuilder {
             tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
             config: config, frames: frames, crosshair: crosshair,
             topBarStyle: topBarStyle,
-            maxVisibleSubCharts: capacityLimit
+            maxVisibleSubCharts: capacityLimit,
+            candleGlyphStyle: engine.candleGlyphStyle
         )
         guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
         let slice = stage.slice
@@ -200,7 +201,9 @@ public enum RenderStateBuilder {
             subCharts: stage.subCharts,
             indicatorLegend: stage.legend,
             ghostDrawingIDs: ghostDrawingIDs,
-            selectedDrawingIsReadOnly: selectedDrawingIsReadOnly)
+            selectedDrawingIsReadOnly: selectedDrawingIsReadOnly,
+            candleGlyphStyle: engine.candleGlyphStyle,
+            visualCandles: stage.visualCandles)
     }
 
     @MainActor
