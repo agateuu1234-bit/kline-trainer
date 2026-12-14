@@ -61,7 +61,7 @@
 | `activePanelAccent` | `(1.00, 0.231, 0.188)` (`systemRed`) | `(1.00, 0.231, 0.188)` (`systemRed`) | `#1D4ED8` | `#38BDF8` | `#1C1917` |
 | `buyButtonTint` / `sellButtonTint` | `(1.00,0.231,0.188)` / `(0.20,0.78,0.35)` | `(1.00,0.231,0.188)` / `(0.157,0.804,0.255)` | `#1D4ED8` / `#475569` | `#38BDF8` / `#A78BFA` | `#1C1917` / `#57534E` |
 | `destructiveActionTint` | `(1.00,0.231,0.188)` | `(1.00,0.231,0.188)` | `#475569` | `#A78BFA` | `#44403C` |
-| `snapAccent` | `(0.20, 0.78, 0.35)` | `(0.20, 0.78, 0.35)` | `#0284C7` | `#58A6FF` | `#44403C` |
+| `snapAccent` | `(0.20, 0.78, 0.35)` | `(0.20, 0.78, 0.35)` | `#0369A1` | `#58A6FF` | `#44403C` |
 | `buyMarkerFill` / `Text` / `Stroke` | `candleUp` / `#FFFFFF` / `nil` | `candleUp` / `#FFFFFF` / `nil` | `#1D4ED8` / `#FFFFFF` / `nil` | `#38BDF8` / `#0D1117` / `nil` | `#FAF8F2` / `#1C1917` / `#1C1917` |
 | `sellMarkerFill` / `Text` / `Stroke` | `candleDown` / `#000000` / `nil` | `candleDown` / `#000000` / `nil` | `#475569` / `#FFFFFF` / `nil` | `#A78BFA` / `#0D1117` / `nil` | `#1C1917` / `#FAF8F2` / `nil` |
 | `crosshairCardBackground` | `black @ 0.82` | `black @ 0.82` | `#FFFFFF @ 0.96` | `#161B22 @ 0.94` | `#FAF8F2 @ 0.96` |
@@ -95,9 +95,9 @@
 Covers **13 main-chart indicators + 22 sub-chart indicators + all 16 slots + `.custom(hex)`**:
 - `.normal`: unchanged `darkSlotRGBA` / `lightSlotRGBA`.
 - **`.biReport` (16 collision-free non-red/green slots on `#F8FAFC`, H outside red `[335°..360°, 0°..25°]` and green `[80°..172°]`):**
-  - 0: `#B47B09` (ochre-gold, H=40°), 1: `#0284C7` (sky blue), 2: `#6D28D9` (indigo-purple), 3: `#4F46E5` (royal indigo), 4: `#92600A` (bronze), 5: `#334155` (slate — remaps 翠绿), 6: `#0F172A` (navy-ink), 7: `#1D4ED8` (ocean blue — remaps 赤红), 8: `#0369A1` (cerulean), 9: `#6366F1` (periwinkle — remaps 青柠), 10: `#2563EB` (cobalt), 11: `#7C3AED` (violet — remaps 玫红), 12: `#78552B` (taupe), 13: `#0E4D75` (deep sea), 14: `#5B21B6` (deep plum), 15: `#475569` (cool slate).
+  - 0: `#9A7214` (ochre-gold, H=42°), 1: `#0284C7` (sky blue), 2: `#6D28D9` (indigo-purple), 3: `#4F46E5` (royal indigo), 4: `#92600A` (bronze), 5: `#334155` (slate — remaps 翠绿), 6: `#0F172A` (navy-ink), 7: `#1D4ED8` (ocean blue — remaps 赤红), 8: `#0369A1` (cerulean), 9: `#6366F1` (periwinkle — remaps 青柠), 10: `#2563EB` (cobalt), 11: `#7C3AED` (violet — remaps 玫红), 12: `#78552B` (taupe), 13: `#0E4D75` (deep sea), 14: `#5B21B6` (deep plum), 15: `#475569` (cool slate).
 - **`.grafana` (16 collision-free non-red/green slots on `#0D1117`):**
-  - 0: `#E3B341` (Grafana gold), 1: `#38BDF8` (cyan-sky), 2: `#A78BFA` (indigo-violet), 3: `#60A5FA` (soft blue), 4: `#D29922` (amber-gold), 5: `#818CF8` (periwinkle — remaps 翠绿), 6: `#E6EDF3` (silver-white), 7: `#58A6FF` (Telemetry blue — remaps 赤红), 8: `#56D4DD` (ice-cyan, H=184°), 9: `#7DD3FC` (pale cyan — remaps 青柠), 10: `#3B82F6` (cobalt), 11: `#C084FC` (lavender — remaps 玫红), 12: `#C69749` (brass), 13: `#93C5FD` (mist blue), 14: `#DDD6FE` (pale violet), 15: `#8B949E` (graphite slate).
+  - 0: `#E3B341` (Grafana gold), 1: `#38BDF8` (cyan-sky), 2: `#A78BFA` (indigo-violet), 3: `#60A5FA` (soft blue), 4: `#CCA133` (amber-gold), 5: `#818CF8` (periwinkle — remaps 翠绿), 6: `#E6EDF3` (silver-white), 7: `#58A6FF` (Telemetry blue — remaps 赤红), 8: `#56D4DD` (ice-cyan, H=184°), 9: `#7DD3FC` (pale cyan — remaps 青柠), 10: `#3B82F6` (cobalt), 11: `#C084FC` (lavender — remaps 玫红), 12: `#C69749` (brass), 13: `#93C5FD` (mist blue), 14: `#DDD6FE` (pale violet), 15: `#8B949E` (graphite slate).
 - **`.inkPaper` (16 monochrome warm-ink shades, HSL saturation `S <= 0.08`, contrast >= 3.0 on `#F6F4EC`):**
   - Slots cycle distinct gray steps (`#1C1917`, `#33302C`, `#4A4641`, `#262320`, `#57534E`, `#66615B`, `#141210`, `#2E2B28`, `#5C5751`, `#403C38`, `#383430`, `#4E4A45`, `#6D6862`, `#221F1C`, `#524E49`, `#615C56`).
 - **`sanitizeCustomColor(_:scheme:skin:)`:** converts `.inkPaper` custom colors to contrast-safe warm grayscale; remaps `.biReport`/`.grafana` high-saturation red (`H <= 25° || H >= 335°` with `S >= 0.25`) / green (`H ∈ [80°, 172°]` with `S >= 0.22`) deterministically to skin accent tones without mutating stored `ChartIndicatorConfig`.
@@ -199,4 +199,26 @@ Covers **13 main-chart indicators + 22 sub-chart indicators + all 16 slots + `.c
   - Confirmed closure of MA-R2-1 (`HostCandleGlyphPreviewCanvas` + `CandleGlyphPreviewCanvas` parity across all 19+7 styles) and MI-R2-1..3 (HSL saturation, corrected CR notes, actual `AppPalette.text` + `crosshairCardLabel` tokens). 0 Critical, 0 Major, 0 Minor remaining. Implementation ready.
 
 ## L2 Pre-PR Review Ledger
-- *Pending independent L2 Pre-PR Review.*
+
+```text
+Review: Pre-PR / feat/wp-a2-chart-skins @ a4d9cf09 (Round 1) -> 8d4b07c9 (Round 2)
+Tier: L2
+Reviewer requested: omp_review / opencode-go / glm-5.3 / high (read-only: read,grep,glob)
+Runtime observed: opencode-go / glm-5.3, exit=0, stderr=0B, tools=['glob','grep','read']
+Reason: Cross-module WP-A2 implementation across Theme, Indicators, Drawings, Renderers, Persistence, and SwiftUI views
+Outcome: CHANGES_REQUIRED (Round 1 @ a4d9cf09) -> PASS (Round 2 @ 8d4b07c9)
+Rounds: 2 / 3 / 6
+Failed invocations: 0
+Fallback / escalation: none
+Budget extensions: none
+Unresolved blockers: none
+```
+
+- **Round 1 (`CHANGES_REQUIRED` — `opencode-go / glm-5.3 / high`, commit `a4d9cf09`):**
+  - Finding 1 (Major): `SettingsDrawingDefaultsView.swift:151,226` used unsanitized `HomeSurfaceTheme.profitColor` ("只读预览") and `HomeSurfaceTheme.lossColor` (`magnet` badge). Fixed in `8d4b07c9` (`readOnlyLabelColor` / `snapBadgeColor` routing via `skinTokens.chrome` when non-`.normal`).
+  - Finding 2 (Minor): `ChartIndicatorsMainSection` & `ChartIndicatorsSubSlotSection` used `.red.opacity(0.8)` / `HomeSurfaceTheme.profitColor` inside in-session indicator sheet (`TrainingIndicatorQuickSheet`). Fixed in `8d4b07c9` via `chartSkin` injection from `ChartIndicatorsOverviewView`.
+  - Finding 4 (Minor): `.biReport` `snapAccent` (`0x0284C7`) had ~4.1:1 contrast with white loupe snap pill text. Fixed in `8d4b07c9` (`0x0369A1`, >= 4.5:1 WCAG AA verified in `StealthSkinTests`).
+  - Finding 3 & 5 (Minor/Suggestion): `.biReport` ochre gold slot naming (`0x9A7214`) intentionally provides warm non-red/non-green series separation; documented as clean.
+  - Finding 6 (Test quality): Added `.normal` `crosshairCard` 5-token regression parity and `biReport` `snapAccent` WCAG assertions to `StealthSkinTests.swift`.
+- **Round 2 (`PASS` — `opencode-go / glm-5.3 / high`, commit `8d4b07c9`):**
+  - Verified closure of Finding 1 (`SettingsDrawingDefaultsView.swift`), Finding 2 (`ChartIndicatorsOverviewView` / `ChartIndicatorsMainSection` / `ChartIndicatorsSubSlotSection`), Finding 4 (`.biReport` `snapAccent` `0x0369A1`), and Finding 6 (`StealthSkinTests`), with zero code regressions or unresolved blockers. Noted doc-only table sync for `#0369A1`, synced above.
