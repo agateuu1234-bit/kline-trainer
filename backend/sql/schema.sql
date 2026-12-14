@@ -1,6 +1,6 @@
--- Kline Trainer PostgreSQL schema v1.4 + migration 0004/0007（QMT + 多租户 user_training_sets）
--- 覆盖范围：stocks / klines / stock_coverage / training_sets / user_training_sets
--- Baseline：v1.4 fresh state + 0004 + 0005 + 0006 + 0007（多租户稀疏租约隔离）
+-- Kline Trainer PostgreSQL schema v1.4 + migration 0004/0007/0008（QMT + 多租户 + 纯后端认证核心）
+-- 覆盖范围：stocks / klines / stock_coverage / training_sets / user_training_sets / users / refresh_tokens
+-- Baseline：v1.4 fresh state + 0004 + 0005 + 0006 + 0007 + 0008（纯后端邮箱认证核心）
 -- 变更策略：加列只追加；破坏性变更走 migration forward/rollback（Wave 1 B3 owner）
 
 BEGIN;
@@ -161,5 +161,62 @@ COMMENT ON COLUMN user_training_sets.completed_at
   IS '训练完成时间戳：仅 status = completed 时非空。';
 COMMENT ON COLUMN user_training_sets.updated_at
   IS '最近一次状态更新时间戳。';
+
+-- WP-B1（migration 0008）：纯后端基础账号核心与 Refresh Token 族。
+CREATE TABLE IF NOT EXISTS public.users (
+    user_id       TEXT PRIMARY KEY,
+    email         TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    display_name  TEXT NULL,
+    status        VARCHAR(16) NOT NULL DEFAULT 'active',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_users_user_id CHECK (user_id ~ '^usr_[0-9a-f]{32}$'),
+    CONSTRAINT ck_users_email_normalized CHECK (
+        email = lower(btrim(email))
+        AND length(email) BETWEEN 3 AND 254
+        AND position('@' IN email) > 1
+    ),
+    CONSTRAINT ck_users_password_hash_nonempty CHECK (length(password_hash) > 0),
+    CONSTRAINT ck_users_display_name_len CHECK (
+        display_name IS NULL OR length(display_name) BETWEEN 1 AND 64
+    ),
+    CONSTRAINT ck_users_status CHECK (status IN ('active', 'disabled'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower
+  ON public.users (lower(email));
+
+CREATE TABLE IF NOT EXISTS public.refresh_tokens (
+    token_hash       CHAR(64) PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+    family_id        UUID NOT NULL,
+    device_info      TEXT NULL,
+    auth_time        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at       TIMESTAMPTZ NOT NULL,
+    revoked_at       TIMESTAMPTZ NULL,
+    replaced_by_hash CHAR(64) NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_refresh_tokens_hash_hex CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_refresh_tokens_device_info_len CHECK (
+        device_info IS NULL OR length(device_info) <= 256
+    ),
+    CONSTRAINT ck_refresh_tokens_time_order CHECK (expires_at > created_at),
+    CONSTRAINT ck_refresh_tokens_replaced_hash CHECK (
+        replaced_by_hash IS NULL OR replaced_by_hash ~ '^[0-9a-f]{64}$'
+    ),
+    CONSTRAINT ck_refresh_tokens_replaced_implies_revoked CHECK (
+        replaced_by_hash IS NULL OR revoked_at IS NOT NULL
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id
+  ON public.refresh_tokens (user_id);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id
+  ON public.refresh_tokens (family_id);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at
+  ON public.refresh_tokens (expires_at) WHERE revoked_at IS NULL;
 
 COMMIT;

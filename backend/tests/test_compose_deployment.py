@@ -276,6 +276,72 @@ def test_local_compose_explicitly_binds_legacy_compat_flags():
     assert env.get("ALLOW_LEGACY_LEASELESS_DOWNLOAD") == "true"
 
 
+def test_local_compose_db_no_env_file_and_api_forwards_wp_b1_auth_vars(tmp_path: Path):
+    """本地 Compose 的 db 不得挂 env_file，api 必须显式透传 AUTH_* 且支持 default 300 与 override 45。"""
+    services = _services()
+    db_svc = services["db"]
+    assert "env_file" not in db_svc
+    assert set((db_svc.get("environment") or {}).keys()) == {
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_DB",
+    }
+
+    api_env_raw = services["api"]["environment"]
+    expected_auth_vars = {
+        "AUTH_JWT_SECRET": "${AUTH_JWT_SECRET:-}",
+        "AUTH_JWT_ISSUER": "${AUTH_JWT_ISSUER:-}",
+        "AUTH_JWT_AUDIENCE": "${AUTH_JWT_AUDIENCE:-}",
+        "AUTH_JWT_LEEWAY_SECONDS": "${AUTH_JWT_LEEWAY_SECONDS:-30}",
+        "AUTH_ACCESS_TOKEN_TTL_SECONDS": "${AUTH_ACCESS_TOKEN_TTL_SECONDS:-900}",
+        "AUTH_REFRESH_TOKEN_TTL_SECONDS": "${AUTH_REFRESH_TOKEN_TTL_SECONDS:-2592000}",
+        "AUTH_DELETE_REAUTH_MAX_AGE_SECONDS": "${AUTH_DELETE_REAUTH_MAX_AGE_SECONDS:-300}",
+        "AUTH_SCRYPT_MAX_WORKERS": "${AUTH_SCRYPT_MAX_WORKERS:-2}",
+        "AUTH_SCRYPT_MAX_INFLIGHT": "${AUTH_SCRYPT_MAX_INFLIGHT:-8}",
+        "AUTH_RATE_LIMIT_IP_MAX_REQUESTS": "${AUTH_RATE_LIMIT_IP_MAX_REQUESTS:-20}",
+        "AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS": "${AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS:-10}",
+    }
+    for k, expr in expected_auth_vars.items():
+        assert api_env_raw.get(k) == expr, f"{k} expected {expr!r}, got {api_env_raw.get(k)!r}"
+
+    cli, run_env = _compose_cli(tmp_path)
+    compose_copy = tmp_path / "docker-compose.yml"
+    compose_copy.write_text(COMPOSE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    ts_dir = tmp_path / "training-sets"
+    ts_dir.mkdir()
+
+    base_vals = {
+        "POSTGRES_USER": "kline",
+        "POSTGRES_PASSWORD": "strong_pg_password_123",
+        "POSTGRES_DB": "kline_trainer",
+        "DATABASE_URL": "postgresql://kline:strong_pg_password_123@db:5432/kline_trainer",
+        "TRAINING_SETS_HOST_DIR": str(ts_dir),
+    }
+
+    default_env = _write_env_file(tmp_path / "default.env", dict(base_vals))
+    p_def = subprocess.run(
+        [*cli, "--env-file", str(default_env), "-f", str(compose_copy), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert p_def.returncode == 0, p_def.stderr
+    rendered_def = yaml.safe_load(p_def.stdout)["services"]["api"]["environment"]
+    assert rendered_def["AUTH_DELETE_REAUTH_MAX_AGE_SECONDS"] == "300"
+
+    override_vals = dict(base_vals, AUTH_DELETE_REAUTH_MAX_AGE_SECONDS="45")
+    override_env = _write_env_file(tmp_path / "override.env", override_vals)
+    p_ovr = subprocess.run(
+        [*cli, "--env-file", str(override_env), "-f", str(compose_copy), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert p_ovr.returncode == 0, p_ovr.stderr
+    rendered_ovr = yaml.safe_load(p_ovr.stdout)["services"]["api"]["environment"]
+    assert rendered_ovr["AUTH_DELETE_REAUTH_MAX_AGE_SECONDS"] == "45"
+
+
 # ── 生产 docker-compose.prod.yml & Caddyfile 守卫 ─────────────────────────
 
 

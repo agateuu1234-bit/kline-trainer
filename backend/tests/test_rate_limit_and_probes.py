@@ -600,3 +600,42 @@ def test_main_lifespan_fails_closed_on_present_blank_database_url(
     with pytest.raises(ConfigError, match="DATABASE_URL"):
         with TestClient(app):
             pass
+
+
+def test_auth_ip_and_auth_email_rate_limits_isolated_and_bounded() -> None:
+    from app.rate_limit import BoundedSlidingWindowRateLimiter
+
+    now = 1000.0
+    limiter = BoundedSlidingWindowRateLimiter(
+        window_seconds=60,
+        ip_max_requests=10,
+        user_max_requests=10,
+        auth_ip_max_requests=2,
+        auth_email_max_requests=2,
+        max_buckets=2,
+        clock=lambda: now,
+    )
+
+    # auth_ip limit triggers after 2 requests without draining general ip bucket
+    assert limiter.check_auth_ip(peer_ip="1.2.3.4").allowed is True
+    assert limiter.check_auth_ip(peer_ip="1.2.3.4").allowed is True
+    dec_ip = limiter.check_auth_ip(peer_ip="1.2.3.4")
+    assert dec_ip.allowed is False
+    assert dec_ip.dimension == "auth_ip"
+    assert dec_ip.retry_after >= 1
+
+    # general check_ip for same IP is still unconsumed
+    assert limiter.check_ip(peer_ip="1.2.3.4").allowed is True
+
+    # auth_email buckets are keyed by (ip, email) and bounded to max_buckets=2
+    assert limiter.check_auth_email(peer_ip="1.2.3.4", email="Alice@Example.com ").allowed is True
+    assert limiter.check_auth_email(peer_ip="1.2.3.4", email="bob@example.com").allowed is True
+    assert limiter.check_auth_email(peer_ip="1.2.3.4", email="carol@example.com").allowed is True
+    assert len(limiter._auth_email_buckets) == 2
+
+    # Re-hitting bob hits auth_email limit
+    assert limiter.check_auth_email(peer_ip="1.2.3.4", email="bob@example.com").allowed is True
+    dec_email = limiter.check_auth_email(peer_ip="1.2.3.4", email="bob@example.com")
+    assert dec_email.allowed is False
+    assert dec_email.dimension == "auth_email"
+    assert dec_email.retry_after >= 1

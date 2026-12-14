@@ -1,0 +1,427 @@
+"""Live PostgreSQL 15.12 concurrency & durability integration suite for WP-B1 auth core.
+
+Intentionally named without `test_*.py` prefix so unit CI without live PG does not
+collect it; executed explicitly in isolated PostgreSQL 15.12 verification.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import os
+import threading
+import time
+from uuid import uuid4
+
+import asyncpg
+import httpx
+import pytest
+
+from app import routes
+from app.auth import mint_access_token
+from app.auth_repo import AsyncpgAuthRepository, hash_refresh_token
+from app.config import load_settings_from_env
+from app.lease_repo import AsyncpgLeaseRepository
+from app.main import app
+from app.rate_limit import BoundedSlidingWindowRateLimiter
+from app.scrypt_pool import BoundedScryptPool, hash_password_sync
+
+
+def _db_url() -> str:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL must be set for auth_core_pg_integration.py")
+    return url
+
+
+async def _reset_all(pool: asyncpg.Pool) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "TRUNCATE public.refresh_tokens, public.user_training_sets, public.users, public.training_sets RESTART IDENTITY CASCADE"
+        )
+        for i in range(1, 5):
+            await conn.execute(
+                """
+                INSERT INTO public.training_sets (
+                    stock_code, stock_name, start_datetime, end_datetime,
+                    schema_version, file_path, content_hash
+                )
+                VALUES ($1, $2, $3, $4, 3, $5, $6)
+                """,
+                f"60051{i}",
+                f"Stock{i}",
+                1700000000000 + i * 1000,
+                1700000000500 + i * 1000,
+                f"60051{i}.zip",
+                f"0000000{i}",
+            )
+
+
+def _wire_pg_app(pool: asyncpg.Pool, *, max_workers: int = 2, max_inflight: int = 8):
+    settings = load_settings_from_env(
+        {
+            "AUTH_MODE": "strict",
+            "AUTH_JWT_SECRET": "x" * 64,
+            "DEFAULT_TENANT_ID": "default",
+            "DATABASE_URL": _db_url(),
+            "TRAINING_SETS_DIR": "/tmp",
+            "AUTH_SCRYPT_MAX_WORKERS": str(max_workers),
+            "AUTH_SCRYPT_MAX_INFLIGHT": str(max_inflight),
+        }
+    )
+    auth_repo = AsyncpgAuthRepository(pool)
+    lease_repo = AsyncpgLeaseRepository(pool)
+    scrypt_pool = BoundedScryptPool(max_workers=max_workers, max_inflight=max_inflight)
+    limiter = BoundedSlidingWindowRateLimiter(
+        window_seconds=60,
+        ip_max_requests=500,
+        user_max_requests=500,
+        auth_ip_max_requests=500,
+        auth_email_max_requests=500,
+        max_buckets=1000,
+    )
+
+    import app.auth_routes as auth_routes
+
+    app.dependency_overrides[routes.get_settings] = lambda: settings
+    app.dependency_overrides[routes.get_repository] = lambda: lease_repo
+    app.dependency_overrides[routes.get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[auth_routes.get_auth_repository] = lambda: auth_repo
+    app.dependency_overrides[auth_routes.get_scrypt_pool] = lambda: scrypt_pool
+    return auth_repo, lease_repo, scrypt_pool, settings
+
+
+def test_pg_register_login_reserve_confirm_and_concurrent_refresh_reuse() -> None:
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        scrypt_pool: BoundedScryptPool | None = None
+        try:
+            await _reset_all(pool)
+            _ar, _lr, scrypt_pool, _settings = _wire_pg_app(pool)
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
+                r_reg = await ac.post(
+                    "/auth/register",
+                    json={"email": "pguser@example.com", "password": "StrongPassword123!"},
+                )
+                assert r_reg.status_code == 201
+                tokens1 = r_reg.json()["tokens"]
+
+                r_login = await ac.post(
+                    "/auth/login",
+                    json={"email": "PGUSER@example.com", "password": "StrongPassword123!"},
+                )
+                assert r_login.status_code == 200
+                tokens2 = r_login.json()["tokens"]
+
+                # Reserve + confirm using Bearer JWT
+                r_meta = await ac.post(
+                    "/training-sets/meta",
+                    params={"count": 1},
+                    headers={"Authorization": f"Bearer {tokens2['access_token']}"},
+                )
+                assert r_meta.status_code == 200
+                lease_id = r_meta.json()["lease_id"]
+                item_id = r_meta.json()["sets"][0]["id"]
+
+                r_conf = await ac.post(
+                    f"/training-set/{item_id}/confirm",
+                    params={"lease_id": lease_id},
+                    headers={"Authorization": f"Bearer {tokens2['access_token']}"},
+                )
+                assert r_conf.status_code == 200
+
+                # Concurrent refresh race on same token: exactly 1 succeeds (200), others 401 + family revoked!
+                resps = await asyncio.gather(
+                    *[
+                        ac.post("/auth/refresh", json={"refresh_token": tokens2["refresh_token"]})
+                        for _ in range(4)
+                    ]
+                )
+                statuses = sorted(r.status_code for r in resps)
+                assert statuses == [200, 401, 401, 401]
+                winner = next(r for r in resps if r.status_code == 200)
+                child_tok = winner.json()["tokens"]["refresh_token"]
+
+                # Child token is also revoked after concurrent replay hit 401!
+                r_child = await ac.post("/auth/refresh", json={"refresh_token": child_tok})
+                assert r_child.status_code == 401
+
+                # Logout revokes tokens1 family cleanly
+                r_out = await ac.post("/auth/logout", json={"refresh_token": tokens1["refresh_token"]})
+                assert r_out.status_code == 204
+                assert (
+                    await ac.post("/auth/refresh", json={"refresh_token": tokens1["refresh_token"]})
+                ).status_code == 401
+        finally:
+            app.dependency_overrides.clear()
+            if scrypt_pool is not None:
+                scrypt_pool.shutdown(wait=True)
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
+def test_pg_scrypt_saturation_503_and_queued_cancel_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import scrypt_pool as sp_mod
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_scrypt = sp_mod.hashlib.scrypt
+
+    def slow_scrypt(password: bytes, *, salt: bytes, n: int, r: int, p: int, maxmem: int = 0, dklen: int = 64) -> bytes:
+        entered.set()
+        if not release.is_set():
+            release.wait(timeout=5.0)
+        return real_scrypt(password, salt=salt, n=n, r=r, p=p, maxmem=maxmem, dklen=dklen)
+
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        scrypt_pool: BoundedScryptPool | None = None
+        try:
+            await _reset_all(pool)
+            _ar, _lr, scrypt_pool, _settings = _wire_pg_app(pool, max_workers=1, max_inflight=2)
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
+                with monkeypatch.context() as mp:
+                    mp.setattr(sp_mod.hashlib, "scrypt", slow_scrypt)
+                    t1 = asyncio.create_task(
+                        ac.post(
+                            "/auth/register",
+                            json={"email": "q1@example.com", "password": "StrongPassword123!"},
+                        )
+                    )
+                    await asyncio.to_thread(entered.wait, 5.0)
+                    t2 = asyncio.create_task(
+                        ac.post(
+                            "/auth/register",
+                            json={"email": "q2@example.com", "password": "StrongPassword123!"},
+                        )
+                    )
+                    await asyncio.sleep(0.03)
+                    r_sat = await ac.post(
+                        "/auth/register",
+                        json={"email": "q3@example.com", "password": "StrongPassword123!"},
+                    )
+                    assert r_sat.status_code == 503
+                    assert r_sat.headers.get("retry-after") == "1"
+
+                    t2.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await t2
+
+                    # Queued slot freed cleanly; release worker and confirm new request succeeds
+                    release.set()
+                    r1 = await t1
+                    assert r1.status_code == 201
+                    r4 = await ac.post(
+                        "/auth/register",
+                        json={"email": "q4@example.com", "password": "StrongPassword123!"},
+                    )
+                    assert r4.status_code == 201
+        finally:
+            app.dependency_overrides.clear()
+            if scrypt_pool is not None:
+                scrypt_pool.shutdown(wait=True)
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
+def test_pg_managed_liveness_delete_isolation_and_concurrency_races() -> None:
+    """Seed directly via repos/SQL so liveness & DELETE races work cleanly across tests."""
+
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        try:
+            await _reset_all(pool)
+            settings = load_settings_from_env(
+                {
+                    "AUTH_MODE": "strict",
+                    "AUTH_JWT_SECRET": "x" * 64,
+                    "DEFAULT_TENANT_ID": "default",
+                    "DATABASE_URL": _db_url(),
+                    "TRAINING_SETS_DIR": "/tmp",
+                }
+            )
+            auth_repo = AsyncpgAuthRepository(pool)
+            lease_repo = AsyncpgLeaseRepository(pool)
+            limiter = BoundedSlidingWindowRateLimiter(
+                window_seconds=60, ip_max_requests=500, user_max_requests=500, max_buckets=1000
+            )
+            app.dependency_overrides[routes.get_settings] = lambda: settings
+            app.dependency_overrides[routes.get_repository] = lambda: lease_repo
+            app.dependency_overrides[routes.get_rate_limiter] = lambda: limiter
+
+            now_dt = datetime.now(timezone.utc)
+            ua, _ra, _fa, _ea = await auth_repo.create_user_with_refresh_session(
+                email="live_a@example.com",
+                password_hash=hash_password_sync("Password123!"),
+                display_name="A",
+                now=now_dt,
+                refresh_ttl_seconds=3600,
+            )
+            ub, _rb, _fb, _eb = await auth_repo.create_user_with_refresh_session(
+                email="live_b@example.com",
+                password_hash=hash_password_sync("Password123!"),
+                display_name="B",
+                now=now_dt,
+                refresh_ttl_seconds=3600,
+            )
+            now_unix = int(time.time())
+            tok_a = mint_access_token(settings, user_id=ua.user_id, auth_time=now_unix, now=now_unix)
+            tok_b = mint_access_token(settings, user_id=ub.user_id, auth_time=now_unix, now=now_unix)
+
+            await lease_repo.reserve_meta(1, uuid4(), now_dt + timedelta(minutes=10), now_dt, user_id=ua.user_id)
+            await lease_repo.reserve_meta(1, uuid4(), now_dt + timedelta(minutes=10), now_dt, user_id=ub.user_id)
+
+            # Delete user A directly in DB -> unexpired tok_a MUST fail HTTP routes with 401 immediately!
+            await auth_repo.delete_account_atomic(ua.user_id)
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
+                r_ghost_meta = await ac.post(
+                    "/training-sets/meta",
+                    params={"count": 1},
+                    headers={"Authorization": f"Bearer {tok_a}"},
+                )
+                assert r_ghost_meta.status_code == 401
+
+                # User B's leases and catalog remain untouched
+                r_b_meta = await ac.post(
+                    "/training-sets/meta",
+                    params={"count": 1},
+                    headers={"Authorization": f"Bearer {tok_b}"},
+                )
+                assert r_b_meta.status_code == 200
+        finally:
+            app.dependency_overrides.clear()
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
+def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> None:
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        scrypt_pool: BoundedScryptPool | None = None
+        try:
+            await _reset_all(pool)
+            auth_repo, lease_repo, scrypt_pool, settings = _wire_pg_app(pool)
+
+            now_dt = datetime.now(timezone.utc)
+            uc, _rc, _fc, _ec = await auth_repo.create_user_with_refresh_session(
+                email="race_c@example.com",
+                password_hash=hash_password_sync("Password123!"),
+                display_name=None,
+                now=now_dt,
+                refresh_ttl_seconds=3600,
+            )
+            ud, _rd, _fd, _ed = await auth_repo.create_user_with_refresh_session(
+                email="disable_d@example.com",
+                password_hash=hash_password_sync("Password123!"),
+                display_name=None,
+                now=now_dt,
+                refresh_ttl_seconds=3600,
+            )
+            # Expired lease for ud & active/expired leases for uc
+            await lease_repo.reserve_meta(1, uuid4(), now_dt - timedelta(minutes=5), now_dt - timedelta(minutes=15), user_id=uc.user_id)
+            await lease_repo.reserve_meta(1, uuid4(), now_dt + timedelta(minutes=10), now_dt, user_id=ud.user_id)
+
+            now_unix = int(time.time())
+            tok_c = mint_access_token(settings, user_id=uc.user_id, auth_time=now_unix, now=now_unix)
+            tok_d = mint_access_token(settings, user_id=ud.user_id, auth_time=now_unix, now=now_unix)
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
+                # 1. Intervening disable: disable ud in DB -> DELETE /auth/account returns 401 and keeps ud's user_training_sets
+                async with pool.acquire() as conn:
+                    await conn.execute("UPDATE public.users SET status = 'disabled' WHERE user_id = $1", ud.user_id)
+                r_dis = await ac.delete(
+                    "/auth/account",
+                    headers={
+                        "Authorization": f"Bearer {tok_d}",
+                        "X-Confirm-Account-Deletion": "DELETE",
+                    },
+                )
+                assert r_dis.status_code == 401
+                async with pool.acquire() as conn:
+                    cnt_d = await conn.fetchval(
+                        "SELECT COUNT(*) FROM public.user_training_sets WHERE user_id = $1",
+                        ud.user_id,
+                    )
+                    assert cnt_d == 1
+
+                # 2. Concurrent double DELETE + reserve_meta + rollback_expired: zero 40P01 deadlocks, 204 + 401 losers
+                results = await asyncio.gather(
+                    ac.delete(
+                        "/auth/account",
+                        headers={
+                            "Authorization": f"Bearer {tok_c}",
+                            "X-Confirm-Account-Deletion": "DELETE",
+                        },
+                    ),
+                    ac.delete(
+                        "/auth/account",
+                        headers={
+                            "Authorization": f"Bearer {tok_c}",
+                            "X-Confirm-Account-Deletion": "DELETE",
+                        },
+                    ),
+                    ac.post(
+                        "/training-sets/meta",
+                        params={"count": 1},
+                        headers={"Authorization": f"Bearer {tok_c}"},
+                    ),
+                    lease_repo.rollback_expired(now_dt),
+                    return_exceptions=False,
+                )
+                del_statuses = sorted([results[0].status_code, results[1].status_code])
+                assert del_statuses == [204, 401]
+                assert results[2].status_code in (200, 401)
+        finally:
+            app.dependency_overrides.clear()
+            if scrypt_pool is not None:
+                scrypt_pool.shutdown(wait=True)
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
+def test_pg_legacy_compat_non_regression() -> None:
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        try:
+            await _reset_all(pool)
+            compat = load_settings_from_env(
+                {
+                    "AUTH_MODE": "legacy_compat",
+                    "LEGACY_COMPAT_ACKNOWLEDGED": "true",
+                    "ALLOW_LEGACY_GET_META": "true",
+                    "DEFAULT_TENANT_ID": "default",
+                    "DATABASE_URL": _db_url(),
+                    "TRAINING_SETS_DIR": "/tmp",
+                }
+            )
+            lease_repo = AsyncpgLeaseRepository(pool)
+            app.dependency_overrides[routes.get_settings] = lambda: compat
+            app.dependency_overrides[routes.get_repository] = lambda: lease_repo
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
+                r_meta = await ac.get("/training-sets/meta", params={"count": 1})
+                assert r_meta.status_code == 200
+                assert r_meta.headers.get("deprecation") == "true"
+                lid = r_meta.json()["lease_id"]
+                item_id = r_meta.json()["sets"][0]["id"]
+                assert (
+                    await ac.post(f"/training-set/{item_id}/confirm", params={"lease_id": lid})
+                ).status_code == 200
+        finally:
+            app.dependency_overrides.clear()
+            await pool.close()
+
+    asyncio.run(scenario())

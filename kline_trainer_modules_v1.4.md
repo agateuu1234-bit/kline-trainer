@@ -141,9 +141,9 @@ v1.4 矩阵如下：
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.20"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
-| PostgreSQL schema（`schema.sql` migration id） | `0007_multi_tenant_user_training_sets` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
-| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema 结构变更**或字段语义变更导致新旧产物互不可读**；联动顶层（C1.5 收敛：App 首选 `TRAINING_SET_SCHEMA_VERSION = 3`，兼容已缓存 v2 读取；顶层现随 P0-2 多租户/云就绪契约同步为 `"1.20"`） |
+| `CONTRACT_VERSION`（顶层标识） | `"1.21"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| PostgreSQL schema（`schema.sql` migration id） | `0008_auth_core` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
+| 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema 结构变更**或字段语义变更导致新旧产物互不可读**；联动顶层（C1.5 收敛：App 首选 `TRAINING_SET_SCHEMA_VERSION = 3`，兼容已缓存 v2 读取；顶层现随 WP-B1 基础账号核心同步为 `"1.21"`） |
 | app.sqlite GRDB migration | `0012_v1.19_trainingset_clock` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
 | Swift 模型版本（`M0.3`） | `1.6` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum（v1.4 改版本） | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
@@ -2236,7 +2236,7 @@ struct HistoryActionSheet: View {
 - [ ] `backend/sql/schema.sql` 含 v1.2 `training_sets` 3 列 + `UNIQUE(stock_code, start_datetime)`
 - [ ] `backend/sql/training_set_schema_v1.sql` + 示例 zip（附 CRC32 验证脚本）
 - [ ] `ios/sql/app_schema_v1.sql` 含 `final_tick` 列
-- [ ] `TRAINING_SET_SCHEMA_VERSION = 3` / `CONTRACT_VERSION = "1.20"` 双端收敛（C1.5 已统一 v3，现随 P0-2 `0007` 同步顶层至 `"1.20"`；iOS 同时通过 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS = [2, 3]` 兼容历史 v2 本地缓存；见 `docs/governance/m01-schema-versioning-contract.md`）
+- [ ] `TRAINING_SET_SCHEMA_VERSION = 3` / `CONTRACT_VERSION = "1.21"` 双端收敛（C1.5 已统一 v3，现随 WP-B1 `0008` 同步顶层至 `"1.21"`；iOS 同时通过 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS = [2, 3]` 兼容历史 v2 本地缓存；见 `docs/governance/m01-schema-versioning-contract.md`）
 - [ ] 时区约定（Unix 秒 UTC，UI 转北京时间）
 - [ ] `settings` 表 key 列表**不含** `stamp_duty_enabled`
 

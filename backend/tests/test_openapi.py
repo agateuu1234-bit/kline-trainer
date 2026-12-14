@@ -26,14 +26,20 @@ def test_openapi_yaml_is_valid_openapi3():
 
 
 def test_openapi_1_5_endpoints_and_security_present():
-    """OpenAPI 1.5 必须完整登记 6 条路径与 Bearer JWT 安全定义。"""
+    """OpenAPI 1.6 必须完整登记 12 条路径与 Bearer JWT 安全定义。"""
     spec = _load_spec()
-    assert spec["info"]["version"] == "1.5"
+    assert spec["info"]["version"] == "1.6"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"
     paths = set(spec["paths"].keys())
     assert paths == {
+        "/auth/register",
+        "/auth/login",
+        "/auth/refresh",
+        "/auth/logout",
+        "/auth/me",
+        "/auth/account",
         "/training-sets/meta",
         "/training-set/{id}/download",
         "/training-set/{id}/confirm",
@@ -55,7 +61,7 @@ def test_meta_count_query_has_bounds():
         assert count_param["required"] is True
         assert count_param["schema"]["minimum"] == 1
         assert count_param["schema"]["maximum"] == 100
-        for code in ("200", "401", "422", "429"):
+        for code in ("200", "401", "422", "429", "503"):
             assert code in meta_item[method]["responses"]
 
     assert meta_item["post"]["security"] == [{"bearerAuth": []}]
@@ -76,12 +82,12 @@ def test_confirm_requires_lease_id_as_uuid():
 
 
 def test_confirm_returns_200_409_404():
-    """confirm 响应码覆盖 200/401/404/409/422/429。"""
+    """confirm 响应码覆盖 200/401/404/409/422/429/503。"""
     spec = _load_spec()
     confirm_op = spec["paths"]["/training-set/{id}/confirm"]["post"]
     assert confirm_op["security"] == [{"bearerAuth": []}]
     responses = confirm_op["responses"]
-    assert set(responses.keys()) == {"200", "401", "404", "409", "422", "429"}
+    assert set(responses.keys()) == {"200", "401", "404", "409", "422", "429", "503"}
 
 
 def test_confirm_200_has_ok_boolean():
@@ -104,12 +110,22 @@ def test_content_hash_pattern_matches_sql_check():
 
 
 def test_error_response_enum_is_exact():
-    """ErrorResponse.error enum 必须与 OpenAPI 1.5 错误码全集严格一致。"""
+    """ErrorResponse.error enum 必须与 OpenAPI 1.6 错误码全集严格一致。"""
     spec = _load_spec()
     err_enum = spec["components"]["schemas"]["ErrorResponse"]["properties"]["error"]["enum"]
     assert set(err_enum) == {
-        "lease_expired", "not_found", "unauthorized", "validation_error",
-        "rate_limited", "method_not_allowed", "internal_error",
+        "lease_expired",
+        "not_found",
+        "unauthorized",
+        "validation_error",
+        "rate_limited",
+        "method_not_allowed",
+        "internal_error",
+        "email_already_registered",
+        "invalid_credentials",
+        "reauth_required",
+        "payload_too_large",
+        "service_unavailable",
     }
 
 
@@ -154,7 +170,7 @@ def test_download_has_content_md5_header():
     assert "Cache-Control" in resp_307["headers"]
     assert "Vary" in resp_307["headers"]
 
-    for code in ("401", "404", "409", "422", "429"):
+    for code in ("401", "404", "409", "422", "429", "503"):
         assert code in op["responses"]
 
 
@@ -239,3 +255,31 @@ def test_probe_endpoints_documented_in_openapi_1_5():
     assert "200" in spec["paths"]["/healthz"]["get"]["responses"]
     readyz_responses = spec["paths"]["/readyz"]["get"]["responses"]
     assert {"200", "503"} <= set(readyz_responses.keys())
+
+
+def test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6():
+    """OpenAPI 1.6 文档化 6 个 /auth/* 路由、bodyless DELETE、413/503 及 DTO schema。"""
+    spec = _load_spec()
+    for p, method, codes in (
+        ("/auth/register", "post", {"201", "409", "413", "422", "429", "503"}),
+        ("/auth/login", "post", {"200", "401", "413", "422", "429", "503"}),
+        ("/auth/refresh", "post", {"200", "401", "413", "422", "429", "503"}),
+        ("/auth/logout", "post", {"204", "413", "422", "429", "503"}),
+        ("/auth/me", "get", {"200", "401", "413", "429", "503"}),
+        ("/auth/account", "delete", {"204", "401", "403", "413", "422", "429", "503"}),
+    ):
+        op = spec["paths"][p][method]
+        assert codes <= set(op["responses"].keys()), f"{p} {method} missing responses"
+
+    del_op = spec["paths"]["/auth/account"]["delete"]
+    assert "requestBody" not in del_op
+    assert del_op["security"] == [{"bearerAuth": []}]
+    confirm_hdr = next(
+        p for p in del_op["parameters"] if p["in"] == "header" and p["name"] == "X-Confirm-Account-Deletion"
+    )
+    assert confirm_hdr["required"] is True
+
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["AuthSessionResponse"]["required"]) == {"user", "tokens"}
+    assert set(schemas["UserMeResponse"]["required"]) == {"user"}
+    assert "password_hash" not in schemas["UserProfile"]["properties"]

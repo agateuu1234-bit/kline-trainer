@@ -29,8 +29,8 @@ def test_schema_is_valid_postgres_syntax():
     assert len(stmts) > 0, "empty parse result"
 
 
-def test_five_tables_created():
-    """Expect CREATE TABLE for stocks, klines, training_sets, stock_coverage, user_training_sets."""
+def test_seven_tables_created():
+    """Expect CREATE TABLE for 7 application tables including users and refresh_tokens."""
     stmts = _parse_schema()
     table_names = {
         s.stmt.relation.relname
@@ -43,10 +43,9 @@ def test_five_tables_created():
         "training_sets",
         "stock_coverage",
         "user_training_sets",
-    }, (
-        "expected {stocks,klines,training_sets,stock_coverage,user_training_sets}, "
-        f"got {table_names}"
-    )
+        "users",
+        "refresh_tokens",
+    }, f"unexpected table set: {table_names}"
 
 
 def test_training_sets_content_hash_char8_not_null():
@@ -637,3 +636,110 @@ def test_user_training_sets_indexes():
     ts_id_idx = indexes["idx_user_training_sets_training_set_id"]
     assert [p.name for p in ts_id_idx.indexParams] == ["training_set_id"]
     assert ts_id_idx.whereClause is None
+
+
+# ---- WP-B1：public.users 与 public.refresh_tokens AST 守卫 ----
+
+
+def test_users_table_columns_constraints_and_indexes():
+    """public.users 须具备 7 列、5 条命名 CHECK 约束与小写唯一邮箱索引。"""
+    import pglast.stream
+
+    tbl = _get_create_stmt("users")
+    cols = {e.colname: e for e in tbl.tableElts if hasattr(e, "colname")}
+    assert set(cols) == {
+        "user_id",
+        "email",
+        "password_hash",
+        "display_name",
+        "status",
+        "created_at",
+        "updated_at",
+    }
+    checks = {
+        c.conname: pglast.stream.RawStream()(c.raw_expr)
+        for c in tbl.tableElts
+        if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_CHECK and c.conname
+    }
+    assert set(checks) == {
+        "ck_users_user_id",
+        "ck_users_email_normalized",
+        "ck_users_password_hash_nonempty",
+        "ck_users_display_name_len",
+        "ck_users_status",
+    }
+    assert "^usr_[0-9a-f]{32}$" in checks["ck_users_user_id"]
+
+    stmts = _parse_schema()
+    indexes = {s.stmt.idxname: s.stmt for s in stmts if isinstance(s.stmt, IndexStmt)}
+    assert "uq_users_email_lower" in indexes
+    assert indexes["uq_users_email_lower"].relation.relname == "users"
+    assert indexes["uq_users_email_lower"].unique is True
+
+
+def test_refresh_tokens_table_columns_constraints_and_indexes():
+    """public.refresh_tokens 须具备 9 列、ON DELETE CASCADE 外键、5 CHECK 与 3 二级索引。"""
+    import pglast.stream
+
+    tbl = _get_create_stmt("refresh_tokens")
+    cols = {e.colname: e for e in tbl.tableElts if hasattr(e, "colname")}
+    assert set(cols) == {
+        "token_hash",
+        "user_id",
+        "family_id",
+        "device_info",
+        "auth_time",
+        "expires_at",
+        "revoked_at",
+        "replaced_by_hash",
+        "created_at",
+    }
+    fks = [
+        c
+        for elt in tbl.tableElts
+        if hasattr(elt, "colname") and elt.colname == "user_id"
+        for c in (elt.constraints or ())
+        if getattr(c, "contype", None) == pglast.enums.ConstrType.CONSTR_FOREIGN
+    ]
+    assert len(fks) == 1
+    assert fks[0].pktable is not None and fks[0].pktable.relname == "users"
+    assert fks[0].fk_del_action == "c"
+
+    checks = {
+        c.conname
+        for c in tbl.tableElts
+        if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_CHECK and c.conname
+    }
+    assert checks == {
+        "ck_refresh_tokens_hash_hex",
+        "ck_refresh_tokens_device_info_len",
+        "ck_refresh_tokens_time_order",
+        "ck_refresh_tokens_replaced_hash",
+        "ck_refresh_tokens_replaced_implies_revoked",
+    }
+
+    stmts = _parse_schema()
+    indexes = {s.stmt.idxname: s.stmt for s in stmts if isinstance(s.stmt, IndexStmt)}
+    for name in (
+        "idx_refresh_tokens_user_id",
+        "idx_refresh_tokens_family_id",
+        "idx_refresh_tokens_expires_at",
+    ):
+        assert name in indexes
+        assert indexes[name].relation.relname == "refresh_tokens"
+    exp_idx = indexes["idx_refresh_tokens_expires_at"]
+    assert exp_idx.whereClause is not None
+    assert "revoked_at is null" in pglast.stream.RawStream()(exp_idx.whereClause).lower()
+
+
+def test_p6b_snapshot_covers_seven_tables():
+    """P6b 硬门快照必须同步覆盖 7 张应用表（62 列 + 35 约束 + 19 索引 = 116 项）。"""
+    gate = (
+        Path(__file__).parent.parent.parent
+        / "docs"
+        / "runbooks"
+        / "2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
+    )
+    text = gate.read_text(encoding="utf-8")
+    assert "P6b GATE PASS: 62 列 + 35 约束（含主键/外键）+ 19 索引" in text
+    assert "'users', 'refresh_tokens'" in text or "'refresh_tokens'" in text and "'users'" in text

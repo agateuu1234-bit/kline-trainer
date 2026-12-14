@@ -54,6 +54,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.stock_coverage,
     public.training_sets,
     public.user_training_sets,
+    public.users,
+    public.refresh_tokens,
     public.pilot_stock_source
     TO :"app_user";
 GRANT USAGE, SELECT ON SEQUENCE public.klines_id_seq, public.training_sets_id_seq TO :"app_user";

@@ -10,14 +10,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import app.auth_routes as auth_routes
 import app.routes as routes
 from app.auth import AuthError
+from app.auth_repo import AsyncpgAuthRepository, InMemoryAuthRepository
 from app.config import load_settings_from_env
 from app.lease_repo import AsyncpgLeaseRepository, InMemoryLeaseRepository
 from app.rate_limit import (
     EXEMPT_PROBE_PATHS,
     BoundedSlidingWindowRateLimiter,
 )
+from app.scrypt_pool import BoundedScryptPool
 from app.training_set_paths import verify_training_sets_root
 
 
@@ -45,8 +48,14 @@ async def lifespan(app: FastAPI):
         window_seconds=settings.rate_limit_window_seconds,
         ip_max_requests=settings.rate_limit_ip_max_requests,
         user_max_requests=settings.rate_limit_user_max_requests,
+        auth_ip_max_requests=settings.auth_rate_limit_ip_max_requests,
+        auth_email_max_requests=settings.auth_rate_limit_email_max_requests,
         max_buckets=settings.max_rate_limit_buckets,
         trusted_proxies=settings.rate_limit_trusted_proxies,
+    )
+    scrypt_pool = BoundedScryptPool(
+        max_workers=settings.auth_scrypt_max_workers,
+        max_inflight=settings.auth_scrypt_max_inflight,
     )
 
     pool = None
@@ -58,41 +67,67 @@ async def lifespan(app: FastAPI):
             conn = await pool.acquire()
             try:
                 schema_ready = await conn.fetchval(
-                    "SELECT to_regclass('public.user_training_sets') IS NOT NULL"
+                    """
+                    SELECT to_regclass('public.user_training_sets') IS NOT NULL
+                       AND to_regclass('public.users') IS NOT NULL
+                       AND to_regclass('public.refresh_tokens') IS NOT NULL
+                    """
                 )
             finally:
                 await pool.release(conn)
             if not schema_ready:
                 raise RuntimeError(
-                    "Schema migration 0007 required: public.user_training_sets does not exist"
+                    "Schema migration 0007/0008 required: "
+                    "public.user_training_sets, public.users, and public.refresh_tokens must exist"
                 )
             routes.set_default_repo(AsyncpgLeaseRepository(pool))
+            auth_routes.set_default_auth_repo(AsyncpgAuthRepository(pool))
         else:
-            routes.set_default_repo(InMemoryLeaseRepository())
+            mem_auth = InMemoryAuthRepository()
+            mem_lease = InMemoryLeaseRepository(auth_repo=mem_auth)
+            mem_auth._lease_repo = mem_lease
+            routes.set_default_repo(mem_lease)
+            auth_routes.set_default_auth_repo(mem_auth)
 
         routes.set_default_training_sets_dir(normalized_root, root_identity=root_identity)
         routes.set_default_settings(settings)
         routes.set_default_storage_provider(storage_provider)
         routes.set_default_rate_limiter(rate_limiter)
+        auth_routes.set_default_scrypt_pool(scrypt_pool)
 
         yield
     finally:
         try:
-            if pool is not None:
-                await pool.close()
+            scrypt_pool.shutdown(wait=True)
         finally:
-            routes.set_default_repo(InMemoryLeaseRepository())
-            routes.set_default_training_sets_dir(None)
-            routes.set_default_settings(None)
-            routes.set_default_storage_provider(None)
-            routes.set_default_rate_limiter(None)
+            try:
+                if pool is not None:
+                    await pool.close()
+            finally:
+                mem_auth_reset = InMemoryAuthRepository()
+                mem_lease_reset = InMemoryLeaseRepository(auth_repo=mem_auth_reset)
+                mem_auth_reset._lease_repo = mem_lease_reset
+                routes.set_default_repo(mem_lease_reset)
+                routes.set_default_training_sets_dir(None)
+                routes.set_default_settings(None)
+                routes.set_default_storage_provider(None)
+                routes.set_default_rate_limiter(None)
+                auth_routes.set_default_auth_repo(mem_auth_reset)
+                auth_routes.set_default_scrypt_pool(None)
 
 
-app = FastAPI(title="Kline Trainer API", version="1.5", lifespan=lifespan)
+app = FastAPI(title="Kline Trainer API", version="1.6", lifespan=lifespan)
 
 # 默认 repo：无 DATABASE_URL 时用 InMemory（本地 dev / 测试基线）；
-# 有 DSN 时 lifespan startup 覆盖为 AsyncpgLeaseRepository(pool)。
-routes.set_default_repo(InMemoryLeaseRepository())
+# 有 DSN 时 lifespan startup 覆盖为 Asyncpg*Repository(pool)。
+_init_auth_repo = InMemoryAuthRepository()
+_init_lease_repo = InMemoryLeaseRepository(auth_repo=_init_auth_repo)
+_init_auth_repo._lease_repo = _init_lease_repo
+routes.set_default_repo(_init_lease_repo)
+auth_routes.set_default_auth_repo(_init_auth_repo)
+
+# 注册顺序：先加内层 AuthBodyLimitMiddleware，再注册外层 rate_limit_middleware（后注册在最外层）
+app.add_middleware(auth_routes.AuthBodyLimitMiddleware)
 
 
 @app.middleware("http")
@@ -139,6 +174,12 @@ async def http_exception_handler(_request: Request, exc: StarletteHTTPException)
             content={"error": "rate_limited"},
             headers=exc.headers,
         )
+    if exc.status_code == 503 and exc.detail == "service_unavailable":
+        return JSONResponse(
+            status_code=503,
+            content={"error": "service_unavailable"},
+            headers=exc.headers,
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
@@ -147,6 +188,7 @@ async def http_exception_handler(_request: Request, exc: StarletteHTTPException)
 
 
 app.include_router(routes.router)
+app.include_router(auth_routes.router)
 
 
 @app.get("/health")

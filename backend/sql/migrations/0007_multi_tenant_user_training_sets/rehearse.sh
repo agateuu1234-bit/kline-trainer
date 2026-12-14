@@ -54,30 +54,30 @@ REPO_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
 
 FORWARD_SQL="${SCRIPT_DIR}/forward.sql"
 ROLLBACK_SQL="${SCRIPT_DIR}/rollback.sql"
-P6B_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
 P10_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql"
 P15_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql"
-SCHEMA_SQL="${REPO_ROOT}/backend/sql/schema.sql"
-CATALOG_FIXTURE="${REPO_ROOT}/backend/tests/fixtures/business_catalog_fingerprint.txt"
 
-# 固定历史提交基线（0006 完成态，origin/main@506f9c80）
+# 固定历史提交基线（0006 完成态 506f9c80 -> 0007 完成态 9c6069c9，同源锁定 post-0007 全部 5 项对比输入）
 PRE_0007_SHA="506f9c80"
+POST_0007_SHA="9c6069c9"
 
 PG_IMAGE="postgres:15.12"
 CONTAINER_NAME="kline-rehearse-0007-${$}-$(date +%s)"
 PG_PASSWORD="rehearse_throwaway_${$}"
 
-for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${P6B_SQL}" "${P10_SQL}" "${P15_SQL}" "${SCHEMA_SQL}" "${CATALOG_FIXTURE}"; do
+for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${P10_SQL}" "${P15_SQL}"; do
   if [ ! -f "${f}" ]; then
     echo "[FAIL] 找不到文件：${f}"
     exit 1
   fi
 done
 
-if ! git -C "${REPO_ROOT}" cat-file -e "${PRE_0007_SHA}^{commit}" 2>/dev/null; then
-  echo "[FAIL] 仓库中找不到历史基线提交 ${PRE_0007_SHA}"
-  exit 1
-fi
+for sha in "${PRE_0007_SHA}" "${POST_0007_SHA}"; do
+  if ! git -C "${REPO_ROOT}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+    echo "[FAIL] 仓库中找不到历史基线提交 ${sha}"
+    exit 1
+  fi
+done
 
 PRE_0007_SCHEMA_TEXT="$(git -C "${REPO_ROOT}" show "${PRE_0007_SHA}:backend/sql/schema.sql")"
 if printf '%s' "${PRE_0007_SCHEMA_TEXT}" | grep -q "ck_training_sets_file_path_relative" \
@@ -211,21 +211,33 @@ SQL
 }
 
 load_catalog_fp_sql() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import _BUSINESS_CATALOG_FINGERPRINT_SQL
-sys.stdout.write(_BUSINESS_CATALOG_FINGERPRINT_SQL)
-PYEOF
+  git -C "${REPO_ROOT}" show "${POST_0007_SHA}:backend/qmt_pilot_db.py" | python3 -c '
+import ast, sys
+src = sys.stdin.read()
+tree = ast.parse(src)
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == "_BUSINESS_CATALOG_FINGERPRINT_SQL":
+                sys.stdout.write(ast.literal_eval(node.value))
+                sys.exit(0)
+sys.exit("missing _BUSINESS_CATALOG_FINGERPRINT_SQL")
+'
 }
 
 load_canonical_catalog_sha() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import CANONICAL_BUSINESS_CATALOG_SHA256
-print(CANONICAL_BUSINESS_CATALOG_SHA256)
-PYEOF
+  git -C "${REPO_ROOT}" show "${POST_0007_SHA}:backend/qmt_pilot_db.py" | python3 -c '
+import ast, sys
+src = sys.stdin.read()
+tree = ast.parse(src)
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == "CANONICAL_BUSINESS_CATALOG_SHA256":
+                print(ast.literal_eval(node.value))
+                sys.exit(0)
+sys.exit("missing CANONICAL_BUSINESS_CATALOG_SHA256")
+'
 }
 
 # ---------- 起一次性容器 ----------
@@ -257,11 +269,24 @@ fi
 
 pass_msg "PostgreSQL 容器就绪：$(pg_query postgres 'SHOW server_version;')"
 
+# ---------- 准备 0006 & 0007 历史基线文件 ----------
+
+PRE_0007_SCHEMA="${TMP_DIR}/schema_0006.sql"
+PRE_0007_P6B="${TMP_DIR}/p6b_0006.sql"
+SCHEMA_SQL="${TMP_DIR}/schema_0007.sql"
+P6B_SQL="${TMP_DIR}/p6b_0007.sql"
+CATALOG_FIXTURE="${TMP_DIR}/business_catalog_fingerprint_0007.txt"
+git -C "${REPO_ROOT}" show "${PRE_0007_SHA}:backend/sql/schema.sql" > "${PRE_0007_SCHEMA}"
+git -C "${REPO_ROOT}" show "${PRE_0007_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${PRE_0007_P6B}"
+git -C "${REPO_ROOT}" show "${POST_0007_SHA}:backend/sql/schema.sql" > "${SCHEMA_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0007_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${P6B_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0007_SHA}:backend/tests/fixtures/business_catalog_fingerprint.txt" > "${CATALOG_FIXTURE}"
+
 # ---------- 快照生成模式（--generate-snapshot） ----------
 
 if [ "${MODE}" = "generate_snapshot" ]; then
   echo ""
-  echo "===== 生成 HEAD 5 表活目录指纹与完整 P6b 快照定义 ====="
+  echo "===== 生成 ${POST_0007_SHA} (5 表) 活目录指纹与完整 P6b 快照定义 ====="
 
   DB_SNAP="rehearse_0007_snapshot"
   pg_query postgres "CREATE DATABASE ${DB_SNAP} TEMPLATE template0;" >/dev/null
@@ -330,13 +355,6 @@ if [ "${MODE}" = "generate_snapshot" ]; then
   "
   exit 0
 fi
-
-# ---------- 准备 0006 基线文件 ----------
-
-PRE_0007_SCHEMA="${TMP_DIR}/schema_0006.sql"
-PRE_0007_P6B="${TMP_DIR}/p6b_0006.sql"
-git -C "${REPO_ROOT}" show "${PRE_0007_SHA}:backend/sql/schema.sql" > "${PRE_0007_SCHEMA}"
-git -C "${REPO_ROOT}" show "${PRE_0007_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${PRE_0007_P6B}"
 
 # ---------- 场景 1：默认 'anonymous_default' 混合状态无损前向迁移 + P6b + 隔离与约束探测 ----------
 

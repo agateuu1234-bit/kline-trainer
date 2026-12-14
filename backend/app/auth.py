@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import jwt
 from jwt import exceptions as jwt_exceptions
 
-from app.config import TENANT_ID_RE, AppSettings
+from app.config import MANAGED_USER_ID_RE, TENANT_ID_RE, AppSettings
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,42 @@ class TenantIdentity:
 
     user_id: str
     is_anonymous_compat: bool = False
+    auth_time: Optional[int] = None
+
+
+def is_managed_user_id(user_id: str) -> bool:
+    """Return True if user_id belongs to the managed account namespace (usr_<32hex>)."""
+    return isinstance(user_id, str) and bool(MANAGED_USER_ID_RE.fullmatch(user_id))
+
+
+def mint_access_token(
+    settings: AppSettings,
+    *,
+    user_id: str,
+    auth_time: int,
+    now: Optional[int] = None,
+) -> str:
+    """Mint an HS256 Access Token for a managed user account."""
+    if settings.auth_jwt_secret is None:
+        raise ValueError("auth_jwt_secret must be configured to mint access tokens")
+    if not is_managed_user_id(user_id):
+        raise ValueError("mint_access_token requires a managed user_id")
+    if isinstance(auth_time, bool) or not isinstance(auth_time, int) or auth_time <= 0:
+        raise ValueError("auth_time must be a positive integer")
+
+    issued_at = int(time.time()) if now is None else int(now)
+    payload: dict[str, Any] = {
+        "sub": user_id,
+        "iat": issued_at,
+        "exp": issued_at + settings.auth_access_token_ttl_seconds,
+        "token_use": "access",
+        "auth_time": auth_time,
+    }
+    if settings.auth_jwt_issuer is not None:
+        payload["iss"] = settings.auth_jwt_issuer
+    if settings.auth_jwt_audience is not None:
+        payload["aud"] = settings.auth_jwt_audience
+    return str(jwt.encode(payload, settings.auth_jwt_secret, algorithm="HS256"))
 
 
 class AuthError(Exception):
@@ -82,6 +119,8 @@ def _map_jwt_error_reason(exc: jwt_exceptions.InvalidTokenError) -> str:
 def resolve_tenant_identity(
     authorization_header: Optional[str],
     settings: AppSettings,
+    *,
+    now: Optional[int] = None,
 ) -> TenantIdentity:
     """解析请求租户身份：仅严格缺失 Authorization 头且已确认 legacy_compat 时回落匿名默认租户。"""
     if authorization_header is None:
@@ -132,5 +171,20 @@ def resolve_tenant_identity(
 
     if sub == settings.default_tenant_id:
         raise _fail_auth("auth_invalid_reserved_sub")
+
+    if is_managed_user_id(sub):
+        if claims.get("token_use") != "access":
+            raise _fail_auth("auth_invalid_token_use")
+        auth_time = claims.get("auth_time")
+        if (
+            isinstance(auth_time, bool)
+            or not isinstance(auth_time, int)
+            or auth_time <= 0
+        ):
+            raise _fail_auth("auth_invalid_auth_time")
+        check_now = int(time.time()) if now is None else int(now)
+        if auth_time > check_now + settings.auth_jwt_leeway_seconds:
+            raise _fail_auth("auth_invalid_auth_time")
+        return TenantIdentity(user_id=sub, is_anonymous_compat=False, auth_time=auth_time)
 
     return TenantIdentity(user_id=sub, is_anonymous_compat=False)
