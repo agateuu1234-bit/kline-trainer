@@ -125,3 +125,27 @@ Unresolved blockers: none
   - Closed Major #1 (`RenderStateBuilder.make` 9th param would trip SwiftLint `function_parameter_count` error threshold `8` — preserved 8-param public `make(...)` and added 5-param internal `make(engine:panel:bounds:crosshairInput:options:)` with `CrosshairRenderInput` + `RenderBuildOptions`), Minor #2–#8 (`.panStarted` transition, `exitCrosshair` bridge clear, tick-advance sticky re-publish, draw-time resolution & rebuild call sites, `revealedTargetCandles` derivation `allTarget[0...currentIdx]`, explicit Python-weekday arithmetic for weekly lower bound, `cursorPrice: snapped.close`), and Suggestions #9–#10 (`TimeBounds` struct, WP-A5 `PanelId` migration clarification).
 - **Round 2 (`PASS` — `opencode-go / glm-5.3 / high`, exit=0):**
   - Verified all Round 1 closures against actual source files and `.swiftlint.yml`. 0 Critical, 0 Major, 0 Minor remaining. Ready for implementation.
+
+---
+
+## L2 Pre-PR Review Ledger
+
+```text
+Review: Pre-PR / origin/main..349633b2 (Round 1 -> Round 2)
+Tier: L2
+Reviewer requested: R1 attempt 1: omp_review / opencode-go / glm-5.3 / high; R1 fallback & R2: omp_review / kimi-code / k3.1-pro / high (read-only: read,grep,glob)
+Runtime observed: R1 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit afb6f772); R2 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit 349633b2)
+Reason: Cross-module UIKit/SwiftUI crosshair state, 9-period time alignment, zero-future-leakage invariant, skin/sanitization parity, and branch-wide Pre-PR readiness
+Outcome: CHANGES_REQUIRED (R1) -> PASS (R2)
+Rounds: 2 / 3 / 6
+Failed invocations: 1 (R1 attempt 1: opencode-go / glm-5.3 HTTP 402 quota limit used up)
+Fallback / escalation: R1 fallback from opencode_go to kimi_code (kimi_k31_pro_high) per review-routing L2 candidate order; R2 reused kimi_k31_pro_high for corrective re-review
+Budget extensions: none
+Unresolved blockers: none
+```
+
+- **Round 1 (`CHANGES_REQUIRED` — `kimi-code / k3.1-pro / high` @ `afb6f772`):**
+  - **Major (`TrainingView.swift:622-630`; `ChartContainerView.swift:475,780-834`):** `.onChange(of: engine.paneMode)` only called `clearAllCrosshairs()` when `newMode != .dual`, allowing a single-pane crosshair to survive `single -> dual` and republish via `scheduleStickyCrosshairRepublishIfNeeded`.
+  - **Closure (`349633b2`):** Updated `TrainingView.swift` to call `clearAllCrosshairs()` unconditionally on every `paneMode` transition, updated `ChartContainerView.Coordinator.reconcileCrosshairLifecycleInSync` with `lastSyncedPaneMode` change detection before `rebuildRenderState`, and expanded `WP-A4-3 cleanup` in `CrosshairSyncIntegrationTests.swift` to cover both `dual -> single` and `single -> dual` teardown.
+- **Round 2 (`PASS` — `kimi-code / k3.1-pro / high` @ `349633b2`):**
+  - Confirmed Round 1 Major closure, stale republish prevention, regression test effectiveness, and zero blocking findings across re-verified builds/tests/gates.
