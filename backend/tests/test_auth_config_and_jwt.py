@@ -895,3 +895,48 @@ def test_no_static_jwks_env_var_exists() -> None:
     assert "APPLE_STATIC_JWKS" not in env_example
     config_text = (Path(__file__).resolve().parents[1] / "app" / "config.py").read_text(encoding="utf-8")
     assert "APPLE_STATIC_JWKS" not in config_text
+
+
+def test_load_apple_settings_from_env_least_privilege_for_scheduler() -> None:
+    from app.config import load_apple_settings_from_env
+
+    pem = _generate_test_p256_pem(escape_newlines=True)
+    enc_secret = "b64:" + base64.b64encode(b"B" * 32).decode("ascii")
+    worker_env = {
+        "APPLE_AUTH_ENABLED": "true",
+        "APPLE_ALLOWED_AUDIENCES": "com.kline.app",
+        "APPLE_TEAM_ID": "TEAM123456",
+        "APPLE_KEY_ID": "KEY1234567",
+        "APPLE_PRIVATE_KEY_PEM": pem,
+        "APPLE_TOKEN_ENCRYPTION_KEYS": f"k1:{enc_secret}",
+        "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID": "k1",
+    }
+
+    # Succeeds without AUTH_JWT_SECRET when DATABASE_URL is in env or passed as database_url=
+    s_env_dsn = load_apple_settings_from_env(
+        {**worker_env, "DATABASE_URL": "postgresql://kline:pw@127.0.0.1:5433/kline_trainer"}
+    )
+    assert s_env_dsn.apple_auth_enabled is True
+    assert s_env_dsn.auth_jwt_secret is None
+    assert s_env_dsn.database_url == "postgresql://kline:pw@127.0.0.1:5433/kline_trainer"
+
+    s_kw_dsn = load_apple_settings_from_env(
+        worker_env, database_url="postgresql://kline:pw@127.0.0.1:5433/kline_trainer"
+    )
+    assert s_kw_dsn.apple_auth_enabled is True
+    assert s_kw_dsn.database_url == "postgresql://kline:pw@127.0.0.1:5433/kline_trainer"
+
+    # Rejects missing DB when APPLE_AUTH_ENABLED=true
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        load_apple_settings_from_env(worker_env)
+
+    # Still rejects key reuse when AUTH_JWT_SECRET IS present
+    with pytest.raises(ConfigError, match="AUTH_JWT_SECRET"):
+        load_apple_settings_from_env(
+            {
+                **worker_env,
+                "DATABASE_URL": "postgresql://kline:pw@127.0.0.1:5433/kline_trainer",
+                "AUTH_JWT_SECRET": VALID_SECRET,
+                "APPLE_TOKEN_ENCRYPTION_KEYS": f"k1:{VALID_SECRET}",
+            }
+        )

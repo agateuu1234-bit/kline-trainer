@@ -14,6 +14,7 @@ on:
       - 'backend/requirements-api.txt'
       - 'backend/requirements-test.txt'
       - 'backend/tests/auth_core_pg_integration.py'
+      - 'backend/tests/apple_auth_pg_integration.py'
       - 'backend/tests/pilot_pg_integration.py'
       - 'backend/tests/publish_compose_e2e.py'
       - 'backend/tests/linux_bind_mount_integration.py'
@@ -751,8 +752,9 @@ jobs:
           set -euo pipefail
           pytest_spec=$(grep -m1 -E '^pytest==' backend/requirements-test.txt)
           uvicorn_spec=$(grep -m1 -E '^uvicorn==' backend/requirements-api.txt)
+          cryptography_spec=$(grep -m1 -E '^cryptography==' backend/requirements-api.txt)
           asyncpg_spec=$(grep -m1 -E '^asyncpg==' backend/requirements.txt)
-          python -m pip install --no-cache-dir -r backend/requirements-test.txt "$pytest_spec" "$uvicorn_spec" "$asyncpg_spec"
+          python -m pip install --no-cache-dir -r backend/requirements-test.txt "$pytest_spec" "$uvicorn_spec" "$cryptography_spec" "$asyncpg_spec"
       - name: Apply schema.sql
         env:
           PGPASSWORD: auth_int
@@ -766,6 +768,31 @@ jobs:
           python - <<'PY' || rc=1
           import os, sys, xml.etree.ElementTree as ET
           path = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "auth-core-pg-pytest.xml")
+          root = ET.parse(path).getroot()
+          def total(attr):
+              return sum(int(s.get(attr, 0)) for s in root.iter("testsuite"))
+          tests = total("tests")
+          bad = [f"{n} {label}" for n, label in
+                 ((total("skipped"), "skipped"),
+                  (total("failures"), "failed"),
+                  (total("errors"), "errored")) if n]
+          if tests == 0:
+              bad.append("0 tests collected")
+          if bad:
+              print("FAIL: " + " / ".join(bad))
+              sys.exit(1)
+          print(f"OK: {tests} passed / 0 skipped / 0 failed / 0 errored")
+          PY
+          exit $rc
+      - name: Run apple_auth_pg_integration.py (0-skip)
+        env:
+          AUTH_TEST_DATABASE_URL: postgresql://postgres:auth_int@127.0.0.1:15432/kt_auth_int
+        run: |
+          rc=0
+          python -m pytest backend/tests/apple_auth_pg_integration.py -q -rs --junitxml="${RUNNER_TEMP:-/tmp}/apple-auth-pg-pytest.xml" || rc=$?
+          python - <<'PY' || rc=1
+          import os, sys, xml.etree.ElementTree as ET
+          path = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "apple-auth-pg-pytest.xml")
           root = ET.parse(path).getroot()
           def total(attr):
               return sum(int(s.get(attr, 0)) for s in root.iter("testsuite"))

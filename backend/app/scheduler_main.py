@@ -104,7 +104,7 @@ async def run_scheduler_process(
         if not output_dir or not os.path.isabs(output_dir):
             raise ValueError("TRAINING_SETS_DIR must be set to an absolute shared path in full mode")
 
-    apple_settings = load_apple_settings_from_env()
+    apple_settings = load_apple_settings_from_env(database_url=dsn)
     apple_auth_service = (
         AppleAuthService.from_settings(apple_settings)
         if apple_settings.apple_auth_enabled

@@ -406,6 +406,7 @@ class AppSettings:
     apple_revocation_poll_interval_seconds: int = DEFAULT_APPLE_REVOCATION_POLL_INTERVAL_SECONDS
     apple_revocation_lease_seconds: int = DEFAULT_APPLE_REVOCATION_LEASE_SECONDS
     apple_revocation_max_attempts: int = DEFAULT_APPLE_REVOCATION_MAX_ATTEMPTS
+    require_auth_jwt_for_apple: bool = field(default=True, repr=False)
 
     database_url: Optional[str] = None
 
@@ -422,6 +423,7 @@ class AppSettings:
             "s3_allow_insecure_http",
             "rate_limit_enabled",
             "apple_auth_enabled",
+            "require_auth_jwt_for_apple",
         ):
             if not isinstance(getattr(self, flag_name), bool):
                 raise ConfigError(f"{flag_name} must be a bool")
@@ -635,7 +637,7 @@ class AppSettings:
         if self.apple_auth_enabled:
             if not self.database_url:
                 raise ConfigError("DATABASE_URL is required when APPLE_AUTH_ENABLED=true")
-            if not self.auth_jwt_secret:
+            if self.require_auth_jwt_for_apple and not self.auth_jwt_secret:
                 raise ConfigError("AUTH_JWT_SECRET is required when APPLE_AUTH_ENABLED=true")
             if not self.apple_allowed_audiences:
                 raise ConfigError(
@@ -914,13 +916,7 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         min_value=1,
     )
 
-    raw_database_url = env.get("DATABASE_URL")
-    if raw_database_url is not None and not raw_database_url.strip():
-        raise ConfigError(
-            "DATABASE_URL is set but empty/whitespace-only; "
-            "unset DATABASE_URL for local InMemory dev or provide a valid PostgreSQL DSN"
-        )
-    database_url = _parse_optional_str(raw_database_url)
+    database_url = _parse_database_url(env)
     apple_fields = _parse_apple_fields_from_env(env)
 
     return AppSettings(
@@ -1083,12 +1079,32 @@ def _parse_apple_fields_from_env(env: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-def load_apple_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSettings:
+def _parse_database_url(env: Mapping[str, str]) -> Optional[str]:
+    raw_database_url = env.get("DATABASE_URL")
+    if raw_database_url is not None and not raw_database_url.strip():
+        raise ConfigError(
+            "DATABASE_URL is set but empty/whitespace-only; "
+            "unset DATABASE_URL for local InMemory dev or provide a valid PostgreSQL DSN"
+        )
+    return _parse_optional_str(raw_database_url)
+
+
+def load_apple_settings_from_env(
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    database_url: Optional[str] = None,
+) -> AppSettings:
     """Validate and load Apple auth / revocation outbox settings for standalone workers."""
     env = os.environ if environ is None else environ
     apple_fields = _parse_apple_fields_from_env(env)
+    resolved_dsn = _parse_database_url(env) or (
+        database_url.strip() if database_url and database_url.strip() else None
+    )
     return AppSettings(
         auth_mode="legacy_compat",
         legacy_compat_acknowledged=True,
+        auth_jwt_secret=_parse_optional_str(env.get("AUTH_JWT_SECRET")),
+        database_url=resolved_dsn,
+        require_auth_jwt_for_apple=False,
         **apple_fields,
     )
