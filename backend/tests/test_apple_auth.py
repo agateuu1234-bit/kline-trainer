@@ -524,6 +524,86 @@ def test_single_origin_client_saturates_http_and_dns_separately_and_exits_prompt
     assert elapsed < 2.5
 
 
+def test_single_origin_client_silent_tls_shutdown_does_not_exceed_deadline(
+    tmp_path: Path,
+) -> None:
+    from app.apple_auth import (
+        AppleTransportTimeoutError,
+        SingleOriginHttpsClient,
+    )
+
+    tls = _build_local_tls(tmp_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+    hold_release = threading.Event()
+    held_sockets: list[socket.socket] = []
+
+    def _serve_silent_tls() -> None:
+        # 1st connection: full Content-Length response, then holds open with NO TLS close_notify
+        # 2nd connection: chunked headers then stalls completely mid-body with NO TLS close_notify
+        for idx in range(2):
+            conn_raw, _addr = srv.accept()
+            tls_conn = tls.server_ssl_context.wrap_socket(conn_raw, server_side=True)
+            held_sockets.append(tls_conn)
+            tls_conn.recv(4096)
+            if idx == 0:
+                tls_conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 9\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b'{"ok": 1}'
+                )
+            else:
+                tls_conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                )
+        hold_release.wait(timeout=3.0)
+        for s in held_sockets:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    t = threading.Thread(target=_serve_silent_tls, daemon=True)
+    t.start()
+    try:
+        origin = f"https://apple.local:{port}"
+        client = SingleOriginHttpsClient(
+            allowed_origin=origin,
+            timeout_seconds=0.22,
+            max_inflight=1,
+            ssl_context=tls.client_ssl_context,
+            dns_lookup=lambda _h, _p: ["127.0.0.1"],
+        )
+
+        async def _run() -> None:
+            t0 = time.monotonic()
+            resp = await client.get_bytes(f"{origin}/auth/keys", max_bytes=64 * 1024)
+            elapsed_ok = time.monotonic() - t0
+            assert resp.status == 200
+            assert resp.body == b'{"ok": 1}'
+            assert elapsed_ok < 0.20
+            assert client.available_http_capacity() == 1
+
+            t1 = time.monotonic()
+            with pytest.raises(AppleTransportTimeoutError):
+                await client.get_bytes(f"{origin}/auth/keys", max_bytes=64 * 1024)
+            elapsed_timeout = time.monotonic() - t1
+            assert elapsed_timeout < 0.45
+            assert client.available_http_capacity() == 1
+
+        asyncio.run(_run())
+    finally:
+        hold_release.set()
+        srv.close()
+        t.join(timeout=2.0)
+
+
 # ── 3. AppleAuthService (RS256 JWKS, ES256 exchange, revoke taxonomy) ────────
 
 

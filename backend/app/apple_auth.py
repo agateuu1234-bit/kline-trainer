@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hmac
+import http.client
 import ipaddress
 import json
 import re
@@ -37,7 +38,6 @@ APPLE_ENVELOPE_PATTERN = re.compile(
 _MIN_ENVELOPE_LEN = 44
 _MAX_ENVELOPE_LEN = 8192
 _MAX_REDIRECT_HOPS = 3
-_MAX_HEADER_BYTES = 64 * 1024
 _JWKS_MAX_BODY_BYTES = 256 * 1024
 _TOKEN_REVOKE_MAX_BODY_BYTES = 64 * 1024
 _FORCE_JWKS_COOLDOWN_SECONDS = 30.0
@@ -298,8 +298,90 @@ def _is_ip_literal(host: str) -> bool:
         return False
 
 
+class _PinnedIpHTTPSConnection(http.client.HTTPSConnection):
+    """stdlib HTTPSConnection 绑定到预解析 IP，使用原始 host 执行 SNI/证书校验。"""
+
+    def __init__(
+        self,
+        host: str,
+        *,
+        port: int,
+        resolved_ips: Sequence[str],
+        context: ssl.SSLContext,
+        deadline: float,
+        abort_event: threading.Event,
+        active_sock_ref: list[Optional[socket.socket]],
+        sock_lock: threading.Lock,
+    ) -> None:
+        super().__init__(host=host, port=port, timeout=max(0.001, deadline - time.monotonic()), context=context)
+        self._resolved_ips = list(resolved_ips)
+        self._deadline = deadline
+        self._abort_event = abort_event
+        self._active_sock_ref = active_sock_ref
+        self._sock_lock = sock_lock
+
+    def _record_sock(self, sock: Optional[socket.socket]) -> None:
+        with self._sock_lock:
+            self._active_sock_ref[0] = sock
+
+    def connect(self) -> None:
+        last_exc: Optional[BaseException] = None
+        for resolved_ip in self._resolved_ips:
+            if self._abort_event.is_set():
+                raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out before connecting to Apple HTTPS endpoint")
+            raw_sock: Optional[socket.socket] = None
+            tls_sock: Optional[ssl.SSLSocket] = None
+            try:
+                addr_obj = ipaddress.ip_address(resolved_ip)
+                family = socket.AF_INET6 if addr_obj.version == 6 else socket.AF_INET
+                sockaddr = (
+                    (str(addr_obj), self.port, 0, 0)
+                    if family == socket.AF_INET6
+                    else (str(addr_obj), self.port)
+                )
+                raw_sock = socket.socket(family, socket.SOCK_STREAM)
+                raw_sock.settimeout(remaining)
+                self._record_sock(raw_sock)
+                if self._abort_event.is_set():
+                    raw_sock.close()
+                    raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                raw_sock.connect(sockaddr)
+                if self._abort_event.is_set():
+                    raw_sock.close()
+                    raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out before TLS handshake")
+                raw_sock.settimeout(remaining)
+                tls_sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+                raw_sock = None
+                self._record_sock(tls_sock)
+                if self._abort_event.is_set():
+                    tls_sock.close()
+                    raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                self.sock = tls_sock
+                return
+            except BaseException as exc:
+                self._record_sock(None)
+                for sock_to_close in (tls_sock, raw_sock):
+                    if sock_to_close is not None:
+                        try:
+                            sock_to_close.close()
+                        except OSError:
+                            pass
+                if isinstance(exc, (TimeoutError, ssl.SSLError, AppleTransportError)):
+                    raise
+                last_exc = exc
+        raise AppleTransportError(
+            f"Failed to connect to {self.host}:{self.port}: {last_exc}"
+        ) from last_exc
+
+
 class SingleOriginHttpsClient:
-    """纯 stdlib asyncio 的单 Origin 钉死 HTTPS/1.1 客户端。"""
+    """基于 stdlib http.client.HTTPSConnection 的单 Origin 钉死 HTTPS/1.1 客户端。"""
 
     def __init__(
         self,
@@ -364,110 +446,6 @@ class SingleOriginHttpsClient:
             raise AppleTransportError(f"DNS resolved no addresses for {host!r}")
         return ips
 
-    async def _read_http_response(
-        self,
-        reader: asyncio.StreamReader,
-        *,
-        max_bytes: int,
-    ) -> HttpResponse:
-        header_buf = bytearray()
-        while True:
-            chunk = await reader.readuntil(b"\n") if not reader.at_eof() else b""
-            if not chunk:
-                raise AppleTransportError("Unexpected EOF while reading HTTP response status/headers")
-            header_buf.extend(chunk)
-            if len(header_buf) > _MAX_HEADER_BYTES:
-                raise AppleTransportError("HTTP response headers exceeded 64 KiB cap")
-            if header_buf.endswith(b"\r\n\r\n") or header_buf.endswith(b"\n\n"):
-                break
-
-        raw_head = bytes(header_buf).decode("latin-1")
-        lines = raw_head.replace("\r\n", "\n").split("\n")
-        status_line = lines[0].strip()
-        parts = status_line.split(None, 2)
-        if len(parts) < 2 or not parts[0].startswith("HTTP/"):
-            raise AppleTransportError(f"Malformed HTTP status line: {status_line!r}")
-        try:
-            status = int(parts[1], 10)
-        except ValueError as exc:
-            raise AppleTransportError(f"Invalid HTTP status code: {status_line!r}") from exc
-
-        headers: dict[str, str] = {}
-        for line in lines[1:]:
-            if not line:
-                continue
-            if ":" not in line:
-                raise AppleTransportError(f"Malformed HTTP header line: {line!r}")
-            name, value = line.split(":", 1)
-            key = name.strip().lower()
-            val = value.strip()
-            if key in headers:
-                headers[key] = f"{headers[key]}, {val}"
-            else:
-                headers[key] = val
-
-        if status in (204, 304):
-            return HttpResponse(status=status, headers=headers, body=b"")
-
-        transfer_encoding = headers.get("transfer-encoding", "").lower()
-        body_buf = bytearray()
-
-        if "chunked" in transfer_encoding:
-            while True:
-                size_line = await reader.readline()
-                if not size_line:
-                    raise AppleTransportError("Unexpected EOF in chunked body")
-                size_token = size_line.decode("ascii").split(";", 1)[0].strip()
-                try:
-                    chunk_len = int(size_token, 16)
-                except ValueError as exc:
-                    raise AppleTransportError(f"Invalid chunk length: {size_token!r}") from exc
-                if chunk_len < 0:
-                    raise AppleTransportError("Negative chunk length")
-                if chunk_len == 0:
-                    # Consume optional trailer headers up to CRLF
-                    while True:
-                        trailer = await reader.readline()
-                        if not trailer or trailer in (b"\r\n", b"\n"):
-                            break
-                    break
-                if len(body_buf) + chunk_len > max_bytes:
-                    raise AppleTransportError(
-                        f"Chunked response body exceeded {max_bytes} byte cap"
-                    )
-                body_buf.extend(await reader.readexactly(chunk_len))
-                crlf = await reader.readexactly(2)
-                if crlf != b"\r\n":
-                    raise AppleTransportError("Invalid chunk terminator")
-            return HttpResponse(status=status, headers=headers, body=bytes(body_buf))
-
-        if "content-length" in headers:
-            try:
-                content_len = int(headers["content-length"], 10)
-            except ValueError as exc:
-                raise AppleTransportError("Invalid Content-Length header") from exc
-            if content_len < 0 or content_len > max_bytes:
-                raise AppleTransportError(
-                    f"Content-Length {content_len} exceeds {max_bytes} byte cap"
-                )
-            remaining = content_len
-            while remaining > 0:
-                piece = await reader.read(min(16384, remaining))
-                if not piece:
-                    raise AppleTransportError("Premature EOF before Content-Length satisfied")
-                body_buf.extend(piece)
-                remaining -= len(piece)
-            return HttpResponse(status=status, headers=headers, body=bytes(body_buf))
-
-        while True:
-            piece = await reader.read(16384)
-            if not piece:
-                break
-            if len(body_buf) + len(piece) > max_bytes:
-                raise AppleTransportError(f"Response body exceeded {max_bytes} byte cap")
-            body_buf.extend(piece)
-        return HttpResponse(status=status, headers=headers, body=bytes(body_buf))
-
     async def _send_once(
         self,
         *,
@@ -476,51 +454,133 @@ class SingleOriginHttpsClient:
         body: Optional[bytes],
         content_type: Optional[str],
         max_bytes: int,
+        deadline: float,
     ) -> HttpResponse:
         host, port, path_and_query, host_header = self._validate_same_origin(url)
         ips = await self._resolve_ips(host, port)
         ssl_ctx = self._effective_ssl_context()
+        abort_event = threading.Event()
+        sock_lock = threading.Lock()
+        active_sock_ref: list[Optional[socket.socket]] = [None]
 
-        last_exc: Optional[BaseException] = None
-        reader: Optional[asyncio.StreamReader] = None
-        writer: Optional[asyncio.StreamWriter] = None
-        for resolved_ip in ips:
+        def _send_once_sync() -> HttpResponse:
+            conn = _PinnedIpHTTPSConnection(
+                host,
+                port=port,
+                resolved_ips=ips,
+                context=ssl_ctx,
+                deadline=deadline,
+                abort_event=abort_event,
+                active_sock_ref=active_sock_ref,
+                sock_lock=sock_lock,
+            )
             try:
-                reader, writer = await asyncio.open_connection(
-                    host=resolved_ip,
-                    port=port,
-                    ssl=ssl_ctx,
-                    server_hostname=host,
+                conn.connect()
+                if abort_event.is_set():
+                    raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out before sending Apple HTTP request")
+                if conn.sock is not None:
+                    conn.sock.settimeout(remaining)
+
+                conn.putrequest(
+                    method,
+                    path_and_query,
+                    skip_host=True,
+                    skip_accept_encoding=True,
                 )
-                break
-            except OSError as exc:
-                last_exc = exc
-        if reader is None or writer is None:
-            raise AppleTransportError(f"Failed to connect to {host}:{port}: {last_exc}") from last_exc
+                conn.putheader("Host", host_header)
+                conn.putheader("Accept", "application/json")
+                conn.putheader("Connection", "close")
+                if body is not None:
+                    if content_type:
+                        conn.putheader("Content-Type", content_type)
+                    conn.putheader("Content-Length", str(len(body)))
+                conn.endheaders(body)
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out waiting for Apple HTTP headers")
+                if conn.sock is not None:
+                    conn.sock.settimeout(remaining)
+                resp = conn.getresponse()
+
+                headers: dict[str, str] = {}
+                for raw_name, raw_val in resp.headers.items():
+                    key = raw_name.strip().lower()
+                    val = raw_val.strip()
+                    if key in headers:
+                        headers[key] = f"{headers[key]}, {val}"
+                    else:
+                        headers[key] = val
+
+                if resp.status in (204, 304):
+                    return HttpResponse(status=resp.status, headers=headers, body=b"")
+
+                transfer_encoding = headers.get("transfer-encoding", "").lower()
+                if "chunked" not in transfer_encoding and "content-length" in headers:
+                    try:
+                        content_len = int(headers["content-length"], 10)
+                    except ValueError as exc:
+                        raise AppleTransportError("Invalid Content-Length header") from exc
+                    if content_len < 0 or content_len > max_bytes:
+                        raise AppleTransportError(
+                            f"Content-Length {content_len} exceeds {max_bytes} byte cap"
+                        )
+
+                body_buf = bytearray()
+                while True:
+                    if abort_event.is_set():
+                        raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Timed out reading Apple HTTP body")
+                    if conn.sock is not None:
+                        conn.sock.settimeout(remaining)
+                    chunk_cap = min(16384, max_bytes - len(body_buf) + 1)
+                    piece = resp.read(chunk_cap)
+                    if not piece:
+                        break
+                    body_buf.extend(piece)
+                    if len(body_buf) > max_bytes:
+                        raise AppleTransportError(
+                            f"Response body exceeded {max_bytes} byte cap"
+                        )
+                return HttpResponse(status=resp.status, headers=headers, body=bytes(body_buf))
+            finally:
+                with sock_lock:
+                    sock = active_sock_ref[0]
+                    active_sock_ref[0] = None
+                # Close raw TLS/TCP socket directly without blocking on TLS close_notify
+                try:
+                    conn.sock = None
+                    conn.close()
+                except OSError:
+                    pass
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
 
         try:
-            header_lines = [
-                f"{method} {path_and_query} HTTP/1.1",
-                f"Host: {host_header}",
-                "Accept: application/json",
-                "Connection: close",
-            ]
-            if body is not None:
-                if content_type:
-                    header_lines.append(f"Content-Type: {content_type}")
-                header_lines.append(f"Content-Length: {len(body)}")
-            payload = ("\r\n".join(header_lines) + "\r\n\r\n").encode("ascii")
-            writer.write(payload)
-            if body:
-                writer.write(body)
-            await writer.drain()
-            return await self._read_http_response(reader, max_bytes=max_bytes)
-        finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:  # noqa: BLE001 - best-effort socket close
-                pass
+            return await asyncio.to_thread(_send_once_sync)
+        except BaseException:
+            abort_event.set()
+            with sock_lock:
+                sock_to_abort = active_sock_ref[0]
+                active_sock_ref[0] = None
+            if sock_to_abort is not None:
+                try:
+                    sock_to_abort.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    sock_to_abort.close()
+                except OSError:
+                    pass
+            raise
 
     async def _request(
         self,
@@ -535,6 +595,7 @@ class SingleOriginHttpsClient:
             raise AppleTransportCapacityError("HTTP concurrency slots exhausted")
         try:
             try:
+                deadline = time.monotonic() + self._timeout_seconds
                 async with asyncio.timeout(self._timeout_seconds):
                     current_url = url
                     for hop in range(_MAX_REDIRECT_HOPS + 1):
@@ -544,6 +605,7 @@ class SingleOriginHttpsClient:
                             body=body,
                             content_type=content_type,
                             max_bytes=max_bytes,
+                            deadline=deadline,
                         )
                         if resp.status not in (301, 302, 303, 307, 308):
                             return resp
@@ -565,7 +627,7 @@ class SingleOriginHttpsClient:
                 ) from exc
             except AppleTransportError:
                 raise
-            except (OSError, ssl.SSLError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
+            except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
                 raise AppleTransportError(f"Apple HTTPS transport failure: {exc}") from exc
         finally:
             self._http_slots.release()

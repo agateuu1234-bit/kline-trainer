@@ -449,6 +449,76 @@ def test_apple_challenges_single_use_purpose_and_prune_in_memory() -> None:
     asyncio.run(scenario())
 
 
+def test_apple_empty_refresh_token_rejected_and_returning_user_allowed() -> None:
+    async def scenario() -> None:
+        repo = InMemoryAuthRepository(lease_repo=InMemoryLeaseRepository())
+
+        for bad_tok in (None, "", "   "):
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await repo.authenticate_or_create_apple_user(
+                    provider_subject="apple.sub.empty",
+                    apple_client_id="com.kline.ios",
+                    email=None,
+                    display_name=None,
+                    known_user_id=None,
+                    candidate_new_user_id="usr_" + "e" * 32,
+                    encrypted_refresh_token=bad_tok,
+                    now=NOW,
+                    refresh_ttl_seconds=3600,
+                )
+        assert await repo.get_user_by_apple_subject("apple.sub.empty") is None
+
+        created = await repo.authenticate_or_create_apple_user(
+            provider_subject="apple.sub.empty",
+            apple_client_id="com.kline.ios",
+            email=None,
+            display_name="AppleOnly",
+            known_user_id=None,
+            candidate_new_user_id="usr_" + "e" * 32,
+            encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_ok",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+        )
+        assert created.created_new_user is True
+
+        # Returning Apple user without a new authorization_code/token is allowed
+        returning = await repo.authenticate_or_create_apple_user(
+            provider_subject="apple.sub.empty",
+            apple_client_id="com.kline.ios",
+            email=None,
+            display_name=None,
+            known_user_id=None,
+            candidate_new_user_id=None,
+            encrypted_refresh_token=None,
+            now=NOW + timedelta(minutes=1),
+            refresh_ttl_seconds=3600,
+        )
+        assert returning.created_new_user is False
+        assert returning.user.user_id == created.user.user_id
+
+        email_user, _t, _f, _e = await repo.create_user_with_refresh_session(
+            email="linkempty@example.com",
+            password_hash="scrypt$n=16384$r=8$p=1$aa$bb",
+            display_name="Owner",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+        )
+        for bad_link_tok in ("", "   "):
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await repo.link_apple_identity(
+                    user_id=email_user.user_id,
+                    provider_subject="apple.link.empty",
+                    apple_client_id="com.kline.ios",
+                    email=None,
+                    encrypted_refresh_token=bad_link_tok,
+                    now=NOW,
+                )
+        fetched = await repo.get_user_by_id(email_user.user_id)
+        assert fetched is not None and fetched.linked_providers == ()
+
+    asyncio.run(scenario())
+
+
 def test_apple_signup_login_multi_aud_merge_link_and_deletion_outbox_in_memory() -> None:
     async def scenario() -> None:
         lease_repo = InMemoryLeaseRepository()

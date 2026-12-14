@@ -282,6 +282,10 @@ def test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6():
         op = spec["paths"][p][method]
         assert codes <= set(op["responses"].keys()), f"{p} {method} missing responses"
 
+    del_op = spec["paths"]["/auth/apple/challenge"]["post"]
+    assert del_op["security"] == [{}, {"bearerAuth": []}]
+    assert "login" in del_op["description"] and "link" in del_op["description"]
+
     del_op = spec["paths"]["/auth/account"]["delete"]
     assert "requestBody" not in del_op
     assert del_op["security"] == [{"bearerAuth": []}]

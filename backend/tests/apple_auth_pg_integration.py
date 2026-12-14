@@ -539,6 +539,144 @@ def test_pg_3_first_signup_race_vs_winner_deleted_persists_loser_outbox_401(tmp_
     asyncio.run(scenario())
 
 
+def test_pg_10_empty_credentials_and_worker_first_429_backoff(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from app.apple_outbox import deliver_outbox_items
+
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        mock_srv = _PgMockAppleHttpsServer(tmp_path)
+        scrypt_pool: Optional[BoundedScryptPool] = None
+        try:
+            await _reset_all(pool)
+            auth_repo, apple_svc, scrypt_pool, _env = _wire_pg_apple_app(pool, mock_srv)
+            now = datetime(2026, 12, 14, 15, 0, 0, tzinfo=timezone.utc)
+
+            # New user creation without encrypted_refresh_token is rejected fail-closed
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await auth_repo.authenticate_or_create_apple_user(
+                    provider_subject="pg-sub-empty",
+                    apple_client_id="com.kline.app",
+                    email=None,
+                    display_name=None,
+                    known_user_id=None,
+                    candidate_new_user_id="usr_" + "d" * 32,
+                    encrypted_refresh_token="",
+                    refresh_ttl_seconds=3600,
+                    now=now,
+                )
+            assert await auth_repo.get_user_by_apple_subject("pg-sub-empty") is None
+
+            # Real user creation with ciphertext succeeds; DB rejects {} or omitted column
+            cand_uid = "usr_" + "d" * 32
+            ct = apple_svc.cipher.encrypt("rt-pg-10", user_id=cand_uid, apple_client_id="com.kline.app")
+            created = await auth_repo.authenticate_or_create_apple_user(
+                provider_subject="pg-sub-empty",
+                apple_client_id="com.kline.app",
+                email=None,
+                display_name="PgApple",
+                known_user_id=None,
+                candidate_new_user_id=cand_uid,
+                encrypted_refresh_token=ct,
+                refresh_ttl_seconds=3600,
+                now=now,
+            )
+            assert created.created_new_user is True
+
+            # Returning user without token succeeds
+            ret = await auth_repo.authenticate_or_create_apple_user(
+                provider_subject="pg-sub-empty",
+                apple_client_id="com.kline.app",
+                email=None,
+                display_name=None,
+                known_user_id=None,
+                candidate_new_user_id=None,
+                encrypted_refresh_token=None,
+                refresh_ttl_seconds=3600,
+                now=now + timedelta(seconds=5),
+            )
+            assert ret.created_new_user is False and ret.user.user_id == created.user.user_id
+
+            # link_apple_identity rejects empty token
+            em_user, _t, _f, _e = await auth_repo.create_user_with_refresh_session(
+                email="pg-link-empty@example.com",
+                password_hash="scrypt$n=16384$r=8$p=1$aa$bb",
+                display_name="Owner",
+                now=now,
+                refresh_ttl_seconds=3600,
+            )
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await auth_repo.link_apple_identity(
+                    user_id=em_user.user_id,
+                    provider_subject="pg-sub-link-empty",
+                    apple_client_id="com.kline.app",
+                    email=None,
+                    encrypted_refresh_token="   ",
+                    now=now,
+                )
+
+            async with pool.acquire() as conn:
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await conn.execute(
+                        "INSERT INTO public.user_identities (user_id, provider, provider_subject, revocation_credentials) "
+                        "VALUES ($1, 'apple', 'sub-empty-json', '{}'::jsonb)",
+                        em_user.user_id,
+                    )
+                with pytest.raises(asyncpg.NotNullViolationError):
+                    await conn.execute(
+                        "INSERT INTO public.user_identities (user_id, provider, provider_subject) "
+                        "VALUES ($1, 'apple', 'sub-null-creds')",
+                        em_user.user_id,
+                    )
+
+            # Worker-first 429 Retry-After skips foreground by-ID claim until next_retry_at
+            oids = await auth_repo.delete_user_account_and_enqueue_apple_revocations(
+                created.user.user_id, now=now + timedelta(seconds=10)
+            )
+            assert len(oids) == 1
+            mock_srv.revoke_handler = lambda _form: (429, {"error": "rate_limit"})
+            worker_res = await deliver_outbox_items(
+                auth_repo,
+                apple_svc,
+                batch_limit=4,
+                enabled=True,
+                max_attempts=8,
+                now_fn=lambda: now + timedelta(seconds=10),
+            )
+            assert len(worker_res) == 1 and worker_res[0].final_status == "pending_retry"
+            assert len(mock_srv.revoke_calls) == 1
+
+            mock_srv.revoke_handler = lambda _form: (200, {})
+            early_fg = await deliver_outbox_items(
+                auth_repo,
+                apple_svc,
+                outbox_ids=oids,
+                enabled=True,
+                max_attempts=8,
+                now_fn=lambda: now + timedelta(seconds=15),
+            )
+            assert early_fg == []
+            assert len(mock_srv.revoke_calls) == 1
+
+            due_fg = await deliver_outbox_items(
+                auth_repo,
+                apple_svc,
+                outbox_ids=oids,
+                enabled=True,
+                max_attempts=8,
+                now_fn=lambda: now + timedelta(seconds=3600),
+            )
+            assert len(due_fg) == 1 and due_fg[0].final_status == "succeeded"
+            assert len(mock_srv.revoke_calls) == 2
+        finally:
+            if scrypt_pool is not None:
+                scrypt_pool.shutdown(wait=True)
+            mock_srv.close()
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
 def test_pg_4_concurrent_link_vs_link_and_link_vs_signup_races(tmp_path: Path) -> None:
     async def scenario() -> None:
         pool = await asyncpg.create_pool(_db_url())

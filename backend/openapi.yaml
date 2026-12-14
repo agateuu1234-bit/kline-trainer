@@ -414,6 +414,12 @@ paths:
   /auth/apple/challenge:
     post:
       summary: 签发一次性 Sign in with Apple 防重放 Challenge Nonce
+      description: >-
+        purpose=login 时无需认证（{}）即可签发一次性登录防重放 challenge；
+        purpose=link 时必须携带有效 bearerAuth Access Token 并绑定当前用户，缺失或无效返回 401。
+      security:
+        - {}
+        - bearerAuth: []
       operationId: authAppleChallenge
       requestBody:
         required: true

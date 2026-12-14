@@ -9,13 +9,13 @@
 -- 切流与回滚纪律详见同目录 README.md。
 
 BEGIN;
+SET LOCAL search_path = pg_catalog, public;
 
 DO $$
 DECLARE
-    v_email_nullable    text;
-    v_pw_nullable       text;
-    v_uq_pred           text;
-    v_col_count         int;
+    v_col_drift         int;
+    v_con_drift         int;
+    v_idx_drift         int;
 BEGIN
     IF to_regclass('public.user_identities') IS NOT NULL
        OR to_regclass('public.apple_auth_challenges') IS NOT NULL
@@ -30,31 +30,91 @@ BEGIN
         RAISE EXCEPTION '0009 preflight failed: missing 0008 baseline tables (users / refresh_tokens / user_training_sets)';
     END IF;
 
-    SELECT is_nullable INTO v_email_nullable
-      FROM information_schema.columns
-     WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'email';
-    SELECT is_nullable INTO v_pw_nullable
-      FROM information_schema.columns
-     WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'password_hash';
-    IF v_email_nullable IS DISTINCT FROM 'NO' OR v_pw_nullable IS DISTINCT FROM 'NO' THEN
-        RAISE EXCEPTION '0009 preflight failed: drifted public.users nullability (email=%, password_hash=%)',
-            v_email_nullable, v_pw_nullable;
+    LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE;
+
+    -- Exact a145a51e public.users columns (7 columns, types, nullability, defaults)
+    WITH actual_cols AS (
+        SELECT a.attname::text AS col_name,
+               pg_catalog.format_type(a.atttypid, a.atttypmod) AS col_type,
+               CASE WHEN a.attnotnull THEN 'NOT NULL' ELSE 'NULL' END AS col_null,
+               COALESCE(pg_catalog.pg_get_expr(d.adbin, d.adrelid), '') AS col_default
+          FROM pg_catalog.pg_attribute a
+          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+         WHERE n.nspname = 'public'
+           AND c.relname = 'users'
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+    ),
+    expected_cols(col_name, col_type, col_null, col_default) AS (
+        VALUES
+            ('user_id',       'text',                     'NOT NULL', ''),
+            ('email',         'text',                     'NOT NULL', ''),
+            ('password_hash', 'text',                     'NOT NULL', ''),
+            ('display_name',  'text',                     'NULL',     ''),
+            ('status',        'character varying(16)',    'NOT NULL', $exp$'active'::character varying$exp$),
+            ('created_at',    'timestamp with time zone', 'NOT NULL', 'now()'),
+            ('updated_at',    'timestamp with time zone', 'NOT NULL', 'now()')
+    )
+    SELECT count(*) INTO v_col_drift FROM (
+        (SELECT * FROM actual_cols EXCEPT SELECT * FROM expected_cols)
+        UNION ALL
+        (SELECT * FROM expected_cols EXCEPT SELECT * FROM actual_cols)
+    ) AS diff;
+    IF v_col_drift <> 0 THEN
+        RAISE EXCEPTION '0009 preflight failed: drifted public.users columns vs a145a51e baseline (diff=%)', v_col_drift;
     END IF;
 
-    SELECT pg_get_expr(i.indpred, i.indrelid) INTO v_uq_pred
-      FROM pg_index i
-      JOIN pg_class idx ON idx.oid = i.indexrelid
-      JOIN pg_namespace ns ON ns.oid = idx.relnamespace
-     WHERE ns.nspname = 'public' AND idx.relname = 'uq_users_email_lower';
-    IF NOT FOUND OR v_uq_pred IS NOT NULL THEN
-        RAISE EXCEPTION '0009 preflight failed: expected non-partial public.uq_users_email_lower on 0008 baseline';
+    -- Exact a145a51e public.users constraints (6 constraints)
+    WITH actual_cons AS (
+        SELECT con.conname::text AS con_name,
+               pg_catalog.pg_get_constraintdef(con.oid) AS con_def
+          FROM pg_catalog.pg_constraint con
+          JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = 'users'
+           AND con.contype IN ('p', 'f', 'u', 'c')
+    ),
+    expected_cons(con_name, con_def) AS (
+        VALUES
+            ('ck_users_display_name_len',       $exp$CHECK (((display_name IS NULL) OR ((length(display_name) >= 1) AND (length(display_name) <= 64))))$exp$),
+            ('ck_users_email_normalized',       $exp$CHECK (((email = lower(btrim(email))) AND ((length(email) >= 3) AND (length(email) <= 254)) AND (POSITION(('@'::text) IN (email)) > 1)))$exp$),
+            ('ck_users_password_hash_nonempty', $exp$CHECK ((length(password_hash) > 0))$exp$),
+            ('ck_users_status',                 $exp$CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))$exp$),
+            ('ck_users_user_id',                $exp$CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))$exp$),
+            ('users_pkey',                      $exp$PRIMARY KEY (user_id)$exp$)
+    )
+    SELECT count(*) INTO v_con_drift FROM (
+        (SELECT * FROM actual_cons EXCEPT SELECT * FROM expected_cons)
+        UNION ALL
+        (SELECT * FROM expected_cons EXCEPT SELECT * FROM actual_cons)
+    ) AS diff;
+    IF v_con_drift <> 0 THEN
+        RAISE EXCEPTION '0009 preflight failed: drifted public.users constraints vs a145a51e baseline (diff=%)', v_con_drift;
     END IF;
 
-    SELECT count(*) INTO v_col_count
-      FROM information_schema.columns
-     WHERE table_schema = 'public' AND table_name = 'users';
-    IF v_col_count <> 7 THEN
-        RAISE EXCEPTION '0009 preflight failed: expected 7 columns on public.users, got %', v_col_count;
+    -- Exact a145a51e public.users indexes (2 indexes)
+    WITH actual_idxs AS (
+        SELECT idx.indexname::text AS idx_name,
+               idx.indexdef::text AS idx_def
+          FROM pg_catalog.pg_indexes idx
+         WHERE idx.schemaname = 'public'
+           AND idx.tablename = 'users'
+    ),
+    expected_idxs(idx_name, idx_def) AS (
+        VALUES
+            ('uq_users_email_lower', $exp$CREATE UNIQUE INDEX uq_users_email_lower ON public.users USING btree (lower(email))$exp$),
+            ('users_pkey',           $exp$CREATE UNIQUE INDEX users_pkey ON public.users USING btree (user_id)$exp$)
+    )
+    SELECT count(*) INTO v_idx_drift FROM (
+        (SELECT * FROM actual_idxs EXCEPT SELECT * FROM expected_idxs)
+        UNION ALL
+        (SELECT * FROM expected_idxs EXCEPT SELECT * FROM actual_idxs)
+    ) AS diff;
+    IF v_idx_drift <> 0 THEN
+        RAISE EXCEPTION '0009 preflight failed: drifted public.users indexes vs a145a51e baseline (diff=%)', v_idx_drift;
     END IF;
 END $$;
 
@@ -89,6 +149,7 @@ STRICT
 PARALLEL SAFE
 AS $$
     SELECT jsonb_typeof(creds) = 'object'
+       AND EXISTS (SELECT 1 FROM jsonb_each(creds))
        AND NOT EXISTS (
            SELECT 1
              FROM jsonb_each(creds) AS e(k, v)
@@ -106,7 +167,7 @@ CREATE TABLE public.user_identities (
     provider               VARCHAR(32) NOT NULL,
     provider_subject       TEXT NOT NULL,
     email                  TEXT NULL,
-    revocation_credentials JSONB NOT NULL DEFAULT '{}'::jsonb,
+    revocation_credentials JSONB NOT NULL,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT ck_user_identities_provider CHECK (provider IN ('apple')),

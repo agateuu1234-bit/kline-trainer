@@ -428,8 +428,9 @@ jobs:
           VALUES ('usr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'email_user@example.com', 'scrypt$salt$hash', 'Email User');
           INSERT INTO public.users (user_id, email, password_hash, display_name)
           VALUES ('usr_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', NULL, NULL, 'Apple Only');
-          INSERT INTO public.user_identities (user_id, provider, provider_subject, email)
-          VALUES ('usr_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'apple', 'sub.ci.001', NULL);
+          INSERT INTO public.user_identities (user_id, provider, provider_subject, email, revocation_credentials)
+          VALUES ('usr_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'apple', 'sub.ci.001', NULL,
+                  '{"com.example.app":"v1:k1:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}'::jsonb);
           SQL
           ERR_09=$(mktemp)
           if psql -v ON_ERROR_STOP=1 -d kt_mig_0009_rehearsal -f backend/sql/migrations/0009_apple_auth_and_outbox/rollback.sql 2>"$ERR_09"; then

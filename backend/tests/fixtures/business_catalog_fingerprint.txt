@@ -177,7 +177,6 @@ training_sets.id=nextval('training_sets_id_seq'::regclass)
 training_sets.status='unsent'::character varying
 user_identities.created_at=now()
 user_identities.id=nextval('user_identities_id_seq'::regclass)
-user_identities.revocation_credentials='{}'::jsonb
 user_identities.updated_at=now()
 user_training_sets.updated_at=now()
 users.created_at=now()

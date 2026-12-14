@@ -263,6 +263,105 @@ def test_deliver_outbox_terminal_and_cipher_failures_go_dead_letter_immediately(
     asyncio.run(_run())
 
 
+def test_worker_first_429_backoff_skips_foreground_by_id_claim() -> None:
+    from app.apple_outbox import deliver_outbox_items
+
+    async def _run() -> None:
+        repo = InMemoryAuthRepository()
+        cipher = _cipher()
+        _uid, oids = await _seed_user_with_apple(repo, cipher)
+
+        svc_429 = _StubAppleAuthService(
+            cipher,
+            outcomes={
+                "com.kline.app": RevokeRetryableFailure(
+                    error_code="apple_http_429",
+                    http_status=429,
+                    retry_after_seconds=120,
+                )
+            },
+        )
+        first = await deliver_outbox_items(
+            repo, svc_429, batch_limit=4, enabled=True, max_attempts=8, now_fn=lambda: NOW
+        )
+        assert len(first) == 1 and first[0].final_status == "pending_retry"
+        row = (await repo.get_apple_revocation_outbox_statuses(oids))[oids[0]]
+        assert row.attempt_count == 1
+        assert row.next_retry_at == NOW + timedelta(seconds=120)
+
+        # Foreground by-ID claim before next_retry_at must skip this item without calling Apple
+        svc_ok = _StubAppleAuthService(cipher)
+        fg_early = await deliver_outbox_items(
+            repo,
+            svc_ok,
+            outbox_ids=oids,
+            enabled=True,
+            max_attempts=8,
+            now_fn=lambda: NOW + timedelta(seconds=10),
+        )
+        assert fg_early == []
+        assert svc_ok.revoked_calls == []
+
+        # Once next_retry_at is reached, claim succeeds cleanly
+        fg_due = await deliver_outbox_items(
+            repo,
+            svc_ok,
+            outbox_ids=oids,
+            enabled=True,
+            max_attempts=8,
+            now_fn=lambda: NOW + timedelta(seconds=120),
+        )
+        assert len(fg_due) == 1 and fg_due[0].final_status == "succeeded"
+        assert svc_ok.revoked_calls == [("com.kline.app", "rt-secret-1")]
+
+    asyncio.run(_run())
+
+
+def test_deliver_outbox_cancels_sibling_tasks_on_unexpected_error() -> None:
+    from app.apple_outbox import deliver_outbox_items
+
+    async def _run() -> None:
+        repo = InMemoryAuthRepository()
+        cipher = _cipher()
+        _uid, oids = await _seed_user_with_apple(
+            repo,
+            cipher,
+            client_tokens={"com.kline.app": "rt-app", "com.kline.ipad": "rt-ipad"},
+        )
+        sibling_started = asyncio.Event()
+        sibling_cancelled = False
+        sibling_finished = False
+
+        async def _boom(_rt: str, _cid: str):
+            await sibling_started.wait()
+            raise RuntimeError("unexpected transport failure")
+
+        async def _slow_sibling(_rt: str, _cid: str):
+            nonlocal sibling_cancelled, sibling_finished
+            sibling_started.set()
+            try:
+                await asyncio.Event().wait()
+                sibling_finished = True
+                return RevokeSucceeded(http_status=200)
+            except asyncio.CancelledError:
+                sibling_cancelled = True
+                raise
+
+        svc = _StubAppleAuthService(
+            cipher,
+            outcomes={"com.kline.app": _boom, "com.kline.ipad": _slow_sibling},
+        )
+        with pytest.raises(RuntimeError, match="unexpected transport failure"):
+            await deliver_outbox_items(
+                repo, svc, outbox_ids=oids, enabled=True, max_attempts=8, now_fn=lambda: NOW
+            )
+        assert sibling_started.is_set()
+        assert sibling_cancelled is True
+        assert sibling_finished is False
+
+    asyncio.run(_run())
+
+
 def test_deliver_outbox_fencing_blocks_stale_worker_overwrite() -> None:
     from app.apple_outbox import deliver_outbox_items
 

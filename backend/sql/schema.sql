@@ -234,6 +234,7 @@ STRICT
 PARALLEL SAFE
 AS $$
     SELECT jsonb_typeof(creds) = 'object'
+       AND EXISTS (SELECT 1 FROM jsonb_each(creds))
        AND NOT EXISTS (
            SELECT 1
              FROM jsonb_each(creds) AS e(k, v)
@@ -251,7 +252,7 @@ CREATE TABLE IF NOT EXISTS public.user_identities (
     provider               VARCHAR(32) NOT NULL,
     provider_subject       TEXT NOT NULL,
     email                  TEXT NULL,
-    revocation_credentials JSONB NOT NULL DEFAULT '{}'::jsonb,
+    revocation_credentials JSONB NOT NULL,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT ck_user_identities_provider CHECK (provider IN ('apple')),

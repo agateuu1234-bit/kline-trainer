@@ -154,6 +154,25 @@ class RefreshRotationResult:
     rotated_at: datetime
 
 
+def _is_outbox_claimable(
+    row: AppleOutboxItem,
+    *,
+    now: datetime,
+    max_attempts: int,
+) -> bool:
+    """Return whether an in-memory outbox row can be leased cleanly now."""
+    return (
+        row.status == "pending_retry"
+        and row.next_retry_at is not None
+        and row.next_retry_at <= now
+        and (
+            row.lease_token is None
+            or (row.lease_expires_at is not None and row.lease_expires_at <= now)
+        )
+        and row.attempt_count < max_attempts
+    )
+
+
 class AuthRepository(ABC):
     """Repository protocol for managed user accounts & refresh-token families."""
 
@@ -749,7 +768,9 @@ class InMemoryAuthRepository(AuthRepository):
             updated_at=now,
             linked_providers=("apple",),
         )
-        creds = {apple_client_id: encrypted_refresh_token} if encrypted_refresh_token else {}
+        if not encrypted_refresh_token or not encrypted_refresh_token.strip():
+            raise ValueError("encrypted_refresh_token is required when creating a new Apple user")
+        creds = {apple_client_id: encrypted_refresh_token}
         ident = AppleIdentityRecord(
             identity_id=self._next_identity_id,
             user_id=target_uid,
@@ -789,6 +810,8 @@ class InMemoryAuthRepository(AuthRepository):
         encrypted_refresh_token: str,
         now: datetime,
     ) -> UserRecord:
+        if not encrypted_refresh_token or not encrypted_refresh_token.strip():
+            raise ValueError("encrypted_refresh_token is required when linking an Apple identity")
         norm_email = normalize_email(email) if email is not None else None
         user = self._users.get(user_id)
         if user is None:
@@ -977,11 +1000,7 @@ class InMemoryAuthRepository(AuthRepository):
             key=lambda r: (r.created_at, r.id),
         )
         for row in rows:
-            if (
-                row.status == "pending_retry"
-                and (row.lease_token is None or (row.lease_expires_at is not None and row.lease_expires_at <= now))
-                and row.attempt_count < max_attempts
-            ):
+            if _is_outbox_claimable(row, now=now, max_attempts=max_attempts):
                 row.lease_token = uuid4()
                 row.lease_expires_at = now + timedelta(seconds=lease_seconds)
                 row.attempt_count += 1
@@ -1003,11 +1022,7 @@ class InMemoryAuthRepository(AuthRepository):
             (
                 r
                 for r in self._outbox.values()
-                if r.status == "pending_retry"
-                and r.next_retry_at is not None
-                and r.next_retry_at <= now
-                and (r.lease_token is None or (r.lease_expires_at is not None and r.lease_expires_at <= now))
-                and r.attempt_count < max_attempts
+                if _is_outbox_claimable(r, now=now, max_attempts=max_attempts)
             ),
             key=lambda r: (r.next_retry_at or r.created_at, r.created_at, r.id),
         )
@@ -1820,10 +1835,10 @@ class AsyncpgAuthRepository(AuthRepository):
             assert res is not None
             return res
 
+        if not encrypted_refresh_token or not encrypted_refresh_token.strip():
+            raise ValueError("encrypted_refresh_token is required when creating a new Apple user")
         target_uid = candidate_new_user_id or generate_user_id()
-        creds_json = json.dumps(
-            {apple_client_id: encrypted_refresh_token} if encrypted_refresh_token else {}
-        )
+        creds_json = json.dumps({apple_client_id: encrypted_refresh_token})
         async with self._pool.acquire() as conn:
             try:
                 async with conn.transaction():
@@ -2001,6 +2016,8 @@ class AsyncpgAuthRepository(AuthRepository):
         encrypted_refresh_token: str,
         now: datetime,
     ) -> UserRecord:
+        if not encrypted_refresh_token or not encrypted_refresh_token.strip():
+            raise ValueError("encrypted_refresh_token is required when linking an Apple identity")
         norm_email = normalize_email(email) if email is not None else None
         handoff_oid: Optional[UUID] = None
         result_user: Optional[UserRecord] = None
@@ -2246,6 +2263,8 @@ class AsyncpgAuthRepository(AuthRepository):
                           FROM public.apple_revocation_outbox
                          WHERE id = ANY($1::uuid[])
                            AND status = 'pending_retry'
+                           AND next_retry_at IS NOT NULL
+                           AND next_retry_at <= $2
                            AND (lease_token IS NULL OR lease_expires_at <= $2)
                            AND attempt_count < $3
                          ORDER BY created_at ASC, id ASC

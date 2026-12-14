@@ -161,8 +161,8 @@ async def deliver_outbox_items(
     if not claimed:
         return []
 
-    results = await asyncio.gather(
-        *(
+    tasks = [
+        asyncio.create_task(
             _deliver_claimed_item(
                 item,
                 repo=repo,
@@ -170,9 +170,18 @@ async def deliver_outbox_items(
                 max_attempts=max_attempts,
                 now_fn=now_fn,
             )
-            for item in claimed
         )
-    )
+        for item in claimed
+    ]
+    try:
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        pending = [task for task in tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        raise
     return list(results)
 
 

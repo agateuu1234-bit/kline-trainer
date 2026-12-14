@@ -19,7 +19,7 @@
 --   ④ 表持久性：十张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
 --
 -- ⚠️ 本文件是 backend/sql/schema.sql 在 PostgreSQL 15.12 上产出形状的**快照**：
---    schema.sql md5 = 8245613b5602d05dfadc137484348268
+--    schema.sql md5 = 5d8b8ec7c262db0a8c1b53fdd78c4e9c
 --    若 schema.sql 变了，本文件必须重新生成（症状：在**全新空卷**上本门也会红 ——
 --    全新卷还红就说明是快照过期，不是部署有问题）。
 --
@@ -100,7 +100,7 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('user_identities', 'provider', $p6b$character varying(32)$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('user_identities', 'provider_subject', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('user_identities', 'email', $p6b$text$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
-    ('user_identities', 'revocation_credentials', $p6b$jsonb$p6b$, $p6b$NOT NULL$p6b$, $p6b$'{}'::jsonb$p6b$),
+    ('user_identities', 'revocation_credentials', $p6b$jsonb$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('user_identities', 'created_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
     ('user_identities', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
     ('user_training_sets', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),

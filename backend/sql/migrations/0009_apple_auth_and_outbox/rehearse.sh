@@ -307,6 +307,25 @@ SQL
 assert_file_rejects "目标表 user_identities 已存在时 forward.sql fail-closed 阻断" \
   "${DB_DRIFT}" "${FORWARD_SQL}" "already exist"
 
+DB_DRIFT_CON="rehearse_0009_drift_con"
+pg_query postgres "CREATE DATABASE ${DB_DRIFT_CON} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_DRIFT_CON}" "${PRE_0009_SCHEMA}" >/dev/null
+pg_exec "${DB_DRIFT_CON}" >/dev/null <<'SQL'
+ALTER TABLE public.users ADD CONSTRAINT ck_users_drift CHECK (length(user_id) > 0);
+SQL
+assert_file_rejects "public.users 约束漂移时 forward.sql fail-closed 阻断" \
+  "${DB_DRIFT_CON}" "${FORWARD_SQL}" "0009 preflight failed: drifted public.users constraints"
+
+DB_DRIFT_IDX="rehearse_0009_drift_idx"
+pg_query postgres "CREATE DATABASE ${DB_DRIFT_IDX} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_DRIFT_IDX}" "${PRE_0009_SCHEMA}" >/dev/null
+pg_exec "${DB_DRIFT_IDX}" >/dev/null <<'SQL'
+DROP INDEX public.uq_users_email_lower;
+CREATE INDEX uq_users_email_lower ON public.users (lower(email));
+SQL
+assert_file_rejects "uq_users_email_lower 索引漂移时 forward.sql fail-closed 阻断" \
+  "${DB_DRIFT_IDX}" "${FORWARD_SQL}" "0009 preflight failed: drifted public.users indexes"
+
 echo ""
 echo "===== 场景 2 · pre-0009 (${PRE_0009_SHA}) -> forward -> 约束核验 -> 两级回滚守卫 -> 确认回滚 -> re-forward ====="
 DB_MIG="rehearse_0009_mig"
@@ -370,6 +389,14 @@ pass_msg "合法无密码用户、JSONB 凭证密文与 pending_retry outbox 写
 assert_sql_rejects "user_identities 写入明文伪造凭证被 ck_user_identities_revocation_credentials 拒绝" "${DB_MIG}" \
   "INSERT INTO public.user_identities (user_id, provider, provider_subject, revocation_credentials) VALUES ('usr_11111111111111111111111111111111', 'apple', 'sub_bad', '{\"app\":\"plain_token\"}'::jsonb);" \
   "ck_user_identities_revocation_credentials"
+
+assert_sql_rejects "user_identities 写入空 {} 凭证被 ck_user_identities_revocation_credentials 拒绝" "${DB_MIG}" \
+  "INSERT INTO public.user_identities (user_id, provider, provider_subject, revocation_credentials) VALUES ('usr_11111111111111111111111111111111', 'apple', 'sub_empty_json', '{}'::jsonb);" \
+  "ck_user_identities_revocation_credentials"
+
+assert_sql_rejects "user_identities 省略 revocation_credentials 被 NOT NULL 约束拒绝" "${DB_MIG}" \
+  "INSERT INTO public.user_identities (user_id, provider, provider_subject) VALUES ('usr_11111111111111111111111111111111', 'apple', 'sub_omitted_creds');" \
+  "null value in column \"revocation_credentials\""
 
 assert_sql_rejects "apple_revocation_outbox 写入明文 token_ciphertext 被 ck_apple_outbox_ciphertext_state 拒绝" "${DB_MIG}" \
   "INSERT INTO public.apple_revocation_outbox (id, user_id, apple_client_id, token_ciphertext, status, next_retry_at) VALUES ('ffffffff-ffff-4fff-8fff-ffffffffffff'::uuid, 'usr_33333333333333333333333333333333', 'com.kline.ios', 'plain_token_should_fail', 'pending_retry', NOW());" \
