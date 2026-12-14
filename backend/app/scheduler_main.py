@@ -11,6 +11,10 @@ import logging
 import os
 from typing import Awaitable, Callable, Optional
 
+from app.apple_auth import AppleAuthService
+from app.apple_outbox import run_apple_outbox_worker
+from app.auth_repo import AsyncpgAuthRepository
+from app.config import load_apple_settings_from_env
 from app.lease_logic import DEFAULT_TENANT_ID
 from app.scheduler import DEFAULT_RECLAIM_INTERVAL_SECONDS
 
@@ -100,9 +104,17 @@ async def run_scheduler_process(
         if not output_dir or not os.path.isabs(output_dir):
             raise ValueError("TRAINING_SETS_DIR must be set to an absolute shared path in full mode")
 
+    apple_settings = load_apple_settings_from_env()
+    apple_auth_service = (
+        AppleAuthService.from_settings(apple_settings)
+        if apple_settings.apple_auth_enabled
+        else None
+    )
+
     pool = await asyncpg.create_pool(dsn)
     lock_conn = None
     sched = None
+    outbox_task: Optional[asyncio.Task[None]] = None
     try:
         lock_conn = await pool.acquire()
         locked = await lock_conn.fetchval("SELECT pg_try_advisory_lock($1)", SCHEDULER_LOCK_KEY)
@@ -111,14 +123,21 @@ async def run_scheduler_process(
             return
 
         schema_ready = await lock_conn.fetchval(
-            "SELECT to_regclass('public.user_training_sets') IS NOT NULL"
+            """
+            SELECT to_regclass('public.user_training_sets') IS NOT NULL
+               AND to_regclass('public.apple_auth_challenges') IS NOT NULL
+               AND to_regclass('public.apple_revocation_outbox') IS NOT NULL
+            """
         )
         if not schema_ready:
             raise RuntimeError(
-                "Schema migration 0007 required: public.user_training_sets does not exist"
+                "Schema migration 0007/0009 required: "
+                "public.user_training_sets, public.apple_auth_challenges, "
+                "and public.apple_revocation_outbox must exist"
             )
 
         repo = AsyncpgLeaseRepository(pool)
+        auth_repo = AsyncpgAuthRepository(pool)
         if mode == "reclaim_only":
             sched = scheduler_mod.start_reclaim_scheduler(repo, interval_seconds=interval)
         else:
@@ -131,19 +150,59 @@ async def run_scheduler_process(
                 default_tenant_id=default_tenant_id,
             )
 
-        if block is None:
-            await asyncio.Event().wait()        # 常驻（生产）
-        else:
-            await block()                       # 测试注入
+        outbox_task = asyncio.create_task(
+            run_apple_outbox_worker(
+                auth_repo,
+                apple_auth_service,
+                enabled=apple_settings.apple_auth_enabled,
+                poll_interval_seconds=apple_settings.apple_revocation_poll_interval_seconds,
+                lease_seconds=apple_settings.apple_revocation_lease_seconds,
+                max_attempts=apple_settings.apple_revocation_max_attempts,
+            )
+        )
+        wait_task = asyncio.create_task(
+            asyncio.Event().wait() if block is None else block()
+        )
+        done, _pending = await asyncio.wait(
+            {wait_task, outbox_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if outbox_task in done:
+            if not wait_task.done():
+                wait_task.cancel()
+                await asyncio.gather(wait_task, return_exceptions=True)
+            exc = outbox_task.exception()
+            if exc is not None:
+                raise exc
+            raise RuntimeError("Apple revocation outbox worker exited unexpectedly")
+        await wait_task
     finally:
-        if sched is not None:
-            sched.shutdown(wait=False)
-        if lock_conn is not None:
+        try:
+            if outbox_task is not None and not outbox_task.done():
+                outbox_task.cancel()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(outbox_task, return_exceptions=True),
+                        timeout=float(apple_settings.apple_http_timeout_seconds + 2),
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "Timed out waiting %ss for Apple outbox worker drain",
+                        apple_settings.apple_http_timeout_seconds + 2,
+                    )
+        finally:
             try:
-                await lock_conn.execute("SELECT pg_advisory_unlock($1)", SCHEDULER_LOCK_KEY)
+                if sched is not None:
+                    sched.shutdown(wait=False)
             finally:
-                await pool.release(lock_conn)
-        await pool.close()
+                try:
+                    if lock_conn is not None:
+                        try:
+                            await lock_conn.execute("SELECT pg_advisory_unlock($1)", SCHEDULER_LOCK_KEY)
+                        finally:
+                            await pool.release(lock_conn)
+                finally:
+                    await pool.close()
 
 
 def main() -> None:

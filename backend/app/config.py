@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping, Optional
+from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
 
 from app.lease_logic import DEFAULT_TENANT_ID
@@ -718,6 +718,10 @@ class AppSettings:
             ")"
         )
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> AppSettings:
+        """All fields on frozen AppSettings are immutable (including MappingProxyType)."""
+        return self
+
 
 def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSettings:
     """从环境变量映射（默认 os.environ）加载并 fail-closed 校验全部运行配置。"""
@@ -917,7 +921,51 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
             "unset DATABASE_URL for local InMemory dev or provide a valid PostgreSQL DSN"
         )
     database_url = _parse_optional_str(raw_database_url)
+    apple_fields = _parse_apple_fields_from_env(env)
 
+    return AppSettings(
+        auth_mode=auth_mode,
+        legacy_compat_acknowledged=legacy_compat_acknowledged,
+        allow_legacy_get_meta=allow_legacy_get_meta,
+        allow_legacy_leaseless_download=allow_legacy_leaseless_download,
+        default_tenant_id=default_tenant_id,
+        auth_jwt_secret=auth_jwt_secret,
+        auth_jwt_issuer=auth_jwt_issuer,
+        auth_jwt_audience=auth_jwt_audience,
+        auth_jwt_leeway_seconds=auth_jwt_leeway_seconds,
+        storage_backend=storage_backend,
+        training_sets_dir=training_sets_dir,
+        training_set_cache_policy=training_set_cache_policy,
+        s3_endpoint_url=s3_endpoint_url,
+        s3_bucket=s3_bucket,
+        s3_region=s3_region,
+        s3_access_key_id=s3_access_key_id,
+        s3_secret_access_key=s3_secret_access_key,
+        s3_addressing_style=s3_addressing_style,
+        s3_key_prefix=s3_key_prefix,
+        s3_presign_ttl_seconds=s3_presign_ttl_seconds,
+        s3_allow_insecure_http=s3_allow_insecure_http,
+        scheduler_mode=scheduler_mode,
+        lease_reclaim_interval_seconds=lease_reclaim_interval_seconds,
+        rate_limit_enabled=rate_limit_enabled,
+        rate_limit_window_seconds=rate_limit_window_seconds,
+        rate_limit_ip_max_requests=rate_limit_ip_max_requests,
+        rate_limit_user_max_requests=rate_limit_user_max_requests,
+        max_rate_limit_buckets=max_rate_limit_buckets,
+        rate_limit_trusted_proxies=rate_limit_trusted_proxies,
+        auth_access_token_ttl_seconds=auth_access_token_ttl_seconds,
+        auth_refresh_token_ttl_seconds=auth_refresh_token_ttl_seconds,
+        auth_delete_reauth_max_age_seconds=auth_delete_reauth_max_age_seconds,
+        auth_scrypt_max_workers=auth_scrypt_max_workers,
+        auth_scrypt_max_inflight=auth_scrypt_max_inflight,
+        auth_rate_limit_ip_max_requests=auth_rate_limit_ip_max_requests,
+        auth_rate_limit_email_max_requests=auth_rate_limit_email_max_requests,
+        database_url=database_url,
+        **apple_fields,
+    )
+
+
+def _parse_apple_fields_from_env(env: Mapping[str, str]) -> dict[str, Any]:
     apple_auth_enabled = _parse_bool(
         env.get("APPLE_AUTH_ENABLED"),
         default=False,
@@ -1012,61 +1060,35 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         max_value=50,
     )
 
+    return {
+        "apple_auth_enabled": apple_auth_enabled,
+        "apple_issuer": apple_issuer,
+        "apple_allowed_audiences": apple_allowed_audiences,
+        "apple_allowed_origin": apple_allowed_origin,
+        "apple_jwks_url": apple_jwks_url,
+        "apple_token_url": apple_token_url,
+        "apple_revoke_url": apple_revoke_url,
+        "apple_team_id": apple_team_id,
+        "apple_key_id": apple_key_id,
+        "apple_private_key_pem": apple_private_key_pem,
+        "apple_token_encryption_keys": apple_token_encryption_keys,
+        "apple_token_encryption_active_key_id": apple_token_encryption_active_key_id,
+        "apple_challenge_ttl_seconds": apple_challenge_ttl_seconds,
+        "apple_jwks_cache_ttl_seconds": apple_jwks_cache_ttl_seconds,
+        "apple_http_timeout_seconds": apple_http_timeout_seconds,
+        "apple_http_max_inflight": apple_http_max_inflight,
+        "apple_revocation_poll_interval_seconds": apple_revocation_poll_interval_seconds,
+        "apple_revocation_lease_seconds": apple_revocation_lease_seconds,
+        "apple_revocation_max_attempts": apple_revocation_max_attempts,
+    }
+
+
+def load_apple_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSettings:
+    """Validate and load Apple auth / revocation outbox settings for standalone workers."""
+    env = os.environ if environ is None else environ
+    apple_fields = _parse_apple_fields_from_env(env)
     return AppSettings(
-        auth_mode=auth_mode,
-        legacy_compat_acknowledged=legacy_compat_acknowledged,
-        allow_legacy_get_meta=allow_legacy_get_meta,
-        allow_legacy_leaseless_download=allow_legacy_leaseless_download,
-        default_tenant_id=default_tenant_id,
-        auth_jwt_secret=auth_jwt_secret,
-        auth_jwt_issuer=auth_jwt_issuer,
-        auth_jwt_audience=auth_jwt_audience,
-        auth_jwt_leeway_seconds=auth_jwt_leeway_seconds,
-        storage_backend=storage_backend,
-        training_sets_dir=training_sets_dir,
-        training_set_cache_policy=training_set_cache_policy,
-        s3_endpoint_url=s3_endpoint_url,
-        s3_bucket=s3_bucket,
-        s3_region=s3_region,
-        s3_access_key_id=s3_access_key_id,
-        s3_secret_access_key=s3_secret_access_key,
-        s3_addressing_style=s3_addressing_style,
-        s3_key_prefix=s3_key_prefix,
-        s3_presign_ttl_seconds=s3_presign_ttl_seconds,
-        s3_allow_insecure_http=s3_allow_insecure_http,
-        scheduler_mode=scheduler_mode,
-        lease_reclaim_interval_seconds=lease_reclaim_interval_seconds,
-        rate_limit_enabled=rate_limit_enabled,
-        rate_limit_window_seconds=rate_limit_window_seconds,
-        rate_limit_ip_max_requests=rate_limit_ip_max_requests,
-        rate_limit_user_max_requests=rate_limit_user_max_requests,
-        max_rate_limit_buckets=max_rate_limit_buckets,
-        rate_limit_trusted_proxies=rate_limit_trusted_proxies,
-        auth_access_token_ttl_seconds=auth_access_token_ttl_seconds,
-        auth_refresh_token_ttl_seconds=auth_refresh_token_ttl_seconds,
-        auth_delete_reauth_max_age_seconds=auth_delete_reauth_max_age_seconds,
-        auth_scrypt_max_workers=auth_scrypt_max_workers,
-        auth_scrypt_max_inflight=auth_scrypt_max_inflight,
-        auth_rate_limit_ip_max_requests=auth_rate_limit_ip_max_requests,
-        auth_rate_limit_email_max_requests=auth_rate_limit_email_max_requests,
-        apple_auth_enabled=apple_auth_enabled,
-        apple_issuer=apple_issuer,
-        apple_allowed_audiences=apple_allowed_audiences,
-        apple_allowed_origin=apple_allowed_origin,
-        apple_jwks_url=apple_jwks_url,
-        apple_token_url=apple_token_url,
-        apple_revoke_url=apple_revoke_url,
-        apple_team_id=apple_team_id,
-        apple_key_id=apple_key_id,
-        apple_private_key_pem=apple_private_key_pem,
-        apple_token_encryption_keys=apple_token_encryption_keys,
-        apple_token_encryption_active_key_id=apple_token_encryption_active_key_id,
-        apple_challenge_ttl_seconds=apple_challenge_ttl_seconds,
-        apple_jwks_cache_ttl_seconds=apple_jwks_cache_ttl_seconds,
-        apple_http_timeout_seconds=apple_http_timeout_seconds,
-        apple_http_max_inflight=apple_http_max_inflight,
-        apple_revocation_poll_interval_seconds=apple_revocation_poll_interval_seconds,
-        apple_revocation_lease_seconds=apple_revocation_lease_seconds,
-        apple_revocation_max_attempts=apple_revocation_max_attempts,
-        database_url=database_url,
+        auth_mode="legacy_compat",
+        legacy_compat_acknowledged=True,
+        **apple_fields,
     )

@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import app.auth_routes as auth_routes
 import app.routes as routes
+from app.apple_auth import AppleAuthService
 from app.auth import AuthError
 from app.auth_repo import AsyncpgAuthRepository, InMemoryAuthRepository
 from app.config import load_settings_from_env
@@ -71,14 +72,19 @@ async def lifespan(app: FastAPI):
                     SELECT to_regclass('public.user_training_sets') IS NOT NULL
                        AND to_regclass('public.users') IS NOT NULL
                        AND to_regclass('public.refresh_tokens') IS NOT NULL
+                       AND to_regclass('public.user_identities') IS NOT NULL
+                       AND to_regclass('public.apple_auth_challenges') IS NOT NULL
+                       AND to_regclass('public.apple_revocation_outbox') IS NOT NULL
                     """
                 )
             finally:
                 await pool.release(conn)
             if not schema_ready:
                 raise RuntimeError(
-                    "Schema migration 0007/0008 required: "
-                    "public.user_training_sets, public.users, and public.refresh_tokens must exist"
+                    "Schema migration 0007/0008/0009 required: "
+                    "public.user_training_sets, public.users, public.refresh_tokens, "
+                    "public.user_identities, public.apple_auth_challenges, and "
+                    "public.apple_revocation_outbox must exist"
                 )
             routes.set_default_repo(AsyncpgLeaseRepository(pool))
             auth_routes.set_default_auth_repo(AsyncpgAuthRepository(pool))
@@ -89,11 +95,17 @@ async def lifespan(app: FastAPI):
             routes.set_default_repo(mem_lease)
             auth_routes.set_default_auth_repo(mem_auth)
 
+        apple_auth_service = (
+            AppleAuthService.from_settings(settings)
+            if settings.apple_auth_enabled
+            else None
+        )
         routes.set_default_training_sets_dir(normalized_root, root_identity=root_identity)
         routes.set_default_settings(settings)
         routes.set_default_storage_provider(storage_provider)
         routes.set_default_rate_limiter(rate_limiter)
         auth_routes.set_default_scrypt_pool(scrypt_pool)
+        auth_routes.set_default_apple_auth_service(apple_auth_service)
 
         yield
     finally:
@@ -114,6 +126,7 @@ async def lifespan(app: FastAPI):
                 routes.set_default_rate_limiter(None)
                 auth_routes.set_default_auth_repo(mem_auth_reset)
                 auth_routes.set_default_scrypt_pool(None)
+                auth_routes.set_default_apple_auth_service(None)
 
 
 app = FastAPI(title="Kline Trainer API", version="1.6", lifespan=lifespan)

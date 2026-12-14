@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import routes as lease_routes
+from app.apple_auth import AppleAuthService
 from app.auth import AuthError, TenantIdentity, is_managed_user_id, mint_access_token
 from app.auth_repo import (
     AccountInactiveError,
@@ -42,6 +43,7 @@ router = APIRouter()
 
 _default_auth_repo: Optional[AuthRepository] = None
 _default_scrypt_pool: Optional[BoundedScryptPool] = None
+_default_apple_auth_service: Optional[AppleAuthService] = None
 
 
 def set_default_auth_repo(repo: Optional[AuthRepository]) -> None:
@@ -70,6 +72,15 @@ def get_scrypt_pool() -> BoundedScryptPool:
             max_inflight=settings.auth_scrypt_max_inflight,
         )
     return _default_scrypt_pool
+
+
+def set_default_apple_auth_service(service: Optional[AppleAuthService]) -> None:
+    global _default_apple_auth_service
+    _default_apple_auth_service = service
+
+
+def get_apple_auth_service() -> Optional[AppleAuthService]:
+    return _default_apple_auth_service
 
 
 def _now_unix() -> int:
