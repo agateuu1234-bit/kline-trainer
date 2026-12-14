@@ -493,8 +493,25 @@ public struct TrainingView: View {
 
     /// body 前半段（拆分见 body 顶部注释）：主内容 VStack + 全部 onAppear/onChange 中继。
     private var trainingContent: some View {
-        attachSecondaryObservers(to: trainingObservedContent)
+        attachSecondaryObservers(to: attachAppearanceObservers(to: trainingObservedContent))
             .preferredColorScheme(activePreferredUIStyle)
+    }
+
+    private func attachAppearanceObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: lifecycle.coordinator.settings.settings.candleGlyphStyle) { _, newStyle in
+                engine.candleGlyphStyle = newStyle
+            }
+            .onChange(of: lifecycle.coordinator.settings.settings.subChartBarStyle) { _, newStyle in
+                engine.subChartBarStyle = newStyle
+            }
+            .onChange(of: lifecycle.coordinator.settings.settings.chartSkin) { _, newSkin in
+                engine.chartSkin = newSkin
+                periodSwipeController.chartSkin = newSkin
+            }
+            .onChange(of: lifecycle.coordinator.settings.settings.copySanitizationMode) { _, newMode in
+                engine.copySanitizationMode = newMode
+            }
     }
 
     private var trainingObservedContent: some View {
@@ -514,19 +531,6 @@ public struct TrainingView: View {
                 presentToast("复盘存档损坏已清除，可重新复盘保存")
                 lifecycle.coordinator.clearPendingReviewCorruptToast()
             }
-        }
-        .onChange(of: lifecycle.coordinator.settings.settings.candleGlyphStyle) { _, newStyle in
-            engine.candleGlyphStyle = newStyle
-        }
-        .onChange(of: lifecycle.coordinator.settings.settings.subChartBarStyle) { _, newStyle in
-            engine.subChartBarStyle = newStyle
-        }
-        .onChange(of: lifecycle.coordinator.settings.settings.chartSkin) { _, newSkin in
-            engine.chartSkin = newSkin
-            periodSwipeController.chartSkin = newSkin
-        }
-        .onChange(of: lifecycle.coordinator.settings.settings.copySanitizationMode) { _, newMode in
-            engine.copySanitizationMode = newMode
         }
         .onChange(of: layoutConfig.dualPaneAxis) { _, newAxis in
             periodSwipeController.dualPaneAxis = newAxis
