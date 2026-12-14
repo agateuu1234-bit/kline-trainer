@@ -7,7 +7,7 @@
 - **Base Commit (`origin/main`)**: `4ca6040aacaaa7c1f7eecfed39a51b3057db5749` (includes PR #288 `WP-B1` @ `a145a51e`, `CONTRACT_VERSION = "1.21"`, `0008_auth_core`)
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L3 — Flagship` (`review-routing` V1.8.2; 3 soft / 6 hard rounds per gate)
-- **Current Stage**: `pre_pr_review`
+- **Current Stage**: `ready_for_pr`
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md` (`PASS`, Round 5)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-14-wp-b2-apple-auth-and-outbox.md` (`PASS`, Round 4)
 - **AGC Snapshot (local untracked, NEVER commit)**: `.agc/tasks/wp-b2-apple-auth-and-outbox.json`
@@ -35,7 +35,7 @@
 - [x] Write formal Implementation Plan (`2026-12-14-wp-b2-apple-auth-and-outbox.md`) & pass L3 Plan Review (`PASS` Round 4)
 - [x] Implement Tasks 1–8 with TDD (`ac364d76`, `02770c41`, `590ad1de`, `897b9496`, `bb578345`, `0593f3cb`, `575c6fc4`, `01f5a80d`, `64f1093c`, `58814acb`) & Round 1 L3 remediation (`8ccb7f25`, `44af64ed`, `445ad375`)
 - [x] Run full verification (`pytest`, `0008/rehearse.sh`, `0009/rehearse.sh`, live PG 15.12 integration suites, Compose smoke, iOS `swift test`, `quality-check.sh --shell`)
-- [ ] Pass L3 Pre-PR Review & open PR with disclaimer + non-dev Chinese acceptance checklist
+- [x] Pass L3 Pre-PR Review & open PR with disclaimer + non-dev Chinese acceptance checklist
 
 ## 4. Independent Review Records (L3 — Flagship)
 - **OMP Preflight (`2026-12-14`)**: `omp/19.1.1` verified at `/opt/homebrew/bin/omp`; paid API env vars (`OPENAI_API_KEY`, `MOONSHOT_API_KEY`, `KIMI_API_KEY`, `KIMI_CODE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`) all unset. Primary L3 candidate: `codex_sol_high` (`openai-codex/gpt-6.2-sol`, `effort=high`); standby fallback: `kimi_k31_pro_max`; exceptional escalation: `codex_astra_max`.
@@ -123,7 +123,9 @@
     1. `[Major]` `backend/app/apple_auth.py:926` — Rejected `Content-Length` regardless of value on HTTP `204` (`RFC 9110 §8.6`), removed `Content-Length: 0` from `204` mock handlers in `backend/tests/test_apple_auth_routes.py` & `backend/tests/apple_auth_pg_integration.py`, and added raw-TLS regression `invalid_204_with_zero_content_length` verifying `pending_retry` + intact ciphertext (`ebca6bcf`).
     2. `[Minor]` `backend/app/apple_auth.py:53` — Tightened `_HTTP_STATUS_LINE_RE` to require the `SP` separator after status code (`RFC 9112 §4`: `HTTP-version SP status-code SP [ reason-phrase ]`), adding negative regression `status_line_missing_reason_separator` and valid `HTTP/1.1 200 ` empty-reason test (`ebca6bcf`).
 - Runtime observed (Round 9): `openai-codex/gpt-6.2-sol` (`TOOLS: ['grep', 'read']`, `STDERR: ''`, `ERRORS: []`, temporary raw JSONL/stderr/prompt captures deleted).
-- Status: `IN_PROGRESS` (`10 / 10` Round 10 ready at `ebca6bcf`).
+  - Round 10 (at `668f505a`, source `ebca6bcf`): `PASS` — Both Round 9 findings verified **Closed** (`HTTP 204` rejects any `Content-Length` incl. `0`, status-line requires `SP` separator; mock handlers + raw-TLS regressions verified). No blockers found.
+- Runtime observed (Round 10): `openai-codex/gpt-6.2-sol` (`TOOLS: ['grep', 'read']`, `STDERR: ''`, `ERRORS: []`, temporary raw JSONL/stderr/prompt/overlay captures deleted).
+- Status: `PASS` (`10 / 10`)
 
 ## 5. Verification Evidence Log
 - `cryptography==51.0.1` wheel preflight (`2026-12-14`): installed in `.venv` (`Python 3.11.15`) and verified in `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` (`--no-cache-dir --only-binary=:all:`) with `PyJWT==2.10.1` (`RS256` JWKS + `ES256` signing + `HKDF` + `AESGCM`).
