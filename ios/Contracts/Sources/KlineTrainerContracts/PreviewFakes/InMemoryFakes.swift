@@ -544,7 +544,9 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                                initialCapital: settings.initialCapital,
                                backendBaseURL: settings.backendBaseURL,
                                drawingGlobalDefaults: settings.drawingGlobalDefaults,
-                               chartIndicatorConfig: settings.chartIndicatorConfig)
+                               chartIndicatorConfig: settings.chartIndicatorConfig,
+                               periodPaneConfig: settings.periodPaneConfig,
+                               candleGlyphStyle: settings.candleGlyphStyle)
     }
 
     /// R-plan-24-1：腐坏恢复——写全部键为默认（含 total_capital=默认 10 万）。

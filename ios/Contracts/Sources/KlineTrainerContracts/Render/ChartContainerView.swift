@@ -144,6 +144,7 @@ public struct ChartContainerView: UIViewRepresentable {
             let candleCount: Int
             let globalTickIndex: Int
             let indicatorConfig: ChartIndicatorConfig
+            let candleGlyphStyle: CandleGlyphStyle
         }
         private var lastBuiltViewportKey: ViewportFreshnessKey?
         var arbiterForTesting: ChartGestureArbiter { arbiter }
@@ -167,7 +168,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 offset: panelState.offset,
                 candleCount: candleCount,
                 globalTickIndex: engine.tick.globalTickIndex,
-                indicatorConfig: engine.effectiveChartIndicatorConfig
+                indicatorConfig: engine.effectiveChartIndicatorConfig,
+                candleGlyphStyle: engine.candleGlyphStyle
             )
         }
 
@@ -385,29 +387,16 @@ public struct ChartContainerView: UIViewRepresentable {
             }
         }
 
-        /// Wave 3 修 #2：bounds 依赖渲染的**唯一**入口——updateUIView（observation 驱动）与 KLineView.layoutSubviews
-        /// （layout 驱动，经 onBoundsChange）都经此。先记录 bounds 再 make，含无效 bounds guard（两路径不漂移）。
-        /// 覆盖静态界面（Review）无 observation 触发 updateUIView 的路径 + observation/layout 瞬态零尺寸的 offset 保护。
-        func rebuildRenderState(bounds: CGRect) {
-            guard let view, let engine else { return }
-            // ⚠️ P1b-1a-ii 回归修复（真机/模拟器实证：拖动后 offset 变了、K 线图却冻结不重画）：
-            // SwiftUI 用 withObservationTracking 包裹 updateUIView，**只订阅其执行时实际读取的 @Observable**。
-            // 首帧 view.bounds 常为 0 → 下面的 make 被 `bounds > 0` 守卫跳过 → 未读任何面板渲染状态 → 未建立订阅
-            // → 之后 pan / 切周期 / 买入改变的 upper/lowerPanel（offset/period/interactionMode，均 bump revision）
-            // 都不再触发 updateUIView → 图永久冻结（直到某次 bounds 恰变化、走 layout 路径才偶然重画）。
-            // 改造前 sync 读 `panelState.interactionMode` **隐式**承担了这个订阅；本期把 sync 判据改成读
-            // `drawingSession.drawingModeActive` 后订阅丢失。故在 bounds 守卫**之前**无条件读一次面板 revision
-            // + tick 显式重建订阅（值类型 PanelViewState 任一字段变即整体替换 → 通知；layout 路径读了无副作用）。
+        private func registerObservationDependencies(engine: TrainingEngine) {
+            // ⚠️ P1b-1a-ii 回归修复：SwiftUI 用 withObservationTracking 包裹 updateUIView，
+            // 必须在 bounds 守卫之前无条件读取所有依赖字段，防止首帧 bounds == 0 时漏订阅导致冻结。
             _ = (panel == .upper) ? engine.upperPanel.revision : engine.lowerPanel.revision
             _ = engine.tick.globalTickIndex
             _ = engine.chartIndicatorConfig
             _ = engine.indicatorCycleState
+            _ = engine.candleGlyphStyle
             _ = engine.paneMode
             _ = engine.activePanel
-            // 1b-i PR-3：选中态进了 KLineRenderState（D41/D55）→ **两个面板**都必须订阅它，
-            // 否则「在另一个面板选中」时，本面板缓存的旧 selectedDrawingID 不会被刷掉，旧高亮留在屏上。
-            // 与上面两行同理由、同位置（bounds 守卫**之前**）：`make` 在 bounds<=0 时被跳过，
-            // 把读取留在 make 里就等于首帧不订阅（`:176-185` 记录的那次真机冻结回归就是这么来的）。
             _ = engine.drawingSession.selectedPanel
             _ = engine.drawingSession.selectedDrawingID
             _ = engine.drawingSession.selectedNodeIndex
@@ -425,6 +414,14 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.drawingSession.revealingHiddenOriginals
             _ = engine.reviewDrawingsRevision
             _ = engine.loadedReviewHiddenIds
+        }
+
+        /// Wave 3 修 #2：bounds 依赖渲染的**唯一**入口——updateUIView（observation 驱动）与 KLineView.layoutSubviews
+        /// （layout 驱动，经 onBoundsChange）都经此。先记录 bounds 再 make，含无效 bounds guard（两路径不漂移）。
+        /// 覆盖静态界面（Review）无 observation 触发 updateUIView 的路径 + observation/layout 瞬态零尺寸的 offset 保护。
+        func rebuildRenderState(bounds: CGRect) {
+            guard let view, let engine else { return }
+            registerObservationDependencies(engine: engine)
             // codex R2-F1：瞬态零尺寸 layout（导航/分屏/旋转过渡）不得改 engine 状态。recordRenderBounds(.zero)
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
@@ -1141,6 +1138,11 @@ public struct ChartContainerView: UIViewRepresentable {
             finalizeAndCommit(owner: owner, payload: engine?.drawingSession.nodeDragPayload, commitDraftMove: false)
         }
 
+        private enum LoupeSyncTarget {
+            case drawing(DrawingObject)
+            case pending(anchors: [DrawingAnchor], style: DrawingDefaultStyle)
+        }
+
         private func syncLoupeForResolvedDrag(
             _ resolved: ResolvedNodeDrag,
             owner: DrawingSession.NodeDragOwner,
@@ -1148,24 +1150,7 @@ public struct ChartContainerView: UIViewRepresentable {
             view: KLineView,
             session: DrawingSession
         ) {
-            session.setNodeDragQuantizedCandleDelta(resolved.quantizedCandleDelta)
-            let state = DrawingLoupeLayout.buildState(
-                sourcePanel: panel,
-                scheme: view.resolvedColorScheme,
-                sourceViewport: view.renderState.viewport,
-                visibleCandles: view.renderState.visibleCandles,
-                baseDrawings: view.renderState.drawings,
-                draggingDrawing: drawing,
-                anchorIndex: owner.anchorIndex,
-                resolved: resolved,
-                magnification: session.loupeMagnification,
-                displayScale: view.traitCollection.displayScale,
-                timeRulerDays: view.renderState.timeRulerDays,
-                mainOverlayData: view.renderState.mainOverlayData,
-                ghostDrawingIDs: view.renderState.ghostDrawingIDs,
-                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
-            )
-            session.setActiveLoupeState(state)
+            syncLoupeState(resolved: resolved, owner: owner, target: .drawing(drawing), view: view, session: session)
         }
 
         private func syncLoupeForResolvedPendingDrag(
@@ -1175,24 +1160,69 @@ public struct ChartContainerView: UIViewRepresentable {
             view: KLineView,
             session: DrawingSession
         ) {
-            session.setNodeDragQuantizedCandleDelta(resolved.quantizedCandleDelta)
-            let state = DrawingLoupeLayout.buildPendingPolylineState(
-                sourcePanel: panel,
-                scheme: view.resolvedColorScheme,
-                sourceViewport: view.renderState.viewport,
-                visibleCandles: view.renderState.visibleCandles,
-                baseDrawings: view.renderState.drawings,
-                basePendingAnchors: anchors,
-                pendingStyle: session.defaultStyle,
-                anchorIndex: owner.anchorIndex,
+            syncLoupeState(
                 resolved: resolved,
-                magnification: session.loupeMagnification,
-                displayScale: view.traitCollection.displayScale,
-                timeRulerDays: view.renderState.timeRulerDays,
-                mainOverlayData: view.renderState.mainOverlayData,
-                ghostDrawingIDs: view.renderState.ghostDrawingIDs,
-                topSafeInset: max(24, view.renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
+                owner: owner,
+                target: .pending(anchors: anchors, style: session.defaultStyle),
+                view: view,
+                session: session
             )
+        }
+
+        private func syncLoupeState(
+            resolved: ResolvedNodeDrag,
+            owner: DrawingSession.NodeDragOwner,
+            target: LoupeSyncTarget,
+            view: KLineView,
+            session: DrawingSession
+        ) {
+            session.setNodeDragQuantizedCandleDelta(resolved.quantizedCandleDelta)
+            let renderState = view.renderState
+            let topSafeInset = max(24, renderState.indicatorLegend?.mainSafeBandHeight ?? 24)
+            let magnification = session.loupeMagnification
+            let displayScale = view.traitCollection.displayScale
+            let state: DrawingLoupeState?
+            switch target {
+            case .drawing(let drawing):
+                state = DrawingLoupeLayout.buildState(
+                    sourcePanel: panel,
+                    scheme: view.resolvedColorScheme,
+                    sourceViewport: renderState.viewport,
+                    visibleCandles: renderState.visibleCandles,
+                    baseDrawings: renderState.drawings,
+                    draggingDrawing: drawing,
+                    anchorIndex: owner.anchorIndex,
+                    resolved: resolved,
+                    magnification: magnification,
+                    displayScale: displayScale,
+                    timeRulerDays: renderState.timeRulerDays,
+                    mainOverlayData: renderState.mainOverlayData,
+                    ghostDrawingIDs: view.renderState.ghostDrawingIDs,
+                    topSafeInset: topSafeInset,
+                    candleGlyphStyle: renderState.candleGlyphStyle,
+                    visualCandles: renderState.visualCandles
+                )
+            case .pending(let anchors, let pendingStyle):
+                state = DrawingLoupeLayout.buildPendingPolylineState(
+                    sourcePanel: panel,
+                    scheme: view.resolvedColorScheme,
+                    sourceViewport: renderState.viewport,
+                    visibleCandles: renderState.visibleCandles,
+                    baseDrawings: renderState.drawings,
+                    basePendingAnchors: anchors,
+                    pendingStyle: pendingStyle,
+                    anchorIndex: owner.anchorIndex,
+                    resolved: resolved,
+                    magnification: magnification,
+                    displayScale: displayScale,
+                    timeRulerDays: renderState.timeRulerDays,
+                    mainOverlayData: renderState.mainOverlayData,
+                    ghostDrawingIDs: view.renderState.ghostDrawingIDs,
+                    topSafeInset: topSafeInset,
+                    candleGlyphStyle: renderState.candleGlyphStyle,
+                    visualCandles: renderState.visualCandles
+                )
+            }
             session.setActiveLoupeState(state)
         }
 

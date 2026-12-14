@@ -80,6 +80,10 @@ public struct KLineRenderState: Equatable, Sendable {
     public let ghostDrawingIDs: Set<DrawingID>
     /// P5（D212）：当前面板选中态属于复盘只读 `.original` 原训练线时为 `true`，渲染灰色空心只读节点。
     public let selectedDrawingIsReadOnly: Bool
+    /// WP-A1：当前生效的 K 线多形态视觉样式。
+    public let candleGlyphStyle: CandleGlyphStyle
+    /// WP-A1：平均 K 线（Heikin-Ashi）视觉渲染专用序列；非 `.heikinAshi` 形态时为 `nil`（严格与真实 OHLC `visibleCandles` 隔离）。
+    public let visualCandles: ArraySlice<KLineCandle>?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -104,7 +108,9 @@ public struct KLineRenderState: Equatable, Sendable {
                 subCharts: [SubChartRenderData] = [],
                 indicatorLegend: IndicatorLegendData? = nil,
                 ghostDrawingIDs: Set<DrawingID> = [],
-                selectedDrawingIsReadOnly: Bool = false) {
+                selectedDrawingIsReadOnly: Bool = false,
+                candleGlyphStyle: CandleGlyphStyle = .default,
+                visualCandles: ArraySlice<KLineCandle>? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -129,6 +135,8 @@ public struct KLineRenderState: Equatable, Sendable {
         self.indicatorLegend = indicatorLegend
         self.ghostDrawingIDs = ghostDrawingIDs
         self.selectedDrawingIsReadOnly = selectedDrawingIsReadOnly
+        self.candleGlyphStyle = candleGlyphStyle
+        self.visualCandles = visualCandles
     }
 
     public static let empty: KLineRenderState = .init(

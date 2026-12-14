@@ -74,7 +74,13 @@ final class DrawingLoupeCanvasView: UIView {
             displayScale: displayScale
         ) {
             drawMagnifiedGrid(ctx: ctx, mapper: zoomedMapper, state: state, palette: palette)
-            KLineView.drawCandles(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
+            KLineView.drawCandles(
+                ctx: ctx,
+                mapper: zoomedMapper,
+                candles: state.visualCandles ?? state.visibleCandles,
+                palette: palette,
+                style: state.candleGlyphStyle
+            )
             if let overlay = state.mainOverlayData {
                 let zoomedOverlay = DrawingLoupeLayout.reprojectMainOverlay(
                     overlay, from: state.sourceViewport, to: zoomedMapper)

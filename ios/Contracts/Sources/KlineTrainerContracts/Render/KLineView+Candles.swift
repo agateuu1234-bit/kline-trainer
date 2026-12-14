@@ -8,26 +8,33 @@ import UIKit
 import CoreGraphics
 
 extension KLineView {
-    /// C3 主图蜡烛：实体矩形（涨/跌色填充）+ 影线（1 设备像素描边）。
-    /// 几何来自 MainChartLayout.candleShapes（host 已测）；本方法仅 UIKit 描边/填充。
+    /// C3 主图蜡烛：按 `renderState.candleGlyphStyle` 分发 12 种形态；
+    /// `visualCandles` 仅在平均 K 线模式下替代视觉序列，原始 `renderState.visibleCandles` 保持不变。
     func drawCandles(ctx: CGContext, mapper: CoordinateMapper, candles: ArraySlice<KLineCandle>) {
-        Self.drawCandles(ctx: ctx, mapper: mapper, candles: candles, palette: currentPalette)
+        let resolvedCandles = renderState.visualCandles ?? candles
+        Self.drawCandles(
+            ctx: ctx,
+            mapper: mapper,
+            candles: resolvedCandles,
+            palette: currentPalette,
+            style: renderState.candleGlyphStyle
+        )
     }
 
-    static func drawCandles(ctx: CGContext, mapper: CoordinateMapper, candles: ArraySlice<KLineCandle>, palette: UIChartPalette) {
-        guard !candles.isEmpty else { return }
-        ctx.saveGState()
-        defer { ctx.restoreGState() }
-        ctx.setLineWidth(MainChartLayout.wickLineWidthPt)
-        for shape in MainChartLayout.candleShapes(for: candles, mapper: mapper) {
-            let color = shape.isUp ? palette.candleUp : palette.candleDown
-            color.setFill()
-            color.setStroke()
-            ctx.move(to: shape.wickTop)
-            ctx.addLine(to: shape.wickBottom)
-            ctx.strokePath()
-            ctx.fill(shape.bodyRect)
-        }
+    static func drawCandles(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        candles: ArraySlice<KLineCandle>,
+        palette: UIChartPalette,
+        style: CandleGlyphStyle = .default
+    ) {
+        CandleGlyphUIKitRenderer.draw(
+            ctx: ctx,
+            mapper: mapper,
+            candles: candles,
+            palette: palette,
+            style: style
+        )
     }
 
     /// C3 MA66：读预计算 candle.ma66 折线（实线），currentPalette.ma66 着色（D1/D4；顺位9 scheme-aware）。

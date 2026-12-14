@@ -94,6 +94,8 @@ public final class TrainingEngine {
     }
     /// B2.6 §1.4: 局内点击轮播临时会话态（跨面板共享，配置变更时自动安全收敛）。
     public var indicatorCycleState: ChartIndicatorCycleState = ChartIndicatorCycleState.initial(for: .default)
+    /// WP-A1：局内主图 K 线形态样式（仅作用于主图与放大镜视觉渲染，不影响真实 OHLC 撮合与读数）。
+    public var candleGlyphStyle: CandleGlyphStyle = .default
 
     public var effectiveChartIndicatorConfig: ChartIndicatorConfig {
         chartIndicatorConfig.applying(cycleState: indicatorCycleState)
@@ -127,6 +129,8 @@ public final class TrainingEngine {
     }
     /// 轨道 B2：非观测指标序列缓存（避免同帧/微操滑动重复全量重算）。
     @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
+    /// WP-A1：非观测平均 K 线增量缓存（保证 120Hz 滚动/缩放/十字星 O(1) 零分配视觉切片）。
+    @ObservationIgnored public var heikinAshiCache = HeikinAshiCache()
     public private(set) var upperPanel: PanelViewState
     public private(set) var lowerPanel: PanelViewState
     /// D1: session-scoped period order, pane display mode, active panel, and return-side preference.

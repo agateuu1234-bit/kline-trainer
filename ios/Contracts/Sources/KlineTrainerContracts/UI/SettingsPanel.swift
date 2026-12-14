@@ -255,6 +255,9 @@ public struct SettingsPanel: View {
             NavigationLink(value: SettingsRoute.chartIndicators) {
                 SettingsChartIndicatorsEntryRow(settings: dependencies.settings)
             }
+            NavigationLink(value: SettingsRoute.chartStyle) {
+                SettingsChartStyleEntryRow(settings: dependencies.settings)
+            }
             NavigationLink(value: SettingsRoute.periodPane) {
                 HStack(spacing: 10) {
                     SettingsRowBadge(
@@ -321,6 +324,8 @@ public struct SettingsPanel: View {
             SettingsDrawingDefaultsView(settings: dependencies.settings)
         case .chartIndicators:
             SettingsChartIndicatorsOverviewView(settings: dependencies.settings)
+        case .chartStyle:
+            SettingsChartStyleView(settings: dependencies.settings)
         case .periodPane:
             SettingsPeriodPaneView(settings: dependencies.settings)
         }

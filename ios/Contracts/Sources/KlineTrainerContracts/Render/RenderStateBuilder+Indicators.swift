@@ -16,10 +16,12 @@ extension RenderStateBuilder {
         let crosshair: CGPoint?
         let topBarStyle: MainLegendTopBarStyle
         let maxVisibleSubCharts: Int
+        let candleGlyphStyle: CandleGlyphStyle
     }
 
     struct IndicatorStageOutput {
         let slice: ArraySlice<KLineCandle>
+        let visualCandles: ArraySlice<KLineCandle>?
         let renderViewport: ChartViewport
         let mainOverlay: MainChartOverlayData
         let subCharts: [SubChartRenderData]
@@ -58,16 +60,36 @@ extension RenderStateBuilder {
             topBarStyle: input.topBarStyle,
             maxVisibleSubCharts: input.maxVisibleSubCharts
         )
+        let visualCandles: ArraySlice<KLineCandle>? = input.candleGlyphStyle == .heikinAshi
+            ? input.engine.heikinAshiCache.visibleSlice(
+                for: input.panel,
+                period: input.panelState.period,
+                candles: input.candles,
+                currentIdx: input.currentIdx,
+                visibleRange: visibleRange,
+                lastCandleOverride: synthesizedPartial
+            )
+            : nil
+        let plotSlice = VisiblePlotSlice(
+            baseViewport: baseViewport,
+            slice: slice,
+            visualCandles: visualCandles,
+            visibleRange: visibleRange
+        )
         return buildPlotViewportAndOutputs(
-            baseViewport: baseViewport, slice: slice, visibleRange: visibleRange,
-            snapshot: snapshot, input: input, legend: legend
+            plotSlice: plotSlice, snapshot: snapshot, input: input, legend: legend
         )
     }
 
+    private struct VisiblePlotSlice {
+        let baseViewport: ChartViewport
+        let slice: ArraySlice<KLineCandle>
+        let visualCandles: ArraySlice<KLineCandle>?
+        let visibleRange: Range<Int>
+    }
+
     private static func buildPlotViewportAndOutputs(
-        baseViewport: ChartViewport,
-        slice: ArraySlice<KLineCandle>,
-        visibleRange: Range<Int>,
+        plotSlice: VisiblePlotSlice,
         snapshot: PanelIndicatorSnapshot,
         input: IndicatorStageInput,
         legend: IndicatorLegendData
@@ -80,15 +102,15 @@ extension RenderStateBuilder {
             height: max(1, input.frames.mainChart.height - safeBand)
         )
         let visibleOverlayValues = IndicatorRenderDataBuilder.collectVisibleMainOverlayValues(
-            snapshot: snapshot, config: input.config, visibleIndices: visibleRange
+            snapshot: snapshot, config: input.config, visibleIndices: plotSlice.visibleRange
         )
         let renderViewport = ChartViewport(
-            startIndex: baseViewport.startIndex,
-            visibleCount: baseViewport.visibleCount,
-            pixelShift: baseViewport.pixelShift,
-            geometry: baseViewport.geometry,
+            startIndex: plotSlice.baseViewport.startIndex,
+            visibleCount: plotSlice.baseViewport.visibleCount,
+            pixelShift: plotSlice.baseViewport.pixelShift,
+            geometry: plotSlice.baseViewport.geometry,
             priceRange: PriceRange.calculate(
-                from: slice,
+                from: plotSlice.visualCandles ?? plotSlice.slice,
                 overlayValues: visibleOverlayValues,
                 maxOverlayExpansionRatio: PriceRange.defaultMainOverlayExpansionRatio
             ),
@@ -96,15 +118,15 @@ extension RenderStateBuilder {
         )
         let mapper = CoordinateMapper(viewport: renderViewport, displayScale: 2.0)
         let mainOverlay = IndicatorRenderDataBuilder.buildMainOverlay(
-            snapshot: snapshot, config: input.config, visibleIndices: visibleRange, mapper: mapper
+            snapshot: snapshot, config: input.config, visibleIndices: plotSlice.visibleRange, mapper: mapper
         )
         let subCharts = IndicatorRenderDataBuilder.buildSubCharts(
-            snapshot: snapshot, config: input.config, candles: slice, viewport: renderViewport,
+            snapshot: snapshot, config: input.config, candles: plotSlice.slice, viewport: renderViewport,
             panelFrames: input.frames, displayScale: 2.0,
             maxVisibleSubCharts: input.maxVisibleSubCharts
         )
         return IndicatorStageOutput(
-            slice: slice, renderViewport: renderViewport,
+            slice: plotSlice.slice, visualCandles: plotSlice.visualCandles, renderViewport: renderViewport,
             mainOverlay: mainOverlay, subCharts: subCharts, legend: legend
         )
     }

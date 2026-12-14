@@ -27,6 +27,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let ghostDrawingIDs: Set<DrawingID>
     public let focalPointInPanel: CGPoint?
     public let topSafeInset: CGFloat
+    public let candleGlyphStyle: CandleGlyphStyle
+    public let visualCandles: ArraySlice<KLineCandle>?
 
     public init(
         sourcePanel: PanelId,
@@ -50,7 +52,9 @@ public struct DrawingLoupeState: Equatable, Sendable {
         mainOverlayData: MainChartOverlayData? = nil,
         ghostDrawingIDs: Set<DrawingID> = [],
         focalPointInPanel: CGPoint? = nil,
-        topSafeInset: CGFloat = 24
+        topSafeInset: CGFloat = 24,
+        candleGlyphStyle: CandleGlyphStyle = .default,
+        visualCandles: ArraySlice<KLineCandle>? = nil
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -74,6 +78,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.ghostDrawingIDs = ghostDrawingIDs
         self.focalPointInPanel = focalPointInPanel
         self.topSafeInset = topSafeInset
+        self.candleGlyphStyle = candleGlyphStyle
+        self.visualCandles = visualCandles
     }
 }
 
@@ -326,7 +332,9 @@ public enum DrawingLoupeLayout {
         timeRulerDays: [DrawingID: Int] = [:],
         mainOverlayData: MainChartOverlayData? = nil,
         ghostDrawingIDs: Set<DrawingID> = [],
-        topSafeInset: CGFloat = 24
+        topSafeInset: CGFloat = 24,
+        candleGlyphStyle: CandleGlyphStyle = .default,
+        visualCandles: ArraySlice<KLineCandle>? = nil
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus else { return nil }
         let previewDrawing = applyPayload(resolved.payload, anchorIndex: anchorIndex, to: draggingDrawing)
@@ -359,7 +367,9 @@ public enum DrawingLoupeLayout {
             mainOverlayData: mainOverlayData,
             ghostDrawingIDs: ghostDrawingIDs,
             focalPointInPanel: focalPoint,
-            topSafeInset: topSafeInset
+            topSafeInset: topSafeInset,
+            candleGlyphStyle: candleGlyphStyle,
+            visualCandles: visualCandles
         )
     }
 
@@ -379,7 +389,9 @@ public enum DrawingLoupeLayout {
         timeRulerDays: [DrawingID: Int] = [:],
         mainOverlayData: MainChartOverlayData? = nil,
         ghostDrawingIDs: Set<DrawingID> = [],
-        topSafeInset: CGFloat = 24
+        topSafeInset: CGFloat = 24,
+        candleGlyphStyle: CandleGlyphStyle = .default,
+        visualCandles: ArraySlice<KLineCandle>? = nil
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus,
               basePendingAnchors.indices.contains(anchorIndex) else { return nil }
@@ -414,7 +426,9 @@ public enum DrawingLoupeLayout {
             mainOverlayData: mainOverlayData,
             ghostDrawingIDs: ghostDrawingIDs,
             focalPointInPanel: focalPoint,
-            topSafeInset: topSafeInset
+            topSafeInset: topSafeInset,
+            candleGlyphStyle: candleGlyphStyle,
+            visualCandles: visualCandles
         )
     }
 

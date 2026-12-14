@@ -476,6 +476,7 @@ public struct TrainingView: View {
     private var trainingObservedContent: some View {
         trainingStackWithOverlays
         .onAppear {
+            engine.candleGlyphStyle = lifecycle.coordinator.settings.settings.candleGlyphStyle
             periodSwipeController.dualPaneAxis = layoutConfig.dualPaneAxis
             refreshLandscapeIslandEdge()
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
@@ -484,6 +485,9 @@ public struct TrainingView: View {
                 presentToast("复盘存档损坏已清除，可重新复盘保存")
                 lifecycle.coordinator.clearPendingReviewCorruptToast()
             }
+        }
+        .onChange(of: lifecycle.coordinator.settings.settings.candleGlyphStyle) { _, newStyle in
+            engine.candleGlyphStyle = newStyle
         }
         .onChange(of: layoutConfig.dualPaneAxis) { _, newAxis in
             periodSwipeController.dualPaneAxis = newAxis

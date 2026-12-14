@@ -98,8 +98,10 @@ extension TrainingSessionCoordinator {
         return record.withEpoch(id: activeEpochId, revision: activeEpochRevision)
     }
 
+    /// 注入局内图表外观配置（技术指标配置 + K 线视觉形态）。
     func seedChartIndicatorConfig(on engine: TrainingEngine) {
         engine.chartIndicatorConfig = settings.settings.chartIndicatorConfig.normalized()
+        engine.candleGlyphStyle = settings.settings.candleGlyphStyle
     }
 
     func resolvePeriodPaneInit(
