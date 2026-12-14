@@ -3,11 +3,16 @@
 """Fail-closed 应用启动配置解析与校验。"""
 from __future__ import annotations
 
+import base64
+import binascii
+import hmac
 import ipaddress
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 from app.lease_logic import DEFAULT_TENANT_ID
 from app.scheduler import DEFAULT_RECLAIM_INTERVAL_SECONDS
@@ -66,6 +71,22 @@ DEFAULT_AUTH_SCRYPT_MAX_WORKERS = 2
 DEFAULT_AUTH_SCRYPT_MAX_INFLIGHT = 8
 DEFAULT_AUTH_RATE_LIMIT_IP_MAX_REQUESTS = 20
 DEFAULT_AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS = 10
+
+DEFAULT_APPLE_ISSUER = "https://appleid.apple.com"
+DEFAULT_APPLE_ALLOWED_ORIGIN = "https://appleid.apple.com"
+DEFAULT_APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys"
+DEFAULT_APPLE_TOKEN_URL = "https://appleid.apple.com/auth/token"
+DEFAULT_APPLE_REVOKE_URL = "https://appleid.apple.com/auth/revoke"
+DEFAULT_APPLE_CHALLENGE_TTL_SECONDS = 300
+DEFAULT_APPLE_JWKS_CACHE_TTL_SECONDS = 300
+DEFAULT_APPLE_HTTP_TIMEOUT_SECONDS = 10
+DEFAULT_APPLE_HTTP_MAX_INFLIGHT = 8
+DEFAULT_APPLE_REVOCATION_POLL_INTERVAL_SECONDS = 15
+DEFAULT_APPLE_REVOCATION_LEASE_SECONDS = 60
+DEFAULT_APPLE_REVOCATION_MAX_ATTEMPTS = 8
+APPLE_KID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
+MAX_APPLE_ALLOWED_AUDIENCES = 8
+MIN_APPLE_ENCRYPTION_KEY_BYTES = 32
 
 _TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
@@ -158,6 +179,167 @@ def validate_jwt_secret(secret: str) -> str:
     return secret
 
 
+def _origin_tuple(url: str, *, field_name: str) -> tuple[str, str, int]:
+    if not isinstance(url, str) or not url.strip():
+        raise ConfigError(f"{field_name} must be a non-empty https URL")
+    stripped = url.strip()
+    if any(ch.isspace() for ch in stripped):
+        raise ConfigError(f"{field_name} must not contain whitespace")
+    parsed = urlsplit(stripped)
+    if parsed.scheme.lower() != "https":
+        raise ConfigError(f"{field_name} must use https://")
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
+        raise ConfigError(f"{field_name} must not contain userinfo")
+    if parsed.fragment != "":
+        raise ConfigError(f"{field_name} must not contain a URL fragment")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ConfigError(f"{field_name} has invalid port: {exc}") from exc
+    host = parsed.hostname
+    if not host:
+        raise ConfigError(f"{field_name} must include a non-empty hostname")
+    return ("https", host.lower(), 443 if port is None else port)
+
+
+def validate_apple_allowed_origin(origin: str) -> str:
+    scheme, host, port = _origin_tuple(origin, field_name="APPLE_ALLOWED_ORIGIN")
+    parsed = urlsplit(origin.strip())
+    if parsed.path != "" or parsed.query != "":
+        raise ConfigError(
+            "APPLE_ALLOWED_ORIGIN must be a bare origin (no path, query, or fragment)"
+        )
+    if (
+        (parsed.port is not None)
+        and port == 443
+        and ":" in parsed.netloc
+    ):
+        return f"{scheme}://{host}:443"
+    return origin.strip()
+
+
+def validate_apple_issuer(issuer: str) -> str:
+    _origin_tuple(issuer, field_name="APPLE_ISSUER")
+    parsed = urlsplit(issuer.strip())
+    if parsed.query != "":
+        raise ConfigError("APPLE_ISSUER must not contain a query string")
+    return issuer.strip()
+
+
+def validate_apple_endpoint_url(
+    url: str,
+    *,
+    allowed_origin: str,
+    field_name: str,
+) -> str:
+    expected = _origin_tuple(allowed_origin, field_name="APPLE_ALLOWED_ORIGIN")
+    actual = _origin_tuple(url, field_name=field_name)
+    if actual != expected:
+        raise ConfigError(
+            f"{field_name} origin {actual!r} must match APPLE_ALLOWED_ORIGIN {expected!r}"
+        )
+    return url.strip()
+
+
+def parse_apple_allowed_audiences(raw: Optional[str]) -> tuple[str, ...]:
+    if raw is None or not raw.strip():
+        return ()
+    seen: list[str] = []
+    for chunk in raw.split(","):
+        candidate = chunk.strip()
+        if not candidate:
+            continue
+        if any(ch.isspace() for ch in candidate):
+            raise ConfigError("APPLE_ALLOWED_AUDIENCES entries must not contain internal whitespace")
+        if len(candidate) > 255:
+            raise ConfigError("APPLE_ALLOWED_AUDIENCES entries must be <= 255 characters")
+        if candidate not in seen:
+            seen.append(candidate)
+    if len(seen) > MAX_APPLE_ALLOWED_AUDIENCES:
+        raise ConfigError(
+            f"APPLE_ALLOWED_AUDIENCES supports at most {MAX_APPLE_ALLOWED_AUDIENCES} entries"
+        )
+    return tuple(seen)
+
+
+def _decode_apple_encryption_key_material(raw_secret: str, *, kid: str) -> bytes:
+    if not raw_secret or not raw_secret.strip():
+        raise ConfigError(f"Empty key material for APPLE_TOKEN_ENCRYPTION_KEYS entry {kid!r}")
+    trimmed = raw_secret.strip()
+    if trimmed.lower() in WEAK_JWT_SECRETS:
+        raise ConfigError(f"APPLE_TOKEN_ENCRYPTION_KEYS entry {kid!r} uses a weak placeholder")
+    if trimmed.startswith("b64:"):
+        payload = trimmed[4:]
+        if not payload:
+            raise ConfigError(f"Empty b64 key material for {kid!r}")
+        try:
+            key_bytes = base64.b64decode(payload, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ConfigError(f"Invalid base64 key material for {kid!r}") from exc
+    elif trimmed.startswith("hex:"):
+        payload = trimmed[4:]
+        if not payload or any(ch.isspace() for ch in payload):
+            raise ConfigError(f"Invalid hex key material for {kid!r}")
+        try:
+            key_bytes = bytes.fromhex(payload)
+        except ValueError as exc:
+            raise ConfigError(f"Invalid hex key material for {kid!r}") from exc
+    else:
+        key_bytes = raw_secret.encode("utf-8")
+
+    if len(key_bytes) < MIN_APPLE_ENCRYPTION_KEY_BYTES:
+        raise ConfigError(
+            f"APPLE_TOKEN_ENCRYPTION_KEYS entry {kid!r} must decode to at least "
+            f"{MIN_APPLE_ENCRYPTION_KEY_BYTES} bytes"
+        )
+    decoded_text = key_bytes.decode("utf-8", errors="ignore").strip().lower()
+    if decoded_text in WEAK_JWT_SECRETS:
+        raise ConfigError(f"APPLE_TOKEN_ENCRYPTION_KEYS entry {kid!r} uses a weak secret")
+    return key_bytes
+
+
+def parse_apple_token_encryption_keyring(raw: Optional[str]) -> dict[str, bytes]:
+    if raw is None or not raw.strip():
+        return {}
+    keyring: dict[str, bytes] = {}
+    for item in raw.split(","):
+        entry = item.strip()
+        if not entry:
+            raise ConfigError("APPLE_TOKEN_ENCRYPTION_KEYS must not contain empty entries")
+        if ":" not in entry:
+            raise ConfigError(
+                "APPLE_TOKEN_ENCRYPTION_KEYS entries must follow '<kid>:<secret>' syntax"
+            )
+        kid, secret_spec = entry.split(":", 1)
+        if not APPLE_KID_RE.fullmatch(kid):
+            raise ConfigError(
+                f"Invalid key ID {kid!r} in APPLE_TOKEN_ENCRYPTION_KEYS; "
+                "expected ^[A-Za-z0-9._-]{1,64}$"
+            )
+        if kid in keyring:
+            raise ConfigError(f"Duplicate key ID {kid!r} in APPLE_TOKEN_ENCRYPTION_KEYS")
+        keyring[kid] = _decode_apple_encryption_key_material(secret_spec, kid=kid)
+    return keyring
+
+
+def validate_apple_private_key_pem(raw_pem: str) -> str:
+    if not isinstance(raw_pem, str) or not raw_pem.strip():
+        raise ConfigError("APPLE_PRIVATE_KEY_PEM must be a non-empty EC P-256 PEM private key")
+    normalized = raw_pem.replace("\\n", "\n").strip()
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    try:
+        key = serialization.load_pem_private_key(normalized.encode("utf-8"), password=None)
+    except Exception as exc:  # noqa: BLE001 - fail closed on any PEM parse failure
+        raise ConfigError(f"Invalid APPLE_PRIVATE_KEY_PEM: {exc}") from exc
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(
+        key.curve, ec.SECP256R1
+    ):
+        raise ConfigError("APPLE_PRIVATE_KEY_PEM must be an EC P-256 (SECP256R1) private key")
+    return normalized
+
+
 @dataclass(frozen=True)
 class AppSettings:
     """不可变运行时配置；构造时强制执行 fail-closed 边界校验。"""
@@ -203,6 +385,28 @@ class AppSettings:
     auth_rate_limit_ip_max_requests: int = DEFAULT_AUTH_RATE_LIMIT_IP_MAX_REQUESTS
     auth_rate_limit_email_max_requests: int = DEFAULT_AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS
 
+    apple_auth_enabled: bool = False
+    apple_issuer: str = DEFAULT_APPLE_ISSUER
+    apple_allowed_audiences: tuple[str, ...] = ()
+    apple_allowed_origin: str = DEFAULT_APPLE_ALLOWED_ORIGIN
+    apple_jwks_url: str = DEFAULT_APPLE_JWKS_URL
+    apple_token_url: str = DEFAULT_APPLE_TOKEN_URL
+    apple_revoke_url: str = DEFAULT_APPLE_REVOKE_URL
+    apple_team_id: Optional[str] = None
+    apple_key_id: Optional[str] = None
+    apple_private_key_pem: Optional[str] = None
+    apple_token_encryption_keys: Mapping[str, bytes] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    apple_token_encryption_active_key_id: Optional[str] = None
+    apple_challenge_ttl_seconds: int = DEFAULT_APPLE_CHALLENGE_TTL_SECONDS
+    apple_jwks_cache_ttl_seconds: int = DEFAULT_APPLE_JWKS_CACHE_TTL_SECONDS
+    apple_http_timeout_seconds: int = DEFAULT_APPLE_HTTP_TIMEOUT_SECONDS
+    apple_http_max_inflight: int = DEFAULT_APPLE_HTTP_MAX_INFLIGHT
+    apple_revocation_poll_interval_seconds: int = DEFAULT_APPLE_REVOCATION_POLL_INTERVAL_SECONDS
+    apple_revocation_lease_seconds: int = DEFAULT_APPLE_REVOCATION_LEASE_SECONDS
+    apple_revocation_max_attempts: int = DEFAULT_APPLE_REVOCATION_MAX_ATTEMPTS
+
     database_url: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -217,6 +421,7 @@ class AppSettings:
             "allow_legacy_leaseless_download",
             "s3_allow_insecure_http",
             "rate_limit_enabled",
+            "apple_auth_enabled",
         ):
             if not isinstance(getattr(self, flag_name), bool):
                 raise ConfigError(f"{flag_name} must be a bool")
@@ -345,11 +550,120 @@ class AppSettings:
                 "unset DATABASE_URL for local InMemory dev or provide a valid PostgreSQL DSN"
             )
 
+        validate_apple_issuer(self.apple_issuer)
+        validate_apple_allowed_origin(self.apple_allowed_origin)
+        validate_apple_endpoint_url(
+            self.apple_jwks_url,
+            allowed_origin=self.apple_allowed_origin,
+            field_name="APPLE_JWKS_URL",
+        )
+        validate_apple_endpoint_url(
+            self.apple_token_url,
+            allowed_origin=self.apple_allowed_origin,
+            field_name="APPLE_TOKEN_URL",
+        )
+        validate_apple_endpoint_url(
+            self.apple_revoke_url,
+            allowed_origin=self.apple_allowed_origin,
+            field_name="APPLE_REVOKE_URL",
+        )
+
+        if len(self.apple_allowed_audiences) > MAX_APPLE_ALLOWED_AUDIENCES:
+            raise ConfigError(
+                f"APPLE_ALLOWED_AUDIENCES supports at most {MAX_APPLE_ALLOWED_AUDIENCES} entries"
+            )
+        for aud in self.apple_allowed_audiences:
+            if not isinstance(aud, str) or not aud.strip() or any(ch.isspace() for ch in aud):
+                raise ConfigError("APPLE_ALLOWED_AUDIENCES contains an invalid audience identifier")
+
+        for bounded_apple_name, low, high in (
+            ("apple_challenge_ttl_seconds", 30, 900),
+            ("apple_jwks_cache_ttl_seconds", 60, 3600),
+            ("apple_http_timeout_seconds", 1, 30),
+            ("apple_http_max_inflight", 1, 64),
+            ("apple_revocation_poll_interval_seconds", 1, 300),
+            ("apple_revocation_lease_seconds", 15, 600),
+            ("apple_revocation_max_attempts", 1, 50),
+        ):
+            val = getattr(self, bounded_apple_name)
+            if isinstance(val, bool) or not isinstance(val, int) or val < low or val > high:
+                raise ConfigError(f"{bounded_apple_name} must be an integer in [{low}, {high}]")
+        if self.apple_revocation_lease_seconds < self.apple_http_timeout_seconds + 2:
+            raise ConfigError(
+                "APPLE_REVOCATION_LEASE_SECONDS must be >= APPLE_HTTP_TIMEOUT_SECONDS + 2"
+            )
+
+        keyring = dict(self.apple_token_encryption_keys)
+        if keyring or self.apple_token_encryption_active_key_id is not None:
+            if not keyring:
+                raise ConfigError(
+                    "APPLE_TOKEN_ENCRYPTION_KEYS is required when APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID is set"
+                )
+            for kid, key_bytes in keyring.items():
+                if not isinstance(kid, str) or not APPLE_KID_RE.fullmatch(kid):
+                    raise ConfigError(
+                        f"Invalid APPLE_TOKEN_ENCRYPTION_KEYS key ID {kid!r}"
+                    )
+                if not isinstance(key_bytes, (bytes, bytearray)) or len(bytes(key_bytes)) < MIN_APPLE_ENCRYPTION_KEY_BYTES:
+                    raise ConfigError(
+                        f"APPLE_TOKEN_ENCRYPTION_KEYS entry {kid!r} must be >= {MIN_APPLE_ENCRYPTION_KEY_BYTES} bytes"
+                    )
+                if self.auth_jwt_secret is not None:
+                    raw_jwt_bytes = self.auth_jwt_secret.encode("utf-8")
+                    trimmed_jwt_bytes = self.auth_jwt_secret.strip().encode("utf-8")
+                    kb = bytes(key_bytes)
+                    if hmac.compare_digest(kb, raw_jwt_bytes) or hmac.compare_digest(
+                        kb, trimmed_jwt_bytes
+                    ):
+                        raise ConfigError(
+                            "APPLE_TOKEN_ENCRYPTION_KEYS must not reuse AUTH_JWT_SECRET material"
+                        )
+            active_kid = self.apple_token_encryption_active_key_id
+            if not active_kid or active_kid not in keyring:
+                raise ConfigError(
+                    "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID must reference an entry in APPLE_TOKEN_ENCRYPTION_KEYS"
+                )
+        object.__setattr__(
+            self,
+            "apple_token_encryption_keys",
+            MappingProxyType({k: bytes(v) for k, v in keyring.items()}),
+        )
+
+        if self.apple_private_key_pem is not None:
+            validate_apple_private_key_pem(self.apple_private_key_pem)
+
+        if self.apple_auth_enabled:
+            if not self.database_url:
+                raise ConfigError("DATABASE_URL is required when APPLE_AUTH_ENABLED=true")
+            if not self.auth_jwt_secret:
+                raise ConfigError("AUTH_JWT_SECRET is required when APPLE_AUTH_ENABLED=true")
+            if not self.apple_allowed_audiences:
+                raise ConfigError(
+                    "APPLE_ALLOWED_AUDIENCES must define 1..8 entries when APPLE_AUTH_ENABLED=true"
+                )
+            if not self.apple_team_id or not self.apple_team_id.strip():
+                raise ConfigError("APPLE_TEAM_ID is required when APPLE_AUTH_ENABLED=true")
+            if not self.apple_key_id or not self.apple_key_id.strip():
+                raise ConfigError("APPLE_KEY_ID is required when APPLE_AUTH_ENABLED=true")
+            if not self.apple_private_key_pem:
+                raise ConfigError("APPLE_PRIVATE_KEY_PEM is required when APPLE_AUTH_ENABLED=true")
+            if not self.apple_token_encryption_keys or not self.apple_token_encryption_active_key_id:
+                raise ConfigError(
+                    "APPLE_TOKEN_ENCRYPTION_KEYS and APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID "
+                    "are required when APPLE_AUTH_ENABLED=true"
+                )
+
     def __repr__(self) -> str:
         masked_jwt = "***" if self.auth_jwt_secret is not None else None
         masked_ak = "***" if self.s3_access_key_id is not None else None
         masked_sk = "***" if self.s3_secret_access_key is not None else None
         masked_dsn = "***" if self.database_url is not None else None
+        masked_apple_pem = "***" if self.apple_private_key_pem is not None else None
+        masked_apple_keys = (
+            tuple(self.apple_token_encryption_keys.keys())
+            if self.apple_token_encryption_keys
+            else ()
+        )
         return (
             "AppSettings("
             f"auth_mode={self.auth_mode!r}, "
@@ -388,6 +702,18 @@ class AppSettings:
             f"auth_scrypt_max_inflight={self.auth_scrypt_max_inflight!r}, "
             f"auth_rate_limit_ip_max_requests={self.auth_rate_limit_ip_max_requests!r}, "
             f"auth_rate_limit_email_max_requests={self.auth_rate_limit_email_max_requests!r}, "
+            f"apple_auth_enabled={self.apple_auth_enabled!r}, "
+            f"apple_issuer={self.apple_issuer!r}, "
+            f"apple_allowed_audiences={self.apple_allowed_audiences!r}, "
+            f"apple_allowed_origin={self.apple_allowed_origin!r}, "
+            f"apple_jwks_url={self.apple_jwks_url!r}, "
+            f"apple_token_url={self.apple_token_url!r}, "
+            f"apple_revoke_url={self.apple_revoke_url!r}, "
+            f"apple_team_id={self.apple_team_id!r}, "
+            f"apple_key_id={self.apple_key_id!r}, "
+            f"apple_private_key_pem={masked_apple_pem!r}, "
+            f"apple_token_encryption_key_ids={masked_apple_keys!r}, "
+            f"apple_token_encryption_active_key_id={self.apple_token_encryption_active_key_id!r}, "
             f"database_url={masked_dsn!r}"
             ")"
         )
@@ -592,6 +918,100 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         )
     database_url = _parse_optional_str(raw_database_url)
 
+    apple_auth_enabled = _parse_bool(
+        env.get("APPLE_AUTH_ENABLED"),
+        default=False,
+        name="APPLE_AUTH_ENABLED",
+    )
+    raw_apple_issuer = _parse_optional_str(env.get("APPLE_ISSUER"))
+    apple_issuer = validate_apple_issuer(raw_apple_issuer or DEFAULT_APPLE_ISSUER)
+
+    apple_allowed_audiences = parse_apple_allowed_audiences(env.get("APPLE_ALLOWED_AUDIENCES"))
+
+    raw_apple_origin = _parse_optional_str(env.get("APPLE_ALLOWED_ORIGIN"))
+    apple_allowed_origin = validate_apple_allowed_origin(
+        raw_apple_origin or DEFAULT_APPLE_ALLOWED_ORIGIN
+    )
+
+    apple_jwks_url = validate_apple_endpoint_url(
+        _parse_optional_str(env.get("APPLE_JWKS_URL")) or DEFAULT_APPLE_JWKS_URL,
+        allowed_origin=apple_allowed_origin,
+        field_name="APPLE_JWKS_URL",
+    )
+    apple_token_url = validate_apple_endpoint_url(
+        _parse_optional_str(env.get("APPLE_TOKEN_URL")) or DEFAULT_APPLE_TOKEN_URL,
+        allowed_origin=apple_allowed_origin,
+        field_name="APPLE_TOKEN_URL",
+    )
+    apple_revoke_url = validate_apple_endpoint_url(
+        _parse_optional_str(env.get("APPLE_REVOKE_URL")) or DEFAULT_APPLE_REVOKE_URL,
+        allowed_origin=apple_allowed_origin,
+        field_name="APPLE_REVOKE_URL",
+    )
+
+    apple_team_id = _parse_optional_str(env.get("APPLE_TEAM_ID"))
+    apple_key_id = _parse_optional_str(env.get("APPLE_KEY_ID"))
+    raw_apple_pem = _parse_optional_str(env.get("APPLE_PRIVATE_KEY_PEM"))
+    apple_private_key_pem = (
+        validate_apple_private_key_pem(raw_apple_pem) if raw_apple_pem is not None else None
+    )
+
+    raw_enc_keys = env.get("APPLE_TOKEN_ENCRYPTION_KEYS")
+    apple_token_encryption_keys = parse_apple_token_encryption_keyring(raw_enc_keys)
+    apple_token_encryption_active_key_id = _parse_optional_str(
+        env.get("APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID")
+    )
+
+    apple_challenge_ttl_seconds = _parse_int(
+        env.get("APPLE_CHALLENGE_TTL_SECONDS"),
+        default=DEFAULT_APPLE_CHALLENGE_TTL_SECONDS,
+        name="APPLE_CHALLENGE_TTL_SECONDS",
+        min_value=30,
+        max_value=900,
+    )
+    apple_jwks_cache_ttl_seconds = _parse_int(
+        env.get("APPLE_JWKS_CACHE_TTL_SECONDS"),
+        default=DEFAULT_APPLE_JWKS_CACHE_TTL_SECONDS,
+        name="APPLE_JWKS_CACHE_TTL_SECONDS",
+        min_value=60,
+        max_value=3600,
+    )
+    apple_http_timeout_seconds = _parse_int(
+        env.get("APPLE_HTTP_TIMEOUT_SECONDS"),
+        default=DEFAULT_APPLE_HTTP_TIMEOUT_SECONDS,
+        name="APPLE_HTTP_TIMEOUT_SECONDS",
+        min_value=1,
+        max_value=30,
+    )
+    apple_http_max_inflight = _parse_int(
+        env.get("APPLE_HTTP_MAX_INFLIGHT"),
+        default=DEFAULT_APPLE_HTTP_MAX_INFLIGHT,
+        name="APPLE_HTTP_MAX_INFLIGHT",
+        min_value=1,
+        max_value=64,
+    )
+    apple_revocation_poll_interval_seconds = _parse_int(
+        env.get("APPLE_REVOCATION_POLL_INTERVAL_SECONDS"),
+        default=DEFAULT_APPLE_REVOCATION_POLL_INTERVAL_SECONDS,
+        name="APPLE_REVOCATION_POLL_INTERVAL_SECONDS",
+        min_value=1,
+        max_value=300,
+    )
+    apple_revocation_lease_seconds = _parse_int(
+        env.get("APPLE_REVOCATION_LEASE_SECONDS"),
+        default=DEFAULT_APPLE_REVOCATION_LEASE_SECONDS,
+        name="APPLE_REVOCATION_LEASE_SECONDS",
+        min_value=15,
+        max_value=600,
+    )
+    apple_revocation_max_attempts = _parse_int(
+        env.get("APPLE_REVOCATION_MAX_ATTEMPTS"),
+        default=DEFAULT_APPLE_REVOCATION_MAX_ATTEMPTS,
+        name="APPLE_REVOCATION_MAX_ATTEMPTS",
+        min_value=1,
+        max_value=50,
+    )
+
     return AppSettings(
         auth_mode=auth_mode,
         legacy_compat_acknowledged=legacy_compat_acknowledged,
@@ -629,5 +1049,24 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         auth_scrypt_max_inflight=auth_scrypt_max_inflight,
         auth_rate_limit_ip_max_requests=auth_rate_limit_ip_max_requests,
         auth_rate_limit_email_max_requests=auth_rate_limit_email_max_requests,
+        apple_auth_enabled=apple_auth_enabled,
+        apple_issuer=apple_issuer,
+        apple_allowed_audiences=apple_allowed_audiences,
+        apple_allowed_origin=apple_allowed_origin,
+        apple_jwks_url=apple_jwks_url,
+        apple_token_url=apple_token_url,
+        apple_revoke_url=apple_revoke_url,
+        apple_team_id=apple_team_id,
+        apple_key_id=apple_key_id,
+        apple_private_key_pem=apple_private_key_pem,
+        apple_token_encryption_keys=apple_token_encryption_keys,
+        apple_token_encryption_active_key_id=apple_token_encryption_active_key_id,
+        apple_challenge_ttl_seconds=apple_challenge_ttl_seconds,
+        apple_jwks_cache_ttl_seconds=apple_jwks_cache_ttl_seconds,
+        apple_http_timeout_seconds=apple_http_timeout_seconds,
+        apple_http_max_inflight=apple_http_max_inflight,
+        apple_revocation_poll_interval_seconds=apple_revocation_poll_interval_seconds,
+        apple_revocation_lease_seconds=apple_revocation_lease_seconds,
+        apple_revocation_max_attempts=apple_revocation_max_attempts,
         database_url=database_url,
     )
